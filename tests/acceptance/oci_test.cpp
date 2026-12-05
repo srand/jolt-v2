@@ -4,7 +4,10 @@
 #include "oci/oci.hpp"
 #include "acceptance/compose.hpp"
 #include "engine/session.hpp"
+#include "oci/run.hpp"
 #include "sandbox/helper.hpp"
+#include "sandbox/netserver.hpp"
+#include "sandbox/sandbox.hpp"
 
 #include <gopp/archive/tar.hpp>
 #include <gopp/bytes.hpp>
@@ -1172,12 +1175,12 @@ TEST_F(OciBuildTest, DOCKER001_S11_ADockerfileGivenAsText) {
     EXPECT_EQ(b.layers.size(), 1u);
 }
 
-TEST_F(OciBuildTest, DOCKER001_S13_ARunInstructionIsAnEvaluationError) {
-    buildApp("FROM busybox:1.36\nCOPY hello.sh /hello.sh\nRUN apk add curl\n");
+TEST_F(OciBuildTest, DOCKER001_S13_AnInstructionOutsideTheStableSyntaxIsAnEvaluationError) {
+    buildApp("FROM busybox:1.36\nCOPY hello.sh /hello.sh\nRUN --network=host wget -O /x https://files.example/x\n");
     auto r = run({"app.image"});
     EXPECT_NE(r.exit_code, 0);
     std::string e = errors(r);
-    for (const std::string& s : {std::string("app/Dockerfile:3:"), std::string("RUN isn't supported")}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    for (const std::string& s : {std::string("app/Dockerfile:3:"), std::string("--network=host")}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
     EXPECT_EQ(executed(r), 0u);
 }
 
@@ -2138,5 +2141,404 @@ TEST_F(OciBuildTest, DSL008_S61_APathAJobProducesIsAnErrorForContextAndSource) {
             EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
         }
         EXPECT_EQ(executed(r), 0u);
+    }
+}
+
+// ---- DOCKER-004: RUN steps, each an oci.run job in the sandbox, as root
+// of a user namespace mapped onto the user's subordinate ids (ADR-0022).
+// The images they run in are made of the test program, as /bin/sh (whose
+// shell knows a few commands, tests/sandbox/helper.cpp), and of tiny
+// programs of another platform; no image of the internet.
+
+namespace {
+
+// The test program as the kernel loads it: cut at the end of its last
+// loadable segment, without section headers (its debug information makes
+// it hundreds of MB). Made once.
+std::string strippedSelf() {
+    static gopp::sync::Mutex mu;
+    static std::string made;
+    std::lock_guard lock(mu);
+    if (!made.empty()) return made;
+    auto [f, err] = gopp::os::Open("/proc/self/exe");
+    if (err) return {};
+    std::string head(4096, '\0');
+    auto [n, rerr] = gopp::io::ReadFull(*f, std::span<gopp::byte>(reinterpret_cast<gopp::byte*>(head.data()), head.size()));
+    (void)rerr;
+    auto u = [&](std::size_t at, int size) {
+        std::uint64_t v = 0;
+        for (int k = size - 1; k >= 0; --k) v = (v << 8) | static_cast<unsigned char>(head[at + static_cast<std::size_t>(k)]);
+        return v;
+    };
+    if (n < 64 || head.compare(0, 4, "\x7f" "ELF") != 0) return {};
+    const std::uint64_t phoff = u(0x20, 8), phentsize = u(0x36, 2), phnum = u(0x38, 2);
+    std::uint64_t end = 0;
+    for (std::uint64_t k = 0; k < phnum && phoff + (k + 1) * phentsize <= head.size(); ++k) {
+        const std::size_t p = static_cast<std::size_t>(phoff + k * phentsize);
+        if (u(p, 4) == 1) end = std::max(end, u(p + 8, 8) + u(p + 0x20, 8));
+    }
+    std::string rest(end > head.size() ? end - head.size() : 0, '\0');
+    (void)gopp::io::ReadFull(*f, std::span<gopp::byte>(reinterpret_cast<gopp::byte*>(rest.data()), rest.size()));
+    f->Close();
+    made = head.substr(0, static_cast<std::size_t>(std::min<std::uint64_t>(end, head.size()))) + rest;
+    for (std::size_t at : {std::size_t{0x28}, std::size_t{0x3c}, std::size_t{0x3e}}) {
+        for (std::size_t k = 0; k < (at == 0x28 ? 8u : 2u); ++k) made[at + k] = '\0';
+    }
+    return made;
+}
+
+// A static aarch64 program that writes "aarch64\n" to /arch.
+std::string aarch64Program() {
+    std::string elf(64 + 56, '\0');
+    auto put = [&](std::size_t at, std::uint64_t v, int size) {
+        for (int k = 0; k < size; ++k) elf[at + static_cast<std::size_t>(k)] = static_cast<char>((v >> (8 * k)) & 0xff);
+    };
+    put(0, 0x00010102464c457fULL, 8);  // \x7fELF, 64-bit, little-endian, version 1
+    put(16, 2, 2);                       // ET_EXEC
+    put(18, 183, 2);                     // EM_AARCH64
+    put(20, 1, 4);
+    put(24, 0x400078, 8);  // entry
+    put(32, 64, 8);        // phoff
+    put(52, 64, 2);
+    put(54, 56, 2);
+    put(56, 1, 2);
+    const std::uint32_t code[] = {0x92800C60, 0x10000181, 0xD2804822, 0xD2803483, 0xD2800708, 0xD4000001, 0x50000101,
+                                  0xD2800102, 0xD2800808, 0xD4000001, 0xD2800000, 0xD2800BA8, 0xD4000001};
+    for (std::uint32_t c : code) {
+        for (int k = 0; k < 4; ++k) elf += static_cast<char>((c >> (8 * k)) & 0xff);
+    }
+    elf += std::string("/arch\0", 6) + "aarch64\n";
+    put(64, 1, 4);           // PT_LOAD
+    put(68, 5, 4);           // R+X
+    put(72, 0, 8);           // offset
+    put(80, 0x400000, 8);    // vaddr
+    put(88, 0x400000, 8);    // paddr
+    put(96, elf.size(), 8);  // filesz
+    put(104, elf.size(), 8); // memsz
+    put(112, 0x1000, 8);
+    return elf;
+}
+
+struct RunTarEntry {
+    std::string name;
+    char type;  // 'd', 'f'
+    std::int64_t mode;
+    std::string content = {};
+};
+
+std::string tarOf(const std::vector<RunTarEntry>& entries) {
+    namespace tar = gopp::tar;
+    auto buf = gopp::make_ptr<gopp::bytes::Buffer>();
+    auto tw = tar::NewWriter(buf);
+    for (const auto& e : entries) {
+        tar::Header h;
+        h.Name = gopp::string(e.name);
+        h.Typeflag = e.type == 'd' ? tar::TypeDir : tar::TypeReg;
+        h.Mode = e.mode;
+        h.Size = e.type == 'd' ? 0 : static_cast<gopp::int64>(e.content.size());
+        h.Format = tar::FormatPAX;
+        EXPECT_FALSE(tw->WriteHeader(h));
+        if (e.type != 'd') {
+            EXPECT_FALSE(gopp::io::WriteString(*tw, e.content).second);
+        }
+    }
+    EXPECT_FALSE(tw->Close());
+    return std::string(gopp::asStringView(buf->Bytes()));
+}
+
+// An image of one uncompressed layer for RUN steps: /bin/sh, root's
+// /etc/passwd and /etc/group, and the directories a step uses; for arm64,
+// /bin/arch too.
+Image runImage(const std::string& arch) {
+    std::vector<RunTarEntry> entries = {
+        {"bin/", 'd', 0755}, {"bin/sh", 'f', 0755, strippedSelf()}, {"etc/", 'd', 0755}, {"etc/group", 'f', 0644, "root:x:0:\n"},
+        {"etc/passwd", 'f', 0644, "root:x:0:0:root:/root:/bin/sh\n"}, {"home/", 'd', 0755}, {"root/", 'd', 0700}, {"tmp/", 'd', 01777},
+        {"usr/", 'd', 0755}, {"usr/local/", 'd', 0755}, {"usr/local/bin/", 'd', 0755}, {"var/", 'd', 0755},
+    };
+    if (arch == "arm64") entries.insert(entries.begin() + 1, RunTarEntry{"bin/arch", 'f', 0755, aarch64Program()});
+    Image i;
+    i.layer = tarOf(entries);
+    i.config = std::format(R"({{"architecture":"{}","os":"linux","config":{{"Env":["PATH=/usr/local/bin:/usr/bin:/bin"]}},"rootfs":{{"type":"layers","diff_ids":["{}"]}}}})",
+                           arch, digestOf(i.layer));
+    i.manifest = std::format(
+        R"({{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"{}","size":{}}},"layers":[{{"mediaType":"application/vnd.oci.image.layer.v1.tar","digest":"{}","size":{}}}]}})",
+        digestOf(i.config), i.config.size(), digestOf(i.layer), i.layer.size());
+    return i;
+}
+
+}  // namespace
+
+class OciRunTest : public OciBuildTest {
+protected:
+    std::string cannotRun;  // why this machine can't run RUN steps, if it can't
+    SessionOptions extra;   // the machine's files the tests give
+    std::map<std::string, Image> bases;
+
+    void SetUp() override {
+        OciBuildTest::SetUp();
+        const unsigned uid = static_cast<unsigned>(gopp::os::Getuid());
+        auto s = jolt::oci::CheckRunSupport(gopp::os::Getenv("PATH").str(), "/etc/subuid", "/etc/subgid", jolt::oci::UserName(uid), uid);
+        if (s.missing) cannotRun = *s.missing + " (inside a Jolt job's sandbox, as in jolt.verify, neither is there)";
+        else if (auto why = jolt::sandbox::Unavailable()) cannotRun = *why;
+        std::string text = ReadFile(Join(ws, "base/jolt.build"));
+        for (const std::string arch : {"amd64", "arm64"}) {
+            Image img = runImage(arch);
+            publish("library/runbase-" + arch, img.manifest, "application/vnd.oci.image.manifest.v1+json");
+            addImage("library/runbase-" + arch, img);
+            bases[arch] = img;
+            text += std::format("\ntask runbase.{0} {{\n  use rule.oci.pull {{\n    image    = \"{1}/library/runbase-{0}\"\n    digest   = \"{2}\"\n"
+                                "    name     = \"runbase:1\"\n    platform = \"linux/{0}\"\n  }}\n}}\n",
+                                arch, host(), img.digest());
+        }
+        write("base/jolt.build", text);
+    }
+
+    // app.image on runbase:1 of arch, with more of its use block.
+    void runApp(const std::string& dockerfile, const std::string& use = "", const std::string& arch = "amd64") {
+        buildApp(dockerfile, use);
+        std::string t = ReadFile(Join(ws, "app/jolt.build"));
+        t.replace(t.find("requires = [busybox]"), 20, "requires = [runbase." + arch + "]");
+        write("app/jolt.build", t);
+    }
+    // A use line more in app.image's use block of rule.oci.build.
+    void grant(const std::string& line) {
+        std::string t = ReadFile(Join(ws, "app/jolt.build"));
+        t.replace(t.rfind("  }\n}"), 4, "    " + line + "\n  }\n");
+        write("app/jolt.build", t);
+    }
+    SessionResult build() {
+        printed.clear();
+        SessionOptions o = extra;
+        o.cwd = ws;
+        o.requests = {"app.image"};
+        o.cache_dir = cache;
+        o.print = [this](const std::string& s) { printed += s; };
+        o.http.transport = server->Client().Transport;
+        o.http.waits = {};
+        return RunSession(o);
+    }
+    // The entries of the image's layer k, by path.
+    static std::map<std::string, LayerEntry> layerOf(const Built& b, std::size_t k) {
+        std::map<std::string, LayerEntry> out;
+        if (k >= b.layers.size()) return out;
+        Built copy = b;
+        for (auto& e : layerEntries(copy.blob(b.layers[k]))) out[e.name] = e;
+        return out;
+    }
+    static bool ranJob(const SessionResult& r, const std::string& part) {
+        for (const auto& n : ran(r)) {
+            if (n.find(part) != std::string::npos) return true;
+        }
+        return false;
+    }
+    // A machine that has newuidmap and newgidmap and a range for the user,
+    // as files the test makes, whatever the machine has.
+    void fakeRunSupport() {
+        const std::string dir = Join(base, "machine");
+        const unsigned uid = static_cast<unsigned>(gopp::os::Getuid());
+        for (const char* p : {"newuidmap", "newgidmap"}) {
+            WriteFile(Join(dir, "bin", p), "#!/bin/false\n");
+            gopp::os::Chmod(Join(dir, "bin", p), 0755);
+        }
+        WriteFile(Join(dir, "subuid"), std::format("{}:100000:65536\n", uid));
+        WriteFile(Join(dir, "subgid"), std::format("{}:100000:65536\n", uid));
+        extra.machine_path = Join(dir, "bin");
+        extra.subuid_file = Join(dir, "subuid");
+        extra.subgid_file = Join(dir, "subgid");
+    }
+};
+
+#define SKIP_UNLESS_RUN_STEPS() \
+    if (!cannotRun.empty()) GTEST_SKIP() << "this machine can't run Dockerfile RUN steps: " << cannotRun
+
+const char* runDockerfile = "FROM runbase:1\nRUN useradd -m builder\nCOPY hello.sh /usr/local/bin/hello\n"
+                            "RUN chown builder:builder /usr/local/bin/hello && chmod 755 /usr/local/bin/hello\n";
+
+TEST_F(OciRunTest, DOCKER004_S01_EachRunStepRunsAsItsOwnJobAndBecomesALayer) {
+    SKIP_UNLESS_RUN_STEPS();
+    runApp(runDockerfile);
+    auto r = build();
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    auto names = ran(r);
+    auto at = [&](const std::string& part) {
+        for (std::size_t k = 0; k < names.size(); ++k) {
+            if (names[k].find(part) != std::string::npos) return static_cast<long>(k);
+        }
+        return -1L;
+    };
+    const long two = at("app.image@linux-amd64-gcc oci.run 0 line 2"), four = at("app.image@linux-amd64-gcc oci.run 0 line 4");
+    ASSERT_GE(two, 0) << printed;
+    ASSERT_GE(four, 0) << printed;
+    EXPECT_LT(two, four);
+    Built b = readImage(archive());
+    // The base image's layer, then one per instruction of lines 2 to 4.
+    ASSERT_EQ(b.layers.size(), 4u) << printed;
+    EXPECT_EQ(b.layers[0], digestOf(bases["amd64"].layer));
+    auto useradd = layerOf(b, 1);
+    ASSERT_TRUE(useradd.contains("etc/passwd")) << printed;
+    EXPECT_NE(useradd["etc/passwd"].content.find("builder:x:1000:1000:"), std::string::npos) << useradd["etc/passwd"].content;
+    ASSERT_TRUE(useradd.contains("home/builder/"));
+    EXPECT_EQ(useradd["home/builder/"].uid, 1000);
+    EXPECT_EQ(useradd["etc/passwd"].mtime, 0);
+    auto chown = layerOf(b, 3);
+    ASSERT_TRUE(chown.contains("usr/local/bin/hello")) << printed;
+    EXPECT_EQ(chown["usr/local/bin/hello"].uid, 1000);
+    EXPECT_EQ(chown["usr/local/bin/hello"].gid, 1000);
+    EXPECT_EQ(chown["usr/local/bin/hello"].mode & 07777, 0755);
+    EXPECT_EQ(chown["usr/local/bin/hello"].content, "echo hello\n");
+    // Nothing the sandbox mounted is part of a layer.
+    for (const auto& layer : {useradd, chown}) {
+        for (const auto& [name, e] : layer) EXPECT_FALSE(name.starts_with("proc") || name.starts_with("dev")) << name;
+    }
+}
+
+TEST_F(OciRunTest, DOCKER004_S02_ChangingACopyRebuildsTheStepsAfterItOnly) {
+    SKIP_UNLESS_RUN_STEPS();
+    runApp(runDockerfile);
+    auto first = build();
+    ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
+    write("app/hello.sh", "echo changed\n");
+    auto r = build();
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_FALSE(ranJob(r, "oci.run 0 line 2")) << printed;
+    EXPECT_TRUE(ranJob(r, "oci.run 0 line 4")) << printed;
+    EXPECT_EQ(layerOf(readImage(archive()), 3)["usr/local/bin/hello"].content, "echo changed\n");
+}
+
+TEST_F(OciRunTest, DOCKER004_S03_AStepWithoutNetworkCantReachTheNetwork) {
+    SKIP_UNLESS_RUN_STEPS();
+    auto ip = NonLoopbackAddress();
+    if (!ip) GTEST_SKIP() << "the machine has no non-loopback address";
+    TcpServer server(*ip, "from the network\n");
+    ASSERT_TRUE(server.Ok());
+    runApp(std::format("FROM runbase:1\nRUN fetch {} {} /fetched\n", *ip, server.Port()));
+    auto r = build();
+    EXPECT_NE(r.exit_code, 0);
+    std::string e = errors(r);
+    for (const std::string& s : {std::string("oci.run 0 line 2"), std::string("app/Dockerfile:2"), std::string("exited with code 1")}) {
+        EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e << printed;
+    }
+}
+
+TEST_F(OciRunTest, DOCKER004_S04_ATaskThatGrantsCapsNetworkGivesItsRunStepsNetwork) {
+    SKIP_UNLESS_RUN_STEPS();
+    auto ip = NonLoopbackAddress();
+    if (!ip) GTEST_SKIP() << "the machine has no non-loopback address";
+    TcpServer server(*ip, "from the network\n");
+    ASSERT_TRUE(server.Ok());
+    runApp(std::format("FROM runbase:1\nRUN fetch {} {} /fetched\n", *ip, server.Port()));
+    grant("use caps.network");
+    auto r = build();
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    auto layer = layerOf(readImage(archive()), 1);
+    EXPECT_EQ(layer["fetched"].content, "from the network\n");
+    EXPECT_FALSE(layer.contains("etc/resolv.conf"));
+    EXPECT_FALSE(layer.contains("etc/hosts"));
+}
+
+TEST_F(OciRunTest, DOCKER004_S05_ACacheMountIsKeptBetweenBuildsAndIsNotInTheImage) {
+    SKIP_UNLESS_RUN_STEPS();
+    runApp("FROM runbase:1\nRUN --mount=type=cache,target=/var/cache/apt cat /var/cache/apt/seen > /found ; echo one > /var/cache/apt/seen\n");
+    auto first = build();
+    ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
+    EXPECT_EQ(layerOf(readImage(archive()), 1)["found"].content, "");
+    runApp("FROM runbase:1\nRUN --mount=type=cache,target=/var/cache/apt cat /var/cache/apt/seen > /found ; echo two > /var/cache/apt/seen\n");
+    auto r = build();
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    auto layer = layerOf(readImage(archive()), 1);
+    EXPECT_EQ(layer["found"].content, "one\n");
+    for (const auto& [name, e] : layer) EXPECT_FALSE(name.starts_with("var/cache")) << name;
+}
+
+TEST_F(OciRunTest, DOCKER004_S06_ASecretMountReadsAGrantedSecretThatNeverReachesTheImageOrTheFingerprint) {
+    SKIP_UNLESS_RUN_STEPS();
+    const std::string value = "npm-token-6c1d-secret";
+    gopp::os::Setenv("JOLT_SECRET_NPMRC", value);
+    runApp("FROM runbase:1\nRUN --mount=type=secret,id=npmrc test -s /run/secrets/npmrc && echo ok > /checked\n");
+    grant("use caps.secret.npmrc");
+    auto r = build();
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    Built b = readImage(archive());
+    EXPECT_EQ(layerOf(b, 1)["checked"].content, "ok\n");
+    for (const auto& [name, data] : b.files) EXPECT_EQ(data.find(value), std::string::npos) << name;
+    for (const auto& [name, e] : layerOf(b, 1)) EXPECT_FALSE(name.starts_with("run")) << name;
+    // Another value: the same fingerprint, so the step is found in the cache.
+    gopp::os::Setenv("JOLT_SECRET_NPMRC", "another-value");
+    auto again = build();
+    gopp::os::Unsetenv("JOLT_SECRET_NPMRC");
+    ASSERT_EQ(again.exit_code, 0) << errors(again) << printed;
+    EXPECT_FALSE(ranJob(again, "oci.run")) << printed;
+}
+
+TEST_F(OciRunTest, DOCKER004_S07_ASecretMountOfASecretTheTaskDoesntGrantIsAnError) {
+    runApp("FROM runbase:1\nRUN --mount=type=secret,id=npmrc cat /run/secrets/npmrc\n");
+    auto r = build();
+    EXPECT_NE(r.exit_code, 0);
+    std::string e = errors(r);
+    for (const std::string& s : {std::string("\"npmrc\""), std::string("app/Dockerfile:2"), std::string("caps.secret.npmrc")}) {
+        EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    }
+    EXPECT_EQ(executed(r), 0u);
+}
+
+TEST_F(OciRunTest, DOCKER004_S08_AnSshMountIsAnError) {
+    runApp("FROM runbase:1\nRUN --mount=type=ssh git clone git@example.org:x.git\n");
+    auto r = build();
+    EXPECT_NE(r.exit_code, 0);
+    std::string e = errors(r);
+    for (const std::string& s : {std::string("app/Dockerfile:2"), std::string("ssh")}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    EXPECT_EQ(executed(r), 0u);
+}
+
+TEST_F(OciRunTest, DOCKER004_S09_AMachineWithoutASubordinateUidRangeFailsTheRunJobAndSaysWhy) {
+    fakeRunSupport();
+    WriteFile(*extra.subuid_file, "someone-else:100000:65536\n");
+    runApp(runDockerfile);
+    auto r = build();
+    EXPECT_NE(r.exit_code, 0);
+    std::string e = errors(r);
+    const unsigned uid = static_cast<unsigned>(gopp::os::Getuid());
+    const std::string name = jolt::oci::UserName(uid);
+    for (const std::string& s : {std::string("oci.run 0 line 2"), *extra.subuid_file, name.empty() ? std::format("uid {}", uid) : name,
+                                 std::string("RUN needs a subordinate uid range")}) {
+        EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    }
+}
+
+TEST_F(OciRunTest, DOCKER004_S10_AFailingRunStepFailsItsJobWithTheDockerfilesLine) {
+    SKIP_UNLESS_RUN_STEPS();
+    runApp("FROM runbase:1\nRUN useradd -m builder\nCOPY hello.sh /usr/local/bin/hello\nRUN false\n");
+    auto r = build();
+    EXPECT_NE(r.exit_code, 0);
+    std::string e = errors(r);
+    for (const std::string& s : {std::string("oci.run 0 line 4"), std::string("app/Dockerfile:4"), std::string("exited with code 1")}) {
+        EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    }
+    EXPECT_NE(printed.find("succeeded app.image@linux-amd64-gcc oci.run 0 line 2"), std::string::npos) << printed;
+    auto again = build();
+    EXPECT_FALSE(ranJob(again, "oci.run 0 line 2")) << printed;
+}
+
+TEST_F(OciRunTest, DOCKER004_S11_AStepForAForeignPlatformRunsUnderARegisteredEmulator) {
+    SKIP_UNLESS_RUN_STEPS();
+    if (!jolt::oci::RunsPlatform("linux/arm64")) GTEST_SKIP() << "no emulator for linux/arm64 is registered with binfmt_misc with the F flag";
+    runApp("FROM runbase:1\nRUN [\"/bin/arch\"]\n", "    platform = \"linux/arm64\"\n", "arm64");
+    auto r = build();
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    Built b = readImage(archive());
+    EXPECT_EQ(b.config["architecture"].AsString().str(), "arm64");
+    EXPECT_EQ(layerOf(b, 1)["arch"].content, "aarch64\n");
+}
+
+TEST_F(OciRunTest, DOCKER004_S12_AStepForAForeignPlatformWithoutAnEmulatorFailsNamingThePlatform) {
+    fakeRunSupport();
+    extra.binfmt_dir = Join(base, "machine", "binfmt_misc");
+    MkdirAll(*extra.binfmt_dir);
+    runApp("FROM runbase:1\nRUN [\"/bin/arch\"]\n", "    platform = \"linux/arm64\"\n", "arm64");
+    auto r = build();
+    EXPECT_NE(r.exit_code, 0);
+    std::string e = errors(r);
+    for (const std::string& s : {std::string("oci.run 0 line 2"), std::string("linux/arm64"), std::string("no emulator is registered for it")}) {
+        EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
     }
 }

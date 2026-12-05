@@ -87,6 +87,11 @@ struct SessionOptions {
     std::optional<std::string> client_config;
     std::string device_locks_dir;
     std::optional<std::string> kvm_device;
+    // What Dockerfile RUN steps need of the machine (DOCKER-004): the
+    // subordinate id files, the binfmt_misc directory and the PATH
+    // newuidmap and newgidmap are found on; the machine's if unset. Tests
+    // give their own.
+    std::optional<std::string> subuid_file, subgid_file, binfmt_dir, machine_path;
     // jolt build -j <n>: the build's jobs that execute commands on the
     // client's machine together take at most n CPUs, on top of the CPU
     // limit (ENGINE-005); only the CPU limit if unset. At least 1.

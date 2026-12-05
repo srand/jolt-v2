@@ -15,6 +15,7 @@
 #include "ident/run.hpp"
 #include "meson/meson.hpp"
 #include "oci/layout.hpp"
+#include "oci/run.hpp"
 #include "patch/patch.hpp"
 #include "sandbox/sandbox.hpp"
 
@@ -2485,6 +2486,12 @@ RunResult Executor::runOciBuild(const RunRequest& req, const std::string& root) 
         text1({"from", name});
         inf.generated.push_back(ident::GeneratedInput{req.producers.at(a.producer), a.text});
     }
+    // The layers of its RUN steps, which their oci.run jobs made (DOCKER-004).
+    for (const auto& [idx, a] : bj.run_layers) {
+        if (a.producer.empty() || !req.producers.contains(a.producer)) return failNow(std::format("the layer of the RUN step {} isn't another job's output", idx));
+        text1({"run-layer", std::to_string(idx)});
+        inf.generated.push_back(ident::GeneratedInput{req.producers.at(a.producer), a.text});
+    }
     inf.outputs = job.outputs;
     inf.salt = req.salt;
     inf.taint = req.taint;
@@ -2530,10 +2537,298 @@ RunResult Executor::runOciBuild(const RunRequest& req, const std::string& root) 
         if (auto e = cache_.ExtractFile(ident::Hex(req.producers.at(a.producer)), a.text, file)) return failed(*e);
         stages[d] = file;
     }
-    auto built = oci::Build(bj, plan, oci::BuildInput{contextDir, bases, stages, slash(stage, "tmp"), slash(stage, "out"), job.outputs});
+    std::map<std::size_t, std::string> runs;
+    for (const auto& [idx, a] : bj.run_layers) {
+        std::string file = slash(slash(stage, "tmp"), std::format("run-{}.layer.tar", idx));
+        if (auto e = cache_.ExtractFile(ident::Hex(req.producers.at(a.producer)), a.text, file)) return failed(*e);
+        runs[idx] = file;
+    }
+    auto built = oci::Build(bj, plan, oci::BuildInput{contextDir, bases, stages, slash(stage, "tmp"), slash(stage, "out"), job.outputs, runs});
     if (auto* e = std::get_if<oci::DockerfileError>(&built)) return failed(where(*e));
     if (auto e = cache_.Store(fp, slash(stage, "out"), std::get<std::vector<std::string>>(built), "")) return failed(*e);
     print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+    return res;
+}
+
+RunResult Executor::runOciRun(const RunRequest& req, const std::string& root) {
+    RunResult res;
+    const dsl::DeclaredJob& job = *req.job;
+    const std::string platform = req.config ? req.config->attrs.at("os").Plain() + "/" + req.config->attrs.at("arch").Plain() : std::string();
+    auto checked = oci::CheckBuild(job.fields, req.task, req.task_dir, platform, false, {});
+    if (auto* e = std::get_if<oci::FieldError>(&checked)) {
+        res.error = e->message;
+        return res;
+    }
+    const oci::BuildJob& bj = std::get<oci::BuildJob>(checked);
+    auto failNow = [&](const std::string& why) {
+        res.error = std::format("{}: {}", req.name, why);
+        return res;
+    };
+    if (!bj.stage || !bj.run) return failNow("the job names no RUN step");
+    std::string text = bj.source;
+    if (!bj.text) {
+        auto t = readWhole(slash(root, bj.source));
+        if (!t) return failNow(std::format("the Dockerfile {} can't be read", bj.source));
+        text = *t;
+    }
+    std::set<std::string> images;
+    for (const auto& [name, v] : bj.froms) images.insert(name);
+    auto planned = oci::PlanBuild(text, bj, images);
+    const std::string dockerfile = bj.text ? std::string("the Dockerfile") : bj.source;
+    auto where = [&](const oci::DockerfileError& e) { return e.line > 0 ? std::format("{}:{}: {}", dockerfile, e.line, e.message) : e.message; };
+    if (auto* e = std::get_if<oci::DockerfileError>(&planned)) return failNow(where(*e));
+    const oci::Plan& plan = std::get<oci::Plan>(planned);
+    const oci::Plan::Run* step = oci::RunAt(plan, *bj.stage, *bj.run);
+    if (!step) return failNow(std::format("the stage {} has no RUN at instruction {}", oci::StageLabel(plan, *bj.stage), *bj.run));
+    const oci::Stage& stageDef = plan.stages.at(*bj.stage);
+    std::string contextDir = bj.context.empty() ? root : slash(root, bj.context);
+    std::vector<std::string> listing;
+    filepath::WalkDir(contextDir, [&](std::string_view at, const gopp::ptr<gopp::fs::DirEntry>& d, gopp::error err) -> gopp::error {
+        if (err) return err;
+        const std::string p(at);
+        if (p == contextDir) return nullptr;
+        if (d->IsDir() && d->Name() == ".jolt") return filepath::SkipDir;
+        const os::FileMode t = d->Type();
+        if (t.IsRegular() || (t & os::ModeSymlink)) listing.push_back(relativeTo(p, contextDir));
+        return nullptr;
+    });
+    std::sort(listing.begin(), listing.end());
+    auto files = oci::ContextFiles(plan, listing, bj.stage, bj.run);
+    if (auto* e = std::get_if<oci::DockerfileError>(&files)) return failNow(where(*e));
+
+    // ---- the fingerprint (DOCKER-004 rule 8): the platform, the global
+    // ARGs, the stage's FROM and its instructions up to and including the
+    // step, the build args in effect, the files its COPY and ADD
+    // instructions and its bind mounts read, the base image, the stages it
+    // reads and the layers of the earlier steps by the fingerprints of the
+    // jobs that made them, and the names of its capabilities; not the rest
+    // of the Dockerfile.
+    ident::JobInfluences inf;
+    inf.kind = job.kind;
+    auto text1 = [&](std::vector<std::string> parts) {
+        ident::Arg arg;
+        for (auto& p : parts) arg.push_back({ident::ArgPart::Kind::text, std::move(p), {}});
+        inf.run.push_back(std::move(arg));
+    };
+    text1({"platform", bj.platform});
+    for (const auto& a : plan.global_args) text1({"global", a.keyword, a.args});
+    text1({"stage", oci::StageLabel(plan, *bj.stage)});
+    text1({"from", stageDef.from});
+    for (std::size_t k = 0; k <= *bj.run && k < stageDef.instructions.size(); ++k) {
+        text1({"instruction", stageDef.instructions[k].keyword, stageDef.instructions[k].args});
+    }
+    for (const auto& [k, v] : oci::StepArgs(bj, plan, *bj.stage, *bj.run)) text1({"buildarg", k, v});
+    text1({"context", bj.context});
+    for (const auto& f : std::get<std::vector<std::string>>(files)) {
+        auto id = ident::IdentifyFile(root, bj.context.empty() ? f : bj.context + "/" + f, &index_);
+        if (auto* e = std::get_if<std::string>(&id)) return failNow(std::format("the input {}", *e));
+        inf.inputs.push_back(std::get<ident::FileId>(id));
+    }
+    for (std::size_t d : step->stages) {
+        auto it = bj.stage_inputs.find(d);
+        if (it == bj.stage_inputs.end() || it->second.producer.empty() || !req.producers.contains(it->second.producer)) {
+            return failNow(std::format("the result of the stage {} isn't another job's output", oci::StageLabel(plan, d)));
+        }
+        text1({"stage-input", oci::StageLabel(plan, d)});
+        inf.generated.push_back(ident::GeneratedInput{req.producers.at(it->second.producer), it->second.text});
+    }
+    for (const auto& name : step->images) {
+        const dsl::Value& a = bj.froms.at(name);
+        if (a.producer.empty() || !req.producers.contains(a.producer)) return failNow(std::format("the image \"{}\" isn't another job's archive", name));
+        text1({"image", name});
+        inf.generated.push_back(ident::GeneratedInput{req.producers.at(a.producer), a.text});
+    }
+    for (const auto& [idx, a] : bj.run_layers) {
+        if (idx >= *bj.run) continue;
+        if (a.producer.empty() || !req.producers.contains(a.producer)) return failNow(std::format("the layer of the RUN step {} isn't another job's output", idx));
+        text1({"run-layer", std::to_string(idx)});
+        inf.generated.push_back(ident::GeneratedInput{req.producers.at(a.producer), a.text});
+    }
+    for (const auto& c : job.caps) text1({"cap", c});
+    inf.outputs = job.outputs;
+    inf.salt = req.salt;
+    inf.taint = req.taint;
+    res.fingerprint = ident::Fingerprint(inf);
+    const std::string fp = ident::Hex(res.fingerprint);
+    if (req.inspect || req.describe) res.influences = inf;
+    if (req.describe) return res;
+    if (req.inspect ? cache_.Contains(fp) : cache_.Has(fp)) {
+        res.hit = true;
+        if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
+        return res;
+    }
+    if (!req.inspect && req.lookup_only) debug(std::format("lookup {}: fingerprint {}: miss", req.name, fp));
+    if (req.lookup_only) return res;
+
+    // ---- what the machine needs (DOCKER-004 rules 4 and 11).
+    Machine fallback;
+    if (!machine_) fallback.name = machineName();
+    const Machine& machine = machine_ ? *machine_ : fallback;
+    const unsigned uid = static_cast<unsigned>(os::Getuid());
+    const std::string user = oci::UserName(uid);
+    oci::RunSupport support = oci::CheckRunSupport(machine.path ? *machine.path : os::Getenv("PATH").str(), machine.subuid_file, machine.subgid_file, user, uid);
+    if (support.missing) return failNow(std::format("RUN needs a subordinate uid range: {}", *support.missing));
+    if (!oci::RunsPlatform(bj.platform, machine.binfmt_dir)) {
+        return failNow(std::format("the step is for the platform {}, which isn't this machine's, and no emulator is registered for it with binfmt_misc "
+                                   "(with the F flag)",
+                                   bj.platform));
+    }
+
+    // The CPUs it runs on, machine-wide (ENGINE-005).
+    CpuGrant grant = AcquireCpus(cpus_, build_cpus_.get(), job.resources.cpus, std::chrono::seconds(60), jobserver_.get());
+    const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
+    auto stageMade = cache_.NewStage(stage, {"out", "tmp", "scratch", "step"});
+    if (auto* e = std::get_if<std::string>(&stageMade)) {
+        res.error = std::format("{}: can't stage the job: {}", stage, *e);
+        return res;
+    }
+    // Held while the job runs, and removed when it ends (CACHE-001).
+    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
+    if (req.started) req.started();
+    auto start = std::chrono::steady_clock::now();
+    auto failed = [&](const std::string& why, const std::string& output = {}) {
+        res.error = std::format("{}: {}", req.name, why);
+        print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), output));
+        return res;
+    };
+    debug(std::format("run {}", req.name));
+    std::map<std::string, std::string> bases;
+    std::map<std::size_t, std::string> stageFiles;
+    std::map<std::size_t, std::string> runs;
+    std::size_t n = 0;
+    for (const auto& name : step->images) {
+        const dsl::Value& a = bj.froms.at(name);
+        std::string file = slash(slash(stage, "tmp"), std::format("base-{}.oci.tar", n++));
+        if (auto e = cache_.ExtractFile(ident::Hex(req.producers.at(a.producer)), a.text, file)) return failed(*e);
+        bases[name] = file;
+    }
+    for (std::size_t d : step->stages) {
+        const dsl::Value& a = bj.stage_inputs.at(d);
+        std::string file = slash(slash(stage, "tmp"), std::format("stage-{}.oci.tar", d));
+        if (auto e = cache_.ExtractFile(ident::Hex(req.producers.at(a.producer)), a.text, file)) return failed(*e);
+        stageFiles[d] = file;
+    }
+    for (const auto& [idx, a] : bj.run_layers) {
+        if (idx >= *bj.run) continue;
+        std::string file = slash(slash(stage, "tmp"), std::format("run-{}.layer.tar", idx));
+        if (auto e = cache_.ExtractFile(ident::Hex(req.producers.at(a.producer)), a.text, file)) return failed(*e);
+        runs[idx] = file;
+    }
+    auto prepared = oci::PrepareStep(bj, plan, oci::BuildInput{contextDir, bases, stageFiles, slash(stage, "tmp"), slash(stage, "out"), {}, runs});
+    if (auto* e = std::get_if<oci::DockerfileError>(&prepared)) return failed(where(*e));
+    const oci::StepState& st = std::get<oci::StepState>(prepared);
+
+    sandbox::Spec spec;
+    spec.cancel = req.cancel;
+    spec.scratch = slash(stage, "scratch");
+    spec.cwd = st.workdir;
+    spec.cpus = grant.Cpus();
+    spec.timeout = std::chrono::seconds(job.resources.timeout);
+    // The network caps.network gives, unless the step says none (rule 6).
+    spec.network = std::find(job.caps.begin(), job.caps.end(), "network") != job.caps.end() && st.step.network != "none";
+    spec.detect = std::find(job.caps.begin(), job.caps.end(), "sandbox") == job.caps.end();
+    if (st.step.exec) {
+        spec.argv = st.step.argv;
+    } else {
+        spec.argv = st.shell;
+        spec.argv.push_back(st.step.script);
+    }
+    // Its environment: the image's ENV and the ARGs in effect, a PATH if
+    // the image has none, and SOURCE_DATE_EPOCH (rule 5); HOME the sandbox
+    // gives from the image's /etc/passwd.
+    spec.env = st.env;
+    auto hasEnv = [&](const std::string& k) { return std::any_of(spec.env.begin(), spec.env.end(), [&](const auto& kv) { return kv.first == k; }); };
+    if (!hasEnv("PATH")) spec.env.emplace_back("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
+    std::erase_if(spec.env, [](const auto& kv) { return kv.first == "SOURCE_DATE_EPOCH"; });
+    spec.env.emplace_back("SOURCE_DATE_EPOCH", "0");
+    sandbox::ImageStep& s = spec.step.emplace();
+    s.layers = st.layers;
+    s.dir = slash(stage, "step");
+    s.layer = slash(slash(stage, "out"), oci::RunOutput(plan, *step));
+    s.user = st.user;
+    s.subuid = support.subuid;
+    s.subgid = support.subgid;
+    s.newuidmap = support.newuidmap;
+    s.newgidmap = support.newgidmap;
+    // Its mounts (rule 7); cache mounts whose sharing isn't shared one job
+    // at a time; secrets' values never in its output.
+    std::vector<std::string> secretValues;
+    std::vector<DeviceLock> held;
+    std::size_t k = 0;
+    for (const auto& m : st.step.mounts) {
+        sandbox::StepMount sm;
+        sm.kind = m.type;
+        sm.target = m.target;
+        sm.rw = m.rw;
+        sm.size = m.size;
+        if (m.type == "bind") {
+            if (m.from.empty()) {
+                std::string src = normal(slash(contextDir, m.source));
+                if (src != normal(contextDir) && !src.starts_with(normal(contextDir) + "/")) {
+                    return failed(where(oci::DockerfileError{step->line, std::format("RUN --mount source={} leaves the context", m.source)}));
+                }
+                sm.source = src;
+            } else {
+                sm.layers = st.mounted.at(m.from);
+                sm.source = m.source;
+            }
+        } else if (m.type == "secret") {
+            SecretValue v = LookUpSecret(machine, m.id);
+            if (!v.value) {
+                if (!m.required) continue;
+                return failed(std::format("caps.secret.{}: {}", m.id, v.error));
+            }
+            secretValues.push_back(*v.value);
+            if (!m.env.empty()) spec.env.emplace_back(m.env, *v.value);
+            if (m.target.empty()) continue;
+            sm.source = slash(spec.scratch, std::format("secret-{}", k++));
+            os::MkdirAll(spec.scratch, 0700);
+            if (auto err = os::WriteFile(sm.source, std::string_view(*v.value), 0600)) return failed(std::format("can't write the secret {}: {}", m.id, err.Error().str()));
+            sm.uid = m.uid.value_or(0);
+            sm.gid = m.gid.value_or(0);
+            sm.mode = m.mode.value_or(0400);
+        } else if (m.type == "cache") {
+            // Per task, id and platform, below the local cache directory.
+            ident::Hasher h;
+            ident::Encoder e(h);
+            e.String(req.task);
+            e.String(m.id);
+            e.String(bj.platform);
+            const std::string dir = slash(slash(cache_.Dir(), "oci-cache"), ident::Hex(h.Final()).substr(0, 32));
+            os::MkdirAll(dir, 0700);
+            if (m.sharing != "shared") {
+                auto lock = DeviceLock::Acquire(slash(cache_.Dir(), "oci-cache"), dir, [&] { return req.cancel && req.cancel->Stopped(); });
+                if (auto* le = std::get_if<std::string>(&lock)) return failed(*le);
+                held.push_back(std::move(std::get<DeviceLock>(lock)));
+            }
+            sm.source = dir;
+            sm.uid = m.uid.value_or(0);
+            sm.gid = m.gid.value_or(0);
+            sm.mode = m.mode.value_or(-1);
+        }
+        s.mounts.push_back(std::move(sm));
+    }
+    if (debug_) {
+        std::string cmd, env;
+        for (const auto& a : spec.argv) cmd += (cmd.empty() ? "" : " ") + a;
+        for (const auto& [kk, v] : spec.env) env += std::format("\n  {}={}", kk, v);
+        debug(Redact(std::format("run {}\ncommand: {}\nworking directory: {}\nuser: {}\nenvironment:{}", req.name, cmd, spec.cwd,
+                                 st.user.empty() ? std::string("root") : st.user, env),
+                     secretValues));
+    }
+    sandbox::Result r = sandbox::Run(spec);
+    r.output = Redact(std::move(r.output), secretValues);
+    if (req.log_file) {
+        os::MkdirAll(parentPath(*req.log_file), 0777);
+        writeText(*req.log_file, r.output);
+    }
+    const std::string at = std::format("{}:{}", dockerfile, step->line);
+    if (!r.violations.empty()) return failed(std::format("{}: RUN: {}", at, sandbox::ViolationsText(r.violations)), r.output);
+    if (r.timed_out) return failed(std::format("{}: RUN timed out after {}", at, TimeLimitText(job.resources.timeout)), r.output);
+    if (r.error) return failed(std::format("{}: RUN: {}", at, *r.error), r.output);
+    if (r.exit_code != 0) return failed(std::format("{}: RUN exited with code {}", at, r.exit_code), r.output);
+    if (auto e = cache_.Store(fp, slash(stage, "out"), {oci::RunOutput(plan, *step)}, r.output)) return failed(*e, r.output);
+    print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), r.output));
     return res;
 }
 
@@ -2730,6 +3025,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (req.job && req.job->kind == "oci.pull") return runOciPull(req);  // DOCKER-002
     if (req.job && req.job->kind == "oci.push") return runOciPush(req);  // DOCKER-003
     if (req.job && req.job->kind == "oci.build") return runOciBuild(req, root);  // DOCKER-001
+    if (req.job && req.job->kind == "oci.run") return runOciRun(req, root);  // DOCKER-004
     RunResult res;
     const dsl::DeclaredJob& job = *req.job;
     // Staging: from here until its CPUs are asked for, and from when it has

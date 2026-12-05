@@ -2022,6 +2022,16 @@ private:
         // those declared before its use caps line (SANDBOX-004).
         std::sort(run.caps.begin(), run.caps.end());
         for (std::size_t k : run.jobs) out_.jobs[k].caps = run.caps;
+        // A RUN step's secret mount needs the secret granted to
+        // rule.oci.build (DOCKER-004 rule 7).
+        for (const auto& use : std::exchange(secretUses_, {})) {
+            if (std::find(run.caps.begin(), run.caps.end(), "secret." + use.id) != run.caps.end()) continue;
+            std::string msg = std::format("RUN --mount=type=secret,id={0} mounts the secret \"{0}\", which the task \"{1}\" doesn't grant to "
+                                          "rule.oci.build; grant it with use rule.oci.build {{ use caps.secret.{0} }}",
+                                          use.id, t_.name);
+            if (use.text) fail(use.file, u.stmt->pos, std::format("the Dockerfile of the task \"{}\", line {}: {}", t_.name, use.line, msg));
+            fail(use.file, Pos{use.line, 1}, msg);
+        }
         // rule.googletest.run runs the programs of the tasks the task
         // requires, and needs one (CXX-007).
         if (def->name == "googletest.run" && def->file.starts_with("<builtin>/") && run.jobs.empty()) {
@@ -2159,6 +2169,8 @@ private:
         if (!j.text) {
             text = readFile(inWorkspace(ctx_.workspace, j.source)).value_or("");
         }
+        dockerfile_ = j.text ? t_.file : j.source;
+        dockerfileText_ = j.text;
         auto at = [&](const oci::DockerfileError& e) {
             if (j.text) failAt("source", std::format("the Dockerfile of {}{}: {}", paramOf("source"), e.line > 0 ? std::format(", line {}", e.line) : "", e.message));
             if (e.line == 0 && !j.target.empty()) failAt("target", e.message);
@@ -2947,8 +2959,8 @@ private:
         };
         ctx.files_below = [below](const std::string& dir) { return below(dir, false); };
         ctx.entries_below = [below](const std::string& dir) { return below(dir, true); };
-        auto declare = [&](cxx::FieldValues fields) -> std::string {
-            auto cmd = cxx::Translate(kind, fields, ctx);
+        auto declare = [&](cxx::FieldValues fields, const std::string& jobKind) -> std::string {
+            auto cmd = cxx::Translate(jobKind, fields, ctx);
             if (auto* e = std::get_if<std::string>(&cmd)) fail(file, s.pos, *e);
             auto& c = std::get<cxx::Command>(cmd);
             for (const auto& o : c.outputs) {
@@ -2957,7 +2969,7 @@ private:
             }
 
             DeclaredJob j;
-            j.kind = kind;
+            j.kind = jobKind;
             j.rule = run.def.name;
             j.file = file;
             j.pos = s.pos;
@@ -2992,11 +3004,14 @@ private:
             return out_.jobs.back().id;
         };
         if (!buildPlan) {
-            declare(std::move(fields));
+            declare(std::move(fields), kind);
             return;
         }
         // One oci.build job per stage the target needs, each reading the
-        // results of the stages it names (DOCKER-001).
+        // results of the stages it names (DOCKER-001); before it, one
+        // oci.run job per RUN step of the stage, each reading the layers of
+        // the steps before it, whose layers the stage's job reads
+        // (DOCKER-004).
         std::map<std::size_t, Value> results;
         for (std::size_t k : buildPlan->built) {
             cxx::FieldValues f = fields;
@@ -3005,10 +3020,34 @@ private:
             std::vector<std::pair<std::string, Value>> inputs;
             for (std::size_t d : buildPlan->stage_deps[k]) inputs.emplace_back(std::to_string(d), results.at(d));
             f["stage_inputs"] = Value::Map(std::move(inputs));
-            std::string id = declare(std::move(f));
+            std::vector<std::pair<std::string, Value>> layers;
+            for (const auto& r : buildPlan->runs) {
+                if (r.stage != k) continue;
+                cxx::FieldValues rf = f;
+                rf["run"] = Value::Int(static_cast<std::int64_t>(r.index));
+                rf["run_line"] = Value::Int(r.line);
+                rf["run_layers"] = Value::Map(layers);
+                std::string id = declare(std::move(rf), "oci.run");
+                layers.emplace_back(std::to_string(r.index), Value::Generated(id, out_.jobs.back().outputs.front()));
+                for (const auto& secret : r.secrets) secretUses_.push_back(SecretUse{secret, dockerfile_, dockerfileText_, r.line});
+            }
+            f["run_layers"] = Value::Map(std::move(layers));
+            std::string id = declare(std::move(f), kind);
             if (k != buildPlan->target) results.emplace(k, Value::Generated(id, out_.jobs.back().outputs.front()));
         }
     }
+
+    // A RUN step's secret mount, which the task must grant to
+    // rule.oci.build as caps.secret.<id> (DOCKER-004 rule 7).
+    struct SecretUse {
+        std::string id;
+        std::string file;  // the Dockerfile, or the task's file if given as text
+        bool text = false;
+        int line = 0;
+    };
+    std::vector<SecretUse> secretUses_;
+    std::string dockerfile_;
+    bool dockerfileText_ = false;
 
     // The context of expressions in a rule's body, with outputs(<ext>): the
     // outputs of this rule's jobs so far with that extension (DSL-008).

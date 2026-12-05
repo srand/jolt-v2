@@ -11,6 +11,7 @@
 #include "dsl/parser.hpp"
 #include "engine/cpus.hpp"
 #include "engine/execute.hpp"
+#include "oci/run.hpp"
 #include "sandbox/sandbox.hpp"
 #include "sec/client.hpp"
 
@@ -293,6 +294,14 @@ pb::WorkerEvent Worker::registration(bool* complete) {
     r->FingerprintFormatVersion = static_cast<gopp::uint32>(ident::FormatVersion);
     r->JoltVersion = o_.version;
     r->HasNix = o_.has_nix && roots_ != nullptr;
+    // Whether it runs Dockerfile RUN steps, and the platforms it emulates
+    // (DOCKER-004 rules 4 and 11).
+    {
+        const engine::Machine& m = o_.machine;
+        const unsigned uid = static_cast<unsigned>(os::Getuid());
+        r->OciRun = !oci::CheckRunSupport(m.path ? *m.path : os::Getenv("PATH").str(), m.subuid_file, m.subgid_file, oci::UserName(uid), uid).missing;
+        for (const auto& p : oci::EmulatedPlatforms(m.binfmt_dir)) r->EmulatedPlatforms = gopp::append(std::move(r->EmulatedPlatforms), gopp::string(p));
+    }
     std::vector<std::string> paths = roots_ ? roots_->Names() : std::vector<std::string>{};
     std::lock_guard g(mu_);
     // The names of the capabilities it offers, never a secret's value

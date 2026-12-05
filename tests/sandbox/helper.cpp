@@ -877,9 +877,273 @@ int fakeClang(int argc, char** argv) {
     return 1;
 }
 
+// ---- sh, in the images of Dockerfile RUN tests (DOCKER-004)
+
+// The words of a shell command line, with '...' and "..." quoting, and the
+// operators &&, ||, ;, newline, > and >> as words of their own.
+std::vector<std::string> shWords(const std::string& s) {
+    std::vector<std::string> out;
+    std::string w;
+    bool in = false;
+    auto end = [&] {
+        if (in) out.push_back(w);
+        w.clear();
+        in = false;
+    };
+    for (std::size_t k = 0; k < s.size(); ++k) {
+        char c = s[k];
+        if (c == '\'' || c == '"') {
+            std::size_t e = s.find(c, k + 1);
+            if (e == std::string::npos) e = s.size();
+            w += s.substr(k + 1, e - k - 1);
+            in = true;
+            k = e;
+        } else if (c == ' ' || c == '\t') {
+            end();
+        } else if (c == '\n' || c == ';') {
+            end();
+            out.push_back(";");
+        } else if ((c == '&' || c == '|') && k + 1 < s.size() && s[k + 1] == c) {
+            end();
+            out.push_back(std::string(2, c));
+            ++k;
+        } else if (c == '>') {
+            end();
+            if (k + 1 < s.size() && s[k + 1] == '>') {
+                out.push_back(">>");
+                ++k;
+            } else {
+                out.push_back(">");
+            }
+        } else {
+            w += c;
+            in = true;
+        }
+    }
+    end();
+    return out;
+}
+
+// The rows of /etc/passwd or /etc/group.
+std::vector<std::vector<std::string>> idTable(const std::string& file) {
+    std::vector<std::vector<std::string>> rows;
+    auto [b, err] = os::ReadFile(file);
+    if (err) return rows;
+    std::string text(gopp::asStringView(b));
+    std::size_t a = 0;
+    while (a < text.size()) {
+        std::size_t nl = text.find('\n', a);
+        if (nl == std::string::npos) nl = text.size();
+        std::string line = text.substr(a, nl - a);
+        a = nl + 1;
+        std::vector<std::string> f;
+        for (std::size_t i = 0; i <= line.size();) {
+            std::size_t c = line.find(':', i);
+            if (c == std::string::npos) c = line.size();
+            f.push_back(line.substr(i, c - i));
+            i = c + 1;
+        }
+        rows.push_back(std::move(f));
+    }
+    return rows;
+}
+
+std::optional<int> idOf(const std::string& name, const std::string& file) {
+    if (!name.empty() && name.find_first_not_of("0123456789") == std::string::npos) return std::stoi(name);
+    for (const auto& r : idTable(file)) {
+        if (r.size() >= 3 && r[0] == name) return std::stoi(r[2]);
+    }
+    return std::nullopt;
+}
+
+// One simple command, its output to out; its exit code.
+int shCommand(const std::vector<std::string>& a, std::string& out) {
+    const std::string& c = a[0];
+    auto arg = [&](std::size_t k) { return k < a.size() ? a[k] : std::string(); };
+    if (c == "true" || c == ":") return 0;
+    if (c == "false") return 1;
+    if (c == "echo") {
+        for (std::size_t k = 1; k < a.size(); ++k) out += (k > 1 ? " " : "") + a[k];
+        out += "\n";
+        return 0;
+    }
+    if (c == "cat") {
+        for (std::size_t k = 1; k < a.size(); ++k) {
+            auto [b, err] = os::ReadFile(a[k]);
+            if (err) return fail("cat: " + a[k], err);
+            out += std::string(gopp::asStringView(b));
+        }
+        return 0;
+    }
+    if (c == "test") {
+        auto [fi, err] = os::Stat(arg(2));
+        if (arg(1) == "-e") return err ? 1 : 0;
+        if (arg(1) == "-f") return !err && fi->Mode().IsRegular() ? 0 : 1;
+        if (arg(1) == "-d") return !err && fi->IsDir() ? 0 : 1;
+        if (arg(1) == "-s") return !err && fi->Size() > 0 ? 0 : 1;
+        return 2;
+    }
+    if (c == "touch") {
+        for (std::size_t k = 1; k < a.size(); ++k) {
+            auto [f, err] = os::OpenFile(a[k], os::O_WRONLY_ | os::O_CREATE_, 0644);
+            if (err) return fail("touch: " + a[k], err);
+            f->Close();
+        }
+        return 0;
+    }
+    if (c == "mkdir") {
+        for (std::size_t k = 1; k < a.size(); ++k) {
+            if (a[k] == "-p") continue;
+            if (auto err = os::MkdirAll(a[k], 0755)) return fail("mkdir: " + a[k], err);
+        }
+        return 0;
+    }
+    if (c == "rm") {
+        for (std::size_t k = 1; k < a.size(); ++k) {
+            if (a[k].starts_with("-")) continue;
+            if (auto err = os::RemoveAll(a[k])) return fail("rm: " + a[k], err);
+        }
+        return 0;
+    }
+    if (c == "ln" && arg(1) == "-s") return os::Symlink(arg(2), arg(3)) ? 1 : 0;
+    if (c == "mv") return os::Rename(arg(1), arg(2)) ? 1 : 0;
+    if (c == "chmod") {
+        int mode = std::stoi(arg(1), nullptr, 8);
+        if (auto err = gopp::syscall::Chmod(arg(2), static_cast<gopp::uint32>(mode))) return fail("chmod: " + arg(2), err);
+        return 0;
+    }
+    if (c == "chown") {
+        std::string spec = arg(1);
+        std::string user = spec.substr(0, spec.find(':'));
+        std::string group = spec.find(':') == std::string::npos ? std::string() : spec.substr(spec.find(':') + 1);
+        auto uid = idOf(user, "/etc/passwd");
+        auto gid = group.empty() ? std::optional<int>(-1) : idOf(group, "/etc/group");
+        if (!uid || !gid) {
+            errOut("chown: invalid user: " + spec + "\n");
+            return 1;
+        }
+        if (auto err = os::Lchown(arg(2), *uid, *gid)) return fail("chown: " + arg(2), err);
+        return 0;
+    }
+    if (c == "useradd") {
+        bool home = false;
+        std::optional<int> uid;
+        std::string name;
+        for (std::size_t k = 1; k < a.size(); ++k) {
+            if (a[k] == "-m") home = true;
+            else if (a[k] == "-u") uid = std::stoi(arg(++k));
+            else name = a[k];
+        }
+        if (!uid) {
+            int next = 1000;
+            for (const auto& r : idTable("/etc/passwd")) {
+                if (r.size() >= 3 && std::stoi(r[2]) >= next && std::stoi(r[2]) < 60000) next = std::stoi(r[2]) + 1;
+            }
+            uid = next;
+        }
+        const std::string dir = "/home/" + name;
+        auto append = [&](const std::string& file, const std::string& line) {
+            auto [f, err] = os::OpenFile(file, os::O_WRONLY_ | os::O_APPEND_ | os::O_CREATE_, 0644);
+            if (err) return fail("useradd: " + file, err);
+            f->WriteString(line);
+            f->Close();
+            return 0;
+        };
+        if (append("/etc/passwd", std::format("{}:x:{}:{}::{}:/bin/sh\n", name, *uid, *uid, dir)) || append("/etc/group", std::format("{}:x:{}:\n", name, *uid))) return 1;
+        if (home) {
+            if (auto err = os::MkdirAll(dir, 0755)) return fail("useradd: " + dir, err);
+            if (auto err = os::Lchown(dir, *uid, *uid)) return fail("useradd: " + dir, err);
+        }
+        return 0;
+    }
+    if (c == "id") {
+        if (arg(1) == "-u") out += std::to_string(os::Getuid()) + "\n";
+        else if (arg(1) == "-g") out += std::to_string(os::Getgid()) + "\n";
+        else if (arg(1) == "-G") {
+            auto [groups, err] = os::Getgroups();
+            for (std::size_t k = 0; k < groups.size(); ++k) out += (k ? " " : "") + std::to_string(groups[k]);
+            out += "\n";
+        } else return 2;
+        return 0;
+    }
+    if (c == "pwd") {
+        auto [wd, err] = os::Getwd();
+        out += wd.str() + "\n";
+        return 0;
+    }
+    if (c == "env") {
+        for (const auto& e : os::Environ()) out += e.str() + "\n";
+        return 0;
+    }
+    if (c == "exit") return arg(1).empty() ? 0 : std::stoi(arg(1));
+    // A program of the image's, by its path.
+    if (c.find('/') != std::string::npos) {
+        std::vector<gopp::string> rest;
+        for (std::size_t k = 1; k < a.size(); ++k) rest.push_back(gopp::string(a[k]));
+        auto cmd = gopp::os::exec::Command(c, std::span<const gopp::string>(rest));
+        auto [o, err] = cmd->CombinedOutput();
+        out += std::string(gopp::asStringView(o));
+        if (err) return cmd->ProcessState ? cmd->ProcessState->ExitCode() : 127;
+        return 0;
+    }
+    // The test program's own commands, such as fetch.
+    return run(a);
+}
+
+// sh -c <script>: runs commands of the shell's grammar this test program
+// knows: lists with &&, || and ;, and > and >> redirections.
+int fakeSh(int argc, char** argv) {
+    std::string script;
+    for (int k = 1; k < argc; ++k) {
+        std::string s = argv[k];
+        if (s.starts_with("-") && s.find('c') != std::string::npos && k + 1 < argc) {
+            script = argv[k + 1];
+            break;
+        }
+    }
+    std::vector<std::string> words = shWords(script);
+    int status = 0;
+    std::string op = ";";
+    for (std::size_t k = 0; k < words.size();) {
+        std::vector<std::string> cmd;
+        std::string redirect, mode;
+        while (k < words.size() && words[k] != "&&" && words[k] != "||" && words[k] != ";") {
+            if ((words[k] == ">" || words[k] == ">>") && k + 1 < words.size()) {
+                mode = words[k];
+                redirect = words[k + 1];
+                k += 2;
+                continue;
+            }
+            cmd.push_back(words[k++]);
+        }
+        std::string next = k < words.size() ? words[k++] : ";";
+        const bool skip = (op == "&&" && status != 0) || (op == "||" && status == 0);
+        op = next;
+        if (skip || cmd.empty()) continue;
+        std::string printed;
+        status = shCommand(cmd, printed);
+        if (redirect.empty()) {
+            out(printed);
+        } else {
+            auto [f, err] = os::OpenFile(redirect, os::O_WRONLY_ | os::O_CREATE_ | (mode == ">>" ? os::O_APPEND_ : os::O_TRUNC_), 0644);
+            if (err) {
+                status = fail("sh: " + redirect, err);
+                continue;
+            }
+            f->WriteString(printed);
+            f->Close();
+        }
+        if (cmd[0] == "exit") return status;
+    }
+    return status;
+}
+
 }  // namespace
 
 std::optional<int> HelperMain(int argc, char** argv) {
+    // As /bin/sh of the images the tests of Dockerfile RUN steps build on
+    // (DOCKER-004).
+    if (argc >= 1 && Base(argv[0]) == "sh") return fakeSh(argc, argv);
     if (argc >= 1 && (Base(argv[0]) == "rustc" || Base(argv[0]) == "cargo")) return fakeRust(argc, argv);
     if (argc >= 1 && (Base(argv[0]) == "fake-clang++" || Base(argv[0]) == "fake-clang" || Base(argv[0]) == "fake-cross-clang++" ||
                       Base(argv[0]) == "fake-cross-clang" || Base(argv[0]) == "logged-clang++" || Base(argv[0]) == "logged-clang")) {

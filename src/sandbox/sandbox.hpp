@@ -44,6 +44,38 @@ private:
     std::function<void()> kill_;
 };
 
+// A mount of a Dockerfile RUN step (DOCKER-004 rule 7), over the image's
+// file system and never part of the step's layer.
+struct StepMount {
+    std::string kind;    // bind, tmpfs, secret or cache
+    std::string target;  // absolute, in the image
+    // bind, secret and cache: the file or directory of the machine shown at
+    // target; for a bind of a stage's or an image's files, "" and layers.
+    std::string source;
+    std::vector<std::string> layers;  // bind: layers unpacked as its source
+    bool rw = false;     // bind: writable, its writes discarded; cache: always
+    std::string size;    // tmpfs
+    // secret: the owner and mode of the file; cache: of its directory when
+    // it is new (-1 for the default 0755).
+    int uid = 0, gid = 0, mode = -1;
+};
+
+// A Dockerfile RUN step (DOCKER-004, ADR-0022): the command runs as the
+// image's user in a user namespace whose ids 0 to 65535 map to the user's
+// subordinate ids, on an overlay of the image's layers, and what it changes
+// becomes the step's layer.
+struct ImageStep {
+    std::vector<std::string> layers;  // the image's layers before the step, in order (tar files)
+    // An empty directory of the machine, where the layers are unpacked and
+    // the overlay's directories are; removed by the sandbox when it ends.
+    std::string dir;
+    std::string layer;     // where the step's layer is written, if the command exits with 0
+    std::string user;      // as USER gives it: <user>[:<group>], by name or id; "" for root
+    long subuid = 0, subgid = 0;  // the first of the 65536 subordinate ids of each
+    std::string newuidmap, newgidmap;  // the programs that write the maps
+    std::vector<StepMount> mounts;
+};
+
 struct Spec {
     std::vector<std::string> argv;  // argv[0] is found on the sandbox's PATH if it has no directory
     std::vector<std::pair<std::string, std::string>> env;  // the whole environment (SANDBOX-001)
@@ -90,6 +122,12 @@ struct Spec {
     // it, and nothing of the machine's root is shown but the mounts (no
     // system files of the machine, such as /etc/ld.so.cache).
     std::string root = {};
+    // A Dockerfile RUN step (DOCKER-004): the image's layers are the root,
+    // writable through an overlay, instead of an empty root or root; mounts,
+    // tmp and home aren't shown, and with network only /etc/resolv.conf and
+    // /etc/hosts of the machine are, over the image's. argv[0] is found on
+    // the PATH of env inside the image.
+    std::optional<ImageStep> step = {};
 };
 
 // The files a job with network access may read besides its mounts, for

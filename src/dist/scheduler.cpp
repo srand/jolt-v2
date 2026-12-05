@@ -784,7 +784,13 @@ std::set<std::string> Scheduler::eligible(const Build& b, const Job& j) const {
         if (!w.connection || w.draining) continue;
         if (!j.only_on.empty() && id != j.only_on) continue;
         const auto& r = w.reg;
-        if (!r.Platform || str(r.Platform->Os) != j.os || str(r.Platform->Arch) != j.arch) continue;
+        // A Dockerfile RUN step: only on a worker that can run one, of its
+        // platform or emulating it (DOCKER-004 rules 4 and 11).
+        const bool step = j.description && j.description->Influences && str(j.description->Influences->Kind) == "oci.run";
+        if (step && !r.OciRun) continue;
+        bool emulates = false;
+        for (std::size_t k = 0; step && k < r.EmulatedPlatforms.size(); ++k) emulates = emulates || str(r.EmulatedPlatforms[k]) == j.os + "/" + j.arch;
+        if (!r.Platform || ((str(r.Platform->Os) != j.os || str(r.Platform->Arch) != j.arch) && !emulates)) continue;
         if (static_cast<std::int64_t>(capacity(r)) < j.cpus) continue;
         if (static_cast<std::int64_t>(r.TotalMemory) < j.memory) continue;
         // A job that needs a Nix environment: only workers with Nix that
@@ -1011,8 +1017,18 @@ std::string Scheduler::noWorkerError(const Build& b, const Job& j) const {
         caps = std::format(" and the capabilities {}", all);
         if (!missing.empty()) caps += std::format(", and no registered worker offers {}", missing);
     }
-    return std::format("{}: no registered worker could run it within {} s: it needs {}/{}{}{}{}{}", j.name,
-                       std::chrono::duration_cast<std::chrono::seconds>(config_.no_worker_wait).count(), j.os, j.arch, toolchain, nix, caps, memory);
+    // A Dockerfile RUN step: a worker that runs them, of its platform or
+    // emulating it (DOCKER-004 rules 4 and 11).
+    std::string step;
+    if (j.description && j.description->Influences && str(j.description->Influences->Kind) == "oci.run") {
+        bool any = false;
+        for (const auto& [id, w] : workers_) any = any || w.reg.OciRun;
+        step = any ? std::string(", natively or emulated, on a worker that runs Dockerfile RUN steps")
+                   : std::string(", on a worker that runs Dockerfile RUN steps, and no registered worker does: RUN needs newuidmap, newgidmap and a "
+                                 "subordinate uid range");
+    }
+    return std::format("{}: no registered worker could run it within {} s: it needs {}/{}{}{}{}{}{}", j.name,
+                       std::chrono::duration_cast<std::chrono::seconds>(config_.no_worker_wait).count(), j.os, j.arch, step, toolchain, nix, caps, memory);
 }
 
 void Scheduler::assign(Clock::time_point now) {

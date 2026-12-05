@@ -3147,6 +3147,50 @@ requirements:
         ref: tests/acceptance/oci_test.cpp#OciBuildTest.DOCKER003_S08_ATaskBuildsAnImageAndPushesItWithoutAResult
       - kind: acceptance
         ref: tests/acceptance/oci_test.cpp#OciTest.DOCKER003_S09_ATaskPullsAnImageAndPushesItToAnotherRegistry
+  # DOCKER-004 (ADR-0022): each RUN step is an oci.run job; the sandbox's
+  # init is root of a user namespace that newuidmap and newgidmap map onto
+  # the user (0) and the subordinate range (1 to 65536); the step's command
+  # runs in a nested namespace whose 0 to 65535 are those 65536 ids, on an
+  # overlay (userxattr) of the layers unpacked with their owners. Each
+  # oci.run job unpacks the layers before its step itself, in its staging
+  # directory, instead of ADR-0022's shared unpacked layer per digest.
+  # Cache mounts whose sharing is private wait for each other as locked
+  # ones do. The tests' images are made of the test program, cut at its
+  # last loadable segment, as /bin/sh (a shell of a few commands,
+  # tests/sandbox/helper.cpp), and an aarch64 program of a few
+  # instructions; the RUN tests skip, naming why, without newuidmap,
+  # newgidmap and a subordinate range (as in jolt.verify's sandbox), and
+  # S11 without a binfmt_misc emulator for linux/arm64.
+  - id: DOCKER-004
+    implementation:
+      - src/oci/build.hpp
+      - src/oci/build.cpp
+      - src/oci/run.hpp
+      - src/oci/run.cpp
+      - src/oci/oci.cpp
+      - src/sandbox/sandbox.hpp
+      - src/sandbox/linux.cpp
+      - src/dsl/rules.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+      - src/engine/machine.hpp
+      - src/engine/session.hpp
+      - src/engine/session.cpp
+      - src/dist/scheduler.cpp
+      - src/dist/worker.cpp
+      - third_party/go++/x/sys/src/unix_linux.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/oci_test.cpp#OciRunTest.DOCKER004
+      - kind: unit
+        ref: tests/oci/oci_test.cpp#DOCKER004
+      - kind: integration
+        ref: tests/dist/scheduler_test.cpp#SchedulerDOCKER004
+      - kind: contract
+        ref: tests/dist/contract_test.cpp#ContractDOCKER004.WorkersReportRunStepsAndEmulatedPlatforms
+      # DOCKER-001 S13 as amended: RUN --network=host is the error.
+      - kind: acceptance
+        ref: tests/acceptance/oci_test.cpp#OciBuildTest.DOCKER001_S13_AnInstructionOutsideTheStableSyntaxIsAnEvaluationError
   - id: PATCH-001
     implementation:
       - src/patch/patch.hpp

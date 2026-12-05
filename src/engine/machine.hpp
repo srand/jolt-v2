@@ -55,6 +55,14 @@ struct Machine {
     std::string device_locks_dir;
     // The KVM device (SANDBOX-005); tests name a path that doesn't exist.
     std::string kvm = "/dev/kvm";
+    // What Dockerfile RUN steps need (DOCKER-004 rules 4 and 11): the
+    // subordinate id files, the binfmt_misc directory whose emulators run
+    // other platforms' programs, and the PATH newuidmap and newgidmap are
+    // found on (this process's if unset). Tests give their own.
+    std::string subuid_file = "/etc/subuid";
+    std::string subgid_file = "/etc/subgid";
+    std::string binfmt_dir = "/proc/sys/fs/binfmt_misc";
+    std::optional<std::string> path;
 };
 
 // The one place of the machine where device locks are, whatever TMPDIR:

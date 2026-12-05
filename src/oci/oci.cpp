@@ -655,13 +655,13 @@ std::optional<std::string> WriteArchive(const std::string& archive, const Docume
 
 // ---- fields and references
 
-bool IsPrimitive(const std::string& kind) { return kind == "oci.pull" || kind == "oci.push" || kind == "oci.build"; }
+bool IsPrimitive(const std::string& kind) { return kind == "oci.pull" || kind == "oci.push" || kind == "oci.build" || kind == "oci.run"; }
 
 bool NeverCached(const std::string& kind) { return kind == "oci.push"; }
 
 const std::vector<FieldDecl>& Fields(const std::string& kind) {
     if (kind == "oci.pull") return pullFields;
-    if (kind == "oci.build") return BuildFields();
+    if (kind == "oci.build" || kind == "oci.run") return BuildFields();
     if (kind == "oci.push") return pushFields;
     return noFields;
 }
@@ -770,7 +770,7 @@ std::vector<std::vector<std::string>> PullInfluences(const PullJob& j) {
 }
 
 std::variant<cxx::Command, std::string> Translate(const std::string& kind, const cxx::FieldValues& fields, const cxx::Context& ctx) {
-    if (kind == "oci.build") return TranslateBuild(fields, ctx);  // DOCKER-001
+    if (kind == "oci.build" || kind == "oci.run") return TranslateBuild(fields, ctx);  // DOCKER-001, DOCKER-004
     cxx::Command c;
     if (kind == "oci.pull") {
         auto j = CheckPull(fields, ctx.task_name, ctx.target_os + "/" + ctx.target_arch);

@@ -201,18 +201,71 @@ oci::BuildJob buildJob(std::map<std::string, std::string> args = {}, std::string
 
 }  // namespace
 
-TEST(DOCKER001, S13_RunIsAnErrorNamingItsLine) {
-    auto p = oci::PlanBuild("FROM busybox:1.36\n# a comment\nRUN apk add curl\n", buildJob(), {"busybox:1.36"});
+TEST(DOCKER001, S13_RunNetworkHostIsAnErrorNamingItsLine) {
+    auto p = oci::PlanBuild("FROM busybox:1.36\n# a comment\nRUN --network=host wget -O /x https://files.example/x\n", buildJob(), {"busybox:1.36"});
     auto* e = std::get_if<oci::DockerfileError>(&p);
     ASSERT_TRUE(e);
     EXPECT_EQ(e->line, 3);
-    EXPECT_NE(e->message.find("RUN isn't supported"), std::string::npos) << e->message;
+    EXPECT_NE(e->message.find("--network=host"), std::string::npos) << e->message;
 }
 
 TEST(DOCKER001, RunInAStageThatIsntBuiltIsNoError) {
     auto p = oci::PlanBuild("FROM busybox:1.36 AS tools\nRUN make\nFROM scratch\nCOPY a /a\n", buildJob(), {"busybox:1.36"});
     ASSERT_TRUE(std::get_if<oci::Plan>(&p)) << std::get<oci::DockerfileError>(p).message;
     EXPECT_EQ(std::get<oci::Plan>(p).built, (std::vector<std::size_t>{1}));
+    EXPECT_TRUE(std::get<oci::Plan>(p).runs.empty());
+}
+
+// DOCKER-004: each RUN of a built stage is a step of the plan, with what it
+// reads; its flags are parsed.
+TEST(DOCKER004, S01_EachRunIsAStepOfThePlan) {
+    auto p = oci::PlanBuild("FROM busybox:1.36\nRUN useradd -m builder\nCOPY hello.sh /usr/local/bin/hello\nRUN chmod 755 /usr/local/bin/hello\n", buildJob(),
+                            {"busybox:1.36"});
+    ASSERT_TRUE(std::get_if<oci::Plan>(&p)) << std::get<oci::DockerfileError>(p).message;
+    const oci::Plan& plan = std::get<oci::Plan>(p);
+    ASSERT_EQ(plan.runs.size(), 2u);
+    EXPECT_EQ(plan.runs[0].line, 2);
+    EXPECT_EQ(plan.runs[0].index, 0u);
+    EXPECT_EQ(plan.runs[1].line, 4);
+    EXPECT_EQ(plan.runs[0].images, (std::vector<std::string>{"busybox:1.36"}));
+    EXPECT_EQ(oci::RunOutput(plan, plan.runs[1]), "run-0-line4.layer.tar");
+    // The first step reads no file of the context; the second reads the
+    // COPY's.
+    std::vector<std::string> listing = {"hello.sh", "other"};
+    auto first = oci::ContextFiles(plan, listing, 0, 0);
+    ASSERT_TRUE(std::get_if<std::vector<std::string>>(&first));
+    EXPECT_TRUE(std::get<std::vector<std::string>>(first).empty());
+    auto second = oci::ContextFiles(plan, listing, 0, 2);
+    EXPECT_EQ(std::get<std::vector<std::string>>(second), (std::vector<std::string>{"hello.sh"}));
+}
+
+TEST(DOCKER004, ParseRunFlagsAndMounts) {
+    auto r = oci::ParseRun("--network=none --mount=type=cache,target=/var/cache/apt,sharing=locked apt-get update", {});
+    ASSERT_TRUE(std::get_if<oci::RunStep>(&r)) << std::get<std::string>(r);
+    const auto& s = std::get<oci::RunStep>(r);
+    EXPECT_EQ(s.network, "none");
+    ASSERT_EQ(s.mounts.size(), 1u);
+    EXPECT_EQ(s.mounts[0].type, "cache");
+    EXPECT_EQ(s.mounts[0].id, "/var/cache/apt");
+    EXPECT_EQ(s.mounts[0].sharing, "locked");
+    EXPECT_FALSE(s.exec);
+    EXPECT_EQ(s.script, "apt-get update");
+    auto x = oci::ParseRun("[\"/bin/arch\", \"-x\"]", {});
+    ASSERT_TRUE(std::get_if<oci::RunStep>(&x));
+    EXPECT_TRUE(std::get<oci::RunStep>(x).exec);
+    EXPECT_EQ(std::get<oci::RunStep>(x).argv, (std::vector<std::string>{"/bin/arch", "-x"}));
+    auto secret = oci::ParseRun("--mount=type=secret,id=npmrc cat /run/secrets/npmrc", {});
+    ASSERT_TRUE(std::get_if<oci::RunStep>(&secret));
+    EXPECT_EQ(std::get<oci::RunStep>(secret).mounts[0].target, "/run/secrets/npmrc");
+}
+
+TEST(DOCKER004, S08_AnSshMountIsAnError) {
+    auto r = oci::ParseRun("--mount=type=ssh git clone git@example.org:x.git", {});
+    ASSERT_TRUE(std::get_if<std::string>(&r));
+    EXPECT_NE(std::get<std::string>(r).find("ssh"), std::string::npos) << std::get<std::string>(r);
+    auto u = oci::ParseRun("--mount=type=bind,target=/x,colour=red true", {});
+    ASSERT_TRUE(std::get_if<std::string>(&u));
+    EXPECT_NE(std::get<std::string>(u).find("colour"), std::string::npos) << std::get<std::string>(u);
 }
 
 TEST(DOCKER001, S05_AFromNothingProvidesNamesItsLine) {

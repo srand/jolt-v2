@@ -367,6 +367,19 @@ TEST(ContractDIST005, S23_DerivationsAreSplitInBatchesBelowTheLimitInTheirOrder)
     EXPECT_NE(std::get<std::string>(err).find("big.drv"), std::string::npos);
 }
 
+// DOCKER-004: workers report whether they run Dockerfile RUN steps and the
+// platforms they emulate (RegisterWorker fields 15 and 16).
+TEST(ContractDOCKER004, WorkersReportRunStepsAndEmulatedPlatforms) {
+    pb::WorkerEvent r;
+    r.Register = gopp::make_ptr<pb::RegisterWorker>();
+    r.Register->OciRun = true;
+    r.Register->EmulatedPlatforms = gopp::append(gopp::slice<gopp::string>{}, gopp::string("linux/arm64"));
+    auto rb = throughTheWire(r);
+    EXPECT_TRUE(rb.Register->OciRun);
+    ASSERT_EQ(rb.Register->EmulatedPlatforms.size(), 1u);
+    EXPECT_EQ(std::string(rb.Register->EmulatedPlatforms[0]), "linux/arm64");
+}
+
 TEST(ContractDIST005, WorkersReportNixAndTheirStorePathsAndWhatTheyCouldntRealise) {
     pb::WorkerEvent r;
     r.Register = gopp::make_ptr<pb::RegisterWorker>();

@@ -3,7 +3,10 @@
 // daemon or command. It executes FROM, COPY, ADD and the instructions that
 // set the image's configuration, writing each COPY and ADD as one layer
 // with sorted entries and every time 0, so that the same inputs give the
-// same digest on any machine. RUN isn't supported yet.
+// same digest on any machine. Each RUN step is a job of its own, oci.run
+// (DOCKER-004, ADR-0022), which runs its command in Jolt's sandbox on the
+// stage's file system as it is before the step and gives the step's layer;
+// the stage's oci.build job assembles the layers in the Dockerfile's order.
 #pragma once
 
 #include "cxx/primitives.hpp"
@@ -40,6 +43,12 @@ struct BuildJob {
     // a stage, the job builds every stage the target needs.
     std::optional<std::size_t> stage;
     std::map<std::size_t, dsl::Value> stage_inputs;
+    // An oci.run job's step: the index of its RUN among the stage's
+    // instructions (the field run), and the layers of the stage's earlier
+    // RUN steps, by their instructions' indexes (run_layers); the stage's
+    // oci.build job has every RUN step's layer in run_layers (DOCKER-004).
+    std::optional<std::size_t> run;
+    std::map<std::size_t, dsl::Value> run_layers;
 };
 
 // Whether a workspace path is a file, or a directory.
@@ -69,6 +78,35 @@ struct Instruction {
     std::string args;     // continuation lines joined
 };
 
+// A mount of a RUN step (DOCKER-004 rule 7).
+struct RunMount {
+    std::string type;    // bind, tmpfs, secret or cache
+    std::string target;  // absolute in the image; "" for a secret given only as env
+    std::string from;    // bind: "" for the context, else a stage or an image
+    std::string source;  // bind: below from; "." by default
+    bool rw = false;     // bind: writable, its writes discarded
+    std::string size;    // tmpfs: as mount(8)'s size=, "" for the default
+    std::string id;      // secret, cache (the target by default)
+    std::string env;     // secret: the variable that holds its value
+    bool required = false;           // secret
+    std::string sharing = "shared";  // cache: shared, private or locked
+    std::optional<int> mode, uid, gid;  // cache
+};
+
+// A RUN instruction, parsed: its flags and its command, the exec form's
+// argv or the shell form's text, which the SHELL in effect runs.
+struct RunStep {
+    std::vector<RunMount> mounts;
+    std::string network;  // "", "default" or "none"
+    bool exec = false;
+    std::vector<std::string> argv;
+    std::string script;
+};
+
+// The RUN instruction's args, with variables in its flags expanded from
+// vars; or why it can't be run, naming the flag, option or mount type.
+std::variant<RunStep, std::string> ParseRun(const std::string& args, const std::map<std::string, std::string>& vars);
+
 struct Stage {
     int line = 0;
     std::string from;  // as written, before substitution
@@ -88,8 +126,22 @@ struct Plan {
         int line = 0;
         std::string pattern;  // relative to the context
         std::size_t stage = 0;
+        std::size_t index = 0;  // the instruction's, in its stage
+        bool mount = false;     // a RUN step's bind mount, which only its oci.run job reads
     };
     std::vector<Source> sources;
+    // Each RUN step of a built stage, in order (DOCKER-004): its stage,
+    // instruction and line, the secrets it mounts, and the stages and images
+    // it reads (its stage's FROM, the COPY --from before it and its mounts').
+    struct Run {
+        std::size_t stage = 0;
+        std::size_t index = 0;
+        int line = 0;
+        std::vector<std::string> secrets;
+        std::vector<std::size_t> stages;
+        std::vector<std::string> images;
+    };
+    std::vector<Run> runs;
     // Each built stage's dependency images, and the stages it reads (FROM
     // and COPY --from).
     std::map<std::size_t, std::vector<std::string>> stage_images;
@@ -109,9 +161,19 @@ std::variant<Plan, DockerfileError> PlanBuild(const std::string& text, const Bui
 // relative to the context, sorted, from listing (every file below the
 // context, relative to it, sorted); an error names the line of a source
 // that matches nothing.
-// With stage, only the sources of that stage.
+// With stage, only the sources of that stage; with step, the index of a RUN
+// of it, only the COPY and ADD sources before it and the step's own bind
+// mounts' (its oci.run job's, DOCKER-004). Without step, no bind mount's.
 std::variant<std::vector<std::string>, DockerfileError> ContextFiles(const Plan& plan, const std::vector<std::string>& listing,
-                                                                     std::optional<std::size_t> stage = std::nullopt);
+                                                                     std::optional<std::size_t> stage = std::nullopt,
+                                                                     std::optional<std::size_t> step = std::nullopt);
+
+// The RUN step of a stage at an instruction index, if there is one.
+const Plan::Run* RunAt(const Plan& plan, std::size_t stage, std::size_t index);
+
+// An oci.run job's output, relative to ${out}: the step's layer, an
+// uncompressed tar.
+std::string RunOutput(const Plan& plan, const Plan::Run& run);
 
 // Its outputs, relative to ${out}: for the target stage, the archive
 // <task>.oci.tar (with .gz when compressed) or the directory rootfs/, then
@@ -133,12 +195,40 @@ struct BuildInput {
     // The job's outputs, as BuildOutputs gave them when it was declared:
     // their names carry the task's, which a worker doesn't know (DIST-001).
     std::vector<std::string> outputs;
+    // The layers of the stage's RUN steps, by their instructions' indexes
+    // (DOCKER-004): those before an oci.run job's step, every one for the
+    // stage's oci.build job.
+    std::map<std::size_t, std::string> runs;
 };
 
 // Assembles the image: writes the archive (or rootfs/) and the digest
 // file into in.out, and returns the files written, relative to in.out, or
 // an error naming the Dockerfile's line.
 std::variant<std::vector<std::string>, DockerfileError> Build(const BuildJob& job, const Plan& plan, const BuildInput& in);
+
+// The stage's state before a RUN step (DOCKER-004): its layers, in order,
+// and what the step's command sees of the configuration.
+struct StepState {
+    std::vector<std::string> layers;  // tar files, gzip-compressed or not
+    std::vector<std::pair<std::string, std::string>> env;  // ENV, then the ARGs ENV doesn't set
+    std::string workdir;              // "/" if unset
+    std::string user;                 // as USER wrote it; "" for root
+    std::vector<std::string> shell;   // SHELL, ["/bin/sh", "-c"] by default
+    RunStep step;                     // the RUN instruction
+    // The layers of the stages and images its bind mounts read, by the
+    // name a mount's from gives.
+    std::map<std::string, std::vector<std::string>> mounted;
+};
+
+// What the stage of an oci.run job is before its step, from its base image,
+// its earlier instructions and the layers of its earlier RUN steps
+// (in.runs); in.outputs isn't used.
+std::variant<StepState, DockerfileError> PrepareStep(const BuildJob& job, const Plan& plan, const BuildInput& in);
+
+// The variables in effect for a RUN step whose fingerprint they are part
+// of: the build args its stage's ARGs and the global ARGs declare, with
+// their values (DOCKER-004 rule 8).
+std::vector<std::pair<std::string, std::string>> StepArgs(const BuildJob& job, const Plan& plan, std::size_t stage, std::size_t index);
 
 // An image unpacked as the root file system that a configuration's jobs
 // run in (SANDBOX-008).

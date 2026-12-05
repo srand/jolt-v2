@@ -54,6 +54,7 @@ struct JobSpec {
     // job's go and a rust job's rust toolchain (JobDescription.toolchains,
     // DIST-001).
     std::vector<char> more = {};
+    std::string kind = "cxx.compile";  // JobInfluences.kind
 };
 
 // The identity of a build's Nix environment (DIST-005).
@@ -233,7 +234,7 @@ struct Sim {
         d->Platform->Os = j.os;
         d->Platform->Arch = j.arch;
         d->Influences = gopp::make_ptr<pb::JobInfluences>();
-        d->Influences->Kind = "cxx.compile";
+        d->Influences->Kind = j.kind;
         d->Influences->Task = "lib";
         d->Execution = gopp::make_ptr<pb::JobExecution>();
         d->Execution->Resources = gopp::make_ptr<pb::Resources>();
@@ -1628,4 +1629,65 @@ TEST(SchedulerSANDBOX008, AJobInAnImageIsPlacedByItsExecutionPlatformOnly) {
     sim.tick();
     EXPECT_TRUE(sim.assigned("w1").empty());
     EXPECT_EQ(sim.state(b, 2), pb::JobState::READY);
+}
+
+// ---- DOCKER-004: oci.run jobs go only to workers that run Dockerfile RUN
+// steps (RegisterWorker.oci_run), of the step's platform or emulating it
+// (RegisterWorker.emulated_platforms); with none, the job fails after the
+// no-worker wait, naming it.
+
+namespace {
+
+void runWorker(Sim& sim, const std::string& id, bool ociRun, std::vector<std::string> emulated = {}) {
+    auto r = sim.reg(id);
+    r.OciRun = ociRun;
+    for (const auto& p : emulated) r.EmulatedPlatforms = gopp::append(std::move(r.EmulatedPlatforms), gopp::string(p));
+    auto out = sim.connectWorker(std::move(r));
+    ASSERT_TRUE(out.status.ok()) << out.status.message;
+}
+
+}  // namespace
+
+TEST(SchedulerDOCKER004, ARunStepGoesOnlyToAWorkerThatRunsThem) {
+    Sim sim;
+    runWorker(sim, "w1", false);
+    runWorker(sim, "w2", true);
+    const auto b = buildId('1');
+    sim.open(b);
+    ASSERT_TRUE(sim.submit(b, {{.id = 1, .name = "app.image oci.run 0 line 2", .kind = "oci.run"}}).ok());
+    sim.tick();
+    EXPECT_TRUE(sim.assigned("w1").empty());
+    auto on2 = sim.assigned("w2");
+    ASSERT_EQ(on2.size(), 1u);
+    EXPECT_EQ(str(on2[0].Description->Name), "app.image oci.run 0 line 2");
+}
+
+TEST(SchedulerDOCKER004, AForeignPlatformsStepGoesToAWorkerThatEmulatesIt) {
+    Sim sim;
+    runWorker(sim, "w1", true);
+    runWorker(sim, "w2", true, {"linux/arm64"});
+    runWorker(sim, "w3", false, {"linux/arm64"});
+    const auto b = buildId('1');
+    sim.open(b);
+    ASSERT_TRUE(sim.submit(b, {{.id = 1, .arch = "arm64", .name = "app.image oci.run 0 line 2", .kind = "oci.run"}}).ok());
+    sim.tick();
+    EXPECT_TRUE(sim.assigned("w1").empty());
+    EXPECT_TRUE(sim.assigned("w3").empty());
+    EXPECT_EQ(sim.assigned("w2").size(), 1u);
+}
+
+TEST(SchedulerDOCKER004, ARunStepNoWorkerCanRunFailsNamingIt) {
+    Sim sim;
+    runWorker(sim, "w1", false);
+    const auto b = buildId('1');
+    sim.open(b);
+    ASSERT_TRUE(sim.submit(b, {{.id = 1, .name = "app.image oci.run 0 line 2", .kind = "oci.run"}}).ok());
+    sim.events(b);
+    sim.tick(60s);
+    auto f = finished(sim.events(b));
+    ASSERT_EQ(f.size(), 1u);
+    EXPECT_EQ(f[0].State, pb::JobState::FAILED);
+    std::string err = str(f[0].Error);
+    EXPECT_TRUE(contains(err, "app.image oci.run 0 line 2")) << err;
+    EXPECT_TRUE(contains(err, "subordinate uid range")) << err;
 }

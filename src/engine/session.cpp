@@ -505,6 +505,10 @@ public:
             m->environment = opts_.environment;
             m->device_locks_dir = opts_.device_locks_dir;
             if (opts_.kvm_device) m->kvm = *opts_.kvm_device;
+            if (opts_.subuid_file) m->subuid_file = *opts_.subuid_file;
+            if (opts_.subgid_file) m->subgid_file = *opts_.subgid_file;
+            if (opts_.binfmt_dir) m->binfmt_dir = *opts_.binfmt_dir;
+            m->path = opts_.machine_path;
             machine_ = std::move(m);
         }
         cpus_ = std::make_unique<CpuSlots>(opts_.cpu_slots_dir.empty() ? CpuSlots::DefaultDir() : opts_.cpu_slots_dir,
@@ -1771,6 +1775,15 @@ private:
         desc.task_instance = instance;
         desc.configuration = req.config->name;
         std::tie(desc.os, desc.arch) = platformOf(*req.config);
+        // A RUN step runs where its image's platform runs, natively or
+        // emulated (DOCKER-004 rule 11).
+        if (req.job && req.job->kind == "oci.run" && req.job->fields.contains("platform")) {
+            const std::string p = req.job->fields.at("platform").Plain();
+            if (auto slash = p.find('/'); slash != std::string::npos) {
+                desc.os = p.substr(0, slash);
+                desc.arch = p.substr(slash + 1, p.find('/', slash + 1) == std::string::npos ? std::string::npos : p.find('/', slash + 1) - slash - 1);
+            }
+        }
         desc.is_compile = r.base.has_value();
         desc.fingerprint = r.base ? *r.base : r.fingerprint;
         desc.influences = *r.influences;
@@ -3330,6 +3343,11 @@ private:
             if (job.kind == "oci.build" && job.fields.contains("stage_label")) {
                 label = job.fields.at("stage_label").Plain();
                 d.req.name = std::format("{} oci.build {}", name, label);
+            }
+            // An oci.run job by its stage and the Dockerfile's line (DOCKER-004).
+            if (job.kind == "oci.run" && job.fields.contains("stage_label") && job.fields.contains("run_line")) {
+                label = std::format("{} line {}", job.fields.at("stage_label").Plain(), job.fields.at("run_line").i);
+                d.req.name = std::format("{} oci.run {}", name, label);
             }
             if (job.kind == "oci.push" && job.fields.contains("archive")) {
                 label = fileName(job.fields.at("archive").text);

@@ -570,6 +570,9 @@ private:
     // An oci.build job, which assembles an image without a command
     // (DOCKER-001), with the request's paths relative to root.
     RunResult runOciBuild(const RunRequest& req, const std::string& root);
+    // A Dockerfile RUN step (DOCKER-004): its command in the sandbox, on the
+    // stage's file system before it, and what it changed as its layer.
+    RunResult runOciRun(const RunRequest& req, const std::string& root);
     // The candidate headers of a cmake.edge job with a depfile (CMAKE-002,
     // IDENT-002): the files of srcdir and of the configure job's artifact,
     // by their keys in include records, once per srcdir and configure job.

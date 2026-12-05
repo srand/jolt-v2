@@ -3,6 +3,7 @@
 #include "cache/links.hpp"
 #include "dsl/eval.hpp"
 #include "oci/layout.hpp"
+#include "oci/run.hpp"
 
 #include <gopp/archive/tar.hpp>
 #include <gopp/compress/gzip.hpp>
@@ -425,6 +426,145 @@ void stageArg(const std::string& args, const BuildJob& job, const Vars& globals,
 
 const std::vector<FieldDecl>& BuildFields() { return buildFields; }
 
+namespace {
+
+// A RUN --mount's value: comma-separated options, key=value or a bare
+// boolean (DOCKER-004 rule 7).
+std::variant<RunMount, std::string> parseMount(const std::string& value) {
+    RunMount m;
+    m.type = "bind";
+    std::vector<std::pair<std::string, std::optional<std::string>>> opts;
+    for (std::size_t k = 0; k <= value.size();) {
+        std::size_t comma = value.find(',', k);
+        if (comma == std::string::npos) comma = value.size();
+        std::string part = trim(value.substr(k, comma - k));
+        k = comma + 1;
+        if (part.empty()) continue;
+        auto eq = part.find('=');
+        std::string key = lower(trim(part.substr(0, eq)));
+        std::optional<std::string> v;
+        if (eq != std::string::npos) {
+            std::string x = trim(part.substr(eq + 1));
+            if (x.size() >= 2 && (x.front() == '"' || x.front() == '\'') && x.back() == x.front()) x = x.substr(1, x.size() - 2);
+            v = x;
+        }
+        if (key == "type") {
+            m.type = v.value_or("");
+            continue;
+        }
+        opts.emplace_back(key, v);
+    }
+    if (m.type == "ssh") {
+        return std::string("RUN --mount=type=ssh isn't supported: Jolt gives a RUN step no SSH agent; fetch what it needs with rule.git and copy it or "
+                           "mount it from the context");
+    }
+    static const std::map<std::string, std::set<std::string>> allowed = {
+        {"bind", {"target", "dst", "destination", "from", "source", "src", "rw", "readwrite"}},
+        {"tmpfs", {"target", "dst", "destination", "size"}},
+        {"secret", {"target", "dst", "destination", "id", "env", "required"}},
+        {"cache", {"target", "dst", "destination", "id", "sharing", "mode", "uid", "gid"}},
+    };
+    auto known = allowed.find(m.type);
+    if (known == allowed.end()) {
+        return std::format("RUN --mount type={} isn't supported: a RUN step mounts bind, tmpfs, secret or cache", m.type);
+    }
+    auto boolean = [](const std::optional<std::string>& v) -> std::optional<bool> {
+        if (!v || *v == "true" || *v == "1") return true;
+        if (*v == "false" || *v == "0") return false;
+        return std::nullopt;
+    };
+    for (const auto& [key, v] : opts) {
+        if (!known->second.contains(key)) return std::format("RUN --mount=type={} option {} isn't supported", m.type, key);
+        auto need = [&]() -> std::optional<std::string> {
+            if (!v || v->empty()) return std::format("RUN --mount=type={} option {} needs a value", m.type, key);
+            return std::nullopt;
+        };
+        if (key == "target" || key == "dst" || key == "destination") {
+            if (auto e = need()) return *e;
+            m.target = *v;
+        } else if (key == "from") {
+            if (auto e = need()) return *e;
+            m.from = *v;
+        } else if (key == "source" || key == "src") {
+            if (auto e = need()) return *e;
+            m.source = *v;
+        } else if (key == "rw" || key == "readwrite" || key == "required") {
+            auto b = boolean(v);
+            if (!b) return std::format("RUN --mount=type={} option {}={} isn't true or false", m.type, key, *v);
+            (key == "required" ? m.required : m.rw) = *b;
+        } else if (key == "size") {
+            if (auto e = need()) return *e;
+            m.size = *v;
+        } else if (key == "id") {
+            if (auto e = need()) return *e;
+            m.id = *v;
+        } else if (key == "env") {
+            if (auto e = need()) return *e;
+            m.env = *v;
+        } else if (key == "sharing") {
+            if (!v || (*v != "shared" && *v != "private" && *v != "locked")) {
+                return std::format("RUN --mount=type=cache option sharing={} isn't shared, private or locked", v.value_or(""));
+            }
+            m.sharing = *v;
+        } else if (key == "mode") {
+            bool octal = v && !v->empty() && v->size() <= 4 && std::all_of(v->begin(), v->end(), [](char x) { return x >= '0' && x <= '7'; });
+            if (!octal) return std::format("RUN --mount=type=cache option mode={} isn't an octal mode", v.value_or(""));
+            m.mode = std::stoi(*v, nullptr, 8);
+        } else if (key == "uid" || key == "gid") {
+            auto n = v ? number(*v) : std::nullopt;
+            if (!n || *n > 65535) return std::format("RUN --mount=type=cache option {}={} isn't a number from 0 to 65535", key, v.value_or(""));
+            (key == "uid" ? m.uid : m.gid) = *n;
+        }
+    }
+    if (m.type == "secret") {
+        if (m.id.empty()) return std::string("RUN --mount=type=secret needs id, the name of the secret");
+        if (m.target.empty() && m.env.empty()) m.target = "/run/secrets/" + m.id;
+    } else if (m.target.empty()) {
+        return std::format("RUN --mount=type={} needs target", m.type);
+    }
+    if (m.type == "bind" && m.source.empty()) m.source = ".";
+    if (m.type == "cache" && m.id.empty()) m.id = m.target;
+    return m;
+}
+
+}  // namespace
+
+std::variant<RunStep, std::string> ParseRun(const std::string& args, const std::map<std::string, std::string>& vars) {
+    RunStep r;
+    std::string rest = trim(args);
+    while (rest.starts_with("--")) {
+        std::size_t sp = rest.find_first_of(" \t");
+        std::string flag = rest.substr(0, sp);
+        rest = sp == std::string::npos ? std::string() : trim(rest.substr(sp));
+        std::size_t eq = flag.find('=');
+        std::string name = flag.substr(2, eq == std::string::npos ? std::string::npos : eq - 2);
+        std::string value = eq == std::string::npos ? std::string() : expand(flag.substr(eq + 1), vars);
+        if (name == "network") {
+            if (value == "host") {
+                return std::string("RUN --network=host isn't supported: a RUN step has the machine's network only when the task grants caps.network to "
+                                   "rule.oci.build (use rule.oci.build { use caps.network })");
+            }
+            if (value != "none" && value != "default") return std::format("RUN --network={} isn't supported: it is none or default", value);
+            r.network = value;
+        } else if (name == "mount") {
+            auto m = parseMount(value);
+            if (auto* e = std::get_if<std::string>(&m)) return *e;
+            r.mounts.push_back(std::get<RunMount>(std::move(m)));
+        } else {
+            return std::format("RUN {} isn't supported", flag.substr(0, eq));
+        }
+    }
+    if (auto a = jsonArray(rest)) {
+        r.exec = true;
+        r.argv = *a;
+        if (r.argv.empty()) return std::string("RUN [] has no command");
+    } else {
+        r.script = rest;
+        if (r.script.empty()) return std::string("RUN needs a command");
+    }
+    return r;
+}
+
 std::variant<BuildJob, FieldError> CheckBuild(const cxx::FieldValues& f, const std::string& task, const std::string& taskDir, const std::string& platform,
                                               bool tagsGiven, const WorkspaceFiles& files,
                                               const std::function<std::string(const std::string&)>& names) {
@@ -485,6 +625,10 @@ std::variant<BuildJob, FieldError> CheckBuild(const cxx::FieldValues& f, const s
     if (const Value* si = get("stage_inputs")) {
         for (const auto& [k, v] : si->entries) j.stage_inputs[static_cast<std::size_t>(std::stoul(k))] = v;
     }
+    if (const Value* r = get("run")) j.run = static_cast<std::size_t>(r->i);
+    if (const Value* rl = get("run_layers")) {
+        for (const auto& [k, v] : rl->entries) j.run_layers[static_cast<std::size_t>(std::stoul(k))] = v;
+    }
     return j;
 }
 
@@ -536,6 +680,17 @@ std::variant<Plan, DockerfileError> PlanBuild(const std::string& text, const Bui
         const Stage& s = plan.stages[k];
         if (auto from = stageNamed(plan.stages, k, expand(s.from, globals))) todo.push_back(*from);
         for (const auto& ins : s.instructions) {
+            // A RUN step's bind mount from an earlier stage (DOCKER-004).
+            if (ins.keyword == "RUN") {
+                auto r = ParseRun(ins.args, globals);
+                if (auto* rs = std::get_if<RunStep>(&r)) {
+                    for (const auto& m : rs->mounts) {
+                        if (m.from.empty()) continue;
+                        if (auto st = stageNamed(plan.stages, k, m.from)) todo.push_back(*st);
+                    }
+                }
+                continue;
+            }
             if (ins.keyword != "COPY") continue;
             auto c = parseCopy(ins.keyword, ins.args, globals);
             if (auto* cp = std::get_if<Copy>(&c); cp && !cp->from.empty()) {
@@ -566,10 +721,41 @@ std::variant<Plan, DockerfileError> PlanBuild(const std::string& text, const Bui
             plan.stage_images[k].push_back(from);
         }
         Vars vars;
-        for (const auto& ins : s.instructions) {
+        // What a RUN step reads so far: the stage's FROM, and the stages of
+        // the COPY --from before it (DOCKER-004 rule 8).
+        std::vector<std::size_t> stepStages = deps;
+        std::vector<std::string> stepImages = plan.stage_images[k];
+        for (std::size_t idx = 0; idx < s.instructions.size(); ++idx) {
+            const Instruction& ins = s.instructions[idx];
             if (ins.keyword == "RUN") {
-                return DockerfileError{ins.line, "RUN isn't supported: Jolt assembles images without running commands in them (ADR-0018); take "
-                                                 "what the image needs from its base image or from files other tasks build"};
+                auto r = ParseRun(ins.args, vars);
+                if (auto* e = std::get_if<std::string>(&r)) return DockerfileError{ins.line, *e};
+                Plan::Run run;
+                run.stage = k;
+                run.index = idx;
+                run.line = ins.line;
+                run.stages = stepStages;
+                run.images = stepImages;
+                for (const auto& m : std::get<RunStep>(r).mounts) {
+                    if (m.type == "secret") run.secrets.push_back(m.id);
+                    if (m.type != "bind") continue;
+                    if (m.from.empty()) {
+                        plan.sources.push_back(Plan::Source{ins.line, m.source, k, idx, true});
+                    } else if (auto st = stageNamed(plan.stages, k, m.from)) {
+                        if (std::find(run.stages.begin(), run.stages.end(), *st) == run.stages.end()) run.stages.push_back(*st);
+                        if (std::find(deps.begin(), deps.end(), *st) == deps.end()) deps.push_back(*st);
+                    } else if (images.contains(m.from)) {
+                        if (std::find(run.images.begin(), run.images.end(), m.from) == run.images.end()) run.images.push_back(m.from);
+                        if (std::find(plan.images.begin(), plan.images.end(), m.from) == plan.images.end()) plan.images.push_back(m.from);
+                        auto& si = plan.stage_images[k];
+                        if (std::find(si.begin(), si.end(), m.from) == si.end()) si.push_back(m.from);
+                    } else {
+                        return DockerfileError{ins.line, std::format("RUN --mount from={} names no earlier stage and no image a dependency provides",
+                                                                     m.from)};
+                    }
+                }
+                plan.runs.push_back(std::move(run));
+                continue;
             }
             if (ins.keyword == "ARG") {
                 stageArg(ins.args, job, globals, vars);
@@ -587,15 +773,15 @@ std::variant<Plan, DockerfileError> PlanBuild(const std::string& text, const Bui
                 if (auto* e = std::get_if<std::string>(&c)) return DockerfileError{ins.line, *e};
                 const Copy& cp = std::get<Copy>(c);
                 if (cp.from.empty()) {
-                    for (const auto& src : cp.sources) plan.sources.push_back(Plan::Source{ins.line, src, k});
-                } else if (auto st = stageNamed(plan.stages, k, cp.from);
-                           st && std::find(deps.begin(), deps.end(), *st) == deps.end()) {
-                    deps.push_back(*st);
+                    for (const auto& src : cp.sources) plan.sources.push_back(Plan::Source{ins.line, src, k, idx, false});
+                } else if (auto st = stageNamed(plan.stages, k, cp.from)) {
+                    if (std::find(deps.begin(), deps.end(), *st) == deps.end()) deps.push_back(*st);
+                    if (std::find(stepStages.begin(), stepStages.end(), *st) == stepStages.end()) stepStages.push_back(*st);
                 }
                 continue;
             }
             if (!configKeywords.contains(ins.keyword)) {
-                return DockerfileError{ins.line, std::format("{} isn't supported: Jolt supports FROM, COPY, ADD, ENV, ARG, LABEL, WORKDIR, USER, "
+                return DockerfileError{ins.line, std::format("{} isn't supported: Jolt supports FROM, RUN, COPY, ADD, ENV, ARG, LABEL, WORKDIR, USER, "
                                                              "ENTRYPOINT, CMD, EXPOSE, VOLUME and STOPSIGNAL",
                                                              ins.keyword)};
             }
@@ -609,11 +795,21 @@ std::string StageLabel(const Plan& plan, std::size_t stage) {
     return name.empty() ? std::to_string(stage) : name;
 }
 
+const Plan::Run* RunAt(const Plan& plan, std::size_t stage, std::size_t index) {
+    for (const auto& r : plan.runs) {
+        if (r.stage == stage && r.index == index) return &r;
+    }
+    return nullptr;
+}
+
+std::string RunOutput(const Plan& plan, const Plan::Run& run) { return std::format("run-{}-line{}.layer.tar", StageLabel(plan, run.stage), run.line); }
+
 std::variant<std::vector<std::string>, DockerfileError> ContextFiles(const Plan& plan, const std::vector<std::string>& listing,
-                                                                     std::optional<std::size_t> stage) {
+                                                                     std::optional<std::size_t> stage, std::optional<std::size_t> step) {
     std::set<std::string> out;
     for (const auto& s : plan.sources) {
         if (stage && s.stage != *stage) continue;
+        if (step ? (s.mount ? s.index != *step : s.index >= *step) : s.mount) continue;
         auto ms = match(s.pattern, listing);
         if (ms.empty()) return DockerfileError{s.line, std::format("the source \"{}\" matches no file of the context", s.pattern)};
         for (const auto& m : ms) out.insert(m.file);
@@ -653,9 +849,27 @@ std::variant<cxx::Command, std::string> TranslateBuild(const cxx::FieldValues& f
         }
     }
     const Plan& pl = std::get<Plan>(plan);
-    auto files = ContextFiles(pl, listing, j.stage);
+    auto files = ContextFiles(pl, listing, j.stage, j.run);
     if (auto* e = std::get_if<DockerfileError>(&files)) return std::format("{}:{}: {}", j.text ? "the Dockerfile" : j.source, e->line, e->message);
     for (const auto& f : std::get<std::vector<std::string>>(files)) c.inputs.push_back(Value::Path(j.context.empty() ? f : j.context + "/" + f));
+    // An oci.run job (DOCKER-004): the images and stages its step reads,
+    // and the layers of the stage's earlier RUN steps.
+    if (j.stage && j.run) {
+        const Plan::Run* r = RunAt(pl, *j.stage, *j.run);
+        if (!r) return std::format("the stage {} has no RUN at instruction {}", StageLabel(pl, *j.stage), *j.run);
+        for (const auto& name : r->images) c.inputs.push_back(j.froms.at(name));
+        for (std::size_t d : r->stages) {
+            auto si = j.stage_inputs.find(d);
+            if (si == j.stage_inputs.end()) return std::format("the stage {} reads the stage {}, whose job isn't declared", StageLabel(pl, *j.stage), StageLabel(pl, d));
+            c.inputs.push_back(si->second);
+        }
+        for (const auto& [idx, v] : j.run_layers) {
+            if (idx < *j.run) c.inputs.push_back(v);
+        }
+        c.outputs = {RunOutput(pl, *r)};
+        return c;
+    }
+    for (const auto& [idx, v] : j.run_layers) c.inputs.push_back(v);
     if (j.stage) {
         if (auto it = pl.stage_images.find(*j.stage); it != pl.stage_images.end()) {
             for (const auto& name : it->second) c.inputs.push_back(j.froms.at(name));
@@ -701,6 +915,7 @@ struct State {
     std::vector<Layer> layers;
     json::Value::array history;
     Vars vars;  // ARG and ENV values its instructions see
+    Vars args;  // the stage's ARG values, which RUN steps see too (DOCKER-004)
     std::string rootfs;  // once materialized, for COPY --from
 };
 
@@ -990,8 +1205,17 @@ Walk walkBelow(const std::string& root, const std::vector<std::string>& parts, s
 // is written, removed or read outside dir. With relative, a link's
 // absolute target is written as the relative target that names the same
 // path counted from dir (CACHE-004: rule.oci.build's extract).
-std::optional<std::string> applyLayer(const Layer& layer, const std::string& dir, bool relative) {
+// With owners (0 or more), the entries keep their owners, uid and gid plus
+// owners, and their whole modes, directories' too, and hard links are hard
+// links: the lower directory of a RUN step, unpacked in its user namespace
+// (DOCKER-004).
+std::optional<std::string> applyLayer(const Layer& layer, const std::string& dir, bool relative, int owners = -1) {
     namespace tar = gopp::tar;
+    auto own = [&](const std::string& path, const tar::Header& h) {
+        if (owners < 0) return;
+        (void)gos::Lchown(path, static_cast<int>(h.Uid) + owners, static_cast<int>(h.Gid) + owners);
+        if (h.Typeflag != tar::TypeSymlink) (void)gos::Chmod(path, modeOf(h.Mode));
+    };
     auto blocked = [&](const std::string& entry, const Walk& w) {
         return std::format("the layer {}: the entry \"{}\" is below the symbolic link \"{}\", {}", layer.digest, entry, w.link, w.why);
     };
@@ -1020,6 +1244,7 @@ std::optional<std::string> applyLayer(const Layer& layer, const std::string& dir
             // A directory replaces anything else at its path, a link included.
             if (auto [fi, err] = gos::Lstat(to); err || !fi->IsDir()) (void)gos::RemoveAll(to);
             (void)gos::MkdirAll(to, 0777);
+            own(to, h);
             return std::nullopt;
         }
         (void)gos::RemoveAll(to);
@@ -1033,6 +1258,7 @@ std::optional<std::string> applyLayer(const Layer& layer, const std::string& dir
                 target = cache::RelativeLinkTarget(join(at, at.size()), target);
             }
             (void)gos::Symlink(target, to);
+            own(to, h);
             return std::nullopt;
         }
         if (h.Typeflag == tar::TypeLink) {
@@ -1045,12 +1271,16 @@ std::optional<std::string> applyLayer(const Layer& layer, const std::string& dir
             if (auto [fi, err] = gos::Lstat(from); !err && (fi->Mode() & gos::ModeSymlink)) {
                 if (auto [linked, rerr] = gos::Readlink(from); !rerr) (void)gos::Symlink(linked, to);
             } else if (!err && fi->Mode().IsRegular()) {
-                (void)copyFile(from, to);
+                if (owners < 0 || gos::Link(from, to)) (void)copyFile(from, to);
             }
             return std::nullopt;
         }
         if (h.Typeflag != tar::TypeReg && h.Typeflag != '\0') return std::nullopt;  // devices, fifos
         if (auto e = writeStream(body, to)) return std::format("{}: {}", h.Name.str(), *e);
+        if (owners >= 0) {
+            own(to, h);
+            return std::nullopt;
+        }
         if (gos::Chmod(to, modeOf(h.Mode))) (void)gos::Chmod(to, modeOf(h.Mode & 0777));
         return std::nullopt;
     });
@@ -1284,9 +1514,14 @@ std::variant<State, std::string> baseState(const std::string& archive, const std
 
 }  // namespace
 
-std::variant<std::vector<std::string>, DockerfileError> Build(const BuildJob& job, const Plan& plan, const BuildInput& in) {
-    std::error_code ec;
-    std::map<std::size_t, State> states;
+namespace {
+
+// Executes the stages the job builds into states: its one stage, reading
+// the results of the stages it depends on; or every stage the target
+// needs. With stopAt, the job's stage stops before that instruction, a RUN
+// step's, and *stopped is the stage as it is then (DOCKER-004).
+std::optional<DockerfileError> runStages(const BuildJob& job, const Plan& plan, const BuildInput& in, std::map<std::size_t, State>& states,
+                                         std::optional<std::size_t> stopAt = std::nullopt, State* stopped = nullptr) {
     const Vars globals = globalArgs(plan.global_args, job);
     const std::vector<std::string> contextFiles = listing(in.context);
     int layerCount = 0;
@@ -1335,13 +1570,33 @@ std::variant<std::vector<std::string>, DockerfileError> Build(const BuildJob& jo
             if (empty) h["empty_layer"] = json::Value(true);
             s.history.push_back(h);
         };
-        for (const auto& ins : stage.instructions) {
+        s.args.clear();
+        for (std::size_t idx = 0; idx < stage.instructions.size(); ++idx) {
+            const Instruction& ins = stage.instructions[idx];
+            if (stopAt && k == todo.back() && idx == *stopAt) {
+                if (stopped) *stopped = s;
+                return std::nullopt;
+            }
             const std::string& kw = ins.keyword;
             const json::Value& current = s.config;
             std::string workdir = current["WorkingDir"].IsString() ? current["WorkingDir"].AsString().str() : std::string();
             if (kw == "ARG") {
                 stageArg(ins.args, job, globals, s.vars);
+                std::string t = trim(ins.args);
+                std::string name = trim(t.substr(0, t.find('=')));
+                s.args[name] = s.vars[name];
                 history(ins, true);
+            } else if (kw == "RUN") {
+                // The step's layer, which its oci.run job made (DOCKER-004).
+                auto it = in.runs.find(idx);
+                if (it == in.runs.end()) return DockerfileError{ins.line, "the layer of the RUN step isn't there"};
+                Layer l;
+                l.file = it->second;
+                l.digest = l.diffId = sha256File(l.file);
+                l.mediaType = OciLayer;
+                l.size = fileSize(l.file).first;
+                s.layers.push_back(l);
+                history(ins, false);
             } else if (kw == "ENV") {
                 auto kv = keyValues(ins.args, s.vars, true);
                 if (!kv) return DockerfileError{ins.line, "ENV takes KEY=VALUE pairs"};
@@ -1417,7 +1672,16 @@ std::variant<std::vector<std::string>, DockerfileError> Build(const BuildJob& jo
         }
         states[k] = std::move(s);
     }
-    const std::size_t built = todo.back();
+    if (stopAt) return DockerfileError{0, std::format("the stage has no instruction {}", *stopAt)};
+    return std::nullopt;
+}
+
+}  // namespace
+
+std::variant<std::vector<std::string>, DockerfileError> Build(const BuildJob& job, const Plan& plan, const BuildInput& in) {
+    std::map<std::size_t, State> states;
+    if (auto e = runStages(job, plan, in, states)) return *e;
+    const std::size_t built = job.stage ? *job.stage : plan.built.back();
     const bool target = built == plan.target;
     State& image = states.at(built);
 
@@ -1502,6 +1766,75 @@ std::variant<std::vector<std::string>, DockerfileError> Build(const BuildJob& jo
     return written;
 }
 
+std::variant<StepState, DockerfileError> PrepareStep(const BuildJob& job, const Plan& plan, const BuildInput& in) {
+    if (!job.stage || !job.run) return DockerfileError{0, "the job isn't a RUN step's"};
+    const Instruction& ins = plan.stages.at(*job.stage).instructions.at(*job.run);
+    std::map<std::size_t, State> states;
+    State s;
+    if (auto e = runStages(job, plan, in, states, job.run, &s)) return *e;
+    StepState st;
+    for (const auto& l : s.layers) st.layers.push_back(l.file);
+    const json::Value& cfg = s.config;
+    std::set<std::string> set;
+    if (cfg["Env"].IsArray()) {
+        for (const auto& e : cfg["Env"].AsArray()) {
+            if (!e.IsString()) continue;
+            std::string kv = e.AsString().str();
+            auto eq = kv.find('=');
+            if (eq == std::string::npos || eq == 0) continue;
+            st.env.emplace_back(kv.substr(0, eq), kv.substr(eq + 1));
+            set.insert(kv.substr(0, eq));
+        }
+    }
+    // An ARG's value reaches the command unless ENV sets the variable.
+    for (const auto& [k, v] : s.args) {
+        if (!set.contains(k)) st.env.emplace_back(k, v);
+    }
+    st.workdir = cfg["WorkingDir"].IsString() && !cfg["WorkingDir"].AsString().str().empty() ? cfg["WorkingDir"].AsString().str() : "/";
+    st.user = cfg["User"].IsString() ? cfg["User"].AsString().str() : std::string();
+    st.shell = {"/bin/sh", "-c"};
+    if (cfg["Shell"].IsArray() && cfg["Shell"].size() > 0) {
+        st.shell.clear();
+        for (const auto& x : cfg["Shell"].AsArray()) st.shell.push_back(x.IsString() ? x.AsString().str() : std::string());
+    }
+    auto r = ParseRun(ins.args, s.vars);
+    if (auto* e = std::get_if<std::string>(&r)) return DockerfileError{ins.line, *e};
+    st.step = std::get<RunStep>(std::move(r));
+    // The layers of the stages and images its bind mounts read.
+    for (const auto& m : st.step.mounts) {
+        if (m.type != "bind" || m.from.empty() || st.mounted.contains(m.from)) continue;
+        std::vector<std::string> files;
+        if (auto other = stageNamed(plan.stages, *job.stage, m.from)) {
+            if (!states.contains(*other)) return DockerfileError{ins.line, std::format("RUN --mount from={}: the stage's result isn't there", m.from)};
+            for (const auto& l : states.at(*other).layers) files.push_back(l.file);
+        } else {
+            auto base = in.bases.find(m.from);
+            if (base == in.bases.end()) return DockerfileError{ins.line, std::format("RUN --mount from={}: no dependency provides the image", m.from)};
+            auto b = baseState(base->second, filepath::Join(in.tmp, std::format("mount-{}", st.mounted.size())).str());
+            if (auto* e = std::get_if<std::string>(&b)) return DockerfileError{ins.line, *e};
+            for (const auto& l : std::get<State>(b).layers) files.push_back(l.file);
+        }
+        st.mounted[m.from] = std::move(files);
+    }
+    return st;
+}
+
+std::vector<std::pair<std::string, std::string>> StepArgs(const BuildJob& job, const Plan& plan, std::size_t stage, std::size_t index) {
+    std::vector<std::pair<std::string, std::string>> out;
+    auto add = [&](const Instruction& a) {
+        std::string t = trim(a.args);
+        std::string name = trim(t.substr(0, t.find('=')));
+        auto it = job.buildargs.find(name);
+        if (it != job.buildargs.end()) out.emplace_back(name, it->second);
+    };
+    for (const auto& a : plan.global_args) add(a);
+    const auto& ins = plan.stages.at(stage).instructions;
+    for (std::size_t k = 0; k < index && k < ins.size(); ++k) {
+        if (ins[k].keyword == "ARG") add(ins[k]);
+    }
+    return out;
+}
+
 namespace {
 
 // The platform and environment of an image config's bytes.
@@ -1558,6 +1891,19 @@ std::variant<RootFs, std::string> UnpackRootFs(const std::string& archive, const
     }
     if (auto err = gos::WriteFile(filepath::Join(dir, "config.json"), configBytes, 0666)) return std::format("can't write {}: {}", dir, errorText(err));
     return r;
+}
+
+std::optional<std::string> UnpackOwned(const std::vector<std::string>& layers, const std::string& dir, int owners) {
+    if (auto err = gos::MkdirAll(dir, 0755)) return std::format("can't create {}: {}", dir, errorText(err));
+    // The root is root's, as an image's root directory is.
+    if (owners >= 0) (void)gos::Lchown(dir, owners, owners);
+    for (const auto& file : layers) {
+        Layer l;
+        l.file = file;
+        l.digest = filepath::Base(file).str();
+        if (auto e = applyLayer(l, dir, false, owners)) return *e;
+    }
+    return std::nullopt;
 }
 
 std::variant<RootFs, std::string> ReadRootFs(const std::string& dir, const std::string& digest) {
