@@ -193,6 +193,11 @@ def closure_stats(mods):
             per_source.append(len(r))
             for key in r:
                 readers[key] = readers.get(key, 0) + 1
+    # The candidate headers of each compile (IDENT-002): its task's own
+    # headers and those of every task it depends on, transitively.
+    cand = [m.nheaders + sum(mods[d].nheaders for d in trans[m.idx]) for m in mods]
+    cand_total = sum(c * m.nsources for c, m in zip(cand, mods))
+    csz = sorted(cand)
     tsz = sorted(len(v) for v in trans.values())
     per_source.sort()
 
@@ -201,6 +206,8 @@ def closure_stats(mods):
 
     return {
         "transitive_deps": {"median": pct(tsz, 0.5), "p90": pct(tsz, 0.9), "max": tsz[-1] if tsz else 0},
+        "candidate_headers_per_compile": {"median": pct(csz, 0.5), "p90": pct(csz, 0.9), "max": csz[-1] if csz else 0},
+        "candidate_headers_total": cand_total,
         "headers_read_per_source": {"median": pct(per_source, 0.5), "p90": pct(per_source, 0.9),
                                     "max": per_source[-1] if per_source else 0,
                                     "mean": round(sum(per_source) / max(1, len(per_source)), 1)},
@@ -266,7 +273,13 @@ def source_text(m, s, with_main):
     return "\n".join(lines)
 
 
+STATS_ONLY = False  # --stats-only: count, write nothing
+
+
 def write(path, text, stats):
+    if STATS_ONLY:
+        stats["written"] += 1
+        return
     os.makedirs(os.path.dirname(path), exist_ok=True)
     data = text.encode()
     try:
@@ -510,11 +523,15 @@ def main(argv=None):
                     help="dependencies are picked within this fraction of a level around the recipe")
     ap.add_argument("--cross-every", type=int, default=5,
                     help="every n-th header includes a header of a dependency")
+    ap.add_argument("--stats-only", action="store_true",
+                    help="print the statistics and write nothing")
     ap.add_argument("--cmake-targets", type=int, default=400)
     ap.add_argument("--cmake-sources", type=int, default=4000)
     ap.add_argument("--cmake-headers", type=int, default=12000)
     ap.add_argument("--cmake-depth", type=int, default=8)
     a = ap.parse_args(argv)
+    global STATS_ONLY
+    STATS_ONLY = a.stats_only
 
     out = os.path.abspath(a.out)
     here = os.path.dirname(os.path.abspath(__file__))
@@ -569,10 +586,11 @@ def main(argv=None):
                                    "task": "bigcmake" if kind == "cmake" else "bigmeson"}
 
     manifest["files"] = stats
-    os.makedirs(out, exist_ok=True)
-    with open(os.path.join(out, "refws.json"), "w") as f:
-        json.dump(manifest, f, indent=2, sort_keys=True)
-        f.write("\n")
+    if not STATS_ONLY:
+        os.makedirs(out, exist_ok=True)
+        with open(os.path.join(out, "refws.json"), "w") as f:
+            json.dump(manifest, f, indent=2, sort_keys=True)
+            f.write("\n")
     for k, t in manifest["trees"].items():
         print("%-7s %s" % (k, json.dumps({x: t[x] for x in ("stats", "hot_header", "leaf_header")})))
     print("files written %(written)d, unchanged %(unchanged)d" % stats)
