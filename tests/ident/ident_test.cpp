@@ -673,8 +673,7 @@ struct OutsideToolchain {
     ToolchainSpec spec;
     explicit OutsideToolchain(const std::string& d) : dir(d), bin(d + "/bin"), libexec(d + "/libexec") {
         for (const char* p : {"bin/g++", "bin/gcc", "libexec/as", "libexec/ld", "libexec/ar"}) {
-            ASSERT_FALSE(os::MkdirAll(gopp::filepath::Dir(d + "/" + p), 0777));
-            ASSERT_FALSE(os::WriteFile(d + "/" + p, std::string(p) + "\n", 0777));
+            if (os::MkdirAll(gopp::filepath::Dir(d + "/" + p), 0777) || os::WriteFile(d + "/" + p, std::string(p) + "\n", 0777)) ADD_FAILURE() << p;
         }
         env = {{"PATH", bin + ":/nix/store/0aaaabcdefghijklmnopqrstuvwxyz12-x/bin"}};
         spec.kind = "gcc";

@@ -1012,11 +1012,12 @@ namespace {
 const char* exeRules = R"(host jolttest
 
 rule exe {
+  param src: path
   use host.jolttest
   job {
-    inputs  = ["tool.sh"]
+    inputs  = [src]
     outputs = ["app"]
-    run     = ["${host.jolttest}", "__jolt-test", "copy", "tool.sh", "${out}/app"]
+    run     = ["${host.jolttest}", "__jolt-test", "copy", src, "${out}/app"]
   }
   export bin { files = outputs("app") }
 }
@@ -1061,7 +1062,7 @@ protected:
         if (IsSkipped()) return;
         HelperOnPath();  // host jolttest
         write("build/rules/test.rules", exeRules);
-        write("app/jolt.build", "task app {\n  use rule.exe\n}\n");
+        write("app/jolt.build", "task app {\n  use rule.exe { src = \"tool.sh\" }\n}\n");
         ASSERT_TRUE(WriteFile(Join(ws, "app/tool.sh"), "#!/bin/sh\necho tool\n", 0755));
     }
     // The file of app's bin artifact in the local cache, after a build r.

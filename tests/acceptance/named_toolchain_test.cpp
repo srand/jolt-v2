@@ -520,7 +520,7 @@ TEST_F(KeptDiscoveryTest, IDENT003_S04_AProgramAddedToADirectoryDiscoverySearche
     gopp::time::Sleep(20 * gopp::time::Millisecond);
     // In <root>/bin, which the driver's program directories hold before
     // <root>/libexec, where the ld it ran is.
-    WriteFile(Join(bin, "ld"), "ld\n", 0777);
+    WriteFile(Join(bin, "ld"), "another ld\n", 0777);
     auto r = run({"app@linux-amd64"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_TRUE(discovered()) << ReadFile(log);
@@ -566,7 +566,7 @@ TEST_F(NamedToolchainTest, IDENT003_S07_ANixToolchainIsReusedWhileItsStorePathsE
         a = c + 1;
     }
     gopp::os::Setenv("PATH", store);
-    workspace("\"nixgcc\"", "toolchain nixgcc : gcc {}\n");
+    workspace("\"nixgcc\"", "toolchain nixgcc : gcc {\n  cxx = \"g++\"\n  cc  = \"gcc\"\n}\n");
     auto r = run({"app@linux-amd64"});
     const std::uint64_t before = jolt::ident::ToolchainDiscoveries();
     auto again = run({"app@linux-amd64"});

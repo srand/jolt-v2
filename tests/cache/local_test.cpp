@@ -795,10 +795,10 @@ TEST_F(LocalCacheTest, ENGINE004_AFilePlacedInJoltOutIsAHardLinkWhoseChangeTimeI
 TEST_F(LocalCacheTest, ENGINE004_AWriteToAPlacedHardLinkIsFoundCorrupt) {
     auto c = open();
     write("app", "app\n");
-    ASSERT_FALSE(c->Store(fp('g'), out, {"app"}, ""));
+    ASSERT_FALSE(c->Store(fp('1'), out, {"app"}, ""));
     const std::string placed = join(dir, "jolt-out/app");
     std::vector<LocalCache::Linked> linked;
-    ASSERT_FALSE(c->ExtractFile(fp('g'), "app", placed, LocalCache::Place::out, &linked));
+    ASSERT_FALSE(c->ExtractFile(fp('1'), "app", placed, LocalCache::Place::out, &linked));
     if (linked.empty()) GTEST_SKIP() << dir << "'s file system clones files";
     sleepMs(20);
     ASSERT_FALSE(gopp::os::Chmod(placed, 0644));
@@ -808,11 +808,11 @@ TEST_F(LocalCacheTest, ENGINE004_AWriteToAPlacedHardLinkIsFoundCorrupt) {
         ASSERT_FALSE(f->WriteString("x").second);
         ASSERT_FALSE(f->Close());
     }
-    c->RemovePlaced(fp('g'), linked[0]);
-    auto err = c->Check(fp('g'));
+    c->RemovePlaced(fp('1'), linked[0]);
+    auto err = c->Check(fp('1'));
     ASSERT_TRUE(err);
     EXPECT_NE(err->find("corrupt"), std::string::npos) << *err;
-    EXPECT_FALSE(c->Has(fp('g')));
+    EXPECT_FALSE(c->Has(fp('1')));
 }
 
 // Where the cache's file system isn't the destination's, a copy, which
@@ -821,18 +821,18 @@ TEST_F(LocalCacheTest, ENGINE004_AFilePlacedOnAnotherFileSystemIsACopy) {
     auto c = open();
     write("tool", "#!/bin/sh\n");
     ASSERT_FALSE(gopp::os::Chmod(join(out, "tool"), 0755));
-    ASSERT_FALSE(c->Store(fp('h'), out, {"tool"}, ""));
+    ASSERT_FALSE(c->Store(fp('2'), out, {"tool"}, ""));
     const std::string home(gopp::os::Getenv("HOME").view());
     if (home.empty()) GTEST_SKIP() << "no HOME";
     const std::string other = join(home, ".cache", "jolt-tests", "place-" + std::to_string(gopp::os::Getpid()));
     mkdirs(other);
-    const std::string cached = join(cacheDir, "artifacts", "hh", fp('h'), "files", "tool");
+    const std::string cached = join(cacheDir, "artifacts", "22", fp('2'), "files", "tool");
     if (inoOf(other).dev == inoOf(cached).dev) {
         removeAll(other);
         GTEST_SKIP() << other << " is on the cache's file system";
     }
     std::vector<LocalCache::Linked> linked;
-    ASSERT_FALSE(c->ExtractFile(fp('h'), "tool", join(other, "tool"), LocalCache::Place::out, &linked));
+    ASSERT_FALSE(c->ExtractFile(fp('2'), "tool", join(other, "tool"), LocalCache::Place::out, &linked));
     EXPECT_TRUE(linked.empty());
     EXPECT_NE(inoOf(join(other, "tool")), inoOf(cached));
     EXPECT_EQ(read(join(other, "tool")), "#!/bin/sh\n");

@@ -787,11 +787,18 @@ int fakeRust(int argc, char** argv) {
 int fakeClang(int argc, char** argv) {
     const std::string root = filepath::Dir(filepath::Dir(argv[0])).str();
     const bool cross = Base(argv[0]).starts_with("fake-cross-");
-    // logged-clang++ and logged-clang append their command line to
-    // <root>/drivers.log, where they can (IDENT-003), and search
-    // <root>/libexec for programs after <root>/bin.
+    // logged-clang++ and logged-clang append the command line of each run
+    // that discovery makes (each has -v, -dumpversion or a -print- option;
+    // compiles and links don't, and run in a sandbox that may not write
+    // there) to <root>/drivers.log (IDENT-003), and search <root>/libexec
+    // for programs after <root>/bin.
     const bool logged = Base(argv[0]).starts_with("logged-");
-    if (logged) {
+    bool discovering = false;
+    for (int k = 1; k < argc; ++k) {
+        const std::string_view a = argv[k];
+        discovering = discovering || a == "-v" || a.starts_with("-dump") || a.starts_with("-print-");
+    }
+    if (logged && discovering) {
         std::string line = Base(argv[0]);
         for (int k = 1; k < argc; ++k) line += std::string(" ") + argv[k];
         auto [f, err] = os::OpenFile(Join(root, "drivers.log"), os::O_WRONLY_ | os::O_APPEND_ | os::O_CREATE_, 0666);
