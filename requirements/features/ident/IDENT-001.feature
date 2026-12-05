@@ -109,11 +109,12 @@ Feature: Compute a job's fingerprint identically on every machine
     Then it is made of the kind go, the version "1.23.4" and the sorted names of its store paths, and no file under its GOROOT is hashed
 
   @IDENT-001-S15
-  Scenario: The client's PATH doesn't choose a toolchain's as and ld
+  Scenario: The client's PATH doesn't choose a toolchain's as, ld and ar
     Given the configuration's toolchain is the machine's gcc, /usr/bin/g++
-    And the client's PATH has first a directory with other programs named as and ld
+    And the client's PATH has first a directory with other programs named as, ld and ar, as a Nix shell's PATH has
     When the toolchain identity of gcc is computed
     Then it covers /usr/bin/as and /usr/bin/ld and no program of that directory
+    And its archiver, which cxx.archive runs, is /usr/bin/x86_64-linux-gnu-ar, of the directory of its driver, and not the ar of that directory
     And it is the same as without that directory on PATH
 
   @IDENT-001-S16
