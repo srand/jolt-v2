@@ -1,0 +1,43 @@
+{
+  "id": "SANDBOX-009",
+  "title": "Let a rule's jobs run Jolt sandboxes of their own with use caps.sandbox",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "Developers whose tests start Jolt sandboxes, such as Jolt's own tests, run them as jobs whose nested sandboxes detect their own violations, while the outer job stays confined by its namespaces.",
+  "preconditions": [
+    "A rule declares use caps.sandbox, or a task's use block holds it (SANDBOX-004)."
+  ],
+  "rules": [
+    "caps.sandbox is a capability (SANDBOX-004), granted like caps.network: use caps.sandbox in a rule, or in a task's use block for one rule.",
+    "On Linux, a job with caps.sandbox runs without Jolt's violation detection (ADR-0008): no listener of its own watches its path and network calls, and no DNS trap answers its lookups, so that the Jolt sandboxes its command starts install their own listeners and detect the violations of their own jobs as they would outside a job.",
+    "Everything else of SANDBOX-001, SANDBOX-002 and SANDBOX-003 applies to such a job unchanged: it sees, reads, executes and writes only what those let it, its network is the private loopback unless it also has caps.network (SANDBOX-004), its own directories are at their fixed paths (SANDBOX-001 rule 18), and io_uring_setup and open_by_handle_at still fail.",
+    "For a job with caps.sandbox, attempts that SANDBOX-001 rules 6 and 8 report aren't reported and don't fail the job: reading, listing or executing a path it can't read that exists on the machine, writing outside what it can write, a connection outside the private loopback and a DNS lookup. They still fail as they fail for any job: such a path looks as if it doesn't exist, the write is refused, and the connection or lookup fails. The job fails only as a job without violations does: if its command fails, passes its time limit (SANDBOX-003) or misses a declared output.",
+    "The capability's name counts in the job's fingerprint like the other capabilities' (SANDBOX-004 rule 4), so granting or removing it runs the job again. Like caps.network, it needs nothing of the machine: in a distributed build, a job with caps.sandbox can be assigned to any worker of its execution platform (DIST-001), and the job description carries the capability (contracts/scheduler.proto JobInfluences.caps).",
+    "Platform exception, macOS and Windows: caps.sandbox is accepted and counts in the fingerprint, and the job runs like any other job."
+  ],
+  "invariants": [
+    "IDENT-INV-001",
+    "CACHE-INV-002"
+  ],
+  "scenarios": [
+    "SANDBOX-009-S01",
+    "SANDBOX-009-S02",
+    "SANDBOX-009-S03"
+  ],
+  "contracts": [
+    "contracts/scheduler.proto#Workers.Work"
+  ],
+  "decisions": [
+    "ADR-0008"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "security"
+    ],
+    "notes": "The nested sandbox is the test program's own: a job with caps.sandbox runs the test program, which starts a Jolt sandbox."
+  },
+  "open_questions": []
+}

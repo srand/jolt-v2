@@ -111,3 +111,12 @@ Feature: Build a Rust binary with rule.rust.executable
     When the user runs "jolt build tool" twice, and /usr/bin/rustdoc changes in between
     Then each rust.build job runs cargo with RUSTDOC=/usr/bin/rustdoc
     And the second build runs the rust.build job again
+
+  @RUST-001-S15
+  Scenario: The workspace's .cargo/config.toml applies, and the user's doesn't
+    Given "tool/.cargo/config.toml" sets the environment variable GREETING to "hello from config" in its [env] table
+    And "tool/src/main.rs" prints env!("GREETING")
+    And the user's "~/.cargo/config.toml" and ".cargo/config.toml" of the directory above the workspace set build.rustflags to flags that fail every compile
+    When the user runs "jolt build tool"
+    Then the rust.build job runs cargo with --config and the path of "tool/.cargo/config.toml", which is one of its declared inputs
+    And the program prints "hello from config"

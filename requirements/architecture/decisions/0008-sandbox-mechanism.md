@@ -317,3 +317,13 @@ detection by seccomp user notification) stands.
   exists. The executor rewrites the staging directory's paths in a job's
   command, environment and generated files to those paths, and back in
   what it reads from the job (depfiles).
+- **Nested sandboxes (SANDBOX-009).** The kernel allows one seccomp
+  listener per chain of filters, so a Jolt sandbox started inside a job
+  (Jolt's own tests in `jolt.verify`) can't install its listener, and the
+  outer job's supervisor would report the inner jobs' deliberate
+  violations as its own. A job whose rule grants `caps.sandbox` therefore
+  runs without the outer listener and DNS trap: its first process installs
+  a filter that only refuses `io_uring_setup`, `open_by_handle_at` and
+  foreign architectures' calls, and the sandboxes it starts install their
+  own listeners. The namespaces confine it as before; only the reporting
+  is off.

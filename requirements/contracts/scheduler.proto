@@ -1,7 +1,7 @@
 // The scheduler's gRPC services (ADR-0010): between the client and the
 // scheduler (Builds), and between a worker and the scheduler (Workers).
 //
-// requirements: [CMAKE-002, CXX-001, DIST-001, DIST-002, DIST-003, DIST-004, DIST-005, DSL-015, DSL-018, DSL-023, ENGINE-003, ENGINE-004, ENGINE-006, ENGINE-007, GO-001, IDENT-002, PKGCONFIG-002, RUST-001, SANDBOX-004, SANDBOX-005, SANDBOX-006, SANDBOX-007, SANDBOX-008, SEC-001]
+// requirements: [CMAKE-002, CXX-001, DIST-001, DIST-002, DIST-003, DIST-004, DIST-005, DSL-015, DSL-018, DSL-023, ENGINE-003, ENGINE-004, ENGINE-006, ENGINE-007, GO-001, IDENT-002, PKGCONFIG-002, RUST-001, SANDBOX-004, SANDBOX-005, SANDBOX-006, SANDBOX-007, SANDBOX-008, SANDBOX-009, SEC-001]
 // invariants:   [CACHE-INV-002, CACHE-INV-004, IDENT-INV-001, SEC-INV-001]
 //
 // The build's Nix environment (DIST-005): a client that runs in a Nix shell
@@ -521,9 +521,9 @@ message RegisterWorker {
   // The names of the store paths it keeps rooted (DIST-005), for the fetch
   // estimate (DIST-003); later changes come in heartbeats.
   repeated string store_paths = 13;
-  // The capabilities it offers besides network (SANDBOX-004): "kvm",
-  // "device.<name>" and "secret.<name>" (SANDBOX-005, SANDBOX-006,
-  // SANDBOX-007), sorted; never a secret's value. When they change, the
+  // The capabilities it offers besides network and sandbox (SANDBOX-004,
+  // SANDBOX-009), which every worker offers: "kvm", "device.<name>" and
+  // "secret.<name>" (SANDBOX-005, SANDBOX-006, SANDBOX-007), sorted; never a secret's value. When they change, the
   // worker registers again with the new list (DIST-002).
   repeated string caps = 14;
 }
@@ -859,7 +859,7 @@ message JobInfluences {
   // rule.meson, both of each pkg-config module.
   repeated ResolvedIdentity syslibs = 19;
   // The capabilities the job's rule grants it, such as "network"
-  // (SANDBOX-004), sorted.
+  // (SANDBOX-004) or "sandbox" (SANDBOX-009), sorted.
   repeated string caps = 20;
 }
 
