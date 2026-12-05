@@ -266,8 +266,16 @@ config cortex-m4-gcc {
 | `toolchain` | yes | A builtin toolchain (`gcc`, `clang`, `msvc`, `go`) or one the rules directory defines, or a list of them with at most one C/C++ toolchain and one go toolchain. |
 | `sysroot` | no | The sysroot passed to every compile and link. |
 | `root` | no | `task <task>[@<config>]`: the task whose image's root file system the configuration's jobs run in, built in host or the configuration after `@`. See [Running jobs inside an image](../guide/containers.md#running-jobs-inside-an-image). |
-| `exec { os, arch }` | when `os = "none"` | The execution platform; defaults to `os` and `arch`. |
+| `exec { os, arch }` | when `os = "none"` | The execution platform; defaults to `os` and `arch`. It may hold `use preset.<name>` lines for the tasks built in it. |
 | any other name | no | Your own attribute, read as `config.<name>`. |
+
+A `config` block (and its `exec` block) may also hold `use preset.<name>`
+lines, any number. They aren't attributes: every task instance built in
+the configuration gets the presets' values, before everything else it
+gets, and the execution platform `<name>.exec` gets those of the `exec`
+block instead. The presets are those of the workspace's own `jolt.build`
+files. See
+[Build variants](../guide/configurations.md#build-variants-presets-for-a-configuration).
 
 A toolchain's version, its drivers and the task that provides it are set
 in its definition, `toolchain <name> : <base> { ... }` in a `*.rules` file

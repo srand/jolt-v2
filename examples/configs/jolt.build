@@ -4,6 +4,12 @@ preset example.cxx {
   cxx.warnings = "error"
 }
 
+# What the configuration gcc-small gives every task built in it (DSL-027).
+preset example.small {
+  cxx.optimize   = "size"
+  cxx.debug_info = false
+}
+
 # A program that prints how it was built. The configuration's mode decides
 # the optimization and a define; the preset gives the standard and the
 # warning level.

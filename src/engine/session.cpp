@@ -858,6 +858,9 @@ private:
     std::map<std::string, dsl::TaskDef> tasks_;  // across every workspace (DSL-004, DSL-022)
     Scoped<dsl::PresetDef> presets_;  // DSL-020
     Scoped<dsl::RuleDef> rules_;
+    // The task-scope addresses that any rule declares, once every rules
+    // file has been parsed (declaredAnywhere).
+    std::optional<std::set<std::string>> ruleAddresses_;
     Scoped<dsl::HostDef> hosts_;
     Scoped<dsl::SysLibDef> syslibs_;  // system libraries (DSL-018)
     std::map<std::string, Instance> instances_;
@@ -2499,6 +2502,25 @@ private:
         }
     }
 
+    // Whether a rule, builtin or of any workspace's rules directory,
+    // declares the task-scope address, once every rules file has been
+    // parsed (DSL-027, DSL-008).
+    bool declaredAnywhere(const std::string& address) {
+        std::lock_guard lock(mu_);
+        while (parsing_ > 0) changed_.Wait();
+        if (!ruleAddresses_) {
+            ruleAddresses_.emplace();
+            for (const auto& [scope, defs] : rules_) {
+                for (const auto& [name, def] : defs) {
+                    for (const auto& s : def.stmt->body->stmts) {
+                        if (s.kind == dsl::Stmt::Kind::param) ruleAddresses_->insert(dsl::Address(def, s.name));
+                    }
+                }
+            }
+        }
+        return ruleAddresses_->contains(address);
+    }
+
     // An inheriting task with its base's statements first, through the
     // whole chain of bases (DSL-019); an error for a missing base or a cycle.
     std::optional<std::string> compose(dsl::TaskDef& def) {
@@ -2619,10 +2641,27 @@ private:
     // The configuration of a @exec dependency of a task instance
     // in c: c's execution platform as the target, with c's toolchain.
     const dsl::Config* execConfig(const dsl::Config& c) {
-        if (c.exec_os == c.attrs.at("os").Plain() && c.exec_arch == c.attrs.at("arch").Plain()) return &c;
+        const bool samePlatform = c.exec_os == c.attrs.at("os").Plain() && c.exec_arch == c.attrs.at("arch").Plain();
+        // Its execution platform gets its exec block's presets, not its own
+        // (DSL-027): without either, it is the configuration itself.
+        if (samePlatform && c.presets.empty() && c.exec_presets.empty()) return &c;
         std::lock_guard lock(mu_);
         std::string name = c.name + ".exec";
         auto it = derived_.find(name);
+        if (it == derived_.end() && samePlatform) {
+            // The configuration with the presets of its exec block, and the
+            // builtin toolchain of the kind of a toolchain that a task
+            // provides, as toolchainConfig gives its toolchain task, which
+            // is built in the same configuration <name>.exec (DSL-016).
+            dsl::Config e = c;
+            e.name = name;
+            e.presets = c.exec_presets;
+            e.exec_presets.clear();
+            for (auto& x : e.toolchains) {
+                if (!x.task.empty()) x = dsl::BuiltinToolchains().at(x.kind);
+            }
+            it = derived_.emplace(name, std::move(e)).first;
+        }
         if (it == derived_.end()) {
             dsl::Config e;
             e.name = name;
@@ -2634,6 +2673,7 @@ private:
             for (const auto& t : c.toolchains) e.toolchains.push_back(dsl::BuiltinToolchains().at(t.kind));
             e.exec_os = c.exec_os;
             e.exec_arch = c.exec_arch;
+            e.presets = c.exec_presets;  // DSL-027
             it = derived_.emplace(name, std::move(e)).first;
         }
         return &it->second;
@@ -4382,7 +4422,11 @@ private:
         auto eval = dsl::EvaluateTask(
             def, params, cfg, [this, &ws](const std::string& n) { return waitFor(rules_, ws, n); },
             [this, &ws](const std::string& n) { return waitFor(hosts_, ws, n); }, ectx, toValue(depArtifacts), name + "/",
-            [this, &ws](const std::string& n) { return waitFor(presets_, ws, n); }, inspect_);
+            [this, &ws](const std::string& n) { return waitFor(presets_, ws, n); }, inspect_,
+            // The configuration's presets are the root workspace's, the one
+            // whose jolt.workspace holds its config block (DSL-027).
+            dsl::ConfigPresets{[this](const std::string& n) { return waitFor(presets_, std::string(), n); },
+                               [this](const std::string& a) { return declaredAnywhere(a); }});
         if (auto* e = std::get_if<dsl::Error>(&eval)) return e->String();
         auto& te = std::get<dsl::TaskEvaluation>(eval);
         {

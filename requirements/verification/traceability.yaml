@@ -2746,6 +2746,18 @@ requirements:
         ref: tests/engine/client_config_test.cpp#ClientConfigTest.DSL026_SEC_NoTokenIsAcceptedAndTheErrorDoesntShowIt
       - kind: security
         ref: tests/acceptance/client_config_test.cpp#ClientConfTest.DSL026_S03_AnHttpUrlInClientConfIsAnError
+  - id: DSL-027
+    implementation:
+      - src/dsl/config.hpp
+      - src/dsl/config.cpp
+      - src/dsl/rules.hpp
+      - src/dsl/rules.cpp
+      - src/engine/session.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/config_preset_test.cpp#ConfigPresetTest.DSL027
+      - kind: unit
+        ref: tests/dsl/config_preset_test.cpp#DSL027
   - id: PKGCONFIG-001
     implementation:
       - src/pkgconfig/pkgconfig.hpp

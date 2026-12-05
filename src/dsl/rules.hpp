@@ -218,16 +218,29 @@ using RuleLookup = std::function<std::optional<RuleDef>(const std::string&)>;
 using HostLookup = std::function<std::optional<HostDef>(const std::string&)>;
 using PresetLookup = std::function<std::optional<PresetDef>(const std::string&)>;  // DSL-020
 
+// What a task instance needs for the presets of its configuration's use
+// preset lines (DSL-027): the presets of the workspace whose jolt.workspace
+// holds the config block, and whether any rule, builtin or of the
+// workspace's and its included workspaces' rules directories, declares a
+// task-scope address. Without declared, no address is checked.
+struct ConfigPresets {
+    PresetLookup lookup;
+    std::function<bool(const std::string&)> declared;
+};
+
 // Evaluates a task instance's body and the rules it uses, in the order of
 // its use lines (DSL-008).
 // deps is what its rules read as deps: a map from artifact name to fields
 // (DSL-009). id_prefix makes the ids of its jobs unique in the build, so
 // that generated paths in its exports still name their producers when
 // other task instances read them. With inspect, it also finds the values
-// jolt inspect shows that the jobs don't need: per_file (ENGINE-009).
+// jolt inspect shows that the jobs don't need: per_file (ENGINE-009). The
+// presets of config's use preset lines apply before everything else the
+// task gets, found with config_presets (DSL-027).
 std::variant<TaskEvaluation, Error> EvaluateTask(const TaskDef& t, const BoundParams& params, const Config& config,
                                                  const RuleLookup& rules, const HostLookup& hosts, EvalContext ctx,
                                                  const Value& deps = Value::Map({}), const std::string& id_prefix = {},
-                                                 const PresetLookup& presets = {}, bool inspect = false);
+                                                 const PresetLookup& presets = {}, bool inspect = false,
+                                                 const ConfigPresets& config_presets = {});
 
 }  // namespace jolt::dsl

@@ -2,6 +2,7 @@
 
 #include "dsl/eval.hpp"
 #include "dsl/lexer.hpp"
+#include "dsl/task.hpp"
 
 #include <algorithm>
 #include <format>
@@ -302,6 +303,18 @@ private:
         }
     }
 
+    // A use preset.<name> line of a config or exec block (DSL-027); none for
+    // another statement. Another use line, or one with a block, is an error.
+    std::optional<Config::PresetUse> presetUse(const Stmt& s) const {
+        if (s.kind != Stmt::Kind::use) return std::nullopt;
+        auto name = UsedPreset(s);
+        if (!name || s.body || !s.result.empty()) {
+            fail(s.pos, std::format("\"use {}\" isn't allowed in a configuration, which uses only presets, as use preset.release",
+                                    joined(s.target)));
+        }
+        return Config::PresetUse{*name, f_.path, s.pos};
+    }
+
     std::string fixed(const Stmt& s, const std::string& cfg, const std::string& attr, const std::vector<std::string>& known) const {
         auto r = Evaluate(*s.value, Scope(), ctx_, ValueType::Of(ValueType::Kind::string));
         if (auto* e = std::get_if<EvalError>(&r)) throw Fail{*e};
@@ -325,9 +338,14 @@ private:
                 has_exec = true;
                 std::string os, arch;
                 for (const auto& e : st.body->stmts) {
+                    // Its execution platform's presets (DSL-027).
+                    if (auto p = presetUse(e)) {
+                        c.exec_presets.push_back(*p);
+                        continue;
+                    }
                     if (e.kind != Stmt::Kind::assign || e.op != "=" || e.target.size() != 1 ||
                         (e.target[0] != "os" && e.target[0] != "arch")) {
-                        fail(e.pos, "an exec block sets only os and arch");
+                        fail(e.pos, "an exec block sets only os and arch, and may use presets with use preset.<name>");
                     }
                     if (e.target[0] == "os") os = fixed(e, name, "exec os", KnownOses());
                     else arch = fixed(e, name, "exec arch", KnownArches());
@@ -338,8 +356,13 @@ private:
                 c.exec_arch = arch;
                 continue;
             }
+            // The presets every task built in it gets (DSL-027).
+            if (auto p = presetUse(st)) {
+                c.presets.push_back(*p);
+                continue;
+            }
             if (st.kind != Stmt::Kind::assign || st.op != "=") {
-                fail(st.pos, "a configuration holds attributes, written as name = value, and an optional exec block");
+                fail(st.pos, "a configuration holds attributes, written as name = value, use preset.<name> lines and an optional exec block");
             }
             std::string attr = joined(st.target);
             if (c.attrs.contains(attr)) fail(st.pos, std::format("the attribute \"{}\" is set twice", attr));

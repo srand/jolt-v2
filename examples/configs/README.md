@@ -1,4 +1,4 @@
-# configs: three configurations, a preset and -j
+# configs: four configurations, presets and -j
 
 `jolt.workspace` defines two gcc configurations that differ only in an
 attribute of their own, `mode` (DSL-005), and `clang-debug`, which builds
@@ -54,6 +54,27 @@ Configuration
   gcc-release
   reads mode = release
 ```
+
+## A configuration's preset
+
+`gcc-small` has `use preset.example.small` in its config block (DSL-027):
+every task built in it gets `cxx.optimize = "size"` and
+`cxx.debug_info = false` before its own values. `banner` sets neither, so
+it compiles with `-Os`; `app`'s own `cxx.optimize = "speed"` (its
+`release` case, as `gcc-small` has `mode = "release"`) replaces the
+preset's, so it still compiles with `-O2`:
+
+```text
+$ jolt build app@gcc-small banner@gcc-small
+$ .jolt/out/gcc-small/app/bin/app
+release build by gcc 16.2.0, optimized
+$ jolt inspect -vv banner@gcc-small
+...
+      command      ${toolchain.cxx} -x c++ -std=c++20 -Os -Wall -Wextra -Werror ... -c banner.cpp -o ${out}/banner.cpp.o
+```
+
+The preset's values aren't configuration attributes: they change the
+fingerprint of a job only through the rule params it reads.
 
 ## clang
 

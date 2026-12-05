@@ -81,6 +81,17 @@ struct Config {
         Pos pos;  // of the root line
     };
     std::optional<Root> root;
+    // use preset.<name> lines (DSL-027): the presets whose values every task
+    // instance built in it gets, in the order of the lines; and those of its
+    // exec block, which its execution platform <name>.exec gets instead.
+    // They aren't attributes (DSL-006).
+    struct PresetUse {
+        std::string name;
+        std::string file;  // jolt.workspace
+        Pos pos;           // of the use line
+    };
+    std::vector<PresetUse> presets;
+    std::vector<PresetUse> exec_presets;
 
     // Its C/C++ toolchain, its go toolchain, or its rust toolchain; null if
     // it names none.

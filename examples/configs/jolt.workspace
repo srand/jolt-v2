@@ -27,3 +27,13 @@ config clang-debug {
   toolchain = "clang"
   mode      = "debug"
 }
+
+# A small build: every task built in it gets the values of the preset
+# example.small first (DSL-027); app's own cxx.optimize replaces its.
+config gcc-small {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+  mode      = "release"
+  use preset.example.small
+}

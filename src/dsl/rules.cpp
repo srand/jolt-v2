@@ -329,9 +329,10 @@ struct ExportRef {
 class TaskEvaluator {
 public:
     TaskEvaluator(const TaskDef& t, const BoundParams& params, const Config& config, const RuleLookup& rules, const HostLookup& hosts,
-                  EvalContext ctx, const Value& deps, std::string prefix, const PresetLookup& presets, bool inspect)
-        : t_(t), params_(params), rules_(rules), hosts_(hosts), presets_(presets), ctx_(std::move(ctx)), deps_(deps), prefix_(std::move(prefix)),
-          inspect_(inspect) {
+                  EvalContext ctx, const Value& deps, std::string prefix, const PresetLookup& presets, bool inspect,
+                  const ConfigPresets& configPresets)
+        : t_(t), params_(params), rules_(rules), hosts_(hosts), presets_(presets), configPresets_(configPresets), ctx_(std::move(ctx)), deps_(deps),
+          prefix_(std::move(prefix)), inspect_(inspect) {
         ctx_.file = t.file;
         ctx_.config = &config;
         config_ = &config;
@@ -381,6 +382,11 @@ public:
         // Preset values first, then the task's own (DSL-020). They aren't the
         // task's own assignments, so a value no rule declares is ignored.
         for (auto& [name, pieces] : presetPieces_) {
+            auto& tv = values_[name];
+            tv.pieces.insert(tv.pieces.begin(), pieces.begin(), pieces.end());
+        }
+        // The configuration's presets before everything else (DSL-027).
+        for (auto& [name, pieces] : configPresetPieces()) {
             auto& tv = values_[name];
             tv.pieces.insert(tv.pieces.begin(), pieces.begin(), pieces.end());
         }
@@ -470,6 +476,7 @@ private:
     const RuleLookup& rules_;
     const HostLookup& hosts_;
     const PresetLookup& presets_;
+    const ConfigPresets& configPresets_;  // DSL-027
     // The values of the presets the task uses, in the order they apply, by
     // name; they go before the task's own (DSL-020).
     std::map<std::string, std::vector<Piece>> presetPieces_;
@@ -1320,14 +1327,17 @@ private:
     // use preset.<name> (DSL-020): the values of the presets it uses, then
     // its own, each evaluated in the preset's file, added to into by
     // task-scope address; chain holds the presets being applied, for cycles.
+    // The presets are found with lookup, those of the task's workspace if
+    // it is null.
     void applyPreset(const std::string& name, const std::string& file, Pos pos, std::vector<std::string>& chain,
-                     std::map<std::string, std::vector<Piece>>& into) {
+                     std::map<std::string, std::vector<Piece>>& into, const PresetLookup* lookup = nullptr) {
+        if (!lookup) lookup = &presets_;
         if (std::find(chain.begin(), chain.end(), name) != chain.end()) {
             std::string cycle;
             for (const auto& n : chain) cycle += std::format("\"{}\" -> ", n);
             fail(file, pos, std::format("a cycle of presets using each other: {}\"{}\"", cycle, name));
         }
-        std::optional<PresetDef> p = presets_ ? presets_(name) : std::nullopt;
+        std::optional<PresetDef> p = *lookup ? (*lookup)(name) : std::nullopt;
         if (!p) fail(file, pos, std::format("there is no preset named \"preset.{}\"", name));
         chain.push_back(name);
         EvalContext c = ctx_;
@@ -1335,7 +1345,7 @@ private:
         c.direct = nullptr;  // a preset reads no task by name
         for (const auto& s : p->stmt->body->stmts) {
             if (auto inner = UsedPreset(s)) {
-                applyPreset(*inner, p->file, s.pos, chain, into);
+                applyPreset(*inner, p->file, s.pos, chain, into, lookup);
                 continue;
             }
             auto r = Evaluate(*s.value, Scope(), c);
@@ -1343,6 +1353,31 @@ private:
             into[joined(s.target)].push_back(Piece{s.op, std::get<Value>(r), p->file, s.value->pos, false, ValueOrigin{"preset", name, p->file, s.pos, false}});
         }
         chain.pop_back();
+    }
+
+    // The values of the presets of the configuration's use preset lines, in
+    // their order, by task-scope address (DSL-027). A preset that doesn't
+    // exist, or a value at an address no rule declares, is an error naming
+    // the configuration.
+    std::map<std::string, std::vector<Piece>> configPresetPieces() {
+        std::map<std::string, std::vector<Piece>> out;
+        for (const auto& u : config_->presets) {
+            if (!configPresets_.lookup || !configPresets_.lookup(u.name)) {
+                fail(u.file, u.pos, std::format("the configuration \"{}\" uses the preset \"{}\", but there is no preset named \"preset.{}\" in the "
+                                                "workspace's jolt.build files",
+                                                config_->name, u.name, u.name));
+            }
+            std::vector<std::string> chain;
+            applyPreset(u.name, u.file, u.pos, chain, out, &configPresets_.lookup);
+        }
+        if (!configPresets_.declared) return out;
+        for (const auto& [address, pieces] : out) {
+            if (configPresets_.declared(address)) continue;
+            const Piece& p = pieces.front();
+            fail(p.from.file, p.from.pos, std::format("no rule declares \"{}\", which the preset \"{}\" sets for the tasks of the configuration \"{}\"",
+                                                      address, p.from.name, config_->name));
+        }
+        return out;
     }
 
     // ---- rules
@@ -2930,9 +2965,10 @@ private:
 
 std::variant<TaskEvaluation, Error> EvaluateTask(const TaskDef& t, const BoundParams& params, const Config& config,
                                                  const RuleLookup& rules, const HostLookup& hosts, EvalContext ctx,
-                                                 const Value& deps, const std::string& id_prefix, const PresetLookup& presets, bool inspect) {
+                                                 const Value& deps, const std::string& id_prefix, const PresetLookup& presets, bool inspect,
+                                                 const ConfigPresets& config_presets) {
     try {
-        return TaskEvaluator(t, params, config, rules, hosts, std::move(ctx), deps, id_prefix, presets, inspect).Run();
+        return TaskEvaluator(t, params, config, rules, hosts, std::move(ctx), deps, id_prefix, presets, inspect, config_presets).Run();
     } catch (const Fail& f) {
         return f.err;
     } catch (const EvalError& e) {
