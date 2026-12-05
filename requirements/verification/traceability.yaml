@@ -1311,7 +1311,9 @@ requirements:
   # sandbox's first process then installs a filter without a listener
   # (seccomp::Program(network, false)), init opens no DNS trap, and a
   # program found only on the machine's PATH isn't reported. jolt.build
-  # grants it to jolt.verify.
+  # grants it to jolt.verify. A Jolt run inside such a job, with its
+  # workspace, cache or stage below /jolt, shows its jobs' directories at
+  # their real paths (execute.cpp atFixed): not yet in a requirement.
   - id: SANDBOX-009
     implementation:
       - src/dsl/task.hpp
