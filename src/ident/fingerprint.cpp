@@ -536,7 +536,9 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
     // jobs can't run.
     // A Nix toolchain finds them on the PATH its driver is found on
     // (CXX-005, DIST-005).
-    const bool nixToolchain = normal(cxx).starts_with("/nix/store/");
+    // A driver named outside the store that resolves into it, such as a
+    // link to a Nix shell's ccache masquerade, is a Nix toolchain's too.
+    const bool nixToolchain = normal(cxx).starts_with("/nix/store/") || weaklyCanonical(cxx).starts_with("/nix/store/");
     std::vector<std::string> driverDirs;
     for (const auto& d : {cxx, spec.cc}) {
         for (const auto& dir : {filepath::Dir(d).str(), filepath::Dir(weaklyCanonical(d)).str()}) {
