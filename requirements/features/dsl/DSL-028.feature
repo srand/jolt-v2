@@ -110,3 +110,30 @@ Feature: Amend a task of an included workspace with override task <task> { ... }
     When the user runs "jolt build app"
     Then the build fails
     And the error names "zlib.src", "app/jolt.build" line 1 and says that override task is what there is
+
+  @DSL-028-S11
+  Scenario: A switch in an override sets a value per configuration
+    Given "app/jolt.build" contains:
+      """
+      override task zlib {
+        switch config.os {
+          case "linux" { cmake.options += ["ZLIB_LINUX=ON"] }
+          default { }
+        }
+      }
+      """
+    When the user runs "jolt build zlib@linux-amd64-gcc"
+    Then the configure job of "zlib" runs cmake with -DZLIB_LINUX=ON
+
+  @DSL-028-S12
+  Scenario: jolt inspect names an override as the origin of a value
+    Given line 2 of "app/jolt.build" is "  http.url = \"https://example.org/zlib-1.3.1.tar.gz\"" in "override task zlib.src { ... }"
+    When the user runs "jolt inspect zlib.src"
+    Then it shows http.url with the value "https://example.org/zlib-1.3.1.tar.gz" and the origin override at "app/jolt.build" line 2
+
+  @DSL-028-S13
+  Scenario: A use line without a block in an override is an error
+    Given line 2 of "app/jolt.build" is "  use rule.http.get" in "override task zlib.src { ... }"
+    When the user runs "jolt build app"
+    Then the build fails
+    And the error names the statement "use rule.http.get" and "app/jolt.build" line 2
