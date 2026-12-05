@@ -111,6 +111,15 @@ def scenarios(ws, m):
     if "legacy" in t:
         out["legacy-cached"] = dict(tree="legacy", cmd="%s build default" % legacy_cmd(), runs=3, warmup=1,
                                     about="legacy Jolt, everything in its local cache (O1 comparison)")
+        lroot = os.path.join(ws, "legacy")
+        lhot = os.path.join(lroot, t["legacy"]["hot_header"]["jolt_path"])
+        lleaf = os.path.join(lroot, t["legacy"]["leaf_header"]["jolt_path"])
+        out["legacy-edit-leaf"] = dict(tree="legacy", cmd="%s build default" % legacy_cmd(), runs=3, warmup=0,
+                                       prepare=append_comment(lleaf),
+                                       about="legacy Jolt: content of a header one source reads changed")
+        out["legacy-edit-hot"] = dict(tree="legacy", cmd="%s build default" % legacy_cmd(), runs=2, warmup=0,
+                                      prepare=append_comment(lhot),
+                                      about="legacy Jolt: content of the most widely read header changed")
     for kind in ("cmake", "meson"):
         if kind not in t:
             continue
