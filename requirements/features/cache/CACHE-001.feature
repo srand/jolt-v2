@@ -126,3 +126,10 @@ Feature: Store artifacts in a local cache shared by every build of the user
     Given a worker whose cache directory is "/var/cache/jolt" was killed while it staged a job, leaving its staging directory in "/var/cache/jolt/worker/jobs"
     When the worker starts again
     Then that staging directory no longer exists
+
+  @CACHE-001-S17
+  Scenario: An artifact's files in the local cache have no write permission, and placing them by hard link doesn't hash them again
+    Given alice's workspace and "~/.cache/jolt" are on one ext4 file system, and "jolt build lib" succeeded
+    When alice runs "jolt build lib" again
+    Then every file of the artifact of "lib/compile" in "~/.cache/jolt" has no write permission for anyone
+    And Jolt reads none of those files' content to place them in .jolt/out

@@ -112,3 +112,31 @@ Feature: Look up each needed job's artifact and run only what is missing
     Then "app/link" runs on a worker, which uploads its artifact to the shared cache
     And the client fetches the bin artifact of "app" from the shared cache into the local cache
     And the bin artifact of "app" is at ".jolt/out/linux-amd64-gcc/app/bin/"
+
+  @ENGINE-004-S14
+  Scenario: A requested artifact's files are hard links to the local cache where the file system can't clone them
+    Given "ws" and the local cache are on one ext4 file system, which has no reflinks, and "jolt build app" succeeded
+    When the user runs "jolt build app" in "ws"
+    Then ".jolt/out/linux-amd64-gcc/app/bin/app" has the inode number of the file of the bin artifact of "app" in the local cache
+    And it has no write permission and is executable
+
+  @ENGINE-004-S15
+  Scenario: A requested artifact's files are clones where the file system supports reflinks
+    Given "ws" and the local cache are on one Btrfs file system, and "jolt build app" succeeded
+    When the user runs "jolt build app" in "ws"
+    Then ".jolt/out/linux-amd64-gcc/app/bin/app" has another inode number than the file in the local cache and shares its blocks
+    And it is executable
+
+  @ENGINE-004-S16
+  Scenario: A requested artifact's files are copies where the local cache is on another file system
+    Given the local cache is on a tmpfs and "ws" on an ext4 file system, and "jolt build app" succeeded
+    When the user runs "jolt build app" in "ws"
+    Then ".jolt/out/linux-amd64-gcc/app/bin/app" has another inode number than the file in the local cache, the same content, and is executable
+
+  @ENGINE-004-S17
+  Scenario: Writing to a hard-linked file of .jolt/out makes the next build build it again
+    Given the setup of ENGINE-004-S14, and the shared cache doesn't hold the bin artifact of "app"
+    And the user gives ".jolt/out/linux-amd64-gcc/app/bin/app" write permission and appends a byte to it
+    When the user runs "jolt build app" in "ws"
+    Then the client prints a warning naming the fingerprint of "app/link" as corrupt
+    And "app/link" runs again, and ".jolt/out/linux-amd64-gcc/app/bin/app" holds what it produced

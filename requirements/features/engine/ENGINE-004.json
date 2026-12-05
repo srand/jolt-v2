@@ -22,7 +22,8 @@
     "A requested artifact is placed at .jolt/out/<config>/<task>/<artifact>/, where <task> is the task name followed by +<param>=<value> for each parameter bound to a value other than its default, in the order the task declares them: the task instance as written in a request (DSL-004), with + in place of :, which a file name on Windows can't hold. For example, lib:debug=true@linux-amd64-gcc places its archive at .jolt/out/linux-amd64-gcc/lib+debug=true/archive/.",
     "In the task name, parameter names and values of that path, the characters '%', '+', '=', '/', '\\', ':', '*', '?', '\"', '<', '>', '|' and control characters (U+0000 to U+001F) are percent-encoded as % followed by two upper-case hex digits per UTF-8 byte; every other character, _ included, is kept. For example, poky_sdk places its artifacts at .jolt/out/<config>/poky_sdk/, and lib:name=a+b/c places its archive at .jolt/out/linux-amd64-gcc/lib+name=a%2Bb%2Fc/archive/.",
     "When a build starts, .jolt/out is emptied. A build that fails or is interrupted leaves in .jolt/out the requested artifacts fetched or built before it ended, and nothing from earlier builds.",
-    "jolt build --force (ENGINE-007) and jolt build --salt (ENGINE-008) make jobs miss the cache; there is no other option to ignore cache hits in the first release."
+    "jolt build --force (ENGINE-007) and jolt build --salt (ENGINE-008) make jobs miss the cache; there is no other option to ignore cache hits in the first release.",
+    "A file of a requested artifact is placed in .jolt/out from the local cache (a requested artifact fetched from the shared cache is stored there first, rule 6): as a clone of the cache's file, which shares its blocks until either is written (a reflink: FICLONE on Linux file systems such as Btrfs and XFS, clonefile on APFS, block cloning on ReFS), where the file system holding both supports it; else, if both are on the same file system, as a hard link to the cache's file, which has no write permission (CACHE-001 rule 17); else as a copy. Each keeps the cache file's executable flag (IDENT-001 rule 5). Symbolic links are created anew. A file placed by hard link is the cache's file: a write to it, after it is given write permission, changes the cached artifact, which the next read of the artifact finds corrupt (CACHE-001 rules 11 to 13), and the next build that needs it builds or fetches it again."
   ],
   "invariants": [
     "IDENT-INV-001",
@@ -41,7 +42,11 @@
     "ENGINE-004-S10",
     "ENGINE-004-S11",
     "ENGINE-004-S12",
-    "ENGINE-004-S13"
+    "ENGINE-004-S13",
+    "ENGINE-004-S14",
+    "ENGINE-004-S15",
+    "ENGINE-004-S16",
+    "ENGINE-004-S17"
   ],
   "contracts": [],
   "decisions": [

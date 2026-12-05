@@ -71,3 +71,9 @@ Feature: Pull a container image pinned by its digest with rule.oci.pull
     And then use rule.oci.build on a Dockerfile "FROM busybox:1.36", without platform
     When the user runs "jolt build app.image"
     Then the image of "app.image" is built for linux/arm64
+
+  @DOCKER-002-S09
+  Scenario: Pulling an index for several platforms keeps one image per platform
+    Given "busybox/jolt.build" holds a task "busybox" whose use block of rule.oci.pull sets the digest of the image index of "busybox:1.36" and "platforms = [\"linux/amd64\", \"linux/arm64\"]"
+    When the user runs "jolt build busybox"
+    Then the image artifact of "busybox" holds an image index with the images for "linux/amd64" and "linux/arm64", and its digest is the index's digest

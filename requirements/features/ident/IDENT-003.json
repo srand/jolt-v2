@@ -1,0 +1,43 @@
+{
+  "id": "IDENT-003",
+  "title": "Reuse a machine's toolchain discovery between runs until the toolchain or its environment changes",
+  "type": "functional",
+  "priority": "high",
+  "status": "approved",
+  "intent": "Developers and workers start building without running every toolchain's drivers again on each run: discovering a toolchain (versions, search directories, runtime files, trial links) takes seconds, while checking that nothing changed takes milliseconds.",
+  "preconditions": [
+    "The build uses a C or C++ toolchain that Jolt discovers by running its drivers (IDENT-001 rules 9 and 12, CXX-005), or a go toolchain (IDENT-001 rule 15)."
+  ],
+  "rules": [
+    "Discovering a toolchain means running its drivers to learn what IDENT-001 and SANDBOX-001 rule 3 need of it: its kind and version, its program, include and library directories, the as, ld and ar it runs, its runtime files and the results of its trial links; for a go toolchain, its GOROOT and version. Each machine keeps the result of a discovery in its local cache (CACHE-001), or a worker in its cache directory, under a key (rules 2 to 4), and every later run of Jolt on that machine (jolt build, jolt inspect, the language server and a worker's jobs) whose key is the same uses it without running any driver.",
+    "Every key holds the Jolt executable that discovered it (another Jolt release or build discovers again), the toolchain's kind, its drivers as the configuration names them, the configuration's attributes that discovery passes to the drivers (such as its target and sysroot), and the values of the environment variables that a driver, its wrapper or its linker reads, PATH included (such as LANG, CPATH, LIBRARY_PATH, COMPILER_PATH and those starting with NIX_, GCC_, LC_ and LD_), with those a Nix environment sets (DIST-005).",
+    "A toolchain whose drivers, PATH directories and discovered files all lie in /nix/store is keyed by rule 2 alone: store paths don't change while they exist. Its kept result is used only while every store path it names exists.",
+    "Any other toolchain's key also holds the path each driver resolves to, with its symbolic links followed, and the inode number, size and modification time, to the nanosecond, of each driver, of the as, ld and ar it runs and of the go executable; and the modification time of each directory in which discovery searched for the as, ld and ar, so that a program added to or removed from one of them is noticed.",
+    "Before using a kept result, Jolt compares its key with the toolchain's as it is now. Any difference, or an entry that can't be read, makes Jolt discover the toolchain again and replace the kept result. Not noticed: a change to a driver, as, ld, ar or directory that leaves its inode number, size and modification time as recorded; jolt build --probe-toolchains handles it.",
+    "jolt build --probe-toolchains discovers every toolchain the build uses again, ignoring the kept results, and keeps the new ones.",
+    "A toolchain's identity (IDENT-001 rules 9 to 13) and the fingerprints computed from it are the same whether its discovery was kept or run again: a kept discovery never changes a fingerprint."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "IDENT-003-S01",
+    "IDENT-003-S02",
+    "IDENT-003-S03",
+    "IDENT-003-S04",
+    "IDENT-003-S05",
+    "IDENT-003-S06",
+    "IDENT-003-S07"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0009"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ]
+  },
+  "open_questions": []
+}

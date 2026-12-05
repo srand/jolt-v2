@@ -1,0 +1,62 @@
+{
+  "id": "DOCKER-004",
+  "title": "Run a Dockerfile's RUN steps in Jolt's sandbox, each step its own cached job",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "Developers whose Dockerfiles install packages or build software with RUN, as most do and as legacy Jolt's DockerImage allowed through the Docker daemon, build them with rule.oci.build without a container runtime or daemon, with each RUN step cached like a job, so that changing a late step doesn't run the earlier ones again.",
+  "preconditions": [
+    "A task uses rule.oci.build (DOCKER-001) with a Dockerfile that has RUN instructions in a stage that is built."
+  ],
+  "rules": [
+    "A RUN instruction in a stage that is built is executed (this replaces DOCKER-001 rule 4's error). Each RUN step is its own job of the primitive job kind oci.run, named after the stage and the Dockerfile line, for example \"oci.run app.image builder line 7\". The stage's oci.build job (DOCKER-001 rule 2) waits for the stage's oci.run jobs and assembles the image from the layers of the base image, of its COPY and ADD instructions and of its RUN steps, in the order of the Dockerfile.",
+    "An oci.run job runs the step's command in Jolt's sandbox (SANDBOX-001) with the stage's file system as it is before the step as its root: the base image's layers and the layers of the stage's instructions before the step, applied in order, writable. What the command adds, changes and removes becomes the step's layer: added and changed files as entries, removed files and directories as OCI whiteouts. The image's other state (its configuration, the stage's other layers) is not changed by the step.",
+    "The command runs as the Dockerfile's USER in effect, else root (uid 0), with uids and gids 0 to 65535 of the image mapped to a subordinate range of the user who runs the client or worker (ADR-0022): a command may change users, call setgroups and chown files, and the owners it sets are the owners in the layer. User and group names resolve through the image's /etc/passwd and /etc/group. SANDBOX-002 rule 5 (the jolt user) doesn't apply to oci.run jobs.",
+    "A machine runs oci.run jobs only when newuidmap and newgidmap are on its PATH and /etc/subuid and /etc/subgid give the user at least 65536 ids each. Otherwise the job fails naming the job and what is missing (the program, or the file and user), and saying that RUN needs a subordinate uid range. Workers report whether they can run oci.run jobs when they register (DIST-002, scheduler.proto); in a distributed build the scheduler places oci.run jobs only on workers that can, and a build with no such worker fails the job naming it, as for a missing toolchain (DIST-001).",
+    "The command is the step's text in the shell form, run with the SHELL in effect (default [\"/bin/sh\", \"-c\"], DOCKER-005), or the exec form's argv, and its working directory is the WORKDIR in effect. Its environment is the image's ENV in effect, the ARG values in effect (buildargs, DOCKER-001), HOME from the user's /etc/passwd entry (else /root for uid 0 and / otherwise), and SOURCE_DATE_EPOCH=0. Nothing of the machine's environment reaches it.",
+    "A RUN step has no network unless the task grants caps.network to rule.oci.build (use rule.oci.build { use caps.network }, SANDBOX-004); then every RUN step of the task has the network caps.network gives, except a step with RUN --network=none, which has none. RUN --network=default means what the task grants. RUN --network=host is an evaluation error naming the Dockerfile and its line. With network, the machine's /etc/resolv.conf and /etc/hosts are mounted read-only over the image's for the step and aren't part of its layer.",
+    "RUN --mount supports these types, each with Docker's options target (or dst), and the rest per type: bind (from, the context by default, or an earlier stage or an image a dependency provides; source; rw, whose writes are discarded): read-only unless rw, and its files are inputs of the job; tmpfs (size): an empty file system; secret (id, required; target, default /run/secrets/<id>; env; required): the secret caps.secret.<id> (SANDBOX-007) that the task grants to rule.oci.build; cache (id, default the target; sharing; mode, uid, gid): a directory kept between builds below the local cache directory, per task, id and platform, empty at first. None of the four is part of the step's layer. A cache mount's and a secret's contents are never part of a fingerprint. Two oci.run jobs that use the same cache mount wait for each other unless its sharing is shared. A mount of type ssh, or an unknown type or option, is an evaluation error naming the Dockerfile, its line and the type or option. A secret mount of a secret the task doesn't grant is an evaluation error naming the secret, the Dockerfile and its line.",
+    "The fingerprint of an oci.run job covers the platform, the base image's digest, the instructions of the stage before the step and their inputs (the files COPY and ADD read, the build args they use), the step's own text and flags, the ARG and ENV values in effect, the inputs of its bind mounts, and the names of the capabilities it gets (IDENT-INV-001). Changing an instruction or a file it reads builds that step's job and the stage's later oci.run jobs again; the stage's earlier oci.run jobs are found in the cache. What the network serves to a step is not part of its fingerprint (SANDBOX-004 rule 4).",
+    "The step's layer is written as DOCKER-001 rule 8 requires: entries sorted by path and every modification time set to 0. A command that writes the same files gives the same layer digest; the command's own reproducibility is the recipe author's.",
+    "A step whose command exits with another status than 0 fails its job, naming the job, the Dockerfile and its line, and its status; the job's output is shown as for any job (ENGINE-006) and the build failure policy applies (ENGINE-003). Violations of SANDBOX-001 rules 6 and 8 fail an oci.run job as any job's; reading and writing within the image's file system is not a violation.",
+    "A step for another platform than the machine's runs where that platform runs: on a worker of that platform, or on a machine whose kernel has an emulator for it registered with binfmt_misc with the F flag, such as qemu-user, which workers report when they register (scheduler.proto). Locally, a machine with neither fails the job naming the job and the platform, and saying that no emulator is registered for it. An emulated run gives the same layer as a native one for the same output files; the fingerprint doesn't say how a step ran.",
+    "Each oci.run job, like any job, runs with the CPUs and memory it declares (DSL-014) and is distributed and cached like any job (DIST-001, CACHE-001, CACHE-002). A cache hit of every oci.run job of a stage runs no command."
+  ],
+  "invariants": [
+    "IDENT-INV-001",
+    "CACHE-INV-001",
+    "CACHE-INV-002"
+  ],
+  "scenarios": [
+    "DOCKER-004-S01",
+    "DOCKER-004-S02",
+    "DOCKER-004-S03",
+    "DOCKER-004-S04",
+    "DOCKER-004-S05",
+    "DOCKER-004-S06",
+    "DOCKER-004-S07",
+    "DOCKER-004-S08",
+    "DOCKER-004-S09",
+    "DOCKER-004-S10",
+    "DOCKER-004-S11",
+    "DOCKER-004-S12"
+  ],
+  "contracts": [
+    "contracts/scheduler.proto"
+  ],
+  "decisions": [
+    "ADR-0018",
+    "ADR-0022",
+    "ADR-0008"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "integration",
+      "contract"
+    ],
+    "notes": "The tests' base images come from a registry served by the test program (DOCKER-002). Tests that run RUN skip, naming the reason, on a machine without newuidmap/newgidmap and a subordinate range; emulated platforms skip without a binfmt_misc registration."
+  },
+  "open_questions": []
+}

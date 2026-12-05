@@ -1,0 +1,47 @@
+{
+  "id": "DOCKER-006",
+  "title": "Build one image for several platforms as an image index with oci.platforms",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "Developers who ship images for several architectures, such as linux/amd64 and linux/arm64, build them from one task into one image index that a registry serves to each platform, instead of one task per platform.",
+  "preconditions": [
+    "A task uses rule.oci.build (DOCKER-001)."
+  ],
+  "rules": [
+    "rule.oci.build has the param platforms (list<string>, default []): each entry <os>/<arch>[/<variant>]. When it isn't empty, the task builds the image once per platform, in that order, and platform (DOCKER-001) isn't used; setting both platform and a non-empty platforms in the same task is an evaluation error naming the task and both params. A duplicate or malformed entry is an evaluation error naming it and its location.",
+    "Each platform gets its own jobs: the oci.build job of each stage the target needs and its oci.run jobs (DOCKER-004), named with the platform, for example \"oci.build app.image builder linux/arm64\" and \"oci.run app.image builder line 7 linux/arm64\". The jobs of different platforms don't depend on each other, run in parallel, and are cached separately; a stage with no RUN builds on any machine for any platform, and an oci.run job for a platform runs where that platform runs (DOCKER-004 rule 11): natively, or on a machine that emulates it through binfmt_misc, such as qemu-user registered with the F flag, so that one machine with emulators for the other platforms builds the whole index, RUN steps included.",
+    "The Dockerfile sees Docker's automatic platform arguments: TARGETPLATFORM, TARGETOS, TARGETARCH and TARGETVARIANT, of the platform being built, and BUILDPLATFORM, BUILDOS, BUILDARCH and BUILDVARIANT, of the task instance's configuration (DSL-005), never of the machine that runs the job, so that they are the same on every machine. FROM --platform=<platform>, such as $BUILDPLATFORM, builds that stage for the platform it names. This applies to single-platform builds too.",
+    "A FROM of a stage being built for platform P names, for P, the image a dependency provides for P: a rule.oci.pull with platforms listing P (DOCKER-002) or with platform P, or a rule.oci.build of a dependency built for P. An image a dependency doesn't provide for P is an evaluation error naming the image, the platform, the Dockerfile and its line, and the platforms the dependency provides.",
+    "With platforms, the task publishes one image artifact whose archive is an OCI image archive holding an image index with one image manifest per platform, in the order of platforms; its fields are archive, tags, digest (the digest of the index) and platforms (the list). extract = true with platforms is an evaluation error naming the task: an index has no single root file system.",
+    "rule.oci.push (DOCKER-003) pushes such an archive by uploading every image's blobs and manifest and then the index under each reference. A configuration's root = task <image> (SANDBOX-008) whose task publishes an index runs its jobs in the index's image for the configuration's own platform; an index without it is an error naming the task, the configuration's platform and the index's platforms.",
+    "The index's digest depends only on the platform images' digests and the order of platforms, so the same inputs give the same index digest (DOCKER-001 rule 8)."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "DOCKER-006-S01",
+    "DOCKER-006-S02",
+    "DOCKER-006-S03",
+    "DOCKER-006-S04",
+    "DOCKER-006-S05",
+    "DOCKER-006-S06",
+    "DOCKER-006-S07"
+  ],
+  "contracts": [
+    "contracts/scheduler.proto"
+  ],
+  "decisions": [
+    "ADR-0018",
+    "ADR-0022"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ],
+    "notes": "Base image indexes come from the test program's registry (DOCKER-002). Scenarios with RUN for a foreign platform skip without a binfmt_misc registration."
+  },
+  "open_questions": []
+}

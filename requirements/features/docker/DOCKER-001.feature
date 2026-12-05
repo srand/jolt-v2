@@ -79,10 +79,10 @@ Feature: Build a container image from a Dockerfile with rule.oci.build
     Then the image is built from that text, and "app/Dockerfile" isn't read
 
   @DOCKER-001-S13
-  Scenario: A RUN instruction is an evaluation error in this version
-    Given line 3 of "app/Dockerfile" is "RUN apk add curl"
+  Scenario: An instruction outside the stable Dockerfile syntax is an evaluation error
+    Given line 3 of "app/Dockerfile" is "RUN --network=host wget -O /x https://files.example/x"
     When the user runs "jolt build app.image"
-    Then the build fails with an evaluation error naming "app/Dockerfile" line 3 and saying RUN isn't supported
+    Then the build fails with an evaluation error naming "app/Dockerfile", line 3 and "--network=host"
 
   @DOCKER-001-S14
   Scenario: Independent stages are built in parallel

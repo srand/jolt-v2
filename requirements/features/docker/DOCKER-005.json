@@ -1,0 +1,46 @@
+{
+  "id": "DOCKER-005",
+  "title": "Build Dockerfiles that use the whole stable Dockerfile syntax, .dockerignore and squash",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "Developers build the Dockerfiles they already have with rule.oci.build, whatever stable Dockerfile syntax they use, without rewriting them for Jolt, with remote sources pinned so that the build stays reproducible and its fingerprint covers what the image holds.",
+  "preconditions": [
+    "A task uses rule.oci.build (DOCKER-001)."
+  ],
+  "rules": [
+    "rule.oci.build accepts the stable Dockerfile syntax (Dockerfile frontend 1.x) as Docker's Dockerfile reference documents it, besides what DOCKER-001 rule 2 lists and RUN (DOCKER-004): the parser directives escape and syntax (syntax is accepted and ignored: Jolt's own parser reads every Dockerfile); variable substitution with ${name:-word} and ${name:+word}; ARG before the first FROM, for FROM lines; SHELL, which sets the shell of the shell form of later RUN, CMD and ENTRYPOINT instructions; HEALTHCHECK, with --interval, --timeout, --start-period, --start-interval and --retries, and HEALTHCHECK NONE; ONBUILD; MAINTAINER, which sets the image's author; and here-documents (<<EOF and <<-EOF) for RUN and COPY.",
+    "COPY and ADD also accept --link, --parents and --exclude=<pattern> (repeatable), with Docker's meaning: --link writes a layer that holds only the copied files, without reading the stage's earlier layers; --parents keeps the source paths' parent directories below the destination; --exclude leaves out files that match. The --chown of DOCKER-001 also accepts user and group names, resolved through the stage's /etc/passwd and /etc/group; a name that isn't there fails the job naming the name, the Dockerfile and its line.",
+    "ONBUILD records its instruction in the image's configuration. When a stage's FROM names an image whose configuration holds ONBUILD triggers, they run right after the FROM, in order, as if written there, as in Docker. An ONBUILD of FROM, MAINTAINER or ONBUILD is an evaluation error naming the Dockerfile and its line.",
+    "ADD of an http or https URL requires --checksum=sha256:<64 lower-case hexadecimal characters>. Jolt fetches the file itself, as for rule.http.get (DOWNLOAD-001), and checks its digest; the job's fingerprint covers the URL and the checksum, not the bytes. ADD of a git repository (a URL ending in .git, or with a git@ or git:// scheme), with #<ref>, requires the ref to be a full 40-hexadecimal commit id; Jolt fetches it itself, as for rule.git (DOWNLOAD-002), and the fingerprint covers the URL and the commit. --keep-git-dir keeps the .git directory. A URL without --checksum, a git ref that isn't a full commit id, or a checksum of the wrong form, is an evaluation error naming the Dockerfile, its line and saying what pin is missing. A download whose digest differs, or a commit that the repository doesn't have, fails the job naming the URL and both digests or the commit. Without caps.network granted to rule.oci.build, Jolt still fetches these: the fetch is Jolt's, not the job's command's (DOWNLOAD-001).",
+    "A .dockerignore file applies as in Docker: <Dockerfile>.dockerignore next to the Dockerfile if it exists, else .dockerignore at the context's root. Its patterns, with ** and ! exceptions, exclude files of the context: they are not inputs of any job, COPY and ADD don't copy them, and a COPY or ADD whose sources match only excluded files fails as for a source that doesn't exist (DOCKER-001). The .dockerignore file itself is an input of the jobs that read the context.",
+    "oci.squash (bool, default false) is a param of rule.oci.build: when true, the layers that the target stage adds on top of its base image are merged into one layer, with whiteouts applied, and the base image's layers stay as they are; the image's history keeps one entry per instruction, those that added a layer now marked empty except the last. It counts in the fingerprint like the other params.",
+    "Each of these keeps its DOCKER-001 or DOCKER-004 behavior: a stage that is not built (DOCKER-001 rule 3) isn't checked beyond its parse; an instruction, flag or option outside the stable syntax, or not supported by DOCKER-004 (RUN --mount=type=ssh, RUN --network=host), is an evaluation error naming the Dockerfile, its line and the instruction, flag or option."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "DOCKER-005-S01",
+    "DOCKER-005-S02",
+    "DOCKER-005-S03",
+    "DOCKER-005-S04",
+    "DOCKER-005-S05",
+    "DOCKER-005-S06",
+    "DOCKER-005-S07",
+    "DOCKER-005-S08",
+    "DOCKER-005-S09"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0018"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ],
+    "notes": "URLs and git repositories are served by the test program (DOWNLOAD-001, DOWNLOAD-002)."
+  },
+  "open_questions": []
+}
