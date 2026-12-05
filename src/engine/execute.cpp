@@ -3123,7 +3123,7 @@ std::unique_ptr<RelocatedRequest> Relocate(const RunRequest& in) {
     out->req.job = in.job ? &out->job : nullptr;
     dsl::DeclaredJob& job = out->job;
     RunRequest& req = out->req;
-    for (auto& v : job.inputs) relocate(v, ws);
+    for (auto& v : job.inputs.Own()) relocate(v, ws);
     for (auto& v : job.candidates) relocate(v, ws);
     for (auto& v : job.run) relocate(v, ws);
     for (auto& [name, lines] : job.files) {

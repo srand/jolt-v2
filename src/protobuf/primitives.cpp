@@ -166,7 +166,7 @@ std::variant<Command, std::string> Translate(const FieldValues& f, const Context
     // Its inputs: its .proto files, those of its dependencies' proto
     // artifacts, and those below its import paths, which it may import
     // (PROTO-001 rule 3); each once.
-    codegen::AddInputs(c.inputs, protos, getList(f, "dep_protos"), ips, ".proto", ctx);
+    codegen::AddInputs(c.inputs.Own(), protos, getList(f, "dep_protos"), ips, ".proto", ctx);
 
     // Where protoc writes: cpp/ for C++, rust/ for Rust, its package below
     // the module for Go.

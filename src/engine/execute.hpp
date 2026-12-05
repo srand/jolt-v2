@@ -7,6 +7,7 @@
 #include "engine/activity.hpp"
 #include "engine/cpus.hpp"
 #include "engine/machine.hpp"
+#include "engine/shared_map.hpp"
 #include "dsl/config.hpp"
 #include "dsl/rules.hpp"
 #include "dsl/task.hpp"
@@ -136,8 +137,8 @@ struct RunRequest {
     std::vector<ExportedEnv> exported_env;
     // Where the files and directories of its dependencies' artifacts are
     // staged, under deps: <config>/<task>/<artifact>/<path> (CXX-001), by
-    // StagedKey of the path.
-    std::map<std::string, std::string> staged;
+    // StagedKey of the path. The jobs of a task instance share one map.
+    SharedMap<std::string, std::string> staged;
     // For a link job: the system libraries it links, by name, with their
     // libs (DSL-018).
     std::map<std::string, std::vector<std::string>> syslibs;

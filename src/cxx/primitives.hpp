@@ -26,6 +26,7 @@
 
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <variant>
@@ -74,6 +75,35 @@ const std::vector<FieldDecl>& Fields(const std::string& kind);
 
 using FieldValues = std::map<std::string, dsl::Value>;
 
+// The headers a task's compiles may read (IDENT-002): the task's headers and
+// those of the headers artifacts of its dependencies, each once, in the
+// order first listed. Every compile of the task shares the one list: its
+// inputs are its source followed by it (InputsOf), not a copy of it.
+class CandidateHeaders {
+public:
+    CandidateHeaders() = default;
+    // The headers as listed; a header listed again is dropped.
+    CandidateHeaders(std::vector<dsl::Value> headers);
+    CandidateHeaders(std::initializer_list<dsl::Value> headers) : CandidateHeaders(std::vector<dsl::Value>(headers)) {}
+
+    std::size_t size() const { return data_ ? data_->list.size() : 0; }
+    bool empty() const { return size() == 0; }
+    // Each header once, in the order first listed.
+    const std::vector<dsl::Value>& Values() const;
+    bool Contains(const dsl::Value& v) const;
+    // The inputs of a compile of source: source, then every candidate
+    // header but source, in order; the headers are shared.
+    dsl::ValueList InputsOf(const dsl::Value& source) const;
+
+private:
+    struct Data {
+        std::vector<dsl::Value> list;
+        // (hash, index into list) of each header, sorted, to find one.
+        std::vector<std::pair<std::size_t, std::size_t>> index;
+    };
+    std::shared_ptr<const Data> data_;
+};
+
 struct Context {
     std::string toolchain;  // gcc, clang or msvc
     std::string target_os;
@@ -87,7 +117,7 @@ struct Context {
     std::string task_dir;   // the workspace path of the task's recipe directory
     // The headers a compile may read: the task's headers and those of the
     // headers artifacts of its dependencies (IDENT-002).
-    std::vector<dsl::Value> candidate_headers;
+    CandidateHeaders candidate_headers;
     // The language of the compile job that produces a generated object, if
     // it is one of the task's own compiles.
     std::function<std::optional<std::string>(const dsl::Value& object)> object_language;
@@ -113,7 +143,7 @@ struct Context {
 // The command of a primitive job: its run arguments, inputs and outputs.
 struct Command {
     std::vector<dsl::Value> run;
-    std::vector<dsl::Value> inputs;
+    dsl::ValueList inputs;  // a compile's ends with its candidate headers, shared
     std::vector<std::string> outputs;  // relative to ${out}
     // Files it may read that count in its base fingerprint by path only,
     // and the depfile, relative to ${out}, that names those it read

@@ -3262,7 +3262,7 @@ private:
     void declareJobs(const std::string& name, const dsl::TaskDef& def, const dsl::BoundParams& params, const dsl::Config& cfg,
                      const dsl::TaskEvaluation& te, const std::set<std::string>& reads, const std::map<std::string, ToolFiles>& tools,
                      const std::map<std::string, ToolFiles>& programs,
-                     const std::map<std::string, std::string>& staged, const std::map<std::string, std::vector<std::string>>& syslibs,
+                     const SharedMap<std::string, std::string>& staged, const std::map<std::string, std::vector<std::string>>& syslibs,
                      const std::map<std::string, std::string>& syslibModules, const std::map<std::string, std::string>& syslibModuleHeaders,
                      const std::optional<TaskToolchain>& taskToolchain, const std::vector<ExportedEnv>& env) {
         std::vector<std::pair<std::string, dsl::Value>> configReads;
@@ -3770,7 +3770,8 @@ private:
             ctx.task_name = o.req.task;
             ctx.task_dir = o.req.task_dir;
             ctx.config_name = o.req.config->name;
-            ctx.candidate_headers.assign(scan.inputs.begin() + (scan.inputs.empty() ? 0 : 1), scan.inputs.end());
+            ctx.candidate_headers =
+                cxx::CandidateHeaders(std::vector<dsl::Value>(scan.inputs.begin() + (scan.inputs.empty() ? 0 : 1), scan.inputs.end()));
             for (const auto& a : scan.run) {
                 for (const auto& seg : a.segments) {
                     if (seg.kind == dsl::Segment::Kind::placeholder && seg.text == "toolchain.sysroot") ctx.sysroot = true;
@@ -3850,7 +3851,7 @@ private:
         for (auto& [other, o] : declared_) {
             if (created.contains(other) || std::none_of(scans.begin(), scans.end(), [&](const std::string& id) { return o.producers.contains(id); })) continue;
             auto reader = std::make_shared<dsl::DeclaredJob>(*o.job);
-            for (auto& in : reader->inputs) value(in);
+            for (auto& in : reader->inputs.Own()) value(in);
             for (auto& [f, v] : reader->fields) value(v);
             for (auto& a : reader->run) value(a);
             for (auto& [f, lines] : reader->files) {
@@ -4093,7 +4094,7 @@ private:
     // is staged where those files are, <config>/<task>/<artifact>/<path>
     // (CXX-001): the job finds them below it, as protoc finds a .proto file
     // below its import path.
-    static void stageDirectories(const dsl::DeclaredJob& job, std::map<std::string, std::string>& staged) {
+    static void stageDirectories(const dsl::DeclaredJob& job, SharedMap<std::string, std::string>& staged) {
         std::vector<std::pair<std::string, std::string>> paths;  // producer, path
         auto add = [&](const dsl::Value& v, auto& self) -> void {
             if (v.kind == dsl::Value::Kind::path && !v.producer.empty()) paths.emplace_back(v.producer, v.text);
@@ -4368,12 +4369,7 @@ private:
     static void dedupe(std::map<std::string, dsl::ArtifactFields>& a) {
         for (auto& [art, fields] : a) {
             for (auto& [f, v] : fields) {
-                if (v.kind != dsl::Value::Kind::list) continue;
-                std::vector<dsl::Value> out;
-                for (auto it = v.items.rbegin(); it != v.items.rend(); ++it) {
-                    if (std::find(out.begin(), out.end(), *it) == out.end()) out.push_back(*it);
-                }
-                v.items.assign(out.rbegin(), out.rend());
+                if (v.kind == dsl::Value::Kind::list) dsl::KeepLast(v.items);
             }
         }
     }
@@ -4842,8 +4838,10 @@ private:
                 }
             }
         }
-        if (opts_.run_jobs) declareJobs(name, def, params, cfg, te, reads, tools, programs, staged, seenSyslibs, seenModules, seenModuleHeaders, taskToolchain,
-                                        seenEnv);
+        // Its jobs share one map of where their dependencies' files are
+        // staged, rather than a copy each.
+        if (opts_.run_jobs) declareJobs(name, def, params, cfg, te, reads, tools, programs, SharedMap(std::move(staged)), seenSyslibs, seenModules,
+                                        seenModuleHeaders, taskToolchain, seenEnv);
         {
             // Evaluated, and its jobs are declared, so tasks that read its
             // artifacts can need them.

@@ -124,6 +124,41 @@ TEST(CXX004, CandidateHeadersAreInputs) {
     EXPECT_EQ(c.inputs[2].producer, "gen/x#0");
 }
 
+// Each candidate header is an input once, after the source, in the order
+// first listed; the source is never listed again (IDENT-002).
+TEST(IDENT002, CandidateHeadersAreInputsOnceInTheOrderFirstListed) {
+    auto ctx = context();
+    ctx.candidate_headers = {Value::Path("lib/b.h"), Value::Path("lib/a.h"), Value::Generated("gen/x#0", "lib/b.h"), Value::Path("lib/b.h"),
+                             Value::Path("lib/a.h"), Value::Path("lib/c.h")};
+    EXPECT_EQ(ctx.candidate_headers.size(), 4u);
+    auto c = translate("cxx.compile", {{"source", Value::Path("lib/a.cpp")}}, ctx);
+    EXPECT_EQ(c.inputs, (std::vector<Value>{Value::Path("lib/a.cpp"), Value::Path("lib/b.h"), Value::Path("lib/a.h"),
+                                            Value::Generated("gen/x#0", "lib/b.h"), Value::Path("lib/c.h")}));
+    // A source that is also a candidate header: once, first.
+    auto h = translate("cxx.compile", {{"source", Value::Path("lib/a.h")}, {"language", Value::String("c++")}}, ctx);
+    EXPECT_EQ(h.inputs, (std::vector<Value>{Value::Path("lib/a.h"), Value::Path("lib/b.h"), Value::Generated("gen/x#0", "lib/b.h"),
+                                            Value::Path("lib/c.h")}));
+}
+
+// The compiles of a task share one list of its candidate headers rather than
+// a copy each (BASELINE.md hotspot 11): memory grows with tasks, not with
+// compiles times candidates.
+TEST(IDENT002, CompilesShareTheCandidateHeaders) {
+    auto ctx = context();
+    std::vector<Value> headers;
+    for (int k = 0; k < 1000; ++k) headers.push_back(Value::Path("lib/h" + std::to_string(k) + ".h"));
+    ctx.candidate_headers = cxx::CandidateHeaders(headers);
+    auto a = translate("cxx.compile", {{"source", Value::Path("lib/a.cpp")}}, ctx);
+    auto b = translate("cxx.compile", {{"source", Value::Path("lib/b.cpp")}}, ctx);
+    ASSERT_EQ(a.inputs.size(), 1001u);
+    ASSERT_NE(a.inputs.Shared(), nullptr);
+    EXPECT_EQ(a.inputs.Shared(), b.inputs.Shared());
+    EXPECT_EQ(a.inputs[0], Value::Path("lib/a.cpp"));
+    EXPECT_EQ(b.inputs[1000], Value::Path("lib/h999.h"));
+    EXPECT_TRUE(ctx.candidate_headers.Contains(Value::Path("lib/h500.h")));
+    EXPECT_FALSE(ctx.candidate_headers.Contains(Value::Generated("x#1", "lib/h500.h")));
+}
+
 TEST(CXX004, S06_ArchivesAreBuiltInDeterministicMode) {
     auto c = translate("cxx.archive", {{"objects", Value::List({Value::Generated("lib/c#0", "a.o")})}, {"output", Value::String("liblib.a")}});
     EXPECT_EQ(args(c), "${toolchain.ar} rcsD ${out}/liblib.a <a.o>");

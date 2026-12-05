@@ -92,7 +92,9 @@ struct DeclaredJob {
     std::string rule;
     std::string file;   // where the job block is
     Pos pos;
-    std::vector<Value> inputs;    // paths: workspace files or outputs of other jobs
+    // Paths: workspace files or outputs of other jobs. A compile's end with
+    // its task's candidate headers, which its other compiles share (IDENT-002).
+    ValueList inputs;
     std::vector<std::string> outputs;  // relative to the job's ${out}
     std::vector<Value> run;       // arguments, each a string with placeholders and paths
     // A plain job's candidates and depfile (IDENT-002): files it may read,

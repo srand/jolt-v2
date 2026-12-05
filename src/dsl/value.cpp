@@ -1,6 +1,10 @@
 #include "dsl/value.hpp"
 
 #include <format>
+#include <functional>
+#include <stdexcept>
+#include <string_view>
+#include <unordered_set>
 
 namespace jolt::dsl {
 
@@ -178,6 +182,98 @@ bool Value::operator==(const Value& o) const {
     case Kind::map: return entries == o.entries;
     }
     return false;
+}
+
+namespace {
+
+std::size_t combine(std::size_t seed, std::size_t h) { return seed ^ (h + 0x9e3779b97f4a7c15ULL + (seed << 6) + (seed >> 2)); }
+
+std::size_t hashText(std::string_view s) { return std::hash<std::string_view>{}(s); }
+
+}  // namespace
+
+// The fields operator== compares, for each kind.
+std::size_t ValueHash::operator()(const Value& v) const {
+    std::size_t h = static_cast<std::size_t>(v.kind);
+    switch (v.kind) {
+    case Value::Kind::string:
+        for (const auto& s : v.segments) h = combine(combine(combine(h, static_cast<std::size_t>(s.kind)), hashText(s.text)), hashText(s.producer));
+        return h;
+    case Value::Kind::boolean: return combine(h, v.b);
+    case Value::Kind::integer:
+    case Value::Kind::size:
+    case Value::Kind::duration: return combine(h, std::hash<std::int64_t>{}(v.i));
+    case Value::Kind::path: return combine(combine(h, hashText(v.text)), hashText(v.producer));
+    case Value::Kind::placeholder: return combine(h, hashText(v.text));
+    case Value::Kind::tool: return combine(combine(combine(h, v.b), hashText(v.text)), hashText(v.producer));
+    case Value::Kind::list:
+        for (const auto& item : v.items) h = combine(h, (*this)(item));
+        return h;
+    case Value::Kind::map:
+        for (const auto& [k, e] : v.entries) h = combine(combine(h, hashText(k)), (*this)(e));
+        return h;
+    }
+    return h;
+}
+
+void KeepLast(std::vector<Value>& values) {
+    if (values.size() < 2) return;
+    struct Hash {
+        std::size_t operator()(const Value* v) const { return ValueHash{}(*v); }
+    };
+    struct Equal {
+        bool operator()(const Value* a, const Value* b) const { return *a == *b; }
+    };
+    std::vector<bool> keep(values.size());
+    std::size_t kept = 0;
+    {
+        std::unordered_set<const Value*, Hash, Equal> seen;
+        seen.reserve(values.size());
+        for (std::size_t k = values.size(); k-- > 0;) {
+            keep[k] = seen.insert(&values[k]).second;
+            kept += keep[k];
+        }
+    }
+    if (kept == values.size()) return;
+    std::vector<Value> out;
+    out.reserve(kept);
+    for (std::size_t k = 0; k < values.size(); ++k) {
+        if (keep[k]) out.push_back(std::move(values[k]));
+    }
+    values = std::move(out);
+}
+
+ValueList::ValueList(std::vector<Value> head, std::shared_ptr<const std::vector<Value>> shared) : own_(std::move(head)) {
+    if (shared && !shared->empty()) shared_ = std::move(shared);
+}
+
+const Value& ValueList::at(size_type k) const {
+    if (k >= size()) throw std::out_of_range("ValueList::at");
+    return (*this)[k];
+}
+
+std::vector<Value>& ValueList::Own() {
+    if (shared_) {
+        own_.insert(own_.end(), shared_->begin(), shared_->end());
+        shared_.reset();
+    }
+    return own_;
+}
+
+std::vector<Value> ValueList::Vector() const {
+    std::vector<Value> out;
+    out.reserve(size());
+    out.insert(out.end(), begin(), end());
+    return out;
+}
+
+bool operator==(const ValueList& a, const ValueList& b) {
+    if (a.size() != b.size()) return false;
+    if (a.own_.size() == b.own_.size() && a.shared_ == b.shared_) return a.own_ == b.own_;
+    for (std::size_t k = 0; k < a.size(); ++k) {
+        if (!(a[k] == b[k])) return false;
+    }
+    return true;
 }
 
 }  // namespace jolt::dsl

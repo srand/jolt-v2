@@ -1,7 +1,11 @@
 // Values and types of the recipe language (DSL-002).
 #pragma once
 
+#include <compare>
+#include <cstddef>
 #include <cstdint>
+#include <initializer_list>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <utility>
@@ -82,6 +86,143 @@ struct Value {
     std::string String() const;
 
     bool operator==(const Value& o) const;
+};
+
+// A hash of a value that agrees with operator==: equal values hash alike.
+// For sets of values, as when duplicates are removed from long lists of
+// headers (DSL-009, IDENT-002).
+struct ValueHash {
+    std::size_t operator()(const Value& v) const;
+};
+
+// Removes each value that the list holds again later, keeping its last
+// occurrence and the order of the rest: [a, b, a, c] becomes [b, a, c], the
+// order static libraries link in (DSL-009). Linear in the list's length.
+void KeepLast(std::vector<Value>& values);
+
+// A list of values whose tail can be shared, read-only, with other lists.
+// The inputs of a task's compiles are each its source followed by the
+// task's candidate headers (IDENT-002), the same for every compile: they
+// share one list of those headers rather than a copy each, which would make
+// memory grow with compiles times candidates.
+//
+// It reads like a std::vector<Value>, in the same order. Changing it makes
+// the whole list its own first (copy on write); iterating it never changes
+// it, so mutable access is explicit: Own().
+class ValueList {
+public:
+    using value_type = Value;
+    using size_type = std::size_t;
+    using difference_type = std::ptrdiff_t;
+    using reference = const Value&;
+    using const_reference = const Value&;
+    using pointer = const Value*;
+    using const_pointer = const Value*;
+
+    class const_iterator {
+    public:
+        using iterator_category = std::random_access_iterator_tag;
+        using iterator_concept = std::random_access_iterator_tag;
+        using value_type = Value;
+        using difference_type = std::ptrdiff_t;
+        using pointer = const Value*;
+        using reference = const Value&;
+
+        const_iterator() = default;
+        reference operator*() const { return (*list_)[k_]; }
+        pointer operator->() const { return &(*list_)[k_]; }
+        reference operator[](difference_type n) const { return (*list_)[k_ + n]; }
+        const_iterator& operator++() {
+            ++k_;
+            return *this;
+        }
+        const_iterator operator++(int) {
+            const_iterator t = *this;
+            ++k_;
+            return t;
+        }
+        const_iterator& operator--() {
+            --k_;
+            return *this;
+        }
+        const_iterator operator--(int) {
+            const_iterator t = *this;
+            --k_;
+            return t;
+        }
+        const_iterator& operator+=(difference_type n) {
+            k_ += n;
+            return *this;
+        }
+        const_iterator& operator-=(difference_type n) {
+            k_ -= n;
+            return *this;
+        }
+        friend const_iterator operator+(const_iterator it, difference_type n) { return it += n; }
+        friend const_iterator operator+(difference_type n, const_iterator it) { return it += n; }
+        friend const_iterator operator-(const_iterator it, difference_type n) { return it -= n; }
+        friend difference_type operator-(const const_iterator& a, const const_iterator& b) {
+            return static_cast<difference_type>(a.k_) - static_cast<difference_type>(b.k_);
+        }
+        friend bool operator==(const const_iterator& a, const const_iterator& b) { return a.k_ == b.k_; }
+        friend auto operator<=>(const const_iterator& a, const const_iterator& b) { return a.k_ <=> b.k_; }
+
+    private:
+        friend class ValueList;
+        const_iterator(const ValueList* l, std::size_t k) : list_(l), k_(k) {}
+        const ValueList* list_ = nullptr;
+        std::size_t k_ = 0;
+    };
+    using iterator = const_iterator;
+    using const_reverse_iterator = std::reverse_iterator<const_iterator>;
+    using reverse_iterator = const_reverse_iterator;
+
+    ValueList() = default;
+    ValueList(std::vector<Value> own) : own_(std::move(own)) {}
+    ValueList(std::initializer_list<Value> values) : own_(values) {}
+    template <std::input_iterator It>
+    ValueList(It first, It last) : own_(first, last) {}
+    // head, then the values of a shared list.
+    ValueList(std::vector<Value> head, std::shared_ptr<const std::vector<Value>> shared);
+
+    size_type size() const { return own_.size() + (shared_ ? shared_->size() : 0); }
+    bool empty() const { return size() == 0; }
+    const Value& operator[](size_type k) const { return k < own_.size() ? own_[k] : (*shared_)[k - own_.size()]; }
+    const Value& at(size_type k) const;
+    const Value& front() const { return (*this)[0]; }
+    const Value& back() const { return (*this)[size() - 1]; }
+    const_iterator begin() const { return const_iterator(this, 0); }
+    const_iterator end() const { return const_iterator(this, size()); }
+    const_iterator cbegin() const { return begin(); }
+    const_iterator cend() const { return end(); }
+    const_reverse_iterator rbegin() const { return const_reverse_iterator(end()); }
+    const_reverse_iterator rend() const { return const_reverse_iterator(begin()); }
+
+    // The list as a vector of its own, which can be changed: a shared tail
+    // is copied into it first.
+    std::vector<Value>& Own();
+    void push_back(Value v) { Own().push_back(std::move(v)); }
+    template <class... A>
+    Value& emplace_back(A&&... a) {
+        return Own().emplace_back(std::forward<A>(a)...);
+    }
+    void clear() {
+        own_.clear();
+        shared_.reset();
+    }
+
+    // A copy as a vector.
+    std::vector<Value> Vector() const;
+    operator std::vector<Value>() const { return Vector(); }
+
+    // The shared tail, if the list has one.
+    const std::shared_ptr<const std::vector<Value>>& Shared() const { return shared_; }
+
+    friend bool operator==(const ValueList& a, const ValueList& b);
+
+private:
+    std::vector<Value> own_;
+    std::shared_ptr<const std::vector<Value>> shared_;  // follows own_; never empty
 };
 
 }  // namespace jolt::dsl

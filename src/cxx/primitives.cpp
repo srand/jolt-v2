@@ -18,6 +18,8 @@
 
 #include <algorithm>
 #include <format>
+#include <memory>
+#include <utility>
 
 #include <gopp/path/filepath.hpp>
 
@@ -27,6 +29,65 @@ namespace filepath = gopp::filepath;
 using dsl::Segment;
 using dsl::Value;
 using dsl::ValueType;
+
+CandidateHeaders::CandidateHeaders(std::vector<Value> headers) {
+    if (headers.empty()) return;
+    auto d = std::make_shared<Data>();
+    std::vector<std::pair<std::size_t, std::size_t>> byHash;  // (hash, index into headers)
+    byHash.reserve(headers.size());
+    for (std::size_t k = 0; k < headers.size(); ++k) byHash.emplace_back(dsl::ValueHash{}(headers[k]), k);
+    std::sort(byHash.begin(), byHash.end());
+    // A header listed again: among those of one hash, one equal to a header
+    // listed before it.
+    std::vector<bool> repeated(headers.size(), false);
+    for (std::size_t a = 0; a < byHash.size();) {
+        std::size_t b = a + 1;
+        while (b < byHash.size() && byHash[b].first == byHash[a].first) ++b;
+        for (std::size_t i = a + 1; i < b; ++i) {
+            for (std::size_t j = a; j < i && !repeated[byHash[i].second]; ++j) {
+                if (!repeated[byHash[j].second] && headers[byHash[j].second] == headers[byHash[i].second]) repeated[byHash[i].second] = true;
+            }
+        }
+        a = b;
+    }
+    std::vector<std::size_t> at(headers.size());  // each kept header's index in the list
+    for (std::size_t k = 0; k < headers.size(); ++k) {
+        if (repeated[k]) continue;
+        at[k] = d->list.size();
+        d->list.push_back(std::move(headers[k]));
+    }
+    for (const auto& [h, k] : byHash) {
+        if (!repeated[k]) d->index.emplace_back(h, at[k]);
+    }
+    std::sort(d->index.begin(), d->index.end());
+    data_ = std::move(d);
+}
+
+const std::vector<Value>& CandidateHeaders::Values() const {
+    static const std::vector<Value> none;
+    return data_ ? data_->list : none;
+}
+
+bool CandidateHeaders::Contains(const Value& v) const {
+    if (!data_) return false;
+    std::size_t h = dsl::ValueHash{}(v);
+    auto it = std::lower_bound(data_->index.begin(), data_->index.end(), std::pair<std::size_t, std::size_t>{h, 0});
+    for (; it != data_->index.end() && it->first == h; ++it) {
+        if (data_->list[it->second] == v) return true;
+    }
+    return false;
+}
+
+dsl::ValueList CandidateHeaders::InputsOf(const Value& source) const {
+    if (!data_) return dsl::ValueList{source};
+    if (!Contains(source)) return dsl::ValueList({source}, std::shared_ptr<const std::vector<Value>>(data_, &data_->list));
+    // A source that is a candidate header too: once, first.
+    std::vector<Value> inputs{source};
+    for (const auto& h : data_->list) {
+        if (!(h == source)) inputs.push_back(h);
+    }
+    return inputs;
+}
 
 namespace {
 
@@ -178,10 +239,7 @@ std::variant<Command, std::string> compile(const FieldValues& f, const Context& 
     std::string scanned = ScanResultName(source, ctx);
     const bool clang = ctx.toolchain == "clang";
     c.outputs.push_back(mode == Mode::scan ? scanned : obj);
-    c.inputs.push_back(source);
-    for (const auto& h : ctx.candidate_headers) {
-        if (std::find(c.inputs.begin(), c.inputs.end(), h) == c.inputs.end()) c.inputs.push_back(h);
-    }
+    c.inputs = ctx.candidate_headers.InputsOf(source);
 
     // clang's scanner runs with the compile's command after it (CXX-006).
     if (mode == Mode::scan && clang) {

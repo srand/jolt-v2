@@ -615,6 +615,9 @@ private:
     };
     std::vector<RanRule> ranRules_;
     const Value& deps_;
+    // The candidate headers of the compiles declared last, with the
+    // task's own headers they were made from (IDENT-002).
+    std::optional<std::pair<std::vector<Value>, cxx::CandidateHeaders>> candidates_;
     std::string prefix_;
     bool inspect_ = false;  // for jolt inspect: find per_file (ENGINE-009)
     TaskEvaluation out_;
@@ -2978,22 +2981,30 @@ private:
         ctx.task_name = t_.name;
         ctx.sysroot = ctx_.toolchain_sysroot;
         ctx.task_dir = fileDir(t_.file);
-        auto addHeaders = [&](const Value* v) {
+        auto addHeaders = [](std::vector<Value>& to, const Value* v) {
             if (!v || v->kind != Value::Kind::list) return;
             for (const auto& h : v->items) {
-                if (h.kind == Value::Kind::path) ctx.candidate_headers.push_back(h);
+                if (h.kind == Value::Kind::path) to.push_back(h);
             }
         };
         // The task's headers list (IDENT-002): the param headers of the rule
         // that declares the compile, cxx.headers for the builtin C/C++ rules
         // (CXX-002, DSL-008), and so for a workspace rule over the primitives.
-        addHeaders(scope.Find("headers"));
-        for (const auto& [art, fieldsOf] : deps_.entries) {
-            if (art != "headers") continue;
-            for (const auto& [name, v] : fieldsOf.entries) {
-                if (name == "files") addHeaders(&v);
+        // The compiles of a task share the list (each is declared with the
+        // same headers and dependencies), so it is made once.
+        std::vector<Value> ownHeaders;
+        addHeaders(ownHeaders, scope.Find("headers"));
+        if (!candidates_ || candidates_->first != ownHeaders) {
+            std::vector<Value> all = ownHeaders;
+            for (const auto& [art, fieldsOf] : deps_.entries) {
+                if (art != "headers") continue;
+                for (const auto& [name, v] : fieldsOf.entries) {
+                    if (name == "files") addHeaders(all, &v);
+                }
             }
+            candidates_.emplace(std::move(ownHeaders), cxx::CandidateHeaders(std::move(all)));
         }
+        ctx.candidate_headers = candidates_->second;
         ctx.object_language = [this](const Value& o) -> std::optional<std::string> {
             for (const auto& j : out_.jobs) {
                 if (j.id == o.producer && !j.language.empty()) return j.language;

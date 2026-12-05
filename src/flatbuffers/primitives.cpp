@@ -165,7 +165,7 @@ std::variant<Command, std::string> Translate(const FieldValues& f, const Context
     // Its inputs: its schemas, those of its dependencies' flatbuffers
     // artifacts, and those below its include paths, which they may include
     // (FLATBUF-001 rules 3, 7).
-    codegen::AddInputs(c.inputs, schemas, GetList(f, "dep_schemas"), ips, ".fbs", ctx);
+    codegen::AddInputs(c.inputs.Own(), schemas, GetList(f, "dep_schemas"), ips, ".fbs", ctx);
 
     // The services of each schema, which with grpc have files of their own
     // for C++ and Go: flatc writes none for a schema without one. Each is a
