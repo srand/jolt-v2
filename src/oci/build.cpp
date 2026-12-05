@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cmath>
 #include <deque>
 #include <format>
 #include <functional>
@@ -57,6 +58,8 @@ const std::vector<FieldDecl> buildFields = {
     field("tags", ValueType::ListOf(str())),
     field("compression", str(), {"none", "gz", "bz2", "xz", "zst", "lz4"}),
     field("extract", ValueType::Of(ValueType::Kind::boolean)),
+    field("squash", ValueType::Of(ValueType::Kind::boolean)),
+    field("platforms", ValueType::ListOf(str())),
 };
 
 std::string upper(std::string s) {
@@ -227,14 +230,52 @@ std::optional<std::vector<std::pair<std::string, std::string>>> keyValues(const 
     return out;
 }
 
+// The here-document markers of an instruction's args, in order: <<NAME,
+// <<-NAME, <<"NAME" and <<'NAME', each starting a word.
+struct Marker {
+    std::string name;
+    bool strip = false;  // <<-
+    bool quoted = false;
+};
+
+std::vector<Marker> heredocMarkers(const std::string& args) {
+    std::vector<Marker> out;
+    for (std::size_t k = args.find("<<"); k != std::string::npos; k = args.find("<<", k + 2)) {
+        if (k > 0 && args[k - 1] != ' ' && args[k - 1] != '\t') continue;
+        std::size_t j = k + 2;
+        Marker m;
+        if (j < args.size() && args[j] == '-') {
+            m.strip = true;
+            ++j;
+        }
+        char q = j < args.size() && (args[j] == '"' || args[j] == '\'') ? args[j] : 0;
+        if (q) ++j;
+        std::size_t e = j;
+        while (e < args.size() && (std::isalnum(static_cast<unsigned char>(args[e])) || args[e] == '_')) ++e;
+        if (e == j || std::isdigit(static_cast<unsigned char>(args[j]))) continue;
+        m.name = args.substr(j, e - j);
+        if (q) {
+            if (e >= args.size() || args[e] != q) continue;
+            m.quoted = true;
+        }
+        out.push_back(m);
+    }
+    return out;
+}
+
 // ---- COPY and ADD
 
 struct Copy {
-    std::string from;  // a stage, or "" for the context
-    std::optional<std::pair<int, int>> chown;
+    std::string from;   // a stage, or "" for the context
+    std::string chown;  // as written: <user>[:<group>], names or numbers
+    std::optional<std::pair<int, int>> owner;  // chown, resolved when the stage runs
     std::optional<int> chmod;
+    bool link = false, parents = false, keepGitDir = false;
+    std::vector<std::string> exclude;  // --exclude patterns (DOCKER-005)
+    std::string checksum;              // ADD --checksum: the SHA-256, hexadecimal
     std::vector<std::string> sources;
     std::string dest;
+    std::map<std::string, Heredoc> heredocs;  // the sources that are here-documents, by their words
 };
 
 std::optional<int> number(const std::string& s) {
@@ -242,7 +283,41 @@ std::optional<int> number(const std::string& s) {
     return std::stoi(s);
 }
 
-std::variant<Copy, std::string> parseCopy(const std::string& keyword, const std::string& args, const Vars& vars) {
+bool isHex(const std::string& s, std::size_t n) {
+    return s.size() == n && std::all_of(s.begin(), s.end(), [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
+}
+
+// An ADD source that is a git repository: a URL whose path ends in .git, or
+// with a git@ or git:// scheme (DOCKER-005).
+bool isGitSource(const std::string& s) {
+    if (s.starts_with("git@") || s.starts_with("git://")) return true;
+    if (s.find("://") == std::string::npos) return false;
+    std::string base = s.substr(0, s.find('#'));
+    return base.ends_with(".git");
+}
+
+bool isUrlSource(const std::string& s) { return s.find("://") != std::string::npos || s.starts_with("git@"); }
+
+// A git source's URL, commit and directory below the checkout, as
+// <url>#<commit>[:<dir>].
+struct GitSource {
+    std::string url, commit, dir;
+};
+
+GitSource gitSource(const std::string& s) {
+    GitSource g;
+    auto hash = s.find('#');
+    g.url = s.substr(0, hash);
+    if (hash == std::string::npos) return g;
+    std::string ref = s.substr(hash + 1);
+    auto colon = ref.find(':');
+    g.commit = ref.substr(0, colon);
+    if (colon != std::string::npos) g.dir = ref.substr(colon + 1);
+    return g;
+}
+
+std::variant<Copy, std::string> parseCopy(const std::string& keyword, const std::string& args, const Vars& vars,
+                                          const std::vector<Heredoc>& heredocs = {}) {
     Copy c;
     std::string rest = trim(args);
     while (rest.starts_with("--")) {
@@ -252,18 +327,38 @@ std::variant<Copy, std::string> parseCopy(const std::string& keyword, const std:
         std::size_t eq = flag.find('=');
         std::string name = flag.substr(2, eq == std::string::npos ? std::string::npos : eq - 2);
         std::string value = eq == std::string::npos ? std::string() : expand(flag.substr(eq + 1), vars);
+        auto boolean = [&](bool& to) -> std::optional<std::string> {
+            if (eq == std::string::npos || value == "true") to = true;
+            else if (value == "false") to = false;
+            else return std::format("{} --{}={} isn't true or false", keyword, name, value);
+            return std::nullopt;
+        };
         if (name == "from" && keyword == "COPY") {
             c.from = lower(value);
         } else if (name == "chown") {
             auto colon = value.find(':');
-            auto uid = number(value.substr(0, colon));
-            auto gid = colon == std::string::npos ? uid : number(value.substr(colon + 1));
-            if (!uid || !gid) return std::format("{} --chown={} names a user or group by name; Jolt takes numbers, as --chown=1000:1000", keyword, value);
-            c.chown = std::pair{*uid, *gid};
+            if (value.empty() || value.substr(0, colon).empty() || (colon != std::string::npos && value.substr(colon + 1).empty())) {
+                return std::format("{} --chown={} isn't <user>[:<group>]", keyword, value);
+            }
+            c.chown = value;
         } else if (name == "chmod") {
             bool octal = !value.empty() && value.size() <= 4 && std::all_of(value.begin(), value.end(), [](char x) { return x >= '0' && x <= '7'; });
             if (!octal) return std::format("{} --chmod={} isn't an octal mode, as --chmod=755", keyword, value);
             c.chmod = std::stoi(value, nullptr, 8);
+        } else if (name == "link") {
+            if (auto e = boolean(c.link)) return *e;
+        } else if (name == "parents") {
+            if (auto e = boolean(c.parents)) return *e;
+        } else if (name == "exclude") {
+            if (value.empty()) return std::format("{} --exclude needs a pattern", keyword);
+            c.exclude.push_back(value);
+        } else if (name == "checksum" && keyword == "ADD") {
+            if (!value.starts_with("sha256:") || !isHex(value.substr(7), 64)) {
+                return std::format("ADD --checksum={} isn't sha256: and 64 lower-case hexadecimal characters", value);
+            }
+            c.checksum = value.substr(7);
+        } else if (name == "keep-git-dir" && keyword == "ADD") {
+            if (auto e = boolean(c.keepGitDir)) return *e;
         } else {
             return std::format("{} {} isn't supported", keyword, flag.substr(0, eq));
         }
@@ -278,11 +373,41 @@ std::variant<Copy, std::string> parseCopy(const std::string& keyword, const std:
     c.dest = ws.back();
     ws.pop_back();
     c.sources = ws;
+    bool url = false;
     for (const auto& s : c.sources) {
-        if (s.find("://") != std::string::npos || s.starts_with("git@")) {
-            return std::format("{} {}: Jolt fetches nothing while it builds an image; download it with rule.http.get and copy it from the context", keyword, s);
+        if (s.starts_with("<<")) {
+            auto m = heredocMarkers(s);
+            auto h = m.empty() ? heredocs.end() : std::find_if(heredocs.begin(), heredocs.end(), [&](const Heredoc& d) { return d.name == m[0].name; });
+            if (h == heredocs.end()) return std::format("{} {}: there is no such here-document", keyword, s);
+            c.heredocs[s] = *h;
+            continue;
+        }
+        if (!isUrlSource(s)) continue;
+        if (keyword == "COPY") {
+            return std::format("COPY {}: COPY copies from the context or a stage; ADD fetches a URL pinned with --checksum, or a git repository pinned to a "
+                               "commit",
+                               s);
+        }
+        url = true;
+        if (isGitSource(s)) {
+            if (!s.starts_with("https://")) return std::format("ADD {}: Jolt fetches a git repository over https:// only, as rule.git does", s);
+            GitSource g = gitSource(s);
+            if (!isHex(g.commit, 40)) {
+                return std::format("ADD {}: the ref must be a full commit id, 40 lower-case hexadecimal characters, as {}#<commit>, so that what Jolt "
+                                   "fetches is pinned",
+                                   s, g.url);
+            }
+            if (!c.checksum.empty()) return std::format("ADD {}: --checksum applies to an http or https URL, not to a git repository", s);
+            continue;
+        }
+        if (!s.starts_with("https://") && !s.starts_with("http://")) return std::format("ADD {}: Jolt fetches http, https and git URLs only", s);
+        if (c.checksum.empty()) {
+            return std::format("ADD {}: --checksum is required for a URL, as --checksum=sha256:<64 lower-case hexadecimal characters>, so that what "
+                               "Jolt fetches is pinned",
+                               s);
         }
     }
+    if (!c.checksum.empty() && !url) return std::string("ADD --checksum applies to an http or https URL source");
     return c;
 }
 
@@ -343,27 +468,139 @@ std::vector<Match> match(const std::string& pattern, const std::vector<std::stri
 
 bool hasWildcard(const std::string& s) { return s.find_first_of("*?") != std::string::npos; }
 
+// Whether the pattern's parts from p match the path's parts from s, a **
+// part matching any number of parts (DOCKER-005).
+bool globParts(const std::vector<std::string>& pat, std::size_t p, const std::vector<std::string>& path, std::size_t s) {
+    if (p == pat.size()) return s == path.size();
+    if (pat[p] == "**") {
+        for (std::size_t k = s; k <= path.size(); ++k) {
+            if (globParts(pat, p + 1, path, k)) return true;
+        }
+        return false;
+    }
+    return s < path.size() && glob(pat[p].c_str(), path[s].c_str()) && globParts(pat, p + 1, path, s + 1);
+}
+
+// The patterns of a .dockerignore file's text: one per line, # comments
+// and blank lines skipped; an exception starts with !.
+struct IgnorePattern {
+    std::vector<std::string> parts;
+    bool exception = false;
+};
+
+std::vector<IgnorePattern> ignorePatterns(const std::string& text) {
+    std::vector<IgnorePattern> out;
+    std::istringstream in(text);
+    for (std::string l; std::getline(in, l);) {
+        std::string t = trim(l);
+        if (t.empty() || t.starts_with("#")) continue;
+        IgnorePattern p;
+        if (t.starts_with("!")) {
+            p.exception = true;
+            t = trim(t.substr(1));
+        }
+        p.parts = components(t);
+        if (p.parts.empty()) continue;
+        out.push_back(std::move(p));
+    }
+    return out;
+}
+
+// Whether a pattern matches the path or a directory above it.
+bool ignoreMatches(const std::vector<std::string>& pattern, const std::string& path) {
+    auto parts = components(path);
+    for (std::size_t n = 1; n <= parts.size(); ++n) {
+        if (globParts(pattern, 0, std::vector<std::string>(parts.begin(), parts.begin() + static_cast<std::ptrdiff_t>(n)), 0)) return true;
+    }
+    return false;
+}
+
 // ---- the walk through a Dockerfile's stages
 
 const std::set<std::string> configKeywords = {"ENV", "ARG", "LABEL", "WORKDIR", "USER", "ENTRYPOINT", "CMD", "EXPOSE", "VOLUME", "STOPSIGNAL"};
 
 std::variant<std::vector<Instruction>, DockerfileError> parse(const std::string& text) {
     std::vector<Instruction> out;
-    std::istringstream in(text);
-    std::string line;
-    int n = 0;
+    std::vector<std::string> lines;
+    {
+        std::istringstream in(text);
+        for (std::string l; std::getline(in, l);) {
+            if (!l.empty() && l.back() == '\r') l.pop_back();
+            lines.push_back(l);
+        }
+    }
+    // The parser directives, at the very top (DOCKER-005): escape, and
+    // syntax, which is accepted and ignored, as are others.
+    char escape = '\\';
+    std::size_t first = 0;
+    for (; first < lines.size(); ++first) {
+        std::string t = trim(lines[first]);
+        if (!t.starts_with("#")) break;
+        std::string d = trim(t.substr(1));
+        auto eq = d.find('=');
+        if (eq == std::string::npos) break;
+        std::string name = lower(trim(d.substr(0, eq))), value = trim(d.substr(eq + 1));
+        if (name.empty() || !std::all_of(name.begin(), name.end(), [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; })) break;
+        if (name == "escape") {
+            if (value != "\\" && value != "`") {
+                return DockerfileError{static_cast<int>(first) + 1, std::format("the escape directive's value {} isn't \\ or `", value)};
+            }
+            escape = value[0];
+        }
+    }
+    // With escape=`, a backquote escapes as a backslash does by default,
+    // and a backslash is an ordinary character.
+    auto translate = [&](const std::string& s) {
+        if (escape == '\\') return s;
+        std::string r;
+        for (std::size_t k = 0; k < s.size(); ++k) {
+            if (s[k] == '\\') {
+                r += "\\\\";
+            } else if (s[k] == '`' && k + 1 < s.size()) {
+                r += '\\';
+                r += s[++k];
+            } else {
+                r += s[k];
+            }
+        }
+        return r;
+    };
     Instruction cur;
     bool open = false;
-    while (std::getline(in, line)) {
-        ++n;
-        std::string t = trim(line);
-        if (t.starts_with("#") || (t.empty() && !open)) continue;
-        if (t.empty()) continue;
-        bool more = t.ends_with("\\");
+    // Ends the instruction that starts at cur.line and whose last line is
+    // k, reading the here-documents that follow it (DOCKER-005).
+    auto finish = [&](std::size_t& k) -> std::optional<DockerfileError> {
+        cur.args = translate(cur.args);
+        if (cur.keyword == "RUN" || cur.keyword == "COPY" || cur.keyword == "ADD") {
+            for (const auto& m : heredocMarkers(cur.args)) {
+                Heredoc h;
+                h.name = m.name;
+                h.expand = !m.quoted;
+                bool ended = false;
+                for (++k; k < lines.size(); ++k) {
+                    std::string l = lines[k];
+                    if (m.strip) l.erase(0, std::min(l.size(), l.find_first_not_of('\t')));
+                    if (l == m.name) {
+                        ended = true;
+                        break;
+                    }
+                    h.body += l + "\n";
+                }
+                if (!ended) return DockerfileError{cur.line, std::format("{}: no line {} ends the here-document <<{}", cur.keyword, m.name, m.name)};
+                cur.heredocs.push_back(std::move(h));
+            }
+        }
+        out.push_back(cur);
+        return std::nullopt;
+    };
+    for (std::size_t k = first; k < lines.size(); ++k) {
+        std::string t = trim(lines[k]);
+        if (t.starts_with("#") || t.empty()) continue;
+        bool more = t.back() == escape;
         if (more) t = trim(t.substr(0, t.size() - 1));
         if (!open) {
             cur = Instruction{};
-            cur.line = n;
+            cur.line = static_cast<int>(k) + 1;
             std::size_t sp = t.find_first_of(" \t");
             cur.keyword = upper(t.substr(0, sp));
             cur.args = sp == std::string::npos ? std::string() : trim(t.substr(sp));
@@ -371,9 +608,14 @@ std::variant<std::vector<Instruction>, DockerfileError> parse(const std::string&
             cur.args += " " + t;
         }
         open = more;
-        if (!open) out.push_back(cur);
+        if (!open) {
+            if (auto e = finish(k)) return *e;
+        }
     }
-    if (open) out.push_back(cur);
+    if (open) {
+        std::size_t k = lines.size();
+        if (auto e = finish(k)) return *e;
+    }
     return out;
 }
 
@@ -387,8 +629,21 @@ std::optional<std::size_t> stageNamed(const std::vector<Stage>& stages, std::siz
 }
 
 // The global ARGs' values.
+// Docker's automatic platform arguments (DOCKER-006): TARGET* of the
+// platform being built, BUILD* of the configuration's.
+void platformArgs(Vars& vars, const std::string& prefix, const std::string& platform) {
+    std::string os = platform.substr(0, platform.find('/'));
+    std::string rest = platform.find('/') == std::string::npos ? std::string() : platform.substr(platform.find('/') + 1);
+    vars[prefix + "PLATFORM"] = platform;
+    vars[prefix + "OS"] = os;
+    vars[prefix + "ARCH"] = rest.substr(0, rest.find('/'));
+    vars[prefix + "VARIANT"] = rest.find('/') == std::string::npos ? std::string() : rest.substr(rest.find('/') + 1);
+}
+
 Vars globalArgs(const std::vector<Instruction>& args, const BuildJob& job) {
     Vars vars;
+    platformArgs(vars, "TARGET", job.platform);
+    platformArgs(vars, "BUILD", job.build_platform.empty() ? job.platform : job.build_platform);
     for (const auto& a : args) {
         std::string t = trim(a.args);
         auto eq = t.find('=');
@@ -421,6 +676,162 @@ void stageArg(const std::string& args, const BuildJob& job, const Vars& globals,
         vars[name];
     }
 }
+
+// A duration as HEALTHCHECK's flags write it, Go's: 30s, 1m30s, 500ms, 1.5h;
+// in nanoseconds.
+std::optional<double> duration(const std::string& s) {
+    static const std::vector<std::pair<std::string, double>> units = {{"ns", 1}, {"us", 1e3}, {"µs", 1e3}, {"ms", 1e6}, {"s", 1e9}, {"m", 60e9}, {"h", 3600e9}};
+    if (s == "0") return 0.0;
+    double total = 0;
+    std::size_t k = 0;
+    if (s.empty()) return std::nullopt;
+    while (k < s.size()) {
+        std::size_t start = k;
+        while (k < s.size() && (std::isdigit(static_cast<unsigned char>(s[k])) || s[k] == '.')) ++k;
+        if (k == start) return std::nullopt;
+        double n = 0;
+        try {
+            n = std::stod(s.substr(start, k - start));
+        } catch (...) {
+            return std::nullopt;
+        }
+        std::size_t best = 0;
+        double scale = 0;
+        for (const auto& [u, f] : units) {
+            if (s.compare(k, u.size(), u) == 0 && u.size() > best) {
+                best = u.size();
+                scale = f;
+            }
+        }
+        if (best == 0) return std::nullopt;
+        k += best;
+        total += n * scale;
+    }
+    return std::floor(total);
+}
+
+// HEALTHCHECK's args as the image configuration's Healthcheck (DOCKER-005):
+// NONE, or CMD and a command, after --interval, --timeout,
+// --start-period, --start-interval and --retries.
+std::variant<json::Value, std::string> healthcheck(const std::string& args) {
+    json::Value h(json::Value::object{});
+    std::string rest = trim(args);
+    while (rest.starts_with("--")) {
+        std::size_t sp = rest.find_first_of(" \t");
+        std::string flag = rest.substr(0, sp);
+        rest = sp == std::string::npos ? std::string() : trim(rest.substr(sp));
+        std::size_t eq = flag.find('=');
+        std::string name = flag.substr(2, eq == std::string::npos ? std::string::npos : eq - 2);
+        std::string value = eq == std::string::npos ? std::string() : flag.substr(eq + 1);
+        static const std::map<std::string, const char*> durations = {
+            {"interval", "Interval"}, {"timeout", "Timeout"}, {"start-period", "StartPeriod"}, {"start-interval", "StartInterval"}};
+        if (auto d = durations.find(name); d != durations.end()) {
+            auto ns = duration(value);
+            if (!ns) return std::format("HEALTHCHECK --{}={} isn't a duration, as 30s or 1m30s", name, value);
+            if (*ns != 0 && *ns < 1e6) return std::format("HEALTHCHECK --{}={} is shorter than 1ms", name, value);
+            if (*ns != 0) h[d->second] = json::Value(*ns);
+        } else if (name == "retries") {
+            auto n = number(value);
+            if (!n) return std::format("HEALTHCHECK --retries={} isn't a number", value);
+            if (*n != 0) h["Retries"] = json::Value(*n);
+        } else {
+            return std::format("HEALTHCHECK {} isn't supported", flag.substr(0, eq));
+        }
+    }
+    std::size_t sp = rest.find_first_of(" \t");
+    std::string kind = upper(rest.substr(0, sp));
+    std::string cmd = sp == std::string::npos ? std::string() : trim(rest.substr(sp));
+    json::Value::array test;
+    if (kind == "NONE") {
+        if (!cmd.empty() || h.AsObject().size() > 0) return std::string("HEALTHCHECK NONE takes no flags and no command");
+        test.push_back(json::Value("NONE"));
+    } else if (kind == "CMD") {
+        if (cmd.empty()) return std::string("HEALTHCHECK CMD needs a command");
+        if (auto a = jsonArray(cmd)) {
+            if (a->empty()) return std::string("HEALTHCHECK CMD [] has no command");
+            test.push_back(json::Value("CMD"));
+            for (const auto& x : *a) test.push_back(json::Value(gopp::string(x)));
+        } else {
+            test.push_back(json::Value("CMD-SHELL"));
+            test.push_back(json::Value(gopp::string(cmd)));
+        }
+    } else {
+        return std::string("HEALTHCHECK takes NONE, or CMD and a command");
+    }
+    h["Test"] = json::Value(std::move(test));
+    return h;
+}
+
+// The instructions an ONBUILD may record (DOCKER-005): any but FROM,
+// MAINTAINER and ONBUILD.
+const std::set<std::string> triggerKeywords = {"RUN",  "COPY",       "ADD", "ENV",        "ARG",   "LABEL",      "WORKDIR", "USER",
+                                               "CMD", "ENTRYPOINT", "EXPOSE", "VOLUME", "STOPSIGNAL", "SHELL", "HEALTHCHECK"};
+
+// An instruction an ONBUILD's args name.
+Instruction triggerInstruction(const std::string& text, int line) {
+    Instruction i;
+    i.line = line;
+    i.trigger = true;
+    std::string t = trim(text);
+    std::size_t sp = t.find_first_of(" \t");
+    i.keyword = upper(t.substr(0, sp));
+    i.args = sp == std::string::npos ? std::string() : trim(t.substr(sp));
+    return i;
+}
+
+// The files a COPY or ADD with --exclude leaves out (DOCKER-005): a pattern
+// matches the file's path below the source it matched as, or its path in
+// the context or stage.
+bool excludedBy(const std::vector<std::string>& exclude, const std::string& file, const std::string& root) {
+    for (const auto& x : exclude) {
+        auto pat = components(x);
+        if (pat.empty()) continue;
+        std::string below = root == file ? filepath::Base(file).str() : (root.empty() ? file : file.substr(root.size() + 1));
+        if (ignoreMatches(pat, below) || ignoreMatches(pat, file)) return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+std::vector<std::string> InstructionText(const Instruction& ins) {
+    std::vector<std::string> out{ins.keyword, ins.args};
+    for (const auto& h : ins.heredocs) {
+        out.push_back(h.name);
+        out.push_back(h.body);
+        out.push_back(h.expand ? "expand" : "literal");
+    }
+    if (ins.trigger) out.push_back("onbuild");
+    return out;
+}
+
+bool IgnorePatternMatches(const std::string& pattern, const std::string& path) {
+    auto pat = components(pattern);
+    return !pat.empty() && ignoreMatches(pat, path);
+}
+
+std::vector<std::string> Unignored(const std::vector<std::string>& listing, const std::string& text) {
+    auto patterns = ignorePatterns(text);
+    if (patterns.empty()) return listing;
+    std::vector<std::string> out;
+    for (const auto& f : listing) {
+        bool excluded = false;
+        for (const auto& p : patterns) {
+            if (ignoreMatches(p.parts, f)) excluded = !p.exception;
+        }
+        if (!excluded) out.push_back(f);
+    }
+    return out;
+}
+
+std::optional<std::string> IgnoreFile(const BuildJob& job, const std::function<bool(const std::string&)>& isFile) {
+    if (!job.text && isFile(job.source + ".dockerignore")) return job.source + ".dockerignore";
+    std::string root = job.context.empty() ? std::string(".dockerignore") : job.context + "/.dockerignore";
+    if (isFile(root)) return root;
+    return std::nullopt;
+}
+
+namespace {
 
 }  // namespace
 
@@ -529,7 +940,8 @@ std::variant<RunMount, std::string> parseMount(const std::string& value) {
 
 }  // namespace
 
-std::variant<RunStep, std::string> ParseRun(const std::string& args, const std::map<std::string, std::string>& vars) {
+std::variant<RunStep, std::string> ParseRun(const std::string& args, const std::map<std::string, std::string>& vars,
+                                            const std::vector<Heredoc>& heredocs) {
     RunStep r;
     std::string rest = trim(args);
     while (rest.starts_with("--")) {
@@ -561,6 +973,16 @@ std::variant<RunStep, std::string> ParseRun(const std::string& args, const std::
     } else {
         r.script = rest;
         if (r.script.empty()) return std::string("RUN needs a command");
+        // Here-documents (DOCKER-005): a command that is only <<NAME is the
+        // document; else the shell reads the documents after the command.
+        if (!heredocs.empty()) {
+            auto ws = words(rest, {});
+            if (ws.size() == 1 && heredocs.size() == 1 && heredocMarkers(rest).size() == 1) {
+                r.script = heredocs[0].body;
+            } else {
+                for (const auto& h : heredocs) r.script += "\n" + h.body + h.name;
+            }
+        }
     }
     return r;
 }
@@ -629,6 +1051,27 @@ std::variant<BuildJob, FieldError> CheckBuild(const cxx::FieldValues& f, const s
     if (const Value* rl = get("run_layers")) {
         for (const auto& [k, v] : rl->entries) j.run_layers[static_cast<std::size_t>(std::stoul(k))] = v;
     }
+    if (const Value* sq = get("squash")) j.squash = sq->b;
+    j.build_platform = get("build_platform") ? get("build_platform")->Plain() : std::string();
+    if (j.build_platform.empty()) j.build_platform = platform;
+    if (const Value* ps = get("platforms")) {
+        for (const auto& p : ps->items) {
+            std::string x = p.Plain();
+            if (!IsPlatform(x)) return FieldError{"platforms", in(std::format("{} has \"{}\", which isn't of the form <os>/<arch>[/<variant>]", n("platforms"), x))};
+            if (std::find(j.platforms.begin(), j.platforms.end(), x) != j.platforms.end()) {
+                return FieldError{"platforms", in(std::format("{} has \"{}\" twice", n("platforms"), x))};
+            }
+            j.platforms.push_back(x);
+        }
+    }
+    if (const Value* ix = get("index")) j.index = ix->entries;
+    if (const Value* m = get("index_member")) j.index_member = m->b;
+    if (const Value* ob = get("onbuild")) {
+        for (const auto& [k, v] : ob->entries) {
+            auto& triggers = j.onbuild[k];
+            for (const auto& t : v.items) triggers.push_back(t.Plain());
+        }
+    }
     return j;
 }
 
@@ -640,8 +1083,15 @@ std::variant<Plan, DockerfileError> PlanBuild(const std::string& text, const Bui
         if (ins.keyword == "FROM") {
             Stage s;
             s.line = ins.line;
-            std::string a = ins.args;
-            if (trim(a).starts_with("--")) return DockerfileError{ins.line, std::format("FROM {} isn't supported", trim(a).substr(0, trim(a).find(' ')))};
+            std::string a = trim(ins.args);
+            // FROM --platform=<platform> (DOCKER-006).
+            while (a.starts_with("--")) {
+                std::size_t sp = a.find_first_of(" \t");
+                std::string flag = a.substr(0, sp);
+                if (!flag.starts_with("--platform=")) return DockerfileError{ins.line, std::format("FROM {} isn't supported", flag.substr(0, flag.find('=')))};
+                s.platform = flag.substr(11);
+                a = sp == std::string::npos ? std::string() : trim(a.substr(sp));
+            }
             std::vector<std::string> ws;
             std::istringstream ss(a);
             for (std::string w; ss >> w;) ws.push_back(w);
@@ -663,6 +1113,35 @@ std::variant<Plan, DockerfileError> PlanBuild(const std::string& text, const Bui
     }
     if (plan.stages.empty()) return DockerfileError{0, "the Dockerfile has no FROM"};
     const Vars globals = globalArgs(plan.global_args, job);
+    // Each stage's platform: FROM --platform's, else the job's (DOCKER-006).
+    for (auto& st : plan.stages) {
+        if (st.platform.empty()) {
+            st.platform = job.platform;
+            continue;
+        }
+        std::string p = expand(st.platform, globals);
+        if (!IsPlatform(p)) return DockerfileError{st.line, std::format("FROM --platform={} isn't of the form <os>/<arch>[/<variant>]", p)};
+        st.platform = p;
+    }
+
+    // The ONBUILD triggers of each stage's base run right after its FROM,
+    // as if written there (DOCKER-005): those the dependency that builds an
+    // image declares, or an earlier stage's own.
+    for (std::size_t k = 0; k < plan.stages.size(); ++k) {
+        std::string from = expand(plan.stages[k].from, globals);
+        std::vector<std::string> triggers;
+        if (auto st = stageNamed(plan.stages, k, from)) {
+            for (const auto& ins : plan.stages[*st].instructions) {
+                if (ins.keyword == "ONBUILD" && !ins.trigger) triggers.push_back(ins.args);
+            }
+        } else if (auto it = job.onbuild.find(from); it != job.onbuild.end()) {
+            triggers = it->second;
+        }
+        std::vector<Instruction> inserted;
+        for (const auto& t : triggers) inserted.push_back(triggerInstruction(t, plan.stages[k].line));
+        auto& ins = plan.stages[k].instructions;
+        ins.insert(ins.begin(), inserted.begin(), inserted.end());
+    }
 
     // The target and the stages it needs.
     std::size_t target = plan.stages.size() - 1;
@@ -682,7 +1161,7 @@ std::variant<Plan, DockerfileError> PlanBuild(const std::string& text, const Bui
         for (const auto& ins : s.instructions) {
             // A RUN step's bind mount from an earlier stage (DOCKER-004).
             if (ins.keyword == "RUN") {
-                auto r = ParseRun(ins.args, globals);
+                auto r = ParseRun(ins.args, globals, ins.heredocs);
                 if (auto* rs = std::get_if<RunStep>(&r)) {
                     for (const auto& m : rs->mounts) {
                         if (m.from.empty()) continue;
@@ -692,7 +1171,7 @@ std::variant<Plan, DockerfileError> PlanBuild(const std::string& text, const Bui
                 continue;
             }
             if (ins.keyword != "COPY") continue;
-            auto c = parseCopy(ins.keyword, ins.args, globals);
+            auto c = parseCopy(ins.keyword, ins.args, globals, ins.heredocs);
             if (auto* cp = std::get_if<Copy>(&c); cp && !cp->from.empty()) {
                 auto st = stageNamed(plan.stages, k, cp->from);
                 if (!st) return DockerfileError{ins.line, std::format("COPY --from={} names no earlier stage", cp->from)};
@@ -728,7 +1207,7 @@ std::variant<Plan, DockerfileError> PlanBuild(const std::string& text, const Bui
         for (std::size_t idx = 0; idx < s.instructions.size(); ++idx) {
             const Instruction& ins = s.instructions[idx];
             if (ins.keyword == "RUN") {
-                auto r = ParseRun(ins.args, vars);
+                auto r = ParseRun(ins.args, vars, ins.heredocs);
                 if (auto* e = std::get_if<std::string>(&r)) return DockerfileError{ins.line, *e};
                 Plan::Run run;
                 run.stage = k;
@@ -740,7 +1219,7 @@ std::variant<Plan, DockerfileError> PlanBuild(const std::string& text, const Bui
                     if (m.type == "secret") run.secrets.push_back(m.id);
                     if (m.type != "bind") continue;
                     if (m.from.empty()) {
-                        plan.sources.push_back(Plan::Source{ins.line, m.source, k, idx, true});
+                        plan.sources.push_back(Plan::Source{ins.line, m.source, k, idx, true, {}});
                     } else if (auto st = stageNamed(plan.stages, k, m.from)) {
                         if (std::find(run.stages.begin(), run.stages.end(), *st) == run.stages.end()) run.stages.push_back(*st);
                         if (std::find(deps.begin(), deps.end(), *st) == deps.end()) deps.push_back(*st);
@@ -769,20 +1248,48 @@ std::variant<Plan, DockerfileError> PlanBuild(const std::string& text, const Bui
             }
             if (ins.keyword == "LABEL" && !keyValues(ins.args, vars, false)) return DockerfileError{ins.line, "LABEL takes KEY=VALUE pairs"};
             if (ins.keyword == "COPY" || ins.keyword == "ADD") {
-                auto c = parseCopy(ins.keyword, ins.args, vars);
+                auto c = parseCopy(ins.keyword, ins.args, vars, ins.heredocs);
                 if (auto* e = std::get_if<std::string>(&c)) return DockerfileError{ins.line, *e};
                 const Copy& cp = std::get<Copy>(c);
                 if (cp.from.empty()) {
-                    for (const auto& src : cp.sources) plan.sources.push_back(Plan::Source{ins.line, src, k, idx, false});
+                    // Here-documents and URLs aren't the context's files.
+                    for (const auto& src : cp.sources) {
+                        if (cp.heredocs.contains(src) || isUrlSource(src)) continue;
+                        plan.sources.push_back(Plan::Source{ins.line, src, k, idx, false, cp.exclude});
+                    }
                 } else if (auto st = stageNamed(plan.stages, k, cp.from)) {
                     if (std::find(deps.begin(), deps.end(), *st) == deps.end()) deps.push_back(*st);
                     if (std::find(stepStages.begin(), stepStages.end(), *st) == stepStages.end()) stepStages.push_back(*st);
                 }
                 continue;
             }
+            if (ins.keyword == "ONBUILD") {
+                std::string t = trim(ins.args);
+                std::string kw = upper(t.substr(0, t.find_first_of(" \t")));
+                if (kw.empty()) return DockerfileError{ins.line, "ONBUILD needs an instruction"};
+                if (kw == "FROM" || kw == "MAINTAINER" || kw == "ONBUILD") {
+                    return DockerfileError{ins.line, std::format("ONBUILD {} isn't allowed: a trigger is any instruction but FROM, MAINTAINER and ONBUILD", kw)};
+                }
+                if (!triggerKeywords.contains(kw)) return DockerfileError{ins.line, std::format("ONBUILD {} isn't supported", kw)};
+                continue;
+            }
+            if (ins.keyword == "SHELL") {
+                auto a = jsonArray(ins.args);
+                if (!a || a->empty()) return DockerfileError{ins.line, "SHELL takes a JSON array of strings, as SHELL [\"/bin/bash\", \"-c\"]"};
+                continue;
+            }
+            if (ins.keyword == "HEALTHCHECK") {
+                auto h = healthcheck(ins.args);
+                if (auto* e = std::get_if<std::string>(&h)) return DockerfileError{ins.line, *e};
+                continue;
+            }
+            if (ins.keyword == "MAINTAINER") {
+                if (trim(ins.args).empty()) return DockerfileError{ins.line, "MAINTAINER needs a name"};
+                continue;
+            }
             if (!configKeywords.contains(ins.keyword)) {
                 return DockerfileError{ins.line, std::format("{} isn't supported: Jolt supports FROM, RUN, COPY, ADD, ENV, ARG, LABEL, WORKDIR, USER, "
-                                                             "ENTRYPOINT, CMD, EXPOSE, VOLUME and STOPSIGNAL",
+                                                             "ENTRYPOINT, CMD, EXPOSE, VOLUME, STOPSIGNAL, SHELL, HEALTHCHECK, ONBUILD and MAINTAINER",
                                                              ins.keyword)};
             }
         }
@@ -802,6 +1309,14 @@ const Plan::Run* RunAt(const Plan& plan, std::size_t stage, std::size_t index) {
     return nullptr;
 }
 
+std::vector<std::string> OnBuildTriggers(const Plan& plan) {
+    std::vector<std::string> out;
+    for (const auto& ins : plan.stages.at(plan.target).instructions) {
+        if (ins.keyword == "ONBUILD" && !ins.trigger) out.push_back(trim(ins.args));
+    }
+    return out;
+}
+
 std::string RunOutput(const Plan& plan, const Plan::Run& run) { return std::format("run-{}-line{}.layer.tar", StageLabel(plan, run.stage), run.line); }
 
 std::variant<std::vector<std::string>, DockerfileError> ContextFiles(const Plan& plan, const std::vector<std::string>& listing,
@@ -812,6 +1327,8 @@ std::variant<std::vector<std::string>, DockerfileError> ContextFiles(const Plan&
         if (step ? (s.mount ? s.index != *step : s.index >= *step) : s.mount) continue;
         auto ms = match(s.pattern, listing);
         if (ms.empty()) return DockerfileError{s.line, std::format("the source \"{}\" matches no file of the context", s.pattern)};
+        // What --exclude leaves out isn't read (DOCKER-005).
+        std::erase_if(ms, [&](const Match& m) { return excludedBy(s.exclude, m.file, m.root); });
         for (const auto& m : ms) out.insert(m.file);
     }
     return std::vector<std::string>(out.begin(), out.end());
@@ -819,6 +1336,7 @@ std::variant<std::vector<std::string>, DockerfileError> ContextFiles(const Plan&
 
 std::vector<std::string> BuildOutputs(const std::string& task, const BuildJob& job, const Plan& plan) {
     if (job.stage && *job.stage != plan.target) return {"stage-" + StageLabel(plan, *job.stage) + ".oci.stage"};
+    if (job.index_member) return {"image-" + PlatformLabel(job.platform) + ".oci.image"};
     if (job.extract) return {"rootfs/", task + ".digest"};
     return {task + (job.compression == "none" || job.compression.empty() ? ".oci.tar" : ".oci.tar." + job.compression), task + ".digest"};
 }
@@ -828,6 +1346,13 @@ std::variant<cxx::Command, std::string> TranslateBuild(const cxx::FieldValues& f
     if (auto* e = std::get_if<FieldError>(&checked)) return e->message;
     const BuildJob& j = std::get<BuildJob>(checked);
     cxx::Command c;
+    // The job that assembles the index reads each platform's image
+    // (DOCKER-006).
+    if (!j.index.empty()) {
+        for (const auto& [p, v] : j.index) c.inputs.push_back(v);
+        c.outputs = {ctx.task_name + (j.compression == "none" || j.compression.empty() ? ".oci.tar" : ".oci.tar." + j.compression), ctx.task_name + ".digest"};
+        return c;
+    }
     std::string text = j.source;
     if (!j.text) {
         auto t = ctx.read_file ? ctx.read_file(j.source) : std::nullopt;
@@ -849,9 +1374,14 @@ std::variant<cxx::Command, std::string> TranslateBuild(const cxx::FieldValues& f
         }
     }
     const Plan& pl = std::get<Plan>(plan);
+    // .dockerignore excludes files of the context, and is an input itself
+    // (DOCKER-005).
+    auto ignore = IgnoreFile(j, [&](const std::string& p) { return ctx.read_file && ctx.read_file(p).has_value(); });
+    if (ignore) listing = Unignored(listing, ctx.read_file(*ignore).value_or(""));
     auto files = ContextFiles(pl, listing, j.stage, j.run);
     if (auto* e = std::get_if<DockerfileError>(&files)) return std::format("{}:{}: {}", j.text ? "the Dockerfile" : j.source, e->line, e->message);
     for (const auto& f : std::get<std::vector<std::string>>(files)) c.inputs.push_back(Value::Path(j.context.empty() ? f : j.context + "/" + f));
+    if (ignore && std::find(c.inputs.begin(), c.inputs.end(), Value::Path(*ignore)) == c.inputs.end()) c.inputs.push_back(Value::Path(*ignore));
     // An oci.run job (DOCKER-004): the images and stages its step reads,
     // and the layers of the stage's earlier RUN steps.
     if (j.stage && j.run) {
@@ -917,6 +1447,10 @@ struct State {
     Vars vars;  // ARG and ENV values its instructions see
     Vars args;  // the stage's ARG values, which RUN steps see too (DOCKER-004)
     std::string rootfs;  // once materialized, for COPY --from
+    std::string author;  // MAINTAINER (DOCKER-005)
+    // The layers and history entries of its base, below those the stage
+    // adds, which squash merges (DOCKER-005).
+    std::size_t base_layers = 0, base_history = 0;
 };
 
 // An error's text as std::error_code's message gives it for a system
@@ -1358,27 +1892,102 @@ std::optional<Entry> entryOf(const std::string& file, const Copy& c) {
         e.file = file;
     }
     if (c.chmod) e.mode = *c.chmod;
-    if (c.chown) {
-        e.uid = c.chown->first;
-        e.gid = c.chown->second;
+    if (c.owner) {
+        e.uid = c.owner->first;
+        e.gid = c.owner->second;
     }
     return e;
 }
 
+// What a COPY or ADD reads besides its source directory: the variables
+// here-documents expand, and how ADD fetches URLs and git repositories
+// (DOCKER-005).
+struct CopyFrom {
+    const Vars* vars = nullptr;
+    const BuildInput* in = nullptr;
+};
+
+// The last segment of a URL's path, without its query or fragment.
+std::string urlFileName(const std::string& url) {
+    std::string p = url.substr(0, url.find_first_of("?#"));
+    auto scheme = p.find("://");
+    std::string path = scheme == std::string::npos ? p : p.substr(scheme + 3);
+    auto slash = path.find('/');
+    path = slash == std::string::npos ? std::string() : path.substr(slash);
+    while (path.ends_with("/")) path.pop_back();
+    std::string name = path.substr(path.rfind('/') + 1);
+    return name.empty() ? std::string("index.html") : name;
+}
+
 // The layer of a COPY or ADD.
 std::variant<std::map<std::string, Entry>, std::string> copyEntries(const std::string& keyword, const Copy& c, const std::string& srcDir,
-                                                                     const std::vector<std::string>& files, const std::string& workdir, const std::string& tmp) {
+                                                                     const std::vector<std::string>& files, const std::string& workdir, const std::string& tmp,
+                                                                     const CopyFrom& more = {}) {
     std::map<std::string, Entry> entries;
     bool destDir = c.dest.ends_with("/") || c.sources.size() > 1 || std::any_of(c.sources.begin(), c.sources.end(), hasWildcard) || c.dest == ".";
     std::string dest = imagePath(c.dest, workdir);
     int tarCount = 0;
-    for (const auto& src : c.sources) {
+    auto owned = [&](Entry e) {
+        if (c.owner) {
+            e.uid = c.owner->first;
+            e.gid = c.owner->second;
+        }
+        return e;
+    };
+    auto put = [&](const std::string& to, const Entry& e) {
+        addParents(entries, to);
+        entries[to] = e;
+    };
+    for (std::size_t si = 0; si < c.sources.size(); ++si) {
+        const std::string& src = c.sources[si];
+        // A here-document: a file of its text (DOCKER-005).
+        if (auto h = c.heredocs.find(src); h != c.heredocs.end()) {
+            (void)gos::MkdirAll(tmp, 0777);
+            const std::string file = filepath::Join(tmp, std::format("heredoc-{}", si)).str();
+            std::string text = h->second.expand && more.vars ? expand(h->second.body, *more.vars) : h->second.body;
+            if (auto err = gos::WriteFile(file, text, 0644)) return std::format("can't write {}: {}", file, errorText(err));
+            Entry e = owned(Entry{'f', c.chmod.value_or(0644), 0, 0, file, {}});
+            put(destDir ? (dest.empty() ? h->second.name : dest + "/" + h->second.name) : dest, e);
+            continue;
+        }
+        // A git repository at a commit, which Jolt checks out (DOCKER-005,
+        // DOWNLOAD-002): its files below the destination.
+        if (keyword == "ADD" && isGitSource(src)) {
+            if (!more.in || !more.in->checkout) return std::format("ADD {}: Jolt can't fetch a git repository here", src);
+            GitSource g = gitSource(src);
+            const std::string dir = filepath::Join(tmp, std::format("git-{}", si)).str();
+            (void)gos::MkdirAll(tmp, 0777);
+            if (auto e = more.in->checkout(g.url, g.commit, c.keepGitDir, dir)) return std::format("ADD {}: {}", src, *e);
+            std::string root = g.dir.empty() ? dir : filepath::Join(dir, g.dir).str();
+            for (const auto& f : listing(root)) {
+                if (excludedBy(c.exclude, f, "")) continue;
+                auto e = entryOf(filepath::Join(root, f).str(), c);
+                if (!e) return std::format("ADD {}: {} can't be read", src, f);
+                put(dest.empty() ? f : dest + "/" + f, *e);
+            }
+            continue;
+        }
+        // A URL, which Jolt fetches and checks against --checksum
+        // (DOCKER-005, DOWNLOAD-001); mode 600, as in Docker.
+        if (keyword == "ADD" && isUrlSource(src)) {
+            if (!more.in || !more.in->fetch) return std::format("ADD {}: Jolt can't fetch a URL here", src);
+            (void)gos::MkdirAll(tmp, 0777);
+            const std::string file = filepath::Join(tmp, std::format("url-{}", si)).str();
+            if (auto e = more.in->fetch(src, c.checksum, file)) return std::format("ADD {}: {}", src, *e);
+            Entry e = owned(Entry{'f', c.chmod.value_or(0600), 0, 0, file, {}});
+            put(destDir ? (dest.empty() ? urlFileName(src) : dest + "/" + urlFileName(src)) : dest, e);
+            continue;
+        }
         auto ms = match(src, files);
         if (ms.empty()) return std::format("{} {}: the source matches no file", keyword, src);
+        std::erase_if(ms, [&](const Match& m) { return excludedBy(c.exclude, m.file, m.root); });
         for (const auto& m : ms) {
             const std::string file = filepath::Join(srcDir, m.file).str();
             std::string to;
-            if (m.root == m.file) {
+            if (c.parents) {
+                // --parents keeps the source's path below the destination.
+                to = dest.empty() ? m.file : dest + "/" + m.file;
+            } else if (m.root == m.file) {
                 std::string name = filepath::Base(m.file).str();
                 // ADD unpacks a local tar archive into the destination.
                 if (keyword == "ADD") {
@@ -1393,9 +2002,9 @@ std::variant<std::map<std::string, Entry>, std::string> copyEntries(const std::s
                             Entry e;
                             e.mode = static_cast<int>(h.Mode & 07777);
                             if (c.chmod) e.mode = *c.chmod;
-                            if (c.chown) {
-                                e.uid = c.chown->first;
-                                e.gid = c.chown->second;
+                            if (c.owner) {
+                                e.uid = c.owner->first;
+                                e.gid = c.owner->second;
                             }
                             if (h.Typeflag == gopp::tar::TypeDir) {
                                 e.type = 'd';
@@ -1414,10 +2023,7 @@ std::variant<std::map<std::string, Entry>, std::string> copyEntries(const std::s
                         });
                         if (auto* e = std::get_if<std::string>(&r)) return *e;
                         if (std::get<bool>(r)) {
-                            for (auto& [p, e] : unpacked) {
-                                addParents(entries, p);
-                                entries[p] = e;
-                            }
+                            for (auto& [p, e] : unpacked) put(p, e);
                             continue;
                         }
                     }
@@ -1429,19 +2035,204 @@ std::variant<std::map<std::string, Entry>, std::string> copyEntries(const std::s
             }
             auto e = entryOf(file, c);
             if (!e) return std::format("{} {}: {} can't be read", keyword, src, m.file);
-            addParents(entries, to);
-            entries[to] = *e;
+            put(to, *e);
         }
     }
     // The directories the instruction creates take its owner and mode.
     for (auto& [p, e] : entries) {
         if (e.type != 'd') continue;
-        if (c.chown) {
-            e.uid = c.chown->first;
-            e.gid = c.chown->second;
+        if (c.owner) {
+            e.uid = c.owner->first;
+            e.gid = c.owner->second;
         }
     }
     return entries;
+}
+
+// The layers merged into one, as applying them in order leaves the files
+// (DOCKER-005: squash): each path's last entry, a whiteout where a layer
+// removed what the layers below them may hold, and an opaque directory where
+// a removed directory was made again; sorted, every time 0. tmp holds the
+// files' contents meanwhile.
+std::variant<Layer, std::string> squashLayers(const std::vector<Layer>& layers, const std::string& file, const std::string& tmp) {
+    namespace tar = gopp::tar;
+    struct Rec {
+        tar::Header h;
+        std::string data;  // a regular file's content, in tmp
+    };
+    // By path; a directory's opaque marker is <dir>/\x01, before its entries.
+    std::map<std::string, Rec> recs;
+    auto erase = [&](const std::string& p) {
+        recs.erase(p);
+        const std::string below = p.empty() ? std::string() : p + "/";
+        for (auto it = recs.lower_bound(below); it != recs.end() && it->first.starts_with(below);) it = recs.erase(it);
+    };
+    auto marker = [](const std::string& name) {
+        tar::Header h;
+        h.Name = gopp::string(name);
+        h.Typeflag = tar::TypeReg;
+        h.Mode = 0644;
+        return Rec{h, {}};
+    };
+    if (auto err = gos::MkdirAll(tmp, 0777)) return std::format("can't create {}: {}", tmp, errorText(err));
+    int count = 0;
+    for (const auto& l : layers) {
+        auto r = readTar(l.file, [&](const tar::Header& h, gopp::io::Reader& body) -> std::optional<std::string> {
+            auto parts = components(h.Name.str());
+            if (parts.empty()) return std::nullopt;
+            const std::string base = parts.back(), parent = join(parts, parts.size() - 1), path = join(parts, parts.size());
+            const std::string in = parent.empty() ? std::string() : parent + "/";
+            if (base == ".wh..wh..opq") {
+                erase(parent);
+                recs[in + "\x01"] = marker(in + ".wh..wh..opq");
+                return std::nullopt;
+            }
+            if (base.starts_with(".wh.")) {
+                erase(in + base.substr(4));
+                recs[in + base] = marker(path);
+                return std::nullopt;
+            }
+            // What a layer below removed and this one makes again.
+            const bool removed = recs.erase(in + ".wh." + base) > 0;
+            Rec rec{h, {}};
+            if (h.Typeflag == tar::TypeDir) {
+                if (auto it = recs.find(path); it == recs.end() || it->second.h.Typeflag != tar::TypeDir) erase(path);
+                if (removed) recs[path + "/\x01"] = marker(path + "/.wh..wh..opq");
+            } else {
+                erase(path);
+                if (h.Typeflag == tar::TypeReg || h.Typeflag == '\0') {
+                    rec.data = filepath::Join(tmp, std::format("{}", count++)).str();
+                    if (auto e = writeStream(body, rec.data)) return std::format("{}: {}", h.Name.str(), *e);
+                }
+            }
+            recs[path] = std::move(rec);
+            return std::nullopt;
+        });
+        if (auto* e = std::get_if<std::string>(&r)) return std::format("the layer {}: {}", l.digest, *e);
+    }
+    auto [f, err] = gos::Create(file);
+    if (err) return std::format("{}: {}", file, err.Error().str());
+    auto tw = tar::NewWriter(f);
+    for (auto& [key, rec] : recs) {
+        tar::Header h = rec.h;
+        std::string name = h.Name.str();
+        if (rec.h.Typeflag == tar::TypeDir) {
+            auto parts = components(name);
+            h.Name = gopp::string(join(parts, parts.size()) + "/");
+        } else {
+            auto parts = components(name);
+            h.Name = gopp::string(join(parts, parts.size()));
+        }
+        h.ModTime = gopp::time::Unix(0, 0);
+        h.AccessTime = gopp::time::Time{};
+        h.ChangeTime = gopp::time::Time{};
+        h.Format = tar::FormatPAX;
+        h.Size = 0;
+        // Of the PAX records, the extended attributes only: the header's
+        // fields give the rest.
+        std::erase_if(h.PAXRecords, [](const auto& kv) { return !kv.first.str().starts_with("SCHILY.xattr."); });
+        if (!rec.data.empty()) {
+            auto [size, serr] = fileSize(rec.data);
+            if (serr) return std::format("{}: {}", rec.data, errorText(serr));
+            h.Size = size;
+        }
+        if (auto we = tw->WriteHeader(h)) return std::format("can't write {} in a layer: {}", name, we.Error().str());
+        if (rec.data.empty()) continue;
+        if (auto we = eachChunk(rec.data, [&](std::span<const gopp::byte> got) { return tw->Write(got).second; })) {
+            return std::format("can't write {} in a layer: {}", name, we.Error().str());
+        }
+    }
+    if (auto ce = tw->Close()) return std::format("can't write {}: {}", file, ce.Error().str());
+    if (auto ce = f->Close()) return std::format("can't write {}: {}", file, ce.Error().str());
+    Layer out;
+    out.file = file;
+    out.digest = out.diffId = sha256File(file);
+    out.mediaType = OciLayer;
+    out.size = fileSize(file).first;
+    return out;
+}
+
+// The text of a file of the stage, path relative to its root, as its layers
+// leave it, or nothing if they don't hold it (DOCKER-005: --chown by name).
+std::optional<std::string> fileInLayers(const std::vector<Layer>& layers, const std::string& path) {
+    namespace tar = gopp::tar;
+    const auto want = components(path);
+    const std::string dir = join(want, want.size() - 1), base = want.back();
+    std::optional<std::string> text;
+    for (const auto& l : layers) {
+        (void)readTar(l.file, [&](const tar::Header& h, gopp::io::Reader& body) -> std::optional<std::string> {
+            auto parts = components(h.Name.str());
+            if (parts.empty()) return std::nullopt;
+            std::string name = parts.back();
+            std::string parent = join(parts, parts.size() - 1);
+            std::string full = join(parts, parts.size());
+            // Whiteouts of the file, or of a directory above it.
+            if (name == ".wh..wh..opq" && (dir == parent || dir.starts_with(parent + "/") || parent.empty())) {
+                text.reset();
+            } else if (name.starts_with(".wh.")) {
+                std::string gone = parent.empty() ? name.substr(4) : parent + "/" + name.substr(4);
+                if (gone == path || path.starts_with(gone + "/")) text.reset();
+            } else if (full == path && (h.Typeflag == tar::TypeReg || h.Typeflag == '\0')) {
+                auto [data, err] = gopp::io::ReadAll(body);
+                if (!err) text = std::string(gopp::asStringView(data));
+            } else if (full == path) {
+                text.reset();
+            }
+            return std::nullopt;
+        });
+    }
+    return text;
+}
+
+// The uid or gid of a name in an /etc/passwd or /etc/group text, and for a
+// user, its primary group.
+std::optional<std::pair<int, int>> idEntry(const std::optional<std::string>& text, const std::string& name) {
+    if (!text) return std::nullopt;
+    std::istringstream in(*text);
+    for (std::string l; std::getline(in, l);) {
+        std::vector<std::string> f;
+        for (std::size_t k = 0; k <= l.size();) {
+            std::size_t c = l.find(':', k);
+            if (c == std::string::npos) c = l.size();
+            f.push_back(l.substr(k, c - k));
+            k = c + 1;
+        }
+        if (f.size() < 3 || f[0] != name) continue;
+        auto id = number(f[2]);
+        if (!id) continue;
+        auto group = f.size() > 3 ? number(f[3]) : std::nullopt;
+        return std::pair{*id, group.value_or(*id)};
+    }
+    return std::nullopt;
+}
+
+// --chown's user and group as numbers, names resolved through the stage's
+// /etc/passwd and /etc/group (DOCKER-005); a number alone is its group too.
+std::variant<std::pair<int, int>, std::string> resolveOwner(const std::string& keyword, const std::string& spec, const std::vector<Layer>& layers) {
+    auto colon = spec.find(':');
+    std::string user = spec.substr(0, colon), group = colon == std::string::npos ? std::string() : spec.substr(colon + 1);
+    std::optional<std::string> passwd, groups;
+    int uid = 0, gid = 0;
+    if (auto n = number(user)) {
+        uid = gid = *n;
+    } else {
+        passwd = fileInLayers(layers, "etc/passwd");
+        auto e = idEntry(passwd, user);
+        if (!e) return std::format("{} --chown={}: the stage has no user \"{}\" in /etc/passwd", keyword, spec, user);
+        uid = e->first;
+        gid = e->second;
+    }
+    if (!group.empty()) {
+        if (auto n = number(group)) {
+            gid = *n;
+        } else {
+            groups = fileInLayers(layers, "etc/group");
+            auto e = idEntry(groups, group);
+            if (!e) return std::format("{} --chown={}: the stage has no group \"{}\" in /etc/group", keyword, spec, group);
+            gid = e->first;
+        }
+    }
+    return std::pair{uid, gid};
 }
 
 json::Value::array stringsValue(const std::vector<std::string>& v) {
@@ -1477,8 +2268,8 @@ std::string marshal(const json::Value& v) {
 }
 
 // The state of a base image from its archive.
-std::variant<State, std::string> baseState(const std::string& archive, const std::string& dir) {
-    auto img = UnpackImage(archive, dir);
+std::variant<State, std::string> baseState(const std::string& archive, const std::string& dir, const std::string& platform = "") {
+    auto img = UnpackImage(archive, dir, platform);
     if (auto* e = std::get_if<std::string>(&img)) return *e;
     const Image& im = std::get<Image>(img);
     State s;
@@ -1499,6 +2290,7 @@ std::variant<State, std::string> baseState(const std::string& archive, const std
         s.layers.push_back(l);
     }
     if (cfg["history"].IsArray()) s.history = cfg["history"].AsArray();
+    if (cfg["author"].IsString()) s.author = cfg["author"].AsString().str();
     // The base image's environment is the variables its instructions see.
     const json::Value& config = s.config;
     if (config["Env"].IsArray()) {
@@ -1523,7 +2315,8 @@ namespace {
 std::optional<DockerfileError> runStages(const BuildJob& job, const Plan& plan, const BuildInput& in, std::map<std::size_t, State>& states,
                                          std::optional<std::size_t> stopAt = std::nullopt, State* stopped = nullptr) {
     const Vars globals = globalArgs(plan.global_args, job);
-    const std::vector<std::string> contextFiles = listing(in.context);
+    // The context's files that .dockerignore doesn't exclude (DOCKER-005).
+    const std::vector<std::string> contextFiles = Unignored(listing(in.context), in.ignore);
     int layerCount = 0;
     // The stages the job builds: its one stage, reading the results of the
     // stages it depends on; or every stage the target needs.
@@ -1559,10 +2352,34 @@ std::optional<DockerfileError> runStages(const BuildJob& job, const Plan& plan, 
         } else if (lower(from) != "scratch") {
             auto base = in.bases.find(from);
             if (base == in.bases.end()) return DockerfileError{stage.line, std::format("FROM {}: no dependency provides the image \"{}\"", from, from)};
-            auto b = baseState(base->second, filepath::Join(in.tmp, std::format("base-{}", k)).str());
+            auto b = baseState(base->second, filepath::Join(in.tmp, std::format("base-{}", k)).str(), stage.platform);
             if (auto* e = std::get_if<std::string>(&b)) return DockerfileError{stage.line, *e};
             s = std::get<State>(std::move(b));
+            // Its ONBUILD triggers run as the plan put them after the FROM,
+            // from the dependency's declaration: an image whose triggers the
+            // build didn't know when it was planned can't be built on
+            // (DOCKER-005).
+            std::vector<std::string> recorded;
+            const json::Value& config = s.config;
+            if (config["OnBuild"].IsArray()) {
+                for (const auto& t : config["OnBuild"].AsArray()) recorded.push_back(t.IsString() ? trim(t.AsString().str()) : std::string());
+            }
+            std::vector<std::string> planned;
+            if (auto it = job.onbuild.find(from); it != job.onbuild.end()) {
+                for (const auto& t : it->second) planned.push_back(trim(t));
+            }
+            if (recorded != planned) {
+                std::string list;
+                for (const auto& t : recorded) list += (list.empty() ? "\"" : ", \"") + t + "\"";
+                return DockerfileError{stage.line, std::format("FROM {}: the image has the ONBUILD triggers {}, which Jolt knows before the build only for "
+                                                               "an image rule.oci.build builds; build on an image without them",
+                                                               from, list)};
+            }
         }
+        // The image keeps no trigger of its base (DOCKER-005).
+        if (s.config.IsObject()) s.config.AsObject().erase(gopp::string("OnBuild"));
+        s.base_layers = s.layers.size();
+        s.base_history = s.history.size();
         auto history = [&](const Instruction& ins, bool empty) {
             json::Value h(json::Value::object{});
             h["created"] = json::Value(epoch);
@@ -1623,7 +2440,14 @@ std::optional<DockerfileError> runStages(const BuildJob& job, const Plan& plan, 
                 history(ins, true);
             } else if (kw == "ENTRYPOINT" || kw == "CMD") {
                 auto a = jsonArray(ins.args);
-                std::vector<std::string> cmd = a ? *a : std::vector<std::string>{"/bin/sh", "-c", ins.args};
+                // The shell form runs in the SHELL in effect (DOCKER-005).
+                std::vector<std::string> cmd = {"/bin/sh", "-c"};
+                if (current["Shell"].IsArray() && current["Shell"].size() > 0) {
+                    cmd.clear();
+                    for (const auto& x : current["Shell"].AsArray()) cmd.push_back(x.IsString() ? x.AsString().str() : std::string());
+                }
+                if (a) cmd = *a;
+                else cmd.push_back(ins.args);
                 s.config[kw == "CMD" ? "Cmd" : "Entrypoint"] = json::Value(stringsValue(cmd));
                 // A new entrypoint drops the command the base image had.
                 if (kw == "ENTRYPOINT") s.config.AsObject().erase(gopp::string("Cmd"));
@@ -1642,14 +2466,37 @@ std::optional<DockerfileError> runStages(const BuildJob& job, const Plan& plan, 
                 auto a = jsonArray(ins.args);
                 for (const auto& v : a ? *a : words(ins.args, s.vars)) vols[v] = json::Value(json::Value::object{});
                 history(ins, true);
+            } else if (kw == "SHELL") {
+                auto a = jsonArray(ins.args);
+                if (!a || a->empty()) return DockerfileError{ins.line, "SHELL takes a JSON array of strings"};
+                s.config["Shell"] = json::Value(stringsValue(*a));
+                history(ins, true);
+            } else if (kw == "HEALTHCHECK") {
+                auto h = healthcheck(ins.args);
+                if (auto* e = std::get_if<std::string>(&h)) return DockerfileError{ins.line, *e};
+                s.config["Healthcheck"] = std::get<json::Value>(std::move(h));
+                history(ins, true);
+            } else if (kw == "ONBUILD") {
+                json::Value& triggers = member(s.config, "OnBuild");
+                if (!triggers.IsArray()) triggers = json::Value(json::Value::array{});
+                triggers.AsArray().push_back(json::Value(gopp::string(trim(ins.args))));
+                history(ins, true);
+            } else if (kw == "MAINTAINER") {
+                s.author = trim(ins.args);
+                history(ins, true);
             } else if (kw == "STOPSIGNAL") {
                 auto ws = words(ins.args, s.vars);
                 s.config["StopSignal"] = json::Value(gopp::string(ws.empty() ? std::string() : ws[0]));
                 history(ins, true);
             } else if (kw == "COPY" || kw == "ADD") {
-                auto c = parseCopy(kw, ins.args, s.vars);
+                auto c = parseCopy(kw, ins.args, s.vars, ins.heredocs);
                 if (auto* e = std::get_if<std::string>(&c)) return DockerfileError{ins.line, *e};
-                const Copy& cp = std::get<Copy>(c);
+                Copy& cp = std::get<Copy>(c);
+                if (!cp.chown.empty()) {
+                    auto owner = resolveOwner(kw, cp.chown, s.layers);
+                    if (auto* e = std::get_if<std::string>(&owner)) return DockerfileError{ins.line, *e};
+                    cp.owner = std::get<std::pair<int, int>>(owner);
+                }
                 std::string srcDir = in.context;
                 std::vector<std::string> files = contextFiles;
                 if (!cp.from.empty()) {
@@ -1660,7 +2507,8 @@ std::optional<DockerfileError> runStages(const BuildJob& job, const Plan& plan, 
                     srcDir = other.rootfs;
                     files = listing(srcDir);
                 }
-                auto entries = copyEntries(kw, cp, srcDir, files, workdir, filepath::Join(in.tmp, std::format("layer-{}", layerCount)).str());
+                auto entries = copyEntries(kw, cp, srcDir, files, workdir, filepath::Join(in.tmp, std::format("layer-{}", layerCount)).str(),
+                                           CopyFrom{&s.vars, &in});
                 if (auto* e = std::get_if<std::string>(&entries)) return DockerfileError{ins.line, *e};
                 auto layer = writeLayer(std::get<std::map<std::string, Entry>>(entries), filepath::Join(in.tmp, std::format("layer-{}.tar", layerCount++)).str());
                 if (auto* e = std::get_if<std::string>(&layer)) return DockerfileError{ins.line, *e};
@@ -1685,18 +2533,42 @@ std::variant<std::vector<std::string>, DockerfileError> Build(const BuildJob& jo
     const bool target = built == plan.target;
     State& image = states.at(built);
 
+    // squash: the layers the target stage adds on its base merged into one,
+    // the history's entries of those that added a layer marked empty but
+    // the last (DOCKER-005).
+    if (target && job.squash && image.layers.size() > image.base_layers + 1) {
+        std::vector<Layer> own(image.layers.begin() + static_cast<std::ptrdiff_t>(image.base_layers), image.layers.end());
+        auto merged = squashLayers(own, filepath::Join(in.tmp, "squashed.tar").str(), filepath::Join(in.tmp, "squash").str());
+        if (auto* e = std::get_if<std::string>(&merged)) return DockerfileError{0, *e};
+        image.layers.resize(image.base_layers);
+        image.layers.push_back(std::get<Layer>(std::move(merged)));
+        auto empty = [&](std::size_t k) {
+            const json::Value& h = image.history[k];
+            return h["empty_layer"].IsBool() && h["empty_layer"].AsBool();
+        };
+        std::optional<std::size_t> last;
+        for (std::size_t k = image.base_history; k < image.history.size(); ++k) {
+            if (!empty(k)) last = k;
+        }
+        for (std::size_t k = image.base_history; k < image.history.size(); ++k) {
+            if (k != last && !empty(k)) image.history[k]["empty_layer"] = json::Value(true);
+        }
+    }
+
     // Its configuration: the platform, the labels the task sets, zero times.
     for (const auto& [key, v] : target ? job.labels : std::map<std::string, std::string>{}) {
         json::Value& labels = member(image.config, "Labels");
         if (!labels.IsObject()) labels = json::Value(json::Value::object{});
         labels[key] = json::Value(gopp::string(v));
     }
-    std::string os = job.platform.substr(0, job.platform.find('/'));
-    std::string rest = job.platform.substr(job.platform.find('/') + 1);
+    const std::string& platform = plan.stages.at(built).platform.empty() ? job.platform : plan.stages.at(built).platform;
+    std::string os = platform.substr(0, platform.find('/'));
+    std::string rest = platform.substr(platform.find('/') + 1);
     std::string arch = rest.substr(0, rest.find('/'));
     std::string variant = rest.find('/') == std::string::npos ? std::string() : rest.substr(rest.find('/') + 1);
     json::Value cfg(json::Value::object{});
     cfg["created"] = json::Value(epoch);
+    if (!image.author.empty()) cfg["author"] = json::Value(gopp::string(image.author));
     cfg["architecture"] = json::Value(gopp::string(arch));
     cfg["os"] = json::Value(gopp::string(os));
     if (!variant.empty()) cfg["variant"] = json::Value(gopp::string(variant));
@@ -1741,11 +2613,13 @@ std::variant<std::vector<std::string>, DockerfileError> Build(const BuildJob& jo
     std::string digest = DigestOf(doc.bytes);
 
     const std::vector<std::string>& outputs = in.outputs;
-    if (outputs.size() != (target ? 2u : 1u)) return DockerfileError{0, "the job's outputs aren't those of its stage"};
+    if (outputs.size() != (target && !job.index_member ? 2u : 1u)) return DockerfileError{0, "the job's outputs aren't those of its stage"};
     std::vector<std::string> written;
-    if (!target) {
+    // A stage another reads, or one platform's image of an index
+    // (DOCKER-006), which the index job reads.
+    if (!target || job.index_member) {
         // A stage the target reads: its result, for the stages that read it.
-        if (auto e = WriteArchive(filepath::Join(in.out, outputs[0]).str(), doc, digest, job.platform, {}, blobs)) return DockerfileError{0, *e};
+        if (auto e = WriteArchive(filepath::Join(in.out, outputs[0]).str(), doc, digest, platform, {}, blobs)) return DockerfileError{0, *e};
         return std::vector<std::string>{outputs[0]};
     }
     if (job.extract) {
@@ -1758,12 +2632,51 @@ std::variant<std::vector<std::string>, DockerfileError> Build(const BuildJob& jo
         if (auto e = materialize(image, dir, true)) return DockerfileError{0, *e};
         for (const auto& f : listing(dir, true)) written.push_back("rootfs/" + f);
     } else {
-        if (auto e = WriteArchive(filepath::Join(in.out, outputs[0]).str(), doc, digest, job.platform, job.tags, blobs, job.compression)) return DockerfileError{0, *e};
+        if (auto e = WriteArchive(filepath::Join(in.out, outputs[0]).str(), doc, digest, platform, job.tags, blobs, job.compression)) return DockerfileError{0, *e};
         written.push_back(outputs[0]);
     }
     (void)gos::WriteFile(filepath::Join(in.out, outputs[1]), digest + "\n", 0666);
     written.push_back(outputs[1]);
     return written;
+}
+
+std::string PlatformLabel(const std::string& platform) {
+    std::string out = platform;
+    std::replace(out.begin(), out.end(), '/', '-');
+    return out;
+}
+
+std::variant<std::vector<std::string>, DockerfileError> BuildIndex(const BuildJob& job, const std::map<std::string, std::string>& archives,
+                                                                   const std::string& tmp, const std::string& out,
+                                                                   const std::vector<std::string>& outputs) {
+    if (outputs.size() != 2) return DockerfileError{0, "the job's outputs aren't those of an index"};
+    std::vector<IndexEntry> entries;
+    std::vector<ArchiveBlob> blobs;
+    std::size_t k = 0;
+    for (const auto& [platform, v] : job.index) {
+        auto it = archives.find(platform);
+        if (it == archives.end()) return DockerfileError{0, std::format("the image for {} isn't there", platform)};
+        auto img = UnpackImage(it->second, filepath::Join(tmp, std::format("image-{}", k++)).str());
+        if (auto* e = std::get_if<std::string>(&img)) return DockerfileError{0, *e};
+        const Image& im = std::get<Image>(img);
+        for (const auto& b : im.parts) blobs.push_back(ArchiveBlob{b.digest, filepath::Join(im.blobs, HexPart(b.digest)).str(), std::nullopt});
+        blobs.push_back(ArchiveBlob{im.digest, {}, im.manifest.bytes});
+        entries.push_back(IndexEntry{platform, im.digest, static_cast<std::int64_t>(im.manifest.bytes.size()), OciManifest});
+    }
+    Document index = IndexOf(entries);
+    if (!job.annotations.empty()) {
+        // The task's annotations, on the index as on an image's manifest.
+        json::Value v = index.value;
+        json::Value a(json::Value::object{});
+        for (const auto& [key, val] : job.annotations) a[key] = json::Value(gopp::string(val));
+        v["annotations"] = a;
+        index.bytes = marshal(v);
+        index.value = v;
+    }
+    const std::string digest = DigestOf(index.bytes);
+    if (auto e = WriteArchive(filepath::Join(out, outputs[0]).str(), index, digest, "", job.tags, blobs, job.compression)) return DockerfileError{0, *e};
+    (void)gos::WriteFile(filepath::Join(out, outputs[1]), digest + "\n", 0666);
+    return outputs;
 }
 
 std::variant<StepState, DockerfileError> PrepareStep(const BuildJob& job, const Plan& plan, const BuildInput& in) {
@@ -1797,7 +2710,7 @@ std::variant<StepState, DockerfileError> PrepareStep(const BuildJob& job, const 
         st.shell.clear();
         for (const auto& x : cfg["Shell"].AsArray()) st.shell.push_back(x.IsString() ? x.AsString().str() : std::string());
     }
-    auto r = ParseRun(ins.args, s.vars);
+    auto r = ParseRun(ins.args, s.vars, ins.heredocs);
     if (auto* e = std::get_if<std::string>(&r)) return DockerfileError{ins.line, *e};
     st.step = std::get<RunStep>(std::move(r));
     // The layers of the stages and images its bind mounts read.
@@ -1810,7 +2723,8 @@ std::variant<StepState, DockerfileError> PrepareStep(const BuildJob& job, const 
         } else {
             auto base = in.bases.find(m.from);
             if (base == in.bases.end()) return DockerfileError{ins.line, std::format("RUN --mount from={}: no dependency provides the image", m.from)};
-            auto b = baseState(base->second, filepath::Join(in.tmp, std::format("mount-{}", st.mounted.size())).str());
+            auto b = baseState(base->second, filepath::Join(in.tmp, std::format("mount-{}", st.mounted.size())).str(),
+                               plan.stages.at(*job.stage).platform);
             if (auto* e = std::get_if<std::string>(&b)) return DockerfileError{ins.line, *e};
             for (const auto& l : std::get<State>(b).layers) files.push_back(l.file);
         }
@@ -1862,11 +2776,11 @@ std::variant<RootFs, std::string> rootFsOf(const std::string& configBytes) {
 }  // namespace
 
 std::variant<RootFs, std::string> UnpackRootFs(const std::string& archive, const std::string& digest, const std::string& dir,
-                                               const std::string& tmp) {
-    auto img = UnpackImage(archive, filepath::Join(tmp, "image").str());
+                                               const std::string& tmp, const std::string& platform) {
+    auto img = UnpackImage(archive, filepath::Join(tmp, "image").str(), platform);
     if (auto* e = std::get_if<std::string>(&img)) return *e;
     const Image& im = std::get<Image>(img);
-    if (im.digest != digest) return std::format("{}: it holds the image {}, not {}", archive, im.digest, digest);
+    if (im.digest != digest && (im.index.empty() || im.index != digest)) return std::format("{}: it holds the image {}, not {}", archive, im.digest, digest);
     // The config's and each layer's digest, as the manifest names them.
     for (const auto& b : im.parts) {
         const std::string file = filepath::Join(im.blobs, HexPart(b.digest)).str();
@@ -1880,9 +2794,13 @@ std::variant<RootFs, std::string> UnpackRootFs(const std::string& archive, const
     auto parsed = rootFsOf(configBytes);
     if (auto* e = std::get_if<std::string>(&parsed)) return std::format("{}: {}", archive, *e);
     RootFs r = std::get<RootFs>(std::move(parsed));
-    r.digest = digest;
+    r.digest = im.digest;
     r.rootfs = filepath::Join(dir, "rootfs").str();
     if (auto err = gos::MkdirAll(r.rootfs, 0777)) return std::format("can't create {}: {}", r.rootfs, errorText(err));
+    // The image's digest, when it came from an index (DOCKER-006).
+    if (!im.index.empty()) {
+        if (auto err = gos::WriteFile(filepath::Join(dir, "image-digest"), im.digest, 0666)) return std::format("can't write {}: {}", dir, errorText(err));
+    }
     for (std::size_t k = 1; k < im.parts.size(); ++k) {
         Layer l;
         l.digest = im.parts[k].digest;
@@ -1913,6 +2831,8 @@ std::variant<RootFs, std::string> ReadRootFs(const std::string& dir, const std::
     if (auto* e = std::get_if<std::string>(&parsed)) return std::format("{}: {}", dir, *e);
     RootFs r = std::get<RootFs>(std::move(parsed));
     r.digest = digest;
+    // One image of an index (DOCKER-006).
+    if (auto [d, derr] = gos::ReadFile(filepath::Join(dir, "image-digest")); !derr) r.digest = std::string(gopp::asStringView(d));
     r.rootfs = filepath::Join(dir, "rootfs").str();
     return r;
 }

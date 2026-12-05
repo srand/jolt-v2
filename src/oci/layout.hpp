@@ -55,10 +55,28 @@ struct Image {
     std::vector<std::string> names;  // org.opencontainers.image.ref.name
     std::string blobs;               // blobs/sha256/
     std::vector<Blob> parts;         // config first
+    // Of an archive that holds an image index (DOCKER-006): its digest, and
+    // the platforms it has images for.
+    std::string index;
+    std::vector<std::string> platforms;
 };
 
-// Unpacks archive's layout into dir; an error names the archive.
-std::variant<Image, std::string> UnpackImage(const std::string& archive, const std::string& dir);
+// Unpacks archive's layout into dir; an error names the archive. An
+// archive that holds an image index gives the image of platform, which
+// must be given (DOCKER-006).
+std::variant<Image, std::string> UnpackImage(const std::string& archive, const std::string& dir, const std::string& platform = "");
+
+// An image of an index: its platform and its manifest's descriptor.
+struct IndexEntry {
+    std::string platform;
+    std::string digest;
+    std::int64_t size = 0;
+    std::string mediaType = OciManifest;
+};
+
+// The image index of images, in their order: its bytes depend only on
+// theirs (DOCKER-006).
+Document IndexOf(const std::vector<IndexEntry>& images);
 
 // A blob to write in an archive: a file, or bytes.
 struct ArchiveBlob {

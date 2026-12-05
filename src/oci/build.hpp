@@ -49,6 +49,21 @@ struct BuildJob {
     // oci.build job has every RUN step's layer in run_layers (DOCKER-004).
     std::optional<std::size_t> run;
     std::map<std::size_t, dsl::Value> run_layers;
+    // Whether the target stage's own layers are merged into one (DOCKER-005).
+    bool squash = false;
+    // The ONBUILD triggers of the images froms names, by image name, as
+    // the dependency that builds one declares them (the field onbuild,
+    // which Jolt adds, DOCKER-005): they run right after a FROM naming it.
+    std::map<std::string, std::vector<std::string>> onbuild;
+    // DOCKER-006: the configuration's platform, which BUILDPLATFORM names
+    // (Jolt adds the field build_platform); the platforms of an index; for
+    // the job that assembles the index, each platform's image (the field
+    // index); and whether the job builds one platform's image of an index
+    // (index_member), which it writes as image-<platform>.oci.image.
+    std::string build_platform;
+    std::vector<std::string> platforms;
+    std::vector<std::pair<std::string, dsl::Value>> index;
+    bool index_member = false;
 };
 
 // Whether a workspace path is a file, or a directory.
@@ -71,12 +86,26 @@ struct DockerfileError {
     std::string message;
 };
 
+// A here-document of an instruction (DOCKER-005): <<NAME or <<-NAME, and
+// the lines up to NAME.
+struct Heredoc {
+    std::string name;
+    std::string body;     // its lines, each ending with a newline; <<- strips their leading tabs
+    bool expand = true;   // false when the name is quoted: no variables are expanded
+};
+
 // One instruction of a Dockerfile.
 struct Instruction {
     int line = 0;
     std::string keyword;  // upper case
     std::string args;     // continuation lines joined
+    std::vector<Heredoc> heredocs;  // RUN, COPY and ADD
+    bool trigger = false;  // an ONBUILD trigger of the stage's base, run after its FROM
 };
+
+// What a fingerprint covers of an instruction: its keyword, args and
+// here-documents.
+std::vector<std::string> InstructionText(const Instruction& ins);
 
 // A mount of a RUN step (DOCKER-004 rule 7).
 struct RunMount {
@@ -105,13 +134,18 @@ struct RunStep {
 
 // The RUN instruction's args, with variables in its flags expanded from
 // vars; or why it can't be run, naming the flag, option or mount type.
-std::variant<RunStep, std::string> ParseRun(const std::string& args, const std::map<std::string, std::string>& vars);
+// With here-documents, a shell-form command that is only <<NAME is the
+// document's text; otherwise the documents follow the command, for the
+// shell to read.
+std::variant<RunStep, std::string> ParseRun(const std::string& args, const std::map<std::string, std::string>& vars,
+                                            const std::vector<Heredoc>& heredocs = {});
 
 struct Stage {
     int line = 0;
     std::string from;  // as written, before substitution
     std::string name;  // after AS, lower case
     std::vector<Instruction> instructions;
+    std::string platform;  // FROM --platform's, else the job's (DOCKER-006)
 };
 
 // What a Dockerfile builds: its stages, those built in order (the target
@@ -128,6 +162,7 @@ struct Plan {
         std::size_t stage = 0;
         std::size_t index = 0;  // the instruction's, in its stage
         bool mount = false;     // a RUN step's bind mount, which only its oci.run job reads
+        std::vector<std::string> exclude;  // COPY and ADD --exclude (DOCKER-005)
     };
     std::vector<Source> sources;
     // Each RUN step of a built stage, in order (DOCKER-004): its stage,
@@ -168,8 +203,37 @@ std::variant<std::vector<std::string>, DockerfileError> ContextFiles(const Plan&
                                                                      std::optional<std::size_t> stage = std::nullopt,
                                                                      std::optional<std::size_t> step = std::nullopt);
 
+// The .dockerignore file that applies to job, as a workspace path, if
+// there is one: <Dockerfile>.dockerignore next to its Dockerfile, else
+// .dockerignore at its context's root (DOCKER-005).
+std::optional<std::string> IgnoreFile(const BuildJob& job, const std::function<bool(const std::string&)>& isFile);
+
+// The paths of listing (relative to the context) that the .dockerignore
+// patterns in text don't exclude, in order: patterns with *, ?, ** and !
+// exceptions, the last matching one deciding; one that matches a directory
+// excludes what is below it.
+std::vector<std::string> Unignored(const std::vector<std::string>& listing, const std::string& text);
+
+// Whether a .dockerignore or --exclude pattern matches path, both relative
+// and cleaned, or a directory above it.
+bool IgnorePatternMatches(const std::string& pattern, const std::string& path);
+
+// The ONBUILD triggers that the target stage records in the image, as
+// written after ONBUILD (DOCKER-005).
+std::vector<std::string> OnBuildTriggers(const Plan& plan);
+
 // The RUN step of a stage at an instruction index, if there is one.
 const Plan::Run* RunAt(const Plan& plan, std::size_t stage, std::size_t index);
+
+// A platform as a part of a name: linux/arm64/v8 as linux-arm64-v8.
+std::string PlatformLabel(const std::string& platform);
+
+// Writes the image index of the images in.index names (DOCKER-006): an
+// OCI image archive and the digest file, the outputs of the job, from each
+// platform's image archive, in the order of platforms.
+std::variant<std::vector<std::string>, DockerfileError> BuildIndex(const BuildJob& job, const std::map<std::string, std::string>& archives,
+                                                                   const std::string& tmp, const std::string& out,
+                                                                   const std::vector<std::string>& outputs);
 
 // An oci.run job's output, relative to ${out}: the step's layer, an
 // uncompressed tar.
@@ -199,6 +263,14 @@ struct BuildInput {
     // (DOCKER-004): those before an oci.run job's step, every one for the
     // stage's oci.build job.
     std::map<std::size_t, std::string> runs;
+    // The .dockerignore patterns, "" if there is none (DOCKER-005).
+    std::string ignore;
+    // Fetches an ADD's URL into file, checking its SHA-256 (hexadecimal);
+    // an error names the URL (DOCKER-005, DOWNLOAD-001).
+    std::function<std::optional<std::string>(const std::string& url, const std::string& sha256, const std::string& file)> fetch;
+    // Checks a git repository out at a commit into dir, which doesn't exist,
+    // with its .git directory if keepGitDir (DOCKER-005, DOWNLOAD-002).
+    std::function<std::optional<std::string>(const std::string& url, const std::string& commit, bool keepGitDir, const std::string& dir)> checkout;
 };
 
 // Assembles the image: writes the archive (or rootfs/) and the digest
@@ -246,9 +318,11 @@ struct RootFs {
 // and every layer's digest the manifest's; links' absolute targets are
 // rewritten as relative (CACHE-004), so that the root is read through them
 // on the machine as in the job. tmp is scratch space. An error names the
-// archive, or the layer and what is wrong.
+// archive, or the layer and what is wrong. From an image index
+// (DOCKER-006), the image of platform, whose digest the root has; digest
+// is then the index's or that image's.
 std::variant<RootFs, std::string> UnpackRootFs(const std::string& archive, const std::string& digest, const std::string& dir,
-                                               const std::string& tmp);
+                                               const std::string& tmp, const std::string& platform = "");
 
 // The root file system UnpackRootFs left in dir, from its config.
 std::variant<RootFs, std::string> ReadRootFs(const std::string& dir, const std::string& digest);

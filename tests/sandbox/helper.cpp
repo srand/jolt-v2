@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cctype>
 #include <cstdlib>
 #include <cstring>
 #include <format>
@@ -915,6 +916,14 @@ std::vector<std::string> shWords(const std::string& s) {
             } else {
                 out.push_back(">");
             }
+        } else if (c == '$' && k + 1 < s.size() && (s[k + 1] == '{' || s[k + 1] == '_' || std::isalpha(static_cast<unsigned char>(s[k + 1])))) {
+            // $NAME and ${NAME}, unquoted, from the environment.
+            const bool braced = s[k + 1] == '{';
+            std::size_t b = k + (braced ? 2 : 1), e = b;
+            while (e < s.size() && (s[e] == '_' || std::isalnum(static_cast<unsigned char>(s[e])))) ++e;
+            w += std::string(os::Getenv(s.substr(b, e - b)).view());
+            in = true;
+            k = braced && e < s.size() && s[e] == '}' ? e : e - 1;
         } else {
             w += c;
             in = true;

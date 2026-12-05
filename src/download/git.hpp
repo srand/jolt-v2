@@ -34,6 +34,9 @@ struct Job {
     std::string reference;   // a local repository to borrow objects from, if it exists
     bool lfs = false;
     std::vector<std::string> sparse;  // directories to check out; all if empty
+    // Keeps the checkout's own .git directory: ADD --keep-git-dir of a
+    // Dockerfile (DOCKER-005); never set for rule.git.
+    bool keep_git = false;
 };
 
 // The job the fields describe, or the first field that can't be used.
@@ -99,7 +102,8 @@ std::vector<std::pair<std::string, std::string>> Environment(const Programs& p, 
 std::vector<std::string> ConfigArgs(const Programs& p, bool lfs);
 
 // Checks the repository out at j.rev into tree, which must not exist, with
-// its submodules if j.submodules, and without .git directories or files;
+// its submodules if j.submodules, and without .git directories or files
+// (but its own .git with j.keep_git);
 // tmp is an empty directory for its work. An error names the url, the rev
 // and git's message, or the submodule.
 std::optional<std::string> Checkout(const Job& j, const Programs& p, const std::string& tmp, const std::string& tree,

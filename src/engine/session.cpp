@@ -1777,8 +1777,9 @@ private:
         std::tie(desc.os, desc.arch) = platformOf(*req.config);
         // A RUN step runs where its image's platform runs, natively or
         // emulated (DOCKER-004 rule 11).
-        if (req.job && req.job->kind == "oci.run" && req.job->fields.contains("platform")) {
-            const std::string p = req.job->fields.at("platform").Plain();
+        if (req.job && req.job->kind == "oci.run" && (req.job->fields.contains("stage_platform") || req.job->fields.contains("platform"))) {
+            // Its stage's platform, which FROM --platform may set (DOCKER-006).
+            const std::string p = req.job->fields.at(req.job->fields.contains("stage_platform") ? "stage_platform" : "platform").Plain();
             if (auto slash = p.find('/'); slash != std::string::npos) {
                 desc.os = p.substr(0, slash);
                 desc.arch = p.substr(slash + 1, p.find('/', slash + 1) == std::string::npos ? std::string::npos : p.find('/', slash + 1) - slash - 1);
@@ -3047,6 +3048,23 @@ private:
         auto pl = f.find("platform");
         std::string platform = pl != f.end() && pl->second.IsPlainString() ? pl->second.Plain() : std::string();
         const std::string want = cfg.exec_os + "/" + cfg.exec_arch;
+        // An image index: its image of that platform (DOCKER-006 rule 6).
+        if (auto ps = f.find("platforms"); ps != f.end() && ps->second.kind == dsl::Value::Kind::list && !ps->second.items.empty()) {
+            std::string list;
+            for (const auto& p : ps->second.items) {
+                const std::string x = p.Plain();
+                list += (list.empty() ? "" : ", ") + x;
+                if (platform.empty() && (x == want || x.starts_with(want + "/"))) platform = x;
+            }
+            if (platform.empty()) {
+                return std::format("the configuration \"{}\" runs its jobs on {}, but the image index of its root task \"{}\" has no image for it; "
+                                   "it has {}",
+                                   cfg.name, want, root.task, list);
+            }
+            RootImage ri{r.name, platform, *archive, *digest};
+            ri.index = true;
+            return ri;
+        }
         if (platform != want && !platform.starts_with(want + "/")) {
             return std::format("the configuration \"{}\" runs its jobs on {}, but the image of its root task \"{}\" is for {}", cfg.name, want,
                                root.task, platform.empty() ? std::string("no platform") : platform);
@@ -3348,6 +3366,11 @@ private:
             if (job.kind == "oci.run" && job.fields.contains("stage_label") && job.fields.contains("run_line")) {
                 label = std::format("{} line {}", job.fields.at("stage_label").Plain(), job.fields.at("run_line").i);
                 d.req.name = std::format("{} oci.run {}", name, label);
+            }
+            // One platform's job of an index, by the platform (DOCKER-006).
+            if ((job.kind == "oci.build" || job.kind == "oci.run") && job.fields.contains("platform_label")) {
+                label += " " + job.fields.at("platform_label").Plain();
+                d.req.name += " " + job.fields.at("platform_label").Plain();
             }
             if (job.kind == "oci.push" && job.fields.contains("archive")) {
                 label = fileName(job.fields.at("archive").text);

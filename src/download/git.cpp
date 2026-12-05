@@ -461,6 +461,7 @@ std::optional<std::string> Checkout(const Job& j, const Programs& p, const std::
             return nullptr;
         }
         if (d->Name() != ".git") return nullptr;
+        if (j.keep_git && d->IsDir() && filepath::Dir(path) == filepath::Clean(repo)) return filepath::SkipDir;
         dotGit.emplace_back(path);
         return d->IsDir() ? filepath::SkipDir : nullptr;
     });

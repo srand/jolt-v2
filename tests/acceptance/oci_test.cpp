@@ -28,7 +28,9 @@
 #include <gtest/gtest.h>
 
 #include <cstdlib>
+#include <algorithm>
 #include <map>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <utility>
@@ -200,6 +202,8 @@ protected:
     std::map<std::string, std::string> blobs;
     std::map<std::string, std::string> uploads;  // upload id -> repository
     int uploadSeq = 0;
+    // Files served below /files/, by path (DOCKER-005's ADD of a URL).
+    std::map<std::string, std::string> files;
     // With auth, every /v2/ request needs the token, which the token service
     // gives for user and password.
     bool auth = false;
@@ -292,6 +296,11 @@ protected:
             if (authz != "Basic " + auth64()) return status(401, R"({"errors":[{"code":"UNAUTHORIZED","message":"bad credentials"}]})");
             w.Header().Set("Content-Type", "application/json");
             return status(200, std::format(R"({{"token":"{}"}})", token));
+        }
+        if (path.starts_with("/files/")) {
+            auto it = files.find(path);
+            if (it == files.end()) return status(404);
+            return status(200, it->second);
         }
         if (!path.starts_with("/v2/")) return status(404);
         if (auth && authz != "Bearer " + token) {
@@ -931,6 +940,11 @@ TEST_F(OciBuildTest, DOCKER001_S07_BuildOptionsReachTheBuilder) {
              "FROM scratch AS runtime\nARG VERSION\nCOPY --from=build /v-${VERSION}.sh /hello.sh\nLABEL version=$VERSION\n"
              "FROM busybox:1.36 AS last\n",
              "    buildargs = { VERSION = \"1.0\" }\n    labels    = { team = \"infra\" }\n    target    = \"runtime\"\n    platform  = \"linux/arm64\"\n");
+    // The stage build is for linux/arm64 too: busybox provides its image of
+    // linux/arm64 (DOCKER-006 rule 4).
+    write("base/jolt.build", std::format("task busybox {{\n  use rule.oci.pull {{\n    image    = \"{}/library/busybox\"\n    digest   = \"{}\"\n"
+                                         "    name     = \"busybox:1.36\"\n    platform = \"linux/arm64\"\n  }}\n}}\n",
+                                         host(), digestOf(index)));
     auto r = run({"app.image"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     Built b = readImage(archive());
@@ -1282,15 +1296,15 @@ TEST_F(OciBuildTest, DOCKER001_InstructionsSetTheConfigurationAndLayers) {
 }
 
 TEST_F(OciBuildTest, DOCKER001_AnUnsupportedInstructionIsAnErrorNamingItsLine) {
-    buildApp("FROM busybox:1.36\nHEALTHCHECK CMD true\n");
+    buildApp("FROM busybox:1.36\nCROSSBUILD true\n");
     auto r = run({"app.image"});
     EXPECT_NE(r.exit_code, 0);
     std::string e = errors(r);
     EXPECT_NE(e.find("app/Dockerfile:2:"), std::string::npos) << e;
-    EXPECT_NE(e.find("HEALTHCHECK isn't supported"), std::string::npos) << e;
-    buildApp("FROM busybox:1.36\nCOPY --link hello.sh /\n");
+    EXPECT_NE(e.find("CROSSBUILD isn't supported"), std::string::npos) << e;
+    buildApp("FROM busybox:1.36\nCOPY --colour hello.sh /\n");
     e = errors(run({"app.image"}));
-    EXPECT_NE(e.find("COPY --link isn't supported"), std::string::npos) << e;
+    EXPECT_NE(e.find("COPY --colour isn't supported"), std::string::npos) << e;
 }
 
 TEST_F(OciBuildTest, DOCKER001_ParamErrorsNameTheTaskAndTheParam) {
@@ -2359,17 +2373,13 @@ TEST_F(OciRunTest, DOCKER004_S01_EachRunStepRunsAsItsOwnJobAndBecomesALayer) {
     runApp(runDockerfile);
     auto r = build();
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    auto names = ran(r);
-    auto at = [&](const std::string& part) {
-        for (std::size_t k = 0; k < names.size(); ++k) {
-            if (names[k].find(part) != std::string::npos) return static_cast<long>(k);
-        }
-        return -1L;
-    };
-    const long two = at("app.image@linux-amd64-gcc oci.run 0 line 2"), four = at("app.image@linux-amd64-gcc oci.run 0 line 4");
-    ASSERT_GE(two, 0) << printed;
-    ASSERT_GE(four, 0) << printed;
-    EXPECT_LT(two, four);
+    // Both ran, line 2's before line 4's, which reads its layer.
+    EXPECT_TRUE(ranJob(r, "app.image@linux-amd64-gcc oci.run 0 line 2")) << printed;
+    EXPECT_TRUE(ranJob(r, "app.image@linux-amd64-gcc oci.run 0 line 4")) << printed;
+    const auto two = printed.find("succeeded app.image@linux-amd64-gcc oci.run 0 line 2"), four = printed.find("succeeded app.image@linux-amd64-gcc oci.run 0 line 4");
+    ASSERT_NE(two, std::string::npos) << printed;
+    ASSERT_NE(four, std::string::npos) << printed;
+    EXPECT_LT(two, four) << printed;
     Built b = readImage(archive());
     // The base image's layer, then one per instruction of lines 2 to 4.
     ASSERT_EQ(b.layers.size(), 4u) << printed;
@@ -2452,7 +2462,9 @@ TEST_F(OciRunTest, DOCKER004_S05_ACacheMountIsKeptBetweenBuildsAndIsNotInTheImag
 
 TEST_F(OciRunTest, DOCKER004_S06_ASecretMountReadsAGrantedSecretThatNeverReachesTheImageOrTheFingerprint) {
     SKIP_UNLESS_RUN_STEPS();
-    const std::string value = "npm-token-6c1d-secret";
+    // Made as the test runs: the test program, which the image holds,
+    // has no copy of it.
+    const std::string value = std::format("npm-{}-{}", gopp::os::Getpid(), digestOf(base).substr(7, 12));
     gopp::os::Setenv("JOLT_SECRET_NPMRC", value);
     runApp("FROM runbase:1\nRUN --mount=type=secret,id=npmrc test -s /run/secrets/npmrc && echo ok > /checked\n");
     grant("use caps.secret.npmrc");
@@ -2541,4 +2553,585 @@ TEST_F(OciRunTest, DOCKER004_S12_AStepForAForeignPlatformWithoutAnEmulatorFailsN
     for (const std::string& s : {std::string("oci.run 0 line 2"), std::string("linux/arm64"), std::string("no emulator is registered for it")}) {
         EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
     }
+}
+
+// ---- DOCKER-005: the whole stable Dockerfile syntax
+
+namespace {
+
+// The content of a file in a layer, if the layer holds it.
+std::optional<std::string> layerFile(const std::string& blob, const std::string& name) {
+    for (const auto& e : layerEntries(blob)) {
+        if (e.name == name) return e.content;
+    }
+    return std::nullopt;
+}
+
+std::string hexSha256(const std::string& data) { return digestOf(data).substr(7); }
+
+}  // namespace
+
+TEST_F(OciBuildTest, DOCKER005_S01_ShellHealthcheckAndAHereDocumentBuild) {
+    buildApp("FROM busybox:1.36\nSHELL [\"/bin/sh\", \"-ec\"]\nCOPY <<EOF /etc/motd\nhello\nEOF\n"
+             "HEALTHCHECK --interval=30s CMD wget -q -O- http://localhost/ || exit 1\nCMD echo ready\n");
+    auto r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    Built b = readImage(archive());
+    ASSERT_EQ(b.layers.size(), 2u);
+    EXPECT_EQ(layerFile(b.blob(b.layers[1]), "etc/motd"), std::optional<std::string>("hello\n"));
+    const json::Value& c = std::as_const(b.config)["config"];
+    EXPECT_EQ(c["Healthcheck"]["Interval"].AsNumber(), 30e9);
+    EXPECT_EQ(c["Healthcheck"]["Test"][0].AsString().str(), "CMD-SHELL");
+    EXPECT_EQ(c["Healthcheck"]["Test"][1].AsString().str(), "wget -q -O- http://localhost/ || exit 1");
+    ASSERT_EQ(c["Cmd"].size(), 3u);
+    EXPECT_EQ(c["Cmd"][0].AsString().str(), "/bin/sh");
+    EXPECT_EQ(c["Cmd"][1].AsString().str(), "-ec");
+    EXPECT_EQ(c["Cmd"][2].AsString().str(), "echo ready");
+    EXPECT_EQ(c["Shell"][1].AsString().str(), "-ec");
+}
+
+TEST_F(OciBuildTest, DOCKER005_S02_OnbuildTriggersOfABaseImageRunInTheStageThatUsesIt) {
+    write("base2/Dockerfile", "FROM busybox:1.36\nONBUILD COPY app.conf /etc/app.conf\n");
+    write("base2/jolt.build", "task base.image {\n  requires = [busybox]\n  use rule.oci.build\n}\n");
+    buildApp("FROM base.image\n");
+    write("app/app.conf", "port = 80\n");
+    write("app/jolt.build", "task app.image {\n  requires = [base.image]\n  use rule.oci.build {\n    tags = [\"registry.example/app:1.0\"]\n  }\n}\n");
+    auto r = run({"app.image", "base.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    Built base = readImage(out("base.image/image/base.image.oci.tar"));
+    ASSERT_EQ(base.config["config"]["OnBuild"].size(), 1u);
+    EXPECT_EQ(std::as_const(base.config)["config"]["OnBuild"][std::size_t{0}].AsString().str(), "COPY app.conf /etc/app.conf");
+    Built b = readImage(archive());
+    ASSERT_EQ(b.layers.size(), 2u);
+    EXPECT_EQ(layerFile(b.blob(b.layers[1]), "etc/app.conf"), std::optional<std::string>("port = 80\n"));
+    // The image keeps no trigger of its base.
+    EXPECT_FALSE(std::as_const(b.config)["config"]["OnBuild"].IsArray());
+    // The file the trigger copies is an input: editing it builds again.
+    write("app/app.conf", "port = 8080\n");
+    r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    b = readImage(archive());
+    EXPECT_EQ(layerFile(b.blob(b.layers[1]), "etc/app.conf"), std::optional<std::string>("port = 8080\n"));
+}
+
+TEST_F(OciBuildTest, DOCKER005_S03_AddOfAUrlWithAChecksumIsFetchedByJoltAndCachedByTheChecksum) {
+    files["/files/test.txt"] = "test";
+    ASSERT_EQ(hexSha256("test"), "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08");
+    buildApp("FROM busybox:1.36\nADD --checksum=sha256:" + hexSha256("test") + " " + server->URL.str() + "/files/test.txt /test.txt\n");
+    auto r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    Built b = readImage(archive());
+    ASSERT_EQ(b.layers.size(), 2u);
+    auto entries = layerEntries(b.blob(b.layers[1]));
+    auto it = std::find_if(entries.begin(), entries.end(), [](const LayerEntry& e) { return e.name == "test.txt"; });
+    ASSERT_NE(it, entries.end());
+    EXPECT_EQ(it->content, "test");
+    EXPECT_EQ(it->mode & 0777, 0600);
+    // Built again, the job is found in the cache by the URL and the
+    // checksum: nothing is fetched.
+    EXPECT_EQ(count("GET", "/files/test.txt"), 1u);
+    r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(ran(r).empty()) << printed;
+    EXPECT_EQ(count("GET", "/files/test.txt"), 1u);
+}
+
+TEST_F(OciBuildTest, DOCKER005_AnAddWhoseDownloadHasAnotherDigestFailsTheJob) {
+    files["/files/test.txt"] = "tampered";
+    buildApp("FROM busybox:1.36\nADD --checksum=sha256:" + hexSha256("test") + " " + server->URL.str() + "/files/test.txt /test.txt\n");
+    auto r = run({"app.image"});
+    ASSERT_NE(r.exit_code, 0) << printed;
+    std::string e = errors(r);
+    for (const std::string& s : {std::string("app/Dockerfile:2"), server->URL.str() + "/files/test.txt", hexSha256("test"), hexSha256("tampered")}) {
+        EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    }
+}
+
+TEST_F(OciBuildTest, DOCKER005_S04_AddOfAUrlWithoutAChecksumIsAnError) {
+    buildApp("FROM busybox:1.36\nADD https://files.example/test.txt /test.txt\n");
+    auto r = run({"app.image"});
+    ASSERT_NE(r.exit_code, 0) << printed;
+    for (const auto& n : ran(r)) EXPECT_EQ(n.find("app.image"), std::string::npos) << n;  // an evaluation error
+    std::string e = errors(r);
+    for (const std::string& s : {std::string("app/Dockerfile:2:"), std::string("--checksum is required")}) {
+        EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    }
+}
+
+TEST_F(OciBuildTest, DOCKER005_S05_AddOfAGitRepositoryNotPinnedToACommitIsAnError) {
+    buildApp("FROM busybox:1.36\nADD https://git.example/lib.git#main /src/lib\n");
+    auto r = run({"app.image"});
+    ASSERT_NE(r.exit_code, 0) << printed;
+    std::string e = errors(r);
+    for (const std::string& s : {std::string("app/Dockerfile:2:"), std::string("the ref must be a full commit id")}) {
+        EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    }
+}
+
+TEST_F(OciBuildTest, DOCKER005_S06_AFileDockerignoreExcludesIsNeitherAnInputNorInTheImage) {
+    write("app/.dockerignore", "*.log\n");
+    write("app/debug.log", "one\n");
+    buildApp("FROM busybox:1.36\nCOPY . /app\n");
+    ASSERT_EQ(run({"app.image"}).exit_code, 0) << printed;
+    write("app/debug.log", "two\n");
+    auto r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(ran(r).empty()) << printed;
+    Built b = readImage(archive());
+    ASSERT_EQ(b.layers.size(), 2u);
+    EXPECT_FALSE(layerFile(b.blob(b.layers[1]), "app/debug.log"));
+    EXPECT_TRUE(layerFile(b.blob(b.layers[1]), "app/hello.sh"));
+    // The .dockerignore file is an input: editing it builds again.
+    write("app/.dockerignore", "*.txt\n");
+    r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_FALSE(ran(r).empty()) << printed;
+    b = readImage(archive());
+    EXPECT_TRUE(layerFile(b.blob(b.layers[1]), "app/debug.log"));
+}
+
+TEST_F(OciBuildTest, DOCKER005_DockerignoreExceptionsAndASourceOfOnlyExcludedFiles) {
+    write("app/.dockerignore", "logs/**\n!logs/keep.log\n");
+    write("app/logs/a.log", "a\n");
+    write("app/logs/keep.log", "keep\n");
+    buildApp("FROM busybox:1.36\nCOPY logs/ /logs/\n");
+    auto r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    Built b = readImage(archive());
+    EXPECT_TRUE(layerFile(b.blob(b.layers[1]), "logs/keep.log"));
+    EXPECT_FALSE(layerFile(b.blob(b.layers[1]), "logs/a.log"));
+    buildApp("FROM busybox:1.36\nCOPY logs/a.log /a.log\n");
+    r = run({"app.image"});
+    ASSERT_NE(r.exit_code, 0) << printed;
+    std::string e = errors(r);
+    for (const std::string& s : {std::string("app/Dockerfile:2:"), std::string("matches no file")}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+}
+
+TEST_F(OciBuildTest, DOCKER005_S07_CopyExcludeAndParentsCopyWhatTheySay) {
+    write("app/docs/a/x.txt", "x\n");
+    write("app/docs/a/README.md", "readme\n");
+    buildApp("FROM busybox:1.36\nCOPY --parents --exclude=*.md docs/a/x.txt docs/a/README.md /out/\n");
+    auto r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    Built b = readImage(archive());
+    ASSERT_EQ(b.layers.size(), 2u);
+    EXPECT_EQ(layerFile(b.blob(b.layers[1]), "out/docs/a/x.txt"), std::optional<std::string>("x\n"));
+    EXPECT_FALSE(layerFile(b.blob(b.layers[1]), "out/docs/a/README.md"));
+    // The excluded file isn't an input either.
+    write("app/docs/a/README.md", "edited\n");
+    r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(ran(r).empty()) << printed;
+}
+
+TEST_F(OciBuildTest, DOCKER005_S08_SquashMergesTheStagesOwnLayersIntoOne) {
+    write("app/a.txt", "a\n");
+    write("app/b.txt", "b\n");
+    buildApp("FROM busybox:1.36\nCOPY a.txt /a.txt\nENV X=1\nCOPY b.txt /b.txt\n", "    squash = true\n");
+    auto r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    Built b = readImage(archive());
+    ASSERT_EQ(b.layers.size(), 2u);
+    EXPECT_EQ(b.layers[0], digestOf(amd64.layer));
+    EXPECT_EQ(layerFile(b.blob(b.layers[1]), "a.txt"), std::optional<std::string>("a\n"));
+    EXPECT_EQ(layerFile(b.blob(b.layers[1]), "b.txt"), std::optional<std::string>("b\n"));
+    // One history entry per instruction, the first COPY's now empty.
+    const json::Value& h = std::as_const(b.config)["history"];
+    ASSERT_EQ(h.size(), 3u);
+    EXPECT_TRUE(h[std::size_t{0}]["empty_layer"].IsBool());
+    EXPECT_TRUE(h[std::size_t{1}]["empty_layer"].IsBool());
+    EXPECT_FALSE(h[std::size_t{2}]["empty_layer"].IsBool());
+    // squash counts in the fingerprint.
+    buildApp("FROM busybox:1.36\nCOPY a.txt /a.txt\nENV X=1\nCOPY b.txt /b.txt\n");
+    r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_FALSE(ran(r).empty());
+    EXPECT_EQ(readImage(archive()).layers.size(), 3u);
+}
+
+TEST_F(OciBuildTest, DOCKER005_S09_AnOnbuildOfFromIsAnError) {
+    buildApp("FROM busybox:1.36\nONBUILD FROM busybox:1.36\n");
+    auto r = run({"app.image"});
+    ASSERT_NE(r.exit_code, 0) << printed;
+    for (const auto& n : ran(r)) EXPECT_EQ(n.find("app.image"), std::string::npos) << n;  // an evaluation error
+    std::string e = errors(r);
+    EXPECT_NE(e.find("app/Dockerfile:2:"), std::string::npos) << e;
+}
+
+TEST_F(OciBuildTest, DOCKER005_ChownByNameResolvesThroughTheStagesPasswdAndGroup) {
+    write("app/etc/passwd", "root:x:0:0:root:/root:/bin/sh\napp:x:1001:1002:app:/home/app:/bin/sh\n");
+    write("app/etc/group", "root:x:0:\nstaff:x:50:\n");
+    buildApp("FROM busybox:1.36\nCOPY etc/ /etc/\nCOPY --chown=app hello.sh /a.sh\nCOPY --chown=app:staff hello.sh /b.sh\n"
+             "MAINTAINER Jolt <jolt@example.org>\n");
+    auto r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    Built b = readImage(archive());
+    ASSERT_EQ(b.layers.size(), 4u);
+    bool a = false, bb = false;
+    for (const auto& e : layerEntries(b.blob(b.layers[2]))) {
+        if (e.name != "a.sh") continue;
+        a = true;
+        EXPECT_EQ(e.uid, 1001);
+        EXPECT_EQ(e.gid, 1002);
+    }
+    for (const auto& e : layerEntries(b.blob(b.layers[3]))) {
+        if (e.name != "b.sh") continue;
+        bb = true;
+        EXPECT_EQ(e.uid, 1001);
+        EXPECT_EQ(e.gid, 50);
+    }
+    EXPECT_TRUE(a && bb);
+    EXPECT_EQ(std::as_const(b.config)["author"].AsString().str(), "Jolt <jolt@example.org>");
+    buildApp("FROM busybox:1.36\nCOPY etc/ /etc/\nCOPY --chown=nobody hello.sh /a.sh\n");
+    r = run({"app.image"});
+    ASSERT_NE(r.exit_code, 0) << printed;
+    std::string e = errors(r);
+    for (const std::string& s : {std::string("app/Dockerfile:3:"), std::string("\"nobody\"")}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+}
+
+TEST_F(OciBuildTest, DOCKER005_EscapeDirectiveAndSyntaxAreAccepted) {
+    buildApp("# syntax=docker/dockerfile:1\n# escape=`\nFROM busybox:1.36\nCOPY hello.sh `\n  /hello.sh\nHEALTHCHECK NONE\n");
+    auto r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    Built b = readImage(archive());
+    ASSERT_EQ(b.layers.size(), 2u);
+    EXPECT_TRUE(layerFile(b.blob(b.layers[1]), "hello.sh"));
+    EXPECT_EQ(std::as_const(b.config)["config"]["Healthcheck"]["Test"][0].AsString().str(), "NONE");
+}
+
+// ---- DOCKER-006: one image for several platforms, as an image index
+
+namespace {
+
+// An image index archive: the index and each platform's image, in order.
+struct BuiltIndex {
+    std::map<std::string, std::string> files;
+    json::Value index;
+    std::string digest;                                   // the index's
+    std::vector<std::pair<std::string, Built>> images;   // by platform
+    std::string blob(const std::string& d) { return files["blobs/sha256/" + d.substr(7)]; }
+};
+
+BuiltIndex readIndex(const std::string& archive) {
+    BuiltIndex x;
+    x.files = untar(archive);
+    json::Value top;
+    (void)json::Unmarshal(std::string_view(x.files["index.json"]), &top);
+    if (!top["manifests"].IsArray() || top["manifests"].size() == 0) return x;
+    x.digest = std::as_const(top)["manifests"][std::size_t{0}]["digest"].AsString().str();
+    (void)json::Unmarshal(std::string_view(x.blob(x.digest)), &x.index);
+    const json::Value& ms = std::as_const(x.index)["manifests"];
+    for (std::size_t k = 0; k < ms.size(); ++k) {
+        const json::Value& m = ms[k];
+        std::string platform = m["platform"]["os"].AsString().str() + "/" + m["platform"]["architecture"].AsString().str();
+        Built b;
+        b.files = x.files;
+        b.digest = m["digest"].AsString().str();
+        (void)json::Unmarshal(std::string_view(b.blob(b.digest)), &b.manifest);
+        (void)json::Unmarshal(std::string_view(b.blob(b.manifest["config"]["digest"].AsString().str())), &b.config);
+        for (std::size_t l = 0; l < b.manifest["layers"].size(); ++l) b.layers.push_back(std::as_const(b.manifest)["layers"][l]["digest"].AsString().str());
+        x.images.emplace_back(platform, std::move(b));
+    }
+    return x;
+}
+
+// The file of a layer, by its path.
+std::string fileOfLayer(Built& b, const std::string& layer, const std::string& path) {
+    for (const auto& e : layerEntries(b.blob(layer))) {
+        if (e.name == path) return e.content;
+    }
+    return "<none>";
+}
+
+}  // namespace
+
+class OciIndexTest : public OciBuildTest {
+protected:
+    // base/jolt.build: busybox:1.36 pulled for platforms (DOCKER-002).
+    void pullFor(const std::string& platforms) {
+        write("base/jolt.build", std::format("task busybox {{\n  use rule.oci.pull {{\n    image     = \"{}/library/busybox\"\n    digest    = \"{}\"\n"
+                                             "    name      = \"busybox:1.36\"\n    platforms = {}\n  }}\n}}\n",
+                                             host(), digestOf(index), platforms));
+    }
+    // DOCKER-006's Background, with more of the use block.
+    void indexApp(const std::string& dockerfile = "FROM busybox:1.36\nARG TARGETARCH\nCOPY hello-${TARGETARCH} /hello\n", const std::string& use = "") {
+        pullFor("[\"linux/amd64\", \"linux/arm64\"]");
+        buildApp(dockerfile, "    platforms = [\"linux/amd64\", \"linux/arm64\"]\n" + use);
+        write("app/hello-amd64", "hello amd64\n");
+        write("app/hello-arm64", "hello arm64\n");
+    }
+};
+
+// DOCKER-002-S09
+TEST_F(OciIndexTest, DOCKER002_S09_PullingAnIndexForSeveralPlatformsKeepsOneImagePerPlatform) {
+    pullFor("[\"linux/amd64\", \"linux/arm64\"]");
+    auto r = run({"busybox"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    BuiltIndex x = readIndex(out("busybox/image/busybox.oci.tar"));
+    ASSERT_EQ(x.images.size(), 2u) << x.files["index.json"];
+    EXPECT_EQ(x.images[0].first, "linux/amd64");
+    EXPECT_EQ(x.images[0].second.digest, amd64.digest());
+    EXPECT_EQ(x.images[1].first, "linux/arm64");
+    EXPECT_EQ(x.images[1].second.digest, arm64.digest());
+    EXPECT_EQ(x.images[1].second.blob(digestOf(arm64.layer)), arm64.layer);
+    // Its digest is the index's.
+    EXPECT_EQ(readFile(out("busybox/image/busybox.digest")), x.digest + "\n");
+    EXPECT_EQ(x.digest, digestOf(x.blob(x.digest)));
+    SessionOptions o;
+    o.cwd = ws;
+    o.cache_dir = cache;
+    auto in = InspectTask(o, "busybox", InspectLevel::debug);
+    ASSERT_TRUE(in.inspection) << (in.errors.empty() ? "" : in.errors[0]);
+    const auto& image = in.inspection->artifacts.at("image");
+    ASSERT_EQ(image.at("platforms").items.size(), 2u);
+    EXPECT_EQ(image.at("platforms").items[1].Plain(), "linux/arm64");
+}
+
+TEST_F(OciIndexTest, DOCKER002_APlatformTheIndexLacksFailsThePull) {
+    pullFor("[\"linux/amd64\", \"linux/s390x\"]");
+    auto r = run({"busybox"});
+    EXPECT_NE(r.exit_code, 0);
+    EXPECT_NE(errors(r).find("linux/s390x"), std::string::npos) << errors(r);
+}
+
+TEST_F(OciIndexTest, DOCKER002_PlatformsWithPlatformOrADuplicateIsAnError) {
+    write("base/jolt.build", std::format("task busybox {{\n  use rule.oci.pull {{\n    image     = \"{}/library/busybox\"\n    digest    = \"{}\"\n"
+                                         "    name      = \"busybox:1.36\"\n    platform  = \"linux/amd64\"\n    platforms = [\"linux/arm64\"]\n  }}\n}}\n",
+                                         host(), digestOf(index)));
+    auto r = run({"busybox"});
+    EXPECT_NE(r.exit_code, 0);
+    for (std::string s : {"busybox", "platform", "platforms"}) EXPECT_NE(errors(r).find(s), std::string::npos) << s << "\n" << errors(r);
+    pullFor("[\"linux/amd64\", \"linux/amd64\"]");
+    r = run({"busybox"});
+    EXPECT_NE(r.exit_code, 0);
+    EXPECT_NE(errors(r).find("\"linux/amd64\" twice"), std::string::npos) << errors(r);
+    pullFor("[\"linux\"]");
+    r = run({"busybox"});
+    EXPECT_NE(r.exit_code, 0);
+    EXPECT_NE(errors(r).find("\"linux\""), std::string::npos) << errors(r);
+}
+
+// DOCKER-006-S01
+TEST_F(OciIndexTest, DOCKER006_S01_OneTaskBuildsAnImageIndexWithOneImagePerPlatform) {
+    indexApp();
+    auto r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    for (std::string p : {"linux/amd64", "linux/arm64"}) {
+        EXPECT_NE(printed.find("succeeded app.image@linux-amd64-gcc oci.build 0 " + p), std::string::npos) << p << "\n" << printed;
+    }
+    BuiltIndex x = readIndex(archive());
+    ASSERT_EQ(x.images.size(), 2u) << x.files["index.json"];
+    EXPECT_NE(x.files["index.json"].find("\"org.opencontainers.image.ref.name\":\"registry.example/app:1.0\""), std::string::npos) << x.files["index.json"];
+    EXPECT_EQ(readFile(out("app.image/image/app.image.digest")), x.digest + "\n");
+    const std::vector<std::pair<std::string, const Image*>> want = {{"linux/amd64", &amd64}, {"linux/arm64", &arm64}};
+    for (std::size_t k = 0; k < 2; ++k) {
+        auto& [platform, b] = x.images[k];
+        EXPECT_EQ(platform, want[k].first);
+        const std::string arch = platform.substr(6);
+        EXPECT_EQ(b.config["architecture"].AsString().str(), arch);
+        ASSERT_EQ(b.layers.size(), 2u);
+        EXPECT_EQ(b.layers[0], digestOf(want[k].second->layer));
+        EXPECT_EQ(fileOfLayer(b, b.layers[1], "hello"), "hello " + arch + "\n");
+    }
+    // The artifact names the platforms.
+    SessionOptions o;
+    o.cwd = ws;
+    o.cache_dir = cache;
+    auto in = InspectTask(o, "app.image", InspectLevel::debug);
+    ASSERT_TRUE(in.inspection) << (in.errors.empty() ? "" : in.errors[0]);
+    const auto& image = in.inspection->artifacts.at("image");
+    ASSERT_EQ(image.at("platforms").items.size(), 2u);
+    EXPECT_EQ(image.at("platforms").items[0].Plain(), "linux/amd64");
+}
+
+// DOCKER-006-S02
+TEST_F(OciIndexTest, DOCKER006_S02_ChangingAFileOfOnePlatformBuildsThatPlatformsImageOnly) {
+    indexApp();
+    auto r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string before = readIndex(archive()).digest;
+    write("app/hello-arm64", "hello again arm64\n");
+    r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    auto names = ran(r);
+    auto has = [&](const std::string& part) {
+        return std::any_of(names.begin(), names.end(), [&](const std::string& n) { return n.find(part) != std::string::npos; });
+    };
+    EXPECT_FALSE(has("oci.build 0 linux/amd64")) << printed;
+    EXPECT_TRUE(has("oci.build 0 linux/arm64")) << printed;
+    BuiltIndex x = readIndex(archive());
+    EXPECT_NE(x.digest, before);
+    ASSERT_EQ(x.images.size(), 2u);
+    EXPECT_EQ(fileOfLayer(x.images[1].second, x.images[1].second.layers[1], "hello"), "hello again arm64\n");
+}
+
+// The same inputs give the same index (DOCKER-006 rule 7).
+TEST_F(OciIndexTest, DOCKER006_TheIndexDigestDependsOnlyOnTheImagesAndTheirOrder) {
+    indexApp();
+    auto r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string first = readIndex(archive()).digest;
+    RemoveAll(cache);
+    RemoveAll(Join(ws, ".jolt"));
+    r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(readIndex(archive()).digest, first);
+}
+
+// DOCKER-006-S03
+TEST_F(OciIndexTest, DOCKER006_S03_ABaseImageThatHasNoImageForAPlatformIsAnError) {
+    indexApp();
+    pullFor("[\"linux/amd64\"]");
+    auto r = run({"app.image"});
+    EXPECT_NE(r.exit_code, 0);
+    const std::string e = errors(r);
+    for (std::string s : {"busybox:1.36", "linux/arm64", "Dockerfile:1", "\"busybox\" provides it for linux/amd64"}) {
+        EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    }
+    // Nothing ran: it is an evaluation error.
+    EXPECT_EQ(executed(r), 0u) << printed;
+}
+
+// DOCKER-006-S04
+TEST_F(OciIndexTest, DOCKER006_S04_SettingBothPlatformAndPlatformsIsAnError) {
+    indexApp("FROM busybox:1.36\nARG TARGETARCH\nCOPY hello-${TARGETARCH} /hello\n", "    platform = \"linux/amd64\"\n");
+    auto r = run({"app.image"});
+    EXPECT_NE(r.exit_code, 0);
+    const std::string e = errors(r);
+    for (std::string s : {"app.image", "platform", "platforms"}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    EXPECT_NE(e.find("sets both"), std::string::npos) << e;
+}
+
+TEST_F(OciIndexTest, DOCKER006_ExtractOrADuplicateOrMalformedPlatformIsAnError) {
+    indexApp("FROM busybox:1.36\nARG TARGETARCH\nCOPY hello-${TARGETARCH} /hello\n", "    extract = true\n");
+    auto r = run({"app.image"});
+    EXPECT_NE(r.exit_code, 0);
+    EXPECT_NE(errors(r).find("an image index has no single root file system"), std::string::npos) << errors(r);
+    pullFor("[\"linux/amd64\", \"linux/arm64\"]");
+    buildApp("FROM busybox:1.36\n", "    platforms = [\"linux/arm64\", \"linux/arm64\"]\n");
+    r = run({"app.image"});
+    EXPECT_NE(r.exit_code, 0);
+    EXPECT_NE(errors(r).find("\"linux/arm64\" twice"), std::string::npos) << errors(r);
+    buildApp("FROM busybox:1.36\n", "    platforms = [\"arm64\"]\n");
+    r = run({"app.image"});
+    EXPECT_NE(r.exit_code, 0);
+    EXPECT_NE(errors(r).find("\"arm64\", which isn't of the form"), std::string::npos) << errors(r);
+}
+
+// The automatic platform arguments (DOCKER-006 rule 3), without RUN: the
+// stage tools is built for BUILDPLATFORM, the configuration's, in both
+// images, and TARGETPLATFORM is each image's.
+TEST_F(OciIndexTest, DOCKER006_AutomaticPlatformArgumentsAndFromPlatform) {
+    indexApp("FROM --platform=$BUILDPLATFORM busybox:1.36 AS tools\nARG BUILDPLATFORM\nARG TARGETPLATFORM\nARG TARGETOS\nARG TARGETVARIANT\n"
+             "ENV B=$BUILDPLATFORM T=$TARGETPLATFORM O=$TARGETOS V=x$TARGETVARIANT\n");
+    auto r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    BuiltIndex x = readIndex(archive());
+    ASSERT_EQ(x.images.size(), 2u);
+    for (auto& [platform, b] : x.images) {
+        // Built for linux/amd64, from busybox's linux/amd64 image.
+        EXPECT_EQ(b.config["architecture"].AsString().str(), "amd64") << platform;
+        ASSERT_FALSE(b.layers.empty());
+        EXPECT_EQ(b.layers[0], digestOf(amd64.layer)) << platform;
+        std::string env;
+        const json::Value& e = std::as_const(b.config)["config"]["Env"];
+        for (std::size_t k = 0; k < e.size(); ++k) env += e[k].AsString().str() + ";";
+        EXPECT_NE(env.find("B=linux/amd64;"), std::string::npos) << env;
+        EXPECT_NE(env.find("T=" + platform + ";"), std::string::npos) << env;
+        EXPECT_NE(env.find("O=linux;"), std::string::npos) << env;
+        EXPECT_NE(env.find("V=x;"), std::string::npos) << env;
+    }
+}
+
+TEST_F(OciIndexTest, DOCKER006_FromPlatformOfASingleImageBuild) {
+    // An image of linux/amd64 only has none for linux/arm64.
+    buildApp("FROM --platform=linux/arm64 busybox:1.36\nARG TARGETARCH\nENV A=$TARGETARCH\n");
+    auto r = run({"app.image"});
+    EXPECT_NE(r.exit_code, 0);
+    EXPECT_NE(errors(r).find("\"busybox\" provides it for linux/amd64"), std::string::npos) << errors(r);
+    pullFor("[\"linux/amd64\", \"linux/arm64\"]");
+    r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    Built b = readImage(archive());
+    EXPECT_EQ(b.config["architecture"].AsString().str(), "arm64");
+    ASSERT_FALSE(b.layers.empty());
+    EXPECT_EQ(b.layers[0], digestOf(arm64.layer));
+    buildApp("FROM --platform=arm64 busybox:1.36\n");
+    r = run({"app.image"});
+    EXPECT_NE(r.exit_code, 0);
+    EXPECT_NE(errors(r).find("FROM --platform=arm64 isn't of the form"), std::string::npos) << errors(r);
+}
+
+// DOCKER-006-S06
+TEST_F(OciIndexTest, DOCKER006_S06_PushingAnIndexPushesEveryPlatformsImageAndTheIndex) {
+    indexApp();
+    write("app/jolt.build", ReadFile(Join(ws, "app/jolt.build")) + "\ntask app.push {\n  requires = [app.image]\n  use rule.oci.push { refs = [\"" +
+                                host() + "/app:1.0\"] }\n}\n");
+    auto r = run({"app.image", "app.push"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    BuiltIndex x = readIndex(archive());
+    ASSERT_EQ(x.images.size(), 2u);
+    ASSERT_TRUE(manifests.contains("app@1.0")) << printed;
+    EXPECT_EQ(manifests["app@1.0"].first, "application/vnd.oci.image.index.v1+json");
+    EXPECT_EQ(manifests["app@1.0"].second, x.blob(x.digest));
+    for (auto& [platform, b] : x.images) {
+        ASSERT_TRUE(manifests.contains("app@" + b.digest)) << platform;
+        EXPECT_EQ(manifests["app@" + b.digest].second, b.blob(b.digest));
+        for (const auto& l : b.layers) EXPECT_TRUE(blobs.contains(l)) << platform << " " << l;
+    }
+}
+
+// ---- DOCKER-006 with RUN steps
+
+class OciIndexRunTest : public OciRunTest {
+protected:
+    // runbase:1 pulled as an index of linux/amd64 and linux/arm64, and
+    // app.image built for both on it.
+    void indexRunApp(const std::string& dockerfile) {
+        const std::string idx = makeIndex({{"linux/amd64", &bases["amd64"]}, {"linux/arm64", &bases["arm64"]}});
+        publish("library/runbase", idx, "application/vnd.oci.image.index.v1+json");
+        for (const auto& [arch, img] : bases) addImage("library/runbase", img);
+        write("base/jolt.build", ReadFile(Join(ws, "base/jolt.build")) +
+                                     std::format("\ntask runbase.index {{\n  use rule.oci.pull {{\n    image     = \"{}/library/runbase\"\n"
+                                                 "    digest    = \"{}\"\n    name      = \"runbase:1\"\n    platforms = [\"linux/amd64\", \"linux/arm64\"]\n  }}\n}}\n",
+                                                 host(), digestOf(idx)));
+        buildApp(dockerfile, "    platforms = [\"linux/amd64\", \"linux/arm64\"]\n");
+        std::string t = ReadFile(Join(ws, "app/jolt.build"));
+        t.replace(t.find("requires = [busybox]"), 20, "requires = [runbase.index]");
+        write("app/jolt.build", t);
+    }
+};
+
+// DOCKER-006-S05
+TEST_F(OciIndexRunTest, DOCKER006_S05_BuildplatformIsTheConfigurationsPlatformNotTheMachines) {
+    SKIP_UNLESS_RUN_STEPS();
+    indexRunApp("FROM --platform=$BUILDPLATFORM runbase:1 AS tools\nARG BUILDPLATFORM\nRUN echo $BUILDPLATFORM > /build.txt\n"
+                "FROM runbase:1\nCOPY --from=tools /build.txt /build.txt\n");
+    auto r = build();
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    // The step of tools runs for each platform's image, both for linux/amd64.
+    EXPECT_TRUE(ranJob(r, "oci.run tools line 3 linux/amd64")) << printed;
+    EXPECT_TRUE(ranJob(r, "oci.run tools line 3 linux/arm64")) << printed;
+    BuiltIndex x = readIndex(archive());
+    ASSERT_EQ(x.images.size(), 2u) << printed;
+    for (auto& [platform, b] : x.images) {
+        EXPECT_EQ(b.config["architecture"].AsString().str(), platform.substr(6));
+        ASSERT_FALSE(b.layers.empty());
+        EXPECT_EQ(fileOfLayer(b, b.layers.back(), "build.txt"), "linux/amd64\n") << platform;
+    }
+}
+
+// DOCKER-006-S07
+TEST_F(OciIndexRunTest, DOCKER006_S07_OneMachineWithAnEmulatorBuildsRunStepsForEveryPlatform) {
+    SKIP_UNLESS_RUN_STEPS();
+    if (!jolt::oci::RunsPlatform("linux/arm64")) GTEST_SKIP() << "no emulator for linux/arm64 is registered with binfmt_misc with the F flag";
+    // /bin/arch, which only the image of linux/arm64 has, an aarch64
+    // program, writes /arch; the image of linux/amd64 gets it from echo.
+    indexRunApp("FROM runbase:1\nRUN /bin/arch || echo x86_64 > /arch\n");
+    auto r = build();
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    BuiltIndex x = readIndex(archive());
+    ASSERT_EQ(x.images.size(), 2u) << printed;
+    EXPECT_EQ(fileOfLayer(x.images[0].second, x.images[0].second.layers.back(), "arch"), "x86_64\n");
+    EXPECT_EQ(fileOfLayer(x.images[1].second, x.images[1].second.layers.back(), "arch"), "aarch64\n");
 }

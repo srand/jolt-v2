@@ -65,6 +65,7 @@ const std::vector<FieldDecl> pullFields = {
     field("digest", str(), true),
     field("name", str()),
     field("platform", str()),
+    field("platforms", ValueType::ListOf(str())),
 };
 
 const std::vector<FieldDecl> pushFields = {
@@ -503,6 +504,24 @@ std::optional<Blob> descriptor(const json::Value& d) {
     return b;
 }
 
+// The image manifests of an index document, with their platforms.
+std::vector<std::pair<std::string, Blob>> indexImages(const Document& index) {
+    std::vector<std::pair<std::string, Blob>> out;
+    const json::Value& ms = index.value["manifests"];
+    for (std::size_t k = 0; ms.IsArray() && k < ms.size(); ++k) {
+        std::string p = platformOf(ms[k]);
+        if (p.empty() || p.starts_with("unknown/")) continue;  // attestations
+        if (auto d = descriptor(ms[k])) out.emplace_back(p, *d);
+    }
+    return out;
+}
+
+// Whether a descriptor's platform is the one asked for: equal, or with a
+// variant when the one asked for has none.
+bool platformMatches(const std::string& have, const std::string& want) {
+    return have == want || (std::count(want.begin(), want.end(), '/') == 1 && have.starts_with(want + "/"));
+}
+
 std::string hexPart(const std::string& digest) { return digest.substr(7); }
 
 // A file written in a tar archive: header, then content.
@@ -743,6 +762,17 @@ std::variant<PullJob, FieldError> CheckPull(const cxx::FieldValues& f, const std
         return FieldError{"digest", in(std::format("{} \"{}\" isn't sha256: followed by 64 lower-case hexadecimal characters", n("digest"), j.digest))};
     }
     if (!IsPlatform(j.platform)) return FieldError{"platform", in(std::format("{} \"{}\" isn't of the form <os>/<arch>[/<variant>]", n("platform"), j.platform))};
+    // Several platforms (DOCKER-002 rule 1, DOCKER-006).
+    if (auto it = f.find("platforms"); it != f.end()) {
+        for (const auto& v : it->second.items) {
+            std::string p = v.Plain();
+            if (!IsPlatform(p)) return FieldError{"platforms", in(std::format("{} has \"{}\", which isn't of the form <os>/<arch>[/<variant>]", n("platforms"), p))};
+            if (std::find(j.platforms.begin(), j.platforms.end(), p) != j.platforms.end()) {
+                return FieldError{"platforms", in(std::format("{} has \"{}\" twice", n("platforms"), p))};
+            }
+            j.platforms.push_back(p);
+        }
+    }
     return j;
 }
 
@@ -766,6 +796,11 @@ std::variant<PushJob, FieldError> CheckPush(const cxx::FieldValues& f, const std
 std::vector<std::string> PullOutputs(const std::string& task) { return {task + ".oci.tar", task + ".digest"}; }
 
 std::vector<std::vector<std::string>> PullInfluences(const PullJob& j) {
+    if (!j.platforms.empty()) {
+        std::vector<std::string> ps{"platforms"};
+        ps.insert(ps.end(), j.platforms.begin(), j.platforms.end());
+        return {{"image", j.image}, {"digest", j.digest}, ps};
+    }
     return {{"image", j.image}, {"digest", j.digest}, {"platform", j.platform}};
 }
 
@@ -855,69 +890,99 @@ std::variant<std::string, std::string> Pull(const PullJob& j, const std::string&
     };
     auto first = fetchDocument(j.digest, "manifest");
     if (auto* e = std::get_if<std::string>(&first)) return fail(*e);
-    Document manifest = std::get<Document>(std::move(first));
-    std::string digest = j.digest;
-    if (IsIndex(manifest.mediaType)) {
-        // The image manifest of the platform: the first that matches, a
-        // platform without a variant matching every variant.
-        const json::Value& ms = manifest.value["manifests"];
+    Document top = std::get<Document>(std::move(first));
+    const std::string dir = filepath::Join(tmp, "blobs").str();
+    if (auto err = gos::MkdirAll(dir, 0777)) return fail(std::format("can't create {}: {}", dir, errorText(err)));
+    std::set<std::string> fetched;
+    // The image manifest of a platform in the index: the first that
+    // matches, a platform without a variant matching every variant.
+    auto choose = [&](const std::string& platform) -> std::variant<std::string, std::string> {
         std::optional<std::string> chosen;
         std::vector<std::string> platforms;
-        for (std::size_t k = 0; ms.IsArray() && k < ms.size(); ++k) {
-            std::string p = platformOf(ms[k]);
-            if (p.empty() || p.starts_with("unknown/")) continue;  // attestations
+        for (const auto& [p, d] : indexImages(top)) {
             if (std::find(platforms.begin(), platforms.end(), p) == platforms.end()) platforms.push_back(p);
-            auto d = descriptor(ms[k]);
-            if (!d || chosen) continue;
-            if (p == j.platform || (std::count(j.platform.begin(), j.platform.end(), '/') == 1 && p.starts_with(j.platform + "/"))) chosen = d->digest;
+            if (!chosen && platformMatches(p, platform)) chosen = d.digest;
         }
         if (!chosen) {
             std::string list;
             for (const auto& p : platforms) list += (list.empty() ? "" : ", ") + p;
-            return fail(std::format("the index {} has no image for the platform {}; it has {}", j.digest, j.platform, list.empty() ? std::string("none") : list));
+            return std::variant<std::string, std::string>(std::in_place_index<1>, std::format("the index {} has no image for the platform {}; it has {}", j.digest,
+                                                                                              platform, list.empty() ? std::string("none") : list));
         }
-        auto m = fetchDocument(*chosen, "manifest");
+        return std::variant<std::string, std::string>(std::in_place_index<0>, *chosen);
+    };
+    // An image's manifest, config and layers, each checked against its
+    // digest; its blobs for the archive.
+    auto fetchImage = [&](const Document& manifest, const std::string& digest, std::vector<ArchiveBlob>& parts) -> std::optional<std::string> {
+        auto blobs = BlobsOf(manifest);
+        if (auto* e = std::get_if<std::string>(&blobs)) return std::format("the manifest {}: {}", digest, *e);
+        for (const auto& b : std::get<std::vector<Blob>>(blobs)) {
+            if (!fetched.insert(b.digest).second) continue;
+            const std::string file = filepath::Join(dir, hexPart(b.digest)).str();
+            // Written again from the start by each attempt; once a write fails,
+            // the attempt's other writes fail too.
+            gopp::ptr<gopp::hash::Hash> sum;
+            gopp::ptr<gos::File> out;
+            bool written = false;
+            auto restart = [&] {
+                sum = gopp::sha256::New();
+                if (out) out->Close();
+                auto [f, err] = gos::OpenFile(file, gos::O_WRONLY_ | gos::O_CREATE_ | gos::O_TRUNC_, 0666);
+                out = err ? nullptr : f;
+                written = !err;
+            };
+            auto sink = [&](std::span<const gopp::byte> got) -> std::optional<std::string> {
+                (void)sum->Write(got);
+                if (written) written = !out->Write(got).second;
+                if (!written) return std::format("can't write {}", file);
+                return std::nullopt;
+            };
+            Reply r = repo.Do("GET", "blobs/" + b.digest, {}, nullptr, sink, restart);
+            if (out) out->Close();
+            if (r.error || r.status != 200) return failure(std::format("the blob {}", b.digest), r);
+            std::string got = "sha256:" + hexOf(sum->Sum(gopp::slice<gopp::byte>()));
+            if (got != b.digest) return std::format("the blob {} the manifest {} names has the digest {}", b.digest, digest, got);
+            parts.push_back(ArchiveBlob{b.digest, file, std::nullopt});
+        }
+        return std::nullopt;
+    };
+    // Several platforms (DOCKER-006): an index of the image of each, in
+    // their order.
+    if (!j.platforms.empty()) {
+        if (!IsIndex(top.mediaType)) return fail(std::format("{} is an image manifest, not an index; platforms needs an index", j.digest));
+        std::vector<IndexEntry> entries;
+        std::vector<ArchiveBlob> parts;
+        for (const auto& p : j.platforms) {
+            auto chosen = choose(p);
+            if (chosen.index() == 1) return fail(std::get<1>(chosen));
+            const std::string digest = std::get<0>(chosen);
+            auto m = fetchDocument(digest, "manifest");
+            if (auto* e = std::get_if<std::string>(&m)) return fail(*e);
+            const Document& manifest = std::get<Document>(m);
+            if (IsIndex(manifest.mediaType)) return fail(std::format("the index {} names another index, {}, for {}", j.digest, digest, p));
+            if (auto e = fetchImage(manifest, digest, parts)) return fail(*e);
+            parts.push_back(ArchiveBlob{digest, {}, manifest.bytes});
+            entries.push_back(IndexEntry{p, digest, static_cast<std::int64_t>(manifest.bytes.size()), manifest.mediaType});
+        }
+        Document index = IndexOf(entries);
+        const std::string digest = digestOf(index.bytes);
+        if (auto e = WriteArchive(archive, index, digest, "", {}, parts)) return fail(*e);
+        (void)gos::RemoveAll(dir);
+        return std::variant<std::string, std::string>(std::in_place_index<0>, digest);
+    }
+    Document manifest = top;
+    std::string digest = j.digest;
+    if (IsIndex(manifest.mediaType)) {
+        auto chosen = choose(j.platform);
+        if (chosen.index() == 1) return fail(std::get<1>(chosen));
+        digest = std::get<0>(chosen);
+        auto m = fetchDocument(digest, "manifest");
         if (auto* e = std::get_if<std::string>(&m)) return fail(*e);
         manifest = std::get<Document>(std::move(m));
-        digest = *chosen;
         if (IsIndex(manifest.mediaType)) return fail(std::format("the index {} names another index, {}, for {}", j.digest, digest, j.platform));
     }
-    auto blobs = BlobsOf(manifest);
-    if (auto* e = std::get_if<std::string>(&blobs)) return fail(std::format("the manifest {}: {}", digest, *e));
-
-    // Its config and layers, each checked against its digest.
-    const std::string dir = filepath::Join(tmp, "blobs").str();
-    if (auto err = gos::MkdirAll(dir, 0777)) return fail(std::format("can't create {}: {}", dir, errorText(err)));
-    std::set<std::string> fetched;
-    for (const auto& b : std::get<std::vector<Blob>>(blobs)) {
-        if (!fetched.insert(b.digest).second) continue;
-        const std::string file = filepath::Join(dir, hexPart(b.digest)).str();
-        // Written again from the start by each attempt; once a write fails,
-        // the attempt's other writes fail too.
-        gopp::ptr<gopp::hash::Hash> sum;
-        gopp::ptr<gos::File> out;
-        bool written = false;
-        auto restart = [&] {
-            sum = gopp::sha256::New();
-            if (out) out->Close();
-            auto [f, err] = gos::OpenFile(file, gos::O_WRONLY_ | gos::O_CREATE_ | gos::O_TRUNC_, 0666);
-            out = err ? nullptr : f;
-            written = !err;
-        };
-        auto sink = [&](std::span<const gopp::byte> got) -> std::optional<std::string> {
-            (void)sum->Write(got);
-            if (written) written = !out->Write(got).second;
-            if (!written) return std::format("can't write {}", file);
-            return std::nullopt;
-        };
-        Reply r = repo.Do("GET", "blobs/" + b.digest, {}, nullptr, sink, restart);
-        if (out) out->Close();
-        if (r.error || r.status != 200) return fail(failure(std::format("the blob {}", b.digest), r));
-        std::string got = "sha256:" + hexOf(sum->Sum(gopp::slice<gopp::byte>()));
-        if (got != b.digest) return fail(std::format("the blob {} the manifest {} names has the digest {}", b.digest, digest, got));
-    }
     std::vector<ArchiveBlob> parts;
-    for (const auto& b : std::get<std::vector<Blob>>(blobs)) parts.push_back(ArchiveBlob{b.digest, filepath::Join(dir, hexPart(b.digest)).str(), std::nullopt});
+    if (auto e = fetchImage(manifest, digest, parts)) return fail(*e);
     if (auto e = WriteArchive(archive, manifest, digest, j.platform, {}, parts)) return fail(*e);
     (void)gos::RemoveAll(dir);
     return std::variant<std::string, std::string>(std::in_place_index<0>, digest);
@@ -925,7 +990,11 @@ std::variant<std::string, std::string> Pull(const PullJob& j, const std::string&
 
 // ---- push
 
-std::variant<Image, std::string> UnpackImage(const std::string& archive, const std::string& dir) {
+namespace {
+
+// The layout's files of an OCI image archive (compressed or not) written
+// below dir: blobs/sha256/<hex>, index.json and oci-layout.
+std::optional<std::string> extractLayout(const std::string& archive, const std::string& dir) {
     namespace tar = gopp::tar;
     auto [f, oerr] = gopp::os::Open(archive);
     if (oerr) return std::format("{}: {}", archive, oerr.Error().str());
@@ -981,6 +1050,26 @@ std::variant<Image, std::string> UnpackImage(const std::string& archive, const s
         if (out && out->Close()) written = false;
         if (!written) return std::format("can't write {}", to);
     }
+    return std::nullopt;
+}
+
+// The document a digest names in the layout's blobs, checked against it.
+std::variant<Document, std::string> layoutDocument(const std::string& archive, const std::string& blobs, const std::string& digest,
+                                                   const std::string& mediaType) {
+    auto [data, err] = gos::ReadFile(filepath::Join(blobs, hexPart(digest)));
+    if (err) return std::format("{}: the manifest {} isn't in it", archive, digest);
+    std::string bytes(gopp::asStringView(data));
+    if (digestOf(bytes) != digest) return std::format("{}: the manifest {} has the digest {}", archive, digest, digestOf(bytes));
+    auto doc = ParseDocument(std::move(bytes), mediaType);
+    if (auto* e = std::get_if<std::string>(&doc)) return std::format("{}: the manifest {}: {}", archive, digest, *e);
+    Document d = std::get<Document>(std::move(doc));
+    if (!mediaType.empty()) d.mediaType = mediaType;
+    return d;
+}
+
+// The top document of an unpacked archive: its one entry of index.json,
+// and its names.
+std::variant<Image, std::string> layoutTop(const std::string& archive, const std::string& dir) {
     auto [indexData, ierr] = gos::ReadFile(filepath::Join(dir, "index.json"));
     if (ierr) return std::format("{} isn't an OCI image archive: it has no index.json", archive);
     json::Value index;
@@ -1001,14 +1090,14 @@ std::variant<Image, std::string> UnpackImage(const std::string& archive, const s
         if (name.IsString()) img.names.push_back(name.AsString().str());
     }
     if (img.digest.empty()) return std::format("{} holds no image", archive);
-    auto [manifestData, merr] = gos::ReadFile(filepath::Join(img.blobs, hexPart(img.digest)));
-    if (merr) return std::format("{}: the manifest {} isn't in it", archive, img.digest);
-    std::string bytes(gopp::asStringView(manifestData));
-    if (digestOf(bytes) != img.digest) return std::format("{}: the manifest {} has the digest {}", archive, img.digest, digestOf(bytes));
-    auto doc = ParseDocument(std::move(bytes), mediaType);
-    if (auto* e = std::get_if<std::string>(&doc)) return std::format("{}: the manifest {}: {}", archive, img.digest, *e);
+    auto doc = layoutDocument(archive, img.blobs, img.digest, mediaType);
+    if (auto* e = std::get_if<std::string>(&doc)) return *e;
     img.manifest = std::get<Document>(std::move(doc));
-    if (!mediaType.empty()) img.manifest.mediaType = mediaType;
+    return img;
+}
+
+// The image's blobs, checked to be in the layout.
+std::optional<std::string> imageParts(const std::string& archive, Image& img) {
     if (IsIndex(img.manifest.mediaType)) return std::format("{}: {} is an index, not an image manifest", archive, img.digest);
     auto parts = BlobsOf(img.manifest);
     if (auto* e = std::get_if<std::string>(&parts)) return std::format("{}: the manifest {}: {}", archive, img.digest, *e);
@@ -1016,62 +1105,144 @@ std::variant<Image, std::string> UnpackImage(const std::string& archive, const s
     for (const auto& b : img.parts) {
         if (gos::Stat(filepath::Join(img.blobs, hexPart(b.digest))).second) return std::format("{}: the blob {} isn't in it", archive, b.digest);
     }
+    return std::nullopt;
+}
+
+}  // namespace
+
+std::variant<Image, std::string> UnpackImage(const std::string& archive, const std::string& dir, const std::string& platform) {
+    if (auto e = extractLayout(archive, dir)) return *e;
+    auto top = layoutTop(archive, dir);
+    if (auto* e = std::get_if<std::string>(&top)) return *e;
+    Image img = std::get<Image>(std::move(top));
+    // An index of several platforms' images (DOCKER-006): the one of platform.
+    if (IsIndex(img.manifest.mediaType) && !platform.empty()) {
+        std::vector<std::string> have;
+        std::optional<Blob> chosen;
+        for (const auto& [p, d] : indexImages(img.manifest)) {
+            have.push_back(p);
+            if (!chosen && platformMatches(p, platform)) chosen = d;
+        }
+        img.platforms = have;
+        if (!chosen) {
+            std::string list;
+            for (const auto& p : have) list += (list.empty() ? "" : ", ") + p;
+            return std::format("{}: the index {} has no image for {}; it has {}", archive, img.digest, platform, list.empty() ? std::string("none") : list);
+        }
+        auto doc = layoutDocument(archive, img.blobs, chosen->digest, chosen->mediaType);
+        if (auto* e = std::get_if<std::string>(&doc)) return *e;
+        img.index = img.digest;
+        img.digest = chosen->digest;
+        img.manifest = std::get<Document>(std::move(doc));
+    }
+    if (auto e = imageParts(archive, img)) return *e;
     return img;
+}
+
+Document IndexOf(const std::vector<IndexEntry>& images) {
+    std::string entries;
+    for (const auto& i : images) {
+        std::string os = i.platform.substr(0, i.platform.find('/'));
+        std::string rest = i.platform.substr(i.platform.find('/') + 1);
+        std::string arch = rest.substr(0, rest.find('/'));
+        std::string variant = rest.find('/') == std::string::npos ? std::string() : rest.substr(rest.find('/') + 1);
+        entries += std::format(R"({}{{"mediaType":"{}","digest":"{}","size":{},"platform":{{"architecture":"{}","os":"{}"{}}}}})", entries.empty() ? "" : ",",
+                               i.mediaType, i.digest, i.size, arch, os, variant.empty() ? std::string() : std::format(R"(,"variant":"{}")", variant));
+    }
+    Document d;
+    d.bytes = std::format(R"({{"schemaVersion":2,"mediaType":"{}","manifests":[{}]}})", OciIndex, entries);
+    d.mediaType = OciIndex;
+    (void)json::Unmarshal(std::string_view(d.bytes), &d.value);
+    return d;
 }
 
 std::variant<std::vector<Pushed>, std::string> Push(const std::string& archive, const std::vector<Reference>& refs, const std::string& tmp,
                                                     const download::Options& o) {
-    auto unpacked = UnpackImage(archive, filepath::Join(tmp, "image").str());
-    if (auto* e = std::get_if<std::string>(&unpacked)) return *e;
-    const Image& img = std::get<Image>(unpacked);
+    const std::string dir = filepath::Join(tmp, "image").str();
+    if (auto e = extractLayout(archive, dir)) return *e;
+    auto top = layoutTop(archive, dir);
+    if (auto* e = std::get_if<std::string>(&top)) return *e;
+    Image root = std::get<Image>(std::move(top));
+    // The images to upload before the reference's manifest: the one image,
+    // or each of an index's (DOCKER-006).
+    std::vector<Image> images;
+    if (IsIndex(root.manifest.mediaType)) {
+        for (const auto& [p, d] : indexImages(root.manifest)) {
+            Image img;
+            img.blobs = root.blobs;
+            img.digest = d.digest;
+            auto doc = layoutDocument(archive, root.blobs, d.digest, d.mediaType);
+            if (auto* e = std::get_if<std::string>(&doc)) return *e;
+            img.manifest = std::get<Document>(std::move(doc));
+            if (auto e = imageParts(archive, img)) return *e;
+            images.push_back(std::move(img));
+        }
+    } else {
+        if (auto e = imageParts(archive, root)) return *e;
+    }
     std::vector<Reference> to = refs;
     if (to.empty()) {
-        for (const auto& n : img.names) {
+        for (const auto& n : root.names) {
             auto r = ParseReference(n);
-            if (!r || r->tag.empty()) return std::format("the image {} is tagged \"{}\", which isn't of the form <registry>/<repository>:<tag>; set refs", img.digest, n);
+            if (!r || r->tag.empty()) return std::format("the image {} is tagged \"{}\", which isn't of the form <registry>/<repository>:<tag>; set refs", root.digest, n);
             to.push_back(*r);
         }
     }
-    if (to.empty()) return std::format("the image {} has no tags to push to; set refs", img.digest);
+    if (to.empty()) return std::format("the image {} has no tags to push to; set refs", root.digest);
     std::vector<Pushed> out;
     for (const auto& ref : to) {
         const std::string name = ref.String();
         auto fail = [&](const std::string& why) { return std::variant<std::vector<Pushed>, std::string>(std::format("{}: {}", name, why)); };
         Repository repo(ref, "pull,push", o);
-        Pushed p{name, img.digest, 0};
+        Pushed p{name, root.digest, 0};
         std::set<std::string> done;
-        for (const auto& b : img.parts) {
-            if (!done.insert(b.digest).second) continue;
-            Reply head = repo.Do("HEAD", "blobs/" + b.digest, {});
-            if (head.error) return fail(*head.error);
-            if (head.status == 200) continue;
-            if (head.status != 404) return fail(failure(std::format("the blob {}", b.digest), head));
-            Reply start = repo.Do("POST", "blobs/uploads/", {});
-            if (start.error || start.status != 202 || start.location.empty()) return fail(failure(std::format("starting the upload of the blob {}", b.digest), start));
-            std::string loc = resolve(repo.Base(), start.location);
-            loc += (loc.find('?') == std::string::npos ? "?" : "&") + std::string("digest=") + gopp::url::QueryEscape(b.digest).str();
-            const std::string file = filepath::Join(img.blobs, hexPart(b.digest)).str();
-            Body body;
-            // -1 for a size that can't be had, as std::filesystem::file_size.
-            auto [fi, serr] = gos::Stat(file);
-            body.length = serr || !fi->Mode().IsRegular() ? -1 : static_cast<std::int64_t>(fi->Size());
-            body.type = "application/octet-stream";
-            body.open = [file]() -> gopp::ptr<gopp::io::Reader> {
-                auto [f, err] = gopp::os::Open(file);
-                if (err) return gopp::strings::NewReader(gopp::string());
-                return f;
-            };
-            Reply put = repo.Do("PUT", loc, {}, &body);
-            if (put.error || (put.status != 201 && put.status != 204)) return fail(failure(std::format("uploading the blob {}", b.digest), put));
-            ++p.uploaded;
+        auto uploadBlobs = [&](const Image& img) -> std::optional<std::string> {
+            for (const auto& b : img.parts) {
+                if (!done.insert(b.digest).second) continue;
+                Reply head = repo.Do("HEAD", "blobs/" + b.digest, {});
+                if (head.error) return *head.error;
+                if (head.status == 200) continue;
+                if (head.status != 404) return failure(std::format("the blob {}", b.digest), head);
+                Reply start = repo.Do("POST", "blobs/uploads/", {});
+                if (start.error || start.status != 202 || start.location.empty()) return failure(std::format("starting the upload of the blob {}", b.digest), start);
+                std::string loc = resolve(repo.Base(), start.location);
+                loc += (loc.find('?') == std::string::npos ? "?" : "&") + std::string("digest=") + gopp::url::QueryEscape(b.digest).str();
+                const std::string file = filepath::Join(img.blobs, hexPart(b.digest)).str();
+                Body body;
+                // -1 for a size that can't be had, as std::filesystem::file_size.
+                auto [fi, serr] = gos::Stat(file);
+                body.length = serr || !fi->Mode().IsRegular() ? -1 : static_cast<std::int64_t>(fi->Size());
+                body.type = "application/octet-stream";
+                body.open = [file]() -> gopp::ptr<gopp::io::Reader> {
+                    auto [f, err] = gopp::os::Open(file);
+                    if (err) return gopp::strings::NewReader(gopp::string());
+                    return f;
+                };
+                Reply put = repo.Do("PUT", loc, {}, &body);
+                if (put.error || (put.status != 201 && put.status != 204)) return failure(std::format("uploading the blob {}", b.digest), put);
+                ++p.uploaded;
+            }
+            return std::nullopt;
+        };
+        auto putManifest = [&](const Document& m, const std::string& digest, const std::string& at) -> std::optional<std::string> {
+            Body manifest;
+            manifest.length = static_cast<std::int64_t>(m.bytes.size());
+            manifest.type = m.mediaType;
+            std::string bytes = m.bytes;
+            manifest.open = [bytes]() -> gopp::ptr<gopp::io::Reader> { return gopp::strings::NewReader(gopp::string(bytes)); };
+            Reply put = repo.Do("PUT", "manifests/" + at, {}, &manifest);
+            if (put.error || (put.status != 201 && put.status != 200 && put.status != 204)) return failure(std::format("uploading the manifest {}", digest), put);
+            return std::nullopt;
+        };
+        if (images.empty()) {
+            if (auto e = uploadBlobs(root)) return fail(*e);
         }
-        Body manifest;
-        manifest.length = static_cast<std::int64_t>(img.manifest.bytes.size());
-        manifest.type = img.manifest.mediaType;
-        std::string bytes = img.manifest.bytes;
-        manifest.open = [bytes]() -> gopp::ptr<gopp::io::Reader> { return gopp::strings::NewReader(gopp::string(bytes)); };
-        Reply put = repo.Do("PUT", "manifests/" + ref.tag, {}, &manifest);
-        if (put.error || (put.status != 201 && put.status != 200 && put.status != 204)) return fail(failure(std::format("uploading the manifest {}", img.digest), put));
+        // Each image of an index, by its digest, before the index.
+        for (const auto& img : images) {
+            if (auto e = uploadBlobs(img)) return fail(*e);
+            if (auto e = putManifest(img.manifest, img.digest, img.digest)) return fail(*e);
+        }
+        if (auto e = putManifest(root.manifest, root.digest, ref.tag)) return fail(*e);
         out.push_back(p);
     }
     return out;

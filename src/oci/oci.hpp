@@ -60,6 +60,9 @@ struct PullJob {
     std::string digest;    // of the manifest or index
     std::string name;      // as Dockerfiles name it; image if unset
     std::string platform;  // <os>/<arch>[/<variant>]
+    // When not empty, the platforms whose images it pulls into an index,
+    // instead of platform's (DOCKER-002 rule 1, DOCKER-006).
+    std::vector<std::string> platforms;
     Reference ref;
 };
 

@@ -2095,7 +2095,8 @@ private:
     // which Jolt adds as the field froms (DOCKER-001). A Dockerfile's error
     // names its line.
     template <typename FailAt, typename ParamOf>
-    oci::Plan buildChecks(cxx::FieldValues& fields, const std::map<std::string, Pos>& fieldPos, FailAt& failAt, ParamOf& paramOf, bool tagsGiven,
+    std::vector<std::pair<std::string, oci::Plan>> buildChecks(cxx::FieldValues& fields, const std::map<std::string, Pos>& fieldPos, FailAt& failAt,
+                                                               ParamOf& paramOf, bool tagsGiven,
                           Pos jobPos, const std::string& file) {
         std::vector<std::pair<std::string, Value>> froms;
         std::set<std::string> seen;
@@ -2108,13 +2109,33 @@ private:
         // publish the same name are an error naming the image and both
         // (DOCKER-001 rule 5).
         std::map<std::string, std::string> publishedBy;
+        // The ONBUILD triggers an oci.build dependency declares for its
+        // image, by its names (DOCKER-005).
+        std::vector<std::pair<std::string, Value>> onbuild;
+        // The platforms a dependency provides each image name for: its
+        // platform, or the platforms of its index (DOCKER-006), and which.
+        struct Provided {
+            std::string task;
+            std::vector<std::string> platforms;
+            bool index = false;
+        };
+        std::map<std::string, Provided> provided;
         if (ctx_.direct) {
             for (const auto& [task, arts] : ctx_.direct->artifacts) {
                 for (const auto& [art, fieldsOf] : arts.entries) {
                     if (art != "image") continue;
                     std::optional<Value> archive;
                     std::vector<std::string> names;
+                    std::optional<Value> triggers;
+                    Provided prov{task, {}, false};
                     for (const auto& [name, v] : fieldsOf.entries) {
+                        if (name == "onbuild" && v.kind == Value::Kind::list) triggers = v;
+                        if (name == "platform" && v.IsPlainString() && prov.platforms.empty()) prov.platforms.push_back(v.Plain());
+                        if (name == "platforms" && v.kind == Value::Kind::list && !v.items.empty()) {
+                            prov.platforms.clear();
+                            for (const auto& x : v.items) prov.platforms.push_back(x.Plain());
+                            prov.index = true;
+                        }
                         if (name == "archive") {
                             if (v.kind == Value::Kind::path) archive = v;
                             else if (v.kind == Value::Kind::list && !v.items.empty()) archive = v.items.front();
@@ -2142,12 +2163,17 @@ private:
                                              "FROM naming it would be ambiguous; give the pull another name (name = \"...\")",
                                              n, task));
                         }
-                        if (seen.insert(n).second) froms.emplace_back(n, *archive);
+                        if (seen.insert(n).second) {
+                            froms.emplace_back(n, *archive);
+                            if (triggers && !triggers->items.empty()) onbuild.emplace_back(n, *triggers);
+                            provided.emplace(n, prov);
+                        }
                     }
                 }
             }
         }
         fields["froms"] = Value::Map(froms);
+        if (!onbuild.empty()) fields["onbuild"] = Value::Map(onbuild);
         oci::WorkspaceFiles wf;
         wf.is_file = [this](const std::string& p) { return isRegularFile(inWorkspace(ctx_.workspace, p)); };
         wf.is_dir = [this](const std::string& p) { return isDirectory(inWorkspace(ctx_.workspace, p)); };
@@ -2160,6 +2186,8 @@ private:
         // worker runs the job with neither (DIST-001), and gives it the same
         // fingerprint as a local build, which covers them either way.
         fields["platform"] = Value::String(j.platform);
+        // The configuration's platform, which BUILDPLATFORM names (DOCKER-006).
+        fields["build_platform"] = Value::String(config_->attrs.at("os").Plain() + "/" + config_->attrs.at("arch").Plain());
         {
             std::vector<Value> tags;
             for (const auto& t : j.tags) tags.push_back(Value::String(t));
@@ -2178,19 +2206,62 @@ private:
         };
         std::set<std::string> images;
         for (const auto& [n, v] : froms) images.insert(n);
-        auto plan = oci::PlanBuild(text, j, images);
-        if (auto* e = std::get_if<oci::DockerfileError>(&plan)) at(*e);
         // Each COPY and ADD source matches files of the context; a symbolic
         // link is listed by its own path, never followed (CACHE-004).
         std::vector<std::string> listing =
             filesBelow(j.context.empty() ? ctx_.workspace : inWorkspace(ctx_.workspace, j.context), true);
         std::sort(listing.begin(), listing.end());
-        auto files = oci::ContextFiles(std::get<oci::Plan>(plan), listing);
-        if (auto* e = std::get_if<oci::DockerfileError>(&files)) at(*e);
+        // .dockerignore excludes files of the context (DOCKER-005).
+        if (auto ignore = oci::IgnoreFile(j, wf.is_file)) listing = oci::Unignored(listing, readFile(inWorkspace(ctx_.workspace, *ignore)).value_or(""));
+        // One plan per platform of an index, in their order (DOCKER-006);
+        // one for the job's platform otherwise.
+        std::vector<std::pair<std::string, oci::Plan>> plans;
+        const std::vector<std::string> each = j.platforms.empty() ? std::vector<std::string>{""} : j.platforms;
+        for (const std::string& platform : each) {
+            oci::BuildJob pj = j;
+            if (!platform.empty()) pj.platform = platform;
+            pj.build_platform = fields["build_platform"].Plain();
+            auto plan = oci::PlanBuild(text, pj, images);
+            if (auto* e = std::get_if<oci::DockerfileError>(&plan)) at(*e);
+            const oci::Plan& pl = std::get<oci::Plan>(plan);
+            // A FROM names the image a dependency provides for the stage's
+            // platform (DOCKER-006 rule 4): an index's image of it, or an
+            // image of it; a platform without a variant is any variant's.
+            for (std::size_t k : pl.built) {
+                auto si = pl.stage_images.find(k);
+                if (si == pl.stage_images.end()) continue;
+                const std::string& sp = pl.stages[k].platform;
+                for (const auto& name : si->second) {
+                    auto it = provided.find(name);
+                    if (it == provided.end() || it->second.platforms.empty()) continue;
+                    const auto& ps = it->second.platforms;
+                    auto matches = [&](const std::string& have) {
+                        return have == sp || (std::count(sp.begin(), sp.end(), '/') == 1 && have.starts_with(sp + "/")) ||
+                               (std::count(have.begin(), have.end(), '/') == 1 && sp.starts_with(have + "/"));
+                    };
+                    if (std::any_of(ps.begin(), ps.end(), matches)) continue;
+                    std::string list;
+                    for (const auto& x : ps) list += (list.empty() ? "" : ", ") + x;
+                    at(oci::DockerfileError{pl.stages[k].line, std::format("FROM {}: no dependency provides the image \"{}\" for the platform {}; \"{}\" "
+                                                                           "provides it for {}",
+                                                                           name, name, sp, it->second.task, list)});
+                }
+            }
+            auto files = oci::ContextFiles(pl, listing);
+            if (auto* e = std::get_if<oci::DockerfileError>(&files)) at(*e);
+            plans.emplace_back(platform, std::get<oci::Plan>(std::move(plan)));
+        }
+        // The ONBUILD triggers the image records, for the tasks that build
+        // on it (DOCKER-005).
+        if (auto triggers = oci::OnBuildTriggers(plans.front().second); !triggers.empty()) {
+            std::vector<Value> list;
+            for (const auto& t : triggers) list.push_back(Value::String(t));
+            out_.exports["image"]["onbuild"] = Value::List(std::move(list));
+        }
         (void)fieldPos;
         (void)jobPos;
         (void)file;
-        return std::get<oci::Plan>(plan);
+        return plans;
     }
 
     struct RuleRun {
@@ -2806,7 +2877,7 @@ private:
         }
         if (auto e = cmake::native::Check(kind, fields, t_.name, paramOf)) failAt(e->field, e->message);
         if (auto e = cxx::googletest::Check(kind, fields, paramOf)) failAt(e->field, e->message);  // CXX-007, CXX-008
-        std::optional<oci::Plan> buildPlan;
+        std::vector<std::pair<std::string, oci::Plan>> buildPlans;
         if (kind == "oci.build") {  // DOCKER-001
             // Whether the task set the param of tags, in its use block or
             // in task scope (DSL-008), so that [] is an error, not the
@@ -2819,9 +2890,37 @@ private:
                     tagsGiven = v->second.from_task;
                 }
             }
-            buildPlan = buildChecks(fields, fieldPos, failAt, paramOf, tagsGiven, s.pos, file);
+            // platforms (DOCKER-006): not with platform, nor with extract.
+            if (auto pl = fields.find("platforms"); pl != fields.end() && !pl->second.items.empty()) {
+                bool platformGiven = false;
+                if (std::string key = paramKey("platform"); !key.empty()) {
+                    if (blockPos_.contains(key)) {
+                        platformGiven = true;
+                    } else if (auto v = values_.find(Address(run.def, key)); v != values_.end()) {
+                        platformGiven = v->second.from_task;
+                    }
+                }
+                if (platformGiven) {
+                    failAt("platforms", std::format("the task \"{}\" sets both {} and {}: an image index is built for the platforms, so set only {}", t_.name,
+                                                    paramOf("platform"), paramOf("platforms"), paramOf("platforms")));
+                }
+                if (auto ex = fields.find("extract"); ex != fields.end() && ex->second.b) {
+                    failAt("extract", std::format("the task \"{}\" sets {} with {}: an image index has no single root file system", t_.name, paramOf("extract"),
+                                                  paramOf("platforms")));
+                }
+            }
+            buildPlans = buildChecks(fields, fieldPos, failAt, paramOf, tagsGiven, s.pos, file);
         }
         if (kind == "oci.pull") {  // DOCKER-002
+            // platforms, not with platform (DOCKER-002 rule 1).
+            if (auto pl = fields.find("platforms"); pl != fields.end() && !pl->second.items.empty()) {
+                std::string key = paramKey("platform");
+                auto v = key.empty() ? values_.end() : values_.find(Address(run.def, key));
+                if (!key.empty() && (blockPos_.contains(key) || (v != values_.end() && v->second.from_task))) {
+                    failAt("platforms", std::format("the task \"{}\" sets both {} and {}: the images of the platforms are pulled, so set only {}", t_.name,
+                                                    paramOf("platform"), paramOf("platforms"), paramOf("platforms")));
+                }
+            }
             auto checked = oci::CheckPull(fields, t_.name, config_->attrs.at("os").Plain() + "/" + config_->attrs.at("arch").Plain(), paramOf);
             if (auto* e = std::get_if<oci::FieldError>(&checked)) failAt(e->field, e->message);
             // Its platform as the configuration resolves it, in the job's own
@@ -3003,7 +3102,7 @@ private:
             out_.jobs.push_back(std::move(j));
             return out_.jobs.back().id;
         };
-        if (!buildPlan) {
+        if (buildPlans.empty()) {
             declare(std::move(fields), kind);
             return;
         }
@@ -3011,29 +3110,53 @@ private:
         // results of the stages it names (DOCKER-001); before it, one
         // oci.run job per RUN step of the stage, each reading the layers of
         // the steps before it, whose layers the stage's job reads
-        // (DOCKER-004).
-        std::map<std::size_t, Value> results;
-        for (std::size_t k : buildPlan->built) {
-            cxx::FieldValues f = fields;
-            f["stage"] = Value::Int(static_cast<std::int64_t>(k));
-            f["stage_label"] = Value::String(oci::StageLabel(*buildPlan, k));
-            std::vector<std::pair<std::string, Value>> inputs;
-            for (std::size_t d : buildPlan->stage_deps[k]) inputs.emplace_back(std::to_string(d), results.at(d));
-            f["stage_inputs"] = Value::Map(std::move(inputs));
-            std::vector<std::pair<std::string, Value>> layers;
-            for (const auto& r : buildPlan->runs) {
-                if (r.stage != k) continue;
-                cxx::FieldValues rf = f;
-                rf["run"] = Value::Int(static_cast<std::int64_t>(r.index));
-                rf["run_line"] = Value::Int(r.line);
-                rf["run_layers"] = Value::Map(layers);
-                std::string id = declare(std::move(rf), "oci.run");
-                layers.emplace_back(std::to_string(r.index), Value::Generated(id, out_.jobs.back().outputs.front()));
-                for (const auto& secret : r.secrets) secretUses_.push_back(SecretUse{secret, dockerfile_, dockerfileText_, r.line});
+        // (DOCKER-004). With platforms, these jobs for each platform, named
+        // with it, and a job that assembles their images into an index
+        // (DOCKER-006).
+        const bool multi = !buildPlans.front().first.empty();
+        std::vector<std::pair<std::string, Value>> images;
+        std::set<std::string> secretsSeen;
+        for (const auto& [platform, plan] : buildPlans) {
+            std::map<std::size_t, Value> results;
+            for (std::size_t k : plan.built) {
+                cxx::FieldValues f = fields;
+                if (multi) {
+                    f["platform"] = Value::String(platform);
+                    f["platform_label"] = Value::String(platform);
+                    if (k == plan.target) f["index_member"] = Value::Bool(true);
+                }
+                f["stage"] = Value::Int(static_cast<std::int64_t>(k));
+                f["stage_label"] = Value::String(oci::StageLabel(plan, k));
+                std::vector<std::pair<std::string, Value>> inputs;
+                for (std::size_t d : plan.stage_deps.at(k)) inputs.emplace_back(std::to_string(d), results.at(d));
+                f["stage_inputs"] = Value::Map(std::move(inputs));
+                std::vector<std::pair<std::string, Value>> layers;
+                for (const auto& r : plan.runs) {
+                    if (r.stage != k) continue;
+                    cxx::FieldValues rf = f;
+                    rf["run"] = Value::Int(static_cast<std::int64_t>(r.index));
+                    rf["run_line"] = Value::Int(r.line);
+                    rf["run_layers"] = Value::Map(layers);
+                    // Where it runs: its stage's platform (DOCKER-004 rule 11,
+                    // DOCKER-006).
+                    rf["stage_platform"] = Value::String(plan.stages[k].platform);
+                    std::string id = declare(std::move(rf), "oci.run");
+                    layers.emplace_back(std::to_string(r.index), Value::Generated(id, out_.jobs.back().outputs.front()));
+                    for (const auto& secret : r.secrets) {
+                        if (secretsSeen.insert(std::format("{}:{}", secret, r.line)).second) secretUses_.push_back(SecretUse{secret, dockerfile_, dockerfileText_, r.line});
+                    }
+                }
+                f["run_layers"] = Value::Map(std::move(layers));
+                std::string id = declare(std::move(f), kind);
+                if (k != plan.target) results.emplace(k, Value::Generated(id, out_.jobs.back().outputs.front()));
+                else if (multi) images.emplace_back(platform, Value::Generated(id, out_.jobs.back().outputs.front()));
             }
-            f["run_layers"] = Value::Map(std::move(layers));
-            std::string id = declare(std::move(f), kind);
-            if (k != buildPlan->target) results.emplace(k, Value::Generated(id, out_.jobs.back().outputs.front()));
+        }
+        if (multi) {
+            cxx::FieldValues f = fields;
+            f["index"] = Value::Map(std::move(images));
+            f["stage_label"] = Value::String("index");
+            declare(std::move(f), kind);
         }
     }
 

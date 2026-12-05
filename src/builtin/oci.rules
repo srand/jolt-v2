@@ -23,12 +23,15 @@ rule oci.pull {
   param name: string = ""
   # "" is the configuration's <os>/<arch> (DSL-005).
   param platform: string = ""
+  # When not empty, the images of these platforms, as an index (DOCKER-006).
+  param platforms: list<string> = []
 
   job oci.pull {
-    image    = image
-    digest   = digest
-    name     = name
-    platform = platform
+    image     = image
+    digest    = digest
+    name      = name
+    platform  = platform
+    platforms = platforms
   }
 
   export image {
@@ -53,14 +56,21 @@ rule oci.pull {
     }
   }
   provides digest = outputs(".digest")[0]
-  switch platform == "" {
+  switch platforms == [] {
     case true {
-      export image { platform: string = "${config.os}/${config.arch}" }
-      provides platform = "${config.os}/${config.arch}"
+      switch platform == "" {
+        case true {
+          export image { platform: string = "${config.os}/${config.arch}" }
+          provides platform = "${config.os}/${config.arch}"
+        }
+        case false {
+          export image { platform: string = platform }
+          provides platform = platform
+        }
+      }
     }
     case false {
-      export image { platform: string = platform }
-      provides platform = platform
+      export image { platforms: list<string> = platforms }
     }
   }
 }
@@ -80,6 +90,11 @@ rule oci.build {
   param tags: list<string> = []
   param compression: string in ["none", "gz", "bz2", "xz", "zst", "lz4"] = "none"
   param extract: bool = false
+  # Merges the layers the target stage adds on its base into one (DOCKER-005).
+  param squash: bool = false
+  # When not empty, the image is built for each of these platforms into an
+  # image index (DOCKER-006).
+  param platforms: list<string> = []
 
   job oci.build {
     source      = source
@@ -92,6 +107,8 @@ rule oci.build {
     tags        = tags
     compression = compression
     extract     = extract
+    squash      = squash
+    platforms   = platforms
   }
 
   switch extract {
@@ -122,12 +139,19 @@ rule oci.build {
       export image { tags: list<string> = tags }
     }
   }
-  switch platform == "" {
+  switch platforms == [] {
     case true {
-      export image { platform: string = "${config.os}/${config.arch}" }
+      switch platform == "" {
+        case true {
+          export image { platform: string = "${config.os}/${config.arch}" }
+        }
+        case false {
+          export image { platform: string = platform }
+        }
+      }
     }
     case false {
-      export image { platform: string = platform }
+      export image { platforms: list<string> = platforms }
     }
   }
 }

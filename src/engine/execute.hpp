@@ -76,6 +76,9 @@ struct RootImage {
     // archive without a path, which is the artifact's file of a name that
     // ends in .oci.tar or .oci.tar.<compression>.
     std::string known_digest = {};
+    // Whether the archive holds an image index (DOCKER-006), whose image
+    // of platform the root is.
+    bool index = false;
 };
 
 // The C/C++ toolchain a job in an image uses (SANDBOX-008): its kind, gcc
@@ -573,6 +576,12 @@ private:
     // A Dockerfile RUN step (DOCKER-004): its command in the sandbox, on the
     // stage's file system before it, and what it changed as its layer.
     RunResult runOciRun(const RunRequest& req, const std::string& root);
+    // How an oci.build or oci.run job's ADD fetches a URL and checks a git
+    // repository out, as http and git jobs do (DOCKER-005).
+    void ociFetchers(oci::BuildInput& in) const;
+    // The job that assembles an image index from each platform's image
+    // (DOCKER-006).
+    RunResult runOciIndex(const RunRequest& req, const oci::BuildJob& bj);
     // The candidate headers of a cmake.edge job with a depfile (CMAKE-002,
     // IDENT-002): the files of srcdir and of the configure job's artifact,
     // by their keys in include records, once per srcdir and configure job.

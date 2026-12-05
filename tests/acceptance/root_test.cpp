@@ -12,6 +12,7 @@
 #include "ident/hash.hpp"
 #include "ident/run.hpp"
 #include "ident/rust.hpp"
+#include "oci/layout.hpp"
 #include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
 
@@ -1340,4 +1341,31 @@ TEST_F(RustLinkTest, RUST001_S13_AHostToolchainForAnotherTripleThanRustcsHostIsA
         EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
     }
     EXPECT_FALSE(IsRegular(Join(ws, ".jolt/out/linux-amd64/tool/bin/tool")));
+}
+
+// A root task that publishes an image index (DOCKER-006 rule 6): the jobs
+// run in its image of the configuration's platform, whose digest their
+// fingerprints cover; an index without that platform is an error.
+TEST_F(RootTest, DOCKER006_ARootTasksIndexGivesTheImageOfTheConfigurationsPlatform) {
+    write("image/jolt.build", "task py.env {\n  use rule.oci.build { platforms = [\"linux/arm64\", \"linux/amd64\"] }\n}\n");
+    auto r = run({"test"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string rep = report();
+    EXPECT_NE(rep.find("program: app ran\n"), std::string::npos) << rep;
+    // Unpacked under the digest of the index's digest and the platform;
+    // the jobs cover the image's digest, not the index's.
+    const std::string index = imageDigest();
+    ASSERT_TRUE(index.starts_with("sha256:")) << index;
+    EXPECT_TRUE(IsRegular(Join(cache, "roots", jolt::oci::DigestOf(index + "@linux/amd64").substr(7), "rootfs/usr/bin/python3")));
+    const std::string root = rootOf("test");
+    EXPECT_TRUE(root.starts_with("sha256:")) << root;
+    EXPECT_NE(root, index);
+}
+
+TEST_F(RootTest, DOCKER006_ARootTasksIndexWithoutTheConfigurationsPlatformIsAnError) {
+    write("image/jolt.build", "task py.env {\n  use rule.oci.build { platforms = [\"linux/arm64\"] }\n}\n");
+    auto r = run({"test"});
+    EXPECT_NE(r.exit_code, 0);
+    const std::string e = errors(r);
+    for (std::string s : {"py-env", "py.env", "linux/amd64", "it has linux/arm64"}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
 }

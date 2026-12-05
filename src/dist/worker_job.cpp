@@ -122,6 +122,9 @@ std::variant<std::unique_ptr<WorkerJob>, std::string> PrepareJob(const Descripti
         engine::RootImage root;
         root.archive = dsl::Value::Generated(producer(d.root->producer), "");
         root.known_digest = d.root_digest;
+        // The image of the job's platform, when the archive is an index
+        // (DOCKER-006); the digest is that image's.
+        root.platform = d.os + "/" + d.arch;
         req.root = std::move(root);
         // Its C/C++ toolchain: the drivers the client found in the image,
         // or none (JobDescription.root_toolchain).
