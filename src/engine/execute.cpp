@@ -783,12 +783,13 @@ ident::Digest Executor::rootIdentity(const Root& r, const std::string& path) {
 
 std::vector<std::pair<std::string, std::string>> Executor::rootEnvironment(const Root& r, const std::string& home, const std::string& tmp) {
     std::vector<std::pair<std::string, std::string>> env;
-    bool lang = false, tz = false;
+    bool lang = false, tz = false, pyc = false;
     for (const auto& [k, v] : r.fs.env) {
         if (k == "HOME" || k == "TMPDIR" || k == "TEMP" || k == "TMP" || k == "USER" || k == "LOGNAME" || k == "PATH") continue;
         if (std::any_of(env.begin(), env.end(), [&](const auto& kv) { return kv.first == k; })) continue;
         lang = lang || k == "LANG";
         tz = tz || k == "TZ";
+        pyc = pyc || k == "PYTHONDONTWRITEBYTECODE";
         env.emplace_back(k, v);
     }
     env.insert(env.begin(), {"PATH", r.path});
@@ -798,6 +799,9 @@ std::vector<std::pair<std::string, std::string>> Executor::rootEnvironment(const
     }
     if (!lang) env.emplace_back("LANG", "C.UTF-8");
     if (!tz) env.emplace_back("TZ", "UTC");
+    // A Python program can't write bytecode next to the image's read-only
+    // modules, and trying is a violation (SANDBOX-008, SANDBOX-001 rule 9).
+    if (!pyc) env.emplace_back("PYTHONDONTWRITEBYTECODE", "1");
     return env;
 }
 
@@ -4408,6 +4412,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                 {"TMP", slash(stage, "tmp")},
                 {"LANG", "C.UTF-8"},
                 {"TZ", "UTC"},
+                // Python can't write bytecode next to its read-only modules,
+                // and trying is a violation (SANDBOX-001 rules 6, 9).
+                {"PYTHONDONTWRITEBYTECODE", "1"},
                 {"USER", "jolt"},
                 {"LOGNAME", "jolt"}};
     // Inside an image, its ENV first (SANDBOX-008); then, as for every job,

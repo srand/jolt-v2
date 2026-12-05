@@ -215,3 +215,10 @@ Feature: Confine each job to its declared inputs, its output directory and no ne
     When the user runs "jolt build gen" in "ws"
     Then the job prints "/jolt/out", "/jolt/home" and "/jolt/tmp"
     And "/jolt" holds no directory of the local cache, and the name "alice" appears in none of these paths
+
+  @SANDBOX-001-S27
+  Scenario: A Python program doesn't try to write bytecode next to its read-only modules
+    Given the job's command runs a Python program whose modules are in a read-only directory without __pycache__
+    When the user runs "jolt build gen" in "ws"
+    Then the job succeeds and reports no violation
+    And its environment holds PYTHONDONTWRITEBYTECODE=1

@@ -87,6 +87,15 @@ rule whereami {
   export out { files = outputs(".txt") }
 }
 
+rule pyenv {
+  use host.sh
+  job {
+    outputs = ["env.txt"]
+    run     = ["${host.sh}", "-c", "echo \"$PYTHONDONTWRITEBYTECODE $LANG $TZ\" > ${out}/env.txt"]
+  }
+  export out { files = outputs(".txt") }
+}
+
 rule undeclared {
   use host.sh
   job {
@@ -257,6 +266,16 @@ TEST_F(ExecuteTest, SANDBOX001_S26_AJobSeesItsOwnDirectoriesAtFixedPaths) {
     if (!user.empty() && user != "jolt") {
         EXPECT_EQ(w.find(user), std::string::npos) << w;
     }
+}
+
+// Rule 9 and S27: every job's environment holds PYTHONDONTWRITEBYTECODE=1,
+// so that a Python program doesn't try to write bytecode next to its
+// read-only modules, which would be a violation (rule 6).
+TEST_F(ExecuteTest, SANDBOX001_S27_AJobsEnvironmentKeepsPythonFromWritingBytecode) {
+    write("py/jolt.build", "task py {\n  use rule.pyenv\n}\n");
+    auto r = run({"py"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(ReadFile(Join(ws, ".jolt/out/linux-amd64-gcc/py/out/env.txt")), "1 C.UTF-8 UTC\n");
 }
 
 TEST_F(ExecuteTest, SANDBOX001_S05_WritingOutsideTheOutputDirectoryFailsTheJob) {
