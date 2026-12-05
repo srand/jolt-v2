@@ -76,7 +76,7 @@ Feature: Confine each job to its declared inputs, its output directory and no ne
     And the job's command prints its environment
     When the user runs "jolt build gen" in "ws"
     Then the job's environment has LANG=C.UTF-8 and TZ=UTC
-    And HOME and TMPDIR point to empty private directories
+    And HOME and TMPDIR point to empty private directories, /jolt/home and /jolt/tmp
     And the job's environment has no variable "SECRET_TOKEN"
 
   @SANDBOX-001-S10
@@ -192,3 +192,26 @@ Feature: Confine each job to its declared inputs, its output directory and no ne
     When the user runs "jolt build app"
     Then its cxx.link job's clang runs /usr/bin/ld, of the directory of its driver
     And the build succeeds
+
+  @SANDBOX-001-S24
+  Scenario: Looking for hidden system files isn't a violation
+    Given "/etc/ssl" and "/sys/kernel/mm/transparent_hugepage/enabled" exist on the machine
+    And the job's command checks whether "/etc/ssl" exists, tries to read "/sys/kernel/mm/transparent_hugepage/enabled", tries to open "/dev/tty" for reading and writing and looks for "git" in each directory of PATH, continuing when each isn't found
+    When the user runs "jolt build gen" in "ws"
+    Then the job succeeds
+
+  @SANDBOX-001-S25
+  Scenario: Running a hidden program fails the job wherever it is
+    Given "/usr/bin/git" exists on the machine and the job's rule doesn't use host.git
+    And the job's command runs "/usr/bin/git --version", ignores the error and exits with 0
+    When the user runs "jolt build gen" in "ws"
+    Then the job fails
+    And the error names the job, the path "/usr/bin/git" and the access "execute"
+
+  @SANDBOX-001-S26
+  Scenario: A job sees its own directories at fixed paths
+    Given the user who runs the client is named "alice", and the local cache is "/home/alice/.cache/jolt"
+    And the job's command prints ${out}, HOME and TMPDIR and lists "/" and "/jolt"
+    When the user runs "jolt build gen" in "ws"
+    Then the job prints "/jolt/out", "/jolt/home" and "/jolt/tmp"
+    And "/jolt" holds no directory of the local cache, and the name "alice" appears in none of these paths

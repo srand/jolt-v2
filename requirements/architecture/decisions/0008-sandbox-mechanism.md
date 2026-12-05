@@ -264,3 +264,56 @@ Corrects "Requirements on the host" without changing the decision:
   command's nested user namespace. The first step that fails is named in the
   error; the sysctls only say how to enable it (SANDBOX-001 rule 1,
   DIST-002-S05).
+
+## Amendment (2026-12-05)
+
+Records how violations are detected on Linux, as implemented and measured,
+and two requirement changes that follow from running real builds under
+detection. The decision (Jolt's own sandbox, enforcement by namespaces,
+detection by seccomp user notification) stands.
+
+- **Where the supervisor runs.** Not in the client or worker, but in
+  sandbox-init, the job's PID 1, which is Jolt's own code and runs outside
+  the job's nested user namespace. The job's command is started as Jolt
+  again (`__jolt-sandbox-exec`), which sets `PR_SET_NO_NEW_PRIVS`, installs
+  the filter with `SECCOMP_FILTER_FLAG_NEW_LISTENER`, hands the listener's
+  number to sandbox-init over a pipe and then executes the command.
+  Sandbox-init takes the listener with `pidfd_getfd` and answers each
+  notification with `SECCOMP_USER_NOTIF_FLAG_CONTINUE` from its poll loop,
+  beside the DNS trap. It reads the path from the job's memory
+  (`process_vm_readv`), resolves it against the calling process's cwd or
+  dirfd, looks it up in the job's file system (its own root) and, if
+  missing there, in the machine's (a descriptor of the machine's root,
+  opened before `pivot_root`, with `openat2` and `RESOLVE_IN_ROOT`). The
+  violations go to a file in the sandbox's scratch directory, which the
+  client or worker reads with the job's result. The round trip doesn't
+  involve the client's or worker's scheduler, and a job's notifications
+  never wait for another job's.
+- **Measured cost.** 96 compiles of `jolt.lib`, `-j 8`, three runs each
+  with and without the filter: the median compile was 1.1% slower, the sum
+  of the per-compile medians 3.1%. A compile makes about 20,000 path calls
+  that are notified (10,752 to 22,808), about 25 µs each. Well within the
+  10% that would make this decision wrong for O1.
+- **What counts as a violation (SANDBOX-001 rules 6 and 7, as amended).**
+  Under the rules as first written, every compile through Nix's bash
+  wrapper (bash opens `/dev/tty`), every glibc program (locale and time
+  zone files), every program linked with mimalloc or Go's or Rust's runtime
+  (`/sys/kernel/mm/transparent_hugepage`, `/sys/fs/cgroup`), and CMake's and
+  Meson's PATH searches broke a rule. Reading, listing or checking a hidden
+  path is now a violation only below the workspace root, the local cache's
+  directory or the user's home directory, where what a job could read
+  would be the user's files; elsewhere the job just sees "not found".
+  Executing a hidden program that exists is a violation anywhere, and so is
+  any write outside what the job can write. The supervisor checks those
+  three roots lexically, on the path as the job named it.
+- **The job's own directories at fixed paths (SANDBOX-001 rule 18,
+  CXX-001 rule 1).** The force "Jobs see real paths" now holds for the
+  workspace, the toolchain and host programs only. The output, temp and
+  home directories and the staged dependency artifacts (the staging
+  directory's `deps/`, ADR-0020) are bind-mounted at `/jolt/out`,
+  `/jolt/tmp`, `/jolt/home` and `/jolt/deps`, the fixed paths CXX-001's
+  prefix maps already used, so the user's name and the local cache's path
+  don't appear in what a job sees of them, and no directory above them
+  exists. The executor rewrites the staging directory's paths in a job's
+  command, environment and generated files to those paths, and back in
+  what it reads from the job (depfiles).
