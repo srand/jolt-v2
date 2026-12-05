@@ -343,6 +343,58 @@ TEST_F(OverrideTest, DSL028_AStatementAnOverrideCantHoldIsAnError) {
     }
 }
 
+TEST_F(OverrideTest, DSL028_S11_ASwitchInAnOverrideSetsAValuePerConfiguration) {
+    app("\noverride task zlib {\n  switch config.os {\n    case \"linux\" { cmake.options += [\"ZLIB_LINUX=ON\"] }\n  }\n}\n");
+    auto r = evaluate({"zlib@linux-amd64-gcc"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    const DeclaredJob* configure = job(instance(r, "zlib@linux-amd64-gcc"), "cmake.configure");
+    ASSERT_TRUE(configure);
+    EXPECT_EQ(strings(configure->fields.at("options")), (std::vector<std::string>{"ZLIB_LINUX=ON"}));
+    // A case that doesn't apply changes nothing.
+    app("\noverride task zlib {\n  switch config.os {\n    case \"windows\" { cmake.options += [\"ZLIB_WINDOWS=ON\"] }\n  }\n}\n");
+    r = evaluate({"zlib@linux-amd64-gcc"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    configure = job(instance(r, "zlib@linux-amd64-gcc"), "cmake.configure");
+    ASSERT_TRUE(configure);
+    EXPECT_TRUE(strings(configure->fields.at("options")).empty());
+}
+
+TEST_F(OverrideTest, DSL028_S13_AUseLineWithoutABlockInAnOverrideIsAnError) {
+    app("override task zlib.src {\n  use rule.http.get\n}\n");
+    auto r = evaluate({"app"});
+    failsNaming(r, {"jolt.build:5:3:", "\"use rule.http.get\""});
+}
+
+TEST_F(OverrideTest, DSL028_AUseBlockAmendsTheOneUseLineThatAppliesInTheConfiguration) {
+    // Two use lines of rule.http.get, one of them in a case that doesn't
+    // apply on linux: the override's use block amends the other.
+    write("third_party/joltpkgs/pkgs/zlib/jolt.build",
+          std::string("task zlib.src {\n  use rule.http.get {\n    url    = \"https://example.org/zlib-1.3.2.tar.gz\"\n    sha256 = \"") + sha132 +
+              "\"\n  }\n  switch config.os {\n    case \"windows\" {\n      use rule.http.get {\n"
+              "        url    = \"https://example.org/zlib-1.3.2.zip\"\n        sha256 = \"" +
+              sha131 + "\"\n      }\n    }\n  }\n}\n");
+    app("\noverride task zlib.src {\n  use rule.http.get { strip = 2 }\n}\n");
+    auto r = evaluate({"zlib.src"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    const DeclaredJob* j = job(instance(r, "zlib.src@linux-amd64-gcc"), "http");
+    ASSERT_TRUE(j);
+    EXPECT_EQ(j->fields.at("strip").i, 2);
+    EXPECT_EQ(j->fields.at("url").Plain(), "https://example.org/zlib-1.3.2.tar.gz");
+}
+
+TEST_F(OverrideTest, DSL028_AResourcesBlockInAnOverrideAppliesAfterTheTasksFieldByField) {
+    write("third_party/joltpkgs/pkgs/zlib/jolt.build",
+          std::string("task zlib.src {\n  use rule.http.get\n  http.url    = \"https://example.org/zlib-1.3.2.tar.gz\"\n  http.sha256 = \"") + sha132 +
+              "\"\n  resources {\n    cpus    = 2\n    timeout = 90 s\n  }\n}\n");
+    app("\noverride task zlib.src {\n  resources { cpus = 4 }\n}\n");
+    auto r = evaluate({"zlib.src"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    const DeclaredJob* j = job(instance(r, "zlib.src@linux-amd64-gcc"), "http");
+    ASSERT_TRUE(j);
+    EXPECT_EQ(j->resources.cpus, 4);
+    EXPECT_EQ(j->resources.timeout, 90);
+}
+
 // With a configuration's presets (DSL-027): they apply before everything
 // the task gets, the task's own body after them, and its overrides last.
 TEST_F(OverrideTest, DSL028_DSL027_AnOverrideAppliesAfterTheConfigurationsPresetsAndTheTasksBody) {

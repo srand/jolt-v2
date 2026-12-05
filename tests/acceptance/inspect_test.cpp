@@ -817,3 +817,44 @@ config linux-amd64-gcc {
               std::string::npos)
         << text;
 }
+
+// jolt inspect names an override as the origin of a value it gave
+// (DSL-028 rule 10, ENGINE-009), in text and in --json, which validates.
+TEST_F(InspectTest, DSL028_S12_JoltInspectNamesAnOverrideAsTheOriginOfAValue) {
+    write("jolt.workspace", "workspace {\n  default_config = linux-amd64-gcc\n  include        = [\"pkgs\"]\n}\n"
+                            "config linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n}\n");
+    write("pkgs/jolt.workspace", "workspace { default_config = linux-amd64-gcc }\n");
+    write("pkgs/zlib/jolt.build", "task zlib.src {\n  use rule.http.get\n  http.url    = \"https://example.org/zlib-1.3.2.tar.gz\"\n"
+                                  "  http.sha256 = \"b99a0b86c0ba9360ec7e78c4f1e43b1cbdf1e6936c8fa0f6835c0cd694a495a1\"\n}\n");
+    write("app/jolt.build", "override task zlib.src {\n  http.url = \"https://example.org/zlib-1.3.1.tar.gz\"\n  use rule.http.get { strip = 1 }\n}\n");
+    auto r = inspect("zlib.src", InspectLevel::instance);
+    ASSERT_TRUE(r.inspection) << errors(r);
+    const auto* url = ruleParam(*r.inspection, "http.get", "http.url");
+    ASSERT_TRUE(url);
+    EXPECT_EQ(url->value, jolt::dsl::Value::String("https://example.org/zlib-1.3.1.tar.gz"));
+    EXPECT_EQ(url->origin.kind, "override");
+    EXPECT_EQ(url->origin.name, "zlib.src");
+    EXPECT_EQ(url->origin.file, "app/jolt.build");
+    EXPECT_EQ(url->origin.pos.line, 2);
+    // A value its use block gave is the override's too.
+    const auto* strip = ruleParam(*r.inspection, "http.get", "http.strip");
+    ASSERT_TRUE(strip);
+    EXPECT_EQ(strip->origin.kind, "override");
+    EXPECT_EQ(strip->origin.pos.line, 3);
+    // The task's own value is still the task's.
+    const auto* sha = ruleParam(*r.inspection, "http.get", "http.sha256");
+    ASSERT_TRUE(sha);
+    EXPECT_EQ(sha->origin.kind, "task");
+    auto [code, text] = cli({"zlib.src"});
+    ASSERT_EQ(code, 0) << text;
+    EXPECT_NE(text.find("http.url = https://example.org/zlib-1.3.1.tar.gz  from the override of the task \"zlib.src\" at app/jolt.build line 2"),
+              std::string::npos)
+        << text;
+    auto [jcode, json] = cli({"--json", "zlib.src"});
+    ASSERT_EQ(jcode, 0) << json;
+    EXPECT_EQ(validationErrors(json), "") << json;
+    EXPECT_NE(json.find("{\"name\":\"http.url\",\"value\":\"https://example.org/zlib-1.3.1.tar.gz\",\"origin\":{\"kind\":\"override\",\"name\":\"zlib.src\","
+                        "\"file\":\"app/jolt.build\",\"line\":2,"),
+              std::string::npos)
+        << json;
+}

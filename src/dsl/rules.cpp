@@ -337,6 +337,7 @@ struct Use {
     // An override's use block (DSL-028): the presets of its workspace,
     // which its use preset lines name.
     PresetLookup presets{};
+    bool override_ = false;
     // The use blocks of overrides of the task for this use line, which apply
     // after its own block, in the order the overrides apply (DSL-028).
     std::vector<Use> amends{};
@@ -394,6 +395,7 @@ public:
             partOrigin_ = part.inherited             ? ValueOrigin{"base_task", part.base_task, {}, {}, false}
                           : !part.class_name.empty() ? ValueOrigin{"class", part.class_name, {}, {}, false}
                           : !part.component.empty()  ? ValueOrigin{"component", part.component, {}, {}, false}
+                          : part.override_           ? ValueOrigin{"override", t_.name, {}, {}, false}
                                                      : ValueOrigin{"task", t_.name, {}, {}, false};
             for (const Stmt* s : part.stmts) {
                 if (part.override_) collectOverride(*s, scope, part.presets);
@@ -761,8 +763,15 @@ private:
             }
             return;
         }
+        // A switch's case that applies holds override statements (DSL-013).
+        if (s.kind == Stmt::Kind::switch_) {
+            if (const Body* b = matchingCase(s, scope, file_)) {
+                for (const auto& inner : b->stmts) collectOverride(inner, scope, presets);
+            }
+            return;
+        }
         if (s.kind != Stmt::Kind::use) {
-            collectOne(s, scope);
+            collectOne(s, scope);  // values, requires and resources blocks, as in the task's body
             return;
         }
         if (inheritedPart_) return;  // a base task's use lines aren't inherited (DSL-019)
@@ -777,7 +786,8 @@ private:
                              "use blocks of the rules the task uses",
                              joined(s.target), t_.name, rule));
         }
-        if (found.size() > 1 && s.body) {
+        // Those that apply in the instance's configuration, its switches' cases chosen.
+        if (found.size() > 1) {
             std::string lines;
             for (std::size_t k = 0; k < found.size(); ++k) {
                 lines += std::format("{}{} line {}", k == 0 ? "" : k + 1 == found.size() ? " and " : ", ", found[k]->file, found[k]->stmt->pos.line);
@@ -787,7 +797,7 @@ private:
                              "one of them",
                              joined(s.target), t_.name, rule, lines));
         }
-        if (s.body) found.front()->amends.push_back(Use{rule, &s, file_, scope, presets});
+        found.front()->amends.push_back(Use{rule, &s, file_, scope, presets, true});
     }
 
     // export env { NAME = "value"  LIST += ["entry"] } (DSL-016). ${root} is
@@ -989,8 +999,7 @@ private:
                 Scope rs = readScope(*st->value, in, name, type, &src);
                 // An unset address that no file block sets for src gives no value.
                 if (std::string a = addressRead(*st->value, in.scope); !a.empty() && !rs.Find(a)) continue;
-                fresh.pieces.push_back(Piece{st->op, eval(*st->value, rs, in.file), in.file, st->value->pos, false,
-                                             ValueOrigin{"use_block", {}, in.file, st->pos, false}});
+                fresh.pieces.push_back(Piece{st->op, eval(*st->value, rs, in.file), in.file, st->value->pos, false, blockOrigin(in, st->pos)});
             }
             earlier_ = nullptr;
             // += of a value only a file block sets appends to the default.
@@ -1367,7 +1376,7 @@ private:
         for (const auto& [field, v] : bound->second.entries) {
             if (!params.contains(field)) continue;
             any = true;
-            Piece piece{"+=", v, u.file, s.pos, false, ValueOrigin{"use_block", {}, u.file, s.pos, false}};
+            Piece piece{"+=", v, u.file, s.pos, false, blockOrigin(u, s.pos)};
             local[field].pieces.push_back(piece);
             sources_[field].block.push_back({nullptr, std::move(piece)});
             blockPos_.try_emplace(field, u.file, s.pos);
@@ -1713,6 +1722,13 @@ private:
         }
     }
 
+    // Where a value set in a use block came from, for jolt inspect: the use
+    // block, or the override whose use block it is (ENGINE-009, DSL-028).
+    ValueOrigin blockOrigin(const Use& b, Pos pos) const {
+        if (b.override_) return ValueOrigin{"override", t_.name, b.file, pos, false};
+        return ValueOrigin{"use_block", {}, b.file, pos, false};
+    }
+
     // A use line's block, if it has one, then the use blocks of the task's
     // overrides for it (DSL-028), which apply as if written at its end.
     static std::vector<const Use*> blocksOf(const Use& u) {
@@ -1886,7 +1902,7 @@ private:
                 // Its value is read when the param is filled, with the
                 // params before it in scope for a default it reads (DSL-008).
                 pending[name].push_back(Pending{local[name].pieces.size(), &s, in});
-                local[name].pieces.push_back(Piece{s.op, Value(), b.file, s.value->pos, false, ValueOrigin{"use_block", {}, b.file, s.pos, false}});
+                local[name].pieces.push_back(Piece{s.op, Value(), b.file, s.value->pos, false, blockOrigin(b, s.pos)});
                 blockPos_.try_emplace(name, b.file, s.pos);
             }
         }

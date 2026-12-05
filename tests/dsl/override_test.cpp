@@ -112,15 +112,32 @@ TEST(DSL028, OverrideFollowedByAnythingButTaskSaysOverrideTaskIsWhatThereIs) {
 TEST(DSL028, AnOverrideHoldsOnlyValuesRequiresUsePresetLinesAndUseRuleLines) {
     for (const char* stmt : {"param debug: bool = false", "env = [\"CC\"]", "export headers { incpaths = [\"include\"] }",
                                      "file \"*.c\" { cxx.defines += [\"X\"] }", "local = true", "use caps.network",
-                                     "use host.git", "use config.linux-amd64-gcc", "src = use rule.http.get",
-                                     "switch config.os {\n    default { cxx.defines += [\"X\"] }\n  }",
-                                     "resources { cpus = 2 }"}) {
+                                     "use host.git", "use config.linux-amd64-gcc", "src = use rule.http.get { strip = 1 }"}) {
         std::string e = overrideError(std::string("override task zlib {\n  ") + stmt + "\n}\n");
         EXPECT_NE(e.find("app/jolt.build:2:3:"), std::string::npos) << stmt << "\n" << e;
         EXPECT_NE(e.find("the override of the task \"zlib\" can't hold"), std::string::npos) << stmt << "\n" << e;
     }
     EXPECT_NE(overrideError("override task zlib {\n  param debug: bool = false\n}\n").find("the param \"debug\""), std::string::npos);
     EXPECT_NE(overrideError("override task zlib {\n  use caps.network\n}\n").find("\"use caps.network\""), std::string::npos);
+}
+
+TEST(DSL028, AnOverrideMayHoldSwitchAndResourcesBlocks) {
+    auto os = overrides("override task zlib {\n  switch config.os {\n    case \"linux\" {\n      cmake.options += [\"L=1\"]\n      use preset.fast\n"
+                        "      use rule.cmake { shared = true }\n      requires += [app]\n    }\n    default {}\n  }\n  resources { cpus = 4 }\n}\n");
+    EXPECT_EQ(os.size(), 1u);
+    // A switch's cases hold only what an override may hold.
+    std::string e = overrideError("override task zlib {\n  switch config.os {\n    case \"linux\" {\n      env = [\"CC\"]\n    }\n    default {}\n  }\n}\n");
+    EXPECT_NE(e.find("app/jolt.build:4:7:"), std::string::npos) << e;
+    EXPECT_NE(e.find("can't hold \"env =\""), std::string::npos) << e;
+}
+
+TEST(DSL028, AUseRuleLineWithoutABlockInAnOverrideIsAnError) {
+    std::string e = overrideError("override task zlib.src {\n  use rule.http.get\n}\n");
+    EXPECT_NE(e.find("app/jolt.build:2:3:"), std::string::npos) << e;
+    EXPECT_NE(e.find("\"use rule.http.get\" without a block"), std::string::npos) << e;
+    // Also in a switch's case.
+    e = overrideError("override task zlib.src {\n  switch config.os {\n    default { use rule.http.get }\n  }\n}\n");
+    EXPECT_NE(e.find("app/jolt.build:3:15:"), std::string::npos) << e;
 }
 
 TEST(DSL028, InheritOutsideAUseBlockOfAnOverrideIsAnError) {

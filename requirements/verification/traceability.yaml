@@ -2793,6 +2793,7 @@ requirements:
       - src/engine/session.hpp
       - src/engine/session.cpp
       - src/lsp/server.cpp
+      - src/cli/inspect.cpp
       - editors/vscode/syntaxes/jolt.tmLanguage.json
     evidence:
       - kind: acceptance
@@ -2801,6 +2802,12 @@ requirements:
         ref: tests/acceptance/override_test.cpp#OverrideTest.DSL028_S10_OverrideMustNameTheKindOfDefinitionItAmends
       - kind: acceptance
         ref: tests/acceptance/override_test.cpp#OverrideTest.DSL028
+      - kind: acceptance
+        ref: tests/acceptance/override_test.cpp#OverrideTest.DSL028_S11_ASwitchInAnOverrideSetsAValuePerConfiguration
+      - kind: acceptance
+        ref: tests/acceptance/inspect_test.cpp#InspectTest.DSL028_S12_JoltInspectNamesAnOverrideAsTheOriginOfAValue
+      - kind: acceptance
+        ref: tests/acceptance/override_test.cpp#OverrideTest.DSL028_S13_AUseLineWithoutABlockInAnOverrideIsAnError
       - kind: unit
         ref: tests/dsl/override_test.cpp#DSL028
       - kind: unit

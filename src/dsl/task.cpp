@@ -370,23 +370,43 @@ std::variant<std::vector<OverrideDef>, Error> CollectOverrides(std::shared_ptr<c
                          s.label ? std::format("override task names a task by its name, as requires does, not \"{}\"", FormatExpr(*s.label))
                                  : std::string("override task needs the task it amends: override task <task> { ... }")};
         }
-        // Values, requires, use preset lines and the task's rules' use lines
-        // and blocks; the use lines' rules are checked against the task's
-        // when it is evaluated.
-        for (const auto& b : s.body->stmts) {
-            bool allowed = false;
-            if (b.kind == Stmt::Kind::assign) {
-                const std::string target = dotted(b.target);
-                allowed = b.type.name.empty() && (b.op == "=" || b.op == "+=") && target != "env" && target != "local";
-            } else if (b.kind == Stmt::Kind::use) {
-                allowed = UsedPreset(b) || (b.result.empty() && b.target.size() >= 2 && b.target[0] == "rule");
+        // Values, requires, use preset lines, use blocks of the task's rules,
+        // resources blocks, and switch blocks whose cases hold only these;
+        // the use blocks' rules are checked against the task's when it is
+        // evaluated.
+        std::function<std::optional<Error>(const std::vector<Stmt>&)> check = [&](const std::vector<Stmt>& stmts) -> std::optional<Error> {
+            for (const auto& b : stmts) {
+                bool allowed = false;
+                if (b.kind == Stmt::Kind::assign) {
+                    const std::string target = dotted(b.target);
+                    allowed = b.type.name.empty() && (b.op == "=" || b.op == "+=") && target != "env" && target != "local";
+                } else if (b.kind == Stmt::Kind::use) {
+                    const bool rule = b.result.empty() && b.target.size() >= 2 && b.target[0] == "rule";
+                    // A use line without a block would change nothing.
+                    if (rule && !b.body) {
+                        return Error{f->path, b.pos,
+                                     std::format("the override of the task \"{}\" can't hold \"use {}\" without a block: it would change nothing; an "
+                                                 "override amends a rule the task uses with a use block, as use {} {{ ... }}",
+                                                 name, dotted(b.target), dotted(b.target))};
+                    }
+                    allowed = UsedPreset(b) || rule;
+                } else if (b.kind == Stmt::Kind::block && b.keyword == "resources") {
+                    allowed = true;  // DSL-014
+                } else if (b.kind == Stmt::Kind::switch_) {
+                    for (const auto& c : b.cases) {
+                        if (auto e = check(c.body.stmts)) return e;
+                    }
+                    allowed = true;  // DSL-013
+                }
+                if (allowed) continue;
+                return Error{f->path, b.pos,
+                             std::format("the override of the task \"{}\" can't hold {}: an override holds values, requires, use preset lines, use "
+                                         "blocks of the task's rules, resources blocks and switch blocks of these",
+                                         name, overrideStatement(b))};
             }
-            if (allowed) continue;
-            return Error{f->path, b.pos,
-                         std::format("the override of the task \"{}\" can't hold {}: an override holds values, requires, use preset lines and use "
-                                     "blocks of the task's rules",
-                                     name, overrideStatement(b))};
-        }
+            return std::nullopt;
+        };
+        if (auto e = check(s.body->stmts)) return *e;
         out.push_back(OverrideDef{name, f->path, s.pos, &s, f});
     }
     return out;

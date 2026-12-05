@@ -123,6 +123,7 @@ std::string originText(const dsl::ValueOrigin& o) {
     std::string s;
     if (o.kind == "default") s = "the param's default";
     else if (o.kind == "use_block") s = "the use block";
+    else if (o.kind == "override") s = std::format("the override of the task \"{}\"", o.name);  // DSL-028
     else if (o.kind == "provided") s = "the value provided by rule." + o.name;
     else s = std::format("{} \"{}\"", what.at(o.kind), o.name);
     s += std::format(" at {} line {}", o.file, o.pos.line);
