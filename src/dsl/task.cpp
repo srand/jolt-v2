@@ -1,5 +1,6 @@
 #include "dsl/task.hpp"
 
+#include "dsl/format.hpp"
 #include "dsl/lexer.hpp"
 
 #include <algorithm>
@@ -320,6 +321,86 @@ std::variant<std::vector<PresetDef>, Error> CollectPresets(std::shared_ptr<const
         out.push_back(PresetDef{name, f->path, s.pos, &s, f});
     }
     return out;
+}
+
+namespace {
+
+// A statement an override can't hold, for its error (DSL-028).
+std::string overrideStatement(const Stmt& s) {
+    switch (s.kind) {
+    case Stmt::Kind::assign:
+        if (!s.type.name.empty()) return std::format("the typed field \"{}: {}\"", dotted(s.target), s.type.name);
+        return std::format("\"{} {}\"", dotted(s.target), s.op);
+    case Stmt::Kind::use: return std::format("\"{}use {}\"", s.result.empty() ? "" : s.result + " = ", dotted(s.target));
+    case Stmt::Kind::param: return std::format("the param \"{}\"", s.name);
+    case Stmt::Kind::block: return std::format("the {} block", s.keyword);
+    case Stmt::Kind::inherit: return "\"inherit\" outside a use block";
+    case Stmt::Kind::switch_: return "the switch";
+    case Stmt::Kind::for_each: return "the for each loop";
+    case Stmt::Kind::tool: return std::format("the tool \"{}\"", s.name);
+    case Stmt::Kind::provides: return std::format("\"provides {}\"", s.name);
+    case Stmt::Kind::host: return std::format("the host \"{}\"", s.name);
+    }
+    return "this statement";
+}
+
+}  // namespace
+
+std::variant<std::vector<OverrideDef>, Error> CollectOverrides(std::shared_ptr<const File> f) {
+    std::vector<OverrideDef> out;
+    for (const auto& s : f->stmts) {
+        if (s.kind != Stmt::Kind::block || s.keyword != "override") continue;
+        std::string name = s.label ? dottedName(*s.label) : std::string();
+        // The word after override names the kind of definition it amends,
+        // and task is the only one.
+        if (s.name.empty() && s.label) {
+            return Error{f->path, s.pos,
+                         std::format("\"override {}\" doesn't name the kind of definition it amends: override task is what there is, as "
+                                     "override task {} {{ ... }}",
+                                     FormatExpr(*s.label), FormatExpr(*s.label))};
+        }
+        if (s.name != "task") {
+            return Error{f->path, s.pos,
+                         s.name.empty() ? std::string("override needs a task: override task is what there is, as override task <task> { ... }")
+                                        : std::format("there is no \"override {}\": override task is what there is, as override task <task> {{ ... }}",
+                                                      s.name)};
+        }
+        if (name.empty()) {
+            return Error{f->path, s.pos,
+                         s.label ? std::format("override task names a task by its name, as requires does, not \"{}\"", FormatExpr(*s.label))
+                                 : std::string("override task needs the task it amends: override task <task> { ... }")};
+        }
+        // Values, requires, use preset lines and the task's rules' use lines
+        // and blocks; the use lines' rules are checked against the task's
+        // when it is evaluated.
+        for (const auto& b : s.body->stmts) {
+            bool allowed = false;
+            if (b.kind == Stmt::Kind::assign) {
+                const std::string target = dotted(b.target);
+                allowed = b.type.name.empty() && (b.op == "=" || b.op == "+=") && target != "env" && target != "local";
+            } else if (b.kind == Stmt::Kind::use) {
+                allowed = UsedPreset(b) || (b.result.empty() && b.target.size() >= 2 && b.target[0] == "rule");
+            }
+            if (allowed) continue;
+            return Error{f->path, b.pos,
+                         std::format("the override of the task \"{}\" can't hold {}: an override holds values, requires, use preset lines and use "
+                                     "blocks of the task's rules",
+                                     name, overrideStatement(b))};
+        }
+        out.push_back(OverrideDef{name, f->path, s.pos, &s, f});
+    }
+    return out;
+}
+
+void Amend(TaskDef& t, const OverrideDef& o, std::function<std::optional<PresetDef>(const std::string&)> presets) {
+    if (t.parts.empty()) t.parts = PartsOf(t);
+    TaskPart p;
+    p.file = o.file;
+    for (const auto& s : o.stmt->body->stmts) p.stmts.push_back(&s);
+    p.override_ = true;
+    p.presets = std::move(presets);
+    t.parts.push_back(std::move(p));
+    t.keep.push_back(o.ast);
 }
 
 std::variant<std::vector<TaskDef>, Error> CollectTasks(std::shared_ptr<const File> f) {

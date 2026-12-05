@@ -388,6 +388,9 @@ struct Symbol {
 
 struct Symbols {
     std::vector<Symbol> tasks, rules, classes, configs, hosts, syslibs;  // each sorted by name
+    // The override task <task> blocks (DSL-028): each as the task it
+    // amends, at the override's location.
+    std::vector<Symbol> overrides;
 };
 
 struct CheckResult {

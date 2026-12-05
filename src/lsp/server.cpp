@@ -125,11 +125,14 @@ const engine::Symbol* find(const std::vector<engine::Symbol>& list, const std::s
 }
 
 // The task of this file whose definition is the last one at or above line
-// (1-based): the task block the line is in, if it is in one.
+// (1-based): the task block the line is in, if it is in one, or the task an
+// override block amends (DSL-028).
 const engine::Symbol* enclosingTask(const engine::Symbols& ys, const std::string& file, int line) {
     const engine::Symbol* best = nullptr;
-    for (const auto& t : ys.tasks) {
-        if (t.file == file && t.line <= line && (!best || t.line > best->line)) best = &t;
+    for (const auto* list : {&ys.tasks, &ys.overrides}) {
+        for (const auto& t : *list) {
+            if (t.file == file && t.line <= line && (!best || t.line > best->line)) best = &t;
+        }
     }
     return best;
 }

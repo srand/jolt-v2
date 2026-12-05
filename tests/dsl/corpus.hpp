@@ -155,6 +155,13 @@ task default { requires = [app] }
   }
 }
 )"},
+    {"app/jolt.build", R"(override task zlib.src {
+  http.url    = "https://example.org/zlib-1.3.1.tar.gz"
+  http.sha256 = "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23"
+}
+
+override task zlib { cmake.options += ["ZLIB_COMPAT=ON"] }
+)"},
 };
 
 }  // namespace jolt::dsl::corpus

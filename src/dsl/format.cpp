@@ -124,6 +124,7 @@ private:
         }
         case Stmt::Kind::block: {
             std::string head = s.keyword;
+            if (!s.name.empty()) head += " " + s.name;  // override task <task> (DSL-028)
             if (s.label) head += " " + expr(*s.label, level);
             if (s.base) head += " : " + expr(*s.base, level);
             return head + " " + body(*s.body, level);

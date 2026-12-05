@@ -483,6 +483,64 @@ TEST(IDE001, HoverShowsAShortParamInAUseBlock) {
     EXPECT_NE(md.find("param defines: list<string> = [] per_file"), std::string::npos) << md;
 }
 
+// An override block amends a task of an included workspace (DSL-028): its
+// task name goes to the task's definition, its statements complete the
+// task-scope addresses of the task's rules, and its errors are shown.
+namespace {
+
+// The workspace root includes pkgs, which defines zlib; the root's
+// app/jolt.build, whose text this returns, overrides it.
+std::string overrideWorkspace(const Workspace& ws) {
+    writeFile(filepath::Join(ws.root, "jolt.workspace").str(),
+              "workspace {\n  rules          = \"rules\"\n  default_config = linux-amd64-gcc\n  include        = [\"pkgs\"]\n}\n\n"
+              "config linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n}\n");
+    mkdirAll(filepath::Join(ws.root, "pkgs").str());
+    mkdirAll(filepath::Join(ws.root, "app").str());
+    writeFile(filepath::Join(ws.root, "pkgs", "jolt.workspace").str(), "workspace { default_config = linux-amd64-gcc }\n");
+    writeFile(filepath::Join(ws.root, "pkgs", "jolt.build").str(), "task zlib {\n  use rule.cxx.library\n  cxx.sources = [\"a.c\"]\n}\n");
+    return "task app {\n  requires = [zlib]\n}\n\noverride task zlib {\n  \n}\n";
+}
+
+}  // namespace
+
+TEST(IDE001, DSL028_GoToTheDefinitionOfAnOverriddenTask) {
+    Workspace ws;
+    std::string text = overrideWorkspace(ws);
+    jolt::lsp::Server s;
+    std::string uri = ws.uri("app/jolt.build");
+    s.Handle(open(uri, text));
+    auto out = s.Handle(at("textDocument/definition", 9, uri, 4, 16));
+    ASSERT_EQ(out.size(), 1u);
+    const auto& loc = out[0]["result"];
+    ASSERT_TRUE(loc.IsObject());
+    EXPECT_EQ(std::string(loc["uri"].AsString()), ws.uri("pkgs/jolt.build"));
+    EXPECT_EQ(loc["range"]["start"]["line"].AsNumber(), 0);
+}
+
+TEST(IDE001, DSL028_TheTasksRuleParamsAreCompletedInAnOverride) {
+    Workspace ws;
+    std::string text = overrideWorkspace(ws);
+    jolt::lsp::Server s;
+    std::string uri = ws.uri("app/jolt.build");
+    s.Handle(open(uri, text));
+    auto out = s.Handle(at("textDocument/completion", 10, uri, 5, 2));
+    auto ls = labels(out[0]["result"]);
+    EXPECT_NE(std::find(ls.begin(), ls.end(), "cxx.defines"), ls.end());
+    EXPECT_NE(std::find(ls.begin(), ls.end(), "cxx.sources"), ls.end());
+}
+
+TEST(IDE001, DSL028_AnOverridesErrorsAreShown) {
+    Workspace ws;
+    overrideWorkspace(ws);
+    jolt::lsp::Server s;
+    std::string uri = ws.uri("app/jolt.build");
+    auto out = s.Handle(open(uri, "task app {\n  requires = [zlib]\n}\n\noverride task zlib {\n  cxx.defnes += [\"X\"]\n}\n"));
+    ASSERT_EQ(out.size(), 1u);
+    std::string diags;
+    for (const auto& d : out[0]["params"]["diagnostics"].AsArray()) diags += std::string(d["message"].AsString()) + "\n";
+    EXPECT_NE(diags.find("cxx.defnes"), std::string::npos) << diags;
+}
+
 // A configuration's use preset line naming a preset that doesn't exist is
 // an error of jolt.workspace at that line (DSL-027 rule 9), also when the
 // default configuration isn't the one that has it.

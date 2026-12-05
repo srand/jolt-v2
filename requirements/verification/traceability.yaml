@@ -2781,6 +2781,30 @@ requirements:
         ref: tests/lsp/server_test.cpp#IDE001.DSL027_S09_AConfigurationsUnknownPresetIsShownAtItsUseLine
       - kind: unit
         ref: tests/dsl/config_preset_test.cpp#DSL027
+  - id: DSL-028
+    implementation:
+      - src/dsl/ast.hpp
+      - src/dsl/ast.cpp
+      - src/dsl/parser.cpp
+      - src/dsl/format.cpp
+      - src/dsl/task.hpp
+      - src/dsl/task.cpp
+      - src/dsl/rules.cpp
+      - src/engine/session.hpp
+      - src/engine/session.cpp
+      - src/lsp/server.cpp
+      - editors/vscode/syntaxes/jolt.tmLanguage.json
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/override_test.cpp#OverrideTest.DSL028_S0
+      - kind: acceptance
+        ref: tests/acceptance/override_test.cpp#OverrideTest.DSL028_S10_OverrideMustNameTheKindOfDefinitionItAmends
+      - kind: acceptance
+        ref: tests/acceptance/override_test.cpp#OverrideTest.DSL028
+      - kind: unit
+        ref: tests/dsl/override_test.cpp#DSL028
+      - kind: unit
+        ref: tests/lsp/server_test.cpp#IDE001.DSL028
   - id: PKGCONFIG-001
     implementation:
       - src/pkgconfig/pkgconfig.hpp

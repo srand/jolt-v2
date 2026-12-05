@@ -28,7 +28,7 @@ explains each part with examples.
 | File | Top-level blocks |
 | --- | --- |
 | `jolt.workspace` | `workspace { ... }` (exactly one), `config <name> { ... }` |
-| `jolt.build` | `task`, `component`, `preset` |
+| `jolt.build` | `task`, `component`, `preset`, `override task` |
 | `*.rules` | `rule`, `host`, `syslib`, `toolchain` |
 | `*.classes` | `class` |
 
@@ -39,6 +39,7 @@ explains each part with examples.
 | `task <name> { ... }` | `jolt.build`, class, component | Defines a task. In a class the name may use `${name}`; in a component it names a generated task to adjust. |
 | `task <name> : <base> { ... }` | `jolt.build` | Defines a task that inherits from `<base>`. |
 | `preset <name> { ... }` | `jolt.build` | Defines a preset. |
+| `override task <task> { ... }` | `jolt.build` | Amends a task of an included workspace, after its own body: values, `requires`, `use preset` lines and use blocks of the task's rules ([Overriding included tasks](../language/overrides.md)). |
 | `component <name> { ... }` | `jolt.build` | Defines a component. |
 | `rule <name> { ... }` | `*.rules` | Defines a rule, used as `rule.<name>`. |
 | `class <name> { ... }` | `*.classes` | Defines a class, used as `class.<name>`. |
@@ -51,7 +52,7 @@ explains each part with examples.
 | `<result> = use rule.<name> [{ ... }]` | task, switch case | Applies a rule and assigns it to a result: what the rule provides becomes the fields `<result>.<name>`, not task-scope values. |
 | `inherit none`, `inherit [<param>, ...]` | use block of `use rule.<name>` | Limits which task-scope values of the rule's family the block inherits; at most one per block. |
 | `use <result>` | use block of `use rule.<name>` | Appends each field of the result to the rule's param of the same name. |
-| `use preset.<name>` | task, preset, component, class task block, use block of `use rule.<name>` | Applies a preset; in a use block, to that rule only. |
+| `use preset.<name>` | task, preset, component, class task block, override, use block of `use rule.<name>` | Applies a preset; in a use block, to that rule only. |
 | `use class.<name> [{ ... }]` | component, class | Applies a class. |
 | `use config.<name>` | task (at most one, not in a switch) | Pins the task's configuration: its instances are always built in `<name>`. |
 | `use host.<name>` | rule, use block of `use rule.<name>` | Makes a host program available to the rule's jobs ([host programs](../rules/tools-and-hosts.md#host-programs)). |

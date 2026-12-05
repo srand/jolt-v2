@@ -7,6 +7,7 @@
 #include "dsl/eval.hpp"
 #include "dsl/value.hpp"
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -38,6 +39,17 @@ struct ClassParam {
     std::vector<ValuePiece> pieces;  // the component's, then its use blocks'
 };
 
+// A preset (DSL-020): preset <name> { ... } in a jolt.build, a group of
+// values that tasks apply with use preset.<name>. Its body holds only
+// assignments and use preset lines.
+struct PresetDef {
+    std::string name;
+    std::string file;
+    Pos pos;
+    const Stmt* stmt = nullptr;
+    std::shared_ptr<const File> ast;  // keeps stmt alive
+};
+
 // Statements of a task's body, written in one file. A task block has one
 // part; a task a component generates has the class's task block, with
 // ${name} and the class's params bound, and then the component's task and
@@ -54,6 +66,11 @@ struct TaskPart {
     std::string base_task;           // for those, the base task that has them (ENGINE-009)
     std::string class_name;          // the class whose task block they are (DSL-010, ENGINE-009)
     std::vector<Guard> guards;       // the cases of switches it is in, which must apply (DSL-013)
+    // An override's body (DSL-028), which applies after the task's own, and
+    // the presets of the override's workspace, which its use preset lines
+    // name (DSL-022).
+    bool override_ = false;
+    std::function<std::optional<PresetDef>(const std::string&)> presets{};
 };
 
 // A case of a switch in a class or a component, which must apply for what
@@ -87,16 +104,26 @@ struct TaskDef {
     std::vector<Guard> guards;
 };
 
-// A preset (DSL-020): preset <name> { ... } in a jolt.build, a group of
-// values that tasks apply with use preset.<name>. Its body holds only
-// assignments and use preset lines.
-struct PresetDef {
-    std::string name;
+// override task <task> { ... } in a jolt.build (DSL-028): statements that
+// amend a task of a workspace the override's workspace includes.
+struct OverrideDef {
+    std::string task;
     std::string file;
     Pos pos;
     const Stmt* stmt = nullptr;
     std::shared_ptr<const File> ast;  // keeps stmt alive
 };
+
+// The override blocks of a parsed jolt.build, or the error for one that
+// doesn't name a task with override task <task>, or for a statement an
+// override can't hold: anything but values, requires, use preset lines and
+// use rule.<name> lines and blocks (DSL-028).
+std::variant<std::vector<OverrideDef>, Error> CollectOverrides(std::shared_ptr<const File> f);
+
+// Adds an override's body to the task, after its body and the overrides
+// added before it; its use preset lines name the presets that presets finds
+// (DSL-028).
+void Amend(TaskDef& t, const OverrideDef& o, std::function<std::optional<PresetDef>(const std::string&)> presets);
 
 // The preset blocks of a parsed jolt.build, their bodies checked.
 std::variant<std::vector<PresetDef>, Error> CollectPresets(std::shared_ptr<const File> f);

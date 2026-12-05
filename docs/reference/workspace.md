@@ -174,6 +174,9 @@ workspace {
   entries.
 - Its artifacts go to `.jolt/out` of the workspace root; its own `.jolt`
   is neither read nor written.
+- Your recipes can amend its tasks with `override task <task> { ... }`,
+  for example to download another version of a package, without changing
+  its recipes ([Overriding included tasks](../language/overrides.md)).
 
 An include entry is an error, naming its file and line, if the directory
 doesn't exist, holds no `jolt.workspace`, lies outside the workspace root

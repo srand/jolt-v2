@@ -93,7 +93,7 @@ TEST(DSL001, ClassBlocksBelongInClassesFiles) {
 
 TEST(DSL001, OtherTopLevelStatementsAreRefusedInRecipes) {
     auto e = error("app/jolt.build", "x = 1\n");
-    EXPECT_NE(e.message.find("only task, component and preset blocks"), std::string::npos) << e.message;  // DSL-020
+    EXPECT_NE(e.message.find("only task, component, preset and override blocks"), std::string::npos) << e.message;  // DSL-020, DSL-028
 }
 
 TEST(DSL001, RulesMayBeDefinedInRulesFiles) {

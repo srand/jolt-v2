@@ -261,7 +261,18 @@ private:
         // digit, so that the error names it and the part.
         const bool definition = s.keyword == "task" || s.keyword == "preset" || s.keyword == "rule" || s.keyword == "class" ||
                                 s.keyword == "component" || s.keyword == "config";
-        if ((at(Tok::ident) || (definition && at(Tok::integer))) && !peek().newline_before) {
+        if (s.keyword == "override" && (at(Tok::ident) || at(Tok::integer)) && !peek().newline_before) {
+            // override task <task> { ... } (DSL-028): the word after override
+            // names the kind of definition it amends, kept in name, which
+            // evaluation checks; override <name> { ... } names none.
+            ExprPtr first = parseDottedName(true);
+            if ((at(Tok::ident) || at(Tok::integer)) && !peek().newline_before) {
+                s.name = dottedText(*first);
+                s.label = parseDottedName(true);
+            } else {
+                s.label = std::move(first);
+            }
+        } else if ((at(Tok::ident) || (definition && at(Tok::integer))) && !peek().newline_before) {
             s.label = parseDottedName(definition);
             // task <name> : <base> { ... } (DSL-019), and
             // toolchain <name> : <base> { ... } (DSL-023).
@@ -278,6 +289,12 @@ private:
         }
         s.body = parseBody(s.keyword);
         return s;
+    }
+
+    // The text of a dotted name as written, as zlib.src.
+    static std::string dottedText(const Expr& e) {
+        if (e.kind == Expr::Kind::member) return dottedText(*e.args[0]) + "." + e.text;
+        return e.text;
     }
 
     // name or a.b.c, where each part may be a pattern such as ${name}.
@@ -903,18 +920,20 @@ private:
     }
 };
 
-// A jolt.build file may contain task, component and preset blocks only
-// (DSL-001, DSL-020).
+// A jolt.build file may contain task, component, preset and override
+// blocks only (DSL-001, DSL-020, DSL-028).
 std::optional<SyntaxError> checkBuildFile(const File& f) {
     for (const auto& s : f.stmts) {
-        if (s.kind == Stmt::Kind::block && (s.keyword == "task" || s.keyword == "component" || s.keyword == "preset")) continue;
+        if (s.kind == Stmt::Kind::block && (s.keyword == "task" || s.keyword == "component" || s.keyword == "preset" || s.keyword == "override")) {
+            continue;
+        }
         std::string msg;
         if (s.kind == Stmt::Kind::block && s.keyword == "rule") {
             msg = "rules belong in a .rules file, not in a jolt.build file";
         } else if (s.kind == Stmt::Kind::block && s.keyword == "class") {
             msg = "classes belong in a .classes file, not in a jolt.build file";
         } else {
-            msg = "a jolt.build file may contain only task, component and preset blocks";
+            msg = "a jolt.build file may contain only task, component, preset and override blocks";
         }
         return SyntaxError{f.path, s.pos, msg};
     }

@@ -51,6 +51,7 @@
 #include <mutex>
 #include <random>
 #include <set>
+#include <tuple>
 
 namespace jolt::engine {
 
@@ -254,6 +255,20 @@ public:
                 }
             }
             out.tasks.push_back(std::move(y));
+        }
+        // Each override, as the task it amends at the override's location
+        // (DSL-028).
+        for (const auto& [ws, scope] : overrides_) {
+            for (const auto& [name, o] : scope) {
+                auto it = std::lower_bound(out.tasks.begin(), out.tasks.end(), name, [](const Symbol& y, const std::string& n) { return y.name < n; });
+                Symbol y = it != out.tasks.end() && it->name == name ? *it : Symbol{};
+                y.name = name;
+                y.file = o.file;
+                y.line = o.pos.line;
+                y.col = o.pos.col;
+                y.doc = docOf(o.stmt);
+                out.overrides.push_back(std::move(y));
+            }
         }
         std::set<std::string> builtins;
         for (const auto& [name, text] : builtin::RuleFiles()) builtins.insert(name);
@@ -863,6 +878,13 @@ private:
     Scoped<dsl::ClassDef> classes_;  // DSL-010
     std::map<std::string, dsl::TaskDef> tasks_;  // across every workspace (DSL-004, DSL-022)
     Scoped<dsl::PresetDef> presets_;  // DSL-020
+    // The overrides of tasks (DSL-028), by the workspace whose recipe holds
+    // them and the task they amend.
+    Scoped<dsl::OverrideDef> overrides_;
+    // The workspace that includes each included workspace, by directory
+    // (DSL-022): includes form a tree, the workspace root at its top.
+    std::map<std::string, std::string> includer_;
+    std::atomic<bool> overrideCheck_{false};  // addOverrideCheck added its job
     Scoped<dsl::RuleDef> rules_;
     // The task-scope addresses that any rule declares or any task's use
     // blocks read, once every recipe has been parsed (declaredAnywhere).
@@ -1998,6 +2020,12 @@ private:
             auto presets = dsl::CollectPresets(file);
             if (auto* e = std::get_if<dsl::Error>(&presets)) return e->String();
             if (auto e = registerPresets(std::move(std::get<std::vector<dsl::PresetDef>>(presets)), ws)) return e;
+            auto overrides = dsl::CollectOverrides(file);
+            if (auto* e = std::get_if<dsl::Error>(&overrides)) return e->String();
+            if (auto& os = std::get<std::vector<dsl::OverrideDef>>(overrides); !os.empty()) {
+                if (!overrideCheck_.exchange(true)) addOverrideCheck(ctx);
+                if (auto e = registerOverrides(std::move(os), ws)) return e;
+            }
             // Its components' tasks, once the classes they use are parsed (DSL-010).
             auto components = dsl::CollectComponents(file);
             if (auto* e = std::get_if<dsl::Error>(&components)) return e->String();
@@ -2115,6 +2143,90 @@ private:
         return std::nullopt;
     }
 
+    // A workspace has at most one override of a task (DSL-028).
+    JobError registerOverrides(std::vector<dsl::OverrideDef> overrides, const std::string& ws) {
+        std::lock_guard lock(mu_);
+        auto& scope = overrides_[ws];
+        for (auto& o : overrides) {
+            if (auto it = scope.find(o.task); it != scope.end()) {
+                const auto& a = it->second.file < o.file || (it->second.file == o.file && it->second.pos.line < o.pos.line) ? it->second : o;
+                const auto& b = &a == &it->second ? o : it->second;
+                return std::format("{}:{}:{}: the task \"{}\" is overridden twice in one workspace: at {} line {} and {} line {}; a workspace has one "
+                                   "override of a task",
+                                   b.file, b.pos.line, b.pos.col, o.task, a.file, a.pos.line, b.file, b.pos.line);
+            }
+            scope.emplace(o.task, std::move(o));
+        }
+        changed_.Broadcast();
+        return std::nullopt;
+    }
+
+    // The jolt.workspace of the workspace in directory ws, for messages.
+    static std::string workspaceFile(const std::string& ws) { return ws.empty() ? std::string("jolt.workspace") : ws + "/jolt.workspace"; }
+
+    // Whether the workspace ws includes the workspace in, directly or
+    // through other included workspaces (DSL-022).
+    bool includes(const std::string& ws, const std::string& in) const {
+        for (auto it = includer_.find(in); it != includer_.end(); it = includer_.find(it->second)) {
+            if (it->second == ws) return true;
+        }
+        return false;
+    }
+
+    // The task amended by the overrides of the workspaces that include its
+    // workspace, nearest first, the workspace root's last (DSL-028). With
+    // mu_ held, once every recipe is parsed.
+    dsl::TaskDef amended(const dsl::TaskDef& def) {
+        dsl::TaskDef out = def;
+        if (overrides_.empty()) return out;
+        for (auto it = includer_.find(wsOf(def.file)); it != includer_.end(); it = includer_.find(it->second)) {
+            const std::string& ws = it->second;
+            const dsl::OverrideDef* o = nullptr;
+            if (auto s = overrides_.find(ws); s != overrides_.end()) {
+                if (auto t = s->second.find(def.name); t != s->second.end()) o = &t->second;
+            }
+            if (!o) continue;
+            dsl::Amend(out, *o, [this, ws](const std::string& n) { return waitFor(presets_, ws, n); });
+        }
+        return out;
+    }
+
+    // Checks every override once every recipe is parsed (DSL-028): its task
+    // exists, and is a task of a workspace its workspace includes. The first
+    // error in the order of the overrides' files and lines. Added with the
+    // first override found.
+    void addOverrideCheck(JobContext& ctx) {
+        ctx.build().Add(JobSpec{"check", "overrides", {}, [this](JobContext&) -> JobError {
+            std::lock_guard lock(mu_);
+            while (parsing_ > 0 || expanding_ > 0) changed_.Wait();
+            std::vector<const dsl::OverrideDef*> all;
+            for (const auto& [ws, scope] : overrides_) {
+                for (const auto& [name, o] : scope) all.push_back(&o);
+            }
+            std::sort(all.begin(), all.end(), [](const dsl::OverrideDef* a, const dsl::OverrideDef* b) {
+                return std::tie(a->file, a->pos.line, a->pos.col) < std::tie(b->file, b->pos.line, b->pos.col);
+            });
+            for (const dsl::OverrideDef* o : all) {
+                const std::string ws = wsOf(o->file);
+                auto at = [&](const std::string& msg) { return std::format("{}:{}:{}: {}", o->file, o->pos.line, o->pos.col, msg); };
+                auto it = tasks_.find(o->task);
+                if (it == tasks_.end()) return at(std::format("there is no task named \"{}\" to override", o->task));
+                const std::string tws = wsOf(it->second.file);
+                if (tws == ws) {
+                    return at(std::format("the task \"{}\" at {} is a task of this override's own workspace: change the task itself; override amends "
+                                          "a task of an included workspace",
+                                          o->task, definedAt(it->second)));
+                }
+                if (!includes(ws, tws)) {
+                    return at(std::format("the task \"{}\" at {} is a task of the workspace of {}, which this override's workspace ({}) doesn't "
+                                          "include; a workspace overrides tasks of the workspaces it includes",
+                                          o->task, definedAt(it->second), workspaceFile(tws), workspaceFile(ws)));
+                }
+            }
+            return std::nullopt;
+        }});
+    }
+
     // Registers the classes of a *.classes file of the workspace ws's rules
     // directory (DSL-010, DSL-022).
     JobError registerClasses(std::shared_ptr<const dsl::File> file, const std::string& ws) {
@@ -2199,6 +2311,7 @@ private:
                     auto loaded = includedSettings(rel);
                     if (auto* e = std::get_if<std::string>(&loaded)) return *e;
                     workspaces_.push_back(Workspace{rel, std::get<dsl::WorkspaceSettings>(loaded), true, inc.url, rel});
+                    includer_[rel] = wdir;  // DSL-028
                     continue;
                 }
                 // Where it is, after symbolic links are resolved.
@@ -2240,6 +2353,7 @@ private:
                 if (auto* e = std::get_if<std::string>(&loaded)) return *e;
                 // A directory of a remote workspace is remote too (DSL-024).
                 workspaces_.push_back(Workspace{rel, std::get<dsl::WorkspaceSettings>(loaded), parent.remote, parent.url, parent.remote_root});
+                includer_[rel] = wdir;  // DSL-028
             }
         }
         return std::nullopt;
@@ -2592,8 +2706,11 @@ private:
         for (;;) {
             bool done = parsing_ == 0 && expanding_ == 0;
             // A remote include's task, once no recipe that may replace it
-            // is left (DSL-024).
-            if (auto it = tasks_.find(name); it != tasks_.end() && (done || !remoteOf(it->second.file))) return it->second;
+            // is left (DSL-024); an included workspace's, once no recipe
+            // that may override it is left (DSL-028).
+            if (auto it = tasks_.find(name); it != tasks_.end() && (done || (!remoteOf(it->second.file) && wsOf(it->second.file).empty()))) {
+                return amended(it->second);
+            }
             if (done) return std::nullopt;
             changed_.Wait();
         }
@@ -2952,6 +3069,12 @@ private:
                 while (parsing_ > 0 || expanding_ > 0) changed_.Wait();
                 for (const auto& [name, def] : tasks_) {
                     if (def.file == *check_ && def.origin.empty()) names.push_back(name);
+                }
+                // And the tasks its overrides amend (DSL-028).
+                for (const auto& [ws, scope] : overrides_) {
+                    for (const auto& [name, o] : scope) {
+                        if (o.file == *check_ && tasks_.contains(name) && std::find(names.begin(), names.end(), name) == names.end()) names.push_back(name);
+                    }
                 }
             }
             auto cfg = config(std::nullopt);

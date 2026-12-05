@@ -58,6 +58,15 @@
     "block": {
       "patterns": [
         {
+          "comment": "override task <task>: an override of a task of an included workspace (DSL-028)",
+          "match": "^\\s*(override)\\s+(task)\\s+([A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*(?![A-Za-z0-9_\\-]))?",
+          "captures": {
+            "1": { "name": "keyword.other.declaration.jolt" },
+            "2": { "name": "keyword.other.declaration.jolt" },
+            "3": { "name": "entity.name.type.jolt" }
+          }
+        },
+        {
           "comment": "task, rule, class, component and preset names: parts of letters, digits and _ joined by '.', each starting with a letter or _ (DSL-004)",
           "match": "^\\s*(task|rule|class|component|preset)\\s+([A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*(?![A-Za-z0-9_\\-]))?",
           "captures": {
