@@ -1,0 +1,94 @@
+// Detecting a job's sandbox violations on Linux (SANDBOX-001 rules 6 to 8,
+// ADR-0008): a seccomp filter that sends the job's path and network calls
+// to the sandbox's PID 1, which checks them and lets each go ahead, so that
+// the kernel's mount and network namespaces still decide what the job
+// gets; and a DNS server on the job's loopback that answers every query
+// REFUSED. What they find is written to a report the client reads.
+#pragma once
+
+#include "sandbox/sandbox.hpp"
+
+#include <gopp/sys/unix.hpp>
+
+#include <functional>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace jolt::sandbox::seccomp {
+
+// The filter for a job's command: the path calls (the open, stat, access,
+// exec, readlink, xattr, link, rename, unlink and mkdir families, and the
+// other calls that change a file by its path) and, unless it has the
+// machine's network, connect, sendto, sendmsg and sendmmsg go to the
+// listener; io_uring_setup and open_by_handle_at, which would get past the
+// filter, fail with ENOSYS, as does every call of another architecture's
+// ABI; the rest are allowed.
+std::vector<gopp::unix::SockFilter> Program(bool network);
+
+// One line of the report per violation, and back.
+std::string Encode(const Violation& v);
+std::vector<Violation> Decode(std::string_view report);
+
+// The paths a job may write (SANDBOX-001 rule 4, SANDBOX-002): those below
+// one of these, cleaned and absolute; /proc, the job's own, among them.
+std::vector<std::string> WritablePaths(const Spec& s);
+
+// The supervisor, in the sandbox's PID 1, whose root is the job's: it
+// answers each notification of the listener, recording the violations it
+// shows (record is called once per distinct violation).
+class Supervisor {
+public:
+    // hostRoot: a descriptor of the root of the machine's file system as
+    // the client sees it (an image's root, for a job in one), which is
+    // where a path the job can't see is looked up to tell whether it
+    // exists outside the sandbox.
+    Supervisor(int listener, int hostRoot, std::vector<std::string> writable, std::function<void(const Violation&)> record);
+
+    int Listener() const { return listener_; }
+    // Receives one notification and answers it; false once the listener
+    // has no more processes to hear from.
+    bool Handle();
+    // The number of notifications answered.
+    long Count() const { return count_; }
+
+private:
+    struct Use;
+    void check(int pid, const Use& u);
+    void report(std::string access, std::string target);
+    bool writable(const std::string& path) const;
+    void checkAddress(int pid, gopp::uint64 addr, gopp::uint64 len);
+    void checkMsghdr(int pid, gopp::uint64 msg);
+
+    int listener_;
+    int hostRoot_;
+    std::vector<std::string> writable_;
+    std::function<void(const Violation&)> record_;
+    std::set<std::pair<std::string, std::string>> seen_;
+    long count_ = 0;
+};
+
+// The DNS server of a job without the machine's network: UDP on
+// 127.0.0.1:53 and [::1]:53 of its private loopback, where the C library
+// sends its queries when there is no /etc/resolv.conf. Each queried name
+// is recorded, and every query is answered REFUSED.
+class DnsTrap {
+public:
+    explicit DnsTrap(std::function<void(const Violation&)> record);
+    ~DnsTrap();
+    // Binds its sockets; an error if neither could be bound.
+    std::optional<std::string> Open();
+    const std::vector<int>& Fds() const { return fds_; }
+    // Reads one query from fd, which poll said is readable, and answers it.
+    void Handle(int fd);
+
+private:
+    std::function<void(const Violation&)> record_;
+    std::set<std::string> seen_;
+    std::vector<int> fds_;
+};
+
+}  // namespace jolt::sandbox::seccomp

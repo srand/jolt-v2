@@ -83,13 +83,34 @@ struct Spec {
 // exist on this machine, and the files their symbolic links name.
 std::vector<std::string> NetworkFiles();
 
+// Something a job tried that breaks a sandbox rule (SANDBOX-001 rules 6
+// and 8): the access "read", "list", "execute" or "write" of a path that
+// exists outside what the job may read, or anywhere outside what it may
+// write; "connect" to an address other than its loopback, ip:port; or
+// "lookup" of a host name.
+struct Violation {
+    std::string access;
+    std::string target;
+    friend bool operator==(const Violation&, const Violation&) = default;
+};
+
 struct Result {
     int exit_code = 0;       // the command's, or 128 + signal
     std::string output;      // stdout and stderr, interleaved as written
     std::optional<std::string> error;  // the sandbox couldn't be set up; the command didn't run
     bool timed_out = false;  // stopped for its time limit (SANDBOX-003)
     bool cancelled = false;  // stopped through Spec::cancel
+    // What the command tried that breaks a sandbox rule, in the order it
+    // tried it, each once: the job fails even if the command exited with 0
+    // (SANDBOX-001). On Linux, outside an image's root, also a command that
+    // isn't on the job's PATH but is on the machine's: "execute" its path.
+    std::vector<Violation> violations;
 };
+
+// The error that names a job's violations (SANDBOX-001 rules 6 and 8):
+// "the sandbox forbids what it tried: read <path>, write <path>, connect
+// to <address>, look up <name>".
+std::string ViolationsText(const std::vector<Violation>& violations);
 
 // Whether this machine can set up the sandbox; the reason if not (ADR-0008:
 // jobs never run without one). Runs Probe once per process and keeps the

@@ -25,6 +25,8 @@
 #include <gopp/syscall.hpp>
 #include <gopp/time.hpp>
 
+#include <sys/syscall.h>  // SYS_io_uring_setup
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -279,6 +281,41 @@ int run(const std::vector<std::string>& a) {
         auto [data, err] = os::ReadFile(a[1]);
         if (err) return fail(a[1], err);
         out(gopp::asStringView(data));
+        return 0;
+    }
+    if (cmd == "try-read") {
+        need(2);
+        auto [data, err] = os::ReadFile(a[1]);
+        out(err ? "error: " + why(err) + "\n" : std::string("read\n"));
+        return 0;
+    }
+    if (cmd == "try-list") {
+        need(2);
+        auto [entries, err] = os::ReadDir(a[1]);
+        out(err ? "error: " + why(err) + "\n" : std::format("{} entries\n", entries.size()));
+        return 0;
+    }
+    if (cmd == "try-exec") {
+        need(2);
+        std::vector<gopp::string> args;
+        for (std::size_t k = 2; k < a.size(); ++k) args.push_back(gopp::string(a[k]));
+        auto c = gopp::os::exec::Command(a[1], args);
+        gopp::error err = c->Run();
+        out(err ? "error: " + err.Error().str() + "\n" : std::string("ran\n"));
+        return 0;
+    }
+    if (cmd == "uring-setup") {
+        // io_uring_setup(2) with one entry and no flags.
+        std::array<gopp::byte, 120> params{};
+        auto [fd, r2, err] = gopp::unix::Syscall(SYS_io_uring_setup, 1, reinterpret_cast<gopp::uintptr>(params.data()), 0);
+        if (!err) gopp::unix::Close(static_cast<int>(fd));
+        out(!err ? std::string("ok\n") : err == gopp::unix::ENOSYS_ ? std::string("ENOSYS\n") : "error: " + why(err) + "\n");
+        return 0;
+    }
+    if (cmd == "lookup") {
+        need(2);
+        auto [addrs, err] = gopp::net::LookupHost(a[1]);
+        out(err ? "error: " + err.Error().str() + "\n" : std::format("{} addresses\n", addrs.size()));
         return 0;
     }
     if (cmd == "exit") {

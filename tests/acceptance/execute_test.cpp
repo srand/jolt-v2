@@ -60,6 +60,24 @@ rule forgetful {
   export out { files = outputs("") }
 }
 
+rule peek {
+  use host.sh
+  job {
+    outputs = ["out.txt"]
+    run     = ["${host.sh}", "-c", "read l < secret.txt 2>/dev/null; echo ok > ${out}/out.txt; exit 0"]
+  }
+  export out { files = outputs(".txt") }
+}
+
+rule scribble {
+  use host.sh
+  job {
+    outputs = ["out.txt"]
+    run     = ["${host.sh}", "-c", "echo x > generated.h 2>/dev/null; echo ok > ${out}/out.txt; exit 0"]
+  }
+  export out { files = outputs(".txt") }
+}
+
 rule undeclared {
   use host.sh
   job {
@@ -190,4 +208,39 @@ TEST_F(ExecuteTest, ENGINE004_JoltOutHoldsOnlyTheLatestBuildsRequests) {
     ASSERT_EQ(run({"other"}).exit_code, 0) << printed;
     EXPECT_FALSE(Exists(Join(ws, ".jolt/out/linux-amd64-gcc/gen")));
     EXPECT_TRUE(Exists(Join(ws, ".jolt/out/linux-amd64-gcc/other/out/out.txt")));
+}
+
+TEST_F(ExecuteTest, SANDBOX001_S02_ReadingAnExistingUndeclaredFileFailsTheJob) {
+    write("peek/jolt.build", "task peek {\n  use rule.peek\n}\n");
+    write("peek/secret.txt", "secret\n");
+    auto r = run({"peek"});
+    EXPECT_EQ(r.exit_code, 1) << printed;
+    const std::string e = errors(r);
+    EXPECT_NE(e.find("peek@linux-amd64-gcc job out.txt"), std::string::npos) << e;
+    EXPECT_NE(e.find("read " + Join(ws, "peek/secret.txt")), std::string::npos) << e;
+    // No artifact: its output isn't in .jolt/out, and the next build runs
+    // the job again (SANDBOX-001 rule 13).
+    EXPECT_FALSE(Exists(Join(ws, ".jolt/out/linux-amd64-gcc/peek/out/out.txt")));
+    r = run({"peek"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(printed.find("failed peek@linux-amd64-gcc job out.txt ("), std::string::npos) << printed;
+}
+
+TEST_F(ExecuteTest, SANDBOX001_S05_WritingOutsideTheOutputDirectoryFailsTheJob) {
+    write("scrib/jolt.build", "task scrib {\n  use rule.scribble\n}\n");
+    auto r = run({"scrib"});
+    EXPECT_EQ(r.exit_code, 1) << printed;
+    const std::string e = errors(r);
+    EXPECT_NE(e.find("scrib@linux-amd64-gcc job out.txt"), std::string::npos) << e;
+    EXPECT_NE(e.find("write " + Join(ws, "scrib/generated.h")), std::string::npos) << e;
+    EXPECT_FALSE(Exists(Join(ws, "scrib/generated.h")));
+}
+
+TEST_F(ExecuteTest, SANDBOX001_S06_RunningAnUndeclaredHostProgramFailsTheJob) {
+    auto cat = OnPath("cat");
+    if (!cat) GTEST_SKIP() << "no cat on PATH";
+    write("bad/jolt.build", "task bad {\n  use rule.undeclared\n}\n");
+    auto r = run({"bad"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("execute " + *cat), std::string::npos) << errors(r);
 }

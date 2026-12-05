@@ -8,6 +8,13 @@
 //   write [--append] [--sleep <s>] <path> <text>
 //                                  writes text and a newline, as a shell's > or >> would
 //   read <path>                    prints a file
+//   try-read <path>                tries to read a file; prints "read" or "error: <why>", and
+//                                  succeeds either way
+//   try-list <dir>                 as try-read, listing a directory: "<n> entries" or "error: <why>"
+//   try-exec <path> <args>...      as try-read, running a program: "ran" or "error: <why>"
+//   uring-setup                    prints "ok", "ENOSYS" or "error: <why>" of io_uring_setup(2)
+//   lookup <name>                  looks up a host name: "<n> addresses" or "error: <why>",
+//                                  and succeeds either way
 //   exit <out> <err> <code>        prints out to stdout, err to stderr, and exits with code
 //   env [<file>]                   prints the environment; creates file, empty, if given
 //   getenv <name> <file>           writes a variable's value, or "unset", to file

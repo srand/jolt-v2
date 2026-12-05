@@ -2,6 +2,7 @@
 #include "sandbox/sandbox.hpp"
 
 #include "sandbox/helper.hpp"
+#include "sandbox/seccomp.hpp"
 #include "sandbox/netserver.hpp"
 
 #include <gopp/os.hpp>
@@ -319,4 +320,155 @@ TEST_F(SandboxTest, SANDBOX004_WithNetworkEverythingElseStaysConfined) {
     // Without network, /etc/hosts holds only localhost (SANDBOX-002).
     r = run({"read", "/etc/hosts"});
     EXPECT_EQ(r.output, "127.0.0.1 localhost\n::1 localhost\n");
+}
+
+// ---- violations (SANDBOX-001 rules 6 to 8, ADR-0008)
+
+namespace {
+
+bool has(const Result& r, const std::string& access, const std::string& target) {
+    for (const auto& v : r.violations) {
+        if (v.access == access && v.target == target) return true;
+    }
+    return false;
+}
+
+std::string listed(const Result& r) {
+    std::string s;
+    for (const auto& v : r.violations) s += v.access + " " + v.target + "\n";
+    return s;
+}
+
+}  // namespace
+
+TEST_F(SandboxTest, SANDBOX001_S01_AJobThatStaysInsideItsSandboxBreaksNoRule) {
+    auto r = run({"copy", Join(dir, "ws/gen/in.txt"), Join(dir, "out/out.txt")});
+    EXPECT_EQ(r.exit_code, 0) << r.output;
+    EXPECT_TRUE(r.violations.empty()) << listed(r);
+    // Nor do its temp and home directories, /tmp and the devices.
+    for (std::vector<std::string> cmd : {std::vector<std::string>{"write", Join(dir, "tmp/t"), "x"},
+                                         std::vector<std::string>{"write", Join(dir, "home/h"), "x"},
+                                         std::vector<std::string>{"write", "/tmp/t2", "x"}, std::vector<std::string>{"devices"}}) {
+        r = run(cmd);
+        EXPECT_EQ(r.exit_code, 0) << r.output;
+        EXPECT_TRUE(r.violations.empty()) << cmd[0] << ": " << listed(r);
+    }
+}
+
+TEST_F(SandboxTest, SANDBOX001_S02_ReadingAnExistingUndeclaredFileIsAViolation) {
+    auto r = run({"try-read", Join(dir, "ws/gen/secret.txt")});
+    // The command ignored the error and exited with 0.
+    EXPECT_EQ(r.exit_code, 0) << r.output;
+    EXPECT_TRUE(r.output.starts_with("error: ")) << r.output;
+    EXPECT_TRUE(has(r, "read", Join(dir, "ws/gen/secret.txt"))) << listed(r);
+    // Relative to its working directory, as it named it.
+    Spec s = spec({"try-read", "../ws/gen/secret.txt"});
+    r = jolt::sandbox::Run(s);
+    EXPECT_TRUE(has(r, "read", Join(dir, "ws/gen/secret.txt"))) << listed(r);
+}
+
+TEST_F(SandboxTest, SANDBOX001_S03_CheckingWhetherAnUndeclaredFileExistsIsAViolation) {
+    auto r = run({"exists", Join(dir, "ws/gen/secret.txt")});
+    EXPECT_EQ(r.output, "missing\n");
+    EXPECT_TRUE(has(r, "read", Join(dir, "ws/gen/secret.txt"))) << listed(r);
+}
+
+TEST_F(SandboxTest, SANDBOX001_S04_ProbingAPathThatDoesntExistIsntAViolation) {
+    if (Exists("/opt/nothing-here")) GTEST_SKIP() << "/opt/nothing-here exists on this machine";
+    auto r = run({"try-read", "/opt/nothing-here/config"});
+    EXPECT_EQ(r.exit_code, 0) << r.output;
+    EXPECT_TRUE(r.violations.empty()) << listed(r);
+    // Nor in a directory of the workspace that the job doesn't see.
+    r = run({"exists", Join(dir, "ws/gen/no-such-file")});
+    EXPECT_TRUE(r.violations.empty()) << listed(r);
+}
+
+TEST_F(SandboxTest, SANDBOX001_S05_WritingOutsideTheOutputDirectoryIsAViolation) {
+    auto r = run({"write", Join(dir, "ws/gen/generated.h"), "x"});
+    EXPECT_NE(r.exit_code, 0);
+    EXPECT_TRUE(has(r, "write", Join(dir, "ws/gen/generated.h"))) << listed(r);
+    // A declared input too, which it may read.
+    r = run({"write", "--append", Join(dir, "ws/gen/in.txt"), "x"});
+    EXPECT_TRUE(has(r, "write", Join(dir, "ws/gen/in.txt"))) << listed(r);
+    // And where nothing exists at all.
+    r = run({"write", "/opt/nothing-here/x", "x"});
+    EXPECT_TRUE(has(r, "write", "/opt/nothing-here/x")) << listed(r);
+}
+
+TEST_F(SandboxTest, SANDBOX001_ListingAnExistingUndeclaredDirectoryIsAViolation) {
+    jolt::testing::MkdirAll(Join(dir, "ws/hidden"));
+    auto r = run({"try-list", Join(dir, "ws/hidden")});
+    EXPECT_EQ(r.exit_code, 0) << r.output;
+    EXPECT_TRUE(has(r, "list", Join(dir, "ws/hidden"))) << listed(r);
+}
+
+TEST_F(SandboxTest, SANDBOX001_S06_RunningAnUndeclaredHostProgramIsAViolation) {
+    auto sh = jolt::testing::OnPath("sh");
+    if (!sh) GTEST_SKIP() << "no sh on PATH";
+    // Named, as the job's command, and not on the job's PATH.
+    Spec s = spec({});
+    s.argv = {"sh", "-c", "echo hi"};
+    Result r = jolt::sandbox::Run(s);
+    EXPECT_TRUE(r.error);
+    EXPECT_TRUE(has(r, "execute", *sh)) << listed(r);
+    // By its path, from inside the sandbox.
+    r = run({"try-exec", *sh, "-c", "true"});
+    EXPECT_EQ(r.exit_code, 0) << r.output;
+    EXPECT_TRUE(has(r, "execute", *sh)) << listed(r);
+}
+
+TEST_F(SandboxTest, SANDBOX001_S07_ThePrivateLoopbackIsntAViolation) {
+    auto r = run({"connect", "127.0.0.1", "9"});
+    EXPECT_NE(r.output.find("refused"), std::string::npos) << r.output;
+    EXPECT_TRUE(r.violations.empty()) << listed(r);
+    r = run({"connect", "::1", "9"});
+    EXPECT_TRUE(r.violations.empty()) << listed(r);
+}
+
+TEST_F(SandboxTest, SANDBOX001_S08_ConnectingBeyondLoopbackIsAViolation) {
+    auto r = run({"connect", "93.184.216.34", "443"});
+    EXPECT_NE(r.exit_code, 0);
+    EXPECT_TRUE(has(r, "connect", "93.184.216.34:443")) << listed(r);
+    r = run({"connect", "2001:db8::1", "443"});
+    EXPECT_TRUE(has(r, "connect", "[2001:db8::1]:443")) << listed(r);
+}
+
+TEST_F(SandboxTest, SANDBOX001_S08_LookingUpAHostNameIsAViolation) {
+    auto r = run({"lookup", "example.com"});
+    EXPECT_EQ(r.exit_code, 0) << r.output;
+    EXPECT_TRUE(r.output.starts_with("error: ")) << r.output;
+    EXPECT_TRUE(has(r, "lookup", "example.com")) << listed(r);
+}
+
+TEST_F(SandboxTest, SANDBOX004_WithNetworkConnectionsArentViolations) {
+    Spec s = spec({"connect", "192.0.2.1", "9"});
+    s.network = true;
+    s.timeout = std::chrono::seconds(30);
+    Result r = jolt::sandbox::Run(s);
+    EXPECT_FALSE(has(r, "connect", "192.0.2.1:9")) << listed(r);
+}
+
+TEST_F(SandboxTest, SANDBOX001_IoUringIsRefused) {
+    // Its calls would get past the seccomp filter (ADR-0008); go++'s
+    // runtime does without it.
+    auto r = run({"uring-setup"});
+    EXPECT_EQ(r.output, "ENOSYS\n");
+}
+
+TEST(SANDBOX001, ViolationsAreNamedWithTheirAccess) {
+    EXPECT_EQ(ViolationsText({{"read", "/ws/gen/secret.txt"},
+                              {"write", "/ws/gen/generated.h"},
+                              {"execute", "/usr/bin/sh"},
+                              {"list", "/ws/hidden"},
+                              {"connect", "93.184.216.34:443"},
+                              {"lookup", "example.com"}}),
+              "the sandbox forbids what it tried: read /ws/gen/secret.txt, write /ws/gen/generated.h, execute /usr/bin/sh, "
+              "list /ws/hidden, connect to 93.184.216.34:443, look up example.com");
+}
+
+TEST(SANDBOX001, TheReportKeepsEachPathAsItIs) {
+    std::vector<Violation> v = {{"read", "/a\tb\nc\\d"}, {"lookup", "example.com"}};
+    std::string report;
+    for (const auto& x : v) report += jolt::sandbox::seccomp::Encode(x);
+    EXPECT_EQ(jolt::sandbox::seccomp::Decode(report), v);
 }

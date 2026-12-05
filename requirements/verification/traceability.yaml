@@ -887,6 +887,8 @@ requirements:
     implementation:
       - src/sandbox/sandbox.hpp
       - src/sandbox/linux.cpp
+      - src/sandbox/seccomp.hpp
+      - src/sandbox/seccomp.cpp
       - src/ident/run.hpp
       - src/ident/run.cpp
       - packaging/apparmor/jolt

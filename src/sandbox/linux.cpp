@@ -7,6 +7,8 @@
 // code; when it exits, the kernel kills every process left in the namespace.
 #include "sandbox/sandbox.hpp"
 
+#include "sandbox/seccomp.hpp"
+
 #include <gopp/bytes.hpp>
 #include <gopp/errors.hpp>
 #include <gopp/os.hpp>
@@ -18,6 +20,7 @@
 #include <gopp/syscall.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <charconv>
 #include <chrono>
@@ -28,6 +31,7 @@
 #include <optional>
 #include <set>
 #include <string_view>
+#include <vector>
 
 namespace jolt::sandbox {
 
@@ -41,6 +45,12 @@ constexpr const char* initArg = "__jolt-sandbox-init";
 // starts in the command's nested user namespace, which only exits.
 constexpr const char* probeArg = "__jolt-sandbox-probe";
 constexpr const char* probeNestedArg = "__jolt-sandbox-probe-nested";
+// The command's first process, which installs the seccomp filter that
+// detects violations, hands its listener to the init and becomes the
+// command (execMain).
+constexpr const char* execArg = "__jolt-sandbox-exec";
+// The descriptor of the pipe on which it hands the listener over.
+constexpr int listenerPipe = 3;
 constexpr int setupFailed = 125;  // the init's exit code when the sandbox couldn't be set up
 
 // The errno an error of go++ holds, as the C library's text: the messages
@@ -253,7 +263,7 @@ void bindMount(const std::string& root, const std::string& path, bool writable, 
 // appear at, a link's and the file it resolves to, and the system paths it
 // makes itself (SANDBOX-001, SANDBOX-002), cleaned.
 std::vector<std::string> madePaths(const Spec& s, const std::vector<Mount>& all) {
-    std::vector<std::string> out = {"/tmp", "/var/tmp", "/proc", "/dev", filepath::Clean(s.cwd).str()};
+    std::vector<std::string> out = {"/tmp", "/var/tmp", "/proc", "/dev", "/sys/devices/system/cpu", filepath::Clean(s.cwd).str()};
     if (!s.network) out.push_back("/etc/hosts");
     for (const auto& m : all) {
         out.push_back(filepath::Clean(m.at.empty() ? m.path : m.at).str());
@@ -431,6 +441,44 @@ void setUp(const Spec& s) {
         touch(under(root, "etc/hosts"), os::O_WRONLY_ | os::O_TRUNC_, 0666);
         check(syscall::Mount(under(s.scratch, "etc/hosts"), under(root, "etc/hosts"), "", syscall::MS_BIND_, ""), "can't mount /etc/hosts");
     }
+    // Of /sys only /sys/devices/system/cpu, whose online, possible and
+    // present files list the CPUs the job was given, or the machine's
+    // (SANDBOX-002, ADR-0008).
+    {
+        std::string list;
+        if (s.cpus.empty()) {
+            list = readText("/sys/devices/system/cpu/online");
+        } else {
+            std::vector<int> cpus = s.cpus;
+            std::sort(cpus.begin(), cpus.end());
+            for (std::size_t i = 0; i < cpus.size();) {
+                std::size_t j = i;
+                while (j + 1 < cpus.size() && cpus[j + 1] == cpus[j] + 1) ++j;
+                list += (list.empty() ? "" : ",") + (j == i ? std::to_string(cpus[i]) : std::format("{}-{}", cpus[i], cpus[j]));
+                i = j + 1;
+            }
+            list += "\n";
+        }
+        if (!list.empty()) {
+            const std::string dir = under(s.scratch, "cpu");
+            makeDirs(dir);
+            for (const char* f : {"online", "possible", "present"}) os::WriteFile(under(dir, f), std::string_view(list), 0644);
+            bindMount(root, dir, false, "/sys/devices/system/cpu");
+        }
+    }
+    // /etc/passwd and /etc/group list only the user and group jolt, 1000,
+    // whose home is the job's (SANDBOX-002); in an image's root, the
+    // image's own (SANDBOX-008).
+    if (s.root.empty()) {
+        makeDirs(under(s.scratch, "etc"));
+        makeDirs(under(root, "etc"));
+        for (auto [name, text] : {std::pair<std::string, std::string>{"passwd", std::format("jolt:x:1000:1000:jolt:{}:/bin/sh\n", s.home)},
+                                  std::pair<std::string, std::string>{"group", "jolt:x:1000:\n"}}) {
+            const std::string at = "etc/" + name;
+            os::WriteFile(under(s.scratch, at), std::string_view(text), 0644);
+            bindMount(root, under(s.scratch, at), false, "/" + at);
+        }
+    }
 
     // The working directory exists even if nothing in it is allowed: an
     // empty directory then (CXX-001).
@@ -475,27 +523,64 @@ int init(std::string_view specFile) {
     auto [errFile, eerr] = os::OpenFile(under(s.scratch, "setup-error"), os::O_WRONLY_ | os::O_CREATE_ | os::O_TRUNC_, 0600);
     // Where it says that the command passed its time limit (SANDBOX-003).
     auto [timeoutFile, terr] = os::OpenFile(under(s.scratch, "timed-out"), os::O_WRONLY_ | os::O_CREATE_ | os::O_TRUNC_, 0600);
+    // Where it lists the violations it detects (SANDBOX-001 rules 6 and 8).
+    auto [violationsFile, verr] = os::OpenFile(under(s.scratch, "violations"), os::O_WRONLY_ | os::O_CREATE_ | os::O_TRUNC_, 0600);
     auto report = [&](const std::string& msg) {
         if (!eerr) errFile->Write(as_bytes(msg));
     };
+    auto record = [&](const Violation& v) {
+        if (!verr) violationsFile->Write(as_bytes(seccomp::Encode(v)));
+    };
+    // What the job may write, as the machine's paths resolve, and the
+    // machine's root (an image's, for a job in one), where the supervisor
+    // looks up whether a path the job can't see exists: both before the
+    // machine's file system is out of reach.
+    const std::vector<std::string> writable = seccomp::WritablePaths(s);
+    auto [hostRoot, herr] = syscall::Open(s.root.empty() ? std::string("/") : s.root,
+                                          unix::O_PATH_ | syscall::O_DIRECTORY_ | syscall::O_CLOEXEC_, 0);
+    if (herr) {
+        report("can't open the machine's root directory: " + errText(herr));
+        return setupFailed;
+    }
     try {
         setUp(s);
     } catch (const SetupError& e) {
         report(e.message);
         return setupFailed;
     }
+    // Every DNS query of a job without the machine's network comes here
+    // (ADR-0008): it has no /etc/resolv.conf.
+    seccomp::DnsTrap dns(record);
+    if (!s.network) {
+        if (auto why = dns.Open()) {
+            report(*why);
+            return setupFailed;
+        }
+    }
 
     // The command: as uid and gid 1000, which are the client's outside, in
     // a user namespace of its own (SANDBOX-002); its stdin is /dev/null,
     // and stdin, stdout and stderr, and nothing else, reach it.
+    // It starts as this executable (execMain), which installs the seccomp
+    // filter that sends the command's path and network calls here, hands
+    // the filter's listener over on listenerPipe, and becomes the command.
     std::vector<string> argv;
+    argv.push_back(string("/proc/self/exe"));
+    argv.push_back(string(execArg));
+    argv.push_back(string(s.network ? "1" : "0"));
+    argv.push_back(string(rs.prog));
     argv.push_back(string(rs.prog));
     for (std::size_t i = 1; i < s.argv.size(); ++i) argv.push_back(string(s.argv[i]));
     syscall::ProcAttr attr;
     for (const auto& [k, v] : s.env) attr.Env = append(attr.Env, string(k + "=" + v));
     // A plain descriptor: an os::File on a device would start the netpoller.
     auto [devnull, derr] = syscall::Open("/dev/null", syscall::O_RDONLY_ | syscall::O_CLOEXEC_, 0);
-    attr.Files = {derr ? uintptr(0) : uintptr(devnull), 1, 2};
+    int handover[2] = {-1, -1};
+    if (error err = syscall::Pipe2(handover, syscall::O_CLOEXEC_)) {
+        report("can't make the pipe the seccomp filter's listener comes through: " + errText(err));
+        return setupFailed;
+    }
+    attr.Files = {derr ? uintptr(0) : uintptr(devnull), 1, 2, uintptr(handover[1])};
     // Unshareflags, not Cloneflags: the child makes the namespace itself and
     // writes its maps through /proc/self, as the probe's child must (its
     // /proc is of another PID namespace, where the child's pid isn't its).
@@ -515,13 +600,45 @@ int init(std::string_view specFile) {
         for (int c : s.cpus) cpus.Set(c);
         if (unix::SchedSetaffinity(0, &cpus)) return setupFailed;
     }
-    auto [cmd, serr] = syscall::ForkExec(rs.prog, argv, &attr);
+    auto [cmd, serr] = syscall::ForkExec("/proc/self/exe", argv, &attr);
     if (!derr) syscall::Close(devnull);
+    syscall::Close(handover[1]);
     if (serr) {
+        syscall::Close(handover[0]);
         std::string msg = std::format("can't run {}, which isn't in the sandbox or isn't a program: {}\n", rs.prog, errText(serr));
         os::Stderr.Write(as_bytes(msg));
         return 127;
     }
+    // "ok <descriptor>" of the listener in the command's first process, or
+    // why it couldn't install the filter. That process waits in its execve,
+    // which the filter sends here, until the listener is taken below.
+    std::string said;
+    for (;;) {
+        std::array<byte, 256> buf;
+        auto [n, rerr] = syscall::Read(handover[0], buf);
+        if (rerr && errors::Is(rerr, syscall::EINTR_)) continue;
+        if (rerr || n <= 0) break;
+        said.append(reinterpret_cast<const char*>(buf.data()), static_cast<std::size_t>(n));
+        if (said.find('\n') != std::string::npos) break;
+    }
+    syscall::Close(handover[0]);
+    int listener = -1;
+    if (said.starts_with("ok ")) {
+        int remote = -1;
+        std::from_chars(said.data() + 3, said.data() + said.size(), remote);
+        auto [fd, gerr] = unix::PidfdGetfd(pidfd, remote, 0);
+        if (gerr) {
+            report("can't take the seccomp filter's listener from the command: " + errText(gerr));
+            syscall::Kill(cmd, syscall::SIGKILL_);
+            return setupFailed;
+        }
+        listener = fd;
+    } else {
+        // The command's first process says why and exits; its exit code
+        // tells the client to read the reason (setupFailed).
+        report(said.empty() ? std::string("the command's first process ended before it installed the seccomp filter") : said);
+    }
+    seccomp::Supervisor supervisor(listener, hostRoot, writable, record);
 
     // PID 1 reaps every process until the command exits. Past its time
     // limit, every process of the job gets SIGTERM, and those still running
@@ -531,22 +648,29 @@ int init(std::string_view specFile) {
     // and every reapEvery for the processes the command left behind that
     // exited: no SIGCHLD and no timer, so that go++'s scheduler, which
     // os/signal and time would start, never runs in this short-lived process.
+    // The same poll wakes for each call the seccomp filter sends here, which
+    // the supervisor answers at once, and for each DNS query.
     constexpr std::int64_t reapEvery = 100;  // ms
     enum { running, terminating, killing } phase = running;
     std::optional<std::int64_t> deadline;  // runtime::nanotime() ns
     if (s.timeout) deadline = runtime::nanotime() + std::chrono::nanoseconds(*s.timeout).count();
+    std::int64_t reaped = 0;  // when it last reaped, runtime::nanotime() ns
+    bool exited = true;      // whether to reap now: the pidfd is readable, or reapEvery passed
     for (;;) {
-        for (;;) {
-            syscall::WaitStatus ws;
-            auto [w, werr] = syscall::Wait4(-1, &ws, syscall::WNOHANG_, nullptr);
-            if (werr) {
-                if (errors::Is(werr, syscall::EINTR_)) continue;
-                return setupFailed;
+        if (exited || runtime::nanotime() - reaped >= reapEvery * 1000000) {
+            reaped = runtime::nanotime();
+            for (;;) {
+                syscall::WaitStatus ws;
+                auto [w, werr] = syscall::Wait4(-1, &ws, syscall::WNOHANG_, nullptr);
+                if (werr) {
+                    if (errors::Is(werr, syscall::EINTR_)) continue;
+                    return setupFailed;
+                }
+                if (w == 0) break;
+                if (w == cmd) return exitCode(ws);
             }
-            if (w == 0) break;
-            if (w == cmd) return exitCode(ws);
         }
-        std::int64_t wait = reapEvery;
+        std::int64_t wait = std::max<std::int64_t>(0, reapEvery - (runtime::nanotime() - reaped) / 1000000);
         if (deadline) {
             std::int64_t left = *deadline - runtime::nanotime();
             if (left <= 0) {
@@ -564,9 +688,58 @@ int init(std::string_view specFile) {
             }
             wait = std::min(wait, (left + 999999) / 1000000);
         }
-        unix::PollFd fds[1] = {{.Fd = pidfd, .Events = unix::POLLIN_}};
+        std::vector<unix::PollFd> fds = {{.Fd = pidfd, .Events = unix::POLLIN_}};
+        if (listener >= 0) fds.push_back({.Fd = listener, .Events = unix::POLLIN_});
+        for (int d : dns.Fds()) fds.push_back({.Fd = d, .Events = unix::POLLIN_});
         unix::Poll(fds, static_cast<int>(wait));
+        exited = (fds[0].Revents & unix::POLLIN_) != 0;
+        for (std::size_t i = 1; i < fds.size(); ++i) {
+            if (!fds[i].Revents) continue;
+            if (fds[i].Fd == listener) {
+                // POLLHUP: no process is left that the filter applies to.
+                if (!(fds[i].Revents & unix::POLLIN_) || !supervisor.Handle()) {
+                    syscall::Close(listener);
+                    listener = -2;
+                }
+            } else {
+                dns.Handle(fds[i].Fd);
+            }
+        }
     }
+}
+
+// The command's first process, in the sandbox (see init): installs the
+// seccomp filter (without the network calls for a job with the machine's
+// network), says "ok <listener>" on listenerPipe, and executes the command,
+// whose execve the init already answers.
+int execMain(int argc, char** argv) {
+    if (argc < 5) return setupFailed;
+    const bool network = std::string_view(argv[2]) == "1";
+    auto say = [](std::string_view msg) {
+        syscall::Write(listenerPipe, as_bytes(msg));
+        syscall::Close(listenerPipe);
+    };
+    if (error err = unix::Prctl(unix::PR_SET_NO_NEW_PRIVS_, 1, 0, 0, 0)) {
+        say("can't set no_new_privs for the seccomp filter that detects violations: " + errText(err));
+        return setupFailed;
+    }
+    std::vector<unix::SockFilter> program = seccomp::Program(network);
+    unix::SockFprog prog{.Len = static_cast<uint16>(program.size()), .Filter = program.data()};
+    auto [listener, err] = unix::SeccompSetModeFilter(unix::SECCOMP_FILTER_FLAG_NEW_LISTENER_, &prog);
+    if (err) {
+        say("can't install the seccomp filter that detects violations, which needs Linux 5.5 or newer with seccomp user notification: " +
+            errText(err));
+        return setupFailed;
+    }
+    say(std::format("ok {}\n", listener));
+    std::vector<string> args;
+    for (int i = 4; i < argc; ++i) args.push_back(string(argv[i]));
+    std::vector<string> env;
+    for (const auto& e : os::Environ()) env.push_back(e);
+    error xerr = syscall::Exec(argv[3], args, env);
+    std::string msg = std::format("can't run {}, which isn't in the sandbox or isn't a program: {}\n", argv[3], errText(xerr));
+    os::Stderr.Write(as_bytes(msg));
+    return 127;
 }
 
 // prog as the sandbox finds it on PATH; inside root, an image's root file
@@ -679,6 +852,7 @@ std::optional<int> InitMain(int argc, char** argv) {
     if (arg == initArg && argc >= 3) return init(argv[2]);
     if (arg == probeArg && argc >= 3) return probeChild(argv[2]);
     if (arg == probeNestedArg) return 0;
+    if (arg == execArg) return execMain(argc, argv);
     return std::nullopt;
 }
 
@@ -796,6 +970,17 @@ std::optional<std::string> Unavailable() {
     return why;
 }
 
+std::string ViolationsText(const std::vector<Violation>& violations) {
+    std::string out;
+    for (const auto& v : violations) {
+        out += out.empty() ? "the sandbox forbids what it tried: " : ", ";
+        if (v.access == "connect") out += "connect to " + v.target;
+        else if (v.access == "lookup") out += "look up " + v.target;
+        else out += v.access + " " + v.target;
+    }
+    return out;
+}
+
 void Cancel::Stop() {
     std::function<void()> kill;
     {
@@ -839,6 +1024,12 @@ Result Run(const Spec& spec) {
     auto prog = findOnPath(spec.argv[0], spec.env, spec.root);
     if (!prog) {
         res.error = std::format("{}: not found on the job's PATH", spec.argv[0]);
+        // A program of the machine that the job may not run, such as a
+        // host program its rule doesn't use (SANDBOX-001 S06).
+        if (spec.root.empty()) {
+            const std::vector<std::pair<std::string, std::string>> machine = {{"PATH", os::Getenv("PATH").str()}};
+            if (auto found = findOnPath(spec.argv[0], machine, "")) res.violations.push_back({"execute", filepath::Clean(*found).str()});
+        }
         return res;
     }
     os::MkdirAll(spec.scratch, 0777);
@@ -897,6 +1088,8 @@ Result Run(const Spec& spec) {
         std::string why = readText(under(spec.scratch, "setup-error"));
         if (!why.empty()) res.error = "the sandbox couldn't be set up: " + why;
     }
+    // What it tried that the sandbox forbids (SANDBOX-001 rules 6 and 8).
+    res.violations = seccomp::Decode(readText(under(spec.scratch, "violations")));
     // Stopped for its time limit (SANDBOX-003).
     res.timed_out = readText(under(spec.scratch, "timed-out")).starts_with('1');
     // A command that couldn't be executed says so on its output.

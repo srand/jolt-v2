@@ -805,6 +805,7 @@ std::variant<std::string, std::string> Executor::runInRoot(const Root& r, const 
     sandbox::Result res = sandbox::Run(spec);
     std::string cmd;
     for (const auto& a : argv) cmd += (cmd.empty() ? "" : " ") + a;
+    if (!res.violations.empty()) return Out(std::in_place_index<1>, std::format("{}: {}", cmd, sandbox::ViolationsText(res.violations)));
     if (res.error) return Out(std::in_place_index<1>, std::format("{}: {}", cmd, *res.error));
     if (res.exit_code != 0) return Out(std::in_place_index<1>, std::format("{} exited with code {}: {}", cmd, res.exit_code, trimmed(res.output)));
     return Out(std::in_place_index<0>, res.output);
@@ -4500,7 +4501,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         }
         r = sandbox::Run(spec);
         output += r.output;
-        if (r.timed_out || r.error || r.exit_code != 0) {
+        if (r.timed_out || r.error || r.exit_code != 0 || !r.violations.empty()) {
             if (!job.steps.empty()) failedStep = job.steps[k].first;
             break;
         }
@@ -4525,6 +4526,15 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     };
     // A cmake.edge job's errors also name its edge's description (CMAKE-002).
     const std::string who = description.empty() ? req.name : req.name + ": " + description;
+    // What it tried that its sandbox forbids fails it, whatever its
+    // command's exit code, and it publishes nothing (SANDBOX-001 rules 6,
+    // 8 and 13).
+    if (!r.violations.empty()) {
+        const std::string what = sandbox::ViolationsText(r.violations);
+        res.error = failedStep.empty() ? std::format("{}: {}", who, what) : std::format("{}: the {} step: {}", who, failedStep, what);
+        jobLine("failed", r.output);
+        return res;
+    }
     // Past its time limit: a job failure, which publishes nothing (SANDBOX-003).
     if (r.timed_out) {
         res.error = std::format("{}: timed out after {}", who, TimeLimitText(req.job ? req.job->resources.timeout : 3600));
