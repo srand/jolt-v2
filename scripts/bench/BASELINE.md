@@ -954,7 +954,9 @@ merged; go++ 5a99b36 for both). Both binaries built with the new Jolt
 bytes as the branch head a6936a8 builds). Same machine as above, host gcc
 15, `taskset -c 0-7`, `-j 6`, every run under the build lock in a 10 GB
 scope. The C++ trees generated afresh under `~/.cache/jolt-refws/wp4`
-(`gen.py --kinds jolt`). Peak RSS is GNU time's maximum resident set size
+(`gen.py --kinds jolt`); the trees, caches and binaries were removed
+afterwards, and the sampled RSS series, GNU time lines and smaps summaries
+kept in `~/.cache/jolt-refws/wp4/summary`. Peak RSS is GNU time's maximum resident set size
 of the client, one run each unless the table says otherwise; "cold" is a
 fresh local cache and no `.jolt`.
 
