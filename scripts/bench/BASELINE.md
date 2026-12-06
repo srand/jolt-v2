@@ -490,3 +490,103 @@ python3 scripts/bench/bench.py syscalls --ws /var/tmp/refws/s10 --scenario cache
 ```
 
 Wrap each in the build lock and a memory-capped scope on a shared machine.
+
+## WP1 (2026-12-06): instantiation
+
+Hotspots 1, 3 and 11, on branch `worktree-agent-a33486a5fd4997eea`.
+Binaries (fixed paths, sha256 in each workspace's `bin/jolt.json`):
+base `4d89a37` (`0a2112e4…`), WP1 step 1 `7b4ca29` (`597a1e3c…`), WP1 final
+`94db9b3` (`c02ecd5d…`). CPUs 0-7, hyperfine, 10 runs each; peak RSS from
+`bench.py mem` (one run).
+
+What changed:
+
+1. **Candidate headers once per task, shared by its compiles** (hotspot 1;
+   IDENT-002, CXX-002). `cxx::CandidateHeaders` (`src/cxx/primitives.hpp`)
+   holds a task's candidate list, without duplicates (the first of each
+   kept, as before), and a sorted hash index; `cxx::compile` no longer
+   searches the inputs so far for each candidate, and a compile's inputs
+   are a `dsl::ValueList`: its source, then the task's list, shared
+   (`InputsOf`; a source that is itself a candidate gets a list of its own,
+   without it). The rule evaluator builds the list once per task instance
+   (`src/dsl/rules.cpp`, `TaskEvaluator::candidates_`). A job that changes
+   its inputs (relocation, the protobuf and FlatBuffers code generators)
+   takes its own copy (`ValueList::Own`).
+2. **Merged artifacts without duplicates in linear time** (hotspot 3;
+   DSL-009). `dsl::ValueHash` and `dsl::KeepLast` (`src/dsl/value.cpp`):
+   one pass from the end with a hash set, the last of each kept;
+   `Session::dedupe` uses it. `Session::merge` removes duplicates as it
+   appends each dependency's lists (`dsl::AppendKeepLast`: KeepLast(a ++ b)
+   = (KeepLast(a) without b's values) ++ KeepLast(b)), so a merged list
+   never holds every dependency's transitive list whole.
+3. **Memory** (hotspot 11; CXX-001, ENGINE-002). The jobs of a task instance
+   share one map of where dependencies' files are staged
+   (`engine::SharedMap`, copy on write, `src/engine/shared_map.hpp`;
+   `RunRequest::staged`), which is also the map the instance passes up when
+   no private dependency adds to it; `Session::Run` moves the instances'
+   information into its result instead of copying every declared job.
+
+Fingerprints are unchanged: on s05, all 252 fingerprints (job and base
+fingerprints of 12 tasks, `jolt inspect --json`) and the whole JSON output
+are byte-identical between base and WP1 final, taken on the same workspace
+state.
+
+| Scale | Scenario | base (s) | WP1 step 1 (s) | WP1 final (s) |
+| --- | --- | --- | --- | --- |
+| s05 | cached | 2.574 ± 0.386 | 1.337 ± 0.320 | 1.104 ± 0.029 |
+| s05 | cached-one | 1.188 ± 0.208 | 2.139 ± 3.151 (one outlier run of 8.7 s; min 0.597) | 0.607 ± 0.052 |
+| s05 | inspect | 1.286 ± 0.142 | 0.687 ± 0.050 | 0.683 ± 0.031 |
+| s05 | touch-hot | 2.551 ± 0.168 | 1.120 ± 0.031 | 1.113 ± 0.046 |
+| s05 | edit-leaf | 2.824 ± 0.239 | 1.322 ± 0.031 | 1.311 ± 0.043 |
+| s10 | cached | 6.349 ± 0.417 | 2.060 ± 0.056 | 1.988 ± 0.149 |
+| s10 | cached-one | 2.153 ± 0.069 | 0.929 ± 0.039 | 0.860 ± 0.056 |
+| s10 | inspect | 2.080 ± 0.078 | 0.936 ± 0.026 | 0.926 ± 0.030 |
+| s10 | touch-hot | 6.650 ± 0.454 | 2.000 ± 0.031 | 2.064 ± 0.350 |
+| s10 | edit-leaf | 7.442 ± 0.301 | 2.533 ± 0.075 | 2.456 ± 0.058 |
+| s25 | cached | not measurable (cold build > 8 GB) | 8.001 ± 0.298 | 7.684 ± 0.317 |
+| s25 | cached-one | | 0.828 ± 0.033 | 0.857 ± 0.056 |
+| s25 | inspect | | 0.852 ± 0.048 | 0.848 ± 0.034 |
+| s25 | touch-hot | | 8.543 ± 0.532 | 7.679 ± 0.279 |
+| s25 | edit-leaf | | 10.091 ± 0.487 | 9.013 ± 0.378 |
+
+User CPU of s10 cached: 17.1 s (base) to 6.5 s.
+
+| Scale | Peak RSS, cached (MiB): base | WP1 step 1 | WP1 final | inspect: base | WP1 final |
+| --- | --- | --- | --- | --- | --- |
+| s05 | 918 | 478 | 411 | 384 | 208 |
+| s10 | 1,779 | 699 | 646 | 495 | 242 |
+| s25 | > 8,192 (cold build) | 1,389 | 1,260 | | 239 |
+
+s25 builds within 8 GB now: the cold build (WP1 step 1, with the priming
+binary's cache size check removed, `-j 6`) took 982 s with a peak RSS of
+4.55 GiB. The s25 page-fault profile (`perf record -e page-faults`, cached)
+went from 224K to 147K faults with the final step; what remains is
+`Executor::run` (21% of faults, the lookups: WP2), the rule evaluation of
+the instances (23%: `Evaluator::member` copying dependencies' artifacts,
+`TaskEvaluator::runRule`), the merged lists themselves (`AppendKeepLast`,
+14%: one per instance and artifact field, proportional to tasks ×
+transitive headers) and declared jobs (7%).
+
+**Full scale: still over 8 GB.** A cold build of the full workspace with
+WP1 final (`-j 6`, 8 GB scope, RSS sampled each second,
+`full/probe/rss.tsv`): instantiating every task takes RSS to 6.0 GB in 33 s
+and 6.3 GB by the first finished job (96 s); then RSS grows by about 65 MB/s
+while jobs run, and the scope killed the build at 8.2 GB after 129 s and 87
+finished jobs. At that point 2,336 jobs had started staging and 2,033 had
+finished staging: `Executor::run` stages every ready job, with its
+influences (one `ident::FileId` per candidate header) and mounts, before the
+job asks for CPUs, so thousands of waiting compiles each hold about 0.8 MB.
+That is `src/engine/execute.cpp` (WP2: candidates hashed lazily, no
+per-compile candidate state; or staging after the CPUs are granted). The
+6.3 GB of instantiation itself is about 1.4 KB per (task, candidate header)
+pair at full scale (4.5 million pairs): the merged lists of each instance, the rule
+evaluator's copies of dependencies' artifacts (`Evaluator::member`,
+`src/dsl/eval.cpp`) and the declared jobs; sharing transitive lists between
+instances (copy-on-write lists in `dsl::Value`) would be the next step and
+reaches beyond WP1's files.
+
+The s10 cached CPU profile after WP1 (`s10/profiles/cached`): 70% under
+`Session::addLookup` → `Executor::run` (`WorkspaceIndex::Hash` 39%,
+`waitSnapshot` 13%: hotspot 2, WP2), `instantiateOrFail` 16%
+(`EvaluateTask` 7%, `merge` 1.5%, `dedupe` 0.8%); `cxx::compile` and
+`std::find` are no longer in it.
