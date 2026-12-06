@@ -8,6 +8,7 @@
 #include <initializer_list>
 #include <iterator>
 #include <memory>
+#include <span>
 #include <string>
 #include <unordered_set>
 #include <utility>
@@ -370,6 +371,8 @@ public:
 
     // The shared tail, if the list has one.
     const std::shared_ptr<const std::vector<Value>>& Shared() const { return shared_; }
+    // The values before the shared tail: all of them if it has none.
+    std::span<const Value> Head() const { return own_; }
 
     friend bool operator==(const ValueList& a, const ValueList& b);
 

@@ -3644,11 +3644,17 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     std::vector<dsl::Value> copy;
     if (job.kind == "cxx.compile" && job.inputs.size() > 1) {
         // The source, then the candidate headers: the task's shared list
-        // when the compile has one (CXX-002, IDENT-002), else a copy.
+        // when the compile has one (CXX-002, IDENT-002), or the rest of
+        // the compile's own list, as a compile whose source is a candidate
+        // header too has, and a worker's or an included workspace's job;
+        // a copy only of a list that is partly shared otherwise. A copy
+        // per compile would be held by every compile waiting for its CPUs.
         const auto& shared = job.inputs.Shared();
         std::span<const dsl::Value> candidates;
         if (shared && job.inputs.size() - shared->size() == 1) {
             candidates = *shared;
+        } else if (!shared) {
+            candidates = job.inputs.Head().subspan(1);
         } else {
             copy.assign(job.inputs.begin() + 1, job.inputs.end());
             candidates = copy;

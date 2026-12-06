@@ -409,7 +409,8 @@ TEST_F(ResourcesTest, ENGINE005_S29_OnlyJobsThatHoldTheirCpusGatherTheirCandidat
     if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
     jolt::testing::HelperOnPath();  // host jolttest
     // A job with candidates and a depfile counts as a compile (IDENT-002);
-    // its command takes 0.2 s and writes a depfile that names none of them.
+    // its command takes 0.2 s and writes a depfile, its output, that names
+    // none of them.
     write("build/rules/slow.rules", R"(host jolttest
 
 rule slow {
@@ -417,10 +418,11 @@ rule slow {
   job {
     candidates = glob("h/*.h")
     depfile    = "deps.d"
-    outputs    = ["n"]
+    outputs    = ["deps.d"]
     resources { cpus = 1 }
-    run = ["${host.jolttest}", "__jolt-test", "write", "--sleep", "0.2", "${out}/deps.d", "n:"]
+    run = ["${host.jolttest}", "__jolt-test", "write", "--sleep", "0.2", "${out}/deps.d", "deps.d:"]
   }
+  export n { files = outputs("deps.d") }
 }
 )");
     std::vector<std::string> requests;
