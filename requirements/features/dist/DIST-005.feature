@@ -147,8 +147,8 @@ Feature: Run remote jobs with the build's host programs, system libraries and Ni
   Scenario: The dumped environment is reused while the shell's derivation is the same
     Given "jolt build proj" has dumped the environment of "shell.nix"
     When the user runs "jolt build proj" again without changing "shell.nix" or anything it imports
-    Then the client doesn't run nix-shell, only nix-instantiate
-    And after the user edits a file "shell.nix" imports, the next build runs nix-shell again
+    Then the client, on Linux, runs neither nix-shell nor nix-instantiate
+    And after the user edits a file "shell.nix" imports, the next build runs nix-instantiate and nix-shell again
 
   @DIST-005-S17
   Scenario: A Nix shell that can't be built fails the build before it starts
@@ -218,3 +218,29 @@ Feature: Run remote jobs with the build's host programs, system libraries and Ni
     Given the NAR that a developer build pushed for "7f2kq-tools" doesn't match the NAR hash it sent
     When a worker prepares the environment
     Then it doesn't import "7f2kq-tools", and the job returns to ready as a store path the worker can't realise
+
+  @DIST-005-S27
+  Scenario: A nixpkgs configuration created after the shell was evaluated is noticed
+    Given "jolt build proj" has evaluated "shell.nix" on Linux while "~/.config/nixpkgs/config.nix" didn't exist
+    When the user creates "~/.config/nixpkgs/config.nix" and runs "jolt build proj"
+    Then the client runs nix-instantiate again
+
+  @DIST-005-S28
+  Scenario: A changed environment variable evaluates the shell again, a new terminal doesn't
+    Given "jolt build proj" has evaluated "shell.nix" on Linux
+    When the user runs "jolt build proj" with "NIXPKGS_ALLOW_UNFREE=1" added to the environment
+    Then the client runs nix-instantiate again
+    And a later "jolt build proj" from another terminal, whose PWD, SHLVL, TERM and SSH_AUTH_SOCK differ, runs neither nix-instantiate nor nix-shell
+
+  @DIST-005-S29
+  Scenario: --probe-toolchains evaluates the shell again though nothing changed
+    Given "jolt build proj" has evaluated "shell.nix" on Linux
+    When the user runs "jolt build --probe-toolchains proj"
+    Then the client runs nix-instantiate again
+
+  @DIST-005-S30
+  Scenario: A collected derivation is evaluated again
+    Given "jolt build proj" has evaluated "shell.nix" on Linux
+    And nix-collect-garbage has deleted the shell's derivation file from /nix/store
+    When the user runs "jolt build proj"
+    Then the client runs nix-instantiate again
