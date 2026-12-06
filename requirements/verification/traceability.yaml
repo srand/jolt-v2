@@ -447,10 +447,14 @@ requirements:
       - src/dsl/rules.cpp
       - src/dsl/eval.hpp
       - src/dsl/eval.cpp
+      - src/dsl/value.cpp
       - src/engine/session.cpp
     evidence:
       - kind: acceptance
         ref: tests/acceptance/artifacts_test.cpp#ArtifactsTest.DSL009
+      # Merged lists without duplicates, the last of each kept, in linear time.
+      - kind: unit
+        ref: tests/dsl/value_test.cpp#DSL009
       - kind: acceptance
         ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.DSL009
       # Rule 7: the proto artifact is transitive, except through a private
@@ -1434,12 +1438,17 @@ requirements:
     implementation:
       - src/cxx/primitives.cpp
       - src/engine/execute.cpp
+      - src/engine/shared_map.hpp
       - src/sandbox/linux.cpp
     evidence:
       - kind: acceptance
         ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.CXX001
       - kind: integration
         ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.CXX001
+      # The map of where dependencies' files are staged, which a task
+      # instance's jobs share.
+      - kind: unit
+        ref: tests/engine/shared_map_test.cpp#SharedMap
   - id: DSL-018
     implementation:
       - src/dsl/rules.cpp
@@ -1458,10 +1467,17 @@ requirements:
       - src/engine/execute.cpp
       - src/engine/session.cpp
       - src/dsl/rules.cpp
+      - src/dsl/value.cpp
+      - src/cxx/primitives.cpp
       - src/dist/worker_job.cpp
     evidence:
       - kind: unit
         ref: tests/acceptance/headers_test.cpp#IDENT002
+      # A task's candidate headers, once each and shared by its compiles.
+      - kind: unit
+        ref: tests/cxx/primitives_test.cpp#IDENT002
+      - kind: unit
+        ref: tests/dsl/value_test.cpp#ValueList
       - kind: acceptance
         ref: tests/acceptance/headers_test.cpp#HeadersTest.IDENT002
       - kind: acceptance

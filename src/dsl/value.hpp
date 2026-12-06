@@ -100,6 +100,12 @@ struct ValueHash {
 // order static libraries link in (DSL-009). Linear in the list's length.
 void KeepLast(std::vector<Value>& values);
 
+// Appends more to values, a list without duplicates, so that the result is
+// KeepLast of the two lists one after the other: values that more holds
+// leave their place in values for theirs in more. Linear in the lengths;
+// the list never holds a duplicate, however many lists are appended to it.
+void AppendKeepLast(std::vector<Value>& values, const std::vector<Value>& more);
+
 // A list of values whose tail can be shared, read-only, with other lists.
 // The inputs of a task's compiles are each its source followed by the
 // task's candidate headers (IDENT-002), the same for every compile: they

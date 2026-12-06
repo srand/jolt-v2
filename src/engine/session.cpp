@@ -708,7 +708,9 @@ public:
         }
         {
             std::lock_guard lock(mu_);
-            for (const auto& [name, inst] : instances_) res.instances.push_back(inst.info);
+            // Moved, not copied: the build is over, and a copy of every job
+            // of a large workspace would be its largest allocation.
+            for (auto& [name, inst] : instances_) res.instances.push_back(std::move(inst.info));
             res.notes = notes_;
         }
         res.exit_code = res.report.succeeded ? 0 : 1;
@@ -757,8 +759,12 @@ private:
         bool placed = false;   // its artifacts' placement jobs exist
         bool local = false;    // its task has local = true: with --remote, its jobs run on the client (DIST-006)
         // Where each path of the artifacts tasks that require it see is
-        // staged in their jobs, by StagedKey (CXX-001).
-        std::map<std::string, std::string> origins;
+        // staged in their jobs, by StagedKey (CXX-001): its own artifacts'
+        // paths, then those it passes up whose keys aren't among them. The
+        // latter are usually where its own jobs find its dependencies' files
+        // too, and then share that map (declareJobs).
+        std::map<std::string, std::string> own_origins;
+        SharedMap<std::string, std::string> passed_origins;
         // The system libraries tasks that require it link through its
         // archive artifact, by name, with their libs (DSL-018).
         std::map<std::string, std::vector<std::string>> syslibs;
@@ -4347,8 +4353,11 @@ private:
                artifact == "proto" || artifact == "flatbuffers";
     }
 
-    // Adds b's fields to a, list fields appended; duplicates are removed
-    // later, keeping the last, which is the order static libraries link in.
+    // Adds b's fields to a, list fields appended; duplicates are removed,
+    // keeping the last, which is the order static libraries link in. They
+    // are removed as the lists are appended (dsl::AppendKeepLast), with the
+    // result of removing them once all are, so that a list merged from many
+    // dependencies never holds each of their transitive lists whole.
     enum class Which { all, transitive, other };
     static void merge(std::map<std::string, dsl::ArtifactFields>& a, const std::map<std::string, dsl::ArtifactFields>& b, Which which) {
         for (const auto& [art, fields] : b) {
@@ -4358,9 +4367,11 @@ private:
             for (const auto& [f, v] : fields) {
                 auto it = to.find(f);
                 if (it == to.end() || v.kind != dsl::Value::Kind::list || it->second.kind != dsl::Value::Kind::list) {
-                    to[f] = v;
+                    dsl::Value& set = to[f];
+                    set = v;
+                    if (set.kind == dsl::Value::Kind::list) dsl::KeepLast(set.items);
                 } else {
-                    for (const auto& item : v.items) it->second.items.push_back(item);
+                    dsl::AppendKeepLast(it->second.items, v.items);
                 }
             }
         }
@@ -4614,9 +4625,13 @@ private:
             merge(depArtifacts, dep.visible, Which::transitive);
             merge(depArtifacts, dep.exports, Which::other);
             if (!d.private_) merge(passedUp, dep.visible, Which::transitive);
-            for (const auto& [k, v] : dep.origins) {
+            auto stage = [&](const std::string& k, const std::string& v) {
                 staged.emplace(k, v);
                 if (!d.private_) passedOrigins.emplace(k, v);
+            };
+            for (const auto& [k, v] : dep.own_origins) stage(k, v);
+            for (const auto& [k, v] : dep.passed_origins) {
+                if (!dep.own_origins.contains(k)) stage(k, v);
             }
             for (const auto& [k, v] : dep.syslibs) {
                 seenSyslibs.emplace(k, v);
@@ -4637,6 +4652,13 @@ private:
             }
         }
         dedupe(depArtifacts);
+        // Its jobs share one map of where their dependencies' files are
+        // staged, rather than a copy each; the task instance passes the same
+        // map up when it passes everything up (no private dependency adds
+        // to it).
+        SharedMap<std::string, std::string> stagedShared(std::move(staged));
+        SharedMap<std::string, std::string> passedShared =
+            passedOrigins.size() == stagedShared.size() && passedOrigins == stagedShared.Map() ? stagedShared : SharedMap(std::move(passedOrigins));
         // Its direct dependencies' own artifacts, which its body reads by
         // task name (DSL-009).
         dsl::DirectDeps direct;
@@ -4750,9 +4772,9 @@ private:
             for (const auto& [art, fields] : te.exports) {
                 std::vector<dsl::Value> paths;
                 for (const auto& [f, v] : fields) artifactFiles(v, paths);
-                for (const auto& p : paths) inst.origins.emplace(StagedKey(p.producer, p.text), base + "/" + encode(art) + "/" + placement(p, taskDir));
+                for (const auto& p : paths) inst.own_origins.emplace(StagedKey(p.producer, p.text), base + "/" + encode(art) + "/" + placement(p, taskDir));
             }
-            for (const auto& [k, v] : passedOrigins) inst.origins.emplace(k, v);
+            inst.passed_origins = passedShared;
             // Like its archives, a shared library's system libraries are
             // linked into it, not passed up (CXX-002).
             if (!te.exports.contains("shared")) {
@@ -4838,10 +4860,8 @@ private:
                 }
             }
         }
-        // Its jobs share one map of where their dependencies' files are
-        // staged, rather than a copy each.
-        if (opts_.run_jobs) declareJobs(name, def, params, cfg, te, reads, tools, programs, SharedMap(std::move(staged)), seenSyslibs, seenModules,
-                                        seenModuleHeaders, taskToolchain, seenEnv);
+        if (opts_.run_jobs) declareJobs(name, def, params, cfg, te, reads, tools, programs, stagedShared, seenSyslibs, seenModules, seenModuleHeaders,
+                                        taskToolchain, seenEnv);
         {
             // Evaluated, and its jobs are declared, so tasks that read its
             // artifacts can need them.

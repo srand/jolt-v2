@@ -85,6 +85,30 @@ TEST(DSL009, KeepLastMatchesASearchFromTheEnd) {
     EXPECT_EQ(v, want);
 }
 
+// Appending lists one at a time, without duplicates as it goes, gives what
+// removing them once from all the lists one after the other gives, as the
+// merge of dependencies' artifacts requires (DSL-009).
+TEST(DSL009, AppendKeepLastIsKeepLastOfTheConcatenation) {
+    std::vector<Value> v = paths({"a", "b", "c"});
+    dsl::AppendKeepLast(v, paths({"d", "b", "d", "e"}));
+    EXPECT_EQ(v, paths({"a", "c", "b", "d", "e"}));
+    dsl::AppendKeepLast(v, {});
+    EXPECT_EQ(v, paths({"a", "c", "b", "d", "e"}));
+    std::vector<Value> e;
+    dsl::AppendKeepLast(e, paths({"x", "y", "x"}));
+    EXPECT_EQ(e, paths({"y", "x"}));
+    // Many lists with overlaps, against KeepLast of all of them at once.
+    std::vector<Value> all, merged;
+    for (int l = 0; l < 40; ++l) {
+        std::vector<Value> list;
+        for (int k = 0; k < 60; ++k) list.push_back(Value::Path("h" + std::to_string((l * 37 + k * 11) % 300)));
+        all.insert(all.end(), list.begin(), list.end());
+        dsl::AppendKeepLast(merged, list);
+    }
+    dsl::KeepLast(all);
+    EXPECT_EQ(merged, all);
+}
+
 // A list with a shared tail reads as the whole list, in order.
 TEST(ValueList, ReadsAsHeadThenSharedTail) {
     auto tail = std::make_shared<const std::vector<Value>>(paths({"b", "c"}));

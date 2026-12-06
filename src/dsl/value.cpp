@@ -243,6 +243,28 @@ void KeepLast(std::vector<Value>& values) {
     values = std::move(out);
 }
 
+// KeepLast(a ++ b) = (KeepLast(a) without the values of b) ++ KeepLast(b):
+// a value of both is last in b; the others keep their order.
+void AppendKeepLast(std::vector<Value>& values, const std::vector<Value>& more) {
+    if (more.empty()) return;
+    std::vector<Value> add = more;
+    KeepLast(add);
+    if (!values.empty()) {
+        struct Hash {
+            std::size_t operator()(const Value* v) const { return ValueHash{}(*v); }
+        };
+        struct Equal {
+            bool operator()(const Value* a, const Value* b) const { return *a == *b; }
+        };
+        std::unordered_set<const Value*, Hash, Equal> later;
+        later.reserve(add.size());
+        for (const auto& v : add) later.insert(&v);
+        std::erase_if(values, [&](const Value& v) { return later.contains(&v); });
+    }
+    values.reserve(values.size() + add.size());
+    for (auto& v : add) values.push_back(std::move(v));
+}
+
 ValueList::ValueList(std::vector<Value> head, std::shared_ptr<const std::vector<Value>> shared) : own_(std::move(head)) {
     if (shared && !shared->empty()) shared_ = std::move(shared);
 }
