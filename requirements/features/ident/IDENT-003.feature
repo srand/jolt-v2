@@ -58,3 +58,10 @@ Feature: Reuse a machine's toolchain discovery between runs until the toolchain 
     And "jolt build lib" succeeded once in that shell
     When the user runs "jolt build lib" again in that shell
     Then no driver of the toolchain runs before the first job of "lib"
+
+  @IDENT-003-S08
+  Scenario: A rust toolchain's discovery is kept too
+    Given "ws" has a task that builds with rule.rust.binary, and "jolt build app" in "ws" discovered the rust toolchain on PATH
+    When the user runs "jolt build app" in "ws" again, with rustc and cargo unchanged
+    Then rustc isn't run to discover the toolchain
+    And with -v the output has the line "succeeded toolchain.discover linux-amd64-gcc rust: kept (<time>)"

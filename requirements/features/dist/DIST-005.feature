@@ -263,3 +263,8 @@ Feature: Run remote jobs with the build's host programs, system libraries and Ni
     When the user runs "jolt build proj" from a second "nix-shell shell.nix", whose NIX_BUILD_TOP and TMPDIR differ
     Then the client runs neither nix-instantiate nor nix-shell
 
+  @DIST-005-S34
+  Scenario: Building from another systemd scope reuses the kept evaluation
+    Given "jolt build" in "ws" evaluated the Nix shell "shell.nix" with INVOCATION_ID "a1" and JOURNAL_STREAM "8:100"
+    When the user runs "jolt build" in "ws" again with INVOCATION_ID "b2" and JOURNAL_STREAM "8:200" and nothing else changed
+    Then nix-instantiate isn't run
