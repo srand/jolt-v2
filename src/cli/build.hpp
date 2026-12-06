@@ -22,6 +22,7 @@ struct BuildOptions {
     std::optional<std::string> jobserver;  // --jobserver (ENGINE-005)
     bool terminal = false;              // stdout is a terminal: draw a status line (ENGINE-006)
     std::size_t columns = 80;           // the terminal's width
+    bool exits_after = false;           // the process exits after the build (engine::SessionOptions::exits_after)
 };
 
 // Runs jolt build from directory cwd. Returns the exit code (ENGINE-003):

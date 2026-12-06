@@ -92,7 +92,7 @@ config linux-amd64-gcc {
         return ReadFile(p);
     }
 
-    SessionResult run(const std::string& root, std::vector<std::string> requests, std::optional<int> jobs = std::nullopt) {
+    SessionResult run(const std::string& root, std::vector<std::string> requests, std::optional<int> jobs = std::nullopt, bool exitsAfter = false) {
         {
             std::lock_guard lock(printedMu);
             printed.clear();
@@ -105,6 +105,7 @@ config linux-amd64-gcc {
         o.cpus = 16;
         o.cpu_slots_dir = slots;
         o.jobs = jobs;
+        o.exits_after = exitsAfter;
         o.print = [this](const std::string& s) {
             {
                 std::lock_guard lock(printedMu);
@@ -195,6 +196,21 @@ TEST_F(WorkspaceIndexTest, DIST001_S22_EachCheckoutKeepsItsOwnIndexOfHashes) {
     EXPECT_EQ(inWorkspace(hashed()), std::set<std::string>{});  // nothing of a changed
     EXPECT_EQ(read(indexB), bytesB);
     EXPECT_EQ(ModTime(indexB), timeB);
+}
+
+// A build whose process exits right after it, as jolt build's, doesn't
+// free its session, but keeps the index as one that does: the next build
+// hashes nothing of the unchanged workspace.
+TEST_F(WorkspaceIndexTest, DIST001_ABuildThatExitsAfterwardsKeepsItsIndex) {
+    auto r = run(ws, {"lib"}, std::nullopt, /*exitsAfter=*/true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(r.instances.empty());  // given back with the process
+    ASSERT_TRUE(Exists(jolt::ident::IndexFileOf(cache, ws)));
+    const auto kept = indexed(ws);
+    EXPECT_NE(std::find(kept.begin(), kept.end(), "src/a.cpp"), kept.end());
+    r = run(ws, {"lib"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(inWorkspace(hashed()), std::set<std::string>{});
 }
 
 TEST_F(WorkspaceIndexTest, DIST001_S23_ADeletedFileLeavesTheIndex) {

@@ -3135,7 +3135,27 @@ std::variant<std::shared_ptr<const Executor::CandidateSet>, std::monostate, std:
     return candidateSets_.emplace(key, std::move(set)).first->second;
 }
 
-std::shared_ptr<const Executor::CandidateList> Executor::candidateList(std::span<const dsl::Value> candidates, const std::string& root) {
+std::shared_ptr<const Executor::CandidateList> Executor::candidateList(std::span<const dsl::Value> candidates, const std::string& root,
+                                                                      const std::shared_ptr<const std::vector<dsl::Value>>& storage) {
+    // The candidates are the whole of a shared, immutable storage: the list
+    // made for it before, if any.
+    const bool whole = storage && storage->data() == candidates.data() && storage->size() == candidates.size();
+    if (whole) {
+        std::lock_guard lock(candidateListsMu_);
+        if (auto it = candidateListsByStorage_.find({storage.get(), root}); it != candidateListsByStorage_.end()) return it->second.second;
+    }
+    if (!whole) return candidateListByContent(candidates, root);
+    // Made for this storage alone: another storage of the same candidates
+    // is rare, and the hash of their content costs as much as the list.
+    std::shared_ptr<const CandidateList> list = makeCandidateList(candidates, root);
+    {
+        std::lock_guard lock(candidateListsMu_);
+        candidateListsByStorage_.emplace(std::pair<const void*, std::string>(storage.get(), root), std::pair(storage, list));
+    }
+    return list;
+}
+
+std::shared_ptr<const Executor::CandidateList> Executor::candidateListByContent(std::span<const dsl::Value> candidates, const std::string& root) {
     // By the candidates' producers and paths, and the root their paths are
     // relative to.
     ident::Hasher h;
@@ -3151,6 +3171,12 @@ std::shared_ptr<const Executor::CandidateList> Executor::candidateList(std::span
         std::lock_guard lock(candidateListsMu_);
         if (auto it = candidateLists_.find(id); it != candidateLists_.end()) return it->second;
     }
+    auto list = makeCandidateList(candidates, root);
+    std::lock_guard lock(candidateListsMu_);
+    return candidateLists_.emplace(id, std::move(list)).first->second;
+}
+
+std::shared_ptr<const Executor::CandidateList> Executor::makeCandidateList(std::span<const dsl::Value> candidates, const std::string& root) {
     auto list = std::make_shared<CandidateList>();
     std::vector<std::string> keys;
     keys.reserve(candidates.size());
@@ -3161,6 +3187,7 @@ std::shared_ptr<const Executor::CandidateList> Executor::candidateList(std::span
     auto sorted = std::make_shared<std::vector<std::string>>();
     sorted->reserve(order.size());
     for (std::uint32_t k : order) sorted->push_back(std::move(keys[k]));
+    list->encoded = std::make_shared<const std::string>(ident::EncodedStrings(*sorted));
     list->sorted = std::move(sorted);
     list->at = std::move(order);
     for (std::uint32_t k = 0; k < candidates.size(); ++k) {
@@ -3174,8 +3201,7 @@ std::shared_ptr<const Executor::CandidateList> Executor::candidateList(std::span
         list->checked.push_back(k);
         if (f) break;  // unreadable: the compile fails here
     }
-    std::lock_guard lock(candidateListsMu_);
-    return candidateLists_.emplace(id, std::move(list)).first->second;
+    return list;
 }
 
 namespace {
@@ -3260,6 +3286,14 @@ RunResult Executor::Run(const RunRequest& req) {
     if (req.workspace.empty()) return run(req, root_);
     auto relocated = Relocate(req);
     return run(relocated->req, slash(root_, req.workspace));
+}
+
+void Executor::PrepareCandidates(const dsl::DeclaredJob& job, const std::string& workspace) {
+    // As run's compile finds its candidates, without relocation.
+    if (!workspace.empty() || job.kind != "cxx.compile" || job.inputs.size() < 2) return;
+    const auto& shared = job.inputs.Shared();
+    if (!shared || job.inputs.size() - shared->size() != 1) return;
+    (void)candidateList(*shared, root_, shared);
 }
 
 RunResult Executor::run(const RunRequest& req, const std::string& root) {
@@ -3430,7 +3464,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                 return res;
             }
         } else {
-            t = std::get<Toolchain>(tc);
+            t = std::get<Toolchain>(std::move(tc));
             res.root_toolchain = RootDrivers{t.spec.kind, t.spec.cc, t.spec.cxx, t.spec.ar};
         }
     } else if ((!goJob && !rustJob) || cgo || rustCxx) {
@@ -3440,7 +3474,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             res.error = remoteToolchain_ && !req.own_toolchain ? std::format("{}: {}", req.name, *e) : *e;
             return res;
         }
-        t = std::get<Toolchain>(tc);
+        t = std::get<Toolchain>(std::move(tc));
     }
     res.nix_toolchain = t.nix.has_value();
 
@@ -3560,10 +3594,10 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // computed, with res saying why. A workspace file the workspace index's
     // snapshot has, readable, needs no check; the contents of the others are
     // looked up only for the headers of include records.
-    auto addCandidates = [&](std::span<const dsl::Value> values) -> bool {
+    auto addCandidates = [&](std::span<const dsl::Value> values, const std::shared_ptr<const std::vector<dsl::Value>>& storage = nullptr) -> bool {
         const char* what = depfileJob ? "candidate" : "header";
         candidateValues = values;
-        candidateKeys = candidateList(values, root);
+        candidateKeys = candidateList(values, root, storage);
         for (std::uint32_t k : candidateKeys->checked) {
             const dsl::Value& in = values[k];
             if (in.producer.empty()) {
@@ -3603,6 +3637,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             for (const auto& in : values) inf.candidate_headers.push_back(in.producer.empty() ? in.text : in.producer + ":" + in.text);
         } else if (!values.empty()) {
             inf.sorted_candidate_headers = candidateKeys->sorted;
+            inf.encoded_candidate_headers = candidateKeys->encoded;
         }
         return true;
     };
@@ -3659,7 +3694,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             copy.assign(job.inputs.begin() + 1, job.inputs.end());
             candidates = copy;
         }
-        if (!addCandidates(candidates)) return res;
+        if (!addCandidates(candidates, shared)) return res;
     }
     if (depfileJob) {
         if (!addCandidates(job.candidates)) return res;

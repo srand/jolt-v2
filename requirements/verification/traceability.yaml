@@ -2063,6 +2063,10 @@ requirements:
         ref: tests/acceptance/index_test.cpp#WorkspaceIndexTest.DIST001_S24_AWorkspaceFileChangedDuringTheBuildFailsTheJobThatReadsIt
       - kind: acceptance
         ref: tests/acceptance/index_test.cpp#WorkspaceIndexTest.DIST001_S25_ToolchainFilesAreHashedAgainOnlyWhenTheyChange
+      # jolt build doesn't free its session before the process exits
+      # (SessionOptions::exits_after), but writes the index as one that does.
+      - kind: acceptance
+        ref: tests/acceptance/index_test.cpp#WorkspaceIndexTest.DIST001_ABuildThatExitsAfterwardsKeepsItsIndex
       - kind: unit
         ref: tests/ident/index_test.cpp#IndexTest.DIST001
       - kind: unit

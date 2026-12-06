@@ -48,6 +48,12 @@ struct SessionOptions {
     int verbosity = 0;
     // Whether builds write .jolt/log (ENGINE-006); jolt inspect and list don't.
     bool logs = true;
+    // The process exits once RunSession returns, as jolt build does: the
+    // session writes what it keeps (the workspace index, the local cache's
+    // records) as when it is destroyed, but its memory, and the result's
+    // instances and jobs, aren't freed one allocation at a time; exiting
+    // gives them back. The result has no instances or jobs then.
+    bool exits_after = false;
     // Called at least once per second while the build runs, and once at its
     // end, for a terminal's status line (ENGINE-006); not called if empty.
     std::function<void(const BuildStatus&)> status;

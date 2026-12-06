@@ -29,6 +29,8 @@ int Build(const BuildOptions& bo, const std::string& cwd, io::Writer& out, io::W
     opts.jobserver = bo.jobserver;
     opts.jolt_version = std::string(JoltVersion);
     opts.client_config = engine::DefaultClientConfig();  // DSL-026
+    // The process exits after the build: its memory isn't freed first.
+    opts.exits_after = bo.exits_after;
     // On a terminal, the bottom line is the status line; lines go above it
     // (ENGINE-006). Otherwise no escape codes are written.
     gopp::sync::Mutex mu;

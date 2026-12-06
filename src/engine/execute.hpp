@@ -286,8 +286,12 @@ public:
     // Keeps the hashes of the files it read for the next build (DIST-001),
     // unless told not to, as jolt inspect, which changes nothing in the
     // local cache's directory (ENGINE-009).
-    ~Executor() {
+    ~Executor() { SaveIndex(); }
+    // Saves the index now, as the destructor would, once: for a process
+    // that exits without destroying the executor (SessionOptions::exits_after).
+    void SaveIndex() {
         if (save_index_) index_.Save();
+        save_index_ = false;
     }
     void KeepIndexUnchanged() { save_index_ = false; }
     // The build's -j limit (ENGINE-005), on top of the machine's CPU limit,
@@ -398,6 +402,11 @@ public:
     // Runs or looks up a job; one of an included workspace's tasks with its
     // paths relative to that workspace's root (Relocate, DSL-022).
     RunResult Run(const RunRequest& req);
+
+    // Makes the candidate list (IDENT-002) of a compile whose candidate
+    // headers are its task's shared list, as its lookup would, ahead of
+    // it: the lookup then finds it made. Nothing for any other job.
+    void PrepareCandidates(const dsl::DeclaredJob& job, const std::string& workspace);
 
     // The jobs that a job which creates jobs created, from its artifact
     // under fingerprint fp, once it has run or hit (ADR-0004): the
@@ -619,6 +628,7 @@ private:
     // for all of them once the compile runs.
     struct CandidateList {
         std::shared_ptr<const std::vector<std::string>> sorted;  // keys, sorted
+        std::shared_ptr<const std::string> encoded;              // their ident::EncodedStrings
         // Parallel to sorted: each key's position in the job's candidates,
         // the last one's of equal keys.
         std::vector<std::uint32_t> at;
@@ -630,7 +640,17 @@ private:
     };
     gopp::sync::Mutex candidateListsMu_;
     std::map<ident::Digest, std::shared_ptr<const CandidateList>> candidateLists_;  // by the candidates and root
-    std::shared_ptr<const CandidateList> candidateList(std::span<const dsl::Value> candidates, const std::string& root);
+    // The same lists by the storage the compiles of a task share (CXX-002),
+    // with that storage, which keeps its address from being reused: every
+    // compile of a task finds its list without hashing every candidate
+    // again.
+    std::map<std::pair<const void*, std::string>,
+             std::pair<std::shared_ptr<const std::vector<dsl::Value>>, std::shared_ptr<const CandidateList>>>
+        candidateListsByStorage_;
+    std::shared_ptr<const CandidateList> candidateList(std::span<const dsl::Value> candidates, const std::string& root,
+                                                       const std::shared_ptr<const std::vector<dsl::Value>>& storage = nullptr);
+    std::shared_ptr<const CandidateList> candidateListByContent(std::span<const dsl::Value> candidates, const std::string& root);
+    std::shared_ptr<const CandidateList> makeCandidateList(std::span<const dsl::Value> candidates, const std::string& root);
     void debug(const std::string& line) const {
         if (debug_) debug_(line);
     }

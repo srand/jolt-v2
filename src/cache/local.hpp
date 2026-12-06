@@ -101,6 +101,8 @@ public:
 
     // Writes the records that staging changed and hasn't written yet.
     ~LocalCache();
+    // The same, now: for a process that exits without destroying the cache.
+    void Flush();
 
     const std::string& Dir() const { return dir_; }
     std::uint64_t Limit() const { return limit_; }

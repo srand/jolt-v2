@@ -13,7 +13,9 @@ namespace jolt::cli {
 // exits with 2.
 // terminal_columns: the width of the terminal that out is, or 0 if it isn't
 // one (ENGINE-006's status line).
+// exits_after: the process exits once Main returns, as the jolt program
+// does: jolt build doesn't free the memory of the build first.
 int Main(std::vector<std::string> args, const std::string& cwd, gopp::io::Writer& out, gopp::io::Writer& err,
-         std::size_t terminal_columns = 0);
+         std::size_t terminal_columns = 0, bool exits_after = false);
 
 }  // namespace jolt::cli

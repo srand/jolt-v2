@@ -11,6 +11,7 @@
 #include <gopp/time.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <charconv>
 #include <cstdlib>
@@ -825,7 +826,9 @@ void LocalCache::writeRelinked(const std::string& fp) {
     adjustSize(writeStamps(join(artifactDir(fp), checkedName), merged));
 }
 
-LocalCache::~LocalCache() {
+LocalCache::~LocalCache() { Flush(); }
+
+void LocalCache::Flush() {
     std::vector<std::string> fps;
     {
         std::lock_guard lock(linkMu_);
@@ -1120,15 +1123,22 @@ std::vector<LocalCache::IncludeRecord> parseRecords(std::string_view text) {
             continue;
         }
         if (line.size() < 66 || line[64] != ' ') continue;
+        // Lower-case hex digits' values, and -1 for any other byte.
+        static constexpr auto hexValue = [] {
+            std::array<std::int8_t, 256> t{};
+            t.fill(-1);
+            for (int c = '0'; c <= '9'; ++c) t[c] = static_cast<std::int8_t>(c - '0');
+            for (int c = 'a'; c <= 'f'; ++c) t[c] = static_cast<std::int8_t>(c - 'a' + 10);
+            return t;
+        }();
         ident::ReadHeader h;
-        bool ok = true;
-        for (std::size_t k = 0; k < 32 && ok; ++k) {
-            auto hex = [&](char c) -> int { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1; };
-            int hi = hex(line[2 * k]), lo = hex(line[2 * k + 1]);
-            if (hi < 0 || lo < 0) ok = false;
-            else h.hash[k] = static_cast<std::uint8_t>(hi * 16 + lo);
+        int bad = 0;
+        for (std::size_t k = 0; k < 32; ++k) {
+            const int hi = hexValue[static_cast<unsigned char>(line[2 * k])], lo = hexValue[static_cast<unsigned char>(line[2 * k + 1])];
+            bad |= hi | lo;
+            h.hash[k] = static_cast<std::uint8_t>(hi * 16 + lo);
         }
-        if (!ok) continue;
+        if (bad < 0) continue;
         h.path = std::string(line.substr(65));
         cur.push_back(std::move(h));
     }

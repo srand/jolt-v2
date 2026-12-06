@@ -63,7 +63,7 @@ std::vector<std::string> strings(std::span<const string> args) {
 
 }  // namespace
 
-int Main(std::vector<std::string> args, const std::string& cwd, io::Writer& out, io::Writer& err, std::size_t terminal_columns) {
+int Main(std::vector<std::string> args, const std::string& cwd, io::Writer& out, io::Writer& err, std::size_t terminal_columns, bool exits_after) {
     // A command records its exit code and returns no error, so that cobra
     // reports only mistakes on the command line (ADR-0011).
     int code = 0;
@@ -90,6 +90,7 @@ int Main(std::vector<std::string> args, const std::string& cwd, io::Writer& out,
         bo.verbosity = static_cast<int>(verbosity);
         bo.terminal = terminal_columns > 0;
         bo.columns = terminal_columns;
+        bo.exits_after = exits_after;
         bo.priority = static_cast<int>(priority);
         if (salt_given && bo.salt.empty()) {
             // An error before the build starts (ENGINE-008, ENGINE-003).

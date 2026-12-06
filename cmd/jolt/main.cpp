@@ -9,10 +9,22 @@
 #include <gopp/os.hpp>
 #include <gopp/term.hpp>
 
+#include <mimalloc.h>
+
 #include <string>
 #include <vector>
 
 namespace {
+
+// mimalloc (ADR-0016) asks for transparent huge pages for the memory it
+// maps (madvise): on a machine whose memory is fragmented, the kernel then
+// compacts memory on the page fault of each 2 MiB page, which took a third
+// of the CPU of a cached build of a large workspace. Small pages instead,
+// from before the first allocation maps memory: after mimalloc's own
+// initialization, whose constructor's priority is 101, which would
+// otherwise tell the process to refuse huge pages, and so the programs it
+// starts too, and before the static initializers of the default priority.
+[[gnu::constructor(102)]] void smallPages() { mi_option_set(mi_option_allow_thp, 0); }
 
 int run(int argc, char** argv) {
     // Started as pkg-config, in a job's sandbox (PKGCONFIG-001).
@@ -35,7 +47,7 @@ int run(int argc, char** argv) {
         gopp::fmt::Println(gopp::os::Stderr, "jolt: the working directory: {}", err.Error().str());
         return 2;
     }
-    return jolt::cli::Main(std::move(args), cwd.str(), gopp::os::Stdout, gopp::os::Stderr, columns);
+    return jolt::cli::Main(std::move(args), cwd.str(), gopp::os::Stdout, gopp::os::Stderr, columns, /*exits_after=*/true);
 }
 
 }  // namespace

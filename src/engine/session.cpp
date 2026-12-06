@@ -203,6 +203,13 @@ public:
           build_(Options{opts.keep_going, [this] { buildStopped(); },
                          [this](const JobInfo& j, std::chrono::steady_clock::duration d) { jobFinished(j, d); }}) {}
 
+    // Writes what destroying it would write: the workspace index and the
+    // local cache's records (SessionOptions::exits_after).
+    void Finish() {
+        if (executor_) executor_->SaveIndex();
+        if (cache_) cache_->Flush();
+    }
+
     // jolt inspect (ENGINE-009): evaluates the request without looking up or
     // running any job, and without changing .jolt/out.
     void SetInspect(InspectLevel level) {
@@ -685,6 +692,7 @@ public:
             });
         }
         res.report = build_.Run();
+        prepared_.Wait();
         // The build ends for the scheduler too (DIST-001).
         if (remote_) remote_->Finish();
         // The client exits only once its uploads have finished, and the
@@ -760,6 +768,10 @@ private:
         bool passes_request = false;
         std::set<std::string> passes_to;
         enum class State { pending, evaluated, failed } state = State::pending;
+        // What the jobs that wait for it to be evaluated or to fail wait on
+        // (waitSettledLocked), with mu_: its own, so that an instance
+        // settling wakes only them, not every waiting instance of the build.
+        std::shared_ptr<gopp::sync::Cond> settled;
         std::map<std::string, dsl::ArtifactFields> exports;  // its own named artifacts
         std::map<std::string, dsl::ArtifactFields> visible;  // what tasks that require it see (DSL-009)
         std::string out_dir;   // .jolt/out/<config>/<task> (ENGINE-004)
@@ -862,6 +874,9 @@ private:
     std::map<ident::Digest, ident::Digest> artifactTrees_;
     std::unique_ptr<CpuSlots> cpus_;
     std::unique_ptr<Executor> executor_;
+    // The fibers that make compiles' candidate lists ahead of their
+    // lookups (declareJobs): the session outlives them.
+    gopp::sync::WaitGroup prepared_;
     std::shared_ptr<const Machine> machine_;  // the client's (SANDBOX-005, SANDBOX-006, SANDBOX-007)
     std::string root_;
     dsl::WorkspaceSettings settings_;
@@ -923,6 +938,9 @@ private:
     // the client's, by "<os>/<arch>" (hostConfigFor).
     std::map<std::string, dsl::Config> hostFor_;
     std::map<std::string, Declared> declared_;  // declared jobs, by their build-wide id
+    // The ids of declared_, by their task instance: what loops over one
+    // instance's declared jobs go through, rather than all of them.
+    std::map<std::string, std::set<std::string>> declaredOf_;
     std::map<std::string, JobId> rootJobs_;     // rootJob, by the image's producing job (SANDBOX-008)
     std::shared_ptr<std::map<std::string, ident::Digest>> fps_ = std::make_shared<std::map<std::string, ident::Digest>>();
     std::shared_ptr<gopp::sync::Mutex> fpsMu_ = std::make_shared<gopp::sync::Mutex>();
@@ -1449,6 +1467,7 @@ private:
             std::lock_guard lock(mu_);
             stopped_ = true;
             changed_.Broadcast();
+            for (auto& [n, inst] : instances_) settledLocked(inst);
         }
         // Before the remote build is open, releaseOutput does this.
         {
@@ -2947,12 +2966,10 @@ private:
         auto r = resolve(ctx, *def, {}, *toolchainConfig(cfg), self, root);
         if (!r.error.empty()) return r.error;
         std::lock_guard lock(mu_);
-        for (;;) {
-            auto st = instances_.at(r.name).state;
+        {
+            auto st = waitSettledLocked(r.name);
             if (st == Instance::State::failed) return std::format("the toolchain task \"{}\" of the configuration \"{}\" failed", r.name, cfg.name);
-            if (st == Instance::State::evaluated) break;
-            if (stopped_) return std::string();
-            changed_.Wait();
+            if (st != Instance::State::evaluated) return std::string();  // stopped
         }
         const Instance& inst = instances_.at(r.name);
         auto exp = inst.exports.find("toolchain");
@@ -3030,12 +3047,10 @@ private:
                                "configurations whose jobs run in its image",
                                cfg.name, root.task, cfg.name);
         }
-        for (;;) {
-            auto st = instances_.at(r.name).state;
+        {
+            auto st = waitSettledLocked(r.name);
             if (st == Instance::State::failed) return std::format("the root task \"{}\" of the configuration \"{}\" failed", r.name, cfg.name);
-            if (st == Instance::State::evaluated) break;
-            if (stopped_) return std::string();
-            changed_.Wait();
+            if (st != Instance::State::evaluated) return std::string();  // stopped
         }
         const Instance& inst = instances_.at(r.name);
         auto exp = inst.exports.find("image");
@@ -3288,6 +3303,10 @@ private:
             std::lock_guard lock(mu_);
             imageRoot = instances_.at(name).image_root;
         }
+        // Its compiles' candidate lists, one per list they share, made
+        // meanwhile (IDENT-002).
+        std::vector<std::pair<std::shared_ptr<const dsl::DeclaredJob>, std::string>> prepare;
+        std::set<const void*> preparing;
         for (std::size_t k = 0; k < te.jobs.size(); ++k) {
             const auto& job = te.jobs[k];
             Declared d;
@@ -3436,8 +3455,23 @@ private:
             d.instance = name;
             d.index = k;
             d.creates = cxx::CreatesJobs(job.kind);
+            if (job.kind == "cxx.compile" && !inspect_ && !list_) {
+                const auto& shared = d.job->inputs.Shared();
+                if (shared && preparing.insert(shared.get()).second) prepare.emplace_back(d.job, d.req.workspace);
+            }
             std::lock_guard lock(mu_);
+            declaredOf_[d.instance].insert(job.id);
             declared_.insert_or_assign(job.id, std::move(d));
+        }
+        // On a fiber of their own, while the instances that depend on this
+        // one are evaluated: the compiles' lookups, which come once those
+        // are, find them made.
+        if (!prepare.empty() && executor_) {
+            prepared_.Add(1);
+            gopp::go([this, prepare = std::move(prepare)] {
+                for (const auto& [job, workspace] : prepare) executor_->PrepareCandidates(*job, workspace);
+                prepared_.Done();
+            });
         }
     }
 
@@ -3558,6 +3592,7 @@ private:
             ids.insert(cj.job.id);
             inst.info.jobs.push_back(cj.job);
             x.job = std::make_shared<dsl::DeclaredJob>(std::move(cj.job));
+            declaredOf_[x.instance].insert(x.job->id);
             declared_.insert_or_assign(x.job->id, std::move(x));
         }
         d.created = true;
@@ -3652,12 +3687,21 @@ private:
         return j;
     }
 
+    // The ids of the jobs declared for a task instance, in the order of
+    // declared_. Called with mu_ held.
+    const std::set<std::string>& declaredOf(const std::string& name) const {
+        static const std::set<std::string> none;
+        auto it = declaredOf_.find(name);
+        return it == declaredOf_.end() ? none : it->second;
+    }
+
     // The cxx.scan jobs a task instance's rules declared, in their order.
     // Called with mu_ held.
     std::vector<std::string> scansOf(const std::string& name) {
         std::vector<std::pair<std::size_t, std::string>> found;
-        for (const auto& [id, d] : declared_) {
-            if (d.instance == name && d.job->kind == "cxx.scan") found.emplace_back(d.index, id);
+        for (const auto& id : declaredOf(name)) {
+            const Declared& d = declared_.at(id);
+            if (d.job->kind == "cxx.scan") found.emplace_back(d.index, id);
         }
         std::sort(found.begin(), found.end());
         std::vector<std::string> out;
@@ -3843,6 +3887,7 @@ private:
             inst.info.jobs.push_back(cj);
             x.job = std::make_shared<dsl::DeclaredJob>(std::move(cj));
             inst.module_units[o.id] = Instance::ModuleUnit{units[k], made[k].first, made[k].second};
+            declaredOf_[x.instance].insert(made[k].first);
             declared_.insert_or_assign(made[k].first, std::move(x));
         }
         for (const auto& id : scans) declared_.at(id).created = true;
@@ -3903,6 +3948,7 @@ private:
                 std::lock_guard lock(mu_);
                 if (const auto& e = declared_.at(id).error) return *e;  // CXX-006
             }
+            prefetchFingerprints(id);
             auto fp = fingerprintOf(id);
             if (fp.error) return fp.error;
             auto result = [&](const char* r) {
@@ -4016,6 +4062,107 @@ private:
         auto& info = instances_.at(d.instance).info;
         if (info.fingerprints.size() <= d.index) info.fingerprints.resize(d.index + 1);
         info.fingerprints[d.index] = ident::Hex(fp);
+    }
+
+    // Fibers computing fingerprints for prefetchFingerprints, across every
+    // lookup of the build: at most fingerprinters_ at once.
+    gopp::sync::Mutex fingerprintersMu_;
+    gopp::sync::Cond fingerprintersFree_{&fingerprintersMu_};
+    int fingerprinting_ = 0;
+    const int fingerprinters_ = std::max(2, gopp::runtime::GOMAXPROCS());
+
+    // The fingerprints of the jobs whose outputs id reads, transitively,
+    // that aren't known yet, computed by a few fibers in parallel, each
+    // once those of the jobs it reads are: fingerprintOf(id) then finds them
+    // known, instead of computing them one after another on one fiber while
+    // the lookups of other jobs that read the same ones wait for it. The same
+    // fingerprints are computed, each once, as fingerprintOf would compute
+    // them (IDENT-001, IDENT-002, ENGINE-004); which jobs are looked up
+    // doesn't change. After an error the rest is left to fingerprintOf.
+    void prefetchFingerprints(const std::string& id) {
+        // The jobs it reads, transitively, by the producers they read.
+        std::vector<std::string> ids;
+        std::map<std::string, std::size_t> at;
+        std::vector<std::vector<std::size_t>> readers;  // by position in ids
+        std::vector<std::size_t> waiting;               // producers in ids not yet fingerprinted
+        {
+            std::lock_guard lock(mu_);
+            std::vector<std::string> stack{id};
+            std::set<std::string> seen{id};
+            std::vector<std::pair<std::string, std::string>> edges;  // reader, producer
+            while (!stack.empty()) {
+                std::string x = std::move(stack.back());
+                stack.pop_back();
+                auto it = declared_.find(x);
+                if (it == declared_.end() || it->second.error) continue;
+                for (const auto& p : it->second.producers) {
+                    if (x != id) edges.emplace_back(x, p);
+                    if (seen.insert(p).second) {
+                        at.emplace(p, ids.size());
+                        ids.push_back(p);
+                        stack.push_back(p);
+                    }
+                }
+            }
+            readers.resize(ids.size());
+            waiting.assign(ids.size(), 0);
+            for (const auto& [r, p] : edges) {
+                auto rp = at.find(r);
+                auto pp = at.find(p);
+                if (rp == at.end() || pp == at.end()) continue;
+                readers[pp->second].push_back(rp->second);
+                ++waiting[rp->second];
+            }
+        }
+        if (ids.size() < 2) return;
+        std::vector<std::size_t> ready;
+        for (std::size_t k = ids.size(); k-- > 0;) {
+            if (waiting[k] == 0) ready.push_back(k);
+        }
+        gopp::sync::Mutex mu;
+        gopp::sync::Cond changed{&mu};
+        std::size_t inflight = 0;
+        bool failed = false;
+        gopp::sync::WaitGroup done;
+        const std::size_t workers = std::min<std::size_t>(ids.size(), static_cast<std::size_t>(fingerprinters_));
+        for (std::size_t w = 0; w < workers; ++w) {
+            done.Add(1);
+            gopp::go([&] {
+                for (;;) {
+                    std::size_t k;
+                    {
+                        std::lock_guard lock(mu);
+                        while (ready.empty() && inflight > 0 && !failed) changed.Wait();
+                        if (ready.empty() || failed) break;
+                        k = ready.back();
+                        ready.pop_back();
+                        ++inflight;
+                    }
+                    {
+                        std::lock_guard lock(fingerprintersMu_);
+                        while (fingerprinting_ >= fingerprinters_) fingerprintersFree_.Wait();
+                        ++fingerprinting_;
+                    }
+                    Fingerprinted fp = fingerprintOf(ids[k]);
+                    {
+                        std::lock_guard lock(fingerprintersMu_);
+                        --fingerprinting_;
+                        fingerprintersFree_.Signal();
+                    }
+                    std::lock_guard lock(mu);
+                    --inflight;
+                    if (fp.error) failed = true;
+                    for (std::size_t r : readers[k]) {
+                        if (--waiting[r] == 0) ready.push_back(r);
+                    }
+                    changed.Broadcast();
+                }
+                std::lock_guard lock(mu);
+                changed.Broadcast();
+                done.Done();
+            });
+        }
+        done.Wait();
     }
 
     // A fingerprint, or why there is none: an error, or the compiles that
@@ -4217,8 +4364,8 @@ private:
         inst.placed = true;
         // Its jobs that publish nothing run whenever it is requested
         // (DOCKER-003).
-        for (const auto& [id, d] : declared_) {
-            if (d.instance == name && oci::NeverCached(d.job->kind)) need(id);
+        for (const auto& id : declaredOf(name)) {
+            if (oci::NeverCached(declared_.at(id).job->kind)) need(id);
         }
         for (const auto& [art, fields] : inst.exports) {
             std::vector<dsl::Value> files;
@@ -4334,10 +4481,31 @@ private:
         JobError err = instantiateOrFail(ctx, def, params, cfg, name);
         std::lock_guard lock(mu_);
         auto& inst = instances_.at(name);
-        if (err) inst.state = Instance::State::failed;
+        if (err) {
+            inst.state = Instance::State::failed;
+            settledLocked(inst);
+        }
         --unsettled_;  // resolve counted it
         changed_.Broadcast();
         return err;
+    }
+
+    // Waits, with mu_ held, until the task instance name is evaluated or has
+    // failed, or the build stopped: its state, pending if the build stopped
+    // first.
+    Instance::State waitSettledLocked(const std::string& name) {
+        for (;;) {
+            Instance& inst = instances_.at(name);
+            if (inst.state != Instance::State::pending || stopped_) return inst.state;
+            if (!inst.settled) inst.settled = std::make_shared<gopp::sync::Cond>(&mu_);
+            auto c = inst.settled;
+            c->Wait();
+        }
+    }
+    // Wakes the jobs waiting for the instance, now evaluated or failed.
+    // Called with mu_ held.
+    static void settledLocked(Instance& inst) {
+        if (inst.settled) inst.settled->Broadcast();
     }
 
     // A build request is resolved.
@@ -4358,6 +4526,33 @@ private:
         if (!inst.passes_request) return;
         for (const auto& d : inst.passes_to) requestLocked(d);
     }
+
+    // Adds entries to a map in increasing order of their keys, keeping the
+    // entry of a key the map has: try_emplace of each, but looking for its
+    // place from the previous one's, a few entries on, before searching
+    // the map.
+    class SortedAdder {
+    public:
+        explicit SortedAdder(std::map<std::string, std::string>& to) : to_(to), pos_(to.begin()) {}
+        void Add(const std::string& k, const std::string& v) {
+            for (int steps = 0; pos_ != to_.end(); ++steps) {
+                const int c = pos_->first.compare(k);
+                if (c == 0) return;
+                if (c > 0) break;
+                if (steps == 8) {
+                    pos_ = to_.lower_bound(k);
+                    if (pos_ != to_.end() && pos_->first == k) return;
+                    break;
+                }
+                ++pos_;
+            }
+            to_.emplace_hint(pos_, k, v);
+        }
+
+    private:
+        std::map<std::string, std::string>& to_;
+        std::map<std::string, std::string>::iterator pos_;
+    };
 
     // Artifacts that pass through a dependency to the tasks above it (DSL-009).
     // modules too, like headers (CXX-006), rule.meson's meson (MESON-001),
@@ -4631,15 +4826,11 @@ private:
             const Instance* evaluated = nullptr;
             {
                 std::lock_guard lock(mu_);
-                for (;;) {
-                    auto st = instances_.at(d.name).state;
-                    if (st == Instance::State::failed) return std::format("the dependency \"{}\" of \"{}\" failed", d.name, name);
-                    if (st == Instance::State::evaluated) break;
-                    // The build stopped because of another job's error, which
-                    // is the one to report.
-                    if (stopped_) return std::nullopt;
-                    changed_.Wait();
-                }
+                auto st = waitSettledLocked(d.name);
+                if (st == Instance::State::failed) return std::format("the dependency \"{}\" of \"{}\" failed", d.name, name);
+                // The build stopped because of another job's error, which
+                // is the one to report.
+                if (st != Instance::State::evaluated) return std::nullopt;
                 evaluated = &instances_.at(d.name);
             }
             // An evaluated instance's artifacts don't change any more, and
@@ -4652,13 +4843,33 @@ private:
             merge(depArtifacts, dep.visible, Which::transitive);
             merge(depArtifacts, dep.exports, Which::other);
             if (anyPrivate && !d.private_) merge(passedUp, dep.visible, Which::transitive);
+            // Without a private dependency, what it passes up is what it
+            // stages: the same map, shared below, not a copy. A key staged
+            // already, as most are through diamonds, keeps its file, and
+            // its own files come before those it passes up: its two maps
+            // merged in key order, so that each is added from where the
+            // previous one was rather than searched for.
+            SortedAdder toStaged(staged);
+            std::optional<SortedAdder> toPassed;
+            if (anyPrivate && !d.private_) toPassed.emplace(passedOrigins);
             auto stage = [&](const std::string& k, const std::string& v) {
-                staged.emplace(k, v);
-                if (!d.private_) passedOrigins.emplace(k, v);
+                toStaged.Add(k, v);
+                if (toPassed) toPassed->Add(k, v);
             };
-            for (const auto& [k, v] : dep.own_origins) stage(k, v);
-            for (const auto& [k, v] : dep.passed_origins) {
-                if (!dep.own_origins.contains(k)) stage(k, v);
+            {
+                auto a = dep.own_origins.begin(), ae = dep.own_origins.end();
+                auto b = dep.passed_origins.begin(), be = dep.passed_origins.end();
+                while (a != ae || b != be) {
+                    const int c = a == ae ? 1 : b == be ? -1 : a->first.compare(b->first);
+                    if (c <= 0) {
+                        stage(a->first, a->second);
+                        ++a;
+                        if (c == 0) ++b;
+                    } else {
+                        stage(b->first, b->second);
+                        ++b;
+                    }
+                }
             }
             for (const auto& [k, v] : dep.syslibs) {
                 seenSyslibs.emplace(k, v);
@@ -4690,7 +4901,8 @@ private:
         // to it).
         SharedMap<std::string, std::string> stagedShared(std::move(staged));
         SharedMap<std::string, std::string> passedShared =
-            passedOrigins.size() == stagedShared.size() && passedOrigins == stagedShared.Map() ? stagedShared : SharedMap(std::move(passedOrigins));
+            !anyPrivate || (passedOrigins.size() == stagedShared.size() && passedOrigins == stagedShared.Map()) ? stagedShared
+                                                                                                                : SharedMap(std::move(passedOrigins));
         // Its direct dependencies' own artifacts, which its body reads by
         // task name (DSL-009).
         dsl::DirectDeps direct;
@@ -4883,12 +5095,10 @@ private:
             if (auto e = resolveDep(t.dep)) return e;
             std::string inst = resolved.back().name;
             std::lock_guard lock(mu_);
-            for (;;) {
-                auto st = instances_.at(inst).state;
+            {
+                auto st = waitSettledLocked(inst);
                 if (st == Instance::State::failed) return std::format("the tool \"{}\" of \"{}\" failed", inst, name);
-                if (st == Instance::State::evaluated) break;
-                if (stopped_) return std::nullopt;  // as for dependencies above
-                changed_.Wait();
+                if (st != Instance::State::evaluated) return std::nullopt;  // as for dependencies above
             }
             auto tf = toolFiles(t, inst, instances_.at(inst).exports);
             if (auto* e = std::get_if<std::string>(&tf)) return *e;
@@ -4919,6 +5129,7 @@ private:
             inst.out_dir = filepath::Join(root_, ".jolt", "out", encode(cfg.name), outName(def, params, cfg)).str();
             inst.task_dir = parentPath(def.file);
             inst.state = Instance::State::evaluated;
+            settledLocked(inst);
             placeArtifacts(name);
             changed_.Broadcast();
             for (const auto& o : inst.wanted) {
@@ -5134,6 +5345,16 @@ CheckResult CheckRecipe(const SessionOptions& opts, const std::string& file) {
 }
 
 SessionResult RunSession(const SessionOptions& opts) {
+    if (opts.exits_after) {
+        // Not destroyed: what it holds goes when the process exits.
+        auto* s = new Session(opts);
+        SessionResult r = s->Run();
+        s->Finish();
+        new std::pair(std::move(r.instances), std::move(r.jobs));
+        r.instances.clear();
+        r.jobs.clear();
+        return r;
+    }
     Session s(opts);
     SessionResult r = s.Run();
     std::sort(r.instances.begin(), r.instances.end(), [](const InstanceInfo& a, const InstanceInfo& b) { return a.name < b.name; });
