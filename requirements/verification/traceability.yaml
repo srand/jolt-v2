@@ -684,6 +684,15 @@ requirements:
       # writing every record again for each file.
       - kind: unit
         ref: tests/cache/local_test.cpp#LocalCacheTest.ENGINE004_RemovingManyPlacedLinksRecordsEachChangeTime
+      # Rule 11 for a job's staging: the cache makes and removes the hard
+      # links in a staging directory, and records each one's change time
+      # where the file was as recorded just before; many jobs staging one
+      # artifact hash none of its files again, and its records aren't
+      # written for each job. A write through a staged link is still found.
+      - kind: unit
+        ref: tests/cache/local_test.cpp#LocalCacheTest.CACHE001_StagingManyJobsByHardLinkHashesNoFileAgain
+      - kind: unit
+        ref: tests/cache/local_test.cpp#LocalCacheTest.CACHE001_AWriteThroughAStagedLinkIsFoundCorrupt
   # CACHE-002, CACHE-003: the server side is built: the storage and its
   # checks, the gRPC services of contracts/cache.proto with token and role
   # checks (SEC-001), jolt cache serve and jolt cache check (the pinned leaf
