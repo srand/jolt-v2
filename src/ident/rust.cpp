@@ -233,6 +233,20 @@ Digest RustJobIdentity(const Digest& rust, const std::string& target, const std:
 
 namespace {
 
+bool rustupBase(const std::string& real) {
+    const std::string base = filepath::Base(real).str();
+    return base == "rustup" || base == "rustup-init";
+}
+
+}  // namespace
+
+bool IsRustupProxy(const std::string& exe) {
+    auto [real, err] = CanonicalPath(exe);
+    return !err && rustupBase(real);
+}
+
+namespace {
+
 constexpr std::string_view rustHeader = "jolt rust toolchain 1";
 
 // QueryRust, kept in dir between runs (IDENT-003, DiscoverRust).
@@ -244,6 +258,9 @@ std::variant<RustInfo, std::string> cachedQueryRust(const std::string& rustc, co
     };
     const std::string program = ProgramStamp();
     if (dir.empty() || program.empty()) return query();
+    // rustup's proxy picks the toolchain by settings the key doesn't
+    // hold: never kept (rule 8).
+    if (IsRustupProxy(rustc) || IsRustupProxy(cargo)) return query();
     // rustup's proxies and cargo read RUSTUP_ and CARGO_ variables, rustc
     // RUSTC_ and RUSTFLAGS (rule 2).
     const std::string key = std::format("{}\nrust\n{}\n{}\n", program, rustc, cargo) +
@@ -313,9 +330,8 @@ std::variant<RustToolchain, std::string> DiscoverRust(const std::string& rustc_e
     for (auto [name, found, to] : {std::tuple{"rustc", &rustc_exe, &t.rustc}, std::tuple{"cargo", &cargo_exe, &t.cargo}}) {
         auto [real, err] = CanonicalPath(*found);
         if (err) return std::format("{} can't be resolved: {}", *found, ErrorMessage(err));
-        const std::string base = filepath::Base(real).str();
         const std::string own = filepath::Join(t.sysroot, "bin", name).str();
-        if ((base == "rustup" || base == "rustup-init") && isRegular(own)) {
+        if (rustupBase(real) && isRegular(own)) {
             auto [r, rerr] = CanonicalPath(own);
             if (rerr) return std::format("{} can't be resolved: {}", own, ErrorMessage(rerr));
             real = r;

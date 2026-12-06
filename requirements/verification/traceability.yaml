@@ -1626,7 +1626,9 @@ requirements:
     # any difference discovers again and replaces it (rule 5). go env's
     # GOROOT and version are kept the same way (DiscoverGo, with go's
     # DiscoveryFileStamp), and rustc's version, host and sysroot
-    # (DiscoverRust, with rustc's and cargo's DiscoveryFileStamp; S08). jolt build --probe-toolchains ignores what is
+    # (DiscoverRust, with rustc's and cargo's DiscoveryFileStamp; S08),
+    # unless rustc or cargo is rustup's proxy (IsRustupProxy: resolves to
+    # rustup or rustup-init), which runs rustc every time (rule 8, S09). jolt build --probe-toolchains ignores what is
     # kept and keeps the new result (rule 6). Identities, and so
     # fingerprints, are computed from the spec either way (rule 7): the
     # acceptance tests find every job in the cache under its first
@@ -1677,6 +1679,8 @@ requirements:
         ref: tests/ident/go_test.cpp#IDENT003
       - kind: unit
         ref: tests/ident/rust_test.cpp#IDENT003.S08_ARustToolchainsDiscoveryIsKeptUntilProbed
+      - kind: unit
+        ref: tests/ident/rust_test.cpp#IDENT003.S09_ARustupProxysToolchainIsDiscoveredOnEveryBuild
       - kind: acceptance
         ref: tests/acceptance/rust_test.cpp#RustTest.IDENT003_S08_ARustToolchainsDiscoveryIsKeptToo
   - id: DSL-012

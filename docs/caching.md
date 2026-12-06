@@ -93,7 +93,8 @@ fetches it again. Copy a file out of `.jolt/out` before you edit it.
 Jolt also keeps what it learns about each toolchain by running its drivers
 (its version, search directories, `as`, `ld` and `ar`, runtime files; a
 go toolchain's `GOROOT` and version; a rust toolchain's version, host and
-sysroot), so that a build starts without running them again. That is checked before
+sysroot, unless its `rustc` or `cargo` is rustup's proxy, which picks the
+toolchain by rustup's settings and is discovered on every build), so that a build starts without running them again. That is checked before
 each build against the drivers, the programs they run, the directories
 they search and the environment variables they read, PATH included; any
 change discovers the toolchain again. `jolt build --probe-toolchains`

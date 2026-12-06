@@ -357,3 +357,56 @@ TEST(IDENT003, S08_ARustToolchainsDiscoveryIsKeptUntilProbed) {
     EXPECT_EQ(ToolchainDiscoveries(), before + 5);
     (void)os::RemoveAll(base);
 }
+
+// IDENT-003 rule 8: rustc and cargo on PATH as links to rustup's proxy,
+// played by a script called rustup that runs the rustc or cargo of the
+// toolchain its settings file selects, as rustup default sets it.
+TEST(IDENT003, S09_ARustupProxysToolchainIsDiscoveredOnEveryBuild) {
+    auto [home, ok] = os::LookupEnv("HOME");
+    const std::string base = filepath::Join(ok ? home.view() : ".", ".cache", "jolt-tests", "rustup-" + std::to_string(os::Getpid())).str();
+    (void)os::RemoveAll(base);
+    ASSERT_FALSE(os::MkdirAll(base + "/ws", 0777));
+    ASSERT_FALSE(os::MkdirAll(base + "/cargo/bin", 0777));
+    const std::string stable = base + "/toolchains/stable", nightly = base + "/toolchains/nightly";
+    (void)jolt::testing::FakeRustToolchain(stable, {"x86_64-unknown-linux-gnu"});
+    (void)jolt::testing::FakeRustToolchain(nightly, {"x86_64-unknown-linux-gnu", "wasm32-unknown-unknown"});
+    const std::string settings = base + "/settings";
+    auto select = [&](const std::string& toolchain) { ASSERT_FALSE(os::WriteFile(settings, toolchain + "\n", 0666)); };
+    select(stable);
+    const std::string rustup = base + "/cargo/bin/rustup";
+    ASSERT_FALSE(os::WriteFile(rustup, "#!/bin/sh\nread -r toolchain < " + settings + "\nexec \"$toolchain/bin/${0##*/}\" \"$@\"\n", 0755));
+    const std::string rustc = base + "/cargo/bin/rustc", cargo = base + "/cargo/bin/cargo";
+    ASSERT_TRUE(jolt::testing::Symlink("rustup", rustc));
+    ASSERT_TRUE(jolt::testing::Symlink("rustup", cargo));
+    EXPECT_TRUE(IsRustupProxy(rustc));
+    EXPECT_FALSE(IsRustupProxy(stable + "/bin/rustc"));
+    const std::string cache = base + "/cache";
+    WorkspaceIndex index(base + "/ws", base + "/index");
+    const std::uint64_t before = ToolchainDiscoveries();
+    bool ran = false;
+    auto first = DiscoverRust(rustc, cargo, index, cache, {}, {}, false, &ran);
+    ASSERT_EQ(first.index(), 0u) << std::get<1>(first);
+    EXPECT_TRUE(ran);
+    EXPECT_EQ(ToolchainDiscoveries(), before + 1);
+    const auto a = std::get<RustToolchain>(first);
+    EXPECT_EQ(a.sysroot, jolt::testing::Canonical(stable));
+    // rustup default nightly: the next discovery runs rustc again and finds
+    // the toolchain it selects.
+    select(nightly);
+    ran = false;
+    auto second = DiscoverRust(rustc, cargo, index, cache, {}, {}, false, &ran);
+    ASSERT_EQ(second.index(), 0u) << std::get<1>(second);
+    EXPECT_TRUE(ran);
+    EXPECT_EQ(ToolchainDiscoveries(), before + 2);
+    const auto b = std::get<RustToolchain>(second);
+    EXPECT_EQ(b.sysroot, jolt::testing::Canonical(nightly));
+    EXPECT_EQ(b.rustc, jolt::testing::Canonical(nightly + "/bin/rustc"));
+    EXPECT_NE(b.identity, a.identity);
+    // Unchanged, it still runs every time, and nothing is kept for it.
+    ran = false;
+    (void)DiscoverRust(rustc, cargo, index, cache, {}, {}, false, &ran);
+    EXPECT_TRUE(ran);
+    EXPECT_EQ(ToolchainDiscoveries(), before + 3);
+    EXPECT_TRUE(os::Stat(cache + "/toolchain-specs").second) << "a rustup proxy's discovery was kept";
+    (void)os::RemoveAll(base);
+}

@@ -37,6 +37,11 @@ struct RustToolchain {
 // What rustc -vV and rustc --print sysroot print, for exe (rustc, found),
 // run with this process's environment and env over it; an error says why
 // it can't be run or what it printed instead.
+// Whether exe, its links followed, is rustup's proxy: rustup or
+// rustup-init, which picks the toolchain it runs by rustup's settings
+// (IDENT-003 rule 8).
+bool IsRustupProxy(const std::string& exe);
+
 struct RustInfo {
     std::string version;
     std::string host;
@@ -120,8 +125,10 @@ Digest RustJobIdentity(const Digest& rust, const std::string& target, const std:
 // store (rule 4), and for one in it while rustc, cargo and the sysroot
 // exist (rule 3); probe ignores what is kept (jolt build
 // --probe-toolchains). The identity is computed the same either way
-// (rule 7). discovered, if given, is set to true when rustc ran rather
-// than what is kept being used (ENGINE-006 rule 23).
+// (rule 7). A toolchain whose rustc or cargo is rustup's proxy
+// (IsRustupProxy) isn't kept: rustc runs every time (rule 8). discovered,
+// if given, is set to true when rustc ran rather than what is kept being
+// used (ENGINE-006 rule 23).
 std::variant<RustToolchain, std::string> DiscoverRust(const std::string& rustc_exe, const std::string& cargo_exe, WorkspaceIndex& index,
                                                       const std::string& cache_dir, const EnvOverlay& env = {},
                                                       const std::string& nix_store_path = {}, bool probe = false, bool* discovered = nullptr);

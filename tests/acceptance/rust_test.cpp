@@ -13,6 +13,7 @@
 #include "engine/session.hpp"
 #include "ident/fingerprint.hpp"
 #include "ident/run.hpp"
+#include "ident/rust.hpp"
 #include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
 
@@ -353,6 +354,10 @@ TEST_F(RustTest, RUST001_S01_ARustBinaryIsBuiltAndPublishedAsTheTasksProgram) {
 // default level when rustc ran; the next build keeps it, and says so at the
 // verbose level.
 TEST_F(RustTest, IDENT003_S08_ARustToolchainsDiscoveryIsKeptToo) {
+    // rustup's proxy is never kept (rule 8, S09).
+    if (jolt::ident::IsRustupProxy(*onPath("rustc")) || jolt::ident::IsRustupProxy(*onPath("cargo"))) {
+        GTEST_SKIP() << "the rustc or cargo on PATH is rustup's proxy, which isn't kept (IDENT-003 rule 8)";
+    }
     auto first = run({"tool"});
     ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
     EXPECT_NE(printed.find("succeeded toolchain.discover linux-amd64 rust ("), std::string::npos) << printed;
