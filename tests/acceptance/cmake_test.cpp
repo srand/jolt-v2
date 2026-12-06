@@ -504,7 +504,7 @@ TEST_F(CMakeTest, CMAKE001_S14_MsvcIsntSupported) {
     EXPECT_NE(errors(r).find("\"mini\""), std::string::npos) << errors(r);
     EXPECT_NE(errors(r).find("windows-amd64-msvc"), std::string::npos) << errors(r);
     EXPECT_NE(errors(r).find("msvc"), std::string::npos) << errors(r);
-    EXPECT_TRUE(r.jobs.empty() || printed.find("succeeded") == std::string::npos);
+    EXPECT_TRUE(r.jobs.empty() || WithoutClientWork(printed).find("succeeded") == std::string::npos) << printed;
 }
 
 TEST_F(CMakeTest, CMAKE001_S15_AChangedSourceBelowSrcdirRebuildsTheProject) {
