@@ -1,6 +1,7 @@
 // The CPUs, memory and time a job declares (DSL-014), through the build
 // session on real workspaces.
 #include "engine/cpus.hpp"
+#include "engine/execute.hpp"
 #include "engine/session.hpp"
 #include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
@@ -398,6 +399,46 @@ rule slow {
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     EXPECT_EQ(peakRunning(), 1);
     EXPECT_EQ(peak.load(), 1) << "a staging directory for each job that holds its CPU, and only for it";
+}
+
+// The same for what a job gathers to stage (ENGINE-005, IDENT-002): the
+// contents of its candidate headers and the files its sandbox shows, which
+// a job that waits for its CPUs doesn't hold, so that thousands of ready
+// compiles don't each hold their candidate headers.
+TEST_F(ResourcesTest, ENGINE005_S29_OnlyJobsThatHoldTheirCpusGatherTheirCandidates) {
+    if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+    jolt::testing::HelperOnPath();  // host jolttest
+    // A job with candidates and a depfile counts as a compile (IDENT-002);
+    // its command takes 0.2 s and writes a depfile that names none of them.
+    write("build/rules/slow.rules", R"(host jolttest
+
+rule slow {
+  use host.jolttest
+  job {
+    candidates = glob("h/*.h")
+    depfile    = "deps.d"
+    outputs    = ["n"]
+    resources { cpus = 1 }
+    run = ["${host.jolttest}", "__jolt-test", "write", "--sleep", "0.2", "${out}/deps.d", "n:"]
+  }
+}
+)");
+    std::vector<std::string> requests;
+    for (int k = 0; k < 10; ++k) {
+        write(std::format("lib{}/jolt.build", k), std::format("task lib{} {{\n  use rule.slow\n}}\n", k));
+        for (int h = 0; h < 20; ++h) write(std::format("lib{}/h/h{}.h", k, h), std::format("#define H{} {}\n", h, k));
+        requests.push_back(std::format("lib{}", k));
+    }
+    SessionOptions o;
+    o.cwd = ws;
+    o.requests = requests;
+    o.cache_dir = cache;
+    o.cpus = 1;
+    o.cpu_slots_dir = Join(Dir(ws), "cpus");  // this build's alone
+    ResetPeakStagingJobs();
+    auto r = RunSession(o);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(PeakStagingJobs(), 1u) << "the candidates of each job that holds its CPU, and only of it";
 }
 
 TEST_F(ResourcesTest, CACHE001_S15_TheStagingDirectoryOfAJobThatAnotherBuildRunsIsKept) {

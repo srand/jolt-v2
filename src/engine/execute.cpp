@@ -29,6 +29,7 @@
 #include <gopp/time.hpp>
 
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cstring>
@@ -359,6 +360,31 @@ bool ViewsDependencies() {
     return false;
 #endif
 }
+
+namespace {
+
+std::atomic<std::size_t> stagingJobs{0};
+std::atomic<std::size_t> peakStagingJobs{0};
+
+// Counts a job as staging from when it gathers its staging until it ends.
+class StagingJob {
+public:
+    StagingJob() {
+        const std::size_t now = stagingJobs.fetch_add(1) + 1;
+        std::size_t peak = peakStagingJobs.load();
+        while (now > peak && !peakStagingJobs.compare_exchange_weak(peak, now)) {
+        }
+    }
+    ~StagingJob() { stagingJobs.fetch_sub(1); }
+    StagingJob(const StagingJob&) = delete;
+    StagingJob& operator=(const StagingJob&) = delete;
+};
+
+}  // namespace
+
+std::size_t PeakStagingJobs() { return peakStagingJobs.load(); }
+
+void ResetPeakStagingJobs() { peakStagingJobs.store(stagingJobs.load()); }
 
 std::string TimeLimitText(std::int64_t seconds) {
     if (seconds > 0 && seconds % 3600 == 0) return std::format("{} h", seconds / 3600);
@@ -4013,30 +4039,6 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (!req.inspect && req.lookup_only) debug(std::format("lookup {}: fingerprint {}: miss", req.name, fp));
     if (req.lookup_only) return res;
 
-    // The candidate headers' contents, which the include record of the
-    // compile that runs lists, and the workspace files among them, which
-    // its sandbox lets it read (IDENT-002).
-    for (std::uint32_t k = 0; k < candidateValues.size(); ++k) {
-        const dsl::Value& in = candidateValues[k];
-        Candidate c;
-        c.value = &in;
-        if (in.producer.empty()) {
-            c.key = in.text;
-            auto h = index_.Hash(slash(root, in.text));
-            if (!h) {
-                res.error = std::format("{}:{}:{}: the {} {} can't be read", job.file, job.pos.line, job.pos.col, depfileJob ? "candidate" : "header",
-                                        in.text);
-                return res;
-            }
-            c.hash = *h;
-            candidateFiles.push_back(slash(root, in.text));
-        } else {
-            c.key = in.producer + ":" + in.text;
-            c.hash = generatedNow.at(k);
-        }
-        candidates.push_back(std::move(c));
-    }
-
     // ---- staging and execution (ENGINE-005, SANDBOX-001)
     sandbox::Spec spec;
     spec.cancel = req.cancel;
@@ -4114,6 +4116,34 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                                  jobserver_.get());
     const auto cpusGranted = std::chrono::steady_clock::now();
     if (!req.inspect) staging = activity(std::format("staging {}", req.name));
+
+    // The candidate headers' contents, which the include record of the
+    // compile that runs lists, and the workspace files among them, which
+    // its sandbox lets it read (IDENT-002): gathered once it has its CPUs,
+    // as its staging is, so that a ready job that waits for them holds
+    // none of them (ENGINE-005). Thousands of compiles may wait at once,
+    // each with thousands of candidate headers.
+    const StagingJob stagingJob;
+    for (std::uint32_t k = 0; k < candidateValues.size(); ++k) {
+        const dsl::Value& in = candidateValues[k];
+        Candidate c;
+        c.value = &in;
+        if (in.producer.empty()) {
+            c.key = in.text;
+            auto h = index_.Hash(slash(root, in.text));
+            if (!h) {
+                res.error = std::format("{}:{}:{}: the {} {} can't be read", job.file, job.pos.line, job.pos.col, depfileJob ? "candidate" : "header",
+                                        in.text);
+                return res;
+            }
+            c.hash = *h;
+            candidateFiles.push_back(slash(root, in.text));
+        } else {
+            c.key = in.producer + ":" + in.text;
+            c.hash = generatedNow.at(k);
+        }
+        candidates.push_back(std::move(c));
+    }
 
     const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
     auto stageMade = cache_.NewStage(stage, {"out", "tmp", "home", "deps", "tools", "scratch"});

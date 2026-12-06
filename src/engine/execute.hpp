@@ -257,6 +257,13 @@ std::unique_ptr<RelocatedRequest> Relocate(const RunRequest& req);
 // Elsewhere they are linked into the job's staging directory.
 bool ViewsDependencies();
 
+// The most jobs of this process that held their staging at once since the
+// last reset: the contents of their candidate headers and the files their
+// sandboxes show, which a job gathers only once it has its CPUs (ENGINE-005,
+// IDENT-002), so that ready jobs waiting for CPUs hold none. For tests.
+std::size_t PeakStagingJobs();
+void ResetPeakStagingJobs();
+
 class Executor {
 public:
     // A host program's definition, by the workspace whose rules directory
