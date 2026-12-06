@@ -969,22 +969,12 @@ void LocalCache::RemovePlaced(const std::string& fp, const Linked& l) {
     const std::string line = std::format("{} {} {} {} {}\n", now->ino, now->size, now->mtime, now->ctime, l.path);
     auto [f, err] = os::OpenFile(join(artifactDir(fp), checkedName), os::O_WRONLY_ | os::O_APPEND_, 0);
     if (err) return;
-    // Counted before it is written, from a reservation of the cache's size
-    // (CACHE-001 rule 8) that the cache gives back when it is closed.
-    if (unlinkedReserved_ - unlinkedUsed_ < line.size()) {
-        const std::uint64_t more = std::max<std::uint64_t>(line.size(), 64 * 1024);
-        adjustSize(static_cast<std::int64_t>(more));
-        unlinkedReserved_ += more;
-    }
-    if (auto [n, werr] = f->WriteString(line); n > 0) unlinkedUsed_ += static_cast<std::uint64_t>(n);
+    // Counted once written, as every record (CACHE-001 rule 8): a walk in
+    // between counts it twice, never not at all.
+    if (auto [n, werr] = f->WriteString(line); n > 0) adjustSize(static_cast<std::int64_t>(n));
     (void)f->Close();
     std::lock_guard mem(memMu_);
     stamps_.erase(fp);  // read again, with the line, when next needed
-}
-
-LocalCache::~LocalCache() {
-    std::lock_guard lock(unlinkedMu_);
-    adjustSize(static_cast<std::int64_t>(unlinkedUsed_) - static_cast<std::int64_t>(unlinkedReserved_));
 }
 
 namespace {

@@ -96,11 +96,6 @@ public:
     static std::variant<std::unique_ptr<LocalCache>, std::string> Open(const std::string& dir,
                                                                         std::optional<std::uint64_t> limit = std::nullopt);
 
-    // Gives back the size it reserved and didn't use (RemovePlaced).
-    ~LocalCache();
-    LocalCache(const LocalCache&) = delete;
-    LocalCache& operator=(const LocalCache&) = delete;
-
     const std::string& Dir() const { return dir_; }
     std::uint64_t Limit() const { return limit_; }
     // The bytes of the staging directories that Open removed.
@@ -290,16 +285,13 @@ private:
     std::string artifactDir(const std::string& fp) const;
 
     // The records of the files of the artifact whose links RemovePlaced
-    // removes, read once for all of them; and the bytes of the cache's size
-    // reserved for the records it appends, and those it used, the rest
-    // given back when the cache is closed.
+    // removes, read once for all of them.
     struct Unlinked {
         std::string fp;
         std::map<std::string, FileStamp> stamps;
     };
     gopp::sync::Mutex unlinkedMu_;
     std::optional<Unlinked> unlinked_;
-    std::uint64_t unlinkedReserved_ = 0, unlinkedUsed_ = 0;
     // Places one entry f of the artifact of fp, whose entries are entries,
     // at to, its content checked already (checkFiles): a file, a link
     // recreated (CACHE-004), an empty directory created (CACHE-005).

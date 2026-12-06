@@ -992,15 +992,24 @@ TEST_F(LocalCacheTest, ENGINE004_RemovingManyPlacedLinksRecordsEachChangeTime) {
         if (linked.empty()) GTEST_SKIP() << dir << "'s file system clones files";
         ASSERT_EQ(linked.size(), files.size());
         sleepMs(20);
-        for (const auto& l : linked) c->RemovePlaced(fp('e'), l);
+        // Half of them, then a store that walks the cache (its count is
+        // old), then the rest: every record appended is counted, whether
+        // the walk found it or not.
+        const std::size_t half = linked.size() / 2;
+        for (std::size_t k = 0; k < half; ++k) c->RemovePlaced(fp('e'), linked[k]);
+        setCounted(cacheDir, {counted(cacheDir)->bytes, gopp::time::Now().UnixNano() - 7'200'000'000'000LL});
+        write("walk", "w");
+        ASSERT_FALSE(c->Store(fp('d'), out, {"walk"}, ""));
+        EXPECT_EQ(counted(cacheDir)->bytes, c->Size());
+        for (std::size_t k = half; k < linked.size(); ++k) c->RemovePlaced(fp('e'), linked[k]);
         for (const auto& l : linked) EXPECT_FALSE(exists(l.at));
+        EXPECT_EQ(counted(cacheDir)->bytes, c->Size());
         auto other = open();
         ASSERT_FALSE(other->Check(fp('e')));
         EXPECT_EQ(other->BytesHashed(), 0u) << "the records of the other cache were on disk";
         ASSERT_FALSE(c->Check(fp('e')));
         EXPECT_EQ(c->BytesHashed(), 0u);
     }
-    // Both caches closed: what they reserved and didn't use is given back.
     EXPECT_EQ(counted(cacheDir)->bytes, open()->Size());
 }
 
