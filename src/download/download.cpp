@@ -245,7 +245,8 @@ struct Attempt {
     bool retry = false;
 };
 
-Attempt once(const Job& j, const std::string& file, const Options& o, gopp::http::RoundTripper& rt) {
+// moved: the bytes of the body this attempt received, told to o.progress.
+Attempt once(const Job& j, const std::string& file, const Options& o, gopp::http::RoundTripper& rt, std::int64_t& moved) {
     namespace http = gopp::http;
     std::string url = j.url, method = j.method, body = j.body;
     for (int redirects = 0;;) {
@@ -299,6 +300,7 @@ Attempt once(const Job& j, const std::string& file, const Options& o, gopp::http
         if (code == 429 || code >= 500) return Attempt{std::format("{}: status {}", url, code), true};
         if (code < 200 || code > 299) return Attempt{std::format("{}: status {}", url, code), false};
 
+        if (o.progress && o.sized && resp->ContentLength >= 0) o.progress->SetTotal(resp->ContentLength);
         auto h = gopp::sha256::New();
         auto [out, oerr] = gos::OpenFile(file, gos::O_WRONLY_ | gos::O_CREATE_ | gos::O_TRUNC_, 0666);
         if (oerr) return Attempt{std::format("{}: can't write {}", url, file), false};
@@ -312,6 +314,10 @@ Attempt once(const Job& j, const std::string& file, const Options& o, gopp::http
                 auto got = std::span<const gopp::byte>(buf.data(), static_cast<std::size_t>(n));
                 (void)h->Write(got);
                 if (written) written = !out->Write(got).second;
+                if (o.progress) {
+                    o.progress->Add(n);
+                    moved += n;
+                }
             }
             if (e == gopp::io::EOF_) break;
             if (e) return failed(e);
@@ -705,8 +711,11 @@ std::optional<std::string> Fetch(const Job& j, const std::string& file, const Op
     for (std::size_t k = 0; k <= o.waits.size(); ++k) {
         if (k > 0) gopp::time::Sleep(o.waits[k - 1]);
         ++attempts;
-        last = once(j, file, o, *rt);
+        std::int64_t moved = 0;
+        last = once(j, file, o, *rt, moved);
         if (!last.error) return std::nullopt;
+        // The next attempt starts over, as does a failed one's caller.
+        if (o.progress && moved) o.progress->Add(-moved);
         if (!last.retry) return last.error;
     }
     return std::format("{} attempts failed; the last: {}", attempts, *last.error);

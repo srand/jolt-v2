@@ -1,6 +1,7 @@
 // End-to-end tests of rule.http.get and rule.http.post (DOWNLOAD-001):
 // builds that download from a local HTTPS server, through a transport that
 // trusts its test certificate.
+#include "cli/main.hpp"
 #include "download/compressed.hpp"
 #include "engine/session.hpp"
 #include "sandbox/helper.hpp"
@@ -13,10 +14,13 @@
 #include <gopp/net/http/httptest.hpp>
 #include <gopp/os.hpp>
 #include <gopp/sync.hpp>
+#include <gopp/time.hpp>
 
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <cstdint>
+#include <format>
 #include <cstdlib>
 #include <map>
 #include <sstream>
@@ -634,4 +638,147 @@ TEST_F(DownloadTest, DOWNLOAD001_S21_AFileThatIsntInTheFormatOfItsExtensionFails
     EXPECT_NE(text.find(url("/lib.tar.xz")), std::string::npos) << text;
     EXPECT_NE(text.find("xz-compressed"), std::string::npos) << text;
     EXPECT_FALSE(Exists(out("src/download/tree/lib/a.c")));
+}
+
+// ---- transfer lines (ENGINE-006 rule 26): builds through the command line
+// in a terminal of a fixed width, downloading from a plain HTTP server
+// that serves slowly, as the default transport reaches it.
+
+namespace {
+
+// n bytes that don't compress.
+std::string noise(std::size_t n) {
+    std::string s(n, '\0');
+    std::uint32_t x = 2463534242u;
+    for (auto& c : s) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        c = static_cast<char>(x);
+    }
+    return s;
+}
+
+// Serves body, with its Content-Length, at any path, in pieces pieces gap
+// apart.
+gopp::ptr<gopp::httptest::Server> slowServer(std::string body, std::size_t pieces, gopp::time::Duration gap) {
+    return gopp::httptest::NewServer(gopp::make_ptr<gopp::http::HandlerFunc>([body, pieces, gap](gopp::http::ResponseWriter& w, gopp::http::Request&) {
+        w.Header().Set("Content-Length", gopp::string(std::to_string(body.size())));
+        w.WriteHeader(200);
+        std::size_t step = (body.size() + pieces - 1) / pieces;
+        for (std::size_t k = 0; k < body.size(); k += step) {
+            gopp::io::WriteString(w, body.substr(k, step));
+            (void)gopp::http::NewResponseController(w).Flush();
+            gopp::time::Sleep(gap);
+        }
+    }));
+}
+
+// jolt build of requests, its stdout a terminal columns wide, or not a
+// terminal with 0: what it wrote to stdout. A salt of its own makes the
+// jobs run, as the command line uses the default local cache.
+std::string commandLineBuild(const std::string& ws, const std::vector<std::string>& requests, std::size_t columns) {
+    gopp::bytes::Buffer out, err;
+    std::string salt = std::format("transfer-{}-{}-{}", gopp::os::Getpid(), ::testing::UnitTest::GetInstance()->current_test_info()->name(),
+                                   gopp::time::Now().UnixNano());
+    std::vector<std::string> args = {"build", "--salt", salt};
+    args.insert(args.end(), requests.begin(), requests.end());
+    int code = jolt::cli::Main(args, ws, out, err, columns);
+    EXPECT_EQ(code, 0) << err.String().str() << out.String().str();
+    return out.String().str();
+}
+
+// The frames a terminal build wrote: each starts synchronized output.
+std::vector<std::string> framesOf(const std::string& out) {
+    std::vector<std::string> frames;
+    const std::string begin = "\x1b[?2026h";
+    for (std::size_t at = out.find(begin); at != std::string::npos;) {
+        std::size_t next = out.find(begin, at + begin.size());
+        frames.push_back(out.substr(at, next == std::string::npos ? std::string::npos : next - at));
+        at = next;
+    }
+    return frames;
+}
+
+std::size_t count(const std::string& s, const std::string& what) {
+    std::size_t n = 0;
+    for (std::size_t at = s.find(what); at != std::string::npos; at = s.find(what, at + what.size())) ++n;
+    return n;
+}
+
+}  // namespace
+
+TEST_F(DownloadTest, ENGINE006_S29_ADownloadShowsATransferLineWhileItRuns) {
+    archive = tarGz({{"protobuf-3.21.12/big.bin", noise(600'000), 0644}});
+    auto slow = slowServer(archive, 30, 50 * gopp::time::Millisecond);  // 1.5 s
+    protobufSrc(slow->URL.str() + "/protobuf-cpp-3.21.12.tar.gz", {});
+    std::string out = commandLineBuild(ws, {"protobuf_src"}, 200);
+    slow->Close();
+    const std::string name = "protobuf_src@linux-amd64-gcc http protobuf-cpp-3.21.12.tar.gz";
+    const std::string jobLine = "succeeded " + name + " (";
+    auto frames = framesOf(out);
+    std::size_t withLine = 0, printed = frames.size();
+    for (std::size_t k = 0; k < frames.size(); ++k) {
+        if (frames[k].find(jobLine) != std::string::npos) printed = std::min(printed, k);
+    }
+    for (std::size_t k = 0; k < frames.size(); ++k) {
+        const std::string& f = frames[k];
+        auto at = f.find("↓ " + name + " ");
+        if (at == std::string::npos) continue;
+        ++withLine;
+        // Never once its job's line is printed.
+        EXPECT_LT(k, printed) << f;
+        std::string line = f.substr(at, f.find("\x1b[K\n", at) - at);
+        EXPECT_NE(line.find("%"), std::string::npos) << line;
+        EXPECT_NE(line.find("/" + SizeText(static_cast<std::int64_t>(archive.size()))), std::string::npos) << line;
+        EXPECT_NE(line.find("B/s"), std::string::npos) << line;
+        // Directly above the status line.
+        std::string below = f.substr(f.find("\x1b[K\n", at) + 4);
+        EXPECT_NE(below.find(" succeeded, "), std::string::npos) << f;
+        EXPECT_EQ(below.find("\n"), std::string::npos) << f;
+    }
+    EXPECT_GE(withLine, 2u) << out;
+    // A bar partly done, at some point.
+    EXPECT_NE(out.find("╸"), std::string::npos) << out;
+    // The job's line goes above the status line, in a frame without the
+    // transfer line.
+    ASSERT_LT(printed, frames.size()) << out;
+    EXPECT_EQ(frames[printed].find("↓"), std::string::npos) << frames[printed];
+    EXPECT_LT(frames[printed].find(jobLine), frames[printed].find(" succeeded, ")) << frames[printed];
+}
+
+TEST_F(DownloadTest, ENGINE006_S30_AtMost4TransferLinesAreShown) {
+    archive = tarGz({{"src/big.bin", noise(300'000), 0644}});
+    auto slow = slowServer(archive, 30, 60 * gopp::time::Millisecond);  // 1.8 s
+    std::vector<std::string> tasks;
+    for (int k = 0; k < 6; ++k) {
+        tasks.push_back(std::format("d{}", k));
+        downloadTask(tasks.back(), slow->URL.str() + std::format("/d{}.tar.gz", k), archive);
+    }
+    std::string out = commandLineBuild(ws, tasks, 200);
+    slow->Close();
+    bool seen = false;
+    for (const auto& f : framesOf(out)) {
+        if (f.find("and 2 more transfers") == std::string::npos) continue;
+        seen = true;
+        EXPECT_EQ(count(f, "↓ d"), 4u) << f;
+        // The 4 lines, then the line of the others, then the status line.
+        auto more = f.find("and 2 more transfers\x1b[K\n");
+        ASSERT_NE(more, std::string::npos) << f;
+        EXPECT_GT(more, f.rfind("↓ d")) << f;
+        EXPECT_NE(f.substr(more).find(" succeeded, "), std::string::npos) << f;
+    }
+    EXPECT_TRUE(seen) << out;
+}
+
+TEST_F(DownloadTest, ENGINE006_S31_NoTransferLineIsPrintedWhenStdoutIsntATerminal) {
+    archive = tarGz({{"protobuf-3.21.12/big.bin", noise(200'000), 0644}});
+    auto slow = slowServer(archive, 10, 50 * gopp::time::Millisecond);
+    protobufSrc(slow->URL.str() + "/protobuf-cpp-3.21.12.tar.gz", {});
+    std::string out = commandLineBuild(ws, {"protobuf_src"}, 0);
+    slow->Close();
+    EXPECT_EQ(out.find("↓"), std::string::npos) << out;
+    EXPECT_EQ(out.find("↑"), std::string::npos) << out;
+    EXPECT_EQ(out.find('\x1b'), std::string::npos) << out;
+    EXPECT_NE(out.find("succeeded protobuf_src@linux-amd64-gcc http protobuf-cpp-3.21.12.tar.gz ("), std::string::npos) << out;
 }

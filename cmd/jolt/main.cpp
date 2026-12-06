@@ -47,7 +47,13 @@ int run(int argc, char** argv) {
         gopp::fmt::Println(gopp::os::Stderr, "jolt: the working directory: {}", err.Error().str());
         return 2;
     }
-    return jolt::cli::Main(std::move(args), cwd.str(), gopp::os::Stdout, gopp::os::Stderr, columns, /*exits_after=*/true);
+    // Asked again before each frame of the status line, as the terminal may
+    // be resized.
+    auto width = []() -> std::size_t {
+        auto [w, h, e] = gopp::term::GetSize(1);
+        return e || w <= 0 ? 0 : static_cast<std::size_t>(w);
+    };
+    return jolt::cli::Main(std::move(args), cwd.str(), gopp::os::Stdout, gopp::os::Stderr, columns, /*exits_after=*/true, width);
 }
 
 }  // namespace

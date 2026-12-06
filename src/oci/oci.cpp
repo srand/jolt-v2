@@ -894,6 +894,23 @@ std::variant<std::string, std::string> Pull(const PullJob& j, const std::string&
     const std::string dir = filepath::Join(tmp, "blobs").str();
     if (auto err = gos::MkdirAll(dir, 0777)) return fail(std::format("can't create {}: {}", dir, errorText(err)));
     std::set<std::string> fetched;
+    // The transfer's total: the sizes of the blobs of the manifests, each
+    // once, if every one is known (ENGINE-006 rule 26).
+    auto setTotal = [&](const std::vector<const Document*>& manifests) {
+        if (!o.progress) return;
+        std::set<std::string> seen;
+        std::int64_t total = 0;
+        for (const Document* m : manifests) {
+            auto blobs = BlobsOf(*m);
+            if (blobs.index() != 0) return;
+            for (const auto& b : std::get<std::vector<Blob>>(blobs)) {
+                if (!seen.insert(b.digest).second) continue;
+                if (b.size < 0) return;
+                total += b.size;
+            }
+        }
+        o.progress->SetTotal(total);
+    };
     // The image manifest of a platform in the index: the first that
     // matches, a platform without a variant matching every variant.
     auto choose = [&](const std::string& platform) -> std::variant<std::string, std::string> {
@@ -924,7 +941,10 @@ std::variant<std::string, std::string> Pull(const PullJob& j, const std::string&
             gopp::ptr<gopp::hash::Hash> sum;
             gopp::ptr<gos::File> out;
             bool written = false;
+            std::int64_t moved = 0;  // told to o.progress (ENGINE-006 rule 26)
             auto restart = [&] {
+                if (o.progress && moved) o.progress->Add(-moved);
+                moved = 0;
                 sum = gopp::sha256::New();
                 if (out) out->Close();
                 auto [f, err] = gos::OpenFile(file, gos::O_WRONLY_ | gos::O_CREATE_ | gos::O_TRUNC_, 0666);
@@ -932,6 +952,10 @@ std::variant<std::string, std::string> Pull(const PullJob& j, const std::string&
                 written = !err;
             };
             auto sink = [&](std::span<const gopp::byte> got) -> std::optional<std::string> {
+                if (o.progress) {
+                    o.progress->Add(static_cast<std::int64_t>(got.size()));
+                    moved += static_cast<std::int64_t>(got.size());
+                }
                 (void)sum->Write(got);
                 if (written) written = !out->Write(got).second;
                 if (!written) return std::format("can't write {}", file);
@@ -952,14 +976,22 @@ std::variant<std::string, std::string> Pull(const PullJob& j, const std::string&
         if (!IsIndex(top.mediaType)) return fail(std::format("{} is an image manifest, not an index; platforms needs an index", j.digest));
         std::vector<IndexEntry> entries;
         std::vector<ArchiveBlob> parts;
+        // Each platform's manifest, before any of their blobs, whose sizes
+        // make the transfer's total.
+        std::vector<std::tuple<std::string, std::string, Document>> manifests;  // platform, digest, manifest
         for (const auto& p : j.platforms) {
             auto chosen = choose(p);
             if (chosen.index() == 1) return fail(std::get<1>(chosen));
             const std::string digest = std::get<0>(chosen);
             auto m = fetchDocument(digest, "manifest");
             if (auto* e = std::get_if<std::string>(&m)) return fail(*e);
-            const Document& manifest = std::get<Document>(m);
-            if (IsIndex(manifest.mediaType)) return fail(std::format("the index {} names another index, {}, for {}", j.digest, digest, p));
+            if (IsIndex(std::get<Document>(m).mediaType)) return fail(std::format("the index {} names another index, {}, for {}", j.digest, digest, p));
+            manifests.emplace_back(p, digest, std::get<Document>(std::move(m)));
+        }
+        std::vector<const Document*> all;
+        for (const auto& [p, d, m] : manifests) all.push_back(&m);
+        setTotal(all);
+        for (const auto& [p, digest, manifest] : manifests) {
             if (auto e = fetchImage(manifest, digest, parts)) return fail(*e);
             parts.push_back(ArchiveBlob{digest, {}, manifest.bytes});
             entries.push_back(IndexEntry{p, digest, static_cast<std::int64_t>(manifest.bytes.size()), manifest.mediaType});
@@ -982,6 +1014,7 @@ std::variant<std::string, std::string> Pull(const PullJob& j, const std::string&
         if (IsIndex(manifest.mediaType)) return fail(std::format("the index {} names another index, {}, for {}", j.digest, digest, j.platform));
     }
     std::vector<ArchiveBlob> parts;
+    setTotal({&manifest});
     if (auto e = fetchImage(manifest, digest, parts)) return fail(*e);
     if (auto e = WriteArchive(archive, manifest, digest, j.platform, {}, parts)) return fail(*e);
     (void)gos::RemoveAll(dir);
@@ -1156,6 +1189,31 @@ Document IndexOf(const std::vector<IndexEntry>& images) {
     return d;
 }
 
+namespace {
+
+// A blob's file as an upload reads it, telling a transfer's progress the
+// bytes read (ENGINE-006 rule 26).
+class CountingReader final : public gopp::io::Reader {
+public:
+    CountingReader(gopp::ptr<gopp::io::Reader> r, std::shared_ptr<download::Progress> progress, std::shared_ptr<std::atomic<std::int64_t>> moved)
+        : r_(std::move(r)), progress_(std::move(progress)), moved_(std::move(moved)) {}
+    std::pair<gopp::isize, gopp::error> Read(std::span<gopp::byte> p) override {
+        auto [n, err] = r_->Read(p);
+        if (n > 0) {
+            progress_->Add(n);
+            *moved_ += n;
+        }
+        return {n, err};
+    }
+
+private:
+    gopp::ptr<gopp::io::Reader> r_;
+    std::shared_ptr<download::Progress> progress_;
+    std::shared_ptr<std::atomic<std::int64_t>> moved_;
+};
+
+}  // namespace
+
 std::variant<std::vector<Pushed>, std::string> Push(const std::string& archive, const std::vector<Reference>& refs, const std::string& tmp,
                                                     const download::Options& o) {
     const std::string dir = filepath::Join(tmp, "image").str();
@@ -1195,14 +1253,34 @@ std::variant<std::vector<Pushed>, std::string> Push(const std::string& archive, 
         auto fail = [&](const std::string& why) { return std::variant<std::vector<Pushed>, std::string>(std::format("{}: {}", name, why)); };
         Repository repo(ref, "pull,push", o);
         Pushed p{name, root.digest, 0};
+        // The bytes of the blobs to upload, so far; -1 once one's size can't be had.
+        std::int64_t total = 0;
         std::set<std::string> done;
         auto uploadBlobs = [&](const Image& img) -> std::optional<std::string> {
+            // The blobs the registry doesn't have, whose sizes add to the
+            // transfer's total (ENGINE-006 rule 26), before any is uploaded.
+            std::vector<const Blob*> missing;
             for (const auto& b : img.parts) {
                 if (!done.insert(b.digest).second) continue;
                 Reply head = repo.Do("HEAD", "blobs/" + b.digest, {});
                 if (head.error) return *head.error;
                 if (head.status == 200) continue;
                 if (head.status != 404) return failure(std::format("the blob {}", b.digest), head);
+                missing.push_back(&b);
+            }
+            if (o.progress) {
+                for (const Blob* b : missing) {
+                    auto [fi, serr] = gos::Stat(filepath::Join(img.blobs, hexPart(b->digest)));
+                    if (serr || !fi->Mode().IsRegular()) {
+                        total = -1;
+                        break;
+                    }
+                    if (total >= 0) total += static_cast<std::int64_t>(fi->Size());
+                }
+                if (total >= 0 && !missing.empty()) o.progress->SetTotal(total);
+            }
+            for (const Blob* bp : missing) {
+                const Blob& b = *bp;
                 Reply start = repo.Do("POST", "blobs/uploads/", {});
                 if (start.error || start.status != 202 || start.location.empty()) return failure(std::format("starting the upload of the blob {}", b.digest), start);
                 std::string loc = resolve(repo.Base(), start.location);
@@ -1213,10 +1291,17 @@ std::variant<std::vector<Pushed>, std::string> Push(const std::string& archive, 
                 auto [fi, serr] = gos::Stat(file);
                 body.length = serr || !fi->Mode().IsRegular() ? -1 : static_cast<std::int64_t>(fi->Size());
                 body.type = "application/octet-stream";
-                body.open = [file]() -> gopp::ptr<gopp::io::Reader> {
+                // Each attempt reads the file from its start, giving back
+                // what the one before had read (ENGINE-006 rule 26).
+                auto moved = std::make_shared<std::atomic<std::int64_t>>(0);
+                body.open = [file, progress = o.progress, moved]() -> gopp::ptr<gopp::io::Reader> {
+                    if (progress) {
+                        if (auto n = moved->exchange(0)) progress->Add(-n);
+                    }
                     auto [f, err] = gopp::os::Open(file);
                     if (err) return gopp::strings::NewReader(gopp::string());
-                    return f;
+                    if (!progress) return f;
+                    return gopp::make_ptr<CountingReader>(f, progress, moved);
                 };
                 Reply put = repo.Do("PUT", loc, {}, &body);
                 if (put.error || (put.status != 201 && put.status != 204)) return failure(std::format("uploading the blob {}", b.digest), put);

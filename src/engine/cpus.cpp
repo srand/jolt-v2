@@ -1,5 +1,7 @@
 #include "engine/cpus.hpp"
 
+#include "engine/sigexit.hpp"
+
 #include <gopp/chan.hpp>
 #include <gopp/errors.hpp>
 #include <gopp/os/signal.hpp>
@@ -614,24 +616,9 @@ Jobserver::~Jobserver() {
 }
 
 void Jobserver::GiveBackOnSignals() {
-    giveBackOnSignals.Do([] {
-        // A fiber gives the bytes back, then the signal ends the process as
-        // it would have.
-        auto c = gopp::make_chan<os::Signal>(1);
-        bool any = false;
-        for (const os::Signal& sig : {os::Interrupt, os::Signal(syscall::SIGTERM_)}) {
-            if (os::signal::Ignored(sig)) continue;
-            os::signal::Notify(c, sig);
-            any = true;
-        }
-        if (!any) return;
-        gopp::go([c] {
-            os::Signal sig = c.recv();
-            giveBackAll();
-            os::signal::Reset(sig);
-            syscall::Kill(os::Getpid(), sig.asSyscall().first);
-        });
-    });
+    // The bytes are given back, then the signal ends the process as it
+    // would have.
+    giveBackOnSignals.Do([] { AtSignalExit(giveBackAll); });
 }
 
 void Jobserver::writeToken(unsigned char byte) {

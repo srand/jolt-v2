@@ -132,7 +132,9 @@ std::optional<std::string> writeAll(const std::string& p, std::string_view data)
 
 // GETs url into file. The status for an answer that isn't 200, or the
 // transport's error.
-std::optional<std::string> get(const std::string& url, const std::string& file, gopp::http::RoundTripper& rt) {
+// progress, if not null, is told the bytes of the body as they come
+// (ENGINE-006 rule 26).
+std::optional<std::string> get(const std::string& url, const std::string& file, gopp::http::RoundTripper& rt, download::Progress* progress) {
     namespace http = gopp::http;
     auto [req, err] = http::NewRequestWithContext(gopp::context::Background(), "GET", url, nullptr);
     if (err) return err.Error().str();
@@ -154,6 +156,7 @@ std::optional<std::string> get(const std::string& url, const std::string& file, 
     for (;;) {
         auto [n, e] = resp->Body->Read(std::span<gopp::byte>(buf.data(), buf.size()));
         if (n > 0 && written) written = !out->Write(std::span<const gopp::byte>(buf.data(), static_cast<std::size_t>(n))).second;
+        if (n > 0 && progress) progress->Add(n);
         if (e == gopp::io::EOF_) break;
         if (e) return e.Error().str();
     }
@@ -442,7 +445,7 @@ std::optional<std::string> FetchAll(const std::vector<Fetch>& fetches, const std
         const std::string ext = f.zip ? ".zip" : ".mod";
         const std::string url = std::format("{}/{}/@v/{}{}", proxy, Escape(f.path), Escape(f.version), ext);
         const std::string file = filepath::Join(tmp, std::format("fetch-{}{}", n++, ext)).str();
-        if (auto e = get(url, file, *rt)) return std::format("{}: {} can't be fetched: {}", what, url, *e);
+        if (auto e = get(url, file, *rt, o.progress.get())) return std::format("{}: {} can't be fetched: {}", what, url, *e);
         std::string hash;
         if (f.zip) {
             auto h = HashZip(file);

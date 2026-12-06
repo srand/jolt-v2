@@ -1688,7 +1688,18 @@ RunResult Executor::runHttp(const RunRequest& req) {
     };
     debug(std::format("run {}\nrequest: {} {}", req.name, dj.method, dj.url));
     std::string file = slash(slash(stage, "tmp"), dj.filename);
-    if (auto e = download::Fetch(dj, file, http_)) return failed(*e);
+    {
+        // Its transfer line, whose total is the response's size (ENGINE-006
+        // rule 26), goes before its own line.
+        TransferScope transfer(transfers_, req.name, false);
+        download::Options o = http_;
+        o.progress = transfer.Progress();
+        o.sized = true;
+        if (auto e = download::Fetch(dj, file, o)) {
+            transfer.End();
+            return failed(*e);
+        }
+    }
     std::vector<std::string> files;
     if (dj.extract) {
         if (auto e = download::Unpack(dj, file, slash(slash(stage, "out"), "tree"))) return failed(std::format("{}: {}", dj.url, *e));
@@ -1780,7 +1791,15 @@ RunResult Executor::runGit(const RunRequest& req) {
     // Held while the job runs, and removed when it ends (CACHE-001).
     const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
     debug(std::format("run {}\ngit: {} at {}", req.name, gj.url, gj.rev));
-    if (auto e = git::Checkout(gj, progs, slash(stage, "tmp"), slash(slash(stage, "out"), "tree"), git_)) return failed(*e);
+    {
+        TransferScope transfer(transfers_, req.name, false);  // ENGINE-006 rule 26
+        git::Options o = git_;
+        o.progress = transfer.Progress();
+        if (auto e = git::Checkout(gj, progs, slash(stage, "tmp"), slash(slash(stage, "out"), "tree"), o)) {
+            transfer.End();
+            return failed(*e);
+        }
+    }
     // Its files, symbolic links, kept as links (CACHE-004), and empty
     // directories (CACHE-005).
     std::vector<std::string> files;
@@ -2181,7 +2200,13 @@ RunResult Executor::runOciPull(const RunRequest& req) {
         return res;
     };
     debug(std::format("run {}\npull: {}@{} for {}", req.name, pj.image, pj.digest, pj.platform));
-    auto pulled = oci::Pull(pj, slash(slash(stage, "out"), job.outputs[0]), slash(stage, "tmp"), http_);
+    std::variant<std::string, std::string> pulled;
+    {
+        TransferScope transfer(transfers_, req.name, false);  // ENGINE-006 rule 26
+        download::Options o = http_;
+        o.progress = transfer.Progress();
+        pulled = oci::Pull(pj, slash(slash(stage, "out"), job.outputs[0]), slash(stage, "tmp"), o);
+    }
     if (pulled.index() == 1) return failed(std::get<1>(pulled));
     writeText(slash(slash(stage, "out"), job.outputs[1]), std::get<0>(pulled) + "\n");
     if (auto e = cache_.Store(fp, slash(stage, "out"), {job.outputs[0], job.outputs[1]}, "")) return failed(*e);
@@ -2425,7 +2450,15 @@ RunResult Executor::runLockfileFetch(const RunRequest& req, const std::string& r
     debug(std::format("run {}", req.name));
     const std::string dir = slash(slash(stage, "out"), f.dir);
     os::MkdirAll(dir, 0777);
-    if (auto e = f.fetch(dir, slash(stage, "tmp"))) return failed(*e);
+    {
+        TransferScope transfer(transfers_, req.name, false);  // ENGINE-006 rule 26
+        download::Options o = http_;
+        o.progress = transfer.Progress();
+        if (auto e = f.fetch(dir, slash(stage, "tmp"), o)) {
+            transfer.End();
+            return failed(*e);
+        }
+    }
     // Its files, and an empty directory for nothing to fetch (CACHE-005).
     std::vector<std::string> files;
     if (auto err = treeEntries(dir, slash(stage, "out"), false, files)) return failed(std::format("{} can't be read: {}", f.dir, errText(err)));
@@ -2452,7 +2485,7 @@ RunResult Executor::runGoModules(const RunRequest& req, const std::string& root)
     f.influences = golang::ModulesInfluences(mj);
     f.dir = "modcache";
     const std::string goMod = f.inputs[0], goSum = f.inputs[1];
-    f.fetch = [&, mj, goMod, goSum](const std::string& modcache, const std::string& tmp) -> std::optional<std::string> {
+    f.fetch = [&, mj, goMod, goSum](const std::string& modcache, const std::string& tmp, const download::Options& o) -> std::optional<std::string> {
         const auto proxied = golang::ProxyURL(mj.goproxy);
         if (auto* e = std::get_if<1>(&proxied)) return *e;
         const std::string& proxy = std::get<0>(proxied);
@@ -2470,7 +2503,7 @@ RunResult Executor::runGoModules(const RunRequest& req, const std::string& root)
         if (isDirectory(slash(root, vendor))) return std::format("{}: the module has the vendor directory {}, which Jolt doesn't support", goMod, vendor);
         auto plan = golang::Plan(std::get<golang::GoMod>(mod), std::get<std::vector<golang::SumLine>>(sum), goMod, goSum);
         if (auto* e = std::get_if<std::string>(&plan)) return *e;
-        return golang::FetchAll(std::get<std::vector<golang::Fetch>>(plan), proxy, modcache, tmp, http_);
+        return golang::FetchAll(std::get<std::vector<golang::Fetch>>(plan), proxy, modcache, tmp, o);
     };
     return runLockfileFetch(req, root, f);
 }
@@ -2488,14 +2521,14 @@ RunResult Executor::runRustCrates(const RunRequest& req, const std::string& root
     f.inputs = {lock};
     f.influences = {{"registry", rust::CratesURL}};
     f.dir = "crates";
-    f.fetch = [&, lock](const std::string& dir, const std::string& tmp) -> std::optional<std::string> {
+    f.fetch = [&, lock](const std::string& dir, const std::string& tmp, const download::Options& o) -> std::optional<std::string> {
         auto text = readWhole(slash(root, lock));
         if (!text) return std::format("{} can't be read", lock);
         auto locked = rust::ParseCargoLock(*text);
         if (auto* e = std::get_if<rust::TomlError>(&locked)) return std::format("{}:{}: {}", lock, e->line, e->message);
         auto plan = rust::Plan(std::get<std::vector<rust::LockedPackage>>(locked), lock);
         if (auto* e = std::get_if<std::string>(&plan)) return *e;
-        return rust::FetchCrates(std::get<std::vector<rust::Crate>>(plan), dir, tmp, http_);
+        return rust::FetchCrates(std::get<std::vector<rust::Crate>>(plan), dir, tmp, o);
     };
     return runLockfileFetch(req, root, f);
 }
@@ -3138,7 +3171,13 @@ RunResult Executor::runOciPush(const RunRequest& req) {
     debug(std::format("run {}", req.name));
     std::string archive = slash(slash(stage, "tmp"), fileName(pj.archive.text));
     if (auto e = cache_.ExtractFile(ident::Hex(req.producers.at(pj.archive.producer)), pj.archive.text, archive)) return failed(*e);
-    auto pushed = oci::Push(archive, pj.refs, slash(stage, "tmp"), http_);
+    std::variant<std::vector<oci::Pushed>, std::string> pushed;
+    {
+        TransferScope transfer(transfers_, req.name, true);  // ENGINE-006 rule 26
+        download::Options o = http_;
+        o.progress = transfer.Progress();
+        pushed = oci::Push(archive, pj.refs, slash(stage, "tmp"), o);
+    }
     if (auto* e = std::get_if<std::string>(&pushed)) return failed(*e);
     // Its line names each reference and the image's digest (DOCKER-003).
     std::string line = req.name;

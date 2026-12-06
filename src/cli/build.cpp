@@ -1,13 +1,19 @@
 #include "cli/build.hpp"
 
+#include "cli/live.hpp"
 #include "cli/scheduler.hpp"
 #include "engine/client_config.hpp"
 #include "engine/session.hpp"
+#include "engine/sigexit.hpp"
 
 #include <gopp/fmt.hpp>
-#include <gopp/sync.hpp>
 
 #include <chrono>
+#include <cstdint>
+#include <limits>
+#include <memory>
+#include <optional>
+#include <vector>
 
 namespace jolt::cli {
 
@@ -31,28 +37,30 @@ int Build(const BuildOptions& bo, const std::string& cwd, io::Writer& out, io::W
     opts.client_config = engine::DefaultClientConfig();  // DSL-026
     // The process exits after the build: its memory isn't freed first.
     opts.exits_after = bo.exits_after;
-    // On a terminal, the bottom line is the status line; lines go above it
-    // (ENGINE-006). Otherwise no escape codes are written.
-    gopp::sync::Mutex mu;
-    std::string status;
-    auto redraw = [&] {
-        if (!status.empty()) fmt::Print(out, "\r\x1b[K{}", status);
+    // On a terminal, the transfer lines and the status line stay at the
+    // bottom, and lines go above them, each change one frame (ENGINE-006);
+    // otherwise no escape codes are written.
+    auto width = [&bo]() -> std::size_t {
+        if (bo.width) {
+            if (std::size_t w = bo.width()) return w;
+        }
+        return bo.columns;
     };
-    opts.print = [&](const std::string& text) {
-        std::lock_guard lock(mu);
-        if (bo.terminal) fmt::Print(out, "\r\x1b[K");
-        fmt::Print(out, "{}", text);
-        if (bo.terminal) redraw();
-    };
+    auto live = std::make_shared<Live>(out, bo.terminal, width);
+    opts.print = [live](const std::string& text) { live->Print(text); };
+    // The cursor comes back also when SIGINT or SIGTERM ends jolt.
+    std::optional<std::uint64_t> atExit;
     if (bo.terminal) {
-        opts.status = [&](const engine::BuildStatus& s) {
-            std::lock_guard lock(mu);
-            status = engine::StatusText(s, bo.columns);
-            redraw();
+        opts.status = [live](const engine::BuildStatus& s) {
+            std::vector<std::string> lines = engine::TransferLines(s.transfers);
+            lines.push_back(engine::StatusText(s, std::numeric_limits<std::size_t>::max()));
+            live->Update(std::move(lines));
         };
+        atExit = engine::AtSignalExit([live] { live->Close(); });
     }
     engine::SessionResult r = engine::RunSession(opts);
-    if (bo.terminal) fmt::Print(out, "\r\x1b[K");  // the status line goes when the build ends
+    live->Close();  // the status line goes when the build ends
+    if (atExit) engine::RemoveAtSignalExit(*atExit);
     for (const auto& n : r.notes) fmt::Println(err, "{}", n);
     for (const auto& e : r.errors) fmt::Println(err, "{}", e);
     // Its result and total time, last (ENGINE-003, ENGINE-006).

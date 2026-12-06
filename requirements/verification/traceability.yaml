@@ -1232,7 +1232,28 @@ requirements:
       - src/ident/fingerprint.cpp
       - src/ident/go.cpp
       - src/ident/rust.cpp
+      # Rules 14, 15 and 26: the terminal renderer (one synchronized write
+      # per frame, the region erased by its height, lines cut by display
+      # width), the transfers and their lines, the cursor restored on
+      # SIGINT and SIGTERM, and the progress the downloads and uploads
+      # report.
+      - src/cli/live.cpp
+      - src/engine/terminal.cpp
+      - src/engine/sigexit.cpp
+      - src/download/progress.hpp
+      - src/download/download.cpp
+      - src/download/git.cpp
+      - src/golang/modules.cpp
+      - src/oci/oci.cpp
     evidence:
+      - kind: unit
+        ref: tests/cli/live_test.cpp#Live.ENGINE006
+      - kind: unit
+        ref: tests/engine/terminal_test.cpp#Terminal.ENGINE006
+      # Rule 26 end to end through the command line in a terminal (S29,
+      # S30) and not in one (S31), from a slow local HTTP server.
+      - kind: acceptance
+        ref: tests/acceptance/download_test.cpp#DownloadTest.ENGINE006
       - kind: acceptance
         ref: tests/acceptance/execute_test.cpp#ExecuteTest
       - kind: acceptance

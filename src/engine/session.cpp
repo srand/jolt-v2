@@ -31,6 +31,7 @@
 #include "ident/hash.hpp"
 #include "sec/client.hpp"
 
+#include <gopp/chan.hpp>
 #include <gopp/errors.hpp>
 #include <gopp/io.hpp>
 #include <gopp/os.hpp>
@@ -546,6 +547,9 @@ public:
         executor_->SetMachine(machine_);                  // SANDBOX-005, SANDBOX-006, SANDBOX-007
         executor_->SetWork(work_->Starter());  // ENGINE-006
         executor_->SetJobLines([this](const std::string& line, const std::string& verbose) { emitJobLine(line, verbose); });
+        // Transfer lines on a terminal; none for --remote, whose jobs'
+        // transfers happen on workers (ENGINE-006 rule 26).
+        if (opts_.status && !opts_.remote) executor_->SetTransfers(&transfers_);
         // The builtin configuration host for a job's execution platform,
         // whose C/C++ toolchain links the build scripts of a rust job that
         // cross-compiles (RUST-001 rule 8, DIST-001).
@@ -684,15 +688,17 @@ public:
             for (const auto& r : requests) addRequest(r, false);
         }
 
-        // The status line's ticker (ENGINE-006).
-        auto done = std::make_shared<std::atomic<bool>>(false);
+        // The status line's ticker (ENGINE-006): 5 times a second, and
+        // stopped at once when the build ends.
+        auto stopTicker = gopp::make_chan<bool>();
         auto ticker = std::make_shared<gopp::sync::WaitGroup>();
         if (opts_.status) {
             ticker->Add(1);
-            gopp::go([this, done, ticker] {
-                while (!done->load()) {
-                    opts_.status(status());
-                    gopp::time::Sleep(gopp::time::Millisecond * 250);
+            gopp::go([this, stopTicker, ticker] {
+                for (bool done = false; !done;) {
+                    refreshStatus();
+                    gopp::select(gopp::recv(stopTicker, [&](bool) { done = true; }),
+                                 gopp::recv(gopp::time::After(gopp::time::Millisecond * 200), [](gopp::time::Time) {}));
                 }
                 ticker->Done();
             });
@@ -711,9 +717,9 @@ public:
         // build's holds go with it (CACHE-002).
         if (shared_) shared_->Finish();
         if (opts_.status) {
-            done->store(true);
+            stopTicker.close();
             ticker->Wait();
-            opts_.status(status());
+            refreshStatus();
         }
         for (const auto& e : res.report.failed) logOnly(e.error + "\n");
         if (inspect_ && !inspectInstance_.empty() && res.report.succeeded) gatherInspection();
@@ -977,6 +983,11 @@ private:
     // ---- output and logs (ENGINE-006)
     gopp::sync::Mutex logMu_;
     gopp::sync::Mutex printMu_;  // opts_.print is called one line at a time
+    gopp::sync::Mutex statusMu_;  // and opts_.status one status at a time
+    // The jobs' downloads and uploads in progress, for a terminal's
+    // transfer lines; a line that goes is removed at once, before its job's
+    // line is printed (ENGINE-006 rule 26).
+    Transfers transfers_{[this] { refreshStatus(); }};
     gopp::ptr<os::File> log_;                   // .jolt/log/<id>/jolt.log
     std::vector<std::string> preLog_;           // nix.prepare's line, before log_ opened (ENGINE-006)
     std::string logDir_;
@@ -1074,35 +1085,52 @@ private:
         if (log_) log_->Write(gopp::as_bytes(text));
     }
 
+    // Gives opts_.status the build's status now, one call at a time, so
+    // that a status taken earlier never replaces a later one (ENGINE-006).
+    void refreshStatus() {
+        if (!opts_.status) return;
+        std::lock_guard lock(statusMu_);
+        opts_.status(status());
+    }
+
     BuildStatus status() {
         BuildStatus s;
         auto now = std::chrono::steady_clock::now();
-        std::map<JobId, std::string> results;
-        std::map<std::string, std::chrono::steady_clock::time_point> started;
+        // The jobs' states, without copying them: the lookups that
+        // succeeded and the running jobs are looked up afterwards, outside
+        // the build's lock.
+        std::vector<JobId> lookups;
+        std::vector<std::string> running;
+        build_.Visit([&](const JobInfo& j) {
+            if (j.state == State::failed) ++s.failed;
+            if (j.kind == "lookup" && j.state == State::succeeded) lookups.push_back(j.id);
+            if (j.kind != "job") return;
+            if (j.state == State::succeeded) ++s.succeeded;
+            if (j.state == State::running) running.push_back(j.name);
+            if (j.state == State::pending || j.state == State::ready || j.state == State::staging) ++s.waiting;
+        });
         {
             std::lock_guard lock(logMu_);
-            results = lookupResults_;
-            started = started_;
-        }
-        for (const auto& j : build_.Jobs()) {
-            if (j.state == State::failed) ++s.failed;
-            if (j.kind == "lookup" && j.state == State::succeeded && results[j.id] == "hit") ++s.cached;
-            if (j.kind != "job") continue;
-            if (j.state == State::succeeded) ++s.succeeded;
-            // A job is running once its command started; until it has its
-            // CPUs it is ready, so waiting (ENGINE-003).
-            auto st = started.find(j.name);
-            if (j.state == State::running && st == started.end()) ++s.waiting;
-            if (j.state == State::running && st != started.end()) {
+            for (JobId id : lookups) {
+                if (auto it = lookupResults_.find(id); it != lookupResults_.end() && it->second == "hit") ++s.cached;
+            }
+            for (const auto& name : running) {
+                // A job is running once its command started; until it has
+                // its CPUs it is ready, so waiting (ENGINE-003).
+                auto st = started_.find(name);
+                if (st == started_.end()) {
+                    ++s.waiting;
+                    continue;
+                }
                 ++s.running;
                 double secs = std::chrono::duration<double>(now - st->second).count();
                 if (secs >= s.longest_seconds) {
                     s.longest_seconds = secs;
-                    s.longest = j.name;
+                    s.longest = name;
                 }
             }
-            if (j.state == State::pending || j.state == State::ready || j.state == State::staging) ++s.waiting;
         }
+        s.transfers = transfers_.Snapshot(now);
         // The client's own work, as jobs (ENGINE-006 rule 24): nix.prepare,
         // index, toolchain.discover and image.unpack count; any of it is
         // named when it has been running longest.
@@ -5303,8 +5331,7 @@ std::variant<Request, std::string> ParseRequest(const std::string& s) {
 std::string StatusText(const BuildStatus& s, std::size_t width) {
     std::string t = std::format("{} succeeded, {} cached, {} running, {} waiting, {} failed", s.succeeded, s.cached, s.running, s.waiting, s.failed);
     if (!s.longest.empty()) t += std::format(" | {} {:.0f} s", s.longest, s.longest_seconds);
-    if (t.size() > width) t.resize(width);
-    return t;
+    return CutToWidth(t, width);
 }
 
 std::string TotalTimeText(std::chrono::duration<double> d) {

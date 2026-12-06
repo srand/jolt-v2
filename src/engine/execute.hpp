@@ -8,6 +8,7 @@
 #include "engine/cpus.hpp"
 #include "engine/machine.hpp"
 #include "engine/shared_map.hpp"
+#include "engine/terminal.hpp"
 #include "dsl/config.hpp"
 #include "dsl/rules.hpp"
 #include "dsl/task.hpp"
@@ -324,6 +325,11 @@ public:
     // the default level and at the verbose level, which adds its staging
     // time (ENGINE-006); to print, at the default level, if unset.
     void SetJobLines(std::function<void(const std::string&, const std::string&)> lines) { job_lines_ = std::move(lines); }
+    // Where the downloads of http, git, go.modules and rust.crates jobs and
+    // the blobs of oci.pull and oci.push jobs report their progress, for
+    // the transfer lines of a terminal (ENGINE-006 rule 26); nowhere if
+    // null. Each ends before the job's line is printed.
+    void SetTransfers(Transfers* t) { transfers_ = t; }
 
     // The shared cache's include records (IDENT-002, CACHE-002): get gives
     // a base fingerprint's records (id and headers), tried after the local
@@ -532,6 +538,7 @@ private:
     std::function<void(const std::string&)> debug_;  // the debug level's lines (ENGINE-006)
     StartWork work_;                                  // ENGINE-006
     std::function<void(const std::string&, const std::string&)> job_lines_;
+    Transfers* transfers_ = nullptr;  // ENGINE-006 rule 26
     std::shared_ptr<Work> work(std::string kind, std::string name) {
         return work_ ? work_(std::move(kind), std::move(name)) : std::make_shared<Work>();
     }
@@ -581,7 +588,8 @@ private:
         std::vector<std::string> inputs;
         std::vector<std::vector<std::string>> influences;
         std::string dir;
-        std::function<std::optional<std::string>(const std::string& dir, const std::string& tmp)> fetch;
+        // o: how it sends its requests, and where it reports their progress.
+        std::function<std::optional<std::string>(const std::string& dir, const std::string& tmp, const download::Options& o)> fetch;
     };
     // Runs one: its fingerprint, its lookup, and the fetch outside any
     // sandbox and without a command or CPUs (ENGINE-005).

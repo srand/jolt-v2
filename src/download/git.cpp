@@ -10,8 +10,11 @@
 #include <sys/wait.h>
 #include <system_error>
 
+#include <gopp/chan.hpp>
 #include <gopp/errors.hpp>
 #include <gopp/os.hpp>
+#include <gopp/sync.hpp>
+#include <gopp/time.hpp>
 #include <gopp/path/filepath.hpp>
 #include <gopp/syscall.hpp>
 
@@ -315,10 +318,56 @@ std::vector<std::string> ConfigArgs(const Programs& p, bool lfs) {
 
 namespace {
 
+// The bytes of the files below dir/.git/objects and dir/.git/lfs: what git
+// and git-lfs received so far.
+std::int64_t receivedBytes(const std::string& dir) {
+    std::int64_t n = 0;
+    for (const char* sub : {"objects", "lfs"}) {
+        (void)filepath::WalkDir(filepath::Join(dir, ".git", sub).str(),
+                                [&](std::string_view, const gopp::ptr<gopp::fs::DirEntry>& d, gopp::error err) -> gopp::error {
+                                    if (err || d->IsDir() || !d->Type().IsRegular()) return nullptr;
+                                    auto [fi, ierr] = d->Info();
+                                    if (!ierr) n += static_cast<std::int64_t>(fi->Size());
+                                    return nullptr;
+                                });
+    }
+    return n;
+}
+
+// Runs f, telling progress, if not null, the bytes git receives into dir
+// meanwhile, every 200 ms: git reports no progress of its own when its
+// output isn't a terminal (ENGINE-006 rule 26).
+template <typename F>
+auto watched(const std::string& dir, download::Progress* progress, F&& f) {
+    if (!progress) return f();
+    auto stop = gopp::make_chan<bool>();
+    gopp::sync::WaitGroup wg;
+    std::int64_t told = receivedBytes(dir);
+    auto tell = [&] {
+        std::int64_t n = receivedBytes(dir);
+        if (n > told) progress->Add(n - told);
+        told = std::max(told, n);
+    };
+    wg.Add(1);
+    gopp::go([&] {
+        for (bool done = false; !done;) {
+            gopp::select(gopp::recv(stop, [&](bool) { done = true; }),
+                         gopp::recv(gopp::time::After(gopp::time::Millisecond * 200), [&](gopp::time::Time) { tell(); }));
+        }
+        wg.Done();
+    });
+    auto r = f();
+    stop.close();
+    wg.Wait();
+    tell();
+    return r;
+}
+
 // A repository fetched and checked out at rev in dir, with its submodules.
 struct Checkouter {
     const Job& job;
     const Git& git;
+    download::Progress* progress = nullptr;
 
     // label: the submodule's path from the top, or "" for the repository itself.
     std::optional<std::string> repo(const std::string& dir, const std::string& url, const std::string& rev, const std::string& label, bool top) {
@@ -346,7 +395,7 @@ struct Checkouter {
         if (job.depth > 0) fetch.push_back(std::format("--depth={}", job.depth));
         fetch.push_back("origin");
         fetch.push_back(rev);
-        if (auto e = git.Run(dir, fetch).error) return std::format("{}: the fetch failed: {}", where(), *e);
+        if (auto e = watched(dir, progress, [&] { return git.Run(dir, fetch).error; })) return std::format("{}: the fetch failed: {}", where(), *e);
         if (top && !job.sparse.empty()) {
             std::string patterns;
             for (const auto& s : job.sparse) patterns += SparsePattern(s) + "\n";
@@ -356,7 +405,9 @@ struct Checkouter {
                 if (auto e = git.Run(dir, {"config", k, v}).error) return std::format("{}: git config failed: {}", where(), *e);
             }
         }
-        if (auto e = git.Run(dir, {"checkout", "-q", "--detach", rev}).error) return std::format("{}: the checkout failed: {}", where(), *e);
+        // With LFS, git-lfs downloads the LFS objects as it checks out.
+        auto checkout = [&] { return git.Run(dir, {"checkout", "-q", "--detach", rev}).error; };
+        if (auto e = job.lfs ? watched(dir, progress, checkout) : checkout()) return std::format("{}: the checkout failed: {}", where(), *e);
         auto head = git.Run(dir, {"rev-parse", "--verify", "HEAD"});
         if (head.error) return std::format("{}: git rev-parse failed: {}", where(), *head.error);
         if (std::string h = trimmed(head.out); h != rev) return std::format("{}: the checked-out commit is {}, not {}", where(), h, rev);
@@ -449,7 +500,7 @@ std::optional<std::string> Checkout(const Job& j, const Programs& p, const std::
     if (err) return std::format("can't create {}: {}", tmp, errorText(err));
     if (j.lfs && !p.lfs) return "git-lfs isn't available";
     Git git(p, Environment(p, home, work, env, o), j.lfs);
-    Checkouter c{j, git};
+    Checkouter c{j, git, o.progress.get()};
     if (auto e = c.repo(repo, j.url, j.rev, "", true)) return e;
     // Without .git directories or files, at any depth.
     std::vector<std::string> dotGit;

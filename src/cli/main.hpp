@@ -3,6 +3,7 @@
 
 #include <gopp/io.hpp>
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -15,7 +16,9 @@ namespace jolt::cli {
 // one (ENGINE-006's status line).
 // exits_after: the process exits once Main returns, as the jolt program
 // does: jolt build doesn't free the memory of the build first.
+// terminal_width: the terminal's width now, as it may be resized; 0 or
+// unset for terminal_columns.
 int Main(std::vector<std::string> args, const std::string& cwd, gopp::io::Writer& out, gopp::io::Writer& err,
-         std::size_t terminal_columns = 0, bool exits_after = false);
+         std::size_t terminal_columns = 0, bool exits_after = false, std::function<std::size_t()> terminal_width = {});
 
 }  // namespace jolt::cli

@@ -60,7 +60,24 @@ What it prints:
   the job's output if it printed any (always, for a failed job). Output of
   one job is never interleaved with another's. Cache hits print nothing.
   On a terminal, a status line at the bottom counts succeeded, cached,
-  running, waiting and failed jobs. The client's own work is reported as
+  running, waiting and failed jobs, and names the job that has been
+  running longest. Above it, while jobs download or upload, a transfer
+  line for each: the downloads of `rule.http.get`, the fetches of
+  `rule.git`, the Go modules and crates Jolt fetches, and the blobs
+  `rule.oci.pull` downloads and `rule.oci.push` uploads, such as
+  `↓ boost.src http.get boost_1_86_0.tar.gz ━━━╸─────────── 22% 31.0/141 MB 12 MB/s`
+  (`↑` for an upload; the rate is over the last 2 s; without a known
+  total, only the bytes and the rate; a `rule.git` fetch, a Go modules
+  or crates fetch has no total). At most 4 transfer lines are shown,
+  then `and <n> more transfers`. A transfer line goes when its transfer
+  ends, before the job's own line. Transfers of the shared cache and of
+  `--remote` builds have none, and nothing of this is written when
+  stdout isn't a terminal: no status line, no transfer lines and no
+  escape codes. The status and transfer lines are redrawn in place 5
+  times a second, each change in one write in synchronized output, cut
+  to the terminal's width (read again before each redraw, so a resized
+  terminal is followed), with the cursor hidden meanwhile and shown again
+  when the build ends or is interrupted. The client's own work is reported as
   jobs of their own kinds, with a line in the same format when it ends:
   `nix.prepare <shell file>` (preparing the Nix environment),
   `index <workspace root>` (indexing the workspace, `.` when you build

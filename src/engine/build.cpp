@@ -204,4 +204,9 @@ std::vector<JobInfo> Build::Jobs() const {
     return out;
 }
 
+void Build::Visit(const std::function<void(const JobInfo&)>& f) const {
+    std::lock_guard lock(mu_);
+    for (const auto& job : jobs_) f(job->info);
+}
+
 }  // namespace jolt::engine

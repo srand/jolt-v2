@@ -5,9 +5,11 @@
 #pragma once
 
 #include "cxx/primitives.hpp"
+#include "download/progress.hpp"
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -78,6 +80,10 @@ struct Options {
     // Environment variables given to git besides its own, as a test's
     // GIT_SSL_CAINFO that trusts its server.
     std::vector<std::pair<std::string, std::string>> env;
+    // Told the bytes git writes to the repositories' object stores and LFS
+    // objects while it fetches and checks out, for a transfer line
+    // (ENGINE-006 rule 26); none if null.
+    std::shared_ptr<download::Progress> progress;
 };
 
 // The programs a checkout runs, found on the machine that runs the job.

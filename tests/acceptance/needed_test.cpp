@@ -831,7 +831,7 @@ std::string cliBuild(const std::string& ws, std::size_t columns) {
 
 TEST_F(NeededTest, ENGINE006_S05_ATerminalGetsAStatusLine) {
     std::string out = cliBuild(ws, 80);
-    EXPECT_NE(out.find("\x1b[K"), std::string::npos) << out;
+    EXPECT_NE(out.find("\x1b[?2026h"), std::string::npos) << out;  // frames in synchronized output
     EXPECT_NE(out.find(" succeeded, "), std::string::npos) << out;
     EXPECT_NE(out.find(" cached, "), std::string::npos) << out;
     EXPECT_NE(out.find("succeeded " + appLink), std::string::npos) << out;

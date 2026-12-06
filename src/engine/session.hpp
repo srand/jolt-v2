@@ -8,6 +8,7 @@
 #include "dsl/rules.hpp"
 #include "ident/fingerprint.hpp"
 #include "engine/build.hpp"
+#include "engine/terminal.hpp"
 
 #include <chrono>
 #include <functional>
@@ -29,6 +30,10 @@ struct BuildStatus {
     std::size_t failed = 0;
     std::string longest;        // the job that has been running longest, if any
     double longest_seconds = 0;
+    // The transfers of jobs that download or upload, in the order they
+    // started, for the transfer lines (ENGINE-006 rule 26): none when the
+    // build is --remote.
+    std::vector<TransferStatus> transfers;
 };
 
 // The status line's text, cut to width columns.
@@ -54,8 +59,10 @@ struct SessionOptions {
     // instances and jobs, aren't freed one allocation at a time; exiting
     // gives them back. The result has no instances or jobs then.
     bool exits_after = false;
-    // Called at least once per second while the build runs, and once at its
-    // end, for a terminal's status line (ENGINE-006); not called if empty.
+    // Called at least once per second while the build runs, at most 10
+    // times, when a transfer line goes, and once at its end, for a
+    // terminal's status line and transfer lines (ENGINE-006); one call at a
+    // time; not called if empty.
     std::function<void(const BuildStatus&)> status;
     // How long staging a job takes before its stage line is printed at the
     // default level (ENGINE-006 rule 23): 1 s if unset; tests change it.

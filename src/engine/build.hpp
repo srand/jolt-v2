@@ -107,6 +107,10 @@ public:
 
     // Every job and its state, in the order they were added.
     std::vector<JobInfo> Jobs() const;
+    // Calls f with every job, in the order they were added, under the
+    // build's lock, without copying them: f must not call the build or
+    // block.
+    void Visit(const std::function<void(const JobInfo&)>& f) const;
 
 private:
     struct Job {

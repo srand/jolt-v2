@@ -4,12 +4,14 @@
 #pragma once
 
 #include "cxx/primitives.hpp"
+#include "download/progress.hpp"
 
 #include <gopp/net/http.hpp>
 #include <gopp/time.hpp>
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -62,6 +64,12 @@ struct Options {
     std::vector<gopp::time::Duration> waits = {1 * gopp::time::Second, 4 * gopp::time::Second, 10 * gopp::time::Second};
     // How long it may receive no data before the attempt fails.
     gopp::time::Duration idle = 60 * gopp::time::Second;
+    // Told the bytes of the response bodies as they come, for a transfer
+    // line (ENGINE-006 rule 26); none if null.
+    std::shared_ptr<Progress> progress;
+    // The response body's size, when the response gives it, is the
+    // transfer's total: the job downloads this one file.
+    bool sized = false;
 };
 
 // Sends the request, following redirects as j.redirect says, retrying
