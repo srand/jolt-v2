@@ -157,24 +157,25 @@ Feature: Show build progress and the output of jobs, and keep their logs
       | 3725.0  | 1 h 2 min  |
 
   @ENGINE-006-S22
-  Scenario: Work of the client that takes longer than a second is named while it runs
-    Given indexing the workspace "ws" takes 3 seconds
+  Scenario: Preparing the Nix environment is reported as a job
+    Given "ws"'s jolt.workspace names the Nix shell "shell.nix", which was edited since the last build, so that preparing it runs nix-instantiate and nix-shell for 1.6 seconds
     When the user runs "jolt build lib" in "ws"
-    Then the output has the line "indexing the workspace..." before the first job's line
-    And later the line "indexing the workspace: done in 3.0 s"
+    Then the output has the line "succeeded nix.prepare shell.nix (1.6 s)" before the first line of a job of "lib"
+    And it has no line ending with "..."
 
   @ENGINE-006-S23
-  Scenario: Work of the client that takes less than a second isn't named
-    Given every step of the client that isn't a job takes less than 1 second
+  Scenario: Work that only checks what it kept prints no line at the default level
+    Given "ws"'s Nix shell and toolchains are unchanged since the last build, so the client uses what it kept of them
     When the user runs "jolt build lib" in "ws"
-    Then the output has no line ending with "..."
+    Then the output has no line of the kinds nix.prepare and toolchain.discover
+    And with "jolt build -v lib" it has the line "succeeded nix.prepare shell.nix: kept (0.0 s)"
 
   @ENGINE-006-S24
-  Scenario: Staging a job for longer than a second is named
+  Scenario: Staging a job for longer than a second is reported as a job
     Given staging "lib@linux-amd64-gcc cxx.compile a.o" takes 3 seconds, for its dependency artifacts
     When the user runs "jolt build lib" in "ws"
-    Then the output has the line "staging lib@linux-amd64-gcc cxx.compile a.o..."
-    And later the line "staging lib@linux-amd64-gcc cxx.compile a.o: done in 3.0 s"
+    Then the output has the line "succeeded stage lib@linux-amd64-gcc cxx.compile a.o (3.0 s)" before the line of "lib@linux-amd64-gcc cxx.compile a.o"
+    And it has no line ending with "..."
 
   @ENGINE-006-S25
   Scenario: At the verbose level a job's line has its staging time
@@ -190,3 +191,18 @@ Feature: Show build progress and the output of jobs, and keep their logs
     Then jolt.log shows, for the lookup of the compile job of "a.o", the hash of the include record that matched and that it lists 2 headers
     And jolt.log doesn't name "a.h" or "b.h" for that lookup
     And "jolt inspect -vv" of that compile job shows the include record's headers "a.h" and "b.h"
+
+  @ENGINE-006-S27
+  Scenario: A Nix shell that can't be prepared fails as a job
+    Given "ws"'s Nix shell "shell.nix" has a syntax error
+    When the user runs "jolt build lib" in "ws"
+    Then the output has a line "failed nix.prepare shell.nix (<time>)" followed by nix-instantiate's error
+    And the build fails before any job of "lib" runs
+
+  @ENGINE-006-S28
+  Scenario: The client's once-per-build steps count as jobs and staging doesn't
+    Given a build of "lib" in "ws" that prepares the Nix environment, indexes the workspace and runs 3 compiles and an archive, each staged
+    When the build succeeds
+    Then the summary's count of succeeded jobs includes nix.prepare and index once each and the 4 jobs that ran commands
+    And no stage line counts toward it
+
