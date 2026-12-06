@@ -244,3 +244,22 @@ Feature: Run remote jobs with the build's host programs, system libraries and Ni
     And nix-collect-garbage has deleted the shell's derivation file from /nix/store
     When the user runs "jolt build proj"
     Then the client runs nix-instantiate again
+
+  @DIST-005-S31
+  Scenario: A new file in a directory the evaluation only passed through doesn't evaluate the shell again
+    Given "jolt build proj" has evaluated "shell.nix" on Linux, which passed through the workspace root and the user's home directory without listing them
+    When the user creates "notes.txt" in the workspace root and in the home directory and runs "jolt build proj"
+    Then the client runs neither nix-instantiate nor nix-shell
+
+  @DIST-005-S32
+  Scenario: Builds from a plain terminal and from a nix-shell each reuse their own evaluation
+    Given "jolt build proj" has evaluated "shell.nix" on Linux from a plain terminal, and once from inside "nix-shell shell.nix"
+    When the user runs "jolt build proj" from the plain terminal, then from the nix-shell, then from the plain terminal again
+    Then none of these builds runs nix-instantiate
+
+  @DIST-005-S33
+  Scenario: Another nix-shell session reuses the evaluation of the first
+    Given "jolt build proj" has evaluated "shell.nix" on Linux from inside "nix-shell shell.nix"
+    When the user runs "jolt build proj" from a second "nix-shell shell.nix", whose NIX_BUILD_TOP and TMPDIR differ
+    Then the client runs neither nix-instantiate nor nix-shell
+
