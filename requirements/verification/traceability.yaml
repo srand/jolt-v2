@@ -2524,7 +2524,14 @@ requirements:
   #   the evaluation created, wrote, removed or renamed itself, or a
   #   directory whose entries it changed, is its output and left out. The
   #   directories a recorded path passes through without the call naming
-  #   them are checked again as that path is resolved again. Entries:
+  #   them are checked again as that path is resolved again. (Before,
+  #   $HOME, which Nix lstat's, was kept with its mtime: a file another
+  #   program renamed into $HOME while nix-instantiate ran, such as an
+  #   editor's or Claude Code's temp + rename of a dotfile, dropped the
+  #   entry; this was the intermittent failure of
+  #   NixShellTest.DIST005_IntegrationARealNixShellIsDumpedKeptAndItsProgramsRun
+  #   on a loaded machine, which now also checks $HOME is kept as
+  #   "dir <inode>".) Entries:
   #   <cache>/nix-derivations/<BLAKE3 of the shell file>/<BLAKE3 of the
   #   compared environment> (NixDerivationFile), one per environment,
   #   each with the derivation path, the paths, the nix-instantiate of PATH

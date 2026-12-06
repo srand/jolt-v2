@@ -380,14 +380,35 @@ rule greet {
     if (jolt::sandbox::RunRecording(jolt::testing::HelperProgram(), {jolt::testing::helperArg, "exit", "", "", "0"}, "/",
                                     {{"PATH", processPath()}}, [](const auto&) {})
             .recorded) {
-        // One entry, for the client's environment.
-        const std::string kept = jolt::ident::NixDerivationDir(Join(base, "cache"), Join(ws, "shell.nix"));
-        auto names = jolt::testing::ReadDirNames(kept);
-        ASSERT_EQ(names.size(), 1u) << kept;
-        std::string entry = readFile(Join(kept, names[0]));
-        EXPECT_NE(entry.find("derivation\t" + *drv + "\n"), std::string::npos) << entry;
-        EXPECT_NE(entry.find("\t" + Join(ws, "shell.nix") + "\t"), std::string::npos) << entry;
+        // One entry, for the client's environment; if there is none,
+        // jolt.log's nix-instantiate lines say why it wasn't kept.
+        std::string latest = readFile(Join(ws, ".jolt/log/latest"));
+        while (!latest.empty() && latest.back() == '\n') latest.pop_back();
+        std::string why;
+        std::istringstream log(readFile(Join(ws, ".jolt/log", latest, "jolt.log")));
+        for (std::string line; std::getline(log, line);) {
+            if (line.starts_with("nix-instantiate ")) why += line + "\n";
+        }
+        const std::string keptDir = jolt::ident::NixDerivationDir(Join(base, "cache"), Join(ws, "shell.nix"));
+        auto names = jolt::testing::ReadDirNames(keptDir);
+        ASSERT_EQ(names.size(), 1u) << keptDir << "\n" << why;
+        std::string entry = readFile(Join(keptDir, names[0]));
+        EXPECT_NE(entry.find("derivation\t" + *drv + "\n"), std::string::npos) << entry << why;
+        EXPECT_NE(entry.find("\t" + Join(ws, "shell.nix") + "\t"), std::string::npos) << entry << why;
         EXPECT_EQ(entry.find("path\t1\t/nix/store/"), std::string::npos) << entry;
         EXPECT_EQ(entry.find("path\t0\t/nix/store/"), std::string::npos) << entry;
+        // The home directory, which Nix passes through and other programs
+        // add files to and remove files from at any time, is kept by its
+        // inode number only: a file another program renames into it while
+        // nix-instantiate runs doesn't keep the entry from being kept, nor
+        // makes the next build evaluate the shell again.
+        if (auto home = jolt::ident::EnvValue(jolt::ident::ProcessEnvironment(), "HOME"); home && !home->empty()) {
+            for (const char* follow : {"0", "1"}) {
+                const std::string prefix = std::string("path\t") + follow + "\t" + *home + "\t";
+                if (auto at = entry.find(prefix); at != std::string::npos) {
+                    EXPECT_EQ(entry.compare(at + prefix.size(), 4, "dir "), 0) << entry;
+                }
+            }
+        }
     }
 }
