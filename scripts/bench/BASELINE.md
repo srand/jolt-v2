@@ -943,3 +943,111 @@ strings made per instance; the jobs' run arguments (about 500 MB); and
 the go++ fiber stacks (256 KB each). Of the CPU time left, half is still
 page faults (mimalloc's fresh pages, the kernel's compaction), then
 `AppendKeepLast` (19 %) and the `std::map` merges of artifacts.
+
+## WP4: staging after the CPU grant (2026-12-06)
+
+Branch `worktree-agent-afb9ca9defba90848`, against master c1e688e (WP5
+merged; go++ 5a99b36 for both). Both binaries built with the new Jolt
+(`jolt build -j 6 jolt.cli`) and copied to
+`~/.cache/jolt-refws/wp4/bins`: base `jolt-base-c1e688e` (sha256
+`3678d4171f556fe7…`), WP4 `jolt-wp4-dev` (`7585ebbda1993cda…`, the same
+bytes as the branch head a6936a8 builds). Same machine as above, host gcc
+15, `taskset -c 0-7`, `-j 6`, every run under the build lock in a 10 GB
+scope. The C++ trees generated afresh under `~/.cache/jolt-refws/wp4`
+(`gen.py --kinds jolt`). Peak RSS is GNU time's maximum resident set size
+of the client, one run each unless the table says otherwise; "cold" is a
+fresh local cache and no `.jolt`.
+
+### What changed
+
+- **A compile's candidate headers are gathered once it has its CPUs**
+  (ENGINE-005 last rule, IDENT-002 rules 8 and 13, SANDBOX-001). The
+  `Candidate` list (each candidate's key and content hash) and the
+  workspace files to mount were built in `Executor::run` after the
+  lookup missed and before `AcquireCpus`, so every compile waiting for
+  CPUs held them: about 0.2 MB per waiting compile at s10 (710 candidates
+  on average), 0.8 MB at full scale (WP1's estimate). They are built now
+  right after the grant, with the rest of the staging
+  (`src/engine/execute.cpp`). The lookup, the hit check and the device
+  locks stay ahead of the CPU gate; the fingerprint, the include record
+  matched or added, and what the sandbox shows are computed from the same
+  values (the index's snapshot) as before.
+- **A compile whose candidate list is its own reads it in place**
+  (IDENT-002, CXX-002). A compile whose source is one of its task's
+  candidates has no shared tail (`CandidateHeaders::InputsOf`), and
+  neither have a worker's jobs and an included workspace's (`Relocate`);
+  `run` copied their candidates into a vector for the whole of the job,
+  waiting included. `dsl::ValueList::Head()` gives the values before the
+  shared tail, which `run` now reads as a span; a copy is left only for a
+  list that has both (none is made today).
+- `engine::PeakStagingJobs()` counts the jobs of the process that hold
+  that state at once; ENGINE-005 S29's new test
+  (`ResourcesTest.ENGINE005_S29_OnlyJobsThatHoldTheirCpusGatherTheirCandidates`,
+  10 compiles with 20 candidates each, a CPU limit of 1) sees 10 with the
+  old order and 1 with the new.
+
+### Results
+
+| Workspace, scenario | base c1e688e | WP4 | |
+| --- | --- | --- | --- |
+| s10 cold, `-j 1`, stopped after 60 s (about 2,100 compiles waiting for the CPU) | 867 MB at 55 s (heap 770 MB, fiber stacks 84 MB) | 456 MB (heap 361 MB, stacks 82 MB) | -47% |
+| s10 cold | 944 MiB, 60.9 s | 656 MiB, 60.6 s | -31% |
+| s10 cached (5 runs) | 392-421 MiB, 0.57 s mean (0.46-0.67) | 398-425 MiB, 0.56 s mean (0.53-0.59) | same |
+| s25 cold | 2,330 MiB, 244.9 s | 1,327 MiB, 208.3 s | -43% |
+| s25 cached | 809 MiB, 1.37 s | 744 MiB, 1.32 s | |
+| full cold | killed by the 10 GB scope after 25 s (RSS 10.1 GB, rising about 400 MB/s) | **5,837 MiB, 2,046 s** (user 6,603 s, sys 5,210 s), 20,614 jobs executed | fits |
+| full cached (WP4's cache) | 3,632 MiB, 9.9 s | 3,698 and 3,651 MiB, 10.9 and 11.1 s | same |
+
+Master 9420ed0 (before WP5), for comparison: s10 cold at `-j 1` reached
+1,015 MB in 60 s. With WP5 instantiation is about 5x faster, so lookups
+and executing jobs start sooner: the base's full cold build now grows
+about 400 MB/s from 15 s on, where 9420ed0 grew 65 MB/s from 96 s
+(WP1).
+
+The full cold build with WP4 (RSS sampled each second): 4.1 GB at 10 s
+(instantiation), 4.7 GB at 20 s, then a slow climb of 1-2 MB/s to the
+peak of 5.8 GB at the end. A page-fault profile of 45 s in the middle
+(`perf record -e page-faults -p`, the client's own faults only) shows no
+per-job state any more: what faults is the copying of workspace inputs
+into staging directories (`copyFile`, `gopp::io::Copy`) and the job
+starts; the climb looks like mimalloc's fresh pages spread over the
+heap, not something held per job.
+
+### Fingerprint identity
+
+- The full workspace's cache, filled by the WP4 binary's cold build, gave
+  the base binary a cached build of 20,780 hits and no miss, executing
+  nothing: every fingerprint and include record WP4 stored is the base's.
+- s10, on a cache filled by the base binary: the cached builds' jolt.log
+  of both binaries hold the same 2,200 lookups, all hits, with the same
+  fingerprints and the same 2,000 include records matched (id and header
+  count), byte-identical once sorted; `jolt inspect -vv` of the last
+  top-level executable is byte-identical (1.96 MB).
+
+### What else grows per ready job: fiber stacks
+
+Each ready job runs on its own go++ fiber from the moment it is ready
+(`Build::startReadyLocked`), and a compile waiting for its CPUs has
+already fingerprinted and looked up on that fiber, touching about 38 KB
+of its 256 KB stack. At full scale, 20 s into the WP4 build, the client
+had 18,882 fiber stacks holding 696 MB of the 4.8 GB (smaps). Freed
+stacks go back to go++'s pool with their pages, so that memory stays
+for the whole build. It isn't fixed here: a compile can't wait for its
+CPUs earlier without delaying its lookup's hit check (ENGINE-005 S05),
+and bounding it needs both a limit on the executing jobs this process
+starts at once (in `Build`, for the jobs that take CPUs, with the 60 s
+rule counted from readiness) and go++'s stack pool giving back the pages
+of stacks it keeps beyond a few hundred: the lookups' fibers, as many as
+the ready lookups, dirty the same stacks first. About 0.6 GB at full
+scale.
+
+### Open questions
+
+- The cold full build's jolt.log is 3.3 GB: the verbose description of
+  each job that ran lists every path its sandbox can read ("reads:"),
+  every candidate header of every compile: jolt.log holds everything
+  printed at the debug level (ENGINE-006 rule 20). As with the include records of
+  WP2, shortening it would need ENGINE-006 to say so.
+- WP5's staged-file maps (`SharedMap<std::string, std::string>` by
+  `StagedKey`, about 640 MB at full scale) are instantiation state of
+  `session.cpp`, not per ready job; left for a later round.
