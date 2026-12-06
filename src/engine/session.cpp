@@ -4614,23 +4614,34 @@ private:
         std::map<std::string, std::vector<std::string>> seenSyslibs, passedSyslibs;  // DSL-018
         std::map<std::string, std::string> seenModules, passedModules, seenModuleHeaders, passedModuleHeaders;  // PKGCONFIG-002
         std::vector<ExportedEnv> seenEnv, passedEnv;  // DSL-016, in dependency order
+        // Without a private dependency, it passes up the transitive
+        // artifacts it sees: the same merge, made once and shared.
+        const bool anyPrivate = std::any_of(resolved.begin(), resolved.end(), [](const Dep& d) { return d.private_; });
         for (const auto& d : resolved) {
-            std::lock_guard lock(mu_);
-            for (;;) {
-                auto st = instances_.at(d.name).state;
-                if (st == Instance::State::failed) return std::format("the dependency \"{}\" of \"{}\" failed", d.name, name);
-                if (st == Instance::State::evaluated) break;
-                // The build stopped because of another job's error, which
-                // is the one to report.
-                if (stopped_) return std::nullopt;
-                changed_.Wait();
+            const Instance* evaluated = nullptr;
+            {
+                std::lock_guard lock(mu_);
+                for (;;) {
+                    auto st = instances_.at(d.name).state;
+                    if (st == Instance::State::failed) return std::format("the dependency \"{}\" of \"{}\" failed", d.name, name);
+                    if (st == Instance::State::evaluated) break;
+                    // The build stopped because of another job's error, which
+                    // is the one to report.
+                    if (stopped_) return std::nullopt;
+                    changed_.Wait();
+                }
+                evaluated = &instances_.at(d.name);
             }
-            const Instance& dep = instances_.at(d.name);
+            // An evaluated instance's artifacts don't change any more, and
+            // instances_ keeps it where it is: they are read, and merged,
+            // without holding the session's mutex, so that instances merge
+            // their dependencies' artifacts in parallel.
+            const Instance& dep = *evaluated;
             // Its transitive artifacts with those it passes up, its own first
             // (visible holds both); then its others.
             merge(depArtifacts, dep.visible, Which::transitive);
             merge(depArtifacts, dep.exports, Which::other);
-            if (!d.private_) merge(passedUp, dep.visible, Which::transitive);
+            if (anyPrivate && !d.private_) merge(passedUp, dep.visible, Which::transitive);
             auto stage = [&](const std::string& k, const std::string& v) {
                 staged.emplace(k, v);
                 if (!d.private_) passedOrigins.emplace(k, v);
@@ -4658,6 +4669,11 @@ private:
             }
         }
         dedupe(depArtifacts);
+        if (!anyPrivate) {
+            for (const auto& [art, fields] : depArtifacts) {
+                if (transitive(art)) passedUp[art] = fields;
+            }
+        }
         // Its jobs share one map of where their dependencies' files are
         // staged, rather than a copy each; the task instance passes the same
         // map up when it passes everything up (no private dependency adds
@@ -4738,6 +4754,30 @@ private:
                                [this](const std::string& a) { return declaredAnywhere(a); }});
         if (auto* e = std::get_if<dsl::Error>(&eval)) return e->String();
         auto& te = std::get<dsl::TaskEvaluation>(eval);
+        // What tasks that require it see, made before the session's mutex is
+        // taken: its own artifacts and those it passes up.
+        std::map<std::string, dsl::ArtifactFields> visible;
+        merge(visible, te.exports, Which::all);
+        // A shared library's archives are linked into it, not passed
+        // further up through it (CXX-002).
+        if (te.exports.contains("shared")) passedUp.erase("archive");
+        merge(visible, passedUp, Which::transitive);
+        dedupe(visible);
+        // Its headers files, its own and those it passes up, are usually its
+        // compiles' candidate headers (IDENT-002): its own and those of every
+        // dependency, when none is private. Then the two share one list
+        // instead of each holding a copy.
+        if (auto h = visible.find("headers"); h != visible.end()) {
+            if (auto f = h->second.find("files"); f != h->second.end() && f->second.kind == dsl::Value::Kind::list) {
+                auto& items = f->second.items;
+                for (const auto& c : te.candidate_lists) {
+                    if (c->size() == items.size() && std::equal(c->begin(), c->end(), items.begin(), dsl::Identical)) {
+                        items = dsl::CowVector<dsl::Value>(c);
+                        break;
+                    }
+                }
+            }
+        }
         {
             std::lock_guard lock(mu_);
             auto& inst = instances_.at(name);
@@ -4762,28 +4802,6 @@ private:
             for (const auto& cf : te.component_files) {
                 auto [it, added] = componentFiles_.emplace(std::format("{}:{}:{}", cf.file, cf.pos.line, cf.pos.col), cf);
                 if (!added) it->second.matched = it->second.matched || cf.matched;
-            }
-            std::map<std::string, dsl::ArtifactFields> visible;
-            merge(visible, te.exports, Which::all);
-            // A shared library's archives are linked into it, not passed
-            // further up through it (CXX-002).
-            if (te.exports.contains("shared")) passedUp.erase("archive");
-            merge(visible, passedUp, Which::transitive);
-            dedupe(visible);
-            // Its headers files, its own and those it passes up, are
-            // usually its compiles' candidate headers (IDENT-002): its own
-            // and those of every dependency, when none is private. Then the
-            // two share one list instead of each holding a copy.
-            if (auto h = visible.find("headers"); h != visible.end()) {
-                if (auto f = h->second.find("files"); f != h->second.end() && f->second.kind == dsl::Value::Kind::list) {
-                    auto& items = f->second.items;
-                    for (const auto& c : te.candidate_lists) {
-                        if (c->size() == items.size() && std::equal(c->begin(), c->end(), items.begin(), dsl::Identical)) {
-                            items = dsl::CowVector<dsl::Value>(c);
-                            break;
-                        }
-                    }
-                }
             }
             inst.visible = std::move(visible);
             // Its own artifacts at <config>/<task>/<artifact>/<path>, as in
