@@ -690,3 +690,154 @@ The base and wp2 binaries were run in turn on the same primed workspaces:
   `local.cpp:308` taken out for priming, stopped at 0% CPU on a futex after
   about 4,000 of 4,400 jobs and was killed after 3,542 s. A debugger couldn't
   attach (ptrace_scope 1). The full CMake prime finished in 384 s.
+
+## WP3: the local cache and jobs (2026-12-06)
+
+Branch `worktree-agent-a47d01c9a47a634dc` at a79ad2d (go++ 9cd64cd, on 8235be0; after
+the merge of master, branch `wp3-cheap-clone` 5a99b36 on 6ca8ae8), against master 2db06c2 (go++ 8235be0), which has
+IDENT-003 and ENGINE-004 rule 15 (placement by reflink or hard link). Both
+binaries built with the legacy build and copied to fixed paths
+(`~/.cache/jolt-refws/wp3/bins/jolt-base-2db06c2`, sha256 `4f47cd795638eb24…`;
+`jolt-wp3-a79ad2d`, sha256 `b38be09ec5d9711e…`). Same machine and setup as
+above (CPUs 0-7, host gcc); the s10 C++ workspace and the full CMake and Meson
+projects generated afresh under `~/.cache/jolt-refws/wp3` and primed by the
+WP3 binary (the same fingerprints), then benchmarked with each binary in turn.
+
+| Scenario | master 2db06c2 | WP3 a79ad2d | |
+| --- | --- | --- | --- |
+| s10 cached | 6.593 ± 0.394 s (user 20.2, sys 4.3) | 5.955 ± 0.319 s (user 16.8, sys 4.7) | -10% |
+| s10 edit-hot (558 compiles) | 77.4 ± 8.4 s (user 173.2, sys 298.4) | 23.0 ± 0.3 s (user 76.7, sys 77.6) | 3.4x |
+| full cmake-edit-leaf | 20.5 s (1 run, see below) | 11.93 ± 0.13 s (user 8.7, sys 6.0) | 1.7x |
+| full meson-edit-leaf | 768 s (1 run; user 739) | 13.00 ± 0.26 s (user 10.0, sys 5.5) | 59x |
+| full cmake-cached | (not run: as meson-edit-leaf's) | 5.17 ± 0.20 s (user 4.1, sys 2.5) | |
+| full meson-cached | (not run) | 4.81 ± 0.04 s (user 3.9, sys 2.7) | |
+
+Legacy Jolt's s10 edit-hot was 26.8 s above: the new Jolt is now faster at it.
+
+**Master with hard links: every Ninja-import build is quadratic.** Since
+ENGINE-004 rule 15, .jolt/out holds hard links to the cache's files, and
+the next build empties it link by link (`LocalCache::RemovePlaced`). Each
+unlink changes the cache file's change time, which CACHE-001 rule 11
+records; master read and rewrote the whole `checked` record file of the
+artifact for every link: 21,000 links × a 21,000-line file per build. On
+master, emptying the CMake project's .jolt/out alone took over 9 minutes
+(seen while profiling; the run was stopped), and meson-edit-leaf took
+768 s, 739 s of it the client's CPU. The 20.5 s of master's cmake-edit-leaf
+is a run that found .jolt/out already emptied by the stopped one: it is
+master without that cost. The earlier full-scale numbers above (17.6 s and
+19.2 s, before hard links) are the fairer "before" for both.
+
+### What changed
+
+- **Hotspot 4, the cache's size (CACHE-001 rules 8-10, 14-17).**
+  `<cache>/size` holds the counted size and when a walk last set it
+  (`src/cache/local.cpp:242` `SizeLock`, `:288` `adjustSize`, `:294`
+  `makeRoom`), under an exclusive flock on `size.lock`. Every change of the
+  cache's content adds or subtracts its bytes: a stored artifact is counted
+  before its rename makes it visible, a removed one once it is gone, and a
+  rewritten or appended record once written, so that a walk running
+  meanwhile counts a change twice rather than not at all. Store walks only
+  when the count is missing, damaged, older than an hour, or says the limit
+  would be crossed, and the walk's exact size decides eviction as before.
+  Checked on s10 (`find` over the cache before and after each build): with
+  a fresh count, a leaf and a hot edit each ended with the count exactly
+  the cache's size; with a count two hours old, so that the build's first
+  store walks while other jobs write, it ended 24-28 KB above (of 200 MB).
+  That check also found a reservation RemovePlaced took for its appended
+  records lost when a walk came in between (16 KB below), fixed in the
+  commit 3c75e97 by counting each appended record like the others.
+- **Hotspot 6, CPU slots (ENGINE-005).** `src/engine/cpus.cpp:200`
+  `CpuSlotsState`: the slot files and the gate stay open; one waiting job
+  per process polls for all (`:275` `pass`, `:453` `Acquire`), oldest
+  first, the job held back too long taking the gate exclusively as before;
+  a slot given back in this process wakes the poller at once (`:327`).
+- **Hotspot 7, job start (SANDBOX-001, ADR-0008, ADR-0021).** go++'s
+  `ForkExec` clones a child that enters a new user namespace with
+  `CLONE_VM` instead of copying the client
+  (`third_party/go++/src/syscall/exec_linux.cpp:608`), keeping its stack
+  until it has exec'd (`:433` `childStack`) and its signal mask in its
+  arguments (`:183`). The sys time of s10 edit-hot fell from 298 s to 78 s.
+- **Hotspot 8, placement (ENGINE-004 rules 13, 15; CACHE-001 rule 11).**
+  `RemovePlaced` (`src/cache/local.cpp:1071`) reads an artifact's records
+  once for all its links and appends each new change time (a later line
+  for a path replaces an earlier one) instead of rewriting the file per
+  link. Extract and ExtractFile use the memoized manifest instead of
+  copying the artifact's output.
+- **Hotspot 9, include records (IDENT-002, CACHE-001 rule 9).**
+  `MatchedIncludeRecord` (`:1233`) only sets the file's time when the
+  matched record is the first one of the file this process read, unchanged
+  since (`IncludeRecords`, `:1168`, remembers its stamp and first record).
+
+Cold builds (priming with the WP3 binary, `-j 6`, not benchmarks): s10 65 s,
+full CMake 212 s, full Meson 105 s, against 398 s, 451 s and 375 s above
+(primed then by a binary without the size check, on an older master).
+
+### After merging WP1 and WP2
+
+Master 71148e7 (WP1 and WP2 merged) doesn't compile: WP2's lookup takes a
+`std::span` over `job.inputs`, which WP1 made a `dsl::ValueList`. Master
+e32d09c's fix keeps the span over a copy that ends with its block, where a
+compile's inputs have no shared list (a worker's job: ClusterTest crashed
+in `Executor::run`); WP3 keeps the copy for the whole of `run`. The merge
+also brings the second regression found by the WP2 agent on master 9775865: since the records hold the change time
+(5bf4b45), every hard link that staging made into a job's directory, and
+its removal with the directory, made the next job's staging hash the file
+again and write the whole artifact's records. Now the cache makes and
+removes those links itself, one at a time per process, and where the file
+was as recorded just before and only its change time changed, the record
+takes the new one (CACHE-001 rule 11, as for .jolt/out); those records are
+written at most every 10 s and when the cache is closed
+(`src/cache/local.cpp:713` `placeEntry`, `:727` `relink`, `:783`
+`unstage`, `:813` `writeRelinked`, `:1403` `Stage::~Stage`).
+
+Cold builds, a fresh local cache and no .jolt, `-j 6` (not benchmarks):
+
+| Binary | full Meson | full CMake |
+| --- | --- | --- |
+| master 2db06c2 (legacy build) | 581 s | |
+| WP3 6336f62, WP1 and WP2 merged (new Jolt build) | 151 s, 120 s | 181 s |
+
+The hang the WP2 agent saw (a cold full Meson build of master 9775865
+with the size check removed, stopped at 0% CPU after about 4,000 of 4,400
+jobs) didn't happen in these four cold builds; a watchdog would have sent
+SIGQUIT, which makes go++ print every fiber's stack.
+
+Final benchmarks, WP3 6336f62 with WP1 and WP2 merged, built with the new
+Jolt (`jolt build jolt.cli`, as WP2's; the legacy build of the merged
+sources went over the 8 GB scope), sha256 `1e6dc966b4242529…`, at
+`~/.cache/jolt-refws/wp3/bins/jolt-dev-6336f62`; same workspaces, primed by
+it (cold, as the fingerprints changed: s10 70 s, full CMake 262 s, full
+Meson 161 s):
+
+| Scenario | Mean ± σ (s) | User (s) | System (s) | Runs |
+| --- | --- | --- | --- | --- |
+| s10 cached | 1.601 ± 0.102 | 3.0 | 1.3 | 10 |
+| s10 edit-leaf | 2.255 ± 0.211 | 3.3 | 1.7 | 10 |
+| s10 edit-hot | 22.36 ± 0.09 | 80.1 | 78.5 | 2 |
+| full cmake-cached | 2.867 ± 0.140 | 2.4 | 1.1 | 10 |
+| full meson-cached | 2.452 ± 0.113 | 2.0 | 1.0 | 10 |
+| full cmake-edit-leaf | 10.20 ± 0.23 | 6.8 | 4.4 | 5 |
+| full meson-edit-leaf | 12.09 ± 0.23 | 9.2 | 4.0 | 5 |
+
+Full-scale cached builds are back below the 5.8 s of the Dec 5 baseline
+(master with hard links: about 750 s, emptying .jolt/out). Tests: the full
+suite on the merged branch (b84c7f6), 2,758 passed, 1 skipped (the reflink
+test, ext4), none failed.
+
+### Open questions
+
+- CACHE-001 rule 11 names .jolt/out for recording the change time of
+  Jolt's own hard link; WP3 does the same for a job's staging links. A
+  write through a link that keeps the size and modification time is still
+  found by its change time, except one made within the same tick of the
+  file system's clock as Jolt's own link or removal, which Linux's
+  multigrain timestamps (6.13 and later) rule out for a time Jolt has read;
+  .jolt/out has the same window. Should rule 11 say so for staging?
+- The count is upward-biased but not exact: a write by a program that
+  doesn't count (an older Jolt sharing the cache) is corrected only by the
+  hourly walk; and a cache kept at its limit walks on every store (no
+  hysteresis), as eviction stops right under the limit. Hysteresis would
+  change rule 9 ("until it is under the limit again").
+- CPU slots: the jobs waiting in one process are served oldest first, and
+  a later job that wants fewer CPUs may start while an earlier one waits
+  for more (ENGINE-005 rule 14's gate still bounds the wait).
