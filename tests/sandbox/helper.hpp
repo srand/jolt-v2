@@ -115,7 +115,9 @@
 //   fail-instantiate <text>        the same for nix-instantiate
 //
 // nix-instantiate <file> prints /nix/store/<hash>-fake-shell.drv, the hash of
-// the lines; nix-shell accepts only --pure <file> --run 'env -0' and prints
+// the lines and of those of nixpkgs' config.nix in $XDG_CONFIG_HOME/nixpkgs
+// or $HOME/.config/nixpkgs if it exists; with JOLT_FAKE_NIX_STORE set, it
+// writes that file in that directory instead and prints its path. nix-shell accepts only --pure <file> --run 'env -0' and prints
 // the variables NUL-separated, with those --pure keeps (HOME, USER, TERM,
 // ..., IN_NIX_SHELL=pure, SHLVL=1). Each appends its name to <file>.calls.
 #pragma once

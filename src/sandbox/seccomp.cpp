@@ -508,69 +508,64 @@ void Supervisor::checkMsghdr(int pid, uint64 msg) {
     if (name) checkAddress(pid, name, namelen);
 }
 
-bool Supervisor::Handle() {
-    unix::SeccompNotif req;
-    if (error err = unix::IoctlSeccompNotifRecv(listener_, &req)) {
-        // ENOENT: the call went away (its process got a signal) before it
-        // was received.
-        const auto* e = errors::As<syscall::Errno>(err);
-        return e && e->Code == ENOENT;
-    }
-    ++count_;
-    const int pid = static_cast<int>(req.Pid);
+namespace {
+
+// The path arguments of a call the filter sent of the process pid: at is
+// called with each one's dirfd, address, how the call uses it, whether it
+// follows a final symbolic link and, for the open family, open(2)'s flags.
+// False for a call that has none (the network calls).
+template <typename At>
+bool forEachPath(int pid, const unix::SeccompNotif& req, At&& at) {
     const auto& a = req.Data.Args;
     auto fd = [](uint64 v) { return static_cast<int>(static_cast<int32>(v)); };
-    auto at = [&](int dirfd, uint64 path, Kind kind, bool follow = true) { check(pid, Use{dirfd, path, kind, follow, 0}); };
-    // The process waits for the answer, so its pid stays its own while
-    // this reads its memory.
     switch (req.Data.Nr) {
 #ifdef SYS_open
-    case SYS_open: check(pid, Use{atFdcwd, a[0], Kind::open, true, a[1]}); break;
+    case SYS_open: at(atFdcwd, a[0], Kind::open, true, a[1]); break;
 #endif
 #ifdef SYS_creat
-    case SYS_creat: at(atFdcwd, a[0], Kind::write); break;
+    case SYS_creat: at(atFdcwd, a[0], Kind::write, true, 0); break;
 #endif
-    case SYS_openat: check(pid, Use{fd(a[0]), a[1], Kind::open, true, a[2]}); break;
+    case SYS_openat: at(fd(a[0]), a[1], Kind::open, true, a[2]); break;
 #ifdef SYS_openat2
     case SYS_openat2: {
         // struct open_how: flags first.
         std::string how = readBytes(pid, a[2], 8);
         uint64 flags = 0;
         if (how.size() == 8) std::memcpy(&flags, how.data(), 8);
-        check(pid, Use{fd(a[0]), a[1], Kind::open, true, flags});
+        at(fd(a[0]), a[1], Kind::open, true, flags);
         break;
     }
 #endif
 #ifdef SYS_stat
-    case SYS_stat: at(atFdcwd, a[0], Kind::read); break;
+    case SYS_stat: at(atFdcwd, a[0], Kind::read, true, 0); break;
 #endif
 #ifdef SYS_lstat
-    case SYS_lstat: at(atFdcwd, a[0], Kind::read, false); break;
+    case SYS_lstat: at(atFdcwd, a[0], Kind::read, false, 0); break;
 #endif
 #ifdef SYS_newfstatat
-    case SYS_newfstatat: at(fd(a[0]), a[1], Kind::read, (a[3] & atSymlinkNofollow) == 0); break;
+    case SYS_newfstatat: at(fd(a[0]), a[1], Kind::read, (a[3] & atSymlinkNofollow) == 0, 0); break;
 #endif
 #ifdef SYS_fstatat64
-    case SYS_fstatat64: at(fd(a[0]), a[1], Kind::read, (a[3] & atSymlinkNofollow) == 0); break;
+    case SYS_fstatat64: at(fd(a[0]), a[1], Kind::read, (a[3] & atSymlinkNofollow) == 0, 0); break;
 #endif
-    case SYS_statx: at(fd(a[0]), a[1], Kind::read, (a[2] & atSymlinkNofollow) == 0); break;
+    case SYS_statx: at(fd(a[0]), a[1], Kind::read, (a[2] & atSymlinkNofollow) == 0, 0); break;
 #ifdef SYS_access
-    case SYS_access: at(atFdcwd, a[0], Kind::read); break;
+    case SYS_access: at(atFdcwd, a[0], Kind::read, true, 0); break;
 #endif
-    case SYS_faccessat: at(fd(a[0]), a[1], Kind::read); break;
+    case SYS_faccessat: at(fd(a[0]), a[1], Kind::read, true, 0); break;
 #ifdef SYS_faccessat2
-    case SYS_faccessat2: at(fd(a[0]), a[1], Kind::read, (a[3] & atSymlinkNofollow) == 0); break;
+    case SYS_faccessat2: at(fd(a[0]), a[1], Kind::read, (a[3] & atSymlinkNofollow) == 0, 0); break;
 #endif
-    case SYS_execve: at(atFdcwd, a[0], Kind::execute); break;
-    case SYS_execveat: at(fd(a[0]), a[1], Kind::execute, (a[4] & atSymlinkNofollow) == 0); break;
+    case SYS_execve: at(atFdcwd, a[0], Kind::execute, true, 0); break;
+    case SYS_execveat: at(fd(a[0]), a[1], Kind::execute, (a[4] & atSymlinkNofollow) == 0, 0); break;
 #ifdef SYS_readlink
-    case SYS_readlink: at(atFdcwd, a[0], Kind::read, false); break;
+    case SYS_readlink: at(atFdcwd, a[0], Kind::read, false, 0); break;
 #endif
-    case SYS_readlinkat: at(fd(a[0]), a[1], Kind::read, false); break;
+    case SYS_readlinkat: at(fd(a[0]), a[1], Kind::read, false, 0); break;
     case SYS_getxattr:
-    case SYS_listxattr: at(atFdcwd, a[0], Kind::read); break;
+    case SYS_listxattr: at(atFdcwd, a[0], Kind::read, true, 0); break;
     case SYS_lgetxattr:
-    case SYS_llistxattr: at(atFdcwd, a[0], Kind::read, false); break;
+    case SYS_llistxattr: at(atFdcwd, a[0], Kind::read, false, 0); break;
     case SYS_setxattr:
     case SYS_removexattr:
     case SYS_truncate:
@@ -586,7 +581,7 @@ bool Supervisor::Handle() {
 #ifdef SYS_utimes
     case SYS_utimes:
 #endif
-        at(atFdcwd, a[0], Kind::write);
+        at(atFdcwd, a[0], Kind::write, true, 0);
         break;
     case SYS_lsetxattr:
     case SYS_lremovexattr:
@@ -599,46 +594,46 @@ bool Supervisor::Handle() {
 #ifdef SYS_rmdir
     case SYS_rmdir:
 #endif
-        at(atFdcwd, a[0], Kind::write, false);
+        at(atFdcwd, a[0], Kind::write, false, 0);
         break;
 #ifdef SYS_link
     case SYS_link:
-        at(atFdcwd, a[0], Kind::read, false);
-        at(atFdcwd, a[1], Kind::create, false);
+        at(atFdcwd, a[0], Kind::read, false, 0);
+        at(atFdcwd, a[1], Kind::create, false, 0);
         break;
 #endif
     case SYS_linkat:
-        at(fd(a[0]), a[1], Kind::read, (a[4] & atSymlinkFollow) != 0);
-        at(fd(a[2]), a[3], Kind::create, false);
+        at(fd(a[0]), a[1], Kind::read, (a[4] & atSymlinkFollow) != 0, 0);
+        at(fd(a[2]), a[3], Kind::create, false, 0);
         break;
 #ifdef SYS_symlink
-    case SYS_symlink: at(atFdcwd, a[1], Kind::create, false); break;
+    case SYS_symlink: at(atFdcwd, a[1], Kind::create, false, 0); break;
 #endif
-    case SYS_symlinkat: at(fd(a[1]), a[2], Kind::create, false); break;
+    case SYS_symlinkat: at(fd(a[1]), a[2], Kind::create, false, 0); break;
 #ifdef SYS_rename
     case SYS_rename:
-        at(atFdcwd, a[0], Kind::write, false);
-        at(atFdcwd, a[1], Kind::write, false);
+        at(atFdcwd, a[0], Kind::write, false, 0);
+        at(atFdcwd, a[1], Kind::write, false, 0);
         break;
 #endif
 #ifdef SYS_renameat
     case SYS_renameat:
 #endif
     case SYS_renameat2:
-        at(fd(a[0]), a[1], Kind::write, false);
-        at(fd(a[2]), a[3], Kind::write, false);
+        at(fd(a[0]), a[1], Kind::write, false, 0);
+        at(fd(a[2]), a[3], Kind::write, false, 0);
         break;
-    case SYS_unlinkat: at(fd(a[0]), a[1], Kind::write, false); break;
+    case SYS_unlinkat: at(fd(a[0]), a[1], Kind::write, false, 0); break;
 #ifdef SYS_mkdir
     case SYS_mkdir:
 #endif
 #ifdef SYS_mknod
     case SYS_mknod:
 #endif
-        at(atFdcwd, a[0], Kind::create, false);
+        at(atFdcwd, a[0], Kind::create, false, 0);
         break;
     case SYS_mkdirat:
-    case SYS_mknodat: at(fd(a[0]), a[1], Kind::create, false); break;
+    case SYS_mknodat: at(fd(a[0]), a[1], Kind::create, false, 0); break;
     case SYS_fchmodat:
 #ifdef SYS_fchmodat2
     case SYS_fchmodat2:
@@ -646,23 +641,100 @@ bool Supervisor::Handle() {
 #ifdef SYS_futimesat
     case SYS_futimesat:
 #endif
-        at(fd(a[0]), a[1], Kind::write);
+        at(fd(a[0]), a[1], Kind::write, true, 0);
         break;
-    case SYS_fchownat: at(fd(a[0]), a[1], Kind::write, (a[4] & atSymlinkNofollow) == 0); break;
-    case SYS_utimensat: at(fd(a[0]), a[1], Kind::write, (a[3] & atSymlinkNofollow) == 0); break;
-    case SYS_chdir: at(atFdcwd, a[0], Kind::list); break;
+    case SYS_fchownat: at(fd(a[0]), a[1], Kind::write, (a[4] & atSymlinkNofollow) == 0, 0); break;
+    case SYS_utimensat: at(fd(a[0]), a[1], Kind::write, (a[3] & atSymlinkNofollow) == 0, 0); break;
+    case SYS_chdir: at(atFdcwd, a[0], Kind::list, true, 0); break;
     case SYS_chroot:
-    case SYS_statfs: at(atFdcwd, a[0], Kind::read); break;
-    case SYS_name_to_handle_at: at(fd(a[0]), a[1], Kind::read, (a[4] & atSymlinkFollow) != 0); break;
-    case SYS_connect: checkAddress(pid, a[1], a[2]); break;
-    case SYS_sendto: checkAddress(pid, a[4], a[5]); break;
-    case SYS_sendmsg: checkMsghdr(pid, a[1]); break;
-    case SYS_sendmmsg:
-        // struct mmsghdr: a msghdr and the length sent, 64 bytes.
-        for (uint64 i = 0; i < std::min<uint64>(a[2], 64); ++i) checkMsghdr(pid, a[1] + i * 64);
-        break;
-    default: break;
+    case SYS_statfs: at(atFdcwd, a[0], Kind::read, true, 0); break;
+    case SYS_name_to_handle_at: at(fd(a[0]), a[1], Kind::read, (a[4] & atSymlinkFollow) != 0, 0); break;
+    default: return false;
     }
+    return true;
+}
+
+// The path argument at addr of the process pid, absolute: relative to its
+// working directory or to dirfd as the process sees them; nothing if there
+// is none (a call on a descriptor) or it can't be read.
+std::optional<std::string> absolutePath(int pid, int dirfd, uint64 addr) {
+    auto raw = readString(pid, addr);
+    if (!raw || raw->empty()) return std::nullopt;
+    if (raw->starts_with('/')) return raw;
+    std::string from = dirfd == atFdcwd ? std::format("/proc/{}/cwd", pid) : std::format("/proc/{}/fd/{}", pid, dirfd);
+    auto [base, err] = os::Readlink(from);
+    if (err || !base.str().starts_with('/')) return std::nullopt;
+    return base.str() == "/" ? "/" + *raw : base.str() + "/" + *raw;
+}
+
+}  // namespace
+
+bool Supervisor::Handle() {
+    unix::SeccompNotif req;
+    if (error err = unix::IoctlSeccompNotifRecv(listener_, &req)) {
+        // ENOENT: the call went away (its process got a signal) before it
+        // was received.
+        const auto* e = errors::As<syscall::Errno>(err);
+        return e && e->Code == ENOENT;
+    }
+    ++count_;
+    const int pid = static_cast<int>(req.Pid);
+    const auto& a = req.Data.Args;
+    // The process waits for the answer, so its pid stays its own while
+    // this reads its memory.
+    bool path = forEachPath(pid, req, [&](int dirfd, uint64 addr, Kind kind, bool follow, uint64 flags) {
+        check(pid, Use{dirfd, addr, kind, follow, flags});
+    });
+    if (!path) {
+        switch (req.Data.Nr) {
+        case SYS_connect: checkAddress(pid, a[1], a[2]); break;
+        case SYS_sendto: checkAddress(pid, a[4], a[5]); break;
+        case SYS_sendmsg: checkMsghdr(pid, a[1]); break;
+        case SYS_sendmmsg:
+            // struct mmsghdr: a msghdr and the length sent, 64 bytes.
+            for (uint64 i = 0; i < std::min<uint64>(a[2], 64); ++i) checkMsghdr(pid, a[1] + i * 64);
+            break;
+        default: break;
+        }
+    }
+    unix::SeccompNotifResp resp{.Id = req.Id, .Flags = unix::SECCOMP_USER_NOTIF_FLAG_CONTINUE_};
+    unix::IoctlSeccompNotifSend(listener_, &resp);  // ENOENT if the call went away meanwhile
+    return true;
+}
+
+// ---- the recorder
+
+Recorder::Recorder(int listener, std::function<void(const PathUse&)> record) : listener_(listener), record_(std::move(record)) {}
+
+bool Recorder::Handle() {
+    unix::SeccompNotif req;
+    if (error err = unix::IoctlSeccompNotifRecv(listener_, &req)) {
+        const auto* e = errors::As<syscall::Errno>(err);
+        return e && e->Code == ENOENT;
+    }
+    ++count_;
+    const int pid = static_cast<int>(req.Pid);
+    // Each path as the process names it, while the call waits: what it
+    // reads, examines, lists or runs, or changes.
+    forEachPath(pid, req, [&](int dirfd, uint64 addr, Kind kind, bool follow, uint64 flags) {
+        auto path = absolutePath(pid, dirfd, addr);
+        if (!path) return;
+        PathUse u;
+        // ".." after a symbolic link isn't the lexical parent: such a path
+        // is kept as the process named it, so that it resolves as the
+        // call's did.
+        const bool dotdot = path->find("/../") != std::string::npos || path->ends_with("/..");
+        u.path = dotdot ? *path : filepath::Clean(*path).str();
+        u.follow = follow;
+        if (kind == Kind::open) {
+            u.follow = (flags & oNofollow) == 0;
+            u.changes = !(flags & oPath) && ((flags & oAccmode) != 0 || (flags & (oTrunc | oCreat)) != 0);
+        } else {
+            u.changes = kind == Kind::write || kind == Kind::create;
+        }
+        record_(u);
+    });
+    // Every call goes ahead as it would without the recorder.
     unix::SeccompNotifResp resp{.Id = req.Id, .Flags = unix::SECCOMP_USER_NOTIF_FLAG_CONTINUE_};
     unix::IoctlSeccompNotifSend(listener_, &resp);  // ENOENT if the call went away meanwhile
     return true;

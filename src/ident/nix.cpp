@@ -3,8 +3,10 @@
 #include "ident/run.hpp"
 
 #include "ident/hash.hpp"
+#include "sandbox/record.hpp"
 
 #include <gopp/crypto/sha256.hpp>
+#include <gopp/errors.hpp>
 #include <gopp/io.hpp>
 #include <gopp/os.hpp>
 #include <gopp/path/filepath.hpp>
@@ -19,11 +21,13 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <tuple>
 
 namespace jolt::ident {
 
 namespace os = gopp::os;
 namespace filepath = gopp::filepath;
+namespace syscall = gopp::syscall;
 
 namespace {
 
@@ -516,6 +520,337 @@ void writeDump(const std::string& file, const std::string& derivation, const Env
 
 }  // namespace
 
+std::string NixDerivationFile(const std::string& cache_dir, const std::string& file) {
+    return filepath::Join(cache_dir, "nix-derivations", Hex(HashBytes(file))).str();
+}
+
+bool NixSessionVariable(std::string_view name) {
+    static const std::set<std::string, std::less<>> names = {"PWD",     "OLDPWD",  "SHLVL",
+                                                             "_",       "DISPLAY", "WAYLAND_DISPLAY",
+                                                             "WINDOWID", "GPG_TTY", "DBUS_SESSION_BUS_ADDRESS",
+                                                             "XDG_RUNTIME_DIR"};
+    return names.contains(name) || name.starts_with("TERM") || name.starts_with("SSH_") || name.starts_with("XDG_SESSION_");
+}
+
+namespace {
+
+// ---- DIST-005 rule 2: the derivation path, kept with what its evaluation
+// depended on (Linux)
+
+constexpr std::string_view keptHeader = "jolt nix-instantiate 1\n";
+
+std::string escapeField(std::string_view s) {
+    std::string o;
+    for (char c : s) {
+        if (c == '\\') o += "\\\\";
+        else if (c == '\t') o += "\\t";
+        else if (c == '\n') o += "\\n";
+        else o += c;
+    }
+    return o;
+}
+
+std::optional<std::string> unescapeField(std::string_view s) {
+    std::string o;
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        if (s[i] != '\\') {
+            o += s[i];
+            continue;
+        }
+        if (++i == s.size()) return std::nullopt;
+        if (s[i] == '\\') o += '\\';
+        else if (s[i] == 't') o += '\t';
+        else if (s[i] == 'n') o += '\n';
+        else return std::nullopt;
+    }
+    return o;
+}
+
+// What a path is now, following a final symbolic link if follow: "<inode>
+// <size> <modification time in ns>", "absent" if it isn't there, or
+// "error <errno>" if it can't be examined.
+std::string pathState(const std::string& p, bool follow) {
+    syscall::Stat_t st;
+    gopp::error err = follow ? syscall::Stat(p, &st) : syscall::Lstat(p, &st);
+    if (!err) return std::format("{} {} {}", st.Ino, st.Size, st.Mtim.Nano());
+    if (gopp::errors::Is(err, syscall::ENOENT_) || gopp::errors::Is(err, syscall::ENOTDIR_)) return "absent";
+    const auto* e = gopp::errors::As<syscall::Errno>(err);
+    return std::format("error {}", e ? e->Code : -1);
+}
+
+std::string describeState(const std::string& state) {
+    if (state == "absent") return "absent";
+    if (state.starts_with("error ")) return "can't be examined";
+    return "there";
+}
+
+// Whether a path the evaluation used is recorded: not those in /nix/store,
+// which never change, nor those of /proc, /sys and /dev, whose inode
+// numbers and times are those of the process or boot that looks.
+bool recordedPath(std::string_view p) {
+    for (std::string_view d : {"/nix/store", "/proc", "/sys", "/dev"}) {
+        if (p == d || (p.starts_with(d) && p.size() > d.size() && p[d.size()] == '/')) return false;
+    }
+    return true;
+}
+
+// The client's environment as it is compared: without the variables that
+// change with the terminal or login, sorted.
+EnvVars comparedEnvironment(const EnvVars& client) {
+    EnvVars out;
+    for (const auto& kv : client) {
+        if (!NixSessionVariable(kv.first)) out.push_back(kv);
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+struct KeptDerivation {
+    struct Path {
+        std::string path;
+        bool follow = true;
+        std::string state;
+    };
+    std::string file;        // the shell file, absolute
+    std::string derivation;  // what nix-instantiate printed
+    std::string program;     // the nix-instantiate of PATH, links followed
+    std::string program_state;
+    EnvVars env;             // comparedEnvironment
+    std::vector<Path> paths;
+};
+
+// nix-instantiate as PATH finds it (exe), with its links followed, and its
+// state.
+std::pair<std::string, std::string> programOf(const std::string& exe) {
+    auto [real, err] = filepath::EvalSymlinks(exe);
+    std::string p = err ? exe : real.str();
+    return {p, pathState(p, true)};
+}
+
+std::string formatKept(const KeptDerivation& k) {
+    std::string out(keptHeader);
+    out += "file\t" + escapeField(k.file) + "\n";
+    out += "derivation\t" + escapeField(k.derivation) + "\n";
+    out += "program\t" + escapeField(k.program) + "\t" + k.program_state + "\n";
+    for (const auto& [name, v] : k.env) out += "env\t" + escapeField(name) + "\t" + escapeField(v) + "\n";
+    for (const auto& p : k.paths) out += std::string("path\t") + (p.follow ? "1" : "0") + "\t" + escapeField(p.path) + "\t" + p.state + "\n";
+    out += "end\n";
+    return out;
+}
+
+std::optional<KeptDerivation> parseKept(std::string_view text) {
+    if (!text.starts_with(keptHeader)) return std::nullopt;
+    text.remove_prefix(keptHeader.size());
+    KeptDerivation k;
+    bool ended = false, hasFile = false, hasDrv = false, hasProgram = false;
+    while (!text.empty()) {
+        if (ended) return std::nullopt;
+        std::size_t nl = text.find('\n');
+        if (nl == std::string_view::npos) return std::nullopt;  // cut short
+        std::string_view line = text.substr(0, nl);
+        text.remove_prefix(nl + 1);
+        std::vector<std::string_view> f;
+        for (std::size_t a = 0;;) {
+            std::size_t t = line.find('\t', a);
+            f.push_back(line.substr(a, t == std::string_view::npos ? std::string_view::npos : t - a));
+            if (t == std::string_view::npos) break;
+            a = t + 1;
+        }
+        if (f[0] == "end" && f.size() == 1) {
+            ended = true;
+        } else if (f[0] == "file" && f.size() == 2) {
+            auto v = unescapeField(f[1]);
+            if (!v) return std::nullopt;
+            k.file = *v;
+            hasFile = true;
+        } else if (f[0] == "derivation" && f.size() == 2) {
+            auto v = unescapeField(f[1]);
+            if (!v || v->empty()) return std::nullopt;
+            k.derivation = *v;
+            hasDrv = true;
+        } else if (f[0] == "program" && f.size() == 3) {
+            auto v = unescapeField(f[1]);
+            if (!v) return std::nullopt;
+            k.program = *v;
+            k.program_state = std::string(f[2]);
+            hasProgram = true;
+        } else if (f[0] == "env" && f.size() == 3) {
+            auto name = unescapeField(f[1]);
+            auto v = unescapeField(f[2]);
+            if (!name || !v) return std::nullopt;
+            k.env.emplace_back(*name, *v);
+        } else if (f[0] == "path" && f.size() == 4 && (f[1] == "0" || f[1] == "1")) {
+            auto v = unescapeField(f[2]);
+            if (!v) return std::nullopt;
+            k.paths.push_back({*v, f[1] == "1", std::string(f[3])});
+        } else {
+            return std::nullopt;
+        }
+    }
+    if (!ended || !hasFile || !hasDrv || !hasProgram) return std::nullopt;
+    return k;
+}
+
+// Why the kept derivation path can't be used for file, with the
+// nix-instantiate of PATH exe and the client's environment; nothing if it
+// can (DIST-005 rule 2).
+std::optional<std::string> staleness(const KeptDerivation& k, const std::string& file, const std::string& exe, const EnvVars& client) {
+    if (k.file != file) return std::format("it was kept for {}", k.file);
+    EnvVars env = comparedEnvironment(client);
+    if (env != k.env) {
+        // The first variable that differs, by name.
+        std::map<std::string, std::string> was(k.env.begin(), k.env.end()), now(env.begin(), env.end());
+        for (const auto& [name, v] : now) {
+            auto it = was.find(name);
+            if (it == was.end()) return std::format("the environment variable {} was set", name);
+            if (it->second != v) return std::format("the environment variable {} changed", name);
+        }
+        for (const auto& [name, v] : was) {
+            if (!now.contains(name)) return std::format("the environment variable {} was unset", name);
+        }
+        return std::string("the environment changed");
+    }
+    auto [program, state] = programOf(exe);
+    if (program != k.program) return std::format("nix-instantiate is now {}, was {}", program, k.program);
+    if (state != k.program_state) return std::format("{} changed", program);
+    if (pathState(k.derivation, true) == "absent") return std::format("the derivation {} no longer exists", k.derivation);
+    for (const auto& p : k.paths) {
+        std::string now = pathState(p.path, p.follow);
+        if (now == p.state) continue;
+        if (p.state == "absent" || now == "absent" || now.starts_with("error ") || p.state.starts_with("error ")) {
+            return std::format("{} was {} and is now {}", p.path, describeState(p.state), describeState(now));
+        }
+        return std::format("{} changed", p.path);
+    }
+    return std::nullopt;
+}
+
+// The paths an evaluation used, as the recorder reports them: each one's
+// state when it was first used, while its call waited.
+class Reads {
+public:
+    void Add(const jolt::sandbox::seccomp::PathUse& u) {
+        if (!recordedPath(u.path)) return;
+        auto [it, fresh] = seen_.try_emplace(std::pair{u.path, u.follow});
+        if (fresh) {
+            it->second.state = pathState(u.path, u.follow);
+            order_.push_back(it->first);
+        }
+        if (u.changes) it->second.changes = true;
+    }
+
+    // The paths with their states, once the evaluation has ended; or why
+    // they can't be kept: a path that it read that changed meanwhile, which
+    // it may have seen either way. What it wrote itself (a cache of Nix's,
+    // a temporary file), and a directory whose entries it created, removed
+    // or renamed, are its own outputs rather than what it depended on, and
+    // other Nix commands write them too: they aren't kept.
+    std::variant<std::vector<KeptDerivation::Path>, std::string> Finish() const {
+        std::set<std::string> changed, changedDirs;
+        for (const auto& [key, e] : seen_) {
+            if (!e.changes) continue;
+            changed.insert(key.first);
+            changedDirs.insert(filepath::Dir(key.first).str());
+        }
+        std::vector<KeptDerivation::Path> out;
+        for (const auto& key : order_) {
+            if (changed.contains(key.first) || changedDirs.contains(key.first)) continue;
+            const auto& e = seen_.at(key);
+            std::string now = pathState(key.first, key.second);
+            if (now != e.state) return std::format("{} changed while nix-instantiate ran", key.first);
+            out.push_back({key.first, key.second, now});
+        }
+        return out;
+    }
+
+private:
+    struct Entry {
+        std::string state;
+        bool changes = false;
+    };
+    std::map<std::pair<std::string, bool>, Entry> seen_;
+    std::vector<std::pair<std::string, bool>> order_;
+};
+
+// nix-instantiate <file>: the derivation path it prints, or why it failed.
+// On Linux, the derivation path kept for file is used instead while what
+// its evaluation depended on is as it was (DIST-005 rule 2); otherwise
+// nix-instantiate runs, recorded, and what it gives is kept.
+std::variant<std::string, StoreResult> instantiate(const NixShell& shell, const std::string& file, const std::string& exe) {
+    auto debug = [&](const std::string& line) {
+        if (shell.debug) shell.debug(line);
+    };
+    auto derivationOf = [](std::string out) {
+        while (!out.empty() && (out.back() == '\n' || out.back() == '\r' || out.back() == ' ')) out.pop_back();
+        return out;
+    };
+#if defined(__linux__)
+    const std::string kept = shell.cache_dir.empty() ? std::string() : NixDerivationFile(shell.cache_dir, file);
+    if (!kept.empty() && !shell.reevaluate) {
+        std::optional<KeptDerivation> k;
+        if (auto [data, err] = os::ReadFile(kept); !err) k = parseKept(gopp::asStringView(data));
+        if (!k) {
+            debug(std::format("nix-instantiate {}: no derivation path is kept for it", file));
+        } else if (auto why = staleness(*k, file, exe, shell.client)) {
+            debug(std::format("nix-instantiate {} runs again: {}", file, *why));
+        } else {
+            debug(std::format("nix-instantiate {}: the kept derivation path {} is used ({} paths unchanged)", file, k->derivation,
+                              k->paths.size()));
+            return k->derivation;
+        }
+    } else if (shell.reevaluate) {
+        debug(std::format("nix-instantiate {} runs again: --probe-toolchains", file));
+    }
+    Reads reads;
+    auto run = jolt::sandbox::RunRecording(exe, {file}, shell.root, shell.client,
+                                           [&](const jolt::sandbox::seccomp::PathUse& u) { reads.Add(u); });
+    if (!run.recorded && run.status == -1 && !run.out) {
+        // It couldn't be started that way: as on other systems.
+        debug(std::format("nix-instantiate {} couldn't be recorded ({}): it runs unrecorded", file, run.why));
+        if (!kept.empty()) (void)os::Remove(kept);
+        auto drv = runNix(exe, {file}, shell);
+        if (!drv.out) return drv;
+        return derivationOf(*drv.out);
+    }
+    if (!run.out) {
+        StoreResult r;
+        r.reason = ExitReason(run.status, run.err.find_first_not_of(" \t\r\n") != std::string::npos ? run.err : run.failed);
+        return r;
+    }
+    std::string derivation = derivationOf(*run.out);
+    if (!run.recorded) {
+        debug(std::format("nix-instantiate {}: its reads couldn't be recorded ({}): it runs again on every build", file, run.why));
+        if (!kept.empty()) (void)os::Remove(kept);
+    } else if (!kept.empty() && !derivation.empty()) {
+        auto paths = reads.Finish();
+        if (auto* why = std::get_if<std::string>(&paths)) {
+            debug(std::format("nix-instantiate {}: {} is not kept: {}", file, derivation, *why));
+            (void)os::Remove(kept);
+        } else {
+            KeptDerivation k;
+            k.file = file;
+            k.derivation = derivation;
+            std::tie(k.program, k.program_state) = programOf(exe);
+            k.env = comparedEnvironment(shell.client);
+            k.paths = std::move(std::get<std::vector<KeptDerivation::Path>>(paths));
+            // A failure to write it only means that the next build runs
+            // nix-instantiate again.
+            (void)os::MkdirAll(filepath::Dir(kept), 0777);
+            WriteCacheFile(kept, formatKept(k));
+            debug(std::format("nix-instantiate {}: {} is kept with {} paths its evaluation used", file, derivation, k.paths.size()));
+        }
+    }
+    return derivation;
+#else
+    // On macOS and Windows nix-instantiate runs on every build.
+    auto drv = runNix(exe, {file}, shell);
+    if (!drv.out) return drv;
+    return derivationOf(*drv.out);
+#endif
+}
+
+}  // namespace
+
 std::variant<NixEnvironment, std::string> DiscoverNixEnvironment(const NixShell& shell) {
     std::string what = std::format("the Nix shell \"{}\" of jolt.workspace", shell.file);
     const std::string file = normal(under(shell.root, shell.file));
@@ -529,10 +864,9 @@ std::variant<NixEnvironment, std::string> DiscoverNixEnvironment(const NixShell&
         exe[p] = *found;
     }
     // The shell's derivation path names the dump.
-    auto drv = runNix(exe["nix-instantiate"], {file}, shell);
-    if (!drv.out) return std::format("{}: nix-instantiate {}", what, drv.reason);
-    std::string derivation = *drv.out;
-    while (!derivation.empty() && (derivation.back() == '\n' || derivation.back() == '\r' || derivation.back() == ' ')) derivation.pop_back();
+    auto drv = instantiate(shell, file, exe["nix-instantiate"]);
+    if (auto* failed = std::get_if<StoreResult>(&drv)) return std::format("{}: nix-instantiate {}", what, failed->reason);
+    std::string derivation = std::get<std::string>(drv);
     if (derivation.empty()) return std::format("{}: nix-instantiate printed no derivation path", what);
     const std::string dump = NixShellDumpFile(shell.cache_dir, derivation);
     auto vars = readDump(dump, derivation);

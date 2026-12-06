@@ -9,6 +9,7 @@
 #include "ident/nix.hpp"
 #include "ident/run.hpp"
 #include "sandbox/helper.hpp"
+#include "sandbox/record.hpp"
 #include "sandbox/sandbox.hpp"
 
 #include <gopp/os.hpp>
@@ -177,21 +178,34 @@ TEST_F(NixShellTest, DIST005_S16_TheDumpedEnvironmentIsReusedWhileTheShellsDeriv
     workspace("  nix { shell = \"shell.nix\" }\n");
     write("build/rules/test.rules", whichRules);
     write("t/jolt.build", "task t {\n  use rule.which\n}\n");
+    // The fake nix-instantiate writes its derivation file there, so that it
+    // exists as a real one does in /nix/store.
+    MkdirAll(Join(base, "store"));
     Env env = client("", fake + ":" + processPath());
+    env.emplace_back("JOLT_FAKE_NIX_STORE", Join(base, "store"));
     auto first = run({"t"}, env, Join(base, "cache"));
     ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
     EXPECT_EQ(calls(), (std::vector<std::string>{"nix-instantiate", "nix-shell"}));
-    // Again, with shell.nix and what it imports unchanged: nix-instantiate
-    // only.
+    // Again, with shell.nix and what it imports unchanged: on Linux,
+    // neither nix-instantiate nor nix-shell runs, if the client can record
+    // what nix-instantiate reads here; otherwise nix-instantiate only.
     auto again = run({"t"}, env, Join(base, "cache"));
     ASSERT_EQ(again.exit_code, 0) << errors(again) << printed;
-    EXPECT_EQ(calls(), (std::vector<std::string>{"nix-instantiate", "nix-shell", "nix-instantiate"}));
+    const bool recorded = jolt::sandbox::RunRecording(jolt::testing::HelperProgram(), {jolt::testing::helperArg, "exit", "", "", "0"}, "/",
+                                                      {{"PATH", processPath()}}, [](const auto&) {})
+                              .recorded;
+    std::vector<std::string> expected = {"nix-instantiate", "nix-shell"};
+    if (!recorded) expected.push_back("nix-instantiate");
+    EXPECT_EQ(calls(), expected);
     EXPECT_EQ(fingerprints(again), fingerprints(first));
-    // After an edit of a file shell.nix imports, nix-shell runs again.
-    write("pkgs.nix", "VERSION=2\n");
+    // After an edit of a file shell.nix imports, nix-instantiate and
+    // nix-shell run again.
+    write("pkgs.nix", "VERSION=22\n");
     auto edited = run({"t"}, env, Join(base, "cache"));
     ASSERT_EQ(edited.exit_code, 0) << errors(edited) << printed;
-    EXPECT_EQ(calls(), (std::vector<std::string>{"nix-instantiate", "nix-shell", "nix-instantiate", "nix-instantiate", "nix-shell"}));
+    expected.push_back("nix-instantiate");
+    expected.push_back("nix-shell");
+    EXPECT_EQ(calls(), expected);
 }
 
 TEST_F(NixShellTest, DIST005_S17_ANixShellThatCantBeBuiltFailsTheBuildBeforeItStarts) {
@@ -360,4 +374,16 @@ rule greet {
     auto again = run({"t"}, client("", processPath()), Join(base, "cache"));
     ASSERT_EQ(again.exit_code, 0) << errors(again) << printed;
     EXPECT_EQ(fingerprints(again), fingerprints(r));
+    // On Linux the derivation path is kept with what nix-instantiate read
+    // (DIST-005 rule 2): among them the shell file, and nothing of
+    // /nix/store.
+    if (jolt::sandbox::RunRecording(jolt::testing::HelperProgram(), {jolt::testing::helperArg, "exit", "", "", "0"}, "/",
+                                    {{"PATH", processPath()}}, [](const auto&) {})
+            .recorded) {
+        std::string entry = readFile(jolt::ident::NixDerivationFile(Join(base, "cache"), Join(ws, "shell.nix")));
+        EXPECT_NE(entry.find("derivation\t" + *drv + "\n"), std::string::npos) << entry;
+        EXPECT_NE(entry.find("\t" + Join(ws, "shell.nix") + "\t"), std::string::npos) << entry;
+        EXPECT_EQ(entry.find("path\t1\t/nix/store/"), std::string::npos) << entry;
+        EXPECT_EQ(entry.find("path\t0\t/nix/store/"), std::string::npos) << entry;
+    }
 }

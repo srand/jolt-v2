@@ -561,9 +561,14 @@ public:
             // started after them.
             struct PendingNix {
                 std::variant<ident::NixEnvironment, std::string> result;
+                std::vector<std::string> debug;  // for jolt.log, once it is open
                 gopp::sync::WaitGroup done;
             };
             auto pending = std::make_shared<PendingNix>();
+            // nix-instantiate runs again, though its derivation path is
+            // kept, with --probe-toolchains (DIST-005 rule 2, IDENT-003).
+            shell.reevaluate = opts_.probe_toolchains;
+            shell.debug = [p = pending.get()](const std::string& line) { p->debug.push_back(line); };
             pending->done.Add(1);
             // Named while it runs, if it takes a while: not held with the
             // output of discovery (ENGINE-006).
@@ -587,12 +592,15 @@ public:
             // 2, ENGINE-003).
             if (auto* e = std::get_if<std::string>(&nix)) return abandon(discovering, 2, *e);
             if (builtins) return early(1, *builtins);
+            nixDebug_ = std::move(pending->debug);
             nix_ = std::make_shared<const ident::NixEnvironment>(std::move(std::get<ident::NixEnvironment>(nix)));
             // Host programs, system libraries and the toolchain resolve
             // through its variables, as on a worker (DIST-005).
             executor_->SetNixEnvironment(nix_, true);
         }
         if (opts_.logs && !inspect_ && !list_) openLog();
+        for (const auto& line : nixDebug_) emit(2, line + "\n");
+        nixDebug_.clear();
         // At the verbose level, the file that set each of the scheduler,
         // shared cache and ca the build uses (DSL-026).
         if (!inspect_ && !list_) {
@@ -846,6 +854,8 @@ private:
     // The build's Nix environment, when jolt.workspace names a Nix shell
     // (DIST-005).
     std::shared_ptr<const ident::NixEnvironment> nix_;
+    // What discovering the Nix environment said for jolt.log (DIST-005 rule 2).
+    std::vector<std::string> nixDebug_;
     std::string remoteToken_, remoteCa_;
     std::vector<dist::RemoteToolchainRequest> toolchainRequests_;
     gopp::sync::Mutex treesMu_;

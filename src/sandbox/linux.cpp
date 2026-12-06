@@ -8,6 +8,7 @@
 #include "sandbox/sandbox.hpp"
 
 #include "oci/run.hpp"
+#include "sandbox/record.hpp"
 #include "sandbox/seccomp.hpp"
 
 #include <gopp/bytes.hpp>
@@ -1390,6 +1391,8 @@ std::optional<int> InitMain(int argc, char** argv) {
     if (arg == probeArg && argc >= 3) return probeChild(argv[2]);
     if (arg == probeNestedArg) return 0;
     if (arg == execArg) return execMain(argc, argv);
+    // A program whose paths the client records (DIST-005 rule 2).
+    if (auto code = RecordExecMain(argc, argv)) return code;
     return std::nullopt;
 }
 

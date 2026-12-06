@@ -184,14 +184,37 @@ struct NixShell {
     EnvVars client;                   // the client's environment: its PATH finds the Nix programs, which run with it
     std::string cache_dir;            // the local cache directory (CACHE-001)
     std::string os, arch;             // the client's platform
+    // jolt build --probe-toolchains: nix-instantiate runs even if the
+    // derivation path it gave is kept (DIST-005 rule 2, IDENT-003 rule 6).
+    bool reevaluate = false;
+    // Called with lines for jolt.log: whether the kept derivation path was
+    // used, and if not, why nix-instantiate ran.
+    std::function<void(const std::string&)> debug;
 };
 
 // The file of the local cache directory that keeps the variables dumped
 // for a derivation path: <cache>/nix-shells/<hex BLAKE3 of the path>.
 std::string NixShellDumpFile(const std::string& cache_dir, const std::string& derivation);
 
+// The file of the local cache directory that keeps, on Linux, the
+// derivation path nix-instantiate gave for a shell file (an absolute path)
+// with what its evaluation depended on (DIST-005 rule 2):
+// <cache>/nix-derivations/<hex BLAKE3 of the file's path>.
+std::string NixDerivationFile(const std::string& cache_dir, const std::string& file);
+
+// Whether a variable of the client's environment changes with the terminal
+// or login and isn't compared before a kept derivation path is used
+// (DIST-005 rule 2): PWD, OLDPWD, SHLVL, _, DISPLAY, WAYLAND_DISPLAY,
+// WINDOWID, GPG_TTY, DBUS_SESSION_BUS_ADDRESS, XDG_RUNTIME_DIR and those
+// starting with TERM, SSH_ or XDG_SESSION_.
+bool NixSessionVariable(std::string_view name);
+
 // The build's Nix environment, from the Nix shell jolt.workspace names
-// (DIST-005): nix-instantiate <file> gives the shell's derivation path;
+// (DIST-005): nix-instantiate <file> gives the shell's derivation path,
+// which on Linux is kept with what the evaluation read, the
+// nix-instantiate it ran and the client's environment, and used without
+// running nix-instantiate again while they are as they were and the
+// derivation file exists (rule 2; NixDerivationFile);
 // the variables kept for it in the local cache directory, or else those
 // of nix-shell --pure <file> --run 'env -0', kept there for the next
 // build; and their closure (NixEnvironmentOf). nix-instantiate, nix-shell

@@ -731,8 +731,25 @@ int fakeNixInstantiate(int argc, char** argv) {
         }
         text += line + "\n";
     }
+    // nixpkgs' configuration, as import <nixpkgs> {} looks for it: part of
+    // the derivation if it exists.
+    std::string home = os::Getenv("HOME").str(), xdg = os::Getenv("XDG_CONFIG_HOME").str();
+    if (!home.empty() || !xdg.empty()) {
+        std::string config = Join(xdg.empty() ? Join(home, ".config") : xdg, "nixpkgs/config.nix");
+        if (IsRegular(config)) {
+            for (const auto& line : ReadLines(config)) text += "config " + line + "\n";
+        }
+    }
     errOut("warning: you did not specify '--add-root'; the result might be removed by the garbage collector\n");
-    out("/nix/store/" + ident::Hex(ident::HashBytes(text)).substr(0, 32) + "-fake-shell.drv\n");
+    const std::string name = ident::Hex(ident::HashBytes(text)).substr(0, 32) + "-fake-shell.drv";
+    // With JOLT_FAKE_NIX_STORE, the derivation file is written there, so
+    // that it exists, as a real one does in /nix/store.
+    if (std::string store = os::Getenv("JOLT_FAKE_NIX_STORE").str(); !store.empty()) {
+        WriteFile(Join(store, name), text);
+        out(Join(store, name) + "\n");
+        return 0;
+    }
+    out("/nix/store/" + name + "\n");
     return 0;
 }
 

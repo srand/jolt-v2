@@ -2500,6 +2500,25 @@ requirements:
   #   the source (EnvironmentUnavailable, S26). A local closure path
   #   without a deriver that is also a pushed source is imported the same
   #   way.
+  # - Rule 2, the kept derivation path (Linux; S16, S27-S30): ident's
+  #   DiscoverNixEnvironment runs nix-instantiate with
+  #   sandbox::RunRecording (src/sandbox/record.cpp): the jolt executable
+  #   starts again as __jolt-record-exec, installs the sandbox's seccomp
+  #   filter (seccomp::Program) with a listener, hands it over with
+  #   pidfd_getfd and becomes nix-instantiate, outside any sandbox; a
+  #   seccomp::Recorder answers every path call with CONTINUE after noting
+  #   its path, resolved against the process's cwd or dirfd. Each path
+  #   outside /nix/store, /proc, /sys and /dev is examined (inode, size,
+  #   mtime ns, or absent) when first used, and again after the run: one
+  #   read that changed meanwhile fails keeping (re-run next build); one
+  #   the evaluation changed itself, or a directory whose entries it
+  #   changed, is its output and left out. <cache>/nix-derivations/<BLAKE3 of the shell
+  #   file> keeps the derivation path, the paths, the nix-instantiate of
+  #   PATH (links followed) and the client's environment without
+  #   NixSessionVariable's. --probe-toolchains sets NixShell.reevaluate.
+  #   Without a listener (seccomp unavailable, or a sandboxed job's
+  #   listener already installed) nix-instantiate runs unrecorded on every
+  #   build and jolt.log says why; on macOS and Windows it always runs.
   - id: DIST-005
     implementation:
       - src/ident/nix.hpp
@@ -2544,6 +2563,11 @@ requirements:
       - src/cache/remote.hpp
       - src/cache/remote.cpp
       - src/cache/server.cpp
+      - src/sandbox/record.hpp
+      - src/sandbox/record.cpp
+      - src/sandbox/seccomp.hpp
+      - src/sandbox/seccomp.cpp
+      - src/sandbox/linux.cpp
     evidence:
       - kind: acceptance
         ref: tests/acceptance/cluster_test.cpp#ClusterTest.DIST005_S18_ACiBuildUploadsTheShellsLocalStorePathsForTheWorkers
@@ -2607,6 +2631,24 @@ requirements:
         ref: tests/ident/nix_test.cpp#DIST005
       - kind: unit
         ref: tests/ident/nix_test.cpp#DIST005.ADamagedClosureEntryIsAskedForAgainAndReplaced
+      - kind: integration
+        ref: tests/ident/nix_test.cpp#DIST005.S16_TheDumpIsKeptInTheLocalCacheUnderTheDerivationPath
+      - kind: integration
+        ref: tests/ident/nix_test.cpp#DIST005.S27_ANixpkgsConfigurationCreatedAfterTheShellWasEvaluatedIsNoticed
+      - kind: integration
+        ref: tests/ident/nix_test.cpp#DIST005.S27_ThePathsNixInstantiateLookedForAndDidntFindAreKeptAsAbsent
+      - kind: integration
+        ref: tests/ident/nix_test.cpp#DIST005.S28_AChangedEnvironmentVariableEvaluatesTheShellAgainANewTerminalDoesnt
+      - kind: unit
+        ref: tests/ident/nix_test.cpp#DIST005.S28_OnlyTheTerminalAndLoginVariablesAreLeftOut
+      - kind: integration
+        ref: tests/ident/nix_test.cpp#DIST005.S29_ProbeToolchainsEvaluatesTheShellAgainThoughNothingChanged
+      - kind: integration
+        ref: tests/ident/nix_test.cpp#DIST005.S30_ACollectedDerivationIsEvaluatedAgain
+      - kind: integration
+        ref: tests/ident/nix_test.cpp#DIST005.TheRecorderSeesWhatAProgramReadsListsAndLooksForAndDoesntFind
+      - kind: acceptance
+        ref: tests/acceptance/nix_shell_test.cpp#NixShellTest.DIST005_S16_TheDumpedEnvironmentIsReusedWhileTheShellsDerivationIsTheSame
       - kind: integration
         ref: tests/ident/nix_test.cpp#DIST005.AnEnvironmentsClosureIsKeptInTheLocalCache
       - kind: acceptance

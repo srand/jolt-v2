@@ -93,6 +93,40 @@ private:
     long count_ = 0;
 };
 
+// A path that a process the recorder hears from used (DIST-005 rule 2):
+// absolute, as it resolves from the process's working directory or the
+// call's directory descriptor, and clean unless it has a ".." element;
+// whether the call follows a final symbolic link; and whether it changes
+// the path (opens it for writing, creates, removes, renames it or changes
+// its attributes) rather than reading, examining, listing or running it.
+struct PathUse {
+    std::string path;
+    bool follow = true;
+    bool changes = false;
+};
+
+// The recorder, in the client, of a process it runs outside any sandbox
+// with Program's filter: it records the path of each path call the
+// listener sends (record is called once per path argument, while the call
+// waits) and lets every call go ahead unchanged.
+class Recorder {
+public:
+    Recorder(int listener, std::function<void(const PathUse&)> record);
+    Recorder(const Recorder&) = delete;
+    Recorder& operator=(const Recorder&) = delete;
+
+    // Receives one notification and answers it; false once the listener
+    // has no more processes to hear from.
+    bool Handle();
+    // The number of notifications answered.
+    long Count() const { return count_; }
+
+private:
+    int listener_;
+    std::function<void(const PathUse&)> record_;
+    long count_ = 0;
+};
+
 // The DNS server of a job without the machine's network: UDP on
 // 127.0.0.1:53 and [::1]:53 of its private loopback, where the C library
 // sends its queries when there is no /etc/resolv.conf. Each queried name
