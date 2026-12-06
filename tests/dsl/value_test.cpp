@@ -110,6 +110,25 @@ TEST(DSL009, AppendKeepLastIsKeepLastOfTheConcatenation) {
     EXPECT_EQ(merged.Get(), all);
 }
 
+// A list appended to one whose values it all holds, without a duplicate, is
+// the result: its storage is shared, not copied (DSL-009).
+TEST(DSL009, AppendKeepLastOfASupersetSharesIt) {
+    dsl::CowVector<Value> v = paths({"b", "a"});
+    const dsl::CowVector<Value> more = paths({"a", "c", "b"});
+    dsl::AppendKeepLast(v, more);
+    EXPECT_EQ(v.Get(), paths({"a", "c", "b"}));
+    EXPECT_TRUE(v.SharesWith(more));
+    // With a duplicate in it, or a value it doesn't hold, a list of its own.
+    dsl::CowVector<Value> w = paths({"b", "a"});
+    dsl::AppendKeepLast(w, paths({"a", "c", "b", "c"}));
+    EXPECT_EQ(w.Get(), paths({"a", "b", "c"}));
+    dsl::CowVector<Value> x = paths({"d", "a"});
+    dsl::CowVector<Value> shared = x;  // its storage held twice: copied, not changed
+    dsl::AppendKeepLast(x, more);
+    EXPECT_EQ(x.Get(), paths({"d", "a", "c", "b"}));
+    EXPECT_EQ(shared.Get(), paths({"d", "a"}));
+}
+
 // A list with a shared tail reads as the whole list, in order.
 TEST(ValueList, ReadsAsHeadThenSharedTail) {
     auto tail = std::make_shared<const std::vector<Value>>(paths({"b", "c"}));

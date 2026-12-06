@@ -4,7 +4,8 @@
 #include <functional>
 #include <stdexcept>
 #include <string_view>
-#include <unordered_set>
+#include <optional>
+#include <vector>
 
 namespace jolt::dsl {
 
@@ -239,22 +240,58 @@ void ValueInterner::Intern(Value& v) {
 
 namespace {
 
-struct PtrHash {
-    std::size_t operator()(const Value* v) const { return ValueHash{}(*v); }
-};
-struct PtrEqual {
-    bool operator()(const Value* a, const Value* b) const { return *a == *b; }
+// A set of values, by pointer, whose values compare and hash as the values
+// do (ValueHash, operator==): open addressing over one array, each slot
+// with its value's hash, so that a value is hashed once and nothing is
+// allocated per value. The values must outlive it, unchanged.
+class ValueSet {
+public:
+    explicit ValueSet(std::size_t n) {
+        std::size_t cap = 16;
+        while (cap < 2 * n) cap *= 2;
+        slots_.resize(cap);
+        mask_ = cap - 1;
+    }
+    // Adds v: false if the set holds an equal value already.
+    bool Insert(const Value& v) {
+        const std::size_t h = ValueHash{}(v);
+        for (std::size_t k = h & mask_;; k = (k + 1) & mask_) {
+            Slot& s = slots_[k];
+            if (!s.v) {
+                s = Slot{h, &v};
+                return true;
+            }
+            if (s.h == h && *s.v == v) return false;
+        }
+    }
+    bool Contains(const Value& v) const {
+        const std::size_t h = ValueHash{}(v);
+        for (std::size_t k = h & mask_;; k = (k + 1) & mask_) {
+            const Slot& s = slots_[k];
+            if (!s.v) return false;
+            if (s.h == h && *s.v == v) return true;
+        }
+    }
+
+private:
+    struct Slot {
+        std::size_t h = 0;
+        const Value* v = nullptr;
+    };
+    std::vector<Slot> slots_;
+    std::size_t mask_ = 0;
 };
 
-// Which values of the list KeepLast keeps: the last of each. Returns how many.
-std::size_t lastOfEach(const std::vector<Value>& values, std::vector<bool>& keep) {
+// Which values of the list KeepLast keeps: the last of each, which seen
+// holds when given. Returns how many.
+std::size_t lastOfEach(const std::vector<Value>& values, std::vector<bool>& keep, ValueSet* seen = nullptr) {
     keep.assign(values.size(), true);
-    if (values.size() < 2) return values.size();
+    if (values.size() < 2 && !seen) return values.size();
+    std::optional<ValueSet> own;
+    if (!seen) seen = &own.emplace(values.size());
     std::size_t kept = 0;
-    std::unordered_set<const Value*, PtrHash, PtrEqual> seen;
-    seen.reserve(values.size());
     for (std::size_t k = values.size(); k-- > 0;) {
-        keep[k] = seen.insert(&values[k]).second;
+        keep[k] = seen->Insert(values[k]);
         kept += keep[k];
     }
     return kept;
@@ -296,21 +333,43 @@ void AppendKeepLast(CowVector<Value>& values, const CowVector<Value>& more) {
         KeepLast(values);
         return;
     }
+    // The values of more: the last of each kept.
     std::vector<bool> keep;
-    lastOfEach(more.Get(), keep);
-    std::unordered_set<const Value*, PtrHash, PtrEqual> later;
-    later.reserve(more.size());
-    for (std::size_t k = 0; k < more.size(); ++k) {
-        if (keep[k]) later.insert(&more[k]);
+    ValueSet later(more.size());
+    const std::size_t kept = lastOfEach(more.Get(), keep, &later);
+    // Which of values more holds too, and leave their place for more's.
+    const auto& cur = values.Get();
+    std::vector<bool> gone(cur.size());
+    std::size_t left = cur.size();
+    for (std::size_t k = 0; k < cur.size(); ++k) {
+        gone[k] = later.Contains(cur[k]);
+        left -= gone[k];
     }
-    // more's storage stays more's, so later's pointers stay valid when
-    // values gets a vector of its own.
-    auto& out = values.Mut();
-    std::erase_if(out, [&](const Value& v) { return later.contains(&v); });
-    out.reserve(out.size() + later.size());
+    // more holds all of them, and no duplicate: the result is more, whose
+    // storage is shared rather than copied.
+    if (left == 0 && kept == more.size()) {
+        values = more;
+        return;
+    }
+    // The rest of values, then more's: moved where values's storage is its
+    // own, copied into a vector of their own where it is shared. more's
+    // storage stays more's, so later's pointers stay valid.
+    std::vector<Value> out;
+    out.reserve(left + kept);
+    if (values.IsShared()) {
+        for (std::size_t k = 0; k < cur.size(); ++k) {
+            if (!gone[k]) out.push_back(cur[k]);
+        }
+    } else {
+        auto& own = values.Mut();
+        for (std::size_t k = 0; k < own.size(); ++k) {
+            if (!gone[k]) out.push_back(std::move(own[k]));
+        }
+    }
     for (std::size_t k = 0; k < more.size(); ++k) {
         if (keep[k]) out.push_back(more[k]);
     }
+    values = std::move(out);
 }
 
 ValueList::ValueList(std::vector<Value> head, std::shared_ptr<const std::vector<Value>> shared) : own_(std::move(head)) {

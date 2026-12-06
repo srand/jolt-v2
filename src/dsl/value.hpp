@@ -157,6 +157,8 @@ public:
 
     // Whether the two share their storage, for tests.
     bool SharesWith(const CowVector& o) const { return p_ && p_ == o.p_; }
+    // Whether another holds its storage too: what Mut would copy first.
+    bool IsShared() const { return p_ && p_.use_count() > 1; }
 
     friend bool operator==(const CowVector& a, const CowVector& b) { return a.p_ == b.p_ || a.Get() == b.Get(); }
 
