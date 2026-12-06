@@ -30,7 +30,8 @@ const Value* Get(const FieldValues& f, const std::string& name) {
 
 std::vector<Value> GetList(const FieldValues& f, const std::string& name) {
     const Value* v = Get(f, name);
-    return v ? v->items : std::vector<Value>{};
+    if (!v) return {};
+    return v->items;
 }
 
 bool GetBool(const FieldValues& f, const std::string& name) {

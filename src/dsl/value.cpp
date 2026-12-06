@@ -216,24 +216,55 @@ std::size_t ValueHash::operator()(const Value& v) const {
     return h;
 }
 
-void KeepLast(std::vector<Value>& values) {
-    if (values.size() < 2) return;
-    struct Hash {
-        std::size_t operator()(const Value* v) const { return ValueHash{}(*v); }
-    };
-    struct Equal {
-        bool operator()(const Value* a, const Value* b) const { return *a == *b; }
-    };
-    std::vector<bool> keep(values.size());
-    std::size_t kept = 0;
-    {
-        std::unordered_set<const Value*, Hash, Equal> seen;
-        seen.reserve(values.size());
-        for (std::size_t k = values.size(); k-- > 0;) {
-            keep[k] = seen.insert(&values[k]).second;
-            kept += keep[k];
+bool Identical(const Value& a, const Value& b) {
+    if (a.kind != b.kind || a.b != b.b || a.i != b.i || a.text != b.text || a.producer != b.producer) return false;
+    if (!(a.segments == b.segments) || a.items.size() != b.items.size() || a.entries.size() != b.entries.size()) return false;
+    if (!a.items.SharesWith(b.items)) {
+        for (std::size_t k = 0; k < a.items.size(); ++k) {
+            if (!Identical(a.items[k], b.items[k])) return false;
         }
     }
+    if (!a.entries.SharesWith(b.entries)) {
+        for (std::size_t k = 0; k < a.entries.size(); ++k) {
+            if (a.entries[k].first != b.entries[k].first || !Identical(a.entries[k].second, b.entries[k].second)) return false;
+        }
+    }
+    return true;
+}
+
+void ValueInterner::Intern(Value& v) {
+    auto [it, added] = values_.insert(v);
+    if (!added) v = *it;
+}
+
+namespace {
+
+struct PtrHash {
+    std::size_t operator()(const Value* v) const { return ValueHash{}(*v); }
+};
+struct PtrEqual {
+    bool operator()(const Value* a, const Value* b) const { return *a == *b; }
+};
+
+// Which values of the list KeepLast keeps: the last of each. Returns how many.
+std::size_t lastOfEach(const std::vector<Value>& values, std::vector<bool>& keep) {
+    keep.assign(values.size(), true);
+    if (values.size() < 2) return values.size();
+    std::size_t kept = 0;
+    std::unordered_set<const Value*, PtrHash, PtrEqual> seen;
+    seen.reserve(values.size());
+    for (std::size_t k = values.size(); k-- > 0;) {
+        keep[k] = seen.insert(&values[k]).second;
+        kept += keep[k];
+    }
+    return kept;
+}
+
+}  // namespace
+
+void KeepLast(std::vector<Value>& values) {
+    std::vector<bool> keep;
+    std::size_t kept = lastOfEach(values, keep);
     if (kept == values.size()) return;
     std::vector<Value> out;
     out.reserve(kept);
@@ -243,26 +274,43 @@ void KeepLast(std::vector<Value>& values) {
     values = std::move(out);
 }
 
+void KeepLast(CowVector<Value>& values) {
+    std::vector<bool> keep;
+    std::size_t kept = lastOfEach(values.Get(), keep);
+    if (kept == values.size()) return;  // shared or not, unchanged
+    std::vector<Value> out;
+    out.reserve(kept);
+    for (std::size_t k = 0; k < values.size(); ++k) {
+        if (keep[k]) out.push_back(values[k]);
+    }
+    values = std::move(out);
+}
+
 // KeepLast(a ++ b) = (KeepLast(a) without the values of b) ++ KeepLast(b):
 // a value of both is last in b; the others keep their order.
-void AppendKeepLast(std::vector<Value>& values, const std::vector<Value>& more) {
+void AppendKeepLast(CowVector<Value>& values, const CowVector<Value>& more) {
     if (more.empty()) return;
-    std::vector<Value> add = more;
-    KeepLast(add);
-    if (!values.empty()) {
-        struct Hash {
-            std::size_t operator()(const Value* v) const { return ValueHash{}(*v); }
-        };
-        struct Equal {
-            bool operator()(const Value* a, const Value* b) const { return *a == *b; }
-        };
-        std::unordered_set<const Value*, Hash, Equal> later;
-        later.reserve(add.size());
-        for (const auto& v : add) later.insert(&v);
-        std::erase_if(values, [&](const Value& v) { return later.contains(&v); });
+    if (values.empty()) {
+        // KeepLast(more), which shares more when it has no duplicates.
+        values = more;
+        KeepLast(values);
+        return;
     }
-    values.reserve(values.size() + add.size());
-    for (auto& v : add) values.push_back(std::move(v));
+    std::vector<bool> keep;
+    lastOfEach(more.Get(), keep);
+    std::unordered_set<const Value*, PtrHash, PtrEqual> later;
+    later.reserve(more.size());
+    for (std::size_t k = 0; k < more.size(); ++k) {
+        if (keep[k]) later.insert(&more[k]);
+    }
+    // more's storage stays more's, so later's pointers stay valid when
+    // values gets a vector of its own.
+    auto& out = values.Mut();
+    std::erase_if(out, [&](const Value& v) { return later.contains(&v); });
+    out.reserve(out.size() + later.size());
+    for (std::size_t k = 0; k < more.size(); ++k) {
+        if (keep[k]) out.push_back(more[k]);
+    }
 }
 
 ValueList::ValueList(std::vector<Value> head, std::shared_ptr<const std::vector<Value>> shared) : own_(std::move(head)) {

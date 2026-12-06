@@ -143,7 +143,7 @@ std::variant<std::vector<std::pair<std::string, Value>>, Error> PartValues(const
                     if (type.kind != ValueType::Kind::list) {
                         return Error{piece.file, piece.pos, std::format("\"+=\" adds to a list, and \"{}\" is a {}", p.name, type.String())};
                     }
-                    for (auto& item : pv.items) v->items.push_back(std::move(item));
+                    v->items.Append(pv.items);
                 }
             }
             if (!v && p.default_value) {

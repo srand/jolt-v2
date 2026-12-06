@@ -65,6 +65,12 @@ requirements:
     evidence:
       - kind: unit
         ref: tests/dsl/eval_test.cpp#DSL002
+      # Values are immutable: list, map and string storage is shared by
+      # copies, copy on write (dsl::CowVector), so a changed copy never
+      # changes the original; a list already of its type is converted
+      # without a copy; interned job arguments are Identical.
+      - kind: unit
+        ref: tests/dsl/value_test.cpp#DSL002
       - kind: unit
         ref: tests/dsl/parser_test.cpp#DSL002
       - kind: unit
@@ -89,6 +95,9 @@ requirements:
     evidence:
       - kind: unit
         ref: tests/dsl/eval_test.cpp#DSL003
+      # Operations leave their operands unchanged with shared storage.
+      - kind: unit
+        ref: tests/dsl/eval_test.cpp#DSL003.OperationsLeaveTheirOperandsUnchanged
       - kind: unit
         ref: tests/dsl/parser_test.cpp#DSL003
       - kind: acceptance

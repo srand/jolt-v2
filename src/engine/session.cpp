@@ -3848,10 +3848,16 @@ private:
         };
         std::function<void(dsl::Value&)> value = [&](dsl::Value& v) {
             if (v.kind == dsl::Value::Kind::path) swap(v.producer, v.text);
-            for (auto& item : v.items) value(item);
-            for (auto& [k, item] : v.entries) value(item);
-            for (auto& seg : v.segments) {
-                if (seg.kind == dsl::Segment::Kind::path) swap(seg.producer, seg.text);
+            if (!v.items.empty()) {
+                for (auto& item : v.items.Mut()) value(item);
+            }
+            if (!v.entries.empty()) {
+                for (auto& [k, item] : v.entries.Mut()) value(item);
+            }
+            if (!v.segments.empty()) {
+                for (auto& seg : v.segments.Mut()) {
+                    if (seg.kind == dsl::Segment::Kind::path) swap(seg.producer, seg.text);
+                }
             }
         };
         for (auto& [other, o] : declared_) {
@@ -3859,7 +3865,7 @@ private:
             auto reader = std::make_shared<dsl::DeclaredJob>(*o.job);
             for (auto& in : reader->inputs.Own()) value(in);
             for (auto& [f, v] : reader->fields) value(v);
-            for (auto& a : reader->run) value(a);
+            for (auto& a : reader->run.Mut()) value(a);
             for (auto& [f, lines] : reader->files) {
                 for (auto& l : lines) value(l);
             }
@@ -4764,6 +4770,21 @@ private:
             if (te.exports.contains("shared")) passedUp.erase("archive");
             merge(visible, passedUp, Which::transitive);
             dedupe(visible);
+            // Its headers files, its own and those it passes up, are
+            // usually its compiles' candidate headers (IDENT-002): its own
+            // and those of every dependency, when none is private. Then the
+            // two share one list instead of each holding a copy.
+            if (auto h = visible.find("headers"); h != visible.end()) {
+                if (auto f = h->second.find("files"); f != h->second.end() && f->second.kind == dsl::Value::Kind::list) {
+                    auto& items = f->second.items;
+                    for (const auto& c : te.candidate_lists) {
+                        if (c->size() == items.size() && std::equal(c->begin(), c->end(), items.begin(), dsl::Identical)) {
+                            items = dsl::CowVector<dsl::Value>(c);
+                            break;
+                        }
+                    }
+                }
+            }
             inst.visible = std::move(visible);
             // Its own artifacts at <config>/<task>/<artifact>/<path>, as in
             // .jolt/out; those it passes up keep theirs.

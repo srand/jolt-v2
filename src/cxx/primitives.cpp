@@ -68,6 +68,11 @@ const std::vector<Value>& CandidateHeaders::Values() const {
     return data_ ? data_->list : none;
 }
 
+std::shared_ptr<const std::vector<Value>> CandidateHeaders::Shared() const {
+    if (!data_) return nullptr;
+    return std::shared_ptr<const std::vector<Value>>(data_, &data_->list);
+}
+
 bool CandidateHeaders::Contains(const Value& v) const {
     if (!data_) return false;
     std::size_t h = dsl::ValueHash{}(v);
@@ -177,7 +182,8 @@ bool getBool(const FieldValues& f, const std::string& name) {
 
 std::vector<Value> getList(const FieldValues& f, const std::string& name) {
     const Value* v = get(f, name);
-    return v ? v->items : std::vector<Value>{};
+    if (!v) return {};
+    return v->items;
 }
 
 // The object a compile writes: the source's path relative to the task's

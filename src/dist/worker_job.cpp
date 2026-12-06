@@ -160,11 +160,13 @@ std::variant<std::unique_ptr<WorkerJob>, std::string> PrepareJob(const Descripti
             if (auto it = w->names.find(p); it != w->names.end()) p = it->second;
         };
         if (!v.producer.empty()) byId(v.producer);
-        for (auto& s : v.segments) {
-            if (!s.producer.empty()) byId(s.producer);
+        if (!v.segments.empty()) {
+            for (auto& s : v.segments.Mut()) {
+                if (!s.producer.empty()) byId(s.producer);
+            }
         }
-        for (auto& i : v.items) rename(i);
-        for (auto& [_, e] : v.entries) rename(e);
+        for (auto& i : v.items.Mut()) rename(i);
+        for (auto& [_, e] : v.entries.Mut()) rename(e);
     };
     auto renameEnv = [&](std::vector<engine::ExportedEnv>& env) {
         for (auto& x : env) {

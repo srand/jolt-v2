@@ -181,7 +181,10 @@ public:
             return mismatch();
         case K::list: {
             if (v.kind != Value::Kind::list) return mismatch();
-            for (auto& item : v.items) {
+            // A list that is already of the type stays as it is, sharing
+            // its items.
+            if (Conforms(v, t)) return v;
+            for (auto& item : v.items.Mut()) {
                 std::string found = item.TypeName();
                 try {
                     item = Coerce(std::move(item), *t.elem, pos);
@@ -195,7 +198,8 @@ public:
         }
         case K::map: {
             if (v.kind != Value::Kind::map) return mismatch();
-            for (auto& en : v.entries) en.second = Coerce(std::move(en.second), *t.elem, pos);
+            if (Conforms(v, t)) return v;
+            for (auto& en : v.entries.Mut()) en.second = Coerce(std::move(en.second), *t.elem, pos);
             return v;
         }
         case K::string:
@@ -209,6 +213,33 @@ public:
         case K::tool: if (v.kind == Value::Kind::tool) return v; return mismatch();
         }
         return mismatch();
+    }
+
+    // Whether Coerce(v, t) is v itself: v already has the type t.
+    static bool Conforms(const Value& v, const ValueType& t) {
+        using K = ValueType::Kind;
+        switch (t.kind) {
+        case K::path: return v.kind == Value::Kind::path;
+        case K::string: return v.kind == Value::Kind::string;
+        case K::boolean: return v.kind == Value::Kind::boolean;
+        case K::integer: return v.kind == Value::Kind::integer;
+        case K::size: return v.kind == Value::Kind::size;
+        case K::duration: return v.kind == Value::Kind::duration;
+        case K::tool: return v.kind == Value::Kind::tool;
+        case K::list:
+            if (v.kind != Value::Kind::list) return false;
+            for (const auto& item : v.items) {
+                if (!Conforms(item, *t.elem)) return false;
+            }
+            return true;
+        case K::map:
+            if (v.kind != Value::Kind::map) return false;
+            for (const auto& en : v.entries) {
+                if (!Conforms(en.second, *t.elem)) return false;
+            }
+            return true;
+        }
+        return false;
     }
 
 private:
@@ -457,7 +488,7 @@ private:
 
     Value asString(const Value& v) const {
         Value s = Value::String("");
-        appendTo(s.segments, v, Pos{});
+        appendTo(s.segments.Mut(), v, Pos{});
         return s;
     }
 
@@ -465,9 +496,9 @@ private:
         Value s = Value::String("");
         for (const auto& p : parts) {
             if (p.expr) {
-                appendTo(s.segments, Eval(*p.expr, scope), p.expr->pos);
+                appendTo(s.segments.Mut(), Eval(*p.expr, scope), p.expr->pos);
             } else if (!p.text.empty()) {
-                appendTo(s.segments, Value::String(p.text), Pos{});
+                appendTo(s.segments.Mut(), Value::String(p.text), Pos{});
             }
         }
         return s;
@@ -484,7 +515,7 @@ private:
                 fail(e.pos, std::format("\"+\" joins two lists, found {} and {}; strings are joined by interpolation",
                                         l.TypeName(), r.TypeName()));
             }
-            for (auto& item : r.items) l.items.push_back(std::move(item));
+            l.items.Append(r.items);
             return l;
         }
         if (op == "==" || op == "!=") {

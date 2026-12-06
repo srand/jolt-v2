@@ -424,11 +424,13 @@ Execution ExecutionOf(const engine::RunRequest& in) {
             if (auto it = req.producers.find(producer); it != req.producers.end()) producer = ident::Hex(it->second);
         };
         if (!v.producer.empty()) byFingerprint(v.producer);
-        for (auto& seg : v.segments) {
-            if (!seg.producer.empty()) byFingerprint(seg.producer);
+        if (!v.segments.empty()) {
+            for (auto& seg : v.segments.Mut()) {
+                if (!seg.producer.empty()) byFingerprint(seg.producer);
+            }
         }
-        for (auto& i : v.items) rename(i);
-        for (auto& [_, x] : v.entries) rename(x);
+        for (auto& i : v.items.Mut()) rename(i);
+        for (auto& [_, x] : v.entries.Mut()) rename(x);
     };
     auto renameEnv = [&](std::vector<engine::ExportedEnv>& env) {
         for (auto& x : env) {

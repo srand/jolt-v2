@@ -94,6 +94,9 @@ public:
     // The inputs of a compile of source: source, then every candidate
     // header but source, in order; the headers are shared.
     dsl::ValueList InputsOf(const dsl::Value& source) const;
+    // The list of Values(), to share read-only, as a list value's items
+    // can (dsl::CowVector).
+    std::shared_ptr<const std::vector<dsl::Value>> Shared() const;
 
 private:
     struct Data {

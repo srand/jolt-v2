@@ -558,3 +558,50 @@ TEST(DSL008, ADottedNameIsReadAsOneName) {
     auto e = err(eval("cxx.stdd", s));
     EXPECT_NE(e.message.find("unknown name \"cxx.stdd\""), std::string::npos) << e.message;
 }
+
+// ---- Values are immutable (DSL-002, DSL-003)
+
+// Operations make new values: + leaves its operands as they were, also the
+// names they were read from, and reading a list or a map, a member or an
+// index, gives the same items.
+TEST(DSL003, OperationsLeaveTheirOperandsUnchanged) {
+    Scope s;
+    Value xs = Value::List({Value::String("a"), Value::String("b")});
+    s.Set("xs", xs);
+    s.Set("m", Value::Map({{"files", xs}}));
+    s.Set("empty", Value::List({}));
+    Value joined = ok(eval("xs + [\"c\"]", s));
+    EXPECT_EQ(joined, Value::List({Value::String("a"), Value::String("b"), Value::String("c")}));
+    EXPECT_EQ(*s.Find("xs"), xs);
+    EXPECT_EQ(s.Find("xs")->items.size(), 2u);
+    Value twice = ok(eval("xs + xs", s));
+    EXPECT_EQ(twice.items.size(), 4u);
+    EXPECT_EQ(s.Find("xs")->items.size(), 2u);
+    // [] + xs is xs, sharing its items; so are m.files and m["files"].
+    Value same = ok(eval("empty + xs", s));
+    EXPECT_TRUE(same.items.SharesWith(s.Find("xs")->items));
+    EXPECT_TRUE(ok(eval("m.files", s)).items.SharesWith(s.Find("xs")->items));
+    EXPECT_TRUE(ok(eval("m[\"files\"]", s)).items.SharesWith(s.Find("xs")->items));
+    EXPECT_EQ(s.Find("m")->entries[0].second.items.size(), 2u);
+}
+
+// A list that already has the expected type is kept as it is; one that is
+// converted, as strings to paths, is a new list, and the original is
+// unchanged (DSL-002).
+TEST(DSL002, ConvertingAListLeavesTheOriginal) {
+    Scope s;
+    Value ps = Value::List({Value::Path("lib/a.h")});
+    Value strs = Value::List({Value::String("b.h")});
+    s.Set("ps", ps);
+    s.Set("strs", strs);
+    auto paths = ValueType::ListOf(ValueType::Of(ValueType::Kind::path));
+    Value kept = ok(eval("ps", s, paths));
+    EXPECT_TRUE(kept.items.SharesWith(s.Find("ps")->items));
+    Value converted = ok(eval("strs", s, paths));
+    EXPECT_EQ(converted, Value::List({Value::Path("lib/b.h")}));
+    EXPECT_EQ(*s.Find("strs"), strs);
+    EXPECT_EQ(s.Find("strs")->items[0].kind, Value::Kind::string);
+    // A mismatch is reported as before.
+    auto e = err(eval("[true]", s, paths));
+    EXPECT_NE(e.message.find("expected list<path>, found list<bool>"), std::string::npos) << e.message;
+}

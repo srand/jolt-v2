@@ -1,6 +1,7 @@
 // Values and types of the recipe language (DSL-002).
 #pragma once
 
+#include <atomic>
 #include <compare>
 #include <cstddef>
 #include <cstdint>
@@ -8,6 +9,7 @@
 #include <iterator>
 #include <memory>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -44,6 +46,127 @@ struct Segment {
     bool operator==(const Segment&) const = default;
 };
 
+// The storage of a list's items or a map's entries: a vector that copies of
+// a value share until one of them is changed (copy on write). Values are
+// immutable in the recipe language (DSL-002, DSL-003): every operation makes
+// a new value, so a copy is never changed through another; sharing makes
+// copying a value O(1) instead of a copy of every item, as when a task's
+// rules read deps (DSL-009) or a field is read from a map.
+//
+// It reads like a const std::vector<T>. Changing it (push_back, insert,
+// erase, ..., or Mut() for anything else) first gives it a vector of its
+// own when another holds the same one, so the others don't see the change.
+// A reference from Mut() is valid until the next copy of this storage:
+// don't keep one across a copy.
+template <class T>
+class CowVector {
+public:
+    using vector_type = std::vector<T>;
+    using value_type = T;
+    using size_type = std::size_t;
+    using difference_type = std::ptrdiff_t;
+    using reference = const T&;
+    using const_reference = const T&;
+    using const_iterator = typename vector_type::const_iterator;
+    using iterator = const_iterator;
+    using const_reverse_iterator = typename vector_type::const_reverse_iterator;
+    using reverse_iterator = const_reverse_iterator;
+
+    CowVector() = default;
+    CowVector(vector_type v) {
+        if (!v.empty()) p_ = std::make_shared<vector_type>(std::move(v));
+    }
+    CowVector(std::initializer_list<T> l) : CowVector(vector_type(l)) {}
+    // Shares storage that others hold, read-only, until it is changed. The
+    // vector must not be a const object: this one changes it in place once
+    // it is the only one that holds it.
+    explicit CowVector(std::shared_ptr<const vector_type> shared) {
+        if (shared && !shared->empty()) p_ = std::move(shared);
+    }
+    template <std::input_iterator It>
+    CowVector(It first, It last) : CowVector(vector_type(first, last)) {}
+    CowVector& operator=(vector_type v) {
+        if (v.empty()) p_.reset();
+        else p_ = std::make_shared<vector_type>(std::move(v));
+        return *this;
+    }
+    CowVector& operator=(std::initializer_list<T> l) { return *this = vector_type(l); }
+
+    // The items, read-only.
+    const vector_type& Get() const { return p_ ? *p_ : Empty(); }
+    operator const vector_type&() const { return Get(); }
+
+    size_type size() const { return p_ ? p_->size() : 0; }
+    bool empty() const { return size() == 0; }
+    const T& operator[](size_type k) const { return (*p_)[k]; }
+    const T& at(size_type k) const { return Get().at(k); }
+    const T& front() const { return p_->front(); }
+    const T& back() const { return p_->back(); }
+    const_iterator begin() const { return Get().begin(); }
+    const_iterator end() const { return Get().end(); }
+    const_iterator cbegin() const { return begin(); }
+    const_iterator cend() const { return end(); }
+    const_reverse_iterator rbegin() const { return Get().rbegin(); }
+    const_reverse_iterator rend() const { return Get().rend(); }
+
+    // The vector, to change: its own copy first if it shares one.
+    vector_type& Mut() {
+        if (!p_) p_ = std::make_shared<vector_type>();
+        else if (p_.use_count() > 1) p_ = std::make_shared<vector_type>(*p_);
+        // Held by this one only: what another thread read of it before it
+        // dropped its copy happens before the change. Every storage is
+        // made as a vector that isn't const (make_shared<vector_type> here,
+        // or by whoever shared it), so it may be changed.
+        else std::atomic_thread_fence(std::memory_order_acquire);
+        return const_cast<vector_type&>(*p_);
+    }
+    void push_back(T v) { Mut().push_back(std::move(v)); }
+    template <class... A>
+    T& emplace_back(A&&... a) {
+        return Mut().emplace_back(std::forward<A>(a)...);
+    }
+    template <class... A>
+    const_iterator insert(const_iterator pos, A&&... a) {
+        auto at = pos - begin();
+        auto& v = Mut();
+        return v.insert(v.cbegin() + at, std::forward<A>(a)...);
+    }
+    const_iterator erase(const_iterator pos) { return erase(pos, pos + 1); }
+    const_iterator erase(const_iterator first, const_iterator last) {
+        auto a = first - begin(), b = last - begin();
+        auto& v = Mut();
+        return v.erase(v.cbegin() + a, v.cbegin() + b);
+    }
+    void pop_back() { Mut().pop_back(); }
+    void reserve(size_type n) { Mut().reserve(n); }
+    void clear() { p_.reset(); }
+    // Appends o's items; to an empty one, by sharing o's storage.
+    void Append(const CowVector& o) {
+        if (o.empty()) return;
+        if (empty()) {
+            p_ = o.p_;
+            return;
+        }
+        auto& v = Mut();
+        v.insert(v.end(), o.begin(), o.end());
+    }
+
+    // The storage, to share read-only, as a ValueList's tail does.
+    std::shared_ptr<const vector_type> Share() const { return p_; }
+
+    // Whether the two share their storage, for tests.
+    bool SharesWith(const CowVector& o) const { return p_ && p_ == o.p_; }
+
+    friend bool operator==(const CowVector& a, const CowVector& b) { return a.p_ == b.p_ || a.Get() == b.Get(); }
+
+private:
+    static const vector_type& Empty() {
+        static const vector_type empty;
+        return empty;
+    }
+    std::shared_ptr<const vector_type> p_;  // null when empty
+};
+
 struct Value {
     // tool: a program for a rule's tool param (DSL-008), host.<name> or
     // task <task>[@<config>]: text is the host program's or the task's
@@ -51,15 +174,15 @@ struct Value {
     // configuration, "exec" for @exec, or "" for none.
     enum class Kind { string, boolean, integer, size, duration, path, list, map, placeholder, tool };
     Kind kind = Kind::string;
-    std::vector<Segment> segments;  // string: plain text is one text segment (or none, for "")
+    CowVector<Segment> segments;    // string: plain text is one text segment (or none, for "")
     std::string text;               // path: the workspace path; placeholder: its name
     // For a path to a file that a job generates: the job (as named by the
     // evaluation that declared it), and text is relative to its ${out}.
     std::string producer;
     bool b = false;
     std::int64_t i = 0;             // integer; size in bytes; duration in seconds
-    std::vector<Value> items;       // list
-    std::vector<std::pair<std::string, Value>> entries;  // map, in the order written
+    CowVector<Value> items;         // list
+    CowVector<std::pair<std::string, Value>> entries;  // map, in the order written
 
     static Value String(std::string s);
     static Value Bool(bool b);
@@ -99,12 +222,36 @@ struct ValueHash {
 // occurrence and the order of the rest: [a, b, a, c] becomes [b, a, c], the
 // order static libraries link in (DSL-009). Linear in the list's length.
 void KeepLast(std::vector<Value>& values);
+// The same for a value's items: a list without duplicates stays as it is,
+// shared with the values it is shared with.
+void KeepLast(CowVector<Value>& values);
 
 // Appends more to values, a list without duplicates, so that the result is
 // KeepLast of the two lists one after the other: values that more holds
 // leave their place in values for theirs in more. Linear in the lengths;
 // the list never holds a duplicate, however many lists are appended to it.
-void AppendKeepLast(std::vector<Value>& values, const std::vector<Value>& more);
+// Appended to an empty list, more is shared, not copied, when it has no
+// duplicates.
+void AppendKeepLast(CowVector<Value>& values, const CowVector<Value>& more);
+
+// Whether a and b are the same in every field, also those their kind
+// doesn't compare: one can stand for the other wherever it is read.
+bool Identical(const Value& a, const Value& b);
+
+// Makes values that are made again and again the same value, sharing their
+// storage: the arguments and fields of a task's compiles, which differ in
+// their source only, as -I<dir> for each include directory and the list of
+// include directories. A value is replaced only by one Identical to it.
+class ValueInterner {
+public:
+    void Intern(Value& v);
+
+private:
+    struct Same {
+        bool operator()(const Value& a, const Value& b) const { return Identical(a, b); }
+    };
+    std::unordered_set<Value, ValueHash, Same> values_;
+};
 
 // A list of values whose tail can be shared, read-only, with other lists.
 // The inputs of a task's compiles are each its source followed by the

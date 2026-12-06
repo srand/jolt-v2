@@ -83,7 +83,8 @@ bool getBool(const FieldValues& f, const std::string& name) {
 }
 std::vector<Value> getList(const FieldValues& f, const std::string& name) {
     const Value* v = get(f, name);
-    return v ? v->items : std::vector<Value>{};
+    if (!v) return {};
+    return v->items;
 }
 // A path field: a list of one path, or a path.
 std::optional<Value> getPath(const FieldValues& f, const std::string& name) {

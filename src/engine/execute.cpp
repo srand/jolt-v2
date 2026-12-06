@@ -3173,11 +3173,17 @@ std::string relocatePath(const std::string& p, const std::string& ws) {
 // relative to their producers' ${out} and stay.
 void relocate(dsl::Value& v, const std::string& ws) {
     if (v.kind == dsl::Value::Kind::path && v.producer.empty()) v.text = relocatePath(v.text, ws);
-    for (auto& s : v.segments) {
-        if (s.kind == dsl::Segment::Kind::path && s.producer.empty()) s.text = relocatePath(s.text, ws);
+    if (!v.segments.empty()) {
+        for (auto& s : v.segments.Mut()) {
+            if (s.kind == dsl::Segment::Kind::path && s.producer.empty()) s.text = relocatePath(s.text, ws);
+        }
     }
-    for (auto& item : v.items) relocate(item, ws);
-    for (auto& [k, e] : v.entries) relocate(e, ws);
+    if (!v.items.empty()) {
+        for (auto& item : v.items.Mut()) relocate(item, ws);
+    }
+    if (!v.entries.empty()) {
+        for (auto& [k, e] : v.entries.Mut()) relocate(e, ws);
+    }
 }
 
 }  // namespace
@@ -3191,8 +3197,8 @@ std::unique_ptr<RelocatedRequest> Relocate(const RunRequest& in) {
     dsl::DeclaredJob& job = out->job;
     RunRequest& req = out->req;
     for (auto& v : job.inputs.Own()) relocate(v, ws);
-    for (auto& v : job.candidates) relocate(v, ws);
-    for (auto& v : job.run) relocate(v, ws);
+    for (auto& v : job.candidates.Mut()) relocate(v, ws);
+    for (auto& v : job.run.Mut()) relocate(v, ws);
     for (auto& [name, lines] : job.files) {
         for (auto& v : lines) relocate(v, ws);
     }

@@ -618,6 +618,15 @@ private:
     // The candidate headers of the compiles declared last, with the
     // task's own headers they were made from (IDENT-002).
     std::optional<std::pair<std::vector<Value>, cxx::CandidateHeaders>> candidates_;
+    // Its jobs' arguments and fields, the same in most of its jobs, made one
+    // value each whose storage they share.
+    ValueInterner interned_;
+    void intern(DeclaredJob& j) {
+        if (!j.run.empty()) {
+            for (auto& a : j.run.Mut()) interned_.Intern(a);
+        }
+        for (auto& [name, v] : j.fields) interned_.Intern(v);
+    }
     std::string prefix_;
     bool inspect_ = false;  // for jolt inspect: find per_file (ENGINE-009)
     TaskEvaluation out_;
@@ -1116,7 +1125,7 @@ private:
                 v = std::move(piece);
             } else {
                 if (t.kind != ValueType::Kind::list) fail(p.file, p.pos, std::format("\"+=\" adds to a list, and \"{}\" is a {}", name, t.String()));
-                for (auto& item : piece.items) v->items.push_back(std::move(item));
+                v->items.Append(piece.items);
             }
         }
         return *v;
@@ -2595,7 +2604,7 @@ private:
                 if (it->second.kind != Value::Kind::list || v.kind != Value::Kind::list) {
                     fail(file, f.pos, std::format("\"+=\" adds to a list, and the field \"{}\" isn't one", field));
                 }
-                for (auto& item : v.items) it->second.items.push_back(std::move(item));
+                it->second.items.Append(v.items);
             }
         }
     }
@@ -2720,7 +2729,7 @@ private:
                 return std::get<Value>(r);
             };
             if (field == "inputs") {
-                j.inputs = evalField(ValueType::ListOf(ValueType::Of(ValueType::Kind::path))).items;
+                j.inputs = ValueList({}, evalField(ValueType::ListOf(ValueType::Of(ValueType::Kind::path))).items.Share());
             } else if (field == "outputs") {
                 for (const auto& o : evalField(ValueType::ListOf(ValueType::Of(ValueType::Kind::string))).items) {
                     if (!o.IsPlainString()) fail(file, f.value->pos, "outputs are plain paths relative to ${out}, without placeholders");
@@ -2737,7 +2746,7 @@ private:
             } else if (field == "run") {
                 Value v = evalField(std::nullopt);
                 if (v.kind != Value::Kind::list || v.items.empty()) fail(file, f.value->pos, "run is a non-empty list of arguments, as run = [\"${protoc}\", p]");
-                for (auto& a : v.items) j.run.push_back(argument(std::move(a), file, f.value->pos));
+                for (const auto& a : v.items) j.run.push_back(argument(a, file, f.value->pos));
                 hasRun = true;
             } else if (field == "candidates") {
                 // Files the job may read, by path in its base fingerprint (IDENT-002).
@@ -2770,6 +2779,7 @@ private:
         toolParamsUsed(j, run);
         if (pendingResources_) jobResources_[out_.jobs.size()] = *std::exchange(pendingResources_, std::nullopt);
         run.jobs.push_back(out_.jobs.size());
+        intern(j);
         out_.jobs.push_back(std::move(j));
     }
 
@@ -3003,6 +3013,7 @@ private:
                 }
             }
             candidates_.emplace(std::move(ownHeaders), cxx::CandidateHeaders(std::move(all)));
+            if (auto list = candidates_->second.Shared()) out_.candidate_lists.push_back(std::move(list));
         }
         ctx.candidate_headers = candidates_->second;
         ctx.object_language = [this](const Value& o) -> std::optional<std::string> {
@@ -3110,6 +3121,7 @@ private:
             toolParamsUsed(j, run);
             if (pendingResources_) jobResources_[out_.jobs.size()] = *std::exchange(pendingResources_, std::nullopt);
             run.jobs.push_back(out_.jobs.size());
+            intern(j);
             out_.jobs.push_back(std::move(j));
             return out_.jobs.back().id;
         };

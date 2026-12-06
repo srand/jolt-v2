@@ -89,16 +89,17 @@ TEST(DSL009, KeepLastMatchesASearchFromTheEnd) {
 // removing them once from all the lists one after the other gives, as the
 // merge of dependencies' artifacts requires (DSL-009).
 TEST(DSL009, AppendKeepLastIsKeepLastOfTheConcatenation) {
-    std::vector<Value> v = paths({"a", "b", "c"});
+    dsl::CowVector<Value> v = paths({"a", "b", "c"});
     dsl::AppendKeepLast(v, paths({"d", "b", "d", "e"}));
-    EXPECT_EQ(v, paths({"a", "c", "b", "d", "e"}));
+    EXPECT_EQ(v.Get(), paths({"a", "c", "b", "d", "e"}));
     dsl::AppendKeepLast(v, {});
-    EXPECT_EQ(v, paths({"a", "c", "b", "d", "e"}));
-    std::vector<Value> e;
+    EXPECT_EQ(v.Get(), paths({"a", "c", "b", "d", "e"}));
+    dsl::CowVector<Value> e;
     dsl::AppendKeepLast(e, paths({"x", "y", "x"}));
-    EXPECT_EQ(e, paths({"y", "x"}));
+    EXPECT_EQ(e.Get(), paths({"y", "x"}));
     // Many lists with overlaps, against KeepLast of all of them at once.
-    std::vector<Value> all, merged;
+    std::vector<Value> all;
+    dsl::CowVector<Value> merged;
     for (int l = 0; l < 40; ++l) {
         std::vector<Value> list;
         for (int k = 0; k < 60; ++k) list.push_back(Value::Path("h" + std::to_string((l * 37 + k * 11) % 300)));
@@ -106,7 +107,7 @@ TEST(DSL009, AppendKeepLastIsKeepLastOfTheConcatenation) {
         dsl::AppendKeepLast(merged, list);
     }
     dsl::KeepLast(all);
-    EXPECT_EQ(merged, all);
+    EXPECT_EQ(merged.Get(), all);
 }
 
 // A list with a shared tail reads as the whole list, in order.
@@ -152,4 +153,120 @@ TEST(ValueList, ChangingACopyLeavesTheSharedTail) {
     EXPECT_EQ(a[1], Value::Path("b"));
     c.clear();
     EXPECT_TRUE(c.empty());
+}
+
+// Values are immutable in the language (DSL-002, DSL-003): a copy of a list
+// or a map shares its items, and changing a copy, as Jolt itself does when
+// it builds values, changes neither the original nor other copies.
+TEST(DSL002, ACopyOfAListOrMapSharesItsItemsUntilOneIsChanged) {
+    Value a = Value::List(paths({"a", "b", "c"}));
+    Value b = a;
+    EXPECT_TRUE(a.items.SharesWith(b.items));
+    b.items.push_back(Value::Path("d"));
+    EXPECT_FALSE(a.items.SharesWith(b.items));
+    EXPECT_EQ(a.items.Get(), paths({"a", "b", "c"}));
+    EXPECT_EQ(b.items.Get(), paths({"a", "b", "c", "d"}));
+    Value c = a;
+    c.items.Mut()[1] = Value::Path("x");
+    c.items.erase(c.items.begin());
+    c.items.insert(c.items.begin(), Value::Path("y"));
+    EXPECT_EQ(c.items.Get(), paths({"y", "x", "c"}));
+    EXPECT_EQ(a.items.Get(), paths({"a", "b", "c"}));
+    Value d = a;
+    d.items.clear();
+    EXPECT_TRUE(d.items.empty());
+    EXPECT_EQ(a.items.size(), 3u);
+
+    // A list nested in a map: changing the copy's inner list leaves the
+    // original's.
+    Value m = Value::Map({{"files", a}, {"n", Value::Int(1)}});
+    Value n = m;
+    EXPECT_TRUE(m.entries.SharesWith(n.entries));
+    n.entries.Mut()[0].second.items.push_back(Value::Path("z"));
+    n.entries.Mut()[1].second = Value::Int(2);
+    EXPECT_EQ(m.entries[0].second.items.Get(), paths({"a", "b", "c"}));
+    EXPECT_EQ(m.entries[1].second, Value::Int(1));
+    EXPECT_EQ(n.entries[0].second.items.Get(), paths({"a", "b", "c", "z"}));
+    EXPECT_EQ(n.entries[1].second, Value::Int(2));
+    // Equal whether shared or not.
+    EXPECT_TRUE(a == Value::List(paths({"a", "b", "c"})));
+    EXPECT_FALSE(a == b);
+}
+
+// Appending to an empty list shares the appended one; an empty list holds
+// no storage.
+TEST(DSL002, AppendingToAnEmptyListSharesTheOther) {
+    dsl::CowVector<Value> e, other = paths({"a"});
+    e.Append(other);
+    EXPECT_TRUE(e.SharesWith(other));
+    e.Append(dsl::CowVector<Value>(paths({"b"})));
+    EXPECT_FALSE(e.SharesWith(other));
+    EXPECT_EQ(e.Get(), paths({"a", "b"}));
+    EXPECT_EQ(other.Get(), paths({"a"}));
+    dsl::CowVector<Value> none;
+    EXPECT_TRUE(none == dsl::CowVector<Value>(std::vector<Value>{}));
+    EXPECT_EQ(none.Share(), nullptr);
+}
+
+// Storage shared from elsewhere, as a task's candidate headers (IDENT-002),
+// is read in place and copied before it is changed.
+TEST(DSL002, AdoptedStorageIsCopiedBeforeItIsChanged) {
+    auto shared = std::make_shared<const std::vector<Value>>(paths({"a", "b"}));
+    dsl::CowVector<Value> v(shared);
+    EXPECT_EQ(v.Share(), shared);
+    v.push_back(Value::Path("c"));
+    EXPECT_EQ(*shared, paths({"a", "b"}));
+    EXPECT_EQ(v.Get(), paths({"a", "b", "c"}));
+}
+
+// A value made again, as the -I<dir> argument of each compile of a task,
+// becomes the one made first, sharing its storage; only an Identical one,
+// the same in every field, stands for another.
+TEST(DSL002, InternedValuesShareTheStorageOfAnIdenticalOne) {
+    auto arg = [](const char* dir) {
+        Value v = Value::String("-I");
+        v.segments.push_back(dsl::Segment{dsl::Segment::Kind::path, dir});
+        return v;
+    };
+    dsl::ValueInterner interner;
+    Value a = arg("lib/include"), b = arg("lib/include"), c = arg("other/include");
+    interner.Intern(a);
+    interner.Intern(b);
+    interner.Intern(c);
+    EXPECT_TRUE(a.segments.SharesWith(b.segments));
+    EXPECT_FALSE(a.segments.SharesWith(c.segments));
+    EXPECT_EQ(b, arg("lib/include"));
+    // Changing one leaves the other.
+    b.segments.Mut()[0].text = "-isystem";
+    EXPECT_EQ(a, arg("lib/include"));
+    Value l = Value::List(paths({"x", "y"})), m = Value::List(paths({"x", "y"}));
+    interner.Intern(l);
+    interner.Intern(m);
+    EXPECT_TRUE(l.items.SharesWith(m.items));
+
+    // Equal but not Identical: a field its kind doesn't compare differs.
+    Value p = Value::Path("a.h"), q = Value::Path("a.h");
+    q.i = 7;
+    EXPECT_TRUE(p == q);
+    EXPECT_FALSE(dsl::Identical(p, q));
+    interner.Intern(p);
+    interner.Intern(q);
+    EXPECT_EQ(q.i, 7);
+    EXPECT_TRUE(dsl::Identical(Value::List(paths({"a"})), Value::List(paths({"a"}))));
+    EXPECT_FALSE(dsl::Identical(Value::List(paths({"a"})), Value::List(paths({"b"}))));
+    EXPECT_FALSE(dsl::Identical(Value::Map({{"k", Value::Int(1)}}), Value::Map({{"j", Value::Int(1)}})));
+}
+
+// Merging a dependency's list, already without duplicates, into an empty
+// one keeps the dependency's list, shared (DSL-009).
+TEST(DSL009, AppendKeepLastToAnEmptyListSharesAListWithoutDuplicates) {
+    dsl::CowVector<Value> dep = paths({"a", "b"});
+    dsl::CowVector<Value> merged;
+    dsl::AppendKeepLast(merged, dep);
+    EXPECT_TRUE(merged.SharesWith(dep));
+    dsl::KeepLast(merged);
+    EXPECT_TRUE(merged.SharesWith(dep));
+    dsl::AppendKeepLast(merged, paths({"c", "a"}));
+    EXPECT_EQ(merged.Get(), paths({"b", "c", "a"}));
+    EXPECT_EQ(dep.Get(), paths({"a", "b"}));
 }

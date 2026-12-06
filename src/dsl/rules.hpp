@@ -96,12 +96,14 @@ struct DeclaredJob {
     // its task's candidate headers, which its other compiles share (IDENT-002).
     ValueList inputs;
     std::vector<std::string> outputs;  // relative to the job's ${out}
-    std::vector<Value> run;       // arguments, each a string with placeholders and paths
+    // Arguments, each a string with placeholders and paths. Like a list
+    // value's items, shared by the job's copies until one is changed.
+    CowVector<Value> run;
     // A plain job's candidates and depfile (IDENT-002): files it may read,
     // which count in its base fingerprint by path only, and the dependency
     // file, relative to its ${out}, in which its command names those it
     // read. A job has both or neither.
-    std::vector<Value> candidates;
+    CowVector<Value> candidates;
     std::string depfile;
     // A command of several commands, run one after the other (CMAKE-001):
     // each step's name and how many arguments of run are its. Empty for a
@@ -213,6 +215,10 @@ struct TaskEvaluation {
         bool matched = false;
     };
     std::vector<ComponentFile> component_files;
+    // The candidate headers lists its compiles share (IDENT-002), each
+    // once, for artifacts whose lists are the same to share them rather
+    // than hold a copy.
+    std::vector<std::shared_ptr<const std::vector<Value>>> candidate_lists;
 };
 
 // Finds a rule or host program by name, waiting if it may still be parsed;

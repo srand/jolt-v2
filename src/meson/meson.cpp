@@ -107,7 +107,8 @@ struct arg {
 
 std::vector<Value> getList(const FieldValues& f, const std::string& name) {
     auto it = f.find(name);
-    return it == f.end() ? std::vector<Value>{} : it->second.items;
+    if (it == f.end()) return {};
+    return it->second.items;
 }
 
 bool getBool(const FieldValues& f, const std::string& name) {
