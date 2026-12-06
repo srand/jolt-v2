@@ -408,6 +408,11 @@ private:
 
 bool pathChar(char c) { return std::isalnum(static_cast<unsigned char>(c)) || std::strchr("._-+/~@%", c); }
 
+// Whether t[k] continues a path: also "=" when no "/" follows it, as in a
+// dependency's directory "zlib+pic=true" (ENGINE-004), while "=" before "/"
+// still ends one, as in "-ffile-prefix-map=/a=/b".
+bool continuesPath(const std::string& t, std::size_t k) { return pathChar(t[k]) || (t[k] == '=' && (k + 1 == t.size() || t[k + 1] != '/')); }
+
 bool below(const std::string& p, const std::string& dir) { return p == dir || (p.size() > dir.size() && p.starts_with(dir) && p[dir.size()] == '/'); }
 
 }  // namespace
@@ -683,7 +688,7 @@ std::variant<std::vector<Imported>, std::string> Import(const Graph& graph, cons
                 std::size_t from = 0;
                 for (std::size_t at = t.find(path); at != std::string::npos; at = t.find(path, at + 1)) {
                     bool start = at == 0 || !pathChar(t[at - 1]);
-                    bool end = at + path.size() == t.size() || !pathChar(t[at + path.size()]);
+                    bool end = at + path.size() == t.size() || !continuesPath(t, at + path.size());
                     if (!start || !end) continue;
                     if (at > from) next.push_back(CommandPart{false, t.substr(from, at - from)});
                     next.push_back(CommandPart{true, placeholder});
@@ -707,7 +712,7 @@ std::variant<std::vector<Imported>, std::string> Import(const Graph& graph, cons
                 }
                 if (!start) continue;
                 std::size_t end = i;
-                while (end < t.size() && pathChar(t[end])) ++end;
+                while (end < t.size() && continuesPath(t, end)) ++end;
                 std::string p = t.substr(i, end - i);
                 if (!fromDependency(canonical(p)) && !allowedPath(canonical(p))) return outside(e, p);
                 i = end;

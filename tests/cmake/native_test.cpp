@@ -404,6 +404,24 @@ TEST(CMAKE002, TheImportedEdgesBecomeCmakeEdgeJobs) {
     EXPECT_TRUE(std::holds_alternative<std::string>(native::CreatedJobs(imp, "damaged")));
 }
 
+TEST(CMAKE002, S15_APathIntoADependencyWithParametersIsAFileOfThatArtifact) {
+    // A dependency built with parameters other than their defaults is staged
+    // in a directory "<task>+<param>=<value>" (ENGINE-004): the "=" is part of
+    // the path, while "=/" still separates two paths.
+    const char* graph = "rule cc\n  command = /usr/bin/gcc $FLAGS -c $in -o $out\n"
+                        "build a.o: cc /jolt/src/a.c\n"
+                        "  FLAGS = -I/jolt/deps/linux-amd64-gcc/zlib+pic=true+shared=false/cmake/install/include -ffile-prefix-map=/jolt/src=/jolt/src\n"
+                        "build all: phony a.o\n";
+    auto o = options();
+    o.dependencies = {"/jolt/deps/linux-amd64-gcc/zlib+pic=true+shared=false/cmake/install"};
+    auto v = imported(graph, o);
+    ASSERT_EQ(v.size(), 1u);
+    using K = ninja::FileRef::Kind;
+    EXPECT_EQ(v[0].inputs, (std::vector<ninja::FileRef>{{K::source, "a.c", 0}, {K::dependency, "include", 0}}));
+    // Without that dependency the whole path is named as outside.
+    EXPECT_NE(importError(graph).find("\"/jolt/deps/linux-amd64-gcc/zlib+pic=true+shared=false/cmake/install/include\""), std::string::npos) << importError(graph);
+}
+
 TEST(CMAKE002, S15_APathIntoADependencysStagedArtifactIsAFileOfThatArtifact) {
     const char* graph = "rule cc\n  command = /usr/bin/gcc $FLAGS -c $in -o $out\n"
                         "rule link\n  command = /usr/bin/gcc $in -o $out $LIBS\n"
