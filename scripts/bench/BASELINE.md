@@ -590,3 +590,103 @@ The s10 cached CPU profile after WP1 (`s10/profiles/cached`): 70% under
 `waitSnapshot` 13%: hotspot 2, WP2), `instantiateOrFail` 16%
 (`EvaluateTask` 7%, `merge` 1.5%, `dedupe` 0.8%); `cxx::compile` and
 `std::find` are no longer in it.
+
+## WP2: lookups (2026-12-06)
+
+Hotspots 2, 5 and 10 and ENGINE-006 S26. Branch commit 14b3c83 against master
+9775865 (go++ 6ca8ae8 for both), each built with the new Jolt (`jolt build
+jolt.cli`) and copied to a fixed path:
+
+| Binary | Commit | sha256 |
+| --- | --- | --- |
+| base | 9775865 | `d6e9810b2466465b112d8827b11632cad4114e479ad7924a1df6e33b08eadab7` |
+| wp2 | 14b3c83 | `bc8d10a83acdf9fecc0f9aeb7b5a7844571da59a76e1ed179562bf525ead26eb` |
+
+Same machine and setup as above (CPUs 0-7, host gcc 15, the build lock and an
+8 GB scope). The workspaces were generated under `~/.cache/jolt-refws/wp2`
+and primed with master.
+
+### What changed
+
+- **Hotspot 2.**
+  - The snapshot is read without a lock once it is complete: a release/acquire
+    `ready_` flag and a path map built before it is set. `Find`, `Hash` and the
+    new `SnapshotFile` take no mutex.
+  - The executor keeps one candidate list per distinct candidate list. These
+    lists are keyed by content and shared by every compile of a task. Each one
+    holds:
+    - the sorted keys, which the base fingerprint encodes as is (bit-identical);
+    - their positions in the job;
+    - the few candidates a lookup must still check: the generated ones, those
+      outside the snapshot, and the first unreadable one.
+  - A lookup no longer hashes and maps every candidate. It hashes only the
+    headers its include records name, by binary search in the shared sorted
+    list.
+  - The per-compile `std::map` is built only when the job runs.
+- **Hotspot 5.** `Executor::host` remembers each host program it finds, per
+  (workspace, name, the configuration's attributes, PATH) for the executor's
+  life, which is one build. PATH is the Nix shell's when the workspace names
+  one. Failures aren't remembered.
+- **Hotspot 10, ENGINE-006 S26.** jolt.log names a compile's matched include
+  record by its id (the shared store's `IncludeRecordId`, BLAKE3 of the sorted
+  headers) and its header count. `jolt inspect -vv` still lists the headers.
+  The s10 cached build's jolt.log went from 19.0 MB to 0.68 MB, and s05's from
+  9.6 MB to 0.34 MB.
+
+### Results
+
+s10, from `s10/results/20261206T015425Z-base-9775865` and
+`20261206T051621Z-wp2-14b3c83` (10 runs each):
+
+| Scenario | base (s) | wp2 (s) | User (s) | System (s) |
+| --- | --- | --- | --- | --- |
+| cached | 6.118 ± 0.435 | 5.459 ± 0.273 | 18.6 → 13.8 | 3.9 → 4.5 |
+| touch-hot | 6.174 ± 0.248 | 5.728 ± 0.337 | 19.4 → 14.1 | 3.8 → 4.5 |
+
+The wall time falls by 0.4-0.7 s and the CPU time by 26%. The lookups ran in
+parallel already, and the serial instantiation in front of them (WP1's
+hotspots 1 and 3) takes most of the wall time, so most of WP2's CPU saving
+doesn't show in the wall time. It adds to WP1's gain once instantiation is
+fast.
+
+Full-scale CMake and Meson: the planned `cmake-cached` and `meson-cached`
+can't be measured on master 9775865 (below). In their place, `jolt inspect -vv`
+of the whole import, which fingerprints the 4,400 jobs the way the cached
+build looks them up, without placing (hyperfine, 5 runs after 1 warmup):
+
+| | base (s) | wp2 (s) | User (s) | System (s) |
+| --- | --- | --- | --- | --- |
+| inspect bigcmake | 12.102 ± 0.062 | 4.818 ± 0.060 | 9.22 → 4.49 | 3.13 → 0.57 |
+| inspect bigmeson | 11.235 ± 0.050 | 3.578 ± 0.030 | 8.10 → 3.24 | 3.40 → 0.58 |
+
+That is 2.5x and 3.1x faster. The fall in system time matches hotspot 5:
+`Executor::host`'s stats and directory reads, 41% of cmake-cached's samples in
+the baseline profile.
+
+### Fingerprint identity
+
+The base and wp2 binaries were run in turn on the same primed workspaces:
+
+- **Cached builds' jolt.log, s05 and s10.** Every lookup has the same
+  fingerprint and result: 1,100 of 1,100 and 2,200 of 2,200 identical, all
+  hits. Every compile matched a record with the same number of headers
+  (1,000 and 2,000).
+- **`jolt inspect -vv` outputs.** These are byte-identical:
+  - s05 l0097, l0098 and l0099;
+  - s10 l0199;
+  - the full CMake import, 401,248 lines (4,403 fingerprints);
+  - the full Meson import, 407,397 lines.
+
+### Found on master (for WP3)
+
+- **Full Ninja imports' cached builds take about 750 s instead of 5.8 s.**
+  The cause is that hard-link placement (ENGINE-004 rule 15) changes the
+  cache files' ctime. The `checked` records' stamps of CACHE-001's metadata
+  check (`src/cache/local.cpp`, `checkFiles`/`updateStamps`) then stop
+  matching. The placed files are rehashed, and the whole artifact's record is
+  rewritten for each job that places from it. With about 21,000 files in the
+  install artifact and 4,400 jobs, that is quadratic.
+- **A cold full Meson prime hung.** Master, with the cache size check of
+  `local.cpp:308` taken out for priming, stopped at 0% CPU on a futex after
+  about 4,000 of 4,400 jobs and was killed after 3,542 s. A debugger couldn't
+  attach (ptrace_scope 1). The full CMake prime finished in 384 s.
