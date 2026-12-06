@@ -1191,6 +1191,12 @@ requirements:
       # oci.*) are staged as before.
       - kind: acceptance
         ref: tests/acceptance/resources_test.cpp#ResourcesTest.ENGINE005_S29_OnlyJobsThatHoldTheirCpusHaveAStagingDirectory
+      # What a compile gathers to stage, its candidate headers' contents
+      # and the files its sandbox shows (IDENT-002), is gathered once it
+      # has its CPUs too: a ready compile waiting for them holds none of it
+      # (engine::PeakStagingJobs).
+      - kind: acceptance
+        ref: tests/acceptance/resources_test.cpp#ResourcesTest.ENGINE005_S29_OnlyJobsThatHoldTheirCpusGatherTheirCandidates
       - kind: acceptance
         ref: tests/cli/main_test.cpp#CLI.ENGINE005_S17
       - kind: unit
