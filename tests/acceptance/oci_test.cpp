@@ -2874,7 +2874,8 @@ TEST_F(OciIndexTest, DOCKER002_S09_PullingAnIndexForSeveralPlatformsKeepsOneImag
     EXPECT_EQ(x.images[1].first, "linux/arm64");
     EXPECT_EQ(x.images[1].second.digest, arm64.digest());
     EXPECT_EQ(x.images[1].second.blob(digestOf(arm64.layer)), arm64.layer);
-    // Its digest is the index's.
+    // Its digest is that of the index Jolt writes of those images (here
+    // the same bytes as the registry's, which lists just these two).
     EXPECT_EQ(readFile(out("busybox/image/busybox.digest")), x.digest + "\n");
     EXPECT_EQ(x.digest, digestOf(x.blob(x.digest)));
     SessionOptions o;

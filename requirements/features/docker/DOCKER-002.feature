@@ -76,4 +76,4 @@ Feature: Pull a container image pinned by its digest with rule.oci.pull
   Scenario: Pulling an index for several platforms keeps one image per platform
     Given "busybox/jolt.build" holds a task "busybox" whose use block of rule.oci.pull sets the digest of the image index of "busybox:1.36" and "platforms = [\"linux/amd64\", \"linux/arm64\"]"
     When the user runs "jolt build busybox"
-    Then the image artifact of "busybox" holds an image index with the images for "linux/amd64" and "linux/arm64", and its digest is the index's digest
+    Then the image artifact of "busybox" holds an image index with the images for "linux/amd64" and "linux/arm64", and its digest is the digest of the index Jolt writes of those images, in the order platforms lists them, not the pinned digest of the registry's index
