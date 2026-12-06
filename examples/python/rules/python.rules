@@ -1,0 +1,52 @@
+# Generates include/app/version.h from its params with inline Python: no script
+# file, no command line to quote. The params are Python globals, version a
+# str and features a list.
+rule gen.version {
+  # The version, as major.minor.patch.
+  param version: string
+  # Each feature becomes a define HAVE_<FEATURE>.
+  param features: list<string> = []
+
+  job {
+    # The directory include/ is an output too, so that the headers
+    # artifact can name it as an include path.
+    outputs = ["include/", "include/app/version.h"]
+    run     = python {
+        major, minor, patch = (int(x) for x in version.split("."))
+        lines = [
+            "#pragma once",
+            f'#define VERSION "{version}"',
+            f"#define VERSION_NUMBER {major * 10000 + minor * 100 + patch}",
+        ]
+        lines += [f"#define HAVE_{f.upper()} 1" for f in features]
+        # task is the instance's full name, with its configuration.
+        lines.append(f'#define BUILT_BY "{task}"')
+        header = out / "include/app/version.h"
+        header.parent.mkdir(parents=True, exist_ok=True)
+        header.write_text("\n".join(lines) + "\n")
+    }
+  }
+  export headers {
+    files    = outputs(".h")
+    incpaths = outputs("include/")
+  }
+}
+
+# Writes manifest.json: the SHA-256 of each program of the dependencies'
+# bin artifacts, read through deps. The dict comprehension's braces are
+# Python's: they don't end the block.
+rule manifest {
+  job {
+    outputs = ["manifest.json"]
+    run     = python {
+        import hashlib, json
+        programs = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in deps.bin.program}
+        doc = {"task": task, "programs": programs}
+        (out / "manifest.json").write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n")
+        print(f"{len(programs)} program(s): {', '.join(sorted(programs))}")
+    }
+  }
+  export manifest {
+    files: list<path> = outputs(".json")
+  }
+}

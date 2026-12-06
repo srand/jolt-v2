@@ -30,4 +30,5 @@ in each example, which `.gitignore` ignores.
 | [protobuf](protobuf/README.md) | protobuf built from its release tarball with CMake, and a workspace rule that runs its `protoc`. |
 | [protobuf-rules](protobuf-rules/README.md) | `rule.protobuf.cxx`, `rule.protobuf.go` and `rule.protobuf.rust` (prost, and tonic for gRPC) with gRPC, generated only for the `.proto` files with a service, and a `.proto` import served by a dependency's `proto` artifact. |
 | [flatbuffers](flatbuffers/README.md) | `rule.flatbuffers.cxx`, `rule.flatbuffers.go` and `rule.flatbuffers.rust`, a Go module in a subdirectory, and C++ schemas that include a schema of a dependency's dependency. |
+| [python](python/README.md) | Job commands written in inline Python (`python { ... }`): a header generated from a rule's params and exported with its include directory, and a manifest of the dependencies' programs read through `deps`. |
 | [oci](oci/README.md) | `rule.oci.pull` pinned by digest, `rule.oci.build` from a Dockerfile, `rule.oci.push` after a build or a pull in one task, two pulls in one task, and a program run inside an image (`root = task <image>`). |
