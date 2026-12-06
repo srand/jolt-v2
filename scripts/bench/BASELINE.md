@@ -979,7 +979,11 @@ fresh local cache and no `.jolt`.
   `run` copied their candidates into a vector for the whole of the job,
   waiting included. `dsl::ValueList::Head()` gives the values before the
   shared tail, which `run` now reads as a span; a copy is left only for a
-  list that has both (none is made today).
+  list that has both (none is made today). Full `jolt inspect default`
+  doesn't change with it (two runs each: base 3,440 and 3,396 MiB, WP4
+  3,403 and 3,394 MiB): a lookup's copy lasts only as long as the lookup,
+  and instantiation sets the peak; the copy mattered for the compiles
+  waiting for their CPUs, which held it.
 - `engine::PeakStagingJobs()` counts the jobs of the process that hold
   that state at once; ENGINE-005 S29's new test
   (`ResourcesTest.ENGINE005_S29_OnlyJobsThatHoldTheirCpusGatherTheirCandidates`,
