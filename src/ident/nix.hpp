@@ -219,8 +219,9 @@ inline constexpr std::size_t NixDerivationsPerShell = 8;
 // terminal, login or nix-shell session and isn't compared before a kept
 // derivation path is used (DIST-005 rule 2): PWD, OLDPWD, SHLVL, _,
 // DISPLAY, WAYLAND_DISPLAY, WINDOWID, GPG_TTY, DBUS_SESSION_BUS_ADDRESS,
-// XDG_RUNTIME_DIR, those starting with TERM, SSH_ or XDG_SESSION_, and
-// NIX_BUILD_TOP, TMPDIR, TEMPDIR, TMP and TEMP.
+// XDG_RUNTIME_DIR, those starting with TERM, SSH_ or XDG_SESSION_,
+// NIX_BUILD_TOP, TMPDIR, TEMPDIR, TMP and TEMP, and systemd's
+// INVOCATION_ID and JOURNAL_STREAM.
 bool NixSessionVariable(std::string_view name);
 
 // The build's Nix environment, from the Nix shell jolt.workspace names

@@ -62,14 +62,14 @@ TEST(ENGINE006, S23_WorkThatOnlyCheckedWhatItKeptPrintsAtTheVerboseLevel) {
     work.Start("nix.prepare", "shell.nix");
     work.Start("toolchain.discover", "linux-amd64-gcc");
     work.Start("index", ".");
-    work.Start("fetch", "lib@linux-amd64-gcc cxx.compile a.o");
+    work.Start("download", "lib@linux-amd64-gcc cxx.compile a.o");
     auto lines = out.get();
     ASSERT_EQ(lines.size(), 4u);
     for (const auto& l : lines) EXPECT_EQ(l.level, 1) << l.text;
     EXPECT_TRUE(lines[0].text.starts_with("succeeded nix.prepare shell.nix: kept (")) << lines[0].text;
     EXPECT_TRUE(lines[1].text.starts_with("succeeded toolchain.discover linux-amd64-gcc: kept (")) << lines[1].text;
     EXPECT_TRUE(lines[2].text.starts_with("succeeded index . (")) << lines[2].text;
-    EXPECT_TRUE(lines[3].text.starts_with("succeeded fetch lib@linux-amd64-gcc cxx.compile a.o (")) << lines[3].text;
+    EXPECT_TRUE(lines[3].text.starts_with("succeeded download lib@linux-amd64-gcc cxx.compile a.o (")) << lines[3].text;
 }
 
 // A stage prints at the default level once it took the threshold; its time
@@ -104,19 +104,19 @@ TEST(ENGINE006, S27_FailedWorkPrintsItsLineAtEveryLevelFollowedByItsError) {
     Lines out;
     ClientWork work([&](const std::string& k, int l, const std::string& t) { out.add(k, l, t); });
     work.Start("nix.prepare", "shell.nix")->Fail();
-    work.Start("fetch", "lib@linux-amd64-gcc cxx.compile a.o")->Fail("lib@linux-amd64-gcc cxx.compile a.o: downloading failed: gone");
+    work.Start("download", "lib@linux-amd64-gcc cxx.compile a.o")->Fail("lib@linux-amd64-gcc cxx.compile a.o: downloading failed: gone");
     auto lines = out.get();
     ASSERT_EQ(lines.size(), 2u);
     EXPECT_EQ(lines[0].level, 0);
     EXPECT_TRUE(std::regex_match(lines[0].text, std::regex("failed nix\\.prepare shell\\.nix \\([0-9.]+ s\\)\n"))) << lines[0].text;
     EXPECT_EQ(lines[1].level, 0);
-    EXPECT_TRUE(std::regex_match(lines[1].text, std::regex("failed fetch lib@linux-amd64-gcc cxx\\.compile a\\.o \\([0-9.]+ s\\)\n"
+    EXPECT_TRUE(std::regex_match(lines[1].text, std::regex("failed download lib@linux-amd64-gcc cxx\\.compile a\\.o \\([0-9.]+ s\\)\n"
                                                            "lib@linux-amd64-gcc cxx\\.compile a\\.o: downloading failed: gone\n")))
         << lines[1].text;
 }
 
 // nix.prepare, index, toolchain.discover and image.unpack count as jobs:
-// running, succeeded or failed; stage, fetch and upload don't, but any work
+// running, succeeded or failed; stage, download and upload don't, but any work
 // running longest is named.
 TEST(ENGINE006, S28_OncePerBuildStepsCountAsJobsAndStagingDoesnt) {
     ClientWork work(nullptr);
@@ -142,7 +142,7 @@ TEST(ENGINE006, S28_OncePerBuildStepsCountAsJobsAndStagingDoesnt) {
     staging->Resume();
     EXPECT_EQ(work.Count().longest, "stage app");
     EXPECT_TRUE(ClientWork::CountsAsJob("image.unpack"));
-    for (const char* k : {"stage", "fetch", "upload"}) EXPECT_FALSE(ClientWork::CountsAsJob(k)) << k;
+    for (const char* k : {"stage", "download", "upload"}) EXPECT_FALSE(ClientWork::CountsAsJob(k)) << k;
 }
 
 // A Work made without a ClientWork reports nothing (a worker's executor).

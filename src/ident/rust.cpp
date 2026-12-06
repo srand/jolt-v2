@@ -50,6 +50,7 @@ RustInfo ParseRustcVersion(const std::string& text) {
 }
 
 std::variant<RustInfo, std::string> QueryRust(const std::string& exe, const EnvOverlay& env) {
+    CountToolchainDiscovery();
     OutputOptions o;
     o.env = env;
     o.with_stderr = true;
@@ -230,10 +231,74 @@ Digest RustJobIdentity(const Digest& rust, const std::string& target, const std:
     return id;
 }
 
+namespace {
+
+constexpr std::string_view rustHeader = "jolt rust toolchain 1";
+
+// QueryRust, kept in dir between runs (IDENT-003, DiscoverRust).
+std::variant<RustInfo, std::string> cachedQueryRust(const std::string& rustc, const std::string& cargo, const EnvOverlay& env,
+                                                    const std::string& dir, bool probe, bool* ran) {
+    auto query = [&] {
+        if (ran) *ran = true;
+        return QueryRust(rustc, env);
+    };
+    const std::string program = ProgramStamp();
+    if (dir.empty() || program.empty()) return query();
+    // rustup's proxies and cargo read RUSTUP_ and CARGO_ variables, rustc
+    // RUSTC_ and RUSTFLAGS (rule 2).
+    const std::string key = std::format("{}\nrust\n{}\n{}\n", program, rustc, cargo) +
+                            DiscoveryEnvironmentKey(&env, [](std::string_view n) { return n.starts_with("RUST") || n.starts_with("CARGO"); });
+    const std::string file = filepath::Join(dir, "toolchain-specs", Hex(HashBytes(key))).str();
+    std::optional<std::string> stamps;
+    if (!InNixStore(rustc) || !InNixStore(cargo) || !PathInStore(DiscoveryPath(&env))) {
+        stamps = DiscoveryFileStamp(rustc) + "\n" + DiscoveryFileStamp(cargo);
+    }
+    auto encode = [&](const RustInfo& r) {
+        std::string out;
+        for (std::string_view f : {rustHeader, std::string_view(Hex(HashBytes(key))), std::string_view(r.version), std::string_view(r.host),
+                                   std::string_view(r.sysroot)}) {
+            out += f;
+            out += '\0';
+        }
+        if (stamps) out += *stamps + '\0';
+        return out;
+    };
+    if (!probe) {
+        if (auto [data, err] = os::ReadFile(file); !err) {
+            std::string_view text = gopp::asStringView(data);
+            std::vector<std::string_view> fields;
+            for (std::size_t k = 0; k < text.size();) {
+                std::size_t end = text.find('\0', k);
+                if (end == std::string_view::npos) break;
+                fields.push_back(text.substr(k, end - k));
+                k = end + 1;
+            }
+            RustInfo r;
+            if (fields.size() >= 5) {
+                r.version = std::string(fields[2]);
+                r.host = std::string(fields[3]);
+                r.sysroot = std::string(fields[4]);
+            }
+            // One in the Nix store while its programs and sysroot exist
+            // (rule 3); any other while its stamps are as they were (rule 4).
+            if (!r.version.empty() && !r.host.empty() && !r.sysroot.empty() && encode(r) == text && isDirectory(r.sysroot) &&
+                (stamps || (isRegular(rustc) && isRegular(cargo)))) {
+                return r;
+            }
+        }
+    }
+    auto q = query();
+    if (auto* r = std::get_if<RustInfo>(&q)) WriteCacheFile(file, encode(*r));
+    return q;
+}
+
+}  // namespace
+
 std::variant<RustToolchain, std::string> DiscoverRust(const std::string& rustc_exe, const std::string& cargo_exe, WorkspaceIndex& index,
-                                                      const std::string& cache_dir, const EnvOverlay& env, const std::string& nix_store_path) {
+                                                      const std::string& cache_dir, const EnvOverlay& env, const std::string& nix_store_path,
+                                                      bool probe, bool* discovered) {
     RustToolchain t;
-    auto q = QueryRust(rustc_exe, env);
+    auto q = cachedQueryRust(rustc_exe, cargo_exe, env, cache_dir, probe, discovered);
     if (auto* e = std::get_if<std::string>(&q)) return *e;
     const RustInfo& info = std::get<RustInfo>(q);
     t.version = info.version;

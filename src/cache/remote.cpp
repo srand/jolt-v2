@@ -216,8 +216,8 @@ std::optional<Digest> SharedCache::Hold(const Digest& fingerprint, const std::st
 
 std::optional<Digest> SharedCache::download(const Digest& fingerprint, const std::string& job, const char* hit) {
     const std::string hex = ident::Hex(fingerprint);
-    // Reported as fetch <job> (ENGINE-006 rule 23).
-    auto end = work("fetch", job);
+    // Reported as download <job> (ENGINE-006 rule 23).
+    auto end = work("download", job);
     const std::string dir = scratch();
     const std::string files = gopp::filepath::Join(dir, "files").str();
     auto got = client_->DownloadArtifact(fingerprint, files);

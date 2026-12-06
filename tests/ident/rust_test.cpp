@@ -1,6 +1,7 @@
 // Unit tests of rust toolchain identities (RUST-001 rule 1, IDENT-001).
 #include "ident/rust.hpp"
 #include "ident/run.hpp"
+#include "sandbox/helper.hpp"
 
 #include <gtest/gtest.h>
 
@@ -300,4 +301,59 @@ TEST(RustTriples, RUST001_TriplesMatchWhateverTheirVendors) {
     EXPECT_FALSE(TriplesMatch("x86_64-apple-darwin", "x86_64-unknown-linux-gnu"));
     EXPECT_FALSE(TriplesMatch("", "x86_64-unknown-linux-gnu"));
     EXPECT_FALSE(TriplesMatch("x86_64-unknown-linux-gnu", ""));
+}
+
+// ---- IDENT-003: what rustc reports is kept between runs (S08), with the
+// fake rust toolchain of the test program.
+
+TEST(IDENT003, S08_ARustToolchainsDiscoveryIsKeptUntilProbed) {
+    auto [home, ok] = os::LookupEnv("HOME");
+    const std::string base = filepath::Join(ok ? home.view() : ".", ".cache", "jolt-tests", "rustkept-" + std::to_string(os::Getpid())).str();
+    (void)os::RemoveAll(base);
+    ASSERT_FALSE(os::MkdirAll(base + "/ws", 0777));
+    const std::string bin = jolt::testing::FakeRustToolchain(base + "/rust", {"x86_64-unknown-linux-gnu"});
+    const std::string rustc = bin + "/rustc", cargo = bin + "/cargo", cache = base + "/cache";
+    WorkspaceIndex index(base + "/ws", base + "/index");
+    const std::uint64_t before = ToolchainDiscoveries();
+    bool ran = false;
+    auto first = DiscoverRust(rustc, cargo, index, cache, {}, {}, false, &ran);
+    ASSERT_EQ(first.index(), 0u) << std::get<1>(first);
+    EXPECT_TRUE(ran);
+    EXPECT_EQ(ToolchainDiscoveries(), before + 1);
+    // Again, unchanged: rustc isn't run, and the toolchain is the same,
+    // identity included (rule 7).
+    ran = false;
+    auto again = DiscoverRust(rustc, cargo, index, cache, {}, {}, false, &ran);
+    ASSERT_EQ(again.index(), 0u) << std::get<1>(again);
+    EXPECT_FALSE(ran);
+    EXPECT_EQ(ToolchainDiscoveries(), before + 1) << "rustc ran again";
+    const auto& a = std::get<RustToolchain>(first);
+    const auto& b = std::get<RustToolchain>(again);
+    EXPECT_EQ(b.version, a.version);
+    EXPECT_EQ(b.host, a.host);
+    EXPECT_EQ(b.sysroot, a.sysroot);
+    EXPECT_EQ(b.rustc, a.rustc);
+    EXPECT_EQ(b.cargo, a.cargo);
+    EXPECT_EQ(b.identity, a.identity);
+    // --probe-toolchains runs it again, and keeps what it found (rule 6).
+    ran = false;
+    (void)DiscoverRust(rustc, cargo, index, cache, {}, {}, /*probe=*/true, &ran);
+    EXPECT_TRUE(ran);
+    EXPECT_EQ(ToolchainDiscoveries(), before + 2);
+    (void)DiscoverRust(rustc, cargo, index, cache);
+    EXPECT_EQ(ToolchainDiscoveries(), before + 2);
+    // cargo replaced by another file (rule 4): discovered again.
+    ASSERT_FALSE(os::Remove(cargo));
+    ASSERT_FALSE(os::WriteFile(cargo, "#!/bin/sh\n", 0755));
+    (void)DiscoverRust(rustc, cargo, index, cache);
+    EXPECT_EQ(ToolchainDiscoveries(), before + 3);
+    (void)DiscoverRust(rustc, cargo, index, cache);
+    EXPECT_EQ(ToolchainDiscoveries(), before + 3);
+    // Another value of a variable rustup reads is another key (rule 2).
+    (void)DiscoverRust(rustc, cargo, index, cache, {{"RUSTUP_TOOLCHAIN", "nightly"}});
+    EXPECT_EQ(ToolchainDiscoveries(), before + 4);
+    // Without a cache directory, nothing is kept.
+    (void)DiscoverRust(rustc, cargo, index, "");
+    EXPECT_EQ(ToolchainDiscoveries(), before + 5);
+    (void)os::RemoveAll(base);
 }

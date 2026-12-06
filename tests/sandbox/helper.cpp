@@ -1404,7 +1404,7 @@ std::string WithoutClientWork(const std::string& printed) {
         end = end == std::string::npos ? printed.size() : end + 1;
         const std::string line = printed.substr(at, end - at);
         at = end;
-        // A failed fetch's or upload's error follows its line.
+        // A failed download's or upload's error follows its line.
         if (dropError && !line.starts_with("succeeded ") && !line.starts_with("failed ")) {
             dropError = false;
             continue;
@@ -1413,10 +1413,10 @@ std::string WithoutClientWork(const std::string& printed) {
         bool work = false;
         for (const char* state : {"succeeded ", "failed "}) {
             if (!line.starts_with(state)) continue;
-            for (const char* kind : {"nix.prepare ", "index ", "toolchain.discover ", "image.unpack ", "stage ", "fetch ", "upload "}) {
+            for (const char* kind : {"nix.prepare ", "index ", "toolchain.discover ", "image.unpack ", "stage ", "download ", "upload "}) {
                 if (line.compare(std::strlen(state), std::strlen(kind), kind) == 0) {
                     work = true;
-                    dropError = std::string(state) == "failed " && (std::string(kind) == "fetch " || std::string(kind) == "upload ");
+                    dropError = std::string(state) == "failed " && (std::string(kind) == "download " || std::string(kind) == "upload ");
                 }
             }
         }

@@ -143,7 +143,8 @@ commit use the same files.
   `GPG_TTY`, `DBUS_SESSION_BUS_ADDRESS`, `XDG_RUNTIME_DIR` and those
   starting with `TERM`, `SSH_` or `XDG_SESSION_`; nor do those
   `nix-shell` sets for each session: `NIX_BUILD_TOP`, `TMPDIR`, `TEMPDIR`,
-  `TMP` and `TEMP`. Jolt keeps one evaluation for each environment, so
+  `TMP` and `TEMP`; nor do `INVOCATION_ID` and `JOURNAL_STREAM`, which
+  systemd sets for each unit or scope. Jolt keeps one evaluation for each environment, so
   that builds from a plain terminal and from inside `nix-shell`, whose
   environments differ, each reuse their own, up to 8 for each shell file;
   a ninth replaces the one used least recently. Not noticed: one of those

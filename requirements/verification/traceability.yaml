@@ -1230,6 +1230,8 @@ requirements:
       # toolchain's drivers ran rather than a kept discovery being used.
       - src/ident/nix.cpp
       - src/ident/fingerprint.cpp
+      - src/ident/go.cpp
+      - src/ident/rust.cpp
     evidence:
       - kind: acceptance
         ref: tests/acceptance/execute_test.cpp#ExecuteTest
@@ -1249,6 +1251,11 @@ requirements:
       # a failed Nix shell, and the summary's counts (S22, S23, S27, S28).
       - kind: acceptance
         ref: tests/acceptance/nix_shell_test.cpp#NixShellTest.ENGINE006
+      # Rule 23: toolchain.discover <configuration> go and rust.
+      - kind: acceptance
+        ref: tests/acceptance/go_test.cpp#GoTest.ENGINE006_TheGoToolchainsDiscoveryIsReportedAsAJob
+      - kind: acceptance
+        ref: tests/acceptance/rust_test.cpp#RustTest.IDENT003_S08_ARustToolchainsDiscoveryIsKeptToo
   - id: SANDBOX-002
     implementation:
       - src/sandbox/linux.cpp
@@ -1618,7 +1625,8 @@ requirements:
     # and a Nix toolchain's PATH): compared before the kept result is used,
     # any difference discovers again and replaces it (rule 5). go env's
     # GOROOT and version are kept the same way (DiscoverGo, with go's
-    # DiscoveryFileStamp). jolt build --probe-toolchains ignores what is
+    # DiscoveryFileStamp), and rustc's version, host and sysroot
+    # (DiscoverRust, with rustc's and cargo's DiscoveryFileStamp; S08). jolt build --probe-toolchains ignores what is
     # kept and keeps the new result (rule 6). Identities, and so
     # fingerprints, are computed from the spec either way (rule 7): the
     # acceptance tests find every job in the cache under its first
@@ -1631,6 +1639,8 @@ requirements:
       - src/ident/fingerprint.cpp
       - src/ident/go.hpp
       - src/ident/go.cpp
+      - src/ident/rust.hpp
+      - src/ident/rust.cpp
       - src/engine/execute.hpp
       - src/engine/execute.cpp
       - src/engine/session.hpp
@@ -1665,6 +1675,10 @@ requirements:
         ref: tests/ident/ident_test.cpp#IDENT001.TheToolchainSpecsKeyCoversWhatDiscoveryDependsOn
       - kind: unit
         ref: tests/ident/go_test.cpp#IDENT003
+      - kind: unit
+        ref: tests/ident/rust_test.cpp#IDENT003.S08_ARustToolchainsDiscoveryIsKeptUntilProbed
+      - kind: acceptance
+        ref: tests/acceptance/rust_test.cpp#RustTest.IDENT003_S08_ARustToolchainsDiscoveryIsKeptToo
   - id: DSL-012
     implementation:
       - src/dsl/rules.cpp
@@ -2694,6 +2708,10 @@ requirements:
         ref: tests/ident/nix_test.cpp#DIST005.S33_AnotherNixShellSessionReusesTheEvaluationOfTheFirst
       - kind: unit
         ref: tests/ident/nix_test.cpp#DIST005.S33_TheVariablesNixShellSetsForEachSessionAreLeftOut
+      - kind: integration
+        ref: tests/ident/nix_test.cpp#DIST005.S34_BuildingFromAnotherSystemdScopeReusesTheKeptEvaluation
+      - kind: unit
+        ref: tests/ident/nix_test.cpp#DIST005.S34_SystemdsPerScopeVariablesAreLeftOut
       - kind: integration
         ref: tests/ident/nix_test.cpp#DIST005.UpToEightEnvironmentsAreKeptForAShellFileAndTheLeastRecentlyUsedIsReplaced
       - kind: integration

@@ -526,7 +526,9 @@ bool NixSessionVariable(std::string_view name) {
         "PWD",     "OLDPWD",          "SHLVL", "_",      "DISPLAY", "WAYLAND_DISPLAY", "WINDOWID", "GPG_TTY", "DBUS_SESSION_BUS_ADDRESS",
         "XDG_RUNTIME_DIR",
         // Set by nix-shell for each session.
-        "NIX_BUILD_TOP", "TMPDIR", "TEMPDIR", "TMP", "TEMP"};
+        "NIX_BUILD_TOP", "TMPDIR", "TEMPDIR", "TMP", "TEMP",
+        // Set by systemd for each unit or scope (S34).
+        "INVOCATION_ID", "JOURNAL_STREAM"};
     return names.contains(name) || name.starts_with("TERM") || name.starts_with("SSH_") || name.starts_with("XDG_SESSION_");
 }
 

@@ -66,8 +66,11 @@ Digest GoNixIdentity(const std::string& version, const std::vector<std::string>&
 // toolchain's discovery is (IDENT-003): under this program, exe and the
 // variables go and the drivers read, with exe's inode number, size and
 // modification time for a go outside the Nix store; probe ignores what is
-// kept (jolt build --probe-toolchains).
+// kept (jolt build --probe-toolchains). discovered, if given, is set to
+// true when go env ran rather than what is kept being used (ENGINE-006
+// rule 23).
 std::variant<GoToolchain, std::string> DiscoverGo(const std::string& exe, WorkspaceIndex& index, const std::string& cache_dir,
-                                                  const EnvOverlay& env = {}, const std::string& nix_store_path = {}, bool probe = false);
+                                                  const EnvOverlay& env = {}, const std::string& nix_store_path = {}, bool probe = false,
+                                                  bool* discovered = nullptr);
 
 }  // namespace jolt::ident

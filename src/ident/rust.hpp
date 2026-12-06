@@ -113,9 +113,18 @@ Digest RustJobIdentity(const Digest& rust, const std::string& target, const std:
 // toolchain's store closure; nix_store_path is the PATH that finds
 // nix-store, and env is set over this process's environment when rustc
 // runs (a build's Nix environment, DIST-005).
+// What rustc reports (QueryRust) is kept in cache_dir between runs, as a
+// go toolchain's is (IDENT-003): under this program, rustc and cargo as
+// found and the variables rustc, rustup and cargo read, with the
+// DiscoveryFileStamp of rustc and cargo for a toolchain outside the Nix
+// store (rule 4), and for one in it while rustc, cargo and the sysroot
+// exist (rule 3); probe ignores what is kept (jolt build
+// --probe-toolchains). The identity is computed the same either way
+// (rule 7). discovered, if given, is set to true when rustc ran rather
+// than what is kept being used (ENGINE-006 rule 23).
 std::variant<RustToolchain, std::string> DiscoverRust(const std::string& rustc_exe, const std::string& cargo_exe, WorkspaceIndex& index,
                                                       const std::string& cache_dir, const EnvOverlay& env = {},
-                                                      const std::string& nix_store_path = {});
+                                                      const std::string& nix_store_path = {}, bool probe = false, bool* discovered = nullptr);
 
 // Whether two target triples match (RUST-001 rule 8): a C/C++ toolchain's
 // target, as its driver reports it, and rustc's host triple. They match

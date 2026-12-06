@@ -2058,7 +2058,7 @@ private:
         }
         o.local = cache_.get();
         o.print = [this](const std::string& text) { emit(0, text); };
-        // Its downloads and uploads, as fetch <job> and upload <job>
+        // Its downloads and uploads, as download <job> and upload <job>
         // (ENGINE-006 rule 23).
         o.work = [this](std::string kind, std::string job) -> std::function<void(bool, const std::string*)> {
             auto w = work_->Start(std::move(kind), std::move(job));

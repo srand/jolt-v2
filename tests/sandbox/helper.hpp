@@ -220,8 +220,8 @@ std::vector<std::string> FakeNixCalls(const std::string& file);
 
 // What jolt build printed without the lines of the client's own work
 // (ENGINE-006 rule 23): those whose kind, after their state, is
-// nix.prepare, index, toolchain.discover, image.unpack, stage, fetch or
-// upload, and the error that follows a failed fetch or upload's. For tests
+// nix.prepare, index, toolchain.discover, image.unpack, stage, download or
+// upload, and the error that follows a failed download or upload's. For tests
 // of what the jobs print.
 std::string WithoutClientWork(const std::string& printed);
 

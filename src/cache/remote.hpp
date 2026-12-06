@@ -45,7 +45,7 @@ struct SharedCacheOptions {
     std::function<void(const std::string&)> print;
     // Starts the download of an artifact a lookup hit, or an upload, which
     // the client reports as its own work (ENGINE-006 rule 23): its kind,
-    // "fetch" or "upload", and the job whose artifact it is. The returned
+    // "download" or "upload", and the job whose artifact it is. The returned
     // function ends it once, with whether it moved the artifact and, if it
     // failed, its error. Nothing is reported if unset.
     std::function<std::function<void(bool moved, const std::string* error)>(std::string kind, std::string job)> work;
@@ -141,11 +141,11 @@ private:
     std::optional<std::string> upload(const std::string& job, const Digest& fingerprint);
     void warn(const std::string& text);
     std::string scratch();
-    // Starts reporting a fetch or upload; the result ends it, if not empty.
+    // Starts reporting a download or upload; the result ends it, if not empty.
     std::function<void(bool, const std::string*)> work(std::string kind, const std::string& job) {
         return options_.work ? options_.work(std::move(kind), job) : nullptr;
     }
-    // Downloads a hit's artifact into the local cache, reported as fetch
+    // Downloads a hit's artifact into the local cache, reported as download
     // <job>: its manifest's root, or nothing if that failed.
     std::optional<Digest> download(const Digest& fingerprint, const std::string& job, const char* hit);
 

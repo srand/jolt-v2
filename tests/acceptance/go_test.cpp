@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <regex>
 #include <sstream>
 
 using namespace jolt::engine;
@@ -73,9 +74,11 @@ protected:
     void write(const std::string& rel, const std::string& text) {
         WriteFile(Join(ws, rel), text);
     }
+    int verbosity = 0;
     SessionResult run(std::vector<std::string> requests) {
         printed.clear();
         SessionOptions o;
+        o.verbosity = verbosity;
         o.cwd = ws;
         o.requests = std::move(requests);
         o.cache_dir = cache;
@@ -144,6 +147,23 @@ TEST_F(GoTest, SANDBOX001_S15_AGoJobCanReadItsToolchainsGoroot) {
     auto r = run({"svc"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_EQ(printed.find("sandbox"), std::string::npos) << printed;
+}
+
+// ENGINE-006 rule 23, IDENT-003: the go toolchain's discovery is reported
+// as toolchain.discover <configuration> go, at the default level when go
+// env ran; the next build keeps it, and says so at the verbose level.
+TEST_F(GoTest, ENGINE006_TheGoToolchainsDiscoveryIsReportedAsAJob) {
+    auto first = run({"svc"});
+    ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
+    EXPECT_NE(printed.find("succeeded toolchain.discover linux-amd64 go ("), std::string::npos) << printed;
+    verbosity = 1;
+    auto again = run({"svc"});
+    ASSERT_EQ(again.exit_code, 0) << errors(again) << printed;
+    EXPECT_TRUE(std::regex_search(printed, std::regex("(^|\n)succeeded toolchain\\.discover linux-amd64 go: kept \\([0-9.]+ s\\)\n"))) << printed;
+    verbosity = 0;
+    auto quiet = run({"svc"});
+    ASSERT_EQ(quiet.exit_code, 0) << errors(quiet) << printed;
+    EXPECT_EQ(printed.find("toolchain.discover"), std::string::npos) << printed;
 }
 
 TEST_F(GoTest, GO001_S02_EditingAGoSourceBuildsTheProgramAgain) {

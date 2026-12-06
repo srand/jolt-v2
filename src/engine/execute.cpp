@@ -454,6 +454,17 @@ std::variant<Executor::Toolchain, std::string> Executor::toolchain(const dsl::Co
 
 namespace {
 
+// Fails the client's work it is given when it goes, unless done is set:
+// work that returns early with an error (ENGINE-006 rule 23), whose error
+// is the job's or the build's.
+struct FailsUnlessDone {
+    Work& w;
+    bool done = false;
+    ~FailsUnlessDone() {
+        if (!done) w.Fail();
+    }
+};
+
 // A configuration's go or rust toolchain of this machine, or with --remote
 // the scheduler's choice (DIST-001): this machine's of the same kind, if it
 // has one, for what the client resolves itself, with the chosen identity.
@@ -501,6 +512,12 @@ std::variant<ident::GoToolchain, std::string> Executor::discoverGo(const dsl::Co
     }
     const dsl::Toolchain* named = c.GoToolchain();
     if (!named) return std::format("the configuration \"{}\" names no go toolchain", c.name);
+    // Reported as toolchain.discover <configuration> go (ENGINE-006 rule
+    // 23): at the default level only if go env ran, rather than a kept
+    // discovery being used (IDENT-003).
+    auto discovery = work("toolchain.discover", c.name + " go");
+    FailsUnlessDone failed{*discovery};
+    bool ran = false;
     // On the PATH of the build's Nix environment, or of this process
     // (IDENT-001 rule 15, DIST-005).
     auto exe = findProgram("go");
@@ -511,7 +528,8 @@ std::variant<ident::GoToolchain, std::string> Executor::discoverGo(const dsl::Co
         env = nix_->variables;
         nixPath = nix_->Variable("PATH").value_or("");
     }
-    auto found = ident::DiscoverGo(absoluteNormal(*exe), index_, cache_.Dir(), env, nixPath, probe_toolchains_);
+    auto found = ident::DiscoverGo(absoluteNormal(*exe), index_, cache_.Dir(), env, nixPath, probe_toolchains_, &ran);
+    if (ran) discovery->Did();
     if (auto* e = std::get_if<std::string>(&found)) return std::format("the configuration \"{}\" needs go: {}", c.name, *e);
     auto& g = std::get<ident::GoToolchain>(found);
     // Of the definition's version (DSL-023).
@@ -520,6 +538,7 @@ std::variant<ident::GoToolchain, std::string> Executor::discoverGo(const dsl::Co
                            "version {}",
                            c.name, named->name, named->version, g.exe, g.version);
     }
+    failed.done = true;
     return g;
 }
 
@@ -549,6 +568,12 @@ std::variant<ident::RustToolchain, std::string> Executor::discoverRust(const dsl
     }
     const dsl::Toolchain* named = c.RustToolchain();
     if (!named) return std::format("the configuration \"{}\" names no rust toolchain", c.name);
+    // Reported as toolchain.discover <configuration> rust (ENGINE-006 rule
+    // 23): at the default level only if rustc ran, rather than a kept
+    // discovery being used (IDENT-003).
+    auto discovery = work("toolchain.discover", c.name + " rust");
+    FailsUnlessDone failed{*discovery};
+    bool ran = false;
     // rustc and cargo on the PATH of the build's Nix environment, or of
     // this process (RUST-001, DIST-005).
     auto rustc = findProgram("rustc");
@@ -561,7 +586,8 @@ std::variant<ident::RustToolchain, std::string> Executor::discoverRust(const dsl
         env = nix_->variables;
         nixPath = nix_->Variable("PATH").value_or("");
     }
-    auto found = ident::DiscoverRust(absoluteNormal(*rustc), absoluteNormal(*cargo), index_, cache_.Dir(), env, nixPath);
+    auto found = ident::DiscoverRust(absoluteNormal(*rustc), absoluteNormal(*cargo), index_, cache_.Dir(), env, nixPath, probe_toolchains_, &ran);
+    if (ran) discovery->Did();
     if (auto* e = std::get_if<std::string>(&found)) return std::format("the configuration \"{}\" needs rust: {}", c.name, *e);
     auto& r = std::get<ident::RustToolchain>(found);
     // Of the definition's version (DSL-023).
@@ -570,6 +596,7 @@ std::variant<ident::RustToolchain, std::string> Executor::discoverRust(const dsl
                            "version {}",
                            c.name, named->name, named->version, r.rustc, r.version);
     }
+    failed.done = true;
     return r;
 }
 
@@ -1023,7 +1050,7 @@ std::variant<ident::GoToolchain, std::string> Executor::rootGoToolchain(const ds
     if (auto it = rootGoToolchains_.find(key); it != rootGoToolchains_.end()) return it->second;
     // Reported as a job of its own, which runs the image's drivers
     // (ENGINE-006 rule 23); its error is the job's.
-    auto discovery = work("toolchain.discover", std::format("{} in {}", c.name, r.fs.digest));
+    auto discovery = work("toolchain.discover", std::format("{} go in {}", c.name, r.fs.digest));
     discovery->Did();
     auto discover = [&]() -> std::variant<ident::GoToolchain, std::string> {
         // The definition the configuration names; a worker's configuration
@@ -1076,7 +1103,7 @@ std::variant<ident::RustToolchain, std::string> Executor::rootRustToolchain(cons
     if (auto it = rootRustToolchains_.find(key); it != rootRustToolchains_.end()) return it->second;
     // Reported as a job of its own, which runs the image's drivers
     // (ENGINE-006 rule 23); its error is the job's.
-    auto discovery = work("toolchain.discover", std::format("{} in {}", c.name, r.fs.digest));
+    auto discovery = work("toolchain.discover", std::format("{} rust in {}", c.name, r.fs.digest));
     discovery->Did();
     auto discover = [&]() -> std::variant<ident::RustToolchain, std::string> {
         // The definition the configuration names; a worker's configuration

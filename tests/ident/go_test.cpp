@@ -151,11 +151,15 @@ TEST(IDENT003, AGoToolchainsDiscoveryIsKeptUntilProbed) {
     const std::string go = exe->substr(0, exe->find('\n'));
     const std::string cache = base + "/cache";
     const std::uint64_t before = ToolchainDiscoveries();
-    auto first = DiscoverGo(go, index, cache);
+    bool ran = false;
+    auto first = DiscoverGo(go, index, cache, {}, {}, false, &ran);
     ASSERT_EQ(first.index(), 0u) << std::get<1>(first);
+    EXPECT_TRUE(ran);
     EXPECT_EQ(ToolchainDiscoveries(), before + 1);
-    auto again = DiscoverGo(go, index, cache);
+    ran = false;
+    auto again = DiscoverGo(go, index, cache, {}, {}, false, &ran);
     ASSERT_EQ(again.index(), 0u) << std::get<1>(again);
+    EXPECT_FALSE(ran);
     EXPECT_EQ(ToolchainDiscoveries(), before + 1) << "go env ran again";
     EXPECT_EQ(std::get<GoToolchain>(again).goroot, std::get<GoToolchain>(first).goroot);
     EXPECT_EQ(std::get<GoToolchain>(again).version, std::get<GoToolchain>(first).version);

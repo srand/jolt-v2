@@ -719,6 +719,29 @@ TEST(DIST005, S33_TheVariablesNixShellSetsForEachSessionAreLeftOut) {
     }
 }
 
+TEST(DIST005, S34_BuildingFromAnotherSystemdScopeReusesTheKeptEvaluation) {
+    if (auto why = noRecording()) GTEST_SKIP() << "can't record nix-instantiate's reads here: " << *why;
+    TempDir dir("dist005-s34");
+    auto plain = keptShell(dir.path, "FOO=bar\n");
+    auto inScope = [&](const std::string& id, const std::string& stream) {
+        NixShell s = plain;
+        std::erase_if(s.client, [](const auto& kv) { return kv.first == "INVOCATION_ID" || kv.first == "JOURNAL_STREAM"; });
+        s.client.emplace_back("INVOCATION_ID", id);
+        s.client.emplace_back("JOURNAL_STREAM", stream);
+        return s;
+    };
+    (void)discovered(inScope("a1", "8:100"));
+    EXPECT_EQ(callCount(plain), 2u);
+    (void)discovered(inScope("b2", "8:200"));
+    EXPECT_EQ(callCount(plain), 2u) << "nix-instantiate isn't run";
+    EXPECT_EQ(filesIn(NixDerivationDir(plain.cache_dir, plain.root + "/shell.nix")).size(), 1u);
+}
+
+TEST(DIST005, S34_SystemdsPerScopeVariablesAreLeftOut) {
+    for (const char* name : {"INVOCATION_ID", "JOURNAL_STREAM"}) EXPECT_TRUE(NixSessionVariable(name)) << name;
+    for (const char* name : {"INVOCATION", "JOURNAL_STREAMS", "SYSTEMD_EXEC_PID_X"}) EXPECT_FALSE(NixSessionVariable(name)) << name;
+}
+
 TEST(DIST005, UpToEightEnvironmentsAreKeptForAShellFileAndTheLeastRecentlyUsedIsReplaced) {
     if (auto why = noRecording()) GTEST_SKIP() << "can't record nix-instantiate's reads here: " << *why;
     TempDir dir("dist005-lru");

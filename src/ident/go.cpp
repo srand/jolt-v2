@@ -84,9 +84,13 @@ constexpr std::string_view goHeader = "jolt go toolchain 1";
 // and the variables go and the drivers read (rule 2); for a go outside the
 // Nix store, or found on a PATH outside it, with exe's DiscoveryFileStamp
 // (rule 4), and for one in it while exe exists (rule 3).
-std::variant<GoEnv, std::string> cachedQueryGo(const std::string& exe, const EnvOverlay& env, const std::string& dir, bool probe) {
+std::variant<GoEnv, std::string> cachedQueryGo(const std::string& exe, const EnvOverlay& env, const std::string& dir, bool probe, bool* ran) {
+    auto query = [&] {
+        if (ran) *ran = true;
+        return QueryGo(exe, env);
+    };
     const std::string program = ProgramStamp();
-    if (dir.empty() || program.empty()) return QueryGo(exe, env);
+    if (dir.empty() || program.empty()) return query();
     const std::string key = std::format("{}\ngo\n{}\n", program, exe) +
                             DiscoveryEnvironmentKey(&env, [](std::string_view n) { return n.starts_with("GO") || n.starts_with("CGO_"); });
     const std::string file = filepath::Join(dir, "toolchain-specs", Hex(HashBytes(key))).str();
@@ -119,7 +123,7 @@ std::variant<GoEnv, std::string> cachedQueryGo(const std::string& exe, const Env
             }
         }
     }
-    auto q = QueryGo(exe, env);
+    auto q = query();
     if (auto* g = std::get_if<GoEnv>(&q)) WriteCacheFile(file, encode(*g));
     return q;
 }
@@ -127,12 +131,12 @@ std::variant<GoEnv, std::string> cachedQueryGo(const std::string& exe, const Env
 }  // namespace
 
 std::variant<GoToolchain, std::string> DiscoverGo(const std::string& exe, WorkspaceIndex& index, const std::string& cache_dir, const EnvOverlay& env,
-                                                  const std::string& nix_store_path, bool probe) {
+                                                  const std::string& nix_store_path, bool probe, bool* discovered) {
     GoToolchain t;
     auto [real, err] = CanonicalPath(exe);
     if (err) return std::format("{} can't be resolved: {}", exe, ErrorMessage(err));
     t.exe = real;
-    auto q = cachedQueryGo(t.exe, env, cache_dir, probe);
+    auto q = cachedQueryGo(t.exe, env, cache_dir, probe, discovered);
     if (auto* e = std::get_if<std::string>(&q)) return *e;
     t.goroot = std::get<GoEnv>(q).goroot;
     t.version = std::get<GoEnv>(q).version;

@@ -64,10 +64,12 @@ What it prints:
   jobs of their own kinds, with a line in the same format when it ends:
   `nix.prepare <shell file>` (preparing the Nix environment),
   `index <workspace root>` (indexing the workspace, `.` when you build
-  from its root), `toolchain.discover <configuration>` (with
+  from its root), `toolchain.discover <configuration>` for a C/C++
+  toolchain, `toolchain.discover <configuration> go` and
+  `toolchain.discover <configuration> rust` (each with
   ` in <image digest>` for a toolchain in an image), `image.unpack
   <image digest> of <task>`, `stage <job>` (placing and checking a job's
-  dependency artifacts), and `fetch <job>` and `upload <job>` (an
+  dependency artifacts), and `download <job>` and `upload <job>` (an
   artifact downloaded from or uploaded to the shared cache), such as
   `succeeded nix.prepare shell.nix (1.6 s)`. At this level such a line is
   printed only when the work did more than check what Jolt kept: when

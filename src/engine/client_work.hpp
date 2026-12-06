@@ -1,6 +1,6 @@
 // The client's own work that isn't a job's command, reported as jobs of its
 // own kinds (ENGINE-006 rules 23 and 24): nix.prepare, index,
-// toolchain.discover, image.unpack, stage, fetch and upload. Each prints a
+// toolchain.discover, image.unpack, stage, download and upload. Each prints a
 // line in the format of a job's when it ends, "<state> <kind> <name>
 // (<time>)", at the default level when it did more than check what it
 // kept, and at the verbose level otherwise; nix.prepare, index,
@@ -98,7 +98,7 @@ public:
     Counts Count() const;
 
     // Whether work of a kind counts as a job: nix.prepare, index,
-    // toolchain.discover and image.unpack do; stage, fetch and upload are
+    // toolchain.discover and image.unpack do; stage, download and upload are
     // part of the job they serve.
     static bool CountsAsJob(const std::string& kind);
 

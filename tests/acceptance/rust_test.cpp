@@ -11,6 +11,7 @@
 // x86_64-unknown-linux-gnu-gcc, and its g++; elsewhere they use gcc.
 #include "acceptance/compose.hpp"
 #include "engine/session.hpp"
+#include "ident/fingerprint.hpp"
 #include "ident/run.hpp"
 #include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
@@ -29,6 +30,7 @@
 
 #include <algorithm>
 #include <map>
+#include <regex>
 
 using namespace jolt::engine;
 using namespace jolt::testing;
@@ -254,9 +256,11 @@ protected:
         return IsDir(Join(*sysroot, "lib/rustlib/" + target + "/lib"));
     }
     void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
+    int verbosity = 0;
     SessionResult run(std::vector<std::string> requests) {
         printed.clear();
         SessionOptions o;
+        o.verbosity = verbosity;
         o.cwd = ws;
         o.requests = std::move(requests);
         o.cache_dir = cache;
@@ -342,6 +346,28 @@ TEST_F(RustTest, RUST001_S01_ARustBinaryIsBuiltAndPublishedAsTheTasksProgram) {
     std::replace(line.begin(), line.end(), '\n', ' ');
     EXPECT_NE(line.find("-- build --offline --locked --release --target x86_64-unknown-linux-gnu --bin tool"), std::string::npos) << cmd;
     EXPECT_EQ(runProgram(out("tool/bin/tool")), "hello\n");
+}
+
+// IDENT-003 rule 1 and S08, ENGINE-006 rule 23: the rust toolchain's
+// discovery is reported as toolchain.discover <configuration> rust, at the
+// default level when rustc ran; the next build keeps it, and says so at the
+// verbose level.
+TEST_F(RustTest, IDENT003_S08_ARustToolchainsDiscoveryIsKeptToo) {
+    auto first = run({"tool"});
+    ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
+    EXPECT_NE(printed.find("succeeded toolchain.discover linux-amd64 rust ("), std::string::npos) << printed;
+    const std::uint64_t before = jolt::ident::ToolchainDiscoveries();
+    verbosity = 1;
+    auto again = run({"tool"});
+    ASSERT_EQ(again.exit_code, 0) << errors(again) << printed;
+    EXPECT_EQ(jolt::ident::ToolchainDiscoveries(), before) << "a driver ran to discover a toolchain:\n" << printed;
+    EXPECT_TRUE(std::regex_search(printed, std::regex("(^|\n)succeeded toolchain\\.discover linux-amd64 rust: kept \\([0-9.]+ s\\)\n"))) << printed;
+    // The same toolchain identity: nothing runs again (rule 7).
+    EXPECT_TRUE(ran(again).empty()) << printed;
+    verbosity = 0;
+    auto quiet = run({"tool"});
+    ASSERT_EQ(quiet.exit_code, 0) << errors(quiet) << printed;
+    EXPECT_EQ(printed.find("toolchain.discover"), std::string::npos) << printed;
 }
 
 TEST_F(RustTest, RUST001_S02_EditingARustSourceBuildsTheBinaryAgain) {
