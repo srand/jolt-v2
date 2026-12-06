@@ -244,3 +244,42 @@ TEST(ENGINE003, TheBuildEndsOnlyOnceItsJobsCallbacksHaveRun) {
     b.Run();
     EXPECT_TRUE(done);
 }
+
+TEST(ENGINE003, JobsMadeReadyTogetherStartInTheOrderTheyWereAdded) {
+    // Starting the jobs that a finished job makes ready looks only at those
+    // jobs (a large build has tens of thousands), and starts them in the
+    // order they were added.
+    Build b;
+    std::atomic<bool> release{false};
+    JobId first = b.Add(job("first", [&](JobContext&) {
+        while (!release.load()) sleepMs(1);
+        return JobError{};
+    }));
+    std::vector<JobId> ids;
+    for (int k = 0; k < 200; ++k) ids.push_back(b.Add(job("after" + std::to_string(k), {}, {first})));
+    for (int k = 0; k < 200; ++k) b.Add(job("free" + std::to_string(k)));
+    release = true;
+    Report r = b.Run();
+    EXPECT_TRUE(r.succeeded);
+    EXPECT_EQ(r.succeeded_jobs, 401u);
+    auto jobs = b.Jobs();
+    for (std::size_t k = 1; k < ids.size(); ++k) EXPECT_LT(jobs[ids[k - 1]].started, jobs[ids[k]].started);
+}
+
+TEST(ENGINE003, JobsWaitingWhenTheBuildStopsNeverStart) {
+    std::atomic<bool> release{false};
+    // The dependency finishes only after the build stopped.
+    Build b(Options{.keep_going = false, .on_stop = [&] { release = true; }, .on_finish = {}});
+    JobId first = b.Add(job("first", [&](JobContext&) {
+        while (!release.load()) sleepMs(1);
+        return JobError{};
+    }));
+    b.Add(job("after", [](JobContext&) {
+        ADD_FAILURE() << "after must never run";
+        return JobError{};
+    }, {first}));
+    b.Add(job("fails", [](JobContext&) { return JobError{"boom"}; }));
+    Report r = b.Run();
+    EXPECT_FALSE(r.succeeded);
+    EXPECT_EQ(stateOf(b, "after"), State::cancelled);
+}

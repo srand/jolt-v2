@@ -2,6 +2,7 @@
 
 #include <gopp/runtime.hpp>
 
+#include <algorithm>
 #include <exception>
 
 namespace jolt::engine {
@@ -56,15 +57,28 @@ JobId Build::Add(JobSpec spec) {
     if (doomed) {
         cancelLocked(id);
     } else if (jobs_[id]->waiting == 0) {
-        jobs_[id]->info.state = State::ready;
+        readyLocked(*jobs_[id]);
         startReadyLocked();
     }
     changed_.Broadcast();
     return id;
 }
 
+void Build::readyLocked(Job& job) {
+    job.info.state = State::ready;
+    ready_.push_back(job.info.id);
+}
+
+// Starts the jobs made ready, in the order they were added. A job that
+// isn't ready any more (cancelled) is passed over; so is one that may not
+// run after the build stopped, which stays ready, as stopping never ends.
 void Build::startReadyLocked() {
-    for (auto& job : jobs_) {
+    if (ready_.empty()) return;
+    std::vector<JobId> ready;
+    ready.swap(ready_);
+    std::sort(ready.begin(), ready.end());
+    for (JobId r : ready) {
+        auto& job = jobs_[r];
         if (job->info.state != State::ready) continue;
         if (stopped_ && !job->spec.runs_after_stop) continue;
         job->info.state = State::running;
@@ -150,7 +164,7 @@ bool Build::finishLocked(JobId id, JobError err) {
             } else if (to != id && target.info.state == State::cancelled) {
                 cancelLocked(d);
             } else if (dep.info.state == State::pending && --dep.waiting == 0) {
-                dep.info.state = State::ready;
+                readyLocked(dep);
             }
         }
         startReadyLocked();

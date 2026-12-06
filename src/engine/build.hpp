@@ -126,7 +126,12 @@ private:
     std::size_t active_ = 0;  // staging or running, or finishing: their callbacks still to run
     std::size_t seq_ = 0;     // the build's event sequence
     bool stopped_ = false;    // a job failed, without keep_going
+    // The jobs made ready since jobs were last started, so that starting
+    // them looks only at them, not at every job of the build: a large
+    // build adds and finishes tens of thousands of jobs.
+    std::vector<JobId> ready_;
 
+    void readyLocked(Job& job);
     void startReadyLocked();
     void handOver(JobId from, JobId to);
     JobId targetLocked(JobId id) const;  // a succeeded job's hand-over target, followed to the end
