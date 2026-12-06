@@ -206,3 +206,22 @@ Feature: Show build progress and the output of jobs, and keep their logs
     Then the summary's count of succeeded jobs includes nix.prepare and index once each and the 4 jobs that ran commands
     And no stage line counts toward it
 
+  @ENGINE-006-S29
+  Scenario: A download shows a transfer line while it runs
+    Given a task "boost.src" whose rule.http.get downloads "boost_1_86_0.tar.gz" of 141 MB at about 12 MB/s
+    When the user runs "jolt build boost.src" in a terminal
+    Then while it downloads, the line above the status line starts with "↓ boost.src http.get boost_1_86_0.tar.gz", has a bar, a percentage, the bytes done of "141 MB" and a rate in MB/s
+    And when the download ends that line goes, and the job's line "succeeded boost.src http.get boost_1_86_0.tar.gz (<time>)" is printed above the status line
+
+  @ENGINE-006-S30
+  Scenario: At most 4 transfer lines are shown
+    Given 6 tasks whose rule.http.get downloads run at the same time
+    When the user runs "jolt build" in a terminal
+    Then the 4 downloads that started first have transfer lines, followed by the line "and 2 more transfers", above the status line
+
+  @ENGINE-006-S31
+  Scenario: No transfer line is printed when stdout isn't a terminal
+    Given a task "boost.src" whose rule.http.get downloads "boost_1_86_0.tar.gz"
+    When the user runs "jolt build boost.src" with stdout redirected to a file
+    Then the file has no line starting with "↓" or "↑"
+
