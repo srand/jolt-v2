@@ -9,7 +9,7 @@
 // uses it, and a worker (DIST-002) can.
 //
 //     auto shared = cache::SharedCache::Open(options);  // never fails: problems are warnings
-//     if (shared->Fetch(fp)) ...                        // a hit, now in the local cache
+//     if (shared->Fetch(fp, "lib/compile")) ...         // a hit, now in the local cache
 //     shared->Upload("lib/compile", fp);                // in the background
 //     shared->Finish();                                 // waits for uploads, releases holds
 #pragma once
@@ -43,10 +43,12 @@ struct SharedCacheOptions {
     // One line for the user, ending with "\n": warnings, and that the cache
     // is reachable again (ENGINE-006). Called from any fiber.
     std::function<void(const std::string&)> print;
-    // Starts a lookup, fetch or upload under a name for the user, which
-    // ends when the returned token goes; the client names it once it has
-    // run for a while (ENGINE-006). Nothing if unset.
-    std::function<std::shared_ptr<void>(std::string)> activity;
+    // Starts the download of an artifact a lookup hit, or an upload, which
+    // the client reports as its own work (ENGINE-006 rule 23): its kind,
+    // "fetch" or "upload", and the job whose artifact it is. The returned
+    // function ends it once, with whether it moved the artifact and, if it
+    // failed, its error. Nothing is reported if unset.
+    std::function<std::function<void(bool moved, const std::string* error)>(std::string kind, std::string job)> work;
     // CACHE-002's timeout and retry delay, and domain/README.md's renewal
     // interval of holds; shorter in tests.
     std::chrono::milliseconds timeout{10000};
@@ -69,8 +71,9 @@ public:
     // downloaded into the local cache, under its hold, which is then
     // released. A miss if the cache is unreachable, doesn't hold it, or the
     // download fails; a download that fails for another reason than
-    // unreachability is logged through debug.
-    bool Fetch(const Digest& fingerprint);
+    // unreachability is logged through debug. job names the download
+    // (SharedCacheOptions::work).
+    bool Fetch(const Digest& fingerprint, const std::string& job);
 
     // With --remote (DIST-001): looks up the artifact under the build id,
     // which holds it in the shared cache until the build ends, and
@@ -78,8 +81,8 @@ public:
     // of its tree in the shared cache (DIST-003) if the shared cache holds
     // it and the download succeeded; nothing for a miss, an unreachable
     // cache or a failed download. An artifact only the local cache holds is
-    // a miss.
-    std::optional<Digest> Hold(const Digest& fingerprint);
+    // a miss. job names the download, as for Fetch.
+    std::optional<Digest> Hold(const Digest& fingerprint, const std::string& job);
 
     // Keeps renewing the build's holds until Finish, even before a lookup
     // has hit: with --remote, they also protect the workspace objects the
@@ -138,7 +141,13 @@ private:
     std::optional<std::string> upload(const std::string& job, const Digest& fingerprint);
     void warn(const std::string& text);
     std::string scratch();
-    std::shared_ptr<void> activity(std::string what) { return options_.activity ? options_.activity(std::move(what)) : nullptr; }
+    // Starts reporting a fetch or upload; the result ends it, if not empty.
+    std::function<void(bool, const std::string*)> work(std::string kind, const std::string& job) {
+        return options_.work ? options_.work(std::move(kind), job) : nullptr;
+    }
+    // Downloads a hit's artifact into the local cache, reported as fetch
+    // <job>: its manifest's root, or nothing if that failed.
+    std::optional<Digest> download(const Digest& fingerprint, const std::string& job, const char* hit);
 
     SharedCacheOptions options_;
     BuildId build_{};

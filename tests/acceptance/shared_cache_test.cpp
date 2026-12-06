@@ -177,7 +177,7 @@ TEST_F(SharedCacheTest, CACHE002_S01_AnArtifactUploadedByCIIsAHitForADeveloper) 
 
     auto r2 = build(dev, {"gen"}, server->Token(Role::developer));
     ASSERT_EQ(r2.exit_code, 0) << errors(r2) << dev.printed;
-    EXPECT_EQ(dev.printed.find("succeeded"), std::string::npos) << "no job executes:\n" << dev.printed;
+    EXPECT_EQ(WithoutClientWork(dev.printed).find("succeeded"), std::string::npos) << "no job executes:\n" << dev.printed;
     EXPECT_EQ(dev.printed.find("warning"), std::string::npos) << dev.printed;
     // The requested artifact (count.txt; out.txt isn't needed once its
     // reader hits, ENGINE-004), into the developer's local cache too.
@@ -210,7 +210,7 @@ rule rootfs {
 
     auto r2 = build(dev, {"rootfs"}, server->Token(Role::developer));
     ASSERT_EQ(r2.exit_code, 0) << errors(r2) << dev.printed;
-    EXPECT_EQ(dev.printed.find("succeeded"), std::string::npos) << "downloaded, not run:\n" << dev.printed;
+    EXPECT_EQ(WithoutClientWork(dev.printed).find("succeeded"), std::string::npos) << "downloaded, not run:\n" << dev.printed;
     std::string sh = Join(dev.ws, ".jolt/out/linux-amd64-gcc/rootfs/fs/bin/sh");
     ASSERT_TRUE(IsSymlink(sh)) << sh;
     EXPECT_EQ(Readlink(sh), std::string("busybox"));
@@ -244,7 +244,7 @@ rule rootfs {
 
     auto r2 = build(dev, {"rootfs"}, server->Token(Role::developer));
     ASSERT_EQ(r2.exit_code, 0) << errors(r2) << dev.printed;
-    EXPECT_EQ(dev.printed.find("succeeded"), std::string::npos) << "downloaded, not run:\n" << dev.printed;
+    EXPECT_EQ(WithoutClientWork(dev.printed).find("succeeded"), std::string::npos) << "downloaded, not run:\n" << dev.printed;
     std::string fsDir = Join(dev.ws, ".jolt/out/linux-amd64-gcc/rootfs/fs");
     for (const char* d : {"tmp", "usr/lib"}) {
         EXPECT_TRUE(LstatIsDir(Join(fsDir, d))) << d;
@@ -323,7 +323,7 @@ TEST_F(SharedCacheTest, CACHE002_S13_AFileCorruptedInTheSharedCachesStorageIsReb
     ASSERT_EQ(r2.exit_code, 0) << errors(r2) << dev.printed;
     // count.txt is built again, from out.txt, which is intact and a hit.
     EXPECT_NE(dev.printed.find("succeeded gen@linux-amd64-gcc job count.txt"), std::string::npos) << dev.printed;
-    EXPECT_EQ(dev.printed.find("job out.txt"), std::string::npos) << dev.printed;
+    EXPECT_EQ(WithoutClientWork(dev.printed).find("job out.txt"), std::string::npos) << dev.printed;
     EXPECT_EQ(read(Join(dev.ws, ".jolt/out/linux-amd64-gcc/gen/out/count.txt")), "2\n");
     EXPECT_EQ(dev.printed.find("warning"), std::string::npos) << dev.printed;
 }
@@ -420,7 +420,7 @@ TEST_F(SharedCacheTest, CACHE002_S01_CompilesHitThroughTheSharedCachesIncludeRec
     EXPECT_NE(ci.printed.find("cxx.compile"), std::string::npos) << ci.printed;
     auto r2 = build(dev, {"base"}, server->Token(Role::developer));
     ASSERT_EQ(r2.exit_code, 0) << errors(r2) << dev.printed;
-    EXPECT_EQ(dev.printed.find("succeeded"), std::string::npos) << "no job executes:\n" << dev.printed;
+    EXPECT_EQ(WithoutClientWork(dev.printed).find("succeeded"), std::string::npos) << "no job executes:\n" << dev.printed;
     EXPECT_EQ(dev.printed.find("warning"), std::string::npos) << dev.printed;
 }
 

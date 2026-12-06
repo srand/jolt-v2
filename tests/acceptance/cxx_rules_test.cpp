@@ -991,5 +991,5 @@ TEST_F(CxxRulesTest, ENGINE010_S04_AnOutputNoJobDeclaresIsAnError) {
     EXPECT_EQ(r.exit_code, 1);
     EXPECT_NE(errors(r).find("\"lib@linux-amd64-gcc\""), std::string::npos) << errors(r);
     EXPECT_NE(errors(r).find("\"src/nosuch.cpp.o\""), std::string::npos) << errors(r);
-    EXPECT_EQ(printed.find("succeeded"), std::string::npos) << printed;
+    EXPECT_EQ(WithoutClientWork(printed).find("succeeded"), std::string::npos) << printed;
 }

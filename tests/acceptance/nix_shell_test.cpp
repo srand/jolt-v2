@@ -18,6 +18,8 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <format>
+#include <regex>
 #include <sstream>
 
 
@@ -87,9 +89,13 @@ protected:
         env.emplace_back("PATH", path);
         return env;
     }
+    int verbosity = 0;
+    std::function<void(const BuildStatus&)> status;  // the status line's, if set (ENGINE-006)
     SessionResult run(const std::vector<std::string>& requests, const Env& env, const std::string& cache) {
         printed.clear();
         SessionOptions o;
+        o.verbosity = verbosity;
+        o.status = status;
         o.cwd = ws;
         o.requests = requests;
         o.cache_dir = cache;
@@ -219,8 +225,10 @@ TEST_F(NixShellTest, DIST005_S17_ANixShellThatCantBeBuiltFailsTheBuildBeforeItSt
     EXPECT_NE(e.find("\"shell.nix\""), std::string::npos) << e;
     EXPECT_NE(e.find("nix-shell exited with status 1: error: undefined variable 'nonexistent-package' at shell.nix:1:40"), std::string::npos) << e;
     EXPECT_EQ(e.find("second line"), std::string::npos) << e;
-    // No job ran.
+    // No job ran: only nix.prepare's line is printed, as failed
+    // (ENGINE-006 rule 23).
     EXPECT_EQ(printed.find("succeeded"), std::string::npos) << printed;
+    EXPECT_TRUE(printed.starts_with("failed nix.prepare shell.nix (")) << printed;
     EXPECT_FALSE(Exists(Join(ws, ".jolt/out/linux-amd64-gcc/t")));
 }
 
@@ -235,9 +243,8 @@ TEST_F(NixShellTest, DIST005_AFailingNixShellHidesWhatTheRecipesDiscoveryFound) 
     write("broken/jolt.build", "task broken {\n");
     printed.clear();
     SessionOptions o;
-    // Only jobs print: the client's slower work isn't named however
-    // loaded the machine is (ENGINE-006).
-    o.activity_after = std::chrono::hours(1);
+    // No stage line, however loaded the machine is (ENGINE-006).
+    o.stage_after = std::chrono::hours(1);
     o.cwd = ws;
     o.requests = {"t"};
     o.cache_dir = Join(base, "cache");
@@ -249,7 +256,8 @@ TEST_F(NixShellTest, DIST005_AFailingNixShellHidesWhatTheRecipesDiscoveryFound) 
     EXPECT_EQ(r.exit_code, 2) << errors(r) << printed;
     ASSERT_EQ(r.errors.size(), 1u) << errors(r);
     EXPECT_NE(r.errors[0].find("nix-shell exited with status 1"), std::string::npos) << errors(r);
-    EXPECT_EQ(printed, "");
+    // nix.prepare's line only (ENGINE-006 rule 23).
+    EXPECT_TRUE(std::regex_match(printed, std::regex("failed nix\\.prepare shell\\.nix \\([0-9.]+ s\\)\n"))) << printed;
     // Nor a log: the build never started.
     EXPECT_FALSE(Exists(Join(ws, ".jolt/log")));
 }
@@ -411,4 +419,134 @@ rule greet {
             }
         }
     }
+}
+
+// ---- The client's own work reported as jobs (ENGINE-006 rules 23, 24)
+
+namespace {
+
+// The lines of text that start with prefix.
+std::vector<std::string> linesStarting(const std::string& text, const std::string& prefix) {
+    std::vector<std::string> out;
+    std::istringstream in(text);
+    for (std::string line; std::getline(in, line);) {
+        if (line.starts_with(prefix)) out.push_back(line);
+    }
+    return out;
+}
+
+// Whether this machine can record what nix-instantiate reads, which keeps
+// its derivation path (DIST-005 rule 2).
+bool recordsNixInstantiate() {
+    return jolt::sandbox::RunRecording(jolt::testing::HelperProgram(), {jolt::testing::helperArg, "exit", "", "", "0"}, "/",
+                                       {{"PATH", std::string(gopp::os::Getenv("PATH").view())}}, [](const auto&) {})
+        .recorded;
+}
+
+}  // namespace
+
+TEST_F(NixShellTest, ENGINE006_S22_PreparingTheNixEnvironmentIsReportedAsAJob) {
+    jtprog(Join(base, "shell/bin"), "shell");
+    write("shell.nix", "PATH=" + Join(base, "shell/bin") + ":" + processPath() + "\n");
+    workspace("  nix { shell = \"shell.nix\" }\n");
+    write("build/rules/test.rules", whichRules);
+    write("t/jolt.build", "task t {\n  use rule.which\n}\n");
+    write("u/jolt.build", "task u {\n  use rule.which\n}\n");
+    const Env env = client("", fake + ":" + processPath());
+    auto first = run({"t"}, env, Join(base, "cache"));
+    ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
+    // shell.nix edited since: nix-instantiate and nix-shell run, and its
+    // line comes before the first job's, at the default level.
+    write("shell.nix", "VERSION=2\nPATH=" + Join(base, "shell/bin") + ":" + processPath() + "\n");
+    auto r = run({"u"}, env, Join(base, "cache"));
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    std::smatch m;
+    ASSERT_TRUE(std::regex_search(printed, m, std::regex("(^|\n)succeeded nix\\.prepare shell\\.nix \\([0-9]+\\.[0-9] s\\)\n"))) << printed;
+    const auto job = printed.find("succeeded u@linux-amd64-gcc job which.txt (");
+    ASSERT_NE(job, std::string::npos) << printed;
+    EXPECT_LT(static_cast<std::size_t>(m.position(0)), job) << printed;
+    // No line ends with "...".
+    EXPECT_EQ(printed.find("...\n"), std::string::npos) << printed;
+    // And it is in jolt.log.
+    std::string id = readFile(Join(ws, ".jolt/log/latest"));
+    id.erase(id.find_last_not_of('\n') + 1);
+    EXPECT_NE(readFile(Join(ws, ".jolt/log", id, "jolt.log")).find("succeeded nix.prepare shell.nix ("), std::string::npos);
+}
+
+TEST_F(NixShellTest, ENGINE006_S23_WorkThatOnlyChecksWhatItKeptPrintsNoLineAtTheDefaultLevel) {
+    if (!recordsNixInstantiate()) GTEST_SKIP() << "nix-instantiate's reads can't be recorded here: it runs on every build";
+    jtprog(Join(base, "shell/bin"), "shell");
+    write("shell.nix", "PATH=" + Join(base, "shell/bin") + ":" + processPath() + "\n");
+    workspace("  nix { shell = \"shell.nix\" }\n");
+    write("build/rules/test.rules", whichRules);
+    write("t/jolt.build", "task t {\n  use rule.which\n}\n");
+    MkdirAll(Join(base, "store"));
+    Env env = client("", fake + ":" + processPath());
+    env.emplace_back("JOLT_FAKE_NIX_STORE", Join(base, "store"));
+    auto first = run({"t"}, env, Join(base, "cache"));
+    ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
+    EXPECT_EQ(linesStarting(printed, "succeeded nix.prepare shell.nix (").size(), 1u) << printed;
+    // Unchanged: what is kept is used.
+    auto again = run({"t"}, env, Join(base, "cache"));
+    ASSERT_EQ(again.exit_code, 0) << errors(again) << printed;
+    EXPECT_EQ(printed.find("nix.prepare"), std::string::npos) << printed;
+    EXPECT_EQ(printed.find("toolchain.discover"), std::string::npos) << printed;
+    verbosity = 1;
+    auto verbose = run({"t"}, env, Join(base, "cache"));
+    ASSERT_EQ(verbose.exit_code, 0) << errors(verbose) << printed;
+    EXPECT_TRUE(std::regex_search(printed, std::regex("(^|\n)succeeded nix\\.prepare shell\\.nix: kept \\([0-9.]+ s\\)\n"))) << printed;
+    // A toolchain discovered, if any was, was kept too.
+    for (const auto& line : linesStarting(printed, "succeeded toolchain.discover ")) EXPECT_NE(line.find(": kept ("), std::string::npos) << line;
+}
+
+TEST_F(NixShellTest, ENGINE006_S27_ANixShellThatCantBePreparedFailsAsAJob) {
+    write("shell.nix", "fail-instantiate syntax error, unexpected ID at shell.nix:1:5\n");
+    workspace("  nix { shell = \"shell.nix\" }\n");
+    write("build/rules/test.rules", whichRules);
+    write("t/jolt.build", "task t {\n  use rule.which\n}\n");
+    auto r = run({"t"}, client("", fake + ":" + processPath()), Join(base, "cache"));
+    EXPECT_EQ(r.exit_code, 2) << errors(r) << printed;
+    // Its line, at the default level, then its error: the build's only one.
+    EXPECT_TRUE(std::regex_match(printed, std::regex("failed nix\\.prepare shell\\.nix \\([0-9.]+ s\\)\n"))) << printed;
+    ASSERT_EQ(r.errors.size(), 1u) << errors(r);
+    EXPECT_NE(r.errors[0].find("nix-instantiate exited with status 1: error: syntax error, unexpected ID at shell.nix:1:5"), std::string::npos)
+        << errors(r);
+    // The build failed before any job of t ran.
+    EXPECT_EQ(calls(), std::vector<std::string>{"nix-instantiate"});
+    EXPECT_FALSE(Exists(Join(ws, ".jolt/out/linux-amd64-gcc/t")));
+    for (const auto& j : r.jobs) EXPECT_NE(j.kind, "job") << j.name;
+}
+
+TEST_F(NixShellTest, ENGINE006_S28_TheClientsOncePerBuildStepsCountAsJobsAndStagingDoesnt) {
+    jtprog(Join(base, "shell/bin"), "shell");
+    write("shell.nix", "PATH=" + Join(base, "shell/bin") + ":" + processPath() + "\n");
+    workspace("  nix { shell = \"shell.nix\" }\n");
+    write("build/rules/test.rules", whichRules);
+    // Three compiles and an archive, each a job that runs a command.
+    for (const char* t : {"c1", "c2", "c3"}) write(std::format("{}/jolt.build", t), std::format("task {} {{\n  use rule.which\n}}\n", t));
+    write("lib/jolt.build", "task lib {\n  requires = [c1, c2, c3]\n  use rule.which\n}\n");
+    verbosity = 1;
+    std::optional<BuildStatus> last;
+    status = [&](const BuildStatus& s) { last = s; };
+    auto r = run({"c1", "c2", "c3", "lib"}, client("", fake + ":" + processPath()), Join(base, "cache"));
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    std::size_t jobs = 0;
+    for (const char* t : {"c1", "c2", "c3", "lib"}) jobs += linesStarting(printed, std::format("succeeded {}@linux-amd64-gcc job which.txt (", t)).size();
+    EXPECT_EQ(jobs, 4u) << printed;
+    EXPECT_EQ(linesStarting(printed, "succeeded nix.prepare shell.nix (").size(), 1u) << printed;
+    EXPECT_EQ(linesStarting(printed, "succeeded index . (").size(), 1u) << printed;
+    EXPECT_EQ(linesStarting(printed, "succeeded stage ").size(), 4u) << printed;
+    // Any toolchain discovered counts too.
+    const std::size_t discovered = linesStarting(printed, "succeeded toolchain.discover ").size();
+    // The status line's last count: the 4 jobs, nix.prepare and index, and
+    // no stage.
+    ASSERT_TRUE(last);
+    EXPECT_EQ(last->succeeded, 4u + 2u + discovered) << printed;
+    EXPECT_EQ(last->running, 0u);
+    // The build's summary counts the build's jobs and those steps.
+    std::size_t succeeded = 0;
+    for (const auto& j : r.jobs) {
+        if (j.state == State::succeeded) ++succeeded;
+    }
+    EXPECT_EQ(r.report.succeeded_jobs, succeeded + 2u + discovered);
 }

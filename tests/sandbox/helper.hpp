@@ -218,6 +218,13 @@ std::vector<std::pair<std::string, std::string>> EnvironmentWithPath(const std::
 // The programs <file>.calls names, in order, one per call (see above).
 std::vector<std::string> FakeNixCalls(const std::string& file);
 
+// What jolt build printed without the lines of the client's own work
+// (ENGINE-006 rule 23): those whose kind, after their state, is
+// nix.prepare, index, toolchain.discover, image.unpack, stage, fetch or
+// upload, and the error that follows a failed fetch or upload's. For tests
+// of what the jobs print.
+std::string WithoutClientWork(const std::string& printed);
+
 // Files and paths for the tests, through go++'s os and path/filepath
 // (ADR-0021). Paths are std::string. Like the std::filesystem calls with an
 // error_code they replace, they ignore the errors a test doesn't check:

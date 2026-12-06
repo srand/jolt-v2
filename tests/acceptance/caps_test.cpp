@@ -90,9 +90,8 @@ config linux-amd64-gcc {
         printed.clear();
         SessionOptions o;
         o.keep_going = keep_going;
-        // Only jobs print: the client's slower work isn't named however
-        // loaded the machine is (ENGINE-006).
-        o.activity_after = std::chrono::hours(1);
+        // No stage line, however loaded the machine is (ENGINE-006).
+        o.stage_after = std::chrono::hours(1);
         o.cwd = ws;
         o.requests = std::move(requests);
         o.cache_dir = cache;
@@ -190,7 +189,7 @@ TEST_F(CapsTest, SANDBOX004_S04_GrantingTheCapabilityChangesTheJobsFingerprint) 
     EXPECT_EQ(read(Join(ws, ".jolt/out/linux-amd64-gcc/app.image/image/layer.txt")), "layer");
     // Unchanged, it is found in the cache.
     ASSERT_EQ(run({"app.image"}).exit_code, 0);
-    EXPECT_EQ(printed, "");
+    EXPECT_EQ(WithoutClientWork(printed), "");
     // With use caps.network it isn't, and runs.
     write("app/jolt.build", "task app.image {\n  use rule.image {\n    use caps.network\n  }\n}\n");
     r = run({"app.image"});
@@ -232,7 +231,7 @@ TEST_F(CapsTest, SANDBOX009_S03_GrantingCapsSandboxChangesTheJobsFingerprint) {
     write("verify/jolt.build", "task verify {\n  use rule.selftest.run\n}\n");
     ASSERT_EQ(run({"verify"}).exit_code, 0) << printed;
     ASSERT_EQ(run({"verify"}).exit_code, 0);
-    EXPECT_EQ(printed, "");
+    EXPECT_EQ(WithoutClientWork(printed), "");
     write("verify/jolt.build", "task verify {\n  use rule.selftest.run { use caps.sandbox }\n}\n");
     auto r = run({"verify"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
@@ -245,7 +244,7 @@ TEST_F(CapsTest, SANDBOX004_S05_AJobWithNetworkAccessIsCachedLikeAnyOther) {
     ASSERT_EQ(server->Connections(), 1);
     auto r = run({"web"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
-    EXPECT_EQ(printed, "") << "a cache hit prints nothing (ENGINE-006)";
+    EXPECT_EQ(WithoutClientWork(printed), "") << "a cache hit prints nothing (ENGINE-006)";
     EXPECT_EQ(server->Connections(), 1) << "the cached job doesn't reach the network";
     EXPECT_EQ(read(Join(ws, ".jolt/out/linux-amd64-gcc/web/registry/registry.txt")), "hello\n");
 }

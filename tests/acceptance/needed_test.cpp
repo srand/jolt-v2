@@ -99,17 +99,18 @@ config linux-amd64-gcc {
         return ReadFile(p);
     }
     int verbosity = 0;
-    std::optional<std::chrono::milliseconds> activityAfter;  // ENGINE-006; 1 s if unset
+    std::optional<std::chrono::milliseconds> stageAfter;  // ENGINE-006; 1 s if unset
+    std::string cwd;  // where jolt build runs; ws if empty
     std::optional<std::chrono::steady_clock::time_point> started;  // when jolt build started, if not now
     SessionResult run(std::vector<std::string> requests, bool force = false, std::string salt = {}) {
         printed.clear();
         SessionOptions o;
         o.started = started;
         o.verbosity = verbosity;
-        o.activity_after = activityAfter;
+        o.stage_after = stageAfter;
         o.force = force;
         o.salt = std::move(salt);
-        o.cwd = ws;
+        o.cwd = cwd.empty() ? ws : cwd;
         o.requests = std::move(requests);
         o.cache_dir = cache;
         o.run_jobs = true;
@@ -1304,49 +1305,47 @@ TEST_F(NeededTest, SANDBOX001_S17_ALargeDependencyArtifactIsStagedWithoutAFilePe
     }
 }
 
-TEST_F(NeededTest, ENGINE006_S22_WorkOfTheClientThatTakesLongerThanTheThresholdIsNamedWhileItRuns) {
-    activityAfter = std::chrono::milliseconds(0);
+// Indexing the workspace is reported as the job index <workspace root>
+// (ENGINE-006 rule 23): at the default level when it hashed a file, as the
+// first build of a workspace does, before the jobs' lines and in jolt.log.
+TEST_F(NeededTest, ENGINE006_IndexingTheWorkspaceIsReportedAsAJob) {
     auto r = run({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
-    auto named = printed.find("indexing the workspace...\n");
-    ASSERT_NE(named, std::string::npos) << printed;
-    EXPECT_LT(named, printed.find("succeeded " + libCompile)) << printed;
-    EXPECT_TRUE(std::regex_search(printed, std::regex("\nindexing the workspace: done in [0-9.]+ s\n"))) << printed;
+    std::smatch m;
+    ASSERT_TRUE(std::regex_search(printed, m, std::regex("(^|\n)succeeded index \\. \\([0-9]+\\.[0-9] s\\)\n"))) << printed;
+    EXPECT_LT(static_cast<std::size_t>(m.position(0)), printed.find("succeeded " + libCompile)) << printed;
+    EXPECT_EQ(printed.find("...\n"), std::string::npos) << printed;
     std::string id = slurp(Join(ws, ".jolt/log/latest"));
     id.erase(id.find_last_not_of('\n') + 1);
-    EXPECT_NE(slurp(Join(ws, ".jolt/log", id, "jolt.log")).find("indexing the workspace..."), std::string::npos);
+    EXPECT_NE(slurp(Join(ws, ".jolt/log", id, "jolt.log")).find("succeeded index . ("), std::string::npos);
+    // Named relative to the current directory; at the verbose level it has
+    // a line whether or not it hashed a file.
+    cwd = Join(ws, "app");
+    verbosity = 1;
+    r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_TRUE(std::regex_search(printed, std::regex("(^|\n)succeeded index \\.\\. \\([0-9.]+ s\\)\n"))) << printed;
 }
 
-// With the default threshold of a second, work that takes less isn't
-// named. Whether the client's work takes less than a second depends on the
-// machine's load, so the test checks the work it names instead: each named
-// piece ran for at least a second, which its "done in" line shows. On an
-// idle machine nothing is named at all.
-TEST_F(NeededTest, ENGINE006_S23_WorkOfTheClientThatTakesLessThanASecondIsntNamed) {
+TEST_F(NeededTest, ENGINE006_S24_StagingAJobForLongerThanASecondIsReportedAsAJob) {
+    // Every stage takes at least no time: each is printed at the default level.
+    stageAfter = std::chrono::milliseconds(0);
     auto r = run({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
-    std::size_t at = 0;
-    for (std::size_t named = printed.find("...\n"); named != std::string::npos; named = printed.find("...\n", at)) {
-        const std::size_t start = printed.rfind('\n', named) == std::string::npos ? 0 : printed.rfind('\n', named) + 1;
-        const std::string what = printed.substr(start, named - start);
-        at = named + 4;
-        const std::string done = "\n" + what + ": done in ";
-        const std::size_t d = printed.find(done, named);
-        ASSERT_NE(d, std::string::npos) << what << "\n" << printed;
-        EXPECT_GE(std::stod(printed.substr(d + done.size())), 1.0) << what << "\n" << printed;
-    }
-}
-
-TEST_F(NeededTest, ENGINE006_S24_StagingAJobForLongerThanASecondIsNamed) {
-    activityAfter = std::chrono::milliseconds(0);
-    auto r = run({"app"});
+    std::smatch m;
+    ASSERT_TRUE(std::regex_search(printed, m, std::regex("(^|\n)succeeded stage app@linux-amd64-gcc job app \\([0-9]+\\.[0-9] s\\)\n"))) << printed;
+    EXPECT_LT(static_cast<std::size_t>(m.position(0)), printed.find("succeeded " + appLink + " (")) << printed;
+    EXPECT_EQ(printed.find("...\n"), std::string::npos) << printed;
+    // A stage shorter than the threshold has a line at the verbose level
+    // only.
+    stageAfter = std::chrono::hours(1);
+    r = run({"app"}, /*force=*/true);
     ASSERT_EQ(r.exit_code, 0) << errors(r);
-    auto named = printed.find("staging " + appLink + "...\n");
-    ASSERT_NE(named, std::string::npos) << printed;
-    auto done = printed.find("staging " + appLink + ": done in ");
-    ASSERT_NE(done, std::string::npos) << printed;
-    EXPECT_LT(named, done);
-    EXPECT_LT(done, printed.find("succeeded " + appLink)) << printed;
+    EXPECT_EQ(printed.find("stage "), std::string::npos) << printed;
+    verbosity = 1;
+    r = run({"app"}, /*force=*/true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_NE(printed.find("succeeded stage " + appLink + " ("), std::string::npos) << printed;
 }
 
 TEST_F(NeededTest, ENGINE006_S25_AtTheVerboseLevelAJobsLineHasItsStagingTime) {

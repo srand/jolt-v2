@@ -1396,6 +1396,35 @@ std::vector<std::pair<std::string, std::string>> EnvironmentWithPath(const std::
 
 std::vector<std::string> FakeNixCalls(const std::string& file) { return ReadLines(file + ".calls"); }
 
+std::string WithoutClientWork(const std::string& printed) {
+    std::string out;
+    bool dropError = false;
+    for (std::size_t at = 0; at < printed.size();) {
+        std::size_t end = printed.find('\n', at);
+        end = end == std::string::npos ? printed.size() : end + 1;
+        const std::string line = printed.substr(at, end - at);
+        at = end;
+        // A failed fetch's or upload's error follows its line.
+        if (dropError && !line.starts_with("succeeded ") && !line.starts_with("failed ")) {
+            dropError = false;
+            continue;
+        }
+        dropError = false;
+        bool work = false;
+        for (const char* state : {"succeeded ", "failed "}) {
+            if (!line.starts_with(state)) continue;
+            for (const char* kind : {"nix.prepare ", "index ", "toolchain.discover ", "image.unpack ", "stage ", "fetch ", "upload "}) {
+                if (line.compare(std::strlen(state), std::strlen(kind), kind) == 0) {
+                    work = true;
+                    dropError = std::string(state) == "failed " && (std::string(kind) == "fetch " || std::string(kind) == "upload ");
+                }
+            }
+        }
+        if (!work) out += line;
+    }
+    return out;
+}
+
 // Files and paths (helper.hpp).
 
 std::string Dir(std::string_view path) { return std::string(filepath::Dir(path).view()); }

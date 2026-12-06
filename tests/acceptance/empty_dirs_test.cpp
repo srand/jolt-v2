@@ -96,9 +96,8 @@ config linux-amd64-gcc {
     SessionResult run(std::vector<std::string> requests) {
         printed.clear();
         SessionOptions o;
-        // Only jobs print: the client's slower work isn't named however
-        // loaded the machine is (ENGINE-006).
-        o.activity_after = std::chrono::hours(1);
+        // No stage line, however loaded the machine is (ENGINE-006).
+        o.stage_after = std::chrono::hours(1);
         o.cwd = ws;
         o.requests = std::move(requests);
         o.cache_dir = cache;
@@ -146,7 +145,7 @@ TEST_F(EmptyDirsTest, CACHE005_S01_AFullyCachedBuildPlacesTheEmptyDirectoriesAga
     RemoveAll(Join(ws, ".jolt/out"));
     auto r = run({"rootfs"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
-    EXPECT_EQ(printed, "");
+    EXPECT_EQ(WithoutClientWork(printed), "");
     EXPECT_TRUE(emptyDir(Join(out("rootfs", "fs"), "tmp")));
     EXPECT_TRUE(emptyDir(Join(out("rootfs", "fs"), "usr/lib")));
 }

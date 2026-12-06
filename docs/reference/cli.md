@@ -60,16 +60,30 @@ What it prints:
   the job's output if it printed any (always, for a failed job). Output of
   one job is never interleaved with another's. Cache hits print nothing.
   On a terminal, a status line at the bottom counts succeeded, cached,
-  running, waiting and failed jobs. Work of the client itself that takes
-  longer than a second is named while it runs and again with its time when
-  it ends, such as `indexing the workspace...` and
-  `indexing the workspace: done in 3.2 s`: indexing the workspace,
-  preparing the Nix environment, discovering a toolchain, staging a job
-  (placing and checking its dependency artifacts), and looking up,
-  fetching or uploading artifacts in the shared cache.
+  running, waiting and failed jobs. The client's own work is reported as
+  jobs of their own kinds, with a line in the same format when it ends:
+  `nix.prepare <shell file>` (preparing the Nix environment),
+  `index <workspace root>` (indexing the workspace, `.` when you build
+  from its root), `toolchain.discover <configuration>` (with
+  ` in <image digest>` for a toolchain in an image), `image.unpack
+  <image digest> of <task>`, `stage <job>` (placing and checking a job's
+  dependency artifacts), and `fetch <job>` and `upload <job>` (an
+  artifact downloaded from or uploaded to the shared cache), such as
+  `succeeded nix.prepare shell.nix (1.6 s)`. At this level such a line is
+  printed only when the work did more than check what Jolt kept: when
+  `nix-instantiate` or `nix-shell` ran, a toolchain's drivers ran, a file
+  was hashed, an image was unpacked, an artifact was downloaded or
+  uploaded, or a job was staging for a second or more. Work that fails
+  prints `failed <kind> <name> (<time>)` at every level, followed by its
+  error. `nix.prepare`, `index`, `toolchain.discover` and `image.unpack`
+  count as jobs in the status line and in a failed build's counts; a job
+  being staged counts as waiting.
 - **Verbose** (`-v`): each job that ran a command also says how long it
   was staging, on the machine that ran it, such as
   `succeeded lib@linux-amd64-gcc cxx.compile a.cpp.o (1.0 s, staged in 3.2 s)`;
+  every line of the client's own work, `nix.prepare` and
+  `toolchain.discover` ending their name with `: kept` when they used
+  what was kept, such as `succeeded nix.prepare shell.nix: kept (0.0 s)`;
   also a line for each job that discovers, parses,
   instantiates, looks up (ending in `: hit` or `: miss`) or fetches, and,
   when the build starts, the scheduler, shared cache and `ca` it uses, each

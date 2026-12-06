@@ -190,6 +190,9 @@ struct NixShell {
     // Called with lines for jolt.log: whether the kept derivation path was
     // used, and if not, why nix-instantiate ran.
     std::function<void(const std::string&)> debug;
+    // Called when nix-instantiate or nix-shell is about to run, rather than
+    // what is kept being used (ENGINE-006 rule 23).
+    std::function<void()> ran;
 };
 
 // The file of the local cache directory that keeps the variables dumped

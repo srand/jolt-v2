@@ -101,9 +101,8 @@ config linux-amd64-gcc {
     }
     SessionOptions options(std::vector<std::string> requests) {
         SessionOptions o;
-        // Only jobs print: the client's slower work isn't named however
-        // loaded the machine is (ENGINE-006).
-        o.activity_after = std::chrono::hours(1);
+        // No stage line, however loaded the machine is (ENGINE-006).
+        o.stage_after = std::chrono::hours(1);
         o.cwd = ws;
         o.requests = std::move(requests);
         o.cache_dir = cache;
@@ -309,7 +308,7 @@ TEST_F(MachineCapsTest, SANDBOX006_TheDevicesPathIsntFingerprinted) {
     machine("machine { devices { board1 = \"" + b.slave + "\" } }\n");
     auto r = run({"fw.test"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_EQ(printed, "") << "found in the cache";
+    EXPECT_EQ(WithoutClientWork(printed), "") << "found in the cache";
 }
 
 TEST_F(MachineCapsTest, SANDBOX006_S05_TheMachineFileSetsTheMachinesCpuLimit) {
@@ -437,7 +436,7 @@ TEST_F(MachineCapsTest, SANDBOX007_S03_AMissingSecretFailsTheBuildBeforeItStarts
     EXPECT_NE(e.find("JOLT_SECRET_SIGNING_KEY"), std::string::npos) << e;
     EXPECT_NE(e.find("secrets_dir"), std::string::npos) << e;
     // No job ran.
-    EXPECT_EQ(printed.find("succeeded"), std::string::npos) << printed;
+    EXPECT_EQ(WithoutClientWork(printed).find("succeeded"), std::string::npos) << printed;
     EXPECT_EQ(printed.find("failed app.signed"), std::string::npos) << printed;
     EXPECT_FALSE(Exists(out("app.signed", "sig.txt")));
 }
@@ -451,7 +450,7 @@ TEST_F(MachineCapsTest, SANDBOX007_S04_ChangingTheSecretsValueDoesntChangeTheFin
     secret("another-value");
     auto r = run({"app.signed"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_EQ(printed, "") << "found in the cache";
+    EXPECT_EQ(WithoutClientWork(printed), "") << "found in the cache";
     ASSERT_EQ(r.instances.size(), first.instances.size());
     EXPECT_EQ(r.instances.at(0).fingerprints, first.instances.at(0).fingerprints);
 }

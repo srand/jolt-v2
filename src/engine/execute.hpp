@@ -4,7 +4,7 @@
 
 #include "cache/local.hpp"
 #include "cmake/native.hpp"
-#include "engine/activity.hpp"
+#include "engine/client_work.hpp"
 #include "engine/cpus.hpp"
 #include "engine/machine.hpp"
 #include "engine/shared_map.hpp"
@@ -316,10 +316,10 @@ public:
     // machine with no devices or secrets directory, and this process's
     // environment, if unset.
     void SetMachine(std::shared_ptr<const Machine> m) { machine_ = std::move(m); }
-    // Names its work that isn't a job once it has run for a while:
-    // discovering a toolchain, indexing the workspace and staging a job
-    // (ENGINE-006); nothing if unset.
-    void SetActivities(StartActivity start) { activity_ = std::move(start); }
+    // Reports its work that isn't a job's command as jobs of their own
+    // kinds: toolchain.discover, image.unpack and stage (ENGINE-006); not
+    // reported if unset.
+    void SetWork(StartWork start) { work_ = std::move(start); }
     // Where the line of a job that executed commands goes, as it reads at
     // the default level and at the verbose level, which adds its staging
     // time (ENGINE-006); to print, at the default level, if unset.
@@ -530,9 +530,11 @@ private:
     HostLookup hosts_;
     std::function<void(const std::string&)> print_;
     std::function<void(const std::string&)> debug_;  // the debug level's lines (ENGINE-006)
-    StartActivity activity_;                          // ENGINE-006
+    StartWork work_;                                  // ENGINE-006
     std::function<void(const std::string&, const std::string&)> job_lines_;
-    std::shared_ptr<void> activity(std::string what) { return activity_ ? activity_(std::move(what)) : nullptr; }
+    std::shared_ptr<Work> work(std::string kind, std::string name) {
+        return work_ ? work_(std::move(kind), std::move(name)) : std::make_shared<Work>();
+    }
     ident::WorkspaceIndex index_;  // the hashes of input, header, host program and library files
     bool save_index_ = true;
     download::Options http_;

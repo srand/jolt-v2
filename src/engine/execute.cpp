@@ -581,8 +581,13 @@ std::vector<std::string> CxxDriverCandidates(const dsl::Toolchain& t) {
 }
 
 std::variant<Executor::Toolchain, std::string> Executor::discoverToolchain(const dsl::Config& c) {
-    auto discovering = activity(std::format("discovering the toolchain of {}", c.name));  // ENGINE-006
     std::variant<Toolchain, std::string> result;
+    // Reported as a job of its own (ENGINE-006 rule 23), unless the
+    // toolchain is given rather than discovered (DIST-001): at the default
+    // level only if the drivers ran, rather than a kept discovery being
+    // used (IDENT-003).
+    std::shared_ptr<Work> discovering;
+    bool ran = false;
     const dsl::Toolchain* named = c.CxxToolchain();
     std::string kind = named ? named->kind : std::string();
     if (!named) {
@@ -592,6 +597,7 @@ std::variant<Executor::Toolchain, std::string> Executor::discoverToolchain(const
     } else {
         std::optional<std::variant<ident::ToolchainSpec, std::string>> given;
         if (toolchainLookup_) given = toolchainLookup_(c);
+        if (!given) discovering = work("toolchain.discover", c.name);
         // The definition's C driver, if it names one (DSL-023).
         const std::string cc = named->cc;
         // Its C++ driver: the definition's, or the kind's on PATH, of the
@@ -608,9 +614,9 @@ std::variant<Executor::Toolchain, std::string> Executor::discoverToolchain(const
             if (nix_ && nixVariables_) {
                 auto exe = findProgram(drivers[k]);
                 if (!exe) found = std::format("{}: the compiler isn't found", drivers[k]);
-                else found = ident::CachedDiscoverGnuToolchain(kind, absoluteNormal(*exe), &nix_->variables, cc, cache_.Dir(), probe_toolchains_);
+                else found = ident::CachedDiscoverGnuToolchain(kind, absoluteNormal(*exe), &nix_->variables, cc, cache_.Dir(), probe_toolchains_, &ran);
             } else {
-                found = ident::CachedDiscoverGnuToolchain(kind, drivers[k], nullptr, cc, cache_.Dir(), probe_toolchains_);
+                found = ident::CachedDiscoverGnuToolchain(kind, drivers[k], nullptr, cc, cache_.Dir(), probe_toolchains_, &ran);
             }
             if (auto* s = std::get_if<ident::ToolchainSpec>(&found); s && !dsl::ToolchainVersionMatches(named->version, s->version)) {
                 if (!other) other = std::format("{} is version {}", s->cxx, s->version);
@@ -655,6 +661,11 @@ std::variant<Executor::Toolchain, std::string> Executor::discoverToolchain(const
                 result = std::move(t);
             }
         }
+    }
+    if (discovering) {
+        if (ran) discovering->Did();
+        // Its error is the job's or the build's (ENGINE-003).
+        if (std::holds_alternative<std::string>(result)) discovering->Fail();
     }
     return result;
 }
@@ -761,7 +772,17 @@ std::variant<std::shared_ptr<const Executor::Root>, std::monostate, std::string>
         // place once its directory is renamed into place.
         std::lock_guard one(*once);
         if (isDirectory(dir)) continue;
-        auto unpacking = activity(std::format("unpacking the image {} of {}", digest, image.task));  // ENGINE-006
+        // Reported as a job of its own (ENGINE-006 rule 23), which failed
+        // unless the image is placed; its error is the job's.
+        auto unpacking = work("image.unpack", std::format("{} of {}", digest, image.task));
+        unpacking->Did();
+        struct Unplaced {
+            Work& w;
+            bool placed = false;
+            ~Unplaced() {
+                if (!placed) w.Fail();
+            }
+        } unplaced{*unpacking};
         if (auto e = cache_.Check(hex, archive)) return std::format("{}: the image of its root task \"{}\": {}", req.name, image.task, *e);
         // Unpacked beside the cache's other partial data, which is removed
         // if this process dies (CACHE-001), then renamed into place.
@@ -776,6 +797,7 @@ std::variant<std::shared_ptr<const Executor::Root>, std::monostate, std::string>
             return std::format("{}: can't place the image of its root task \"{}\" at {}", req.name, image.task, dir);
         }
         placed = true;
+        unplaced.placed = true;
     }
 }
 
@@ -883,7 +905,10 @@ std::variant<Executor::Toolchain, std::string> Executor::rootToolchain(const dsl
         std::lock_guard lock(mu_);
         if (auto it = rootToolchains_.find(key); it != rootToolchains_.end()) return it->second;
     }
-    auto activityLine = activity(std::format("discovering the toolchain of {} in the image {}", c.name, r.fs.digest));  // ENGINE-006
+    // Reported as a job of its own, which runs the image's drivers
+    // (ENGINE-006 rule 23); its error is the job's.
+    auto discovery = work("toolchain.discover", std::format("{} in {}", c.name, r.fs.digest));
+    discovery->Did();
     auto discover = [&]() -> std::variant<Toolchain, std::string> {
         const std::string where = std::format("the image {} of the configuration \"{}\"", r.fs.digest, c.name);
         Toolchain t;
@@ -986,6 +1011,7 @@ std::variant<Executor::Toolchain, std::string> Executor::rootToolchain(const dsl
         return t;
     };
     auto result = discover();
+    if (std::holds_alternative<std::string>(result)) discovery->Fail();
     std::lock_guard lock(mu_);
     rootToolchains_.emplace(key, result);
     return result;
@@ -995,7 +1021,10 @@ std::variant<ident::GoToolchain, std::string> Executor::rootGoToolchain(const ds
     const std::string key = c.name + "\n" + r.fs.digest;
     std::lock_guard discovering(goMu_);
     if (auto it = rootGoToolchains_.find(key); it != rootGoToolchains_.end()) return it->second;
-    auto activityLine = activity(std::format("discovering the go toolchain of {} in the image {}", c.name, r.fs.digest));  // ENGINE-006
+    // Reported as a job of its own, which runs the image's drivers
+    // (ENGINE-006 rule 23); its error is the job's.
+    auto discovery = work("toolchain.discover", std::format("{} in {}", c.name, r.fs.digest));
+    discovery->Did();
     auto discover = [&]() -> std::variant<ident::GoToolchain, std::string> {
         // The definition the configuration names; a worker's configuration
         // names none, and finds the client's go by the image (DIST-001).
@@ -1036,14 +1065,19 @@ std::variant<ident::GoToolchain, std::string> Executor::rootGoToolchain(const ds
         g.identity = h.Final();
         return g;
     };
-    return rootGoToolchains_.emplace(key, discover()).first->second;
+    auto found = discover();
+    if (found.index() == 1) discovery->Fail();
+    return rootGoToolchains_.emplace(key, std::move(found)).first->second;
 }
 
 std::variant<ident::RustToolchain, std::string> Executor::rootRustToolchain(const dsl::Config& c, const Root& r) {
     const std::string key = c.name + "\n" + r.fs.digest;
     std::lock_guard discovering(rustMu_);
     if (auto it = rootRustToolchains_.find(key); it != rootRustToolchains_.end()) return it->second;
-    auto activityLine = activity(std::format("discovering the rust toolchain of {} in the image {}", c.name, r.fs.digest));  // ENGINE-006
+    // Reported as a job of its own, which runs the image's drivers
+    // (ENGINE-006 rule 23); its error is the job's.
+    auto discovery = work("toolchain.discover", std::format("{} in {}", c.name, r.fs.digest));
+    discovery->Did();
     auto discover = [&]() -> std::variant<ident::RustToolchain, std::string> {
         // The definition the configuration names; a worker's configuration
         // names none, and finds the client's rust by the image (DIST-001).
@@ -1103,7 +1137,9 @@ std::variant<ident::RustToolchain, std::string> Executor::rootRustToolchain(cons
         t.identity = h.Final();
         return t;
     };
-    return rootRustToolchains_.emplace(key, discover()).first->second;
+    auto found = discover();
+    if (found.index() == 1) discovery->Fail();
+    return rootRustToolchains_.emplace(key, std::move(found)).first->second;
 }
 
 namespace {
@@ -1162,8 +1198,6 @@ std::optional<std::variant<ident::Digest, ident::StorePathFile>> Executor::ident
 }
 
 ident::IndexStats Executor::CompleteIndex() {
-    // Hashing what changed, named if it takes a while (ENGINE-006).
-    auto named = activity("indexing the workspace");
     // One CPU of the machine's limit and of the build's -j per hashing
     // thread, taken without waiting (ENGINE-005 rule 14).
     class Cpus : public ident::IndexCpus {
@@ -3314,8 +3348,18 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // them until its command starts (ENGINE-005), named if it takes a while,
     // and its time on its line at the verbose level (ENGINE-006).
     const auto stagingStarted = std::chrono::steady_clock::now();
-    std::shared_ptr<void> staging;
-    if (!req.lookup_only && !req.inspect) staging = activity(std::format("staging {}", req.name));
+    // Reported as a job of its own, stage <job>, paused while the job
+    // waits for its CPUs; failed if the job fails before its command
+    // starts, with the job's error (ENGINE-006 rule 23).
+    std::shared_ptr<Work> staging;
+    if (!req.lookup_only && !req.inspect) staging = work("stage", req.name);
+    struct StageEnd {
+        std::shared_ptr<Work>& w;
+        const RunResult& res;
+        ~StageEnd() {
+            if (w && res.error) w->Fail();
+        }
+    } stageEnd{staging, res};
     // The jobs of rule.cmake's and rule.meson's native modes (CMAKE-002,
     // MESON-002): their source and build directories are at fixed paths, and
     // an edge job is fingerprinted by its command and the contents of what
@@ -4152,11 +4196,11 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // only the jobs that have their CPUs are staged at once. Waiting for
     // them isn't staging: the job is ready until it has them (ENGINE-003).
     const auto stagedBefore = std::chrono::steady_clock::now() - stagingStarted;
-    staging.reset();
+    if (staging) staging->Pause();
     CpuGrant grant = AcquireCpus(cpus_, build_cpus_.get(), req.job ? req.job->resources.cpus : 1, std::chrono::seconds(60),
                                  jobserver_.get());
     const auto cpusGranted = std::chrono::steady_clock::now();
-    if (!req.inspect) staging = activity(std::format("staging {}", req.name));
+    if (staging) staging->Resume();
 
     // The candidate headers' contents, which the include record of the
     // compile that runs lists, and the workspace files among them, which

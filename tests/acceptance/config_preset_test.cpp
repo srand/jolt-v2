@@ -98,7 +98,7 @@ protected:
         o.cache_dir = cache;
         o.requests = std::move(requests);
         o.run_jobs = jobs;
-        o.activity_after = std::chrono::hours(1);
+        o.stage_after = std::chrono::hours(1);
         return RunSession(o);
     }
     SessionResult evaluate(std::vector<std::string> requests) { return session(std::move(requests), false); }

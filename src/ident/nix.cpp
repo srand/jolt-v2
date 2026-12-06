@@ -899,6 +899,7 @@ std::variant<std::string, StoreResult> instantiate(const NixShell& shell, const 
     } else if (shell.reevaluate) {
         debug(std::format("nix-instantiate {} runs again: --probe-toolchains", file));
     }
+    if (shell.ran) shell.ran();
     Reads reads;
     auto run = jolt::sandbox::RunRecording(exe, {file}, shell.root, shell.client,
                                            [&](const jolt::sandbox::seccomp::PathUse& u) { reads.Add(u); });
@@ -938,6 +939,7 @@ std::variant<std::string, StoreResult> instantiate(const NixShell& shell, const 
     return derivation;
 #else
     // On macOS and Windows nix-instantiate runs on every build.
+    if (shell.ran) shell.ran();
     auto drv = runNix(exe, {file}, shell);
     if (!drv.out) return drv;
     return derivationOf(*drv.out);
@@ -966,6 +968,7 @@ std::variant<NixEnvironment, std::string> DiscoverNixEnvironment(const NixShell&
     const std::string dump = NixShellDumpFile(shell.cache_dir, derivation);
     auto vars = readDump(dump, derivation);
     if (!vars) {
+        if (shell.ran) shell.ran();
         auto out = runNix(exe["nix-shell"], {"--pure", file, "--run", "env -0"}, shell);
         if (!out.out) return std::format("{}: nix-shell {}", what, out.reason);
         vars = NixShellVariables(ParseNulEnvironment(*out.out));

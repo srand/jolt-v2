@@ -962,8 +962,12 @@ std::variant<ToolchainSpec, std::string> CachedToolchainSpec(const std::string& 
 }
 
 std::variant<ToolchainSpec, std::string> CachedDiscoverGnuToolchain(const std::string& kind, const std::string& cxx_driver, const EnvOverlay* env,
-                                                                    const std::string& cc_driver, const std::string& dir, bool probe) {
-    auto discover = [&] { return DiscoverGnuToolchain(kind, cxx_driver, env, cc_driver); };
+                                                                    const std::string& cc_driver, const std::string& dir, bool probe,
+                                                                    bool* discovered) {
+    auto discover = [&] {
+        if (discovered) *discovered = true;
+        return DiscoverGnuToolchain(kind, cxx_driver, env, cc_driver);
+    };
     auto key = dir.empty() ? std::nullopt : ToolchainSpecKey(kind, cxx_driver, env, cc_driver);
     if (!key) return discover();
     return CachedToolchainSpec(dir, *key, discover, [&](const ToolchainSpec& s) { return ToolchainStamps(s, cxx_driver, cc_driver, env); }, probe);

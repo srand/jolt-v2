@@ -296,7 +296,7 @@ TEST_F(ClientTest, CACHE002_S04_FinishWaitsForUploadsAndTheArtifactIsAHitForAnot
     auto other = local("other");
     Printed p2;
     auto dev = SharedCache::Open(options(*other, server->Token(Role::developer), p2));
-    EXPECT_TRUE(dev->Fetch(fp(7)));
+    EXPECT_TRUE(dev->Fetch(fp(7), "j"));
     auto a = other->Read(jolt::ident::Hex(fp(7)));
     ASSERT_TRUE(std::holds_alternative<jolt::cache::Artifact>(a));
     EXPECT_EQ(std::get<jolt::cache::Artifact>(a).output, "out\n");
@@ -335,7 +335,7 @@ TEST_F(ClientTest, CACHE004_S02_ALinkSurvivesTheSharedCache) {
     auto other = local("dev");
     Printed p2;
     auto dev = SharedCache::Open(options(*other, server->Token(Role::developer), p2));
-    EXPECT_TRUE(dev->Fetch(fp(8)));
+    EXPECT_TRUE(dev->Fetch(fp(8), "j"));
     dev->Finish();
     EXPECT_EQ(p2.all(), "");
     ASSERT_FALSE(other->Extract(jolt::ident::Hex(fp(8)), join(dir, "placed")));
@@ -406,7 +406,7 @@ TEST_F(ClientTest, CACHE005_S02_EmptyDirectoriesSurviveTheSharedCache) {
     auto other = local("dev");
     Printed p2;
     auto dev = SharedCache::Open(options(*other, server->Token(Role::developer), p2));
-    EXPECT_TRUE(dev->Fetch(fp(10)));
+    EXPECT_TRUE(dev->Fetch(fp(10), "j"));
     dev->Finish();
     EXPECT_EQ(p2.all(), "");
     auto a = std::get<jolt::cache::Artifact>(other->Read(jolt::ident::Hex(fp(10))));
@@ -526,11 +526,11 @@ TEST_F(ClientTest, CACHE002_S10_AnUnreachableCachePrintsOneWarningAndLookupsMiss
     o.timeout = std::chrono::milliseconds(200);
     o.retry = std::chrono::milliseconds(300);
     auto shared = SharedCache::Open(o);
-    EXPECT_FALSE(shared->Fetch(fp(11)));
-    EXPECT_FALSE(shared->Fetch(fp(12)));  // marked unreachable: not tried
+    EXPECT_FALSE(shared->Fetch(fp(11), "j"));
+    EXPECT_FALSE(shared->Fetch(fp(12), "j"));  // marked unreachable: not tried
     shared->Upload("lib/compile", fp(10));
     gopp::time::Sleep(400 * gopp::time::Millisecond);
-    EXPECT_FALSE(shared->Fetch(fp(13)));  // tried again, unreachable again
+    EXPECT_FALSE(shared->Fetch(fp(13), "j"));  // tried again, unreachable again
     shared->Finish();
     auto w = printed.containing(silent.Url());
     ASSERT_EQ(w.size(), 1u) << printed.all();
@@ -547,14 +547,14 @@ TEST_F(ClientTest, CACHE002_S11_TheClientTriesTheCacheAgainAfterTheRetryDelay) {
     SharedCacheOptions o = options(*lc, token, printed, "https://" + addr);
     o.retry = std::chrono::milliseconds(1000);
     auto shared = SharedCache::Open(o);
-    EXPECT_FALSE(shared->Fetch(fp(14)));
+    EXPECT_FALSE(shared->Fetch(fp(14), "j"));
     ASSERT_EQ(printed.containing("unreachable").size(), 1u) << printed.all();
     server->Start();
     // Within the delay, it isn't asked.
-    EXPECT_FALSE(shared->Fetch(fp(14)));
+    EXPECT_FALSE(shared->Fetch(fp(14), "j"));
     EXPECT_TRUE(printed.containing("reachable again").empty());
     gopp::time::Sleep(1100 * gopp::time::Millisecond);
-    EXPECT_FALSE(shared->Fetch(fp(14)));  // asked: a miss
+    EXPECT_FALSE(shared->Fetch(fp(14), "j"));  // asked: a miss
     auto again = printed.containing("reachable again");
     ASSERT_EQ(again.size(), 1u) << printed.all();
     EXPECT_NE(again[0].find(o.url), std::string::npos);
@@ -569,8 +569,8 @@ TEST_F(ClientTest, CACHE002_S12_ARefusedTokenMakesTheCacheUnreachableWithOneWarn
     store(*lc, fp(15), {{"f", "x"}}, "");
     Printed printed;
     auto shared = SharedCache::Open(options(*lc, token, printed));
-    EXPECT_FALSE(shared->Fetch(fp(16)));
-    EXPECT_FALSE(shared->Fetch(fp(17)));
+    EXPECT_FALSE(shared->Fetch(fp(16), "j"));
+    EXPECT_FALSE(shared->Fetch(fp(17), "j"));
     shared->Upload("lib/compile", fp(15));
     shared->Finish();
     ASSERT_EQ(printed.lines.size(), 1u) << printed.all();
@@ -587,8 +587,8 @@ TEST_F(ClientTest, SEC001_S10_WithoutATokenTheCacheIsUnreachableWithAWarning) {
     SharedCacheOptions o = options(*lc, "", printed);
     o.token.reset();
     auto shared = SharedCache::Open(o);
-    EXPECT_FALSE(shared->Fetch(fp(18)));
-    EXPECT_FALSE(shared->Fetch(fp(19)));
+    EXPECT_FALSE(shared->Fetch(fp(18), "j"));
+    EXPECT_FALSE(shared->Fetch(fp(19), "j"));
     shared->Finish();
     ASSERT_EQ(printed.lines.size(), 1u) << printed.all();
     EXPECT_NE(printed.lines[0].find("no token is configured"), std::string::npos) << printed.lines[0];
@@ -610,7 +610,7 @@ TEST_F(ClientTest, CACHE002_S09_AHitIsHeldWhileTheBuildNeedsItAndReleasedOnceDow
     Printed printed;
     auto shared = SharedCache::Open(options(*lc, server->Token(Role::developer), printed));
     // This build's hit on fp(21) is downloaded, then released.
-    EXPECT_TRUE(shared->Fetch(fp(21)));
+    EXPECT_TRUE(shared->Fetch(fp(21), "j"));
     EXPECT_TRUE(lc->Contains(jolt::ident::Hex(fp(21))));
     server->Store().EvictToLimit();
     auto after = ci->Lookup(jolt::cache::NewBuildId(), {{fp(20), std::nullopt}, {fp(21), std::nullopt}});

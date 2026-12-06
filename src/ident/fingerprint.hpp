@@ -151,10 +151,11 @@ std::variant<ToolchainSpec, std::string> CachedToolchainSpec(const std::string& 
 // DiscoverGnuToolchain, kept in dir (the local cache directory, or a
 // worker's cache directory) under ToolchainSpecKey and checked with
 // ToolchainStamps before it is used (IDENT-003); discovered every time if
-// dir is empty.
+// dir is empty. discovered, if given, is set to true when the drivers ran
+// rather than a kept discovery being used (ENGINE-006 rule 23).
 std::variant<ToolchainSpec, std::string> CachedDiscoverGnuToolchain(const std::string& kind, const std::string& cxx_driver,
                                                                     const EnvOverlay* env, const std::string& cc_driver,
-                                                                    const std::string& dir, bool probe = false);
+                                                                    const std::string& dir, bool probe = false, bool* discovered = nullptr);
 
 // One argument of a command: text, a placeholder (stays symbolic), a
 // workspace path, or a file another job generates.

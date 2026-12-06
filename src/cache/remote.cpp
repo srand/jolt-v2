@@ -130,7 +130,7 @@ std::string SharedCache::scratch() {
     return gopp::filepath::Join(options_.local->Dir(), "tmp", std::format("{}-shared-{:016x}", gopp::os::Getpid(), rng())).str();
 }
 
-bool SharedCache::Fetch(const Digest& fingerprint) {
+bool SharedCache::Fetch(const Digest& fingerprint, const std::string& job) {
     if (!options_.local || !available()) return false;
     const std::string hex = ident::Hex(fingerprint);
     // One download of a fingerprint at a time.
@@ -143,7 +143,6 @@ bool SharedCache::Fetch(const Digest& fingerprint) {
     }
     std::lock_guard fetching(*once);
     if (options_.local->Has(hex)) return true;
-    auto named = activity(std::format("looking up and fetching the artifact {} in the shared cache", hex.substr(0, 16)));
 
     LookupEntry entry{fingerprint, std::nullopt};
     {
@@ -165,31 +164,13 @@ bool SharedCache::Fetch(const Digest& fingerprint) {
         std::lock_guard g(mu_);
         held_ = true;
     }
-    const std::string dir = scratch();
-    const std::string files = gopp::filepath::Join(dir, "files").str();
-    auto got = client_->DownloadArtifact(fingerprint, files);
-    bool ok = false;
-    if (auto* e = std::get_if<CallError>(&got)) {
-        // Evicted or corrupt on the server (NOT_FOUND): a miss (CACHE-002).
-        record(*e, false);
-        if (debug) debug(std::format("shared cache download {}: {}", hex, e->String()));
-    } else {
-        record({}, false);
-        const auto& d = std::get<Client::Downloaded>(got);
-        if (auto err = options_.local->Store(hex, files, pathsOf(d.manifest), d.output, linksOf(d.manifest))) {
-            if (debug) debug(std::format("shared cache download {}: {}", hex, *err));
-        } else {
-            ok = true;
-            if (debug) debug(std::format("shared cache lookup {}: hit, downloaded", hex));
-        }
-    }
-    (void)gopp::os::RemoveAll(dir);
+    const bool ok = download(fingerprint, job, "hit, downloaded").has_value();
     // Every job that needs it uses the local copy now (domain/README.md).
     if (ok && available()) record(client_->ReleaseHolds(build_, {fingerprint}, false), false);
     return ok;
 }
 
-std::optional<Digest> SharedCache::Hold(const Digest& fingerprint) {
+std::optional<Digest> SharedCache::Hold(const Digest& fingerprint, const std::string& job) {
     if (!options_.local || !available()) return std::nullopt;
     const std::string hex = ident::Hex(fingerprint);
     std::shared_ptr<gopp::sync::Mutex> once;
@@ -200,7 +181,6 @@ std::optional<Digest> SharedCache::Hold(const Digest& fingerprint) {
         once = m;
     }
     std::lock_guard fetching(*once);
-    auto named = activity(std::format("looking up the artifact {} in the shared cache", hex.substr(0, 16)));
     LookupEntry entry{fingerprint, std::nullopt};
     {
         std::lock_guard g(mu_);
@@ -231,24 +211,39 @@ std::optional<Digest> SharedCache::Hold(const Digest& fingerprint) {
         if (debug) debug(std::format("shared cache lookup {}: hit, held", hex));
         return std::get<SharedArtifact>(a).root;
     }
+    return download(fingerprint, job, "hit, held and downloaded");
+}
+
+std::optional<Digest> SharedCache::download(const Digest& fingerprint, const std::string& job, const char* hit) {
+    const std::string hex = ident::Hex(fingerprint);
+    // Reported as fetch <job> (ENGINE-006 rule 23).
+    auto end = work("fetch", job);
     const std::string dir = scratch();
     const std::string files = gopp::filepath::Join(dir, "files").str();
     auto got = client_->DownloadArtifact(fingerprint, files);
     std::optional<Digest> root;
+    std::string error;
     if (auto* e = std::get_if<CallError>(&got)) {
+        // Evicted or corrupt on the server (NOT_FOUND): a miss (CACHE-002).
         record(*e, false);
-        if (debug) debug(std::format("shared cache download {}: {}", hex, e->String()));
+        error = e->String();
+        if (debug) debug(std::format("shared cache download {}: {}", hex, error));
     } else {
         record({}, false);
         const auto& d = std::get<Client::Downloaded>(got);
         if (auto err = options_.local->Store(hex, files, pathsOf(d.manifest), d.output, linksOf(d.manifest))) {
-            if (debug) debug(std::format("shared cache download {}: {}", hex, *err));
+            error = *err;
+            if (debug) debug(std::format("shared cache download {}: {}", hex, error));
         } else {
             root = d.manifest.root;
-            if (debug) debug(std::format("shared cache lookup {}: hit, held and downloaded", hex));
+            if (debug) debug(std::format("shared cache lookup {}: {}", hex, hit));
         }
     }
     (void)gopp::os::RemoveAll(dir);
+    if (end) {
+        const std::string failed = std::format("{}: downloading its artifact from the shared cache {} failed: {}", job, options_.url, error);
+        end(root.has_value(), root ? nullptr : &failed);
+    }
     return root;
 }
 
@@ -317,31 +312,34 @@ std::optional<std::string> SharedCache::upload(const std::string& job, const Dig
         return std::string(may_write_ == std::optional<bool>(false) ? "the token may not write to it" : "it can't be reached");
     }
     const std::string hex = ident::Hex(fingerprint);
-    auto named = activity(std::format("uploading {} to the shared cache", job));
+    // Reported as upload <job> (ENGINE-006 rule 23); a failed one's line is
+    // followed by the warning that names the reason, or else the warning
+    // is printed on its own.
+    auto end = work("upload", job);
+    auto failed = [&](const std::string& why) {
+        const std::string warning = std::format("warning: {}: uploading to the shared cache {} failed: {}", job, options_.url, why);
+        if (end) end(false, &warning);
+        else warn(warning);
+        return why;
+    };
     auto manifest = options_.local->Read(hex);
-    if (auto* e = std::get_if<std::string>(&manifest)) {
-        warn(std::format("warning: {}: uploading to the shared cache {} failed: {}", job, options_.url, *e));
-        return *e;
-    }
+    if (auto* e = std::get_if<std::string>(&manifest)) return failed(*e);
     // From the local cache's own files, once they are checked (CACHE-001),
     // where they are laid out as placed; a copy where links can't be made,
     // whose copies of what links name the cache holds only in its manifest.
     const bool copy = LinksUnavailable();
     const std::string dir = copy ? scratch() : options_.local->FilesDir(hex);
     if (auto e = copy ? options_.local->Extract(hex, dir) : options_.local->Check(hex)) {
-        warn(std::format("warning: {}: uploading to the shared cache {} failed: {}", job, options_.url, *e));
         if (copy) (void)gopp::os::RemoveAll(dir);
-        return e;
+        return failed(*e);
     }
     const auto& a = std::get<Artifact>(manifest);
     CallError e = client_->UploadArtifact(build_, fingerprint, dir, a.files, a.output);
     if (copy) (void)gopp::os::RemoveAll(dir);
     record(e, true);
-    if (e) {
-        warn(std::format("warning: {}: uploading to the shared cache {} failed: {}", job, options_.url, e.String()));
-        return e.String();
-    }
+    if (e) return failed(e.String());
     if (debug) debug(std::format("uploaded {} to the shared cache: {}", job, hex));
+    if (end) end(true, nullptr);
     return std::nullopt;
 }
 

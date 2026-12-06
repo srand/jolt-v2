@@ -544,7 +544,7 @@ public:
         executor_->SetProbeToolchains(opts_.probe_toolchains);  // IDENT-003
         executor_->SetGit(opts_.git);                     // DOWNLOAD-002
         executor_->SetMachine(machine_);                  // SANDBOX-005, SANDBOX-006, SANDBOX-007
-        executor_->SetActivities(activities_->Starter());  // ENGINE-006
+        executor_->SetWork(work_->Starter());  // ENGINE-006
         executor_->SetJobLines([this](const std::string& line, const std::string& verbose) { emitJobLine(line, verbose); });
         // The builtin configuration host for a job's execution platform,
         // whose C/C++ toolchain links the build scripts of a rust job that
@@ -569,6 +569,7 @@ public:
             struct PendingNix {
                 std::variant<ident::NixEnvironment, std::string> result;
                 std::vector<std::string> debug;  // for jolt.log, once it is open
+                std::atomic<bool> ran{false};    // nix-instantiate or nix-shell ran
                 gopp::sync::WaitGroup done;
             };
             auto pending = std::make_shared<PendingNix>();
@@ -576,10 +577,12 @@ public:
             // kept, with --probe-toolchains (DIST-005 rule 2, IDENT-003).
             shell.reevaluate = opts_.probe_toolchains;
             shell.debug = [p = pending.get()](const std::string& line) { p->debug.push_back(line); };
+            shell.ran = [p = pending.get()] { p->ran = true; };
             pending->done.Add(1);
-            // Named while it runs, if it takes a while: not held with the
-            // output of discovery (ENGINE-006).
-            auto preparing = activities_->Start("preparing the Nix environment");
+            // Reported as the job nix.prepare <shell file>, at the default
+            // level if nix-instantiate or nix-shell ran; its line isn't held
+            // with the output of discovery (ENGINE-006 rule 23).
+            auto preparing = work_->Start("nix.prepare", *settings_.nix_shell);
             gopp::go([pending, shell] {
                 pending->result = ident::DiscoverNixEnvironment(shell);
                 pending->done.Done();
@@ -592,6 +595,9 @@ public:
                 discovering = true;
             }
             pending->done.Wait();
+            if (pending->ran) preparing->Did();
+            // Its error is the build's, which follows its line (ENGINE-003).
+            if (std::holds_alternative<std::string>(pending->result)) preparing->Fail();
             preparing.reset();
             auto& nix = pending->result;
             // Without it the build fails before it starts, local or remote:
@@ -692,6 +698,12 @@ public:
             });
         }
         res.report = build_.Run();
+        // The client's own work that counts as jobs (ENGINE-006 rule 24).
+        {
+            auto w = work_->Count();
+            res.report.succeeded_jobs += w.succeeded;
+            res.report.failed_jobs += w.failed;
+        }
         prepared_.Wait();
         // The build ends for the scheduler too (DIST-001).
         if (remote_) remote_->Finish();
@@ -851,10 +863,12 @@ private:
     };
 
     const SessionOptions& opts_;
-    // The client's work that isn't a job, named once it takes a while
-    // (ENGINE-006); before everything that starts it, so that it goes last.
-    std::unique_ptr<Activities> activities_ =
-        std::make_unique<Activities>([this](const std::string& text) { emitActivity(text); }, opts_.activity_after.value_or(std::chrono::seconds(1)));
+    // The client's work that isn't a job's command, reported as jobs of its
+    // own kinds (ENGINE-006 rules 23, 24); before everything that starts
+    // it, so that it goes last.
+    std::unique_ptr<ClientWork> work_ = std::make_unique<ClientWork>(
+        [this](const std::string& kind, int level, const std::string& text) { emitWork(kind, level, text); },
+        opts_.stage_after.value_or(std::chrono::seconds(1)));
     Build build_;
     std::unique_ptr<cache::LocalCache> cache_;
     // The shared cache that jolt.workspace names, if any (CACHE-002).
@@ -964,7 +978,7 @@ private:
     gopp::sync::Mutex logMu_;
     gopp::sync::Mutex printMu_;  // opts_.print is called one line at a time
     gopp::ptr<os::File> log_;                   // .jolt/log/<id>/jolt.log
-    std::vector<std::string> preLog_;           // activity lines before log_ opened (ENGINE-006)
+    std::vector<std::string> preLog_;           // nix.prepare's line, before log_ opened (ENGINE-006)
     std::string logDir_;
     std::map<JobId, std::string> lookupResults_;  // hit or miss
     std::map<std::string, std::chrono::steady_clock::time_point> started_;  // jobs whose command started, by name
@@ -1019,9 +1033,18 @@ private:
         }
         if (level <= opts_.verbosity) print(text);
     }
-    // A line naming the client's work (ENGINE-006): at the default level,
-    // and in jolt.log even if it comes before the log is opened.
-    void emitActivity(const std::string& text) {
+    // The line of the client's own work, at its level (ENGINE-006 rule
+    // 23): in jolt.log, even if it comes before the log is opened. Held
+    // with the output of discovery, as the jobs' lines are (jobEmit),
+    // except nix.prepare's, which comes before it.
+    void emitWork(const std::string& kind, int level, const std::string& text) {
+        if (kind != "nix.prepare") {
+            std::lock_guard lock(holdMu_);
+            if (holding_) {
+                held_.emplace_back(level, text);
+                return;
+            }
+        }
         {
             std::lock_guard lock(logMu_);
             if (log_) {
@@ -1030,7 +1053,7 @@ private:
                 preLog_.push_back(text);
             }
         }
-        print(text);
+        if (level <= opts_.verbosity) print(text);
     }
     // The line of a job that executed commands: with its staging time at
     // the verbose level and in jolt.log (ENGINE-006).
@@ -1080,6 +1103,17 @@ private:
             }
             if (j.state == State::pending || j.state == State::ready || j.state == State::staging) ++s.waiting;
         }
+        // The client's own work, as jobs (ENGINE-006 rule 24): nix.prepare,
+        // index, toolchain.discover and image.unpack count; any of it is
+        // named when it has been running longest.
+        auto w = work_->Count();
+        s.running += w.running;
+        s.succeeded += w.succeeded;
+        s.failed += w.failed;
+        if (!w.longest.empty() && w.longest_seconds >= s.longest_seconds) {
+            s.longest_seconds = w.longest_seconds;
+            s.longest = w.longest;
+        }
         return s;
     }
 
@@ -1091,9 +1125,7 @@ private:
             std::lock_guard lock(logMu_);
             if (auto it = lookupResults_.find(j.id); it != lookupResults_.end()) result = ": " + it->second;
         }
-        double s = std::chrono::duration<double>(d).count();
-        jobEmit(1, std::format("{} {} {}{} ({})\n", Name(j.state), j.kind, j.name, result,
-                            s < 10 ? std::format("{:.1f} s", s) : std::format("{:.0f} s", s)));
+        jobEmit(1, std::format("{} {} {}{} ({})\n", Name(j.state), j.kind, j.name, result, JobTime(d)));
     }
 
     // .jolt/log/<id>/, with <id> the start time in UTC, and latest; only the
@@ -1775,12 +1807,12 @@ private:
     // The tree of an artifact in the shared cache, held for the build and
     // downloaded into the local cache (DIST-001, DIST-003); nothing if the
     // shared cache doesn't hold it.
-    std::optional<ident::Digest> sharedTree(const ident::Digest& fp) {
+    std::optional<ident::Digest> sharedTree(const ident::Digest& fp, const std::string& job) {
         {
             std::lock_guard g(treesMu_);
             if (auto it = artifactTrees_.find(fp); it != artifactTrees_.end()) return it->second;
         }
-        auto root = shared_->Hold(fp);
+        auto root = shared_->Hold(fp, job);
         if (root) {
             std::lock_guard g(treesMu_);
             artifactTrees_[fp] = *root;
@@ -1916,7 +1948,7 @@ private:
                                        shared_->Url(), *e);
                 }
             }
-            auto root = sharedTree(pfp);
+            auto root = sharedTree(pfp, producer);
             if (!root) {
                 return std::format("{}: the artifact of {} isn't in the shared cache {}, so no worker can stage it", req.name, producer,
                                    shared_->Url());
@@ -1934,7 +1966,12 @@ private:
         // the image from the artifact it stages.
         if (req.root) {
             const ident::Digest pfp = req.producers.at(req.root->archive.producer);
-            auto tree = sharedTree(pfp);
+            std::string imageJob;
+            {
+                std::lock_guard lock(mu_);
+                imageJob = declared_.at(req.root->archive.producer).req.name;
+            }
+            auto tree = sharedTree(pfp, imageJob);
             if (!tree) return std::format("{}: the image of its root task \"{}\" isn't in the shared cache {}", req.name, req.root->task, shared_->Url());
             desc.root = dist::DependencyArtifact{pfp, *tree, ident::Hex(pfp), std::nullopt};
             desc.root_digest = desc.influences.root;
@@ -1988,7 +2025,7 @@ private:
         line("succeeded");
         recordFingerprint(id, res.fingerprint);  // a compile's is known only now (IDENT-002)
         // Held for the build, and read from the shared cache (DIST-001).
-        if (!sharedTree(res.fingerprint)) {
+        if (!sharedTree(res.fingerprint, req.name)) {
             return std::format("{}: its artifact {} can't be read from the shared cache {}", req.name, ident::Hex(res.fingerprint), shared_->Url());
         }
         return createJobs(id);  // ADR-0004
@@ -2021,7 +2058,16 @@ private:
         }
         o.local = cache_.get();
         o.print = [this](const std::string& text) { emit(0, text); };
-        o.activity = activities_->Starter();  // ENGINE-006
+        // Its downloads and uploads, as fetch <job> and upload <job>
+        // (ENGINE-006 rule 23).
+        o.work = [this](std::string kind, std::string job) -> std::function<void(bool, const std::string*)> {
+            auto w = work_->Start(std::move(kind), std::move(job));
+            return [w](bool moved, const std::string* error) mutable {
+                if (moved) w->Did();
+                if (error) w->Fail(*error);
+                w.reset();
+            };
+        };
         if (opts_.shared_timeout) o.timeout = *opts_.shared_timeout;
         if (opts_.shared_retry) o.retry = *opts_.shared_retry;
         if (opts_.shared_renew) o.renew = *opts_.shared_renew;
@@ -2088,7 +2134,17 @@ private:
     // index (DIST-001, ADR-0019).
     void walkStarted() { walking_.fetch_add(1); }
     void walkDone() {
-        if (walking_.fetch_sub(1) == 1) executor_->CompleteIndex();
+        if (walking_.fetch_sub(1) != 1) return;
+        // Reported as the job index <workspace root>, at the default level
+        // if it hashed a file (ENGINE-006 rule 23).
+        auto w = work_->Start("index", indexName());
+        if (executor_->CompleteIndex().hashed) w->Did();
+    }
+    // The workspace root as index's line names it: relative to the current
+    // directory, or . when it is the current directory (ENGINE-006).
+    std::string indexName() const {
+        auto [rel, err] = filepath::Rel(opts_.cwd, root_);
+        return err ? root_ : rel.str();
     }
 
     // ---- discovery and parsing (ENGINE-001, DSL-001)
@@ -3675,11 +3731,12 @@ private:
     // mu_ held.
     JobId rootJob(const std::string& producer) {
         if (auto it = rootJobs_.find(producer); it != rootJobs_.end()) return it->second;
-        JobId j = build_.Add(JobSpec{"root", declared_.at(producer).req.name, {need(producer)}, [this, producer](JobContext&) -> JobError {
+        const std::string name = declared_.at(producer).req.name;
+        JobId j = build_.Add(JobSpec{"root", name, {need(producer)}, [this, producer, name](JobContext&) -> JobError {
             auto fp = fingerprintOf(producer);
             if (fp.error) return fp.error;
             if (!fp.fingerprint) return std::nullopt;  // known once it has run: the jobs in the image wait for it then
-            if (cache_->Contains(ident::Hex(*fp.fingerprint)) || (shared_ && shared_->Fetch(*fp.fingerprint))) return std::nullopt;
+            if (cache_->Contains(ident::Hex(*fp.fingerprint)) || (shared_ && shared_->Fetch(*fp.fingerprint, name))) return std::nullopt;
             std::lock_guard lock(mu_);
             return std::format("{}: its image isn't in the local cache or the shared cache", declared_.at(producer).req.name);
         }});
@@ -3943,7 +4000,7 @@ private:
             deps.push_back(rootJob(root->archive.producer));
             if (root->digest.producer != root->archive.producer) deps.push_back(rootJob(root->digest.producer));
         }
-        return build_.Add(JobSpec{"lookup", name, std::move(deps), [this, id](JobContext& ctx) -> JobError {
+        return build_.Add(JobSpec{"lookup", name, std::move(deps), [this, id, name](JobContext& ctx) -> JobError {
             {
                 std::lock_guard lock(mu_);
                 if (const auto& e = declared_.at(id).error) return *e;  // CXX-006
@@ -3977,7 +4034,8 @@ private:
                     }
                 }
             }
-            bool hit = fp.fingerprint && (remote_ ? sharedTree(*fp.fingerprint).has_value() : (local || (shared_ && shared_->Fetch(*fp.fingerprint))));
+            bool hit = fp.fingerprint &&
+                       (remote_ ? sharedTree(*fp.fingerprint, name).has_value() : (local || (shared_ && shared_->Fetch(*fp.fingerprint, name))));
             result(hit ? "hit" : "miss");
             if (!fp.unknown.empty() && !fp.unknown.contains(id)) {
                 std::lock_guard lock(mu_);

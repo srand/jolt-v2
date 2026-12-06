@@ -1222,10 +1222,14 @@ requirements:
       - src/engine/build.cpp
       - src/cli/build.cpp
       - src/cli/main.cpp
-      - src/engine/activity.hpp
-      - src/engine/activity.cpp
+      - src/engine/client_work.hpp
+      - src/engine/client_work.cpp
       - src/cache/remote.cpp
       - src/dist/client.cpp
+      # Rule 23: whether nix-instantiate or nix-shell ran, and whether a
+      # toolchain's drivers ran rather than a kept discovery being used.
+      - src/ident/nix.cpp
+      - src/ident/fingerprint.cpp
     evidence:
       - kind: acceptance
         ref: tests/acceptance/execute_test.cpp#ExecuteTest
@@ -1240,7 +1244,11 @@ requirements:
       - kind: unit
         ref: tests/cli/main_test.cpp#CLI.ENGINE006
       - kind: unit
-        ref: tests/engine/activity_test.cpp#ENGINE006
+        ref: tests/engine/client_work_test.cpp#ENGINE006
+      # Rules 23-24 with the fake Nix programs: nix.prepare's line, ": kept",
+      # a failed Nix shell, and the summary's counts (S22, S23, S27, S28).
+      - kind: acceptance
+        ref: tests/acceptance/nix_shell_test.cpp#NixShellTest.ENGINE006
   - id: SANDBOX-002
     implementation:
       - src/sandbox/linux.cpp
