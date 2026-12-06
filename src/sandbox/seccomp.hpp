@@ -30,6 +30,12 @@ namespace jolt::sandbox::seccomp {
 // (SANDBOX-009), no call goes to a listener.
 std::vector<gopp::unix::SockFilter> Program(bool network, bool detect = true);
 
+// The filter of a program the client runs while recording the paths it
+// uses (DIST-005 rule 2): Program's path calls, with the machine's
+// network, and the calls that list a directory (getdents, getdents64),
+// which a Recorder records as listing it.
+std::vector<gopp::unix::SockFilter> RecordProgram();
+
 // One line of the report per violation, and back.
 std::string Encode(const Violation& v);
 std::vector<Violation> Decode(std::string_view report);
@@ -98,17 +104,22 @@ private:
 // call's directory descriptor, and clean unless it has a ".." element;
 // whether the call follows a final symbolic link; and whether it changes
 // the path (opens it for writing, creates, removes, renames it or changes
-// its attributes) rather than reading, examining, listing or running it.
+// its attributes) rather than reading, examining, opening or running it;
+// and whether it lists the directory's entries (getdents64 on a
+// descriptor of it, whose path is then the directory's as the kernel
+// names the descriptor, with its symbolic links resolved).
 struct PathUse {
     std::string path;
     bool follow = true;
     bool changes = false;
+    bool lists = false;
 };
 
 // The recorder, in the client, of a process it runs outside any sandbox
-// with Program's filter: it records the path of each path call the
+// with RecordProgram's filter: it records the path of each path call the
 // listener sends (record is called once per path argument, while the call
-// waits) and lets every call go ahead unchanged.
+// waits), and the directory of each call that lists one, and lets every
+// call go ahead unchanged.
 class Recorder {
 public:
     Recorder(int listener, std::function<void(const PathUse&)> record);

@@ -7,6 +7,7 @@
 
 #include <gopp/os.hpp>
 #include <gopp/path/filepath.hpp>
+#include <gopp/syscall.hpp>
 
 #include <algorithm>
 #include <format>
@@ -337,25 +338,47 @@ std::optional<std::string> noRecording() {
 // A fake shell whose derivation file exists, in dir/store, as a real one
 // does in /nix/store, and whose client has its home in dir/home, where the
 // fake nix-instantiate looks for nixpkgs' config.nix (DIST-005 rule 2).
+// The fake programs log their calls in dir/calls, outside the workspace
+// root, which nix-instantiate then doesn't write.
 NixShell keptShell(const std::string& dir, const std::string& text) {
     NixShell s = fakeShell(dir, text);
     EXPECT_FALSE(os::MkdirAll(dir + "/store", 0777));
     EXPECT_FALSE(os::MkdirAll(dir + "/home", 0777));
+    EXPECT_FALSE(os::MkdirAll(dir + "/calls", 0777));
     for (auto& [k, v] : s.client) {
         if (k == "HOME") v = dir + "/home";
     }
     s.client.emplace_back("JOLT_FAKE_NIX_STORE", dir + "/store");
+    s.client.emplace_back("JOLT_FAKE_NIX_CALLS", dir + "/calls/shell.nix.calls");
     return s;
+}
+
+std::vector<std::string> fakeCalls(const NixShell& shell) {
+    if (auto log = EnvValue(shell.client, "JOLT_FAKE_NIX_CALLS")) return jolt::testing::ReadLines(*log);
+    return jolt::testing::FakeNixCalls(shell.root + "/shell.nix");
 }
 
 // The fake programs that ran for the shell since the first `from` calls.
 std::vector<std::string> callsSince(const NixShell& shell, std::size_t from) {
-    auto calls = jolt::testing::FakeNixCalls(shell.root + "/shell.nix");
+    auto calls = fakeCalls(shell);
     if (from >= calls.size()) return {};
     return std::vector<std::string>(calls.begin() + static_cast<std::ptrdiff_t>(from), calls.end());
 }
 
-std::size_t callCount(const NixShell& shell) { return jolt::testing::FakeNixCalls(shell.root + "/shell.nix").size(); }
+std::size_t callCount(const NixShell& shell) { return fakeCalls(shell).size(); }
+
+// The entry kept for the shell in its client's environment.
+std::string keptEntry(const NixShell& shell) {
+    auto [data, err] = os::ReadFile(NixDerivationFile(shell.cache_dir, shell.root + "/shell.nix", shell.client));
+    return err ? std::string() : std::string(gopp::asStringView(data));
+}
+
+// The inode number of a path, as a kept directory's state names it.
+std::string dirState(const std::string& p) {
+    gopp::syscall::Stat_t st;
+    if (gopp::syscall::Stat(p, &st)) return {};
+    return std::format("dir {}", st.Ino);
+}
 
 NixEnvironment discovered(const NixShell& shell) {
     auto got = DiscoverNixEnvironment(shell);
@@ -443,9 +466,9 @@ TEST(DIST005, S27_ThePathsNixInstantiateLookedForAndDidntFindAreKeptAsAbsent) {
     writeFile(shell.root + "/common.nix", "COMMON=1\n");
     (void)discovered(shell);
     const std::string file = shell.root + "/shell.nix";
-    auto [data, err] = os::ReadFile(NixDerivationFile(shell.cache_dir, file));
-    ASSERT_FALSE(err) << "the derivation path is kept in <cache>/nix-derivations";
-    std::string kept(gopp::asStringView(data));
+    std::string kept = keptEntry(shell);
+    ASSERT_FALSE(kept.empty()) << "the derivation path is kept in <cache>/nix-derivations";
+    EXPECT_EQ(filesIn(NixDerivationDir(shell.cache_dir, file)), (std::vector<std::string>{NixDerivationFile(shell.cache_dir, file, shell.client)}));
     // Looked for and not found: nixpkgs' configuration in the client's home.
     EXPECT_TRUE(has(kept, "path\t1\t" + dir.path + "/home/.config/nixpkgs/config.nix\tabsent\n")) << kept;
     // Read: the shell file and the file it imports, each with its state.
@@ -477,15 +500,17 @@ TEST(DIST005, S28_AChangedEnvironmentVariableEvaluatesTheShellAgainANewTerminalD
     }
     (void)discovered(shell);
     EXPECT_EQ(callCount(shell), 3u) << "neither nix-instantiate nor nix-shell runs";
-    // A changed value, and an unset variable, are noticed.
+    // A changed value is noticed.
     for (auto& [k, v] : shell.client) {
         if (k == "NIXPKGS_ALLOW_UNFREE") v = "0";
     }
     (void)discovered(shell);
     EXPECT_EQ(callCount(shell), 4u);
+    // Unset again, the environment is the first one, whose entry is kept
+    // too (S32).
     std::erase_if(shell.client, [](const auto& kv) { return kv.first == "NIXPKGS_ALLOW_UNFREE"; });
     (void)discovered(shell);
-    EXPECT_EQ(callCount(shell), 5u);
+    EXPECT_EQ(callCount(shell), 4u);
 }
 
 TEST(DIST005, S28_OnlyTheTerminalAndLoginVariablesAreLeftOut) {
@@ -533,8 +558,8 @@ TEST(DIST005, AKeptDerivationThatCantBeReadOrAnotherNixInstantiateEvaluatesAgain
     TempDir dir("dist005-kept-other");
     auto shell = keptShell(dir.path, "FOO=bar\n");
     (void)discovered(shell);
-    const std::string kept = NixDerivationFile(shell.cache_dir, shell.root + "/shell.nix");
-    ASSERT_FALSE(os::WriteFile(kept, "jolt nix-instantiate 1\nfile\tcut short", 0666));
+    const std::string kept = NixDerivationFile(shell.cache_dir, shell.root + "/shell.nix", shell.client);
+    ASSERT_FALSE(os::WriteFile(kept, "jolt nix-instantiate 2\nfile\tcut short", 0666));
     (void)discovered(shell);
     EXPECT_EQ(callsSince(shell, 2), (std::vector<std::string>{"nix-instantiate"}));
     (void)discovered(shell);
@@ -549,6 +574,177 @@ TEST(DIST005, AKeptDerivationThatCantBeReadOrAnotherNixInstantiateEvaluatesAgain
     ASSERT_FALSE(os::Symlink(dir.path + "/other/nix-instantiate", dir.path + "/bin/nix-instantiate"));
     (void)discovered(shell);
     EXPECT_EQ(callsSince(shell, 3), (std::vector<std::string>{"nix-instantiate"}));
+}
+
+TEST(DIST005, AnEntryOfAnEarlierJoltWhereTheEntriesDirectoryIsNowIsReplaced) {
+    if (auto why = noRecording()) GTEST_SKIP() << "can't record nix-instantiate's reads here: " << *why;
+    TempDir dir("dist005-kept-earlier");
+    auto shell = keptShell(dir.path, "FOO=bar\n");
+    // One file per shell file, as Jolt kept them before.
+    writeFile(NixDerivationDir(shell.cache_dir, shell.root + "/shell.nix"), "jolt nix-instantiate 1\nend\n");
+    (void)discovered(shell);
+    EXPECT_FALSE(keptEntry(shell).empty());
+    (void)discovered(shell);
+    EXPECT_EQ(callsSince(shell, 0), (std::vector<std::string>{"nix-instantiate", "nix-shell"}));
+}
+
+TEST(DIST005, WhatNixInstantiateWroteItselfIsntKept) {
+    if (auto why = noRecording()) GTEST_SKIP() << "can't record nix-instantiate's reads here: " << *why;
+    TempDir dir("dist005-own-writes");
+    const std::string cache = dir.path + "/home/.cache/nix/eval-cache";
+    auto shell = keptShell(dir.path, "cache " + cache + "\nFOO=bar\n");
+    (void)discovered(shell);
+    EXPECT_EQ(callCount(shell), 2u);
+    // Nix's own cache, the directories it made for it, and the derivation
+    // file it wrote aren't among the paths kept.
+    std::string kept = keptEntry(shell);
+    ASSERT_FALSE(kept.empty());
+    for (const std::string& p : {cache, dir.path + "/home/.cache/nix", dir.path + "/home/.cache"}) EXPECT_FALSE(has(kept, "\t" + p + "\t")) << p << "\n" << kept;
+    EXPECT_FALSE(has(kept, "path\t1\t" + dir.path + "/store/")) << kept;
+    // Another Nix command that writes the cache meanwhile doesn't count.
+    writeFile(cache, "another command's\n");
+    (void)discovered(shell);
+    EXPECT_EQ(callCount(shell), 2u) << "neither nix-instantiate nor nix-shell runs";
+}
+
+TEST(DIST005, S31_ANewFileInADirectoryTheEvaluationOnlyPassedThroughDoesntEvaluateTheShellAgain) {
+    if (auto why = noRecording()) GTEST_SKIP() << "can't record nix-instantiate's reads here: " << *why;
+    TempDir dir("dist005-s31");
+    auto shell = keptShell(dir.path, "FOO=bar\n");
+    const std::string home = dir.path + "/home";
+    (void)discovered(shell);
+    EXPECT_EQ(callCount(shell), 2u);
+    // The fake nix-instantiate, as Nix, passed through the workspace root
+    // and the home directory without listing them: kept by their inode
+    // numbers, as directories.
+    std::string kept = keptEntry(shell);
+    EXPECT_TRUE(has(kept, "\t" + shell.root + "\t" + dirState(shell.root) + "\n")) << kept;
+    EXPECT_TRUE(has(kept, "\t" + home + "\t" + dirState(home) + "\n")) << kept;
+    writeFile(shell.root + "/notes.txt", "notes\n");
+    writeFile(home + "/notes.txt", "notes\n");
+    (void)discovered(shell);
+    EXPECT_EQ(callCount(shell), 2u) << "neither nix-instantiate nor nix-shell runs";
+    // A directory replaced by another one is noticed.
+    ASSERT_FALSE(os::Rename(home, home + ".old"));
+    ASSERT_FALSE(os::MkdirAll(home, 0777));
+    (void)discovered(shell);
+    EXPECT_EQ(callsSince(shell, 2), (std::vector<std::string>{"nix-instantiate"}));
+    // And so is a file where it was.
+    (void)discovered(shell);
+    EXPECT_EQ(callCount(shell), 3u);
+    ASSERT_FALSE(os::RemoveAll(home));
+    writeFile(home, "a file\n");
+    (void)discovered(shell);
+    EXPECT_EQ(callsSince(shell, 3), (std::vector<std::string>{"nix-instantiate"}));
+}
+
+TEST(DIST005, S31_ANewFileInADirectoryTheEvaluationListedEvaluatesTheShellAgain) {
+    if (auto why = noRecording()) GTEST_SKIP() << "can't record nix-instantiate's reads here: " << *why;
+    TempDir dir("dist005-s31-listed");
+    auto shell = keptShell(dir.path, "list pkgs\nFOO=bar\n");
+    writeFile(shell.root + "/pkgs/a.nix", "a\n");
+    (void)discovered(shell);
+    EXPECT_EQ(callCount(shell), 2u);
+    // Listed: kept with its inode number, size and modification time.
+    const std::string pkgs = canonical(shell.root + "/pkgs");
+    std::string kept = keptEntry(shell);
+    EXPECT_TRUE(has(kept, "\t" + pkgs + "\t")) << kept;
+    EXPECT_FALSE(has(kept, "\t" + pkgs + "\tdir ")) << kept;
+    (void)discovered(shell);
+    EXPECT_EQ(callCount(shell), 2u);
+    writeFile(shell.root + "/pkgs/b.nix", "b\n");
+    (void)discovered(shell);
+    // Its entries are part of the fake's derivation: dumped again too.
+    EXPECT_EQ(callsSince(shell, 2), (std::vector<std::string>{"nix-instantiate", "nix-shell"}));
+}
+
+namespace {
+
+// The client of shell as a build started inside nix-shell shell.nix sees
+// it: the shell's programs first on PATH, IN_NIX_SHELL, the shell's
+// variables, and the session's temporary directory.
+NixShell inNixShell(NixShell shell, const std::string& session) {
+    for (auto& [k, v] : shell.client) {
+        if (k == "PATH") v = "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-bash-5.2/bin:" + v;
+    }
+    const std::string tmp = "/tmp/nix-shell." + session;
+    for (const auto& kv : EnvVars{{"IN_NIX_SHELL", "impure"},
+                                  {"name", "nix-shell"},
+                                  {"buildInputs", "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-hello-2.12"},
+                                  {"NIX_BUILD_CORES", "8"},
+                                  {"NIX_BUILD_TOP", tmp},
+                                  {"TMPDIR", tmp},
+                                  {"TEMPDIR", tmp},
+                                  {"TMP", tmp},
+                                  {"TEMP", tmp}}) {
+        shell.client.push_back(kv);
+    }
+    return shell;
+}
+
+}  // namespace
+
+TEST(DIST005, S32_BuildsFromAPlainTerminalAndFromANixShellEachReuseTheirOwnEvaluation) {
+    if (auto why = noRecording()) GTEST_SKIP() << "can't record nix-instantiate's reads here: " << *why;
+    TempDir dir("dist005-s32");
+    auto plain = keptShell(dir.path, "FOO=bar\n");
+    auto shell = inNixShell(plain, "a1");
+    (void)discovered(plain);
+    (void)discovered(shell);
+    // Each evaluated once; the same derivation, dumped once.
+    EXPECT_EQ(callsSince(plain, 0), (std::vector<std::string>{"nix-instantiate", "nix-shell", "nix-instantiate"}));
+    EXPECT_EQ(filesIn(NixDerivationDir(plain.cache_dir, plain.root + "/shell.nix")).size(), 2u);
+    // From the plain terminal, then the nix-shell, then the plain terminal
+    // again: none runs nix-instantiate.
+    for (const auto* s : {&plain, &shell, &plain, &shell, &plain}) (void)discovered(*s);
+    EXPECT_EQ(callCount(plain), 3u);
+}
+
+TEST(DIST005, S33_AnotherNixShellSessionReusesTheEvaluationOfTheFirst) {
+    if (auto why = noRecording()) GTEST_SKIP() << "can't record nix-instantiate's reads here: " << *why;
+    TempDir dir("dist005-s33");
+    auto plain = keptShell(dir.path, "FOO=bar\n");
+    (void)discovered(inNixShell(plain, "a1"));
+    EXPECT_EQ(callCount(plain), 2u);
+    // A second nix-shell, whose NIX_BUILD_TOP and TMPDIR differ.
+    (void)discovered(inNixShell(plain, "b2"));
+    EXPECT_EQ(callCount(plain), 2u) << "neither nix-instantiate nor nix-shell runs";
+    EXPECT_EQ(filesIn(NixDerivationDir(plain.cache_dir, plain.root + "/shell.nix")).size(), 1u);
+}
+
+TEST(DIST005, S33_TheVariablesNixShellSetsForEachSessionAreLeftOut) {
+    for (const char* name : {"NIX_BUILD_TOP", "TMPDIR", "TEMPDIR", "TMP", "TEMP"}) EXPECT_TRUE(NixSessionVariable(name)) << name;
+    for (const char* name : {"IN_NIX_SHELL", "NIX_BUILD_CORES", "buildInputs", "name", "out", "NIX_STORE", "TMPDIR_X"}) {
+        EXPECT_FALSE(NixSessionVariable(name)) << name;
+    }
+}
+
+TEST(DIST005, UpToEightEnvironmentsAreKeptForAShellFileAndTheLeastRecentlyUsedIsReplaced) {
+    if (auto why = noRecording()) GTEST_SKIP() << "can't record nix-instantiate's reads here: " << *why;
+    TempDir dir("dist005-lru");
+    auto base = keptShell(dir.path, "FOO=bar\n");
+    const std::string kept = NixDerivationDir(base.cache_dir, base.root + "/shell.nix");
+    auto in = [&](int k) {
+        NixShell s = base;
+        s.client.emplace_back("JOLT_TEST_ENVIRONMENT", std::to_string(k));
+        return s;
+    };
+    for (int k = 1; k <= 8; ++k) (void)discovered(in(k));
+    EXPECT_EQ(callCount(base), 9u);  // 8 evaluations, one dump
+    EXPECT_EQ(filesIn(kept).size(), 8u);
+    // The first is used again, and is then the most recently used.
+    (void)discovered(in(1));
+    EXPECT_EQ(callCount(base), 9u);
+    // A ninth environment replaces the least recently used, the second.
+    (void)discovered(in(9));
+    EXPECT_EQ(callCount(base), 10u);
+    EXPECT_EQ(filesIn(kept).size(), 8u);
+    for (int k : {1, 3, 4, 5, 6, 7, 8, 9}) (void)discovered(in(k));
+    EXPECT_EQ(callCount(base), 10u) << "the other eight are kept";
+    (void)discovered(in(2));
+    EXPECT_EQ(callsSince(base, 10), (std::vector<std::string>{"nix-instantiate"}));
+    EXPECT_EQ(filesIn(kept).size(), 8u);
+    for (const auto& f : filesIn(kept)) EXPECT_FALSE(has(filepath::Base(f).str(), ".tmp")) << f;
 }
 
 // ---- DIST-005 rule 2: recording what a program reads (Linux)
@@ -572,12 +768,23 @@ TEST(DIST005, TheRecorderSeesWhatAProgramReadsListsAndLooksForAndDoesntFind) {
     run = jolt::sandbox::RunRecording(prog, {jolt::testing::helperArg, "write", dir.path + "/new.txt", "y"}, "/", {{"PATH", processPath()}}, record);
     ASSERT_TRUE(run.recorded) << run.why;
     auto used = [&](const std::string& p, bool changes) {
-        return std::any_of(uses.begin(), uses.end(), [&](const auto& u) { return u.path == p && u.changes == changes; });
+        return std::any_of(uses.begin(), uses.end(), [&](const auto& u) { return u.path == p && u.changes == changes && !u.lists; });
+    };
+    auto listed = [&](const std::string& p) {
+        return std::any_of(uses.begin(), uses.end(), [&](const auto& u) { return u.path == p && u.lists && !u.changes; });
     };
     EXPECT_TRUE(used(dir.path + "/missing.txt", false));
     EXPECT_TRUE(used(dir.path + "/there.txt", false));
     EXPECT_TRUE(used(dir.path + "/nodir", false));
     EXPECT_TRUE(used(dir.path + "/new.txt", true));
+    // Only a directory whose entries it read (getdents64) is listed, by its
+    // path with its links resolved; one it only examined isn't.
+    EXPECT_FALSE(listed(dir.path + "/nodir"));
+    EXPECT_FALSE(listed(canonical(dir.path)));
+    run = jolt::sandbox::RunRecording(prog, {jolt::testing::helperArg, "try-list", dir.path}, "/", {{"PATH", processPath()}}, record);
+    ASSERT_TRUE(run.recorded) << run.why;
+    EXPECT_EQ(run.out, "2 entries\n");
+    EXPECT_TRUE(listed(canonical(dir.path)));
     // The program it ran, and what it printed and how it exited, as without it.
     EXPECT_TRUE(used(prog, false));
     run = jolt::sandbox::RunRecording(prog, {jolt::testing::helperArg, "exit", "out", "err", "3"}, "/", {{"PATH", processPath()}}, record);

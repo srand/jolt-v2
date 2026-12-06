@@ -2500,22 +2500,42 @@ requirements:
   #   the source (EnvironmentUnavailable, S26). A local closure path
   #   without a deriver that is also a pushed source is imported the same
   #   way.
-  # - Rule 2, the kept derivation path (Linux; S16, S27-S30): ident's
+  # - Rule 2, the kept derivation path (Linux; S16, S27-S33): ident's
   #   DiscoverNixEnvironment runs nix-instantiate with
   #   sandbox::RunRecording (src/sandbox/record.cpp): the jolt executable
   #   starts again as __jolt-record-exec, installs the sandbox's seccomp
-  #   filter (seccomp::Program) with a listener, hands it over with
-  #   pidfd_getfd and becomes nix-instantiate, outside any sandbox; a
-  #   seccomp::Recorder answers every path call with CONTINUE after noting
-  #   its path, resolved against the process's cwd or dirfd. Each path
-  #   outside /nix/store, /proc, /sys and /dev is examined (inode, size,
-  #   mtime ns, or absent) when first used, and again after the run: one
-  #   read that changed meanwhile fails keeping (re-run next build); one
-  #   the evaluation changed itself, or a directory whose entries it
-  #   changed, is its output and left out. <cache>/nix-derivations/<BLAKE3 of the shell
-  #   file> keeps the derivation path, the paths, the nix-instantiate of
-  #   PATH (links followed) and the client's environment without
-  #   NixSessionVariable's. --probe-toolchains sets NixShell.reevaluate.
+  #   filter with getdents and getdents64 added (seccomp::RecordProgram)
+  #   with a listener, hands it over with pidfd_getfd and becomes
+  #   nix-instantiate, outside any sandbox; a seccomp::Recorder answers
+  #   every call with CONTINUE after noting its path, resolved against the
+  #   process's cwd or dirfd, and for getdents(64) the directory of the
+  #   descriptor (/proc/<pid>/fd/<fd>, links resolved) as listed
+  #   (PathUse::lists). The "listed" criterion: a directory is listed only
+  #   when a process read its entries with getdents(64); opening it, even
+  #   with O_DIRECTORY, isn't listing (a program may open one only to
+  #   resolve paths from it); every other directory a call named (stat,
+  #   lstat, access, open, chdir...) was passed through or examined. Each
+  #   path outside /nix/store, /proc, /sys and /dev is examined (inode,
+  #   size, mtime ns, type, or absent) when first used, and again after the
+  #   run, and kept as "<inode> <size> <mtime>" for a file or listed
+  #   directory, "dir <inode>" for a directory not listed (a later check
+  #   compares the inode and that it is still a directory), or "absent":
+  #   one read that changed meanwhile fails keeping (re-run next build); one
+  #   the evaluation created, wrote, removed or renamed itself, or a
+  #   directory whose entries it changed, is its output and left out. The
+  #   directories a recorded path passes through without the call naming
+  #   them are checked again as that path is resolved again. Entries:
+  #   <cache>/nix-derivations/<BLAKE3 of the shell file>/<BLAKE3 of the
+  #   compared environment> (NixDerivationFile), one per environment,
+  #   each with the derivation path, the paths, the nix-instantiate of PATH
+  #   (links followed) and the client's environment without
+  #   NixSessionVariable's (now also NIX_BUILD_TOP, TMPDIR, TEMPDIR, TMP,
+  #   TEMP); an entry's mtime is its last use (set with Chtimes from the
+  #   clock when used or written), and beyond NixDerivationsPerShell (8)
+  #   the least recently used are removed after a write (temp + rename,
+  #   WriteCacheFile; concurrent builds at worst remove one too many). An
+  #   earlier Jolt's single file where the directory now is gets removed.
+  #   --probe-toolchains sets NixShell.reevaluate.
   #   Without a listener (seccomp unavailable, or a sandboxed job's
   #   listener already installed) nix-instantiate runs unrecorded on every
   #   build and jolt.log says why; on macOS and Windows it always runs.
@@ -2645,6 +2665,22 @@ requirements:
         ref: tests/ident/nix_test.cpp#DIST005.S29_ProbeToolchainsEvaluatesTheShellAgainThoughNothingChanged
       - kind: integration
         ref: tests/ident/nix_test.cpp#DIST005.S30_ACollectedDerivationIsEvaluatedAgain
+      - kind: integration
+        ref: tests/ident/nix_test.cpp#DIST005.S31_ANewFileInADirectoryTheEvaluationOnlyPassedThroughDoesntEvaluateTheShellAgain
+      - kind: integration
+        ref: tests/ident/nix_test.cpp#DIST005.S31_ANewFileInADirectoryTheEvaluationListedEvaluatesTheShellAgain
+      - kind: integration
+        ref: tests/ident/nix_test.cpp#DIST005.S32_BuildsFromAPlainTerminalAndFromANixShellEachReuseTheirOwnEvaluation
+      - kind: integration
+        ref: tests/ident/nix_test.cpp#DIST005.S33_AnotherNixShellSessionReusesTheEvaluationOfTheFirst
+      - kind: unit
+        ref: tests/ident/nix_test.cpp#DIST005.S33_TheVariablesNixShellSetsForEachSessionAreLeftOut
+      - kind: integration
+        ref: tests/ident/nix_test.cpp#DIST005.UpToEightEnvironmentsAreKeptForAShellFileAndTheLeastRecentlyUsedIsReplaced
+      - kind: integration
+        ref: tests/ident/nix_test.cpp#DIST005.WhatNixInstantiateWroteItselfIsntKept
+      - kind: integration
+        ref: tests/ident/nix_test.cpp#DIST005.AnEntryOfAnEarlierJoltWhereTheEntriesDirectoryIsNowIsReplaced
       - kind: integration
         ref: tests/ident/nix_test.cpp#DIST005.TheRecorderSeesWhatAProgramReadsListsAndLooksForAndDoesntFind
       - kind: acceptance

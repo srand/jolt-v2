@@ -196,17 +196,28 @@ struct NixShell {
 // for a derivation path: <cache>/nix-shells/<hex BLAKE3 of the path>.
 std::string NixShellDumpFile(const std::string& cache_dir, const std::string& derivation);
 
-// The file of the local cache directory that keeps, on Linux, the
-// derivation path nix-instantiate gave for a shell file (an absolute path)
-// with what its evaluation depended on (DIST-005 rule 2):
-// <cache>/nix-derivations/<hex BLAKE3 of the file's path>.
-std::string NixDerivationFile(const std::string& cache_dir, const std::string& file);
+// The directory of the local cache directory that keeps, on Linux, the
+// derivation paths nix-instantiate gave for a shell file (an absolute
+// path), one per environment, with what each evaluation depended on
+// (DIST-005 rule 2): <cache>/nix-derivations/<hex BLAKE3 of the file's
+// path>.
+std::string NixDerivationDir(const std::string& cache_dir, const std::string& file);
 
-// Whether a variable of the client's environment changes with the terminal
-// or login and isn't compared before a kept derivation path is used
-// (DIST-005 rule 2): PWD, OLDPWD, SHLVL, _, DISPLAY, WAYLAND_DISPLAY,
-// WINDOWID, GPG_TTY, DBUS_SESSION_BUS_ADDRESS, XDG_RUNTIME_DIR and those
-// starting with TERM, SSH_ or XDG_SESSION_.
+// The file of NixDerivationDir that keeps the entry of a client's
+// environment: named by the hex BLAKE3 of its variables that are compared
+// (all but NixSessionVariable's), as env -0 prints them, sorted.
+std::string NixDerivationFile(const std::string& cache_dir, const std::string& file, const EnvVars& client);
+
+// The most entries kept for a shell file; beyond it the least recently
+// used is removed (DIST-005 rule 2).
+inline constexpr std::size_t NixDerivationsPerShell = 8;
+
+// Whether a variable of the client's environment changes with the
+// terminal, login or nix-shell session and isn't compared before a kept
+// derivation path is used (DIST-005 rule 2): PWD, OLDPWD, SHLVL, _,
+// DISPLAY, WAYLAND_DISPLAY, WINDOWID, GPG_TTY, DBUS_SESSION_BUS_ADDRESS,
+// XDG_RUNTIME_DIR, those starting with TERM, SSH_ or XDG_SESSION_, and
+// NIX_BUILD_TOP, TMPDIR, TEMPDIR, TMP and TEMP.
 bool NixSessionVariable(std::string_view name);
 
 // The build's Nix environment, from the Nix shell jolt.workspace names
@@ -214,7 +225,8 @@ bool NixSessionVariable(std::string_view name);
 // which on Linux is kept with what the evaluation read, the
 // nix-instantiate it ran and the client's environment, and used without
 // running nix-instantiate again while they are as they were and the
-// derivation file exists (rule 2; NixDerivationFile);
+// derivation file exists, one for each environment, up to
+// NixDerivationsPerShell (rule 2; NixDerivationFile);
 // the variables kept for it in the local cache directory, or else those
 // of nix-shell --pure <file> --run 'env -0', kept there for the next
 // build; and their closure (NixEnvironmentOf). nix-instantiate, nix-shell

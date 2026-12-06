@@ -242,16 +242,19 @@ uint16 be16(const std::string& b, std::size_t at) {
     return static_cast<uint16>((static_cast<byte>(b[at]) << 8) | static_cast<byte>(b[at + 1]));
 }
 
-}  // namespace
+// The calls that list a directory's entries, by its descriptor.
+std::vector<long> listCalls() {
+    return {
+#ifdef SYS_getdents
+        SYS_getdents,
+#endif
+        SYS_getdents64,
+    };
+}
 
-std::vector<unix::SockFilter> Program(bool network, bool detect) {
+// A filter that sends the calls of notify to the listener (see Program).
+std::vector<unix::SockFilter> filterOf(const std::vector<long>& notify) {
     using unix::SockFilter;
-    std::vector<long> notify;
-    if (detect) notify = pathCalls();
-    if (detect && !network) {
-        auto n = networkCalls();
-        notify.insert(notify.end(), n.begin(), n.end());
-    }
     const std::vector<long> refuse = {SYS_io_uring_setup, SYS_open_by_handle_at};
     // The instructions, with the jumps to the three returns at the end
     // filled in once their places are known.
@@ -290,6 +293,25 @@ std::vector<unix::SockFilter> Program(bool network, bool detect) {
         out.push_back(f);
     }
     return out;
+}
+
+}  // namespace
+
+std::vector<unix::SockFilter> Program(bool network, bool detect) {
+    std::vector<long> notify;
+    if (detect) notify = pathCalls();
+    if (detect && !network) {
+        auto n = networkCalls();
+        notify.insert(notify.end(), n.begin(), n.end());
+    }
+    return filterOf(notify);
+}
+
+std::vector<unix::SockFilter> RecordProgram() {
+    std::vector<long> notify = pathCalls();
+    auto l = listCalls();
+    notify.insert(notify.end(), l.begin(), l.end());
+    return filterOf(notify);
 }
 
 std::string Encode(const Violation& v) { return escape(v.access) + "\t" + escape(v.target) + "\n"; }
@@ -714,8 +736,21 @@ bool Recorder::Handle() {
     }
     ++count_;
     const int pid = static_cast<int>(req.Pid);
+    // A directory whose entries it lists (getdents64): the descriptor's
+    // path, as the kernel names it, its symbolic links resolved. Only
+    // these calls say that a directory was listed; opening one, even with
+    // O_DIRECTORY, doesn't, as a program may open it only to resolve paths
+    // from it or examine it.
+    const auto calls = listCalls();
+    if (std::find(calls.begin(), calls.end(), static_cast<long>(req.Data.Nr)) != calls.end()) {
+        const int fd = static_cast<int>(static_cast<int32>(req.Data.Args[0]));
+        auto [dir, err] = os::Readlink(std::format("/proc/{}/fd/{}", pid, fd));
+        if (!err && dir.str().starts_with('/') && !dir.str().ends_with(" (deleted)")) {
+            record_(PathUse{.path = dir.str(), .follow = true, .changes = false, .lists = true});
+        }
+    }
     // Each path as the process names it, while the call waits: what it
-    // reads, examines, lists or runs, or changes.
+    // reads, examines, opens or runs, or changes.
     forEachPath(pid, req, [&](int dirfd, uint64 addr, Kind kind, bool follow, uint64 flags) {
         auto path = absolutePath(pid, dirfd, addr);
         if (!path) return;

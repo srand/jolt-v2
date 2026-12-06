@@ -674,7 +674,18 @@ std::vector<std::string> fakeShellLines(const std::string& file, int depth = 0) 
     return out;
 }
 
-void logFakeCall(const std::string& file, const std::string& program) { AppendFile(file + ".calls", program + "\n"); }
+void logFakeCall(const std::string& file, const std::string& program) {
+    std::string calls = os::Getenv("JOLT_FAKE_NIX_CALLS").str();
+    AppendFile(calls.empty() ? file + ".calls" : calls, program + "\n");
+}
+
+// Examines each directory an absolute path passes through, from the root,
+// without following a final link, as Nix does when it makes a path
+// canonical.
+void passThrough(const std::string& path) {
+    for (std::size_t at = path.find('/', 1); at != std::string::npos; at = path.find('/', at + 1)) (void)LstatExists(path.substr(0, at));
+    (void)LstatExists(path);
+}
 
 std::vector<std::pair<std::string, std::string>> ownEnvironment() {
     std::vector<std::pair<std::string, std::string>> env;
@@ -718,6 +729,11 @@ int fakeNixInstantiate(int argc, char** argv) {
         errOut("error: getting status of '" + file + "': No such file or directory\n");
         return 1;
     }
+    std::string home = os::Getenv("HOME").str(), xdg = os::Getenv("XDG_CONFIG_HOME").str();
+    // The shell file's directories and the home directory, passed through
+    // as Nix does, without listing them.
+    if (file.starts_with('/')) passThrough(file);
+    if (home.starts_with('/')) passThrough(home);
     std::string text;
     for (const auto& line : fakeShellLines(file)) {
         if (line.starts_with("fail-instantiate ")) {
@@ -729,11 +745,23 @@ int fakeNixInstantiate(int argc, char** argv) {
             // then part of the derivation.
             for (const auto& [k, v] : ownEnvironment()) text += k + "=" + v + '\0';
         }
+        if (line.starts_with("list ")) {
+            // A directory whose entries are part of the derivation, as
+            // builtins.readDir's.
+            auto [entries, err] = os::ReadDir(Join(Dir(file), line.substr(5)));
+            for (const auto& e : entries) text += "entry " + e->Name().str() + "\n";
+        }
+        if (line.starts_with("cache ")) {
+            // A cache of its own, as Nix's in ~/.cache/nix: looked at, then
+            // written anew on every run.
+            const std::string cache = line.substr(6);
+            std::string before = IsRegular(cache) ? std::string("was there\n") : std::string();
+            WriteFile(cache, before + std::format("{} {}\n", os::Getpid(), gopp::time::Now().UnixNano()));
+        }
         text += line + "\n";
     }
     // nixpkgs' configuration, as import <nixpkgs> {} looks for it: part of
     // the derivation if it exists.
-    std::string home = os::Getenv("HOME").str(), xdg = os::Getenv("XDG_CONFIG_HOME").str();
     if (!home.empty() || !xdg.empty()) {
         std::string config = Join(xdg.empty() ? Join(home, ".config") : xdg, "nixpkgs/config.nix");
         if (IsRegular(config)) {

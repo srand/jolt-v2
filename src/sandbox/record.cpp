@@ -44,11 +44,12 @@ std::optional<int> RecordExecMain(int argc, char** argv) {
     };
     // The sandbox's filter: every path call goes to the listener, and the
     // calls that would get past it (io_uring_setup, open_by_handle_at)
-    // fail with ENOSYS, so that a program falls back to the calls it sees.
+    // fail with ENOSYS, so that a program falls back to the calls it sees;
+    // and so do the calls that list a directory.
     if (error err = unix::Prctl(unix::PR_SET_NO_NEW_PRIVS_, 1, 0, 0, 0)) {
         say("no can't set no_new_privs for the seccomp filter: " + errText(err) + "\n");
     } else {
-        std::vector<unix::SockFilter> program = seccomp::Program(true, true);
+        std::vector<unix::SockFilter> program = seccomp::RecordProgram();
         unix::SockFprog prog{.Len = static_cast<uint16>(program.size()), .Filter = program.data()};
         auto [listener, ferr] = unix::SeccompSetModeFilter(unix::SECCOMP_FILTER_FLAG_NEW_LISTENER_, &prog);
         if (ferr && errors::Is(ferr, syscall::EBUSY_)) {

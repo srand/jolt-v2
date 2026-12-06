@@ -113,13 +113,22 @@
 //   fail <text>                    nix-shell prints "error: <text>" and a second line
 //                                  to stderr and exits with 1
 //   fail-instantiate <text>        the same for nix-instantiate
+//   list <dir>                     nix-instantiate lists the directory, relative to
+//                                  the file, whose entries' names are then part of
+//                                  the derivation (builtins.readDir)
+//   cache <file>                   nix-instantiate looks at the file, an absolute path,
+//                                  and writes it anew, as Nix does its own caches
+//
+// As Nix does, nix-instantiate examines (lstat) each directory the shell
+// file's path and $HOME pass through, without listing them.
 //
 // nix-instantiate <file> prints /nix/store/<hash>-fake-shell.drv, the hash of
 // the lines and of those of nixpkgs' config.nix in $XDG_CONFIG_HOME/nixpkgs
 // or $HOME/.config/nixpkgs if it exists; with JOLT_FAKE_NIX_STORE set, it
 // writes that file in that directory instead and prints its path. nix-shell accepts only --pure <file> --run 'env -0' and prints
 // the variables NUL-separated, with those --pure keeps (HOME, USER, TERM,
-// ..., IN_NIX_SHELL=pure, SHLVL=1). Each appends its name to <file>.calls.
+// ..., IN_NIX_SHELL=pure, SHLVL=1). Each appends its name to <file>.calls,
+// or to $JOLT_FAKE_NIX_CALLS if that is set.
 #pragma once
 
 #include "sandbox/sandbox.hpp"

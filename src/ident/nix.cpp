@@ -12,6 +12,7 @@
 #include <gopp/path/filepath.hpp>
 #include <gopp/sync.hpp>
 #include <gopp/syscall.hpp>
+#include <gopp/time.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -520,16 +521,36 @@ void writeDump(const std::string& file, const std::string& derivation, const Env
 
 }  // namespace
 
-std::string NixDerivationFile(const std::string& cache_dir, const std::string& file) {
+bool NixSessionVariable(std::string_view name) {
+    static const std::set<std::string, std::less<>> names = {
+        "PWD",     "OLDPWD",          "SHLVL", "_",      "DISPLAY", "WAYLAND_DISPLAY", "WINDOWID", "GPG_TTY", "DBUS_SESSION_BUS_ADDRESS",
+        "XDG_RUNTIME_DIR",
+        // Set by nix-shell for each session.
+        "NIX_BUILD_TOP", "TMPDIR", "TEMPDIR", "TMP", "TEMP"};
+    return names.contains(name) || name.starts_with("TERM") || name.starts_with("SSH_") || name.starts_with("XDG_SESSION_");
+}
+
+namespace {
+
+// The client's environment as it is compared: without the variables that
+// change with the terminal, login or nix-shell session, sorted.
+EnvVars comparedEnvironment(const EnvVars& client) {
+    EnvVars out;
+    for (const auto& kv : client) {
+        if (!NixSessionVariable(kv.first)) out.push_back(kv);
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+}  // namespace
+
+std::string NixDerivationDir(const std::string& cache_dir, const std::string& file) {
     return filepath::Join(cache_dir, "nix-derivations", Hex(HashBytes(file))).str();
 }
 
-bool NixSessionVariable(std::string_view name) {
-    static const std::set<std::string, std::less<>> names = {"PWD",     "OLDPWD",  "SHLVL",
-                                                             "_",       "DISPLAY", "WAYLAND_DISPLAY",
-                                                             "WINDOWID", "GPG_TTY", "DBUS_SESSION_BUS_ADDRESS",
-                                                             "XDG_RUNTIME_DIR"};
-    return names.contains(name) || name.starts_with("TERM") || name.starts_with("SSH_") || name.starts_with("XDG_SESSION_");
+std::string NixDerivationFile(const std::string& cache_dir, const std::string& file, const EnvVars& client) {
+    return filepath::Join(NixDerivationDir(cache_dir, file), Hex(HashBytes(FormatNulEnvironment(comparedEnvironment(client))))).str();
 }
 
 namespace {
@@ -537,7 +558,7 @@ namespace {
 // ---- DIST-005 rule 2: the derivation path, kept with what its evaluation
 // depended on (Linux)
 
-constexpr std::string_view keptHeader = "jolt nix-instantiate 1\n";
+constexpr std::string_view keptHeader = "jolt nix-instantiate 2\n";
 
 std::string escapeField(std::string_view s) {
     std::string o;
@@ -566,21 +587,48 @@ std::optional<std::string> unescapeField(std::string_view s) {
     return o;
 }
 
-// What a path is now, following a final symbolic link if follow: "<inode>
-// <size> <modification time in ns>", "absent" if it isn't there, or
-// "error <errno>" if it can't be examined.
-std::string pathState(const std::string& p, bool follow) {
+// What a path is now, following a final symbolic link if follow, as it is
+// kept and compared (DIST-005 rule 2): a file's, or a listed directory's,
+// is "<inode> <size> <modification time in ns>"; that of a directory that
+// was only passed through or examined, whose entries weren't listed, is
+// "dir <inode>", so that creating or removing an entry in it, which
+// changes its size and modification time, doesn't count; and "absent" if
+// it isn't there, or "error <errno>" if it can't be examined.
+struct PathState {
+    std::string full;  // as a file's or a listed directory's
+    std::string dir;   // as a directory's that wasn't listed; full if it isn't a directory
+    const std::string& as(bool listed) const { return listed ? full : dir; }
+};
+
+PathState examine(const std::string& p, bool follow) {
     syscall::Stat_t st;
     gopp::error err = follow ? syscall::Stat(p, &st) : syscall::Lstat(p, &st);
-    if (!err) return std::format("{} {} {}", st.Ino, st.Size, st.Mtim.Nano());
-    if (gopp::errors::Is(err, syscall::ENOENT_) || gopp::errors::Is(err, syscall::ENOTDIR_)) return "absent";
-    const auto* e = gopp::errors::As<syscall::Errno>(err);
-    return std::format("error {}", e ? e->Code : -1);
+    PathState s;
+    if (!err) {
+        s.full = std::format("{} {} {}", st.Ino, st.Size, st.Mtim.Nano());
+        s.dir = (st.Mode & syscall::S_IFMT_) == syscall::S_IFDIR_ ? std::format("dir {}", st.Ino) : s.full;
+        return s;
+    }
+    if (gopp::errors::Is(err, syscall::ENOENT_) || gopp::errors::Is(err, syscall::ENOTDIR_)) {
+        s.full = "absent";
+    } else {
+        const auto* e = gopp::errors::As<syscall::Errno>(err);
+        s.full = std::format("error {}", e ? e->Code : -1);
+    }
+    s.dir = s.full;
+    return s;
+}
+
+// A path's state as a kept one is: a directory that wasn't listed as
+// one ("dir <inode>"), anything else in full.
+std::string pathState(const std::string& p, bool follow, const std::string& kept) {
+    return examine(p, follow).as(!kept.starts_with("dir "));
 }
 
 std::string describeState(const std::string& state) {
     if (state == "absent") return "absent";
     if (state.starts_with("error ")) return "can't be examined";
+    if (state.starts_with("dir ")) return "a directory";
     return "there";
 }
 
@@ -592,17 +640,6 @@ bool recordedPath(std::string_view p) {
         if (p == d || (p.starts_with(d) && p.size() > d.size() && p[d.size()] == '/')) return false;
     }
     return true;
-}
-
-// The client's environment as it is compared: without the variables that
-// change with the terminal or login, sorted.
-EnvVars comparedEnvironment(const EnvVars& client) {
-    EnvVars out;
-    for (const auto& kv : client) {
-        if (!NixSessionVariable(kv.first)) out.push_back(kv);
-    }
-    std::sort(out.begin(), out.end());
-    return out;
 }
 
 struct KeptDerivation {
@@ -624,7 +661,7 @@ struct KeptDerivation {
 std::pair<std::string, std::string> programOf(const std::string& exe) {
     auto [real, err] = filepath::EvalSymlinks(exe);
     std::string p = err ? exe : real.str();
-    return {p, pathState(p, true)};
+    return {p, examine(p, true).full};
 }
 
 std::string formatKept(const KeptDerivation& k) {
@@ -713,11 +750,12 @@ std::optional<std::string> staleness(const KeptDerivation& k, const std::string&
     auto [program, state] = programOf(exe);
     if (program != k.program) return std::format("nix-instantiate is now {}, was {}", program, k.program);
     if (state != k.program_state) return std::format("{} changed", program);
-    if (pathState(k.derivation, true) == "absent") return std::format("the derivation {} no longer exists", k.derivation);
+    if (examine(k.derivation, true).full == "absent") return std::format("the derivation {} no longer exists", k.derivation);
     for (const auto& p : k.paths) {
-        std::string now = pathState(p.path, p.follow);
+        std::string now = pathState(p.path, p.follow, p.state);
         if (now == p.state) continue;
-        if (p.state == "absent" || now == "absent" || now.starts_with("error ") || p.state.starts_with("error ")) {
+        if (p.state == "absent" || now == "absent" || now.starts_with("error ") || p.state.starts_with("error ") ||
+            p.state.starts_with("dir ") != now.starts_with("dir ")) {
             return std::format("{} was {} and is now {}", p.path, describeState(p.state), describeState(now));
         }
         return std::format("{} changed", p.path);
@@ -727,24 +765,37 @@ std::optional<std::string> staleness(const KeptDerivation& k, const std::string&
 
 // The paths an evaluation used, as the recorder reports them: each one's
 // state when it was first used, while its call waited.
+//
+// A directory counts as listed when a process of the evaluation read its
+// entries: a getdents64 (or getdents) call on a descriptor of it, which
+// the recorder names by the directory's path with its symbolic links
+// resolved (seccomp::PathUse::lists). Opening a directory, even with
+// O_DIRECTORY, isn't listing it: a program may open one only to resolve
+// paths from it. Every other directory the evaluation named in a call
+// (stat, lstat, access, open, chdir...) it only passed through or
+// examined, and is kept by its inode number and as a directory; the
+// directories a path it named passes through are examined again as that
+// path is resolved again when the kept entry is checked.
 class Reads {
 public:
     void Add(const jolt::sandbox::seccomp::PathUse& u) {
         if (!recordedPath(u.path)) return;
         auto [it, fresh] = seen_.try_emplace(std::pair{u.path, u.follow});
         if (fresh) {
-            it->second.state = pathState(u.path, u.follow);
+            it->second.state = examine(u.path, u.follow);
             order_.push_back(it->first);
         }
         if (u.changes) it->second.changes = true;
+        if (u.lists) it->second.listed = true;
     }
 
     // The paths with their states, once the evaluation has ended; or why
     // they can't be kept: a path that it read that changed meanwhile, which
-    // it may have seen either way. What it wrote itself (a cache of Nix's,
-    // a temporary file), and a directory whose entries it created, removed
-    // or renamed, are its own outputs rather than what it depended on, and
-    // other Nix commands write them too: they aren't kept.
+    // it may have seen either way. What it created, wrote, removed or
+    // renamed itself (a cache of Nix's, a temporary file), and a directory
+    // whose entries it created, removed or renamed, are its own outputs
+    // rather than what it depended on, and other Nix commands write them
+    // too: they aren't kept.
     std::variant<std::vector<KeptDerivation::Path>, std::string> Finish() const {
         std::set<std::string> changed, changedDirs;
         for (const auto& [key, e] : seen_) {
@@ -756,8 +807,9 @@ public:
         for (const auto& key : order_) {
             if (changed.contains(key.first) || changedDirs.contains(key.first)) continue;
             const auto& e = seen_.at(key);
-            std::string now = pathState(key.first, key.second);
-            if (now != e.state) return std::format("{} changed while nix-instantiate ran", key.first);
+            const std::string& was = e.state.as(e.listed);
+            std::string now = examine(key.first, key.second).as(e.listed);
+            if (now != was) return std::format("{} changed while nix-instantiate ran", key.first);
             out.push_back({key.first, key.second, now});
         }
         return out;
@@ -765,12 +817,56 @@ public:
 
 private:
     struct Entry {
-        std::string state;
+        PathState state;
         bool changes = false;
+        bool listed = false;
     };
     std::map<std::pair<std::string, bool>, Entry> seen_;
     std::vector<std::pair<std::string, bool>> order_;
 };
+
+// The kept entries of a shell file, one per environment (DIST-005 rule 2):
+// an entry's modification time is when it was last used, which this sets
+// to now when it is used or written, through the clock rather than the
+// file system's coarser timestamps.
+void markUsed(const std::string& entry) {
+    const auto now = gopp::time::Now();
+    (void)os::Chtimes(entry, now, now);
+}
+
+// Keeps content as entry, written to a file of its own and renamed over
+// it (WriteCacheFile), so that concurrent builds never read half of one;
+// then, beyond NixDerivationsPerShell entries for the shell file, removes
+// the least recently used. Two builds that do this at once may remove one
+// more than needed, which only means that a build runs nix-instantiate
+// again. A failure to write it only means that the next build runs
+// nix-instantiate again.
+void keepEntry(const std::string& entry, const std::string& content) {
+    const std::string dir = filepath::Dir(entry).str();
+    if (os::MkdirAll(dir, 0777)) {
+        // An entry of an earlier Jolt, which kept one file per shell file
+        // where its entries' directory is now.
+        if (auto [fi, err] = os::Lstat(dir); !err && !fi->IsDir()) (void)os::Remove(dir);
+        if (os::MkdirAll(dir, 0777)) return;
+    }
+    if (!WriteCacheFile(entry, content)) return;
+    markUsed(entry);
+    auto [entries, err] = os::ReadDir(dir);
+    if (err) return;
+    std::vector<std::pair<gopp::int64, std::string>> kept;  // last use, name
+    for (const auto& e : entries) {
+        std::string name = e->Name().str();
+        if (name.find(".tmp-") != std::string::npos || e->IsDir()) continue;  // another build's, being written
+        auto [fi, ierr] = e->Info();
+        if (ierr) continue;
+        kept.emplace_back(fi->ModTime().UnixNano(), filepath::Join(dir, name).str());
+    }
+    if (kept.size() <= NixDerivationsPerShell) return;
+    std::sort(kept.begin(), kept.end());
+    for (std::size_t k = 0; k < kept.size() - NixDerivationsPerShell; ++k) {
+        if (kept[k].second != entry) (void)os::Remove(kept[k].second);
+    }
+}
 
 // nix-instantiate <file>: the derivation path it prints, or why it failed.
 // On Linux, the derivation path kept for file is used instead while what
@@ -785,15 +881,17 @@ std::variant<std::string, StoreResult> instantiate(const NixShell& shell, const 
         return out;
     };
 #if defined(__linux__)
-    const std::string kept = shell.cache_dir.empty() ? std::string() : NixDerivationFile(shell.cache_dir, file);
+    // The entry kept for this environment.
+    const std::string kept = shell.cache_dir.empty() ? std::string() : NixDerivationFile(shell.cache_dir, file, shell.client);
     if (!kept.empty() && !shell.reevaluate) {
         std::optional<KeptDerivation> k;
         if (auto [data, err] = os::ReadFile(kept); !err) k = parseKept(gopp::asStringView(data));
         if (!k) {
-            debug(std::format("nix-instantiate {}: no derivation path is kept for it", file));
+            debug(std::format("nix-instantiate {}: no derivation path is kept for it in this environment", file));
         } else if (auto why = staleness(*k, file, exe, shell.client)) {
             debug(std::format("nix-instantiate {} runs again: {}", file, *why));
         } else {
+            markUsed(kept);
             debug(std::format("nix-instantiate {}: the kept derivation path {} is used ({} paths unchanged)", file, k->derivation,
                               k->paths.size()));
             return k->derivation;
@@ -833,10 +931,7 @@ std::variant<std::string, StoreResult> instantiate(const NixShell& shell, const 
             std::tie(k.program, k.program_state) = programOf(exe);
             k.env = comparedEnvironment(shell.client);
             k.paths = std::move(std::get<std::vector<KeptDerivation::Path>>(paths));
-            // A failure to write it only means that the next build runs
-            // nix-instantiate again.
-            (void)os::MkdirAll(filepath::Dir(kept), 0777);
-            WriteCacheFile(kept, formatKept(k));
+            keepEntry(kept, formatKept(k));
             debug(std::format("nix-instantiate {}: {} is kept with {} paths its evaluation used", file, derivation, k.paths.size()));
         }
     }

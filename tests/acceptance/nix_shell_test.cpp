@@ -380,7 +380,11 @@ rule greet {
     if (jolt::sandbox::RunRecording(jolt::testing::HelperProgram(), {jolt::testing::helperArg, "exit", "", "", "0"}, "/",
                                     {{"PATH", processPath()}}, [](const auto&) {})
             .recorded) {
-        std::string entry = readFile(jolt::ident::NixDerivationFile(Join(base, "cache"), Join(ws, "shell.nix")));
+        // One entry, for the client's environment.
+        const std::string kept = jolt::ident::NixDerivationDir(Join(base, "cache"), Join(ws, "shell.nix"));
+        auto names = jolt::testing::ReadDirNames(kept);
+        ASSERT_EQ(names.size(), 1u) << kept;
+        std::string entry = readFile(Join(kept, names[0]));
         EXPECT_NE(entry.find("derivation\t" + *drv + "\n"), std::string::npos) << entry;
         EXPECT_NE(entry.find("\t" + Join(ws, "shell.nix") + "\t"), std::string::npos) << entry;
         EXPECT_EQ(entry.find("path\t1\t/nix/store/"), std::string::npos) << entry;

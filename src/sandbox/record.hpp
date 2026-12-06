@@ -1,7 +1,8 @@
 // Running a program on Linux outside any sandbox while recording the paths
 // it and the processes it starts use (DIST-005 rule 2): the program starts
 // as this executable (RecordExecMain), which installs the seccomp filter of
-// the sandbox (seccomp::Program) with a listener, hands the listener to
+// the sandbox, with the calls that list a directory (seccomp::RecordProgram),
+// and a listener, hands the listener to
 // this process and becomes the program; a seccomp::Recorder here records
 // each path call and lets it go ahead unchanged.
 #pragma once
