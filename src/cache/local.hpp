@@ -75,16 +75,19 @@ inline constexpr std::chrono::seconds HoldExpiry{300};
 // appears at its path until the Stage is destroyed, which removes it.
 class Stage {
 public:
-    Stage(std::string path, std::shared_ptr<void> lock) : path_(std::move(path)), lock_(std::move(lock)) {}
+    Stage(std::string path, std::shared_ptr<void> lock, std::function<void()> unstage = {})
+        : path_(std::move(path)), lock_(std::move(lock)), unstage_(std::move(unstage)) {}
     Stage(const Stage&) = delete;
     Stage& operator=(const Stage&) = delete;
-    // Removes the directory, then releases it.
+    // Removes the links the cache made in it (unstage), then the directory,
+    // then releases it.
     ~Stage();
     const std::string& Path() const { return path_; }
 
 private:
     std::string path_;
     std::shared_ptr<void> lock_;
+    std::function<void()> unstage_;
 };
 
 class LocalCache {
@@ -95,6 +98,9 @@ public:
     // process holds (NewStage).
     static std::variant<std::unique_ptr<LocalCache>, std::string> Open(const std::string& dir,
                                                                         std::optional<std::uint64_t> limit = std::nullopt);
+
+    // Writes the records that staging changed and hasn't written yet.
+    ~LocalCache();
 
     const std::string& Dir() const { return dir_; }
     std::uint64_t Limit() const { return limit_; }
@@ -292,6 +298,39 @@ private:
     };
     gopp::sync::Mutex unlinkedMu_;
     std::optional<Unlinked> unlinked_;
+
+    // The files linked into staging directories (Place::link), by the
+    // directory, so that its removal removes them first (unstage). A link
+    // and its removal change the linked file's change time: the record
+    // takes the new one where the file was as its record said just before
+    // and only its change time changed (CACHE-001 rule 11), so that the
+    // next job's staging doesn't hash it again. Those records are kept in
+    // relinked_, ahead of stamps_ and the file on disk, and written with
+    // the others at most every RelinkedWriteInterval, and when the cache
+    // is closed.
+    struct StagedLink {
+        std::string fp, path, at;
+    };
+    struct Relinked {
+        std::map<std::string, FileStamp> stamps;
+        std::int64_t written = 0;  // when last written, or first changed
+    };
+    static constexpr std::chrono::seconds RelinkedWriteInterval{10};
+    gopp::sync::Mutex linkMu_;
+    std::map<std::string, std::vector<StagedLink>> staged_;
+    std::map<std::string, Relinked> relinked_;
+    std::shared_ptr<LocalCache*> self_ = std::make_shared<LocalCache*>(this);
+    // Does op, a link or a removal of a link of fp's file at path, and
+    // records the file's new change time if the file was as recorded;
+    // op's result.
+    bool relink(const std::string& fp, const std::string& path, const std::function<bool()>& op);
+    // The record relink keeps for fp's file at path, if any.
+    std::optional<FileStamp> relinkedStamp(const std::string& fp, const std::string& path);
+    void forgetRelinked(const std::string& fp, const std::string& path);
+    // The staging directory at stage, if registered, that holds to.
+    bool inStage(const std::string& to, std::string* stage);
+    void unstage(const std::string& stage);
+    void writeRelinked(const std::string& fp);
     // Places one entry f of the artifact of fp, whose entries are entries,
     // at to, its content checked already (checkFiles): a file, a link
     // recreated (CACHE-004), an empty directory created (CACHE-005).

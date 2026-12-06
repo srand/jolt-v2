@@ -1013,6 +1013,74 @@ TEST_F(LocalCacheTest, ENGINE004_RemovingManyPlacedLinksRecordsEachChangeTime) {
     EXPECT_EQ(counted(cacheDir)->bytes, open()->Size());
 }
 
+// Many jobs staging the files of one artifact by hard link: each link and
+// its removal change the files' change time, which their records take, so
+// that no job's staging hashes them again; the records are written now and
+// then and when the cache is closed, not for each job (CACHE-001 rule 11).
+TEST_F(LocalCacheTest, CACHE001_StagingManyJobsByHardLinkHashesNoFileAgain) {
+    std::vector<std::string> files;
+    for (int k = 0; k < 200; ++k) {
+        files.push_back(std::format("include/h{}.h", k));
+        write(files.back(), std::format("// {}\n", k));
+    }
+    const std::string record = join(cacheDir, "artifacts", "ee", fp('e'), "checked");
+    {
+        auto c = open();
+        ASSERT_FALSE(c->Store(fp('e'), out, files, ""));
+        ASSERT_FALSE(c->Check(fp('e')));
+        const std::uint64_t hashed = c->BytesHashed();
+        auto [before, berr] = gopp::os::Stat(record);
+        ASSERT_FALSE(berr) << berr;
+        for (int j = 0; j < 30; ++j) {
+            auto made = c->NewStage(join(cacheDir, "jobs", std::format("job-{}", j)), {"out", "tmp"});
+            ASSERT_TRUE(std::holds_alternative<std::unique_ptr<Stage>>(made));
+            auto stage = std::move(std::get<std::unique_ptr<Stage>>(made));
+            for (const auto& f : files) ASSERT_FALSE(c->ExtractFile(fp('e'), f, join(stage->Path(), "deps", f), LocalCache::Place::link));
+            ASSERT_FALSE(c->Check(fp('e')));
+        }
+        EXPECT_EQ(c->BytesHashed(), hashed) << "a job's staging hashed the files again";
+        auto [after, aerr] = gopp::os::Stat(record);
+        ASSERT_FALSE(aerr) << aerr;
+        EXPECT_EQ(after->ModTime().UnixNano(), before->ModTime().UnixNano()) << "the records were written for a job";
+    }
+    // Closed: the records on disk are the files' as they are.
+    auto c = open();
+    ASSERT_FALSE(c->Check(fp('e')));
+    EXPECT_EQ(c->BytesHashed(), 0u);
+}
+
+// A write through a staged link, the size and modification time kept, is
+// found: it changed the file's change time after the link's, so the link's
+// removal doesn't record it, and the next read hashes the file (CACHE-001
+// rules 11, 12).
+TEST_F(LocalCacheTest, CACHE001_AWriteThroughAStagedLinkIsFoundCorrupt) {
+    auto c = open();
+    write("lib.a", "archive");
+    ASSERT_FALSE(c->Store(fp('b'), out, {"lib.a"}, ""));
+    ASSERT_FALSE(c->Check(fp('b')));
+    {
+        auto made = c->NewStage(join(cacheDir, "jobs", "job"), {"out", "tmp"});
+        ASSERT_TRUE(std::holds_alternative<std::unique_ptr<Stage>>(made));
+        auto stage = std::move(std::get<std::unique_ptr<Stage>>(made));
+        const std::string at = join(stage->Path(), "deps", "lib.a");
+        ASSERT_FALSE(c->ExtractFile(fp('b'), "lib.a", at, LocalCache::Place::link));
+        // Past a coarse file system clock's tick, as the job runs after
+        // its staging.
+        sleepMs(20);
+        auto [fi, serr] = gopp::os::Stat(at);
+        ASSERT_FALSE(serr) << serr;
+        ASSERT_FALSE(gopp::os::Chmod(at, 0644));
+        auto [f, err] = gopp::os::OpenFile(at, gopp::os::O_RDWR_, 0);
+        ASSERT_FALSE(err) << err;
+        ASSERT_FALSE(f->WriteAt(gopp::as_bytes("ARCHIVE"), 0).second);
+        ASSERT_FALSE(f->Close());
+        ASSERT_FALSE(gopp::os::Chtimes(at, fi->ModTime(), fi->ModTime()));
+    }
+    auto err = c->Check(fp('b'));
+    ASSERT_TRUE(err);
+    EXPECT_NE(err->find("corrupt"), std::string::npos) << *err;
+}
+
 // A placed hard link written to, after it is given write permission,
 // corrupts the cache's file: removing the link doesn't record that, and the
 // next read finds the artifact corrupt (CACHE-001 rules 11 to 13).

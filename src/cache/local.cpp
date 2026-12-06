@@ -708,8 +708,130 @@ std::optional<std::string> LocalCache::placeEntry(const std::string& fp, const s
         return std::nullopt;
     }
     (void)os::MkdirAll(filepath::Dir(to), 0777);
+    // Into a job's staging directory, a link whose removal the stage
+    // leaves to the cache, keeping the file's record (relink).
+    if (std::string stage; place == Place::link && inStage(to, &stage)) {
+        if (relink(fp, f.path, [&] {
+                (void)os::Remove(to);
+                return !os::Link(from, to);
+            })) {
+            std::lock_guard lock(linkMu_);
+            if (auto it = staged_.find(stage); it != staged_.end()) it->second.push_back(StagedLink{fp, f.path, to});
+            return std::nullopt;
+        }
+    }
     if (auto err = placeFile(from, to, place, linked, clone)) return std::format("{}: {}", to, message(err));
     return std::nullopt;
+}
+
+bool LocalCache::relink(const std::string& fp, const std::string& path, const std::function<bool()>& op) {
+    const std::string from = join(FilesDir(fp), path);
+    // One at a time in this process, so that each takes the record the
+    // one before left. Any other change of the file since its record,
+    // such as a job's write through its link, changes its change time too:
+    // the file isn't as recorded just before, and is hashed again when it
+    // is next read.
+    std::lock_guard lock(linkMu_);
+    auto pre = stampOf(from);
+    if (!op()) return false;
+    if (!pre) return true;
+    std::optional<Stamp> rec;
+    if (auto it = relinked_.find(fp); it != relinked_.end()) {
+        if (auto r = it->second.stamps.find(path); r != it->second.stamps.end()) rec = r->second;
+    }
+    if (!rec) {
+        std::lock_guard mem(memMu_);
+        if (auto it = stamps_.find(fp); it != stamps_.end()) {
+            if (auto r = it->second->find(path); r != it->second->end()) rec = r->second;
+        }
+    }
+    if (!rec || *rec != *pre) return true;
+    auto post = stampOf(from);
+    if (!post || post->ino != pre->ino || post->size != pre->size || post->mtime != pre->mtime || post->ctime == pre->ctime) return true;
+    auto [it, fresh] = relinked_.try_emplace(fp);
+    if (fresh) it->second.written = time::Now().UnixNano();
+    it->second.stamps[path] = *post;
+    return true;
+}
+
+std::optional<FileStamp> LocalCache::relinkedStamp(const std::string& fp, const std::string& path) {
+    std::lock_guard lock(linkMu_);
+    auto it = relinked_.find(fp);
+    if (it == relinked_.end()) return std::nullopt;
+    auto r = it->second.stamps.find(path);
+    if (r == it->second.stamps.end()) return std::nullopt;
+    return r->second;
+}
+
+void LocalCache::forgetRelinked(const std::string& fp, const std::string& path) {
+    std::lock_guard lock(linkMu_);
+    if (auto it = relinked_.find(fp); it != relinked_.end()) it->second.stamps.erase(path);
+}
+
+bool LocalCache::inStage(const std::string& to, std::string* stage) {
+    std::lock_guard lock(linkMu_);
+    if (staged_.empty()) return false;
+    for (auto slash = to.rfind('/'); slash != std::string::npos && slash > 0; slash = to.rfind('/', slash - 1)) {
+        if (staged_.contains(to.substr(0, slash))) {
+            *stage = to.substr(0, slash);
+            return true;
+        }
+    }
+    return false;
+}
+
+void LocalCache::unstage(const std::string& stage) {
+    std::vector<StagedLink> links;
+    {
+        std::lock_guard lock(linkMu_);
+        auto it = staged_.find(stage);
+        if (it == staged_.end()) return;
+        links = std::move(it->second);
+        staged_.erase(it);
+    }
+    std::set<std::string> fps;
+    for (const auto& l : links) {
+        (void)relink(l.fp, l.path, [&] { return !os::Remove(l.at); });
+        fps.insert(l.fp);
+    }
+    // Written now and then, not for each job: a large artifact's records
+    // written for each of many jobs that stage a few of its files take
+    // longer than the jobs.
+    const std::int64_t now = time::Now().UnixNano();
+    const std::int64_t interval = std::chrono::duration_cast<std::chrono::nanoseconds>(RelinkedWriteInterval).count();
+    for (const auto& fp : fps) {
+        bool due = false;
+        {
+            std::lock_guard lock(linkMu_);
+            auto it = relinked_.find(fp);
+            due = it != relinked_.end() && now - it->second.written >= interval;
+        }
+        if (due) writeRelinked(fp);
+    }
+}
+
+void LocalCache::writeRelinked(const std::string& fp) {
+    std::map<std::string, Stamp> merged;
+    {
+        std::lock_guard lock(linkMu_);
+        auto it = relinked_.find(fp);
+        if (it == relinked_.end()) return;
+        merged = *knownStamps(fp);
+        for (const auto& [p, st] : it->second.stamps) merged[p] = st;
+        relinked_.erase(it);
+        std::lock_guard mem(memMu_);
+        if (manifests_.contains(fp)) stamps_[fp] = std::make_shared<const std::map<std::string, Stamp>>(merged);
+    }
+    adjustSize(writeStamps(join(artifactDir(fp), checkedName), merged));
+}
+
+LocalCache::~LocalCache() {
+    std::vector<std::string> fps;
+    {
+        std::lock_guard lock(linkMu_);
+        for (const auto& [fp, r] : relinked_) fps.push_back(fp);
+    }
+    for (const auto& fp : fps) writeRelinked(fp);
 }
 
 std::string LocalCache::FilesDir(const std::string& fp) const { return join(artifactDir(fp), "files"); }
@@ -746,7 +868,11 @@ std::optional<std::string> LocalCache::checkFiles(const std::string& fp, const s
         auto now = stampOf(from);
         const auto& stamps = changed ? *changed : *known;
         if (now) {
-            if (auto it = stamps.find(f.path); it != stamps.end() && it->second == *now) continue;
+            auto rec = relinkedStamp(fp, f.path);
+            if (!rec) {
+                if (auto it = stamps.find(f.path); it != stamps.end()) rec = it->second;
+            }
+            if (rec && *rec == *now) continue;
         }
         // Changed since its record, or never recorded: its content is
         // checked (CACHE-001).
@@ -764,6 +890,7 @@ std::optional<std::string> LocalCache::checkFiles(const std::string& fp, const s
         } else {
             changed->erase(f.path);
         }
+        forgetRelinked(fp, f.path);
     }
     if (changed) {
         adjustSize(writeStamps(record, *changed));
@@ -1274,6 +1401,7 @@ void removeTree(const std::string& p) {
 }  // namespace
 
 Stage::~Stage() {
+    if (unstage_) unstage_();
     // Removed while held; released only then, so that no other process
     // removes it at the same time.
     removeTree(path_);
@@ -1306,7 +1434,14 @@ std::variant<std::unique_ptr<Stage>, std::string> LocalCache::NewStage(const std
         (void)os::RemoveAll(tmp);
         return message(err);
     }
-    return std::make_unique<Stage>(path, std::move(held));
+    {
+        std::lock_guard lock(linkMu_);
+        staged_[path];
+    }
+    std::weak_ptr<LocalCache*> self = self_;
+    return std::make_unique<Stage>(path, std::move(held), [self, path] {
+        if (auto c = self.lock()) (*c)->unstage(path);
+    });
 }
 
 std::uint64_t LocalCache::ReclaimStages() {
@@ -1356,6 +1491,10 @@ std::uint64_t LocalCache::removeArtifact(const std::string& fp) {
             if (isDirectory(artifactDir(fp))) return 0;
         }
         lock.Add(-static_cast<std::int64_t>(size));
+    }
+    {
+        std::lock_guard lock(linkMu_);
+        relinked_.erase(fp);
     }
     (void)os::RemoveAll(gone);
     return size;
