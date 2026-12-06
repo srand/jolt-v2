@@ -1057,3 +1057,141 @@ scale.
 - WP5's staged-file maps (`SharedMap<std::string, std::string>` by
   `StagedKey`, about 640 MB at full scale) are instantiation state of
   `session.cpp`, not per ready job; left for a later round.
+
+## O1: a fully cached build of the full reference workspace (2026-12-06)
+
+Vision outcome O1: a fully cached build of the full reference workspace
+(`scripts/refws/gen.py`, 2,000 recipes, 20,000 sources, 60,000 headers,
+20,614 jobs looked up) in under 5 s on 8 CPUs. Branch
+`worktree-agent-a77f8862200512ba2`, from master 6728856 (WP4), master
+1f70848 merged before the last measurements. Binaries built with the new
+Jolt (`jolt build -j 6 jolt.cli`) and kept in `~/.cache/jolt-refws/o1/bins`:
+base `jolt-base-6728856` (sha256 `7585ebbda1993cda…`, WP4's binary), O1
+`jolt-o1-final` (`8799d58d6094a57e…`, the branch head d8b9d9d plus the
+merge). CPUs 0-7 (`taskset`), every run under the build lock in a 10 GB
+scope, workspaces and caches in `~/.cache/jolt-refws/o1/<scale>`, primed
+once by the base binary (`jolt build -j 6`, cold). Phases from a stamped
+`jolt build -v` (each job's finish time) and `perf record -F 999 -g
+--call-graph fp`, samples classified by the job kind on their stack.
+
+### Where the base's 11.9 s went
+
+| Phase | base 6728856 | O1 |
+| --- | --- | --- |
+| discovery, parsing (8,014 + 2,001 jobs) | 0.02-0.33 s, 8 CPUs | 0.02-0.41 s |
+| instantiation (1,875 instances) | 0.16-5.97 s, about 7 CPUs | 0.19-2.99 s, 5-6 CPUs; the candidate lists made meanwhile |
+| fingerprints and lookups (166 lookup jobs, 20,614 fingerprints, 18,740 include records matched) | 5.5-9.98 s, 6-7 CPUs | 2.5-3.97 s, 6-7 CPUs |
+| placing artifacts (166 fetch jobs), index, logs | under 0.1 s | under 0.1 s |
+| after the last job: freeing the session, the result and the executor | 1.5-1.9 s on one CPU | 0.24 s (index, records, log) |
+| total (stamped `-v` run) | 11.86 s, user 46 s, sys 19 s | 4.21 s, user 18.6 s, sys 3.3 s |
+
+CPU of the base by cause (perf, 78,000 samples): page faults 28%, of
+which the kernel's compaction for transparent huge pages 21.6% (mimalloc
+madvises its arenas, and the machine's defrag setting compacts
+synchronously on each 2 MiB fault); in the fingerprint phase,
+`Executor::candidateList` 38% (each compile hashed its 2,000 candidates'
+contents to find the task's shared list, then the list was sorted and
+checked) and `ident::Fingerprint` 24% (each compile encoded its 2,000
+sorted candidate keys again, BLAKE3 compressing one 64-byte block per
+9-byte tag); in instantiation, the staged-file maps' inserts and
+comparisons about 34% and `AppendKeepLast` 22%; at the end, 1.5 s of
+single-threaded `free`.
+
+### What changed (no requirement changed)
+
+1. **Exit** (`cmd/jolt/main.cpp`, `cli`, `Session::Finish`): jolt build's
+   session isn't destroyed before the process exits
+   (`SessionOptions::exits_after`): it saves the workspace index and
+   writes the local cache's relinked records as the destructors would,
+   and leaves its memory to the exit (-1.5 s). mimalloc's
+   `allow_thp` is set to 0 from a constructor of priority 102, after
+   mimalloc's own initialization (101), so that no arena is madvised for
+   huge pages and the process isn't told to refuse them (its children
+   aren't affected: `THP_enabled: 1`, no `hg` mapping in smaps; the base
+   has one). The profile's compaction frames went from 5,164 samples to 0.
+2. **Hashing** (`ident/hash.cpp`, `fingerprint.cpp`): `Hasher` buffers
+   small updates and hands BLAKE3 16 KiB at a time (its SIMD `hash_many`
+   then runs over many chunks); `EncodedStrings` encodes a task's sorted
+   candidate keys once, and `Fingerprint` writes those bytes: the same
+   bytes and digests.
+3. **Candidate lists** (`execute.cpp`): made once per shared storage
+   without hashing every candidate first, and made ahead of the lookups
+   on a fiber per instance as its jobs are declared
+   (`Executor::PrepareCandidates`), in instantiation's idle CPU;
+   `WorkspaceIndex::SnapshotFile` doesn't copy the path.
+4. **Instantiation** (`session.cpp`, `dsl/value.cpp`): an instance waits
+   for its dependency on that dependency's own condition; the staged-file
+   map is merged in key order (`SortedAdder`, the first dependency's file
+   kept for a key, a dependency's own before what it passes up, as before);
+   `KeepLast`/`AppendKeepLast` use one open-addressing array of value
+   pointers with their hashes, and a list appended to one whose values it
+   all holds is shared, not copied; the jobs declared per instance are
+   indexed, so that placing a requested instance and finding its scans no
+   longer walk every declared job under the session's mutex.
+5. **Scheduling and lookups** (`build.cpp`, `session.cpp`): `Build` starts
+   the jobs made ready since it last started jobs, in id order, rather
+   than scanning all 20,000 jobs at each finish; a lookup fingerprints
+   the jobs it reads on a few fibers in dependency order
+   (`prefetchFingerprints`), not below a job whose fingerprint is known;
+   include records' hex parsed by table; a job's toolchain moved, not
+   copied.
+
+### Results
+
+Wall time is very sensitive to this machine's temperature: under
+sustained load the package reaches 90 °C and the clock drops (a run's
+user time grows about 20% over a series, for both binaries alike), so
+both binaries were run alternately, round after round (`abab.sh`, after
+one warm-up each), and the full scale also from a cool machine (package
+under 60 °C before each series).
+
+| Workspace (cached) | base 6728856 | O1 | |
+| --- | --- | --- | --- |
+| full, alternating, 8 rounds (warm to 90 °C) | 12.42 s mean (11.48-13.05), 3,526 MiB | 5.45 s mean (5.11-6.53), 3,658 MiB | -56% |
+| full, from cool (hyperfine, 1 warm-up; O1 5 runs, base 3) | 10.92 s mean (10.27-11.95), 3,496 MiB | **4.46 s mean (4.10-4.63)**, 3,664 MiB | -59% |
+| full, stamped `-v` run | 11.86 s, user 46.1 s, sys 19.4 s | 4.21 s, user 18.6 s, sys 3.3 s | |
+| s25, alternating, 8 rounds | 1.26 s mean (1.22-1.35), 647 MiB | 0.64 s (0.60-0.68), 551 MiB | -49% |
+| s10, alternating, 8 rounds | 0.46 s mean (0.44-0.48), 410 MiB | 0.28 s (0.26-0.33), 207 MiB | -39% |
+
+Peak RSS at full scale is about 130 MiB higher (the encoded candidate
+lists, 2,200 of up to 2,000 keys, kept for the build); at s10 and s25 it
+is lower, mostly the freed memory not touched again and no huge pages.
+
+### Fingerprint identity
+
+Each scale's cache was filled by the base binary; then for each binary
+two cached builds and `jolt inspect -vv` of the last top-level
+executable, compared byte for byte:
+
+| Scale | lookup lines of jolt.log, sorted | hits | include records matched (id, header count) | `inspect -vv` |
+| --- | --- | --- | --- | --- |
+| s05 (`gen.py --scale 0.05`, `l0099`) | 2,100, identical | 1,100 | 1,000 | 1,602,014 bytes, identical |
+| s10 (`l0199`) | 4,200, identical | 2,200 | 2,000 | 1,960,294 bytes, identical |
+| full (`l1999`) | 39,354, identical | 20,614 | 18,740 | 7,516,422 bytes, identical |
+
+Tests: the full suite (`jolt.tests`, inside nix-shell) after the merge
+with master: 2,790 tests, 2,789 passed, 1 skipped (ENGINE004_S15, no
+reflink file system). New: `ENGINE003.JobsMadeReadyTogetherStartInTheOrderTheyWereAdded`,
+`ENGINE003.JobsWaitingWhenTheBuildStopsNeverStart`,
+`BLAKE3.AnySplitOfUpdatesGivesTheSameDigest`, the encoded case of
+`IDENT002.SortedSharedCandidateHeadersGiveTheSameBaseFingerprint`,
+`DSL009.AppendKeepLastOfASupersetSharesIt`,
+`WorkspaceIndexTest.DIST001_ABuildThatExitsAfterwardsKeepsItsIndex`.
+
+### What is left, if more margin is wanted
+
+All of it implementation; none needs a requirement change.
+
+- The lookups can't start before the top-level executables are
+  evaluated (1.0-2.6 s), so about 1 s of fingerprinting (6-7 CPUs) follows
+  instantiation, while CPUs idle during it (5-6 of 8 busy from 1.0 to
+  2.5 s). Computing the side-effect-free part of a compile's lookup ahead
+  (its base fingerprint and its include records' file), as the candidate
+  lists are now, would move most of that second into the idle time; the
+  log lines, the records' use and the hit check would stay in the lookup.
+- Instantiation copies each task's transitive headers several times
+  (merged artifacts, `CandidateHeaders`, compile arguments): Value copies
+  and their allocations are the largest part of what is left of it.
+- Candidate lists check each of a task's candidates against the index's
+  snapshot (`SnapshotFile`, 1.3 CPU-s, memory latency in a hash table of
+  80,000 paths).
