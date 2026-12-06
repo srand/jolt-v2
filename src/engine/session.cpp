@@ -4086,7 +4086,10 @@ private:
         std::vector<std::vector<std::size_t>> readers;  // by position in ids
         std::vector<std::size_t> waiting;               // producers in ids not yet fingerprinted
         {
+            // Not below a job whose fingerprint is known: another lookup's
+            // prefetch computed it, and those it reads, already.
             std::lock_guard lock(mu_);
+            std::lock_guard known(*fpsMu_);
             std::vector<std::string> stack{id};
             std::set<std::string> seen{id};
             std::vector<std::pair<std::string, std::string>> edges;  // reader, producer
@@ -4096,6 +4099,7 @@ private:
                 auto it = declared_.find(x);
                 if (it == declared_.end() || it->second.error) continue;
                 for (const auto& p : it->second.producers) {
+                    if (fps_->contains(p)) continue;
                     if (x != id) edges.emplace_back(x, p);
                     if (seen.insert(p).second) {
                         at.emplace(p, ids.size());
