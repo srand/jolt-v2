@@ -4161,8 +4161,12 @@ private:
                     }
                     changed.Broadcast();
                 }
-                std::lock_guard lock(mu);
-                changed.Broadcast();
+                {
+                    std::lock_guard lock(mu);
+                    changed.Broadcast();
+                }
+                // After mu is unlocked: once the last Done returns,
+                // prefetchFingerprints returns and mu is destroyed.
                 done.Done();
             });
         }
