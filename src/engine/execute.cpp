@@ -3934,13 +3934,13 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     for (const auto& a : job.run) inf.run.push_back(toArg(a));
     // A command of several steps: where each step starts (CMAKE-001).
     for (const auto& [name, count] : job.steps) {
-        inf.run.push_back(ident::Arg{{ident::ArgPart::Kind::text, std::format("\x01step {} {}", name, count), {}}});
+        inf.run.push_back(ident::Arg{{ident::ArgPart::Kind::text, StepMarker + std::format("{} {}", name, count), {}}});
     }
     // The files written before it runs, line by line like arguments: a
     // module mapper, whose BMIs count by their producers' fingerprints
     // (CXX-006).
     for (const auto& [name, lines] : job.files) {
-        inf.run.push_back(ident::Arg{{ident::ArgPart::Kind::text, std::format("\x01file {} {}", name, lines.size()), {}}});
+        inf.run.push_back(ident::Arg{{ident::ArgPart::Kind::text, FileMarker + std::format("{} {}", name, lines.size()), {}}});
         for (const auto& l : lines) inf.run.push_back(toArg(l));
     }
     // A plain job's depfile, after them (IDENT-002).
@@ -3948,7 +3948,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // The links an edge job makes after its command, by path and target
     // (MESON-002 rule 17).
     if (auto it = job.fields.find("links"); edge && it != job.fields.end()) {
-        for (const auto& v : it->second.items) inf.run.push_back(ident::Arg{{ident::ArgPart::Kind::text, "\x01link " + v.Plain(), {}}});
+        for (const auto& v : it->second.items) inf.run.push_back(ident::Arg{{ident::ArgPart::Kind::text, LinkMarker + v.Plain(), {}}});
     }
     inf.outputs = job.outputs;
     inf.caps = job.caps;  // SANDBOX-004

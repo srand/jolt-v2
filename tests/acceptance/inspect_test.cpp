@@ -858,3 +858,31 @@ TEST_F(InspectTest, DSL028_S12_JoltInspectNamesAnOverrideAsTheOriginOfAValue) {
               std::string::npos)
         << json;
 }
+
+// ENGINE-009 rule 9: the files a job writes before it runs (here a python
+// job's bootstrap and values, DSL-025) are shown as files with their lines,
+// not as arguments.
+TEST_F(InspectTest, ENGINE009_S05_TheFilesAJobWritesBeforeItRunsAreShownAsFiles) {
+    if (!OnPath("python3")) GTEST_SKIP() << "no python3 on PATH";
+    write("jolt.workspace", R"(workspace {
+  default_config = linux-amd64-gcc
+  rules          = "rules"
+}
+config linux-amd64-gcc {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+}
+)");
+    write("rules/gen.rules", "rule gen {\n  param version: string\n  job {\n    outputs = [\"v.txt\"]\n    run     = python { (out / \"v.txt\").write_text(version) }\n  }\n}\n");
+    write("gen/jolt.build", "task gen {\n  use rule.gen { version = \"1.2\" }\n}\n");
+    auto [code, text] = cli({"-vv", "gen"});
+    ASSERT_EQ(code, 0) << text;
+    EXPECT_NE(text.find("        file            jolt-python.py ("), std::string::npos) << text;
+    EXPECT_NE(text.find("        file            jolt-python-values ("), std::string::npos) << text;
+    EXPECT_NE(text.find("          line          import sys"), std::string::npos) << text;
+    // No marker byte or bootstrap line is shown as an argument.
+    EXPECT_EQ(text.find('\x1f'), std::string::npos) << text;
+    EXPECT_EQ(text.find('\x01'), std::string::npos) << text;
+    EXPECT_EQ(text.find("argument        import"), std::string::npos) << text;
+}

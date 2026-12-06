@@ -1,12 +1,14 @@
 #include "cli/inspect.hpp"
 
 #include "engine/client_config.hpp"
+#include "engine/execute.hpp"
 #include "engine/session.hpp"
 
 #include <gopp/fmt.hpp>
 
 #include <format>
 #include <map>
+#include <optional>
 #include <string>
 
 namespace jolt::cli {
@@ -103,7 +105,37 @@ void influencesText(std::string& o, const Inspection::Job& j) {
         o += std::format("        generated       {} from {} {}\n", g.path, it == j.producer_jobs.end() ? "" : it->second, ident::Hex(g.producer));
     }
     for (const auto& h : f.candidate_headers) o += std::format("        candidate       {}\n", h);
-    for (const auto& a : f.run) o += std::format("        argument        {}\n", argText(a, j.producer_jobs));
+    // The command's arguments, then the pseudo-arguments the executor
+    // fingerprints after them, each under its own label: steps, the files
+    // written before the job runs with their lines, links and a depfile.
+    for (std::size_t k = 0; k < f.run.size(); ++k) {
+        const auto& a = f.run[k];
+        const bool plain = a.size() == 1 && a[0].kind == ident::ArgPart::Kind::text;
+        auto after = [&](const std::string& marker) -> std::optional<std::string> {
+            if (!plain || !a[0].text.starts_with(marker)) return std::nullopt;
+            return a[0].text.substr(marker.size());
+        };
+        if (auto rest = after(engine::StepMarker)) {
+            o += std::format("        step            {}\n", *rest);
+        } else if (auto rest = after(engine::LinkMarker)) {
+            o += std::format("        link            {}\n", *rest);
+        } else if (auto rest = after(engine::DepfileMarker)) {
+            o += std::format("        depfile         {}\n", *rest);
+        } else if (auto rest = after(engine::FileMarker)) {
+            // <name> <line count>, then that many lines.
+            const auto space = rest->rfind(' ');
+            std::size_t lines = 0;
+            if (space != std::string::npos) {
+                for (char c : rest->substr(space + 1)) lines = c >= '0' && c <= '9' ? lines * 10 + static_cast<std::size_t>(c - '0') : lines;
+            }
+            o += std::format("        file            {} ({} lines)\n", space == std::string::npos ? *rest : rest->substr(0, space), lines);
+            for (std::size_t n = 0; n < lines && k + 1 < f.run.size(); ++n) {
+                o += std::format("          line          {}\n", argText(f.run[++k], j.producer_jobs));
+            }
+        } else {
+            o += std::format("        argument        {}\n", argText(a, j.producer_jobs));
+        }
+    }
     for (const auto& out : f.outputs) o += std::format("        output          {}\n", out);
     for (const auto& [k, v] : f.env) o += std::format("        env             {}={}\n", k, v);
     for (const auto& [k, d] : f.hosts) o += std::format("        host            {} {}\n", k, ident::Hex(d));

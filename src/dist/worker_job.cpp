@@ -20,12 +20,10 @@ constexpr std::string_view syslibPrefix = "syslib.";
 // (engine::Executor): where each step starts, and files written before it
 // runs.
 bool stepMarker(const ident::Arg& a) {
-    return a.size() == 1 && a[0].kind == ident::ArgPart::Kind::text && a[0].text.starts_with("\x01step ");
+    return a.size() == 1 && a[0].kind == ident::ArgPart::Kind::text && a[0].text.starts_with(engine::StepMarker);
 }
 bool fileMarker(const ident::Arg& a, std::string& name, std::size_t& lines) {
-    // As the executor writes it: "\x01f" is one character, 0x1f, so the
-    // marker is 5 characters long.
-    constexpr std::string_view marker = "\x01file ";
+    const std::string& marker = engine::FileMarker;
     if (a.size() != 1 || a[0].kind != ident::ArgPart::Kind::text || !a[0].text.starts_with(marker)) return false;
     std::string rest = a[0].text.substr(marker.size());
     auto space = rest.rfind(' ');
