@@ -218,8 +218,10 @@ TEST_F(InterruptTest, ENGINE003_AnInterruptStopsAKeepGoingBuildToo) {
     auto c = gopp::make_chan<int>(16);
     o.interrupts = c;
     auto sent = std::make_shared<bool>(false);
+    // Once one of the two jobs' commands runs; the client's own work, such
+    // as toolchain.discover, counts as running too (ENGINE-006 rule 24).
     o.status = [c, sent](const BuildStatus& s) {
-        if (*sent || s.running == 0) return;
+        if (*sent || (s.longest != libJob && s.longest != toolJob)) return;
         *sent = true;
         c.trySend(1);
     };
