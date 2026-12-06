@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace jolt::ident {
 
@@ -52,10 +53,18 @@ public:
     void List(std::size_t n);
     // A field name in a record, for readability of the encoding's structure.
     void Field(std::string_view name) { String(name); }
+    // Bytes an encoding wrote before, as EncodedStrings gives them, written
+    // again as they are: the same as encoding their values again.
+    void Encoded(std::string_view bytes);
 
 private:
     Hasher& h_;
     void tag(char t, std::uint64_t len);
 };
+
+// What an Encoder writes for a list of strings: List(v.size()), then
+// String of each, in order. Made once for strings that many encodings
+// cover (Encoder::Encoded).
+std::string EncodedStrings(const std::vector<std::string>& v);
 
 }  // namespace jolt::ident

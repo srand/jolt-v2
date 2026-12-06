@@ -1086,8 +1086,12 @@ Digest Fingerprint(const JobInfluences& j) {
     // Only compiles have this field (IDENT-002).
     if (j.sorted_candidate_headers && !j.sorted_candidate_headers->empty()) {
         e.Field("candidate_headers");
-        e.List(j.sorted_candidate_headers->size());
-        for (const auto& p : *j.sorted_candidate_headers) e.String(p);
+        if (j.encoded_candidate_headers) {
+            e.Encoded(*j.encoded_candidate_headers);
+        } else {
+            e.List(j.sorted_candidate_headers->size());
+            for (const auto& p : *j.sorted_candidate_headers) e.String(p);
+        }
     } else if (!j.candidate_headers.empty()) {
         e.Field("candidate_headers");
         auto hs = j.candidate_headers;

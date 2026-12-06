@@ -113,6 +113,23 @@ TEST(BLAKE3, IncrementalEqualsWhole) {
     EXPECT_EQ(Hex(h.Final()), Hex(HashBytes(s)));
 }
 
+TEST(BLAKE3, AnySplitOfUpdatesGivesTheSameDigest) {
+    // The hasher gathers small updates and hashes them several chunks at a
+    // time; pieces of every size around its buffer, and a digest taken in
+    // the middle, give the BLAKE3 of the bytes so far (IDENT-001).
+    std::string s = vectorInput(102400);
+    for (std::size_t piece : {1u, 9u, 64u, 1000u, 16383u, 16384u, 16385u, 40000u}) {
+        Hasher h;
+        for (std::size_t k = 0; k < s.size(); k += piece) {
+            h.Update(std::string_view(s).substr(k, piece));
+            if (k == 8 * piece) {
+                EXPECT_EQ(Hex(h.Final()), Hex(HashBytes(std::string_view(s).substr(0, k + piece)))) << piece;
+            }
+        }
+        EXPECT_EQ(Hex(h.Final()), "bc3e3d41a1146b069abffad3c0d44860cf664390afce4d9661f7902e7943e085") << piece;
+    }
+}
+
 TEST(IDENT001, EncodingIsUnambiguous) {
     auto enc = [](auto f) {
         Hasher h;
@@ -825,6 +842,10 @@ TEST(IDENT002, SortedSharedCandidateHeadersGiveTheSameBaseFingerprint) {
     std::sort(sorted->begin(), sorted->end());
     shared.sorted_candidate_headers = sorted;
     EXPECT_EQ(Hex(Fingerprint(shared)), Hex(Fingerprint(listed)));
+    // With their encoding made once beforehand, the same again.
+    JobInfluences encoded = shared;
+    encoded.encoded_candidate_headers = std::make_shared<const std::string>(EncodedStrings(*sorted));
+    EXPECT_EQ(Hex(Fingerprint(encoded)), Hex(Fingerprint(listed)));
     // None, shared or not, is no candidate_headers field at all.
     JobInfluences none = listed;
     none.candidate_headers.clear();

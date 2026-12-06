@@ -652,10 +652,19 @@ std::optional<IndexEntry> WorkspaceIndex::Find(std::string_view rel) {
 
 const IndexEntry* WorkspaceIndex::SnapshotFile(const std::string& p) {
     if (!walk_.load(std::memory_order_acquire)) return nullptr;
-    auto rel = relative(p);
-    if (!rel) return nullptr;
+    // A path that is the root's followed by a workspace path, as relative
+    // gives it, found without a copy of it.
+    std::string_view view;
+    std::optional<std::string> rel;
+    if (p.size() > root_prefix_.size() && p.starts_with(root_prefix_) && validRelative(std::string_view(p).substr(root_prefix_.size()))) {
+        view = std::string_view(p).substr(root_prefix_.size());
+    } else {
+        rel = relative(p);
+        if (!rel) return nullptr;
+        view = *rel;
+    }
     waitSnapshot();
-    const IndexEntry* e = findLocked(*rel);
+    const IndexEntry* e = findLocked(view);
     return e && e->type == IndexType::file ? e : nullptr;
 }
 
