@@ -15,7 +15,8 @@
     "Any other toolchain's key also holds the path each driver resolves to, with its symbolic links followed, and the inode number, size and modification time, to the nanosecond, of each driver, of the as, ld and ar it runs and of the go, rustc and cargo executables; and the modification time of each directory in which discovery searched for the as, ld and ar, so that a program added to or removed from one of them is noticed.",
     "Before using a kept result, Jolt compares its key with the toolchain's as it is now. Any difference, or an entry that can't be read, makes Jolt discover the toolchain again and replace the kept result. Not noticed: a change to a driver, as, ld, ar or directory that leaves its inode number, size and modification time as recorded; jolt build --probe-toolchains handles it.",
     "jolt build --probe-toolchains discovers every toolchain the build uses again, ignoring the kept results, and keeps the new ones.",
-    "A toolchain's identity (IDENT-001 rules 9 to 13) and the fingerprints computed from it are the same whether its discovery was kept or run again: a kept discovery never changes a fingerprint."
+    "A toolchain's identity (IDENT-001 rules 9 to 13) and the fingerprints computed from it are the same whether its discovery was kept or run again: a kept discovery never changes a fingerprint.",
+    "A rust toolchain whose rustc or cargo, as found on PATH, is rustup's proxy (a link to or copy of rustup, which picks the toolchain it runs from rustup's settings, rust-toolchain files, RUSTUP_TOOLCHAIN and the installed toolchains) isn't kept: it is discovered on every run of Jolt. Its discovery is reported at the default level each time (ENGINE-006 rule 23)."
   ],
   "invariants": [
     "IDENT-INV-001"
@@ -28,7 +29,8 @@
     "IDENT-003-S05",
     "IDENT-003-S06",
     "IDENT-003-S07",
-    "IDENT-003-S08"
+    "IDENT-003-S08",
+    "IDENT-003-S09"
   ],
   "contracts": [],
   "decisions": [

@@ -65,3 +65,10 @@ Feature: Reuse a machine's toolchain discovery between runs until the toolchain 
     When the user runs "jolt build app" in "ws" again, with rustc and cargo unchanged
     Then rustc isn't run to discover the toolchain
     And with -v the output has the line "succeeded toolchain.discover linux-amd64-gcc rust: kept (<time>)"
+
+  @IDENT-003-S09
+  Scenario: A rustup proxy's toolchain is discovered on every build
+    Given the rustc on PATH is rustup's proxy, and "jolt build app" in "ws" discovered the rust toolchain it selects
+    When the user runs "rustup default" to select another toolchain and then "jolt build app" in "ws"
+    Then rustc is run to discover the toolchain again, and the job's toolchain identity is the newly selected toolchain's
+
