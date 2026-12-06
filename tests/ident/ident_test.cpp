@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <set>
 
@@ -808,6 +809,29 @@ TEST(ENGINE007, AFingerprintMismatchNamesTheTaint) {
     EXPECT_EQ(diff[0].name, "taint");
     EXPECT_EQ(diff[0].a, "(none)");
     EXPECT_EQ(diff[0].b, b.taint);
+}
+
+// A compile's candidate headers count by path in any order (IDENT-002):
+// given sorted and shared between compiles, or as the job lists them, they
+// give the same base fingerprint.
+TEST(IDENT002, SortedSharedCandidateHeadersGiveTheSameBaseFingerprint) {
+    JobInfluences listed;
+    listed.kind = "cxx.compile";
+    listed.task = "lib";
+    listed.candidate_headers = {"lib/z.h", "gen:lib/g.h", "lib/a.h", "lib/a.h", "lib/m/x.h"};
+    JobInfluences shared = listed;
+    shared.candidate_headers.clear();
+    auto sorted = std::make_shared<std::vector<std::string>>(listed.candidate_headers);
+    std::sort(sorted->begin(), sorted->end());
+    shared.sorted_candidate_headers = sorted;
+    EXPECT_EQ(Hex(Fingerprint(shared)), Hex(Fingerprint(listed)));
+    // None, shared or not, is no candidate_headers field at all.
+    JobInfluences none = listed;
+    none.candidate_headers.clear();
+    JobInfluences emptyShared = none;
+    emptyShared.sorted_candidate_headers = std::make_shared<std::vector<std::string>>();
+    EXPECT_EQ(Hex(Fingerprint(emptyShared)), Hex(Fingerprint(none)));
+    EXPECT_NE(Hex(Fingerprint(none)), Hex(Fingerprint(listed)));
 }
 
 TEST(ENGINE007, AForcedCompilesTaintIsInItsBaseFingerprintSoNoEarlierIncludeRecordApplies) {

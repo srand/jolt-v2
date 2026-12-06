@@ -407,6 +407,65 @@ TEST_F(IndexTest, DIST001_AFileChangedSinceTheSnapshotIsReported) {
     EXPECT_EQ(index.Hash(a), jolt::ident::HashBytes("int a;\n"));
 }
 
+// ---- lookups in the snapshot (ADR-0019): without a lock once it is made
+
+TEST_F(IndexTest, DIST001_AWorkspaceFileIsFoundInTheSnapshotHoweverItsPathIsWritten) {
+    std::string a = write("src/a.cpp", "int a;\n");
+    write("src/b.cpp", "int b;\n");
+    ASSERT_FALSE(os::Symlink("a.cpp", ws + "/src/link"));
+    WorkspaceIndex index(ws, file);
+    walk(index);
+    const IndexEntry* e = index.SnapshotFile(a);
+    ASSERT_TRUE(e);
+    EXPECT_EQ(e->path, "src/a.cpp");
+    EXPECT_EQ(e->digest, jolt::ident::HashBytes("int a;\n"));
+    for (const std::string& p : {ws + "/src/./a.cpp", ws + "//src/a.cpp", ws + "/src/../src/a.cpp", ws + "/x/../src/a.cpp"}) {
+        EXPECT_EQ(index.SnapshotFile(p), e) << p;
+        EXPECT_EQ(index.Hash(p), jolt::ident::HashBytes("int a;\n")) << p;
+    }
+    // Not files of the snapshot: a directory, a link, the root, a path
+    // that isn't there or is outside the workspace.
+    for (const std::string& p : {ws + "/src", ws + "/src/link", ws, ws + "/", ws + "/src/c.cpp", base + "/a.cpp"}) {
+        EXPECT_FALSE(index.SnapshotFile(p)) << p;
+    }
+    EXPECT_EQ(index.OutsideHashed(), 0u);
+}
+
+TEST_F(IndexTest, DIST001_WithoutAWalkNothingIsInTheSnapshot) {
+    std::string a = write("a.cpp", "int a;\n");
+    WorkspaceIndex index(ws, file);
+    EXPECT_FALSE(index.SnapshotFile(a));
+    EXPECT_EQ(index.Hash(a), jolt::ident::HashBytes("int a;\n"));
+    EXPECT_EQ(index.OutsideHashed(), 1u);  // as a file outside it
+}
+
+TEST_F(IndexTest, DIST001_LookupsWaitForTheSnapshotAndReadItWhileItIsSaved) {
+    std::vector<std::string> files;
+    for (int k = 0; k < 100; ++k) files.push_back(write(std::format("d{}/f{}.c", k % 7, k), std::format("int f{};\n", k)));
+    WorkspaceIndex index(ws, file);
+    index.ExpectWalk();
+    // Started before the walk: they wait for the snapshot.
+    std::atomic<int> wrong{0};
+    gopp::sync::WaitGroup wg;
+    for (int t = 0; t < 8; ++t) {
+        wg.Add(1);
+        gopp::go([&, t] {
+            for (int round = 0; round < 20; ++round) {
+                for (std::size_t k = static_cast<std::size_t>(t); k < files.size(); k += 3) {
+                    if (index.Hash(files[k]) != jolt::ident::HashBytes(std::format("int f{};\n", k))) ++wrong;
+                }
+            }
+            wg.Done();
+        });
+    }
+    walk(index);
+    index.Save();
+    wg.Wait();
+    EXPECT_EQ(wrong.load(), 0);
+    EXPECT_EQ(index.OutsideHashed(), 0u);
+    EXPECT_EQ(paths().size(), 107u);  // 7 directories, 100 files
+}
+
 // ---- files outside the workspace (DIST-001)
 
 TEST_F(IndexTest, DIST001_FilesOutsideTheWorkspaceAreKeptByAbsolutePath) {

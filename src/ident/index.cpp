@@ -349,16 +349,18 @@ Digest merkle(std::vector<IndexEntry>& snap) {
 
 }  // namespace
 
-std::string EncodeIndex(const IndexContents& c) {
+std::string EncodeIndex(const IndexContents& c) { return EncodeIndex(c.workspace, c.outside); }
+
+std::string EncodeIndex(const std::vector<IndexEntry>& workspace, const std::vector<IndexEntry>& outside) {
     std::string out;
     std::size_t guess = 64;
-    for (const auto* s : {&c.workspace, &c.outside}) {
+    for (const auto* s : {&workspace, &outside}) {
         for (const auto& e : *s) guess += 60 + e.path.size() + e.target.size();
     }
     out.reserve(guess);
     out += magic;
     putU32(out, IndexFormatVersion);
-    for (const auto* s : {&c.workspace, &c.outside}) {
+    for (const auto* s : {&workspace, &outside}) {
         putU64(out, s->size());
         for (const auto& e : *s) putEntry(out, e);
     }
@@ -588,6 +590,13 @@ IndexStats WorkspaceIndex::Complete(IndexCpus* cpus) {
     stats.hashed = work.size();
     stats.max_threads = most.load();
     bool changed = gopp::runtime::blocking([&] { return snap != old_.workspace; });
+    // The snapshot's entries by path, for lookups without a lock. The
+    // views stay valid: the entries don't move once snapshot_ holds them.
+    std::unordered_map<std::string_view, std::size_t> byPath;
+    gopp::runtime::blocking([&] {
+        byPath.reserve(snap.size());
+        for (std::size_t k = 0; k < snap.size(); ++k) byPath.emplace(snap[k].path, k);
+    });
     {
         std::lock_guard lock(mu_);
         stats.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - walk_start_).count();
@@ -599,21 +608,29 @@ IndexStats WorkspaceIndex::Complete(IndexCpus* cpus) {
         std::lock_guard lock(mu_);
         if (walk_ok_) old_.workspace = {};  // replaced by the snapshot
         snapshot_ = std::move(snap);
+        by_path_ = std::move(byPath);
         tree_ = tree;
         workspace_changed_ = changed;
         hashed_ = work.size();
         completed_ = true;
+        ready_.store(true, std::memory_order_release);
         done_.Broadcast();
     }
     return stats;
 }
 
 void WorkspaceIndex::waitSnapshot() {
+    if (ready_.load(std::memory_order_acquire)) return;
     std::unique_lock lock(mu_);
     while (!completed_) done_.Wait();
 }
 
 std::optional<std::string> WorkspaceIndex::relative(const std::string& p) const {
+    // A path that is the root's followed by a workspace path is its own
+    // normal form: no need to make it again.
+    if (p.size() > root_prefix_.size() && p.starts_with(root_prefix_) && validRelative(std::string_view(p).substr(root_prefix_.size()))) {
+        return p.substr(root_prefix_.size());
+    }
     std::string s = absoluteNormal(p);
     if (!s.starts_with(root_prefix_) || s.size() == root_prefix_.size()) return std::nullopt;
     s.erase(0, root_prefix_.size());
@@ -622,34 +639,30 @@ std::optional<std::string> WorkspaceIndex::relative(const std::string& p) const 
 }
 
 const IndexEntry* WorkspaceIndex::findLocked(std::string_view rel) const {
-    auto it = std::lower_bound(snapshot_.begin(), snapshot_.end(), rel, [](const IndexEntry& e, std::string_view r) { return IndexOrder(e.path, r); });
-    if (it == snapshot_.end() || it->path != rel) return nullptr;
-    return &*it;
+    auto it = by_path_.find(rel);
+    return it == by_path_.end() ? nullptr : &snapshot_[it->second];
 }
 
 std::optional<IndexEntry> WorkspaceIndex::Find(std::string_view rel) {
     waitSnapshot();
-    std::lock_guard lock(mu_);
     const IndexEntry* e = findLocked(rel);
     if (!e) return std::nullopt;
     return *e;
 }
 
+const IndexEntry* WorkspaceIndex::SnapshotFile(const std::string& p) {
+    if (!walk_.load(std::memory_order_acquire)) return nullptr;
+    auto rel = relative(p);
+    if (!rel) return nullptr;
+    waitSnapshot();
+    const IndexEntry* e = findLocked(*rel);
+    return e && e->type == IndexType::file ? e : nullptr;
+}
+
 std::optional<Digest> WorkspaceIndex::Hash(const std::string& p) {
-    bool walk;
-    {
-        std::lock_guard lock(mu_);
-        walk = walk_;
-    }
-    if (walk) {
-        if (auto rel = relative(p)) {
-            waitSnapshot();
-            std::lock_guard lock(mu_);
-            if (const IndexEntry* e = findLocked(*rel); e && e->type == IndexType::file) {
-                if (e->unreadable) return std::nullopt;
-                return e->digest;
-            }
-        }
+    if (const IndexEntry* e = SnapshotFile(p)) {
+        if (e->unreadable) return std::nullopt;
+        return e->digest;
     }
     return hashOutside(absoluteNormal(p), p);
 }
@@ -686,10 +699,7 @@ std::optional<Digest> WorkspaceIndex::hashOutside(const std::string& key, const 
 }
 
 std::optional<std::string> WorkspaceIndex::Changed(const std::string& p) {
-    {
-        std::lock_guard lock(mu_);
-        if (!walk_) return std::nullopt;
-    }
+    if (!walk_.load(std::memory_order_acquire)) return std::nullopt;
     auto rel = relative(p);
     if (!rel) return std::nullopt;
     auto e = Find(*rel);
@@ -739,10 +749,8 @@ void WorkspaceIndex::Save() {
     if (!changed) return;
     // std::map's order isn't IndexOrder.
     std::sort(c.outside.begin(), c.outside.end(), [](const IndexEntry& a, const IndexEntry& b) { return IndexOrder(a.path, b.path); });
-    c.workspace = snapshot ? std::move(snapshot_) : std::move(old_.workspace);
-    std::string bytes = EncodeIndex(c);
-    if (snapshot) snapshot_ = std::move(c.workspace);
-    else old_.workspace = std::move(c.workspace);
+    // From the snapshot itself, which lookups without the lock may read.
+    std::string bytes = EncodeIndex(snapshot ? snapshot_ : old_.workspace, c.outside);
 
     (void)os::MkdirAll(filepath::Dir(file_), 0777);
     const std::string tmp = file_ + std::format(".{}.tmp", os::Getpid());

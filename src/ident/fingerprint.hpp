@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -215,6 +216,10 @@ struct JobInfluences {
     std::vector<ToolInfluence> tools;                         // any order
     // For a compile: its candidate headers, by path only (IDENT-002), any order.
     std::vector<std::string> candidate_headers;
+    // Or the same, sorted, shared by the compiles whose candidate headers
+    // are the same: Fingerprint covers these instead, with the same result,
+    // when they are set.
+    std::shared_ptr<const std::vector<std::string>> sorted_candidate_headers;
     // The names of the capabilities its rule grants it, such as "network"
     // (SANDBOX-004), any order.
     std::vector<std::string> caps;

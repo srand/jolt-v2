@@ -508,6 +508,10 @@ requirements:
         ref: tests/acceptance/python_test.cpp#PythonTest.DSL025_S09_WithoutAWorkspaceDefinitionTheFallbackPython3IsUsed
       - kind: integration
         ref: tests/dist/worker_test.cpp#WorkerTest.DSL015
+      # A host program found once per build for each configuration and
+      # PATH (Executor::host).
+      - kind: unit
+        ref: tests/engine/lookup_test.cpp#LookupTest.DSL015
   - id: IDENT-001
     # Rule 13, per machine: besides the identity's digest
     # (CachedToolchainIdentity, by size and modification time), what
@@ -1145,6 +1149,12 @@ requirements:
         ref: tests/acceptance/execute_test.cpp#ExecuteTest
       - kind: acceptance
         ref: tests/acceptance/needed_test.cpp#NeededTest.ENGINE006
+      # Rule 5: a compile's matched include record by its id
+      # (cache::IncludeRecordId) and header count (S14, S26).
+      - kind: acceptance
+        ref: tests/acceptance/needed_test.cpp#NeededTest.ENGINE006_S14_ForACompileThatHitTheIncludeRecordThatMatched
+      - kind: acceptance
+        ref: tests/acceptance/needed_test.cpp#NeededTest.ENGINE006_S26_JoltLogNamesACompilesMatchedIncludeRecordWithoutListingItsHeaders
       - kind: unit
         ref: tests/cli/main_test.cpp#CLI.ENGINE006
       - kind: unit
@@ -1494,6 +1504,14 @@ requirements:
         ref: tests/dist/wire_test.cpp#WireIDENT002
       - kind: contract
         ref: tests/cache/contract_test.cpp#ContractIDENT002
+      # A compile's candidate headers, shared by the compiles with the same
+      # ones (Executor::candidateList): sorted once for the base
+      # fingerprint, contents looked up only for the headers of include
+      # records.
+      - kind: unit
+        ref: tests/engine/lookup_test.cpp#LookupTest.IDENT002
+      - kind: unit
+        ref: tests/ident/ident_test.cpp#IDENT002
   - id: IDENT-003
     # A C or C++ toolchain's discovery (DiscoverGnuToolchain) is kept in the
     # local cache's toolchain-specs/, or a worker's cache directory, under

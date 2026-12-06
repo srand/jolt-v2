@@ -2,6 +2,7 @@
 
 #include "builtin/builtin.hpp"
 #include "cache/links.hpp"
+#include "cache/shared_store.hpp"
 #include "cxx/googletest.hpp"
 #include "cxx/modules.hpp"
 #include "golang/modules.hpp"
@@ -35,6 +36,7 @@
 #include <algorithm>
 #include <mutex>
 #include <sstream>
+#include <numeric>
 #include <tuple>
 #include <random>
 #include <set>
@@ -1183,6 +1185,28 @@ std::variant<std::vector<std::string>, std::string> Executor::HostDirs(const std
 }
 
 std::variant<Executor::Host, std::string> Executor::host(const std::string& workspace, const std::string& name, const dsl::Config& c) {
+    // What finding it depends on: its definition, by workspace and name; the
+    // configuration its dirs may depend on (DSL-013); and the PATH it is
+    // found on. Found once per build: every job of the build that uses it
+    // gets the same program, hash and dirs.
+    std::string key = workspace + "\n" + name + "\n" + toolchainKey(c);
+    for (const auto& [attr, v] : c.attrs) key += "\n" + attr + "=" + v.String();
+    key += "\nPATH=";
+    if (nix_ && nixVariables_) key += nix_->Variable("PATH").value_or("");
+    else key += os::Getenv("PATH").str();
+    {
+        std::lock_guard lock(hostsMu_);
+        if (auto it = hostsFound_.find(key); it != hostsFound_.end()) return it->second;
+    }
+    auto h = findHost(workspace, name, c);
+    if (auto* found = std::get_if<Host>(&h)) {
+        std::lock_guard lock(hostsMu_);
+        hostsFound_.emplace(std::move(key), *found);
+    }
+    return h;
+}
+
+std::variant<Executor::Host, std::string> Executor::findHost(const std::string& workspace, const std::string& name, const dsl::Config& c) {
     auto def = hosts_(workspace, name);
     if (!def) return std::format("there is no host program named \"host.{}\"", name);
     Host h;
@@ -3085,6 +3109,49 @@ std::variant<std::shared_ptr<const Executor::CandidateSet>, std::monostate, std:
     return candidateSets_.emplace(key, std::move(set)).first->second;
 }
 
+std::shared_ptr<const Executor::CandidateList> Executor::candidateList(std::span<const dsl::Value> candidates, const std::string& root) {
+    // By the candidates' producers and paths, and the root their paths are
+    // relative to.
+    ident::Hasher h;
+    ident::Encoder e(h);
+    e.String(root);
+    e.List(candidates.size());
+    for (const auto& c : candidates) {
+        e.String(c.producer);
+        e.String(c.text);
+    }
+    const ident::Digest id = h.Final();
+    {
+        std::lock_guard lock(candidateListsMu_);
+        if (auto it = candidateLists_.find(id); it != candidateLists_.end()) return it->second;
+    }
+    auto list = std::make_shared<CandidateList>();
+    std::vector<std::string> keys;
+    keys.reserve(candidates.size());
+    for (const auto& c : candidates) keys.push_back(c.producer.empty() ? c.text : c.producer + ":" + c.text);
+    std::vector<std::uint32_t> order(candidates.size());
+    std::iota(order.begin(), order.end(), 0u);
+    std::stable_sort(order.begin(), order.end(), [&](std::uint32_t a, std::uint32_t b) { return keys[a] < keys[b]; });
+    auto sorted = std::make_shared<std::vector<std::string>>();
+    sorted->reserve(order.size());
+    for (std::uint32_t k : order) sorted->push_back(std::move(keys[k]));
+    list->sorted = std::move(sorted);
+    list->at = std::move(order);
+    for (std::uint32_t k = 0; k < candidates.size(); ++k) {
+        const dsl::Value& c = candidates[k];
+        if (!c.producer.empty()) {
+            list->checked.push_back(k);
+            continue;
+        }
+        const ident::IndexEntry* f = index_.SnapshotFile(slash(root, c.text));
+        if (f && !f->unreadable) continue;
+        list->checked.push_back(k);
+        if (f) break;  // unreadable: the compile fails here
+    }
+    std::lock_guard lock(candidateListsMu_);
+    return candidateLists_.emplace(id, std::move(list)).first->second;
+}
+
 namespace {
 
 // p, a workspace path, relative to ws instead (DSL-022).
@@ -3447,33 +3514,40 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     struct Candidate {
         std::string key;       // its path in include records
         ident::Digest hash{};  // its content now
-        dsl::Value value;
+        const dsl::Value* value = nullptr;
     };
-    std::vector<Candidate> candidates;
-    std::vector<std::string> candidateFiles;  // workspace candidates, to mount
-    // A candidate header by its path (IDENT-002): false if the job's
-    // fingerprint can't be computed, with res saying why.
-    auto addCandidate = [&](const dsl::Value& in) -> bool {
+    std::vector<Candidate> candidates;        // once the job runs
+    std::vector<std::string> candidateFiles;  // workspace candidates, to mount, once the job runs
+    // The job's candidate headers, by their paths (IDENT-002), as the
+    // compiles with the same ones share them; and the contents of the
+    // generated ones, by position.
+    std::span<const dsl::Value> candidateValues;
+    std::shared_ptr<const CandidateList> candidateKeys;
+    std::map<std::uint32_t, ident::Digest> generatedNow;
+    // Checks them, in order: false if the job's fingerprint can't be
+    // computed, with res saying why. A workspace file the workspace index's
+    // snapshot has, readable, needs no check; the contents of the others are
+    // looked up only for the headers of include records.
+    auto addCandidates = [&](std::span<const dsl::Value> values) -> bool {
         const char* what = depfileJob ? "candidate" : "header";
-        Candidate c;
-        c.value = in;
-        if (in.producer.empty()) {
-            c.key = in.text;
-            auto h = index_.Hash(slash(root, in.text));
-            if (!h) {
-                res.error = std::format("{}:{}:{}: the {} {} can't be read", job.file, job.pos.line, job.pos.col, what, in.text);
-                return false;
+        candidateValues = values;
+        candidateKeys = candidateList(values, root);
+        for (std::uint32_t k : candidateKeys->checked) {
+            const dsl::Value& in = values[k];
+            if (in.producer.empty()) {
+                if (!index_.Hash(slash(root, in.text))) {
+                    res.error = std::format("{}:{}:{}: the {} {} can't be read", job.file, job.pos.line, job.pos.col, what, in.text);
+                    return false;
+                }
+                continue;
             }
-            c.hash = *h;
-            candidateFiles.push_back(slash(root, in.text));
-        } else {
-            c.key = in.producer + ":" + in.text;
             auto a = cache_.Read(ident::Hex(req.producers.at(in.producer)), !req.inspect);
             bool found = false;
+            ident::Digest hash{};
             if (auto* art = std::get_if<cache::Artifact>(&a)) {
                 for (const auto& f : art->files) {
                     if (f.path == in.text) {
-                        c.hash = cache::ContentDigest(f);
+                        hash = cache::ContentDigest(f);
                         found = true;
                     }
                 }
@@ -3488,9 +3562,16 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                 res.error = std::format("{}: the generated {} {} isn't in the local cache", req.name, what, in.text);
                 return false;
             }
+            generatedNow[k] = hash;
         }
-        inf.candidate_headers.push_back(c.key);
-        candidates.push_back(std::move(c));
+        // Their paths, which the base fingerprint covers: as the job lists
+        // them where its influences are shown or sent (ENGINE-009,
+        // DIST-001), otherwise sorted once for every compile that has them.
+        if (req.inspect || req.describe) {
+            for (const auto& in : values) inf.candidate_headers.push_back(in.producer.empty() ? in.text : in.producer + ":" + in.text);
+        } else if (!values.empty()) {
+            inf.sorted_candidate_headers = candidateKeys->sorted;
+        }
         return true;
     };
     for (std::size_t k = 0; k < job.inputs.size(); ++k) {
@@ -3514,10 +3595,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                                                f->IsLink() ? std::optional(f->link_target) : std::nullopt, f->IsDirectory()});
             continue;
         }
-        if (job.kind == "cxx.compile" && k > 0) {
-            if (!addCandidate(in)) return res;
-            continue;
-        }
+        if (job.kind == "cxx.compile" && k > 0) break;  // its candidate headers
         if (in.producer.empty()) {
             auto id = ident::IdentifyFile(root, in.text, &index_);
             if (auto* e = std::get_if<std::string>(&id)) {
@@ -3529,10 +3607,11 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             inf.generated.push_back(ident::GeneratedInput{req.producers.at(in.producer), in.text});
         }
     }
+    if (job.kind == "cxx.compile" && job.inputs.size() > 1) {
+        if (!addCandidates(std::span<const dsl::Value>(job.inputs).subspan(1))) return res;
+    }
     if (depfileJob) {
-        for (const auto& c : job.candidates) {
-            if (!addCandidate(c)) return res;
-        }
+        if (!addCandidates(job.candidates)) return res;
     }
     std::map<std::string, Host> hosts;
     for (const auto& name : job.hosts) {
@@ -3838,9 +3917,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // ---- the lookup (ENGINE-004). A compile's fingerprint comes from the
     // first include record whose headers all have their content now; with
     // none, it is known only once the compile has run (IDENT-002).
-    // A candidate header's content now, by its key.
-    std::map<std::string, ident::Digest> now;
-    for (const auto& c : candidates) now[c.key] = c.hash;
+    // A candidate header's content now, by its key; nothing if it isn't
+    // one.
     auto contentNow = [&](const std::string& key) -> std::optional<ident::Digest> {
         if (edgeCandidates) {
             auto it = edgeCandidates->files.find(key);
@@ -3848,16 +3926,24 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             if (auto* d = std::get_if<ident::Digest>(&it->second)) return *d;
             return index_.Hash(std::get<std::string>(it->second));
         }
-        auto it = now.find(key);
-        if (it == now.end()) return std::nullopt;
-        return it->second;
+        if (!candidateKeys) return std::nullopt;
+        const auto& keys = *candidateKeys->sorted;
+        auto it = std::upper_bound(keys.begin(), keys.end(), key);
+        if (it == keys.begin() || *std::prev(it) != key) return std::nullopt;
+        const std::uint32_t k = candidateKeys->at[static_cast<std::size_t>(std::prev(it) - keys.begin())];
+        const dsl::Value& in = candidateValues[k];
+        if (!in.producer.empty()) return generatedNow.at(k);
+        return index_.Hash(slash(root, in.text));
     };
     if (compile) {
         std::optional<cache::LocalCache::IncludeRecord> matched;
         for (const auto& rec : cache_.IncludeRecords(fp)) {
             bool all = true;
             for (const auto& h : rec) {
-                if (contentNow(h.path) != std::optional(h.hash)) all = false;
+                if (contentNow(h.path) != std::optional(h.hash)) {
+                    all = false;
+                    break;
+                }
             }
             if (all) {
                 matched = rec;
@@ -3869,7 +3955,10 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             for (const auto& [id, headers] : shared_.get(base)) {
                 bool all = true;
                 for (const auto& h : headers) {
-                    if (contentNow(h.path) != std::optional(h.hash)) all = false;
+                    if (contentNow(h.path) != std::optional(h.hash)) {
+                        all = false;
+                        break;
+                    }
                 }
                 if (!all) continue;
                 matched = headers;
@@ -3881,9 +3970,13 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             if (req.inspect) res.include_record = *matched;
             else cache_.MatchedIncludeRecord(fp, *matched);
             if (!req.inspect) {
-                std::string rec;
-                for (const auto& h : *matched) rec += std::format(" {} {}", h.path, ident::Hex(h.hash));
-                debug(std::format("lookup {}: include record matched:{}", req.name, rec));
+                // By the hash that identifies it and how many headers it
+                // lists, not the headers, which jolt inspect -vv shows
+                // (ENGINE-006 rule 5, ENGINE-009).
+                auto sorted = *matched;
+                std::sort(sorted.begin(), sorted.end(), [](const ident::ReadHeader& a, const ident::ReadHeader& b) { return a.path < b.path; });
+                debug(std::format("lookup {}: include record {} matched: {} header{}", req.name, ident::Hex(cache::IncludeRecordId(sorted)),
+                                  sorted.size(), sorted.size() == 1 ? "" : "s"));
             }
             res.fingerprint = ident::CompileFingerprint(base, *matched);
             fp = ident::Hex(res.fingerprint);
@@ -3900,6 +3993,30 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     }
     if (!req.inspect && req.lookup_only) debug(std::format("lookup {}: fingerprint {}: miss", req.name, fp));
     if (req.lookup_only) return res;
+
+    // The candidate headers' contents, which the include record of the
+    // compile that runs lists, and the workspace files among them, which
+    // its sandbox lets it read (IDENT-002).
+    for (std::uint32_t k = 0; k < candidateValues.size(); ++k) {
+        const dsl::Value& in = candidateValues[k];
+        Candidate c;
+        c.value = &in;
+        if (in.producer.empty()) {
+            c.key = in.text;
+            auto h = index_.Hash(slash(root, in.text));
+            if (!h) {
+                res.error = std::format("{}:{}:{}: the {} {} can't be read", job.file, job.pos.line, job.pos.col, depfileJob ? "candidate" : "header",
+                                        in.text);
+                return res;
+            }
+            c.hash = *h;
+            candidateFiles.push_back(slash(root, in.text));
+        } else {
+            c.key = in.producer + ":" + in.text;
+            c.hash = generatedNow.at(k);
+        }
+        candidates.push_back(std::move(c));
+    }
 
     // ---- staging and execution (ENGINE-005, SANDBOX-001)
     sandbox::Spec spec;
@@ -5319,11 +5436,11 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         };
         std::map<std::string, const Candidate*> byPath;
         for (const auto& c : candidates) {
-            byPath[realPath(c.value)] = &c;
+            byPath[realPath(*c.value)] = &c;
             // A workspace header staged by name is also at its workspace
             // path, where the compiler finds it beside a source that
             // includes it with quotes.
-            if (c.value.producer.empty()) byPath.emplace(normal(slash(root, c.value.text)), &c);
+            if (c.value->producer.empty()) byPath.emplace(normal(slash(root, c.value->text)), &c);
         }
         std::vector<std::string> deps;
         if (depfileJob) {

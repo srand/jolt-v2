@@ -1,6 +1,7 @@
 // End-to-end tests of which jobs a build looks up and runs, and where it
 // places requested artifacts (ENGINE-004), with the local cache.
 #include "cache/local.hpp"
+#include "cache/shared_store.hpp"
 #include "cli/clean.hpp"
 #include "cli/main.hpp"
 #include "engine/session.hpp"
@@ -683,6 +684,75 @@ TEST_F(NeededTest, ENGINE006_S14_TheDebugLevelShowsFingerprintsAndLookupResults)
     auto r = run({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     EXPECT_NE(printed.find("lookup " + appLink + ": fingerprint " + fingerprint(r, "app@linux-amd64-gcc") + ": hit"), std::string::npos) << printed;
+}
+
+namespace {
+
+// A library whose compile of a.cpp reads a.h and b.h (ENGINE-006 S14, S26).
+const char* hdrBuild = "task hdr {\n  use rule.cxx.library\n  cxx.sources = [\"a.cpp\"]\n  cxx.headers = [\"a.h\", \"b.h\"]\n}\n";
+const char* hdrA = "#pragma once\nint a();\n";
+const char* hdrB = "#pragma once\nint b();\n";
+
+// The hash that identifies the include record of that compile: a.h and
+// b.h with their contents.
+std::string hdrRecordId() {
+    return jolt::ident::Hex(jolt::cache::IncludeRecordId(
+        {jolt::ident::ReadHeader{"hdr/a.h", jolt::ident::HashBytes(hdrA)}, jolt::ident::ReadHeader{"hdr/b.h", jolt::ident::HashBytes(hdrB)}}));
+}
+
+}  // namespace
+
+TEST_F(NeededTest, ENGINE006_S14_ForACompileThatHitTheIncludeRecordThatMatched) {
+    write("hdr/jolt.build", hdrBuild);
+    write("hdr/a.h", hdrA);
+    write("hdr/b.h", hdrB);
+    write("hdr/a.cpp", "#include \"a.h\"\n#include \"b.h\"\nint a() { return b(); }\n");
+    ASSERT_EQ(run({"hdr"}).exit_code, 0) << printed;
+    verbosity = 2;
+    auto r = run({"hdr"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    std::smatch m;
+    ASSERT_TRUE(std::regex_search(printed, m, std::regex("lookup (hdr@linux-amd64-gcc cxx\\.compile [^:\\n]+): fingerprint ([0-9a-f]{64}): hit\\n")))
+        << printed;
+    const std::string compile = m[1];
+    EXPECT_NE(printed.find("lookup " + compile + ": include record " + hdrRecordId() + " matched: 2 headers\n"), std::string::npos) << printed;
+}
+
+TEST_F(NeededTest, ENGINE006_S26_JoltLogNamesACompilesMatchedIncludeRecordWithoutListingItsHeaders) {
+    write("hdr/jolt.build", hdrBuild);
+    write("hdr/a.h", hdrA);
+    write("hdr/b.h", hdrB);
+    write("hdr/a.cpp", "#include \"a.h\"\n#include \"b.h\"\nint a() { return b(); }\n");
+    // Through the command line, whose jolt inspect shows the records of
+    // the default local cache: a salt of its own makes the compile run once.
+    std::string salt = std::format("s26-{}-{}", gopp::os::Getpid(), gopp::time::Now().UnixNano());
+    auto cli = [&](std::vector<std::string> args) {
+        gopp::bytes::Buffer out, err;
+        int code = jolt::cli::Main(std::move(args), ws, out, err);
+        return std::pair<int, std::string>{code, out.String().str() + err.String().str()};
+    };
+    auto [first, firstOut] = cli({"build", "--salt", salt, "hdr"});
+    ASSERT_EQ(first, 0) << firstOut;
+    auto [again, againOut] = cli({"build", "--salt", salt, "hdr"});
+    ASSERT_EQ(again, 0) << againOut;
+    std::string id = slurp(Join(ws, ".jolt/log/latest"));
+    id.erase(id.find_last_not_of('\n') + 1);
+    std::string log = slurp(Join(ws, ".jolt/log", id, "jolt.log"));
+    std::smatch m;
+    ASSERT_TRUE(std::regex_search(log, m, std::regex("lookup (hdr@linux-amd64-gcc cxx\\.compile [^:\\n]+): fingerprint [0-9a-f]{64}: hit\\n"))) << log;
+    const std::string compile = m[1];
+    EXPECT_NE(log.find("lookup " + compile + ": include record " + hdrRecordId() + " matched: 2 headers\n"), std::string::npos) << log;
+    std::istringstream lines(log);
+    for (std::string line; std::getline(lines, line);) {
+        if (!line.starts_with("lookup " + compile)) continue;
+        EXPECT_EQ(line.find("a.h"), std::string::npos) << line;
+        EXPECT_EQ(line.find("b.h"), std::string::npos) << line;
+    }
+    // jolt inspect -vv shows them (ENGINE-009).
+    auto [code, text] = cli({"inspect", "-vv", "-s", salt, "hdr"});
+    ASSERT_EQ(code, 0) << text;
+    EXPECT_NE(text.find("read            hdr/a.h " + jolt::ident::Hex(jolt::ident::HashBytes(hdrA))), std::string::npos) << text;
+    EXPECT_NE(text.find("read            hdr/b.h " + jolt::ident::Hex(jolt::ident::HashBytes(hdrB))), std::string::npos) << text;
 }
 
 TEST_F(NeededTest, ENGINE006_S15_TheDebugLevelShowsCommandsAndTheirSandbox) {

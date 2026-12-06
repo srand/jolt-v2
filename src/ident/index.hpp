@@ -30,6 +30,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace jolt::ident {
@@ -86,6 +87,8 @@ inline constexpr std::uint32_t IndexFormatVersion = 1;
 // section as a count and its entries, then the BLAKE3 hash of all the bytes
 // before it. Integers are fixed-width little-endian.
 std::string EncodeIndex(const IndexContents& c);
+// The same, from the two sections.
+std::string EncodeIndex(const std::vector<IndexEntry>& workspace, const std::vector<IndexEntry>& outside);
 // The contents, or nothing if the bytes aren't an index of this version: a
 // truncated or corrupt file is an empty index, rebuilt by the next build.
 std::optional<IndexContents> DecodeIndex(std::string_view bytes);
@@ -157,12 +160,22 @@ public:
     bool Completed() const;
 
     // ---- lookups
+    //
+    // Once the snapshot is made it doesn't change: lookups in it take no
+    // lock (ADR-0019).
 
     // The content hash of the file at p (absolute, or relative to the
     // current directory): from the snapshot for a workspace file; for any
     // other, from the outside section if its size and modification time
     // still match, or else hashed now. Nothing if it can't be read.
     std::optional<Digest> Hash(const std::string& p);
+    // The snapshot's entry of the file at p (absolute, or relative to the
+    // current directory), if p is below the root and the snapshot has a
+    // file there; null otherwise, as without a walk. The entry stays as it
+    // is for the index's life. Hash gives an entry's digest, or nothing if
+    // it is unreadable, and hashes any other path as a file outside the
+    // workspace.
+    const IndexEntry* SnapshotFile(const std::string& p);
     // The snapshot's entry of a workspace path (relative to the root), if
     // it has one.
     std::optional<IndexEntry> Find(std::string_view rel);
@@ -191,9 +204,11 @@ private:
     };
 
     void load();  // once, under mu_
+    // Returns once the snapshot is made; without a lock if it is.
     void waitSnapshot();
     // The workspace path of p, if it is below the root.
     std::optional<std::string> relative(const std::string& p) const;
+    // The snapshot's entry of a workspace path, once the snapshot is made.
     const IndexEntry* findLocked(std::string_view rel) const;
     std::optional<Digest> hashOutside(const std::string& key, const std::string& p);
     void debug(const std::string& line) const {
@@ -210,12 +225,16 @@ private:
     gopp::sync::Cond done_{&mu_};
     bool loaded_ = false;
     IndexContents old_;  // as loaded
-    bool walk_ = false;
+    std::atomic<bool> walk_{false};
     bool walk_ok_ = true;
     bool completed_ = true;
+    // Set, after completed_, once the snapshot is made: from then on
+    // snapshot_ and by_path_ don't change and are read without mu_.
+    std::atomic<bool> ready_{false};
     std::chrono::steady_clock::time_point walk_start_{};
     std::vector<std::pair<std::optional<IndexEntry>, std::vector<IndexEntry>>> listings_;
     std::vector<IndexEntry> snapshot_;  // the workspace, sorted in IndexOrder
+    std::unordered_map<std::string_view, std::size_t> by_path_;  // snapshot_'s entries by path
     Digest tree_{};
     bool workspace_changed_ = false;
     std::map<std::string, Outside> outside_;

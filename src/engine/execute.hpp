@@ -28,6 +28,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -596,6 +597,26 @@ private:
     std::variant<std::shared_ptr<const CandidateSet>, std::monostate, std::string> candidateSet(const RunRequest& req, const std::string& root,
                                                                                                const dsl::Value& srcdir,
                                                                                                const dsl::Value& configured);
+    // The candidate headers of a compile (IDENT-002), as every compile with
+    // the same ones shares them, once per build: their keys in include
+    // records, sorted, which its base fingerprint covers and include records
+    // are matched against, and which of them are checked for each compile.
+    // Contents are looked up only for the headers of include records, and
+    // for all of them once the compile runs.
+    struct CandidateList {
+        std::shared_ptr<const std::vector<std::string>> sorted;  // keys, sorted
+        // Parallel to sorted: each key's position in the job's candidates,
+        // the last one's of equal keys.
+        std::vector<std::uint32_t> at;
+        // In the job's order, the candidates that aren't files of the
+        // workspace index's snapshot (generated ones, files outside it),
+        // and the first one the snapshot has as unreadable, if any, after
+        // which none: the others' contents are known without an error.
+        std::vector<std::uint32_t> checked;
+    };
+    gopp::sync::Mutex candidateListsMu_;
+    std::map<ident::Digest, std::shared_ptr<const CandidateList>> candidateLists_;  // by the candidates and root
+    std::shared_ptr<const CandidateList> candidateList(std::span<const dsl::Value> candidates, const std::string& root);
     void debug(const std::string& line) const {
         if (debug_) debug_(line);
     }
@@ -631,7 +652,12 @@ private:
     // The installed toolchain of this machine that a configuration names,
     // with discoverMu_ held.
     std::variant<Toolchain, std::string> discoverToolchain(const dsl::Config& c);
+    // A host program as a job of the configuration finds it (DSL-015): once
+    // per build for each workspace, name, configuration and PATH.
     std::variant<Host, std::string> host(const std::string& workspace, const std::string& name, const dsl::Config& c);
+    std::variant<Host, std::string> findHost(const std::string& workspace, const std::string& name, const dsl::Config& c);
+    gopp::sync::Mutex hostsMu_;
+    std::map<std::string, Host> hostsFound_;
     std::vector<std::string> sharedLibraries(const std::string& exe);
     std::map<std::string, std::optional<std::string>> syslibFiles_;  // by driver and name
     std::optional<std::string> syslibFile(const Toolchain& t, const std::string& name);
