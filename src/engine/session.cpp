@@ -667,6 +667,9 @@ public:
             setTaint();
             startDiscovery();
         }
+        // The user's interrupts (ENGINE-003), from now until the client has
+        // finished with the build, the scheduler and the shared cache.
+        InterruptsTaken interruptsTaken(*this);
         // Also for jolt list and diagnostics, as an unknown toolchain (DSL-027).
         addConfigPresetsCheck();
         if (check_) {
@@ -704,6 +707,11 @@ public:
             });
         }
         res.report = build_.Run();
+        {
+            // An interrupt from now on stops the waiting for uploads (CACHE-002).
+            std::lock_guard lock(interruptMu_);
+            ended_ = true;
+        }
         // The client's own work that counts as jobs (ENGINE-006 rule 24).
         {
             auto w = work_->Count();
@@ -748,6 +756,9 @@ public:
             res.notes = notes_;
         }
         res.exit_code = res.report.succeeded ? 0 : 1;
+        // Interrupted, whatever the state of its jobs (ENGINE-003); its
+        // summary is that of a failed build (ENGINE-006).
+        if (interrupted()) res.exit_code = 130;
         // The build's last line, with its total time if a job's command
         // started (ENGINE-006).
         bool executed;
@@ -1542,6 +1553,84 @@ private:
         if (remote_) remote_->Stop(false);
     }
 
+    // ---- interrupts (ENGINE-003)
+
+    gopp::sync::Mutex interruptMu_;
+    int interrupts_ = 0;   // received so far
+    bool ended_ = false;   // the build has ended: the client waits for its uploads
+    // The jobs executing commands on this machine, whose sandboxes a second
+    // interrupt kills; one stopped already once it has come.
+    std::set<std::shared_ptr<sandbox::Cancel>> cancels_;
+
+    bool interrupted() {
+        std::lock_guard lock(interruptMu_);
+        return interrupts_ > 0;
+    }
+
+    // The first interrupt stops scheduling as a failure does: running jobs
+    // finish and publish, the others are cancelled. The second cancels the
+    // running jobs too, on this machine and on the cluster, and none
+    // publishes what it did; the uploads that haven't finished are dropped.
+    // Once the build has ended, an interrupt stops the waiting for uploads
+    // (CACHE-002).
+    void interrupt() {
+        int n;
+        bool ended;
+        std::vector<std::shared_ptr<sandbox::Cancel>> running;
+        {
+            std::lock_guard lock(interruptMu_);
+            n = ++interrupts_;
+            ended = ended_;
+            if (n == 2 && !ended) running.assign(cancels_.begin(), cancels_.end());
+        }
+        if (!ended && n == 1) build_.Interrupt();
+        if (!ended && n == 2) {
+            for (const auto& c : running) c->Stop();
+            if (remote_) remote_->Stop(true);
+        }
+        if ((ended || n >= 2) && shared_) shared_->Drop();
+    }
+
+    // A job's way to be cancelled by a second interrupt, while it executes
+    // commands on this machine.
+    std::shared_ptr<sandbox::Cancel> cancellable() {
+        auto c = std::make_shared<sandbox::Cancel>();
+        std::lock_guard lock(interruptMu_);
+        if (interrupts_ >= 2) c->Stop();
+        else cancels_.insert(c);
+        return c;
+    }
+    void cancellableDone(const std::shared_ptr<sandbox::Cancel>& c) {
+        std::lock_guard lock(interruptMu_);
+        cancels_.erase(c);
+    }
+
+    // Takes the interrupts of opts_.interrupts while it lives, on a fiber
+    // of its own, which ends before it does.
+    class InterruptsTaken {
+    public:
+        explicit InterruptsTaken(Session& s) {
+            if (!s.opts_.interrupts) return;
+            done_->Add(1);
+            gopp::go([&s, c = *s.opts_.interrupts, stop = stop_, done = done_] {
+                for (bool stopped = false; !stopped;) {
+                    gopp::select(gopp::recv(c, [&](int) { s.interrupt(); }), gopp::recv(stop, [&](bool) { stopped = true; }));
+                }
+                done->Done();
+            });
+        }
+        ~InterruptsTaken() {
+            stop_.close();
+            done_->Wait();
+        }
+        InterruptsTaken(const InterruptsTaken&) = delete;
+        InterruptsTaken& operator=(const InterruptsTaken&) = delete;
+
+    private:
+        gopp::chan<bool> stop_ = gopp::make_chan<bool>();
+        std::shared_ptr<gopp::sync::WaitGroup> done_ = std::make_shared<gopp::sync::WaitGroup>();
+    };
+
     // The external jobserver (ENGINE-005): --jobserver's, which must be a
     // FIFO or a character device (an error makes the command exit with
     // code 2), or else MAKEFLAGS's --jobserver-auth=fifo:<path>, ignored
@@ -2024,6 +2113,19 @@ private:
             for (std::size_t at = 0; (at = output.find(from, at)) != std::string::npos; at += ws.size()) output.replace(at, from.size(), ws);
         }
         if (res.state == dist::pb::JobState::CANCELLED) {
+            // One that became running, cancelled by a second interrupt,
+            // says so, as a job on this machine does (ENGINE-003, ENGINE-006
+            // rules 2 and 16).
+            std::optional<std::chrono::steady_clock::time_point> since;
+            {
+                std::lock_guard lock(logMu_);
+                if (auto it = started_.find(req.name); it != started_.end()) since = it->second;
+            }
+            if (since) {
+                std::string text = std::format("cancelled {} ({})\n", req.name,
+                                               secondsText(std::chrono::duration<double>(std::chrono::steady_clock::now() - *since).count()));
+                emitJobLine(text, text);
+            }
             ctx.Cancel();
             return std::nullopt;
         }
@@ -2147,6 +2249,9 @@ private:
         r.exit_code = code;
         r.errors.push_back(std::move(err));
         r.summary = summary(r, std::nullopt);  // no job has run yet
+        // Interrupted before the build started, as a Ctrl-C that ends
+        // nix-shell (ENGINE-003).
+        if (interrupted() || (opts_.interrupts && opts_.interrupts->len() > 0)) r.exit_code = 130;
         return r;
     }
 
@@ -4124,7 +4229,17 @@ private:
                 // publish nothing, as oci.push (DOCKER-003), which the
                 // client runs.
                 if (remote_ && !local && !cmake::native::IsImport(job->kind) && !oci::NeverCached(job->kind)) return runRemote(jctx, id, req);
+                // Cancelled if the build stops before it has its CPUs, and
+                // stopped by a second interrupt while it runs (ENGINE-003).
+                std::shared_ptr<sandbox::Cancel> cancel = cancellable();
+                req.cancel = cancel;
+                req.abandon = [this] { return build_.Stopped(); };
                 RunResult r = executor_->Run(req);
+                cancellableDone(cancel);
+                if (r.cancelled || (r.error && cancel->Stopped())) {
+                    jctx.Cancel();
+                    return std::nullopt;
+                }
                 if (r.error) return r.error;
                 recordFingerprint(id, r.fingerprint);  // a compile's is known only now
                 // Its artifact goes to the shared cache in the background,

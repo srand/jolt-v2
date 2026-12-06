@@ -10,6 +10,8 @@
 #include "engine/build.hpp"
 #include "engine/terminal.hpp"
 
+#include <gopp/chan.hpp>
+
 #include <chrono>
 #include <functional>
 #include <map>
@@ -67,6 +69,11 @@ struct SessionOptions {
     // How long staging a job takes before its stage line is printed at the
     // default level (ENGINE-006 rule 23): 1 s if unset; tests change it.
     std::optional<std::chrono::milliseconds> stage_after;
+    // The user's interrupts of the build (ENGINE-003): each value received
+    // is one, as jolt build relays SIGINT and SIGTERM; tests send their
+    // own. The first stops scheduling, the second cancels the running jobs
+    // too, and the build then exits with 130. Never closed. None if unset.
+    std::optional<gopp::chan<int>> interrupts;
     // Called before a recipe is parsed, with its workspace path; for tests.
     std::function<void(const std::string&)> before_parse;
     // Called before a task is resolved to its task instance, with the
@@ -171,7 +178,8 @@ struct InstanceInfo {
 };
 
 struct SessionResult {
-    // 0 succeeded, 1 failed, 2 an error before the build started (ENGINE-003).
+    // 0 succeeded, 1 failed, 2 an error before the build started, 130
+    // interrupted (ENGINE-003).
     int exit_code = 0;
     // Errors to show: the one that stopped the build from starting, or those
     // of the failed jobs, in the order the jobs were added.

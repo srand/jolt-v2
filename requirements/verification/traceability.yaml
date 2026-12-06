@@ -189,16 +189,48 @@ requirements:
         ref: tests/engine/discover_test.cpp#DiscoverTest
       - kind: acceptance
         ref: tests/acceptance/build_test.cpp#BuildTest.ENGINE001_S03_RunningOutsideAnyWorkspaceFails
+  # ENGINE-003 rules 10 and 13 in jolt build: SIGINT and SIGTERM go to the
+  # build (src/engine/sigexit, src/cli/build.cpp), which the first stops as
+  # a failure would, also with --keep-going (Build::Interrupt): running jobs
+  # finish and publish, a job still waiting for a device or its CPUs (ready,
+  # ENGINE-005 rule 21) is cancelled once it gets them, discover and parse
+  # jobs that start afterwards end as cancelled, and with --remote the
+  # scheduler is sent StopBuild. The second kills the sandboxes of the jobs
+  # running on the client (sandbox::Cancel), sends StopBuild with
+  # cancel_running, and drops the uploads that haven't finished (CACHE-002
+  # rule 5); an interrupt once the build has ended stops the wait for
+  # uploads. The build then exits with 130 and the failed build's summary
+  # (ENGINE-006 rule 11). Sandboxes run in a process group of their own, so
+  # that Ctrl-C on the terminal reaches only jolt. Not yet stopped by the
+  # second interrupt: built-in jobs that run no command (http, git,
+  # go.modules, rust.crates, oci.pull and oci.push transfers), which the
+  # build waits for, and the steps before the build starts (nix.prepare),
+  # after which every job is cancelled.
   - id: ENGINE-003
     implementation:
       - src/engine/build.hpp
       - src/engine/build.cpp
+      - src/engine/session.cpp
+      - src/engine/sigexit.hpp
+      - src/engine/sigexit.cpp
+      - src/engine/execute.cpp
+      - src/cli/build.cpp
+      - src/cache/remote.cpp
+      - src/sandbox/linux.cpp
       - src/dist/scheduler.hpp
       - src/dist/scheduler.cpp
       - cmd/jolt/main.cpp
     evidence:
       - kind: unit
         ref: tests/engine/build_test.cpp#ENGINE003
+      - kind: acceptance
+        ref: tests/acceptance/interrupt_test.cpp#InterruptTest
+      - kind: acceptance
+        ref: tests/acceptance/remote_test.cpp#RemoteTest.ENGINE003_S10_AnInterruptLetsTheRunningClusterJobFinishAndCancelsTheRest
+      - kind: acceptance
+        ref: tests/acceptance/remote_test.cpp#RemoteTest.ENGINE003_S11_ASecondInterruptCancelsTheRunningClusterJob
+      - kind: unit
+        ref: tests/cache/client_test.cpp#ClientTest.CACHE002_AnInterruptStopsTheWaitingForUploads
       - kind: unit
         ref: tests/dist/scheduler_test.cpp#SchedulerENGINE003
       - kind: acceptance
@@ -713,9 +745,8 @@ requirements:
   # in the background that the client waits for, include records, and
   # unreachability: one warning, a new try after 30 s), used by jolt build
   # and tested end to end with real builds against a real server. Still to
-  # come: the container image (CACHE-003 S10), an interrupt stopping the
-  # wait for uploads (ENGINE-003's interrupts aren't built in jolt build),
-  # and a dependency fetch that fails returning its job to ready (ENGINE-003
+  # come: the container image (CACHE-003 S10) and a dependency fetch that
+  # fails returning its job to ready (ENGINE-003
   # requeues aren't built): a hit is downloaded in its lookup instead, and a
   # download that fails is a miss. Open question: how a client learns that
   # its token may write without attempting an upload (CACHE-002 rule 2);
@@ -1998,8 +2029,7 @@ requirements:
   # local build, such as system libraries (rule 11, DSL-018). Still to
   # come: S03, S05, S08, S09, S13 to S17 and S19 to S21 are the
   # scheduler's and the worker's (scheduler_test, server_test,
-  # shared_store_test); interrupts (ENGINE-003
-  # interrupts aren't built in jolt build); the workspace index as one
+  # shared_store_test); the workspace index as one
   # Merkle tree (rule 3: the client hashes declared inputs through the digest
   # index, which re-hashes only changed files); submitting a job before the
   # jobs it reads have finished (ClusterJob.deps is always empty, as a

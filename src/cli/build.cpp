@@ -6,6 +6,7 @@
 #include "engine/session.hpp"
 #include "engine/sigexit.hpp"
 
+#include <gopp/chan.hpp>
 #include <gopp/fmt.hpp>
 
 #include <chrono>
@@ -48,7 +49,8 @@ int Build(const BuildOptions& bo, const std::string& cwd, io::Writer& out, io::W
     };
     auto live = std::make_shared<Live>(out, bo.terminal, width);
     opts.print = [live](const std::string& text) { live->Print(text); };
-    // The cursor comes back also when SIGINT or SIGTERM ends jolt.
+    // The cursor comes back also when SIGINT or SIGTERM ends jolt outside
+    // the build.
     std::optional<std::uint64_t> atExit;
     if (bo.terminal) {
         opts.status = [live](const engine::BuildStatus& s) {
@@ -58,7 +60,15 @@ int Build(const BuildOptions& bo, const std::string& cwd, io::Writer& out, io::W
         };
         atExit = engine::AtSignalExit([live] { live->Close(); });
     }
+    // SIGINT and SIGTERM interrupt the build instead of ending jolt
+    // (ENGINE-003): the first stops scheduling, the second cancels the
+    // running jobs; jolt then exits with 130, its terminal restored and its
+    // jobserver's slots given back as the build ends.
+    auto interrupts = make_chan<int>(16);
+    opts.interrupts = interrupts;
+    engine::SetInterruptHandler([interrupts] { interrupts.trySend(1); });
     engine::SessionResult r = engine::RunSession(opts);
+    engine::ClearInterruptHandler();
     live->Close();  // the status line goes when the build ends
     if (atExit) engine::RemoveAtSignalExit(*atExit);
     for (const auto& n : r.notes) fmt::Println(err, "{}", n);

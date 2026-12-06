@@ -105,6 +105,17 @@ public:
     // returns the result. Each job runs on a fiber of its own.
     Report Run();
 
+    // The user interrupted the build (ENGINE-003): it stops scheduling as on
+    // a failure, also with keep_going. Running jobs finish; every other job
+    // that isn't final is cancelled. A job that keeps being scheduled after
+    // a failure (runs_after_stop) still runs if it is added or ready, but
+    // ends as cancelled whatever it returns. Calls on_stop if this stopped
+    // the build. Whether this was the build's first interrupt.
+    bool Interrupt();
+    // Whether the build has stopped scheduling: a job failed without
+    // keep_going, or the build was interrupted.
+    bool Stopped() const;
+
     // Every job and its state, in the order they were added.
     std::vector<JobInfo> Jobs() const;
     // Calls f with every job, in the order they were added, under the
@@ -120,6 +131,7 @@ private:
         std::size_t waiting = 0;  // dependencies not yet succeeded
         std::optional<JobId> handover;  // set by JobContext::HandOver
         bool cancel = false;            // set by JobContext::Cancel
+        bool interrupted = false;       // started after the build was interrupted: ends as cancelled
     };
     friend class JobContext;
 
@@ -129,7 +141,8 @@ private:
     std::vector<std::unique_ptr<Job>> jobs_;
     std::size_t active_ = 0;  // staging or running, or finishing: their callbacks still to run
     std::size_t seq_ = 0;     // the build's event sequence
-    bool stopped_ = false;    // a job failed, without keep_going
+    bool stopped_ = false;    // a job failed, without keep_going, or the build was interrupted
+    bool interrupted_ = false;  // Interrupt was called
     // The jobs made ready since jobs were last started, so that starting
     // them looks only at them, not at every job of the build: a large
     // build adds and finishes tens of thousands of jobs.

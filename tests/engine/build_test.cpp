@@ -1,6 +1,7 @@
 // Tests of the job lifecycle and the build's end (ENGINE-003).
 #include "engine/build.hpp"
 
+#include <gopp/runtime.hpp>
 #include <gopp/time.hpp>
 
 #include <gtest/gtest.h>
@@ -282,4 +283,79 @@ TEST(ENGINE003, JobsWaitingWhenTheBuildStopsNeverStart) {
     Report r = b.Run();
     EXPECT_FALSE(r.succeeded);
     EXPECT_EQ(stateOf(b, "after"), State::cancelled);
+}
+
+TEST(ENGINE003, S10_AnInterruptLetsTheRunningJobFinishAndCancelsTheRest) {
+    int stops = 0;
+    Build b(Options{.keep_going = true, .on_stop = [&] { ++stops; }, .on_finish = {}});
+    std::atomic<bool> running{false}, release{false};
+    JobId compile = b.Add(job("lib/compile-a", [&](JobContext& ctx) {
+        running = true;
+        while (!release.load()) sleepMs(1);
+        // Added after the interrupt: cancelled, never run.
+        ctx.build().Add(job("lib/extra", [](JobContext&) {
+            ADD_FAILURE() << "lib/extra must never run";
+            return JobError{};
+        }));
+        return JobError{};
+    }));
+    b.Add(job("app/link", [](JobContext&) {
+        ADD_FAILURE() << "app/link must never run";
+        return JobError{};
+    }, {compile}));
+    gopp::go([&] {
+        while (!running.load()) sleepMs(1);
+        EXPECT_TRUE(b.Interrupt());
+        EXPECT_FALSE(b.Interrupt()) << "only the first stops the build";
+        EXPECT_TRUE(b.Stopped());
+        release = true;
+    });
+    Report r = b.Run();
+    EXPECT_EQ(stateOf(b, "lib/compile-a"), State::succeeded);
+    EXPECT_EQ(stateOf(b, "app/link"), State::cancelled);
+    EXPECT_EQ(stateOf(b, "lib/extra"), State::cancelled);
+    EXPECT_EQ(stops, 1) << "keep_going stops on an interrupt too";
+    EXPECT_FALSE(r.succeeded);
+    EXPECT_EQ(r.cancelled_jobs, 2u);
+    EXPECT_EQ(r.failed_jobs, 0u);
+}
+
+TEST(ENGINE003, AJobThatRunsAfterAStopEndsCancelledAfterAnInterrupt) {
+    // Such a job, as a parse, still runs once the build is interrupted, so
+    // that what waits for it ends, but it ends as cancelled whatever it
+    // returns; one that was running when the interrupt came ends as it
+    // returns.
+    Build b;
+    EXPECT_FALSE(b.Stopped());
+    std::atomic<bool> started{false}, release{false}, lateRan{false};
+    b.Add(JobSpec{"parse", "running", {}, [&](JobContext& ctx) -> JobError {
+        started = true;
+        while (!release.load()) sleepMs(1);
+        ctx.build().Add(JobSpec{"parse", "late", {}, [&](JobContext&) -> JobError {
+            lateRan = true;
+            return JobError{"a syntax error"};
+        }, /*runs_after_stop=*/true});
+        return JobError{};
+    }, /*runs_after_stop=*/true});
+    gopp::go([&] {
+        while (!started.load()) sleepMs(1);
+        b.Interrupt();
+        release = true;
+    });
+    Report r = b.Run();
+    EXPECT_EQ(stateOf(b, "running"), State::succeeded);
+    EXPECT_EQ(stateOf(b, "late"), State::cancelled);
+    EXPECT_TRUE(lateRan);
+    EXPECT_EQ(r.failed_jobs, 0u);
+}
+
+TEST(ENGINE003, AnInterruptAfterAFailureDoesntCallOnStopAgain) {
+    int stops = 0;
+    Build b(Options{.keep_going = false, .on_stop = [&] { ++stops; }, .on_finish = {}});
+    b.Add(job("fails", [](JobContext&) { return JobError{"boom"}; }));
+    Report r = b.Run();
+    EXPECT_EQ(stops, 1);
+    EXPECT_TRUE(b.Interrupt());
+    EXPECT_EQ(stops, 1);
+    EXPECT_EQ(r.failed_jobs, 1u);
 }

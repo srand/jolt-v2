@@ -149,8 +149,14 @@ struct RunRequest {
     // these (DIST-001, ADR-0006). This process's environment if unset.
     std::optional<std::map<std::string, std::string>> env_values;
     // Stops its command at once when stopped (DIST-002): the job fails and
-    // publishes nothing (CACHE-INV-002).
+    // publishes nothing (CACHE-INV-002). On the client, a second interrupt
+    // (ENGINE-003): the result says it was cancelled.
     std::shared_ptr<sandbox::Cancel> cancel;
+    // Whether the job is cancelled before it is staged: asked once it has
+    // its CPUs, which it waits for while ready (ENGINE-005 rule 21). On the
+    // client, whether the build stopped scheduling meanwhile, after a
+    // failure or an interrupt (ENGINE-003). Never if unset.
+    std::function<bool()> abandon;
     // The system libraries described by a pkg-config module that its task
     // instance sees, by name, with their modules (PKGCONFIG-002), for a job
     // of a kind that UsesSyslibModules: for a link, those it sees as
@@ -194,6 +200,9 @@ bool ResolvesLibraries(const dsl::DeclaredJob& job);
 struct RunResult {
     ident::Digest fingerprint{};
     bool hit = false;
+    // Cancelled, not failed (ENGINE-003): abandon said so before it was
+    // staged, or cancel stopped its command. It published nothing.
+    bool cancelled = false;
     // A lookup of a compile that no include record matches: its fingerprint
     // is known only once it has run (IDENT-002).
     bool unknown = false;

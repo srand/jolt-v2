@@ -1598,6 +1598,10 @@ Result Run(const Spec& spec) {
     attr.UidMappings = {syscall::SysProcIDMap{0, os::Getuid(), 1}};
     attr.GidMappings = {syscall::SysProcIDMap{0, os::Getgid(), 1}};
     attr.Pdeathsig = syscall::SIGKILL_;  // the sandbox dies with its client
+    // A process group of its own: Ctrl-C on the client's terminal
+    // interrupts the build, which lets running jobs finish (ENGINE-003),
+    // and doesn't reach the job's processes.
+    attr.Setpgid = true;
     // A RUN step's init: the user's subordinate ids too, which only
     // newuidmap and newgidmap can map; it waits for them (ADR-0022).
     ptr<os::File> mapped;

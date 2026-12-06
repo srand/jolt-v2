@@ -82,6 +82,7 @@ void Build::startReadyLocked() {
         if (job->info.state != State::ready) continue;
         if (stopped_ && !job->spec.runs_after_stop) continue;
         job->info.state = State::running;
+        job->interrupted = interrupted_;
         job->info.started = ++seq_;
         job->info.start_time = std::chrono::steady_clock::now();
         ++active_;
@@ -140,7 +141,13 @@ bool Build::finishLocked(JobId id, JobError err) {
     bool wasStopped = stopped_;
     Job& job = *jobs_[id];
     job.info.finished = ++seq_;
-    if (err) {
+    if (job.interrupted) {
+        // A job that ran only to settle the build's own bookkeeping after
+        // the interrupt, such as a parse (runs_after_stop).
+        job.info.state = State::cancelled;
+        for (JobId d : job.dependents) cancelLocked(d);
+        startReadyLocked();
+    } else if (err) {
         job.info.state = State::failed;
         job.info.error = *err;
         for (JobId d : job.dependents) cancelLocked(d);
@@ -171,6 +178,25 @@ bool Build::finishLocked(JobId id, JobError err) {
     }
     changed_.Broadcast();
     return !wasStopped && stopped_;
+}
+
+bool Build::Interrupt() {
+    bool stopping;
+    {
+        std::lock_guard lock(mu_);
+        if (interrupted_) return false;
+        interrupted_ = true;
+        stopping = !stopped_;
+        stopLocked();
+        changed_.Broadcast();
+    }
+    if (stopping && opts_.on_stop) opts_.on_stop();
+    return true;
+}
+
+bool Build::Stopped() const {
+    std::lock_guard lock(mu_);
+    return stopped_;
 }
 
 Report Build::Run() {

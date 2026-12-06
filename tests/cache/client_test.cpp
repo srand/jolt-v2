@@ -12,6 +12,7 @@
 
 #include <gopp/os.hpp>
 #include <gopp/path/filepath.hpp>
+#include <gopp/runtime.hpp>
 #include <gopp/sync.hpp>
 #include <gopp/time.hpp>
 
@@ -536,6 +537,31 @@ TEST_F(ClientTest, CACHE002_S10_AnUnreachableCachePrintsOneWarningAndLookupsMiss
     ASSERT_EQ(w.size(), 1u) << printed.all();
     EXPECT_NE(w[0].find("warning"), std::string::npos);
     EXPECT_EQ(printed.lines.size(), 1u) << printed.all();
+}
+
+TEST_F(ClientTest, CACHE002_AnInterruptStopsTheWaitingForUploads) {
+    // An upload to a cache that doesn't answer takes the whole timeout; an
+    // interrupt (ENGINE-003) ends Finish's wait for it at once, and no
+    // upload starts after it.
+    jolt::testing::SilentServer silent;
+    auto lc = local("local");
+    store(*lc, fp(20), {{"f", "x"}}, "");
+    Printed printed;
+    SharedCacheOptions o = options(*lc, "jolt_x", printed, silent.Url());
+    o.timeout = std::chrono::milliseconds(4000);
+    auto shared = SharedCache::Open(o);
+    shared->Upload("lib/compile", fp(20));
+    gopp::go([s = shared.get()] {
+        gopp::time::Sleep(200 * gopp::time::Millisecond);
+        s->Drop();
+    });
+    auto start = std::chrono::steady_clock::now();
+    shared->Finish();
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(2500));
+    shared->Upload("lib/link", fp(20));
+    auto why = shared->WaitUploaded(fp(20));
+    ASSERT_TRUE(why.has_value());
+    EXPECT_NE(why->find("ended"), std::string::npos) << *why;
 }
 
 TEST_F(ClientTest, CACHE002_S11_TheClientTriesTheCacheAgainAfterTheRetryDelay) {

@@ -2109,6 +2109,11 @@ RunResult Executor::runReport(const RunRequest& req) {
     // ---- the merge, outside any sandbox, on the CPUs it declares (DSL-014),
     // taken before it is staged (ENGINE-005).
     CpuGrant grant = AcquireCpus(cpus_, build_cpus_.get(), job.resources.cpus, std::chrono::seconds(60), jobserver_.get());
+    // Cancelled while it waited for them (ENGINE-003): never staged.
+    if (req.abandon && req.abandon()) {
+        res.cancelled = true;
+        return res;
+    }
     const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
     auto stageMade = cache_.NewStage(stage, {"out", "tmp"});
     if (auto* e = std::get_if<std::string>(&stageMade)) {
@@ -2961,6 +2966,11 @@ RunResult Executor::runOciRun(const RunRequest& req, const std::string& root) {
 
     // The CPUs it runs on, machine-wide (ENGINE-005).
     CpuGrant grant = AcquireCpus(cpus_, build_cpus_.get(), job.resources.cpus, std::chrono::seconds(60), jobserver_.get());
+    // Cancelled while it waited for them (ENGINE-003): never staged.
+    if (req.abandon && req.abandon()) {
+        res.cancelled = true;
+        return res;
+    }
     const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
     auto stageMade = cache_.NewStage(stage, {"out", "tmp", "scratch", "step"});
     if (auto* e = std::get_if<std::string>(&stageMade)) {
@@ -3111,6 +3121,14 @@ RunResult Executor::runOciRun(const RunRequest& req, const std::string& root) {
         writeText(*req.log_file, r.output);
     }
     const std::string at = std::format("{}:{}", dockerfile, step->line);
+    // Cancelled while it ran, by a second interrupt (ENGINE-003): it
+    // publishes nothing (CACHE-INV-002).
+    if (r.cancelled) {
+        res.cancelled = true;
+        res.error = std::format("{}: RUN: {}", at, r.error.value_or("cancelled"));
+        print_(report("cancelled", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+        return res;
+    }
     // What it tried that the sandbox forbids, and its exit status too
     // (rule 10).
     if (!r.violations.empty()) {
@@ -4245,11 +4263,17 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // Its devices, one job at a time on the machine, before its CPUs: a job
     // waits for a device in use without holding CPUs (SANDBOX-006,
     // ENGINE-005).
+    // A job cancelled while it waits, for a device or its CPUs, is never
+    // staged (ENGINE-003).
+    auto abandoned = [&] { return (req.cancel && req.cancel->Stopped()) || (req.abandon && req.abandon()); };
     std::vector<DeviceLock> held;
     for (const auto& d : devices) {
-        auto lock = DeviceLock::Acquire(machine.device_locks_dir.empty() ? DefaultDeviceLocksDir() : machine.device_locks_dir, d,
-                                        [&] { return req.cancel && req.cancel->Stopped(); });
+        auto lock = DeviceLock::Acquire(machine.device_locks_dir.empty() ? DefaultDeviceLocksDir() : machine.device_locks_dir, d, abandoned);
         if (auto* e = std::get_if<std::string>(&lock)) {
+            if (abandoned()) {
+                res.cancelled = true;
+                return res;
+            }
             res.error = std::format("{}: {}", req.name, *e);
             return res;
         }
@@ -4267,6 +4291,10 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                                  jobserver_.get());
     const auto cpusGranted = std::chrono::steady_clock::now();
     if (staging) staging->Resume();
+    if (abandoned()) {
+        res.cancelled = true;
+        return res;
+    }
 
     // The candidate headers' contents, which the include record of the
     // compile that runs lists, and the workspace files among them, which
@@ -5398,6 +5426,14 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (r.timed_out) {
         res.error = std::format("{}: timed out after {}", who, TimeLimitText(req.job ? req.job->resources.timeout : 3600));
         jobLine("failed", r.output);
+        return res;
+    }
+    // Cancelled while it ran, by a second interrupt (ENGINE-003): its line
+    // says so, and it publishes nothing (CACHE-INV-002).
+    if (r.cancelled) {
+        res.cancelled = true;
+        res.error = std::format("{}: {}", who, r.error.value_or("cancelled"));
+        jobLine("cancelled", "");
         return res;
     }
     if (r.error) {

@@ -376,6 +376,7 @@ protected:
     std::string ciToken, devToken, workerToken;
     std::string printed;
     std::optional<int> jobs;  // jolt build -j (ENGINE-005)
+    std::optional<gopp::chan<int>> interrupts;  // the user's (ENGINE-003)
 
     void SetUp() override {
         std::string home(gopp::os::Getenv("HOME").view());
@@ -463,6 +464,7 @@ protected:
         o.remote = remote;
         o.priority = priority;
         o.jobs = jobs;
+        o.interrupts = interrupts;
         o.verbosity = verbosity;
         o.print = [this](const std::string& s) { printed += s; };
         o.before_parse = std::move(beforeParse);
@@ -797,6 +799,62 @@ TEST_F(RemoteTest, DIST001_AJobThatFailsOnAWorkerFailsTheBuild) {
     auto r = build({"fail"}, ciToken);
     EXPECT_EQ(r.exit_code, 1);
     EXPECT_TRUE(contains(errors(r), "the command exited with code 3")) << errors(r);
+}
+
+// ---------------------------------------------------------------------------
+// ENGINE-003: interrupting a --remote build. The scheduler's side is tested
+// in scheduler_test.cpp (SchedulerENGINE003); here the client tells it.
+// ---------------------------------------------------------------------------
+
+TEST_F(RemoteTest, ENGINE003_S10_AnInterruptLetsTheRunningClusterJobFinishAndCancelsTheRest) {
+    startScheduler();
+    workspace();
+    auto& w = worker({.id = "w1"});
+    // gen's shout job runs on the worker until released; its count job
+    // reads its artifact.
+    w.Hold("out.txt");
+    interrupts = gopp::make_chan<int>(4);
+    gopp::go([&w, c = *interrupts] {
+        for (int i = 0; i < 1000 && w.Assigned() == 0; ++i) gopp::time::Sleep(gopp::time::Millisecond * 10);
+        gopp::time::Sleep(gopp::time::Millisecond * 300);
+        c.trySend(1);
+        gopp::time::Sleep(gopp::time::Millisecond * 500);
+        w.Release();
+    });
+    auto r = build({"gen"}, ciToken);
+    EXPECT_EQ(r.exit_code, 130) << errors(r) << printed;
+    EXPECT_TRUE(contains(printed, "succeeded gen@linux-amd64-gcc job out.txt")) << printed;
+    EXPECT_FALSE(contains(printed, "count.txt")) << printed;
+    EXPECT_EQ(w.Ran().size(), 1u) << "the count job was never assigned";
+    EXPECT_TRUE(r.summary.starts_with("build failed in ")) << r.summary;
+    // The shout job's artifact was published: a build without interrupts
+    // runs only the count job.
+    interrupts.reset();
+    auto again = build({"gen"}, ciToken);
+    EXPECT_EQ(again.exit_code, 0) << errors(again) << printed;
+    EXPECT_EQ(w.Ran().size(), 2u);
+}
+
+TEST_F(RemoteTest, ENGINE003_S11_ASecondInterruptCancelsTheRunningClusterJob) {
+    startScheduler();
+    workspace();
+    auto& w = worker({.id = "w1"});
+    w.Hold("out.txt");  // never released: only the cancel ends it
+    interrupts = gopp::make_chan<int>(4);
+    gopp::go([&w, c = *interrupts] {
+        for (int i = 0; i < 1000 && w.Assigned() == 0; ++i) gopp::time::Sleep(gopp::time::Millisecond * 10);
+        gopp::time::Sleep(gopp::time::Millisecond * 300);
+        c.trySend(1);
+        gopp::time::Sleep(gopp::time::Millisecond * 200);
+        c.trySend(1);
+    });
+    auto start = std::chrono::steady_clock::now();
+    auto r = build({"gen"}, ciToken);
+    EXPECT_LT(std::chrono::steady_clock::now() - start, 20s);
+    EXPECT_EQ(r.exit_code, 130) << errors(r) << printed;
+    EXPECT_TRUE(contains(printed, "cancelled gen@linux-amd64-gcc job out.txt (")) << printed;
+    EXPECT_FALSE(contains(printed, "succeeded gen@linux-amd64-gcc job out.txt")) << printed;
+    EXPECT_TRUE(r.errors.empty()) << errors(r);
 }
 
 TEST_F(RemoteTest, DIST001_AnUnreachableSchedulerExitsWith2AfterEveryAttempt) {

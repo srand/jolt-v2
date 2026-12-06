@@ -71,7 +71,11 @@ std::unique_ptr<SharedCache> SharedCache::Open(SharedCacheOptions options) {
     return s;
 }
 
-SharedCache::~SharedCache() { Finish(); }
+SharedCache::~SharedCache() {
+    Finish();
+    // Uploads that Drop left running use it.
+    uploads_->Wait();
+}
 
 void SharedCache::warn(const std::string& text) {
     if (options_.print) options_.print(text + "\n");
@@ -279,16 +283,17 @@ void SharedCache::Upload(const std::string& job, const Digest& fingerprint) {
         std::lock_guard g(mu_);
         if (!options_.local || !client_) state->error = options_.problem ? std::format("it can't be used: {}", *options_.problem) : "no token is configured for it";
         else if (finished_) state->error = "the build has ended";
+        else if (drop_) state->error = "the build was interrupted";
         else if (may_write_ == std::optional<bool>(false)) state->error = "the token may not write to it";
         else state->done.Add(1);
         uploaded_[fingerprint] = state;
         if (state->error) return;
     }
-    uploads_.Add(1);
+    uploads_->Add(1);
     gopp::go([this, job, fingerprint, state] {
         state->error = upload(job, fingerprint);
         state->done.Done();
-        uploads_.Done();
+        uploads_->Done();
     });
 }
 
@@ -364,16 +369,16 @@ void SharedCache::UploadIncludeRecord(const std::string& job, const Digest& base
     if (!client_) return;
     {
         std::lock_guard g(mu_);
-        if (finished_ || may_write_ == std::optional<bool>(false)) return;
+        if (finished_ || drop_ || may_write_ == std::optional<bool>(false)) return;
     }
-    uploads_.Add(1);
+    uploads_->Add(1);
     gopp::go([this, job, base, headers = std::move(headers)] {
         if (available() && MayWrite()) {
             CallError e = client_->AddIncludeRecords({NewIncludeRecord{base, headers}});
             record(e, true);
             if (e) warn(std::format("warning: {}: uploading its include record to the shared cache {} failed: {}", job, options_.url, e.String()));
         }
-        uploads_.Done();
+        uploads_->Done();
     });
 }
 
@@ -383,8 +388,14 @@ void SharedCache::Finish() {
         if (finished_) return;
         finished_ = true;
     }
-    // The client exits only once its uploads have finished (CACHE-002).
-    uploads_.Wait();
+    // The client exits only once its uploads have finished, unless an
+    // interrupt stops the waiting (CACHE-002, Drop).
+    auto uploaded = gopp::make_chan<bool>();
+    gopp::go([uploads = uploads_, uploaded] {
+        uploads->Wait();
+        uploaded.close();
+    });
+    gopp::select(gopp::recv(uploaded, [](bool) {}), gopp::recv(dropped_, [](bool) {}));
     stop_->store(true);
     renewer_->Wait();
     bool held;
@@ -393,6 +404,13 @@ void SharedCache::Finish() {
         held = held_;
     }
     if (client_ && held && available()) record(client_->ReleaseHolds(build_, {}, true), false);
+}
+
+void SharedCache::Drop() {
+    std::lock_guard g(mu_);
+    if (drop_) return;
+    drop_ = true;
+    dropped_.close();
 }
 
 }  // namespace jolt::cache

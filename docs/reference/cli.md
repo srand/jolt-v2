@@ -131,8 +131,20 @@ shared cache that is unreachable, refuses the token, or has no token to
 use is a single warning; the build goes on without it and tries it again
 after 30 s. See [The shared cache](../shared-cache.md).
 
-Interrupting with Ctrl-C stops scheduling and lets running jobs finish; a
-second Ctrl-C cancels them too.
+Interrupting with Ctrl-C (SIGINT) or SIGTERM stops scheduling, as a failure
+does, also with `--keep-going`: jobs whose commands are running finish and
+publish their artifacts, and every other job is cancelled, including one
+that waits for its CPUs. The jobs' processes don't get the Ctrl-C: they run
+in a process group of their own. A second Ctrl-C cancels the running jobs
+too: their sandboxes are killed, each prints `cancelled <job> (<time>)`, and
+nothing they did is published; with `--remote`, the scheduler cancels them
+on the workers. Once the build has ended, Ctrl-C stops the wait for uploads
+to the shared cache, and those not finished are dropped. An interrupted
+build exits with `130`, whatever its jobs' states, after the summary of a
+failed build, such as `build failed in 12 s: 40 succeeded, 0 failed, 25
+cancelled`. Downloads in progress (`rule.http.get`, `rule.git`, Go
+modules, crates, image pulls and pushes) aren't stopped by the second
+Ctrl-C yet: the build ends once they have.
 
 Exit codes: `0` succeeded, `1` failed, `2` an error before the build
 started (no `jolt.workspace`, invalid command line), `130` interrupted.

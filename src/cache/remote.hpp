@@ -17,6 +17,7 @@
 #include "cache/client.hpp"
 #include "cache/local.hpp"
 
+#include <gopp/chan.hpp>
 #include <gopp/sync.hpp>
 
 #include <atomic>
@@ -123,6 +124,11 @@ public:
     // renewing them. Called once, when the build ends.
     void Finish();
 
+    // An interrupt (ENGINE-003): Finish stops waiting for the uploads, and
+    // those that haven't finished are dropped (CACHE-002); no upload starts
+    // from now on.
+    void Drop();
+
     // Lines for the build's debug level: each lookup's result.
     std::function<void(const std::string&)> debug;
 
@@ -162,7 +168,11 @@ private:
     std::map<Digest, std::shared_ptr<gopp::sync::Mutex>> fetching_;
     std::map<Digest, IncludeMatch> matched_;  // by the fingerprint it gave
 
-    gopp::sync::WaitGroup uploads_;
+    // Shared with the fiber that waits for them in Finish, which an
+    // interrupt may leave behind (Drop).
+    std::shared_ptr<gopp::sync::WaitGroup> uploads_ = std::make_shared<gopp::sync::WaitGroup>();
+    gopp::chan<bool> dropped_ = gopp::make_chan<bool>();  // closed by Drop
+    bool drop_ = false;
     // Each artifact Upload was asked for, by fingerprint: done once its
     // upload has finished, with why it failed (DIST-006).
     struct UploadState {
