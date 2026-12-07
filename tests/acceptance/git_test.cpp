@@ -16,9 +16,12 @@
 #include <gopp/net/http/httptest.hpp>
 #include <gopp/os.hpp>
 #include <gopp/sync.hpp>
+#include <gopp/time.hpp>
 
 #include <gtest/gtest.h>
 
+#include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <map>
 #include <sstream>
@@ -76,6 +79,7 @@ protected:
     gopp::sync::Mutex mu;
     std::vector<std::string> requests;  // the paths the server was asked for
     std::string superRev, c4Rev, c4Later;
+    std::atomic<bool> stall{false}, stalled{false};
 
     void SetUp() override {
         std::string home(gopp::os::Getenv("HOME").view());
@@ -103,6 +107,12 @@ protected:
             {
                 std::lock_guard lock(mu);
                 requests.push_back(path);
+            }
+            // A fetch that gets no answer while stall is set, for at most a
+            // minute.
+            if (stall.load() && path.ends_with("/git-upload-pack")) {
+                stalled.store(true);
+                for (int k = 0; k < 1200 && stall.load(); ++k) gopp::time::Sleep(std::chrono::milliseconds(50));
             }
             if (path.ends_with("/info/lfs/objects/batch")) return lfsBatch(w, r);
             if (path.starts_with("/lfs/")) {
@@ -132,6 +142,7 @@ protected:
         ryml({});
     }
     void TearDown() override {
+        stall.store(false);
         server->Close();
         if (!base.empty()) RemoveAll(base);
     }
@@ -307,6 +318,63 @@ TEST_F(GitTest, DOWNLOAD002_S01_ARepositoryIsCheckedOutAtThePinnedCommitWithItsS
     EXPECT_EQ(Perm(Join(tree(), "README.md")) & 0100, 0u);
     // Shown like a job that executes commands, named by its repository (ENGINE-006).
     EXPECT_NE(printed.find("succeeded ryml_src@linux-amd64-gcc git rapidyaml"), std::string::npos) << printed;
+}
+
+TEST_F(GitTest, ENGINE003_ASecondInterruptStopsAFetchInProgress) {
+    // The server doesn't answer git's fetch until the test ends.
+    stall.store(true);
+    const std::string name = "ryml_src@linux-amd64-gcc git rapidyaml";
+    gopp::sync::Mutex printedMu;
+    std::optional<std::chrono::steady_clock::time_point> second, cancelledAt;
+    SessionOptions o;
+    o.cwd = ws;
+    o.requests = {"ryml_src"};
+    o.cache_dir = cache;
+    o.git.env = {{"GIT_SSL_CAINFO", Join(base, "ca.pem")}};
+    o.print = [&](const std::string& s) {
+        std::lock_guard g(printedMu);
+        printed += s;
+        if (s.find("cancelled " + name + " (") != std::string::npos) cancelledAt = std::chrono::steady_clock::now();
+    };
+    auto c = gopp::make_chan<int>(16);
+    o.interrupts = c;
+    // The first interrupt once the fetch waits for the server, the second
+    // 3 statuses later.
+    int seen = -1;
+    o.status = [&](const BuildStatus&) {
+        if (seen < 0) {
+            if (!stalled.load()) return;
+            seen = 0;
+            c.trySend(1);
+            return;
+        }
+        if (++seen != 3) return;
+        {
+            std::lock_guard g(printedMu);
+            second = std::chrono::steady_clock::now();
+        }
+        c.trySend(1);
+    };
+    auto start = std::chrono::steady_clock::now();
+    auto r = RunSession(o);
+    stall.store(false);
+    std::lock_guard g(printedMu);
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(30)) << printed;
+    EXPECT_EQ(r.exit_code, 130) << errors(r) << printed;
+    ASSERT_TRUE(second) << printed;
+    ASSERT_TRUE(cancelledAt) << printed;
+    EXPECT_LT(*cancelledAt - *second, std::chrono::seconds(1)) << "git is killed at once\n" << printed;
+    EXPECT_EQ(printed.find("failed " + name), std::string::npos) << printed;
+    EXPECT_TRUE(r.errors.empty()) << errors(r);
+    // Nothing of it is published or left staged (CACHE-INV-002).
+    EXPECT_TRUE(ReadDirNames(Join(cache, "jobs")).empty());
+    EXPECT_FALSE(Exists(tree()));
+    SessionOptions io;
+    io.cwd = ws;
+    io.cache_dir = cache;
+    InspectResult in = InspectTask(io, "ryml_src", InspectLevel::debug);
+    ASSERT_TRUE(in.inspection && !in.inspection->jobs.empty());
+    EXPECT_FALSE(in.inspection->jobs.front().cached);
 }
 
 TEST_F(GitTest, DOWNLOAD002_S02_ACheckoutInTheCacheIsntFetchedAgain) {

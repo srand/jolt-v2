@@ -47,7 +47,7 @@ std::string TransferLine(const TransferStatus& t);
 
 // The transfer lines of transfers in the order they started: at most 4,
 // those that started first, followed by "and <n> more transfers" when
-// there are more.
+// there are more ("and 1 more transfer" for one).
 std::vector<std::string> TransferLines(const std::vector<TransferStatus>& ts);
 
 // The transfers of a build's jobs in progress, in the order they started

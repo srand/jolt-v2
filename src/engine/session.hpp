@@ -41,6 +41,11 @@ struct BuildStatus {
 // The status line's text, cut to width columns.
 std::string StatusText(const BuildStatus& s, std::size_t width);
 
+// The line the first interrupt prints (ENGINE-006 rule 27), with running
+// the jobs the build waits for: "interrupted: waiting for <n> running
+// jobs; interrupt again to cancel them", or "interrupted" alone for none.
+std::string InterruptedText(std::size_t running);
+
 struct SessionOptions {
     std::string cwd;
     std::vector<std::string> requests;  // as on the command line: lib:debug=true@linux-amd64-gcc

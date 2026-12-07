@@ -25,6 +25,7 @@ protected:
     std::string ws, cache;
     std::string printed;
     gopp::sync::Mutex printedMu;
+    std::function<void(SessionOptions&)> tweak;  // changes the options of run's builds
 
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
@@ -95,6 +96,7 @@ rule consume {
             std::lock_guard g(printedMu);
             printed += s;
         };
+        if (tweak) tweak(o);
         auto c = gopp::make_chan<int>(16);
         o.interrupts = c;
         if (interrupt) {
@@ -260,6 +262,8 @@ TEST_F(InterruptTest, ENGINE003_AnInterruptBeforeTheBuildStartsCancelsEveryJob) 
     EXPECT_EQ(r.exit_code, 130) << errors(r) << printed;
     EXPECT_EQ(printed.find(libJob), std::string::npos) << printed;
     EXPECT_FALSE(cached("lib"));
+    // It says so (ENGINE-006 rule 27).
+    EXPECT_NE(printed.find("interrupted"), std::string::npos) << printed;
 }
 
 TEST_F(InterruptTest, ENGINE003_WithoutAnInterruptTheBuildEndsAsBefore) {
@@ -267,4 +271,84 @@ TEST_F(InterruptTest, ENGINE003_WithoutAnInterruptTheBuildEndsAsBefore) {
     auto r = run({"app"});
     EXPECT_EQ(r.exit_code, 0) << errors(r) << out();
     EXPECT_TRUE(r.summary.starts_with("build succeeded in ")) << r.summary;
+    EXPECT_EQ(out().find("interrupted"), std::string::npos) << out();
+}
+
+// ---- what the first interrupt prints (ENGINE-006 rule 27)
+
+TEST_F(InterruptTest, ENGINE006_S32_TheFirstInterruptSaysWhatTheBuildWaitsFor) {
+    // 3 jobs at once, on 3 CPUs of the test's own.
+    slow("lib", "3");
+    slow("tool", "3");
+    slow("x", "3");
+    tweak = [this](SessionOptions& o) {
+        o.cpus = 3;
+        o.cpu_slots_dir = Join(Dir(ws), "cpus");
+    };
+    auto sent = std::make_shared<bool>(false);
+    auto r = run({"lib", "tool", "x"}, [sent](const BuildStatus& s) {
+        if (*sent || s.running != 3) return 0;
+        *sent = true;
+        return 1;
+    });
+    EXPECT_EQ(r.exit_code, 130) << errors(r) << out();
+    const std::string line = "interrupted: waiting for 3 running jobs; interrupt again to cancel them\n";
+    EXPECT_NE(out().find(line), std::string::npos) << out();
+    // Before the lines of the jobs it waits for, at the default level.
+    EXPECT_LT(out().find(line), out().find("succeeded " + libJob)) << out();
+    for (const auto& job : {libJob, toolJob, std::string("x@linux-amd64-gcc job out")}) EXPECT_EQ(stateOf(r, "job", job), State::succeeded) << out();
+    // Also in jolt.log.
+    std::string id = ReadFile(Join(ws, ".jolt/log/latest"));
+    while (!id.empty() && id.back() == '\n') id.pop_back();
+    EXPECT_NE(ReadFile(Join(ws, ".jolt/log", id, "jolt.log")).find(line), std::string::npos);
+}
+
+TEST_F(InterruptTest, ENGINE006_TheFirstInterruptNamesOneRunningJobInTheSingular) {
+    slow("lib", "2");
+    auto r = run({"app"}, whileRunning(libJob, 1));
+    EXPECT_EQ(r.exit_code, 130) << errors(r) << out();
+    EXPECT_NE(out().find("interrupted: waiting for 1 running job; interrupt again to cancel them\n"), std::string::npos) << out();
+}
+
+TEST(Interrupted, ENGINE006_TheFirstInterruptsLine) {
+    EXPECT_EQ(InterruptedText(0), "interrupted");
+    EXPECT_EQ(InterruptedText(1), "interrupted: waiting for 1 running job; interrupt again to cancel them");
+    EXPECT_EQ(InterruptedText(3), "interrupted: waiting for 3 running jobs; interrupt again to cancel them");
+}
+
+// ---- what an interrupted build leaves in .jolt/out (ENGINE-004 rule 13)
+
+TEST_F(InterruptTest, ENGINE004_S18_AnArtifactBuiltButNotPlacedStaysOnlyInTheLocalCache) {
+    // lib's artifact is the outputs of two jobs: a, done at once, and b,
+    // which reads a's and runs for 2 s. Its placement waits for both.
+    write("build/rules/pair.rules", R"(rule pair {
+  use host.jolttest
+  job {
+    outputs = ["a"]
+    run     = ["${host.jolttest}", "__jolt-test", "write", "${out}/a", "a"]
+  }
+  job {
+    inputs  = outputs("a")
+    outputs = ["b"]
+    run     = ["${host.jolttest}", "__jolt-test", "write", "--sleep", "2", "${out}/b", "b"]
+  }
+  export out { files = outputs("") }
+}
+)");
+    write("lib/jolt.build", "task lib {\n  use rule.pair\n}\n");
+    const std::string jobA = "lib@linux-amd64-gcc job a", jobB = "lib@linux-amd64-gcc job b";
+    // Interrupted while b runs, a done: b finishes and publishes, but the
+    // build stopped before lib's artifact was placed.
+    auto r = run({"lib"}, whileRunning(jobB, 1));
+    EXPECT_EQ(r.exit_code, 130) << errors(r) << out();
+    EXPECT_EQ(stateOf(r, "job", jobA), State::succeeded) << out();
+    EXPECT_EQ(stateOf(r, "job", jobB), State::succeeded) << out();
+    EXPECT_FALSE(Exists(Join(ws, ".jolt/out/linux-amd64-gcc/lib"))) << out();
+    // A later build places it from the local cache, without running a job.
+    r = run({"lib"});
+    EXPECT_EQ(r.exit_code, 0) << errors(r) << out();
+    EXPECT_EQ(out().find(jobA + " ("), std::string::npos) << out();
+    EXPECT_EQ(out().find(jobB + " ("), std::string::npos) << out();
+    EXPECT_EQ(ReadFile(Join(ws, ".jolt/out/linux-amd64-gcc/lib/out/a")), "a\n");
+    EXPECT_EQ(ReadFile(Join(ws, ".jolt/out/linux-amd64-gcc/lib/out/b")), "b\n");
 }

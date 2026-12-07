@@ -3,6 +3,7 @@
 #include <gopp/os.hpp>
 #include <gopp/os/exec.hpp>
 #include <gopp/strings.hpp>
+#include <gopp/syscall.hpp>
 
 #include <algorithm>
 #include <cstdint>
@@ -18,7 +19,22 @@ std::optional<std::string> Output(const std::vector<std::string>& argv, const Ou
     if (opts.wait_status) *opts.wait_status = -1;
     if (argv.empty()) return std::nullopt;
     std::vector<string> args(argv.begin() + 1, argv.end());
-    auto cmd = os::exec::Command(argv[0], std::span<const string>(args));
+    auto cmd = opts.ctx ? os::exec::CommandContext(opts.ctx, argv[0], std::span<const string>(args))
+                        : os::exec::Command(argv[0], std::span<const string>(args));
+    if (opts.own_group) {
+        syscall::SysProcAttr attr;
+        attr.Setpgid = true;
+        cmd->SysProcAttr = attr;
+    }
+    if (opts.ctx) {
+        // The process, and with its own group the programs it started.
+        os::exec::Cmd* c = cmd.get();  // not a ptr: the Cmd holds Cancel
+        const bool group = opts.own_group;
+        cmd->Cancel = [c, group]() -> gopp::error {
+            if (!c->Process) return nullptr;
+            return syscall::Kill(group ? -c->Process->Pid : c->Process->Pid, syscall::SIGKILL_);
+        };
+    }
 
     // Its stdin, and its stdout if it goes to a file, opened here, as the
     // spawn's file actions opened them: relative to this process's working

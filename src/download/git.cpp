@@ -104,7 +104,9 @@ std::string shellQuoted(const std::string& s) {
 // Runs git commands with the checkout's configuration and environment.
 class Git {
 public:
-    Git(const Programs& p, std::vector<std::pair<std::string, std::string>> env, bool lfs) : p_(p), env_(std::move(env)), cfg_(ConfigArgs(p, lfs)) {}
+    // ctx, if not null, stops it (Options::ctx).
+    Git(const Programs& p, std::vector<std::pair<std::string, std::string>> env, bool lfs, gopp::ptr<gopp::context::Context> ctx)
+        : p_(p), env_(std::move(env)), cfg_(ConfigArgs(p, lfs)), ctx_(std::move(ctx)) {}
 
     // Its standard output, or what it printed to stderr when it failed.
     struct Result {
@@ -115,8 +117,11 @@ public:
         std::vector<std::string> argv = {p_.git};
         argv.insert(argv.end(), cfg_.begin(), cfg_.end());
         argv.insert(argv.end(), args.begin(), args.end());
+        if (ctx_ && ctx_->Err()) return Result{"stopped", {}};
         ident::OutputOptions o;
         o.dir = dir;
+        o.ctx = ctx_;
+        o.own_group = true;
         o.env = env_;
         o.only_env = true;
         o.with_stderr = false;
@@ -138,6 +143,7 @@ private:
     const Programs& p_;
     std::vector<std::pair<std::string, std::string>> env_;
     std::vector<std::string> cfg_;
+    gopp::ptr<gopp::context::Context> ctx_;
 };
 
 }  // namespace
@@ -499,7 +505,7 @@ std::optional<std::string> Checkout(const Job& j, const Programs& p, const std::
     for (const auto& d : {home, work}) err = gos::MkdirAll(d, 0777);
     if (err) return std::format("can't create {}: {}", tmp, errorText(err));
     if (j.lfs && !p.lfs) return "git-lfs isn't available";
-    Git git(p, Environment(p, home, work, env, o), j.lfs);
+    Git git(p, Environment(p, home, work, env, o), j.lfs, o.ctx);
     Checkouter c{j, git, o.progress.get()};
     if (auto e = c.repo(repo, j.url, j.rev, "", true)) return e;
     // Without .git directories or files, at any depth.

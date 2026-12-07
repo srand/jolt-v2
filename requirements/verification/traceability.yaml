@@ -201,11 +201,16 @@ requirements:
   # rule 5); an interrupt once the build has ended stops the wait for
   # uploads. The build then exits with 130 and the failed build's summary
   # (ENGINE-006 rule 11). Sandboxes run in a process group of their own, so
-  # that Ctrl-C on the terminal reaches only jolt. Not yet stopped by the
-  # second interrupt: built-in jobs that run no command (http, git,
-  # go.modules, rust.crates, oci.pull and oci.push transfers), which the
-  # build waits for, and the steps before the build starts (nix.prepare),
-  # after which every job is cancelled.
+  # that Ctrl-C on the terminal reaches only jolt, as does rule.git's git.
+  # The second interrupt also stops, at once, the work built-in jobs do
+  # without a command (S14): the http, go.modules, rust.crates, oci.pull
+  # and oci.push transfers through a context (download::Options::ctx) done
+  # by the job's sandbox::Cancel (TransferStop), which ends the request in
+  # progress (download::RoundTrip closes its body) and stops retries, and
+  # git through ident::Output's ctx, which kills its process group; the job
+  # prints "cancelled <job> (<time>)" and stores nothing (CACHE-INV-002).
+  # Not stopped by the second interrupt: the steps before the build starts
+  # (nix.prepare), after which every job is cancelled.
   - id: ENGINE-003
     implementation:
       - src/engine/build.hpp
@@ -220,11 +225,29 @@ requirements:
       - src/dist/scheduler.hpp
       - src/dist/scheduler.cpp
       - cmd/jolt/main.cpp
+      - src/download/download.hpp
+      - src/download/download.cpp
+      - src/download/git.hpp
+      - src/download/git.cpp
+      - src/golang/modules.cpp
+      - src/oci/oci.cpp
+      - src/ident/run.hpp
+      - src/ident/run.cpp
     evidence:
       - kind: unit
         ref: tests/engine/build_test.cpp#ENGINE003
       - kind: acceptance
         ref: tests/acceptance/interrupt_test.cpp#InterruptTest
+      - kind: acceptance
+        ref: tests/acceptance/download_test.cpp#DownloadTest.ENGINE003_S14_ASecondInterruptStopsADownloadInProgress
+      - kind: acceptance
+        ref: tests/acceptance/git_test.cpp#GitTest.ENGINE003_ASecondInterruptStopsAFetchInProgress
+      - kind: unit
+        ref: tests/download/download_test.cpp#HttpPrimitiveTest.ENGINE003_AStoppedContextEndsTheBodysReadAtOnceWithoutRetrying
+      - kind: unit
+        ref: tests/download/download_test.cpp#HttpPrimitiveTest.ENGINE003_AStoppedContextSendsNoRequest
+      - kind: unit
+        ref: tests/ident/ident_test.cpp#ENGINE003.OutputKillsItsProcessGroupOnceItsContextIsDone
       - kind: acceptance
         ref: tests/acceptance/remote_test.cpp#RemoteTest.ENGINE003_S10_AnInterruptLetsTheRunningClusterJobFinishAndCancelsTheRest
       - kind: acceptance
@@ -1161,6 +1184,11 @@ requirements:
         ref: tests/cache/local_test.cpp#LocalCacheTest.ENGINE004_AWriteToAPlacedHardLinkIsFoundCorrupt
       - kind: unit
         ref: tests/cache/local_test.cpp#LocalCacheTest.ENGINE004_AFilePlacedOnAnotherFileSystemIsACopy
+      # Rule 13 (S18): an interrupt cancels the placement ("fetch") jobs that
+      # haven't started, as it cancels every job that isn't running; the
+      # artifacts they would have placed stay in the local cache.
+      - kind: acceptance
+        ref: tests/acceptance/interrupt_test.cpp#InterruptTest.ENGINE004_S18_AnArtifactBuiltButNotPlacedStaysOnlyInTheLocalCache
   - id: ENGINE-005
     implementation:
       - src/engine/execute.cpp
@@ -1282,9 +1310,19 @@ requirements:
       - kind: unit
         ref: tests/engine/terminal_test.cpp#Terminal.ENGINE006
       # Rule 26 end to end through the command line in a terminal (S29,
-      # S30) and not in one (S31), from a slow local HTTP server.
+      # S30, S33's "and 1 more transfer") and not in one (S31), from a slow
+      # local HTTP server.
       - kind: acceptance
         ref: tests/acceptance/download_test.cpp#DownloadTest.ENGINE006
+      # Rule 27: the first interrupt's line (InterruptedText), at the default
+      # level and in jolt.log, with the running jobs the status line counts
+      # once the build has stopped (S32).
+      - kind: acceptance
+        ref: tests/acceptance/interrupt_test.cpp#InterruptTest.ENGINE006_S32_TheFirstInterruptSaysWhatTheBuildWaitsFor
+      - kind: acceptance
+        ref: tests/acceptance/interrupt_test.cpp#InterruptTest.ENGINE006_TheFirstInterruptNamesOneRunningJobInTheSingular
+      - kind: unit
+        ref: tests/acceptance/interrupt_test.cpp#Interrupted.ENGINE006_TheFirstInterruptsLine
       - kind: acceptance
         ref: tests/acceptance/execute_test.cpp#ExecuteTest
       - kind: acceptance

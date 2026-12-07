@@ -131,14 +131,19 @@ std::optional<std::string> writeAll(const std::string& p, std::string_view data)
 }
 
 // GETs url into file. The status for an answer that isn't 200, or the
-// transport's error.
-// progress, if not null, is told the bytes of the body as they come
-// (ENGINE-006 rule 26).
-std::optional<std::string> get(const std::string& url, const std::string& file, gopp::http::RoundTripper& rt, download::Progress* progress) {
+// transport's error. o.progress, if not null, is told the bytes of the
+// body as they come (ENGINE-006 rule 26); o.ctx stops it (ENGINE-003).
+std::optional<std::string> get(const std::string& url, const std::string& file, const gopp::ptr<gopp::http::RoundTripper>& rt, const download::Options& o) {
     namespace http = gopp::http;
-    auto [req, err] = http::NewRequestWithContext(gopp::context::Background(), "GET", url, nullptr);
+    download::Progress* progress = o.progress.get();
+    auto [ctx, cancel] = gopp::context::WithCancel(download::ContextOf(o));
+    struct Stop {
+        gopp::context::CancelFunc c;
+        ~Stop() { c(); }
+    } stop{cancel};
+    auto [req, err] = http::NewRequestWithContext(ctx, "GET", url, nullptr);
     if (err) return err.Error().str();
-    auto [resp, rerr] = rt.RoundTrip(*req);
+    auto [resp, rerr] = download::RoundTrip(rt, req);
     if (rerr) return rerr.Error().str();
     struct Close {
         gopp::ptr<http::Response> r;
@@ -445,7 +450,7 @@ std::optional<std::string> FetchAll(const std::vector<Fetch>& fetches, const std
         const std::string ext = f.zip ? ".zip" : ".mod";
         const std::string url = std::format("{}/{}/@v/{}{}", proxy, Escape(f.path), Escape(f.version), ext);
         const std::string file = filepath::Join(tmp, std::format("fetch-{}{}", n++, ext)).str();
-        if (auto e = get(url, file, *rt, o.progress.get())) return std::format("{}: {} can't be fetched: {}", what, url, *e);
+        if (auto e = get(url, file, rt, o)) return std::format("{}: {} can't be fetched: {}", what, url, *e);
         std::string hash;
         if (f.zip) {
             auto h = HashZip(file);

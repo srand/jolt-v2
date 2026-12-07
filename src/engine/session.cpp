@@ -1584,6 +1584,10 @@ private:
             if (n == 2 && !ended) running.assign(cancels_.begin(), cancels_.end());
         }
         if (!ended && n == 1) build_.Interrupt();
+        // What the build waits for now, above the status line and in
+        // jolt.log (ENGINE-006 rule 27): the running jobs the status line
+        // counts, once those that hadn't started are cancelled.
+        if (n == 1) emit(0, InterruptedText(ended ? 0 : status().running) + "\n");
         if (!ended && n == 2) {
             for (const auto& c : running) c->Stop();
             if (remote_) remote_->Stop(true);
@@ -5447,6 +5451,11 @@ std::string StatusText(const BuildStatus& s, std::size_t width) {
     std::string t = std::format("{} succeeded, {} cached, {} running, {} waiting, {} failed", s.succeeded, s.cached, s.running, s.waiting, s.failed);
     if (!s.longest.empty()) t += std::format(" | {} {:.0f} s", s.longest, s.longest_seconds);
     return CutToWidth(t, width);
+}
+
+std::string InterruptedText(std::size_t running) {
+    if (running == 0) return "interrupted";
+    return std::format("interrupted: waiting for {} running job{}; interrupt again to cancel them", running, running == 1 ? "" : "s");
 }
 
 std::string TotalTimeText(std::chrono::duration<double> d) {

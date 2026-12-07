@@ -198,7 +198,8 @@ std::vector<std::string> TransferLines(const std::vector<TransferStatus>& ts) {
     constexpr std::size_t shown = 4;
     std::vector<std::string> out;
     for (std::size_t k = 0; k < ts.size() && k < shown; ++k) out.push_back(TransferLine(ts[k]));
-    if (ts.size() > shown) out.push_back(std::format("and {} more transfers", ts.size() - shown));
+    if (ts.size() == shown + 1) out.push_back("and 1 more transfer");
+    else if (ts.size() > shown) out.push_back(std::format("and {} more transfers", ts.size() - shown));
     return out;
 }
 

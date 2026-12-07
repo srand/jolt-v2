@@ -249,11 +249,12 @@ public:
         Reply last;
         std::size_t attempts = 0;
         for (std::size_t k = 0; k <= o_.waits.size(); ++k) {
-            if (k > 0) gopp::time::Sleep(o_.waits[k - 1]);
+            // Stopped (ENGINE-003): no retry.
+            if (k > 0 && !download::Wait(o_, o_.waits[k - 1])) return last;
             ++attempts;
             if (restart) restart();
             last = once(method, target, headers, body, sink);
-            if (!last.transient) return last;
+            if (!last.transient || download::Stopped(o_)) return last;
         }
         if (last.error) last.error = std::format("{} attempts failed; the last: {}", attempts, *last.error);
         return last;
@@ -265,7 +266,7 @@ private:
         bool sendAuth = true;
         bool authenticated = false;
         for (int redirects = 0;;) {
-            auto [ctx, cancel] = gopp::context::WithCancel(gopp::context::Background());
+            auto [ctx, cancel] = gopp::context::WithCancel(download::ContextOf(o_));
             auto idled = std::make_shared<std::atomic<bool>>(false);
             auto timer = gopp::time::AfterFunc(o_.idle, [cancel, idled] {
                 idled->store(true);
@@ -299,7 +300,7 @@ private:
             }
             for (const auto& [k, v] : headers) req->Header.Set(k, gopp::string(v));
             if (sendAuth && !authorization_.empty()) req->Header.Set("Authorization", gopp::string(authorization_));
-            auto [resp, rerr] = rt_->RoundTrip(*req);
+            auto [resp, rerr] = download::RoundTrip(rt_, req);
             if (rerr) return failed(rerr);
             struct Close {
                 gopp::ptr<http::Response> r;
@@ -392,7 +393,7 @@ private:
         std::string realm = c.params["realm"];
         std::string scope = std::format("repository:{}:{}", ref_.repository, actions_);
         std::string query = "service=" + gopp::url::QueryEscape(c.params["service"]).str() + "&scope=" + gopp::url::QueryEscape(scope).str();
-        auto [ctx, cancel] = gopp::context::WithCancel(gopp::context::Background());
+        auto [ctx, cancel] = gopp::context::WithCancel(download::ContextOf(o_));
         struct Stop {
             gopp::context::CancelFunc c;
             ~Stop() { c(); }
@@ -415,7 +416,7 @@ private:
             }
         }
         if (err) return std::format("the token service {} of the registry {}: {}", realm, ref_.registry, err.Error().str());
-        auto [resp, rerr] = rt_->RoundTrip(*req);
+        auto [resp, rerr] = download::RoundTrip(rt_, req);
         if (rerr) return std::format("the token service {} of the registry {}: {}", realm, ref_.registry, rerr.Error().str());
         struct Close {
             gopp::ptr<http::Response> r;

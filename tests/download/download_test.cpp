@@ -375,6 +375,39 @@ TEST_F(HttpPrimitiveTest, NoDataForTheIdleTimeFailsTheAttempt) {
     EXPECT_NE(e->find("no data for"), std::string::npos) << *e;
 }
 
+TEST_F(HttpPrimitiveTest, ENGINE003_AStoppedContextEndsTheBodysReadAtOnceWithoutRetrying) {
+    // A body of 10 bytes that never comes whole, until the test ends.
+    auto done = std::make_shared<std::atomic<bool>>(false);
+    handler = [done](auto& w, auto&) {
+        w.Header().Set("Content-Length", "10");
+        w.WriteHeader(200);
+        gopp::io::WriteString(w, "abc");
+        if (auto* f = dynamic_cast<gopp::http::Flusher*>(&w)) f->Flush();
+        for (int k = 0; k < 600 && !done->load(); ++k) gopp::time::Sleep(std::chrono::milliseconds(50));
+    };
+    options.idle = std::chrono::seconds(60);
+    options.waits = {std::chrono::seconds(10)};
+    auto [ctx, cancel] = gopp::context::WithCancel(gopp::context::Background());
+    options.ctx = ctx;
+    auto timer = gopp::time::AfterFunc(std::chrono::milliseconds(300), cancel);
+    auto start = std::chrono::steady_clock::now();
+    auto e = download::Fetch(checked(getFields(url("/f.tar"), hexOf("x"))), filepath::Join(dir, "f.tar").str(), options);
+    auto took = std::chrono::steady_clock::now() - start;
+    done->store(true);
+    ASSERT_TRUE(e);
+    EXPECT_LT(took, std::chrono::seconds(2)) << *e;
+    EXPECT_EQ(requests, 1) << "no retry once stopped";
+}
+
+TEST_F(HttpPrimitiveTest, ENGINE003_AStoppedContextSendsNoRequest) {
+    handler = [](auto& w, auto&) { serve(w, "x"); };
+    auto [ctx, cancel] = gopp::context::WithCancel(gopp::context::Background());
+    cancel();
+    options.ctx = ctx;
+    EXPECT_TRUE(download::Fetch(checked(getFields(url("/f.tar"), hexOf("x"))), filepath::Join(dir, "f.tar").str(), options));
+    EXPECT_EQ(requests, 0);
+}
+
 TEST_F(HttpPrimitiveTest, S06_RedirectsAreFollowedRelativeOrAbsolute) {
     handler = [this](auto& w, auto& r) {
         std::string p = r.URL.Path.str();

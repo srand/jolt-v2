@@ -4,6 +4,7 @@
 
 #include <gopp/archive/tar.hpp>
 #include <gopp/archive/zip.hpp>
+#include <gopp/chan.hpp>
 #include <gopp/compress/bzip2.hpp>
 #include <gopp/compress/gzip.hpp>
 #include <gopp/context.hpp>
@@ -246,11 +247,11 @@ struct Attempt {
 };
 
 // moved: the bytes of the body this attempt received, told to o.progress.
-Attempt once(const Job& j, const std::string& file, const Options& o, gopp::http::RoundTripper& rt, std::int64_t& moved) {
+Attempt once(const Job& j, const std::string& file, const Options& o, const gopp::ptr<gopp::http::RoundTripper>& rt, std::int64_t& moved) {
     namespace http = gopp::http;
     std::string url = j.url, method = j.method, body = j.body;
     for (int redirects = 0;;) {
-        auto [ctx, cancel] = gopp::context::WithCancel(gopp::context::Background());
+        auto [ctx, cancel] = gopp::context::WithCancel(ContextOf(o));
         // No data for o.idle cancels the request.
         auto idled = std::make_shared<std::atomic<bool>>(false);
         auto timer = gopp::time::AfterFunc(o.idle, [cancel, idled] {
@@ -266,6 +267,7 @@ Attempt once(const Job& j, const std::string& file, const Options& o, gopp::http
             }
         } stop{timer, cancel};
         auto failed = [&](const gopp::error& e) {
+            if (Stopped(o)) return Attempt{std::format("{}: stopped", url), false};
             if (idled->load()) return Attempt{std::format("{}: no data for {}", url, secondsText(o.idle)), true};
             return Attempt{std::format("{}: {}", url, e.Error().str()), true};
         };
@@ -274,7 +276,7 @@ Attempt once(const Job& j, const std::string& file, const Options& o, gopp::http
         auto [req, err] = http::NewRequestWithContext(ctx, method, url, rb);
         if (err) return Attempt{std::format("{}: {}", url, err.Error().str()), false};
         for (const auto& [k, v] : j.headers) req->Header.Set(k, gopp::string(v));
-        auto [resp, rerr] = rt.RoundTrip(*req);
+        auto [resp, rerr] = RoundTrip(rt, req);
         if (rerr) return failed(rerr);
         struct Close {
             gopp::ptr<http::Response> r;
@@ -698,6 +700,43 @@ std::vector<std::vector<std::string>> Influences(const Job& j) {
     return out;
 }
 
+gopp::ptr<gopp::context::Context> ContextOf(const Options& o) { return o.ctx ? o.ctx : gopp::context::Background(); }
+
+bool Stopped(const Options& o) { return o.ctx && o.ctx->Err(); }
+
+bool Wait(const Options& o, gopp::time::Duration d) {
+    if (!o.ctx) {
+        gopp::time::Sleep(d);
+        return true;
+    }
+    bool stopped = false;
+    gopp::select(gopp::recv(gopp::time::After(d), [](gopp::time::Time) {}), gopp::recv(o.ctx->Done(), [&](gopp::empty) { stopped = true; }));
+    return !stopped;
+}
+
+std::pair<gopp::ptr<gopp::http::Response>, gopp::error> RoundTrip(const gopp::ptr<gopp::http::RoundTripper>& rt,
+                                                                   const gopp::ptr<gopp::http::Request>& req) {
+    using Result = std::pair<gopp::ptr<gopp::http::Response>, gopp::error>;
+    auto ctx = req->Context();
+    auto done = ctx->Done();
+    if (!done) return rt->RoundTrip(*req);  // never done
+    // On a fiber of its own, which outlives the call when the context is
+    // done first, and then closes the response it gets.
+    auto got = gopp::make_chan<Result>(1);
+    gopp::go([rt, req, done, got] {
+        Result r = rt->RoundTrip(*req);
+        got.send(r);
+        if (!r.first || !r.first->Body) return;
+        done.recv();
+        r.first->Body->Close();
+    });
+    Result out;
+    bool stopped = false;
+    gopp::select(gopp::recv(got, [&](Result r) { out = std::move(r); }), gopp::recv(done, [&](gopp::empty) { stopped = true; }));
+    if (stopped) return {nullptr, ctx->Err()};
+    return out;
+}
+
 std::optional<std::string> Fetch(const Job& j, const std::string& file, const Options& o) {
     gopp::ptr<gopp::http::RoundTripper> rt = o.transport;
     if (!rt) {
@@ -709,10 +748,10 @@ std::optional<std::string> Fetch(const Job& j, const std::string& file, const Op
     Attempt last;
     std::size_t attempts = 0;
     for (std::size_t k = 0; k <= o.waits.size(); ++k) {
-        if (k > 0) gopp::time::Sleep(o.waits[k - 1]);
+        if (k > 0 && !Wait(o, o.waits[k - 1])) return std::format("{}: stopped", j.url);
         ++attempts;
         std::int64_t moved = 0;
-        last = once(j, file, o, *rt, moved);
+        last = once(j, file, o, rt, moved);
         if (!last.error) return std::nullopt;
         // The next attempt starts over, as does a failed one's caller.
         if (o.progress && moved) o.progress->Add(-moved);

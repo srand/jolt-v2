@@ -90,6 +90,14 @@ TEST(Terminal, ENGINE006_S30_AtMost4TransferLinesThenHowManyMore) {
     EXPECT_TRUE(TransferLines({}).empty());
 }
 
+TEST(Terminal, ENGINE006_S33_OneMoreTransferIsNamedInTheSingular) {
+    std::vector<TransferStatus> ts(5);
+    for (std::size_t k = 0; k < ts.size(); ++k) ts[k].name = "t" + std::to_string(k);
+    auto lines = TransferLines(ts);
+    ASSERT_EQ(lines.size(), 5u);
+    EXPECT_EQ(lines[4], "and 1 more transfer");
+}
+
 TEST(Terminal, ENGINE006_ATransferIsShownFromItsFirstByteInTheOrderTransfersStarted) {
     int ended = 0;
     Transfers board([&] { ++ended; });

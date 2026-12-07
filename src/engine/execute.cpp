@@ -20,6 +20,7 @@
 #include "patch/patch.hpp"
 #include "sandbox/sandbox.hpp"
 
+#include <gopp/context.hpp>
 #include <gopp/errors.hpp>
 #include <gopp/io.hpp>
 #include <gopp/os.hpp>
@@ -350,6 +351,34 @@ std::string seconds(std::chrono::steady_clock::duration d) {
     double s = std::chrono::duration<double>(d).count();
     return s < 10 ? std::format("{:.1f} s", s) : std::format("{:.0f} s", s);
 }
+
+// What stops the work a job does itself, without a command: its downloads,
+// fetches and pushes (ENGINE-003 rule 10). Its context is done once
+// cancel, if set, stops the job, as a second interrupt does; then the job
+// is cancelled and publishes nothing (CACHE-INV-002).
+class TransferStop {
+public:
+    explicit TransferStop(std::shared_ptr<sandbox::Cancel> cancel) : cancel_(std::move(cancel)) {
+        auto [ctx, stop] = gopp::context::WithCancel(gopp::context::Background());
+        ctx_ = ctx;
+        stop_ = stop;
+        if (cancel_) cancel_->Attach([stop] { stop(); });
+    }
+    ~TransferStop() {
+        if (cancel_) cancel_->Detach();
+        stop_();
+    }
+    TransferStop(const TransferStop&) = delete;
+    TransferStop& operator=(const TransferStop&) = delete;
+
+    const gopp::ptr<gopp::context::Context>& Ctx() const { return ctx_; }
+    bool Stopped() const { return cancel_ && cancel_->Stopped(); }
+
+private:
+    std::shared_ptr<sandbox::Cancel> cancel_;
+    gopp::ptr<gopp::context::Context> ctx_;
+    gopp::context::CancelFunc stop_;
+};
 
 }  // namespace
 
@@ -1681,7 +1710,16 @@ RunResult Executor::runHttp(const RunRequest& req) {
     const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
     if (req.started) req.started();
     auto start = std::chrono::steady_clock::now();
+    // Stopped by a second interrupt, it is cancelled whatever failed
+    // (ENGINE-003 rule 10).
+    TransferStop stop(req.cancel);
     auto failed = [&](const std::string& why) {
+        if (stop.Stopped()) {
+            res.cancelled = true;
+            res.error = std::format("{}: cancelled", req.name);
+            print_(report("cancelled", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+            return res;
+        }
         res.error = std::format("{}: {}", req.name, why);
         print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
         return res;
@@ -1695,6 +1733,7 @@ RunResult Executor::runHttp(const RunRequest& req) {
         download::Options o = http_;
         o.progress = transfer.Progress();
         o.sized = true;
+        o.ctx = stop.Ctx();
         if (auto e = download::Fetch(dj, file, o)) {
             transfer.End();
             return failed(*e);
@@ -1714,6 +1753,7 @@ RunResult Executor::runHttp(const RunRequest& req) {
         }
         files.push_back("file/" + dj.filename);
     }
+    if (stop.Stopped()) return failed("cancelled");
     if (auto e = cache_.Store(fp, slash(stage, "out"), files, "")) return failed(*e);
     print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
     return res;
@@ -1760,7 +1800,16 @@ RunResult Executor::runGit(const RunRequest& req) {
     // without CPUs (DSL-015, ENGINE-005).
     if (req.started) req.started();
     auto start = std::chrono::steady_clock::now();
+    // Stopped by a second interrupt, it is cancelled whatever failed
+    // (ENGINE-003 rule 10).
+    TransferStop stop(req.cancel);
     auto failed = [&](const std::string& why) {
+        if (stop.Stopped()) {
+            res.cancelled = true;
+            res.error = std::format("{}: cancelled", req.name);
+            print_(report("cancelled", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+            return res;
+        }
         res.error = std::format("{}: {}", req.name, why);
         print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
         return res;
@@ -1795,6 +1844,7 @@ RunResult Executor::runGit(const RunRequest& req) {
         TransferScope transfer(transfers_, req.name, false);  // ENGINE-006 rule 26
         git::Options o = git_;
         o.progress = transfer.Progress();
+        o.ctx = stop.Ctx();
         if (auto e = git::Checkout(gj, progs, slash(stage, "tmp"), slash(slash(stage, "out"), "tree"), o)) {
             transfer.End();
             return failed(*e);
@@ -1807,6 +1857,7 @@ RunResult Executor::runGit(const RunRequest& req) {
         return failed(std::format("can't read the checkout: {}", errText(err)));
     }
     std::sort(files.begin(), files.end());
+    if (stop.Stopped()) return failed("cancelled");
     if (auto e = cache_.Store(fp, slash(stage, "out"), files, "")) return failed(*e);
     print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
     return res;
@@ -2199,7 +2250,16 @@ RunResult Executor::runOciPull(const RunRequest& req) {
     const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
     if (req.started) req.started();
     auto start = std::chrono::steady_clock::now();
+    // Stopped by a second interrupt, it is cancelled whatever failed
+    // (ENGINE-003 rule 10).
+    TransferStop stop(req.cancel);
     auto failed = [&](const std::string& why) {
+        if (stop.Stopped()) {
+            res.cancelled = true;
+            res.error = std::format("{}: cancelled", req.name);
+            print_(report("cancelled", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+            return res;
+        }
         res.error = std::format("{}: {}", req.name, why);
         print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
         return res;
@@ -2210,10 +2270,12 @@ RunResult Executor::runOciPull(const RunRequest& req) {
         TransferScope transfer(transfers_, req.name, false);  // ENGINE-006 rule 26
         download::Options o = http_;
         o.progress = transfer.Progress();
+        o.ctx = stop.Ctx();
         pulled = oci::Pull(pj, slash(slash(stage, "out"), job.outputs[0]), slash(stage, "tmp"), o);
     }
     if (pulled.index() == 1) return failed(std::get<1>(pulled));
     writeText(slash(slash(stage, "out"), job.outputs[1]), std::get<0>(pulled) + "\n");
+    if (stop.Stopped()) return failed("cancelled");
     if (auto e = cache_.Store(fp, slash(stage, "out"), {job.outputs[0], job.outputs[1]}, "")) return failed(*e);
     print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
     return res;
@@ -2447,7 +2509,16 @@ RunResult Executor::runLockfileFetch(const RunRequest& req, const std::string& r
     const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
     if (req.started) req.started();
     auto start = std::chrono::steady_clock::now();
+    // Stopped by a second interrupt, it is cancelled whatever failed
+    // (ENGINE-003 rule 10).
+    TransferStop stop(req.cancel);
     auto failed = [&](const std::string& why) {
+        if (stop.Stopped()) {
+            res.cancelled = true;
+            res.error = std::format("{}: cancelled", req.name);
+            print_(report("cancelled", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+            return res;
+        }
         res.error = std::format("{}: {}", req.name, why);
         print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
         return res;
@@ -2459,6 +2530,7 @@ RunResult Executor::runLockfileFetch(const RunRequest& req, const std::string& r
         TransferScope transfer(transfers_, req.name, false);  // ENGINE-006 rule 26
         download::Options o = http_;
         o.progress = transfer.Progress();
+        o.ctx = stop.Ctx();
         if (auto e = f.fetch(dir, slash(stage, "tmp"), o)) {
             transfer.End();
             return failed(*e);
@@ -2469,6 +2541,7 @@ RunResult Executor::runLockfileFetch(const RunRequest& req, const std::string& r
     if (auto err = treeEntries(dir, slash(stage, "out"), false, files)) return failed(std::format("{} can't be read: {}", f.dir, errText(err)));
     if (files.empty()) files.push_back(f.dir);
     std::sort(files.begin(), files.end());
+    if (stop.Stopped()) return failed("cancelled");
     if (auto e = cache_.Store(fp, slash(stage, "out"), files, "")) return failed(*e);
     print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
     return res;
@@ -3181,7 +3254,16 @@ RunResult Executor::runOciPush(const RunRequest& req) {
     const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
     if (req.started) req.started();
     auto start = std::chrono::steady_clock::now();
+    // Stopped by a second interrupt, it is cancelled whatever failed
+    // (ENGINE-003 rule 10).
+    TransferStop stop(req.cancel);
     auto failed = [&](const std::string& why) {
+        if (stop.Stopped()) {
+            res.cancelled = true;
+            res.error = std::format("{}: cancelled", req.name);
+            print_(report("cancelled", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+            return res;
+        }
         res.error = std::format("{}: {}", req.name, why);
         print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
         return res;
@@ -3194,6 +3276,7 @@ RunResult Executor::runOciPush(const RunRequest& req) {
         TransferScope transfer(transfers_, req.name, true);  // ENGINE-006 rule 26
         download::Options o = http_;
         o.progress = transfer.Progress();
+        o.ctx = stop.Ctx();
         pushed = oci::Push(archive, pj.refs, slash(stage, "tmp"), o);
     }
     if (auto* e = std::get_if<std::string>(&pushed)) return failed(*e);

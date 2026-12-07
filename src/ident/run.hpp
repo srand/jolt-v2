@@ -3,6 +3,8 @@
 // popen needs /bin/sh, which a sandboxed job doesn't have (SANDBOX-001).
 #pragma once
 
+#include <gopp/context.hpp>
+
 #include <optional>
 #include <string>
 #include <utility>
@@ -26,6 +28,13 @@ struct OutputOptions {
     // which then holds only what it printed to stderr (with_stderr).
     std::string stdin_file;
     std::string stdout_file;
+    // If set: once it is done, the program is killed at once (SIGKILL),
+    // with its process group if it has one of its own.
+    gopp::ptr<gopp::context::Context> ctx;
+    // It runs in a process group of its own, as do the programs it starts,
+    // so that a terminal's Ctrl-C, which goes to the client's, doesn't
+    // reach them: jolt build takes it as an interrupt (ENGINE-003).
+    bool own_group = false;
 };
 
 // The output of argv, with argv[0] found on PATH if it has no "/"; nothing

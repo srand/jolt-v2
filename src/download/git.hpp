@@ -7,6 +7,8 @@
 #include "cxx/primitives.hpp"
 #include "download/progress.hpp"
 
+#include <gopp/context.hpp>
+
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -84,6 +86,10 @@ struct Options {
     // objects while it fetches and checks out, for a transfer line
     // (ENGINE-006 rule 26); none if null.
     std::shared_ptr<download::Progress> progress;
+    // Stops the checkout once done, as a second interrupt does (ENGINE-003
+    // rule 10): git, and the programs it started, are killed at once, and
+    // no other git command runs. Never if null.
+    gopp::ptr<gopp::context::Context> ctx;
 };
 
 // The programs a checkout runs, found on the machine that runs the job.
@@ -111,7 +117,8 @@ std::vector<std::string> ConfigArgs(const Programs& p, bool lfs);
 // its submodules if j.submodules, and without .git directories or files
 // (but its own .git with j.keep_git);
 // tmp is an empty directory for its work. An error names the url, the rev
-// and git's message, or the submodule.
+// and git's message, or the submodule. git runs in a process group of its
+// own, which a terminal's Ctrl-C doesn't reach (ENGINE-003).
 std::optional<std::string> Checkout(const Job& j, const Programs& p, const std::string& tmp, const std::string& tree,
                                     const Options& o);
 

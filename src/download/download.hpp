@@ -6,6 +6,7 @@
 #include "cxx/primitives.hpp"
 #include "download/progress.hpp"
 
+#include <gopp/context.hpp>
 #include <gopp/net/http.hpp>
 #include <gopp/time.hpp>
 
@@ -70,7 +71,29 @@ struct Options {
     // The response body's size, when the response gives it, is the
     // transfer's total: the job downloads this one file.
     bool sized = false;
+    // Stops the transfer once done, as a second interrupt does (ENGINE-003
+    // rule 10): the request in progress ends at once, and none is sent or
+    // retried after it. Never if null.
+    gopp::ptr<gopp::context::Context> ctx;
 };
+
+// o.ctx, or Background if it is null.
+gopp::ptr<gopp::context::Context> ContextOf(const Options& o);
+
+// Whether o.ctx is done: the transfer was stopped.
+bool Stopped(const Options& o);
+
+// Waits d, before a retry; false, at once, if o.ctx is done meanwhile.
+bool Wait(const Options& o, gopp::time::Duration d);
+
+// rt's response to req, as RoundTrip gives it, and ended at once when
+// req's context is done: the wait for the response with the context's
+// error, a read of its body with an error, as its body is then closed.
+// go++'s HTTP/1 transport only takes the context's deadline. req's context
+// must be done once the caller has finished with the response, as that of
+// context::WithCancel whose cancel runs then.
+std::pair<gopp::ptr<gopp::http::Response>, gopp::error> RoundTrip(const gopp::ptr<gopp::http::RoundTripper>& rt,
+                                                                   const gopp::ptr<gopp::http::Request>& req);
 
 // Sends the request, following redirects as j.redirect says, retrying
 // transient failures, and writes the response body to file once its

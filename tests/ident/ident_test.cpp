@@ -1,12 +1,15 @@
 // Tests of hashing and fingerprints (IDENT-001, ADR-0009).
 #include "ident/fingerprint.hpp"
+#include "ident/run.hpp"
 #include "sandbox/helper.hpp"
 
 #include <gtest/gtest.h>
 
+#include <gopp/context.hpp>
 #include <gopp/io.hpp>
 #include <gopp/os.hpp>
 #include <gopp/path/filepath.hpp>
+#include <gopp/syscall.hpp>
 #include <gopp/time.hpp>
 
 #include <algorithm>
@@ -866,4 +869,33 @@ TEST(ENGINE007, AForcedCompilesTaintIsInItsBaseFingerprintSoNoEarlierIncludeReco
     EXPECT_NE(Hex(forced), Hex(plain));
     const std::vector<ReadHeader> read = {ReadHeader{"lib/a.h", Digest{}}};
     EXPECT_NE(Hex(CompileFingerprint(forced, read)), Hex(CompileFingerprint(plain, read)));
+}
+
+// A program run for its output is killed, with its process group, once its
+// context is done: how a second interrupt stops git (ENGINE-003 rule 10).
+TEST(ENGINE003, OutputKillsItsProcessGroupOnceItsContextIsDone) {
+    auto [ctx, cancel] = gopp::context::WithCancel(gopp::context::Background());
+    auto timer = gopp::time::AfterFunc(std::chrono::milliseconds(300), cancel);
+    jolt::ident::OutputOptions o;
+    o.ctx = ctx;
+    o.own_group = true;
+    int status = 0;
+    o.wait_status = &status;
+    auto start = std::chrono::steady_clock::now();
+    auto out = jolt::ident::Output(jolt::testing::Helper({"sleep", "60"}), o);
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(10));
+    EXPECT_FALSE(out);
+    EXPECT_TRUE(gopp::syscall::WaitStatus(static_cast<gopp::uint32>(status)).Signaled()) << status;
+}
+
+TEST(ENGINE003, OutputWithAContextThatIsntDoneRunsAsBefore) {
+    auto [ctx, cancel] = gopp::context::WithCancel(gopp::context::Background());
+    jolt::ident::OutputOptions o;
+    o.ctx = ctx;
+    o.own_group = true;
+    o.with_stderr = false;
+    auto out = jolt::ident::Output(jolt::testing::Helper({"exit", "hello", "", "0"}), o);
+    cancel();
+    ASSERT_TRUE(out);
+    EXPECT_EQ(*out, "hello\n");
 }

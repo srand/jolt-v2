@@ -69,7 +69,7 @@ What it prints:
   (`↑` for an upload; the rate is over the last 2 s; without a known
   total, only the bytes and the rate; a `rule.git` fetch, a Go modules
   or crates fetch has no total). At most 4 transfer lines are shown,
-  then `and <n> more transfers`. A transfer line goes when its transfer
+  then `and <n> more transfers` (`and 1 more transfer` for one). A transfer line goes when its transfer
   ends, before the job's own line. Transfers of the shared cache and of
   `--remote` builds have none, and nothing of this is written when
   stdout isn't a terminal: no status line, no transfer lines and no
@@ -134,17 +134,25 @@ after 30 s. See [The shared cache](../shared-cache.md).
 Interrupting with Ctrl-C (SIGINT) or SIGTERM stops scheduling, as a failure
 does, also with `--keep-going`: jobs whose commands are running finish and
 publish their artifacts, and every other job is cancelled, including one
-that waits for its CPUs. The jobs' processes don't get the Ctrl-C: they run
-in a process group of their own. A second Ctrl-C cancels the running jobs
-too: their sandboxes are killed, each prints `cancelled <job> (<time>)`, and
-nothing they did is published; with `--remote`, the scheduler cancels them
-on the workers. Once the build has ended, Ctrl-C stops the wait for uploads
-to the shared cache, and those not finished are dropped. An interrupted
-build exits with `130`, whatever its jobs' states, after the summary of a
-failed build, such as `build failed in 12 s: 40 succeeded, 0 failed, 25
-cancelled`. Downloads in progress (`rule.http.get`, `rule.git`, Go
-modules, crates, image pulls and pushes) aren't stopped by the second
-Ctrl-C yet: the build ends once they have.
+that waits for its CPUs. The first Ctrl-C prints, above the status line
+and into `jolt.log`, what the build waits for:
+`interrupted: waiting for 3 running jobs; interrupt again to cancel them`
+(`1 running job` for one, `interrupted` alone when none is running). The
+jobs' processes don't get the Ctrl-C: they run in a process group of their
+own, as does the `git` of a `rule.git` checkout. A second Ctrl-C cancels
+the running jobs too: their sandboxes are killed, and the work Jolt does
+itself without a command stops at once, the downloads of `rule.http.get`,
+the fetches of `rule.git` (`git` is killed), the Go modules and crates it
+fetches, and the transfers of `rule.oci.pull` and `rule.oci.push`. Each
+prints `cancelled <job> (<time>)`, and nothing they did is published; with
+`--remote`, the scheduler cancels them on the workers. Artifacts that were
+built or fetched but not yet placed in `.jolt/out` when the build stopped
+aren't placed: they stay in the local cache, and the next build places
+them without running their jobs. Once the build has ended, Ctrl-C stops
+the wait for uploads to the shared cache, and those not finished are
+dropped. An interrupted build exits with `130`, whatever its jobs' states,
+after the summary of a failed build, such as `build failed in 12 s: 40
+succeeded, 0 failed, 25 cancelled`.
 
 Exit codes: `0` succeeded, `1` failed, `2` an error before the build
 started (no `jolt.workspace`, invalid command line), `130` interrupted.

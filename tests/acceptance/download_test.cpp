@@ -782,3 +782,119 @@ TEST_F(DownloadTest, ENGINE006_S31_NoTransferLineIsPrintedWhenStdoutIsntATermina
     EXPECT_EQ(out.find('\x1b'), std::string::npos) << out;
     EXPECT_NE(out.find("succeeded protobuf_src@linux-amd64-gcc http protobuf-cpp-3.21.12.tar.gz ("), std::string::npos) << out;
 }
+
+TEST_F(DownloadTest, ENGINE006_S33_OneMoreTransferIsNamedInTheSingular) {
+    archive = tarGz({{"src/big.bin", noise(300'000), 0644}});
+    auto slow = slowServer(archive, 30, 60 * gopp::time::Millisecond);  // 1.8 s
+    std::vector<std::string> tasks;
+    for (int k = 0; k < 5; ++k) {
+        tasks.push_back(std::format("d{}", k));
+        downloadTask(tasks.back(), slow->URL.str() + std::format("/d{}.tar.gz", k), archive);
+    }
+    std::string out = commandLineBuild(ws, tasks, 200);
+    slow->Close();
+    bool seen = false;
+    for (const auto& f : framesOf(out)) {
+        auto more = f.find("and 1 more transfer\x1b[K\n");
+        if (more == std::string::npos) continue;
+        seen = true;
+        // The 4 lines, then the line of the other, then the status line.
+        EXPECT_EQ(count(f, "↓ d"), 4u) << f;
+        EXPECT_GT(more, f.rfind("↓ d")) << f;
+        EXPECT_NE(f.substr(more).find(" succeeded, "), std::string::npos) << f;
+    }
+    EXPECT_TRUE(seen) << out;
+    EXPECT_EQ(out.find("more transfers"), std::string::npos) << out;
+}
+
+// ---- interrupting a download (ENGINE-003 rule 10)
+
+namespace {
+
+// Serves body, with its Content-Length, at any path, in pieces pieces gap
+// apart, until its client is gone or stop is set.
+gopp::ptr<gopp::httptest::Server> stoppableServer(std::string body, std::size_t pieces, gopp::time::Duration gap,
+                                                  std::shared_ptr<std::atomic<bool>> stop) {
+    return gopp::httptest::NewServer(
+        gopp::make_ptr<gopp::http::HandlerFunc>([body, pieces, gap, stop](gopp::http::ResponseWriter& w, gopp::http::Request&) {
+            w.Header().Set("Content-Length", gopp::string(std::to_string(body.size())));
+            w.WriteHeader(200);
+            std::size_t step = (body.size() + pieces - 1) / pieces;
+            for (std::size_t k = 0; k < body.size() && !stop->load(); k += step) {
+                if (gopp::io::WriteString(w, body.substr(k, step)).second) return;
+                if (gopp::http::NewResponseController(w).Flush()) return;
+                gopp::time::Sleep(gap);
+            }
+        }));
+}
+
+}  // namespace
+
+TEST_F(DownloadTest, ENGINE003_S14_ASecondInterruptStopsADownloadInProgress) {
+    // 2 minutes left: 1200 pieces 100 ms apart.
+    archive = tarGz({{"protobuf-3.21.12/big.bin", noise(1'200'000), 0644}});
+    auto stop = std::make_shared<std::atomic<bool>>(false);
+    auto slow = stoppableServer(archive, 1200, 100 * gopp::time::Millisecond, stop);
+    protobufSrc(slow->URL.str() + "/protobuf-cpp-3.21.12.tar.gz", {});
+    const std::string name = "protobuf_src@linux-amd64-gcc http protobuf-cpp-3.21.12.tar.gz";
+
+    gopp::sync::Mutex printedMu;
+    std::optional<std::chrono::steady_clock::time_point> second, cancelledAt;
+    SessionOptions o;
+    o.cwd = ws;
+    o.requests = {"protobuf_src"};
+    o.cache_dir = cache;
+    o.print = [&](const std::string& s) {
+        std::lock_guard g(printedMu);
+        printed += s;
+        if (s.find("cancelled " + name + " (") != std::string::npos) cancelledAt = std::chrono::steady_clock::now();
+    };
+    auto c = gopp::make_chan<int>(16);
+    o.interrupts = c;
+    // The first interrupt once the download runs, the second 3 statuses
+    // later, while it still has nearly 2 minutes left.
+    int seen = -1;
+    o.status = [&](const BuildStatus& s) {
+        if (seen < 0) {
+            if (s.longest != name) return;
+            seen = 0;
+            c.trySend(1);
+            return;
+        }
+        if (++seen != 3) return;
+        {
+            std::lock_guard g(printedMu);
+            second = std::chrono::steady_clock::now();
+        }
+        c.trySend(1);
+    };
+    auto start = std::chrono::steady_clock::now();
+    auto r = RunSession(o);
+    stop->store(true);
+    slow->Close();
+    std::lock_guard g(printedMu);
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(30)) << printed;
+    EXPECT_EQ(r.exit_code, 130) << errors(r) << printed;
+    EXPECT_NE(printed.find("interrupted: waiting for 1 running job; interrupt again to cancel them\n"), std::string::npos) << printed;
+    ASSERT_TRUE(second) << printed;
+    ASSERT_TRUE(cancelledAt) << printed;
+    EXPECT_LT(*cancelledAt - *second, std::chrono::seconds(1)) << "the download stops within a second\n" << printed;
+    EXPECT_EQ(printed.find("failed " + name), std::string::npos) << printed;
+    bool found = false;
+    for (const auto& j : r.jobs) {
+        if (j.kind != "job" || j.name != name) continue;
+        found = true;
+        EXPECT_EQ(j.state, State::cancelled) << printed;
+    }
+    EXPECT_TRUE(found) << printed;
+    EXPECT_TRUE(r.errors.empty()) << errors(r);
+    // Nothing of it is published or left staged (CACHE-INV-002).
+    SessionOptions io;
+    io.cwd = ws;
+    io.cache_dir = cache;
+    InspectResult in = InspectTask(io, "protobuf_src", InspectLevel::debug);
+    ASSERT_TRUE(in.inspection && !in.inspection->jobs.empty());
+    EXPECT_FALSE(in.inspection->jobs.front().cached);
+    EXPECT_TRUE(ReadDirNames(Join(cache, "jobs")).empty());
+    EXPECT_FALSE(Exists(out("protobuf_src")));
+}
