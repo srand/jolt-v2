@@ -1,18 +1,26 @@
 # Jolt built with the new Jolt, alongside the legacy build (build.jolt).
 workspace {
   default_config = linux-amd64-gcc
-  rules          = "rules"
+
+  #
+  rules = "rules"
+
   # go++ builds with its own recipes (DSL-022).
-  include = ["third_party/go++"]
-  # GCC 16 for musl, the static system libraries and the host programs
-  # (ADR-0015, ADR-0016): every build resolves them through this shell's
-  # environment, inside nix-shell or not (DIST-005).
-  nix { shell = "shell.nix" }
+  include = [
+    "third_party/go++",
+    "third_party/joltpkgs",
+  ]
+
   exclude = [
     "examples",
     "build",
     "artifacts",
   ]
+
+  # GCC 16 for musl, the static system libraries and the host programs
+  # (ADR-0015, ADR-0016): every build resolves them through this shell's
+  # environment, inside nix-shell or not (DIST-005).
+  nix { shell = "shell.nix" }
 }
 
 # C++26 with static reflection needs GCC 16 (ADR-0001).

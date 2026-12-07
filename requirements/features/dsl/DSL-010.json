@@ -18,6 +18,7 @@
     "A class reads only the component's values and its own use block, never another class's generated tasks; the order of use class lines doesn't change the result.",
     "Assigning a component value that no class declares is an error, and two classes declaring the same param with different types is an error naming both classes.",
     "A class may use other classes; a cycle between classes is an evaluation error naming the classes in the cycle.",
+    "A relative path or glob pattern in any expression in a class definition, including a parameter default or an expression in a class it uses, is relative to the recipe directory of the component that applies the class.",
     "A use class.<name> line gives no result and a component or class body has no inherit: x = use ... and inherit in a component's or class's body (outside its task blocks) are evaluation errors naming the location and saying that a class use has no result, or that inherit belongs in a rule's use block (DSL-008)."
   ],
   "invariants": [],
@@ -31,7 +32,9 @@
     "DSL-010-S07",
     "DSL-010-S08",
     "DSL-010-S09",
-    "DSL-010-S10"
+    "DSL-010-S10",
+    "DSL-010-S11",
+    "DSL-010-S12"
   ],
   "contracts": [],
   "decisions": [

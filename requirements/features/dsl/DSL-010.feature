@@ -78,3 +78,19 @@ Feature: Reuse sets of tasks with classes and components
     Given line 2 of "libs/jolt.build" is "  x = use class.library" in component "net"
     When the user runs "jolt build net"
     Then evaluation fails with an error naming "libs/jolt.build" line 2 and saying that a class use has no result
+
+  @DSL-010-S11
+  Scenario: A class glob is relative to the component recipe
+    Given class.example_component declares cxx.sources = glob("src/*.cpp")
+    And "net/jolt.build" defines component "net" using class.example_component
+    And "net/src/main.cpp" and "rules/src/ignored.cpp" exist
+    When the workspace evaluates component "net"
+    Then task "net.library" has source "net/src/main.cpp"
+    And task "net.library" does not have source "rules/src/ignored.cpp"
+
+  @DSL-010-S12
+  Scenario: An exported path in a class is relative to the component recipe
+    Given class.example_component's task exports headers with incpaths += ["include/"]
+    And "net/jolt.build" defines component "net" using class.example_component
+    When the workspace evaluates component "net"
+    Then task "net.library" exports headers with incpath "net/include"

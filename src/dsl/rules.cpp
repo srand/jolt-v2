@@ -305,6 +305,7 @@ namespace {
 struct LaterValue {
     const Expr* expr;
     Scope scope;
+    std::optional<std::string> path_dir;
 };
 
 struct Piece {
@@ -318,6 +319,7 @@ struct Piece {
     // For a value a rule provides: the use line that provided it (DSL-008).
     std::string use_file{};
     Pos use_pos{};
+    std::optional<std::string> path_dir{};
 };
 
 struct TaskValue {
@@ -347,6 +349,7 @@ struct ExportRef {
     const Stmt* stmt;
     std::string file;
     Scope scope;
+    std::optional<std::string> path_dir;
 };
 
 class TaskEvaluator {
@@ -390,6 +393,7 @@ public:
                 scope.Set(k, std::move(v));
             }
             file_ = part.file;
+            classPathDir_ = part.class_name.empty() ? std::nullopt : std::optional(fileDir(part.component_file));
             componentFiles_ = part.component_files;
             inheritedPart_ = part.inherited;
             partOrigin_ = part.inherited             ? ValueOrigin{"base_task", part.base_task, {}, {}, false}
@@ -492,7 +496,7 @@ public:
         if (inspect_) perFileValues();
         // Export blocks for artifacts no rule defines.
         for (const auto& e : exports_) {
-            if (!applied_.contains(e.stmt)) exportBlock(*e.stmt, e.scope, e.file, /*from_task=*/true);
+            if (!applied_.contains(e.stmt)) exportBlock(*e.stmt, e.scope, e.file, /*from_task=*/true, nullptr, e.path_dir);
         }
         return std::move(out_);
     }
@@ -629,6 +633,7 @@ private:
     }
     std::string prefix_;
     bool inspect_ = false;  // for jolt inspect: find per_file (ENGINE-009)
+    std::optional<std::string> classPathDir_;
     TaskEvaluation out_;
     // The fields resources blocks set (DSL-014): the task's, by job kind
     // ("" for every job), and each job's own, by its index in out_.jobs.
@@ -641,9 +646,11 @@ private:
 
     [[noreturn]] void fail(const std::string& file, Pos pos, std::string msg) const { throw Fail{Error{file, pos, std::move(msg)}}; }
 
-    Value eval(const Expr& e, const Scope& scope, const std::string& file, std::optional<ValueType> t = std::nullopt) {
+    Value eval(const Expr& e, const Scope& scope, const std::string& file, std::optional<ValueType> t = std::nullopt,
+               std::optional<std::string> pathDir = std::nullopt) {
         EvalContext c = ctx_;
         c.file = file;
+        if (file.ends_with(".classes")) c.path_dir = pathDir ? pathDir : classPathDir_;
         if (file.ends_with(".rules")) c.direct = nullptr;  // a rule reads deps, never a task by name (DSL-009)
         // A builtin rule file has no directory: its relative paths are
         // relative to the task's recipe directory (DSL-002).
@@ -664,6 +671,7 @@ private:
     const Body* matchingCase(const Stmt& s, const Scope& scope, const std::string& file) {
         EvalContext c = ctx_;
         c.file = file;
+        if (file.ends_with(".classes")) c.path_dir = classPathDir_;
         if (file.ends_with(".rules")) c.direct = nullptr;
         auto r = MatchSwitch(s, scope, c);
         if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
@@ -691,7 +699,9 @@ private:
             }
             // Only the task's own assignments must be declared by its rules (DSL-019).
             if (!inheritedPart_) tv.from_task = true;
-            tv.pieces.push_back(Piece{s.op, eval(*s.value, scope, file_), file_, s.value->pos, false, originAt(partOrigin_, file_, s.pos)});
+            Piece piece{s.op, eval(*s.value, scope, file_), file_, s.value->pos, false, originAt(partOrigin_, file_, s.pos)};
+            if (file_.ends_with(".classes")) piece.path_dir = classPathDir_;
+            tv.pieces.push_back(std::move(piece));
             break;
         }
         case Stmt::Kind::inherit:
@@ -732,7 +742,7 @@ private:
                 break;
             }
             if (s.keyword == "export") {
-                exports_.push_back(ExportRef{&s, file_, scope});
+                exports_.push_back(ExportRef{&s, file_, scope, file_.ends_with(".classes") ? classPathDir_ : std::nullopt});
                 break;
             }
             if (s.keyword == "file") {
@@ -873,12 +883,16 @@ private:
             bool later = false;
             for (const auto& [d, pos] : names) later = later || (resultNames_.contains(d.substr(0, d.find('.'))) && !scope.Find(d.substr(0, d.find('.'))));
             if (later) {
-                b.assignments.emplace_back(joined(st.target), Piece{st.op, Value(), file_, st.value->pos, false, originAt(partOrigin_, file_, st.pos),
-                                                                    std::make_shared<const LaterValue>(LaterValue{st.value.get(), scope})});
+                Piece piece{st.op, Value(), file_, st.value->pos, false, originAt(partOrigin_, file_, st.pos),
+                            std::make_shared<const LaterValue>(LaterValue{st.value.get(), scope,
+                                                                          file_.ends_with(".classes") ? classPathDir_ : std::nullopt})};
+                if (file_.ends_with(".classes")) piece.path_dir = classPathDir_;
+                b.assignments.emplace_back(joined(st.target), std::move(piece));
                 continue;
             }
-            b.assignments.emplace_back(joined(st.target),
-                                       Piece{st.op, eval(*st.value, scope, file_), file_, st.value->pos, false, originAt(partOrigin_, file_, st.pos)});
+            Piece piece{st.op, eval(*st.value, scope, file_), file_, st.value->pos, false, originAt(partOrigin_, file_, st.pos)};
+            if (file_.ends_with(".classes")) piece.path_dir = classPathDir_;
+            b.assignments.emplace_back(joined(st.target), std::move(piece));
         }
     }
 
@@ -1011,7 +1025,9 @@ private:
                 Scope rs = readScope(*st->value, in, name, type, &src);
                 // An unset address that no file block sets for src gives no value.
                 if (std::string a = addressRead(*st->value, in.scope); !a.empty() && !rs.Find(a)) continue;
-                fresh.pieces.push_back(Piece{st->op, eval(*st->value, rs, in.file), in.file, st->value->pos, false, blockOrigin(in, st->pos)});
+                Piece piece{st->op, eval(*st->value, rs, in.file), in.file, st->value->pos, false, blockOrigin(in, st->pos)};
+                if (in.file.ends_with(".classes")) piece.path_dir = classPathDir_;
+                fresh.pieces.push_back(std::move(piece));
             }
             earlier_ = nullptr;
             // += of a value only a file block sets appends to the default.
@@ -1116,6 +1132,7 @@ private:
             if (!p.typed) {
                 EvalContext c = ctx_;
                 c.file = p.file;
+                c.path_dir = p.path_dir;
                 auto r = Coerce(std::move(piece), t, p.pos, c);
                 if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
                 piece = std::get<Value>(r);
@@ -1149,6 +1166,7 @@ private:
             if (p.op == "+=" && t.kind == ValueType::Kind::list && v.kind != Value::Kind::list) v = Value::List({v});
             EvalContext c = ctx_;
             c.file = p.file;
+            c.path_dir = p.path_dir;
             if (std::holds_alternative<Value>(Coerce(std::move(v), t, p.pos, c))) continue;
             fail(u.file, u.stmt->pos,
                  std::format("the param \"{}\" ({}) of rule.{} is a {}, and would receive {}, a {} that rule.{} provides on {}:{}; set {} in "
@@ -1354,7 +1372,7 @@ private:
         resultReads(*p.later->expr, p.later->scope, p.file);
         Scope rs(&p.later->scope);
         addResults(*p.later->expr, p.later->scope, rs);
-        out.value = eval(*p.later->expr, rs, p.file);
+        out.value = eval(*p.later->expr, rs, p.file, std::nullopt, p.path_dir);
         return out;
     }
 
@@ -2452,7 +2470,7 @@ private:
                             results_[sym] = Value::Map(std::move(fields));
                             unbind.sym = sym;
                         }
-                        exportBlock(*e.stmt, e.scope, e.file, /*from_task=*/true);
+                        exportBlock(*e.stmt, e.scope, e.file, /*from_task=*/true, nullptr, e.path_dir);
                     }
                     scope.Set("exports", exportsValue());
                     break;
@@ -2551,7 +2569,8 @@ private:
     // adds to a named artifact; in a task, it adds to one, with each field
     // taking the type the rule gave it (so strings become paths where the
     // rule's field holds paths).
-    void exportBlock(const Stmt& s, const Scope& scope, const std::string& file, bool from_task, RuleRun* run = nullptr) {
+    void exportBlock(const Stmt& s, const Scope& scope, const std::string& file, bool from_task, RuleRun* run = nullptr,
+                     std::optional<std::string> pathDir = std::nullopt) {
         std::string name = s.label ? dottedName(*s.label) : std::string();
         if (name.empty()) fail(file, s.pos, "an export needs the artifact's name: export headers { ... }");
         ArtifactFields& fields = out_.exports[name];
@@ -2567,7 +2586,10 @@ private:
             }
             Value v;
             if (run) {
-                auto r = Evaluate(*f.value, scope, ruleContext(*run));
+                EvalContext c = ruleContext(*run);
+                c.file = file;
+                if (file.ends_with(".classes")) c.path_dir = pathDir ? pathDir : classPathDir_;
+                auto r = Evaluate(*f.value, scope, c);
                 if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
                 v = std::get<Value>(r);
             } else {
@@ -2576,7 +2598,7 @@ private:
                 resultReads(*f.value, scope, file, &s);
                 Scope rs(&scope);
                 addResults(*f.value, scope, rs);
-                v = eval(*f.value, rs, file);
+                v = eval(*f.value, rs, file, std::nullopt, pathDir);
             }
             if (std::string param = dottedName(*f.value); !from_task && !param.empty()) {
                 // A field set from a rule's param has the param's type.
@@ -2594,6 +2616,7 @@ private:
             if ((from_task || !f.type.name.empty()) && type) {
                 EvalContext c = ctx_;
                 c.file = file;
+                if (file.ends_with(".classes")) c.path_dir = pathDir ? pathDir : classPathDir_;
                 auto r = Coerce(std::move(v), *type, f.value->pos, c);
                 if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
                 v = std::get<Value>(r);
