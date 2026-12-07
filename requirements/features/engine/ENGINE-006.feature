@@ -236,3 +236,38 @@ Feature: Show build progress and the output of jobs, and keep their logs
     Given 5 tasks whose rule.http.get downloads run at the same time
     When the user runs "jolt build" in a terminal
     Then the line after the 4 transfer lines is "and 1 more transfer"
+
+  @ENGINE-006-S34
+  Scenario: A command's stderr is printed in red on the client's stderr when that is a terminal
+    Given the compile "lib@linux-amd64-gcc cxx.compile a.o" in "ws" fails, and gcc writes "a.c:3:1: error: expected ';'" to stderr
+    When the user runs "jolt build lib" in "ws" in a terminal
+    Then the client's stdout has the line "failed lib@linux-amd64-gcc cxx.compile a.o (<time>)"
+    And right after it the client's stderr has "\x1b[31ma.c:3:1: error: expected ';'\x1b[0m" followed by a newline
+
+  @ENGINE-006-S35
+  Scenario: A command's stderr has no escape codes when the client's stderr isn't a terminal
+    Given the compile "lib@linux-amd64-gcc cxx.compile a.o" in "ws" fails, and gcc writes "a.c:3:1: error: expected ';'" to stderr
+    When the user runs "jolt build lib 2> err.txt" in "ws" in a terminal
+    Then err.txt has the line "a.c:3:1: error: expected ';'" without escape codes
+    And the client's stdout has the job's line and no output of gcc
+
+  @ENGINE-006-S36
+  Scenario: NO_COLOR turns the red off
+    Given the compile "lib@linux-amd64-gcc cxx.compile a.o" in "ws" fails, and gcc writes "a.c:3:1: error: expected ';'" to stderr
+    When the user runs "NO_COLOR=1 jolt build lib" in "ws" in a terminal
+    Then the client's stderr has the line "a.c:3:1: error: expected ';'" without escape codes
+
+  @ENGINE-006-S37
+  Scenario: A job that ran on a worker has its stderr in red too
+    Given a task "app" in "ws" whose job "app@linux-amd64-gcc job out" writes "warning: deprecated" to stderr and "done" to stdout, and runs on a worker of the cluster
+    When the user runs "jolt build --remote app" in "ws" in a terminal
+    Then the client's stdout has "done" after the job's line
+    And its stderr has "\x1b[31mwarning: deprecated\x1b[0m"
+
+  @ENGINE-006-S38
+  Scenario: A job's stdout and stderr are shown in the order they arrived, without the red in the logs
+    Given a job of "ws" whose command writes "one" to stdout, then after 100 ms "two" to stderr, then after 100 ms "three" to stdout
+    When the user runs "jolt build" in "ws" in a terminal whose stdout and stderr are the same
+    Then the terminal shows "one", "two" in red and "three", in that order, after the job's line
+    And the job's log file holds "one", "two" and "three" in that order without escape codes
+

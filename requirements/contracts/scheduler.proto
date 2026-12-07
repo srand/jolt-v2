@@ -386,14 +386,18 @@ message JobStateChanged {
 }
 
 // Output a job's command printed, in order, as the worker reads it
-// (DIST-001, ENGINE-006). The client shows it as one block after the job's
-// line, and replaces workspace_dir and /jolt/ws (J:\ws) by its own
+// (DIST-001, ENGINE-006). The client shows it after the job's line, on the
+// stream the command wrote it to, and replaces workspace_dir and /jolt/ws (J:\ws) by its own
 // workspace root (ENGINE-006). Output of an attempt that didn't finish is
 // dropped by the client when the job returns to READY.
 message JobOutput {
   uint64 job_id = 1;
   uint32 attempt = 2;
   bytes data = 3;
+  // Whether the command wrote data to stderr; otherwise to stdout. The
+  // client prints it on its own stderr or stdout (ENGINE-006 rules 7 and 28).
+  // A worker that doesn't set it sends everything as stdout.
+  bool stderr = 4;
 }
 
 message JobFinished {
@@ -595,6 +599,7 @@ message AttemptReturned {
 message AttemptOutput {
   AttemptId attempt = 1;
   bytes data = 2;
+  bool stderr = 3;  // as JobOutput.stderr (ENGINE-006 rules 7 and 28)
 }
 
 // The command succeeded and the upload of its artifact has started. Jobs
