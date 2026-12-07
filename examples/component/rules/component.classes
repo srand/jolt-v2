@@ -1,0 +1,33 @@
+class component {
+  param cxx.headers: list<path> = glob("include/*.hpp")
+  param cxx.sources: list<path> = glob("src/*.cpp")
+  param cxx.sources.test: list<path> = glob("test/*.cpp")
+
+  task ${name}.library {
+    use rule.cxx.library {
+      headers = cxx.headers
+      sources = cxx.sources
+    }
+    export headers {
+      incpaths += ["include/"]
+    }
+  }
+
+  task ${name}.tidy {
+  }
+
+  task ${name}.test {
+    requires = [${name}.library]
+
+    use rule.cxx.executable {
+      sources = cxx.sources.test
+    }
+  }
+
+  task ${name} {
+    requires = [
+      ${name}.test,
+      ${name}.tidy,
+    ]
+  }
+}
