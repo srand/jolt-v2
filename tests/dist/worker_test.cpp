@@ -9,6 +9,7 @@
 #include "cache/testserver.hpp"
 #include "cli/worker.hpp"
 #include "dist/fake_nix_store.hpp"
+#include "dist/keep_identities.hpp"
 #include "dist/push.hpp"
 #include "dist/remote_store.hpp"
 #include "dist/serve.hpp"
@@ -386,6 +387,10 @@ protected:
         if (o.cpu_slots_dir.empty()) o.cpu_slots_dir = filepath::Join(base, "cpus").str();  // not the machine's (ENGINE-005)
         if (o.backoff.empty()) o.backoff = {100ms};
         if (!o.sandbox_unavailable) o.sandbox_unavailable = [] { return std::optional<std::string>{}; };
+        // Its toolchains' identities kept beforehand, so that it registers
+        // within the tests' waits on a busy machine; not in a cache directory
+        // the command line names, which DIST002_S03 checks the worker creates.
+        if (!o.cache_dir) jolt::testing::KeepWorkerToolchainIdentities(o);
         auto started = w->started;
         auto prev = o.on_start;
         o.on_start = [started, prev](const WorkerOptions& opts) {

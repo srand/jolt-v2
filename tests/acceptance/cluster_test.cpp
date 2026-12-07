@@ -11,6 +11,7 @@
 #include "cache/testserver.hpp"
 #include "cli/worker.hpp"
 #include "dist/fake_nix_store.hpp"
+#include "dist/keep_identities.hpp"
 #include "dist/serve.hpp"
 #include "dist/worker_toolchains.hpp"
 #include "engine/session.hpp"
@@ -308,6 +309,9 @@ protected:
         o.environment = setup.secrets;
         o.backoff = {100ms};
         if (server) o.http.transport = server->Client().Transport;
+        // Its toolchains' identities kept beforehand, so that it registers
+        // within the wait below on a busy machine.
+        jolt::testing::KeepWorkerToolchainIdentities(o);
         auto log = w->log;
         auto code = w->code;
         gopp::go([o, log, code] { code.send(jolt::cli::Worker(o, *log)); });
