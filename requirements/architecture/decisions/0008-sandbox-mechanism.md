@@ -327,3 +327,23 @@ detection by seccomp user notification) stands.
   foreign architectures' calls, and the sandboxes it starts install their
   own listeners. The namespaces confine it as before; only the reporting
   is off.
+
+## Amendment (2026-12-07): 32-bit ABIs and registered emulators (SANDBOX-010)
+
+The filter no longer refuses every foreign architecture's calls. On x86-64
+it also accepts i386 (`AUDIT_ARCH_I386`), and on AArch64 AArch32
+(`AUDIT_ARCH_ARM`), each with its own table of the path and network calls
+the supervisor inspects; i386's `socketcall` is decoded into connect,
+sendto and sendmsg. `io_uring_setup` and `open_by_handle_at` stay refused in
+every ABI, and x32 stays refused. The supervisor reads a 32-bit process's
+arguments as 32-bit values and its structures in the 32-bit layout. The
+filter of a `caps.sandbox` job (SANDBOX-009) accepts the same ABIs.
+
+An emulator registered with binfmt_misc with the F flag is opened by the
+kernel at registration and runs in any mount namespace. One registered
+without F is looked up by path when a program is executed, inside the job's
+mount namespace: a job granted `caps.emulation` has each enabled
+registration's interpreter (and, if dynamically linked, its loader and
+libraries) bound read-only at its path. The emulator runs inside the
+sandbox as a native program, so its calls are checked as usual.
+

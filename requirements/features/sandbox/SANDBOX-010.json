@@ -1,0 +1,47 @@
+{
+  "id": "SANDBOX-010",
+  "title": "Run 32-bit programs, and programs a registered emulator runs, in a job's sandbox",
+  "type": "functional",
+  "priority": "high",
+  "status": "approved",
+  "intent": "Developers whose toolchains or tests use 32-bit programs (a Yocto SDK built for i686, 32-bit target tests) or programs of another architecture run through binfmt_misc and qemu-user get them to run in a job's sandbox, confined and checked like 64-bit programs, instead of crashing.",
+  "preconditions": [
+    "The job runs on Linux (ADR-0008)."
+  ],
+  "rules": [
+    "On an x86-64 machine a job's programs may be i386 programs (32-bit x86), and on an AArch64 machine whose CPU runs them, AArch32 programs. They run in the job's sandbox as the machine's own programs do: their system calls in that ABI are confined and checked the same way, so a path call or network call of SANDBOX-001 made through the 32-bit ABI (including i386's socketcall for connect, sendto and sendmsg) is reported as a violation exactly when the same call of a 64-bit program would be, and io_uring_setup and open_by_handle_at are refused with ENOSYS in that ABI as in the machine's own (ADR-0008). The x32 ABI stays refused with ENOSYS.",
+    "A job whose rule grants caps.sandbox (SANDBOX-009) runs those 32-bit programs too, and the sandboxes it starts check them as rule 1 says.",
+    "A program for an architecture the machine doesn't run natively runs in a job's sandbox when the kernel has an emulator for it registered with binfmt_misc, such as qemu-user. An emulator registered with the F flag runs in every job's sandbox, whatever its capabilities.",
+    "caps.emulation is a capability (SANDBOX-004), granted like caps.kvm: use caps.emulation in a rule, or in a task's use block for one rule. A job with it can read, in its sandbox, the interpreter of each enabled binfmt_misc registration at the path the registration names, with its symbolic links followed, and, for an interpreter that is dynamically linked, its program interpreter and the libraries it loads; so registrations without the F flag run there too. Reading them isn't a violation, and they aren't the job's inputs.",
+    "When a job without caps.emulation runs a program whose emulator is registered without the F flag, the job fails with an error naming the job, the program, the emulator's path and caps.emulation, saying the emulator isn't in the job's sandbox without that capability.",
+    "A machine offers caps.emulation when /proc/sys/fs/binfmt_misc is mounted and has at least one enabled registration; no setting is needed. On a machine that doesn't, a job with caps.emulation fails before its command runs, with an error naming the job and caps.emulation and saying no emulator is registered with binfmt_misc. In a distributed build, a job with this capability is assigned only to workers that offer it (RegisterWorker.caps in contracts/scheduler.proto, DIST-002), as SANDBOX-005 rule 3 says for caps.kvm.",
+    "The capability's name counts in the job's fingerprint (SANDBOX-004). The emulator's identity doesn't, as for an emulated image step (DOCKER-004 rule 11): a job that ran a program under emulation is cached like one that ran it natively, and jolt build --force runs it again."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "SANDBOX-010-S01",
+    "SANDBOX-010-S02",
+    "SANDBOX-010-S03",
+    "SANDBOX-010-S04",
+    "SANDBOX-010-S05",
+    "SANDBOX-010-S06",
+    "SANDBOX-010-S07",
+    "SANDBOX-010-S08"
+  ],
+  "contracts": [
+    "contracts/scheduler.proto#Workers.Work"
+  ],
+  "decisions": [
+    "ADR-0008"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ],
+    "notes": "Tests of i386 programs need an i386 program (the test program can build one with gcc -m32 where the toolchain has 32-bit support, or carry a tiny static one); tests of emulation register nothing themselves and skip with a message on machines without a matching binfmt_misc registration."
+  },
+  "open_questions": []
+}
