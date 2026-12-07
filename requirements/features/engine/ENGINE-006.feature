@@ -225,3 +225,14 @@ Feature: Show build progress and the output of jobs, and keep their logs
     When the user runs "jolt build boost.src" with stdout redirected to a file
     Then the file has no line starting with "↓" or "↑"
 
+  @ENGINE-006-S32
+  Scenario: The first interrupt says what the build waits for
+    Given a build of "all" in "ws" with 3 jobs running
+    When the user interrupts the build once
+    Then the output has the line "interrupted: waiting for 3 running jobs; interrupt again to cancel them"
+
+  @ENGINE-006-S33
+  Scenario: One more transfer is named in the singular
+    Given 5 tasks whose rule.http.get downloads run at the same time
+    When the user runs "jolt build" in a terminal
+    Then the line after the 4 transfer lines is "and 1 more transfer"

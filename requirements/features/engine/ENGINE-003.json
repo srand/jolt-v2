@@ -18,7 +18,7 @@
     "A job fails when its command fails or it breaks a sandbox rule. A failed job never publishes an artifact (CACHE-INV-002).",
     "By default, when a job fails the build stops scheduling: running jobs are allowed to finish and publish their artifacts if they succeed; staging, ready and pending jobs are cancelled; and jobs created afterwards are added as cancelled and never scheduled.",
     "With --keep-going, the build keeps scheduling every job that doesn't depend, directly or transitively, on a failed job. Jobs that do are cancelled.",
-    "When the user interrupts the build (SIGINT, for example Ctrl-C, or SIGTERM), the build stops scheduling as on a failure: running jobs are allowed to finish and publish, and every other job that isn't final is cancelled. A second interrupt cancels the running jobs too; their partial output is never published (CACHE-INV-002).",
+    "When the user interrupts the build (SIGINT, for example Ctrl-C, or SIGTERM), the build stops scheduling as on a failure: running jobs are allowed to finish and publish, and every other job that isn't final is cancelled. A second interrupt cancels the running jobs too, those whose work Jolt performs itself without a command included (downloads of rule.http.get, rule.git, Go modules and crates, and rule.oci.pull and rule.oci.push transfers): each stops at once; their partial output is never published (CACHE-INV-002).",
     "The build ends when no job is staging or running and no job can become ready. It ends as succeeded if every job succeeded, and as failed otherwise.",
     "When a build ends as failed, the client reports each failed job, named by its task instance in the form of ENGINE-002 (or by its recipe, for a job that parses a recipe), with its error, followed by the number of succeeded, failed and cancelled jobs. Cancelled jobs are counted but not listed.",
     "jolt build exits with 0 when the build succeeded; 1 when it failed; 2 for an error found before the build starts, such as no jolt.workspace (ENGINE-001) or an invalid command line; and 130 when it was interrupted, whatever the state of its jobs."
@@ -39,7 +39,8 @@
     "ENGINE-003-S10",
     "ENGINE-003-S11",
     "ENGINE-003-S12",
-    "ENGINE-003-S13"
+    "ENGINE-003-S13",
+    "ENGINE-003-S14"
   ],
   "contracts": [],
   "decisions": [

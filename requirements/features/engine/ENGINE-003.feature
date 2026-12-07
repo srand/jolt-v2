@@ -111,3 +111,9 @@ Feature: Move jobs through their states and end the build with one result
     When the user runs "jolt build --remote tool" in "ws"
     Then "tool/compile" is failed
     And its error names "tool/compile" and says its worker was lost
+
+  @ENGINE-003-S14
+  Scenario: A second interrupt stops a download in progress
+    Given a build of "boost.src" in "ws" whose rule.http.get is downloading "boost_1_86_0.tar.gz" and has 2 minutes left
+    When the user interrupts the build twice
+    Then the download stops within a second, the output has the line "cancelled boost.src http.get boost_1_86_0.tar.gz (<time>)", nothing of it is published and jolt build exits with 130

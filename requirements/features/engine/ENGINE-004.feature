@@ -140,3 +140,10 @@ Feature: Look up each needed job's artifact and run only what is missing
     When the user runs "jolt build app" in "ws"
     Then the client prints a warning naming the fingerprint of "app/link" as corrupt
     And "app/link" runs again, and ".jolt/out/linux-amd64-gcc/app/bin/app" holds what it produced
+
+  @ENGINE-004-S18
+  Scenario: An artifact built but not yet placed when the build is interrupted stays only in the local cache
+    Given a build of "app" in "ws" whose job "lib@linux-amd64-gcc cxx.archive liblib.a" has finished while "app"'s link is running
+    When the user interrupts the build before lib's artifact is placed
+    Then .jolt/out has no directory for "lib"
+    And a later "jolt build lib" places it from the local cache without running its jobs
