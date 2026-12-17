@@ -71,7 +71,8 @@ Feature: Name a value inside a block with let
         use rule.cxx.executable
         switch config.os {
           case "linux" { let v = "1" }
-          default { }
+          default {
+          }
         }
         cxx.sources = ["main.cpp"]
         cxx.defines = ["V=${v}"]
@@ -79,7 +80,7 @@ Feature: Name a value inside a block with let
       """
     When the user runs "jolt build app@linux-amd64-gcc"
     Then the build fails before any job runs
-    And the error names "v" and "app/jolt.build" line 8
+    And the error names "v" and "app/jolt.build" line 9
 
   @DSL-029-S08
   Scenario: A use block reads a local of the task body, and its left side is the rule's param

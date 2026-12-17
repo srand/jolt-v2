@@ -158,8 +158,6 @@ TEST_F(LetTest, DSL029_S06_ReadingALocalBeforeItsLetIsAnError) {
 }
 
 TEST_F(LetTest, DSL029_S07_ALocalIsntVisibleOutsideItsBlock) {
-    // jolt fmt writes the empty default on two lines, so the read is on
-    // line 9, not the scenario's line 8.
     app("  switch config.os {\n    case \"linux\" { let v = \"1\" }\n    default {\n    }\n  }\n  cxx.sources = [\"main.cpp\"]\n  cxx.defines = [\"V=${v}\"]\n");
     failsNaming(evaluate({"app@linux-amd64-gcc"}), {"\"v\"", "app/jolt.build:9:"});
 }
