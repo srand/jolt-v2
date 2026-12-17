@@ -118,3 +118,10 @@ Feature: Start, register and stop a worker
     Given gcc 13 on the PATH of the machine reports the target x86_64-linux-gnu, and rustc 1.83.0 with cargo the host triple x86_64-unknown-linux-gnu
     When the operator runs "jolt worker"
     Then it registers with the scheduler, reporting the triple x86_64-linux-gnu for gcc 13 and x86_64-unknown-linux-gnu for rust 1.83.0
+
+  @DIST-002-S17
+  Scenario: A Windows worker detects the gcc and clang on its PATH
+    Given a Windows machine with MinGW-w64's gcc.exe and g++.exe 14 and LLVM's clang.exe and clang++.exe 19 on its PATH, and no worker.conf toolchains list
+    When the operator runs "jolt worker"
+    Then it prints gcc 14 and clang 19 with their paths
+    And it registers with the scheduler, reporting both toolchains

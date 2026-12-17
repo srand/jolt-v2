@@ -268,3 +268,9 @@ Feature: Run remote jobs with the build's host programs, system libraries and Ni
     Given "jolt build" in "ws" evaluated the Nix shell "shell.nix" with INVOCATION_ID "a1" and JOURNAL_STREAM "8:100"
     When the user runs "jolt build" in "ws" again with INVOCATION_ID "b2" and JOURNAL_STREAM "8:200" and nothing else changed
     Then nix-instantiate isn't run
+
+  @DIST-005-S35
+  Scenario: A Windows client of a workspace that names a Nix shell fails before the build starts
+    Given "jolt.workspace" names the Nix shell "shell.nix"
+    When the user runs "jolt build proj" on Windows
+    Then the build fails before any job runs, with an error naming "shell.nix" and saying that nix-instantiate isn't available on Windows

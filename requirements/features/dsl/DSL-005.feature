@@ -97,3 +97,10 @@ Feature: Define named configurations in the workspace
     And line 3 of "codegen/jolt.build" reads config.board
     When the user runs "jolt build fw@cortex-m4-gcc"
     Then the build fails with an evaluation error naming the attribute "board", the configuration "cortex-m4-gcc.exec" and "codegen/jolt.build" line 3
+
+  @DSL-005-S12
+  Scenario: On Windows without msvc the host configuration uses the gcc on PATH
+    Given a Windows machine where vswhere finds no msvc installation and MinGW-w64's gcc.exe 14 is on PATH
+    And "jolt.workspace" names no host_toolchain
+    When the user runs "jolt build lib@host"
+    Then the client prints that host uses gcc 14 and the build compiles "lib" with it
