@@ -1,0 +1,51 @@
+{
+  "id": "K8S-005",
+  "title": "Pin a Helm chart's dependencies with jolt helm lock, and fetch pinned charts by their hash with rule.helm.pull",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "A developer whose chart depends on other charts, or who deploys a third-party chart, gets every chart pinned by its hash in a checked-in file, so that rendering never contacts a chart repository and the same lock gives the same charts on every machine.",
+  "preconditions": [
+    "Chart repositories are reachable from the client when locking; builds need them only for charts not in the cache."
+  ],
+  "rules": [
+    "rule.helm.pull is a builtin rule shipped with Jolt, in the family helm (DSL-008). Its params, set in its use block only: chart (string, no default), either oci://<registry>/<repository> or <repository URL>/<name>; version (string, no default), the chart's exact version; and digest (string, no default): for an oci:// chart the digest of its OCI manifest, otherwise sha256: and the sha256 of the chart's .tgz, each as sha256:<64 lower-case hexadecimal characters>.",
+    "It declares one job of the primitive job kind helm.pull, which Jolt itself performs, as for oci.pull (DOCKER-002): for an oci:// chart it fetches the manifest named by digest with the OCI distribution API and checks that its digest equals digest and that it is a Helm chart (config media type application/vnd.cncf.helm.config.v1+json), then the chart layer, checking its digest; otherwise it fetches <repository URL>/index.yaml, finds the entry of the name and version, fetches the first of its urls (resolved against the repository URL) and checks its sha256 against digest. No command runs and no job gets network access.",
+    "The job publishes the artifact chart (DSL-009) with the fields archive (path, <name>-<version>.tgz), dir (path, the chart unpacked), name, version and digest. The fingerprint of a helm.pull job covers chart, version and digest (IDENT-INV-001): a pulled chart is found in the cache and never fetched again (CACHE-001, CACHE-002). A task renders it with use rule.helm.template { chart = <task>.chart.dir } (K8S-002).",
+    "jolt helm lock [<dir>...] locks the dependencies of the charts in the named directories, and without a name those of every workspace chart directory that a task of the workspace root's recipes uses as rule.helm.template's chart and whose Chart.yaml lists dependencies. A name that isn't a directory holding a Chart.yaml is an error naming it, and nothing is written.",
+    "For each dependency of Chart.yaml's dependencies (name, version, repository, alias): a repository oci://<registry>/<path> is resolved by listing the tags of <path>/<name> and choosing the highest version that satisfies version as a semantic version constraint; an http or https repository by reading its index.yaml and choosing likewise among its entries of name; a repository file://<path> names a chart directory of the workspace, which isn't fetched and whose own dependencies are locked too, recursively. A version without a constraint operator must match exactly. Versions are compared as semantic versions, and pre-releases are chosen only by a constraint that names a pre-release.",
+    "It writes jolt.helm.lock next to Chart.yaml: a JSON document holding the format version 1; input_hash, the sha256 of Chart.yaml's dependencies list as canonical JSON; and one entry per fetched dependency, keyed by its name (its alias if it has one), holding chart (as rule 1 writes it), version and digest (as rule 1 defines it, computed from what it fetched). The file is canonical: keys sorted, two spaces of indentation and a newline at the end, so the same Chart.yaml and the same repository contents give a byte-identical file. It is written only when every dependency of the chart was resolved, by replacing the old file in one step. For each chart it prints one line per dependency added, removed or changed, with its old and new version, then the file's path, or that it is unchanged.",
+    "Credentials: for oci:// those of the registry's entry in the Docker config file (DOCKER-003 rule 5), for http and https those of the host in client.conf (DOWNLOAD-003). Credentials never appear in the lock file, fingerprints, logs, artifacts or Jolt's output.",
+    "When rule.helm.template renders a workspace chart whose Chart.yaml lists dependencies other than file://, the client reads its jolt.helm.lock before the build starts and declares one helm.pull job per entry, whose chart archive is staged in the chart's charts/ directory (K8S-002 rule 4); a file:// dependency is staged from its workspace directory, with its own locked dependencies. Each of these is an evaluation error naming the chart, the lock file and the reason, and saying to run jolt helm lock <dir>: the lock file doesn't exist; its input_hash differs from Chart.yaml's dependencies as they are now; it isn't valid JSON of rule 6's format, naming the line or the field. A dependency for which the chart's own charts/ directory in the workspace already holds <name>-<version>.tgz or a directory <name> is taken from there and needs no entry.",
+    "jolt helm lock fails with exit code 1 and an error naming the chart, the dependency and the reason, and writes no lock file of that chart, when: the repository can't be reached or answers with an error; no version satisfies the constraint, naming the versions it has; the fetched chart's hash differs from the digest index.yaml gives for it; a file:// path isn't a chart directory of the workspace. An error in the recipes or rules is printed as jolt build prints it, with exit code 2 (DSL-011 rule 9). It exits with 0 when every chart was locked.",
+    "Each of these is an evaluation error naming the task, the param and its location: chart, version or digest not set; chart neither oci://<registry>/<repository> nor an http or https URL; digest not sha256: followed by 64 lower-case hexadecimal characters. The helm.pull job fails, naming the chart and the reason, and publishes nothing, when the registry or repository can't be reached or answers with an error, or a digest or hash differs from digest (naming both)."
+  ],
+  "invariants": [
+    "IDENT-INV-001",
+    "SEC-INV-001"
+  ],
+  "scenarios": [
+    "K8S-005-S01",
+    "K8S-005-S02",
+    "K8S-005-S03",
+    "K8S-005-S04",
+    "K8S-005-S05",
+    "K8S-005-S06",
+    "K8S-005-S07",
+    "K8S-005-S08"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0023"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "integration",
+      "security"
+    ],
+    "notes": "Tests serve charts from the OCI registry the test program implements (DOCKER-002) and from an HTTPS chart repository (index.yaml and .tgz files) in the test program, with a test CA. User's decisions 2026-12-17: the K8S rules are in the first release (vision item 37); YAML is read and edited through go++'s x/yaml (ADR-0023); helm and kustomize run as builtin host programs and Jolt validates manifests itself, against the OpenAPI documents. Approved 2026-12-17 with the proposed answers: Helm's Chart.lock is ignored and not written; a dependency vendored in charts/ needs no lock entry; charts of rule.helm.pull are pinned by hand in the recipe; chart provenance (.prov) is not checked."
+  },
+  "open_questions": []
+}

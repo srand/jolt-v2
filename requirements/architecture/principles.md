@@ -52,7 +52,8 @@
 - **The command line is go++'s cmd (cobra) over pflag** (ADR-0011). Every
   `jolt` command is part of one command tree.
 - **go++ first.** Use go++ packages (net/http with HTTP/2 and TLS,
-  encoding/json and binary, crypto, archive, compress, ...) before anything
+  encoding/json and binary, x/yaml (ADR-0023), crypto, archive,
+  compress, ...) before anything
   else. Adding any other third-party library requires an accepted ADR.
 
 - **Wire protocol: gRPC on go++** (ADR-0010). All traffic between the

@@ -1,0 +1,46 @@
+{
+  "id": "K8S-006",
+  "title": "Validate manifests offline against the Kubernetes API schemas of a version and the schemas of CRDs, with rule.k8s.validate",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "A developer finds a misspelled field, a wrong type or a missing required field in manifests when building, without a cluster, so that a broken manifest fails the build instead of the deploy.",
+  "preconditions": [
+    "manifests are provided (K8S-001 rule 6).",
+    "A task or the workspace provides the Kubernetes OpenAPI v3 documents of the version to validate against."
+  ],
+  "rules": [
+    "rule.k8s.validate is a builtin rule shipped with Jolt, in the family k8s (DSL-008). It declares its params by their short names, so that a task sets each one in task scope as k8s.<name> or in its use block: manifests (list<path>, default as K8S-001 rule 6 says); schemas (path, no default), a directory holding the OpenAPI v3 documents of one Kubernetes version as the Kubernetes repository publishes them in api/openapi-spec/v3 (api__v1_openapi.json, apis__apps__v1_openapi.json and so on), such as the dir of a pinned download (DOWNLOAD-001) or of a rule.git checkout (DOWNLOAD-002); crds (list<path>, default []), YAML files of CustomResourceDefinitions; strict (bool, default true), whether a field the schema doesn't define is an error; allow_unknown (list<string>, default []), apiVersion/kind pairs, as apps/v1/Deployment or monitoring.coreos.com/v1/*, whose documents aren't validated.",
+    "It declares one job of the primitive job kind k8s.validate, which Jolt itself performs; no command runs and no cluster is contacted. For each document of manifests it finds the schema of its apiVersion and kind: from schemas for the API groups Kubernetes serves, and otherwise from the openAPIV3Schema of the served version of a CustomResourceDefinition of crds or of the manifests themselves. A document with no schema and not in allow_unknown is an error.",
+    "A document is validated against its schema as Kubernetes validates an object it receives: the type of each field, required fields, enum values, formats int-or-string and quantity, and, with strict = true, fields the schema doesn't define, except where it sets x-kubernetes-preserve-unknown-fields. Defaults aren't applied and the cluster's admission isn't simulated.",
+    "Two documents with the same API group, kind, namespace and name are an error naming both documents' positions. A namespaced kind without metadata.namespace is validated as it is, without a namespace.",
+    "The job checks every document and reports every error, each naming the manifest file, the document's position counted from 1, its kind, namespace and name, the path of the field (spec.template.spec.containers[0].ports[0].containerPort) and what the schema expects. Any error fails the job, which publishes nothing.",
+    "A successful job publishes the named artifact validate, an empty file <task>.validated, so that requesting the task needs the job (ENGINE-004) and a clean result is cached; a failed job isn't stored, so it runs again in every build until the manifests pass. The job doesn't change the task's manifests artifact.",
+    "The fingerprint of a k8s.validate job (IDENT-001) covers its job kind, the content of the manifests, the content of every file below schemas and of crds, strict and allow_unknown (IDENT-INV-001).",
+    "Each of these is an evaluation error naming the task, the param and its location: schemas not set, not a directory, or holding no *_openapi.json document; a file of crds that doesn't exist; an entry of allow_unknown that isn't <apiVersion>/<kind> or <apiVersion>/*. A file of schemas or crds that isn't valid JSON or YAML of an OpenAPI document or CustomResourceDefinition fails the job, naming the file and the error."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "K8S-006-S01",
+    "K8S-006-S02",
+    "K8S-006-S03",
+    "K8S-006-S04",
+    "K8S-006-S05",
+    "K8S-006-S06",
+    "K8S-006-S07"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0023"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ],
+    "notes": "Tests validate manifests of the test workspace against a trimmed copy of the Kubernetes v1.31 OpenAPI v3 documents kept in tests/, and against CRDs of the test workspace. User's decisions 2026-12-17: the K8S rules are in the first release (vision item 37); YAML is read and edited through go++'s x/yaml (ADR-0023); helm and kustomize run as builtin host programs and Jolt validates manifests itself, against the OpenAPI documents. Approved 2026-12-17 with the proposed answers: strict defaults to true; no JUnit report; the Kubernetes version and schemas are params of the task."
+  },
+  "open_questions": []
+}

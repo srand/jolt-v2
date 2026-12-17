@@ -1,0 +1,42 @@
+{
+  "id": "K8S-001",
+  "title": "Publish Kubernetes manifests as a manifests artifact, from YAML files of the workspace with rule.k8s.manifests",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "A developer who deploys to Kubernetes gets the manifests of a release as a cached artifact of the build, whatever produced them (plain files, Helm or Kustomize), so that later rules pin image digests in them and validate them, and a deploy reads one file.",
+  "preconditions": [
+    "The task's recipe directory holds Kubernetes manifests as YAML files."
+  ],
+  "rules": [
+    "rule.k8s.manifests is a builtin rule shipped with Jolt, in the family k8s (DSL-008). It declares its params by their short names, so that a task sets each one in task scope as k8s.<name> or in its use block: files (list<path>, no default), the YAML files to publish, in order.",
+    "The named artifact manifests (DSL-009) holds one field, file (path): a YAML stream <task>.yaml of Kubernetes objects, one document each, every document starting with a line ---. Every rule of the family k8s and helm that produces manifests (K8S-002, K8S-003, K8S-004) publishes it and provides (DSL-008) manifests, the path of that file, so that a later use line of the same task reads it as a result or, without an assigned result, receives it as k8s.manifests (rule 6). manifests is not transitive: a task sees the manifests of its direct dependencies only.",
+    "rule.k8s.manifests declares one job of the primitive job kind k8s.manifests, which Jolt itself performs: it reads each file of files in order, splits it into its YAML documents, leaves out documents that are empty or hold only comments, and writes the others to file in that order, each document's text as it was in its file, after a line ---. No command runs.",
+    "Every document a rule writes to a manifests artifact must be a YAML mapping with apiVersion, kind and metadata.name set to non-empty strings; a document of kind List is not split and is an error. A document that isn't valid YAML, or that doesn't hold those fields, fails the job, naming the file the document came from (for rules that run a program, the job's output), the document's position counted from 1, its first line, and the missing field or the YAML error with its line and column. Nothing is published.",
+    "The fingerprint of a k8s.manifests job covers the job kind and the path and content of each file of files, in order (IDENT-INV-001). Editing one of the files publishes the artifact again; nothing else does.",
+    "The rules that read manifests, rule.k8s.images (K8S-004) and rule.k8s.validate (K8S-006), declare the param manifests (list<path>), whose default is the manifests the task provided itself on an earlier unassigned use line, and otherwise the file fields of the manifests artifacts of the task's direct dependencies, in requires order. A value from the use block or task scope takes precedence. With neither, it is an evaluation error naming the task and saying that no use line and no dependency provides manifests.",
+    "Each of these is an evaluation error naming the task and the location: files empty; a file of files that doesn't exist; a task that publishes manifests from two unassigned use lines that both produce manifests, naming both lines, unless the later one reads the earlier one's (rule 6), in which case the later one's are the task's."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "K8S-001-S01",
+    "K8S-001-S02",
+    "K8S-001-S03",
+    "K8S-001-S04",
+    "K8S-001-S05"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0023"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ],
+    "notes": "No cluster, kubectl or Kubernetes program is needed: the rule only reads and writes YAML. User's decisions 2026-12-17: the K8S rules are in the first release (vision item 37); YAML is read and edited through go++'s x/yaml (ADR-0023); helm and kustomize run as builtin host programs and Jolt validates manifests itself, against the OpenAPI documents. Approved 2026-12-17 with the proposed answers: documents are kept as written, not normalized; a document of kind List is an error."
+  },
+  "open_questions": []
+}

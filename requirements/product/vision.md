@@ -167,6 +167,13 @@ First release:
     nuget lock into a lock file with the hash of every package and fetched
     by Jolt, and libraries and framework-dependent programs compiled with
     csc (DOTNET-001 to DOTNET-003).
+37. Kubernetes manifests built by Jolt: from YAML files, Helm charts and
+    Kustomize overlays, rendered offline in sandboxed jobs; the images they
+    name pinned to the digests of the images the build pulls or builds;
+    Helm chart dependencies pinned by hash with jolt helm lock and fetched
+    by Jolt; and manifests validated offline against the Kubernetes API
+    schemas of a version and CRDs (K8S-001 to K8S-006). Applying manifests
+    to a cluster stays a deploy task (later releases).
 
 ## Out of scope
 

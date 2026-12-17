@@ -1,0 +1,46 @@
+{
+  "id": "K8S-002",
+  "title": "Render a Helm chart into a manifests artifact with rule.helm.template, offline in a sandboxed job",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "A developer who deploys a Helm chart gets its rendered manifests as a cached artifact, from the chart, the values files and the values the recipe sets, so that the same inputs render the same manifests on any machine and a change to a template or a value renders again.",
+  "preconditions": [
+    "A chart directory with a Chart.yaml is in the workspace, or a dependency provides one (K8S-005).",
+    "helm 3 is on PATH, or the workspace defines host helm (DSL-015)."
+  ],
+  "rules": [
+    "rule.helm.template is a builtin rule shipped with Jolt, in the family helm (DSL-008). It declares its params by their short names, so that a task sets each one in task scope as helm.<name> or in its use block: chart (path, default \".\"), the chart directory, holding Chart.yaml: a workspace directory, or a directory of a direct dependency's artifact, such as the dir of a chart artifact (K8S-005); release (string, default the task's name), the release name; namespace (string, default \"default\"); values (list<path>, default []), values files, applied in order, later ones overriding earlier ones; set (map<string, string>, default {}), values given as strings, applied after values, each key a dotted path as helm's --set-string takes it; kube_version (string, no default), the Kubernetes version the chart is rendered for, as <major>.<minor> or <major>.<minor>.<patch>; api_versions (list<string>, default []), API versions the chart's Capabilities.APIVersions reports in addition to those of kube_version; include_crds (bool, default true); hooks (bool, default true), whether hook resources are rendered; args (list<string>, default []), further arguments to helm template.",
+    "helm is a builtin host program (DSL-015), without dirs, as protoc is (PROTO-001): the workspace's definition host helm is used if it has one. The rule uses it, so that its fingerprint covers helm's identity (DSL-015 rule 8).",
+    "It declares one job of the primitive job kind helm.template, which runs ${host.helm} template <release> <chart> --namespace <namespace> --kube-version <kube_version>, then --api-versions <v> for each entry of api_versions, --include-crds when include_crds is true, --no-hooks when hooks is false, -f <file> for each file of values, --set-string <key>=<value> for each entry of set in key order, then args. The job runs in its sandbox without network (SANDBOX-001), with HOME, HELM_CACHE_HOME, HELM_CONFIG_HOME and HELM_DATA_HOME set to empty directories of the job, so that no repository configuration, registry login or plugin of the machine is read.",
+    "The job's inputs are every file below chart, the files of values, and, for a chart whose Chart.yaml lists dependencies, the charts K8S-005 provides for them, staged in the job's copy of chart as charts/<name>-<version>.tgz. A file below chart that helm reads but .helmignore leaves out is still an input. Nothing else of the workspace is readable: a template that reads another file fails the job with the sandbox's error naming the path.",
+    "The job's standard output is the manifests of rule K8S-001 rule 2 and is checked as K8S-001 rule 4 says. The job publishes the manifests artifact of K8S-001 with that file and provides manifests. helm's standard error is shown after the job's line (ENGINE-006).",
+    "A helm that exits with a status other than 0 fails the job; the job's line is followed by helm's output, which names the template, its line and the error, and nothing is published. This covers a template error, a required value that isn't set, a values file that isn't valid YAML, and a dependency of Chart.yaml that neither the chart's charts/ directory nor K8S-005 provides.",
+    "The fingerprint of a helm.template job (IDENT-001) covers its job kind, the path relative to chart and content of every file below chart, the content of each file of values in order, the staged dependency charts by their sha256 (K8S-005), every param of rule 1, and helm's identity (IDENT-INV-001). A successful job is stored in the cache (CACHE-001); a failed one is not.",
+    "Each of these is an evaluation error naming the task, the param and its location: chart isn't a directory or holds no Chart.yaml; a file of values doesn't exist; kube_version not set, or not <major>.<minor>[.<patch>] of numbers; an element of args that is one of --repo, --dependency-update, --output-dir, --post-renderer, --namespace, --kube-version or --values (or its short form -f), naming the element and the param or rule that replaces it, if any.",
+    "helm.template is a primitive job kind needing 1 CPU by default; in a distributed build it runs on workers (DIST-001), where helm is resolved on the worker (DSL-015 rule 5)."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "K8S-002-S01",
+    "K8S-002-S02",
+    "K8S-002-S03",
+    "K8S-002-S04",
+    "K8S-002-S05",
+    "K8S-002-S06",
+    "K8S-002-S07"
+  ],
+  "contracts": [],
+  "decisions": [],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "integration"
+    ],
+    "notes": "Tests render charts of the test workspace with the helm of shell.nix (granted with use host.helm in jolt.verify); no cluster or chart repository is needed. User's decisions 2026-12-17: the K8S rules are in the first release (vision item 37); YAML is read and edited through go++'s x/yaml (ADR-0023); helm and kustomize run as builtin host programs and Jolt validates manifests itself, against the OpenAPI documents. Approved 2026-12-17 with the proposed answers: kube_version has no default; set passes strings only (--set-string), typed values go in a values file; helm's # Source: comments are kept."
+  },
+  "open_questions": []
+}

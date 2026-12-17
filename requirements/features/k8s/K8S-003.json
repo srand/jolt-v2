@@ -1,0 +1,42 @@
+{
+  "id": "K8S-003",
+  "title": "Build a Kustomize overlay into a manifests artifact with rule.kustomize.build, offline in a sandboxed job",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "A developer who keeps a base and per-environment overlays with Kustomize gets each overlay's manifests as a cached artifact, built from files of the workspace only.",
+  "preconditions": [
+    "A directory of the workspace holds a kustomization.yaml, kustomization.yml or Kustomization file.",
+    "kustomize 5 is on PATH, or the workspace defines host kustomize (DSL-015)."
+  ],
+  "rules": [
+    "rule.kustomize.build is a builtin rule shipped with Jolt, in the family kustomize (DSL-008). It declares its params by their short names, so that a task sets each one in task scope as kustomize.<name> or in its use block: dir (path, default \".\"), the kustomization's directory; inputs (list<path>, default every file below dir), the files the build may read, so that an overlay that names ../base lists those files too, as in inputs = glob(\"../base/**\") + glob(\"**\"); args (list<string>, default []), further arguments to kustomize build.",
+    "kustomize is a builtin host program (DSL-015), without dirs: the workspace's definition host kustomize is used if it has one.",
+    "It declares one job of the primitive job kind kustomize.build, which runs ${host.kustomize} build <dir> then args, in its sandbox without network (SANDBOX-001), in the root directory of the task's workspace as the job sees it, with HOME set to an empty directory of the job. Its inputs are the files of inputs; a kustomization that reads another file fails the job with the sandbox's error naming the path.",
+    "A kustomization that names a remote resource (a URL or a git repository), uses the helmCharts generator or a plugin, fails the job: no network is available and no plugin flag is passed. The job's line is followed by kustomize's output.",
+    "The job's standard output is checked as K8S-001 rule 4 says and published as the manifests artifact of K8S-001; the rule provides manifests. A kustomize that exits with a status other than 0 fails the job, with its output, and nothing is published.",
+    "The fingerprint of a kustomize.build job (IDENT-001) covers its job kind, the path and content of each file of inputs, dir, args and kustomize's identity (DSL-015 rule 8). A successful job is stored in the cache; a failed one is not.",
+    "Each of these is an evaluation error naming the task and its location: dir isn't a directory of the workspace or holds no kustomization file; an element of inputs that doesn't exist; an element of args that is --enable-helm, --enable-alpha-plugins, --enable-exec or --output (-o), naming the element."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "K8S-003-S01",
+    "K8S-003-S02",
+    "K8S-003-S03",
+    "K8S-003-S04",
+    "K8S-003-S05"
+  ],
+  "contracts": [],
+  "decisions": [],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "integration"
+    ],
+    "notes": "Tests build overlays of the test workspace with the kustomize of shell.nix (granted with use host.kustomize in jolt.verify). User's decisions 2026-12-17: the K8S rules are in the first release (vision item 37); YAML is read and edited through go++'s x/yaml (ADR-0023); helm and kustomize run as builtin host programs and Jolt validates manifests itself, against the OpenAPI documents. Approved 2026-12-17 with the proposed answers: inputs are listed (default every file below dir), Jolt doesn't follow kustomization files; an overlay using a dependency's manifests as a resource is not part of this requirement."
+  },
+  "open_questions": []
+}

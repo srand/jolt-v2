@@ -1,0 +1,45 @@
+{
+  "id": "K8S-004",
+  "title": "Pin the images that manifests name to the digests of the images the build pulls or builds, with rule.k8s.images",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "A developer who builds container images and deploys them with Kubernetes gets manifests that name each image by the digest of exactly the image this build produced, so that a cluster runs what was built and tested, and the manifests change when, and only when, an image changes.",
+  "preconditions": [
+    "The task requires tasks with image artifacts (DOCKER-001, DOCKER-002), and manifests are provided (K8S-001 rule 6)."
+  ],
+  "rules": [
+    "rule.k8s.images is a builtin rule shipped with Jolt, in the family k8s (DSL-008). It declares its params by their short names, so that a task sets each one in task scope as k8s.<name> or in its use block: manifests (list<path>, default as K8S-001 rule 6 says); repositories (map<string, string>, default {}), keyed by an image's reference as rule 3 matches it, the repository to write for it in place of the image's own, for an image pushed to another repository than its tags name (DOCKER-003); strict (bool, default false), whether every image reference left unpinned is an error.",
+    "It declares one job of the primitive job kind k8s.images, which Jolt itself performs; no command runs. It reads the image artifacts of the task's direct dependencies (DSL-009): for an image of rule.oci.build, its tags and digest; for an image of rule.oci.pull, its name, its image (the repository with its registry) and digest. A digest of an image index (DOCKER-006) is used as it is.",
+    "It reads, in every document of manifests, the image fields of pod templates: spec.containers[*].image, spec.initContainers[*].image and spec.ephemeralContainers[*].image of a Pod; spec.template.spec of the same fields in a Deployment, ReplicaSet, StatefulSet, DaemonSet, Job, ReplicationController and PodTemplate (template.spec); and spec.jobTemplate.spec.template.spec of a CronJob. A field's value matches an image when it equals one of the image's tags (rule.oci.build) or its name (rule.oci.pull), exactly.",
+    "A matching field's value is replaced by <repository>:<tag>@<digest>, keeping the tag of the matched reference as documentation of the version: repository is the entry of repositories for the matched reference if there is one, otherwise the repository of the matched tag for a built image, or the image param for a pulled one; tag is the tag of the matched reference (1.0 of registry.example/app:1.0, 7.4 of the name redis:7.4). A matched reference without a tag gives <repository>@<digest>. The container runtime pulls by the digest and ignores the tag, so a tag that the registry doesn't hold, or that has moved since, changes nothing the cluster runs. Only the value of those fields changes: every other byte of each document, comments and order included, stays as it was, and the value keeps its quoting style. A field whose value already holds @sha256: is left as it is.",
+    "With strict = true, an image field that no dependency's image matches and that holds no @sha256: digest fails the job, naming each such reference, the document's kind, namespace and name, and the field's path. With strict = false the job's line is followed by one warning line per such reference.",
+    "The job publishes the manifests artifact of K8S-001 with the changed stream, the documents in the same order, and provides manifests, so that a later rule.k8s.validate of the task reads them (K8S-001 rule 6). The task's manifests artifact is this job's.",
+    "The job doesn't check that an image is in a registry: pushing it is rule.oci.push's (DOCKER-003). The digest it writes is the one the image's archive holds, which rule.oci.push uploads unchanged under any reference.",
+    "The fingerprint of a k8s.images job (IDENT-001) covers its job kind, the content of the manifests it reads, for each dependency image its references and digest, repositories and strict (IDENT-INV-001). A rebuilt image with another digest makes it run again; a rebuilt image with the same digest doesn't.",
+    "Each of these is an evaluation error naming the task and its location: no direct dependency has an image artifact; two direct dependencies publish images under the same reference, naming the reference and both tasks (as DOCKER-001 rule 5); a key of repositories that is no reference of a dependency's image, naming the key; a value of repositories that isn't <registry>/<repository>."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "K8S-004-S01",
+    "K8S-004-S02",
+    "K8S-004-S03",
+    "K8S-004-S04",
+    "K8S-004-S05",
+    "K8S-004-S06"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0023"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ],
+    "notes": "Tests use images built and pulled from the registry the test program serves (DOCKER-002), with manifests of the test workspace. User's decisions 2026-12-17: the K8S rules are in the first release (vision item 37); YAML is read and edited through go++'s x/yaml (ADR-0023); helm and kustomize run as builtin host programs and Jolt validates manifests itself, against the OpenAPI documents. User's decision 2026-12-17: the pinned reference keeps the tag (<repository>:<tag>@<digest>) as documentation. Approved 2026-12-17 with the proposed answers: strict defaults to false; only the image fields of the built-in workload kinds are changed (fields of custom resources are not part of this requirement); rule.k8s.images stays a separate use line."
+  },
+  "open_questions": []
+}

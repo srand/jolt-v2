@@ -28,6 +28,8 @@
 | workspace tree | Merkle tree of the BLAKE3 hashes of the workspace's files, indexed by the client and pushed to the shared cache's workspace object store for remote builds (DIST-001) | not: snapshot, checkout |
 | build priority | A build's rank for the scheduler, -10 to 10, capped by the token's role (DIST-001) | |
 | artifact | Cached output of a job, keyed by its fingerprint | not: output, package, result |
+| Kubernetes manifests | A YAML stream of Kubernetes objects, one document each with apiVersion, kind and metadata.name, that a task publishes in its manifests artifact (K8S-001) | not: image manifest (OCI), include record |
+| Helm chart | A directory with a Chart.yaml, templates and default values, or its .tgz archive, that helm template renders into Kubernetes manifests (K8S-002) | not: Helm release (an installed chart in a cluster) |
 | build | One `jolt build` invocation: its root jobs and every job they created | |
 | staging | Job state: assigned to a worker that is preparing its sandbox and fetching its inputs | not: running |
 | local cache | Cache on the machine that runs the client or a worker: artifacts, include records and the unpacked roots of images that jobs run in (CACHE-001, SANDBOX-008) | not: client cache |
