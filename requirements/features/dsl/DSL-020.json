@@ -9,7 +9,7 @@
     "The workspace contains a jolt.workspace file at its root."
   ],
   "rules": [
-    "A preset is defined with preset <name> { ... } in any jolt.build file of the workspace. <name> is one or more identifiers joined by \".\", like a task name (DSL-004). A preset isn't a task: it can't be requested, required, built or listed (ENGINE-011), and has no artifacts or jobs.",
+    "A preset is defined with preset <name> { ... } in any jolt.build file of the workspace, or shipped with Jolt as a builtin preset (DSL-032). <name> is one or more identifiers joined by \".\", like a task name (DSL-004). A preset isn't a task: it can't be requested, required, built or listed (ENGINE-011), and has no artifacts or jobs.",
     "Preset names are unique across the workspace. Two presets with the same name are an evaluation error naming both files and lines. A preset may have the same name as a task.",
     "A preset's body holds only assignments (name = value and name += value), use preset.<name> and use final preset.<name> lines (rule 12), and let lines (DSL-029). Any other statement in it (a use rule line, requires, an export or file block, a param, env) is an evaluation error naming the statement and its location.",
     "A task applies a preset with use preset.<name> in its body. The preset's values are applied as if written first in the task's body, before its own assignments, presets in the order of the task's use preset lines: in the task, name = value replaces a preset's value and name += [...] appends to it; a later preset's = replaces an earlier one's, and its += appends.",

@@ -1,0 +1,38 @@
+{
+  "id": "DSL-032",
+  "title": "Apply presets shipped with Jolt, such as preset.release and preset.debug, without defining them in the workspace",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "A recipe writer gets common build profiles, for every language Jolt builds, from one line in a configuration or task, the same in every workspace, instead of rewriting the same values in each.",
+  "preconditions": [],
+  "rules": [
+    "Jolt ships builtin presets (DSL-020), defined with Jolt's builtin rules. They are applied like workspace presets, with use preset.<name> and use final preset.<name>, in a task, a preset, a use block, a component, a class's task block, an override and a configuration's config or exec block (DSL-020, DSL-027), and behave in every way as a workspace preset with the same body would, its values counting in fingerprints only through the params they set (DSL-020 rule 11).",
+    "A builtin preset's name is either preset.<family>.<name>, for a builtin family of DSL-008 rule 3, or one of the names without a family that this requirement defines: preset.release, preset.release_debug_info, preset.debug and preset.min_size. A workspace preset with the name of a builtin preset, or whose name starts with a builtin family (preset.cxx.mine), is an evaluation error naming it, its location and the builtin preset or family.",
+    "preset.cxx.release sets cxx.optimize = \"speed\", cxx.debug_info = false and cxx.defines += [\"NDEBUG\"]; preset.cxx.release_debug_info is the same with cxx.debug_info = true; preset.cxx.debug sets cxx.optimize = \"debug\" and cxx.debug_info = true; preset.cxx.min_size sets cxx.optimize = \"size\", cxx.debug_info = false and cxx.defines += [\"NDEBUG\"].",
+    "preset.rust.release sets rust.profile = \"release\"; preset.rust.debug sets rust.profile = \"dev\". preset.go.release sets go.ldflags += [\"-s\", \"-w\"]. preset.zig.release sets zig.optimize = \"ReleaseSafe\", preset.zig.debug zig.optimize = \"Debug\" and preset.zig.min_size zig.optimize = \"ReleaseSmall\".",
+    "preset.release uses preset.cxx.release, preset.rust.release, preset.go.release and preset.zig.release; preset.release_debug_info uses preset.cxx.release_debug_info, preset.rust.release, preset.go.release and preset.zig.release; preset.debug uses preset.cxx.debug, preset.rust.debug and preset.zig.debug; preset.min_size uses preset.cxx.min_size, preset.rust.release, preset.go.release and preset.zig.min_size. A value of a family whose rules a task doesn't use is ignored for that task (DSL-020 rule 8), so one of them can be applied to a whole configuration whatever languages its tasks use: config release { use preset.release } (DSL-027).",
+    "The language server (IDE-001) treats builtin presets like workspace presets: completion after use preset. offers them, hover over one shows its values, and go to definition opens its definition read-only. Jolt's documentation lists every builtin preset with its values."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "DSL-032-S01",
+    "DSL-032-S02",
+    "DSL-032-S03",
+    "DSL-032-S04",
+    "DSL-032-S05",
+    "DSL-032-S06"
+  ],
+  "contracts": [],
+  "decisions": [],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ],
+    "notes": "Amends DSL-020 rule 1 (presets are defined in the workspace's jolt.build files, or shipped with Jolt). NODE-003's npm presets and CXX-011's preset.cxx.strict, asan, tsan and ubsan are builtin presets under this requirement. User's decisions 2026-12-15: builtin names reserved; preset.release without debug information plus preset.release_debug_info; no test presets for now."
+  },
+  "open_questions": []
+}

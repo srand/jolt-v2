@@ -1,0 +1,39 @@
+{
+  "id": "CXX-011",
+  "title": "Compile with strict warnings and with sanitizers through typed params, and apply them with builtin presets",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "A C/C++ developer turns on strict warnings or AddressSanitizer, UndefinedBehaviorSanitizer or ThreadSanitizer with one portable setting or preset, compiles, links and tests consistently with it, and has any sanitizer report fail the test that triggered it.",
+  "preconditions": [],
+  "rules": [
+    "cxx.warnings (CXX-002) gets the value \"strict\": the flags of \"error\" plus, with gcc and clang, -Wpedantic -Wshadow -Wconversion -Wsign-conversion -Wnon-virtual-dtor -Wold-style-cast -Woverloaded-virtual (the last three for C++ sources only), and with msvc /W4 /WX /permissive-. CXX-004 rule 8 maps it as it maps the other values.",
+    "The rules rule.cxx.library and rule.cxx.executable declare sanitizers (list<string>, values in [\"address\", \"undefined\", \"thread\", \"leak\"], default []), in the family cxx, so that a task, a preset or a configuration sets cxx.sanitizers. With gcc and clang, every compile of the task gets -fsanitize=<value> for each value, in the list's order, and -fno-omit-frame-pointer, \"undefined\" also -fno-sanitize-recover=undefined, and every link of the task (executables and shared libraries) gets the same -fsanitize flags. With msvc, \"address\" gives /fsanitize=address to compiles and links.",
+    "Each of these is an evaluation error naming the task, the values and the configuration's toolchain: \"thread\" with \"address\" or \"leak\"; with msvc, any value other than \"address\"; \"leak\" on a configuration whose os isn't linux; any value on a configuration whose os is windows with gcc.",
+    "The fingerprint of every compile and link covers sanitizers (IDENT-001), so a sanitized build and an unsanitized one never share objects or programs.",
+    "A googletest.run, googletest.suite or googletest.list job (CXX-007, CXX-008) whose program was built with sanitizers runs with ASAN_OPTIONS=halt_on_error=1:detect_leaks=1 (detect_leaks=0 on macOS), UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 and TSAN_OPTIONS=halt_on_error=1, as far as the program's sanitizers include them, so that a sanitizer report ends the program with a non-zero status and fails the job, its output following the job's line (ENGINE-006). The program's bin artifact records its sanitizers so that the test rule knows them.",
+    "Jolt ships the builtin presets (DSL-032) preset.cxx.strict, which sets cxx.warnings = \"strict\"; preset.cxx.asan, which sets cxx.sanitizers = [\"address\", \"undefined\"]; preset.cxx.ubsan, cxx.sanitizers = [\"undefined\"]; and preset.cxx.tsan, cxx.sanitizers = [\"thread\"]."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "CXX-011-S01",
+    "CXX-011-S02",
+    "CXX-011-S03",
+    "CXX-011-S04",
+    "CXX-011-S05",
+    "CXX-011-S06",
+    "CXX-011-S07"
+  ],
+  "contracts": [],
+  "decisions": [],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ],
+    "notes": "Amends CXX-002 (warnings value strict, param sanitizers) and CXX-004 rule 8 (strict's flags). Sanitizer runtimes link statically where the toolchain supports it with -static (musl builds may lack sanitizer runtimes: tests skip a sanitizer the toolchain can't link, naming it). User's decisions 2026-12-15: a new warnings level; sanitizers halt on the first report."
+  },
+  "open_questions": []
+}
