@@ -277,7 +277,7 @@ Feature: Show build progress and the output of jobs, and keep their logs
     When the user runs "jolt build lib:debug=true,opt=2" in "ws"
     Then the output has a line that starts with "succeeded lib:debug=true@linux-amd64-gcc cxx.compile a.o ("
     And the jolt.log of the build names the job "lib:debug=true@linux-amd64-gcc cxx.compile a.o"
-    And no line names "opt=2"
+    And no line names "opt=2" but the request job's, which names the request as typed: "request lib:debug=true,opt=2"
 
   @ENGINE-006-S40
   Scenario: Two instances of a task keep their job logs apart

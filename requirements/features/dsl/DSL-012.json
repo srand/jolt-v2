@@ -9,7 +9,7 @@
     "The workspace contains a jolt.workspace file at its root."
   ],
   "rules": [
-    "A task may contain file \"<path or glob>\" { ... } blocks. The pattern is relative to the task's recipe directory and is matched against the task's sources: the sources the task's rules receive (sources for the builtin C/C++ rules), from task scope, a use block or a result (DSL-008).",
+    "A task may contain file \"<path or glob>\" { ... } blocks. The pattern is relative to the recipe directory of the task the block applies to: for a file block a task inherits from its base (DSL-019), the derived task's, and for a class's, the applying component's (DSL-010 rule 10); the values inside the block keep the file they were written in (DSL-019 rule 7). It is matched against the task's sources: the sources the task's rules receive (sources for the builtin C/C++ rules), from task scope, a use block or a result (DSL-008).",
     "Inside a file block, a param is addressed by its task-scope address <family>.<name> (DSL-008), as in task scope: file \"a.cpp\" { cxx.defines += [\"X\"] }. A short name in a file block is an error naming it and its location, as in task scope. += extends the task-wide value of a param for the matching files only, and = replaces it for those files only.",
     "A rule declares which params can vary per file by marking them per_file, for example param defines: list<string> per_file in rule.cxx.library, which is set per file as cxx.defines. The per-file value is what that rule's job for the file receives. A per_file param of a rule of another family that receives the value in its use block (defines = cxx.defines, DSL-008) receives each source's per-file value of it too.",
     "Setting a param in a file block that isn't per_file in any rule used by the task is an error naming the param and the location.",
@@ -38,7 +38,8 @@
     "DSL-012-S11",
     "DSL-012-S12",
     "DSL-012-S13",
-    "DSL-012-S14"
+    "DSL-012-S14",
+    "DSL-012-S15"
   ],
   "contracts": [],
   "decisions": [

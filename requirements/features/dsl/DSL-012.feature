@@ -115,3 +115,10 @@ Feature: Set values for specific source files
     Given the task "net" has the sources "a.cpp" and "b.cpp", use rule.cxx.library { defines += ["Z"] } and a file block "a.cpp" with cxx.defines += ["X"]
     When the task "net" is evaluated
     Then the compile of "a.cpp" receives defines ["X", "Z"] and the compile of "b.cpp" receives defines ["Z"]
+
+  @DSL-012-S15
+  Scenario: An inherited file block's pattern matches the derived task's sources
+    Given "a/jolt.build" holds an abstract task "base" with use rule.cxx.executable and a file block "src/x.cpp" with cxx.incpaths += ["include"]
+    And "b/jolt.build" holds a task "d" : base with cxx.sources = ["src/x.cpp"]
+    When the task "d" is evaluated
+    Then the compile of "b/src/x.cpp" receives the include path "a/include"

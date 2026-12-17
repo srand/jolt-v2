@@ -104,7 +104,7 @@ What it prints:
   line for each: the downloads of `rule.http.get`, the fetches of
   `rule.git`, the Go modules and crates Jolt fetches, and the blobs
   `rule.oci.pull` downloads and `rule.oci.push` uploads, such as
-  `↓ boost.src http.get boost_1_86_0.tar.gz ━━━╸─────────── 22% 31.0/141 MB 12 MB/s`
+  `↓ boost.src http.get boost_1_86_0.tar.gz ━━━╸─────────── 22% 31.0/141 MB 12.0 MB/s`
   (`↑` for an upload; the rate is over the last 2 s; without a known
   total, only the bytes and the rate; a `rule.git` fetch, a Go modules
   or crates fetch has no total). At most 4 transfer lines are shown,

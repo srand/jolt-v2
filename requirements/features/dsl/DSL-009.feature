@@ -150,3 +150,10 @@ Feature: Export named artifacts and read dependencies' artifacts
     And the task "lib" has export headers { defines = cxx.defines + ["LIB"] }
     When the task "app" is evaluated
     Then deps.headers.defines for "app" is ["LIB"]
+
+  @DSL-009-S20
+  Scenario: An export block reading an address that only file blocks assign is an error
+    Given line 3 of "lib/jolt.build" is "  export headers { flags += tidy.checks }"
+    And the task "lib" assigns tidy.checks only in a file block "src/a.cpp", and no rule it uses declares tidy.checks
+    When the task "lib" is evaluated
+    Then evaluation fails with an error naming "tidy.checks" and "lib/jolt.build" line 3
