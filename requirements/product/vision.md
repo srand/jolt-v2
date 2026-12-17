@@ -163,8 +163,9 @@ These are intended, but out of scope for the first release. Each needs its
 own requirements before it is built; do not build them on speculation.
 
 - **Builtin rules beyond those of the first release.** For example
-  Node.js, and Python beyond its toolchain and pytest (PYTHON-001,
-  PYTHON-002).
+  Python beyond its toolchain and pytest (PYTHON-001, PYTHON-002), and
+  Node.js beyond npm packages, scripts and tests (NODE-001, NODE-002,
+  NODE-003).
 - **A package library.** Prebuilt or buildable packages such as zlib, OpenSSL
   and LLVM. Loading a pinned archive of recipes (DSL-024) is in scope; the
   package recipes themselves, rewritten in the DSL, are a separate project

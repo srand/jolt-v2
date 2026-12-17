@@ -1,0 +1,42 @@
+{
+  "id": "NODE-003",
+  "title": "Run a package's tests with rule.npm.test and publish their JUnit report, with the reporter chosen in the recipe",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "A developer runs a Node.js package's tests as cached jobs with a JUnit report, like the other test rules, whatever framework the package uses, without changing package.json to tell it where to write the report.",
+  "preconditions": [],
+  "rules": [
+    "rule.npm.test is a builtin rule shipped with Jolt, in the family npm (DSL-008). Besides dir and install_scripts (NODE-001) it declares script (string, default \"test\"); test_args (list<string>, default []), appended after --; test_env (map<string, string>, default {}), variables set in the job's environment; workspaces (list<string>, default []), npm workspaces of dir to test; and sources (list<path>, default every file below dir except its node_modules directories), the jobs' inputs.",
+    "With workspaces empty, one job of the primitive job kind npm.test runs npm run <script> -- <test_args> in dir; otherwise one npm.test job per workspace runs npm run <script> --workspace <workspace> -- <test_args>. Each runs as an npm.run job does (NODE-002 rule 2): node first on PATH, a copy of dir with sources and the modules artifact's node_modules, no network.",
+    "Each npm.test job sets the environment variable JOLT_JUNIT, and replaces ${junit} in test_args and in the values of test_env, with the path in its output where the test framework must write its JUnit XML report. A job whose script exits with status 0 without writing that file fails with an error naming the job, the path and test_args, and saying the test framework must be told to write its JUnit report there.",
+    "A script that exits with a non-zero status fails the job; the build's error names the task instance, the workspace, if any, and each failed test its report names (as Suite.Name, from its testsuite and testcase names); without a report it says so and gives the exit status.",
+    "The npm.test jobs have keep_going = true and a job of the primitive job kind npm.report, with after_failure = true, merges their reports into one JUnit XML report <task>.xml (ENGINE-018): it is published in the task's report artifact when every npm.test job succeeded, and is in the session artifact junit (ENGINE-016) in every case, as for the other test rules (CXX-007, GO-002, RUST-002, PYTHON-002). The rule also provides (DSL-008) report, that file.",
+    "Jolt ships the presets (DSL-020) npm.vitest, npm.jest, npm.node_test and npm.mocha, applied in the rule's use block (use rule.npm.test { use preset.npm.vitest }), which set test_args and test_env for their framework's JUnit reporter: npm.vitest test_args [\"--reporter=junit\", \"--outputFile=${junit}\"]; npm.node_test test_args [\"--test-reporter=junit\", \"--test-reporter-destination=${junit}\"]; npm.jest test_args [\"--reporters=jest-junit\"] and test_env { JEST_JUNIT_OUTPUT_FILE = \"${junit}\" }; npm.mocha test_args [\"--reporter\", \"mocha-junit-reporter\"] and test_env { MOCHA_FILE = \"${junit}\" }. npm.jest and npm.mocha need jest-junit or mocha-junit-reporter among the package's dependencies; Vitest and node --test need nothing.",
+    "The fingerprint of an npm.test job covers its sources by content, script, test_args, test_env, its workspace, the node toolchain's identity and the fingerprint of the npm.install job (IDENT-001). A run that succeeded is found in the cache and not run again; a failed run isn't stored (CXX-007 rule 8); jolt build --force runs them again regardless (ENGINE-007).",
+    "npm.test and npm.report are primitive job kinds needing 1 CPU by default, so npm.test jobs of several workspaces run side by side as CPUs allow (ENGINE-005) and on workers (DIST-001); a task changes their resources with resources npm.test { ... } (DSL-014)."
+  ],
+  "invariants": [
+    "IDENT-INV-001",
+    "CACHE-INV-002"
+  ],
+  "scenarios": [
+    "NODE-003-S01",
+    "NODE-003-S02",
+    "NODE-003-S03",
+    "NODE-003-S04",
+    "NODE-003-S05",
+    "NODE-003-S06",
+    "NODE-003-S07"
+  ],
+  "contracts": [],
+  "decisions": [],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ],
+    "notes": "Builds on NODE-001, ENGINE-016 and ENGINE-018. The tests run node --test (no extra package) and a Vitest project from the test registry. User's decision 2026-12-15: the report path is given by the rule (test_args, test_env, ${junit}), so package.json stays unchanged; Jolt ships presets for the common frameworks."
+  },
+  "open_questions": []
+}
