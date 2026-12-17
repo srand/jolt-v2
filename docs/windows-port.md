@@ -256,6 +256,13 @@ Open questions (requirements):
 
 ## Status
 
+Milestone 3 (2026-12-13): built and tested on Linux only (the suites it
+touches: 313 run, 308 passed, 5 skipped, Windows-only; and DIST, Worker,
+IDENT, ENGINE00x, Nix, Cluster, Remote and Toolchain: 1079 run, 1071
+passed, 8 skipped). Not yet cross-compiled for `windows-amd64-gcc` nor run
+under wine: the machine's disk was full (under 2 GB free) when the Windows
+build was to start. The table below is milestone 2's.
+
 Milestone 2, parts A and B, from Linux, under wine 11 (each googletest
 suite in a wine process of its own, 600 s at most), on 2026-12-13, against
 milestone 1's run the same day:
