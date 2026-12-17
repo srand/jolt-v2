@@ -338,6 +338,13 @@ directory there, a compile's temp directory in `.tmp/<n>`. In a
 configuration with a `root` image, the image's root file system is placed
 at `.jolt/compdb/<config>/root/`, and the paths inside the image that an
 entry names (the driver, the image's include directories) are below it.
+A CMake or Meson project built in native mode (`cmake.opaque = false`,
+the default) has an entry for each compile of its `build.ninja`: the
+configure and import jobs run, and the imported jobs whose outputs the
+compiles read, such as custom commands that generate headers, but not the
+compiles. The entries' directory is the project's build directory,
+assembled once in `.jolt/compdb/<config>/<task>/.out/build/` from the
+configure job's artifact and those outputs.
 
 The database and `.jolt/compdb` are replaced only when every needed job
 succeeded; when one fails, both stay as the last `jolt compdb` left them,

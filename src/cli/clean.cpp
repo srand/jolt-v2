@@ -62,7 +62,7 @@ int Clean(const CleanOptions& co, const std::string& cwd, io::Writer& out, io::W
             }
             if (!co.confirm()) return 0;
         }
-        for (const char* d : {".jolt/out", ".jolt/log", ".jolt/compdb"}) os::RemoveAll(filepath::Join(std::get<0>(ws), d));
+        for (const char* d : {".jolt/out", ".jolt/log", ".jolt/compdb", ".jolt/compdb.links"}) os::RemoveAll(filepath::Join(std::get<0>(ws), d));
         auto removed = cache.RemoveAll();
         freed += removed.freed;
         kept = removed.held;

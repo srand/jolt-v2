@@ -176,7 +176,7 @@ protected:
         for (std::size_t k = 0; k < e.arguments.size(); ++k) {
             const std::string& a = e.arguments[k];
             if (a == "-MD") continue;
-            if (a == "-MF") {
+            if (a == "-MF" || a == "-MT" || a == "-MQ") {
                 ++k;
                 continue;
             }
@@ -456,6 +456,107 @@ TEST_F(CompdbTest, IDE002_S10_ModuleInterfacesAreCompiledForTheCompilesThatImpor
     EXPECT_TRUE(IsRegular(bmi)) << bmi;
     for (const auto& e : es) EXPECT_EQ(e.file.find("scan"), std::string::npos);
     EXPECT_EQ(syntaxError(*a), std::nullopt);
+}
+
+// S03 and S04: the imported compiles of rule.cmake's and rule.meson's
+// native modes (CMAKE-002, MESON-002), in a build directory assembled below
+// .jolt/compdb.
+class CompdbNativeTest : public CompdbTest {
+protected:
+    // Each entry's directory, which is the same for all; the files it
+    // holds that the entries read.
+    void checkBuildDirectory(const std::vector<Entry>& es, const std::string& task, const std::vector<std::string>& holds) {
+        ASSERT_FALSE(es.empty());
+        const std::string placed = Join(ws, ".jolt/compdb/linux-amd64-gcc", task) + "/";
+        for (const auto& e : es) {
+            EXPECT_EQ(e.directory, es[0].directory);
+            EXPECT_TRUE(e.output.starts_with(placed)) << e.output;
+            EXPECT_FALSE(IsRegular(e.output)) << e.output;
+            EXPECT_EQ(syntaxError(e), std::nullopt);
+        }
+        EXPECT_TRUE(es[0].directory.starts_with(placed)) << es[0].directory;
+        for (const auto& h : holds) EXPECT_TRUE(IsRegular(Join(es[0].directory, h))) << h << " in " << es[0].directory;
+    }
+    // The imported jobs of a kind that ran, whose first output ends with
+    // suffix.
+    static std::vector<std::string> ranEdges(const SessionResult& r, const std::string& kind, const std::string& suffix) {
+        std::vector<std::string> out;
+        for (const auto& n : ran(r, kind)) {
+            if (n.ends_with(suffix)) out.push_back(n);
+        }
+        return out;
+    }
+};
+
+TEST_F(CompdbNativeTest, IDE002_S03_ANativeModeCMakeProjectsCompilesAreEntriesInItsAssembledBuildDirectory) {
+    for (const char* p : {"cmake", "ninja"}) {
+        if (!OnPath(p)) GTEST_SKIP() << p << " isn't on PATH";
+    }
+    write("third_party/zlib/jolt.build", "task zlib {\n  use rule.cmake\n  cmake.srcdir = \".\"\n  cmake.libs   = [\"z\"]\n}\n");
+    write("third_party/zlib/CMakeLists.txt", R"(cmake_minimum_required(VERSION 3.20)
+project(z C)
+configure_file(zconf.h.in zconf.h)
+add_custom_command(OUTPUT gen.h COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_SOURCE_DIR}/gen.h.in ${CMAKE_CURRENT_BINARY_DIR}/gen.h DEPENDS gen.h.in)
+add_library(z deflate.c inflate.c gen.h)
+target_include_directories(z PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR})
+install(TARGETS z ARCHIVE DESTINATION lib)
+install(FILES zlib.h DESTINATION include)
+)");
+    write("third_party/zlib/zconf.h.in", "#define Z_CONF 1\n");
+    write("third_party/zlib/gen.h.in", "#define Z_GEN 2\n");
+    write("third_party/zlib/zlib.h", "#pragma once\nint deflate(void);\nint inflate(void);\n");
+    write("third_party/zlib/deflate.c", "#include \"zlib.h\"\n#include \"zconf.h\"\nint deflate(void) { return Z_CONF; }\n");
+    write("third_party/zlib/inflate.c", "#include \"zlib.h\"\n#include \"zconf.h\"\n#include \"gen.h\"\nint inflate(void) { return Z_GEN; }\n");
+    auto r = compdb({"zlib"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    // The configure and import jobs ran, and the custom command whose
+    // header a compile reads; no imported compile ran, nor the archive.
+    EXPECT_FALSE(ran(r, "cmake.configure").empty()) << printed;
+    EXPECT_FALSE(ran(r, "cmake.import").empty()) << printed;
+    EXPECT_EQ(ranEdges(r, "cmake.edge", " gen.h").size(), 1u) << printed;
+    EXPECT_TRUE(ranEdges(r, "cmake.edge", ".o").empty()) << printed;
+    EXPECT_TRUE(ranEdges(r, "cmake.edge", ".a").empty()) << printed;
+    EXPECT_TRUE(ran(r, "cmake.install").empty()) << printed;
+    const std::string db = ReadFile(Join(ws, "compile_commands.json"));
+    auto es = entries(Join(ws, "compile_commands.json"));
+    ASSERT_EQ(es.size(), 2u) << db;
+    checkBuildDirectory(es, "zlib", {"zconf.h", "gen.h"});
+    const Entry* d = entryFor(es, "deflate.c");
+    ASSERT_NE(d, nullptr) << db;
+    EXPECT_EQ(d->file, Join(ws, "third_party/zlib/deflate.c"));
+    EXPECT_NE(entryFor(es, "inflate.c"), nullptr) << db;
+    // The source directory's include directory is the workspace's.
+    EXPECT_TRUE(has(d->arguments, "-I" + Join(ws, "third_party/zlib"))) << db;
+}
+
+TEST_F(CompdbNativeTest, IDE002_S04_ANativeModeMesonProjectsCompilesAreEntries) {
+    for (const char* p : {"meson", "ninja", "python3"}) {
+        if (!OnPath(p)) GTEST_SKIP() << p << " isn't on PATH";
+    }
+    // Meson's rule for static libraries runs rm (MESON-002).
+    write("build/rules/hosts.rules", "host rm\n");
+    write("third_party/pixman/jolt.build", "task pixman {\n  use rule.meson {\n    use host.rm\n    srcdir = \".\"\n    libs   = [\"pix\"]\n  }\n}\n");
+    write("third_party/pixman/meson.build", R"(project('pix', 'c')
+conf = configuration_data()
+conf.set('PIX_VERSION', 3)
+configure_file(output : 'config.h', configuration : conf)
+library('pix', 'a.c', 'b.c', install : true)
+install_headers('pix.h')
+)");
+    write("third_party/pixman/pix.h", "#pragma once\nint pix_a(void);\nint pix_b(void);\n");
+    write("third_party/pixman/a.c", "#include \"pix.h\"\n#include \"config.h\"\nint pix_a(void) { return PIX_VERSION; }\n");
+    write("third_party/pixman/b.c", "#include \"pix.h\"\nint pix_b(void) { return 2; }\n");
+    auto r = compdb({"pixman"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(ranEdges(r, "meson.edge", ".o").empty()) << printed;
+    const std::string db = ReadFile(Join(ws, "compile_commands.json"));
+    auto es = entries(Join(ws, "compile_commands.json"));
+    ASSERT_EQ(es.size(), 2u) << db;
+    checkBuildDirectory(es, "pixman", {"config.h"});
+    const Entry* a = entryFor(es, "a.c");
+    ASSERT_NE(a, nullptr) << db;
+    EXPECT_EQ(a->file, Join(ws, "third_party/pixman/a.c"));
+    EXPECT_NE(entryFor(es, "b.c"), nullptr) << db;
 }
 
 // Unit tests of the database's text and its writing (rules 5, 11).

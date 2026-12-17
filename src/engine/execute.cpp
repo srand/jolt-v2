@@ -4518,6 +4518,199 @@ private:
     std::set<std::string> generated_;               // below deps: where generated paths are staged
 };
 
+// A gcc or clang toolchain's target and system include directories, right
+// after the driver driver, so that a tool that reads the entry finds the
+// toolchain's headers without running the driver (IDE-002 rule 7); an msvc
+// compile's are on its command line already. Inside an image, the entry's
+// paths below its root placed under .jolt/compdb (rule 8).
+void compdbToolchain(CompdbEntry& e, const CompdbPaths& paths, const ident::ToolchainSpec& tc, const std::string& driver, const std::string& imageRootfs) {
+    if ((tc.kind == "gcc" || tc.kind == "clang") && !e.arguments.empty() && (driver == tc.cc || driver == tc.cxx)) {
+        std::vector<std::string> added;
+        if (!tc.target.empty()) added.push_back("--target=" + tc.target);
+        added.push_back("-nostdlibinc");
+        for (const auto& d : tc.include_dirs) {
+            added.push_back("-isystem");
+            added.push_back(paths.MapText(d));
+        }
+        e.arguments.insert(e.arguments.begin() + 1, added.begin(), added.end());
+    }
+    if (!imageRootfs.empty()) {
+        for (auto& a : e.arguments) a = paths.MapRoot(a);
+        e.placements.push_back(CompdbPlacement{CompdbPlacement::Kind::tree, paths.RootAt(), {}, imageRootfs});
+    }
+}
+
+// The words of a /bin/sh command line, split as the shell splits them, with
+// its quotes and backslashes removed; each command of a list (;, &&, ||, |)
+// separately. Whatever else the shell would expand is kept as it is.
+std::vector<std::vector<std::string>> shellWords(const std::string& cmd) {
+    std::vector<std::vector<std::string>> out(1);
+    std::string w;
+    bool in = false;  // a word is started
+    auto end = [&] {
+        if (in) out.back().push_back(std::exchange(w, {}));
+        in = false;
+    };
+    for (std::size_t k = 0; k < cmd.size(); ++k) {
+        const char c = cmd[k];
+        if (c == ' ' || c == '\t' || c == '\n') {
+            end();
+        } else if (c == '\'') {
+            in = true;
+            for (++k; k < cmd.size() && cmd[k] != '\''; ++k) w += cmd[k];
+        } else if (c == '"') {
+            in = true;
+            for (++k; k < cmd.size() && cmd[k] != '"'; ++k) {
+                if (cmd[k] == '\\' && k + 1 < cmd.size() && std::string_view("\"\\$`\n").find(cmd[k + 1]) != std::string_view::npos) ++k;
+                w += cmd[k];
+            }
+        } else if (c == '\\' && k + 1 < cmd.size()) {
+            in = true;
+            w += cmd[++k];
+        } else if (c == ';' || c == '|' || c == '&') {
+            end();
+            if (k + 1 < cmd.size() && cmd[k + 1] == c) ++k;
+            if (!out.back().empty()) out.emplace_back();
+        } else {
+            in = true;
+            w += c;
+        }
+    }
+    end();
+    if (out.back().empty() && out.size() > 1) out.pop_back();
+    return out;
+}
+
+// The entry of an imported compile of rule.cmake's or rule.meson's native
+// mode (CMAKE-002, MESON-002), an edge with deps = gcc and a depfile, staged
+// at stage, cmd its command for /bin/sh: its words, those of the command
+// that runs the toolchain's driver, with the fixed paths of its source,
+// build and dependency directories named where they are on the client:
+// srcdir in the workspace, or placed as its artifact; the build directory
+// assembled below .jolt/compdb/<config>/<task>/.out/build from the configure
+// job's artifact and the outputs of the imported jobs it reads; the
+// dependencies' files it reads below .jolt/compdb (IDE-002 rules 5, 6).
+CompdbEntry compdbEdgeEntry(const RunRequest& req, const dsl::DeclaredJob& job, const std::string& root, const std::string& stage, const std::string& cmd,
+                            const dsl::Value& srcdir, const dsl::Value* configured, const std::vector<CompdbPlacement>& staged,
+                            cache::LocalCache& cache, const ident::ToolchainSpec& tc, const std::string& wsRoot, const std::string& imageRootfs) {
+    namespace native = cmake::native;
+    const CompdbRequest& c = *req.compdb;
+    const CompdbPaths paths(req, root, stage, cache, wsRoot, !imageRootfs.empty());
+    CompdbEntry e;
+    // The artifact of a producer, placed where the entries name it.
+    auto placedArtifact = [&](const std::string& producer) -> std::string {
+        auto it = c.producers.find(producer);
+        const std::string at = it != c.producers.end() ? it->second : slash(c.own, ".out");
+        e.placements.push_back(CompdbPlacement{CompdbPlacement::Kind::artifact, at, ident::Hex(req.producers.at(producer)), {}});
+        return slash(c.dir, at);
+    };
+    std::string src;
+    if (srcdir.producer.empty()) src = normal(slash(root, srcdir.text));
+    else src = normal(slash(placedArtifact(srcdir.producer), srcdir.text));
+    const std::string ownOut = slash(slash(c.dir, c.own), ".out");
+    const std::string build = slash(ownOut, "build");
+    if (configured) placedArtifact(configured->producer);
+    // The fixed paths in a word, where a path starts: the word's start, or
+    // after an option's name or an =.
+    auto fixedPath = [&](const std::string& p) -> std::optional<std::string> {
+        auto under = [&](const char* dir) -> std::optional<std::string> {
+            const std::string_view d(dir);
+            if (p == d) return std::string();
+            if (p.size() > d.size() && p.starts_with(d) && p[d.size()] == '/') return p.substr(d.size());
+            return std::nullopt;
+        };
+        if (auto r = under(native::SourceDir)) return src + *r;
+        if (auto r = under(native::BuildDir)) return build + *r;
+        if (auto r = under(native::DepsDir)) return paths.Map(normal(slash(stage, "deps") + *r));
+        return std::nullopt;
+    };
+    auto mapWord = [&](const std::string& w) {
+        if (auto m = fixedPath(w)) return *m;
+        // -I/jolt/build, -isystem/jolt/deps/..., --sysroot=/jolt/...
+        for (std::size_t at = w.find("/jolt/"); at != std::string::npos && at > 0; at = std::string::npos) {
+            const std::string before = w.substr(0, at);
+            const bool option = before.starts_with("-") && std::all_of(before.begin() + 1, before.end(), [](char ch) {
+                return std::isalnum(static_cast<unsigned char>(ch)) || ch == '-' || ch == '_' || ch == '=';
+            });
+            if (!option) break;
+            if (auto m = fixedPath(w.substr(at))) return before + *m;
+        }
+        return paths.MapText(w);
+    };
+    auto lists = shellWords(cmd);
+    std::vector<std::string>* words = &lists.front();
+    for (auto& l : lists) {
+        if (!l.empty() && (l.front() == tc.cc || l.front() == tc.cxx)) {
+            words = &l;
+            break;
+        }
+    }
+    const std::string driver = words->empty() ? std::string() : words->front();
+    // A path relative to the build directory, where the command runs, as
+    // Meson gives its sources (../src/a.c), absolute (rule 5).
+    auto absolute = [&](const std::string& p) { return p.starts_with("/") ? p : normal(slash(native::BuildDir, p)); };
+    // The options whose next word is a path, and those whose next word is
+    // something else; the options that a path follows in the same word.
+    static const std::set<std::string> pathNext = {"-I", "-isystem", "-iquote", "-idirafter", "-include", "-imacros", "-o", "-MF",
+                                                   "-c", "-isysroot", "--sysroot", "-L", "-B"};
+    static const std::set<std::string> otherNext = {"-MT", "-MQ", "-D", "-U", "-x", "-Xclang", "-Xpreprocessor", "-arch", "-target"};
+    static const char* pathJoined[] = {"-isystem", "-iquote", "-idirafter", "-isysroot", "--sysroot=", "-I", "-L", "-B"};
+    std::string file;
+    for (std::size_t k = 0; k < words->size(); ++k) {
+        const std::string& w = (*words)[k];
+        const std::string prev = k ? (*words)[k - 1] : std::string();
+        std::string m = w;
+        if (k == 0 || otherNext.contains(prev)) {
+            m = mapWord(w);
+        } else if (pathNext.contains(prev)) {
+            m = mapWord(absolute(w));
+            if (prev == "-c") file = m;
+        } else if (w.starts_with("-")) {
+            m = mapWord(w);
+            for (const char* o : pathJoined) {
+                const std::string_view opt(o);
+                if (w.size() > opt.size() && w.starts_with(opt) && w[opt.size()] != '/') {
+                    m = std::string(opt) + mapWord(absolute(w.substr(opt.size())));
+                    break;
+                }
+            }
+        } else if (w.starts_with(".")) {
+            m = mapWord(absolute(w));
+        } else {
+            m = mapWord(w);
+        }
+        e.arguments.push_back(m);
+    }
+    compdbToolchain(e, paths, tc, driver, imageRootfs);
+    e.directory = build;
+    // Its source: the word after -c, or its first input.
+    e.file = file;
+    if (e.file.empty() && !job.inputs.empty()) {
+        const dsl::Value& in = job.inputs[0];
+        if (in.producer.empty()) e.file = normal(slash(root, in.text));
+        else e.file = paths.Map(normal(slash(slash(stage, "out"), in.text)));
+    }
+    if (!job.outputs.empty()) e.output = normal(slash(ownOut, job.outputs[0]));
+    // The outputs of the imported jobs it reads, in the build directory.
+    for (const auto& in : job.inputs) {
+        if (in.producer.empty() || in.producer == srcdir.producer || (configured && in.producer == configured->producer)) continue;
+        auto it = req.producers.find(in.producer);
+        if (it == req.producers.end()) continue;
+        bool dependency = std::any_of(staged.begin(), staged.end(), [&](const CompdbPlacement& p) { return p.fp == ident::Hex(it->second); });
+        if (dependency) continue;
+        e.placements.push_back(CompdbPlacement{CompdbPlacement::Kind::file, slash(slash(c.own, ".out"), in.text), ident::Hex(it->second), in.text});
+    }
+    // The dependencies' files it reads, where they are staged.
+    for (const auto& st : staged) {
+        auto placed = paths.Placed(st.at);
+        if (!placed) continue;
+        CompdbPlacement p = st;
+        p.at = *placed;
+        e.placements.push_back(std::move(p));
+    }
+    return e;
+}
+
 // The entry of a compile staged at stage, with argv its command there and
 // cwd its working directory, and what it names below .jolt/compdb: the
 // views of its staging directory, the files staged in it otherwise
@@ -4532,26 +4725,7 @@ CompdbEntry compdbEntry(const RunRequest& req, const dsl::DeclaredJob& job, cons
     CompdbEntry e;
     e.directory = cwd;
     for (const auto& a : argv) e.arguments.push_back(paths.MapText(a));
-    // A gcc or clang toolchain's target and system include directories,
-    // right after the driver, so that a tool that reads the entry finds
-    // the toolchain's headers without running the driver (rule 7); an
-    // msvc compile's are on its command line already.
-    if ((tc.kind == "gcc" || tc.kind == "clang") && !argv.empty() && (argv[0] == tc.cc || argv[0] == tc.cxx)) {
-        std::vector<std::string> added;
-        if (!tc.target.empty()) added.push_back("--target=" + tc.target);
-        added.push_back("-nostdlibinc");
-        for (const auto& d : tc.include_dirs) {
-            added.push_back("-isystem");
-            added.push_back(paths.MapText(d));
-        }
-        e.arguments.insert(e.arguments.begin() + 1, added.begin(), added.end());
-    }
-    // Inside an image, its paths below its root placed under .jolt/compdb
-    // (rule 8).
-    if (!imageRootfs.empty()) {
-        for (auto& a : e.arguments) a = paths.MapRoot(a);
-        e.placements.push_back(CompdbPlacement{CompdbPlacement::Kind::tree, paths.RootAt(), {}, imageRootfs});
-    }
+    compdbToolchain(e, paths, tc, argv.empty() ? std::string() : argv[0], imageRootfs);
     if (!job.inputs.empty()) {
         const dsl::Value& in = job.inputs[0];
         std::string src;
@@ -5877,6 +6051,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         }
         return p;
     };
+    // With jolt compdb, what is staged other than views, at its path in the
+    // staging directory, to place below .jolt/compdb (IDE-002 rule 6).
+    std::vector<CompdbPlacement> compdbStaged;
     std::set<std::string, PathLess> mounts;
     std::vector<sandbox::Mount> fixed;  // shown at fixed paths (CMAKE-002)
     if (!native) {
@@ -6034,8 +6211,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                 if (auto a = cache_.Read(hex); auto* art = std::get_if<cache::Artifact>(&a)) {
                     file = std::any_of(art->files.begin(), art->files.end(), [&](const cache::FileEntry& f) { return f.path == in.text; });
                 }
-                if (file) return cache_.ExtractFile(hex, in.text, to);
-                return cache_.ExtractFile(hex, in.text.ends_with("/") ? in.text : in.text + "/", to);
+                const std::string path = file ? in.text : in.text.ends_with("/") ? in.text : in.text + "/";
+                if (req.compdb) compdbStaged.push_back(CompdbPlacement{CompdbPlacement::Kind::file, normal(to), hex, path});
+                return cache_.ExtractFile(hex, path, to);
             }
             return std::nullopt;
         };
@@ -6163,9 +6341,6 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             }
         }
     }
-    // With jolt compdb, what is staged other than views, at its path in the
-    // staging directory, to place below .jolt/compdb (IDE-002 rule 6).
-    std::vector<CompdbPlacement> compdbStaged;
     // Its dependencies' artifacts, by name: deps/<config>/<task>/<artifact>/
     // (CXX-001).
     auto stageDep = [&](const std::string& producer, const std::string& text) -> std::optional<std::string> {
@@ -6921,6 +7096,11 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     }
     // jolt compdb: the compile's entry, its files named where they are
     // placed below .jolt/compdb, instead of running it (IDE-002).
+    if (req.compdb && depfileEdge && srcdir && spec.argv.size() == 3) {
+        res.compdb = compdbEdgeEntry(req, job, root, stage, spec.argv[2], *srcdir, configured, compdbStaged, cache_, t.spec, root_,
+                                     image ? image->fs.rootfs : std::string());
+        return res;
+    }
     if (req.compdb) {
         res.compdb = compdbEntry(req, job, root, stage, spec.argv, normal(slash(root, req.task_dir)), views, compdbStaged, cache_, atFixed ? JobDir : "", t.spec, root_,
                                  image ? image->fs.rootfs : std::string());

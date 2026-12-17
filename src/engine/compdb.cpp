@@ -90,19 +90,27 @@ std::optional<std::string> PlaceCompdb(cache::LocalCache& cache, const std::stri
     };
     if (auto err = os::MkdirAll(next, 0777)) return failed(std::format("{}: {}", next, errText(err)));
     std::set<std::tuple<int, std::string, std::string, std::string>> done;
+    // The files placed by hard link to the local cache's, by artifact.
+    std::vector<std::pair<std::string, cache::LocalCache::Linked>> linked;
     for (const auto& p : placements) {
         if (!done.emplace(static_cast<int>(p.kind), p.at, p.fp, p.path).second) continue;
         const std::string to = filepath::Join(next, p.at).str();
         std::optional<std::string> e;
         switch (p.kind) {
-        case CompdbPlacement::Kind::artifact:
+        case CompdbPlacement::Kind::artifact: {
+            std::vector<cache::LocalCache::Linked> l;
             if (auto err = os::MkdirAll(to, 0777)) e = std::format("{}: {}", to, errText(err));
-            else e = cache.Extract(p.fp, to, cache::LocalCache::Place::out);
+            else e = cache.ExtractFile(p.fp, "", to, cache::LocalCache::Place::out, &l);
+            for (auto& x : l) linked.emplace_back(p.fp, std::move(x));
             break;
-        case CompdbPlacement::Kind::file:
+        }
+        case CompdbPlacement::Kind::file: {
             if (auto [fi, err] = os::Lstat(to); !err) break;  // an artifact placed it already
-            e = cache.ExtractFile(p.fp, p.path, to, cache::LocalCache::Place::out);
+            std::vector<cache::LocalCache::Linked> l;
+            e = cache.ExtractFile(p.fp, p.path, to, cache::LocalCache::Place::out, &l);
+            for (auto& x : l) linked.emplace_back(p.fp, std::move(x));
             break;
+        }
         case CompdbPlacement::Kind::link:
             if (auto [fi, err] = os::Lstat(to); !err) break;
             os::MkdirAll(filepath::Dir(to).str(), 0777);
@@ -122,9 +130,35 @@ std::optional<std::string> PlaceCompdb(cache::LocalCache& cache, const std::stri
         if (e) return failed(*e);
     }
     // The new directory replaces the old one: removed first, then renamed
-    // into its place.
+    // into its place. The old one's hard links are removed one by one
+    // first, as emptying .jolt/out does, so that the local cache records
+    // the change time each removal gives its file and doesn't hash it
+    // again (CACHE-001 rule 11).
+    const std::string links = dir + ".links";
+    if (auto [data, err] = os::ReadFile(links); !err) {
+        std::string_view text = gopp::asStringView(data);
+        std::vector<std::string_view> fields;
+        for (std::size_t k = 0; k < text.size();) {
+            std::size_t end = text.find('\0', k);
+            if (end == std::string_view::npos) break;
+            fields.push_back(text.substr(k, end - k));
+            k = end + 1;
+        }
+        for (std::size_t k = 0; k + 3 <= fields.size(); k += 3) {
+            cache.RemovePlaced(std::string(fields[k]), cache::LocalCache::Linked{std::string(fields[k + 1]), filepath::Join(dir, std::string(fields[k + 2])).str()});
+        }
+    }
+    (void)os::Remove(links);
     if (auto err = os::RemoveAll(dir)) return failed(std::format("{}: {}", dir, errText(err)));
     if (auto err = os::Rename(next, dir)) return failed(std::format("{}: {}", dir, errText(err)));
+    // Its hard links, by their paths below it: "<fingerprint>\0<path in
+    // the artifact>\0<file>\0" each.
+    std::string text;
+    for (const auto& [fp, l] : linked) {
+        if (l.at.size() <= next.size() || !l.at.starts_with(next + "/")) continue;
+        text += fp + '\0' + l.path + '\0' + l.at.substr(next.size() + 1) + '\0';
+    }
+    if (!text.empty()) (void)os::WriteFile(links, text, 0666);
     return std::nullopt;
 }
 

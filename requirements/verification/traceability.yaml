@@ -2611,9 +2611,15 @@ requirements:
   # toolchain the client discovers (--target, -nostdlibinc, -isystem of its
   # include directories). Rule 8: an image's root placed at
   # <config>/root (LocalCache::PlaceTree), the entry's other absolute paths
-  # below it (CompdbPaths::MapRoot). Not yet: rule 7 for a toolchain from a
-  # task (S08), imported compiles (S03, S04), opaque jobs' records (rule
-  # 9, S05 to S07).
+  # below it (CompdbPaths::MapRoot). Imported compiles (cmake.edge and
+  # meson.edge jobs with a depfile, compdbEdgeEntry): created by the import
+  # jobs, which compdbDeclare waits for, their /bin/sh command split into
+  # words, the fixed source, build and deps paths and paths relative to the
+  # build directory mapped, the build directory assembled at
+  # <config>/<task>/.out/build. The hard links placed below .jolt/compdb
+  # are recorded in .jolt/compdb.links and removed one by one before it is
+  # replaced (CACHE-001 rule 11). Not yet: rule 7 for a toolchain from a
+  # task (S08), opaque jobs' records (rule 9, S05 to S07).
   - id: IDE-002
     implementation:
       - src/engine/compdb.cpp
@@ -2629,6 +2635,10 @@ requirements:
         ref: tests/acceptance/compdb_test.cpp#CompdbTest.IDE002_S01_TheDatabaseMergesTheRequestedTasksCompilesWithItsDependencies
       - kind: acceptance
         ref: tests/acceptance/compdb_test.cpp#CompdbProtoTest.IDE002_S02_ADependencysGeneratedHeadersArePlacedWhereTheEntriesNameThem
+      - kind: acceptance
+        ref: tests/acceptance/compdb_test.cpp#CompdbNativeTest.IDE002_S03_ANativeModeCMakeProjectsCompilesAreEntriesInItsAssembledBuildDirectory
+      - kind: acceptance
+        ref: tests/acceptance/compdb_test.cpp#CompdbNativeTest.IDE002_S04_ANativeModeMesonProjectsCompilesAreEntries
       - kind: acceptance
         ref: tests/acceptance/root_test.cpp#RootTest.IDE002_S09_PathsInsideAConfigurationsImageArePlacedUnderItsRoot
       - kind: acceptance

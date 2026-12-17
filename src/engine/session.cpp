@@ -7216,6 +7216,9 @@ private:
         for (const auto& id : declaredOf(name)) {
             const Declared& d = declared_.at(id);
             if (d.creates && !d.created && d.job->kind == "cxx.scan") scans = true;
+            // The import jobs of rule.cmake's and rule.meson's native modes,
+            // which create the imported compiles (CMAKE-002, MESON-002).
+            if (d.creates && !d.created && cmake::native::IsImport(d.job->kind)) deps.push_back(need(id));
         }
         if (scans) deps.push_back(modulesJob(name));
         build_.Add(JobSpec{"compdb", name, std::move(deps), [this, name](JobContext&) -> JobError {
@@ -7223,7 +7226,7 @@ private:
             std::vector<std::pair<std::size_t, std::string>> compiles;
             for (const auto& id : declaredOf(name)) {
                 const Declared& d = declared_.at(id);
-                if (d.job->kind == "cxx.compile") compiles.emplace_back(d.index, id);
+                if (d.job->kind == "cxx.compile" || compdbEdge(*d.job)) compiles.emplace_back(d.index, id);
             }
             std::sort(compiles.begin(), compiles.end());
             auto& list = compdbCompiles_[name];
@@ -7233,6 +7236,14 @@ private:
             }
             return std::nullopt;
         }});
+    }
+
+    // An imported job whose edge has deps = gcc and a depfile: a compile
+    // (IDE-002 rule 2).
+    static bool compdbEdge(const dsl::DeclaredJob& job) {
+        if (!cmake::native::IsEdge(job.kind)) return false;
+        auto it = job.fields.find("depfile");
+        return it != job.fields.end() && !it->second.Plain().empty();
     }
 
     // Whether the job produces the toolchain artifact of a toolchain from a
