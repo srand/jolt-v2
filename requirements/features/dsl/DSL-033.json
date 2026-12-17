@@ -18,7 +18,7 @@
     "jolt inspect (ENGINE-009) prints none as none, and with --json as the JSON value null (contracts/inspect.schema.json). Where a task instance is printed with its params and their values (ENGINE-002 rule 14, ENGINE-004 rule 11), a param that is none at its default is left out like any param at its default, and one bound to none where its default is a value is written with the value none, as in lib+pch=none.",
     "jolt fmt (DSL-017) writes an optional type with the ? directly after the type, with no space (path?), the literal as none and the operator ?? with one space on each side, as it writes the other binary operators (DSL-017 rule 6). The language server (IDE-001) offers none in completion where an optional value is expected, shows T? in the hover of a param or let, and marks the errors of rules 1 to 5 at their locations.",
     "The params cxx.pch and cxx.c_pch (CXX-016) and cxx.manifest (CXX-017) are of type path? with the default none, and SBOM-001's license is of type string? with the default none. Params of existing requirements that use a sentinel for no value, such as cxx.name = \"\" (CXX-002) or embed header names, keep their types: this requirement changes none of them.",
-    "A job written in Python (DSL-025) gets an optional value that is none as Python's None: a param that is none is in params with the value None, so that a script reads params.pch and tests it with is None."
+    "A job written in Python (DSL-025) gets an optional value that is none as Python's None: a param that is none is in params with the value None, so that a script reads it, as a global or as jolt.params.pch, and tests it with is None."
   ],
   "invariants": [
     "IDENT-INV-001"

@@ -83,7 +83,7 @@ Feature: Declare optional values with T? types and the literal none
 
   @DSL-033-S13
   Scenario: A Python job gets none as None
-    Given a workspace rule "gen" with "param header: string? = none" whose job runs python { print(params.header is None) }
+    Given a workspace rule "gen" with "param header: string? = none" whose job runs python { print(header is None) }
     And the task "t" uses rule.gen without setting gen.header
     When the user runs "jolt build t"
     Then the job prints "True"
