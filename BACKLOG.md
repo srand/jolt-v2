@@ -73,3 +73,14 @@ nix-shell: 0.49 s.
   caps.secret (SANDBOX-007), the fingerprint covering the public
   certificate; notarization and cosign later. Delayed by the user
   2026-12-15.
+- **Vulnerability scanning (SBOM-002, GO-004).** Scan the SBOM of
+  SBOM-001 with osv-scanner or grype, covering every ecosystem and the
+  C/C++ downloads, in two modes: against a vulnerability database pinned
+  like any download (offline, cached, reproducible; updating it is a pin
+  bump) and fresh (never cached, caps.network, live database, like
+  oci.push, for nightly CI). A severity threshold that fails the build, an
+  ignore list with reasons and expiry dates, SARIF and JUnit reports and
+  findings in the ENGINE-015 report. Plus rule.go.vulncheck, whose call
+  graph analysis reports only reachable vulnerabilities. Secret scanning
+  (gitleaks) and SAST (semgrep) as rule.lint presets. Parked by the user
+  2026-12-15.

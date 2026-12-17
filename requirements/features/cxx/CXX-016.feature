@@ -10,7 +10,7 @@ Feature: Compile a task's C and C++ sources with a precompiled header named by c
       task core {
         use rule.cxx.library
         cxx.sources = ["src/a.cpp", "src/b.cpp"]
-        cxx.pch = ["src/pch.hpp"]
+        cxx.pch = "src/pch.hpp"
       }
       """
     And "src/pch.hpp" includes <vector> and "config.hpp", and neither source includes "pch.hpp"
@@ -42,7 +42,7 @@ Feature: Compile a task's C and C++ sources with a precompiled header named by c
 
   @CXX-016-S05
   Scenario: C compiles use cxx.c_pch and not cxx.pch
-    Given "core" also has the source "src/util.c" and sets cxx.c_pch = ["src/pch.h"]
+    Given "core" also has the source "src/util.c" and sets cxx.c_pch = "src/pch.h"
     When the user runs "jolt build core"
     Then there are two cxx.pch jobs, one with -x c++-header for "src/pch.hpp" and one with -x c-header for "src/pch.h", and the compile of "src/util.c" gets -include <the second's output directory>/pch.h and nothing of "pch.hpp"
 
@@ -67,10 +67,10 @@ Feature: Compile a task's C and C++ sources with a precompiled header named by c
     Then the build fails with an evaluation error naming "core", cxx.pch and cxx.modules
 
   @CXX-016-S09
-  Scenario: Two precompiled headers for one language are an error
-    Given "core" sets cxx.pch = ["src/pch.hpp", "src/more.hpp"]
+  Scenario: none clears a precompiled header a preset gave
+    Given the preset "fast" sets cxx.pch = "src/pch.hpp" and "core" uses preset.fast and sets cxx.pch = none
     When the user runs "jolt build core"
-    Then the build fails with an evaluation error naming "core", cxx.pch, "src/pch.hpp" and "src/more.hpp"
+    Then there is no cxx.pch job and the compiles of a.cpp and b.cpp get no -include of "pch.hpp"
 
   @CXX-016-S10
   Scenario: The compilation database force-includes the header instead of the precompiled header
