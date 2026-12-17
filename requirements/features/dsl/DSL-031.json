@@ -1,0 +1,52 @@
+{
+  "id": "DSL-031",
+  "title": "Declare one job per file that an earlier job of the rule writes into an output directory, with outputs(\"<dir>/<pattern>\")",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "A rule author can split work whose parts are known only once a program has run, such as a test framework's suites, into one job per part, as the builtin googletest.list does, with every created job written, checked and fingerprinted like any job of the recipe language.",
+  "preconditions": [],
+  "rules": [
+    "outputs(<pattern>) with a pattern that holds * or ** and starts with an output directory of a job of the same rule and task instance (DSL-008 rule 25), such as outputs(\"suites/*.txt\"), returns, sorted by path, the files that job wrote below that directory whose path matches the pattern, with * matching within one path segment and ** across segments, as glob does (DSL-003). The job that writes the directory is the creating job (ADR-0004). outputs(<ext>) and outputs(<dir>/) without * or ** mean what they mean today (DSL-008 rule 21).",
+    "outputs(<pattern>) with * or ** may appear only as the list of a for each in a rule's body: for each f in outputs(\"suites/*.txt\") { ... }. Anywhere else it is an evaluation error naming the location. A pattern with * or ** that doesn't start with an output directory of a job of the same rule, such as outputs(\"*.txt\"), is an evaluation error naming the pattern and saying it must start with an output directory: so that the files come from one job, and a created job's outputs never feed the for each that creates it. Its result is not an influence of the rule's other jobs.",
+    "The body of such a for each is evaluated once the creating job has succeeded, once per file, with the loop variable bound to the file's path as an output of the creating job: a path that a created job may declare in its inputs and pass to its command, like any job's output (DSL-008 rule 24). It may contain job blocks, let (DSL-029), switch (DSL-013) and for each over a list known at evaluation, and may read the rule's params, deps and the loop variable. A param, tool, use, export or provide line, or a for each over outputs(<pattern>) with * or **, in it is an evaluation error naming the location.",
+    "A created job names its outputs after its file with the members every path has (DSL-002): f.stem is \"Parser\" for \"suites/Parser.txt\", and f.name, f.ext and f.dir as for any path a job produces.",
+    "A created job is an ordinary job of the task instance: its fields are type-checked when its body is evaluated, it runs in the sandbox with the inputs, host programs and tools the rule grants, and it has keep_going and after_failure as any job (ENGINE-018). Its fingerprint (IDENT-001) covers the rule, the location of its job block, its loop variable's path and every field, and its inputs by content, so that the content of its file counts when the file is among its inputs.",
+    "When the creating job is found in the cache, its jobs are created from its artifact's list of files without running it (ADR-0004); the client needs only the file names, not their content, to create them, also when the creating job ran on a worker. A created job found in the cache isn't run again: when one file of the listing changes, only the job created from it runs again.",
+    "When the creating job fails, or is cancelled, no job is created from it. An error in the body (a type error, a missing field) fails the build with the error naming the location in the rule, the creating job and the file being evaluated.",
+    "A file name below <dir> may hold only the characters A-Z, a-z, 0-9, '.', '_', '-', '+' and '/' between segments, no segment may be '.' or '..', and the path may be at most 255 bytes; a creating job that writes another name fails, naming the file. A creating job whose output directory holds more than 10000 files that a for each's pattern matches fails with an error naming it, the count and the limit.",
+    "Two jobs of a task instance, declared or created, that declare the same output fail the build with an error naming the output and both jobs' locations, as for declared jobs.",
+    "outputs(<ext>) in a declared job's field, an export block or a provide line also covers the outputs of the rule's created jobs: a job that reads them waits for the creating jobs and for the created jobs whose outputs it reads, and its fingerprint covers their contents. A task's artifacts and provided values hold the created jobs' outputs, as they do the builtin creating jobs' (CXX-008).",
+    "Workspace creating jobs count as creating jobs wherever builtin ones do: jolt build <task>:<output> of a created job's output (ENGINE-010 rules 6 and 17), jolt inspect -v listing created jobs that the local cache can create (ENGINE-009 rule 16), and the completion of jobs' outputs (CLI-001 rule 9)."
+  ],
+  "invariants": [
+    "IDENT-INV-001",
+    "ENGINE-INV-001",
+    "CACHE-INV-002"
+  ],
+  "scenarios": [
+    "DSL-031-S01",
+    "DSL-031-S02",
+    "DSL-031-S03",
+    "DSL-031-S04",
+    "DSL-031-S05",
+    "DSL-031-S06",
+    "DSL-031-S07",
+    "DSL-031-S08",
+    "DSL-031-S09",
+    "DSL-031-S10",
+    "DSL-031-S11"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0004"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ],
+    "notes": "Amends ENGINE-009 rule 16, ENGINE-010 rules 6 and 17 and CLI-001 rule 9 by reference (rule 11): their lists of creating job kinds extend to workspace creating jobs. examples/catch2 switches from fixed shards (ENGINE-018) to one job per Catch2 test suite, listed by a creating job and run with Catch2's --input-file. The user's design, 2026-12-15: the listing job writes one file per suite, matched to create the run jobs."
+  },
+  "open_questions": []
+}
