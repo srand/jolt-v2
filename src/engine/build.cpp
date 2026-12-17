@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <exception>
+#include <utility>
 
 namespace jolt::engine {
 
@@ -60,13 +61,19 @@ JobId Build::targetLocked(JobId id) const {
     return id;
 }
 
+// Calls only the added job's own skipped callback, if it was added as
+// cancelled: never another job's, which the caller may hold a lock of
+// (the session adds an instantiate job under its own lock, and a parse
+// job's skipped callback takes that lock). The other jobs' callbacks are
+// called by the call that cancelled them (settle, stopped, Run).
 JobId Build::Add(JobSpec spec) {
-    JobId id = addJob(std::move(spec));
-    runSkipped();
+    std::function<void()> skipped;
+    JobId id = addJob(std::move(spec), skipped);
+    if (skipped) skipped();
     return id;
 }
 
-JobId Build::addJob(JobSpec spec) {
+JobId Build::addJob(JobSpec spec, std::function<void()>& skipped) {
     std::lock_guard lock(mu_);
     auto job = std::make_unique<Job>();
     JobId id = jobs_.size();
@@ -88,7 +95,9 @@ JobId Build::addJob(JobSpec spec) {
     job->spec = std::move(spec);
     jobs_.push_back(std::move(job));
     if (doomed) {
-        cancelLocked(id);
+        // It has no dependents yet: only it is cancelled.
+        jobs_[id]->info.state = State::cancelled;
+        skipped = std::exchange(jobs_[id]->spec.skipped, nullptr);
     } else if (jobs_[id]->waiting == 0) {
         readyLocked(*jobs_[id]);
         startReadyLocked();

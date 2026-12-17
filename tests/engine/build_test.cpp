@@ -7,6 +7,7 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <chrono>
 #include <string>
 
 using namespace jolt::engine;
@@ -620,6 +621,50 @@ TEST(ENGINE003, FailIsIgnoredForAJobTheStopCancelled) {
     Report r = b.Run();
     EXPECT_FALSE(failedNow);
     EXPECT_EQ(stateOf(b, "lookup"), State::cancelled);
+    ASSERT_EQ(r.failed.size(), 1u);
+    EXPECT_EQ(r.failed[0].name, "compile");
+}
+
+// A running job adds a job while holding a lock of the build's owner, as
+// the session adds an instantiate job under its own lock, right after a
+// failure cancelled a job whose skipped callback takes that lock, as a
+// parse job's does: Add calls only the added job's skipped callback, never
+// the other job's, which deadlocked the build (DSL-028's test of a
+// statement an override can't hold hung).
+TEST(ENGINE003, AddCallsNoOtherJobsSkippedCallback) {
+    std::atomic<bool> running{false}, waiting{false}, added{false}, holding{false}, underLock{false};
+    std::atomic<int> skipped{0};
+    Build b(Options{.keep_going = false, .on_stop = {}, .on_finish = [&](const JobInfo& j, std::chrono::steady_clock::duration) {
+        // compile has failed and cancelled parse, whose skipped callback is
+        // called only after this returns.
+        if (j.name == "compile") {
+            while (!added.load()) sleepMs(1);
+        }
+    }});
+    b.Add(job("request", [&](JobContext& ctx) {
+        running = true;
+        while (!ctx.build().Stopped()) sleepMs(1);
+        holding = true;
+        ctx.build().Add(job("instantiate"));
+        holding = false;
+        added = true;
+        return JobError{};
+    }));
+    JobId compile = b.Add(job("compile", [&](JobContext&) {
+        while (!running.load() || !waiting.load()) sleepMs(1);
+        return JobError{"a.cpp:3: expected ';'"};
+    }));
+    // Waiting for compile when it fails.
+    b.Add(JobSpec{"parse", "lib/jolt.build", {compile}, {}, false, [&] {
+        ++skipped;
+        if (holding.load()) underLock = true;
+    }});
+    waiting = true;
+    Report r = b.Run();
+    EXPECT_EQ(skipped.load(), 1);
+    EXPECT_FALSE(underLock.load()) << "Add called the skipped callback of another job";
+    EXPECT_EQ(stateOf(b, "instantiate"), State::cancelled);
+    EXPECT_EQ(stateOf(b, "lib/jolt.build"), State::cancelled);
     ASSERT_EQ(r.failed.size(), 1u);
     EXPECT_EQ(r.failed[0].name, "compile");
 }

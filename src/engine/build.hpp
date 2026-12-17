@@ -126,7 +126,9 @@ public:
     // Adds a job; from outside the build before Run, or from a running job.
     // A job added after the build has stopped scheduling is added as
     // cancelled and never runs (ENGINE-003 rules 8 and 14), one that
-    // runs_after_stop too.
+    // runs_after_stop too, and its skipped callback is called before Add
+    // returns. Add calls no other job's skipped callback: it may be called
+    // while the caller holds a lock that such a callback takes.
     JobId Add(JobSpec spec);
 
     // Runs jobs until no job is running and none can become ready, and
@@ -190,7 +192,7 @@ private:
     // be called outside the lock (runSkipped).
     std::vector<std::function<void()>> skipped_;
 
-    JobId addJob(JobSpec spec);  // Add, but for its skipped callbacks
+    JobId addJob(JobSpec spec, std::function<void()>& skipped);  // Add; skipped: its own callback, if added as cancelled
     Report runJobs();             // Run, but for its skipped callbacks
     void readyLocked(Job& job);
     void startReadyLocked();
