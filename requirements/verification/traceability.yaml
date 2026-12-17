@@ -398,6 +398,12 @@ requirements:
         ref: tests/acceptance/inspect_test.cpp#InspectTest.DSL004
       - kind: unit
         ref: tests/cli/main_test.cpp#CLI.DSL004
+      - kind: acceptance
+        ref: tests/acceptance/session_test.cpp#DSL004Test.S25_AValueOutsideTheAllowedValuesInARequiresEntryIsAnErrorAtThatValue
+      - kind: unit
+        ref: tests/lsp/server_test.cpp#DSL004.S25_AValueOutsideTheAllowedValuesInARequiresEntryIsShownAtThatValue
+      - kind: acceptance
+        ref: tests/acceptance/needed_test.cpp#NeededTest.DSL004_S24_TheJobThatChecksDIsNamedAfterTheOptions
   # DIST-003: the trees, the push, staging and placement are built and
   # tested without the network (an in-memory store, simulated workers).
   # dist::ObjectStore is backed by the shared cache's ObjectStore service
@@ -645,6 +651,8 @@ requirements:
         ref: tests/acceptance/protobuf_test.cpp#ProtobufTest.PROTO001_S07_ImportsThroughADependencysDependency
       - kind: unit
         ref: tests/dsl/exports_test.cpp#DSL009
+      - kind: unit
+        ref: tests/dsl/exports_test.cpp#DSL009.S20_AnExportBlockReadingAnAddressThatOnlyFileBlocksAssignIsAnError
   - id: DSL-014
     implementation:
       - src/dsl/rules.hpp
@@ -2010,6 +2018,8 @@ requirements:
       # Rule 4: flags, cflags, cxxflags, asflags and candidates per_file.
       - kind: acceptance
         ref: tests/acceptance/perfile_test.cpp#PerFileTest.DSL012_TheBuiltinCxxRulesDeclareTheirFlagListsAndCandidatesPerFile
+      - kind: acceptance
+        ref: tests/acceptance/perfile_test.cpp#PerFileTest.DSL012_S15_AnInheritedFileBlocksPatternMatchesTheDerivedTasksSources
   - id: DSL-013
     implementation:
       - src/dsl/eval.hpp

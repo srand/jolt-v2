@@ -602,7 +602,10 @@ std::variant<BoundParams, Error> BindParams(const TaskDef& t, const std::vector<
             if (p.allowed && std::find(p.allowed->items.begin(), p.allowed->items.end(), v) == p.allowed->items.end()) {
                 std::string list;
                 for (const auto& a : p.allowed->items) list += (list.empty() ? "" : ", ") + std::format("\"{}\"", valueText(a));
-                throw Fail{Error{t.file, p.pos,
+                // At the value a requires entry gives; a request's or a
+                // default's at the declaration (DSL-004 rule 7).
+                bool here = b && !b->where.empty();
+                throw Fail{Error{here ? b->where : t.file, here ? b->value_pos.value_or(b->pos) : p.pos,
                                  std::format("the parameter \"{}\" can't be \"{}\"; its allowed values are {}", p.name, valueText(v), list)}};
             }
             out.emplace_back(p.name, std::move(v));
@@ -755,7 +758,7 @@ private:
         }
         if (cur->kind == Expr::Kind::binding) {
             for (const auto& en : cur->entries) {
-                d.bindings.push_back(Binding{en.key, evalOrThrow(*en.value, scope_, ctx_), ctx_.file, en.pos, ctx_.path_dir});
+                d.bindings.push_back(Binding{en.key, evalOrThrow(*en.value, scope_, ctx_), ctx_.file, en.pos, ctx_.path_dir, en.value->pos});
             }
             cur = cur->args[0].get();
         }

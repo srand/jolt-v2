@@ -793,18 +793,22 @@ TEST_F(NeededTest, ENGINE006_S39_AJobsNameShowsOnlyTheParametersBoundToValuesOth
     id.erase(id.find_last_not_of('\n') + 1);
     std::string log = slurp(Join(ws, ".jolt/log", id, "jolt.log"));
     EXPECT_NE(log.find("lib:debug=true@linux-amd64-gcc job lib.a"), std::string::npos) << log;
-    EXPECT_EQ(printed.find("opt=2"), std::string::npos) << printed;
-    // The request job is named after the request as the user wrote it; no
-    // other line of jolt.log names opt=2.
-    std::string rest;
-    for (std::size_t at = 0; at < log.size();) {
-        std::size_t end = log.find('\n', at);
-        if (end == std::string::npos) end = log.size();
-        std::string line = log.substr(at, end - at);
-        if (line.find("request lib:debug=true,opt=2") == std::string::npos) rest += line + "\n";
-        at = end + 1;
-    }
-    EXPECT_EQ(rest.find("opt=2"), std::string::npos) << log;
+    // The request job is named after the request as the user typed it; no
+    // other line, of the output or of jolt.log, names opt=2.
+    EXPECT_NE(log.find("request lib:debug=true,opt=2"), std::string::npos) << log;
+    auto others = [](const std::string& text) {
+        std::string rest;
+        for (std::size_t at = 0; at < text.size();) {
+            std::size_t end = text.find('\n', at);
+            if (end == std::string::npos) end = text.size();
+            std::string line = text.substr(at, end - at);
+            if (line.find("request lib:debug=true,opt=2") == std::string::npos) rest += line + "\n";
+            at = end + 1;
+        }
+        return rest;
+    };
+    EXPECT_EQ(others(printed).find("opt=2"), std::string::npos) << printed;
+    EXPECT_EQ(others(log).find("opt=2"), std::string::npos) << log;
 }
 
 TEST_F(NeededTest, ENGINE006_S40_TwoInstancesOfATaskKeepTheirJobLogsApart) {
@@ -836,6 +840,16 @@ TEST_F(NeededTest, DSL004_S17_AValueFromDIsShownWhereValuesOtherThanTheDefaultAr
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_TRUE(IsDir(Join(ws, ".jolt/out/linux-amd64-gcc/lib+debug=true+name=x/archive")));
     EXPECT_NE(printed.find("succeeded lib:debug=true,name=x@linux-amd64-gcc job lib.a ("), std::string::npos) << printed;
+}
+
+TEST_F(NeededTest, DSL004_S24_TheJobThatChecksDIsNamedAfterTheOptions) {
+    write("net/jolt.build", "task net {\n  param opt: int = 0\n  use rule.compile\n}\n");
+    write("app/jolt.build", "task app {\n  requires = [lib, net]\n  use rule.link\n}\n");
+    defaults = {{"-d lib:debug=true", "lib:debug=true"}, {"-d net:opt=2", "net:opt=2"}};
+    verbosity = 1;
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_NE(printed.find("succeeded check -d lib:debug=true,net:opt=2 ("), std::string::npos) << printed;
 }
 
 TEST_F(NeededTest, ENGINE006_S08_ABuildsLogsAreKeptUnderJoltLog) {

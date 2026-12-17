@@ -499,6 +499,16 @@ TEST_F(DSL004Test, S03_ValueOutsideTheAllowedValuesIsAnError) {
     EXPECT_NE(errors(r).find("\"backend\" can't be \"kqueue\"; its allowed values are \"epoll\", \"iocp\""), std::string::npos) << errors(r);
 }
 
+TEST_F(DSL004Test, S25_AValueOutsideTheAllowedValuesInARequiresEntryIsAnErrorAtThatValue) {
+    write("app/jolt.build", "# The application.\ntask app {\n  # its library\n  requires = [lib { backend = \"kqueue\" }]\n}\n");
+    auto r = run({"app"});
+    EXPECT_EQ(r.exit_code, 1);
+    // Line 4, at the column of "kqueue"; not at backend's declaration.
+    EXPECT_NE(errors(r).find("app/jolt.build:4:31:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("\"backend\" can't be \"kqueue\"; its allowed values are \"epoll\", \"iocp\""), std::string::npos) << errors(r);
+    EXPECT_EQ(errors(r).find("lib/jolt.build:3:"), std::string::npos) << errors(r);
+}
+
 TEST_F(DSL004Test, S04_DuplicateTaskNamesAreAnError) {
     write("other/jolt.build", "# the same name\ntask lib {\n}\n");
     auto r = run({});

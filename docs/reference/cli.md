@@ -67,7 +67,9 @@ is instantiated. A task that doesn't exist, a parameter the task doesn't
 declare, a value of the wrong type or outside the allowed values, or the
 same parameter given two different values, is an error naming the option,
 with exit code `2`; so is an argument with `@<config>` or `:<output>`, or
-without a parameter. `jolt list` doesn't take `-d`.
+without a parameter. `jolt list` doesn't take `-d`. With `-v`, the check
+shows as the job `check -d` followed by the options' arguments, separated
+by commas: `check -d lib:debug=true,net:opt=2`.
 
 ## jolt build
 

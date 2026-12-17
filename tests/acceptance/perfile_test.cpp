@@ -769,6 +769,20 @@ TEST_F(PerFileTest, DSL012_S14_AUseBlocksPlusEqualsBuildsOnFileBlockValues) {
     EXPECT_EQ(b.find("-DX"), std::string::npos) << b;
 }
 
+// DSL-012 rule 1, DSL-019 rule 7: an inherited file block's pattern is
+// relative to the derived task's recipe directory; the values inside keep
+// the base's file, so the include path is the base's.
+TEST_F(PerFileTest, DSL012_S15_AnInheritedFileBlocksPatternMatchesTheDerivedTasksSources) {
+    write("a/jolt.build", "abstract task base {\n  use rule.cxx.executable\n  file \"src/x.cpp\" { cxx.incpaths += [\"include\"] }\n}\n");
+    write("b/jolt.build", "task d : base {\n  cxx.sources = [\"src/x.cpp\"]\n}\n");
+    write("b/src/x.cpp", "int main() { return 0; }\n");
+    auto r = run({"d"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    std::string args = compileArgs(r, "d@linux-amd64-gcc", "src/x.cpp");
+    EXPECT_NE(args.find("a/include"), std::string::npos) << args;
+    EXPECT_EQ(args.find("b/include"), std::string::npos) << args;
+}
+
 // DSL-012 rule 4: the builtin C/C++ rules declare flags, cflags, cxxflags,
 // asflags and candidates per_file too (CXX-002), each reaching only the
 // matching sources' compiles.

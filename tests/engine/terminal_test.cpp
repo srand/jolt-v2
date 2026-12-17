@@ -57,17 +57,17 @@ TEST(Terminal, ENGINE006_S29_ATransferLineHasABarThePercentageTheBytesAndTheRate
     t.done = 31'040'000;
     t.total = 141'000'000;
     t.rate = 12'000'000;
-    EXPECT_EQ(TransferLine(t), "↓ boost.src http.get boost_1_86_0.tar.gz ━━━╸─────────── 22% 31.0/141 MB 12 MB/s");
+    EXPECT_EQ(TransferLine(t), "↓ boost.src http.get boost_1_86_0.tar.gz ━━━╸─────────── 22% 31.0/141 MB 12.0 MB/s");
     t.upload = true;
     t.done = 0;
     t.rate = 0;
     EXPECT_EQ(TransferLine(t), "↑ boost.src http.get boost_1_86_0.tar.gz ─────────────── 0% 0/141 MB 0 kB/s");
     t.done = 141'000'000;
     t.rate = 1'500'000;
-    EXPECT_EQ(TransferLine(t), "↑ boost.src http.get boost_1_86_0.tar.gz ━━━━━━━━━━━━━━━ 100% 141/141 MB 1.5 MB/s");
+    EXPECT_EQ(TransferLine(t), "↑ boost.src http.get boost_1_86_0.tar.gz ━━━━━━━━━━━━━━━ 100% 141/141 MB 1.50 MB/s");
     t.done = 0;
     t.total = 0;  // nothing to move: done
-    EXPECT_EQ(TransferLine(t), "↑ boost.src http.get boost_1_86_0.tar.gz ━━━━━━━━━━━━━━━ 100% 0/0 kB 1.5 MB/s");
+    EXPECT_EQ(TransferLine(t), "↑ boost.src http.get boost_1_86_0.tar.gz ━━━━━━━━━━━━━━━ 100% 0/0 kB 1.50 MB/s");
 }
 
 TEST(Terminal, ENGINE006_ATransferWithoutATotalHasTheBytesAndTheRateOnly) {

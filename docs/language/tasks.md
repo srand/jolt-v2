@@ -64,7 +64,9 @@ The form is `param <name>: <type>`, then optionally `in [...]` with the
 allowed values, then optionally `= <default>`. A parameter without a
 default must be bound; building the task without binding it is an error
 naming the task and the parameter. A value outside the allowed values is
-an error naming the parameter, the value and the allowed values.
+an error naming the parameter, the value and the allowed values. Given in a
+`requires` entry, as `requires = [lib { backend = "kqueue" }]`, the error
+is at that value, in the recipe that requires the task.
 
 The task's body reads a parameter by its name, in expressions, in
 interpolation (`${backend}`) and as the subject of a

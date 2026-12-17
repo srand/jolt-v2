@@ -126,16 +126,12 @@ Unit unitOf(double bytes) {
     return {1e9, "GB"};
 }
 
-// A rate: three significant digits, without trailing zeros, as "12 MB/s".
+// A rate: three significant digits, as sizes are, as "12.0 MB/s"
+// (ENGINE-006 rule 26).
 std::string rateText(double rate) {
     rate = std::max(0.0, rate);
     Unit u = unitOf(rate);
-    std::string n = threeDigits(rate / u.divisor);
-    if (n.find('.') != std::string::npos) {
-        while (n.ends_with('0')) n.pop_back();
-        if (n.ends_with('.')) n.pop_back();
-    }
-    return std::format("{} {}/s", n, u.name);
+    return std::format("{} {}/s", threeDigits(rate / u.divisor), u.name);
 }
 
 // A bar 15 characters wide, frac of it done: "━━━╸───────────".

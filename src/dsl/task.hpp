@@ -230,6 +230,9 @@ struct Binding {
     // The directory a relative path in a binding in requires resolves
     // against, if not where's: the component's for one in a class (DSL-010).
     std::optional<std::string> path_dir{};
+    // Where the value of a binding in requires starts, for an error about
+    // the value itself, as one outside the allowed values (DSL-004 rule 7).
+    std::optional<Pos> value_pos{};
 };
 
 using BoundParams = std::vector<std::pair<std::string, Value>>;  // in declaration order

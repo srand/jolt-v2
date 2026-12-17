@@ -144,6 +144,24 @@ TEST(IDE001, S03_EvaluationErrorIsShownAtItsLine) {
     EXPECT_EQ((*error)["range"]["start"]["line"].AsNumber(), 3) << message;
 }
 
+// DSL-004 rule 7: a value outside the allowed values that a requires entry
+// gives is shown at that value, not at the parameter's declaration.
+TEST(DSL004, S25_AValueOutsideTheAllowedValuesInARequiresEntryIsShownAtThatValue) {
+    Workspace ws;
+    mkdirAll(filepath::Join(ws.root, "app").str());
+    writeFile(filepath::Join(ws.root, "lib", "jolt.build").str(), "task lib {\n  param debug: bool = false\n  param backend: string in [\"epoll\", \"iocp\"]\n}\n");
+    jolt::lsp::Server s;
+    auto out = s.Handle(open(ws.uri("app/jolt.build"), "# The application.\ntask app {\n  # its library\n  requires = [lib { backend = \"kqueue\" }]\n}\n"));
+    ASSERT_EQ(out.size(), 1u);
+    const auto& diags = out[0]["params"]["diagnostics"].AsArray();
+    auto error = std::find_if(diags.begin(), diags.end(), [](const Value& d) { return d["severity"].AsNumber() == 1; });
+    ASSERT_NE(error, diags.end());
+    std::string message((*error)["message"].AsString());
+    EXPECT_NE(message.find("\"backend\" can't be \"kqueue\"; its allowed values are \"epoll\", \"iocp\""), std::string::npos) << message;
+    EXPECT_EQ((*error)["range"]["start"]["line"].AsNumber(), 3) << message;
+    EXPECT_EQ((*error)["range"]["start"]["character"].AsNumber(), 30) << message;
+}
+
 TEST(IDE001, S03_ACorrectRecipeHasNoDiagnostics) {
     Workspace ws;
     jolt::lsp::Server s;

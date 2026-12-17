@@ -3310,7 +3310,7 @@ private:
         d.pos = e.pos;
         const Expr* cur = &e;
         if (cur->kind == Expr::Kind::binding) {
-            for (const auto& en : cur->entries) d.bindings.push_back(Binding{en.key, eval(*en.value, scope, file, ownDir(file)), file, en.pos, ownDir(file)});
+            for (const auto& en : cur->entries) d.bindings.push_back(Binding{en.key, eval(*en.value, scope, file, ownDir(file)), file, en.pos, ownDir(file), en.value->pos});
             cur = cur->args[0].get();
         }
         if (cur->kind == Expr::Kind::at_config) {

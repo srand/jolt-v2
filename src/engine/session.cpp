@@ -3725,8 +3725,12 @@ private:
     // Checks every -d once every recipe has been parsed, then adds the
     // requests; with an error, adds none, so no task instance is
     // instantiated (DSL-004, ENGINE-002 rule 5).
+    // The job is named after the options as given, their arguments
+    // separated by commas: check -d lib:debug=true,net:opt=2.
     void addDefaultsCheck(const std::vector<Request>& requests) {
-        build_.Add(JobSpec{"check", "-d", {}, [this, requests](JobContext&) -> JobError {
+        std::string name = "-d ";
+        for (std::size_t k = 0; k < opts_.defaults.size(); ++k) name += (k ? "," : "") + opts_.defaults[k].second;
+        build_.Add(JobSpec{"check", std::move(name), {}, [this, requests](JobContext&) -> JobError {
             {
                 std::lock_guard lock(mu_);
                 while (parsing_ > 0 || expanding_ > 0) changed_.Wait();

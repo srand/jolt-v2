@@ -325,6 +325,17 @@ TEST(DSL009, S19_AnAddressTheTaskDoesntSetReadsAsItsParamsDefaultInsideAnExpress
     EXPECT_EQ(field(e, "headers", "defines"), "[\"LIB\"]");
 }
 
+// DSL-009 rule 15: an assignment in a file block doesn't set the address
+// for an export block, so reading one only file blocks assign, and no rule
+// declares, is the error of S17.
+TEST(DSL009, S20_AnExportBlockReadingAnAddressThatOnlyFileBlocksAssignIsAnError) {
+    auto e = err(evaluateCc("task lib {\n  use rule.cc.library\n  export headers { defines += tidy.checks }\n"
+                            "  file \"src/a.cpp\" { tidy.checks = [\"x\"] }\n}\n"));
+    EXPECT_EQ(e.path, "lib/jolt.build");
+    EXPECT_EQ(e.pos.line, 3);
+    EXPECT_NE(e.message.find("tidy.checks"), std::string::npos) << e.message;
+}
+
 // DSL-009 rule 14: rules that give the address different defaults make
 // reading it inside an expression an error naming it and the location.
 TEST(DSL009, AnUnsetAddressWithDifferentDefaultsInsideAnExpressionIsAnError) {
