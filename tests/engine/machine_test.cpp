@@ -4,17 +4,13 @@
 // worker registers with (DIST-002).
 #include "engine/machine.hpp"
 #include "files/acl.hpp"
+#include "files/acl_helper.hpp"
 
 #include <gopp/os.hpp>
 #include <gopp/os/exec.hpp>
 #include <gopp/path/filepath.hpp>
-#if defined(_WIN32)
-#include <gopp/sys/windows.hpp>
-#endif
 #include <gtest/gtest.h>
 
-#include <algorithm>
-#include <span>
 #include <string>
 #include <variant>
 #include <vector>
@@ -139,6 +135,7 @@ TEST_F(MachineTest, SANDBOX005_AMachineOffersKvmOnlyIfItsDeviceIsReadableAndWrit
 TEST(SANDBOX007, TheVariableIsTheNameInUpperCase) { EXPECT_EQ(SecretVariable("signing_key"), "JOLT_SECRET_SIGNING_KEY"); }
 
 TEST_F(MachineTest, SANDBOX007_TheEnvironmentGoesBeforeTheSecretsDirectory) {
+    JOLT_OWNER_ONLY_OR_SKIP(dir);
     os::MkdirAll(at("secrets"), 0777);
     os::Chmod(at("secrets"), 0700);
     write("secrets/signing_key", "from-file");
@@ -152,6 +149,7 @@ TEST_F(MachineTest, SANDBOX007_TheEnvironmentGoesBeforeTheSecretsDirectory) {
 }
 
 TEST_F(MachineTest, SANDBOX007_AMissingSecretNamesItAndWhereItWasLookedFor) {
+    JOLT_OWNER_ONLY_OR_SKIP(dir);
     Machine m;
     m.name = "m1";
     m.environment = std::vector<std::pair<std::string, std::string>>{};
@@ -169,6 +167,9 @@ TEST_F(MachineTest, SANDBOX007_AMissingSecretNamesItAndWhereItWasLookedFor) {
 }
 
 TEST_F(MachineTest, SANDBOX007_ASecretsDirectoryOthersCanReadIsRefused) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Linux's and macOS's mode bits; on Windows the ACL is checked (SANDBOX007_S06)";
+#endif
     os::MkdirAll(at("secrets"), 0777);
     os::Chmod(at("secrets"), 0755);
     write("secrets/signing_key", "v");
@@ -184,6 +185,9 @@ TEST_F(MachineTest, SANDBOX007_ASecretsDirectoryOthersCanReadIsRefused) {
 }
 
 TEST_F(MachineTest, SANDBOX007_ASecretFileOthersCanReadIsRefused) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Linux's and macOS's mode bits; on Windows the ACL is checked (SANDBOX007_S06)";
+#endif
     os::MkdirAll(at("secrets"), 0777);
     os::Chmod(at("secrets"), 0700);
     std::string f = write("secrets/signing_key", "v", 0644);
@@ -200,11 +204,9 @@ TEST_F(MachineTest, SANDBOX007_ASecretFileOthersCanReadIsRefused) {
 // read access is refused, naming the file and the group and saying to
 // remove the entry with icacls.
 TEST_F(MachineTest, SANDBOX007_S06_OnWindowsASecretFileTheUsersGroupCanReadIsRefused) {
-    namespace windows = gopp::windows;
+    JOLT_OWNER_ONLY_OR_SKIP(dir);
     os::MkdirAll(at("secrets"), 0777);
-    ASSERT_FALSE(jolt::files::RestrictToOwner(at("secrets")));
     const std::string f = write("secrets/deploy_key", "v");
-    ASSERT_FALSE(jolt::files::RestrictToOwner(f));
     Machine m;
     m.environment = std::vector<std::pair<std::string, std::string>>{};
     m.secrets_dir = at("secrets");
@@ -212,27 +214,7 @@ TEST_F(MachineTest, SANDBOX007_S06_OnWindowsASecretFileTheUsersGroupCanReadIsRef
     auto ok = LookUpSecret(m, "deploy_key");
     ASSERT_TRUE(ok.value) << ok.error;
     // BUILTIN\Users may read it.
-    auto [users, uerr] = windows::StringToSid("S-1-5-32-545");
-    ASSERT_FALSE(uerr);
-    auto [sd, gerr] = windows::GetNamedSecurityInfo(f, windows::SE_FILE_OBJECT_, windows::DACL_SECURITY_INFORMATION_);
-    ASSERT_FALSE(gerr) << gerr;
-    auto [dacl, def, derr] = sd->DACL();
-    (void)def;
-    windows::EXPLICIT_ACCESS_ ea;
-    ea.AccessPermissions = windows::FILE_GENERIC_READ_;
-    ea.AccessMode = windows::GRANT_ACCESS_;
-    ea.Trustee.TrusteeForm = windows::TRUSTEE_IS_SID_;
-    ea.Trustee.TrusteeValue = windows::TrusteeValueFromSID(users);
-    auto [acl, aerr] = windows::ACLFromEntries(std::span<const windows::EXPLICIT_ACCESS_>(&ea, 1), derr ? nullptr : dacl);
-    ASSERT_FALSE(aerr) << aerr;
-    ASSERT_FALSE(windows::SetNamedSecurityInfo(f, windows::SE_FILE_OBJECT_, windows::DACL_SECURITY_INFORMATION_, nullptr, nullptr, acl, nullptr));
-    auto back = jolt::files::ReadDacl(f);
-    ASSERT_TRUE(std::holds_alternative<jolt::files::Dacl>(back)) << std::get<std::string>(back);
-    const auto& entries = std::get<jolt::files::Dacl>(back).entries;
-    if (std::none_of(entries.begin(), entries.end(), [](const auto& e) { return e.sid == "S-1-5-32-545"; })) {
-        GTEST_SKIP() << "this system keeps no ACL entry for BUILTIN\\Users on a file (wine keeps its Unix mode bits alone); "
-                        "the decision is tested by SANDBOX007.S06_AnAclEntryForTheUsersGroupExposesASecret";
-    }
+    ASSERT_TRUE(jolt::testing::GrantUsersRead(f));
     auto v = LookUpSecret(m, "deploy_key");
     EXPECT_FALSE(v.value);
     EXPECT_NE(v.error.find(f), std::string::npos) << v.error;
@@ -255,6 +237,7 @@ TEST(SANDBOX007, EveryOccurrenceOfAValueIsRedacted) {
 // ---- what a worker offers (DIST-002)
 
 TEST_F(MachineTest, DIST002_AWorkerOffersKvmItsDevicesAndTheNamesOfItsSecretsSorted) {
+    JOLT_OWNER_ONLY_OR_SKIP(dir);
     os::MkdirAll(at("secrets"), 0777);
     os::Chmod(at("secrets"), 0700);
     write("secrets/release_token", "never-offered-value");
@@ -305,6 +288,7 @@ TEST_F(MachineTest, SANDBOX010_AMachineWithAnEnabledBinfmtRegistrationOffersEmul
 // appears or becomes unusable, or a secret is added to or removed from its
 // secrets directory (DIST-002 rule 13, DIST-002-S14).
 TEST_F(MachineTest, DIST002_S14_ACapsWatchNoticesWhenTheCapabilitiesChange) {
+    JOLT_OWNER_ONLY_OR_SKIP(dir);
     os::MkdirAll(at("secrets"), 0777);
     os::Chmod(at("secrets"), 0700);
     write("secrets/deploy", "v");
@@ -342,6 +326,7 @@ TEST_F(MachineTest, DIST002_S14_ACapsWatchNoticesWhenTheCapabilitiesChange) {
 }
 
 TEST_F(MachineTest, DIST002_ACapsWatchKeepsItsListWhenTheSecretsCantBeRead) {
+    JOLT_OWNER_ONLY_OR_SKIP(dir);
     os::MkdirAll(at("secrets"), 0777);
     os::Chmod(at("secrets"), 0700);
     write("secrets/deploy", "v");

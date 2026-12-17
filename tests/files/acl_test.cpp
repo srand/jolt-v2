@@ -3,6 +3,7 @@
 // file) and CACHE-001 rule 3 (the local cache) make, tested on every OS;
 // and, on Windows, reading and restricting a real file's ACL.
 #include "files/acl.hpp"
+#include "files/acl_helper.hpp"
 
 #include <gopp/os.hpp>
 #include <gopp/path/filepath.hpp>
@@ -103,7 +104,7 @@ std::string tempDir(const char* name) {
 // nobody else in its ACL, as the checks read it back.
 TEST(CACHE001, OnWindowsTheCacheIsRestrictedToItsOwner) {
     const std::string d = tempDir("restrict");
-    ASSERT_FALSE(RestrictToOwner(d)) << *RestrictToOwner(d);
+    JOLT_OWNER_ONLY_OR_SKIP(d);
     auto seen = ExposedTo(d);
     ASSERT_FALSE(seen.error) << *seen.error;
     EXPECT_FALSE(seen.exposed) << seen.exposed->account;

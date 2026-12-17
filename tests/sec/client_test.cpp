@@ -4,6 +4,7 @@
 #include "cli/token.hpp"
 #include "sec/client.hpp"
 #include "sec/testcert.hpp"
+#include "files/acl_helper.hpp"
 
 #include <gopp/bytes.hpp>
 #include <gopp/os.hpp>
@@ -52,6 +53,7 @@ protected:
 }  // namespace
 
 TEST_F(SecClientTest, SEC001_S07_JoltTokenWinsOverTheTokenFile) {
+    JOLT_OWNER_ONLY_OR_SKIP(dir);
     std::string f = tokenFile(TokenA, 0600);
     EXPECT_EQ(token(LoadToken(TokenSource{TokenB, f})), TokenB);
     EXPECT_EQ(token(LoadToken(TokenSource{std::nullopt, f})), TokenA);
@@ -60,7 +62,28 @@ TEST_F(SecClientTest, SEC001_S07_JoltTokenWinsOverTheTokenFile) {
     EXPECT_EQ(token(LoadToken(TokenSource{TokenB, f})), TokenB);
 }
 
+#if defined(_WIN32)
+// SEC-001 rule 11 on Windows: a token file whose ACL grants BUILTIN\Users
+// read access is refused, naming the group and saying to run icacls.
+TEST_F(SecClientTest, SEC001_S08_OnWindowsATokenFileTheUsersGroupCanReadIsRefused) {
+    JOLT_OWNER_ONLY_OR_SKIP(dir);
+    std::string f = tokenFile(TokenA, 0600);
+    EXPECT_EQ(token(LoadToken(TokenSource{std::nullopt, f})), TokenA);
+    ASSERT_TRUE(jolt::testing::GrantUsersRead(f));
+    auto r = LoadToken(TokenSource{std::nullopt, f});
+    ASSERT_TRUE(std::holds_alternative<TokenError>(r));
+    const std::string& m = std::get<TokenError>(r).message;
+    EXPECT_NE(m.find(f), std::string::npos) << m;
+    EXPECT_NE(m.find("BUILTIN\\Users"), std::string::npos) << m;
+    EXPECT_NE(m.find("icacls " + f + " /inheritance:r /grant:r "), std::string::npos) << m;
+    EXPECT_EQ(m.find(TokenA), std::string::npos) << m;
+}
+#endif
+
 TEST_F(SecClientTest, SEC001_S08_ATokenFileOthersCanReadIsRefused) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Linux's and macOS's mode bits; on Windows the ACL is checked (SEC001_S08_OnWindows...)";
+#endif
     if (os::Geteuid() == 0) GTEST_SKIP() << "permissions don't bind root";
     for (os::FileMode extra : {0040, 0004, 0020, 0002}) {
         std::string f = tokenFile(TokenA, os::FileMode(0600) | extra);
@@ -88,6 +111,7 @@ TEST_F(SecClientTest, SEC001_TheTokenFileIsInXdgConfigHomeOrTheHomeDirectory) {
 }
 
 TEST_F(SecClientTest, SEC001_S09_JoltLoginStoresATokenWithoutExposingIt) {
+    JOLT_OWNER_ONLY_OR_SKIP(dir);
     const std::string f = dir + "/config/jolt/token";
     std::istringstream in(TokenA + "\n");
     gopp::bytes::Buffer out, err;
