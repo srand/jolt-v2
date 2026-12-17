@@ -158,10 +158,20 @@ fails with an error naming the missing facility and how to enable it.
 - Each job runs with an AppContainer token in a job object that has
   `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, CPU affinity set to the CPUs given,
   and `NUMBER_OF_PROCESSORS` set to their count.
-- The output, temp and home directories, and a staging directory that holds
-  copies of the inputs and dependency artifacts, are given an ACL entry for
-  the job's AppContainer SID. Workspace files are copied, never re-ACLed,
-  using block cloning where the volume supports it.
+- The job's AppContainer SID gets temporary ACL entries, in place: read and
+  execute on each read-only mount (the workspace inputs at their real
+  paths, as SANDBOX-001 rule 18 requires, the job's copies of its dependency
+  artifacts and tools, the toolchain, host programs), inherited below a
+  directory; write on the output, temp and home directories; only the
+  right to enter on the working directory. A path that ALL APPLICATION
+  PACKAGES may read gets none. The entries are removed when the command
+  ends. A DACL is read, changed and written under a lock (in-process and
+  among processes), so that concurrent jobs keep each other's entries.
+  (Amended 2026-12-13: workspace inputs were to be copied, never re-ACLed;
+  copies would move them off their real paths.)
+- Dependency artifacts and tools' files are copied per job, not
+  hard-linked, as a hard link shares the cache file's ACL (SANDBOX-001
+  rule 17); block cloning is to be used where the volume supports it.
 - The time limit sends CTRL_BREAK_EVENT, then terminates the job object
   10 s later.
 
