@@ -1,0 +1,50 @@
+{
+  "id": "JAVA-004",
+  "title": "Run Java tests on the JUnit Platform with rule.java.test, in one job or one job per test class, and publish a JUnit report",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "Developers who write Java run their JUnit tests in Jolt's sandbox, cached while their inputs are unchanged and spread over CPUs and workers per test class if they want, with one JUnit report like the other test rules.",
+  "preconditions": [
+    "A task uses rule.java.test (DSL-008), and its configuration names a java toolchain whose lock holds org.junit.platform:junit-platform-console-standalone (JAVA-001)."
+  ],
+  "rules": [
+    "rule.java.test is a builtin rule shipped with Jolt, in the family java (DSL-008). It declares the params sources, resources, resource_root, maven, processors, release, javacopts and name of rule.java.library (JAVA-003 rule 1), for the test classes; jvm_flags (list<string>, default []); filter (string, default \"\"), a regular expression of fully qualified class names, the console launcher's --include-classname; tags (string, default \"\"), a JUnit tag expression, its --include-tag; and parallel (bool, default false). A task can forward filter, tags and parallel from the command line, as with rule.googletest.run (CXX-007 rule 5, CXX-008).",
+    "Its java.compile job compiles the test classes into a jar as JAVA-003 rules 2 and 4 say, with the jar of the lock's entry for org.junit.platform:junit-platform-console-standalone on the class path too, so that the test sources can use the JUnit Jupiter and JUnit 4 APIs it holds. Every other job of the rule runs the toolchain's java with jvm_flags and -jar on that console launcher's jar, with the test jar, its class path of JAVA-003 rule 4 and the test resources on the launcher's --class-path, in its sandbox without network. The tests may run the host programs the task grants with use host.<name> in its use block of rule.java.test (DSL-015).",
+    "With parallel = false, one job of the primitive job kind java.test runs the launcher's execute with --scan-class-path on the test jar, with filter and tags when they aren't empty, and --reports-dir to a directory in its output, where the launcher writes its JUnit XML report. With parallel = true, a job of the primitive job kind java.list runs the launcher's discover in the same way and creates (ADR-0004) one java.test job for each test class it lists, named by the class's fully qualified name, which runs execute with --select-class for that class and writes a report of its own.",
+    "A job of the primitive job kind java.report, which waits for all java.test jobs, merges their reports (one report with parallel = false) into one JUnit XML report <task>.xml, published in the task's report artifact, like rule.googletest.run's (CXX-007 rule 6). The rule also provides (DSL-008) report, that file, for the later use lines of the same task.",
+    "A java.test job whose launcher exits with a status other than 0 fails; the build's error names the task instance, the test class with parallel = true, and each failed test as <class>.<method>, as its report names them by testsuite and testcase. A run that finds no test, because filter or tags select none, succeeds with an empty report. The java.test jobs have keep_going = true and the java.report job has after_failure = true (ENGINE-018): when a java.test job fails, the task's other java.test jobs still run, and the java.report job merges the reports they wrote into the junit session artifact (ENGINE-016 rule 7); the build then fails, and the task's report artifact isn't published.",
+    "The fingerprint of a java.list job covers its test jar's job's fingerprint, the class path's, filter, tags, jvm_flags and the java toolchain's identity; that of a java.test job covers those, its test class with parallel = true, and the identities of the host programs granted to it. So a run with unchanged inputs that succeeded is found in the cache and not run again (CACHE-001), and with parallel = true, when a build in which one test class failed is repeated with the same inputs, only that class's job runs again; a failed run isn't stored (CXX-007 rule 8). jolt build --force runs them again regardless (ENGINE-007).",
+    "java.list, java.test and java.report are primitive job kinds (DSL-008), each needing 1 CPU by default, so java.test jobs run side by side as CPUs allow (ENGINE-005) and on workers in a distributed build (DIST-001); a task changes a kind's resources with resources java.test { ... } (DSL-014).",
+    "Each of these is an evaluation error naming the task and its location: a toolchain whose lock has no entry for org.junit.platform:junit-platform-console-standalone, naming the toolchain and saying to add it to the toolchain's artifacts and run jolt maven lock; an entry of a version before 1.10, which has no execute and discover commands, naming the version; and the errors of JAVA-003 rule 8.",
+    "The repository holds the example examples/java, a workspace of its own as the other examples are (examples/README.md), with a row in that README's table. Its rules define a java toolchain whose artifacts are a Maven library, such as Guava, and junit-platform-console-standalone, with its lock written by jolt maven lock; it has a library task (rule.java.library) that uses the Maven library, a program task (rule.java.executable) that requires the library task, and a test task (rule.java.test) with JUnit Jupiter tests of the library, one of them tagged. Its README.md says what each task shows, which requirements it illustrates (JAVA-001 to JAVA-004), the commands to run, among them the program's run, the test task with filter, tags and parallel from the request and jolt maven lock after a version change, and their output; and that the java.artifacts job fetches from Maven Central. jolt build in its directory, in the repository's Nix shell with network, succeeds and its tests pass."
+  ],
+  "invariants": [
+    "IDENT-INV-001",
+    "CACHE-INV-001"
+  ],
+  "scenarios": [
+    "JAVA-004-S01",
+    "JAVA-004-S02",
+    "JAVA-004-S03",
+    "JAVA-004-S04",
+    "JAVA-004-S05",
+    "JAVA-004-S06",
+    "JAVA-004-S07",
+    "JAVA-004-S08"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0004"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "integration",
+      "manual"
+    ],
+    "notes": "Tests need a JDK and the junit-platform-console-standalone jar, which shell.nix fetches by its hash (as JOLT_TEST_PYTHON_PYTEST does for pytest's wheels) and the test program's repository serves; they skip with a message without them. shell.nix needs a JDK for the example too. The manual evidence is a run of examples/java (rule 9) whose output matches its README. User's decisions 2026-12-17: JUnit Platform console launcher, with one job or one job per test class; the work includes an example. Approved 2026-12-17."
+  },
+  "open_questions": []
+}

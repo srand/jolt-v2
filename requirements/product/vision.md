@@ -159,6 +159,10 @@ First release:
     in CycloneDX or SPDX, cached and deterministic, with licenses from
     package metadata or declared with pinned license files (SBOM-001).
 34. Optional values in the recipe language: T? types and none (DSL-033).
+35. Java built by Jolt: a JDK toolchain, Maven artifacts resolved by jolt
+    maven lock into a lock file with the hash of every jar and fetched by
+    Jolt, libraries and programs compiled with javac, and JUnit tests in one
+    job or one job per class with a JUnit report (JAVA-001 to JAVA-004).
 
 ## Out of scope
 
@@ -187,7 +191,8 @@ own requirements before it is built; do not build them on speculation.
 - **Builtin rules beyond those of the first release.** For example
   Python beyond its toolchain and pytest (PYTHON-001, PYTHON-002), and
   Node.js beyond npm packages, scripts and tests (NODE-001, NODE-002,
-  NODE-003).
+  NODE-003), and Java beyond javac, jars and JUnit tests (JAVA-001 to
+  JAVA-004), such as Kotlin, Gradle or running mvn.
 - **A package library.** Prebuilt or buildable packages such as zlib, OpenSSL
   and LLVM. Loading a pinned archive of recipes (DSL-024) is in scope; the
   package recipes themselves, rewritten in the DSL, are a separate project
