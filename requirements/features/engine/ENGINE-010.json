@@ -10,20 +10,31 @@
   ],
   "rules": [
     "A request may name one job of its task instance by appending :<output>, after its parameters and its configuration: <task>[:<param>=<value>[,<param>=<value>...]][@<config>][:<output>], for example jolt build jolt.lib@linux-armv7:src/cli/main.cpp.o or jolt build lib:debug=true,opt=2@linux-amd64-gcc:src/a.o (DSL-004). A part after : that holds no = is the output.",
-    "<output> is a declared output of a job of that task instance (DSL-008), and names that job. An output that no job of the task instance declares is an error before any job runs, naming the output and the task instance (exit code 1).",
+    "<output> is an output of a job of that task instance (DSL-008), and names that job: of a job the task instance declares, or of a job that one of its creating jobs creates when it runs (rule 6). An output that no job of the task instance declares, when the task instance has no creating job, is an error before any job runs, naming the output and the task instance (exit code 1).",
     "Such a request makes that job needed (ENGINE-004) instead of the task instance's artifacts. The job and the jobs whose outputs it reads are looked up and, if they miss, run, as any needed job.",
     "The job's line and output are shown as for any executed job (ENGINE-006). A cache hit of the job itself prints a line saying so, naming the job, so that the user knows nothing ran.",
-    "Nothing is placed in .jolt/out for such a request, and .jolt/out is emptied as for any build (ENGINE-004)."
+    "Nothing is placed in .jolt/out for such a request, and .jolt/out is emptied as for any build (ENGINE-004).",
+    "When no job the task instance declares has <output> and the task instance has creating jobs, the jobs that create jobs when they run (ADR-0004), of the kinds jolt inspect names (ENGINE-009 rule 16: googletest.list, go.list, rust.list, cmake.import, meson.import and cxx.scan), every creating job of the task instance is needed: each is looked up and, if it misses, run, as any needed job, with the jobs whose outputs it reads. A creating job that a creating job creates is needed too, at any depth. Once all of them have succeeded, the created job that has <output> is needed as in rule 3; the other created jobs aren't, except those it reads (rule 3). With cxx.scan, the compile of a source is created together with the compiles of the task instance's other sources once every cxx.scan job's result is known (CXX-006), so all of them run in any case.",
+    "A job the task instance declares wins: when one of them has <output>, no creating job is needed because of the request, and none is run that the named job doesn't read.",
+    "When every creating job of the task instance has succeeded and neither a declared job nor a created job has <output>, the build fails with an error naming the output and the task instance (exit code 1). The creating jobs that ran publish their artifacts as any job that succeeds (ENGINE-004), so a second run hits them in the cache.",
+    "A creating job that fails fails the build as any job does (ENGINE-003); the output is then not reported as missing.",
+    "Rules 3 to 5 hold for a created job as for a declared one: its line and output are shown as for any executed job, its own cache hit prints the line of rule 4 naming it, and nothing is placed in .jolt/out."
   ],
   "invariants": [],
   "scenarios": [
     "ENGINE-010-S01",
     "ENGINE-010-S02",
     "ENGINE-010-S03",
-    "ENGINE-010-S04"
+    "ENGINE-010-S04",
+    "ENGINE-010-S05",
+    "ENGINE-010-S06",
+    "ENGINE-010-S07",
+    "ENGINE-010-S08",
+    "ENGINE-010-S09"
   ],
   "contracts": [],
   "decisions": [
+    "ADR-0004",
     "ADR-0011"
   ],
   "verification": {

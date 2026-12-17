@@ -1,0 +1,65 @@
+{
+  "id": "CLI-001",
+  "title": "Complete build requests in the shell: task names, parameters and their values, configurations and jobs",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "Developers type build requests with the Tab key instead of looking up task names, parameter names, allowed values, configuration names and job outputs in recipes, jolt list or jolt inspect, and get only what the request syntax (DSL-004) accepts at that point.",
+  "preconditions": [
+    "The user's shell has loaded the script that jolt completion <shell> prints, for bash, zsh, fish or PowerShell (ADR-0011).",
+    "The current directory is inside a workspace (ENGINE-001)."
+  ],
+  "rules": [
+    "jolt completion bash, zsh, fish and powershell each print a script that, loaded in that shell, completes jolt's commands and options (ADR-0011) and the build requests of this requirement. Every rule below holds in each of the four shells.",
+    "Build requests are completed where a command takes them: the arguments of jolt build, jolt clean (ENGINE-012), jolt compdb (IDE-002) and jolt inspect (ENGINE-009), and the value of -d and --default of those commands (DSL-004 rules 9 and 14). jolt inspect takes one request: once its argument is given, a further argument completes to nothing.",
+    "The workspace is the one jolt build would use from the current directory (ENGINE-001), with its included workspaces (DSL-022). Completion reads and parses the recipes and jolt.workspace files as jolt list does (ENGINE-011 rule 2); no list of tasks from an earlier completion or build is reused (ENGINE-001 rule 10).",
+    "A word with no ':' and no '@' completes to the task names that start with it: the names jolt list prints (ENGINE-011), so tasks of included workspaces, generated tasks and derived tasks, and no abstract task (DSL-019). In the value of -d, each candidate is the task name followed by ':', because -d binds a parameter (DSL-004 rule 14).",
+    "For jolt inspect, a word with no ':' and no '@' also completes to the definitions jolt inspect shows (ENGINE-009 rule 12) whose full name starts with it: rule.<name>, preset.<name>, host.<name> and syslib.<name>, builtin or defined in any workspace of the build, each name once.",
+    "After <task>: and after a ',' that follows a binding, the word completes to <param>= for each parameter the task declares (DSL-004 rule 5) that the word doesn't already bind and whose name starts with the typed text, the bindings already typed kept in front of it: lib:debug=true,o completes to lib:debug=true,opt=.",
+    "After <param>=, the word completes to the parameter's values that start with the typed text: its allowed values (DSL-004 rule 5), in the order the task declares them, if it lists them; true and false for a bool parameter that lists none; otherwise no value. A value that holds ',', ':', '@', a quote, or white space is offered quoted as DSL-004 rule 8 quotes it: with single quotes, or with double quotes if it holds a single quote.",
+    "After a '@' that follows the task name or its bindings, the word completes to the configurations that start with the typed text: those the workspace root's jolt.workspace defines (DSL-005), and host. The configurations of included workspaces (DSL-022 rule 6) and the <name>.exec platforms (DSL-005 rule 11) are not offered. The value of -d never completes a '@' (DSL-004 rule 14).",
+    "For jolt build only (ENGINE-010; jolt inspect, jolt clean, jolt compdb and -d take no job), the word completes to the jobs' outputs of the task instance the request before the colon names, in its configuration, or the default configuration (DSL-005 rule 7) when it names none: after <request>@<config>:, after a second colon (<task>:<bindings>:), and after <task>: when no parameter of the task starts with the typed text. The outputs are those of the jobs jolt inspect -v shows for that task instance (ENGINE-009 rules 8 and 16): the jobs it declares, and the jobs created from a creating job's artifact that the local cache holds; a created job's output is offered only where jolt build accepts it as a request's job (ENGINE-010). Outputs are completed one directory level at a time, as file names are: of the outputs that start with the typed text, each is offered up to and including the first '/' after the typed text, or whole if it has none there, each candidate once. With the outputs src/a.o, src/cli/main.o and liblib.a, lib@linux-amd64-gcc: completes to lib@linux-amd64-gcc:src/ and lib@linux-amd64-gcc:liblib.a, and lib@linux-amd64-gcc:src/ to lib@linux-amd64-gcc:src/a.o and lib@linux-amd64-gcc:src/cli/.",
+    "When the request before the job's colon leaves a parameter without a default unbound (DSL-004 rule 6), or its task instance can't be evaluated, no output is offered.",
+    "No space follows a candidate that the request can continue after: a task name, a <param>=, a value, a configuration and a directory of outputs (rule 9). A space follows a job's whole output, which ends the request (DSL-004 rule 8).",
+    "Each candidate replaces the whole word typed so far: in every shell, completing jolt build lib:de gives lib:debug=, never lib:lib:debug=, whatever the shell treats ':', '=' and '@' as.",
+    "In zsh, fish and PowerShell, which show a description beside each candidate, a task's description is the first line of its documentation (ENGINE-009 rule 2); a parameter's is its type, its default if it has one, and the first line of its documentation (ENGINE-009 rule 3); a configuration's is its os, arch and toolchain; a definition's of rule 5 is the first line of its documentation. A candidate without documentation has no description beyond these.",
+    "When there is nothing to offer, the shell is told so and never falls back to completing file names. This includes: the current directory isn't inside a workspace; a recipe or jolt.workspace has an error that jolt list or jolt build would report; the word names a task, parameter or configuration that doesn't exist; the value typed is outside the parameter's allowed values. Completion prints no error and no message to the terminal.",
+    "Completion never runs a job's command, never contacts the scheduler or the shared cache, and changes nothing in .jolt and nothing in the local cache, as jolt inspect (ENGINE-009 rule 15). Rules 4 to 8 instantiate no task instance and discover no toolchain."
+  ],
+  "invariants": [],
+  "scenarios": [
+    "CLI-001-S01",
+    "CLI-001-S02",
+    "CLI-001-S03",
+    "CLI-001-S04",
+    "CLI-001-S05",
+    "CLI-001-S06",
+    "CLI-001-S07",
+    "CLI-001-S08",
+    "CLI-001-S09",
+    "CLI-001-S10",
+    "CLI-001-S11",
+    "CLI-001-S12",
+    "CLI-001-S13",
+    "CLI-001-S14",
+    "CLI-001-S15",
+    "CLI-001-S16",
+    "CLI-001-S17",
+    "CLI-001-S18",
+    "CLI-001-S19",
+    "CLI-001-S20",
+    "CLI-001-S21",
+    "CLI-001-S22"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0011"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ]
+  },
+  "open_questions": []
+}
