@@ -536,3 +536,26 @@ Feature: Write rules that declare jobs and compose within a task
     And the task "pkg" requires "icons" and has use rule.pack.bundle, with no value for files
     When the task "pkg" is evaluated
     Then the job of rule.pack.bundle in "pkg" gets "icons/logo.png" as its input and in its command
+
+  @DSL-008-S63
+  Scenario: A rule param's value outside its allowed values is an error at the task's assignment
+    Given "build/rules/pack.rules" contains:
+      """
+      rule pack {
+        param level: string in ["fast", "best"] = "fast"
+        job {
+          outputs = ["out.pack"]
+          run     = ["pack", "--${level}"]
+        }
+      }
+      """
+    And line 3 of "app/jolt.build" is "  pack.level = \"max\""
+    And the task "app" has use rule.pack
+    When the task "app" is evaluated
+    Then evaluation fails with an error naming "app", the param pack.level, the value "max", the allowed values "fast" and "best", and "app/jolt.build" line 3
+
+  @DSL-008-S64
+  Scenario: A builtin rule's param is checked against its allowed values in a use block
+    Given line 4 of "lib/jolt.build" is "    std = \"c++99\"", in a use rule.cxx.library { ... } block
+    When the task "lib" is evaluated
+    Then evaluation fails with an error naming "lib", the param std, the value "c++99", the allowed values and "lib/jolt.build" line 4
