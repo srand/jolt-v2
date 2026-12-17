@@ -1,6 +1,6 @@
 // The shared cache's gRPC services (ADR-0010).
 //
-// requirements: [CACHE-002, CACHE-004, CACHE-005, DIST-005, SEC-001, DIST-001, DIST-003, IDENT-002]
+// requirements: [CACHE-002, CACHE-004, CACHE-005, DIST-005, SEC-001, DIST-001, DIST-003, IDENT-002, ENGINE-016]
 //
 // Two services share one TLS listener:
 //
@@ -127,6 +127,46 @@ service Cache {
   // (DIST-005). Batched.
   // requirements: [DIST-005]
   rpc PutNixPaths(PutNixPathsRequest) returns (PutNixPathsResponse);
+
+  // Stores the part of a session artifact that one job produced, under the
+  // build's id, the job's task instance and the artifact's name, never under
+  // a fingerprint: it is never looked up (ENGINE-016). Its files' objects
+  // must be in the store first (PutObjects), as for PutArtifact. A second
+  // part for the same key adds its files; a path that two parts give is
+  // INVALID_ARGUMENT. Needs a token that may write (SEC-001). The cache
+  // drops a build's session artifacts when the build's holds are released,
+  // and at the latest 24 hours after the upload.
+  // requirements: [ENGINE-016]
+  rpc PutSessionArtifact(PutSessionArtifactRequest) returns (PutSessionArtifactResponse);
+  // A session artifact of a build: every part its jobs uploaded so far.
+  // NOT_FOUND if none was uploaded, or the build's were dropped.
+  // requirements: [ENGINE-016]
+  rpc GetSessionArtifact(GetSessionArtifactRequest) returns (SessionArtifact);
+}
+
+// A session artifact's key: the build, the task instance (ENGINE-002) and
+// the artifact's name (ENGINE-016).
+message SessionArtifactKey {
+  bytes build_id = 1;
+  string task_instance = 2;
+  string artifact = 3;
+}
+
+message PutSessionArtifactRequest {
+  SessionArtifactKey key = 1;
+  string job = 2;                // the job's name (ENGINE-006 rule 1)
+  repeated FileEntry files = 3;  // as PutArtifactRequest.files
+}
+
+message PutSessionArtifactResponse {}
+
+message GetSessionArtifactRequest {
+  SessionArtifactKey key = 1;
+}
+
+message SessionArtifact {
+  SessionArtifactKey key = 1;
+  repeated FileEntry files = 2;  // sorted by path
 }
 
 // A Nix store path in the shared cache (DIST-005).

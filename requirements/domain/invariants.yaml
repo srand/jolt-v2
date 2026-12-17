@@ -39,9 +39,11 @@ invariants:
     verification: [unit, integration]
   - id: CACHE-INV-002
     description: >-
-      Only a job that succeeded publishes an artifact. Partial output from a
-      failed or cancelled job is never published.
-    requirements: [ENGINE-003, ENGINE-005, SANDBOX-001, SANDBOX-003, CACHE-001, CACHE-002, DIST-002, DIST-003]
+      Only a job that succeeded publishes an artifact under its fingerprint.
+      Partial output from a failed or cancelled job is never published under a
+      fingerprint; a failed job's session artifacts (ENGINE-016) are kept for
+      its build only, never looked up and never read by another job.
+    requirements: [ENGINE-003, ENGINE-005, SANDBOX-001, SANDBOX-003, CACHE-001, CACHE-002, DIST-002, DIST-003, ENGINE-016]
     verification: [unit, integration]
   - id: CACHE-INV-003
     description: >-
