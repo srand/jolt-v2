@@ -13,7 +13,7 @@
     "Each .crate file must match its checksum in Cargo.lock. A mismatch, a registry that can't be reached or answers with an error, a missing Cargo.lock, and a package without a checksum fail the job with an error naming the package, its version and the reason (both checksums for a mismatch). Nothing is published.",
     "The job publishes the artifact crates (DSL-009) with the field dir: the crates unpacked in the layout of cargo vendor, with their .cargo-checksum.json files. cargo build and cargo test jobs use it as a source replacement for crates.io with --offline --locked (RUST-001, RUST-002). rule.rust.executable and rule.rust.test also provide (DSL-008) cache, the directory of the crates, for the later use lines of the same task.",
     "The fingerprint of a rust.crates job covers the contents of Cargo.lock, and not the crate sources, which their checksums pin (IDENT-INV-001). It is found in the cache, local or shared, while Cargo.lock is unchanged.",
-    "Packages from git sources, alternative registries and path dependencies outside the workspace directory are not supported in this version: each is an error naming the package and Cargo.lock."
+    "Packages from git sources, alternative registries other than those DOWNLOAD-003 rule 4 allows and path dependencies outside the workspace directory are not supported in this version: each is an error naming the package and Cargo.lock."
   ],
   "invariants": [
     "IDENT-INV-001",

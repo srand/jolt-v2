@@ -172,7 +172,11 @@ redeploy of the scheduler.
   full. macOS and Windows have a partial sandbox with documented platform
   exceptions, and their artifacts are published to the shared cache like any
   other, accepting the weaker hermeticity there.
-- **No secrets in jobs.** Jobs receive no secrets (signing keys, registry
-  passwords) in the first release. The client doesn't forward its environment
-  variables into jobs, except those a recipe declares, and declared variables
-  are influences that become part of the fingerprint.
+- **Secrets only from the machine, never in fingerprints.** A job receives a
+  secret only when its rule grants it with caps.secret.<name> (SANDBOX-007),
+  and a download Jolt performs only the credential the machine's
+  configuration maps to its host (DOWNLOAD-003). Values come from the machine
+  that runs the job, never from a recipe, and never become influences,
+  artifacts Jolt writes or log lines. The client doesn't forward its other
+  environment variables into jobs, except those a recipe declares, and
+  declared variables are influences that become part of the fingerprint.

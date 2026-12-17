@@ -195,8 +195,6 @@ own requirements before it is built; do not build them on speculation.
   their own design.
 - **Self-hosting.** Building Jolt with Jolt itself, once it can build go++.
   Until then, legacy Jolt builds it.
-- **Secrets for jobs.** Passing signing keys, registry passwords and similar
-  into jobs without putting them into fingerprints or artifacts.
 - **Per-project access control.** Restricting which tokens can read which
   artifacts.
 - **Network access for jobs, including influences.** A rule requests the

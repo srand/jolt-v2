@@ -14,7 +14,7 @@
     "Each fetched .mod and .zip must match its h1: hash in go.sum. A mismatch, a module the build needs that go.sum doesn't list, a proxy that can't be reached or answers with an error, and a go.sum that doesn't exist fail the job with an error naming the module, its version and the reason (both hashes for a mismatch). Nothing is published.",
     "The job publishes the artifact modules (DSL-009) with the field dir: a module cache in the layout of GOMODCACHE, holding the fetched modules. go build and go test jobs read it as GOMODCACHE with GOFLAGS=-mod=mod, GOPROXY=off and GOSUMDB=off (GO-001, GO-002). rule.go.executable and rule.go.test also provide (DSL-008) cache, the directory of the module cache, for the later use lines of the same task.",
     "The fingerprint of a go.modules job covers the contents of go.mod and go.sum and the job's proxy URL (rule 2), and not the module sources, which go.sum pins (IDENT-INV-001). It is found in the cache, local or shared, while those are unchanged.",
-    "Private modules (GOPRIVATE, GONOPROXY), replace directives that name local directories outside the module directory, and vendor/ directories are not supported in this version: each is an error naming go.mod and the directive."
+    "Private modules that the job's proxy doesn't serve (GONOPROXY, direct; DOWNLOAD-003 rule 4 lets the proxy serve GOPRIVATE ones with a credential), replace directives that name local directories outside the module directory, and vendor/ directories are not supported in this version: each is an error naming go.mod and the directive."
   ],
   "invariants": [
     "IDENT-INV-001",
