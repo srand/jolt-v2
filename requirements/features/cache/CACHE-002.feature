@@ -101,3 +101,20 @@ Feature: Share artifacts between builds through the shared cache
     When a client looks up and downloads that artifact
     Then the server answers as if it didn't hold it
     And the client builds "lib" again
+
+  @CACHE-002-S14
+  Scenario: The shared cache evicts when its file system runs low on free space
+    Given the shared cache's storage is on a 100 GiB file system with no configured size limit or minimum free space
+    And the cache holds 20 GiB and other files on that file system use 75 GiB, leaving 5 GiB free
+    When a 1 GiB artifact is uploaded
+    Then the cache evicts the least recently used artifacts that no build holds until at least 10 GiB is free
+    And the upload succeeds
+
+  @CACHE-002-S15
+  Scenario: An upload that doesn't fit in the minimum free space is refused
+    Given the shared cache's storage is on a 100 GiB file system with min_free = 10 GiB
+    And other files on that file system leave 9 GiB free and every artifact in the cache is held by a build
+    When a worker uploads the artifact of "lib/compile"
+    Then the upload is refused with an error saying the shared cache is out of space
+    And a lookup of that artifact misses
+    And the worker prints a warning naming "lib/compile" and the job still succeeds

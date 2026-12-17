@@ -22,7 +22,8 @@
     "The shared cache is unreachable for a client or worker when a connection or TLS handshake fails, a request gets no answer within 10 s (for a streamed upload or download: no message for 10 s), or the server answers with a server error. While it is unreachable, lookups count as misses and nothing is uploaded or held; artifacts that would have been uploaded stay in the local cache only.",
     "A shared cache that refuses the client's or worker's token on a read, as unauthenticated or permission denied, counts as unreachable, and the warning says the token was refused, naming the cache url but never the token (SEC-001).",
     "After the shared cache becomes unreachable, the client treats it as unreachable for 30 s and then tries it again. It prints one warning per build naming the cache url when the cache first becomes unreachable, and one line when it is reachable again. An unreachable shared cache never fails a job or the build.",
-    "The server checks the BLAKE3 hash of every file it reads from its own storage before sending it. A file that doesn't match makes its artifact corrupt: the server removes the artifact and answers as if it didn't hold it, so that the client rebuilds it (CACHE-001)."
+    "The server checks the BLAKE3 hash of every file it reads from its own storage before sending it. A file that doesn't match makes its artifact corrupt: the server removes the artifact and answers as if it didn't hold it, so that the client rebuilds it (CACHE-001).",
+    "The shared cache also keeps a minimum of free space on the file system that holds its storage: 10% of that file system's size, configurable (CACHE-003), whatever else uses the file system. When the free space is below the minimum, even with the cache under its size limit (rule 10), it evicts the least recently used unheld artifacts and include records, as rule 10 does, until the free space is at least the minimum again or nothing unheld is left. It checks the free space before it stores each upload and at least once a minute. An upload that would bring the free space below the minimum after that eviction is refused with an error saying the shared cache is out of space; nothing of it becomes visible (rule 7), and the client or worker warns as for any failed upload (rule 5). Lookups, downloads and holds keep working."
   ],
   "invariants": [
     "CACHE-INV-001",
@@ -44,7 +45,9 @@
     "CACHE-002-S10",
     "CACHE-002-S11",
     "CACHE-002-S12",
-    "CACHE-002-S13"
+    "CACHE-002-S13",
+    "CACHE-002-S14",
+    "CACHE-002-S15"
   ],
   "contracts": [
     "contracts/cache.proto"
