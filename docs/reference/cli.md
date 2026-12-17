@@ -403,6 +403,48 @@ staging directory of a running job.
 | --- | --- |
 | `-y`, `--yes` | Don't ask. Without it, and with no terminal on stdin, `jolt clean` removes nothing and exits with 2. |
 
+## jolt completion
+
+```text
+jolt completion bash|zsh|fish|powershell [--no-descriptions]
+```
+
+Prints a script that, loaded in that shell, completes Jolt's commands and
+options and the build requests of `jolt build`, `jolt clean` and
+`jolt inspect`, including the value of `-d`:
+
+```sh
+source <(jolt completion bash)            # bash, with the bash-completion package
+source <(jolt completion zsh)             # zsh, after compinit
+jolt completion fish | source             # fish
+jolt completion powershell | Out-String | Invoke-Expression   # PowerShell
+```
+
+The Tab key then offers, for the word being typed:
+
+| Typed | Offered |
+| --- | --- |
+| `li` | the task names that start with it, as `jolt list` prints them; for `jolt inspect` also `rule.`, `preset.`, `host.` and `syslib.` definitions |
+| `lib:` or `lib:debug=true,` | `<param>=` for each parameter of the task not yet bound |
+| `lib:opt=` | the parameter's allowed values, in the order declared; `true` and `false` for a `bool`; nothing otherwise. A value that holds `,`, `:`, `@`, a quote or white space is offered quoted |
+| `lib@` or `lib:debug=true@` | the configurations of the workspace root's `jolt.workspace`, and `host` |
+| `lib@linux-amd64-gcc:`, `lib:debug=true:`, or `lib:` when no parameter starts with the typed text | `jolt build` only: the outputs of the task instance's jobs, one directory level at a time, as file names are |
+
+After `-d`, a task name is offered with its colon (`lib:`), and no
+configuration or output is offered. No space follows a candidate the request
+goes on after (a task name, `<param>=`, a value, a configuration, a
+directory of outputs); a space follows a job's whole output. No output is
+offered while a parameter without a default is unbound. Where there is
+nothing to offer, such as outside a workspace or with an error in a recipe,
+nothing is offered, not even file names, and nothing is printed. zsh, fish
+and PowerShell show a description beside each candidate: a task's or
+definition's first line of documentation, a parameter's type, default and
+first line of documentation, and a configuration's os, arch and toolchain.
+
+Completion reads every recipe each time, as `jolt list` does. It runs no
+job, contacts neither the scheduler nor the shared cache, and changes
+nothing in `.jolt` or the local cache.
+
 ## jolt lsp
 
 ```text

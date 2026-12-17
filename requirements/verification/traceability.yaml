@@ -5015,3 +5015,15 @@ requirements:
         ref: tests/dist/contract_test.cpp#ContractDIST008
       - kind: contract
         ref: tests/dist/cluster_setup_test.cpp#DIST008.Contract_TheClusterServiceRefusesMalformedEnrollmentsAndListsOnlyForAnInspectToken
+  - id: CLI-001
+    implementation:
+      - src/cli/complete.cpp
+      - src/cli/main.cpp
+      - src/engine/session.cpp
+    evidence:
+      - kind: unit
+        ref: tests/cli/complete_test.cpp#CompleteTest.CLI001
+      - kind: unit
+        ref: tests/cli/complete_test.cpp#CompleteBash.CLI001_TheBashScriptJoinsWordsAtTheAtAndCutsAtEveryWordBreak
+      - kind: acceptance
+        ref: tests/acceptance/complete_shell_test.cpp#CompleteShellTest.CLI001

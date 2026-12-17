@@ -344,6 +344,10 @@ struct Inspection {
         bool creates_when_run = false;
     };
     std::vector<Job> jobs;
+    // The outputs of the jobs the task instance declares, which a build
+    // request may name (ENGINE-010), in the order of its jobs; at every
+    // level, for shell completion (CLI-001 rule 9).
+    std::vector<std::string> outputs;
 };
 
 struct ListResult {
@@ -441,6 +445,42 @@ bool IsDefinitionRequest(const std::string& request);
 // includes (DSL-022), without evaluating any task; an error naming it, with
 // exit code 2, if nothing defines it.
 DefinitionsResult InspectDefinitions(const SessionOptions& opts, const std::string& request);
+
+// What shell completion offers of a workspace's build requests (CLI-001):
+// its tasks with their parameters, the configurations of the workspace
+// root's jolt.workspace and the definitions jolt inspect shows, from every
+// recipe parsed as jolt list parses them (ENGINE-011). No task instance is
+// instantiated and no toolchain discovered.
+struct CompletionData {
+    int exit_code = 0;
+    struct Param {
+        std::string name;
+        std::string type;  // as jolt inspect shows it: bool, list<string>
+        bool is_bool = false;
+        std::optional<std::string> default_text;  // its default, as jolt inspect shows it, if it has one
+        std::optional<std::vector<std::string>> allowed;  // its allowed values as text, in the order declared, if it lists them
+        std::string doc;
+    };
+    struct Task {
+        std::string name;
+        std::string doc;  // the comment lines above its task line (ENGINE-009 rule 2)
+        std::vector<Param> params;
+        bool params_error = false;  // its params can't be evaluated
+    };
+    std::vector<Task> tasks;  // sorted by name, as jolt list prints them: no abstract task
+    struct Config {
+        std::string name;
+        std::string os, arch, toolchain;  // those it sets, or empty
+    };
+    std::vector<Config> configs;  // the workspace root's, sorted by name, and host
+    struct Def {
+        std::string name;  // rule.<name>, preset.<name>, host.<name> or syslib.<name>
+        std::string doc;
+    };
+    std::vector<Def> definitions;  // builtin or of any workspace of the build, sorted, each once
+};
+
+CompletionData LoadCompletionData(const SessionOptions& opts);
 
 // What jolt lsp completes, shows on hover and goes to (IDE-001).
 struct SymbolParam {

@@ -1,6 +1,7 @@
 #include "sandbox/helper.hpp"
 
 #include "cache/local.hpp"
+#include "cli/main.hpp"
 #include "engine/cpus.hpp"
 #include "engine/machine.hpp"
 #include "engine/session.hpp"
@@ -1360,6 +1361,13 @@ std::optional<int> HelperMain(int argc, char** argv) {
     if (argc >= 1 && Base(argv[0]) == "nix-store") {
         errOut("error: fake nix-store failure\nsecond line\n");
         return 3;
+    }
+    // As "jolt": Jolt's command line, for the tests that run it from a
+    // shell, as its completion scripts do (CLI-001).
+    if (argc >= 1 && Base(argv[0]) == "jolt") {
+        auto [cwd, err] = os::Getwd();
+        if (err) return 2;
+        return jolt::cli::Main(std::vector<std::string>(argv + 1, argv + argc), cwd.str(), os::Stdout, os::Stderr);
     }
     if (argc >= 1 && Base(argv[0]) == "nix-instantiate") return fakeNixInstantiate(argc, argv);
     if (argc >= 1 && Base(argv[0]) == "nix-shell") return fakeNixShell(argc, argv);

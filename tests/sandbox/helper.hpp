@@ -73,6 +73,9 @@
 //                                  <dir>/bin/fake-perl, and the file lib/perl5/version
 //                                  saying version; with privlib, it reports that privlib
 //
+// Run through a link called jolt, it is Jolt's command line, in the working
+// directory (CLI-001).
+//
 // Run through a link called fake-perl, it plays a relocatable perl whose
 // privlib is <root>/lib/perl5 (or the one in bin/fake-perl.privlib) and
 // archlib <privlib>/x86_64-linux, <root> being the directory above the

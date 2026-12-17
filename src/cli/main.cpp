@@ -3,6 +3,7 @@
 #include "cli/build.hpp"
 #include "cli/cache.hpp"
 #include "cli/clean.hpp"
+#include "cli/complete.hpp"
 #include "cli/cluster.hpp"
 #include "cli/fmt.hpp"
 #include "cli/inspect.hpp"
@@ -15,6 +16,7 @@
 #include "lsp/server.hpp"
 #include "sec/client.hpp"
 
+#include <gopp/bytes.hpp>
 #include <gopp/cmd.hpp>
 #include <gopp/errors.hpp>
 #include <gopp/fmt.hpp>
@@ -793,11 +795,50 @@ int Main(std::vector<std::string> args, const std::string& wd, io::Writer& out, 
     clusterCmd->AddCommand(clusterInit, clusterServe, clusterJoin, clusterJoinString, clusterTokens, clusterRevoke, clusterLs);
     root->AddCommand(clusterCmd);
 
+    // Shell completion of build requests (CLI-001): the arguments of jolt
+    // build, clean and inspect, and the value of their -d. Every candidate
+    // is offered with no file completion, whatever happens (rule 14).
+    auto completion = [&](CompleteFor what) -> cmd::CompletionFunc {
+        return [&, what](cmd::Command&, std::span<const string> a, std::string_view word) {
+            using D = cmd::ShellCompDirective;
+            std::vector<cmd::Completion> out;
+            // jolt inspect takes one request (rule 2).
+            if (what == CompleteFor::inspect && !a.empty()) return std::pair{out, D::ShellCompDirectiveNoFileComp};
+            CompleteResult r = CompleteRequest(what, std::string(word), cwd, defaultOptions(args, defaultValues));
+            D d = D::ShellCompDirectiveNoFileComp;
+            if (r.no_space) d = d | D::ShellCompDirectiveNoSpace;
+            if (r.keep_order) d = d | D::ShellCompDirectiveKeepOrder;
+            for (auto& c : r.candidates) out.push_back(string(c));
+            return std::pair{out, d};
+        };
+    };
+    build->ValidArgsFunction = completion(CompleteFor::build);
+    clean->ValidArgsFunction = completion(CompleteFor::clean);
+    inspect->ValidArgsFunction = completion(CompleteFor::inspect);
+    for (auto* c : {build.get(), clean.get(), inspect.get()}) c->RegisterFlagCompletionFunc("default", completion(CompleteFor::default_option));
+
     std::vector<string> argv;
     for (const auto& a : args) argv.push_back(string(a));
-    root->SetArgs(std::move(argv));
     root->SetOut(make_ptr<Borrowed>(out));
     root->SetErr(make_ptr<Borrowed>(err));
+    // jolt completion bash: cobra's script, with each candidate replacing
+    // the whole word whatever bash splits words at (CLI-001 rule 12).
+    root->InitDefaultCompletionCmd(argv);
+    for (const auto& c : root->Commands()) {
+        if (c->Name() != "completion") continue;
+        for (const auto& sub : c->Commands()) {
+            if (sub->Name() != "bash") continue;
+            sub->RunE = [&](cmd::Command& self, std::span<const string>) -> error {
+                bool descriptions = true;
+                if (pflag::Flag* f = self.Flags()->Lookup("no-descriptions")) descriptions = f->Value->String() != "true";
+                bytes::Buffer script;
+                if (auto e = self.Root()->GenBashCompletionV2(script, descriptions)) return e;
+                gopp::fmt::Print(out, "{}", FixBashScript(script.String().str()));
+                return nullptr;
+            };
+        }
+    }
+    root->SetArgs(std::move(argv));
     if (root->Execute()) return 2;
     return code;
 }

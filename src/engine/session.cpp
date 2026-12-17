@@ -328,6 +328,88 @@ public:
         return out;  // a std::map's keys: sorted in byte order
     }
 
+    // What shell completion offers, once Run returned (CLI-001): the tasks
+    // jolt list prints with their params, the configurations of the
+    // workspace root's jolt.workspace and host, and the definitions jolt
+    // inspect shows. Nothing is instantiated and no toolchain discovered:
+    // host's toolchain is the one host_toolchain names, if it names one.
+    CompletionData TakeCompletionData() {
+        std::lock_guard lock(mu_);
+        CompletionData out;
+        auto text = [](const dsl::Value& v) {
+            if (v.IsPlainString()) return v.Plain();
+            if (v.kind == dsl::Value::Kind::path) return v.text;
+            return v.String();
+        };
+        for (const auto& [name, def] : tasks_) {
+            if (def.abstract_) continue;  // DSL-019
+            CompletionData::Task t;
+            t.name = name;
+            t.doc = docOf(def.stmt);
+            auto declared = dsl::DeclaredParams(def);
+            if (std::get_if<dsl::Error>(&declared)) {
+                t.params_error = true;
+            } else {
+                for (const auto& p : std::get<std::vector<dsl::ParamDecl>>(declared)) {
+                    CompletionData::Param cp;
+                    cp.name = p.name;
+                    cp.type = p.type.String();
+                    cp.is_bool = p.type.kind == dsl::ValueType::Kind::boolean;
+                    if (p.allowed) {
+                        cp.allowed.emplace();
+                        for (const auto& a : p.allowed->items) cp.allowed->push_back(text(a));
+                    }
+                    if (p.default_value) {
+                        dsl::EvalContext c(def.file, root_);
+                        auto dv = dsl::Evaluate(*p.default_value, dsl::Scope(), c, p.type);
+                        if (auto* v = std::get_if<dsl::Value>(&dv)) cp.default_text = v->String();
+                        else cp.default_text = dsl::FormatExpr(*p.default_value);
+                    }
+                    if (def.stmt && def.stmt->body) {
+                        for (const auto& st : def.stmt->body->stmts) {
+                            if (st.kind == dsl::Stmt::Kind::param && st.name == p.name) cp.doc = docOf(&st);
+                        }
+                    }
+                    t.params.push_back(std::move(cp));
+                }
+            }
+            out.tasks.push_back(std::move(t));
+        }
+        auto attr = [](const dsl::Config& c, const char* name) {
+            auto it = c.attrs.find(name);
+            return it == c.attrs.end() ? std::string() : it->second.IsPlainString() ? it->second.Plain() : it->second.String();
+        };
+        bool hostDefined = false;
+        for (const auto& [name, c] : configs_) {
+            hostDefined = hostDefined || name == "host";
+            out.configs.push_back({name, attr(c, "os"), attr(c, "arch"), attr(c, "toolchain")});
+        }
+        if (!hostDefined) {
+            // The machine's os and arch, without looking for a toolchain.
+            dsl::Config h = dsl::HostConfig(hostToolchain_.value_or(dsl::Toolchain{}));
+            out.configs.push_back({"host", attr(h, "os"), attr(h, "arch"), hostToolchain_ ? hostToolchain_->kind : std::string()});
+            std::sort(out.configs.begin(), out.configs.end(), [](const auto& a, const auto& b) { return a.name < b.name; });
+        }
+        // Every definition, builtin or of any workspace, each name once,
+        // with the documentation of its first definition (ENGINE-009).
+        std::vector<std::string> scopes{builtinScope};
+        for (const auto& w : workspaces_) scopes.push_back(w.dir);
+        std::map<std::string, std::string> defs;
+        auto add = [&](const std::string& kind, const auto& scoped, auto stmtOf) {
+            for (const auto& scope : scopes) {
+                auto s = scoped.find(scope);
+                if (s == scoped.end()) continue;
+                for (const auto& [name, d] : s->second) defs.emplace(kind + "." + name, docOf(stmtOf(d)));
+            }
+        };
+        add("rule", rules_, [](const dsl::RuleDef& d) { return d.stmt; });
+        add("preset", presets_, [](const dsl::PresetDef& d) { return d.stmt; });
+        add("host", hosts_, [](const dsl::HostDef& d) { return d.stmt; });
+        add("syslib", syslibs_, [](const dsl::SysLibDef& d) { return d.stmt; });
+        for (auto& [name, doc] : defs) out.definitions.push_back({name, doc});
+        return out;
+    }
+
     // Every definition of a rule, preset, host program or system library
     // named name, once Run returned: the builtin one, the workspace root's,
     // then those of the workspaces it includes, in the order they are
@@ -1515,6 +1597,9 @@ private:
                 }
             }
             in.config_reads = inst->reads;
+            // The outputs a build request may name: those of the jobs it
+            // declares (ENGINE-010, CLI-001 rule 9).
+            for (const auto& j : inst->info.jobs) in.outputs.insert(in.outputs.end(), j.outputs.begin(), j.outputs.end());
             for (const auto& [n, priv] : inst->dep_entries) {
                 Inspection::Dep d;
                 d.instance = n;
@@ -6773,6 +6858,26 @@ ListResult ListTasks(const SessionOptions& opts) {
     out.errors = r.errors;
     if (r.exit_code == 0) out.tasks = s.TaskNames();
     return out;
+}
+
+CompletionData LoadCompletionData(const SessionOptions& opts) {
+    // Every recipe parsed, nothing instantiated, as for jolt list (CLI-001
+    // rule 3).
+    SessionOptions o = opts;
+    o.requests.clear();
+    o.defaults.clear();
+    o.run_jobs = false;
+    o.force = false;
+    o.logs = false;
+    Session s(o);
+    s.SetList();
+    SessionResult r = s.Run();
+    if (r.exit_code != 0) {
+        CompletionData out;
+        out.exit_code = r.exit_code;
+        return out;
+    }
+    return s.TakeCompletionData();
 }
 
 bool BareJoltBuilds(const SessionOptions& opts) {
