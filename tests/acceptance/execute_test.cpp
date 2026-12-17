@@ -1,6 +1,9 @@
 // End-to-end tests of jobs that really run: fingerprint, local cache lookup,
 // sandboxed execution and .jolt/out (IDENT-001, CACHE-001, ENGINE-004,
 // ENGINE-005, ENGINE-006, SANDBOX-001).
+#include "cache/local.hpp"
+#include "engine/cpus.hpp"
+#include "engine/execute.hpp"
 #include "engine/session.hpp"
 #include "ident/nix.hpp"
 #include "sandbox/helper.hpp"
@@ -11,6 +14,9 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <chrono>
+#include <functional>
+#include <memory>
 #include <cstdlib>
 #include <sstream>
 
@@ -410,4 +416,108 @@ TEST_F(ExecuteEnvTest, DSL003_S20_AnExportedVariableTakesPrecedenceOverTheEnvLis
     EXPECT_TRUE(got.ends_with("/sdk\n")) << got;
     EXPECT_EQ(got.find("/opt/sdk"), std::string::npos) << got;
     EXPECT_NE(got.find("/deps/"), std::string::npos) << got;
+}
+
+// ---- ENGINE-006 rule 29: a job's output is handed over while it runs
+
+namespace {
+
+// A job that runs the test program's command with the arguments, through an
+// executor of its own, handing its output to out.
+class LiveOutput {
+public:
+    explicit LiveOutput(const std::string& ws, const std::string& base) : ws_(ws) {
+        jolt::testing::HelperOnPath();
+        auto opened = jolt::cache::LocalCache::Open(Join(base, "live-cache"));
+        cache_ = std::move(std::get<std::unique_ptr<jolt::cache::LocalCache>>(opened));
+        cpus_ = std::make_unique<CpuSlots>(Join(base, "live-cpus"));
+    }
+    RunResult run(const std::vector<std::string>& args, std::vector<std::string> caps,
+                  std::function<void(std::string_view, bool)> output) {
+        Executor exec(ws_, *cache_, *cpus_,
+                      [](const std::string&, const std::string& n) -> std::optional<jolt::dsl::HostDef> {
+                          jolt::dsl::HostDef h;
+                          h.name = n;
+                          h.evaluated_dirs = std::vector<std::string>{};
+                          return h;
+                      },
+                      [](const std::string&) {});
+        exec.KeepIndexUnchanged();
+        job_ = {};
+        job_.id = "live#1";
+        job_.kind = "job";
+        job_.file = "live/jolt.build";
+        job_.hosts = {"jolttest"};
+        job_.caps = std::move(caps);
+        jolt::dsl::Value host = jolt::dsl::Value::String("");
+        host.segments.clear();
+        host.segments.emplace_back(jolt::dsl::Segment::Kind::placeholder, "host.jolttest");
+        job_.run.push_back(host);
+        job_.run.push_back(jolt::dsl::Value::String("__jolt-test"));
+        for (const auto& a : args) job_.run.push_back(jolt::dsl::Value::String(a));
+        job_.resources.cpus = 1;
+        job_.resources.timeout = 120;
+        cfg_ = {};
+        cfg_.name = "linux-amd64-gcc";
+        cfg_.attrs["os"] = jolt::dsl::Value::String("linux");
+        cfg_.attrs["arch"] = jolt::dsl::Value::String("amd64");
+        cfg_.attrs["toolchain"] = jolt::dsl::Value::String("gcc");
+        cfg_.exec_os = "linux";
+        cfg_.exec_arch = "amd64";
+        RunRequest req;
+        req.job = &job_;
+        req.config = &cfg_;
+        req.name = "live job";
+        req.task = "live";
+        req.task_dir = "live";
+        req.output = std::move(output);
+        exec.SetJobLines([&](const std::string&, const std::string&, const std::vector<jolt::sandbox::OutputPart>& parts) {
+            stored = jolt::sandbox::JoinOutput(parts);
+        });
+        auto r = exec.Run(req);
+        returned = std::chrono::steady_clock::now();
+        return r;
+    }
+    std::string stored;
+    std::chrono::steady_clock::time_point returned;
+
+private:
+    std::string ws_;
+    std::unique_ptr<jolt::cache::LocalCache> cache_;
+    std::unique_ptr<CpuSlots> cpus_;
+    jolt::dsl::DeclaredJob job_;
+    jolt::dsl::Config cfg_;
+};
+
+}  // namespace
+
+TEST_F(ExecuteTest, ENGINE006_S41_AJobsOutputIsHandedOverWhileItRuns) {
+    LiveOutput live(ws, Dir(ws));
+    std::string got;
+    std::vector<std::pair<std::chrono::steady_clock::time_point, std::string>> chunks;
+    auto r = live.run({"drip", "1000", "one", "two"}, {}, [&](std::string_view t, bool) {
+        got += t;
+        chunks.emplace_back(std::chrono::steady_clock::now(), std::string(t));
+    });
+    ASSERT_FALSE(r.error) << *r.error;
+    EXPECT_EQ(got, "one\ntwo\n");
+    ASSERT_FALSE(chunks.empty());
+    // The first text arrived while the command was still running.
+    EXPECT_EQ(chunks.front().second, "one\n");
+    EXPECT_GE(live.returned - chunks.front().first, std::chrono::milliseconds(500));
+    EXPECT_EQ(live.stored, "one\ntwo\n");
+}
+
+TEST_F(ExecuteTest, ENGINE006_TheLiveOutputIsTheStoredOutput) {
+    // A job that prints its secret: what it hands over and what is stored
+    // and printed are masked alike (SANDBOX-007).
+    const std::string value = "s3cr3t-live-value";
+    gopp::os::Setenv("JOLT_SECRET_LIVEKEY", value);
+    LiveOutput live(ws, Dir(ws));
+    std::string got;
+    auto r = live.run({"drip", "10", "key=" + value, "again " + value}, {"secret.livekey"}, [&](std::string_view t, bool) { got += t; });
+    gopp::os::Unsetenv("JOLT_SECRET_LIVEKEY");
+    ASSERT_FALSE(r.error) << *r.error;
+    EXPECT_EQ(got, "key=****\nagain ****\n");
+    EXPECT_EQ(live.stored, got);
 }

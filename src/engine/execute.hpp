@@ -123,6 +123,13 @@ struct RunRequest {
     // Called when its command starts, once it has its CPUs: from then on it
     // is running (ENGINE-003, ENGINE-006). Not called for a lookup or a hit.
     std::function<void()> started;
+    // Called with what its command writes, as it writes it, secrets masked
+    // and an msvc compile's /showIncludes lines dropped, each text on its
+    // stream, while it runs: from the thread running the command, one call
+    // at a time, in order (ENGINE-006 rule 29). The workspace path /jolt/ws
+    // isn't replaced, and text the executor adds after the command (a failed
+    // configure's config.log) isn't passed. Not called for a lookup or a hit.
+    std::function<void(std::string_view text, bool stderr)> output;
     std::string name;     // as ENGINE-006 shows it: <task instance> <kind> <first output>
     std::string task;
     std::string task_dir;  // its recipe's directory in the workspace, where its commands start (CXX-001)

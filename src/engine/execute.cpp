@@ -6,6 +6,7 @@
 #include "cxx/googletest.hpp"
 #include "cxx/modules.hpp"
 #include "cxx/primitives.hpp"
+#include "engine/output_filter.hpp"
 #include "golang/modules.hpp"
 #include "golang/primitives.hpp"
 #include "rust/crates.hpp"
@@ -4031,8 +4032,15 @@ RunResult Executor::runOciRun(const RunRequest& req, const std::string& root) {
                                  st.user.empty() ? std::string("root") : st.user, env),
                      secretValues));
     }
+    // Its secrets masked as it writes (SANDBOX-007), and its output handed
+    // over as the filter emits it (ENGINE-006 rule 29).
+    OutputFilter filter(secretValues, false, [&](std::string_view text, bool to_stderr) {
+        if (req.output) req.output(text, to_stderr);
+    });
+    spec.on_output = [&](std::string_view data, bool to_stderr) { filter.Write(data, to_stderr); };
     sandbox::Result r = sandbox::Run(spec);
-    for (auto& p : r.parts) p.data = Redact(std::move(p.data), secretValues);
+    filter.Close();
+    r.parts = filter.Emitted();
     r.output = sandbox::JoinOutput(r.parts);
     if (req.log_file) {
         os::MkdirAll(parentPath(*req.log_file), 0777);
@@ -6844,8 +6852,17 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     }
     sandbox::Result r;
     // What its commands wrote, each part on its stream (ENGINE-006 rules
-    // 7, 8 and 28).
-    std::vector<sandbox::OutputPart> parts;
+    // 7, 8, 28 and 29), through one filter across its steps: its secrets'
+    // values replaced by **** in its output and log, and in the output
+    // stored with its artifact (SANDBOX-007); an msvc compile's
+    // /showIncludes lines, which name the headers it read (IDENT-002 rule 5),
+    // not shown, logged or stored (CXX-004 rule 12).
+    const bool msvcCompile = job.kind == "cxx.compile" && !job.run.empty() && job.run[0].segments.size() == 1 &&
+                             job.run[0].segments[0].kind == dsl::Segment::Kind::placeholder && job.run[0].segments[0].text == cxx::MsvcCl;
+    OutputFilter filter(secretValues, msvcCompile, [&](std::string_view text, bool to_stderr) {
+        if (req.output) req.output(text, to_stderr);
+    });
+    spec.on_output = [&](std::string_view data, bool to_stderr) { filter.Write(data, to_stderr); };
     std::string failedStep;
     const auto limit = spec.timeout;
     for (std::size_t k = 0; k < commands.size(); ++k) {
@@ -6861,7 +6878,6 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             spec.timeout = std::max(left, std::chrono::milliseconds(1));
         }
         r = sandbox::Run(spec);
-        for (const auto& p : r.parts) sandbox::AppendOutput(parts, p.data, p.to_stderr);
         // configure's description of the machine in config.log
         // (autotools::IsPlatformProbe).
         if (autotools::IsPrimitive(job.kind)) {
@@ -6872,22 +6888,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             break;
         }
     }
-    // Its secrets' values replaced by **** in its output and log, and in
-    // the output stored with its artifact (SANDBOX-007).
-    for (auto& p : parts) p.data = Redact(std::move(p.data), secretValues);
-    // An msvc compile's /showIncludes lines name the headers it read
-    // (IDENT-002 rule 5); they aren't shown, logged or stored (CXX-004
-    // rule 12).
-    const bool msvcCompile = job.kind == "cxx.compile" && !job.run.empty() && job.run[0].segments.size() == 1 &&
-                             job.run[0].segments[0].kind == dsl::Segment::Kind::placeholder && job.run[0].segments[0].text == cxx::MsvcCl;
-    std::vector<std::string> shownIncludes;
-    if (msvcCompile) {
-        for (auto& p : parts) {
-            auto taken = cxx::TakeShowIncludes(p.data);
-            shownIncludes.insert(shownIncludes.end(), taken.begin(), taken.end());
-        }
-        std::erase_if(parts, [](const sandbox::OutputPart& p) { return p.data.empty(); });
-    }
+    filter.Close();
+    std::vector<sandbox::OutputPart> parts = filter.Emitted();
+    std::vector<std::string> shownIncludes = filter.ShownIncludes();
     // Paths of the fixed workspace path point at the client's checkout
     // (ENGINE-006, CXX-001); the stored output keeps what the job printed.
     std::string stored = sandbox::JoinOutput(parts);
