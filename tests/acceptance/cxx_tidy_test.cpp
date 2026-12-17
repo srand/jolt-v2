@@ -568,6 +568,39 @@ TEST_F(CxxTidyTest, CXX010_ATaskWithNothingToCheckIsAnError) {
     EXPECT_NE(e.find("the task \"lib\" uses rule.cxx.tidy, but none of its cxx.sources"), std::string::npos) << e;
 }
 
+// CXX-012 S05, rule 3: a header source gets no job; the checks of the
+// sources that include it read it.
+TEST_F(CxxTidyTest, CXX012_S05_RuleCxxTidyGivesAHeaderSourceNoJob) {
+    write("parser/jolt.build", R"(task parser {
+  cxx.sources = ["src/parse.cpp", "src/lex.cpp", "src/token.hpp"]
+  use rule.cxx.library
+  use rule.cxx.tidy
+}
+)");
+    write("parser/src/token.hpp", "#pragma once\nconstexpr int token = 1;\n");
+    write("parser/src/parse.cpp", "#include \"token.hpp\"\nint parse();\nint parse() { return token; }\n");
+    write("parser/src/lex.cpp", "#include \"token.hpp\"\nint lex();\nint lex() { return token + 1; }\n");
+    auto r = run({"parser"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    auto js = jobs(r, "parser", "cxx.tidy");
+    ASSERT_EQ(js.size(), 2u);
+    EXPECT_NE(jobOf(js, "parser/src/parse.cpp"), nullptr);
+    EXPECT_NE(jobOf(js, "parser/src/lex.cpp"), nullptr);
+    EXPECT_EQ(ranOfKind(r, "cxx.tidy"), 2u) << printed;
+}
+
+// CXX-012 rule 3: a task whose sources are all header sources gets CXX-010
+// rule 1's error.
+TEST_F(CxxTidyTest, CXX012_ATaskOfOnlyHeaderSourcesHasNothingToCheck) {
+    write("lib/jolt.build", "task lib {\n  cxx.sources = [\"parser.hpp\"]\n  use rule.cxx.tidy\n}\n");
+    auto r = run({"lib"}, false);
+    ASSERT_NE(r.exit_code, 0) << printed;
+    const std::string e = errors(r);
+    EXPECT_NE(e.find("lib/jolt.build:3:"), std::string::npos) << e;
+    EXPECT_NE(e.find("the task \"lib\" uses rule.cxx.tidy, but none of its cxx.sources"), std::string::npos) << e;
+    EXPECT_NE(e.find("header sources"), std::string::npos) << e;
+}
+
 // S14, rule 10.
 TEST_F(CxxTidyTest, CXX010_S14_RuleCxxTidyWithCxxModulesIsAnError) {
     replace("lib/jolt.build", "  cxx.std     = \"c++23\"\n", "  cxx.std     = \"c++23\"\n  cxx.modules = true\n");

@@ -210,6 +210,10 @@ struct TaskEvaluation {
     std::vector<std::string> rules;       // the rules it uses, in order (ENGINE-009)
     std::vector<RuleParams> rule_params;  // their params' values and origins (ENGINE-009)
     std::vector<PerFileValues> per_file;  // per-file values where they differ, with inspect only (ENGINE-009)
+    // The header sources of its rule.cxx.library and rule.cxx.executable
+    // (CXX-012): files of their sources that get no compile, in sources
+    // order, each once; jolt compdb gives each an entry (IDE-002 rule 2).
+    std::vector<Value> header_sources;
     // The resources of a job of a kind that its jobs create (ADR-0004), as
     // the task's resources blocks set them (DSL-014): by kind, from its block
     // for the kind, then its block for every job; "" for a kind it has no

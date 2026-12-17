@@ -74,6 +74,7 @@ const char* appBuild = R"(task app {
 struct Entry {
     std::string directory, file, output;
     std::vector<std::string> arguments;
+    bool has_output = false;
 };
 
 bool pkgconfigModule(const std::string& module) {
@@ -150,7 +151,9 @@ protected:
             Entry x;
             x.directory = e["directory"].AsString().str();
             x.file = e["file"].AsString().str();
-            x.output = e["output"].AsString().str();
+            // A header source's entry has none (CXX-012 rule 4).
+            if (e["output"].IsString()) x.output = e["output"].AsString().str();
+            x.has_output = e["output"].IsString();
             for (const auto& a : e["arguments"].AsArray()) x.arguments.push_back(a.AsString().str());
             out.push_back(std::move(x));
         }
@@ -934,6 +937,137 @@ TEST_F(CompdbTest, IDE002_S19_AClangToolchainsEntriesKeepClangsBuiltinHeadersAnd
     EXPECT_EQ(main->arguments[2], "-nostdlibinc") << db;
     EXPECT_FALSE(leadingSystemDirs(main->arguments, 3).empty()) << db;
     EXPECT_EQ(syntaxError(*main), std::nullopt);
+}
+
+// ---- header sources (CXX-012 rule 4)
+
+// CXX-012 S06: the task's compiles' entries, then its header source's,
+// with the first C++ source's arguments as a header's, without output.
+TEST_F(CompdbTest, CXX012_S06_TheCompilationDatabaseIndexesAHeaderSource) {
+    write("parser/jolt.build", R"(task parser {
+  use rule.cxx.library
+  cxx.sources = ["src/token.hpp", "src/parse.cpp", "src/lex.cpp"]
+  file "src/lex.cpp" {
+    cxx.defines += ["LEX"]
+  }
+}
+)");
+    write("parser/src/token.hpp", "#pragma once\n#include <string>\ninline std::string token() { return \"t\"; }\n");
+    write("parser/src/parse.cpp", "#include \"token.hpp\"\nint parse() { return static_cast<int>(token().size()); }\n");
+    write("parser/src/lex.cpp", "#include \"token.hpp\"\nint lex() { return static_cast<int>(token().size()); }\n");
+    auto r = compdb({"parser"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string db = ReadFile(Join(ws, "compile_commands.json"));
+    auto es = entries(Join(ws, "compile_commands.json"));
+    ASSERT_EQ(es.size(), 3u) << db;
+    EXPECT_EQ(es[0].file, Join(ws, "parser/src/parse.cpp"));
+    EXPECT_EQ(es[1].file, Join(ws, "parser/src/lex.cpp"));
+    const Entry& h = es[2];
+    EXPECT_EQ(h.file, Join(ws, "parser/src/token.hpp"));
+    EXPECT_FALSE(h.has_output) << db;
+    EXPECT_EQ(h.directory, es[0].directory);
+    // parse.cpp's arguments, without its output and dependency file, with
+    // the header in place of its source as c++-header.
+    std::vector<std::string> want;
+    for (std::size_t k = 0; k < es[0].arguments.size(); ++k) {
+        const std::string& a = es[0].arguments[k];
+        if (a == "-o" || a == "-MF") {
+            ++k;
+            continue;
+        }
+        if (a == "-MD") continue;
+        want.push_back(a == es[0].file ? h.file : a == "c++" && k > 0 && es[0].arguments[k - 1] == "-x" ? "c++-header" : a);
+    }
+    EXPECT_EQ(h.arguments, want) << db;
+    EXPECT_TRUE(has(h.arguments, "c++-header")) << db;
+    EXPECT_FALSE(has(h.arguments, "-o")) << db;
+    EXPECT_FALSE(has(h.arguments, "-DLEX")) << db;
+    EXPECT_EQ(syntaxError(h), std::nullopt);
+    // Counted in the printed total (IDE-002 rule 15); no job ran for it.
+    ASSERT_TRUE(r.compdb_entries);
+    EXPECT_EQ(*r.compdb_entries, 3u);
+    EXPECT_TRUE(ran(r, "cxx.compile").empty());
+}
+
+// CXX-012 rule 4: a task with no C++ source gives its header sources the
+// arguments of its first C source, as c-header; one with neither none.
+TEST_F(CompdbTest, CXX012_AHeaderSourceOfACTaskIsACHeaderAndOfAnAssemblyTaskHasNoEntry) {
+    write("clib/jolt.build", R"(task clib {
+  use rule.cxx.library
+  cxx.sources = ["start.S", "util.c", "util.h"]
+}
+)");
+    write("clib/util.h", "#pragma once\n#include <stdio.h>\nint util(void);\n");
+    write("clib/util.c", "#include \"util.h\"\nint util(void) { return printf(\"x\"); }\n");
+    write("clib/start.S", ".globl start\nstart:\n");
+    write("alib/jolt.build", R"(task alib {
+  use rule.cxx.library
+  cxx.sources = ["start.S", "start.h"]
+}
+)");
+    write("alib/start.S", ".globl start\nstart:\n");
+    write("alib/start.h", "");
+    auto r = compdb({"clib", "alib"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string db = ReadFile(Join(ws, "compile_commands.json"));
+    auto es = entries(Join(ws, "compile_commands.json"));
+    const Entry* c = entryFor(es, "clib/util.c");
+    const Entry* h = entryFor(es, "clib/util.h");
+    ASSERT_NE(c, nullptr) << db;
+    ASSERT_NE(h, nullptr) << db;
+    EXPECT_TRUE(has(h->arguments, "c-header")) << db;
+    EXPECT_EQ(entryFor(es, "alib/start.h"), nullptr) << db;
+    EXPECT_EQ(syntaxError(*h), std::nullopt);
+}
+
+// CXX-012 rule 4: a header source's entry from a gcc or clang compile's.
+TEST(CXX012, CompdbHeaderEntryOfGccAndClangCompiles) {
+    CompdbEntry c;
+    c.directory = "/ws/parser";
+    c.file = "/ws/parser/src/parse.cpp";
+    c.output = "/ws/.jolt/compdb/c/parser/.out/src/parse.cpp.o";
+    c.arguments = {"/usr/bin/g++", "-nostdinc", "-isystem", "/inc", "-x", "c++", "-std=c++20", "-g", "-Isrc", "-MD", "-MF",
+                   "/ws/.jolt/compdb/c/parser/.tmp/deps.d", "-ffile-prefix-map=/x=/y", "-c", "/ws/parser/src/parse.cpp", "-o", c.output};
+    CompdbEntry h = CompdbHeaderEntry(c, "c++", "/ws/parser/src/token.hpp");
+    EXPECT_EQ(h.directory, c.directory);
+    EXPECT_EQ(h.file, "/ws/parser/src/token.hpp");
+    EXPECT_EQ(h.output, "");
+    EXPECT_EQ(h.arguments, (std::vector<std::string>{"/usr/bin/g++", "-nostdinc", "-isystem", "/inc", "-x", "c++-header", "-std=c++20", "-g", "-Isrc",
+                                                     "-ffile-prefix-map=/x=/y", "-c", "/ws/parser/src/token.hpp"}));
+    // A C compile's: c-header.
+    c.arguments[5] = "c";
+    EXPECT_EQ(CompdbHeaderEntry(c, "c", "/ws/parser/src/token.h").arguments.at(5), "c-header");
+    // clang's, with its target, and a module unit's -x c++-module.
+    c.arguments = {"/usr/bin/clang++", "--target=x86_64-unknown-linux-gnu", "-nostdlibinc", "-x", "c++-module", "-c", "/ws/parser/src/parse.cpp",
+                   "-o", c.output};
+    EXPECT_EQ(CompdbHeaderEntry(c, "c++", "/ws/parser/src/token.hpp").arguments,
+              (std::vector<std::string>{"/usr/bin/clang++", "--target=x86_64-unknown-linux-gnu", "-nostdlibinc", "-x", "c++-header", "-c",
+                                        "/ws/parser/src/token.hpp"}));
+    // Its JSON has no output.
+    const std::string text = CompdbJson({h});
+    EXPECT_EQ(text.find("\"output\""), std::string::npos) << text;
+    json::Value v;
+    EXPECT_FALSE(json::Unmarshal(text, &v)) << text;
+    ASSERT_EQ(v.size(), 1u);
+    EXPECT_EQ(v.AsArray()[0]["file"].AsString().str(), "/ws/parser/src/token.hpp");
+}
+
+// CXX-012 rule 4 with msvc: the compile's /TP or /TC stays; its object,
+// /showIncludes and clang-cl's object file name go.
+TEST(CXX012, CompdbHeaderEntryOfAnMsvcCompile) {
+    CompdbEntry c;
+    c.directory = "C:/ws/parser";
+    c.file = "C:/ws/parser/src/parse.cpp";
+    c.output = "C:/ws/.jolt/compdb/c/parser/.out/src/parse.cpp.obj";
+    c.arguments = {"C:/vs/cl.exe", "/nologo", "/TP", "/std:c++20", "/Od", "/Z7", "/Isrc", "/showIncludes", "/pathmap:C:/x=C:/y",
+                   "/clang:-object-file-name=C:/out/src/parse.cpp.obj", "/Brepro", "/c", "/FoC:/ws/.jolt/compdb/c/parser/.out/src/parse.cpp.obj", "--",
+                   "C:/ws/parser/src/parse.cpp"};
+    CompdbEntry h = CompdbHeaderEntry(c, "c++", "C:/ws/parser/src/token.hpp");
+    EXPECT_EQ(h.arguments, (std::vector<std::string>{"C:/vs/cl.exe", "/nologo", "/TP", "/std:c++20", "/Od", "/Z7", "/Isrc", "/pathmap:C:/x=C:/y",
+                                                     "/Brepro", "/c", "--", "C:/ws/parser/src/token.hpp"}));
+    EXPECT_EQ(h.output, "");
+    c.arguments[2] = "/TC";
+    EXPECT_EQ(CompdbHeaderEntry(c, "c", "C:/ws/parser/src/token.h").arguments.at(2), "/TC");
 }
 
 }  // namespace

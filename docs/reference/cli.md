@@ -330,6 +330,14 @@ requests, each followed by those it requires, each listed once. A source
 that two task instances compile, such as `lib` and `lib:debug=true`, has
 an entry for each.
 
+A header source in `cxx.sources` (a header that isn't compiled) has an
+entry too, after its task instance's compiles, so that tools index it with
+the task's settings: the arguments of the compile of the task's first C++
+source (or, without one, its first C source), with the header as its file,
+`-x c++-header` (`c-header`; with msvc the compile's `/TP` or `/TC`), and
+without the output and dependency file options and without `output`. A
+task with no C or C++ source gives its header sources no entry.
+
 The compiles themselves don't run. `jolt compdb` runs, or finds in the
 cache, only the jobs that make what they read available: generated
 sources and headers, dependencies' artifacts and the module files of

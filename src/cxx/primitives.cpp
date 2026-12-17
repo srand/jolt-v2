@@ -1015,12 +1015,28 @@ std::string ScanResultName(const Value& source, const Context& ctx) {
     return obj.substr(0, obj.rfind('.')) + ".ddi";
 }
 
-std::optional<std::string> LanguageOf(const std::string& p) {
-    // The extension of the file name, none for a dotfile (".c"), as
-    // std::filesystem's extension().
+namespace {
+
+// The extension of the file name, none for a dotfile (".c"), as
+// std::filesystem's extension().
+std::string extensionOf(const std::string& p) {
     std::string base = filepath::Base(p).str();
     std::size_t dot = base.rfind('.');
-    std::string ext = dot == std::string::npos || dot == 0 ? "" : base.substr(dot);
+    return dot == std::string::npos || dot == 0 ? "" : base.substr(dot);
+}
+
+}  // namespace
+
+bool IsHeaderSource(const std::string& p) {
+    std::string ext = extensionOf(p);
+    for (std::string_view h : {".h", ".hh", ".hpp", ".hxx", ".h++", ".inl", ".ipp", ".tpp"}) {
+        if (ext == h) return true;
+    }
+    return false;
+}
+
+std::optional<std::string> LanguageOf(const std::string& p) {
+    std::string ext = extensionOf(p);
     if (ext == ".c") return "c";
     if (ext == ".cc" || ext == ".cpp" || ext == ".cxx" || ext == ".c++") return "c++";
     if (ext == ".S" || ext == ".s") return "asm";

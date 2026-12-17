@@ -17,6 +17,17 @@ namespace jolt::engine {
 // 5); "[]" for none (rule 14). Ends with a newline.
 std::string CompdbJson(const std::vector<CompdbEntry>& entries);
 
+// The entry of a header source (CXX-012 rule 4) at the absolute path
+// header, from the entry of the compile whose arguments it gets, of the
+// language c or c++: the same directory and arguments, with header in
+// place of the compile's source, without the output and dependency
+// options (-o <file>, -MD, -MF <file>; msvc's /Fo<file>,
+// /clang:-object-file-name=<file> and /showIncludes), and with the
+// language as a header's: -x c++-header or c-header, or with msvc, whose
+// compile names it with /TP or /TC already, that. No output, no
+// placements beyond the compile's.
+CompdbEntry CompdbHeaderEntry(const CompdbEntry& compile, const std::string& language, const std::string& header);
+
 // Why the database can't be written to path (absolute), named as given:
 // its directory doesn't exist, or it names a directory (IDE-002 rule 11);
 // none if it can.

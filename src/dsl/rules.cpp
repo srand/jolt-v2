@@ -751,6 +751,11 @@ private:
     std::map<std::string, Scope> earlierCache_;
     // The params of the rule running now, while its body runs.
     const Scope* ruleScope_ = nullptr;
+    // The header sources of the builtin C/C++ rule running now (CXX-012):
+    // the files of its sources whose cxx.language isn't set and whose
+    // extension is a header's, in sources order. They get no job, and are
+    // candidates of its jobs.
+    std::vector<Value> headerSources_;
     // The state a rule that has per_file params ran with, so that jolt
     // inspect finds their per-file values as its jobs got them (ENGINE-009).
     struct RanRule {
@@ -1543,6 +1548,31 @@ private:
     }
 
     static bool isBuiltin(const RuleDef& def, const std::string& name) { return def.name == name && def.file.starts_with("<builtin>/"); }
+
+    // The builtin rules whose sources may hold header sources (CXX-012).
+    static bool cxxSourcesRule(const RuleDef& def) {
+        return isBuiltin(def, "cxx.library") || isBuiltin(def, "cxx.executable") || isBuiltin(def, "cxx.tidy");
+    }
+
+    // The header sources of the rule whose params are scope (CXX-012 rule
+    // 1): the files of its sources with a header's extension whose
+    // language, with the file blocks that match them (DSL-012), is "".
+    std::vector<Value> headerSourcesOf(const Scope& scope) {
+        std::vector<Value> out;
+        const Value* sources = scope.Find("sources");
+        if (!sources || sources->kind != Value::Kind::list) return out;
+        const Value* language = scope.Find("language");
+        auto address = perFileHere_.find("language");
+        for (const auto& src : sources->items) {
+            if (src.kind != Value::Kind::path || !cxx::IsHeaderSource(src.text)) continue;
+            std::optional<Value> own;
+            if (address != perFileHere_.end()) own = perFileValue("language", address->second, src, scope);
+            const Value* lang = own ? &*own : language;
+            if (lang && !lang->Plain().empty()) continue;
+            if (std::find(out.begin(), out.end(), src) == out.end()) out.push_back(src);
+        }
+        return out;
+    }
 
     // The sources of rule.tree's files as its use block writes them, before
     // they become paths: a workspace path that is absolute or leads above
@@ -2571,6 +2601,20 @@ private:
             std::optional<ArtifactFields> tree;
             if (auto t = out_.exports.find("tree"); assignedTree && t != out_.exports.end()) tree = t->second;
             if (isBuiltin(*def, "cxx.tidy")) tidyChecks(u);  // CXX-010
+            struct ClearHeaders {
+                std::vector<Value>& v;
+                ~ClearHeaders() { v.clear(); }
+            } clearHeaders{headerSources_};
+            if (cxxSourcesRule(*def)) {
+                headerSources_ = headerSourcesOf(scope);  // CXX-012
+                // Those of the rules that compile, for jolt compdb (rule 4).
+                if (!isBuiltin(*def, "cxx.tidy")) {
+                    for (const auto& h : headerSources_) {
+                        auto& all = out_.header_sources;
+                        if (std::find(all.begin(), all.end(), h) == all.end()) all.push_back(h);
+                    }
+                }
+            }
             ruleBody(def->stmt->body->stmts, scope, run);
             if (builtImage) out_.exports["image"] = std::move(*builtImage);
             if (assignedTree) {
@@ -2613,7 +2657,7 @@ private:
             std::none_of(run.jobs.begin(), run.jobs.end(), [&](std::size_t k) { return out_.jobs[k].kind == "cxx.tidy"; })) {
             fail(u.file, u.stmt->pos,
                  std::format("the task \"{}\" uses rule.cxx.tidy, but none of its cxx.sources is a C or C++ source of the workspace to check: "
-                             "assembly sources and sources that another job generates aren't checked",
+                             "assembly sources, header sources and sources that another job generates aren't checked",
                              t_.name));
         }
         // rule.coverage.report merges the coverage artifacts of the tasks
@@ -3692,6 +3736,23 @@ private:
             std::string lang = fields.contains("language") ? fields.at("language").Plain() : std::string();
             if (lang.empty()) lang = cxx::LanguageOf(src.text).value_or("");
             if (!src.producer.empty() || lang == "asm") return;
+        }
+        // A header source of rule.cxx.library, rule.cxx.executable or
+        // rule.cxx.tidy gets no job, and is a candidate of the rule's
+        // other jobs, after their own candidates (CXX-012 rules 1 to 3).
+        if ((kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.tidy") && cxxSourcesRule(run.def) && !headerSources_.empty()) {
+            const Value& src = fields.at("source");
+            if (std::find(headerSources_.begin(), headerSources_.end(), src) != headerSources_.end()) {
+                std::string lang = fields.contains("language") ? fields.at("language").Plain() : std::string();
+                if (lang.empty()) return;
+            }
+            if (auto c = fields.find("candidates"); c != fields.end() && c->second.kind == Value::Kind::list) {
+                std::vector<Value> items(c->second.items.begin(), c->second.items.end());
+                for (const auto& h : headerSources_) {
+                    if (h != src && std::find(items.begin(), items.end(), h) == items.end()) items.push_back(h);
+                }
+                c->second = Value::List(std::move(items));
+            }
         }
         // An http job's values, and a cmake.configure job's generator, are
         // checked where the task sets them, if it sets them through the

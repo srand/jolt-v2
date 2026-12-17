@@ -104,10 +104,52 @@ std::string CompdbJson(const std::vector<CompdbEntry>& entries) {
         s += "    \"arguments\": [";
         for (std::size_t a = 0; a < e.arguments.size(); ++a) s += (a ? ", " : "") + quote(e.arguments[a]);
         s += "],\n";
-        s += "    \"output\": " + quote(e.output) + "\n";
+        // A header source's entry has no output (CXX-012 rule 4).
+        if (e.output.empty()) {
+            s.erase(s.size() - 2);  // the arguments' ",\n"
+            s += "\n";
+        } else {
+            s += "    \"output\": " + quote(e.output) + "\n";
+        }
         s += k + 1 < entries.size() ? "  },\n" : "  }\n";
     }
     return s + "]\n";
+}
+
+CompdbEntry CompdbHeaderEntry(const CompdbEntry& compile, const std::string& language, const std::string& header) {
+    CompdbEntry e;
+    e.directory = compile.directory;
+    e.file = header;
+    e.placements = compile.placements;
+    const std::string kind = language == "c" ? "c-header" : "c++-header";
+    bool source = false;
+    const auto& in = compile.arguments;
+    for (std::size_t k = 0; k < in.size(); ++k) {
+        const std::string& a = in[k];
+        if (k == 0) {
+            e.arguments.push_back(a);
+            continue;
+        }
+        if ((a == "-o" || a == "-MF") && k + 1 < in.size()) {
+            ++k;
+            continue;
+        }
+        if (a == "-MD" || a == "/showIncludes" || a.starts_with("/Fo") || a.starts_with("/clang:-object-file-name=")) continue;
+        if (a == "-x" && k + 1 < in.size()) {
+            e.arguments.push_back(a);
+            e.arguments.push_back(kind);
+            ++k;
+            continue;
+        }
+        if (!source && a == compile.file) {
+            e.arguments.push_back(header);
+            source = true;
+            continue;
+        }
+        e.arguments.push_back(a);
+    }
+    if (!source) e.arguments.push_back(header);
+    return e;
 }
 
 std::optional<std::string> CompdbOutputError(const std::string& given, const std::string& path) {

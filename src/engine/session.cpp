@@ -7896,6 +7896,7 @@ private:
             for (const auto& r : reads) inst.reads.emplace_back(r, cfg.attrs.at(r));
             inst.info.jobs = te.jobs;
             inst.info.env = te.env;
+            inst.info.header_sources = te.header_sources;
             inst.exports = te.exports;
             inst.session = te.session;  // ENGINE-016
             inst.rules = te.rules;
@@ -8296,6 +8297,7 @@ private:
     // below .jolt/compdb and writes the database (rules 6, 11, 12, 14).
     void finishCompdb(SessionResult& res) {
         std::vector<CompdbEntry> entries;
+        std::size_t compiles = 0;  // the entries of compiles (rule 14)
         std::vector<std::string> roots;
         {
             std::lock_guard lock(mu_);
@@ -8316,8 +8318,31 @@ private:
                 visit(n);
             }
             for (const auto& n : order) {
+                // The entry of its first C++ compile, else of its first C
+                // one, in the order it declares them, which follows its
+                // sources (CXX-012 rule 4).
+                const CompdbEntry* cxx = nullptr;
+                const CompdbEntry* c = nullptr;
                 for (const auto& id : compdbCompiles_[n]) {
-                    if (auto it = compdbEntries_.find(id); it != compdbEntries_.end()) entries.push_back(it->second);
+                    auto it = compdbEntries_.find(id);
+                    if (it == compdbEntries_.end()) continue;
+                    entries.push_back(it->second);
+                    ++compiles;
+                    const dsl::DeclaredJob& job = *declared_.at(id).job;
+                    if (job.kind != "cxx.compile") continue;
+                    std::string language = job.language;
+                    if (language.empty() && !job.inputs.empty()) language = cxx::LanguageOf(job.inputs[0].text).value_or("");
+                    if (language == "c++" && !cxx) cxx = &it->second;
+                    if (language == "c" && !c) c = &it->second;
+                }
+                // Its header sources' entries, after its compiles' (CXX-012
+                // rule 4); none without a C or C++ compile. A header source
+                // is a file of its workspace (DSL-002).
+                auto inst = instances_.find(n);
+                if (inst == instances_.end() || (!cxx && !c)) continue;
+                for (const auto& h : inst->second.info.header_sources) {
+                    if (!h.producer.empty()) continue;
+                    entries.push_back(CompdbHeaderEntry(cxx ? *cxx : *c, cxx ? "c++" : "c", filepath::Join(root_, h.text).str()));
                 }
             }
         }
@@ -8329,7 +8354,8 @@ private:
         };
         if (auto e = PlaceCompdb(*cache_, filepath::Join(root_, ".jolt", "compdb").str(), placements, compdbPath_)) return failed(*e);
         if (auto e = ReplaceFile(compdbPath_, CompdbJson(entries))) return failed(*e);
-        if (entries.empty()) {
+        // Header sources' entries aren't compiles (CXX-012 rule 4).
+        if (compiles == 0) {
             std::string names;
             for (std::size_t k = 0; k < roots.size(); ++k) names += (k == 0 ? "" : k + 1 == roots.size() ? " and " : ", ") + roots[k];
             std::lock_guard lock(mu_);

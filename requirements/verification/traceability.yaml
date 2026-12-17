@@ -5590,3 +5590,27 @@ requirements:
         ref: tests/acceptance/sanitizers_test.cpp#SanitizersTest.CXX011
       - kind: unit
         ref: tests/cxx/sanitizers_test.cpp#CXX011
+  - id: CXX-012
+    implementation:
+      - src/cxx/primitives.hpp
+      - src/cxx/primitives.cpp
+      - src/dsl/rules.hpp
+      - src/dsl/rules.cpp
+      - src/engine/session.hpp
+      - src/engine/session.cpp
+      - src/engine/compdb.hpp
+      - src/engine/compdb.cpp
+      - docs/guide/cxx.md
+      - docs/reference/builtin-rules.md
+      - docs/reference/cli.md
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/cxx_header_sources_test.cpp#CxxHeaderSourcesTest.CXX012
+      - kind: acceptance
+        ref: tests/acceptance/cxx_tidy_test.cpp#CxxTidyTest.CXX012
+      - kind: acceptance
+        ref: tests/acceptance/compdb_test.cpp#CompdbTest.CXX012
+      - kind: unit
+        ref: tests/acceptance/compdb_test.cpp#CXX012
+      - kind: unit
+        ref: tests/cxx/primitives_test.cpp#CXX012

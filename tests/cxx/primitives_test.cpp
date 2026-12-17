@@ -108,6 +108,18 @@ TEST(CXX004, AnUnknownExtensionIsAnErrorNamingTheFile) {
     EXPECT_NE(std::get<std::string>(r).find("lib/a.inc"), std::string::npos);
 }
 
+// CXX-012 rule 1: the extensions of a header source, and no others.
+TEST(CXX012, HeaderSourcesAreTheHeaderExtensions) {
+    for (const char* p : {"a.h", "a.hh", "a.hpp", "a.hxx", "a.h++", "a.inl", "a.ipp", "a.tpp", "lib/src/token.hpp", "x.y/a.h"}) {
+        EXPECT_TRUE(cxx::IsHeaderSource(p)) << p;
+        EXPECT_FALSE(cxx::LanguageOf(p)) << p;
+    }
+    for (const char* p : {"a.c", "a.cc", "a.cpp", "a.cxx", "a.c++", "a.S", "a.s", "a.cppm", "a.H", "a.HPP", "a.inc", "a.txt", ".h", "h", "a.h/b",
+                          "lib/a.h.cpp"}) {
+        EXPECT_FALSE(cxx::IsHeaderSource(p)) << p;
+    }
+}
+
 TEST(CXX004, PicOnlyOnLinuxAndHiddenVisibility) {
     cxx::FieldValues f{{"source", Value::Path("lib/a.cpp")}, {"pic", Value::Bool(true)}, {"visibility", Value::String("hidden")}};
     EXPECT_NE(args(translate("cxx.compile", f)).find("-fPIC -fvisibility=hidden"), std::string::npos);

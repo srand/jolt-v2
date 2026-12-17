@@ -123,8 +123,11 @@ sandbox as a tool, runs without `LD_LIBRARY_PATH` or any other setting.
 ## Sources and languages
 
 A source's language follows its extension: `.c` is C; `.cc`, `.cpp`,
-`.cxx` and `.c++` are C++; `.S` and `.s` are assembly. Any other extension
-is an error naming the file, unless a file block sets `cxx.language`:
+`.cxx` and `.c++` are C++; `.S` and `.s` are assembly. A header (`.h`,
+`.hh`, `.hpp`, `.hxx`, `.h++`, `.inl`, `.ipp`, `.tpp`) is a header source,
+which isn't compiled (see [Private files a compile reads](#private-files-a-compile-reads)).
+Any other extension is an error naming the file, unless a file block sets
+`cxx.language`, which also makes a header a source that is compiled:
 
 ```jolt
 task lib {
@@ -187,6 +190,25 @@ candidates, which its `.incbin` may read without the compiler reporting
 it, and every candidate with msvc, count by content. Set them per file
 with a file block (`file "a.cpp" { cxx.candidates += [...] }`) so that
 only that file's compile depends on them.
+
+Headers listed among the sources are candidates too: a task's private
+headers can stay in `cxx.sources`, as a glob of its source directory
+lists them:
+
+```jolt
+task parser {
+  use rule.cxx.library
+  cxx.sources = glob("src/*")   # parse.cpp, lex.cpp and token.hpp
+}
+```
+
+Such a header source gets no compile and no object (nor a `cxx.tidy` job
+of `rule.cxx.tidy`), is a candidate of every compile of the task, and is
+never exported: a header of the task's interface goes in `cxx.headers`.
+[`jolt compdb`](../reference/cli.md#jolt-compdb) gives it an entry, so
+that your editor indexes it with the task's settings. With `cxx.language`
+set for it in a file block, it is compiled as a source of that language
+instead, and isn't a candidate of the others.
 
 ## What the settings become
 

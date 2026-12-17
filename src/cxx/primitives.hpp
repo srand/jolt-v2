@@ -228,6 +228,13 @@ std::string ObjectName(const dsl::Value& source, const Context& ctx);
 // nothing for any other extension.
 std::optional<std::string> LanguageOf(const std::string& path);
 
+// Whether a file of cxx.sources with this path is a header source when its
+// cxx.language isn't set (CXX-012 rule 1): its extension is .h, .hh, .hpp,
+// .hxx, .h++, .inl, .ipp or .tpp. rule.cxx.library and rule.cxx.executable
+// give it no compile, scan or object, and rule.cxx.tidy no job; it is a
+// candidate of the task's compiles.
+bool IsHeaderSource(const std::string& path);
+
 // Whether a compile of this language with this toolchain counts the files
 // of its candidates field by content as well as by path, whether or not
 // its compiler reports reading them: an assembly source's (gcc's and

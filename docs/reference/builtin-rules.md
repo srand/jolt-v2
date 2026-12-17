@@ -19,7 +19,7 @@ library with one `cxx.archive` job, or a shared library with one
 
 | Param | Task-scope address | Type | Default | per_file | Meaning |
 | --- | --- | --- | --- | --- | --- |
-| `sources` | `cxx.sources` | `list<path>` | required | | The sources to compile. |
+| `sources` | `cxx.sources` | `list<path>` | required | | The sources to compile. A header among them (`.h`, `.hh`, `.hpp`, `.hxx`, `.h++`, `.inl`, `.ipp`, `.tpp`) without `cxx.language` is a header source: not compiled, a candidate of every compile of the task, never exported. |
 | `headers` | `cxx.headers` | `list<path>` | `[]` | | The task's headers: the `files` of its `headers` artifact, and candidate headers of its compiles. |
 | `incpaths` | `cxx.incpaths` | `list<path>` | `[]` | yes | Include directories for this task's compiles. |
 | `defines` | `cxx.defines` | `list<string>` | `[]` | yes | Definitions for this task's compiles, `NAME` or `NAME=VALUE`. |
@@ -28,7 +28,7 @@ library with one `cxx.archive` job, or a shared library with one
 | `cxxflags` | `cxx.cxxflags` | `list<string>` | `[]` | yes | Raw flags for C++ sources, passed after `cxx.flags`. |
 | `asflags` | `cxx.asflags` | `list<string>` | `[]` | yes | Raw flags for assembly sources, passed to the gcc or clang driver after `cxx.flags`; an assembler option is `-Wa,<option>`. |
 | `candidates` | `cxx.candidates` | `list<path>` | `[]` | yes | Files this task's own compiles may read besides their sources and headers: private headers, data for `#embed`, ... Staged for each compile, never exported. They count by path, and by content only once the compiler reports reading them; for assembly sources and with msvc, always by content. |
-| `language` | `cxx.language` | `string` in `c`, `c++`, `asm` | from the extension | yes | The source's language. |
+| `language` | `cxx.language` | `string` in `c`, `c++`, `asm` | from the extension | yes | The source's language. Set for a header source, it compiles it as that language. |
 | `c_std` | `cxx.c_std` | `string` in `c11`, `c17`, `c23` | `c17` | | The C standard. |
 | `std` | `cxx.std` | `string` in `c++17`, `c++20`, `c++23`, `c++26` | `c++20` | | The C++ standard. |
 | `optimize` | `cxx.optimize` | `string` in `none`, `debug`, `speed`, `size` | `debug` | | Optimization level. |
@@ -154,8 +154,9 @@ settings they are compiled with, a file block's per-file values included:
 | `tidy` | `files` (`list<path>`): one empty file per checked source, named by its path relative to its workspace root with `.tidy` appended (`lib/parser.cpp.tidy`) | `cxx.tidy` |
 
 - **What is checked.** C and C++ sources that are files of a workspace:
-  assembly sources and sources another job generates (those
-  `rule.protobuf.cxx` provides, for example) get no job. A task with no
+  assembly sources, header sources and sources another job generates
+  (those `rule.protobuf.cxx` provides, for example) get no job; a header
+  source is checked through the sources that include it. A task with no
   source to check is an error.
 - **The arguments.** clang-tidy gets, after `--`, the arguments a clang
   compile of the source would get: its language, standard, defines and
