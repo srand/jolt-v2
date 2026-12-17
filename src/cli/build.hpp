@@ -2,6 +2,7 @@
 #pragma once
 
 #include "engine/build_mode.hpp"
+#include "engine/session.hpp"
 
 #include <gopp/io.hpp>
 
@@ -38,8 +39,19 @@ struct BuildOptions {
     // The terminal's width now, asked before each frame, as it may be
     // resized; 0 or unset for columns.
     std::function<std::size_t()> width;
+    // -m, --mute (ENGINE-006 rule 31): no output window, and no output
+    // after the line of a job that succeeded.
+    bool mute = false;
+    std::size_t rows = 20;              // the terminal's height (a window of 10 lines if unknown)
+    // The terminal's height now, asked before each frame; 0 or unset for
+    // rows.
+    std::function<std::size_t()> height;
     bool exits_after = false;           // the process exits after the build (engine::SessionOptions::exits_after)
 };
+
+// The lines of the live region (ENGINE-006 rule 14): the window's last
+// WindowHeight(rows) lines, the transfer lines, and the status line, last.
+std::vector<std::string> RegionLines(const engine::BuildStatus& s, std::size_t rows);
 
 // Runs jolt build from directory cwd. Returns the exit code (ENGINE-003):
 // 0 succeeded, 1 failed, 2 for an error before the build starts.

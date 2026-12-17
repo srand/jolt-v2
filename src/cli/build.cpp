@@ -20,6 +20,16 @@ namespace jolt::cli {
 
 using namespace gopp;
 
+std::vector<std::string> RegionLines(const engine::BuildStatus& s, std::size_t rows) {
+    std::vector<std::string> lines;
+    const std::size_t h = engine::WindowHeight(rows);
+    const std::size_t from = s.window.size() > h ? s.window.size() - h : 0;
+    lines.assign(s.window.begin() + static_cast<std::ptrdiff_t>(from), s.window.end());
+    for (auto& t : engine::TransferLines(s.transfers)) lines.push_back(std::move(t));
+    lines.push_back(engine::StatusText(s, std::numeric_limits<std::size_t>::max()));
+    return lines;
+}
+
 int Build(const BuildOptions& bo, const std::string& cwd, io::Writer& out, io::Writer& err) {
     engine::SessionOptions opts;
     opts.started = std::chrono::steady_clock::now();  // the total time counts from here (ENGINE-006)
@@ -49,6 +59,16 @@ int Build(const BuildOptions& bo, const std::string& cwd, io::Writer& out, io::W
         }
         return bo.columns;
     };
+    auto height = [&bo]() -> std::size_t {
+        if (bo.height) {
+            if (std::size_t h = bo.height()) return h;
+        }
+        return bo.rows;
+    };
+    // The output window and the running lines (ENGINE-006 rules 29 to 31).
+    opts.window = bo.terminal && !bo.mute;
+    opts.mute = bo.mute;
+    opts.running_lines = !bo.terminal;
     auto live = std::make_shared<Live>(out, bo.terminal, width, err, bo.red_stderr);
     opts.print = [live](const std::string& text) { live->Print(text); };
     // A job's output on the streams its commands wrote it to (ENGINE-006
@@ -58,10 +78,8 @@ int Build(const BuildOptions& bo, const std::string& cwd, io::Writer& out, io::W
     // the build.
     std::optional<std::uint64_t> atExit;
     if (bo.terminal) {
-        opts.status = [live](const engine::BuildStatus& s) {
-            std::vector<std::string> lines = engine::TransferLines(s.transfers);
-            lines.push_back(engine::StatusText(s, std::numeric_limits<std::size_t>::max()));
-            live->Update(std::move(lines));
+        opts.status = [live, height](const engine::BuildStatus& s) {
+            live->Update(RegionLines(s, height()));
         };
         atExit = engine::AtSignalExit([live] { live->Close(); });
     }

@@ -1,4 +1,5 @@
 // Tests of the jolt command line (ADR-0011).
+#include "cli/build.hpp"
 #include "cli/main.hpp"
 #include "engine/session.hpp"
 
@@ -6,6 +7,8 @@
 #include <gopp/os.hpp>
 
 #include <gtest/gtest.h>
+
+#include <limits>
 
 namespace {
 
@@ -215,4 +218,51 @@ TEST(CLI, DSL004_TheErrorNamesTheOptionAsGiven) {
         EXPECT_NE(r.err.find(option + ": there is no task named \"lbi\""), std::string::npos) << r.err;
     }
     gopp::os::RemoveAll(ws);
+}
+
+TEST(CLI, ENGINE006_S47_MuteIsAnOptionOfBuild) {
+    // -m and --mute take no value: the request after them isn't taken as
+    // one, and the build starts and fails for want of a workspace.
+    for (const char* flag : {"-m", "--mute"}) {
+        auto r = run({"build", flag, "lib"});
+        EXPECT_EQ(r.code, 2) << flag;
+        EXPECT_NE(r.err.find("no jolt.workspace"), std::string::npos) << flag << ": " << r.err;
+    }
+    EXPECT_NE(run({"build", "--help"}).out.find("-m, --mute"), std::string::npos);
+}
+
+namespace {
+
+jolt::engine::BuildStatus statusWithWindow(std::vector<std::string> window) {
+    jolt::engine::BuildStatus s;
+    s.window = std::move(window);
+    jolt::engine::TransferStatus t;
+    t.name = "x";
+    s.transfers.push_back(t);
+    return s;
+}
+
+}  // namespace
+
+TEST(CLI, ENGINE006_TheWindowIsAboveTheTransferLinesAndTheStatusLine) {
+    auto s = statusWithWindow({"a: 1", "a: 2"});
+    auto lines = jolt::cli::RegionLines(s, 40);
+    ASSERT_EQ(lines.size(), 4u);
+    EXPECT_EQ(lines[0], "a: 1");
+    EXPECT_EQ(lines[1], "a: 2");
+    EXPECT_TRUE(lines[2].starts_with("↓ x")) << lines[2];
+    EXPECT_EQ(lines[3], jolt::engine::StatusText(s, std::numeric_limits<std::size_t>::max()));
+    // 2 rows: a window of one line, the last.
+    lines = jolt::cli::RegionLines(s, 2);
+    ASSERT_EQ(lines.size(), 3u);
+    EXPECT_EQ(lines[0], "a: 2");
+    EXPECT_TRUE(lines[1].starts_with("↓ x")) << lines[1];
+}
+
+TEST(CLI, ENGINE006_S47_WithMuteTheRegionHasNoWindow) {
+    // The session leaves BuildStatus::window empty with --mute.
+    auto s = statusWithWindow({});
+    auto lines = jolt::cli::RegionLines(s, 40);
+    ASSERT_EQ(lines.size(), 2u);
+    EXPECT_TRUE(lines[0].starts_with("↓ x")) << lines[0];
 }

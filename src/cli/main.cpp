@@ -160,7 +160,8 @@ std::variant<std::optional<std::pair<engine::BuildMode, std::string>>, std::stri
 }  // namespace
 
 int Main(std::vector<std::string> args, const std::string& cwd, io::Writer& out, io::Writer& err, std::size_t terminal_columns, bool exits_after,
-         std::function<std::size_t()> terminal_width, bool err_terminal) {
+         std::function<std::size_t()> terminal_width, bool err_terminal, std::size_t terminal_rows,
+         std::function<std::size_t()> terminal_height) {
     // A command records its exit code and returns no error, so that cobra
     // reports only mistakes on the command line (ADR-0011).
     int code = 0;
@@ -192,6 +193,8 @@ int Main(std::vector<std::string> args, const std::string& cwd, io::Writer& out,
         bo.terminal = terminal_columns > 0;
         bo.columns = terminal_columns;
         bo.width = terminal_width;
+        if (terminal_rows > 0) bo.rows = terminal_rows;
+        bo.height = terminal_height;
         bo.red_stderr = err_terminal && os::Getenv("NO_COLOR").empty();  // ENGINE-006 rule 28
         bo.exits_after = exits_after;
         bo.priority = static_cast<int>(priority);
@@ -262,6 +265,7 @@ int Main(std::vector<std::string> args, const std::string& cwd, io::Writer& out,
     });
     build->Flags()->BoolVarP(&bo.keep_going, "keep-going", "k", false, "keep building what doesn't depend on a failed job");
     build->Flags()->BoolVarP(&bo.force, "force", "f", false, "run the jobs of the requested tasks again, whatever the cache holds");
+    build->Flags()->BoolVarP(&bo.mute, "mute", "m", false, "show no output window, and no output of jobs that succeed");
     build->Flags()->StringVarP(&salt, "salt", "s", "", "include this text in every job's fingerprint");
     build->Flags()->BoolVar(&bo.probe_toolchains, "probe-toolchains", false,
                             "discover every toolchain the build uses again, rather than use what the local cache keeps of it");

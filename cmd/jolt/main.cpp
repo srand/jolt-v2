@@ -40,10 +40,13 @@ int run(int argc, char** argv) {
     if (auto code = jolt::sandbox::InitMain(argc, argv)) return *code;
     std::vector<std::string> args(argv + 1, argv + argc);
     // The status line needs stdout to be a terminal, and its width (ENGINE-006).
-    std::size_t columns = 0;
+    std::size_t columns = 0, rows = 0;
     if (gopp::term::IsTerminal(1)) {
         auto [width, height, err] = gopp::term::GetSize(1);
-        if (!err) columns = width > 0 ? static_cast<std::size_t>(width) : 80;
+        if (!err) {
+            columns = width > 0 ? static_cast<std::size_t>(width) : 80;
+            rows = height > 0 ? static_cast<std::size_t>(height) : 0;
+        }
     }
     auto [cwd, err] = gopp::os::Getwd();
     if (err) {
@@ -56,9 +59,13 @@ int run(int argc, char** argv) {
         auto [w, h, e] = gopp::term::GetSize(1);
         return e || w <= 0 ? 0 : static_cast<std::size_t>(w);
     };
+    auto height = []() -> std::size_t {
+        auto [w, h, e] = gopp::term::GetSize(1);
+        return e || h <= 0 ? 0 : static_cast<std::size_t>(h);
+    };
     // A job's stderr is red on a terminal (ENGINE-006 rule 28).
     const bool errTerminal = gopp::term::IsTerminal(2);
-    return jolt::cli::Main(std::move(args), cwd.str(), gopp::os::Stdout, gopp::os::Stderr, columns, /*exits_after=*/true, width, errTerminal);
+    return jolt::cli::Main(std::move(args), cwd.str(), gopp::os::Stdout, gopp::os::Stderr, columns, /*exits_after=*/true, width, errTerminal, rows, height);
 }
 
 }  // namespace

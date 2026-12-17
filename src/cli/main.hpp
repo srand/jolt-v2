@@ -20,8 +20,10 @@ namespace jolt::cli {
 // unset for terminal_columns.
 // err_terminal: err is a terminal; jolt build then prints what jobs wrote to
 // stderr in red, unless NO_COLOR is set to a value (ENGINE-006 rule 28).
+// terminal_rows, terminal_height: the terminal's height, and its height now
+// (the output window's height, ENGINE-006 rule 29); 10 lines if unknown.
 int Main(std::vector<std::string> args, const std::string& cwd, gopp::io::Writer& out, gopp::io::Writer& err,
          std::size_t terminal_columns = 0, bool exits_after = false, std::function<std::size_t()> terminal_width = {},
-         bool err_terminal = false);
+         bool err_terminal = false, std::size_t terminal_rows = 0, std::function<std::size_t()> terminal_height = {});
 
 }  // namespace jolt::cli

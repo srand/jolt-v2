@@ -109,13 +109,14 @@ config linux-amd64-gcc {
     }
     void TearDown() override { RemoveAll(Dir(ws)); }
 
-    // jolt build on the command line, stdout a terminal 80 columns wide;
-    // stderr a terminal if errTerminal. The default local cache: a salt of
-    // its own makes the jobs run.
-    int cli(const std::string& request, gopp::io::Writer& out, gopp::io::Writer& err, bool errTerminal) {
+    // jolt build -m on the command line (the output window would show the
+    // job's output on stdout too, ENGINE-006 rule 29), stdout a terminal 80
+    // columns wide; stderr a terminal if errTerminal. The default local
+    // cache: a salt of its own makes the jobs run.
+    int cli(const std::string& request, gopp::io::Writer& out, gopp::io::Writer& err, bool errTerminal, bool mute = true) {
         std::string salt = std::format("stderr-{}-{}-{}", gopp::os::Getpid(), ::testing::UnitTest::GetInstance()->current_test_info()->name(),
                                        gopp::time::Now().UnixNano());
-        return jolt::cli::Main({"build", "--salt", salt, request}, ws, out, err, 80, false, {}, errTerminal);
+        return jolt::cli::Main(mute ? std::vector<std::string>{"build", "-m", "--salt", salt, request} : std::vector<std::string>{"build", "--salt", salt, request}, ws, out, err, 80, false, {}, errTerminal);
     }
 };
 
@@ -174,7 +175,7 @@ TEST_F(StderrTest, ENGINE006_NoColorSetToNothingKeepsTheRed) {
 TEST_F(StderrTest, ENGINE006_S38_AJobsStdoutAndStderrAreShownInTheOrderTheyArrivedWithoutTheRedInTheLogs) {
     // One terminal for stdout and stderr.
     Streams s;
-    ASSERT_EQ(cli("s", s.out, s.out, true), 0) << s.all();
+    ASSERT_EQ(cli("s", s.out, s.out, true, false), 0) << s.all();
     const std::string shown = s.all();
     const std::size_t line = shown.find("succeeded s@linux-amd64-gcc job x (");
     const std::size_t one = shown.find("one\n", line), two = shown.find("\x1b[31mtwo\x1b[0m\n", line), three = shown.find("three\n", line);
