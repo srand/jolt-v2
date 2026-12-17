@@ -1,0 +1,37 @@
+{
+  "id": "CXX-012",
+  "title": "Accept C and C++ headers in cxx.sources without compiling them",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "A C/C++ developer lists a task's private headers beside its sources, as many projects' file lists and globs do (cxx.sources = glob(\"src/*\")), without a build error and without moving them to another param, and their editor still indexes them.",
+  "preconditions": [],
+  "rules": [
+    "A file of cxx.sources whose extension is .h, .hh, .hpp, .hxx, .h++, .inl, .ipp or .tpp, and whose cxx.language isn't set (CXX-002 rule 3), is a header source: it is no evaluation error, and rule.cxx.library and rule.cxx.executable give it no compile (cxx.compile, CXX-004), no scan (CXX-006) and no object. A header source whose cxx.language is set is compiled as that language, as CXX-002 rule 3 says of any file with cxx.language.",
+    "A header source is a candidate of the compiles of its task, as if it were in cxx.candidates (CXX-002 rule 13): it is staged in each compile's sandbox and is a candidate header of the compile (IDENT-002), counting in its base fingerprint by path and by content only when the compiler reports that it read it. It is never part of the task's headers artifact or any other artifact, so dependent tasks' compiles don't see it; a header for them goes in cxx.headers.",
+    "rule.cxx.tidy (CXX-010) gives a header source no cxx.tidy job; its diagnostics are reported through the sources that include it (CXX-010 rule 5). A task whose sources are all header sources gets the error of CXX-010 rule 1 for a task whose sources give no job.",
+    "jolt compdb (IDE-002) gives a header source of a requested task instance one entry, so that an editor indexes it with the task's settings: the arguments of the compile of the task's first C++ source in cxx.sources order, or of its first C source when it has no C++ source, with the header source as file and without output (-o, -MD, -MF or the msvc equivalents), and with -x c++-header (c-header after a C source; /TP or /TC with msvc). A task with no C or C++ source gives its header sources no entry. These entries follow the task instance's compiles (IDE-002 rule 3) and count among the entries rule 15 prints, but are not compiles: rule 14's warning still applies when only they exist, and no job runs for them.",
+    "A task whose cxx.sources hold header sources and no other source behaves as a task with empty cxx.sources does today (CXX-002, CXX-003); this requirement doesn't change it."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "CXX-012-S01",
+    "CXX-012-S02",
+    "CXX-012-S03",
+    "CXX-012-S04",
+    "CXX-012-S05",
+    "CXX-012-S06"
+  ],
+  "contracts": [],
+  "decisions": [],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ],
+    "notes": "Amends CXX-002 rule 3 (header extensions are no error), CXX-010 rule 1 and IDE-002 rule 2. User's decisions 2026-12-15: the extension set .h .hh .hpp .hxx .h++ .inl .ipp .tpp; header sources are candidates; a compdb entry; cxx.language overrides; header-only behaviour unchanged."
+  },
+  "open_questions": []
+}
