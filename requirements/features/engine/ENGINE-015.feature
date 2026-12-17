@@ -133,3 +133,32 @@ Feature: Email a report of each build when jolt build ends, configured in client
     When the CI agent runs "jolt build --email-cc qa@example.com app"
     Then "team@example.com" and "qa@example.com" receive the report, and "lead@example.com" doesn't
     And its To header is "team@example.com" and its Cc header "qa@example.com"
+
+  @ENGINE-015-S20
+  Scenario: jolt.workspace gives the recipients, client.conf the server
+    Given the workspace block of jolt.workspace has email { to = ["dev-team@example.com"] cc = ["lead@example.com"] }
+    And client.conf's email block has server and from but no to, cc or bcc
+    When the CI agent runs "jolt build app"
+    Then "dev-team@example.com" and "lead@example.com" receive the report
+
+  @ENGINE-015-S21
+  Scenario: A developer's machine without a mail server sends nothing
+    Given the workspace block of jolt.workspace has email { to = ["dev-team@example.com"] }
+    And the developer's client.conf has no email block
+    When the developer runs "jolt build app"
+    Then no message is sent and no warning is printed
+
+  @ENGINE-015-S22
+  Scenario: client.conf replaces a list of jolt.workspace, list by list
+    Given the workspace block of jolt.workspace has email { to = ["dev-team@example.com"] cc = ["lead@example.com"] }
+    And client.conf's email block has to = ["ci-team@example.com"]
+    When the CI agent runs "jolt build -v app"
+    Then "ci-team@example.com" and "lead@example.com" receive the report, and "dev-team@example.com" doesn't
+    And jolt build -v names client.conf for to and jolt.workspace for cc
+
+  @ENGINE-015-S23
+  Scenario: A server in jolt.workspace is an error, and an included workspace's recipients are ignored
+    Given line 4 of jolt.workspace sets server = "smtps://mail.example.com" in the email block
+    When the CI agent runs "jolt build app"
+    Then jolt build exits with code 2 with an error naming jolt.workspace, line 4 and server, and no build starts
+    And without that line, the recipients in the email block of the included workspace "third_party/go++" receive nothing
