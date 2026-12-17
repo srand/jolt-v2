@@ -4,6 +4,7 @@
 #include "builtin/builtin.hpp"
 #include "cache/client.hpp"
 #include "cache/local.hpp"
+#include "cxx/primitives.hpp"
 #include "dist/remote_store.hpp"
 #include "dist/server.hpp"
 #include "dist/stage.hpp"
@@ -1161,6 +1162,14 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
         auto mismatch = r0.influences ? Mismatch(d.influences, *r0.influences) : gopp::slice<ptr<pb::InfluenceDiff>>{};
         std::string names;
         for (const auto& m : mismatch) names += std::format("{}{}", names.empty() ? "" : ", ", str(m->Name));
+        // A cxx.tidy job whose clang-tidy here isn't the client's: both
+        // identities (CXX-010 rule 12).
+        for (const auto& m : mismatch) {
+            if (str(m->Name) != std::string("host ") + cxx::TidyPlaceholder) continue;
+            return failed(std::format("{}: the clang-tidy of worker {} has the identity {}, but the job's fingerprint names the clang-tidy {}", d.name,
+                                      o_.id, str(m->Worker), str(m->Client)),
+                          mismatch);
+        }
         return failed(std::format("{}: fingerprint mismatch on worker {}: {}", d.name, o_.id, names.empty() ? std::string("the fingerprints differ") : names),
                       mismatch);
     }

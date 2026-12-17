@@ -449,6 +449,7 @@ Execution ExecutionOf(const engine::RunRequest& in) {
         rename(e.task_toolchain->cxx);
         rename(e.task_toolchain->ar);
         if (e.task_toolchain->sysroot) rename(*e.task_toolchain->sysroot);
+        if (e.task_toolchain->clang_tidy) rename(*e.task_toolchain->clang_tidy);
         if (e.task_toolchain->link) rename(*e.task_toolchain->link);
         for (auto& v : e.task_toolchain->incpaths) rename(v);
         for (auto& v : e.task_toolchain->libpaths) rename(v);
@@ -559,6 +560,8 @@ pb::JobExecution ToWire(const Execution& e) {
             p.TaskToolchain->Ar = make_ptr<pb::Value>(ToWire(t.ar));
         }
         if (t.sysroot) p.TaskToolchain->Sysroot = make_ptr<pb::Value>(ToWire(*t.sysroot));
+        // The clang-tidy of rule.cxx.tidy (CXX-010, DSL-016 rule 12).
+        if (t.clang_tidy && t.kind != "msvc") p.TaskToolchain->ClangTidy = make_ptr<pb::Value>(ToWire(*t.clang_tidy));
         for (const auto& env : t.env) push(p.TaskToolchain->Env, exportedEnv(env));
     }
     for (const auto& env : e.exported_env) push(p.ExportedEnv, exportedEnv(env));
@@ -638,6 +641,7 @@ std::variant<Execution, std::string> FromWire(const pb::JobExecution& p) {
                 t.ar = value(tp.Ar, "task toolchain ar");
             }
             if (tp.Sysroot) t.sysroot = value(*tp.Sysroot);
+            if (tp.ClangTidy && t.kind != "msvc") t.clang_tidy = value(*tp.ClangTidy);  // CXX-010
             t.env = each(tp.Env, [](const pb::ExportedEnv& env) { return exportedEnv(env); });
             e.task_toolchain = std::move(t);
         }

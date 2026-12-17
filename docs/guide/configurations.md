@@ -242,7 +242,8 @@ toolchain poky : gcc { task = poky_sdk }
 | `version` | all | The version the machine's toolchain must have: equal to the version the driver reports, or a prefix of it that ends before a dot, so `"13"` matches 13 and 13.2.0 but not 130.1. |
 | `cc`, `cxx` | gcc, clang | The C and C++ drivers, by path, instead of `gcc`/`g++` or `clang`/`clang++` on `PATH`. Without `cc`, the C driver is the one beside the C++ driver. |
 | `cl` | msvc | The compiler driver, by path. |
-| `task` | gcc, clang, msvc, python, perl | The task whose `export toolchain` provides the toolchain; see [A toolchain from a task](#a-toolchain-from-a-task). It decides the drivers, so it can't go with `version`, `cc`, `cxx` or `cl`. |
+| `clang_tidy` | gcc, clang | The clang-tidy that [`rule.cxx.tidy`](../reference/builtin-rules.md#rulecxxtidy) runs, by path, instead of the one in the directory of the C driver or on `PATH`. It isn't part of the toolchain's identity: changing it reruns only the checks. |
+| `task` | gcc, clang, msvc, python, perl | The task whose `export toolchain` provides the toolchain; see [A toolchain from a task](#a-toolchain-from-a-task). It decides the drivers, so it can't go with `version`, `cc`, `cxx`, `cl` or `clang_tidy` (its export names that). |
 | `target` | rust, zig | The Rust or Zig target triple its jobs build for, instead of the one of the configuration's `os` and `arch`; see [Rust programs](rust.md) and [Zig programs](zig.md). |
 | `packages` | python | A requirements file with the packages pinned by their hashes, relative to the `*.rules` file; see [Python packages and pytest](python.md). |
 | `modules` | perl | A file of pure-Perl CPAN distributions pinned by their hashes, relative to the `*.rules` file; see [Perl and CPAN modules](perl.md). |
@@ -371,7 +372,11 @@ config linux-arm64-sdk {
   `lib`, `incpaths` and `libpaths`. A missing field is an error. For code
   coverage, a gcc export also names `gcov`, a clang export
   `llvm_profdata` and `llvm_cov` (COVERAGE-001); without them a test job
-  of a coverage configuration fails, naming the missing field.
+  of a coverage configuration fails, naming the missing field. A gcc or
+  clang export may also name `clang_tidy`, the clang-tidy that
+  [`rule.cxx.tidy`](../reference/builtin-rules.md#rulecxxtidy) runs
+  (CXX-010); a task that uses that rule with a toolchain whose export
+  names none fails before any job runs.
 - Paths are relative to the outputs of the task's jobs, here the `tree/`
   that the download unpacks.
 - The kind of the toolchain definition, here gcc, must equal the export's

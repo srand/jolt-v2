@@ -7,6 +7,7 @@
 
 #include <gtest/gtest.h>
 
+#include <format>
 #include <memory>
 
 using namespace jolt::dsl;
@@ -255,11 +256,11 @@ TEST(DSL023, ADuplicateOrBuiltinNameIsAnErrorNamingBothLocations) {
 
 TEST(DSL023, AnUnknownSettingIsAnError) {
     std::string e = err(resolve("toolchain x : gcc {\n  version = \"13\"\n  ar      = \"/usr/bin/ar\"\n}\n"));
-    EXPECT_NE(e.find("rules/toolchains.rules:3:3: the toolchain \"x\" sets \"ar\"; a toolchain definition sets version, cc, cxx, cl, task, target, packages or modules"),
+    EXPECT_NE(e.find("rules/toolchains.rules:3:3: the toolchain \"x\" sets \"ar\"; a toolchain definition sets version, cc, cxx, cl, clang_tidy, task, target, packages or modules"),
               std::string::npos)
         << e;
     e = err(resolve("toolchain x : gcc {\n  job { run = [] }\n}\n"));
-    EXPECT_NE(e.find("a toolchain definition sets version, cc, cxx, cl, task, target, packages or modules"), std::string::npos) << e;
+    EXPECT_NE(e.find("a toolchain definition sets version, cc, cxx, cl, clang_tidy, task, target, packages or modules"), std::string::npos) << e;
 }
 
 TEST(DSL023, ASettingThatDoesntApplyToTheKindIsAnError) {
@@ -350,4 +351,24 @@ TEST(DSL005, S07_ConfigurationsNameDefinedToolchainsAtMostOneOfEachLanguage) {
     ASSERT_TRUE(std::holds_alternative<Error>(r));
     EXPECT_NE(std::get<Error>(r).String().find("toolchain is the name of a toolchain, or a list of names"), std::string::npos)
         << std::get<Error>(r).String();
+}
+
+// DSL-023 rules 2 and 5, CXX-010 rule 9: clang_tidy, the clang-tidy that
+// rule.cxx.tidy runs, for gcc and clang; inherited from the base; an error
+// for any other kind and together with task.
+TEST(DSL023, ClangTidyIsASettingOfGccAndClang) {
+    auto t = ok(resolve("toolchain clang19 : clang { clang_tidy = \"/opt/llvm-19/bin/clang-tidy\" }\n"
+                        "toolchain clang19d : clang19 { version = \"19\" }\n"
+                        "toolchain gcc16 : gcc { clang_tidy = \"/opt/llvm/bin/clang-tidy\" }\n"));
+    EXPECT_EQ(t.at("clang19").clang_tidy, "/opt/llvm-19/bin/clang-tidy");
+    EXPECT_EQ(t.at("clang19d").clang_tidy, "/opt/llvm-19/bin/clang-tidy");
+    EXPECT_EQ(t.at("gcc16").clang_tidy, "/opt/llvm/bin/clang-tidy");
+    EXPECT_TRUE(BuiltinToolchains().at("clang").clang_tidy.empty());
+    for (const char* kind : {"msvc", "go", "rust", "zig", "python", "perl"}) {
+        std::string e = err(resolve(std::format("toolchain x : {} {{ clang_tidy = \"/bin/clang-tidy\" }}\n", kind)));
+        EXPECT_NE(e.find("rules/toolchains.rules:1:"), std::string::npos) << e;
+        EXPECT_NE(e.find(std::format("the toolchain \"x\" sets clang_tidy, which doesn't apply to a {} toolchain", kind)), std::string::npos) << e;
+    }
+    std::string e = err(resolve("toolchain sdk : clang {\n  task       = llvm_sdk\n  clang_tidy = \"bin/clang-tidy\"\n}\n"));
+    EXPECT_NE(e.find("the toolchain \"sdk\" has both task and clang_tidy"), std::string::npos) << e;
 }

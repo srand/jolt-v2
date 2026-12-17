@@ -26,7 +26,7 @@ struct ToolchainDef {
         std::string value;
         Pos pos;
     };
-    std::map<std::string, Setting> settings;  // version, cc, cxx, cl, task, target, packages and modules, as set
+    std::map<std::string, Setting> settings;  // version, cc, cxx, cl, clang_tidy, task, target, packages and modules, as set
 };
 
 // A toolchain, builtin or defined, with the settings it inherits from its
@@ -36,6 +36,9 @@ struct Toolchain {
     std::string kind;     // gcc, clang, msvc, go, rust, zig, python or perl: its builtin root's
     std::string version;  // the version a machine toolchain must match, empty if unset
     std::string cc, cxx, cl;  // driver paths to use instead of looking them up on PATH, empty if unset
+    // gcc and clang: the clang-tidy that rule.cxx.tidy runs (CXX-010), empty
+    // if unset.
+    std::string clang_tidy;
     std::string task;     // the task whose export toolchain provides it (DSL-016), empty if unset
     std::string target;   // a rust toolchain's Rust target triple (RUST-001) or a zig one's Zig target triple (ZIG-001), empty if unset
     // A python toolchain's packages file (PYTHON-001): its workspace path,

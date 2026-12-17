@@ -919,6 +919,94 @@ std::optional<std::string> Executor::RustCoverageError(const dsl::Config& c) {
     return e;
 }
 
+std::optional<std::string> Executor::ClangTidyError(const dsl::Config& c) {
+    if (remoteToolchain_) return std::nullopt;
+    auto x = toolchain(c, false);
+    const auto* t = std::get_if<Toolchain>(&x);
+    if (!t) return std::nullopt;
+    auto found = clangTidy(c, *t, nullptr);
+    if (auto* e = std::get_if<std::string>(&found)) return *e;
+    return std::nullopt;
+}
+
+std::variant<Executor::ClangTidy, std::string> Executor::clangTidy(const dsl::Config& c, const Toolchain& t, const Root* image) {
+    const dsl::Toolchain* named = c.CxxToolchain();
+    const std::string name = named ? named->name : t.spec.kind;
+    std::vector<std::string> looked;
+    auto none = [&]() -> std::string {
+        std::string places;
+        for (std::size_t k = 0; k < looked.size(); ++k) places += (k == 0 ? "" : k + 1 == looked.size() ? " and " : ", ") + looked[k];
+        return std::format("the toolchain \"{}\" of the configuration \"{}\" has no clang-tidy on {}{}: rule.cxx.tidy looked in {}; a toolchain "
+                           "definition sets clang_tidy, and a toolchain task exports it (export toolchain {{ clang_tidy = ... }})",
+                           name, c.name, machineName(), image ? std::format(" in the image {}", image->fs.digest) : std::string(), places);
+    };
+    const std::string cc = t.spec.cc.empty() ? t.spec.cxx : t.spec.cc;
+    ClangTidy out;
+    if (image) {
+        // Inside the image, as its drivers are (SANDBOX-008).
+        std::optional<std::string> exe;
+        if (named && !named->clang_tidy.empty()) {
+            exe = inRoot(*image, named->clang_tidy);
+            if (!exe) looked.push_back(std::format("the clang_tidy {} of its definition", named->clang_tidy));
+        } else {
+            const std::string dir = parentPath(cc);
+            if (!dir.empty()) exe = inRoot(*image, slash(dir, "clang-tidy"));
+            if (!exe) looked.push_back(std::format("the directory of its C driver {}", dir));
+            if (!exe) exe = inRoot(*image, "clang-tidy");
+            if (!exe) looked.push_back(std::format("the image's PATH {}", image->path));
+        }
+        if (!exe) return none();
+        out.exe = *exe;
+        out.identity = rootIdentity(*image, *exe);
+        return out;
+    }
+    std::string exe;
+    if (named && !named->clang_tidy.empty()) {
+        // The definition's (DSL-023).
+        if (isRegular(named->clang_tidy)) exe = named->clang_tidy;
+        else looked.push_back(std::format("the clang_tidy {} of its definition", named->clang_tidy));
+    } else {
+        // Beside its C driver, as named or as the file it resolves to.
+        std::vector<std::string> dirs;
+        for (const std::string& d : {parentPath(cc), parentPath(canonical(cc))}) {
+            if (!d.empty() && std::find(dirs.begin(), dirs.end(), d) == dirs.end()) dirs.push_back(d);
+        }
+        for (const auto& d : dirs) {
+            if (exe.empty() && isRegular(slash(d, "clang-tidy"))) exe = slash(d, "clang-tidy");
+        }
+        if (exe.empty()) {
+            std::string ds;
+            for (const auto& d : dirs) ds += (ds.empty() ? "" : " and ") + d;
+            looked.push_back(std::format("the directory of its C driver {}", ds.empty() ? std::string("(none)") : ds));
+            // On PATH, as the C driver is found on it: inside the build's
+            // Nix environment, its PATH (DIST-005).
+            if (auto p = findProgram("clang-tidy")) exe = absoluteNormal(*p);
+            else if (nix_ && nixVariables_) looked.push_back(std::format("the PATH of the build's Nix environment {}", nix_->Variable("PATH").value_or("")));
+            else looked.push_back(std::format("the PATH {}", os::Getenv("PATH").str()));
+        }
+    }
+    if (exe.empty()) return none();
+    const std::string real = canonical(exe);
+    auto id = identify(real.empty() ? exe : real);
+    if (!id) return std::format("the clang-tidy {} of the toolchain \"{}\" can't be read", exe, name);
+    out.exe = exe;
+    out.identity = *id;
+    out.mounts.push_back(exe);
+    if (!real.empty() && real != exe) out.mounts.push_back(real);
+    const std::string bin = parentPath(real.empty() ? exe : real);
+    if (ident::InNixStore(bin)) {
+        // Its store closure, where its libraries and resource directory are.
+        auto closure = ident::StoreClosureOf(real.empty() ? exe : real, "clang-tidy", cache_.Dir(),
+                                             nix_ ? nix_->Variable("PATH").value_or("") : std::string());
+        if (auto* e = std::get_if<std::string>(&closure)) return *e;
+        for (const auto& p : std::get<std::vector<std::string>>(closure)) out.mounts.push_back(p);
+    } else if (const std::string res = normal(slash(slash(bin, ".."), "lib/clang")); isDirectory(res)) {
+        // Its builtin headers, in its resource directory.
+        out.mounts.push_back(res);
+    }
+    return out;
+}
+
 int Executor::CpuLimit() const {
     int limit = cpus_.Limit();
     if (build_cpus_) limit = std::min(limit, build_cpus_->Limit());
@@ -1908,7 +1996,7 @@ bool ExecutesCommands(const std::string& kind) {
 }
 
 bool UsesSyslibModules(const std::string& kind) {
-    return kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.link" || kind == "cmake" || kind == "cmake.configure" ||
+    return kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.tidy" || kind == "cxx.link" || kind == "cmake" || kind == "cmake.configure" ||
            kind == "cmake.import" || kind == "meson" || kind == "meson.configure" || kind == "meson.import" || cmake::native::IsEdge(kind) ||
            autotools::IsPrimitive(kind);
 }
@@ -5674,7 +5762,10 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // So does a rust.test job that a rust.list job created, whose
     // candidates are the other packages' files (RUST-002).
     const bool depfileJob = (job.kind == "job" || goJob || rustJob) && !job.depfile.empty();
-    const bool compile = job.kind == "cxx.compile" || depfileEdge || depfileJob;
+    // A cxx.tidy job reads its source's headers as a compile does, and
+    // counts them the same way (CXX-010 rule 8).
+    const bool tidyJob = job.kind == "cxx.tidy";
+    const bool compile = job.kind == "cxx.compile" || tidyJob || depfileEdge || depfileJob;
     std::shared_ptr<const CandidateSet> edgeCandidates;
     if (depfileEdge) {
         if (!srcdir || !configured) {
@@ -5802,7 +5893,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                                                f->IsLink() ? std::optional(f->link_target) : std::nullopt, f->IsDirectory()});
             continue;
         }
-        if (job.kind == "cxx.compile" && k > 0) break;  // its candidate headers
+        if ((job.kind == "cxx.compile" || tidyJob) && k > 0) break;  // its candidate headers
         if (in.producer.empty()) {
             auto id = ident::IdentifyFile(root, in.text, &index_);
             if (auto* e = std::get_if<std::string>(&id)) {
@@ -5838,7 +5929,22 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // The copy outlives the block: addCandidates keeps its span
     // (candidateValues), which the candidates are read from further on.
     std::vector<dsl::Value> copy;
-    if (job.kind == "cxx.compile" && job.inputs.size() > 1) {
+    // A cxx.tidy job's .clang-tidy files, among its candidates, count by
+    // content: clang-tidy reads them, but its dependency file doesn't name
+    // them (CXX-010 rules 4 and 8).
+    if (tidyJob) {
+        for (std::size_t k = 1; k < job.inputs.size(); ++k) {
+            const auto& in = job.inputs[k];
+            if (!in.producer.empty() || filepath::Base(in.text).str() != ".clang-tidy") continue;
+            auto id = ident::IdentifyFile(root, in.text, &index_);
+            if (auto* e = std::get_if<std::string>(&id)) {
+                res.error = std::format("{}:{}:{}: the input {}", job.file, job.pos.line, job.pos.col, *e);
+                return res;
+            }
+            inf.inputs.push_back(std::get<ident::FileId>(id));
+        }
+    }
+    if ((job.kind == "cxx.compile" || tidyJob) && job.inputs.size() > 1) {
         // The source, then the candidate headers: the task's shared list
         // when the compile has one (CXX-002, IDENT-002), or the rest of
         // the compile's own list, as a compile whose source is a candidate
@@ -5973,6 +6079,43 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         }
         for (const auto& ws : wss) inf.env.emplace_back("coverage.workspace " + ws, ws);
     }
+    // A cxx.tidy job runs its toolchain's clang-tidy, whose identity its
+    // fingerprint covers, and no compile's does (CXX-010 rules 8 and 9): a
+    // toolchain task's, by the fingerprint of the job that produces it and
+    // its path there; otherwise the one this machine finds, which on a
+    // worker must be the one the client's fingerprint names (rule 12).
+    std::string tidyExe;
+    std::vector<std::string> tidyMounts;
+    if (tidyJob) {
+        std::variant<ident::Digest, ident::StorePathFile> id;
+        if (req.task_toolchain) {
+            const TaskToolchain& tt = *req.task_toolchain;
+            if (!tt.clang_tidy) {
+                res.error = std::format("{}: the toolchain of the configuration \"{}\" is the task \"{}\"'s, whose export toolchain names no clang_tidy, "
+                                        "which rule.cxx.tidy runs; a toolchain task exports it (export toolchain {{ clang_tidy = ... }})",
+                                        req.name, req.config->name, tt.task);
+                return res;
+            }
+            ident::Hasher h;
+            ident::Encoder e(h);
+            e.Field("clang-tidy-task");
+            e.Bytes(req.producers.at(tt.clang_tidy->producer));
+            e.String(tt.clang_tidy->text);
+            id = h.Final();
+        } else {
+            auto found = clangTidy(*req.config, t, image.get());
+            if (auto* e = std::get_if<std::string>(&found)) {
+                res.error = std::format("{}: {}", req.name, *e);
+                return res;
+            }
+            auto& ct = std::get<ClangTidy>(found);
+            tidyExe = ct.exe;
+            tidyMounts = std::move(ct.mounts);
+            id = ct.identity;
+        }
+        if (auto* d = std::get_if<ident::Digest>(&id)) inf.hosts.emplace_back(cxx::TidyPlaceholder, *d);
+        else inf.store_hosts.emplace_back(cxx::TidyPlaceholder, std::get<ident::StorePathFile>(id));
+    }
     for (const auto& name : req.env) {
         if (req.env_values) {
             if (auto it = req.env_values->find(name); it != req.env_values->end()) inf.env.emplace_back(name, it->second);
@@ -6040,7 +6183,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // searches the modules of its system libraries too (CMAKE-001,
     // MESON-001), like a job that runs Jolt's pkg-config.
     const bool resolvesLibraries = ResolvesLibraries(job);
-    const bool moduleCflags = job.kind == "cxx.compile" || job.kind == "cxx.scan" || pkgconfigJob || resolvesLibraries;
+    const bool moduleCflags = job.kind == "cxx.compile" || job.kind == "cxx.scan" || tidyJob || pkgconfigJob || resolvesLibraries;
     const bool moduleLibs = job.kind == "cxx.link" || pkgconfigJob || resolvesLibraries;
     std::vector<std::shared_ptr<const SyslibModule>> modules;  // for the job's pkg-config
     std::vector<std::string> moduleDirs;                       // the directories they name, which the job may read
@@ -7221,6 +7364,17 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         mounts.insert(p);
         exes.push_back(p);
     }
+    // A cxx.tidy job's clang-tidy (CXX-010): a toolchain task's, staged
+    // with its outputs, or this machine's.
+    if (tidyJob && req.task_toolchain && req.task_toolchain->clang_tidy) {
+        const dsl::Value& ct = *req.task_toolchain->clang_tidy;
+        tidyExe = slash(slash(slash(stage, "deps"), ident::Hex(req.producers.at(ct.producer))), ct.text);
+        exes.push_back(tidyExe);
+    } else if (tidyJob && !image) {
+        for (const auto& p : tidyMounts) mounts.insert(p);
+        exes.push_back(tidyExe);
+        if (std::string c = canonical(tidyExe); !c.empty()) exes.push_back(c);
+    }
     // A CMake or Meson project's source directory as one mount: its files
     // are the job's inputs (CMAKE-001, MESON-001).
     if (auto it = job.fields.find("srcdir"); opaque && it != job.fields.end() && it->second.producer.empty()) {
@@ -7431,6 +7585,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                     // programs (CXX-001 rule 3, CXX-004 rule 13).
                     if (o->empty()) dropArg = true;
                     arg += *o;
+                } else if (s.text == cxx::TidyPlaceholder && tidyJob) {
+                    arg += tidyExe;  // CXX-010
                 } else if (s.text == "toolchain.scan_deps" && !t.spec.scan_deps.empty()) {
                     arg += t.spec.scan_deps;  // clang's scanner (CXX-006)
                 } else if (s.text == autotools::TargetPlaceholder && !t.spec.target.empty()) {
@@ -7548,7 +7704,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         auto it = job.fields.find(field);
         return it == job.fields.end() ? 0 : it->second.items.size();
     };
-    if (!moduleFlags.empty() && (job.kind == "cxx.compile" || job.kind == "cxx.scan")) {
+    if (!moduleFlags.empty() && (job.kind == "cxx.compile" || job.kind == "cxx.scan" || tidyJob)) {
         if (auto at = cxx::FlagsAt(job.kind, job.run.Get(), countOf("flags"))) moduleAt = *at;
     } else if (!moduleFlags.empty() && job.kind == "cxx.link") {
         if (auto at = cxx::LinkLibsAt(job.run.Get(), countOf("ldflags"))) {
@@ -7561,9 +7717,40 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         for (const auto& f : moduleFlags) spec.argv.push_back(f);
         if (moduleGroup) spec.argv.push_back(cxx::EndGroup);
     };
+    // A cxx.tidy job's arguments that stand for several (CXX-010): the
+    // options that report only the files of its source's workspace, which
+    // it sees at root, and override the .clang-tidy files' HeaderFilterRegex
+    // (rule 5); and where the toolchain's target and system include
+    // directories go, filled in once known (rule 3).
+    std::optional<std::size_t> tidySystemAt;
+    auto tidyArg = [&](const dsl::Value& a) -> std::optional<std::string> {
+        if (!tidyJob || a.segments.size() != 1 || a.segments[0].kind != dsl::Segment::Kind::placeholder) return std::nullopt;
+        return a.segments[0].text;
+    };
+    auto regexQuoted = [](const std::string& p) {
+        std::string q;
+        for (char ch : p) {
+            if (std::string_view(".^$|()[]{}*+?\\").find(ch) != std::string_view::npos) q += '\\';
+            q += ch;
+        }
+        return q;
+    };
     for (std::size_t k = 0; k < job.run.size(); ++k) {
         const auto& a = job.run[k];
         if (k == moduleAt) addModuleFlags();
+        if (auto p = tidyArg(a); p && *p == cxx::TidyHeadersPlaceholder) {
+            const std::string ws = regexQuoted(normal(root));
+            spec.argv.push_back("--header-filter=^" + ws + "/");
+            // The workspaces it includes, below its own, aren't its own (DSL-022).
+            std::string excluded;
+            for (const auto& w : req.included_workspaces) excluded += (excluded.empty() ? "" : "|") + regexQuoted(w);
+            if (!excluded.empty()) spec.argv.push_back("--exclude-header-filter=^" + ws + "/(" + excluded + ")/");
+            continue;
+        }
+        if (auto p = tidyArg(a); p && *p == cxx::TidySystemPlaceholder) {
+            tidySystemAt = spec.argv.size();
+            continue;
+        }
         if (auto list = libraries(a)) {
             for (auto& x : *list) spec.argv.push_back(std::move(x));
             continue;
@@ -7781,31 +7968,38 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // placed below .jolt/compdb, instead of running it (IDE-002). A gcc or
     // clang toolchain from a task reports its target and system include
     // directories in a sandboxed job of its own, never outside one (rule 7).
-    if (req.compdb) {
-        if (req.task_toolchain && (req.task_toolchain->kind == "gcc" || req.task_toolchain->kind == "clang")) {
-            const TaskToolchain& tt = *req.task_toolchain;
-            // Its environment: the sandbox's, with the toolchain's
-            // directories as PATH, and what the toolchain task exports.
-            std::string tcPath;
-            for (const auto& b : t.bin_dirs) tcPath += (tcPath.empty() ? "" : std::string(1, gopp::filepath::ListSeparator)) + b;
-            std::vector<std::pair<std::string, std::string>> env = sandbox::JobEnvironment(tcPath, slash(stage, "home"), slash(stage, "tmp"));
-            auto fromToolchainTask = [&](const ExportedEnv& x) { return x.instance == tt.task; };
-            exportTo(env, fromToolchainTask);
-            for (auto& kv : env) kv.second = inJob(kv.second);
-            std::vector<const ExportedEnv*> exported;
-            for (const auto& x : req.exported_env) {
-                if (fromToolchainTask(x)) exported.push_back(&x);
-            }
-            auto report = taskToolchainReport(req, t, spec, env, exported, stage, inJob, fromJob);
-            if (auto* e = std::get_if<std::string>(&report)) {
-                res.error = std::format("{}: the toolchain of the task \"{}\": {}", req.name, tt.task, *e);
-                return res;
-            }
-            const auto& rep = std::get<TaskToolchainReport>(report);
-            t.spec.target = rep.target;
-            t.spec.include_dirs = rep.cxx_include_dirs;
-            t.spec.c_include_dirs = rep.c_include_dirs;
+    // A gcc or clang toolchain from a task reports its target and system
+    // include directories in a sandboxed job of its own, never outside one:
+    // for jolt compdb (IDE-002 rule 7), and for a cxx.tidy job (CXX-010
+    // rule 3). False, with res saying why, if it can't.
+    auto reportTaskToolchain = [&]() -> bool {
+        if (!req.task_toolchain || (req.task_toolchain->kind != "gcc" && req.task_toolchain->kind != "clang")) return true;
+        const TaskToolchain& tt = *req.task_toolchain;
+        // Its environment: the sandbox's, with the toolchain's
+        // directories as PATH, and what the toolchain task exports.
+        std::string tcPath;
+        for (const auto& b : t.bin_dirs) tcPath += (tcPath.empty() ? "" : std::string(1, gopp::filepath::ListSeparator)) + b;
+        std::vector<std::pair<std::string, std::string>> env = sandbox::JobEnvironment(tcPath, slash(stage, "home"), slash(stage, "tmp"));
+        auto fromToolchainTask = [&](const ExportedEnv& x) { return x.instance == tt.task; };
+        exportTo(env, fromToolchainTask);
+        for (auto& kv : env) kv.second = inJob(kv.second);
+        std::vector<const ExportedEnv*> exported;
+        for (const auto& x : req.exported_env) {
+            if (fromToolchainTask(x)) exported.push_back(&x);
         }
+        auto report = taskToolchainReport(req, t, spec, env, exported, stage, inJob, fromJob);
+        if (auto* e = std::get_if<std::string>(&report)) {
+            res.error = std::format("{}: the toolchain of the task \"{}\": {}", req.name, tt.task, *e);
+            return false;
+        }
+        const auto& rep = std::get<TaskToolchainReport>(report);
+        t.spec.target = rep.target;
+        t.spec.include_dirs = rep.cxx_include_dirs;
+        t.spec.c_include_dirs = rep.c_include_dirs;
+        return true;
+    };
+    if (req.compdb) {
+        if (!reportTaskToolchain()) return res;
         if (depfileEdge && srcdir && compdbArgv.size() == 3) {
             res.compdb = compdbEdgeEntry(req, job, root, stage, compdbArgv[2], *srcdir, configured, compdbStaged, cache_, t.spec, root_,
                                          image ? image->fs.rootfs : std::string());
@@ -7814,6 +8008,21 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                                      atFixed ? JobDir : "", t.spec, root_, image ? image->fs.rootfs : std::string());
         }
         return res;
+    }
+    // A cxx.tidy job's clang-tidy reads the toolchain's headers, not the
+    // host's: the target its driver reports, -nostdlibinc, and its system
+    // include directories of the source's language, in its search order
+    // (CXX-010 rule 3, IDE-002 rule 7).
+    if (tidySystemAt) {
+        if (!reportTaskToolchain()) return res;
+        std::vector<std::string> added;
+        if (!t.spec.target.empty()) added.push_back("--target=" + t.spec.target);
+        added.push_back("-nostdlibinc");
+        for (const auto& d : job.language == "c" ? t.spec.c_include_dirs : t.spec.include_dirs) {
+            added.push_back("-isystem");
+            added.push_back(inJob(d));
+        }
+        spec.argv.insert(spec.argv.begin() + static_cast<std::ptrdiff_t>(*tidySystemAt), added.begin(), added.end());
     }
     if (debug_) {
         std::string cmd, env, ro, rw;
@@ -7986,6 +8195,24 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         res.error = failedStep.empty() ? std::format("{}: {}", who, *r.error) : std::format("{}: the {} step: {}", who, failedStep, *r.error);
         jobLine("failed", r.output);
         return res;
+    }
+    // Every diagnostic clang-tidy reports fails a cxx.tidy job, whatever its
+    // exit code, which is 0 for warnings (CXX-010 rule 6). A clean source
+    // gets its empty output (rule 7).
+    if (tidyJob) {
+        const std::size_t n = cxx::TidyDiagnostics(r.output);
+        const std::string source = job.fields.contains("source") ? job.fields.at("source").text : std::string();
+        if (n > 0) {
+            res.error = std::format("{}: clang-tidy reported {} diagnostic{} for {}", who, n, n == 1 ? "" : "s", source);
+            jobLine("failed", r.output);
+            return res;
+        }
+        if (r.exit_code != 0) {
+            res.error = std::format("{}: clang-tidy exited with code {} checking {}", who, r.exit_code, source);
+            jobLine("failed", r.output);
+            return res;
+        }
+        for (const auto& o : job.outputs) writeText(slash(slash(stage, "out"), o), "");
     }
     if (r.exit_code != 0) {
         res.error = failedStep.empty() ? std::format("{}: the command exited with code {}", who, r.exit_code)

@@ -2483,6 +2483,26 @@ requirements:
         ref: tests/acceptance/googletest_test.cpp#GoogletestTest.CXX008
       - kind: unit
         ref: tests/cxx/googletest_test.cpp#CXX008
+  - id: CXX-010
+    implementation:
+      - src/builtin/cxx.rules
+      - src/cxx/primitives.hpp
+      - src/cxx/primitives.cpp
+      - src/dsl/config.hpp
+      - src/dsl/config.cpp
+      - src/dsl/eval.hpp
+      - src/dsl/rules.cpp
+      - src/engine/session.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+      - src/dist/wire.cpp
+      - src/dist/worker.cpp
+      - src/dist/worker_job.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/cxx_tidy_test.cpp#CxxTidyTest.CXX010
+      - kind: unit
+        ref: tests/cxx/tidy_test.cpp#CXX010
   - id: COVERAGE-001
     # Part 1: C/C++ (gcc and clang) and rule.coverage.report; part 2: Go
     # and Rust (S06, S07, S15, the whole of S08) and a toolchain from a

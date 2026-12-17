@@ -116,6 +116,9 @@ struct EvalContext {
     // The include and library directories of an msvc toolchain from a task
     // (DSL-016, CXX-004 rule 10): paths of its jobs' outputs.
     std::vector<Value> toolchain_incpaths, toolchain_libpaths;
+    // The directory of the task's workspace, relative to the workspace
+    // root: an included workspace's (DSL-022), empty for the root's.
+    std::string workspace_dir;
     // Functions that only exist where this expression is evaluated, such as
     // outputs() in a rule (DSL-008). Returns nothing for a name it doesn't
     // know; may throw an EvalError.

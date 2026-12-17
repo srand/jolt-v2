@@ -118,7 +118,9 @@ clang toolchain) and the msvc CRT and Windows SDK for x64 that xwin
 downloads from Microsoft, pinned by `nix/vs17-channel.json`, the versions
 and a fixed output hash, and trimmed to the headers and the import
 libraries of the DLL runtime (`JOLT_TEST_XWIN`): building the shell accepts
-Microsoft's license for them (development use only, not redistributed); the
+Microsoft's license for them (development use only, not redistributed); for
+the tests of rule.cxx.tidy (CXX-010) the clang-tidy of that same LLVM, which
+they find on PATH as the gcc toolchain's; the
 legacy build stays the reference for the gates. `jolt.workspace` names
 `shell.nix` (`nix { shell = "shell.nix" }`, DIST-005), so the new Jolt dumps
 that shell itself (`nix-shell --pure`, kept in the local cache under the
@@ -189,7 +191,8 @@ protoc-gen-go, protoc-gen-go-grpc, protoc-gen-prost and protoc-gen-tonic,
 which the tests of the protobuf rules generate code with, and flatc, which
 the tests of the FlatBuffers rules generate code with, and clang-cl,
 lld-link and llvm-lib, which the tests of an msvc toolchain from a task copy
-into its toolchain task's tree. Anything else a test runs is the test
+into its toolchain task's tree, and clang-tidy, which the tests of
+rule.cxx.tidy run (CXX-010). Anything else a test runs is the test
 program itself (`tests/sandbox/helper.hpp`), so tests use C++ (and go++)
 rather than external tools. Its `env` passes shell.nix's
 `PKG_CONFIG_PATH` (the static protobuf, gRPC and FlatBuffers libraries the

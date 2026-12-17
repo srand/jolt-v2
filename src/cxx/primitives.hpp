@@ -1,5 +1,5 @@
 // The primitives cxx.compile, cxx.archive and cxx.link (CXX-004), cxx.scan
-// (CXX-006), cmake
+// (CXX-006), cxx.tidy (CXX-010), cmake
 // (CMAKE-001, src/cmake/cmake.hpp), cmake.configure, cmake.import and
 // cmake.install (CMAKE-002, src/cmake/native.hpp), meson, meson.configure,
 // meson.import and meson.install (MESON-001, MESON-002, src/meson/meson.hpp),
@@ -32,6 +32,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -126,6 +127,11 @@ struct Context {
     // export (DSL-016): passed on the command line (CXX-004 rule 10).
     std::vector<dsl::Value> toolchain_incpaths, toolchain_libpaths;
     std::string task_dir;   // the workspace path of the task's recipe directory
+    // The directory of the task's workspace, relative to the workspace
+    // root: an included workspace's (DSL-022), empty for the root's. A
+    // cxx.tidy job's .clang-tidy files and its output's name are of its
+    // source's workspace (CXX-010 rules 4 and 7).
+    std::string workspace_dir;
     // The headers a compile may read: the task's headers and those of the
     // headers artifacts of its dependencies (IDENT-002).
     CandidateHeaders candidate_headers;
@@ -266,6 +272,36 @@ std::optional<std::string> MsvcOption(const std::string& placeholder, const Msvc
 // which are taken out of output; returns the files they name (CXX-004 rule
 // 12, IDENT-002 rule 5).
 std::vector<std::string> TakeShowIncludes(std::string& output);
+
+// A cxx.tidy job's placeholders (CXX-010), which the machine that runs it
+// substitutes: the toolchain's clang-tidy (rule 9); the options that limit
+// the files it reports to those of the source's workspace, as the job sees
+// them there (rule 5); and the target and system include directories of
+// the toolchain's driver of the source's language, which give clang-tidy
+// the toolchain's headers (rule 3, IDE-002 rule 7). The last two stand for
+// several arguments, or none.
+inline constexpr const char* TidyPlaceholder = "toolchain.clang_tidy";
+inline constexpr const char* TidyHeadersPlaceholder = "toolchain.clang_tidy_headers";
+inline constexpr const char* TidySystemPlaceholder = "toolchain.clang_tidy_system";
+
+// The name of the empty file a successful cxx.tidy job of source writes:
+// its path relative to its workspace's root, with .tidy appended (CXX-010
+// rule 7).
+std::string TidyOutputName(const dsl::Value& source, const Context& ctx);
+
+// The .clang-tidy files that clang-tidy reads for a source of the
+// workspace, by their workspace paths: the nearest one in its directory or
+// a parent directory up to the root of its workspace, and those it
+// inherits from (InheritParentConfig), never one outside the workspace
+// (CXX-010 rule 4). read gives a workspace file's text, nothing if there
+// is none.
+std::vector<std::string> TidyConfigFiles(const std::string& source, const std::string& workspace_dir,
+                                         const std::function<std::optional<std::string>(const std::string&)>& read);
+
+// The diagnostics clang-tidy's output reports: its warnings and errors,
+// each a line that names its check in brackets, compiler diagnostics
+// (clang-diagnostic-*) among them; notes don't count (CXX-010 rule 6).
+std::size_t TidyDiagnostics(std::string_view output);
 
 // The link group's arguments (CXX-004 rule 14).
 inline constexpr const char* StartGroup = "-Wl,--start-group";

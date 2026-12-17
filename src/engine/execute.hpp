@@ -80,6 +80,10 @@ struct TaskToolchain {
     // them: the coverage tools of a test job of a coverage configuration
     // (COVERAGE-001 rule 4).
     std::optional<dsl::Value> gcov = {}, llvm_profdata = {}, llvm_cov = {};
+    // gcc and clang: the clang-tidy that rule.cxx.tidy runs, if the export
+    // names it (CXX-010, DSL-016 rule 1); no part of the toolchain's
+    // identity.
+    std::optional<dsl::Value> clang_tidy = {};
 };
 
 // The image a configuration's root names (SANDBOX-008): the image artifact
@@ -223,7 +227,9 @@ struct RunRequest {
     // to the workspace root, of the workspace of each compile whose notes
     // file it reads, by the compile's job id ("" for the root's, DSL-022);
     // for a coverage.report job, the directories of the workspaces the
-    // workspace root includes (COVERAGE-001 rules 7 and 11).
+    // workspace root includes (COVERAGE-001 rules 7 and 11); for a
+    // cxx.tidy job, those below its own workspace, relative to it, whose
+    // files it doesn't report (CXX-010 rule 5).
     std::map<std::string, std::string> coverage_workspaces = {};
     std::vector<std::string> included_workspaces = {};
     std::map<std::string, ident::Digest> producers;  // fingerprints of the jobs it reads outputs of, by job id
@@ -563,6 +569,12 @@ public:
     // rust toolchain for c (the job says why), or with --remote, where a
     // worker's runs the job.
     std::optional<std::string> RustCoverageError(const dsl::Config& c);
+    // Why rule.cxx.tidy can't run with the C/C++ toolchain of configuration
+    // c, a machine toolchain: none of the places of CXX-010 rule 9 has a
+    // clang-tidy; nothing if one has, if this machine has no toolchain for
+    // c (the job says why), or with --remote, where a worker looks its own
+    // up (rule 12).
+    std::optional<std::string> ClangTidyError(const dsl::Config& c);
     // The most CPUs its jobs that execute commands may take together: the
     // machine's CPU limit, and the build's -j if it is smaller (ENGINE-005).
     int CpuLimit() const;
@@ -703,6 +715,18 @@ private:
     // A program found on the image's PATH, as the job sees it; nothing if
     // there is none.
     std::optional<std::string> inRoot(const Root& r, const std::string& name) const;
+    // The clang-tidy a cxx.tidy job runs with the machine toolchain t of
+    // configuration c, inside image if given (CXX-010 rules 9 and 12): its
+    // definition's clang_tidy, the one in the directory of its C driver, or
+    // the one on PATH; with its identity (rule 8), and what a job's sandbox
+    // shows for it to run. An error names the toolchain, this machine and
+    // the places looked in.
+    struct ClangTidy {
+        std::string exe;
+        std::variant<ident::Digest, ident::StorePathFile> identity;
+        std::vector<std::string> mounts;  // its executable, its resource directory, its store closure
+    };
+    std::variant<ClangTidy, std::string> clangTidy(const dsl::Config& c, const Toolchain& t, const Root* image);
     // A path inside the image with its symbolic links followed inside it;
     // nothing if it doesn't exist or leads out of the image.
     static std::optional<std::string> resolvedInRoot(const Root& r, const std::string& path);

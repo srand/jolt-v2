@@ -95,6 +95,14 @@ host llvm-lib {
   dirs = ["/nix/store"]
 }
 
+# LLVM's clang-tidy, which the tests of rule.cxx.tidy find on PATH as the
+# gcc toolchain's (CXX-010 rule 9): nix-shell provides it (shell.nix). It
+# loads LLVM's libraries, and reads its builtin headers, from other store
+# paths than its own.
+host clang-tidy {
+  dirs = ["/nix/store"]
+}
+
 # rustc and cargo, which the tests of rule.rust.executable and rule.rust.test
 # build with (RUST-001, RUST-002), and the glibc gcc that links their
 # programs for x86_64-unknown-linux-gnu (its g++ is beside the program it

@@ -4115,6 +4115,13 @@ private:
                 *to = std::get<dsl::Value>(v);
             }
         }
+        // The clang-tidy that rule.cxx.tidy runs, if it names one (CXX-010,
+        // DSL-016 rule 1).
+        if (!msvc && field("clang_tidy")) {
+            auto v = output("clang_tidy", false);
+            if (auto* e = std::get_if<std::string>(&v)) return *e;
+            tt.clang_tidy = std::get<dsl::Value>(v);
+        }
         tt.env = inst.env;  // DSL-016
         return tt;
     }
@@ -5185,6 +5192,9 @@ private:
             // and the jobs that produce them (DSL-016).
             // A job Jolt runs itself runs no command, so neither reaches it.
             if (!cxx::RunsNoCommand(job.kind)) withToolchainAndEnv(d, cxx::IsPrimitive(job.kind) ? taskToolchain : std::nullopt, env);
+            // A cxx.tidy job also runs the clang-tidy its export toolchain
+            // names, which it reads (CXX-010 rules 9 and 11).
+            if (job.kind == "cxx.tidy" && taskToolchain && taskToolchain->clang_tidy) d.producers.insert(taskToolchain->clang_tidy->producer);
             // In a configuration with a root, a job that runs a command runs
             // in its image, and reads the image's artifact (SANDBOX-008).
             if (!cxx::RunsNoCommand(job.kind)) withRoot(d, imageRoot);
@@ -5221,6 +5231,16 @@ private:
             if (job.kind == "coverage.report") {
                 for (const auto& w : workspaces_) {
                     if (!w.dir.empty() && !w.remote) d.req.included_workspaces.push_back(w.dir);
+                }
+            }
+            // A cxx.tidy job: the workspaces below its own, whose files
+            // aren't its workspace's (CXX-010 rule 5, DSL-022).
+            if (job.kind == "cxx.tidy") {
+                const std::string& own = d.req.workspace;
+                for (const auto& w : workspaces_) {
+                    if (w.dir.empty() || w.remote || w.dir == own) continue;
+                    if (own.empty()) d.req.included_workspaces.push_back(w.dir);
+                    else if (w.dir.starts_with(own + "/")) d.req.included_workspaces.push_back(w.dir.substr(own.size() + 1));
                 }
             }
             declaredOf_[d.instance].insert(job.id);
@@ -6924,6 +6944,7 @@ private:
             instances_.at(name).image_root = std::get<RootImage>(ri);
         }
         ectx.toolchain_sysroot = (taskToolchain && taskToolchain->sysroot) || cfg.attrs.contains("sysroot");
+        ectx.workspace_dir = wsOf(def.file);  // DSL-022, CXX-010
         // An msvc toolchain's include and library directories, which its
         // compiles and links name on their command lines (CXX-004 rule 10).
         if (taskToolchain) {
@@ -7135,6 +7156,23 @@ private:
                 if (auto e = executor_->RustCoverageError(cfg)) return std::format("{}:{}:{}: {}: {}", job.file, job.pos.line, job.pos.col, name, *e);
                 break;
             }
+        }
+        // rule.cxx.tidy with a toolchain that has no clang-tidy fails the
+        // evaluation, before any job runs (CXX-010 rule 9); with --remote,
+        // or in an image, the machine that runs the job checks its own
+        // (rule 12).
+        if (opts_.run_jobs && !inspect_ && !list_ && executor_ && !cfg.root &&
+            std::any_of(te.jobs.begin(), te.jobs.end(), [](const dsl::DeclaredJob& j) { return j.kind == "cxx.tidy"; })) {
+            std::optional<std::string> e;
+            if (taskToolchain && !taskToolchain->clang_tidy) {
+                const dsl::Toolchain* named = cfg.CxxToolchain();
+                e = std::format("the toolchain \"{}\" of the configuration \"{}\" is the task \"{}\"'s, whose export toolchain names no clang_tidy; a "
+                                "toolchain definition sets clang_tidy, and a toolchain task exports it (export toolchain {{ clang_tidy = ... }})",
+                                named ? named->name : std::string(), cfg.name, taskToolchain->task);
+            } else if (!taskToolchain) {
+                e = executor_->ClangTidyError(cfg);
+            }
+            if (e) return std::format("{}:{}:{}: {}: the task \"{}\" uses rule.cxx.tidy, but {}", def.file, def.pos.line, def.pos.col, name, def.name, *e);
         }
         if (opts_.run_jobs) declarePythonEnv(name, cfg, te);  // PYTHON-001
         if (opts_.run_jobs) declarePerlEnv(name, cfg, te);    // PERL-001

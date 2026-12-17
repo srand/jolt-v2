@@ -181,7 +181,8 @@ private:
             // target only for rust (RUST-001) and zig (ZIG-001); packages
             // only for python (PYTHON-001); modules only for perl
             // (PERL-001); task for the C/C++ kinds, python and perl; the
-            // drivers only for the C/C++ kinds.
+            // drivers only for the C/C++ kinds; clang_tidy for gcc and clang
+            // (CXX-010).
             const bool python = t.kind == "python";
             const bool perl = t.kind == "perl";
             const bool cxxKind = t.kind != "go" && t.kind != "rust" && t.kind != "zig" && !python && !perl;
@@ -197,7 +198,7 @@ private:
                                            : python           ? std::string("a python toolchain sets version, packages or task")
                                            : perl             ? std::string("a perl toolchain sets version, modules or task")
                                            : t.kind == "msvc" ? std::string("an msvc toolchain sets version, cl or task")
-                                                              : std::format("a {} toolchain sets version, cc, cxx or task", t.kind)));
+                                                              : std::format("a {} toolchain sets version, cc, cxx, clang_tidy or task", t.kind)));
             }
             if (key == "packages") {
                 t.packages = s.value;
@@ -215,19 +216,21 @@ private:
                               : key == "cc"    ? &t.cc
                               : key == "cxx"   ? &t.cxx
                               : key == "cl"    ? &t.cl
+                              : key == "clang_tidy" ? &t.clang_tidy
                               : key == "target" ? &t.target
                                                 : &t.task;
             *to = s.value;
         }
         // The task decides the drivers, and their version (DSL-016).
         if (!t.task.empty()) {
-            for (auto [key, v] : {std::pair{"version", &t.version}, std::pair{"cc", &t.cc}, std::pair{"cxx", &t.cxx}, std::pair{"cl", &t.cl}}) {
+            for (auto [key, v] : {std::pair{"version", &t.version}, std::pair{"cc", &t.cc}, std::pair{"cxx", &t.cxx}, std::pair{"cl", &t.cl},
+                                  std::pair{"clang_tidy", &t.clang_tidy}}) {
                 if (v->empty()) continue;
                 auto own = d.settings.find(key);
                 auto task = d.settings.find("task");
                 Pos at = own != d.settings.end() ? own->second.pos : task != d.settings.end() ? task->second.pos : d.pos;
                 fail(d, at, std::format("the toolchain \"{}\" has both task and {}{}: the task decides its drivers, so a toolchain provided by a task "
-                                        "sets neither version nor drivers",
+                                        "sets neither version nor drivers (nor clang_tidy, which its export toolchain names)",
                                         d.name, key, own == d.settings.end() || task == d.settings.end() ? ", one of them from its base" : ""));
             }
         }

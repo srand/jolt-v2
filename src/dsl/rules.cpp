@@ -283,11 +283,11 @@ std::variant<RuleFile, Error> CollectRules(std::shared_ptr<const File> f) {
             for (const auto& st : s.body->stmts) {
                 bool assign = st.kind == Stmt::Kind::assign && st.op == "=" && st.target.size() == 1;
                 const std::string key = assign ? st.target[0] : std::string();
-                if (key != "version" && key != "cc" && key != "cxx" && key != "cl" && key != "task" && key != "target" && key != "packages" &&
-                    key != "modules") {
+                if (key != "version" && key != "cc" && key != "cxx" && key != "cl" && key != "clang_tidy" && key != "task" && key != "target" &&
+                    key != "packages" && key != "modules") {
                     return Error{f->path, st.pos,
-                                 std::format("the toolchain \"{}\" sets {}; a toolchain definition sets version, cc, cxx, cl, task, target, packages or "
-                                             "modules",
+                                 std::format("the toolchain \"{}\" sets {}; a toolchain definition sets version, cc, cxx, cl, clang_tidy, task, target, "
+                                             "packages or modules",
                                              d.name, assign ? "\"" + key + "\"" : std::string("something other than a setting"))};
                 }
                 if (d.settings.contains(key)) return Error{f->path, st.pos, std::format("the toolchain \"{}\" sets {} twice", d.name, key)};
@@ -2549,6 +2549,7 @@ private:
             const bool assignedTree = isBuiltin(*def, "tree") && !u.stmt->result.empty();
             std::optional<ArtifactFields> tree;
             if (auto t = out_.exports.find("tree"); assignedTree && t != out_.exports.end()) tree = t->second;
+            if (isBuiltin(*def, "cxx.tidy")) tidyChecks(u);  // CXX-010
             ruleBody(def->stmt->body->stmts, scope, run);
             if (builtImage) out_.exports["image"] = std::move(*builtImage);
             if (assignedTree) {
@@ -2583,6 +2584,15 @@ private:
             fail(u.file, u.stmt->pos,
                  std::format("the task \"{}\" uses rule.googletest.run but requires no task with a program to run: none of its requires has a "
                              "bin artifact with a program, and it doesn't set program to a program it builds itself (program = [exe.program])",
+                             t_.name));
+        }
+        // rule.cxx.tidy checks the task's C and C++ sources of the
+        // workspace, and needs one (CXX-010 rule 1).
+        if (isBuiltin(*def, "cxx.tidy") &&
+            std::none_of(run.jobs.begin(), run.jobs.end(), [&](std::size_t k) { return out_.jobs[k].kind == "cxx.tidy"; })) {
+            fail(u.file, u.stmt->pos,
+                 std::format("the task \"{}\" uses rule.cxx.tidy, but none of its cxx.sources is a C or C++ source of the workspace to check: "
+                             "assembly sources and sources that another job generates aren't checked",
                              t_.name));
         }
         // rule.coverage.report merges the coverage artifacts of the tasks
@@ -2640,6 +2650,29 @@ private:
                  std::format("the task \"{}\" uses rule.oci.push but requires no task with an image to push: none of its requires has an "
                              "image artifact, and it doesn't set archive to an image it builds itself (archive = [img.archive])",
                              t_.name));
+        }
+    }
+
+    // rule.cxx.tidy runs clang-tidy, which an msvc toolchain doesn't have,
+    // and can't read the module interfaces that C++ modules' compiles
+    // produce: errors naming the task and its use line (CXX-010 rule 10).
+    void tidyChecks(const Use& u) {
+        if (const Toolchain* tc = config_->CxxToolchain(); tc && tc->kind == "msvc") {
+            fail(u.file, u.stmt->pos,
+                 std::format("the task \"{}\" uses rule.cxx.tidy, which runs clang-tidy with a gcc or clang toolchain, but the configuration \"{}\" "
+                             "names the msvc toolchain \"{}\"",
+                             t_.name, config_->name, tc->name));
+        }
+        if (auto it = values_.find("cxx.modules"); it != values_.end()) {
+            TaskValue own;
+            for (const auto& p : it->second.pieces) own.pieces.push_back(read(p));
+            Value v = combineAs("cxx.modules", own, ValueType::Of(ValueType::Kind::boolean));
+            if (v.kind == Value::Kind::boolean && v.b) {
+                fail(u.file, u.stmt->pos,
+                     std::format("the task \"{}\" uses rule.cxx.tidy and sets cxx.modules = true: clang-tidy can't read the module interfaces "
+                                 "that the toolchain's compiles of C++ modules produce",
+                                 t_.name));
+            }
         }
     }
 
@@ -3502,6 +3535,15 @@ private:
         // The block's lets, visible in it only (DSL-029).
         Scope scope(&outer);
         if (auto e = BlockLets(s.body->stmts, scope, file)) throw Fail{*e};
+        // A cxx.tidy job reads the incpaths of the task's headers artifact,
+        // as rule.cxx.library's compiles do, which a task that uses only
+        // rule.cxx.tidy may not export: then none (CXX-010 rule 3).
+        if (kind == "cxx.tidy" && !out_.exports.contains("headers")) {
+            const Value current = exportsValue();
+            std::vector<std::pair<std::string, Value>> arts(current.entries.begin(), current.entries.end());
+            arts.emplace_back("headers", Value::Map({{"defines", Value::List({})}, {"files", Value::List({})}, {"incpaths", Value::List({})}}));
+            scope.Set("exports", Value::Map(std::move(arts)));
+        }
         const auto& decls = cxx::Fields(kind);
         cxx::FieldValues fields;
         std::map<std::string, Pos> fieldPos;           // where each field's value is
@@ -3543,6 +3585,15 @@ private:
         }
         for (const auto& d : decls) {
             if (d.required && !fields.contains(d.name)) fail(file, s.pos, std::format("a {} job needs the field \"{}\"", kind, d.name));
+        }
+        // rule.cxx.tidy checks the C and C++ sources that are files of a
+        // workspace: an assembly source, or one another job generates, as
+        // those rule.protobuf.cxx provides, gets no job (CXX-010 rule 1).
+        if (kind == "cxx.tidy") {
+            const Value& src = fields.at("source");
+            std::string lang = fields.contains("language") ? fields.at("language").Plain() : std::string();
+            if (lang.empty()) lang = cxx::LanguageOf(src.text).value_or("");
+            if (!src.producer.empty() || lang == "asm") return;
         }
         // An http job's values, and a cmake.configure job's generator, are
         // checked where the task sets them, if it sets them through the
@@ -3800,6 +3851,7 @@ private:
         ctx.toolchain_incpaths = ctx_.toolchain_incpaths;
         ctx.toolchain_libpaths = ctx_.toolchain_libpaths;
         ctx.task_dir = fileDir(t_.file);
+        ctx.workspace_dir = ctx_.workspace_dir;  // CXX-010
         auto addHeaders = [](std::vector<Value>& to, const Value* v) {
             if (!v || v->kind != Value::Kind::list) return;
             for (const auto& h : v->items) {

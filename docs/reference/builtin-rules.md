@@ -84,6 +84,80 @@ the same order and link group as a shared library's.
 | --- | --- | --- |
 | `bin` | `program`: the executable; `files`: the shared libraries it needs, placed beside it; with coverage, also `coverage`, `notes` and `sources`, its own and those of what it links | `cxx.link` |
 
+## rule.cxx.tidy
+
+Checks each C and C++ source with clang-tidy, one `cxx.tidy` job per
+source, and fails on any diagnostic it reports: a warning, an error or a
+compiler diagnostic (`clang-diagnostic-*`, such as an argument clang
+doesn't accept or a missing header). Requirement: CXX-010.
+
+```jolt
+task lib {
+  cxx.sources = ["parser.cpp", "lexer.cpp"]
+  cxx.std     = "c++23"
+  use rule.cxx.library
+  use rule.cxx.tidy
+}
+```
+
+It declares the params of `rule.cxx.library` that decide how a source is
+compiled, with the same task-scope addresses, so a task that also uses
+`rule.cxx.library` or `rule.cxx.executable` checks its sources with the
+settings they are compiled with, a file block's per-file values included:
+`sources`, `headers`, `incpaths`, `defines`, `flags`, `cflags`,
+`cxxflags`, `candidates`, `language`, `c_std` and `std`. Its own param:
+
+| Param | Task-scope address | Type | Default | Meaning |
+| --- | --- | --- | --- | --- |
+| `checks` | `cxx.checks` | `list<string>` | `[]` | Passed as `--checks=<joined with commas>`, which clang-tidy applies after the `.clang-tidy` files' `Checks`: `["-*", "bugprone-*"]` runs only the bugprone checks. |
+
+| Artifact | Fields | Produced by |
+| --- | --- | --- |
+| `tidy` | `files` (`list<path>`): one empty file per checked source, named by its path relative to its workspace root with `.tidy` appended (`lib/parser.cpp.tidy`) | `cxx.tidy` |
+
+- **What is checked.** C and C++ sources that are files of a workspace:
+  assembly sources and sources another job generates (those
+  `rule.protobuf.cxx` provides, for example) get no job. A task with no
+  source to check is an error.
+- **The arguments.** clang-tidy gets, after `--`, the arguments a clang
+  compile of the source would get: its language, standard, defines and
+  include directories (the task's, its `export headers`' and its
+  dependencies'), `cxx.flags` and `cxx.cflags` or `cxx.cxxflags`, and
+  `--sysroot` if the toolchain has one. Before them come the target the
+  toolchain's driver reports (`--target`), `-nostdlibinc` and `-isystem`
+  for each of the toolchain's system include directories, so that
+  clang-tidy reads the toolchain's headers, a gcc toolchain's too. A flag
+  clang doesn't accept is a diagnostic; replace it for this rule only in
+  its use block.
+- **Which checks.** Those of the `.clang-tidy` files clang-tidy finds for
+  the source: the nearest one up to the root of the source's workspace,
+  and those it inherits from (`InheritParentConfig`), never one outside
+  the workspace. Without a file and without `cxx.checks`, clang-tidy's
+  default checks run.
+- **What is reported.** Diagnostics in the source and in the headers of
+  its workspace that it includes; never those in dependency artifacts,
+  the toolchain, included workspaces or generated files, whatever
+  `HeaderFilterRegex` the files set. The failed job's line is followed by
+  clang-tidy's output, and the build's error names the task instance, the
+  source and the number of diagnostics. Jolt never applies a fix.
+- **Caching.** A clean source's job is stored in the cache; its
+  fingerprint covers the source, the headers it reads (as a compile's),
+  the `.clang-tidy` files, the arguments and clang-tidy's identity, so
+  editing a `.clang-tidy` file, changing `cxx.checks` or replacing
+  clang-tidy runs the checks again. A failed job runs again in every
+  build. The checks don't wait for the task's compiles.
+- **Which clang-tidy.** The toolchain's only: the `clang_tidy` of its
+  definition, or of a toolchain task's `export toolchain`; otherwise the
+  `clang-tidy` in the directory of the C driver, and failing that the one
+  on `PATH` (inside the build's Nix shell or image root). If none is
+  found, the build fails before any job runs, naming the task, the
+  toolchain and the places looked in. See
+  [Toolchain definitions](../guide/configurations.md). In a distributed
+  build the worker looks up its own, and fails the job if its clang-tidy
+  isn't the one the job's fingerprint names.
+- **Errors.** An msvc toolchain, and `cxx.modules = true` in the task,
+  are evaluation errors naming the task and the use line.
+
 ## rule.cmake
 
 Builds and installs a CMake project. Guide:
@@ -880,5 +954,5 @@ Jolt gives a meaning:
 | Artifact | Fields | See |
 | --- | --- | --- |
 | `bin` | `program` (one file), `programs` (a map from name to one file), `files` | [Tools](../rules/tools-and-hosts.md#tools) |
-| `toolchain` | `kind` (`gcc`, `clang`, `msvc`); gcc and clang: `cc`, `cxx`, `ar`, optional `sysroot`; optional coverage tools ([Code coverage](#code-coverage)): `gcov` for gcc, `llvm_profdata` and `llvm_cov` for clang; msvc: `cl`, `link`, `lib`, `incpaths`, `libpaths` | [A toolchain from a task](../guide/configurations.md#a-toolchain-from-a-task) |
+| `toolchain` | `kind` (`gcc`, `clang`, `msvc`); gcc and clang: `cc`, `cxx`, `ar`, optional `sysroot`; optional coverage tools ([Code coverage](#code-coverage)): `gcov` for gcc, `llvm_profdata` and `llvm_cov` for clang; gcc and clang: optional `clang_tidy`, which [`rule.cxx.tidy`](#rulecxxtidy) runs; msvc: `cl`, `link`, `lib`, `incpaths`, `libpaths` | [A toolchain from a task](../guide/configurations.md#a-toolchain-from-a-task) |
 | `env` | `NAME = "value"` and `LIST += [...]` entries | [Environment variables from a task](../guide/configurations.md#environment-variables-from-a-task) |

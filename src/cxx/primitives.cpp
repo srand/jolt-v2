@@ -172,6 +172,20 @@ const std::vector<FieldDecl> linkFields = {
     field("coverage", boolean()),
 };
 
+// cxx.tidy (CXX-010): what a compile of its source gets from CXX-004 for
+// clang (rule 3), and the checks given after those of the .clang-tidy
+// files (rule 4).
+const std::vector<FieldDecl> tidyFields = {
+    field("source", path(), {}, true),
+    field("language", str(), {"", "c", "c++", "asm"}),  // "": by the source's extension
+    field("std", str(), {"c11", "c17", "c23", "c++17", "c++20", "c++23", "c++26"}),
+    field("defines", strings()),
+    field("incpaths", paths()),
+    field("flags", strings()),
+    field("candidates", paths()),
+    field("checks", strings()),
+};
+
 // coverage.report (COVERAGE-001 rules 9 to 11): the coverage data it
 // merges, the test jobs' data files or the data/ directories of coverage
 // artifacts, the sources its pages show, and the patterns of the files it
@@ -411,6 +425,70 @@ std::variant<Command, std::string> compile(const FieldValues& f, const Context& 
     c.run.push_back(withPath("", source));
     c.run.push_back(text("-o"));
     c.run.push_back(withPlaceholder("", "out", "/" + obj));
+    return c;
+}
+
+// A cxx.tidy job (CXX-010): clang-tidy on its source, with the arguments
+// of a clang compile of it after "--" (rule 3): the toolchain's target,
+// -nostdlibinc and its system include directories, which the machine that
+// runs it substitutes, its sysroot, language, std, defines, incpaths and
+// flags, and a dependency file of the headers it read, which it reads as
+// a compile does (IDENT-002, rule 8). Its inputs are its source, its own
+// candidates and the task's candidate headers, as a compile's, and the
+// .clang-tidy files that apply (rule 4); its output the empty file Jolt
+// writes when it reports no diagnostic (rule 7). The files it reports are
+// those of its source's workspace (rule 5), and every diagnostic fails it
+// (rule 6), which the machine that runs it decides from its output.
+std::variant<Command, std::string> tidy(const FieldValues& f, const Context& ctx) {
+    if (ctx.toolchain != "gcc" && ctx.toolchain != "clang") {
+        return std::format("the task \"{}\" uses rule.cxx.tidy, which runs clang-tidy, but the toolchain of the configuration \"{}\" is {}",
+                           ctx.task_name, ctx.config_name, ctx.toolchain);
+    }
+    Command c;
+    const Value& source = f.at("source");
+    std::string lang = getString(f, "language");
+    if (lang.empty()) {
+        auto l = LanguageOf(source.text);
+        if (!l) return std::format("\"{}\" has no C or C++ extension; set its language", source.text);
+        lang = *l;
+    }
+    if (lang == "asm") return std::format("\"{}\" is an assembly source, which clang-tidy doesn't check", source.text);
+    c.language = lang;
+    c.outputs.push_back(TidyOutputName(source, ctx));
+    std::vector<Value> own;
+    for (const auto& v : getList(f, "candidates")) {
+        if (v.kind == Value::Kind::path) own.push_back(v);
+    }
+    // The .clang-tidy files, after its own candidates: they count by
+    // content, and are staged, as its source is.
+    for (const auto& cfg : TidyConfigFiles(source.text, ctx.workspace_dir, ctx.read_file)) own.push_back(Value::Path(cfg));
+    c.inputs = ctx.candidate_headers.InputsOf(source, own);
+
+    c.run.push_back(withPlaceholder("", TidyPlaceholder));
+    c.run.push_back(text("--quiet"));
+    c.run.push_back(withPlaceholder("", TidyHeadersPlaceholder));
+    // cxx.checks after the files' Checks (rule 4).
+    std::string checks;
+    for (const auto& v : getList(f, "checks")) checks += (checks.empty() ? "" : ",") + v.Plain();
+    if (!checks.empty()) c.run.push_back(text("--checks=" + checks));
+    c.run.push_back(withPath("", source));
+    c.run.push_back(text("--"));
+    c.run.push_back(withPlaceholder("", TidySystemPlaceholder));
+    if (ctx.sysroot) c.run.push_back(withPlaceholder("--sysroot=", "toolchain.sysroot"));
+    c.run.push_back(text("-x"));
+    c.run.push_back(text(lang == "c" ? "c" : "c++"));
+    std::string std = getString(f, "std");
+    if (!std.empty()) {
+        bool cxxStd = std.starts_with("c++");
+        if (cxxStd != (lang == "c++")) return std::format("std = \"{}\" doesn't apply to {} source \"{}\"", std, lang, source.text);
+        c.run.push_back(text("-std=" + std));
+    }
+    for (const auto& d : getList(f, "defines")) c.run.push_back(text("-D" + d.Plain()));
+    for (const auto& i : getList(f, "incpaths")) c.run.push_back(withPath("-I", i));
+    for (const auto& fl : getList(f, "flags")) c.run.push_back(fl);
+    // The headers it read, as a compile's (IDENT-002): clang-tidy drops
+    // -MD and -MF, but not the preprocessor's own option.
+    c.run.push_back(withPlaceholder("-Wp,-MD,", "tmp", "/deps.d"));
     return c;
 }
 
@@ -695,7 +773,7 @@ std::variant<Command, std::string> link(const FieldValues& f, const Context& ctx
 }  // namespace
 
 bool IsPrimitive(const std::string& kind) {
-    return kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.archive" || kind == "cxx.link" || kind == "cmake" || kind == "http" || kind == "patch" || kind == "git" || kind == "tree" || kind == "archive" || golang::IsPrimitive(kind) || rust::IsPrimitive(kind) || cmake::native::IsPrimitive(kind) ||
+    return kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.tidy" || kind == "cxx.archive" || kind == "cxx.link" || kind == "cmake" || kind == "http" || kind == "patch" || kind == "git" || kind == "tree" || kind == "archive" || golang::IsPrimitive(kind) || rust::IsPrimitive(kind) || cmake::native::IsPrimitive(kind) ||
            meson::IsPrimitive(kind) || autotools::IsPrimitive(kind) || googletest::IsPrimitive(kind) || oci::IsPrimitive(kind) || protobuf::IsPrimitive(kind) ||
            flatbuffers::IsPrimitive(kind) || python::IsPytest(kind) || zig::IsPrimitive(kind) || kind == "coverage.report";
 }
@@ -731,6 +809,7 @@ const std::vector<FieldDecl>& Fields(const std::string& kind) {
     if (kind == "cxx.compile" || kind == "cxx.scan") return compileFields;  // CXX-006: the settings of its compile
     if (kind == "cxx.archive") return archiveFields;
     if (kind == "cxx.link") return linkFields;
+    if (kind == "cxx.tidy") return tidyFields;  // CXX-010
     if (kind == "coverage.report") return coverageReportFields;  // COVERAGE-001
     return noFields;
 }
@@ -741,6 +820,77 @@ std::variant<Command, std::string> ModuleCompile(const FieldValues& fields, cons
 }
 
 std::string ObjectName(const Value& source, const Context& ctx) { return objectName(source, ctx); }
+
+std::string TidyOutputName(const Value& source, const Context& ctx) {
+    std::string rel = source.text;
+    if (!ctx.workspace_dir.empty() && rel.starts_with(ctx.workspace_dir + "/")) rel = rel.substr(ctx.workspace_dir.size() + 1);
+    return rel + ".tidy";
+}
+
+std::vector<std::string> TidyConfigFiles(const std::string& source, const std::string& workspace_dir,
+                                         const std::function<std::optional<std::string>(const std::string&)>& read) {
+    std::vector<std::string> out;
+    if (!read) return out;
+    const std::string top = workspace_dir.empty() ? std::string(".") : workspace_dir;
+    // Whether a .clang-tidy file's text sets InheritParentConfig: true.
+    auto inherits = [](const std::string& text) {
+        for (std::size_t at = 0; at < text.size();) {
+            std::size_t nl = text.find('\n', at);
+            std::string_view line(text.data() + at, (nl == std::string::npos ? text.size() : nl) - at);
+            at = nl == std::string::npos ? text.size() : nl + 1;
+            while (!line.empty() && (line.front() == ' ' || line.front() == '\t')) line.remove_prefix(1);
+            if (!line.starts_with("InheritParentConfig:")) continue;
+            std::string_view v = line.substr(20);
+            while (!v.empty() && (v.front() == ' ' || v.front() == '\t')) v.remove_prefix(1);
+            if (auto hash = v.find('#'); hash != std::string_view::npos) v = v.substr(0, hash);
+            while (!v.empty() && (v.back() == ' ' || v.back() == '\t' || v.back() == '\r')) v.remove_suffix(1);
+            return v == "true" || v == "True" || v == "TRUE" || v == "yes" || v == "Yes" || v == "on" || v == "On";
+        }
+        return false;
+    };
+    std::string dir = filepath::Dir(source).str();
+    // A source outside its workspace's directory has none.
+    if (top != "." && dir != top && !dir.starts_with(top + "/")) return out;
+    bool looking = true;  // for the nearest file, or one the last inherits from
+    for (;;) {
+        const std::string file = dir == "." ? std::string(".clang-tidy") : dir + "/.clang-tidy";
+        if (auto text = read(file)) {
+            out.push_back(file);
+            looking = inherits(*text);
+        }
+        if (!looking || dir == top) break;
+        dir = filepath::Dir(dir).str();
+        if (dir == "/" || dir.empty()) break;
+    }
+    return out;
+}
+
+std::size_t TidyDiagnostics(std::string_view output) {
+    std::size_t n = 0;
+    for (std::size_t at = 0; at < output.size();) {
+        std::size_t nl = output.find('\n', at);
+        std::string_view line = output.substr(at, (nl == std::string_view::npos ? output.size() : nl) - at);
+        at = nl == std::string_view::npos ? output.size() : nl + 1;
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.remove_suffix(1);
+        // "<file>:<line>:<col>: warning: <message> [<check>]", or without
+        // a location, as "error: unknown argument: '-x' [clang-diagnostic-error]".
+        if (!line.ends_with("]")) continue;
+        std::size_t open = line.rfind(" [");
+        if (open == std::string_view::npos || line.find(' ', open + 2) != std::string_view::npos) continue;
+        std::string_view head = line.substr(0, open);
+        bool counted = false;
+        for (std::string_view kind : {"warning: ", "error: "}) {
+            std::size_t k = head.find(kind);
+            if (k == std::string_view::npos) continue;
+            // At the start, after "fatal ", or after a location's ": ".
+            std::string_view before = head.substr(0, k);
+            if (before.empty() || before == "fatal " || before.ends_with(": ") || before.ends_with(": fatal ")) counted = true;
+            if (counted) break;
+        }
+        if (counted) ++n;
+    }
+    return n;
+}
 
 std::string ScanResultName(const Value& source, const Context& ctx) {
     std::string obj = objectName(source, ctx);
@@ -813,6 +963,12 @@ std::optional<std::size_t> FlagsAt(const std::string& kind, std::span<const Valu
     // A compile's run ends with its flags, then -c, its source, -o and its
     // object; gcc's scan's with its flags, its source, -o and its
     // preprocessed output, clang's like a compile's (compile).
+    // A cxx.tidy job's ends with its flags, then the option of its
+    // dependency file (CXX-010).
+    if (kind == "cxx.tidy") {
+        if (run.size() < 1 + nflags) return std::nullopt;
+        return run.size() - 1 - nflags;
+    }
     if (kind != "cxx.compile" && kind != "cxx.scan") return std::nullopt;
     // An msvc compile's ends with its flags, then /c, /Fo, clang-cl's "--"
     // and its source.
@@ -968,6 +1124,7 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
         if (auto e = modulesSupported(fields, ctx)) return *e;  // CXX-006
         return compile(fields, ctx, Mode::scan);
     }
+    if (kind == "cxx.tidy") return tidy(fields, ctx);  // CXX-010
     if (ctx.toolchain == "msvc") {
         // COVERAGE-001 rule 2.
         if ((kind == "cxx.compile" || kind == "cxx.link") && getBool(fields, "coverage")) {

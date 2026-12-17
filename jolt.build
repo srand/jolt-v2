@@ -188,6 +188,7 @@ task jolt.verify {
     use host.clang-cl
     use host.lld-link
     use host.llvm-lib
+    use host.clang-tidy
     filter = filter
     brief  = true
   }

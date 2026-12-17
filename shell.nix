@@ -340,6 +340,9 @@ let
     # alone: clang and clang++ on PATH would be the builtin clang toolchain
     # (DSL-023). The unwrapped clang: Nix's cc wrapper adds flags for Linux.
     ln -s ${llvm.clang-unwrapped}/bin/clang-cl ${llvm.lld}/bin/lld-link ${llvm.llvm}/bin/llvm-lib $out/bin/
+    # LLVM's clang-tidy, of the same clang, which the tests of rule.cxx.tidy
+    # find on PATH for the gcc toolchain (CXX-010 rule 9).
+    ln -s ${llvm.clang-unwrapped}/bin/clang-tidy $out/bin/
   '';
 in
 (musl.mkShell.override { stdenv = musl.gcc16Stdenv; }) {
