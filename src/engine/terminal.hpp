@@ -8,8 +8,11 @@
 #include <gopp/sync.hpp>
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -27,6 +30,47 @@ std::size_t DisplayWidth(std::string_view s);
 // s cut to at most columns columns (DisplayWidth), never inside a UTF-8
 // sequence or an escape sequence.
 std::string CutToWidth(std::string_view s, std::size_t columns);
+
+// The window's height on a terminal of rows rows: min(10, rows / 2)
+// (ENGINE-006 rule 29).
+std::size_t WindowHeight(std::size_t rows);
+
+// The most recent lines running jobs wrote, all jobs together, in the
+// order received (ENGINE-006 rule 29). Thread-safe.
+class OutputWindow {
+public:
+    static constexpr std::size_t MaxLines = 10;
+
+    // data is what job wrote; a line it doesn't finish stays open and is
+    // continued by the job's next write.
+    void Write(const std::string& job, std::string_view data);
+    // The job's open line stays as it is, but its later writes are ignored.
+    void End(const std::string& job);
+    // The last max lines that hold a visible character (one that isn't a
+    // space), as "<job>: <text>": the text after the line's last carriage
+    // return, without escape codes and other control characters, a tab as a
+    // space. Not cut to a width.
+    std::vector<std::string> Lines(std::size_t max = MaxLines) const;
+
+private:
+    struct Entry {
+        std::string job;
+        std::string text;  // raw, after the last '\r'
+        bool open = true;
+    };
+    struct JobState {
+        bool ended = false;
+        bool cr = false;        // the last byte written was a '\r' that cleared the open line
+        std::string before;     // what that '\r' cleared, in case a '\n' follows
+    };
+
+    static constexpr std::size_t MaxEntries = 64;
+    static constexpr std::size_t MaxOpenBytes = 64 * 1024;
+
+    mutable gopp::sync::Mutex mu_;
+    std::deque<Entry> entries_;
+    std::map<std::string, JobState> jobs_;
+};
 
 // A job's transfer as its line shows it (ENGINE-006 rule 26).
 struct TransferStatus {

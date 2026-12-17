@@ -104,6 +104,27 @@ void pieces(std::string_view s, F&& f) {
     }
 }
 
+// s without escape sequences and control characters; a tab becomes a space.
+std::string stripControl(std::string_view s) {
+    std::string out;
+    for (std::size_t k = 0; k < s.size();) {
+        if (s[k] == '\x1b') {
+            k += escapeLength(s.substr(k));
+            continue;
+        }
+        auto [n, c] = decode(s.substr(k));
+        if (!c) {
+            out += s[k];  // not UTF-8: kept, as DisplayWidth counts it
+        } else if (*c == '\t') {
+            out += ' ';
+        } else if (*c >= 0x20 && !(*c >= 0x7f && *c < 0xa0)) {
+            out += s.substr(k, n);
+        }
+        k += n;
+    }
+    return out;
+}
+
 // v with three significant digits; v >= 0, and under 999.5.
 std::string threeDigits(double v) {
     if (v == 0) return "0";
@@ -169,6 +190,72 @@ std::string CutToWidth(std::string_view s, std::size_t columns) {
         out += piece;
         return true;
     });
+    return out;
+}
+
+std::size_t WindowHeight(std::size_t rows) { return std::min(OutputWindow::MaxLines, rows / 2); }
+
+void OutputWindow::Write(const std::string& job, std::string_view data) {
+    if (data.empty()) return;
+    std::lock_guard lock(mu_);
+    JobState& st = jobs_[job];
+    if (st.ended) return;
+    auto open = [&]() -> Entry* {
+        for (auto it = entries_.rbegin(); it != entries_.rend(); ++it) {
+            if (it->open && it->job == job) return &*it;
+        }
+        return nullptr;
+    };
+    auto openOrNew = [&]() -> Entry& {
+        if (Entry* e = open()) return *e;
+        entries_.push_back({job, {}, true});
+        if (entries_.size() > MaxEntries) entries_.pop_front();
+        return entries_.back();
+    };
+    for (std::size_t k = 0; k < data.size();) {
+        char c = data[k];
+        if (c == '\n' || (c == '\r' && k + 1 < data.size() && data[k + 1] == '\n')) {
+            // A line end ("\r\n" too).
+            k += (c == '\r') ? 2 : 1;
+            if (Entry* e = open()) {
+                if (st.cr) e->text = st.before;  // "\r" ended the previous write, "\n" starts this one
+                e->open = false;
+            }
+            st.cr = false;
+            st.before.clear();
+        } else if (c == '\r') {
+            ++k;
+            if (Entry* e = open()) {
+                if (!st.cr) st.before = std::move(e->text);
+                e->text.clear();
+                st.cr = true;
+            }
+        } else {
+            std::size_t n = 1;
+            while (k + n < data.size() && data[k + n] != '\n' && data[k + n] != '\r') ++n;
+            Entry& e = openOrNew();
+            if (e.text.size() < MaxOpenBytes) e.text.append(data.substr(k, std::min(n, MaxOpenBytes - e.text.size())));
+            st.cr = false;
+            st.before.clear();
+            k += n;
+        }
+    }
+}
+
+void OutputWindow::End(const std::string& job) {
+    std::lock_guard lock(mu_);
+    jobs_[job].ended = true;
+}
+
+std::vector<std::string> OutputWindow::Lines(std::size_t max) const {
+    std::lock_guard lock(mu_);
+    std::vector<std::string> out;
+    for (auto it = entries_.rbegin(); it != entries_.rend() && out.size() < max; ++it) {
+        std::string text = stripControl(it->text);
+        if (text.find_first_not_of(' ') == std::string::npos) continue;
+        out.push_back(it->job + ": " + text);
+    }
+    std::ranges::reverse(out);
     return out;
 }
 

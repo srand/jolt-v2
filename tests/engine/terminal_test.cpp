@@ -142,3 +142,62 @@ TEST(Terminal, ENGINE006_TheRateIsOverTheLast2Seconds) {
     s = board.Snapshot(t0 + milliseconds(8000));
     EXPECT_NEAR(s[0].rate, 0, 1);
 }
+
+TEST(Terminal, ENGINE006_S41_LinesAreNamedByTheirJob) {
+    OutputWindow w;
+    w.Write("boost@linux-amd64-gcc cmake.configure build", "-- Looking for pthread.h\n");
+    EXPECT_EQ(w.Lines(), std::vector<std::string>{"boost@linux-amd64-gcc cmake.configure build: -- Looking for pthread.h"});
+}
+
+TEST(Terminal, ENGINE006_S43_AnOpenLineShowsWhatFollowsItsLastCarriageReturnWithoutControlCharacters) {
+    OutputWindow w;
+    w.Write("app@linux-amd64-gcc job out", "\x1b[1m10%\x1b[0m\r\x1b[1m55%\x1b[0m");
+    EXPECT_EQ(w.Lines(), std::vector<std::string>{"app@linux-amd64-gcc job out: 55%"});
+}
+
+TEST(Terminal, ENGINE006_S44_TheWindowHoldsTheLast10LinesOfAllJobsInTheOrderTheyArrived) {
+    OutputWindow w;
+    for (int k = 1; k <= 8; ++k) {
+        w.Write("a", "a" + std::to_string(k) + "\n");
+        w.Write("b", "b" + std::to_string(k) + "\n");
+    }
+    auto lines = w.Lines();
+    ASSERT_EQ(lines.size(), 10u);
+    EXPECT_EQ(lines.front(), "a: a4");
+    EXPECT_EQ(lines[1], "b: b4");
+    EXPECT_EQ(lines.back(), "b: b8");
+    EXPECT_EQ(w.Lines(3).size(), 3u);
+}
+
+TEST(Terminal, ENGINE006_TabsBecomeSpacesAndBlankLinesArentShown) {
+    OutputWindow w;
+    w.Write("j", "a\tb\n\n   \n\x1b[0m\n\t\nx\r\ny\r\n");
+    EXPECT_EQ(w.Lines(), (std::vector<std::string>{"j: a b", "j: x", "j: y"}));
+}
+
+TEST(Terminal, ENGINE006_AnOpenLineKeepsOnlyWhatFollowsItsLastCarriageReturn) {
+    OutputWindow w;
+    for (int k = 0; k < 100000; ++k) w.Write("j", "\r" + std::to_string(k % 100) + "%");
+    EXPECT_EQ(w.Lines(), std::vector<std::string>{"j: 99%"});
+    // A CRLF split between two writes doesn't blank the line.
+    OutputWindow v;
+    v.Write("j", "done\r");
+    v.Write("j", "\n");
+    v.Write("j", "next");
+    EXPECT_EQ(v.Lines(), (std::vector<std::string>{"j: done", "j: next"}));
+}
+
+TEST(Terminal, ENGINE006_AnEndedJobsLaterWritesAreIgnored) {
+    OutputWindow w;
+    w.Write("j", "open");
+    w.Write("k", "other\n");
+    w.End("j");
+    w.Write("j", " more\nlate\n");
+    EXPECT_EQ(w.Lines(), (std::vector<std::string>{"j: open", "k: other"}));
+}
+
+TEST(Terminal, ENGINE006_TheWindowIsAtMost10LinesOrHalfTheTerminal) {
+    EXPECT_EQ(WindowHeight(40), 10u);
+    EXPECT_EQ(WindowHeight(12), 6u);
+    EXPECT_EQ(WindowHeight(1), 0u);
+}
