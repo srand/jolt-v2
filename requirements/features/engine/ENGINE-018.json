@@ -1,0 +1,48 @@
+{
+  "id": "ENGINE-018",
+  "title": "Let a rule's jobs keep going past each other's failures, and run a job after them whatever their result",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "A rule author, builtin or workspace, can run a test framework's tests in several jobs that all run even when some fail, optionally stopping at the first failure, and then merge what they wrote into one report that reaches the developer as a session artifact, without Jolt knowing the framework.",
+  "preconditions": [],
+  "rules": [
+    "Every job block, of a workspace rule (DSL-008 rule 24) and of a builtin rule's primitive job kinds (DSL-008 rule 35), accepts two fields of type bool, both false by default: keep_going and after_failure. Neither is part of the job's fingerprint (IDENT-INV-001): they change when the job runs, not what it makes.",
+    "When a job with keep_going = true fails, the build fails and its failure policy applies (ENGINE-003 rule 8) to every job except the jobs of the same task instance that have keep_going = true or after_failure = true: those are still scheduled and run as if the job hadn't failed. A failure of a job without keep_going, of the same task or another, applies the policy to every job, keep_going ones included, except rule 3's after_failure jobs. jolt build -k already keeps every job going; an interrupt (ENGINE-003 rule 10) stops every job as it does today.",
+    "A job with after_failure = true waits for the jobs whose outputs it reads (its producers) to end, and runs once each has succeeded, failed or been cancelled. The failure policy doesn't cancel it when the failure that applied the policy was a job of its own task instance; a failure of a job of another task instance, and an interrupt, cancel it as any job.",
+    "When every producer of an after_failure job succeeded, it is an ordinary job: it is looked up in the cache, runs if missing, and publishes under its fingerprint (ENGINE-004, CACHE-001).",
+    "When a producer failed or was cancelled, the after_failure job runs without a cache lookup. From a failed producer it gets only the outputs that its task exports into a session artifact (ENGINE-016), staged as that producer's outputs on whichever machine runs the job, from the client's disk or from the shared cache (GetSessionArtifact); from a cancelled producer it gets nothing. An input it doesn't get is absent from its sandbox, so its command finds no file at that path and must handle it. Its outputs go only into the session artifacts of its task (ENGINE-016 rules 2 and 4): they are never published under a fingerprint, never placed as part of a non-session artifact, and never read by another job (CACHE-INV-002). Its line (ENGINE-006) says it ran after a failure.",
+    "An after_failure job that runs after a failure doesn't change the build's result: the build has failed. If it fails too, its failure is reported like any job's (ENGINE-003, ENGINE-006).",
+    "A job with after_failure = true that reads no other job's outputs is an evaluation error naming the job, its rule and the location of its job block.",
+    "With keep_going = !fail_fast on the test jobs, a rule gets fail-fast behaviour: the first failed test job applies the failure policy, so test jobs that haven't started are cancelled and running ones finish as ENGINE-003 rule 14 says, and the after_failure report job still runs with the reports that exist.",
+    "The builtin test rules use these fields: the test jobs of rule.googletest.run with googletest.parallel = true (CXX-008), rule.go.test (GO-002), rule.rust.test (RUST-002) and rule.pytest (PYTHON-002) have keep_going = true (with googletest, keep_going = !googletest.fail_fast), and their report jobs have after_failure = true. Their behaviour after a failure is therefore exactly this requirement's.",
+    "jolt inspect shows keep_going and after_failure among a job's fields when they are true (ENGINE-009). jolt fmt formats them as any job field (DSL-017)."
+  ],
+  "invariants": [
+    "CACHE-INV-002",
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "ENGINE-018-S01",
+    "ENGINE-018-S02",
+    "ENGINE-018-S03",
+    "ENGINE-018-S04",
+    "ENGINE-018-S05",
+    "ENGINE-018-S06",
+    "ENGINE-018-S07",
+    "ENGINE-018-S08",
+    "ENGINE-018-S09"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0004"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ],
+    "notes": "Amends ENGINE-003 rule 8, ENGINE-016 rule 3, CXX-008 rules 6 and 7, GO-002 rule 5, RUST-002 rule 5 and PYTHON-002 rule 6, which now state their behaviour through these fields. examples/catch2 proves it for a framework Jolt doesn't know: a workspace rule runs a Catch2 program in shards (Catch2's --shard-count and --shard-index), each a keep_going job writing a JUnit report, with a param fail_fast, and an after_failure job merges the reports into a session artifact junit; Catch2 v3's amalgamated sources come from rule.git pinned by commit. Workspace jobs still can't create jobs (ADR-0004 is unchanged): a rule splits tests statically. User's decisions 2026-12-15."
+  },
+  "open_questions": []
+}
