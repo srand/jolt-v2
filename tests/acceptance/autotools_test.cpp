@@ -111,10 +111,10 @@ const char* ffiPcIn = "prefix=@prefix@\nexec_prefix=@exec_prefix@\nlibdir=@libdi
                       "Description: a test library\nVersion: @VERSION@\nLibs: -L${libdir} -lffi\nCflags: -I${includedir}\n";
 
 // automake's configure checks run ls and sleep (AM_SANITY_CHECK, the file
-// system's timestamp resolution), which aren't among rule.autotools's
+// system's timestamp resolution), which are among rule.autotools's
 // utilities (AUTOTOOLS-001 rule 14): tasks of generated projects grant
-// them, pending the open question of whether they must.
-const char* automakeGrants = "    use host.ls\n    use host.sleep\n";
+// nothing.
+const char* automakeGrants = "";
 
 // ffi's recipe: use rule.autotools with more in its use block.
 std::string ffiBuild(const std::string& more = "", const std::string& after = "") {
@@ -143,7 +143,7 @@ protected:
         cache = Join(base, "cache");
         MkdirAll(ws);
         write("jolt.workspace", workspaceText);
-        write("build/rules/hosts.rules", "host ls\nhost sleep\n");
+        write("build/rules/hosts.rules", "# no host definitions\n");
         handProject();
         write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [ffi]\n  cxx.sources = [\"main.cpp\"]\n}\n");
         write("app/main.cpp", "#include <cstdio>\n#include <ffi.h>\nint main() { std::printf(\"%d\\n\", ffi_answer()); return 0; }\n");
@@ -498,7 +498,7 @@ TEST_F(AutotoolsTest, AUTOTOOLS001_S09_MakeDoesntRemakeConfigureFromConfigureAc)
 // would be one of the configure job's inputs (AUTOTOOLS-001 rule 3), and
 // the change of cpus a change of an input (an open question of
 // AUTOTOOLS-001).
-TEST_F(AutotoolsTest, AUTOTOOLS001_S10_AChangeOfCpusDoesntBuildTheProjectAgain) {
+TEST_F(AutotoolsTest, AUTOTOOLS001_AChangeOfCpusDoesntBuildTheProjectAgain) {
     for (const char* f : {"configure", "ffi.h", "ffi.c", "libffi.pc"}) {
         WriteFile(Join(ws, "third_party/ffi/src", f), ReadFile(Join(ws, "third_party/ffi", f)), std::string(f) == "configure" ? 0755 : 0666);
         Remove(Join(ws, "third_party/ffi", f));
@@ -511,6 +511,36 @@ TEST_F(AutotoolsTest, AUTOTOOLS001_S10_AChangeOfCpusDoesntBuildTheProjectAgain) 
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_EQ(jobOf(r, inst, "autotools.build")->resources.cpus, 8);
     EXPECT_TRUE(RanJobs(r, inst).empty()) << printed;
+}
+
+// jolt inspect at the debug level computes the fingerprints of both jobs
+// with cpus = 8; they equal those of the build with cpus = 2.
+TEST_F(AutotoolsTest, AUTOTOOLS001_S10_TheCpusTheBuildJobIsGivenDontChangeTheFingerprints) {
+    for (const char* f : {"configure", "ffi.h", "ffi.c", "libffi.pc"}) {
+        WriteFile(Join(ws, "third_party/ffi/src", f), ReadFile(Join(ws, "third_party/ffi", f)), std::string(f) == "configure" ? 0755 : 0666);
+        Remove(Join(ws, "third_party/ffi", f));
+    }
+    const std::string task = "task ffi {\n  use rule.autotools {\n    srcdir = \"src\"\n    libs   = [\"ffi\"]\n  }\n";
+    write("third_party/ffi/jolt.build", task + "  resources autotools.build {\n    cpus = 2\n  }\n}\n");
+    auto r = run({"ffi"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string configure2 = fingerprintOf(r, inst, "autotools.configure"), build2 = fingerprintOf(r, inst, "autotools.build");
+    ASSERT_FALSE(configure2.empty());
+    ASSERT_FALSE(build2.empty());
+    write("third_party/ffi/jolt.build", task + "  resources autotools.build {\n    cpus = 8\n  }\n}\n");
+    SessionOptions o;
+    o.cwd = ws;
+    o.cache_dir = cache;
+    o.print = [this](const std::string& s) { printed += s; };
+    auto in = InspectTask(o, inst, InspectLevel::debug);
+    ASSERT_EQ(in.exit_code, 0) << (in.errors.empty() ? "" : in.errors.front());
+    ASSERT_TRUE(in.inspection);
+    std::map<std::string, std::string> fps;
+    for (const auto& j : in.inspection->jobs) {
+        if (j.fingerprint) fps[j.kind] = *j.fingerprint;
+    }
+    EXPECT_EQ(fps["autotools.configure"], configure2);
+    EXPECT_EQ(fps["autotools.build"], build2);
 }
 
 TEST_F(AutotoolsTest, AUTOTOOLS001_S11_ASrcdirWithoutConfigureOrConfigureAcIsAnEvaluationError) {
@@ -631,11 +661,89 @@ TEST_F(AutotoolsTest, AUTOTOOLS001_S17_TheFallbackUtilitiesNeedNoGrantAndOtherPr
 TEST_F(AutotoolsTest, AUTOTOOLS001_S18_AWorkspaceDefinitionOfAUtilityIsUsedInsteadOfTheFallback) {
     const std::string data = Join(base, "sed-data");
     WriteFile(Join(data, "script.sed"), "s/a/b/\n");
-    write("build/rules/hosts.rules", "host ls\nhost sleep\nhost sed {\n  dirs = [\"" + data + "\"]\n}\n");
+    write("build/rules/hosts.rules", "host sed {\n  dirs = [\"" + data + "\"]\n}\n");
     handProject("echo a | sed -f " + Join(data, "script.sed") + " > sed.out\n");
     auto r = run({"ffi"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_EQ(configured(r, "sed.out"), "b\n");
+}
+
+// config.log's platform section as autoconf's configure writes it
+// (the probes by absolute path), from the hand-written configure
+// (AUTOTOOLS-001 rule 15).
+TEST_F(AutotoolsTest, AUTOTOOLS001_S19_ThePlatformProbesOfAConfigureScriptAreNotSandboxViolations) {
+    std::string probes = "{\n";
+    for (const char* p : {"/usr/bin/uname -p", "/bin/uname -X", "/bin/arch", "/usr/bin/arch -k", "/usr/convex/getsysinfo", "/usr/bin/oslevel",
+                          "/bin/universe", "/usr/bin/hostinfo", "/bin/machine"}) {
+        probes += std::format("  echo \"{} = `({}) 2>/dev/null || echo unknown`\"\n", p, p);
+    }
+    probes += "} > config.log\n";
+    handProject(probes);
+    auto r = run({"ffi"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string log = configured(r, "config.log");
+    for (const char* p : {"/usr/bin/uname -p", "/bin/arch", "/usr/convex/getsysinfo", "/bin/machine"}) {
+        EXPECT_NE(log.find(std::string(p) + " = unknown\n"), std::string::npos) << p << "\n" << log;
+    }
+    EXPECT_EQ(printed.find("violation"), std::string::npos) << printed;
+    // As the scenario words it.
+    handProject("echo \"uname -m = `(/usr/bin/uname -m) 2>/dev/null || echo unknown`\" > config.log\n"
+                "echo \"/bin/arch = `(/bin/arch) 2>/dev/null || echo unknown`\" >> config.log\n");
+    r = run({"ffi"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(configured(r, "config.log"), "uname -m = unknown\n/bin/arch = unknown\n");
+    EXPECT_EQ(printed.find("violation"), std::string::npos) << printed;
+}
+
+// A project that installs a versioned shared library with a soname and its
+// links, as libtool does: the build job reads the DT_SONAME of
+// install/lib/libffi.so and copies the file it names, libffi.so.8, to the
+// top of its output beside libffi.so (AUTOTOOLS-001 rule 9).
+TEST_F(AutotoolsTest, AUTOTOOLS001_S20_TheFileTheSonameNamesIsCopiedBesideTheSharedLibrary) {
+    write("third_party/ffi/configure", tabs(R"SH(#!/bin/sh
+prefix=/usr/local
+for a in "$@"; do
+  case $a in
+    --prefix=*) prefix=${a#--prefix=} ;;
+    --*) ;;
+    *=*) eval "${a%%=*}=\${a#*=}" ;;
+  esac
+done
+cat > Makefile <<EOF
+CC = $CC
+prefix = $prefix
+all: libffi.so.8.1.4
+libffi.so.8.1.4: ffi.c ffi.h
+<TAB>\$(CC) -fPIC -shared -Wl,-soname,libffi.so.8 ffi.c -o libffi.so.8.1.4
+install: all
+<TAB>mkdir -p \$(DESTDIR)\$(prefix)/lib \$(DESTDIR)\$(prefix)/include
+<TAB>cp libffi.so.8.1.4 \$(DESTDIR)\$(prefix)/lib/
+<TAB>ln -s libffi.so.8.1.4 \$(DESTDIR)\$(prefix)/lib/libffi.so.8
+<TAB>ln -s libffi.so.8 \$(DESTDIR)\$(prefix)/lib/libffi.so
+<TAB>cp ffi.h \$(DESTDIR)\$(prefix)/include/
+EOF
+)SH"), 0755);
+    write("third_party/ffi/jolt.build", "task ffi {\n  use rule.autotools {\n    libs   = [\"ffi\"]\n    shared = true\n  }\n}\n");
+    auto r = run({"ffi"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string fp = fingerprintOf(r, inst, "autotools.build");
+    ASSERT_FALSE(fp.empty());
+    const std::string files = Join(cache, "artifacts", fp.substr(0, 2), fp, "files");
+    EXPECT_TRUE(IsRegular(Join(files, "libffi.so")));
+    EXPECT_TRUE(IsRegular(Join(files, "libffi.so.8")));
+    EXPECT_EQ(ReadFile(Join(files, "libffi.so.8")), ReadFile(Join(files, "libffi.so")));
+    EXPECT_EQ(jolt::ident::Soname(Join(files, "libffi.so")).value_or(""), "libffi.so.8");
+    // A library whose soname is its own name copies nothing more.
+    std::string configure = ReadFile(Join(ws, "third_party/ffi/configure"));
+    const std::string flag = "-Wl,-soname,libffi.so.8";
+    configure.replace(configure.find(flag), flag.size(), "-Wl,-soname,libffi.so");
+    write("third_party/ffi/configure", configure, 0755);
+    r = run({"ffi"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string fp2 = fingerprintOf(r, inst, "autotools.build");
+    ASSERT_FALSE(fp2.empty());
+    EXPECT_TRUE(IsRegular(Join(cache, "artifacts", fp2.substr(0, 2), fp2, "files", "libffi.so")));
+    EXPECT_FALSE(Exists(Join(cache, "artifacts", fp2.substr(0, 2), fp2, "files", "libffi.so.8")));
 }
 
 // ---- further checks of the rules

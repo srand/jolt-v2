@@ -108,7 +108,21 @@ TEST(AUTOTOOLS001, S02_WithoutConfigureTheConfigureJobRunsAutoreconfFirst) {
     auto c = translate("autotools.configure", ffi(), ctx);
     ASSERT_EQ(c.steps.size(), 2u);
     EXPECT_EQ(c.steps[0].first, "autoreconf");
-    EXPECT_EQ(joined(stepOf(c, "autoreconf")), "<host.autoreconf> -fi");
+    // autoreconf and the Perl programs it runs, through wrappers that run
+    // them with the configuration's perl (AUTOTOOLS-001 rule 14, PERL-001
+    // rule 10).
+    EXPECT_EQ(joined(stepOf(c, "autoreconf")), "<host.env> AUTOCONF=<tmp>/jolt-autotools-autoconf AUTOHEADER=<tmp>/jolt-autotools-autoheader "
+                                               "AUTOM4TE=<tmp>/jolt-autotools-autom4te ACLOCAL=<tmp>/jolt-autotools-aclocal "
+                                               "AUTOMAKE=<tmp>/jolt-autotools-automake <tmp>/jolt-autotools-autoreconf -fi");
+    bool wrapper = false;
+    for (const auto& [name, lines] : c.files) {
+        if (name != "jolt-autotools-autom4te") continue;
+        wrapper = true;
+        ASSERT_EQ(lines.size(), 2u);
+        EXPECT_EQ(joined({lines[1]}), "exec <toolchain.perl> <host.autom4te> \"$@\"");
+    }
+    EXPECT_TRUE(wrapper);
+    EXPECT_EQ(std::find(c.hosts.begin(), c.hosts.end(), "perl"), c.hosts.end());
     EXPECT_EQ(c.steps[1].first, "configure");
     for (const auto& p : autotools::AutoreconfPrograms()) EXPECT_NE(std::find(c.hosts.begin(), c.hosts.end(), p), c.hosts.end()) << p;
 }

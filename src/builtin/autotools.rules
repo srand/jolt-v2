@@ -13,8 +13,8 @@
 
 # autoreconf and the programs it runs, which the configure job uses only
 # when it runs autoreconf, with their data directories. The Perl scripts
-# among them may also read and run the perl their #! line names, with its
-# library directories (lib/perl* beside it).
+# among them run with the configuration's perl toolchain, or the builtin
+# perl (PERL-001), not the perl their #! line names.
 host autoreconf {
   dirs = ["../share/autoconf"]
 }
@@ -44,8 +44,6 @@ host libtoolize {
 }
 
 host m4
-
-host perl
 
 rule autotools {
   param srcdir: path = "."

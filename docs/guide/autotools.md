@@ -67,7 +67,11 @@ compiles against the installed `include/` and links the installed
 - **`libs`** names the libraries the project installs, as `-l` takes them:
   the `archive` artifact (`install/lib/lib<name>.a`), or with
   `shared = true` the `shared` artifact, `lib<name>.so` copied beside the
-  executables that link it. A library listed here that `make install`
+  executables that link it. When the library's soname (its `DT_SONAME`)
+  names another file, as `libffi.so.8` for a libtool library, the build
+  job also copies that file to the top of its output, beside
+  `lib<name>.so`, since the executables load the library by its soname.
+  A library listed here that `make install`
   doesn't produce fails the build job, naming the missing file.
 - **`pkgconfig`**, in place of `libs`, names pkg-config modules the project
   installs; the task's libraries and their link order come from them, as
@@ -166,28 +170,26 @@ A dependency that no pkg-config module describes, such as a
   `use host` line: `sed`, `grep`, `awk`, `expr`, `tr`, `cat`, `cp`, `mv`,
   `rm`, `ln`, `mkdir`, `rmdir`, `chmod`, `touch`, `sort`, `uniq`, `head`,
   `tail`, `wc`, `cut`, `basename`, `dirname`, `uname`, `test`, `true`,
-  `false`, `env`, `printf`, `echo`, `find`, `xargs`, `cmp`, `diff` and
-  `install`. Each is found on `PATH` and fingerprinted like a host
+  `false`, `env`, `printf`, `echo`, `find`, `xargs`, `cmp`, `diff`,
+  `install`, `ls` and `sleep`. Each is found on `PATH` and fingerprinted like a host
   program; a workspace may define one (`host sed { dirs = [...] }`), and
   its definition is then used.
 - When the configure job runs `autoreconf`, it also uses `autoreconf`,
   `autoconf`, `autoheader`, `autom4te`, `aclocal`, `automake`,
-  `libtoolize`, `m4` and `perl`, builtin host programs that may read their
+  `libtoolize` and `m4`, builtin host programs that may read their
   data directories (`share/autoconf`, `share/automake-*`, `share/aclocal*`
-  and `share/libtool`). A machine without them can still build a project
-  that ships its `configure`.
+  and `share/libtool`), and the configuration's
+  [perl toolchain](perl.md), or the builtin `perl` if it names none,
+  which runs the Perl programs among them (whatever perl their `#!` line
+  names). A machine without them can still build a project that ships its
+  `configure`.
 - Any other program must be granted with `use host.<name>` in the task's
-  use block. The `configure` scripts that automake generates run `ls` and
-  `sleep`, which aren't among the utilities:
+  use block:
 
   ```jolt
-  host ls
-  host sleep
-
   task ffi {
     use rule.autotools {
-      use host.ls
-      use host.sleep
+      use host.python3
       libs = ["ffi"]
     }
   }

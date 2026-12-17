@@ -83,7 +83,8 @@ musl and those libraries as static musl libraries (CXX-005), among them
 mimalloc, which Jolt's programs link in place of musl's malloc (ADR-0016),
 plus cmake, ninja, make and meson for the tests of rule.cmake and
 rule.meson (CMAKE-001, MESON-001), autoconf, automake, libtool, m4 and
-perl for the tests of rule.autotools (AUTOTOOLS-001), git and git-lfs for the tests of
+perl for the tests of rule.autotools (AUTOTOOLS-001) and of the perl
+toolchain (PERL-001), git and git-lfs for the tests of
 rule.git (DOWNLOAD-002), rustc (with the standard libraries of the gnu and
 musl targets) with its rustdoc, cargo and a glibc gcc as
 `x86_64-unknown-linux-gnu-gcc` and `x86_64-unknown-linux-gnu-g++` for
@@ -161,8 +162,10 @@ nothing of the machine but the host programs its use block grants with
 the Nix store's database read-only, and cmake, ninja, make, meson and
 python3, which the tests of rule.cmake and rule.meson build projects with,
 and autoreconf, autoconf, autoheader, autom4te, aclocal, automake,
-libtoolize, m4 and perl, which the tests of rule.autotools generate
-configure scripts with, and cat, find, diff, sed, grep and awk, which put
+libtoolize and m4, which the tests of rule.autotools generate
+configure scripts with, and perl (defined in `rules/jolt.rules`), the
+builtin perl toolchain those tests and the tests of the perl toolchain
+(PERL-001) run, and cat, find, diff, sed, grep and awk, which put
 the shell's coreutils, findutils, diffutils, sed, grep and gawk on the
 PATH of rule.autotools's jobs in those tests (AUTOTOOLS-001), and git and git-lfs, which the tests of rule.git check out and serve
 repositories with, and rustc, cargo and x86_64-unknown-linux-gnu-gcc, which

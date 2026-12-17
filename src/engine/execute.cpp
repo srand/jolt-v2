@@ -6557,6 +6557,13 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             continue;
         }
         writeText(slash(filesDir, name), text);
+        // rule.autotools's wrappers of the Perl programs autoreconf runs
+        // (PERL-001 rule 10).
+        if (autotools::IsPrimitive(job.kind)) {
+            for (const auto& [program, variable] : autotools::PerlPrograms()) {
+                if (name == autotools::WrapperFile(program)) os::Chmod(slash(filesDir, name), 0755);
+            }
+        }
     }
     spec.env = {{"PATH", path},
                 {"HOME", slash(stage, "home")},
@@ -6941,7 +6948,10 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // rule.meson's install: install/include exists even if the project
     // installs no headers, and with shared, each library of libs is also at
     // the top of ${out}, beside the executables that link it (MESON-001).
-    // rule.autotools's build job too (AUTOTOOLS-001 rules 7 and 9).
+    // rule.autotools's build job too (AUTOTOOLS-001 rules 7 and 9), with
+    // the file the DT_SONAME of install/lib/lib<name>.so names, if that
+    // differs, which it stores beside them (AUTOTOOLS-001 rule 9, S20).
+    std::vector<std::string> sonameOutputs;
     if (job.kind == "meson" || job.kind == "meson.install" || job.kind == "autotools.build") {
         os::MkdirAll(slash(slash(slash(stage, "out"), "install"), "include"), 0777);
         auto shared = job.fields.find("shared");
@@ -6952,6 +6962,13 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                 std::string file = "lib" + l.Plain() + ext;
                 const std::string lib = slash(slash(slash(slash(stage, "out"), "install"), "lib"), file);
                 if (exists(lib)) copyFile(lib, slash(slash(stage, "out"), file), true);
+                if (job.kind != "autotools.build" || !exists(lib)) continue;
+                auto soname = ident::Soname(lib);
+                if (!soname || *soname == file || soname->find('/') != std::string::npos || *soname == "." || *soname == "..") continue;
+                const std::string named = slash(slash(slash(slash(stage, "out"), "install"), "lib"), *soname);
+                if (!exists(named)) continue;
+                copyFile(named, slash(slash(stage, "out"), *soname), true);
+                sonameOutputs.push_back(*soname);
             }
         }
     }
@@ -7157,6 +7174,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             return res;
         }
     }
+    for (const auto& f : sonameOutputs) files.push_back(f);
     // An output inside an output directory is stored once.
     {
         std::set<std::string> seen;

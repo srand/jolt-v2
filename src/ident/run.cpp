@@ -145,7 +145,16 @@ public:
 
     // The names of PT_DYNAMIC's DT_NEEDED entries, in order, from the
     // string table DT_STRTAB locates in a PT_LOAD segment.
-    std::vector<std::string> Needed() {
+    std::vector<std::string> Needed() { return Strings(1); }
+    // Its DT_SONAME, if it has one.
+    std::optional<std::string> Soname() {
+        auto v = Strings(14);
+        if (v.empty()) return std::nullopt;
+        return v.front();
+    }
+
+    // The strings of PT_DYNAMIC's entries of a tag, in order.
+    std::vector<std::string> Strings(std::uint64_t wanted) {
         std::vector<std::string> out;
         if (!ok_) return out;
         for (const auto& s : segments_) {
@@ -161,7 +170,7 @@ public:
                 const std::uint64_t tag = is64_ ? u64(dyn.data() + at) : u32(dyn.data() + at);
                 const std::uint64_t val = is64_ ? u64(dyn.data() + at + 8) : u32(dyn.data() + at + 4);
                 if (tag == 0) break;  // DT_NULL
-                if (tag == 1) needed.push_back(val);  // DT_NEEDED
+                if (tag == wanted) needed.push_back(val);  // DT_NEEDED, DT_SONAME
                 if (tag == 5) strtab = val;           // DT_STRTAB, an address
                 if (tag == 10) strsz = val;           // DT_STRSZ
             }
@@ -232,5 +241,7 @@ std::vector<std::string> SharedLibraries(const std::string& exe, const std::stri
 }
 
 std::vector<std::string> NeededLibraries(const std::string& file) { return ElfReader(file).Needed(); }
+
+std::optional<std::string> Soname(const std::string& file) { return ElfReader(file).Soname(); }
 
 }  // namespace jolt::ident

@@ -3426,6 +3426,8 @@ requirements:
       - src/cmake/native.cpp
       - src/engine/execute.cpp
       - src/engine/session.cpp
+      - src/ident/run.hpp
+      - src/ident/run.cpp
     evidence:
       - kind: unit
         ref: tests/autotools/autotools_test.cpp#AUTOTOOLS001

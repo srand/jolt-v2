@@ -41,6 +41,18 @@ const std::vector<std::string>& Utilities();
 // configure job uses only when it runs autoreconf (AUTOTOOLS-001 rule 14).
 const std::vector<std::string>& AutoreconfPrograms();
 
+// The Perl programs among them that the configure job runs with the
+// configuration's perl toolchain (PERL-001 rule 10, AUTOTOOLS-001 rule
+// 14), each with the variable that tells autoreconf and the others where
+// it is (none for autoreconf itself). A configure script that autoconf 2.69
+// installs as a shell script is run by perl through its #! line.
+const std::vector<std::pair<std::string, std::string>>& PerlPrograms();
+// The job file, in ${tmp}, of the executable wrapper that runs one of
+// them with the perl toolchain's interpreter.
+std::string WrapperFile(const std::string& program);
+// ${toolchain.perl} (perl::InterpreterPlaceholder).
+inline constexpr const char* PerlPlaceholder = "toolchain.perl";
+
 // Jolt's fallback definition of a utility of rule.autotools, without dirs,
 // for a workspace that doesn't define it (AUTOTOOLS-001 rule 14); nothing
 // for any other name.

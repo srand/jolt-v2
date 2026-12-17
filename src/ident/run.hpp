@@ -54,4 +54,8 @@ std::vector<std::string> SharedLibraries(const std::string& exe, const std::stri
 // nothing for a static executable or a file that isn't ELF.
 std::vector<std::string> NeededLibraries(const std::string& file);
 
+// The DT_SONAME of an ELF shared library, if it has one (AUTOTOOLS-001
+// rule 9); nothing for a file that isn't ELF.
+std::optional<std::string> Soname(const std::string& file);
+
 }  // namespace jolt::ident

@@ -17,8 +17,9 @@
 # and rule.flatbuffers.rust run (FLATBUF-001), and go, which the tests of the
 # Go rules, rule.protobuf.go and rule.flatbuffers.go build with (GO-001,
 # PROTO-002, FLATBUF-001), and the builtin autoreconf, autoconf,
-# autoheader, autom4te, aclocal, automake, libtoolize, m4 and perl, and
-# the utilities below, which the tests of rule.autotools run (AUTOTOOLS-001).
+# autoheader, autom4te, aclocal, automake, libtoolize and m4, and the
+# utilities below, which the tests of rule.autotools run (AUTOTOOLS-001),
+# and perl below.
 host sh
 
 host nix-store {
@@ -47,6 +48,14 @@ host git {
 }
 
 host git-lfs
+
+# perl, the builtin toolchain perl of the tests' configurations, which the
+# tests of the perl toolchain (PERL-001) and of rule.autotools, whose
+# autoreconf it runs (AUTOTOOLS-001 rule 14), find on PATH: nix-shell
+# provides it (shell.nix), with its library in its store path.
+host perl {
+  dirs = ["/nix/store"]
+}
 
 # The utilities that configure scripts and makefiles run, which the tests of
 # rule.autotools's jobs find on PATH (AUTOTOOLS-001 rule 14): one program of

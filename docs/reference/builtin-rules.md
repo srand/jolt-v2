@@ -217,8 +217,9 @@ target>` when the configuration cross-compiles; `--enable-static
 builtin host program; `/bin/sh` and the utilities that configure scripts
 and makefiles run (`sed`, `grep`, `awk`, `cp`, `install` and others, see
 the guide) need no grant; `autoreconf`, `autoconf`, `autoheader`,
-`autom4te`, `aclocal`, `automake`, `libtoolize`, `m4` and `perl` are used
-only when the configure job runs `autoreconf`. Other programs need
+`autom4te`, `aclocal`, `automake`, `libtoolize` and `m4`, and the
+configuration's [perl toolchain](../guide/perl.md), are used only when the
+configure job runs `autoreconf`. Other programs need
 `use host.<name>` in the use block. A configuration whose toolchain is
 msvc, or that names none, is an evaluation error.
 
@@ -227,7 +228,7 @@ msvc, or that names none, is an evaluation error.
 | `autotools` | `prefix`: `install/` | always; transitive |
 | `headers` | `incpaths`: `install/include/`; `defines = []` | always; transitive |
 | `archive` | `files`: `install/lib/lib<name>.a` for each of `autotools.libs`, in order, or, with `autotools.pkgconfig`, `jolt-pkgconfig.libs`, as for rule.cmake; `libs = []` | `autotools.shared = false`; transitive |
-| `shared` | `files`: `lib<name>.so` for each of `autotools.libs`, copied to the top of the artifact; `runtime`: those of its shared dependencies | `autotools.shared = true` |
+| `shared` | `files`: `lib<name>.so` for each of `autotools.libs`, copied to the top of the artifact (the file its soname names is copied there too); `runtime`: those of its shared dependencies | `autotools.shared = true` |
 | `bin` | `program`: `install/bin/<first of autotools.programs>`; `programs`: a map from each name to `install/bin/<name>`; `files`: each `install/bin/<name>` | `autotools.programs` isn't empty |
 
 It also provides `install`, the build job's `install/` directory, as a

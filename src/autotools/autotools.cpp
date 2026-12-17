@@ -229,19 +229,27 @@ const std::vector<std::string>& Utilities() {
     static const std::vector<std::string> names = {
         "sed",   "grep",  "awk",   "expr",     "tr",      "cat",   "cp",   "mv",   "rm",    "ln",   "mkdir",  "rmdir",
         "chmod", "touch", "sort",  "uniq",     "head",    "tail",  "wc",   "cut",  "basename", "dirname", "uname", "test",
-        "true",  "false", "env",   "printf",   "echo",    "find",  "xargs", "cmp", "diff",  "install",
+        "true",  "false", "env",   "printf",   "echo",    "find",  "xargs", "cmp", "diff",  "install", "ls",   "sleep",
     };
     return names;
 }
 
 const std::vector<std::string>& AutoreconfPrograms() {
-    // autom4te, which autoconf, autoheader and aclocal run, with them: an
-    // autoreconf can't run without it (an open question of AUTOTOOLS-001,
-    // whose rule 14 doesn't list it).
-    static const std::vector<std::string> names = {"autoreconf", "autoconf", "autoheader", "autom4te", "aclocal",
-                                                   "automake",   "libtoolize", "m4",       "perl"};
+    // perl isn't one: the configuration's perl toolchain runs them
+    // (PERL-001 rule 10).
+    static const std::vector<std::string> names = {"autoreconf", "autoconf", "autoheader", "autom4te", "aclocal", "automake", "libtoolize", "m4"};
     return names;
 }
+
+const std::vector<std::pair<std::string, std::string>>& PerlPrograms() {
+    static const std::vector<std::pair<std::string, std::string>> programs = {
+        {"autoreconf", ""},         {"autoconf", "AUTOCONF"}, {"autoheader", "AUTOHEADER"},
+        {"autom4te", "AUTOM4TE"},   {"aclocal", "ACLOCAL"},   {"automake", "AUTOMAKE"},
+    };
+    return programs;
+}
+
+std::string WrapperFile(const std::string& program) { return "jolt-autotools-" + program; }
 
 std::optional<dsl::HostDef> FallbackHost(const std::string& name) {
     const auto& u = Utilities();
@@ -294,7 +302,26 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
         c.outputs = {"build/"};
         programs(c, autoreconf);
         pkgConfigFiles(f, c);
-        if (autoreconf) step(c, "autoreconf", {arg().placeholder("host.autoreconf").v, text("-fi")});
+        if (autoreconf) {
+            // autoreconf and the Perl programs it runs, each run by the
+            // configuration's perl toolchain (PERL-001 rule 10), through a
+            // wrapper in ${tmp} that autoreconf and the others are told of
+            // (AUTOCONF, AUTOM4TE, ...), as each runs the next.
+            std::vector<Value> run = {arg().placeholder("host.env").v};
+            for (const auto& [program, variable] : PerlPrograms()) {
+                c.files.emplace_back(WrapperFile(program), std::vector<Value>{text("#!/bin/sh"), arg()
+                                                                                                    .text("exec ")
+                                                                                                    .placeholder(PerlPlaceholder)
+                                                                                                    .text(" ")
+                                                                                                    .placeholder("host." + program)
+                                                                                                    .text(" \"$@\"")
+                                                                                                    .v});
+                if (!variable.empty()) run.push_back(arg().text(variable + "=").placeholder("tmp").text("/" + WrapperFile(program)).v);
+            }
+            run.push_back(arg().placeholder("tmp").text("/" + WrapperFile("autoreconf")).v);
+            run.push_back(text("-fi"));
+            step(c, "autoreconf", std::move(run));
+        }
         // ./configure, with the rule's arguments in order, then args.
         std::vector<Value> configure = {text("./configure"), text("--prefix=/")};
         const bool cross = (!ctx.exec_os.empty() && ctx.exec_os != ctx.target_os) || (!ctx.exec_arch.empty() && ctx.exec_arch != ctx.target_arch);
