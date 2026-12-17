@@ -1091,14 +1091,13 @@ message JobDescription {
   // is assigned only to workers that offer "credential.<host>" for each, and
   // to the client only if it has them. Never a credential's value.
   repeated string credential_hosts = 18;
-  // The job's keep_going and after_failure fields and its task instance
-  // (ENGINE-018 rule 11), outside the fingerprint: a failed keep_going job
-  // spares the keep_going and after_failure jobs of the same task_instance
-  // when the scheduler applies the failure policy, and an after_failure job
-  // is assigned once the jobs whose outputs it reads have ended.
+  // The job's keep_going and after_failure fields (ENGINE-018 rule 11),
+  // outside the fingerprint: a failed keep_going job spares the keep_going
+  // and after_failure jobs of the same task_instance (field 2) when the
+  // scheduler applies the failure policy, and an after_failure job is
+  // assigned once the jobs whose outputs it reads have ended.
   bool keep_going = 19;
   bool after_failure = 20;
-  string task_instance = 21;
 }
 
 // A part of a session artifact that a job produces (ENGINE-016).
