@@ -3,6 +3,7 @@
 // ninja and the gcc toolchain's cc on the machine.
 #include "acceptance/compose.hpp"
 #include "engine/session.hpp"
+#include "ident/run.hpp"
 #include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
 
@@ -291,9 +292,13 @@ TEST_F(NinjaTest, NINJA001_AnInputOutsideTheBuildDirectoryIsReadFromTheWorkspace
 }
 
 // A compile's header reached through ../, which no edge names, counts by
-// content (rule 9): changing it runs the compile again.
+// content (rule 9): changing it runs the compile again. An edge that reads
+// ../common/util.c makes the workspace the tree the build file reaches.
 TEST_F(NinjaTest, NINJA001_AHeaderReachedThroughDotDotRerunsTheCompile) {
-    write("hello/build.ninja", helloNinja("", "-MD -MF $out.d"));
+    write("hello/build.ninja", "rule cc\n  command = cc -MD -MF $out.d -c $in -o $out\n  deps = gcc\n  depfile = $out.d\n"
+                               "rule link\n  command = cc $in -o $out\n"
+                               "build main.o: cc main.c\nbuild util.o: cc ../common/util.c\nbuild hello: link main.o util.o\n");
+    write("common/util.c", "int util(void) { return 0; }\n");
     write("common/c.h", "#define ANSWER 0\n");
     write("hello/main.c", "#include \"../common/c.h\"\nint util(void);\nint main(void) { return util() + ANSWER; }\n");
     auto first = run({"hello"});
@@ -307,6 +312,29 @@ TEST_F(NinjaTest, NINJA001_AHeaderReachedThroughDotDotRerunsTheCompile) {
     EXPECT_TRUE(ran(r, edge("main.o"))) << printed;
     EXPECT_TRUE(ran(r, edge("hello"))) << printed;
     EXPECT_FALSE(ran(r, edge("util.o"))) << printed;
+}
+
+// A header outside the tree the build file's relative paths reach (rule
+// 9), here the build directory hello/, as no edge leaves it, isn't readable
+// in the job, and isn't counted: changing it runs nothing again.
+TEST_F(NinjaTest, NINJA001_AHeaderOutsideTheReachedTreeIsntReadableOrCounted) {
+    write("hello/build.ninja", helloNinja("", "-MD -MF $out.d"));
+    write("common/c.h", "#define ANSWER 1\n");
+    write("hello/main.c", "#if __has_include(\"../common/c.h\")\n#include \"../common/c.h\"\n#else\n#define ANSWER 0\n#endif\n"
+                          "int util(void);\nint main(void) { return util() + ANSWER; }\n");
+    auto first = run({"hello"});
+    ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
+    // It wasn't read: hello exits with 0.
+    EXPECT_TRUE(jolt::ident::Output({out("hello/files/build/hello")}).has_value()) << printed;
+    write("common/c.h", "#define ANSWER 2\n");
+    auto again = run({"hello"});
+    ASSERT_EQ(again.exit_code, 0) << errors(again) << printed;
+    EXPECT_EQ(ranOfKind(again, inst, "ninja.edge"), 0u) << printed;
+    // Included without the guard, the compile fails.
+    write("hello/main.c", "#include \"../common/c.h\"\nint util(void);\nint main(void) { return util() + ANSWER; }\n");
+    auto r = run({"hello"});
+    EXPECT_EQ(r.exit_code, 1) << printed;
+    EXPECT_NE(errors(r).find(edge("main.o")), std::string::npos) << errors(r) << printed;
 }
 
 // The common layout: build/build.ninja compiles ../src/a.c, which includes
@@ -442,8 +470,10 @@ TEST_F(NinjaTest, NINJA001_TheOpaqueImportJobIsShownAndFailsForAnUnknownTargetOf
 // deps = msvc (rule 9): clang-cl's /showIncludes output names the headers
 // a compile read, which count by content, and its lines aren't shown. The
 // CRT and SDK headers are xwin's (shell.nix's JOLT_TEST_XWIN), copied into
-// the workspace beside the build directory. Its options are written with -,
-// as clang-cl takes them: /c would be an absolute path (rule 6).
+// win/sdk beside the build directory win/build, whose edges compile
+// ../main.c and ../util.c: the tree they reach, win/, holds the SDK. Its
+// options are written as cl takes them, /c, /Fo and /showIncludes, which
+// aren't absolute paths on a deps = msvc edge (rule 6).
 TEST_F(NinjaTest, NINJA001_AnEdgeWithDepsMsvc) {
     if (!jolt::testing::OnPath("clang-cl")) GTEST_SKIP() << "clang-cl isn't on PATH: run the tests in nix-shell (shell.nix)";
     const std::string xwin(gopp::os::Getenv("JOLT_TEST_XWIN").view());
@@ -464,17 +494,17 @@ TEST_F(NinjaTest, NINJA001_AnEdgeWithDepsMsvc) {
     auto sdks = ReadDirNames(Join(xwin, "Windows Kits/10/Include"));
     ASSERT_EQ(crts.size(), 1u);
     ASSERT_EQ(sdks.size(), 1u);
-    copyTree(Join(xwin, "VC/Tools/MSVC", crts[0], "include"), Join(ws, "sdk/crt"));
-    copyTree(Join(xwin, "Windows Kits/10/Include", sdks[0], "ucrt"), Join(ws, "sdk/ucrt"));
+    copyTree(Join(xwin, "VC/Tools/MSVC", crts[0], "include"), Join(ws, "win/sdk/crt"));
+    copyTree(Join(xwin, "Windows Kits/10/Include", sdks[0], "ucrt"), Join(ws, "win/sdk/ucrt"));
     write("build/rules/hosts.rules", "host jolttest\nhost clang-cl\n");
-    write("win/jolt.build", "task win {\n  use rule.ninja {\n    use host.clang-cl\n  }\n}\n");
-    write("win/build.ninja", "rule cl\n  command = clang-cl -nologo -showIncludes -imsvc ../sdk/crt -imsvc ../sdk/ucrt -c $in -Fo$out\n"
-                             "  deps = msvc\n  description = CL $out\n"
-                             "build main.obj: cl main.c\nbuild util.obj: cl util.c\nbuild all: phony main.obj util.obj\ndefault all\n");
+    write("win/build/jolt.build", "task win {\n  use rule.ninja {\n    use host.clang-cl\n  }\n}\n");
+    write("win/build/build.ninja", "rule cl\n  command = clang-cl /nologo /showIncludes /imsvc ../sdk/crt /imsvc ../sdk/ucrt /c $in /Fo$out\n"
+                                   "  deps = msvc\n  description = CL $out\n"
+                                   "build main.obj: cl ../main.c\nbuild util.obj: cl ../util.c\nbuild all: phony main.obj util.obj\ndefault all\n");
     write("win/main.c", "#include <stdio.h>\n#include \"util.h\"\nint main(void) { printf(\"%d\\n\", ANSWER); return 0; }\n");
     write("win/util.h", "#define ANSWER 1\n");
     write("win/util.c", "int util(void) { return 0; }\n");
-    MakeTreeWritable(Join(ws, "sdk"));
+    MakeTreeWritable(Join(ws, "win/sdk"));
     const std::string win = "win@linux-amd64-gcc";
     auto r = run({"win"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
@@ -489,7 +519,7 @@ TEST_F(NinjaTest, NINJA001_AnEdgeWithDepsMsvc) {
     EXPECT_TRUE(ran(header, edge("main.obj", win))) << printed;
     EXPECT_FALSE(ran(header, edge("util.obj", win))) << printed;
     // A header of the SDK, beside the build directory, counts too.
-    write("sdk/ucrt/stdio.h", ReadFile(Join(ws, "sdk/ucrt/stdio.h")) + "\n/* changed */\n");
+    write("win/sdk/ucrt/stdio.h", ReadFile(Join(ws, "win/sdk/ucrt/stdio.h")) + "\n/* changed */\n");
     auto sdk = run({"win"});
     ASSERT_EQ(sdk.exit_code, 0) << errors(sdk) << printed;
     EXPECT_TRUE(ran(sdk, edge("main.obj", win))) << printed;

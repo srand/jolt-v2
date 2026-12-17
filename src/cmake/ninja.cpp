@@ -431,7 +431,25 @@ bool below(const std::string& p, const std::string& dir) { return p == dir || (p
 // build directory kept (NINJA-001 rule 6).
 std::string relativeOut(const std::string& p) { return filepath::Clean(p).str(); }
 
+// A Windows absolute path with / for its separators (NINJA-001 rule 6).
+std::string forwardSlashes(std::string p) {
+    std::replace(p.begin(), p.end(), '\\', '/');
+    return p;
+}
+
 }  // namespace
+
+bool IsSlashOption(const std::string& token, const std::function<bool(const std::string& path)>& exists) {
+    if (token.size() < 2 || token[0] != '/' || !std::isalpha(static_cast<unsigned char>(token[1]))) return false;
+    if (exists && exists(token)) return false;
+    const std::string word = token.substr(0, token.find_first_of("/\\", 1));
+    return !(exists && word != token && exists(word));
+}
+
+bool IsWindowsAbsolute(const std::string& p) {
+    if (p.size() >= 3 && std::isalpha(static_cast<unsigned char>(p[0])) && p[1] == ':' && (p[2] == '\\' || p[2] == '/')) return true;
+    return p.size() >= 3 && p[0] == '\\' && p[1] == '\\' && p[2] != '\\';
+}
 
 std::vector<std::string> DefaultTargets(const Graph& g, const std::string& build_dir) {
     if (!g.defaults.empty()) return g.defaults;
@@ -533,7 +551,13 @@ std::variant<Graph, std::string> Parse(const std::string& file, const ReadFile& 
 
 std::variant<std::vector<Imported>, std::string> Import(const Graph& graph, const ImportOptions& o) {
     // A path as an absolute path, for comparing paths written either way.
-    auto absolute = [&](const std::string& p) { return p.starts_with("/") ? canonical(p) : canonical(o.build_dir + "/" + p); };
+    // On a Windows execution platform, one with a drive letter or of the
+    // form \\server\share is absolute too (NINJA-001 rule 6).
+    auto isAbsolute = [&](const std::string& p) { return p.starts_with("/") || (o.windows && IsWindowsAbsolute(p)); };
+    auto absolute = [&](const std::string& p) {
+        if (o.windows && IsWindowsAbsolute(p)) return canonical(forwardSlashes(p));
+        return p.starts_with("/") ? canonical(p) : canonical(o.build_dir + "/" + p);
+    };
     auto inBuild = [&](const std::string& abs) { return abs.size() > o.build_dir.size() && below(abs, o.build_dir) ? abs.substr(o.build_dir.size() + 1) : std::string(); };
     Graph g = MergeLinkEdges(graph, o.build_dir);
     std::map<std::string, std::size_t> producer;  // absolute output -> edge
@@ -729,7 +753,7 @@ std::variant<std::vector<Imported>, std::string> Import(const Graph& graph, cons
             }
             // rule.ninja's source files: below the build directory, or
             // named relative to it outside it (NINJA-001 rules 3 and 6).
-            if (o.source && (below(abs, o.build_dir) || !p.starts_with("/"))) {
+            if (o.source && (below(abs, o.build_dir) || !isAbsolute(p))) {
                 std::string rel = below(abs, o.build_dir) ? inBuild(abs) : relativeOut(p);
                 // One outside the build directory only where jobs may read
                 // it (NINJA-001 rule 6).
@@ -804,10 +828,37 @@ std::variant<std::vector<Imported>, std::string> Import(const Graph& graph, cons
             }
             im.command = std::move(next);
         }
+        // On an edge with deps = msvc, and on every edge when the execution
+        // platform is Windows, a /word that names no existing file or
+        // directory is an option, as /c, /Fo or /showIncludes (rule 6).
+        const bool slashOptions = o.windows || e.deps == "msvc";
+        auto known = [&](const std::string& p) {
+            const std::string c = canonical(p);
+            return dependency(c).has_value() || allowedPath(c) || inWorkspace(c) || (o.exists && o.exists(p));
+        };
         for (const auto& part : im.command) {
             if (part.placeholder) continue;
             const std::string& t = part.text;
+            // Where the letters of the option before it end: a path that
+            // follows them, as in /I/abs/include, is checked.
+            std::size_t afterOption = std::string::npos;
             for (std::size_t i = 0; i < t.size(); ++i) {
+                // A Windows absolute path (rule 6), at the start of a word
+                // or after a flag such as -I or /I.
+                if (o.windows && (t[i] == '\\' || std::isalpha(static_cast<unsigned char>(t[i]))) && IsWindowsAbsolute(t.substr(i, 3))) {
+                    std::size_t j = i;
+                    while (j > 0 && std::isalpha(static_cast<unsigned char>(t[j - 1]))) --j;
+                    const bool atWord = i == 0 || (!pathChar(t[i - 1]) && t[i - 1] != '\\') || i == afterOption ||
+                                        (j < i && j > 0 && (t[j - 1] == '-' || t[j - 1] == '/') && (j == 1 || !pathChar(t[j - 2])));
+                    if (atWord) {
+                        std::size_t end = i;
+                        while (end < t.size() && !std::isspace(static_cast<unsigned char>(t[end])) && !std::strchr("\"'", t[end])) ++end;
+                        const std::string p = forwardSlashes(t.substr(i, end - i));
+                        if (!fromDependency(canonical(p)) && !allowedPath(canonical(p)) && !inWorkspace(canonical(p))) return outside(e, t.substr(i, end - i));
+                        i = end;
+                        continue;
+                    }
+                }
                 if (t[i] != '/') continue;
                 // A URL names no path of the machine (CMAKE-002 rule 7), as
                 // xz's -DPACKAGE_URL="https://tukaani.org/xz/", except a file
@@ -826,12 +877,21 @@ std::variant<std::vector<Imported>, std::string> Import(const Graph& graph, cons
                     // After a flag such as -I or -L.
                     std::size_t j = i;
                     while (j > 0 && std::isalpha(static_cast<unsigned char>(t[j - 1]))) --j;
-                    start = j > 0 && t[j - 1] == '-' && j < i && (j == 1 || !pathChar(t[j - 2]));
+                    start = (j > 0 && t[j - 1] == '-' && j < i && (j == 1 || !pathChar(t[j - 2]))) || i == afterOption;
                 }
                 if (!start) continue;
                 std::size_t end = i;
                 while (end < t.size() && continuesPath(t, end)) ++end;
                 std::string p = t.substr(i, end - i);
+                if (slashOptions && scheme.empty() && IsSlashOption(p, known)) {
+                    std::size_t j = i + 1;
+                    while (j < t.size() && std::isalpha(static_cast<unsigned char>(t[j]))) ++j;
+                    // Not the drive letter of a path that follows, as in /IC:\inc.
+                    if (o.windows && j > i + 2 && IsWindowsAbsolute(t.substr(j - 1, 3))) --j;
+                    afterOption = j;
+                    i = j - 1;
+                    continue;
+                }
                 if (!fromDependency(canonical(p)) && !allowedPath(canonical(p)) && !inWorkspace(canonical(p))) return outside(e, p);
                 i = end;
             }

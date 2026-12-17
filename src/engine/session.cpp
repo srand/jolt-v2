@@ -3117,9 +3117,14 @@ private:
         for (const auto& c : job.candidates) add(c);  // IDENT-002
         // A native rule.cmake or rule.meson job sees all of a workspace
         // srcdir, whose files are a depfile edge's candidate headers
-        // (CMAKE-002, IDENT-002); the configure job declares them all.
+        // (CMAKE-002, IDENT-002); the configure job declares them all. A
+        // rule.ninja compile's are those of the tree its build file's
+        // relative paths reach, which holds its build directory (NINJA-001
+        // rule 9).
         if (cmake::native::IsNative(job.kind)) {
-            if (auto sd = job.fields.find("srcdir"); sd != job.fields.end() && sd->second.producer.empty()) {
+            auto sd = job.fields.find("tree");
+            if (sd == job.fields.end()) sd = job.fields.find("srcdir");
+            if (sd != job.fields.end() && sd->second.producer.empty()) {
                 const std::string dir = filepath::Clean(below(base, sd->second.text)).str();
                 // Its files, not through symbolic links; the walk ends at
                 // the first error.

@@ -474,7 +474,7 @@ std::map<std::string, ident::Digest> ProducersNamed(const engine::RunRequest& re
     // A depfile edge's candidate summary hashes the keys of the files of
     // srcdir and the configure job's artifact (CMAKE-002).
     if (req.job && cmake::native::IsNative(req.job->kind)) {
-        for (const char* field : {"srcdir", "configured"}) {
+        for (const char* field : {"srcdir", "configured", "tree"}) {
             auto it = req.job->fields.find(field);
             if (it == req.job->fields.end()) continue;
             const dsl::Value& v = it->second.kind == dsl::Value::Kind::list && !it->second.items.empty() ? it->second.items.front() : it->second;

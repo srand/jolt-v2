@@ -1033,6 +1033,23 @@ install(EXPORT miniTargets FILE miniConfig.cmake DESTINATION lib/cmake/mini)
     EXPECT_TRUE(Exists(Join(ws, ".jolt/out/linux-amd64-gcc/mini/archive/install/lib/libmini.a")));
 }
 
+// NINJA-001 rule 9: a rule.ninja compile of project/build/build.ninja,
+// which reads ../src/a.c, runs on a worker and includes ../inc/x.h, which
+// no edge names: the worker gets the files of the tree the build file's
+// relative paths reach, project/, with the job.
+TEST_F(ClusterTest, NINJA001_ACompileOnAWorkerIncludesAHeaderNoEdgeNames) {
+    if (!Exists("/bin/sh")) GTEST_SKIP() << "there is no /bin/sh";
+    write("build/rules/.keep", "");
+    write("project/build/jolt.build", "task app {\n  use rule.ninja\n}\n");
+    write("project/build/build.ninja", "rule cc\n  command = cc -MD -MF $out.d -c $in -o $out\n  deps = gcc\n  depfile = $out.d\n"
+                                       "rule link\n  command = cc $in -o $out\nbuild a.o: cc ../src/a.c\nbuild app: link a.o\n");
+    write("project/src/a.c", "#include \"../inc/x.h\"\nint main(void) { return ANSWER; }\n");
+    write("project/inc/x.h", "#define ANSWER 0\n");
+    remoteOnly = true;  // every job on the worker
+    compare({"app"});
+    EXPECT_TRUE(jolt::ident::Output({Join(ws, ".jolt/out/linux-amd64-gcc/app/files/build/app")}).has_value());
+}
+
 // AUTOTOOLS-001-S08: rule.autotools's configure and build jobs run on
 // two workers of a cluster, and the install tree is the local build's: the
 // configured tree names the toolchain, Jolt's pkg-config and the

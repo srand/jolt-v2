@@ -4177,9 +4177,12 @@ requirements:
       - src/engine/session.cpp
       - src/engine/output_filter.hpp
       - src/engine/output_filter.cpp
+      - src/dist/wire.cpp
     evidence:
       - kind: acceptance
         ref: tests/acceptance/ninja_test.cpp#NinjaTest.NINJA001
+      - kind: acceptance
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.NINJA001_ACompileOnAWorkerIncludesAHeaderNoEdgeNames
       - kind: unit
         ref: tests/ninja/ninja_test.cpp#NINJA001
       - kind: unit

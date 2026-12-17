@@ -44,6 +44,10 @@ struct Result {
     bool opaque = false;
     std::vector<cmake::ninja::Imported> edges;
     std::vector<std::string> files;
+    // The directory tree the build file's relative paths reach, relative to
+    // the build directory: empty for the build directory itself, or "..",
+    // "../.." and so on (NINJA-001 rule 9).
+    std::string tree;
 };
 std::string Encode(const Result& r);
 std::variant<Result, std::string> Decode(const std::string& text);
@@ -56,6 +60,16 @@ dsl::Value BuildDirOf(const dsl::Value& file);
 // rule 6), as a value where the build directory is; nothing if it leaves
 // the workspace or the artifact the build directory is in.
 std::optional<dsl::Value> SourceAt(const dsl::Value& build_dir, const std::string& rel);
+// The directory tree that the build file's relative paths reach (NINJA-001
+// rule 9), relative to the build directory: the nearest directory that
+// holds the build directory and every file the edges name through ../, of
+// those in the workspace or artifact the build directory is in ("" if none
+// leaves the build directory, ".." for build reading ../src/a.c).
+std::string ReachedTree(const cmake::ninja::Graph& g, const dsl::Value& build_dir);
+// That tree, as a directory value where the build directory is: a
+// workspace directory ("." for the workspace's root), or a directory of
+// the artifact ("" for its root, otherwise ending with "/").
+dsl::Value TreeOf(const dsl::Value& build_dir, const std::string& tree);
 // Where a job sees the workspace or the artifact that holds its build
 // directory: mirrored below JobRoot, by the paths there, so that a ../
 // path from the build directory names in the job what it names where the

@@ -56,9 +56,25 @@ a `depfile`, or `deps = msvc` (the `/showIncludes` lines of its output,
 which aren't shown, with Ninja's `msvc_deps_prefix`), a compile counts the
 headers it read, so a header change reruns only the compiles that include
 it: headers below the build directory, elsewhere in its workspace through
-`../`, and in dependencies' artifacts. Write cl's options with `-`
-(`-c`, `-showIncludes`), as clang-cl takes them: `/c` would be an
-absolute path.
+`../`, and in dependencies' artifacts.
+
+A compile can read the headers of the directory tree that the build file's
+relative paths reach: the nearest directory that holds the build directory
+and every file its edges name through `../`. For `project/build/build.ninja`
+compiling `../src/a.c`, that is `project/`, so `#include "../inc/x.h"` in
+`a.c` finds `project/inc/x.h` though no edge names it, on this machine and
+on a worker of a cluster, which gets that tree's files with the job. A
+header outside that tree isn't there: name it in an edge, or put the build
+directory where its `../` paths reach it. When no edge leaves the build
+directory, the tree is the build directory itself.
+
+On an edge with `deps = msvc`, and on every edge when the configuration's
+execution platform is Windows, a word such as `/c`, `/Fo$out`, `/I` or
+`/showIncludes` that names no existing file or directory is an option,
+not an absolute path, so cl's options may be written either way. A path
+after an option, as in `/I/opt/include`, is still checked. When the
+execution platform is Windows, absolute paths are those with a drive
+letter (`C:\`) and `\\server\share` paths.
 
 ## Paths outside the build directory
 

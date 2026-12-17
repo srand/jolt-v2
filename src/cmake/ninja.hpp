@@ -154,7 +154,27 @@ struct ImportOptions {
     // the toolchain's or the host programs' (NINJA-001 rule 6).
     std::vector<std::string> workspaces;
     std::vector<std::string> allowed_dirs;
+    // For rule.ninja, whether the execution platform is Windows: then
+    // absolute paths are those with a drive letter (C:\) or of the form
+    // \\server\share, and on every edge, as on one with deps = msvc, a
+    // command's /word that names no existing file or directory is an option
+    // (NINJA-001 rule 6). exists says whether an absolute path names a file
+    // or directory on the machine that imports; one jobs may read (below the
+    // build directory, a workspace, a dependency's staged artifact, the
+    // toolchain or a host program) exists too.
+    bool windows = false;
+    std::function<bool(const std::string& path)> exists;
 };
+
+// Whether a command-line token that begins with a slash is an option such as
+// /c, /Fo, /I or /showIncludes rather than an absolute path, on an edge with
+// deps = msvc or a Windows execution platform (NINJA-001 rule 6): a slash
+// and a letter, where neither the token nor its first component (/Fo of
+// /Fo../x.obj, /usr of /usr/include) names an existing file or directory.
+bool IsSlashOption(const std::string& token, const std::function<bool(const std::string& path)>& exists);
+// Whether a path is absolute on a Windows execution platform (NINJA-001
+// rule 6): with a drive letter (C:\ or C:/) or of the form \\server\share.
+bool IsWindowsAbsolute(const std::string& p);
 
 // Ninja's default targets: those of the default statements, or else every
 // output that no edge reads (NINJA-001 rule 12), in the order the file

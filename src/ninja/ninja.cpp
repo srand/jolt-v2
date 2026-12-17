@@ -97,7 +97,7 @@ struct Reader {
     }
 };
 
-const char* header = "jolt ninja.edges 2";
+const char* header = "jolt ninja.edges 3";
 
 std::string parentOf(const std::string& p) {
     auto slash = p.rfind('/');
@@ -181,6 +181,7 @@ std::string Encode(const Result& r) {
     std::ostringstream o;
     put(o, header);
     put(o, r.opaque ? "1" : "0");
+    put(o, r.tree);
     put(o, std::to_string(r.edges.size()));
     for (const auto& e : r.edges) {
         put(o, e.label);
@@ -213,6 +214,10 @@ std::variant<Result, std::string> Decode(const std::string& text) {
     if (r.get() != header) return std::string("its result isn't a list of ninja.edge jobs");
     Result out;
     out.opaque = r.get() == "1";
+    out.tree = r.get();
+    for (std::size_t k = 0; k < out.tree.size(); k += 3) {
+        if (out.tree.compare(k, 2, "..") != 0 || (k + 2 < out.tree.size() && out.tree[k + 2] != '/')) return std::string("its result is damaged");
+    }
     for (std::size_t n = r.count(); n > 0 && !r.bad; --n) {
         cmake::ninja::Imported e;
         e.label = r.get();
@@ -269,6 +274,53 @@ std::optional<Value> SourceAt(const Value& build_dir, const std::string& rel) {
     if (p == ".." || p.starts_with("../") || p.starts_with("/") || p == ".") return std::nullopt;
     if (build_dir.producer.empty()) return Value::Path(p);
     return Value::Generated(build_dir.producer, p);
+}
+
+std::string ReachedTree(const cmake::ninja::Graph& g, const Value& build_dir) {
+    std::string base = build_dir.text;
+    if (base == ".") base.clear();
+    while (base.ends_with("/")) base.pop_back();
+    // The build directory's components, of which the tree keeps the first.
+    std::vector<std::string> dir;
+    for (std::size_t from = 0; !base.empty() && from <= base.size();) {
+        const std::size_t slash = std::min(base.find('/', from), base.size());
+        dir.push_back(base.substr(from, slash - from));
+        from = slash + 1;
+    }
+    std::size_t keep = dir.size();
+    auto reach = [&](const std::string& p) {
+        if (p.empty() || p.starts_with("/")) return;
+        const std::string rel = filepath::Clean(p).str();
+        if (rel != ".." && !rel.starts_with("../")) return;
+        // Only one in the workspace or artifact the build directory is in.
+        std::string t = filepath::Clean(base.empty() ? rel : base + "/" + rel).str();
+        if (t == ".." || t.starts_with("../")) return;
+        if (t == ".") t.clear();
+        std::size_t common = 0;
+        for (std::size_t from = 0; common < dir.size() && !t.empty() && from <= t.size(); ++common) {
+            const std::size_t slash = std::min(t.find('/', from), t.size());
+            if (t.substr(from, slash - from) != dir[common]) break;
+            from = slash + 1;
+        }
+        keep = std::min(keep, common);
+    };
+    for (const auto& e : g.edges) {
+        for (const auto& p : e.outputs) reach(p);
+        for (const auto& p : e.inputs) reach(p);
+    }
+    std::string tree;
+    for (std::size_t k = keep; k < dir.size(); ++k) tree += tree.empty() ? ".." : "/..";
+    return tree;
+}
+
+Value TreeOf(const Value& build_dir, const std::string& tree) {
+    std::string base = build_dir.text;
+    if (base == ".") base.clear();
+    while (base.ends_with("/")) base.pop_back();
+    std::string p = tree.empty() ? (base.empty() ? std::string(".") : base) : filepath::Clean(base.empty() ? tree : base + "/" + tree).str();
+    if (p.starts_with("..")) p = ".";  // not past the workspace's or artifact's root
+    if (build_dir.producer.empty()) return Value::Path(p);
+    return Value::Generated(build_dir.producer, p == "." ? std::string() : p + "/");
 }
 
 std::string JobPath(const std::string& text) {
@@ -367,6 +419,9 @@ std::variant<std::vector<cmake::native::CreatedJob>, std::string> CreatedJobs(co
         if (!deps.empty()) j.fields["dependencies"] = Value::List(std::move(deps));
         j.fields["description"] = Value::String(e.description);
         j.fields["depfile"] = Value::String(e.depfile);
+        // A compile's candidate headers are the files of the tree the build
+        // file's relative paths reach (rule 9).
+        if (!e.depfile.empty() || e.msvc_deps) j.fields["tree"] = TreeOf(dir, r.tree);
         // deps = msvc: the headers its output names count (rule 9).
         if (e.msvc_deps) {
             j.fields["deps"] = Value::String("msvc");

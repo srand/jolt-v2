@@ -321,3 +321,131 @@ TEST(NINJA001, AnEdgeWithDepsMsvc) {
     EXPECT_EQ(job.fields.at("deps").Plain(), "msvc");
     EXPECT_EQ(job.fields.at("msvc_deps_prefix").Plain(), "Remarque : inclusion du fichier :");
 }
+
+// Rule 6: on a deps = msvc edge, a /word that names no existing file or
+// directory is an option; a token whose first component exists is a path.
+TEST(NINJA001, ASlashWordThatNamesNothingIsAnOption) {
+    const std::set<std::string> there = {"/usr", "/usr/include", "/opt", "/opt/x.h"};
+    auto exists = [&](const std::string& p) { return there.contains(p); };
+    for (const char* option : {"/c", "/nologo", "/showIncludes", "/Fo../build/a.obj", "/Fomain.obj", "/I", "/std:c++20", "/EHsc", "/DFOO=1"}) {
+        EXPECT_TRUE(ninja::IsSlashOption(option, exists)) << option;
+    }
+    for (const char* path : {"/usr/include", "/usr/include/missing.h", "/opt/x.h", "/opt", "-c", "/", "/1", "c"}) {
+        EXPECT_FALSE(ninja::IsSlashOption(path, exists)) << path;
+    }
+}
+
+TEST(NINJA001, WindowsAbsolutePathsHaveADriveLetterOrAServer) {
+    for (const char* p : {"C:\\x", "c:/x", "D:\\", "\\\\server\\share", "\\\\server\\share\\x.h"}) EXPECT_TRUE(ninja::IsWindowsAbsolute(p)) << p;
+    for (const char* p : {"C:x", "/x", "\\x", "x\\y", "\\\\\\x", "C", ""}) EXPECT_FALSE(ninja::IsWindowsAbsolute(p)) << p;
+}
+
+TEST(NINJA001, OnADepsMsvcEdgeSlashOptionsArentAbsolutePaths) {
+    auto o = options({"main.c"});
+    o.exists = [](const std::string& p) { return p == "/opt" || p == "/opt/vendor"; };
+    const std::string rule = "rule cl\n  command = clang-cl /nologo /showIncludes /c $in /Fo$out";
+    auto ok = import(rule + "\n  deps = msvc\nbuild main.obj: cl main.c\n", o);
+    EXPECT_TRUE(std::holds_alternative<std::vector<ninja::Imported>>(ok)) << std::get<std::string>(ok);
+    // A path after an option is checked.
+    auto inc = import(rule + " /I/opt/vendor/include\n  deps = msvc\nbuild main.obj: cl main.c\n", o);
+    ASSERT_TRUE(std::holds_alternative<std::string>(inc));
+    EXPECT_NE(std::get<std::string>(inc).find("\"/opt/vendor/include\""), std::string::npos) << std::get<std::string>(inc);
+    auto dir = import(rule + " /I/jolt/build/include\n  deps = msvc\nbuild main.obj: cl main.c\n", o);
+    EXPECT_TRUE(std::holds_alternative<std::vector<ninja::Imported>>(dir)) << std::get<std::string>(dir);
+    // A token whose first component exists is a path.
+    auto path = import(rule + " /opt/vendor/missing.h\n  deps = msvc\nbuild main.obj: cl main.c\n", o);
+    ASSERT_TRUE(std::holds_alternative<std::string>(path));
+    EXPECT_NE(std::get<std::string>(path).find("/opt/vendor/missing.h"), std::string::npos);
+    // Without deps = msvc, on Linux, /c is an absolute path.
+    auto plain = import(rule + "\nbuild main.obj: cl main.c\n", o);
+    ASSERT_TRUE(std::holds_alternative<std::string>(plain));
+    EXPECT_NE(std::get<std::string>(plain).find("\"/nologo\""), std::string::npos) << std::get<std::string>(plain);
+}
+
+TEST(NINJA001, OnAWindowsExecutionPlatformDriveLettersAreAbsolute) {
+    auto o = options({"main.c"});
+    o.windows = true;
+    o.exists = [](const std::string&) { return false; };
+    const std::string rule = "rule cl\n  command = cl /nologo /c $in /Fo$out";
+    // Every edge's /words are options.
+    auto ok = import(rule + "\nbuild main.obj: cl main.c\n", o);
+    EXPECT_TRUE(std::holds_alternative<std::vector<ninja::Imported>>(ok)) << std::get<std::string>(ok);
+    for (const auto& [bad, named] : std::vector<std::pair<std::string, std::string>>{{" C:\\vendor\\v.lib", "C:\\vendor\\v.lib"},
+                                                                                     {" /IC:\\vendor\\include", "C:\\vendor\\include"},
+                                                                                     {" -IC:/vendor/include", "C:/vendor/include"},
+                                                                                     {" \\\\server\\share\\inc", "\\\\server\\share\\inc"}}) {
+        auto r = import(rule + bad + "\nbuild main.obj: cl main.c\n", o);
+        ASSERT_TRUE(std::holds_alternative<std::string>(r)) << bad;
+        EXPECT_NE(std::get<std::string>(r).find("\"" + named + "\""), std::string::npos) << bad << ": " << std::get<std::string>(r);
+    }
+    // One in the workspace is allowed, as an input too.
+    o.workspaces = {"C:/ws"};
+    auto ws = import(rule + " /IC:\\ws\\include\nbuild main.obj: cl main.c C$:\\ws\\lib\\x.c\n", o);
+    ASSERT_TRUE(std::holds_alternative<std::vector<ninja::Imported>>(ws)) << std::get<std::string>(ws);
+    using K = ninja::FileRef::Kind;
+    EXPECT_EQ(std::get<std::vector<ninja::Imported>>(ws).front().inputs,
+              (std::vector<ninja::FileRef>{{K::source, "main.c", 0}, {K::workspace, "C:/ws/lib/x.c", 0}}));
+}
+
+// Rule 9: a compile's candidates are the files of the tree the build file's
+// relative paths reach.
+TEST(NINJA001, TheTreeTheBuildFilesRelativePathsReach) {
+    auto g = parse("rule cc\n  command = cc -c $in -o $out\nbuild a.o: cc ../src/a.c\nbuild b.o: cc b.c\n");
+    EXPECT_EQ(jolt::ninja::ReachedTree(g, Value::Path("project/build")), "..");
+    EXPECT_EQ(jolt::ninja::TreeOf(Value::Path("project/build"), "..").text, "project");
+    // No edge leaves the build directory: the build directory itself.
+    auto inside = parse("rule cc\n  command = cc -I../inc -c $in -o $out\nbuild b.o: cc b.c\n");
+    EXPECT_EQ(jolt::ninja::ReachedTree(inside, Value::Path("project/build")), "");
+    EXPECT_EQ(jolt::ninja::TreeOf(Value::Path("project/build"), "").text, "project/build");
+    // The nearest directory that holds them: ../../project/src is in project.
+    auto around = parse("rule cc\n  command = cc -c $in -o $out\nbuild a.o: cc ../../project/src/a.c\n");
+    EXPECT_EQ(jolt::ninja::ReachedTree(around, Value::Path("project/build")), "..");
+    auto two = parse("rule cc\n  command = cc -c $in -o $out\nbuild a.o: cc ../../lib/a.c\n");
+    EXPECT_EQ(jolt::ninja::ReachedTree(two, Value::Path("x/y")), "../..");
+    EXPECT_EQ(jolt::ninja::TreeOf(Value::Path("x/y"), "../..").text, ".");
+    // One that leaves the workspace doesn't count.
+    auto out = parse("rule cc\n  command = cc -c $in -o $out\nbuild a.o: cc ../../../a.c\n");
+    EXPECT_EQ(jolt::ninja::ReachedTree(out, Value::Path("x/y")), "");
+    // In a generated build directory: a directory of its artifact.
+    Value gen = Value::Generated("gen/gen#0", "out/b/");
+    EXPECT_EQ(jolt::ninja::ReachedTree(g, gen), "..");
+    EXPECT_EQ(jolt::ninja::TreeOf(gen, "..").text, "out/");
+    EXPECT_EQ(jolt::ninja::TreeOf(gen, "..").producer, "gen/gen#0");
+    EXPECT_EQ(jolt::ninja::TreeOf(gen, "../..").text, "");
+    EXPECT_EQ(jolt::ninja::TreeOf(gen, "").text, "out/b/");
+}
+
+TEST(NINJA001, ACompilesJobNamesTheTreeOfItsCandidates) {
+    jolt::ninja::Result r;
+    r.tree = "..";
+    ninja::Imported cc, link;
+    cc.label = "a.o";
+    cc.outputs = {"a.o"};
+    cc.depfile = "a.o.d";
+    cc.inputs = {{ninja::FileRef::Kind::source, "../src/a.c", 0}};
+    cc.command = {{false, "cc -MD -MF a.o.d -c ../src/a.c -o a.o"}};
+    link.label = "app";
+    link.outputs = {"app"};
+    link.inputs = {{ninja::FileRef::Kind::edge, "a.o", 0}};
+    link.command = {{false, "cc a.o -o app"}};
+    r.edges = {cc, link};
+    const std::string encoded = jolt::ninja::Encode(r);
+    auto d = jolt::ninja::Decode(encoded);
+    ASSERT_TRUE(std::holds_alternative<jolt::ninja::Result>(d));
+    EXPECT_EQ(std::get<jolt::ninja::Result>(d).tree, "..");
+    jolt::dsl::DeclaredJob imp;
+    imp.id = "project/build/app#0";
+    imp.kind = "ninja.import";
+    imp.fields["file"] = Value::Path("project/build/build.ninja");
+    auto c = jolt::ninja::CreatedJobs(imp, encoded, false);
+    ASSERT_TRUE((std::holds_alternative<std::vector<jolt::cmake::native::CreatedJob>>(c))) << std::get<std::string>(c);
+    const auto& jobs = std::get<std::vector<jolt::cmake::native::CreatedJob>>(c);
+    ASSERT_EQ(jobs.size(), 2u);
+    ASSERT_TRUE(jobs[0].job.fields.contains("tree"));
+    EXPECT_EQ(jobs[0].job.fields.at("tree").text, "project");
+    EXPECT_FALSE(jobs[1].job.fields.contains("tree"));  // no depfile
+    // A damaged tree isn't read.
+    std::string bad = encoded;
+    bad.replace(bad.find("2 ..\n"), 5, "2 ab\n");
+    EXPECT_TRUE(std::holds_alternative<std::string>(jolt::ninja::Decode(bad)));
+}

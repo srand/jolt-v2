@@ -2895,7 +2895,11 @@ RunResult Executor::runNinjaImport(const RunRequest& req, const std::string& roo
     inf.run.push_back(ident::Arg{text("opaque"), text(opaque ? "true" : "false")});
     inf.run.push_back(ident::Arg{text("build directory"), text(dir.text)});
     // What its result holds (ninja::Encode), as it is read.
-    inf.run.push_back(ident::Arg{text("result"), text("2")});
+    inf.run.push_back(ident::Arg{text("result"), text("3")});
+    // On a Windows execution platform, its paths and options are read as
+    // Windows has them (rule 6).
+    const bool windows = req.config && req.config->exec_os == "windows";
+    if (windows) inf.run.push_back(ident::Arg{text("execution platform"), text("windows")});
     for (const auto& [p, placeholder] :
          {std::pair{t.spec.cc, std::string("toolchain.cc")}, std::pair{t.spec.cxx, std::string("toolchain.cxx")}, std::pair{t.spec.ar, std::string("toolchain.ar")}}) {
         inf.run.push_back(ident::Arg{text(placeholder), text(p)});
@@ -2994,6 +2998,10 @@ RunResult Executor::runNinjaImport(const RunRequest& req, const std::string& roo
     for (const auto& hp : hostPaths) o.programs.push_back(hp);
     o.allowed = {"/bin/sh"};
     o.allowed_dirs = t.bin_dirs;
+    // A /word that names no file or directory here is an option on a
+    // deps = msvc edge and on Windows (rule 6).
+    o.windows = windows;
+    o.exists = [](const std::string& p) { return !os::Stat(p).second; };
     ninja::Result result;
     result.opaque = opaque;
     if (opaque) {
@@ -3009,6 +3017,8 @@ RunResult Executor::runNinjaImport(const RunRequest& req, const std::string& roo
         auto edges = cmake::ninja::Import(g, o);
         if (auto* e = std::get_if<std::string>(&edges)) return failed(*e);
         result.edges = std::get<std::vector<cmake::ninja::Imported>>(std::move(edges));
+        // Where a compile's candidate headers are (rule 9).
+        result.tree = ninja::ReachedTree(g, dir);
         // A workspace file by its workspace path, which is where every
         // machine has it; a file of a dependency's artifact by where jobs
         // see it staged, which the created jobs read from that artifact.
@@ -5741,6 +5751,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     const dsl::Value* configured = native ? field("configured") : nullptr;
     // Where a rule.ninja job sees its build directory (NINJA-001).
     const std::string ninjaBuild = ninjaJob && srcdir ? ninja::JobBuildDir(*srcdir) : std::string();
+    // A rule.ninja compile's: the directory tree the build file's relative
+    // paths reach, whose files are its candidate headers (NINJA-001 rule 9).
+    const dsl::Value* ninjaTree = ninjaJob ? field("tree") : nullptr;
     const std::string depfile = edge && field("depfile") ? field("depfile")->Plain() : std::string();
     const std::string description = edge && field("description") ? field("description")->Plain() : std::string();
     // A rule.ninja edge with deps = msvc, whose compiler's /showIncludes
@@ -6136,7 +6149,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             res.error = std::format("{}: the job has no srcdir or configure job", req.name);
             return res;
         }
-        auto cs = candidateSet(req, root, *srcdir, configured);
+        auto cs = candidateSet(req, root, ninjaTree ? *ninjaTree : *srcdir, configured);
         if (auto* e = std::get_if<std::string>(&cs)) {
             res.error = *e;
             return res;
@@ -7118,17 +7131,21 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                 addSource(in, true);
             }
         }
-        // A compile's headers may be anywhere in the workspace a ../ path
-        // reaches (rule 9): its entries, but .jolt, shown whole, under the
-        // build directory, which hides its own entry there.
-        std::set<std::string> wholeShown;  // the workspace's entries shown whole
-        if (depfileEdge && srcdir->producer.empty()) {
-            auto [list, lerr] = os::ReadDir(normal(root));
+        // A compile's headers may be anywhere in the tree the build file's
+        // relative paths reach, whose files are its candidates (rule 9):
+        // a workspace tree's entries, but .jolt, shown whole, under the
+        // build directory, which hides its own entry there. Nothing outside
+        // that tree is shown but what the job names.
+        std::set<std::string> wholeShown;  // the tree's entries shown whole
+        const std::string treeText = ninjaTree ? (ninjaTree->text == "." ? std::string() : ninjaTree->text) : base;
+        if (depfileEdge && srcdir->producer.empty() && ninjaTree && ninjaTree->text != srcdir->text) {
+            auto [list, lerr] = os::ReadDir(normal(slash(root, ninjaTree->text)));
             for (const auto& e : list) {
                 const std::string name = e->Name().str();
                 if (name == ".jolt") continue;
-                fixed.push_back(sandbox::Mount{slash(root, name), false, ninja::JobPath(name)});
-                wholeShown.insert(ninja::JobPath(name));
+                const std::string rel = treeText.empty() ? name : slash(treeText, name);
+                fixed.push_back(sandbox::Mount{slash(root, rel), false, ninja::JobPath(rel)});
+                wholeShown.insert(ninja::JobPath(rel));
             }
         }
         fixed.push_back(sandbox::Mount{build, true, ninjaBuild});
@@ -7140,7 +7157,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             if (!srcdir->producer.empty()) {
                 if (auto a = cache_.Read(hex); auto* art = std::get_if<cache::Artifact>(&a)) {
                     for (const auto& f : art->files) {
-                        if (!f.IsDirectory()) addSource(dsl::Value::Generated(srcdir->producer, f.path), false);
+                        if (!f.IsDirectory() && f.path.starts_with(treeText)) addSource(dsl::Value::Generated(srcdir->producer, f.path), false);
                     }
                 }
             }
