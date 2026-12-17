@@ -1457,6 +1457,10 @@ TEST_F(RootTest, IDE002_S09_PathsInsideAConfigurationsImageArePlacedUnderItsRoot
     ASSERT_FALSE(args.empty()) << db;
     EXPECT_EQ(args[0], Join(placed, "usr/bin/gcc")) << db;
     EXPECT_TRUE(IsRegular(args[0]));
+    // A gcc toolchain's entry: -nostdinc, no clang options (rule 7).
+    ASSERT_GE(args.size(), 2u) << db;
+    EXPECT_EQ(args[1], "-nostdinc") << db;
+    for (const auto& a : args) EXPECT_TRUE(!a.starts_with("--target") && a != "-nostdlibinc") << a << "\n" << db;
     bool isystem = false;
     for (std::size_t k = 0; k + 1 < args.size(); ++k) isystem = isystem || (args[k] == "-isystem" && args[k + 1] == Join(placed, "usr/include"));
     EXPECT_TRUE(isystem) << db;

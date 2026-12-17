@@ -3,14 +3,15 @@
 // running their compiles, with the files its entries name outside the
 // workspace placed below .jolt/compdb.
 //
-// The entries' arguments are checked by compiling them with -fsyntax-only:
-// with the configuration's own driver, which the entry names, as clang and
-// clangd aren't in shell.nix.
+// The entries' arguments are checked by running the driver each names with
+// them and -fsyntax-only, as a tool that runs the entry's driver does
+// (rule 7): each driver must accept its entry's arguments as they are.
 #include "cli/build.hpp"
 #include "cli/clean.hpp"
 #include "cli/main.hpp"
 #include "engine/compdb.hpp"
 #include "engine/session.hpp"
+#include "ident/fingerprint.hpp"
 #include "ident/run.hpp"
 #include "sandbox/helper.hpp"
 
@@ -23,6 +24,7 @@
 #include <algorithm>
 #include <format>
 #include <string>
+#include <variant>
 #include <vector>
 
 using namespace jolt::engine;
@@ -168,24 +170,19 @@ protected:
         }
         return out;
     }
-    // Compiles the entry's command with -fsyntax-only, without its
-    // dependency file, in its directory: what it prints if it fails, which
-    // names a header it doesn't find.
+    // Runs the entry's driver with the entry's arguments, -fsyntax-only in
+    // place of its outputs (-c and -o, and the dependency file -MD -MF
+    // writes in the compile's temp directory, which isn't placed), in its
+    // directory, as a tool that runs the driver does (IDE-002 rule 7, S18,
+    // S19): what it prints if it fails, which names an option it refuses
+    // or a header it doesn't find.
     static std::optional<std::string> syntaxError(const Entry& e) {
         std::vector<std::string> argv;
         for (std::size_t k = 0; k < e.arguments.size(); ++k) {
             const std::string& a = e.arguments[k];
-            if (a == "-MD") continue;
+            if (a == "-c" || a == "-MD") continue;
             if (a == "-MF" || a == "-MT" || a == "-MQ") {
                 ++k;
-                continue;
-            }
-            if (a == "-c") continue;
-            // clang's options of rule 7, which gcc doesn't take: gcc's
-            // -nostdinc drops its own directories as -nostdlibinc does.
-            if (a.starts_with("--target=") && !e.arguments[0].ends_with("clang++") && !e.arguments[0].ends_with("clang")) continue;
-            if (a == "-nostdlibinc" && !e.arguments[0].ends_with("clang++") && !e.arguments[0].ends_with("clang")) {
-                argv.push_back("-nostdinc");
                 continue;
             }
             if (a == "-o") {
@@ -592,7 +589,8 @@ TEST(IDE002, ReplaceFileReplacesItWhole) {
 
 // S08: a toolchain from a task (DSL-016), with DSL-016's fake SDK, whose
 // drivers also answer -E -v as gcc does: its target, and its system
-// include directories in the SDK, the C++ driver's with libstdc++'s. Every
+// include directories in the SDK, the C++ driver's with libstdc++'s. Like
+// g++, they refuse clang's --target and -nostdlibinc. Every
 // run of a driver appends to the file JOLT_TEST_DRIVER_LOG names, which
 // only a run outside a job's sandbox gets and can write.
 const char* fakeSdkDriver = R"(#include <libgen.h>
@@ -613,6 +611,11 @@ int main(int argc, char** argv) {
     const char* lang = 0;
     int e = 0, v = 0;
     for (int i = 1; i < argc; i++) {
+        // As g++ does, which a tool that runs the entry's driver runs.
+        if (!strncmp(argv[i], "--target", 8) || !strcmp(argv[i], "-nostdlibinc")) {
+            fprintf(stderr, "unrecognized command-line option '%s'\n", argv[i]);
+            return 1;
+        }
         if (!strcmp(argv[i], "-o") && i + 1 < argc) out = argv[i + 1];
         if (!strcmp(argv[i], "-x") && i + 1 < argc) lang = argv[i + 1];
         if (!strcmp(argv[i], "-E")) e = 1;
@@ -728,8 +731,10 @@ TEST_F(CompdbSdkTest, IDE002_S08_AToolchainFromATaskIsPlacedAndItsSystemIncludeD
     ASSERT_GE(main->arguments.size(), 3u);
     EXPECT_TRUE(main->arguments[0].starts_with(toolchain)) << db;
     EXPECT_TRUE(main->arguments[0].ends_with("/aarch64-poky-linux-g++")) << db;
-    EXPECT_EQ(main->arguments[1], "--target=aarch64-poky-linux") << db;
-    EXPECT_EQ(main->arguments[2], "-nostdlibinc") << db;
+    // A gcc toolchain's: -nostdinc, and no clang options (rule 7).
+    EXPECT_EQ(main->arguments[1], "-nostdinc") << db;
+    for (const auto& a : main->arguments) EXPECT_TRUE(!a.starts_with("--target") && a != "-nostdlibinc") << a << "\n" << db;
+    EXPECT_EQ(main->arguments[2], "-isystem") << db;
     auto dirs = systemDirs(*main);
     ASSERT_EQ(dirs.size(), 3u) << db;
     for (const auto& d : dirs) {
@@ -745,7 +750,8 @@ TEST_F(CompdbSdkTest, IDE002_S08_AToolchainFromATaskIsPlacedAndItsSystemIncludeD
     const Entry* util = entryFor(es, "app/util.c");
     ASSERT_NE(util, nullptr) << db;
     EXPECT_TRUE(util->arguments[0].ends_with("/aarch64-poky-linux-gcc")) << db;
-    EXPECT_EQ(util->arguments[1], "--target=aarch64-poky-linux") << db;
+    EXPECT_EQ(util->arguments[1], "-nostdinc") << db;
+    for (const auto& a : util->arguments) EXPECT_TRUE(!a.starts_with("--target") && a != "-nostdlibinc") << a << "\n" << db;
     auto cdirs = systemDirs(*util);
     EXPECT_EQ(cdirs, std::vector<std::string>(dirs.begin() + 1, dirs.end())) << db;
     // The only run of a driver of poky_sdk was in a sandboxed job of its own.
@@ -759,6 +765,10 @@ TEST_F(CompdbSdkTest, IDE002_S08_AToolchainFromATaskIsPlacedAndItsSystemIncludeD
     EXPECT_EQ(printed.find("succeeded toolchain.discover poky_sdk"), std::string::npos) << printed;
     EXPECT_EQ(ReadFile(Join(ws, "compile_commands.json")), db);
     EXPECT_FALSE(Exists(log));
+    // The entries' drivers accept their arguments, as a tool that runs
+    // them does.
+    EXPECT_EQ(syntaxError(*main), std::nullopt);
+    EXPECT_EQ(syntaxError(*util), std::nullopt);
 }
 
 // Rule 7 for the client's own toolchain: a C entry gets the C driver's
@@ -794,6 +804,59 @@ TEST_F(CompdbTest, IDE002_Rule7_ACEntryGetsTheCIncludeDirectoriesAndACxxEntryThe
     EXPECT_FALSE(libstdcxx(systemDirs(*util))) << db;
     EXPECT_EQ(syntaxError(*main), std::nullopt);
     EXPECT_EQ(syntaxError(*util), std::nullopt);
+}
+
+// The -isystem directories that follow the options right after an entry's
+// driver, up to its first other argument.
+std::vector<std::string> leadingSystemDirs(const std::vector<std::string>& args, std::size_t from) {
+    std::vector<std::string> out;
+    for (std::size_t k = from; k + 1 < args.size() && args[k] == "-isystem"; k += 2) out.push_back(args[k + 1]);
+    return out;
+}
+
+// S18: the machine's gcc of linux-amd64-gcc. Its entry is a command g++
+// accepts: -nostdinc, then the C++ system include directories that g++
+// reports, in its search order, and no clang option.
+TEST_F(CompdbTest, IDE002_S18_AGccToolchainsEntriesAreCommandsItsDriverAccepts) {
+    write("app/main.cpp", "#include <string>\nint main() { return static_cast<int>(std::string(\"x\").size()) - 1; }\n");
+    auto r = compdb({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string db = ReadFile(Join(ws, "compile_commands.json"));
+    auto es = entries(Join(ws, "compile_commands.json"));
+    const Entry* main = entryFor(es, "app/main.cpp");
+    ASSERT_NE(main, nullptr) << db;
+    ASSERT_GE(main->arguments.size(), 2u) << db;
+    EXPECT_EQ(main->arguments[1], "-nostdinc") << db;
+    auto spec = jolt::ident::DiscoverGnuToolchain("gcc", main->arguments[0]);
+    ASSERT_TRUE(std::holds_alternative<jolt::ident::ToolchainSpec>(spec)) << std::get<std::string>(spec);
+    const auto& want = std::get<jolt::ident::ToolchainSpec>(spec).include_dirs;
+    EXPECT_FALSE(want.empty());
+    EXPECT_EQ(leadingSystemDirs(main->arguments, 2), want) << db;
+    for (const auto& a : main->arguments) EXPECT_TRUE(!a.starts_with("--target") && a != "-nostdlibinc") << a << "\n" << db;
+    EXPECT_EQ(syntaxError(*main), std::nullopt);
+}
+
+// S19: clang (linux-amd64-clang). Its entry names clang's target and keeps
+// its builtin headers with -nostdlibinc: <immintrin.h> is one of them.
+TEST_F(CompdbTest, IDE002_S19_AClangToolchainsEntriesKeepClangsBuiltinHeadersAndNameItsTarget) {
+    if (!OnPath("clang++") || !OnPath("clang")) GTEST_SKIP() << "clang++ or clang isn't on PATH";
+    write("app/main.cpp",
+          "#include <immintrin.h>\n#include <string>\nint main() { return static_cast<int>(std::string(\"x\").size()) - 1; }\n");
+    auto r = compdb({"app@linux-amd64-clang"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string db = ReadFile(Join(ws, "compile_commands.json"));
+    auto es = entries(Join(ws, "compile_commands.json"));
+    const Entry* main = entryFor(es, "app/main.cpp");
+    ASSERT_NE(main, nullptr) << db;
+    ASSERT_GE(main->arguments.size(), 3u) << db;
+    auto target = jolt::ident::Output({main->arguments[0], "-print-target-triple"});
+    ASSERT_TRUE(target) << main->arguments[0];
+    std::string triple = *target;
+    while (!triple.empty() && (triple.back() == '\n' || triple.back() == '\r')) triple.pop_back();
+    EXPECT_EQ(main->arguments[1], "--target=" + triple) << db;
+    EXPECT_EQ(main->arguments[2], "-nostdlibinc") << db;
+    EXPECT_FALSE(leadingSystemDirs(main->arguments, 3).empty()) << db;
+    EXPECT_EQ(syntaxError(*main), std::nullopt);
 }
 
 }  // namespace

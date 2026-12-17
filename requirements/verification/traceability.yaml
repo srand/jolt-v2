@@ -2607,9 +2607,11 @@ requirements:
   # its staging directory's paths mapped below .jolt/compdb
   # (execute.cpp's CompdbPaths); once every job succeeded the placements go
   # into a new directory that replaces .jolt/compdb, and the database
-  # replaces its file at once (src/engine/compdb.cpp). Rule 7 for a
-  # toolchain the client discovers (--target, -nostdlibinc, -isystem of its
-  # include directories). Rule 8: an image's root placed at
+  # replaces its file at once (src/engine/compdb.cpp). Rule 7
+  # (execute.cpp's compdbToolchain, shared by every kind of entry): a gcc
+  # toolchain's entry gets -nostdinc, a clang toolchain's --target and
+  # -nostdlibinc, then -isystem of its include directories; the tests run
+  # each entry's driver with its arguments unchanged but for -fsyntax-only. Rule 8: an image's root placed at
   # <config>/root (LocalCache::PlaceTree), the entry's other absolute paths
   # below it (CompdbPaths::MapRoot). Imported compiles (cmake.edge and
   # meson.edge jobs with a depfile, compdbEdgeEntry): created by the import
@@ -2646,6 +2648,10 @@ requirements:
         ref: tests/acceptance/compdb_test.cpp#CompdbTest.IDE002_S10_ModuleInterfacesAreCompiledForTheCompilesThatImportThem
       - kind: acceptance
         ref: tests/acceptance/compdb_test.cpp#CompdbSdkTest.IDE002_S08_AToolchainFromATaskIsPlacedAndItsSystemIncludeDirectoriesAreNamed
+      - kind: acceptance
+        ref: tests/acceptance/compdb_test.cpp#CompdbTest.IDE002_S18_AGccToolchainsEntriesAreCommandsItsDriverAccepts
+      - kind: acceptance
+        ref: tests/acceptance/compdb_test.cpp#CompdbTest.IDE002_S19_AClangToolchainsEntriesKeepClangsBuiltinHeadersAndNameItsTarget
       - kind: acceptance
         ref: tests/acceptance/compdb_test.cpp#CompdbTest.IDE002_S11_OutputWritesTheDatabaseElsewhere
       - kind: acceptance

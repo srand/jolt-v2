@@ -4523,10 +4523,13 @@ private:
     std::set<std::string> generated_;               // below deps: where generated paths are staged
 };
 
-// A gcc or clang toolchain's target and system include directories, right
-// after the driver, so that a tool that reads the entry finds the
-// toolchain's headers without running the driver (IDE-002 rule 7); an msvc
-// compile's are on its command line already. A C compile's are the C
+// A gcc or clang toolchain's system include directories, right after the
+// driver, so that a tool that reads the entry finds the toolchain's headers
+// without running the driver, and as options the driver accepts, so that a
+// tool that runs it with the entry's arguments can (IDE-002 rule 7): gcc's
+// after -nostdinc; clang's after its target and -nostdlibinc, which keeps
+// its builtin headers. The kind is the toolchain's as declared (DSL-016,
+// CXX-004). An msvc compile's are on its command line already. A C compile's are the C
 // driver's, a C++ compile's the C++ driver's: by the source's language, or
 // else by the driver. Inside an image, the entry's paths below its root
 // placed under .jolt/compdb (rule 8).
@@ -4537,8 +4540,12 @@ void compdbToolchain(CompdbEntry& e, const CompdbPaths& paths, const ident::Tool
         if (!source.empty()) language = cxx::LanguageOf(source);
         const bool c = language == "c" || (language != "c++" && driver == tc.cc);
         std::vector<std::string> added;
-        if (!tc.target.empty()) added.push_back("--target=" + tc.target);
-        added.push_back("-nostdlibinc");
+        if (tc.kind == "clang") {
+            if (!tc.target.empty()) added.push_back("--target=" + tc.target);
+            added.push_back("-nostdlibinc");
+        } else {
+            added.push_back("-nostdinc");
+        }
         for (const auto& d : c ? tc.c_include_dirs : tc.include_dirs) {
             added.push_back("-isystem");
             added.push_back(paths.MapText(d));

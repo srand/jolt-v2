@@ -346,11 +346,16 @@ compiles. The entries' directory is the project's build directory,
 assembled once in `.jolt/compdb/<config>/<task>/.out/build/` from the
 configure job's artifact and those outputs.
 
-With a gcc or clang toolchain, each entry has, right after the driver,
-`--target=<target>`, `-nostdlibinc` and an `-isystem` for each of the
-toolchain's system include directories, so that clangd finds the
-toolchain's headers rather than your machine's: a C entry gets the C
-driver's directories, a C++ entry the C++ driver's. A toolchain from a
+Each entry's arguments are options its driver accepts, so that a tool
+that runs the driver with them, such as Microsoft's C/C++ extension, can,
+and they name every system include directory, so that clangd finds the
+toolchain's headers rather than your machine's. With a gcc toolchain,
+each entry has, right after the driver, `-nostdinc` and an `-isystem` for
+each of the toolchain's system include directories; with a clang
+toolchain, `--target=<target>`, `-nostdlibinc` (which keeps clang's
+builtin headers, such as `<immintrin.h>`) and an `-isystem` for each of
+them. A C entry gets the C driver's directories, a C++ entry the C++
+driver's. A toolchain from a
 task is placed in `toolchain/` of that task's directory below
 `.jolt/compdb`, and its drivers report their target and directories in
 a sandboxed job of their own (`toolchain.discover`), whose result is
