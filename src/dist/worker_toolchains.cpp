@@ -124,14 +124,19 @@ std::string CxxDriver(const ConfiguredToolchain& t) {
 
 namespace {
 
+// The worker's index of toolchain files, used by one at a time.
+gopp::sync::Mutex& indexMu() {
+    static gopp::sync::Mutex mu;
+    return mu;
+}
+
 // A go, rust or python toolchain of a worker, identified as the client's
 // executor identifies one (GO-001, RUST-001, PYTHON-001), the hashes of
 // its files kept in an
 // index of the worker's own, so that only files whose size or modification
 // time changed are hashed again (IDENT-001 rule 13); one at a time.
 std::variant<WorkerToolchain, std::string> identifyGoOrRust(const ConfiguredToolchain& t, const std::string& cache_dir, const std::string& path_env) {
-    static gopp::sync::Mutex mu;
-    std::lock_guard g(mu);
+    std::lock_guard g(indexMu());
     auto [abs, aerr] = filepath::Abs(t.driver);
     if (aerr) return std::format("{}: can't be found", t.driver);
     const std::string exe = filepath::Clean(abs).str();
@@ -206,7 +211,45 @@ std::variant<WorkerToolchain, std::string> IdentifyToolchain(const ConfiguredToo
         if (auto* e = std::get_if<std::string>(&id)) return *e;
         w.identity = std::get<ident::Digest>(id);
     }
+    w.clang_tidy = FindClangTidy(t.driver, w.spec, cache_dir, path_env);  // CXX-010 rule 12
     return w;
+}
+
+std::optional<WorkerToolchain::ClangTidy> FindClangTidy(const std::string& driver, const ident::ToolchainSpec& spec, const std::string& cache_dir,
+                                                        const std::string& path_env) {
+    auto resolved = [](const std::string& p) -> std::string {
+        auto [abs, aerr] = filepath::Abs(p);
+        if (aerr) return {};
+        auto [real, rerr] = filepath::EvalSymlinks(abs);
+        return rerr ? std::string() : real.str();
+    };
+    // Beside the C driver, as named or as the file it resolves to.
+    std::vector<std::string> dirs;
+    for (const std::string& c : {driver, spec.cc}) {
+        if (c.find('/') == std::string::npos) continue;
+        for (const std::string& d : {filepath::Dir(c).str(), filepath::Dir(resolved(c)).str()}) {
+            if (!d.empty() && d != "." && std::find(dirs.begin(), dirs.end(), d) == dirs.end()) dirs.push_back(d);
+        }
+    }
+    std::string exe;
+    for (const auto& d : dirs) {
+        if (exe.empty() && executable(inDir(d, "clang-tidy"))) exe = inDir(d, "clang-tidy");
+    }
+    // On PATH, as the C driver is found on it.
+    if (exe.empty()) {
+        auto found = ident::FindOnPath("clang-tidy", path_env.empty() ? std::string(gopp::os::Getenv("PATH").view()) : path_env);
+        if (found && executable(*found)) exe = *found;
+    }
+    if (exe.empty()) return std::nullopt;
+    if (auto [abs, aerr] = filepath::Abs(exe); !aerr) exe = filepath::Clean(abs).str();
+    const std::string real = resolved(exe);
+    std::lock_guard g(indexMu());
+    const std::string root = filepath::Join(cache_dir, "worker", "toolchains").str();
+    ident::WorkspaceIndex index(root, ident::IndexFileOf(cache_dir, root));
+    auto hash = index.Hash(real.empty() ? exe : real);
+    if (!hash) return std::nullopt;
+    index.Save();
+    return WorkerToolchain::ClangTidy{exe, *hash};
 }
 
 }  // namespace jolt::dist

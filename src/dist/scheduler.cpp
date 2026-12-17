@@ -167,6 +167,7 @@ Scheduler::Connected Scheduler::open(const Caller& who, const pb::OpenBuild& o, 
         c.RequestIndex = static_cast<gopp::uint32>(k);
         c.Identity = bytes(b.toolchains[k].identity);
         c.Triple = b.toolchains[k].triple;
+        c.ClangTidy = bytes(b.toolchains[k].clang_tidy);  // CXX-010 rule 12
         e.Opened->Toolchains = gopp::append(std::move(e.Opened->Toolchains), make_ptr<pb::ToolchainChoice>(std::move(c)));
     }
     emit(b, std::move(e));
@@ -261,6 +262,15 @@ Status Scheduler::fromClientJob(Build& b, const pb::ClientEvent& e, Clock::time_
             if (isChosen) chosen = gopp::append(std::move(chosen), o.Toolchains[k]);
         }
         o.Toolchains = std::move(chosen);
+        // The same for its clang-tidy identities (CXX-010 rule 12).
+        gopp::slice<gopp::slice<gopp::byte>> tidies;
+        for (std::size_t k = 0; k < o.ClangTidies.size(); ++k) {
+            const std::string id = text(o.ClangTidies[k]);
+            bool isChosen = false;
+            for (const auto& w : b.toolchains) isChosen = isChosen || (!w.clang_tidy.empty() && w.clang_tidy == id);
+            if (isChosen) tidies = gopp::append(std::move(tidies), o.ClangTidies[k]);
+        }
+        o.ClangTidies = std::move(tidies);
         b.offered_cpus = std::max<std::int64_t>(b.offered_cpus, o.FreeCpus);
         b.offered_memory = std::max<std::int64_t>(b.offered_memory, static_cast<std::int64_t>(o.FreeMemory));
         b.offer = std::move(o);
@@ -373,6 +383,8 @@ Status Scheduler::submit(Build& b, const pb::SubmitJobs& s, Clock::time_point no
                 if (id.empty() || allZero(id) || std::find(j.toolchains.begin(), j.toolchains.end(), id) != j.toolchains.end()) continue;
                 j.toolchains.push_back(std::move(id));
             }
+            // A cxx.tidy job's clang-tidy (CXX-010 rule 12).
+            if (d.ClangTidy && d.ClangTidy->size() > 0) j.clang_tidy = text(*d.ClangTidy);
         }
         if (d.Execution && d.Execution->Resources) {
             j.cpus = std::max<int>(1, static_cast<int>(d.Execution->Resources->Cpus));
@@ -458,35 +470,66 @@ bool Scheduler::ClientCallEnded(const std::string& build, std::uint64_t connecti
 
 // The identity reported by the most registered workers of the request's
 // platform, for its kind and version (DIST-001); ties go to the smallest.
+// Then, for a gcc or clang toolchain, the clang-tidy identity reported by
+// the most of the workers that report that identity, ties to the smallest
+// likewise (CXX-010 rule 12).
 void Scheduler::chooseToolchains(Build& b, Clock::time_point now, bool atOpen) {
     for (std::size_t k = 0; k < b.toolchains.size(); ++k) {
         ToolchainWanted& w = b.toolchains[k];
-        if (!w.identity.empty() || w.unavailable) continue;
-        std::map<std::string, int> counts;
-        std::map<std::string, std::string> triples;  // by identity: the first reported
-        for (const auto& [id, worker] : workers_) {
-            const auto& r = worker.reg;
-            if (!r.Platform || !w.request.Platform) continue;
-            if (str(r.Platform->Os) != str(w.request.Platform->Os) || str(r.Platform->Arch) != str(w.request.Platform->Arch)) continue;
-            std::set<std::string> offered;  // a worker counts once per identity
-            for (std::size_t t = 0; t < r.Toolchains.size(); ++t) {
-                const auto& o = r.Toolchains[t];
-                if (!o || str(o->Kind) != str(w.request.Kind) || !versionMatches(str(w.request.Version), str(o->Version))) continue;
-                offered.insert(text(o->Identity));
-                triples.emplace(text(o->Identity), str(o->Triple));
+        if (w.unavailable) continue;
+        const std::string kind = str(w.request.Kind);
+        const bool tidy = kind == "gcc" || kind == "clang";
+        if (!w.identity.empty() && (!tidy || !w.clang_tidy.empty())) continue;
+        bool changed = false;
+        if (w.identity.empty()) {
+            std::map<std::string, int> counts;
+            std::map<std::string, std::string> triples;  // by identity: the first reported
+            for (const auto& [id, worker] : workers_) {
+                const auto& r = worker.reg;
+                if (!r.Platform || !w.request.Platform) continue;
+                if (str(r.Platform->Os) != str(w.request.Platform->Os) || str(r.Platform->Arch) != str(w.request.Platform->Arch)) continue;
+                std::set<std::string> offered;  // a worker counts once per identity
+                for (std::size_t t = 0; t < r.Toolchains.size(); ++t) {
+                    const auto& o = r.Toolchains[t];
+                    if (!o || str(o->Kind) != kind || !versionMatches(str(w.request.Version), str(o->Version))) continue;
+                    offered.insert(text(o->Identity));
+                    triples.emplace(text(o->Identity), str(o->Triple));
+                }
+                for (const auto& i : offered) ++counts[i];
             }
-            for (const auto& i : offered) ++counts[i];
+            if (counts.empty()) continue;
+            auto best = std::max_element(counts.begin(), counts.end(), [](const auto& a, const auto& c) { return a.second < c.second; });
+            w.identity = best->first;
+            w.triple = triples[w.identity];
+            changed = true;
         }
-        if (counts.empty()) continue;
-        auto best = std::max_element(counts.begin(), counts.end(), [](const auto& a, const auto& c) { return a.second < c.second; });
-        w.identity = best->first;
-        w.triple = triples[w.identity];
-        if (!atOpen) {
+        if (tidy && w.clang_tidy.empty()) {
+            std::map<std::string, int> counts;
+            for (const auto& [id, worker] : workers_) {
+                const auto& r = worker.reg;
+                if (!r.Platform || !w.request.Platform) continue;
+                if (str(r.Platform->Os) != str(w.request.Platform->Os) || str(r.Platform->Arch) != str(w.request.Platform->Arch)) continue;
+                std::set<std::string> offered;  // a worker counts once per identity
+                for (std::size_t t = 0; t < r.Toolchains.size(); ++t) {
+                    const auto& o = r.Toolchains[t];
+                    if (!o || str(o->Kind) != kind || text(o->Identity) != w.identity || o->ClangTidy.size() == 0) continue;
+                    offered.insert(text(o->ClangTidy));
+                }
+                for (const auto& i : offered) ++counts[i];
+            }
+            if (!counts.empty()) {
+                auto best = std::max_element(counts.begin(), counts.end(), [](const auto& a, const auto& c) { return a.second < c.second; });
+                w.clang_tidy = best->first;
+                changed = true;
+            }
+        }
+        if (changed && !atOpen) {
             pb::BuildEvent e;
             e.Toolchain = make_ptr<pb::ToolchainChoice>();
             e.Toolchain->RequestIndex = static_cast<gopp::uint32>(k);
             e.Toolchain->Identity = bytes(w.identity);
             e.Toolchain->Triple = w.triple;
+            e.Toolchain->ClangTidy = bytes(w.clang_tidy);
             emit(b, std::move(e));
         }
     }
@@ -825,6 +868,7 @@ void Scheduler::updateReadiness(Build& b, Job& j, Clock::time_point now) {
         probe.os = j.os;
         probe.arch = j.arch;
         probe.toolchains = j.toolchains;
+        probe.clang_tidy = j.clang_tidy;
         probe.nix = j.nix;
         probe.caps = j.caps;
         probe.cpus = j.cpus;
@@ -917,6 +961,17 @@ std::set<std::string> Scheduler::eligible(const Build& b, const Job& j) const {
         for (const auto& t : j.toolchains) {
             bool offers = false;
             for (std::size_t k = 0; k < r.Toolchains.size() && !offers; ++k) offers = r.Toolchains[k] && text(r.Toolchains[k]->Identity) == t;
+            offersAll = offersAll && offers;
+        }
+        // A cxx.tidy job's clang-tidy, reported with one of those
+        // toolchains (CXX-010 rule 12).
+        if (!j.clang_tidy.empty()) {
+            bool offers = false;
+            for (std::size_t k = 0; k < r.Toolchains.size() && !offers; ++k) {
+                const auto& o = r.Toolchains[k];
+                offers = o && text(o->ClangTidy) == j.clang_tidy &&
+                         std::find(j.toolchains.begin(), j.toolchains.end(), text(o->Identity)) != j.toolchains.end();
+            }
             offersAll = offersAll && offers;
         }
         if (!offersAll) continue;
@@ -1110,6 +1165,7 @@ std::string Scheduler::noWorkerError(const Build& b, const Job& j) const {
         }
         toolchain += std::format(" and the {}toolchain identity {}", kind, hex(t));
     }
+    if (!j.clang_tidy.empty()) toolchain += std::format(" with the clang-tidy identity {}", hex(j.clang_tidy));  // CXX-010 rule 12
     std::string memory;
     bool anyHasIt = false;
     for (const auto& [id, w] : workers_) anyHasIt = anyHasIt || static_cast<std::int64_t>(w.reg.TotalMemory) >= j.memory;
@@ -1247,6 +1303,12 @@ bool Scheduler::clientCanRun(const Build& b, const Job& j) const {
     for (const auto& t : j.toolchains) {
         bool has = false;
         for (std::size_t k = 0; k < o.Toolchains.size() && !has; ++k) has = text(o.Toolchains[k]) == t;
+        if (!has) return false;
+    }
+    // A cxx.tidy job's clang-tidy, which the client's own has (CXX-010 rule 12).
+    if (!j.clang_tidy.empty()) {
+        bool has = false;
+        for (std::size_t k = 0; k < o.ClangTidies.size() && !has; ++k) has = text(o.ClangTidies[k]) == j.clang_tidy;
         if (!has) return false;
     }
     for (const auto& c : j.caps) {

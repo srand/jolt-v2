@@ -114,6 +114,10 @@ struct Description {
     // them: its C/C++, go and rust toolchains', and a cross-compiling rust
     // job's host configuration's C/C++ toolchain's, in no particular order.
     std::vector<ident::Digest> toolchains;
+    // A cxx.tidy job's clang-tidy identity, the one the scheduler chose
+    // (JobDescription.clang_tidy, CXX-010 rule 12); none for a toolchain a
+    // task provides, the environment's Nix toolchain or one inside an image.
+    std::optional<ident::Digest> clang_tidy;
 };
 
 // The execution part of what the client's executor receives for a job;

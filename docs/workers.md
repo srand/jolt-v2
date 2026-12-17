@@ -84,7 +84,7 @@ the toolchains it offers, for example:
 ```text
 toolchain gcc 13.2.0 /usr/bin/gcc
 toolchain gcc 14.1.0 /usr/bin/gcc-14
-toolchain clang 18.1.8 /usr/bin/clang
+toolchain clang 18.1.8 /usr/bin/clang with clang-tidy /usr/bin/clang-tidy
 toolchain go 1.23.4 /usr/local/go/bin/go
 toolchain rust 1.83.0 /usr/bin/rustc
 toolchain python 3.12.4 /usr/bin/python3
@@ -105,6 +105,16 @@ identity they use: a job that runs a python toolchain's interpreter, such
 as `python.venv` or `pytest.test`, needs its identity, and so does a job that uses perl; a go job with cgo, or a rust job that links with the configuration's C/C++
 toolchain, needs both. So keep the toolchains of your workers identical;
 workers and clients of different Jolt versions aren't supported together.
+
+For each gcc and clang toolchain, the worker also looks for the clang-tidy
+that `rule.cxx.tidy` runs: the `clang-tidy` in the directory of the C
+driver, and failing that the one on its `PATH`. It prints it after the
+toolchain (`with clang-tidy ...`, as above) and reports its identity with
+the toolchain. A build's `cxx.tidy` jobs get the clang-tidy identity that
+most of the workers with the build's toolchain identity report, and go
+only to those workers; a worker without a clang-tidy still gets the
+build's compiles. Before each such job the worker checks that its
+clang-tidy hasn't changed, as it checks its toolchains.
 
 To offer only some toolchains, list them; the list replaces detection. A
 rust toolchain's driver is its `rustc`, with `cargo` beside it (or else on

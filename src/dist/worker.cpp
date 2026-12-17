@@ -229,8 +229,8 @@ public:
         toolchains_ = o.toolchains;
         if (o_.backoff.empty()) o_.backoff = DefaultBackoff();
         if (!o_.identify) {
-            std::string dir = o_.cache_dir;
-            o_.identify = [dir](const WorkerToolchain& t) { return IdentifyToolchain(ConfiguredToolchain{t.kind, t.path}, dir); };
+            std::string dir = o_.cache_dir, path = o_.path;
+            o_.identify = [dir, path](const WorkerToolchain& t) { return IdentifyToolchain(ConfiguredToolchain{t.kind, t.path}, dir, path); };
         }
     }
 
@@ -379,6 +379,8 @@ pb::WorkerEvent Worker::registration(bool* complete) {
         // A C/C++ toolchain's target, rustc's host triple, nothing for go
         // and python (DIST-002, RUST-001 rule 8).
         ot->Triple = t.rust ? t.rust->host : t.go || t.zig || t.python || t.perl ? std::string() : t.spec.target;
+        // A gcc or clang toolchain's clang-tidy (CXX-010 rule 12).
+        if (t.clang_tidy) ot->ClangTidy = bytes(t.clang_tidy->identity);
         r->Toolchains = gopp::append(std::move(r->Toolchains), ot);
     }
     for (const auto& [key, a] : attempts_) {
@@ -948,17 +950,21 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
         auto now = o_.identify(reported);
         if (auto* e = std::get_if<std::string>(&now)) return returned(std::format("the toolchain {}: {}", reported.path, *e));
         const WorkerToolchain& t = std::get<WorkerToolchain>(now);
-        if (t.identity != reported.identity) {
+        // A cxx.tidy job's clang-tidy too, as its toolchain's (CXX-010 rule
+        // 12, DIST-002 rule 8).
+        if (t.identity != reported.identity || (d.clang_tidy && t.clang_tidy != reported.clang_tidy)) {
             {
                 std::lock_guard g(mu_);
                 for (auto& x : toolchains_) {
                     if (x.path == reported.path && x.kind == reported.kind) x = t;
                 }
             }
-            say(std::format("toolchain {} {} {} changed identity: registering again", t.kind, t.version, t.path));
+            if (t.identity != reported.identity) say(std::format("toolchain {} {} {} changed identity: registering again", t.kind, t.version, t.path));
+            else say(std::format("the clang-tidy of toolchain {} {} {} changed identity: registering again", t.kind, t.version, t.path));
             bool all = true;
             if (send(registration(&all)) && !all) sendHeartbeat();
-            return returned(std::format("the toolchain {} {} ({}) of worker {} changed", t.kind, t.version, t.path, o_.id));
+            if (t.identity != reported.identity) return returned(std::format("the toolchain {} {} ({}) of worker {} changed", t.kind, t.version, t.path, o_.id));
+            return returned(std::format("the clang-tidy of the toolchain {} {} ({}) of worker {} changed", t.kind, t.version, t.path, o_.id));
         }
         if (t.go) goTc = t;
         else if (t.rust) rustTc = t;
@@ -974,6 +980,15 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
                                                  !tc && !d.execution.task_toolchain);
         if (roles.config) tc = cxxTcs[*roles.config];
         if (roles.host) hostTc = cxxTcs[*roles.host];
+    }
+    // A cxx.tidy job's clang-tidy, of the identity the scheduler chose
+    // (JobDescription.clang_tidy), is its toolchain's here (CXX-010 rule 12).
+    std::optional<WorkerToolchain::ClangTidy> tidy;
+    if (d.clang_tidy && !d.root) {
+        if (!tc || !tc->clang_tidy || tc->clang_tidy->identity != *d.clang_tidy) {
+            return returned(std::format("worker {} has no clang-tidy of identity {} with the job's toolchain", o_.id, ident::Hex(*d.clang_tidy)));
+        }
+        tidy = tc->clang_tidy;
     }
 
     // A go, rust or python job whose configuration's C/C++ toolchain the
@@ -1127,6 +1142,10 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
         if (!has) return std::format("the description of {} names no C/C++ toolchain for the configuration host", d.name);
         return &hostConfig;
     });
+    if (tidy) {
+        engine::Executor::GivenClangTidy g{tidy->exe, tidy->identity};
+        exec.SetClangTidyLookup([g](const dsl::Config&) -> std::optional<engine::Executor::GivenClangTidy> { return g; });
+    }
     // The go, rust and python toolchains of the identities the job needs
     // (GO-001, RUST-001, PYTHON-001), not those on the worker's PATH.
     if (goTc) {
@@ -1162,14 +1181,6 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
         auto mismatch = r0.influences ? Mismatch(d.influences, *r0.influences) : gopp::slice<ptr<pb::InfluenceDiff>>{};
         std::string names;
         for (const auto& m : mismatch) names += std::format("{}{}", names.empty() ? "" : ", ", str(m->Name));
-        // A cxx.tidy job whose clang-tidy here isn't the client's: both
-        // identities (CXX-010 rule 12).
-        for (const auto& m : mismatch) {
-            if (str(m->Name) != std::string("host ") + cxx::TidyPlaceholder) continue;
-            return failed(std::format("{}: the clang-tidy of worker {} has the identity {}, but the job's fingerprint names the clang-tidy {}", d.name,
-                                      o_.id, str(m->Worker), str(m->Client)),
-                          mismatch);
-        }
         return failed(std::format("{}: fingerprint mismatch on worker {}: {}", d.name, o_.id, names.empty() ? std::string("the fingerprints differ") : names),
                       mismatch);
     }
@@ -1361,7 +1372,10 @@ int Worker::Run() {
         say(std::format("jolt worker: the sandbox can't be set up, so worker {} doesn't register: {}", o_.id, *why));
         return 1;
     }
-    for (const auto& t : toolchains_) say(std::format("toolchain {} {} {}", t.kind, t.version, t.path));
+    // With its clang-tidy, if it has one (CXX-010 rule 12).
+    for (const auto& t : toolchains_) {
+        say(std::format("toolchain {} {} {}{}", t.kind, t.version, t.path, t.clang_tidy ? " with clang-tidy " + t.clang_tidy->exe : std::string()));
+    }
     auto lc = cache::LocalCache::Open(o_.cache_dir, o_.cache_size);
     if (auto* e = std::get_if<std::string>(&lc)) {
         say(std::format("jolt worker: the local cache {}: {}", o_.cache_dir, *e));

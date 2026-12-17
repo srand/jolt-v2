@@ -115,6 +115,7 @@ struct RemoteBuild::State : std::enable_shared_from_this<State> {
     struct Choice {
         std::string identity;
         std::string triple;  // ToolchainChoice.triple (DIST-001)
+        std::string clang_tidy;  // ToolchainChoice.clang_tidy (CXX-010 rule 12)
         bool unavailable = false;
     };
     std::vector<Choice> choices;
@@ -140,6 +141,7 @@ struct RemoteBuild::State : std::enable_shared_from_this<State> {
     std::map<std::uint64_t, Job> jobs;
     std::uint64_t nextJob = 1;
     bool opened = false;       // the build was opened once: another open resubmits it
+    std::chrono::steady_clock::time_point openedAt{};  // when it was first opened
     bool resubmitted = false;  // it was resubmitted (DIST-004)
     std::uint64_t connections = 0;
 
@@ -255,6 +257,7 @@ struct RemoteBuild::State : std::enable_shared_from_this<State> {
                     if (!ts[i]) continue;
                     choices[i].identity = text(ts[i]->Identity);
                     choices[i].triple = str(ts[i]->Triple);
+                    choices[i].clang_tidy = text(ts[i]->ClangTidy);
                     choices[i].unavailable = ts[i]->Unavailable;
                 }
                 // A resubmit (DIST-004): every job that isn't final, with
@@ -288,6 +291,7 @@ struct RemoteBuild::State : std::enable_shared_from_this<State> {
                     resend.push_back(e);
                 };
                 if (opened) resubmitted = true;
+                else openedAt = std::chrono::steady_clock::now();
                 opened = true;
                 for (auto& [id, j] : jobs) {
                     if (j.final) continue;
@@ -439,6 +443,7 @@ struct RemoteBuild::State : std::enable_shared_from_this<State> {
                 if (i < choices.size()) {
                     choices[i].identity = text(e.Toolchain->Identity);
                     choices[i].triple = str(e.Toolchain->Triple);
+                    choices[i].clang_tidy = text(e.Toolchain->ClangTidy);
                     choices[i].unavailable = e.Toolchain->Unavailable;
                 }
             } else if (e.JobState) {
@@ -632,6 +637,49 @@ std::variant<RemoteToolchainChoice, std::string> RemoteBuild::Toolchain(std::siz
     }
 }
 
+std::variant<ident::Digest, std::string> RemoteBuild::ClangTidy(std::size_t i) {
+    auto chosen = Toolchain(i);
+    if (auto* e = std::get_if<std::string>(&chosen)) return *e;
+    const ident::Digest toolchain = std::get<RemoteToolchainChoice>(chosen).identity;
+    std::lock_guard g(s_->mu);
+    const RemoteToolchainRequest& t = s_->o.toolchains[i];
+    // Woken when the wait is over, as by any event.
+    std::weak_ptr<State> weak = s_;
+    auto deadline = s_->openedAt + s_->o.clang_tidy_wait;
+    auto left = deadline - std::chrono::steady_clock::now();
+    auto timer = gopp::time::AfterFunc(gopp::time::Duration(std::max<std::chrono::steady_clock::duration>(left, std::chrono::steady_clock::duration::zero())),
+                                       [weak] {
+                                           if (auto s = weak.lock()) {
+                                               std::lock_guard g(s->mu);
+                                               s->cond.Broadcast();
+                                           }
+                                       });
+    std::variant<ident::Digest, std::string> out;
+    for (;;) {
+        const auto& c = s_->choices[i];
+        if (c.clang_tidy.size() == ident::Digest{}.size()) {
+            ident::Digest d;
+            std::memcpy(d.data(), c.clang_tidy.data(), d.size());
+            out = d;
+            break;
+        }
+        if (s_->fatal) {
+            out = *s_->fatal;
+            break;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            out = std::format("no registered worker of {} that reports the {} toolchain identity {} for the configuration \"{}\" reports a clang-tidy "
+                              "within {} s",
+                              platformText(t), t.kind, ident::Hex(toolchain), t.configuration,
+                              std::chrono::duration_cast<std::chrono::seconds>(s_->o.clang_tidy_wait).count());
+            break;
+        }
+        s_->cond.Wait();
+    }
+    timer->Stop();
+    return out;
+}
+
 std::uint64_t RemoteBuild::Submit(ptr<pb::JobDescription> description, bool inputs_ready, std::function<void()> running, bool client_only,
                                   OutputFn output) {
     std::uint64_t id;
@@ -710,6 +758,14 @@ std::optional<ident::Digest> RemoteBuild::KnownToolchain(std::size_t i) {
     return d;
 }
 
+std::optional<ident::Digest> RemoteBuild::KnownClangTidy(std::size_t i) {
+    std::lock_guard g(s_->mu);
+    if (i >= s_->choices.size() || s_->choices[i].clang_tidy.size() != ident::Digest{}.size()) return std::nullopt;
+    ident::Digest d;
+    std::memcpy(d.data(), s_->choices[i].clang_tidy.data(), d.size());
+    return d;
+}
+
 const std::vector<RemoteToolchainRequest>& RemoteBuild::Requests() const { return s_->o.toolchains; }
 
 RemoteLoad RemoteBuild::Load() {
@@ -740,6 +796,9 @@ void RemoteBuild::Offer(const RemoteOffer& offer) {
     o->FreeMemory = offer.free_memory;
     for (const auto& t : offer.toolchains) {
         o->Toolchains = gopp::append(std::move(o->Toolchains), bytes(std::string_view(reinterpret_cast<const char*>(t.data()), t.size())));
+    }
+    for (const auto& t : offer.clang_tidies) {
+        o->ClangTidies = gopp::append(std::move(o->ClangTidies), bytes(std::string_view(reinterpret_cast<const char*>(t.data()), t.size())));
     }
     for (const auto& c : offer.caps) o->Caps = gopp::append(std::move(o->Caps), gopp::string(c));
     o->LastEventSeq = offer.last_event_seq;

@@ -681,6 +681,7 @@ pb::JobDescription ToWire(const Description& d) {
     if (d.nix_environment) p.NixEnvironment = bytes(*d.nix_environment);
     p.NixToolchain = d.nix_toolchain;
     for (const auto& t : d.toolchains) p.Toolchains = gopp::append(std::move(p.Toolchains), bytes(t));  // DIST-001
+    if (d.clang_tidy) p.ClangTidy = bytes(*d.clang_tidy);  // CXX-010 rule 12
     // The image it runs in, and its manifest's digest as the 32 bytes of
     // its sha256 (SANDBOX-008).
     if (d.root) {
@@ -730,6 +731,7 @@ std::variant<Description, std::string> FromWire(const pb::JobDescription& p) {
         if (p.NixEnvironment.size() > 0) d.nix_environment = digest(p.NixEnvironment, "nix_environment");
         d.nix_toolchain = p.NixToolchain;
         for (const auto& t : p.Toolchains) d.toolchains.push_back(digest(t, "toolchains"));  // DIST-001
+        if (p.ClangTidy) d.clang_tidy = digest(*p.ClangTidy, "clang_tidy");  // CXX-010 rule 12
         // SANDBOX-008: an image needs its digest, which identifies it.
         if (p.Root) {
             DependencyArtifact a;

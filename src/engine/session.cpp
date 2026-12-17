@@ -2288,6 +2288,7 @@ private:
         }
         if (opts_.remote_backoff) o.backoff = *opts_.remote_backoff;
         if (opts_.remote_timeout) o.answer_timeout = *opts_.remote_timeout;
+        if (opts_.remote_clang_tidy_wait) o.clang_tidy_wait = *opts_.remote_clang_tidy_wait;
         o.debug = [this](const std::string& line) { emit(2, line + "\n"); };
         auto rb = dist::RemoteBuild::Open(std::move(o));
         if (auto* e = std::get_if<std::string>(&rb)) return *e;
@@ -2334,6 +2335,24 @@ private:
             if (auto* e = std::get_if<std::string>(&chosen)) return *e;
             const auto& ch = std::get<dist::RemoteToolchainChoice>(chosen);
             return Executor::ChosenToolchain{ch.identity, ch.triple};
+        });
+        // A cxx.tidy job's clang-tidy identity, chosen among the workers
+        // that report its toolchain's chosen identity (CXX-010 rule 12).
+        executor_->SetRemoteClangTidy([this, r, requests](const dsl::Config& c) -> std::variant<ident::Digest, std::string> {
+            auto [os, arch] = platformOf(c);
+            const dsl::Toolchain* tc = c.CxxToolchain();
+            if (!tc) return std::format("the configuration \"{}\" names no C/C++ toolchain", c.name);
+            std::optional<std::size_t> found;
+            for (std::size_t i = 0; i < requests.size() && !found; ++i) {
+                const auto& q = requests[i];
+                if (q.configuration == c.name && q.kind == tc->kind && q.os == os && q.arch == arch) found = i;
+            }
+            for (std::size_t i = 0; i < requests.size() && !found; ++i) {
+                const auto& q = requests[i];
+                if (q.kind == tc->kind && q.version == tc->version && q.os == os && q.arch == arch) found = i;
+            }
+            if (!found) return std::format("the configuration \"{}\" names no toolchain the scheduler was asked for", c.name);
+            return r->ClangTidy(*found);
         });
         // The client also takes the build's jobs that would wait, unless
         // --remote-only or a jobserver says otherwise (DIST-001 rules 25
@@ -2398,6 +2417,17 @@ private:
         return executor_->OwnIdentity(**cp, which);
     }
 
+    // The identity of the client's own clang-tidy of the gcc or clang
+    // toolchain a toolchain request names, as for a local build (CXX-010
+    // rules 9 and 12); nothing if it has none.
+    std::optional<ident::Digest> ownClangTidy(const dist::RemoteToolchainRequest& q) {
+        if (q.kind != "gcc" && q.kind != "clang") return std::nullopt;
+        auto c = config(q.configuration);
+        auto* cp = std::get_if<const dsl::Config*>(&c);
+        if (!cp) return std::nullopt;
+        return executor_->OwnClangTidy(**cp);
+    }
+
     void startOffers() {
         if (mode_ == BuildMode::remote_only || executor_->HasJobserver() || !remote_) return;
         offeringStarted_ = true;
@@ -2422,15 +2452,15 @@ private:
     void offerLoop(const std::atomic<bool>& stop) {
         const auto [os, arch] = clientPlatform();
         const auto& requests = remote_->Requests();
-        std::vector<std::optional<std::optional<ident::Digest>>> own(requests.size());
+        std::vector<std::optional<std::optional<ident::Digest>>> own(requests.size()), ownTidy(requests.size());
         std::vector<std::string> caps;
         if (machine_) {
             auto offered = OfferedCaps(*machine_);
             if (auto* c = std::get_if<std::vector<std::string>>(&offered)) caps = *c;
         }
-        std::optional<std::tuple<std::uint64_t, std::int64_t, std::int64_t, std::vector<ident::Digest>>> last;
+        std::optional<std::tuple<std::uint64_t, std::int64_t, std::int64_t, std::vector<ident::Digest>, std::vector<ident::Digest>>> last;
         while (!stop.load()) {
-            std::vector<ident::Digest> toolchains;
+            std::vector<ident::Digest> toolchains, tidies;
             for (std::size_t i = 0; i < requests.size() && !stop.load(); ++i) {
                 if (requests[i].os != os || requests[i].arch != arch) continue;
                 auto chosen = remote_->KnownToolchain(i);
@@ -2439,11 +2469,17 @@ private:
                 if (*own[i] && **own[i] == *chosen && std::find(toolchains.begin(), toolchains.end(), *chosen) == toolchains.end()) {
                     toolchains.push_back(*chosen);
                 }
+                // Its clang-tidy of that toolchain, if it has the chosen
+                // identity (CXX-010 rule 12).
+                auto tidy = *own[i] && **own[i] == *chosen ? remote_->KnownClangTidy(i) : std::nullopt;
+                if (!tidy) continue;
+                if (!ownTidy[i]) ownTidy[i] = ownClangTidy(requests[i]);
+                if (*ownTidy[i] && **ownTidy[i] == *tidy && std::find(tidies.begin(), tidies.end(), *tidy) == tidies.end()) tidies.push_back(*tidy);
             }
             dist::RemoteLoad load = remote_->Load();
             const std::int64_t cpus = std::max<std::int64_t>(0, executor_->CpuLimit() - executor_->CpusHeldByOthers() - load.cpus);
             const std::int64_t memory = std::max<std::int64_t>(0, freeMemory() - load.memory);
-            auto now = std::make_tuple(load.connection, cpus, memory, toolchains);
+            auto now = std::make_tuple(load.connection, cpus, memory, toolchains, tidies);
             if (!stop.load() && last != now) {
                 dist::RemoteOffer o;
                 o.os = os;
@@ -2451,6 +2487,7 @@ private:
                 o.free_cpus = static_cast<std::uint32_t>(cpus);
                 o.free_memory = static_cast<std::uint64_t>(memory);
                 o.toolchains = toolchains;
+                o.clang_tidies = tidies;
                 o.caps = caps;
                 o.last_event_seq = load.last_event_seq;
                 remote_->Offer(o);
@@ -2603,6 +2640,7 @@ private:
         // The identities the scheduler chose of the toolchains it uses, which
         // its worker must offer (JobDescription.toolchains, DIST-001).
         desc.toolchains = r.toolchains;
+        desc.clang_tidy = r.clang_tidy;  // CXX-010 rule 12
         desc.execution = dist::ExecutionOf(req);
         // Its host programs' dirs, as their definitions give them (DSL-015).
         for (auto& h : desc.execution.host_programs) {

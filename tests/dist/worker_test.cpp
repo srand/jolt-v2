@@ -974,6 +974,52 @@ TEST_F(WorkerTest, DIST002_S06_AToolchainUpgradeIsNoticedBeforeTheNextJob) {
     EXPECT_EQ(std::string(f->WorkerId.view()), "w2");
 }
 
+// DIST-002 rules 4, 6 and 8, CXX-010 rule 12: the worker reports its gcc's
+// clang-tidy, found on its PATH, with the toolchain, and checks it again
+// before staging a job that names a clang-tidy (JobDescription.clang_tidy):
+// "upgraded", it registers again and the job returns to ready, and a
+// worker whose clang-tidy is still the one the job names runs it.
+TEST_F(WorkerTest, CXX010_AClangTidyUpgradeIsNoticedBeforeTheNextJob) {
+    auto tidy = jolt::testing::OnPath("clang-tidy");
+    if (!tidy) GTEST_SKIP() << "no clang-tidy on PATH";
+    identify();
+    const std::string path = filepath::Dir(*tidy).str();
+    auto found = FindClangTidy(gcc, toolchain->spec, filepath::Join(base, "worker-cache").str(), path);
+    ASSERT_TRUE(found);
+    startScheduler();
+    jolt::cli::WorkerCliOptions o;
+    o.path = path;
+    o.identify = [](const WorkerToolchain& t) -> std::variant<WorkerToolchain, std::string> {
+        WorkerToolchain n = t;
+        if (n.clang_tidy) n.clang_tidy->identity = jolt::ident::HashBytes("clang-tidy after the upgrade");
+        return n;
+    };
+    auto w1 = startWorker(gccToolchain() + "  id = \"w1\"\n", o);
+    ASSERT_TRUE(eventually([&] { return schedLog.has("worker w1 registered"); })) << schedLog.str();
+    // It says which clang-tidy it found with the toolchain.
+    EXPECT_TRUE(contains(w1->log->str(), " with clang-tidy " + found->exe)) << w1->log->str();
+    BuildClient c(schedAddr, ciToken);
+    c.open(buildId('t'));
+    c.identity();
+    write("lib/in.txt", "x\n");
+    auto job = describe("lib job out.txt", {"lib/in.txt"}, {txt("jolttest"), txt("__jolt-test"), txt("copy"), wsPath("lib/in.txt"), outFile("out.txt")},
+                        {"out.txt"});
+    job.desc.ClangTidy = bytes(std::string_view(reinterpret_cast<const char*>(found->identity.data()), found->identity.size()));
+    c.submit(1, job.desc);
+    ASSERT_TRUE(eventually([&] { return schedLog.has("worker w1 re-registered"); })) << schedLog.str() << w1->log->str();
+    ASSERT_TRUE(eventually([&] { return !c.returns(1).empty(); })) << schedLog.str();
+    EXPECT_TRUE(contains(c.returns(1)[0], "clang-tidy")) << c.returns(1)[0];
+    EXPECT_TRUE(contains(c.returns(1)[0], "changed")) << c.returns(1)[0];
+    EXPECT_TRUE(w1->log->has("the clang-tidy of toolchain gcc")) << w1->log->str();
+    jolt::cli::WorkerCliOptions o2;
+    o2.path = path;
+    startWorker(gccToolchain() + "  id = \"w2\"\n", o2);
+    auto f = c.finished(1);
+    ASSERT_TRUE(f);
+    EXPECT_EQ(f->State, pb::JobState::SUCCEEDED) << std::string(f->Error.view());
+    EXPECT_EQ(std::string(f->WorkerId.view()), "w2");
+}
+
 TEST_F(WorkerTest, DIST002_S07_StoppingDrainsRunningJobs) {
     identify();
     startScheduler();

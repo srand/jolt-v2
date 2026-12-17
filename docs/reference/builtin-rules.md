@@ -153,8 +153,18 @@ settings they are compiled with, a file block's per-file values included:
   found, the build fails before any job runs, naming the task, the
   toolchain and the places looked in. See
   [Toolchain definitions](../guide/configurations.md). In a distributed
-  build the worker looks up its own, and fails the job if its clang-tidy
-  isn't the one the job's fingerprint names.
+  build, clang-tidy is chosen as the toolchain is: each worker finds the
+  clang-tidy of each gcc and clang toolchain it offers in the same places
+  and reports its identity with it, and the scheduler chooses the
+  identity most of the workers with the build's toolchain identity
+  report. The client fingerprints the checks with that identity, so it
+  needs no clang-tidy itself, and they run only on workers that report it
+  (and on the client only if its own clang-tidy is that one). If no such
+  worker reports a clang-tidy within 60 s of the build's start, the checks
+  fail, naming the job, the execution platform, the toolchain and
+  clang-tidy. A toolchain from a task, a Nix shell's toolchain and one
+  inside an image bring their clang-tidy with them, which the client
+  identifies.
 - **Errors.** An msvc toolchain, and `cxx.modules = true` in the task,
   are evaluation errors naming the task and the use line.
 

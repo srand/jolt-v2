@@ -2791,3 +2791,104 @@ rule showenv {
     else (void)gopp::os::Unsetenv("CC_LAUNCHER");
     EXPECT_EQ(readFile(Join(ws, ".jolt/out/linux-amd64-gcc/lib/out/env.txt")), "ccache\n");
 }
+
+// ---------------------------------------------------------------------------
+// CXX-010 rule 12: in a remote build, clang-tidy's identity is chosen from
+// what the workers report, as a toolchain's, and the client needs none.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+class TidyClusterTest : public ClusterTest {
+protected:
+    std::string tidy;
+    void SetUp() override {
+        schedulerVerbose = true;  // the scheduler names the worker of each job
+        ClusterTest::SetUp();
+        if (IsSkipped()) return;
+        auto t = jolt::testing::OnPath("clang-tidy");
+        if (!t) GTEST_SKIP() << "no clang-tidy on PATH";
+        tidy = *t;
+        write("build/rules/.keep", "");
+        write(".clang-tidy", "Checks: '-*,bugprone-*'\n");
+        write("lib/jolt.build", "task lib {\n  cxx.sources = [\"src/a.cpp\", \"src/b.cpp\"]\n  cxx.headers = [\"include/lib.h\"]\n"
+                                "  use rule.cxx.library\n  use rule.cxx.tidy\n  export headers { incpaths = [\"include\"] }\n}\n");
+        write("lib/include/lib.h", "#pragma once\nint a();\nint b();\n");
+        write("lib/src/a.cpp", "#include \"lib.h\"\nint a() { return 1; }\n");
+        write("lib/src/b.cpp", "#include \"lib.h\"\nint b() { return 2; }\n");
+    }
+    // This process's PATH without the directories that hold a clang-tidy:
+    // the client's machine has none (S16); a worker started meanwhile
+    // finds none either (S17).
+    void noClangTidyOnPath() {
+        const std::string old(gopp::os::Getenv("PATH").view());
+        std::string path;
+        std::size_t k = 0;
+        while (k <= old.size()) {
+            std::size_t c = old.find(':', k);
+            std::string d = old.substr(k, c == std::string::npos ? std::string::npos : c - k);
+            if (!d.empty() && !IsRegular(Join(d, "clang-tidy"))) path += (path.empty() ? "" : ":") + d;
+            if (c == std::string::npos) break;
+            k = c + 1;
+        }
+        setEnv("PATH", path);
+    }
+    // The workers the scheduler's log says ran a cxx.tidy job.
+    std::set<std::string> tidyWorkers() {
+        std::set<std::string> out;
+        std::istringstream in(schedulerLog.str());
+        for (std::string l; std::getline(in, l);) {
+            if (!contains(l, " cxx.tidy ") || !contains(l, " running on ")) continue;
+            out.insert(l.substr(l.rfind(' ') + 1));
+        }
+        return out;
+    }
+    std::map<std::string, std::string> tidyFingerprints(const SessionResult& r) {
+        std::map<std::string, std::string> out;
+        for (const auto& [name, fp] : outcome(r).fingerprints) {
+            if (contains(name, "cxx.tidy")) out[name] = fp;
+        }
+        return out;
+    }
+};
+
+}  // namespace
+
+// S16: the workers report the machine's clang-tidy with its gcc; the client
+// has none on its PATH, and none beside its gcc. The cxx.tidy jobs run on
+// the workers, with the fingerprints a local build with that clang-tidy
+// gives them (IDENT-INV-001).
+TEST_F(TidyClusterTest, CXX010_S16_ARemoteBuildChecksWithTheClangTidyTheWorkersReport) {
+    workspace(false);
+    auto local = run({"lib"}, false, Join(base, "local-cache"));
+    ASSERT_EQ(local.exit_code, 0) << errors(local) << printed;
+    auto want = tidyFingerprints(local);
+    ASSERT_EQ(want.size(), 2u);
+    RemoveAll(Join(ws, ".jolt"));
+    startWorker("w1");
+    startWorker("w2");
+    EXPECT_TRUE(contains(worker("w1").log->str(), " with clang-tidy ")) << worker("w1").log->str();
+    noClangTidyOnPath();
+    workspace(true);
+    remoteOnly = true;
+    auto remote = run({"lib"}, true, Join(base, "remote-cache"));
+    ASSERT_EQ(remote.exit_code, 0) << errors(remote) << printed << workerLogs();
+    EXPECT_EQ(tidyFingerprints(remote), want);
+    auto ran = tidyWorkers();
+    EXPECT_FALSE(ran.empty()) << schedulerLog.str();
+    for (const auto& w : ran) EXPECT_TRUE(w == "w1" || w == "w2") << w;
+}
+
+// S17: w2 starts without a clang-tidy on its PATH or beside its gcc: every
+// cxx.tidy job runs on w1, and the compiles on either worker.
+TEST_F(TidyClusterTest, CXX010_S17_AWorkerWithoutAClangTidyGetsNoCxxTidyJob) {
+    startWorker("w1");
+    noClangTidyOnPath();
+    startWorker("w2");
+    EXPECT_FALSE(contains(worker("w2").log->str(), " with clang-tidy ")) << worker("w2").log->str();
+    workspace(true);
+    remoteOnly = true;
+    auto remote = run({"lib"}, true, Join(base, "remote-cache"));
+    ASSERT_EQ(remote.exit_code, 0) << errors(remote) << printed << workerLogs();
+    EXPECT_EQ(tidyWorkers(), (std::set<std::string>{"w1"})) << schedulerLog.str();
+}

@@ -84,6 +84,11 @@ struct RemoteOptions {
     // How long an open or attach may go unanswered before the attempt
     // counts as failed: as CACHE-002's timeout, 10 s.
     std::chrono::milliseconds answer_timeout{10000};
+    // How long after the build is opened a cxx.tidy job waits for the
+    // scheduler to choose a clang-tidy identity for its toolchain before it
+    // fails, as for a toolchain no worker reports (CXX-010 rule 12,
+    // DIST-001 rule 11): 60 s. Tests shorten it.
+    std::chrono::milliseconds clang_tidy_wait{60000};
     // Lines for the build's debug level (ENGINE-006): reattaches,
     // resubmits, returns to ready.
     std::function<void(const std::string&)> debug;
@@ -118,6 +123,7 @@ struct RemoteOffer {
     std::uint32_t free_cpus = 0;
     std::uint64_t free_memory = 0;
     std::vector<ident::Digest> toolchains;  // chosen identities its own toolchains have
+    std::vector<ident::Digest> clang_tidies;  // chosen clang-tidy identities its own clang-tidy has (CXX-010 rule 12)
     std::vector<std::string> caps;
     // The last event the client had received when it computed the offer
     // (RemoteBuild::Load).
@@ -149,6 +155,13 @@ public:
     // the execution platform and the toolchain if no worker reports one
     // within the scheduler's no-worker wait (DIST-001).
     std::variant<RemoteToolchainChoice, std::string> Toolchain(std::size_t i);
+    // The clang-tidy identity the scheduler chose for toolchain request i, a
+    // gcc or clang toolchain, among the workers that report its chosen
+    // identity (ToolchainChoice.clang_tidy), waiting until it is known; an
+    // error naming the execution platform, the toolchain and clang-tidy if
+    // none is known clang_tidy_wait after the build was opened (CXX-010
+    // rule 12).
+    std::variant<ident::Digest, std::string> ClangTidy(std::size_t i);
 
     // Submits a cluster job; its job id. running is called once, when it
     // first runs on a worker (ENGINE-006's job line counts from then).
@@ -175,6 +188,8 @@ public:
     // The identity the scheduler chose for toolchain request i, if it is
     // known yet; without waiting.
     std::optional<ident::Digest> KnownToolchain(std::size_t i);
+    // The same for its clang-tidy identity (CXX-010 rule 12).
+    std::optional<ident::Digest> KnownClangTidy(std::size_t i);
     // The toolchain requests the build opened with.
     const std::vector<RemoteToolchainRequest>& Requests() const;
     RemoteLoad Load();

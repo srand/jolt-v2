@@ -34,6 +34,7 @@ const Caller workerToken{"t-w", "worker"};
 struct Offered {
     std::string kind = "gcc", version = "13.2.0";
     char id = 'A';
+    char tidy = 0;  // its clang-tidy's identity, 0 for none (CXX-010 rule 12)
 };
 
 // A client's build and its job descriptions.
@@ -55,6 +56,7 @@ struct JobSpec {
     // DIST-001).
     std::vector<char> more = {};
     std::string kind = "cxx.compile";  // JobInfluences.kind
+    char tidy = 0;  // a cxx.tidy job's clang-tidy identity (JobDescription.clang_tidy, CXX-010 rule 12)
 };
 
 // The identity of a build's Nix environment (DIST-005).
@@ -96,6 +98,7 @@ struct Sim {
             o->Version = t.version;
             o->Path = "/usr/bin/g++";
             o->Identity = bytes(identity(t.id));
+            if (t.tidy) o->ClangTidy = bytes(identity(t.tidy));
             r.Toolchains = gopp::append(std::move(r.Toolchains), o);
         }
         return r;
@@ -257,6 +260,7 @@ struct Sim {
             d->Execution->TaskToolchain = gopp::make_ptr<pb::TaskToolchain>();
         }
         for (char m : j.more) d->Toolchains = gopp::append(std::move(d->Toolchains), bytes(identity(m)));
+        if (j.tidy) d->ClangTidy = bytes(identity(j.tidy));
         c.Description = d;
         return c;
     }
@@ -275,7 +279,7 @@ struct Sim {
     // (0: every job assigned to it is subtracted), with the identities of
     // toolchains.
     Status offer(const std::string& build, std::uint32_t cpus, std::vector<char> tcs = {'A'}, std::uint64_t memory = 16 * GiB,
-                 std::uint64_t lastSeq = 0) {
+                 std::uint64_t lastSeq = 0, std::vector<char> tidies = {}) {
         pb::ClientEvent e;
         e.Offer = gopp::make_ptr<pb::ClientOffer>();
         e.Offer->Platform = gopp::make_ptr<pb::Platform>();
@@ -284,6 +288,7 @@ struct Sim {
         e.Offer->FreeCpus = cpus;
         e.Offer->FreeMemory = memory;
         for (char c : tcs) e.Offer->Toolchains = gopp::append(std::move(e.Offer->Toolchains), bytes(identity(c)));
+        for (char c : tidies) e.Offer->ClangTidies = gopp::append(std::move(e.Offer->ClangTidies), bytes(identity(c)));
         e.Offer->LastEventSeq = lastSeq;
         return client(build, e);
     }
@@ -2272,4 +2277,146 @@ TEST(SchedulerDIST008, S20_EachWorkerHasItsTokenPlatformCpusRunningJobsAndConnec
     EXPECT_EQ(clients[0].token_id, "t-dev");
     EXPECT_EQ(clients[0].role, "developer");
     EXPECT_EQ(clients[0].builds, 1u);
+}
+
+// ---- CXX-010 rule 12: clang-tidy's identity is chosen as a toolchain's
+
+// Among the workers that report the chosen toolchain identity, the
+// clang-tidy identity most of them report; the B workers' clang-tidy R,
+// smaller than S and reported as often, isn't considered, as they don't
+// report A.
+TEST(SchedulerCXX010, ClangTidyIsChosenAmongTheWorkersThatReportTheChosenToolchainIdentity) {
+    Sim sim;
+    sim.worker("a1", {{.id = 'A', .tidy = 'T'}});
+    sim.worker("a2", {{.id = 'A', .tidy = 'S'}});
+    sim.worker("a3", {{.id = 'A', .tidy = 'S'}});
+    sim.worker("b1", {{.id = 'B', .tidy = 'R'}});
+    sim.worker("b2", {{.id = 'B', .tidy = 'R'}});
+    const auto b = buildId('1');
+    sim.open(b);
+    auto ev = sim.events(b);
+    ASSERT_TRUE(ev[0].Opened);
+    EXPECT_EQ(text(ev[0].Opened->Toolchains[0]->Identity), identity('A'));
+    EXPECT_EQ(text(ev[0].Opened->Toolchains[0]->ClangTidy), identity('S'));
+}
+
+TEST(SchedulerCXX010, OfEquallyManyClangTidyIdentitiesTheSmallestIsChosen) {
+    Sim sim;
+    sim.worker("w1", {{.id = 'A', .tidy = 'T'}});
+    sim.worker("w2", {{.id = 'A', .tidy = 'S'}});
+    sim.worker("w3", {{.id = 'A'}});
+    const auto b = buildId('1');
+    sim.open(b);
+    auto ev = sim.events(b);
+    ASSERT_TRUE(ev[0].Opened);
+    EXPECT_EQ(text(ev[0].Opened->Toolchains[0]->ClangTidy), identity('S'));
+}
+
+// A go toolchain has no clang-tidy: nothing is chosen for it.
+TEST(SchedulerCXX010, OnlyAGccOrClangToolchainGetsAClangTidy) {
+    Sim sim;
+    sim.worker("w1", {{.id = 'A', .tidy = 'T'}, {.kind = "go", .version = "1.23.4", .id = 'G', .tidy = 'U'}});
+    const auto b = buildId('1');
+    auto o = sim.openMsg(b);
+    o.Toolchains = gopp::append(std::move(o.Toolchains), requestOf("go"));
+    ASSERT_TRUE(sim.open(ci, o).status.ok());
+    auto ev = sim.events(b);
+    ASSERT_TRUE(ev[0].Opened);
+    ASSERT_EQ(ev[0].Opened->Toolchains.size(), 2u);
+    EXPECT_EQ(text(ev[0].Opened->Toolchains[0]->ClangTidy), identity('T'));
+    EXPECT_TRUE(ev[0].Opened->Toolchains[1]->ClangTidy.empty());
+}
+
+// While no worker that reports the chosen toolchain reports a clang-tidy,
+// none is chosen; once one registers, the client is told, with the
+// toolchain's identity, and the choice holds.
+TEST(SchedulerCXX010, AClangTidyIsChosenOnceAWorkerThatReportsOneRegisters) {
+    Sim sim;
+    sim.worker("w1", {{.id = 'A'}});
+    const auto b = buildId('1');
+    sim.open(b);
+    auto ev = sim.events(b);
+    ASSERT_TRUE(ev[0].Opened);
+    EXPECT_EQ(text(ev[0].Opened->Toolchains[0]->Identity), identity('A'));
+    EXPECT_TRUE(ev[0].Opened->Toolchains[0]->ClangTidy.empty());
+    EXPECT_FALSE(ev[0].Opened->Toolchains[0]->Unavailable);
+    sim.tick(20s);
+    sim.worker("w2", {{.id = 'A', .tidy = 'T'}});
+    ev = sim.events(b);
+    ASSERT_EQ(ev.size(), 1u);
+    ASSERT_TRUE(ev[0].Toolchain);
+    EXPECT_EQ(ev[0].Toolchain->RequestIndex, 0u);
+    EXPECT_EQ(text(ev[0].Toolchain->Identity), identity('A'));
+    EXPECT_EQ(text(ev[0].Toolchain->ClangTidy), identity('T'));
+    EXPECT_FALSE(ev[0].Toolchain->Unavailable);
+    // More workers with another clang-tidy don't change it.
+    sim.worker("w3", {{.id = 'A', .tidy = 'S'}});
+    sim.worker("w4", {{.id = 'A', .tidy = 'S'}});
+    EXPECT_TRUE(sim.events(b).empty());
+}
+
+// S17: the worker without a clang-tidy gets no cxx.tidy job; the compiles
+// go to either worker.
+TEST(SchedulerCXX010, S17_AWorkerWithoutAClangTidyGetsNoCxxTidyJob) {
+    Sim sim;
+    sim.worker("w1", {{.id = 'A', .tidy = 'T'}});
+    sim.worker("w2", {{.id = 'A'}});
+    const auto b = buildId('1');
+    sim.open(b);
+    std::vector<JobSpec> jobs;
+    for (std::uint64_t k = 1; k <= 12; ++k) jobs.push_back({.id = k, .kind = "cxx.tidy", .tidy = 'T'});
+    for (std::uint64_t k = 13; k <= 16; ++k) jobs.push_back({.id = k});
+    ASSERT_TRUE(sim.submit(b, jobs).ok());
+    sim.tick();
+    auto w1 = sim.assigned("w1"), w2 = sim.assigned("w2");
+    EXPECT_EQ(w1.size(), 8u);  // its 8 CPUs
+    std::size_t compiles = 0;
+    for (const auto& a : w1) EXPECT_EQ(str(a.Description->Influences->Kind), "cxx.tidy");
+    for (const auto& a : w2) {
+        EXPECT_EQ(str(a.Description->Influences->Kind), "cxx.compile") << a.Attempt->JobId;
+        ++compiles;
+    }
+    EXPECT_EQ(compiles, 4u);
+    for (std::uint64_t k = 9; k <= 12; ++k) EXPECT_EQ(sim.state(b, k), pb::JobState::READY) << k;
+}
+
+// A cxx.tidy job whose clang-tidy no worker reports waits as a job whose
+// toolchain no worker reports, and fails after 60 s naming it.
+TEST(SchedulerCXX010, ACxxTidyJobWhoseClangTidyNoWorkerReportsFailsAfter60Seconds) {
+    Sim sim;
+    sim.worker("w1", {{.id = 'A', .tidy = 'T'}});
+    const auto b = buildId('1');
+    sim.open(b);
+    ASSERT_TRUE(sim.submit(b, {{.id = 1, .name = "lib cxx.tidy a.cpp", .kind = "cxx.tidy", .tidy = 'X'}}).ok());
+    sim.tick();
+    EXPECT_TRUE(sim.assigned("w1").empty());
+    sim.tick(30s);
+    sim.heartbeat("w1");
+    EXPECT_EQ(sim.state(b, 1), pb::JobState::READY);
+    sim.tick(31s);
+    auto f = finished(sim.events(b));
+    ASSERT_EQ(f.size(), 1u);
+    EXPECT_EQ(f[0].State, pb::JobState::FAILED);
+    const std::string err = str(f[0].Error);
+    EXPECT_TRUE(contains(err, "lib cxx.tidy a.cpp")) << err;
+    EXPECT_TRUE(contains(err, "linux/amd64")) << err;
+    EXPECT_TRUE(contains(err, "clang-tidy")) << err;
+}
+
+// DIST-001 rule 27: the client takes a cxx.tidy job only if its own
+// clang-tidy has the chosen identity (ClientOffer.clang_tidies); a
+// clang-tidy identity the scheduler didn't choose counts for nothing.
+TEST(SchedulerCXX010, TheClientTakesACxxTidyJobOnlyIfItsClangTidyHasTheChosenIdentity) {
+    Sim sim;
+    sim.worker("w1", {{.id = 'A', .tidy = 'T'}});
+    busy(sim, "w1");
+    const auto b = buildId('1');
+    sim.open(b);
+    ASSERT_TRUE(sim.offer(b, 4, {'A'}, 16 * GiB, 0, {'U'}).ok());
+    ASSERT_TRUE(sim.submit(b, {{.id = 1, .kind = "cxx.tidy", .tidy = 'T'}, {.id = 2}}).ok());
+    sim.tick();
+    EXPECT_EQ(clientAssigned(sim.events(b)), (std::vector<std::uint64_t>{2}));
+    ASSERT_TRUE(sim.offer(b, 4, {'A'}, 16 * GiB, 0, {'T'}).ok());
+    sim.tick();
+    EXPECT_EQ(clientAssigned(sim.events(b)), (std::vector<std::uint64_t>{1}));
 }

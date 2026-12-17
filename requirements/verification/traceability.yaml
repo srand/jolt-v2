@@ -2495,14 +2495,33 @@ requirements:
       - src/engine/session.cpp
       - src/engine/execute.hpp
       - src/engine/execute.cpp
+      - src/engine/session.hpp
+      - src/dist/wire.hpp
       - src/dist/wire.cpp
+      - src/dist/worker.hpp
       - src/dist/worker.cpp
       - src/dist/worker_job.cpp
+      - src/dist/worker_toolchains.hpp
+      - src/dist/worker_toolchains.cpp
+      - src/dist/client.hpp
+      - src/dist/client.cpp
+      - src/dist/scheduler.hpp
+      - src/dist/scheduler.cpp
+      - src/cli/worker.cpp
     evidence:
       - kind: acceptance
         ref: tests/acceptance/cxx_tidy_test.cpp#CxxTidyTest.CXX010
       - kind: unit
         ref: tests/cxx/tidy_test.cpp#CXX010
+      # Rule 12, S16, S17: clang-tidy's identity in a remote build.
+      - kind: acceptance
+        ref: tests/acceptance/cluster_test.cpp#TidyClusterTest.CXX010
+      - kind: acceptance
+        ref: tests/acceptance/remote_test.cpp#RemoteTest.CXX010
+      - kind: unit
+        ref: tests/dist/scheduler_test.cpp#SchedulerCXX010
+      - kind: unit
+        ref: tests/dist/worker_test.cpp#WorkerTest.CXX010
   - id: COVERAGE-001
     # Part 1: C/C++ (gcc and clang) and rule.coverage.report; part 2: Go
     # and Rust (S06, S07, S15, the whole of S08) and a toolchain from a
@@ -3193,6 +3212,12 @@ requirements:
         ref: tests/dist/worker_test.cpp#WorkerTest.DIST002_AWorkerRegistersAgainWhenKvmAppearsOrDisappears
       - kind: acceptance
         ref: tests/acceptance/cluster_test.cpp#CapsClusterTest.DIST002_S14_AWorkerWhoseCapabilitiesChangeRegistersAgain
+      # Rules 4, 6 and 8 for clang-tidy (CXX-010 rule 12): found per gcc and
+      # clang toolchain, printed and reported with it
+      # (OfferedToolchain.clang_tidy), and checked again before a job that
+      # names one (JobDescription.clang_tidy).
+      - kind: integration
+        ref: tests/dist/worker_test.cpp#WorkerTest.CXX010_AClangTidyUpgradeIsNoticedBeforeTheNextJob
       - kind: unit
         ref: tests/dist/scheduler_test.cpp#SchedulerDIST002
       - kind: integration

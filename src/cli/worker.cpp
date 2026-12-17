@@ -156,6 +156,7 @@ int Worker(const WorkerCliOptions& o, io::Writer& err) {
 
     // Its toolchains: the file's list, or those detected on PATH (DIST-002).
     std::string path = o.path ? *o.path : os::Getenv("PATH").str();
+    w.path = path;
     std::vector<dist::ConfiguredToolchain> listed = c.toolchains ? *c.toolchains : dist::DetectToolchains(path);
     for (const auto& t : listed) {
         auto id = dist::IdentifyToolchain(t, w.cache_dir, path);

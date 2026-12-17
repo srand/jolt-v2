@@ -148,6 +148,10 @@ private:
         // The triple the workers reporting identity report for it
         // (ToolchainChoice.triple, DIST-001).
         std::string triple;
+        // For a gcc or clang toolchain, the clang-tidy identity chosen among
+        // the workers that report identity; empty while none is known
+        // (ToolchainChoice.clang_tidy, CXX-010 rule 12).
+        std::string clang_tidy;
         bool unavailable = false;
     };
     struct Job {
@@ -160,6 +164,10 @@ private:
         std::string name;
         std::string os, arch;
         std::vector<std::string> toolchains;  // the identities it needs, each of them (JobDescription.toolchains); none for any
+        // A cxx.tidy job's clang-tidy identity, which a worker's toolchain
+        // of toolchains reports (JobDescription.clang_tidy, CXX-010 rule
+        // 12); empty for none.
+        std::string clang_tidy;
         std::string nix;          // the identity of the Nix environment it needs, empty for none (DIST-005)
         // The capabilities it needs a worker to offer: all of its own but
         // network, which every worker has (SANDBOX-005, SANDBOX-006,

@@ -372,6 +372,12 @@ struct RunResult {
     // toolchain a task provides, a Nix toolchain of the build's Nix
     // environment, or one inside an image.
     std::vector<ident::Digest> toolchains;
+    // With --remote, a cxx.tidy job's clang-tidy identity, the one the
+    // scheduler chose for its toolchain (JobDescription.clang_tidy, CXX-010
+    // rule 12); none when the client computes it, as for a toolchain a
+    // task provides, a Nix toolchain of the build's Nix environment or one
+    // inside an image.
+    std::optional<ident::Digest> clang_tidy;
     // With RunRequest::compdb: the compile's entry (IDE-002).
     std::optional<CompdbEntry> compdb;
 };
@@ -558,6 +564,26 @@ public:
     };
     using RemoteToolchain = std::function<std::optional<std::variant<ChosenToolchain, std::string>>(const dsl::Config&, const std::string& kind)>;
     void SetRemoteToolchain(RemoteToolchain f) { remoteToolchain_ = std::move(f); }
+    // With --remote, the clang-tidy identity the scheduler chose for the
+    // C/C++ toolchain of configuration c, whose identity it chose, which a
+    // cxx.tidy job is fingerprinted with instead of this machine's
+    // clang-tidy's (CXX-010 rule 12), or an error if none is available; it
+    // may block until it is known.
+    using RemoteClangTidy = std::function<std::variant<ident::Digest, std::string>(const dsl::Config& c)>;
+    void SetRemoteClangTidy(RemoteClangTidy f) { remoteClangTidy_ = std::move(f); }
+    // On a worker: the clang-tidy a cxx.tidy job runs, the one the worker
+    // reported with the job's toolchain, and its identity (CXX-010 rule
+    // 12, DIST-002); nothing to look it up as on the client (rule 9).
+    struct GivenClangTidy {
+        std::string exe;
+        ident::Digest identity{};
+    };
+    using ClangTidyLookup = std::function<std::optional<GivenClangTidy>(const dsl::Config&)>;
+    void SetClangTidyLookup(ClangTidyLookup l) { clangTidyLookup_ = std::move(l); }
+    // With --remote, the identity of this machine's own clang-tidy of the
+    // C/C++ toolchain of configuration c, found as for a local build
+    // (CXX-010 rules 9 and 12, DIST-001 rule 27); nothing if it has none.
+    std::optional<ident::Digest> OwnClangTidy(const dsl::Config& c);
     // With --remote, the identity of this machine's own toolchain of a kind,
     // "cxx", "go", "rust", "python" or "perl", for configuration c, found and
     // identified as for a local build (DIST-001 rule 27); nothing if it has
@@ -572,8 +598,8 @@ public:
     // Why rule.cxx.tidy can't run with the C/C++ toolchain of configuration
     // c, a machine toolchain: none of the places of CXX-010 rule 9 has a
     // clang-tidy; nothing if one has, if this machine has no toolchain for
-    // c (the job says why), or with --remote, where a worker looks its own
-    // up (rule 12).
+    // c (the job says why), or with --remote, where the scheduler chooses
+    // its identity among the workers' (rule 12).
     std::optional<std::string> ClangTidyError(const dsl::Config& c);
     // The most CPUs its jobs that execute commands may take together: the
     // machine's CPU limit, and the build's -j if it is smaller (ENGINE-005).
@@ -818,6 +844,8 @@ private:
     PerlLookup perlLookup_;
     HostConfig hostConfig_;
     RemoteToolchain remoteToolchain_;
+    RemoteClangTidy remoteClangTidy_;
+    ClangTidyLookup clangTidyLookup_;
     std::shared_ptr<const ident::NixEnvironment> nix_;
     bool nixVariables_ = false;  // resolve through its variables (a worker)
     // A program on the PATH of the build's Nix environment, or of this

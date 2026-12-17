@@ -48,6 +48,9 @@ struct WorkerOptions {
     std::optional<std::uint64_t> memory_threshold;  // ENGINE-005; 10% of total RAM if unset
     std::string id;                            // the worker id (DIST-002)
     std::vector<WorkerToolchain> toolchains;   // what it offers, identified
+    // The PATH it found its toolchains on, and a gcc or clang toolchain's
+    // clang-tidy (CXX-010 rule 12); this process's if empty.
+    std::string path;
     std::string version;                       // Jolt's version
     // DIST-005: a store at /nix/store and nix-store on PATH; the store, the
     // Nix binary caches of worker.conf it realises store paths from, and its

@@ -135,6 +135,10 @@ public:
         // The triples of its toolchains, by their identities' characters
         // (OfferedToolchain.triple, DIST-002); empty for the others.
         std::map<char, std::string> triples = {};
+        // The clang-tidy identities of its toolchains, by their identities'
+        // characters, each 32 times its character (OfferedToolchain.clang_tidy,
+        // CXX-010 rule 12); none for the others.
+        std::map<char, char> tidies = {};
     };
 
     TestWorker(Options o, std::string schedulerAddr, std::string cacheUrl, std::string token, std::string dir)
@@ -242,6 +246,7 @@ private:
         t->Path = "/usr/bin/g++";
         t->Identity = bytes(Identity());
         if (auto tr = o_.triples.find(o_.identity); tr != o_.triples.end()) t->Triple = tr->second;
+        if (auto ti = o_.tidies.find(o_.identity); ti != o_.tidies.end()) t->ClangTidy = bytes(std::string(32, ti->second));
         r->Toolchains = gopp::append(std::move(r->Toolchains), t);
         for (const auto& [kind, c] : o_.more) {
             auto m = make_ptr<pb::OfferedToolchain>();
@@ -527,6 +532,7 @@ protected:
         o.shared_timeout = 2000ms;
         o.remote_backoff = std::vector<std::chrono::milliseconds>{50ms, 100ms, 200ms};
         o.remote_timeout = 2000ms;
+        o.remote_clang_tidy_wait = 1000ms;  // as the scheduler's no-worker wait (CXX-010 rule 12)
         // jolt.workspace names no Nix shell (DIST-005): these test workers
         // pose as workers without Nix, so the jobs are DIST-001's.
         return RunSession(o);
@@ -1458,4 +1464,113 @@ TEST_F(RemoteTest, DIST007_S11_AJobHasTheSameFingerprintInEveryMode) {
     ASSERT_EQ(b.size(), 1u);
     EXPECT_FALSE(a[0].empty());
     EXPECT_EQ(a[0], b[0]);
+}
+
+// ---------------------------------------------------------------------------
+// CXX-010 rule 12: in a remote build, clang-tidy's identity is the workers'
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// PATH without the directories that hold a clang-tidy, while it lives: the
+// client's machine has none (CXX-010-S16). The test workers report theirs.
+struct NoClangTidyOnPath {
+    std::string old;
+    NoClangTidyOnPath() : old(gopp::os::Getenv("PATH").view()) {
+        std::string path;
+        std::size_t k = 0;
+        while (k <= old.size()) {
+            std::size_t c = old.find(':', k);
+            std::string d = old.substr(k, c == std::string::npos ? std::string::npos : c - k);
+            if (!d.empty() && !IsRegular(Join(d, "clang-tidy"))) path += (path.empty() ? "" : ":") + d;
+            if (c == std::string::npos) break;
+            k = c + 1;
+        }
+        gopp::os::Setenv("PATH", path);
+    }
+    ~NoClangTidyOnPath() { gopp::os::Setenv("PATH", old); }
+};
+
+void tidyTask(const std::string& ws) {
+    write(Join(ws, "lib/jolt.build"), "task lib {\n  cxx.sources = [\"a.cpp\", \"b.cpp\"]\n  use rule.cxx.library\n  use rule.cxx.tidy\n}\n");
+    write(Join(ws, "lib/a.cpp"), "int a() { return 1; }\n");
+    write(Join(ws, "lib/b.cpp"), "int b() { return 2; }\n");
+}
+
+bool fingerprintedWith(const jolt::dist::Description& d, const jolt::ident::Digest& tidy) {
+    for (const auto& [name, id] : d.influences.hosts) {
+        if (name == "toolchain.clang_tidy") return id == tidy;
+    }
+    return false;
+}
+
+}  // namespace
+
+// S16: both workers report the same clang-tidy (T) with the chosen gcc
+// identity; the client has no clang-tidy. The cxx.tidy jobs are
+// fingerprinted with T, their descriptions name it, and they run on the
+// workers.
+TEST_F(RemoteTest, CXX010_S16_ARemoteBuildChecksWithTheClangTidyTheWorkersReport) {
+    if (!jolt::testing::OnPath("g++")) GTEST_SKIP() << "no g++ for the configuration's toolchain";
+    NoClangTidyOnPath noTidy;
+    startScheduler();
+    workspace();
+    tidyTask(ws);
+    remoteOnly = true;
+    auto& w1 = worker({.id = "w1", .tidies = {{'A', 'T'}}});
+    auto& w2 = worker({.id = "w2", .tidies = {{'A', 'T'}}});
+    auto r = build({"lib"}, ciToken);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    std::size_t tidies = 0;
+    for (auto* w : {&w1, &w2}) {
+        for (const auto& d : w->Descriptions()) {
+            if (d.influences.kind != "cxx.tidy") continue;
+            ++tidies;
+            ASSERT_TRUE(d.clang_tidy) << d.name;
+            EXPECT_EQ(*d.clang_tidy, identityOf('T')) << d.name;
+            EXPECT_TRUE(fingerprintedWith(d, identityOf('T'))) << d.name;
+        }
+    }
+    EXPECT_EQ(tidies, 2u) << printed;
+}
+
+// S17: w2 reports the same gcc without a clang-tidy: every cxx.tidy job
+// runs on w1; the compiles, which need no clang-tidy, have no clang_tidy.
+TEST_F(RemoteTest, CXX010_S17_AWorkerWithoutAClangTidyGetsNoCxxTidyJob) {
+    if (!jolt::testing::OnPath("g++")) GTEST_SKIP() << "no g++ for the configuration's toolchain";
+    startScheduler();
+    workspace();
+    tidyTask(ws);
+    remoteOnly = true;
+    auto& w1 = worker({.id = "w1", .cpus = 1, .tidies = {{'A', 'T'}}});
+    auto& w2 = worker({.id = "w2", .cpus = 1});
+    auto r = build({"lib"}, ciToken);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    std::size_t tidies = 0;
+    for (const auto& d : w1.Descriptions()) {
+        if (d.influences.kind == "cxx.tidy") ++tidies;
+        else EXPECT_FALSE(d.clang_tidy) << d.name;
+    }
+    EXPECT_EQ(tidies, 2u);
+    for (const auto& d : w2.Descriptions()) EXPECT_NE(d.influences.kind, "cxx.tidy") << d.name;
+}
+
+// While no worker that reports the chosen gcc identity reports a
+// clang-tidy, the cxx.tidy jobs wait, and then fail naming the job, the
+// execution platform, the toolchain and clang-tidy; the compiles run.
+TEST_F(RemoteTest, CXX010_ACxxTidyJobFailsWhenNoWorkerReportsAClangTidyWithinTheWait) {
+    if (!jolt::testing::OnPath("g++")) GTEST_SKIP() << "no g++ for the configuration's toolchain";
+    startScheduler();
+    workspace();
+    tidyTask(ws);
+    remoteOnly = true;
+    worker({.id = "w1"});
+    auto r = build({"lib"}, ciToken);
+    EXPECT_EQ(r.exit_code, 1) << errors(r) << printed;
+    const std::string e = errors(r);
+    EXPECT_TRUE(contains(e, "lib")) << e;
+    EXPECT_TRUE(contains(e, "cxx.tidy")) << e;
+    EXPECT_TRUE(contains(e, "linux/amd64")) << e;
+    EXPECT_TRUE(contains(e, "gcc toolchain identity " + jolt::ident::Hex(identityOf('A')))) << e;
+    EXPECT_TRUE(contains(e, "clang-tidy")) << e;
 }

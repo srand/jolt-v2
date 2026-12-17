@@ -215,6 +215,9 @@ struct SessionOptions {
     // Resilience) and how long it may take to answer; tests shorten them.
     std::optional<std::vector<std::chrono::milliseconds>> remote_backoff;
     std::optional<std::chrono::milliseconds> remote_timeout;
+    // How long a cxx.tidy job waits for the scheduler's choice of a
+    // clang-tidy identity (CXX-010 rule 12); 60 s if unset. Tests shorten it.
+    std::optional<std::chrono::milliseconds> remote_clang_tidy_wait;
     // Jolt's version, sent to the scheduler (DIST-001).
     std::string jolt_version = "0.0.0-dev";
     // The client's environment, whose PATH finds nix-instantiate, nix-shell

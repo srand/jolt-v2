@@ -961,7 +961,17 @@ std::variant<Executor::ClangTidy, std::string> Executor::clangTidy(const dsl::Co
         return out;
     }
     std::string exe;
-    if (named && !named->clang_tidy.empty()) {
+    // On a worker, the one it reported with the toolchain (rule 12).
+    std::optional<ident::Digest> given;
+    if (clangTidyLookup_) {
+        if (auto g = clangTidyLookup_(c)) {
+            exe = g->exe;
+            given = g->identity;
+        }
+    }
+    if (!exe.empty()) {
+        // Given: not looked up.
+    } else if (named && !named->clang_tidy.empty()) {
         // The definition's (DSL-023).
         if (isRegular(named->clang_tidy)) exe = named->clang_tidy;
         else looked.push_back(std::format("the clang_tidy {} of its definition", named->clang_tidy));
@@ -987,7 +997,7 @@ std::variant<Executor::ClangTidy, std::string> Executor::clangTidy(const dsl::Co
     }
     if (exe.empty()) return none();
     const std::string real = canonical(exe);
-    auto id = identify(real.empty() ? exe : real);
+    auto id = given ? std::optional<std::variant<ident::Digest, ident::StorePathFile>>(*given) : identify(real.empty() ? exe : real);
     if (!id) return std::format("the clang-tidy {} of the toolchain \"{}\" can't be read", exe, name);
     out.exe = exe;
     out.identity = *id;
@@ -1005,6 +1015,17 @@ std::variant<Executor::ClangTidy, std::string> Executor::clangTidy(const dsl::Co
         out.mounts.push_back(res);
     }
     return out;
+}
+
+std::optional<ident::Digest> Executor::OwnClangTidy(const dsl::Config& c) {
+    auto x = toolchain(c, true);
+    const auto* t = std::get_if<Toolchain>(&x);
+    if (!t) return std::nullopt;
+    auto found = clangTidy(c, *t, nullptr);
+    const auto* ct = std::get_if<ClangTidy>(&found);
+    if (!ct) return std::nullopt;
+    if (const auto* d = std::get_if<ident::Digest>(&ct->identity)) return *d;
+    return std::nullopt;
 }
 
 int Executor::CpuLimit() const {
@@ -6082,8 +6103,10 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // A cxx.tidy job runs its toolchain's clang-tidy, whose identity its
     // fingerprint covers, and no compile's does (CXX-010 rules 8 and 9): a
     // toolchain task's, by the fingerprint of the job that produces it and
-    // its path there; otherwise the one this machine finds, which on a
-    // worker must be the one the client's fingerprint names (rule 12).
+    // its path there; with --remote, the identity the scheduler chose among
+    // the workers that report the chosen toolchain identity, never this
+    // machine's (rule 12); otherwise the one this machine finds, which on
+    // a worker is the one it reported.
     std::string tidyExe;
     std::vector<std::string> tidyMounts;
     if (tidyJob) {
@@ -6102,6 +6125,27 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             e.Bytes(req.producers.at(tt.clang_tidy->producer));
             e.String(tt.clang_tidy->text);
             id = h.Final();
+        } else if (remoteToolchain_ && !req.own_toolchain && !image && t.chosen) {
+            if (!remoteClangTidy_) {
+                res.error = std::format("{}: no clang-tidy identity was chosen for the toolchain of the configuration \"{}\"", req.name, req.config->name);
+                return res;
+            }
+            auto chosen = remoteClangTidy_(*req.config);
+            if (auto* e = std::get_if<std::string>(&chosen)) {
+                res.error = std::format("{}: {}", req.name, *e);
+                return res;
+            }
+            id = std::get<ident::Digest>(chosen);
+            res.clang_tidy = std::get<ident::Digest>(chosen);
+            // This machine's own, which runs the job if the scheduler
+            // assigns it to the client, which it does only if it has the
+            // chosen identity (DIST-001 rule 27); none is needed to
+            // fingerprint it (CXX-010-S16).
+            auto found = clangTidy(*req.config, t, nullptr);
+            if (auto* ct = std::get_if<ClangTidy>(&found)) {
+                tidyExe = ct->exe;
+                tidyMounts = std::move(ct->mounts);
+            }
         } else {
             auto found = clangTidy(*req.config, t, image.get());
             if (auto* e = std::get_if<std::string>(&found)) {
@@ -7371,6 +7415,12 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         tidyExe = slash(slash(slash(stage, "deps"), ident::Hex(req.producers.at(ct.producer))), ct.text);
         exes.push_back(tidyExe);
     } else if (tidyJob && !image) {
+        // With --remote, the client runs only the cxx.tidy jobs whose
+        // chosen clang-tidy identity its own has (CXX-010 rule 12).
+        if (tidyExe.empty()) {
+            res.error = std::format("{}: the toolchain of the configuration \"{}\" has no clang-tidy on {}", req.name, req.config->name, machineName());
+            return res;
+        }
         for (const auto& p : tidyMounts) mounts.insert(p);
         exes.push_back(tidyExe);
         if (std::string c = canonical(tidyExe); !c.empty()) exes.push_back(c);
