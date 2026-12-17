@@ -45,7 +45,7 @@ as legacy Jolt showed it, and a `-m`/`--mute` flag that hides the output window 
 - The non-terminal "running <job> (<time>)" line, for a job that has itself written nothing for an interval: 60 s by default, set by running_interval in client.conf (user; DSL-026).
 - `--mute` hides the output window and succeeded jobs' output; failed jobs' output is printed (user).
 
-## Proposed by Claude (open questions in ENGINE-006)
+## Proposed by Claude, approved by the user 2026-12-12
 
 - Window height 10 lines, or half the terminal if less; it grows to that
   as lines arrive, then scrolls.

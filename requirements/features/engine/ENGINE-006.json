@@ -3,7 +3,7 @@
   "title": "Show build progress and the output of jobs, and keep their logs",
   "type": "functional",
   "priority": "high",
-  "status": "draft",
+  "status": "approved",
   "intent": "A developer watching a terminal sees what the build is doing, including that a long job is still making progress, and every warning or error as it happens, a CI log stays readable without escape codes, and the complete output of recent builds can be read afterwards.",
   "preconditions": [
     "A build has started (ENGINE-001)."
@@ -107,10 +107,5 @@
       "integration"
     ]
   },
-  "open_questions": [
-    "Height of the output window (rule 29): 10 lines, or half the terminal's height if less, is proposed.",
-    "Each window line starts with its job's name and \": \" (rule 29) so that interleaved lines can be told apart; the window is never written anywhere, so editors don't parse it. Keep the prefix?",
-    "A finished job's lines stay in the window until they scroll out (rule 29), so they appear both there and in the block printed above it; removing them on completion would make the window jump. Keep them?",
-    "The line of rule 30 is printed on stdout and not written to jolt.log; its client.conf setting is named running_interval (DSL-026)."
-  ]
+  "open_questions": []
 }
