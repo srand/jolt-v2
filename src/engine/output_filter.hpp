@@ -2,6 +2,13 @@
 // its secrets masked (SANDBOX-007) and an msvc compile's /showIncludes lines
 // dropped (CXX-004 rule 12), text emitted as soon as it can't change
 // (ENGINE-006 rule 29).
+//
+// Both streams go through one buffer, in the order they are written, so that
+// what is held back on one stream never moves the other's text ahead of it:
+// JoinOutput(Emitted()) after Close() is Redact of all the text written,
+// interleaved as written, with the /showIncludes lines removed. Each emitted
+// byte keeps its stream; a "****" that replaces an occurrence spanning a
+// stream switch is on the stream of the occurrence's first byte.
 #pragma once
 
 #include "sandbox/sandbox.hpp"
@@ -35,13 +42,14 @@ public:
     std::vector<std::string> ShownIncludes() const;
 
 private:
-    void drain(std::string& pending, bool stderr, bool final);
+    void drain(bool final);
 
     std::vector<std::string> secrets_;
     bool msvc_;
     Emit emit_;
     mutable gopp::sync::Mutex mu_;
-    std::string pending_[2];  // per stream: stdout, stderr
+    std::string pending_;  // written, not yet emitted
+    std::string tags_;     // per byte of pending_: '1' written to stderr, '0' to stdout
     std::vector<sandbox::OutputPart> emitted_;
     std::vector<std::string> includes_;
     bool closed_ = false;

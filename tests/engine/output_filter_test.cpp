@@ -1,6 +1,7 @@
 // Tests of the filter that masks secrets and drops msvc /showIncludes lines
 // from a command's output as it is written (ENGINE-006 rule 29, SANDBOX-007,
 // CXX-004 rule 12).
+#include "engine/machine.hpp"
 #include "engine/output_filter.hpp"
 
 #include <gtest/gtest.h>
@@ -81,4 +82,70 @@ TEST(OutputFilter, CXX004_ASplitShowIncludesLineIsNeverEmitted) {
     f.Close();
     EXPECT_EQ(seen, "ok");
     EXPECT_EQ(f.ShownIncludes(), (std::vector<std::string>{"C:\\b.h"}));
+}
+
+TEST(OutputFilter, ENGINE006_ASecretEndingWhereAnotherStartsIsMasked) {
+    OutputFilter f({"abca"}, false, [](std::string_view, bool) {});
+    f.Write("token=abca", false);
+    f.Write("\n", false);
+    f.Close();
+    EXPECT_EQ(sandbox::JoinOutput(f.Emitted()), "token=****\n");
+}
+
+TEST(OutputFilter, ENGINE006_AnOccurrenceIsNeverCutByAHeldBackPrefix) {
+    OutputFilter f({"abcd", "cdz"}, false, [](std::string_view, bool) {});
+    f.Write("abcd", false);
+    f.Close();
+    EXPECT_EQ(sandbox::JoinOutput(f.Emitted()), "****");
+}
+
+TEST(OutputFilter, ENGINE006_HeldBackTextKeepsItsPlaceAmongTheStreams) {
+    OutputFilter f({"token123"}, false, [](std::string_view, bool) {});
+    f.Write("a tok", false);
+    f.Write("E\n", true);
+    f.Write("x\n", false);
+    f.Close();
+    EXPECT_EQ(sandbox::JoinOutput(f.Emitted()), "a tokE\nx\n");
+    std::vector<sandbox::OutputPart> want{{"a tok", false}, {"E\n", true}, {"x\n", false}};
+    EXPECT_EQ(f.Emitted(), want);
+}
+
+TEST(OutputFilter, ENGINE006_AnOccurrenceNeedsNoInterleavedText) {
+    OutputFilter f({"token123"}, false, [](std::string_view, bool) {});
+    f.Write("tok", false);
+    f.Write("x", true);
+    f.Write("en123\n", false);
+    f.Close();
+    EXPECT_EQ(sandbox::JoinOutput(f.Emitted()), "tokxen123\n");
+    OutputFilter g({"token123"}, false, [](std::string_view, bool) {});
+    g.Write("tok", false);
+    g.Write("en123\n", false);
+    g.Close();
+    EXPECT_EQ(sandbox::JoinOutput(g.Emitted()), "****\n");
+}
+
+TEST(OutputFilter, ENGINE006_AnyChunkingGivesWhatRedactGives) {
+    const std::vector<std::vector<std::string>> sets = {{"abca"}, {"abab"}, {"ab", "abc"}, {"abcd", "cdz"}, {"a\nb"}, {"token", "ken1"}};
+    const std::vector<std::string> texts = {"xabcabcay\n", "ababab\nabab", "abc ab abc\n", "abcdz abcd cdz", "a\nb a\nb\na", "token1 ken1 tokentoken1"};
+    for (const auto& secrets : sets) {
+        for (const auto& text : texts) {
+            const std::string want = Redact(text, secrets);
+            for (std::size_t split = 0; split <= text.size(); ++split) {
+                std::string seen;
+                OutputFilter f(secrets, false, [&](std::string_view t, bool) { seen += t; });
+                f.Write(text.substr(0, split), false);
+                // Nothing emitted so far holds an unmasked secret.
+                for (const auto& s : secrets) EXPECT_EQ(seen.find(s), std::string::npos) << text << " split " << split;
+                f.Write(text.substr(split), false);
+                f.Close();
+                EXPECT_EQ(sandbox::JoinOutput(f.Emitted()), want) << text << " split " << split;
+                EXPECT_EQ(seen, want);
+            }
+            std::string seen;
+            OutputFilter f(secrets, false, [&](std::string_view t, bool) { seen += t; });
+            for (char c : text) f.Write(std::string_view(&c, 1), false);
+            f.Close();
+            EXPECT_EQ(seen, want) << text << " byte by byte";
+        }
+    }
 }

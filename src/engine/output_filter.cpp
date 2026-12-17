@@ -1,7 +1,6 @@
 #include "engine/output_filter.hpp"
 
 #include "cxx/primitives.hpp"
-#include "engine/machine.hpp"
 
 #include <algorithm>
 #include <mutex>
@@ -17,56 +16,103 @@ OutputFilter::OutputFilter(std::vector<std::string> secrets, bool msvc_compile, 
     for (auto& s : secrets) {
         if (!s.empty()) secrets_.push_back(std::move(s));
     }
+    // Longest first, as Redact replaces them.
+    std::sort(secrets_.begin(), secrets_.end(), [](const std::string& a, const std::string& b) { return a.size() > b.size(); });
 }
 
-void OutputFilter::drain(std::string& pending, bool stderr, bool final) {
-    std::size_t cut = pending.size();
+void OutputFilter::drain(bool final) {
+    const std::string_view all = pending_;
+    std::size_t cut = all.size();
     if (!final) {
         // From where a suffix could still become a secret.
         for (const auto& s : secrets_) {
-            std::size_t longest = std::min(s.size() - 1, pending.size());
-            for (std::size_t n = longest; n > 0; --n) {
-                if (pending.size() - n >= cut) break;
-                if (std::string_view(pending).substr(pending.size() - n) == std::string_view(s).substr(0, n)) {
-                    cut = pending.size() - n;
+            for (std::size_t n = std::min(s.size() - 1, all.size()); n > 0; --n) {
+                if (all.size() - n < cut && all.substr(all.size() - n) == std::string_view(s).substr(0, n)) {
+                    cut = all.size() - n;
                     break;
                 }
             }
         }
-        // Or an unterminated line that is, or could still become, a /showIncludes line.
-        if (msvc_) {
-            std::size_t nl = pending.rfind('\n');
-            std::size_t start = nl == std::string::npos ? 0 : nl + 1;
-            std::string_view line = std::string_view(pending).substr(start);
-            if (line.starts_with(showIncludesNote) || showIncludesNote.starts_with(line)) cut = std::min(cut, start);
+        // Then until stable: not inside an occurrence of a secret, nor inside
+        // a /showIncludes line (or the start of one that is still being written).
+        for (bool moved = true; moved && cut > 0;) {
+            moved = false;
+            for (const auto& s : secrets_) {
+                for (std::size_t a = all.find(s); a != std::string_view::npos && a < cut; a = all.find(s, a + 1)) {
+                    if (a + s.size() > cut) {
+                        cut = a;
+                        moved = true;
+                    }
+                }
+            }
+            if (msvc_ && cut > 0 && all[cut - 1] != '\n') {
+                std::size_t start = all.rfind('\n', cut - 1);
+                start = start == std::string_view::npos ? 0 : start + 1;
+                std::size_t nl = all.find('\n', start);
+                std::string_view line = all.substr(start, nl == std::string_view::npos ? std::string_view::npos : nl - start);
+                if (line.starts_with(showIncludesNote) || (nl == std::string_view::npos && showIncludesNote.starts_with(line))) {
+                    cut = start;
+                    moved = true;
+                }
+            }
         }
     }
     if (cut == 0) return;
-    std::string text = Redact(pending.substr(0, cut), secrets_);
-    pending.erase(0, cut);
-    if (msvc_) {
-        auto taken = cxx::TakeShowIncludes(text);
-        includes_.insert(includes_.end(), taken.begin(), taken.end());
+    std::string text = pending_.substr(0, cut);
+    std::string tags = tags_.substr(0, cut);
+    pending_.erase(0, cut);
+    tags_.erase(0, cut);
+    // Redact's masking, longest secret first, keeping each byte's stream.
+    for (const auto& v : secrets_) {
+        for (std::size_t at = 0; (at = text.find(v, at)) != std::string::npos;) {
+            char tag = tags[at];
+            text.replace(at, v.size(), "****");
+            tags.replace(at, v.size(), 4, tag);
+            at += 4;
+        }
     }
-    if (text.empty()) return;
-    sandbox::AppendOutput(emitted_, text, stderr);
-    emit_(text, stderr);
+    if (msvc_) {
+        std::string kept, kept_tags;
+        for (std::size_t at = 0; at < text.size();) {
+            std::size_t nl = text.find('\n', at);
+            std::size_t end = nl == std::string::npos ? text.size() : nl + 1;
+            std::string line = text.substr(at, end - at);
+            auto taken = cxx::TakeShowIncludes(line);
+            if (taken.empty() && !line.empty()) {
+                kept += line;
+                kept_tags.append(tags, at, end - at);
+            } else {
+                includes_.insert(includes_.end(), taken.begin(), taken.end());
+            }
+            at = end;
+        }
+        text = std::move(kept);
+        tags = std::move(kept_tags);
+    }
+    for (std::size_t at = 0; at < text.size();) {
+        std::size_t end = at;
+        while (end < text.size() && tags[end] == tags[at]) ++end;
+        std::string_view run = std::string_view(text).substr(at, end - at);
+        bool err = tags[at] == '1';
+        sandbox::AppendOutput(emitted_, run, err);
+        emit_(run, err);
+        at = end;
+    }
 }
 
 void OutputFilter::Write(std::string_view data, bool stderr) {
     std::lock_guard lock(mu_);
     if (closed_) return;
-    auto& pending = pending_[stderr ? 1 : 0];
-    pending.append(data);
-    drain(pending, stderr, false);
+    pending_.append(data);
+    tags_.append(data.size(), stderr ? '1' : '0');
+    drain(false);
 }
 
 void OutputFilter::Close() {
     std::lock_guard lock(mu_);
     if (closed_) return;
     closed_ = true;
-    drain(pending_[0], false, true);
-    drain(pending_[1], true, true);
+    drain(true);
 }
 
 std::vector<sandbox::OutputPart> OutputFilter::Emitted() const {
