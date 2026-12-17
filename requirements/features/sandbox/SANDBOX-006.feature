@@ -38,3 +38,9 @@ Feature: Grant a rule's jobs a named device with use caps.device.<name>
     And the task "many" has 6 jobs of 1 CPU each that don't depend on each other
     When the user runs "jolt build many"
     Then at most 2 of its jobs run at the same time
+
+  @SANDBOX-006-S06
+  Scenario: On Windows, a devices block in the machine file is an error
+    Given a client on Windows whose machine file has "devices { probe = \"COM3\" }" on line 3
+    When the user runs "jolt build app"
+    Then the build fails before it starts, with an error naming the machine file and line 3 and saying Windows machines offer no devices

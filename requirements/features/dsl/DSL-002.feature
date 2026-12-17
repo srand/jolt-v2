@@ -95,3 +95,9 @@ Feature: Check types during evaluation
       | out/pkg.d/   | stem   | "pkg"                        |
       | out/pkg.d/   | ext    | ".d"                         |
       | out/pkg.d/   | dir    | "out" of the job's output    |
+
+  @DSL-002-S12
+  Scenario: On Windows, the paths in a job's command are /-separated
+    Given a workspace "C:\ws" with a task "gen" whose job runs ["${host.printargs}", "${out}/a.txt", src] with src = "data/in.txt", printargs being a host program that prints its arguments
+    When the user runs "jolt build gen" in "C:\ws" on Windows
+    Then the command's first argument starts with "C:/" and ends with "/a.txt", its second argument is "C:/ws/data/in.txt", and neither holds a "\"

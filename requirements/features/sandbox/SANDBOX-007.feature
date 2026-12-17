@@ -37,3 +37,10 @@ Feature: Give a rule's jobs a named secret with use caps.secret.<name>
     Given worker "w1" has signing_key in its secrets directory and worker "w2" doesn't
     When the user runs "jolt build --remote app.signed"
     Then the job of rule.sign.binary is assigned to "w1", and the secret's value never reaches the scheduler or the client
+
+  @SANDBOX-007-S06
+  Scenario: On Windows, a secret file that the Users group can read is refused
+    Given a client on Windows whose machine file sets secrets_dir to "C:\jolt\secrets", and the file "C:\jolt\secrets\deploy_key" whose ACL grants BUILTIN\Users read access
+    And a task "pub" whose rule uses caps.secret.deploy_key
+    When the user runs "jolt build pub"
+    Then the build fails before it starts, with an error naming "C:\jolt\secrets\deploy_key" and "BUILTIN\Users" and saying to remove that entry with icacls

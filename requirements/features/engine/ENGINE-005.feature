@@ -220,3 +220,12 @@ Feature: Run jobs on the client's machine unless the build is sent to the cluste
     When the user runs "jolt build --remote lib" in "ws"
     Then no compile job of "lib" runs on the client's machine
     And the client takes no slot from the jobserver for a compile job of "lib"
+
+  @ENGINE-005-S31
+  Scenario: On Windows, a build started by make takes its slots from make's semaphore
+    Given GNU make on Windows started "jolt build app" with -j3, so that MAKEFLAGS holds "--jobserver-auth=gmake_semaphore_4242" and make's semaphore has 2 free counts
+    And app has 4 independent jobs that each execute commands and need 1 CPU
+    When the build runs
+    Then at most 3 of the jobs run at once: one on jolt's implicit slot and two on counts taken from the semaphore
+    And no job's environment holds MAKEFLAGS
+    And when the build ends the semaphore has 2 free counts again

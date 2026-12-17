@@ -30,7 +30,8 @@
     "Staging a job locally puts its declared inputs and the dependency artifacts it reads into its sandbox (vision item 10). A dependency artifact that is in the shared cache but not the local cache is first fetched into the local cache. A fetch that fails returns the job to ready (ENGINE-003).",
     "When a job that executes commands succeeds, its artifact is stored in the local cache under its fingerprint, so a later build's lookup hits locally (ENGINE-004).",
     "A job that executes commands on the client's machine takes its CPUs (under the CPU limit, -j or the jobserver) before its staging directory is created (CACHE-001) and its inputs and dependency artifacts are placed in it, so that of its jobs that execute commands a build has staging directories only for those that hold their CPUs: with a CPU limit of 1, one at a time. A job that waits for a device (SANDBOX-006) waits for it before it takes its CPUs. While the job waits for its CPUs it is ready, and the wait isn't part of its staging time (ENGINE-003, ENGINE-006). Jobs that take no CPUs, such as http, git and the other built-in jobs that only fetch or assemble (DOWNLOAD-001 rule 19), are staged as soon as they start.",
-    "With --remote, a client that uses a jobserver (--jobserver, or the one MAKEFLAGS names, rules 9 to 11) takes no jobs from the cluster (DIST-001): it serves the parallelism of the make or ninja that started it, and runs only the jobs it runs with --remote-only (DIST-007), jobs that create jobs and the jobs of local tasks (DIST-006). Jobs that run on workers don't get the jobserver and take no slots (rule 11)."
+    "With --remote, a client that uses a jobserver (--jobserver, or the one MAKEFLAGS names, rules 9 to 11) takes no jobs from the cluster (DIST-001): it serves the parallelism of the make or ninja that started it, and runs only the jobs it runs with --remote-only (DIST-007), jobs that create jobs and the jobs of local tasks (DIST-006). Jobs that run on workers don't get the jobserver and take no slots (rule 11).",
+    "Platform exception, Windows: the jobserver is a named semaphore, as GNU make's is on Windows. --jobserver <name> names the semaphore, and without --jobserver jolt uses the one MAKEFLAGS names with --jobserver-auth=<name> (a value without the fifo: prefix). A slot is a count of the semaphore, taken by waiting on it and given back by releasing it once; rule 10 applies as it is. A name that no semaphore has, given with --jobserver, is a usage error naming the option and the name, exit code 2 (rule 12); one from MAKEFLAGS is ignored with a warning (rule 9). Jobs don't get the jobserver on Windows: their sandbox (an AppContainer, SANDBOX-002 rule 14) has its own namespace of named objects, in which the semaphore's name finds nothing, so a job gets no MAKEFLAGS for it and make or ninja inside the job runs on the job's own CPUs (${cpus}, DSL-014). This replaces rule 11 on Windows."
   ],
   "invariants": [
     "CACHE-INV-001",
@@ -66,7 +67,8 @@
     "ENGINE-005-S27",
     "ENGINE-005-S28",
     "ENGINE-005-S29",
-    "ENGINE-005-S30"
+    "ENGINE-005-S30",
+    "ENGINE-005-S31"
   ],
   "contracts": [],
   "decisions": [
