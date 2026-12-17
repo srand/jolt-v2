@@ -91,6 +91,10 @@ struct SessionOptions {
     // Called before a lookup computes a declared job's fingerprint, with
     // the job's name; for tests, which delay it.
     std::function<void(const std::string&)> before_lookup;
+    // Called when a task instance has failed and the jobs waiting for it
+    // can see that, before its instantiate job returns, with the
+    // instance's name; for tests, which delay it.
+    std::function<void(const std::string&)> after_instance_failed;
     // Where ENGINE-006's lines and job output go; nowhere if empty. Called
     // from the build's fibers, one call at a time.
     std::function<void(const std::string&)> print;

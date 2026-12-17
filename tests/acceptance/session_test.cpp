@@ -291,6 +291,36 @@ TEST_F(SessionTest, ENGINE003_S19_AFailureLetsRunningParseJobsFinishAndReportThe
     }
 }
 
+// ENGINE-003 rule 12 with rule 14: the job whose error fails the build is
+// reported with it, even when a job waiting for its task instance fails
+// first because of it and that failure stops the build. Deterministic: lib's
+// instantiate job goes on returning only once the build counts a failed
+// job, so that app's job, which waits for lib, has failed by then unless
+// lib's has.
+TEST_F(SessionTest, ENGINE003_TheJobWhoseErrorFailsTheBuildIsReportedWithItBeforeTheJobsWaitingForIt) {
+    write("lib/jolt.build", "task lib {\n  use rule.no_such_rule\n}\n");
+    write("app/jolt.build", "task app {\n  requires = [lib]\n}\n");
+    std::atomic<bool> failed{false}, waited{false};
+    SessionOptions o;
+    o.cwd = ws;
+    o.requests = {"app"};
+    o.run_jobs = false;
+    o.cache_dir = Join(Dir(ws), "cache");
+    o.status = [&](const BuildStatus& s) {
+        if (s.failed > 0) failed = true;
+    };
+    o.after_instance_failed = [&](const std::string& name) {
+        if (name != "lib@linux-amd64-gcc") return;
+        for (int k = 0; k < 10000 && !failed.load(); ++k) gopp::time::Sleep(gopp::time::Millisecond);
+        waited = failed.load();
+    };
+    auto r = RunSession(o);
+    EXPECT_TRUE(waited) << "the build never counted a failed job";
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("lib/jolt.build:2:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("rule.no_such_rule"), std::string::npos) << errors(r);
+}
+
 // ---- DSL-004
 
 class DSL004Test : public SessionTest {

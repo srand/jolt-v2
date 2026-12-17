@@ -480,3 +480,55 @@ TEST(ENGINE003, AfterAFailureAJobThatRunsAfterAStopKeepsRunning) {
     EXPECT_EQ(stateOf(b, "b/jolt.build"), State::failed);
     EXPECT_EQ(r.failed_jobs, 2u);
 }
+
+// ENGINE-003 rules 12 and 14: a job that lets other jobs see its failure
+// before it returns, as an instantiate job does its task instance's, fails
+// with JobContext::Fail first, so that the failure of a job that saw it, and
+// the stop that causes, can't cancel it and lose its error. Deterministic:
+// lib returns only once app, waiting for it, has returned its own error.
+TEST(ENGINE003, AJobThatFailsBeforeItReturnsIsReportedWithItsError) {
+    std::atomic<bool> libFailed{false}, appReturned{false}, failedNow{false};
+    std::atomic<int> libFinished{0};
+    Build b(Options{.keep_going = false, .on_stop = {}, .on_finish = [&](const JobInfo& j, auto) {
+                        if (j.name == "lib/instantiate") ++libFinished;
+                    }});
+    b.Add(job("lib/instantiate", [&](JobContext& ctx) {
+        failedNow = ctx.Fail("lib/jolt.build:2:3: no rule named rule.gen");
+        libFailed = true;
+        while (!appReturned.load()) sleepMs(1);
+        return JobError{"ignored"};
+    }));
+    b.Add(job("app/instantiate", [&](JobContext&) {
+        while (!libFailed.load()) sleepMs(1);
+        appReturned = true;
+        return JobError{"the dependency lib failed"};
+    }));
+    Report r = b.Run();
+    EXPECT_TRUE(failedNow);
+    EXPECT_EQ(libFinished.load(), 1);
+    ASSERT_EQ(r.failed.size(), 1u);
+    EXPECT_EQ(r.failed[0].name, "lib/instantiate");
+    EXPECT_EQ(r.failed[0].error, "lib/jolt.build:2:3: no rule named rule.gen");
+    // The stop lib's failure caused cancelled app, which hadn't committed.
+    EXPECT_EQ(stateOf(b, "app/instantiate"), State::cancelled);
+}
+
+TEST(ENGINE003, FailIsIgnoredForAJobTheStopCancelled) {
+    std::atomic<bool> running{false}, stopped{false}, failedNow{true};
+    Build b(Options{.keep_going = false, .on_stop = [&] { stopped = true; }, .on_finish = {}});
+    b.Add(job("lookup", [&](JobContext& ctx) {
+        running = true;
+        while (!stopped.load()) sleepMs(1);
+        failedNow = ctx.Fail("too late");
+        return JobError{};
+    }));
+    b.Add(job("compile", [&](JobContext&) {
+        while (!running.load()) sleepMs(1);
+        return JobError{"a.cpp:3: expected ';'"};
+    }));
+    Report r = b.Run();
+    EXPECT_FALSE(failedNow);
+    EXPECT_EQ(stateOf(b, "lookup"), State::cancelled);
+    ASSERT_EQ(r.failed.size(), 1u);
+    EXPECT_EQ(r.failed[0].name, "compile");
+}

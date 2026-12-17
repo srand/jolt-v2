@@ -47,6 +47,15 @@ public:
     // rule 14): it stops what it is doing. At once if that already
     // happened. Replaces an earlier one.
     void OnStop(std::function<void()> stop);
+    // Ends this running job as failed with error now, before it returns:
+    // for a job that lets other jobs see its failure before it returns, as
+    // an instantiate job does its task instance's, so that a failure of
+    // theirs, and the stop it causes, can't cancel it first and lose the
+    // error that failed the build (ENGINE-003 rules 12 and 14). Stops the
+    // build as returning error would. What the job returns afterwards is
+    // ignored. False if it had already ended: the build stopped and
+    // cancelled it.
+    bool Fail(std::string error);
 
 private:
     Build& build_;
@@ -175,6 +184,7 @@ private:
     void handOver(JobId from, JobId to);
     JobId targetLocked(JobId id) const;  // a succeeded job's hand-over target, followed to the end
     void finish(JobId id, JobError err);
+    bool settle(JobId id, JobError err);
     bool finishLocked(JobId id, JobError err);
     void cancelLocked(JobId id);
     void stopLocked();

@@ -5243,14 +5243,23 @@ private:
     JobError instantiate(JobContext& ctx, const dsl::TaskDef& def, const dsl::BoundParams& params, const dsl::Config& cfg,
                          const std::string& name) {
         JobError err = instantiateOrFail(ctx, def, params, cfg, name);
-        std::lock_guard lock(mu_);
-        auto& inst = instances_.at(name);
-        if (err) {
-            inst.state = Instance::State::failed;
-            settledLocked(inst);
+        // The build has this job's error before the jobs waiting for the
+        // instance see that it failed: their failure, and the stop it
+        // causes, would otherwise cancel this job and lose the error that
+        // failed the build (ENGINE-003 rules 12 and 14). Not under mu_: the
+        // stop calls buildStopped.
+        if (err) ctx.Fail(*err);
+        {
+            std::lock_guard lock(mu_);
+            auto& inst = instances_.at(name);
+            if (err) {
+                inst.state = Instance::State::failed;
+                settledLocked(inst);
+            }
+            --unsettled_;  // resolve counted it
+            changed_.Broadcast();
         }
-        --unsettled_;  // resolve counted it
-        changed_.Broadcast();
+        if (err && opts_.after_instance_failed) opts_.after_instance_failed(name);
         return err;
     }
 

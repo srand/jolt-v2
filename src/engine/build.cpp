@@ -48,6 +48,8 @@ void JobContext::OnStop(std::function<void()> stop) {
     if (stop) stop();
 }
 
+bool JobContext::Fail(std::string error) { return build_.settle(self_, std::move(error)); }
+
 void Build::handOver(JobId from, JobId to) {
     std::lock_guard lock(mu_);
     jobs_.at(from)->handover = to;
@@ -167,27 +169,7 @@ void Build::stopped() {
 }
 
 void Build::finish(JobId id, JobError err) {
-    bool ended;  // already, when the build stopped (stopLocked)
-    {
-        std::lock_guard lock(mu_);
-        ended = IsFinal(jobs_[id]->info.state);
-    }
-    bool stopping = !ended && finishLocked(id, std::move(err));
-    if (ended) {
-        std::lock_guard lock(mu_);
-        jobs_[id]->on_stop = nullptr;
-        startReadyLocked();
-    }
-    if (opts_.on_finish && !ended) {
-        JobInfo info;
-        {
-            std::lock_guard lock(mu_);
-            info = jobs_[id]->info;
-        }
-        opts_.on_finish(info, std::chrono::steady_clock::now() - info.start_time);
-    }
-    if (stopping) stopped();
-    if (stopping && opts_.on_stop) opts_.on_stop();
+    settle(id, std::move(err));
     // Only now may Run return: the build's owner goes away then, and its
     // callbacks have run.
     std::lock_guard lock(mu_);
@@ -195,9 +177,32 @@ void Build::finish(JobId id, JobError err) {
     changed_.Broadcast();
 }
 
-// Whether this made the build stop.
+// Ends a running job with its result, unless it has ended already: the
+// stop cancelled it (stopLocked), or it failed early (JobContext::Fail),
+// and the result is ignored. Whether this ended it.
+bool Build::settle(JobId id, JobError err) {
+    bool stopping;
+    JobInfo info;
+    {
+        std::lock_guard lock(mu_);
+        Job& job = *jobs_[id];
+        if (IsFinal(job.info.state)) {
+            job.on_stop = nullptr;
+            startReadyLocked();
+            return false;
+        }
+        stopping = finishLocked(id, std::move(err));
+        job.on_stop = nullptr;
+        info = job.info;
+    }
+    if (opts_.on_finish) opts_.on_finish(info, std::chrono::steady_clock::now() - info.start_time);
+    if (stopping) stopped();
+    if (stopping && opts_.on_stop) opts_.on_stop();
+    return true;
+}
+
+// Whether this made the build stop. Called with mu_ held.
 bool Build::finishLocked(JobId id, JobError err) {
-    std::lock_guard lock(mu_);
     bool wasStopped = stopped_;
     Job& job = *jobs_[id];
     job.info.finished = ++seq_;

@@ -266,6 +266,12 @@ requirements:
   # creating job that never ran end promptly when the build stops.
   # Not stopped by the second interrupt: the steps before the build starts
   # (nix.prepare), after which every job is cancelled.
+  # Rules 12 and 14: an instantiate job that fails lets the jobs waiting for
+  # its task instance see that before it returns; it fails in the build
+  # first (JobContext::Fail), so that their failure, and the stop it causes,
+  # can't cancel it and lose its error (tested deterministically in the job
+  # graph and, holding the failed instance's job in after_instance_failed
+  # until the status counts a failed job, in the session).
   - id: ENGINE-003
     implementation:
       - src/engine/build.hpp
@@ -303,6 +309,8 @@ requirements:
         ref: tests/engine/build_test.cpp#ENGINE003.S19_AFailureLetsRunningParseJobsFinishAndReportTheirErrors
       - kind: acceptance
         ref: tests/acceptance/session_test.cpp#SessionTest.ENGINE003_S19_AFailureLetsRunningParseJobsFinishAndReportTheirErrors
+      - kind: acceptance
+        ref: tests/acceptance/session_test.cpp#SessionTest.ENGINE003_TheJobWhoseErrorFailsTheBuildIsReportedWithItBeforeTheJobsWaitingForIt
       - kind: acceptance
         ref: tests/acceptance/interrupt_test.cpp#InterruptTest
       - kind: acceptance
