@@ -149,7 +149,15 @@ public:
     // first runs on a worker (ENGINE-006's job line counts from then).
     // client_only: it reads an artifact only the client's local cache holds
     // (DIST-001 rule 33), which a resubmit says (ClusterJob.client_only).
-    std::uint64_t Submit(gopp::ptr<pb::JobDescription> description, bool inputs_ready, std::function<void()> running = {}, bool client_only = false);
+    // output is called with each JobOutput of the job's current attempt,
+    // in order, as it arrives (ENGINE-006 rule 29): its data, whether it is
+    // stderr, and the workspace directory of the attempt on its worker
+    // (empty before it runs). It is called outside the client's lock, and
+    // never for an attempt that was replaced; RemoteResult::output keeps
+    // the current attempt's output as before.
+    using OutputFn = std::function<void(std::string_view data, bool to_stderr, const std::string& workspace_dir)>;
+    std::uint64_t Submit(gopp::ptr<pb::JobDescription> description, bool inputs_ready, std::function<void()> running = {}, bool client_only = false,
+                         OutputFn output = {});
     // Every workspace object of the job's input tree is pushed (DIST-001).
     void InputsReady(std::uint64_t job);
     // Waits until the job is final, or assigned to the client

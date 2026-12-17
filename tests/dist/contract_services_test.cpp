@@ -1313,6 +1313,88 @@ TEST(ContractDIST004, AJobLargerThanTheLimitFailsWithoutBeingSent) {
     EXPECT_TRUE(c.waitFor([&](Scheduler& s) { return !s.StateOf(b, id).has_value(); }));
 }
 
+// ENGINE-006 rules 16 and 29: the client calls the job's output callback
+// with each JobOutput of the job's current attempt, in order, with its
+// stream and its workspace directory; what a retried attempt wrote before
+// it was returned isn't in the result.
+TEST(ContractENGINE006, ARetriedAttemptsOutputIsntInTheFinalOutput) {
+    Cluster c;
+    WorkerCall w(c);
+    w.connect(registration("w1"));
+    RemoteOptions o;
+    o.url = "https://" + c.addr;
+    o.ca_pem = testcert::localhostCert;
+    o.token = std::string(ciToken);
+    o.build_id = jolt::cache::NewBuildId();
+    o.fingerprint_format_version = jolt::ident::FormatVersion;
+    o.jolt_version = "0.1.0";
+    o.answer_timeout = 2s;
+    auto opened = RemoteBuild::Open(o);
+    ASSERT_TRUE(std::holds_alternative<std::unique_ptr<RemoteBuild>>(opened)) << std::get<std::string>(opened);
+    auto rb = std::move(std::get<std::unique_ptr<RemoteBuild>>(opened));
+
+    struct Got {
+        std::string data;
+        bool err;
+        std::string dir;
+        bool operator==(const Got&) const = default;
+    };
+    gopp::sync::Mutex mu;
+    std::vector<Got> got;
+    auto id = rb->Submit(clusterJob(0)->Description, true, {}, false, [&](std::string_view data, bool err, const std::string& dir) {
+        std::lock_guard g(mu);
+        got.push_back({std::string(data), err, dir});
+    });
+    auto count = [&] {
+        std::lock_guard g(mu);
+        return got.size();
+    };
+    auto running = [&](const pb::Assign& a, const std::string& dir) {
+        pb::WorkerEvent e;
+        e.Running = make_ptr<pb::AttemptRunning>();
+        e.Running->Attempt = a.Attempt;
+        e.Running->Command = make_ptr<pb::CommandDetail>();
+        e.Running->Command->WorkspaceDir = dir;
+        EXPECT_FALSE(w.send(e));
+    };
+    auto output = [&](const pb::Assign& a, const std::string& data, bool err) {
+        pb::WorkerEvent e;
+        e.Output = make_ptr<pb::AttemptOutput>();
+        e.Output->Attempt = a.Attempt;
+        e.Output->Data = bytes(data);
+        e.Output->Stderr = err;
+        EXPECT_FALSE(w.send(e));
+    };
+    auto first = w.assigned(1);
+    ASSERT_EQ(first.size(), 1u);
+    running(first[0], "/w/one");
+    output(first[0], "lost\n", false);
+    ASSERT_TRUE(eventually([&] { return count() == 1; }));
+    pb::WorkerEvent back;
+    back.Returned = make_ptr<pb::AttemptReturned>();
+    back.Returned->Attempt = first[0].Attempt;
+    back.Returned->Cause = "the worker lost it";
+    ASSERT_FALSE(w.send(back));
+    auto second = w.assigned(1);
+    ASSERT_EQ(second.size(), 1u);
+    EXPECT_NE(second[0].Attempt->Attempt, first[0].Attempt->Attempt);
+    running(second[0], "/w/two");
+    output(second[0], "kept\n", false);
+    output(second[0], "warn\n", true);
+    ASSERT_TRUE(eventually([&] { return count() == 3; }));
+    pb::WorkerEvent r;
+    r.Result = make_ptr<pb::AttemptResult>();
+    r.Result->Attempt = second[0].Attempt;
+    r.Result->State = pb::JobState::FAILED;
+    r.Result->Error = "x failed";
+    ASSERT_FALSE(w.send(r));
+    RemoteResult res = rb->Wait(id);
+    EXPECT_EQ(res.state, pb::JobState::FAILED);
+    EXPECT_EQ(res.output, (std::vector<jolt::sandbox::OutputPart>{{"kept\n", false}, {"warn\n", true}}));
+    std::lock_guard g(mu);
+    EXPECT_EQ(got, (std::vector<Got>{{"lost\n", false, "/w/one"}, {"kept\n", false, "/w/two"}, {"warn\n", true, "/w/two"}}));
+}
+
 // ---------------------------------------------------------------------------
 // DIST-005 rule 23: derivations and input sources over the message limit
 // travel in batches after the open, and from the scheduler to a worker in

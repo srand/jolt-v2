@@ -23,10 +23,12 @@
 
 #include <gopp/chan.hpp>
 #include <gopp/io.hpp>
+#include <gopp/sync.hpp>
 
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <variant>
@@ -83,6 +85,42 @@ struct WorkerOptions {
 // job, both identities and the environment (DIST-005).
 std::string NixToolchainMismatch(const std::string& job, const ident::Digest& wanted, const ident::Digest& environment,
                                  const std::vector<WorkerToolchain>& found);
+
+// Hands a job's output on while it runs, in few events (ENGINE-006 rules 16
+// and 29): Write only appends, so that it never blocks the sandbox that
+// calls it; a fiber sends what is pending every `every`, or at once when
+// `max` bytes are pending, each part with its stream and in the order it
+// was written. Flush sends the rest in the caller's fiber; Stop ends the
+// fiber and sends nothing more, which a cancelled attempt calls before it
+// finishes. send is never called concurrently.
+class OutputBatcher {
+public:
+    explicit OutputBatcher(std::function<void(std::string, bool)> send, std::chrono::milliseconds every = std::chrono::milliseconds(100),
+                           std::size_t max = 64 * 1024);
+    OutputBatcher(const OutputBatcher&) = delete;
+    OutputBatcher& operator=(const OutputBatcher&) = delete;
+    ~OutputBatcher();
+
+    void Write(std::string_view data, bool to_stderr);
+    void Flush();
+    void Stop();
+    // How many bytes were written so far.
+    std::size_t Written();
+
+private:
+    void flushPending();
+
+    std::function<void(std::string, bool)> send_;
+    std::chrono::milliseconds every_;
+    std::size_t max_;
+    gopp::sync::Mutex mu_;      // pending_, size_, written_, stopped_
+    gopp::sync::Mutex sendMu_;  // one send at a time, in order
+    std::vector<std::pair<std::string, bool>> pending_;
+    std::size_t size_ = 0, written_ = 0;
+    bool stopped_ = false;
+    gopp::chan<bool> stop_, wake_;
+    gopp::sync::WaitGroup fiber_;
+};
 
 // The principles.md backoff.
 std::vector<std::chrono::milliseconds> DefaultBackoff();

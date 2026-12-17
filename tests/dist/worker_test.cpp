@@ -15,6 +15,7 @@
 #include "dist/serve.hpp"
 #include "dist/tree.hpp"
 #include "dist/wire.hpp"
+#include "dist/worker.hpp"
 #include "dist/worker_config.hpp"
 #include "dist/worker_job.hpp"
 #include "dist/worker_toolchains.hpp"
@@ -705,6 +706,94 @@ TEST_F(WorkerTest, ENGINE006_S37_AWorkerSendsTheCommandsStdoutAndStderrApart) {
     ASSERT_TRUE(f);
     EXPECT_EQ(f->State, pb::JobState::SUCCEEDED) << std::string(f->Error.view());
     EXPECT_EQ(c.outputParts(1), (std::vector<jolt::sandbox::OutputPart>{{"done\n", false}, {"warning: deprecated\n", true}}));
+}
+
+// What a command writes reaches the build's client while it runs, and
+// what the client prints after the job ends is the same as before
+// (ENGINE-006 rules 16 and 29).
+TEST_F(WorkerTest, ENGINE006_S42_AWorkersOutputReachesTheClientWhileTheJobRuns) {
+    identify();
+    startScheduler();
+    jolt::cli::WorkerCliOptions o;
+    o.path = "";
+    startWorker(gccToolchain() + "  id = \"w1\"\n", o);
+    ASSERT_TRUE(eventually([&] { return schedLog.has("worker w1 registered"); })) << schedLog.str();
+
+    BuildClient c(schedAddr, ciToken);
+    c.open(buildId('l'));
+    ASSERT_FALSE(c.identity().empty());
+    write("lib/in.txt", "in\n");
+    auto job = describe("lib job out.txt", {"lib/in.txt"}, {txt("jolttest"), txt("__jolt-test"), txt("drip"), txt("2000"), txt("step 1 of 3"), txt("done")}, {});
+    c.submit(1, job.desc);
+    ASSERT_TRUE(eventually([&] { return c.output(1) == "step 1 of 3\n"; }, 20s)) << c.output(1);
+    EXPECT_FALSE(c.finished(1, 0ms)) << "the first line must come before the job is done";
+    auto f = c.finished(1);
+    ASSERT_TRUE(f);
+    EXPECT_EQ(f->State, pb::JobState::SUCCEEDED) << std::string(f->Error.view());
+    EXPECT_EQ(c.outputParts(1), (std::vector<jolt::sandbox::OutputPart>{{"step 1 of 3\ndone\n", false}}));
+}
+
+TEST_F(WorkerTest, ENGINE006_StderrIsMarkedOnTheWayToTheClient) {
+    identify();
+    startScheduler();
+    jolt::cli::WorkerCliOptions o;
+    o.path = "";
+    startWorker(gccToolchain() + "  id = \"w1\"\n", o);
+    ASSERT_TRUE(eventually([&] { return schedLog.has("worker w1 registered"); })) << schedLog.str();
+
+    BuildClient c(schedAddr, ciToken);
+    c.open(buildId('m'));
+    ASSERT_FALSE(c.identity().empty());
+    write("lib/in.txt", "in\n");
+    auto job = describe("lib job out.txt", {"lib/in.txt"}, {txt("jolttest"), txt("__jolt-test"), txt("drip"), txt("0"), txt("err:warn")}, {});
+    c.submit(1, job.desc);
+    auto f = c.finished(1);
+    ASSERT_TRUE(f);
+    EXPECT_EQ(f->State, pb::JobState::SUCCEEDED) << std::string(f->Error.view());
+    EXPECT_EQ(c.outputParts(1), (std::vector<jolt::sandbox::OutputPart>{{"warn\n", true}}));
+}
+
+// 2000 lines in a second go out in a dozen events at most, unchanged.
+TEST(Worker, ENGINE006_AWorkerBatchesOutputEvents) {
+    gopp::sync::Mutex mu;
+    std::vector<std::pair<std::string, bool>> events;
+    std::string all, expected;
+    {
+        jolt::dist::OutputBatcher b([&](std::string data, bool err) {
+            std::lock_guard g(mu);
+            all += data;
+            events.emplace_back(std::move(data), err);
+        });
+        for (int k = 0; k < 2000; ++k) {
+            std::string line = std::format("line {}\n", k);
+            expected += line;
+            b.Write(line, false);
+            if (k % 200 == 199) gopp::time::Sleep(95ms);  // 2000 lines in about a second
+        }
+        b.Flush();
+        b.Stop();
+    }
+    std::lock_guard g(mu);
+    EXPECT_EQ(all, expected);
+    EXPECT_LE(events.size(), 12u);
+    for (const auto& e : events) EXPECT_FALSE(e.second);
+}
+
+// Stderr and stdout keep their order and their streams, and a batcher that
+// was stopped sends nothing more.
+TEST(Worker, ENGINE006_ABatcherKeepsStreamsApartAndSendsNothingAfterStop) {
+    std::vector<std::pair<std::string, bool>> events;
+    jolt::dist::OutputBatcher b([&](std::string data, bool err) { events.emplace_back(std::move(data), err); }, 10s);
+    b.Write("a", false);
+    b.Write("b", false);
+    b.Write("c", true);
+    b.Write("d", false);
+    b.Flush();
+    EXPECT_EQ(events, (std::vector<std::pair<std::string, bool>>{{"ab", false}, {"c", true}, {"d", false}}));
+    b.Write("e", false);
+    b.Stop();
+    b.Flush();
+    EXPECT_EQ(events.size(), 3u);
 }
 
 // A job whose description claims an influence the worker doesn't stage

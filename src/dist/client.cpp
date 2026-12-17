@@ -124,6 +124,7 @@ struct RemoteBuild::State : std::enable_shared_from_this<State> {
         std::vector<sandbox::OutputPart> output;  // of the current attempt, each part on its stream
         std::string workspace_dir;
         std::function<void()> running;
+        RemoteBuild::OutputFn output_fn;
         bool ran = false;
         // DIST-001: the attempt the scheduler assigned to the client, while
         // the client hasn't reported it; pending until Wait hands it out.
@@ -477,7 +478,16 @@ struct RemoteBuild::State : std::enable_shared_from_this<State> {
                 if (it != jobs.end() && !it->second.final && e.JobOutput->Attempt == it->second.attempt) {
                     // On the stream the command wrote it to; stdout from a
                     // worker that doesn't say (contracts/scheduler.proto).
-                    sandbox::AppendOutput(it->second.output, text(e.JobOutput->Data), e.JobOutput->Stderr);
+                    const std::string data = text(e.JobOutput->Data);
+                    sandbox::AppendOutput(it->second.output, data, e.JobOutput->Stderr);
+                    if (it->second.output_fn) {
+                        auto f = it->second.output_fn;
+                        const std::string dir = it->second.workspace_dir;
+                        const bool err = e.JobOutput->Stderr;
+                        mu.unlock();
+                        f(data, err, dir);
+                        mu.lock();
+                    }
                 }
             } else if (e.JobFinished) {
                 auto it = jobs.find(e.JobFinished->JobId);
@@ -618,7 +628,8 @@ std::variant<RemoteToolchainChoice, std::string> RemoteBuild::Toolchain(std::siz
     }
 }
 
-std::uint64_t RemoteBuild::Submit(ptr<pb::JobDescription> description, bool inputs_ready, std::function<void()> running, bool client_only) {
+std::uint64_t RemoteBuild::Submit(ptr<pb::JobDescription> description, bool inputs_ready, std::function<void()> running, bool client_only,
+                                  OutputFn output) {
     std::uint64_t id;
     pb::ClientEvent e;
     auto cj = make_ptr<pb::ClusterJob>();
@@ -632,6 +643,7 @@ std::uint64_t RemoteBuild::Submit(ptr<pb::JobDescription> description, bool inpu
         j.description = description;
         j.inputs_ready = inputs_ready;
         j.running = std::move(running);
+        j.output_fn = std::move(output);
         j.client_only = client_only;
         // Said only once the build was resubmitted: until then the
         // scheduler knows from the client's results (DIST-001 rule 33).

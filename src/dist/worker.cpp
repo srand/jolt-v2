@@ -39,6 +39,67 @@
 
 namespace jolt::dist {
 
+OutputBatcher::OutputBatcher(std::function<void(std::string, bool)> send, std::chrono::milliseconds every, std::size_t max)
+    : send_(std::move(send)), every_(every), max_(max), stop_(gopp::make_chan<bool>()), wake_(gopp::make_chan<bool>(1)) {
+    fiber_.Add(1);
+    gopp::go([this] {
+        for (bool done = false; !done;) {
+            gopp::select(gopp::recv(stop_, [&](bool) { done = true; }), gopp::recv(wake_, [&](bool) { flushPending(); }),
+                         gopp::recv(gopp::time::After(gopp::time::Duration(every_)), [&](gopp::time::Time) { flushPending(); }));
+        }
+        fiber_.Done();
+    });
+}
+
+OutputBatcher::~OutputBatcher() { Stop(); }
+
+void OutputBatcher::Write(std::string_view data, bool to_stderr) {
+    if (data.empty()) return;
+    bool wake = false;
+    {
+        std::lock_guard g(mu_);
+        if (stopped_) return;
+        if (!pending_.empty() && pending_.back().second == to_stderr) pending_.back().first.append(data);
+        else pending_.emplace_back(std::string(data), to_stderr);
+        size_ += data.size();
+        written_ += data.size();
+        wake = size_ >= max_;
+    }
+    if (wake) wake_.trySend(true);
+}
+
+std::size_t OutputBatcher::Written() {
+    std::lock_guard g(mu_);
+    return written_;
+}
+
+void OutputBatcher::flushPending() {
+    std::lock_guard sg(sendMu_);
+    std::vector<std::pair<std::string, bool>> take;
+    {
+        std::lock_guard g(mu_);
+        if (stopped_) return;
+        take.swap(pending_);
+        size_ = 0;
+    }
+    for (auto& [data, err] : take) send_(std::move(data), err);
+}
+
+void OutputBatcher::Flush() { flushPending(); }
+
+void OutputBatcher::Stop() {
+    {
+        std::lock_guard g(mu_);
+        if (stopped_) return;
+        stopped_ = true;
+        pending_.clear();
+    }
+    stop_.close();
+    fiber_.Wait();
+    // A send in flight ends before this returns.
+    std::lock_guard sg(sendMu_);
+}
+
 namespace os = gopp::os;
 namespace filepath = gopp::filepath;
 using gopp::chan;
@@ -999,6 +1060,7 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
     // and 28), and what its commands wrote, if they ran.
     std::vector<sandbox::OutputPart> printed;
     std::optional<std::vector<sandbox::OutputPart>> commandOutput;
+    std::vector<sandbox::OutputPart> lineParts;  // printed up to its command's output
     gopp::sync::Mutex printMu;
     engine::Executor exec(
         ws, *local_, *cpus_,
@@ -1024,6 +1086,7 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
     exec.SetJobLines([&](const std::string& line, const std::string&, const std::vector<sandbox::OutputPart>& output) {
         std::lock_guard g(printMu);
         sandbox::AppendOutput(printed, line, false);
+        lineParts = printed;
         for (const auto& p : output) sandbox::AppendOutput(printed, p.data, p.to_stderr);
         commandOutput = output;
     });
@@ -1146,15 +1209,41 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
                 records.push_back(cache::NewIncludeRecord{base, headers});
             },
     });
+    // What the command writes goes on as it is written, in events of at
+    // most 1 MiB (DIST-004), each on its stream (ENGINE-006 rules 16, 29).
+    auto sendOutput = [&](std::string data, bool to_stderr) {
+        constexpr std::size_t chunk = 1u << 20;
+        for (std::size_t at = 0; at < data.size(); at += chunk) {
+            pb::WorkerEvent e;
+            e.Output = make_ptr<pb::AttemptOutput>();
+            e.Output->Attempt = id;
+            e.Output->Data = bytes(std::string_view(data).substr(at, chunk));
+            e.Output->Stderr = to_stderr;
+            report(key, e);
+        }
+    };
+    OutputBatcher batcher(sendOutput);
+    req.output = [&](std::string_view text, bool to_stderr) { batcher.Write(text, to_stderr); };
     engine::RunResult res = exec.Run(req);
     const auto ended = std::chrono::steady_clock::now();
-    if (stopped(key)) return finish(key, std::nullopt);  // cancelled: nothing is published (CACHE-INV-002)
-    // In chunks of at most 1 MiB, well below the limit (DIST-004).
-    // Each part on its stream (ENGINE-006 rules 7 and 28).
-    auto output = [&](const std::vector<sandbox::OutputPart>& parts) {
+    // Nothing is sent after a cancel (CACHE-INV-002); otherwise what was
+    // written goes before the command's result.
+    if (stopped(key)) {
+        batcher.Stop();
+        return finish(key, std::nullopt);
+    }
+    batcher.Flush();
+    batcher.Stop();
+    const std::size_t streamed = batcher.Written();
+    // What the executor adds after the command's output (the config.log
+    // tail) and a hit's stored output go at the end: the parts without
+    // their first n bytes, which were streamed.
+    auto output = [&](const std::vector<sandbox::OutputPart>& parts, std::size_t skip = 0) {
         constexpr std::size_t chunk = 1u << 20;
         for (const auto& p : parts) {
-            for (std::size_t at = 0; at < p.data.size(); at += chunk) {
+            const std::size_t drop = std::min(skip, p.data.size());
+            skip -= drop;
+            for (std::size_t at = drop; at < p.data.size(); at += chunk) {
                 pb::WorkerEvent e;
                 e.Output = make_ptr<pb::AttemptOutput>();
                 e.Output->Attempt = id;
@@ -1165,7 +1254,11 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
         }
     };
     if (res.error) {
-        output(printed);
+        // The job's line, which precedes its command's output in what it
+        // printed, and the rest of the output.
+        std::lock_guard g(printMu);
+        output(commandOutput ? lineParts : printed);
+        if (commandOutput) output(*commandOutput, streamed);
         return failed(*res.error);
     }
     const std::string hex = ident::Hex(res.fingerprint);
@@ -1186,7 +1279,7 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
     // What its commands wrote, on their streams; a local hit's stored
     // output, which keeps no streams, as stdout.
     if (commandOutput) {
-        output(*commandOutput);
+        output(*commandOutput, streamed);
     } else {
         std::vector<sandbox::OutputPart> stored;
         sandbox::AppendOutput(stored, artifact.output, false);
