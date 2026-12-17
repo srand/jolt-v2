@@ -284,3 +284,60 @@ Feature: Show build progress and the output of jobs, and keep their logs
     Given the task "lib" has param debug: bool = false, the task "app" requires lib, and the task "tool" requires lib { debug = true }
     When the user runs "jolt build app tool" in "ws"
     Then the build's log directory holds "linux-amd64-gcc/lib/cxx.compile-a.o.log" and "linux-amd64-gcc/lib+debug=true/cxx.compile-a.o.log"
+
+  @ENGINE-006-S41
+  Scenario: A long job's latest output line is shown while it runs
+    Given a task "boost" in "ws" whose job "boost@linux-amd64-gcc cmake.configure build" writes "-- Looking for pthread.h", then after 2 s "-- Looking for pthread.h - found" to stdout, then runs for 5 s more
+    When the user runs "jolt build boost" in "ws" in a terminal
+    Then 3 s after the job started, the line above the status line is "boost@linux-amd64-gcc cmake.configure build: -- Looking for pthread.h - found"
+    And no line naming the job has been printed above it yet
+
+  @ENGINE-006-S42
+  Scenario: A job that runs on a worker has its output line too
+    Given a task "app" in "ws" whose job "app@linux-amd64-gcc job out" writes "step 1 of 3" to stderr and then runs for 5 s, and runs on a worker of the cluster
+    When the user runs "jolt build --remote app" in "ws" in a terminal
+    Then while the job runs, the line above the status line is "app@linux-amd64-gcc job out: step 1 of 3", without escape codes
+
+  @ENGINE-006-S43
+  Scenario: An output line shows what a progress display redraws, without control characters, cut to the terminal's width
+    Given a job "app@linux-amd64-gcc job out" of "ws" that writes "\x1b[1m10%\x1b[0m\r\x1b[1m55%\x1b[0m" to stdout without a newline and then runs for 5 s
+    When the user runs "jolt build" in "ws" in a terminal 30 columns wide
+    Then while the job runs, its output line is "app@linux-amd64-gcc job out: 5", the first 30 characters of "app@linux-amd64-gcc job out: 55%"
+
+  @ENGINE-006-S44
+  Scenario: At most 4 output lines are shown
+    Given 6 jobs of "ws" that each write a line to stdout and then run for 5 s, all running at once
+    When the user runs "jolt build -j 6" in "ws" in a terminal
+    Then while they run, the 4 jobs that started first have output lines, followed by the line "and 2 more running jobs", above the status line
+
+  @ENGINE-006-S45
+  Scenario: When a job finishes, its output line goes and its output is printed as before
+    Given a job "app@linux-amd64-gcc job out" of "ws" that writes "one" and "two" to stdout over 3 s and succeeds
+    When the user runs "jolt build" in "ws" in a terminal
+    Then once it finishes, the job has no output line
+    And the terminal shows the line "succeeded app@linux-amd64-gcc job out (3.0 s)" followed by "one" and "two"
+    And the build's jolt.log has no line that starts with "app@linux-amd64-gcc job out: "
+
+  @ENGINE-006-S46
+  Scenario: Without a terminal, a long job is reported every 30 s and its output stays in one piece
+    Given a job "boost@linux-amd64-gcc cmake.configure build" of "ws" that writes "-- Configuring done" to stdout and succeeds after 65 s, and a job "app@linux-amd64-gcc job out" that succeeds after 1 s
+    When the user runs "jolt build" in "ws" with stdout and stderr redirected to a file
+    Then the file has the lines "running boost@linux-amd64-gcc cmake.configure build (30 s)" and "running boost@linux-amd64-gcc cmake.configure build (1 min 0 s)", in that order
+    And the line that starts with "succeeded boost@linux-amd64-gcc cmake.configure build (" is directly followed by "-- Configuring done"
+    And no line starts with "running app@linux-amd64-gcc job out"
+    And the build's jolt.log has no line that starts with "running "
+
+  @ENGINE-006-S47
+  Scenario: With --mute, only a failed job's output is printed
+    Given a job "lib@linux-amd64-gcc cxx.compile a.o" of "ws" that writes "a.c:1:1: warning: unused" to stderr and succeeds, and a job "lib@linux-amd64-gcc cxx.compile b.o" that writes "b.c:3:1: error: expected ';'" to stderr and fails
+    When the user runs "jolt build --mute lib" in "ws"
+    Then the line that starts with "succeeded lib@linux-amd64-gcc cxx.compile a.o (" is not followed by "a.c:1:1: warning: unused"
+    And the line that starts with "failed lib@linux-amd64-gcc cxx.compile b.o (" is followed by "b.c:3:1: error: expected ';'" on stderr
+    And the job log file "linux-amd64-gcc/lib/cxx.compile-a.o.log" and the build's jolt.log hold "a.c:1:1: warning: unused"
+
+  @ENGINE-006-S48
+  Scenario: -m mutes a succeeded job that ran on a worker and still shows its output line
+    Given a task "app" in "ws" whose job "app@linux-amd64-gcc job out" writes "step 1 of 3" to stdout, runs for 5 s and succeeds, and runs on a worker of the cluster
+    When the user runs "jolt build -m --remote app" in "ws" in a terminal
+    Then while the job runs, the line above the status line is "app@linux-amd64-gcc job out: step 1 of 3"
+    And the line that starts with "succeeded app@linux-amd64-gcc job out (" is not followed by "step 1 of 3"
