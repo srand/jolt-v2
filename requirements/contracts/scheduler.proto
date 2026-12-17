@@ -1353,6 +1353,7 @@ message Value {
     LIST = 6;
     MAP = 7;
     PLACEHOLDER = 8;
+    NONE = 9;  // the literal none of an optional value (DSL-033); no other field is set
   }
   message Segment {
     enum Kind {
