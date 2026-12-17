@@ -546,7 +546,14 @@ TEST_F(InterruptTest, ENGINE006_TheFirstInterruptCountsOnlyTheJobsThatMayFinish)
     write("tool/jolt.build", "task tool {\n  use rule.slow { seconds = \"0\" }\n}\n");
     const std::string marker = Join(Dir(ws), "slow-now");
     const std::string driver = Join(Dir(ws), "slow-g++");
-    WriteFile(driver, "#!/bin/sh\nif [ -e '" + marker + "' ]; then sleep 30; fi\nexec g++ \"$@\"\n", 0755);
+    // sh and g++ as found on PATH, and the test program's own sleep, so that
+    // it runs in jolt.verify's sandbox too, which has no /bin/sh or sleep.
+    const auto sh = jolt::testing::OnPath("sh");
+    const auto gxx = jolt::testing::OnPath("g++");
+    if (!sh || !gxx) GTEST_SKIP() << "no sh or g++ on PATH";
+    std::string sleep30;
+    for (const auto& a : jolt::testing::Helper({"sleep", "30"})) sleep30 += "'" + a + "' ";
+    WriteFile(driver, "#!" + *sh + "\nif [ -e '" + marker + "' ]; then exec " + sleep30 + "; fi\nexec '" + *gxx + "' \"$@\"\n", 0755);
     write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
   rules          = "build/rules"

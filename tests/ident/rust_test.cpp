@@ -374,7 +374,10 @@ TEST(IDENT003, S09_ARustupProxysToolchainIsDiscoveredOnEveryBuild) {
     auto select = [&](const std::string& toolchain) { ASSERT_FALSE(os::WriteFile(settings, toolchain + "\n", 0666)); };
     select(stable);
     const std::string rustup = base + "/cargo/bin/rustup";
-    ASSERT_FALSE(os::WriteFile(rustup, "#!/bin/sh\nread -r toolchain < " + settings + "\nexec \"$toolchain/bin/${0##*/}\" \"$@\"\n", 0755));
+    // sh as found on PATH: jolt.verify's sandbox has no /bin/sh.
+    const auto sh = jolt::testing::OnPath("sh");
+    if (!sh) GTEST_SKIP() << "no sh on PATH";
+    ASSERT_FALSE(os::WriteFile(rustup, "#!" + *sh + "\nread -r toolchain < " + settings + "\nexec \"$toolchain/bin/${0##*/}\" \"$@\"\n", 0755));
     const std::string rustc = base + "/cargo/bin/rustc", cargo = base + "/cargo/bin/cargo";
     ASSERT_TRUE(jolt::testing::Symlink("rustup", rustc));
     ASSERT_TRUE(jolt::testing::Symlink("rustup", cargo));
