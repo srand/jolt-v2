@@ -11,10 +11,10 @@ Feature: Keep the compilation database current from VS Code and let the C/C++ ex
 
   @IDE-004-S01
   Scenario: Opening a folder without a database generates one
-    Given the workspace root has no compile_commands.json
+    Given there is no ".jolt/compdb/compile_commands.json" in the workspace folder, nor a ".jolt" directory
     When the user opens the folder
-    Then "jolt compdb" runs in the workspace folder
-    And compile_commands.json is written at the workspace root
+    Then the extension creates ".jolt/compdb" and "jolt compdb -o .jolt/compdb/compile_commands.json" runs in the workspace folder
+    And the database is written at ".jolt/compdb/compile_commands.json", and no file is written at the workspace root
 
   @IDE-004-S02
   Scenario: The database reflects the last built task
@@ -59,7 +59,7 @@ Feature: Keep the compilation database current from VS Code and let the C/C++ ex
     When the generation runs and jolt compdb exits with code 1
     Then the status bar item says the compilation database failed and no other message is shown
     And clicking it shows jolt compdb's output
-    And the earlier compile_commands.json is unchanged
+    And the earlier ".jolt/compdb/compile_commands.json" is unchanged
 
   @IDE-004-S07
   Scenario: Automatic generation can be turned off
@@ -72,14 +72,16 @@ Feature: Keep the compilation database current from VS Code and let the C/C++ ex
     Given Microsoft's C/C++ extension is enabled and C_Cpp.default.compileCommands is not set
     When the first generation succeeds
     Then the extension asks whether C/C++ should use the compilation database
-    And after the user answers Yes, the folder's workspace settings set C_Cpp.default.compileCommands to "${workspaceFolder}/compile_commands.json"
+    And after the user answers Yes, the folder's workspace settings set C_Cpp.default.compileCommands to "${workspaceFolder}/.jolt/compdb/compile_commands.json"
     And after a later successful generation the question is not asked again
 
   @IDE-004-S09
-  Scenario: With clangd nothing is configured
-    Given the clangd extension is enabled and Microsoft's C/C++ extension is not installed
-    When a generation succeeds
-    Then no setting is changed and no question is asked
+  Scenario: clangd is offered the database once
+    Given the clangd extension is enabled, Microsoft's C/C++ extension is not installed, and clangd.arguments is ["--background-index"]
+    When the first generation succeeds
+    Then the extension asks whether clangd should use the compilation database
+    And after the user answers Yes, the folder's workspace settings set clangd.arguments to ["--background-index", "--compile-commands-dir=${workspaceFolder}/.jolt/compdb"]
+    And after a later successful generation the question is not asked again
 
   @IDE-004-S12
   Scenario: A new, renamed or deleted file regenerates the database
@@ -88,5 +90,39 @@ Feature: Keep the compilation database current from VS Code and let the C/C++ ex
 
   @IDE-004-S13
   Scenario: Files under .jolt and the database itself don't regenerate it
-    When a build writes files under ".jolt/out" and jolt compdb replaces compile_commands.json
+    When a build writes files under ".jolt/out" and jolt compdb replaces ".jolt/compdb/compile_commands.json"
     Then no further "jolt compdb" runs
+
+  @IDE-004-S14
+  Scenario: The database can be kept at the workspace root
+    Given jolt.compdb.path is "compile_commands.json" and the clangd extension is enabled
+    When the user runs the command Jolt: Generate Compilation Database
+    Then "jolt compdb -o compile_commands.json" runs in the workspace folder
+    And no clangd setting is changed and no question is asked
+
+  @IDE-004-S15
+  Scenario: A path outside the workspace folder isn't used
+    Given jolt.compdb.path is "../compile_commands.json"
+    When the user runs the command Jolt: Generate Compilation Database
+    Then "jolt compdb" doesn't run
+    And the status bar item says the compilation database failed, and its output names jolt.compdb.path and "../compile_commands.json"
+
+  @IDE-004-S16
+  Scenario: jolt compdb keeps the database it writes in .jolt/compdb
+    Given ".jolt/compdb/compile_commands.json" and the files it names exist
+    When "jolt compdb -o .jolt/compdb/compile_commands.json" succeeds
+    Then the files under ".jolt/compdb/<config>/<task>/" are replaced, and ".jolt/compdb/compile_commands.json" is replaced all at once and is never missing
+
+  @IDE-004-S17
+  Scenario: A workspace set up for the root database is asked to move
+    Given a compile_commands.json at the workspace root and C_Cpp.default.compileCommands set to "${workspaceFolder}/compile_commands.json" in the folder's workspace settings
+    When the first generation at ".jolt/compdb/compile_commands.json" succeeds
+    Then the extension asks whether C/C++ should use the database at its new path
+    And after the user answers Yes, C_Cpp.default.compileCommands is "${workspaceFolder}/.jolt/compdb/compile_commands.json"
+    And the compile_commands.json at the workspace root still exists
+
+  @IDE-004-S18
+  Scenario: After jolt clean, the database is generated again
+    Given ".jolt/compdb/compile_commands.json" exists and the user runs "jolt clean"
+    When the user saves "app/jolt.build"
+    Then 2 seconds later "jolt compdb -o .jolt/compdb/compile_commands.json" runs, after the extension creates ".jolt/compdb"
