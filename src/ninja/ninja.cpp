@@ -1,0 +1,353 @@
+#include "ninja/ninja.hpp"
+
+#include "files/paths.hpp"
+
+#include <algorithm>
+#include <format>
+#include <set>
+#include <sstream>
+
+namespace jolt::ninja {
+
+using cxx::Command;
+using cxx::Context;
+using cxx::FieldDecl;
+using cxx::FieldValues;
+using dsl::Segment;
+using dsl::Value;
+using dsl::ValueType;
+
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
+
+namespace {
+
+FieldDecl field(std::string name, ValueType type, bool required = false) {
+    FieldDecl d;
+    d.name = std::move(name);
+    d.type = std::move(type);
+    d.required = required;
+    return d;
+}
+
+ValueType str() { return ValueType::Of(ValueType::Kind::string); }
+
+const std::vector<FieldDecl> importFields = {
+    field("file", ValueType::Of(ValueType::Kind::path), true),
+    field("targets", ValueType::ListOf(str())),
+    field("env", ValueType::MapOf(str())),
+    field("opaque", ValueType::Of(ValueType::Kind::boolean)),
+};
+
+const std::vector<FieldDecl> noFields;
+
+std::vector<Value> getList(const FieldValues& f, const std::string& name) {
+    auto it = f.find(name);
+    if (it == f.end()) return {};
+    return it->second.items;
+}
+
+bool opaqueOf(const FieldValues& f) {
+    auto it = f.find("opaque");
+    return it != f.end() && it->second.b;
+}
+
+Value placeholder(const std::string& name) {
+    Value v = Value::String("");
+    v.segments.push_back(Segment{Segment::Kind::placeholder, name});
+    return v;
+}
+
+// ---- the import job's result: length-prefixed strings, as cmake.edges
+
+void put(std::ostringstream& o, const std::string& s) { o << s.size() << ' ' << s << '\n'; }
+
+struct Reader {
+    const std::string& s;
+    std::size_t i = 0;
+    bool bad = false;
+    std::string get() {
+        std::size_t space = s.find(' ', i);
+        if (bad || space == std::string::npos) {
+            bad = true;
+            return {};
+        }
+        std::size_t n = 0;
+        for (std::size_t k = i; k < space; ++k) {
+            if (s[k] < '0' || s[k] > '9') {
+                bad = true;
+                return {};
+            }
+            n = n * 10 + static_cast<std::size_t>(s[k] - '0');
+        }
+        if (space + 1 + n + 1 > s.size()) {
+            bad = true;
+            return {};
+        }
+        std::string out = s.substr(space + 1, n);
+        i = space + 1 + n + 1;
+        return out;
+    }
+    std::size_t count() {
+        std::string t = get();
+        if (t.empty() || t.find_first_not_of("0123456789") != std::string::npos) {
+            bad = true;
+            return 0;
+        }
+        return std::stoul(t);
+    }
+};
+
+const char* header = "jolt ninja.edges 1";
+
+std::string parentOf(const std::string& p) {
+    auto slash = p.rfind('/');
+    return slash == std::string::npos ? std::string() : p.substr(0, slash);
+}
+
+std::string nameOf(const std::string& p) {
+    auto slash = p.rfind('/');
+    return slash == std::string::npos ? p : p.substr(slash + 1);
+}
+
+// A target's error at evaluation, with opaque = true and a workspace file
+// (NINJA-001 rule 14): nothing if every target is in the file.
+std::optional<std::string> checkTargets(const Value& file, const std::vector<Value>& targets, const Context& ctx) {
+    if (targets.empty() || !ctx.read_file) return std::nullopt;
+    const std::string dir = parentOf(file.text);
+    auto g = cmake::ninja::Parse(nameOf(file.text), [&](const std::string& rel) -> std::optional<std::string> {
+        if (rel.starts_with("/")) return std::nullopt;
+        return ctx.read_file(dir.empty() ? rel : dir + "/" + rel);
+    });
+    if (auto* e = std::get_if<std::string>(&g)) return std::format("{}: {}", dir.empty() ? std::string(".") : dir, *e);
+    const auto& graph = std::get<cmake::ninja::Graph>(g);
+    auto clean = [&](const std::string& p) { return filepath::Clean(p.starts_with("/") ? p : std::string(cmake::native::BuildDir) + "/" + p).str(); };
+    std::set<std::string> outputs;
+    for (const auto& e : graph.edges) {
+        for (const auto& o : e.outputs) outputs.insert(clean(o));
+    }
+    for (const auto& t : targets) {
+        if (!outputs.contains(clean(t.Plain()))) return std::format("{} has no target \"{}\"", file.text, t.Plain());
+    }
+    return std::nullopt;
+}
+
+}  // namespace
+
+bool IsPrimitive(const std::string& kind) { return kind == "ninja.import"; }
+bool IsCreated(const std::string& kind) { return kind == "ninja.edge" || kind == "ninja"; }
+
+const std::vector<FieldDecl>& Fields(const std::string& kind) {
+    if (kind == "ninja.import") return importFields;
+    return noFields;
+}
+
+std::variant<Command, std::string> Translate(const std::string& kind, const FieldValues& f, const Context& ctx) {
+    if (kind != "ninja.import") return std::format("there is no primitive named \"{}\"", kind);
+    Command c;
+    const Value& file = f.at("file");
+    if (file.text.empty() || file.text.ends_with("/")) {
+        return std::format("ninja.file \"{}\" of the task \"{}\" names a directory, not a Ninja build file", file.text, ctx.task_name);
+    }
+    const bool opaque = opaqueOf(f);
+    c.inputs = {file};
+    if (file.producer.empty()) {
+        // A workspace file must exist when it is read (NINJA-001 rule 2).
+        if (ctx.read_file && !ctx.read_file(file.text)) {
+            return std::format("the Ninja build file \"{}\" of the task \"{}\" doesn't exist", file.text, ctx.task_name);
+        }
+        if (opaque) {
+            if (auto e = checkTargets(file, getList(f, "targets"), ctx)) return std::format("the task \"{}\": {}", ctx.task_name, *e);
+            // The opaque job's inputs: every file below the build directory
+            // (NINJA-001 rule 13), which the import job passes on.
+            const std::string dir = parentOf(file.text);
+            if (ctx.files_below) {
+                for (const auto& p : ctx.files_below(dir.empty() ? "." : dir)) {
+                    if (p != file.text) c.inputs.push_back(Value::Path(p));
+                }
+            }
+        }
+    }
+    // Runs no command: Jolt reads the file and creates its jobs, whose
+    // outputs these stand for (NINJA-001 rule 12).
+    c.outputs = {EdgesFile, FilesOutput, OutDir};
+    // The opaque job runs ninja, the builtin host program (rule 13).
+    if (opaque) c.hosts = {"ninja"};
+    c.system_programs = {"/bin/sh"};
+    return c;
+}
+
+std::string Encode(const Result& r) {
+    std::ostringstream o;
+    put(o, header);
+    put(o, r.opaque ? "1" : "0");
+    put(o, std::to_string(r.edges.size()));
+    for (const auto& e : r.edges) {
+        put(o, e.label);
+        put(o, e.description);
+        put(o, e.depfile);
+        put(o, std::to_string(e.outputs.size()));
+        for (const auto& p : e.outputs) put(o, p);
+        put(o, std::to_string(e.inputs.size()));
+        for (const auto& in : e.inputs) {
+            using K = cmake::ninja::FileRef::Kind;
+            put(o, in.kind == K::edge ? "e" : in.kind == K::workspace ? "w" : "s");
+            if (in.kind == K::edge) put(o, std::to_string(in.edge));
+            put(o, in.path);
+        }
+        put(o, std::to_string(e.command.size()));
+        for (const auto& part : e.command) {
+            put(o, part.placeholder ? "p" : "t");
+            put(o, part.text);
+        }
+    }
+    put(o, std::to_string(r.files.size()));
+    for (const auto& f : r.files) put(o, f);
+    return o.str();
+}
+
+std::variant<Result, std::string> Decode(const std::string& text) {
+    Reader r{text};
+    if (r.get() != header) return std::string("its result isn't a list of ninja.edge jobs");
+    Result out;
+    out.opaque = r.get() == "1";
+    for (std::size_t n = r.count(); n > 0 && !r.bad; --n) {
+        cmake::ninja::Imported e;
+        e.label = r.get();
+        e.description = r.get();
+        e.depfile = r.get();
+        for (std::size_t m = r.count(); m > 0 && !r.bad; --m) e.outputs.push_back(r.get());
+        for (std::size_t m = r.count(); m > 0 && !r.bad; --m) {
+            using K = cmake::ninja::FileRef::Kind;
+            std::string kind = r.get();
+            cmake::ninja::FileRef ref;
+            if (kind == "e") {
+                ref.kind = K::edge;
+                std::string at = r.get();
+                if (at.empty() || at.find_first_not_of("0123456789") != std::string::npos || std::stoul(at) >= out.edges.size()) {
+                    r.bad = true;
+                    break;
+                }
+                ref.edge = std::stoul(at);
+            } else if (kind == "w") {
+                ref.kind = K::workspace;
+            } else if (kind != "s") {
+                r.bad = true;
+                break;
+            }
+            ref.path = r.get();
+            e.inputs.push_back(std::move(ref));
+        }
+        for (std::size_t m = r.count(); m > 0 && !r.bad; --m) {
+            std::string kind = r.get();
+            e.command.push_back(cmake::ninja::CommandPart{kind == "p", r.get()});
+        }
+        out.edges.push_back(std::move(e));
+    }
+    for (std::size_t n = r.count(); n > 0 && !r.bad; --n) out.files.push_back(r.get());
+    if (r.bad) return std::string("its result is damaged");
+    return out;
+}
+
+Value BuildDirOf(const Value& file) {
+    const std::string dir = parentOf(file.text);
+    if (file.producer.empty()) return Value::Path(dir.empty() ? "." : dir);
+    return Value::Generated(file.producer, dir.empty() ? std::string() : dir + "/");
+}
+
+std::optional<Value> SourceAt(const Value& build_dir, const std::string& rel) {
+    std::string base = build_dir.text;
+    if (base == ".") base.clear();
+    while (base.ends_with("/")) base.pop_back();
+    const std::string p = filepath::Clean(base.empty() ? rel : base + "/" + rel).str();
+    if (p == ".." || p.starts_with("../") || p.starts_with("/") || p == ".") return std::nullopt;
+    if (build_dir.producer.empty()) return Value::Path(p);
+    return Value::Generated(build_dir.producer, p);
+}
+
+std::variant<std::vector<cmake::native::CreatedJob>, std::string> CreatedJobs(const dsl::DeclaredJob& import, const std::string& encoded, bool windows) {
+    auto fileIt = import.fields.find("file");
+    if (fileIt == import.fields.end()) return std::format("{}: the import job has no file", import.id);
+    const Value file = fileIt->second;
+    const Value dir = BuildDirOf(file);
+    auto decoded = Decode(encoded);
+    if (auto* e = std::get_if<std::string>(&decoded)) return std::format("{}: {}", import.id, *e);
+    const Result& r = std::get<Result>(decoded);
+    auto id = [&](std::size_t k) { return std::format("{}.{}", import.id, k); };
+    // The fields every job it creates has.
+    auto common = [&](dsl::DeclaredJob& j, std::size_t k, const std::string& kind) {
+        j.id = id(k);
+        j.kind = kind;
+        j.rule = import.rule;
+        j.file = import.file;
+        j.pos = import.pos;
+        j.hosts = import.hosts;
+        j.caps = import.caps;  // its rule's capabilities (SANDBOX-004)
+        j.system_programs = {"/bin/sh"};
+        j.fields["srcdir"] = dir;
+        if (auto env = import.fields.find("env"); env != import.fields.end()) j.fields["env"] = env->second;
+    };
+    std::map<std::string, std::size_t> place;  // a target's file -> its place in the files artifact
+    for (std::size_t k = 0; k < r.files.size(); ++k) place.emplace(std::string(OutDir) + r.files[k], k);
+    std::vector<cmake::native::CreatedJob> out;
+    if (r.opaque) {
+        // One ninja job over the whole file (NINJA-001 rule 13).
+        cmake::native::CreatedJob cj;
+        dsl::DeclaredJob& j = cj.job;
+        common(j, 0, "ninja");
+        cj.label = nameOf(file.text);
+        // Every file below the build directory: those the import job
+        // read for a workspace file, or else the directory that holds it.
+        if (file.producer.empty()) {
+            for (const auto& in : import.inputs) j.inputs.push_back(in);
+        } else {
+            j.inputs.push_back(dir);
+        }
+        j.outputs.push_back(OutDir);
+        for (const auto& f : r.files) {
+            j.outputs.push_back(std::string(OutDir) + f);
+            cj.files.emplace_back(place.at(std::string(OutDir) + f), std::string(OutDir) + f);
+        }
+        j.run = {placeholder("host.ninja"), Value::String("-C"), Value::String(cmake::native::BuildDir), Value::String("-f"),
+                 Value::String(nameOf(file.text)), Value::String("-j"), placeholder("cpus")};
+        if (auto t = import.fields.find("targets"); t != import.fields.end()) {
+            for (const auto& v : t->second.items) j.run.push_back(Value::String(v.Plain()));
+        }
+        j.resources.cpus = 4;
+        out.push_back(std::move(cj));
+        return out;
+    }
+    for (std::size_t k = 0; k < r.edges.size(); ++k) {
+        const auto& e = r.edges[k];
+        cmake::native::CreatedJob cj;
+        dsl::DeclaredJob& j = cj.job;
+        common(j, k, "ninja.edge");
+        cj.label = e.label;
+        for (const auto& p : e.outputs) {
+            j.outputs.push_back(std::string(OutDir) + p);
+            if (auto it = place.find(std::string(OutDir) + p); it != place.end()) cj.files.emplace_back(it->second, it->first);
+        }
+        for (const auto& in : e.inputs) {
+            using K = cmake::ninja::FileRef::Kind;
+            if (in.kind == K::edge) {
+                j.inputs.push_back(Value::Generated(id(in.edge), std::string(OutDir) + in.path));
+            } else if (in.kind == K::workspace) {
+                j.inputs.push_back(Value::Path(in.path));
+            } else if (auto at = SourceAt(dir, in.path)) {
+                j.inputs.push_back(*at);
+            } else {
+                return std::format("{}: the edge \"{}\" reads \"{}\", which is outside the build directory's location", import.id, e.label, in.path);
+            }
+        }
+        // Its command, as Ninja runs it (NINJA-001 rule 7).
+        Value cmd = Value::String("");
+        for (const auto& part : e.command) cmd.segments.push_back(Segment{part.placeholder ? Segment::Kind::placeholder : Segment::Kind::text, part.text});
+        if (windows) j.run = {std::move(cmd)};
+        else j.run = {Value::String("/bin/sh"), Value::String("-c"), std::move(cmd)};
+        j.fields["description"] = Value::String(e.description);
+        j.fields["depfile"] = Value::String(e.depfile);
+        out.push_back(std::move(cj));
+    }
+    return out;
+}
+
+}  // namespace jolt::ninja

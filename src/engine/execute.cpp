@@ -24,6 +24,7 @@
 #include "ident/rust.hpp"
 #include "ident/run.hpp"
 #include "meson/meson.hpp"
+#include "ninja/ninja.hpp"
 #include "autotools/autotools.hpp"
 #include "oci/layout.hpp"
 #include "oci/run.hpp"
@@ -2037,13 +2038,14 @@ bool ExecutesCommands(const std::string& kind) {
 
 bool UsesSyslibModules(const std::string& kind) {
     return kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.tidy" || kind == "cxx.link" || kind == "cmake" || kind == "cmake.configure" ||
-           kind == "cmake.import" || kind == "meson" || kind == "meson.configure" || kind == "meson.import" || cmake::native::IsEdge(kind) ||
+           kind == "cmake.import" || kind == "meson" || kind == "meson.configure" || kind == "meson.import" ||
+           (cmake::native::IsEdge(kind) && kind != "ninja.edge") ||
            autotools::IsPrimitive(kind);
 }
 
 bool RunsPkgConfig(const std::string& kind) {
-    return kind == "cmake" || kind == "cmake.configure" || kind == "meson" || kind == "meson.configure" || cmake::native::IsEdge(kind) ||
-           autotools::IsPrimitive(kind);  // AUTOTOOLS-001 rule 12
+    return kind == "cmake" || kind == "cmake.configure" || kind == "meson" || kind == "meson.configure" ||
+           (cmake::native::IsEdge(kind) && kind != "ninja.edge") || autotools::IsPrimitive(kind);  // AUTOTOOLS-001 rule 12
 }
 
 bool ResolvesLibraries(const dsl::DeclaredJob& job) {
@@ -2757,6 +2759,196 @@ RunResult Executor::runImport(const RunRequest& req) {
     return res;
 }
 
+RunResult Executor::runNinjaImport(const RunRequest& req, const std::string& root) {
+    namespace native = cmake::native;
+    RunResult res;
+    const dsl::DeclaredJob& job = *req.job;
+    auto fileIt = job.fields.find("file");
+    if (fileIt == job.fields.end()) {
+        res.error = std::format("{}: the import job has no file", req.name);
+        return res;
+    }
+    const dsl::Value& file = fileIt->second;
+    const dsl::Value dir = ninja::BuildDirOf(file);
+    const bool opaque = job.fields.contains("opaque") && job.fields.at("opaque").b;
+    std::string dirText = dir.text == "." ? std::string() : dir.text;
+    while (dirText.ends_with("/")) dirText.pop_back();
+    const std::string name = fileName(file.text);
+    std::vector<std::string> targets;
+    if (auto t = job.fields.find("targets"); t != job.fields.end()) {
+        for (const auto& v : t->second.items) targets.push_back(v.Plain());
+    }
+
+    // The toolchain and the host programs the task grants, which commands
+    // may name by their paths (NINJA-001 rules 4 and 6).
+    auto tc = toolchain(*req.config, req.own_toolchain);
+    if (auto* e = std::get_if<std::string>(&tc)) {
+        res.error = std::format("{}: {}", req.name, *e);
+        return res;
+    }
+    const Toolchain& t = std::get<Toolchain>(tc);
+    std::vector<std::pair<std::string, std::string>> hostPaths;
+    for (const auto& h : job.hosts) {
+        auto found = host(req.workspace, h, *req.config);
+        if (auto* e = std::get_if<std::string>(&found)) {
+            res.error = std::format("{}: {}", req.name, *e);
+            return res;
+        }
+        hostPaths.emplace_back(std::get<Host>(found).exe, "host." + h);
+    }
+
+    // ---- the fingerprint: the file and those it includes, or the job that
+    // generates it, the targets, the toolchain and the host programs
+    // (NINJA-001 rule 5).
+    ident::JobInfluences inf;
+    inf.kind = job.kind;
+    std::optional<std::variant<cmake::ninja::Graph, std::string>> parsed;
+    const std::string wsRoot = normal(root);
+    if (file.producer.empty()) {
+        // Parsed now: the files it reads count by content.
+        std::vector<std::string> read;
+        parsed = cmake::ninja::Parse(name, [&](const std::string& rel) -> std::optional<std::string> {
+            if (filepath::IsAbs(rel)) return std::nullopt;
+            const std::string p = normal(dirText.empty() ? rel : slash(dirText, rel));
+            read.push_back(p);
+            return readWhole(slash(wsRoot, p));
+        });
+        for (const auto& p : read) {
+            auto id = ident::IdentifyFile(wsRoot, p, &index_);
+            if (auto* f = std::get_if<ident::FileId>(&id)) inf.inputs.push_back(*f);
+        }
+    } else {
+        auto pit = req.producers.find(file.producer);
+        if (pit == req.producers.end()) {
+            res.error = std::format("{}: the job that generates {} isn't known", req.name, file.text);
+            return res;
+        }
+        inf.generated.push_back(ident::GeneratedInput{pit->second, file.text});
+    }
+    auto text = [](const std::string& s) { return ident::ArgPart{ident::ArgPart::Kind::text, s, {}}; };
+    ident::Arg targetsArg{text("targets")};
+    for (const auto& x : targets) targetsArg.push_back(text(x));
+    inf.run.push_back(std::move(targetsArg));
+    inf.run.push_back(ident::Arg{text("opaque"), text(opaque ? "true" : "false")});
+    inf.run.push_back(ident::Arg{text("build directory"), text(dir.text)});
+    for (const auto& [p, placeholder] :
+         {std::pair{t.spec.cc, std::string("toolchain.cc")}, std::pair{t.spec.cxx, std::string("toolchain.cxx")}, std::pair{t.spec.ar, std::string("toolchain.ar")}}) {
+        inf.run.push_back(ident::Arg{text(placeholder), text(p)});
+    }
+    for (const auto& b : t.bin_dirs) inf.run.push_back(ident::Arg{text("toolchain bin"), text(b)});
+    for (const auto& [p, placeholder] : hostPaths) inf.run.push_back(ident::Arg{text(placeholder), text(p)});
+    // The opaque job's inputs, which the import passes on (rule 13).
+    if (opaque && file.producer.empty()) {
+        ident::Arg inputs{text("inputs")};
+        for (const auto& in : job.inputs) inputs.push_back(text(in.text));
+        inf.run.push_back(std::move(inputs));
+    }
+    inf.outputs = job.outputs;
+    inf.caps = job.caps;  // SANDBOX-004
+    inf.salt = req.salt;
+    inf.taint = req.taint;
+    res.fingerprint = ident::Fingerprint(inf);
+    const std::string fp = ident::Hex(res.fingerprint);
+    if (req.inspect || req.describe) res.influences = inf;
+    if (req.describe) return res;
+    if (req.inspect ? cache_.Contains(fp) : cache_.Has(fp)) {
+        res.hit = true;
+        if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
+        return res;
+    }
+    if (!req.inspect && req.lookup_only) debug(std::format("lookup {}: fingerprint {}: miss", req.name, fp));
+    if (req.lookup_only) return res;
+
+    // ---- the import, outside any sandbox and without CPUs (ENGINE-005).
+    const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
+    auto stageMade = cache_.NewStage(stage, {"out", "tmp"});
+    if (auto* e = std::get_if<std::string>(&stageMade)) {
+        res.error = std::format("{}: can't stage the job: {}", stage, *e);
+        return res;
+    }
+    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
+    if (req.started) req.started();
+    auto start = std::chrono::steady_clock::now();
+    auto failed = [&](const std::string& why) {
+        res.error = std::format("{}: {}", req.name, why);
+        print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+        return res;
+    };
+    debug(std::format("run {}", req.name));
+    // Where the build directory's files are: the workspace, or the
+    // generating job's artifact or the dependency's, extracted.
+    std::function<bool(const std::string&)> source;
+    std::set<std::string> artifactFiles;
+    if (file.producer.empty()) {
+        source = [&](const std::string& rel) {
+            auto at = ninja::SourceAt(dir, rel);
+            return at && isRegular(slash(wsRoot, at->text));
+        };
+    } else {
+        const std::string hex = ident::Hex(req.producers.at(file.producer));
+        auto manifest = cache_.Read(hex);
+        if (auto* e = std::get_if<std::string>(&manifest)) return failed(*e);
+        for (const auto& f : std::get<cache::Artifact>(manifest).files) artifactFiles.insert(f.path);
+        if (!artifactFiles.contains(file.text)) return failed(std::format("the Ninja build file {} isn't in the output of {}", file.text, file.producer));
+        if (auto e = cache_.Extract(hex, slash(stage, "tmp"))) return failed(*e);
+        const std::string base = slash(slash(stage, "tmp"), dirText);
+        parsed = cmake::ninja::Parse(name, [&](const std::string& rel) -> std::optional<std::string> {
+            if (filepath::IsAbs(rel)) return std::nullopt;
+            return readWhole(slash(base, rel));
+        });
+        source = [&](const std::string& rel) {
+            auto at = ninja::SourceAt(dir, rel);
+            return at && artifactFiles.contains(at->text);
+        };
+    }
+    if (auto* e = std::get_if<std::string>(&*parsed)) return failed(std::format("{}: {}", file.text, *e));
+    const auto& g = std::get<cmake::ninja::Graph>(*parsed);
+
+    cmake::ninja::ImportOptions o;
+    o.source_dir.clear();
+    o.build_dir = native::BuildDir;
+    o.file = file.text;
+    o.targets = targets;
+    o.default_targets = cmake::ninja::DefaultTargets(g, native::BuildDir);
+    o.source = source;
+    o.workspaces = {wsRoot};
+    for (const auto& [p, placeholder] :
+         {std::pair{t.spec.cc, std::string("toolchain.cc")}, std::pair{t.spec.cxx, std::string("toolchain.cxx")}, std::pair{t.spec.ar, std::string("toolchain.ar")}}) {
+        if (filepath::IsAbs(p)) o.programs.emplace_back(p, placeholder);
+    }
+    for (const auto& hp : hostPaths) o.programs.push_back(hp);
+    o.allowed = {"/bin/sh"};
+    o.allowed_dirs = t.bin_dirs;
+    ninja::Result result;
+    result.opaque = opaque;
+    if (opaque) {
+        // Only its targets are checked (rule 14): the run is Ninja's.
+        std::set<std::string> outputs;
+        for (const auto& e : g.edges) {
+            for (const auto& p : e.outputs) outputs.insert(normal(filepath::IsAbs(p) ? p : slash(native::BuildDir, p)));
+        }
+        for (const auto& x : targets) {
+            if (!outputs.contains(normal(filepath::IsAbs(x) ? x : slash(native::BuildDir, x)))) return failed(std::format("{} has no target \"{}\"", file.text, x));
+        }
+    } else {
+        auto edges = cmake::ninja::Import(g, o);
+        if (auto* e = std::get_if<std::string>(&edges)) return failed(*e);
+        result.edges = std::get<std::vector<cmake::ninja::Imported>>(std::move(edges));
+        // A workspace file by its workspace path, which is where every
+        // machine has it.
+        for (auto& e : result.edges) {
+            for (auto& in : e.inputs) {
+                if (in.kind == cmake::ninja::FileRef::Kind::workspace) in.path = relativeTo(in.path, wsRoot);
+            }
+        }
+    }
+    result.files = cmake::ninja::TargetFiles(g, o);
+    writeText(slash(slash(stage, "out"), ninja::EdgesFile), ninja::Encode(result));
+    if (auto e = cache_.Store(fp, slash(stage, "out"), {ninja::EdgesFile}, "")) return failed(*e);
+    print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+    return res;
+}
+
 std::variant<std::vector<cmake::native::CreatedJob>, std::string> Executor::Created(const RunRequest& req, const ident::Digest& fp) {
     const bool goList = req.job && req.job->kind == "go.list";  // GO-002
     const bool rustList = req.job && req.job->kind == "rust.list";  // RUST-002
@@ -2764,7 +2956,7 @@ std::variant<std::vector<cmake::native::CreatedJob>, std::string> Executor::Crea
     const bool list = req.job && (req.job->kind == "googletest.list" || goList || rustList || pytestList);  // CXX-008
     if (!req.job || (!cmake::native::IsImport(req.job->kind) && !list)) return std::format("{}: creates no jobs", req.name);
     if (list && req.job->outputs.empty()) return std::format("{}: the list job has no listing", req.name);
-    const std::string listing = list ? req.job->outputs.front() : cmake::native::EdgesFileOf(req.job->kind);
+    const std::string listing = list ? req.job->outputs.front() : req.job->kind == "ninja.import" ? std::string(ninja::EdgesFile) : cmake::native::EdgesFileOf(req.job->kind);
     std::optional<std::string> text;
     if (req.inspect) {
         // Read where the cache keeps it, neither counted as a use nor
@@ -2784,6 +2976,8 @@ std::variant<std::vector<cmake::native::CreatedJob>, std::string> Executor::Crea
     if (rustList) return rust::CreatedJobs(*req.job, *text);
     if (pytestList) return python::CreatedPytestJobs(*req.job, *text);
     if (list) return cxx::googletest::CreatedJobs(*req.job, *text);
+    // A command line runs as it is on Windows (NINJA-001 rule 7).
+    if (req.job->kind == "ninja.import") return ninja::CreatedJobs(*req.job, *text, req.config && req.config->exec_os == "windows");
     return cmake::native::CreatedJobs(*req.job, *text);
 }
 
@@ -4567,10 +4761,10 @@ RunResult Executor::runOciPush(const RunRequest& req) {
 
 std::variant<std::shared_ptr<const Executor::CandidateSet>, std::monostate, std::string> Executor::candidateSet(const RunRequest& req, const std::string& root,
                                                                                                              const dsl::Value& srcdir,
-                                                                                                             const dsl::Value& configured) {
+                                                                                                             const dsl::Value* configured) {
     std::string srcFp = srcdir.producer.empty() ? std::string() : ident::Hex(req.producers.at(srcdir.producer));
-    std::string cfgFp = ident::Hex(req.producers.at(configured.producer));
-    std::string key = root + "\n" + srcdir.text + "\n" + srcdir.producer + "\n" + srcFp + "\n" + configured.producer + "\n" + cfgFp;
+    std::string cfgFp = configured ? ident::Hex(req.producers.at(configured->producer)) : std::string();
+    std::string key = root + "\n" + srcdir.text + "\n" + srcdir.producer + "\n" + srcFp + "\n" + (configured ? configured->producer : std::string()) + "\n" + cfgFp;
     {
         std::lock_guard lock(mu_);
         if (auto it = candidateSets_.find(key); it != candidateSets_.end()) return it->second;
@@ -4599,7 +4793,7 @@ std::variant<std::shared_ptr<const Executor::CandidateSet>, std::monostate, std:
     } else if (!fromArtifact(srcFp, srcdir.producer, srcdir.text)) {
         return std::monostate{};
     }
-    if (!fromArtifact(cfgFp, configured.producer, configured.text)) return std::monostate{};
+    if (configured && !fromArtifact(cfgFp, configured->producer, configured->text)) return std::monostate{};
     // Their paths, sorted (IDENT-002): one hash for them all, so that a
     // base fingerprint doesn't list every file of a large project.
     ident::Hasher h;
@@ -5361,6 +5555,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (req.job && req.job->kind == "git") return runGit(req);  // DOWNLOAD-002
     if (req.job && req.job->kind == "go.modules") return runGoModules(req, root);  // GO-003
     if (req.job && req.job->kind == "rust.crates") return runRustCrates(req, root);  // RUST-003
+    if (req.job && req.job->kind == "ninja.import") return runNinjaImport(req, root);  // NINJA-001
     if (req.job && cmake::native::IsImport(req.job->kind)) return runImport(req);
     if (req.job && (req.job->kind == "googletest.report" || req.job->kind == "go.report" || req.job->kind == "rust.report" || req.job->kind == "pytest.report")) return runReport(req);  // CXX-008, GO-002, RUST-002, PYTHON-002
     if (req.job && req.job->kind == "coverage.report") return runCoverageReport(req, root);  // COVERAGE-001
@@ -5449,6 +5644,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // it reads, or as a compile if its edge has a depfile.
     const bool edge = cmake::native::IsEdge(job.kind);
     const bool native = cmake::native::IsNative(job.kind);
+    // rule.ninja's jobs (NINJA-001): their build directory holds their
+    // source files, and they have no configure job.
+    const bool ninjaJob = ninja::IsCreated(job.kind);
     auto field = [&](const char* name) -> const dsl::Value* {
         auto it = job.fields.find(name);
         if (it == job.fields.end()) return nullptr;
@@ -5758,6 +5956,14 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     inf.target_os = req.config->attrs.at("os").Plain();
     inf.target_arch = req.config->attrs.at("arch").Plain();
     inf.toolchain = t.identity;
+    // A rule.ninja job's ninja.env (NINJA-001 rule 2).
+    if (ninjaJob) {
+        if (auto it = job.fields.find("env"); it != job.fields.end()) {
+            for (const auto& [k, v] : it->second.entries) {
+                inf.run.push_back(ident::Arg{{ident::ArgPart::Kind::text, "env", {}}, {ident::ArgPart::Kind::text, k, {}}, {ident::ArgPart::Kind::text, v.Plain(), {}}});
+            }
+        }
+    }
     if (image) inf.root = image->fs.digest;  // SANDBOX-008
     // A go job's: its go toolchain's identity, and with cgo also its C/C++
     // toolchain's (GO-001 rule 6, IDENT-001 rule 15).
@@ -5835,11 +6041,11 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     const bool compile = job.kind == "cxx.compile" || tidyJob || depfileEdge || depfileJob;
     std::shared_ptr<const CandidateSet> edgeCandidates;
     if (depfileEdge) {
-        if (!srcdir || !configured) {
+        if (!srcdir || (!configured && !ninjaJob)) {
             res.error = std::format("{}: the job has no srcdir or configure job", req.name);
             return res;
         }
-        auto cs = candidateSet(req, root, *srcdir, *configured);
+        auto cs = candidateSet(req, root, *srcdir, configured);
         if (auto* e = std::get_if<std::string>(&cs)) {
             res.error = *e;
             return res;
@@ -6741,11 +6947,109 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     std::vector<CompdbPlacement> compdbStaged;
     std::set<std::string, PathLess> mounts;
     std::vector<sandbox::Mount> fixed;  // shown at fixed paths (CMAKE-002)
+    // A rule.ninja job's source files shown in its build directory, by
+    // their paths in it (NINJA-001).
+    std::vector<std::string> ninjaShown;
     if (!native) {
         for (const auto& in : inf.inputs) mounts.insert(slash(root, in.path));
     }
     for (const auto& f : candidateFiles) mounts.insert(f);
-    if (native) {
+    if (native && ninjaJob) {
+        // rule.ninja's jobs (NINJA-001): the build directory at its fixed
+        // path, writable, where the job writes its outputs and finds those
+        // of the edges it reads; its source files shown read-only at their
+        // places in it, and one outside it (../) where the build
+        // directory's relative path names it (rules 3 and 6); a workspace
+        // file the job reads also at its own path, where a command may
+        // name it (rule 6). All of them for a job with a depfile, whose
+        // candidates they are (rule 9), and for the opaque job (rule 13).
+        namespace native = cmake::native;
+        if (!srcdir) {
+            res.error = std::format("{}: the job has no srcdir", req.name);
+            return res;
+        }
+        const std::string build = slash(slash(stage, "out"), "build");
+        os::MkdirAll(build, 0777);
+        fixed.push_back(sandbox::Mount{build, true, native::BuildDir});
+        auto reserved = [&](const std::string& p) {
+            for (const std::string& d : {std::string(native::SourceDir), std::string(native::BuildDir), std::string(native::DepsDir), slash(JobDir, "out"),
+                                        slash(JobDir, "tmp"), slash(JobDir, "home"), slash(JobDir, "deps"), slash(JobDir, "tools")}) {
+                if (p == d || p.starts_with(d + "/")) return true;
+            }
+            return false;
+        };
+        // Where the job sees a file at rel, relative to the build directory.
+        auto shownAt = [&](const std::string& rel) -> std::optional<std::string> {
+            const std::string p = normal(slash(native::BuildDir, rel));
+            if (p.starts_with(std::string(native::BuildDir) + "/")) return p;
+            if (!p.starts_with(std::string(JobDir) + "/") || reserved(p)) return std::nullopt;
+            return p;
+        };
+        const std::string base = srcdir->text == "." ? std::string() : srcdir->text;
+        const std::string hex = srcdir->producer.empty() ? std::string() : ident::Hex(req.producers.at(srcdir->producer));
+        std::set<std::string> listed;  // the sources' paths, each once
+        std::vector<std::pair<dsl::Value, bool>> sources;  // a source, and whether the job reads it by name
+        auto addSource = [&](const dsl::Value& v, bool named) {
+            if (!listed.insert(v.text).second) return;
+            sources.emplace_back(v, named);
+        };
+        for (const auto& in : job.inputs) {
+            if (in.producer.empty() || in.producer == srcdir->producer) {
+                if (in.producer == srcdir->producer && !in.producer.empty() && (in.text == srcdir->text || in.text.ends_with("/"))) continue;
+                addSource(in, true);
+            }
+        }
+        if (depfileEdge && edgeCandidates) {
+            for (const auto& [key, _] : edgeCandidates->files) {
+                if (srcdir->producer.empty()) addSource(dsl::Value::Path(key), false);
+                else if (key.starts_with(srcdir->producer + ":")) addSource(dsl::Value::Generated(srcdir->producer, key.substr(srcdir->producer.size() + 1)), false);
+            }
+        }
+        if (job.kind == "ninja" && !srcdir->producer.empty()) {
+            // The opaque job's: every file of the build directory.
+            auto a = cache_.Read(hex);
+            if (auto* art = std::get_if<cache::Artifact>(&a)) {
+                for (const auto& f : art->files) {
+                    if (f.path.starts_with(srcdir->text) && !f.IsDirectory()) addSource(dsl::Value::Generated(srcdir->producer, f.path), false);
+                }
+            }
+        }
+        for (const auto& [v, named] : sources) {
+            std::string host;
+            if (v.producer.empty()) {
+                host = slash(root, v.text);
+                // Where a command may name it (rule 6).
+                if (named && !reserved(normal(host))) mounts.insert(host);
+            } else if (ViewsDependencies()) {
+                if (auto e = cache_.Check(hex, v.text)) {
+                    res.error = *e;
+                    return res;
+                }
+                host = slash(cache_.FilesDir(hex), v.text);
+            } else {
+                host = slash(slash(stage, "src"), v.text);
+                if (auto e = cache_.ExtractFile(hex, v.text, host)) {
+                    res.error = *e;
+                    return res;
+                }
+            }
+            const std::string rel = relativeTo(v.text, base.empty() ? std::string(".") : base);
+            if (rel.empty()) continue;
+            auto at = shownAt(rel);
+            if (!at) continue;
+            fixed.push_back(sandbox::Mount{host, false, *at});
+            if (at->starts_with(std::string(native::BuildDir) + "/")) ninjaShown.push_back(at->substr(std::strlen(native::BuildDir) + 1));
+        }
+        // The outputs of the edges it reads, in the build directory.
+        for (const auto& in : job.inputs) {
+            if (in.producer.empty() || in.producer == srcdir->producer) continue;
+            if (auto e = cache_.ExtractFile(ident::Hex(req.producers.at(in.producer)), in.text, slash(slash(stage, "out"), in.text))) {
+                res.error = *e;
+                return res;
+            }
+        }
+        fixed.push_back(sandbox::Mount{slash(stage, "deps"), false, native::DepsDir});
+    } else if (native) {
         // The source directory at its fixed path: all of srcdir for the
         // configure and install jobs and a job with a depfile, whose
         // candidate headers it holds; for any other cmake.edge job, only the
@@ -7969,6 +8273,19 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         spec.env = rootEnvironment(*image, slash(stage, "home"), slash(stage, "tmp"));
         spec.env.front().second = path;
     }
+    // rule.ninja's jobs: CC, CXX and AR, the toolchain's, and the task's
+    // ninja.env (NINJA-001 rules 2 and 4).
+    if (ninjaJob) {
+        spec.env.emplace_back("CC", t.spec.cc);
+        spec.env.emplace_back("CXX", t.spec.cxx);
+        spec.env.emplace_back("AR", t.spec.ar);
+        if (auto it = job.fields.find("env"); it != job.fields.end()) {
+            for (const auto& [k, v] : it->second.entries) {
+                std::erase_if(spec.env, [&](const auto& kv) { return kv.first == k; });
+                spec.env.emplace_back(k, v.Plain());
+            }
+        }
+    }
     for (const auto& name : req.env) {
         if (image) std::erase_if(spec.env, [&](const auto& kv) { return kv.first == name; });
         if (req.env_values) {
@@ -8676,6 +8993,20 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // a link, never followed (CACHE-004). An empty directory below the
     // output directory is kept: a declared output directory that is empty,
     // or one below it; never ${out} itself (CACHE-005).
+    // The opaque ninja job's outputs are the files its run wrote below the
+    // build directory, not the source files shown there (NINJA-001 rule
+    // 13): their mount points, and the directories left empty, go.
+    if (job.kind == "ninja") {
+        const std::string build = slash(slash(stage, "out"), "build");
+        std::set<std::string> dirs;
+        for (const auto& rel : ninjaShown) {
+            (void)os::Remove(slash(build, rel));
+            for (std::string d = parentPath(rel); !d.empty() && d != "." && d != "/"; d = parentPath(d)) dirs.insert(d);
+        }
+        for (auto it = dirs.rbegin(); it != dirs.rend(); ++it) {
+            if (cache::IsEmptyDirectory(slash(build, *it))) (void)os::Remove(slash(build, *it));
+        }
+    }
     std::vector<std::string> files;
     const std::string out = slash(stage, "out");
     for (const auto& o : job.outputs) {
@@ -8719,9 +9050,17 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         for (const auto& dep : DependencyFile(slash(slash(out, "build"), depfile))) {
             std::string p = normal(dep.starts_with("/") ? dep : slash(bld, dep));
             std::string key;
-            if (p.starts_with(src + "/")) key = sourceKey(*srcdir, p.substr(src.size() + 1));
-            else if (p.starts_with(bld + "/")) key = configured->producer + ":" + configured->text + p.substr(bld.size() + 1);
-            else continue;
+            if (ninjaJob) {
+                // A source file below the build directory (NINJA-001 rule 9).
+                if (!p.starts_with(bld + "/")) continue;
+                key = sourceKey(*srcdir, p.substr(bld.size() + 1));
+            } else if (p.starts_with(src + "/")) {
+                key = sourceKey(*srcdir, p.substr(src.size() + 1));
+            } else if (p.starts_with(bld + "/")) {
+                key = configured->producer + ":" + configured->text + p.substr(bld.size() + 1);
+            } else {
+                continue;
+            }
             auto hash = contentNow(key);
             if (!hash) continue;
             ident::ReadHeader h{key, *hash};

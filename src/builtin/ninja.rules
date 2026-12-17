@@ -1,0 +1,33 @@
+# The builtin rule for a Ninja build file that rule.cmake and rule.meson
+# don't generate, rule.ninja (NINJA-001): a build.ninja written by hand, or
+# one another job generates. Its params have short names in the family
+# ninja, so tasks set them as ninja.<name> (DSL-008). Its import job,
+# ninja.import, reads the file and creates a ninja.edge job for each edge
+# the targets need; with ninja.opaque = true, one ninja job that runs Ninja
+# over the whole file, on 4 CPUs unless resources ninja says otherwise.
+# Their commands find the configuration's toolchain and the host programs
+# the task grants with use host.<name> on PATH. ninja is defined with
+# rule.cmake (cmake.rules).
+rule ninja {
+  param opaque: bool = false
+  param file: path = "build.ninja"
+  param targets: list<string> = []
+  param env: map<string, string> = {}
+
+  job ninja.import {
+    file    = file
+    targets = targets
+    env     = env
+    opaque  = opaque
+  }
+
+  # The build directory's outputs, as a result field (DSL-008): with
+  # r = use rule.ninja, a task's export block reaches a file there as
+  # r.out / "hello" (DSL-002).
+  provide out = outputs("build/")[0]
+
+  # The files of the targets, or of Ninja's default targets.
+  export files {
+    files: list<path> = outputs("ninja.files")
+  }
+}

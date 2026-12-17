@@ -4161,6 +4161,25 @@ requirements:
         ref: tests/meson/meson_test.cpp#MESON002
       - kind: integration
         ref: tests/acceptance/meson_native_test.cpp#MesonNativeTest.MESON002_ASecondBuildRunsNoJob
+  - id: NINJA-001
+    implementation:
+      - src/ninja/ninja.hpp
+      - src/ninja/ninja.cpp
+      - src/builtin/ninja.rules
+      - src/builtin/builtin.cpp
+      - src/cmake/native.hpp
+      - src/cmake/native.cpp
+      - src/cmake/ninja.hpp
+      - src/cmake/ninja.cpp
+      - src/cxx/primitives.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+      - src/engine/session.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/ninja_test.cpp#NinjaTest.NINJA001
+      - kind: unit
+        ref: tests/ninja/ninja_test.cpp#NINJA001
   - id: DOWNLOAD-001
     implementation:
       - src/download/download.hpp

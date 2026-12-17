@@ -316,6 +316,48 @@ of the installed tree ([path operator](../language/types.md#the-path-operator)).
 Without an assigned result, it is `meson.install` for the task's later use
 lines.
 
+## rule.ninja
+
+Builds a Ninja build file that rule.cmake and rule.meson don't generate: a
+`build.ninja` written by hand, or one another job writes. Guide:
+[Ninja build files](../guide/ninja.md). `ninja.opaque` chooses the jobs:
+
+- `false` (the default): a `ninja.import` job, which runs no command, and
+  one `ninja.edge` job per edge that the targets need, shown by the edge's
+  first output (`hello@linux-amd64-gcc ninja.edge main.o`).
+- `true`: one `ninja` job that runs `ninja -C <build directory> -f <file>
+  -j ${cpus} <targets>` on 4 CPUs (`resources ninja { cpus = ... }` in the
+  task changes that).
+
+| Param | Task-scope address | Type | Default | Meaning |
+| --- | --- | --- | --- | --- |
+| `opaque` | `ninja.opaque` | `bool` | `false` | One job per edge (`false`), or one `ninja` job (`true`). |
+| `file` | `ninja.file` | `path` | `"build.ninja"` (in the recipe's directory) | The Ninja build file: a workspace file, an output of another job of the task, or a file of a direct dependency's artifact. Its directory is the build directory. |
+| `targets` | `ninja.targets` | `list<string>` | `[]` (Ninja's default targets) | The targets to build. |
+| `env` | `ninja.env` | `map<string, string>` | `{}` | Variables added to every job's environment. |
+
+The build directory's files that no edge outputs are the source files,
+read from where the build directory is; the edges write their outputs
+below the build directory in their own output directories, never into the
+workspace. Commands find the configuration's toolchain (`cc`, `c++`,
+`gcc`, `ar`...) and the host programs the task grants with
+`use rule.ninja { use host.python3 }` on `PATH`; `CC`, `CXX` and `AR` are
+the toolchain's. The import fails, naming the edge's first output, for an
+output over a source file or outside the build directory, an input that
+doesn't exist and that no edge outputs, an absolute path that isn't below
+the build directory, a workspace, the toolchain, a granted host program or
+`/bin/sh`, an edge with `dyndep`, and a target that isn't in the file. An
+edge with `deps = gcc` and a `depfile` is fingerprinted as a compile: a
+header change reruns only the compiles that read it.
+
+| Artifact | Fields | When |
+| --- | --- | --- |
+| `files` | `files`: the outputs of the targets (a phony target standing for the outputs it leads to), each once, below `build/` | always |
+
+It also provides `out`, the build directory's outputs, as a result: with
+`r = use rule.ninja`, `export bin { program = r.out / "hello" }` exports a
+typed artifact.
+
 ## rule.autotools
 
 Configures, builds and installs a project with a `configure` script and

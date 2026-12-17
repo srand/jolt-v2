@@ -33,11 +33,12 @@ bool IsPrimitive(const std::string& kind);  // cmake.configure, cmake.import or 
 // What rule.cmake's native mode shares with rule.meson's (MESON-002), whose
 // primitives are meson.configure, meson.import and meson.install, and whose
 // import job creates meson.edge jobs:
-bool IsImport(const std::string& kind);  // cmake.import or meson.import
-bool IsEdge(const std::string& kind);    // cmake.edge or meson.edge
+// rule.ninja's import job and the jobs it creates (NINJA-001) are too.
+bool IsImport(const std::string& kind);  // cmake.import, meson.import or ninja.import
+bool IsEdge(const std::string& kind);    // cmake.edge, meson.edge or ninja.edge
 // A job whose source and build directories are at their fixed paths: the
-// configure, install and edge jobs, and rule.autotools's two jobs
-// (AUTOTOOLS-001).
+// configure, install and edge jobs, rule.autotools's two jobs
+// (AUTOTOOLS-001) and rule.ninja's opaque job (NINJA-001).
 bool IsNative(const std::string& kind);
 // The import job's artifact, by its kind: cmake.edges or meson.edges.
 std::string EdgesFileOf(const std::string& kind);
@@ -77,6 +78,9 @@ std::string EncodeEdges(const std::string& kind, const std::vector<ninja::Import
 struct CreatedJob {
     dsl::DeclaredJob job;
     std::string label;
+    // A job of rule.ninja: those of its outputs that are files of the
+    // task's files artifact, each with its place in it (NINJA-001 rule 12).
+    std::vector<std::pair<std::size_t, std::string>> files;
 };
 
 // The cmake.edge or meson.edge jobs of an import job, from its encoded

@@ -1,6 +1,7 @@
 // Reading a CMake project's Ninja graph (CMAKE-002): build.ninja and the
 // files it includes, and the edges a build of some targets needs, as
-// the import job of rule.cmake's native mode makes jobs of them.
+// the import job of rule.cmake's native mode makes jobs of them. rule.meson's
+// (MESON-002) and rule.ninja's (NINJA-001) import jobs share it.
 #pragma once
 
 #include <functional>
@@ -58,10 +59,15 @@ Graph MergeLinkEdges(const Graph& g, const std::string& build_dir);
 
 // A file an imported edge reads or writes.
 struct FileRef {
-    enum class Kind { source, configured, edge, dependency };
+    // workspace: a workspace file that the edge names by its absolute path
+    // (NINJA-001 rule 6).
+    enum class Kind { source, configured, edge, dependency, workspace };
     Kind kind = Kind::source;
     // Relative to the source or build directory, or to the dependency's
-    // staged artifact; empty for that artifact's directory itself.
+    // staged artifact; empty for that artifact's directory itself. For
+    // rule.ninja, a source file is relative to the build directory, and
+    // starts with ../ where it is outside it (NINJA-001 rule 6); a
+    // workspace file is its absolute path.
     std::string path;
     // For an output of an imported edge: its index; for a file of a
     // dependency's artifact: the index of that artifact in
@@ -121,7 +127,33 @@ struct ImportOptions {
     // through the others, and is one of that job's outputs (MESON-002 rule
     // 17).
     std::vector<std::pair<std::string, std::string>> links;
+
+    // rule.ninja's build file (NINJA-001), whose build directory holds its
+    // source files and has no configure job: its name as errors give it,
+    // and the source files, by their paths relative to the build directory
+    // (with ../ for one outside it): whether such a file exists where the
+    // build directory is. Set, a file below the build directory that no
+    // edge outputs is a source file, or a missing input, and an output
+    // that is a source file is an error. source_dir is then empty.
+    std::string file = "build.ninja";
+    std::function<bool(const std::string& rel)> source;
+    // The workspaces' directories, below which an absolute path names a
+    // workspace file, and the directories below which absolute paths are
+    // the toolchain's or the host programs' (NINJA-001 rule 6).
+    std::vector<std::string> workspaces;
+    std::vector<std::string> allowed_dirs;
 };
+
+// Ninja's default targets: those of the default statements, or else every
+// output that no edge reads (NINJA-001 rule 12), in the order the file
+// names them; the outputs of edges with generator = 1 aren't.
+std::vector<std::string> DefaultTargets(const Graph& g, const std::string& build_dir);
+
+// The files the targets (o.targets, or DefaultTargets) stand for, relative
+// to the build directory, each once in order: a target an edge outputs,
+// and for a phony target, the files its inputs stand for (NINJA-001 rule
+// 12).
+std::vector<std::string> TargetFiles(const Graph& g, const ImportOptions& o);
 
 // The edges that the targets and the install step need, directly or
 // through other edges, in an order where an edge comes after those it reads

@@ -16,6 +16,10 @@ constexpr char mesonRules[] = {
 #embed "meson.rules"
     , '\0'};
 
+constexpr char ninjaRules[] = {
+#embed "ninja.rules"
+    , '\0'};
+
 constexpr char autotoolsRules[] = {
 #embed "autotools.rules"
     , '\0'};
@@ -83,6 +87,7 @@ const std::vector<std::pair<std::string, std::string>>& RuleFiles() {
         {"<builtin>/cxx.rules", std::string(cxxRules)},
         {"<builtin>/cmake.rules", std::string(cmakeRules)},
         {"<builtin>/meson.rules", std::string(mesonRules)},
+        {"<builtin>/ninja.rules", std::string(ninjaRules)},
         {"<builtin>/autotools.rules", std::string(autotoolsRules)},
         {"<builtin>/http.rules", std::string(httpRules)},
         {"<builtin>/patch.rules", std::string(patchRules)},

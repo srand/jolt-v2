@@ -2,7 +2,7 @@
 // rule.cxx.library and rule.cxx.executable (CXX-002, CXX-003), and
 // rule.cmake with the host programs cmake, ninja and make (CMAKE-001,
 // CMAKE-002), rule.meson with the host program meson (MESON-001,
-// MESON-002), rule.autotools with the host programs autoreconf, autoconf,
+// MESON-002), rule.ninja (NINJA-001), rule.autotools with the host programs autoreconf, autoconf,
 // autoheader, autom4te, aclocal, automake, libtoolize, m4 and perl
 // (AUTOTOOLS-001), rule.http.get and rule.http.post (DOWNLOAD-001), rule.patch
 // (PATCH-001),

@@ -45,6 +45,7 @@ built from them.
 | `cmake.configure`, `cmake.import`, `cmake.edge`, `cmake.install` | The jobs of `rule.cmake` with `cmake.opaque = false`, its default: configure, read the Ninja graph, one job per edge, install. |
 | `meson` | Configures, builds and installs a Meson project in one job (`rule.meson` with `meson.opaque = true`). |
 | `meson.configure`, `meson.import`, `meson.edge`, `meson.install` | The jobs of `rule.meson` with `meson.opaque = false`, its default, as for `rule.cmake`. |
+| `ninja.import`, `ninja.edge`, `ninja` | The jobs of `rule.ninja`: read a Ninja build file and create one `ninja.edge` job per edge the targets need, or, with `ninja.opaque = true`, one `ninja` job that runs Ninja over the whole file. |
 | `autotools.configure`, `autotools.build` | The jobs of `rule.autotools`: `configure` (after `autoreconf -fi` without one), and `make` and `make install`. |
 | `http` | Downloads one file pinned by its SHA-256, without a command or sandbox. |
 | `patch` | Copies a directory into `tree/` and applies patch files to the copy, without a command or sandbox (`rule.patch`). |

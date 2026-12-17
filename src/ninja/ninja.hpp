@@ -1,0 +1,61 @@
+// The primitives of rule.ninja (NINJA-001), which builds a Ninja build file
+// that rule.cmake or rule.meson doesn't generate: ninja.import, which Jolt
+// runs itself (ADR-0004), reading the file and creating one ninja.edge job
+// per edge the targets need, or, with opaque = true, one job of the kind
+// ninja that runs Ninja over the whole file. They share rule.cmake's Ninja
+// import (src/cmake/ninja.hpp) and its fixed build directory
+// (src/cmake/native.hpp): the build directory is the file's directory, its
+// files that no edge outputs are the source files, and the edges write
+// their outputs below it in their own output directories.
+#pragma once
+
+#include "cmake/native.hpp"
+#include "cmake/ninja.hpp"
+#include "cxx/primitives.hpp"
+
+#include <string>
+#include <utility>
+#include <variant>
+#include <vector>
+
+namespace jolt::ninja {
+
+bool IsPrimitive(const std::string& kind);  // ninja.import; ninja and ninja.edge are only created
+// The jobs an import job creates: ninja.edge, or ninja with opaque = true.
+bool IsCreated(const std::string& kind);
+const std::vector<cxx::FieldDecl>& Fields(const std::string& kind);
+std::variant<cxx::Command, std::string> Translate(const std::string& kind, const cxx::FieldValues& fields, const cxx::Context& ctx);
+
+// The import job's artifact.
+inline constexpr const char* EdgesFile = "ninja.edges";
+// What the import job's outputs stand for once it has created its jobs
+// (NINJA-001 rule 12): FilesOutput the files of the targets, in order, and
+// a path below OutDir the output of the created job that writes it.
+inline constexpr const char* FilesOutput = "ninja.files";
+inline constexpr const char* OutDir = "build/";
+
+// The import job's result: the edges it imports, or none with opaque =
+// true, and the targets' files, relative to the build directory.
+struct Result {
+    bool opaque = false;
+    std::vector<cmake::ninja::Imported> edges;
+    std::vector<std::string> files;
+};
+std::string Encode(const Result& r);
+std::variant<Result, std::string> Decode(const std::string& text);
+
+// The build directory: where the import job's file is, as a directory
+// value: a workspace directory, or a directory of the output of the job
+// that generates the file or of a dependency's artifact (ending with "/").
+dsl::Value BuildDirOf(const dsl::Value& file);
+// A path relative to the build directory, possibly with ../ (NINJA-001
+// rule 6), as a value where the build directory is; nothing if it leaves
+// the workspace or the artifact the build directory is in.
+std::optional<dsl::Value> SourceAt(const dsl::Value& build_dir, const std::string& rel);
+
+// The jobs of an import job, from its encoded result; windows: the
+// execution platform runs a command line as it is, without /bin/sh
+// (NINJA-001 rule 7).
+std::variant<std::vector<cmake::native::CreatedJob>, std::string> CreatedJobs(const dsl::DeclaredJob& import, const std::string& encoded, bool windows);
+
+}  // namespace jolt::ninja

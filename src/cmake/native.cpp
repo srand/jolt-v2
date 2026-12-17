@@ -135,10 +135,10 @@ std::string header(const std::string& tool, int version = 2) { return std::forma
 
 }  // namespace
 
-bool IsImport(const std::string& kind) { return kind == "cmake.import" || kind == "meson.import"; }
-bool IsEdge(const std::string& kind) { return kind == "cmake.edge" || kind == "meson.edge"; }
+bool IsImport(const std::string& kind) { return kind == "cmake.import" || kind == "meson.import" || kind == "ninja.import"; }
+bool IsEdge(const std::string& kind) { return kind == "cmake.edge" || kind == "meson.edge" || kind == "ninja.edge"; }
 bool IsNative(const std::string& kind) {
-    return IsEdge(kind) || kind == "cmake.configure" || kind == "cmake.install" || kind == "meson.configure" || kind == "meson.install" ||
+    return IsEdge(kind) || kind == "ninja" || kind == "cmake.configure" || kind == "cmake.install" || kind == "meson.configure" || kind == "meson.install" ||
            kind == "autotools.configure" || kind == "autotools.build";
 }
 std::string EdgesFileOf(const std::string& kind) { return toolOf(kind) + ".edges"; }

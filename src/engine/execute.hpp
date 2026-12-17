@@ -944,6 +944,10 @@ private:
     // A cmake.import or meson.import job, which runs no command (CMAKE-002,
     // MESON-002).
     RunResult runImport(const RunRequest& req);
+    // rule.ninja's import job (NINJA-001), which reads a Ninja build file
+    // of the workspace, of another job's output or of a dependency's
+    // artifact.
+    RunResult runNinjaImport(const RunRequest& req, const std::string& root);
     // A googletest.report job, which merges the reports of a program's
     // googletest.suite jobs without a command (CXX-008).
     RunResult runReport(const RunRequest& req);
@@ -969,7 +973,9 @@ private:
     RunResult runOciIndex(const RunRequest& req, const oci::BuildJob& bj);
     // The candidate headers of a cmake.edge job with a depfile (CMAKE-002,
     // IDENT-002): the files of srcdir and of the configure job's artifact,
-    // by their keys in include records, once per srcdir and configure job.
+    // by their keys in include records, once per srcdir and configure job;
+    // of a ninja.edge job, which has no configure job, those of srcdir, its
+    // build directory (NINJA-001 rule 9).
     struct CandidateSet {
         std::string summary;  // what the base fingerprint covers: their paths
         // A key's content: from an artifact's manifest, or a workspace file's.
@@ -979,7 +985,7 @@ private:
     // The set; nothing if an artifact it lists isn't in the local cache; or an error.
     std::variant<std::shared_ptr<const CandidateSet>, std::monostate, std::string> candidateSet(const RunRequest& req, const std::string& root,
                                                                                                const dsl::Value& srcdir,
-                                                                                               const dsl::Value& configured);
+                                                                                               const dsl::Value* configured);
     // The candidate headers of a compile (IDENT-002), as every compile with
     // the same ones shares them, once per build: their keys in include
     // records, sorted, which its base fingerprint covers and include records

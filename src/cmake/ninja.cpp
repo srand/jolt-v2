@@ -426,7 +426,55 @@ std::string schemeBefore(const std::string& t, std::size_t i) {
 
 bool below(const std::string& p, const std::string& dir) { return p == dir || (p.size() > dir.size() && p.starts_with(dir) && p[dir.size()] == '/'); }
 
+// A relative path of an edge, cleaned, with the ../ parts that leave the
+// build directory kept (NINJA-001 rule 6).
+std::string relativeOut(const std::string& p) { return filepath::Clean(p).str(); }
+
 }  // namespace
+
+std::vector<std::string> DefaultTargets(const Graph& g, const std::string& build_dir) {
+    if (!g.defaults.empty()) return g.defaults;
+    auto absolute = [&](const std::string& p) { return p.starts_with("/") ? canonical(p) : canonical(build_dir + "/" + p); };
+    std::set<std::string> read;
+    for (const auto& e : g.edges) {
+        for (const auto& in : e.inputs) read.insert(absolute(in));
+    }
+    std::vector<std::string> out;
+    std::set<std::string> seen;
+    for (const auto& e : g.edges) {
+        if (e.generator) continue;
+        for (const auto& p : e.outputs) {
+            if (!read.contains(absolute(p)) && seen.insert(absolute(p)).second) out.push_back(p);
+        }
+    }
+    return out;
+}
+
+std::vector<std::string> TargetFiles(const Graph& g, const ImportOptions& o) {
+    auto absolute = [&](const std::string& p) { return p.starts_with("/") ? canonical(p) : canonical(o.build_dir + "/" + p); };
+    std::map<std::string, std::size_t> producer;
+    for (std::size_t k = 0; k < g.edges.size(); ++k) {
+        for (const auto& p : g.edges[k].outputs) producer.emplace(absolute(p), k);
+    }
+    std::vector<std::string> out;
+    std::set<std::string> seen, visited;
+    std::function<void(const std::string&)> add = [&](const std::string& t) {
+        const std::string abs = absolute(t);
+        if (!visited.insert(abs).second) return;
+        auto it = producer.find(abs);
+        if (it == producer.end() || g.edges[it->second].generator) return;
+        const Edge& e = g.edges[it->second];
+        if (e.phony()) {
+            for (const auto& in : e.inputs) add(in);
+            return;
+        }
+        if (!below(abs, o.build_dir) || abs == o.build_dir) return;
+        std::string rel = abs.substr(o.build_dir.size() + 1);
+        if (seen.insert(rel).second) out.push_back(rel);
+    };
+    for (const auto& t : o.targets.empty() ? DefaultTargets(g, o.build_dir) : o.targets) add(t);
+    return out;
+}
 
 bool MakesLinksOnly(const Edge& e) {
     if (e.phony() || e.generator) return false;
@@ -529,9 +577,10 @@ std::variant<std::vector<Imported>, std::string> Import(const Graph& graph, cons
     std::vector<std::string> roots = o.targets.empty() ? o.default_targets : o.targets;
     for (const auto& t : roots) {
         std::string abs = absolute(t);
-        if (!producer.contains(abs) && !(o.configured && o.configured(inBuild(abs)))) return std::format("build.ninja has no target \"{}\"", t);
+        if (!producer.contains(abs) && !(o.configured && o.configured(inBuild(abs)))) return std::format("{} has no target \"{}\"", o.file, t);
     }
-    if (auto it = producer.find(absolute("install")); it != producer.end() && g.edges[it->second].phony()) {
+    // rule.ninja's build file has no install step (NINJA-001).
+    if (auto it = producer.find(absolute("install")); !o.source && it != producer.end() && g.edges[it->second].phony()) {
         for (const auto& in : g.edges[it->second].inputs) {
             auto p = producer.find(absolute(in));
             if (p == producer.end() || g.edges[p->second].phony()) {
@@ -592,11 +641,23 @@ std::variant<std::vector<Imported>, std::string> Import(const Graph& graph, cons
         return std::nullopt;
     };
     auto allowedPath = [&](const std::string& p) {
-        if (below(p, o.source_dir) || below(p, o.build_dir)) return true;
+        if ((!o.source_dir.empty() && below(p, o.source_dir)) || below(p, o.build_dir)) return true;
         if (std::find(o.allowed.begin(), o.allowed.end(), p) != o.allowed.end()) return true;
+        for (const auto& d : o.allowed_dirs) {
+            if (below(p, d)) return true;
+        }
         return std::any_of(o.programs.begin(), o.programs.end(), [&](const auto& x) { return x.first == p; });
     };
+    // A workspace file named by its absolute path (NINJA-001 rule 6).
+    auto inWorkspace = [&](const std::string& p) {
+        return std::any_of(o.workspaces.begin(), o.workspaces.end(), [&](const std::string& w) { return p != w && below(p, w); });
+    };
     auto outside = [&](const Edge& e, const std::string& p) {
+        if (o.source) {
+            return std::format("the edge \"{}\" names \"{}\", which is neither below the build directory, a workspace or a dependency's staged "
+                               "artifact, nor the toolchain, a host program the task may use or /bin/sh",
+                               label(e), p);
+        }
         return std::format("the edge \"{}\" names \"{}\", which is neither below the source or build directory or a dependency's staged artifact, "
                            "nor the toolchain, a host program the task may use or /bin/sh",
                            label(e), p);
@@ -615,6 +676,9 @@ std::variant<std::vector<Imported>, std::string> Import(const Graph& graph, cons
         for (const auto& p : e.outputs) {
             std::string rel = inBuild(absolute(p));
             if (rel.empty()) return std::format("the edge \"{}\" has the output \"{}\", which is outside the build directory", im.label, p);
+            // rule.ninja's outputs are never written over its source files
+            // (NINJA-001 rule 3).
+            if (o.source && o.source(rel)) return std::format("the edge \"{}\" has the output \"{}\", which is a source file", im.label, p);
             if (std::find(im.outputs.begin(), im.outputs.end(), rel) == im.outputs.end()) im.outputs.push_back(rel);
         }
         if (e.deps == "gcc" && !e.depfile.empty()) im.depfile = inBuild(absolute(e.depfile));
@@ -636,7 +700,7 @@ std::variant<std::vector<Imported>, std::string> Import(const Graph& graph, cons
             std::string abs = absolute(p);
             if (!seen.insert(abs).second) return std::nullopt;
             // The directories themselves, as CMake's "phony || .", always exist.
-            if (abs == o.build_dir || abs == o.source_dir) return std::nullopt;
+            if (abs == o.build_dir || (!o.source_dir.empty() && abs == o.source_dir)) return std::nullopt;
             if (auto it = producer.find(abs); it != producer.end()) {
                 const Edge& x = g.edges[it->second];
                 if (x.phony()) {
@@ -649,6 +713,16 @@ std::variant<std::vector<Imported>, std::string> Import(const Graph& graph, cons
                     return std::nullopt;
                 }
             }
+            // rule.ninja's source files: below the build directory, or
+            // named relative to it outside it (NINJA-001 rules 3 and 6).
+            if (o.source && (below(abs, o.build_dir) || !p.starts_with("/"))) {
+                std::string rel = below(abs, o.build_dir) ? inBuild(abs) : relativeOut(p);
+                if (!o.source(rel)) {
+                    return std::format("the edge \"{}\" reads \"{}\", which is missing and which no edge outputs", im.label, p);
+                }
+                im.inputs.push_back(FileRef{FileRef::Kind::source, rel, 0});
+                return std::nullopt;
+            }
             if (below(abs, o.build_dir)) {
                 std::string rel = inBuild(abs);
                 if (!o.configured || !o.configured(rel)) {
@@ -657,11 +731,15 @@ std::variant<std::vector<Imported>, std::string> Import(const Graph& graph, cons
                 im.inputs.push_back(FileRef{FileRef::Kind::configured, rel, 0});
                 return std::nullopt;
             }
-            if (below(abs, o.source_dir) && abs != o.source_dir) {
+            if (!o.source_dir.empty() && below(abs, o.source_dir) && abs != o.source_dir) {
                 im.inputs.push_back(FileRef{FileRef::Kind::source, abs.substr(o.source_dir.size() + 1), 0});
                 return std::nullopt;
             }
             if (fromDependency(abs)) return std::nullopt;
+            if (inWorkspace(abs)) {
+                im.inputs.push_back(FileRef{FileRef::Kind::workspace, abs, 0});
+                return std::nullopt;
+            }
             if (allowedPath(abs)) return std::nullopt;  // a program, which is covered as the toolchain or a host program
             return outside(e, p);
         };
@@ -737,7 +815,7 @@ std::variant<std::vector<Imported>, std::string> Import(const Graph& graph, cons
                 std::size_t end = i;
                 while (end < t.size() && continuesPath(t, end)) ++end;
                 std::string p = t.substr(i, end - i);
-                if (!fromDependency(canonical(p)) && !allowedPath(canonical(p))) return outside(e, p);
+                if (!fromDependency(canonical(p)) && !allowedPath(canonical(p)) && !inWorkspace(canonical(p))) return outside(e, p);
                 i = end;
             }
         }

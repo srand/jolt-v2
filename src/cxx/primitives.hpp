@@ -3,6 +3,7 @@
 // (CMAKE-001, src/cmake/cmake.hpp), cmake.configure, cmake.import and
 // cmake.install (CMAKE-002, src/cmake/native.hpp), meson, meson.configure,
 // meson.import and meson.install (MESON-001, MESON-002, src/meson/meson.hpp),
+// ninja.import (NINJA-001, src/ninja/ninja.hpp),
 // autotools.configure and autotools.build (AUTOTOOLS-001,
 // src/autotools/autotools.hpp),
 // http (DOWNLOAD-001,
@@ -53,7 +54,8 @@ bool RunsNoCommand(const std::string& kind);
 // Whether a job of this primitive kind creates jobs when it runs, which the
 // jobs that read its outputs read instead (ADR-0004): cmake.import, whose
 // jobs are the edges of a CMake project's Ninja graph (CMAKE-002),
-// meson.import, likewise for a Meson project (MESON-002), and
+// meson.import, likewise for a Meson project (MESON-002), ninja.import,
+// likewise for a Ninja build file (NINJA-001), and
 // cxx.scan, whose source's compile is created once the scans of its task
 // and the modules artifacts it sees are known (CXX-006), and
 // googletest.list, whose jobs are a googletest program's test suites

@@ -30,6 +30,7 @@
 #include "dist/wire.hpp"
 #include "download/download.hpp"
 #include "golang/modules.hpp"
+#include "ninja/ninja.hpp"
 #include "golang/primitives.hpp"
 #include "perl/modules.hpp"
 #include "python/packages.hpp"
@@ -191,7 +192,7 @@ const std::string builtinScope = "\x01builtin";
 // Jolt ships a rule of the family yet (npm, NODE-001).
 bool isListedBuiltinFamily(const std::string& family) {
     static const std::set<std::string> families = {"cxx", "cmake", "meson", "http", "googletest", "oci", "patch", "git", "go", "protobuf",
-                                                   "rust", "flatbuffers", "tree", "archive", "autotools", "zig", "pytest", "npm"};
+                                                   "rust", "flatbuffers", "tree", "archive", "autotools", "zig", "pytest", "npm", "ninja"};
     return families.contains(family);
 }
 
@@ -5960,7 +5961,12 @@ private:
         Instance& inst = instances_.at(d.instance);
         std::set<std::string> ids;
         std::vector<dsl::Value> outputs;
+        const bool ninjaImport = d.job->kind == "ninja.import";  // NINJA-001
+        NinjaCreated nc;
+        std::vector<std::pair<std::size_t, dsl::Value>> ninjaFiles;
         for (auto& cj : std::get<std::vector<cmake::native::CreatedJob>>(created)) {
+            for (const auto& [k, o] : cj.files) ninjaFiles.emplace_back(k, dsl::Value::Generated(cj.job.id, o));
+            for (const auto& o : cj.job.outputs) nc.outputs.emplace(o, dsl::Value::Generated(cj.job.id, o));
             Declared x;
             x.req = d.req;
             x.req.name = std::format("{} {} {}", d.instance, cj.job.kind, cj.label);
@@ -5994,6 +6000,14 @@ private:
             declared_.insert_or_assign(x.job->id, std::move(x));
         }
         d.created = true;
+        if (ninjaImport) {
+            std::sort(ninjaFiles.begin(), ninjaFiles.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+            for (auto& [k, v] : ninjaFiles) nc.files.push_back(std::move(v));
+            nc.all = outputs;
+            ninjaCreated_[id] = std::move(nc);
+            ninjaRemapLocked(id, ids);
+            return std::nullopt;
+        }
         // A session artifact that holds an output of the creating job holds
         // the created jobs' outputs instead, but their coverage data
         // (COVERAGE-001): a list job's junit holds its test jobs' reports,
@@ -6042,6 +6056,121 @@ private:
             o.producers.insert(ids.begin(), ids.end());
         }
         return std::nullopt;
+    }
+
+    // What the outputs of rule.ninja's import job stand for once it has
+    // created its jobs (NINJA-001 rule 12): ninja.files the targets' files,
+    // in order; a path below build/ the output of the job that writes it, or
+    // for a directory, the outputs below it; ninja.edges every output.
+    struct NinjaCreated {
+        std::vector<dsl::Value> files;
+        std::map<std::string, dsl::Value> outputs;
+        std::vector<dsl::Value> all;
+    };
+    std::map<std::string, NinjaCreated> ninjaCreated_;
+
+    // The values a path stands for, if it is an output of an import job of
+    // rule.ninja that has created its jobs. Called with mu_ held.
+    std::optional<std::vector<dsl::Value>> ninjaExpandLocked(const dsl::Value& v) const {
+        if (v.kind != dsl::Value::Kind::path || v.producer.empty()) return std::nullopt;
+        auto it = ninjaCreated_.find(v.producer);
+        if (it == ninjaCreated_.end()) return std::nullopt;
+        const NinjaCreated& nc = it->second;
+        if (v.text == ninja::FilesOutput) return nc.files;
+        if (v.text == ninja::EdgesFile) return nc.all;
+        if (auto o = nc.outputs.find(v.text); o != nc.outputs.end()) return std::vector<dsl::Value>{o->second};
+        const std::string dir = v.text.ends_with("/") ? v.text : v.text + "/";
+        std::vector<dsl::Value> out;
+        for (const auto& o : nc.all) {
+            if (o.text.starts_with(dir)) out.push_back(o);
+        }
+        return out;
+    }
+
+    // A value with the paths of the import jobs' outputs replaced by what
+    // they stand for: in a list, each by all of them; elsewhere, a file by
+    // the output of the job that writes it. Called with mu_ held.
+    void ninjaRemapValueLocked(dsl::Value& v) const {
+        if (v.kind == dsl::Value::Kind::path) {
+            if (auto x = ninjaExpandLocked(v); x && x->size() == 1) v = x->front();
+        }
+        if (!v.items.empty()) {
+            std::vector<dsl::Value> items;
+            bool changed = false;
+            for (const auto& item : v.items) {
+                if (auto x = ninjaExpandLocked(item)) {
+                    items.insert(items.end(), x->begin(), x->end());
+                    changed = true;
+                    continue;
+                }
+                dsl::Value copy = item;
+                ninjaRemapValueLocked(copy);
+                items.push_back(std::move(copy));
+            }
+            if (changed) v.items = std::move(items);
+            else {
+                for (auto& item : v.items.Mut()) ninjaRemapValueLocked(item);
+            }
+        }
+        if (!v.entries.empty()) {
+            for (auto& [k, item] : v.entries.Mut()) ninjaRemapValueLocked(item);
+        }
+        if (!v.segments.empty()) {
+            for (auto& seg : v.segments.Mut()) {
+                if (seg.kind != dsl::Segment::Kind::path) continue;
+                if (auto x = ninjaExpandLocked(dsl::Value::Generated(seg.producer, seg.text)); x && x->size() == 1) {
+                    seg.producer = x->front().producer;
+                    seg.text = x->front().text;
+                }
+            }
+        }
+    }
+
+    // Once rule.ninja's import job id has created the jobs ids: the task
+    // instance's artifacts and the jobs that read its outputs read theirs
+    // instead, where they are staged too (NINJA-001 rule 12). Called with
+    // mu_ held.
+    void ninjaRemapLocked(const std::string& id, const std::set<std::string>& ids) {
+        const Declared& d = declared_.at(id);
+        Instance& inst = instances_.at(d.instance);
+        for (auto* arts : {&inst.exports, &inst.visible, &inst.session}) {
+            for (auto& [art, fields] : *arts) {
+                for (auto& [f, v] : fields) ninjaRemapValueLocked(v);
+            }
+        }
+        // Where its artifacts' files are staged: a generated path at its
+        // text, below the artifact's directory.
+        std::vector<std::pair<std::string, std::pair<std::string, std::string>>> rekeyed;  // old key, new key, origin
+        for (const auto& [key, origin] : inst.own_origins) {
+            auto nl = key.find('\n');
+            if (nl == std::string::npos || key.substr(0, nl) != id) continue;
+            const std::string text = key.substr(nl + 1);
+            auto x = ninjaExpandLocked(dsl::Value::Generated(id, text));
+            if (!x || !origin.ends_with(text)) continue;
+            const std::string prefix = origin.substr(0, origin.size() - text.size());
+            for (const auto& v : *x) rekeyed.push_back({key, {StagedKey(v.producer, v.text), prefix + v.text}});
+        }
+        for (const auto& [old, nk] : rekeyed) inst.own_origins.emplace(nk.first, nk.second);
+        for (auto& [other, o] : declared_) {
+            if (!o.producers.contains(id) || ids.contains(other)) continue;
+            auto reader = std::make_shared<dsl::DeclaredJob>(*o.job);
+            {
+                dsl::Value list = dsl::Value::List(std::vector<dsl::Value>(reader->inputs.begin(), reader->inputs.end()));
+                ninjaRemapValueLocked(list);
+                reader->inputs = std::vector<dsl::Value>(list.items.begin(), list.items.end());
+            }
+            for (auto& [f, v] : reader->fields) ninjaRemapValueLocked(v);
+            for (auto& a : reader->run.Mut()) ninjaRemapValueLocked(a);
+            for (auto& [f, lines] : reader->files) {
+                for (auto& l : lines) ninjaRemapValueLocked(l);
+            }
+            for (const auto& [old, nk] : rekeyed) {
+                if (auto st = o.req.staged.find(old); st != o.req.staged.end() && !o.req.staged.contains(nk.first)) o.req.staged[nk.first] = nk.second;
+            }
+            o.job = std::move(reader);
+            o.producers.erase(id);
+            readsOutputsOf(o, *o.job);
+        }
     }
 
     // Adds the declared job to the build if it isn't there yet, after the
@@ -7262,65 +7391,91 @@ private:
                 deps.push_back(need(f.producer));
             }
             std::string dir = filepath::Join(inst.out_dir, encode(art)).str();
-            std::string taskDir = inst.task_dir;
-            auto fps = fps_;
-            auto fpsMu = fpsMu_;
-            build_.Add(JobSpec{"fetch", name + " " + art, deps, [this, files, dir, taskDir, fps, fpsMu, name, art](JobContext& ctx) -> JobError {
-                // Cancelled when the build stops, it places nothing in the
-                // workspace (ENGINE-003 rule 14): what it placed goes.
-                auto stopped = [&] {
-                    os::RemoveAll(dir);
+            addPlace(name, art, std::move(files), dir, inst.task_dir, std::move(deps));
+        }
+    }
+
+    // The job that places an artifact's files in .jolt/out (ENGINE-004).
+    // Called with mu_ held.
+    JobId addPlace(const std::string& name, const std::string& art, std::vector<dsl::Value> files, const std::string& dir, const std::string& taskDir,
+                   std::vector<JobId> deps) {
+        auto fps = fps_;
+        auto fpsMu = fpsMu_;
+        return build_.Add(JobSpec{"fetch", name + " " + art, std::move(deps), [this, files, dir, taskDir, fps, fpsMu, name, art](JobContext& ctx) -> JobError {
+            // The outputs of rule.ninja's import job stand for those of the
+            // jobs it created, which it waits for then (NINJA-001 rule 12).
+            {
+                std::lock_guard lock(mu_);
+                if (std::any_of(files.begin(), files.end(), [&](const dsl::Value& f) { return ninjaExpandLocked(f).has_value(); })) {
+                    std::vector<dsl::Value> placed;
+                    for (const auto& f : files) {
+                        if (auto x = ninjaExpandLocked(f)) placed.insert(placed.end(), x->begin(), x->end());
+                        else placed.push_back(f);
+                    }
+                    std::vector<JobId> waits;
+                    for (const auto& f : placed) {
+                        if (f.producer.empty()) continue;
+                        placing_.insert(f.producer);
+                        waits.push_back(need(f.producer));
+                    }
+                    ctx.HandOver(addPlace(name, art, std::move(placed), dir, taskDir, std::move(waits)));
                     return std::nullopt;
-                };
-                for (const auto& f : files) {
-                    if (stopping_) return stopped();
-                    // A generated file at its path in its producer's output
-                    // directory; a workspace file at its path in the task.
-                    if (!f.producer.empty()) {
-                        ident::Digest fp;
-                        {
-                            std::lock_guard lock(*fpsMu);
-                            fp = fps->at(f.producer);
-                        }
-                        // A clone, a hard link or a copy of the local
-                        // cache's file (ENGINE-004 rule 15).
-                        std::vector<cache::LocalCache::Linked> linked;
-                        auto e = cache_->ExtractFile(ident::Hex(fp), f.text, below(dir, f.text), cache::LocalCache::Place::out, &linked);
+                }
+            }
+                // Cancelled when the build stops, it places nothing in the
+            // workspace (ENGINE-003 rule 14): what it placed goes.
+            auto stopped = [&] {
+                os::RemoveAll(dir);
+                return std::nullopt;
+            };
+            for (const auto& f : files) {
+                if (stopping_) return stopped();
+                // A generated file at its path in its producer's output
+                // directory; a workspace file at its path in the task.
+                if (!f.producer.empty()) {
+                    ident::Digest fp;
+                    {
+                        std::lock_guard lock(*fpsMu);
+                        fp = fps->at(f.producer);
+                    }
+                    // A clone, a hard link or a copy of the local
+                    // cache's file (ENGINE-004 rule 15).
+                    std::vector<cache::LocalCache::Linked> linked;
+                    auto e = cache_->ExtractFile(ident::Hex(fp), f.text, below(dir, f.text), cache::LocalCache::Place::out, &linked);
+                    addOutLinks(ident::Hex(fp), linked);
+                    if (e) return e;
+                    // With it, the files its job added to the artifact
+                    // when it finished, such as the file a shared
+                    // library's soname names (AUTOTOOLS-001 rule 9).
+                    for (const auto& a : AddedWith(*cache_, ident::Hex(fp), f.text)) {
+                        linked.clear();
+                        e = cache_->ExtractFile(ident::Hex(fp), a, below(dir, a), cache::LocalCache::Place::out, &linked);
                         addOutLinks(ident::Hex(fp), linked);
                         if (e) return e;
-                        // With it, the files its job added to the artifact
-                        // when it finished, such as the file a shared
-                        // library's soname names (AUTOTOOLS-001 rule 9).
-                        for (const auto& a : AddedWith(*cache_, ident::Hex(fp), f.text)) {
-                            linked.clear();
-                            e = cache_->ExtractFile(ident::Hex(fp), a, below(dir, a), cache::LocalCache::Place::out, &linked);
-                            addOutLinks(ident::Hex(fp), linked);
-                            if (e) return e;
-                        }
-                        continue;
                     }
-                    // Directories, such as incpaths, describe the artifact; only files are placed.
-                    const std::string from = below(root_, f.text);
-                    if (auto [fi, err] = os::Stat(from); !err && fi->IsDir()) continue;
-                    const std::string to = below(dir, placement(f, taskDir));
-                    os::MkdirAll(filepath::Dir(to), 0777);
-                    if (auto err = copyFile(from, to)) return std::format("{}: {}", to, errText(err));
+                    continue;
                 }
-                // Placed: from now on it finishes, unless the build stopped first.
-                if (!ctx.Commit()) return stopped();
-                // A report or coverage artifact, for the email report
-                // (ENGINE-015 rules 9 and 10).
-                if (emailPlan_ && (art == "report" || art == "coverage")) {
-                    PlacedArtifact pa{name, art, {}};
-                    for (const auto& f : files) {
-                        pa.paths.push_back(f.producer.empty() ? below(dir, placement(f, taskDir)) : below(dir, f.text));
-                    }
-                    std::lock_guard lock(logMu_);
-                    placedReports_.push_back(std::move(pa));
+                // Directories, such as incpaths, describe the artifact; only files are placed.
+                const std::string from = below(root_, f.text);
+                if (auto [fi, err] = os::Stat(from); !err && fi->IsDir()) continue;
+                const std::string to = below(dir, placement(f, taskDir));
+                os::MkdirAll(filepath::Dir(to), 0777);
+                if (auto err = copyFile(from, to)) return std::format("{}: {}", to, errText(err));
+            }
+            // Placed: from now on it finishes, unless the build stopped first.
+            if (!ctx.Commit()) return stopped();
+            // A report or coverage artifact, for the email report
+            // (ENGINE-015 rules 9 and 10).
+            if (emailPlan_ && (art == "report" || art == "coverage")) {
+                PlacedArtifact pa{name, art, {}};
+                for (const auto& f : files) {
+                    pa.paths.push_back(f.producer.empty() ? below(dir, placement(f, taskDir)) : below(dir, f.text));
                 }
-                return std::nullopt;
-            }});
-        }
+                std::lock_guard lock(logMu_);
+                placedReports_.push_back(std::move(pa));
+            }
+            return std::nullopt;
+        }});
     }
 
     // Percent-encoding of a .jolt/out path part (ENGINE-004).
@@ -8303,7 +8458,9 @@ private:
     // An imported job whose edge has deps = gcc and a depfile: a compile
     // (IDE-002 rule 2).
     static bool compdbEdge(const dsl::DeclaredJob& job) {
-        if (!cmake::native::IsEdge(job.kind)) return false;
+        // Not yet rule.ninja's, whose sources are in its build directory
+        // (NINJA-001).
+        if (!cmake::native::IsEdge(job.kind) || job.kind == "ninja.edge") return false;
         auto it = job.fields.find("depfile");
         return it != job.fields.end() && !it->second.Plain().empty();
     }
