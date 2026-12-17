@@ -3,7 +3,7 @@
   "title": "Keep the compilation database current from VS Code and let the C/C++ extension use it",
   "type": "functional",
   "priority": "medium",
-  "status": "draft",
+  "status": "approved",
   "intent": "C and C++ developers editing sources in a Jolt workspace see the headers of their dependencies, such as an included workspace's, generated headers and the toolchain's, resolved in VS Code without running jolt compdb by hand or maintaining include paths in .clangd or settings.",
   "preconditions": [
     "VS Code has the extension of IDE-001 and a folder inside a Jolt workspace open.",
@@ -45,12 +45,5 @@
       "acceptance"
     ]
   },
-  "open_questions": [
-    "Rule 6 asks once before setting C_Cpp.default.compileCommands. Alternatives: set it without asking, or never set it and only document it. Assumed: ask once.",
-    "The 2-second quiet period of rule 3 is assumed; is another value wanted?",
-    "A request built through IDE-003 may name a job (<request>:<job>, ENGINE-010), which jolt compdb refuses as a usage error (IDE-002 rule 1). The extension can't remove the job without parsing the request as jolt does. Assumed: the request is passed as written and the failure shows in the status bar (rule 5); alternative: jolt compdb, or a new jolt option, drops the job itself.",
-    "Builds run outside VS Code (jolt build in a terminal) don't change the request of rule 1; only IDE-003's build tasks do. Is that enough?",
-    "Rule 3 regenerates on opening a folder only when no database exists, not when the existing one was generated for another request. Assumed enough, since rule 1's request is kept across sessions.",
-    "A hand-written .clangd (as this repository's own, which adds -I flags) still applies on top of the database in clangd. Should the extension warn about it, or is it out of scope? Assumed: out of scope."
-  ]
+  "open_questions": []
 }
