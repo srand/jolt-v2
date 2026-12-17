@@ -942,10 +942,16 @@ TEST_F(SessionTest, DSL005_S11_TheExecutionPlatformOfAnotherPlatformHasNoneOfThe
     EXPECT_NE(e.find("\"cortex-m4-gcc.exec\""), std::string::npos) << e;
     // Its os and arch are the exec block's.
     write("codegen/jolt.build", "task codegen {\n  param p: string = \"${config.os}-${config.arch}\"\n}\n");
-    write("fw/jolt.build", "task fw {\n  requires = [codegen@exec]\n}\n");
+    // A binding equal to the default isn't printed (ENGINE-002 rule 14), so
+    // binding p to linux-amd64 shows that the default is linux-amd64.
+    write("fw/jolt.build", "task fw {\n  requires = [codegen@exec { p = \"linux-amd64\" }]\n}\n");
     r = run({"fw@cortex-m4-gcc"});
     EXPECT_EQ(r.exit_code, 0) << errors(r);
-    EXPECT_EQ(names(r), (V{"codegen:p=linux-amd64@cortex-m4-gcc.exec", "fw@cortex-m4-gcc"}));
+    EXPECT_EQ(names(r), (V{"codegen@cortex-m4-gcc.exec", "fw@cortex-m4-gcc"}));
+    write("fw/jolt.build", "task fw {\n  requires = [codegen@exec { p = \"linux-arm64\" }]\n}\n");
+    r = run({"fw@cortex-m4-gcc"});
+    EXPECT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(names(r), (V{"codegen:p=linux-arm64@cortex-m4-gcc.exec", "fw@cortex-m4-gcc"}));
 }
 
 // ---- DSL-007: the configuration of a task instance
