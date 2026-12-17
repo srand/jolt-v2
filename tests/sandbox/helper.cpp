@@ -559,6 +559,23 @@ int run(const std::vector<std::string>& a) {
         }
         return 0;
     }
+    if (cmd == "drip") {
+        // Each text with a newline, <ms> apart; written unbuffered, so
+        // at once (ENGINE-006 rule 29).
+        need(3);
+        const auto ms = gopp::time::Millisecond * std::stoi(a[1]);
+        for (std::size_t k = 2; k < a.size(); ++k) {
+            if (k > 2) gopp::time::Sleep(ms);
+            if (a[k].starts_with("err:")) {
+                errOut(a[k].substr(4) + "\n");
+            } else if (a[k].starts_with("nonl:")) {
+                out(a[k].substr(5));
+            } else {
+                out(a[k] + "\n");
+            }
+        }
+        return 0;
+    }
     if (cmd == "print-sleep") {
         need(3);
         out(a[1] + "\n");

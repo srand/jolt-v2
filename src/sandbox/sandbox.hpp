@@ -136,6 +136,11 @@ struct Spec {
     // Stops the command at once when stopped; it then fails with an error
     // saying so.
     std::shared_ptr<Cancel> cancel = {};
+    // Called with each piece of the command's output as it is read, and
+    // whether it is from stderr: one call at a time, in the order read
+    // (ENGINE-006 rule 29). The parts and the output of the result are the
+    // same with or without it.
+    std::function<void(std::string_view data, bool to_stderr)> on_output = {};
     // The machine's network instead of the private loopback, and the files
     // name resolution and TLS trust need, read-only: a job whose rule
     // grants it caps.network (SANDBOX-004). Everything else stays as it is.

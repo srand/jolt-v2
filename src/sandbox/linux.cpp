@@ -1581,11 +1581,14 @@ public:
     struct Shared {
         gopp::sync::Mutex mu;
         std::vector<OutputPart> parts;
+        std::function<void(std::string_view, bool)> on_output;
     };
     PartsWriter(std::shared_ptr<Shared> shared, bool to_stderr) : shared_(std::move(shared)), to_stderr_(to_stderr) {}
     std::pair<isize, error> Write(std::span<const byte> p) override {
         std::lock_guard lock(shared_->mu);
-        AppendOutput(shared_->parts, std::string_view(reinterpret_cast<const char*>(p.data()), p.size()), to_stderr_);
+        const std::string_view data(reinterpret_cast<const char*>(p.data()), p.size());
+        AppendOutput(shared_->parts, data, to_stderr_);
+        if (shared_->on_output && !data.empty()) shared_->on_output(data, to_stderr_);
         return {static_cast<isize>(p.size()), error{}};
     }
 
@@ -1669,6 +1672,7 @@ Result Run(const Spec& spec) {
     // cancelled: the sandbox's PID 1 takes every process of its namespace
     // with it.
     auto parts = std::make_shared<PartsWriter::Shared>();
+    parts->on_output = spec.on_output;
     cmd->Stdout = make_ptr<PartsWriter>(parts, false);
     cmd->Stderr = make_ptr<PartsWriter>(parts, true);
     error err = cmd->Start();

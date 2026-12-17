@@ -43,6 +43,9 @@
 //   say <stream>:<text>...         writes each text and a newline to stdout ("out:") or
 //                                  stderr ("err:"), 100 ms apart; "file:<path>" writes
 //                                  "said" and a newline to path instead
+//   drip <ms> <text>...           writes each text and a newline to stdout, <ms> milliseconds
+//                                  apart, each at once; "err:<text>" goes to stderr without
+//                                  the prefix, "nonl:<text>" is written without a newline
 //   ignore-term <seconds>          sleeps, ignoring SIGTERM
 //   on-term <seconds>              sleeps; on SIGTERM prints "terminating" and exits with 0
 //   spawn-sleep <seconds>          starts "sleep <seconds>" in the background, prints "started"
