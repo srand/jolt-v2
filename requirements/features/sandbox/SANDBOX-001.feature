@@ -243,4 +243,4 @@ Feature: Confine each job to its declared inputs, its output directory and no ne
     And the task "unittests" has a workspace rule job whose command runs the bin artifact's program of "tests"
     When the user runs "jolt build unittests" in "ws"
     Then the program runs in the job's sandbox and the job succeeds
-    And the job can't read libz.so.1 in /usr/lib/x86_64-linux-gnu, which the program doesn't need
+    And the job can't read libbz2.so.1.0 in /usr/lib/x86_64-linux-gnu, which neither the program nor the toolchain's programs load

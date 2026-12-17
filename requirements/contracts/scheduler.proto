@@ -1205,6 +1205,12 @@ message HostProgram {
   repeated string dirs = 2;
 }
 
+// For a job with after_failure (ENGINE-018 rule 5) that runs after a
+// failure, a dependency whose producer failed or was cancelled has no
+// artifact in the shared cache under producer's fingerprint: its tree is
+// then the tree the client stored of the failed producer's session parts,
+// which the worker stages as that producer's outputs, and an all-zero tree
+// means the producer was cancelled, so that nothing is staged for it.
 message DependencyArtifact {
   bytes producer = 1;    // the producing job's fingerprint
   bytes tree = 2;        // the artifact's tree in the shared cache (DIST-003)

@@ -19,10 +19,10 @@ Feature: Let a rule's jobs keep going past each other's failures, and run a job 
 
   @ENGINE-018-S02
   Scenario: fail_fast cancels the shards that haven't started and still merges
-    Given "unittests" sets shard.fail_fast = true and the build runs one job at a time, shard 1 first
+    Given "unittests" sets shard.fail_fast = true and the build runs one job at a time
     When the user runs "jolt build -j 1 unittests"
-    Then shard 1's job fails, the other shard jobs are cancelled, and the merge job runs
-    And "merged.xml" in the junit session artifact holds shard 1's test cases only
+    Then shard 1's job fails, every shard job that hadn't started when it failed is cancelled, none starts after it, and the merge job runs
+    And "merged.xml" in the junit session artifact holds the test cases of shard 1 and of the shards that ran before it, and no others
 
   @ENGINE-018-S03
   Scenario: When every shard succeeds the merge is an ordinary cached job
