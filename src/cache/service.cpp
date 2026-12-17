@@ -269,6 +269,16 @@ std::pair<ptr<v1::GetNixPathsResponse>, gopp::error> CacheServices::GetNixPaths(
     return {out, nullptr};
 }
 
+std::pair<ptr<v1::PutSessionArtifactResponse>, gopp::error> CacheServices::PutSessionArtifact(
+    Ctx, const v1::PutSessionArtifactRequest&) {
+    return fail<v1::PutSessionArtifactResponse>(status::Error(codes::Unimplemented, "session artifacts (ENGINE-016)"));
+}
+
+std::pair<ptr<v1::SessionArtifact>, gopp::error> CacheServices::GetSessionArtifact(
+    Ctx, const v1::GetSessionArtifactRequest&) {
+    return fail<v1::SessionArtifact>(status::Error(codes::Unimplemented, "session artifacts (ENGINE-016)"));
+}
+
 std::pair<ptr<v1::PutNixPathsResponse>, gopp::error> CacheServices::PutNixPaths(Ctx, const v1::PutNixPathsRequest& in) {
     std::vector<NixPathRecord> paths;
     for (const auto& p : in.Paths) {

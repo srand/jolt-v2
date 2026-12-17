@@ -61,7 +61,8 @@ TEST(ContractCACHE002, TheCacheServicesHaveTheContractsNames) {
     EXPECT_EQ(pb::ObjectStore_FindMissing_FullMethodName, "/jolt.cache.v1.ObjectStore/FindMissing");
     EXPECT_EQ(methodsOf(pb::Cache_ServiceDesc),
               (std::set<std::string>{"Lookup", "RenewHolds", "ReleaseHolds", "GetArtifact", "PutArtifact", "GetIncludeRecords",
-                                     "AddIncludeRecords", "GetNixPaths", "PutNixPaths"}));
+                                     "AddIncludeRecords", "GetNixPaths", "PutNixPaths", "PutSessionArtifact",
+                                     "GetSessionArtifact"}));
     EXPECT_EQ(methodsOf(pb::ObjectStore_ServiceDesc),
               (std::set<std::string>{"FindMissing", "PutObjects", "WriteObject", "GetObjects", "ReadObject"}));
     // Large objects are streamed: WriteObject from the client, ReadObject

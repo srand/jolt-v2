@@ -42,6 +42,11 @@ public:
                                                                            const v1::GetNixPathsRequest& in) override;
     std::pair<gopp::ptr<v1::PutNixPathsResponse>, gopp::error> PutNixPaths(gopp::ptr<gopp::context::Context> ctx,
                                                                            const v1::PutNixPathsRequest& in) override;
+    // ENGINE-016: not implemented yet (UNIMPLEMENTED).
+    std::pair<gopp::ptr<v1::PutSessionArtifactResponse>, gopp::error> PutSessionArtifact(
+        gopp::ptr<gopp::context::Context> ctx, const v1::PutSessionArtifactRequest& in) override;
+    std::pair<gopp::ptr<v1::SessionArtifact>, gopp::error> GetSessionArtifact(
+        gopp::ptr<gopp::context::Context> ctx, const v1::GetSessionArtifactRequest& in) override;
 
     // ObjectStore
     std::pair<gopp::ptr<v1::FindMissingResponse>, gopp::error> FindMissing(gopp::ptr<gopp::context::Context> ctx,

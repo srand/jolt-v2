@@ -856,3 +856,16 @@ TEST_F(EmailTest, ENGINE015_S27_ClientConfsWhenReplacesJoltWorkspacesNever) {
     ASSERT_TRUE(m);
     EXPECT_EQ(m->first.rcpt, std::vector<std::string>{"dev-team@example.com"});
 }
+
+// Rule 2: TLS 1.3 only, as every connection of Jolt.
+TEST_F(EmailTest, ENGINE015_Rule2_AMailServerWithoutTls13IsAWarning) {
+    smtp->Close();
+    smtp = std::make_unique<SmtpServer>();
+    smtp->tls12_only = true;
+    ASSERT_FALSE(smtp->Start().empty());
+    auto [r, warning] = build({"app"});
+    EXPECT_EQ(r.exit_code, 0) << errors(r);
+    ASSERT_TRUE(warning);
+    EXPECT_TRUE(contains(*warning, "smtps://mail.example.com")) << *warning;
+    EXPECT_TRUE(smtp->Messages().empty());
+}

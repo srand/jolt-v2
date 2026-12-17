@@ -37,6 +37,7 @@ public:
     std::set<std::string> refuse;  // recipients answered with 550
     std::string password = "secret";  // AUTH PLAIN's
     bool silent = false;         // accepts and never greets
+    bool tls12_only = false;     // its TLS stops at 1.2
 
     ~SmtpServer() { Close(); }
 
@@ -87,11 +88,12 @@ public:
         return out;
     }
 
-    static gopp::tls::Config ServerTLS() {
+    static gopp::tls::Config ServerTLS(bool tls12_only = false) {
         auto [cert, err] = gopp::tls::X509KeyPair(mailcert::localhostCert, mailcert::localhostKey);
         gopp::tls::Config cfg;
         if (!err) cfg.Certificates = {cert};
         cfg.MinVersion = gopp::tls::VersionTLS12;
+        if (tls12_only) cfg.MaxVersion = gopp::tls::VersionTLS12;
         return cfg;
     }
 
@@ -118,7 +120,7 @@ private:
             return;
         }
         if (implicit_tls) {
-            c = gopp::tls::Server(c, ServerTLS());
+            c = gopp::tls::Server(c, ServerTLS(tls12_only));
             s.tls = true;
         }
         auto text = gopp::textproto::NewConn(gopp::make_ptr<rwc>(c));
@@ -136,7 +138,7 @@ private:
                 text->PrintfLine("250 8BITMIME");
             } else if (verb == "STARTTLS") {
                 text->PrintfLine("220 go ahead");
-                c = gopp::tls::Server(c, ServerTLS());
+                c = gopp::tls::Server(c, ServerTLS(tls12_only));
                 text = gopp::textproto::NewConn(gopp::make_ptr<rwc>(c));
                 s.tls = true;
             } else if (verb == "AUTH" && l.starts_with("AUTH PLAIN ")) {

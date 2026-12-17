@@ -428,10 +428,9 @@ SendResult SendReport(const EmailPlan& plan, const std::string& message, const S
         r.error = std::format("the ca {}: {}", plan.ca.value_or(""), *e);
         return r;
     }
+    // TLS 1.3 only, as every connection of Jolt (rule 2, SEC-INV-001):
+    // ClientTLS's versions are kept.
     gopp::tls::Config cfg = std::get<gopp::tls::Config>(tc);
-    // Mail servers speak TLS 1.2 and 1.3.
-    cfg.MinVersion = gopp::tls::VersionTLS12;
-    cfg.MaxVersion = 0;
     cfg.ServerName = srv.host;
 
     const std::string addr = srv.Address();
