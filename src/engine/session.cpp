@@ -17,6 +17,7 @@
 #include "cxx/primitives.hpp"
 #include "oci/oci.hpp"
 #include "engine/client_config.hpp"
+#include "engine/compdb.hpp"
 #include "engine/discover.hpp"
 #include "engine/execute.hpp"
 #include "dist/client.hpp"
@@ -591,6 +592,22 @@ public:
             if (auto* e = std::get_if<std::string>(&r)) return early(2, *e);
             requests.push_back(std::get<Request>(r));
         }
+        // jolt compdb (IDE-002 rules 1 and 11): a request that names a job
+        // is a usage error naming it, and so is an -o path it can't write,
+        // before any job runs.
+        if (opts_.compdb) {
+            for (const auto& r : requests) {
+                if (r.output) {
+                    return early(2, std::format("\"{}\" names a job of its task instance: jolt compdb takes task instances, not jobs (ENGINE-010)",
+                                                r.text));
+                }
+            }
+            const std::string& given = *opts_.compdb;
+            compdbPath_ = given.empty() ? filepath::Join(root_, "compile_commands.json").str()
+                          : filepath::IsAbs(given) ? filepath::Clean(given).str()
+                                                   : filepath::Join(opts_.cwd, given).str();
+            if (auto e = CompdbOutputError(given.empty() ? compdbPath_ : given, compdbPath_)) return early(2, *e);
+        }
         // -d <task>:<param>=<value>[,<param>=<value>...]: a usage error
         // otherwise, naming the option (DSL-004).
         for (const auto& [option, arg] : opts_.defaults) {
@@ -786,7 +803,8 @@ public:
             if (auto e = openRemote()) return abandon(discovering, 2, *e);
         }
         // .jolt/out holds only the requested artifacts of this build (ENGINE-004).
-        if (!inspect_ && !list_) emptyOut();
+        // jolt compdb never changes .jolt/out (IDE-002 rule 12).
+        if (!inspect_ && !list_ && !opts_.compdb) emptyOut();
         // The machine toolchain of the version that a requested
         // configuration's toolchain definition sets, or an error before the
         // build starts (DSL-023); with --remote, the scheduler chooses one.
@@ -927,6 +945,9 @@ public:
                 res.report.succeeded = false;
             }
         }
+        // jolt compdb's database, once every needed job has succeeded
+        // (IDE-002 rules 12, 13).
+        if (opts_.compdb && !inspect_ && res.report.succeeded && !defaultsFailed_ && !workspaceFailed_ && !interrupted()) finishCompdb(res);
         res.jobs = build_.Jobs();
         for (const auto& j : res.report.failed) {
             // An error once, as that of a configuration's presets, which each
@@ -2040,6 +2061,12 @@ private:
             mode_ = *cc.mode;
             modeFrom_ = std::format("{} line {}", conf, cc.mode_line);
             modeInConf_ = true;
+        }
+        // jolt compdb runs its needed jobs on the client (IDE-002 rule 1).
+        if (opts_.compdb && (mode_ == BuildMode::remote || mode_ == BuildMode::remote_only)) {
+            mode_ = BuildMode::local;
+            modeFrom_ = "jolt compdb";
+            modeInConf_ = false;
         }
         return std::nullopt;
     }
@@ -4334,9 +4361,9 @@ private:
             Request def;
             def.text = "default";
             def.task = "default";
-            addRequest(def, /*is_default=*/true);
+            addRequest(def, /*is_default=*/true, 0);
         }
-        for (const auto& r : requests) addRequest(r, false);
+        for (std::size_t k = 0; k < requests.size(); ++k) addRequest(requests[k], false, k);
     }
 
     // Checks every -d once every recipe has been parsed, then adds the
@@ -4420,8 +4447,8 @@ private:
 
     // Adds the job that resolves a build request; Run counted it in
     // unsettled_ already.
-    void addRequest(const Request& r, bool is_default) {
-        build_.Add(JobSpec{"request", r.text, {}, [this, r, is_default](JobContext& ctx) -> JobError {
+    void addRequest(const Request& r, bool is_default, std::size_t index) {
+        build_.Add(JobSpec{"request", r.text, {}, [this, r, is_default, index](JobContext& ctx) -> JobError {
             struct Settled {
                 Session* s;
                 ~Settled() { s->settle(); }
@@ -4454,6 +4481,12 @@ private:
             }
             auto res = resolve(ctx, *def, r.bindings, *std::get<const dsl::Config*>(cfg), nullptr, r.text, /*requested=*/!r.output);
             if (!res.error.empty()) return res.error;
+            if (opts_.compdb) {
+                // The database's task instances, in the order of the
+                // requests (IDE-002 rule 3).
+                std::lock_guard lock(mu_);
+                compdbRoots_.emplace_back(index, res.name);
+            }
             if (r.output) {
                 // One job, once its task instance is evaluated (ENGINE-010).
                 std::lock_guard lock(mu_);
@@ -6197,6 +6230,13 @@ private:
     // Called with mu_ held.
     void placeArtifacts(const std::string& name) {
         Instance& inst = instances_.at(name);
+        // jolt compdb places no artifact in .jolt/out: it needs what its
+        // compiles read instead (IDE-002 rule 4).
+        if (opts_.compdb) {
+            if (inst.requested) compdbReach(name, true);
+            else if (compdbReached_.contains(name)) compdbReach(name, true);
+            return;
+        }
         if (inspect_ || !opts_.run_jobs || !inst.requested || inst.state != Instance::State::evaluated || inst.placed) return;
         inst.placed = true;
         // Its jobs that publish nothing run whenever it is requested
@@ -7128,6 +7168,171 @@ private:
             if (found) return std::nullopt;
             return noJob(instance, output, true);
         }});
+    }
+
+    // ---- jolt compdb (IDE-002)
+
+    std::string compdbPath_;  // the database's path
+    // The requests' task instances, by the request's position (rule 3).
+    std::vector<std::pair<std::size_t, std::string>> compdbRoots_;
+    // The task instances whose compiles belong to the database, and those
+    // of them whose compiles are known (rule 2); under mu_.
+    std::set<std::string> compdbReached_, compdbDeclared_;
+    // Each task instance's compiles, by job id, in their order, and each
+    // one's entry once it is known (rule 3); under mu_.
+    std::map<std::string, std::vector<std::string>> compdbCompiles_;
+    std::map<std::string, CompdbEntry> compdbEntries_;
+
+    // A task instance's directory below .jolt/out and .jolt/compdb:
+    // <config>/<task> (ENGINE-004 rules 11 and 12). Called with mu_ held.
+    std::string instanceDir(const std::string& name) {
+        const std::string out = filepath::Join(root_, ".jolt", "out").str() + "/";
+        const std::string& dir = instances_.at(name).out_dir;
+        return dir.starts_with(out) ? dir.substr(out.size()) : dir;
+    }
+
+    // A task instance whose compiles belong to the database: requested, or
+    // required by one, directly or through others (rule 2). Once it is
+    // evaluated, its compiles' entries are made, which needs the jobs that
+    // make their inputs available, and the task instances it requires are
+    // reached; those are evaluated before it is. Called with mu_ held.
+    void compdbReach(const std::string& name, bool) {
+        if (inspect_ || !opts_.run_jobs) return;
+        compdbReached_.insert(name);
+        Instance& inst = instances_.at(name);
+        if (inst.state != Instance::State::evaluated || !compdbDeclared_.insert(name).second) return;
+        compdbDeclare(name);
+        const std::vector<std::string> deps = inst.info.deps;
+        for (const auto& d : deps) compdbReach(d, true);
+    }
+
+    // The job that makes the entries of a task instance's compiles, in the
+    // order it declares them (rule 3), once the jobs that create its
+    // compiles have: its C++20 modules' scans (CXX-006). Called with mu_
+    // held.
+    void compdbDeclare(const std::string& name) {
+        std::vector<JobId> deps;
+        bool scans = false;
+        for (const auto& id : declaredOf(name)) {
+            const Declared& d = declared_.at(id);
+            if (d.creates && !d.created && d.job->kind == "cxx.scan") scans = true;
+        }
+        if (scans) deps.push_back(modulesJob(name));
+        build_.Add(JobSpec{"compdb", name, std::move(deps), [this, name](JobContext&) -> JobError {
+            std::lock_guard lock(mu_);
+            std::vector<std::pair<std::size_t, std::string>> compiles;
+            for (const auto& id : declaredOf(name)) {
+                const Declared& d = declared_.at(id);
+                if (d.job->kind == "cxx.compile") compiles.emplace_back(d.index, id);
+            }
+            std::sort(compiles.begin(), compiles.end());
+            auto& list = compdbCompiles_[name];
+            for (const auto& [k, id] : compiles) {
+                list.push_back(id);
+                compdbEntry(id);
+            }
+            return std::nullopt;
+        }});
+    }
+
+    // Whether the job produces the toolchain artifact of a toolchain from a
+    // task (DSL-016).
+    static bool producesToolchain(const TaskToolchain& tt, const std::string& id) {
+        for (const dsl::Value* v : {&tt.cc, &tt.cxx, &tt.ar}) {
+            if (v->producer == id) return true;
+        }
+        return (tt.sysroot && tt.sysroot->producer == id) || (tt.link && tt.link->producer == id);
+    }
+
+    // The job that makes a compile's entry, after the jobs that make its
+    // inputs available, which become needed; the compile itself isn't
+    // looked up or run (rule 4). Called with mu_ held.
+    void compdbEntry(const std::string& id) {
+        const Declared& d = declared_.at(id);
+        std::vector<JobId> deps;
+        for (const auto& p : d.producers) deps.push_back(need(p));
+        auto creq = std::make_shared<CompdbRequest>();
+        creq->dir = filepath::Join(root_, ".jolt", "compdb").str();
+        creq->own = instanceDir(d.instance);
+        creq->tmp = std::to_string(d.index);
+        for (const auto& p : d.producers) {
+            const bool toolchain = d.req.task_toolchain && producesToolchain(*d.req.task_toolchain, p);
+            creq->producers[p] = filepath::Join(instanceDir(declared_.at(p).instance), toolchain ? "toolchain" : ".out").str();
+        }
+        build_.Add(JobSpec{"compdb", d.req.name, std::move(deps), [this, id, creq = std::shared_ptr<const CompdbRequest>(std::move(creq))](JobContext&) -> JobError {
+            RunRequest req;
+            std::shared_ptr<dsl::DeclaredJob> job;
+            std::set<std::string> producers;
+            {
+                std::lock_guard lock(mu_);
+                const Declared& x = declared_.at(id);
+                if (x.error) return *x.error;
+                req = x.req;
+                job = x.job;
+                producers = x.producers;
+                markLocked(req, x.instance);
+            }
+            req.job = job.get();
+            {
+                std::lock_guard lock(*fpsMu_);
+                for (const auto& p : producers) req.producers[p] = fps_->at(p);
+            }
+            req.compdb = creq;
+            RunResult r = executor_->Run(req);
+            if (r.error) return *r.error;
+            if (!r.compdb) return std::format("{}: it has no compilation database entry", req.name);
+            std::lock_guard lock(mu_);
+            compdbEntries_[id] = std::move(*r.compdb);
+            return std::nullopt;
+        }});
+    }
+
+    // Once every needed job has succeeded: places what the entries name
+    // below .jolt/compdb and writes the database (rules 6, 11, 12, 14).
+    void finishCompdb(SessionResult& res) {
+        std::vector<CompdbEntry> entries;
+        std::vector<std::string> roots;
+        {
+            std::lock_guard lock(mu_);
+            std::sort(compdbRoots_.begin(), compdbRoots_.end());
+            std::set<std::string> seen;
+            std::vector<std::string> order;
+            // Each task instance followed by those it requires, in
+            // dependency order, each where it is first reached (rule 3).
+            std::function<void(const std::string&)> visit = [&](const std::string& n) {
+                if (!seen.insert(n).second) return;
+                order.push_back(n);
+                auto it = instances_.find(n);
+                if (it == instances_.end()) return;
+                for (const auto& d : it->second.info.deps) visit(d);
+            };
+            for (const auto& [k, n] : compdbRoots_) {
+                if (std::find(roots.begin(), roots.end(), n) == roots.end()) roots.push_back(n);
+                visit(n);
+            }
+            for (const auto& n : order) {
+                for (const auto& id : compdbCompiles_[n]) {
+                    if (auto it = compdbEntries_.find(id); it != compdbEntries_.end()) entries.push_back(it->second);
+                }
+            }
+        }
+        std::vector<CompdbPlacement> placements;
+        for (const auto& e : entries) placements.insert(placements.end(), e.placements.begin(), e.placements.end());
+        auto failed = [&](const std::string& e) {
+            res.errors.push_back(e);
+            res.report.succeeded = false;
+        };
+        if (auto e = PlaceCompdb(*cache_, filepath::Join(root_, ".jolt", "compdb").str(), placements)) return failed(*e);
+        if (auto e = ReplaceFile(compdbPath_, CompdbJson(entries))) return failed(*e);
+        if (entries.empty()) {
+            std::string names;
+            for (std::size_t k = 0; k < roots.size(); ++k) names += (k == 0 ? "" : k + 1 == roots.size() ? " and " : ", ") + roots[k];
+            std::lock_guard lock(mu_);
+            notes_.push_back(std::format("warning: {} {} no C or C++ compiles", names,
+                                         roots.size() == 1 ? "and the task instances it requires have" : "and the task instances they require have"));
+        }
+        res.compdb_path = compdbPath_;
+        res.compdb_entries = entries.size();
     }
 
 };

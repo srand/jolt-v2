@@ -118,8 +118,56 @@ inline void AddSyslibModule(SyslibModules& to, const std::string& name, const st
     to.emplace_back(name, module);
 }
 
+// jolt compdb (IDE-002): where a compile's entry names the files it reads
+// that lie at fixed paths in its job (CXX-001 rule 2), placed below the
+// workspace's .jolt/compdb (rule 6).
+struct CompdbRequest {
+    std::string dir;  // the workspace's .jolt/compdb, as the entries name it
+    // The compile's task instance's directory below dir: <config>/<task>,
+    // named and percent-encoded as in ENGINE-004 rules 11 and 12.
+    std::string own;
+    // The name of the compile's temp directory below <own>/.tmp: one per
+    // compile of the task instance.
+    std::string tmp;
+    // Where each producer's artifact is placed below dir, by the
+    // producer's job id: <config>/<task>/.out, the directory of its task
+    // instance's outputs, or <config>/<task>/toolchain for a job that
+    // produces a toolchain artifact (DSL-016).
+    std::map<std::string, std::string> producers;
+};
+
+// A file or directory that a compilation database's entry names, placed
+// below .jolt/compdb once every needed job has succeeded (IDE-002 rule 6).
+struct CompdbPlacement {
+    enum class Kind {
+        artifact,  // an artifact's files (fp)
+        file,      // one file of an artifact (fp, path), or a directory output
+        link,      // a symbolic link to a workspace file (path, its real path)
+        text,      // a file Jolt writes (path, its contents)
+        dir,       // an empty directory
+    };
+    Kind kind = Kind::dir;
+    std::string at;    // below .jolt/compdb
+    std::string fp;    // the artifact's fingerprint, in hex
+    std::string path;
+    bool operator==(const CompdbPlacement&) const = default;
+};
+
+// An entry of the JSON Compilation Database (IDE-002 rule 5), with what it
+// names below .jolt/compdb.
+struct CompdbEntry {
+    std::string directory;
+    std::string file;
+    std::vector<std::string> arguments;
+    std::string output;
+    std::vector<CompdbPlacement> placements;
+};
+
 struct RunRequest {
     const dsl::DeclaredJob* job = nullptr;
+    // jolt compdb (IDE-002): stage the compile without its CPUs and return
+    // its entry instead of looking it up or running it.
+    std::shared_ptr<const CompdbRequest> compdb;
     // Called when its command starts, once it has its CPUs: from then on it
     // is running (ENGINE-003, ENGINE-006). Not called for a lookup or a hit.
     std::function<void()> started;
@@ -289,6 +337,8 @@ struct RunResult {
     // toolchain a task provides, a Nix toolchain of the build's Nix
     // environment, or one inside an image.
     std::vector<ident::Digest> toolchains;
+    // With RunRequest::compdb: the compile's entry (IDE-002).
+    std::optional<CompdbEntry> compdb;
 };
 
 // The prerequisites a make-style dependency file lists, such as gcc's -MD

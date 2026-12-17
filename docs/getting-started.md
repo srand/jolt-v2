@@ -196,6 +196,7 @@ all your checkouts. See [Caching and fingerprints](caching.md).
 | `jolt build [request...]` | Builds the requested tasks, or the task `default`. A bare `jolt` does the same when the workspace has a `default` task, and prints the help otherwise. |
 | `jolt list` | Prints the name of every task in the workspace, one per line. |
 | `jolt inspect <request>` | Shows a task's documentation, parameters, dependencies, rules and artifacts. `-v` adds its jobs; `-vv` adds each job's command, fingerprint and influences. |
+| `jolt compdb [request...]` | Writes `compile_commands.json` for clangd: the C and C++ compiles of the requested tasks and the tasks they require, without running them. |
 | `jolt fmt [file...]` | Rewrites recipe files in the canonical format. `--check` only lists files that aren't. |
 | `jolt clean [request...]` | Removes build results: of the requested tasks, or everything, including your local cache (it asks first). |
 | `jolt lsp` | Runs the language server that the VS Code extension uses. |

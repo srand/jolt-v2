@@ -226,6 +226,12 @@ struct SessionOptions {
     // those that a substituter of the client's Nix configuration offers
     // (DIST-005); asked of the substituters if unset. Tests give their own.
     std::function<std::set<std::string>(const std::vector<std::string>& names)> nix_substituted;
+    // jolt compdb (IDE-002): instead of building the requests, write the
+    // compilation database of their compiles, and of those of the task
+    // instances they require, to this path: relative to cwd, as -o gives
+    // it, or compile_commands.json at the workspace root if empty. A build
+    // if unset.
+    std::optional<std::string> compdb;
 };
 
 struct InstanceInfo {
@@ -249,6 +255,10 @@ struct SessionResult {
     std::vector<JobInfo> jobs;
     std::vector<InstanceInfo> instances;  // sorted by name
     std::vector<std::string> notes;       // informational lines, such as the toolchain host chose
+    // jolt compdb (IDE-002): the database's path and its number of
+    // entries, once it has written it.
+    std::string compdb_path;
+    std::optional<std::size_t> compdb_entries;
     // The build's last line (ENGINE-006, ENGINE-003): "build succeeded in
     // <time>", "build failed in <time>: ..." or, if no job's command started,
     // "build failed: ..." or nothing; also the last line of its jolt.log.

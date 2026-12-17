@@ -46,8 +46,9 @@ int Clean(const CleanOptions& co, const std::string& cwd, io::Writer& out, io::W
     std::vector<std::string> inUse;  // the roots of images that running jobs use (SANDBOX-008)
 
     if (co.requests.empty()) {
-        // Everything: the workspace's .jolt/out and .jolt/log, and the whole
-        // local cache, which other workspaces share, so after asking.
+        // Everything: the workspace's .jolt/out, .jolt/log and .jolt/compdb
+        // (IDE-002), and the whole local cache, which other workspaces
+        // share, so after asking.
         auto ws = engine::FindWorkspace(cwd, cwd);
         if (auto* e = std::get_if<1>(&ws)) {
             fmt::Println(err, "{}", *e);
@@ -61,7 +62,7 @@ int Clean(const CleanOptions& co, const std::string& cwd, io::Writer& out, io::W
             }
             if (!co.confirm()) return 0;
         }
-        for (const char* d : {".jolt/out", ".jolt/log"}) os::RemoveAll(filepath::Join(std::get<0>(ws), d));
+        for (const char* d : {".jolt/out", ".jolt/log", ".jolt/compdb"}) os::RemoveAll(filepath::Join(std::get<0>(ws), d));
         auto removed = cache.RemoveAll();
         freed += removed.freed;
         kept = removed.held;

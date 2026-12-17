@@ -10,6 +10,7 @@
 #include <gopp/fmt.hpp>
 
 #include <chrono>
+#include <format>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -47,6 +48,7 @@ int Build(const BuildOptions& bo, const std::string& cwd, io::Writer& out, io::W
     opts.jobs = bo.jobs;
     opts.jobserver = bo.jobserver;
     opts.jolt_version = std::string(JoltVersion);
+    opts.compdb = bo.compdb;  // IDE-002
     opts.client_config = engine::DefaultClientConfig();  // DSL-026
     // The process exits after the build: its memory isn't freed first.
     opts.exits_after = bo.exits_after;
@@ -100,7 +102,13 @@ int Build(const BuildOptions& bo, const std::string& cwd, io::Writer& out, io::W
     for (const auto& e : r.errors) fmt::Println(err, "{}", e);
     // Its result and total time, last (ENGINE-003, ENGINE-006).
     if (!r.summary.empty()) fmt::Println(err, "{}", r.summary);
+    // jolt compdb's database, last (IDE-002 rule 15).
+    if (r.compdb_entries) fmt::Println(err, "{}", CompdbLine(r.compdb_path, *r.compdb_entries));
     return r.exit_code;
+}
+
+std::string CompdbLine(const std::string& path, std::size_t entries) {
+    return std::format("wrote {}: {} {}", path, entries, entries == 1 ? "entry" : "entries");
 }
 
 }  // namespace jolt::cli

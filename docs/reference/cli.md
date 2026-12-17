@@ -16,7 +16,7 @@ with 0.
 
 ## Build requests
 
-`jolt build`, `jolt inspect` and `jolt clean` take build requests:
+`jolt build`, `jolt compdb`, `jolt inspect` and `jolt clean` take build requests:
 
 ```text
 <task>[:<param>=<value>[,<param>=<value>...]][@<config>][:<output>]
@@ -40,7 +40,7 @@ value that holds `,`, `:`, `@`, a space or a quote is printed quoted, as
 
 ### Changing a parameter's default: -d
 
-`jolt build`, `jolt inspect` and `jolt clean` take `-d` (`--default`)
+`jolt build`, `jolt compdb`, `jolt inspect` and `jolt clean` take `-d` (`--default`)
 `<task>:<param>=<value>[,<param>=<value>...]`, any number of times. It
 changes the default of the task's parameter for the whole command: every
 instance of the task, in every configuration, whose request or requires
@@ -307,6 +307,52 @@ token file can be read by others, when the scheduler refuses the build
 (a priority the token doesn't allow, another fingerprint format version)
 or stays unreachable. See [Remote builds](../remote-builds.md).
 
+## jolt compdb
+
+```text
+jolt compdb [-o <path>] [<request>...]
+```
+
+Writes a compilation database, `compile_commands.json` at the workspace
+root or the file `-o` names (relative to the current directory), for
+clangd and the other tools that read clang's
+[JSON Compilation Database](https://clang.llvm.org/docs/JSONCompilationDatabase.html).
+It has one entry (`directory`, `file`, `arguments`, `output`) for each C
+and C++ compile of the requested task instances, or of the task named
+`default` without a request, and of every task instance they require,
+directly or through others: the requested ones in the order of the
+requests, each followed by those it requires, each listed once. A source
+that two task instances compile, such as `lib` and `lib:debug=true`, has
+an entry for each.
+
+The compiles themselves don't run. `jolt compdb` runs, or finds in the
+cache, only the jobs that make what they read available: generated
+sources and headers, dependencies' artifacts and the module files of
+C++20 module interfaces, whose compiles do run. Every path in an entry is
+absolute and real on your machine: workspace files at their place in the
+workspace, and the files a job sees at a fixed path (a dependency's
+artifact, the compile's output and temp directories) placed below
+`.jolt/compdb/<config>/<task>/`, as clones, hard links or copies of the
+local cache's files. A task instance's outputs are in its `.out`
+directory there, a compile's temp directory in `.tmp/<n>`.
+
+The database and `.jolt/compdb` are replaced only when every needed job
+succeeded; when one fails, both stay as the last `jolt compdb` left them,
+and the exit code is that of `jolt build`. `jolt build` never changes
+them and `jolt compdb` never changes `.jolt/out`. Without a compile, it
+writes `[]` and warns. It ends with the database's path and its number of
+entries.
+
+| Option | Meaning |
+| --- | --- |
+| `-o`, `--output <path>` | Write the database there. A directory, or a path whose directory doesn't exist, is an error with exit code 2 before anything runs. |
+| `-d`, `-j`, `-s`, `-m`, `-v` | As for `jolt build`. |
+
+Any other option of `jolt build` (`--force`, `--remote`, `-k`...) is an
+unknown option, and a request that names a job (`lib:a.cpp.o`) is a
+usage error: both exit with 2. The jobs run on this machine, with the
+shared cache, whatever build mode `client.conf` selects.
+
 ## jolt list
 
 ```text
@@ -417,7 +463,7 @@ jolt clean [--yes] [<request>...]
 - With requests: removes, for each task instance, its jobs' artifacts and
   include records from the local cache and its directory in `.jolt/out`.
   Its dependencies' artifacts stay.
-- Without: removes `.jolt/out`, `.jolt/log`, and every artifact, include
+- Without: removes `.jolt/out`, `.jolt/log`, `.jolt/compdb`, and every artifact, include
   record and unpacked image (`root = task <image>`) in the local cache,
   which all your workspaces share. It first prints the cache's size and
   directory and asks for confirmation.
@@ -440,8 +486,8 @@ jolt completion bash|zsh|fish|powershell [--no-descriptions]
 ```
 
 Prints a script that, loaded in that shell, completes Jolt's commands and
-options and the build requests of `jolt build`, `jolt clean` and
-`jolt inspect`, including the value of `-d`:
+options and the build requests of `jolt build`, `jolt clean`,
+`jolt compdb` and `jolt inspect`, including the value of `-d`:
 
 ```sh
 source <(jolt completion bash)            # bash, with the bash-completion package
@@ -779,6 +825,8 @@ those three alone.
 | `.jolt/log/<id>/jolt.log` | Everything the build printed, at the debug level. `<id>` is the start time in UTC, `YYYYMMDDTHHMMSSZ`. |
 | `.jolt/log/<id>/<config>/<task>/<kind>-<output>.log` | The complete output of each job that ran; `<task>` names the task instance as in `.jolt/out`, so `lib` and `lib:debug=true` have their own directories (`lib/`, `lib+debug=true/`). |
 | `.jolt/log/latest` | The `<id>` of the newest build. The 10 newest are kept. |
+| `.jolt/compdb/<config>/<task>/` | What the entries of the last `jolt compdb`'s database name outside the workspace. |
+| `compile_commands.json` | The database `jolt compdb` writes, at the workspace root unless `-o` names another file. |
 | `~/.cache/jolt` (Linux, or `$XDG_CACHE_HOME/jolt`), `~/Library/Caches/jolt` (macOS), `%LOCALAPPDATA%\jolt` (Windows) | The local cache. |
 | `~/.config/jolt/token` (Linux and macOS, or `$XDG_CONFIG_HOME/jolt/token`), `%APPDATA%\jolt\token` (Windows) | The token `jolt login` stores, mode 0600. |
 | `~/.config/jolt/client.conf` (Linux and macOS, or `$XDG_CONFIG_HOME/jolt/client.conf`), `%APPDATA%\jolt\client.conf` (Windows) | Read, never written: your own scheduler, shared cache and `ca` for every workspace; see [client.conf](workspace.md#clientconf-your-own-cluster). |

@@ -1,0 +1,36 @@
+// jolt compdb (IDE-002): the compilation database's text, where it is
+// written, and the files it names below .jolt/compdb.
+#pragma once
+
+#include "cache/local.hpp"
+#include "engine/execute.hpp"
+
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace jolt::engine {
+
+// The entries as clang's JSON Compilation Database: an array of objects
+// with directory, file, arguments and output, in their order (IDE-002 rule
+// 5); "[]" for none (rule 14). Ends with a newline.
+std::string CompdbJson(const std::vector<CompdbEntry>& entries);
+
+// Why the database can't be written to path (absolute), named as given:
+// its directory doesn't exist, or it names a directory (IDE-002 rule 11);
+// none if it can.
+std::optional<std::string> CompdbOutputError(const std::string& given, const std::string& path);
+
+// Writes text to path, replacing what is there all at once: a reader sees
+// the old file or the new one, never part of one (IDE-002 rule 11).
+std::optional<std::string> ReplaceFile(const std::string& path, std::string_view text);
+
+// Places the placements below dir, .jolt/compdb, from the local cache as
+// ENGINE-004 rule 15 places requested artifacts (a clone, a hard link or a
+// copy), in a directory beside it that then replaces it, so that dir holds
+// what the database names and nothing else (IDE-002 rules 6 and 12). The
+// same placement given twice is placed once. dir is unchanged on an error.
+std::optional<std::string> PlaceCompdb(cache::LocalCache& cache, const std::string& dir, const std::vector<CompdbPlacement>& placements);
+
+}  // namespace jolt::engine

@@ -307,12 +307,37 @@ int Main(std::vector<std::string> args, const std::string& wd, io::Writer& out, 
     build->Flags()->StringArrayVarP(&defaultValues, "default", "d", {}, defaultUsage);
     root->AddCommand(build);
 
+    // jolt compdb (IDE-002): jolt build's requests and its -d, -j, --salt,
+    // -v and -m, and -o; any other build option is unknown (rule 1).
+    string compdbOutput;
+    auto compdb = cmd::New({
+        .Use = "compdb [<request>...]",
+        .Short = "Write a compilation database: jolt compdb app",
+        .Long = "Writes compile_commands.json at the workspace root, or the file -o names, with an entry for each C and C++ "
+                "compile of the requested tasks, or the task named default, and of the tasks they require, for clangd and "
+                "other tools. Runs the jobs that make what those compiles read available, but not the compiles, and places "
+                "the files the entries name outside the workspace in .jolt/compdb. A request is "
+                "<task>[:<param>=<value>[,<param>=<value>...]][@<config>].",
+        .Args = cmd::ArbitraryArgs,
+        .RunE = [&](cmd::Command& c, std::span<const string> a) -> error {
+            bo.compdb = std::string(compdbOutput);
+            runBuild(a, c.Flags()->Changed("salt"), c.Flags()->Changed("jobs"));
+            return nullptr;
+        },
+    });
+    compdb->Flags()->BoolVarP(&bo.mute, "mute", "m", false, "show no output of jobs that succeed");
+    compdb->Flags()->StringVarP(&salt, "salt", "s", "", "include this text in every job's fingerprint");
+    compdb->Flags()->IntVarP(&jobs, "jobs", "j", 0, "use at most this many CPUs for the jobs that run on this machine");
+    compdb->Flags()->StringArrayVarP(&defaultValues, "default", "d", {}, defaultUsage);
+    compdb->Flags()->StringVarP(&compdbOutput, "output", "o", "", "write the database to this file instead of compile_commands.json at the workspace root");
+    root->AddCommand(compdb);
+
     CleanOptions co;
     auto clean = cmd::New({
         .Use = "clean [<request>...]",
         .Short = "Remove build results, of the requested tasks or all of them",
         .Long = "Removes the local cache's artifacts of the requested task instances' jobs and their directories in "
-                ".jolt/out; without a request, .jolt/out, .jolt/log and the whole local cache, which every workspace "
+                ".jolt/out; without a request, .jolt/out, .jolt/log, .jolt/compdb and the whole local cache, which every workspace "
                 "shares, after asking.",
         .Args = cmd::ArbitraryArgs,
         .RunE = [&](cmd::Command&, std::span<const string> a) -> error {
@@ -799,7 +824,7 @@ int Main(std::vector<std::string> args, const std::string& wd, io::Writer& out, 
     root->AddCommand(clusterCmd);
 
     // Shell completion of build requests (CLI-001): the arguments of jolt
-    // build, clean and inspect, and the value of their -d. Every candidate
+    // build, clean, compdb and inspect, and the value of their -d. Every candidate
     // is offered with no file completion, whatever happens (rule 14).
     auto completion = [&](CompleteFor what) -> cmd::CompletionFunc {
         return [&, what](cmd::Command&, std::span<const string> a, std::string_view word) {
@@ -817,8 +842,9 @@ int Main(std::vector<std::string> args, const std::string& wd, io::Writer& out, 
     };
     build->ValidArgsFunction = completion(CompleteFor::build);
     clean->ValidArgsFunction = completion(CompleteFor::clean);
+    compdb->ValidArgsFunction = completion(CompleteFor::compdb);
     inspect->ValidArgsFunction = completion(CompleteFor::inspect);
-    for (auto* c : {build.get(), clean.get(), inspect.get()}) c->RegisterFlagCompletionFunc("default", completion(CompleteFor::default_option));
+    for (auto* c : {build.get(), clean.get(), compdb.get(), inspect.get()}) c->RegisterFlagCompletionFunc("default", completion(CompleteFor::default_option));
 
     std::vector<string> argv;
     for (const auto& a : args) argv.push_back(string(a));

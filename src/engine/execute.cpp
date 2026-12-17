@@ -4381,6 +4381,178 @@ void Executor::PrepareCandidates(const dsl::DeclaredJob& job, const std::string&
 
 namespace {
 
+// Where jolt compdb names the paths of a compile's staging directory, on
+// the client (IDE-002 rule 6): a workspace file staged by name at its real
+// path in the workspace; every other path below the staging directory's
+// deps, out, tmp and home below .jolt/compdb; any other path as it is.
+class CompdbPaths {
+public:
+    CompdbPaths(const RunRequest& req, const std::string& root, const std::string& stage, cache::LocalCache& cache)
+        : c_(*req.compdb), root_(root), stage_(stage), deps_(slash(stage, "deps")) {
+        for (const auto& [id, fp] : req.producers) {
+            const std::string hex = ident::Hex(fp);
+            auto it = c_.producers.find(id);
+            if (it != c_.producers.end()) hexDirs_.emplace(hex, it->second);
+            filesDirs_.emplace(normal(cache.FilesDir(hex)), hex);
+        }
+        for (const auto& [key, where] : req.staged) {
+            auto nl = key.find('\n');
+            if (nl == std::string::npos) continue;
+            std::string w = where;
+            while (w.ends_with("/")) w.pop_back();
+            if (nl == 0) ws_.emplace(w, key.substr(1));
+            else generated_.insert(w);
+        }
+    }
+
+    // The path p of the staging directory, below or at one of its
+    // directories, where the database names it; p itself if it is none.
+    std::string Map(const std::string& p) const {
+        if (auto r = below(p, deps_)) {
+            // A workspace file or directory staged by name, with no
+            // generated file staged at or below it.
+            for (std::size_t end = r->size();;) {
+                const std::string a = r->substr(0, end);
+                if (auto it = ws_.find(a); it != ws_.end() && !holdsGenerated(a)) return slash(root_, it->second) + r->substr(end);
+                end = a.rfind('/');
+                if (end == std::string::npos || end == 0) break;
+            }
+            const std::string first = r->substr(0, r->find('/'));
+            if (auto it = hexDirs_.find(first); it != hexDirs_.end()) return slash(c_.dir, it->second) + r->substr(first.size());
+            return r->empty() ? c_.dir : slash(c_.dir, *r);
+        }
+        for (auto [name, to] : {std::pair{"out", ".out"}, std::pair{"tmp", ".tmp"}, std::pair{"home", ".home"}}) {
+            if (auto r = below(p, slash(stage_, name))) {
+                std::string at = slash(slash(c_.dir, c_.own), to);
+                if (std::string_view(name) == "tmp") at = slash(at, c_.tmp);
+                return r->empty() ? at : slash(at, *r);
+            }
+        }
+        return p;
+    }
+
+    // s with every path below the staging directory in it mapped (Map):
+    // such a path ends at a character that a path in an argument doesn't
+    // hold, as -I<path> and -ffile-prefix-map=<path>=<to> give them.
+    std::string MapText(const std::string& s) const {
+        std::string out;
+        std::size_t k = 0;
+        for (std::size_t at; (at = s.find(stage_, k)) != std::string::npos;) {
+            const std::size_t after = at + stage_.size();
+            if (after < s.size() && s[after] != '/') {
+                out += s.substr(k, after - k);
+                k = after;
+                continue;
+            }
+            std::size_t end = s.find_first_of(" \t\n=,:;\"'", after);
+            if (end == std::string::npos) end = s.size();
+            out += s.substr(k, at - k);
+            out += Map(normal(s.substr(at, end - at)));
+            k = end;
+        }
+        return out + s.substr(k);
+    }
+
+    // Below .jolt/compdb, the path where p is placed; none if the database
+    // doesn't name it there.
+    std::optional<std::string> Placed(const std::string& p) const {
+        auto r = below(Map(p), c_.dir);
+        if (!r || r->empty()) return std::nullopt;
+        return *r;
+    }
+
+    // The artifact whose files a view shows, in hex; none if it is none
+    // of a producer's.
+    std::optional<std::string> ArtifactOf(const std::string& filesDir) const {
+        auto it = filesDirs_.find(normal(filesDir));
+        if (it == filesDirs_.end()) return std::nullopt;
+        return it->second;
+    }
+
+private:
+    static std::optional<std::string> below(const std::string& p, const std::string& dir) {
+        if (p == dir) return std::string();
+        if (p.size() > dir.size() && p.starts_with(dir) && p[dir.size()] == '/') return p.substr(dir.size() + 1);
+        return std::nullopt;
+    }
+    bool holdsGenerated(const std::string& a) const {
+        auto it = generated_.lower_bound(a);
+        return it != generated_.end() && (*it == a || it->starts_with(a + "/"));
+    }
+
+    const CompdbRequest& c_;
+    std::string root_, stage_, deps_;
+    std::map<std::string, std::string> hexDirs_;    // a producer's artifact, in hex -> its directory below .jolt/compdb
+    std::map<std::string, std::string> filesDirs_;  // the local cache's directory of a producer's files -> the artifact, in hex
+    std::map<std::string, std::string> ws_;         // below deps -> the workspace path staged there
+    std::set<std::string> generated_;               // below deps: where generated paths are staged
+};
+
+// The entry of a compile staged at stage, with argv its command there and
+// cwd its working directory, and what it names below .jolt/compdb: the
+// views of its staging directory, the files staged in it otherwise
+// (staged), and the files Jolt wrote in its temp directory, whose paths as
+// the job sees them start with jobDir, if not empty (IDE-002 rules 5, 6).
+CompdbEntry compdbEntry(const RunRequest& req, const dsl::DeclaredJob& job, const std::string& root, const std::string& stage,
+                        const std::vector<std::string>& argv, const std::string& cwd,
+                        const std::vector<std::pair<std::string, std::string>>& views, const std::vector<CompdbPlacement>& staged,
+                        cache::LocalCache& cache, const std::string& jobDir, const ident::ToolchainSpec& tc) {
+    const CompdbPaths paths(req, root, stage, cache);
+    CompdbEntry e;
+    e.directory = cwd;
+    for (const auto& a : argv) e.arguments.push_back(paths.MapText(a));
+    // A gcc or clang toolchain's target and system include directories,
+    // right after the driver, so that a tool that reads the entry finds
+    // the toolchain's headers without running the driver (rule 7); an
+    // msvc compile's are on its command line already.
+    if ((tc.kind == "gcc" || tc.kind == "clang") && !argv.empty() && (argv[0] == tc.cc || argv[0] == tc.cxx)) {
+        std::vector<std::string> added;
+        if (!tc.target.empty()) added.push_back("--target=" + tc.target);
+        added.push_back("-nostdlibinc");
+        for (const auto& d : tc.include_dirs) {
+            added.push_back("-isystem");
+            added.push_back(paths.MapText(d));
+        }
+        e.arguments.insert(e.arguments.begin() + 1, added.begin(), added.end());
+    }
+    if (!job.inputs.empty()) {
+        const dsl::Value& in = job.inputs[0];
+        std::string src;
+        if (in.producer.empty()) {
+            src = slash(root, in.text);
+        } else if (auto it = req.staged.find(StagedKey(in.producer, in.text)); it != req.staged.end()) {
+            src = paths.Map(normal(slash(slash(stage, "deps"), it->second)));
+        } else {
+            src = paths.Map(normal(slash(slash(slash(stage, "deps"), ident::Hex(req.producers.at(in.producer))), in.text)));
+        }
+        e.file = src;
+    }
+    if (!job.outputs.empty()) e.output = paths.Map(normal(slash(slash(stage, "out"), job.outputs[0])));
+    for (const auto& [at, from] : views) {
+        auto hex = paths.ArtifactOf(from);
+        auto placed = paths.Placed(at);
+        if (hex && placed) e.placements.push_back(CompdbPlacement{CompdbPlacement::Kind::artifact, *placed, *hex, {}});
+    }
+    for (const auto& s : staged) {
+        auto placed = paths.Placed(s.at);
+        if (!placed) continue;
+        CompdbPlacement p = s;
+        p.at = *placed;
+        e.placements.push_back(std::move(p));
+    }
+    // The files it reads that Jolt writes, such as a module mapper
+    // (CXX-006), with their paths as the database names them.
+    for (const auto& [name, lines] : job.files) {
+        const std::string file = slash(slash(stage, "tmp"), name);
+        auto placed = paths.Placed(file);
+        auto text = readWhole(file);
+        if (!placed || !text) continue;
+        std::string t = jobDir.empty() ? *text : ReplacePrefixPaths(*text, jobDir, stage);
+        e.placements.push_back(CompdbPlacement{CompdbPlacement::Kind::text, *placed, {}, paths.MapText(t)});
+    }
+    return e;
+}
+
 // What a task's perl reports of its Config in a job's sandbox (PERL-001
 // rule 12): "=", its privlib and archlib; or "?" and the directories of
 // its @INC if it can't load Config, which lies in archlib.
@@ -4518,7 +4690,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // waits for its CPUs; failed if the job fails before its command
     // starts, with the job's error (ENGINE-006 rule 23).
     std::shared_ptr<Work> staging;
-    if (!req.lookup_only && !req.inspect) staging = work("stage", req.name);
+    // Not for jolt compdb, which stages a compile only to name its files
+    // (IDE-002).
+    if (!req.lookup_only && !req.inspect && !req.compdb) staging = work("stage", req.name);
     struct StageEnd {
         std::shared_ptr<Work>& w;
         const RunResult& res;
@@ -5420,7 +5594,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         if (!in.producer.empty()) return generatedNow.at(k);
         return index_.Hash(slash(root, in.text));
     };
-    if (compile) {
+    // jolt compdb neither looks a compile up nor runs it (IDE-002 rule 4).
+    if (compile && !req.compdb) {
         std::optional<cache::LocalCache::IncludeRecord> matched;
         for (const auto& rec : cache_.IncludeRecords(fp)) {
             bool all = true;
@@ -5471,7 +5646,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             return res;
         }
     }
-    if (req.inspect ? cache_.Contains(fp) : cache_.Has(fp)) {
+    if (!req.compdb && (req.inspect ? cache_.Contains(fp) : cache_.Has(fp))) {
         res.hit = true;
         if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
         return res;
@@ -5565,6 +5740,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // staged (ENGINE-003).
     auto abandoned = [&] { return (req.cancel && req.cancel->Stopped()) || (req.abandon && req.abandon()); };
     std::vector<DeviceLock> held;
+    if (req.compdb) devices.clear();  // nothing runs (IDE-002)
     for (const auto& d : devices) {
         auto lock = DeviceLock::Acquire(machine.device_locks_dir.empty() ? DefaultDeviceLocksDir() : machine.device_locks_dir, d, abandoned);
         if (auto* e = std::get_if<std::string>(&lock)) {
@@ -5585,8 +5761,10 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // them isn't staging: the job is ready until it has them (ENGINE-003).
     const auto stagedBefore = std::chrono::steady_clock::now() - stagingStarted;
     if (staging) staging->Pause();
-    CpuGrant grant = AcquireCpus(cpus_, build_cpus_.get(), req.job ? req.job->resources.cpus : 1, std::chrono::seconds(60),
-                                 jobserver_.get());
+    // jolt compdb's compiles take none: nothing runs (IDE-002).
+    CpuGrant grant = req.compdb ? CpuGrant()
+                                : AcquireCpus(cpus_, build_cpus_.get(), req.job ? req.job->resources.cpus : 1, std::chrono::seconds(60),
+                                              jobserver_.get());
     CpusCounted counted = countCpus(req, grant);  // DIST-001 rule 26
     const auto cpusGranted = std::chrono::steady_clock::now();
     if (staging) staging->Resume();
@@ -5948,6 +6126,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             }
         }
     }
+    // With jolt compdb, what is staged other than views, at its path in the
+    // staging directory, to place below .jolt/compdb (IDE-002 rule 6).
+    std::vector<CompdbPlacement> compdbStaged;
     // Its dependencies' artifacts, by name: deps/<config>/<task>/<artifact>/
     // (CXX-001).
     auto stageDep = [&](const std::string& producer, const std::string& text) -> std::optional<std::string> {
@@ -5967,6 +6148,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             }
             if (viewed(to)) return std::nullopt;
             if (auto e = cache_.ExtractFile(hex, text, to, depPlace)) return e;
+            if (req.compdb) compdbStaged.push_back(CompdbPlacement{CompdbPlacement::Kind::file, normal(to), hex, text});
             // The files its job added beside it when it finished, such as
             // the file a shared library's soname names, which the linker
             // looks for beside it (AUTOTOOLS-001 rule 9).
@@ -5976,15 +6158,20 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                 const std::string at = slash(slash(stage, "deps"), dirOf + a);
                 if (exists(at) || viewed(at)) continue;
                 if (auto e = cache_.ExtractFile(hex, a, at, depPlace)) return e;
+                if (req.compdb) compdbStaged.push_back(CompdbPlacement{CompdbPlacement::Kind::file, normal(at), hex, a});
             }
             return std::nullopt;
         }
         if (isDirectory(slash(root, text))) {
             os::MkdirAll(to, 0777);
+            if (req.compdb) compdbStaged.push_back(CompdbPlacement{CompdbPlacement::Kind::dir, normal(to), {}, {}});
             return std::nullopt;
         }
         os::MkdirAll(parentPath(to), 0777);
         if (auto err = copyFile(slash(root, text), to, false)) return std::format("{}: {}", to, errText(err));
+        // A workspace file, which the database names at its real path
+        // (IDE-002 rule 6): a link to it where it is placed.
+        if (req.compdb) compdbStaged.push_back(CompdbPlacement{CompdbPlacement::Kind::link, normal(to), {}, slash(root, text)});
         return std::nullopt;
     };
     for (const auto& in : job.inputs) {
@@ -6694,6 +6881,12 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                 if (name == autotools::WrapperFile(program)) os::Chmod(slash(filesDir, name), 0755);
             }
         }
+    }
+    // jolt compdb: the compile's entry, its files named where they are
+    // placed below .jolt/compdb, instead of running it (IDE-002).
+    if (req.compdb) {
+        res.compdb = compdbEntry(req, job, root, stage, spec.argv, normal(slash(root, req.task_dir)), views, compdbStaged, cache_, atFixed ? JobDir : "", t.spec);
+        return res;
     }
     spec.env = sandbox::JobEnvironment(path, slash(stage, "home"), slash(stage, "tmp"));
     // Inside an image, its ENV first (SANDBOX-008); then, as for every job,

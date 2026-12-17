@@ -8,9 +8,10 @@
 
 namespace jolt::cli {
 
-// Where the word is: an argument of jolt build, jolt clean or jolt inspect,
-// or the value of their -d, --default (CLI-001 rule 2).
-enum class CompleteFor { build, clean, inspect, default_option };
+// Where the word is: an argument of jolt build, jolt clean, jolt compdb
+// (IDE-002) or jolt inspect, or the value of their -d, --default (CLI-001
+// rule 2).
+enum class CompleteFor { build, clean, compdb, inspect, default_option };
 
 struct CompleteResult {
     // Each candidate replaces the whole word (rule 12); a description, if

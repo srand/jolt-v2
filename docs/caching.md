@@ -304,7 +304,7 @@ hit, and the include record that matched for compiles; the build's
 `jolt clean <request>` removes the artifacts and include records of the
 requested task instances from the local cache, and their directories in
 `.jolt/out`; their dependencies stay. `jolt clean` alone removes `.jolt/out`,
-`.jolt/log` and the whole local cache, which all your workspaces share, so
+`.jolt/log`, `.jolt/compdb` and the whole local cache, which all your workspaces share, so
 it asks first (`--yes` skips the question), including the unpacked images
 that jobs run in. Artifacts that a running build holds, and images that a
 running job uses, are never removed. Either form also removes the staging

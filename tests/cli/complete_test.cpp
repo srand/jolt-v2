@@ -196,7 +196,7 @@ TEST_F(CompleteTest, CLI001_S02_IncludedWorkspacesTasksAndNoAbstractTask) {
 }
 
 TEST_F(CompleteTest, CLI001_S03_CleanAndInspectCompleteRequests) {
-    for (const char* command : {"clean", "inspect"}) {
+    for (const char* command : {"clean", "compdb", "inspect"}) {
         auto r = complete({command, "ap"});
         EXPECT_EQ(r.candidates, (V{"app"})) << command << ": " << r.out;
     }
@@ -277,7 +277,7 @@ TEST_F(CompleteTest, CLI001_S12_TheValueOfMinusDCompletesNoConfiguration) {
     // --default, and -d of jolt clean and jolt inspect.
     r = complete({"build", "--default", "lib:debug="});
     EXPECT_EQ(sorted(r.candidates), (V{"lib:debug=false", "lib:debug=true"})) << r.out;
-    for (const char* command : {"clean", "inspect"}) {
+    for (const char* command : {"clean", "compdb", "inspect"}) {
         r = complete({command, "-d", "ap"});
         EXPECT_EQ(r.candidates, (V{"app:"})) << command << ": " << r.out;
     }
@@ -316,7 +316,7 @@ TEST_F(CompleteTest, CLI001_S15_AfterTheTasksFirstColonOutputsWhenNoParameterMat
 
 TEST_F(CompleteTest, CLI001_S16_OnlyJoltBuildCompletesJobs) {
     write("lib/jolt.build", libBuild(" = \"x\""));
-    for (const char* command : {"inspect", "clean"}) {
+    for (const char* command : {"inspect", "clean", "compdb"}) {
         auto r = complete({command, "lib@linux-amd64-gcc:src/"});
         EXPECT_TRUE(r.candidates.empty()) << command << ": " << r.out;
         EXPECT_TRUE(has(r.directive, NoFileComp)) << r.out;
