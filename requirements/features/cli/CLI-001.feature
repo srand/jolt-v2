@@ -5,7 +5,7 @@ Feature: Complete build requests in the shell
   So that I can type a build request without looking them up in the recipes
 
   Background:
-    Given a workspace whose "lib/jolt.build" defines the task "lib" with the parameters "debug: bool = false", "opt: int [0, 1, 2, 3] = 0" and "name: string"
+    Given a workspace whose "lib/jolt.build" defines the task "lib" with the parameters "debug: bool = false", "opt: int [0, 1, 2, 3] = 0" and "name: string = \"x\""
     And "net/jolt.build" defines the task "libnet" and the abstract task "lib.base"
     And "app/jolt.build" defines the task "app"
     And "jolt.workspace" defines the configurations "linux-amd64-gcc" and "windows-amd64-gcc", and includes "third_party/gopp", which defines the task "gopp.grpc"
