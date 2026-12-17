@@ -6,6 +6,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <set>
 
@@ -353,6 +354,60 @@ TEST_F(ClassesTest, DSL010_AClassUseInAClassHasNoResult) {
     EXPECT_EQ(r.exit_code, 1);
     EXPECT_NE(errors(r).find("rules/wrap.classes:3:"), std::string::npos) << errors(r);
     EXPECT_NE(errors(r).find("a class use has no result"), std::string::npos) << errors(r);
+}
+
+namespace {
+
+// The class of DSL-010-S11 and S12, as examples/component writes it: in
+// rules/, applied by a component in net/.
+const char* exampleClasses = R"(class example_component {
+  param cxx.sources: list<path> = glob("src/*.cpp")
+
+  task ${name}.library {
+    use rule.cxx.library {
+      sources = cxx.sources
+    }
+    export headers {
+      incpaths += ["include/"]
+    }
+  }
+}
+)";
+
+}  // namespace
+
+TEST_F(ClassesTest, DSL010_S11_AClassGlobIsRelativeToTheComponentRecipe) {
+    write("rules/example.classes", exampleClasses);
+    write("net/jolt.build", "component net {\n  use class.example_component\n}\n");
+    write("net/src/main.cpp", "int main() { return 0; }\n");
+    write("rules/src/ignored.cpp", "int ignored() { return 0; }\n");
+    auto r = run({"net.library"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    auto s = sources(r, "net.library@linux-amd64-gcc");
+    EXPECT_TRUE(s.contains("net/src/main.cpp")) << ::testing::PrintToString(s);
+    EXPECT_FALSE(s.contains("rules/src/ignored.cpp")) << ::testing::PrintToString(s);
+}
+
+// The task's own compiles read its exported include paths
+// (exports.headers.incpaths in rule.cxx.library), as its dependents do.
+TEST_F(ClassesTest, DSL010_S12_AnExportedPathInAClassIsRelativeToTheComponentRecipe) {
+    write("rules/example.classes", exampleClasses);
+    write("net/jolt.build", "component net {\n  use class.example_component\n}\n");
+    write("net/src/main.cpp", "int main() { return 0; }\n");
+    auto r = run({"net.library"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    const InstanceInfo* i = instance(r, "net.library@linux-amd64-gcc");
+    ASSERT_NE(i, nullptr);
+    bool compiled = false;
+    for (const auto& j : i->jobs) {
+        if (j.kind != "cxx.compile") continue;
+        compiled = true;
+        const auto& incpaths = j.fields.at("incpaths");
+        EXPECT_NE(std::find(incpaths.items.begin(), incpaths.items.end(), jolt::dsl::Value::Path("net/include")), incpaths.items.end())
+            << incpaths.String();
+        EXPECT_EQ(incpaths.String().find("rules/include"), std::string::npos) << incpaths.String();
+    }
+    EXPECT_TRUE(compiled);
 }
 
 // inherit belongs in a rule's use block: not in a component's or class's

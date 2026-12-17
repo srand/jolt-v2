@@ -43,6 +43,8 @@ requirements:
         ref: tests/acceptance/build_test.cpp#BuildTest.DSL001_S05_TwoStatementsOnOneLineAreAnError
   - id: DSL-002
     implementation:
+      - src/dsl/value.hpp
+      - src/dsl/value.cpp
       - src/dsl/eval.hpp
       - src/dsl/eval.cpp
       - src/dsl/task.cpp
@@ -1907,13 +1909,24 @@ requirements:
         ref: tests/acceptance/config_reads_test.cpp#ConfigReadsTest.DSL013_S09
   - id: DSL-010
     implementation:
-      - src/dsl/eval.hpp
-      - src/dsl/eval.cpp
+      - src/dsl/classes.hpp
+      - src/dsl/classes.cpp
+      - src/dsl/task.hpp
       - src/dsl/task.cpp
       - src/dsl/rules.cpp
-      - examples/component/jolt.build
-      - examples/component/rules/component.classes
-    evidence: []
+      - src/dsl/eval.hpp
+      - src/dsl/eval.cpp
+      - src/engine/session.cpp
+    evidence:
+      - kind: unit
+        ref: tests/dsl/classes_test.cpp#DSL010
+      # Rule 10: a class's relative paths and glob patterns are relative to
+      # the applying component's recipe directory, on every way a class's
+      # expression is evaluated.
+      - kind: unit
+        ref: tests/dsl/class_paths_test.cpp#DSL010
+      - kind: acceptance
+        ref: tests/acceptance/classes_test.cpp#ClassesTest.DSL010
   - id: DSL-016
     implementation:
       - src/dsl/rules.cpp

@@ -82,6 +82,32 @@ require and list like any task.
 - A generated task name that clashes with another task is an error naming
   the component and the other task.
 
+### Paths in a class
+
+A relative path or glob pattern written in a class is relative to the
+directory of the component that applies the class, not to the rules
+directory that holds the `*.classes` file. That holds everywhere in the
+class: param defaults, task blocks, use, export and file blocks, switches,
+`requires` entries, and the classes it uses.
+
+```jolt
+# build/rules/cxx.classes
+class cxx_library {
+  param sources: list<path> = glob("src/*.cpp")
+
+  task ${name}.library {
+    use rule.cxx.library
+    cxx.sources = sources
+    export headers { incpaths += ["include"] }
+  }
+}
+```
+
+Applied by `component net` in `net/jolt.build`, the class compiles
+`net/src/*.cpp` and exports the include path `net/include`. Errors still
+name the class's file and line, and so does `jolt inspect` for the values
+the class sets.
+
 ### Adjusting a generated task
 
 Inside a component, `task <generated name> { ... }` adds to or sets the

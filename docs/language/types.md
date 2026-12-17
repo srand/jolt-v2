@@ -50,6 +50,10 @@ Because a value keeps the file it was written in, a path set in a
 [preset](presets.md) or a [base task](inheritance.md) stays relative to
 that file's directory, wherever it is used.
 
+A `*.classes` file is the exception: a path written in a
+[class](classes.md) is relative to the directory of the component that
+applies the class, so one class serves components in many directories.
+
 A path has these members:
 
 | Member | For `src/net/socket.cpp` |

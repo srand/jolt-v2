@@ -362,6 +362,19 @@ TEST(IDE001, GoToTheDefinitionOfAPath) {
     EXPECT_EQ(std::string(loc["uri"].AsString()), ws.uri("lib/a.cpp"));
 }
 
+// A path in a class is relative to each component that applies it
+// (DSL-010), not to the class's file, so it goes to no file.
+TEST(IDE001, APathInAClassGoesToNoFile) {
+    Workspace ws;
+    writeFile(filepath::Join(ws.root, "rules", "a.cpp").str(), "int a;\n");
+    jolt::lsp::Server s;
+    std::string uri = ws.uri("rules/c.classes");
+    s.Handle(open(uri, "class c {\n  task ${name}.x {\n    cxx.sources = [\"a.cpp\"]\n  }\n}\n"));
+    auto out = s.Handle(at("textDocument/definition", 10, uri, 2, 21));
+    ASSERT_EQ(out.size(), 1u);
+    EXPECT_FALSE(out[0]["result"].IsObject());
+}
+
 // Results, inherit and family addresses (DSL-008, IDE-001 S11-S14).
 namespace {
 

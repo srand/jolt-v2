@@ -465,7 +465,9 @@ Value Server::definition(const std::string& uri, int line, int character) const 
     if (line < 0 || static_cast<std::size_t>(line) >= lines.size()) return Value();
     const std::string& text = lines[static_cast<std::size_t>(line)];
     std::size_t col = static_cast<std::size_t>(character);
-    // A path in a string: the file, relative to the recipe's directory.
+    // A path in a string: the file, relative to the recipe's directory. A
+    // path in a class is relative to each component that applies the class
+    // (DSL-010), so it names no one file.
     {
         std::size_t open = std::string::npos;
         bool quoted = false;
@@ -478,7 +480,7 @@ Value Server::definition(const std::string& uri, int line, int character) const 
         std::size_t close = open == std::string::npos ? std::string::npos : text.find('"', open + 1);
         if (close != std::string::npos && col < close) {
             std::string s = text.substr(open + 1, close - open - 1);
-            if (!s.empty() && s.find("${") == std::string::npos) {
+            if (!s.empty() && s.find("${") == std::string::npos && !uri.ends_with(".classes")) {
                 std::string p = filepath::Join(filepath::Dir(filepath::Join(*root, WorkspacePath(uri))), s).str();
                 if (auto [fi, serr] = os::Stat(p); !serr && fi->Mode().IsRegular()) {
                     return Value(Value::object{{"uri", gopp::string(fileUri(p))}, {"range", range(1, 1, 1, 1)}});

@@ -36,11 +36,6 @@ std::string valueText(const Value& v) {
     return v.String();
 }
 
-std::string recipeDir(const std::string& file) {
-    auto slash = file.rfind('/');
-    return slash == std::string::npos ? std::string() : file.substr(0, slash);
-}
-
 std::string taskNameOrThrow(const Expr& e, const Scope& scope, const EvalContext& ctx) {
     if (e.kind == Expr::Kind::name) {
         if (e.parts.empty()) return e.text;
@@ -89,6 +84,12 @@ std::vector<TaskPart> PartsOf(const TaskDef& t) {
     return {p};
 }
 
+std::string PathDir(const TaskPart& part) {
+    const std::string& file = part.component.empty() ? part.file : part.component_file;
+    auto slash = file.rfind('/');
+    return slash == std::string::npos ? std::string() : file.substr(0, slash);
+}
+
 TaskDef Inherit(const TaskDef& task, const TaskDef& base) {
     TaskDef out = task;
     out.parts.clear();
@@ -118,6 +119,10 @@ std::variant<std::vector<std::pair<std::string, Value>>, Error> PartValues(const
     if (part.component.empty()) return out;
     out.emplace_back("name", Value::String(part.component));
     ctx.config = config;
+    // The component's values, those of the use class blocks of its classes
+    // and the classes' defaults, each in the file it is written in, are all
+    // relative to the component's recipe directory (DSL-010).
+    ctx.path_dir = PathDir(part);
     try {
         Scope earlier;  // a default may read the params before it
         for (const auto& p : part.params) {
@@ -135,7 +140,6 @@ std::variant<std::vector<std::pair<std::string, Value>>, Error> PartValues(const
                 }
                 EvalContext c = ctx;
                 c.file = piece.file;
-                if (piece.file.ends_with(".classes")) c.path_dir = recipeDir(part.component_file);
                 Value pv = evalOrThrow(*piece.expr, Scope(), c);
                 auto r = Coerce(std::move(pv), type, piece.pos, c);
                 if (auto* e = std::get_if<EvalError>(&r)) return *e;
@@ -155,7 +159,6 @@ std::variant<std::vector<std::pair<std::string, Value>>, Error> PartValues(const
             if (!v && p.default_value) {
                 EvalContext c = ctx;
                 c.file = p.class_file;
-                c.path_dir = recipeDir(part.component_file);
                 v = evalOrThrow(*p.default_value, earlier, c, type);
             }
             if (!v) {
@@ -181,7 +184,7 @@ std::variant<bool, Error> GuardsHold(const std::vector<Guard>& guards, const Con
         for (auto& [k, v] : std::get<std::vector<std::pair<std::string, Value>>>(values)) scope.Set(k, std::move(v));
         EvalContext c = ctx;
         c.file = g.file;
-        if (g.file.ends_with(".classes")) c.path_dir = recipeDir(g.scope.component_file);
+        c.path_dir = PathDir(g.scope);
         auto r = MatchSwitch(*g.stmt, scope, c);
         if (auto* e = std::get_if<EvalError>(&r)) return *e;
         if (std::get<const Body*>(r) != g.body) return false;
@@ -545,7 +548,9 @@ std::variant<BoundParams, Error> BindParams(const TaskDef& t, const std::vector<
                 if (auto* text = std::get_if<std::string>(&b->value)) {
                     v = fromText(*text, p, t);
                 } else {
-                    auto r = Coerce(std::get<Value>(b->value), p.type, b->pos, EvalContext{b->where, ctx.workspace, nullptr});
+                    EvalContext at{b->where, ctx.workspace, nullptr};
+                    at.path_dir = b->path_dir;
+                    auto r = Coerce(std::get<Value>(b->value), p.type, b->pos, at);
                     if (auto* e = std::get_if<EvalError>(&r)) throw Fail{*e};
                     v = std::get<Value>(r);
                 }
@@ -600,7 +605,7 @@ public:
             if (part.component_files) continue;
             if (!holds(part.guards)) continue;
             ctx_.file = part.file;
-            ctx_.path_dir = part.class_name.empty() ? std::nullopt : std::optional(recipeDir(part.component_file));
+            ctx_.path_dir = PathDir(part);
             scope_ = ParamScope(params_, std::get<std::vector<ParamDecl>>(declared));
             auto values = PartValues(part, &config_, ctx_);
             if (auto* e = std::get_if<Error>(&values)) throw Fail{*e};
@@ -674,7 +679,7 @@ private:
         }
         if (cur->kind == Expr::Kind::binding) {
             for (const auto& en : cur->entries) {
-                d.bindings.push_back(Binding{en.key, evalOrThrow(*en.value, scope_, ctx_), ctx_.file, en.pos});
+                d.bindings.push_back(Binding{en.key, evalOrThrow(*en.value, scope_, ctx_), ctx_.file, en.pos, ctx_.path_dir});
             }
             cur = cur->args[0].get();
         }

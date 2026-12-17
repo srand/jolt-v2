@@ -225,7 +225,8 @@ task lib {
 ```
 
 - Patterns are relative to the directory of the file, like any path, and
-  can't leave the workspace.
+  can't leave the workspace. In a [class](classes.md), they are relative
+  to the directory of the component that applies it.
 - `*` matches any run of characters and `?` one character, within one path
   part. `**` matches any number of directories, including none.
 - Only files match, never directories. Symbolic links are never followed.

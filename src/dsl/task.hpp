@@ -184,6 +184,13 @@ TaskDef Inherit(const TaskDef& task, const TaskDef& base);
 // task's parts.
 std::vector<TaskPart> PartsOf(const TaskDef& t);
 
+// The directory that relative paths and glob patterns written in the
+// part's statements resolve against: for the parts a component gives a
+// task, its classes' included, the component's recipe directory (DSL-010);
+// for any other part, its file's directory (DSL-002), also for a base
+// task's part (DSL-019).
+std::string PathDir(const TaskPart& part);
+
 // The names a part's statements see besides the task's params: name, the
 // component's name, and the class's params with the component's values,
 // converted to their types (DSL-010). config may be null.
@@ -215,6 +222,9 @@ struct Binding {
     std::variant<std::string, Value> value;
     std::string where;  // the file of a binding in requires, or "" for the command line
     Pos pos;
+    // The directory a relative path in a binding in requires resolves
+    // against, if not where's: the component's for one in a class (DSL-010).
+    std::optional<std::string> path_dir{};
 };
 
 using BoundParams = std::vector<std::pair<std::string, Value>>;  // in declaration order

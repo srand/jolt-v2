@@ -297,21 +297,23 @@ bool GlobMatch(std::string_view pat, std::string_view path) {
 
 namespace {
 
-// One assignment to a task value: name = value or name += value, written in
-// file at pos. Values keep their file, so that a string becomes a path
-// relative to the file it was written in.
 // A file block's value that reads a result (DSL-008): read when a rule
 // needs it, with the results whose use lines have run.
 struct LaterValue {
     const Expr* expr;
     Scope scope;
-    std::optional<std::string> path_dir;
 };
 
+// One assignment to a task value: name = value or name += value, written in
+// file at pos. Values keep their file, which errors and jolt inspect name,
+// and the directory a string becomes a path relative to: the file's, the
+// task's for a builtin rule file (DSL-002), and the component's for a class
+// (DSL-010), wherever the value is converted.
 struct Piece {
     std::string op;
     Value value;
     std::string file;
+    std::string dir;
     Pos pos;
     bool typed = false;  // already of the parameter's type, as values that provides adds
     ValueOrigin from{};  // for jolt inspect only (ENGINE-009)
@@ -319,7 +321,6 @@ struct Piece {
     // For a value a rule provides: the use line that provided it (DSL-008).
     std::string use_file{};
     Pos use_pos{};
-    std::optional<std::string> path_dir{};
 };
 
 struct TaskValue {
@@ -330,11 +331,13 @@ struct TaskValue {
 };
 
 // A use rule line, an export block or a file block of the task, with the
-// file it is written in and the names it sees (DSL-010).
+// file it is written in, the directory its relative paths resolve against
+// and the names it sees (DSL-010).
 struct Use {
     std::string rule;
     const Stmt* stmt;
     std::string file;
+    std::string dir;
     Scope scope;
     // An override's use block (DSL-028): the presets of its workspace,
     // which its use preset lines name.
@@ -348,8 +351,8 @@ struct Use {
 struct ExportRef {
     const Stmt* stmt;
     std::string file;
+    std::string dir;
     Scope scope;
-    std::optional<std::string> path_dir;
 };
 
 class TaskEvaluator {
@@ -393,7 +396,7 @@ public:
                 scope.Set(k, std::move(v));
             }
             file_ = part.file;
-            classPathDir_ = part.class_name.empty() ? std::nullopt : std::optional(fileDir(part.component_file));
+            dir_ = PathDir(part);
             componentFiles_ = part.component_files;
             inheritedPart_ = part.inherited;
             partOrigin_ = part.inherited             ? ValueOrigin{"base_task", part.base_task, {}, {}, false}
@@ -407,6 +410,7 @@ public:
             }
         }
         file_ = t_.file;
+        dir_ = taskDir_;
         componentFiles_ = false;
         resultSymbols(std::get<std::vector<ParamDecl>>(declared));
         shadowedDependencies(std::get<std::vector<ParamDecl>>(declared));
@@ -496,7 +500,7 @@ public:
         if (inspect_) perFileValues();
         // Export blocks for artifacts no rule defines.
         for (const auto& e : exports_) {
-            if (!applied_.contains(e.stmt)) exportBlock(*e.stmt, e.scope, e.file, /*from_task=*/true, nullptr, e.path_dir);
+            if (!applied_.contains(e.stmt)) exportBlock(*e.stmt, e.scope, e.file, e.dir, /*from_task=*/true);
         }
         return std::move(out_);
     }
@@ -527,6 +531,7 @@ private:
     std::vector<ExportRef> exports_;    // the task's export blocks
     std::set<const Stmt*> applied_;     // those applied after the rule export that defines their artifact
     std::string file_;                  // of the part of the task's body being collected
+    std::string dir_;                   // its relative paths' directory (PathDir)
     bool inheritedPart_ = false;        // that part is a base task's (DSL-019)
     ValueOrigin partOrigin_;            // what that part is, for jolt inspect (ENGINE-009)
     bool componentFiles_ = false;       // that part is a component's file blocks
@@ -633,7 +638,6 @@ private:
     }
     std::string prefix_;
     bool inspect_ = false;  // for jolt inspect: find per_file (ENGINE-009)
-    std::optional<std::string> classPathDir_;
     TaskEvaluation out_;
     // The fields resources blocks set (DSL-014): the task's, by job kind
     // ("" for every job), and each job's own, by its index in out_.jobs.
@@ -646,16 +650,24 @@ private:
 
     [[noreturn]] void fail(const std::string& file, Pos pos, std::string msg) const { throw Fail{Error{file, pos, std::move(msg)}}; }
 
-    Value eval(const Expr& e, const Scope& scope, const std::string& file, std::optional<ValueType> t = std::nullopt,
-               std::optional<std::string> pathDir = std::nullopt) {
+    // The directory relative paths and glob patterns written in a rule
+    // file, a host program's or a preset's file resolve against: the file's
+    // own, but a builtin rule file has none, so the task's recipe directory
+    // (DSL-002). A part of the task's body has dir_ (PathDir).
+    std::string ownDir(const std::string& file) const { return file.starts_with("<builtin>/") ? taskDir_ : fileDir(file); }
+
+    // The context of an expression written in file, its relative paths and
+    // glob patterns relative to dir.
+    EvalContext contextAt(const std::string& file, const std::string& dir) const {
         EvalContext c = ctx_;
         c.file = file;
-        if (file.ends_with(".classes")) c.path_dir = pathDir ? pathDir : classPathDir_;
+        c.path_dir = dir;
         if (file.ends_with(".rules")) c.direct = nullptr;  // a rule reads deps, never a task by name (DSL-009)
-        // A builtin rule file has no directory: its relative paths are
-        // relative to the task's recipe directory (DSL-002).
-        if (file.starts_with("<builtin>/")) c.path_dir = fileDir(t_.file);
-        auto r = Evaluate(e, scope, c, t);
+        return c;
+    }
+
+    Value eval(const Expr& e, const Scope& scope, const std::string& file, const std::string& dir, std::optional<ValueType> t = std::nullopt) {
+        auto r = Evaluate(e, scope, contextAt(file, dir), t);
         if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
         return std::get<Value>(r);
     }
@@ -668,12 +680,8 @@ private:
     }
 
     // The case of a switch that applies (DSL-013).
-    const Body* matchingCase(const Stmt& s, const Scope& scope, const std::string& file) {
-        EvalContext c = ctx_;
-        c.file = file;
-        if (file.ends_with(".classes")) c.path_dir = classPathDir_;
-        if (file.ends_with(".rules")) c.direct = nullptr;
-        auto r = MatchSwitch(s, scope, c);
+    const Body* matchingCase(const Stmt& s, const Scope& scope, const std::string& file, const std::string& dir) {
+        auto r = MatchSwitch(s, scope, contextAt(file, dir));
         if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
         return std::get<const Body*>(r);
     }
@@ -687,7 +695,7 @@ private:
             std::string name = joined(s.target);
             if (name == "requires" || name == "local") break;  // instantiation reads them (DSL-007, DIST-006)
             if (name == "env") {
-                Value v = eval(*s.value, scope, file_, ValueType::ListOf(ValueType::Of(ValueType::Kind::string)));
+                Value v = eval(*s.value, scope, file_, dir_, ValueType::ListOf(ValueType::Of(ValueType::Kind::string)));
                 if (s.op == "=") out_.env.clear();
                 for (const auto& item : v.items) out_.env.push_back(item.Plain());
                 break;
@@ -699,9 +707,7 @@ private:
             }
             // Only the task's own assignments must be declared by its rules (DSL-019).
             if (!inheritedPart_) tv.from_task = true;
-            Piece piece{s.op, eval(*s.value, scope, file_), file_, s.value->pos, false, originAt(partOrigin_, file_, s.pos)};
-            if (file_.ends_with(".classes")) piece.path_dir = classPathDir_;
-            tv.pieces.push_back(std::move(piece));
+            tv.pieces.push_back(Piece{s.op, eval(*s.value, scope, file_, dir_), file_, dir_, s.value->pos, false, originAt(partOrigin_, file_, s.pos)});
             break;
         }
         case Stmt::Kind::inherit:
@@ -726,12 +732,12 @@ private:
             if (s.target.size() < 2 || s.target[0] != "rule") {
                 fail(file_, s.pos, std::format("a task uses rules, as use rule.cxx.library, not \"{}\"", joined(s.target)));
             }
-            uses_.push_back(Use{joined(s.target, 1), &s, file_, scope});
+            uses_.push_back(Use{joined(s.target, 1), &s, file_, dir_, scope});
             break;
         case Stmt::Kind::param:
             break;  // bound already (DSL-004)
         case Stmt::Kind::switch_:
-            if (const Body* b = matchingCase(s, scope, file_)) {
+            if (const Body* b = matchingCase(s, scope, file_, dir_)) {
                 for (const auto& inner : b->stmts) collectOne(inner, scope);
             }
             break;
@@ -742,7 +748,7 @@ private:
                 break;
             }
             if (s.keyword == "export") {
-                exports_.push_back(ExportRef{&s, file_, scope, file_.ends_with(".classes") ? classPathDir_ : std::nullopt});
+                exports_.push_back(ExportRef{&s, file_, dir_, scope});
                 break;
             }
             if (s.keyword == "file") {
@@ -756,7 +762,7 @@ private:
                     fail(file_, s.pos, std::format("there is no job kind \"{}\"; resources names a primitive, as cxx.link, or job",
                                                    s.label ? FormatExpr(*s.label) : std::string()));
                 }
-                auto fields = resourcesBlock(s, scope, file_);
+                auto fields = resourcesBlock(s, scope, file_, dir_);
                 auto& to = taskResources_[kind];
                 if (fields.cpus) to.cpus = fields.cpus;
                 if (fields.memory) to.memory = fields.memory;
@@ -787,7 +793,7 @@ private:
         }
         // A switch's case that applies holds override statements (DSL-013).
         if (s.kind == Stmt::Kind::switch_) {
-            if (const Body* b = matchingCase(s, scope, file_)) {
+            if (const Body* b = matchingCase(s, scope, file_, dir_)) {
                 for (const auto& inner : b->stmts) collectOverride(inner, scope, presets);
             }
             return;
@@ -819,7 +825,7 @@ private:
                              "one of them",
                              joined(s.target), t_.name, rule, lines));
         }
-        found.front()->amends.push_back(Use{rule, &s, file_, scope, presets, true});
+        found.front()->amends.push_back(Use{rule, &s, file_, dir_, scope, presets, true});
     }
 
     // export env { NAME = "value"  LIST += ["entry"] } (DSL-016). ${root} is
@@ -842,9 +848,9 @@ private:
             e.file = file_;
             e.pos = st.pos;
             if (st.op == "=") {
-                e.values.push_back(eval(*st.value, inner, file_, ValueType::Of(ValueType::Kind::string)));
+                e.values.push_back(eval(*st.value, inner, file_, dir_, ValueType::Of(ValueType::Kind::string)));
             } else {
-                e.values = eval(*st.value, inner, file_, ValueType::ListOf(ValueType::Of(ValueType::Kind::string))).items;
+                e.values = eval(*st.value, inner, file_, dir_, ValueType::ListOf(ValueType::Of(ValueType::Kind::string))).items;
             }
             out_.env_exports.push_back(std::move(e));
         }
@@ -857,7 +863,7 @@ private:
         b.file = file_;
         b.component = componentFiles_;
         if (!s.label || s.label->kind != Expr::Kind::string) fail(file_, s.pos, "a file block names a pattern: file \"src/a.cpp\" { ... }");
-        b.pattern = eval(*s.label, scope, file_, ValueType::Of(ValueType::Kind::string)).Plain();
+        b.pattern = eval(*s.label, scope, file_, dir_, ValueType::Of(ValueType::Kind::string)).Plain();
         fileAssignments(s.body->stmts, scope, b);
         fileBlocks_.push_back(std::move(b));
     }
@@ -867,7 +873,7 @@ private:
     void fileAssignments(const std::vector<Stmt>& stmts, const Scope& scope, FileBlock& b) {
         for (const auto& st : stmts) {
             if (st.kind == Stmt::Kind::switch_) {
-                if (const Body* c = matchingCase(st, scope, file_)) fileAssignments(c->stmts, scope, b);
+                if (const Body* c = matchingCase(st, scope, file_, dir_)) fileAssignments(c->stmts, scope, b);
                 continue;
             }
             if (st.kind != Stmt::Kind::assign) fail(file_, st.pos, "a file block holds assignments, as cxx.defines += [\"X\"]");
@@ -883,16 +889,12 @@ private:
             bool later = false;
             for (const auto& [d, pos] : names) later = later || (resultNames_.contains(d.substr(0, d.find('.'))) && !scope.Find(d.substr(0, d.find('.'))));
             if (later) {
-                Piece piece{st.op, Value(), file_, st.value->pos, false, originAt(partOrigin_, file_, st.pos),
-                            std::make_shared<const LaterValue>(LaterValue{st.value.get(), scope,
-                                                                          file_.ends_with(".classes") ? classPathDir_ : std::nullopt})};
-                if (file_.ends_with(".classes")) piece.path_dir = classPathDir_;
-                b.assignments.emplace_back(joined(st.target), std::move(piece));
+                b.assignments.emplace_back(joined(st.target), Piece{st.op, Value(), file_, dir_, st.value->pos, false, originAt(partOrigin_, file_, st.pos),
+                                                                    std::make_shared<const LaterValue>(LaterValue{st.value.get(), scope})});
                 continue;
             }
-            Piece piece{st.op, eval(*st.value, scope, file_), file_, st.value->pos, false, originAt(partOrigin_, file_, st.pos)};
-            if (file_.ends_with(".classes")) piece.path_dir = classPathDir_;
-            b.assignments.emplace_back(joined(st.target), std::move(piece));
+            b.assignments.emplace_back(joined(st.target),
+                                       Piece{st.op, eval(*st.value, scope, file_, dir_), file_, dir_, st.value->pos, false, originAt(partOrigin_, file_, st.pos)});
         }
     }
 
@@ -1013,7 +1015,7 @@ private:
                 }
             }
             fresh.pieces.insert(fresh.pieces.end(), ps.preset.begin(), ps.preset.end());
-            if (ps.fallback) fresh.pieces.insert(fresh.pieces.begin(), Piece{"=", *ps.fallback, def_->file, {}, /*typed=*/true, byDefault});
+            if (ps.fallback) fresh.pieces.insert(fresh.pieces.begin(), Piece{"=", *ps.fallback, def_->file, ownDir(def_->file), {}, /*typed=*/true, byDefault});
             earlier_ = &earlier;
             for (const auto& entry : ps.block) {
                 if (!entry.stmt) {
@@ -1025,20 +1027,18 @@ private:
                 Scope rs = readScope(*st->value, in, name, type, &src);
                 // An unset address that no file block sets for src gives no value.
                 if (std::string a = addressRead(*st->value, in.scope); !a.empty() && !rs.Find(a)) continue;
-                Piece piece{st->op, eval(*st->value, rs, in.file), in.file, st->value->pos, false, blockOrigin(in, st->pos)};
-                if (in.file.ends_with(".classes")) piece.path_dir = classPathDir_;
-                fresh.pieces.push_back(std::move(piece));
+                fresh.pieces.push_back(Piece{st->op, eval(*st->value, rs, in.file, in.dir), in.file, in.dir, st->value->pos, false, blockOrigin(in, st->pos)});
             }
             earlier_ = nullptr;
             // += of a value only a file block sets appends to the default.
             if (ps.defaulted && !fresh.pieces.empty() && fresh.pieces.front().op == "+=") {
-                fresh.pieces.insert(fresh.pieces.begin(), Piece{"=", *base, def_->file, {}, /*typed=*/true, byDefault});
+                fresh.pieces.insert(fresh.pieces.begin(), Piece{"=", *base, def_->file, ownDir(def_->file), {}, /*typed=*/true, byDefault});
             }
-            if (fresh.pieces.empty()) fresh.pieces.push_back(Piece{"=", *base, use_->file, {}, /*typed=*/true, baseOrigin});
-            tv.pieces.push_back(Piece{"=", combine(address, fresh, type), t_.file, {}, /*typed=*/true, originOf(fresh)});
+            if (fresh.pieces.empty()) fresh.pieces.push_back(Piece{"=", *base, use_->file, use_->dir, {}, /*typed=*/true, baseOrigin});
+            tv.pieces.push_back(Piece{"=", combine(address, fresh, type), t_.file, taskDir_, {}, /*typed=*/true, originOf(fresh)});
             any = true;
         } else {
-            tv.pieces.push_back(Piece{"=", *base, t_.file, {}, /*typed=*/true, baseOrigin});
+            tv.pieces.push_back(Piece{"=", *base, t_.file, taskDir_, {}, /*typed=*/true, baseOrigin});
         }
         // Without a use block that sets it, the file blocks that set its own
         // address apply to its value.
@@ -1130,10 +1130,7 @@ private:
         for (const auto& p : tv.pieces) {
             Value piece = p.value;
             if (!p.typed) {
-                EvalContext c = ctx_;
-                c.file = p.file;
-                c.path_dir = p.path_dir;
-                auto r = Coerce(std::move(piece), t, p.pos, c);
+                auto r = Coerce(std::move(piece), t, p.pos, contextAt(p.file, p.dir));
                 if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
                 piece = std::get<Value>(r);
             }
@@ -1164,10 +1161,7 @@ private:
             if (replaced) continue;
             Value v = p.value;
             if (p.op == "+=" && t.kind == ValueType::Kind::list && v.kind != Value::Kind::list) v = Value::List({v});
-            EvalContext c = ctx_;
-            c.file = p.file;
-            c.path_dir = p.path_dir;
-            if (std::holds_alternative<Value>(Coerce(std::move(v), t, p.pos, c))) continue;
+            if (std::holds_alternative<Value>(Coerce(std::move(v), t, p.pos, contextAt(p.file, p.dir)))) continue;
             fail(u.file, u.stmt->pos,
                  std::format("the param \"{}\" ({}) of rule.{} is a {}, and would receive {}, a {} that rule.{} provides on {}:{}; set {} in "
                              "this use block, leave it out with inherit, or assign the earlier use to a result",
@@ -1199,9 +1193,7 @@ private:
         if (auto img = out_.exports.find("image"); img != out_.exports.end()) {
             if (auto a = img->second.find("archive"); a != img->second.end()) v = a->second;
         }
-        EvalContext c = ctx_;
-        c.file = file;
-        auto r = Coerce(std::move(v), type, pos, c);
+        auto r = Coerce(std::move(v), type, pos, contextAt(file, ownDir(file)));
         if (auto* e = std::get_if<EvalError>(&r)) throw Fail{*e};
         return std::get<Value>(r);
     }
@@ -1372,7 +1364,7 @@ private:
         resultReads(*p.later->expr, p.later->scope, p.file);
         Scope rs(&p.later->scope);
         addResults(*p.later->expr, p.later->scope, rs);
-        out.value = eval(*p.later->expr, rs, p.file, std::nullopt, p.path_dir);
+        out.value = eval(*p.later->expr, rs, p.file, p.dir);
         return out;
     }
 
@@ -1406,7 +1398,7 @@ private:
         for (const auto& [field, v] : bound->second.entries) {
             if (!params.contains(field)) continue;
             any = true;
-            Piece piece{"+=", v, u.file, s.pos, false, blockOrigin(u, s.pos)};
+            Piece piece{"+=", v, u.file, u.dir, s.pos, false, blockOrigin(u, s.pos)};
             local[field].pieces.push_back(piece);
             sources_[field].block.push_back({nullptr, std::move(piece)});
             blockPos_.try_emplace(field, u.file, s.pos);
@@ -1451,8 +1443,7 @@ private:
         std::optional<PresetDef> p = *lookup ? (*lookup)(name) : std::nullopt;
         if (!p) fail(file, pos, std::format("there is no preset named \"preset.{}\"", name));
         chain.push_back(name);
-        EvalContext c = ctx_;
-        c.file = p->file;
+        EvalContext c = contextAt(p->file, ownDir(p->file));
         c.direct = nullptr;  // a preset reads no task by name
         for (const auto& s : p->stmt->body->stmts) {
             if (auto inner = UsedPreset(s)) {
@@ -1461,7 +1452,7 @@ private:
             }
             auto r = Evaluate(*s.value, Scope(), c);
             if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
-            into[joined(s.target)].push_back(Piece{s.op, std::get<Value>(r), p->file, s.value->pos, false, ValueOrigin{"preset", name, p->file, s.pos, false}});
+            into[joined(s.target)].push_back(Piece{s.op, std::get<Value>(r), p->file, ownDir(p->file), s.value->pos, false, ValueOrigin{"preset", name, p->file, s.pos, false}});
         }
         chain.pop_back();
     }
@@ -1605,7 +1596,7 @@ private:
             if (!s.value) break;
             auto ty = TypeFromAst(s.type, def_->file, s.name, true);
             if (auto* e = std::get_if<EvalError>(&ty)) throw Fail{*e};
-            return eval(*s.value, earlier_ ? *earlier_ : none, def_->file, std::get<ValueType>(ty));
+            return eval(*s.value, earlier_ ? *earlier_ : none, def_->file, ownDir(def_->file), std::get<ValueType>(ty));
         }
         fail(file, pos,
              std::format("the rule \"{}\" needs a value for \"{}\", which the task \"{}\" doesn't set", def_->name, Address(*def_, name), t_.name));
@@ -1676,7 +1667,7 @@ private:
                             }
                             // Of the receiving param's type, as the task-wide
                             // read gives it, not converted to the address's.
-                            tv.pieces.push_back(Piece{"=", receivingDefault(receiver, u.file, at), def_->file, {}, true,
+                            tv.pieces.push_back(Piece{"=", receivingDefault(receiver, u.file, at), def_->file, ownDir(def_->file), {}, true,
                                                       ValueOrigin{"default", {}, def_->file, {}, false}});
                         }
                         tv.pieces.push_back(read(piece));
@@ -1932,7 +1923,7 @@ private:
                 // Its value is read when the param is filled, with the
                 // params before it in scope for a default it reads (DSL-008).
                 pending[name].push_back(Pending{local[name].pieces.size(), &s, in});
-                local[name].pieces.push_back(Piece{s.op, Value(), b.file, s.value->pos, false, blockOrigin(b, s.pos)});
+                local[name].pieces.push_back(Piece{s.op, Value(), b.file, b.dir, s.value->pos, false, blockOrigin(b, s.pos)});
                 blockPos_.try_emplace(name, b.file, s.pos);
             }
         }
@@ -1961,7 +1952,7 @@ private:
             paramTypes_[s.name] = type;
             if (auto pd = pending.find(s.name); pd != pending.end()) {
                 earlier_ = &scope;
-                for (const auto& [k, st, b] : pd->second) local[s.name].pieces[k].value = eval(*st->value, readScope(*st->value, *b, s.name, type), b->file);
+                for (const auto& [k, st, b] : pd->second) local[s.name].pieces[k].value = eval(*st->value, readScope(*st->value, *b, s.name, type), b->file, b->dir);
                 earlier_ = nullptr;
             }
             Value v;
@@ -1975,8 +1966,8 @@ private:
                 TaskValue tv = it->second;
                 auto& ps = sources_[s.name];
                 if (ps.inherited.empty() && tv.pieces.front().op == "+=" && s.value) {
-                    ps.fallback = ownImageDefault(*def, s.name) ? ownImageArchive(type, def->file, s.value->pos) : eval(*s.value, scope, def->file, type);
-                    tv.pieces.insert(tv.pieces.begin(), Piece{"=", *ps.fallback, def->file, s.value->pos, /*typed=*/true, ValueOrigin{"default", {}, def->file, s.pos, false}});
+                    ps.fallback = ownImageDefault(*def, s.name) ? ownImageArchive(type, def->file, s.value->pos) : eval(*s.value, scope, def->file, ownDir(def->file), type);
+                    tv.pieces.insert(tv.pieces.begin(), Piece{"=", *ps.fallback, def->file, ownDir(def->file), s.value->pos, /*typed=*/true, ValueOrigin{"default", {}, def->file, s.pos, false}});
                 }
                 providedTypes(tv, type, address, s.name, *def, u);
                 v = combine(address, tv, type);
@@ -1986,7 +1977,7 @@ private:
                 }
                 workspaceOnly(tv, v, s.name, address, *def, u);
             } else if (s.value) {
-                v = ownImageDefault(*def, s.name) ? ownImageArchive(type, def->file, s.value->pos) : eval(*s.value, scope, def->file, type);
+                v = ownImageDefault(*def, s.name) ? ownImageArchive(type, def->file, s.value->pos) : eval(*s.value, scope, def->file, ownDir(def->file), type);
                 sources_[s.name].defaulted = true;
             } else if (ownBlockOnly(*def, s.name)) {
                 fail(u.file, u.stmt->pos,
@@ -2007,7 +1998,7 @@ private:
             // (DSL-008).
             if (type.kind == ValueType::Kind::tool) v = toolParam(s.name, v, written.first, written.second, run);
             scope.Set(s.name, std::move(v));
-            if (s.allowed) scope.SetAllowed(s.name, eval(*s.allowed, Scope(), def->file, ValueType::ListOf(type)).items);
+            if (s.allowed) scope.SetAllowed(s.name, eval(*s.allowed, Scope(), def->file, ownDir(def->file), ValueType::ListOf(type)).items);
             if (s.per_file) {
                 perFile_.insert(address);
                 perFileHere_.emplace(s.name, address);
@@ -2419,7 +2410,7 @@ private:
                 break;
             }
             case Stmt::Kind::for_each: {
-                Value list = eval(*s.value, scope, file);
+                Value list = eval(*s.value, scope, file, ownDir(file));
                 if (list.kind != Value::Kind::list) fail(file, s.value->pos, std::format("for each needs a list, found {}", list.TypeName()));
                 for (const auto& item : list.items) {
                     Scope inner(&scope);
@@ -2437,7 +2428,7 @@ private:
                 break;
             }
             case Stmt::Kind::switch_:
-                if (const Body* b = matchingCase(s, scope, file)) ruleBody(b->stmts, scope, run);
+                if (const Body* b = matchingCase(s, scope, file, ownDir(file))) ruleBody(b->stmts, scope, run);
                 break;
             case Stmt::Kind::block:
                 if (s.keyword == "job") {
@@ -2445,7 +2436,7 @@ private:
                     break;
                 }
                 if (s.keyword == "export") {
-                    exportBlock(s, scope, file, /*from_task=*/false, &run);
+                    exportBlock(s, scope, file, ownDir(file), /*from_task=*/false, &run);
                     // The task's export blocks for this artifact, so that the
                     // rule's later statements see them (DSL-009).
                     std::string name = dottedName(*s.label);
@@ -2470,7 +2461,7 @@ private:
                             results_[sym] = Value::Map(std::move(fields));
                             unbind.sym = sym;
                         }
-                        exportBlock(*e.stmt, e.scope, e.file, /*from_task=*/true, nullptr, e.path_dir);
+                        exportBlock(*e.stmt, e.scope, e.file, e.dir, /*from_task=*/true);
                     }
                     scope.Set("exports", exportsValue());
                     break;
@@ -2487,7 +2478,7 @@ private:
 
     // resources { cpus = ...  memory = ...  timeout = ... } (DSL-014): each
     // field checked, and none may read the configuration.
-    ResourceFields resourcesBlock(const Stmt& s, const Scope& scope, const std::string& file) {
+    ResourceFields resourcesBlock(const Stmt& s, const Scope& scope, const std::string& file, const std::string& dir) {
         ResourceFields out;
         for (const auto& f : s.body->stmts) {
             if (f.kind != Stmt::Kind::assign || f.op != "=" || f.target.size() != 1) {
@@ -2502,7 +2493,7 @@ private:
             if (auto read = configReadIn(*f.value)) {
                 fail(file, read->second, std::format("a resources block can't read the configuration attribute \"{}\"", read->first));
             }
-            Value v = eval(*f.value, scope, file, ValueType::Of(type));
+            Value v = eval(*f.value, scope, file, dir, ValueType::Of(type));
             if (name == "cpus") {
                 if (v.i < 1) fail(file, f.value->pos, std::format("the field \"cpus\" can't be {}: a job needs at least 1 CPU", v.i));
                 out.cpus = v.i;
@@ -2548,11 +2539,11 @@ private:
         std::function<void(const std::vector<Stmt>&)> walk = [&](const std::vector<Stmt>& stmts) {
             for (const auto& s : stmts) {
                 if (s.kind == Stmt::Kind::switch_) {
-                    if (const Body* b = matchingCase(s, Scope(), h.file)) walk(b->stmts);
+                    if (const Body* b = matchingCase(s, Scope(), h.file, ownDir(h.file))) walk(b->stmts);
                     continue;
                 }
                 if (s.kind != Stmt::Kind::assign || (s.target.size() != 1 || s.target[0] != "dirs")) continue;
-                Value v = eval(*s.value, Scope(), h.file, ValueType::ListOf(ValueType::Of(ValueType::Kind::string)));
+                Value v = eval(*s.value, Scope(), h.file, ownDir(h.file), ValueType::ListOf(ValueType::Of(ValueType::Kind::string)));
                 for (const auto& d : v.items) {
                     // Absolute, or relative to the program's directory (DSL-015).
                     const std::string e = d.Plain();
@@ -2569,8 +2560,7 @@ private:
     // adds to a named artifact; in a task, it adds to one, with each field
     // taking the type the rule gave it (so strings become paths where the
     // rule's field holds paths).
-    void exportBlock(const Stmt& s, const Scope& scope, const std::string& file, bool from_task, RuleRun* run = nullptr,
-                     std::optional<std::string> pathDir = std::nullopt) {
+    void exportBlock(const Stmt& s, const Scope& scope, const std::string& file, const std::string& dir, bool from_task, RuleRun* run = nullptr) {
         std::string name = s.label ? dottedName(*s.label) : std::string();
         if (name.empty()) fail(file, s.pos, "an export needs the artifact's name: export headers { ... }");
         ArtifactFields& fields = out_.exports[name];
@@ -2586,10 +2576,7 @@ private:
             }
             Value v;
             if (run) {
-                EvalContext c = ruleContext(*run);
-                c.file = file;
-                if (file.ends_with(".classes")) c.path_dir = pathDir ? pathDir : classPathDir_;
-                auto r = Evaluate(*f.value, scope, c);
+                auto r = Evaluate(*f.value, scope, ruleContext(*run));
                 if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
                 v = std::get<Value>(r);
             } else {
@@ -2598,7 +2585,7 @@ private:
                 resultReads(*f.value, scope, file, &s);
                 Scope rs(&scope);
                 addResults(*f.value, scope, rs);
-                v = eval(*f.value, rs, file, std::nullopt, pathDir);
+                v = eval(*f.value, rs, file, dir);
             }
             if (std::string param = dottedName(*f.value); !from_task && !param.empty()) {
                 // A field set from a rule's param has the param's type.
@@ -2614,10 +2601,7 @@ private:
                 type = ValueType::ListOf(ValueType::Of(ValueType::Kind::path));
             }
             if ((from_task || !f.type.name.empty()) && type) {
-                EvalContext c = ctx_;
-                c.file = file;
-                if (file.ends_with(".classes")) c.path_dir = pathDir ? pathDir : classPathDir_;
-                auto r = Coerce(std::move(v), *type, f.value->pos, c);
+                auto r = Coerce(std::move(v), *type, f.value->pos, contextAt(file, dir));
                 if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
                 v = std::get<Value>(r);
             }
@@ -2649,7 +2633,7 @@ private:
         d.pos = e.pos;
         const Expr* cur = &e;
         if (cur->kind == Expr::Kind::binding) {
-            for (const auto& en : cur->entries) d.bindings.push_back(Binding{en.key, eval(*en.value, scope, file), file, en.pos});
+            for (const auto& en : cur->entries) d.bindings.push_back(Binding{en.key, eval(*en.value, scope, file, ownDir(file)), file, en.pos, ownDir(file)});
             cur = cur->args[0].get();
         }
         if (cur->kind == Expr::Kind::at_config) {
@@ -2669,7 +2653,7 @@ private:
         if (f.kind != Stmt::Kind::block || f.keyword != "resources") return false;
         if (f.label) fail(file, f.pos, "a job's resources block names no kind: resources { cpus = 4 }");
         if (pendingResources_) fail(file, f.pos, "a job has one resources block");
-        pendingResources_ = resourcesBlock(f, scope, file);
+        pendingResources_ = resourcesBlock(f, scope, file, ownDir(file));
         return true;
     }
 
@@ -3221,8 +3205,7 @@ private:
     // The context of expressions in a rule's body, with outputs(<ext>): the
     // outputs of this rule's jobs so far with that extension (DSL-008).
     EvalContext ruleContext(RuleRun& run) {
-        EvalContext c = ctx_;
-        c.file = run.def.file;
+        EvalContext c = contextAt(run.def.file, ownDir(run.def.file));
         c.direct = nullptr;
         c.functions = [this, &run](const std::string& fn, const std::vector<Value>& args, Pos pos) -> std::optional<Value> {
             if (fn != "outputs") return std::nullopt;
@@ -3245,7 +3228,7 @@ private:
     void provides(const Stmt& s, const Scope& scope, RuleRun& run) {
         auto r = Evaluate(*s.value, scope, ruleContext(run));
         if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
-        Piece piece{s.op, std::get<Value>(r), run.def.file, s.value->pos, /*typed=*/true, ValueOrigin{"provided", run.def.name, run.def.file, s.pos, false}};
+        Piece piece{s.op, std::get<Value>(r), run.def.file, ownDir(run.def.file), s.value->pos, /*typed=*/true, ValueOrigin{"provided", run.def.name, run.def.file, s.pos, false}};
         piece.use_file = use_->file;
         piece.use_pos = use_->stmt->pos;
         if (!use_->stmt->result.empty()) {
