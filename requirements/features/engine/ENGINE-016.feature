@@ -71,3 +71,17 @@ Feature: Keep a job's session artifacts for the build that ran it, whether the j
     Given a remote build uploaded the session artifact junit of "unittests"
     When the build's holds are released
     Then GetSessionArtifact for that build, task instance and artifact answers NOT_FOUND
+
+  @ENGINE-016-S10
+  Scenario: A parallel test run runs every suite and merges the reports even when one fails
+    Given "unittests" sets googletest.parallel = true and "Parser.Nested" fails
+    When the user runs "jolt build unittests"
+    Then the googletest.suite jobs of every suite run, and the googletest.report job runs after them
+    And the build fails, and ".jolt/out/linux-amd64/unittests/junit/lib.tests.xml" holds both test cases, "Parser.Nested" as failed
+
+  @ENGINE-016-S11
+  Scenario: With fail_fast a parallel run cancels the suites it hasn't started and still merges the reports
+    Given "unittests" sets googletest.parallel = true and googletest.fail_fast = true, the program has 3 suites run one at a time, and the first suite fails
+    When the user runs "jolt build unittests"
+    Then the other 2 googletest.suite jobs are cancelled, the googletest.report job runs
+    And ".jolt/out/linux-amd64/unittests/junit/lib.tests.xml" holds the first suite's test cases, one of them failed

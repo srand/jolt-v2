@@ -11,10 +11,10 @@
     "Every job that runs, on the client or on a worker, and that produces part of a session artifact, places that part when it ends, whether it succeeded or failed (a non-zero exit status, a timeout, a sandbox error once its command ran, ENGINE-003). A job that is cancelled (ENGINE-003: an interrupt, a failure with the default policy) or that never started its command places none. A job that is a cache hit (ENGINE-004) doesn't run, and places none: a session artifact is never looked up and never a cache hit.",
     "A session artifact is never published under a fingerprint (CACHE-INV-002): it isn't stored in the local cache or the shared cache as an artifact, it is in no job's fingerprint, and no job reads it: deps.<name> or exports.<name> of a session artifact, in a rule, a task's export block or a use block, is an evaluation error naming the artifact, the task and the location, and saying a session artifact is read only by the client.",
     "The client places a session artifact in the output directory as a named artifact is placed (ENGINE-004 rules 11 and 12), under .jolt/out/<config>/<task>/<name>/, whenever its task instance is requested (ENGINE-004 rule 1), replacing what an earlier build placed there. A requested task instance whose session artifact no job placed in this build, because every producing job was a cache hit or was cancelled, has no directory for it in .jolt/out.",
-    "A job that runs on a worker (DIST-001) uploads the part of each session artifact it produced to the shared cache with PutSessionArtifact (contracts/cache.proto), under the build's id, the job's task instance and the artifact's name, after it ends and before it reports its result; the client downloads it with GetSessionArtifact when it learns the job's result, and places it as rule 4 says. A failed upload is a warning on the worker, naming the job and the artifact, and changes neither the job's result nor the build's; the client then places nothing for that part and prints a warning naming the job and the artifact.",
-    "The shared cache keeps a build's session artifacts only for that build: it drops them when the build's holds are released (contracts/cache.proto ReleaseHolds), and at the latest 24 hours after they were uploaded. A GetSessionArtifact for a build whose session artifacts were dropped is NOT_FOUND. Session artifacts count against the shared cache's size as artifacts do (CACHE-002), and only a token that may write to the cache may upload them (SEC-001).",
-    "The builtin rules that run tests export, besides their report artifact, the session artifact junit with the same JUnit report files: rule.googletest.run (CXX-007, CXX-008), rule.go.test (GO-002), rule.rust.test (RUST-002) and rule.pytest (PYTHON-002). A failed test run, which publishes no report artifact (CXX-007 rule 7), thus leaves its report in .jolt/out/<config>/<task>/junit/, locally and with --remote. A run that wrote no report, for example a crash, leaves none.",
-    "jolt inspect <task> lists a task's session artifacts with their fields, marked session, as it lists its named artifacts (ENGINE-009)."
+    "The job's description tells the worker which of the job's outputs form a part of which session artifact (contracts/scheduler.proto JobDescription.session_artifacts). A job that runs on a worker (DIST-001) uploads the part of each session artifact it produced to the shared cache with PutSessionArtifact (contracts/cache.proto), under the build's id, the job's task instance and the artifact's name, after it ends and before it reports its result; the client downloads it with GetSessionArtifact when it learns the job's result, and places it as rule 4 says. A failed upload is a warning on the worker, naming the job and the artifact, and changes neither the job's result nor the build's; the client then places nothing for that part and prints a warning naming the job and the artifact.",
+    "The shared cache keeps a build's session artifacts only for that build: it drops them when the build's holds are released (contracts/cache.proto ReleaseHolds), and at the latest 24 hours after they were uploaded. The shared cache keeps them in memory only: a restart of the shared cache drops every build's session artifacts, and the client then places nothing for a part it hadn't downloaded yet and prints rule 5's warning. A GetSessionArtifact for a build whose session artifacts were dropped is NOT_FOUND. Session artifacts count against the shared cache's size as artifacts do (CACHE-002), and only a token that may write to the cache may upload them (SEC-001).",
+    "The builtin rules that run tests export, besides their report artifact, the session artifact junit, which holds the task's JUnit report files whether its tests passed or failed: rule.googletest.run (CXX-007) the report of each program's googletest.run job, and with googletest.parallel = true (CXX-008), rule.go.test (GO-002), rule.rust.test (RUST-002) and rule.pytest (PYTHON-002) the merged report of their report job, which runs after the task's test jobs whether they succeeded or failed (CXX-008 rule 6, GO-002 rule 5, RUST-002 rule 5, PYTHON-002 rule 6). A failed test run, which publishes no report artifact (CXX-007 rule 7), thus leaves its report in .jolt/out/<config>/<task>/junit/, locally and with --remote. A run that wrote no report, for example a crash, leaves none for that program, package or file.",
+    "jolt inspect <task> lists a task's session artifacts with their fields, marked session, as it lists its named artifacts (ENGINE-009); with --json, they are among the artifacts, and session_artifacts names them (contracts/inspect.schema.json)."
   ],
   "invariants": [
     "CACHE-INV-002",
@@ -29,10 +29,14 @@
     "ENGINE-016-S06",
     "ENGINE-016-S07",
     "ENGINE-016-S08",
-    "ENGINE-016-S09"
+    "ENGINE-016-S09",
+    "ENGINE-016-S10",
+    "ENGINE-016-S11"
   ],
   "contracts": [
-    "contracts/cache.proto"
+    "contracts/cache.proto",
+    "contracts/scheduler.proto",
+    "contracts/inspect.schema.json"
   ],
   "decisions": [],
   "verification": {

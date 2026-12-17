@@ -67,6 +67,7 @@
           "additionalProperties": { "type": "object", "additionalProperties": { "$ref": "#/$defs/value" } },
           "description": "Named artifact to its fields."
         },
+        "session_artifacts": { "type": "array", "items": { "type": "string" }, "description": "The names of the artifacts that are session artifacts (ENGINE-016 rule 8); absent when there are none." },
         "jobs": { "type": "array", "items": { "$ref": "#/$defs/job" } },
         "rule_params": {
           "type": "array",
