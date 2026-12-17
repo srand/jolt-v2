@@ -3976,6 +3976,22 @@ private:
                                  "toolchain = [\"gcc\", \"go\"]",
                                  t_.name, run.def.name, config_->name));
             }
+            // The race detector needs cgo, so a C/C++ toolchain, and a
+            // platform it supports (GO-001 rule 7, GO-002 rule 3).
+            if (auto it = fields.find("race"); it != fields.end() && it->second.b) {
+                if (!config_->CxxToolchain()) {
+                    failAt("race", std::format("the task \"{}\" sets {} for rule.{}, which needs cgo, but the configuration \"{}\" names no C/C++ "
+                                               "toolchain",
+                                               t_.name, paramOf("race"), run.def.name, config_->name));
+                }
+                const std::string os = config_->attrs.at("os").Plain(), arch = config_->attrs.at("arch").Plain();
+                if (!golang::RaceSupported(os, arch)) {
+                    failAt("race", std::format("the task \"{}\" sets {} for rule.{}, but Go's race detector doesn't support the os \"{}\" and arch "
+                                               "\"{}\" of the configuration \"{}\"; it supports linux/amd64, linux/arm64, macos/amd64, macos/arm64 "
+                                               "and windows/amd64",
+                                               t_.name, paramOf("race"), run.def.name, os, arch, config_->name));
+                }
+            }
             if (auto it = fields.find("cgo"); it != fields.end() && it->second.b && !config_->CxxToolchain()) {
                 failAt("cgo", std::format("the task \"{}\" sets {} for rule.{}, but the configuration \"{}\" names no C/C++ toolchain", t_.name,
                                           paramOf("cgo"), run.def.name, config_->name));

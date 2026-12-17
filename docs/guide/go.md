@@ -88,6 +88,7 @@ build's params, to rebuild.
 | `ldflags` | `go.ldflags` | `list<string>` | `[]` | `go build -ldflags`, one flag per element. |
 | `sources` | `go.sources` | `list<path>` | `[]` | Generated Go files, by their paths below the module, added to their packages through `-overlay`. |
 | `cgo` | `go.cgo` | `bool` | `false` | Build with cgo. |
+| `race` | `go.race` | `bool` | `false` | `go build -race`, with cgo whatever `cgo` is; see [The race detector](#the-race-detector). |
 
 ```jolt
 task svc {
@@ -115,6 +116,30 @@ task svc {
 ```
 
 A configuration without a C/C++ toolchain can't build with cgo.
+
+### The race detector
+
+With `go.race = true`, `go build` and `go test` get `-race` and run with
+cgo as `go.cgo = true` says, whatever `go.cgo` is, since the race detector
+needs it. The builtin preset `preset.go.race` sets it, so that a
+configuration builds every Go program and runs every Go test of its tasks
+with the race detector:
+
+```jolt
+config race {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = ["gcc", "go"]
+  use preset.go.race
+}
+```
+
+It is an error naming the task, `race` and the configuration on a
+configuration without a C/C++ toolchain, and on a platform Go's race
+detector doesn't support: it supports linux/amd64, linux/arm64,
+macos/amd64, macos/arm64 and windows/amd64. The C/C++ toolchain must
+link Go's race runtime; the fingerprints cover `race` and, with it, the
+C/C++ toolchain's identity.
 
 ## Testing
 
@@ -154,7 +179,7 @@ svc.test@linux-amd64 go.test example.com/svc/parse: go test failed: example.com/
 | `count` | `go.count` | `int`, at least 1 | `1` | `go test -count`. |
 | `short` | `go.short` | `bool` | `false` | `go test -short`. |
 | `timeout` | `go.timeout` | `string`, a positive Go duration | `"10m"` | `go test -timeout`. |
-| `race` | `go.race` | `bool` | `false` | `go test -race`; needs `cgo = true`. |
+| `race` | `go.race` | `bool` | `false` | `go test -race`, with cgo whatever `cgo` is, as for `rule.go.executable`. |
 | `tags` | `go.tags` | `list<string>` | `[]` | `-tags`. |
 | `parallel` | `go.parallel` | `bool` | `false` | One job per package. |
 | `sources` | `go.sources` | `list<path>` | `[]` | As for `rule.go.executable`. |

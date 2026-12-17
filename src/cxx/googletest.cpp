@@ -652,6 +652,7 @@ std::vector<std::pair<std::string, std::string>> SanitizerEnvironment(const std:
     if (has("address")) out.emplace_back("ASAN_OPTIONS", os == "macos" ? "halt_on_error=1:detect_leaks=0" : "halt_on_error=1:detect_leaks=1");
     if (has("undefined")) out.emplace_back("UBSAN_OPTIONS", "halt_on_error=1:print_stacktrace=1");
     if (has("thread")) out.emplace_back("TSAN_OPTIONS", "halt_on_error=1");
+    if (has("memory")) out.emplace_back("MSAN_OPTIONS", "halt_on_error=1");
     return out;
 }
 

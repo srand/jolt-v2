@@ -638,6 +638,28 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
     }
     spec.ar = *ar;
     addProgram(spec.ar);
+    // The archiver that knows its LTO objects, for cxx.archive with
+    // cxx.lto (CXX-013 rule 3): gcc-ar beside gcc (gcc-ar-13 for g++-13,
+    // <target>-gcc-ar for <target>-g++), llvm-ar beside clang
+    // (llvm-ar-21 for clang++-21), found as ar is; among programs if it is
+    // there.
+    {
+        std::string lto = filepath::Base(cxx).str();
+        for (auto [from, to] : {std::pair{"clang++", "llvm-ar"}, std::pair{"g++", "gcc-ar"}}) {
+            if (auto at = lto.find(from); at != std::string::npos) {
+                lto.replace(at, std::strlen(from), to);
+                break;
+            }
+        }
+        if (lto != filepath::Base(cxx).str()) {
+            std::optional<std::string> found = nixToolchain ? resolveProgram(lto, env) : findIn(driverDirs, lto);
+            if (!found && !nixToolchain) found = lookUp(lto);
+            if (found) {
+                spec.lto_ar = *found;
+                addProgram(spec.lto_ar);
+            }
+        }
+    }
     // The driver may run the assembler, and collect2 the linker, by their
     // plain names, whatever -print-prog-name reports: from PATH, which for
     // a toolchain outside the store is its program and drivers' directories,
@@ -760,7 +782,8 @@ bool driverVariable(std::string_view name) {
 // the first naming its key by its hash.
 // Version 2 has the C include directories (c_include): a kept spec of
 // version 1 doesn't decode, and the toolchain is discovered again.
-constexpr std::string_view specHeader = "jolt toolchain spec 2";
+// Version 3 has the LTO archiver (lto_ar, CXX-013).
+constexpr std::string_view specHeader = "jolt toolchain spec 3";
 
 std::string encodeSpec(const std::string& key, const ToolchainSpec& s, const std::optional<std::string>& stamps) {
     std::string out;
@@ -785,6 +808,7 @@ std::string encodeSpec(const std::string& key, const ToolchainSpec& s, const std
     for (const auto& p : s.library_dirs) put("library_dir", p);
     put("target", s.target);
     put("scan_deps", s.scan_deps);
+    put("lto_ar", s.lto_ar);
     // What it is compared with before it is used: none for a toolchain
     // whose files all lie in /nix/store (IDENT-003 rules 3 and 4).
     if (stamps) put("stamps", *stamps);
@@ -822,6 +846,7 @@ std::optional<ToolchainSpec> decodeSpec(const std::string& key, std::string_view
         else if (tag == "library_dir") s.library_dirs.emplace_back(v);
         else if (tag == "target") s.target = v;
         else if (tag == "scan_deps") s.scan_deps = v;
+        else if (tag == "lto_ar") s.lto_ar = v;
         else if (tag == "stamps") stamps = v;
         else return std::nullopt;
     }
@@ -844,6 +869,7 @@ bool StoreOnlyToolchainSpec(const ToolchainSpec& s) {
     }
     if (s.sysroot && !ok(*s.sysroot)) return false;
     if (!s.scan_deps.empty() && !ok(s.scan_deps)) return false;
+    if (!s.lto_ar.empty() && !ok(s.lto_ar)) return false;
     // The directories it searches: a file that appears in one outside the
     // store could change what discovery finds. They needn't exist.
     for (const auto* list : {&s.program_dirs, &s.library_dirs}) {

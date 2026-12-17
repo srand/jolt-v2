@@ -30,7 +30,8 @@ bool IsPrimitive(const std::string& kind);
 // Whether a job of the kind runs go: go.build, go.test and go.list.
 bool RunsGo(const std::string& kind);
 
-// Whether a job runs go with cgo (its field cgo).
+// Whether a job runs go with cgo: its field cgo, or race, which needs cgo
+// (GO-001 rule 7, GO-002 rule 3).
 bool UsesCgo(const dsl::DeclaredJob& job);
 
 // The fields of a kind of IsPrimitive but go.modules.
@@ -42,10 +43,15 @@ struct CheckError {
 };
 
 // A job's fields checked where the task sets them (GO-002): count at least
-// 1, a timeout that is a positive Go duration, and race only with cgo.
+// 1, and a timeout that is a positive Go duration.
 // names gives the name messages call a field by, as go.count.
 std::optional<CheckError> Check(const std::string& kind, const cxx::FieldValues& fields,
                                 const std::function<std::string(const std::string&)>& names = {});
+
+// Whether Go's race detector supports a configuration's os and arch (as
+// DSL-013 names them): linux/amd64, linux/arm64, macos/amd64, macos/arm64
+// and windows/amd64, as of Go 1.24 (GO-001 rule 7).
+bool RaceSupported(const std::string& os, const std::string& arch);
 
 // Whether text is a positive Go duration, as time.ParseDuration reads it:
 // "10m", "1h30m", "1.5s", "300ms".

@@ -50,10 +50,20 @@ values, and *Go to Definition* opens its definition read-only.
 | `preset.cxx.asan` | `cxx.sanitizers = ["address", "undefined"]` |
 | `preset.cxx.ubsan` | `cxx.sanitizers = ["undefined"]` |
 | `preset.cxx.tsan` | `cxx.sanitizers = ["thread"]` |
+| `preset.cxx.msan` | `cxx.sanitizers = ["memory"]` |
+| `preset.cxx.lto` | `cxx.lto = true` |
+| `preset.cxx.hardened` | `cxx.hardening = true` |
+| `preset.cxx.profiling` | `cxx.frame_pointers = true`, `cxx.debug_info = true` |
 
 See [`cxx.warnings`](builtin-rules.md#rulecxxlibrary) for the strict
-warnings and [Sanitizers](builtin-rules.md#sanitizers) for what
-`cxx.sanitizers` does to compiles, links and test jobs.
+warnings, [Sanitizers](builtin-rules.md#sanitizers) for what
+`cxx.sanitizers` does to compiles, links and test jobs, and
+[Link-time optimization, hardening and frame pointers](builtin-rules.md#link-time-optimization-hardening-and-frame-pointers)
+for `cxx.lto`, `cxx.hardening` and `cxx.frame_pointers`.
+`preset.cxx.msan` needs clang on Linux, and every library the program
+links, the C++ standard library included, built with MemorySanitizer
+too. None of the presets across languages uses these, nor
+`preset.go.race`.
 
 ## Rust
 
@@ -67,6 +77,7 @@ warnings and [Sanitizers](builtin-rules.md#sanitizers) for what
 | Preset | Values |
 | --- | --- |
 | `preset.go.release` | `go.ldflags += ["-s", "-w"]` |
+| `preset.go.race` | `go.race = true`: every Go program and test with the race detector, and so with cgo |
 
 ## Zig
 

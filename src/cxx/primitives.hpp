@@ -332,6 +332,11 @@ std::size_t TidyDiagnostics(std::string_view output);
 // "Suppressed <n> warnings (...)." and its "Use -header-filter=.*" hint.
 bool IsTidySummaryLine(std::string_view line);
 
+// The archiver of a gcc or clang toolchain that knows its LTO objects,
+// gcc-ar or llvm-ar, which cxx.archive runs with cxx.lto (CXX-013 rule 3,
+// CXX-004 rule 13); the machine that runs the job substitutes it.
+inline constexpr const char* LtoArchiver = "toolchain.lto_ar";
+
 // The link group's arguments (CXX-004 rule 14).
 inline constexpr const char* StartGroup = "-Wl,--start-group";
 inline constexpr const char* EndGroup = "-Wl,--end-group";

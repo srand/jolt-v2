@@ -285,8 +285,9 @@ task strict {
     EXPECT_NE(errors(f).find("cxx.optimize"), std::string::npos) << errors(f);
 }
 
-// The values of each builtin preset of DSL-032 rules 3 to 5 and CXX-011
-// rule 6, as jolt inspect shows them (ENGINE-009).
+// The values of each builtin preset of DSL-032 rules 3 to 5 and 7,
+// CXX-011 rule 6, CXX-013 rule 10 and GO-001 rule 8, as jolt inspect
+// shows them (ENGINE-009).
 TEST_F(BuiltinPresetTest, DSL032_TheBuiltinPresetsValues) {
     write("jolt.build", "task app {\n  use rule.cxx.executable\n  cxx.sources = [\"main.cpp\"]\n}\n");
     SessionOptions o;
@@ -310,6 +311,12 @@ TEST_F(BuiltinPresetTest, DSL032_TheBuiltinPresetsValues) {
     EXPECT_EQ(values("cxx.asan"), "cxx.sanitizers = [\"address\", \"undefined\"]\n");
     EXPECT_EQ(values("cxx.ubsan"), "cxx.sanitizers = [\"undefined\"]\n");
     EXPECT_EQ(values("cxx.tsan"), "cxx.sanitizers = [\"thread\"]\n");
+    // Rule 7: those of CXX-011, CXX-013 and GO-001.
+    EXPECT_EQ(values("cxx.msan"), "cxx.sanitizers = [\"memory\"]\n");
+    EXPECT_EQ(values("cxx.lto"), "cxx.lto = true\n");
+    EXPECT_EQ(values("cxx.hardened"), "cxx.hardening = true\n");
+    EXPECT_EQ(values("cxx.profiling"), "cxx.frame_pointers = true\ncxx.debug_info = true\n");
+    EXPECT_EQ(values("go.race"), "go.race = true\n");
     EXPECT_EQ(values("rust.release"), "rust.profile = \"release\"\n");
     EXPECT_EQ(values("rust.debug"), "rust.profile = \"dev\"\n");
     EXPECT_EQ(values("go.release"), "go.ldflags += [\"-s\", \"-w\"]\n");

@@ -19,7 +19,12 @@
 # "error", and cxx.sanitizers builds every compile and link with the
 # sanitizers it names; the bin artifact records them in its field
 # sanitizers, which the test jobs of rule.googletest.run run the program
-# with (CXX-011).
+# with (CXX-011). cxx.lto, cxx.hardening and cxx.frame_pointers give every
+# compile, archive and link the flags of link-time optimization, hardening
+# and frame pointers of the configuration's toolchain; an archive of LTO
+# objects is built with gcc-ar or llvm-ar, and its archive artifact lists
+# it in its field lto, so that every link of it gets the LTO link flags
+# (CXX-013).
 
 rule cxx.library {
   param sources: list<path>
@@ -38,6 +43,9 @@ rule cxx.library {
   param debug_info: bool = true
   param warnings: string in ["default", "all", "error", "strict"] = "default"
   param sanitizers: list<string> = []
+  param lto: bool = false
+  param hardening: bool = false
+  param frame_pointers: bool = false
   param shared: bool = false
   param visibility: string in ["default", "hidden"] = "default"
   param ldflags: list<string> = []
@@ -56,38 +64,44 @@ rule cxx.library {
     switch modules && (language == "c++" || language == "" && s.ext in [".cc", ".cpp", ".cxx", ".c++", ".cppm"]) {
       case true {
         job cxx.scan {
-          source     = s
-          language   = "c++"
-          std        = std
-          optimize   = optimize
-          debug_info = debug_info
-          warnings   = warnings
-          sanitizers = sanitizers
-          pic        = shared
-          visibility = visibility
-          defines    = defines + deps.headers.defines
-          incpaths   = incpaths + exports.headers.incpaths + deps.headers.incpaths
-          flags      = flags + cxxflags
-          candidates = candidates
-          coverage   = coverage
+          source         = s
+          language       = "c++"
+          std            = std
+          optimize       = optimize
+          debug_info     = debug_info
+          warnings       = warnings
+          sanitizers     = sanitizers
+          pic            = shared
+          visibility     = visibility
+          defines        = defines + deps.headers.defines
+          incpaths       = incpaths + exports.headers.incpaths + deps.headers.incpaths
+          flags          = flags + cxxflags
+          candidates     = candidates
+          coverage       = coverage
+          lto            = lto
+          hardening      = hardening
+          frame_pointers = frame_pointers
         }
       }
       case false {
         job cxx.compile {
-          source     = s
-          language   = language
-          std        = language == "c" || language == "" && s.ext == ".c" ? c_std : std
-          optimize   = optimize
-          debug_info = debug_info
-          warnings   = warnings
-          sanitizers = sanitizers
-          pic        = shared
-          visibility = visibility
-          defines    = defines + deps.headers.defines
-          incpaths   = incpaths + exports.headers.incpaths + deps.headers.incpaths
-          flags      = flags + (language == "c" || language == "" && s.ext == ".c" ? cflags : language == "asm" || language == "" && (s.ext == ".S" || s.ext == ".s") ? asflags : cxxflags)
-          candidates = candidates
-          coverage   = coverage
+          source         = s
+          language       = language
+          std            = language == "c" || language == "" && s.ext == ".c" ? c_std : std
+          optimize       = optimize
+          debug_info     = debug_info
+          warnings       = warnings
+          sanitizers     = sanitizers
+          pic            = shared
+          visibility     = visibility
+          defines        = defines + deps.headers.defines
+          incpaths       = incpaths + exports.headers.incpaths + deps.headers.incpaths
+          flags          = flags + (language == "c" || language == "" && s.ext == ".c" ? cflags : language == "asm" || language == "" && (s.ext == ".S" || s.ext == ".s") ? asflags : cxxflags)
+          candidates     = candidates
+          coverage       = coverage
+          lto            = lto
+          hardening      = hardening
+          frame_pointers = frame_pointers
         }
       }
     }
@@ -112,13 +126,17 @@ rule cxx.library {
       job cxx.archive {
         objects = [for o in outputs("") if o.ext == ".o" || o.ext == ".obj" || o.ext == ".ddi": o]
         name    = name
+        lto     = lto
       }
+      # lto lists the archive if it holds LTO objects, so that a link of it
+      # gets the LTO link flags (CXX-013 rule 3).
       export archive {
         files                = outputs(".a") + outputs(".lib")
         libs                 = libs
         coverage: list<path> = coverage ? outputs(".a") + outputs(".lib") : []
         notes: list<path>    = outputs(".gcno")
         sources: list<path>  = coverage ? sources + headers : []
+        lto: list<path>      = lto ? outputs(".a") + outputs(".lib") : []
       }
       # The library, for a later use line of the task (DSL-008, CXX-002).
       provide library = outputs(".a") + outputs(".lib")
@@ -136,6 +154,8 @@ rule cxx.library {
         debug_info  = debug_info
         sanitizers  = sanitizers
         coverage    = coverage || deps.archive.coverage != [] || deps.shared.coverage != []
+        lto         = lto || deps.archive.lto != []
+        hardening   = hardening
       }
       # On Windows the DLL and its import library, in that order (CXX-002).
       export shared {
@@ -168,6 +188,9 @@ rule cxx.executable {
   param debug_info: bool = true
   param warnings: string in ["default", "all", "error", "strict"] = "default"
   param sanitizers: list<string> = []
+  param lto: bool = false
+  param hardening: bool = false
+  param frame_pointers: bool = false
   param ldflags: list<string> = []
   param libs: list<string> = []
   param name: string = ""
@@ -178,34 +201,42 @@ rule cxx.executable {
     switch modules && (language == "c++" || language == "" && s.ext in [".cc", ".cpp", ".cxx", ".c++", ".cppm"]) {
       case true {
         job cxx.scan {
-          source     = s
-          language   = "c++"
-          std        = std
-          optimize   = optimize
-          debug_info = debug_info
-          warnings   = warnings
-          sanitizers = sanitizers
-          defines    = defines + deps.headers.defines
-          incpaths   = incpaths + deps.headers.incpaths
-          flags      = flags + cxxflags
-          candidates = candidates
-          coverage   = coverage
+          source         = s
+          language       = "c++"
+          std            = std
+          optimize       = optimize
+          debug_info     = debug_info
+          warnings       = warnings
+          sanitizers     = sanitizers
+          defines        = defines + deps.headers.defines
+          incpaths       = incpaths + deps.headers.incpaths
+          flags          = flags + cxxflags
+          candidates     = candidates
+          coverage       = coverage
+          lto            = lto
+          hardening      = hardening
+          frame_pointers = frame_pointers
+          executable     = true
         }
       }
       case false {
         job cxx.compile {
-          source     = s
-          language   = language
-          std        = language == "c" || language == "" && s.ext == ".c" ? c_std : std
-          optimize   = optimize
-          debug_info = debug_info
-          warnings   = warnings
-          sanitizers = sanitizers
-          defines    = defines + deps.headers.defines
-          incpaths   = incpaths + deps.headers.incpaths
-          flags      = flags + (language == "c" || language == "" && s.ext == ".c" ? cflags : language == "asm" || language == "" && (s.ext == ".S" || s.ext == ".s") ? asflags : cxxflags)
-          candidates = candidates
-          coverage   = coverage
+          source         = s
+          language       = language
+          std            = language == "c" || language == "" && s.ext == ".c" ? c_std : std
+          optimize       = optimize
+          debug_info     = debug_info
+          warnings       = warnings
+          sanitizers     = sanitizers
+          defines        = defines + deps.headers.defines
+          incpaths       = incpaths + deps.headers.incpaths
+          flags          = flags + (language == "c" || language == "" && s.ext == ".c" ? cflags : language == "asm" || language == "" && (s.ext == ".S" || s.ext == ".s") ? asflags : cxxflags)
+          candidates     = candidates
+          coverage       = coverage
+          lto            = lto
+          hardening      = hardening
+          frame_pointers = frame_pointers
+          executable     = true
         }
       }
     }
@@ -222,6 +253,8 @@ rule cxx.executable {
     debug_info  = debug_info
     sanitizers  = sanitizers
     coverage    = coverage || deps.archive.coverage != [] || deps.shared.coverage != []
+    lto         = lto || deps.archive.lto != []
+    hardening   = hardening
   }
   # An msvc program's PDB next to it (CXX-001 rule 3).
   export bin {

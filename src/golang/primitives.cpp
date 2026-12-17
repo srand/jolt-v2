@@ -55,6 +55,7 @@ const std::vector<FieldDecl> buildFields = [] {
     f.push_back(field("package", str()));
     f.push_back(field("name", str()));
     f.push_back(field("ldflags", strings()));
+    f.push_back(field("race", boolean()));  // GO-001 rule 7
     return f;
 }();
 
@@ -147,13 +148,18 @@ bool IsPrimitive(const std::string& kind) { return kind == "go.modules" || kind 
 
 bool RunsGo(const std::string& kind) { return kind == "go.build" || kind == "go.test" || kind == "go.list"; }
 
-bool UsesCgo(const dsl::DeclaredJob& job) { return RunsGo(job.kind) && getBool(job.fields, "cgo"); }
+bool UsesCgo(const dsl::DeclaredJob& job) { return RunsGo(job.kind) && (getBool(job.fields, "cgo") || getBool(job.fields, "race")); }
 
 const std::vector<FieldDecl>& Fields(const std::string& kind) {
     if (kind == "go.build") return buildFields;
     if (kind == "go.test" || kind == "go.list") return testFields;
     if (kind == "go.report") return reportFields;
     return noFields;
+}
+
+bool RaceSupported(const std::string& os, const std::string& arch) {
+    if (os == "linux" || os == "macos") return arch == "amd64" || arch == "arm64";
+    return os == "windows" && arch == "amd64";
 }
 
 bool PositiveGoDuration(const std::string& s) {
@@ -195,9 +201,6 @@ std::optional<CheckError> Check(const std::string& kind, const FieldValues& f, c
     if (const Value* t = get(f, "timeout"); t && !PositiveGoDuration(t->Plain())) {
         return CheckError{"timeout", std::format("{} is \"{}\", which isn't a positive Go duration, as \"10m\" or \"1h30m\"", n("timeout"), t->Plain())};
     }
-    if (getBool(f, "race") && !getBool(f, "cgo")) {
-        return CheckError{"race", std::format("{} = true needs {} = true: go test -race needs cgo", n("race"), n("cgo"))};
-    }
     return std::nullopt;
 }
 
@@ -231,7 +234,10 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
     c.inputs.push_back(Value::Path(goMod));
     if (belowSet.contains(goSum)) c.inputs.push_back(Value::Path(goSum));
     c.inputs.push_back(*modules);
-    const bool cgo = getBool(f, "cgo");
+    // The race detector needs cgo, whatever cgo is (GO-001 rule 7, GO-002
+    // rule 3).
+    const bool race = getBool(f, "race");
+    const bool cgo = getBool(f, "cgo") || race;
     std::vector<Value> overlays;
     for (const auto& s : getList(f, "sources")) {
         if (s.producer.empty()) {
@@ -293,7 +299,9 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
         c.outputs.push_back(name);
         c.run.push_back(text("--pkg=" + pkg));
         c.run.push_back(text("--"));
-        for (const char* a : {"-trimpath", "-buildvcs=false", "-o"}) c.run.push_back(text(a));
+        for (const char* a : {"-trimpath", "-buildvcs=false"}) c.run.push_back(text(a));
+        if (race) c.run.push_back(text("-race"));  // GO-001 rule 7
+        c.run.push_back(text("-o"));
         c.run.push_back(withPlaceholder("", "out", "/" + name));
         std::string ldflags;
         for (const auto& l : getList(f, "ldflags")) ldflags += (ldflags.empty() ? "" : " ") + quoted(l.Plain());

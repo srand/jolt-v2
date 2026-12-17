@@ -117,6 +117,23 @@ protected:
     std::string out(const std::string& rel) const { return Join(ws, ".jolt/out/linux-amd64", rel); }
     std::string runProgram(const std::string& p) { return jolt::ident::Output({p}).value_or("(failed)"); }
 
+    // Why Go's race detector can't be tested here: no sandbox, or the
+    // configuration's gcc can't link Go's race runtime (GO-001); nothing
+    // if it can.
+    std::optional<std::string> raceUnavailable() {
+        if (auto why = jolt::sandbox::Unavailable()) return *why;
+        const std::string dir = Join(base, "race-probe");
+        WriteFile(Join(dir, "go.mod"), "module example.com/probe\n\ngo 1.21\n");
+        WriteFile(Join(dir, "main.go"), "package main\n\nfunc main() {}\n");
+        jolt::ident::OutputOptions o;
+        o.dir = dir;
+        o.env = {{"CGO_ENABLED", "1"}, {"CC", "gcc"}, {"GOCACHE", Join(dir, "gocache")}, {"GOFLAGS", "-mod=mod"}};
+        if (!jolt::ident::Output({"go", "build", "-race", "-o", Join(dir, "probe"), "."}, o)) {
+            return std::string("race: the C/C++ toolchain gcc can't link Go's race runtime, so the race detector isn't tested (GO-001)");
+        }
+        return std::nullopt;
+    }
+
     // The module of GO-002: the packages parse and store, with tests.
     void testModule(bool failing = false) {
         write("svc/jolt.build", "task svc.test {\n  param run: string = \"\"\n  param parallel: bool = false\n  use rule.go.test {\n    run      = run\n    parallel = parallel\n  }\n}\n");
@@ -306,13 +323,57 @@ TEST_F(GoTest, GO002_ATimeoutThatIsntAPositiveGoDurationIsAnEvaluationError) {
     for (const char* s : {"go.timeout", "-5s", "positive Go duration"}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
 }
 
-TEST_F(GoTest, GO002_RaceWithoutCgoIsAnEvaluationError) {
+TEST_F(GoTest, GO002_S08_RaceTurnsOnCgoForTheTests) {
+    if (auto why = raceUnavailable()) GTEST_SKIP() << *why;
     testModule();
     write("svc/jolt.build", "task svc.test {\n  use rule.go.test { race = true }\n}\n");
     auto r = run({"svc.test"});
-    EXPECT_NE(r.exit_code, 0);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    std::string cmd = command(r, "go.test");
+    for (const char* s : {"-race", "--cgo=1", "--cc=${toolchain.cc}"}) EXPECT_NE(cmd.find(s), std::string::npos) << s << "\n" << cmd;
+    std::string xml = readFile(out("svc.test/report/svc.test.xml"));
+    EXPECT_NE(xml.find("TestEscape"), std::string::npos) << xml;
+}
+
+TEST_F(GoTest, GO001_S10_PresetGoRaceBuildsTheProgramWithTheRaceDetectorAndCgo) {
+    if (auto why = raceUnavailable()) GTEST_SKIP() << *why;
+    write("jolt.workspace", "workspace {\n  default_config = linux-amd64\n  rules          = \"rules\"\n}\n\n"
+                            "config linux-amd64 {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = [\"gcc\", \"go1\"]\n}\n\n"
+                            "config race {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = [\"gcc\", \"go1\"]\n  use preset.go.race\n}\n");
+    auto r = run({"svc@race"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    std::string cmd = command(r, "go.build");
+    for (const char* s : {"-race", "--cgo=1", "--cc=${toolchain.cc}"}) EXPECT_NE(cmd.find(s), std::string::npos) << s << "\n" << cmd;
+    EXPECT_EQ(runProgram(Join(ws, ".jolt/out/race/svc/bin/svc")), "hello dev\n");
+    // Without the preset, no race detector and no cgo; the two don't share
+    // the program.
+    auto plainRun = run({"svc"});
+    ASSERT_EQ(plainRun.exit_code, 0) << errors(plainRun) << printed;
+    std::string plainCmd = command(plainRun, "go.build");
+    EXPECT_EQ(plainCmd.find("-race"), std::string::npos) << plainCmd;
+    EXPECT_NE(plainCmd.find("--cgo=0"), std::string::npos) << plainCmd;
+    EXPECT_TRUE(ranOne(plainRun, "go.build svc")) << printed;
+}
+
+TEST_F(GoTest, GO001_S11_TheRaceDetectorNeedsACxxToolchain) {
+    write("jolt.workspace", "workspace {\n  default_config = linux-amd64-go\n  rules          = \"rules\"\n}\n\n"
+                            "config linux-amd64-go {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = [\"go1\"]\n}\n");
+    write("svc/jolt.build", "task svc {\n  use rule.go.executable\n  go.race = true\n}\n");
+    auto r = run({"svc@linux-amd64-go"});
+    ASSERT_NE(r.exit_code, 0) << printed;
     std::string e = errors(r);
-    for (const char* s : {"go.race", "go.cgo"}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    for (const char* s : {"\"svc\"", "race", "\"linux-amd64-go\""}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+}
+
+TEST_F(GoTest, GO001_S12_TheRaceDetectorOnAnUnsupportedPlatformIsAnError) {
+    write("jolt.workspace", "workspace {\n  default_config = linux-amd64\n  rules          = \"rules\"\n}\n\n"
+                            "config linux-amd64 {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = [\"gcc\", \"go1\"]\n}\n\n"
+                            "config windows-arm64 {\n  os        = \"windows\"\n  arch      = \"arm64\"\n  toolchain = [\"clang\", \"go1\"]\n}\n");
+    write("svc/jolt.build", "task svc {\n  use rule.go.executable\n  go.race = true\n}\n");
+    auto r = run({"svc@windows-arm64"});
+    ASSERT_NE(r.exit_code, 0) << printed;
+    std::string e = errors(r);
+    for (const char* s : {"\"svc\"", "race", "\"windows-arm64\""}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
 }
 
 TEST_F(GoTest, GO002_S06_WithoutParallelOneJobTestsEveryPackage) {

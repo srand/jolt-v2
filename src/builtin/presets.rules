@@ -52,6 +52,33 @@ preset cxx.tsan {
   cxx.sanitizers = ["thread"]
 }
 
+# C/C++ with MemorySanitizer: clang on Linux only, and every library the
+# program links, the C++ standard library included (an instrumented
+# libc++), must be built with it, or it reports uses of uninitialized
+# memory that aren't; Jolt doesn't check this (CXX-011).
+preset cxx.msan {
+  cxx.sanitizers = ["memory"]
+}
+
+# C/C++ with link-time optimization (CXX-013).
+preset cxx.lto {
+  cxx.lto = true
+}
+
+# C/C++ with the usual security hardening: stack protector, fortified
+# sources, standard library assertions, control-flow protection and, on
+# Linux, position-independent executables with read-only relocations
+# (CXX-013).
+preset cxx.hardened {
+  cxx.hardening = true
+}
+
+# C/C++ for profiling: frame pointers and debug information (CXX-013).
+preset cxx.profiling {
+  cxx.frame_pointers = true
+  cxx.debug_info     = true
+}
+
 # Rust with cargo's release profile.
 preset rust.release {
   rust.profile = "release"
@@ -65,6 +92,12 @@ preset rust.debug {
 # Go programs linked without symbol table and debug information.
 preset go.release {
   go.ldflags += ["-s", "-w"]
+}
+
+# Go programs built and tests run with the race detector, and so with cgo
+# (GO-001, GO-002).
+preset go.race {
+  go.race = true
 }
 
 # Zig optimized with safety checks.

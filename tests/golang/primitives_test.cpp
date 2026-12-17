@@ -152,13 +152,22 @@ TEST(GO002, S05_CountTimeoutAndRaceAreChecked) {
     ASSERT_TRUE(e);
     EXPECT_EQ(e->field, "timeout");
     f["timeout"] = Value::String("10m");
+    // race no longer needs cgo = true: it turns cgo on (GO-002 rule 3).
     f["race"] = Value::Bool(true);
-    e = Check("go.test", f, names);
-    ASSERT_TRUE(e);
-    EXPECT_NE(e->message.find("go.race"), std::string::npos);
-    EXPECT_NE(e->message.find("go.cgo"), std::string::npos);
+    EXPECT_FALSE(Check("go.test", f, names));
     f["cgo"] = Value::Bool(true);
     EXPECT_FALSE(Check("go.test", f, names));
+}
+
+// GO-001 rule 7: the platforms of Go's race detector, by Jolt's os and
+// arch names.
+TEST(GO001, RaceSupportedPlatforms) {
+    for (auto [os, arch] : {std::pair{"linux", "amd64"}, {"linux", "arm64"}, {"macos", "amd64"}, {"macos", "arm64"}, {"windows", "amd64"}}) {
+        EXPECT_TRUE(jolt::golang::RaceSupported(os, arch)) << os << "/" << arch;
+    }
+    for (auto [os, arch] : {std::pair{"windows", "arm64"}, {"none", "armv7em"}, {"linux", "armv7em"}, {"none", "amd64"}}) {
+        EXPECT_FALSE(jolt::golang::RaceSupported(os, arch)) << os << "/" << arch;
+    }
 }
 
 TEST(GO002, PositiveGoDurationsAreTimeParseDurations) {
@@ -249,4 +258,26 @@ TEST(GO001, GoListsPackagesGiveTheDepfilesFiles) {
     EXPECT_EQ(std::get<0>(ParseGoList(json, true))[0].files.size(), 4u);
     EXPECT_EQ(ParseGoList("not json", false).index(), 1u);
     EXPECT_EQ(Depfile("go.d", {"/ws/a b.go", "/ws/c.go"}), "go.d: \\\n  /ws/a\\ b.go \\\n  /ws/c.go\n");
+}
+
+// GO-001 rule 7 and GO-002 rule 3: race gives -race and turns cgo on,
+// with the C/C++ toolchain's drivers, whatever cgo is.
+TEST(GO001, S10_RaceBuildsWithTheRaceDetectorAndCgo) {
+    auto f = buildFields();
+    f["race"] = Value::Bool(true);
+    std::string a = args(std::get<jolt::cxx::Command>(jolt::golang::Translate("go.build", f, context())));
+    for (const char* s : {"--cgo=1\n", "--cc=${toolchain.cc}\n", "--cxx=${toolchain.cxx}\n", "-race\n"}) EXPECT_NE(a.find(s), std::string::npos) << s << "\n" << a;
+    std::string plainBuild = args(std::get<jolt::cxx::Command>(jolt::golang::Translate("go.build", buildFields(), context())));
+    EXPECT_EQ(plainBuild.find("-race\n"), std::string::npos) << plainBuild;
+    jolt::dsl::DeclaredJob job;
+    job.kind = "go.build";
+    job.fields = f;
+    EXPECT_TRUE(jolt::golang::UsesCgo(job));
+    job.fields["race"] = Value::Bool(false);
+    EXPECT_FALSE(jolt::golang::UsesCgo(job));
+    // go.test too.
+    auto t = buildFields();
+    t["race"] = Value::Bool(true);
+    std::string ta = args(std::get<jolt::cxx::Command>(jolt::golang::Translate("go.test", t, context())));
+    for (const char* s : {"--cgo=1\n", "--cc=${toolchain.cc}\n", "-race\n"}) EXPECT_NE(ta.find(s), std::string::npos) << s << "\n" << ta;
 }

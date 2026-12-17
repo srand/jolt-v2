@@ -536,7 +536,8 @@ struct CountedDiscovery {
 bool sameSpec(const ToolchainSpec& a, const ToolchainSpec& b) {
     return a.kind == b.kind && a.version == b.version && a.programs == b.programs && a.include_dirs == b.include_dirs && a.sysroot == b.sysroot &&
            a.runtime_files == b.runtime_files && a.cc == b.cc && a.cxx == b.cxx && a.ar == b.ar && a.program_dirs == b.program_dirs &&
-           a.library_dirs == b.library_dirs && a.target == b.target && a.scan_deps == b.scan_deps && a.c_include_dirs == b.c_include_dirs;
+           a.library_dirs == b.library_dirs && a.target == b.target && a.scan_deps == b.scan_deps && a.c_include_dirs == b.c_include_dirs &&
+           a.lto_ar == b.lto_ar;
 }
 
 std::size_t filesIn(const std::string& dir) { return entriesOf(dir).size(); }
@@ -561,11 +562,13 @@ TEST_F(FingerprintTest, IDENT001_AStoreToolchainsSpecIsKeptAndReused) {
         EXPECT_TRUE(sameSpec(std::get<ToolchainSpec>(again), d.spec));
     }
     EXPECT_EQ(d.calls, 1) << "read from the local cache, without running the driver";
-    // With a sysroot and a dependency scanner too.
+    // With a sysroot, a dependency scanner and an LTO archiver too
+    // (CXX-013).
     CountedDiscovery full;
     full.spec = d.spec;
     full.spec.sysroot = files->second;
     full.spec.scan_deps = files->first;
+    full.spec.lto_ar = files->first;
     (void)CachedToolchainSpec(dir, "full", full.fn());
     auto kept = CachedToolchainSpec(dir, "full", full.fn());
     ASSERT_TRUE(std::holds_alternative<ToolchainSpec>(kept));
@@ -589,9 +592,9 @@ TEST_F(FingerprintTest, IDE002_Rule7_AKeptSpecWithoutCIncludeDirectoriesIsDiscov
     }
     // As the format before C include directories wrote it: its version 1,
     // without them.
-    const std::string v2 = "jolt toolchain spec 2";
-    ASSERT_EQ(kept.find(v2), 0u);
-    std::string older = "jolt toolchain spec 1" + kept.substr(v2.size());
+    const std::string v3 = "jolt toolchain spec 3";
+    ASSERT_EQ(kept.find(v3), 0u);
+    std::string older = "jolt toolchain spec 1" + kept.substr(v3.size());
     const std::string c = std::string("c_include") + '\0' + files->second + '\0';
     ASSERT_NE(older.find(c), std::string::npos);
     older.erase(older.find(c), c.size());

@@ -179,9 +179,32 @@ TEST(CXX011, NoSanitizerWithGccForWindows) {
 }
 
 TEST(CXX011, AnUnknownSanitizerIsAnError) {
-    std::string e = error({"memory"});
-    EXPECT_NE(e.find("\"memory\""), std::string::npos) << e;
+    std::string e = error({"dataflow"});
+    EXPECT_NE(e.find("\"dataflow\""), std::string::npos) << e;
     EXPECT_NE(e.find("\"address\""), std::string::npos) << e;
+    EXPECT_NE(e.find("\"memory\""), std::string::npos) << e;
+}
+
+// Rule 3: "memory" needs clang on Linux, alone among address, leak and
+// thread; rule 2: -fsanitize=memory to compiles and links.
+TEST(CXX011, S08_MemorySanitizerNeedsClangOnLinux) {
+    std::string e = error({"memory"});
+    for (const char* name : {"\"lib\"", "\"memory\"", "\"gcc\""}) EXPECT_NE(e.find(name), std::string::npos) << name << e;
+    EXPECT_NE(translate("cxx.compile", compileOf("lib/a.cpp", {"memory"})).find("(error "), std::string::npos);
+    EXPECT_EQ(error({"memory"}, context("clang")), "");
+    EXPECT_EQ(error({"memory", "undefined"}, context("clang")), "");
+    std::string mac = error({"memory"}, context("clang", "macos"));
+    EXPECT_NE(mac.find("macos"), std::string::npos) << mac;
+    EXPECT_NE(error({"memory"}, context("msvc", "windows")).find("\"memory\""), std::string::npos);
+    for (const char* other : {"address", "leak", "thread"}) {
+        std::string c = error({"memory", other}, context("clang"));
+        EXPECT_NE(c.find("\"memory\""), std::string::npos) << c;
+        EXPECT_NE(c.find(std::string("\"") + other + "\""), std::string::npos) << c;
+        EXPECT_NE(c.find("\"clang\""), std::string::npos) << c;
+    }
+    std::string c = translate("cxx.compile", compileOf("lib/a.cpp", {"memory"}), context("clang"));
+    EXPECT_NE(c.find(" -fsanitize=memory -fno-omit-frame-pointer "), std::string::npos) << c;
+    EXPECT_TRUE(has(translate("cxx.link", linkOf({"memory"}), context("clang")), "-fsanitize=memory"));
 }
 
 // Rule 5: the options of the sanitizers the program has.
@@ -192,6 +215,8 @@ TEST(CXX011, S03_TheTestJobsEnvironment) {
     EXPECT_EQ(cxx::googletest::SanitizerEnvironment({"address"}, "macos"), (Env{{"ASAN_OPTIONS", "halt_on_error=1:detect_leaks=0"}}));
     EXPECT_EQ(cxx::googletest::SanitizerEnvironment({"thread"}, "linux"), (Env{{"TSAN_OPTIONS", "halt_on_error=1"}}));
     EXPECT_EQ(cxx::googletest::SanitizerEnvironment({"undefined"}, "linux"), (Env{{"UBSAN_OPTIONS", "halt_on_error=1:print_stacktrace=1"}}));
+    EXPECT_EQ(cxx::googletest::SanitizerEnvironment({"memory", "undefined"}, "linux"),
+              (Env{{"UBSAN_OPTIONS", "halt_on_error=1:print_stacktrace=1"}, {"MSAN_OPTIONS", "halt_on_error=1"}}));
     EXPECT_EQ(cxx::googletest::SanitizerEnvironment({"leak"}, "linux"), Env{});
     EXPECT_EQ(cxx::googletest::SanitizerEnvironment({}, "linux"), Env{});
 }

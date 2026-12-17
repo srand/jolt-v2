@@ -152,12 +152,22 @@ const std::vector<FieldDecl> compileFields = {
     field("candidates", paths()),
     // Instrumented for coverage (COVERAGE-001 rule 2).
     field("coverage", boolean()),
+    // Link-time optimization, hardening and frame pointers (CXX-013);
+    // executable says that its source is an executable's, which hardening
+    // compiles position-independent with -fPIE rather than -fPIC.
+    field("lto", boolean()),
+    field("hardening", boolean()),
+    field("frame_pointers", boolean()),
+    field("executable", boolean()),
 };
 
 const std::vector<FieldDecl> archiveFields = {
     field("objects", paths(), {}, true),
     field("name", str()),    // names the file; the task's name if empty (CXX-002)
     field("output", str()),  // lib<name>.a by default
+    // Its objects are LTO objects: the archiver that knows them (CXX-013
+    // rule 3).
+    field("lto", boolean()),
 };
 
 const std::vector<FieldDecl> linkFields = {
@@ -174,6 +184,9 @@ const std::vector<FieldDecl> linkFields = {
     field("output", str()),  // <name>, or lib<name>.so for a shared library, by default
     // Links the coverage runtime (COVERAGE-001 rule 2).
     field("coverage", boolean()),
+    // Link-time optimization and hardening (CXX-013 rules 2 to 5).
+    field("lto", boolean()),
+    field("hardening", boolean()),
 };
 
 // cxx.tidy (CXX-010): what a compile of its source gets from CXX-004 for
@@ -246,6 +259,70 @@ std::vector<Value> getList(const FieldValues& f, const std::string& name) {
 std::vector<std::string> sanitizersOf(const FieldValues& f) {
     std::vector<std::string> out;
     for (const auto& v : getList(f, "sanitizers")) out.push_back(v.Plain());
+    return out;
+}
+
+// The arguments of lto, hardening and frame_pointers for a compile of a
+// source of lang (CXX-013 rules 2 to 7), which come after those of
+// pic, visibility and the sanitizers, and before the defines (CXX-004 rule
+// 11).
+std::vector<std::string> optionCompileFlags(const FieldValues& f, const Context& ctx, const std::string& lang) {
+    std::vector<std::string> out;
+    const bool msvc = ctx.toolchain == "msvc", clang = ctx.toolchain == "clang";
+    if (getBool(f, "lto")) out.push_back(msvc ? "/GL" : clang ? "-flto=thin" : "-flto=auto");
+    if (getBool(f, "hardening")) {
+        if (msvc) {
+            out.insert(out.end(), {"/GS", "/guard:cf"});
+        } else {
+            out.push_back("-fstack-protector-strong");
+            // _FORTIFY_SOURCE needs optimization.
+            const std::string opt = getString(f, "optimize");
+            if (!opt.empty() && opt != "none") out.insert(out.end(), {"-U_FORTIFY_SOURCE", "-D_FORTIFY_SOURCE=3"});
+            if (lang == "c++") {
+                out.push_back("-D_GLIBCXX_ASSERTIONS");
+                if (clang) out.push_back("-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST");
+            }
+            if (ctx.target_arch == "amd64") out.push_back("-fcf-protection=full");
+            if (ctx.target_arch == "arm64" && ctx.target_os == "linux") out.push_back("-mbranch-protection=standard");
+            // Position-independent on Linux: an executable's sources -fPIE,
+            // a static library's -fPIC; a shared library's already are.
+            if (ctx.target_os == "linux" && !getBool(f, "pic")) out.push_back(getBool(f, "executable") ? "-fPIE" : "-fPIC");
+        }
+    }
+    if (getBool(f, "frame_pointers") && !msvc) {
+        // Once, if the sanitizers already keep them (CXX-011 rule 2).
+        if (sanitizersOf(f).empty()) out.push_back("-fno-omit-frame-pointer");
+        if (ctx.target_arch == "amd64" || ctx.target_arch == "arm64") out.push_back("-mno-omit-leaf-frame-pointer");
+    }
+    return out;
+}
+
+// The arguments of lto and hardening for a link (CXX-013 rules 2, 4 and
+// 5), which come after its libs and before its ldflags (CXX-004 rule 14).
+// lto is set for a link that links an archive built with LTO too (rule 3).
+std::vector<std::string> optionLinkFlags(const FieldValues& f, const Context& ctx) {
+    std::vector<std::string> out;
+    const bool msvc = ctx.toolchain == "msvc", clang = ctx.toolchain == "clang";
+    const bool shared = getString(f, "type", "executable") == "shared";
+    if (getBool(f, "lto")) {
+        if (msvc) {
+            out.push_back("/LTCG");
+        } else if (clang) {
+            out.push_back("-flto=thin");
+            if (ctx.target_os == "linux" || ctx.target_os == "windows") out.push_back("-fuse-ld=lld");
+        } else {
+            out.push_back("-flto=auto");
+        }
+    }
+    if (getBool(f, "hardening")) {
+        if (msvc) {
+            out.insert(out.end(), {"/guard:cf", "/DYNAMICBASE", "/HIGHENTROPYVA"});
+            if (ctx.target_arch == "amd64") out.push_back("/CETCOMPAT");
+        } else if (ctx.target_os == "linux") {
+            if (!shared) out.push_back("-pie");
+            out.push_back("-Wl,-z,relro,-z,now");
+        }
+    }
     return out;
 }
 
@@ -353,6 +430,7 @@ std::variant<Command, std::string> compile(const FieldValues& f, const Context& 
     if (getBool(f, "pic") && ctx.target_os == "linux") c.run.push_back(text("-fPIC"));
     if (getString(f, "visibility") == "hidden") c.run.push_back(text("-fvisibility=hidden"));
     for (const auto& a : SanitizerCompileFlags(ctx.toolchain, sanitizersOf(f))) c.run.push_back(text(a));
+    for (const auto& a : optionCompileFlags(f, ctx, lang)) c.run.push_back(text(a));  // CXX-013
     // The defines, the incpaths, and the raw flags last, so that they can
     // override the rest.
     for (const auto& d : getList(f, "defines")) c.run.push_back(text("-D" + d.Plain()));
@@ -557,6 +635,7 @@ std::variant<Command, std::string> msvcCompile(const FieldValues& f, const Conte
     if (getBool(f, "debug_info")) c.run.push_back(text("/Z7"));
     for (const auto& w : WarningFlags(ctx.toolchain, getString(f, "warnings"), lang)) c.run.push_back(text(w));
     for (const auto& a : SanitizerCompileFlags(ctx.toolchain, sanitizersOf(f))) c.run.push_back(text(a));
+    for (const auto& a : optionCompileFlags(f, ctx, lang)) c.run.push_back(text(a));  // CXX-013
     for (const auto& d : getList(f, "defines")) c.run.push_back(text("/D" + d.Plain()));
     for (const auto& i : getList(f, "incpaths")) c.run.push_back(withPath("/I", i));
     // The msvc CRT's and the Windows SDK's include directories, never
@@ -617,6 +696,7 @@ std::variant<Command, std::string> msvcArchive(const FieldValues& f, const Conte
     c.run.push_back(withPlaceholder("", MsvcLib));
     c.run.push_back(text("/nologo"));
     c.run.push_back(withPlaceholder("", MsvcLibRepro));
+    if (getBool(f, "lto")) c.run.push_back(text("/LTCG"));  // CXX-013 rule 2
     c.run.push_back(withPlaceholder("/OUT:", "out", "/" + out));
     for (const auto& o : getList(f, "objects")) {
         c.inputs.push_back(o);
@@ -684,6 +764,7 @@ std::variant<Command, std::string> msvcLink(const FieldValues& f, const Context&
         c.run.push_back(text(n.ends_with(".lib") ? n : n + ".lib"));
     }
     for (const auto& p : getList(f, "runtime")) c.inputs.push_back(p);
+    for (const auto& a : optionLinkFlags(f, ctx)) c.run.push_back(text(a));  // CXX-013
     for (const auto& l : getList(f, "ldflags")) c.run.push_back(l);
     return c;
 }
@@ -692,8 +773,10 @@ std::variant<Command, std::string> archive(const FieldValues& f, const Context& 
     Command c;
     std::string out = getString(f, "output", "lib" + encoded(nameOf(f, ctx)) + ".a");
     c.outputs.push_back(out);
-    // ar in deterministic mode: no timestamps, owners or modes (CXX-004).
-    c.run.push_back(withPlaceholder("", "toolchain.ar"));
+    // ar in deterministic mode: no timestamps, owners or modes (CXX-004);
+    // for LTO objects the archiver that knows them, gcc-ar or llvm-ar, so
+    // that the archive's symbol index lists their symbols (CXX-013 rule 3).
+    c.run.push_back(withPlaceholder("", getBool(f, "lto") ? LtoArchiver : "toolchain.ar"));
     c.run.push_back(text("rcsD"));
     c.run.push_back(withPlaceholder("", "out", "/" + out));
     for (const auto& o : getList(f, "objects")) {
@@ -774,6 +857,7 @@ std::variant<Command, std::string> link(const FieldValues& f, const Context& ctx
     for (const auto& l : libs) c.run.push_back(text("-l" + l.Plain()));
     if (group) c.run.push_back(text(EndGroup));
     for (const auto& p : getList(f, "runtime")) c.inputs.push_back(p);
+    for (const auto& a : optionLinkFlags(f, ctx)) c.run.push_back(text(a));  // CXX-013
     for (const auto& l : getList(f, "ldflags")) c.run.push_back(l);
     return c;
 }
@@ -830,12 +914,27 @@ std::optional<std::string> CheckSanitizers(const std::vector<std::string>& sanit
     const std::string toolchain = std::format("the toolchain \"{}\" of the configuration \"{}\"", ctx.toolchain, ctx.config_name);
     auto has = [&](const char* s) { return std::find(sanitizers.begin(), sanitizers.end(), s) != sanitizers.end(); };
     for (const auto& s : sanitizers) {
-        if (s != "address" && s != "undefined" && s != "thread" && s != "leak") {
-            return std::format("{}: \"{}\" isn't a sanitizer; cxx.sanitizers holds \"address\", \"undefined\", \"thread\" or \"leak\"", head, s);
+        if (s != "address" && s != "undefined" && s != "thread" && s != "leak" && s != "memory") {
+            return std::format("{}: \"{}\" isn't a sanitizer; cxx.sanitizers holds \"address\", \"undefined\", \"thread\", \"leak\" or \"memory\"",
+                               head, s);
         }
     }
     if (has("thread") && (has("address") || has("leak"))) {
         return std::format("{}: \"thread\" can't be combined with \"{}\", with {}", head, has("address") ? "address" : "leak", toolchain);
+    }
+    // MemorySanitizer: clang on Linux only, and alone among the runtime
+    // sanitizers (CXX-011 rule 3).
+    if (has("memory")) {
+        for (const char* other : {"address", "leak", "thread"}) {
+            if (has(other)) return std::format("{}: \"memory\" can't be combined with \"{}\", with {}", head, other, toolchain);
+        }
+        if (ctx.toolchain != "clang") {
+            return std::format("{}: \"memory\" (MemorySanitizer) is supported only by clang, and {} is {}", head, toolchain, ctx.toolchain);
+        }
+        if (ctx.target_os != "linux") {
+            return std::format("{}: \"memory\" (MemorySanitizer) is supported only on linux, and the os of the configuration \"{}\" is \"{}\", with {}",
+                               head, ctx.config_name, ctx.target_os, toolchain);
+        }
     }
     if (ctx.toolchain == "msvc") {
         for (const auto& s : sanitizers) {
@@ -1258,6 +1357,12 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
     if (zig::IsPrimitive(kind)) return zig::Translate(kind, fields, ctx);    // ZIG-001, ZIG-002
     if (kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.link") {
         if (auto e = CheckSanitizers(sanitizersOf(fields), ctx)) return *e;  // CXX-011
+        // CXX-013 rule 6.
+        if (getBool(fields, "hardening") && ctx.target_os == "none") {
+            return std::format("the task \"{}\" sets cxx.hardening = true, but the os of the configuration \"{}\" is \"none\": a bare-metal program "
+                               "provides its own stack-protector and fortify runtime, which hardening needs",
+                               ctx.task_name, ctx.config_name);
+        }
     }
     if (kind == "cxx.scan") {
         if (auto e = modulesSupported(fields, ctx)) return *e;  // CXX-006

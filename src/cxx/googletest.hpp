@@ -109,7 +109,7 @@ std::string Failure(const dsl::DeclaredJob& job, int exit_code, const std::optio
 
 // The environment a googletest.run, googletest.list or googletest.suite
 // job runs its program with when the program was built with sanitizers
-// (CXX-011 rule 5): ASAN_OPTIONS, UBSAN_OPTIONS and TSAN_OPTIONS for those
+// (CXX-011 rule 5): ASAN_OPTIONS, UBSAN_OPTIONS, TSAN_OPTIONS and MSAN_OPTIONS for those
 // of its sanitizers they are for, so that a report ends the program with a
 // non-zero status; detect_leaks=0 when os is macos.
 std::vector<std::pair<std::string, std::string>> SanitizerEnvironment(const std::vector<std::string>& sanitizers, const std::string& os);

@@ -54,6 +54,13 @@ config ubsan {
   toolchain = "gcc-san"
   use preset.cxx.ubsan
 }
+
+config msan {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "clang"
+  use preset.cxx.msan
+}
 )";
 
 const char* buildText = R"(task lib {
@@ -334,4 +341,40 @@ TEST_F(SanitizersTest, CXX011_S07_SanitizedAndUnsanitizedBuildsDontShareObjects)
     auto asan = run({"lib@asan"});
     ASSERT_EQ(asan.exit_code, 0) << errors(asan) << printed;
     EXPECT_EQ(ranOfKind(asan, "cxx.compile"), 3u) << printed;
+}
+
+TEST_F(SanitizersTest, CXX011_S08_MemorySanitizerNeedsClangOnLinux) {
+    replace("jolt.workspace", "  toolchain = \"gcc\"\n}\n", "  toolchain = \"gcc\"\n  use preset.cxx.msan\n}\n");
+    auto r = evaluate({"lib"});
+    ASSERT_NE(r.exit_code, 0);
+    const std::string e = errors(r);
+    for (const char* name : {"\"lib\"", "\"memory\"", "\"gcc\""}) EXPECT_NE(e.find(name), std::string::npos) << name << e;
+}
+
+// MemorySanitizer with the clang on PATH, if it links its runtime (a clang
+// for glibc; not with -static on musl).
+TEST_F(SanitizersTest, CXX011_S09_AReadOfUninitializedMemoryFailsTheTestWithMemorySanitizer) {
+    if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+    if (!OnPath("clang++") || !OnPath("clang")) GTEST_SKIP() << "memory: clang++ or clang isn't on PATH";
+    {
+        const std::string dir = Join(base, "msan-probe");
+        WriteFile(Join(dir, "p.cpp"), "int main() { return 0; }\n");
+        if (!jolt::ident::Output({"clang++", "-fsanitize=memory", Join(dir, "p.cpp"), "-o", Join(dir, "p")})) {
+            GTEST_SKIP() << "memory: the clang on PATH can't link MemorySanitizer's runtime";
+        }
+    }
+    write("tests/tests.cpp", testsSource("std::fflush(stdout);\n  int* u = new int;\n  int* volatile at = u;\n  if (*at == 42) std::puts(\"42\");\n  delete u;",
+                                         "env(\"MSAN_OPTIONS\", \"halt_on_error=1\")"));
+    auto r = run({"unittests@msan"});
+    ASSERT_NE(r.exit_code, 0) << printed;
+    for (const auto& [name, kind] : std::vector<std::pair<std::string, std::string>>{
+             {"lib@msan", "cxx.compile"}, {"lib.tests@msan", "cxx.compile"}, {"lib.tests@msan", "cxx.link"}}) {
+        auto cs = commands(r, name, kind);
+        ASSERT_FALSE(cs.empty()) << name << kind;
+        for (const auto& c : cs) EXPECT_TRUE(has(c, "-fsanitize=memory")) << name << c;
+    }
+    std::size_t line = printed.find("failed unittests@msan googletest.run");
+    ASSERT_NE(line, std::string::npos) << printed;
+    EXPECT_NE(printed.find("MSAN_OPTIONS=halt_on_error=1", line), std::string::npos) << printed;
+    EXPECT_NE(printed.find("MemorySanitizer: use-of-uninitialized-value", line), std::string::npos) << printed;
 }

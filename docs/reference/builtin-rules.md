@@ -34,7 +34,10 @@ library with one `cxx.archive` job, or a shared library with one
 | `optimize` | `cxx.optimize` | `string` in `none`, `debug`, `speed`, `size` | `debug` | | Optimization level. |
 | `debug_info` | `cxx.debug_info` | `bool` | `true` | | Keep debug information. |
 | `warnings` | `cxx.warnings` | `string` in `default`, `all`, `error`, `strict` | `default` | | Warning level: with gcc and clang nothing, `-Wall -Wextra`, `-Wall -Wextra -Werror`, or for `strict` those of `error` and `-Wpedantic -Wshadow -Wconversion -Wsign-conversion`, plus for C++ sources `-Wnon-virtual-dtor -Wold-style-cast -Woverloaded-virtual`; with msvc nothing, `/W4`, `/W4 /WX`, or `/W4 /WX /permissive-`. `preset.cxx.strict` sets `strict`. |
-| `sanitizers` | `cxx.sanitizers` | `list<string>` of `address`, `undefined`, `thread`, `leak` | `[]` | | The sanitizers every compile and link of the task is built with; see [Sanitizers](#sanitizers). |
+| `sanitizers` | `cxx.sanitizers` | `list<string>` of `address`, `undefined`, `thread`, `leak`, `memory` | `[]` | | The sanitizers every compile and link of the task is built with; see [Sanitizers](#sanitizers). |
+| `lto` | `cxx.lto` | `bool` | `false` | | Link-time optimization of every compile, archive and link; see [Link-time optimization, hardening and frame pointers](#link-time-optimization-hardening-and-frame-pointers). `preset.cxx.lto` sets it. |
+| `hardening` | `cxx.hardening` | `bool` | `false` | | The usual security hardening: stack protector, `_FORTIFY_SOURCE`, standard library assertions, control-flow protection, and on Linux PIE and read-only relocations. `preset.cxx.hardened` sets it. |
+| `frame_pointers` | `cxx.frame_pointers` | `bool` | `false` | | Keep frame pointers, for profilers. `preset.cxx.profiling` sets it with `cxx.debug_info = true`. |
 | `shared` | `cxx.shared` | `bool` | `false` | | Build a shared library instead of a static one. |
 | `visibility` | `cxx.visibility` | `string` in `default`, `hidden` | `default` | | Which symbols a shared library exports. |
 | `ldflags` | `cxx.ldflags` | `list<string>` | `[]` | | Raw flags for the link of a shared library, passed last, after the link group. |
@@ -46,7 +49,7 @@ library with one `cxx.archive` job, or a shared library with one
 | Artifact | Fields | Transitive | Produced by |
 | --- | --- | --- | --- |
 | `headers` | `files` (`list<path>`): `cxx.headers`; `incpaths` (`list<path>`); `defines` (`list<string>`). A task's `export headers` adds `incpaths` and `defines`. | yes | the task's files |
-| `archive` (static) | `files`: `lib<name>.a` (`<name>.lib` with msvc); `libs`: `cxx.libs` | yes | `cxx.archive` |
+| `archive` (static) | `files`: `lib<name>.a` (`<name>.lib` with msvc); `libs`: `cxx.libs`; `lto` (`list<path>`): the archive if `cxx.lto = true`, empty otherwise | yes | `cxx.archive` |
 | `modules` (with `cxx.modules`) | `scans` (`list<path>`): the scan results of its sources, from which Jolt knows each module's BMI; `std`: `cxx.std`; `toolchain`: the configuration's toolchain | yes | `cxx.scan` |
 | `shared` (shared) | `files`: `lib<name>.so` (Linux), `lib<name>.dylib` (macOS), `<name>.dll` and `<name>.lib` (Windows); `libs`: `cxx.libs`; `runtime`: the shared libraries it needs at run time | no | `cxx.link` |
 
@@ -88,7 +91,7 @@ the same order and link group as a shared library's.
 ### Sanitizers
 
 `cxx.sanitizers` names the sanitizers a task is built with, in any order
-of `"address"`, `"undefined"`, `"thread"` and `"leak"`. With gcc and
+of `"address"`, `"undefined"`, `"thread"`, `"leak"` and `"memory"`. With gcc and
 clang every compile gets `-fsanitize=<value>` for each, in the list's
 order, and `-fno-omit-frame-pointer`, and with `"undefined"`
 `-fno-sanitize-recover=undefined`; every link, of executables and shared
@@ -96,8 +99,9 @@ libraries, gets the same `-fsanitize` flags. With msvc, `"address"` gives
 `/fsanitize=address` to compiles and links. The fingerprints of the
 compiles and links cover it, so sanitized and unsanitized builds never
 share objects or programs. The builtin presets `preset.cxx.asan`
-(`["address", "undefined"]`), `preset.cxx.ubsan` and `preset.cxx.tsan`
-set it, usually for a whole configuration:
+(`["address", "undefined"]`), `preset.cxx.ubsan`, `preset.cxx.tsan` and
+`preset.cxx.msan` (`["memory"]`) set it, usually for a whole
+configuration:
 
 ```jolt
 config linux-amd64-gcc-asan {
@@ -109,7 +113,9 @@ config linux-amd64-gcc-asan {
 ```
 
 Each of these is an error naming the task, the values and the
-configuration's toolchain: `"thread"` with `"address"` or `"leak"`; with
+configuration's toolchain: `"thread"` with `"address"` or `"leak"`;
+`"memory"` with `"address"`, `"leak"` or `"thread"`, with a toolchain
+other than clang, or on a configuration whose `os` isn't `linux`; with
 msvc, any value but `"address"`; `"leak"` on a configuration whose `os`
 isn't `linux`; any value with gcc for `windows`. The toolchain must have
 the sanitizers' runtimes: a musl gcc, for one, has none, and the link
@@ -117,10 +123,65 @@ fails.
 
 The `bin` artifact of an executable records its sanitizers, and the jobs
 of `rule.googletest.run` run such a program with `ASAN_OPTIONS=halt_on_error=1:detect_leaks=1`
-(`detect_leaks=0` on macOS), `UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1`
-and `TSAN_OPTIONS=halt_on_error=1`, as far as its sanitizers include them:
-a sanitizer's first report ends the program, fails the job and follows
-its line.
+(`detect_leaks=0` on macOS), `UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1`,
+`TSAN_OPTIONS=halt_on_error=1` and `MSAN_OPTIONS=halt_on_error=1`, as far
+as its sanitizers include them: a sanitizer's first report ends the
+program, fails the job and follows its line.
+
+MemorySanitizer (`"memory"`, `preset.cxx.msan`) reports a use of
+uninitialized memory wherever memory was written by code that isn't
+instrumented, even when it was initialized. So every library the program
+links, the C++ standard library included, must be built with
+`-fsanitize=memory` too: an instrumented libc++, and dependencies built
+in the same configuration. Jolt doesn't check this; a program that links
+an uninstrumented library reports uses that aren't.
+
+### Link-time optimization, hardening and frame pointers
+
+`cxx.lto`, `cxx.hardening` and `cxx.frame_pointers` give every compile,
+archive and link of the task the flags of the configuration's toolchain.
+Their compile flags come after those of `cxx.warnings`, pic and
+visibility and before the defines, and their link flags before
+`cxx.ldflags`, so that `cxx.defines`, `cxx.flags` and `cxx.ldflags` can
+override them (`cxx.flags += ["-U_FORTIFY_SOURCE"]`). The fingerprints
+cover them, so builds with and without them never share objects,
+archives or programs. They are params of `rule.cxx.library` and
+`rule.cxx.executable` only: they don't reach `rule.cmake` or
+`rule.meson` projects.
+
+| Setting | gcc | clang | msvc |
+| --- | --- | --- | --- |
+| `cxx.lto` | compiles and links `-flto=auto`; archives with `gcc-ar` | compiles and links `-flto=thin`, links on Linux and Windows also `-fuse-ld=lld`; archives with `llvm-ar` | compiles `/GL`, links and `lib.exe` `/LTCG` |
+| `cxx.hardening` | see below | see below, and C++ compiles also `-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST` | compiles `/GS /guard:cf`; links `/guard:cf /DYNAMICBASE /HIGHENTROPYVA`, on amd64 also `/CETCOMPAT` |
+| `cxx.frame_pointers` | compiles `-fno-omit-frame-pointer`, on amd64 and arm64 also `-mno-omit-leaf-frame-pointer` | as gcc | nothing: amd64's unwind data and arm64's frame records already give full stacks |
+
+With gcc and clang, `cxx.hardening = true` gives every compile
+`-fstack-protector-strong`; every compile whose `cxx.optimize` isn't
+`none` `-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3`; every C++ compile
+`-D_GLIBCXX_ASSERTIONS`; on amd64 `-fcf-protection=full`, and on arm64
+Linux `-mbranch-protection=standard`. On Linux an executable's compiles
+also get `-fPIE` and a static library's `-fPIC`, an executable's link
+`-pie`, and the links of executables and shared libraries
+`-Wl,-z,relro,-z,now`; macOS and Windows get no PIE or relro flag. It is
+an error on a configuration whose `os` is `none`: a bare-metal program
+provides its own stack-protector and fortify runtime. A compile that
+`cxx.sanitizers` already gives `-fno-omit-frame-pointer` gets it once.
+
+An archive built with `cxx.lto = true` holds LTO objects, which only the
+archiver that knows them indexes: its `archive` artifact lists it in
+`lto`, and every link of it gets the LTO link flags, even one whose task
+doesn't set `cxx.lto`. The builtin presets `preset.cxx.lto`,
+`preset.cxx.hardened` and `preset.cxx.profiling` set them:
+
+```jolt
+config linux-amd64-gcc-hardened {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+  use preset.cxx.release
+  use preset.cxx.hardened
+}
+```
 
 ## rule.cxx.tidy
 

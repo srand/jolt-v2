@@ -7,7 +7,9 @@
 # configuration's go toolchain (DSL-005, DSL-023) with GOOS and GOARCH from
 # its os and arch, the module cache as GOMODCACHE and the network off; with
 # cgo = true, also its C/C++ toolchain, with the headers, archives, shared
-# libraries and libs of the task's dependencies.
+# libraries and libs of the task's dependencies. race = true builds the
+# program, or runs the tests, with the race detector, and so with cgo,
+# whatever cgo is (GO-001 rule 7, GO-002 rule 3).
 
 rule go.executable {
   param module: path = "."
@@ -17,6 +19,7 @@ rule go.executable {
   param ldflags: list<string> = []
   param sources: list<path> = []
   param cgo: bool = false
+  param race: bool = false
 
   job go.modules {
     module = module
@@ -32,6 +35,7 @@ rule go.executable {
     ldflags     = ldflags
     sources     = sources
     cgo         = cgo
+    race        = race
     headers     = deps.headers.files
     incpaths    = deps.headers.incpaths
     defines     = deps.headers.defines

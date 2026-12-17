@@ -4905,6 +4905,9 @@ requirements:
       - src/engine/execute.hpp
       - src/engine/execute.cpp
       - src/engine/session.cpp
+      - src/builtin/presets.rules
+      - docs/guide/go.md
+      - docs/reference/builtin-presets.md
       - cmd/jolt/main.cpp
     evidence:
       - kind: acceptance
@@ -4923,8 +4926,10 @@ requirements:
       - src/golang/report.cpp
       - src/cxx/googletest.hpp
       - src/cxx/googletest.cpp
+      - src/dsl/rules.cpp
       - src/engine/execute.cpp
       - src/engine/session.cpp
+      - docs/guide/go.md
     evidence:
       - kind: acceptance
         ref: tests/acceptance/go_test.cpp#GoTest.GO002
@@ -5631,6 +5636,7 @@ requirements:
       - src/dsl/rules.cpp
       - src/engine/execute.cpp
       - docs/reference/builtin-rules.md
+      - docs/reference/builtin-presets.md
     evidence:
       - kind: acceptance
         ref: tests/acceptance/sanitizers_test.cpp#SanitizersTest.CXX011
@@ -5660,3 +5666,21 @@ requirements:
         ref: tests/acceptance/compdb_test.cpp#CXX012
       - kind: unit
         ref: tests/cxx/primitives_test.cpp#CXX012
+  - id: CXX-013
+    implementation:
+      - src/builtin/cxx.rules
+      - src/builtin/presets.rules
+      - src/cxx/primitives.hpp
+      - src/cxx/primitives.cpp
+      - src/ident/fingerprint.hpp
+      - src/ident/fingerprint.cpp
+      - src/engine/execute.cpp
+      - docs/reference/builtin-rules.md
+      - docs/reference/builtin-presets.md
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/build_options_test.cpp#BuildOptionsTest.CXX013
+      - kind: unit
+        ref: tests/cxx/build_options_test.cpp#CXX013
+      - kind: acceptance
+        ref: tests/acceptance/builtin_preset_test.cpp#BuiltinPresetTest.DSL032_TheBuiltinPresetsValues

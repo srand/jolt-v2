@@ -8254,6 +8254,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                     arg += *o;
                 } else if (s.text == cxx::TidyPlaceholder && tidyJob) {
                     arg += tidyExe;  // CXX-010
+                } else if (s.text == cxx::LtoArchiver && !t.spec.lto_ar.empty()) {
+                    arg += t.spec.lto_ar;  // gcc-ar or llvm-ar (CXX-013)
                 } else if (s.text == "toolchain.scan_deps" && !t.spec.scan_deps.empty()) {
                     arg += t.spec.scan_deps;  // clang's scanner (CXX-006)
                 } else if (s.text == autotools::TargetPlaceholder && !t.spec.target.empty()) {
@@ -8304,6 +8306,10 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                     if (auto it = req.coverage_workspaces.find(s.text.substr(19)); it != req.coverage_workspaces.end()) arg += it->second;
                 } else if (s.text.starts_with("host.") && hosts.contains(s.text.substr(5))) {
                     arg += hosts.at(s.text.substr(5)).exe;
+                } else if (s.text == cxx::LtoArchiver) {
+                    res.error = std::format("{}: the toolchain has no {} beside {}, which archives the objects of cxx.lto = true (CXX-013)", req.name,
+                                            t.spec.kind == "clang" ? "llvm-ar" : "gcc-ar", t.spec.cxx);
+                    return false;
                 } else if (s.text == "toolchain.scan_deps") {
                     res.error = std::format("{}: the toolchain has no clang-scan-deps beside {}, which scans for C++20 modules", req.name,
                                             t.spec.cxx);
