@@ -159,3 +159,4 @@ Feature: Build and install a configure-and-make project with rule.autotools
     Given the task "ffi" sets shared = true, and the project installs "lib/libffi.so.8.1.4" with the soname "libffi.so.8" and the links "lib/libffi.so.8" and "lib/libffi.so"
     When the user runs "jolt build ffi@linux-amd64-gcc"
     Then the shared artifact's files are "libffi.so" and "libffi.so.8" at the top of the job's output
+    And an executable task that requires "ffi" has "libffi.so.8" beside its program and runs

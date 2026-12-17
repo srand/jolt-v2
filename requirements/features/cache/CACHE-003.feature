@@ -74,3 +74,11 @@ Feature: Run the shared cache server from one configuration file, in a container
     When the container is ready
     Then "jolt cache serve" runs as a user other than root
     And the container's health check reports healthy
+
+  @CACHE-003-S11
+  Scenario: A minimum free space as large as the file system is refused at startup
+    Given the storage directory is on a 100 GiB file system
+    And the configuration file "/etc/jolt/cache.conf" sets min_free to 100 GiB
+    When the operator runs "jolt cache serve"
+    Then it exits with a non-zero code before it listens
+    And the error names "/etc/jolt/cache.conf", "min_free", "100 GiB" and the file system's size of 100 GiB

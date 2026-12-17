@@ -110,3 +110,11 @@ Feature: A perl toolchain with pure-Perl modules pinned by their hashes
     When the user runs "jolt build gen@linux-amd64-built"
     Then the job of "gen" waits for "perl.build" and runs its bin/perl
     And the toolchain's identity is its kind and the fingerprints of the jobs of "perl.build"
+
+  @PERL-001-S15
+  Scenario: A task's perl whose library lies outside its artifact fails the jobs that use it
+    Given toolchain perlbuilt : perl { task = "perl.build" } and the task "perl.build" exports export toolchain { kind = perl  perl = "bin/perl" }
+    And the bin/perl of "perl.build" has the privlib "/usr/share/perl/5.40", outside its artifact
+    And the configuration "linux-amd64-built" names perlbuilt
+    When the user runs "jolt build gen@linux-amd64-built"
+    Then the job of "gen" fails before its commands run, with an error naming "perl.build" and "/usr/share/perl/5.40"

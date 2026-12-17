@@ -8,8 +8,8 @@
   "preconditions": [],
   "rules": [
     "jolt cache serve starts the shared cache server, as a command of the jolt command tree (ADR-0011). It reads its configuration file, /etc/jolt/cache.conf, or the file named with --config. Command-line options override the file's values of the same name.",
-    "The file uses the block syntax of jolt.workspace (DSL-001), as a worker's configuration does (DIST-002), and holds: the address to listen on (default :9090); the storage directory, which holds artifacts, objects, include records and holds (default /var/lib/jolt/cache); the PEM files of the certificate chain and the private key (required, SEC-001); the token store file (default token-store in the storage directory, SEC-001); the size limit, which overrides the default of 80% of the file system that holds the storage directory (CACHE-002 rule 10); and the minimum free space, which overrides the default of 10% of that file system (CACHE-002 rule 15). It has one cache { ... } block whose settings are listen, storage, certificate, key, token_store, size_limit and min_free; size_limit and min_free are DSL sizes such as 2 TiB. A relative path in the file is relative to the file's directory. A command-line option has its setting's name with dashes, for example --token-store or --size-limit.",
-    "A missing or invalid configuration file, an unknown setting, an invalid value, or a missing certificate or key makes the server exit with a non-zero code before it listens, with an error naming the file and the setting (SEC-001).",
+    "The file uses the block syntax of jolt.workspace (DSL-001), as a worker's configuration does (DIST-002), and holds: the address to listen on (default :9090); the storage directory, which holds artifacts, objects, include records and holds (default /var/lib/jolt/cache); the PEM files of the certificate chain and the private key (required, SEC-001); the token store file (default token-store in the storage directory, SEC-001); the size limit, which overrides the default of 80% of the file system that holds the storage directory (CACHE-002 rule 10); and the minimum free space, which overrides the default of 10% of that file system (CACHE-002 rule 15). It has one cache { ... } block whose settings are listen, storage, certificate, key, token_store, size_limit and min_free; size_limit and min_free are DSL sizes such as 2 TiB. size_limit is greater than 0; min_free may be 0, which keeps no minimum free space (CACHE-002 rule 15 then never evicts or refuses for free space). A relative path in the file is relative to the file's directory. A command-line option has its setting's name with dashes, for example --token-store or --size-limit.",
+    "A missing or invalid configuration file, an unknown setting, an invalid value, or a missing certificate or key makes the server exit with a non-zero code before it listens, with an error naming the file and the setting (SEC-001). A minimum free space equal to or larger than the size of the file system that holds the storage directory is an invalid value of min_free: the server exits with a non-zero code before it listens, with an error naming the file (or the option --min-free), the setting min_free, its value and the file system's size.",
     "The server creates the storage directory if it doesn't exist, readable and writable only by the user it runs as (mode 0700). A storage directory it can't create, read or write makes it exit with a non-zero code and an error naming the directory.",
     "At startup, before it listens, the server removes every partial upload left by an earlier run, so that none is ever visible (CACHE-002), and drops holds that have expired.",
     "The server listens only for TLS 1.3 with HTTP/2 and serves only the services of contracts/cache.proto. It has no clear-text listener of any kind, including for health checks (SEC-INV-001).",
@@ -36,7 +36,8 @@
     "CACHE-003-S07",
     "CACHE-003-S08",
     "CACHE-003-S09",
-    "CACHE-003-S10"
+    "CACHE-003-S10",
+    "CACHE-003-S11"
   ],
   "contracts": [
     "contracts/cache.proto"
