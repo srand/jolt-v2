@@ -92,7 +92,8 @@
     "DIST-001-S38",
     "DIST-001-S39",
     "DIST-001-S40",
-    "DIST-001-S41"
+    "DIST-001-S41",
+    "DIST-001-S42"
   ],
   "contracts": [
     "contracts/cache.proto",

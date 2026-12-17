@@ -153,3 +153,12 @@ Feature: Move jobs through their states and end the build with one result
     Then the output has the line "interrupted: waiting for 1 running job; interrupt again to cancel them"
     And the download finishes, the output has the line "succeeded boost.src http.get boost_1_86_0.tar.gz (<time>)" and its artifact is published
     And jolt build exits with 130
+
+  @ENGINE-003-S19
+  Scenario: A failure lets running parse jobs finish and report their errors
+    Given "a/jolt.build" and "b/jolt.build" each contain a syntax error
+    And the parse of "b/jolt.build" is running when the parse of "a/jolt.build" fails
+    When the build stops on that failure
+    Then the parse of "b/jolt.build" finishes as failed
+    And the errors for both "a/jolt.build" and "b/jolt.build" are reported
+    And the command exits with exit code 1

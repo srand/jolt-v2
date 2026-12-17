@@ -320,3 +320,10 @@ Feature: Run a build's executing jobs on the cluster with --remote
     When the user runs "jolt build --remote lib@linux-amd64-clang"
     Then no compile job of "lib" runs on the client's machine
     And after 60 seconds the compile jobs of "lib" fail with an error naming linux/amd64 and clang
+
+  @DIST-001-S42
+  Scenario: A python job goes only to workers with the chosen python toolchain
+    Given the configuration "linux-amd64-gcc" also names the toolchain python, and the task "tests" uses rule.pytest (PYTHON-002)
+    And worker "w1" reports python 3.12.4 and worker "w2" reports no python toolchain
+    When the user runs "jolt build --remote tests"
+    Then the scheduler chooses the python identity that "w1" reports, and the python.venv and pytest.test jobs of "tests" are assigned to "w1" only

@@ -22,7 +22,7 @@
     "The build ends when no job is staging or running and no job can become ready. It ends as succeeded if every job succeeded, and as failed otherwise.",
     "When a build ends as failed, the client reports each failed job, named by its task instance in the form of ENGINE-002 (or by its recipe, for a job that parses a recipe), with its error, followed by the number of succeeded, failed and cancelled jobs. Cancelled jobs are counted but not listed.",
     "jolt build exits with 0 when the build succeeded; 1 when it failed; 2 for an error found before the build starts, such as no jolt.workspace (ENGINE-001) or an invalid command line; and 130 when it was interrupted, whatever the state of its jobs.",
-    "At a stop, a failure without --keep-going (rule 8) or the first interrupt (rule 10), only these running jobs are allowed to finish: a job whose task's command is running; a job whose task's work Jolt performs itself without a command (the downloads and transfers rule 10 names); and the upload to the shared cache of an artifact whose job has succeeded (ENGINE-006 rule 23), as part of publishing it. Every other job that isn't final ends at once as cancelled, even while it runs: discover, parse, instantiate, lookup and fetch jobs, and the client's own work of ENGINE-006 rule 23 other than upload (nix.prepare, index, toolchain.discover, image.unpack, stage and download), and an external program such work is running, such as nix-shell or a compiler driver, is stopped. Such a job publishes nothing, and places nothing in the workspace (CACHE-INV-002)."
+    "At a stop, a failure without --keep-going (rule 8) or the first interrupt (rule 10), only these running jobs are allowed to finish: a job whose task's command is running; a job whose task's work Jolt performs itself without a command (the downloads and transfers rule 10 names); and the upload to the shared cache of an artifact whose job has succeeded (ENGINE-006 rule 23), as part of publishing it. Every other job that isn't final ends at once as cancelled, even while it runs: discover, parse, instantiate, lookup and fetch jobs, and the client's own work of ENGINE-006 rule 23 other than upload (nix.prepare, index, toolchain.discover, image.unpack, stage and download), and an external program such work is running, such as nix-shell or a compiler driver, is stopped. Such a job publishes nothing, and places nothing in the workspace (CACHE-INV-002). One exception: at a failure, discover and parse jobs that are running or ready keep going and finish, so that the syntax errors of every recipe parsed so far are reported together (DSL-001 rule 7, S03); jobs they create are added as cancelled (rule 8). The first interrupt cancels them as it does the rest."
   ],
   "invariants": [
     "CACHE-INV-002"
@@ -45,7 +45,8 @@
     "ENGINE-003-S15",
     "ENGINE-003-S16",
     "ENGINE-003-S17",
-    "ENGINE-003-S18"
+    "ENGINE-003-S18",
+    "ENGINE-003-S19"
   ],
   "contracts": [],
   "decisions": [
