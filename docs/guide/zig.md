@@ -46,6 +46,18 @@ directory, hashed once and again only when a file changes; for a zig from
 the Nix store, the names of its store paths. A Zig job may read the
 executable and the library directory in the sandbox.
 
+### In a configuration with an image root
+
+In a configuration whose jobs run inside an image (`root = task <image>`),
+the toolchain is the `zig` on the image's `PATH`, as the configuration's
+other toolchains are: `zig version` run inside the image gives its version,
+which a definition's version must match, and its identity is the image's
+digest and the path of zig inside it, not its files. The Zig jobs run that
+zig inside the image. On a build cluster, such a job goes to any worker of
+its execution platform, which runs the zig of the image. An image without
+zig on its `PATH` fails the job, naming zig, the image and the
+configuration.
+
 ## The target
 
 Without `target` in the definition, the target follows the
@@ -62,7 +74,10 @@ so `linux-amd64` builds for `x86_64-linux`, and zig uses its default abi
 for it. With `zig.cc = true` in a configuration that names a C/C++
 toolchain, the abi is that of the C/C++ toolchain's target (`gnu`, `musl`,
 `msvc` ...), as in `x86_64-linux-gnu`, so that the program links with
-libraries that toolchain built. The embedded arches `armv6m`, `armv7m`,
+libraries that toolchain built. If a task provides that C/C++ toolchain
+(`toolchain sdk : gcc { task = sdk }`), its target isn't known when the
+Zig task is evaluated: `zig.cc = true` there is an evaluation error
+unless the zig definition sets `target`. The embedded arches `armv6m`, `armv7m`,
 `armv7em`, `armv8m.main` and `xtensa` have no default: a configuration
 of one of them needs a zig toolchain with `target`, or its Zig tasks are
 an evaluation error.
@@ -98,9 +113,10 @@ task zcrc {
 The task gets one `zig.build` job, which runs `zig build-exe` or
 `zig build-lib` on `root` with `--name`, `-O`, `-target` and its output
 in `${out}`. Its declared inputs are every file below the directory of a
-workspace `root` (without `.jolt`), so the files that `root` imports with
-`@import` and `@embedFile` count, and editing a file elsewhere in the
-workspace doesn't build it again. Keep each Zig task's sources in a
+workspace `root` (without `.jolt`); a workspace `root` that doesn't
+exist is an evaluation error naming the file and the task. The files
+that `root` imports with `@import` and `@embedFile` count, and editing a
+file elsewhere in the workspace doesn't build it again. Keep each Zig task's sources in a
 directory of their own.
 
 zig's caches, `--cache-dir` and `--global-cache-dir`, are in the job's

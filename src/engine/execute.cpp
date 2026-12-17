@@ -1373,6 +1373,51 @@ std::variant<ident::RustToolchain, std::string> Executor::rootRustToolchain(cons
     return rootRustToolchains_.emplace(key, std::move(found)).first->second;
 }
 
+std::variant<ident::ZigToolchain, std::string> Executor::rootZigToolchain(const dsl::Config& c, const Root& r) {
+    const std::string key = c.name + "\n" + r.fs.digest;
+    std::lock_guard discovering(zigMu_);
+    if (auto it = rootZigToolchains_.find(key); it != rootZigToolchains_.end()) return it->second;
+    // Reported as a job of its own, which runs the image's zig (ENGINE-006
+    // rule 23); its error is the job's.
+    auto discovery = work("toolchain.discover", std::format("{} zig in {}", c.name, r.fs.digest));
+    discovery->Did();
+    auto discover = [&]() -> std::variant<ident::ZigToolchain, std::string> {
+        // The definition the configuration names; a worker's configuration
+        // names none, and finds the client's zig by the image (DIST-001).
+        const dsl::Toolchain* named = c.ZigToolchain();
+        const std::string where = std::format("the image {} of the configuration \"{}\"", r.fs.digest, c.name);
+        auto found = inRoot(r, "zig");
+        if (!found) return std::format("{} has no zig on its PATH {}", where, r.path);
+        auto exe = resolvedInRoot(r, *found);
+        if (!exe) return std::format("{}: {} can't be resolved inside the image", where, *found);
+        auto out = runInRoot(r, {*exe, "version"});
+        if (out.index() == 1) return std::format("{}: can't ask {} for its version: {}", where, *exe, std::get<1>(out));
+        ident::ZigToolchain z;
+        z.exe = *exe;
+        z.version = trimmed(std::get<0>(out));
+        if (z.version.empty() || !std::isdigit(static_cast<unsigned char>(z.version[0])) || z.version.find_first_of(" \n") != std::string::npos) {
+            return std::format("{}: {} version printed \"{}\", not a version", where, *exe, z.version);
+        }
+        if (named && !dsl::ToolchainVersionMatches(named->version, z.version)) {
+            return std::format("the configuration \"{}\" names the toolchain \"{}\" of version {}, but {} has {} of version {}", c.name, named->name,
+                               named->version, where, z.exe, z.version);
+        }
+        // Its identity: the image's digest with zig's path and version; its
+        // files aren't hashed (SANDBOX-008, ZIG-001 rule 12).
+        ident::Hasher h;
+        ident::Encoder e(h);
+        e.Field("root-zig-toolchain");
+        e.String(r.fs.digest);
+        e.String(z.exe);
+        e.String(z.version);
+        z.identity = h.Final();
+        return z;
+    };
+    auto found = discover();
+    if (found.index() == 1) discovery->Fail();
+    return rootZigToolchains_.emplace(key, std::move(found)).first->second;
+}
+
 namespace {
 
 // A dirs entry that is absolute, or relative to the program's directory.
@@ -4112,17 +4157,34 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // A zig job with cc in a configuration that names a C/C++ toolchain
     // builds for the abi of that toolchain's target (ZIG-001 rule 5), put
     // in its command before its fingerprint is computed, so that the
-    // fingerprint and a worker's command have it. In an image, the error
-    // below says that zig jobs don't run there.
-    if (req.job && zig::IsPrimitive(req.job->kind) && !req.root) {
+    // fingerprint and a worker's command have it. In an image, that of the
+    // image's C/C++ toolchain (ZIG-001 rule 12, SANDBOX-008), once the
+    // image is there; until then, the job's root below says why it can't
+    // run yet.
+    if (req.job && zig::IsPrimitive(req.job->kind)) {
         auto abi = [](const dsl::Value& a) {
             return std::any_of(a.segments.begin(), a.segments.end(), [](const dsl::Segment& s) {
                 return s.kind == dsl::Segment::Kind::placeholder && s.text == zig::AbiPlaceholder;
             });
         };
-        if (std::any_of(req.job->run.begin(), req.job->run.end(), abi)) {
+        std::shared_ptr<const Root> image;
+        bool known = true;
+        if (req.root && std::any_of(req.job->run.begin(), req.job->run.end(), abi)) {
+            auto r = rootOf(req);
+            if (auto* i = std::get_if<std::shared_ptr<const Root>>(&r)) image = *i;
+            else known = false;
+        }
+        if (known && std::any_of(req.job->run.begin(), req.job->run.end(), abi)) {
             std::string env;
-            if (!req.task_toolchain) {
+            if (image) {
+                auto tc = rootToolchain(*req.config, *image, req.root_toolchain ? &*req.root_toolchain : nullptr);
+                if (auto* e = std::get_if<std::string>(&tc)) {
+                    RunResult failed;
+                    failed.error = std::format("{}: {}", req.name, *e);
+                    return failed;
+                }
+                env = ident::TripleEnvironment(std::get<Toolchain>(tc).spec.target);
+            } else if (!req.task_toolchain) {
                 auto tc = toolchain(*req.config, req.own_toolchain);
                 if (auto* e = std::get_if<std::string>(&tc)) {
                     RunResult failed;
@@ -4311,13 +4373,12 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     const bool zigJob = zig::IsPrimitive(job.kind);
     std::optional<ident::ZigToolchain> zt;
     if (zigJob) {
-        if (image) {
-            res.error = std::format("{}: zig jobs don't run in a configuration with an image root (root = task {})", req.name, req.root->task);
-            return res;
-        }
-        auto z = zigToolchain(*req.config, req.own_toolchain);
+        // Inside an image, the image's zig (ZIG-001 rule 12, SANDBOX-008):
+        // without one, the job fails naming zig, the image and the
+        // configuration.
+        auto z = image ? rootZigToolchain(*req.config, *image) : zigToolchain(*req.config, req.own_toolchain);
         if (auto* e = std::get_if<std::string>(&z)) {
-            res.error = remoteToolchain_ && !req.own_toolchain ? std::format("{}: {}", req.name, *e) : *e;
+            res.error = image || (remoteToolchain_ && !req.own_toolchain) ? std::format("{}: {}", req.name, *e) : *e;
             return res;
         }
         zt = std::get<ident::ZigToolchain>(z);
@@ -4352,7 +4413,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                 : rootToolchain(*req.config, *image, req.root_toolchain ? &*req.root_toolchain : nullptr);
         if (auto* e = std::get_if<std::string>(&tc)) {
             // A go job uses it with cgo, a rust job when it links with it.
-            bool uses = (cxx::IsPrimitive(job.kind) && !goJob && !rustJob) || cgo || rustCxx;
+            bool uses = (cxx::IsPrimitive(job.kind) && !goJob && !rustJob && !zigJob) || cgo || rustCxx;
             auto placeholders = [&](const dsl::Value& a) {
                 for (const auto& s : a.segments) {
                     if (s.kind == dsl::Segment::Kind::placeholder && s.text.starts_with("toolchain.")) uses = true;
@@ -5795,12 +5856,15 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     }
     // A zig job's toolchain is its executable and library directory, or a
     // Nix zig's store paths (SANDBOX-001 rule 3, ZIG-001 rule 1); Jolt's
-    // Zig helper runs zig in the job.
+    // Zig helper runs zig in the job. Inside an image, the image's, which
+    // the job sees whole (ZIG-001 rule 12, SANDBOX-008).
     if (zt) {
         for (const auto& d : zt->dirs) mounts.insert(d);
         for (const auto& p : zt->store_paths) mounts.insert(p);
-        mounts.insert(zt->exe);
-        exes.push_back(zt->exe);
+        if (!image) {
+            mounts.insert(zt->exe);
+            exes.push_back(zt->exe);
+        }
         auto [self, serr] = os::Readlink("/proc/self/exe");
         if (serr) {
             res.error = std::format("{}: can't find the jolt executable, which runs zig in the job: {}", req.name, errText(serr));

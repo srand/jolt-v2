@@ -258,6 +258,38 @@ TEST_F(ZigTest, ZIG001_S10_AnEmbeddedArchNeedsATargetInTheZigToolchainsDefinitio
     for (const char* s : {"\"hello\"", "\"mcu\"", "\"armv7m\"", "define a zig toolchain with target"}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
 }
 
+TEST_F(ZigTest, ZIG001_S13_ARootFileThatDoesntExistIsAnEvaluationError) {
+    write("hello/jolt.build", "task hello {\n  use rule.zig.executable { root = \"src/missing.zig\" }\n}\n");
+    auto r = run({"hello@linux-amd64"});
+    EXPECT_NE(r.exit_code, 0);
+    const std::string e = errors(r);
+    for (const char* s : {"hello/src/missing.zig", "the task \"hello\"", "doesn't exist"}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    // No job runs.
+    EXPECT_TRUE(std::none_of(r.jobs.begin(), r.jobs.end(), [](const auto& j) { return j.kind == "job"; })) << printed;
+}
+
+TEST_F(ZigTest, ZIG001_S14_CcWithATaskProvidedCToolchainNeedsAZigTarget) {
+    workspace("[\"gcc\", \"zig014\"]",
+              "\nconfig linux-amd64-sdk {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = [\"sdk\", \"zig014\"]\n}\n",
+              "toolchain sdk : gcc { task = sdk }\n");
+    write("rules/sdk.rules", "host sh\n\nrule sdk {\n  use host.sh\n  job {\n    outputs = [\"bin/x-gcc\", \"bin/x-g++\", \"bin/x-ar\"]\n"
+                             "    run     = [\"${host.sh}\", \"-c\", \"true\"]\n  }\n}\n");
+    write("sdk/jolt.build", "task sdk {\n  use rule.sdk\n  export toolchain {\n    kind = \"gcc\"\n    cc   = \"bin/x-gcc\"\n    cxx  = \"bin/x-g++\"\n    ar   = \"bin/x-ar\"\n  }\n}\n");
+    write("hello/jolt.build", "task hello {\n  use rule.zig.executable { cc = true }\n}\n");
+    auto r = run({"hello@linux-amd64-sdk"});
+    EXPECT_NE(r.exit_code, 0);
+    const std::string e = errors(r);
+    for (const char* s : {"the task \"hello\"", "\"linux-amd64-sdk\"", "define a zig toolchain with target"}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    EXPECT_TRUE(std::none_of(r.jobs.begin(), r.jobs.end(), [](const auto& j) { return j.kind == "job"; })) << printed;
+    // With a definition's target, the task is evaluated (its build then
+    // needs the sdk task's toolchain, which this one doesn't build).
+    workspace("[\"gcc\", \"zig014\"]",
+              "\nconfig linux-amd64-sdk {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = [\"sdk\", \"zigsdk\"]\n}\n",
+              "toolchain sdk : gcc { task = sdk }\ntoolchain zigsdk : zig { version = \"" + minor + "\"\n  target = \"x86_64-linux-musl\" }\n");
+    r = run({"hello@linux-amd64-sdk"});
+    EXPECT_EQ(errors(r).find("define a zig toolchain with target"), std::string::npos) << errors(r);
+}
+
 TEST_F(ZigTest, ZIG001_S11_BuildZigIsNotUsed) {
     write("hello/build.zig", "this isn't Zig; zig build would fail on it\n");
     write("hello/build.zig.zon", ".{\n    .name = .hello,\n    .version = \"0.0.0\",\n    .dependencies = .{\n        .dep = .{\n"

@@ -151,6 +151,9 @@ struct Context {
     // C/C++ toolchain, whose target's abi a zig job with cc builds for.
     std::string zig_target;
     bool has_cxx_toolchain = false;
+    // The name of that C/C++ toolchain if a task provides it (DSL-016),
+    // whose target isn't known when the task is evaluated (ZIG-001 rule 5).
+    std::string cxx_task_toolchain;
 };
 
 // The command of a primitive job: its run arguments, inputs and outputs.

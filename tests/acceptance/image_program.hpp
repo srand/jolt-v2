@@ -8,8 +8,10 @@
 // outside an image, GOROOT and the sysroot are <dir>), which write text for programs, list the packages of the
 // module or the workspace in their directory, and report their tests as
 // passing, with one more test skipped (go) or ignored (cargo) whose message
-// names the program and the environment it ran with; app prints "app ran".
-// The tests build it with rule.cxx.executable, linked statically, so that
+// names the program and the environment it ran with; zig acts as zig
+// 0.14.1, whose build-exe writes text for the program naming itself, the
+// target and its cache directories, and whose test reports one passing
+// test; app prints "app ran". The tests build it with rule.cxx.executable, linked statically, so that
 // it runs in any image.
 #pragma once
 
@@ -452,6 +454,33 @@ static int cargo(int argc, char** argv) {
     return 0;
 }
 
+/* zig version; zig build-exe|build-lib ... -target <t> -femit-bin=<file>:
+   the program, as text; zig test: one passing test. */
+static int zig(int argc, char** argv) {
+    if (argc >= 2 && !strcmp(argv[1], "version")) return puts("0.14.1") < 0;
+    if (argc >= 2 && !strcmp(argv[1], "test")) return printf("1/1 main.test.stand in...OK\nAll 1 tests passed.\n") < 0;
+    const char* target = "(none)";
+    const char* bin = 0;
+    for (int k = 2; k < argc; ++k) {
+        if (!strcmp(argv[k], "-target") && k + 1 < argc) target = argv[k + 1];
+        if (!strncmp(argv[k], "-femit-bin=", 11)) bin = argv[k] + 11;
+    }
+    if (argc < 2 || (strcmp(argv[1], "build-exe") && strcmp(argv[1], "build-lib")) || !bin) {
+        fprintf(stderr, "zig: unsupported\n");
+        return 1;
+    }
+    FILE* f = fopen(bin, "w");
+    if (!f) {
+        perror(bin);
+        return 1;
+    }
+    const char* global = getenv("ZIG_GLOBAL_CACHE_DIR");
+    fprintf(f, "built by %s 0.14.1 for %s, global cache %s\n", argv[0], target, global ? global : "(none)");
+    fclose(f);
+    chmod(bin, 0755);
+    return 0;
+}
+
 static int write_text(const char* file, const char* who, int argc, char** argv) {
     FILE* f = fopen(file, "w");
     if (!f) {
@@ -497,6 +526,7 @@ int main(int argc, char** argv) {
     if (!strcmp(name, "go")) return go(argc, argv);
     if (!strcmp(name, "rustc")) return rustc(argc, argv);
     if (!strcmp(name, "cargo")) return cargo(argc, argv);
+    if (!strcmp(name, "zig")) return zig(argc, argv);
     if (!strcmp(name, "gcc") || !strcmp(name, "g++")) return compiler(argc, argv);
     if (!strcmp(name, "ar") && argc > 2) return write_text(argv[2], argv[0], argc, argv);
     if (!strcmp(name, "app")) return puts("app ran") < 0;

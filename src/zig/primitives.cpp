@@ -4,6 +4,7 @@
 
 #include <gopp/path/filepath.hpp>
 
+#include <algorithm>
 #include <format>
 #include <set>
 
@@ -185,16 +186,31 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
     const bool cc = getBool(f, "cc");
     const bool library = !test && getBool(f, "library");
     const bool shared = library && getBool(f, "shared");
+    // With cc and a C/C++ toolchain a task provides, the abi isn't known
+    // when the task is evaluated: the zig toolchain's definition must set
+    // the target (ZIG-001 rule 5).
+    if (cc && ctx.zig_target.empty() && !ctx.cxx_task_toolchain.empty()) {
+        return std::format("the task \"{}\" uses cc = true in the configuration \"{}\", whose C/C++ toolchain \"{}\" a task provides (DSL-016), so the "
+                           "abi to build for isn't known when the task is evaluated; define a zig toolchain with target, as toolchain zig_sdk : zig "
+                           "{{ target = \"x86_64-linux-gnu\" }}",
+                           ctx.task_name, ctx.config_name, ctx.cxx_task_toolchain);
+    }
 
     Command c;
     // Its declared inputs: for a workspace root, every file below the
     // root's directory (ZIG-001 rule 6); for one in a job's output or a
     // dependency's artifact, that file, whose producer's whole output the
-    // job reads.
+    // job reads. A workspace root that doesn't exist is an error (ZIG-001
+    // rule 3).
     if (root->producer.empty()) {
         std::string dir = filepath::Dir(root->text).str();
         if (ctx.files_below) {
-            for (const auto& b : ctx.files_below(dir)) c.inputs.push_back(Value::Path(b));
+            auto below = ctx.files_below(dir);
+            const std::string want = filepath::Clean(root->text).str();
+            if (std::find(below.begin(), below.end(), want) == below.end() && (!ctx.read_file || !ctx.read_file(root->text))) {
+                return std::format("the task \"{}\" names the root source file \"{}\", which doesn't exist", ctx.task_name, root->text);
+            }
+            for (const auto& b : below) c.inputs.push_back(Value::Path(b));
         } else {
             c.inputs.push_back(*root);
         }

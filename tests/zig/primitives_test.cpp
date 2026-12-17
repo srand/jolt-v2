@@ -145,6 +145,51 @@ TEST(ZIG001, S02_TheInputsAreTheFilesBelowTheRootsDirectory) {
     EXPECT_EQ(d.inputs[0].producer, "gen#0");
 }
 
+// ZIG-001 rule 3, S13: a workspace root that doesn't exist is an error
+// naming it and the task; one that exists only through a link is found by
+// reading it.
+TEST(ZIG001, S13_ARootFileThatDoesntExistIsAnError) {
+    auto ctx = context();
+    ctx.files_below = [](const std::string&) { return std::vector<std::string>{"hello/src/main.zig"}; };
+    ctx.read_file = [](const std::string& p) -> std::optional<std::string> {
+        if (p == "hello/src/linked.zig") return std::string("pub fn main() void {}\n");
+        return std::nullopt;
+    };
+    auto r = zig::Translate("zig.build", fields("hello/src/missing.zig"), ctx);
+    ASSERT_EQ(r.index(), 1u);
+    const std::string e = std::get<1>(r);
+    for (const char* s : {"\"hello/src/missing.zig\"", "the task \"hello\"", "doesn't exist"}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    EXPECT_EQ(zig::Translate("zig.test", fields("hello/src/missing.zig"), ctx).index(), 1u);
+    EXPECT_EQ(zig::Translate("zig.build", fields("hello/src/main.zig"), ctx).index(), 0u);
+    EXPECT_EQ(zig::Translate("zig.build", fields("hello/src/linked.zig"), ctx).index(), 0u);
+    // A root a job produces isn't a workspace file.
+    cxx::FieldValues g;
+    g["root"] = dsl::Value::Generated("gen#0", "src/missing.zig");
+    EXPECT_EQ(zig::Translate("zig.build", g, ctx).index(), 0u);
+}
+
+// ZIG-001 rule 5, S14: cc = true with a C/C++ toolchain a task provides
+// needs the zig definition's target.
+TEST(ZIG001, S14_CcWithATaskProvidedCToolchainNeedsAZigTarget) {
+    auto g = fields();
+    g["cc"] = dsl::Value::Bool(true);
+    auto ctx = context();
+    ctx.config_name = "linux-amd64-sdk";
+    ctx.has_cxx_toolchain = true;
+    ctx.cxx_task_toolchain = "sdk";
+    auto r = zig::Translate("zig.build", g, ctx);
+    ASSERT_EQ(r.index(), 1u);
+    const std::string e = std::get<1>(r);
+    for (const char* s : {"the task \"hello\"", "\"linux-amd64-sdk\"", "\"sdk\"", "define a zig toolchain with target"}) {
+        EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    }
+    EXPECT_EQ(zig::Translate("zig.test", g, ctx).index(), 1u);
+    // Without cc, or with the definition's target, it builds.
+    EXPECT_EQ(zig::Translate("zig.build", fields(), ctx).index(), 0u);
+    ctx.zig_target = "x86_64-linux-musl";
+    EXPECT_NE(command(translate("zig.build", g, ctx)).find("-target x86_64-linux-musl "), std::string::npos);
+}
+
 // ZIG-001 rules 7 and 8: libraries' names and outputs, and cc's flags.
 TEST(ZIG001, S06_S07_LibrariesAndCc) {
     auto f = fields("zcrc/crc.zig");

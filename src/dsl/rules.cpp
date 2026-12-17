@@ -3816,6 +3816,7 @@ private:
         if (const Toolchain* r = config_->RustToolchain()) ctx.rust_target = r->target;  // RUST-001
         if (const Toolchain* z = config_->ZigToolchain()) ctx.zig_target = z->target;    // ZIG-001
         ctx.has_cxx_toolchain = config_->CxxToolchain() != nullptr;
+        if (const Toolchain* c = config_->CxxToolchain(); c && !c->task.empty()) ctx.cxx_task_toolchain = c->name;  // ZIG-001 rule 5
         ctx.read_file = [this](const std::string& p) -> std::optional<std::string> { return readFile(inWorkspace(ctx_.workspace, p)); };
         // The direct dependency whose bin artifact's program a path is
         // (CXX-007): found among the artifacts of the task's direct

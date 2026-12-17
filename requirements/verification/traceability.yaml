@@ -4558,7 +4558,14 @@ requirements:
   # with cc is the C/C++ toolchain's target's environment, put in its
   # command by the executor before its fingerprint is computed. Workers
   # detect and report zig (src/dist/worker_toolchains.cpp), and the client
-  # asks the scheduler for a zig identity (src/engine/session.cpp).
+  # asks the scheduler for a zig identity (src/engine/session.cpp). A
+  # workspace root that doesn't exist (rule 3, S13) and cc = true with a
+  # task-provided C/C++ toolchain and no zig target (rule 5, S14) are
+  # errors of zig.build's translation, at evaluation. In a configuration
+  # with an image root (rule 12, S15) the executor finds zig on the image's
+  # PATH (Executor::rootZigToolchain), identified by the image's digest and
+  # its path, and the job runs it inside the image; the abi of a job with
+  # cc there is the image's C/C++ toolchain's.
   - id: ZIG-001
     implementation:
       - src/dsl/config.hpp
@@ -4586,6 +4593,8 @@ requirements:
     evidence:
       - kind: acceptance
         ref: tests/acceptance/zig_test.cpp#ZigTest.ZIG001
+      - kind: acceptance
+        ref: tests/acceptance/root_test.cpp#RootTest.ZIG001_S15_InAConfigurationWithAnImageRootTheImagesZigBuildsTheProgram
       - kind: acceptance
         ref: tests/acceptance/cluster_test.cpp#ClusterTest.ZIG001_S09_WorkersReportTheirZigToolchainAndTheSchedulerChoosesItsIdentity
       - kind: integration

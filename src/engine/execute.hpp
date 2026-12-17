@@ -584,6 +584,13 @@ private:
     // RUST-001, DSL-023); once per configuration and image.
     std::variant<ident::RustToolchain, std::string> rootRustToolchain(const dsl::Config& c, const Root& r);
     std::map<std::string, std::variant<ident::RustToolchain, std::string>> rootRustToolchains_;  // by configuration and digest
+    // The zig toolchain inside the image: zig on its PATH, its links
+    // followed inside the image, asked in a sandbox with the image as its
+    // root for its version, and identified by the image's digest, its path
+    // and version, not by hashing its files (SANDBOX-008, ZIG-001 rule 12,
+    // DSL-023); once per configuration and image.
+    std::variant<ident::ZigToolchain, std::string> rootZigToolchain(const dsl::Config& c, const Root& r);
+    std::map<std::string, std::variant<ident::ZigToolchain, std::string>> rootZigToolchains_;  // by configuration and digest
     // The environment a job in the image starts from: the image's ENV, its
     // PATH included, with the job's home and temp directories and user
     // (SANDBOX-001, SANDBOX-002), and LANG and TZ as SANDBOX-001 sets them

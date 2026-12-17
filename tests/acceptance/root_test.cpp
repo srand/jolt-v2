@@ -506,6 +506,63 @@ TEST_F(RootTest, SANDBOX008_AGoToolchainIsFoundInsideTheImage) {
     EXPECT_NE(e.find("/usr/bin/go of version 1.22.5"), std::string::npos) << e;
 }
 
+// ZIG-001 rule 12, S15: in a configuration with an image root, zig is
+// found on the image's PATH and asked inside the image for its version; it
+// is identified by the image's digest and its path there, not its files;
+// the zig.build job runs it inside the image. A definition of another
+// version, or an image without zig, is an error naming zig, the image and
+// the configuration.
+TEST_F(RootTest, ZIG001_S15_InAConfigurationWithAnImageRootTheImagesZigBuildsTheProgram) {
+    write("jolt.workspace", std::string(workspaceText) +
+                                "config linux-amd64-img {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = [\"zig\"]\n  root      = task py.env\n}\n");
+    write("image/Dockerfile", std::string(imageDockerfile) + "COPY --chmod=755 fake /usr/bin/zig\n");
+    write("hello/jolt.build", "task hello {\n  use rule.zig.executable\n}\n");
+    write("hello/main.zig", "pub fn main() void {}\n");
+    auto r = run({"hello@linux-amd64-img"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    // The image's zig built it inside the image, for the configuration's
+    // target, with its caches in the job's temp directory.
+    const std::string program = Join(ws, ".jolt/out/linux-amd64-img/hello/bin/main");
+    ASSERT_TRUE(IsRegular(program)) << printed;
+    const std::string text = ReadFile(program);
+    EXPECT_TRUE(text.starts_with("built by /usr/bin/zig 0.14.1 for x86_64-linux, global cache /")) << text;
+    EXPECT_TRUE(text.ends_with("/zig-global-cache\n")) << text;
+    bool built = false;
+    for (const auto& j : inspectJobs("hello@linux-amd64-img")) {
+        if (j.kind != "zig.build") continue;
+        built = true;
+        ASSERT_TRUE(j.influences) << j.name;
+        EXPECT_EQ(j.influences->root, imageDigest());
+        jolt::ident::Hasher h;
+        jolt::ident::Encoder e(h);
+        e.Field("root-zig-toolchain");
+        e.String(imageDigest());
+        e.String("/usr/bin/zig");
+        e.String("0.14.1");
+        EXPECT_EQ(jolt::ident::Hex(j.influences->toolchain), jolt::ident::Hex(h.Final())) << j.name;
+    }
+    EXPECT_TRUE(built);
+    // A definition of another version than the image's zig.
+    write("rules/zig.rules", "toolchain zig013 : zig { version = \"0.13\" }\n");
+    write("jolt.workspace", std::string(workspaceText) +
+                                "config linux-amd64-img {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = [\"zig013\"]\n  root      = task py.env\n}\n");
+    r = run({"hello@linux-amd64-img"});
+    ASSERT_NE(r.exit_code, 0) << printed;
+    std::string e = errors(r);
+    EXPECT_NE(e.find("of version 0.13"), std::string::npos) << e;
+    EXPECT_NE(e.find("/usr/bin/zig of version 0.14.1"), std::string::npos) << e;
+    // An image without zig fails the job, naming zig, the image and the
+    // configuration.
+    write("rules/zig.rules", "toolchain zig013 : zig { version = \"0.14\" }\n");
+    write("image/Dockerfile", imageDockerfile);
+    r = run({"hello@linux-amd64-img"});
+    ASSERT_NE(r.exit_code, 0) << printed;
+    e = errors(r);
+    for (const char* s : {"zig", "the image sha256:", "of the configuration \"linux-amd64-img\"", "no zig on its PATH", "hello@linux-amd64-img"}) {
+        EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    }
+}
+
 // Rule 3 for a rust toolchain (DSL-023, RUST-001): rustc and cargo are found
 // on the image's PATH, rustc asked inside the image for its version, host
 // and sysroot, whose target's standard library must be in the image; it is
