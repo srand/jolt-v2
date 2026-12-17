@@ -681,3 +681,114 @@ TEST_F(RustTest, DSL008_S61_APathAJobProducesIsAnErrorForWorkspace) {
         EXPECT_TRUE(ran(r).empty()) << printed;
     }
 }
+
+// ---- COVERAGE-001: Rust tests in a coverage configuration
+
+namespace {
+
+// The index's row of a file of a coverage report: lines, functions and
+// branches, each as covered, total and percentage (COVERAGE-001 rule 12).
+std::vector<std::string> coverageRow(const std::string& index, const std::string& file) {
+    std::regex re("<a href=\"files/" + std::regex_replace(file, std::regex(R"([.])"), R"(\.)") + R"(\.html">[^<]*</a></td>((?:<td>[^<]*</td>){9}))");
+    std::smatch m;
+    if (!std::regex_search(index, m, re)) return {};
+    std::vector<std::string> cells;
+    std::string row = m[1];
+    std::regex cell("<td>([^<]*)</td>");
+    for (auto it = std::sregex_iterator(row.begin(), row.end(), cell); it != std::sregex_iterator(); ++it) cells.push_back((*it)[1]);
+    return cells;
+}
+
+// PATH with dir in front, and without the directories that hold a rustc.
+struct RustOnPath {
+    std::string old;
+    explicit RustOnPath(const std::string& dir) : old(gopp::os::Getenv("PATH").view()) {
+        std::string path = dir;
+        std::size_t k = 0;
+        while (k <= old.size()) {
+            std::size_t c = old.find(':', k);
+            std::string d = old.substr(k, c == std::string::npos ? std::string::npos : c - k);
+            if (!d.empty() && !IsRegular(Join(d, "rustc"))) path += ":" + d;
+            if (c == std::string::npos) break;
+            k = c + 1;
+        }
+        gopp::os::Setenv("PATH", path);
+    }
+    ~RustOnPath() { gopp::os::Setenv("PATH", old); }
+};
+
+}  // namespace
+
+class RustCoverageTest : public RustTest {
+protected:
+    void SetUp() override {
+        RustTest::SetUp();
+        if (IsSkipped()) return;
+        // linux-amd64-cov: linux-amd64 with the preset coverage.
+        write("jolt.workspace", "workspace {\n  default_config = linux-amd64\n" + std::string(gnuDef.empty() ? "" : "  host_toolchain = \"gnu\"\n") +
+                                    "  rules          = \"rules\"\n}\n\nconfig linux-amd64 {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = [\"" +
+                                    cxx + "\", \"rust\"]\n}\n\nconfig linux-amd64-cov {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = [\"" + cxx +
+                                    "\", \"rust\"]\n  use preset.coverage\n}\n");
+        write("rules/toolchains.rules", gnuDef.empty() ? std::string("# none\n") : gnuDef);
+        // The Cargo workspace of COVERAGE-001-S07: the package parser, which
+        // uses serde from crates.io, and whose tests call double but not
+        // unused.
+        write("jolt.build", "preset coverage {\n  rust.coverage = true\n}\n\ntask rust.tests {\n  param parallel: bool = false\n"
+                            "  use rule.rust.test {\n    workspace = \"tool\"\n    parallel  = parallel\n  }\n}\n");
+        Remove(Join(ws, "tool/jolt.build"));
+        Remove(Join(ws, "tool/src/main.rs"));
+        write("tool/Cargo.toml", "[workspace]\nmembers = [\"parser\"]\nresolver = \"2\"\n");
+        write("tool/Cargo.lock", cargoLock({{"parser", "0.1.0", "", {"serde"}}, {"serde", "1.0.210", hexSha256(serdeCrate), {}}}));
+        write("tool/parser/Cargo.toml", "[package]\nname = \"parser\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nserde = \"1.0\"\n");
+        write("tool/parser/src/lib.rs", "/// Doubles x.\n///\n/// ```\n/// assert_eq!(parser::double(2), 4);\n/// ```\npub fn double(x: i32) -> i32 {\n"
+                                        "    let _ = serde::greeting();\n    x * 2\n}\n\npub fn unused(x: i32) -> i32 {\n    if x > 0 { x } else { -x }\n}\n\n"
+                                        "#[cfg(test)]\nmod tests {\n    #[test]\n    fn double() {\n        assert_eq!(super::double(2), 4);\n    }\n}\n");
+    }
+    std::string covOut(const std::string& rel) const { return Join(ws, ".jolt/out/linux-amd64-cov", rel); }
+};
+
+TEST_F(RustCoverageTest, COVERAGE001_S07_RustTestsAreInstrumentedAndMeasuredWithTheToolchainsLlvmTools) {
+    auto r = run({"rust.tests@linux-amd64-cov"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string cmd = command(r, "rust.test");
+    EXPECT_NE(cmd.find("--coverage=${out}/rust.test/all.cov\n"), std::string::npos) << cmd;
+    EXPECT_NE(cmd.find("--profdata=${rust.llvm_profdata}\n"), std::string::npos) << cmd;
+    const std::string index = ReadFile(covOut("rust.tests/coverage/html/index.html"));
+    auto lib = coverageRow(index, "tool/parser/src/lib.rs");
+    ASSERT_EQ(lib.size(), 9u) << index;
+    // double and the test ran, unused didn't; no branches.
+    EXPECT_EQ(lib[3], "2");
+    EXPECT_EQ(lib[4], "3");
+    for (std::size_t k = 6; k < 9; ++k) EXPECT_EQ(lib[k], "–");
+    // No file of serde, the standard library or the output directory.
+    EXPECT_EQ(index.find("serde"), std::string::npos) << index;
+    EXPECT_EQ(index.find("library/"), std::string::npos) << index;
+    EXPECT_EQ(index.find("<a href=\"files/"), index.rfind("<a href=\"files/")) << "one file only\n" << index;
+    const std::string page = ReadFile(covOut("rust.tests/coverage/html/files/tool/parser/src/lib.rs.html"));
+    EXPECT_NE(page.find("<tr class=\"miss\"><td>parser::unused</td><td><a href=\"#L11\">11</a></td><td>0</td></tr>"), std::string::npos) << page;
+    EXPECT_NE(page.find("<tr><td>parser::double</td><td><a href=\"#L6\">6</a></td><td>1</td></tr>"), std::string::npos) << page;
+    // The test report holds the doc test, which isn't measured.
+    EXPECT_NE(ReadFile(covOut("rust.tests/report/rust.tests.xml")).find("double"), std::string::npos);
+}
+
+TEST_F(RustCoverageTest, COVERAGE001_S07_WithParallelThePackagesJobsAreMerged) {
+    auto r = run({"rust.tests:parallel=true@linux-amd64-cov"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    std::string dir;
+    for (const auto& n : ReadDirNames(Join(ws, ".jolt/out/linux-amd64-cov"))) {
+        if (n.starts_with("rust.tests")) dir = n;
+    }
+    ASSERT_FALSE(dir.empty());
+    auto lib = coverageRow(ReadFile(covOut(dir + "/coverage/html/index.html")), "tool/parser/src/lib.rs");
+    ASSERT_EQ(lib.size(), 9u);
+    EXPECT_EQ(lib[3], "2");
+}
+
+TEST_F(RustCoverageTest, COVERAGE001_S15_ARustToolchainWithoutLlvmToolsIsAnEvaluationError) {
+    RustOnPath path(jolt::testing::FakeRustToolchain(Join(base, "fake-rust"), {"x86_64-unknown-linux-gnu"}));
+    auto r = run({"rust.tests@linux-amd64-cov"});
+    ASSERT_NE(r.exit_code, 0) << printed;
+    const std::string e = errors(r);
+    for (const char* s : {"the rust toolchain \"rust\"", "llvm-profdata", "llvm-cov", "llvm-tools"}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    EXPECT_FALSE(ranOne(r, " rust.test")) << printed;
+}

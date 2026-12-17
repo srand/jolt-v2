@@ -1,0 +1,7 @@
+# Runs the tests of the Cargo workspace (RUST-002). In
+# linux-amd64-gcc-cov the preset sets rust.coverage: it also publishes
+# the coverage artifact:
+# .jolt/out/linux-amd64-gcc-cov/unittests.rust/coverage/.
+task unittests.rust {
+  use rule.rust.test
+}

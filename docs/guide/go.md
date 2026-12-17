@@ -159,6 +159,8 @@ svc.test@linux-amd64 go.test example.com/svc/parse: go test failed: example.com/
 | `parallel` | `go.parallel` | `bool` | `false` | One job per package. |
 | `sources` | `go.sources` | `list<path>` | `[]` | As for `rule.go.executable`. |
 | `cgo` | `go.cgo` | `bool` | `false` | As for `rule.go.executable`. |
+| `coverage` | `go.coverage` | `bool` | `false` | Measure the tests' code coverage over every package of the module and publish a `coverage` artifact; usually set by a configuration's preset. See [Code coverage](../reference/builtin-rules.md#code-coverage). |
+| `exclude` | `coverage.exclude` | `list<string>` | `[]` | Glob patterns, relative to the workspace root, of files the coverage report leaves out. |
 
 Both rules provide, as a result for the task's later use lines, `cache`,
 the directory of the module cache; `rule.go.executable` also `program`,

@@ -409,3 +409,100 @@ TEST_F(GoTest, DSL008_S61_APathAJobProducesIsAnErrorForModule) {
         EXPECT_TRUE(ran(r).empty()) << printed;
     }
 }
+
+// ---- COVERAGE-001: Go tests in a coverage configuration
+
+namespace {
+
+// The index's row of a file of a coverage report: lines, functions and
+// branches, each as covered, total and percentage (COVERAGE-001 rule 12).
+std::vector<std::string> coverageRow(const std::string& index, const std::string& file) {
+    std::regex re("<a href=\"files/" + std::regex_replace(file, std::regex(R"([.])"), R"(\.)") + R"(\.html">[^<]*</a></td>((?:<td>[^<]*</td>){9}))");
+    std::smatch m;
+    if (!std::regex_search(index, m, re)) return {};
+    std::vector<std::string> cells;
+    std::string row = m[1];
+    std::regex cell("<td>([^<]*)</td>");
+    for (auto it = std::sregex_iterator(row.begin(), row.end(), cell); it != std::sregex_iterator(); ++it) cells.push_back((*it)[1]);
+    return cells;
+}
+
+}  // namespace
+
+class GoCoverageTest : public GoTest {
+protected:
+    void SetUp() override {
+        GoTest::SetUp();
+        if (IsSkipped()) return;
+        write("jolt.workspace", "workspace {\n  default_config = linux-amd64\n  rules          = \"rules\"\n}\n\nconfig linux-amd64 {\n  os        = \"linux\"\n"
+                                "  arch      = \"amd64\"\n  toolchain = [\"gcc\", \"go1\"]\n}\n\nconfig linux-amd64-cov {\n  os        = \"linux\"\n"
+                                "  arch      = \"amd64\"\n  toolchain = [\"gcc\", \"go1\"]\n  use preset.coverage\n}\n");
+        write("jolt.build", "preset coverage {\n  go.coverage = true\n}\n");
+        // The module of COVERAGE-001-S06: the packages parse and cmd/tool,
+        // only cmd/tool with tests, which call parse.Number but not
+        // parse.Unused.
+        write("svc/jolt.build", "task go.tests {\n  param parallel: bool = false\n  use rule.go.test { parallel = parallel }\n}\n");
+        write("svc/go.mod", "module example.com/svc\n\ngo 1.21\n");
+        Remove(Join(ws, "svc/main.go"));
+        write("svc/parse/parse.go", "package parse\n\n// Number parses digits.\nfunc Number(s string) int {\n\tn := 0\n\tfor _, c := range s {\n"
+                                    "\t\tn = n*10 + int(c-'0')\n\t}\n\treturn n\n}\n\n// Unused isn't tested.\nfunc Unused(x int) int {\n\tif x > 0 {\n"
+                                    "\t\treturn x\n\t}\n\treturn -x\n}\n");
+        write("svc/cmd/tool/main.go", "package main\n\nimport (\n\t\"fmt\"\n\n\t\"example.com/svc/parse\"\n)\n\nfunc run() int { return parse.Number(\"12\") }\n\n"
+                                      "func main() { fmt.Println(run()) }\n");
+        write("svc/cmd/tool/main_test.go", "package main\n\nimport \"testing\"\n\nfunc TestRun(t *testing.T) {\n\tif run() != 12 {\n\t\tt.Fatal(\"bad\")\n\t}\n}\n");
+    }
+    std::string covOut(const std::string& rel) const { return Join(ws, ".jolt/out/linux-amd64-cov", rel); }
+};
+
+TEST_F(GoCoverageTest, COVERAGE001_S06_GoTestsMeasureEveryPackageOfTheModuleWithoutBranches) {
+    auto r = run({"go.tests@linux-amd64-cov"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string cmd = command(r, "go.test");
+    for (const char* s : {"\n-cover\n", "\n-covermode=count\n", "\n-coverpkg=./...\n"}) EXPECT_NE(cmd.find(s), std::string::npos) << s << "\n" << cmd;
+    const std::string index = readFile(covOut("go.tests/coverage/html/index.html"));
+    auto parse = coverageRow(index, "svc/parse/parse.go");
+    ASSERT_EQ(parse.size(), 9u) << index;
+    // Number's 4 lines ran, Unused's 3 didn't; 1 of the 2 functions.
+    EXPECT_EQ(parse[0], "4");
+    EXPECT_EQ(parse[1], "7");
+    EXPECT_EQ(parse[3], "1");
+    EXPECT_EQ(parse[4], "2");
+    auto tool = coverageRow(index, "svc/cmd/tool/main.go");
+    ASSERT_EQ(tool.size(), 9u) << index;
+    EXPECT_EQ(tool[3], "1");
+    EXPECT_EQ(tool[4], "2");
+    // No branches: – for every file and the totals.
+    for (const auto* row : {&parse, &tool}) {
+        for (std::size_t k = 6; k < 9; ++k) EXPECT_EQ((*row)[k], "–");
+    }
+    EXPECT_NE(index.find("<tr class=\"total\"><td>Total</td><td>5</td><td>9</td><td>55.5 %</td><td>2</td><td>4</td><td>50.0 %</td><td>–</td><td>–</td><td>–</td></tr>"),
+              std::string::npos)
+        << index;
+    EXPECT_EQ(index.find("main_test.go"), std::string::npos) << index;
+    const std::string page = readFile(covOut("go.tests/coverage/html/files/svc/parse/parse.go.html"));
+    EXPECT_NE(page.find("<tr class=\"miss\"><td>Unused</td><td><a href=\"#L13\">13</a></td><td>0</td></tr>"), std::string::npos) << page;
+    EXPECT_NE(page.find("<tr><td>Number</td><td><a href=\"#L4\">4</a></td><td>1</td></tr>"), std::string::npos) << page;
+    // Without the preset, no coverage.
+    auto plain = run({"go.tests"});
+    ASSERT_EQ(plain.exit_code, 0) << errors(plain) << printed;
+    EXPECT_EQ(command(plain, "go.test").find("-cover"), std::string::npos);
+    EXPECT_FALSE(Exists(out("go.tests/coverage")));
+}
+
+TEST_F(GoCoverageTest, COVERAGE001_S06_WithParallelTheJobsOfTheListingAreMerged) {
+    auto r = run({"go.tests:parallel=true@linux-amd64-cov"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(ranOne(r, "coverage.report")) << printed;
+    std::string dir;
+    for (const auto& n : ReadDirNames(Join(ws, ".jolt/out/linux-amd64-cov"))) {
+        if (n.starts_with("go.tests")) dir = n;
+    }
+    ASSERT_FALSE(dir.empty());
+    const std::string index = readFile(covOut(dir + "/coverage/html/index.html"));
+    auto parse = coverageRow(index, "svc/parse/parse.go");
+    ASSERT_EQ(parse.size(), 9u) << index;
+    EXPECT_EQ(parse[3], "1");
+    EXPECT_EQ(parse[4], "2");
+    // The test report doesn't take the coverage data for a report.
+    EXPECT_NE(readFile(covOut(dir + "/report/go.tests.xml")).find("TestRun"), std::string::npos);
+}

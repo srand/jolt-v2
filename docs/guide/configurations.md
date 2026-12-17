@@ -368,7 +368,10 @@ config linux-arm64-sdk {
 
 - `kind` is `gcc`, `clang` or `msvc`. For gcc and clang the export names
   `cc`, `cxx` and `ar`, and optionally `sysroot`; for msvc, `cl`, `link`,
-  `lib`, `incpaths` and `libpaths`. A missing field is an error.
+  `lib`, `incpaths` and `libpaths`. A missing field is an error. For code
+  coverage, a gcc export also names `gcov`, a clang export
+  `llvm_profdata` and `llvm_cov` (COVERAGE-001); without them a test job
+  of a coverage configuration fails, naming the missing field.
 - Paths are relative to the outputs of the task's jobs, here the `tree/`
   that the download unpacks.
 - The kind of the toolchain definition, here gcc, must equal the export's

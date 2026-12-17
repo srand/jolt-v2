@@ -270,6 +270,8 @@ tool.test@linux-amd64 rust.test parse: cargo test failed: parse: parse::tests::e
 | `parallel` | `rust.parallel` | `bool` | `false` | One job per package. |
 | `generated` | `rust.generated` | `list<path>` | `[]` | As for `rule.rust.executable`. |
 | `cc` | `rust.cc` | `bool` | `false` | As for `rule.rust.executable`. |
+| `coverage` | `rust.coverage` | `bool` | `false` | Instrument the tests with `-C instrument-coverage` and publish a `coverage` artifact; needs the toolchain's `llvm-tools` component. Usually set by a configuration's preset. See [Code coverage](../reference/builtin-rules.md#code-coverage). |
+| `exclude` | `coverage.exclude` | `list<string>` | `[]` | Glob patterns, relative to the workspace root, of files the coverage report leaves out. |
 
 Both rules provide, as a result for the task's later use lines, `cache`,
 the directory of the crates; `rule.rust.executable` also `program`, and

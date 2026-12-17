@@ -494,11 +494,14 @@ use lines of its task, and with coverage `coverage`, the directories
 ## Code coverage
 
 A configuration measures the code coverage of its tests when a preset it
-uses sets `cxx.coverage = true`:
+uses sets `cxx.coverage = true` for C and C++, `go.coverage = true` for
+Go and `rust.coverage = true` for Rust:
 
 ```
 preset coverage {
   cxx.coverage     = true
+  go.coverage      = true
+  rust.coverage    = true
   cxx.optimize     = "none"
   coverage.exclude = ["tests/**"]
 }
@@ -523,6 +526,32 @@ and the tool; a program that writes no coverage data fails it too, naming
 the task of the program and `cxx.coverage`. msvc has no coverage support:
 `cxx.coverage = true` with msvc is an evaluation error. `rule.cmake`,
 `rule.meson` and `rule.autotools` never instrument what they build.
+
+With `go.coverage = true`, every job of `rule.go.test` that runs tests
+(`go.test`, or with `go.parallel = true` each package's) runs `go test`
+with `-cover`, `-covermode=count` (`atomic` with `go.race = true`) and
+`-coverpkg=./...`, so that a package without tests of its own is measured
+by the tests of the packages that use it, and converts the profile with
+`go tool cover`: lines and functions, by their name and first line; Go
+has no branches (`–`). Packages outside the module and cgo's C code
+aren't measured.
+
+With `rust.coverage = true`, every job of `rule.rust.test` that runs
+tests (`rust.test`, or with `rust.parallel = true` each package's)
+compiles with `-C instrument-coverage` (in `RUSTFLAGS`), writes the
+profiles into the job's own output, and converts them with the
+`llvm-profdata` and `llvm-cov` of the toolchain's `llvm-tools` component
+(`lib/rustlib/<host>/bin` of its sysroot; `rustup component add
+llvm-tools`). A rust toolchain without them is an evaluation error naming
+the toolchain, the two tools and the component. Functions have their
+demangled Rust names; there are no branches (`–`). The crates of
+`Cargo.lock`, doc tests and the C code of build scripts aren't measured.
+
+A toolchain from a task (DSL-016) names its coverage tools in its `export
+toolchain` block: `gcov` for gcc, `llvm_profdata` and `llvm_cov` for
+clang, paths of the task's files like `cc`. A test job of a coverage
+configuration with such a toolchain that names none fails, naming the
+toolchain, the task and the missing field.
 
 A `coverage.report` job, which Jolt runs itself on 1 CPU (`resources
 coverage.report { ... }` changes that), merges the data of the task's
@@ -553,12 +582,12 @@ Merges the `coverage` artifacts of the tasks in its task's `requires` in
 one `coverage.report` job, into the task's own `coverage` artifact, the
 same as a test task's. A task that uses it where none of its required
 tasks has a `coverage` artifact, as in a configuration that doesn't set
-`cxx.coverage`, is an evaluation error naming the task and the
+`cxx.coverage`, `go.coverage` or `rust.coverage`, is an evaluation error naming the task and the
 configuration.
 
 ```
 task coverage {
-  requires = [unittests, lexertests]
+  requires = [unittests, go.tests, rust.tests]
   use rule.coverage.report
 }
 ```
@@ -584,10 +613,14 @@ and `go.report`. Guide, with the params: [Go programs](../guide/go.md).
 | `rule.go.executable` | `bin` | `program`: the program | no |
 | `rule.go.executable`, `rule.go.test` | `modules` | `dir = modcache/`: the module cache | no |
 | `rule.go.test` | `report` | `files`: `<task>.xml` | no |
+| `rule.go.test`, `go.coverage = true` | `coverage` | `data`, `html` and `sources` (the module), as for `rule.googletest.run` | no |
 
 `rule.go.executable` also provides `program` and `cache`, the module
 cache's directory, as a result for the later use lines of the task, and
-`rule.go.test` provides `cache` and `report`, the path of `<task>.xml`.
+`rule.go.test` provides `cache` and `report`, the path of `<task>.xml`,
+and with `go.coverage = true` `coverage`, the directories `data/` and
+`html/` ([Code coverage](#code-coverage); `coverage.exclude`, a list of glob
+patterns, leaves files out of its report).
 `go.module` names the module's root and takes workspace paths only: a
 directory that a job produces is an error naming the rule, the param and
 the line.
@@ -604,13 +637,17 @@ toolchain, over the jobs `rust.crates`, `rust.build`, `rust.test`,
 | `rule.rust.executable` | `bin` | `program`: the binary | no |
 | `rule.rust.executable`, `rule.rust.test` | `crates` | `dir = crates/`: the crates of `Cargo.lock`, vendored | no |
 | `rule.rust.test` | `report` | `files`: `<task>.xml` | no |
+| `rule.rust.test`, `rust.coverage = true` | `coverage` | `data`, `html` and `sources` (the Cargo workspace), as for `rule.googletest.run` | no |
 
 `rule.rust.executable` also provides `program` and `cache`, the
 directory of the crates, as a result for the later use lines of the task,
 and `rule.rust.test` provides `cache` and `report`, the path of
-`<task>.xml`. `rust.workspace` names the Cargo workspace's root and takes
-workspace paths only: a directory that a job produces is an error naming
-the rule, the param and the line.
+`<task>.xml`, and with `rust.coverage = true` `coverage`, the
+directories `data/` and `html/` ([Code coverage](#code-coverage);
+`coverage.exclude` leaves files out of its report). `rust.workspace`
+names the Cargo workspace's root and takes workspace paths only: a
+directory that a job produces is an error naming the rule, the param and
+the line.
 
 ## rule.zig.executable, rule.zig.library and rule.zig.test
 
@@ -839,5 +876,5 @@ Jolt gives a meaning:
 | Artifact | Fields | See |
 | --- | --- | --- |
 | `bin` | `program` (one file), `programs` (a map from name to one file), `files` | [Tools](../rules/tools-and-hosts.md#tools) |
-| `toolchain` | `kind` (`gcc`, `clang`, `msvc`); gcc and clang: `cc`, `cxx`, `ar`, optional `sysroot`; msvc: `cl`, `link`, `lib`, `incpaths`, `libpaths` | [A toolchain from a task](../guide/configurations.md#a-toolchain-from-a-task) |
+| `toolchain` | `kind` (`gcc`, `clang`, `msvc`); gcc and clang: `cc`, `cxx`, `ar`, optional `sysroot`; optional coverage tools ([Code coverage](#code-coverage)): `gcov` for gcc, `llvm_profdata` and `llvm_cov` for clang; msvc: `cl`, `link`, `lib`, `incpaths`, `libpaths` | [A toolchain from a task](../guide/configurations.md#a-toolchain-from-a-task) |
 | `env` | `NAME = "value"` and `LIST += [...]` entries | [Environment variables from a task](../guide/configurations.md#environment-variables-from-a-task) |

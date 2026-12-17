@@ -1,9 +1,11 @@
 # What a coverage configuration sets for every task built in it
 # (COVERAGE-001): instrumented C/C++ compiles and links, without
-# optimization, so that each line counts as written, and a report that
-# leaves out the tests themselves.
+# optimization, so that each line counts as written, Go and Rust tests
+# with coverage, and a report that leaves out the C++ tests themselves.
 preset coverage {
   cxx.coverage     = true
+  go.coverage      = true
+  rust.coverage    = true
   cxx.optimize     = "none"
   coverage.exclude = ["cxx/tests/**"]
 }
@@ -12,10 +14,10 @@ preset coverage {
 # report. In a configuration without the preset, it is an error: no test
 # task has coverage to merge.
 task coverage {
-  requires = [unittests.cxx]
+  requires = [unittests.cxx, unittests.go, unittests.rust]
   use rule.coverage.report
 }
 
 task default {
-  requires = [unittests.cxx]
+  requires = [unittests.cxx, unittests.go, unittests.rust]
 }

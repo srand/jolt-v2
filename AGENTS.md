@@ -86,7 +86,9 @@ rule.meson (CMAKE-001, MESON-001), autoconf, automake, libtool, m4 and
 perl for the tests of rule.autotools (AUTOTOOLS-001) and of the perl
 toolchain (PERL-001), git and git-lfs for the tests of
 rule.git (DOWNLOAD-002), rustc (with the standard libraries of the gnu and
-musl targets) with its rustdoc, cargo and a glibc gcc as
+musl targets, and the llvm-profdata and llvm-cov of LLVM 23 in its
+sysroot's `lib/rustlib/x86_64-unknown-linux-gnu/bin`, as rustup's
+llvm-tools component puts them, for Rust coverage, COVERAGE-001) with its rustdoc, cargo and a glibc gcc as
 `x86_64-unknown-linux-gnu-gcc` and `x86_64-unknown-linux-gnu-g++` for
 the tests of the Rust rules (RUST-001; a workspace that builds for musl
 names that gcc with `host_toolchain`, as rustc's host triple is gnu's, so

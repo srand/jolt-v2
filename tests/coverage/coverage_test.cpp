@@ -301,3 +301,129 @@ TEST(COVERAGE001, Unit_TheTestJobRunsItsProgramThroughTheCoverageHelper) {
     auto plain = std::get<jolt::cxx::Command>(jolt::cxx::googletest::Translate("googletest.run", f, ctx));
     EXPECT_EQ(args(plain).find("coverage"), std::string::npos) << args(plain);
 }
+
+// ---- Go (rule 5) and Rust (rule 6)
+
+namespace {
+
+// What go test -coverprofile wrote for a module with the packages parse
+// and cmd/tool, of which only cmd/tool has tests: each package's test
+// binary lists every block of the packages -coverpkg names, and a block
+// of another module and of a generated source.
+const char* goProfile = R"(mode: count
+example.com/m/cmd/tool/main.go:9.18,9.45 1 1
+example.com/m/cmd/tool/main.go:11.15,11.35 1 0
+example.com/m/parse/parse.go:5.2,6.22 2 1
+example.com/m/parse/parse.go:7.3,8.1 1 2
+example.com/m/parse/parse.go:9.2,9.10 1 1
+example.com/m/parse/parse.go:15.2,15.11 1 0
+example.com/m/parse/parse.go:16.3,17.1 1 0
+example.com/m/parse/parse.go:18.2,18.11 1 0
+example.com/m/parse/parse.go:21.15,21.15 0 0
+example.com/m/parse/parse.go:5.2,6.22 2 1
+example.com/m/parse/parse.go:7.3,8.1 1 2
+example.com/m/parse/parse.go:9.2,9.10 1 1
+example.com/other/x.go:3.2,3.10 1 1
+example.com/m/api/api.pb.go:3.2,3.10 1 1
+)";
+
+// What go tool cover -func printed for it.
+const char* goFuncs = "example.com/m/cmd/tool/main.go:9:\trun\t\t100.0%\nexample.com/m/cmd/tool/main.go:11:\tmain\t\t0.0%\n"
+                      "example.com/m/parse/parse.go:4:\t\tNumber\t\t100.0%\nexample.com/m/parse/parse.go:14:\tUnused\t\t0.0%\n"
+                      "example.com/m/parse/parse.go:21:\tEmpty\t\t0.0%\ntotal:\t\t\t(statements)\t55.6%\n";
+
+}  // namespace
+
+TEST(COVERAGE001, Unit_GoProfileOfModuleKeepsTheModulesOwnFiles) {
+    const std::string own = GoProfileOfModule(goProfile, "example.com/m", {"api/api.pb.go"});
+    EXPECT_TRUE(own.starts_with("mode: count\n")) << own;
+    EXPECT_EQ(own.find("example.com/other"), std::string::npos) << own;
+    EXPECT_EQ(own.find("api.pb.go"), std::string::npos) << own;
+    EXPECT_NE(own.find("example.com/m/parse/parse.go:5.2,6.22 2 1"), std::string::npos) << own;
+}
+
+TEST(COVERAGE001, Unit_FromGoCoverProfile) {
+    const std::string own = GoProfileOfModule(goProfile, "example.com/m", {"api/api.pb.go"});
+    auto r = FromGoCoverProfile(own, goFuncs, "example.com/m", "go");
+    ASSERT_TRUE(std::holds_alternative<Data>(r)) << std::get<std::string>(r);
+    const Data& d = std::get<Data>(r);
+    ASSERT_EQ(d.files.size(), 2u);
+    const FileData& p = d.files.at("go/parse/parse.go");
+    // A block listed by both test binaries counts with the sum of its counts.
+    EXPECT_EQ(p.lines.at(5), 2);
+    EXPECT_EQ(p.lines.at(7), 4);
+    // A block that ends at a line's first column holds nothing of it.
+    EXPECT_FALSE(p.lines.contains(8));
+    EXPECT_FALSE(p.lines.contains(17));
+    EXPECT_EQ(p.lines.at(16), 0);
+    // A block without statements has no lines.
+    EXPECT_FALSE(p.lines.contains(21));
+    EXPECT_EQ((p.functions.at({4, "Number"})), 2);
+    EXPECT_EQ((p.functions.at({14, "Unused"})), 0);
+    EXPECT_EQ((p.functions.at({21, "Empty"})), 0);
+    EXPECT_TRUE(p.branches.empty());
+    const FileData& m = d.files.at("go/cmd/tool/main.go");
+    EXPECT_EQ((m.functions.at({9, "run"})), 1);
+    EXPECT_EQ((m.functions.at({11, "main"})), 0);
+    // The module at the workspace root.
+    auto root = FromGoCoverProfile(own, goFuncs, "example.com/m", "");
+    ASSERT_TRUE(std::holds_alternative<Data>(root));
+    EXPECT_TRUE(std::get<Data>(root).files.contains("parse/parse.go"));
+    EXPECT_FALSE(std::holds_alternative<Data>(FromGoCoverProfile("mode: count\nexample.com/m/a.go:x\n", "", "example.com/m", "")));
+}
+
+TEST(COVERAGE001, Unit_DemangleRust) {
+    EXPECT_EQ(DemangleRust("_RNvCsk9KvsrA7rs3_6parser6double"), "parser::double");
+    EXPECT_EQ(DemangleRust("_RNvNtCsk9KvsrA7rs3_6parser5testss_1d"), "parser::tests::d");
+    EXPECT_EQ(DemangleRust("_ZN6parser5tests6double17h0123456789abcdefE"), "parser::tests::double");
+    // An inherent method, a trait method and a generic function.
+    EXPECT_EQ(DemangleRust("_RNvMNtCs1234_6parser3lexNtB2_5Lexer4next"), "<parser::lex::Lexer>::next");
+    EXPECT_EQ(DemangleRust("_RNvXCs1234_6parserNtB2_5TokenNtNtCs5678_4core3fmt7Display3fmt"), "<parser::Token as core::fmt::Display>::fmt");
+    EXPECT_EQ(DemangleRust("_RINvCs1234_6parser5parselEB2_"), "parser::parse::<i32>");
+    // A closure.
+    EXPECT_EQ(DemangleRust("_RNCNvCs1234_6parser4main0B3_"), "parser::main::{closure#0}");
+    // Not Rust's: as it is.
+    EXPECT_EQ(DemangleRust("main"), "main");
+    EXPECT_EQ(DemangleRust("_RX"), "_RX");
+}
+
+TEST(COVERAGE001, Unit_FromLcovDemanglesRustSymbols) {
+    const std::string lcov = "SF:/jolt/workspace/parser/src/lib.rs\nFN:6,_RNvCsk9KvsrA7rs3_6parser6double\nFNDA:1,_RNvCsk9KvsrA7rs3_6parser6double\n"
+                             "DA:6,1\nDA:7,1\nend_of_record\nSF:/jolt/crates/serde-1.0.210/src/lib.rs\nDA:1,1\nend_of_record\n";
+    auto r = FromLcov(lcov, "/jolt/workspace");
+    ASSERT_TRUE(std::holds_alternative<Data>(r));
+    const Data& d = std::get<Data>(r);
+    ASSERT_EQ(d.files.size(), 1u);
+    EXPECT_EQ((d.files.at("parser/src/lib.rs").functions.at({6, "parser::double"})), 1);
+}
+
+TEST(COVERAGE001, Unit_AGoTestJobWithCoverageCoversEveryPackageOfTheModule) {
+    jolt::cxx::Context ctx = context("gcc");
+    ctx.target_arch = "amd64";
+    jolt::cxx::FieldValues f = {{"module", Value::Path("go")}, {"modules", Value::Generated("x/go.modules#0", "modcache/")}, {"packages", Value::String("./...")},
+                                {"coverage", Value::Bool(true)}};
+    auto c = translate("go.test", f, ctx);
+    const std::string a = args(c);
+    EXPECT_NE(a.find("--coverage=${out}/go.test/all.cov"), std::string::npos) << a;
+    EXPECT_NE(a.find(" -cover -covermode=count -coverpkg=./..."), std::string::npos) << a;
+    EXPECT_NE(std::find(c.outputs.begin(), c.outputs.end(), "go.test/all.cov"), c.outputs.end());
+    f["race"] = Value::Bool(true);
+    f["cgo"] = Value::Bool(true);
+    EXPECT_NE(args(translate("go.test", f, ctx)).find("-covermode=atomic"), std::string::npos);
+    f["coverage"] = Value::Bool(false);
+    EXPECT_EQ(args(translate("go.test", f, ctx)).find("cover"), std::string::npos);
+}
+
+TEST(COVERAGE001, Unit_TheReportsSourcesBelowADirectoryAreItsGoAndRustFiles) {
+    jolt::cxx::Context ctx = context("gcc");
+    ctx.files_below = [](const std::string& dir) -> std::vector<std::string> {
+        if (dir == "go") return {"go/go.mod", "go/parse/parse.go", "go/README.md"};
+        return {};
+    };
+    jolt::cxx::FieldValues f = {{"data", Value::List({Value::Generated("x/go.test#1", "go.test/all.cov")})},
+                                {"sources", Value::List({Value::Path("go"), Value::Path("src/a.cpp")})}};
+    auto c = translate("coverage.report", f, ctx);
+    std::vector<std::string> in;
+    for (const auto& v : c.inputs) in.push_back(v.text);
+    EXPECT_EQ(in, (std::vector<std::string>{"go.test/all.cov", "go/parse/parse.go", "src/a.cpp"}));
+}

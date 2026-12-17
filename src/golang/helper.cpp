@@ -142,11 +142,16 @@ private:
 
     // go with args in the module directory: its exit code and output.
     // With stdout_file, its stdout goes there and the output is stderr's.
-    std::pair<int, std::string> go(std::vector<std::string> args, const std::string& stdout_file = {}) const {
+    std::pair<int, std::string> go(std::vector<std::string> args, const std::string& stdout_file = {}, const std::string& goflags = {}) const {
         args.insert(args.begin(), o_.go);
         ident::OutputOptions opts;
         opts.dir = o_.module;
         opts.env = env();
+        if (!goflags.empty()) {
+            for (auto& [k, v] : opts.env) {
+                if (k == "GOFLAGS") v += " " + goflags;
+            }
+        }
         opts.stdout_file = stdout_file;
         int status = -1;
         std::string failed;
@@ -263,7 +268,9 @@ private:
         const std::string ownFile = filepath::Join(o_.tmp, "cover.module.out").str();
         writeText(ownFile, own);
         const std::string funcsFile = filepath::Join(o_.tmp, "cover.func").str();
-        auto [code, output] = go({"tool", "cover", "-func=" + ownFile}, funcsFile);
+        // The go list it runs would read the version control of the
+        // directories above the module, outside the sandbox.
+        auto [code, output] = go({"tool", "cover", "-func=" + ownFile}, funcsFile, "-buildvcs=false");
         if (code != 0) {
             print("jolt-go: go tool cover -func failed:\n" + output);
             return 1;

@@ -2484,8 +2484,9 @@ requirements:
       - kind: unit
         ref: tests/cxx/googletest_test.cpp#CXX008
   - id: COVERAGE-001
-    # Part 1: C/C++ (gcc and clang) and rule.coverage.report; Go and Rust
-    # (S06, S07, S15) are part 2.
+    # Part 1: C/C++ (gcc and clang) and rule.coverage.report; part 2: Go
+    # and Rust (S06, S07, S15, the whole of S08) and a toolchain from a
+    # task's coverage tools (rule 4).
     implementation:
       - src/coverage/coverage.hpp
       - src/coverage/coverage.cpp
@@ -2504,10 +2505,21 @@ requirements:
       - src/engine/session.cpp
       - src/engine/execute.hpp
       - src/engine/execute.cpp
+      - src/golang/primitives.cpp
+      - src/golang/helper.cpp
+      - src/rust/primitives.hpp
+      - src/rust/primitives.cpp
+      - src/rust/helper.cpp
       - cmd/jolt/main.cpp
     evidence:
       - kind: acceptance
         ref: tests/acceptance/coverage_test.cpp#CoverageTest.COVERAGE001
+      - kind: acceptance
+        ref: tests/acceptance/go_test.cpp#GoCoverageTest.COVERAGE001
+      - kind: acceptance
+        ref: tests/acceptance/rust_test.cpp#RustCoverageTest.COVERAGE001
+      - kind: acceptance
+        ref: tests/acceptance/toolchain_test.cpp#ToolchainCoverageTest.COVERAGE001
       - kind: unit
         ref: tests/coverage/coverage_test.cpp#COVERAGE001
       - kind: unit

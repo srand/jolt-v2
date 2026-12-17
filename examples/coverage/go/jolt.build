@@ -1,0 +1,6 @@
+# Runs the tests of the Go module (GO-002). In linux-amd64-gcc-cov the
+# preset sets go.coverage: it also publishes the coverage artifact:
+# .jolt/out/linux-amd64-gcc-cov/unittests.go/coverage/.
+task unittests.go {
+  use rule.go.test
+}

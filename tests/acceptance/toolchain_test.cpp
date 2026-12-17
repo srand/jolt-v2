@@ -30,6 +30,10 @@ int main(int argc, char** argv) {
     const char* out = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-o") && i + 1 < argc) out = argv[i + 1];
+        if (!strncmp(argv[i], "-fprofile-note=", 15)) {
+            FILE* n = fopen(argv[i] + 15, "w");
+            if (n) fclose(n);
+        }
         if (!strcmp(argv[i], "-MF") && i + 1 < argc) {
             FILE* d = fopen(argv[i + 1], "w");
             if (d) fclose(d);
@@ -351,4 +355,61 @@ TEST_F(ToolchainTest, DSL016_TwoJobsWithTheSameOutputUnderRootAreAnError) {
     EXPECT_NE(e.find("both output \"bin/tool\""), std::string::npos) << e;
     EXPECT_NE(e.find("twice#0"), std::string::npos) << e;
     EXPECT_NE(e.find("twice#1"), std::string::npos) << e;
+}
+
+// ---- COVERAGE-001 rule 4: the coverage tools of a toolchain from a task
+
+class ToolchainCoverageTest : public ToolchainTest {
+protected:
+    void SetUp() override {
+        ToolchainTest::SetUp();
+        if (IsSkipped()) return;
+        write("jolt.workspace", R"(workspace {
+  default_config = yocto-arm64
+  rules          = "rules"
+}
+
+config yocto-arm64-cov {
+  os        = "linux"
+  arch      = "arm64"
+  toolchain = "poky"
+  use preset.coverage
+  exec {
+    os   = "linux"
+    arch = "amd64"
+  }
+}
+)");
+        write("jolt.build", "preset coverage {\n  cxx.coverage = true\n}\n");
+        write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [poky_sdk]\n  cxx.sources = [\"main.cpp\"]\n}\n\n"
+                                "task unittests {\n  requires = [app]\n  use rule.googletest.run\n}\n");
+    }
+    // The SDK with gcov too, which its export toolchain names.
+    void withGcov() {
+        std::string rules = sdkRules, build = sdkBuild;
+        rules.replace(rules.find("\"sdk/bin/aarch64-poky-linux-ar\""), 31, "\"sdk/bin/aarch64-poky-linux-ar\", \"sdk/bin/aarch64-poky-linux-gcov\"");
+        rules.replace(rules.find("for t in gcc g++ ar;"), 20, "for t in gcc g++ ar gcov;");
+        build.replace(build.find("    sysroot = "), 0, "    gcov    = \"sdk/bin/aarch64-poky-linux-gcov\"\n");
+        write("rules/sdk.rules", rules);
+        write("sdk/jolt.build", build);
+    }
+};
+
+TEST_F(ToolchainCoverageTest, COVERAGE001_ATaskToolchainWithoutGcovFailsTheTestJobNamingIt) {
+    auto r = run({"unittests@yocto-arm64-cov"});
+    ASSERT_NE(r.exit_code, 0) << printed;
+    const std::string e = errors(r);
+    for (const char* s : {"the toolchain \"poky\" has no coverage tools", "the export toolchain of the task \"poky_sdk", "names no gcov"}) {
+        EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    }
+}
+
+TEST_F(ToolchainCoverageTest, COVERAGE001_ATaskToolchainsGcovIsTheOneTheTestJobRuns) {
+    withGcov();
+    auto r = run({"unittests@yocto-arm64-cov"});
+    // The fake program doesn't run, but the job has its coverage tool: the
+    // task's gcov, a path of its outputs in the command.
+    const std::string e = errors(r);
+    EXPECT_EQ(e.find("has no coverage tools"), std::string::npos) << e;
+    EXPECT_NE(e.find("unittests"), std::string::npos) << e << printed;
 }
