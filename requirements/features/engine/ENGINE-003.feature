@@ -117,3 +117,39 @@ Feature: Move jobs through their states and end the build with one result
     Given a build of "boost.src" in "ws" whose rule.http.get is downloading "boost_1_86_0.tar.gz" and has 2 minutes left
     When the user interrupts the build twice
     Then the download stops within a second, the output has the line "cancelled boost.src http.get boost_1_86_0.tar.gz (<time>)", nothing of it is published and jolt build exits with 130
+
+  @ENGINE-003-S15
+  Scenario: An interrupt cancels a running lookup at once
+    Given "lib/compile-a" is running
+    And the lookup of "tool/compile" in the shared cache is running and would take 10 s more
+    When the user presses Ctrl-C once
+    Then the lookup of "tool/compile" ends as cancelled within a second
+    And "tool/compile" is cancelled
+    And "lib/compile-a" finishes as succeeded and its artifact is published
+    And the command exits with exit code 130
+
+  @ENGINE-003-S16
+  Scenario: A failure cancels the client's own work in progress
+    Given "lib/compile-a" is running
+    And "tool/compile" is a cache hit whose artifact is being downloaded from the shared cache
+    When "lib/compile-a" fails
+    Then the download for "tool/compile" stops within a second and the output has the line "cancelled download tool@linux-amd64-gcc cxx.compile tool.o (<time>)"
+    And nothing of "tool/compile"'s artifact is placed in the workspace
+    And the command exits with exit code 1
+
+  @ENGINE-003-S17
+  Scenario: A first interrupt lets a succeeded job's upload finish
+    Given a shared cache
+    And "lib/compile-a" has succeeded and its artifact is being uploaded to the shared cache
+    When the user presses Ctrl-C once
+    Then the upload finishes
+    And the shared cache has the artifact of "lib/compile-a"
+    And the command exits with exit code 130
+
+  @ENGINE-003-S18
+  Scenario: A first interrupt lets a download of rule.http.get finish
+    Given a build of "boost.src" in "ws" whose rule.http.get is downloading "boost_1_86_0.tar.gz" and has 2 s left
+    When the user interrupts the build once
+    Then the output has the line "interrupted: waiting for 1 running job; interrupt again to cancel them"
+    And the download finishes, the output has the line "succeeded boost.src http.get boost_1_86_0.tar.gz (<time>)" and its artifact is published
+    And jolt build exits with 130

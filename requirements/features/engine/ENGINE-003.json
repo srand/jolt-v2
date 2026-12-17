@@ -16,12 +16,13 @@
     "If the scheduler declares a running job's worker lost, the job returns to ready. A result that the lost worker reports later for that job is ignored. A job whose command succeeded on a worker that then can't upload its artifact to the shared cache also returns to ready, as an infrastructure failure (DIST-001).",
     "A job may return to ready at most 3 times. The limit is configurable; for jobs on the cluster it is set in the scheduler's configuration file (DIST-004). The next infrastructure failure fails the job, with an error naming the job and the last infrastructure cause.",
     "A job fails when its command fails or it breaks a sandbox rule. A failed job never publishes an artifact (CACHE-INV-002).",
-    "By default, when a job fails the build stops scheduling: running jobs are allowed to finish and publish their artifacts if they succeed; staging, ready and pending jobs are cancelled; and jobs created afterwards are added as cancelled and never scheduled.",
+    "By default, when a job fails the build stops scheduling: the running jobs that rule 14 allows to finish do so and publish their artifacts if they succeed; every other job that isn't final, running ones included, is cancelled; and jobs created afterwards are added as cancelled and never scheduled.",
     "With --keep-going, the build keeps scheduling every job that doesn't depend, directly or transitively, on a failed job. Jobs that do are cancelled.",
-    "When the user interrupts the build (SIGINT, for example Ctrl-C, or SIGTERM), the build stops scheduling as on a failure: running jobs are allowed to finish and publish, and every other job that isn't final is cancelled. A second interrupt cancels the running jobs too, those whose work Jolt performs itself without a command included (downloads of rule.http.get, rule.git, Go modules and crates, and rule.oci.pull and rule.oci.push transfers): each stops at once; their partial output is never published (CACHE-INV-002).",
+    "When the user interrupts the build (SIGINT, for example Ctrl-C, or SIGTERM), the build stops scheduling as on a failure: the running jobs that rule 14 allows to finish do so and publish, and every other job that isn't final is cancelled. A second interrupt cancels the running jobs too, those whose work Jolt performs itself without a command included (downloads of rule.http.get, rule.git, Go modules and crates, and rule.oci.pull and rule.oci.push transfers): each stops at once; their partial output is never published (CACHE-INV-002).",
     "The build ends when no job is staging or running and no job can become ready. It ends as succeeded if every job succeeded, and as failed otherwise.",
     "When a build ends as failed, the client reports each failed job, named by its task instance in the form of ENGINE-002 (or by its recipe, for a job that parses a recipe), with its error, followed by the number of succeeded, failed and cancelled jobs. Cancelled jobs are counted but not listed.",
-    "jolt build exits with 0 when the build succeeded; 1 when it failed; 2 for an error found before the build starts, such as no jolt.workspace (ENGINE-001) or an invalid command line; and 130 when it was interrupted, whatever the state of its jobs."
+    "jolt build exits with 0 when the build succeeded; 1 when it failed; 2 for an error found before the build starts, such as no jolt.workspace (ENGINE-001) or an invalid command line; and 130 when it was interrupted, whatever the state of its jobs.",
+    "At a stop, a failure without --keep-going (rule 8) or the first interrupt (rule 10), only these running jobs are allowed to finish: a job whose task's command is running; a job whose task's work Jolt performs itself without a command (the downloads and transfers rule 10 names); and the upload to the shared cache of an artifact whose job has succeeded (ENGINE-006 rule 23), as part of publishing it. Every other job that isn't final ends at once as cancelled, even while it runs: discover, parse, instantiate, lookup and fetch jobs, and the client's own work of ENGINE-006 rule 23 other than upload (nix.prepare, index, toolchain.discover, image.unpack, stage and download), and an external program such work is running, such as nix-shell or a compiler driver, is stopped. Such a job publishes nothing, and places nothing in the workspace (CACHE-INV-002)."
   ],
   "invariants": [
     "CACHE-INV-002"
@@ -40,7 +41,11 @@
     "ENGINE-003-S11",
     "ENGINE-003-S12",
     "ENGINE-003-S13",
-    "ENGINE-003-S14"
+    "ENGINE-003-S14",
+    "ENGINE-003-S15",
+    "ENGINE-003-S16",
+    "ENGINE-003-S17",
+    "ENGINE-003-S18"
   ],
   "contracts": [],
   "decisions": [
