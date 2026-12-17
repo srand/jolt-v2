@@ -8,10 +8,10 @@ Feature: Set up a cluster with jolt cluster init and add machines to it with jol
     Given a Linux machine "build1" whose one non-loopback address is 10.0.0.5
 
   @DIST-008-S01
-  Scenario: init creates the cluster, prints three join strings and serves
+  Scenario: init creates the cluster, prints four join strings and serves
     When the operator runs "jolt cluster init --dir /srv/jolt" on "build1"
     Then /srv/jolt has mode 0700 and holds a CA certificate, a server certificate for 10.0.0.5 and "build1", scheduler.conf and cache.conf
-    And the output has one join string starting with "jolt_join_" for each of the roles developer, ci and worker
+    And the output has one join string starting with "jolt_join_" for each of the roles developer, ci, worker and inspect
     And the output says a machine joins with "jolt cluster join", which reads the join string from standard input
     And a line says the cluster is ready at 10.0.0.5 with ports 9091 and 9090
 
@@ -144,9 +144,10 @@ Feature: Set up a cluster with jolt cluster init and add machines to it with jol
   @DIST-008-S20
   Scenario: jolt cluster ls lists the scheduler, the shared cache, the workers and the clients
     Given the cluster is served from /srv/jolt
+    And the operator's machine "ops" joined with the inspect join string
     And the worker "w1" is registered and running 2 jobs
     And "laptop" has one build open on the scheduler
-    When the operator runs "jolt cluster ls --dir /srv/jolt" on "build1"
+    When the operator runs "jolt cluster ls" on "ops"
     Then one line names the scheduler at 10.0.0.5:9091 as ready
     And one line names the shared cache at 10.0.0.5:9090 as ready, with its used size and size limit
     And one line names the worker "w1" with its token's id, OS, architecture, CPUs, 2 running jobs and connected
@@ -170,3 +171,27 @@ Feature: Set up a cluster with jolt cluster init and add machines to it with jol
     Then the log has a line naming a new token's id, the role worker, the machine "w1" and the peer 10.0.0.21
     And the log has a line naming a refused enrollment from 10.0.0.22 and saying its join secret isn't held
     And no log line contains a join string, a join secret or a token
+
+  @DIST-008-S23
+  Scenario: init with a new port changes the cluster's port and keeps the cluster
+    Given the cluster in /srv/jolt was set up with the default ports and "laptop" joined it
+    When the operator runs "jolt cluster init --dir /srv/jolt --cache-port 9190" on "build1"
+    Then the shared cache listens on port 9190 and the scheduler still on 9091
+    And the join strings printed name https://10.0.0.5:9091 and https://10.0.0.5:9190, with the same join secrets as before
+    And the server certificate and "jolt cluster tokens --dir /srv/jolt" are unchanged
+
+  @DIST-008-S24
+  Scenario: An inspect token lists the cluster and does nothing else
+    Given the cluster is served from /srv/jolt
+    And "ops" joined with the inspect join string and "laptop" with the developer join string
+    When the operator runs "jolt build -r app" on "ops"
+    Then the scheduler refuses it as permission denied, naming the role inspect
+    And "ops" can't read from or write to the shared cache
+    When the developer runs "jolt cluster ls" on "laptop"
+    Then it exits with a non-zero code and an error saying the role developer may not list the cluster
+
+  @DIST-008-S25
+  Scenario: A link-local address doesn't count as the advertise address
+    Given "build1" also has the link-local address fe80::1
+    When the operator runs "jolt cluster init --dir /srv/jolt" on "build1"
+    Then the server certificate and the join strings name 10.0.0.5
