@@ -20,7 +20,7 @@
     "Instantiating a task instance evaluates the task in its configuration and creates one job per entry in its requires, which instantiates that dependency with the parameters and configuration DSL-007 gives it. Dependencies are instantiated in parallel.",
     "Only task instances reachable from the build requests are evaluated. An evaluation error in a task that no request reaches doesn't fail the build; a parse error in any recipe does (DSL-001).",
     "Two paths that reach the same task instance (DSL-004) share one instantiation: its dependencies are instantiated once and its jobs are added to the build once. This includes the same request given twice on the command line.",
-    "A dependency that would make a task instance require itself, directly or through other task instances, fails the build with an error naming every task instance in the cycle, in order (ENGINE-INV-001).",
+    "Task instances may require each other, directly or through other task instances; each is instantiated once (rule 11), and only a cycle of jobs and artifacts fails the build (ENGINE-019, ENGINE-INV-001). A requires entry of a task instance that names that same task instance is an evaluation error naming the task instance and the location of the entry (ENGINE-019 rule 4).",
     "A chain of dependencies longer than 1000 task instances fails the build with an error naming the requested task instance at the start of the chain and the task instance at which the limit was reached.",
     "Wherever Jolt prints a task instance, in errors (and the failure report of ENGINE-003), in the job lines and the status line of jolt build and in jolt.log (ENGINE-006), and in the output of jolt inspect (ENGINE-009), it names it in the request form <task>[:<param>=<value>[,<param>=<value>...]]@<config> (DSL-004), with only the parameters bound to a value other than their default, in the order the task declares them, separated by commas, as the output directory does (ENGINE-004 rule 11): lib:debug=true@linux-amd64-gcc, and lib@linux-amd64-gcc when every parameter of lib has its default. A parameter without a default is always shown. A parameter's default is the one the task declares, not one that -d gives (DSL-004). Values are written as a request writes them (true, 42), so that a printed task instance can be pasted back as a request: a value that holds \",\", \":\", \"@\", a space or a quote is quoted, in single quotes, or in double quotes when it holds a single quote, as DSL-004 rule 8 reads them, for example lib:tag='a:b'@linux-amd64-gcc.",
     "Once a task instance has been evaluated, the jobs its rules declare (DSL-008) are known. Each declared job that is needed gets a lookup job, and the job that executes it is added as pending only when that lookup misses (ENGINE-004, ADR-0005). Neither waits for a job of a dependency to run; each executing job waits only for the artifacts its rules read (ADR-0007).",
@@ -57,7 +57,8 @@
       "acceptance",
       "unit",
       "integration"
-    ]
+    ],
+    "notes": " Amended 2026-12-17 by ENGINE-019: rule 12 no longer makes a cycle of task instances an error; S11 shows such a cycle building, and S14 and S15 show the printed task instance in the build's task instances instead of in the cycle error."
   },
   "open_questions": []
 }

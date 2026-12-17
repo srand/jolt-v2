@@ -487,3 +487,77 @@ TEST(ENGINE016, S08_ReadingADependencysSessionArtifactIsAnError) {
     // A dependency's artifact that isn't a session artifact stays empty when absent.
     ok(evaluateSession("task t {\n  use rule.reader\n}\n"));
 }
+
+namespace {
+
+// Evaluates the task of lib/jolt.build with ccRules and the direct
+// dependency other, whose headers artifact has defines; reads records the
+// export blocks' reads of it, and pending says that it isn't evaluated yet
+// (ENGINE-019).
+std::variant<TaskEvaluation, Error> evaluateWithDirect(const std::string& build, DirectReads& reads, bool pending) {
+    auto rf = CollectRules(parse("rules/cc.rules", ccRules, FileKind::rules));
+    if (auto* e = std::get_if<Error>(&rf)) return *e;
+    const RuleFile file = std::get<RuleFile>(rf);
+    auto ts = CollectTasks(parse("lib/jolt.build", build, FileKind::build));
+    if (auto* e = std::get_if<Error>(&ts)) return *e;
+    const TaskDef t = std::get<std::vector<TaskDef>>(ts).at(0);
+    const Config config = osConfig("linux");
+    DirectDeps direct;
+    direct.task = "lib";
+    direct.entries.emplace("other", std::pair{std::string("lib/jolt.build"), Pos{2, 15}});
+    if (pending) {
+        direct.artifacts.emplace("other", Value::Map({}));
+        reads.pending.insert("other");
+    } else {
+        direct.artifacts.emplace("other", Value::Map({{"headers", Value::Map({{"defines", Value::List({Value::String("OTHER")})}})}}));
+    }
+    EvalContext ctx(t.file);
+    ctx.direct = &direct;
+    ctx.direct_reads = &reads;
+    return EvaluateTask(
+        t, {}, config,
+        [&](const std::string& n) -> std::optional<RuleDef> {
+            for (const auto& d : file.rules) {
+                if (d.name == n) return d;
+            }
+            return std::nullopt;
+        },
+        [](const std::string&) -> std::optional<HostDef> { return std::nullopt; }, ctx, Value::Map({}), "lib/");
+}
+
+const char* readsOther = "task lib {\n  requires = [other]\n  use rule.cc.library\n  export headers { defines += other.headers.defines }\n}\n";
+
+}  // namespace
+
+// ENGINE-019 rule 11: an export block's read of a direct dependency's
+// artifact is recorded with the artifact that reads it.
+TEST(ENGINE019, AnExportBlocksReadOfADirectDependencyIsRecorded) {
+    DirectReads reads;
+    const auto e = ok(evaluateWithDirect(readsOther, reads, false));
+    EXPECT_EQ(field(e, "headers", "defines"), "[\"OTHER\"]");
+    ASSERT_EQ(reads.reads.size(), 1u);
+    EXPECT_EQ(reads.reads[0].from, "headers");
+    EXPECT_EQ(reads.reads[0].task, "other");
+    EXPECT_EQ(reads.reads[0].artifact, "headers");
+    EXPECT_EQ(reads.reads[0].file, "lib/jolt.build");
+    EXPECT_EQ(reads.reads[0].pos.line, 4);
+    EXPECT_TRUE(reads.artifact.empty()) << "no export block is evaluated any more";
+}
+
+// A direct dependency that requires the task back and isn't evaluated yet
+// reads as an empty list, without the error of an artifact it doesn't
+// have.
+TEST(ENGINE019, AFieldOfADependencyThatIsntEvaluatedYetReadsAsAnEmptyList) {
+    DirectReads reads;
+    const auto e = ok(evaluateWithDirect(readsOther, reads, true));
+    EXPECT_EQ(field(e, "headers", "defines"), "[]");
+    ASSERT_EQ(reads.reads.size(), 1u);
+    EXPECT_EQ(reads.reads[0].artifact, "headers");
+}
+
+// A read outside an export block isn't one of an artifact.
+TEST(ENGINE019, AReadOutsideAnExportBlockIsntRecorded) {
+    DirectReads reads;
+    ok(evaluateWithDirect("task lib {\n  requires   = [other]\n  use rule.cc.library\n  cc.defines = other.headers.defines\n}\n", reads, false));
+    EXPECT_TRUE(reads.reads.empty());
+}

@@ -1290,6 +1290,48 @@ private:
     Scoped<dsl::SysLibDef> syslibs_;  // system libraries (DSL-018)
     std::map<std::string, Instance> instances_;
     std::map<std::string, std::set<std::string>> edges_;  // instance -> instances it requires
+    // The edges that aren't requires entries: a tool, a toolchain task, a
+    // root. A cycle through one of them is an error (ENGINE-019).
+    std::set<std::pair<std::string, std::string>> hardEdges_;
+    // What a task instance that requires others back gives them, as one
+    // round of their evaluation found it (ENGINE-019): its own artifacts,
+    // where their files are staged and its export env, or the error of its
+    // evaluation.
+    struct Own {
+        bool ok = false;
+        std::string error;
+        std::map<std::string, dsl::ArtifactFields> exports, session;
+        std::map<std::string, std::string> own_origins;
+        std::vector<ExportedEnv> env;
+        bool Same(const Own& o) const {
+            if (ok != o.ok) return false;
+            if (!ok) return true;
+            if (!(exports == o.exports) || !(session == o.session) || env.size() != o.env.size()) return false;
+            for (std::size_t k = 0; k < env.size(); ++k) {
+                if (env[k].name != o.env[k].name || env[k].op != o.env[k].op || !(env[k].values == o.env[k].values)) return false;
+            }
+            return true;
+        }
+    };
+    // Task instances that require each other, directly or through others
+    // (ENGINE-019): none can be evaluated before the others, so they are
+    // evaluated together, in rounds, each with what the round before found
+    // of the others, until a round changes nothing. All under mu_.
+    struct Group {
+        std::set<std::string> members;
+        std::set<std::string> ready;        // those whose other dependencies are evaluated
+        std::optional<std::string> failed;  // a member that failed
+        std::vector<std::map<std::string, std::shared_ptr<const Own>>> rounds;
+        std::map<std::string, std::set<std::string>> reached;  // the members that reached a step, by step
+        // The reads of other members' artifacts that each member's export
+        // blocks make, in its last round.
+        struct Read {
+            std::string from, to, artifact, where;  // its artifact; the member read and its artifact
+        };
+        std::map<std::string, std::vector<Read>> reads;
+    };
+    std::map<std::string, std::shared_ptr<Group>> groupOf_;
+    gopp::sync::Cond grouped_{&mu_};  // a group, or the build, changed
     std::map<std::string, dsl::Config> derived_;          // configurations made for @exec
     // The environment of each configuration's python toolchain (PYTHON-001):
     // the ids of its python.wheels and python.venv jobs, once declared, by
@@ -1987,6 +2029,7 @@ private:
             std::lock_guard lock(mu_);
             stopped_ = true;
             changed_.Broadcast();
+            grouped_.Broadcast();
             for (auto& [n, inst] : instances_) settledLocked(inst);
         }
         // Before the remote build is open, releaseOutput does this.
@@ -5191,6 +5234,7 @@ private:
     struct Resolved {
         std::string name;   // the task instance, when error is empty
         std::string error;
+        bool self = false;  // a requires entry of the task instance that names it (ENGINE-019)
     };
 
     // Why a task doesn't exist in a configuration, if it doesn't: a class or
@@ -5215,7 +5259,7 @@ private:
     // it (ENGINE-004).
     Resolved resolve(JobContext& ctx, const dsl::TaskDef& def, const std::vector<dsl::Binding>& bindings,
                                                    const dsl::Config& given, const Instance* parent, const std::string& root,
-                                                   bool requested = false, bool direct = false) {
+                                                   bool requested = false, bool direct = false, bool entry = false) {
         if (opts_.before_resolve) opts_.before_resolve(def.name, parent ? parent->info.name : std::string());
         // A task that pins its configuration is built in it, whichever
         // configuration requires it (DSL-007).
@@ -5234,9 +5278,23 @@ private:
 
         std::lock_guard lock(mu_);
         if (parent) {
+            // A requires entry that names its own task instance (ENGINE-019
+            // rule 4).
+            if (entry && name == parent->info.name) return Resolved{name, {}, true};
             edges_[parent->info.name].insert(name);
+            if (!entry) hardEdges_.emplace(parent->info.name, name);
             if (auto cycle = findCycle(name, parent->info.name)) {
-                return Resolved{{}, *cycle};
+                // Task instances may require each other (ENGINE-019): they
+                // are evaluated together. Not through a tool, a toolchain
+                // task or a root, which is evaluated before what uses it.
+                bool hard = false;
+                for (std::size_t k = 0; k + 1 < cycle->size(); ++k) hard = hard || hardEdges_.contains({(*cycle)[k], (*cycle)[k + 1]});
+                if (hard) {
+                    std::string s;
+                    for (const auto& n : *cycle) s += (s.empty() ? "" : " -> ") + std::format("\"{}\"", n);
+                    return Resolved{{}, "a dependency cycle: " + s};
+                }
+                joinLocked(*cycle);
             }
             // Under the same lock as requestLocked, so that a request of
             // parent made before or after reaches it either way.
@@ -7597,7 +7655,7 @@ private:
     }
 
     // A cycle through the new edge from -> to: a path from to back to from.
-    std::optional<std::string> findCycle(const std::string& to, const std::string& from) {
+    std::optional<std::vector<std::string>> findCycle(const std::string& to, const std::string& from) {
         std::vector<std::string> path{to};
         std::set<std::string> seen;
         std::function<bool(const std::string&)> dfs = [&](const std::string& n) {
@@ -7613,10 +7671,58 @@ private:
             return false;
         };
         if (!dfs(to)) return std::nullopt;
-        std::string s;
         path.push_back(to);
-        for (const auto& n : path) s += (s.empty() ? "" : " -> ") + std::format("\"{}\"", n);
-        return "a dependency cycle: " + s;
+        return path;
+    }
+
+    // Makes the task instances of a cycle of requires entries one group, with
+    // the groups any of them is in, and wakes the jobs waiting for one of
+    // them to be evaluated (ENGINE-019). Called with mu_ held.
+    void joinLocked(const std::vector<std::string>& cycle) {
+        std::shared_ptr<Group> g;
+        for (const auto& n : cycle) {
+            if (auto it = groupOf_.find(n); it != groupOf_.end()) {
+                g = it->second;
+                break;
+            }
+        }
+        if (!g) g = std::make_shared<Group>();
+        for (const auto& n : cycle) {
+            std::shared_ptr<Group> other;
+            if (auto it = groupOf_.find(n); it != groupOf_.end()) other = it->second;
+            if (other == g) continue;
+            if (!other) {
+                groupOf_[n] = g;
+                g->members.insert(n);
+                continue;
+            }
+            for (const auto& m : other->members) {
+                groupOf_[m] = g;
+                g->members.insert(m);
+            }
+            g->ready.insert(other->ready.begin(), other->ready.end());
+            if (other->failed && !g->failed) g->failed = other->failed;
+        }
+        for (const auto& m : g->members) {
+            if (auto it = instances_.find(m); it != instances_.end()) settledLocked(it->second);
+        }
+        grouped_.Broadcast();
+    }
+
+    // Waits, with mu_ held, as waitSettledLocked does, but no longer than
+    // until name and self are task instances that require each other
+    // (ENGINE-019): then true, with the state pending.
+    std::pair<Instance::State, bool> waitSettledOrGroupedLocked(const std::string& name, const std::string& self) {
+        for (;;) {
+            Instance& inst = instances_.at(name);
+            if (inst.state != Instance::State::pending || stopped_) return {inst.state, false};
+            auto a = groupOf_.find(name);
+            auto b = groupOf_.find(self);
+            if (a != groupOf_.end() && b != groupOf_.end() && a->second == b->second) return {inst.state, true};
+            if (!inst.settled) inst.settled = std::make_shared<gopp::sync::Cond>(&mu_);
+            auto c = inst.settled;
+            c->Wait();
+        }
     }
 
     JobError instantiate(JobContext& ctx, const dsl::TaskDef& def, const dsl::BoundParams& params, const dsl::Config& cfg,
@@ -7634,6 +7740,12 @@ private:
             if (err) {
                 inst.state = Instance::State::failed;
                 settledLocked(inst);
+                // Those that require it back never get its artifacts
+                // (ENGINE-019).
+                if (auto g = groupOf_.find(name); g != groupOf_.end()) {
+                    if (!g->second->failed) g->second->failed = name;
+                    grouped_.Broadcast();
+                }
             }
             --unsettled_;  // resolve counted it
             changed_.Broadcast();
@@ -7876,6 +7988,391 @@ private:
         return std::nullopt;
     }
 
+    // What a task instance gets of the task instances it requires, merged
+    // in the order of its requires entries: the artifacts its rules read,
+    // where their files are staged, system libraries and environment, each
+    // as it sees them and as it passes them up (DSL-009, DSL-016, DSL-018).
+    struct Merged {
+        std::map<std::string, dsl::ArtifactFields> depArtifacts, passedUp;
+        std::map<std::string, std::string> sessionDeps;  // ENGINE-016: artifact -> its task
+        std::map<std::string, std::string> staged, passedOrigins;  // by StagedKey (CXX-001)
+        std::map<std::string, std::vector<std::string>> seenSyslibs, passedSyslibs;  // DSL-018
+        SyslibModules seenModules, passedModules, seenModuleHeaders, passedModuleHeaders;  // PKGCONFIG-002, in dependency order
+        std::vector<ExportedEnv> seenEnv, passedEnv;  // DSL-016, in dependency order
+    };
+
+    // Adds what a requires entry gives: dep, evaluated, or as the task
+    // instances that require each other see it (groupView). anyPrivate:
+    // one of the entries is private.
+    static void mergeDep(Merged& m, const Instance& dep, bool private_, bool anyPrivate) {
+        // Its session artifacts, which no expression reads (ENGINE-016
+        // rule 3).
+        for (const auto& [art, _] : dep.session) m.sessionDeps.emplace(art, dep.info.task);
+        // Its transitive artifacts with those it passes up, its own first
+        // (visible holds both); then its others.
+        merge(m.depArtifacts, dep.visible, Which::transitive);
+        merge(m.depArtifacts, dep.exports, Which::other);
+        if (anyPrivate && !private_) merge(m.passedUp, dep.visible, Which::transitive);
+        // Without a private dependency, what it passes up is what it
+        // stages: the same map, shared below, not a copy. A key m.staged
+        // already, as most are through diamonds, keeps its file, and
+        // its own files come before those it passes up: its two maps
+        // merged in key order, so that each is added from where the
+        // previous one was rather than searched for.
+        SortedAdder toStaged(m.staged);
+        std::optional<SortedAdder> toPassed;
+        if (anyPrivate && !private_) toPassed.emplace(m.passedOrigins);
+        auto stage = [&](const std::string& k, const std::string& v) {
+            toStaged.Add(k, v);
+            if (toPassed) toPassed->Add(k, v);
+        };
+        {
+            auto a = dep.own_origins.begin(), ae = dep.own_origins.end();
+            auto b = dep.passed_origins.begin(), be = dep.passed_origins.end();
+            while (a != ae || b != be) {
+                const int c = a == ae ? 1 : b == be ? -1 : a->first.compare(b->first);
+                if (c <= 0) {
+                    stage(a->first, a->second);
+                    ++a;
+                    if (c == 0) ++b;
+                } else {
+                    stage(b->first, b->second);
+                    ++b;
+                }
+            }
+        }
+        for (const auto& [k, v] : dep.syslibs) {
+            m.seenSyslibs.emplace(k, v);
+            if (!private_) m.passedSyslibs.emplace(k, v);
+        }
+        for (const auto& [k, v] : dep.syslib_modules) {
+            AddSyslibModule(m.seenModules, k, v);
+            if (!private_) AddSyslibModule(m.passedModules, k, v);
+        }
+        for (const auto& [k, v] : dep.syslib_module_headers) {
+            AddSyslibModule(m.seenModuleHeaders, k, v);
+            if (!private_) AddSyslibModule(m.passedModuleHeaders, k, v);
+        }
+        for (const auto& x : dep.env) {
+            auto same = [&](const ExportedEnv& y) { return y.instance == x.instance && y.name == x.name && y.op == x.op; };
+            if (std::none_of(m.seenEnv.begin(), m.seenEnv.end(), same)) m.seenEnv.push_back(x);
+            if (!private_ && std::none_of(m.passedEnv.begin(), m.passedEnv.end(), same)) m.passedEnv.push_back(x);
+        }
+    }
+
+    // What one round of the evaluation of task instances that require each
+    // other reads (ENGINE-019): what the round before found of each, the
+    // requires entries of each, and the evaluated task instances they
+    // require.
+    struct GroupInputs {
+        std::map<std::string, std::shared_ptr<const Own>> prev;
+        std::map<std::string, std::vector<std::pair<std::string, bool>>> entries;  // by member
+        std::map<std::string, std::string> tasks;                                  // by member
+        std::map<std::string, const Instance*> evaluated;
+        std::map<std::string, std::shared_ptr<const Instance>> views;
+    };
+
+    // The member m as a task instance that requires it sees it: its own
+    // artifacts with what it passes up of its requires entries, except
+    // those that lead back to a task instance on the path of entries to it
+    // (ENGINE-019 rules 4 and 5).
+    std::shared_ptr<const Instance> groupView(GroupInputs& in, const std::string& m, const std::set<std::string>& path) {
+        std::string key = m;
+        for (const auto& n : path) key += "\n" + n;
+        if (auto it = in.views.find(key); it != in.views.end()) return it->second;
+        std::set<std::string> below = path;
+        below.insert(m);
+        struct Entry {
+            const Instance* inst;
+            std::shared_ptr<const Instance> view;
+            bool private_;
+        };
+        std::vector<Entry> entries;
+        bool anyPrivate = false;
+        for (const auto& [d, priv] : in.entries.at(m)) {
+            if (below.contains(d)) continue;
+            Entry e{nullptr, nullptr, priv};
+            if (in.entries.contains(d)) {
+                e.view = groupView(in, d, below);
+                e.inst = e.view.get();
+            } else {
+                e.inst = in.evaluated.at(d);
+            }
+            anyPrivate = anyPrivate || priv;
+            entries.push_back(std::move(e));
+        }
+        Merged mg;
+        for (const auto& e : entries) mergeDep(mg, *e.inst, e.private_, anyPrivate);
+        dedupe(mg.depArtifacts);
+        if (!anyPrivate) {
+            for (const auto& [art, fields] : mg.depArtifacts) {
+                if (transitive(art)) mg.passedUp[art] = fields;
+            }
+        }
+        auto v = std::make_shared<Instance>();
+        v->info.name = m;
+        v->info.task = in.tasks.at(m);
+        std::shared_ptr<const Own> own;
+        if (auto it = in.prev.find(m); it != in.prev.end() && it->second->ok) own = it->second;
+        if (own) {
+            v->exports = own->exports;
+            v->session = own->session;
+            v->own_origins = own->own_origins;
+            v->env = own->env;
+        }
+        merge(v->visible, v->exports, Which::all);
+        if (v->exports.contains("shared")) mg.passedUp.erase("archive");
+        merge(v->visible, mg.passedUp, Which::transitive);
+        dedupe(v->visible);
+        v->passed_origins = SharedMap<std::string, std::string>(std::move(anyPrivate ? mg.passedOrigins : mg.staged));
+        if (!v->exports.contains("shared")) {
+            v->syslibs = mg.passedSyslibs;
+            v->syslib_modules = mg.passedModules;
+        }
+        v->syslib_module_headers = mg.passedModuleHeaders;
+        for (const auto& x : mg.passedEnv) v->env.push_back(x);
+        in.views.emplace(key, v);
+        return v;
+    }
+
+    // How one evaluation of a task ended, if it did: with err, or nothing
+    // when the build stopped.
+    struct RoundEnd {
+        bool done = false;
+        JobError err;
+    };
+
+    // The error of a task instance whose evaluation needs failed, which
+    // requires it back (ENGINE-019).
+    static std::string groupFailed(const std::string& failed, const std::string& name) {
+        return std::format("\"{}\", which requires \"{}\" back, failed", failed, name);
+    }
+
+    // What the evaluation of name ends with when another member of its
+    // group fails it: that member's failure, once the build has its error,
+    // so that the error that names the cause is the first (ENGINE-003).
+    // Called with mu_ held.
+    JobError afterGroupFailureLocked(Group& g, const std::string& name) {
+        while (!g.failed && !stopped_) grouped_.Wait();
+        if (!g.failed) return std::nullopt;
+        return groupFailed(*g.failed, name);
+    }
+
+    // Reaches a step of the evaluation of task instances that require each
+    // other, and waits until each has: nothing then, else what the
+    // evaluation of name ends with. Called with mu_ held.
+    std::optional<JobError> groupStepLocked(Group& g, const std::string& name, const std::string& step) {
+        g.reached[step].insert(name);
+        grouped_.Broadcast();
+        while (g.reached[step].size() < g.members.size() && !g.failed && !stopped_) grouped_.Wait();
+        if (stopped_) return JobError(std::nullopt);
+        if (g.failed && *g.failed != name) return JobError(groupFailed(*g.failed, name));
+        return std::nullopt;
+    }
+
+    // A cycle of artifacts whose export blocks read each other, among task
+    // instances that require each other (ENGINE-019 rule 11): the error,
+    // naming them in order. Called with mu_ held.
+    static std::optional<std::string> artifactCycle(const Group& g) {
+        using Node = std::pair<std::string, std::string>;  // task instance, artifact
+        std::map<Node, std::vector<const Group::Read*>> edges;
+        for (const auto& [m, reads] : g.reads) {
+            for (const auto& r : reads) {
+                if (g.members.contains(r.to)) edges[{m, r.from}].push_back(&r);
+            }
+        }
+        std::set<Node> done;
+        std::vector<Node> path;
+        std::vector<const Group::Read*> via;
+        std::optional<std::string> found;
+        std::function<void(const Node&)> visit = [&](const Node& n) {
+            if (found || done.contains(n)) return;
+            if (auto at = std::find(path.begin(), path.end(), n); at != path.end()) {
+                const std::size_t first = static_cast<std::size_t>(at - path.begin());
+                std::string s = std::format("a cycle of artifacts that read each other: the artifact \"{}\" of \"{}\"", n.second, n.first);
+                for (std::size_t k = first; k < via.size(); ++k) {
+                    s += std::format("{} reads the artifact \"{}\" of \"{}\" ({})", k == first ? "" : ", which", via[k]->artifact, via[k]->to,
+                                     via[k]->where);
+                }
+                found = s;
+                return;
+            }
+            auto it = edges.find(n);
+            if (it == edges.end()) return;
+            path.push_back(n);
+            for (const Group::Read* r : it->second) {
+                via.push_back(r);
+                visit({r->to, r->artifact});
+                via.pop_back();
+            }
+            path.pop_back();
+            done.insert(n);
+        };
+        for (const auto& [n, rs] : edges) visit(n);
+        return found;
+    }
+
+    // Evaluates a task instance together with those that require it back
+    // (ENGINE-019): in rounds, each task instance in its own job, each
+    // round with what the round before found of the others' own artifacts,
+    // until a round finds what the one before did. A task instance whose
+    // evaluation fails in a round is tried again in the next, as long as
+    // another's artifacts changed; when nothing changes any more, an error
+    // fails it. Nothing when it is evaluated, with the last round's
+    // evaluation kept as round left it; else what its evaluation ends with.
+    std::optional<JobError> evaluateGrouped(Group& g, const std::string& name, const std::function<RoundEnd(GroupInputs*)>& round,
+                                            std::shared_ptr<const Own>& own, const dsl::DirectReads& directReads,
+                                            const std::map<std::string, std::string>& directInstance) {
+        for (std::size_t r = 0;; ++r) {
+            GroupInputs in;
+            {
+                std::lock_guard lock(mu_);
+                if (r > 0) in.prev = g.rounds[r - 1];
+                for (const auto& m : g.members) {
+                    const Instance& inst = instances_.at(m);
+                    in.entries[m] = inst.dep_entries;
+                    in.tasks[m] = inst.info.task;
+                }
+                for (const auto& [m, es] : in.entries) {
+                    for (const auto& [d, priv] : es) {
+                        if (!g.members.contains(d)) in.evaluated[d] = &instances_.at(d);
+                    }
+                }
+            }
+            own.reset();
+            RoundEnd end = round(&in);
+            std::shared_ptr<const Own> mine = own;
+            if (end.done) {
+                if (!end.err) return JobError(std::nullopt);  // the build stopped
+                auto o = std::make_shared<Own>();
+                o->error = *end.err;
+                mine = std::move(o);
+            }
+            std::lock_guard lock(mu_);
+            if (g.rounds.size() <= r) g.rounds.resize(r + 1);
+            g.rounds[r][name] = mine;
+            auto& reads = g.reads[name];
+            reads.clear();
+            for (const auto& x : directReads.reads) {
+                auto to = directInstance.find(x.task);
+                if (to == directInstance.end()) continue;
+                reads.push_back(Group::Read{x.from, to->second, x.artifact, std::format("{}:{}:{}", x.file, x.pos.line, x.pos.col)});
+            }
+            grouped_.Broadcast();
+            while (g.rounds[r].size() < g.members.size() && !g.failed && !stopped_) grouped_.Wait();
+            if (stopped_) return JobError(std::nullopt);
+            if (g.failed) return JobError(groupFailed(*g.failed, name));
+            if (r == 0) continue;
+            // Every member decides the same from the same rounds.
+            const bool same = std::all_of(g.members.begin(), g.members.end(),
+                                          [&](const std::string& m) { return g.rounds[r].at(m)->Same(*g.rounds[r - 1].at(m)); });
+            const std::string& first = *g.members.begin();
+            if (!same) {
+                // Each round settles at least the artifacts that read
+                // nothing unsettled, so more rounds than there are
+                // artifacts means values that depend on themselves.
+                std::size_t artifacts = 0;
+                for (const auto& m : g.members) artifacts += g.rounds[r].at(m)->exports.size() + g.rounds[r].at(m)->session.size();
+                if (r <= artifacts + g.members.size() + 2) continue;
+                if (name != first) return afterGroupFailureLocked(g, name);
+                std::string names;
+                for (const auto& m : g.members) names += (names.empty() ? "" : ", ") + std::format("\"{}\"", m);
+                return JobError(std::format("the artifacts of the task instances {}, which require each other, read each other: their values "
+                                            "keep changing as they are evaluated",
+                                            names));
+            }
+            if (const Own& o = *g.rounds[r].at(name); !o.ok) return JobError(o.error);
+            if (std::any_of(g.members.begin(), g.members.end(), [&](const std::string& m) { return !g.rounds[r].at(m)->ok; })) {
+                return afterGroupFailureLocked(g, name);
+            }
+            if (auto cycle = artifactCycle(g)) {
+                if (name != first) return afterGroupFailureLocked(g, name);
+                return JobError(*cycle);
+            }
+            // Each one's record holds its last round before another reads it.
+            return groupStepLocked(g, name, "evaluated");
+        }
+    }
+
+    // The named artifact of a task instance that holds an output of the
+    // job id, if one does. Called with mu_ held.
+    std::string artifactOf(const std::string& instance, const std::string& id) {
+        std::function<bool(const dsl::Value&)> holds = [&](const dsl::Value& v) {
+            if (v.producer == id) return true;
+            for (const auto& item : v.items) {
+                if (holds(item)) return true;
+            }
+            for (const auto& [k, item] : v.entries) {
+                if (holds(item)) return true;
+            }
+            return false;
+        };
+        auto it = instances_.find(instance);
+        if (it == instances_.end()) return {};
+        for (const auto& [art, fields] : it->second.exports) {
+            for (const auto& [f, v] : fields) {
+                if (holds(v)) return art;
+            }
+        }
+        return {};
+    }
+
+    // A cycle of the declared jobs of task instances that require each
+    // other, each reading an output of the next (ENGINE-019 rule 10,
+    // ENGINE-INV-001): the error, naming the jobs in order and the artifact
+    // of each that the one before reads. Two members that both provide
+    // C++20 modules are one too: the job that creates the compiles of each
+    // waits for the other's (CXX-006). Called with mu_ held.
+    std::optional<std::string> jobCycleLocked(const Group& g) {
+        std::set<std::string> done;
+        std::vector<std::string> path;
+        std::optional<std::string> found;
+        std::function<void(const std::string&)> visit = [&](const std::string& id) {
+            if (found || done.contains(id)) return;
+            if (auto at = std::find(path.begin(), path.end(), id); at != path.end()) {
+                std::vector<std::string> cycle(at, path.end());
+                cycle.push_back(id);
+                std::string s = "a dependency cycle: ";
+                for (std::size_t k = 0; k < cycle.size(); ++k) {
+                    const Declared& d = declared_.at(cycle[k]);
+                    if (k > 0) {
+                        std::string art = artifactOf(d.instance, cycle[k]);
+                        if (!art.empty()) s += std::format(" -> the artifact \"{}\" of \"{}\"", art, d.instance);
+                        s += " -> ";
+                    }
+                    s += std::format("the job \"{}\"", d.req.name);
+                }
+                found = s;
+                return;
+            }
+            path.push_back(id);
+            for (const auto& p : declared_.at(id).producers) {
+                // Its own output, as an artifact of another member names it
+                // (a shared library's runtime): the cycle through that
+                // member's job is the one to name.
+                if (p == id) continue;
+                auto it = declared_.find(p);
+                if (it != declared_.end() && g.members.contains(it->second.instance)) visit(p);
+            }
+            path.pop_back();
+            done.insert(id);
+        };
+        for (const auto& m : g.members) {
+            for (const auto& id : declaredOf(m)) visit(id);
+        }
+        if (found) return found;
+        std::vector<std::string> modules;
+        for (const auto& m : g.members) {
+            if (instances_.at(m).exports.contains("modules")) modules.push_back(m);
+        }
+        if (modules.size() > 1) {
+            return std::format("a dependency cycle: the task instances \"{}\" and \"{}\" require each other and both provide C++ modules, so the "
+                               "compiles of each wait for the other's modules",
+                               modules[0], modules[1]);
+        }
+        return std::nullopt;
+    }
+
     JobError instantiateOrFail(JobContext& ctx, const dsl::TaskDef& def, const dsl::BoundParams& params, const dsl::Config& cfg,
                                const std::string& name) {
         std::set<std::string> reads;
@@ -7899,7 +8396,7 @@ private:
             bool private_;
         };
         std::vector<Dep> resolved;
-        auto resolveDep = [&](const dsl::DepRef& d) -> std::optional<std::string> {
+        auto resolveDep = [&](const dsl::DepRef& d, bool entry) -> std::optional<std::string> {
             if (d.task.starts_with("syslib.")) {
                 // A system library (DSL-018): an instance that is evaluated
                 // as soon as it exists, whose archive artifact holds its libs.
@@ -7966,100 +8463,102 @@ private:
             // A request of it passes on to default's direct requires, and
             // to those of a task that uses no rule, such as an alias task
             // (ENGINE-004).
-            auto r = resolve(ctx, *depDef, d.bindings, *dc, self, root, /*requested=*/false, /*direct=*/true);
+            auto r = resolve(ctx, *depDef, d.bindings, *dc, self, root, /*requested=*/false, /*direct=*/true, entry);
             if (!r.error.empty()) return r.error;
+            if (r.self) {
+                return std::format("{}:{}:{}: the task instance \"{}\" requires itself: a task can't be in its own requires", d.file, d.pos.line,
+                                   d.pos.col, name);
+            }
             std::lock_guard lock(mu_);
             instances_.at(name).info.deps.push_back(r.name);
             resolved.push_back(Dep{r.name, d.private_});
             return std::nullopt;
         };
         for (const auto& d : std::get<std::vector<dsl::DepRef>>(deps)) {
-            if (auto e = resolveDep(d)) return e;
+            if (auto e = resolveDep(d, /*entry=*/true)) return e;
         }
         {
             std::lock_guard lock(mu_);
             auto& inst = instances_.at(name);
             for (const auto& d : resolved) inst.dep_entries.emplace_back(d.name, d.private_);
         }
-        std::map<std::string, dsl::ArtifactFields> depArtifacts, passedUp;
-        std::map<std::string, std::string> sessionDeps;  // ENGINE-016: artifact -> its task
-        std::map<std::string, std::string> staged, passedOrigins;  // by StagedKey (CXX-001)
-        std::map<std::string, std::vector<std::string>> seenSyslibs, passedSyslibs;  // DSL-018
-        SyslibModules seenModules, passedModules, seenModuleHeaders, passedModuleHeaders;  // PKGCONFIG-002, in dependency order
-        std::vector<ExportedEnv> seenEnv, passedEnv;  // DSL-016, in dependency order
-        // Without a private dependency, it passes up the transitive
-        // artifacts it sees: the same merge, made once and shared.
-        const bool anyPrivate = std::any_of(resolved.begin(), resolved.end(), [](const Dep& d) { return d.private_; });
-        for (const auto& d : resolved) {
-            const Instance* evaluated = nullptr;
-            {
-                std::lock_guard lock(mu_);
-                auto st = waitSettledLocked(d.name);
-                if (st == Instance::State::failed) return std::format("the dependency \"{}\" of \"{}\" failed", d.name, name);
+        // What its dependencies' evaluation is waited for, in the order of
+        // its requires entries; a task instance that requires it back isn't
+        // waited for (ENGINE-019).
+        const std::size_t entries = resolved.size();
+        std::vector<const Instance*> evaluatedDeps(entries, nullptr);
+        std::shared_ptr<Group> group;
+        {
+            std::lock_guard lock(mu_);
+            for (std::size_t k = 0; k < entries; ++k) {
+                auto [st, grouped] = waitSettledOrGroupedLocked(resolved[k].name, name);
+                if (grouped) continue;
+                if (st == Instance::State::failed) return std::format("the dependency \"{}\" of \"{}\" failed", resolved[k].name, name);
                 // The build stopped because of another job's error, which
                 // is the one to report.
                 if (st != Instance::State::evaluated) return std::nullopt;
-                evaluated = &instances_.at(d.name);
+                // An evaluated instance's artifacts don't change any more, and
+                // instances_ keeps it where it is: they are read, and merged,
+                // without holding the session's mutex, so that instances merge
+                // their dependencies' artifacts in parallel.
+                evaluatedDeps[k] = &instances_.at(resolved[k].name);
             }
-            // An evaluated instance's artifacts don't change any more, and
-            // instances_ keeps it where it is: they are read, and merged,
-            // without holding the session's mutex, so that instances merge
-            // their dependencies' artifacts in parallel.
-            const Instance& dep = *evaluated;
-            // Its session artifacts, which no expression reads (ENGINE-016
-            // rule 3).
-            for (const auto& [art, _] : dep.session) sessionDeps.emplace(art, dep.info.task);
-            // Its transitive artifacts with those it passes up, its own first
-            // (visible holds both); then its others.
-            merge(depArtifacts, dep.visible, Which::transitive);
-            merge(depArtifacts, dep.exports, Which::other);
-            if (anyPrivate && !d.private_) merge(passedUp, dep.visible, Which::transitive);
-            // Without a private dependency, what it passes up is what it
-            // stages: the same map, shared below, not a copy. A key staged
-            // already, as most are through diamonds, keeps its file, and
-            // its own files come before those it passes up: its two maps
-            // merged in key order, so that each is added from where the
-            // previous one was rather than searched for.
-            SortedAdder toStaged(staged);
-            std::optional<SortedAdder> toPassed;
-            if (anyPrivate && !d.private_) toPassed.emplace(passedOrigins);
-            auto stage = [&](const std::string& k, const std::string& v) {
-                toStaged.Add(k, v);
-                if (toPassed) toPassed->Add(k, v);
-            };
-            {
-                auto a = dep.own_origins.begin(), ae = dep.own_origins.end();
-                auto b = dep.passed_origins.begin(), be = dep.passed_origins.end();
-                while (a != ae || b != be) {
-                    const int c = a == ae ? 1 : b == be ? -1 : a->first.compare(b->first);
-                    if (c <= 0) {
-                        stage(a->first, a->second);
-                        ++a;
-                        if (c == 0) ++b;
-                    } else {
-                        stage(b->first, b->second);
-                        ++b;
-                    }
+            if (auto g = groupOf_.find(name); g != groupOf_.end()) {
+                // With task instances that require it back: once each of
+                // them has its other dependencies evaluated, so that no
+                // further one can join them.
+                g->second->ready.insert(name);
+                grouped_.Broadcast();
+                for (;;) {
+                    group = groupOf_.at(name);
+                    if (stopped_) return std::nullopt;
+                    if (group->failed) return groupFailed(*group->failed, name);
+                    if (group->ready.size() == group->members.size()) break;
+                    grouped_.Wait();
                 }
             }
-            for (const auto& [k, v] : dep.syslibs) {
-                seenSyslibs.emplace(k, v);
-                if (!d.private_) passedSyslibs.emplace(k, v);
-            }
-            for (const auto& [k, v] : dep.syslib_modules) {
-                AddSyslibModule(seenModules, k, v);
-                if (!d.private_) AddSyslibModule(passedModules, k, v);
-            }
-            for (const auto& [k, v] : dep.syslib_module_headers) {
-                AddSyslibModule(seenModuleHeaders, k, v);
-                if (!d.private_) AddSyslibModule(passedModuleHeaders, k, v);
-            }
-            for (const auto& x : dep.env) {
-                auto same = [&](const ExportedEnv& y) { return y.instance == x.instance && y.name == x.name && y.op == x.op; };
-                if (std::none_of(seenEnv.begin(), seenEnv.end(), same)) seenEnv.push_back(x);
-                if (!d.private_ && std::none_of(passedEnv.begin(), passedEnv.end(), same)) passedEnv.push_back(x);
+        }
+        // What an evaluation of the task finds, kept for its jobs: one
+        // evaluation, or with task instances that require it back, the
+        // last of the rounds (ENGINE-019).
+        const std::set<std::string> requiresReads = reads;
+        std::optional<dsl::TaskEvaluation> evaluation;
+        std::map<std::string, std::string> sessionDeps;  // ENGINE-016: artifact -> its task
+        std::map<std::string, std::vector<std::string>> seenSyslibs;  // DSL-018
+        SyslibModules seenModules, seenModuleHeaders;  // PKGCONFIG-002, in dependency order
+        std::vector<ExportedEnv> seenEnv;  // DSL-016, in dependency order
+        SharedMap<std::string, std::string> stagedShared;
+        dsl::DirectDeps direct;
+        dsl::DirectReads directReads;
+        std::map<std::string, std::string> directInstance;  // a direct dependency as the task names it -> its task instance
+        std::optional<TaskToolchain> taskToolchain;
+        std::shared_ptr<const Own> own;
+        auto round = [&](GroupInputs* gin) -> RoundEnd {
+        reads = requiresReads;
+        Merged mg;
+        // Without a private dependency, it passes up the transitive
+        // artifacts it sees: the same merge, made once and shared.
+        const bool anyPrivate = std::any_of(resolved.begin(), resolved.begin() + entries, [](const Dep& d) { return d.private_; });
+        for (std::size_t k = 0; k < entries; ++k) {
+            if (evaluatedDeps[k]) {
+                mergeDep(mg, *evaluatedDeps[k], resolved[k].private_, anyPrivate);
+            } else {
+                mergeDep(mg, *groupView(*gin, resolved[k].name, {name}), resolved[k].private_, anyPrivate);
             }
         }
+        auto& depArtifacts = mg.depArtifacts;
+        auto& passedUp = mg.passedUp;
+        auto& staged = mg.staged;
+        auto& passedOrigins = mg.passedOrigins;
+        auto& passedSyslibs = mg.passedSyslibs;
+        auto& passedModules = mg.passedModules;
+        auto& passedModuleHeaders = mg.passedModuleHeaders;
+        auto& passedEnv = mg.passedEnv;
+        sessionDeps = std::move(mg.sessionDeps);
+        seenSyslibs = std::move(mg.seenSyslibs);
+        seenModules = std::move(mg.seenModules);
+        seenModuleHeaders = std::move(mg.seenModuleHeaders);
+        seenEnv = std::move(mg.seenEnv);
         dedupe(depArtifacts);
         if (!anyPrivate) {
             for (const auto& [art, fields] : depArtifacts) {
@@ -8070,13 +8569,15 @@ private:
         // staged, rather than a copy each; the task instance passes the same
         // map up when it passes everything up (no private dependency adds
         // to it).
-        SharedMap<std::string, std::string> stagedShared(std::move(staged));
+        stagedShared = SharedMap<std::string, std::string>(std::move(staged));
         SharedMap<std::string, std::string> passedShared =
             !anyPrivate || (passedOrigins.size() == stagedShared.size() && passedOrigins == stagedShared.Map()) ? stagedShared
                                                                                                                 : SharedMap(std::move(passedOrigins));
         // Its direct dependencies' own artifacts, which its body reads by
         // task name (DSL-009).
-        dsl::DirectDeps direct;
+        direct = dsl::DirectDeps{};
+        directReads = dsl::DirectReads{};
+        directInstance.clear();
         direct.task = def.name;
         direct.task_exists = [this, ws](const std::string& n) { return resolveTask(ws, n).has_value(); };  // DSL-030
         {
@@ -8092,19 +8593,30 @@ private:
                     continue;
                 }
                 direct.entries.emplace(d.task, std::pair{d.file, d.pos});
-                direct.artifacts.emplace(d.task, toValue(instances_.at(resolved[k].name).exports));
+                directInstance.emplace(d.task, resolved[k].name);
+                if (evaluatedDeps[k]) {
+                    direct.artifacts.emplace(d.task, toValue(evaluatedDeps[k]->exports));
+                } else if (auto o = gin->prev.find(resolved[k].name); o != gin->prev.end() && o->second->ok) {
+                    direct.artifacts.emplace(d.task, toValue(o->second->exports));
+                } else {
+                    // One that requires it back and isn't evaluated yet: its
+                    // artifacts read as empty in this round (ENGINE-019).
+                    direct.artifacts.emplace(d.task, toValue({}));
+                    directReads.pending.insert(d.task);
+                }
             }
         }
         ectx.direct = &direct;
+        ectx.direct_reads = gin ? &directReads : nullptr;
         ectx.session_deps = &sessionDeps;  // ENGINE-016
         // Its toolchain, from a task (DSL-016), whose exported environment
         // reaches every job of the configuration, before its dependencies'.
-        std::optional<TaskToolchain> taskToolchain;
+        taskToolchain.reset();
         if (const dsl::Toolchain* t = cfg.CxxToolchain(); t && !t->task.empty()) {
             auto tt = toolchainFromTask(ctx, cfg, t->task, self);
             if (auto* e = std::get_if<std::string>(&tt)) {
-                if (e->empty()) return std::nullopt;  // the build stopped, for another job's error
-                return *e;
+                if (e->empty()) return RoundEnd{true, std::nullopt};  // the build stopped, for another job's error
+                return RoundEnd{true, *e};
             }
             taskToolchain = std::get<TaskToolchain>(tt);
             std::vector<ExportedEnv> first = taskToolchain->env;
@@ -8119,8 +8631,8 @@ private:
         if (cfg.root) {
             auto ri = rootImage(ctx, cfg, self);
             if (auto* e = std::get_if<std::string>(&ri)) {
-                if (e->empty()) return std::nullopt;  // the build stopped, for another job's error
-                return std::format("{}: {}", name, *e);
+                if (e->empty()) return RoundEnd{true, std::nullopt};  // the build stopped, for another job's error
+                return RoundEnd{true, std::format("{}: {}", name, *e)};
             }
             std::lock_guard lock(mu_);
             instances_.at(name).image_root = std::get<RootImage>(ri);
@@ -8140,7 +8652,7 @@ private:
                 const auto& y = seenEnv[b];
                 if (x.op != "=" || y.op != "=" || x.name != y.name || x.instance == y.instance) continue;
                 if (x.values.at(0).String() == y.values.at(0).String()) continue;
-                return std::format("{}: the variable {} is set to different values by \"{}\" and \"{}\"", name, x.name, x.instance, y.instance);
+                return RoundEnd{true, std::format("{}: the variable {} is set to different values by \"{}\" and \"{}\"", name, x.name, x.instance, y.instance)};
             }
         }
 
@@ -8153,8 +8665,9 @@ private:
             // whose jolt.workspace holds its config block (DSL-027).
             dsl::ConfigPresets{[this](const std::string& n) { return waitFor(presets_, std::string(), n); },
                                [this](const std::string& a) { return declaredAnywhere(a); }});
-        if (auto* e = std::get_if<dsl::Error>(&eval)) return e->String();
-        auto& te = std::get<dsl::TaskEvaluation>(eval);
+        if (auto* e = std::get_if<dsl::Error>(&eval)) return RoundEnd{true, e->String()};
+        evaluation = std::move(std::get<dsl::TaskEvaluation>(eval));
+        auto& te = *evaluation;
         // Its python jobs and pytest's run the configuration's python
         // toolchain, and its environment if it sets packages (PYTHON-001,
         // PYTHON-002).
@@ -8162,24 +8675,24 @@ private:
         if (const dsl::Toolchain* py = cfg.PythonToolchain(); py && !py->task.empty() && usesPython(te)) {
             auto found = pythonFromTask(ctx, cfg, *py, self);
             if (auto* e = std::get_if<std::string>(&found)) {
-                if (e->empty()) return std::nullopt;  // the build stopped, for another job's error
-                return std::format("{}: {}", name, *e);
+                if (e->empty()) return RoundEnd{true, std::nullopt};  // the build stopped, for another job's error
+                return RoundEnd{true, std::format("{}: {}", name, *e)};
             }
             pythonInterpreter = std::get<std::pair<dsl::Value, dsl::Value>>(found);
         }
-        if (auto e = usePythonToolchain(name, def, cfg, te, pythonInterpreter)) return *e;
+        if (auto e = usePythonToolchain(name, def, cfg, te, pythonInterpreter)) return RoundEnd{true, *e};
         // Its jobs that use perl use the configuration's perl toolchain, or
         // the builtin perl, and its library if it sets modules (PERL-001).
         std::optional<std::pair<dsl::Value, dsl::Value>> perlInterpreter;
         if (const dsl::Toolchain* pl = cfg.PerlToolchain(); pl && !pl->task.empty() && !cfg.root && usesPerl(te)) {
             auto found = perlFromTask(ctx, cfg, *pl, self);
             if (auto* e = std::get_if<std::string>(&found)) {
-                if (e->empty()) return std::nullopt;  // the build stopped, for another job's error
-                return std::format("{}: {}", name, *e);
+                if (e->empty()) return RoundEnd{true, std::nullopt};  // the build stopped, for another job's error
+                return RoundEnd{true, std::format("{}: {}", name, *e)};
             }
             perlInterpreter = std::get<std::pair<dsl::Value, dsl::Value>>(found);
         }
-        if (auto e = usePerlToolchain(cfg, te, perlInterpreter)) return std::format("{}: {}", name, *e);
+        if (auto e = usePerlToolchain(cfg, te, perlInterpreter)) return RoundEnd{true, std::format("{}: {}", name, *e)};
         // What tasks that require it see, made before the session's mutex is
         // taken: its own artifacts and those it passes up.
         std::map<std::string, dsl::ArtifactFields> visible;
@@ -8207,6 +8720,10 @@ private:
         {
             std::lock_guard lock(mu_);
             auto& inst = instances_.at(name);
+            // A round before this one may have filled them (ENGINE-019).
+            inst.reads.clear();
+            inst.own_origins.clear();
+            inst.env.clear();
             // Also those of its rules and host programs (DSL-006, DSL-015).
             for (const auto& r : reads) inst.reads.emplace_back(r, cfg.attrs.at(r));
             inst.info.jobs = te.jobs;
@@ -8262,8 +8779,8 @@ private:
                     if (!te.env_exports.empty()) {
                         auto [it, added] = outputJob.emplace(o, j.id);
                         if (!added) {
-                            return std::format("{}: the jobs \"{}\" and \"{}\" both output \"{}\", which ${{root}} can hold only once", name,
-                                               it->second, j.id, o);
+                            return RoundEnd{true, std::format("{}: the jobs \"{}\" and \"{}\" both output \"{}\", which ${{root}} can hold only once",
+                                                              name, it->second, j.id, o)};
                         }
                     }
                     outputs.push_back(dsl::Value::Generated(j.id, o));
@@ -8272,8 +8789,26 @@ private:
             for (const auto& x : te.env_exports) {
                 inst.env.push_back(ExportedEnv{x.name, x.op, x.values, name, base + "/env", outputs});
             }
+            if (gin) {
+                auto o = std::make_shared<Own>();
+                o->ok = true;
+                o->exports = te.exports;
+                o->session = te.session;
+                o->own_origins = inst.own_origins;
+                o->env = inst.env;
+                own = std::move(o);
+            }
             for (const auto& x : passedEnv) inst.env.push_back(x);
         }
+        return RoundEnd{};
+        };
+        if (!group) {
+            RoundEnd end = round(nullptr);
+            if (end.done) return end.err;
+        } else if (auto end = evaluateGrouped(*group, name, round, own, directReads, directInstance)) {
+            return *end;
+        }
+        auto& te = *evaluation;
         // The programs its googletest jobs run, each with the rest of the bin
         // artifact of the task it requires that has it (CXX-007).
         std::map<std::string, ToolFiles> programs;  // by job id
@@ -8302,7 +8837,7 @@ private:
         std::map<std::string, ToolFiles> tools;
         std::map<std::string, std::pair<dsl::ToolRef, std::string>> toolRefs;  // the tool line and the tool's instance
         for (const auto& t : te.tools) {
-            if (auto e = resolveDep(t.dep)) return e;
+            if (auto e = resolveDep(t.dep, /*entry=*/false)) return e;
             std::string inst = resolved.back().name;
             std::lock_guard lock(mu_);
             {
@@ -8362,6 +8897,17 @@ private:
         if (opts_.run_jobs) declarePerlEnv(name, cfg, te);    // PERL-001
         if (opts_.run_jobs) declareJobs(name, def, params, cfg, te, reads, tools, programs, stagedShared, seenSyslibs, seenModules, seenModuleHeaders,
                                         taskToolchain, seenEnv);
+        if (group) {
+            // With task instances that require it back: once the jobs of
+            // each are declared, since theirs read each other's outputs;
+            // and not when they read them in a cycle (ENGINE-019 rule 10).
+            std::lock_guard lock(mu_);
+            if (auto end = groupStepLocked(*group, name, "declared")) return *end;
+            if (auto cycle = jobCycleLocked(*group)) {
+                if (name != *group->members.begin()) return afterGroupFailureLocked(*group, name);
+                return *cycle;
+            }
+        }
         {
             // Evaluated, and its jobs are declared, so tasks that read its
             // artifacts can need them.

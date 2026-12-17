@@ -565,6 +565,26 @@ requirements:
         ref: tests/acceptance/session_test.cpp#SessionTest.DSL007
       - kind: unit
         ref: tests/dsl/parser_test.cpp#DSL007
+  # ENGINE-019: task instances that require each other are evaluated
+  # together, in rounds, until their own artifacts no longer change
+  # (evaluateGrouped in session.cpp). Not covered: a cycle of values that
+  # passes through a task-scope value or a rule's deps.<artifact> read
+  # rather than a <task>.<artifact>.<field> read in an export block is not
+  # named as rule 11's error (it settles on the values, or fails as values
+  # that keep changing); rule 13's bill of materials (SBOM-001 not started).
+  - id: ENGINE-019
+    implementation:
+      - src/engine/session.cpp
+      - src/dsl/eval.hpp
+      - src/dsl/eval.cpp
+      - src/dsl/rules.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/cyclic_requires_test.cpp#CyclicRequiresTest.ENGINE019
+      - kind: unit
+        ref: tests/dsl/exports_test.cpp#ENGINE019
+      - kind: integration
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.ENGINE019_TwoLibrariesThatRequireEachOtherBuildOnWorkers
   - id: ENGINE-002
     implementation:
       - src/engine/session.hpp

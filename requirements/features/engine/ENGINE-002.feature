@@ -101,11 +101,14 @@ Feature: Instantiate the requested tasks and their dependencies
     And exactly one job that instantiates "app@linux-amd64-gcc"
 
   @ENGINE-002-S11
-  Scenario: A dependency cycle is an error naming the cycle
+  Scenario: Task instances that require each other are each instantiated once
     Given the task "lib" has requires = [app]
     When the user runs "jolt build app" in "ws"
-    Then the build fails
-    And the error names the cycle "app@linux-amd64-gcc", "lib@linux-amd64-gcc", "app@linux-amd64-gcc"
+    Then the build succeeds
+    And the build has exactly these task instances:
+      | task instance       |
+      | app@linux-amd64-gcc |
+      | lib@linux-amd64-gcc |
 
   @ENGINE-002-S12
   Scenario: A dependent task's jobs don't wait for its dependency's jobs to run
@@ -133,16 +136,18 @@ Feature: Instantiate the requested tasks and their dependencies
   @ENGINE-002-S14
   Scenario: A printed task instance shows the parameters bound to values other than their default
     Given "ws/app/jolt.build" has requires = [lib { debug = true }]
-    And the task "lib" has requires = [app]
     When the user runs "jolt build app" in "ws"
-    Then the build fails
-    And the error names the cycle "app@linux-amd64-gcc", "lib:debug=true@linux-amd64-gcc", "app@linux-amd64-gcc"
+    Then the build has exactly these task instances:
+      | task instance                 |
+      | app@linux-amd64-gcc           |
+      | lib:debug=true@linux-amd64-gcc |
 
   @ENGINE-002-S15
   Scenario: A printed value that holds a colon is quoted as in a request
     Given the task "lib" also has param tag: string = ""
     And "ws/app/jolt.build" has requires = [lib { tag = "a:b" }]
-    And the task "lib" has requires = [app]
     When the user runs "jolt build app" in "ws"
-    Then the build fails
-    And the error names the cycle "app@linux-amd64-gcc", "lib:tag='a:b'@linux-amd64-gcc", "app@linux-amd64-gcc"
+    Then the build has exactly these task instances:
+      | task instance                  |
+      | app@linux-amd64-gcc            |
+      | lib:tag='a:b'@linux-amd64-gcc  |

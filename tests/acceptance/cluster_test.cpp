@@ -755,6 +755,25 @@ TEST_F(ClusterTest, DIST001_ACxxLibraryAndExecutableWithHeaders) {
     EXPECT_EQ(jolt::ident::Output({Join(ws, ".jolt/out/linux-amd64-gcc/app/bin/app")}).value_or(""), "42\n");
 }
 
+// ENGINE-019: two libraries that require each other build on workers as
+// they do locally: each one's compiles get the other's headers, and the
+// program links both archives.
+TEST_F(ClusterTest, ENGINE019_TwoLibrariesThatRequireEachOtherBuildOnWorkers) {
+    write("build/rules/.keep", "");
+    for (const auto& [name, other] : {std::pair{"a", "b"}, std::pair{"b", "a"}}) {
+        const std::string n = name, o = other;
+        write(n + "/jolt.build", "task " + n + " {\n  use rule.cxx.library\n  requires    = [" + o + "]\n  cxx.sources = [\"" + n +
+                                     ".cpp\"]\n  cxx.headers = [\"include/" + n + ".h\"]\n  export headers { incpaths = [\"include\"] }\n}\n");
+        write(n + "/include/" + n + ".h", "#pragma once\nint " + n + "_own();\nint " + n + "_both();\n");
+        write(n + "/" + n + ".cpp", "#include \"a.h\"\n#include \"b.h\"\nint " + n + "_own() { return " + (n == "a" ? "40" : "2") + "; }\nint " + n +
+                                        "_both() { return " + n + "_own() + " + o + "_own(); }\n");
+    }
+    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [a]\n  cxx.sources = [\"main.cpp\"]\n}\n");
+    write("app/main.cpp", "#include <cstdio>\n#include \"a.h\"\n#include \"b.h\"\nint main() { std::printf(\"%d %d\\n\", a_both(), b_both()); }\n");
+    compare({"app"}, 2);
+    EXPECT_EQ(jolt::ident::Output({Join(ws, ".jolt/out/linux-amd64-gcc/app/bin/app")}).value_or(""), "42 42\n");
+}
+
 TEST_F(ClusterTest, IDENT002_AGeneratedHeaderOfADependency) {
     write("build/rules/gen.rules", R"(host jolttest
 

@@ -15,7 +15,7 @@ app/jolt.build:3:1: not in canonical format: run "jolt fmt"
 They also name the values involved: the expected and actual types of a
 type error; the allowed values of a parameter; the keys a map has; the
 artifacts or fields a dependency has; both places of a duplicate
-definition; every task instance of a dependency cycle. Errors about a
+definition; every job and artifact of a dependency cycle. Errors about a
 value never print a credential, such as an `Authorization` header.
 
 Syntax errors of every recipe parsed so far are reported together. An

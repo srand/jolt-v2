@@ -96,6 +96,23 @@ struct DirectDeps {
     std::function<bool(const std::string&)> task_exists;
 };
 
+// The reads of direct dependencies' artifacts that the export blocks of a
+// task make, and the direct dependencies that aren't evaluated yet because
+// they require the task back (ENGINE-019): a field of one of those reads as
+// an empty list until it is.
+struct DirectReads {
+    struct Read {
+        std::string from;      // the artifact whose export block reads
+        std::string task;      // the direct dependency, as the task names it
+        std::string artifact;  // its artifact
+        std::string file;
+        Pos pos;
+    };
+    std::set<std::string> pending;  // direct dependencies, as the task names them
+    std::string artifact;           // the artifact whose export block is evaluated, if one is
+    std::vector<Read> reads;
+};
+
 // Where an expression is evaluated: the file it is written in, relative to
 // the workspace root, and the workspace root on disk, which glob reads.
 struct EvalContext {
@@ -125,6 +142,9 @@ struct EvalContext {
     std::function<std::optional<Value>(const std::string&, const std::vector<Value>&, Pos)> functions;
     // In a task body (not in a rule), its direct dependencies (DSL-009).
     const DirectDeps* direct = nullptr;
+    // Where reads of them are recorded when the task is one of several that
+    // require each other (ENGINE-019).
+    DirectReads* direct_reads = nullptr;
     // The directory relative paths and glob patterns resolve against, when
     // it isn't the file's: a builtin rule file has none, so its paths are
     // relative to the recipe directory of the task that uses the rule

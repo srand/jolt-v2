@@ -433,6 +433,12 @@ private:
             if (it == dd->artifacts.end()) continue;
             std::size_t rest = parts.size() - n;
             if (rest > 2) return std::nullopt;
+            if (DirectReads* dr = ctx_.direct_reads; dr && rest >= 1) {
+                if (!dr->artifact.empty()) dr->reads.push_back(DirectReads::Read{dr->artifact, name, parts[n], ctx_.file, e.pos});
+                // Not evaluated yet, as it requires this task back: read
+                // again once it is (ENGINE-019).
+                if (dr->pending.contains(name)) return Value::List({});
+            }
             Value v = it->second;
             if (rest >= 1) {
                 const std::string& art = parts[n];

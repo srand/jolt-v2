@@ -3289,6 +3289,18 @@ private:
                              name, what(k.session), k.file, k.pos.line, what(s.session), name));
         }
         if (s.session) ownSession_.insert(name);
+        // The artifact that the block's reads of direct dependencies are
+        // recorded for (ENGINE-019).
+        struct Reading {
+            DirectReads* dr;
+            std::string before;
+            Reading(DirectReads* d, const std::string& n) : dr(d) {
+                if (dr) before = std::exchange(dr->artifact, n);
+            }
+            ~Reading() {
+                if (dr) dr->artifact = before;
+            }
+        } reading(ctx_.direct_reads, name);
         exportFields(name, s, s.body->stmts, outer, file, dir, from_task, run);
     }
 

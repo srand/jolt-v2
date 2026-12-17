@@ -1,0 +1,54 @@
+{
+  "id": "ENGINE-019",
+  "title": "Let tasks require each other when their jobs and artifacts form no cycle",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "A developer whose components use each other, such as two C++ libraries that include each other's headers, lists each in the other's requires and builds them, because a requires entry only says whose artifacts a task's jobs may read. What must be free of cycles is the graph of jobs and the artifacts they read and produce, not the graph of tasks.",
+  "preconditions": [
+    "Two or more task instances require each other, directly or through other task instances (DSL-007)."
+  ],
+  "rules": [
+    "This requirement holds for every task, whatever rules it uses or none: C and C++ libraries are only its example. What decides whether tasks that require each other build is which artifacts their rules' jobs read (rules 10 and 11), for the builtin rules of every language and for rules a workspace defines.",
+    "Task instances may require each other, directly or through other task instances: requires = [b] in the task a and requires = [a] in the task b is not an error. A requires entry makes no task instance wait for another one: the only dependencies of a build are those between jobs and artifacts, a job on each artifact it reads and an artifact on the jobs that produce it (DSL-009 rules 8 and 11, ADR-0004). This replaces the error of ENGINE-002 rule 12.",
+    "Each task instance of such a cycle is instantiated once (ENGINE-002 rule 11), whichever of them a request or a requires entry reaches first, and the build's task instances are those reachable from the build requests, each once.",
+    "A task instance is never among its own dependencies: deps.<artifact>.<field> (DSL-009 rule 6) and everything else collected over a task instance's dependencies, such as the exported environment (DSL-016), system libraries (DSL-018) and pkg-config modules (PKGCONFIG-002), leaves out a requires entry that leads back to the task instance whose dependencies are collected. Its own artifacts are exports.<artifact> (DSL-009 rule 3), as before. A requires entry of a task instance that names that same task instance, requires = [a] in a with the same parameters and configuration, is an evaluation error naming the task instance and the location of the entry, since it can only be a mistake; an entry that names the task with other parameters or another configuration is another task instance (DSL-004) and no error.",
+    "Dependency order (DSL-009 rule 6) of a task instance whose dependencies hold a cycle is the dependency order of the same requires entries without each entry that leads back to a task instance already on the path of requires entries from the collecting task instance to that entry. Every other task instance of the cycle is collected once, where that order first reaches it. Transitive artifacts (DSL-009 rule 7) pass through the remaining entries as before, and not through a private one (DSL-007 rule 4). So with a requiring b and b requiring a, a task app with requires = [a] sees the artifacts of a and then of b, a sees those of b, and b those of a.",
+    "A job waits only for the artifacts it reads, in a cycle of task instances as elsewhere (DSL-009 rule 8): with two rule.cxx.library tasks a and b that require each other, the compiles of a wait for the headers artifact of b and the compiles of b for the headers artifact of a (CXX-002 rule 6), neither waits for an object or the archive of the other, and both tasks' compiles run in the same build.",
+    "A job is needed as ENGINE-004 rule 2 says, whatever requires what: with a and b as in rule 6, jolt build a compiles and archives a and runs no compile and no archive job of b.",
+    "A task that links static libraries that require each other links the archive of each once, in the dependency order of rule 5 (CXX-003 rule 3). With gcc and clang except on macOS they are inside the link group of CXX-004 rule 14, and on macOS and with msvc the linker resolves archives in any order, so the symbols they need of each other resolve.",
+    "A requested task instance that uses no rule passes the request on to the task instances it requires directly (ENGINE-004 rule 1), each once: with task x { requires = [y] } and task y { requires = [x] }, jolt build x succeeds and runs no command.",
+    "A cycle of jobs and artifacts fails the build (ENGINE-INV-001): a job that reads an artifact which a job produces that reads, directly or through further jobs and artifacts, an artifact the first job produces. The error says that it is a dependency cycle and names each job of the cycle, as the build shows it with its task instance (ENGINE-006, ENGINE-002 rule 14), and after each job the artifact of it that the next one reads, in order, ending with the first job again. No job of the cycle runs. Two rule.cxx.library tasks with cxx.shared = true that require each other are such a cycle, since each one's cxx.link reads the other's shared artifact (CXX-002 rule 8).",
+    "A cycle of values is detected per named artifact, not per field: a named artifact whose field values read, directly or through other artifacts, a field of the same artifact is an evaluation error naming each artifact of the cycle with its task instance, in order, and the location of an export block or statement that reads the next one: for example export headers { defines += b.headers.defines } in a, with export headers { defines += a.headers.defines } in b (DSL-009 rule 9). An artifact whose fields read nothing of the cycle is read by every task instance of it without error.",
+    "The limit of ENGINE-002 rule 13 counts the task instances on a path of requires entries, each once: a cycle doesn't reach it, and a chain of 1000 different task instances still does.",
+    "A task instance printed where a build's task instances and dependencies are listed is listed once: jolt inspect (ENGINE-009) shows a task instance's direct dependencies, which may include one that requires it back; a compilation database (IDE-002 rule 3) and the closure of a bill of materials (SBOM-001 rule 2) hold each task instance of a cycle once."
+  ],
+  "invariants": [
+    "ENGINE-INV-001"
+  ],
+  "scenarios": [
+    "ENGINE-019-S01",
+    "ENGINE-019-S02",
+    "ENGINE-019-S03",
+    "ENGINE-019-S04",
+    "ENGINE-019-S05",
+    "ENGINE-019-S06",
+    "ENGINE-019-S07",
+    "ENGINE-019-S08",
+    "ENGINE-019-S09"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0004",
+    "ADR-0007"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "integration"
+    ],
+    "notes": "Requested 2026-12-17: support cyclic requires, for example two C++ libraries that depend on each other and only need each other's headers artifact; there should only be dependencies between jobs and artifacts (given). Approved 2026-12-17 with the recommended answers: a task instance that requires itself is an error; a task instance is never in its own deps; cycles of values are per artifact; two shared libraries that require each other fail as a cycle of link jobs, and linking them is left to a separate requirement. The requirement is generic, not for C and C++ only (rule 1). It amends: ENGINE-002 rule 12 (the cycle error becomes a reference to this requirement) and its scenarios S11 (a cycle of tasks now builds), S14 and S15 (which show a printed task instance through the cycle error and need another error to show it, such as the chain limit of rule 13); DSL-009 rule 6 (dependency order with a cycle, rules 4 and 5); ENGINE-004 rule 1 (rule 9); ADR-0004's consequence on cycles (unchanged in substance: jobs); docs/guide."
+  },
+  "open_questions": []
+}

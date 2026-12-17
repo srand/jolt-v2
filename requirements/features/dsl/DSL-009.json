@@ -14,7 +14,7 @@
     "A task's export blocks for an artifact are applied right after the export block of the rule that defines it, so that the rule's later statements see them. A rule reads its own task's artifacts as exports.<artifact>.<field>.",
     "A task's export block can read the results of the task's use lines (DSL-008), as it reads any value of the task body: export headers { incpaths += proto.incpaths } adds what the rule of the result proto provided as incpaths. Because the export block is applied right after the export block of the rule that defines the artifact, a result whose use line comes after that rule's use line can't be read there: it is the read-before-use error of DSL-008, naming the result, the export block and the result's use line.",
     "Each named artifact is published by the jobs that produce it, under their fingerprints, and is cached separately from the task's other artifacts.",
-    "Rules read the artifacts of a task's dependencies as deps.<artifact>.<field>, collected over all of the task's requires entries in dependency order.",
+    "Rules read the artifacts of a task's dependencies as deps.<artifact>.<field>, collected over all of the task's requires entries in dependency order. When task instances require each other, a task instance is never among its own dependencies and each other one is collected once (ENGINE-019 rules 4 and 5).",
     "headers, archive, proto (PROTO-001), flatbuffers (FLATBUF-001) and cmake (CMAKE-001) artifacts are transitive: a task sees those of its dependencies' dependencies too, except through a private dependency.",
     "A requires edge makes a task's jobs wait only for the dependency artifacts that the rules creating those jobs read.",
     "In a task body, <task>.<artifact>.<field> reads one field of one named artifact of the direct dependency <task>, with the field's declared type, not collected: protobuf_src.download.dir is a path (DOWNLOAD-001). A requires entry that a class or component adds counts as direct (DSL-010). Rules keep reading deps.<artifact>.<field>; a task name in a rule is not a name the rule can read.",
@@ -59,7 +59,8 @@
       "acceptance",
       "unit",
       "integration"
-    ]
+    ],
+    "notes": " Amended 2026-12-17 by ENGINE-019: rule 6, dependency order when task instances require each other."
   },
   "open_questions": []
 }

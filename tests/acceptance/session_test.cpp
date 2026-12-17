@@ -200,14 +200,14 @@ TEST_F(SessionTest, ENGINE002_S10_TaskInstanceReachedTwiceIsInstantiatedOnce) {
     EXPECT_EQ(jobsOf(r, "instantiate", "app@linux-amd64-gcc"), 1u);
 }
 
-TEST_F(SessionTest, ENGINE002_S11_DependencyCycleIsAnErrorNamingTheCycle) {
+TEST_F(SessionTest, ENGINE002_S11_TaskInstancesThatRequireEachOtherAreEachInstantiatedOnce) {
     write("lib/jolt.build", "task lib {\n  param debug: bool = false\n  requires = [app]\n}\n");
     write("app/jolt.build", "task app {\n  requires = [lib]\n}\n");
     auto r = run({"app"});
-    EXPECT_EQ(r.exit_code, 1);
-    EXPECT_NE(errors(r).find("\"app@linux-amd64-gcc\" -> \"lib@linux-amd64-gcc\" -> \"app@linux-amd64-gcc\""),
-              std::string::npos)
-        << errors(r);
+    EXPECT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(names(r), (V{"app@linux-amd64-gcc", "lib@linux-amd64-gcc"}));
+    EXPECT_EQ(jobsOf(r, "instantiate", "lib@linux-amd64-gcc"), 1u);
+    EXPECT_EQ(jobsOf(r, "instantiate", "app@linux-amd64-gcc"), 1u);
 }
 
 TEST_F(SessionTest, ENGINE002_S13_ChainLongerThan1000InstancesIsAnError) {
@@ -219,20 +219,18 @@ TEST_F(SessionTest, ENGINE002_S13_ChainLongerThan1000InstancesIsAnError) {
 
 TEST_F(SessionTest, ENGINE002_S14_APrintedTaskInstanceShowsTheParametersBoundToValuesOtherThanTheirDefault) {
     write("app/jolt.build", "task app {\n  requires = [lib { debug = true }]\n}\n");
-    write("lib/jolt.build", "task lib {\n  param debug: bool = false\n  requires = [app]\n}\n");
+    write("lib/jolt.build", "task lib {\n  param debug: bool = false\n}\n");
     auto r = run({"app"});
-    EXPECT_EQ(r.exit_code, 1);
-    EXPECT_NE(errors(r).find("\"app@linux-amd64-gcc\" -> \"lib:debug=true@linux-amd64-gcc\" -> \"app@linux-amd64-gcc\""), std::string::npos)
-        << errors(r);
+    EXPECT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(names(r), (V{"app@linux-amd64-gcc", "lib:debug=true@linux-amd64-gcc"}));
 }
 
 TEST_F(SessionTest, ENGINE002_S15_APrintedValueThatHoldsAColonIsQuotedAsInARequest) {
     write("app/jolt.build", "task app {\n  requires = [lib { tag = \"a:b\" }]\n}\n");
-    write("lib/jolt.build", "task lib {\n  param debug: bool = false\n  param tag: string = \"\"\n  requires = [app]\n}\n");
+    write("lib/jolt.build", "task lib {\n  param debug: bool = false\n  param tag: string = \"\"\n}\n");
     auto r = run({"app"});
-    EXPECT_EQ(r.exit_code, 1);
-    EXPECT_NE(errors(r).find("\"app@linux-amd64-gcc\" -> \"lib:tag='a:b'@linux-amd64-gcc\" -> \"app@linux-amd64-gcc\""), std::string::npos)
-        << errors(r);
+    EXPECT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(names(r), (V{"app@linux-amd64-gcc", "lib:tag='a:b'@linux-amd64-gcc"}));
 }
 
 // A value with a space or a quote is quoted too, in double quotes when it

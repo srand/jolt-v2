@@ -224,8 +224,52 @@ as in `default_config = host`, `lib@host` or `use config.host`, and a
 `config host` block is an error.
 
 Requiring a task that doesn't exist is an error naming the task and the
-location of the entry. A task instance that requires itself, directly or
-through others, is an error naming every task instance in the cycle.
+location of the entry.
+
+### Tasks that require each other
+
+Tasks may require each other, directly or through other tasks. A `requires`
+entry only says whose artifacts a task's jobs may read; no task waits for
+another. What a build orders is its jobs: each waits for the artifacts it
+reads and for nothing else.
+
+```
+task a {
+  requires    = [b]
+  cxx.sources = ["a.cpp"]
+  cxx.headers = ["include/a.h"]
+  export headers { incpaths = ["include"] }
+  use rule.cxx.library
+}
+
+task b {
+  requires    = [a]
+  cxx.sources = ["b.cpp"]
+  cxx.headers = ["include/b.h"]
+  export headers { incpaths = ["include"] }
+  use rule.cxx.library
+}
+```
+
+The compiles of `a` read the headers of `b`, and those of `b` the headers
+of `a`; neither waits for the other's objects or archive, and `jolt build a`
+builds nothing of `b`. A task that requires `a` links both archives, each
+once. This holds for every rule, not only the C and C++ ones: what decides
+is which artifacts the rules' jobs read.
+
+- A task never sees its own artifacts through such a cycle: `deps` holds
+  those of the other tasks, each once, and its own are `exports`.
+- A cycle of jobs is an error: two shared libraries that require each
+  other, since the link of each reads the other's library. The error names
+  the jobs and the artifacts between them:
+  `a dependency cycle: the job "a@... cxx.link liba.so" -> the artifact
+  "shared" of "b@..." -> the job "b@... cxx.link libb.so" -> ...`.
+- Artifacts whose export blocks read each other, as
+  `export headers { defines += b.headers.defines }` in `a` with the same of
+  `a` in `b`, are an error naming the artifacts and where they are read.
+- A task that names itself in its own `requires` is an error.
+- A tool, a toolchain task and a root task are built before the tasks that
+  use them: one that requires such a task back is still a dependency cycle.
 
 ## Jobs that run on your machine: local
 
