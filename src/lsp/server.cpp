@@ -610,6 +610,32 @@ Value Server::completion(const std::string& uri, int line, int character) const 
         // their task-scope address (DSL-008).
         addAddresses("");
     }
+    // none where a value of an optional type is expected (DSL-033): the
+    // right side of = for a param or a let of type T?, or its default.
+    if (head.empty() && trimmed.ends_with("=") && !trimmed.ends_with("==") && !trimmed.ends_with("!=") && !trimmed.ends_with("+=")) {
+        std::string lhs = trimmed.substr(0, trimmed.size() - 1);
+        while (!lhs.empty() && lhs.back() == ' ') lhs.pop_back();
+        lhs.erase(0, std::min(lhs.size(), lhs.find_first_not_of(' ')));
+        bool optional = false;
+        if (auto colon = lhs.find(':'); colon != std::string::npos) {
+            // param <name>: T? = and let <name>: T? =
+            optional = lhs.ends_with("?") && (lhs.starts_with("param ") || lhs.starts_with("let "));
+        } else if (lhs.find(' ') == std::string::npos && !lhs.empty()) {
+            const engine::SymbolParam* p = nullptr;
+            if (useRule) {
+                for (const auto& q : useRule->params) {
+                    if (q.name == lhs) p = &q;
+                }
+            }
+            if (!p && task) {
+                for (const auto* q : usedParams(ys->second, *task)) {
+                    if ((q->address.empty() ? q->name : q->address) == lhs) p = q;
+                }
+            }
+            optional = p && p->type.ends_with("?");
+        }
+        if (optional) add("none", kindKeyword, start, "no value");
+    }
     // The locals visible where an expression may stand, as on the right
     // side of a statement (DSL-029).
     if (!afterUse && !afterUseFinal && head.empty() && !trimmed.empty() && !inInherit && !trimmed.ends_with("@") && !afterTaskColon(trimmed) &&

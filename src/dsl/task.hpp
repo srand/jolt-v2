@@ -237,6 +237,10 @@ struct Binding {
     // Where the value of a binding in requires starts, for an error about
     // the value itself, as one outside the allowed values (DSL-004 rule 7).
     std::optional<Pos> value_pos{};
+    // A command-line value that is an unquoted none: the literal none for a
+    // param of an optional type, the string none for a string param
+    // (DSL-033).
+    bool none = false;
 };
 
 using BoundParams = std::vector<std::pair<std::string, Value>>;  // in declaration order
@@ -252,7 +256,12 @@ std::variant<BoundParams, Error> BindParams(const TaskDef& t, const std::vector<
 // binds it (DSL-004): of the parameter's type and among its allowed values;
 // otherwise an error message naming the parameter and the type or the
 // allowed values.
-std::variant<Value, std::string> ParamFromText(const TaskDef& t, const ParamDecl& p, const std::string& text);
+// With none, the text is an unquoted none (DSL-033).
+std::variant<Value, std::string> ParamFromText(const TaskDef& t, const ParamDecl& p, const std::string& text, bool none = false);
+
+// The error of an unquoted none on the command line for a param whose type
+// isn't optional nor string, a usage error (DSL-033); nothing otherwise.
+std::optional<std::string> NoneForParam(const TaskDef& t, const ParamDecl& p);
 
 // A parameter's value as a build request writes it (DSL-004): in single
 // quotes, or in double quotes if it holds a single quote, when it holds ",",

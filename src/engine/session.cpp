@@ -533,7 +533,7 @@ public:
                     p.type = dsl::FormatType(st.type);
                     p.per_file = st.per_file;
                     p.doc = docOf(&st);
-                    auto ty = dsl::TypeFromAst(st.type, r.file, st.name, true);
+                    auto ty = dsl::TypeFromAst(st.type, r.file, st.name, true, true);
                     auto* type = std::get_if<dsl::ValueType>(&ty);
                     if (st.allowed) {
                         p.allowed_text = dsl::FormatExpr(*st.allowed);
@@ -646,7 +646,7 @@ public:
             if (!q || q->config || q->output || q->bindings.empty()) {
                 return early(2, std::format("{}: -d takes <task>:<param>=<value>[,<param>=<value>...], as -d lib:debug=true", option));
             }
-            for (const auto& b : q->bindings) defaults_.push_back(DefaultOption{option, q->task, b.name, std::get<std::string>(b.value)});
+            for (const auto& b : q->bindings) defaults_.push_back(DefaultOption{option, q->task, b.name, std::get<std::string>(b.value), b.none});
         }
 
         // jolt.workspace (DSL-011, DSL-005). An error in it, or in an
@@ -1013,6 +1013,9 @@ public:
         // So does an error in a jolt.workspace that is found once every
         // recipe is parsed (DSL-011 rule 10).
         if (workspaceFailed_) res.exit_code = 2;
+        // And an unquoted none in a request for a param that can't be none
+        // (DSL-033).
+        if (noneFailed_) res.exit_code = 2;
         // Interrupted, whatever the state of its jobs (ENGINE-003); its
         // summary is that of a failed build (ENGINE-006).
         if (interrupted()) res.exit_code = 130;
@@ -5020,9 +5023,11 @@ private:
         std::string task;
         std::string param;
         std::string value;
+        bool none = false;  // an unquoted none (DSL-033)
     };
     std::vector<DefaultOption> defaults_;
     std::atomic<bool> defaultsFailed_{false};
+    std::atomic<bool> noneFailed_{false};  // a request binds none to a param that can't be none (DSL-033)
     std::atomic<bool> workspaceFailed_{false};  // a check of jolt.workspace after parsing failed (DSL-011 rule 10)
 
     // The jobs that resolve the build requests, or the request of the task
@@ -5068,7 +5073,7 @@ private:
             const DefaultOption& d = defaults_[k];
             for (std::size_t j = 0; j < k; ++j) {
                 const DefaultOption& o = defaults_[j];
-                if (o.task == d.task && o.param == d.param && o.value != d.value) {
+                if (o.task == d.task && o.param == d.param && (o.value != d.value || o.none != d.none)) {
                     return std::format("{}: the parameter \"{}\" of \"{}\" gets another value from the other option {}", o.option, d.param,
                                        d.task, d.option);
                 }
@@ -5090,7 +5095,7 @@ private:
                 return std::format("{}: the task \"{}\" has no parameter \"{}\"; its parameters are: {}", d.option, d.task, d.param,
                                    list.empty() ? std::string("none") : list);
             }
-            auto v = dsl::ParamFromText(*def, *p, d.value);
+            auto v = dsl::ParamFromText(*def, *p, d.value, d.none);
             if (auto* e = std::get_if<std::string>(&v)) return std::format("{}: {}", d.option, *e);
         }
         return std::nullopt;
@@ -5103,7 +5108,10 @@ private:
         for (const auto& d : defaults_) {
             if (d.task != def.name) continue;
             bool bound = std::any_of(out.begin(), out.end(), [&](const dsl::Binding& b) { return b.name == d.param; });
-            if (!bound) out.push_back(dsl::Binding{d.param, d.value, "", {}});
+            if (!bound) {
+                out.push_back(dsl::Binding{d.param, d.value, "", {}});
+                out.back().none = d.none;
+            }
         }
         return out;
     }
@@ -5138,6 +5146,10 @@ private:
                 return std::format("the task \"{}\" (requested as \"{}\") is abstract: only tasks derived from it can be built", def->name, r.text);
             }
             if (auto e = compose(*def)) return e;
+            if (auto e = noneBindings(*def, r)) {
+                noneFailed_ = true;
+                return e;
+            }
             if (r.config) {
                 auto pin = pinned(*def);
                 if (auto* e = std::get_if<std::string>(&pin)) return *e;
@@ -5171,6 +5183,22 @@ private:
             }
             return std::nullopt;
         }});
+    }
+
+    // The error of an unquoted none the request binds to a param whose type
+    // is neither optional nor string, a usage error (DSL-033).
+    static std::optional<std::string> noneBindings(const dsl::TaskDef& def, const Request& r) {
+        if (std::none_of(r.bindings.begin(), r.bindings.end(), [](const dsl::Binding& b) { return b.none; })) return std::nullopt;
+        auto declared = dsl::DeclaredParams(def);
+        if (!std::holds_alternative<std::vector<dsl::ParamDecl>>(declared)) return std::nullopt;  // reported when bound
+        for (const auto& b : r.bindings) {
+            if (!b.none) continue;
+            for (const auto& p : std::get<std::vector<dsl::ParamDecl>>(declared)) {
+                if (p.name != b.name) continue;
+                if (auto e = dsl::NoneForParam(def, p)) return std::format("{} (requested as \"{}\")", *e, r.text);
+            }
+        }
+        return std::nullopt;
     }
 
     // Whether a task's body has a use rule. line, also in switch cases
@@ -9330,7 +9358,8 @@ std::variant<Request, std::string> ParseRequest(const std::string& s) {
             if (name.empty()) return fail("a parameter's name is missing before \"=\"");
             p = eq + 1;
             std::string value;
-            if (p < s.size() && (s[p] == '\'' || s[p] == '"')) {
+            const bool quoted = p < s.size() && (s[p] == '\'' || s[p] == '"');
+            if (quoted) {
                 // A quoted value, in which ",", ":" and "@" are literal.
                 const char q = s[p];
                 std::size_t close = s.find(q, p + 1);
@@ -9347,7 +9376,10 @@ std::variant<Request, std::string> ParseRequest(const std::string& s) {
                 value = s.substr(p, e - p);
                 p = e;
             }
+            // An unquoted none is the literal none (DSL-033).
+            const bool none = !quoted && value == "none";
             r.bindings.push_back(dsl::Binding{std::move(name), std::move(value), "", {}});
+            r.bindings.back().none = none;
             if (p < s.size() && s[p] == ',') {
                 if (!binds(p + 1)) return fail("parameters are bound as <param>=<value>, separated by \",\"");
                 ++p;

@@ -991,3 +991,17 @@ config linux-amd64-gcc {
     EXPECT_NE(shown.find("      after_failure true\n"), std::string::npos) << shown;
     EXPECT_EQ(shown.find("keep_going   false"), std::string::npos) << shown;
 }
+
+// none (DSL-033) is the JSON null of $defs.value: a task param's default and
+// value, and a rule param's value, validate against the schema.
+TEST_F(InspectTest, DSL033_Contract_NoneIsNullInTheJson) {
+    write("jolt.workspace", "workspace {\n  default_config = linux-amd64-gcc\n  rules          = \"rules\"\n}\n"
+                            "config linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n}\n");
+    write("rules/gen.rules", "rule gen {\n  param header: path? = none\n}\n");
+    write("opt/jolt.build", "task opt {\n  param suffix: string? = none\n  use rule.gen\n}\n");
+    auto [code, text] = cli({"--json", "opt"});
+    ASSERT_EQ(code, 0) << text;
+    EXPECT_EQ(validationErrors(text), "") << text;
+    EXPECT_NE(text.find("\"name\":\"gen.header\",\"value\":null"), std::string::npos) << text;
+    EXPECT_NE(text.find("\"default\":null"), std::string::npos) << text;
+}

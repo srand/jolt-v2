@@ -1221,7 +1221,8 @@ private:
     // its address.
     void checkAllowed(const std::string& name, const std::string& address, const Value& v, const std::vector<Value>& allowed,
                       const std::string& file, Pos pos) const {
-        if (std::find(allowed.begin(), allowed.end(), v) != allowed.end()) return;
+        // none, the value of an optional param without one, isn't one of its values (DSL-033).
+        if (v.IsNone() || std::find(allowed.begin(), allowed.end(), v) != allowed.end()) return;
         std::string list;
         for (const auto& a : allowed) list += (list.empty() ? "" : ", ") + a.String();
         std::string param = address;
@@ -2078,7 +2079,7 @@ private:
         for (const auto& s : def_->stmt->body->stmts) {
             if (s.kind != Stmt::Kind::param || s.name != name) continue;
             if (!s.value) break;
-            auto ty = TypeFromAst(s.type, def_->file, s.name, true);
+            auto ty = TypeFromAst(s.type, def_->file, s.name, true, true);
             if (auto* e = std::get_if<EvalError>(&ty)) throw Fail{*e};
             return eval(*s.value, earlier_ ? *earlier_ : none, def_->file, ownDir(def_->file), std::get<ValueType>(ty));
         }
@@ -2198,7 +2199,7 @@ private:
                 if (s.kind != Stmt::Kind::param) continue;
                 declared.insert(Address(*def, s.name));
                 declaredAddresses_.insert(Address(*def, s.name));
-                auto ty = TypeFromAst(s.type, def->file, s.name, true);  // an error is reported when the rule runs
+                auto ty = TypeFromAst(s.type, def->file, s.name, true, true);  // an error is reported when the rule runs
                 if (auto* t = std::get_if<ValueType>(&ty)) addressTypes_.try_emplace(Address(*def, s.name), *t);
             }
             defs.emplace_back(&u, std::move(def));
@@ -2343,7 +2344,8 @@ private:
         earlier_ = nullptr;
         for (const auto& s : def->stmt->body->stmts) {
             if (s.kind != Stmt::Kind::param) continue;
-            auto ty = TypeFromAst(s.type, def->file, s.name, true);
+            if (ReservedNamePart(s.name)) throw Fail{EvalError{def->file, s.pos, ReservedNameMessage("a param", s.name)}};  // DSL-033
+            auto ty = TypeFromAst(s.type, def->file, s.name, true, true);  // T? too (DSL-033)
             if (auto* e = std::get_if<EvalError>(&ty)) throw Fail{*e};
             types.emplace(s.name, std::get<ValueType>(ty));
         }
@@ -3124,7 +3126,13 @@ private:
                 break;
             }
             case Stmt::Kind::for_each: {
+                if (s.name == "none") fail(file, s.pos, ReservedNameMessage("the variable of a for each", s.name));  // DSL-033
                 Value list = eval(*s.value, scope, file, ownDir(file));
+                if (list.IsNone()) {
+                    fail(file, s.value->pos,
+                         std::format("the value of {} is none, and for each needs a list; test it with != none, as for each x in v != none ? [v] : []",
+                                     FormatExpr(*s.value)));
+                }
                 if (list.kind != Value::Kind::list) fail(file, s.value->pos, std::format("for each needs a list, found {}", list.TypeName()));
                 // Its variable can't hide a local (DSL-029).
                 if (const LetSite* l = scope.Local(s.name)) {
@@ -3479,7 +3487,7 @@ private:
                 for (const auto& n : names) {
                     if (params.contains(n.substr(0, n.find('.')))) unset(std::format("its default in rule.{} reads the param \"{}\"", def->name, n));
                 }
-                auto ty = TypeFromAst(st.type, def->file, st.name, true);
+                auto ty = TypeFromAst(st.type, def->file, st.name, true, true);
                 if (auto* e = std::get_if<EvalError>(&ty)) throw Fail{*e};
                 Scope none;
                 none.Set("deps", deps_);

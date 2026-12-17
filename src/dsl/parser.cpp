@@ -420,6 +420,11 @@ private:
             }
             expect(Tok::gt);
         }
+        // T?: an optional type (DSL-033).
+        if (at(Tok::question) && !peek().newline_before) {
+            next();
+            ty.optional = true;
+        }
         return ty;
     }
 
@@ -602,7 +607,7 @@ private:
     // lib { debug = true }. It doesn't where a block's body follows, as in
     // switch x { ... } and for each p in ps { ... }.
     ExprPtr parseExpr(bool allow_braces) {
-        auto c = parseOr(allow_braces);
+        auto c = parseCoalesce(allow_braces);
         if (at(Tok::question)) {
             Pos p = next().pos;
             auto e = makeExpr(Expr::Kind::conditional, p);
@@ -622,6 +627,18 @@ private:
         e->args.push_back(std::move(l));
         e->args.push_back(std::move(r));
         return e;
+    }
+
+    // x ?? y (DSL-033): looser than ||, tighter than a condition, and
+    // right-associative, so a ?? b ?? c is a ?? (b ?? c).
+    ExprPtr parseCoalesce(bool b) {
+        auto l = parseOr(b);
+        if (at(Tok::coalesce)) {
+            Pos p = next().pos;
+            l = binary("??", std::move(l), parseCoalesce(b));
+            l->op_pos = p;
+        }
+        return l;
     }
 
     ExprPtr parseOr(bool b) {
@@ -766,6 +783,13 @@ private:
             if (t.text == "true" || t.text == "false") {
                 next();
                 auto e = makeExpr(Expr::Kind::boolean, t.pos);
+                e->text = t.text;
+                return e;
+            }
+            // The literal none (DSL-033).
+            if (t.text == "none") {
+                next();
+                auto e = makeExpr(Expr::Kind::none_, t.pos);
                 e->text = t.text;
                 return e;
             }

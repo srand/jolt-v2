@@ -21,6 +21,7 @@ std::string Describe(Tok kind) {
     case Tok::dot: return "\".\"";
     case Tok::colon: return "\":\"";
     case Tok::question: return "\"?\"";
+    case Tok::coalesce: return "\"??\"";
     case Tok::assign: return "\"=\"";
     case Tok::plus_assign: return "\"+=\"";
     case Tok::plus: return "\"+\"";
@@ -275,7 +276,7 @@ private:
         case ',': advance(); t.kind = Tok::comma; return std::nullopt;
         case '.': advance(); t.kind = Tok::dot; return std::nullopt;
         case ':': advance(); t.kind = Tok::colon; return std::nullopt;
-        case '?': advance(); t.kind = Tok::question; return std::nullopt;
+        case '?': two('?', Tok::coalesce, Tok::question); return std::nullopt;
         case '<': advance(); t.kind = Tok::lt; return std::nullopt;
         case '>': advance(); t.kind = Tok::gt; return std::nullopt;
         case '@': advance(); t.kind = Tok::at; return std::nullopt;
@@ -511,13 +512,19 @@ std::optional<std::string> BadNamePart(std::string_view name, bool hyphens) {
         std::string_view part = name.substr(at, dot == std::string_view::npos ? std::string_view::npos : dot - at);
         bool ok = !part.empty() && letter(part[0]);
         for (char c : part) ok = ok && (letter(c) || digit(c) || (hyphens && c == '-'));
-        if (!ok) return std::string(part);
+        // none is a reserved word, the literal none (DSL-033).
+        if (!ok || part == "none") return std::string(part);
         if (dot == std::string_view::npos) return std::nullopt;
         at = dot + 1;
     }
 }
 
 std::string BadNameMessage(std::string_view what, std::string_view name, std::string_view part, bool hyphens) {
+    if (part == "none") {
+        return std::format("the {} name \"{}\" has the part none, a reserved word: none is the literal of no value (DSL-033); give the {} another "
+                           "name",
+                           what, name, what);
+    }
     std::string how = part.empty() ? std::string("has an empty part") : std::format("breaks the naming rule in its part \"{}\"", part);
     return std::format("the {} name \"{}\" {}: a name is parts joined by \".\", each starting with a letter or _ and holding only letters, "
                        "digits{}",

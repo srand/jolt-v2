@@ -438,9 +438,12 @@ private:
     }
 
     std::string fixed(const Stmt& s, const std::string& cfg, const std::string& attr, const std::vector<std::string>& known) const {
-        auto r = Evaluate(*s.value, Scope(), ctx_, ValueType::Of(ValueType::Kind::string));
+        // os = none is os = "none", a bare-metal configuration (DSL-033).
+        const ValueType t = attr == "os" ? ValueType::Optional(ValueType::Of(ValueType::Kind::string)) : ValueType::Of(ValueType::Kind::string);
+        auto r = Evaluate(*s.value, Scope(), ctx_, t);
         if (auto* e = std::get_if<EvalError>(&r)) throw Fail{*e};
         Value v = std::get<Value>(r);
+        if (v.IsNone()) v = Value::String("none");
         std::string val = v.Plain();
         if (!v.IsPlainString() || std::find(known.begin(), known.end(), val) == known.end()) {
             fail(s.value->pos, std::format("the configuration \"{}\" has {} = \"{}\"; {} is one of {}", cfg, attr, val, attr,

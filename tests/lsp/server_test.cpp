@@ -1047,3 +1047,79 @@ TEST(IDE001, DSL032_GoToTheDefinitionOfABuiltinPresetOpensItReadOnly) {
     EXPECT_EQ(std::string(ours[0]["result"]["uri"].AsString()), uri);
     EXPECT_EQ(ours[0]["result"]["range"]["start"]["line"].AsNumber(), 1);
 }
+
+// ---- optional values (DSL-033 rule 10)
+
+namespace {
+
+const char* optionalRules = "rule gen {\n  param header: path? = none\n  param name: string = \"x\"\n}\n";
+const char* optionalText = "task lib {\n  use rule.gen\n  let s: string? = none\n  gen.header = \"h\"\n}\n";
+
+}  // namespace
+
+TEST(IDE001, DSL033_NoneIsCompletedWhereAnOptionalValueIsExpected) {
+    Workspace ws;
+    writeFile(filepath::Join(ws.root, "rules", "gen.rules").str(), optionalRules);
+    writeFile(filepath::Join(ws.root, "lib", "jolt.build").str(), optionalText);
+    jolt::lsp::Server s;
+    std::string uri = ws.uri("lib/jolt.build");
+    s.Handle(open(uri, optionalText));
+    s.Handle(change(uri, "task lib {\n  use rule.gen\n  gen.header = n\n}\n"));
+    auto out = s.Handle(at("textDocument/completion", 40, uri, 2, 16));
+    ASSERT_EQ(out.size(), 1u);
+    auto ls = labels(out[0]["result"]);
+    EXPECT_NE(std::find(ls.begin(), ls.end(), "none"), ls.end()) << ::testing::PrintToString(ls);
+    // Not for a string param.
+    s.Handle(change(uri, "task lib {\n  use rule.gen\n  gen.name = n\n}\n"));
+    auto str = s.Handle(at("textDocument/completion", 41, uri, 2, 14));
+    auto ss = labels(str[0]["result"]);
+    EXPECT_EQ(std::find(ss.begin(), ss.end(), "none"), ss.end()) << ::testing::PrintToString(ss);
+    // The default of a param of an optional type.
+    s.Handle(change(uri, "task lib {\n  param p: int? = n\n}\n"));
+    auto def = s.Handle(at("textDocument/completion", 42, uri, 1, 19));
+    auto ds = labels(def[0]["result"]);
+    EXPECT_NE(std::find(ds.begin(), ds.end(), "none"), ds.end()) << ::testing::PrintToString(ds);
+}
+
+TEST(IDE001, DSL033_HoverShowsTheOptionalType) {
+    Workspace ws;
+    writeFile(filepath::Join(ws.root, "rules", "gen.rules").str(), optionalRules);
+    writeFile(filepath::Join(ws.root, "lib", "jolt.build").str(), optionalText);
+    jolt::lsp::Server s;
+    std::string uri = ws.uri("lib/jolt.build");
+    s.Handle(open(uri, optionalText));
+    auto rule = s.Handle(at("textDocument/hover", 43, uri, 1, 9));
+    ASSERT_TRUE(rule[0]["result"].IsObject());
+    std::string md(rule[0]["result"]["contents"]["value"].AsString());
+    EXPECT_NE(md.find("param header: path? = none"), std::string::npos) << md;
+    auto local = s.Handle(at("textDocument/hover", 44, uri, 2, 6));
+    ASSERT_TRUE(local[0]["result"].IsObject());
+    std::string lmd(local[0]["result"]["contents"]["value"].AsString());
+    EXPECT_NE(lmd.find("string?"), std::string::npos) << lmd;
+}
+
+TEST(IDE001, DSL033_TheErrorsOfOptionalValuesAreMarkedAtTheirLocations) {
+    Workspace ws;
+    writeFile(filepath::Join(ws.root, "rules", "gen.rules").str(), optionalRules);
+    const std::string text = "task lib {\n  use rule.gen\n  let none = 1\n}\n";
+    writeFile(filepath::Join(ws.root, "lib", "jolt.build").str(), text);
+    jolt::lsp::Server s;
+    auto out = s.Handle(open(ws.uri("lib/jolt.build"), text));
+    ASSERT_EQ(out.size(), 1u);
+    auto error = [](const Value::array& diags) -> std::pair<std::string, int> {
+        for (const auto& d : diags) {
+            if (d["severity"].AsNumber() == 1) return {std::string(d["message"].AsString()), static_cast<int>(d["range"]["start"]["line"].AsNumber())};
+        }
+        return {"(no error)", -1};
+    };
+    auto [msg, line] = error(out[0]["params"]["diagnostics"].AsArray());
+    EXPECT_NE(msg.find("reserved"), std::string::npos) << msg;
+    EXPECT_EQ(line, 2) << msg;
+    // none for a type that isn't optional (rule 2).
+    const std::string typed = "task lib {\n  use rule.gen\n  gen.name = none\n}\n";
+    auto t = s.Handle(change(ws.uri("lib/jolt.build"), typed));
+    ASSERT_EQ(t.size(), 1u);
+    auto [tmsg, tline] = error(t[0]["params"]["diagnostics"].AsArray());
+    EXPECT_NE(tmsg.find("expected string, found none"), std::string::npos) << tmsg;
+    EXPECT_EQ(tline, 2) << tmsg;
+}

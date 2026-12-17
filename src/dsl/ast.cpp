@@ -7,13 +7,13 @@ namespace jolt::dsl {
 namespace {
 
 std::string dumpType(const Type& t) {
-    if (t.args.empty()) return t.name;
+    if (t.args.empty()) return t.name + (t.optional ? "?" : "");
     std::string s = t.name + "<";
     for (std::size_t k = 0; k < t.args.size(); ++k) {
         if (k) s += ", ";
         s += dumpType(t.args[k]);
     }
-    return s + ">";
+    return s + ">" + (t.optional ? "?" : "");
 }
 
 std::string dumpEntries(const std::vector<Entry>& es) {
@@ -94,6 +94,7 @@ std::string Dump(const Expr& e) {
     switch (e.kind) {
     case Expr::Kind::integer:
     case Expr::Kind::boolean:
+    case Expr::Kind::none_:
     case Expr::Kind::name:
         return e.text;
     case Expr::Kind::quantity:

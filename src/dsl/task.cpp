@@ -476,7 +476,8 @@ std::variant<std::vector<ParamDecl>, Error> DeclaredParams(const TaskDef& t) {
     for (const Stmt* sp : part.stmts) {
         const Stmt& s = *sp;
         if (s.kind != Stmt::Kind::param) continue;
-        auto ty = TypeFromAst(s.type, part.file, s.name);
+        if (ReservedNamePart(s.name)) return Error{part.file, s.pos, ReservedNameMessage("a param", s.name)};  // DSL-033
+        auto ty = TypeFromAst(s.type, part.file, s.name, false, true);  // T? too (DSL-033)
         if (auto* e = std::get_if<EvalError>(&ty)) return *e;
         ParamDecl d{s.name, std::get<ValueType>(ty), std::nullopt, s.value.get(), s.pos, part.file};
         if (s.allowed) {
@@ -509,9 +510,14 @@ std::variant<std::vector<ParamDecl>, Error> DeclaredParams(const TaskDef& t) {
 
 namespace {
 
-// A command-line value, as text, converted to a parameter's type.
-Value fromText(const std::string& text, const ParamDecl& p, const TaskDef& t) {
+// A command-line value, as text, converted to a parameter's type; with
+// none, an unquoted none (DSL-033).
+Value fromText(const std::string& text, const ParamDecl& p, const TaskDef& t, bool none = false) {
     using K = ValueType::Kind;
+    if (none) {
+        if (p.type.optional) return Value::None();
+        if (auto e = NoneForParam(t, p)) throw Fail{Error{t.file, p.pos, *e}};
+    }
     auto bad = [&]() -> Value {
         throw Fail{Error{t.file, p.pos,
                          std::format("the parameter \"{}\" of \"{}\" is a {}, and \"{}\" isn't one", p.name, t.name, p.type.String(), text)}};
@@ -534,14 +540,20 @@ Value fromText(const std::string& text, const ParamDecl& p, const TaskDef& t) {
 
 }  // namespace
 
-std::variant<Value, std::string> ParamFromText(const TaskDef& t, const ParamDecl& p, const std::string& text) {
+std::optional<std::string> NoneForParam(const TaskDef& t, const ParamDecl& p) {
+    if (p.type.optional || p.type.kind == ValueType::Kind::string) return std::nullopt;
+    return std::format("the parameter \"{}\" of \"{}\" is a {}, and none needs an optional type, as {}?; quote it, as '{}', for the string none",
+                       p.name, t.name, p.type.String(), p.type.String(), "none");
+}
+
+std::variant<Value, std::string> ParamFromText(const TaskDef& t, const ParamDecl& p, const std::string& text, bool none) {
     Value v;
     try {
-        v = fromText(text, p, t);
+        v = fromText(text, p, t, none);
     } catch (const Fail& f) {
         return f.err.message;
     }
-    if (p.allowed && std::find(p.allowed->items.begin(), p.allowed->items.end(), v) == p.allowed->items.end()) {
+    if (p.allowed && !v.IsNone() && std::find(p.allowed->items.begin(), p.allowed->items.end(), v) == p.allowed->items.end()) {
         std::string list;
         for (const auto& a : p.allowed->items) list += (list.empty() ? "" : ", ") + std::format("\"{}\"", valueText(a));
         return std::format("the parameter \"{}\" of \"{}\" can't be \"{}\"; its allowed values are {}", p.name, t.name, text, list);
@@ -586,7 +598,7 @@ std::variant<BoundParams, Error> BindParams(const TaskDef& t, const std::vector<
             Value v;
             if (b) {
                 if (auto* text = std::get_if<std::string>(&b->value)) {
-                    v = fromText(*text, p, t);
+                    v = fromText(*text, p, t, b->none);
                 } else {
                     EvalContext at{b->where, ctx.workspace, nullptr};
                     at.path_dir = b->path_dir;
@@ -599,7 +611,8 @@ std::variant<BoundParams, Error> BindParams(const TaskDef& t, const std::vector<
             } else {
                 throw Fail{Error{t.file, p.pos, std::format("the parameter \"{}\" of the task \"{}\" has no default and isn't bound", p.name, t.name)}};
             }
-            if (p.allowed && std::find(p.allowed->items.begin(), p.allowed->items.end(), v) == p.allowed->items.end()) {
+            // none, the value of an optional param without one, isn't one of its values (DSL-033).
+            if (p.allowed && !v.IsNone() && std::find(p.allowed->items.begin(), p.allowed->items.end(), v) == p.allowed->items.end()) {
                 std::string list;
                 for (const auto& a : p.allowed->items) list += (list.empty() ? "" : ", ") + std::format("\"{}\"", valueText(a));
                 // At the value a requires entry gives; a request's or a
@@ -626,7 +639,11 @@ std::string RequestValue(const std::string& v) {
 std::string InstanceName(const std::string& task, const BoundParams& params, const std::string& config) {
     std::string s = task;
     for (std::size_t k = 0; k < params.size(); ++k) {
-        s += (k ? "," : ":") + params[k].first + "=" + RequestValue(valueText(params[k].second));
+        const Value& v = params[k].second;
+        // The string none quoted, the literal none bare, as a request
+        // writes them (DSL-033).
+        const std::string text = v.IsPlainString() && v.Plain() == "none" ? std::string("'none'") : RequestValue(valueText(v));
+        s += (k ? "," : ":") + params[k].first + "=" + text;
     }
     return s + "@" + config;
 }

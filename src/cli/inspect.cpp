@@ -307,6 +307,7 @@ std::string json(const dsl::Value& v) {
     case dsl::Value::Kind::integer:
     case dsl::Value::Kind::size:
     case dsl::Value::Kind::duration: return std::to_string(v.i);
+    case dsl::Value::Kind::none: return "null";  // DSL-033
     case dsl::Value::Kind::path:
         return v.producer.empty() ? "{\"path\":" + quote(v.text) + "}" : "{\"path\":" + quote(v.text) + ",\"producer\":" + quote(v.producer) + "}";
     case dsl::Value::Kind::list: {

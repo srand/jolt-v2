@@ -39,9 +39,24 @@ std::map<std::string, LetSite> Scope::Locals() const {
     return out;
 }
 
+bool ReservedNamePart(const std::string& name) {
+    for (std::size_t at = 0;;) {
+        std::size_t dot = name.find('.', at);
+        if (name.substr(at, dot == std::string::npos ? std::string::npos : dot - at) == "none") return true;
+        if (dot == std::string::npos) return false;
+        at = dot + 1;
+    }
+}
+
+std::string ReservedNameMessage(const std::string& what, const std::string& name) {
+    if (name == "none") return std::format("\"none\" is a reserved word, the literal of no value (DSL-033), and can't name {}", what);
+    return std::format("\"{}\" has the part none, a reserved word, the literal of no value (DSL-033), and can't name {}", name, what);
+}
+
 std::optional<EvalError> DefineLocal(const Stmt& s, Scope& scope, const EvalContext& ctx, const std::function<std::string(const std::string&)>& other,
                                      const Scope* reads) {
     const std::string& name = s.name;
+    if (ReservedNamePart(name)) return EvalError{ctx.file, s.pos, ReservedNameMessage("a local", name)};
     if (name.find('.') != std::string::npos) {
         return EvalError{ctx.file, s.pos, std::format("a local's name is a single name, as let version = \"1.2.3\", not \"{}\"", name)};
     }
@@ -63,7 +78,7 @@ std::optional<EvalError> DefineLocal(const Stmt& s, Scope& scope, const EvalCont
     std::optional<ValueType> type;
     if (!s.type.name.empty()) {
         // A value type of DSL-002; tool is a type of a rule's params only.
-        auto t = TypeFromAst(s.type, ctx.file, name);
+        auto t = TypeFromAst(s.type, ctx.file, name, false, true);  // T? too (DSL-033)
         if (auto* e = std::get_if<EvalError>(&t)) return *e;
         type = std::get<ValueType>(t);
     }
@@ -189,6 +204,7 @@ public:
         switch (e.kind) {
         case Expr::Kind::integer: return Value::Int(parseInt(e.text, e.pos));
         case Expr::Kind::boolean: return Value::Bool(e.text == "true");
+        case Expr::Kind::none_: return Value::None();
         case Expr::Kind::quantity: return quantity(e);
         case Expr::Kind::string: return interpolate(e.parts, scope);
         case Expr::Kind::name: return lookup(e, scope);
@@ -201,7 +217,7 @@ public:
         case Expr::Kind::paren: return Eval(*e.args[0], scope);
         case Expr::Kind::list: {
             std::vector<Value> items;
-            for (const auto& a : e.args) items.push_back(Eval(*a, scope));
+            for (const auto& a : e.args) items.push_back(notNone(Eval(*a, scope), *a, "an element of a list"));
             return Value::List(std::move(items));
         }
         case Expr::Kind::comprehension: return comprehension(e, scope);
@@ -214,7 +230,7 @@ public:
             std::set<std::string> seen;
             for (const auto& en : e.entries) {
                 if (!seen.insert(en.key).second) fail(en.pos, std::format("the key \"{}\" appears twice", en.key));
-                entries.emplace_back(en.key, Eval(*en.value, scope));
+                entries.emplace_back(en.key, notNone(Eval(*en.value, scope), *en.value, "a value of a map"));
             }
             std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
             return Value::Map(std::move(entries));
@@ -247,6 +263,20 @@ public:
         auto mismatch = [&]() -> Value {
             fail(pos, std::format("expected {}, found {}", t.String(), v.TypeName()));
         };
+        // none is a value of an optional type only (DSL-033); a value of
+        // type T is one of T? too.
+        if (v.kind == Value::Kind::none) {
+            if (t.optional) return v;
+            if (t.kind == K::list || t.kind == K::map) {
+                fail(pos, std::format("expected {}, found none: none is a value of an optional type only, and {} isn't one", t.String(), t.String()));
+            }
+            fail(pos, std::format("expected {}, found none: none is a value of an optional type only, as {}?", t.String(), t.String()));
+        }
+        if (t.optional) {
+            ValueType inner = t;
+            inner.optional = false;
+            return Coerce(std::move(v), inner, pos);
+        }
         switch (t.kind) {
         case K::path:
             if (v.kind == Value::Kind::path) return v;
@@ -297,6 +327,7 @@ public:
     // Whether Coerce(v, t) is v itself: v already has the type t.
     static bool Conforms(const Value& v, const ValueType& t) {
         using K = ValueType::Kind;
+        if (v.kind == Value::Kind::none) return t.optional;
         switch (t.kind) {
         case K::path: return v.kind == Value::Kind::path;
         case K::string: return v.kind == Value::Kind::string;
@@ -495,7 +526,7 @@ private:
             if (!known && root->kind == Expr::Kind::name) readBeforeLet(root->text, root->pos, scope);
             if (!known) fail(root->pos, std::format("unknown name \"{}\"", d));
         }
-        Value base = Eval(*e.args[0], scope);
+        Value base = notNone(Eval(*e.args[0], scope), *e.args[0], std::format("its member .{}", e.text));
         const std::string& m = e.text;
         if (base.kind == Value::Kind::path) {
             // A directory output ends with "/" (DSL-008): it is named by
@@ -570,8 +601,26 @@ private:
         return {};
     }
 
+    // v, unless it is none, which only ==, !=, ?? and a condition's branches
+    // take (DSL-033): then an error at e naming the use, what.
+    Value notNone(Value v, const Expr& e, std::string_view what) const {
+        if (!v.IsNone()) return v;
+        fail(e.pos, std::format("{} is none, and {} needs a value; test it with != none, or give a fallback with ??", noneName(e), what));
+    }
+
+    // How an error names an expression whose value is none.
+    static std::string noneName(const Expr& e) {
+        if (e.kind == Expr::Kind::none_) return "the value";
+        return std::format("the value of {}", FormatExpr(e));
+    }
+
+    // none is a reserved word: no variable has that name (DSL-033).
+    void reservedVar(const Expr& e) const {
+        if (e.text == "none") fail(e.pos, "\"none\" is a reserved word, the literal none, and can't name the variable of a comprehension");
+    }
+
     bool boolOf(const Expr& e, const Scope& scope, const char* what) {
-        Value v = Eval(e, scope);
+        Value v = notNone(Eval(e, scope), e, what);
         if (v.kind != Value::Kind::boolean) fail(e.pos, std::format("{} needs a bool, found {}", what, v.TypeName()));
         return v.b;
     }
@@ -597,6 +646,9 @@ private:
         case Value::Kind::boolean: text(v.b ? "true" : "false"); return;
         case Value::Kind::path: segs.push_back(Segment{Segment::Kind::path, v.text, v.producer}); return;
         case Value::Kind::placeholder: segs.push_back(Segment{Segment::Kind::placeholder, v.text}); return;
+        case Value::Kind::none:
+            fail(pos, "the value inserted into the string is none, and a string can't hold none; test it with != none, or give a fallback with ??, "
+                      "as ${x ?? \"\"}");
         default: fail(pos, std::format("a {} can't be part of a string", v.TypeName()));
         }
     }
@@ -611,7 +663,13 @@ private:
         Value s = Value::String("");
         for (const auto& p : parts) {
             if (p.expr) {
-                appendTo(s.segments.Mut(), Eval(*p.expr, scope), p.expr->pos);
+                Value v = Eval(*p.expr, scope);
+                if (v.IsNone()) {
+                    fail(p.expr->pos, std::format("the value of ${{{}}} is none, and a string can't hold none; test it with != none, or give a "
+                                                  "fallback with ??, as ${{{} ?? \"\"}}",
+                                                  FormatExpr(*p.expr), FormatExpr(*p.expr)));
+                }
+                appendTo(s.segments.Mut(), v, p.expr->pos);
             } else if (!p.text.empty()) {
                 appendTo(s.segments.Mut(), Value::String(p.text), Pos{});
             }
@@ -623,8 +681,20 @@ private:
         const std::string& op = e.op;
         if (op == "&&") return Value::Bool(boolOf(*e.args[0], scope, "\"&&\"") && boolOf(*e.args[1], scope, "\"&&\""));
         if (op == "||") return Value::Bool(boolOf(*e.args[0], scope, "\"||\"") || boolOf(*e.args[1], scope, "\"||\""));
+        // x ?? y (DSL-033): x unless it is none, then y, which is evaluated
+        // only then.
+        if (op == "??") {
+            Value l = Eval(*e.args[0], scope);
+            if (!l.IsNone()) return l;
+            return Eval(*e.args[1], scope);
+        }
         Value l = Eval(*e.args[0], scope);
         Value r = Eval(*e.args[1], scope);
+        // x == none and x != none (DSL-033); any other operation on none is
+        // an error.
+        if ((op == "==" || op == "!=") && (l.IsNone() || r.IsNone())) return Value::Bool((l.IsNone() && r.IsNone()) == (op == "=="));
+        notNone(l, *e.args[0], op == "/" ? "the left side of \"/\"" : std::format("\"{}\"", op));
+        notNone(r, *e.args[1], op == "/" ? "the right side of \"/\"" : std::format("\"{}\"", op));
         if (op == "+") {
             if (l.kind != Value::Kind::list || r.kind != Value::Kind::list) {
                 fail(e.pos, std::format("\"+\" joins two lists, found {} and {}; strings are joined by interpolation",
@@ -689,22 +759,23 @@ private:
 
     Value comprehension(const Expr& e, const Scope& scope) {
         hidesLocal(e, scope);
-        Value list = Eval(*e.args[0], scope);
+        reservedVar(e);
+        Value list = notNone(Eval(*e.args[0], scope), *e.args[0], "\"for\"");
         if (list.kind != Value::Kind::list) fail(e.args[0]->pos, std::format("\"for\" needs a list, found {}", list.TypeName()));
         std::vector<Value> out;
         for (const auto& item : list.items) {
             Scope inner(&scope);
             inner.Set(e.text, item);
             if (e.args[1] && !boolOf(*e.args[1], inner, "\"if\"")) continue;
-            out.push_back(Eval(*e.args[2], inner));
+            out.push_back(notNone(Eval(*e.args[2], inner), *e.args[2], "an element of a list"));
         }
         return Value::List(std::move(out));
     }
 
     // xs[i] and m[k] (DSL-003).
     Value index(const Expr& e, const Scope& scope) {
-        Value c = Eval(*e.args[0], scope);
-        Value k = Eval(*e.args[1], scope);
+        Value c = notNone(Eval(*e.args[0], scope), *e.args[0], "an index");
+        Value k = notNone(Eval(*e.args[1], scope), *e.args[1], "an index");
         if (c.kind == Value::Kind::list) {
             if (k.kind != Value::Kind::integer) fail(e.args[1]->pos, std::format("a list's index is an int, found {}", k.TypeName()));
             if (k.i < 0 || static_cast<std::uint64_t>(k.i) >= c.items.size()) {
@@ -729,20 +800,21 @@ private:
     // {for x in xs if cond: key = value} (DSL-003): its entries ordered by key.
     Value mapComprehension(const Expr& e, const Scope& scope) {
         hidesLocal(e, scope);
-        Value list = Eval(*e.args[0], scope);
+        reservedVar(e);
+        Value list = notNone(Eval(*e.args[0], scope), *e.args[0], "\"for\"");
         if (list.kind != Value::Kind::list) fail(e.args[0]->pos, std::format("\"for\" needs a list, found {}", list.TypeName()));
         std::vector<std::pair<std::string, Value>> out;
         for (const auto& item : list.items) {
             Scope inner(&scope);
             inner.Set(e.text, item);
             if (e.args[1] && !boolOf(*e.args[1], inner, "\"if\"")) continue;
-            Value k = Eval(*e.args[2], inner);
+            Value k = notNone(Eval(*e.args[2], inner), *e.args[2], "a key of a map");
             if (!k.IsPlainString()) fail(e.args[2]->pos, std::format("a map's key is a string, found {}", k.TypeName()));
             std::string key = k.Plain();
             for (const auto& [name, v] : out) {
                 if (name == key) fail(e.pos, std::format("the key \"{}\" appears twice", key));
             }
-            out.emplace_back(std::move(key), Eval(*e.args[3], inner));
+            out.emplace_back(std::move(key), notNone(Eval(*e.args[3], inner), *e.args[3], "a value of a map"));
         }
         std::stable_sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
         return Value::Map(std::move(out));
@@ -762,7 +834,7 @@ private:
         std::vector<Value> args;
         std::vector<Pos> pos;
         for (std::size_t k = 1; k < e.args.size(); ++k) {
-            args.push_back(Eval(*e.args[k], scope));
+            args.push_back(notNone(Eval(*e.args[k], scope), *e.args[k], std::format("an argument of {}", fn)));
             pos.push_back(e.args[k]->pos);
         }
         auto arity = [&](std::size_t n) {
@@ -920,8 +992,38 @@ private:
 
 }  // namespace
 
-std::variant<ValueType, EvalError> TypeFromAst(const Type& t, const std::string& file, const std::string& param, bool rule_param) {
+std::variant<ValueType, EvalError> TypeFromAst(const Type& t, const std::string& file, const std::string& param, bool rule_param,
+                                               bool optional_ok) {
     using K = ValueType::Kind;
+    // T? (DSL-033): the type of a param or a let only, and of no list's
+    // elements or map's values.
+    if (t.optional) {
+        const std::string written = FormatType(t);
+        if (t.name == "list" || t.name == "map") {
+            return EvalError{file, t.pos,
+                             std::format("{} can't be optional: a list or a map that may be empty is written as one, and T? is a type of a "
+                                         "string, bool, int, size, duration or path",
+                                         written)};
+        }
+        if (!optional_ok) {
+            return EvalError{file, t.pos,
+                             std::format("the optional type {} is allowed only as the type of a param or a let, not here", written)};
+        }
+        Type inner = t;
+        inner.optional = false;
+        auto r = TypeFromAst(inner, file, param, rule_param, false);
+        if (auto* e = std::get_if<EvalError>(&r)) return *e;
+        return ValueType::Optional(std::get<ValueType>(r));
+    }
+    // An optional element or value type (DSL-033), named with the whole type.
+    for (const auto& a : t.args) {
+        if (a.optional && (t.name == "list" || t.name == "map")) {
+            return EvalError{file, t.pos,
+                             std::format("the type {} has an optional {} type, {}: T? is the type of a param or a let, never of a {}'s {}",
+                                         FormatType(t), t.name == "list" ? "element" : "value", FormatType(a), t.name,
+                                         t.name == "list" ? "elements" : "values")};
+        }
+    }
     // tool is the type of a rule's params only (DSL-008).
     if (t.name == "tool") {
         if (!t.args.empty()) return EvalError{file, t.pos, "tool takes no type arguments"};

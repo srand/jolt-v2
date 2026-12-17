@@ -163,7 +163,10 @@ struct EvalContext {
 // The type a param declares (DSL-002), or an error naming an unknown type.
 // tool is a type of a rule's params only (rule_param), never an element
 // type; elsewhere it is an error naming the param, if given (DSL-008).
-std::variant<ValueType, EvalError> TypeFromAst(const Type& t, const std::string& file, const std::string& param = {}, bool rule_param = false);
+// An optional type T? is allowed where optional_ok, the type of a param or
+// a let, and is an error anywhere else and inside a list or a map (DSL-033).
+std::variant<ValueType, EvalError> TypeFromAst(const Type& t, const std::string& file, const std::string& param = {}, bool rule_param = false,
+                                               bool optional_ok = false);
 
 // The error of a read of the session artifact name, which owner exports,
 // as <family>.<name> by the task reader (ENGINE-016 rule 3).
@@ -196,6 +199,11 @@ std::optional<EvalError> DefineLocal(const Stmt& s, Scope& scope, const EvalCont
 // name in the block is an error naming both.
 std::optional<EvalError> BlockLets(const std::vector<const Stmt*>& stmts, Scope& scope, const std::string& file);
 std::optional<EvalError> BlockLets(const std::vector<Stmt>& stmts, Scope& scope, const std::string& file);
+
+// none is a reserved word (DSL-033): whether a dotted name has the part
+// none, and the error for what, as "a param", named so.
+bool ReservedNamePart(const std::string& name);
+std::string ReservedNameMessage(const std::string& what, const std::string& name);
 
 // Converts v to type t, as Evaluate does with expected; pos is reported in errors.
 std::variant<Value, EvalError> Coerce(Value v, const ValueType& t, Pos pos, const EvalContext& ctx);

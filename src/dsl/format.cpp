@@ -21,14 +21,15 @@ std::string joined(const std::vector<std::string>& parts) {
     return s;
 }
 
+// The ? of an optional type directly after it, path? (DSL-033).
 std::string typeText(const Type& t) {
-    if (t.args.empty()) return t.name;
+    if (t.args.empty()) return t.name + (t.optional ? "?" : "");
     std::string s = t.name + "<";
     for (std::size_t k = 0; k < t.args.size(); ++k) {
         if (k) s += ", ";
         s += typeText(t.args[k]);
     }
-    return s + ">";
+    return s + ">" + (t.optional ? "?" : "");
 }
 
 class Formatter {
@@ -202,6 +203,7 @@ private:
         switch (e.kind) {
         case Expr::Kind::integer:
         case Expr::Kind::boolean:
+        case Expr::Kind::none_:
         case Expr::Kind::name:
             return e.text;
         case Expr::Kind::quantity:

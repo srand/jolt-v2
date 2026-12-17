@@ -5763,6 +5763,40 @@ requirements:
         ref: tests/cxx/split_debug_test.cpp#CxxSplitDebug.CXX015
       - kind: acceptance
         ref: tests/acceptance/builtin_preset_test.cpp#BuiltinPresetTest.DSL032_TheBuiltinPresetsValues
+  - id: DSL-033
+    implementation:
+      - src/dsl/value.hpp
+      - src/dsl/value.cpp
+      - src/dsl/lexer.hpp
+      - src/dsl/lexer.cpp
+      - src/dsl/ast.hpp
+      - src/dsl/ast.cpp
+      - src/dsl/parser.cpp
+      - src/dsl/format.cpp
+      - src/dsl/eval.hpp
+      - src/dsl/eval.cpp
+      - src/dsl/rules.cpp
+      - src/dsl/task.hpp
+      - src/dsl/task.cpp
+      - src/dsl/config.cpp
+      - src/dsl/python.cpp
+      - src/ident/fingerprint.cpp
+      - src/dist/wire.cpp
+      - src/engine/session.cpp
+      - src/cli/inspect.cpp
+      - src/lsp/server.cpp
+      - editors/vscode/syntaxes/jolt.tmLanguage.json
+      - docs/language/types.md
+      - docs/reference/language.md
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/optional_test.cpp#OptionalTest.DSL033
+      - kind: unit
+        ref: tests/dsl/optional_test.cpp#DSL033
+      - kind: unit
+        ref: tests/lsp/server_test.cpp#IDE001.DSL033
+      - kind: contract
+        ref: tests/acceptance/inspect_test.cpp#InspectTest.DSL033_Contract_NoneIsNullInTheJson
   - id: DSL-034
     implementation:
       - src/engine/session.cpp

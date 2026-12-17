@@ -10,6 +10,11 @@
 namespace jolt::dsl {
 
 std::string ValueType::String() const {
+    if (optional) {
+        ValueType t = *this;
+        t.optional = false;
+        return t.String() + "?";
+    }
     switch (kind) {
     case Kind::string: return "string";
     case Kind::boolean: return "bool";
@@ -97,6 +102,11 @@ Value Value::TaskTool(std::string task, std::string config) {
     v.producer = std::move(config);
     return v;
 }
+Value Value::None() {
+    Value v;
+    v.kind = Kind::none;
+    return v;
+}
 
 bool Value::IsPlainString() const {
     if (kind != Kind::string) return false;
@@ -124,6 +134,7 @@ std::string Value::TypeName() const {
     case Kind::map: return entries.empty() ? "map" : "map<string, " + entries.front().second.TypeName() + ">";
     case Kind::placeholder: return "placeholder";
     case Kind::tool: return "tool";
+    case Kind::none: return "none";
     }
     return "?";
 }
@@ -148,6 +159,7 @@ std::string Value::String() const {
     case Kind::path: return producer.empty() ? "path:" + text : "out:" + producer + "/" + text;
     case Kind::placeholder: return "${" + text + "}";
     case Kind::tool: return b ? "host." + text : "task " + text + (producer.empty() ? "" : "@" + producer);
+    case Kind::none: return "none";
     case Kind::list: {
         std::string s = "[";
         for (std::size_t k = 0; k < items.size(); ++k) {
@@ -181,6 +193,7 @@ bool Value::operator==(const Value& o) const {
     case Kind::tool: return b == o.b && text == o.text && producer == o.producer;
     case Kind::list: return items == o.items;
     case Kind::map: return entries == o.entries;
+    case Kind::none: return true;
     }
     return false;
 }
@@ -213,6 +226,7 @@ std::size_t ValueHash::operator()(const Value& v) const {
     case Value::Kind::map:
         for (const auto& [k, e] : v.entries) h = combine(combine(h, hashText(k)), (*this)(e));
         return h;
+    case Value::Kind::none: return h;
     }
     return h;
 }

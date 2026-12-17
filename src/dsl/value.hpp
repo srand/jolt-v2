@@ -17,18 +17,26 @@
 namespace jolt::dsl {
 
 // string, bool, int, size, duration, path, list<T> and map<string, T>.
-// There is no null. tool is the type of a rule's params whose value is a
-// program for its jobs' commands (DSL-008), and of nothing else.
+// tool is the type of a rule's params whose value is a program for its
+// jobs' commands (DSL-008), and of nothing else. A type that isn't a list
+// or a map may be optional, T? (DSL-033): its values are those of T and
+// none, the one value that stands for no value.
 struct ValueType {
     enum class Kind { string, boolean, integer, size, duration, path, list, map, tool };
     Kind kind = Kind::string;
     std::shared_ptr<const ValueType> elem;  // for list and map
+    bool optional = false;                  // T? (DSL-033)
 
     static ValueType Of(Kind k) { return ValueType{k, nullptr}; }
     static ValueType ListOf(ValueType e) { return ValueType{Kind::list, std::make_shared<ValueType>(std::move(e))}; }
     static ValueType MapOf(ValueType e) { return ValueType{Kind::map, std::make_shared<ValueType>(std::move(e))}; }
+    // T? of a type T (DSL-033).
+    static ValueType Optional(ValueType t) {
+        t.optional = true;
+        return t;
+    }
 
-    // As written in recipes: list<path>, map<string, int>.
+    // As written in recipes: list<path>, map<string, int>, path?.
     std::string String() const;
 };
 
@@ -175,7 +183,9 @@ struct Value {
     // task <task>[@<config>]: text is the host program's or the task's
     // name, b is true for a host program, and producer holds the task's
     // configuration, "exec" for @exec, or "" for none.
-    enum class Kind { string, boolean, integer, size, duration, path, list, map, placeholder, tool };
+    // none: the literal none, the value of an optional type that stands for
+    // no value (DSL-033).
+    enum class Kind { string, boolean, integer, size, duration, path, list, map, placeholder, tool, none };
     Kind kind = Kind::string;
     CowVector<Segment> segments;    // string: plain text is one text segment (or none, for "")
     std::string text;               // path: the workspace path; placeholder: its name
@@ -199,6 +209,9 @@ struct Value {
     static Value Placeholder(std::string name);
     static Value HostTool(std::string host);
     static Value TaskTool(std::string task, std::string config);
+    static Value None();  // DSL-033
+
+    bool IsNone() const { return kind == Kind::none; }
 
     // A string without placeholders or paths.
     bool IsPlainString() const;

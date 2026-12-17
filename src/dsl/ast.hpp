@@ -46,6 +46,7 @@ struct Expr {
         quantity,       // text: digits, unit: B, KiB, ..., s, min, h, as written
         string,         // raw: as written between the quotes; parts
         boolean,        // text: "true" or "false"
+        none_,          // the literal none (DSL-033); text: "none"
         name,           // text: as written; parts if it is a pattern such as ${name}
         member,         // args[0].text
         call,           // args[0](args[1...])
@@ -84,11 +85,12 @@ struct Expr {
     Trivia closing;                   // comments before the closing "]" or "}" of a multi-line one
 };
 
-// A type in a param declaration: bool, list<path>, map<string, int>.
+// A type in a param declaration: bool, list<path>, map<string, int>, path?.
 struct Type {
     std::string name;
     std::vector<Type> args;
     Pos pos;
+    bool optional = false;  // T? (DSL-033)
 };
 
 struct Stmt;

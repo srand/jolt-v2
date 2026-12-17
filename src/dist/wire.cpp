@@ -150,6 +150,9 @@ engine::ExportedEnv exportedEnv(const pb::ExportedEnv& p) {
 
 // ---- values
 
+// The kind none is sent as (DSL-033): see ToWire.
+constexpr int wireNone = 9;
+
 pb::Value ToWire(const dsl::Value& v) {
     using K = dsl::Value::Kind;
     pb::Value p;
@@ -166,6 +169,10 @@ pb::Value ToWire(const dsl::Value& v) {
     // A tool param's value (DSL-008) isn't part of a job, whose command
     // gets its program as a placeholder; it is sent as that placeholder.
     case K::tool: return ToWire(dsl::Value::Placeholder(v.b ? "host." + v.text : "tool:" + v.text));
+    // none (DSL-033), as a task instance's param in a job's influences.
+    // contracts/scheduler.proto's Value.Kind has no value for it yet: it is
+    // sent as the kind wireNone, the next number, which FromWire reads back.
+    case K::none: p.Kind = static_cast<pb::Value_Kind>(wireNone); return p;
     }
     for (const auto& s : v.segments) {
         pb::Value_Segment seg;
@@ -201,7 +208,9 @@ std::variant<dsl::Value, std::string> FromWire(const pb::Value& p) {
         case pb::Value_Kind::LIST: v.kind = K::list; break;
         case pb::Value_Kind::MAP: v.kind = K::map; break;
         case pb::Value_Kind::PLACEHOLDER: v.kind = K::placeholder; break;
-        default: return std::format("a value of unknown kind {}", static_cast<int>(p.Kind));
+        default:
+            if (static_cast<int>(p.Kind) == wireNone) return dsl::Value::None();  // DSL-033, see ToWire
+            return std::format("a value of unknown kind {}", static_cast<int>(p.Kind));
         }
         for (std::size_t k = 0; k < p.Segments.size(); ++k) {
             const auto& s = p.Segments[k];

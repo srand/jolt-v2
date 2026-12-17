@@ -18,6 +18,7 @@ enum class Tok {
     string,    // text is the raw content between the quotes, escapes and ${...} unresolved
     lbrace, rbrace, lbracket, rbracket, lparen, rparen,
     comma, dot, colon, question,
+    coalesce,     // ??, x ?? y: x unless it is none, then y (DSL-033)
     assign,       // =
     plus_assign,  // +=
     plus,         // +
@@ -88,7 +89,8 @@ std::vector<std::string> DedentPython(std::string_view raw);
 
 // The naming rule of task, preset, rule, class and component names
 // (DSL-004): parts joined by ".", each starting with an ASCII letter or _
-// and holding only ASCII letters, digits and _. Configuration names
+// and holding only ASCII letters, digits and _, and none of them the
+// reserved word none (DSL-033). Configuration names
 // (DSL-005) may also hold - (hyphens = true). Returns the first part that
 // breaks the rule, which may be empty, or nothing if the name follows it.
 std::optional<std::string> BadNamePart(std::string_view name, bool hyphens = false);

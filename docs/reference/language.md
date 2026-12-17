@@ -14,6 +14,7 @@ explains each part with examples.
 | String | `"..."` on one line, with `${expression}` interpolation, evaluated with the recipe. Escapes: `\"`, `\\`, `\n`, `\t`, `\$` (so `\${` is literal text); any other is a syntax error. A `$` not followed by `{` is literal. |
 | Int | Decimal digits: `0`, `42`. |
 | Bool | `true`, `false`. |
+| None | `none`, the value of an optional type `T?` that stands for no value. A reserved word: nothing is named `none`. |
 | Size | An int, a space and `B`, `KiB`, `MiB`, `GiB` or `TiB`: `512 MiB`. |
 | Duration | An int, a space and `s`, `min` or `h`: `90 s`. |
 | List | `[a, b]`, optionally one element per line with trailing commas. |
@@ -165,14 +166,18 @@ of `/`, a key in `m[k]` or a map comprehension, and a job's `outputs` or
 ## Types
 
 `string`, `bool`, `int`, `size`, `duration`, `path`, `list<T>`,
-`map<string, T>`. No null. Path members: `stem`, `ext`, `name`, `dir`,
+`map<string, T>`, and for a param or a let, `T?` of a type that isn't a list
+or a map, whose values are those of `T` and `none` (`jolt fmt` writes the `?`
+directly after the type). See [Optional values](../language/types.md#optional-values). Path members: `stem`, `ext`, `name`, `dir`,
 which ignore a trailing `/` (`tree/`.name is `tree`). See [Types and values](../language/types.md).
 
 ## Operators
 
 From tightest: indexing `xs[i]` and `m[k]`, member access `a.b` and calls
 `f(...)` (left to right); `!`; the path operator `/` (left to right); `+`;
-`in`; `==`, `!=`; `&&`; `||`; `cond ? a : b`. Parentheses group.
+`in`; `==`, `!=`; `&&`; `||`; `x ?? y` (right to left); `cond ? a : b`.
+Parentheses group. `x ?? y` is `x` unless it is `none`, else `y`; `x ==
+none` and `x != none` test for `none`.
 
 `p / s` is the path below the path `p` that the string `s` names: `s` is
 relative and `/`-separated, and may hold several parts, so

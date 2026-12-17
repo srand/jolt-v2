@@ -181,8 +181,10 @@
       ]
     },
     "constant": {
-      "match": "\\b(true|false)\\b",
-      "name": "constant.language.boolean.jolt"
+      "patterns": [
+        { "match": "\\b(true|false)\\b", "name": "constant.language.boolean.jolt" },
+        { "match": "\\bnone\\b", "name": "constant.language.null.jolt" }
+      ]
     },
     "number": {
       "match": "\\b[0-9]+\\b",
@@ -201,7 +203,7 @@
       "captures": { "1": { "name": "variable.other.property.jolt" } }
     },
     "operator": {
-      "match": "\\+=|==|!=|&&|\\|\\||[=+!<>?:/]",
+      "match": "\\+=|==|!=|&&|\\|\\||\\?\\?|[=+!<>?:/]",
       "name": "keyword.operator.jolt"
     }
   }

@@ -33,7 +33,7 @@ config windows {
   arch      = "amd64"
   toolchain = "msvc"
 }
-config none {
+config bare {
   os        = "none"
   arch      = "armv7em"
   toolchain = "gcc"
@@ -181,17 +181,17 @@ TEST_F(SwitchTest, DSL013_S03_DefaultAppliesWhenNoCaseMatches) {
   }
 }
 )");
-    auto r = run({"nng@none"});
+    auto r = run({"nng@bare"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
-    auto* i = instance(r, "nng", "none");
+    auto* i = instance(r, "nng", "bare");
     ASSERT_TRUE(i);
     EXPECT_TRUE(command(*i, "cmake_args").ends_with("\"--libs\" \"c\"")) << command(*i, "cmake_args");
 }
 
 TEST_F(SwitchTest, DSL013_S04_NoMatchAndNoDefaultAddsNothing) {
-    auto r = run({"nng@none"});
+    auto r = run({"nng@bare"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
-    auto* i = instance(r, "nng", "none");
+    auto* i = instance(r, "nng", "bare");
     ASSERT_TRUE(i);
     EXPECT_TRUE(command(*i, "cmake_args").ends_with("\"--libs\"")) << command(*i, "cmake_args");
 }

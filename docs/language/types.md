@@ -18,7 +18,64 @@ for the rule's commands: `host.<name>` or `task <task>[@<config>]`. It is a
 type of rule params only, not of task params or list elements; see
 [Tool params](../rules/tools-and-hosts.md#tool-params).
 
-There is no null value: a param either has a default or must be set.
+## Optional values
+
+A param or a let that may hold no value has an optional type, written `T?`
+after a type that isn't a list or a map: `string?`, `bool?`, `int?`,
+`size?`, `duration?` or `path?`. Its value is either a value of `T` or
+`none`, the literal that stands for no value:
+
+```
+rule gen {
+  param header: path? = none
+  for each h in header != none ? [header] : [] {
+    job {
+      inputs  = [h]
+      outputs = ["x.txt"]
+      run     = ["cp", h, "${out}/x.txt"]
+    }
+  }
+}
+```
+
+`none` is accepted wherever a value of an optional type is expected: a
+param's default, an assignment in a task, a use block, a preset, a class or
+an override, a requires entry's binding, and a branch of a condition
+(`cond ? p : none`). Assigning `none` clears a value: `gen.header = none` in
+a task removes the `gen.header` a preset it uses set. `none` where a value
+of a type that isn't optional is expected is a type error (`expected
+string, found none`), and only a param of an optional type can be cleared.
+
+A value that may be `none` is used through these operations only:
+
+| Operation | Result |
+| --- | --- |
+| `x == none`, `x != none` | a `bool` |
+| `x ?? y` | `x` unless it is `none`, else `y`, which is evaluated only then |
+| `cond ? x : y` | either branch, so `pch != none ? [pch] : []` is a list |
+
+Anything else on a value that is `none` is an error at that place saying
+it is none: inserting it into a string, `/`, members such as `.dir`, `+`,
+`+=`, `for each`, an element of a list or a map, and an argument of a
+function or a param or job field whose type isn't optional.
+
+`T?` is the type of a task's param, a rule's param and a let only: as the
+element or value type of a list or a map (`list<path?>`) it is an error,
+and so is a list or a map that is optional itself. `none` is a reserved
+word: no param, let, loop variable, task, preset, rule, class, component or
+configuration may be named `none` or have a name part `none`. The string
+`"none"` is an ordinary string. A configuration's `os` may be written
+`os = none`, the same as `os = "none"`.
+
+On the command line, an unquoted `none` binds the literal to an optional
+param (`jolt build app:pch=none`, `-d app:pch=none`); for a string param it
+is the string `none`, and for any other param an error (exit code 2). A
+quoted `'none'` is always the string. A task instance bound to `none` is
+named with `none`, as in `app:pch=none`, and is a different task instance
+from one bound to `""`. `jolt inspect` prints `none`, and with `--json` the
+JSON `null`.
+
+A param that isn't optional either has a default or must be set.
 
 Decimal size units are an error that suggests the binary unit
 (`12 GB: use 12 GiB`), and so is `m` for minutes (`30 m: use 30 min`).
