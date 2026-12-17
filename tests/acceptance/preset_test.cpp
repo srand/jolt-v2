@@ -229,7 +229,7 @@ TEST_F(PresetTest, DSL020_ACycleOfPresetsIsAnError) {
 }
 
 TEST_F(PresetTest, DSL020_AnInheritingTaskGetsItsBasesPresetValues) {
-    write("jolt.build", std::string(rootBuild) + "\ntask jolt.lib2 : jolt.lib {\n  use rule.cxx.library\n}\n");
+    write("jolt.build", std::string(rootBuild) + "\ntask jolt.lib2 : jolt.lib {\n}\n");
     auto r = evaluate({"jolt.lib2"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     EXPECT_EQ(compileField(r, "jolt.lib2@linux-amd64-gcc", "a.cpp", "std").Plain(), "c++26");
@@ -338,4 +338,128 @@ TEST_F(PresetTest, DSL020_APresetInAUseBlockFillsAParamFromItsDeclaredAddress) {
         }
     }
     EXPECT_EQ(run, (std::vector<std::string>{"tidy", "P"}));
+}
+
+namespace {
+
+// The task jolt.lib of the Background with the lines given after its use
+// preset line (line 9): the first is line 10.
+std::string libWith(const std::string& lines, const std::string& more = "") {
+    return std::string(R"(preset jolt.cxx {
+  cxx.std      = "c++26"
+  cxx.optimize = "speed"
+  cxx.flags    = ["-freflection"]
+}
+
+task jolt.lib {
+  use rule.cxx.library
+  use preset.jolt.cxx
+)") + lines + "}\n" + more;
+}
+
+std::string defines(const Value& v) {
+    std::string s;
+    for (const auto& x : v.items) s += (s.empty() ? "" : " ") + x.Plain();
+    return s;
+}
+
+}  // namespace
+
+TEST_F(PresetTest, DSL020_S13_ATasksEqualsDoesntDropAFinalPresetsPlusEqualsValues) {
+    write("abi/jolt.build", "preset abi {\n  cxx.defines += [\"ABI=2\"]\n}\n");
+    write("jolt.build", libWith("  use final preset.abi\n  cxx.sources = [\"a.cpp\"]\n  cxx.defines = [\"LIB\"]\n"));
+    auto r = evaluate({"jolt.lib"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(defines(compileField(r, "jolt.lib@linux-amd64-gcc", "a.cpp", "defines")), "LIB ABI=2");
+}
+
+TEST_F(PresetTest, DSL020_S14_SettingWithEqualsAnAddressAFinalPresetSetsWithEqualsIsAnError) {
+    write("abi/jolt.build", "preset abi {\n  cxx.std = \"c++23\"\n}\n");
+    write("jolt.build", libWith("  use final preset.abi\n  cxx.sources = [\"a.cpp\"]\n  cxx.std     = \"c++20\"\n"));
+    auto r = evaluate({"jolt.lib"});
+    EXPECT_NE(r.exit_code, 0);
+    const std::string e = errors(r);
+    for (const char* w : {"cxx.std", "abi/jolt.build line 2", "jolt.build line 10", "jolt.build:12:"}) EXPECT_NE(e.find(w), std::string::npos) << w << "\n" << e;
+}
+
+TEST_F(PresetTest, DSL020_S15_AFinalPresetsEqualsReplacesAValueSetBeforeIt) {
+    write("abi/jolt.build", "preset abi {\n  cxx.std = \"c++23\"\n}\n");
+    write("jolt.build", libWith("  use final preset.abi\n  cxx.sources = [\"a.cpp\"]\n"));
+    auto r = evaluate({"jolt.lib"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(compileField(r, "jolt.lib@linux-amd64-gcc", "a.cpp", "std").Plain(), "c++23");
+}
+
+TEST_F(PresetTest, DSL020_S16_ATaskDerivedFromATaskWithAFinalPresetCantReplaceItsValues) {
+    write("abi/jolt.build", "preset abi {\n  cxx.std = \"c++23\"\n}\n");
+    write("jolt.build", libWith("  use final preset.abi\n  cxx.sources = [\"a.cpp\"]\n", "\ntask jolt.lib.old : jolt.lib {\n  cxx.std = \"c++20\"\n}\n"));
+    auto r = evaluate({"jolt.lib.old"});
+    EXPECT_NE(r.exit_code, 0);
+    const std::string e = errors(r);
+    for (const char* w : {"cxx.std", "abi/jolt.build line 2", "jolt.build line 10", "jolt.build:15:"}) EXPECT_NE(e.find(w), std::string::npos) << w << "\n" << e;
+}
+
+TEST_F(PresetTest, DSL020_S17_ThePlusEqualsValuesOfSeveralFinalPresetsComeLastInTheOrderOfTheirUseLines) {
+    write("abi/jolt.build", "preset abi {\n  cxx.defines += [\"ABI=2\"]\n}\n\npreset hardening {\n  cxx.defines += [\"FORTIFY=3\"]\n}\n");
+    write("jolt.build", libWith("  use final preset.abi\n  use final preset.hardening\n  cxx.sources  = [\"a.cpp\"]\n  cxx.defines += [\"LIB\"]\n"));
+    auto r = evaluate({"jolt.lib"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(defines(compileField(r, "jolt.lib@linux-amd64-gcc", "a.cpp", "defines")), "LIB ABI=2 FORTIFY=3");
+}
+
+TEST_F(PresetTest, DSL020_S18_AFinalPresetInAUseBlockAppliesAfterTheBlocksOwnValues) {
+    write("abi/jolt.build", "preset abi {\n  cxx.defines += [\"ABI=2\"]\n}\n");
+    write("app/jolt.build", "task app {\n  use rule.cxx.library {\n    use final preset.abi\n    sources = [\"a.cpp\"]\n    defines = [\"X\"]\n  }\n}\n");
+    write("app/a.cpp", "int a() { return 1; }\n");
+    auto r = evaluate({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(defines(compileField(r, "app@linux-amd64-gcc", "a.cpp", "defines")), "X ABI=2");
+}
+
+TEST_F(PresetTest, DSL020_S19_OnlyAPresetCanBeFinal) {
+    write("jolt.build", libWith("  use final rule.cxx.library\n  cxx.sources = [\"a.cpp\"]\n").replace(std::string(rootBuild).find("  use preset.jolt.cxx\n"), 22, ""));
+    auto r = evaluate({"jolt.lib"});
+    EXPECT_NE(r.exit_code, 0);
+    const std::string e = errors(r);
+    EXPECT_NE(e.find("jolt.build:9:"), std::string::npos) << e;
+    EXPECT_NE(e.find("only a preset can be final"), std::string::npos) << e;
+}
+
+TEST_F(PresetTest, DSL020_S20_AUseBlocksEqualsForAParamAFinalPresetSetsIsAnError) {
+    write("abi/jolt.build", "preset abi {\n  cxx.defines += [\"ABI=2\"]\n}\n");
+    std::string text = libWith("  use final preset.abi\n  cxx.sources = [\"a.cpp\"]\n");
+    text.replace(text.find("  use rule.cxx.library\n"), 23, "  use rule.cxx.library { defines = [\"LIB\"] }\n");
+    write("jolt.build", text);
+    auto r = evaluate({"jolt.lib"});
+    EXPECT_NE(r.exit_code, 0);
+    const std::string e = errors(r);
+    for (const char* w : {"defines", "jolt.build:8:", "abi/jolt.build line 2", "jolt.build line 10"}) EXPECT_NE(e.find(w), std::string::npos) << w << "\n" << e;
+}
+
+TEST_F(PresetTest, DSL020_S21_AnInheritStatementThatKeepsAFinalPresetsValueFromARuleIsAnError) {
+    write("abi/jolt.build", "preset abi {\n  cxx.defines += [\"ABI=2\"]\n}\n");
+    std::string text = libWith("  use final preset.abi\n  cxx.sources = [\"a.cpp\"]\n");
+    text.replace(text.find("  use rule.cxx.library\n"), 23, "  use rule.cxx.library { inherit [std] }\n");
+    write("jolt.build", text);
+    auto r = evaluate({"jolt.lib"});
+    EXPECT_NE(r.exit_code, 0);
+    const std::string e = errors(r);
+    for (const char* w : {"defines", "jolt.build:8:", "abi/jolt.build line 2", "jolt.build line 10"}) EXPECT_NE(e.find(w), std::string::npos) << w << "\n" << e;
+}
+
+TEST_F(PresetTest, DSL020_S22_APresetAppliedAsFinalIsntAppliedAgain) {
+    write("abi/jolt.build", "preset abi {\n  cxx.std      = \"c++23\"\n  cxx.defines += [\"ABI=2\"]\n}\n");
+    write("jolt.build", libWith("  use final preset.abi\n  use preset.abi\n  cxx.sources = [\"a.cpp\"]\n"));
+    auto r = evaluate({"jolt.lib"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(compileField(r, "jolt.lib@linux-amd64-gcc", "a.cpp", "std").Plain(), "c++23");
+    EXPECT_EQ(defines(compileField(r, "jolt.lib@linux-amd64-gcc", "a.cpp", "defines")), "ABI=2");
+}
+
+TEST_F(PresetTest, DSL020_AFinalPresetsPlusEqualsValuesComeAfterAFileBlocksValues) {
+    write("abi/jolt.build", "preset abi {\n  cxx.defines += [\"ABI=2\"]\n}\n");
+    write("jolt.build", libWith("  use final preset.abi\n  cxx.sources = [\"a.cpp\"]\n  cxx.defines = [\"LIB\"]\n\n  file \"a.cpp\" { cxx.defines += [\"FILE\"] }\n"));
+    auto r = evaluate({"jolt.lib"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(defines(compileField(r, "jolt.lib@linux-amd64-gcc", "a.cpp", "defines")), "LIB FILE ABI=2");
 }

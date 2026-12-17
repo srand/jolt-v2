@@ -474,8 +474,32 @@ const char* cliBuild = R"(task jolt.cli {
   cxx.defines = ["JOLT_CLI"]
 }
 
-task jolt.cli.objs : jolt.cli {
-  use rule.cxx.library
+task jolt.cli.debug : jolt.cli {
+  cxx.optimize = "none"
+}
+)";
+
+// A generator of C++ sources from its inputs, which provides them, and a
+// rule whose params all have defaults (DSL-019-S10, S11).
+const char* ppRules = R"(rule pp.gen {
+  param inputs: list<path>
+  param level: string = "1"
+  for each i in inputs {
+    job {
+      inputs  = [i]
+      outputs = ["${i.stem}.cpp"]
+      run     = ["pp", "-l", level, i]
+    }
+  }
+  provides sources += outputs(".cpp")
+}
+
+rule tidy.run {
+  param checks: string = "*"
+  job {
+    outputs = ["tidy.log"]
+    run     = ["tidy", checks]
+  }
 }
 )";
 
@@ -487,7 +511,9 @@ protected:
         ClassesTest::SetUp();
         write("cli/jolt.build", cliBuild);
         write("cli/src/main.cpp", "int main() { return 0; }\n");
+        write("cli/src/debug_main.cpp", "int main() { return 1; }\n");
         write("lib/jolt.build", "task jolt.lib {\n  use rule.cxx.library\n  cxx.sources = []\n}\n");
+        write("rules/pp.rules", ppRules);
     }
     // The source and defines of each compile of the instance.
     static std::vector<std::string> compiles(const SessionResult& r, const std::string& name) {
@@ -502,37 +528,72 @@ protected:
         }
         return out;
     }
+    static std::string field(const SessionResult& r, const std::string& name, const std::string& f) {
+        const InstanceInfo* i = instance(r, name);
+        if (!i) return "(no instance " + name + ")";
+        for (const auto& j : i->jobs) {
+            if (j.kind == "cxx.compile" && j.fields.contains(f)) return j.fields.at(f).Plain();
+        }
+        return "(no compile)";
+    }
+    static std::size_t count(const SessionResult& r, const std::string& name, const std::string& kind) {
+        const InstanceInfo* i = instance(r, name);
+        if (!i) return 0;
+        return static_cast<std::size_t>(std::count_if(i->jobs.begin(), i->jobs.end(), [&](const auto& j) { return j.kind == kind; }));
+    }
+    // The name of the first instance of the task.
+    static std::string byTask(const SessionResult& r, const std::string& task) {
+        for (const auto& i : r.instances) {
+            if (i.task == task) return i.name;
+        }
+        return "(no instance of " + task + ")";
+    }
+    // cli/jolt.build with its line n (1-based) replaced.
+    void cliLine(int n, const std::string& line) {
+        std::string text = cliBuild;
+        std::size_t at = 0;
+        for (int k = 1; k < n; ++k) at = text.find('\n', at) + 1;
+        text.replace(at, text.find('\n', at) - at, line);
+        write("cli/jolt.build", text);
+    }
+    InspectResult inspect(const std::string& request) {
+        SessionOptions o;
+        o.cwd = ws;
+        o.cache_dir = Join(Dir(ws), "cache");
+        return InspectTask(o, request, InspectLevel::jobs);
+    }
+    static std::string errors(const InspectResult& r) {
+        std::string s;
+        for (const auto& e : r.errors) s += e + "\n";
+        return s;
+    }
+    using ClassesTest::errors;
 };
 
 TEST_F(InheritTest, DSL019_S01_TheNewTaskGetsTheBaseTasksValuesAndDependencies) {
-    auto r = run({"jolt.cli.objs"});
+    auto r = run({"jolt.cli.debug"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
-    EXPECT_EQ(compiles(r, "jolt.cli.objs@linux-amd64-gcc"), std::vector<std::string>{"cli/src/main.cpp JOLT_CLI"});
-    EXPECT_EQ(instance(r, "jolt.cli.objs@linux-amd64-gcc")->deps, std::vector<std::string>{"jolt.lib@linux-amd64-gcc"});
+    EXPECT_EQ(compiles(r, "jolt.cli.debug@linux-amd64-gcc"), (std::vector<std::string>{"cli/src/debug_main.cpp JOLT_CLI", "cli/src/main.cpp JOLT_CLI"}));
+    EXPECT_EQ(field(r, "jolt.cli.debug@linux-amd64-gcc", "optimize"), "none");
+    EXPECT_EQ(instance(r, "jolt.cli.debug@linux-amd64-gcc")->deps, std::vector<std::string>{"jolt.lib@linux-amd64-gcc"});
 }
 
-TEST_F(InheritTest, DSL019_S02_ItDoesntGetTheBaseTasksRules) {
-    auto r = run({"jolt.cli.objs"});
+TEST_F(InheritTest, DSL019_S02_ItGetsTheBaseTasksRules) {
+    auto r = run({"jolt.cli.debug"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
-    for (const auto& j : instance(r, "jolt.cli.objs@linux-amd64-gcc")->jobs) EXPECT_NE(j.kind, "cxx.link");
-    EXPECT_FALSE(instance(r, "jolt.cli.objs@linux-amd64-gcc")->jobs.empty());  // its library's compile and archive
+    EXPECT_EQ(count(r, "jolt.cli.debug@linux-amd64-gcc", "cxx.link"), 1u);
 }
 
 TEST_F(InheritTest, DSL019_S03_ValuesCanBeReplacedOrExtended) {
-    std::string text = cliBuild;
-    text.replace(text.find("  use rule.cxx.library\n"), 23, "  use rule.cxx.library\n  cxx.defines += [\"OBJS\"]\n  cxx.sources  = [\"src/main.cpp\"]\n");
-    write("cli/jolt.build", text);
-    write("cli/src/other.cpp", "int other() { return 0; }\n");
-    auto r = run({"jolt.cli.objs"});
+    cliLine(9, "  cxx.optimize = \"none\"\n  cxx.defines += [\"DEBUG\"]\n  cxx.sources  = [\"src/main.cpp\"]");
+    auto r = run({"jolt.cli.debug"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
-    EXPECT_EQ(compiles(r, "jolt.cli.objs@linux-amd64-gcc"), std::vector<std::string>{"cli/src/main.cpp JOLT_CLI OBJS"});
+    EXPECT_EQ(compiles(r, "jolt.cli.debug@linux-amd64-gcc"), std::vector<std::string>{"cli/src/main.cpp JOLT_CLI DEBUG"});
 }
 
 TEST_F(InheritTest, DSL019_S04_AMissingBaseIsAnError) {
-    std::string text = cliBuild;
-    text.replace(text.find(": jolt.cli {"), 12, ": jolt.cly {");
-    write("cli/jolt.build", text);
-    auto r = run({"jolt.cli.objs"});
+    cliLine(8, "task jolt.cli.debug : jolt.cly {");
+    auto r = run({"jolt.cli.debug"});
     EXPECT_EQ(r.exit_code, 1);
     EXPECT_NE(errors(r).find("cli/jolt.build:8:"), std::string::npos) << errors(r);
     EXPECT_NE(errors(r).find("\"jolt.cly\""), std::string::npos) << errors(r);
@@ -546,23 +607,331 @@ TEST_F(InheritTest, DSL019_S05_ACycleOfInheritingTasksIsAnError) {
 }
 
 TEST_F(InheritTest, DSL019_S06_AnInheritedPathStaysRelativeToTheBaseTasksRecipe) {
-    write("analysis/jolt.build", "task cli.objs : jolt.cli {\n  use rule.cxx.library\n}\n");
-    auto r = run({"cli.objs"});
+    write("analysis/jolt.build", "task cli.debug : jolt.cli {\n  cxx.optimize = \"none\"\n}\n");
+    write("analysis/src/x.cpp", "int x() { return 0; }\n");
+    auto r = run({"cli.debug"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
-    EXPECT_EQ(compiles(r, "cli.objs@linux-amd64-gcc"), std::vector<std::string>{"cli/src/main.cpp JOLT_CLI"});
+    EXPECT_EQ(compiles(r, "cli.debug@linux-amd64-gcc"), (std::vector<std::string>{"cli/src/debug_main.cpp JOLT_CLI", "cli/src/main.cpp JOLT_CLI"}));
 }
 
-TEST_F(InheritTest, DSL019_S07_ValuesInsideTheBaseTasksUseBlocksArentPassedOn) {
-    std::string text = cliBuild;
-    text.replace(text.find("  use rule.cxx.executable\n"), 26, "  use rule.cxx.executable { defines += [\"MAIN\"] }\n");
-    write("cli/jolt.build", text);
-    auto r = run({"jolt.cli", "jolt.cli.objs"});
+TEST_F(InheritTest, DSL019_S07_ValuesInsideTheBaseTasksUseBlocksArePassedOn) {
+    cliLine(2, "  use rule.cxx.executable { defines += [\"MAIN\"] }");
+    auto r = run({"jolt.cli.debug"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
-    EXPECT_EQ(compiles(r, "jolt.cli.objs@linux-amd64-gcc"), std::vector<std::string>{"cli/src/main.cpp JOLT_CLI"});
-    EXPECT_EQ(compiles(r, "jolt.cli@linux-amd64-gcc"), std::vector<std::string>{"cli/src/main.cpp JOLT_CLI MAIN"});  // the base keeps it
+    const auto cs = compiles(r, "jolt.cli.debug@linux-amd64-gcc");
+    ASSERT_EQ(cs.size(), 2u);
+    for (const auto& c : cs) EXPECT_TRUE(c.ends_with(" JOLT_CLI MAIN")) << c;
+}
+
+TEST_F(InheritTest, DSL019_S08_AUseBlockOfTheNewTaskAmendsTheInheritedOneAndTheRuleRunsOnce) {
+    std::string text;
+    {
+        std::string t = cliBuild;
+        t.replace(t.find("  use rule.cxx.executable\n"), 26, "  use rule.cxx.executable { defines += [\"MAIN\"] }\n");
+        t.replace(t.find("  cxx.optimize = \"none\"\n"), 24, "  cxx.optimize = \"none\"\n  use rule.cxx.executable { defines += [\"TRACE\"] }\n");
+        text = t;
+    }
+    write("cli/jolt.build", text);
+    auto r = run({"jolt.cli.debug"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    for (const auto& c : compiles(r, "jolt.cli.debug@linux-amd64-gcc")) EXPECT_TRUE(c.ends_with(" JOLT_CLI MAIN TRACE")) << c;
+    EXPECT_EQ(count(r, "jolt.cli.debug@linux-amd64-gcc", "cxx.link"), 1u);
+}
+
+TEST_F(InheritTest, DSL019_S09_EqualsInTheNewTasksUseBlockReplacesTheInheritedBlocksValue) {
+    std::string t = cliBuild;
+    t.replace(t.find("  use rule.cxx.executable\n"), 26, "  use rule.cxx.executable { sources = [\"src/main.cpp\"] }\n");
+    t.replace(t.find("  cxx.optimize = \"none\"\n"), 24, "  cxx.optimize = \"none\"\n  use rule.cxx.executable { sources = [\"src/debug_main.cpp\"] }\n");
+    write("cli/jolt.build", t);
+    auto r = run({"jolt.cli.debug"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(compiles(r, "jolt.cli.debug@linux-amd64-gcc"), std::vector<std::string>{"cli/src/debug_main.cpp JOLT_CLI"});
+}
+
+TEST_F(InheritTest, DSL019_S10_InheritedRulesRunFirstInTheBaseTasksOrderEachOnce) {
+    write("gen/jolt.build", R"(task gen.lib {
+  use rule.pp.gen
+  use rule.cxx.library
+  pp.inputs   = ["a.in"]
+  cxx.sources = []
+}
+
+task gen.lib.tidy : gen.lib {
+  use rule.tidy.run
+  use rule.pp.gen { inputs += ["b.in"] }
+}
+)");
+    write("gen/a.in", "a\n");
+    write("gen/b.in", "b\n");
+    auto r = inspect("gen.lib.tidy");
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    ASSERT_TRUE(r.inspection);
+    EXPECT_EQ(r.inspection->rules, (std::vector<std::string>{"pp.gen", "cxx.library", "tidy.run"}));
+    std::vector<std::string> inputs;
+    for (const auto& rp : r.inspection->rule_params) {
+        for (const auto& p : rp.params) {
+            if (p.name != "pp.inputs") continue;
+            for (const auto& v : p.value.items) inputs.push_back(v.text);
+        }
+    }
+    EXPECT_EQ(inputs, (std::vector<std::string>{"gen/a.in", "gen/b.in"}));
+}
+
+namespace {
+
+const char* genBuild = R"(task gen.base {
+  g = use rule.pp.gen { inputs = ["a.in"] }
+}
+
+task gen.lib : gen.base {
+  use rule.cxx.library { sources = g.sources }
+}
+)";
+
+}  // namespace
+
+TEST_F(InheritTest, DSL019_S11_TheNewTaskReadsAnInheritedResult) {
+    write("gen/jolt.build", genBuild);
+    write("gen/a.in", "a\n");
+    auto r = run({"gen.lib"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    const InstanceInfo* i = instance(r, "gen.lib@linux-amd64-gcc");
+    ASSERT_NE(i, nullptr);
+    std::string producer;
+    for (const auto& j : i->jobs) {
+        if (j.rule == "pp.gen") producer = j.id;
+    }
+    bool found = false;
+    for (const auto& j : i->jobs) {
+        if (j.kind != "cxx.compile") continue;
+        const auto& src = j.fields.at("source");
+        found = found || (src.producer == producer && src.text == "a.cpp");
+    }
+    EXPECT_TRUE(found) << "the compile of the generated a.cpp";
+}
+
+TEST_F(InheritTest, DSL019_S12_AnAssignedUseLineOfAnInheritedRuleIsAnError) {
+    write("gen/jolt.build", std::string(genBuild).replace(std::string(genBuild).find("  use rule.cxx.library"), 0,
+                                                            "  g2 = use rule.pp.gen { inputs += [\"b.in\"] }\n"));
+    auto r = run({"gen.lib"});
+    EXPECT_EQ(r.exit_code, 1);
+    const std::string e = errors(r);
+    EXPECT_NE(e.find("gen/jolt.build:6:"), std::string::npos) << e;
+    EXPECT_NE(e.find("gen/jolt.build line 2"), std::string::npos) << e;
+    EXPECT_NE(e.find("use rule.pp.gen { ... }"), std::string::npos) << e;
+}
+
+TEST_F(InheritTest, DSL019_S13_TheBaseTasksExportBlockAppliesBeforeTheNewTasks) {
+    write("lib/jolt.build", R"(task jolt.lib {
+  use rule.cxx.library
+  cxx.sources = glob("src/*.cpp")
+  export headers { incpaths = ["include"] }
+}
+
+task jolt.lib.gen : jolt.lib {
+  export headers { incpaths += ["gen"] }
+}
+)");
+    auto r = inspect("jolt.lib.gen");
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    ASSERT_TRUE(r.inspection);
+    std::vector<std::string> inc;
+    for (const auto& v : r.inspection->artifacts.at("headers").at("incpaths").items) inc.push_back(v.text);
+    EXPECT_EQ(inc, (std::vector<std::string>{"lib/include", "lib/gen"}));
+}
+
+TEST_F(InheritTest, DSL019_S14_AmendingARuleThatTheBaseTaskUsesTwiceIsAnError) {
+    write("gen/jolt.build", R"(task gen.all {
+  use rule.pp.gen { inputs = ["a.in"] }
+  use rule.pp.gen { inputs = ["b.in"] }
+}
+
+task gen.more : gen.all {
+  use rule.pp.gen { inputs += ["c.in"] }
+}
+)");
+    auto r = run({"gen.more"});
+    EXPECT_EQ(r.exit_code, 1);
+    const std::string e = errors(r);
+    EXPECT_NE(e.find("gen/jolt.build:7:"), std::string::npos) << e;
+    EXPECT_NE(e.find("gen/jolt.build line 2"), std::string::npos) << e;
+    EXPECT_NE(e.find("gen/jolt.build line 3"), std::string::npos) << e;
+}
+
+TEST_F(InheritTest, DSL019_S15_TwoTasksShareTheirSettingsThroughAnAbstractTask) {
+    write("cli/jolt.build", R"(abstract task jolt.cli.common {
+  requires    = [jolt.lib]
+  cxx.sources = glob("src/*.cpp")
+  cxx.defines = ["JOLT_CLI"]
+}
+
+task jolt.cli : jolt.cli.common {
+  use rule.cxx.executable
+}
+
+task jolt.cli.objs : jolt.cli.common {
+  use rule.cxx.library
+}
+)");
+    auto r = run({"jolt.cli.objs"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    for (const auto& c : compiles(r, "jolt.cli.objs@linux-amd64-gcc")) EXPECT_TRUE(c.ends_with(" JOLT_CLI")) << c;
+    EXPECT_EQ(count(r, "jolt.cli.objs@linux-amd64-gcc", "cxx.archive"), 1u);
+    EXPECT_EQ(count(r, "jolt.cli.objs@linux-amd64-gcc", "cxx.link"), 0u);
+}
+
+namespace {
+
+const char* fwBuild = R"(abstract task fw.base {
+  param board: string
+  use rule.cxx.executable
+  cxx.defines = ["BOARD=${board}"]
+}
+
+task fw : fw.base {
+  cxx.sources = ["main.cpp"]
+}
+)";
+
+}  // namespace
+
+TEST_F(InheritTest, DSL019_S16_AnAbstractTaskMayLeaveParamsUnboundAndValuesUnset) {
+    write("fw/jolt.build", fwBuild);
+    write("fw/main.cpp", "int main() { return 0; }\n");
+    auto r = run({"fw:board=nrf52"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(compiles(r, byTask(r, "fw")), std::vector<std::string>{"fw/main.cpp BOARD=nrf52"});
+    EXPECT_EQ(errors(r).find("fw.base"), std::string::npos) << errors(r);
+    // jolt list doesn't list it (ENGINE-011).
+    SessionOptions o;
+    o.cwd = ws;
+    auto l = ListTasks(o);
+    ASSERT_EQ(l.exit_code, 0);
+    EXPECT_EQ(std::find(l.tasks.begin(), l.tasks.end(), "fw.base"), l.tasks.end());
+    EXPECT_NE(std::find(l.tasks.begin(), l.tasks.end(), "fw"), l.tasks.end());
+}
+
+TEST_F(InheritTest, DSL019_S17_RequestingAnAbstractTaskIsAnError) {
+    write("fw/jolt.build", fwBuild);
+    auto r = run({"fw.base:board=nrf52"});
+    EXPECT_NE(r.exit_code, 0);
+    const std::string e = errors(r);
+    EXPECT_NE(e.find("\"fw.base\""), std::string::npos) << e;
+    EXPECT_NE(e.find("is abstract: only tasks derived from it can be built"), std::string::npos) << e;
+    // jolt inspect reports it as jolt build does (ENGINE-009).
+    auto i = inspect("fw.base:board=nrf52");
+    EXPECT_NE(i.exit_code, 0);
+    EXPECT_NE(errors(i).find("is abstract"), std::string::npos) << errors(i);
+}
+
+TEST_F(InheritTest, DSL019_S18_RequiringAnAbstractTaskIsAnError) {
+    write("fw/jolt.build", fwBuild);
+    write("app/jolt.build", "task app {\n  use rule.flash\n  requires = [fw.base { board = \"nrf52\" }]\n}\n");
+    write("rules/flash.rules", "rule flash {\n  job {\n    outputs = [\"flash.log\"]\n    run     = [\"flash\"]\n  }\n}\n");
+    auto r = run({"app"});
+    EXPECT_NE(r.exit_code, 0);
+    const std::string e = errors(r);
+    EXPECT_NE(e.find("app/jolt.build:3:"), std::string::npos) << e;
+    EXPECT_NE(e.find("\"fw.base\" is abstract"), std::string::npos) << e;
+}
+
+TEST_F(InheritTest, DSL019_S18_UsingAnAbstractTaskAsAToolIsAnError) {
+    write("fw/jolt.build", fwBuild);
+    write("app/jolt.build", "task app {\n  use rule.flash\n}\n");
+    write("rules/flash.rules", "rule flash {\n  param x: string = \"\"\n  tool image = task fw.base\n  job {\n    outputs = [\"flash.log\"]\n    run     = [image]\n  }\n}\n");
+    auto r = run({"app"});
+    EXPECT_NE(r.exit_code, 0);
+    const std::string e = errors(r);
+    EXPECT_NE(e.find("rules/flash.rules:3:"), std::string::npos) << e;
+    EXPECT_NE(e.find("\"fw.base\" is abstract"), std::string::npos) << e;
+}
+
+TEST_F(InheritTest, DSL019_S19_OnlyATaskAtTheTopLevelOfAJoltBuildFileCanBeAbstract) {
+    write("rules/lib.classes", "class lib {\n  abstract task ${name}.base {\n  }\n}\n");
+    write("net/jolt.build", "component net {\n  use class.lib\n}\n");
+    auto r = run({"net"});
+    EXPECT_NE(r.exit_code, 0);
+    const std::string e = errors(r);
+    EXPECT_NE(e.find("rules/lib.classes:2:"), std::string::npos) << e;
+    EXPECT_NE(e.find("only a task defined at the top level of a jolt.build file can be abstract"), std::string::npos) << e;
+}
+
+TEST_F(InheritTest, DSL019_S20_TheNewTaskGetsTheBaseTasksUseConfigLine) {
+    write("jolt.workspace", R"(workspace {
+  default_config = linux-amd64-gcc
+  rules          = "rules"
+}
+config linux-amd64-gcc {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+}
+config linux-arm64-gcc {
+  os        = "linux"
+  arch      = "arm64"
+  toolchain = "gcc"
+}
+)");
+    cliLine(2, "  use rule.cxx.executable\n  use config.linux-arm64-gcc");
+    auto r = run({"jolt.cli.debug"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_NE(instance(r, "jolt.cli.debug@linux-arm64-gcc"), nullptr);
+}
+
+TEST_F(InheritTest, DSL019_S21_AUseConfigLineOfTheNewTaskReplacesTheInheritedOne) {
+    write("jolt.workspace", R"(workspace {
+  default_config = linux-amd64-gcc
+  rules          = "rules"
+}
+config linux-amd64-gcc {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+}
+config linux-arm64-gcc {
+  os        = "linux"
+  arch      = "arm64"
+  toolchain = "gcc"
+}
+)");
+    std::string t = cliBuild;
+    t.replace(t.find("  use rule.cxx.executable\n"), 26, "  use rule.cxx.executable\n  use config.linux-arm64-gcc\n");
+    t.replace(t.find("  cxx.optimize = \"none\"\n"), 24, "  cxx.optimize = \"none\"\n  use config.linux-amd64-gcc\n");
+    write("cli/jolt.build", t);
+    auto r = run({"jolt.cli.debug"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_NE(instance(r, "jolt.cli.debug@linux-amd64-gcc"), nullptr);
+}
+
+TEST_F(InheritTest, DSL019_S22_AUseLineWithoutABlockForAnInheritedRuleIsAnError) {
+    cliLine(9, "  use rule.cxx.executable");
+    auto r = run({"jolt.cli.debug"});
+    EXPECT_EQ(r.exit_code, 1);
+    const std::string e = errors(r);
+    EXPECT_NE(e.find("cli/jolt.build:9:"), std::string::npos) << e;
+    EXPECT_NE(e.find("cli/jolt.build line 2"), std::string::npos) << e;
+    EXPECT_NE(e.find("already uses rule.cxx.executable"), std::string::npos) << e;
+}
+
+TEST_F(InheritTest, DSL019_S23_ADerivedTaskGivesAnInheritedParamADefault) {
+    write("fw/jolt.build", std::string(fwBuild) + "\ntask fw.nrf : fw.base {\n  param board: string = \"nrf52\"\n  cxx.sources = [\"main.cpp\"]\n}\n");
+    write("fw/main.cpp", "int main() { return 0; }\n");
+    auto r = run({"fw.nrf"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(compiles(r, byTask(r, "fw.nrf")), std::vector<std::string>{"fw/main.cpp BOARD=nrf52"});
+}
+
+TEST_F(InheritTest, DSL019_S24_DeclaringAnInheritedParamAgainWithAnotherTypeIsAnError) {
+    write("fw/jolt.build", std::string(fwBuild) + "\ntask fw.nrf : fw.base {\n  param board: int = 52\n  cxx.sources = [\"main.cpp\"]\n}\n");
+    auto r = run({"fw.nrf"});
+    EXPECT_NE(r.exit_code, 0);
+    const std::string e = errors(r);
+    EXPECT_NE(e.find("\"board\""), std::string::npos) << e;
+    EXPECT_NE(e.find("fw/jolt.build:12:"), std::string::npos) << e;
+    EXPECT_NE(e.find("fw/jolt.build line 2"), std::string::npos) << e;
 }
 
 TEST_F(InheritTest, DSL019_TheNewTaskIsFormattedCanonically) {
-    auto r = run({"jolt.cli.objs"});
+    auto r = run({"jolt.cli.debug"});
     EXPECT_EQ(r.exit_code, 0) << errors(r);  // the recipe passes the format check of DSL-017
 }

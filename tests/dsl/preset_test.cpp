@@ -45,7 +45,7 @@ TEST(DSL020, S10_APresetHoldsOnlyValuesAndUsePresetLines) {
         ASSERT_TRUE(std::holds_alternative<Error>(r)) << body;
         const Error& e = std::get<Error>(r);
         EXPECT_EQ(e.pos.line, 2) << body;
-        EXPECT_NE(e.message.find("only values and use preset lines"), std::string::npos) << e.message;
+        EXPECT_NE(e.message.find("holds only values, use preset lines and lets"), std::string::npos) << e.message;
     }
 }
 

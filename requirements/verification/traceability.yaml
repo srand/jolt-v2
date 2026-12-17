@@ -2157,16 +2157,25 @@ requirements:
         ref: tests/cache/local_test.cpp#LocalCacheTest.ENGINE012_RemoveAllRemovesLeftoverStagingDirectories
   - id: DSL-019
     implementation:
+      - src/dsl/ast.hpp
       - src/dsl/parser.cpp
       - src/dsl/format.cpp
+      - src/dsl/task.hpp
       - src/dsl/task.cpp
       - src/dsl/rules.cpp
+      - src/engine/session.hpp
       - src/engine/session.cpp
+      - src/lsp/server.cpp
+      - editors/vscode/syntaxes/jolt.tmLanguage.json
     evidence:
       - kind: acceptance
         ref: tests/acceptance/classes_test.cpp#InheritTest.DSL019
+      - kind: acceptance
+        ref: tests/acceptance/override_test.cpp#OverrideTest.DSL028_S15_AnOverrideOfAnAbstractTaskReachesEveryTaskDerivedFromIt
       - kind: unit
         ref: tests/dsl/inherit_test.cpp#DSL019
+      - kind: unit
+        ref: tests/dsl/format_test.cpp#DSL019
   - id: IDE-001
     implementation:
       - src/lsp/server.cpp
@@ -3212,6 +3221,8 @@ requirements:
         ref: tests/acceptance/preset_test.cpp#PresetTest.DSL020
       - kind: unit
         ref: tests/dsl/preset_test.cpp#DSL020
+      - kind: unit
+        ref: tests/dsl/format_test.cpp#DSL020
   - id: DSL-022
     implementation:
       - src/dsl/workspace.hpp
@@ -3397,6 +3408,8 @@ requirements:
     evidence:
       - kind: acceptance
         ref: tests/acceptance/config_preset_test.cpp#ConfigPresetTest.DSL027
+      - kind: acceptance
+        ref: tests/acceptance/config_preset_test.cpp#FinalAbiTest.DSL027
       - kind: acceptance
         ref: tests/acceptance/config_preset_test.cpp#ConfigPresetTest.DSL027_S09_AConfigurationTheBuildDoesntUseHasItsPresetsCheckedToo
       - kind: acceptance
@@ -4162,3 +4175,33 @@ requirements:
         ref: tests/acceptance/flatbuffers_test.cpp#FlatbuffersRustTest.FLATBUF001
       - kind: unit
         ref: tests/flatbuffers/primitives_test.cpp#FLATBUF001
+  # DSL-029: let lines, parsed (src/dsl/parser.cpp) and formatted
+  # (src/dsl/format.cpp); Scope's locals, pending lets and loop variables
+  # (src/dsl/eval.cpp) give the errors of rules 4 to 7; the task evaluator
+  # (src/dsl/rules.cpp) defines them in task bodies, use, export and file
+  # blocks, switch cases, overrides, presets and rule bodies. The language
+  # server completes, hovers and goes to locals by a textual scan of the
+  # enclosing blocks (src/lsp/server.cpp).
+  - id: DSL-029
+    implementation:
+      - src/dsl/ast.hpp
+      - src/dsl/ast.cpp
+      - src/dsl/parser.cpp
+      - src/dsl/format.cpp
+      - src/dsl/eval.hpp
+      - src/dsl/eval.cpp
+      - src/dsl/rules.cpp
+      - src/dsl/task.hpp
+      - src/dsl/task.cpp
+      - src/dsl/classes.cpp
+      - src/lsp/server.cpp
+      - editors/vscode/syntaxes/jolt.tmLanguage.json
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/let_test.cpp#LetTest.DSL029
+      - kind: acceptance
+        ref: tests/acceptance/override_test.cpp#OverrideTest.DSL028_S14_AnOverrideMayNameAValueWithLet
+      - kind: unit
+        ref: tests/dsl/format_test.cpp#DSL029
+      - kind: unit
+        ref: tests/lsp/server_test.cpp#IDE001.S15

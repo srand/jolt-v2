@@ -233,6 +233,95 @@ std::string useBlockRule(const std::vector<std::string>& lines, const Open& o) {
     return b.substr(9);
 }
 
+// A local of a block (DSL-029): let name[: type] = expr.
+struct Local {
+    std::string name;
+    std::string type;  // as declared, or of a literal value; empty if unknown
+    int line;          // 0-based
+    std::size_t col;
+};
+
+bool wordChar(char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; }
+
+// The let at a column of a line, if one starts there.
+std::optional<Local> letAt(const std::string& text, int line, std::size_t k) {
+    if (text.compare(k, 4, "let ") != 0 || (k > 0 && wordChar(text[k - 1]))) return std::nullopt;
+    std::size_t a = text.find_first_not_of(' ', k + 4);
+    if (a == std::string::npos || !(std::isalpha(static_cast<unsigned char>(text[a])) || text[a] == '_')) return std::nullopt;
+    std::size_t b = a;
+    while (b < text.size() && wordChar(text[b])) ++b;
+    Local l{text.substr(a, b - a), "", line, a};
+    std::size_t eq = text.find('=', b);
+    if (eq == std::string::npos) return std::nullopt;
+    std::size_t colon = text.find(':', b);
+    auto trim = [](std::string x) {
+        while (!x.empty() && x.back() == ' ') x.pop_back();
+        x.erase(0, std::min(x.size(), x.find_first_not_of(' ')));
+        return x;
+    };
+    if (colon != std::string::npos && colon < eq) {
+        l.type = trim(text.substr(colon + 1, eq - colon - 1));
+    } else {
+        std::string v = trim(text.substr(eq + 1));
+        if (v.starts_with('"')) l.type = "string";
+        else if (v.starts_with('[')) l.type = "list";
+        else if (v.starts_with('{')) l.type = "map";
+        else if (v == "true" || v == "false") l.type = "bool";
+        else if (!v.empty() && std::all_of(v.begin(), v.end(), [](char c) { return std::isdigit(static_cast<unsigned char>(c)) || c == '-'; })) l.type = "int";
+    }
+    return l;
+}
+
+// The locals visible at a position (0-based): those whose let is on an
+// earlier line of the block the position is in or of a block that encloses
+// it (DSL-029). A textual scan, which skips strings and comments.
+std::vector<Local> visibleLocals(const std::vector<std::string>& lines, int line, std::size_t col) {
+    std::vector<std::vector<Local>> frames(1);
+    for (int l = 0; l <= line && static_cast<std::size_t>(l) < lines.size(); ++l) {
+        const std::string& text = lines[static_cast<std::size_t>(l)];
+        std::size_t end = l == line ? std::min(col, text.size()) : text.size();
+        bool quoted = false, statement = true;
+        for (std::size_t k = 0; k < end; ++k) {
+            char c = text[k];
+            if (c == '"') quoted = !quoted;
+            if (quoted || c == '"') {
+                statement = false;
+                continue;
+            }
+            if (c == '#') break;
+            if (c == ' ') continue;
+            if (statement && l < line) {
+                if (auto let = letAt(text, l, k)) frames.back().push_back(*let);
+            }
+            statement = false;
+            if (c == '{') {
+                frames.emplace_back();
+                statement = true;
+            } else if (c == '}' && frames.size() > 1) {
+                frames.pop_back();
+            }
+        }
+    }
+    std::vector<Local> out;
+    for (const auto& f : frames) out.insert(out.end(), f.begin(), f.end());
+    return out;
+}
+
+const Local* localNamed(const std::vector<Local>& locals, const std::string& name) {
+    for (const auto& l : locals) {
+        if (l.name == name) return &l;
+    }
+    return nullptr;
+}
+
+// Whether the text before a position is a task line's ':' and the base's
+// name: task <name> : <base> (DSL-019).
+bool afterTaskColon(const std::string& trimmed) {
+    std::string t = trimmed.substr(std::min(trimmed.size(), trimmed.find_first_not_of(' ')));
+    if (t.starts_with("abstract ")) t = t.substr(t.find_first_not_of(' ', 9) == std::string::npos ? t.size() : t.find_first_not_of(' ', 9));
+    return t.starts_with("task ") && t.ends_with(":");
+}
+
 // The result of a task named name (DSL-008).
 const engine::SymbolResult* resultOf(const engine::Symbol& task, const std::string& name) {
     for (const auto& r : task.results) {
@@ -334,7 +423,7 @@ Value Server::completion(const std::string& uri, int line, int character) const 
         if (!detail.empty()) item.AsObject()["detail"] = Value(gopp::string(detail));
         items.push_back(std::move(item));
     };
-    constexpr int kindModule = 9, kindClass = 7, kindField = 5, kindConstant = 21, kindFunction = 3, kindKeyword = 14;
+    constexpr int kindModule = 9, kindClass = 7, kindField = 5, kindConstant = 21, kindFunction = 3, kindKeyword = 14, kindVariable = 6;
     std::string trimmed = before.substr(0, start);
     while (!trimmed.empty() && trimmed.back() == ' ') trimmed.pop_back();
     bool afterUse = trimmed.ends_with("use");
@@ -379,8 +468,14 @@ Value Server::completion(const std::string& uri, int line, int character) const 
         add("config.", kindModule, start, "");
     } else if (trimmed.ends_with("@") || trimmed.ends_with("default_config =")) {
         for (const auto& c : ys->second.configs) add(c.name, kindConstant, start, "configuration");
+    } else if (afterTaskColon(trimmed)) {
+        // The base of a derived task, which may be abstract (DSL-019).
+        for (const auto& t : ys->second.tasks) add(t.name, kindModule, start, t.abstract_ ? "abstract task" : "task");
     } else if (inRequires(lines, line, start)) {
-        for (const auto& t : ys->second.tasks) add(t.name, kindModule, start, "task");
+        // An abstract task can't be required (DSL-019).
+        for (const auto& t : ys->second.tasks) {
+            if (!t.abstract_) add(t.name, kindModule, start, "task");
+        }
     } else if (result) {
         // The fields of a result: the names its rule provides (DSL-008).
         if (auto* r = find(ys->second.rules, result->rule)) {
@@ -402,6 +497,12 @@ Value Server::completion(const std::string& uri, int line, int character) const 
         // A statement in a task block: the params of the rules it uses, by
         // their task-scope address (DSL-008).
         addAddresses("");
+    }
+    // The locals visible where an expression may stand, as on the right
+    // side of a statement (DSL-029).
+    if (!afterUse && head.empty() && !trimmed.empty() && !inInherit && !trimmed.ends_with("@") && !afterTaskColon(trimmed) &&
+        !inRequires(lines, line, start) && trimmed.find('=') != std::string::npos) {
+        for (const auto& l : visibleLocals(lines, line, start)) add(l.name, kindVariable, start, l.type.empty() ? "local" : "local: " + l.type);
     }
     return Value(Value::object{{"isIncomplete", false}, {"items", Value(std::move(items))}});
 }
@@ -425,7 +526,14 @@ Value Server::hover(const std::string& uri, int line, int character) const {
     }
     auto at = [&](const engine::Symbol& y) { return y.builtin ? std::string("builtin ") + y.file : std::format("{} line {}", y.file, y.line); };
     std::string md;
-    if (name.starts_with("rule.")) {
+    auto locals = visibleLocals(lines, line, start);
+    if (auto own = letAt(text, line, start >= 4 ? start - 4 : 0); own && own->col == start) locals.push_back(*own);
+    const Local* local = localNamed(locals, name.substr(0, name.find('.')));
+    if (local && start + local->name.size() >= static_cast<std::size_t>(character)) {
+        // A local: its type and its let (DSL-029).
+        md = std::format("**local {}**{}{}\n\n{} line {}", local->name, local->type.empty() ? "" : ": ", local->type, WorkspacePath(uri), local->line + 1);
+        end = start + local->name.size();
+    } else if (name.starts_with("rule.")) {
         if (auto* r = find(ys->second.rules, name.substr(5))) md = std::format("**rule {}**\n\n{}{}```jolt\n{}```\n\n{}", r->name, r->doc, r->doc.empty() ? "" : "\n\n", paramsText(*r), at(*r));
     } else if (name.starts_with("class.")) {
         if (auto* c = find(ys->second.classes, name.substr(6))) md = std::format("**class {}**\n\n{}{}```jolt\n{}```\n\n{}", c->name, c->doc, c->doc.empty() ? "" : "\n\n", paramsText(*c), at(*c));
@@ -465,6 +573,16 @@ Value Server::definition(const std::string& uri, int line, int character) const 
     if (line < 0 || static_cast<std::size_t>(line) >= lines.size()) return Value();
     const std::string& text = lines[static_cast<std::size_t>(line)];
     std::size_t col = static_cast<std::size_t>(character);
+    // A local: its let (DSL-029), also from inside a string's ${...}.
+    {
+        auto [a, b] = nameAt(text, col);
+        std::string n = text.substr(a, b - a);
+        if (const Local* l = n.empty() ? nullptr : localNamed(visibleLocals(lines, line, a), n.substr(0, n.find('.')));
+            l && a + l->name.size() >= col) {
+            int ln = l->line + 1, c = static_cast<int>(l->col) + 1;
+            return Value(Value::object{{"uri", gopp::string(uri)}, {"range", range(ln, c, ln, c)}});
+        }
+    }
     // A path in a string: the file, relative to the recipe's directory. A
     // path in a class is relative to each component that applies the class
     // (DSL-010), so it names no one file.

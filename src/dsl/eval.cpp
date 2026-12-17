@@ -19,6 +19,81 @@ const Value* Scope::Find(const std::string& name) const {
     return nullptr;
 }
 
+const LetSite* Scope::site(const std::string& name, bool bound, Site::Kind kind) const {
+    for (const Scope* s = this; s; s = s->parent_) {
+        auto it = s->sites_.find(name);
+        if (bound && s->vars_.contains(name)) return it != s->sites_.end() && it->second.kind == kind ? &it->second.at : nullptr;
+        if (!bound && it != s->sites_.end()) return it->second.kind == kind ? &it->second.at : nullptr;
+    }
+    return nullptr;
+}
+
+std::map<std::string, LetSite> Scope::Locals() const {
+    std::map<std::string, LetSite> out;
+    for (const Scope* s = this; s; s = s->parent_) {
+        for (const auto& [name, site] : s->sites_) {
+            if (site.kind == Site::Kind::local && s->vars_.contains(name)) out.try_emplace(name, site.at);
+        }
+    }
+    return out;
+}
+
+std::optional<EvalError> DefineLocal(const Stmt& s, Scope& scope, const EvalContext& ctx, const std::function<std::string(const std::string&)>& other,
+                                     const Scope* reads) {
+    const std::string& name = s.name;
+    if (name.find('.') != std::string::npos) {
+        return EvalError{ctx.file, s.pos, std::format("a local's name is a single name, as let version = \"1.2.3\", not \"{}\"", name)};
+    }
+    if (const LetSite* l = scope.Local(name)) {
+        return EvalError{ctx.file, s.pos,
+                         std::format("the local \"{}\" hides the local \"{}\" of {} line {}; a let can't hide a local of an enclosing block", name, name,
+                                     l->file, l->pos.line)};
+    }
+    if (const LetSite* l = scope.LoopVar(name)) {
+        return EvalError{ctx.file, s.pos,
+                         std::format("the local \"{}\" hides the variable \"{}\" of the for each on {} line {}", name, name, l->file, l->pos.line)};
+    }
+    if (other) {
+        if (std::string what = other(name); !what.empty()) {
+            return EvalError{ctx.file, s.pos,
+                             std::format("the local \"{}\" has the name of {}, which the block can read; give the local another name", name, what)};
+        }
+    }
+    std::optional<ValueType> type;
+    if (!s.type.name.empty()) {
+        // A value type of DSL-002; tool is a type of a rule's params only.
+        auto t = TypeFromAst(s.type, ctx.file, name);
+        if (auto* e = std::get_if<EvalError>(&t)) return *e;
+        type = std::get<ValueType>(t);
+    }
+    auto v = Evaluate(*s.value, reads ? *reads : scope, ctx, type);
+    if (auto* e = std::get_if<EvalError>(&v)) return *e;
+    Value value = std::get<Value>(std::move(v));
+    std::string typeName = type ? type->String() : value.TypeName();
+    scope.SetLocal(name, std::move(value), LetSite{ctx.file, s.pos, std::move(typeName)});
+    return std::nullopt;
+}
+
+std::optional<EvalError> BlockLets(const std::vector<const Stmt*>& stmts, Scope& scope, const std::string& file) {
+    std::map<std::string, Pos> seen;
+    for (const Stmt* s : stmts) {
+        if (s->kind != Stmt::Kind::let_) continue;
+        if (auto [it, fresh] = seen.emplace(s->name, s->pos); !fresh) {
+            return EvalError{file, s->pos,
+                             std::format("the local \"{}\" is defined twice in one block, on {} line {} and line {}", s->name, file, it->second.line,
+                                         s->pos.line)};
+        }
+        if (!scope.Find(s->name)) scope.SetPending(s->name, LetSite{file, s->pos, {}});
+    }
+    return std::nullopt;
+}
+
+std::optional<EvalError> BlockLets(const std::vector<Stmt>& stmts, Scope& scope, const std::string& file) {
+    std::vector<const Stmt*> ps;
+    for (const auto& s : stmts) ps.push_back(&s);
+    return BlockLets(ps, scope, file);
+}
+
 const std::vector<Value>* Scope::Allowed(const std::string& name) const {
     for (const Scope* s = this; s; s = s->parent_) {
         if (!s->vars_.contains(name)) continue;
@@ -285,7 +360,24 @@ private:
         if (const Value* v = scope.Find(e.text)) return *v;
         if (auto v = directRead(e, scope)) return *v;
         if (e.text == "config") fail(e.pos, "read a configuration attribute as config.<name>, as config.os");
+        readBeforeLet(e.text, e.pos, scope);
         fail(e.pos, std::format("unknown name \"{}\"", e.text));
+    }
+
+    // A local read before its let, in its block or a block nested in it
+    // (DSL-029): an error naming the local, the read and the let.
+    void readBeforeLet(const std::string& name, Pos pos, const Scope& scope) const {
+        if (const LetSite* l = scope.Pending(name)) {
+            fail(pos, std::format("the local \"{}\" is read before its let, on {} line {}; a local is visible from the statement after its let", name,
+                                  l->file, l->pos.line));
+        }
+    }
+
+    // A comprehension's variable can't hide a local (DSL-029).
+    void hidesLocal(const Expr& e, const Scope& scope) const {
+        if (const LetSite* l = scope.Local(e.text)) {
+            fail(e.pos, std::format("the variable \"{}\" of the comprehension hides the local \"{}\" of {} line {}", e.text, e.text, l->file, l->pos.line));
+        }
     }
 
     // config.<attribute>, with dotted attributes such as board.revision
@@ -393,6 +485,7 @@ private:
             for (std::size_t dot = d.find('.'); !known && dot != std::string::npos; dot = d.find('.', dot + 1)) {
                 known = scope.Find(d.substr(0, dot)) != nullptr;
             }
+            if (!known && root->kind == Expr::Kind::name) readBeforeLet(root->text, root->pos, scope);
             if (!known) fail(root->pos, std::format("unknown name \"{}\"", d));
         }
         Value base = Eval(*e.args[0], scope);
@@ -576,6 +669,7 @@ private:
     }
 
     Value comprehension(const Expr& e, const Scope& scope) {
+        hidesLocal(e, scope);
         Value list = Eval(*e.args[0], scope);
         if (list.kind != Value::Kind::list) fail(e.args[0]->pos, std::format("\"for\" needs a list, found {}", list.TypeName()));
         std::vector<Value> out;
@@ -615,6 +709,7 @@ private:
 
     // {for x in xs if cond: key = value} (DSL-003): its entries ordered by key.
     Value mapComprehension(const Expr& e, const Scope& scope) {
+        hidesLocal(e, scope);
         Value list = Eval(*e.args[0], scope);
         if (list.kind != Value::Kind::list) fail(e.args[0]->pos, std::format("\"for\" needs a list, found {}", list.TypeName()));
         std::vector<std::pair<std::string, Value>> out;

@@ -171,6 +171,49 @@ Two elements that give the same key are an error naming the key. The
 builtin CMake rule, for example, maps each program a project installs to
 its file with `{for p in programs: p = outputs("install/bin/${p}")}`.
 
+## Locals
+
+`let <name> = <expression>` names a value inside a block, for use several
+times there. `let <name>: <type> = <expression>` also converts the value to
+the type, as a param's value is converted; a string given as a `path` is
+relative to the recipe's directory.
+
+```jolt
+task app {
+  use rule.cxx.executable
+  let version = "1.2.3"
+  cxx.sources = ["main.cpp"]
+  cxx.defines = ["VERSION=${version}", "SOVERSION=${version}"]
+}
+```
+
+A local is visible from the line after its `let` to the end of its block,
+including the blocks nested there after it (use, export and file blocks,
+switch cases, a rule's `for each` bodies and job blocks). It is not a
+value rules see: a rule gets it only through a value the task gives it, as
+in `use rule.pp.gen { level = level }`, whose left side is the rule's param
+and whose right side reads the local. A derived task's inherited statements
+read the base task's locals, but its own body doesn't. A `let` in a
+[component or class](classes.md) body is visible in its values, use blocks
+and task blocks after it; the classes a component uses don't see the
+component's locals.
+
+Each of these is an error naming the locations:
+
+- reading a local before its `let`, or outside its block;
+- changing a local with `=` or `+=`;
+- a second `let` of the same name in a block, or one that hides a local of
+  an enclosing block or a loop variable, and a comprehension variable that
+  hides a local;
+- a local named like a param, a result, a direct dependency, a rule's
+  family, `deps`, `exports` or `config`;
+- a `let` at the top level of a file, in `jolt.workspace`, or in a
+  resources, host, syslib or toolchain block.
+
+A value written through a local gets the same fingerprint as when written
+in place. `jolt fmt` writes `let name: type = value` with single spaces
+and doesn't align it with assignments.
+
 ## Loops are bounded
 
 The language has two kinds of loop, and both run over a list that exists

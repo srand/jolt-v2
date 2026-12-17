@@ -312,7 +312,7 @@ private:
             fail(s.pos, std::format("\"use {}\" isn't allowed in a configuration, which uses only presets, as use preset.release",
                                     joined(s.target)));
         }
-        return Config::PresetUse{*name, f_.path, s.pos};
+        return Config::PresetUse{*name, f_.path, s.pos, s.final_};
     }
 
     std::string fixed(const Stmt& s, const std::string& cfg, const std::string& attr, const std::vector<std::string>& known) const {

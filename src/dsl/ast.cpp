@@ -46,7 +46,7 @@ std::string dumpStmt(const Stmt& s) {
     case Stmt::Kind::assign:
         return std::format("({} {} {})", s.op, joined(s.target), Dump(*s.value));
     case Stmt::Kind::block:
-        return std::format("({}{}{}{}{})", s.keyword, s.name.empty() ? "" : " " + s.name, s.label ? " " + Dump(*s.label) : "",
+        return std::format("({}{}{}{}{}{})", s.abstract_ ? "abstract " : "", s.keyword, s.name.empty() ? "" : " " + s.name, s.label ? " " + Dump(*s.label) : "",
                            s.base ? " : " + Dump(*s.base) : "", dumpBody(*s.body));
     case Stmt::Kind::param: {
         std::string out = std::format("(param {} {}", s.name, dumpType(s.type));
@@ -57,7 +57,7 @@ std::string dumpStmt(const Stmt& s) {
         return out + ")";
     }
     case Stmt::Kind::use:
-        return std::format("(use {}{}{})", s.result.empty() ? "" : s.result + " ", joined(s.target), s.body ? dumpBody(*s.body) : "");
+        return std::format("(use {}{}{}{})", s.final_ ? "final " : "", s.result.empty() ? "" : s.result + " ", joined(s.target), s.body ? dumpBody(*s.body) : "");
     case Stmt::Kind::tool:
         return std::format("(tool {} {})", s.name, Dump(*s.value));
     case Stmt::Kind::provides:
@@ -81,6 +81,8 @@ std::string dumpStmt(const Stmt& s) {
     }
     case Stmt::Kind::host:
         return std::format("(host {}{})", s.name, s.body ? dumpBody(*s.body) : "");
+    case Stmt::Kind::let_:
+        return std::format("(let {}{} {})", s.name, s.type.name.empty() ? "" : " " + dumpType(s.type), Dump(*s.value));
     }
     return "?";
 }

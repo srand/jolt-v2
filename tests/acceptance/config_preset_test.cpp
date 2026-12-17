@@ -534,3 +534,56 @@ TEST_F(ConfigPresetTest, DSL027_AConfigurationsPresetsAreTheRootWorkspaces) {
     EXPECT_NE(r.exit_code, 0);
     EXPECT_NE(errors(r).find("\"zlib.fast\""), std::string::npos) << errors(r);
 }
+
+TEST_F(ConfigPresetTest, DSL027_S11_ATasksEqualsDoesntDropTheConfigurationsFinalPresetsPlusEqualsValues) {
+    write("jolt.build", std::string(build) + "\npreset abi { cxx.defines += [\"ABI=2\"] }\n");
+    replace("jolt.build", "  cxx.sources = [\"main.cpp\"]\n", "  cxx.sources = [\"main.cpp\"]\n  cxx.defines = [\"APP\"]\n");
+    replace("jolt.workspace", "  use preset.release\n", "  use preset.release\n  use final preset.abi\n");
+    auto r = evaluate({"app@linux-amd64-gcc-release"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    std::string c = compile(r, "app@linux-amd64-gcc-release", "main.cpp");
+    EXPECT_TRUE(has(c, "-DAPP")) << c;
+    EXPECT_TRUE(has(c, "-DABI=2")) << c;
+    EXPECT_FALSE(has(c, "-DNDEBUG")) << c;
+}
+
+// DSL-027-S12 and S13: the preset abi sets cxx.std (abi/jolt.build line 2),
+// the release configuration applies it final (jolt.workspace line 18), and
+// the task app sets cxx.std itself (jolt.build line 15).
+namespace {
+
+class FinalAbiTest : public ConfigPresetTest {
+protected:
+    void SetUp() override {
+        ConfigPresetTest::SetUp();
+        write("abi/jolt.build", "preset abi {\n  cxx.std = \"c++23\"\n}\n");
+        replace("jolt.workspace", "  use preset.release\n", "  use preset.release\n  use final preset.abi\n");
+        replace("jolt.build", "  cxx.sources = [\"main.cpp\"]\n", "  cxx.sources = [\"main.cpp\"]\n  cxx.std     = \"c++20\"\n");
+    }
+};
+
+}  // namespace
+
+TEST_F(FinalAbiTest, DSL027_S12_ATasksEqualsAtAnAddressAConfigurationsFinalPresetSetsIsAnError) {
+    auto r = evaluate({"app@linux-amd64-gcc-release"});
+    EXPECT_NE(r.exit_code, 0) << errors(r);
+    const std::string e = errors(r);
+    for (const char* w : {"cxx.std", "abi/jolt.build line 2", "jolt.workspace line 18", "jolt.build:15:", "\"linux-amd64-gcc-release\""}) {
+        EXPECT_NE(e.find(w), std::string::npos) << w << "\n" << e;
+    }
+}
+
+TEST_F(FinalAbiTest, DSL027_S13_InAConfigurationWithoutTheFinalPresetTheTasksEqualsApplies) {
+    auto r = evaluate({"app@linux-amd64-gcc-debug"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_TRUE(has(compile(r, "app@linux-amd64-gcc-debug", "main.cpp"), "-std=c++20")) << compile(r, "app@linux-amd64-gcc-debug", "main.cpp");
+}
+
+TEST_F(ConfigPresetTest, DSL027_S14_ATasksUsePresetLineOfAConfigurationsFinalPresetChangesNothing) {
+    write("jolt.build", std::string(build) + "\npreset abi { cxx.std = \"c++23\" }\n");
+    replace("jolt.build", "  cxx.sources = [\"main.cpp\"]\n", "  use preset.abi\n  cxx.sources = [\"main.cpp\"]\n");
+    replace("jolt.workspace", "  use preset.release\n", "  use preset.release\n  use final preset.abi\n");
+    auto r = evaluate({"app@linux-amd64-gcc-release"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_TRUE(has(compile(r, "app@linux-amd64-gcc-release", "main.cpp"), "-std=c++23")) << compile(r, "app@linux-amd64-gcc-release", "main.cpp");
+}

@@ -315,7 +315,7 @@ TEST_F(OverrideTest, DSL028_AUseBlockForARuleTheTaskUsesMoreThanOnceIsAnError) {
 }
 
 TEST_F(OverrideTest, DSL028_ATaskThatInheritsFromTheOverriddenTaskInheritsTheAmendedTask) {
-    write("third_party/joltpkgs/pkgs/zlibng/jolt.build", "task zlibng.src : zlib.src {\n  use rule.http.get\n}\n");
+    write("third_party/joltpkgs/pkgs/zlibng/jolt.build", "task zlibng.src : zlib.src {\n}\n");
     app("\noverride task zlib.src {\n  http.url = \"https://example.org/zlib-1.3.1.tar.gz\"\n}\n");
     auto r = evaluate({"zlibng.src"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
@@ -419,4 +419,34 @@ TEST_F(OverrideTest, DSL028_DSL027_AnOverrideAppliesAfterTheConfigurationsPreset
                                                            sha132 + "\"\n}\n");
     app(preset);
     EXPECT_EQ(strip(), 7);
+}
+
+TEST_F(OverrideTest, DSL028_S14_AnOverrideMayNameAValueWithLet) {
+    app("\noverride task zlib {\n  let opts = [\"ZLIB_COMPAT=ON\"]\n  cmake.options += opts\n}\n");
+    auto r = evaluate({"zlib"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    const DeclaredJob* configure = job(instance(r, "zlib@linux-amd64-gcc"), "cmake.configure");
+    ASSERT_TRUE(configure);
+    EXPECT_EQ(strings(configure->fields.at("options")), std::vector<std::string>{"ZLIB_COMPAT=ON"});
+}
+
+TEST_F(OverrideTest, DSL028_S15_AnOverrideOfAnAbstractTaskReachesEveryTaskDerivedFromIt) {
+    const std::string zlib = "third_party/joltpkgs/pkgs/zlib/jolt.build";
+    write(zlib, ReadFile(Join(ws, zlib)) + R"(
+abstract task zlib.common {
+  use rule.cmake
+  cmake.options = ["ZLIB_BUILD_EXAMPLES=OFF"]
+}
+
+task zlib.static : zlib.common {
+  cmake.srcdir = zlib.src.download.dir
+  requires     = [zlib.src]
+}
+)");
+    app("\noverride task zlib.common { cmake.options += [\"ZLIB_COMPAT=ON\"] }\n");
+    auto r = evaluate({"zlib.static"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    const DeclaredJob* configure = job(instance(r, "zlib.static@linux-amd64-gcc"), "cmake.configure");
+    ASSERT_TRUE(configure);
+    EXPECT_EQ(strings(configure->fields.at("options")), (std::vector<std::string>{"ZLIB_BUILD_EXAMPLES=OFF", "ZLIB_COMPAT=ON"}));
 }

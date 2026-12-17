@@ -253,6 +253,7 @@ public:
         std::lock_guard lock(mu_);
         for (const auto& [name, t] : tasks_) {
             Symbol y = symbol(name, t.file, t.pos, t.stmt);
+            y.abstract_ = t.abstract_;  // DSL-019
             if (t.stmt && t.stmt->body) {
                 for (const auto& st : t.stmt->body->stmts) {
                     if (st.kind != dsl::Stmt::Kind::use) continue;
@@ -309,7 +310,9 @@ public:
     std::vector<std::string> TaskNames() {
         std::lock_guard lock(mu_);
         std::vector<std::string> out;
-        for (const auto& [name, def] : tasks_) out.push_back(name);
+        for (const auto& [name, def] : tasks_) {
+            if (!def.abstract_) out.push_back(name);  // an abstract task isn't listed (DSL-019)
+        }
         return out;  // a std::map's keys: sorted in byte order
     }
 
@@ -3318,6 +3321,10 @@ private:
                 if (is_default) return std::string("no task given, and the workspace has no task named default");
                 return std::format("there is no task named \"{}\" in the workspace (requested as \"{}\")", r.task, r.text);
             }
+            // An abstract task is only a base (DSL-019).
+            if (def->abstract_) {
+                return std::format("the task \"{}\" (requested as \"{}\") is abstract: only tasks derived from it can be built", def->name, r.text);
+            }
             if (auto e = compose(*def)) return e;
             if (r.config) {
                 auto pin = pinned(*def);
@@ -3374,7 +3381,8 @@ private:
                 std::lock_guard lock(mu_);
                 while (parsing_ > 0 || expanding_ > 0) changed_.Wait();
                 for (const auto& [name, def] : tasks_) {
-                    if (def.file == *check_ && def.origin.empty()) names.push_back(name);
+                    // An abstract task gets no diagnostics of its own (DSL-019, IDE-001).
+                    if (def.file == *check_ && def.origin.empty() && !def.abstract_) names.push_back(name);
                 }
                 // And the tasks its overrides amend (DSL-028).
                 for (const auto& [ws, scope] : overrides_) {
@@ -5073,6 +5081,12 @@ private:
             }
             auto depDef = waitForTask(d.task);
             if (!depDef) return std::format("{}:{}:{}: there is no task named \"{}\" in the workspace", d.file, d.pos.line, d.pos.col, d.task);
+            // An abstract task is only a base: it can't be required or be a
+            // tool (DSL-019).
+            if (depDef->abstract_) {
+                return std::format("{}:{}:{}: the task \"{}\" is abstract: only tasks derived from it can be built, required or used as a tool", d.file,
+                                   d.pos.line, d.pos.col, d.task);
+            }
             if (auto e = compose(*depDef)) return e;
             const dsl::Config* dc = &cfg;
             if (d.exec) {

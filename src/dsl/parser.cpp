@@ -3,6 +3,7 @@
 #include <array>
 #include <cctype>
 #include <format>
+#include <set>
 #include <string_view>
 #include <utility>
 
@@ -55,6 +56,7 @@ public:
         File f;
         f.path = src.path;
         f.kind = src.kind;
+        kind_ = src.kind;
         f.stmts = parseStmts(Tok::eof, /*first_on_open_line=*/false);
         f.closing = leading(i_);
         for (std::size_t k = 0; k < t_.size(); ++k) {
@@ -89,6 +91,7 @@ private:
     // Set while a definition's name is parsed: its parts may start with a
     // digit, which evaluation reports as breaking the naming rule (DSL-004).
     bool digit_names_ = false;
+    FileKind kind_ = FileKind::build;  // of the file being parsed
 
     [[noreturn]] void fail(Pos pos, std::string msg) { throw ParseError{pos, std::move(msg)}; }
 
@@ -244,6 +247,19 @@ private:
             return s;
         }
         const std::string word = peek().text;
+        // let <name>[: <type>] = <value> (DSL-029).
+        if (word == "let" && peek(1).kind == Tok::ident && !peek(1).newline_before) return parseLet();
+        // abstract task <name> [: <base>] { ... } (DSL-019).
+        if (word == "abstract" && peek(1).kind == Tok::ident && !peek(1).newline_before) {
+            Pos p = next().pos;
+            if (!ctx_.empty() || kind_ != FileKind::build || !atWord("task")) {
+                fail(p, "only a task defined at the top level of a jolt.build file can be abstract");
+            }
+            Stmt t = parseStmt();
+            t.abstract_ = true;
+            t.pos = p;
+            return t;
+        }
         if (word == "param") return parseParam();
         if (word == "use") return parseUse();
         if (word == "inherit") return parseInherit();
@@ -403,12 +419,48 @@ private:
         Stmt s;
         s.kind = Stmt::Kind::use;
         s.pos = next().pos;  // use
+        // use final preset.<name> (DSL-020).
+        if (atWord("final") && peek(1).kind == Tok::ident && !peek(1).newline_before && !peek().newline_before) {
+            next();
+            s.final_ = true;
+        }
         s.target.push_back(expectName("what to use, such as rule.cxx.library").text);
         while (at(Tok::dot) && !peek().newline_before) {
             next();
             s.target.push_back(expectName("a name after \".\"").text);
         }
+        if (s.final_ && (s.target.size() < 2 || s.target[0] != "preset")) {
+            std::string what;
+            for (std::size_t k = 0; k < s.target.size(); ++k) what += (k ? "." : "") + s.target[k];
+            fail(s.pos, std::format("only a preset can be final, as use final preset.abi, not use final {}", what));
+        }
         if (at(Tok::lbrace)) s.body = parseBody("use");
+        return s;
+    }
+
+    // let <name> = <value> and let <name>: <type> = <value> (DSL-029). A
+    // let stands in a block that holds statements of a task, a rule, a
+    // preset, a component or a class; not at the top level of a file, in
+    // jolt.workspace, or in a resources, host, syslib or toolchain block.
+    Stmt parseLet() {
+        Stmt s;
+        s.kind = Stmt::Kind::let_;
+        s.pos = next().pos;  // let
+        static const std::set<std::string> outside = {"resources", "host", "syslib", "toolchain", "workspace", "config", "exec"};
+        bool misplaced = ctx_.empty() || kind_ == FileKind::workspace;
+        for (const auto& c : ctx_) misplaced = misplaced || outside.contains(c);
+        if (misplaced) {
+            fail(s.pos, "a let isn't allowed here: a local stands in the body of a task, an override, a preset, a component, a class or a rule, "
+                        "or in a block inside one, and not at the top level of a file, in jolt.workspace, or in a resources, host, syslib or "
+                        "toolchain block");
+        }
+        s.name = parseDottedText("the name of the local, as let version = \"1.2.3\"");
+        if (at(Tok::colon) && !peek().newline_before) {
+            next();
+            s.type = parseType();
+        }
+        expect(Tok::assign, "\"=\" and the local's value");
+        s.value = parseExpr(true);
         return s;
     }
 

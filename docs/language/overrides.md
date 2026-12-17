@@ -78,7 +78,8 @@ own body:
 The task is named as `requires` names it. Every instance of the task is the
 amended task, whichever task requires it and also when it is requested on
 the command line, and a task that [inherits](inheritance.md) from it
-inherits the amended task.
+inherits the amended task. An override of an abstract task reaches every
+task derived from it; its statements are checked against each derived task.
 
 An override reads names as a task body in its own file does: the presets of
 its own workspace, other tasks' results and artifacts by their names, and
@@ -102,8 +103,10 @@ adds no task name.
 ## What an override may hold
 
 Values at the task-scope addresses of the params of the task's rules,
-`requires`, `use preset` lines, use blocks of the rules the task uses,
-`resources` blocks, and `switch` blocks whose cases hold these. Each of
+`requires`, `use preset` and `use final preset` lines, use blocks of the
+rules the task uses, `resources` blocks, [`let` lines](expressions.md#locals),
+and `switch` blocks whose cases hold these. An override doesn't see the
+locals of the task it amends. Each of
 these is an error naming the statement and its location:
 
 - a `use rule.<name>` line without a block: it would change nothing;

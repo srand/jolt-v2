@@ -436,7 +436,7 @@ TEST(DSL010, AnInheritedClassValueStaysRelativeToItsComponent) {
     Workspace ws;
     ws.add("rules/c.classes", "class c {\n  task ${name}.x {\n    use rule.r\n    r.sources = [\"src/a.cpp\"]\n  }\n}\n");
     ws.add("net/jolt.build", netBuild);
-    ws.add("app/jolt.build", "task app.x : net.x {\n  use rule.r\n  r.incs = [\"include\"]\n}\n");
+    ws.add("app/jolt.build", "task app.x : net.x {\n  r.incs = [\"include\"]\n}\n");
     auto e = ws.Ok("app.x");
     EXPECT_EQ(valueOf(e, "r.sources"), paths({"net/src/a.cpp"}));
     EXPECT_EQ(valueOf(e, "r.incs"), paths({"app/include"}));

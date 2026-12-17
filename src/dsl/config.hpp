@@ -89,6 +89,7 @@ struct Config {
         std::string name;
         std::string file;  // jolt.workspace
         Pos pos;           // of the use line
+        bool final_ = false;  // use final preset.<name> (DSL-027 rule 11)
     };
     std::vector<PresetUse> presets;
     std::vector<PresetUse> exec_presets;

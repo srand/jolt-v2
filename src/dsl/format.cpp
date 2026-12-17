@@ -123,7 +123,7 @@ private:
             return target + std::string(pad, ' ') + s.op + " " + expr(*s.value, level);
         }
         case Stmt::Kind::block: {
-            std::string head = s.keyword;
+            std::string head = s.abstract_ ? "abstract " + s.keyword : s.keyword;  // DSL-019
             if (!s.name.empty()) head += " " + s.name;  // override task <task> (DSL-028)
             if (s.label) head += " " + expr(*s.label, level);
             if (s.base) head += " : " + expr(*s.base, level);
@@ -138,7 +138,10 @@ private:
             return t;
         }
         case Stmt::Kind::use:
-            return (s.result.empty() ? "" : s.result + " = ") + "use " + joined(s.target) + (s.body ? " " + body(*s.body, level) : "");
+            return (s.result.empty() ? "" : s.result + " = ") + (s.final_ ? "use final " : "use ") + joined(s.target) + (s.body ? " " + body(*s.body, level) : "");
+        case Stmt::Kind::let_:
+            // A let line isn't an assignment line: it isn't padded (DSL-029).
+            return "let " + s.name + (s.type.name.empty() ? "" : ": " + typeText(s.type)) + " = " + expr(*s.value, level);
         case Stmt::Kind::tool:
             return "tool " + s.name + " = task " + expr(*s.value, level);
         case Stmt::Kind::provides:

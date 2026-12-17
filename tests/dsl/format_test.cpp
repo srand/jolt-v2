@@ -277,3 +277,53 @@ TEST(DSL017, CanonicalUseResultInherit) {
     EXPECT_EQ(format("app/jolt.build", "task app {\n  pp   =  use rule.x {  inherit [ std ,warnings ] }\n}\n"),
               "task app {\n  pp = use rule.x { inherit [std, warnings] }\n}\n");
 }
+
+TEST(DSL017, S09_FmtWritesAbstractTasksFinalPresetsAndLetLinesWithSingleSpaces) {
+    EXPECT_EQ(format("app/jolt.build", R"(abstract   task app.common:app.base {
+  use  final   preset.abi
+  let   v="1"
+  cxx.defines=["V=${v}"]
+}
+)"),
+              R"(abstract task app.common : app.base {
+  use final preset.abi
+  let v = "1"
+  cxx.defines = ["V=${v}"]
+}
+)");
+}
+
+TEST(DSL029, S15_FmtWritesLetLinesWithSingleSpaces) {
+    const std::string out = format("app/jolt.build", R"(task app {
+  let   level:int="3"
+  let v =   "1"
+  cxx.defines=["V=${v}"]
+}
+)");
+    EXPECT_EQ(out, R"(task app {
+  let level: int = "3"
+  let v = "1"
+  cxx.defines = ["V=${v}"]
+}
+)");
+    // The canonical text is a fixed point.
+    EXPECT_EQ(format("app/jolt.build", out), out);
+}
+
+TEST(DSL029, ALetInAWorkspaceFileOrAtTheTopLevelIsASyntaxError) {
+    EXPECT_NE(dump("jolt.workspace", "config c {\n  let os_name = \"linux\"\n}\n").find("jolt.workspace:2:"), std::string::npos);
+    EXPECT_NE(dump("app/jolt.build", "let v = \"1\"\n").find("error: app/jolt.build:1:"), std::string::npos);
+    EXPECT_EQ(dump("app/jolt.build", "task app {\n  let v: int = 1\n}\n").find("error"), std::string::npos);
+}
+
+TEST(DSL019, OnlyATopLevelTaskOfABuildFileCanBeAbstract) {
+    EXPECT_EQ(dump("app/jolt.build", "abstract task a {\n}\n").find("error"), std::string::npos);
+    EXPECT_NE(dump("rules/x.classes", "class c {\n  abstract task ${name} {\n  }\n}\n").find("can be abstract"), std::string::npos);
+    EXPECT_NE(dump("app/jolt.build", "abstract preset p {\n}\n").find("can be abstract"), std::string::npos);
+}
+
+TEST(DSL020, S19_OnlyAPresetCanBeFinalIsASyntaxError) {
+    const std::string d = dump("app/jolt.build", "task app {\n  use final rule.cxx.library\n}\n");
+    EXPECT_NE(d.find("app/jolt.build:2:"), std::string::npos) << d;
+    EXPECT_NE(d.find("only a preset can be final"), std::string::npos) << d;
+}

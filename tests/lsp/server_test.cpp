@@ -582,3 +582,101 @@ TEST(IDE001, DSL027_S09_AConfigurationsUnknownPresetIsShownAtItsUseLine) {
     const auto& none = ok[0]["params"]["diagnostics"].AsArray();
     EXPECT_TRUE(none.empty()) << (none.empty() ? "" : std::string(none[0]["message"].AsString()));
 }
+
+namespace {
+
+// The task lib with two locals (IDE-001-S15 to S17): let gen is line 4,
+// and line 6 reads ${gen.name}.
+const char* localsText =
+    "task lib {\n  use rule.cxx.library\n  let version = \"1.2.3\"\n  let gen: path = \"gen\"\n  cxx.sources = [\"a.cpp\"]\n"
+    "  cxx.defines = [\"GEN=${gen.name}\"]\n}\n";
+
+}  // namespace
+
+TEST(IDE001, S15_LocalsAreCompletedWhereAnExpressionMayStand) {
+    Workspace ws;
+    writeFile(filepath::Join(ws.root, "lib", "jolt.build").str(), localsText);
+    jolt::lsp::Server s;
+    std::string uri = ws.uri("lib/jolt.build");
+    s.Handle(open(uri, localsText));
+    std::string typing = std::string(localsText);
+    typing.replace(typing.find("  cxx.defines = [\"GEN=${gen.name}\"]"), 35, "  cxx.defines = [\"V=${v");
+    s.Handle(change(uri, typing));
+    auto out = s.Handle(at("textDocument/completion", 20, uri, 5, 23));
+    ASSERT_EQ(out.size(), 1u);
+    auto ls = labels(out[0]["result"]);
+    EXPECT_NE(std::find(ls.begin(), ls.end(), "version"), ls.end()) << ::testing::PrintToString(ls);
+    EXPECT_NE(std::find(ls.begin(), ls.end(), "gen"), ls.end()) << ::testing::PrintToString(ls);
+    // Not at a statement's start, where a local can't be assigned, nor
+    // above its let.
+    auto first = s.Handle(at("textDocument/completion", 21, uri, 2, 2));
+    auto fs = labels(first[0]["result"]);
+    EXPECT_EQ(std::find(fs.begin(), fs.end(), "version"), fs.end()) << ::testing::PrintToString(fs);
+}
+
+TEST(IDE001, S15_ALocalOfAClosedBlockIsntCompleted) {
+    Workspace ws;
+    const std::string text =
+        "task lib {\n  use rule.cxx.library\n  switch config.os {\n    case \"linux\" {\n      let v = \"1\"\n    }\n    default { }\n  }\n"
+        "  cxx.defines = [\"V=${v\n}\n";
+    jolt::lsp::Server s;
+    std::string uri = ws.uri("lib/jolt.build");
+    s.Handle(open(uri, localsText));
+    s.Handle(change(uri, text));
+    auto out = s.Handle(at("textDocument/completion", 22, uri, 8, 23));
+    auto ls = labels(out[0]["result"]);
+    EXPECT_EQ(std::find(ls.begin(), ls.end(), "v"), ls.end()) << ::testing::PrintToString(ls);
+}
+
+TEST(IDE001, S16_HoverOnALocalShowsItsTypeAndItsLet) {
+    Workspace ws;
+    writeFile(filepath::Join(ws.root, "lib", "jolt.build").str(), localsText);
+    jolt::lsp::Server s;
+    std::string uri = ws.uri("lib/jolt.build");
+    s.Handle(open(uri, localsText));
+    auto out = s.Handle(at("textDocument/hover", 23, uri, 5, 25));
+    ASSERT_EQ(out.size(), 1u);
+    ASSERT_TRUE(out[0]["result"].IsObject());
+    std::string md(out[0]["result"]["contents"]["value"].AsString());
+    EXPECT_NE(md.find("gen"), std::string::npos) << md;
+    EXPECT_NE(md.find("path"), std::string::npos) << md;
+    EXPECT_NE(md.find("lib/jolt.build line 4"), std::string::npos) << md;
+    // A local without a declared type: the type of its literal.
+    auto v = s.Handle(at("textDocument/hover", 24, uri, 2, 7));
+    std::string vmd(v[0]["result"]["contents"]["value"].AsString());
+    EXPECT_NE(vmd.find("string"), std::string::npos) << vmd;
+}
+
+TEST(IDE001, S17_GoToTheDefinitionOfALocal) {
+    Workspace ws;
+    writeFile(filepath::Join(ws.root, "lib", "jolt.build").str(), localsText);
+    jolt::lsp::Server s;
+    std::string uri = ws.uri("lib/jolt.build");
+    s.Handle(open(uri, localsText));
+    auto out = s.Handle(at("textDocument/definition", 25, uri, 5, 25));
+    ASSERT_EQ(out.size(), 1u);
+    const auto& loc = out[0]["result"];
+    ASSERT_TRUE(loc.IsObject());
+    EXPECT_EQ(std::string(loc["uri"].AsString()), uri);
+    EXPECT_EQ(loc["range"]["start"]["line"].AsNumber(), 3);
+}
+
+TEST(IDE001, S18_AbstractTasksAreCompletedAsBasesNotInRequires) {
+    Workspace ws;
+    mkdirAll(filepath::Join(ws.root, "fw").str());
+    mkdirAll(filepath::Join(ws.root, "app").str());
+    writeFile(filepath::Join(ws.root, "fw", "jolt.build").str(), "abstract task fw.base {\n  param board: string\n}\n\ntask fw : fw.base {\n}\n");
+    const std::string app = "task app {\n  requires = [f]\n}\n";
+    jolt::lsp::Server s;
+    std::string uri = ws.uri("app/jolt.build");
+    s.Handle(open(uri, app));
+    auto out = s.Handle(at("textDocument/completion", 26, uri, 1, 15));
+    auto ls = labels(out[0]["result"]);
+    EXPECT_NE(std::find(ls.begin(), ls.end(), "fw"), ls.end()) << ::testing::PrintToString(ls);
+    EXPECT_EQ(std::find(ls.begin(), ls.end(), "fw.base"), ls.end()) << ::testing::PrintToString(ls);
+    // After task <name> :, abstract tasks are completed.
+    s.Handle(change(uri, "task app : f\n"));
+    auto base = s.Handle(at("textDocument/completion", 27, uri, 0, 12));
+    auto bs = labels(base[0]["result"]);
+    EXPECT_NE(std::find(bs.begin(), bs.end(), "fw.base"), bs.end()) << ::testing::PrintToString(bs);
+}

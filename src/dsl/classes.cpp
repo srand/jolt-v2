@@ -43,7 +43,34 @@ struct UsePiece {
 struct Guarded {
     const Stmt* stmt;
     std::vector<Guard> guards;
+    std::vector<const Stmt*> lets{};  // the lets before it in its blocks (DSL-029)
 };
+
+using Lets = std::vector<const Stmt*>;
+
+// The lets of a block's statements; a second let of a name is an error
+// naming both (DSL-029).
+Lets blockLets(const std::vector<Stmt>& stmts, const std::string& file) {
+    Lets out;
+    for (const auto& s : stmts) {
+        if (s.kind != Stmt::Kind::let_) continue;
+        for (const Stmt* l : out) {
+            if (l->name == s.name) {
+                throw Fail{Error{file, s.pos,
+                                 std::format("the local \"{}\" is defined twice in one block, on {} line {} and line {}", s.name, file, l->pos.line,
+                                             s.pos.line)}};
+            }
+        }
+        out.push_back(&s);
+    }
+    return out;
+}
+
+// A let's name that is also a name the block can read is an error (DSL-029).
+void checkLetName(const Stmt& s, const std::string& file, const std::string& what) {
+    if (what.empty()) return;
+    throw Fail{Error{file, s.pos, std::format("the local \"{}\" has the name of {}, which the block can read; give the local another name", s.name, what)}};
+}
 
 class Expander {
 public:
@@ -52,12 +79,19 @@ public:
     std::vector<TaskDef> Run() {
         std::vector<Guarded> uses, extensions, files;
         std::vector<std::pair<std::string, Pos>> written;  // component values, in order
-        collect(c_.stmt->body->stmts, {}, uses, extensions, files, written);
+        collect(c_.stmt->body->stmts, {}, uses, extensions, files, written, {}, {});
         std::vector<Guarded> presets = std::move(presets_);
 
         // Each class gets the component's values and its own use block
         // only, so the order of the use lines doesn't matter.
-        for (const auto& u : uses) expandClass(joined(u.stmt->target, 1), usePieces(*u.stmt, c_.file), {}, c_.file, u.stmt->pos, u.guards);
+        for (const auto& u : uses) expandClass(joined(u.stmt->target, 1), usePieces(*u.stmt, c_.file, u.lets), {}, c_.file, u.stmt->pos, u.guards);
+        // A component's local can't have the name of a param of its classes
+        // (DSL-029).
+        for (const Stmt* l : lets_) {
+            if (auto d = declared_.find(l->name); d != declared_.end()) {
+                checkLetName(*l, c_.file, std::format("the param \"{}\" of the class \"{}\"", l->name, d->second.second));
+            }
+        }
 
         for (const auto& [name, pos] : written) {
             if (!declared_.contains(name)) fail(c_.file, pos, std::format("no class used by the component \"{}\" declares \"{}\"", c_.name, name));
@@ -90,6 +124,7 @@ public:
                 }
             }
             TaskPart p = part(c_.file);
+            p.stmts = g.lets;  // the component's locals before it (DSL-029)
             for (const auto& s : e->body->stmts) p.stmts.push_back(&s);
             p.guards = g.guards;
             it->parts.push_back(std::move(p));
@@ -112,7 +147,8 @@ public:
         for (auto& t : tasks_) {
             for (const auto& f : files) {
                 TaskPart p = part(c_.file);
-                p.stmts = {f.stmt};
+                p.stmts = f.lets;  // the component's locals before it (DSL-029)
+                p.stmts.push_back(f.stmt);
                 p.component_files = true;
                 p.guards = f.guards;
                 t.parts.push_back(std::move(p));
@@ -128,13 +164,40 @@ public:
 
     // The statements of the component's body, also in its switches' cases.
     void collect(const std::vector<Stmt>& stmts, const std::vector<Guard>& guards, std::vector<Guarded>& uses, std::vector<Guarded>& extensions,
-                 std::vector<Guarded>& files, std::vector<std::pair<std::string, Pos>>& written) {
+                 std::vector<Guarded>& files, std::vector<std::pair<std::string, Pos>>& written, Lets visible, const Lets& laterOuter) {
+        const Lets mine = blockLets(stmts, c_.file);
+        std::size_t seen = 0;
+        // The lets after the statement, of its block and those around it.
+        auto later = [&] {
+            Lets out(mine.begin() + static_cast<std::ptrdiff_t>(seen), mine.end());
+            out.insert(out.end(), laterOuter.begin(), laterOuter.end());
+            return out;
+        };
         for (const auto& s : stmts) {
             switch (s.kind) {
+            case Stmt::Kind::let_:
+                if (s.name == "config" || s.name == "deps" || s.name == "exports") checkLetName(s, c_.file, std::format("\"{}\"", s.name));
+                for (const Stmt* l : visible) {
+                    if (l->name == s.name) {
+                        fail(c_.file, s.pos,
+                             std::format("the local \"{}\" hides the local \"{}\" of {} line {}; a let can't hide a local of an enclosing block", s.name,
+                                         s.name, c_.file, l->pos.line));
+                    }
+                }
+                visible.push_back(&s);
+                lets_.push_back(&s);
+                ++seen;
+                break;
             case Stmt::Kind::assign: {
                 const std::string name = joined(s.target);  // a param name may be dotted (DSL-008)
+                for (const Stmt* l : visible) {
+                    if (s.target.size() == 1 && l->name == name) {
+                        fail(c_.file, s.pos,
+                             std::format("\"{}\" is a local, defined by its let on {} line {}, and a local can't be changed", name, c_.file, l->pos.line));
+                    }
+                }
                 if (!values_.contains(name)) written.emplace_back(name, s.pos);
-                values_[name].push_back(ValuePiece{s.op, s.value.get(), c_.file, s.value->pos, guards});
+                values_[name].push_back(ValuePiece{s.op, s.value.get(), c_.file, s.value->pos, guards, visible, later()});
                 break;
             }
             case Stmt::Kind::use:
@@ -151,33 +214,34 @@ public:
                 if (s.target.size() < 2 || s.target[0] != "class") {
                     fail(c_.file, s.pos, std::format("a component uses classes and presets, as use class.cxx_component, not \"{}\"", joined(s.target)));
                 }
-                uses.push_back(Guarded{&s, guards});
+                uses.push_back(Guarded{&s, guards, visible});
                 break;
             case Stmt::Kind::switch_:
                 for (const auto& c : s.cases) {
                     auto inner = guards;
                     inner.push_back(Guard{&s, &c.body, c_.file, part(c_.file)});
-                    collect(c.body.stmts, inner, uses, extensions, files, written);
+                    collect(c.body.stmts, inner, uses, extensions, files, written, visible, later());
                 }
                 break;
             case Stmt::Kind::block:
                 if (s.keyword == "task") {
-                    extensions.push_back(Guarded{&s, guards});
+                    extensions.push_back(Guarded{&s, guards, visible});
                     break;
                 }
                 if (s.keyword == "file") {
-                    files.push_back(Guarded{&s, guards});
+                    files.push_back(Guarded{&s, guards, visible});
                     break;
                 }
                 [[fallthrough]];
             default:
-                fail(c_.file, s.pos, "a component holds use class and use preset lines, values, task blocks, file blocks and switches");
+                fail(c_.file, s.pos, "a component holds use class and use preset lines, values, lets, task blocks, file blocks and switches");
             }
         }
     }
 
 private:
     std::vector<Guarded> presets_;  // its use preset lines (DSL-020)
+    Lets lets_;                     // its lets, in all its blocks (DSL-029)
     const ComponentDef& c_;
     const ClassLookup& classes_;
     std::map<std::string, std::vector<ValuePiece>> values_;  // the component's values
@@ -195,7 +259,7 @@ private:
         return p;
     }
 
-    static std::vector<UsePiece> usePieces(const Stmt& use, const std::string& file) {
+    static std::vector<UsePiece> usePieces(const Stmt& use, const std::string& file, const Lets& lets) {
         std::vector<UsePiece> out;
         if (!use.body) return out;
         for (const auto& s : use.body->stmts) {
@@ -203,7 +267,7 @@ private:
             if (UsesHost(s)) throw Fail{MisplacedHost(file, s)};  // DSL-015
             if (s.kind == Stmt::Kind::inherit) fail(file, s.pos, "\"inherit\" belongs in a rule's use block, as use rule.cxx.library { inherit none }");  // DSL-010
             if (s.kind != Stmt::Kind::assign) fail(file, s.pos, "a use block holds only assignments, as defines += [\"X\"]");
-            out.push_back(UsePiece{joined(s.target), ValuePiece{s.op, s.value.get(), file, s.value->pos, {}}});
+            out.push_back(UsePiece{joined(s.target), ValuePiece{s.op, s.value.get(), file, s.value->pos, {}, lets, {}}});
         }
         return out;
     }
@@ -254,10 +318,26 @@ private:
         named.Set("name", Value::String(c_.name));
         TaskPart scope = part(def->file);  // what a switch in the class sees
         scope.params = params;
-        std::function<void(const std::vector<Stmt>&, const std::vector<Guard>&, bool)> walk = [&](const std::vector<Stmt>& stmts,
-                                                                                                  const std::vector<Guard>& guards, bool top) {
+        std::function<void(const std::vector<Stmt>&, const std::vector<Guard>&, bool, Lets)> walk = [&](const std::vector<Stmt>& stmts,
+                                                                                                        const std::vector<Guard>& guards, bool top,
+                                                                                                        Lets visible) {
+            blockLets(stmts, def->file);
             for (const auto& s : stmts) {
                 switch (s.kind) {
+                case Stmt::Kind::let_:
+                    // A class's local (DSL-029): visible in its task blocks
+                    // and use blocks after it.
+                    if (names.contains(s.name)) checkLetName(s, def->file, std::format("the param \"{}\"", s.name));
+                    if (s.name == "config" || s.name == "deps" || s.name == "exports") checkLetName(s, def->file, std::format("\"{}\"", s.name));
+                    for (const Stmt* l : visible) {
+                        if (l->name == s.name) {
+                            fail(def->file, s.pos,
+                                 std::format("the local \"{}\" hides the local \"{}\" of {} line {}; a let can't hide a local of an enclosing block",
+                                             s.name, s.name, def->file, l->pos.line));
+                        }
+                    }
+                    visible.push_back(&s);
+                    break;
                 case Stmt::Kind::param:
                     if (!top) fail(def->file, s.pos, "a class declares its params outside switches");
                     break;
@@ -271,7 +351,7 @@ private:
                         fail(def->file, s.pos, std::format("a class uses classes, as use class.clang_tidy, not \"{}\"", joined(s.target)));
                     }
                     std::vector<UsePiece> inner = uses;
-                    for (auto& p : usePieces(s, def->file)) inner.push_back(std::move(p));
+                    for (auto& p : usePieces(s, def->file, visible)) inner.push_back(std::move(p));
                     auto below = expandClass(joined(s.target, 1), inner, stack, def->file, s.pos, guards);
                     subtree.insert(below.begin(), below.end());
                     break;
@@ -280,7 +360,7 @@ private:
                     for (const auto& c : s.cases) {
                         auto inner = guards;
                         inner.push_back(Guard{&s, &c.body, def->file, scope});
-                        walk(c.body.stmts, inner, false);
+                        walk(c.body.stmts, inner, false, visible);
                     }
                     break;
                 case Stmt::Kind::block:
@@ -315,6 +395,7 @@ private:
                         t.origin = std::format("the component \"{}\" in {} line {}", c_.name, c_.file, c_.pos.line);
                         t.guards = guards;
                         TaskPart p = part(def->file);
+                        p.stmts = visible;  // the class's locals before it (DSL-029)
                         for (const auto& b : s.body->stmts) p.stmts.push_back(&b);
                         p.params = params;
                         p.class_name = name;
@@ -324,11 +405,11 @@ private:
                     }
                     [[fallthrough]];
                 default:
-                    fail(def->file, s.pos, "a class holds params, task blocks, use class lines and switches");
+                    fail(def->file, s.pos, "a class holds params, lets, task blocks, use class lines and switches");
                 }
             }
         };
-        walk(def->stmt->body->stmts, outer, true);
+        walk(def->stmt->body->stmts, outer, true, {});
         // The component's use block sets only what its class, or a class it
         // uses, declares (DSL-010).
         for (const auto& u : uses) {

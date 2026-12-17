@@ -52,6 +52,7 @@ std::string statementName(const dsl::Stmt& s) {
     case dsl::Stmt::Kind::switch_: return "switch";
     case dsl::Stmt::Kind::host: return "host";
     case dsl::Stmt::Kind::inherit: return "inherit";
+    case dsl::Stmt::Kind::let_: return "let";
     }
     return "?";
 }

@@ -421,6 +421,7 @@ struct Symbol {
     bool builtin = false;             // a builtin rule, in no workspace file
     std::vector<std::string> provides;  // a rule's provided names, by short name (DSL-008)
     std::vector<SymbolResult> results;  // a task's results, in the order of its use lines
+    bool abstract_ = false;             // an abstract task, only a base (DSL-019)
 };
 
 struct Symbols {

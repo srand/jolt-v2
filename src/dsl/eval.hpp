@@ -17,12 +17,42 @@
 
 namespace jolt::dsl {
 
+// Where a local's let, or a loop's variable, is written (DSL-029).
+struct LetSite {
+    std::string file;
+    Pos pos;
+    std::string type;  // the declared type, or the type of the value
+};
+
 // Names visible to an expression, innermost first.
 class Scope {
 public:
     explicit Scope(const Scope* parent = nullptr) : parent_(parent) {}
     void Set(std::string name, Value v) { vars_[std::move(name)] = std::move(v); }
     const Value* Find(const std::string& name) const;
+    // Removes a name set in this scope.
+    void Erase(const std::string& name) {
+        vars_.erase(name);
+        sites_.erase(name);
+    }
+    // A local (DSL-029): a name with its value and where its let is.
+    void SetLocal(std::string name, Value v, LetSite at) {
+        sites_[name] = Site{Site::Kind::local, std::move(at)};
+        vars_[std::move(name)] = std::move(v);
+    }
+    // The let of the local the name is, if it is one where it is visible.
+    const LetSite* Local(const std::string& name) const { return site(name, true, Site::Kind::local); }
+    // A let later in the block, which a read before it names (DSL-029).
+    void SetPending(const std::string& name, LetSite at) { sites_[name] = Site{Site::Kind::pending, std::move(at)}; }
+    const LetSite* Pending(const std::string& name) const { return Find(name) ? nullptr : site(name, false, Site::Kind::pending); }
+    // A loop's variable, which a let can't hide (DSL-029).
+    void SetLoopVar(std::string name, Value v, LetSite at) {
+        sites_[name] = Site{Site::Kind::loop, std::move(at)};
+        vars_[std::move(name)] = std::move(v);
+    }
+    const LetSite* LoopVar(const std::string& name) const { return site(name, true, Site::Kind::loop); }
+    // The locals visible, by name (for the language server).
+    std::map<std::string, LetSite> Locals() const;
     // The allowed values of a param, as param x: string in [...] declares
     // them, which the cases of a switch on it are checked against (DSL-013).
     void SetAllowed(const std::string& name, std::vector<Value> values) { allowed_[name] = std::move(values); }
@@ -30,9 +60,19 @@ public:
     const std::vector<Value>* Allowed(const std::string& name) const;
 
 private:
+    struct Site {
+        enum class Kind { local, pending, loop };
+        Kind kind;
+        LetSite at;
+    };
+    // The innermost site of the name: of the scope that sets it, if bound,
+    // else of the innermost scope that has one.
+    const LetSite* site(const std::string& name, bool bound, Site::Kind kind) const;
+
     const Scope* parent_;
     std::map<std::string, Value> vars_;
     std::map<std::string, std::vector<Value>> allowed_;
+    std::map<std::string, Site> sites_;
 };
 
 // One call of glob and what it matched: an influence of every job of the
@@ -105,6 +145,20 @@ std::variant<Value, EvalError> Evaluate(const Expr& e, const Scope& scope, const
 // subject is a bool, a param with allowed values, or config.os, config.arch
 // or config.toolchain, and for a value in two cases.
 std::variant<const Body*, EvalError> MatchSwitch(const Stmt& s, const Scope& scope, const EvalContext& ctx);
+
+// let <name> = <value> or let <name>: <type> = <value> (DSL-029): checks the
+// name, evaluates the value with reads (scope if null), converts it to the
+// type, and adds the local to scope. other(name), if given, describes a
+// name the block can read that the local would also be, as the param
+// "debug", which is an error; "" if none.
+std::optional<EvalError> DefineLocal(const Stmt& s, Scope& scope, const EvalContext& ctx,
+                                     const std::function<std::string(const std::string&)>& other = {}, const Scope* reads = nullptr);
+
+// The lets of a block's statements: each one's name pending in scope until
+// its let (DSL-029), so that a read before it names it. A second let of a
+// name in the block is an error naming both.
+std::optional<EvalError> BlockLets(const std::vector<const Stmt*>& stmts, Scope& scope, const std::string& file);
+std::optional<EvalError> BlockLets(const std::vector<Stmt>& stmts, Scope& scope, const std::string& file);
 
 // Converts v to type t, as Evaluate does with expected; pos is reported in errors.
 std::variant<Value, EvalError> Coerce(Value v, const ValueType& t, Pos pos, const EvalContext& ctx);

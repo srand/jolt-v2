@@ -67,6 +67,23 @@
           }
         },
         {
+          "comment": "abstract task <task>: a task only derived tasks are built from (DSL-019)",
+          "match": "^\\s*(abstract)\\s+(task)\\s+([A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*(?![A-Za-z0-9_\\-]))?",
+          "captures": {
+            "1": { "name": "keyword.other.declaration.jolt" },
+            "2": { "name": "keyword.other.declaration.jolt" },
+            "3": { "name": "entity.name.type.jolt" }
+          }
+        },
+        {
+          "comment": "let <name>: a local of a block (DSL-029)",
+          "match": "^\\s*(let)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "keyword.other.declaration.jolt" },
+            "2": { "name": "variable.other.local.jolt" }
+          }
+        },
+        {
           "comment": "task, rule, class, component and preset names: parts of letters, digits and _ joined by '.', each starting with a letter or _ (DSL-004)",
           "match": "^\\s*(task|rule|class|component|preset)\\s+([A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*)*(?![A-Za-z0-9_\\-]))?",
           "captures": {
@@ -122,14 +139,15 @@
       }
     },
     "use": {
-      "comment": "use rule., class., preset., config., host. and caps. lines, and use <result> in a use block (DSL-008)",
-      "match": "\\b(use)\\s+(?:(rule|class|preset|config|host|caps)(\\.)([A-Za-z0-9_.\\-]+)|([A-Za-z_][A-Za-z0-9_]*)\\b)",
+      "comment": "use rule., class., preset., config., host. and caps. lines, use final preset. (DSL-020), and use <result> in a use block (DSL-008)",
+      "match": "\\b(use)\\s+(?:(final)\\s+)?(?:(rule|class|preset|config|host|caps)(\\.)([A-Za-z0-9_.\\-]+)|([A-Za-z_][A-Za-z0-9_]*)\\b)",
       "captures": {
         "1": { "name": "keyword.control.jolt" },
-        "2": { "name": "support.class.jolt" },
-        "3": { "name": "punctuation.accessor.jolt" },
-        "4": { "name": "entity.name.type.jolt" },
-        "5": { "name": "variable.other.result.jolt" }
+        "2": { "name": "keyword.control.jolt" },
+        "3": { "name": "support.class.jolt" },
+        "4": { "name": "punctuation.accessor.jolt" },
+        "5": { "name": "entity.name.type.jolt" },
+        "6": { "name": "variable.other.result.jolt" }
       }
     },
     "inherit": {

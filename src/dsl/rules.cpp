@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <deque>
 #include <format>
 #include <functional>
 #include <map>
@@ -312,6 +313,14 @@ struct LaterValue {
     Scope scope;
 };
 
+// The use final preset.<name> line that applied a value (DSL-020), and for
+// one of a config or exec block, its configuration (DSL-027).
+struct FinalUse {
+    std::string file;
+    Pos pos;
+    std::string config;
+};
+
 // One assignment to a task value: name = value or name += value, written in
 // file at pos. Values keep their file, which errors and jolt inspect name,
 // and the directory a string becomes a path relative to: the file's, the
@@ -329,6 +338,8 @@ struct Piece {
     // For a value a rule provides: the use line that provided it (DSL-008).
     std::string use_file{};
     Pos use_pos{};
+    // A final preset's value: its use final preset line (DSL-020).
+    std::shared_ptr<const FinalUse> fin{};
 };
 
 struct TaskValue {
@@ -352,8 +363,12 @@ struct Use {
     PresetLookup presets{};
     bool override_ = false;
     // The use blocks of overrides of the task for this use line, which apply
-    // after its own block, in the order the overrides apply (DSL-028).
+    // after its own block, in the order the overrides apply (DSL-028), and
+    // those of the tasks deriving from the task that has it (DSL-019).
     std::vector<Use> amends{};
+    // The task of the chain of bases whose body has the use line: the base
+    // task's name, empty for the task's own (DSL-019).
+    std::string level{};
 };
 
 struct ExportRef {
@@ -380,6 +395,10 @@ public:
         auto declared = DeclaredParams(t_);
         if (auto* e = std::get_if<Error>(&declared)) throw Fail{*e};
         holds(t_.guards);  // its reads are the task instance's (DSL-013)
+        collectFamilies();
+        // The configuration's presets apply first, also their final presets,
+        // which the task's use preset lines then don't apply again (DSL-027).
+        std::map<std::string, std::vector<Piece>> configPieces = configPresetPieces();
         // The symbols of its results, which its file blocks read when a rule
         // needs their values (DSL-008).
         for (const auto& part : PartsOf(t_)) {
@@ -407,11 +426,15 @@ public:
             dir_ = PathDir(part);
             componentFiles_ = part.component_files;
             inheritedPart_ = part.inherited;
+            level_ = part.inherited ? part.base_task : std::string();
+            overridePart_ = part.override_;
             partOrigin_ = part.inherited             ? ValueOrigin{"base_task", part.base_task, {}, {}, false}
                           : !part.class_name.empty() ? ValueOrigin{"class", part.class_name, {}, {}, false}
                           : !part.component.empty()  ? ValueOrigin{"component", part.component, {}, {}, false}
                           : part.override_           ? ValueOrigin{"override", t_.name, {}, {}, false}
                                                      : ValueOrigin{"task", t_.name, {}, {}, false};
+            // Its lets, each visible from the statement after it (DSL-029).
+            if (auto e = BlockLets(part.stmts, scope, part.file)) throw Fail{*e};
             for (const Stmt* s : part.stmts) {
                 if (part.override_) collectOverride(*s, scope, part.presets);
                 else collectOne(*s, scope);
@@ -430,10 +453,11 @@ public:
             tv.pieces.insert(tv.pieces.begin(), pieces.begin(), pieces.end());
         }
         // The configuration's presets before everything else (DSL-027).
-        for (auto& [name, pieces] : configPresetPieces()) {
+        for (auto& [name, pieces] : configPieces) {
             auto& tv = values_[name];
             tv.pieces.insert(tv.pieces.begin(), pieces.begin(), pieces.end());
         }
+        finalPresetValues();
         std::map<std::string, std::pair<ValueType, std::string>> ruleParams;  // param -> type, rule
         undeclaredNames();
         for (const auto& u : uses_) runRule(u, ruleParams);
@@ -524,10 +548,57 @@ private:
     // The values of the presets the task uses, in the order they apply, by
     // name; they go before the task's own (DSL-020).
     std::map<std::string, std::vector<Piece>> presetPieces_;
+    // The += values of the final presets applied to the task, by address,
+    // in the order their use lines apply: the configuration's, then the
+    // task's; they go after everything else (DSL-020 rule 14, DSL-027).
+    std::vector<std::pair<std::string, Piece>> configFinalAppends_, finalAppends_;
+    std::set<std::string> finalPresets_;  // the presets applied to the task as final (DSL-020 rule 17)
+    std::string applyingConfig_;          // the configuration whose presets are being applied (DSL-027)
+    // The first value a final preset gives each address (DSL-020 rule 16).
+    std::map<std::string, Piece> finalSets_;
+
+    // The final preset a use final preset.<name> line applies, written in file.
+    static std::shared_ptr<const FinalUse> finalAt(const Stmt& s, const std::string& file) {
+        return s.final_ ? std::make_shared<const FinalUse>(FinalUse{file, s.pos, {}}) : nullptr;
+    }
+
+    // The error for an = after a final preset's = at an address (DSL-020
+    // rule 13, DSL-027 rule 11).
+    [[noreturn]] void replacesFinal(const std::string& address, const Piece& final_, const std::string& file, Pos pos) const {
+        fail(file, pos,
+             std::format("{} is set by a final preset with = on {} line {}, applied by the use final preset line on {} line {}{}; nothing applied "
+                         "after it may set {} with =, as this = on {} line {} does",
+                         address, final_.file, final_.pos.line, final_.fin->file, final_.fin->pos.line,
+                         final_.fin->config.empty() ? std::string() : std::format(" of the configuration \"{}\"", final_.fin->config), address, file,
+                         pos.line));
+    }
+
+    // The values of final presets (DSL-020 rules 13 and 14): an = after a
+    // final preset's = at an address is an error; their += values go last.
+    void finalPresetValues() {
+        for (auto& [address, piece] : configFinalAppends_) values_[address].pieces.push_back(piece);
+        for (auto& [address, piece] : finalAppends_) values_[address].pieces.push_back(piece);
+        for (const auto& [address, tv] : values_) {
+            const Piece* fin = nullptr;
+            for (const auto& p : tv.pieces) {
+                if (p.fin && !finalSets_.contains(address)) finalSets_.emplace(address, p);
+                if (fin && p.op == "=") replacesFinal(address, *fin, p.file, p.pos);
+                if (p.fin && p.op == "=" && !fin) fin = &p;
+            }
+            if (!fin) continue;
+            for (const auto& b : fileBlocks_) {
+                for (const auto& [n, piece] : b.assignments) {
+                    if (n == address && piece.op == "=") replacesFinal(address, *fin, piece.file, piece.pos);
+                }
+            }
+        }
+    }
     EvalContext ctx_;
     const Config* config_;
     std::map<std::string, TaskValue> values_;
     std::vector<Use> uses_;
+    // The use blocks with the locals their statements see (DSL-029).
+    std::deque<Use> blockUses_;
     // The task's results (DSL-008): the use line of each symbol, and the
     // value of each whose use line has run, a map of the names its rule
     // provides to what its provides lines give them.
@@ -542,6 +613,8 @@ private:
     std::string file_;                  // of the part of the task's body being collected
     std::string dir_;                   // its relative paths' directory (PathDir)
     bool inheritedPart_ = false;        // that part is a base task's (DSL-019)
+    std::string level_;                 // the base task whose part it is, empty for the task's own (DSL-019)
+    bool overridePart_ = false;         // that part is an override's (DSL-028)
     ValueOrigin partOrigin_;            // what that part is, for jolt inspect (ENGINE-009)
     bool componentFiles_ = false;       // that part is a component's file blocks
     std::map<std::string, std::map<std::string, ValueType>> fieldTypes_;  // of export fields set from typed params
@@ -695,13 +768,70 @@ private:
         return std::get<const Body*>(r);
     }
 
+    // ---- locals (DSL-029)
+
+    // The families of the rules the task uses, in any part and case, which a
+    // local can't be named like.
+    std::map<std::string, std::string> families_;
+    void collectFamilies() {
+        std::function<void(const Stmt&)> scan = [&](const Stmt& st) {
+            if (st.kind == Stmt::Kind::use && st.target.size() >= 2 && st.target[0] == "rule") {
+                if (auto def = rules_(joined(st.target, 1))) families_.try_emplace(def->family, def->name);
+            }
+            for (const auto& c : st.cases) {
+                for (const auto& inner : c.body.stmts) scan(inner);
+            }
+        };
+        for (const auto& part : PartsOf(t_)) {
+            for (const Stmt* st : part.stmts) scan(*st);
+        }
+    }
+
+    // A let in the task's body or a block of it: a name the task's
+    // statements can read is an error, as is one a local of an enclosing
+    // block has (DSL-029).
+    void defineLocal(const Stmt& s, Scope& scope, const std::string& file, const std::string& dir, const Scope* reads = nullptr) {
+        auto other = [&](const std::string& n) -> std::string {
+            if (n == "deps" || n == "exports" || n == "config") return std::format("\"{}\"", n);
+            for (const auto& [k, v] : params_) {
+                if (k == n) return std::format("the param \"{}\"", n);
+            }
+            if (partNames_.contains(n)) return std::format("the param \"{}\"", n);
+            if (resultNames_.contains(n)) return std::format("the result \"{}\"", n);
+            if (const DirectDeps* dd = ctx_.direct) {
+                for (const auto& [task, where] : dd->entries) {
+                    if (task == n || task.starts_with(n + ".")) return std::format("the dependency \"{}\"", task);
+                }
+                for (const auto& [task, arts] : dd->artifacts) {
+                    if (task == n || task.starts_with(n + ".")) return std::format("the dependency \"{}\"", task);
+                }
+            }
+            if (auto f = families_.find(n); f != families_.end()) return std::format("the family \"{}\" of rule.{}", n, f->second);
+            return {};
+        };
+        if (auto e = DefineLocal(s, scope, contextAt(file, dir), other, reads)) throw Fail{*e};
+    }
+
+    // An assignment to a visible local, which can't be changed (DSL-029).
+    void changesLocal(const Stmt& s, const Scope& scope, const std::string& file) const {
+        if (s.target.size() != 1) return;
+        if (const LetSite* l = scope.Local(s.target[0])) {
+            fail(file, s.pos,
+                 std::format("\"{}\" is a local, defined by its let on {} line {}, and a local can't be changed", s.target[0], l->file, l->pos.line));
+        }
+    }
+
     // ---- the task body
 
     // One statement of the task's body, written in file_.
-    void collectOne(const Stmt& s, const Scope& scope) {
+    void collectOne(const Stmt& s, Scope& scope) {
         switch (s.kind) {
+        case Stmt::Kind::let_:
+            defineLocal(s, scope, file_, dir_);
+            break;
         case Stmt::Kind::assign: {
             std::string name = joined(s.target);
+            changesLocal(s, scope, file_);
             if (name == "requires" || name == "local") break;  // instantiation reads them (DSL-007, DIST-006)
             if (name == "env") {
                 Value v = eval(*s.value, scope, file_, dir_, ValueType::ListOf(ValueType::Of(ValueType::Kind::string)));
@@ -726,8 +856,9 @@ private:
                 tv.first = s.pos;
                 tv.first_file = file_;
             }
-            // Only the task's own assignments must be declared by its rules (DSL-019).
-            if (!inheritedPart_) tv.from_task = true;
+            // Only the task's own assignments must be declared by its rules
+            // (DSL-019), and those of overrides, also of a base's (DSL-028).
+            if (!inheritedPart_ || overridePart_) tv.from_task = true;
             tv.pieces.push_back(Piece{s.op, eval(*s.value, scope, file_, dir_), file_, dir_, s.value->pos, false, originAt(partOrigin_, file_, s.pos)});
             break;
         }
@@ -741,7 +872,7 @@ private:
             }
             if (auto preset = UsedPreset(s)) {
                 std::vector<std::string> chain;
-                applyPreset(*preset, file_, s.pos, chain, presetPieces_);
+                applyPreset(*preset, file_, s.pos, chain, presetPieces_, nullptr, finalAt(s, file_), &finalAppends_, &finalPresets_);
                 break;
             }
             // A capability belongs in a rule or a use block (SANDBOX-004).
@@ -749,21 +880,26 @@ private:
             // A task grants a host program in a use block (DSL-015).
             if (UsesHost(s)) throw Fail{MisplacedHost(file_, s)};
             if (UsesConfig(s)) break;  // the instance's configuration already (DSL-007)
-            if (inheritedPart_) break;  // a base task's use lines aren't inherited, also in its switches (DSL-019)
             if (s.target.size() < 2 || s.target[0] != "rule") {
                 fail(file_, s.pos, std::format("a task uses rules, as use rule.cxx.library, not \"{}\"", joined(s.target)));
             }
+            // A use line of a rule that a task of its chain of bases uses
+            // amends that use line's block (DSL-019 rule 3).
+            if (amendInherited(s, scope)) break;
             uses_.push_back(Use{joined(s.target, 1), &s, file_, dir_, scope});
+            uses_.back().level = level_;
             break;
         case Stmt::Kind::param:
             break;  // bound already (DSL-004)
         case Stmt::Kind::switch_:
             if (const Body* b = matchingCase(s, scope, file_, dir_)) {
-                for (const auto& inner : b->stmts) collectOne(inner, scope);
+                // A case is a block: its lets are visible in it only (DSL-029).
+                Scope in = scope;
+                if (auto e = BlockLets(b->stmts, in, file_)) throw Fail{*e};
+                for (const auto& inner : b->stmts) collectOne(inner, in);
             }
             break;
         case Stmt::Kind::block:
-            if (s.keyword == "export" && inheritedPart_) break;  // not inherited, also in switches (DSL-019)
             if (s.keyword == "export" && s.label && dottedName(*s.label) == "env") {
                 envBlock(s, scope);  // DSL-016
                 break;
@@ -777,7 +913,6 @@ private:
                 break;
             }
             if (s.keyword == "resources") {
-                if (inheritedPart_) break;  // not inherited (DSL-019)
                 std::string kind = s.label ? dottedName(*s.label) : std::string();
                 if (s.label && (kind.empty() || (kind != "job" && !cxx::IsPrimitive(kind)))) {
                     fail(file_, s.pos, std::format("there is no job kind \"{}\"; resources names a primitive, as cxx.link, or job",
@@ -801,16 +936,55 @@ private:
         }
     }
 
+    // A use rule.<name> line of a task, or of a base in its chain, for a rule
+    // that a task earlier in the chain uses: it amends that use line's
+    // block, which then applies as if its statements were written at the
+    // end of that block (DSL-019 rule 3). An error if that task uses the
+    // rule more than once, or if the line is assigned or has no block.
+    // False if no earlier task uses the rule.
+    bool amendInherited(const Stmt& s, const Scope& scope) {
+        const std::string rule = joined(s.target, 1);
+        std::vector<Use*> found;
+        for (auto& u : uses_) {
+            if (u.rule == rule && u.level != level_) found.push_back(&u);
+        }
+        if (found.empty()) return false;
+        if (found.size() > 1) {
+            std::string lines;
+            for (std::size_t k = 0; k < found.size(); ++k) {
+                lines += std::format("{}{} line {}", k == 0 ? "" : k + 1 == found.size() ? " and " : ", ", found[k]->file, found[k]->stmt->pos.line);
+            }
+            fail(file_, s.pos,
+                 std::format("\"use {}\": the task \"{}\" inherits more than one use line of rule.{}, at {}, so a use block can't amend one of them",
+                             joined(s.target), t_.name, rule, lines));
+        }
+        const Use& base = *found.front();
+        if (!s.result.empty()) {
+            fail(file_, s.pos,
+                 std::format("\"{} = use {}\": the task \"{}\" inherits the use line of rule.{} on {} line {}, and a derived task doesn't use a rule "
+                             "again; amend it with use {} {{ ... }}",
+                             s.result, joined(s.target), t_.name, rule, base.file, base.stmt->pos.line, joined(s.target)));
+        }
+        if (!s.body) {
+            fail(file_, s.pos,
+                 std::format("\"use {}\": the task \"{}\" already uses rule.{}, by the use line it inherits on {} line {}; amend that use line with "
+                             "use {} {{ ... }}",
+                             joined(s.target), t_.name, rule, base.file, base.stmt->pos.line, joined(s.target)));
+        }
+        found.front()->amends.push_back(Use{rule, &s, file_, dir_, scope});
+        return true;
+    }
+
     // One statement of an override of the task (DSL-028), written in file_,
     // as CollectOverrides allowed it: values and requires as in the task's
     // body; a use preset line applies where it stands, with the presets of
     // the override's workspace; a use rule.<name> line names a rule the task
     // uses once, and its block applies after the task's own use block of it.
-    void collectOverride(const Stmt& s, const Scope& scope, const PresetLookup& presets) {
+    void collectOverride(const Stmt& s, Scope& scope, const PresetLookup& presets) {
         if (auto preset = UsedPreset(s)) {
             std::vector<std::string> chain;
             std::map<std::string, std::vector<Piece>> pieces;
-            applyPreset(*preset, file_, s.pos, chain, pieces, &presets);
+            applyPreset(*preset, file_, s.pos, chain, pieces, &presets, finalAt(s, file_), &finalAppends_, &finalPresets_);
             for (auto& [name, ps] : pieces) {
                 auto& tv = values_[name];
                 tv.pieces.insert(tv.pieces.end(), ps.begin(), ps.end());
@@ -820,7 +994,9 @@ private:
         // A switch's case that applies holds override statements (DSL-013).
         if (s.kind == Stmt::Kind::switch_) {
             if (const Body* b = matchingCase(s, scope, file_, dir_)) {
-                for (const auto& inner : b->stmts) collectOverride(inner, scope, presets);
+                Scope in = scope;
+                if (auto e = BlockLets(b->stmts, in, file_)) throw Fail{*e};
+                for (const auto& inner : b->stmts) collectOverride(inner, in, presets);
             }
             return;
         }
@@ -828,7 +1004,6 @@ private:
             collectOne(s, scope);  // values, requires and resources blocks, as in the task's body
             return;
         }
-        if (inheritedPart_) return;  // a base task's use lines aren't inherited (DSL-019)
         const std::string rule = joined(s.target, 1);
         std::vector<Use*> found;
         for (auto& u : uses_) {
@@ -896,8 +1071,15 @@ private:
 
     // A file block's assignments, also in the cases of its switches that
     // apply (DSL-013).
-    void fileAssignments(const std::vector<Stmt>& stmts, const Scope& scope, FileBlock& b) {
+    void fileAssignments(const std::vector<Stmt>& stmts, const Scope& outer, FileBlock& b) {
+        // The block's lets, visible in it only (DSL-029).
+        Scope scope = outer;
+        if (auto e = BlockLets(stmts, scope, file_)) throw Fail{*e};
         for (const auto& st : stmts) {
+            if (st.kind == Stmt::Kind::let_) {
+                defineLocal(st, scope, file_, dir_);
+                continue;
+            }
             if (st.kind == Stmt::Kind::switch_) {
                 if (const Body* c = matchingCase(st, scope, file_, dir_)) fileAssignments(c->stmts, scope, b);
                 continue;
@@ -1089,6 +1271,32 @@ private:
                     if (n != address) continue;
                     tv.pieces.push_back(read(piece));
                     any = true;
+                }
+            }
+            // The += values of final presets come after the file blocks'
+            // (DSL-020 rule 14): taken off the end of the task-wide value
+            // and appended again.
+            if (any) {
+                std::vector<const Piece*> tail;
+                std::size_t n = 0;
+                for (const auto* list : {&configFinalAppends_, &finalAppends_}) {
+                    for (const auto& [a, piece] : *list) {
+                        if (a != address || piece.value.kind != Value::Kind::list) continue;
+                        tail.push_back(&piece);
+                        n += piece.value.items.size();
+                    }
+                }
+                Value& head = tv.pieces.front().value;
+                if (!tail.empty() && head.kind == Value::Kind::list && head.items.size() >= n) {
+                    bool ends = true;
+                    std::size_t at = head.items.size() - n;
+                    for (const Piece* t : tail) {
+                        for (const auto& x : t->value.items) ends = ends && head.items.at(at++).Plain() == x.Plain();
+                    }
+                    if (ends) {
+                        head.items.erase(head.items.end() - static_cast<std::ptrdiff_t>(n), head.items.end());
+                        for (const Piece* t : tail) tv.pieces.push_back(*t);
+                    }
                 }
             }
         }
@@ -1560,8 +1768,17 @@ private:
     // task-scope address; chain holds the presets being applied, for cycles.
     // The presets are found with lookup, those of the task's workspace if
     // it is null.
+    //
+    // With fin, the preset is applied as a final preset (DSL-020 rules 12
+    // to 15): its += values go to appends, to be appended after everything
+    // else, and its name to finals; a preset in finals was applied as final
+    // already, and isn't applied again (rule 17). A use final preset line in
+    // its body applies the preset it names as final.
     void applyPreset(const std::string& name, const std::string& file, Pos pos, std::vector<std::string>& chain,
-                     std::map<std::string, std::vector<Piece>>& into, const PresetLookup* lookup = nullptr) {
+                     std::map<std::string, std::vector<Piece>>& into, const PresetLookup* lookup = nullptr,
+                     std::shared_ptr<const FinalUse> fin = nullptr, std::vector<std::pair<std::string, Piece>>* appends = nullptr,
+                     std::set<std::string>* finals = nullptr) {
+        if (finals && finals->contains(name)) return;
         if (!lookup) lookup = &presets_;
         if (std::find(chain.begin(), chain.end(), name) != chain.end()) {
             std::string cycle;
@@ -1570,17 +1787,35 @@ private:
         }
         std::optional<PresetDef> p = *lookup ? (*lookup)(name) : std::nullopt;
         if (!p) fail(file, pos, std::format("there is no preset named \"preset.{}\"", name));
+        if (fin && finals) finals->insert(name);
         chain.push_back(name);
         EvalContext c = contextAt(p->file, ownDir(p->file));
         c.direct = nullptr;  // a preset reads no task by name
+        // Its lets, visible in its body only (DSL-029).
+        Scope locals;
+        if (auto e = BlockLets(p->stmt->body->stmts, locals, p->file)) throw Fail{*e};
         for (const auto& s : p->stmt->body->stmts) {
             if (auto inner = UsedPreset(s)) {
-                applyPreset(*inner, p->file, s.pos, chain, into, lookup);
+                std::shared_ptr<const FinalUse> f = fin;
+                if (!f && s.final_) f = std::make_shared<const FinalUse>(FinalUse{p->file, s.pos, applyingConfig_});
+                applyPreset(*inner, p->file, s.pos, chain, into, lookup, f, appends, finals);
                 continue;
             }
-            auto r = Evaluate(*s.value, Scope(), c);
+            if (s.kind == Stmt::Kind::let_) {
+                if (auto e = DefineLocal(s, locals, c)) throw Fail{*e};
+                continue;
+            }
+            if (s.target.size() == 1) {
+                if (const LetSite* l = locals.Local(s.target[0])) {
+                    fail(p->file, s.pos, std::format("\"{}\" is a local, defined by its let on {} line {}, and a local can't be changed", s.target[0], l->file, l->pos.line));
+                }
+            }
+            auto r = Evaluate(*s.value, locals, c);
             if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
-            into[joined(s.target)].push_back(Piece{s.op, std::get<Value>(r), p->file, ownDir(p->file), s.value->pos, false, ValueOrigin{"preset", name, p->file, s.pos, false}});
+            Piece piece{s.op, std::get<Value>(r), p->file, ownDir(p->file), s.value->pos, false, ValueOrigin{"preset", name, p->file, s.pos, false}};
+            piece.fin = fin;
+            if (fin && s.op == "+=" && appends) appends->emplace_back(joined(s.target), std::move(piece));
+            else into[joined(s.target)].push_back(std::move(piece));
         }
         chain.pop_back();
     }
@@ -1593,10 +1828,13 @@ private:
     std::map<std::string, std::vector<Piece>> configPresetPieces() {
         std::map<std::string, std::vector<Piece>> out;
         if (auto e = CheckConfigPresets(config_->name, config_->presets, configPresets_)) throw Fail{*e};
+        applyingConfig_ = config_->name;
         for (const auto& u : config_->presets) {
             std::vector<std::string> chain;
-            applyPreset(u.name, u.file, u.pos, chain, out, &configPresets_.lookup);
+            auto fin = u.final_ ? std::make_shared<const FinalUse>(FinalUse{u.file, u.pos, config_->name}) : nullptr;
+            applyPreset(u.name, u.file, u.pos, chain, out, &configPresets_.lookup, fin, &configFinalAppends_, &finalPresets_);
         }
+        applyingConfig_.clear();
         return out;
     }
 
@@ -1887,6 +2125,51 @@ private:
         return out;
     }
 
+    // The final presets' values of a rule's params (DSL-020 rules 13, 14
+    // and 16): a param whose address a final preset applied to the task
+    // sets can't be set with = in the use block, or kept out by its inherit;
+    // after a final preset of the block has set a param with =, the block
+    // can't set it with =; and the block's final presets' += values are
+    // appended after its own statements.
+    void finalParams(const RuleDef& def, const std::set<std::string>& params, std::map<std::string, TaskValue>& local,
+                     const std::vector<std::pair<std::string, Piece>>& appends, const std::string& inheritFile, Pos inheritPos) {
+        for (const auto& p : params) {
+            const std::string address = Address(def, p);
+            if (auto f = finalSets_.find(address); f != finalSets_.end() && !ownBlockOnly(def, p)) {
+                const Piece& fin = f->second;
+                auto where = [&](const std::string& what, const std::string& file, Pos pos) {
+                    fail(file, pos,
+                         std::format("the param {} of rule.{} gets the values of a final preset, set on {} line {} and applied by the use final preset "
+                                     "line on {} line {}{}; the use block can't {} on {} line {}",
+                                     p, def.name, fin.file, fin.pos.line, fin.fin->file, fin.fin->pos.line,
+                                     fin.fin->config.empty() ? std::string() : std::format(" of the configuration \"{}\"", fin.fin->config), what, file,
+                                     pos.line));
+                };
+                auto ps = sources_.find(p);
+                if (ps != sources_.end() && !ps->second.inherits) where("keep them out with inherit", inheritFile, inheritPos);
+                if (ps != sources_.end()) {
+                    for (const auto& entry : ps->second.block) {
+                        if (!entry.stmt || entry.stmt->op != "=") continue;
+                        const Use& b = entry.block ? *entry.block : *use_;
+                        where("set it with =", b.file, entry.stmt->pos);
+                    }
+                }
+            }
+            auto it = local.find(p);
+            if (it == local.end()) continue;
+            const Piece* fin = nullptr;
+            for (const auto& piece : it->second.pieces) {
+                if (fin && piece.op == "=") replacesFinal(address, *fin, piece.file, piece.pos);
+                if (piece.fin && piece.op == "=" && !fin) fin = &piece;
+            }
+        }
+        for (const auto& [address, piece] : appends) {
+            for (const auto& p : params) {
+                if (Address(def, p) == address) local[p].pieces.push_back(piece);
+            }
+        }
+    }
+
     void runRule(const Use& u, std::map<std::string, std::pair<ValueType, std::string>>& declared) {
         auto def = rules_(u.rule);
         if (!def) fail(u.file, u.stmt->pos, std::format("there is no rule named \"rule.{}\"", u.rule));
@@ -1980,15 +2263,20 @@ private:
         // task-scope addresses of this rule's params, as if written
         // first in the block, in the order of its use preset lines; values of
         // other addresses are ignored, and task scope is unchanged (DSL-020).
+        // A final preset's += values come after the block's own statements
+        // and those of the blocks that amend it (DSL-020 rule 14).
+        std::vector<std::pair<std::string, Piece>> blockAppends;
         if (!blocks.empty()) {
             std::map<std::string, std::vector<Piece>> presets;
+            // A preset applied to the task as final isn't applied again (DSL-020 rule 17).
+            std::set<std::string> finals = finalPresets_;
             for (const Use* b : blocks) {
                 // An override's use block names its own workspace's presets (DSL-028).
                 const PresetLookup* lookup = b->presets ? &b->presets : nullptr;
                 for (const auto& s : b->stmt->body->stmts) {
                     if (auto preset = UsedPreset(s)) {
                         std::vector<std::string> chain;
-                        applyPreset(*preset, b->file, s.pos, chain, presets, lookup);
+                        applyPreset(*preset, b->file, s.pos, chain, presets, lookup, finalAt(s, b->file), &blockAppends, &finals);
                     }
                 }
             }
@@ -1999,11 +2287,32 @@ private:
                 sources_[p].preset = it->second;
             }
         }
+        // The lets of each block (DSL-029): the statements after a let read
+        // the block's scope with its local, evaluated where the let stands.
+        std::map<const Stmt*, const Use*> withLocals;
+        for (const Use* in : blocks) {
+            const auto& stmts = in->stmt->body->stmts;
+            if (std::none_of(stmts.begin(), stmts.end(), [](const Stmt& s) { return s.kind == Stmt::Kind::let_; })) continue;
+            Use cur = *in;
+            cur.amends.clear();
+            if (auto e = BlockLets(stmts, cur.scope, in->file)) throw Fail{*e};
+            for (const auto& s : stmts) {
+                if (s.kind == Stmt::Kind::let_) {
+                    Scope rs = readScope(*s.value, cur, std::string(), std::nullopt);
+                    defineLocal(s, cur.scope, in->file, in->dir, &rs);
+                    continue;
+                }
+                blockUses_.push_back(cur);
+                withLocals[&s] = &blockUses_.back();
+            }
+        }
         // The use line's block, then the overrides' use blocks for it
         // (DSL-028), each statement read in the block it is written in.
-        for (const Use* in : blocks) {
-            const Use& b = *in;
-            for (const auto& s : b.stmt->body->stmts) {
+        for (const Use* block : blocks) {
+            for (const auto& s : block->stmt->body->stmts) {
+                if (s.kind == Stmt::Kind::let_) continue;
+                const Use* in = withLocals.contains(&s) ? withLocals.at(&s) : block;
+                const Use& b = *in;
                 if (s.kind == Stmt::Kind::inherit || UsedPreset(s)) continue;
                 // use caps.<name>: the capability for this rule's jobs only (SANDBOX-004).
                 if (UsesCapability(s)) {
@@ -2059,6 +2368,7 @@ private:
         for (const auto& [p, ps] : sources_) {
             if (!ps.preset.empty()) blockPos_.try_emplace(p, ps.preset.front().file, ps.preset.front().pos);
         }
+        finalParams(*def, params, local, blockAppends, inheritFile, inheritPos);
 
         // The rule's params, filled by short name; their task-scope address
         // is <family>.<name> (DSL-008). A default may read deps, the
@@ -2529,11 +2839,27 @@ private:
         if (std::find(run.caps.begin(), run.caps.end(), name) == run.caps.end()) run.caps.push_back(name);
     }
 
+    // A let in a rule's body or a block of it (DSL-029): it can't have the
+    // name of a param of the rule, deps, exports, config or a tool.
+    void ruleLocal(const Stmt& s, Scope& scope, RuleRun& run) {
+        auto other = [&](const std::string& n) -> std::string {
+            if (n == "deps" || n == "exports" || n == "config") return std::format("\"{}\"", n);
+            if (paramNames(run.def).contains(n)) return std::format("the param \"{}\" of rule.{}", n, run.def.name);
+            if (std::find(run.tools.begin(), run.tools.end(), n) != run.tools.end()) return std::format("the tool \"{}\"", n);
+            return {};
+        };
+        if (auto e = DefineLocal(s, scope, ruleContext(run), other)) throw Fail{*e};
+    }
+
     void ruleBody(const std::vector<Stmt>& stmts, Scope& scope, RuleRun& run) {
         const std::string& file = run.def.file;
+        if (auto e = BlockLets(stmts, scope, file)) throw Fail{*e};
         for (const auto& s : stmts) {
             switch (s.kind) {
             case Stmt::Kind::param:
+                break;
+            case Stmt::Kind::let_:
+                ruleLocal(s, scope, run);
                 break;
             case Stmt::Kind::tool: {
                 ToolRef tr{s.name, depRef(*s.value, scope, file)};
@@ -2566,9 +2892,14 @@ private:
             case Stmt::Kind::for_each: {
                 Value list = eval(*s.value, scope, file, ownDir(file));
                 if (list.kind != Value::Kind::list) fail(file, s.value->pos, std::format("for each needs a list, found {}", list.TypeName()));
+                // Its variable can't hide a local (DSL-029).
+                if (const LetSite* l = scope.Local(s.name)) {
+                    fail(file, s.pos, std::format("the variable \"{}\" of the for each hides the local \"{}\" of {} line {}", s.name, s.name, l->file,
+                                                  l->pos.line));
+                }
                 for (const auto& item : list.items) {
                     Scope inner(&scope);
-                    inner.Set(s.name, item);
+                    inner.SetLoopVar(s.name, item, LetSite{file, s.pos, {}});
                     // A job for a source gets the per-file values of the
                     // file blocks that match it (DSL-012), from the rule's
                     // params, not the variables of loops around this one.
@@ -2582,7 +2913,13 @@ private:
                 break;
             }
             case Stmt::Kind::switch_:
-                if (const Body* b = matchingCase(s, scope, file, ownDir(file))) ruleBody(b->stmts, scope, run);
+                if (const Body* b = matchingCase(s, scope, file, ownDir(file))) {
+                    ruleBody(b->stmts, scope, run);
+                    // A case's lets are visible in it only (DSL-029).
+                    for (const auto& st : b->stmts) {
+                        if (st.kind == Stmt::Kind::let_) scope.Erase(st.name);
+                    }
+                }
                 break;
             case Stmt::Kind::block:
                 if (s.keyword == "job") {
@@ -2714,11 +3051,24 @@ private:
     // adds to a named artifact; in a task, it adds to one, with each field
     // taking the type the rule gave it (so strings become paths where the
     // rule's field holds paths).
-    void exportBlock(const Stmt& s, const Scope& scope, const std::string& file, const std::string& dir, bool from_task, RuleRun* run = nullptr) {
+    void exportBlock(const Stmt& s, const Scope& outer, const std::string& file, const std::string& dir, bool from_task, RuleRun* run = nullptr) {
         std::string name = s.label ? dottedName(*s.label) : std::string();
         if (name.empty()) fail(file, s.pos, "an export needs the artifact's name: export headers { ... }");
         ArtifactFields& fields = out_.exports[name];
+        // The block's lets, visible in it only (DSL-029).
+        Scope scope(&outer);
+        if (auto e = BlockLets(s.body->stmts, scope, file)) throw Fail{*e};
         for (const auto& f : s.body->stmts) {
+            if (f.kind == Stmt::Kind::let_) {
+                if (run) {
+                    ruleLocal(f, scope, *run);
+                } else {
+                    Scope rs(&scope);
+                    addResults(*f.value, scope, rs);
+                    defineLocal(f, scope, file, dir, &rs);
+                }
+                continue;
+            }
             if (f.kind != Stmt::Kind::assign || f.target.size() != 1) fail(file, f.pos, "an export block holds fields, as incpaths = [\"include\"]");
             const std::string& field = f.target[0];
             if (!f.type.name.empty()) {
@@ -2855,8 +3205,11 @@ private:
     }
 
     // A job block (DSL-008).
-    void job(const Stmt& s, const Scope& scope, RuleRun& run) {
+    void job(const Stmt& s, const Scope& outer, RuleRun& run) {
         const std::string& file = run.def.file;
+        // The block's lets, visible in it only (DSL-029).
+        Scope scope(&outer);
+        if (auto e = BlockLets(s.body->stmts, scope, file)) throw Fail{*e};
         std::string kind = s.label ? dottedName(*s.label) : std::string("job");
         if (cxx::IsPrimitive(kind)) {
             primitiveJob(s, scope, run, kind);
@@ -2878,6 +3231,10 @@ private:
         const Expr* python = nullptr;  // run = python [...] or python { ... } (DSL-025)
         std::optional<Pos> candidatesAt, depfileAt;  // where the job block sets them (IDENT-002)
         for (const auto& f : s.body->stmts) {
+            if (f.kind == Stmt::Kind::let_) {
+                ruleLocal(f, scope, run);
+                continue;
+            }
             if (ownResources(f, scope, file)) continue;
             if (f.kind != Stmt::Kind::assign || f.op != "=" || f.target.size() != 1) {
                 fail(file, f.pos, "a job block sets inputs, outputs and run, as inputs = [p]");
@@ -2947,13 +3304,20 @@ private:
     // A primitive job block, as job cxx.compile { source = p }: its fields
     // are type-checked like params, and it becomes a job whose command the
     // primitive makes (CXX-004).
-    void primitiveJob(const Stmt& s, const Scope& scope, RuleRun& run, const std::string& kind) {
+    void primitiveJob(const Stmt& s, const Scope& outer, RuleRun& run, const std::string& kind) {
         const std::string& file = run.def.file;
+        // The block's lets, visible in it only (DSL-029).
+        Scope scope(&outer);
+        if (auto e = BlockLets(s.body->stmts, scope, file)) throw Fail{*e};
         const auto& decls = cxx::Fields(kind);
         cxx::FieldValues fields;
         std::map<std::string, Pos> fieldPos;           // where each field's value is
         std::map<std::string, std::string> fieldParam;  // the rule param a field takes, if its value is one
         for (const auto& f : s.body->stmts) {
+            if (f.kind == Stmt::Kind::let_) {
+                ruleLocal(f, scope, run);
+                continue;
+            }
             if (ownResources(f, scope, file)) continue;
             if (f.kind != Stmt::Kind::assign || f.op != "=" || f.target.size() != 1) {
                 fail(file, f.pos, std::format("a {} job sets its fields, as {} = ...", kind, decls.front().name));

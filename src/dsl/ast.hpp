@@ -122,6 +122,7 @@ struct Stmt {
         switch_,   // switch value { cases }
         host,      // host name [{ body }]
         inherit,   // inherit none | inherit [names], in a use block (DSL-008)
+        let_,      // let name[: type] = value, a local (DSL-029)
     };
     Kind kind;
     Pos pos;
@@ -133,11 +134,13 @@ struct Stmt {
     ExprPtr base;                     // task <name> : <base> { ... } (DSL-019); may be null
     std::string result;               // use: the symbol of "sym = use rule.x", empty if none (DSL-008)
     std::optional<std::vector<std::string>> names;  // inherit: the uses to inherit from; none means "inherit none"
-    std::string name;                 // param, tool, provides, for_each, host; override: the kind it amends, as task (DSL-028)
-    Type type;                        // param; a typed field in a rule's export block (name empty if none)
+    std::string name;                 // param, tool, provides, for_each, host, let; override: the kind it amends, as task (DSL-028)
+    Type type;                        // param, let; a typed field in a rule's export block (name empty if none)
     std::optional<std::string> address;  // param: from <address>, its task-scope address in a rule (DSL-008)
     ExprPtr allowed;                  // param
-    ExprPtr value;                    // assign, param default, tool, provides, for_each, switch subject
+    ExprPtr value;                    // assign, param default, tool, provides, for_each, switch subject, let
+    bool abstract_ = false;           // abstract task <name> { ... } (DSL-019)
+    bool final_ = false;              // use final preset.<name> (DSL-020)
     bool per_file = false;            // param
     std::optional<Body> body;         // block, use, for_each, host
     std::vector<SwitchCase> cases;    // switch

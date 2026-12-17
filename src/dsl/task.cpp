@@ -94,14 +94,6 @@ TaskDef Inherit(const TaskDef& task, const TaskDef& base) {
     TaskDef out = task;
     out.parts.clear();
     for (auto part : PartsOf(base)) {
-        std::vector<const Stmt*> kept;
-        for (const Stmt* s : part.stmts) {
-            // Its presets' values are its own values, which are inherited (DSL-020).
-            if (s->kind == Stmt::Kind::use && !UsedPreset(*s)) continue;
-            if (s->kind == Stmt::Kind::block && s->keyword == "export") continue;
-            kept.push_back(s);
-        }
-        part.stmts = std::move(kept);
         part.inherited = true;
         if (part.base_task.empty()) part.base_task = base.name;
         part.component_files = false;
@@ -140,7 +132,13 @@ std::variant<std::vector<std::pair<std::string, Value>>, Error> PartValues(const
                 }
                 EvalContext c = ctx;
                 c.file = piece.file;
-                Value pv = evalOrThrow(*piece.expr, Scope(), c);
+                // The locals of the blocks it is written in (DSL-029).
+                Scope locals;
+                for (const Stmt* l : piece.later) locals.SetPending(l->name, LetSite{piece.file, l->pos, {}});
+                for (const Stmt* l : piece.lets) {
+                    if (auto e = DefineLocal(*l, locals, c)) return *e;
+                }
+                Value pv = evalOrThrow(*piece.expr, locals, c);
                 auto r = Coerce(std::move(pv), type, piece.pos, c);
                 if (auto* e = std::get_if<EvalError>(&r)) return *e;
                 pv = std::get<Value>(r);
@@ -263,6 +261,7 @@ std::string PinnedConfig::Where() const { return std::format("use config.{} in {
 
 std::variant<std::optional<PinnedConfig>, Error> PinnedConfigOf(const TaskDef& t) {
     std::optional<PinnedConfig> pin;
+    std::string pinLevel;
     // A use config line in a switch's case, which can't decide the
     // configuration the switch depends on.
     auto inSwitch = [](auto& self, const Stmt& s, const std::string& file) -> std::optional<Error> {
@@ -293,11 +292,15 @@ std::variant<std::optional<PinnedConfig>, Error> PinnedConfigOf(const TaskDef& t
             if (name == "exec") {
                 return Error{part.file, s->pos, "exec is reserved for the execution platform (@exec) and can't name a configuration"};
             }
-            if (pin) {
+            // A use config line of a task deriving from another replaces
+            // the one it inherits (DSL-019).
+            const std::string level = part.inherited ? part.base_task : std::string();
+            if (pin && pinLevel == level) {
                 return Error{part.file, s->pos,
                              std::format("the task \"{}\" has more than one use config line; the first is {}", t.name, pin->Where())};
             }
             pin = PinnedConfig{name, part.file, s->pos};
+            pinLevel = level;
         }
     }
     return pin;
@@ -315,6 +318,7 @@ std::variant<std::vector<PresetDef>, Error> CollectPresets(std::shared_ptr<const
         for (const auto& b : s.body->stmts) {
             if (b.kind == Stmt::Kind::assign && b.op != "-=" && !(b.target.size() == 1 && (b.target[0] == "requires" || b.target[0] == "env"))) continue;
             if (UsedPreset(b)) continue;
+            if (b.kind == Stmt::Kind::let_) continue;  // DSL-029
             if (UsesCapability(b)) return MisplacedCapability(f->path, b);  // SANDBOX-004
             if (UsesHost(b)) return MisplacedHost(f->path, b);              // DSL-015
             if (UsesConfig(b)) return MisplacedConfig(f->path, b);          // DSL-007
@@ -328,7 +332,7 @@ std::variant<std::vector<PresetDef>, Error> CollectPresets(std::shared_ptr<const
                                : b.kind == Stmt::Kind::param     ? std::string("the param")
                                : b.kind == Stmt::Kind::switch_   ? std::string("the switch")
                                                                  : std::string("this statement");
-            return Error{f->path, b.pos, std::format("the preset \"{}\" holds only values and use preset lines, not {}", name, what)};
+            return Error{f->path, b.pos, std::format("the preset \"{}\" holds only values, use preset lines and lets, not {}", name, what)};
         }
         out.push_back(PresetDef{name, f->path, s.pos, &s, f});
     }
@@ -352,6 +356,7 @@ std::string overrideStatement(const Stmt& s) {
     case Stmt::Kind::tool: return std::format("the tool \"{}\"", s.name);
     case Stmt::Kind::provides: return std::format("\"provides {}\"", s.name);
     case Stmt::Kind::host: return std::format("the host \"{}\"", s.name);
+    case Stmt::Kind::let_: return std::format("the let \"{}\"", s.name);
     }
     return "this statement";
 }
@@ -404,6 +409,8 @@ std::variant<std::vector<OverrideDef>, Error> CollectOverrides(std::shared_ptr<c
                     allowed = UsedPreset(b) || rule;
                 } else if (b.kind == Stmt::Kind::block && b.keyword == "resources") {
                     allowed = true;  // DSL-014
+                } else if (b.kind == Stmt::Kind::let_) {
+                    allowed = true;  // DSL-029
                 } else if (b.kind == Stmt::Kind::switch_) {
                     for (const auto& c : b.cases) {
                         if (auto e = check(c.body.stmts)) return e;
@@ -448,6 +455,7 @@ std::variant<std::vector<TaskDef>, Error> CollectTasks(std::shared_ptr<const Fil
         t.pos = s.pos;
         t.stmt = &s;
         t.ast = f;
+        t.abstract_ = s.abstract_;
         if (s.base) {
             t.base = dottedName(*s.base);
             t.base_pos = s.base->pos;
@@ -460,23 +468,40 @@ std::variant<std::vector<TaskDef>, Error> CollectTasks(std::shared_ptr<const Fil
 
 std::variant<std::vector<ParamDecl>, Error> DeclaredParams(const TaskDef& t) {
     std::vector<ParamDecl> out;
+    std::vector<std::string> levels;  // of each, the task of the chain that declares it
     for (const auto& part : PartsOf(t)) {
     EvalContext ctx{part.file, {}, nullptr};
+    // The task of its chain of bases whose body this part is (DSL-019).
+    const std::string level = part.inherited ? part.base_task : std::string();
     for (const Stmt* sp : part.stmts) {
         const Stmt& s = *sp;
         if (s.kind != Stmt::Kind::param) continue;
-        for (const auto& p : out) {
-            if (p.name == s.name) return Error{part.file, s.pos, std::format("the parameter \"{}\" is declared twice", s.name)};
-        }
         auto ty = TypeFromAst(s.type, part.file, s.name);
         if (auto* e = std::get_if<EvalError>(&ty)) return *e;
-        ParamDecl d{s.name, std::get<ValueType>(ty), std::nullopt, s.value.get(), s.pos};
+        ParamDecl d{s.name, std::get<ValueType>(ty), std::nullopt, s.value.get(), s.pos, part.file};
         if (s.allowed) {
             auto r = Evaluate(*s.allowed, Scope(), ctx, ValueType::ListOf(d.type));
             if (auto* e = std::get_if<EvalError>(&r)) return *e;
             d.allowed = std::get<Value>(r);
         }
+        auto earlier = std::find_if(out.begin(), out.end(), [&](const ParamDecl& p) { return p.name == s.name; });
+        if (earlier != out.end()) {
+            // A task may declare a param it inherits again, with the same
+            // type, to give it another default or allowed values (DSL-019).
+            const std::size_t k = static_cast<std::size_t>(earlier - out.begin());
+            if (levels[k] == level) return Error{part.file, s.pos, std::format("the parameter \"{}\" is declared twice", s.name)};
+            if (earlier->type.String() != d.type.String()) {
+                return Error{part.file, s.pos,
+                             std::format("the param \"{}\" is declared as a {} here and as a {} in {} line {}, which the task inherits; a task "
+                                         "declares an inherited param again with the same type",
+                                         s.name, d.type.String(), earlier->type.String(), earlier->file, earlier->pos.line)};
+            }
+            *earlier = std::move(d);
+            levels[k] = level;
+            continue;
+        }
         out.push_back(std::move(d));
+        levels.push_back(level);
     }
     }
     return out;
@@ -610,6 +635,7 @@ public:
             auto values = PartValues(part, &config_, ctx_);
             if (auto* e = std::get_if<Error>(&values)) throw Fail{*e};
             for (auto& [k, v] : std::get<std::vector<std::pair<std::string, Value>>>(values)) scope_.Set(k, std::move(v));
+            if (auto e = BlockLets(part.stmts, scope_, part.file)) throw Fail{*e};
             for (const Stmt* s : part.stmts) stmt(*s);
         }
         return std::move(out_);
@@ -641,9 +667,20 @@ private:
             entries(*s.value);
         } else if (s.kind == Stmt::Kind::assign && s.target.size() == 1 && s.target[0] == "local") {
             local(s);
+        } else if (s.kind == Stmt::Kind::let_) {
+            // A local that requires may read (DSL-029). One whose value is
+            // known only when the task's rules run (a result, an artifact of
+            // a dependency) isn't one requires can read, and its errors are
+            // reported then.
+            Scope tried = scope_;
+            if (!DefineLocal(s, tried, ctx_)) scope_ = std::move(tried);
         } else if (s.kind == Stmt::Kind::switch_) {
             if (const Body* b = matchingCase(s)) {
+                // A case's lets are visible in it only (DSL-029).
+                Scope outer = scope_;
+                BlockLets(b->stmts, scope_, ctx_.file);
                 for (const auto& inner : b->stmts) stmt(inner);
+                scope_ = std::move(outer);
             }
         }
     }

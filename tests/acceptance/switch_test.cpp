@@ -413,8 +413,9 @@ config linux {
     EXPECT_EQ(command(*lib, "plain"), "\"cc\"");
 }
 
-TEST_F(SwitchTest, DSL013_AnInheritingTaskDoesntInheritUseLinesInItsBasesSwitches) {
-    // DSL-019: a base task's use lines aren't inherited, wherever they are.
+TEST_F(SwitchTest, DSL013_AnInheritingTaskInheritsUseLinesInItsBasesSwitches) {
+    // DSL-019 rule 2: a base task's use lines are inherited, also those in
+    // its switch blocks.
     write("lib/jolt.build", R"(task lib {
   use rule.plain
   switch config.os {
@@ -425,14 +426,13 @@ TEST_F(SwitchTest, DSL013_AnInheritingTaskDoesntInheritUseLinesInItsBasesSwitche
   }
 }
 task lib2 : lib {
-  use rule.plain
 }
 )");
     auto r = run({"lib2"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     auto* lib2 = instance(r, "lib2", "linux");
     ASSERT_TRUE(lib2);
-    EXPECT_EQ(command(*lib2, "msvc_manifest"), "no job of rule.msvc_manifest");
+    EXPECT_NE(command(*lib2, "msvc_manifest"), "no job of rule.msvc_manifest");
     EXPECT_EQ(command(*lib2, "plain"), "\"cc\" \"LINUX\"");
 }
 

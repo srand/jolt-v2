@@ -142,7 +142,7 @@ TEST(DSL019, TheBaseTaskIsNamedAndCollected) {
 }
 
 TEST(DSL019, InheritPutsTheBasesPartsFirstAndKeepsTheirFiles) {
-    Tasks ts({{"base/jolt.build", baseRecipe}, {"d/jolt.build", "task derived : base {\n  use rule.c\n}\n"}});
+    Tasks ts({{"base/jolt.build", baseRecipe}, {"d/jolt.build", "task derived : base {\n  c.defines += [\"D\"]\n}\n"}});
     TaskDef t = ts.Composed("derived");
     EXPECT_EQ(t.name, "derived");
     EXPECT_EQ(t.base, "") << "composed";
@@ -153,14 +153,12 @@ TEST(DSL019, InheritPutsTheBasesPartsFirstAndKeepsTheirFiles) {
     EXPECT_EQ(parts[0].base_task, "base");
     EXPECT_EQ(parts[1].file, "d/jolt.build");
     EXPECT_FALSE(parts[1].inherited);
-    for (const Stmt* s : parts[0].stmts) {
-        EXPECT_FALSE(s->kind == Stmt::Kind::use) << "the base's use lines aren't inherited, line " << s->pos.line;
-        EXPECT_FALSE(s->kind == Stmt::Kind::block && s->keyword == "export") << "nor its export blocks, line " << s->pos.line;
-    }
+    // All of the base's statements, its use lines and export blocks too.
+    EXPECT_EQ(parts[0].stmts.size(), ts.Def("base").stmt->body->stmts.size());
 }
 
 TEST(DSL019, TheNewTaskGetsTheBasesParams) {
-    Tasks ts({{"base/jolt.build", baseRecipe}, {"d/jolt.build", "task derived : base {\n  param extra: bool = false\n  use rule.c\n}\n"}});
+    Tasks ts({{"base/jolt.build", baseRecipe}, {"d/jolt.build", "task derived : base {\n  param extra: bool = false\n}\n"}});
     auto ps = DeclaredParams(ts.Composed("derived"));
     ASSERT_TRUE(std::holds_alternative<std::vector<ParamDecl>>(ps)) << std::get<Error>(ps).String();
     std::vector<std::string> names;
@@ -168,17 +166,18 @@ TEST(DSL019, TheNewTaskGetsTheBasesParams) {
     EXPECT_EQ(names, (std::vector<std::string>{"mode", "extra"})) << "the base's first";
 }
 
-TEST(DSL019, TheNewTaskGetsTheBasesValuesButOnlyTheRulesItNames) {
-    Tasks ts({{"base/jolt.build", baseRecipe}, {"d/jolt.build", "task derived : base {\n  use rule.c\n}\n"}});
+TEST(DSL019, TheNewTaskGetsTheBasesValuesRulesAndExportBlocks) {
+    Tasks ts({{"base/jolt.build", baseRecipe}, {"d/jolt.build", "task derived : base {\n  c.defines += [\"D\"]\n}\n"}});
     const auto e = ok(ts.Evaluate("derived"));
-    EXPECT_EQ(e.rules, std::vector<std::string>{"c"});
-    ASSERT_EQ(e.jobs.size(), 1u) << "no link job";
-    EXPECT_EQ(text(e.jobs[0].run), "\"cc\" \"BASE\"");
-    EXPECT_TRUE(e.exports.find("bin") == e.exports.end()) << "the base's export block isn't inherited";
+    EXPECT_EQ(e.rules, (std::vector<std::string>{"c", "link"}));
+    ASSERT_EQ(e.jobs.size(), 2u);
+    EXPECT_EQ(text(jobOf(e, "c.o")->run), "\"cc\" \"BASE\" \"D\"");
+    ASSERT_TRUE(e.exports.find("bin") != e.exports.end()) << "the base's export block is inherited";
+    EXPECT_TRUE(e.exports.at("bin").contains("extra"));
 }
 
 TEST(DSL019, AnInheritedRelativePathStaysRelativeToTheBasesRecipe) {
-    Tasks ts({{"base/jolt.build", baseRecipe}, {"d/jolt.build", "task derived : base {\n  use rule.c\n}\n"}});
+    Tasks ts({{"base/jolt.build", baseRecipe}, {"d/jolt.build", "task derived : base {\n  c.defines += [\"D\"]\n}\n"}});
     const auto e = ok(ts.Evaluate("derived"));
     const DeclaredJob* j = jobOf(e, "c.o");
     ASSERT_NE(j, nullptr);
@@ -186,8 +185,7 @@ TEST(DSL019, AnInheritedRelativePathStaysRelativeToTheBasesRecipe) {
 }
 
 TEST(DSL019, AssignmentReplacesAnInheritedValueAndPlusEqualsAppends) {
-    Tasks ts({{"base/jolt.build", baseRecipe},
-              {"d/jolt.build", "task derived : base {\n  use rule.c\n  c.sources = [\"b.c\"]\n  c.defines += [\"MORE\"]\n}\n"}});
+    Tasks ts({{"base/jolt.build", baseRecipe}, {"d/jolt.build", "task derived : base {\n  c.sources = [\"b.c\"]\n  c.defines += [\"MORE\"]\n}\n"}});
     const auto e = ok(ts.Evaluate("derived"));
     const DeclaredJob* j = jobOf(e, "c.o");
     ASSERT_NE(j, nullptr);
@@ -196,46 +194,109 @@ TEST(DSL019, AssignmentReplacesAnInheritedValueAndPlusEqualsAppends) {
 }
 
 TEST(DSL019, AnInheritedValueNoRuleOfTheNewTaskDeclaresIsNotAnError) {
-    Tasks ts({{"base/jolt.build", baseRecipe}, {"d/jolt.build", "task derived : base {\n  use rule.link\n}\n"}});
+    Tasks ts({{"base/jolt.build", "task base {\n  use rule.link\n  c.defines = [\"X\"]\n}\n"}, {"d/jolt.build", "task derived : base {\n}\n"}});
     const auto e = ok(ts.Evaluate("derived"));
     EXPECT_EQ(e.rules, std::vector<std::string>{"link"});
 }
 
 TEST(DSL019, AValueInTheNewTasksOwnBodyMustBeDeclaredByOneOfItsRules) {
-    Tasks ts({{"base/jolt.build", baseRecipe}, {"d/jolt.build", "task derived : base {\n  use rule.link\n  c.defines += [\"X\"]\n}\n"}});
+    Tasks ts({{"base/jolt.build", "task base {\n  use rule.link\n}\n"}, {"d/jolt.build", "task derived : base {\n  use rule.link { }\n  c.defines += [\"X\"]\n}\n"}});
     auto r = ts.Evaluate("derived");
     ASSERT_TRUE(std::holds_alternative<Error>(r)) << "c isn't one of its rules";
     EXPECT_EQ(std::get<Error>(r).path, "d/jolt.build");
     EXPECT_EQ(std::get<Error>(r).pos.line, 3);
 }
 
-TEST(DSL019, ValuesInTheBasesUseBlocksArentPassedOn) {
-    Tasks ts({{"base/jolt.build", "task base {\n  use rule.c {\n    defines = [\"BLOCK\"]\n  }\n}\n"},
-              {"d/jolt.build", "task derived : base {\n  use rule.c\n}\n"}});
-    const auto base = ok(ts.Evaluate("base"));
-    ASSERT_EQ(base.jobs.size(), 1u);
-    EXPECT_EQ(text(base.jobs[0].run), "\"cc\" \"BLOCK\"");
+TEST(DSL019, ValuesInTheBasesUseBlocksArePassedOn) {
+    Tasks ts({{"base/jolt.build", "task base {\n  use rule.c {\n    defines = [\"BLOCK\"]\n  }\n}\n"}, {"d/jolt.build", "task derived : base {\n}\n"}});
     const auto e = ok(ts.Evaluate("derived"));
     ASSERT_EQ(e.jobs.size(), 1u);
-    EXPECT_EQ(text(e.jobs[0].run), "\"cc\"");
+    EXPECT_EQ(text(e.jobs[0].run), "\"cc\" \"BLOCK\"");
+}
+
+TEST(DSL019, AUseBlockOfTheNewTaskAmendsTheInheritedOne) {
+    Tasks ts({{"base/jolt.build", "task base {\n  use rule.c {\n    defines = [\"BLOCK\"]\n  }\n}\n"},
+              {"d/jolt.build", "task derived : base {\n  use rule.c { defines += [\"MORE\"] }\n}\n"}});
+    const auto e = ok(ts.Evaluate("derived"));
+    EXPECT_EQ(e.rules, std::vector<std::string>{"c"}) << "the rule runs once";
+    ASSERT_EQ(e.jobs.size(), 1u);
+    EXPECT_EQ(text(e.jobs[0].run), "\"cc\" \"BLOCK\" \"MORE\"");
+}
+
+TEST(DSL019, AUseLineOfAnInheritedRuleWithoutABlockIsAnError) {
+    Tasks ts({{"base/jolt.build", "task base {\n  use rule.c\n}\n"}, {"d/jolt.build", "task derived : base {\n  use rule.c\n}\n"}});
+    auto r = ts.Evaluate("derived");
+    ASSERT_TRUE(std::holds_alternative<Error>(r));
+    EXPECT_EQ(std::get<Error>(r).path, "d/jolt.build");
+    EXPECT_EQ(std::get<Error>(r).pos.line, 2);
+    EXPECT_NE(std::get<Error>(r).message.find("base/jolt.build line 2"), std::string::npos) << std::get<Error>(r).message;
+    EXPECT_NE(std::get<Error>(r).message.find("already uses rule.c"), std::string::npos) << std::get<Error>(r).message;
+}
+
+TEST(DSL019, AMiddleTaskAmendsTheFirstsUseBlockAndTheLastAmendsItAgain) {
+    Tasks ts({{"base/jolt.build", "task base {\n  use rule.c { defines = [\"A\"] }\n}\n"},
+              {"m/jolt.build", "task middle : base {\n  use rule.c { defines += [\"B\"] }\n}\n"},
+              {"d/jolt.build", "task derived : middle {\n  use rule.c { defines += [\"C\"] }\n}\n"}});
+    const auto e = ok(ts.Evaluate("derived"));
+    ASSERT_EQ(e.jobs.size(), 1u);
+    EXPECT_EQ(text(e.jobs[0].run), "\"cc\" \"A\" \"B\" \"C\"");
+}
+
+TEST(DSL019, ATaskMayUseARuleTwiceItself) {
+    Tasks ts({{"d/jolt.build", "task t {\n  use rule.c { defines = [\"A\"] }\n  use rule.c { defines = [\"B\"] }\n}\n"}});
+    const auto e = ok(ts.Evaluate("t"));
+    EXPECT_EQ(e.rules, (std::vector<std::string>{"c", "c"}));
+}
+
+TEST(DSL019, RedeclaringAnInheritedParamWithTheSameTypeReplacesItsDefault) {
+    Tasks ts({{"base/jolt.build", "task base {\n  param board: string\n}\n"}, {"d/jolt.build", "task derived : base {\n  param board: string = \"nrf52\"\n}\n"}});
+    auto ps = DeclaredParams(ts.Composed("derived"));
+    ASSERT_TRUE(std::holds_alternative<std::vector<ParamDecl>>(ps)) << std::get<Error>(ps).String();
+    const auto& list = std::get<std::vector<ParamDecl>>(ps);
+    ASSERT_EQ(list.size(), 1u);
+    EXPECT_NE(list[0].default_value, nullptr);
+    EXPECT_EQ(list[0].file, "d/jolt.build");
+}
+
+TEST(DSL019, RedeclaringAParamInOneTaskIsStillAnError) {
+    Tasks ts({{"d/jolt.build", "task t {\n  param board: string\n  param board: string = \"x\"\n}\n"}});
+    auto ps = DeclaredParams(ts.Def("t"));
+    ASSERT_TRUE(std::holds_alternative<Error>(ps));
+    EXPECT_EQ(std::get<Error>(ps).pos.line, 3);
+}
+
+TEST(DSL019, ATaskDerivedFromAnotherReplacesItsUseConfigLine) {
+    Tasks ts({{"base/jolt.build", "task base {\n  use config.a\n}\n"}, {"d/jolt.build", "task derived : base {\n  use config.b\n}\n"}});
+    auto pin = PinnedConfigOf(ts.Composed("derived"));
+    ASSERT_TRUE(std::holds_alternative<std::optional<PinnedConfig>>(pin)) << std::get<Error>(pin).String();
+    ASSERT_TRUE(std::get<std::optional<PinnedConfig>>(pin).has_value());
+    EXPECT_EQ(std::get<std::optional<PinnedConfig>>(pin)->name, "b");
+    auto inherited = PinnedConfigOf(ts.Composed("base"));
+    EXPECT_EQ(std::get<std::optional<PinnedConfig>>(inherited)->name, "a");
+}
+
+TEST(DSL019, AnAbstractTaskIsCollectedAsAbstract) {
+    Tasks ts({{"base/jolt.build", "abstract task base {\n  param board: string\n}\n\ntask fw : base {\n}\n"}});
+    EXPECT_TRUE(ts.Def("base").abstract_);
+    EXPECT_FALSE(ts.Def("fw").abstract_);
 }
 
 TEST(DSL019, RequiresPlusEqualsAddsToTheBasesDependencies) {
-    Tasks ts({{"base/jolt.build", baseRecipe}, {"d/jolt.build", "task derived : base {\n  requires += [z]\n  use rule.c\n}\n"}});
+    Tasks ts({{"base/jolt.build", baseRecipe}, {"d/jolt.build", "task derived : base {\n  requires += [z]\n}\n"}});
     EXPECT_EQ(ts.Requires("derived"), (std::vector<std::string>{"x", "y", "z"}));
 }
 
 TEST(DSL019, RequiresEqualsReplacesTheBasesDependencies) {
-    Tasks ts({{"base/jolt.build", baseRecipe}, {"d/jolt.build", "task derived : base {\n  requires = [z]\n  use rule.c\n}\n"}});
+    Tasks ts({{"base/jolt.build", baseRecipe}, {"d/jolt.build", "task derived : base {\n  requires = [z]\n}\n"}});
     EXPECT_EQ(ts.Requires("derived"), std::vector<std::string>{"z"});
 }
 
 TEST(DSL019, AChainOfBasesIsAppliedFromTheFirst) {
     Tasks ts({{"base/jolt.build", baseRecipe},
-              {"m/jolt.build", "task middle : base {\n  use rule.c\n  c.defines += [\"MIDDLE\"]\n  requires += [m]\n}\n"},
-              {"d/jolt.build", "task derived : middle {\n  use rule.c\n  c.defines += [\"LAST\"]\n}\n"}});
+              {"m/jolt.build", "task middle : base {\n  c.defines += [\"MIDDLE\"]\n  requires += [m]\n}\n"},
+              {"d/jolt.build", "task derived : middle {\n  c.defines += [\"LAST\"]\n}\n"}});
     const auto e = ok(ts.Evaluate("derived"));
-    ASSERT_EQ(e.jobs.size(), 1u);
-    EXPECT_EQ(text(e.jobs[0].run), "\"cc\" \"BASE\" \"MIDDLE\" \"LAST\"");
+    ASSERT_EQ(e.jobs.size(), 2u);
+    EXPECT_EQ(text(jobOf(e, "c.o")->run), "\"cc\" \"BASE\" \"MIDDLE\" \"LAST\"");
     EXPECT_EQ(ts.Requires("derived"), (std::vector<std::string>{"x", "y", "m"}));
 }

@@ -62,8 +62,8 @@ Example: `examples/configs` in the Jolt repository applies one preset to two tas
 
 ## What a preset may hold
 
-A preset holds only assignments (`=` and `+=`) and `use preset.<name>`
-lines. A `use rule` line, `requires`, an `export` or `file` block, a
+A preset holds only assignments (`=` and `+=`), `use preset.<name>` and
+`use final preset.<name>` lines and [`let` lines](expressions.md#locals). A `use rule` line, `requires`, an `export` or `file` block, a
 `param` or `env` in a preset is an error naming the statement.
 
 A preset isn't a task: it can't be built, required or listed, and has no
@@ -82,6 +82,41 @@ them. See [Values for one rule only](data-flow.md#values-for-one-rule-only).
 every task the component generates, before the values of the component and
 its classes. In a task block of a class, it applies to the tasks that block
 generates.
+
+## Final presets
+
+`use final preset.<name>` applies a preset that nothing after it may
+undo, as for an ABI setting every task of a product must keep:
+
+```jolt
+preset abi {
+  cxx.std      = "c++23"
+  cxx.defines += ["ABI=2"]
+}
+
+task jolt.lib {
+  use rule.cxx.library
+  use final preset.abi
+  cxx.sources = ["a.cpp"]
+  cxx.defines = ["LIB"]
+}
+```
+
+- Its `=` values apply where the line stands, replacing what came before.
+  Setting the same address with `=` afterwards, in the task, a later
+  preset, a file block, a derived task or an override, is an error naming
+  both assignments and the `use final` line.
+- Its `+=` values are appended after everything else the task gives the
+  address, so no `=` drops them: `jolt.lib` above compiles with
+  `-DLIB -DABI=2`. Several final presets append in the order of their use
+  lines.
+- A use block that sets a param a final preset sets with `=`, or an
+  `inherit` statement that keeps its value from the rule, is an error.
+- A preset applied as final isn't applied again by a later
+  `use preset.<name>` of the same preset.
+
+`use final` may stand wherever `use preset` may, a configuration's
+`config` block included; anything but a preset after `final` is an error.
 
 ## Presets of a configuration
 

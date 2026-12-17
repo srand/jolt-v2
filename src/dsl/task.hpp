@@ -26,6 +26,10 @@ struct ValuePiece {
     std::string file;
     Pos pos;
     std::vector<Guard> guards;  // the cases of switches it is in, which must apply (DSL-013)
+    // The lets of the component's or class's blocks it is in (DSL-029):
+    // those before it, which it reads, and those after it, which it can't.
+    std::vector<const Stmt*> lets{};
+    std::vector<const Stmt*> later{};
 };
 
 // A param a class declares, with the component's values for it (DSL-010).
@@ -99,6 +103,7 @@ struct TaskDef {
     std::string origin;               // for a generated task: the component "net" in net/jolt.build line 1
     std::string base;                 // task <name> : <base> (DSL-019); empty if none
     Pos base_pos;
+    bool abstract_ = false;           // abstract task <name> { ... }: only a base (DSL-019)
     // For a task generated in a case of a switch: the cases that must apply
     // for it to exist in a configuration (DSL-013).
     std::vector<Guard> guards;
@@ -175,9 +180,8 @@ struct PinnedConfig {
 // task a component or class generates, or one naming exec (DSL-007).
 std::variant<std::optional<PinnedConfig>, Error> PinnedConfigOf(const TaskDef& t);
 
-// An inheriting task with its base's parts first: the base's params,
-// assignments, requires, file blocks and env lines, but not its use lines or
-// export blocks, each still in the file it was written in (DSL-019).
+// An inheriting task with its base's parts first: all of the base's
+// statements, each still in the file it was written in (DSL-019).
 TaskDef Inherit(const TaskDef& task, const TaskDef& base);
 
 // The parts of a task's body: its own block's statements, or a generated
@@ -210,6 +214,7 @@ struct ParamDecl {
     std::optional<Value> allowed;  // a list
     const Expr* default_value = nullptr;
     Pos pos;
+    std::string file{};  // where it is declared
 };
 
 // The params a task declares, in the order written.
