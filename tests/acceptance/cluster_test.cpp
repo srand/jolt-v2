@@ -776,6 +776,26 @@ install(EXPORT miniTargets FILE miniConfig.cmake DESTINATION lib/cmake/mini)
     EXPECT_TRUE(Exists(Join(ws, ".jolt/out/linux-amd64-gcc/mini/archive/install/lib/libmini.a")));
 }
 
+// AUTOTOOLS-001-S08: rule.autotools's configure and build jobs run on
+// two workers of a cluster, and the install tree is the local build's: the
+// configured tree names the toolchain, Jolt's pkg-config and the
+// dependencies by paths that are the same on every machine.
+TEST_F(ClusterTest, AUTOTOOLS001_S08_TheJobsRunOnTwoWorkersWithTheSameResult) {
+    if (!jolt::testing::OnPath("make")) GTEST_SKIP() << "make isn't on PATH";
+    if (!Exists("/bin/sh")) GTEST_SKIP() << "there is no /bin/sh";
+    write("build/rules/.keep", "");
+    write("ffi/jolt.build", "task ffi {\n  use rule.autotools { libs = [\"ffi\"] }\n}\n");
+    write("ffi/configure", "#!/bin/sh\nfor a in \"$@\"; do\n  case $a in\n    --*) ;;\n    *=*) eval \"${a%%=*}=\\${a#*=}\" ;;\n  esac\ndone\n"
+                           "cat > Makefile <<EOF\nall: libffi.a\nlibffi.a: ffi.c ffi.h\n\t$CC $CPPFLAGS $CFLAGS -c ffi.c -o ffi.o\n\t$AR cr libffi.a ffi.o\n"
+                           "\t$RANLIB libffi.a\ninstall: all\n\tmkdir -p \\$(DESTDIR)/lib \\$(DESTDIR)/include\n\tcp libffi.a \\$(DESTDIR)/lib/\n"
+                           "\tcp ffi.h \\$(DESTDIR)/include/\nEOF\n");
+    Chmod(Join(ws, "ffi/configure"), 0755);
+    write("ffi/ffi.h", "#pragma once\nint ffi_answer(void);\n");
+    write("ffi/ffi.c", "#include \"ffi.h\"\nint ffi_answer(void) { return 42; }\n");
+    compare({"ffi"}, 2);
+    EXPECT_TRUE(Exists(Join(ws, ".jolt/out/linux-amd64-gcc/ffi/archive/install/lib/libffi.a")));
+}
+
 TEST_F(ClusterTest, CXX007_RuleGoogletestRun) {
     write("build/rules/system.rules", "syslib googletest { libs = [\"gtest\"] }\n");
     write("lib/jolt.build", R"(task lib {

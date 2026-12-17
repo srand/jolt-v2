@@ -1,5 +1,6 @@
 #include "dsl/rules.hpp"
 
+#include "autotools/autotools.hpp"
 #include "cmake/native.hpp"
 #include "cxx/googletest.hpp"
 #include "cxx/primitives.hpp"
@@ -3881,6 +3882,9 @@ private:
             // DSL-015), then those the task's use block grants (DSL-015).
             for (const auto& h : c.hosts) {
                 auto hostDef = hosts_(h);
+                // rule.autotools's utilities, if the workspace doesn't
+                // define them (AUTOTOOLS-001 rule 14).
+                if (!hostDef && autotools::IsPrimitive(kind)) hostDef = autotools::FallbackHost(h);
                 if (!hostDef) fail(file, s.pos, std::format("{} needs the host program \"host.{}\", which isn't defined", kind, h));
                 hostDirs(*hostDef);
                 if (std::find(j.hosts.begin(), j.hosts.end(), h) == j.hosts.end()) j.hosts.push_back(h);

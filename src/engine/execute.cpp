@@ -18,6 +18,7 @@
 #include "ident/rust.hpp"
 #include "ident/run.hpp"
 #include "meson/meson.hpp"
+#include "autotools/autotools.hpp"
 #include "oci/layout.hpp"
 #include "oci/run.hpp"
 #include "patch/patch.hpp"
@@ -1537,15 +1538,19 @@ std::optional<std::string> Executor::syslibFile(const Toolchain& t, const std::s
 
 bool UsesSyslibModules(const std::string& kind) {
     return kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.link" || kind == "cmake" || kind == "cmake.configure" ||
-           kind == "cmake.import" || kind == "meson" || kind == "meson.configure" || kind == "meson.import" || cmake::native::IsEdge(kind);
+           kind == "cmake.import" || kind == "meson" || kind == "meson.configure" || kind == "meson.import" || cmake::native::IsEdge(kind) ||
+           autotools::IsPrimitive(kind);
 }
 
 bool RunsPkgConfig(const std::string& kind) {
-    return kind == "cmake" || kind == "cmake.configure" || kind == "meson" || kind == "meson.configure" || cmake::native::IsEdge(kind);
+    return kind == "cmake" || kind == "cmake.configure" || kind == "meson" || kind == "meson.configure" || cmake::native::IsEdge(kind) ||
+           autotools::IsPrimitive(kind);  // AUTOTOOLS-001 rule 12
 }
 
 bool ResolvesLibraries(const dsl::DeclaredJob& job) {
-    if (job.kind != "cmake" && job.kind != "cmake.install" && job.kind != "meson" && job.kind != "meson.install") return false;
+    if (job.kind != "cmake" && job.kind != "cmake.install" && job.kind != "meson" && job.kind != "meson.install" && job.kind != "autotools.build") {
+        return false;
+    }
     auto it = job.fields.find("pkgconfig");
     return it != job.fields.end() && !it->second.items.empty();
 }
@@ -5052,8 +5057,10 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             return res;
         }
         const bool whole = !edge || depfileEdge;
+        std::string srcOnHost;  // where the job's srcdir is on this machine, when it is whole
         if (srcdir->producer.empty()) {
             std::string base = normal(slash(root, srcdir->text));
+            srcOnHost = base;
             if (whole) {
                 fixed.push_back(sandbox::Mount{base, false, native::SourceDir});
             } else {
@@ -5114,10 +5121,18 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                     }
                 }
             }
+            srcOnHost = dir;
             // A project in a dependency's artifact has its CMakeLists.txt or
-            // meson.build checked once it is staged (CMAKE-001, MESON-001).
+            // meson.build checked once it is staged (CMAKE-001, MESON-001),
+            // or its configure or configure.ac (AUTOTOOLS-001 rule 3).
+            if (job.kind == "autotools.configure" && !isRegular(slash(dir, "configure")) && !isRegular(slash(dir, "configure.ac"))) {
+                std::string dep = srcdir->producer.substr(0, srcdir->producer.rfind('/'));
+                res.error = std::format("{}: the directory \"{}\" of the dependency \"{}\", staged at {}, has neither configure nor configure.ac",
+                                        req.name, srcdir->text, dep, dir);
+                return res;
+            }
             const std::string project = native::ProjectFileOf(job.kind);
-            if (job.kind.ends_with(".configure") && !isRegular(slash(dir, project))) {
+            if (job.kind.ends_with(".configure") && job.kind != "autotools.configure" && !isRegular(slash(dir, project))) {
                 std::string dep = srcdir->producer.substr(0, srcdir->producer.rfind('/'));
                 res.error = std::format("{}: the directory \"{}\" of the dependency \"{}\", staged at {}, has no {}", req.name, srcdir->text, dep,
                                         dir, project);
@@ -5130,10 +5145,39 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         // with a depfile, and the outputs of the cmake.edge jobs it reads.
         std::string build = slash(slash(stage, "out"), "build");
         os::MkdirAll(build, 0777);
-        const bool wholeBuild = job.kind.ends_with(".install") || depfileEdge;
+        const bool wholeBuild = job.kind.ends_with(".install") || depfileEdge || job.kind == "autotools.build";
         if (configured && wholeBuild) {
             if (auto e = cache_.Extract(ident::Hex(req.producers.at(configured->producer)), slash(stage, "out"))) {
                 res.error = *e;
+                return res;
+            }
+        }
+        // rule.autotools's work directory, at the build directory's fixed
+        // path: a copy of srcdir for the configure job, the configured tree
+        // for the build job, every file with the same modification time
+        // (AUTOTOOLS-001 rules 4 and 7).
+        if (autotools::IsPrimitive(job.kind)) {
+            if (job.kind == "autotools.configure") {
+                std::optional<std::string> copied;
+                if (srcdir->producer.empty()) {
+                    // Its files, as the job's inputs declare them.
+                    std::vector<std::string> rels;
+                    for (const auto& in : job.inputs) {
+                        if (!in.producer.empty()) continue;
+                        std::string rel = relativeTo(in.text, srcdir->text);
+                        if (!outside(rel)) rels.push_back(rel);
+                    }
+                    copied = autotools::CopyFiles(srcOnHost, rels, build);
+                } else {
+                    copied = autotools::CopyTree(srcOnHost, build);
+                }
+                if (copied) {
+                    res.error = std::format("{}: {}", req.name, *copied);
+                    return res;
+                }
+            }
+            if (auto e = autotools::Settle(build)) {
+                res.error = std::format("{}: {}", req.name, *e);
                 return res;
             }
         }
@@ -5779,6 +5823,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                     arg += t.spec.ar;
                 } else if (s.text == "toolchain.scan_deps" && !t.spec.scan_deps.empty()) {
                     arg += t.spec.scan_deps;  // clang's scanner (CXX-006)
+                } else if (s.text == autotools::TargetPlaceholder && !t.spec.target.empty()) {
+                    arg += t.spec.target;  // AUTOTOOLS-001 rule 6
                 } else if (s.text == "toolchain.sysroot" && sysroot) {
                     // From the toolchain task, or the configuration's sysroot (DSL-016, CXX-004).
                     arg += *sysroot;
@@ -5953,6 +5999,11 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (t.nix) {
         for (const auto& kv : t.nix->vars) spec.env.push_back(kv);
     }
+    // configure reads no config.site of the machine (AUTOTOOLS-001 rule 4).
+    if (autotools::IsPrimitive(job.kind)) {
+        std::erase_if(spec.env, [](const auto& kv) { return kv.first == "CONFIG_SITE"; });
+        spec.env.emplace_back("CONFIG_SITE", "/dev/null");
+    }
     // Exported variables: = sets; += entries, earlier dependencies first,
     // go before the variable's other value, PATH's included (DSL-016).
     auto substitute = [&](const dsl::Value& v, const std::string& rootDir) {
@@ -6097,6 +6148,12 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     std::string failedStep;
     const auto limit = spec.timeout;
     for (std::size_t k = 0; k < commands.size(); ++k) {
+        // autoreconf runs only if the copy of srcdir has no configure
+        // (AUTOTOOLS-001 rule 4).
+        if (job.kind == "autotools.configure" && !job.steps.empty() && job.steps[k].first == "autoreconf" &&
+            isRegular(slash(slash(slash(stage, "out"), "build"), "configure"))) {
+            continue;
+        }
         spec.argv = commands[k];
         if (limit) {
             auto left = *limit - std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
@@ -6104,6 +6161,11 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         }
         r = sandbox::Run(spec);
         output += r.output;
+        // configure's description of the machine in config.log
+        // (autotools::IsPlatformProbe).
+        if (autotools::IsPrimitive(job.kind)) {
+            std::erase_if(r.violations, [](const sandbox::Violation& v) { return v.access == "execute" && autotools::IsPlatformProbe(v.target); });
+        }
         if (r.timed_out || r.error || r.exit_code != 0 || !r.violations.empty() || !r.missing_emulators.empty()) {
             if (!job.steps.empty()) failedStep = job.steps[k].first;
             break;
@@ -6116,9 +6178,20 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // (ENGINE-006, CXX-001); the stored output keeps what the job printed.
     std::string stored = r.output;
     for (std::size_t at; (at = r.output.find("/jolt/ws/")) != std::string::npos;) r.output.replace(at, 8, root);
+    // A failed configure step: its config.log after its output, the last
+    // 100 lines shown and all of it in the job's log (AUTOTOOLS-001 rule 18).
+    std::string logged = r.output;
+    if (job.kind == "autotools.configure" && failedStep == "configure") {
+        if (auto log = readWhole(slash(slash(slash(stage, "out"), "build"), "config.log"))) {
+            const std::string sep = r.output.empty() || r.output.ends_with("\n") ? "" : "\n";
+            logged = r.output + sep + "config.log:\n" + *log;
+            const std::string tail = autotools::LastLines(*log, 100);
+            r.output += sep + (tail.size() == log->size() ? std::string("config.log:\n") : std::string("the last 100 lines of config.log:\n")) + tail;
+        }
+    }
     if (req.log_file) {
         os::MkdirAll(parentPath(*req.log_file), 0777);
-        writeText(*req.log_file, r.output);
+        writeText(*req.log_file, logged);
     }
     std::string took = seconds(std::chrono::steady_clock::now() - start);
     // Its line, with its staging time at the verbose level (ENGINE-006).
@@ -6241,7 +6314,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // rule.meson's install: install/include exists even if the project
     // installs no headers, and with shared, each library of libs is also at
     // the top of ${out}, beside the executables that link it (MESON-001).
-    if (job.kind == "meson" || job.kind == "meson.install") {
+    // rule.autotools's build job too (AUTOTOOLS-001 rules 7 and 9).
+    if (job.kind == "meson" || job.kind == "meson.install" || job.kind == "autotools.build") {
         os::MkdirAll(slash(slash(slash(stage, "out"), "install"), "include"), 0777);
         auto shared = job.fields.find("shared");
         auto libs = job.fields.find("libs");

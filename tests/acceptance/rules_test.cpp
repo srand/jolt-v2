@@ -1048,12 +1048,13 @@ rule codegen {
     EXPECT_EQ(api->jobs[0].hosts, (std::vector<std::string>{"python3"}));
 }
 
+// ruby: perl is a builtin host program of rule.autotools (AUTOTOOLS-001).
 TEST_F(RulesTest, DSL015_UndefinedHostProgramIsAnError) {
-    write("build/rules/perl.rules", "rule p {\n  use host.perl\n  job {\n    run = [\"x\"]\n  }\n}\n");
+    write("build/rules/ruby.rules", "rule p {\n  use host.ruby\n  job {\n    run = [\"x\"]\n  }\n}\n");
     write("api/jolt.build", "task api {\n  use rule.p\n}\n");
     auto r = run({"api"});
     EXPECT_EQ(r.exit_code, 1);
-    EXPECT_NE(errors(r).find("\"host.perl\""), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("\"host.ruby\""), std::string::npos) << errors(r);
 }
 
 TEST_F(RulesTest, DSL003_EnvNamesTheVariablesPassedToJobs) {

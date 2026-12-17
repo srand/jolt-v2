@@ -236,7 +236,7 @@ exports.
 | --- | --- |
 | `rule.http.get`, `rule.http.post` | `dir`, and with `extract = false` also `file` |
 | `rule.git`, `rule.patch` | `dir` |
-| `rule.cmake`, `rule.meson` | `install` |
+| `rule.cmake`, `rule.meson`, `rule.autotools` | `install` |
 | `rule.oci.pull` | `archive`, `name`, `digest`, `platform` |
 | `rule.oci.build` | `archive` (or `rootfs` with `extract = true`), `digest` |
 | `rule.cxx.library` | `library`: the files of its `archive` artifact, or with `shared = true` of its `shared` artifact |

@@ -16,6 +16,10 @@ constexpr char mesonRules[] = {
 #embed "meson.rules"
     , '\0'};
 
+constexpr char autotoolsRules[] = {
+#embed "autotools.rules"
+    , '\0'};
+
 constexpr char httpRules[] = {
 #embed "http.rules"
     , '\0'};
@@ -67,6 +71,7 @@ const std::vector<std::pair<std::string, std::string>>& RuleFiles() {
         {"<builtin>/cxx.rules", std::string(cxxRules)},
         {"<builtin>/cmake.rules", std::string(cmakeRules)},
         {"<builtin>/meson.rules", std::string(mesonRules)},
+        {"<builtin>/autotools.rules", std::string(autotoolsRules)},
         {"<builtin>/http.rules", std::string(httpRules)},
         {"<builtin>/patch.rules", std::string(patchRules)},
         {"<builtin>/files.rules", std::string(filesRules)},
@@ -82,6 +87,11 @@ const std::vector<std::pair<std::string, std::string>>& RuleFiles() {
     return files;
 }
 
-bool RunsThroughInterpreter(const std::string& name, const std::string& file) { return name == "meson" && file == "<builtin>/meson.rules"; }
+bool RunsThroughInterpreter(const std::string& name, const std::string& file) {
+    if (name == "meson" && file == "<builtin>/meson.rules") return true;
+    // autoreconf and the Perl scripts it runs (AUTOTOOLS-001).
+    return file == "<builtin>/autotools.rules" && (name == "autoreconf" || name == "autoconf" || name == "autoheader" || name == "autom4te" ||
+                                                   name == "aclocal" || name == "automake");
+}
 
 }  // namespace jolt::builtin

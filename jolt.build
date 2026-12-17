@@ -133,6 +133,21 @@ task jolt.verify {
     use host.protoc-gen-tonic
     use host.flatc
     use host.go
+    use host.autoreconf
+    use host.autoconf
+    use host.autoheader
+    use host.autom4te
+    use host.aclocal
+    use host.automake
+    use host.libtoolize
+    use host.m4
+    use host.perl
+    use host.cat
+    use host.find
+    use host.diff
+    use host.sed
+    use host.grep
+    use host.awk
     filter = filter
     brief  = true
   }

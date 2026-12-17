@@ -3167,6 +3167,29 @@ requirements:
         ref: tests/acceptance/meson_native_test.cpp#MesonSameTaskTest.MESON001_S18_SrcdirIsADirectoryAJobOfTheSameTaskProduces
       - kind: acceptance
         ref: tests/acceptance/meson_native_test.cpp#MesonSameTaskTest.MESON001_TheOpaqueJobReadsASrcdirBelowADirectoryOfTheSameTask
+  - id: AUTOTOOLS-001
+    implementation:
+      - src/autotools/autotools.hpp
+      - src/autotools/autotools.cpp
+      - src/builtin/autotools.rules
+      - src/builtin/builtin.hpp
+      - src/builtin/builtin.cpp
+      - src/cxx/primitives.hpp
+      - src/cxx/primitives.cpp
+      - src/dsl/rules.cpp
+      - src/cmake/native.hpp
+      - src/cmake/native.cpp
+      - src/engine/execute.cpp
+      - src/engine/session.cpp
+    evidence:
+      - kind: unit
+        ref: tests/autotools/autotools_test.cpp#AUTOTOOLS001
+      - kind: acceptance
+        ref: tests/acceptance/autotools_test.cpp#AutotoolsTest.AUTOTOOLS001
+      # S08: the two jobs on two workers of a cluster give the install
+      # tree a local build gives.
+      - kind: integration
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.AUTOTOOLS001_S08_TheJobsRunOnTwoWorkersWithTheSameResult
   # MESON-002 rule 17 (S12): the configure job leaves meson setup's links to
   # an edge's output out of its artifact and records them in
   # meson::LinksFile (meson::SetupLinks, engine/execute.cpp); the import

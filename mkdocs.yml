@@ -42,6 +42,7 @@ nav:
       - Configurations and toolchains: guide/configurations.md
       - CMake projects: guide/cmake.md
       - Meson projects: guide/meson.md
+      - Autotools projects: guide/autotools.md
       - Downloads: guide/downloads.md
       - Staging and packaging: guide/packaging.md
       - Container images: guide/containers.md

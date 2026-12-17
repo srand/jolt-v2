@@ -14,6 +14,7 @@
 
 #include <format>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -129,8 +130,8 @@ inline std::string Sha256Hex(const std::string& data) {
 }
 
 // A gzip-compressed tar of files, each by its path in the archive, with
-// mode 0644.
-inline std::string TarGz(const std::map<std::string, std::string>& files) {
+// mode 0644, or 0755 for those in executable.
+inline std::string TarGz(const std::map<std::string, std::string>& files, const std::set<std::string>& executable = {}) {
     namespace tar = gopp::tar;
     auto buf = gopp::make_ptr<gopp::bytes::Buffer>();
     auto zw = gopp::gzip::NewWriter(buf);
@@ -139,7 +140,7 @@ inline std::string TarGz(const std::map<std::string, std::string>& files) {
         tar::Header h;
         h.Name = gopp::string(name);
         h.Typeflag = tar::TypeReg;
-        h.Mode = 0644;
+        h.Mode = executable.contains(name) ? 0755 : 0644;
         h.Size = static_cast<gopp::int64>(text.size());
         (void)tw->WriteHeader(h);
         (void)gopp::io::WriteString(*tw, text);

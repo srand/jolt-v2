@@ -13,7 +13,8 @@
 # rule.flatbuffers.cxx, rule.flatbuffers.go and rule.flatbuffers.rust
 # (FLATBUF-001), and go, which the tests of the Go rules and of
 # rule.protobuf.go and rule.flatbuffers.go build with (GO-001, PROTO-002,
-# FLATBUF-001).
+# FLATBUF-001), and autoconf, automake, libtool, m4 and perl, which the
+# tests of rule.autotools run (AUTOTOOLS-001).
 #
 #   nix-shell
 #   artifacts/jolt/bin/jolt build
@@ -238,6 +239,10 @@ let
       ln -s $p/bin/* $out/bin/
     done
     ln -s ${pkgs.grpc}/bin/grpc_cpp_plugin $out/bin/
+    for p in ${pkgs.autoconf} ${pkgs.automake} ${pkgs.libtool} ${pkgs.gnum4}; do
+      ln -s $p/bin/* $out/bin/
+    done
+    ln -s ${pkgs.perl}/bin/perl $out/bin/
     ln -s ${pkgs.nix}/bin/nix-store $out/bin/
     ln -s ${rustc}/bin/rustc ${rustc}/bin/rustdoc ${pkgs.cargo}/bin/cargo $out/bin/
     ln -s ${pkgs.gcc}/bin/gcc $out/bin/x86_64-unknown-linux-gnu-gcc

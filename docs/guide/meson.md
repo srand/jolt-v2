@@ -225,4 +225,4 @@ passes `wrap_mode=nodownload`). Download its sources with
 
 Example: `examples/cmake-meson` in the Jolt repository builds a small Meson project and uses it from a C++ program.
 
-Next: [Downloads](downloads.md).
+Next: [Autotools projects](autotools.md).

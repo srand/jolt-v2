@@ -16,7 +16,9 @@
 # builtin flatc, which the tests of rule.flatbuffers.cxx, rule.flatbuffers.go
 # and rule.flatbuffers.rust run (FLATBUF-001), and go, which the tests of the
 # Go rules, rule.protobuf.go and rule.flatbuffers.go build with (GO-001,
-# PROTO-002, FLATBUF-001).
+# PROTO-002, FLATBUF-001), and the builtin autoreconf, autoconf,
+# autoheader, autom4te, aclocal, automake, libtoolize, m4 and perl, and
+# the utilities below, which the tests of rule.autotools run (AUTOTOOLS-001).
 host sh
 
 host nix-store {
@@ -45,6 +47,19 @@ host git {
 }
 
 host git-lfs
+
+# The utilities that configure scripts and makefiles run, which the tests of
+# rule.autotools's jobs find on PATH (AUTOTOOLS-001 rule 14): one program of
+# each package that nix-shell provides them in puts that package's
+# directory on the test program's PATH, where the jobs of the tests find the
+# others (coreutils: cat, cp, ..., ls and sleep; findutils: find and xargs;
+# diffutils: cmp and diff). The tests of rule.git make /nix/store readable.
+host cat
+host find
+host diff
+host sed
+host grep
+host awk
 
 # rustc and cargo, which the tests of rule.rust.executable and rule.rust.test
 # build with (RUST-001, RUST-002), and the glibc gcc that links their

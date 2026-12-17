@@ -36,7 +36,8 @@ bool IsPrimitive(const std::string& kind);  // cmake.configure, cmake.import or 
 bool IsImport(const std::string& kind);  // cmake.import or meson.import
 bool IsEdge(const std::string& kind);    // cmake.edge or meson.edge
 // A job whose source and build directories are at their fixed paths: the
-// configure, install and edge jobs.
+// configure, install and edge jobs, and rule.autotools's two jobs
+// (AUTOTOOLS-001).
 bool IsNative(const std::string& kind);
 // The import job's artifact, by its kind: cmake.edges or meson.edges.
 std::string EdgesFileOf(const std::string& kind);
@@ -54,8 +55,9 @@ struct FieldError {
 // generator is Ninja (CMAKE-001). names gives the name messages call a field
 // by: the rule param that sets it, as cmake.generator; by default the
 // field's own.
-// Also, for the job of rule.cmake or rule.meson that installs the tree
-// (cmake, cmake.install, meson, meson.install), CheckLibraries.
+// Also, for the job of rule.cmake, rule.meson or rule.autotools that
+// installs the tree (cmake, cmake.install, meson, meson.install,
+// autotools.build), CheckLibraries.
 std::optional<FieldError> Check(const std::string& kind, const cxx::FieldValues& fields, const std::string& task,
                                 const std::function<std::string(const std::string&)>& names = {});
 

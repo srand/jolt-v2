@@ -3,6 +3,8 @@
 // (CMAKE-001, src/cmake/cmake.hpp), cmake.configure, cmake.import and
 // cmake.install (CMAKE-002, src/cmake/native.hpp), meson, meson.configure,
 // meson.import and meson.install (MESON-001, MESON-002, src/meson/meson.hpp),
+// autotools.configure and autotools.build (AUTOTOOLS-001,
+// src/autotools/autotools.hpp),
 // http (DOWNLOAD-001,
 // src/download/download.hpp, which runs no command), patch (PATCH-001,
 // src/patch/patch.hpp, which runs no command), git (DOWNLOAD-002,

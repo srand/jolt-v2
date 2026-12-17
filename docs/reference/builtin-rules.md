@@ -1,7 +1,7 @@
 # Builtin rules
 
 A builtin rule declares its params by short names, such as `sources`. Its
-family is the first part of its name: `cxx`, `cmake`, `meson`, `http`,
+family is the first part of its name: `cxx`, `cmake`, `meson`, `autotools`, `http`,
 `patch`, `tree`, `archive`, `git`, `googletest`, `oci`, `go`, `rust`, `protobuf` or `flatbuffers`. A task sets a param in task scope by its task-scope
 address `<family>.<name>` (`cxx.sources`), which every rule of the family
 the task uses receives, and in a `use rule.<name> { ... }` block by its
@@ -184,6 +184,55 @@ with `r = use rule.meson`, `r.install / "include/eigen3"` names a directory
 of the installed tree ([path operator](../language/types.md#the-path-operator)).
 Without an assigned result, it is `meson.install` for the task's later use
 lines.
+
+## rule.autotools
+
+Configures, builds and installs a project with a `configure` script and
+makefiles, such as those autoconf and automake generate. Guide:
+[Autotools projects](../guide/autotools.md). Two jobs: an
+`autotools.configure` job, which runs `autoreconf -fi` if `srcdir` has no
+`configure` but a `configure.ac`, then `./configure`, and whose artifact
+is the configured tree; and an `autotools.build` job, which runs
+`make -j<cpus>` and `make install DESTDIR=<out>/install` in a copy of it.
+
+| Param | Task-scope address | Type | Default | Meaning |
+| --- | --- | --- | --- | --- |
+| `srcdir` | `autotools.srcdir` | `path` | `"."` (the recipe's directory) | The directory with `configure` or `configure.ac`: in the workspace, in a direct dependency's artifact, or produced by a job of the same task. |
+| `args` | `autotools.args` | `list<string>` | `[]` | Further arguments of `configure`, after the rule's own. |
+| `cflags` | `autotools.cflags` | `list<string>` | `[]` | Added to `CFLAGS`. |
+| `cxxflags` | `autotools.cxxflags` | `list<string>` | `[]` | Added to `CXXFLAGS`. |
+| `ldflags` | `autotools.ldflags` | `list<string>` | `[]` | Added to `LDFLAGS`. |
+| `shared` | `autotools.shared` | `bool` | `false` | `--enable-shared --disable-static` or `--enable-static --disable-shared`, and whether `autotools.libs` are shared libraries. |
+| `libs` | `autotools.libs` | `list<string>` | `[]` | The libraries the project installs, by `-l` name. |
+| `pkgconfig` | `autotools.pkgconfig` | `list<string>` | `[]` | pkg-config modules the project installs that name its libraries, in place of `autotools.libs`, as for [rule.cmake](#rulecmake). Not with `autotools.libs` or `autotools.shared = true`. |
+| `programs` | `autotools.programs` | `list<string>` | `[]` | The programs the project installs in `bin`. |
+
+`configure` gets, in order: `--prefix=/`; `--host=<the toolchain's
+target>` when the configuration cross-compiles; `--enable-static
+--disable-shared` or `--enable-shared --disable-static`; `CC`, `CXX`,
+`AR`, `RANLIB`, `CPPFLAGS`, `CFLAGS`, `CXXFLAGS`, `LDFLAGS` and
+`PKG_CONFIG` as `VAR=value` arguments; then `autotools.args`. The
+`autotools.build` job asks for 4 CPUs and the configure job for 1
+(`resources autotools.build { cpus = ... }` changes that). `make` is a
+builtin host program; `/bin/sh` and the utilities that configure scripts
+and makefiles run (`sed`, `grep`, `awk`, `cp`, `install` and others, see
+the guide) need no grant; `autoreconf`, `autoconf`, `autoheader`,
+`autom4te`, `aclocal`, `automake`, `libtoolize`, `m4` and `perl` are used
+only when the configure job runs `autoreconf`. Other programs need
+`use host.<name>` in the use block. A configuration whose toolchain is
+msvc, or that names none, is an evaluation error.
+
+| Artifact | Fields | When |
+| --- | --- | --- |
+| `autotools` | `prefix`: `install/` | always; transitive |
+| `headers` | `incpaths`: `install/include/`; `defines = []` | always; transitive |
+| `archive` | `files`: `install/lib/lib<name>.a` for each of `autotools.libs`, in order, or, with `autotools.pkgconfig`, `jolt-pkgconfig.libs`, as for rule.cmake; `libs = []` | `autotools.shared = false`; transitive |
+| `shared` | `files`: `lib<name>.so` for each of `autotools.libs`, copied to the top of the artifact; `runtime`: those of its shared dependencies | `autotools.shared = true` |
+| `bin` | `program`: `install/bin/<first of autotools.programs>`; `programs`: a map from each name to `install/bin/<name>`; `files`: each `install/bin/<name>` | `autotools.programs` isn't empty |
+
+It also provides `install`, the build job's `install/` directory, as a
+result; without an assigned result, it is `autotools.install` for the
+task's later use lines.
 
 ## rule.http.get and rule.http.post
 

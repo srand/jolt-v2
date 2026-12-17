@@ -138,7 +138,8 @@ std::string header(const std::string& tool, int version = 2) { return std::forma
 bool IsImport(const std::string& kind) { return kind == "cmake.import" || kind == "meson.import"; }
 bool IsEdge(const std::string& kind) { return kind == "cmake.edge" || kind == "meson.edge"; }
 bool IsNative(const std::string& kind) {
-    return IsEdge(kind) || kind == "cmake.configure" || kind == "cmake.install" || kind == "meson.configure" || kind == "meson.install";
+    return IsEdge(kind) || kind == "cmake.configure" || kind == "cmake.install" || kind == "meson.configure" || kind == "meson.install" ||
+           kind == "autotools.configure" || kind == "autotools.build";
 }
 std::string EdgesFileOf(const std::string& kind) { return toolOf(kind) + ".edges"; }
 std::string ProjectFileOf(const std::string& kind) { return toolOf(kind) == "meson" ? "meson.build" : "CMakeLists.txt"; }
@@ -170,7 +171,9 @@ std::optional<FieldError> CheckLibraries(const FieldValues& f, const std::string
 
 std::optional<FieldError> Check(const std::string& kind, const FieldValues& f, const std::string& task,
                                 const std::function<std::string(const std::string&)>& names) {
-    if (kind == "cmake" || kind == "cmake.install" || kind == "meson" || kind == "meson.install") return CheckLibraries(f, task, names);
+    if (kind == "cmake" || kind == "cmake.install" || kind == "meson" || kind == "meson.install" || kind == "autotools.build") {
+        return CheckLibraries(f, task, names);
+    }
     if (kind != "cmake.configure") return std::nullopt;
     auto it = f.find("generator");
     if (it == f.end() || it->second.Plain() == "Ninja") return std::nullopt;

@@ -12,6 +12,7 @@
 #include "rust/primitives.hpp"
 #include "download/git.hpp"
 #include "meson/meson.hpp"
+#include "autotools/autotools.hpp"
 #include "patch/patch.hpp"
 #include "files/files.hpp"
 #include "flatbuffers/primitives.hpp"
@@ -484,7 +485,7 @@ std::variant<Command, std::string> link(const FieldValues& f, const Context& ctx
 
 bool IsPrimitive(const std::string& kind) {
     return kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.archive" || kind == "cxx.link" || kind == "cmake" || kind == "http" || kind == "patch" || kind == "git" || kind == "tree" || kind == "archive" || golang::IsPrimitive(kind) || rust::IsPrimitive(kind) || cmake::native::IsPrimitive(kind) ||
-           meson::IsPrimitive(kind) || googletest::IsPrimitive(kind) || oci::IsPrimitive(kind) || protobuf::IsPrimitive(kind) ||
+           meson::IsPrimitive(kind) || autotools::IsPrimitive(kind) || googletest::IsPrimitive(kind) || oci::IsPrimitive(kind) || protobuf::IsPrimitive(kind) ||
            flatbuffers::IsPrimitive(kind) || python::IsPytest(kind);
 }
 
@@ -509,6 +510,7 @@ const std::vector<FieldDecl>& Fields(const std::string& kind) {
     if (rust::IsPrimitive(kind)) return rust::Fields(kind);      // RUST-001, RUST-002, RUST-003
     if (cmake::native::IsPrimitive(kind)) return cmake::native::Fields(kind);  // CMAKE-002
     if (meson::IsPrimitive(kind)) return meson::Fields(kind);                  // MESON-001, MESON-002
+    if (autotools::IsPrimitive(kind)) return autotools::Fields(kind);          // AUTOTOOLS-001
     if (googletest::IsPrimitive(kind)) return googletest::Fields(kind);        // CXX-007, CXX-008
     if (oci::IsPrimitive(kind)) return oci::Fields(kind);                // DOCKER-002, DOCKER-003
     if (protobuf::IsPrimitive(kind)) return protobuf::Fields();          // PROTO-001, PROTO-002
@@ -583,6 +585,7 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
     if (kind == "cmake") return cmake::Translate(fields, ctx);  // CMAKE-001
     if (cmake::native::IsPrimitive(kind)) return cmake::native::Translate(kind, fields, ctx);  // CMAKE-002
     if (meson::IsPrimitive(kind)) return meson::Translate(kind, fields, ctx);                  // MESON-001, MESON-002
+    if (autotools::IsPrimitive(kind)) return autotools::Translate(kind, fields, ctx);          // AUTOTOOLS-001
     if (googletest::IsPrimitive(kind)) return googletest::Translate(kind, fields, ctx);        // CXX-007, CXX-008
     if (oci::IsPrimitive(kind)) return oci::Translate(kind, fields, ctx);                // DOCKER-002, DOCKER-003
     if (protobuf::IsPrimitive(kind)) return protobuf::Translate(fields, ctx);            // PROTO-001, PROTO-002

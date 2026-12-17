@@ -1,5 +1,6 @@
 #include "engine/session.hpp"
 
+#include "autotools/autotools.hpp"
 #include "builtin/builtin.hpp"
 #include "dsl/classes.hpp"
 #include "dsl/config.hpp"
@@ -546,9 +547,11 @@ public:
         executor_ = std::make_unique<Executor>(
             root_, *cache_, *cpus_,
             [this](const std::string& ws, const std::string& n) {
-                // A Python job's python3, if the workspace doesn't define it (DSL-025).
+                // A Python job's python3, if the workspace doesn't define it (DSL-025),
+                // and rule.autotools's utilities (AUTOTOOLS-001 rule 14).
                 auto h = waitFor(hosts_, ws, n);
                 if (!h) h = dsl::DefaultHost(n);
+                if (!h) h = autotools::FallbackHost(n);
                 return h;
             },
             [this](const std::string& text) { emit(0, text); }, [this](const std::string& line) { emit(2, line + "\n"); });
@@ -5306,11 +5309,12 @@ private:
 
     // Artifacts that pass through a dependency to the tasks above it (DSL-009).
     // modules too, like headers (CXX-006), rule.meson's meson (MESON-001),
+    // rule.autotools's autotools (AUTOTOOLS-001 rule 10),
     // rule.cmake's cmake (CMAKE-001 rule 11), the protobuf rules' proto
     // (PROTO-001 rule 3) and the FlatBuffers rules' flatbuffers
     // (FLATBUF-001 rule 3).
     static bool transitive(const std::string& artifact) {
-        return artifact == "headers" || artifact == "archive" || artifact == "modules" || artifact == "meson" || artifact == "cmake" ||
+        return artifact == "headers" || artifact == "archive" || artifact == "modules" || artifact == "meson" || artifact == "cmake" || artifact == "autotools" ||
                artifact == "proto" || artifact == "flatbuffers";
     }
 

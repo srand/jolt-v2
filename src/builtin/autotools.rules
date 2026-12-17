@@ -1,0 +1,145 @@
+# The builtin rule for projects built with a configure script and make,
+# rule.autotools (AUTOTOOLS-001), and the host programs that autoreconf
+# runs (DSL-015); make is defined with rule.cmake (cmake.rules). Its params
+# have short names in the family autotools, so tasks set them as
+# autotools.<name> (DSL-008). It builds in two jobs: autotools.configure
+# copies srcdir into a work directory at a fixed path, runs autoreconf -fi
+# there if it has no configure, and runs ./configure; autotools.build runs
+# make and make install in a copy of the configured tree at the same path.
+#
+# The utilities configure scripts and makefiles run (sed, grep, awk, ...)
+# are fallback host programs of rule.autotools, not defined here: a
+# workspace may define them, and its definition is used instead.
+
+# autoreconf and the programs it runs, which the configure job uses only
+# when it runs autoreconf, with their data directories. The Perl scripts
+# among them may also read and run the perl their #! line names, with its
+# library directories (lib/perl* beside it).
+host autoreconf {
+  dirs = ["../share/autoconf"]
+}
+
+host autoconf {
+  dirs = ["../share/autoconf"]
+}
+
+host autoheader {
+  dirs = ["../share/autoconf"]
+}
+
+host autom4te {
+  dirs = ["../share/autoconf"]
+}
+
+host aclocal {
+  dirs = ["../share/automake-*", "../share/aclocal*"]
+}
+
+host automake {
+  dirs = ["../share/automake-*", "../share/aclocal*"]
+}
+
+host libtoolize {
+  dirs = ["../share/libtool", "../share/aclocal"]
+}
+
+host m4
+
+host perl
+
+rule autotools {
+  param srcdir: path = "."
+  param args: list<string> = []
+  param cflags: list<string> = []
+  param cxxflags: list<string> = []
+  param ldflags: list<string> = []
+  param shared: bool = false
+  param libs: list<string> = []
+  # pkg-config modules the project installs that name its libraries, in
+  # place of libs: Jolt's pkg-config resolves them after make install
+  # (AUTOTOOLS-001).
+  param pkgconfig: list<string> = []
+  param programs: list<string> = []
+
+  # Configures the project in a copy of srcdir; its artifact is the
+  # configured tree. It and the build job read the same of the task's
+  # dependencies, staged at the same paths.
+  job autotools.configure {
+    resources {
+      cpus = 1
+    }
+    srcdir      = srcdir
+    args        = args
+    cflags      = cflags
+    cxxflags    = cxxflags
+    ldflags     = ldflags
+    shared      = shared
+    headers     = deps.headers.files
+    incpaths    = deps.headers.incpaths
+    archives    = deps.archive.files
+    libdirs     = unique([for f in deps.archive.files: f.dir])
+    prefix_path = deps.autotools.prefix + deps.cmake.prefix + deps.meson.prefix
+  }
+  # make and make install, in a copy of the configured tree.
+  job autotools.build {
+    resources {
+      cpus = 4
+    }
+    configured  = outputs("build/")
+    srcdir      = srcdir
+    shared      = shared
+    libs        = libs
+    pkgconfig   = pkgconfig
+    programs    = programs
+    headers     = deps.headers.files
+    incpaths    = deps.headers.incpaths
+    archives    = deps.archive.files
+    libdirs     = unique([for f in deps.archive.files: f.dir])
+    prefix_path = deps.autotools.prefix + deps.cmake.prefix + deps.meson.prefix
+  }
+
+  # The install tree, as a result field (DSL-008): with r = use
+  # rule.autotools, a task's export block reaches a directory in it as
+  # r.install / "include/ffi" (DSL-002); without an assigned result, it is
+  # autotools.install for the task's later use lines.
+  provide install = outputs("install/")[0]
+
+  export autotools {
+    prefix: list<path> = outputs("install/")
+  }
+  export headers {
+    files: list<path>     = []
+    incpaths: list<path>  = outputs("install/include/")
+    defines: list<string> = []
+  }
+
+  switch shared {
+    case false {
+      # With pkgconfig, the file that lists its libraries, which a link
+      # reads in their place (AUTOTOOLS-001).
+      export archive {
+        files = outputs(".a") + outputs("jolt-pkgconfig.libs")
+        libs  = []
+      }
+    }
+    case true {
+      export shared {
+        files   = [for o in outputs(".so") + outputs(".dylib") if o.dir.name != "lib": o]
+        libs    = []
+        runtime = unique(deps.shared.files + deps.shared.runtime)
+      }
+    }
+  }
+
+  switch programs == [] {
+    case false {
+      export bin {
+        program  = outputs("install/bin/${programs[0]}")
+        programs = {for p in programs: p = outputs("install/bin/${p}")}
+        files    = [for o in outputs("") if o.dir.name == "bin": o]
+      }
+    }
+    case true {
+    }
+  }
+}
