@@ -617,6 +617,12 @@ protected:
         }
         return std::nullopt;
     }
+    // The build's jobs with their states, for a failure's message.
+    static std::string jobsOf(const SessionResult& r) {
+        std::string out = "jobs:\n";
+        for (const auto& j : r.jobs) out += "  " + j.kind + " " + j.name + ": " + std::string(Name(j.state)) + "\n";
+        return out;
+    }
     void SetUp() override {
         SharedCacheTest::SetUp();
         if (IsSkipped()) return;
@@ -723,6 +729,17 @@ TEST_F(SharedCacheStopTest, ENGINE003_S17_AFirstInterruptLetsASucceededJobsUploa
     o.interrupts = interrupts;
     gopp::sync::Mutex mu;
     bool sent = false;
+    // tool's lookup starts only once lib's command runs: an interrupt
+    // while lib's lookup still ran would cancel it (rule 14), and lib's job
+    // would never be created.
+    auto libRunning = std::make_shared<std::atomic<bool>>(false);
+    o.before_lookup = [libRunning](const std::string& name) {
+        if (name != toolJob) return;
+        for (int k = 0; k < 600 && !*libRunning; ++k) gopp::time::Sleep(50 * gopp::time::Millisecond);
+    };
+    o.status = [libRunning](const BuildStatus& s) {
+        if (s.longest == libJob) *libRunning = true;
+    };
     // Once tool's job has succeeded: its upload has started.
     o.print = [&](const std::string& s) {
         std::lock_guard g(mu);
@@ -735,7 +752,7 @@ TEST_F(SharedCacheStopTest, ENGINE003_S17_AFirstInterruptLetsASucceededJobsUploa
     auto r = RunSession(o);
     std::lock_guard g(mu);
     ASSERT_TRUE(sent) << ci.printed;
-    EXPECT_EQ(stateOf(r, "job", libJob), State::succeeded) << ci.printed;
+    EXPECT_EQ(stateOf(r, "job", libJob), State::succeeded) << jobsOf(r) << ci.printed;
     EXPECT_EQ(r.exit_code, 130) << errors(r) << ci.printed;
     EXPECT_EQ(stateOf(r, "job", toolJob), State::succeeded) << ci.printed;
     // The upload, still running when the interrupt came, finished.

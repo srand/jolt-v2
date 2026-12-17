@@ -58,14 +58,17 @@ TEST(ENGINE003, S02_JobWaitsForItsDependencies) {
 
 TEST(ENGINE003, S06_FailureStopsSchedulingAndLetsRunningJobsFinish) {
     Build b;
-    std::atomic<bool> tool_finished{false};
+    std::atomic<bool> tool_committed{false}, tool_finished{false};
     b.Add(job("tool/compile", [&](JobContext& ctx) {
         EXPECT_TRUE(ctx.Commit());  // its command runs
+        tool_committed = true;
         sleepMs(100);
         tool_finished = true;
         return JobError{};
     }));
-    JobId lib = b.Add(job("lib/compile-a", [](JobContext&) {
+    // It fails once tool's command runs, however late tool's fiber starts.
+    JobId lib = b.Add(job("lib/compile-a", [&](JobContext&) {
+        while (!tool_committed.load()) sleepMs(1);
         sleepMs(20);
         return JobError{"a.cpp:3: expected ';'"};
     }));
@@ -88,7 +91,7 @@ TEST(ENGINE003, S07_JobsCreatedAfterAFailureAreCancelled) {
     }));
     b.Add(job("tool/compile", [&](JobContext& ctx) {
         toolStarted = true;
-        sleepMs(50);  // the failure happens meanwhile
+        while (!ctx.build().Stopped()) sleepMs(1);  // the failure happens meanwhile
         ctx.build().Add(job("tool/extra", [](JobContext&) {
             ADD_FAILURE() << "tool/extra must never run";
             return JobError{};
@@ -568,20 +571,25 @@ TEST(ENGINE003, AfterAFailureAJobThatRunsAfterAStopKeepsRunning) {
 // before it returns, as an instantiate job does its task instance's, fails
 // with JobContext::Fail first, so that the failure of a job that saw it, and
 // the stop that causes, can't cancel it and lose its error. Deterministic:
-// lib returns only once app, waiting for it, has returned its own error.
+// lib fails only once app runs (were app added after lib's failure, it
+// would be added as cancelled and never run, rule 8, and lib would wait
+// for it for ever), and lib returns only once app, waiting for it, has
+// returned its own error.
 TEST(ENGINE003, AJobThatFailsBeforeItReturnsIsReportedWithItsError) {
-    std::atomic<bool> libFailed{false}, appReturned{false}, failedNow{false};
+    std::atomic<bool> appRunning{false}, libFailed{false}, appReturned{false}, failedNow{false};
     std::atomic<int> libFinished{0};
     Build b(Options{.keep_going = false, .on_stop = {}, .on_finish = [&](const JobInfo& j, auto) {
                         if (j.name == "lib/instantiate") ++libFinished;
                     }});
     b.Add(job("lib/instantiate", [&](JobContext& ctx) {
+        while (!appRunning.load()) sleepMs(1);
         failedNow = ctx.Fail("lib/jolt.build:2:3: no rule named rule.gen");
         libFailed = true;
         while (!appReturned.load()) sleepMs(1);
         return JobError{"ignored"};
     }));
     b.Add(job("app/instantiate", [&](JobContext&) {
+        appRunning = true;
         while (!libFailed.load()) sleepMs(1);
         appReturned = true;
         return JobError{"the dependency lib failed"};
