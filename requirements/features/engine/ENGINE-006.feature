@@ -328,15 +328,17 @@ Feature: Show build progress and the output of jobs, and keep their logs
     And the build's jolt.log has no line that starts with "running "
 
   @ENGINE-006-S47
-  Scenario: With --mute there is no output window, and job output is printed as without it
-    Given a job "boost@linux-amd64-gcc cmake.configure build" of "ws" that writes "-- Configuring done" to stdout, runs for 5 s and succeeds
-    When the user runs "jolt build --mute" in "ws" in a terminal
-    Then while the job runs, the terminal has no line that starts with "boost@linux-amd64-gcc cmake.configure build: "
-    And the line that starts with "succeeded boost@linux-amd64-gcc cmake.configure build (" is followed by "-- Configuring done"
+  Scenario: With --mute there is no output window and only a failed job's output is printed
+    Given a job "lib@linux-amd64-gcc cxx.compile a.o" of "ws" that writes "a.c:1:1: warning: unused" to stderr, runs for 5 s and succeeds, and a job "lib@linux-amd64-gcc cxx.compile b.o" that writes "b.c:3:1: error: expected ';'" to stderr and fails
+    When the user runs "jolt build --mute lib" in "ws" in a terminal
+    Then while the jobs run, the terminal has no line that starts with "lib@linux-amd64-gcc cxx.compile a.o: "
+    And the line that starts with "succeeded lib@linux-amd64-gcc cxx.compile a.o (" is not followed by "a.c:1:1: warning: unused"
+    And the line that starts with "failed lib@linux-amd64-gcc cxx.compile b.o (" is followed by "b.c:3:1: error: expected ';'" on stderr
+    And the job log file "linux-amd64-gcc/lib/cxx.compile-a.o.log" and the build's jolt.log hold "a.c:1:1: warning: unused"
 
   @ENGINE-006-S48
-  Scenario: -m hides the output window for a job that runs on a worker
+  Scenario: -m hides the window and the output of a succeeded job that ran on a worker
     Given a task "app" in "ws" whose job "app@linux-amd64-gcc job out" writes "step 1 of 3" to stdout, runs for 5 s and succeeds, and runs on a worker of the cluster
     When the user runs "jolt build -m --remote app" in "ws" in a terminal
     Then while the job runs, the terminal has no line that starts with "app@linux-amd64-gcc job out: "
-    And the line that starts with "succeeded app@linux-amd64-gcc job out (" is followed by "step 1 of 3"
+    And the line that starts with "succeeded app@linux-amd64-gcc job out (" is not followed by "step 1 of 3"

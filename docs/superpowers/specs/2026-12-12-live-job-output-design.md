@@ -8,13 +8,13 @@ rules 7, 14 and 28 adjusted, scenarios S41 to S48).
 A long job such as a cmake configure, an install or an opaque job prints
 nothing until it finishes, so the build looks hung. The user wants to see,
 locally and for jobs on workers, that every running job is making progress,
-as legacy Jolt showed it, and a `-m`/`--mute` flag that hides the output window.
+as legacy Jolt showed it, and a `-m`/`--mute` flag that hides the output window and a succeeded job's output, as legacy Jolt's hid it.
 
 ## Goals, non-goals, anti-goals
 
 - Goal: a running job's latest output is visible on a terminal while it runs.
 - Goal: a long job is visibly alive in a CI log or an editor's compile buffer.
-- Goal: `-m`/`--mute` hides the output window and changes nothing else.
+- Goal: `-m`/`--mute` hides the output window and succeeded jobs' output; failed jobs' output is printed.
 - Anti-goal: one job's output interleaved with another's. Editors such as
   Emacs parse compiler errors from the build's output, and prefixed or
   interleaved lines break that (the user's reason for rejecting A).
@@ -41,7 +41,7 @@ as legacy Jolt showed it, and a `-m`/`--mute` flag that hides the output window.
 ## Decided
 
 - A scrolling output window on a terminal, hidden when the build ends; finished jobs' output atomically above it (user). Nothing prefixed or interleaved stays on the terminal or reaches a pipe (user, for Emacs).
-- `--mute` only hides the output window; job output is printed as without it (user). Narrower than legacy Jolt's `--mute`.
+- `--mute` hides the output window and succeeded jobs' output; failed jobs' output is printed (user).
 
 ## Proposed by Claude (open questions in ENGINE-006)
 
