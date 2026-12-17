@@ -1,5 +1,6 @@
 #include "engine/session.hpp"
 #include "files/paths.hpp"
+#include "files/files.hpp"
 
 #include "autotools/autotools.hpp"
 #include "builtin/builtin.hpp"
@@ -1402,7 +1403,7 @@ private:
             stop = stopHeld_;
         }
         // What buildStopped would have done had the remote build been open.
-        if (stop && remote_) remote_->Stop(false);
+        if (stop) syncRemoteStop();
     }
 
     // emit for a job of the build, which may run while lines are held.
@@ -1579,6 +1580,17 @@ private:
 
     // The verbose level's line for a job that doesn't execute a command.
     void jobFinished(const JobInfo& j, std::chrono::steady_clock::duration d) {
+        // A failure the scheduler didn't apply the failure policy for
+        // itself: the client stops the cluster's jobs (ENGINE-018 rule 11).
+        if (j.state == State::failed && remote_) {
+            bool reported;
+            {
+                std::lock_guard lock(clusterFailedMu_);
+                reported = clusterFailed_.contains(j.name);
+            }
+            if (!reported) unreportedFailure_ = true;
+            syncRemoteStop();
+        }
         if (j.kind == "job") return;
         std::string result;
         if (j.kind == "lookup") {
@@ -1986,7 +1998,28 @@ private:
         }
         // The scheduler stops the build's cluster jobs as a first interrupt
         // would (ENGINE-003, StopBuild).
-        if (remote_) remote_->Stop(false);
+        syncRemoteStop();
+    }
+
+    // The client's StopBuild (ENGINE-003, ENGINE-018 rule 11): sent once the
+    // build has stopped, unless every failure so far is of one task
+    // instance's jobs and the scheduler applied the failure policy for each
+    // itself, sparing what the client spares; an interrupt, a failure of
+    // another task instance or one only the client knows (a job it ran
+    // itself, a lookup) sends it, and then the scheduler spares nothing.
+    std::atomic<bool> remoteStopSent_{false};
+    std::atomic<bool> unreportedFailure_{false};
+    gopp::sync::Mutex clusterFailedMu_;
+    std::set<std::string> clusterFailed_;  // with clusterFailedMu_: the jobs the scheduler reported as failed, by name
+    void syncRemoteStop() {
+        if (!remote_ || !build_.Stopped()) return;
+        if (build_.StopSparesAGroup() && !unreportedFailure_) return;
+        if (remoteStopSent_.exchange(true)) return;
+        remote_->Stop(false);
+    }
+    void clusterFailed(const std::string& name) {
+        std::lock_guard lock(clusterFailedMu_);
+        clusterFailed_.insert(name);
     }
 
     // ---- interrupts (ENGINE-003)
@@ -2084,19 +2117,23 @@ private:
 
     // Keeps the paths of a job's ${out}, out, that exist, for the
     // after_failure jobs that read its outputs after it failed.
-    void keepForAfterFailure(const std::string& id, const std::vector<std::string>& paths, const std::string& out) {
-        std::string dir;
-        {
-            std::lock_guard lock(keptMu_);
-            if (keptDir_.empty()) {
-                const std::string jobs = filepath::Join(cache_->Dir(), "jobs").str();
-                os::MkdirAll(jobs, 0777);
-                auto [made, err] = os::MkdirTemp(jobs, "after-failure-*");
-                if (err) return;
-                keptDir_ = made.str();
-            }
-            dir = filepath::Join(keptDir_, encode(id)).str();
+    // The directory that keeps what the after_failure jobs get of the
+    // declared job id, should it fail; "" if it can't be made.
+    std::string keptDirFor(const std::string& id) {
+        std::lock_guard lock(keptMu_);
+        if (keptDir_.empty()) {
+            const std::string jobs = filepath::Join(cache_->Dir(), "jobs").str();
+            os::MkdirAll(jobs, 0777);
+            auto [made, err] = os::MkdirTemp(jobs, "after-failure-*");
+            if (err) return "";
+            keptDir_ = made.str();
         }
+        return filepath::Join(keptDir_, encode(id)).str();
+    }
+
+    void keepForAfterFailure(const std::string& id, const std::vector<std::string>& paths, const std::string& out) {
+        const std::string dir = keptDirFor(id);
+        if (dir.empty()) return;
         (void)os::RemoveAll(dir);
         for (std::string path : paths) {
             std::string from = below(out, path);
@@ -2115,6 +2152,26 @@ private:
         }
         std::lock_guard lock(keptMu_);
         kept_[id] = dir;
+    }
+
+    // The tree of the files below dir, for a worker to stage (DIST-003);
+    // nothing if it has none. Its symbolic links and empty directories are
+    // left out.
+    std::variant<std::optional<dist::MerkleTree>, std::string> keptTree(const std::string& dir) {
+        auto listed = files::ListDirectory(dir, false, false);
+        if (auto* e = std::get_if<std::string>(&listed)) return *e;
+        std::vector<dist::FileInput> inputs;
+        for (const auto& item : std::get<std::vector<files::Item>>(listed)) {
+            if (item.kind != files::Item::Kind::file) continue;
+            auto hash = ident::HashFile(item.from);
+            auto [fi, serr] = os::Stat(item.from);
+            if (!hash || serr) return std::format("can't read {}", item.from);
+            inputs.push_back(dist::FileInput{item.path, *hash, static_cast<std::uint64_t>(fi->Size()), item.executable});
+        }
+        if (inputs.empty()) return std::optional<dist::MerkleTree>{};
+        auto tree = dist::BuildTree(inputs, dir);
+        if (auto* e = std::get_if<std::string>(&tree)) return *e;
+        return std::optional<dist::MerkleTree>(std::get<dist::MerkleTree>(std::move(tree)));
     }
 
     void removeKept() {
@@ -2163,6 +2220,9 @@ private:
         if (!ended && n == 1) {
             build_.Interrupt();
             spareCtx_.second();  // ENGINE-018
+            // A build that a failure had stopped, sparing jobs: the
+            // interrupt stops them on the cluster too (ENGINE-018 rule 11).
+            syncRemoteStop();
         }
         // What the build waits for now, above the status line and in
         // jolt.log (ENGINE-006 rule 27): the running jobs the status line
@@ -2830,19 +2890,23 @@ private:
         // and 14), as the scheduler would a worker's.
         std::shared_ptr<sandbox::Cancel> cancel = cancellable();
         local.cancel = cancel;
-        local.abandon = [this] { return build_.Stopped(); };
+        local.abandon = [this, id] { return halted(id); };  // ENGINE-018
         // The parts of session artifacts it produces, placed as a local
-        // job's (ENGINE-016 rule 2).
+        // job's (ENGINE-016 rule 2), and its outputs the after_failure jobs
+        // of its task instance get should it fail (ENGINE-018 rule 5).
         std::vector<SessionPart> sessionParts;
+        std::vector<std::string> keep;
         {
             std::lock_guard lock(mu_);
             sessionParts = sessionPartsLocked(id);
+            if (instanceHasAfterFailureLocked(id)) keep = sessionOutputsLocked(id);
         }
         auto sessionPlaced = std::make_shared<bool>(false);
-        if (!sessionParts.empty()) {
-            local.session_out = [this, sessionParts, sessionPlaced, name = req.name](const std::string& out) {
+        if (!sessionParts.empty() || !keep.empty()) {
+            local.session_out = [this, id, keep, sessionParts, sessionPlaced, name = req.name](const std::string& out) {
                 *sessionPlaced = true;
-                placeSession(sessionParts, name, &out, nullptr);
+                if (!sessionParts.empty()) placeSession(sessionParts, name, &out, nullptr);
+                if (!keep.empty()) keepForAfterFailure(id, keep, out);
             };
         }
         const auto started = std::chrono::steady_clock::now();
@@ -2855,8 +2919,16 @@ private:
             return {};
         }
         if (r.error) {
+            clusterFailed(req.name);  // ENGINE-018 rule 11
             remote_->ClientResult(job, attempt, false, ident::Digest{}, *r.error, ms, 0, false);
             return {false, r.error};
+        }
+        // After a failure: nothing is published or uploaded, and no job
+        // reads its outputs (ENGINE-018 rule 5, CACHE-INV-002).
+        if (req.after_failure) {
+            remote_->ClientResult(job, attempt, true, r.fingerprint, {}, ms, 0, false);
+            ctx.CancelDependents();
+            return {false, std::nullopt};
         }
         if (!sessionParts.empty() && !*sessionPlaced && !r.hit) placeSession(sessionParts, req.name, nullptr, &r.fingerprint);
         recordFingerprint(id, r.fingerprint);  // a compile's is known only now (IDENT-002)
@@ -2914,11 +2986,16 @@ private:
         RunResult r = executor_->Run(d);
         if (r.error) return r.error;
         std::string instance;
+        dist::Description desc;
         {
             std::lock_guard lock(mu_);
-            instance = declared_.at(id).instance;
+            const Declared& x = declared_.at(id);
+            instance = x.instance;
+            // Outside the fingerprint, for the scheduler's failure policy
+            // (ENGINE-018 rule 11).
+            desc.keep_going = x.job->keep_going;
+            desc.after_failure = x.job->after_failure;
         }
-        dist::Description desc;
         desc.name = req.name;
         desc.task_instance = instance;
         desc.configuration = req.config->name;
@@ -3014,7 +3091,36 @@ private:
         // each at deps/<fingerprint>, and where its files are staged by name
         // (CXX-001).
         bool clientOnly = false;
+        // After a failure, the trees of what it gets of the producers that
+        // didn't succeed (ENGINE-018 rules 5 and 11), pushed with its input
+        // tree.
+        std::vector<dist::MerkleTree> keptTrees;
+        keptTrees.reserve(req.producers.size());
         for (const auto& [pid, pfp] : req.producers) {
+            if (req.after_failure && req.after_failure->contains(pid)) {
+                // A failed producer's outputs in session artifacts, which the
+                // client kept, ran here or downloaded from the shared cache;
+                // a cancelled one's, nothing (a tree of zeros). The worker
+                // finds no artifact of its fingerprint and stages this tree
+                // instead.
+                ident::Digest tree{};
+                if (const auto& from = req.after_failure->at(pid)) {
+                    auto made = keptTree(*from);
+                    if (auto* e = std::get_if<std::string>(&made)) return std::format("{}: {}", req.name, *e);
+                    if (auto& t = std::get<std::optional<dist::MerkleTree>>(made)) {
+                        tree = t->root;
+                        keptTrees.push_back(std::move(*t));
+                    }
+                }
+                std::set<std::string> at = {ident::Hex(pfp)};
+                for (const auto& [key, where] : req.staged) {
+                    if (!key.starts_with(pid + "\n")) continue;
+                    std::string text = key.substr(pid.size() + 1);
+                    if (where.ends_with("/" + text)) at.insert(where.substr(0, where.size() - text.size() - 1));
+                }
+                for (const auto& a : at) desc.execution.dependencies.push_back(dist::DependencyArtifact{pfp, tree, a, std::nullopt});
+                continue;
+            }
             std::string producer;
             bool localProducer;
             {
@@ -3087,12 +3193,19 @@ private:
 
         // The parts of session artifacts it produces: the worker uploads
         // them once it ends (ENGINE-016 rule 5).
-        std::vector<SessionPart> sessionParts;
+        std::vector<SessionPart> sessionParts, keepParts;
         {
             std::lock_guard lock(mu_);
             sessionParts = sessionPartsLocked(id);
+            // And those the after_failure jobs of its task instance get
+            // should it fail (ENGINE-018 rules 5 and 11).
+            keepParts = keepPartsLocked(id);
         }
-        desc.session_artifacts = remoteSessionParts(sessionParts);
+        {
+            std::vector<SessionPart> all = sessionParts;
+            all.insert(all.end(), keepParts.begin(), keepParts.end());
+            desc.session_artifacts = remoteSessionParts(all);
+        }
         auto wire = gopp::make_ptr<dist::pb::JobDescription>(dist::ToWire(desc));
         // From now on the scheduler decides whether it finishes when the
         // build stops (StopBuild, ENGINE-003 rules 10 and 14); before, the
@@ -3121,7 +3234,9 @@ private:
                                                });
         // Its inputs, pushed while the scheduler already knows it (DIST-001).
         dist::RemoteStore store(*shared_->client(), shared_->Build());
-        dist::PushResult pushed = dist::Push({&mt}, store);
+        std::vector<const dist::MerkleTree*> trees = {&mt};
+        for (const auto& t : keptTrees) trees.push_back(&t);
+        dist::PushResult pushed = dist::Push(trees, store);
         if (pushed.error) return std::format("{}: pushing its inputs to the workspace object store {}: {}", req.name, shared_->Url(), *pushed.error);
         emit(2, std::format("push {}: {} objects asked about, {} pushed ({} bytes)\n", req.name, pushed.queried, pushed.uploaded,
                             pushed.uploaded_bytes));
@@ -3145,7 +3260,10 @@ private:
         jobEnded(req.name);
         // What it uploaded of session artifacts, whether it succeeded or
         // failed (ENGINE-016 rule 5).
-        if (res.state != dist::pb::JobState::CANCELLED) downloadSession(req.name, instance, sessionParts);
+        if (res.state != dist::pb::JobState::CANCELLED) downloadSession(id, req.name, instance, sessionParts);
+        // Kept for the after_failure jobs of its task instance (ENGINE-018
+        // rules 5 and 11).
+        if (res.state == dist::pb::JobState::FAILED && !keepParts.empty()) keepFromShared(id, req.name, instance, keepParts);
         if (res.state == dist::pb::JobState::CANCELLED) {
             // One that became running, cancelled by a second interrupt,
             // says so, as a job on this machine does (ENGINE-003, ENGINE-006
@@ -3168,7 +3286,8 @@ private:
             os::WriteFile(*req.log_file, output, 0666);
         }
         auto line = [&](const char* state) {
-            const std::string took = secondsText(static_cast<double>(res.run_ms) / 1000);
+            // An after_failure job's says it ran after a failure (ENGINE-018 rule 5).
+            const std::string took = secondsText(static_cast<double>(res.run_ms) / 1000) + (req.after_failure ? ", after a failure" : "");
             std::string text = std::format("{} {} ({})\n", state, req.name, took);
             // At the verbose level, with the time it was staging on the
             // worker (ENGINE-006).
@@ -3177,12 +3296,22 @@ private:
             emitJobLine(text, verbose, parts, std::string_view(state) == "succeeded");
         };
         if (res.state != dist::pb::JobState::SUCCEEDED) {
+            // The scheduler applied the failure policy for it (ENGINE-018
+            // rule 11).
+            clusterFailed(req.name);
             if (!output.empty() || res.run_ms) line("failed");
             std::string err = res.error.empty() ? std::format("{}: failed on the cluster", req.name) : res.error;
             for (const auto& m : res.mismatch) err += std::format("\n  {}: {} on the client, {} on the worker", m.name, m.client, m.worker);
             return err;
         }
         line("succeeded");
+        // After a failure, its outputs went only into session artifacts,
+        // placed above: nothing is published, and no job reads them
+        // (ENGINE-018 rule 5, CACHE-INV-002).
+        if (req.after_failure) {
+            ctx.CancelDependents();
+            return std::nullopt;
+        }
         recordFingerprint(id, res.fingerprint);  // a compile's is known only now (IDENT-002)
         // Held for the build, and read from the shared cache (DIST-001).
         if (!sharedTree(res.fingerprint, req.name)) {
@@ -6368,11 +6497,10 @@ private:
                 // jobs of a task with local = true (DIST-006), and jobs that
                 // publish nothing, as oci.push (DOCKER-003), which the
                 // client runs.
-                // An after_failure job that runs after a failure runs on the
-                // client, with what the client kept of its failed producers
-                // (ENGINE-018 rule 5; the parts of producers that failed on a
-                // worker are a later addition, ENGINE-016 rule 5).
-                if (remote_ && !local && !afterFailureRun && !cmake::native::IsImport(job->kind) && !oci::NeverCached(job->kind)) {
+                // An after_failure job that runs after a failure runs wherever
+                // the scheduler assigns it, with what the client kept of its
+                // failed producers (ENGINE-018 rules 5 and 11).
+                if (remote_ && !local && !cmake::native::IsImport(job->kind) && !oci::NeverCached(job->kind)) {
                     return runRemote(jctx, id, req);
                 }
                 // Cancelled if the build stops before its command starts,
@@ -6916,9 +7044,11 @@ private:
     // failed (ENGINE-016 rule 5): places its parts as rule 4 says. A part that
     // can't be downloaded, because the upload failed or the shared cache
     // dropped it (rule 6), is a warning naming the job and the artifact.
-    void downloadSession(const std::string& name, const std::string& instance, const std::vector<SessionPart>& parts) {
+    void downloadSession(const std::string& id, const std::string& name, const std::string& instance, const std::vector<SessionPart>& parts) {
         const auto wanted = remoteSessionParts(parts);
         if (wanted.empty()) return;
+        // Until the build stops, unless the stop spares the job (ENGINE-018).
+        const auto ctx = stopCtxFor(id);
         if (opts_.before_session_download) opts_.before_session_download(name);
         cache::Client* client = shared_->client();
         const std::string at = filepath::Join(cache_->Dir(), "jobs", std::format("session-{:x}-{:x}", gopp::os::Getpid(), std::random_device{}())).str();
@@ -6930,7 +7060,7 @@ private:
         const std::unique_ptr<cache::Stage> held = std::move(std::get<0>(made));
         for (const auto& w : wanted) {
             const std::string dir = filepath::Join(at, encode(w.artifact)).str();
-            auto got = client ? client->GetSessionArtifact(cache::SessionKey{shared_->Build(), instance, w.artifact}, stopCtx_.first)
+            auto got = client ? client->GetSessionArtifact(cache::SessionKey{shared_->Build(), instance, w.artifact}, ctx)
                               : cache::Client::Result<std::vector<cache::FileEntry>>(cache::CallError{gopp::grpc::codes::Unavailable, "no shared cache"});
             std::optional<std::string> problem;
             if (auto* e = std::get_if<cache::CallError>(&got)) {
@@ -6947,7 +7077,7 @@ private:
                         }
                     }
                 }
-                if (auto e = client->DownloadFiles(mine, dir, stopCtx_.first)) problem = e.String();
+                if (auto e = client->DownloadFiles(mine, dir, ctx)) problem = e.String();
             }
             if (problem) {
                 emit(0, std::format("warning: {}: its part of the session artifact {} can't be downloaded from the shared cache {}: {}\n", name, w.artifact,
@@ -6960,6 +7090,62 @@ private:
             }
             if (!placing.empty()) placeSession(placing, name, &dir, nullptr);
         }
+    }
+
+    // The parts of session artifacts that the declared job id produces,
+    // whether its task instance is requested or not, when that instance has
+    // an after_failure job, which gets them should the job fail (ENGINE-018
+    // rules 5 and 11). Called with mu_ held.
+    std::vector<SessionPart> keepPartsLocked(const std::string& id) {
+        std::vector<SessionPart> out;
+        if (inspect_ || !opts_.run_jobs || opts_.compdb || !instanceHasAfterFailureLocked(id)) return out;
+        auto d = declared_.find(id);
+        if (d == declared_.end() || d->second.creates) return out;
+        const Instance& inst = instances_.at(d->second.instance);
+        for (const auto& [art, fields] : inst.session) {
+            std::vector<dsl::Value> files;
+            for (const auto& [f, v] : fields) artifactFiles(v, files);
+            SessionPart p{d->second.instance, art, filepath::Join(inst.out_dir, encode(art)).str(), {}};
+            for (const auto& f : files) {
+                if (f.producer == id && std::find(p.paths.begin(), p.paths.end(), f.text) == p.paths.end()) p.paths.push_back(f.text);
+            }
+            if (!p.paths.empty()) out.push_back(std::move(p));
+        }
+        return out;
+    }
+
+    // Downloads what a job that failed on a worker uploaded of its outputs
+    // in session artifacts (GetSessionArtifact, ENGINE-016 rule 5), and
+    // keeps it on the client for the after_failure jobs of its task
+    // instance, as keepForAfterFailure keeps a job's that failed here
+    // (ENGINE-018 rules 5 and 11). A part it can't download is absent for
+    // them; downloadSession warns of it when the instance is requested.
+    void keepFromShared(const std::string& id, const std::string& name, const std::string& instance, const std::vector<SessionPart>& parts) {
+        cache::Client* client = shared_ ? shared_->client() : nullptr;
+        if (!client || parts.empty()) return;
+        const std::string dir = keptDirFor(id);
+        if (dir.empty()) return;
+        (void)os::RemoveAll(dir);
+        os::MkdirAll(dir, 0777);
+        for (const auto& w : remoteSessionParts(parts)) {
+            auto got = client->GetSessionArtifact(cache::SessionKey{shared_->Build(), instance, w.artifact}, spareCtx_.first);
+            if (auto* e = std::get_if<cache::CallError>(&got)) {
+                emit(2, std::format("keep {}: the session artifact {}: {}\n", name, w.artifact, e->String()));
+                continue;
+            }
+            std::vector<cache::FileEntry> mine;
+            for (const auto& f : std::get<std::vector<cache::FileEntry>>(got)) {
+                for (const auto& p : w.paths) {
+                    if (f.path == p || (p.ends_with("/") && f.path.starts_with(p))) {
+                        mine.push_back(f);
+                        break;
+                    }
+                }
+            }
+            if (auto e = client->DownloadFiles(mine, dir, spareCtx_.first)) emit(2, std::format("keep {}: the session artifact {}: {}\n", name, w.artifact, e.String()));
+        }
+        std::lock_guard lock(keptMu_);
+        kept_[id] = dir;
     }
 
     // Once a requested instance is evaluated, the jobs that produce its

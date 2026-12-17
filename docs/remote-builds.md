@@ -87,7 +87,14 @@ jolt build --remote --priority 5 app   # CI: a ci token allows up to 10
   local job, with the worker's paths replaced by your workspace's.
 - **Failures** follow the same policy as a local build: by default the
   build stops scheduling when a job fails, and `--keep-going` keeps building
-  what doesn't depend on it.
+  what doesn't depend on it. The scheduler knows each job's `keep_going`,
+  `after_failure` and task instance, so a failed `keep_going` job spares
+  the `keep_going` and `after_failure` jobs of its task instance there too,
+  and an `after_failure` job, such as a test rule's report merge, runs on a
+  worker after a failure: a failed job's outputs in session artifacts
+  reach it from the part its worker uploaded to the shared cache, and its
+  own outputs go only into session artifacts
+  ([keep_going and after_failure](reference/language.md#keep_going-and-after_failure)).
 - **Jobs that create jobs** from an artifact, such as `cmake.import`, run on
   your machine with the artifact fetched from the shared cache.
 - **A task with `local = true`** keeps all its jobs on your machine, such as

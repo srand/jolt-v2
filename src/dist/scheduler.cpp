@@ -232,7 +232,7 @@ Status Scheduler::FromClient(const std::string& build, std::uint64_t connection,
         return Status{};
     }
     if (e.Stop) {
-        stop(b, e.Stop->CancelRunning, now);
+        stop(b, e.Stop->CancelRunning, now, true);
         return Status{};
     }
     if (e.Ack) {
@@ -356,6 +356,9 @@ Status Scheduler::submit(Build& b, const pb::SubmitJobs& s, Clock::time_point no
         j.description = cj.Description;
         const pb::JobDescription& d = *j.description;
         j.name = str(d.Name);
+        j.group = str(d.TaskInstance);  // ENGINE-018 rule 11
+        j.keep_going = d.KeepGoing;
+        j.after_failure = d.AfterFailure;
         if (d.Platform) {
             j.os = str(d.Platform->Os);
             j.arch = str(d.Platform->Arch);
@@ -429,8 +432,10 @@ Status Scheduler::submit(Build& b, const pb::SubmitJobs& s, Clock::time_point no
             j.attempt = cj.ClientAttempt;
             j.staging_since = now;
             j.client_seq = 0;
-        } else if (b.stopping) {
-            finish(b, j, pb::JobState::CANCELLED, now);  // added after a failure or stop (ENGINE-003)
+        } else if (halted(b, j)) {
+            // Added after a failure or stop (ENGINE-003), unless the
+            // failures spare it (ENGINE-018 rule 11).
+            finish(b, j, pb::JobState::CANCELLED, now);
         } else {
             updateReadiness(b, j, now);
         }
@@ -845,6 +850,9 @@ void Scheduler::updateReadiness(Build& b, Job& j, Clock::time_point now) {
         const Job& dep = b.jobs.at(d);
         if (dep.state == pb::JobState::SUCCEEDED) continue;
         if (dep.state == pb::JobState::FAILED || dep.state == pb::JobState::CANCELLED) {
+            // A job with after_failure waits for its dependencies to end,
+            // whatever their end (ENGINE-018 rules 3 and 11).
+            if (j.after_failure) continue;
             finish(b, j, pb::JobState::CANCELLED, now);
             return;
         }
@@ -1029,7 +1037,7 @@ void Scheduler::returnToReady(Build& b, Job& j, const std::string& cause, Clock:
                std::format("{}: returned to ready more than {} times; the last time: {}", j.name, config_.max_returns, cause));
         return;
     }
-    if (b.stopping) {
+    if (halted(b, j)) {
         finish(b, j, pb::JobState::CANCELLED, now);
         return;
     }
@@ -1091,30 +1099,53 @@ void Scheduler::finish(Build& b, Job& j, pb::JobState state, Clock::time_point n
         for (auto d : j.dependents) updateReadiness(b, b.jobs.at(d), now);
         break;
     case pb::JobState::FAILED:
-        if (b.keep_going) {
-            cancelDependents(b, j, now);
-        } else {
-            stop(b, false, now);
-        }
+        noteFailure(b, j);  // ENGINE-018
+        cancelDependents(b, j, now);
+        if (!b.keep_going) stop(b, false, now);
         break;
     default: cancelDependents(b, j, now); break;
     }
 }
 
+// Its dependents that haven't started are cancelled, but those with
+// after_failure, which wait for it to end whatever its end (ENGINE-018
+// rules 3 and 11).
 void Scheduler::cancelDependents(Build& b, const Job& j, Clock::time_point now) {
     for (auto d : j.dependents) {
         Job& dep = b.jobs.at(d);
-        if (dep.state == pb::JobState::PENDING || dep.state == pb::JobState::READY) finish(b, dep, pb::JobState::CANCELLED, now);
+        if (dep.state != pb::JobState::PENDING && dep.state != pb::JobState::READY) continue;
+        if (dep.after_failure) updateReadiness(b, dep, now);
+        else finish(b, dep, pb::JobState::CANCELLED, now);
     }
+}
+
+// The client's rules (engine::Build::sparedLocked): a failed keep_going
+// job spares the keep_going and after_failure jobs of its task instance; a
+// failure of a job without keep_going, of the same task instance, spares
+// only its after_failure jobs; a failure of another task instance, or a
+// stop of the client's, spares none (ENGINE-018 rules 2, 3 and 11).
+bool Scheduler::spared(const Build& b, const Job& j) {
+    if (b.unspared || b.fail_mixed || !b.fail_group || j.group.empty() || j.group != *b.fail_group) return false;
+    return j.after_failure || (j.keep_going && !b.fail_plain);
+}
+
+void Scheduler::noteFailure(Build& b, const Job& j) {
+    if (j.group.empty() || (b.fail_group && *b.fail_group != j.group)) b.fail_mixed = true;
+    if (!b.fail_group) b.fail_group = j.group;
+    if (!j.keep_going) b.fail_plain = true;
 }
 
 // Stops scheduling, as a failure or a first interrupt does (ENGINE-003):
 // running jobs finish and publish, every other job that isn't final is
-// cancelled; with cancelRunning, as a second interrupt, running jobs too.
-void Scheduler::stop(Build& b, bool cancelRunning, Clock::time_point now) {
+// cancelled, but those the failures so far spare (ENGINE-018 rule 11);
+// with cancelRunning, as a second interrupt, running jobs too. Called
+// again after a later failure, which may stop what an earlier one spared.
+void Scheduler::stop(Build& b, bool cancelRunning, Clock::time_point now, bool fromClient) {
     b.stopping = true;
+    if (fromClient) b.unspared = true;
     for (auto& [jid, j] : b.jobs) {
         if (isFinal(j.state)) continue;
+        if (spared(b, j)) continue;
         if (j.state == pb::JobState::RUNNING && !cancelRunning) continue;
         // The client stops those assigned to it by the same policy (DIST-001).
         if (j.on_client) continue;
@@ -1126,7 +1157,7 @@ void Scheduler::stop(Build& b, bool cancelRunning, Clock::time_point now) {
 // longer than the retention (DIST-004). Its running jobs keep running on
 // their workers, whose results are then ignored.
 void Scheduler::drop(Build& b, const std::string& why, Clock::time_point now) {
-    stop(b, false, now);
+    stop(b, false, now, true);
     int succeeded = 0, failed = 0, cancelled = 0, running = 0;
     for (auto& [jid, j] : b.jobs) {
         switch (j.state) {
@@ -1333,7 +1364,7 @@ bool Scheduler::freeWorkerFor(const Build& b, const Job& j) const {
 // A job that a free worker can run waits for it: one whose inputs aren't
 // pushed yet, or that is held while a free worker could take it.
 void Scheduler::assignToClient(Build& b, Clock::time_point now) {
-    if (!b.offer || !b.connection || b.stopping || b.dropped) return;
+    if (!b.offer || !b.connection || b.dropped) return;
     std::int64_t cpus = b.offer->FreeCpus, memory = static_cast<std::int64_t>(b.offer->FreeMemory);
     std::vector<Job*> ready;
     for (auto& [jid, j] : b.jobs) {
@@ -1349,6 +1380,8 @@ void Scheduler::assignToClient(Build& b, Clock::time_point now) {
     ev.ClientAssign = make_ptr<pb::ClientAssign>();
     const std::uint64_t seq = b.next_seq;
     for (Job* j : ready) {
+        // After a stop, only the jobs the failures spare (ENGINE-018 rule 11).
+        if (halted(b, *j)) continue;
         if (j->cpus > cpus || j->memory > memory || !clientCanRun(b, *j)) continue;
         if (!j->client_only && !j->only_client_now && freeWorkerFor(b, *j)) continue;
         placement_.Forget(j->key);

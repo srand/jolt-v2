@@ -126,6 +126,12 @@ struct Description {
         std::vector<std::string> paths;  // relative to ${out}; a directory ends with "/"
     };
     std::vector<SessionPart> session_artifacts;
+    // The job's keep_going and after_failure (JobDescription.keep_going and
+    // after_failure, ENGINE-018 rule 11), outside the fingerprint: the
+    // scheduler spares the jobs a failure of task_instance spares, and
+    // assigns an after_failure job once its dependencies have ended.
+    bool keep_going = false;
+    bool after_failure = false;
 };
 
 // The execution part of what the client's executor receives for a job;

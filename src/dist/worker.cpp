@@ -1034,11 +1034,38 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
         if (auto e = fetch(d.execution.input_tree)) return returned(std::format("staging {} failed: {}", d.name, *e));
         if (auto e = stager_->Place(d.execution.input_tree, ws)) return returned(std::format("staging {} failed: {}", d.name, *e));
     }
+    // An after_failure job that runs after a failure (ENGINE-018 rules 5
+    // and 11): what it gets of each producer that didn't succeed, by the
+    // producer's id; unset for any other run.
+    std::optional<std::map<std::string, std::optional<std::string>>> afterFailure;
     for (const auto& dep : d.execution.dependencies) {
         const std::string hex = ident::Hex(dep.producer);
         std::vector<std::string> files;
         if (!local_->Contains(hex)) {
             auto m = cache_->GetArtifact(dep.producer);
+            if (auto* e = std::get_if<cache::CallError>(&m); e && d.after_failure && e->code == gopp::grpc::codes::NotFound) {
+                // A producer that failed or was cancelled, which published
+                // nothing: the client gives the tree of what its task
+                // exports into session artifacts, which a failed one
+                // uploaded to the shared cache (ENGINE-016 rule 5), or none
+                // for a cancelled one, whose outputs are then absent. Kept
+                // only for this job, never stored in the local cache
+                // (CACHE-INV-002).
+                if (!afterFailure) afterFailure.emplace();
+                std::optional<std::string> at;
+                if (dep.tree != Digest{}) {
+                    if (auto fe = fetch(dep.tree)) return returned(std::format("staging {} failed: {}", d.name, *fe));
+                    std::string dir = filepath::Join(jobDir, "after-failure", hex).str();
+                    if (auto pe = stager_->Place(dep.tree, dir)) return returned(std::format("staging {} failed: {}", d.name, *pe));
+                    auto listed = files::ListDirectory(dir, false, false);
+                    if (auto* le = std::get_if<std::string>(&listed)) return returned(std::format("staging {} failed: {}", d.name, *le));
+                    for (const auto& item : std::get<std::vector<files::Item>>(listed)) files.push_back(item.path);
+                    at = dir;
+                }
+                (*afterFailure)[wj->Producer(dep.producer)] = at;
+                StageDependency(*wj, dep, files);
+                continue;
+            }
             if (auto* e = std::get_if<cache::CallError>(&m)) {
                 return returned(std::format("staging {} failed: the dependency artifact {} from the shared cache: {}", d.name, hex, e->String()));
             }
@@ -1068,6 +1095,7 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
         }
         StageDependency(*wj, dep, files);
     }
+    wj->req.after_failure = std::move(afterFailure);
     stats.Ms = millis(std::chrono::steady_clock::now() - staging);
     heldChanged();
     if (stopped(key)) return finish(key, std::nullopt);
@@ -1330,6 +1358,21 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
     if (res.error) {
         output(rest());
         return failed(*res.error);
+    }
+    // After a failure, its outputs went only into the session artifacts it
+    // uploaded: nothing is published (ENGINE-018 rule 5, CACHE-INV-002).
+    if (req.after_failure) {
+        if (!runningSent) req.started();
+        output(rest());
+        pb::WorkerEvent e;
+        e.Result = make_ptr<pb::AttemptResult>();
+        e.Result->Attempt = id;
+        e.Result->State = pb::JobState::SUCCEEDED;
+        e.Result->Fingerprint = bytes(res.fingerprint);
+        e.Result->RunMs = started == std::chrono::steady_clock::time_point{} ? 0 : millis(ended - started);
+        e.Result->StagingMs = stats.Ms;
+        finish(key, e);
+        return;
     }
     const std::string hex = ident::Hex(res.fingerprint);
     // A local hit runs no command; it is running all the same (ENGINE-003).

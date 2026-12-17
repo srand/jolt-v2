@@ -724,3 +724,39 @@ TEST(ContractDIST008, EnrollmentAndTheClusterListSurviveTheWireFormat) {
     EXPECT_EQ(std::string(l2.Clients[0]->Machine.view()), "laptop");
     EXPECT_EQ(l2.Clients[0]->Builds, 1u);
 }
+
+// JobDescription.keep_going = 19 and after_failure = 20 (ENGINE-018 rule
+// 11), with the task instance in task_instance = 2, which the client fills
+// from each job and the scheduler reads back (dist::ToWire, FromWire).
+TEST(ContractENGINE018, Rule11_KeepGoingAndAfterFailureHaveTheContractsFieldNumbers) {
+    auto wire = [](const pb::JobDescription& m) {
+        auto [w, err] = gopp::proto::Marshal(m);
+        EXPECT_TRUE(err == nullptr);
+        return std::string(reinterpret_cast<const char*>(w.data()), w.size());
+    };
+    pb::JobDescription k;
+    k.KeepGoing = true;
+    EXPECT_EQ(wire(k), std::string("\x98\x01\x01", 3));  // (19 << 3) | 0, as a varint, then true
+    pb::JobDescription a;
+    a.AfterFailure = true;
+    EXPECT_EQ(wire(a), std::string("\xa0\x01\x01", 3));  // (20 << 3) | 0
+    pb::JobDescription t;
+    t.TaskInstance = "u";
+    EXPECT_EQ(wire(t), std::string("\x12\x01u", 3));  // (2 << 3) | 2
+
+    jolt::dist::Description d;
+    d.name = "unittests job merged.xml";
+    d.task_instance = "unittests@linux-amd64-gcc";
+    d.after_failure = true;
+    auto back = jolt::dist::FromWire(throughTheWire(jolt::dist::ToWire(d)));
+    ASSERT_TRUE(std::holds_alternative<jolt::dist::Description>(back)) << std::get<std::string>(back);
+    EXPECT_EQ(std::get<jolt::dist::Description>(back).task_instance, "unittests@linux-amd64-gcc");
+    EXPECT_TRUE(std::get<jolt::dist::Description>(back).after_failure);
+    EXPECT_FALSE(std::get<jolt::dist::Description>(back).keep_going);
+    d.keep_going = true;
+    d.after_failure = false;
+    back = jolt::dist::FromWire(throughTheWire(jolt::dist::ToWire(d)));
+    ASSERT_TRUE(std::holds_alternative<jolt::dist::Description>(back)) << std::get<std::string>(back);
+    EXPECT_TRUE(std::get<jolt::dist::Description>(back).keep_going);
+    EXPECT_FALSE(std::get<jolt::dist::Description>(back).after_failure);
+}

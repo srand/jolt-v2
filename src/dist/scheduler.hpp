@@ -197,6 +197,13 @@ private:
         Clock::time_point ready_since{}, staging_since{};
         Clock::duration ready_time{}, staging_time{};
         std::optional<Clock::time_point> no_worker_since;
+        // Its task instance, keep_going and after_failure
+        // (JobDescription.task_instance, keep_going and after_failure,
+        // ENGINE-018 rule 11): which jobs a failure spares, and whether it
+        // waits for its dependencies to end whatever their end.
+        std::string group;
+        bool keep_going = false;
+        bool after_failure = false;
     };
     struct Build {
         std::string id;
@@ -215,6 +222,16 @@ private:
         std::map<std::uint64_t, Job> jobs;
         bool submitted = false; // its first SubmitJobs arrived: no more nix_derivations (DIST-005)
         bool stopping = false;  // no longer scheduling (ENGINE-003)
+        // The failures so far, for the jobs a failure spares (ENGINE-018
+        // rules 2, 3 and 11): the task instance of every failed job, when
+        // they are all of one; whether they were of several, or of a job of
+        // none; whether one was of a job without keep_going. A stop of the
+        // client's (StopBuild: an interrupt, or a failure of a job only the
+        // client knows) spares nothing.
+        std::optional<std::string> fail_group;
+        bool fail_mixed = false;
+        bool fail_plain = false;
+        bool unspared = false;
         bool dropped = false;   // forgotten: finished, or past its retention
         bool warned = false;    // logged as exceeding 100,000 jobs
         std::uint64_t connection = 0;  // 0 while its client is away
@@ -280,7 +297,15 @@ private:
     void finish(Build& b, Job& j, pb::JobState state, Clock::time_point now, const pb::AttemptResult* result = nullptr,
                 const std::string& error = {});
     void cancelDependents(Build& b, const Job& j, Clock::time_point now);
-    void stop(Build& b, bool cancelRunning, Clock::time_point now);
+    // fromClient: a StopBuild of the client's, or the build dropped: it
+    // spares no job (ENGINE-018).
+    void stop(Build& b, bool cancelRunning, Clock::time_point now, bool fromClient = false);
+    // ENGINE-018 rules 2, 3 and 11: whether the failures so far spare the
+    // job, so that the stop they applied doesn't cancel it; whether the
+    // build stopped for it; and a failure noted.
+    static bool spared(const Build& b, const Job& j);
+    static bool halted(const Build& b, const Job& j) { return b.stopping && !spared(b, j); }
+    static void noteFailure(Build& b, const Job& j);
     void drop(Build& b, const std::string& why, Clock::time_point now);
     void releaseFromWorker(Job& j, bool keepHistory, Clock::time_point now);
     void setWorkerCapacity(const Worker& w);

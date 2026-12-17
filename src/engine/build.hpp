@@ -170,6 +170,10 @@ public:
     // after_failure: it stopped, and the stop doesn't spare such a job
     // (ENGINE-018 rules 2 and 3).
     bool StoppedFor(const std::string& group, bool keep_going, bool after_failure) const;
+    // Whether the build stopped after failures of one group's jobs only,
+    // without an interrupt: the stop may spare jobs of that group
+    // (ENGINE-018 rules 2 and 3).
+    bool StopSparesAGroup() const;
     // A job's state, that of the job it handed over to once it succeeded
     // (JobContext::HandOver), followed to the end.
     State StateOf(JobId id) const;

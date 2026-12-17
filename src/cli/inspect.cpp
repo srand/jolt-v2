@@ -543,6 +543,9 @@ std::string renderJson(const Inspection& in) {
             if (j.influences) s += ",\"influences\":" + influencesJson(j);
             if (j.created_by) s += ",\"created_by\":" + quote(*j.created_by);  // ENGINE-009 rule 16
             if (j.creates_when_run) s += ",\"creates_when_run\":true";
+            // When it runs, absent when false (ENGINE-018 rule 10).
+            if (j.keep_going) s += ",\"keep_going\":true";
+            if (j.after_failure) s += ",\"after_failure\":true";
             return s + "}";
         });
         o += ",\"rule_params\":" + array(in.rule_params, [](const dsl::RuleParams& r) {

@@ -688,6 +688,8 @@ pb::JobDescription ToWire(const Description& d) {
         for (const auto& path : sp.paths) w->Paths = gopp::append(std::move(w->Paths), str(path));
         p.SessionArtifacts = gopp::append(std::move(p.SessionArtifacts), w);
     }
+    p.KeepGoing = d.keep_going;  // ENGINE-018 rule 11
+    p.AfterFailure = d.after_failure;
     // The image it runs in, and its manifest's digest as the 32 bytes of
     // its sha256 (SANDBOX-008).
     if (d.root) {
@@ -752,6 +754,8 @@ std::variant<Description, std::string> FromWire(const pb::JobDescription& p) {
             }
             d.session_artifacts.push_back(std::move(part));
         }
+        d.keep_going = p.KeepGoing;  // ENGINE-018 rule 11
+        d.after_failure = p.AfterFailure;
         // SANDBOX-008: an image needs its digest, which identifies it.
         if (p.Root) {
             DependencyArtifact a;

@@ -2992,3 +2992,101 @@ TEST_F(SessionClusterTest, ENGINE016_Rule6_ARestartOfTheSharedCacheDropsTheSessi
         << printed;
     EXPECT_FALSE(IsRegular(Join(ws, ".jolt/out/linux-amd64-gcc/unittests/junit/lib.tests.xml")));
 }
+
+// ---------------------------------------------------------------- ENGINE-018
+// keep_going and after_failure on a cluster (rule 11): the scheduler spares
+// the failed shard's task instance's shards and merge job, and the merge job
+// runs on a worker after the failure, with the failed shard's report staged
+// from the session part its worker uploaded to the shared cache (rule 5,
+// ENGINE-016 rule 5).
+
+class KeepGoingClusterTest : public ClusterTest {
+protected:
+    void SetUp() override {
+        // A line per job state change, naming the worker (DIST-004).
+        schedulerVerbose = true;
+        ClusterTest::SetUp();
+        if (IsSkipped()) return;
+        // The client takes none of the cluster's jobs: they run on the
+        // workers.
+        remoteOnly = true;
+        // The Background of ENGINE-018: rule.shard.test, as
+        // tests/acceptance/keep_going_test.cpp has it, and unittests, whose
+        // shard 1 fails.
+        write("build/rules/hosts.rules", "host jolttest\n");
+        write("build/rules/shard.rules", R"(rule shard.test {
+  param fail_fast: bool = false
+  param failing: string = "1"
+  use host.jolttest
+
+  for each i in ["0", "1", "2"] {
+    job {
+      keep_going = !fail_fast
+      outputs    = ["shard${i}.xml"]
+      run        = ["${host.jolttest}", "__jolt-test", "write", "--exit", i == failing ? "1" : "0", "${out}/shard${i}.xml", "case${i}"]
+    }
+  }
+  job {
+    after_failure = true
+    inputs        = outputs(".xml")
+    outputs       = ["merged.xml"]
+    run           = ["${host.jolttest}", "__jolt-test", "merge", "${out}/merged.xml"] + outputs(".xml")
+  }
+
+  export junit session {
+    files: list<path> = outputs(".xml")
+  }
+}
+)");
+        write("tests/jolt.build", "task unittests {\n  use rule.shard.test\n}\n");
+        workspace(true);
+    }
+    // The job's line, from its state to its end; "" if it has none.
+    std::string line(const std::string& output) const {
+        const std::string name = " unittests@linux-amd64-gcc job " + output + " (";
+        std::size_t at = printed.find(name);
+        if (at == std::string::npos) return "";
+        std::size_t start = printed.rfind('\n', at);
+        start = start == std::string::npos ? 0 : start + 1;
+        return printed.substr(start, printed.find('\n', at) - start);
+    }
+};
+
+TEST_F(KeepGoingClusterTest, ENGINE018_S08_OnAClusterTheMergeGetsTheFailedShardsReportFromTheSharedCache) {
+    startWorker("w1");
+    startWorker("w2");
+    auto r = run({"unittests"}, true, Join(base, "remote-cache"));
+    EXPECT_EQ(r.exit_code, 1) << errors(r) << printed << workerLogs();
+    const std::string log = schedulerLog.str();
+    // Shard 1 fails on a worker; the others still run there (rule 2).
+    EXPECT_TRUE(contains(errors(r), "shard1.xml")) << errors(r);
+    EXPECT_TRUE(contains(log, "job unittests@linux-amd64-gcc job shard1.xml failed on w")) << log;
+    for (const char* s : {"shard0.xml", "shard2.xml"}) {
+        EXPECT_EQ(line(s).rfind("succeeded ", 0), 0u) << s << "\n" << printed;
+        EXPECT_TRUE(contains(log, std::string("job unittests@linux-amd64-gcc job ") + s + " succeeded on w")) << s << "\n" << log;
+    }
+    // The merge runs on a worker after the failure, and says so (rules 5
+    // and 11).
+    const std::string merge = line("merged.xml");
+    EXPECT_EQ(merge.rfind("succeeded ", 0), 0u) << printed << workerLogs();
+    EXPECT_TRUE(contains(merge, "after a failure")) << merge;
+    EXPECT_TRUE(contains(log, "job unittests@linux-amd64-gcc job merged.xml succeeded on w")) << log;
+    // It had shard1.xml, staged from the failed shard's session part: the
+    // merged report on the client holds the 3 shards' test cases.
+    const std::string merged = readFile(Join(ws, ".jolt/out/linux-amd64-gcc/unittests/junit/merged.xml"));
+    for (const char* c : {"case0", "case1", "case2"}) EXPECT_TRUE(contains(merged, c)) << c << "\n" << merged << printed << workerLogs();
+    EXPECT_FALSE(contains(merged, "absent")) << merged;
+    EXPECT_TRUE(IsRegular(Join(ws, ".jolt/out/linux-amd64-gcc/unittests/junit/shard1.xml")));
+    EXPECT_FALSE(contains(printed + workerLogs(), "warning")) << printed << workerLogs();
+
+    // A merge after a failure is never cached (S04): the next build runs it
+    // again, with shard 1, and finds shards 0 and 2 in the cache.
+    auto again = run({"unittests"}, true, Join(base, "remote-cache"));
+    EXPECT_EQ(again.exit_code, 1) << errors(again) << printed << workerLogs();
+    EXPECT_TRUE(contains(errors(again), "shard1.xml")) << errors(again);
+    EXPECT_TRUE(contains(line("merged.xml"), "after a failure")) << printed;
+    EXPECT_EQ(line("shard0.xml"), "") << printed;
+    EXPECT_EQ(line("shard2.xml"), "") << printed;
+    const std::string mergedAgain = readFile(Join(ws, ".jolt/out/linux-amd64-gcc/unittests/junit/merged.xml"));
+    for (const char* c : {"case0", "case1", "case2"}) EXPECT_TRUE(contains(mergedAgain, c)) << c << "\n" << mergedAgain << printed;
+}

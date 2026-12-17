@@ -57,6 +57,11 @@ struct JobSpec {
     std::vector<char> more = {};
     std::string kind = "cxx.compile";  // JobInfluences.kind
     char tidy = 0;  // a cxx.tidy job's clang-tidy identity (JobDescription.clang_tidy, CXX-010 rule 12)
+    // Its task instance, keep_going and after_failure (JobDescription
+    // task_instance, keep_going and after_failure, ENGINE-018 rule 11).
+    std::string instance = "lib";
+    bool keep_going = false;
+    bool after_failure = false;
 };
 
 // The identity of a build's Nix environment (DIST-005).
@@ -261,6 +266,9 @@ struct Sim {
         }
         for (char m : j.more) d->Toolchains = gopp::append(std::move(d->Toolchains), bytes(identity(m)));
         if (j.tidy) d->ClangTidy = bytes(identity(j.tidy));
+        d->TaskInstance = j.instance;
+        d->KeepGoing = j.keep_going;
+        d->AfterFailure = j.after_failure;
         c.Description = d;
         return c;
     }
@@ -2419,4 +2427,150 @@ TEST(SchedulerCXX010, TheClientTakesACxxTidyJobOnlyIfItsClangTidyHasTheChosenIde
     ASSERT_TRUE(sim.offer(b, 4, {'A'}, 16 * GiB, 0, {'T'}).ok());
     sim.tick();
     EXPECT_EQ(clientAssigned(sim.events(b)), (std::vector<std::uint64_t>{1}));
+}
+
+// ---- ENGINE-018 rule 11: the failure policy per task instance
+
+namespace {
+
+// A worker of one CPU running job 1 of the build b, of the task instance
+// u, and the jobs of jobs submitted after it, waiting for the CPU.
+void oneRunning(Sim& sim, const std::string& b, JobSpec first, std::vector<JobSpec> jobs, bool keepGoing = false) {
+    sim.worker("w1", {Offered{}}, "linux", 1);
+    sim.open(b, 0, keepGoing);
+    ASSERT_TRUE(sim.submit(b, {first}).ok());
+    sim.tick();
+    ASSERT_EQ(sim.assigned("w1").size(), 1u);
+    sim.running("w1", b, first.id);
+    ASSERT_TRUE(sim.submit(b, jobs).ok());
+}
+
+}  // namespace
+
+TEST(SchedulerENGINE018, Rule11_AFailedKeepGoingJobSparesTheKeepGoingAndAfterFailureJobsOfItsTaskInstance) {
+    Sim sim;
+    const auto b = buildId('1');
+    oneRunning(sim, b, {.id = 1, .instance = "u", .keep_going = true},
+               {{.id = 2, .instance = "u", .keep_going = true},
+                {.id = 3, .instance = "v", .keep_going = true},
+                {.id = 4, .instance = "u"},
+                {.id = 5, .deps = {1, 2}, .instance = "u", .after_failure = true}});
+    sim.result("w1", b, 1, pb::JobState::FAILED, 0, "shard 1 failed");
+    EXPECT_EQ(sim.state(b, 1), pb::JobState::FAILED);
+    EXPECT_EQ(sim.state(b, 2), pb::JobState::READY);      // spared
+    EXPECT_EQ(sim.state(b, 3), pb::JobState::CANCELLED);  // of another task instance
+    EXPECT_EQ(sim.state(b, 4), pb::JobState::CANCELLED);  // without keep_going
+    EXPECT_EQ(sim.state(b, 5), pb::JobState::PENDING);    // waits for 2 to end
+    sim.tick();
+    auto a = sim.assigned("w1");
+    ASSERT_EQ(a.size(), 1u);
+    EXPECT_EQ(a[0].Attempt->JobId, 2u);
+    sim.running("w1", b, 2);
+    sim.result("w1", b, 2, pb::JobState::FAILED, 0, "shard 2 failed");
+    // Its producers have ended, both failed: it is assigned.
+    EXPECT_EQ(sim.state(b, 5), pb::JobState::READY);
+    sim.tick();
+    a = sim.assigned("w1");
+    ASSERT_EQ(a.size(), 1u);
+    EXPECT_EQ(a[0].Attempt->JobId, 5u);
+    sim.succeed("w1", b, 5);
+    EXPECT_EQ(sim.state(b, 5), pb::JobState::SUCCEEDED);
+}
+
+TEST(SchedulerENGINE018, Rule11_AFailureWithoutKeepGoingSparesOnlyTheAfterFailureJobsOfItsTaskInstance) {
+    Sim sim;
+    const auto b = buildId('1');
+    oneRunning(sim, b, {.id = 1, .instance = "u"},
+               {{.id = 2, .instance = "u", .keep_going = true}, {.id = 3, .deps = {1}, .instance = "u", .after_failure = true}});
+    sim.result("w1", b, 1, pb::JobState::FAILED);
+    EXPECT_EQ(sim.state(b, 2), pb::JobState::CANCELLED);
+    EXPECT_EQ(sim.state(b, 3), pb::JobState::READY);
+    sim.tick();
+    auto a = sim.assigned("w1");
+    ASSERT_EQ(a.size(), 1u);
+    EXPECT_EQ(a[0].Attempt->JobId, 3u);
+}
+
+TEST(SchedulerENGINE018, Rule11_AnAfterFailureJobWaitsForItsDependenciesToEndWhateverTheirEnd) {
+    Sim sim;
+    sim.worker("w1", {Offered{}}, "linux", 2);
+    const auto b = buildId('1');
+    sim.open(b);
+    ASSERT_TRUE(sim.submit(b, {{.id = 1, .instance = "u", .keep_going = true},
+                               {.id = 2, .instance = "u", .keep_going = true},
+                               {.id = 3, .deps = {1, 2}, .instance = "u", .after_failure = true}})
+                    .ok());
+    sim.tick();
+    ASSERT_EQ(sim.assigned("w1").size(), 2u);
+    sim.running("w1", b, 1);
+    sim.running("w1", b, 2);
+    sim.succeed("w1", b, 2);
+    EXPECT_EQ(sim.state(b, 3), pb::JobState::PENDING);
+    sim.result("w1", b, 1, pb::JobState::FAILED);
+    EXPECT_EQ(sim.state(b, 3), pb::JobState::READY);
+    // An after_failure job whose dependency was cancelled runs too.
+    const auto c = buildId('2');
+    sim.open(c);
+    ASSERT_TRUE(sim.submit(c, {{.id = 1, .instance = "u", .keep_going = true}, {.id = 2, .deps = {1}, .instance = "u", .after_failure = true}}).ok());
+    pb::ClientEvent stop;
+    stop.Stop = gopp::make_ptr<pb::StopBuild>();
+    ASSERT_TRUE(sim.client(c, stop).ok());
+    // A stop of the client's (an interrupt) spares nothing.
+    EXPECT_EQ(sim.state(c, 1), pb::JobState::CANCELLED);
+    EXPECT_EQ(sim.state(c, 2), pb::JobState::CANCELLED);
+}
+
+TEST(SchedulerENGINE018, Rule11_ALaterFailureOfAnotherTaskInstanceStopsWhatWasSpared) {
+    Sim sim;
+    sim.worker("w1", {Offered{}}, "linux", 2);
+    const auto b = buildId('1');
+    sim.open(b);
+    ASSERT_TRUE(sim.submit(b, {{.id = 1, .instance = "u", .keep_going = true}, {.id = 2, .instance = "v"}}).ok());
+    sim.tick();
+    ASSERT_EQ(sim.assigned("w1").size(), 2u);
+    sim.running("w1", b, 1);
+    sim.running("w1", b, 2);
+    ASSERT_TRUE(sim.submit(b, {{.id = 3, .instance = "u", .keep_going = true}, {.id = 4, .deps = {1, 3}, .instance = "u", .after_failure = true}}).ok());
+    sim.result("w1", b, 1, pb::JobState::FAILED);
+    EXPECT_EQ(sim.state(b, 2), pb::JobState::RUNNING);  // running jobs finish (ENGINE-003 rule 8)
+    EXPECT_EQ(sim.state(b, 3), pb::JobState::READY);
+    EXPECT_EQ(sim.state(b, 4), pb::JobState::PENDING);
+    sim.result("w1", b, 2, pb::JobState::FAILED);
+    EXPECT_EQ(sim.state(b, 3), pb::JobState::CANCELLED);
+    EXPECT_EQ(sim.state(b, 4), pb::JobState::CANCELLED);
+}
+
+TEST(SchedulerENGINE018, Rule11_JobsOfTheTaskInstanceSubmittedAfterTheFailureAreSparedOthersCancelled) {
+    Sim sim;
+    const auto b = buildId('1');
+    oneRunning(sim, b, {.id = 1, .instance = "u", .keep_going = true}, {});
+    sim.result("w1", b, 1, pb::JobState::FAILED);
+    ASSERT_TRUE(sim.submit(b, {{.id = 2, .instance = "u", .after_failure = true},
+                               {.id = 3, .instance = "u", .keep_going = true},
+                               {.id = 4, .instance = "u"},
+                               {.id = 5, .instance = "v", .after_failure = true}})
+                    .ok());
+    EXPECT_EQ(sim.state(b, 2), pb::JobState::READY);
+    EXPECT_EQ(sim.state(b, 3), pb::JobState::READY);
+    EXPECT_EQ(sim.state(b, 4), pb::JobState::CANCELLED);
+    EXPECT_EQ(sim.state(b, 5), pb::JobState::CANCELLED);
+    // The free worker takes one, and the client, which offers CPUs, the
+    // other (DIST-001 rule 25).
+    ASSERT_TRUE(sim.offer(b, 4).ok());
+    sim.tick();
+    auto onWorker = sim.assigned("w1");
+    auto onClient = clientAssigned(sim.events(b));
+    ASSERT_EQ(onWorker.size(), 1u);
+    ASSERT_EQ(onClient.size(), 1u);
+    EXPECT_EQ((std::set<std::uint64_t>{onWorker[0].Attempt->JobId, onClient[0]}), (std::set<std::uint64_t>{2, 3}));
+}
+
+TEST(SchedulerENGINE018, Rule11_WithKeepGoingAnAfterFailureJobRunsAfterItsDependencyFailed) {
+    Sim sim;
+    const auto b = buildId('1');
+    oneRunning(sim, b, {.id = 1, .instance = "u"}, {{.id = 2, .deps = {1}, .instance = "u", .after_failure = true}, {.id = 3, .deps = {1}, .instance = "u"}},
+               true);
+    sim.result("w1", b, 1, pb::JobState::FAILED);
+    EXPECT_EQ(sim.state(b, 2), pb::JobState::READY);
+    EXPECT_EQ(sim.state(b, 3), pb::JobState::CANCELLED);
 }

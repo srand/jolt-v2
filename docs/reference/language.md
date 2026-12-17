@@ -116,7 +116,11 @@ rule shard.test {
 }
 ```
 
-`jolt inspect` shows them among a job's fields when they are true. The
+`jolt inspect` shows them among a job's fields when they are true, and
+`jolt inspect --json` gives them as the job's booleans `keep_going` and
+`after_failure`, absent when false. With `--remote` the scheduler applies
+them as the client does, and an `after_failure` job may run on a worker
+after a failure ([Remote builds](../remote-builds.md)). The
 builtin test rules use them (see [Builtin rules](builtin-rules.md));
 `examples/catch2` in the Jolt repository runs Catch2 in shards with them.
 

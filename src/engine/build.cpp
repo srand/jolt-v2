@@ -358,6 +358,11 @@ bool Build::StoppedFor(const std::string& group, bool keep_going, bool after_fai
     return stopped_ && !sparedLocked(group, keep_going, after_failure);
 }
 
+bool Build::StopSparesAGroup() const {
+    std::lock_guard lock(mu_);
+    return stopped_ && !interrupted_ && !failMixed_ && failGroup_ && !failGroup_->empty();
+}
+
 State Build::StateOf(JobId id) const {
     std::lock_guard lock(mu_);
     return jobs_.at(targetLocked(id))->info.state;

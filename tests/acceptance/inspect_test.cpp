@@ -934,3 +934,60 @@ config linux-amd64-gcc {
     EXPECT_EQ(text.find('\x01'), std::string::npos) << text;
     EXPECT_EQ(text.find("argument        import"), std::string::npos) << text;
 }
+
+// jolt inspect shows keep_going and after_failure among a job's fields when
+// they are true, and --json gives them as the job's booleans keep_going and
+// after_failure, absent when false (ENGINE-018 rule 10, inspect.schema.json).
+TEST_F(InspectTest, ENGINE018_Rule10_InspectShowsKeepGoingAndAfterFailure) {
+    write("jolt.workspace", R"(workspace {
+  default_config = linux-amd64-gcc
+  rules          = "build/rules"
+}
+config linux-amd64-gcc {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+}
+)");
+    write("build/rules/shard.rules", R"(rule shard {
+  job {
+    keep_going = true
+    outputs    = ["shard0.xml"]
+    run        = ["test", "${out}/shard0.xml"]
+  }
+  job {
+    after_failure = true
+    inputs        = outputs("shard0.xml")
+    outputs       = ["merged.xml"]
+    run           = ["merge", "${out}/merged.xml"] + outputs("shard0.xml")
+  }
+  job {
+    outputs = ["plain.txt"]
+    run     = ["plain", "${out}/plain.txt"]
+  }
+}
+)");
+    write("tests/jolt.build", "task unittests {\n  use rule.shard\n}\n");
+    auto [code, text] = cli({"--json", "unittests"});
+    ASSERT_EQ(code, 0) << text;
+    EXPECT_EQ(validationErrors(text), "") << text;
+    // A job's object, from its outputs to the next job's.
+    auto job = [&](const std::string& output) {
+        std::size_t at = text.find("\"outputs\":[\"" + output + "\"]");
+        if (at == std::string::npos) return std::string();
+        return text.substr(at, text.find("{\"kind\":", at) - at);
+    };
+    EXPECT_NE(job("shard0.xml").find("\"keep_going\":true"), std::string::npos) << text;
+    EXPECT_EQ(job("shard0.xml").find("after_failure"), std::string::npos) << text;
+    EXPECT_NE(job("merged.xml").find("\"after_failure\":true"), std::string::npos) << text;
+    EXPECT_EQ(job("merged.xml").find("keep_going"), std::string::npos) << text;
+    EXPECT_NE(job("plain.txt"), "") << text;
+    EXPECT_EQ(job("plain.txt").find("keep_going"), std::string::npos) << text;
+    EXPECT_EQ(job("plain.txt").find("after_failure"), std::string::npos) << text;
+    // Among the fields of the text, when true.
+    auto [tcode, shown] = cli({"-vv", "unittests"});
+    ASSERT_EQ(tcode, 0) << shown;
+    EXPECT_NE(shown.find("      keep_going   true\n"), std::string::npos) << shown;
+    EXPECT_NE(shown.find("      after_failure true\n"), std::string::npos) << shown;
+    EXPECT_EQ(shown.find("keep_going   false"), std::string::npos) << shown;
+}

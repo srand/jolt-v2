@@ -2755,15 +2755,33 @@ requirements:
       - src/builtin/go.rules
       - src/builtin/rust.rules
       - src/builtin/python.rules
+      # Rule 11: JobDescription.keep_going, after_failure and task_instance;
+      # the scheduler's failure policy per task instance; an after_failure
+      # job on a worker, staging failed producers' session parts.
+      - src/dist/wire.hpp
+      - src/dist/wire.cpp
+      - src/dist/scheduler.hpp
+      - src/dist/scheduler.cpp
+      - src/dist/worker.cpp
       - docs/reference/language.md
       - docs/reference/builtin-rules.md
       - docs/guide/googletest.md
+      - docs/remote-builds.md
       - examples/catch2
     evidence:
-      # S01-S07 and S09; S08 (--remote) is outstanding: it needs the remote
-      # upload of a failed job's session parts (ENGINE-016 rule 5).
+      # S01-S07 and S09 locally; S08 (and S04) on a cluster.
       - kind: acceptance
         ref: tests/acceptance/keep_going_test.cpp#KeepGoingTest.ENGINE018
+      - kind: acceptance
+        ref: tests/acceptance/cluster_test.cpp#KeepGoingClusterTest.ENGINE018_S08_OnAClusterTheMergeGetsTheFailedShardsReportFromTheSharedCache
+      # Rule 10: jolt inspect and inspect --json (inspect.schema.json).
+      - kind: acceptance
+        ref: tests/acceptance/inspect_test.cpp#InspectTest.ENGINE018_Rule10_InspectShowsKeepGoingAndAfterFailure
+      # Rule 11: the scheduler spares and waits per task instance.
+      - kind: unit
+        ref: tests/dist/scheduler_test.cpp#SchedulerENGINE018
+      - kind: contract
+        ref: tests/dist/contract_test.cpp#ContractENGINE018.Rule11_KeepGoingAndAfterFailureHaveTheContractsFieldNumbers
       - kind: acceptance
         ref: tests/acceptance/googletest_test.cpp#GoogletestTest.CXX008_Rule6_AFailedSuiteLetsTheOtherSuitesRunAndTheReportMergesIntoJunit
       - kind: acceptance
