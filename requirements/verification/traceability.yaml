@@ -1391,7 +1391,8 @@ requirements:
       # Rule 19, S30: a workspace rule job runs a dependency's program that
       # the machine's gcc linked against the system's libstdc++.so.6 (and
       # the shell's glibc gcc against a Nix store's, through its RUNPATH);
-      # the job can't read libz.so.1, which the program doesn't need. The
+      # the job can't read libbz2.so.1.0, which neither the program nor the
+      # toolchain's programs load. The
       # resolution (ident::SharedLibraries): $ORIGIN of the RUNPATH, and a
       # library the loader can't find left out with the others listed.
       - kind: acceptance
