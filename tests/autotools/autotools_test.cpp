@@ -312,9 +312,10 @@ TEST(AUTOTOOLS001, TheCopyOfSrcdirHasOneModificationTime) {
         }
         auto [cfg, cerr] = gopp::os::Stat(Join(d, "configure"));
         ASSERT_FALSE(cerr);
-        EXPECT_EQ(static_cast<std::uint32_t>(cfg->Mode().Perm()), 0755u);
+        // IDENT-001: no file is executable on Windows, where a file has 0666.
+        EXPECT_EQ(static_cast<std::uint32_t>(cfg->Mode().Perm()), jolt::testing::FilesCanBeExecutable ? 0755u : 0666u);
     }
-    auto [link, lerr] = gopp::os::Readlink(Join(base, "tree", "link"));
+    auto [link, lerr] = jolt::paths::Readlink(Join(base, "tree", "link"));
     ASSERT_FALSE(lerr);
     EXPECT_EQ(link.str(), "sub/Makefile.in");
     RemoveAll(base);

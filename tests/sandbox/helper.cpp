@@ -1517,10 +1517,10 @@ std::string WithoutClientWork(const std::string& printed) {
 
 // Files and paths (helper.hpp).
 
-std::string Dir(std::string_view path) { return std::string(filepath::Dir(path).view()); }
-std::string Base(std::string_view path) { return std::string(filepath::Base(path).view()); }
+std::string Dir(std::string_view path) { return std::string(jolt::paths::Dir(path).view()); }
+std::string Base(std::string_view path) { return std::string(jolt::paths::Base(path).view()); }
 
-std::string TempDir() { return std::string(os::TempDir().view()); }
+std::string TempDir() { return std::string(jolt::paths::FromOS(os::TempDir()).view()); }
 
 bool MkdirAll(std::string_view path) { return !os::MkdirAll(path, 0777); }
 
@@ -1597,16 +1597,16 @@ bool LstatIsRegular(std::string_view path) {
 }
 
 std::string Readlink(std::string_view path) {
-    auto [target, err] = os::Readlink(path);
+    auto [target, err] = jolt::paths::Readlink(path);  // Jolt's form (DSL-002 rule 10)
     return err ? std::string() : std::string(target.view());
 }
 
 bool Symlink(std::string_view target, std::string_view link) { return !os::Symlink(target, link); }
 
 std::string Canonical(std::string_view path) {
-    auto [abs, err] = filepath::Abs(path);
+    auto [abs, err] = jolt::paths::Abs(path);
     if (err) return {};
-    auto [real, rerr] = filepath::EvalSymlinks(abs);
+    auto [real, rerr] = jolt::paths::EvalSymlinks(abs);
     return rerr ? std::string() : std::string(real.view());
 }
 

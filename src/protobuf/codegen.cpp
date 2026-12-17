@@ -1,4 +1,5 @@
 #include "protobuf/codegen.hpp"
+#include "files/paths.hpp"
 
 #include <gopp/path/filepath.hpp>
 
@@ -7,7 +8,7 @@
 
 namespace jolt::codegen {
 
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 using cxx::FieldDecl;
 using cxx::FieldValues;
 using dsl::Segment;

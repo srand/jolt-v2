@@ -1,4 +1,5 @@
 #include "ident/tree.hpp"
+#include "files/paths.hpp"
 
 #include "ident/hash.hpp"
 
@@ -15,7 +16,7 @@
 namespace jolt::ident {
 
 namespace os = gopp::os;
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
 namespace {
 
@@ -107,7 +108,7 @@ std::variant<Digest, std::string> TreeIdentity(const std::string& root, Workspac
             if (link) {
                 File l;
                 l.rel = rel;
-                auto [target, lerr] = os::Readlink(path);
+                auto [target, lerr] = filepath::Readlink(path);
                 if (lerr) {
                     failed = std::format("{}'s file {} can't be read: {}", what, path, ErrorMessage(lerr));
                     return;

@@ -1,6 +1,7 @@
 // Tests of finding the workspace and discovering its recipes (ENGINE-001),
 // on real directories.
 #include "engine/discover.hpp"
+#include "files/paths.hpp"
 
 #include <gopp/os.hpp>
 #include <gopp/path/filepath.hpp>
@@ -15,7 +16,7 @@
 
 using namespace jolt::engine;
 namespace os = gopp::os;
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
 namespace {
 

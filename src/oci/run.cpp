@@ -1,4 +1,5 @@
 #include "oci/run.hpp"
+#include "files/paths.hpp"
 
 #include <gopp/archive/tar.hpp>
 #include <gopp/io.hpp>
@@ -19,7 +20,7 @@
 
 namespace jolt::oci {
 
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 namespace gos = gopp::os;
 #if !defined(_WIN32)
 namespace unix = gopp::unix;
@@ -342,7 +343,7 @@ std::optional<std::string> WriteUpperLayer(const std::string& upper, const std::
             h.Name = gopp::string(name + "/");
         } else if (type == syscall::S_IFLNK_) {
             h.Typeflag = tar::TypeSymlink;
-            auto [target, rerr] = gos::Readlink(p);
+            auto [target, rerr] = filepath::Readlink(p);
             if (rerr) return std::format("can't read the link {}: {}", e->path, rerr.Error().str());
             h.Linkname = target;
         } else if (type == syscall::S_IFIFO_) {

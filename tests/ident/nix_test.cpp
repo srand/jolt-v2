@@ -1,5 +1,6 @@
 // Toolchains from a Nix shell (CXX-005): the parts that don't need Nix.
 #include "ident/nix.hpp"
+#include "files/paths.hpp"
 #include "sandbox/record.hpp"
 #include "sandbox/helper.hpp"
 
@@ -59,7 +60,7 @@ TEST(CXX005, TheIdentityIsTheStorePathNamesAndTheVariables) {
 namespace {
 
 namespace os = gopp::os;
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
 const std::string cmakePath = "/nix/store/9w3fk2abcdefghijklmnopqrstuvwxyz-cmake-3.30.5";
 

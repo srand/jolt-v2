@@ -1,4 +1,5 @@
 #include "cache/local.hpp"
+#include "files/paths.hpp"
 
 #include "cache/links.hpp"
 
@@ -32,6 +33,7 @@
 namespace jolt::cache {
 
 using namespace gopp;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
 namespace {
 

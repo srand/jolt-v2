@@ -1,4 +1,5 @@
 #include "rust/crates.hpp"
+#include "files/paths.hpp"
 
 #include <gopp/crypto/sha256.hpp>
 #include <gopp/io/fs.hpp>
@@ -10,7 +11,7 @@
 
 namespace jolt::rust {
 
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 namespace gos = gopp::os;
 using dsl::Value;
 

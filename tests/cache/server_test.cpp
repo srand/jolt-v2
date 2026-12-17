@@ -1,6 +1,7 @@
 // The shared cache server over the network (CACHE-002, CACHE-003, SEC-001,
 // contracts/cache.proto): a real server in process, on a loopback port with
 // TLS 1.3, called through a real gRPC client.
+#include "files/paths.hpp"
 #include "cache/server.hpp"
 #include "cli/cache.hpp"
 #include "cli/main.hpp"
@@ -81,7 +82,7 @@ std::string join(const S&... parts) {
     auto [fi, err] = gopp::os::Lstat(p);
     return !err && (fi->Mode() & gopp::os::ModeSymlink);
 }
-[[maybe_unused]] std::string readLink(const std::string& p) { return gopp::os::Readlink(p).first.str(); }
+[[maybe_unused]] std::string readLink(const std::string& p) { return jolt::paths::Readlink(p).first.str(); }
 // A directory with no entries.
 [[maybe_unused]] bool isEmptyDir(const std::string& p) {
     auto [entries, err] = gopp::os::ReadDir(p);

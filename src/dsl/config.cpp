@@ -1,4 +1,5 @@
 #include "dsl/config.hpp"
+#include "files/paths.hpp"
 
 #include "dsl/eval.hpp"
 #include "dsl/lexer.hpp"
@@ -511,7 +512,7 @@ std::optional<std::string> onPath(const std::string& name, const std::string& p)
         std::size_t colon = p.find(':', k);
         if (colon == std::string::npos) colon = p.size();
         if (colon > k) {
-            std::string cand = gopp::filepath::Join(std::string_view(p).substr(k, colon - k), name).str();
+            std::string cand = jolt::paths::Join(std::string_view(p).substr(k, colon - k), name).str();
             if (auto [fi, err] = gopp::os::Stat(cand); !err && fi->Mode().IsRegular()) return cand;
         }
         k = colon + 1;
@@ -554,10 +555,10 @@ std::variant<Config, std::string> HostConfig(const std::string& path) {
     if (auto cc = onPath("cc", path)) {
         // The name of the program cc leads to, through symbolic links.
         std::string real = *cc;
-        if (auto [abs, err] = gopp::filepath::Abs(*cc); !err) {
-            if (auto [resolved, rerr] = gopp::filepath::EvalSymlinks(abs); !rerr) real = resolved.str();
+        if (auto [abs, err] = jolt::paths::Abs(*cc); !err) {
+            if (auto [resolved, rerr] = jolt::paths::EvalSymlinks(abs); !rerr) real = resolved.str();
         }
-        std::string name = gopp::filepath::Base(real).str();
+        std::string name = jolt::paths::Base(real).str();
         toolchain = name.find("clang") != std::string::npos ? "clang" : "gcc";
     } else if (onPath("gcc", path)) {
         toolchain = "gcc";

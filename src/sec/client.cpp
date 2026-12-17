@@ -1,4 +1,5 @@
 #include "sec/client.hpp"
+#include "files/paths.hpp"
 
 #include "files/acl.hpp"
 
@@ -15,6 +16,7 @@
 namespace jolt::sec {
 
 using namespace gopp;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
 namespace {
 

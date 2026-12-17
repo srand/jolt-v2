@@ -2,6 +2,7 @@
 // DOCKER-003): references, digests and platforms, the checks of their
 // fields, and the credentials of a Docker config file.
 #include "oci/build.hpp"
+#include "files/paths.hpp"
 #include "oci/layout.hpp"
 #include "oci/oci.hpp"
 
@@ -16,7 +17,7 @@
 #include <gopp/path/filepath.hpp>
 
 using namespace jolt;
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 namespace gos = gopp::os;
 
 namespace {

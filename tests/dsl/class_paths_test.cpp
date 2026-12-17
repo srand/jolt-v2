@@ -6,6 +6,7 @@
 // requires entries. Errors and jolt inspect still name the class's file
 // (DSL-002, ENGINE-009).
 #include "dsl/classes.hpp"
+#include "files/paths.hpp"
 #include "dsl/parser.hpp"
 #include "dsl/rules.hpp"
 #include "dsl/task.hpp"
@@ -20,7 +21,7 @@
 #include <vector>
 
 using namespace jolt::dsl;
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 namespace gos = gopp::os;
 
 namespace {

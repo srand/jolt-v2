@@ -148,11 +148,12 @@ private:
 
 // An external jobserver, as GNU make and ninja use (ENGINE-005): a FIFO, or
 // a character device that behaves like one, holding one byte per free slot.
-// The jolt process owns one implicit slot besides.
+// On Windows a named semaphore, as GNU make's is there, holding one count
+// per free slot (rule 23). The jolt process owns one implicit slot besides.
 class Jobserver {
 public:
-    // Opens path, which must be a FIFO or a character device; the reason if
-    // it can't be used.
+    // Opens path, which must be a FIFO or a character device (on Windows,
+    // the name of a semaphore); the reason if it can't be used.
     static std::variant<std::unique_ptr<Jobserver>, std::string> Open(const std::string& path);
     ~Jobserver();
     Jobserver(const Jobserver&) = delete;
@@ -161,7 +162,8 @@ public:
     const std::string& Path() const { return path_; }
 
     // Takes n slots (at least 1) for a job: the implicit slot if it is free,
-    // and a byte from the jobserver for each other. A job that can't get n
+    // and a byte from the jobserver for each other (a count of the
+    // semaphore on Windows). A job that can't get n
     // runs once no other job holds slots, on those it holds then. Jobs take
     // their slots one at a time, so that none waits holding part of them
     // while another does too.
@@ -174,7 +176,11 @@ public:
 
 private:
     friend class JobserverGrant;
+#if defined(_WIN32)
+    Jobserver(std::string path, std::uintptr_t semaphore, int id);
+#else
     Jobserver(std::string path, gopp::ptr<gopp::os::File> f, int fd);
+#endif
     void release(JobserverGrant& g);
     // A byte read from fd, f_'s descriptor, into g without waiting; none for
     // now, or none at all (the end of the file or an error).
@@ -188,8 +194,13 @@ public:
 private:
 
     std::string path_;
+#if defined(_WIN32)
+    std::uintptr_t semaphore_;  // the semaphore's handle
+    int fd_;                    // a number that names it to the signal handling
+#else
     gopp::ptr<gopp::os::File> f_;  // non-blocking, on the poller
     int fd_;                       // f_'s descriptor, which names it to the signal handling
+#endif
     gopp::sync::Mutex acquiring_;  // one job takes slots at a time
     gopp::sync::Mutex writing_;    // one token is written back at a time
     gopp::sync::Mutex mu_;
@@ -199,15 +210,26 @@ private:
 
 // MAKEFLAGS's jobserver (ENGINE-005): the path of the last
 // --jobserver-auth=fifo:<path>, if any. Another form, such as <r>,<w>
-// (inherited file descriptors), isn't supported: a warning instead.
+// (inherited file descriptors), isn't supported: a warning instead. On
+// Windows (windows), the semaphore's name of the last
+// --jobserver-auth=<name>, a value without the fifo: prefix, which is
+// warned about there instead (rule 23).
 struct MakeflagsJobserver {
     std::optional<std::string> path;
     std::optional<std::string> warning;
 };
-MakeflagsJobserver ParseMakeflags(const std::string& makeflags);
+MakeflagsJobserver ParseMakeflags(const std::string& makeflags, bool windows);
+inline MakeflagsJobserver ParseMakeflags(const std::string& makeflags) {
+#if defined(_WIN32)
+    return ParseMakeflags(makeflags, true);
+#else
+    return ParseMakeflags(makeflags, false);
+#endif
+}
 
 // Why path can't be a jobserver: it doesn't exist or isn't a FIFO or a
-// character device (ENGINE-005). Nothing if it can.
+// character device (ENGINE-005); on Windows, no semaphore has that name
+// (rule 23). Nothing if it can.
 std::optional<std::string> NotAJobserver(const std::string& path);
 
 // The CPU limit: by default one slot per logical CPU, counted across every

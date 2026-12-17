@@ -1,4 +1,5 @@
 #include "golang/modules.hpp"
+#include "files/paths.hpp"
 
 #include <gopp/archive/zip.hpp>
 #include <gopp/context.hpp>
@@ -19,7 +20,7 @@
 
 namespace jolt::golang {
 
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 namespace gos = gopp::os;
 using cxx::FieldDecl;
 using dsl::Value;

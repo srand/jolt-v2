@@ -1,4 +1,5 @@
 #include "oci/build.hpp"
+#include "files/paths.hpp"
 
 #include "cache/links.hpp"
 #include "dsl/eval.hpp"
@@ -27,7 +28,7 @@
 
 namespace jolt::oci {
 
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 namespace gos = gopp::os;
 namespace json = gopp::json;
 using cxx::FieldDecl;
@@ -1721,7 +1722,7 @@ Walk walkBelow(const std::string& root, const std::vector<std::string>& parts, s
         if (!serr && (st->Mode() & gos::ModeSymlink)) {
             if (s.own) via = join(parts, own);
             if (++hops > MaxLinkHops) return fail("which names nothing: its links nest too deep or form a cycle");
-            auto [linked, rerr] = gos::Readlink(p);
+            auto [linked, rerr] = filepath::Readlink(p);
             std::string target = linked.str();
             if (rerr || target.empty()) return fail("which names nothing");
             if (target.starts_with("/")) w.parts.clear();
@@ -1822,7 +1823,7 @@ std::optional<std::string> applyLayer(const Layer& layer, const std::string& dir
             const std::string from = filepath::Join(dir, join(tw.parts, tw.parts.size()), target.back()).str();
             // A hard link to a symbolic link is that link, never what it names.
             if (auto [fi, err] = gos::Lstat(from); !err && (fi->Mode() & gos::ModeSymlink)) {
-                if (auto [linked, rerr] = gos::Readlink(from); !rerr) (void)gos::Symlink(linked, to);
+                if (auto [linked, rerr] = filepath::Readlink(from); !rerr) (void)gos::Symlink(linked, to);
             } else if (!err && fi->Mode().IsRegular()) {
                 if (owners < 0 || gos::Link(from, to)) (void)copyFile(from, to);
             }

@@ -1,4 +1,5 @@
 #include "cache/client.hpp"
+#include "files/paths.hpp"
 
 #include "cache/links.hpp"
 #include "sec/client.hpp"
@@ -29,6 +30,7 @@ namespace pb = jolt::cache::v1;
 namespace codes = gopp::grpc::codes;
 namespace status = gopp::grpc::status;
 using namespace gopp;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
 namespace {
 

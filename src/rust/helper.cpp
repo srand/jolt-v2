@@ -12,6 +12,7 @@
 // --shared=<file>... --lib=<name>... --generated=<dir> --bin=<name>
 // --out=<file> --report=<file> --depfile=<file> --listing=<file>
 #include "golang/primitives.hpp"
+#include "files/paths.hpp"
 #include "golang/report.hpp"
 #include "rust/primitives.hpp"
 #include "rust/report.hpp"
@@ -33,7 +34,7 @@
 
 namespace jolt::rust {
 
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 namespace gos = gopp::os;
 
 namespace {

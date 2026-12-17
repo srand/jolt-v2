@@ -51,6 +51,13 @@ is the placeholder `${out}` followed by `/gen.h`, not a directory. A path
 inserted into a string, such as an input's, stays a path in it and becomes
 a real path on the machine that runs the job too.
 
+Paths are `/`-separated on every OS. On Windows too, a path inserted into
+a string, a path's members, the directories these placeholders stand for
+and the paths Jolt writes into a job's command, environment and files use
+`/` between their parts, after the drive letter: `${out}/gen.h` becomes
+`C:/.../out/gen.h`, never `C:\...\out\gen.h`. So a recipe evaluates to the
+same result on every OS, and no fingerprint depends on the separator.
+
 These names don't exist in a task's body: `cxx.defines = ["OUT=${out}"]`
 there is an error naming the unknown name `out`. And where evaluation
 needs a string's text, a string that holds a placeholder or a path is an

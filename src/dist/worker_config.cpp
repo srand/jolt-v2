@@ -1,4 +1,5 @@
 #include "dist/worker_config.hpp"
+#include "files/paths.hpp"
 
 #include "dsl/eval.hpp"
 #include "dsl/parser.hpp"
@@ -16,7 +17,7 @@
 namespace jolt::dist {
 
 namespace os = gopp::os;
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
 namespace {
 
@@ -59,6 +60,10 @@ public:
             }
             // The devices it offers its jobs (SANDBOX-006).
             if (s.kind == dsl::Stmt::Kind::block && s.keyword == "devices" && !s.label) {
+#if defined(_WIN32)
+                // No devices on Windows (SANDBOX-006 rule 7).
+                fail(s.pos, "the devices block: Windows machines offer no devices");
+#endif
                 for (const auto& d : s.body->stmts) {
                     if (d.kind != dsl::Stmt::Kind::assign || d.target.size() != 1 || d.op != "=") {
                         fail(d.pos, "a devices block holds <name> = \"<path>\" lines, as board1 = \"/dev/ttyUSB0\"");

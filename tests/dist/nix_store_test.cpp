@@ -5,6 +5,7 @@
 // system store, through nix-store, is tried against this machine's
 // /nix/store.
 #include "dist/fake_nix_store.hpp"
+#include "files/paths.hpp"
 #include "dist/nix_store.hpp"
 #include "ident/run.hpp"
 
@@ -21,7 +22,7 @@
 using namespace jolt::dist;
 using namespace std::chrono_literals;
 namespace os = gopp::os;
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
 namespace {
 

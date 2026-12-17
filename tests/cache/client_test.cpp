@@ -3,6 +3,7 @@
 // a build and a worker do with it, and what happens when the cache is
 // unreachable, refuses the token or can't store an upload.
 #include "cache/client.hpp"
+#include "files/paths.hpp"
 #include "cache/local.hpp"
 #include "cache/remote.hpp"
 #include "cache/testserver.hpp"
@@ -39,7 +40,7 @@ namespace {
 // Paths are strings (ADR-0021): b below a, as filepath::Join joins them.
 template <typename... S>
 std::string join(const S&... parts) {
-    return gopp::filepath::Join(std::string_view(parts)...).str();
+    return jolt::paths::Join(std::string_view(parts)...).str();
 }
 
 [[maybe_unused]] std::string readFile(const std::string& p) {
@@ -48,7 +49,7 @@ std::string join(const S&... parts) {
 }
 
 [[maybe_unused]] void writeFile(const std::string& p, std::string_view content) {
-    (void)gopp::os::MkdirAll(gopp::filepath::Dir(p), 0777);
+    (void)gopp::os::MkdirAll(jolt::paths::Dir(p), 0777);
     (void)gopp::os::WriteFile(p, content, 0666);
 }
 
@@ -68,7 +69,7 @@ std::string join(const S&... parts) {
     auto [fi, err] = gopp::os::Lstat(p);
     return !err && (fi->Mode() & gopp::os::ModeSymlink);
 }
-[[maybe_unused]] std::string readLink(const std::string& p) { return gopp::os::Readlink(p).first.str(); }
+[[maybe_unused]] std::string readLink(const std::string& p) { return jolt::paths::Readlink(p).first.str(); }
 // A directory with no entries.
 [[maybe_unused]] bool isEmptyDir(const std::string& p) {
     auto [entries, err] = gopp::os::ReadDir(p);

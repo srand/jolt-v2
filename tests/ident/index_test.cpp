@@ -2,6 +2,7 @@
 // shares with recipe discovery, which files it hashes again, its Merkle
 // tree and its section of files outside the workspace.
 #include "dist/tree.hpp"
+#include "files/paths.hpp"
 #include "engine/discover.hpp"
 #include "ident/index.hpp"
 
@@ -20,7 +21,7 @@
 #include <set>
 
 namespace os = gopp::os;
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 using jolt::ident::Digest;
 using jolt::ident::IndexContents;
 using jolt::ident::IndexEntry;

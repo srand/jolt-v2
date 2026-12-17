@@ -1,4 +1,5 @@
 #include "rust/cargo.hpp"
+#include "files/paths.hpp"
 
 #include <gopp/path/filepath.hpp>
 
@@ -9,7 +10,7 @@
 
 namespace jolt::rust {
 
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
 // ---- TOML
 

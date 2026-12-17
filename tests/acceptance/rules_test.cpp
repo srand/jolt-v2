@@ -1023,6 +1023,7 @@ TEST_F(RulesTest, DSL008_UseOfANameThatIsntAResultInAUseBlockIsAnError) {
 }
 
 TEST_F(RulesTest, DSL015_HostProgramsAreUsedByName) {
+    JOLT_SKIP_LINUX_WORKSPACE();  // a host directory of Linux (/usr/lib/python3.12)
     write("build/rules/hosts.rules", R"(host python3 {
   switch config.os {
     case "linux" { dirs = ["/usr/lib/python3.12"] }

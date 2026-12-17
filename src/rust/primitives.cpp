@@ -1,4 +1,5 @@
 #include "rust/primitives.hpp"
+#include "files/paths.hpp"
 
 #include "golang/primitives.hpp"
 #include "rust/cargo.hpp"
@@ -12,7 +13,7 @@
 
 namespace jolt::rust {
 
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 using cxx::Command;
 using cxx::Context;
 using cxx::FieldDecl;

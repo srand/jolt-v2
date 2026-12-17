@@ -1,6 +1,7 @@
 // Unit tests of the primitive go.modules (GO-003): go.mod and go.sum, the
 // h1: hashes, the module cache's layout and the proxy.
 #include "golang/modules.hpp"
+#include "files/paths.hpp"
 
 #include <gopp/archive/zip.hpp>
 #include <gopp/io.hpp>
@@ -11,7 +12,7 @@
 
 
 using namespace jolt::golang;
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 namespace gos = gopp::os;
 
 namespace {

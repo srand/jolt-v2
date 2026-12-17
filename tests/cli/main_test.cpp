@@ -5,6 +5,9 @@
 
 #include <gopp/bytes.hpp>
 #include <gopp/os.hpp>
+#if defined(_WIN32)
+#include <gopp/sys/windows.hpp>
+#endif
 
 #include <gtest/gtest.h>
 
@@ -120,12 +123,35 @@ TEST(CLI, ENGINE005_S23_AJobserverPathThatIsntAFifoOrCharacterDeviceIsAUsageErro
         EXPECT_NE(r.err.find(std::string("\"") + path + "\""), std::string::npos) << r.err;
         EXPECT_EQ(r.err.find("no jolt.workspace"), std::string::npos) << "the error comes before the build starts: " << r.err;
     }
+#if !defined(_WIN32)
     // A character device is accepted: the build itself then fails before it
-    // starts, for want of a workspace.
+    // starts, for want of a workspace. (On Windows only a semaphore is, S31.)
     auto r = run({"build", "--jobserver", "/dev/null", "app"});
     EXPECT_EQ(r.code, 2);
     EXPECT_NE(r.err.find("no jolt.workspace"), std::string::npos) << r.err;
+#endif
     EXPECT_NE(run({"build", "--help"}).out.find("--jobserver"), std::string::npos);
+}
+
+TEST(CLI, ENGINE005_S31_OnWindowsAJobserverNameNoSemaphoreHasIsAUsageError) {
+#if !defined(_WIN32)
+    GTEST_SKIP() << "Windows only: make's jobserver there is a named semaphore";
+#else
+    const std::string name = "jolt_test_nosuch_" + std::to_string(gopp::os::Getpid());
+    auto r = run({"build", "--jobserver", name, "app"});
+    EXPECT_EQ(r.code, 2);
+    EXPECT_NE(r.err.find("--jobserver"), std::string::npos) << r.err;
+    EXPECT_NE(r.err.find("\"" + name + "\""), std::string::npos) << r.err;
+    EXPECT_EQ(r.err.find("no jolt.workspace"), std::string::npos) << "the error comes before the build starts: " << r.err;
+    // A semaphore of that name is accepted: the build itself then fails
+    // before it starts, for want of a workspace.
+    auto [h, err] = gopp::windows::CreateSemaphore(nullptr, 1, 4, name);
+    ASSERT_FALSE(err) << err;
+    r = run({"build", "--jobserver", name, "app"});
+    gopp::windows::CloseHandle(h);
+    EXPECT_EQ(r.code, 2);
+    EXPECT_NE(r.err.find("no jolt.workspace"), std::string::npos) << r.err;
+#endif
 }
 
 TEST(CLI, ENGINE007_ForceAndItsShortFormTakeNoValue) {

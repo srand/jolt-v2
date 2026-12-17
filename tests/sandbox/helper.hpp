@@ -151,6 +151,7 @@
 #pragma once
 
 #include "sandbox/sandbox.hpp"
+#include "files/paths.hpp"
 
 #include <gopp/path/filepath.hpp>
 
@@ -250,10 +251,12 @@ std::string WithoutClientWork(const std::string& printed);
 // what the test then asserts about the files catches them.
 
 // filepath.Join as a std::string. It cleans the result, as filepath.Join
-// does: "a/b/../c" is "a/c", and a trailing "/" is dropped.
+// does: "a/b/../c" is "a/c", and a trailing "/" is dropped. Like these
+// below, in Jolt's form: /-separated on Windows too (files/paths.hpp,
+// DSL-002 rule 10).
 template <typename... S>
 std::string Join(const S&... elem) {
-    return std::string(gopp::filepath::Join(std::string_view(elem)...));
+    return std::string(jolt::paths::Join(std::string_view(elem)...));
 }
 // filepath.Dir (the path without its last element, cleaned) and
 // filepath.Base (the last element), as std::string.
@@ -289,6 +292,25 @@ bool IsRegular(std::string_view path);
 // Whether this process may execute path (access(2) with X_OK); on Windows,
 // which has no execute permission, whether it is a regular file.
 bool IsExecutable(const std::string& path);
+// Skips a test whose workspace builds for Linux with g++, as the
+// configuration linux-amd64-gcc or the builtin configuration host there: on
+// Windows, which has no g++ (and under wine, which runs no Linux program),
+// with that reason (docs/windows-port.md). On Linux it does nothing.
+#if defined(_WIN32)
+#define JOLT_SKIP_LINUX_WORKSPACE() \
+    GTEST_SKIP() << "Linux only: the test's workspace builds for Linux with g++, which Windows doesn't have (docs/windows-port.md)"
+#else
+#define JOLT_SKIP_LINUX_WORKSPACE() (void)0
+#endif
+
+// Whether a file has an executable flag Jolt keeps: on Linux its owner
+// execute bit; on Windows no file is executable (IDENT-001 rule 5), so a
+// test expects the flag set only where FilesCanBeExecutable.
+#if defined(_WIN32)
+inline constexpr bool FilesCanBeExecutable = false;
+#else
+inline constexpr bool FilesCanBeExecutable = true;
+#endif
 // Whether path is a symbolic link (os.Lstat).
 bool IsSymlink(std::string_view path);
 // os.Readlink; "" if path isn't a link.

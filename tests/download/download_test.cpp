@@ -1,7 +1,9 @@
 // Unit tests of the primitive http (DOWNLOAD-001): its field checks, its
 // requests against a local HTTPS server, and unpacking.
 #include "download/download.hpp"
+#include "files/paths.hpp"
 #include "download/compressed.hpp"
+#include "sandbox/helper.hpp"
 
 #include <gopp/archive/tar.hpp>
 #include <gopp/archive/zip.hpp>
@@ -20,7 +22,7 @@
 
 using namespace jolt;
 using dsl::Value;
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 namespace gos = gopp::os;
 
 namespace {
@@ -128,7 +130,24 @@ bool isEmpty(const std::string& p) {
     return !err && entries.empty();
 }
 
-std::string readLink(const std::string& p) { return gos::Readlink(p).first.str(); }
+std::string readLink(const std::string& p) { return jolt::paths::Readlink(p).first.str(); }
+
+// What a tree holds, for a failure's message: each entry, its type and a
+// link's target.
+std::string listing(const std::string& root) {
+    std::string out;
+    (void)jolt::paths::WalkDir(root, [&](std::string_view p, const gopp::ptr<gopp::fs::DirEntry>& d, gopp::error err) -> gopp::error {
+        if (err) {
+            out += std::string(p) + ": " + std::string(err.Error().view()) + "\n";
+            return nullptr;
+        }
+        out += std::string(p) + " " + std::string(d->Type().String().view());
+        if (d->Type() & gopp::os::ModeSymlink) out += " -> " + readLink(std::string(p));
+        out += "\n";
+        return nullptr;
+    });
+    return out;
+}
 
 // The fields a task gives rule.http.get, for Check.
 cxx::FieldValues getFields(const std::string& url, const std::string& sha256) {
@@ -516,7 +535,7 @@ TEST_F(HttpPrimitiveTest, S19_ACompressedTarIsUnpacked) {
         ASSERT_FALSE(download::Unpack(checked(f), filepath::Join(dir, name).str(), tree));
         EXPECT_EQ(readFile(filepath::Join(tree, "lib/a.c").str()), "int a;\n");
         EXPECT_EQ(readFile(filepath::Join(tree, "lib/b.c").str()), "int b;\n");
-        EXPECT_TRUE(executable(filepath::Join(tree, "run.sh").str()));
+        EXPECT_EQ(executable(filepath::Join(tree, "run.sh").str()), jolt::testing::FilesCanBeExecutable);
         // Entries lists them, as DSL-024 reads a remote include.
         auto entries = download::Entries(checked(f), filepath::Join(dir, name).str());
         ASSERT_TRUE(std::get_if<std::vector<download::Entry>>(&entries));
@@ -568,12 +587,12 @@ TEST_F(HttpPrimitiveTest, S16_ExecutableBitsSurvive) {
     auto f = getFields("https://files.example/p.tar.gz", hexOf(data));
     f["strip"] = Value::Int(1);
     ASSERT_FALSE(download::Unpack(checked(f), filepath::Join(dir, "p.tar.gz").str(), filepath::Join(dir, "tree").str()));
-    EXPECT_TRUE(executable(filepath::Join(dir, "tree/autogen.sh").str()));
+    EXPECT_EQ(executable(filepath::Join(dir, "tree/autogen.sh").str()), jolt::testing::FilesCanBeExecutable);
     EXPECT_FALSE(executable(filepath::Join(dir, "tree/README.md").str()));
     std::string z = zipOf({{"run.sh", "#!/bin/sh\n", 0755}, {"doc.txt", "d", 0644}});
     (void)gos::WriteFile(filepath::Join(dir, "z.zip").str(), z, 0666);
     ASSERT_FALSE(download::Unpack(checked(getFields("https://files.example/z.zip", hexOf(z))), filepath::Join(dir, "z.zip").str(), filepath::Join(dir, "z").str()));
-    EXPECT_TRUE(executable(filepath::Join(dir, "z/run.sh").str()));
+    EXPECT_EQ(executable(filepath::Join(dir, "z/run.sh").str()), jolt::testing::FilesCanBeExecutable);
     EXPECT_FALSE(executable(filepath::Join(dir, "z/doc.txt").str()));
 }
 
@@ -625,7 +644,7 @@ TEST_F(HttpPrimitiveTest, CACHE004_S08_SymbolicLinksStayLinksAndHardLinksBecomeC
     }
     for (const char* p : {"file-link", "dir-link/f.txt", "chain", "hard"}) EXPECT_EQ(readFile(filepath::Join(dir, "tree", p).str()), "content") << p;
     EXPECT_FALSE(isSymlink(filepath::Join(dir, "tree/hard").str()));
-    EXPECT_TRUE(executable(filepath::Join(dir, "tree/file-link").str()));
+    EXPECT_EQ(executable(filepath::Join(dir, "tree/file-link").str()), jolt::testing::FilesCanBeExecutable);
 }
 
 // An archive's empty directories stay in tree/, empty (CACHE-005), in a
@@ -700,7 +719,7 @@ TEST_F(HttpPrimitiveTest, CACHE004_S11_ARewrittenLinkThatNamesNothingFails) {
     auto f = getFields("https://files.example/p.tar", hexOf(data));
     f["strip"] = Value::Int(1);
     auto e = download::Unpack(checked(f), filepath::Join(dir, "p.tar").str(), filepath::Join(dir, "tree").str());
-    ASSERT_TRUE(e);
+    ASSERT_TRUE(e) << listing(filepath::Join(dir, "tree").str());
     EXPECT_NE(e->find("\"l\""), std::string::npos) << *e;
     EXPECT_NE(e->find("names nothing"), std::string::npos) << *e;
 }
@@ -719,7 +738,7 @@ TEST_F(HttpPrimitiveTest, ALinkToNothingInTheArchiveFails) {
     std::string data = tarOf({{"l", "", 0777, gopp::tar::TypeSymlink, "missing"}}, false);
     (void)gos::WriteFile(filepath::Join(dir, "p.tar").str(), data, 0666);
     auto e = download::Unpack(checked(getFields("https://files.example/p.tar", hexOf(data))), filepath::Join(dir, "p.tar").str(), filepath::Join(dir, "tree").str());
-    ASSERT_TRUE(e);
+    ASSERT_TRUE(e) << listing(filepath::Join(dir, "tree").str());
     EXPECT_NE(e->find("\"l\""), std::string::npos) << *e;
 }
 

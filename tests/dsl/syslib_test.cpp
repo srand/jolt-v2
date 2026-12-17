@@ -1,6 +1,7 @@
 // System library definitions in *.rules files (DSL-018), and how a library
 // name finds the file the toolchain's linker would use.
 #include "dsl/parser.hpp"
+#include "files/paths.hpp"
 #include "dsl/rules.hpp"
 #include "ident/fingerprint.hpp"
 
@@ -14,7 +15,7 @@
 #include <variant>
 
 using namespace jolt::dsl;
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 namespace gos = gopp::os;
 
 namespace {

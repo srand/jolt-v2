@@ -1,6 +1,7 @@
 // The client's side of SEC-001: the token of JOLT_TOKEN or the token file,
 // jolt login, and the TLS configuration of a client.
 #include "cli/main.hpp"
+#include "files/paths.hpp"
 #include "cli/token.hpp"
 #include "sec/client.hpp"
 #include "sec/testcert.hpp"
@@ -15,7 +16,7 @@
 #include <sstream>
 
 namespace os = gopp::os;
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 using jolt::sec::LoadToken;
 using jolt::sec::TokenError;
 using jolt::sec::TokenSource;
@@ -101,6 +102,13 @@ TEST_F(SecClientTest, SEC001_S10_NoJoltTokenAndNoTokenFileIsNoToken) {
 }
 
 TEST_F(SecClientTest, SEC001_TheTokenFileIsInXdgConfigHomeOrTheHomeDirectory) {
+#if defined(_WIN32)
+    // %APPDATA%\jolt\token, in Jolt's form (DSL-002 rule 10).
+    auto [appdata, hasAppdata] = os::LookupEnv("APPDATA");
+    ASSERT_TRUE(hasAppdata);
+    EXPECT_EQ(jolt::sec::TokenFilePath(), filepath::FromOS(appdata.view()).str() + "/jolt/token");
+    return;
+#endif
     auto [saved, oldXdg] = os::LookupEnv("XDG_CONFIG_HOME");
     ASSERT_FALSE(os::Setenv("XDG_CONFIG_HOME", dir + "/xdg"));
     EXPECT_EQ(jolt::sec::TokenFilePath(), dir + "/xdg/jolt/token");

@@ -1,4 +1,5 @@
 #include "dist/nix_paths.hpp"
+#include "files/paths.hpp"
 
 #include "dist/nix_store.hpp"
 #include "dist/wire.hpp"
@@ -26,7 +27,7 @@
 namespace jolt::dist {
 
 namespace os = gopp::os;
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
 namespace {
 

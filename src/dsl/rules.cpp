@@ -1,4 +1,5 @@
 #include "dsl/rules.hpp"
+#include "files/paths.hpp"
 
 #include "autotools/autotools.hpp"
 #include "cmake/native.hpp"
@@ -38,7 +39,7 @@
 
 namespace jolt::dsl {
 
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 namespace gos = gopp::os;
 
 namespace {
@@ -309,9 +310,9 @@ std::variant<RuleFile, Error> CollectRules(std::shared_ptr<const File> f) {
                 // written there (PYTHON-001 rule 3, PERL-001 rule 4,
                 // DSL-002), and inside the workspace.
                 if (key == "packages" || key == "modules") {
-                    std::string dir = gopp::filepath::Dir(f->path).str();
-                    std::string p = gopp::filepath::IsAbs(value) ? value : gopp::filepath::Clean(gopp::filepath::Join(dir, value)).str();
-                    if (gopp::filepath::IsAbs(p) || p == ".." || p.starts_with("../")) {
+                    std::string dir = filepath::Dir(f->path).str();
+                    std::string p = filepath::IsAbs(value) ? value : filepath::Clean(filepath::Join(dir, value)).str();
+                    if (filepath::IsAbs(p) || p == ".." || p.starts_with("../")) {
                         return Error{f->path, st.value->pos,
                                      std::format("the {} file \"{}\" of the toolchain \"{}\" lies outside the workspace", key, value, d.name)};
                     }

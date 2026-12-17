@@ -1,4 +1,5 @@
 #include "files/files.hpp"
+#include "files/paths.hpp"
 
 #include "cache/links.hpp"
 #include "cache/local.hpp"
@@ -20,7 +21,7 @@
 
 namespace jolt::files {
 
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 namespace gos = gopp::os;
 using cxx::FieldDecl;
 using dsl::Value;
@@ -211,7 +212,7 @@ std::variant<std::vector<Item>, std::string> ListDirectory(const std::string& di
         i.path = r;
         i.from = p;
         if (t & gos::ModeSymlink) {
-            auto [target, lerr] = gos::Readlink(p);
+            auto [target, lerr] = filepath::Readlink(p);
             if (lerr) return lerr;
             i.kind = Item::Kind::link;
             i.target = target.str();

@@ -248,6 +248,7 @@ protected:
 // ---- FILES-001
 
 TEST_F(FilesTest, FILES001_S01_ATreeIsAssembledFromAProgramAFileAndADirectory) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     needSandbox();
     auto r = run({"app.release"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
@@ -273,6 +274,7 @@ TEST_F(FilesTest, FILES001_S01_ATreeIsAssembledFromAProgramAFileAndADirectory) {
 }
 
 TEST_F(FilesTest, FILES001_S02_AnAssignedTreeIsReadAsAResultAndPublishesNoTreeArtifact) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     needSandbox();
     background1({{"bin/app", "app.bin.program"}, {"etc/app.conf", "\"app.conf\""}, {"share/doc", "\"docs\""}}, "[app]", "  t = use rule.tree {",
                 "  use rule.archive { dir = t.dir }\n");
@@ -313,6 +315,7 @@ TEST_F(FilesTest, FILES001_S04_TwoWorkspaceSourcesAtOnePathAreAnEvaluationError)
 }
 
 TEST_F(FilesTest, FILES001_S05_AConflictWithADependencysDirectoryFailsTheTreeJob) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     needSandbox();
     write("sdk/jolt.build", "task sdk {\n  use rule.mk.sdk\n}\n");
     background1({{"bin/app", "app.bin.program"},
@@ -351,6 +354,7 @@ TEST_F(FilesTest, FILES001_S07_ADestinationThatIsntARelativePathIsAnEvaluationEr
 }
 
 TEST_F(FilesTest, FILES001_S08_LinksAreKeptAndOneLeadingOutsideTheTreeFails) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     needSandbox();
     ASSERT_TRUE(Symlink("LICENSE", Join(ws, "release/docs/COPYING")));
     auto r = run({"app.release"});
@@ -402,6 +406,7 @@ TEST_F(FilesTest, FILES001_S11_TwoUnassignedUsesOfRuleTreeAreAnEvaluationError) 
 }
 
 TEST_F(FilesTest, FILES001_S12_EmptyDirectoriesOfAWorkspaceDirectoryArentPlaced) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     needSandbox();
     MkdirAll(Join(ws, "release/docs/drafts"));
     auto r = run({"app.release"});
@@ -424,6 +429,7 @@ TEST_F(FilesTest, FILES001_AnEmptyTreeAndATreeArtifactReadByAnotherTask) {
 // ---- FILES-002
 
 TEST_F(FilesTest, FILES002_S01_ATreeResultIsPackedAsATarGzWithFixedMetadataInPathOrder) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     needSandbox();
     background2();
     auto r = run({"app.release"});
@@ -467,6 +473,7 @@ TEST_F(FilesTest, FILES002_S02_TheSameTreeGivesAByteIdenticalArchiveInAnotherWor
 }
 
 TEST_F(FilesTest, FILES002_S03_AZipKeepsSymbolicLinksAndEmptyDirectories) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     needSandbox();
     write("rootfs/jolt.build", "task rootfs.src {\n  use rule.mk.rootfs\n}\n\ntask rootfs {\n  requires = [rootfs.src]\n  use rule.tree {\n"
                                "    files = { \".\" = rootfs.src.download.dir }\n  }\n}\n\ntask rootfs.zip {\n  requires = [rootfs]\n  use rule.archive {\n"
@@ -495,6 +502,7 @@ TEST_F(FilesTest, FILES002_S03_AZipKeepsSymbolicLinksAndEmptyDirectories) {
 }
 
 TEST_F(FilesTest, FILES002_S04_ATarZstArchiveIsCompressedWithZstd) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     needSandbox();
     background2("  use rule.archive {\n    dir    = t.dir\n    format = \"tar.zst\"\n  }");
     auto r = run({"app.release"});
@@ -512,6 +520,7 @@ TEST_F(FilesTest, FILES002_S04_ATarZstArchiveIsCompressedWithZstd) {
 }
 
 TEST_F(FilesTest, FILES002_S05_UnpackingTheArchiveGivesBackTheTree) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     needSandbox();
     background2();
     auto r = run({"app.release"});

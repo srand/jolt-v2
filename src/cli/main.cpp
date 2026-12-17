@@ -9,6 +9,7 @@
 #include "cli/token.hpp"
 #include "cli/worker.hpp"
 #include "engine/cpus.hpp"
+#include "files/paths.hpp"
 #include "engine/session.hpp"
 #include "lsp/server.hpp"
 #include "sec/client.hpp"
@@ -159,12 +160,15 @@ std::variant<std::optional<std::pair<engine::BuildMode, std::string>>, std::stri
 
 }  // namespace
 
-int Main(std::vector<std::string> args, const std::string& cwd, io::Writer& out, io::Writer& err, std::size_t terminal_columns, bool exits_after,
+int Main(std::vector<std::string> args, const std::string& wd, io::Writer& out, io::Writer& err, std::size_t terminal_columns, bool exits_after,
          std::function<std::size_t()> terminal_width, bool err_terminal, std::size_t terminal_rows,
          std::function<std::size_t()> terminal_height) {
     // A command records its exit code and returns no error, so that cobra
     // reports only mistakes on the command line (ADR-0011).
     int code = 0;
+    // The working directory as Jolt's paths are written: /-separated on
+    // every OS (DSL-002 rule 10).
+    const std::string cwd = paths::FromOS(wd).str();
     // Standard input, for the commands that read a line from it.
     ReaderBuf inBuf(os::Stdin);
     std::istream in(&inBuf);
@@ -228,8 +232,9 @@ int Main(std::vector<std::string> args, const std::string& cwd, io::Writer& out,
             bo.jobs = static_cast<int>(std::min<isize>(jobs, 1 << 20));
         }
         if (jobserver_given) {
-            // A FIFO or a character device; a usage error naming the
-            // option and the path otherwise (ENGINE-005, ENGINE-003).
+            // A FIFO or a character device (a named semaphore on
+            // Windows); a usage error naming the option and the path
+            // otherwise (ENGINE-005 rules 12, 23, ENGINE-003).
             std::string p(jobserver);
             if (auto why = engine::NotAJobserver(p)) {
                 gopp::fmt::Println(err, "--jobserver: {}", *why);
@@ -292,7 +297,7 @@ int Main(std::vector<std::string> args, const std::string& cwd, io::Writer& out,
     modeFlag("mode-r", "r", {'r', BuildMode::remote, "-r"}, "-r, -rr");
     build->Flags()->IntVar(&priority, "priority", 0, "the priority of a --remote build, from -10 to 10");
     build->Flags()->IntVarP(&jobs, "jobs", "j", 0, "use at most this many CPUs for the jobs that run on this machine");
-    build->Flags()->StringVar(&jobserver, "jobserver", "", "take job slots from this jobserver, a FIFO or character device, as make does");
+    build->Flags()->StringVar(&jobserver, "jobserver", "", "take job slots from this jobserver, a FIFO or character device (on Windows, a semaphore's name), as make does");
     build->Flags()->StringArrayVarP(&defaultValues, "default", "d", {}, defaultUsage);
     root->AddCommand(build);
 

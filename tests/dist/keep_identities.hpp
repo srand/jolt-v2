@@ -7,6 +7,7 @@
 #pragma once
 
 #include "cli/worker.hpp"
+#include "files/paths.hpp"
 #include "dist/worker_config.hpp"
 #include "dist/worker_toolchains.hpp"
 
@@ -28,7 +29,7 @@ inline void KeepWorkerToolchainIdentities(const cli::WorkerCliOptions& o) {
     if (!std::holds_alternative<dist::WorkerFileConfig>(loaded)) return;
     const auto& c = std::get<dist::WorkerFileConfig>(loaded);
     std::optional<std::string> dir = c.cache_dir;
-    if (o.cache_dir) dir = gopp::filepath::Abs(*o.cache_dir).first.str();
+    if (o.cache_dir) dir = jolt::paths::Abs(*o.cache_dir).first.str();
     if (!dir) return;
     std::string path = o.path ? *o.path : gopp::os::Getenv("PATH").str();
     for (const auto& t : c.toolchains ? *c.toolchains : dist::DetectToolchains(path)) (void)dist::IdentifyToolchain(t, *dir, path);

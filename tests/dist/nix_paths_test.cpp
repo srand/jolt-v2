@@ -11,6 +11,7 @@
 // real SystemNixStore import or build it again. They need a Nix daemon
 // that trusts the user, and are skipped without one.
 #include "cache/client.hpp"
+#include "files/paths.hpp"
 #include "cache/testserver.hpp"
 #include "dist/nix_paths.hpp"
 #include "dist/nix_store.hpp"
@@ -34,7 +35,7 @@
 
 using namespace jolt::dist;
 namespace os = gopp::os;
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 namespace certs = jolt::testing::certs;
 using jolt::sec::Role;
 

@@ -129,12 +129,14 @@ config linux-amd64-gcc {
 }  // namespace
 
 TEST_F(CxxTest, CXX004_AStaticLibraryAndAnExecutableBuildAndRun) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     auto r = run({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_EQ(runProgram(Join(ws, ".jolt", "out", "linux-amd64-gcc", "app", "bin", "app")), "hello, world\n");
 }
 
 TEST_F(CxxTest, CXX004_S03_ObjectsOfSameNamedSourcesDontCollide) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     auto r = run({"lib"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     std::vector<std::string> objects;

@@ -1,4 +1,5 @@
 #include "lsp/server.hpp"
+#include "files/paths.hpp"
 
 #include "dsl/format.hpp"
 #include "dsl/parser.hpp"
@@ -18,7 +19,7 @@
 namespace jolt::lsp {
 
 namespace json = gopp::json;
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 namespace os = gopp::os;
 using json::Value;
 
@@ -36,6 +37,10 @@ std::string pathOf(const std::string& uri) {
             out += p[k];
         }
     }
+#if defined(_WIN32)
+    // file:///C:/ws/a.build names C:/ws/a.build (DSL-002 rule 10).
+    if (out.size() >= 3 && out[0] == '/' && std::isalpha(static_cast<unsigned char>(out[1])) && out[2] == ':') out.erase(0, 1);
+#endif
     return out;
 }
 
@@ -167,7 +172,13 @@ std::string paramsText(const engine::Symbol& y) {
 
 Value markdown(const std::string& text) { return Value(Value::object{{"kind", "markdown"}, {"value", gopp::string(text)}}); }
 
-std::string fileUri(const std::string& p) { return "file://" + p; }
+// file:// and the path; on Windows file:///C:/ws/a.build (RFC 8089).
+std::string fileUri(const std::string& p) {
+#if defined(_WIN32)
+    if (!p.starts_with('/')) return "file:///" + p;
+#endif
+    return "file://" + p;
+}
 
 Value location(const std::string& root, const engine::Symbol& y) {
     return Value(Value::object{{"uri", gopp::string(fileUri(filepath::Join(root, y.file).str()))}, {"range", range(y.line, y.col, y.line, y.col)}});

@@ -2,6 +2,7 @@
 // files with pkg-config's semantics for variables, Requires, version
 // comparison and --static, and its command line.
 #include "pkgconfig/pkgconfig.hpp"
+#include "files/paths.hpp"
 
 #include <gtest/gtest.h>
 
@@ -12,7 +13,7 @@
 #include <vector>
 
 using namespace jolt::pkgconfig;
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 namespace gos = gopp::os;
 
 namespace {

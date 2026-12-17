@@ -1,4 +1,5 @@
 #include "patch/patch.hpp"
+#include "files/paths.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -15,7 +16,7 @@
 
 namespace jolt::patch {
 
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 namespace gos = gopp::os;
 using cxx::FieldDecl;
 using dsl::Value;
@@ -505,7 +506,7 @@ std::variant<std::string, std::string> place(const std::string& tree, const std:
         auto [fi, serr] = gos::Lstat(here);
         if (!serr && (fi->Mode() & gos::ModeSymlink)) {
             if (++links > 40) return fail(std::format("\"{}\" leads through too many symbolic links", rel));
-            auto [target, rerr] = gos::Readlink(here);
+            auto [target, rerr] = filepath::Readlink(here);
             if (rerr) return fail(std::format("the symbolic link \"{}\" can't be read: {}", shown(cur, p), errorText(rerr)));
             std::string t = target.str();
             if (filepath::IsAbs(t) || t.starts_with('/') || t.starts_with('\\')) {

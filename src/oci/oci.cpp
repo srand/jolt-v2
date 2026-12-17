@@ -1,4 +1,5 @@
 #include "oci/oci.hpp"
+#include "files/paths.hpp"
 
 #include "oci/build.hpp"
 #include "oci/layout.hpp"
@@ -34,7 +35,7 @@
 
 namespace jolt::oci {
 
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 namespace gos = gopp::os;
 namespace json = gopp::json;
 using cxx::FieldDecl;

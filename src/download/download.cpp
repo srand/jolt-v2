@@ -1,4 +1,5 @@
 #include "download/download.hpp"
+#include "files/paths.hpp"
 
 #include "cache/links.hpp"
 
@@ -32,7 +33,7 @@
 
 namespace jolt::download {
 
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 namespace gos = gopp::os;
 using cxx::FieldDecl;
 using dsl::Value;
@@ -542,7 +543,7 @@ private:
             cache::FileEntry e;
             e.path = filepath::Rel(dir_, p).first.str();
             e.directory = empty;
-            if (link) e.link_target = gos::Readlink(p).first.str();
+            if (link) e.link_target = filepath::Readlink(p).first.str();
             entries.push_back(std::move(e));
             return nullptr;
         });

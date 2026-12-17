@@ -5,6 +5,7 @@
 #include "engine/machine.hpp"
 #include "files/acl.hpp"
 #include "files/acl_helper.hpp"
+#include "files/paths.hpp"
 
 #include <gopp/os.hpp>
 #include <gopp/os/exec.hpp>
@@ -17,7 +18,7 @@
 
 using namespace jolt::engine;
 namespace os = gopp::os;
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
 namespace {
 
@@ -44,11 +45,27 @@ protected:
     std::variant<MachineFile, std::string> load(const std::string& text) { return LoadMachineFile(write("machine.conf", text)); }
 };
 
+// caps as this OS's machines offer them: on Windows never kvm nor a
+// device (SANDBOX-006 rule 7).
+std::vector<std::string> onThisOs(std::vector<std::string> caps) {
+#if defined(_WIN32)
+    std::erase_if(caps, [](const std::string& c) { return c == "kvm" || c.starts_with("device."); });
+#endif
+    return caps;
+}
+
 }  // namespace
 
 // ---- the machine file (SANDBOX-006, SANDBOX-007)
 
 TEST(SANDBOX006, TheMachineFileIsInXdgConfigHome) {
+#if defined(_WIN32)
+    // %APPDATA%\jolt\machine.conf, in Jolt's form (DSL-002 rule 10).
+    auto [appdata, ok] = os::LookupEnv("APPDATA");
+    ASSERT_TRUE(ok);
+    EXPECT_EQ(DefaultMachineFile(), filepath::FromOS(appdata.view()).str() + "/jolt/machine.conf");
+    return;
+#endif
     auto [saved, old] = os::LookupEnv("XDG_CONFIG_HOME");
     os::Setenv("XDG_CONFIG_HOME", "/x/config");
     EXPECT_EQ(DefaultMachineFile(), "/x/config/jolt/machine.conf");
@@ -68,6 +85,9 @@ TEST_F(MachineTest, SANDBOX006_AMissingMachineFileSetsNothing) {
 }
 
 TEST_F(MachineTest, SANDBOX006_TheMachineBlockSetsCpusDevicesAndTheSecretsDirectory) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Linux only: Windows machines offer no devices (SANDBOX-006 rule 7, S06)";
+#endif
     auto r = load("machine {\n  cpus = 2\n  devices {\n    board1 = \"/dev/ttyUSB0\"\n    board2 = \"/dev/ttyUSB1\"\n  }\n  secrets_dir = \"secrets\"\n}\n");
     ASSERT_TRUE(std::holds_alternative<MachineFile>(r)) << std::get<std::string>(r);
     const auto& m = std::get<MachineFile>(r);
@@ -80,6 +100,9 @@ TEST_F(MachineTest, SANDBOX006_TheMachineBlockSetsCpusDevicesAndTheSecretsDirect
 }
 
 TEST_F(MachineTest, SANDBOX006_TheBackgroundsOneLineFileDeclaresTheDevice) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Linux only: Windows machines offer no devices (SANDBOX-006 rule 7, S06)";
+#endif
     auto r = load("machine { devices { board1 = \"/dev/ttyUSB0\" } }\n");
     ASSERT_TRUE(std::holds_alternative<MachineFile>(r)) << std::get<std::string>(r);
     EXPECT_EQ(std::get<MachineFile>(r).devices.at("board1"), "/dev/ttyUSB0");
@@ -111,9 +134,32 @@ TEST_F(MachineTest, SANDBOX006_AnUnknownSettingIsAnError) {
 }
 
 TEST_F(MachineTest, SANDBOX006_ADeviceDeclaredTwiceIsAnError) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Linux only: Windows machines offer no devices (SANDBOX-006 rule 7, S06)";
+#endif
     auto r = load("machine {\n  devices {\n    b = \"/dev/a\"\n    b = \"/dev/b\"\n  }\n}\n");
     ASSERT_TRUE(std::holds_alternative<std::string>(r));
     EXPECT_NE(std::get<std::string>(r).find("machine.conf:4:"), std::string::npos) << std::get<std::string>(r);
+}
+
+TEST_F(MachineTest, SANDBOX006_S06_OnWindowsADevicesBlockInTheMachineFileIsAnError) {
+#if !defined(_WIN32)
+    GTEST_SKIP() << "Windows only: Linux machines offer devices";
+#else
+    // The Scenario's file, with the devices block on line 3, and the
+    // one-line form; the cpus and secrets_dir settings alone are fine.
+    auto r = load("machine {\n  cpus = 2\n  devices { probe = \"COM3\" }\n}\n");
+    ASSERT_TRUE(std::holds_alternative<std::string>(r));
+    std::string e = std::get<std::string>(r);
+    EXPECT_NE(e.find(at("machine.conf") + ":3:"), std::string::npos) << e;
+    EXPECT_NE(e.find("Windows machines offer no devices"), std::string::npos) << e;
+    r = load("machine { devices { board1 = \"COM4\" } }\n");
+    ASSERT_TRUE(std::holds_alternative<std::string>(r));
+    EXPECT_NE(std::get<std::string>(r).find("machine.conf:1:"), std::string::npos) << std::get<std::string>(r);
+    r = load("machine {\n  cpus = 2\n  secrets_dir = \"secrets\"\n}\n");
+    ASSERT_TRUE(std::holds_alternative<MachineFile>(r)) << std::get<std::string>(r);
+    EXPECT_EQ(std::get<MachineFile>(r).secrets_dir, filepath::Join(filepath::Abs(dir).first, "secrets").str());
+#endif
 }
 
 // ---- kvm (SANDBOX-005)
@@ -123,6 +169,11 @@ TEST_F(MachineTest, SANDBOX005_AMachineOffersKvmOnlyIfItsDeviceIsReadableAndWrit
     m.kvm = at("no-kvm");
     EXPECT_FALSE(OffersKvm(m));
     m.kvm = write("kvm", "", 0600);
+#if defined(_WIN32)
+    // Windows has no /dev/kvm: never offered (SANDBOX-006 rule 7).
+    EXPECT_FALSE(OffersKvm(m));
+    return;
+#endif
     EXPECT_TRUE(OffersKvm(m));
     if (os::Geteuid() != 0) {
         os::Chmod(m.kvm, 0400);
@@ -251,7 +302,7 @@ TEST_F(MachineTest, DIST002_AWorkerOffersKvmItsDevicesAndTheNamesOfItsSecretsSor
     auto caps = OfferedCaps(m);
     ASSERT_TRUE(std::holds_alternative<std::vector<std::string>>(caps)) << std::get<std::string>(caps);
     EXPECT_EQ(std::get<std::vector<std::string>>(caps),
-              (std::vector<std::string>{"device.board1", "kvm", "secret.release_token", "secret.signing_key"}));
+              onThisOs({"device.board1", "kvm", "secret.release_token", "secret.signing_key"}));
 }
 
 TEST_F(MachineTest, DIST002_AMachineWithNothingOffersNothing) {
@@ -300,19 +351,20 @@ TEST_F(MachineTest, DIST002_S14_ACapsWatchNoticesWhenTheCapabilitiesChange) {
     auto first = OfferedCaps(m);
     ASSERT_TRUE(std::holds_alternative<std::vector<std::string>>(first));
     CapsWatch w(m, std::get<std::vector<std::string>>(first));
-    using L = std::vector<std::string>;
-    EXPECT_EQ(w.Caps(), (L{"kvm", "secret.deploy", "secret.signing_key"}));
+    using L [[maybe_unused]] = std::vector<std::string>;
+    EXPECT_EQ(w.Caps(), onThisOs({"kvm", "secret.deploy", "secret.signing_key"}));
     // Nothing changed.
     EXPECT_FALSE(w.Check());
     // A secret removed from the directory.
     os::Remove(at("secrets/deploy"));
     EXPECT_TRUE(w.Check());
-    EXPECT_EQ(w.Caps(), (L{"kvm", "secret.signing_key"}));
+    EXPECT_EQ(w.Caps(), onThisOs({"kvm", "secret.signing_key"}));
     EXPECT_FALSE(w.Check());
     // A secret added to it.
     write("secrets/release", "r");
     EXPECT_TRUE(w.Check());
-    EXPECT_EQ(w.Caps(), (L{"kvm", "secret.release", "secret.signing_key"}));
+    EXPECT_EQ(w.Caps(), onThisOs({"kvm", "secret.release", "secret.signing_key"}));
+#if !defined(_WIN32)
     // The KVM device disappears, and appears again.
     os::Remove(at("kvm"));
     EXPECT_TRUE(w.Check());
@@ -320,6 +372,7 @@ TEST_F(MachineTest, DIST002_S14_ACapsWatchNoticesWhenTheCapabilitiesChange) {
     write("kvm", "", 0600);
     EXPECT_TRUE(w.Check());
     EXPECT_EQ(w.Caps(), (L{"kvm", "secret.release", "secret.signing_key"}));
+#endif
     // A file that isn't a secret's name changes nothing.
     write("secrets/Not-A-Name", "x");
     EXPECT_FALSE(w.Check());

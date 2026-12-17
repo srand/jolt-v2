@@ -1,4 +1,5 @@
 #include "cli/cache.hpp"
+#include "files/paths.hpp"
 
 #include "cache/server.hpp"
 #include "cache/server_config.hpp"
@@ -19,6 +20,7 @@
 namespace jolt::cli {
 
 using namespace gopp;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
 namespace {
 

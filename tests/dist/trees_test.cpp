@@ -2,6 +2,7 @@
 // on a worker (DIST-003), with an in-memory store in place of the shared
 // cache's.
 #include "cache/local.hpp"
+#include "files/paths.hpp"
 #include "dist/push.hpp"
 #include "dist/stage.hpp"
 #include "dist/tree.hpp"
@@ -17,14 +18,14 @@
 
 using namespace jolt::dist;
 namespace os = gopp::os;
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
 namespace {
 
 void mkdirAll(std::string_view p) { os::MkdirAll(p, 0777); }
 void writeFile(std::string_view p, std::string_view text) { os::WriteFile(p, text, 0666); }
 std::string readFile(std::string_view p) { return std::string(gopp::asStringView(os::ReadFile(p).first)); }
-std::string linkTarget(std::string_view p) { return os::Readlink(p).first.str(); }
+std::string linkTarget(std::string_view p) { return jolt::paths::Readlink(p).first.str(); }
 bool isDir(std::string_view p) {
     auto [fi, err] = os::Stat(p);
     return !err && fi->IsDir();

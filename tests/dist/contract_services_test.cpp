@@ -13,6 +13,7 @@
 //   messages (DIST-003).
 // Each test names the part of the contract it checks.
 #include "cache/client.hpp"
+#include "files/paths.hpp"
 #include "cache/testserver.hpp"
 #include "dist/client.hpp"
 #include "dist/push.hpp"
@@ -55,7 +56,7 @@ using gopp::make_chan;
 using gopp::make_ptr;
 using gopp::ptr;
 namespace os = gopp::os;
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 namespace grpc = gopp::grpc;
 namespace codes = gopp::grpc::codes;
 namespace context = gopp::context;
@@ -753,7 +754,11 @@ TEST(ContractDIST002, TheWorkerRegistersWithEveryFieldAndHeartbeatsWithinTheInte
     const pb::RegisterWorker& r = *events[0].event.Register;
     EXPECT_EQ(std::string(r.WorkerId.view()), "contract-w");
     ASSERT_TRUE(r.Platform);
-    EXPECT_EQ(std::string(r.Platform->Os.view()), "linux");  // linux, macos or windows
+#if defined(_WIN32)
+    EXPECT_EQ(std::string(r.Platform->Os.view()), "windows");  // linux, macos or windows
+#else
+    EXPECT_EQ(std::string(r.Platform->Os.view()), "linux");
+#endif
     std::string arch(r.Platform->Arch.view());
     EXPECT_TRUE(arch == "amd64" || arch == "arm64") << arch;
     EXPECT_EQ(r.LogicalCpus, static_cast<std::uint32_t>(jolt::engine::LogicalCpus()));

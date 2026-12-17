@@ -1,6 +1,7 @@
 // Tests of evaluation (DSL-002: types and paths; DSL-003: no hidden inputs,
 // built-in operations and glob). Scenario tests are named after the IDs.
 #include "dsl/eval.hpp"
+#include "files/paths.hpp"
 
 #include "dsl/parser.hpp"
 
@@ -13,7 +14,7 @@
 #include <string>
 
 using namespace jolt::dsl;
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 namespace gos = gopp::os;
 
 namespace {

@@ -1,6 +1,7 @@
 // Tests of the machine-wide CPU limit (ENGINE-005) and of the CPUs a job
 // sees (SANDBOX-002).
 #include "engine/cpus.hpp"
+#include "files/paths.hpp"
 #include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
 
@@ -19,6 +20,9 @@
 #include <gopp/sys/unix.hpp>
 #endif
 #include <gopp/syscall.hpp>
+#if defined(_WIN32)
+#include <gopp/sys/windows.hpp>
+#endif
 #include <gopp/term.hpp>
 #include <gopp/time.hpp>
 #include <gtest/gtest.h>
@@ -30,7 +34,7 @@
 
 using namespace jolt::engine;
 namespace os = gopp::os;
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 #if !defined(_WIN32)
 namespace unix = gopp::unix;
 #endif
@@ -474,21 +478,23 @@ TEST_F(CpusTest, ENGINE005_S20_ACharacterDeviceServesAsTheJobserver) {
 }
 
 TEST(ENGINE005, MakeflagsNamesTheJobserver) {
-    auto m = ParseMakeflags("w -j4 --jobserver-auth=fifo:/tmp/js -- X=1");
+    // Linux's MAKEFLAGS, a FIFO's path (on every OS: the parsing is the
+    // same code; Windows's is S31's).
+    auto m = ParseMakeflags(std::string("w -j4 --jobserver-auth=fifo:/tmp/js -- X=1"), false);
     ASSERT_TRUE(m.path);
     EXPECT_EQ(*m.path, "/tmp/js");
     EXPECT_FALSE(m.warning);
     // The last one counts, as for make.
-    m = ParseMakeflags("--jobserver-auth=fifo:/tmp/a --jobserver-auth=fifo:/tmp/b");
+    m = ParseMakeflags(std::string("--jobserver-auth=fifo:/tmp/a --jobserver-auth=fifo:/tmp/b"), false);
     EXPECT_EQ(m.path.value_or(""), "/tmp/b");
     // A blank in the path, as make escapes it.
-    m = ParseMakeflags("--jobserver-auth=fifo:/tmp/a\\ b");
+    m = ParseMakeflags(std::string("--jobserver-auth=fifo:/tmp/a\\ b"), false);
     EXPECT_EQ(m.path.value_or(""), "/tmp/a b");
-    m = ParseMakeflags("-j4 -s");
+    m = ParseMakeflags(std::string("-j4 -s"), false);
     EXPECT_FALSE(m.path);
     EXPECT_FALSE(m.warning);
     // Inherited descriptors aren't supported: a warning, and no jobserver.
-    m = ParseMakeflags(" -j4 --jobserver-auth=3,4");
+    m = ParseMakeflags(std::string(" -j4 --jobserver-auth=3,4"), false);
     EXPECT_FALSE(m.path);
     ASSERT_TRUE(m.warning);
     EXPECT_NE(m.warning->find("--jobserver-auth=3,4"), std::string::npos) << *m.warning;
@@ -508,6 +514,109 @@ TEST_F(CpusTest, ENGINE005_S23_OnlyAFifoOrCharacterDeviceIsAJobserver) {
     Fifo fifo(sub("fifo"), 0);
     EXPECT_FALSE(NotAJobserver(fifo.path));
     EXPECT_TRUE(std::holds_alternative<std::string>(Jobserver::Open("/etc/hosts")));
+#endif
+}
+
+// On Windows, make's jobserver is a named semaphore holding one count per
+// free slot (ENGINE-005 rule 23).
+namespace {
+
+#if defined(_WIN32)
+// A semaphore of that name, with tokens counts free of at most 64.
+struct Semaphore {
+    std::string name;
+    gopp::windows::Handle h = 0;
+    Semaphore(std::string n, int tokens) : name(std::move(n)) {
+        h = gopp::windows::CreateSemaphore(nullptr, tokens, 64, name).first;
+    }
+    ~Semaphore() {
+        if (h) gopp::windows::CloseHandle(h);
+    }
+    // The counts it holds, taken and given back.
+    int Tokens() {
+        int n = 0;
+        while (gopp::windows::WaitForSingleObject(h, 0).first == gopp::windows::WAIT_OBJECT_0_) ++n;
+        if (n > 0) gopp::windows::ReleaseSemaphore(h, n, nullptr);
+        return n;
+    }
+};
+
+std::string semaphoreName(std::string_view what) { return "jolt_test_" + std::string(what) + "_" + std::to_string(os::Getpid()); }
+#endif
+
+}  // namespace
+
+TEST(ENGINE005, S31_OnWindowsMakeflagsNamesASemaphore) {
+    // GNU make on Windows: --jobserver-auth=<name>, without the fifo: prefix.
+    auto m = ParseMakeflags("-j3 --jobserver-auth=gmake_semaphore_4242 -- X=1", true);
+    ASSERT_TRUE(m.path);
+    EXPECT_EQ(*m.path, "gmake_semaphore_4242");
+    EXPECT_FALSE(m.warning);
+    // The last one counts.
+    m = ParseMakeflags("--jobserver-auth=a --jobserver-auth=b", true);
+    EXPECT_EQ(m.path.value_or(""), "b");
+    // A FIFO isn't a jobserver on Windows, nor are inherited descriptors:
+    // warnings, and no jobserver.
+    for (const char* f : {"--jobserver-auth=fifo:/tmp/js", "--jobserver-auth=3,4"}) {
+        m = ParseMakeflags(f, true);
+        EXPECT_FALSE(m.path) << f;
+        ASSERT_TRUE(m.warning) << f;
+        EXPECT_NE(m.warning->find(std::string(f)), std::string::npos) << *m.warning;
+    }
+    // Linux's reading is as it was: a name isn't a FIFO.
+    m = ParseMakeflags("--jobserver-auth=gmake_semaphore_4242", false);
+    EXPECT_FALSE(m.path);
+    EXPECT_TRUE(m.warning);
+}
+
+TEST_F(CpusTest, ENGINE005_S31_OnWindowsJobsTakeTheirSlotsFromMakesSemaphore) {
+#if !defined(_WIN32)
+    GTEST_SKIP() << "Windows only: Linux's jobserver is a FIFO (S18)";
+#else
+    // make -j3: the implicit slot and 2 counts; 4 jobs of 1 CPU.
+    Semaphore sem(semaphoreName("s31"), 2);
+    ASSERT_TRUE(sem.h);
+    auto js = openJobserver(sem.name);
+    ASSERT_TRUE(js);
+    CpuSlots slots(sub("slots"), 16);
+    int peak = maxRunning(slots, *js, 4, 1, std::chrono::milliseconds(150));
+    EXPECT_LE(peak, 3) << "2 counts and the implicit slot";
+    EXPECT_GE(peak, 2);
+    js.reset();
+    EXPECT_EQ(sem.Tokens(), 2) << "every count is given back";
+#endif
+}
+
+TEST_F(CpusTest, ENGINE005_S31_OnWindowsAJobThatCantGetItsSlotsRunsAloneOnThoseItHolds) {
+#if !defined(_WIN32)
+    GTEST_SKIP() << "Windows only: Linux's jobserver is a FIFO";
+#else
+    Semaphore sem(semaphoreName("alone"), 1);
+    ASSERT_TRUE(sem.h);
+    auto js = openJobserver(sem.name);
+    ASSERT_TRUE(js);
+    CpuSlots slots(sub("slots"), 16);
+    {
+        CpuGrant g = AcquireCpus(slots, nullptr, 4, std::chrono::seconds(60), js.get());
+        EXPECT_EQ(g.Cpus().size(), 2u) << "the implicit slot and the one count: ${cpus} is 2";
+        EXPECT_EQ(sem.Tokens(), 0);
+    }
+    EXPECT_EQ(sem.Tokens(), 1);
+#endif
+}
+
+TEST_F(CpusTest, ENGINE005_S31_OnWindowsOnlyASemaphoresNameIsAJobserver) {
+#if !defined(_WIN32)
+    GTEST_SKIP() << "Windows only: Linux's jobserver is a FIFO (S23)";
+#else
+    const std::string missing = semaphoreName("missing");
+    auto why = NotAJobserver(missing);
+    ASSERT_TRUE(why);
+    EXPECT_NE(why->find("\"" + missing + "\""), std::string::npos) << *why;
+    EXPECT_TRUE(std::holds_alternative<std::string>(Jobserver::Open(missing)));
+    Semaphore sem(semaphoreName("named"), 0);
+    ASSERT_TRUE(sem.h);
+    EXPECT_FALSE(NotAJobserver(sem.name));
 #endif
 }
 
@@ -541,7 +650,13 @@ TEST(ENGINE005, S24_BuildsWithDifferentTempDirectoriesShareTheCpuLimit) {
     if (was) os::Setenv("TMPDIR", saved);
     else os::Unsetenv("TMPDIR");
     EXPECT_EQ(a, b);
+#if defined(_WIN32)
+    // %ProgramData%\jolt\cpu-slots, in Jolt's form (DSL-002 rule 10).
+    auto [pd, ok] = os::LookupEnv("ProgramData");
+    EXPECT_EQ(a, filepath::FromOS(ok ? pd.view() : "C:\\ProgramData").str() + "/jolt/cpu-slots");
+#else
     EXPECT_EQ(a, "/tmp/jolt-cpu-slots");
+#endif
 }
 
 TEST_F(CpusTest, ENGINE005_S25_AProcessConfiguredWithAnotherLimitUsesTheRecordedOne) {

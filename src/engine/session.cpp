@@ -1,4 +1,5 @@
 #include "engine/session.hpp"
+#include "files/paths.hpp"
 
 #include "autotools/autotools.hpp"
 #include "builtin/builtin.hpp"
@@ -62,7 +63,7 @@
 namespace jolt::engine {
 
 namespace os = gopp::os;
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
 namespace {
 
@@ -82,9 +83,10 @@ std::string errText(const gopp::error& err) {
 }
 
 // p below dir, as std::filesystem's dir / p writes it: p itself if it is
-// absolute, otherwise p after dir and a separator, without cleaning.
+// absolute (on Windows also C:/...), otherwise p after dir and a separator,
+// without cleaning.
 std::string below(const std::string& dir, const std::string& p) {
-    if (!p.empty() && p.front() == '/') return p;
+    if (!p.empty() && (p.front() == '/' || filepath::IsAbs(p))) return p;
     if (dir.empty()) return p;
     return dir.back() == '/' ? dir + p : dir + "/" + p;
 }

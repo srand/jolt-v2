@@ -138,6 +138,13 @@ machine {
 A `cpus` that isn't an integer of at least 1 is an error naming the file,
 its line and the value, and no build starts.
 
+Windows machines offer no devices: on Windows (where the machine file is
+`%APPDATA%\jolt\machine.conf`) a `devices` block, in the machine file or in
+`worker.conf`, is an error naming the file and its line, and no build or
+worker starts. A job that needs `caps.device.<name>` fails there as on any
+machine that doesn't declare the device, and a distributed build never
+sends it to a Windows worker. Nor does a Windows machine offer `caps.kvm`.
+
 - **`caps.kvm`**: the job can read and write `/dev/kvm`, on a machine where
   it exists and your user can read and write it; any number of jobs may
   use it at once. On a machine without it, the job fails before its command

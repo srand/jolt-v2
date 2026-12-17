@@ -1,4 +1,5 @@
 #include "dist/tree.hpp"
+#include "files/paths.hpp"
 
 #include "cache.pb.hpp"
 
@@ -13,7 +14,7 @@
 namespace jolt::dist {
 
 namespace os = gopp::os;
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
 namespace {
 

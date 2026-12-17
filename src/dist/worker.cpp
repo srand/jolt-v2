@@ -1,4 +1,5 @@
 #include "dist/worker.hpp"
+#include "files/paths.hpp"
 
 #include "builtin/builtin.hpp"
 #include "cache/client.hpp"
@@ -101,7 +102,7 @@ void OutputBatcher::Stop() {
 }
 
 namespace os = gopp::os;
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 using gopp::chan;
 using gopp::make_chan;
 using gopp::make_ptr;

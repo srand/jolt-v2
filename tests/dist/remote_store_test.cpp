@@ -2,6 +2,7 @@
 // (DIST-003, DIST-001, contracts/cache.proto): trees pushed by a client and
 // staged by a worker through a real jolt cache serve in process.
 #include "cache/client.hpp"
+#include "files/paths.hpp"
 #include "cache/testserver.hpp"
 #include "dist/push.hpp"
 #include "dist/remote_store.hpp"
@@ -18,7 +19,7 @@
 
 using namespace jolt::dist;
 namespace os = gopp::os;
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 namespace certs = jolt::testing::certs;
 using jolt::sec::Role;
 using jolt::testing::TestCacheServer;

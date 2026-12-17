@@ -1,5 +1,6 @@
 // Tests of the shared cache's storage (CACHE-002, CACHE-003, IDENT-002,
 // DIST-001, DIST-003, contracts/cache.proto), on real directories.
+#include "files/paths.hpp"
 #include "cache/shared_store.hpp"
 #include "ident/nix.hpp"
 
@@ -51,7 +52,7 @@ std::string join(const S&... parts) {
     auto [fi, err] = gopp::os::Lstat(p);
     return !err && (fi->Mode() & gopp::os::ModeSymlink);
 }
-[[maybe_unused]] std::string readLink(const std::string& p) { return gopp::os::Readlink(p).first.str(); }
+[[maybe_unused]] std::string readLink(const std::string& p) { return jolt::paths::Readlink(p).first.str(); }
 // A directory with no entries.
 [[maybe_unused]] bool isEmptyDir(const std::string& p) {
     auto [entries, err] = gopp::os::ReadDir(p);

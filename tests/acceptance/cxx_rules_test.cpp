@@ -165,6 +165,7 @@ TEST(CxxRules, TheBuiltinRulesAreInCanonicalFormat) {
 }
 
 TEST_F(CxxRulesTest, CXX002_S01_AStaticLibraryIsBuiltWithGcc) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     auto r = run({"lib"}, true);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_EQ(jobs(instance(r, "lib@linux-amd64-gcc"), "cxx.compile").size(), 2u);
@@ -172,6 +173,7 @@ TEST_F(CxxRulesTest, CXX002_S01_AStaticLibraryIsBuiltWithGcc) {
 }
 
 TEST_F(CxxRulesTest, CXX002_S02_ASharedLibraryIsBuiltWhenSharedIsTrue) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     write("lib/jolt.build", R"(task lib {
   use rule.cxx.library
   cxx.sources = glob("src/*.cpp")
@@ -497,6 +499,7 @@ TEST_F(CxxRulesTest, DSL008_S22_InheritNamingAParamTheRuleDoesntDeclareIsAnError
 }
 
 TEST_F(CxxRulesTest, CXX003_S01_StaticLibrariesAreLinkedInDependencyOrder) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     auto r = run({"app"}, true);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     auto links = jobs(instance(r, "app@linux-amd64-gcc"), "cxx.link");
@@ -617,6 +620,7 @@ std::vector<std::string> filesIn(const std::string& dir) {
 }  // namespace
 
 TEST_F(CxxRulesTest, CXX003_S02_SharedLibrariesArePlacedBesideTheExecutable) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     sharedChain([this](const std::string& r, const std::string& t) { write(r, t); });
     auto r = run({"app"}, true);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
@@ -629,6 +633,7 @@ TEST_F(CxxRulesTest, CXX003_S02_SharedLibrariesArePlacedBesideTheExecutable) {
 }
 
 TEST_F(CxxRulesTest, CXX003_S03_TheExecutableRunsFromJoltOutWithoutSettings) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     sharedChain([this](const std::string& r, const std::string& t) { write(r, t); });
     // libutility.so, not libutil.so, which musl's dynamic loader takes for
     // part of libc and never loads.
@@ -664,6 +669,7 @@ TEST_F(CxxRulesTest, CXX002_S09_ASharedLibraryNamesWhatItNeedsAtRunTime) {
 }
 
 TEST_F(CxxRulesTest, CXX002_S08_ASharedLibraryHidesItsStaticDependencies) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     // Not libutil.so, which musl's dynamic loader takes for part of libc and
     // never loads.
     write("util/jolt.build", R"(task util {
@@ -696,6 +702,7 @@ void fileLib(const std::function<void(const std::string&, const std::string&)>& 
 }  // namespace
 
 TEST_F(CxxRulesTest, CXX001_S01_DebugInfoAndFileUseTheFixedWorkspacePath) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     fileLib([this](const std::string& r, const std::string& t) { write(r, t); });
     auto r = run({"lib"}, true);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
@@ -708,6 +715,7 @@ TEST_F(CxxRulesTest, CXX001_S01_DebugInfoAndFileUseTheFixedWorkspacePath) {
 }
 
 TEST_F(CxxRulesTest, CXX001_S02_TwoCheckoutsAtDifferentPathsBuildByteIdenticalArtifacts) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     fileLib([this](const std::string& r, const std::string& t) { write(r, t); });
     auto first = run({"lib"}, true);
     ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
@@ -732,6 +740,7 @@ TEST_F(CxxRulesTest, CXX001_S02_TwoCheckoutsAtDifferentPathsBuildByteIdenticalAr
 }
 
 TEST_F(CxxRulesTest, CXX001_AJobStartsInItsRecipesDirectory) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     write("build/rules/where.rules", R"(host sh
 
 rule where {
@@ -751,6 +760,7 @@ rule where {
 }
 
 TEST_F(CxxRulesTest, CXX001_S03_DependencyPathsAreMappedToo) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     write("lib/include/lib/lib.h", "#pragma once\ninline int twice(int x) { return 2 * x; }\nint a();\nint b();\n");
     write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [lib]\n  cxx.sources = [\"main.cpp\"]\n}\n");
     write("app/main.cpp", "#include \"lib/lib.h\"\nint main() { return twice(a()) - 2; }\n");
@@ -788,6 +798,7 @@ void zlibNet(const std::function<void(const std::string&, const std::string&)>& 
 }  // namespace
 
 TEST_F(CxxRulesTest, DSL018_S01_AnExecutableLinksASystemLibraryThroughAStaticLibrary) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     zlibNet([this](const std::string& r, const std::string& t) { write(r, t); });
     auto r = run({"app"}, true);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
@@ -800,6 +811,7 @@ TEST_F(CxxRulesTest, DSL018_S01_AnExecutableLinksASystemLibraryThroughAStaticLib
 }
 
 TEST_F(CxxRulesTest, DSL018_S02_OnlyTheLinkIsFingerprintedByTheSystemLibrary) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     zlibNet([this](const std::string& r, const std::string& t) { write(r, t); });
     auto with = run({"app"}, true);
     ASSERT_EQ(with.exit_code, 0) << errors(with) << printed;
@@ -848,6 +860,7 @@ TEST_F(CxxRulesTest, DSL018_S05_TwoDefinitionsOfOneSystemLibraryAreAnError) {
 }
 
 TEST_F(CxxRulesTest, CXX003_AnExecutableOfADottedTaskNameIsItsProgram) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     write("app/jolt.build", "task my.app {\n  use rule.cxx.executable\n  requires    = [util]\n  cxx.sources = [\"main.cpp\"]\n}\n");
     auto r = run({"my.app"}, true);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
@@ -855,6 +868,7 @@ TEST_F(CxxRulesTest, CXX003_AnExecutableOfADottedTaskNameIsItsProgram) {
 }
 
 TEST_F(CxxRulesTest, DSL004_S06_ADottedTaskNameIsRequiredAndBuiltByItsFullName) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     write("lib/jolt.build", "task jolt.lib {\n  use rule.cxx.library\n  cxx.sources = glob(\"src/*.cpp\")\n  cxx.headers = glob(\"include/**/*.h\")\n  export headers { incpaths = [\"include\"] }\n}\n");
     write("app/jolt.build", "task jolt.cli {\n  use rule.cxx.executable\n  requires    = [jolt.lib]\n  cxx.sources = [\"main.cpp\"]\n}\n");
     write("app/main.cpp", "#include \"lib/lib.h\"\nint main() { return a() - 1; }\n");
@@ -865,6 +879,7 @@ TEST_F(CxxRulesTest, DSL004_S06_ADottedTaskNameIsRequiredAndBuiltByItsFullName) 
 }
 
 TEST_F(CxxRulesTest, CXX003_S06_AnExecutableCanBeNamedApartFromItsTask) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     write("app/jolt.build", "task jolt.cli {\n  use rule.cxx.executable\n  requires    = [util]\n  cxx.sources = [\"main.cpp\"]\n  cxx.name    = \"jolt\"\n}\n");
     auto r = run({"jolt.cli"}, true);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
@@ -872,6 +887,7 @@ TEST_F(CxxRulesTest, CXX003_S06_AnExecutableCanBeNamedApartFromItsTask) {
 }
 
 TEST_F(CxxRulesTest, CXX002_S10_ALibraryCanBeNamedApartFromItsTask) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     write("lib/jolt.build", "task jolt.lib {\n  use rule.cxx.library\n  cxx.sources  = glob(\"src/*.cpp\")\n  cxx.headers  = glob(\"include/**/*.h\")\n  cxx.incpaths = [\"include\"]\n  cxx.name     = \"jolt\"\n}\n");
     auto r = run({"jolt.lib"}, true);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
@@ -1113,6 +1129,7 @@ TEST_F(CxxRulesTest, CXX002_S15_ADependentTasksCompilesDontSeeTheLibrarysCxxCand
 }
 
 TEST_F(CxxRulesTest, CXX002_S16_ASharedLibraryLinksItsDependenciesArchivesAndLibsInALinkGroupOnLinux) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     write("lib/jolt.build", R"(task lib {
   use rule.cxx.library
   requires    = [base]
@@ -1133,6 +1150,7 @@ TEST_F(CxxRulesTest, CXX002_S16_ASharedLibraryLinksItsDependenciesArchivesAndLib
 }
 
 TEST_F(CxxRulesTest, CXX003_S07_OnLinuxTheDependenciesArchivesAndLibsAreLinkedInALinkGroup) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [util]\n  cxx.sources = [\"main.cpp\"]\n  cxx.ldflags = [\"-Wl,--gc-sections\"]\n}\n");
     auto r = run({"app"}, true);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
@@ -1144,6 +1162,7 @@ TEST_F(CxxRulesTest, CXX003_S07_OnLinuxTheDependenciesArchivesAndLibsAreLinkedIn
 }
 
 TEST_F(CxxRulesTest, CXX003_S08_ArchivesThatNeedEachOtherLinkOnLinux) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     write("util/jolt.build", R"(task util {
   use rule.cxx.library
   requires    = [base]

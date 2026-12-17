@@ -1,4 +1,5 @@
 #include "cmake/ninja.hpp"
+#include "files/paths.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -11,7 +12,7 @@
 
 namespace jolt::cmake::ninja {
 
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
 namespace {
 

@@ -1,4 +1,5 @@
 #include "ident/index.hpp"
+#include "files/paths.hpp"
 
 #include "files/sys.hpp"
 
@@ -18,7 +19,7 @@
 namespace jolt::ident {
 
 namespace os = gopp::os;
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 namespace syscall = gopp::syscall;
 
 bool IndexOrder(std::string_view a, std::string_view b) {
@@ -184,7 +185,7 @@ std::string normal(std::string_view p) {
 // directory unless it is absolute; p if there is none.
 std::string absoluteNormal(const std::string& p) {
     if (filepath::IsAbs(p)) return normal(p);
-    auto [wd, err] = os::Getwd();
+    auto [wd, err] = filepath::Getwd();
     if (err) return normal(p);
     return normal(wd.str() + "/" + p);
 }

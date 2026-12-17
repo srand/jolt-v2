@@ -53,6 +53,17 @@ As in go++: platform code lives in files named for the platform.
 - `*_windows.cpp` are Windows's, inside `#if defined(_WIN32)`, so that
   Linux's builds, which glob `src/*/*.cpp`, compile them to nothing.
 - Small differences inside a portable file use `#if defined(_WIN32)`.
+- Jolt's paths are `/`-separated on every OS (DSL-002 rule 10):
+  `src/files/paths.hpp` (`jolt::paths`) has the functions of go++'s
+  `filepath` that Jolt uses, which on Linux are `filepath`'s themselves and
+  on Windows return every path with `/` after the drive (`C:/ws/a.txt`):
+  `Join`, `Clean`, `Dir`, `Abs`, `Rel`, `EvalSymlinks`, `WalkDir`,
+  `Readlink`, `Getwd`, and `FromOS`/`ToOS` between the two forms. A file
+  of Jolt's says `namespace filepath = jolt::paths;`; the OS's own code
+  (the sandbox, the Linux-only files) keeps go++'s `filepath`. The OS
+  accepts `/` in what Jolt hands it; where it gives a path back (the
+  working directory, `%APPDATA%`, `%LOCALAPPDATA%`, `os::TempDir`), the
+  path is turned into Jolt's form as it is read.
 - `src/files/sys.hpp` holds the file system calls below go++'s os package
   that differ: on Linux go++'s syscall functions themselves (`Stat_t`,
   `Stat`, `Lstat`, `Fstat`, `Flock`, `statfs`, `kill(pid, 0)`), so that

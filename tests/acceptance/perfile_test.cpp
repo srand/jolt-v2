@@ -140,6 +140,7 @@ TEST_F(PerFileTest, DSL012_S02_AGlobPatternAppliesToEveryMatchingFile) {
 }
 
 TEST_F(PerFileTest, DSL012_S03_APerFileChangeOnlyChangesThatFilesFingerprint) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     auto first = run({"net"}, true);
     ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
     std::string text = netBuild;
@@ -624,6 +625,7 @@ std::string tidyFingerprint(const SessionResult& r) {
 // fingerprinted by their values in the job's command and fields, not by
 // address or name.
 TEST_F(PerFileTest, DSL008_AParamFromAnAddressCountsInTheFingerprintAsThatAddresssValue) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     write("lint/a.cpp", "int a() { return 0; }\n");
     write("rules/tidy.rules", runnableTidy(true));
     write("lint/jolt.build", "task lint {\n  use rule.tidy.run\n  cxx.sources = [\"a.cpp\"]\n  cxx.defines = [\"X\"]\n}\n");

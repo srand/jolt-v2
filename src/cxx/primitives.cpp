@@ -1,4 +1,5 @@
 #include "cxx/primitives.hpp"
+#include "files/paths.hpp"
 
 #include "cmake/cmake.hpp"
 #include "cmake/native.hpp"
@@ -29,7 +30,7 @@
 
 namespace jolt::cxx {
 
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 using dsl::Segment;
 using dsl::Value;
 using dsl::ValueType;

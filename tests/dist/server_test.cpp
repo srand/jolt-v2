@@ -5,6 +5,7 @@
 // seam. The server's clock is simulated, so that retention and timeouts
 // are tested without waiting.
 #include "cli/main.hpp"
+#include "files/paths.hpp"
 #include "cli/scheduler.hpp"
 #include "dist/serve.hpp"
 #include "dist/server_config.hpp"
@@ -43,7 +44,7 @@ namespace tls = gopp::tls;
 namespace testcert = jolt::testing::testcert;
 namespace certs = jolt::testing::certs;
 namespace os = gopp::os;
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
 namespace {
 

@@ -15,6 +15,7 @@
 #include <gopp/net/http/cgi.hpp>
 #include <gopp/net/http/httptest.hpp>
 #include <gopp/os.hpp>
+#include <gopp/os/exec.hpp>
 #include <gopp/sync.hpp>
 #include <gopp/time.hpp>
 
@@ -82,6 +83,12 @@ protected:
     std::atomic<bool> stall{false}, stalled{false};
 
     void SetUp() override {
+#if defined(_WIN32)
+        // The tests serve their repositories with git http-backend and feed
+        // git through sh; a Windows machine without them can't run these.
+        if (gopp::os::exec::LookPath("git").second || gopp::os::exec::LookPath("sh").second)
+            GTEST_SKIP() << "Windows: needs git and sh on PATH, for git http-backend and the test repositories";
+#endif
         std::string home(gopp::os::Getenv("HOME").view());
         base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "git-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
         RemoveAll(base);
@@ -143,7 +150,7 @@ protected:
     }
     void TearDown() override {
         stall.store(false);
-        server->Close();
+        if (server) server->Close();
         if (!base.empty()) RemoveAll(base);
     }
 

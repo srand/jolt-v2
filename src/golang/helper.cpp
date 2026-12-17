@@ -10,6 +10,7 @@
 // --cflag=<flag>... --ldflag=<flag>... --tags=<a,b> --overlay=<rel>=<file>...
 // --depfile=<file> --report=<file> --listing=<file> --pkg=<pattern>...
 #include "golang/primitives.hpp"
+#include "files/paths.hpp"
 #include "golang/report.hpp"
 
 #include "ident/run.hpp"
@@ -28,7 +29,7 @@
 
 namespace jolt::golang {
 
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 namespace gos = gopp::os;
 
 namespace {

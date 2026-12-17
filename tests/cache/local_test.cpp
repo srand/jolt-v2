@@ -1,5 +1,6 @@
 // Tests of the local cache (CACHE-001), on real directories.
 #include "cache/local.hpp"
+#include "files/paths.hpp"
 
 #include "cache/links.hpp"
 #include "sandbox/helper.hpp"
@@ -25,7 +26,7 @@ namespace {
 // Paths are strings (ADR-0021): b below a, as filepath::Join joins them.
 template <typename... S>
 std::string join(const S&... parts) {
-    return gopp::filepath::Join(std::string_view(parts)...).str();
+    return jolt::paths::Join(std::string_view(parts)...).str();
 }
 
 [[maybe_unused]] std::string readFile(const std::string& p) {
@@ -34,7 +35,7 @@ std::string join(const S&... parts) {
 }
 
 [[maybe_unused]] void writeFile(const std::string& p, std::string_view content) {
-    (void)gopp::os::MkdirAll(gopp::filepath::Dir(p), 0777);
+    (void)gopp::os::MkdirAll(jolt::paths::Dir(p), 0777);
     (void)gopp::os::WriteFile(p, content, 0666);
 }
 
@@ -61,7 +62,7 @@ std::string join(const S&... parts) {
     auto [fi, err] = gopp::os::Lstat(p);
     return !err && (fi->Mode() & gopp::os::ModeSymlink);
 }
-[[maybe_unused]] std::string readLink(const std::string& p) { return gopp::os::Readlink(p).first.str(); }
+[[maybe_unused]] std::string readLink(const std::string& p) { return jolt::paths::Readlink(p).first.str(); }
 // A directory with no entries.
 [[maybe_unused]] bool isEmptyDir(const std::string& p) {
     auto [entries, err] = gopp::os::ReadDir(p);
@@ -119,6 +120,13 @@ protected:
 }  // namespace
 
 TEST_F(LocalCacheTest, S01_DefaultLocationIsPerUserAndPrivate) {
+#if defined(_WIN32)
+    // %LOCALAPPDATA%\jolt, in Jolt's form (DSL-002 rule 10).
+    auto [local, hasLocal] = gopp::os::LookupEnv("LOCALAPPDATA");
+    ASSERT_TRUE(hasLocal);
+    EXPECT_EQ(DefaultDirectory(), jolt::paths::FromOS(local.view()).str() + "/jolt");
+    return;
+#endif
     auto [saved, old] = gopp::os::LookupEnv("XDG_CACHE_HOME");
     (void)gopp::os::Setenv("XDG_CACHE_HOME", join(dir, "xdg"));
     EXPECT_EQ(DefaultDirectory(), join(dir, "xdg", "jolt"));
@@ -1153,7 +1161,7 @@ namespace {
 class LinksInLocalCacheTest : public LocalCacheTest {
 protected:
     void link(const std::string& rel, const std::string& target) {
-        mkdirs(gopp::filepath::Dir(join(out, rel)).str());
+        mkdirs(jolt::paths::Dir(join(out, rel)).str());
         createLink(target, join(out, rel));
     }
     static FileEntry file(const std::string& path) { return FileEntry{path, 1, {}, false}; }

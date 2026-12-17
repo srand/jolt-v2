@@ -1,4 +1,5 @@
 #include "autotools/autotools.hpp"
+#include "files/paths.hpp"
 
 #include "cmake/cmake.hpp"
 #include "cmake/native.hpp"
@@ -24,7 +25,7 @@ using dsl::Value;
 using dsl::ValueType;
 
 namespace os = gopp::os;
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
 namespace {
 
@@ -405,7 +406,7 @@ std::optional<std::string> CopyTree(const std::string& from, const std::string& 
             return nullptr;
         }
         if (t & os::ModeSymlink) {
-            auto [link, lerr] = os::Readlink(p);
+            auto [link, lerr] = filepath::Readlink(p);
             if (lerr) return lerr;
             (void)os::Remove(target);
             return os::Symlink(link.view(), target);

@@ -2,6 +2,7 @@
 // (ENGINE-010, DSL-004): <task>[:<param>=<value>[,<param>=<value>...]][@<config>][:<output>], through
 // the session's API, evaluating without running jobs.
 #include "engine/session.hpp"
+#include "files/paths.hpp"
 
 #include <gopp/os.hpp>
 #include <gopp/path/filepath.hpp>
@@ -12,7 +13,7 @@
 
 using namespace jolt::engine;
 namespace os = gopp::os;
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
 namespace {
 

@@ -1,4 +1,5 @@
 #include "cli/fmt.hpp"
+#include "files/paths.hpp"
 
 #include "dsl/format.hpp"
 #include "dsl/parser.hpp"
@@ -18,6 +19,7 @@
 namespace jolt::cli {
 
 using namespace gopp;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
 namespace {
 

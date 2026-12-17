@@ -120,6 +120,7 @@ protected:
 // The base fingerprint covers the candidate headers' paths, sorted, whether
 // the compile's influences are shown (jolt inspect) or not.
 TEST_F(LookupTest, IDENT002_TheBaseFingerprintIsTheSameWithASharedCandidateList) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     auto exec = executor();
     auto job = compile("lib/a.cpp", {"lib/z.h", "lib/x.h", "lib/y.h"});
     auto inspected = exec->Run(request(job, true));
@@ -172,6 +173,7 @@ TEST_F(LookupTest, IDENT002_ARecordMatchesOnlyCandidatesWithTheirContentNow) {
 // A candidate header that can't be read fails every compile that has it,
 // with the same error, the first one in the job's order.
 TEST_F(LookupTest, IDENT002_ACandidateThatCantBeReadFailsTheLookup) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     auto exec = executor();
     auto a = compile("lib/a.cpp", {"lib/x.h", "lib/gone.h", "lib/also-gone.h"});
     auto b = compile("lib/b.cpp", {"lib/x.h", "lib/gone.h", "lib/also-gone.h"});
@@ -185,6 +187,7 @@ TEST_F(LookupTest, IDENT002_ACandidateThatCantBeReadFailsTheLookup) {
 }
 
 TEST_F(LookupTest, IDENT002_AnUnreadableCandidateInTheSnapshotFailsTheLookup) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     if (gopp::os::Geteuid() == 0) GTEST_SKIP() << "root can read any file";
     write("lib/secret.h", "int s();\n");
     ASSERT_TRUE(Chmod(Join(ws, "lib/secret.h"), 0));
@@ -201,6 +204,7 @@ TEST_F(LookupTest, IDENT002_AnUnreadableCandidateInTheSnapshotFailsTheLookup) {
 // A host program is found, identified and its dirs resolved once per build
 // for each configuration, however many jobs use it (DSL-015).
 TEST_F(LookupTest, DSL015_AHostProgramIsFoundOncePerBuild) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     auto exec = executor();
     auto job = [](const std::string& out) {
         jolt::dsl::DeclaredJob j;

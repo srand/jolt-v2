@@ -521,6 +521,7 @@ TEST_F(OciTest, DOCKER002_TheRegistrysCredentialsAreUsedOnlyWhenItAsks) {
 // ---- DOCKER-003: rule.oci.push
 
 TEST_F(OciTest, DOCKER003_S01_TheImageIsPushedUnderItsTags) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     app();
     auto r = run({"app.push"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
@@ -550,6 +551,7 @@ TEST_F(OciTest, DOCKER003_S02_APushJobRunsInEveryBuildNeverFromTheCache) {
 }
 
 TEST_F(OciTest, DOCKER003_S03_ThePushGoesToOtherReferencesThanTheImagesTags) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     app("  use rule.oci.push {\n    refs = [\"" + host() + "/app:latest\"]\n  }\n");
     auto r = run({"app.push"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
@@ -558,6 +560,7 @@ TEST_F(OciTest, DOCKER003_S03_ThePushGoesToOtherReferencesThanTheImagesTags) {
 }
 
 TEST_F(OciTest, DOCKER003_S04_CredentialsAreNeverShown) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     // Security: with a registry that needs the token, a pull and a push at
     // the debug level; neither the output, the logs, any artifact nor any
     // fingerprint holds the password, the auth entry or the token.
@@ -610,6 +613,7 @@ TEST_F(OciTest, DOCKER003_S04_CredentialsAreNeverShown) {
 }
 
 TEST_F(OciTest, DOCKER003_S05_ARegistryThatRefusesTheCredentialsFailsTheBuild) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     auth = true;
     credentials("wrong-password");
     app();

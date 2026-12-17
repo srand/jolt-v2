@@ -284,7 +284,7 @@ TEST_F(ArchiveTest, FILES002_S01_ATarGzHoldsTheEntriesInPathOrderWithFixedMetada
         EXPECT_TRUE(e.pax.empty()) << e.name;
     }
     EXPECT_EQ(entries[0].mode, 0755);
-    EXPECT_EQ(entries[1].mode, 0755);
+    EXPECT_EQ(entries[1].mode, FilesCanBeExecutable ? 0755 : 0644) << "on Windows no file is executable (IDENT-001 rule 5)";
     EXPECT_EQ(entries[2].mode, 0755);
     EXPECT_EQ(entries[3].mode, 0644);
     EXPECT_EQ(entries[1].content, "#!/bin/sh\necho app\n");

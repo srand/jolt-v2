@@ -65,10 +65,27 @@ requirements:
       - src/engine/execute.cpp
       - src/engine/session.cpp
       - src/protobuf/codegen.cpp
+      - src/files/paths.hpp
+      - src/files/paths_windows.cpp
+      - src/cli/main.cpp
+      - src/lsp/server.cpp
       - editors/vscode/syntaxes/jolt.tmLanguage.json
     evidence:
       - kind: unit
         ref: tests/dsl/eval_test.cpp#DSL002
+      # Rule 10, S12: paths are /-separated on every OS. Jolt's paths
+      # (src/files/paths.hpp, paths_windows.cpp) are go++'s filepath on
+      # Linux and filepath's with every path returned /-separated on
+      # Windows; Jolt's code uses them for its paths, go++'s filepath only
+      # where a path is the OS's alone (the sandbox, the Linux-only files).
+      - kind: unit
+        ref: tests/files/paths_test.cpp#DSL002.Rule10_JoltsPathsAreTheOsPathsOnLinux
+      - kind: unit
+        ref: tests/files/paths_test.cpp#DSL002.Rule10_OnWindowsJoltsPathsAreSlashSeparatedAfterTheDrive
+      - kind: unit
+        ref: tests/files/paths_test.cpp#DSL002.Rule10_TheOsPathsJoltReadsComeBackSlashSeparated
+      - kind: acceptance
+        ref: tests/acceptance/slash_paths_test.cpp#SlashPathsTest.DSL002_S12_ThePathsInAJobsCommandAreSlashSeparated
       # Values are immutable: list, map and string storage is shared by
       # copies, copy on write (dsl::CowVector), so a changed copy never
       # changes the original; a list already of its type is converted
@@ -1431,6 +1448,21 @@ requirements:
         ref: tests/engine/cpus_test.cpp#CpusTest.ENGINE005_AJobOfOneCpuStartsWhileAnEarlierJobWaitsForMore
       - kind: unit
         ref: tests/engine/cpus_test.cpp#CpusTest.ENGINE005_ManyJobsWaitingInOneProcessAllGetTheirCpus
+      # Rule 23, S31: on Windows the jobserver is a named semaphore, a slot
+      # a count (WaitForSingleObject, ReleaseSemaphore: go++ x/sys/windows,
+      # branch jolt-windows-semaphore); MAKEFLAGS's --jobserver-auth=<name>;
+      # jobs get no MAKEFLAGS for it (engine/execute.cpp). The Windows tests
+      # run under wine; the end-to-end S31 needs the Windows sandbox.
+      - kind: unit
+        ref: tests/engine/cpus_test.cpp#ENGINE005.S31_OnWindowsMakeflagsNamesASemaphore
+      - kind: integration
+        ref: tests/engine/cpus_test.cpp#CpusTest.ENGINE005_S31_OnWindowsJobsTakeTheirSlotsFromMakesSemaphore
+      - kind: integration
+        ref: tests/engine/cpus_test.cpp#CpusTest.ENGINE005_S31_OnWindowsAJobThatCantGetItsSlotsRunsAloneOnThoseItHolds
+      - kind: integration
+        ref: tests/engine/cpus_test.cpp#CpusTest.ENGINE005_S31_OnWindowsOnlyASemaphoresNameIsAJobserver
+      - kind: acceptance
+        ref: tests/cli/main_test.cpp#CLI.ENGINE005_S31_OnWindowsAJobserverNameNoSemaphoreHasIsAUsageError
   - id: ENGINE-006
     implementation:
       - src/engine/execute.cpp
@@ -1688,6 +1720,14 @@ requirements:
         ref: tests/dist/worker_test.cpp#SANDBOX006
       - kind: contract
         ref: tests/dist/contract_test.cpp#ContractSANDBOX006
+      # Rule 7, S06: on Windows a devices block in the machine file or
+      # worker.conf is an error naming the file and its line; a Windows
+      # machine never offers a device or kvm (OfferedCaps, OffersKvm). Run
+      # under wine.
+      - kind: unit
+        ref: tests/engine/machine_test.cpp#MachineTest.SANDBOX006_S06_OnWindowsADevicesBlockInTheMachineFileIsAnError
+      - kind: unit
+        ref: tests/dist/worker_test.cpp#SANDBOX006.S06_OnWindowsADevicesBlockInWorkerConfIsAnError
   - id: SANDBOX-007
     implementation:
       - src/dsl/task.cpp

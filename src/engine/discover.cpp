@@ -1,4 +1,5 @@
 #include "engine/discover.hpp"
+#include "files/paths.hpp"
 
 #include <gopp/errors.hpp>
 #include <gopp/os.hpp>
@@ -13,7 +14,7 @@
 namespace jolt::engine {
 
 namespace os = gopp::os;
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
 std::variant<std::string, std::string> FindWorkspace(const std::string& start, const std::string& shown_start) {
     auto [abs, err] = filepath::Abs(start);
@@ -96,7 +97,7 @@ std::optional<std::string> readDirectory(const DiscoverOptions& opts, const std:
             ident::IndexEntry e = ident::MakeIndexEntry(child, ident::IndexType::symlink);
             e.size = static_cast<std::uint64_t>(fi->Size());
             e.mtime_ns = fi->ModTime().UnixNano();
-            auto [target, lerr] = os::Readlink(path);
+            auto [target, lerr] = filepath::Readlink(path);
             if (lerr) {
                 if (gopp::errors::Is(lerr, gopp::syscall::ENOENT_)) continue;
                 return std::format("{}: can't read the symbolic link {}: {}", shown, name, errText(lerr));

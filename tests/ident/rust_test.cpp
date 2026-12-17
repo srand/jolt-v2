@@ -1,5 +1,6 @@
 // Unit tests of rust toolchain identities (RUST-001 rule 1, IDENT-001).
 #include "ident/rust.hpp"
+#include "files/paths.hpp"
 #include "ident/run.hpp"
 #include "sandbox/helper.hpp"
 
@@ -13,7 +14,7 @@
 
 using namespace jolt::ident;
 namespace os = gopp::os;
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
 namespace {
 

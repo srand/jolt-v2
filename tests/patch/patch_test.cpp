@@ -3,6 +3,8 @@
 // CRLF lines) and applying the files of a patch to a tree, with every way
 // a file name could lead outside it.
 #include "patch/patch.hpp"
+#include "files/paths.hpp"
+#include "sandbox/helper.hpp"
 
 #include <gtest/gtest.h>
 
@@ -11,7 +13,7 @@
 
 using namespace jolt;
 using dsl::Value;
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 namespace gos = gopp::os;
 
 namespace {
@@ -450,7 +452,7 @@ TEST_F(PatchTreeTest, ChangesAFileAndKeepsItsExecutableFlag) {
     auto r = apply(fix);
     ASSERT_TRUE(std::holds_alternative<patch::Applied>(r)) << std::get<std::string>(r);
     EXPECT_EQ(read(filepath::Join(tree, "zutil.c").str()), fixed);
-    EXPECT_TRUE(executable(filepath::Join(tree, "zutil.c").str()));
+    EXPECT_EQ(executable(filepath::Join(tree, "zutil.c").str()), jolt::testing::FilesCanBeExecutable);  // IDENT-001: none on Windows
     EXPECT_TRUE(std::get<patch::Applied>(r).notes.empty());
 }
 
@@ -478,7 +480,7 @@ TEST_F(PatchTreeTest, CreatesDeletesRenamesAndChangesModes) {
                    "@@ -8 +8 @@\n-    return 0;\n+    return 1;\n");
     ASSERT_TRUE(std::holds_alternative<patch::Applied>(r)) << std::get<std::string>(r);
     EXPECT_EQ(read(filepath::Join(tree, "extra.c").str()), "int extra;\n");
-    EXPECT_TRUE(executable(filepath::Join(tree, "extra.c").str()));
+    EXPECT_EQ(executable(filepath::Join(tree, "extra.c").str()), jolt::testing::FilesCanBeExecutable);  // IDENT-001: none on Windows
     EXPECT_FALSE(exists(filepath::Join(tree, "lib/old.c").str()));
     EXPECT_FALSE(exists(filepath::Join(tree, "lib").str()));  // left empty by the deletion
     EXPECT_FALSE(exists(filepath::Join(tree, "zlib.h").str()));

@@ -6,6 +6,7 @@
 // jobs' inputs to the workspace object store and describes its jobs with
 // the local executor, as jolt build --remote does.
 #include "cache/client.hpp"
+#include "files/paths.hpp"
 #include "cache/testserver.hpp"
 #include "cli/worker.hpp"
 #include "dist/fake_nix_store.hpp"
@@ -50,7 +51,7 @@
 using namespace jolt::dist;
 using namespace std::chrono_literals;
 namespace os = gopp::os;
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 namespace certs = jolt::testing::certs;
 namespace grpc = gopp::grpc;
 namespace context = gopp::context;
@@ -77,7 +78,7 @@ std::string firstLine(std::string_view p) {
     std::string text = readFile(p);
     return text.substr(0, text.find('\n'));
 }
-std::string linkTarget(std::string_view p) { return os::Readlink(p).first.str(); }
+std::string linkTarget(std::string_view p) { return jolt::paths::Readlink(p).first.str(); }
 // The absolute path p resolves to, without symbolic links; "" if it can't
 // be resolved.
 std::string realPath(const std::string& p) {
@@ -1469,6 +1470,9 @@ TEST_F(WorkerTest, DIST005_S02_AWorkerRealisesTheEnvironmentFromARealNixBinaryCa
 
 // worker.conf's devices block and secrets_dir (SANDBOX-006, SANDBOX-007).
 TEST(SANDBOX006, WorkerConfDeclaresDevicesAndTheSecretsDirectory) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Linux only: Windows machines offer no devices (SANDBOX-006 rule 7, S06)";
+#endif
     std::string dir = filepath::Join(os::TempDir().str(), ("jolt-workerconf-" + std::to_string(os::Getpid()))).str();
     mkdirAll(dir);
     writeFile(filepath::Join(dir, "worker.conf").str(), "worker {\n  scheduler = \"https://s\"\n  cache = \"https://c\"\n  token_file = \"t\"\n"
@@ -1484,6 +1488,26 @@ TEST(SANDBOX006, WorkerConfDeclaresDevicesAndTheSecretsDirectory) {
     ASSERT_TRUE(std::holds_alternative<std::string>(bad));
     EXPECT_TRUE(contains(std::get<std::string>(bad), "a devices block holds")) << std::get<std::string>(bad);
     os::RemoveAll(dir);
+}
+
+// On Windows a devices block in worker.conf is an error naming the file and
+// its line, and no worker starts (SANDBOX-006 rule 7).
+TEST(SANDBOX006, S06_OnWindowsADevicesBlockInWorkerConfIsAnError) {
+#if !defined(_WIN32)
+    GTEST_SKIP() << "Windows only: Linux workers offer devices";
+#else
+    std::string dir = filepath::Join(os::TempDir().str(), ("jolt-workerconf-win-" + std::to_string(os::Getpid()))).str();
+    mkdirAll(dir);
+    const std::string conf = filepath::Join(dir, "worker.conf").str();
+    writeFile(conf, "worker {\n  scheduler = \"https://s\"\n  cache = \"https://c\"\n  token_file = \"t\"\n"
+                    "  devices {\n    probe = \"COM3\"\n  }\n  secrets_dir = \"secrets\"\n}\n");
+    auto c = LoadWorkerConfig(conf);
+    os::RemoveAll(dir);
+    ASSERT_TRUE(std::holds_alternative<std::string>(c));
+    const std::string& e = std::get<std::string>(c);
+    EXPECT_TRUE(contains(e, conf + ":5:")) << e;
+    EXPECT_TRUE(contains(e, "Windows machines offer no devices")) << e;
+#endif
 }
 
 // The worker registers with the names of the capabilities it offers, never

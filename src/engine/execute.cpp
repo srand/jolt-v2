@@ -1,4 +1,5 @@
 #include "engine/execute.hpp"
+#include "files/paths.hpp"
 
 #include "builtin/builtin.hpp"
 #include "cache/links.hpp"
@@ -54,14 +55,15 @@
 namespace jolt::engine {
 
 namespace os = gopp::os;
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
 namespace {
 
 // a / b as std::filesystem's operator/ writes it: b itself if it is
-// absolute, otherwise b after a and a separator, without cleaning.
+// absolute (on Windows also C:/...), otherwise b after a and a separator,
+// without cleaning.
 std::string slash(const std::string& a, const std::string& b) {
-    if (!b.empty() && b.front() == '/') return b;
+    if (!b.empty() && (b.front() == '/' || filepath::IsAbs(b))) return b;
     if (a.empty()) return b;
     return a.back() == '/' ? a + b : a + "/" + b;
 }
@@ -302,9 +304,9 @@ std::optional<std::string> onPath(const std::string& name) {
     if (!set) return std::nullopt;
     std::string p = path.str();
     for (std::size_t k = 0; k <= p.size();) {
-        std::size_t colon = p.find(':', k);
+        std::size_t colon = p.find(gopp::filepath::ListSeparator, k);
         if (colon == std::string::npos) colon = p.size();
-        std::string cand = slash(p.substr(k, colon - k), name);
+        std::string cand = slash(filepath::FromOS(p.substr(k, colon - k)).str(), name);
         if (colon > k && isRegular(cand)) return cand;
         k = colon + 1;
     }
@@ -326,7 +328,7 @@ std::string machineName() {
 // known.
 std::string absoluteNormal(const std::string& p) {
     if (filepath::IsAbs(p)) return normal(p);
-    auto [wd, err] = os::Getwd();
+    auto [wd, err] = filepath::Getwd();
     return err ? p : normal(slash(wd.str(), p));
 }
 
@@ -2849,7 +2851,7 @@ RunResult Executor::runPatch(const RunRequest& req, const std::string& root) {
             if (t.IsDir()) {
                 if (auto e = os::MkdirAll(to, 0777)) why = errText(e);
             } else if (t & os::ModeSymlink) {
-                auto [target, lerr] = os::Readlink(p);
+                auto [target, lerr] = filepath::Readlink(p);
                 if (lerr) why = errText(lerr);
                 else if (auto lec = cache::PlaceLink(target.str(), to)) why = lec.message();
             } else if (t.IsRegular()) {
@@ -6131,7 +6133,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             if (!f.producer.empty() && type && type->IsDir()) {
                 serr = os::MkdirAll(to, 0777);
             } else if (!f.producer.empty() && type && (*type & os::ModeSymlink)) {
-                auto [target, lerr] = os::Readlink(src);
+                auto [target, lerr] = filepath::Readlink(src);
                 serr = lerr;
                 if (!lerr) {
                     if (auto lec = cache::PlaceLink(target.str(), to)) why = lec.message();
@@ -6473,7 +6475,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
 
     // The command, with its placeholders substituted on this machine (DSL-008).
     // PATH's list separator: ':', ';' on Windows (SANDBOX-001 rule 9).
-    const std::string sep(1, filepath::ListSeparator);
+    const std::string sep(1, gopp::filepath::ListSeparator);
     std::string path;
     for (const auto& b : t.bin_dirs) path += (path.empty() ? "" : sep) + b;
     for (const auto& [name, h] : hosts) {
@@ -6755,10 +6757,12 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     }
     for (const auto& name : order) {
         std::string joined;
-        for (const auto& e : prepend[name]) joined += (joined.empty() ? "" : ":") + e;
+        // The OS's list separator, ';' on Windows (as PATH above).
+        const std::string sep(1, gopp::filepath::ListSeparator);
+        for (const auto& e : prepend[name]) joined += (joined.empty() ? "" : sep) + e;
         auto it = std::find_if(spec.env.begin(), spec.env.end(), [&](const auto& kv) { return kv.first == name; });
         if (it == spec.env.end()) spec.env.emplace_back(name, joined);
-        else it->second = it->second.empty() ? joined : joined + ":" + it->second;
+        else it->second = it->second.empty() ? joined : joined + sep + it->second;
     }
     // Commands don't create the directories of their outputs.
     // (Only the parent of an output directory: the command creates the
@@ -6813,12 +6817,19 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     staging.reset();
     // The jobserver, for make and other jobserver clients inside the job:
     // in neither fingerprint nor the job's declared environment
-    // (ENGINE-005, IDENT-INV-001).
+    // (ENGINE-005, IDENT-INV-001). Not on Windows, where the job's
+    // AppContainer has its own namespace of named objects, in which the
+    // semaphore's name finds nothing: the job gets no MAKEFLAGS for it
+    // (ENGINE-005 rule 23).
+#if defined(_WIN32)
+    if (jobserver_) std::erase_if(spec.env, [](const auto& kv) { return kv.first == "MAKEFLAGS"; });
+#else
     if (jobserver_) {
         spec.mounts.push_back({jobserver_->Path(), true});
         std::erase_if(spec.env, [](const auto& kv) { return kv.first == "MAKEFLAGS"; });
         spec.env.emplace_back("MAKEFLAGS", "--jobserver-auth=fifo:" + jobserver_->Path());
     }
+#endif
     spec.cpus = grant.Cpus();
     for (auto& a : spec.argv) {
         for (std::size_t at; (at = a.find(cpusMarker)) != std::string::npos;) {
@@ -7175,7 +7186,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         for (const auto& rel : entries) {
             auto t = typeOf(slash(build, rel));
             if (!t || !(*t & os::ModeSymlink)) continue;
-            auto [target, lerr] = os::Readlink(slash(build, rel));
+            auto [target, lerr] = filepath::Readlink(slash(build, rel));
             if (!lerr) links.emplace_back(rel, target.str());
         }
         auto graph = links.empty() ? std::variant<cmake::ninja::Graph, std::string>(std::string())

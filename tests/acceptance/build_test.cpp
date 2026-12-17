@@ -62,6 +62,7 @@ TEST_F(BuildTest, DSL001_S01_WellFormedRecipeParses) {
 }
 
 TEST_F(BuildTest, DSL001_S02_SyntaxErrorNamesFileLineColumn) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     write("app/jolt.build", "task app {\n  # sources\n  cxx.sources = [\"main.cpp\"\n  cxx.defines = []\n}\n");
     EXPECT_EQ(build({"app"}), 1);
     EXPECT_NE(errors().find("app/jolt.build:3:28: expected"), std::string::npos) << errors();
@@ -69,6 +70,7 @@ TEST_F(BuildTest, DSL001_S02_SyntaxErrorNamesFileLineColumn) {
 }
 
 TEST_F(BuildTest, DSL001_S03_SyntaxErrorsFromSeveralRecipesAreReportedTogether) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     // DSL-001 rule 7: the errors of every recipe parsed so far. A recipe
     // that a running discover finds only after the first error stopped the
     // build isn't parsed (ENGINE-003 rules 8 and 14), so the test makes
@@ -96,6 +98,7 @@ TEST_F(BuildTest, DSL001_S03_SyntaxErrorsFromSeveralRecipesAreReportedTogether) 
 }
 
 TEST_F(BuildTest, DSL001_S04_RuleMayNotBeDefinedInRecipe) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     write("app/jolt.build", "task app {\n}\n\n\n\n\nrule mine {\n}\n");
     EXPECT_EQ(build({"app"}), 1);
     EXPECT_NE(errors().find("app/jolt.build:7:"), std::string::npos) << errors();
@@ -103,6 +106,7 @@ TEST_F(BuildTest, DSL001_S04_RuleMayNotBeDefinedInRecipe) {
 }
 
 TEST_F(BuildTest, DSL001_S05_TwoStatementsOnOneLineAreAnError) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     write("app/jolt.build", "task app {\n  cxx.sources = [\"main.cpp\"]  cxx.defines = [\"X\"]\n}\n");
     EXPECT_EQ(build({"app"}), 1);
     EXPECT_NE(errors().find("app/jolt.build:2:31:"), std::string::npos) << errors();
@@ -110,6 +114,7 @@ TEST_F(BuildTest, DSL001_S05_TwoStatementsOnOneLineAreAnError) {
 }
 
 TEST_F(BuildTest, DSL017_S02_UnformattedRecipeFailsTheBuild) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires=[lib]\n}\n");
     EXPECT_EQ(build({"app"}), 1);
     EXPECT_NE(errors().find("app/jolt.build:3:"), std::string::npos) << errors();
@@ -289,6 +294,7 @@ protected:
 }  // namespace
 
 TEST_F(BareJoltTest, ENGINE013_S01_ABareJoltBuildsTheTaskNamedDefault) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     write("jolt.build", "task default {\n  requires = [app]\n}\n");
     EXPECT_EQ(run({}), 0) << err.String().str();
     EXPECT_TRUE(Exists(Join(ws, ".jolt/log/latest"))) << "no build ran";
@@ -296,6 +302,7 @@ TEST_F(BareJoltTest, ENGINE013_S01_ABareJoltBuildsTheTaskNamedDefault) {
 }
 
 TEST_F(BareJoltTest, ENGINE013_S01_TheTaskNamedDefaultIsInstantiated) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     // What default requires is instantiated, so a missing dependency fails it,
     // as with jolt build (ENGINE-002).
     write("jolt.build", "task default {\n  requires = [missing]\n}\n");
@@ -307,6 +314,7 @@ TEST_F(BareJoltTest, ENGINE013_S01_TheTaskNamedDefaultIsInstantiated) {
 }
 
 TEST_F(BareJoltTest, ENGINE013_S02_GlobalFlagsAloneStillBuildTheTaskNamedDefault) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     write("jolt.build", "task default {\n  requires = [missing]\n}\n");
     // Jobs run in parallel: -v's lines may come in another order.
     auto lines = [](std::string s) {
@@ -342,6 +350,7 @@ TEST_F(BareJoltTest, ENGINE013_S03_GlobalFlagsAloneWithoutADefaultTaskPrintTheHe
 }
 
 TEST_F(BareJoltTest, ENGINE013_ATaskNamedDefaultThatAComponentGeneratesIsBuilt) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     // Not only task blocks define tasks: a component named default generates
     // one (DSL-010).
     write("jolt.workspace", "workspace {\n  rules = \"rules\"\n}\n");
@@ -361,6 +370,7 @@ TEST_F(BareJoltTest, ENGINE013_S04_OutsideAWorkspaceABareJoltPrintsTheHelp) {
 }
 
 TEST_F(BareJoltTest, ENGINE013_S05_ASyntaxErrorIsReportedNotTheHelp) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     write("app/jolt.build", "task app {\n  x = 1\n  y = [\n}\n");
     EXPECT_EQ(run({}), 1);
     EXPECT_NE(err.String().str().find("app/jolt.build:"), std::string::npos) << err.String().str();
@@ -368,6 +378,7 @@ TEST_F(BareJoltTest, ENGINE013_S05_ASyntaxErrorIsReportedNotTheHelp) {
 }
 
 TEST_F(BareJoltTest, ENGINE013_S05_ADuplicateTaskIsReportedNotTheHelp) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     write("other/jolt.build", "task app {\n}\n");
     EXPECT_EQ(run({}), 1);
     EXPECT_NE(err.String().str().find("app"), std::string::npos) << err.String().str();

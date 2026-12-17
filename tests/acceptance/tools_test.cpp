@@ -168,6 +168,7 @@ int main(int, char** argv) {
 }  // namespace
 
 TEST_F(ToolsTest, DSL008_S08_AToolRunsWithTheSharedLibrariesBesideIt) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     auto r = run({"api"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
 
@@ -199,6 +200,7 @@ TEST_F(ToolsTest, DSL008_AChangedToolRebuildsTheJobsThatRunIt) {
 }
 
 TEST_F(ToolsTest, DSL008_S11_ARuleRunsOneOfAToolsNamedPrograms) {
+    JOLT_SKIP_LINUX_WORKSPACE();
     write("fw/jolt.build", "task fw {\n  use rule.farewell { names = glob(\"../api/names/*.txt\") }\n}\n");
     auto r = run({"fw"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;

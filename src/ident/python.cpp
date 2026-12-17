@@ -1,4 +1,5 @@
 #include "ident/python.hpp"
+#include "files/paths.hpp"
 
 #include "ident/hash.hpp"
 #include "ident/nix.hpp"
@@ -13,7 +14,7 @@
 
 namespace jolt::ident {
 
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 namespace os = gopp::os;
 
 namespace {

@@ -28,6 +28,7 @@
 // number of entries, the files hashed, the time of each phase, and the wall
 // and CPU time of the whole.
 #include "engine/discover.hpp"
+#include "files/paths.hpp"
 #include "ident/index.hpp"
 
 #include <gtest/gtest.h>
@@ -52,7 +53,7 @@
 #include <vector>
 
 namespace os = gopp::os;
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
 
 namespace {

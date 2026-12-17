@@ -6,6 +6,7 @@
 //   jolt-zig build|test --zig=<zig> --tmp=<dir> [--suite=<name>]
 //            [--report=<file>] -- <zig arguments>
 #include "zig/primitives.hpp"
+#include "files/paths.hpp"
 
 #include "ident/run.hpp"
 
@@ -20,7 +21,7 @@
 
 namespace jolt::zig {
 
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 namespace gos = gopp::os;
 
 namespace {

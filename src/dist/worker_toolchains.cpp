@@ -1,4 +1,5 @@
 #include "dist/worker_toolchains.hpp"
+#include "files/paths.hpp"
 
 #include "ident/index.hpp"
 #include "ident/nix.hpp"
@@ -19,6 +20,7 @@
 namespace jolt::dist {
 
 using namespace gopp;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
 namespace {
 

@@ -1,4 +1,5 @@
 #include "cache/remote.hpp"
+#include "files/paths.hpp"
 
 #include "cache/links.hpp"
 
@@ -131,7 +132,7 @@ std::string SharedCache::scratch() {
     // Under the local cache's tmp, as <pid>-<random>, which opening the
     // local cache removes once the process is gone (CACHE-001).
     static thread_local std::mt19937_64 rng(std::random_device{}());
-    return gopp::filepath::Join(options_.local->Dir(), "tmp", std::format("{}-shared-{:016x}", gopp::os::Getpid(), rng())).str();
+    return jolt::paths::Join(options_.local->Dir(), "tmp", std::format("{}-shared-{:016x}", gopp::os::Getpid(), rng())).str();
 }
 
 bool SharedCache::Fetch(const Digest& fingerprint, const std::string& job, gopp::ptr<gopp::context::Context> ctx) {
@@ -228,7 +229,7 @@ std::optional<Digest> SharedCache::download(const Digest& fingerprint, const std
     // Reported as download <job> (ENGINE-006 rule 23).
     auto end = work("download", job);
     const std::string dir = scratch();
-    const std::string files = gopp::filepath::Join(dir, "files").str();
+    const std::string files = jolt::paths::Join(dir, "files").str();
     auto got = client_->DownloadArtifact(fingerprint, files, ctx);
     std::optional<Digest> root;
     std::string error;

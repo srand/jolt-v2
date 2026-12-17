@@ -1,5 +1,6 @@
 // Tests of jolt fmt (DSL-017) on real files.
 #include "cli/main.hpp"
+#include "files/paths.hpp"
 
 #include <gopp/bytes.hpp>
 #include <gopp/os.hpp>
@@ -13,7 +14,7 @@
 namespace {
 
 namespace os = gopp::os;
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
 class FmtTest : public ::testing::Test {
 protected:

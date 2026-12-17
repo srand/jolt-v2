@@ -1,6 +1,7 @@
 // Tests of the user's client.conf (DSL-026): where it is, what it may hold,
 // its ca path, and that it holds no token (SEC-001).
 #include "engine/client_config.hpp"
+#include "files/paths.hpp"
 #include "sec/testcert.hpp"
 
 #include <gopp/os.hpp>
@@ -12,7 +13,7 @@
 
 using namespace jolt::engine;
 namespace os = gopp::os;
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
 namespace {
 
@@ -50,6 +51,13 @@ protected:
 }  // namespace
 
 TEST(DSL026, ClientConfIsNextToTheTokenFile) {
+#if defined(_WIN32)
+    // %APPDATA%\jolt\client.conf, in Jolt's form (DSL-002 rule 10).
+    auto [appdata, ok] = os::LookupEnv("APPDATA");
+    ASSERT_TRUE(ok);
+    EXPECT_EQ(DefaultClientConfig(), filepath::FromOS(appdata.view()).str() + "/jolt/client.conf");
+    return;
+#endif
     auto [saved, old] = os::LookupEnv("XDG_CONFIG_HOME");
     os::Setenv("XDG_CONFIG_HOME", "/x/config");
     EXPECT_EQ(DefaultClientConfig(), "/x/config/jolt/client.conf");

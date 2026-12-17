@@ -1,4 +1,5 @@
 #include "engine/cpus.hpp"
+#include "files/paths.hpp"
 
 #include "engine/sigexit.hpp"
 
@@ -28,7 +29,7 @@
 namespace jolt::engine {
 
 namespace os = gopp::os;
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 namespace syscall = gopp::syscall;
 #if !defined(_WIN32)
 namespace unix = gopp::unix;
@@ -563,23 +564,48 @@ void giveBackAll() {
 gopp::sync::Once giveBackOnSignals;
 
 // The C library's text for the error's errno, as strerror writes it.
-std::string errnoText(const gopp::error& err) {
+[[maybe_unused]] std::string errnoText(const gopp::error& err) {
     if (const auto* e = gopp::errors::As<syscall::Errno>(err)) return std::strerror(e->Code);
     return err ? std::string(err.Error().view()) : std::string();
 }
 
 }  // namespace
 
+#if defined(_WIN32)
+namespace {
+
+namespace windows = gopp::windows;
+
+// The semaphore of that name, opened to wait on it and release it.
+std::pair<windows::Handle, gopp::error> openSemaphore(const std::string& name) {
+    if (name.empty()) return {0, windows::ERROR_FILE_NOT_FOUND_};
+    return windows::OpenSemaphore(windows::SYNCHRONIZE_ | windows::SEMAPHORE_MODIFY_STATE_, false, name);
+}
+
+// The numbers that name the semaphores to the signal handling.
+std::atomic<int> nextJobserverId{1};
+
+}  // namespace
+#endif
+
 std::optional<std::string> NotAJobserver(const std::string& path) {
+#if defined(_WIN32)
+    // A named semaphore, as GNU make's jobserver on Windows (rule 23).
+    auto [h, err] = openSemaphore(path);
+    if (err) return std::format("no semaphore is named \"{}\"", path);
+    windows::CloseHandle(h);
+    return std::nullopt;
+#else
     auto [fi, err] = os::Stat(path);
     if (err) return std::format("\"{}\" doesn't exist", path);
     if (!(fi->Mode() & os::ModeNamedPipe) && !(fi->Mode() & os::ModeCharDevice)) {
         return std::format("\"{}\" isn't a FIFO or character device", path);
     }
     return std::nullopt;
+#endif
 }
 
-MakeflagsJobserver ParseMakeflags(const std::string& makeflags) {
+MakeflagsJobserver ParseMakeflags(const std::string& makeflags, bool windows) {
     // Words separated by blanks; a backslash keeps the next character in
     // the word, as make writes a blank in a value.
     std::vector<std::string> words;
@@ -607,6 +633,15 @@ MakeflagsJobserver ParseMakeflags(const std::string& makeflags) {
         if (w.starts_with(flag)) last = w.substr(flag.size());
     }
     if (!last) return out;
+    if (windows) {
+        // A semaphore's name, as GNU make writes it on Windows (rule 23).
+        if (last->empty() || last->starts_with("fifo:") || last->find(',') != std::string::npos) {
+            out.warning = std::format("warning: ignoring MAKEFLAGS's jobserver --jobserver-auth={}: only a semaphore's name is supported on Windows", *last);
+        } else {
+            out.path = *last;
+        }
+        return out;
+    }
     if (last->starts_with("fifo:") && last->size() > 5) {
         out.path = last->substr(5);
     } else {
@@ -617,10 +652,11 @@ MakeflagsJobserver ParseMakeflags(const std::string& makeflags) {
 
 std::variant<std::unique_ptr<Jobserver>, std::string> Jobserver::Open(const std::string& path) {
 #if defined(_WIN32)
-    // make's jobserver on Windows is a named semaphore, not a FIFO
-    // (docs/windows-port.md, milestone 3).
-    return std::format("can't use the jobserver \"{}\": jobservers aren't supported on Windows yet", path);
-#endif
+    // make's jobserver on Windows: a named semaphore (rule 23).
+    auto [h, err] = openSemaphore(path);
+    if (err) return std::format("no semaphore is named \"{}\"", path);
+    return std::unique_ptr<Jobserver>(new Jobserver(path, static_cast<std::uintptr_t>(h), nextJobserverId++));
+#else
     if (auto why = NotAJobserver(path)) return *why;
     // Non-blocking, on the poller: reads and writes park the fiber.
     auto [f, err] = os::OpenFile(path, os::O_RDWR_ | syscall::O_NONBLOCK_, 0);
@@ -628,9 +664,14 @@ std::variant<std::unique_ptr<Jobserver>, std::string> Jobserver::Open(const std:
     int fd = -1;
     if (auto [rc, rerr] = f->SyscallConn(); !rerr) rc->Control([&](gopp::uintptr d) { fd = static_cast<int>(d); });
     return std::unique_ptr<Jobserver>(new Jobserver(path, f, fd));
+#endif
 }
 
+#if defined(_WIN32)
+Jobserver::Jobserver(std::string path, std::uintptr_t semaphore, int id) : path_(std::move(path)), semaphore_(semaphore), fd_(id) {
+#else
 Jobserver::Jobserver(std::string path, gopp::ptr<os::File> f, int fd) : path_(std::move(path)), f_(std::move(f)), fd_(fd) {
+#endif
     std::lock_guard lock(jobserversMu);
     jobservers[fd_] = this;
 }
@@ -640,7 +681,11 @@ Jobserver::~Jobserver() {
         std::lock_guard lock(jobserversMu);
         jobservers.erase(fd_);
     }
+#if defined(_WIN32)
+    windows::CloseHandle(static_cast<windows::Handle>(semaphore_));
+#else
     f_->Close();
+#endif
 }
 
 void Jobserver::GiveBackOnSignals() {
@@ -650,12 +695,20 @@ void Jobserver::GiveBackOnSignals() {
 }
 
 void Jobserver::writeToken(unsigned char byte) {
+#if defined(_WIN32)
+    // A count given back (rule 23).
+    (void)byte;
+    std::lock_guard one(writing_);
+    windows::ReleaseSemaphore(static_cast<windows::Handle>(semaphore_), 1, nullptr);
+    return;
+#else
     // Waits while the jobserver is full, for 10 s at most.
     std::lock_guard one(writing_);
     f_->SetWriteDeadline(gopp::time::Now().Add(gopp::time::Second * 10));
     gopp::byte b = byte;
     f_->Write(std::span<const gopp::byte>(&b, 1));
     f_->SetWriteDeadline(gopp::time::Time{});
+#endif
 }
 
 JobserverGrant& JobserverGrant::operator=(JobserverGrant&& o) noexcept {
@@ -677,6 +730,16 @@ void JobserverGrant::Release() {
 }
 
 Jobserver::Read Jobserver::readToken(int fd, JobserverGrant& g) {
+#if defined(_WIN32)
+    // A count taken without waiting; fd is the semaphore's number.
+    (void)fd;
+    auto [r, err] = windows::WaitForSingleObject(static_cast<windows::Handle>(semaphore_), 0);
+    if (!err && r == windows::WAIT_OBJECT_0_) {
+        g.tokens_.push_back({0, track(fd_, 0)});
+        return Read::byte;
+    }
+    return err ? Read::idle : Read::none;
+#else
     for (;;) {
         gopp::byte b = 0;
         auto [n, err] = syscall::Read(fd, std::span<gopp::byte>(&b, 1));
@@ -687,6 +750,7 @@ Jobserver::Read Jobserver::readToken(int fd, JobserverGrant& g) {
         if (gopp::errors::Is(err, syscall::EINTR_)) continue;
         return gopp::errors::Is(err, syscall::EAGAIN_) ? Read::none : Read::idle;
     }
+#endif
 }
 
 JobserverGrant Jobserver::Acquire(int n) {
@@ -704,7 +768,11 @@ JobserverGrant Jobserver::Acquire(int n) {
         bool idle = false;  // nothing to wait for on the poller
         while (g.Count() < n) {
             Read r = Read::idle;
+#if defined(_WIN32)
+            r = readToken(fd_, g);
+#else
             if (auto [rc, err] = f_->SyscallConn(); !err) rc->Control([&](gopp::uintptr fd) { r = readToken(static_cast<int>(fd), g); });
+#endif
             if (r == Read::byte) continue;
             if (r == Read::idle) idle = true;
             break;
@@ -718,6 +786,12 @@ JobserverGrant Jobserver::Acquire(int n) {
         if (idle) {
             pause();
         } else {
+#if defined(_WIN32)
+            // Waits up to 20 ms for a count, and takes it if one comes.
+            auto [r, err] = windows::WaitForSingleObject(static_cast<windows::Handle>(semaphore_), 20);
+            if (!err && r == windows::WAIT_OBJECT_0_) g.tokens_.push_back({0, track(fd_, 0)});
+            if (err) pause();
+#else
             // Waits up to 20 ms for a byte, and takes it if one comes.
             Read r = Read::idle;
             f_->SetReadDeadline(gopp::time::Now().Add(gopp::time::Millisecond * 20));
@@ -730,6 +804,7 @@ JobserverGrant Jobserver::Acquire(int n) {
             }
             f_->SetReadDeadline(gopp::time::Time{});
             if (err && !gopp::errors::Is(err, os::ErrDeadlineExceeded)) pause();  // the descriptor isn't on the poller
+#endif
         }
     }
     std::lock_guard lock(mu_);

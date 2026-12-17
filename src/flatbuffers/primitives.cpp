@@ -1,4 +1,5 @@
 #include "flatbuffers/primitives.hpp"
+#include "files/paths.hpp"
 
 #include "protobuf/codegen.hpp"
 
@@ -8,7 +9,7 @@
 
 namespace jolt::flatbuffers {
 
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 using codegen::Get;
 using codegen::GetBool;
 using codegen::GetList;

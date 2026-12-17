@@ -1,4 +1,5 @@
 #include "engine/machine.hpp"
+#include "files/paths.hpp"
 
 #include "dsl/eval.hpp"
 #include "dsl/parser.hpp"
@@ -27,7 +28,7 @@
 namespace jolt::engine {
 
 namespace os = gopp::os;
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
 std::string DefaultMachineFile() {
 #if defined(_WIN32)
@@ -122,6 +123,10 @@ private:
     }
 
     void devices(const dsl::Stmt& b, MachineFile& m) const {
+#if defined(_WIN32)
+        // No devices on Windows (SANDBOX-006 rule 7).
+        fail(b.pos, "the devices block: Windows machines offer no devices");
+#endif
         for (const auto& s : b.body->stmts) {
             if (s.kind != dsl::Stmt::Kind::assign || s.target.size() != 1 || s.op != "=") {
                 fail(s.pos, "a devices block holds <name> = \"<path>\" lines, as board1 = \"/dev/ttyUSB0\"");
@@ -294,7 +299,10 @@ std::variant<std::vector<std::string>, std::string> OfferedCaps(const Machine& m
     std::set<std::string> caps;
     if (OffersKvm(m)) caps.insert("kvm");
     if (OffersEmulation(m)) caps.insert("emulation");
+#if !defined(_WIN32)
+    // A Windows machine never offers devices (SANDBOX-006 rule 7).
     for (const auto& [name, path] : m.devices) caps.insert("device." + name);
+#endif
     std::vector<std::pair<std::string, std::string>> own;
     for (const auto& [k, v] : environmentOf(m, own)) {
         if (!k.starts_with("JOLT_SECRET_") || k.size() == 12) continue;

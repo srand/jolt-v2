@@ -1,4 +1,5 @@
 #include "python/pytest.hpp"
+#include "files/paths.hpp"
 
 #include "cxx/googletest.hpp"
 #include "python/packages.hpp"
@@ -13,7 +14,7 @@
 
 namespace jolt::python {
 
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 using cxx::Command;
 using cxx::Context;
 using cxx::FieldDecl;

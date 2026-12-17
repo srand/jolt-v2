@@ -1,4 +1,5 @@
 #include "engine/client_config.hpp"
+#include "files/paths.hpp"
 
 #include "dsl/eval.hpp"
 #include "dsl/parser.hpp"
@@ -15,7 +16,7 @@
 namespace jolt::engine {
 
 namespace os = gopp::os;
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
 std::string DefaultClientConfig() { return filepath::Join(filepath::Dir(sec::TokenFilePath()), "client.conf").str(); }
 

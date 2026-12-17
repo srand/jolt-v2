@@ -1,6 +1,7 @@
 // Tests of jolt lsp (IDE-001, ADR-0012): Server::Handle and the
 // Content-Length framing of Serve.
 #include "engine/session.hpp"
+#include "files/paths.hpp"
 #include "lsp/server.hpp"
 
 #include <gopp/bytes.hpp>
@@ -16,7 +17,7 @@ namespace {
 
 namespace json = gopp::json;
 namespace os = gopp::os;
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 using json::Value;
 
 bool exists(std::string_view p) { return !os::Stat(p).second; }
@@ -46,7 +47,11 @@ struct Workspace {
                                                                 "config linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n}\n");
     }
     ~Workspace() { os::RemoveAll(root); }
-    std::string uri(const std::string& rel) const { return "file://" + filepath::Join(root, rel).str(); }
+    // file:///C:/... on Windows: a path with a drive gets the third slash.
+    std::string uri(const std::string& rel) const {
+        std::string p = filepath::Join(root, rel).str();
+        return p.starts_with('/') ? "file://" + p : "file:///" + p;
+    }
 };
 
 Value open(const std::string& uri, const std::string& text) {

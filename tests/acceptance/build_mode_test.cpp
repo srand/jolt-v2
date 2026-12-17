@@ -53,11 +53,19 @@ protected:
     // jolt <args> in the workspace, with $XDG_CONFIG_HOME/jolt/client.conf
     // the test's (DSL-026) and no token there; the local cache under base.
     Run run(std::vector<std::string> args) {
-        auto [savedXdg, hadXdg] = gopp::os::LookupEnv("XDG_CONFIG_HOME");
-        auto [savedCache, hadCache] = gopp::os::LookupEnv("XDG_CACHE_HOME");
+        // On Windows %APPDATA%\jolt\client.conf and %LOCALAPPDATA%\jolt.
+#if defined(_WIN32)
+        const char* configVar = "APPDATA";
+        const char* cacheVar = "LOCALAPPDATA";
+#else
+        const char* configVar = "XDG_CONFIG_HOME";
+        const char* cacheVar = "XDG_CACHE_HOME";
+#endif
+        auto [savedXdg, hadXdg] = gopp::os::LookupEnv(configVar);
+        auto [savedCache, hadCache] = gopp::os::LookupEnv(cacheVar);
         auto [savedToken, hadToken] = gopp::os::LookupEnv("JOLT_TOKEN");
-        gopp::os::Setenv("XDG_CONFIG_HOME", Dir(config));
-        gopp::os::Setenv("XDG_CACHE_HOME", Join(base, "xdg-cache"));
+        gopp::os::Setenv(configVar, Dir(config));
+        gopp::os::Setenv(cacheVar, Join(base, "xdg-cache"));
         gopp::os::Unsetenv("JOLT_TOKEN");
         gopp::bytes::Buffer out, err;
         int code = jolt::cli::Main(std::move(args), ws, out, err);
@@ -65,8 +73,8 @@ protected:
             if (had) gopp::os::Setenv(name, v);
             else gopp::os::Unsetenv(name);
         };
-        restore("XDG_CONFIG_HOME", savedXdg, hadXdg);
-        restore("XDG_CACHE_HOME", savedCache, hadCache);
+        restore(configVar, savedXdg, hadXdg);
+        restore(cacheVar, savedCache, hadCache);
         restore("JOLT_TOKEN", savedToken, hadToken);
         return {code, out.String().str(), err.String().str()};
     }

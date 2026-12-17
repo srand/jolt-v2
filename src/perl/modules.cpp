@@ -1,4 +1,5 @@
 #include "perl/modules.hpp"
+#include "files/paths.hpp"
 
 #include <gopp/crypto/sha256.hpp>
 #include <gopp/os.hpp>
@@ -12,7 +13,7 @@
 namespace jolt::perl {
 
 namespace os = gopp::os;
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
 namespace {
 

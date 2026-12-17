@@ -3,6 +3,7 @@
 // order, links made relative (CACHE-004), digests checked, and the image's
 // platform and environment from its config.
 #include "oci/build.hpp"
+#include "files/paths.hpp"
 #include "oci/layout.hpp"
 
 #include <gopp/archive/tar.hpp>
@@ -18,7 +19,7 @@
 #include <vector>
 
 using namespace jolt;
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 namespace gos = gopp::os;
 namespace tar = gopp::tar;
 
@@ -115,7 +116,7 @@ TEST_F(RootFsTest, SANDBOX008_LayersAreAppliedInOrderWithLinksMadeRelative) {
     EXPECT_EQ(read(filepath::Join(fs.rootfs, "usr/bin/python3").str()), "python");
     EXPECT_EQ(read(filepath::Join(fs.rootfs, "etc/os-release").str()), "ID=two\n");
     EXPECT_EQ(read(filepath::Join(fs.rootfs, "old.txt").str()), "(missing)");  // its whiteout
-    auto [target, lerr] = gos::Readlink(filepath::Join(fs.rootfs, "bin").str());
+    auto [target, lerr] = jolt::paths::Readlink(filepath::Join(fs.rootfs, "bin").str());
     ASSERT_FALSE(lerr);
     EXPECT_EQ(target.str(), "usr/bin");
     EXPECT_EQ(read(filepath::Join(fs.rootfs, "bin/python3").str()), "python");

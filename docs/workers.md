@@ -156,6 +156,9 @@ worker {
 }
 ```
 
+A Windows worker offers no devices: a `devices` block in its `worker.conf`
+is an error naming the file and its line, and the worker doesn't start.
+
 A secret can also come from the worker's environment, as
 `JOLT_SECRET_<NAME>`. The worker tells the scheduler the names of its
 devices and secrets when it registers, never a secret's value.

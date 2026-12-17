@@ -111,13 +111,19 @@ TEST_F(ClientConfTest, DSL026_S04_AMissingCaFileIsAnError) {
 
 TEST_F(ClientConfTest, DSL026_S05_InspectNamesWhereEachSettingCameFrom) {
     write(conf(), clientConf);
-    // The CLI reads $XDG_CONFIG_HOME/jolt/client.conf.
-    auto [saved, old] = gopp::os::LookupEnv("XDG_CONFIG_HOME");
-    gopp::os::Setenv("XDG_CONFIG_HOME", Dir(config));
+    // The CLI reads $XDG_CONFIG_HOME/jolt/client.conf (on Windows
+    // %APPDATA%\jolt\client.conf).
+#if defined(_WIN32)
+    const char* var = "APPDATA";
+#else
+    const char* var = "XDG_CONFIG_HOME";
+#endif
+    auto [saved, old] = gopp::os::LookupEnv(var);
+    gopp::os::Setenv(var, Dir(config));
     gopp::bytes::Buffer out, err;
     int code = jolt::cli::Main({"inspect", "lib", "-v"}, ws, out, err);
-    if (old) gopp::os::Setenv("XDG_CONFIG_HOME", saved);
-    else gopp::os::Unsetenv("XDG_CONFIG_HOME");
+    if (old) gopp::os::Setenv(var, saved);
+    else gopp::os::Unsetenv(var);
     std::string text = out.String().str();
     ASSERT_EQ(code, 0) << text << err.String().str();
     EXPECT_TRUE(contains(text, "\nCluster\n")) << text;

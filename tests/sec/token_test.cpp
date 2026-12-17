@@ -1,5 +1,6 @@
 // Tests of tokens and token stores (SEC-001), on real files.
 #include "sec/token.hpp"
+#include "files/paths.hpp"
 
 #include <gtest/gtest.h>
 
@@ -11,7 +12,7 @@
 
 using namespace jolt::sec;
 namespace os = gopp::os;
-namespace filepath = gopp::filepath;
+namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
 namespace {
 
