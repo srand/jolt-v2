@@ -1,0 +1,20 @@
+workspace {
+  default_config = linux-amd64-gcc
+  rules          = "rules"
+}
+
+config linux-amd64-gcc {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+}
+
+# The same as linux-amd64-gcc, but every task built in it gets the values
+# of the preset coverage first (DSL-027): its C/C++ tasks are instrumented
+# and its test tasks publish a coverage report (COVERAGE-001).
+config linux-amd64-gcc-cov {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+  use preset.coverage
+}

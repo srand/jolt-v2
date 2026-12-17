@@ -1,0 +1,20 @@
+# A small static library and its googletest program.
+task calc {
+  use rule.cxx.library
+  cxx.sources = ["src/calc.cpp"]
+  cxx.headers = ["include/calc/calc.h"]
+  export headers { incpaths = ["include"] }
+}
+
+task calc.tests {
+  requires = [calc, syslib.googletest]
+  use rule.cxx.executable
+  cxx.sources = ["tests/calc_test.cpp"]
+}
+
+# Runs calc.tests (CXX-007). In linux-amd64-gcc-cov it also publishes the
+# coverage artifact: .jolt/out/linux-amd64-gcc-cov/unittests.cxx/coverage/.
+task unittests.cxx {
+  requires = [calc.tests]
+  use rule.googletest.run
+}

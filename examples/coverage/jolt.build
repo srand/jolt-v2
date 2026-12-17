@@ -1,0 +1,21 @@
+# What a coverage configuration sets for every task built in it
+# (COVERAGE-001): instrumented C/C++ compiles and links, without
+# optimization, so that each line counts as written, and a report that
+# leaves out the tests themselves.
+preset coverage {
+  cxx.coverage     = true
+  cxx.optimize     = "none"
+  coverage.exclude = ["cxx/tests/**"]
+}
+
+# The coverage of every test task of the workspace, merged into one
+# report. In a configuration without the preset, it is an error: no test
+# task has coverage to merge.
+task coverage {
+  requires = [unittests.cxx]
+  use rule.coverage.report
+}
+
+task default {
+  requires = [unittests.cxx]
+}
