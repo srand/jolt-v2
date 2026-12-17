@@ -3,7 +3,7 @@
 // on a cluster set up with jolt cluster init, enrollment and what is
 // connected (Cluster, DIST-008).
 //
-// requirements: [CMAKE-002, DOCKER-004, DOCKER-006, CXX-001, CXX-010, DIST-001, DIST-002, DIST-003, DIST-004, DIST-005, DIST-008, DOWNLOAD-003, DSL-015, DSL-016, DSL-018, DSL-023, ENGINE-003, ENGINE-004, ENGINE-006, ENGINE-007, ENGINE-016, GO-001, IDENT-002, PERL-001, PKGCONFIG-002, PYTHON-001, RUST-001, SANDBOX-004, SANDBOX-005, SANDBOX-006, SANDBOX-007, SANDBOX-008, SANDBOX-009, SEC-001, ZIG-001]
+// requirements: [CMAKE-002, DOCKER-004, DOCKER-006, CXX-001, CXX-010, DIST-001, DIST-002, DIST-003, DIST-004, DIST-005, DIST-008, DOWNLOAD-003, DSL-015, DSL-016, DSL-018, DSL-023, ENGINE-003, ENGINE-004, ENGINE-006, ENGINE-007, ENGINE-016, ENGINE-018, GO-001, IDENT-002, PERL-001, PKGCONFIG-002, PYTHON-001, RUST-001, SANDBOX-004, SANDBOX-005, SANDBOX-006, SANDBOX-007, SANDBOX-008, SANDBOX-009, SEC-001, ZIG-001]
 // invariants:   [CACHE-INV-002, CACHE-INV-004, IDENT-INV-001, SEC-INV-001]
 //
 // The build's Nix environment (DIST-005): a client that runs in a Nix shell
@@ -1091,6 +1091,14 @@ message JobDescription {
   // is assigned only to workers that offer "credential.<host>" for each, and
   // to the client only if it has them. Never a credential's value.
   repeated string credential_hosts = 18;
+  // The job's keep_going and after_failure fields and its task instance
+  // (ENGINE-018 rule 11), outside the fingerprint: a failed keep_going job
+  // spares the keep_going and after_failure jobs of the same task_instance
+  // when the scheduler applies the failure policy, and an after_failure job
+  // is assigned once the jobs whose outputs it reads have ended.
+  bool keep_going = 19;
+  bool after_failure = 20;
+  string task_instance = 21;
 }
 
 // A part of a session artifact that a job produces (ENGINE-016).

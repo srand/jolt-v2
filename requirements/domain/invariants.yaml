@@ -42,8 +42,11 @@ invariants:
       Only a job that succeeded publishes an artifact under its fingerprint.
       Partial output from a failed or cancelled job is never published under a
       fingerprint; a failed job's session artifacts (ENGINE-016) are kept for
-      its build only, never looked up and never read by another job.
-    requirements: [ENGINE-003, ENGINE-005, SANDBOX-001, SANDBOX-003, CACHE-001, CACHE-002, DIST-002, DIST-003, ENGINE-016]
+      its build only, never looked up and never read by another job, except
+      an after_failure job of the same task instance in the same build
+      (ENGINE-018 rule 5), whose own outputs then go only into session
+      artifacts.
+    requirements: [ENGINE-003, ENGINE-005, SANDBOX-001, SANDBOX-003, CACHE-001, CACHE-002, DIST-002, DIST-003, ENGINE-016, ENGINE-018]
     verification: [unit, integration]
   - id: CACHE-INV-003
     description: >-

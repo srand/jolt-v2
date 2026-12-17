@@ -16,7 +16,8 @@
     "A job with after_failure = true that reads no other job's outputs is an evaluation error naming the job, its rule and the location of its job block.",
     "With keep_going = !fail_fast on the test jobs, a rule gets fail-fast behaviour: the first failed test job applies the failure policy, so test jobs that haven't started are cancelled and running ones finish as ENGINE-003 rule 14 says, and the after_failure report job still runs with the reports that exist.",
     "The builtin test rules use these fields: the test jobs of rule.googletest.run with googletest.parallel = true (CXX-008), rule.go.test (GO-002), rule.rust.test (RUST-002) and rule.pytest (PYTHON-002) have keep_going = true (with googletest, keep_going = !googletest.fail_fast), and their report jobs have after_failure = true. Their behaviour after a failure is therefore exactly this requirement's.",
-    "jolt inspect shows keep_going and after_failure among a job's fields when they are true (ENGINE-009). jolt fmt formats them as any job field (DSL-017)."
+    "jolt inspect shows keep_going and after_failure among a job's fields when they are true (ENGINE-009), and jolt inspect --json gives them as the job's booleans keep_going and after_failure (inspect.schema.json). jolt fmt formats them as any job field (DSL-017).",
+    "With --remote (DIST-002), the client gives each job's keep_going, after_failure and task instance to the scheduler in its JobDescription (scheduler.proto), and the scheduler applies rules 2 and 3 to the build's jobs as the client does locally: a failed keep_going job spares the keep_going and after_failure jobs of its task instance, and an after_failure job is assigned once its producers have ended. An after_failure job that runs after a failure runs wherever it is assigned, and gets the session parts of a producer that failed on a worker from the shared cache (rule 5)."
   ],
   "invariants": [
     "CACHE-INV-002",
@@ -33,7 +34,10 @@
     "ENGINE-018-S08",
     "ENGINE-018-S09"
   ],
-  "contracts": [],
+  "contracts": [
+    "contracts/inspect.schema.json",
+    "contracts/scheduler.proto"
+  ],
   "decisions": [
     "ADR-0004"
   ],
