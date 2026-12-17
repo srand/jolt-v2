@@ -149,3 +149,23 @@ TEST(OutputFilter, ENGINE006_AnyChunkingGivesWhatRedactGives) {
         }
     }
 }
+
+TEST(OutputFilter, CXX010_ATidyJobsSummaryLinesAreDropped) {
+    std::string seen;
+    OutputFilter f({}, false, [&](std::string_view t, bool) { seen += t; }, true);
+    f.Write("a.cpp:1:2: warning: w [bugprone-x]\n6553 warn", true);
+    EXPECT_EQ(seen, "a.cpp:1:2: warning: w [bugprone-x]\n");  // the partial line is held back
+    f.Write("ings generated.\nSuppressed 6553 warnings (6553 in non-user code).\nlast", true);
+    EXPECT_EQ(seen, "a.cpp:1:2: warning: w [bugprone-x]\n");
+    f.Close();
+    EXPECT_EQ(seen, "a.cpp:1:2: warning: w [bugprone-x]\nlast");
+    EXPECT_EQ(sandbox::JoinOutput(f.Emitted()), seen);
+}
+
+TEST(OutputFilter, CXX010_OtherJobsKeepLinesThatLookLikeSummaries) {
+    std::string seen;
+    OutputFilter f({}, false, [&](std::string_view t, bool) { seen += t; });
+    f.Write("2 warnings generated.\n", true);
+    f.Close();
+    EXPECT_EQ(seen, "2 warnings generated.\n");
+}

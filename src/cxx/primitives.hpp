@@ -303,6 +303,12 @@ std::vector<std::string> TidyConfigFiles(const std::string& source, const std::s
 // (clang-diagnostic-*) among them; notes don't count (CXX-010 rule 6).
 std::size_t TidyDiagnostics(std::string_view output);
 
+// Whether line, without its newline, is one of clang-tidy's summary lines,
+// which the output of a cxx.tidy job doesn't show (CXX-010 rule 6):
+// "<n> warning(s)[ and <m> error(s)] generated.", "<n> error(s) generated.",
+// "Suppressed <n> warnings (...)." and its "Use -header-filter=.*" hint.
+bool IsTidySummaryLine(std::string_view line);
+
 // The link group's arguments (CXX-004 rule 14).
 inline constexpr const char* StartGroup = "-Wl,--start-group";
 inline constexpr const char* EndGroup = "-Wl,--end-group";

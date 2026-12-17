@@ -1,6 +1,7 @@
 // What of a command's output may leave the executor while the command runs:
 // its secrets masked (SANDBOX-007) and an msvc compile's /showIncludes lines
-// dropped (CXX-004 rule 12), text emitted as soon as it can't change
+// dropped (CXX-004 rule 12) and a cxx.tidy job's clang-tidy summary
+// lines dropped (CXX-010 rule 6), text emitted as soon as it can't change
 // (ENGINE-006 rule 29).
 //
 // Both streams go through one buffer, in the order they are written, so that
@@ -30,7 +31,8 @@ public:
 
     // secrets: values masked as "****" (as Redact does); msvc_compile: drop
     // /showIncludes lines and keep their headers.
-    OutputFilter(std::vector<std::string> secrets, bool msvc_compile, Emit emit);
+    // tidy_job: drop clang-tidy's summary lines (CXX-010 rule 6).
+    OutputFilter(std::vector<std::string> secrets, bool msvc_compile, Emit emit, bool tidy_job = false);
 
     // Thread-safe.
     void Write(std::string_view data, bool to_stderr);
@@ -46,6 +48,7 @@ private:
 
     std::vector<std::string> secrets_;
     bool msvc_;
+    bool tidy_ = false;
     Emit emit_;
     mutable gopp::sync::Mutex mu_;
     std::string pending_;  // written, not yet emitted

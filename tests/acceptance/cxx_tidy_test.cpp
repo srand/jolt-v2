@@ -591,3 +591,21 @@ TEST_F(CxxTidyTest, CXX010_S15_TheChecksDontWaitForTheCompiles) {
 }
 
 }  // namespace
+
+// S18, rule 6: clang-tidy's summary lines, which count the warnings it
+// hides in the toolchain's headers too, aren't shown.
+TEST_F(CxxTidyTest, CXX010_S18_ClangTidysSummaryLinesArentShown) {
+    write("lib/parser.cpp",
+          "#include <algorithm>\n#include <functional>\n#include <map>\n#include <memory>\n#include <string>\n#include <vector>\n"
+          "int Parse(const std::string& s) {\n"
+          "  std::map<std::string, std::vector<int>> m;\n"
+          "  m[s].push_back(1);\n"
+          "  auto p = std::make_unique<int>(static_cast<int>(m.size()));\n"
+          "  return *p;\n"
+          "}\n");
+    auto r = run({"lib"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(ranOfKind(r, "cxx.tidy"), 2u) << printed;
+    EXPECT_EQ(printed.find("generated."), std::string::npos) << printed;
+    EXPECT_EQ(printed.find("Suppressed "), std::string::npos) << printed;
+}

@@ -865,6 +865,45 @@ std::vector<std::string> TidyConfigFiles(const std::string& source, const std::s
     return out;
 }
 
+bool IsTidySummaryLine(std::string_view line) {
+    while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.remove_suffix(1);
+    if (line.starts_with("Suppressed ") && line.find(" warning") != std::string_view::npos) return true;
+    if (line.starts_with("Use -header-filter=.*")) return true;
+    // <n> warning(s) [and <m> error(s)] generated. | <n> error(s) generated.
+    auto number = [&](std::string_view& s) {
+        std::size_t k = 0;
+        while (k < s.size() && s[k] >= '0' && s[k] <= '9') ++k;
+        if (k == 0) return false;
+        s.remove_prefix(k);
+        return true;
+    };
+    auto word = [&](std::string_view& s, std::string_view w) {
+        if (s.starts_with(std::string(w) + "s")) {
+            s.remove_prefix(w.size() + 1);
+            return true;
+        }
+        if (s.starts_with(w)) {
+            s.remove_prefix(w.size());
+            return true;
+        }
+        return false;
+    };
+    std::string_view s = line;
+    if (!number(s) || !s.starts_with(" ")) return false;
+    s.remove_prefix(1);
+    if (word(s, "warning")) {
+        if (s.starts_with(" and ")) {
+            s.remove_prefix(5);
+            if (!number(s) || !s.starts_with(" ")) return false;
+            s.remove_prefix(1);
+            if (!word(s, "error")) return false;
+        }
+    } else if (!word(s, "error")) {
+        return false;
+    }
+    return s == " generated.";
+}
+
 std::size_t TidyDiagnostics(std::string_view output) {
     std::size_t n = 0;
     for (std::size_t at = 0; at < output.size();) {

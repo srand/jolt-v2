@@ -11,8 +11,8 @@ namespace {
 constexpr std::string_view showIncludesNote = "Note: including file:";
 }  // namespace
 
-OutputFilter::OutputFilter(std::vector<std::string> secrets, bool msvc_compile, Emit emit)
-    : msvc_(msvc_compile), emit_(std::move(emit)) {
+OutputFilter::OutputFilter(std::vector<std::string> secrets, bool msvc_compile, Emit emit, bool tidy_job)
+    : msvc_(msvc_compile), tidy_(tidy_job), emit_(std::move(emit)) {
     for (auto& s : secrets) {
         if (!s.empty()) secrets_.push_back(std::move(s));
     }
@@ -55,6 +55,13 @@ void OutputFilter::drain(bool final) {
                     moved = true;
                 }
             }
+            // A cxx.tidy job's line is emitted once complete: only then is
+            // it known whether it is a summary line.
+            if (tidy_ && cut > 0 && all[cut - 1] != '\n') {
+                std::size_t start = all.rfind('\n', cut - 1);
+                cut = start == std::string_view::npos ? 0 : start + 1;
+                moved = true;
+            }
         }
     }
     if (cut == 0) return;
@@ -71,12 +78,21 @@ void OutputFilter::drain(bool final) {
             at += 4;
         }
     }
-    if (msvc_) {
+    if (msvc_ || tidy_) {
         std::string kept, kept_tags;
         for (std::size_t at = 0; at < text.size();) {
             std::size_t nl = text.find('\n', at);
             std::size_t end = nl == std::string::npos ? text.size() : nl + 1;
             std::string line = text.substr(at, end - at);
+            if (tidy_) {
+                std::string_view bare = std::string_view(line).substr(0, line.size() - (nl == std::string::npos ? 0 : 1));
+                if (!cxx::IsTidySummaryLine(bare)) {
+                    kept += line;
+                    kept_tags.append(tags, at, end - at);
+                }
+                at = end;
+                continue;
+            }
             auto taken = cxx::TakeShowIncludes(line);
             if (taken.empty() && !line.empty()) {
                 kept += line;

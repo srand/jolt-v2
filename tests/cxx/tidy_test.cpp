@@ -196,3 +196,19 @@ TEST(CXX010, SystemLibraryCflagsGoBeforeItsFlags) {
     tail.run.assign(c.run.begin() + static_cast<std::ptrdiff_t>(*at), c.run.end());
     EXPECT_EQ(args(tail), "-Wno-unused -Wp,-MD,${tmp}/deps.d");
 }
+
+// Rule 6: clang-tidy's summary lines.
+TEST(CxxTidy, CXX010_S18_SummaryLinesAreRecognized) {
+    EXPECT_TRUE(cxx::IsTidySummaryLine("1 warning generated."));
+    EXPECT_TRUE(cxx::IsTidySummaryLine("6553 warnings generated."));
+    EXPECT_TRUE(cxx::IsTidySummaryLine("1 error generated."));
+    EXPECT_TRUE(cxx::IsTidySummaryLine("3 errors generated.\r"));
+    EXPECT_TRUE(cxx::IsTidySummaryLine("2 warnings and 1 error generated."));
+    EXPECT_TRUE(cxx::IsTidySummaryLine("1 warning and 2 errors generated."));
+    EXPECT_TRUE(cxx::IsTidySummaryLine("Suppressed 6553 warnings (6553 in non-user code)."));
+    EXPECT_TRUE(cxx::IsTidySummaryLine("Use -header-filter=.* to display errors from all non-system headers. Use -system-headers to display errors from system headers as well."));
+    EXPECT_FALSE(cxx::IsTidySummaryLine("warnings generated."));
+    EXPECT_FALSE(cxx::IsTidySummaryLine("1 warning generated"));
+    EXPECT_FALSE(cxx::IsTidySummaryLine("x.cpp:1:2: warning: 1 warning generated. [misc-x]"));
+    EXPECT_FALSE(cxx::IsTidySummaryLine("2 warnings and generated."));
+}

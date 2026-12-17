@@ -148,3 +148,9 @@ Feature: Check C/C++ sources with the toolchain's clang-tidy using rule.cxx.tidy
     Given a cluster whose worker "w1" offers the clang toolchain with a clang-tidy and whose worker "w2" offers the same toolchain without one
     When the user runs "jolt build --remote lib"
     Then every cxx.tidy job runs on "w1", and the compiles may run on either worker
+
+  @CXX-010-S18
+  Scenario: clang-tidy's summary lines aren't shown
+    Given the sources of "lib" include headers of the toolchain for which clang-tidy hides 6553 warnings, and have no diagnostic of their own
+    When the user runs "jolt build lib"
+    Then the cxx.tidy jobs succeed, and no "warnings generated." line is shown or logged

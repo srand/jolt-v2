@@ -8071,9 +8071,14 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // not shown, logged or stored (CXX-004 rule 12).
     const bool msvcCompile = job.kind == "cxx.compile" && !job.run.empty() && job.run[0].segments.size() == 1 &&
                              job.run[0].segments[0].kind == dsl::Segment::Kind::placeholder && job.run[0].segments[0].text == cxx::MsvcCl;
-    OutputFilter filter(secretValues, msvcCompile, [&](std::string_view text, bool to_stderr) {
-        if (req.output) req.output(text, to_stderr);
-    });
+    // A cxx.tidy job's clang-tidy summary lines, not shown, logged or
+    // stored either (CXX-010 rule 6).
+    OutputFilter filter(
+        secretValues, msvcCompile,
+        [&](std::string_view text, bool to_stderr) {
+            if (req.output) req.output(text, to_stderr);
+        },
+        job.kind == "cxx.tidy");
     spec.on_output = [&](std::string_view data, bool to_stderr) { filter.Write(data, to_stderr); };
     std::string failedStep;
     const auto limit = spec.timeout;
