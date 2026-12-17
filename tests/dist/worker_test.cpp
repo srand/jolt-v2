@@ -777,7 +777,12 @@ TEST_F(WorkerTest, ENGINE006_AFailedJobsOutputIsTheCommandsAloneWithNoWorkerJobL
     auto f = c.finished(1);
     ASSERT_TRUE(f);
     EXPECT_EQ(f->State, pb::JobState::FAILED) << std::string(f->Error.view());
-    EXPECT_EQ(c.outputParts(1), (std::vector<jolt::sandbox::OutputPart>{{"o\n", false}, {"e\n", true}}));
+    // The command writes stdout then stderr, but they are two pipes: which
+    // one the worker reads first is up to the scheduler of the machine.
+    auto parts = c.outputParts(1);
+    ASSERT_EQ(parts.size(), 2u);
+    if (parts[0].to_stderr) std::swap(parts[0], parts[1]);
+    EXPECT_EQ(parts, (std::vector<jolt::sandbox::OutputPart>{{"o\n", false}, {"e\n", true}}));
 }
 
 // What the command wrote with the fixed workspace path in it is sent once,
