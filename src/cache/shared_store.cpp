@@ -62,7 +62,9 @@ std::optional<BuildId> BuildIdFromBytes(std::string_view bytes) {
 
 std::uint64_t SharedLimitFor(std::uint64_t total) { return total / 10 * 8 + total % 10 * 8 / 10; }
 
-std::uint64_t DefaultSharedLimit(const std::string& dir) {
+std::uint64_t SharedMinFreeFor(std::uint64_t total) { return total / 10 + total % 10 / 10; }
+
+std::optional<std::uint64_t> FileSystemSize(const std::string& dir) {
     // The nearest directory of dir's that exists, up to its first element.
     std::string p = dir;
     while (os::Stat(p).second) {
@@ -71,8 +73,13 @@ std::uint64_t DefaultSharedLimit(const std::string& dir) {
         p = std::move(parent);
     }
     syscall::Statfs_t st;
-    if (syscall::Statfs(p, &st)) return 0;
-    return SharedLimitFor(st.Blocks * fragment(st));
+    if (syscall::Statfs(p, &st)) return std::nullopt;
+    return st.Blocks * fragment(st);
+}
+
+std::uint64_t DefaultSharedLimit(const std::string& dir) {
+    auto total = FileSystemSize(dir);
+    return total ? SharedLimitFor(*total) : 0;
 }
 
 namespace {
@@ -494,7 +501,11 @@ Result<std::string> ObjectReader::Next(std::size_t max) {
 SharedStore::SharedStore(std::string dir, SharedStoreOptions options, int lock_fd)
     : dir_(std::move(dir)), options_(std::move(options)), lockFd_(lock_fd) {
     now_ = options_.now ? options_.now : [] { return std::chrono::system_clock::now(); };
-    limit_ = options_.limit ? *options_.limit : DefaultSharedLimit(dir_);
+    if (!options_.fs_size) options_.fs_size = [d = dir_] { return FileSystemSize(d); };
+    std::optional<std::uint64_t> total;
+    if (!options_.limit || !options_.min_free) total = options_.fs_size();
+    limit_ = options_.limit ? *options_.limit : total ? SharedLimitFor(*total) : 0;
+    minFree_ = options_.min_free ? *options_.min_free : total ? SharedMinFreeFor(*total) : 0;
     if (!options_.free_space) {
         options_.free_space = [d = dir_]() -> std::optional<std::uint64_t> {
             syscall::Statfs_t st;
@@ -1008,27 +1019,58 @@ EvictionReport SharedStore::evict(std::uint64_t need, const std::set<Digest>& ke
     return r;
 }
 
+namespace {
+
+void addReport(EvictionReport& total, const EvictionReport& r) {
+    total.artifacts += r.artifacts;
+    total.include_records += r.include_records;
+    total.nix_paths += r.nix_paths;
+    total.objects += r.objects;
+    total.bytes += r.bytes;
+}
+
+}  // namespace
+
 EvictionReport SharedStore::EvictToLimit() {
     std::lock_guard lock(mu_);
-    if (size_ <= limit_) {
+    EvictionReport r;
+    if (size_ > limit_) {
+        r = evict(size_ - limit_, {});
+    } else {
         pruneExpired();
-        return {};
     }
-    return evict(size_ - limit_, {});
+    // The minimum of free space, whatever else uses the file system
+    // (CACHE-002 rule 15).
+    (void)evictForFree(minFree_, {}, &r);
+    return r;
+}
+
+std::optional<std::uint64_t> SharedStore::evictForFree(std::uint64_t want, const std::set<Digest>& keep, EvictionReport* total) {
+    auto free = options_.free_space();
+    // Eviction frees what the store counts, which may differ a little from
+    // what the file system frees: again until it is enough or nothing more
+    // goes.
+    while (free && *free < want) {
+        EvictionReport r = evict(want - *free, keep);
+        if (total) addReport(*total, r);
+        if (r.bytes == 0 && r.artifacts == 0 && r.include_records == 0 && r.nix_paths == 0 && r.objects == 0) break;
+        free = options_.free_space();
+    }
+    return free;
 }
 
 // Makes room for bytes more: within the size limit by evicting what isn't
-// held (held artifacts may keep it over the limit, CACHE-002), and on the
-// disk, which refuses the upload when it can't take it.
+// held (held artifacts may keep it over the limit, CACHE-002 rule 10), and
+// on the disk, keeping its minimum of free space after the upload by
+// evicting what isn't held, and refusing the upload when it can't
+// (CACHE-002 rule 15).
 Status SharedStore::ensureRoom(std::uint64_t bytes, const std::set<Digest>& keep) {
     if (size_ + bytes > limit_) evict(size_ + bytes - limit_, keep);
-    auto free = options_.free_space();
-    if (free && *free < bytes) {
-        evict(bytes - *free, keep);
-        free = options_.free_space();
-        if (free && *free < bytes) {
-            return exhausted(std::format("the shared cache's storage is out of space: {} bytes needed, {} free", bytes, *free));
-        }
+    std::uint64_t want = bytes > UINT64_MAX - minFree_ ? UINT64_MAX : bytes + minFree_;
+    auto free = evictForFree(want, keep, nullptr);
+    if (free && *free < want) {
+        return exhausted(std::format("the shared cache is out of space: {} bytes to store, {} bytes free, and it keeps at least {} bytes free",
+                                     bytes, *free, minFree_));
     }
     return std::nullopt;
 }

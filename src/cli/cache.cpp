@@ -62,6 +62,14 @@ int CacheServe(const CacheServeOptions& o, io::Writer& err) {
         }
         c.size_limit = *n;
     }
+    if (o.min_free) {
+        auto n = cache::ParseSize(*o.min_free, true);
+        if (!n) {
+            fmt::Println(err, "--min-free \"{}\" isn't a size: write bytes, or a number with B, KiB, MiB, GiB or TiB", *o.min_free);
+            return 1;
+        }
+        c.min_free = *n;
+    }
     if (auto e = cache::CheckServerConfig(c, file)) {
         fmt::Println(err, "{}", *e);
         return 1;

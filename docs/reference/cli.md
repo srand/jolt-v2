@@ -399,7 +399,7 @@ Runs the language server on stdin and stdout. See
 ```text
 jolt cache serve [--config <file>] [--listen <addr>] [--storage <dir>]
                  [--certificate <pem>] [--key <pem>] [--token-store <file>]
-                 [--size-limit <size>]
+                 [--size-limit <size>] [--min-free <size>]
 ```
 
 Runs the shared cache server: the services of `contracts/cache.proto` over
@@ -415,8 +415,16 @@ cache {
   key         = "/etc/jolt/tls/cache.key"  # required: the private key
   token_store = "/var/lib/jolt/cache/token-store"  # default: token-store in storage
   size_limit  = 2 TiB                      # default: 80% of storage's file system
+  min_free    = 50 GiB                     # default: 10% of storage's file system
 }
 ```
+
+`min_free` is the free space the server keeps on the file system that
+holds its storage, whatever else uses it; `0 B` keeps none. Below it, or
+over `size_limit`, it evicts the least recently used artifacts that no
+build holds, before it stores each upload and at least once a minute. An
+upload that would leave less than `min_free` free after that is refused
+with an error saying the shared cache is out of space.
 
 Relative paths are relative to the file's directory. An unknown setting, a
 missing certificate or key, or a storage directory it can't write stops it

@@ -401,7 +401,7 @@ int Main(std::vector<std::string> args, const std::string& cwd, io::Writer& out,
         .Args = cmd::NoArgs,
     });
     CacheServeOptions cso;
-    string csConfig, csListen, csStorage, csCert, csKey, csTokens, csLimit;
+    string csConfig, csListen, csStorage, csCert, csKey, csTokens, csLimit, csMinFree;
     auto serve = cmd::New({
         .Use = "serve",
         .Short = "Serve the shared cache over gRPC with TLS 1.3",
@@ -421,6 +421,7 @@ int Main(std::vector<std::string> args, const std::string& cwd, io::Writer& out,
             cso.key = opt("key", csKey);
             cso.token_store = opt("token-store", csTokens);
             cso.size_limit = opt("size-limit", csLimit);
+            cso.min_free = opt("min-free", csMinFree);
             code = CacheServe(cso, err);
             return nullptr;
         },
@@ -432,6 +433,7 @@ int Main(std::vector<std::string> args, const std::string& cwd, io::Writer& out,
     serve->Flags()->StringVar(&csKey, "key", "", "the PEM file of the private key");
     serve->Flags()->StringVar(&csTokens, "token-store", "", "the token store file (default token-store in the storage directory)");
     serve->Flags()->StringVar(&csLimit, "size-limit", "", "the size limit, as 500 GiB (default 80% of the storage's file system)");
+    serve->Flags()->StringVar(&csMinFree, "min-free", "", "the free space to keep on the storage's file system, as 50 GiB (default 10% of it)");
     cacheCmd->AddCommand(serve);
     string ccConfig;
     auto cacheCheck = cmd::New({

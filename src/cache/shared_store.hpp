@@ -91,6 +91,12 @@ std::optional<BuildId> BuildIdFromBytes(std::string_view bytes);
 std::uint64_t DefaultSharedLimit(const std::string& dir);
 // The same rule for a file system of total bytes.
 std::uint64_t SharedLimitFor(std::uint64_t total);
+// The default minimum of free space for a file system of total bytes: 10%
+// of it (CACHE-002 rule 15).
+std::uint64_t SharedMinFreeFor(std::uint64_t total);
+// The size in bytes of the file system that holds dir, or of the nearest
+// directory of dir's that exists; nothing if it can't be queried.
+std::optional<std::uint64_t> FileSystemSize(const std::string& dir);
 
 enum class ObjectKind { file = 1, tree = 2 };
 
@@ -172,8 +178,15 @@ struct SharedStoreOptions {
     std::chrono::seconds hold_expiry = HoldExpiry;
     // The clock; std::chrono::system_clock::now if empty.
     std::function<std::chrono::system_clock::time_point()> now;
+    // The minimum of free space to keep on the storage's file system, in
+    // bytes; SharedMinFreeFor its size if none (CACHE-002 rule 15). 0 keeps
+    // none.
+    std::optional<std::uint64_t> min_free;
     // Free bytes on the storage's file system; statvfs if empty.
     std::function<std::optional<std::uint64_t>()> free_space;
+    // The size in bytes of the storage's file system, for the default size
+    // limit and minimum free space; FileSystemSize if empty.
+    std::function<std::optional<std::uint64_t>()> fs_size;
     // Called after each eviction run that evicted something, for the log.
     std::function<void(const EvictionReport&)> on_evict;
 };
@@ -249,6 +262,7 @@ public:
 
     const std::string& Dir() const { return dir_; }
     std::uint64_t Limit() const { return limit_; }
+    std::uint64_t MinFree() const { return minFree_; }
     std::uint64_t Size() const;  // bytes of objects, manifests and include records
 
     // ------------------------------------------------------------- Cache
@@ -311,7 +325,10 @@ public:
     // ------------------------------------------------------- Maintenance
 
     // Evicts the least recently used unheld artifacts, include records and
-    // unreferenced, unprotected objects until it is within its limit.
+    // unreferenced, unprotected objects until it is within its limit and
+    // its file system has at least the minimum of free space again, or
+    // nothing unheld is left (CACHE-002 rules 10 and 15). The server runs
+    // it at least once a minute.
     EvictionReport EvictToLimit();
 
 private:
@@ -382,6 +399,9 @@ private:
     void pruneExpired();
     bool holdsChild(const Digest& d, ObjectKind kind) const;
     Status ensureRoom(std::uint64_t bytes, const std::set<Digest>& keep);
+    // Evicts until the free space is at least want, or nothing unheld is
+    // left; the free space then, nothing if it can't be queried.
+    std::optional<std::uint64_t> evictForFree(std::uint64_t want, const std::set<Digest>& keep, EvictionReport* total);
     EvictionReport evict(std::uint64_t need, const std::set<Digest>& keep);
     static Children childrenOf(const dist::Tree& t);
     // Moves a written object into place, protected for b if given; whether
@@ -395,6 +415,7 @@ private:
     SharedStoreOptions options_;
     std::function<Time()> now_;
     std::uint64_t limit_ = 0;
+    std::uint64_t minFree_ = 0;
     int lockFd_;
 
     mutable gopp::sync::Mutex mu_;

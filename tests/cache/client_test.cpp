@@ -18,6 +18,8 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
+
 namespace certs = jolt::testing::certs;
 namespace codes = gopp::grpc::codes;
 using jolt::cache::CallError;
@@ -516,6 +518,43 @@ TEST_F(ClientTest, CACHE002_S05_AnUploadRefusedForLackOfSpaceWarnsNamingTheJobAn
     EXPECT_NE(w[0].find("out of space"), std::string::npos) << w[0];
     // Only the upload failed: the cache stays reachable.
     EXPECT_TRUE(printed.containing("unreachable").empty()) << printed.all();
+}
+
+TEST_F(ClientTest, CACHE002_S15_AnUploadThatDoesntFitInTheMinimumFreeSpaceIsRefused) {
+    constexpr std::uint64_t GiB = 1ull << 30;
+    auto free = std::make_shared<std::atomic<std::uint64_t>>(50 * GiB);
+    server->Config().fs_size = [] { return std::optional<std::uint64_t>(100 * GiB); };
+    server->Config().free_space = [free] { return std::optional<std::uint64_t>(free->load()); };
+    server->Config().min_free = 10 * GiB;
+    server->Start();
+    auto lc = local("local");
+    store(*lc, fp(8), {{"f", "held"}}, "");
+    store(*lc, fp(9), {{"f", "lib"}}, "");
+    Printed printed;
+    auto shared = SharedCache::Open(options(*lc, server->Token(Role::ci), printed));
+    shared->Upload("app/compile", fp(8));
+    EXPECT_FALSE(shared->WaitUploaded(fp(8)));
+    // Every artifact in the cache is held by a build.
+    auto dev = dial(server->Url(), server->Token(Role::developer));
+    auto held = dev->Lookup(jolt::cache::NewBuildId(), {{fp(8), std::nullopt}});
+    ASSERT_TRUE(std::holds_alternative<std::vector<bool>>(held)) << std::get<CallError>(held).String();
+    EXPECT_EQ(std::get<std::vector<bool>>(held), (std::vector<bool>{true}));
+    // Other files leave 9 GiB free.
+    *free = 9 * GiB;
+    shared->Upload("lib/compile", fp(9));
+    auto e = shared->WaitUploaded(fp(9));
+    ASSERT_TRUE(e);
+    EXPECT_NE(e->find("the shared cache is out of space"), std::string::npos) << *e;
+    shared->Finish();
+    auto w = printed.containing("lib/compile");
+    ASSERT_EQ(w.size(), 1u) << printed.all();
+    EXPECT_NE(w[0].find("warning"), std::string::npos) << w[0];
+    EXPECT_NE(w[0].find("out of space"), std::string::npos) << w[0];
+    EXPECT_TRUE(printed.containing("unreachable").empty()) << printed.all();
+    // A lookup of it misses; the held artifact is still there.
+    auto hits = dev->Lookup(jolt::cache::NewBuildId(), {{fp(9), std::nullopt}, {fp(8), std::nullopt}});
+    ASSERT_TRUE(std::holds_alternative<std::vector<bool>>(hits)) << std::get<CallError>(hits).String();
+    EXPECT_EQ(std::get<std::vector<bool>>(hits), (std::vector<bool>{false, true}));
 }
 
 TEST_F(ClientTest, CACHE002_S10_AnUnreachableCachePrintsOneWarningAndLookupsMiss) {

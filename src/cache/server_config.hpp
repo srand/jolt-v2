@@ -8,12 +8,14 @@
 //     key         = "/etc/jolt/tls/cache.key"
 //     token_store = "/var/lib/jolt/cache/token-store"
 //     size_limit  = 2 TiB
+//     min_free    = 50 GiB
 //   }
 //
 // Only certificate and key are required (SEC-001). Relative paths are
 // relative to the file's directory.
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -33,9 +35,14 @@ struct ServerConfig {
     std::optional<std::string> key;
     std::optional<std::string> token_store;            // token-store in storage if unset
     std::optional<std::uint64_t> size_limit;           // 80% of storage's file system if unset
-    // Not a setting: the storage's free bytes, for tests of a full disk;
-    // statvfs if empty.
+    std::optional<std::uint64_t> min_free;             // 10% of storage's file system if unset
+    // Not settings: the storage's free bytes and its file system's size,
+    // for tests of a full disk; statvfs if empty. And how often the server
+    // checks its size limit and free space between uploads (CACHE-002
+    // rule 15: at least once a minute).
     std::function<std::optional<std::uint64_t>()> free_space;
+    std::function<std::optional<std::uint64_t>()> fs_size;
+    std::chrono::milliseconds check_interval{std::chrono::minutes(1)};
 
     std::string TokenStore() const;
 };
@@ -49,7 +56,8 @@ std::variant<ServerConfig, std::string> LoadServerConfig(const std::string& file
 std::optional<std::string> CheckServerConfig(const ServerConfig& c, const std::string& file);
 
 // A size as a command-line option gives it: bytes, or a number with B, KiB,
-// MiB, GiB or TiB, as in recipes (DSL-001).
-std::optional<std::uint64_t> ParseSize(std::string_view s);
+// MiB, GiB or TiB, as in recipes (DSL-001); more than 0 unless zero is
+// allowed.
+std::optional<std::uint64_t> ParseSize(std::string_view s, bool zero = false);
 
 }  // namespace jolt::cache

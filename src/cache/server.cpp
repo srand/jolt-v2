@@ -1,6 +1,8 @@
 #include "cache/server.hpp"
 
+#include <gopp/chan.hpp>
 #include <gopp/context.hpp>
+#include <gopp/runtime.hpp>
 
 #include <format>
 
@@ -16,13 +18,16 @@ std::variant<std::unique_ptr<CacheServer>, std::string> CacheServer::Start(const
     const ServerLog& out = s->log_;
 
     // Never a key or a token: the key's path only.
-    out(std::format("starting: listen {}, storage {}, certificate {}, key {}, token store {}, size limit {}", config.listen,
-                    config.storage, *config.certificate, *config.key, config.TokenStore(),
-                    config.size_limit ? std::format("{} bytes", *config.size_limit) : std::string("80% of the file system")));
+    out(std::format("starting: listen {}, storage {}, certificate {}, key {}, token store {}, size limit {}, minimum free space {}",
+                    config.listen, config.storage, *config.certificate, *config.key, config.TokenStore(),
+                    config.size_limit ? std::format("{} bytes", *config.size_limit) : std::string("80% of the file system"),
+                    config.min_free ? std::format("{} bytes", *config.min_free) : std::string("10% of the file system")));
 
     SharedStoreOptions so;
     so.limit = config.size_limit;
+    so.min_free = config.min_free;
     so.free_space = config.free_space;
+    so.fs_size = config.fs_size;
     so.on_evict = [out](const EvictionReport& r) {
         out(std::format("evicted {} artifacts, the include records of {} base fingerprints, {} Nix store paths and {} objects: {} bytes",
                         r.artifacts, r.include_records, r.nix_paths, r.objects, r.bytes));
@@ -78,6 +83,11 @@ std::variant<std::unique_ptr<CacheServer>, std::string> CacheServer::Start(const
 CacheServer::~CacheServer() {
     Close();
     calls_.Wait();
+    checks_.Wait();
+}
+
+void CacheServer::stopChecking() {
+    if (!checksStopped_.exchange(true)) stopChecks_.close();
 }
 
 std::string CacheServer::Addr() const { return std::string(listener_->Addr()->String().view()); }
@@ -85,6 +95,21 @@ std::string CacheServer::Addr() const { return std::string(listener_->Addr()->St
 gopp::error CacheServer::Serve() {
     if (closed_) return nullptr;
     log_(std::format("ready on {} with storage {}", config_.listen, config_.storage));
+    // Between uploads, the size limit and the minimum of free space are
+    // checked at least once a minute (CACHE-002 rules 10 and 15).
+    checks_.Add(1);
+    go([this] {
+        struct done {
+            sync::WaitGroup* wg;
+            ~done() { wg->Done(); }
+        } d{&checks_};
+        auto ticker = time::NewTicker(time::Duration(config_.check_interval));
+        bool stop = false;
+        while (!stop) {
+            select(recv(ticker->C, [&](time::Time) { store_->EvictToLimit(); }), recv(stopChecks_, [&](bool) { stop = true; }));
+        }
+        ticker->Stop();
+    });
     gopp::error err = http_->Serve(tls::NewListener(listener_, sec::ServerTLS(certs_)));
     // Stopping closes the listener first, so that a Serve that starts late
     // returns at once too.
@@ -95,6 +120,7 @@ gopp::error CacheServer::Serve() {
 bool CacheServer::Shutdown(time::Duration timeout) {
     log_("stopping: no new connections or calls; waiting for the calls in progress");
     closed_ = true;
+    stopChecking();
     listener_->Close();
     auto [ctx, cancel] = context::WithTimeout(context::Background(), timeout);
     http_->Shutdown(ctx);
@@ -111,6 +137,7 @@ bool CacheServer::Shutdown(time::Duration timeout) {
 
 void CacheServer::Close() {
     closed_ = true;
+    stopChecking();
     if (http_) http_->Close();
     if (listener_) listener_->Close();
 }

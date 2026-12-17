@@ -31,6 +31,16 @@ It logs `ready on :9090 with storage /var/lib/jolt/cache` once it serves.
 See [`jolt cache serve`](reference/cli.md#jolt-cache-serve) for every
 setting.
 
+The cache stays within its size limit, 80% of the file system that holds
+its storage unless `size_limit` says otherwise, and keeps a minimum of free
+space on that file system, 10% of it unless `min_free` says otherwise,
+whatever else uses it. Past either, it evicts the least recently used
+artifacts that no build holds; it checks before it stores each upload and
+at least once a minute. An upload that would leave less than the minimum
+free, with nothing left to evict, is refused as out of space, and the
+client or worker that sent it prints a warning; lookups and downloads keep
+working.
+
 Then create a token for each person and CI pipeline, on the same host:
 
 ```sh

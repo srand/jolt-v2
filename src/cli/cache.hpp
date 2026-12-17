@@ -16,9 +16,9 @@ struct CacheServeOptions {
     // --config; /etc/jolt/cache.conf without it.
     std::optional<std::string> config;
     // Command-line options, which override the file's settings of the same
-    // name: --listen, --storage, --certificate, --key, --token-store and
-    // --size-limit.
-    std::optional<std::string> listen, storage, certificate, key, token_store, size_limit;
+    // name: --listen, --storage, --certificate, --key, --token-store,
+    // --size-limit and --min-free.
+    std::optional<std::string> listen, storage, certificate, key, token_store, size_limit, min_free;
     // Where requests to stop arrive: SIGTERM and SIGINT if unset.
     std::optional<gopp::chan<gopp::os::Signal>> signals;
     // Called once the server listens, with its address; for tests.

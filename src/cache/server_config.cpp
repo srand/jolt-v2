@@ -16,7 +16,7 @@ namespace jolt::cache {
 
 namespace {
 
-constexpr std::string_view Settings = "listen, storage, certificate, key, token_store and size_limit";
+constexpr std::string_view Settings = "listen, storage, certificate, key, token_store, size_limit and min_free";
 
 struct Fail {
     dsl::Error err;
@@ -57,6 +57,11 @@ public:
                 dsl::Value v = eval(*s.value, dsl::ValueType::Of(dsl::ValueType::Kind::size));
                 if (v.i <= 0) fail(s.value->pos, "size_limit must be more than 0 B");
                 c.size_limit = static_cast<std::uint64_t>(v.i);
+            } else if (key == "min_free") {
+                // 0 B keeps no minimum of free space (CACHE-002 rule 15).
+                dsl::Value v = eval(*s.value, dsl::ValueType::Of(dsl::ValueType::Kind::size));
+                if (v.i < 0) fail(s.value->pos, "min_free can't be negative");
+                c.min_free = static_cast<std::uint64_t>(v.i);
             } else {
                 fail(s.pos, std::format("unknown setting \"{}\"; the cache block holds {}", key, Settings));
             }
@@ -123,7 +128,7 @@ std::optional<std::string> CheckServerConfig(const ServerConfig& c, const std::s
     return std::nullopt;
 }
 
-std::optional<std::uint64_t> ParseSize(std::string_view s) {
+std::optional<std::uint64_t> ParseSize(std::string_view s, bool zero) {
     std::uint64_t n = 0;
     auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), n);
     if (ec != std::errc() || p == s.data()) return std::nullopt;
@@ -136,7 +141,7 @@ std::optional<std::uint64_t> ParseSize(std::string_view s) {
     else if (unit == "GiB") factor = 1ull << 30;
     else if (unit == "TiB") factor = 1ull << 40;
     else return std::nullopt;
-    if (n == 0 || n > UINT64_MAX / factor) return std::nullopt;
+    if ((n == 0 && !zero) || n > UINT64_MAX / factor) return std::nullopt;
     return n * factor;
 }
 

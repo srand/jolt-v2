@@ -16,6 +16,7 @@
 #include "sec/grpc.hpp"
 #include "sec/token.hpp"
 
+#include <gopp/chan.hpp>
 #include <gopp/grpc.hpp>
 #include <gopp/net.hpp>
 #include <gopp/net/http.hpp>
@@ -57,6 +58,7 @@ public:
 
 private:
     CacheServer() = default;
+    void stopChecking();
 
     ServerConfig config_;
     ServerLog log_;
@@ -69,6 +71,11 @@ private:
     std::unique_ptr<gopp::http::Server> http_;
     gopp::sync::WaitGroup calls_;
     std::atomic<bool> closed_{false};  // Shutdown or Close was called
+    // The periodic check of the size limit and free space, which Serve
+    // starts and Shutdown and Close stop.
+    gopp::chan<bool> stopChecks_ = gopp::make_chan<bool>();
+    std::atomic<bool> checksStopped_{false};
+    gopp::sync::WaitGroup checks_;
 };
 
 }  // namespace jolt::cache

@@ -34,6 +34,9 @@ public:
         config_.storage = gopp::filepath::Join(dir_, "storage").str();
         config_.certificate = gopp::filepath::Join(tls, "cache.pem").str();
         config_.key = gopp::filepath::Join(tls, "cache.key").str();
+        // Independent of the test machine's free space; tests of the
+        // minimum set it (CACHE-002 rule 15).
+        config_.min_free = 0;
     }
     ~TestCacheServer() { Stop(); }
 

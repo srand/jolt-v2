@@ -22,6 +22,8 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
+
 #include <cstring>
 #include <sstream>
 
@@ -260,6 +262,8 @@ protected:
         c.storage = join(dir, "storage");
         c.certificate = join(dir, "tls", "cache.pem");
         c.key = join(dir, "tls", "cache.key");
+        // Independent of the test machine's free space (CACHE-002 rule 15).
+        c.min_free = 0;
         return c;
     }
 
@@ -398,7 +402,7 @@ TEST_F(ServerTest, CACHE003_S05_PartialUploadLeftByACrashIsRemovedAtStartup) {
 }
 
 TEST_F(ServerTest, CACHE003_S06_StoppingLetsCallsInProgressFinish) {
-    std::string conf = writeConfig("cache {\n  certificate = \"tls/cache.pem\"\n  key = \"tls/cache.key\"\n  storage = \"storage\"\n}\n");
+    std::string conf = writeConfig("cache {\n  certificate = \"tls/cache.pem\"\n  key = \"tls/cache.key\"\n  storage = \"storage\"\n  min_free = 0 B\n}\n");
     std::string t = token(jolt::sec::Role::ci);
     Lines err;
     LinesWriter w(err);
@@ -467,7 +471,7 @@ TEST_F(ServerTest, CACHE003_S06_StoppingLetsCallsInProgressFinish) {
 }
 
 TEST_F(ServerTest, CACHE003_S06_SecondRequestToStopExitsAtOnce) {
-    std::string conf = writeConfig("cache {\n  certificate = \"tls/cache.pem\"\n  key = \"tls/cache.key\"\n  storage = \"storage\"\n}\n");
+    std::string conf = writeConfig("cache {\n  certificate = \"tls/cache.pem\"\n  key = \"tls/cache.key\"\n  storage = \"storage\"\n  min_free = 0 B\n}\n");
     std::string t = token(jolt::sec::Role::ci);
     Lines err;
     LinesWriter w(err);
@@ -655,6 +659,99 @@ TEST_F(ServerTest, CACHE003_S08_HealthCheckFailsWhenNoServerAnswers) {
     LinesWriter w2(err2);
     EXPECT_EQ(jolt::cli::CacheCheck(std::string(none), w2), 1);
     EXPECT_TRUE(err2.has({none, "certificate is missing"})) << err2.all();
+}
+
+TEST_F(ServerTest, CACHE003_TheMinimumFreeSpaceIsASettingOfTheFile) {
+    auto load = [&](std::string_view setting) {
+        return jolt::cache::LoadServerConfig(
+            writeConfig(std::format("cache {{\n  certificate = \"a\"\n  key = \"b\"\n  {}\n}}\n", setting)));
+    };
+    auto c = load("min_free = 50 GiB");
+    ASSERT_TRUE(std::holds_alternative<ServerConfig>(c)) << std::get<std::string>(c);
+    EXPECT_EQ(std::get<ServerConfig>(c).min_free, 50ull << 30);
+    // Unset: 10% of the file system.
+    auto unset = load("size_limit = 2 TiB");
+    ASSERT_TRUE(std::holds_alternative<ServerConfig>(unset));
+    EXPECT_FALSE(std::get<ServerConfig>(unset).min_free);
+    // 0 B keeps no minimum.
+    auto zero = load("min_free = 0 B");
+    ASSERT_TRUE(std::holds_alternative<ServerConfig>(zero)) << std::get<std::string>(zero);
+    EXPECT_EQ(std::get<ServerConfig>(zero).min_free, 0u);
+    // An invalid value names the file, the line and the setting.
+    std::string conf = join(dir, "cache.conf");
+    for (std::string_view bad : {"min_free = \"lots\"", "min_free = -1 GiB", "min_free = true"}) {
+        auto r = load(bad);
+        ASSERT_TRUE(std::holds_alternative<std::string>(r)) << bad;
+        EXPECT_NE(std::get<std::string>(r).find(conf + ":4:"), std::string::npos) << std::get<std::string>(r);
+    }
+    // An unknown setting's error lists it among the settings.
+    auto unknown = load("minfree = 1 GiB");
+    ASSERT_TRUE(std::holds_alternative<std::string>(unknown));
+    EXPECT_NE(std::get<std::string>(unknown).find("min_free"), std::string::npos) << std::get<std::string>(unknown);
+}
+
+TEST_F(ServerTest, CACHE003_TheMinFreeOptionOverridesTheFile) {
+    std::string conf = writeConfig("cache {\n  certificate = \"tls/cache.pem\"\n  key = \"tls/cache.key\"\n  storage = \"storage\"\n"
+                                   "  min_free = 50 GiB\n}\n");
+    Lines err;
+    LinesWriter w(err);
+    jolt::cli::CacheServeOptions o;
+    o.config = conf;
+    o.listen = "127.0.0.1:0";
+    o.min_free = "2 GiB";
+    o.signals = make_chan<os::Signal>(2);
+    auto listening = make_chan<std::string>(1);
+    o.on_listening = [listening](const std::string& a) { listening.send(a); };
+    auto done = make_chan<int>(1);
+    go([&o, &w, done] { done.send(jolt::cli::CacheServe(o, w)); });
+    std::string addr = waitListening(listening, done, err);
+    ASSERT_FALSE(addr.empty());
+    o.signals->send(os::Interrupt);
+    EXPECT_EQ(done.recv(), 0);
+    EXPECT_TRUE(err.has({"minimum free space 2147483648 bytes"})) << err.all();
+
+    // Without either, 10% of the file system; through jolt's command tree.
+    Lines err2;
+    LinesWriter w2(err2);
+    jolt::cli::CacheServeOptions o2;
+    o2.config = writeConfig("cache {\n  certificate = \"tls/cache.pem\"\n  key = \"tls/cache.key\"\n}\n");
+    o2.min_free = "lots";
+    o2.on_listening = [](const std::string&) { ADD_FAILURE() << "it listened"; };
+    EXPECT_EQ(jolt::cli::CacheServe(o2, w2), 1);
+    EXPECT_TRUE(err2.has({"--min-free", "lots"})) << err2.all();
+    Lines out3, err3;
+    LinesWriter wo3(out3), we3(err3);
+    EXPECT_EQ(jolt::cli::Main({"cache", "serve", "--config", join(dir, "missing.conf"), "--min-free", "1 GiB"}, dir, wo3, we3), 1);
+    EXPECT_FALSE(err3.has({"unknown flag"})) << err3.all();
+    EXPECT_TRUE(err3.has({join(dir, "missing.conf")})) << err3.all();
+}
+
+TEST_F(ServerTest, CACHE002_TheServerChecksTheFreeSpaceBetweenUploads) {
+    std::string t = token(jolt::sec::Role::ci);
+    ServerConfig c = config();
+    auto free = std::make_shared<std::atomic<std::uint64_t>>(2u << 20);
+    c.fs_size = [] { return std::optional<std::uint64_t>(10u << 20); };
+    c.free_space = [free] { return std::optional<std::uint64_t>(free->load()); };
+    c.min_free.reset();  // 10% of the file system: 1 MiB
+    c.check_interval = std::chrono::milliseconds(50);
+    start(c);
+    EXPECT_TRUE(log.has({"minimum free space 10% of the file system"})) << log.all();
+    EXPECT_EQ(server->Store().MinFree(), 1u << 20);
+    {
+        auto cl = dial(server->Addr(), t);
+        ASSERT_EQ(publish(*cl, fp(3), {{"lib/libx.a", "archive"}}), codes::OK);
+    }
+    time::Sleep(200 * time::Millisecond);
+    EXPECT_FALSE(log.has({"evicted"})) << log.all();
+    // Other files fill the file system: without an upload, the artifact
+    // that nothing holds goes.
+    *free = 1000;
+    for (int i = 0; i < 500 && !log.has({"evicted 1 artifacts"}); ++i) time::Sleep(10 * time::Millisecond);
+    EXPECT_TRUE(log.has({"evicted 1 artifacts"})) << log.all();
+    auto cl = dial(server->Addr(), t);
+    bool hit = true;
+    EXPECT_EQ(lookup(*cl, fp(3), &hit), codes::OK);
+    EXPECT_FALSE(hit);
 }
 
 TEST_F(ServerTest, SEC001_S05_ServerWithoutCertificateRefusesToStart) {

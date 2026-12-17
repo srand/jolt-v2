@@ -84,6 +84,9 @@ protected:
     SharedStoreOptions options(std::optional<std::uint64_t> limit = std::nullopt) {
         SharedStoreOptions o;
         o.limit = limit;
+        // Independent of the test machine's free space; tests of the
+        // minimum set it (CACHE-002 rule 15).
+        o.min_free = 0;
         o.now = [c = clock] { return *c; };
         return o;
     }
@@ -424,6 +427,173 @@ TEST_F(CACHE002, FullDiskRefusesTheUpload) {
     EXPECT_EQ(code(s->PutObjects(build(1), {file(std::string(100, 'x'))})), ErrorCode::resource_exhausted);
     EXPECT_EQ(code(s->WriteObject(build(1), HashBytes(std::string(100, 'x')), 100)), ErrorCode::resource_exhausted);
     EXPECT_FALSE(s->PutObjects(build(1), {file("tiny")}));
+}
+
+// A file system of 100 "GiB" for the tests of the minimum free space
+// (CACHE-002 rule 15), scaled down so that a GiB is a KiB: its size is
+// faked, and its free space is what neither the storage nor the other files
+// on it use.
+namespace {
+
+constexpr std::uint64_t GiB = 1024;
+
+// The bytes of the regular files under dir.
+std::uint64_t diskUsage(const std::string& dir) {
+    std::uint64_t n = 0;
+    (void)gopp::filepath::WalkDir(dir, [&](std::string_view, const gopp::ptr<gopp::fs::DirEntry>& d, gopp::error err) -> gopp::error {
+        if (err || !d || d->IsDir()) return nullptr;
+        if (auto [fi, ierr] = d->Info(); !ierr && fi->Mode().IsRegular()) n += static_cast<std::uint64_t>(fi->Size());
+        return nullptr;
+    });
+    return n;
+}
+
+struct FakeFileSystem {
+    std::uint64_t size = 100 * GiB;
+    std::string storage;
+    std::shared_ptr<std::atomic<std::uint64_t>> other = std::make_shared<std::atomic<std::uint64_t>>(0);
+
+    void apply(SharedStoreOptions& o) const {
+        o.fs_size = [n = size] { return std::optional<std::uint64_t>(n); };
+        o.free_space = [n = size, d = storage, other = other]() -> std::optional<std::uint64_t> {
+            std::uint64_t used = other->load() + diskUsage(d);
+            return used >= n ? 0 : n - used;
+        };
+    }
+    std::uint64_t free() const {
+        std::uint64_t used = other->load() + diskUsage(storage);
+        return used >= size ? 0 : size - used;
+    }
+    // Other files on the file system leave exactly bytes free.
+    void leaveFree(std::uint64_t bytes) { *other = size - diskUsage(storage) - bytes; }
+};
+
+}  // namespace
+
+TEST_F(CACHE002, S14_TheCacheEvictsWhenItsFileSystemRunsLowOnFreeSpace) {
+    FakeFileSystem fs{.storage = join(dir, "storage")};
+    auto o = options();
+    o.min_free.reset();  // no configured size limit or minimum free space
+    fs.apply(o);
+    auto s = open(std::move(o));
+    EXPECT_EQ(s->Limit(), 80 * GiB);
+    EXPECT_EQ(s->MinFree(), 10 * GiB);
+    // The cache holds 20 "GiB" in artifacts of 1, the oldest first.
+    std::string big(1000, 'x');
+    for (std::uint8_t k = 1; k <= 20; ++k) {
+        ASSERT_FALSE(publish(*s, fp(k), {{"f", big + char('A' + k)}}));
+        advance(1s);
+    }
+    ASSERT_FALSE(s->ReleaseHolds(build(99), {}, true));  // the uploads' object protection
+    EXPECT_TRUE(hit(*s, fp(1), build(5)));                // the oldest, but held by a build
+    advance(1s);
+    EXPECT_LT(s->Size(), s->Limit());  // under its size limit
+    fs.leaveFree(5 * GiB);
+
+    // A 1 "GiB" artifact.
+    ASSERT_FALSE(publish(*s, fp(30), {{"f", std::string(1024, 'n')}}));
+    EXPECT_TRUE(hit(*s, fp(30), build(6)));
+    EXPECT_GE(fs.free(), 10 * GiB);
+    // The least recently used unheld artifacts went, the held one stays,
+    // and the newest are kept.
+    EXPECT_FALSE(hit(*s, fp(2), build(6)));
+    EXPECT_FALSE(hit(*s, fp(3), build(6)));
+    EXPECT_TRUE(hit(*s, fp(1), build(6)));
+    EXPECT_TRUE(hit(*s, fp(20), build(6)));
+    EXPECT_TRUE(hit(*s, fp(19), build(6)));
+}
+
+TEST_F(CACHE002, S15_AnUploadThatDoesntFitInTheMinimumFreeSpaceIsRefused) {
+    FakeFileSystem fs{.storage = join(dir, "storage")};
+    auto o = options();
+    o.min_free = 10 * GiB;
+    fs.apply(o);
+    auto s = open(std::move(o));
+    std::string big(1000, 'x');
+    for (std::uint8_t k = 1; k <= 3; ++k) {
+        ASSERT_FALSE(publish(*s, fp(k), {{"f", big + char('A' + k)}}));
+        advance(1s);
+    }
+    ASSERT_FALSE(s->ReleaseHolds(build(99), {}, true));
+    for (std::uint8_t k = 1; k <= 3; ++k) EXPECT_TRUE(hit(*s, fp(k), build(5)));  // every artifact is held
+    fs.leaveFree(9 * GiB);
+
+    // The artifact of lib/compile: its files, and then the artifact.
+    std::string content(100, 'l');
+    Status put = s->PutObjects(build(7), {file(content)});
+    ASSERT_TRUE(put);
+    EXPECT_EQ(put->code, ErrorCode::resource_exhausted);
+    EXPECT_NE(put->message.find("the shared cache is out of space"), std::string::npos) << put->message;
+    EXPECT_EQ(code(s->WriteObject(build(7), HashBytes(content), content.size())), ErrorCode::resource_exhausted);
+    auto r = s->PutArtifact(fp(40), {entry("f", content)}, std::nullopt);
+    ASSERT_TRUE(std::holds_alternative<StoreError>(r));
+    // Nothing of it is visible: a lookup misses.
+    EXPECT_FALSE(hit(*s, fp(40), build(6)));
+    EXPECT_EQ(missing(*s, {HashBytes(content)}, build(6)).size(), 1u);
+    // Lookups, downloads and holds keep working.
+    EXPECT_TRUE(hit(*s, fp(1), build(6)));
+    EXPECT_TRUE(std::holds_alternative<SharedArtifact>(s->GetArtifact(fp(2))));
+    EXPECT_FALSE(s->RenewHolds(build(5)));
+    for (std::uint8_t k = 1; k <= 3; ++k) EXPECT_TRUE(hit(*s, fp(k), build(6)));
+}
+
+TEST_F(CACHE002, MinimumFreeSpaceIsCheckedBetweenUploadsToo) {
+    FakeFileSystem fs{.storage = join(dir, "storage")};
+    auto o = options();
+    o.min_free = 10 * GiB;
+    fs.apply(o);
+    auto s = open(std::move(o));
+    std::string big(1000, 'x');
+    for (std::uint8_t k = 1; k <= 5; ++k) {
+        ASSERT_FALSE(publish(*s, fp(k), {{"f", big + char('A' + k)}}));
+        advance(1s);
+    }
+    ASSERT_FALSE(s->ReleaseHolds(build(99), {}, true));
+    EXPECT_TRUE(hit(*s, fp(1), build(5)));
+    advance(1s);
+    // Enough free space: nothing goes.
+    fs.leaveFree(20 * GiB);
+    EXPECT_EQ(s->EvictToLimit().artifacts, 0u);
+    // Other files fill the file system: the unheld artifacts go, least
+    // recently used first, until the minimum is free again.
+    fs.leaveFree(9 * GiB);
+    EvictionReport r = s->EvictToLimit();
+    EXPECT_GE(r.artifacts, 1u);
+    EXPECT_GE(fs.free(), 10 * GiB);
+    EXPECT_FALSE(hit(*s, fp(2), build(6)));
+    EXPECT_TRUE(hit(*s, fp(1), build(6)));
+    EXPECT_TRUE(hit(*s, fp(5), build(6)));
+    // Nothing unheld left: it stays below the minimum.
+    fs.leaveFree(1 * GiB);
+    s->EvictToLimit();
+    EXPECT_TRUE(hit(*s, fp(1), build(6)));
+    EXPECT_LT(fs.free(), 10 * GiB);
+}
+
+TEST_F(CACHE003, TheDefaultMinimumFreeSpaceIs10PercentOfTheFileSystem) {
+    EXPECT_EQ(SharedMinFreeFor(100ull << 30), 10ull << 30);
+    EXPECT_EQ(SharedMinFreeFor(10ull << 40), 1ull << 40);
+    EXPECT_EQ(SharedMinFreeFor(0), 0u);
+    // Of the real file system, without a hook.
+    SharedStoreOptions o;
+    o.now = [c = clock] { return *c; };
+    auto s = open(std::move(o));
+    auto total = FileSystemSize(join(dir, "storage"));
+    ASSERT_TRUE(total);
+    EXPECT_EQ(s->MinFree(), SharedMinFreeFor(*total));
+}
+
+TEST_F(CACHE003, TheMinimumFreeSpaceIsConfigurable) {
+    FakeFileSystem fs{.storage = join(dir, "storage")};
+    auto o = options();
+    o.min_free = 3 * GiB;
+    fs.apply(o);
+    auto s = open(std::move(o));
+    EXPECT_EQ(s->MinFree(), 3 * GiB);
+    EXPECT_EQ(s->Limit(), 80 * GiB);  // the size limit keeps its default
+    fs.leaveFree(4 * GiB);
+    EXPECT_FALSE(s->PutObjects(build(1), {file(std::string(512, 'a'))}));
+    EXPECT_EQ(code(s->PutObjects(build(1), {file(std::string(1024, 'b'))})), ErrorCode::resource_exhausted);
 }
 
 TEST_F(CACHE002, S13_AFileCorruptedOnTheServersDiskIsNeverServed) {

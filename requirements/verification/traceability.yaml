@@ -933,6 +933,17 @@ requirements:
         ref: tests/cache/server_test.cpp#ServerTest.CACHE002
       - kind: security
         ref: tests/cache/server_test.cpp#ServerTest.CACHE002_S03_RequestWithoutAValidTokenIsRefused
+      # Rule 15, the minimum free space (S14, S15), on a faked file system.
+      - kind: integration
+        ref: tests/cache/shared_store_test.cpp#CACHE002.S14_TheCacheEvictsWhenItsFileSystemRunsLowOnFreeSpace
+      - kind: integration
+        ref: tests/cache/shared_store_test.cpp#CACHE002.S15_AnUploadThatDoesntFitInTheMinimumFreeSpaceIsRefused
+      - kind: integration
+        ref: tests/cache/client_test.cpp#ClientTest.CACHE002_S15_AnUploadThatDoesntFitInTheMinimumFreeSpaceIsRefused
+      - kind: integration
+        ref: tests/cache/shared_store_test.cpp#CACHE002.MinimumFreeSpaceIsCheckedBetweenUploadsToo
+      - kind: integration
+        ref: tests/cache/server_test.cpp#ServerTest.CACHE002_TheServerChecksTheFreeSpaceBetweenUploads
   - id: CACHE-003
     implementation:
       - src/cache/shared_store.hpp
