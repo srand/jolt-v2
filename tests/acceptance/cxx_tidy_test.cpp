@@ -103,13 +103,14 @@ config linux-amd64 {
         write(rel, s);
     }
 
-    SessionResult run(std::vector<std::string> requests, bool jobs = true) {
+    SessionResult run(std::vector<std::string> requests, bool jobs = true, bool keep_going = false) {
         printed.clear();
         SessionOptions o;
         o.cwd = ws;
         o.requests = std::move(requests);
         o.cache_dir = cache;
         o.run_jobs = jobs;
+        o.keep_going = keep_going;
         o.print = [this](const std::string& s) { printed += s; };
         return RunSession(o);
     }
@@ -456,7 +457,8 @@ TEST_F(CxxTidyTest, CXX010_S10_AToolchainTaskExportsItsClangTidy) {
 }
 )");
     replace("lib/jolt.build", "  use rule.cxx.library\n", "");
-    auto r = run({"lib@sdk"});
+    // -k: both checks run, whichever fails first (ENGINE-003).
+    auto r = run({"lib@sdk"}, true, true);
     // The SDK's clang-tidy reported its diagnostic for each source.
     ASSERT_NE(r.exit_code, 0) << printed;
     const std::string e = errors(r);
