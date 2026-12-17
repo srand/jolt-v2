@@ -2487,6 +2487,10 @@ requirements:
         ref: tests/acceptance/needed_test.cpp#NeededTest.ENGINE010
       - kind: unit
         ref: tests/engine/request_test.cpp#RequestTest.ENGINE010
+      # A request that names the output of a job a creating job makes:
+      # cxx.scan's compiles (rules 2, 6 to 10, S05 to S09).
+      - kind: acceptance
+        ref: tests/acceptance/cxx_modules_test.cpp#CreatedJobRequestTest.ENGINE010
   - id: ENGINE-012
     implementation:
       - src/cli/clean.cpp
@@ -5027,3 +5031,7 @@ requirements:
         ref: tests/cli/complete_test.cpp#CompleteBash.CLI001_TheBashScriptJoinsWordsAtTheAtAndCutsAtEveryWordBreak
       - kind: acceptance
         ref: tests/acceptance/complete_shell_test.cpp#CompleteShellTest.CLI001
+      # A created job's output, from a creating job's artifact in the local
+      # cache (rule 9).
+      - kind: acceptance
+        ref: tests/acceptance/cxx_modules_test.cpp#CreatedJobRequestTest.CLI001_ACreatedJobsOutputIsOfferedOnceItsCreatingJobIsCached

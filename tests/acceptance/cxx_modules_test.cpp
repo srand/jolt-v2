@@ -1,11 +1,13 @@
 // End-to-end tests of C++20 named modules in rule.cxx.library and
 // rule.cxx.executable (CXX-006): cxx.scan jobs, compiles created in module
 // order, the modules artifact and its errors.
+#include "cli/main.hpp"
 #include "engine/session.hpp"
 #include "ident/run.hpp"
 #include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
 
+#include <gopp/bytes.hpp>
 #include <gopp/os.hpp>
 
 #include <gtest/gtest.h>
@@ -670,4 +672,167 @@ TEST_F(CxxModulesIntegrationTest, CXX006_S14_ClangScansAndCompilesModules) {
     std::vector<std::string> inputs;
     for (const auto& v : ifaceJob->inputs) inputs.push_back(v.text);
     EXPECT_NE(std::find(inputs.begin(), inputs.end(), "net/addr.cppm"), inputs.end()) << ::testing::PrintToString(inputs);
+}
+
+// ---- A request that names a job a cxx.scan job creates (ENGINE-010 rules
+// 2 and 6 to 10)
+
+namespace {
+
+// ENGINE-010-S05's task: src/a.cppm imports b, nothing imports c; with
+// rules, a job of its own rule declares gen/version.h (S06).
+const char* modsBuild = R"(task mods {
+  use rule.cxx.library
+  cxx.modules = true
+  cxx.sources = ["src/a.cppm", "src/b.cppm", "src/c.cppm"]
+}
+)";
+
+const std::string mods = "mods@linux-amd64-gcc";
+
+}  // namespace
+
+class CreatedJobRequestTest : public CxxModulesTest {
+protected:
+    void SetUp() override {
+        CxxModulesTest::SetUp();
+        if (IsSkipped()) return;
+        write("mods/jolt.build", modsBuild);
+        write("mods/src/a.cppm", "export module a;\nimport b;\nexport int a() { return b() + 1; }\n");
+        write("mods/src/b.cppm", "export module b;\nexport int b() { return 1; }\n");
+        write("mods/src/c.cppm", "export module c;\nexport int c() { return 3; }\n");
+    }
+    // The executed jobs of a kind, by name.
+    static std::vector<const JobInfo*> ranJobs(const SessionResult& r, const std::string& kind) {
+        std::vector<const JobInfo*> out;
+        for (const auto& j : r.jobs) {
+            if (j.kind == "job" && j.state == State::succeeded && j.name.find(" " + kind + " ") != std::string::npos) out.push_back(&j);
+        }
+        return out;
+    }
+    static std::size_t executed(const SessionResult& r) {
+        std::size_t n = 0;
+        for (const auto& j : r.jobs) n += j.kind == "job" ? 1 : 0;
+        return n;
+    }
+};
+
+TEST_F(CreatedJobRequestTest, ENGINE010_S05_ACompileThatCxxScanCreatesIsNamedByItsOutput) {
+    auto r = run({"mods@linux-amd64-gcc:src/a.cppm.o"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    auto scans = ranJobs(r, "cxx.scan");
+    ASSERT_EQ(scans.size(), 3u) << printed;
+    const JobInfo* a = ran(r, mods + " cxx.compile src/a.cppm.o");
+    const JobInfo* b = ran(r, mods + " cxx.compile src/b.cppm.o");
+    ASSERT_TRUE(a && b) << printed;
+    for (const auto* s : scans) EXPECT_LT(s->finished, b->started) << s->name;
+    EXPECT_LT(b->finished, a->started);
+    EXPECT_FALSE(ran(r, mods + " cxx.compile src/c.cppm.o")) << printed;
+    EXPECT_EQ(ranJobs(r, "cxx.compile").size(), 2u) << printed;
+    EXPECT_TRUE(ranJobs(r, "cxx.archive").empty()) << printed;
+    // The created job's line is shown as any executed job's (rule 10), and
+    // nothing is placed in .jolt/out (rule 5).
+    EXPECT_NE(printed.find("succeeded " + mods + " cxx.compile src/a.cppm.o"), std::string::npos) << printed;
+    EXPECT_FALSE(Exists(Join(ws, ".jolt/out/linux-amd64-gcc/mods")));
+}
+
+TEST_F(CreatedJobRequestTest, ENGINE010_S06_ADeclaredJobWinsWithoutRunningAnyCreatingJob) {
+    std::string ws0 = workspaceText;
+    ws0.replace(ws0.find("workspace {\n"), 12, "workspace {\n  rules          = \"rules\"\n");
+    write("jolt.workspace", ws0);
+    write("rules/gen.rules", R"(host sh
+host mkdir
+
+rule gen {
+  use host.sh
+  use host.mkdir
+  job {
+    outputs = ["gen/version.h"]
+    run     = ["${host.sh}", "-c", "${host.mkdir} -p ${out}/gen && echo '#define VERSION 1' > ${out}/gen/version.h"]
+  }
+}
+)");
+    write("mods/jolt.build", R"(task mods {
+  use rule.cxx.library
+  use rule.gen
+  cxx.modules = true
+  cxx.sources = ["src/a.cppm", "src/b.cppm", "src/c.cppm"]
+}
+)");
+    auto r = run({"mods:gen/version.h"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(executed(r), 1u) << printed;
+    EXPECT_NE(printed.find("succeeded " + mods + " "), std::string::npos) << printed;
+    EXPECT_NE(printed.find("gen/version.h"), std::string::npos) << printed;
+    EXPECT_TRUE(ranJobs(r, "cxx.scan").empty()) << printed;
+}
+
+TEST_F(CreatedJobRequestTest, ENGINE010_S07_AnOutputThatNeitherADeclaredNorACreatedJobHas) {
+    auto r = run({"mods:src/nosuch.cppm.o"});
+    EXPECT_EQ(r.exit_code, 1) << printed;
+    EXPECT_EQ(ranJobs(r, "cxx.scan").size(), 3u) << printed;
+    EXPECT_TRUE(ranJobs(r, "cxx.compile").empty()) << printed;
+    const std::string e = errors(r);
+    EXPECT_NE(e.find("\"" + mods + "\""), std::string::npos) << e;
+    EXPECT_NE(e.find("\"src/nosuch.cppm.o\""), std::string::npos) << e;
+    ASSERT_EQ(r.errors.size(), 1u) << e;
+    // The scans published their artifacts: again, no job runs and the
+    // error is the same (rule 8).
+    auto again = run({"mods:src/nosuch.cppm.o"});
+    EXPECT_EQ(again.exit_code, 1) << printed;
+    EXPECT_EQ(executed(again), 0u) << printed;
+    EXPECT_EQ(again.errors, r.errors);
+}
+
+TEST_F(CreatedJobRequestTest, ENGINE010_S08_AFailingCreatingJobFailsTheBuild) {
+    // An #if without its #endif: the scan's preprocessing fails.
+    write("mods/src/c.cppm", "export module c;\n#if 1\nexport int c() { return 3; }\n");
+    auto r = run({"mods:src/a.cppm.o"});
+    EXPECT_EQ(r.exit_code, 1) << printed;
+    const std::string e = errors(r);
+    EXPECT_NE(e.find(mods + " cxx.scan src/c.cppm"), std::string::npos) << e << printed;
+    EXPECT_EQ(e.find("src/a.cppm.o"), std::string::npos) << e;
+    EXPECT_EQ(e.find("output"), std::string::npos) << e;
+}
+
+TEST_F(CreatedJobRequestTest, ENGINE010_S09_ACachedCreatedJobSaysSo) {
+    ASSERT_EQ(run({"mods:src/a.cppm.o"}).exit_code, 0) << printed;
+    auto r = run({"mods:src/a.cppm.o"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(executed(r), 0u) << printed;
+    EXPECT_NE(printed.find("found in the cache: " + mods + " cxx.compile src/a.cppm.o"), std::string::npos) << printed;
+    EXPECT_FALSE(Exists(Join(ws, ".jolt/out/linux-amd64-gcc/mods")));
+}
+
+// Shell completion offers the output of a job created from a creating job's
+// artifact in the local cache, as jolt inspect -v shows it and jolt build
+// accepts it (CLI-001 rule 9, ENGINE-010 rule 2): not before the scans have
+// run, once they have.
+TEST_F(CreatedJobRequestTest, CLI001_ACreatedJobsOutputIsOfferedOnceItsCreatingJobIsCached) {
+    const std::string defaultCache = Join(base, "jolt");  // $XDG_CACHE_HOME/jolt
+    auto complete = [&](const std::string& word) {
+        auto [saved, had] = gopp::os::LookupEnv("XDG_CACHE_HOME");
+        gopp::os::Setenv("XDG_CACHE_HOME", base);
+        gopp::bytes::Buffer out, err;
+        jolt::cli::Main({"__complete", "build", word}, ws, out, err);
+        if (had) gopp::os::Setenv("XDG_CACHE_HOME", saved);
+        else gopp::os::Unsetenv("XDG_CACHE_HOME");
+        std::vector<std::string> candidates;
+        std::istringstream in(out.String().str());
+        for (std::string line; std::getline(in, line);) {
+            if (line.starts_with(":")) continue;
+            candidates.push_back(line.substr(0, line.find('\t')));
+        }
+        return candidates;
+    };
+    const std::string word = mods + ":src/";
+    const std::string created = mods + ":src/a.cppm.o";
+    auto before = complete(word);
+    EXPECT_EQ(std::find(before.begin(), before.end(), created), before.end());
+    // Something is offered: the outputs of the jobs mods declares.
+    EXPECT_FALSE(before.empty());
+    ASSERT_EQ(runIn(ws, defaultCache, {"mods:src/b.cppm.o"}).exit_code, 0) << printed;
+    auto after = complete(word);
+    EXPECT_NE(std::find(after.begin(), after.end(), created), after.end());
+    EXPECT_NE(std::find(after.begin(), after.end(), mods + ":src/c.cppm.o"), after.end());
 }

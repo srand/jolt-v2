@@ -1656,6 +1656,12 @@ private:
         std::vector<std::pair<std::size_t, std::optional<std::size_t>>> order;  // a job's index, and its creating job's
         {
             std::lock_guard lock(mu_);
+            // A build request may name the outputs of the jobs created
+            // here too (ENGINE-010 rule 2, CLI-001 rule 9).
+            for (std::size_t c = declared; c < inst->info.jobs.size(); ++c) {
+                const auto& j = inst->info.jobs[c];
+                in.outputs.insert(in.outputs.end(), j.outputs.begin(), j.outputs.end());
+            }
             std::map<std::string, std::size_t> creators;  // index of each declared job, by id
             for (std::size_t k = 0; k < declared; ++k) creators[inst->info.jobs[k].id] = k;
             std::map<std::size_t, std::vector<std::size_t>> createdBy;
@@ -6735,8 +6741,10 @@ private:
         return std::nullopt;
     }
 
-    // Needs the job of an evaluated task instance that declares output
-    // (ENGINE-010). Called with mu_ held.
+    // Needs the job of an evaluated task instance that has output
+    // (ENGINE-010): a job it declares, which wins (rule 7), or else a job
+    // that one of its creating jobs creates when it runs (rule 6). Called
+    // with mu_ held.
     JobError wantJob(const std::string& instance, const std::string& output) {
         const auto& inst = instances_.at(instance);
         for (const auto& j : inst.info.jobs) {
@@ -6746,7 +6754,63 @@ private:
             need(j.id);
             return std::nullopt;
         }
-        return std::format("no job of the task instance \"{}\" declares the output \"{}\"", instance, output);
+        // Without a creating job, no job can have it: an error before any
+        // job runs (rule 2).
+        const auto creating = std::find_if(inst.info.jobs.begin(), inst.info.jobs.end(), [](const dsl::DeclaredJob& j) { return cxx::CreatesJobs(j.kind); });
+        if (creating == inst.info.jobs.end()) {
+            return std::format("no job of the task instance \"{}\" declares the output \"{}\"", instance, output);
+        }
+        // Jobs aren't run (tests of evaluation, jolt inspect, jolt list):
+        // what its creating jobs create isn't known.
+        if (!declared_.contains(creating->id) || inspect_ || list_) return std::nullopt;
+        wantCreated(instance, output);
+        return std::nullopt;
+    }
+
+    // The job that needs every creating job of a task instance that hasn't
+    // created its jobs yet, and, once they all have, those they created
+    // that create jobs too, at any depth; then the created job that has
+    // output, or fails the build if none has (ENGINE-010 rules 6 and 8). A
+    // creating job that fails fails the build before it (rule 9). Called
+    // with mu_ held.
+    JobId wantCreated(const std::string& instance, const std::string& output) {
+        std::vector<JobId> deps;
+        std::set<std::string> pending;
+        bool scans = false;
+        for (const auto& id : declaredOf(instance)) {
+            const Declared& d = declared_.at(id);
+            if (!d.creates || d.created) continue;
+            pending.insert(id);
+            // A scan's compile is created with the others of its task
+            // instance, once every scan result is known (CXX-006).
+            if (d.job->kind == "cxx.scan") {
+                scans = true;
+                continue;
+            }
+            deps.push_back(need(id));
+        }
+        if (scans) deps.push_back(modulesJob(instance));
+        return build_.Add(JobSpec{"want", std::format("{}:{}", instance, output), std::move(deps),
+                                  [this, instance, output, pending = std::move(pending)](JobContext& ctx) -> JobError {
+            std::lock_guard lock(mu_);
+            if (!pending.empty()) {
+                // The jobs they created that create jobs (rule 6). Each
+                // creating job is needed once: it has created its jobs once
+                // it succeeded.
+                for (const auto& id : pending) {
+                    if (!declared_.at(id).created) return std::format("{}: it succeeded without creating its jobs", declared_.at(id).req.name);
+                }
+                ctx.HandOver(wantCreated(instance, output));
+                return std::nullopt;
+            }
+            for (const auto& j : instances_.at(instance).info.jobs) {
+                if (std::find(j.outputs.begin(), j.outputs.end(), output) == j.outputs.end()) continue;
+                announced_.insert(j.id);
+                need(j.id);
+                return std::nullopt;
+            }
+            return std::format("no job of the task instance \"{}\" declares the output \"{}\", and no job its jobs created has it", instance, output);
+        }});
     }
 
 };

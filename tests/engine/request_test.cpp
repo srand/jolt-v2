@@ -125,6 +125,19 @@ TEST_F(RequestTest, ENGINE010_AnOutputNoJobDeclaresIsAnErrorNamingItAndTheInstan
         << errors(r);
 }
 
+// A task instance with creating jobs, cxx.scan jobs here: an output no job
+// it declares has may be one of the jobs they create when they run, so it
+// is no error before any job runs (rule 2); whether one has it is known
+// only once they have (rules 6 and 8).
+TEST_F(RequestTest, ENGINE010_AnOutputOfATaskInstanceWithCreatingJobsIsNoErrorBeforeTheyRun) {
+    write("mods/jolt.build", "task mods {\n  use rule.cxx.library\n  cxx.modules = true\n  cxx.sources = [\"a.cppm\"]\n}\n");
+    write("mods/a.cppm", "export module a;\n");
+    auto r = run({"mods:a.cppm.o"});
+    EXPECT_EQ(r.exit_code, 0) << errors(r);
+    auto n = run({"mods:nosuch.o"});
+    EXPECT_EQ(n.exit_code, 0) << errors(n);
+}
+
 TEST_F(RequestTest, ENGINE010_AnEmptyOutputAfterTheColonIsAnError) {
     auto r = run({"lib:"});
     EXPECT_EQ(r.exit_code, 2);

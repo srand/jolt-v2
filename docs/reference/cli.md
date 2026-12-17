@@ -27,7 +27,7 @@ with 0.
 | `<task>` | The task's full name. | `jolt.lib` |
 | `:<param>=<value>,...` | Binds task parameters, separated by commas after one `:`. A value ends at `,`, `@` or `:` unless it is quoted with `'` or `"` inside the request; one `:` per parameter is an error. | `lib:debug=true,backend=epoll`, `"unittests:filter='A*:B*'"` |
 | `@<config>` | The configuration; defaults to `default_config`. | `lib@linux-arm64-gcc` |
-| `:<output>` | (`jolt build` only) Only the job that declares this output. A part after `:` without `=` is an output. | `jolt.lib@linux-amd64-gcc:src/cli/main.cpp.o` |
+| `:<output>` | (`jolt build` only) Only the job that has this output: one the task declares, or one its creating jobs create. A part after `:` without `=` is an output. | `jolt.lib@linux-amd64-gcc:src/cli/main.cpp.o` |
 
 Example: `examples/requests` in the Jolt repository shows each part of a request, and `jolt inspect`.
 
@@ -185,7 +185,13 @@ build first lists each failed job with its error.
 
 A single-job request (`:<output>`) runs that job and the jobs it reads
 from, prints its line even on a cache hit, and places nothing in
-`.jolt/out`.
+`.jolt/out`. The output may also be that of a job a creating job makes
+when it runs (`cxx.scan`, `googletest.list`, `go.list`, `rust.list`,
+`cmake.import`, `meson.import`), such as the compile of a C++ module
+source: when no declared job has it, every creating job of the task
+instance runs first (or hits), and the build fails, exit code `1`, if
+none of the jobs they created has it either. A declared job with the
+output wins, and then no creating job runs.
 
 With a shared cache in `jolt.workspace` or `client.conf`, and in any build
 mode but local-only, a lookup that misses the local
@@ -428,7 +434,7 @@ The Tab key then offers, for the word being typed:
 | `lib:` or `lib:debug=true,` | `<param>=` for each parameter of the task not yet bound |
 | `lib:opt=` | the parameter's allowed values, in the order declared; `true` and `false` for a `bool`; nothing otherwise. A value that holds `,`, `:`, `@`, a quote or white space is offered quoted |
 | `lib@` or `lib:debug=true@` | the configurations of the workspace root's `jolt.workspace`, and `host` |
-| `lib@linux-amd64-gcc:`, `lib:debug=true:`, or `lib:` when no parameter starts with the typed text | `jolt build` only: the outputs of the task instance's jobs, one directory level at a time, as file names are |
+| `lib@linux-amd64-gcc:`, `lib:debug=true:`, or `lib:` when no parameter starts with the typed text | `jolt build` only: the outputs of the task instance's jobs, one directory level at a time, as file names are: the jobs `jolt inspect -v` shows, so also those created from a creating job's artifact in the local cache, such as the compiles of C++ module sources once their scans have run |
 
 After `-d`, a task name is offered with its colon (`lib:`), and no
 configuration or output is offered. No space follows a candidate the request

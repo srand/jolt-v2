@@ -186,14 +186,15 @@ private:
 
     // The outputs of the jobs of the task instance the word names before
     // the colon at, one directory level at a time; jolt build only (rules
-    // 9 and 10).
+    // 9 and 10). Those of the jobs jolt inspect -v shows: the jobs created
+    // from a creating job's artifact in the local cache too.
     void outputs(std::size_t colon) {
         if (what_ != CompleteFor::build) return;
         const std::string request = word_.substr(0, colon);
         const std::string typed = word_.substr(colon + 1);
         engine::SessionOptions o = opts_;
         o.defaults = defaults_;
-        engine::InspectResult r = engine::InspectTask(o, request, engine::InspectLevel::instance);
+        engine::InspectResult r = engine::InspectTask(o, request, engine::InspectLevel::jobs);
         if (r.exit_code != 0 || !r.inspection || !r.inspection->has_instance || !r.inspection->unbound.empty()) return;
         std::set<std::string> seen;
         for (const auto& out : r.inspection->outputs) {

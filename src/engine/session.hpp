@@ -345,8 +345,10 @@ struct Inspection {
     };
     std::vector<Job> jobs;
     // The outputs of the jobs the task instance declares, which a build
-    // request may name (ENGINE-010), in the order of its jobs; at every
-    // level, for shell completion (CLI-001 rule 9).
+    // request may name (ENGINE-010), in the order of its jobs, at every
+    // level; above the default level also those of the jobs created from a
+    // creating job's artifact in the local cache (ENGINE-009 rule 16), for
+    // shell completion (CLI-001 rule 9).
     std::vector<std::string> outputs;
 };
 
