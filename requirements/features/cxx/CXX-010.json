@@ -55,7 +55,7 @@
       "acceptance",
       "unit"
     ],
-    "notes": "The acceptance tests need a clang-tidy: in shell.nix, beside the clang that the clang toolchain tests use, or on PATH for a gcc configuration. Amends DSL-023 (rules 2 and 5: the setting clang_tidy) and DSL-016 (rules 1 and 12: the optional export field clang_tidy, carried to workers in TaskToolchain.clang_tidy). Applying clang-tidy's fixes to the workspace is out of scope (user's decision 2026-12-14). The language server (IDE-001) and the documentation of the builtin rules follow."
+    "notes": "The acceptance tests need a clang-tidy: in shell.nix, beside the clang that the clang toolchain tests use, or on PATH for a gcc configuration. Amends DSL-023 (rules 2 and 5: the setting clang_tidy) and DSL-016 (rules 1 and 12: the optional export field clang_tidy, carried to workers in TaskToolchain.clang_tidy). Applying clang-tidy's fixes to the workspace is out of scope (user's decision 2026-12-14). The language server (IDE-001) and the documentation of the builtin rules follow. In a remote build the 60 s wait for a clang-tidy (rule 12) is timed by the client from the build's opening; the scheduler keeps choosing one after it, for later builds (decisions of 2026-12-14). Known limitation, to be decided in a requirement of its own: workers find a toolchain's clang-tidy beside its C driver or on their PATH only; a toolchain definition's clang_tidy setting (DSL-023) doesn't reach workers, as its cc and cxx don't."
   },
   "open_questions": []
 }

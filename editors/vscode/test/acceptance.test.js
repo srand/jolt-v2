@@ -481,6 +481,7 @@ test('IDE004_S16 jolt compdb keeps the database it writes in .jolt/compdb', {
 test('IDE004_S17 a workspace set up for the root database is asked to move', { skip: skipCompdb }, async (t) => {
     const w = compdbWorkspace({ rootDatabase: true });
     t.after(w.cleanup);
+    w.extensions.add(CPPTOOLS);
     w.settings.folder.set(`${w.ws}\0C_Cpp.default.compileCommands`, '${workspaceFolder}/compile_commands.json');
     w.answers.push('Yes');
     w.clock.advance(2000);   // opening the folder: no database at jolt.compdb.path

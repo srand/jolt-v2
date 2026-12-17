@@ -199,13 +199,14 @@ function createCompdb(deps) {
     // C/C++ should use the database at rel, or, when the folder's settings
     // name another database of the folder, use it at its new path.
     async function offerCpptools(folder, rel) {
+        // Both questions only with C/C++ installed and enabled.
+        if (!vscode.extensions.getExtension(CPPTOOLS)) return;
         const folderPath = folder.uri.fsPath;
         const config = vscode.workspace.getConfiguration('C_Cpp', folder.uri);
         const set = config.inspect(CPP_SETTING);
         const value = databaseSetting(rel);
         const update = () => config.update(CPP_SETTING, value, vscode.ConfigurationTarget.WorkspaceFolder);
         if (!set || (set.globalValue === undefined && set.workspaceValue === undefined && set.workspaceFolderValue === undefined)) {
-            if (!vscode.extensions.getExtension(CPPTOOLS)) return;
             await askOnce(folder, askedKey,
                 `Should C/C++ use Jolt's compilation database? Yes sets C_Cpp.default.compileCommands to ${value} in this folder's settings.`,
                 update);
@@ -224,14 +225,14 @@ function createCompdb(deps) {
     // root, or, when the folder's settings name another directory of the
     // folder, use its new directory.
     async function offerClangd(folder, rel) {
-        if (rel === DATABASE) return;
+        // Both questions only with clangd installed and enabled.
+        if (rel === DATABASE || !vscode.extensions.getExtension(CLANGD)) return;
         const folderPath = folder.uri.fsPath;
         const config = vscode.workspace.getConfiguration('clangd', folder.uri);
         const set = config.inspect(CLANGD_SETTING) || {};
         const arg = clangdArgument(rel);
         const scopes = [set.globalValue, set.workspaceValue, set.workspaceFolderValue];
         if (!scopes.some((v) => clangdDirArgument(v))) {
-            if (!vscode.extensions.getExtension(CLANGD)) return;
             await askOnce(folder, askedClangdKey,
                 `Should clangd use Jolt's compilation database? Yes adds ${arg} to clangd.arguments in this folder's settings.`,
                 async () => {

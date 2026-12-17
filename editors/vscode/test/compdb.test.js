@@ -585,6 +585,7 @@ test('IDE004_S15 a path outside the workspace folder isn\'t used', async () => {
 
 test('IDE004_S17 a workspace set up for the root database is asked to move C/C++', async () => {
     const w = setup({ files: ['/ws/jolt.workspace', '/ws/compile_commands.json'] });
+    w.extensions.add(CPPTOOLS);
     w.settings.folder.set('/ws\0C_Cpp.default.compileCommands', '${workspaceFolder}/compile_commands.json');
     w.answers.push('Yes');
     w.clock.advance(2000);
@@ -604,6 +605,7 @@ test('IDE004_S17 a workspace set up for the root database is asked to move C/C++
 
 test('IDE004 rule 10: No changes nothing; a setting already at the database or outside the folder isn\'t asked about', async () => {
     const no = setup();
+    no.extensions.add(CPPTOOLS);
     no.settings.folder.set('/ws\0C_Cpp.default.compileCommands', '/ws/compile_commands.json');
     no.answers.push('No');
     await no.vscode.commands.executeCommand(GENERATE);
@@ -716,4 +718,14 @@ test('IDE004 disposing stops the watchers', () => {
     const w = setup();
     for (const s of w.subs) s.dispose();
     assert.ok(w.watchers.every((x) => x.disposed));
+});
+
+test('IDE004 rule 10: the move questions are asked only with the extension installed', async () => {
+    const w = setup({ files: ['/ws/jolt.workspace', '/ws/compile_commands.json'] });
+    w.settings.folder.set('/ws\0C_Cpp.default.compileCommands', '${workspaceFolder}/compile_commands.json');
+    w.settings.folder.set('/ws\0clangd.arguments', ['--compile-commands-dir=${workspaceFolder}']);
+    w.clock.advance(2000);
+    await w.settle();
+    assert.equal(w.messages.length, 0);
+    assert.deepEqual(w.settings.writes, []);
 });
