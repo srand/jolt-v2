@@ -35,12 +35,14 @@ as legacy Jolt showed it, and a `-m`/`--mute` flag that hides the output window 
   running job's output goes as it arrives, each line tagged with its job.
   When a job finishes, its output is printed atomically above the window, as
   today. The window is removed when the build ends. When stdout isn't a
-  terminal, output stays in blocks, and a "running <job> (<time>)" line every
-  30 s shows a long job is alive.
+  terminal, output stays in blocks, and a "running <job> (<time>)" line for each running job,
+  after 60 s without any output (client.conf running_interval), shows the
+  build is alive.
 
 ## Decided
 
 - A scrolling output window on a terminal, hidden when the build ends; finished jobs' output atomically above it (user). Nothing prefixed or interleaved stays on the terminal or reaches a pipe (user, for Emacs).
+- The non-terminal "running <job> (<time>)" lines, only after the client has printed nothing for an interval: 60 s by default, set by running_interval in client.conf (user; DSL-026).
 - `--mute` hides the output window and succeeded jobs' output; failed jobs' output is printed (user).
 
 ## Proposed by Claude (open questions in ENGINE-006)
@@ -50,7 +52,7 @@ as legacy Jolt showed it, and a `-m`/`--mute` flag that hides the output window 
 - Each window line is `<job name>: <line>`; carriage returns, escape codes
   and control characters removed; cut to the terminal's width.
 - A finished job's lines stay in the window until they scroll out.
-- 30 s interval for the non-terminal line, on stdout, not in jolt.log.
+- The non-terminal line goes on stdout, not in jolt.log; its setting is named running_interval, and 0 s turns it off.
 - No change to contracts/scheduler.proto, which already streams JobOutput live.
 
 ## Left to the builder

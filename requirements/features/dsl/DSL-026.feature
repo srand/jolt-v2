@@ -41,3 +41,21 @@ Feature: Set the shared cache, scheduler and CA for every workspace in the user'
   Scenario: Inspect names where each setting came from
     When the user runs "jolt inspect lib -v"
     Then it shows the scheduler and the shared cache from client.conf and the ca from client.conf, each naming that file
+
+  @DSL-026-S06
+  Scenario: client.conf sets the interval of the lines that report a long job
+    Given client.conf holds running_interval = 2 min, and a job of "lib", the only job that runs, runs for 250 s and prints nothing else meanwhile
+    When the user runs "jolt build lib" with stdout redirected to a file
+    Then the file has lines that start with "running " and end with "(2 min 0 s)" and "(4 min 0 s)", and no other line that starts with "running "
+
+  @DSL-026-S07
+  Scenario: running_interval = 0 s turns the lines off
+    Given client.conf holds running_interval = 0 s, and a job of "lib" runs for 70 s
+    When the user runs "jolt build lib" with stdout redirected to a file
+    Then the file has no line that starts with "running "
+
+  @DSL-026-S08
+  Scenario: A running_interval that isn't a duration is an error
+    Given client.conf holds running_interval = 60 on its line 3
+    When the user runs "jolt build lib"
+    Then the build fails before it starts, with an error naming client.conf, line 3 and the value 60

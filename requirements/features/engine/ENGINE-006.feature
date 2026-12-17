@@ -319,12 +319,11 @@ Feature: Show build progress and the output of jobs, and keep their logs
     And the build's jolt.log has no line that starts with "app@linux-amd64-gcc job out: "
 
   @ENGINE-006-S46
-  Scenario: Without a terminal, a long job is reported every 30 s and its output stays in one piece
-    Given a job "boost@linux-amd64-gcc cmake.configure build" of "ws" that writes "-- Configuring done" to stdout and succeeds after 65 s, and a job "app@linux-amd64-gcc job out" that succeeds after 1 s
+  Scenario: Without a terminal, a long silence reports the running jobs, and a job's output stays in one piece
+    Given a job "boost@linux-amd64-gcc cmake.configure build" of "ws", the only job that runs, that writes "-- Configuring done" to stdout and succeeds after 125 s, and client.conf doesn't set running_interval
     When the user runs "jolt build" in "ws" with stdout and stderr redirected to a file
-    Then the file has the lines "running boost@linux-amd64-gcc cmake.configure build (30 s)" and "running boost@linux-amd64-gcc cmake.configure build (1 min 0 s)", in that order
+    Then the file has the lines "running boost@linux-amd64-gcc cmake.configure build (1 min 0 s)" and "running boost@linux-amd64-gcc cmake.configure build (2 min 0 s)", in that order, and no other line that starts with "running "
     And the line that starts with "succeeded boost@linux-amd64-gcc cmake.configure build (" is directly followed by "-- Configuring done"
-    And no line starts with "running app@linux-amd64-gcc job out"
     And the build's jolt.log has no line that starts with "running "
 
   @ENGINE-006-S47
@@ -342,3 +341,9 @@ Feature: Show build progress and the output of jobs, and keep their logs
     When the user runs "jolt build -m --remote app" in "ws" in a terminal
     Then while the job runs, the terminal has no line that starts with "app@linux-amd64-gcc job out: "
     And the line that starts with "succeeded app@linux-amd64-gcc job out (" is not followed by "step 1 of 3"
+
+  @ENGINE-006-S49
+  Scenario: A build that keeps printing gets no line for a running job
+    Given a job "boost@linux-amd64-gcc cmake.configure build" of "ws" that succeeds after 100 s, and jobs "lib@linux-amd64-gcc job a" and "lib@linux-amd64-gcc job b" that succeed after 40 s and 80 s, and client.conf doesn't set running_interval
+    When the user runs "jolt build -j 3" in "ws" with stdout redirected to a file
+    Then the file has no line that starts with "running "
