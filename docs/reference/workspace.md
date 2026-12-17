@@ -115,6 +115,7 @@ scheduler { url = "https://10.200.0.100:9191" }
 | `cache { url = ... }` | The address of the shared cache. Must be `https://`. |
 | `scheduler { url = ... }` | The address of the scheduler. Must be `https://`. |
 | `mode = "..."` | Your default [build mode](cli.md#build-modes): `"local"`, `"local-only"`, `"remote"` or `"remote-only"`. A mode option of `jolt build` (`-l`, `-ll`, `-r`, `-rr`) replaces it; without either the mode is local. Another value is an error naming `client.conf`, the line and the value. `jolt.workspace` sets no mode. |
+| `running_interval = ...` | How long a running job writes nothing before `jolt build` prints `running <job> (<time>)` for it when stdout isn't a terminal, and again after each further interval: a duration such as `running_interval = 30 s`, `60 s` by default; `0 s` turns the lines off. Anything that isn't a duration is an error naming `client.conf`, the line and the value. |
 
 Each of `ca`, `cache` and `scheduler` that `client.conf` has replaces the
 workspace block's, for every workspace you build; each one it leaves out

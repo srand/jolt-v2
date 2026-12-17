@@ -1455,9 +1455,51 @@ requirements:
       - src/dist/worker.cpp
       - src/dist/scheduler.cpp
       - cmd/jolt/main.cpp
+      # Rules 29-31 (S41-S49): a running job's output as it is written
+      # (sandbox::Spec::on_output, RunRequest::output, the worker's
+      # OutputBatcher and the client's Submit callback, masked by
+      # engine::OutputFilter), the output window above the transfer and status
+      # lines (OutputWindow, WindowHeight), the running lines of a silent job
+      # when stdout isn't a terminal (SilentJobs, TotalTimeText,
+      # running_interval of DSL-026), and jolt build -m/--mute. The
+      # scheduler needed no change: AttemptOutput already carries the stream.
+      - src/engine/output_filter.hpp
+      - src/engine/output_filter.cpp
+      - src/engine/execute.hpp
+      - src/engine/terminal.hpp
+      - src/engine/session.hpp
+      - src/dist/worker.hpp
+      - src/dist/client.hpp
+      - src/cli/build.hpp
+      - src/cli/main.hpp
     evidence:
       - kind: unit
         ref: tests/cli/live_test.cpp#Live.ENGINE006
+      # Rules 29-31: the window and the running lines (S41, S43, S44, S46,
+      # S49), the output filter, and the sandbox handing output over as it is
+      # written (S41).
+      - kind: unit
+        ref: tests/engine/output_filter_test.cpp#OutputFilter.ENGINE006
+      - kind: integration
+        ref: tests/sandbox/sandbox_test.cpp#SandboxTest.ENGINE006_ACommandsOutputIsHandedOverAsItIsWritten
+      - kind: acceptance
+        ref: tests/acceptance/execute_test.cpp#ExecuteTest.ENGINE006_S41_AJobsOutputIsHandedOverWhileItRuns
+      # Rules 29-31 end to end through the command line: the window, a
+      # finished job's output in one piece and not in jolt.log, running
+      # lines, --mute (S41, S45, S46, S47, S49).
+      - kind: acceptance
+        ref: tests/acceptance/output_test.cpp#OutputTest.ENGINE006
+      - kind: acceptance
+        ref: tests/acceptance/stderr_test.cpp#StderrTest.ENGINE006_S47_MuteHidesASucceededJobsOutputAndTheWindowThroughTheCommandLine
+      # Rules 29 and 31 for a job on a worker (S42, S48).
+      - kind: acceptance
+        ref: tests/acceptance/remote_test.cpp#RemoteTest.ENGINE006_S42_AWorkersJobIsInTheWindowWhileItRuns
+      - kind: acceptance
+        ref: tests/acceptance/remote_test.cpp#RemoteTest.ENGINE006_S48_MuteHidesASucceededRemoteJobsOutput
+      - kind: integration
+        ref: tests/dist/worker_test.cpp#WorkerTest.ENGINE006_S42_AWorkersOutputReachesTheClientWhileTheJobRuns
+      - kind: integration
+        ref: tests/dist/contract_services_test.cpp#ContractENGINE006.ARetriedAttemptsOutputIsntInTheFinalOutput
       # Rules 7, 8, 15 and 28 end to end through the command line, with
       # stderr a terminal or not and NO_COLOR, and the order of the parts
       # (S34, S35, S36, S38).
@@ -3721,7 +3763,13 @@ requirements:
       - src/engine/session.cpp
       - src/cli/build.cpp
       - src/cli/inspect.cpp
+    # Rules 2 and 6 (S06-S08): running_interval, read by client_config.cpp and
+    # used by session.cpp for the running lines of ENGINE-006 rule 30.
     evidence:
+      - kind: acceptance
+        ref: tests/acceptance/output_test.cpp#OutputTest.DSL026_S06_ClientConfSetsTheRunningInterval
+      - kind: acceptance
+        ref: tests/acceptance/output_test.cpp#OutputTest.DSL026_S07_RunningIntervalZeroTurnsTheLinesOff
       - kind: acceptance
         ref: tests/acceptance/cluster_test.cpp#ClusterTest.DSL026_S01_ClientConfsSettingsReplaceTheWorkspaces
       - kind: acceptance

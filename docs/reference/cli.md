@@ -85,6 +85,7 @@ given, and what they require.
 | `-k`, `--keep-going` | After a job fails, keep building every job that doesn't depend on a failed one. By default, the build stops scheduling: running jobs finish, the rest is cancelled. |
 | `-f`, `--force` | Run the jobs of the requested task instances again, whatever the cache holds. Dependencies aren't forced; forced artifacts are never published to the shared cache. |
 | `-s <text>`, `--salt <text>` | Mix the text into every job's fingerprint. Builds with the same salt share artifacts; others don't. An empty salt is an error. |
+| `-m`, `--mute` | Show no output window, and no output after the line of a job that succeeded, locally or on a worker. The output of a failed job is printed as usual, and `jolt.log`, the job logs, the stored output and the running lines are unchanged. |
 | `--probe-toolchains` | Discover every toolchain the build uses again, by running its drivers, rather than use what the local cache keeps of an earlier discovery, and keep the new result. Jolt discovers a toolchain again by itself when its drivers, the `as`, `ld` and `ar` they run, the directories it searched for those, or the environment variables the drivers read (PATH included) change; this option is for a change those don't show. It also evaluates the Nix shell `jolt.workspace` names again with `nix-instantiate`, which on Linux Jolt otherwise skips while nothing the evaluation read has changed (see [Building in a Nix shell](../remote-builds.md#building-in-a-nix-shell)). It doesn't change any fingerprint. |
 | `-j <n>`, `--jobs <n>` | Use at most `n` CPUs for this build's jobs that run commands on this machine, counted as for the machine's CPU limit: a job takes its `cpus`. A job that declares more than `n` gets `n`, and `${cpus}` gives `n`. The machine's CPU limit, shared by every build and worker on it, still applies. Without `-j`, only the CPU limit applies. `n` is at least `1`; `0`, a negative number or a non-number is an error (exit code `2`). With `--remote`, jobs sent to the cluster don't count. Hashing files for the [workspace index](../caching.md#the-workspace-index) counts too, one CPU per hashing thread, but never waits: it always hashes on at least one thread. `-j` doesn't change any fingerprint. `-j` overrides a jobserver: with it, neither `--jobserver` nor `MAKEFLAGS`'s jobserver is used or passed into jobs. |
 | `--jobserver <path>` | Take job slots from an external jobserver, as GNU make and ninja do: `<path>` is a FIFO, or a character device that behaves like one (such as `/dev/steve`), holding one byte per free slot. Jolt has one implicit slot of its own, which one running job uses; every other job that runs a command takes one slot per CPU it needs (its `cpus`) and gives them back when it ends. A job that can't get all its slots runs once no other job of the build runs, on those it holds, and `${cpus}` gives their number. The machine's CPU limit still applies. Jobs get `MAKEFLAGS=--jobserver-auth=fifo:<path>` and can read and write `<path>`, so `make` inside them takes slots from the same pool; neither changes a fingerprint. Without `--jobserver`, Jolt uses the jobserver of `MAKEFLAGS`'s `--jobserver-auth=fifo:<path>`, so a build started by `make` shares its slots; the older `--jobserver-auth=<r>,<w>` form, or a jobserver that can't be opened, is ignored with a warning. A path that doesn't exist or isn't a FIFO or character device is an error (exit code `2`). Every slot is given back before Jolt exits, also on Ctrl-C. |
@@ -109,6 +110,23 @@ What it prints:
   that stderr output is red; the logs and the stored output have no
   colour codes. Output of one job is never interleaved with another's, on
   either stream. Cache hits print nothing.
+  On a terminal, while jobs run, an output window above the transfer and
+  status lines shows what they write as they write it: the last lines,
+  at most 10 or half the terminal's height if less, each as
+  `<job name>: <text>`. The text is what follows the line's last
+  carriage return, without escape codes and other control characters, a
+  tab as one space, cut to the terminal's width; lines with nothing
+  visible aren't shown. It shows stdout and stderr alike, without colour,
+  for jobs on workers too, is never written to `jolt.log` or the job logs,
+  and is gone when the build ends. A job's complete output is still
+  printed in one piece with its line when it finishes (`--mute`
+  hides that of a succeeded job and the window).
+  When stdout isn't a terminal, a job that has written nothing for a
+  while is reported with `running <job> (<time>)` on stdout, such as
+  `running lib cxx.link liblib.a (1 min 2 s)`, again after each further interval
+  of silence; the interval is `running_interval` in
+  [`client.conf`](workspace.md#clientconf-your-own-cluster), 60 s by
+  default. These lines are not in `jolt.log`.
   On a terminal, a status line at the bottom counts succeeded, cached,
   running, waiting and failed jobs, and names the job that has been
   running longest. Above it, while jobs download or upload, a transfer
