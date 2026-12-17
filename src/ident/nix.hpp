@@ -28,7 +28,11 @@ EnvVars ProcessEnvironment();
 std::optional<std::string> EnvValue(const EnvVars& env, std::string_view name);
 
 // The first regular file called name in the directories of path (a PATH
-// value), as found: its symbolic links aren't followed.
+// value), as found: its symbolic links aren't followed. On Windows path
+// is ";"-separated, its directories in the OS's form, and name is found
+// also with an extension of PATHEXT (.com, .exe, .bat and .cmd if it isn't
+// set), lowercased, as Go's exec.LookPath finds it; the path is in Jolt's
+// /-separated form (DSL-002 rule 10).
 std::optional<std::string> FindOnPath(const std::string& name, const std::string& path);
 
 // A derivation file (.drv) the client exports for a local store path, with

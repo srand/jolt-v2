@@ -893,7 +893,28 @@ TEST(ENGINE003, OutputKillsItsProcessGroupOnceItsContextIsDone) {
     auto out = jolt::ident::Output(jolt::testing::Helper({"sleep", "60"}), o);
     EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(10));
     EXPECT_FALSE(out);
+#if defined(_WIN32)
+    // Its job object terminated, with exit code 1 (Windows has no signals).
+    EXPECT_EQ(status, 1);
+#else
     EXPECT_TRUE(gopp::syscall::WaitStatus(static_cast<gopp::uint32>(status)).Signaled()) << status;
+#endif
+}
+
+// What the program started is killed with it: its process group on Linux,
+// its job object on Windows. The program it started holds its stdout, so
+// Output would wait for it to end, 60 s, if it weren't (ENGINE-003 rules
+// 10 and 14).
+TEST(ENGINE003, OutputKillsWhatItsProgramStartedOnceItsContextIsDone) {
+    auto [ctx, cancel] = gopp::context::WithCancel(gopp::context::Background());
+    auto timer = gopp::time::AfterFunc(std::chrono::milliseconds(500), cancel);
+    jolt::ident::OutputOptions o;
+    o.ctx = ctx;
+    o.own_group = true;
+    auto start = std::chrono::steady_clock::now();
+    auto out = jolt::ident::Output(jolt::testing::Helper({"spawn-sleep", "60", "60"}), o);
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(10));
+    EXPECT_FALSE(out);
 }
 
 TEST(ENGINE003, OutputWithAContextThatIsntDoneRunsAsBefore) {

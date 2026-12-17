@@ -1510,6 +1510,57 @@ TEST(SANDBOX006, S06_OnWindowsADevicesBlockInWorkerConfIsAnError) {
 #endif
 }
 
+// Detection on PATH (DIST-002 rule 5): gcc and g++ pairs on Linux and
+// macOS, not on Windows, whose C/C++ toolchains are msvc's; the go on PATH
+// everywhere, on Windows go.exe in a ";"-separated PATH (ident::FindOnPath).
+TEST(WorkerDIST002, DetectionFindsGoOnPathAndGccPairsOnlyOffWindows) {
+    const std::string dir = filepath::Join(os::TempDir().str(), "jolt-detect-" + std::to_string(os::Getpid())).str();
+    const std::string a = filepath::Join(dir, "a").str(), b = filepath::Join(dir, "b").str();
+    mkdirAll(a);
+    mkdirAll(b);
+#if defined(_WIN32)
+    for (const char* n : {"gcc.exe", "g++.exe"}) writeFile(filepath::Join(a, n).str(), "");
+    writeFile(filepath::Join(b, "go.exe").str(), "");
+    const std::string path = filepath::ToOS(a).str() + ";" + filepath::ToOS(b).str();
+    const std::string go = filepath::Join(b, "go.exe").str();
+#else
+    for (const char* n : {"gcc", "g++", "go"}) {
+        const std::string p = filepath::Join(n == std::string("go") ? b : a, n).str();
+        writeFile(p, "");
+        os::Chmod(p, 0755);
+    }
+    const std::string path = a + ":" + b;
+    const std::string go = filepath::Join(b, "go").str();
+#endif
+    auto found = DetectToolchains(path);
+    os::RemoveAll(dir);
+    std::vector<std::string> kinds;
+    for (const auto& t : found) kinds.push_back(t.kind + " " + t.driver);
+#if defined(_WIN32)
+    EXPECT_EQ(kinds, (std::vector<std::string>{"go " + go}));
+#else
+    EXPECT_EQ(kinds, (std::vector<std::string>{"gcc " + filepath::Join(a, "gcc").str(), "go " + go}));
+#endif
+}
+
+// The default configuration file (DIST-002 rule 1): /etc/jolt/worker.conf
+// on Linux, %ProgramData%\jolt\worker.conf on Windows, in Jolt's
+// /-separated form (DSL-002 rule 10), whatever ProgramData says.
+TEST(WorkerDIST002, ADefaultConfigurationFileIsInEtcOrProgramData) {
+#if defined(_WIN32)
+    auto [saved, was] = os::LookupEnv("ProgramData");
+    os::Setenv("ProgramData", "D:\\Data");
+    const std::string moved = DefaultWorkerConfig();
+    os::Unsetenv("ProgramData");
+    const std::string unset = DefaultWorkerConfig();
+    if (was) os::Setenv("ProgramData", saved);
+    EXPECT_EQ(moved, "D:/Data/jolt/worker.conf");
+    EXPECT_EQ(unset, "C:/ProgramData/jolt/worker.conf");
+#else
+    EXPECT_EQ(DefaultWorkerConfig(), "/etc/jolt/worker.conf");
+#endif
+}
+
 // The worker registers with the names of the capabilities it offers, never
 // a secret's value (DIST-002, SANDBOX-005, SANDBOX-006, SANDBOX-007).
 TEST_F(WorkerTest, DIST002_AWorkerRegistersWithTheNamesOfItsCapabilities) {

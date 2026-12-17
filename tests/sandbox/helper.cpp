@@ -4,6 +4,7 @@
 #include "engine/cpus.hpp"
 #include "engine/machine.hpp"
 #include "engine/session.hpp"
+#include "engine/sigexit.hpp"
 #include "ident/hash.hpp"
 #include "ident/run.hpp"
 
@@ -22,7 +23,9 @@
 #include <gopp/path/filepath.hpp>
 #include <gopp/runtime.hpp>
 #include <gopp/sync.hpp>
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#include <gopp/sys/windows/svc.hpp>
+#else
 #include <gopp/sys/unix.hpp>
 #endif
 #include <gopp/syscall.hpp>
@@ -616,9 +619,48 @@ int run(const std::vector<std::string>& a) {
         gopp::time::Sleep(seconds(a[1]));
         return 0;
     }
+    if (cmd == "service") {
+        // service <dir>: as jolt worker runs as a Windows service (DIST-002
+        // rule 11): writes <dir>/is, whether it is one; connects to the
+        // SCM and writes <dir>/running; waits for SIGTERM, which a service
+        // stop is, writes <dir>/stopped, and reports the service stopped.
+        need(2);
+#if defined(_WIN32)
+        auto c = gopp::make_chan<os::Signal>(1);
+        os::signal::Notify(c, gopp::syscall::SIGTERM_);
+        auto [is, ierr] = gopp::svc::IsWindowsService();
+        WriteFile(a[1] + "/is", is ? "service\n" : ierr ? "error: " + why(ierr) + "\n" : "not a service\n");
+        if (!is) return 1;
+        if (auto err = gopp::svc::Start()) {
+            WriteFile(a[1] + "/running", "error: " + why(err) + "\n");
+            return 1;
+        }
+        WriteFile(a[1] + "/running", "running\n");
+        c.recv();
+        WriteFile(a[1] + "/stopped", "SIGTERM\n");
+        gopp::svc::Stopped(0);
+        return 0;
+#else
+        return 2;
+#endif
+    }
+    if (cmd == "interrupts") {
+        // Takes SIGINT and SIGTERM as jolt build does (ENGINE-003 rule 10),
+        // which on Windows are Ctrl-C and Ctrl-Break: prints "interrupted"
+        // for each of the first two, then exits with 130.
+        auto c = gopp::make_chan<int>(4);
+        jolt::engine::SetInterruptHandler([c] { c.trySend(1); });
+        out("ready\n");
+        for (int k = 0; k < 2; ++k) {
+            c.recv();
+            out("interrupted\n");
+        }
+        return 130;
+    }
     if (cmd == "spawn-sleep") {
         // Leaves "sleep <seconds>" running, with this process's stdout and
-        // stderr, and returns.
+        // stderr, and returns; with <own seconds>, after sleeping that long
+        // itself.
         need(2);
         const std::string self = HelperProgram();
         auto c = os::exec::Command(self, helperArg, "sleep", a[1]);
@@ -626,6 +668,7 @@ int run(const std::vector<std::string>& a) {
         c->Stderr = gopp::ptr<os::File>(&os::Stderr);
         if (auto err = c->Start()) return fail("fork", err);
         out("started\n");
+        if (a.size() > 2) gopp::time::Sleep(seconds(a[2]));
         return 0;
     }
     if (cmd == "hold-device") {

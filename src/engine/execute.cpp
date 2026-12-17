@@ -299,18 +299,12 @@ gopp::error treeEntries(const std::string& top, const std::string& base, bool li
     });
 }
 
+// name on this process's PATH (ident::FindOnPath: with PATHEXT's
+// extensions on Windows).
 std::optional<std::string> onPath(const std::string& name) {
     auto [path, set] = os::LookupEnv("PATH");
     if (!set) return std::nullopt;
-    std::string p = path.str();
-    for (std::size_t k = 0; k <= p.size();) {
-        std::size_t colon = p.find(gopp::filepath::ListSeparator, k);
-        if (colon == std::string::npos) colon = p.size();
-        std::string cand = slash(filepath::FromOS(p.substr(k, colon - k)).str(), name);
-        if (colon > k && isRegular(cand)) return cand;
-        k = colon + 1;
-    }
-    return std::nullopt;
+    return ident::FindOnPath(name, path.str());
 }
 
 // Stands for ${cpus} in a command until the job's CPUs are granted; text in

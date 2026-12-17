@@ -533,10 +533,11 @@ int Main(std::vector<std::string> args, const std::string& wd, io::Writer& out, 
     auto workerCmd = cmd::New({
         .Use = "worker",
         .Short = "Run a worker of the build cluster",
-        .Long = "Starts a worker from its configuration file, /etc/jolt/worker.conf or the file named with --config. "
+        .Long = "Starts a worker from its configuration file, /etc/jolt/worker.conf (%ProgramData%\\jolt\\worker.conf on Windows) "
+                "or the file named with --config. "
                 "Command-line options override the file's settings of the same name. It registers with the scheduler, "
                 "runs the jobs it is assigned in the sandbox and publishes their artifacts to the shared cache. The "
-                "first SIGTERM or SIGINT lets its running jobs finish, then it deregisters and exits with 0; a second "
+                "first SIGTERM or SIGINT (Ctrl-C or Ctrl-Break on Windows) lets its running jobs finish, then it deregisters and exits with 0; a second "
                 "stops them at once and it exits with 1.",
         .Args = cmd::NoArgs,
         .RunE = [&](cmd::Command& c, std::span<const string>) -> error {
@@ -559,7 +560,7 @@ int Main(std::vector<std::string> args, const std::string& wd, io::Writer& out, 
             return nullptr;
         },
     });
-    workerCmd->Flags()->StringVar(&wkConfig, "config", "", "the configuration file (default /etc/jolt/worker.conf)");
+    workerCmd->Flags()->StringVar(&wkConfig, "config", "", "the configuration file (default /etc/jolt/worker.conf; %ProgramData%\\jolt\\worker.conf on Windows)");
     workerCmd->Flags()->StringVar(&wkScheduler, "scheduler", "", "the scheduler's url, https://<host>[:<port>]");
     workerCmd->Flags()->StringVar(&wkCache, "cache", "", "the shared cache's url, https://<host>[:<port>]");
     workerCmd->Flags()->StringVar(&wkCa, "ca", "", "a PEM file of certificates trusted besides the OS's");

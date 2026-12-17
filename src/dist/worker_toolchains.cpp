@@ -50,6 +50,12 @@ std::vector<ConfiguredToolchain> DetectToolchains(const std::string& path_env) {
     std::vector<ConfiguredToolchain> out;
     std::set<std::pair<std::string, std::string>> seen;  // name and the file it resolves to
     std::size_t start = 0;
+    // gcc and clang pairs on Linux and macOS; Windows's C/C++ toolchains
+    // are its msvc installations (DIST-002 rule 5), which aren't detected
+    // yet (docs/windows-port.md).
+#if defined(_WIN32)
+    start = path_env.size() + 1;
+#endif
     while (start <= path_env.size()) {
         std::size_t colon = path_env.find(':', start);
         if (colon == std::string::npos) colon = path_env.size();
@@ -93,8 +99,9 @@ std::vector<ConfiguredToolchain> DetectToolchains(const std::string& path_env) {
 std::optional<std::string> CargoOf(const std::string& rustc, const std::string& path_env) {
     auto slash = rustc.rfind('/');
     if (slash != std::string::npos) {
-        std::string beside = rustc.substr(0, slash + 1) + "cargo";
-        if (executable(beside)) return beside;
+        // cargo, or on Windows cargo.exe (ident::FindOnPath), beside it.
+        auto beside = ident::FindOnPath("cargo", rustc.substr(0, slash + 1));
+        if (beside && executable(*beside)) return beside;
     }
     auto found = ident::FindOnPath("cargo", path_env);
     if (found && executable(*found)) return found;

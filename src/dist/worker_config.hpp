@@ -36,11 +36,11 @@
 
 namespace jolt::dist {
 
-#ifdef _WIN32
-inline constexpr std::string_view DefaultWorkerConfig = "C:\\ProgramData\\jolt\\worker.conf";
-#else
-inline constexpr std::string_view DefaultWorkerConfig = "/etc/jolt/worker.conf";
-#endif
+// The default configuration file (DIST-002 rule 1): /etc/jolt/worker.conf
+// on Linux and macOS; %ProgramData%\jolt\worker.conf on Windows, in Jolt's
+// /-separated form (DSL-002 rule 10), C:/ProgramData/jolt/worker.conf if
+// ProgramData isn't set.
+std::string DefaultWorkerConfig();
 
 // A toolchain the file lists: its kind and driver path (DIST-002).
 struct ConfiguredToolchain {

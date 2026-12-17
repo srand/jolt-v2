@@ -12,9 +12,13 @@ namespace jolt::engine {
 
 // Runs f, with the others added, when SIGINT or SIGTERM, if not ignored,
 // arrives while no interrupt handler is set: one fiber runs them in the
-// order they were added, then the signal ends the process. Returns an id
-// for RemoveAtSignalExit.
-std::uint64_t AtSignalExit(std::function<void()> f);
+// order they were added, those added with last after the others, then the
+// signal ends the process. Returns an id for RemoveAtSignalExit. One added
+// with last doesn't by itself make the client take SIGINT and SIGTERM: it
+// runs only once another (jolt build's) did, so that the commands that
+// handle them themselves (jolt worker) still do. A Windows console's modes
+// (cli::Terminal) are restored so, after what writes escape codes to it.
+std::uint64_t AtSignalExit(std::function<void()> f, bool last = false);
 void RemoveAtSignalExit(std::uint64_t id);
 
 // Until ClearInterruptHandler, each SIGINT or SIGTERM that isn't ignored

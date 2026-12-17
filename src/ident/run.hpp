@@ -29,11 +29,14 @@ struct OutputOptions {
     std::string stdin_file;
     std::string stdout_file;
     // If set: once it is done, the program is killed at once (SIGKILL),
-    // with its process group if it has one of its own.
+    // with its process group if it has one of its own (on Windows, with
+    // its job object: what it started too).
     gopp::ptr<gopp::context::Context> ctx;
     // It runs in a process group of its own, as do the programs it starts,
     // so that a terminal's Ctrl-C, which goes to the client's, doesn't
-    // reach them: jolt build takes it as an interrupt (ENGINE-003).
+    // reach them: jolt build takes it as an interrupt (ENGINE-003). On
+    // Windows a console process group of its own (CREATE_NEW_PROCESS_GROUP),
+    // in a job object of its own, which the programs it starts join.
     bool own_group = false;
 };
 

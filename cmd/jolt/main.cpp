@@ -1,4 +1,5 @@
 // The jolt client.
+#include "cli/console.hpp"
 #include "cli/main.hpp"
 #include "golang/primitives.hpp"
 #include "rust/primitives.hpp"
@@ -48,9 +49,13 @@ int run(int argc, char** argv) {
     // Windows.
     const int stdoutFd = static_cast<int>(gopp::os::Stdout.Fd());
     const int stderrFd = static_cast<int>(gopp::os::Stderr.Fd());
+    // Escape codes need a terminal; on Windows a console with virtual
+    // terminal processing, which this turns on until jolt ends
+    // (ENGINE-006 rules 14 and 28, docs/windows-port.md).
+    jolt::cli::Terminal terminal(gopp::os::Stdout, gopp::term::IsTerminal(stdoutFd), gopp::os::Stderr, gopp::term::IsTerminal(stderrFd));
     // The status line needs stdout to be a terminal, and its width (ENGINE-006).
     std::size_t columns = 0, rows = 0;
-    if (gopp::term::IsTerminal(stdoutFd)) {
+    if (terminal.Out()) {
         auto [width, height, err] = gopp::term::GetSize(stdoutFd);
         if (!err) {
             columns = width > 0 ? static_cast<std::size_t>(width) : 80;
@@ -73,7 +78,7 @@ int run(int argc, char** argv) {
         return e || h <= 0 ? 0 : static_cast<std::size_t>(h);
     };
     // A job's stderr is red on a terminal (ENGINE-006 rule 28).
-    const bool errTerminal = gopp::term::IsTerminal(stderrFd);
+    const bool errTerminal = terminal.Err();
     return jolt::cli::Main(std::move(args), cwd.str(), gopp::os::Stdout, gopp::os::Stderr, columns, /*exits_after=*/true, width, errTerminal, rows, height);
 }
 

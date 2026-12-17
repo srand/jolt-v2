@@ -291,6 +291,8 @@ requirements:
   # until the status counts a failed job, in the session).
   - id: ENGINE-003
     implementation:
+      - src/ident/run.hpp
+      - src/ident/run.cpp
       - src/engine/build.hpp
       - src/engine/build.cpp
       - src/engine/session.cpp
@@ -323,6 +325,13 @@ requirements:
       - src/engine/discover.hpp
       - src/engine/discover.cpp
     evidence:
+      # Rules 10 and 14: a probe's process group (Linux) or job object
+      # (Windows) is killed with what it started; and an interrupt reaches
+      # jolt build's handler as a signal (Linux) or Ctrl-Break (Windows).
+      - kind: unit
+        ref: tests/ident/ident_test.cpp#ENGINE003.OutputKillsWhatItsProgramStartedOnceItsContextIsDone
+      - kind: unit
+        ref: tests/cli/exit_test.cpp#ProcessInterrupts.ENGINE003_EachInterruptReachesTheBuildNotTheDefaultHandler
       - kind: unit
         ref: tests/engine/build_test.cpp#ENGINE003
       - kind: unit
@@ -1139,6 +1148,8 @@ requirements:
   # right?
   - id: SEC-001
     implementation:
+      - src/cli/console.hpp
+      - src/cli/console.cpp
       - src/sec/client.hpp
       - src/sec/client.cpp
       - src/sec/token.hpp
@@ -1160,6 +1171,9 @@ requirements:
       - src/files/acl.hpp
       - src/files/acl.cpp
     evidence:
+      # Rule 13, S09 on Windows: the console input's echo alone is turned off.
+      - kind: unit
+        ref: tests/cli/console_test.cpp#Console.SEC001_S09_OnAWindowsConsoleATokenIsReadWithoutEchoAndWithLineInput
       - kind: unit
         ref: tests/files/acl_test.cpp#SEC001
       - kind: acceptance
@@ -1471,6 +1485,8 @@ requirements:
         ref: tests/cli/main_test.cpp#CLI.ENGINE005_S31_OnWindowsAJobserverNameNoSemaphoreHasIsAUsageError
   - id: ENGINE-006
     implementation:
+      - src/cli/console.hpp
+      - src/cli/console.cpp
       - src/engine/execute.cpp
       - src/engine/session.cpp
       - src/engine/build.cpp
@@ -1527,6 +1543,13 @@ requirements:
       - src/cli/build.hpp
       - src/cli/main.hpp
     evidence:
+      # Rules 14 and 28 on a Windows console: virtual terminal processing on
+      # jolt's stdout and stderr, restored when jolt ends (docs/windows-port.md,
+      # milestone 3); skips without a console.
+      - kind: unit
+        ref: tests/cli/console_test.cpp#Console.ENGINE006_OnAWindowsConsoleEscapeCodesAreTurnedOnAndTheModeRestored
+      - kind: unit
+        ref: tests/cli/console_test.cpp#Console.ENGINE006_WhatIsntATerminalStaysOne
       - kind: unit
         ref: tests/cli/live_test.cpp#Live.ENGINE006
       # Rules 29-31: the window and the running lines (S41, S43, S44, S46,
@@ -1940,6 +1963,10 @@ requirements:
       - src/engine/execute.cpp
       - src/ident/fingerprint.cpp
     evidence:
+      # On a Windows machine with mingw's g++ on PATH (docs/windows-port.md,
+      # milestone 3): skips under wine (no sandbox); not yet run on Windows.
+      - kind: acceptance
+        ref: tests/acceptance/windows_test.cpp#WindowsBuild.CXX004_ACxxProgramBuildsWithMingwAndRunsOnWindows
       - kind: unit
         ref: tests/cxx/primitives_test.cpp#CXX004
       - kind: acceptance
@@ -2823,6 +2850,15 @@ requirements:
       - src/sandbox/sandbox.hpp
       - src/sandbox/linux.cpp
     evidence:
+      # Rule 1's default file on Linux and Windows, rule 5's detection on
+      # Windows (no gcc pairs; go.exe on a ;-separated PATH), and rule 11's
+      # service stop on Windows (go++'s svc; needs an administrator).
+      - kind: unit
+        ref: tests/dist/worker_test.cpp#WorkerDIST002.ADefaultConfigurationFileIsInEtcOrProgramData
+      - kind: unit
+        ref: tests/dist/worker_test.cpp#WorkerDIST002.DetectionFindsGoOnPathAndGccPairsOnlyOffWindows
+      - kind: unit
+        ref: tests/cli/service_test.cpp#WindowsService.DIST002_AServiceStopReachesTheProgramAsSIGTERMAndTheServiceStops
       - kind: unit
         ref: tests/engine/machine_test.cpp#MachineTest.DIST002
       - kind: unit

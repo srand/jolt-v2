@@ -13,7 +13,9 @@
 #include <gopp/os/signal.hpp>
 #include <gopp/path/filepath.hpp>
 #include <gopp/runtime.hpp>
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#include <gopp/sys/windows/svc.hpp>
+#else
 #include <gopp/sys/unix.hpp>
 #endif
 #include <gopp/syscall.hpp>
@@ -30,20 +32,18 @@ namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
 namespace {
 
+#if !defined(_WIN32)
 bool onPath(const std::string& path_env, const std::string& name) {
     std::stringstream ss(path_env);
     for (std::string dir; std::getline(ss, dir, ':');) {
         if (dir.empty()) continue;
         std::string p = filepath::Join(dir, name).str();
         auto [fi, serr] = os::Stat(p);
-#if defined(_WIN32)
-        if (!serr && fi->Mode().IsRegular()) return true;  // Windows has no execute permission to check
-#else
         if (!serr && fi->Mode().IsRegular() && !unix::Access(p, unix::X_OK_)) return true;
-#endif
     }
     return false;
 }
+#endif
 
 // The path made absolute against the working directory.
 std::string absolute(const std::string& p) { return filepath::Abs(p).first.str(); }
@@ -51,7 +51,7 @@ std::string absolute(const std::string& p) { return filepath::Abs(p).first.str()
 }  // namespace
 
 int Worker(const WorkerCliOptions& o, io::Writer& err) {
-    std::string file = o.config ? *o.config : std::string(dist::DefaultWorkerConfig);
+    std::string file = o.config ? *o.config : dist::DefaultWorkerConfig();
     auto loaded = dist::LoadWorkerConfig(file);
     if (auto* e = std::get_if<std::string>(&loaded)) {
         fmt::Println(err, "{}", *e);
@@ -174,7 +174,13 @@ int Worker(const WorkerCliOptions& o, io::Writer& err) {
         auto [fi, serr] = os::Stat(p);
         return !serr && fi->IsDir();
     };
+#if defined(_WIN32)
+    // No Windows worker has Nix (DIST-005 rule 10).
+    (void)isDir;
+    w.has_nix = o.has_nix ? *o.has_nix : false;
+#else
     w.has_nix = o.has_nix ? *o.has_nix : isDir("/nix/store") && onPath(path, "nix-store");
+#endif
     // Its Nix binary caches and Nix store size limit (DIST-002).
     w.nix_caches = c.nix_caches;
     w.nix_store_size = c.nix_store_size;
@@ -189,6 +195,23 @@ int Worker(const WorkerCliOptions& o, io::Writer& err) {
     } else {
         signals = *o.signals;
     }
+#if defined(_WIN32)
+    // Started by the service control manager: a service stop (or a
+    // shutdown) arrives as SIGTERM, as Ctrl-C and Ctrl-Break arrive as
+    // SIGINT (DIST-002 rule 11); the SCM sees the service stopped, with the
+    // worker's exit code, when it ends.
+    bool service = false;
+    if (own) {
+        if (auto [is, serr] = svc::IsWindowsService(); is) {
+            if (auto e = svc::Start()) {
+                fmt::Println(err, "can't connect to the service control manager: {}", e.Error().view());
+                os::signal::Stop(signals);
+                return 1;
+            }
+            service = true;
+        }
+    }
+#endif
     // Each SIGTERM or SIGINT is one request to stop (DIST-002).
     auto stops = make_chan<bool>(2);
     auto done = make_chan<bool>();
@@ -200,6 +223,9 @@ int Worker(const WorkerCliOptions& o, io::Writer& err) {
     int code = dist::RunWorker(w, err, stops);
     done.close();
     if (own) os::signal::Stop(signals);
+#if defined(_WIN32)
+    if (service) svc::Stopped(static_cast<uint32>(code));
+#endif
     return code;
 }
 

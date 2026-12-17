@@ -191,21 +191,68 @@ command, which costs time on large trees.
 
 ### 3. The terminal, the worker and the client end to end
 
-- The console: x/term on the console's handles (done for the status line
-  and the terminal checks: `os::Stdout->Fd()` rather than 1), ENGINE-006's
-  status line and live output on the console with virtual terminal
-  sequences, the token prompt without echo (`cli/token.cpp`'s `NoEcho` is
-  Linux's: x/term changes echo only together with line input).
-- Processes: a job object instead of a process group for what a toolchain
-  probe or a host program starts (`ident/run.cpp` kills the process alone
-  on Windows), Ctrl-C and `CTRL_BREAK_EVENT` (ENGINE-003). (Done in
-  milestone 2 part B: make's jobserver as a named semaphore, ENGINE-005
-  rule 23.)
-- The worker (DIST-002): `%ProgramData%\jolt\worker.conf`, msvc
-  installations from vswhere, a service stop; no Nix (DIST-005 rule 9).
-- The client without Nix (DIST-005 rule 14). (`PATH` lists with `;`:
-  done in milestone 2.)
-- An end-to-end build of a C++ task with msvc and with mingw on Windows.
+go++ branch `jolt-windows-console` (from f7fad55): x/sys/windows's
+`GetConsoleMode` and `SetConsoleMode` with the console's input and output
+modes, and `<gopp/sys/windows/svc.hpp>` (services), with
+`runtime::QueueSignal`.
+
+- [x] The console (ENGINE-006 rules 14, 26, 28): `cli::Terminal`
+  (`src/cli/console.cpp`) turns on `ENABLE_VIRTUAL_TERMINAL_PROCESSING` on
+  jolt's stdout and stderr where they are consoles, so that the status line
+  and the colours of jobs' output (red stderr, grey stdout `\x1b[90m`,
+  none with `NO_COLOR`) show, and puts each handle's mode back when jolt
+  ends, also when an interrupt ends it after jolt build took it
+  (`engine::AtSignalExit(f, last)`, after the status line is erased). A
+  console that refuses the mode (before Windows 10) counts as no terminal:
+  jolt prints to it as to a file, without escape codes. A Ctrl-C that ends
+  another command (no build) leaves the console's mode as jolt set it.
+- [x] The token prompt without echo (SEC-001 rule 13, S09): `cli::NoEcho`
+  clears the console input's `ENABLE_ECHO_INPUT` alone, keeping line
+  input (`jolt login`, `jolt token import`).
+- [x] Processes (ENGINE-003 rules 10 and 14): what `ident::Output` starts
+  with `own_group` (toolchain probes, git, the Nix programs) runs in a
+  console process group of its own (`CREATE_NEW_PROCESS_GROUP`, so that
+  the console's Ctrl-C doesn't reach it) and a job object of its own,
+  which `TerminateJobObject` ends with everything it started when its
+  context is done. Ctrl-C and Ctrl-Break reach jolt build as SIGINT
+  (go++'s console control handler), as do console close, log-off and
+  shutdown as SIGTERM. (Make's jobserver as a named semaphore: milestone 2
+  part B, ENGINE-005 rule 23.)
+- [x] The worker (DIST-002): `%ProgramData%\jolt\worker.conf` by default,
+  in Jolt's `/` form (rule 1); no gcc or clang pairs detected on Windows
+  (rule 5), and the go, rustc and cargo, zig, python3 and perl on a
+  `;`-separated `PATH` with `PATHEXT`'s extensions (`ident::FindOnPath`);
+  no Nix (DIST-005 rule 10); a service stop or shutdown, or Ctrl-C, stops
+  it as SIGTERM and SIGINT do on Linux (rule 11): run by the service
+  control manager it connects to it (`svc::Start`) and reports itself
+  stopped with its exit code when it ends.
+- [ ] msvc installations found with vswhere (DIST-002 rule 5, DSL-005 rule
+  8): not done; an installed msvc (`version` or `cl` in a toolchain
+  definition) isn't supported on any machine yet, only msvc from a task
+  (DSL-016, CXX-004). Open question: how an installed msvc's cl, link, lib,
+  Windows SDK and their identity are found.
+- [x] The client without Nix (DIST-005 rule 15): programs on `PATH` with
+  `PATHEXT` (`ident::FindOnPath`, the executor's host programs and
+  toolchains). A workspace that names a Nix shell still fails on a Windows
+  client without nix-instantiate (rule 3): see the open question below.
+- [ ] An end-to-end build of a C++ task with mingw on Windows:
+  `WindowsBuild.CXX004_ACxxProgramBuildsWithMingwAndRunsOnWindows`
+  (`tests/acceptance/windows_test.cpp`) builds and runs one with the g++
+  on `PATH`; it needs a real Windows (under wine it skips: no sandbox),
+  and hasn't run yet. With msvc: the msvc tests use a toolchain from a
+  task with `exec` Linux, and skip under wine.
+
+Open questions (requirements):
+
+- DIST-005: rule 15 says a Windows client keeps "today's behaviour"
+  without Nix, rule 2 that "on macOS and Windows clients, nix-instantiate
+  runs on every build", and rule 3 that a workspace that names a Nix shell
+  never builds without its environment. Which holds for a Windows client
+  of a workspace that names a shell? Jolt keeps rule 3: the build fails
+  naming nix-instantiate.
+- DIST-002 rule 5 and DSL-005 rule 8: vswhere's msvc, as above.
+- DIST-002 rule 5 detects no gcc on Windows: a MinGW worker offers its
+  g++ only through worker.conf's toolchains list.
 
 ## Status
 

@@ -19,6 +19,7 @@ namespace {
 
 gopp::sync::Mutex mu;
 std::map<std::uint64_t, std::function<void()>> cleanups;  // by id, in the order added
+std::map<std::uint64_t, std::function<void()>> lastCleanups;  // AtSignalExit's last ones, after cleanups
 std::uint64_t nextId = 1;
 std::function<void()> interrupted;  // the interrupt handler, if set
 gopp::sync::Once notified;
@@ -44,6 +45,7 @@ void relaySignals() {
                     handler = interrupted;
                     if (!handler) {
                         for (const auto& [id, f] : cleanups) run.push_back(f);
+                        for (const auto& [id, f] : lastCleanups) run.push_back(f);
                     }
                 }
                 if (handler) {
@@ -67,20 +69,21 @@ void relaySignals() {
 
 }  // namespace
 
-std::uint64_t AtSignalExit(std::function<void()> f) {
+std::uint64_t AtSignalExit(std::function<void()> f, bool last) {
     std::uint64_t id;
     {
         std::lock_guard lock(mu);
         id = nextId++;
-        cleanups.emplace(id, std::move(f));
+        (last ? lastCleanups : cleanups).emplace(id, std::move(f));
     }
-    relaySignals();
+    if (!last) relaySignals();
     return id;
 }
 
 void RemoveAtSignalExit(std::uint64_t id) {
     std::lock_guard lock(mu);
     cleanups.erase(id);
+    lastCleanups.erase(id);
 }
 
 void SetInterruptHandler(std::function<void()> f) {

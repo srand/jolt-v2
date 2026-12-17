@@ -207,14 +207,40 @@ std::optional<std::string> EnvValue(const EnvVars& env, std::string_view name) {
 }
 
 std::optional<std::string> FindOnPath(const std::string& name, const std::string& path) {
-    for (std::size_t k = 0; k <= path.size();) {
-        std::size_t colon = path.find(':', k);
-        if (colon == std::string::npos) colon = path.size();
-        std::string cand = under(path.substr(k, colon - k), name);
-        if (colon > k) {
-            if (auto [fi, err] = os::Stat(cand); !err && fi->Mode().IsRegular()) return cand;
+    // The names to try in each directory: name itself, and on Windows name
+    // with each extension of PATHEXT (an extension it has already is tried
+    // as it is first, as exec.LookPath does).
+    std::vector<std::string> names{name};
+#if defined(_WIN32)
+    {
+        const auto slash = name.find_last_of("/\\");
+        const bool hasExt = name.find('.', slash == std::string::npos ? 0 : slash + 1) != std::string::npos;
+        if (!hasExt) names.clear();
+        std::string exts(os::Getenv("PATHEXT").view());
+        if (exts.empty()) exts = ".com;.exe;.bat;.cmd";
+        for (std::size_t k = 0; k <= exts.size();) {
+            std::size_t semi = exts.find(';', k);
+            if (semi == std::string::npos) semi = exts.size();
+            std::string e = exts.substr(k, semi - k);
+            k = semi + 1;
+            if (e.empty()) continue;
+            if (e.front() != '.') e.insert(e.begin(), '.');
+            for (auto& ch : e) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            names.push_back(name + e);
         }
-        k = colon + 1;
+    }
+#endif
+    for (std::size_t k = 0; k <= path.size();) {
+        std::size_t sep = path.find(gopp::filepath::ListSeparator, k);
+        if (sep == std::string::npos) sep = path.size();
+        const std::string dir = filepath::FromOS(path.substr(k, sep - k)).str();
+        if (sep > k) {
+            for (const auto& n : names) {
+                std::string cand = under(dir, n);
+                if (auto [fi, err] = os::Stat(cand); !err && fi->Mode().IsRegular()) return cand;
+            }
+        }
+        k = sep + 1;
     }
     return std::nullopt;
 }

@@ -4,6 +4,9 @@
 #include <gopp/os/exec.hpp>
 #include <gopp/strings.hpp>
 #include <gopp/syscall.hpp>
+#if defined(_WIN32)
+#include <gopp/sys/windows.hpp>
+#endif
 
 #include <algorithm>
 #include <cstdint>
@@ -22,12 +25,31 @@ std::optional<std::string> Output(const std::vector<std::string>& argv, const Ou
     auto cmd = opts.ctx ? os::exec::CommandContext(opts.ctx, argv[0], std::span<const string>(args))
                         : os::exec::Command(argv[0], std::span<const string>(args));
 #if defined(_WIN32)
-    // Windows has no process groups: the process alone is killed. (A job
-    // object would take what it started along; docs/windows-port.md.)
+    // Windows has no process groups to kill: a job object of its own, which
+    // it joins before it runs, takes what it starts along when it is killed,
+    // and a console process group of its own keeps the console's Ctrl-C
+    // away from it, as a process group does on Linux (ENGINE-003 rules 10
+    // and 14). Without a job object (it can't be created), the process
+    // alone is killed.
+    windows::Handle job = 0;
+    if (opts.own_group) {
+        syscall::SysProcAttr attr;
+        attr.CreationFlags = windows::CREATE_NEW_PROCESS_GROUP_;
+        if (auto [j, jerr] = windows::CreateJobObject(nullptr, ""); !jerr) job = j;
+        attr.JobObject = job;
+        cmd->SysProcAttr = attr;
+    }
+    struct JobHandle {
+        windows::Handle h;
+        ~JobHandle() {
+            if (h) (void)windows::CloseHandle(h);
+        }
+    } jobHandle{job};
     if (opts.ctx) {
         os::exec::Cmd* c = cmd.get();  // not a ptr: the Cmd holds Cancel
-        cmd->Cancel = [c]() -> gopp::error {
+        cmd->Cancel = [c, job]() -> gopp::error {
             if (!c->Process) return nullptr;
+            if (job) return windows::TerminateJobObject(job, 1);
             return c->Process->Kill();
         };
     }

@@ -1,6 +1,7 @@
 #include "cli/token.hpp"
 
 #include "cache/server_config.hpp"
+#include "cli/console.hpp"
 #include "dist/server_config.hpp"
 #include "dsl/parser.hpp"
 #include "sec/client.hpp"
@@ -9,9 +10,6 @@
 #include <gopp/errors.hpp>
 #include <gopp/fmt.hpp>
 #include <gopp/os.hpp>
-#if !defined(_WIN32)
-#include <gopp/sys/unix.hpp>
-#endif
 #include <gopp/syscall.hpp>
 
 #include <chrono>
@@ -53,40 +51,6 @@ std::optional<sec::TokenStore> storeOf(const TokenOptions& o, io::Writer& err) {
     return sec::TokenStore(std::get<TokenStoreLocation>(loc).store);
 }
 
-// Turns off echo on a terminal while a token is typed. On Windows not yet:
-// the console's echo is a mode of its input handle, which go++'s x/term
-// changes only together with line input (MakeRaw); docs/windows-port.md,
-// milestone 3.
-#if defined(_WIN32)
-class NoEcho {
-public:
-    explicit NoEcho(bool) {}
-    NoEcho(const NoEcho&) = delete;
-    NoEcho& operator=(const NoEcho&) = delete;
-};
-#else
-class NoEcho {
-public:
-    explicit NoEcho(bool on) {
-        if (!on) return;
-        auto [saved, gerr] = unix::IoctlGetTermios(0, unix::TCGETS_);
-        if (gerr) return;
-        saved_ = saved;
-        unix::Termios t = saved_;
-        t.Lflag &= ~unix::ECHO_;
-        active_ = !unix::IoctlSetTermios(0, unix::TCSETS_, &t);
-    }
-    ~NoEcho() {
-        if (active_) unix::IoctlSetTermios(0, unix::TCSETS_, &saved_);
-    }
-    NoEcho(const NoEcho&) = delete;
-    NoEcho& operator=(const NoEcho&) = delete;
-
-private:
-    unix::Termios saved_{};
-    bool active_ = false;
-};
-#endif
 
 }  // namespace
 
@@ -142,7 +106,7 @@ int TokenImport(const TokenOptions& o, io::Writer& out, io::Writer& err) {
     if (!store) return 1;
     std::string token;
     {
-        NoEcho quiet(o.in_is_terminal);
+        NoEcho quiet(os::Stdin, o.in_is_terminal);
         if (o.in) std::getline(*o.in, token);
     }
     while (!token.empty() && (token.back() == '\r' || token.back() == ' ' || token.back() == '\t')) token.pop_back();
@@ -207,7 +171,7 @@ int Login(const LoginOptions& o, io::Writer& out, io::Writer& err) {
     {
         // Not echoed on a terminal (SEC-001).
         if (o.in_is_terminal) fmt::Print(err, "Token: ");
-        NoEcho quiet(o.in_is_terminal);
+        NoEcho quiet(os::Stdin, o.in_is_terminal);
         if (o.in) std::getline(*o.in, token);
     }
     if (o.in_is_terminal) fmt::Println(err, "");
