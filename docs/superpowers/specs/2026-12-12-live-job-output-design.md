@@ -8,14 +8,13 @@ rules 7, 14 and 28 adjusted, scenarios S41 to S48).
 A long job such as a cmake configure, an install or an opaque job prints
 nothing until it finishes, so the build looks hung. The user wants to see,
 locally and for jobs on workers, that every running job is making progress,
-as legacy Jolt showed it, and a `--mute` flag, as legacy Jolt had, that
-hides a job's output unless it fails.
+as legacy Jolt showed it, and a `-m`/`--mute` flag that hides the output window.
 
 ## Goals, non-goals, anti-goals
 
 - Goal: a running job's latest output is visible on a terminal while it runs.
 - Goal: a long job is visibly alive in a CI log or an editor's compile buffer.
-- Goal: `-m`/`--mute` prints a job's output only when it fails.
+- Goal: `-m`/`--mute` hides the output window and changes nothing else.
 - Anti-goal: one job's output interleaved with another's. Editors such as
   Emacs parse compiler errors from the build's output, and prefixed or
   interleaved lines break that (the user's reason for rejecting A).
@@ -42,7 +41,7 @@ hides a job's output unless it fails.
 ## Decided
 
 - A scrolling output window on a terminal, hidden when the build ends; finished jobs' output atomically above it (user). Nothing prefixed or interleaved stays on the terminal or reaches a pipe (user, for Emacs).
-- `--mute` as in legacy Jolt: only failed jobs' output is printed (user).
+- `--mute` only hides the output window; job output is printed as without it (user). Narrower than legacy Jolt's `--mute`.
 
 ## Proposed by Claude (open questions in ENGINE-006)
 
@@ -52,8 +51,7 @@ hides a job's output unless it fails.
   and control characters removed; cut to the terminal's width.
 - A finished job's lines stay in the window until they scroll out.
 - 30 s interval for the non-terminal line, on stdout, not in jolt.log.
-- With `--mute`, workers keep streaming output (the window needs it); no
-  change to contracts/scheduler.proto, which already streams JobOutput live.
+- No change to contracts/scheduler.proto, which already streams JobOutput live.
 
 ## Left to the builder
 
