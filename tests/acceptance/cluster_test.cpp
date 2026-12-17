@@ -9,6 +9,7 @@
 // if it equals the client's (ADR-0006, CACHE-INV-004).
 #include "acceptance/image_program.hpp"
 #include "cache/testserver.hpp"
+#include "cli/cluster.hpp"
 #include "cli/worker.hpp"
 #include "dist/fake_nix_store.hpp"
 #include "dist/keep_identities.hpp"
@@ -575,6 +576,128 @@ TEST_F(ClusterTest, DIST001_APlainJobAndItsDependentRunOnAWorker) {
     write("gen/jolt.build", "task gen {\n  use rule.text.shout { src = \"in.txt\" }\n  use rule.text.count\n}\n");
     compare({"gen"});
     EXPECT_EQ(readFile(Join(ws, ".jolt/out/linux-amd64-gcc/gen/out/count.txt")), "2\n");
+}
+
+// DIST-008: a cluster of jolt cluster init, a worker and a developer's
+// machine that joined it with jolt cluster join, and a remote build of the
+// developer with nothing but what join wrote (S05, S06); then the
+// developer's token revoked (S14). The fixture's own servers are unused.
+TEST_F(ClusterTest, DIST008_S05_S06_S14_ADeveloperBuildsOnAWorkerOfAJoinedClusterUntilItsTokenIsRevoked) {
+    jolt::cli::ClusterOptions c;
+    c.dir = Join(base, "cluster");
+    c.goos = "linux";
+    c.advertise_addr = "127.0.0.1";
+    c.scheduler_port = std::stoi(jolt::testing::FreeAddr().substr(10));
+    c.cache_port = std::stoi(jolt::testing::FreeAddr().substr(10));
+    c.hostname = [] { return std::string("build1"); };
+    c.cache_settings = [](jolt::cache::ServerConfig& s) { s.min_free = 0; };
+    c.scheduler_settings = [](jolt::dist::SchedulerConfig& s) {
+        s.heartbeat_interval = 1s;
+        s.no_worker_wait = 5s;
+        s.jolt_version = "0.0.0-dev";
+    };
+    auto signals = make_chan<gopp::os::Signal>(4);
+    auto ready = make_chan<bool>(1);
+    auto exit = make_chan<int>(1);
+    c.signals = signals;
+    c.on_ready = [ready](const jolt::dist::ClusterInfo&) { ready.send(true); };
+    auto out = std::make_shared<Log>(), log = std::make_shared<Log>();
+    gopp::go([c, out, log, exit] { exit.send(jolt::cli::ClusterInit(c, *out, *log)); });
+    bool up = false;
+    gopp::select(gopp::recv(ready, [&](bool) { up = true; }), gopp::recv(exit, [&](int) {}));
+    ASSERT_TRUE(up) << log->str();
+    auto joinString = [&](const std::string& role) {
+        std::istringstream in(out->str());
+        for (std::string line; std::getline(in, line);) {
+            if (line == role + ":" && std::getline(in, line)) return line;
+        }
+        return std::string();
+    };
+    struct Stop {
+        gopp::chan<gopp::os::Signal> signals;
+        gopp::chan<int> exit;
+        ~Stop() {
+            signals.send(gopp::os::Interrupt);
+            exit.recv();
+        }
+    } stop{signals, exit};
+
+    // The worker joins, and runs.
+    auto w = std::make_shared<RunningWorker>();
+    w->id = "w1";
+    jolt::cli::ClusterJoinOptions wj;
+    wj.config = Join(base, "w1", "etc", "worker.conf");
+    wj.hostname = [] { return std::string("w1"); };
+    wj.env_token = std::optional<std::string>{};
+    // It offers the gcc on PATH, whose identity is kept in its cache
+    // beforehand, as KeepWorkerToolchainIdentities does.
+    {
+        std::string path = gopp::os::Getenv("PATH").str();
+        MkdirAll(Join(base, "w1", "cache"));
+        for (const auto& t : jolt::dist::DetectToolchains(path)) (void)jolt::dist::IdentifyToolchain(t, Join(base, "w1", "cache"), path);
+    }
+    wj.worker.env_token = std::optional<std::string>{};
+    wj.worker.cache_dir = Join(base, "w1", "cache");
+    wj.worker.id = "w1";
+    wj.worker.signals = w->signals;
+    wj.worker.cpu_slots_dir = Join(base, "cpus");
+    wj.worker.device_locks_dir = Join(base, "locks");
+    wj.worker.kvm_device = Join(base, "w1", "no-kvm");
+    wj.worker.binfmt_dir = Join(base, "w1", "no-binfmt");
+    wj.worker.has_nix = false;
+    wj.worker.backoff = {100ms};
+    std::string workerJoin = joinString("worker");
+    gopp::go([wj, w, workerJoin] {
+        std::istringstream in(workerJoin + "\n");
+        auto o = wj;
+        o.in = &in;
+        w->code.send(jolt::cli::ClusterJoin(o, *w->log, *w->log));
+    });
+    workers.push_back(w);
+    ASSERT_TRUE(eventually([&] { return contains(w->log->str(), "registered with the scheduler"); })) << w->log->str();
+
+    // The developer joins.
+    jolt::cli::ClusterJoinOptions dj;
+    dj.config_dir = Join(base, "laptop");
+    dj.hostname = [] { return std::string("laptop"); };
+    dj.env_token = std::optional<std::string>{};
+    std::istringstream in(joinString("developer") + "\n");
+    dj.in = &in;
+    Log jo, je;
+    ASSERT_EQ(jolt::cli::ClusterJoin(dj, jo, je), 0) << je.str();
+    std::string token = readFile(Join(base, "laptop", "token"));
+    while (!token.empty() && token.back() == '\n') token.pop_back();
+
+    // Its build, with jolt.workspace naming no server: client.conf does.
+    write("build/rules/test.rules", plainRules);
+    write("gen/in.txt", "a\nb\n");
+    write("gen/jolt.build", "task gen {\n  use rule.text.shout { src = \"in.txt\" }\n  use rule.text.count\n}\n");
+    workspace(false);
+    clientConfig = Join(base, "laptop", "client.conf");
+    clientToken = token;
+    remoteOnly = true;  // every job on the worker
+    auto r = run({"gen"}, true, Join(base, "laptop-cache"));
+    EXPECT_EQ(r.exit_code, 0) << errors(r) << printed << w->log->str() << log->str();
+    EXPECT_EQ(readFile(Join(ws, ".jolt/out/linux-amd64-gcc/gen/out/count.txt")), "2\n");
+    EXPECT_FALSE(contains(printed + w->log->str() + log->str(), token));
+
+    // Revoked, the next build is refused.
+    std::string id;
+    {
+        Log to, te;
+        ASSERT_EQ(jolt::cli::ClusterTokens(c, to, te), 0) << te.str();
+        std::istringstream lines(to.str());
+        for (std::string line; std::getline(lines, line);) {
+            if (contains(line, " laptop ")) id = line.substr(0, line.find(' '));
+        }
+    }
+    ASSERT_FALSE(id.empty());
+    Log ro, re;
+    ASSERT_EQ(jolt::cli::ClusterRevoke(c, id, ro, re), 0) << re.str();
+    RemoveAll(Join(ws, ".jolt"));
+    write("gen/in.txt", "a\nb\nc\n");
+    r = run({"gen"}, true, Join(base, "laptop-cache"));
+    EXPECT_NE(r.exit_code, 0) << printed;
 }
 
 TEST_F(ClusterTest, DIST001_ACxxLibraryAndExecutableWithHeaders) {

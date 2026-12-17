@@ -3,6 +3,7 @@
 #include "cli/build.hpp"
 #include "cli/cache.hpp"
 #include "cli/clean.hpp"
+#include "cli/cluster.hpp"
 #include "cli/fmt.hpp"
 #include "cli/inspect.hpp"
 #include "cli/scheduler.hpp"
@@ -656,6 +657,138 @@ int Main(std::vector<std::string> args, const std::string& wd, io::Writer& out, 
         },
     });
     root->AddCommand(login);
+
+    // jolt cluster (DIST-008)
+    auto clusterCmd = cmd::New({
+        .Use = "cluster",
+        .Short = "Set up a build cluster and add machines to it",
+        .Long = "jolt cluster init sets up the scheduler and the shared cache on this machine and prints a join string per role; "
+                "jolt cluster join adds a developer machine, CI runner or worker with one, read from standard input (DIST-008).",
+        .Args = cmd::NoArgs,
+    });
+    ClusterOptions clo;
+    string clDir, clAdvertise;
+    isize clSchedulerPort = dist::DefaultClusterSchedulerPort, clCachePort = dist::DefaultClusterCachePort;
+    auto clusterDir = [&](cmd::Command& c) {
+        if (c.Flags()->Changed("dir")) clo.dir = std::string(clDir);
+    };
+    const char* dirUsage = "the cluster directory (default /var/lib/jolt/cluster)";
+    auto clusterInit = cmd::New({
+        .Use = "init",
+        .Short = "Set up a cluster on this machine, print its join strings and serve it",
+        .Long = "Creates the cluster directory, /var/lib/jolt/cluster or --dir, readable only by you, with a certificate authority, a "
+                "server certificate for the advertise address and this machine's host name, scheduler.conf, cache.conf, their token "
+                "stores and a join secret per role; prints a join string per role, developer, ci and worker, and serves the cluster "
+                "as jolt cluster serve does. On a directory that holds a cluster, --advertise-addr with a new address issues a new "
+                "server certificate and keeps everything else. Linux only.",
+        .Args = cmd::NoArgs,
+        .RunE = [&](cmd::Command& c, std::span<const string>) -> error {
+            clusterDir(c);
+            if (c.Flags()->Changed("advertise-addr")) clo.advertise_addr = std::string(clAdvertise);
+            clo.scheduler_port = static_cast<int>(clSchedulerPort);
+            clo.cache_port = static_cast<int>(clCachePort);
+            code = ClusterInit(clo, out, err);
+            return nullptr;
+        },
+    });
+    clusterInit->Flags()->StringVar(&clDir, "dir", "", dirUsage);
+    clusterInit->Flags()->StringVar(&clAdvertise, "advertise-addr", "",
+                                    "the host name or IP address the cluster is reached at (default this machine's one non-loopback IP address)");
+    clusterInit->Flags()->IntVar(&clSchedulerPort, "scheduler-port", dist::DefaultClusterSchedulerPort, "the scheduler's port");
+    clusterInit->Flags()->IntVar(&clCachePort, "cache-port", dist::DefaultClusterCachePort, "the shared cache's port");
+    auto clusterServe = cmd::New({
+        .Use = "serve",
+        .Short = "Serve the cluster's scheduler and shared cache",
+        .Long = "Runs the scheduler and the shared cache of the cluster directory, /var/lib/jolt/cluster or --dir, in one process in "
+                "the foreground, logging both on standard error. The first SIGTERM or SIGINT stops them, letting the shared cache's "
+                "calls in progress finish for up to 30 s; a second stops at once. Linux only.",
+        .Args = cmd::NoArgs,
+        .RunE = [&](cmd::Command& c, std::span<const string>) -> error {
+            clusterDir(c);
+            code = ClusterServe(clo, err);
+            return nullptr;
+        },
+    });
+    clusterServe->Flags()->StringVar(&clDir, "dir", "", dirUsage);
+    ClusterJoinOptions cjo;
+    string cjName, cjConfig;
+    bool cjForce = false;
+    auto clusterJoin = cmd::New({
+        .Use = "join",
+        .Short = "Add this machine to a cluster with a join string read from standard input",
+        .Long = "Reads a join string from standard input, without echoing it, verifies the cluster's server against the CA the join "
+                "string names, and enrolls this machine. With a developer or ci join string it writes the token file, ca.pem and "
+                "client.conf in your configuration directory; with a worker join string it writes worker.conf (/etc/jolt/worker.conf "
+                "or --config), ca.pem and token beside it, and runs the worker. A join string is never taken as an argument.",
+        .Args = cmd::ArbitraryArgs,
+        .RunE = [&](cmd::Command& c, std::span<const string> a) -> error {
+            cjo.args = strings(a);
+            cjo.in = &in;
+            cjo.in_is_terminal = term::IsTerminal(static_cast<int>(os::Stdin.Fd()));
+            if (c.Flags()->Changed("name")) cjo.name = std::string(cjName);
+            if (c.Flags()->Changed("config")) cjo.config = std::string(cjConfig);
+            cjo.force = cjForce;
+            code = ClusterJoin(cjo, out, err);
+            return nullptr;
+        },
+    });
+    clusterJoin->Flags()->StringVar(&cjName, "name", "", "the machine's name in the cluster (default its host name)");
+    clusterJoin->Flags()->StringVar(&cjConfig, "config", "", "where a worker's worker.conf is written (default /etc/jolt/worker.conf)");
+    clusterJoin->Flags()->BoolVar(&cjForce, "force", false, "replace an earlier token file, client.conf or worker.conf");
+    bool clRotate = false;
+    auto clusterJoinString = cmd::New({
+        .Use = "join-string <role>",
+        .Short = "Print the join string of a role: developer, ci or worker",
+        .Long = "Prints the join string of the role on the cluster's machine. With --rotate it first replaces the role's join secret: "
+                "the old join string is refused from then on, and machines that joined with it keep their tokens.",
+        .Args = cmd::ExactArgs(1),
+        .RunE = [&](cmd::Command& c, std::span<const string> a) -> error {
+            clusterDir(c);
+            code = ClusterJoinString(clo, std::string(a[0]), clRotate, out, err);
+            return nullptr;
+        },
+    });
+    clusterJoinString->Flags()->StringVar(&clDir, "dir", "", dirUsage);
+    clusterJoinString->Flags()->BoolVar(&clRotate, "rotate", false, "replace the role's join secret first");
+    auto clusterTokens = cmd::New({
+        .Use = "tokens",
+        .Short = "List the tokens of the machines that joined",
+        .Long = "Lists each enrolled token's id, role, machine name, creation time and last use, never the token. Tokens of jolt "
+                "token are listed with jolt token list.",
+        .Args = cmd::NoArgs,
+        .RunE = [&](cmd::Command& c, std::span<const string>) -> error {
+            clusterDir(c);
+            code = ClusterTokens(clo, out, err);
+            return nullptr;
+        },
+    });
+    clusterTokens->Flags()->StringVar(&clDir, "dir", "", dirUsage);
+    auto clusterRevoke = cmd::New({
+        .Use = "revoke <id>",
+        .Short = "Revoke a joined machine's token on the scheduler and the shared cache",
+        .Args = cmd::ExactArgs(1),
+        .RunE = [&](cmd::Command& c, std::span<const string> a) -> error {
+            clusterDir(c);
+            code = ClusterRevoke(clo, std::string(a[0]), out, err);
+            return nullptr;
+        },
+    });
+    clusterRevoke->Flags()->StringVar(&clDir, "dir", "", dirUsage);
+    auto clusterLs = cmd::New({
+        .Use = "ls",
+        .Short = "List the cluster's servers, workers and clients",
+        .Long = "Asks the running jolt cluster serve what is connected: the scheduler and the shared cache, each registered worker "
+                "and each connected client.",
+        .Args = cmd::NoArgs,
+        .RunE = [&](cmd::Command& c, std::span<const string>) -> error {
+            clusterDir(c);
+            code = ClusterLs(clo, out, err);
+            return nullptr;
+        },
+    });
+    clusterLs->Flags()->StringVar(&clDir, "dir", "", dirUsage);
+    clusterCmd->AddCommand(clusterInit, clusterServe, clusterJoin, clusterJoinString, clusterTokens, clusterRevoke, clusterLs);
+    root->AddCommand(clusterCmd);
 
     std::vector<string> argv;
     for (const auto& a : args) argv.push_back(string(a));
