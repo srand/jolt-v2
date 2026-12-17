@@ -454,7 +454,7 @@ rule slow {
   use host.jolttest
   job {
     outputs = ["n"]
-    run     = ["${host.jolttest}", "__jolt-test", "interval", "${out}/n", "2"]
+    run     = ["${host.jolttest}", "__jolt-test", "interval", "${out}/n", "10"]
   }
   export n { files = outputs("n") }
 }
@@ -477,7 +477,8 @@ rule quick {
         o.cpu_slots_dir = Join(Dir(ws), "cpus");  // these builds' alone
         return o;
     };
-    // One build runs lib0's job, which takes 2 s.
+    // One build runs lib0's job, which takes 10 s: long enough for the
+    // second build to run while it does, even on a loaded machine.
     SessionResult first;
     std::atomic<bool> finished{false};
     gopp::sync::WaitGroup running;
@@ -496,8 +497,10 @@ rule quick {
     std::optional<SessionResult> second;
     if (!stage.empty()) second = RunSession(options("lib1"));
     const bool kept = !stage.empty() && IsDir(Join(stage, "out"));
+    const bool firstStillRan = !finished.load();
     running.Wait();
     ASSERT_FALSE(stage.empty()) << "lib0's job was never staged: " << errors(first);
+    ASSERT_TRUE(firstStillRan) << "lib0's job ended before the second build did: the test needs it running";
     EXPECT_EQ(second->exit_code, 0) << errors(*second);
     EXPECT_TRUE(kept) << stage;
     ASSERT_EQ(first.exit_code, 0) << errors(first);
