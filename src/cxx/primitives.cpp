@@ -451,6 +451,11 @@ std::variant<Command, std::string> msvcCompile(const FieldValues& f, const Conte
     c.run.push_back(text("/showIncludes"));
     msvcPrefixMaps(c, ctx, MsvcPathmap);
     c.run.push_back(withPlaceholder("", MsvcNoCommandLine));
+    {
+        std::string named = fixedPath("out", ctx) + "/" + obj;
+        if (ctx.exec_os == "windows") std::replace(named.begin(), named.end(), '/', '\\');
+        c.run.push_back(withPlaceholder("", MsvcObjectName, named));
+    }
     c.run.push_back(text("/Brepro"));
     for (const auto& fl : getList(f, "flags")) c.run.push_back(fl);
     // The source last, after the placeholder of clang-cl's "--", so that a
@@ -710,6 +715,7 @@ std::optional<std::string> MsvcOption(const std::string& placeholder, const Msvc
     if (placeholder == MsvcLibRepro) return std::string(flavor.llvm_lib ? "" : "/Brepro");
     if (placeholder == MsvcLinkPathmap) return std::string(flavor.lld_link ? "" : "/pathmap:");
     if (placeholder == MsvcNoCommandLine) return std::string(flavor.clang_cl ? "/clang:-gno-codeview-command-line" : "");
+    if (placeholder == MsvcObjectName) return std::string(flavor.clang_cl ? "/clang:-object-file-name=" : "");
     if (placeholder == MsvcInputs) return std::string(flavor.clang_cl ? "--" : "");
     return std::nullopt;
 }

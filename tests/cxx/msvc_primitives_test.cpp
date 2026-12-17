@@ -75,7 +75,7 @@ TEST(CXX004, S01_TheSameSettingsBecomeMsvcsArgumentsInOrder) {
               "${toolchain.cl} /nologo /TP /std:c++20 /O2 /Z7 /W4 /WX /DX=1 /I<lib/include> ${toolchain.sysinclude}<tree/VC/include> "
               "${toolchain.sysinclude}<tree/ucrt> /showIncludes ${toolchain.pathmap}${ws}=/jolt/ws ${toolchain.pathmap}${out}=/jolt/out "
               "${toolchain.pathmap}${deps}=/jolt/deps ${toolchain.pathmap}${tmp}=/jolt/tmp ${toolchain.pathmap}${home}=/jolt/home "
-              "${toolchain.no_command_line} /Brepro /GR- /c /Fo${out}/src/a.cpp.obj ${toolchain.inputs} <lib/src/a.cpp>");
+              "${toolchain.no_command_line} ${toolchain.object_name}/jolt/out/src/a.cpp.obj /Brepro /GR- /c /Fo${out}/src/a.cpp.obj ${toolchain.inputs} <lib/src/a.cpp>");
     // The object is named after the source with .obj (CXX-004 rule 2).
     EXPECT_EQ(c.outputs, std::vector<std::string>{"src/a.cpp.obj"});
     // The flags of system libraries go before the raw flags (CXX-002 rule 5).
@@ -90,6 +90,7 @@ TEST(CXX001, MsvcOnAWindowsMachineMapsToJ) {
     std::string a = args(translate("cxx.compile", compileFields(), ctx));
     EXPECT_NE(a.find("${toolchain.pathmap}${ws}=J:\\ws"), std::string::npos) << a;
     EXPECT_NE(a.find("${toolchain.pathmap}${out}=J:\\out"), std::string::npos) << a;
+    EXPECT_NE(a.find("${toolchain.object_name}J:\\out\\src\\a.cpp.obj"), std::string::npos) << a;
 }
 
 TEST(CXX004, MsvcStdOptimizeDebugInfoAndWarnings) {
@@ -182,6 +183,10 @@ TEST(CXX004, MsvcOptionsDependOnTheToolchainsPrograms) {
     EXPECT_EQ(cxx::MsvcOption(cxx::MsvcLinkPathmap, llvm), "");
     EXPECT_EQ(cxx::MsvcOption(cxx::MsvcNoCommandLine, microsoft), "");
     EXPECT_EQ(cxx::MsvcOption(cxx::MsvcNoCommandLine, llvm), "/clang:-gno-codeview-command-line");
+    // clang-cl's debug information names the object by the option's path,
+    // which its prefix maps don't map.
+    EXPECT_EQ(cxx::MsvcOption(cxx::MsvcObjectName, microsoft), "");
+    EXPECT_EQ(cxx::MsvcOption(cxx::MsvcObjectName, llvm), "/clang:-object-file-name=");
     EXPECT_EQ(cxx::MsvcOption(cxx::MsvcInputs, microsoft), "");
     EXPECT_EQ(cxx::MsvcOption(cxx::MsvcInputs, llvm), "--");
     EXPECT_EQ(cxx::MsvcOption("toolchain.cc", llvm), std::nullopt);

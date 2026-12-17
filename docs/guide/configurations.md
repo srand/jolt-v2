@@ -434,8 +434,9 @@ The job that runs a program asks it what it is: a `cl` that reports itself
 as clang (clang-cl) maps paths with `/clang:-ffile-prefix-map` instead of
 `/pathmap`, gets the include directories with `/imsvc` instead of `/I`, so
 that the CRT's and the SDK's headers are system headers, and
-`/clang:-gno-codeview-command-line`, so that its debug information doesn't
-record the job's paths; llvm-lib gets no `/Brepro` and lld-link no
+`/clang:-gno-codeview-command-line` and `/clang:-object-file-name=` with
+the object's fixed path, so that its debug information doesn't record the
+job's paths; llvm-lib gets no `/Brepro` and lld-link no
 `/pathmap`. The commands show these options as placeholders, such as
 `${toolchain.pathmap}`.
 

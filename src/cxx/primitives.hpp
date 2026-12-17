@@ -230,7 +230,9 @@ bool LinkGroups(const std::string& toolchain, const std::string& target_os);
 // gets no /Brepro (CXX-004 rule 13), and lld-link no /pathmap. clang-cl
 // also gets /clang:-gno-codeview-command-line, as its CodeView debug
 // information records its command line, with the job's real paths, which
-// the prefix maps don't cover (CXX-004 rule 15), and "--" before the
+// the prefix maps don't cover (CXX-004 rule 15), its object's name at the
+// fixed output directory, which its debug information records and the
+// prefix maps don't map either (CXX-001 rule 3), and "--" before the
 // source, so that a path that starts with / isn't read as an option. An
 // argument whose placeholder substitutes nothing is left out.
 inline constexpr const char* MsvcCl = "toolchain.cl";
@@ -242,6 +244,7 @@ inline constexpr const char* MsvcLibRepro = "toolchain.lib_brepro";
 inline constexpr const char* MsvcLinkPathmap = "toolchain.link_pathmap";
 inline constexpr const char* MsvcNoCommandLine = "toolchain.no_command_line";
 inline constexpr const char* MsvcInputs = "toolchain.inputs";
+inline constexpr const char* MsvcObjectName = "toolchain.object_name";
 
 // What an msvc toolchain's programs report themselves as.
 struct MsvcFlavor {
