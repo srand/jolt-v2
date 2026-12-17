@@ -216,6 +216,16 @@ TEST_F(BuiltinPresetTest, DSL032_S06_AWorkspacePresetMayNotUseABuiltinFamilysPre
     EXPECT_NE(e.find("family cxx"), std::string::npos) << e;
 }
 
+// npm is a builtin family (DSL-008 rule 3) before Jolt ships its rules.
+TEST_F(BuiltinPresetTest, DSL032_AWorkspacePresetMayNotUseTheNpmFamilysPrefix) {
+    write("jolt.build", std::string("preset npm.mine { cxx.std = \"c++26\" }\n\n") + build);
+    auto r = evaluate({"app"});
+    ASSERT_NE(r.exit_code, 0);
+    const std::string e = errors(r);
+    EXPECT_NE(e.find("preset.npm.mine"), std::string::npos) << e;
+    EXPECT_NE(e.find("family npm"), std::string::npos) << e;
+}
+
 // Rule 2: a name of one part that isn't a builtin preset is the
 // workspace's, even if it is a family's name; and an included
 // workspace's presets are checked too.

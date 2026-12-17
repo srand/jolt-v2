@@ -348,6 +348,17 @@ TEST_F(RulesTest, DSL008_S18_TheFamiliesTreeAndArchiveAreBuiltin) {
     }
 }
 
+// npm is a builtin family (NODE-001) before Jolt ships a rule of it
+// (DSL-008 rule 3).
+TEST_F(RulesTest, DSL008_TheFamilyNpmIsBuiltinBeforeItsRulesExist) {
+    write("build/rules/demo.rules", demoRule);
+    write("build/rules/x.rules", "rule npm.mine {\n  job {\n    outputs = [\"m\"]\n    run     = [\"m\"]\n  }\n}\n");
+    write("t/jolt.build", "task t {\n  use rule.demo.gen\n  demo.n = \"x\"\n}\n");
+    auto r = run({"t"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("the rule \"npm.mine\" is in the family \"npm\" of Jolt's builtin rules"), std::string::npos) << errors(r);
+}
+
 // A workspace rule with exactly a builtin rule's name gets the error of
 // DSL-011 instead (DSL-008).
 TEST_F(RulesTest, DSL008_AWorkspaceRuleWithABuiltinRulesNameIsDefinedTwice) {

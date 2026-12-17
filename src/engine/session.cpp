@@ -186,6 +186,14 @@ using Scoped = std::map<std::string, std::map<std::string, T>>;
 // The scope of the builtin rules, which every workspace sees.
 const std::string builtinScope = "\x01builtin";
 
+// The families DSL-008 rule 3 gives the builtin rules, whether or not
+// Jolt ships a rule of the family yet (npm, NODE-001).
+bool isListedBuiltinFamily(const std::string& family) {
+    static const std::set<std::string> families = {"cxx", "cmake", "meson", "http", "googletest", "oci", "patch", "git", "go", "protobuf",
+                                                   "rust", "flatbuffers", "tree", "archive", "autotools", "zig", "pytest", "npm"};
+    return families.contains(family);
+}
+
 // A definition a workspace's recipes see: its own, or a builtin one.
 template <typename T>
 const T* findIn(const Scoped<T>& m, const std::string& ws, const std::string& name) {
@@ -3328,8 +3336,9 @@ private:
                 if (auto dot = p.name.find('.'); dot != std::string::npos) {
                     const std::string family = p.name.substr(0, dot);
                     auto builtins = rules_.find(builtinScope);
-                    if (builtins != rules_.end() &&
-                        std::any_of(builtins->second.begin(), builtins->second.end(), [&](const auto& r) { return r.second.family == family; })) {
+                    if (isListedBuiltinFamily(family) ||
+                        (builtins != rules_.end() &&
+                         std::any_of(builtins->second.begin(), builtins->second.end(), [&](const auto& r) { return r.second.family == family; }))) {
                         return std::format("{}:{}:{}: the preset preset.{} starts with the family {} of Jolt's builtin rules and presets; a "
                                            "workspace preset's name doesn't start with a builtin family",
                                            p.file, p.pos.line, p.pos.col, p.name, family);
@@ -3821,8 +3830,10 @@ private:
             // googletest, oci) are theirs, whether a task uses the rule or not
             // (DSL-008). The builtin rules are registered first.
             auto builtins = rules_.find(builtinScope);
-            if (ws != builtinScope && builtins != rules_.end() &&
-                std::any_of(builtins->second.begin(), builtins->second.end(), [&](const auto& b) { return b.second.family == r.family; })) {
+            if (ws != builtinScope &&
+                (isListedBuiltinFamily(r.family) ||
+                 (builtins != rules_.end() &&
+                  std::any_of(builtins->second.begin(), builtins->second.end(), [&](const auto& b) { return b.second.family == r.family; })))) {
                 return std::format("{}:{}:{}: the rule \"{}\" is in the family \"{}\" of Jolt's builtin rules; a workspace rule has a family of "
                                    "its own, as rule pp.gen",
                                    r.file, r.pos.line, r.pos.col, r.name, r.family);
