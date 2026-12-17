@@ -4,6 +4,8 @@
 #include "builtin/builtin.hpp"
 #include "cache/links.hpp"
 #include "cache/shared_store.hpp"
+#include "coverage/coverage.hpp"
+#include "coverage/helper.hpp"
 #include "cxx/googletest.hpp"
 #include "cxx/modules.hpp"
 #include "cxx/primitives.hpp"
@@ -1802,11 +1804,81 @@ std::optional<std::string> Executor::syslibFile(const Toolchain& t, const std::s
     return found;
 }
 
+// The coverage tools of a gcc or clang toolchain (COVERAGE-001 rule 4):
+// gcc's gcov, the one in the directory of its cc driver (as named, or the
+// file it resolves to) with the same version, or, for a Nix toolchain, in
+// a store path of its closure; clang's llvm-profdata and llvm-cov in the
+// directory of its clang driver. A tool it doesn't have is empty, with why
+// in missing.
+static CoverageTools findCoverageTools(const ident::ToolchainSpec& spec, const std::vector<std::string>& storePaths) {
+    CoverageTools out;
+    const std::string cc = spec.cc.empty() ? spec.cxx : spec.cc;
+    std::vector<std::string> dirs;
+    auto addDir = [&](const std::string& d) {
+        if (!d.empty() && std::find(dirs.begin(), dirs.end(), d) == dirs.end()) dirs.push_back(d);
+    };
+    addDir(filepath::Dir(cc).str());
+    if (std::string c = canonical(cc); !c.empty()) addDir(filepath::Dir(c).str());
+    // A tool's name as the driver's: gcc-16 gives gcov-16, clang-21
+    // llvm-profdata-21.
+    auto named = [&](const std::string& from, const std::string& to) {
+        std::vector<std::string> names;
+        for (const std::string& d : {filepath::Base(cc).str(), filepath::Base(canonical(cc)).str()}) {
+            if (auto at = d.find(from); at != std::string::npos) {
+                std::string n = d;
+                n.replace(at, from.size(), to);
+                if (std::find(names.begin(), names.end(), n) == names.end()) names.push_back(n);
+            }
+        }
+        if (std::find(names.begin(), names.end(), to) == names.end()) names.push_back(to);
+        return names;
+    };
+    auto findIn = [&](const std::vector<std::string>& in, const std::vector<std::string>& names,
+                      const std::function<bool(const std::string&)>& ok) -> std::string {
+        for (const auto& d : in) {
+            for (const auto& n : names) {
+                const std::string p = slash(d, n);
+                if (isRegular(p) && (!ok || ok(p))) return p;
+            }
+        }
+        return {};
+    };
+    if (spec.kind == "gcc") {
+        auto sameVersion = [&](const std::string& gcov) {
+            auto v = ident::Output({gcov, "--version"});
+            if (!v) return false;
+            const std::string first = v->substr(0, v->find('\n'));
+            return first.ends_with(" " + spec.version) || first.find(" " + spec.version + " ") != std::string::npos;
+        };
+        const auto names = named("gcc", "gcov");
+        out.gcov = findIn(dirs, names, sameVersion);
+        if (out.gcov.empty()) {
+            std::vector<std::string> store;
+            for (const auto& p : storePaths) store.push_back(slash(p, "bin"));
+            out.gcov = findIn(store, names, sameVersion);
+        }
+        if (out.gcov.empty()) out.missing = std::format("gcov, of version {}, isn't in the directory of its driver {}", spec.version, cc);
+    } else if (spec.kind == "clang") {
+        out.llvm_profdata = findIn(dirs, named("clang", "llvm-profdata"), {});
+        out.llvm_cov = findIn(dirs, named("clang", "llvm-cov"), {});
+        if (out.llvm_profdata.empty() || out.llvm_cov.empty()) {
+            out.missing = std::format("{} isn't in the directory of its driver {}",
+                                      out.llvm_profdata.empty() && out.llvm_cov.empty() ? "llvm-profdata, nor llvm-cov,"
+                                      : out.llvm_profdata.empty()                      ? "llvm-profdata"
+                                                                                       : "llvm-cov",
+                                      cc);
+        }
+    } else {
+        out.missing = std::format("{} has no coverage support in Jolt", spec.kind);
+    }
+    return out;
+}
+
 bool ExecutesCommands(const std::string& kind) {
     return !(kind == "http" || kind == "perl.fetch" || kind == "patch" || kind == "tree" || kind == "archive" || kind == "git" ||
              kind == "go.modules" || kind == "rust.crates" || cmake::native::IsImport(kind) || kind == "googletest.report" ||
              kind == "go.report" || kind == "rust.report" || kind == "pytest.report" || kind == "oci.pull" || kind == "oci.push" ||
-             kind == "oci.build");
+             kind == "oci.build" || kind == "coverage.report");
 }
 
 bool UsesSyslibModules(const std::string& kind) {
@@ -2569,7 +2641,13 @@ RunResult Executor::runReport(const RunRequest& req) {
     ident::JobInfluences inf;
     inf.kind = job.kind;
     inf.task = req.FingerprintTask();
+    // A suite job's coverage data aren't a report (COVERAGE-001).
+    std::vector<dsl::Value> reportInputs;
     for (const auto& in : job.inputs) {
+        if (job.kind == "googletest.report" && !in.text.ends_with(".xml")) continue;
+        reportInputs.push_back(in);
+    }
+    for (const auto& in : reportInputs) {
         if (in.producer.empty()) {
             res.error = std::format("{}: {} isn't the report of a suite job", req.name, in.text);
             return res;
@@ -2622,8 +2700,8 @@ RunResult Executor::runReport(const RunRequest& req) {
     };
     debug(std::format("run {}", req.name));
     std::vector<std::string> reports;
-    for (std::size_t k = 0; k < job.inputs.size(); ++k) {
-        const auto& in = job.inputs[k];
+    for (std::size_t k = 0; k < reportInputs.size(); ++k) {
+        const auto& in = reportInputs[k];
         std::string file = slash(slash(stage, "tmp"), std::to_string(k));
         if (auto e = cache_.ExtractFile(ident::Hex(req.producers.at(in.producer)), in.text, file)) return failed(*e);
         auto text = readWhole(file);
@@ -2634,6 +2712,133 @@ RunResult Executor::runReport(const RunRequest& req) {
     if (auto e = cxx::googletest::MergeReports(reports, merged, job.kind == "go.report" ? "go.test job" : job.kind == "rust.report" ? "rust.test job" : job.kind == "pytest.report" ? "pytest.test job" : "suite job")) return failed(*e);
     writeText(slash(slash(stage, "out"), job.outputs.front()), merged);
     if (auto e = cache_.Store(fp, slash(stage, "out"), {job.outputs.front()}, "")) return failed(*e);
+    print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+    return res;
+}
+
+RunResult Executor::runCoverageReport(const RunRequest& req, const std::string& root) {
+    RunResult res;
+    const dsl::DeclaredJob& job = *req.job;
+    auto strings = [&](const char* name) {
+        std::vector<std::string> out;
+        if (auto it = job.fields.find(name); it != job.fields.end()) {
+            for (const auto& v : it->second.items) out.push_back(v.Plain());
+        }
+        return out;
+    };
+    const std::vector<std::string> exclude = strings("exclude");
+    // ---- the fingerprint (COVERAGE-001 rule 15): the data it merges, by
+    // the fingerprints of the jobs that wrote them, the sources it shows,
+    // coverage.exclude, and where its workspace and those it includes are.
+    ident::JobInfluences inf;
+    inf.kind = job.kind;
+    inf.task = req.FingerprintTask();
+    std::vector<dsl::Value> data;
+    std::vector<std::string> sources;
+    for (const auto& in : job.inputs) {
+        if (!in.producer.empty()) {
+            // A test job's data file, or a coverage artifact's data/; of
+            // the suite jobs that a listing created, only their data.
+            if (!in.text.ends_with(".cov") && !in.text.ends_with("/")) continue;
+            auto it = req.producers.find(in.producer);
+            if (it == req.producers.end()) {
+                res.error = std::format("{}: {} isn't another job's output", req.name, in.text);
+                return res;
+            }
+            inf.generated.push_back(ident::GeneratedInput{it->second, in.text});
+            data.push_back(in);
+            continue;
+        }
+        auto id = ident::IdentifyFile(root, in.text, &index_);
+        if (auto* e = std::get_if<std::string>(&id)) {
+            res.error = std::format("{}: the source {}", req.name, *e);
+            return res;
+        }
+        inf.inputs.push_back(std::get<ident::FileId>(id));
+        sources.push_back(in.text);
+    }
+    auto arg = [&](std::vector<std::string> parts) {
+        ident::Arg a;
+        for (auto& p : parts) a.push_back({ident::ArgPart::Kind::text, std::move(p), {}});
+        inf.run.push_back(std::move(a));
+    };
+    for (const auto& e : exclude) arg({"exclude", e});
+    arg({"workspace", req.workspace});
+    for (const auto& w : req.included_workspaces) arg({"included", w});
+    inf.outputs = job.outputs;
+    inf.caps = job.caps;
+    inf.salt = req.salt;
+    inf.taint = req.taint;
+    res.fingerprint = ident::Fingerprint(inf);
+    const std::string fp = ident::Hex(res.fingerprint);
+    if (req.inspect || req.describe) res.influences = inf;
+    if (req.describe) return res;
+    if (req.inspect ? cache_.Contains(fp) : cache_.Has(fp)) {
+        res.hit = true;
+        if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
+        return res;
+    }
+    if (!req.inspect && req.lookup_only) debug(std::format("lookup {}: fingerprint {}: miss", req.name, fp));
+    if (req.lookup_only) return res;
+
+    // ---- the merge and the report, outside any sandbox, on the CPUs it
+    // declares (rule 18, DSL-014), taken before it is staged (ENGINE-005).
+    CpuGrant grant = AcquireCpus(cpus_, build_cpus_.get(), job.resources.cpus, std::chrono::seconds(60), jobserver_.get());
+    CpusCounted counted = countCpus(req, grant);  // DIST-001 rule 26
+    if (req.abandon && req.abandon()) {
+        res.cancelled = true;
+        return res;
+    }
+    const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
+    auto stageMade = cache_.NewStage(stage, {"out", "tmp"});
+    if (auto* e = std::get_if<std::string>(&stageMade)) {
+        res.error = std::format("{}: can't stage the job: {}", stage, *e);
+        return res;
+    }
+    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
+    if (req.started) req.started();
+    auto start = std::chrono::steady_clock::now();
+    auto failed = [&](const std::string& why) {
+        res.error = std::format("{}: {}", req.name, why);
+        print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+        return res;
+    };
+    debug(std::format("run {}", req.name));
+    // Merged in the order of their fingerprints: the merge doesn't depend
+    // on it (rule 8), and the data the job writes don't either.
+    coverage::Data merged;
+    for (std::size_t k = 0; k < data.size(); ++k) {
+        const auto& in = data[k];
+        const std::string file = slash(slash(stage, "tmp"), std::to_string(k));
+        const std::string from = in.text.ends_with("/") ? in.text + coverage::DataFile : in.text;
+        if (auto e = cache_.ExtractFile(ident::Hex(req.producers.at(in.producer)), from, file)) return failed(*e);
+        auto text = readWhole(file);
+        if (!text) return failed(std::format("can't read {}", from));
+        auto d = coverage::Decode(*text);
+        if (auto* e = std::get_if<std::string>(&d)) return failed(std::format("the coverage data {}: {}", from, *e));
+        coverage::Merge(merged, std::get<coverage::Data>(d));
+    }
+    const std::string out = slash(stage, "out");
+    os::MkdirAll(slash(out, "data"), 0777);
+    writeText(slash(slash(out, "data"), coverage::DataFile), coverage::Encode(merged));
+    // The report: the files of its workspace, with their sources as the
+    // job read them (rules 11 to 14).
+    const coverage::Data listed = coverage::Listed(merged, req.workspace, req.included_workspaces, exclude);
+    std::set<std::string> declared(sources.begin(), sources.end());
+    auto source = [&](const std::string& rel) -> std::optional<std::string> {
+        // A source by its path relative to the job's workspace root.
+        if (!declared.contains(rel)) return std::nullopt;
+        return readWhole(slash(root, rel));
+    };
+    for (const auto& [rel, text] : coverage::Report(listed, source)) {
+        const std::string at = slash(slash(out, "html"), rel);
+        os::MkdirAll(parentPath(at), 0777);
+        writeText(at, text);
+    }
+    std::vector<std::string> files;
+    if (auto err = treeEntries(out, out, false, files)) return failed(std::format("the report can't be read: {}", errText(err)));
+    std::sort(files.begin(), files.end());
+    if (auto e = cache_.Store(fp, out, files, "")) return failed(*e);
     print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
     return res;
 }
@@ -4975,6 +5180,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (req.job && req.job->kind == "rust.crates") return runRustCrates(req, root);  // RUST-003
     if (req.job && cmake::native::IsImport(req.job->kind)) return runImport(req);
     if (req.job && (req.job->kind == "googletest.report" || req.job->kind == "go.report" || req.job->kind == "rust.report" || req.job->kind == "pytest.report")) return runReport(req);  // CXX-008, GO-002, RUST-002, PYTHON-002
+    if (req.job && req.job->kind == "coverage.report") return runCoverageReport(req, root);  // COVERAGE-001
     if (req.job && req.job->kind == "oci.pull") return runOciPull(req);  // DOCKER-002
     if (req.job && req.job->kind == "oci.push") return runOciPush(req);  // DOCKER-003
     if (req.job && req.job->kind == "oci.build") return runOciBuild(req, root);  // DOCKER-001
@@ -5668,6 +5874,42 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         }
         if (auto* d = std::get_if<ident::Digest>(&*id)) inf.hosts.emplace_back("system:" + p, *d);
         else inf.store_hosts.emplace_back("system:" + p, std::get<ident::StorePathFile>(*id));
+    }
+    // A test job of a coverage configuration runs its program through
+    // Jolt's coverage helper and converts its data with the toolchain's
+    // coverage tools, which its fingerprint covers (COVERAGE-001 rules 4
+    // and 15). A toolchain without them fails the job.
+    const bool covField = job.fields.contains("coverage") && job.fields.at("coverage").b;
+    const bool covJob = (job.kind == "googletest.run" || job.kind == "googletest.suite") && covField;
+    CoverageTools covTools;
+    if (covJob) {
+        if (image) {
+            res.error = std::format("{}: coverage isn't supported for a test job in an image (SANDBOX-008)", req.name);
+            return res;
+        }
+        covTools = findCoverageTools(t.spec, t.nix ? t.nix->store_paths : std::vector<std::string>{});
+        if (!covTools.missing.empty()) {
+            const dsl::Toolchain* named = req.config ? req.config->CxxToolchain() : nullptr;
+            res.error = std::format("{}: the toolchain \"{}\" has no coverage tools: {}", req.name, named ? named->name : t.spec.kind, covTools.missing);
+            return res;
+        }
+        for (const auto& [name, p] : {std::pair{"toolchain.gcov", covTools.gcov}, std::pair{"toolchain.llvm_profdata", covTools.llvm_profdata},
+                                      std::pair{"toolchain.llvm_cov", covTools.llvm_cov}}) {
+            if (p.empty()) continue;
+            auto id = identify(p);
+            if (!id) {
+                res.error = std::format("{}: {} can't be read", req.name, p);
+                return res;
+            }
+            if (auto* d = std::get_if<ident::Digest>(&*id)) inf.hosts.emplace_back(name, *d);
+            else inf.store_hosts.emplace_back(name, std::get<ident::StorePathFile>(*id));
+        }
+        // The workspaces of the compiles whose notes files it reads (DSL-022).
+        std::set<std::string> wss;
+        for (const auto& [id, ws] : req.coverage_workspaces) {
+            if (!ws.empty()) wss.insert(ws);
+        }
+        for (const auto& ws : wss) inf.env.emplace_back("coverage.workspace " + ws, ws);
     }
     for (const auto& name : req.env) {
         if (req.env_values) {
@@ -6861,6 +7103,36 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         fixed.push_back(sandbox::Mount{self.str(), false, zig::HelperPath});
         exes.push_back(self.str());
     }
+    // A test job of a coverage configuration: Jolt's coverage helper runs
+    // its program, and the toolchain's coverage tools convert its data
+    // (COVERAGE-001 rule 4).
+    if (covJob) {
+        auto [self, serr] = os::Readlink("/proc/self/exe");
+        if (serr) {
+            res.error = std::format("{}: can't find the jolt executable, which collects the coverage data in the job: {}", req.name, errText(serr));
+            return res;
+        }
+        fixed.push_back(sandbox::Mount{self.str(), false, coverage::HelperPath});
+        exes.push_back(self.str());
+        for (const auto& p : {covTools.gcov, covTools.llvm_profdata, covTools.llvm_cov}) {
+            if (p.empty()) continue;
+            mounts.insert(p);
+            if (std::string c = canonical(p); !c.empty()) {
+                mounts.insert(c);
+                exes.push_back(c);
+            }
+            exes.push_back(p);
+        }
+    }
+    // gcc's instrumented compile removes a stale data file at the path its
+    // object names below /jolt/coverage (COVERAGE-001 rule 3), and a
+    // googletest.list job's instrumented program writes its data there:
+    // an empty directory of the job's own, which isn't kept.
+    if (((job.kind == "cxx.compile" && t.spec.kind == "gcc") || job.kind == "googletest.list") && covField) {
+        const std::string dir = slash(slash(stage, "tmp"), "coverage-data");
+        os::MkdirAll(dir, 0777);
+        fixed.push_back(sandbox::Mount{dir, true, coverage::DataDir});
+    }
     for (const auto& p : job.system_programs) {
         if (image) break;
         mounts.insert(p);
@@ -7107,6 +7379,19 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                     arg += zt->exe;  // ZIG-001
                 } else if (s.text == zig::HelperPlaceholder && zt) {
                     arg += zig::HelperPath;
+                } else if (s.text == coverage::HelperPlaceholder && covJob) {
+                    arg += coverage::HelperPath;  // COVERAGE-001
+                } else if (s.text == "coverage.mode" && covJob) {
+                    arg += t.spec.kind;
+                } else if (s.text == coverage::GcovPlaceholder && covJob) {
+                    arg += covTools.gcov;
+                } else if (s.text == coverage::ProfdataPlaceholder && covJob) {
+                    arg += covTools.llvm_profdata;
+                } else if (s.text == coverage::LlvmCovPlaceholder && covJob) {
+                    arg += covTools.llvm_cov;
+                } else if (s.text.starts_with("coverage.workspace:") && covJob) {
+                    // The workspace of the compile that wrote a notes file (DSL-022).
+                    if (auto it = req.coverage_workspaces.find(s.text.substr(19)); it != req.coverage_workspaces.end()) arg += it->second;
                 } else if (s.text.starts_with("host.") && hosts.contains(s.text.substr(5))) {
                     arg += hosts.at(s.text.substr(5)).exe;
                 } else if (s.text == "toolchain.scan_deps") {
@@ -7270,6 +7555,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         }
         if (!perlLib.empty()) spec.env.emplace_back("PERL5LIB", perlLib);
     }
+    // A listing's instrumented clang program writes its data where nothing
+    // keeps them (COVERAGE-001).
+    if (job.kind == "googletest.list" && covField) spec.env.emplace_back("LLVM_PROFILE_FILE", std::string(coverage::DataDir) + "/list-%p.profraw");
     // configure reads no config.site of the machine (AUTOTOOLS-001 rule 4).
     if (autotools::IsPrimitive(job.kind)) {
         std::erase_if(spec.env, [](const auto& kv) { return kv.first == "CONFIG_SITE"; });
@@ -7654,6 +7942,11 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             std::optional<std::string> written;
             if (!job.outputs.empty() && isRegular(slash(slash(stage, "out"), job.outputs.front()))) written = readWhole(slash(slash(stage, "out"), job.outputs.front()));
             res.error = std::format("{}: {}", who, cxx::googletest::Failure(job, r.exit_code, written));
+            // The coverage helper's own error, once the tests passed
+            // (COVERAGE-001 rule 4).
+            if (covJob) {
+                if (auto e = readWhole(slash(slash(stage, "out"), cxx::googletest::CoverageErrorFile(job)))) res.error = std::format("{}: {}", who, *e);
+            }
         }
         if (auto import = headerUnit()) res.error = unsupported(*import);
         jobLine("failed", r.output);

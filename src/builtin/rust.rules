@@ -65,6 +65,8 @@ rule rust.test {
   param parallel: bool = false
   param generated: list<path> = []
   param cc: bool = false
+  # The files a coverage report leaves out (COVERAGE-001 rule 11).
+  param exclude: list<string> from coverage.exclude = []
 
   job rust.crates {
     workspace = workspace

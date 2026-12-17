@@ -3,6 +3,7 @@
 
 #include "cmake/cmake.hpp"
 #include "cmake/native.hpp"
+#include "coverage/helper.hpp"
 #include "cxx/googletest.hpp"
 #include "cxx/modules.hpp"
 #include "oci/oci.hpp"
@@ -145,6 +146,8 @@ const std::vector<FieldDecl> compileFields = {
     // Files it may read besides its source, staged and counted as candidate
     // headers (CXX-004 rule 2, IDENT-002 rules 2 and 15).
     field("candidates", paths()),
+    // Instrumented for coverage (COVERAGE-001 rule 2).
+    field("coverage", boolean()),
 };
 
 const std::vector<FieldDecl> archiveFields = {
@@ -164,6 +167,18 @@ const std::vector<FieldDecl> linkFields = {
     field("debug_info", boolean()),
     field("name", str()),    // names the file; the task's name if empty (CXX-002, CXX-003)
     field("output", str()),  // <name>, or lib<name>.so for a shared library, by default
+    // Links the coverage runtime (COVERAGE-001 rule 2).
+    field("coverage", boolean()),
+};
+
+// coverage.report (COVERAGE-001 rules 9 to 11): the coverage data it
+// merges, the test jobs' data files or the data/ directories of coverage
+// artifacts, the sources its pages show, and the patterns of the files it
+// doesn't list.
+const std::vector<FieldDecl> coverageReportFields = {
+    field("data", paths(), {}, true),
+    field("sources", paths()),
+    field("exclude", strings()),
 };
 
 const std::vector<FieldDecl> noFields;
@@ -349,6 +364,26 @@ std::variant<Command, std::string> compile(const FieldValues& f, const Context& 
     c.run.push_back(text("-MF"));
     c.run.push_back(withPlaceholder("", "tmp", "/deps.d"));
     prefixMaps(c);
+    // Instrumented for coverage (COVERAGE-001 rules 2 and 3): with gcc,
+    // its notes file beside the object, and the data file the object names
+    // at a fixed path that tells the task and the object apart, which the
+    // test job's program writes below its own output directory; with a
+    // fixed random seed, so that the notes file is the same on every
+    // machine (CXX-001).
+    if (getBool(f, "coverage")) {
+        if (clang) {
+            c.run.push_back(text("-fprofile-instr-generate"));
+            c.run.push_back(text("-fcoverage-mapping"));
+        } else {
+            const std::string stem = obj.substr(0, obj.size() - 2);
+            c.outputs.push_back(stem + ".gcno");
+            c.run.push_back(text("--coverage"));
+            c.run.push_back(text("-frandom-seed=" + obj));
+            c.run.push_back(withPlaceholder("-fprofile-note=", "out", "/" + stem + ".gcno"));
+            c.run.push_back(text("-dumpbase"));
+            c.run.push_back(text(std::string(coverage::DataDir) + "/" + coverage::TaskKey(ctx.task_name) + "/" + stem));
+        }
+    }
     if (mode == Mode::modules && use) {
         // Where its BMI goes and where those it imports are (CXX-006): gcc
         // reads both from a module mapper file, clang from its arguments.
@@ -614,6 +649,9 @@ std::variant<Command, std::string> link(const FieldValues& f, const Context& ctx
     // Shared libraries beside it are found without any setting (CXX-003).
     c.run.push_back(text("-Wl,-rpath,$ORIGIN"));
     if (getBool(f, "debug_info")) c.run.push_back(text("-g"));
+    // The coverage runtime, for its own instrumented objects or those of an
+    // archive or shared library it links (COVERAGE-001 rule 2).
+    if (getBool(f, "coverage")) c.run.push_back(text(ctx.toolchain == "clang" ? "-fprofile-instr-generate" : "--coverage"));
     prefixMaps(c);
     c.run.push_back(text("-o"));
     c.run.push_back(withPlaceholder("", "out", "/" + out));
@@ -658,12 +696,12 @@ std::variant<Command, std::string> link(const FieldValues& f, const Context& ctx
 bool IsPrimitive(const std::string& kind) {
     return kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.archive" || kind == "cxx.link" || kind == "cmake" || kind == "http" || kind == "patch" || kind == "git" || kind == "tree" || kind == "archive" || golang::IsPrimitive(kind) || rust::IsPrimitive(kind) || cmake::native::IsPrimitive(kind) ||
            meson::IsPrimitive(kind) || autotools::IsPrimitive(kind) || googletest::IsPrimitive(kind) || oci::IsPrimitive(kind) || protobuf::IsPrimitive(kind) ||
-           flatbuffers::IsPrimitive(kind) || python::IsPytest(kind) || zig::IsPrimitive(kind);
+           flatbuffers::IsPrimitive(kind) || python::IsPytest(kind) || zig::IsPrimitive(kind) || kind == "coverage.report";
 }
 
 bool RunsNoCommand(const std::string& kind) {
     return kind == "http" || kind == "patch" || kind == "git" || kind == "tree" || kind == "archive" || kind == "go.modules" || kind == "go.report" || kind == "rust.crates" || kind == "rust.report" || cmake::native::IsImport(kind) ||
-           kind == "googletest.report" || kind == "pytest.report" || kind == "perl.fetch" || oci::IsPrimitive(kind);
+           kind == "googletest.report" || kind == "pytest.report" || kind == "perl.fetch" || oci::IsPrimitive(kind) || kind == "coverage.report";
 }
 
 bool CreatesJobs(const std::string& kind) {
@@ -692,6 +730,7 @@ const std::vector<FieldDecl>& Fields(const std::string& kind) {
     if (kind == "cxx.compile" || kind == "cxx.scan") return compileFields;  // CXX-006: the settings of its compile
     if (kind == "cxx.archive") return archiveFields;
     if (kind == "cxx.link") return linkFields;
+    if (kind == "coverage.report") return coverageReportFields;  // COVERAGE-001
     return noFields;
 }
 
@@ -806,6 +845,18 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
     if (protobuf::IsPrimitive(kind)) return protobuf::Translate(fields, ctx);            // PROTO-001, PROTO-002
     if (flatbuffers::IsPrimitive(kind)) return flatbuffers::Translate(fields, ctx);      // FLATBUF-001
     if (python::IsPytest(kind)) return python::TranslatePytest(kind, fields, ctx);       // PYTHON-002
+    if (kind == "coverage.report") {
+        // Executes no command: Jolt merges the data and writes the report
+        // (COVERAGE-001 rules 9 to 14). It reads the data, and the
+        // sources its pages show as declared inputs (rule 13).
+        Command c;
+        for (const auto& d : getList(fields, "data")) c.inputs.push_back(d);
+        for (const auto& src : getList(fields, "sources")) {
+            if (src.kind == Value::Kind::path && src.producer.empty()) c.inputs.push_back(src);
+        }
+        c.outputs = {"data/", "html/"};
+        return c;
+    }
     if (kind == "http") {
         // Executes no command: Jolt sends the request (DOWNLOAD-001).
         auto j = download::Check(fields, ctx.task_name);
@@ -902,6 +953,12 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
         return compile(fields, ctx, Mode::scan);
     }
     if (ctx.toolchain == "msvc") {
+        // COVERAGE-001 rule 2.
+        if ((kind == "cxx.compile" || kind == "cxx.link") && getBool(fields, "coverage")) {
+            return std::format("the task \"{}\" sets cxx.coverage = true, but its toolchain \"{}\" of the configuration \"{}\" is msvc, and msvc has no "
+                               "coverage support in Jolt",
+                               ctx.task_name, ctx.toolchain, ctx.config_name);
+        }
         if (kind == "cxx.compile") return msvcCompile(fields, ctx);
         if (kind == "cxx.archive") return msvcArchive(fields, ctx);
         if (kind == "cxx.link") return msvcLink(fields, ctx);

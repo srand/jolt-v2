@@ -40,6 +40,7 @@ library with one `cxx.archive` job, or a shared library with one
 | `libs` | `cxx.libs` | `list<string>` | `[]` | | Libraries to link, by `-l` name. Passed on to dependents in the `archive` or `shared` artifact. |
 | `name` | `cxx.name` | `string` | the task's name | | Names the files: `lib<name>.a`, `lib<name>.so`, ... |
 | `modules` | `cxx.modules` | `bool` | `false` | | C++20 named modules: each C++ source (also `.cppm`) gets a `cxx.scan` job, and its compile is ordered by what the scan finds it imports. Needs `cxx.std` = `c++20` or later and gcc or clang. |
+| `coverage` | `cxx.coverage` | `bool` | `false` | | Instrument the compiles and links for code coverage: gcc's `--coverage`, clang's `-fprofile-instr-generate -fcoverage-mapping`. An error with msvc. Usually set by a configuration's preset; see [Code coverage](#code-coverage). |
 
 | Artifact | Fields | Transitive | Produced by |
 | --- | --- | --- | --- |
@@ -47,6 +48,13 @@ library with one `cxx.archive` job, or a shared library with one
 | `archive` (static) | `files`: `lib<name>.a` (`<name>.lib` with msvc); `libs`: `cxx.libs` | yes | `cxx.archive` |
 | `modules` (with `cxx.modules`) | `scans` (`list<path>`): the scan results of its sources, from which Jolt knows each module's BMI; `std`: `cxx.std`; `toolchain`: the configuration's toolchain | yes | `cxx.scan` |
 | `shared` (shared) | `files`: `lib<name>.so` (Linux), `lib<name>.dylib` (macOS), `<name>.dll` and `<name>.lib` (Windows); `libs`: `cxx.libs`; `runtime`: the shared libraries it needs at run time | no | `cxx.link` |
+
+With `cxx.coverage = true`, the `archive` and `shared` artifacts also
+record the coverage: `coverage` (`list<path>`), the instrumented library;
+`notes` (`list<path>`), gcc's notes files (`.gcno`), which its compiles
+write beside their objects; and `sources` (`list<path>`), the sources
+and headers it compiled. A shared library or program that links an
+instrumented archive or shared library links the coverage runtime too.
 
 A shared library is linked with its objects, then its dependencies'
 archives, shared libraries and libs in dependency order, then
@@ -74,7 +82,7 @@ the same order and link group as a shared library's.
 
 | Artifact | Fields | Produced by |
 | --- | --- | --- |
-| `bin` | `program`: the executable; `files`: the shared libraries it needs, placed beside it | `cxx.link` |
+| `bin` | `program`: the executable; `files`: the shared libraries it needs, placed beside it; with coverage, also `coverage`, `notes` and `sources`, its own and those of what it links | `cxx.link` |
 
 ## rule.cmake
 
@@ -449,6 +457,8 @@ Guide: [googletest programs](../guide/googletest.md).
 | `disabled` | `googletest.disabled` | `bool` | `false` | `--gtest_also_run_disabled_tests`. |
 | `fail_fast` | `googletest.fail_fast` | `bool` | `false` | `--gtest_fail_fast`. |
 | `parallel` | `googletest.parallel` | `bool` | `false` | Each test suite in a job of its own (`true`), or each program in one job (`false`). |
+| `coverage` | `cxx.coverage` | `bool` | `false` | Collect the programs' coverage data and publish a `coverage` artifact; see [Code coverage](#code-coverage). |
+| `exclude` | `coverage.exclude` | `list<string>` | `[]` | Glob patterns, relative to the workspace root, of files the coverage report leaves out, such as `"tests/**"`. |
 
 With `googletest.parallel = false`, each program runs in one
 `googletest.run` job. With `true`, a `googletest.list` job lists the
@@ -475,9 +485,93 @@ filter }`.
 | Artifact | Fields | Produced by |
 | --- | --- | --- |
 | `report` | `files` (`list<path>`): one JUnit XML report per program, `<task of the program>.xml` | `googletest.run`, or `googletest.report` with `googletest.parallel = true` |
+| `coverage` (with `cxx.coverage = true`) | `data` (`list<path>`): `data/`, its merged coverage data; `html` (`list<path>`): `html/`, the HTML report, `html/index.html` first; `sources` (`list<path>`): the sources the report shows | `coverage.report` |
 
 It also provides `report`, those report files, as a result for the later
-use lines of its task.
+use lines of its task, and with coverage `coverage`, the directories
+`data/` and `html/`.
+
+## Code coverage
+
+A configuration measures the code coverage of its tests when a preset it
+uses sets `cxx.coverage = true`:
+
+```
+preset coverage {
+  cxx.coverage     = true
+  cxx.optimize     = "none"
+  coverage.exclude = ["tests/**"]
+}
+
+config linux-amd64-gcc-cov {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+  use preset.coverage
+}
+```
+
+In it, `rule.cxx.library` and `rule.cxx.executable` instrument their
+compiles and links, and every job of `rule.googletest.run` that runs a
+program (`googletest.run`, or with `googletest.parallel = true` each
+`googletest.suite`) collects the coverage data the program writes and
+converts them with the toolchain's tools: gcc's `gcov`, of the same
+version, from the directory of its driver (for a Nix toolchain, from its
+closure), or clang's `llvm-profdata` and `llvm-cov` from the directory of
+its driver. A toolchain without them fails the job, naming the toolchain
+and the tool; a program that writes no coverage data fails it too, naming
+the task of the program and `cxx.coverage`. msvc has no coverage support:
+`cxx.coverage = true` with msvc is an evaluation error. `rule.cmake`,
+`rule.meson` and `rule.autotools` never instrument what they build.
+
+A `coverage.report` job, which Jolt runs itself on 1 CPU (`resources
+coverage.report { ... }` changes that), merges the data of the task's
+jobs: hit counts add up, a branch is taken if it was taken in any job,
+and a function is the same function by its file, name and first line.
+The merge doesn't depend on the order of the data. It writes them under
+`data/` and an HTML report under `html/` of the task's `coverage`
+artifact (`.jolt/out/<config>/<task>/coverage/html/index.html`):
+
+- `index.html` has a row of totals and one row per source file, sorted
+  by path, with the lines, functions and branches covered, their total,
+  and the percentage, truncated to one decimal; `–` where a file has no
+  branches.
+- `files/<path>.html` shows each line of the file with its hit count:
+  lines that didn't run are marked, as are lines with branches not all
+  taken (`1/2`); and the file's functions with their calls.
+
+The report lists only the files of the task's workspace: not those of the
+workspaces it includes, which have reports of their own, not generated
+files, not the toolchain's headers, and not those `coverage.exclude`
+matches. It uses no network resource and nothing of the build's time,
+host or user: the same data give byte-identical files. A test that fails
+publishes no coverage artifact.
+
+## rule.coverage.report
+
+Merges the `coverage` artifacts of the tasks in its task's `requires` in
+one `coverage.report` job, into the task's own `coverage` artifact, the
+same as a test task's. A task that uses it where none of its required
+tasks has a `coverage` artifact, as in a configuration that doesn't set
+`cxx.coverage`, is an evaluation error naming the task and the
+configuration.
+
+```
+task coverage {
+  requires = [unittests, lexertests]
+  use rule.coverage.report
+}
+```
+
+| Param | Task-scope address | Type | Default | Meaning |
+| --- | --- | --- | --- | --- |
+| `exclude` | `coverage.exclude` | `list<string>` | `[]` | Glob patterns of files the report leaves out. |
+
+| Artifact | Fields | Produced by |
+| --- | --- | --- |
+| `coverage` | `data`, `html` and `sources`, as for `rule.googletest.run` | `coverage.report` |
+
+It also provides `coverage`, the directories `data/` and `html/`.
 
 ## rule.go.executable and rule.go.test
 

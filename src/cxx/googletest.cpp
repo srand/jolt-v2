@@ -1,5 +1,7 @@
 #include "cxx/googletest.hpp"
 
+#include "coverage/helper.hpp"
+
 #include <algorithm>
 #include <charconv>
 #include <gopp/syscall.hpp>
@@ -34,6 +36,9 @@ FieldDecl field(std::string name, ValueType type, bool required = false) {
 const std::vector<FieldDecl> runFields = {
     field("program", path(), true), field("filter", str()),  field("repeat", integer()),   field("shuffle", boolean()),
     field("seed", integer()),       field("brief", boolean()), field("disabled", boolean()), field("fail_fast", boolean()),
+    // Coverage (COVERAGE-001 rule 4): collected and converted with the
+    // notes files of gcc's instrumented compiles.
+    field("coverage", boolean()), field("notes", ValueType::ListOf(path())),
 };
 
 // googletest.list: the options of its listing, those of the suite jobs it
@@ -42,6 +47,7 @@ const std::vector<FieldDecl> runFields = {
 const std::vector<FieldDecl> listFields = {
     field("program", path(), true), field("filter", str()),     field("disabled", boolean()), field("repeat", integer()),
     field("brief", boolean()),      field("shuffle", boolean()), field("seed", integer()),     field("fail_fast", boolean()),
+    field("coverage", boolean()),   field("notes", ValueType::ListOf(path())),
 };
 
 // googletest.suite: the listed test cases of one test suite of the program
@@ -50,6 +56,7 @@ const std::vector<FieldDecl> suiteFields = {
     field("program", path(), true), field("task", str(), true),  field("suite", str(), true),
     field("tests", ValueType::ListOf(str()), true),               field("repeat", integer()),
     field("brief", boolean()),      field("disabled", boolean()),
+    field("coverage", boolean()),   field("notes", ValueType::ListOf(path())),
 };
 
 // googletest.report: the listings of the rule's googletest.list jobs, of
@@ -275,6 +282,58 @@ std::string signalName(int sig) {
     }
 }
 
+// The task of the job that produces a generated path: its job ids are
+// <instance>/<rule>#<n>, and an instance is
+// <task>[:<param>=<value>[,...]]@<config>.
+std::string producerTask(const std::string& producer) {
+    std::string inst = producer.substr(0, producer.rfind('/'));
+    return inst.substr(0, inst.find_first_of(":@"));
+}
+
+// With coverage = true, the command runs the program through Jolt's
+// coverage helper, which writes the job's coverage data, out, from what
+// the program writes below <stem>.raw/ (COVERAGE-001 rule 4); the
+// configuration's toolchain says which tools convert them.
+void withCoverage(Command& c, const FieldValues& f, const std::string& stem, const std::string& task) {
+    if (!getBool(f, "coverage")) return;
+    std::vector<Value> run;
+    run.push_back(withPlaceholder("", coverage::HelperPlaceholder));
+    run.push_back(withPlaceholder("", "coverage.mode"));
+    run.push_back(withPlaceholder("--data=", "out", "/" + stem + ".cov"));
+    run.push_back(withPlaceholder("--raw=", "out", "/" + stem + ".raw"));
+    run.push_back(withPlaceholder("--tmp=", "tmp", "/coverage"));
+    run.push_back(withPlaceholder("--error=", "out", "/" + stem + ".coverage-error"));
+    run.push_back(text("--task=" + task));
+    run.push_back(withPlaceholder("--gcov=", coverage::GcovPlaceholder));
+    run.push_back(withPlaceholder("--profdata=", coverage::ProfdataPlaceholder));
+    run.push_back(withPlaceholder("--cov=", coverage::LlvmCovPlaceholder));
+    if (const Value* notes = get(f, "notes")) {
+        for (const auto& n : notes->items) {
+            if (n.kind != Value::Kind::path || n.producer.empty()) continue;
+            // clang's instrumented archives and shared libraries.
+            if (!n.text.ends_with(".gcno")) {
+                Value a = Value::String("--object=");
+                a.segments.push_back(Segment{Segment::Kind::path, n.text, n.producer});
+                run.push_back(std::move(a));
+                c.inputs.push_back(n);
+                continue;
+            }
+            // <task key>/<object without .o>, as the compile names its data
+            // file, then the workspace of the compile, then the file.
+            Value a = Value::String("--note=" + coverage::TaskKey(producerTask(n.producer)) + "/" + n.text.substr(0, n.text.size() - 5) + "=");
+            a.segments.push_back(Segment{Segment::Kind::placeholder, "coverage.workspace:" + n.producer});
+            a.segments.push_back(Segment{Segment::Kind::text, "="});
+            a.segments.push_back(Segment{Segment::Kind::path, n.text, n.producer});
+            run.push_back(std::move(a));
+            c.inputs.push_back(n);
+        }
+    }
+    run.push_back(text("--"));
+    for (auto& a : c.run) run.push_back(std::move(a));
+    c.run = std::move(run);
+    c.outputs.push_back(stem + ".cov");
+}
+
 // How the program ended: "was killed by SIGSEGV" or "exited with status 1".
 std::string ended(int exit_code) {
     if (exit_code > 128 && exit_code < 128 + 65) return "was killed by " + signalName(exit_code - 128);
@@ -345,6 +404,7 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
         if (getBool(f, "brief")) c.run.push_back(text("--gtest_brief=1"));
         if (getBool(f, "disabled")) c.run.push_back(text("--gtest_also_run_disabled_tests"));
         c.run.push_back(output(out));
+        withCoverage(c, f, fileName(getString(f, "suite")), getString(f, "task"));
         return c;
     }
     std::string error;
@@ -363,6 +423,7 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
         if (getBool(f, "disabled")) c.run.push_back(text("--gtest_also_run_disabled_tests"));
         if (getBool(f, "fail_fast")) c.run.push_back(text("--gtest_fail_fast"));
         c.run.push_back(output(out));
+        withCoverage(c, f, t, t);
         return c;
     }
     if (kind == "googletest.list") {
@@ -455,6 +516,14 @@ std::variant<std::vector<Suite>, std::string> ParseReport(const std::string& xml
 
 std::string FullName(const TestCase& c) { return c.suite + "." + c.name; }
 
+std::string CoverageErrorFile(const dsl::DeclaredJob& job) {
+    if (job.kind == "googletest.suite") {
+        auto it = job.fields.find("suite");
+        return fileName(it == job.fields.end() ? std::string() : it->second.Plain()) + ".coverage-error";
+    }
+    return ProgramTask(job) + ".coverage-error";
+}
+
 bool Disabled(const TestCase& c) {
     auto disabled = [](const std::string& n) { return n.starts_with("DISABLED_") || n.find("/DISABLED_") != std::string::npos; };
     return disabled(c.suite) || disabled(c.name);
@@ -530,7 +599,7 @@ std::variant<std::vector<cmake::native::CreatedJob>, std::string> CreatedJobs(co
         std::vector<Value> names;
         for (const auto& t : tests) names.push_back(Value::String(t));
         f["tests"] = Value::List(std::move(names));
-        for (const char* name : {"repeat", "brief", "disabled"}) {
+        for (const char* name : {"repeat", "brief", "disabled", "coverage", "notes"}) {
             if (auto it = list.fields.find(name); it != list.fields.end()) f[name] = it->second;
         }
         auto cmd = googletest::Translate("googletest.suite", f, Context{});

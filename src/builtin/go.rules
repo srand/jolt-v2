@@ -64,6 +64,8 @@ rule go.test {
   param parallel: bool = false
   param sources: list<path> = []
   param cgo: bool = false
+  # The files a coverage report leaves out (COVERAGE-001 rule 11).
+  param exclude: list<string> from coverage.exclude = []
 
   job go.modules {
     module = module

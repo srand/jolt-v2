@@ -76,6 +76,10 @@ struct Suite {
 // The suites of a report or listing, in their order, or why it can't be read.
 std::variant<std::vector<Suite>, std::string> ParseReport(const std::string& xml);
 
+// The file in which Jolt's coverage helper says why a job of a coverage
+// configuration failed once its tests passed (COVERAGE-001 rule 4).
+std::string CoverageErrorFile(const dsl::DeclaredJob& job);
+
 // Suite.Name, as googletest prints it.
 std::string FullName(const TestCase& c);
 

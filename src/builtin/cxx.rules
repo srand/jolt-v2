@@ -8,6 +8,13 @@
 # the list of its source's language: cxx.cflags, cxx.cxxflags or cxx.asflags
 # (CXX-002 rule 5). Its candidates are the cxx.candidates of its source,
 # files it may read that are never exported (CXX-002 rule 13, IDENT-002).
+# With cxx.coverage = true, the compiles and links are instrumented for
+# coverage, and the archive, shared and bin artifacts record it in their
+# field coverage, the instrumented files, with the notes files of gcc's
+# compiles (notes; a program's also the instrumented libraries it links,
+# whose sources clang's llvm-cov finds in them) and the sources compiled
+# (sources), which the test jobs
+# of rule.googletest.run and its coverage.report job read (COVERAGE-001).
 
 rule cxx.library {
   param sources: list<path>
@@ -31,6 +38,7 @@ rule cxx.library {
   param libs: list<string> = []
   param name: string = ""
   param modules: bool = false
+  param coverage: bool = false
 
   export headers {
     files: list<path>     = headers
@@ -54,6 +62,7 @@ rule cxx.library {
           incpaths   = incpaths + exports.headers.incpaths + deps.headers.incpaths
           flags      = flags + cxxflags
           candidates = candidates
+          coverage   = coverage
         }
       }
       case false {
@@ -70,6 +79,7 @@ rule cxx.library {
           incpaths   = incpaths + exports.headers.incpaths + deps.headers.incpaths
           flags      = flags + (language == "c" || language == "" && s.ext == ".c" ? cflags : language == "asm" || language == "" && (s.ext == ".S" || s.ext == ".s") ? asflags : cxxflags)
           candidates = candidates
+          coverage   = coverage
         }
       }
     }
@@ -98,6 +108,9 @@ rule cxx.library {
       export archive {
         files = outputs(".a") + outputs(".lib")
         libs  = libs
+        coverage: list<path> = coverage ? outputs(".a") + outputs(".lib") : []
+        notes: list<path>    = outputs(".gcno")
+        sources: list<path>  = coverage ? sources + headers : []
       }
       # The library, for a later use line of the task (DSL-008, CXX-002).
       provide library = outputs(".a") + outputs(".lib")
@@ -113,12 +126,16 @@ rule cxx.library {
         libs        = unique(libs + deps.archive.libs + deps.shared.libs)
         ldflags     = ldflags
         debug_info  = debug_info
+        coverage    = coverage || deps.archive.coverage != [] || deps.shared.coverage != []
       }
       # On Windows the DLL and its import library, in that order (CXX-002).
       export shared {
         files   = outputs(".so") + outputs(".dylib") + outputs(".dll") + outputs(".lib")
         libs    = libs
         runtime = unique(deps.shared.files + deps.shared.runtime)
+        coverage: list<path> = coverage || deps.archive.coverage != [] || deps.shared.coverage != [] ? outputs(".so") + outputs(".dylib") : []
+        notes: list<path>    = unique(outputs(".gcno") + deps.archive.notes + deps.shared.notes)
+        sources: list<path>  = unique((coverage ? sources + headers : []) + deps.archive.sources + deps.shared.sources)
       }
       provide library = outputs(".so") + outputs(".dylib") + outputs(".dll") + outputs(".lib")
     }
@@ -145,6 +162,7 @@ rule cxx.executable {
   param libs: list<string> = []
   param name: string = ""
   param modules: bool = false
+  param coverage: bool = false
 
   for each s in sources {
     switch modules && (language == "c++" || language == "" && s.ext in [".cc", ".cpp", ".cxx", ".c++", ".cppm"]) {
@@ -160,6 +178,7 @@ rule cxx.executable {
           incpaths   = incpaths + deps.headers.incpaths
           flags      = flags + cxxflags
           candidates = candidates
+          coverage   = coverage
         }
       }
       case false {
@@ -174,6 +193,7 @@ rule cxx.executable {
           incpaths   = incpaths + deps.headers.incpaths
           flags      = flags + (language == "c" || language == "" && s.ext == ".c" ? cflags : language == "asm" || language == "" && (s.ext == ".S" || s.ext == ".s") ? asflags : cxxflags)
           candidates = candidates
+          coverage   = coverage
         }
       }
     }
@@ -188,13 +208,17 @@ rule cxx.executable {
     libs        = unique(libs + deps.archive.libs + deps.shared.libs)
     ldflags     = ldflags
     debug_info  = debug_info
+    coverage    = coverage || deps.archive.coverage != [] || deps.shared.coverage != []
   }
   # An msvc program's PDB next to it (CXX-001 rule 3).
   export bin {
-    program = [for o in outputs("") if o.ext != ".o" && o.ext != ".obj" && o.ext != ".pdb": o]
+    program = [for o in outputs("") if o.ext != ".o" && o.ext != ".obj" && o.ext != ".pdb" && o.ext != ".gcno": o]
     files   = unique(deps.shared.files + deps.shared.runtime) + outputs(".pdb")
+    coverage: list<path> = coverage || deps.archive.coverage != [] || deps.shared.coverage != [] ? [for o in outputs("") if o.ext != ".o" && o.ext != ".obj" && o.ext != ".pdb" && o.ext != ".gcno": o] : []
+    notes: list<path>    = unique(outputs(".gcno") + deps.archive.notes + deps.shared.notes + deps.archive.coverage + deps.shared.coverage)
+    sources: list<path>  = unique((coverage ? sources + headers : []) + deps.archive.sources + deps.shared.sources)
   }
   # The program, for a later use line of the task (DSL-008), as
   # rule.go.executable and rule.rust.executable provide theirs.
-  provide program = [for o in outputs("") if o.ext != ".o" && o.ext != ".obj" && o.ext != ".ddi" && o.ext != ".pdb": o][0]
+  provide program = [for o in outputs("") if o.ext != ".o" && o.ext != ".obj" && o.ext != ".ddi" && o.ext != ".pdb" && o.ext != ".gcno": o][0]
 }

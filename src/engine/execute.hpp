@@ -164,6 +164,14 @@ struct CompdbEntry {
     std::vector<CompdbPlacement> placements;
 };
 
+// The coverage tools of a C/C++ toolchain (COVERAGE-001 rule 4): gcc's gcov,
+// or clang's llvm-profdata and llvm-cov; empty if it has none, and missing
+// says which it lacks.
+struct CoverageTools {
+    std::string gcov, llvm_profdata, llvm_cov;
+    std::string missing;
+};
+
 struct RunRequest {
     const dsl::DeclaredJob* job = nullptr;
     // jolt compdb (IDE-002): stage the compile without its CPUs and return
@@ -207,6 +215,13 @@ struct RunRequest {
     std::vector<std::pair<std::string, dsl::Value>> config_reads;
     const dsl::Config* config = nullptr;
     std::vector<std::string> env;                 // declared variables (DSL-003)
+    // For a test job of a coverage configuration: the directory, relative
+    // to the workspace root, of the workspace of each compile whose notes
+    // file it reads, by the compile's job id ("" for the root's, DSL-022);
+    // for a coverage.report job, the directories of the workspaces the
+    // workspace root includes (COVERAGE-001 rules 7 and 11).
+    std::map<std::string, std::string> coverage_workspaces = {};
+    std::vector<std::string> included_workspaces = {};
     std::map<std::string, ident::Digest> producers;  // fingerprints of the jobs it reads outputs of, by job id
     std::map<std::string, ToolFiles> tools;          // the tools its commands run, by name
     bool lookup_only = false;  // fingerprint and look up, but don't execute (ENGINE-004)
@@ -831,6 +846,9 @@ private:
     // A googletest.report job, which merges the reports of a program's
     // googletest.suite jobs without a command (CXX-008).
     RunResult runReport(const RunRequest& req);
+    // A coverage.report job (COVERAGE-001 rules 8 to 15), which Jolt runs
+    // itself.
+    RunResult runCoverageReport(const RunRequest& req, const std::string& root);
     // A oci.pull job, which fetches an image without a command
     // (DOCKER-002), and a oci.push job, which uploads one and is never
     // looked up or published (DOCKER-003).

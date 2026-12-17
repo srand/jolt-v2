@@ -2483,6 +2483,35 @@ requirements:
         ref: tests/acceptance/googletest_test.cpp#GoogletestTest.CXX008
       - kind: unit
         ref: tests/cxx/googletest_test.cpp#CXX008
+  - id: COVERAGE-001
+    # Part 1: C/C++ (gcc and clang) and rule.coverage.report; Go and Rust
+    # (S06, S07, S15) are part 2.
+    implementation:
+      - src/coverage/coverage.hpp
+      - src/coverage/coverage.cpp
+      - src/coverage/helper.hpp
+      - src/coverage/helper.cpp
+      - src/builtin/coverage.rules
+      - src/builtin/builtin.cpp
+      - src/builtin/cxx.rules
+      - src/builtin/googletest.rules
+      - src/builtin/go.rules
+      - src/builtin/rust.rules
+      - src/cxx/primitives.cpp
+      - src/cxx/googletest.hpp
+      - src/cxx/googletest.cpp
+      - src/dsl/rules.cpp
+      - src/engine/session.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+      - cmd/jolt/main.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/coverage_test.cpp#CoverageTest.COVERAGE001
+      - kind: unit
+        ref: tests/coverage/coverage_test.cpp#COVERAGE001
+      - kind: unit
+        ref: tests/cxx/msvc_primitives_test.cpp#COVERAGE001.S12_CoverageWithMsvcIsAnEvaluationError
   - id: ENGINE-013
     implementation:
       - src/engine/session.cpp

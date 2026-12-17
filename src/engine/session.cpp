@@ -5197,6 +5197,19 @@ private:
                 if (shared && preparing.insert(shared.get()).second) prepare.emplace_back(d.job, d.req.workspace);
             }
             std::lock_guard lock(mu_);
+            // A test job of a coverage configuration: the workspace of each
+            // compile whose notes file it reads; a coverage.report job: the
+            // workspaces the root includes (COVERAGE-001 rules 7 and 11).
+            if (auto notes = job.fields.find("notes"); cxx::googletest::RunsProgram(job.kind) && notes != job.fields.end()) {
+                for (const auto& n : notes->second.items) {
+                    if (auto it = declared_.find(n.producer); it != declared_.end()) d.req.coverage_workspaces[n.producer] = it->second.req.workspace;
+                }
+            }
+            if (job.kind == "coverage.report") {
+                for (const auto& w : workspaces_) {
+                    if (!w.dir.empty() && !w.remote) d.req.included_workspaces.push_back(w.dir);
+                }
+            }
             declaredOf_[d.instance].insert(job.id);
             declared_.insert_or_assign(job.id, std::move(d));
         }
@@ -6213,6 +6226,16 @@ private:
         return rel.str();
     }
 
+    // A field of an artifact whose files are read only by the coverage jobs
+    // of a test task (COVERAGE-001): the notes files and sources of an
+    // instrumented archive, shared library or program, and the sources of
+    // a coverage artifact. They are neither placed in .jolt/out nor staged
+    // with a program.
+    static bool coverageOnly(const std::string& art, const std::string& field) {
+        if (art == "coverage") return field == "sources";
+        return (art == "bin" || art == "archive" || art == "shared") && (field == "notes" || field == "sources");
+    }
+
     // The files of an artifact's fields: every path in them.
     static void artifactFiles(const dsl::Value& v, std::vector<dsl::Value>& out) {
         if (v.kind == dsl::Value::Kind::path) {
@@ -6246,7 +6269,9 @@ private:
         }
         for (const auto& [art, fields] : inst.exports) {
             std::vector<dsl::Value> files;
-            for (const auto& [f, v] : fields) artifactFiles(v, files);
+            for (const auto& [f, v] : fields) {
+                if (!coverageOnly(art, f)) artifactFiles(v, files);
+            }
             if (files.empty()) continue;
             std::vector<JobId> deps;
             for (const auto& f : files) {
@@ -6537,7 +6562,9 @@ private:
         };
         if (tf.program) collect(*tf.program);
         for (const auto& [k, v] : tf.programs) collect(v);
-        for (const auto& [field, v] : bin->second) collect(v);
+        for (const auto& [field, v] : bin->second) {
+            if (!coverageOnly("bin", field)) collect(v);
+        }
         return tf;
     }
 
@@ -6563,7 +6590,9 @@ private:
             }
         };
         collect(program);
-        for (const auto& [field, x] : bin->second) collect(x);
+        for (const auto& [field, x] : bin->second) {
+            if (!coverageOnly("bin", field)) collect(x);
+        }
         return tf;
     }
 
@@ -6961,7 +6990,11 @@ private:
             std::string taskDir = parentPath(def.file);
             for (const auto& [art, fields] : te.exports) {
                 std::vector<dsl::Value> paths;
-                for (const auto& [f, v] : fields) artifactFiles(v, paths);
+                for (const auto& [f, v] : fields) {
+                    // Not the files a coverage field only names, staged
+                    // where their own artifacts place them (COVERAGE-001).
+                    if (!coverageOnly(art, f)) artifactFiles(v, paths);
+                }
                 for (const auto& p : paths) inst.own_origins.emplace(StagedKey(p.producer, p.text), base + "/" + encode(art) + "/" + placement(p, taskDir));
             }
             inst.passed_origins = passedShared;

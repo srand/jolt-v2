@@ -2585,6 +2585,15 @@ private:
                              "bin artifact with a program, and it doesn't set program to a program it builds itself (program = [exe.program])",
                              t_.name));
         }
+        // rule.coverage.report merges the coverage artifacts of the tasks
+        // the task requires, and needs one (COVERAGE-001 rule 10).
+        if (def->name == "coverage.report" && def->file.starts_with("<builtin>/") &&
+            std::none_of(deps_.entries.begin(), deps_.entries.end(), [](const auto& e) { return e.first == "coverage"; })) {
+            fail(u.file, u.stmt->pos,
+                 std::format("the task \"{}\" uses rule.coverage.report, but none of the tasks it requires has a coverage artifact in the configuration "
+                             "\"{}\": coverage is collected where a preset of the configuration sets cxx.coverage, go.coverage or rust.coverage to true",
+                             t_.name, config_->name));
+        }
         // rule.oci.pull: a rule.oci.build of a later use line of the task
         // finds the image it pulls under its name (DOCKER-001, DOCKER-002).
         // Two images of the task under one name would leave a FROM naming

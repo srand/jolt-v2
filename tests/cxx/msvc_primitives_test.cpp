@@ -207,3 +207,20 @@ TEST(CXX004, S05_ShowIncludesLinesAreTakenOutOfTheOutput) {
     EXPECT_EQ(files, (std::vector<std::string>{"/jolt/ws/lib/a.h", "/sdk/VC/include/vcruntime.h", "/sdk/VC/include/sal.h"}));
     EXPECT_EQ(out, "a.cpp\na.cpp(3,5): warning: unused variable 'x'\n");
 }
+
+// Coverage with msvc is an error of the task's evaluation, naming the task
+// and the toolchain (COVERAGE-001 rule 2).
+TEST(COVERAGE001, S12_CoverageWithMsvcIsAnEvaluationError) {
+    auto ctx = msvc("lib");
+    ctx.config_name = "windows-amd64-msvc-cov";
+    auto f = compileFields();
+    f["coverage"] = Value::Bool(true);
+    const std::string e = error("cxx.compile", f, ctx);
+    EXPECT_NE(e.find("\"lib\""), std::string::npos) << e;
+    EXPECT_NE(e.find("\"msvc\""), std::string::npos) << e;
+    EXPECT_NE(e.find("windows-amd64-msvc-cov"), std::string::npos) << e;
+    EXPECT_NE(e.find("msvc has no coverage support in Jolt"), std::string::npos) << e;
+    // Without coverage, the same compile is msvc's.
+    f["coverage"] = Value::Bool(false);
+    EXPECT_TRUE(std::holds_alternative<cxx::Command>(cxx::Translate("cxx.compile", f, ctx)));
+}

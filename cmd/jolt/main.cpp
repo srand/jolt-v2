@@ -1,6 +1,7 @@
 // The jolt client.
 #include "cli/console.hpp"
 #include "cli/main.hpp"
+#include "coverage/helper.hpp"
 #include "golang/primitives.hpp"
 #include "rust/primitives.hpp"
 #include "zig/primitives.hpp"
@@ -42,6 +43,8 @@ int run(int argc, char** argv) {
     if (auto code = jolt::rust::ProgramMain(argc, argv)) return *code;
     // Started as jolt-zig, Jolt's Zig helper, in a Zig job's sandbox (ZIG-001).
     if (auto code = jolt::zig::ProgramMain(argc, argv)) return *code;
+    // Started as jolt-coverage, Jolt's coverage helper, in a test job's sandbox (COVERAGE-001).
+    if (auto code = jolt::coverage::ProgramMain(argc, argv)) return *code;
     // The same executable is the sandbox's PID 1 (ADR-0008).
     if (auto code = jolt::sandbox::InitMain(argc, argv)) return *code;
     std::vector<std::string> args(argv + 1, argv + argc);

@@ -1,0 +1,24 @@
+# The builtin rule rule.coverage.report (COVERAGE-001 rule 10), in the
+# family coverage: one coverage.report job that merges the coverage
+# artifacts of the tasks in the task's requires that have one, and exports
+# their merge as the task's own coverage artifact, the merged data under
+# data/ and the HTML report under html/, without the files that
+# coverage.exclude matches. A task that uses it where none of its required
+# tasks has a coverage artifact is an evaluation error.
+
+rule coverage.report {
+  param exclude: list<string> = []
+
+  job coverage.report {
+    data    = deps.coverage.data
+    sources = deps.coverage.sources
+    exclude = exclude
+  }
+  export coverage {
+    data: list<path>    = outputs("data/")
+    html: path          = outputs("html/")[0]
+    sources: list<path> = deps.coverage.sources
+  }
+  # The report, for a later use line of the task (DSL-008).
+  provide coverage = outputs("data/") + outputs("html/")
+}

@@ -13,6 +13,13 @@
 # program, <task of the program>.xml. The jobs that run a program may use
 # the host programs that the task grants with use host.<name> in its use
 # block (DSL-015); the suite jobs get those of their googletest.list job.
+#
+# With coverage = true, which cxx.coverage sets (COVERAGE-001), the jobs
+# that run a program collect the coverage data it writes and convert them
+# with the configuration's toolchain, and a coverage.report job merges
+# them into the artifact coverage: the merged data under data/ and the
+# HTML report under html/, without the files that coverage.exclude
+# matches.
 
 rule googletest.run {
   param program: list<path> = deps.bin.program
@@ -24,6 +31,8 @@ rule googletest.run {
   param disabled: bool = false
   param fail_fast: bool = false
   param parallel: bool = false
+  param coverage: bool from cxx.coverage = false
+  param exclude: list<string> from coverage.exclude = []
 
   for each p in program {
     switch parallel {
@@ -37,6 +46,8 @@ rule googletest.run {
           brief     = brief
           disabled  = disabled
           fail_fast = fail_fast
+          coverage  = coverage
+          notes     = coverage ? deps.bin.notes : []
         }
       }
       # shuffle, seed and fail_fast are set only to be checked: with
@@ -51,6 +62,8 @@ rule googletest.run {
           shuffle   = shuffle
           seed      = seed
           fail_fast = fail_fast
+          coverage  = coverage
+          notes     = coverage ? deps.bin.notes : []
         }
         job googletest.report {
           program  = p
@@ -66,4 +79,24 @@ rule googletest.run {
   }
   # The reports, for a later use line of the task (DSL-008).
   provide report = outputs(".xml")
+
+  # The coverage of every program's test jobs, merged; with parallel =
+  # true, the data of the suite jobs its listings create (COVERAGE-001).
+  switch coverage {
+    case true {
+      job coverage.report {
+        data    = outputs(".cov") + outputs(".list")
+        sources = deps.bin.sources
+        exclude = exclude
+      }
+      export coverage {
+        data: list<path>    = outputs("data/")
+        html: path          = outputs("html/")[0]
+        sources: list<path> = deps.bin.sources
+      }
+      provide coverage = outputs("data/") + outputs("html/")
+    }
+    case false {
+    }
+  }
 }
