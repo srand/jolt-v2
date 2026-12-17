@@ -112,6 +112,9 @@ std::optional<std::string> PlaceCompdb(cache::LocalCache& cache, const std::stri
             os::MkdirAll(filepath::Dir(to).str(), 0777);
             if (auto err = os::WriteFile(to, p.path, 0666)) e = std::format("{}: {}", to, errText(err));
             break;
+        case CompdbPlacement::Kind::tree:
+            e = cache.PlaceTree(p.path, to);
+            break;
         case CompdbPlacement::Kind::dir:
             if (auto err = os::MkdirAll(to, 0777)) e = std::format("{}: {}", to, errText(err));
             break;

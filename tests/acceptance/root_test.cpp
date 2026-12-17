@@ -18,6 +18,7 @@
 
 #include <gopp/bytes.hpp>
 #include <gopp/crypto/sha256.hpp>
+#include <gopp/encoding/json.hpp>
 #include <gopp/io.hpp>
 #include <gopp/net/http/httptest.hpp>
 #include <gopp/os.hpp>
@@ -1425,4 +1426,48 @@ TEST_F(RootTest, DOCKER006_ARootTasksIndexWithoutTheConfigurationsPlatformIsAnEr
     EXPECT_NE(r.exit_code, 0);
     const std::string e = errors(r);
     for (std::string s : {"py-env", "py.env", "linux/amd64", "it has linux/arm64"}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+}
+
+// IDE-002 rule 8 and S09: jolt compdb of a compile inside an image names
+// the image's driver and include directories below its root, placed under
+// .jolt/compdb/<config>/root/ from the local cache's root of its digest.
+TEST_F(RootTest, IDE002_S09_PathsInsideAConfigurationsImageArePlacedUnderItsRoot) {
+    write("image/Dockerfile", std::string(imageDockerfile) + "COPY --chmod=755 fake /usr/bin/gcc\nCOPY --chmod=755 fake /usr/bin/g++\n"
+                                                             "COPY --chmod=755 fake /usr/bin/ar\nCOPY stdio.h /usr/include/stdio.h\n");
+    write("image/stdio.h", "#pragma once\nint puts(const char*);\n");
+    write("ext/jolt.build", "task ext {\n  use rule.cxx.executable\n  cxx.sources = [\"ext.c\"]\n}\n");
+    write("ext/ext.c", "#include <stdio.h>\nint main(void) { return puts(\"x\"); }\n");
+    printed.clear();
+    SessionOptions o;
+    o.cwd = ws;
+    o.requests = {"ext@py-env"};
+    o.cache_dir = cache;
+    o.print = [this](const std::string& s) { printed += s; };
+    o.compdb = "";
+    auto r = RunSession(o);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string db = ReadFile(Join(ws, "compile_commands.json"));
+    gopp::json::Value v;
+    ASSERT_FALSE(gopp::json::Unmarshal(db, &v)) << db;
+    ASSERT_TRUE(v.IsArray()) << db;
+    ASSERT_EQ(v.size(), 1u) << db;
+    std::vector<std::string> args;
+    for (const auto& a : v.AsArray()[0]["arguments"].AsArray()) args.push_back(a.AsString().str());
+    const std::string placed = Join(ws, ".jolt/compdb/py-env/root");
+    ASSERT_FALSE(args.empty()) << db;
+    EXPECT_EQ(args[0], Join(placed, "usr/bin/gcc")) << db;
+    EXPECT_TRUE(IsRegular(args[0]));
+    bool isystem = false;
+    for (std::size_t k = 0; k + 1 < args.size(); ++k) isystem = isystem || (args[k] == "-isystem" && args[k + 1] == Join(placed, "usr/include"));
+    EXPECT_TRUE(isystem) << db;
+    EXPECT_TRUE(IsRegular(Join(placed, "usr/include/stdio.h")));
+    // The workspace's paths stay where they are.
+    EXPECT_EQ(v.AsArray()[0]["file"].AsString().str(), Join(ws, "ext/ext.c")) << db;
+    // The root's files are the local cache's, placed as in ENGINE-004
+    // rule 15, not unpacked again.
+    const std::string digest = imageDigest();
+    ASSERT_TRUE(digest.starts_with("sha256:")) << digest;
+    EXPECT_EQ(ReadFile(Join(placed, "usr/include/stdio.h")), ReadFile(Join(cache, "roots", digest.substr(7), "rootfs/usr/include/stdio.h")));
+    // No compile ran.
+    for (const auto& j : r.jobs) EXPECT_FALSE(j.kind == "job" && j.name.find("cxx.compile") != std::string::npos) << j.name;
 }

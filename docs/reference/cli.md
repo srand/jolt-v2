@@ -334,7 +334,10 @@ workspace, and the files a job sees at a fixed path (a dependency's
 artifact, the compile's output and temp directories) placed below
 `.jolt/compdb/<config>/<task>/`, as clones, hard links or copies of the
 local cache's files. A task instance's outputs are in its `.out`
-directory there, a compile's temp directory in `.tmp/<n>`.
+directory there, a compile's temp directory in `.tmp/<n>`. In a
+configuration with a `root` image, the image's root file system is placed
+at `.jolt/compdb/<config>/root/`, and the paths inside the image that an
+entry names (the driver, the image's include directories) are below it.
 
 The database and `.jolt/compdb` are replaced only when every needed job
 succeeded; when one fails, both stay as the last `jolt compdb` left them,

@@ -229,6 +229,11 @@ public:
     // recently used first, and RemoveAll removes them; but never while a
     // job uses one (UseRoot), in this process or another.
     std::string RootDir(const std::string& name) const;
+    // Places the directory tree from, such as an image's root file system
+    // below RootDir, at to as Place::out places an artifact's files: each
+    // file a clone, a hard link or a copy; its links recreated with their
+    // targets; its directories created (IDE-002 rules 6 and 8).
+    std::optional<std::string> PlaceTree(const std::string& from, const std::string& to);
     // Moves the directory from, a root unpacked in the cache's tmp/, into
     // place as roots/<name>, as just used. If another job placed it first,
     // that one is kept. An error if it isn't there afterwards.

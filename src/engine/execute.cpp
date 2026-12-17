@@ -4387,8 +4387,10 @@ namespace {
 // deps, out, tmp and home below .jolt/compdb; any other path as it is.
 class CompdbPaths {
 public:
-    CompdbPaths(const RunRequest& req, const std::string& root, const std::string& stage, cache::LocalCache& cache)
-        : c_(*req.compdb), root_(root), stage_(stage), deps_(slash(stage, "deps")) {
+    CompdbPaths(const RunRequest& req, const std::string& root, const std::string& stage, cache::LocalCache& cache, const std::string& wsRoot = {},
+                bool imageRoot = false)
+        : c_(*req.compdb), root_(root), ws_root_(wsRoot), stage_(stage), deps_(slash(stage, "deps")) {
+        if (imageRoot) rootAt_ = slash(slash(c_.dir, c_.own.substr(0, c_.own.find('/'))), "root");
         for (const auto& [id, fp] : req.producers) {
             const std::string hex = ident::Hex(fp);
             auto it = c_.producers.find(id);
@@ -4453,6 +4455,26 @@ public:
         return out + s.substr(k);
     }
 
+    // For a configuration with a root (SANDBOX-008): an absolute path that
+    // is neither in a workspace nor below .jolt/compdb, such as the
+    // driver, the image's include directories or its sysroot, is that
+    // path below the image's root placed at <config>/root (IDE-002 rule
+    // 8); in an argument, the path it is or that follows an option that
+    // takes one. a itself without a root.
+    std::string MapRoot(const std::string& a) const {
+        if (rootAt_.empty()) return a;
+        if (a.starts_with("/")) return rootPath(a);
+        static const char* options[] = {"-isystem", "-idirafter", "-iquote", "-isysroot", "-iprefix", "-iwithprefix", "-iwithprefixbefore", "-include",
+                                        "-imacros", "--sysroot=", "-fmodule-file=", "-specs=", "-I", "-B", "-L"};
+        for (const char* o : options) {
+            const std::string_view opt(o);
+            if (a.size() > opt.size() && a.starts_with(opt) && a[opt.size()] == '/') return std::string(opt) + rootPath(a.substr(opt.size()));
+        }
+        return a;
+    }
+    // Where the image's root is placed below .jolt/compdb; empty without one.
+    std::string RootAt() const { return rootAt_.empty() ? std::string() : *below(rootAt_, c_.dir); }
+
     // Below .jolt/compdb, the path where p is placed; none if the database
     // doesn't name it there.
     std::optional<std::string> Placed(const std::string& p) const {
@@ -4470,6 +4492,13 @@ public:
     }
 
 private:
+    std::string rootPath(const std::string& p) const {
+        const std::string n = normal(p);
+        for (const std::string* d : {&root_, &ws_root_, &c_.dir}) {
+            if (!d->empty() && below(n, *d)) return p;
+        }
+        return slash(rootAt_, n.substr(1));
+    }
     static std::optional<std::string> below(const std::string& p, const std::string& dir) {
         if (p == dir) return std::string();
         if (p.size() > dir.size() && p.starts_with(dir) && p[dir.size()] == '/') return p.substr(dir.size() + 1);
@@ -4481,7 +4510,8 @@ private:
     }
 
     const CompdbRequest& c_;
-    std::string root_, stage_, deps_;
+    std::string root_, ws_root_, stage_, deps_;
+    std::string rootAt_;  // where an image's root is placed, or empty
     std::map<std::string, std::string> hexDirs_;    // a producer's artifact, in hex -> its directory below .jolt/compdb
     std::map<std::string, std::string> filesDirs_;  // the local cache's directory of a producer's files -> the artifact, in hex
     std::map<std::string, std::string> ws_;         // below deps -> the workspace path staged there
@@ -4496,8 +4526,9 @@ private:
 CompdbEntry compdbEntry(const RunRequest& req, const dsl::DeclaredJob& job, const std::string& root, const std::string& stage,
                         const std::vector<std::string>& argv, const std::string& cwd,
                         const std::vector<std::pair<std::string, std::string>>& views, const std::vector<CompdbPlacement>& staged,
-                        cache::LocalCache& cache, const std::string& jobDir, const ident::ToolchainSpec& tc) {
-    const CompdbPaths paths(req, root, stage, cache);
+                        cache::LocalCache& cache, const std::string& jobDir, const ident::ToolchainSpec& tc, const std::string& wsRoot,
+                        const std::string& imageRootfs) {
+    const CompdbPaths paths(req, root, stage, cache, wsRoot, !imageRootfs.empty());
     CompdbEntry e;
     e.directory = cwd;
     for (const auto& a : argv) e.arguments.push_back(paths.MapText(a));
@@ -4514,6 +4545,12 @@ CompdbEntry compdbEntry(const RunRequest& req, const dsl::DeclaredJob& job, cons
             added.push_back(paths.MapText(d));
         }
         e.arguments.insert(e.arguments.begin() + 1, added.begin(), added.end());
+    }
+    // Inside an image, its paths below its root placed under .jolt/compdb
+    // (rule 8).
+    if (!imageRootfs.empty()) {
+        for (auto& a : e.arguments) a = paths.MapRoot(a);
+        e.placements.push_back(CompdbPlacement{CompdbPlacement::Kind::tree, paths.RootAt(), {}, imageRootfs});
     }
     if (!job.inputs.empty()) {
         const dsl::Value& in = job.inputs[0];
@@ -6885,7 +6922,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // jolt compdb: the compile's entry, its files named where they are
     // placed below .jolt/compdb, instead of running it (IDE-002).
     if (req.compdb) {
-        res.compdb = compdbEntry(req, job, root, stage, spec.argv, normal(slash(root, req.task_dir)), views, compdbStaged, cache_, atFixed ? JobDir : "", t.spec);
+        res.compdb = compdbEntry(req, job, root, stage, spec.argv, normal(slash(root, req.task_dir)), views, compdbStaged, cache_, atFixed ? JobDir : "", t.spec, root_,
+                                 image ? image->fs.rootfs : std::string());
         return res;
     }
     spec.env = sandbox::JobEnvironment(path, slash(stage, "home"), slash(stage, "tmp"));

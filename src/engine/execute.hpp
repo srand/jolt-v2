@@ -145,6 +145,7 @@ struct CompdbPlacement {
         link,      // a symbolic link to a workspace file (path, its real path)
         text,      // a file Jolt writes (path, its contents)
         dir,       // an empty directory
+        tree,      // a directory of the client's, such as an image's root (path), its files cloned, linked or copied
     };
     Kind kind = Kind::dir;
     std::string at;    // below .jolt/compdb

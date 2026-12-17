@@ -2609,14 +2609,17 @@ requirements:
   # into a new directory that replaces .jolt/compdb, and the database
   # replaces its file at once (src/engine/compdb.cpp). Rule 7 for a
   # toolchain the client discovers (--target, -nostdlibinc, -isystem of its
-  # include directories). Not yet: rule 7 for a toolchain from a task (S08),
-  # rule 8 (S09), imported compiles (S03, S04), opaque jobs' records (rule
+  # include directories). Rule 8: an image's root placed at
+  # <config>/root (LocalCache::PlaceTree), the entry's other absolute paths
+  # below it (CompdbPaths::MapRoot). Not yet: rule 7 for a toolchain from a
+  # task (S08), imported compiles (S03, S04), opaque jobs' records (rule
   # 9, S05 to S07).
   - id: IDE-002
     implementation:
       - src/engine/compdb.cpp
       - src/engine/session.cpp
       - src/engine/execute.cpp
+      - src/cache/local.cpp
       - src/cli/main.cpp
       - src/cli/build.cpp
       - src/cli/clean.cpp
@@ -2626,6 +2629,8 @@ requirements:
         ref: tests/acceptance/compdb_test.cpp#CompdbTest.IDE002_S01_TheDatabaseMergesTheRequestedTasksCompilesWithItsDependencies
       - kind: acceptance
         ref: tests/acceptance/compdb_test.cpp#CompdbProtoTest.IDE002_S02_ADependencysGeneratedHeadersArePlacedWhereTheEntriesNameThem
+      - kind: acceptance
+        ref: tests/acceptance/root_test.cpp#RootTest.IDE002_S09_PathsInsideAConfigurationsImageArePlacedUnderItsRoot
       - kind: acceptance
         ref: tests/acceptance/compdb_test.cpp#CompdbTest.IDE002_S10_ModuleInterfacesAreCompiledForTheCompilesThatImportThem
       - kind: acceptance

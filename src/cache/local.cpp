@@ -1329,6 +1329,32 @@ std::uint64_t regularBytes(const std::string& dir) {
 
 std::string LocalCache::RootDir(const std::string& name) const { return filepath::Join(dir_, "roots", name).str(); }
 
+std::optional<std::string> LocalCache::PlaceTree(const std::string& from, const std::string& to) {
+    bool clone = true;
+    std::optional<std::string> failed;
+    auto err = filepath::WalkDir(from, [&](std::string_view path, const ptr<fs::DirEntry>& d, gopp::error werr) -> gopp::error {
+        if (werr) return werr;
+        const std::string p(path);
+        const std::string rel = p.size() > from.size() ? p.substr(from.size() + 1) : std::string();
+        const std::string at = rel.empty() ? to : join(to, rel);
+        const auto type = d->Type();
+        if (type.IsDir()) {
+            if (auto e = os::MkdirAll(at, 0777)) failed = std::format("{}: {}", at, message(e));
+        } else if (type & os::ModeSymlink) {
+            auto [target, rerr] = os::Readlink(p);
+            if (rerr) failed = std::format("{}: {}", p, message(rerr));
+            else if (auto lec = PlaceLink(target.str(), at)) failed = std::format("{}: {}", at, lec.message());
+        } else if (type.IsRegular()) {
+            if (auto e = placeFile(p, at, Place::out, nullptr, &clone)) failed = std::format("{}: {}", at, message(e));
+        }
+        // Devices, sockets and pipes aren't placed.
+        return failed ? fs::SkipAll : gopp::error(nullptr);
+    });
+    if (failed) return failed;
+    if (err) return std::format("{}: {}", from, message(err));
+    return std::nullopt;
+}
+
 namespace {
 
 // A root in use: its directory open with a shared lock, until destroyed.
