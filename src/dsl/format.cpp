@@ -279,7 +279,7 @@ private:
     std::string entries(const Expr& e, const char* open, const char* close, int level) {
         bool brace = std::string_view(open) == "{";
         auto entryText = [&](const Entry& en, int lvl) {
-            std::string key = en.key_is_string ? "\"" + en.key + "\"" : en.key;
+            std::string key = en.key_is_string ? "\"" + en.raw_key + "\"" : en.key;
             return key + " = " + expr(*en.value, lvl);
         };
         if (!e.multiline) {

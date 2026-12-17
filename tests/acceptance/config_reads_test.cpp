@@ -158,3 +158,23 @@ TEST_F(ConfigReadsTest, DSL013_S09_OnlyTheMatchedCasesReadsAreRecorded) {
     configure("amd64", "y");
     EXPECT_EQ(fingerprints("fw"), before);
 }
+
+TEST_F(ConfigReadsTest, DSL006_S04_AReadInAPresetCountsForTheTaskThatAppliesIt) {
+    write("app/jolt.build", R"(preset boards {
+  plain.defines = ["BOARD_${config.board}"]
+}
+
+task app {
+  use rule.plain
+  use preset.boards
+  switch config.os {
+    case "linux" { plain.defines += ["LINUX"] }
+  }
+}
+)");
+    auto before = fingerprints("app");
+    configure("amd64", "stm32h7");
+    auto after = fingerprints("app");
+    ASSERT_EQ(after.size(), before.size());
+    EXPECT_NE(after, before);
+}

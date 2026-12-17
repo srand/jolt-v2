@@ -19,7 +19,7 @@ std::string dumpType(const Type& t) {
 std::string dumpEntries(const std::vector<Entry>& es) {
     std::string s;
     for (const auto& e : es) {
-        s += std::format(" ({} {})", e.key_is_string ? "\"" + e.key + "\"" : e.key, Dump(*e.value));
+        s += std::format(" ({} {})", e.key_is_string ? "\"" + e.raw_key + "\"" : e.key, Dump(*e.value));
     }
     return s;
 }

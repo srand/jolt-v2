@@ -72,6 +72,36 @@ TEST(DSL001, S05_TwoStatementsOnOneLineAreAnError) {
     EXPECT_NE(e.message.find("its own line"), std::string::npos) << e.message;
 }
 
+TEST(DSL001, S06_AnUnknownEscapeInAStringIsASyntaxError) {
+    auto e = error("app/jolt.build", "task app {\n  # 2\n  cxx.defines = [\"A\\qB\"]\n}\n");
+    EXPECT_EQ(e.path, "app/jolt.build");
+    EXPECT_EQ(e.pos.line, 3);
+    EXPECT_EQ(e.pos.col, 20);  // "\q"
+    for (const char* esc : {"\\q", "\\\"", "\\\\", "\\n", "\\t", "\\$"}) EXPECT_NE(e.message.find(esc), std::string::npos) << esc << ": " << e.message;
+}
+
+TEST(DSL001, S08_ADottedMapKeyWrittenAsANameIsASyntaxError) {
+    auto e = error("app/jolt.build", "task app {\n  # 2\n  # 3\n  cxx.defines = [\"X\"] + [for k in { a.b = \"1\" }: k]\n}\n");
+    EXPECT_EQ(e.path, "app/jolt.build");
+    EXPECT_EQ(e.pos.line, 4);
+    EXPECT_EQ(e.pos.col, 38);  // the "."
+    EXPECT_NE(e.message.find("expected \"=\" after \"a\""), std::string::npos) << e.message;
+}
+
+TEST(DSL001, S10_AnInterpolationInAMapKeyIsASyntaxError) {
+    auto e = error("app/jolt.build", "task app {\n  # 2\n  # 3\n  cxx.defines = [for k in { \"lib${name}\" = \"1\" }: k]\n}\n");
+    EXPECT_EQ(e.path, "app/jolt.build");
+    EXPECT_EQ(e.pos.line, 4);
+    EXPECT_EQ(e.pos.col, 29);  // the key
+    EXPECT_NE(e.message.find("map comprehension"), std::string::npos) << e.message;
+    EXPECT_NE(e.message.find("{for x in xs: key = value}"), std::string::npos) << e.message;
+    // Also in a key written as a name.
+    e = error("app/jolt.build", "task app {\n  x = { lib${name} = \"1\" }\n}\n");
+    EXPECT_EQ(e.pos.line, 2);
+    EXPECT_EQ(e.pos.col, 9);
+    EXPECT_NE(e.message.find("map comprehension"), std::string::npos) << e.message;
+}
+
 // ---- rules of DSL-001 that the scenarios don't pin down
 
 TEST(DSL001, OneStatementBlockMayBeOnOneLine) {

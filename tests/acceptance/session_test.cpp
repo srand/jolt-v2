@@ -711,3 +711,131 @@ TEST_F(SessionTest, DSL007_S05_RequiringAnUnknownTaskIsAnError) {
     EXPECT_NE(errors(r).find("app/jolt.build:3:"), std::string::npos) << errors(r);
     EXPECT_NE(errors(r).find("\"nosuchlib\""), std::string::npos) << errors(r);
 }
+
+// ---- DSL-003: errors evaluating a task's body and its rules
+
+TEST_F(SessionTest, DSL003_S11_ForEachInATasksBodyIsAnError) {
+    write("lib/jolt.build", R"(task lib {
+  use rule.cxx.library
+  cxx.sources = ["a.c"]
+  for each f in ["a.c"] {
+    cxx.defines += ["X"]
+  }
+}
+)");
+    auto r = run({"lib"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("lib/jolt.build:4:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("comprehension"), std::string::npos) << errors(r);
+}
+
+TEST_F(SessionTest, DSL003_S14_OutInATasksBodyIsAnError) {
+    write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  cxx.sources = [\"a.c\"]\n  cxx.defines = [\"OUT=${out}\"]\n}\n");
+    auto r = run({"lib"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("lib/jolt.build:4:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("unknown name \"out\""), std::string::npos) << errors(r);
+}
+
+TEST_F(SessionTest, DSL003_S15_APlaceholderWhereEvaluationNeedsTheTextIsAnError) {
+    write("rules/gen.rules", R"(rule gen {
+  # 2
+  # 3
+  # 4
+  job {
+    outputs = ["${out}/a.h"]
+    run     = ["gen"]
+  }
+}
+)");
+    write("app/jolt.build", "task app {\n  use rule.gen\n}\n");
+    auto r = run({"app"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("rules/gen.rules:6:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("relative to ${out}, without placeholders"), std::string::npos) << errors(r);
+}
+
+TEST_F(SessionTest, DSL003_S19_ListingAVariableTheSandboxSetsInEnvIsAnError) {
+    write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  env         = [\"PATH\"]\n  cxx.sources = [\"a.c\"]\n}\n");
+    auto r = run({"lib"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("lib/jolt.build:3:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("\"PATH\""), std::string::npos) << errors(r);
+    // So is every other variable the sandbox sets (SANDBOX-001 rule 9).
+    for (const char* v : {"HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP", "LANG", "TZ", "PYTHONDONTWRITEBYTECODE", "USER", "LOGNAME", "SystemRoot",
+                          "NUMBER_OF_PROCESSORS"}) {
+        write("lib/jolt.build", std::format("task lib {{\n  use rule.cxx.library\n  env         = [\"CC\", \"{}\"]\n  cxx.sources = [\"a.c\"]\n}}\n", v));
+        r = run({"lib"});
+        EXPECT_EQ(r.exit_code, 1) << v;
+        EXPECT_NE(errors(r).find(std::format("\"{}\"", v)), std::string::npos) << errors(r);
+    }
+}
+
+// ---- DSL-005: host and the execution platform
+
+TEST_F(SessionTest, DSL005_S10_AConfigurationNamedHostIsAnError) {
+    write("jolt.workspace", "workspace {\n  default_config = linux-amd64-gcc\n  rules          = \"rules\"\n}\nconfig host {\n  os        = \"linux\"\n"
+                            "  arch      = \"amd64\"\n  toolchain = \"gcc14\"\n}\nconfig linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = \"amd64\"\n"
+                            "  toolchain = \"gcc14\"\n}\n");
+    write("lib/jolt.build", "task lib {\n}\n");
+    auto r = run({"lib"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("jolt.workspace:5:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("host is the builtin configuration"), std::string::npos) << errors(r);
+    EXPECT_TRUE(r.instances.empty());
+    EXPECT_EQ(jobsOf(r, "parse", "lib/jolt.build"), 0u);
+}
+
+TEST_F(SessionTest, DSL005_S11_TheExecutionPlatformOfAnotherPlatformHasNoneOfTheConfigurationsOwnAttributes) {
+    write("rules/gen.rules", "rule gen {\n  tool codegen = task codegen@exec\n  job {\n    outputs = [\"a.h\"]\n    run     = [\"${codegen}\"]\n  }\n}\n");
+    write("fw/jolt.build", "task fw {\n  use rule.gen\n}\n");
+    write("codegen/jolt.build", "task codegen {\n  # 2\n  param b: string = config.board\n}\n");
+    auto r = run({"fw@cortex-m4-gcc"});
+    EXPECT_EQ(r.exit_code, 1);
+    const std::string e = errors(r);
+    EXPECT_NE(e.find("codegen/jolt.build:3:"), std::string::npos) << e;
+    EXPECT_NE(e.find("\"board\""), std::string::npos) << e;
+    EXPECT_NE(e.find("\"cortex-m4-gcc.exec\""), std::string::npos) << e;
+    // Its os and arch are the exec block's.
+    write("codegen/jolt.build", "task codegen {\n  param p: string = \"${config.os}-${config.arch}\"\n}\n");
+    write("fw/jolt.build", "task fw {\n  requires = [codegen@exec]\n}\n");
+    r = run({"fw@cortex-m4-gcc"});
+    EXPECT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(names(r), (V{"codegen:p=linux-amd64@cortex-m4-gcc.exec", "fw@cortex-m4-gcc"}));
+}
+
+// ---- DSL-007: the configuration of a task instance
+
+TEST_F(SessionTest, DSL007_S08_AConfigurationPassesDownThroughEveryLevelOfRequires) {
+    write("image/jolt.build", "task image {\n  requires = [firmware@cortex-m4-gcc]\n}\n");
+    write("firmware/jolt.build", "task firmware {\n  requires = [hal]\n}\n");
+    write("hal/jolt.build", "task hal {\n}\n");
+    auto r = run({"image@linux-amd64-gcc"});
+    EXPECT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(names(r), (V{"firmware@cortex-m4-gcc", "hal@cortex-m4-gcc", "image@linux-amd64-gcc"}));
+}
+
+TEST_F(SessionTest, DSL007_S09_ExecOnAConfigurationsOwnPlatformIsThatConfiguration) {
+    write("app/jolt.build", "task app {\n  requires = [codegen@exec, lib]\n}\n");
+    write("lib/jolt.build", "task lib {\n  requires = [codegen]\n}\n");
+    write("codegen/jolt.build", "task codegen {\n}\n");
+    auto r = run({"app@linux-amd64-gcc"});
+    EXPECT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(names(r), (V{"app@linux-amd64-gcc", "codegen@linux-amd64-gcc", "lib@linux-amd64-gcc"}));
+}
+
+TEST_F(SessionTest, DSL007_S10_ABuildRequestCantUseExec) {
+    write("codegen/jolt.build", "task codegen {\n}\n");
+    auto r = run({"codegen@exec"});
+    EXPECT_NE(r.exit_code, 0);
+    EXPECT_NE(errors(r).find("exec names the execution platform"), std::string::npos) << errors(r);
+    EXPECT_TRUE(r.instances.empty());
+}
+
+TEST_F(SessionTest, DSL007_S11_ABuildRequestCantNameAnExecutionPlatform) {
+    write("codegen/jolt.build", "task codegen {\n}\n");
+    auto r = run({"codegen@cortex-m4-gcc.exec"});
+    EXPECT_NE(r.exit_code, 0);
+    EXPECT_NE(errors(r).find("exec names the execution platform"), std::string::npos) << errors(r);
+    EXPECT_TRUE(r.instances.empty());
+}

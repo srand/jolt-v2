@@ -731,7 +731,7 @@ private:
         case Tok::lbrace: {
             if (peek(1).kind == Tok::ident && peek(1).text == "for") return parseMapComprehension();
             auto e = makeExpr(Expr::Kind::map, t.pos);
-            parseEntries(*e, Tok::lbrace, Tok::rbrace);
+            parseEntries(*e, Tok::lbrace, Tok::rbrace, true);
             return e;
         }
         case Tok::lparen: {
@@ -808,8 +808,10 @@ private:
         return e;
     }
 
-    // { key = value, ... } or [key = value, ...]
-    void parseEntries(Expr& e, Tok open, Tok close) {
+    // { key = value, ... } or [key = value, ...]. In a map literal, a key
+    // is never interpolated, and a key written as a string has the escapes
+    // of any string (DSL-001).
+    void parseEntries(Expr& e, Tok open, Tok close, bool map_literal = false) {
         expect(open);
         e.multiline = peek().newline_before;
         while (!at(close)) {
@@ -818,9 +820,21 @@ private:
             en.pos = peek().pos;
             if (at(Tok::ident)) {
                 en.key = next().text;
+                if (map_literal && en.key.find("${") != std::string::npos) computedKey(en.pos);
             } else if (at(Tok::string)) {
-                en.key = next().text;
+                const Token& t = next();
+                en.raw_key = t.text;
                 en.key_is_string = true;
+                Pos content = t.pos;
+                ++content.col;  // the opening quote
+                for (const auto& part : parseTemplate(t.text, content, true)) {
+                    if (part.expr) {
+                        if (map_literal) computedKey(en.pos);
+                        en.key = t.text;  // a binding's key, as written
+                        break;
+                    }
+                    en.key += part.text;
+                }
             } else {
                 expected(std::format("a key or {}", Describe(close)));
             }
@@ -835,6 +849,12 @@ private:
         }
         e.closing = leading(i_);
         expect(close, std::format("\",\" or {}", Describe(close)));
+    }
+
+    // A map literal's key that holds ${...} (DSL-001).
+    [[noreturn]] void computedKey(Pos pos) {
+        fail(pos, "a map literal's key is never interpolated: a key computed from a value is written with a map comprehension, "
+                  "{for x in xs: key = value}");
     }
 
     // ---- strings and name patterns

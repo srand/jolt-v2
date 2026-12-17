@@ -2,6 +2,7 @@
 // sandboxed execution and .jolt/out (IDENT-001, CACHE-001, ENGINE-004,
 // ENGINE-005, ENGINE-006, SANDBOX-001).
 #include "engine/session.hpp"
+#include "ident/nix.hpp"
 #include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
 
@@ -9,6 +10,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <sstream>
 
@@ -294,4 +296,118 @@ TEST_F(ExecuteTest, SANDBOX001_S06_RunningAnUndeclaredHostProgramFailsTheJob) {
     auto r = run({"bad"});
     EXPECT_EQ(r.exit_code, 1);
     EXPECT_NE(errors(r).find("execute " + *cat), std::string::npos) << errors(r);
+}
+
+// ---- DSL-003: what reaches a job's command and its environment
+
+namespace {
+
+// Writes the variables a job's environment holds: CC_LAUNCHER and SDK_ROOT,
+// or "unset" for one that isn't set.
+const char* envRules = R"(rule showenv {
+  use host.sh
+  job {
+    outputs = ["env.txt"]
+    run     = ["${host.sh}", "-c", "echo \"\${CC_LAUNCHER-unset} \${SDK_ROOT-unset}\" > \"$0\"/env.txt", "${out}"]
+  }
+  export out { files = outputs(".txt") }
+}
+
+rule home.write {
+  use host.sh
+  job {
+    outputs = ["home.txt"]
+    run     = ["${host.sh}", "-c", "echo \${HOME} > \"$0\"/home.txt", "${out}"]
+  }
+  export out { files = outputs(".txt") }
+}
+)";
+
+}  // namespace
+
+class ExecuteEnvTest : public ExecuteTest {
+protected:
+    void SetUp() override {
+        ExecuteTest::SetUp();
+        if (IsSkipped()) return;
+        write("build/rules/env.rules", envRules);
+    }
+    // Runs requests with the client's environment: this process's, with
+    // these variables set and those unset.
+    SessionResult runWith(std::vector<std::string> requests, std::vector<std::pair<std::string, std::string>> set,
+                          std::vector<std::string> unset = {}) {
+        printed.clear();
+        auto env = jolt::ident::ProcessEnvironment();
+        for (const auto& [k, v] : set) unset.push_back(k);
+        std::erase_if(env, [&](const auto& kv) { return std::find(unset.begin(), unset.end(), kv.first) != unset.end(); });
+        for (const auto& kv : set) env.push_back(kv);
+        SessionOptions o;
+        o.stage_after = std::chrono::hours(1);
+        o.cwd = ws;
+        o.requests = std::move(requests);
+        o.cache_dir = cache;
+        o.environment = env;
+        o.print = [this](const std::string& s) { printed += s; };
+        return RunSession(o);
+    }
+    std::vector<std::string> fingerprints(const SessionResult& r, const std::string& instance) {
+        for (const auto& i : r.instances) {
+            if (i.name == instance) return i.fingerprints;
+        }
+        ADD_FAILURE() << "no instance " << instance;
+        return {};
+    }
+};
+
+TEST_F(ExecuteEnvTest, DSL003_S13_AListedVariableTheClientDoesntSetIsntSetInTheJob) {
+    write("lib/jolt.build", "task lib {\n  use rule.showenv\n  env = [\"CC_LAUNCHER\"]\n}\n");
+    auto unset = runWith({"lib"}, {}, {"CC_LAUNCHER"});
+    ASSERT_EQ(unset.exit_code, 0) << errors(unset) << printed;
+    EXPECT_EQ(read(Join(ws, ".jolt/out/linux-amd64-gcc/lib/out/env.txt")), "unset unset\n");
+    // Set to the empty string, it is set to the empty string in the job,
+    // whose fingerprint differs.
+    auto empty = runWith({"lib"}, {{"CC_LAUNCHER", ""}});
+    ASSERT_EQ(empty.exit_code, 0) << errors(empty) << printed;
+    EXPECT_EQ(read(Join(ws, ".jolt/out/linux-amd64-gcc/lib/out/env.txt")), " unset\n");
+    EXPECT_NE(fingerprints(empty, "lib@linux-amd64-gcc"), fingerprints(unset, "lib@linux-amd64-gcc"));
+    // The client's value reaches the job.
+    auto set = runWith({"lib"}, {{"CC_LAUNCHER", "ccache"}});
+    ASSERT_EQ(set.exit_code, 0) << errors(set) << printed;
+    EXPECT_EQ(read(Join(ws, ".jolt/out/linux-amd64-gcc/lib/out/env.txt")), "ccache unset\n");
+}
+
+TEST_F(ExecuteEnvTest, DSL003_S16_AnEscapedDollarReachesTheCommandAsWritten) {
+    write("show/jolt.build", "task show {\n  use rule.home.write\n}\n");
+    auto r = runWith({"show"}, {});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    ASSERT_EQ(r.instances.size(), 1u);
+    ASSERT_EQ(r.instances[0].jobs.size(), 1u);
+    const auto& run = r.instances[0].jobs[0].run;
+    ASSERT_GE(run.size(), 3u);
+    ASSERT_TRUE(run[2].IsPlainString()) << run[2].String();
+    EXPECT_EQ(run[2].Plain(), "echo ${HOME} > \"$0\"/home.txt");
+    // The shell expands it in the job's own environment: its private home
+    // directory, not the client's.
+    std::string home = read(Join(ws, ".jolt/out/linux-amd64-gcc/show/out/home.txt"));
+    std::string mine(gopp::os::Getenv("HOME").view());
+    EXPECT_TRUE(home.starts_with("/")) << home;
+    EXPECT_TRUE(home.ends_with("/home\n")) << home;
+    EXPECT_NE(home, mine + "\n");
+}
+
+TEST_F(ExecuteEnvTest, DSL003_S20_AnExportedVariableTakesPrecedenceOverTheEnvList) {
+    write("sdk/jolt.build", R"(task sdk {
+  use rule.showenv
+  export env {
+    SDK_ROOT = "${root}/sdk"
+  }
+}
+)");
+    write("lib/jolt.build", "task lib {\n  use rule.showenv\n  env      = [\"SDK_ROOT\"]\n  requires = [sdk]\n}\n");
+    auto r = runWith({"lib"}, {{"SDK_ROOT", "/opt/sdk"}});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    std::string got = read(Join(ws, ".jolt/out/linux-amd64-gcc/lib/out/env.txt"));
+    EXPECT_TRUE(got.ends_with("/sdk\n")) << got;
+    EXPECT_EQ(got.find("/opt/sdk"), std::string::npos) << got;
+    EXPECT_NE(got.find("/deps/"), std::string::npos) << got;
 }

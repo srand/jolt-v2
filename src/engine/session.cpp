@@ -3622,6 +3622,15 @@ private:
             d.req.config_reads = configReads;
             d.req.config = &cfg;
             d.req.env = te.env;
+            // The client's values of its env list (DSL-003): those of the
+            // client's environment, when the session is given one.
+            if (opts_.environment) {
+                std::map<std::string, std::string> values;
+                for (const auto& [k, v] : *opts_.environment) {
+                    if (std::find(te.env.begin(), te.env.end(), k) != te.env.end()) values[k] = v;
+                }
+                d.req.env_values = std::move(values);
+            }
             d.req.staged = staged;
             stageDirectories(job, d.req.staged);  // DSL-002
             if (job.kind == "cxx.link" || golang::UsesCgo(job) || rust::UsesCc(job)) d.req.syslibs = syslibs;  // DSL-018, GO-001, RUST-001
@@ -5513,6 +5522,11 @@ std::variant<Request, std::string> ParseRequest(const std::string& s) {
         std::size_t e = s.find(':', i + 1);
         r.config = s.substr(i + 1, e == npos ? npos : e - i - 1);
         if (r.config->empty()) return fail("a configuration's name is missing after \"@\"");
+        // A request can't name an execution platform (DSL-007).
+        if (*r.config == "exec" || r.config->ends_with(".exec")) {
+            return fail("exec names the execution platform of the configuration of a requiring task, in a requires entry or a tool; a request "
+                        "names a configuration of jolt.workspace or host");
+        }
         i = e;
     }
     if (i < s.size()) {

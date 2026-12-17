@@ -132,12 +132,15 @@ public:
         case Expr::Kind::index: return index(e, scope);
         case Expr::Kind::map_comprehension: return mapComprehension(e, scope);
         case Expr::Kind::map: {
+            // Ordered by key, in UTF-8 byte order, whatever order the
+            // entries are written in (DSL-003).
             std::vector<std::pair<std::string, Value>> entries;
             std::set<std::string> seen;
             for (const auto& en : e.entries) {
                 if (!seen.insert(en.key).second) fail(en.pos, std::format("the key \"{}\" appears twice", en.key));
                 entries.emplace_back(en.key, Eval(*en.value, scope));
             }
+            std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
             return Value::Map(std::move(entries));
         }
         case Expr::Kind::task_ref: {

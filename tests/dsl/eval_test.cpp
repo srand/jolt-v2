@@ -114,6 +114,29 @@ TEST(DSL002, S04_PathMembers) {
     EXPECT_EQ(ok(eval("p.dir", s)), Value::Path("src/net"));
 }
 
+// ---- DSL-001 scenarios that evaluate map literals
+
+TEST(DSL001, S07_AMapKeyIsANameWithHyphensOrAString) {
+    Value m = ok(eval(R"({ protoc-gen-cpp = "a", "x.y" = "b", "for" = "c" })"));
+    ASSERT_EQ(m.kind, Value::Kind::map);
+    std::vector<std::string> keys;
+    for (const auto& [k, v] : m.entries) keys.push_back(k);
+    EXPECT_EQ(keys, (std::vector<std::string>{"for", "protoc-gen-cpp", "x.y"}));
+    // A name key may be a word of the language, and is never a read.
+    Value w = ok(eval(R"({ true = 1, task = 2, in = 3 })"));
+    EXPECT_EQ(w.entries.size(), 3u);
+}
+
+TEST(DSL001, S09_EscapesWorkInAQuotedMapKey) {
+    Value m = ok(eval(R"({ "a\"b" = "1" })"));
+    ASSERT_EQ(m.entries.size(), 1u);
+    EXPECT_EQ(m.entries[0].first, "a\"b");
+    // And \$ writes a $ that starts no interpolation.
+    Value d = ok(eval(R"({ "\${x}" = "1" })"));
+    ASSERT_EQ(d.entries.size(), 1u);
+    EXPECT_EQ(d.entries[0].first, "${x}");
+}
+
 // ---- DSL-002 rules
 
 TEST(DSL002, PathsAreNormalized) {
@@ -232,6 +255,43 @@ TEST(DSL003, S09_TwoEqualKeysInAMapComprehensionAreAnError) {
     auto e = err(eval(R"({for f in ["a.c", "a.h"]: replace(f, ".h", ".c") = f})", Scope(), std::nullopt, "lib/jolt.build", 6));
     EXPECT_EQ(e.pos.line, 6);
     EXPECT_NE(e.message.find(R"("a.c")"), std::string::npos) << e.message;
+}
+
+TEST(DSL003, S10_AComprehensionOverAMapIsAnError) {
+    auto e = err(eval(R"([for k in { a = "1" }: k])", Scope(), std::nullopt, "lib/jolt.build", 5));
+    EXPECT_EQ(e.path, "lib/jolt.build");
+    EXPECT_EQ(e.pos.line, 5);
+    EXPECT_NE(e.message.find("found map"), std::string::npos) << e.message;
+    // So is a map comprehension over a map.
+    EXPECT_NE(err(eval(R"({for k in { a = "1" }: k = k})")).message.find("found map"), std::string::npos);
+}
+
+TEST(DSL003, S14_OutInATasksBodyIsAnUnknownName) {
+    auto e = err(eval(R"(["OUT=${out}"])", Scope(), std::nullopt, "lib/jolt.build", 4));
+    EXPECT_EQ(e.path, "lib/jolt.build");
+    EXPECT_EQ(e.pos.line, 4);
+    EXPECT_NE(e.message.find("unknown name \"out\""), std::string::npos) << e.message;
+}
+
+TEST(DSL003, S17_TwoEntriesOfAMapLiteralWithTheSameKeyAreAnError) {
+    auto e = err(eval(R"({ a = "1", "a" = "2" })", Scope(), std::nullopt, "lib/jolt.build", 4));
+    EXPECT_EQ(e.path, "lib/jolt.build");
+    EXPECT_EQ(e.pos.line, 4);
+    EXPECT_EQ(e.pos.col, 18);  // the second entry
+    EXPECT_NE(e.message.find("\"a\""), std::string::npos) << e.message;
+}
+
+TEST(DSL003, S18_AMapLiteralsEntriesAreOrderedByKey) {
+    EXPECT_EQ(ok(eval(R"({ b = "1", a = "2" } == { a = "2", b = "1" })")), Value::Bool(true));
+    Value m = ok(eval(R"({ b = "1", a = "2" })"));
+    ASSERT_EQ(m.entries.size(), 2u);
+    EXPECT_EQ(m.entries[0].first, "a");
+    EXPECT_EQ(m.entries[1].first, "b");
+    // In UTF-8 byte order: upper case before lower case, and "é" after "z".
+    Value u = ok(eval(R"({ "é" = 1, z = 2, B = 3, a = 4 })"));
+    std::vector<std::string> keys;
+    for (const auto& [k, v] : u.entries) keys.push_back(k);
+    EXPECT_EQ(keys, (std::vector<std::string>{"B", "a", "z", "é"}));
 }
 
 TEST(DSL003, IndexesChainWithMembersAndCalls) {

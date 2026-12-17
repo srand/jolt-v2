@@ -706,7 +706,19 @@ private:
             if (name == "env") {
                 Value v = eval(*s.value, scope, file_, dir_, ValueType::ListOf(ValueType::Of(ValueType::Kind::string)));
                 if (s.op == "=") out_.env.clear();
-                for (const auto& item : v.items) out_.env.push_back(item.Plain());
+                for (const auto& item : v.items) {
+                    // The sandbox sets these itself (DSL-003, SANDBOX-001 rule 9).
+                    static const std::set<std::string> sandboxSets = {"PATH", "HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP", "LANG", "TZ",
+                                                                      "PYTHONDONTWRITEBYTECODE", "USER", "LOGNAME", "SystemRoot",
+                                                                      "NUMBER_OF_PROCESSORS"};
+                    if (sandboxSets.contains(item.Plain())) {
+                        fail(file_, s.pos,
+                             std::format("env names \"{}\", which the sandbox sets in every job; env lists variables of the client's environment "
+                                         "for the task's jobs",
+                                         item.Plain()));
+                    }
+                    out_.env.push_back(item.Plain());
+                }
                 break;
             }
             auto& tv = values_[name];
@@ -779,6 +791,11 @@ private:
                 break;
             }
             fail(file_, s.pos, std::format("\"{}\" blocks in tasks aren't implemented yet", s.keyword));
+        case Stmt::Kind::for_each:
+            // A statement of a rule's body (DSL-003, DSL-008).
+            fail(file_, s.pos,
+                 "for each belongs in a rule's body, not in a task's: a task computes a list with a comprehension, as "
+                 "[for x in xs: expr], or a map with {for x in xs: key = value}");
         default:
             fail(file_, s.pos, "this statement isn't allowed in a task");
         }

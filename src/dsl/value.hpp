@@ -185,7 +185,7 @@ struct Value {
     bool b = false;
     std::int64_t i = 0;             // integer; size in bytes; duration in seconds
     CowVector<Value> items;         // list
-    CowVector<std::pair<std::string, Value>> entries;  // map, in the order written
+    CowVector<std::pair<std::string, Value>> entries;  // map; a literal's and a comprehension's ordered by key (DSL-003)
 
     static Value String(std::string s);
     static Value Bool(bool b);

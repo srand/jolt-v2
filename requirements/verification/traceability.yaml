@@ -41,6 +41,9 @@ requirements:
         ref: tests/acceptance/build_test.cpp#BuildTest.DSL001_S04_RuleMayNotBeDefinedInRecipe
       - kind: acceptance
         ref: tests/acceptance/build_test.cpp#BuildTest.DSL001_S05_TwoStatementsOnOneLineAreAnError
+      # S07, S09: map keys written as names and strings, evaluated.
+      - kind: unit
+        ref: tests/dsl/eval_test.cpp#DSL001
   - id: DSL-002
     implementation:
       - src/dsl/value.hpp
@@ -93,6 +96,9 @@ requirements:
       - src/dsl/eval.cpp
       - src/dsl/parser.cpp
       - src/dsl/format.cpp
+      - src/dsl/rules.cpp
+      - src/engine/session.cpp
+      - src/engine/execute.cpp
     evidence:
       - kind: unit
         ref: tests/dsl/eval_test.cpp#DSL003
@@ -103,6 +109,14 @@ requirements:
         ref: tests/dsl/parser_test.cpp#DSL003
       - kind: acceptance
         ref: tests/acceptance/rules_test.cpp#RulesTest.DSL003_EnvNamesTheVariablesPassedToJobs
+      # S11, S14, S15, S19: errors of a task's body, a rule's outputs and env.
+      - kind: acceptance
+        ref: tests/acceptance/session_test.cpp#SessionTest.DSL003
+      # S13, S16, S20: what reaches a job's command and environment.
+      - kind: acceptance
+        ref: tests/acceptance/execute_test.cpp#ExecuteEnvTest.DSL003
+      - kind: integration
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.DSL003_S12_AJobOnAWorkerGetsTheClientsValueOfAListedVariable
   - id: DSL-011
     implementation:
       - src/dsl/workspace.hpp

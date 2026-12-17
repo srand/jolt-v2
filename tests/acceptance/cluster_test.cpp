@@ -2340,3 +2340,31 @@ TEST_F(ClusterTest, DIST001_S27_ARustJobThatLinksWithTheCToolchainNeedsBothIdent
     EXPECT_EQ(readFile(Join(ws, ".jolt/out/linux-amd64-rust/tool/bin/tool")), program);
     EXPECT_FALSE(contains(errors(r) + printed + workerLogs(), "mismatch")) << workerLogs();
 }
+
+// DSL-003-S12: the client reads the values of a task's env list, and a job
+// on a worker gets them, never the worker's own.
+TEST_F(ClusterTest, DSL003_S12_AJobOnAWorkerGetsTheClientsValueOfAListedVariable) {
+    write("build/rules/test.rules", std::string(plainRules) + R"(
+rule showenv {
+  use host.sh
+  job {
+    outputs = ["env.txt"]
+    run     = ["${host.sh}", "-c", "echo \"\${CC_LAUNCHER-unset}\" > \"$0\"/env.txt", "${out}"]
+  }
+  export out { files = outputs(".txt") }
+}
+)");
+    write("lib/jolt.build", "task lib {\n  use rule.showenv\n  env = [\"CC_LAUNCHER\"]\n}\n");
+    // The workers run in this process: its environment is theirs.
+    auto [was, wasSet] = gopp::os::LookupEnv("CC_LAUNCHER");
+    const std::string previous = was.str();
+    ASSERT_FALSE(gopp::os::Setenv("CC_LAUNCHER", "sccache"));
+    auto env = jolt::ident::ProcessEnvironment();
+    std::erase_if(env, [](const auto& kv) { return kv.first == "CC_LAUNCHER"; });
+    env.emplace_back("CC_LAUNCHER", "ccache");
+    clientEnv = env;
+    compare({"lib"});
+    if (wasSet) (void)gopp::os::Setenv("CC_LAUNCHER", previous);
+    else (void)gopp::os::Unsetenv("CC_LAUNCHER");
+    EXPECT_EQ(readFile(Join(ws, ".jolt/out/linux-amd64-gcc/lib/out/env.txt")), "ccache\n");
+}

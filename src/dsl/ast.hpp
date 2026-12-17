@@ -32,7 +32,8 @@ struct Trivia {
 
 // key = value in a map or a binding.
 struct Entry {
-    std::string key;
+    std::string key;      // a string key with its escapes decoded (DSL-001)
+    std::string raw_key;  // a string key as written between the quotes
     bool key_is_string = false;
     ExprPtr value;
     Pos pos;
