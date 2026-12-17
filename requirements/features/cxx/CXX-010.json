@@ -1,0 +1,57 @@
+{
+  "id": "CXX-010",
+  "title": "Check C/C++ sources with the toolchain's clang-tidy using rule.cxx.tidy, failing on any diagnostic",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "A developer or CI pipeline checks a task's C and C++ sources with clang-tidy, using the same sources and compile settings as rule.cxx.library or rule.cxx.executable in the same task. Every diagnostic fails the build, a clean source is never checked again until something it reads changes, and clang-tidy comes from the configuration's toolchain, as the compilers do.",
+  "preconditions": [
+    "The configuration's toolchain is a gcc or clang toolchain (DSL-005, DSL-023) with a clang-tidy (rule 9)."
+  ],
+  "rules": [
+    "rule.cxx.tidy is a builtin rule (DSL-008) in the family cxx. A task that uses it gets one job of kind cxx.tidy for each source of its param sources that is a C or C++ source (language c or c++, or, with language \"\", the extensions of CXX-002) and a file of a workspace (DSL-022). Assembly sources and sources that aren't files of a workspace, such as those that an earlier use line provides into cxx.sources (rule.protobuf.cxx, PROTO-001), get no job. A task whose sources give no cxx.tidy job is an evaluation error naming the task.",
+    "It declares the params of rule.cxx.library that decide how a source is compiled, with the same names, types, defaults and per_file markings (CXX-002): sources, headers, incpaths, defines, flags, cflags, cxxflags, candidates, language, c_std and std. Since rules of one family share their task-scope values (DSL-008 rule 5), a task that uses rule.cxx.library or rule.cxx.executable and rule.cxx.tidy checks the same sources with the same settings, per-file values of file blocks (DSL-012) included. It doesn't declare optimize, debug_info, warnings, shared, visibility, coverage or the link params; the warnings it reports are those its checks enable (rule 4).",
+    "Each cxx.tidy job runs clang-tidy on its source with the arguments a clang compile of that source would get from CXX-004: its language, std (c_std for C), defines, incpaths (the task's own, its export headers' incpaths and its dependencies' headers incpaths and defines, as rule.cxx.library passes them), flags and the list of its language (cflags or cxxflags), and --sysroot when the toolchain has one. For a gcc toolchain, and for a clang toolchain alike, the arguments also give the target the toolchain's C driver reports (--target) and -nostdlibinc, then -isystem for each system include directory the toolchain reports, in its search order, as IDE-002 rule 7 gives a clang toolchain's entries, so that clang-tidy reads the toolchain's headers, not the host's. A flag that clang doesn't accept, such as a gcc-only option in cxx.flags, is a diagnostic of clang-tidy (rule 6); a task replaces it for this rule only in its use block (DSL-008 rule 9).",
+    "The checks that run are those of the .clang-tidy files that clang-tidy finds for the source: the nearest one in the source's directory or a parent directory up to the root of the source's workspace, and the files that it inherits from (InheritParentConfig), never a file outside that workspace. Each of those files is an input of the job. The param checks (list<string>, default []), set in task scope as cxx.checks, is joined with commas and passed as --checks, which clang-tidy applies after the files' Checks, so that cxx.checks = [\"-*\", \"bugprone-*\"] runs only the bugprone checks. With no .clang-tidy file and no checks, clang-tidy's default checks run.",
+    "Diagnostics in the source and in the files of the source's workspace that it includes are reported; diagnostics in other files (headers of dependency artifacts, of the toolchain and its sysroot, of included workspaces, and files in output directories, generated headers among them) are not, whatever HeaderFilterRegex the .clang-tidy files set. A diagnostic in a header of the workspace is reported by each job whose source includes it.",
+    "Every diagnostic that clang-tidy reports for a source, a warning, an error, or a compiler diagnostic (clang-diagnostic-*, such as an unknown argument or a missing header), fails its job. The job's line is followed by clang-tidy's output (ENGINE-006), and the build's error names the job's task instance, the source and the number of diagnostics. A job with no diagnostic succeeds. The rule declares no option that turns diagnostics into warnings, and Jolt applies no fix: the workspace is never changed (SANDBOX-001).",
+    "A successful job is stored in the cache (CACHE-001), so a later build with the same inputs hits it and doesn't run clang-tidy; a failed job isn't stored, so it runs again in every build until its diagnostics are gone. The task exports the jobs' artifacts as its named artifact tidy, one empty file per checked source, named by the source's path relative to its workspace root with .tidy appended (src/parser.cpp.tidy), so that requesting the task needs its jobs (ENGINE-004) and a clean result is cached and placed like any artifact.",
+    "A job's fingerprint (IDENT-001) covers its source, the headers it reads (found as for a compile, IDENT-002), its candidates, the .clang-tidy files of rule 4, its arguments, the values of its params, the toolchain's identity and clang-tidy's identity: the hash of its executable, or in a build with a Nix environment (DIST-005) or an image root (SANDBOX-008) its store path's name and the path within it, as DSL-015 rule 8 identifies a host program. Editing a .clang-tidy file, changing cxx.checks or replacing clang-tidy runs the jobs again; jolt build --force runs them regardless (ENGINE-007). clang-tidy isn't part of the toolchain's identity, so a change of clang-tidy doesn't change the fingerprint of any compile.",
+    "clang-tidy comes from the configuration's toolchain only, never from a param or a host program: for a toolchain whose definition sets clang_tidy (DSL-023), that path; for a toolchain from a task (DSL-016), the clang_tidy field of its export toolchain; otherwise the clang-tidy in the directory of the toolchain's C driver, and failing that the clang-tidy found on PATH as the C driver is found on it (inside the shell of DIST-005, inside the image root of SANDBOX-008). A toolchain for which none is found makes a task that uses rule.cxx.tidy an evaluation error naming the task, the toolchain and the places looked in, and saying that a toolchain definition sets clang_tidy and a toolchain task exports it.",
+    "Each of these is an evaluation error naming the task and its location: rule.cxx.tidy in a configuration whose toolchain is msvc, also naming the toolchain; cxx.modules = true in a task that uses rule.cxx.tidy (CXX-006), as clang-tidy can't read the module interfaces that the toolchain's compiles produce.",
+    "A cxx.tidy job reads only its inputs and writes only its output directory, in its sandbox (SANDBOX-001). It doesn't wait for the task's compiles and doesn't read their objects; it waits for the jobs that produce what it reads, such as the jobs of a dependency that generate its headers, and for a toolchain task's jobs.",
+    "In a distributed build (DIST-001), a cxx.tidy job that uses a machine toolchain runs on a worker the scheduler places it on as any job of that toolchain (DIST-002), and the worker looks up its toolchain's clang-tidy itself, in the order of rule 9. A worker that finds none fails the job with an error naming the worker, the toolchain and the places looked in; a worker whose clang-tidy has another identity than the one in the job's fingerprint (rule 8) fails the job with an error naming the worker and both identities, so that no result is stored under a fingerprint that doesn't describe it. A toolchain from a task carries its clang-tidy in its toolchain artifact (DSL-016 rule 12), which the worker stages."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "CXX-010-S01",
+    "CXX-010-S02",
+    "CXX-010-S03",
+    "CXX-010-S04",
+    "CXX-010-S05",
+    "CXX-010-S06",
+    "CXX-010-S07",
+    "CXX-010-S08",
+    "CXX-010-S09",
+    "CXX-010-S10",
+    "CXX-010-S11",
+    "CXX-010-S12",
+    "CXX-010-S13",
+    "CXX-010-S14",
+    "CXX-010-S15"
+  ],
+  "contracts": [
+    "contracts/scheduler.proto"
+  ],
+  "decisions": [],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ],
+    "notes": "The acceptance tests need a clang-tidy: in shell.nix, beside the clang that the clang toolchain tests use, or on PATH for a gcc configuration. Amends DSL-023 (rules 2 and 5: the setting clang_tidy) and DSL-016 (rules 1 and 12: the optional export field clang_tidy, carried to workers in TaskToolchain.clang_tidy). Applying clang-tidy's fixes to the workspace is out of scope (user's decision 2026-12-14). The language server (IDE-001) and the documentation of the builtin rules follow."
+  },
+  "open_questions": []
+}

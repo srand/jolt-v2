@@ -3,7 +3,7 @@
 // on a cluster set up with jolt cluster init, enrollment and what is
 // connected (Cluster, DIST-008).
 //
-// requirements: [CMAKE-002, DOCKER-004, DOCKER-006, CXX-001, DIST-001, DIST-002, DIST-003, DIST-004, DIST-005, DIST-008, DSL-015, DSL-016, DSL-018, DSL-023, ENGINE-003, ENGINE-004, ENGINE-006, ENGINE-007, GO-001, IDENT-002, PERL-001, PKGCONFIG-002, PYTHON-001, RUST-001, SANDBOX-004, SANDBOX-005, SANDBOX-006, SANDBOX-007, SANDBOX-008, SANDBOX-009, SEC-001, ZIG-001]
+// requirements: [CMAKE-002, DOCKER-004, DOCKER-006, CXX-001, CXX-010, DIST-001, DIST-002, DIST-003, DIST-004, DIST-005, DIST-008, DSL-015, DSL-016, DSL-018, DSL-023, ENGINE-003, ENGINE-004, ENGINE-006, ENGINE-007, GO-001, IDENT-002, PERL-001, PKGCONFIG-002, PYTHON-001, RUST-001, SANDBOX-004, SANDBOX-005, SANDBOX-006, SANDBOX-007, SANDBOX-008, SANDBOX-009, SEC-001, ZIG-001]
 // invariants:   [CACHE-INV-002, CACHE-INV-004, IDENT-INV-001, SEC-INV-001]
 //
 // The build's Nix environment (DIST-005): a client that runs in a Nix shell
@@ -1203,6 +1203,7 @@ message TaskToolchain {
   Value lib = 10;
   repeated Value incpaths = 11;
   repeated Value libpaths = 12;
+  optional Value clang_tidy = 13;  // gcc and clang: the clang-tidy of rule.cxx.tidy (CXX-010)
 }
 
 message ExportedEnv {
