@@ -174,6 +174,11 @@ First release:
     by Jolt; and manifests validated offline against the Kubernetes API
     schemas of a version and CRDs (K8S-001 to K8S-006). Applying manifests
     to a cluster stays a deploy task (later releases).
+38. Jolt's cluster on Kubernetes: one container image of Jolt that runs the
+    scheduler, the shared cache or a worker by its command (DIST-009), and a
+    Helm chart that deploys both servers and a worker on every Linux node,
+    with tokens and certificates from Secrets or cert-manager, both
+    pushed at a release to ghcr.io/srand (DIST-010).
 
 ## Out of scope
 

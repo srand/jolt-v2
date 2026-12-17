@@ -69,8 +69,8 @@ Feature: Run the shared cache server from one configuration file, in a container
     And the log doesn't contain "jolt_EXAMPLEexampleEXAMPLEexampleEXAMPLEexampleE"
 
   @CACHE-003-S10
-  Scenario: The container image runs the server as a non-root user
-    Given the image is started with "/etc/jolt" and a volume at "/var/lib/jolt/cache" mounted
+  Scenario: Jolt's container image runs the server as a non-root user
+    Given Jolt's container image (DIST-009) is started with the arguments "cache serve", the health command "jolt cache check", and "/etc/jolt" and a volume at "/var/lib/jolt/cache" mounted
     When the container is ready
     Then "jolt cache serve" runs as a user other than root
     And the container's health check reports healthy

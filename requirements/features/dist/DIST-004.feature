@@ -83,9 +83,9 @@ Feature: Run, configure, restart and observe the scheduler server
 
   @DIST-004-S11
   Scenario: The scheduler runs as a container with only its mounted files
-    Given the scheduler's container image for linux/amd64
+    Given Jolt's container image for linux/amd64 (DIST-009)
     And the configuration file, the certificate and key, and the directory of the token store file are mounted into it
-    When the container starts
+    When a container of it starts with the arguments "scheduler"
     Then the scheduler logs that it is ready
     And after the container is replaced by a new one with the same mounts, the same tokens are accepted
 

@@ -103,3 +103,22 @@ Feature: Authenticate every client and worker with a token over verified TLS
     When the developer machine "laptop" joins with the developer join string (DIST-008)
     Then both the scheduler and the shared cache accept the token "laptop" received
     And "jolt token list --config /srv/jolt/scheduler.conf" and "jolt token list --config /srv/jolt/cache.conf" each list it as t-6, role developer, machine "laptop"
+
+  @SEC-001-S14
+  Scenario Outline: jolt token import --if-absent accepts a token the store already holds, without changing it
+    Given the scheduler's token store holds the token in "/etc/jolt/import/token" as t-4 with role worker, <state>
+    When the operator runs "jolt token --config /etc/jolt/scheduler.conf import --role worker --if-absent --file /etc/jolt/import/token"
+    Then it exits with code 0 and prints <output>
+    And the store still holds t-4 <state>, and no other token was added
+
+    Examples:
+      | state       | output                                     |
+      | not revoked | the id t-4                                 |
+      | revoked     | a warning that t-4 is revoked and stays so |
+
+  @SEC-001-S15
+  Scenario: jolt token import --if-absent fails for a token the store holds with another role
+    Given the scheduler's token store holds the token in "/etc/jolt/import/token" as t-4 with role developer
+    When the operator runs "jolt token --config /etc/jolt/scheduler.conf import --role ci --if-absent --file /etc/jolt/import/token"
+    Then it exits with a non-zero code and an error naming t-4 and the roles developer and ci
+    And the store still holds t-4 with role developer

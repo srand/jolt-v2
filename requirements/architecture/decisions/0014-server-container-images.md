@@ -1,6 +1,6 @@
 # ADR-0014: Assemble the server container images with legacy Jolt from the static jolt binary
 
-- **Status:** accepted
+- **Status:** superseded by ADR-0024
 - **Date:** 2026-11-28
 - **Requirements:** DIST-004, CACHE-003
 

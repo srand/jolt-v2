@@ -19,7 +19,7 @@
     "The server rereads the token store when the file changes, so that jolt token create, import and revoke (SEC-001) take effect on a running server without a restart.",
     "When asked to stop (SIGTERM or SIGINT), the server stops accepting connections and new calls, lets calls in progress finish for up to 30 s, and exits with code 0. Uploads that weren't published by then are discarded and never become visible. A second request to stop exits at once with code 1, with the same guarantee.",
     "After a restart with the same storage directory, every published artifact, include record and unexpired hold is still there.",
-    "The server is distributed as an OCI container image for linux/amd64 and linux/arm64 (principles.md) that runs jolt cache serve as a non-root user, reads its configuration from /etc/jolt/cache.conf, keeps its storage on a volume at /var/lib/jolt/cache, exposes port 9090, and runs jolt cache check as its health check. Operators manage tokens inside it with jolt token (SEC-001), for example through docker exec."
+    "The server runs from Jolt's container image (DIST-009), linux/amd64 and linux/arm64, started with the arguments cache serve, as the image's non-root user, reading its configuration from /etc/jolt/cache.conf, with its storage on a volume mounted at /var/lib/jolt/cache and port 9090. Its health check is jolt cache check, which the image doesn't declare, as the image also runs the scheduler and workers: a container runtime runs it when it is given, for example with docker run --health-cmd 'jolt cache check', and on Kubernetes Jolt's Helm chart runs it as the server's probes (DIST-010). Operators manage tokens inside the container with jolt token (SEC-001), for example through docker exec."
   ],
   "invariants": [
     "SEC-INV-001",
@@ -45,7 +45,8 @@
   "decisions": [
     "ADR-0010",
     "ADR-0011",
-    "ADR-0013"
+    "ADR-0013",
+    "ADR-0024"
   ],
   "verification": {
     "required": [

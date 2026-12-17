@@ -1,0 +1,39 @@
+{
+  "id": "DIST-009",
+  "title": "Ship one container image of Jolt that runs the scheduler, the shared cache or a worker by its command",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "Cluster operators run the scheduler, the shared cache and workers from one image, so that a release has one image to pin by digest, scan and mirror, and a worker image with toolchains is built on top of the same image.",
+  "preconditions": [],
+  "rules": [
+    "Jolt is shipped as one OCI image, an image index (DOCKER-006) for linux/amd64 and linux/arm64 (principles.md), each built from the static jolt binary of that platform (ADR-0016). Until go++ supports arm64 (ADR-0003), the index holds linux/amd64 only.",
+    "Each platform's image holds only: the jolt binary at /usr/bin/jolt, mode 0755; a bundle of trusted root certificates in PEM at /etc/ssl/certs/ca-certificates.crt, which Jolt reads as the OS's trusted root certificates (SEC-001 rule 3); and the directories /etc/jolt and /var/lib/jolt, owned by user and group 65532 with mode 0755. No shell, package manager or other program is in it.",
+    "The image's configuration: entrypoint [\"/usr/bin/jolt\"] and no command, so that the arguments a container is started with are jolt's arguments (jolt scheduler, jolt cache serve, jolt worker, jolt token); user 65532:65532; working directory /; environment PATH=/usr/bin; exposed ports 9090/tcp (the shared cache, CACHE-003) and 9091/tcp (the scheduler, DIST-004). It declares no volume and no health check, since both depend on the command: the scheduler's and the shared cache's are given by DIST-004, CACHE-003 and DIST-010.",
+    "The image carries the labels org.opencontainers.image.version (Jolt's version), org.opencontainers.image.source (the repository's url), org.opencontainers.image.revision (the commit it was built from) and org.opencontainers.image.licenses (GPL-3.0-or-later, ADR-0013).",
+    "The image is built by the new Jolt (ADR-0024): a task of jolt.build builds it with rule.oci.build (DOCKER-001) from jolt.cli's binary, so that no container runtime is needed to build it. Building it twice from the same commit gives the same image digest (ADR-0018).",
+    "A worker image with toolchains is any image that holds the jolt binary at /usr/bin/jolt; it is built by the operator, for example FROM a distribution image with COPY --from of /usr/bin/jolt and the certificate bundle from this image, or FROM this image with the toolchains copied in. DIST-010 runs workers from such an image.",
+    "At a release, a task of jolt.build pushes the image index with rule.oci.push (DOCKER-003), with the credentials of DOCKER-003 rule 5, to ghcr.io/srand/jolt under the tag of Jolt's version, such as ghcr.io/srand/jolt:1.2.0. No other tag is written: there is no latest tag, so that a reference names one release."
+  ],
+  "invariants": [],
+  "scenarios": [
+    "DIST-009-S01",
+    "DIST-009-S02",
+    "DIST-009-S03",
+    "DIST-009-S04"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0013",
+    "ADR-0016",
+    "ADR-0018",
+    "ADR-0024"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "integration"
+    ]
+  },
+  "open_questions": []
+}

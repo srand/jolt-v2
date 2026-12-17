@@ -13,8 +13,8 @@
   | --- | --- | --- |
   | Client | Linux, macOS, Windows | amd64, arm64 |
   | Worker | Linux, macOS, Windows | amd64, arm64 |
-  | Scheduler | Linux, run as a container or with `jolt cluster serve` (DIST-008) | amd64, arm64 |
-  | Shared cache | Linux, run as a container or with `jolt cluster serve` (DIST-008) | amd64, arm64 |
+  | Scheduler | Linux, run as Jolt's container (DIST-009), with Jolt's Helm chart (DIST-010) or with `jolt cluster serve` (DIST-008) | amd64, arm64 |
+  | Shared cache | Linux, run as Jolt's container (DIST-009), with Jolt's Helm chart (DIST-010) or with `jolt cluster serve` (DIST-008) | amd64, arm64 |
 
   A worker must run on the OS of the toolchain a job needs (for example msvc
   jobs on Windows).
