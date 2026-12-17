@@ -56,3 +56,18 @@ Feature: Build a runnable C/C++ executable with rule.cxx.executable
     Given the task "jolt.cli" uses rule.cxx.executable and sets name = "jolt"
     When the user runs "jolt build jolt.cli@linux-amd64-gcc"
     Then the bin artifact of "jolt.cli" holds the executable "jolt", which is its program
+
+  @CXX-003-S07
+  Scenario: On Linux the dependencies' archives and libs are linked in a link group
+    Given the task "app" sets cxx.ldflags = ["-Wl,--gc-sections"]
+    When the user runs "jolt build app@linux-amd64-gcc"
+    Then the link of "app" uses "main.cpp.o", then "-Wl,--start-group", "libutil.a", "libbase.a", "-lpthread" and "-Wl,--end-group", then "-Wl,--gc-sections", in that order
+
+  @CXX-003-S08
+  Scenario: Archives that need each other link on Linux
+    Given "util" has the sources "init.cpp", which defines util_init(), and "use.cpp", which calls base_init()
+    And "base" has the source "base.cpp", which defines base_init() and calls util_init()
+    And "main.cpp" of "app" calls a function of "use.cpp" and nothing else of "util" or "base"
+    When the user runs "jolt build app@linux-amd64-gcc"
+    Then the link of "app" succeeds
+    And ".jolt/out/linux-amd64-gcc/app/bin/app" runs

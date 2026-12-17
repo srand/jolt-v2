@@ -4,7 +4,7 @@
   "type": "functional",
   "priority": "medium",
   "status": "approved",
-  "intent": "Developers can define build variants such as debug and release as configurations that set rule params for every task, for example cxx.optimize and cxx.debug_info, without each task naming the variant, while a task can still override what it needs.",
+  "intent": "Developers can define build variants such as debug and release as configurations that set rule params for every task, for example cxx.optimize and cxx.debug_info, without each task naming the variant, while a task can still override what it needs, except the values of a final preset, such as ABI flags, which every task of the configuration keeps.",
   "preconditions": [
     "The workspace contains a jolt.workspace file at its root.",
     "The presets a configuration names are defined in jolt.build files of the workspace (DSL-020)."
@@ -13,13 +13,14 @@
     "A config block (DSL-005) may contain use preset.<name> lines, any number, among its attributes. They aren't attributes: they don't define config.<name>, and recipes and rules can't read them as configuration attributes.",
     "<name> names a preset defined in a jolt.build file of the workspace whose jolt.workspace holds the config block (DSL-020). A preset that doesn't exist is an evaluation error naming it, the configuration and the file and line of the use line.",
     "Every task instance built in the configuration gets the values of its presets, those of the workspace's own tasks and of the tasks of included workspaces (DSL-022) alike. The presets apply in the order of the config block's use preset lines, each with the presets it uses first (DSL-020 rule 6).",
-    "A configuration's preset values apply to a task as if written before everything else the task gets: before the values it inherits from a base task (DSL-019), the presets of its own use preset lines and its own assignments. So in each of these, name = value replaces a configuration's value and name += [...] appends to it. Values inside a task's use rule.<name> { ... } blocks (DSL-008) apply as they do without the configuration.",
+    "A configuration's preset values apply to a task as if written before everything else the task gets: before the values it inherits from a base task (DSL-019), the presets of its own use preset lines and its own assignments. So in each of these, name = value replaces a configuration's value and name += [...] appends to it, except a value of a final preset (rule 11). Values inside a task's use rule.<name> { ... } blocks (DSL-008) apply as they do without the configuration.",
     "A value at an address that no rule used by the task declares is ignored for that task, as a preset's value is (DSL-020 rule 8). A value at an address that no rule declares at all, of the builtin rules and those of the workspace's and its included workspaces' rules directories (DSL-011, DSL-022), and that no use block of a task of the build reads (DSL-008 rule 11, DSL-020 rule 8), is an evaluation error naming the address, the preset's file and line and the configuration.",
     "The execution platform <name>.exec of a configuration (DSL-005 rule 5) doesn't get the configuration's presets. Its exec block may contain use preset.<name> lines of its own, which apply to the task instances built in <name>.exec as this requirement describes.",
     "Preset values reach fingerprints only through the rules that read them, like a task's own values (IDENT-INV-001); they aren't configuration attributes (DSL-006). A job whose rules don't read a value has the same fingerprint in configurations that differ only in that value, and shares its cache entries between them.",
     "Values keep the file they were written in: a relative path in a preset stays relative to the preset's recipe directory (DSL-002, DSL-020 rule 9).",
     "The use preset lines of every config block and exec block of jolt.workspace are checked once the build's recipes are discovered, whether or not the build uses that configuration: a preset that doesn't exist (rule 2) and an address no rule declares and no use block reads (rule 5) fail the build, as an unknown toolchain does (DSL-005 rule 3).",
-    "When <name>.exec has the configuration's own OS and architecture and the config block or its exec block has use preset lines, <name>.exec is a configuration of its own, so its task instances get only the exec block's presets; a toolchain the configuration takes from a task is, in <name>.exec, the builtin toolchain of its kind, as for any execution platform."
+    "When <name>.exec has the configuration's own OS and architecture and the config block or its exec block has use preset lines, <name>.exec is a configuration of its own, so its task instances get only the exec block's presets; a toolchain the configuration takes from a task is, in <name>.exec, the builtin toolchain of its kind, as for any execution platform.",
+    "A config block or exec block may also contain use final preset.<name> lines, among its use preset lines, which apply the preset as a final preset (DSL-020 rules 12 to 15) to every task instance built in the configuration, or in <name>.exec for an exec block. Its = values apply where rule 4 puts the configuration's presets, in the order of the block's use lines, and nothing applied to the task after them may set with = an address they set: not a later preset of the configuration, the task's base (DSL-019), its presets, its own assignments and file blocks, or its overrides (DSL-028). Each such = is the error of DSL-020 rule 13, naming the address, the preset's file and line, the file and line of the use final preset line in jolt.workspace, the file and line of the other assignment, and the configuration. Its += values are appended after everything else the task gives the address (DSL-020 rule 14), so a task's = doesn't drop them. Rules 2, 5, 9 and 10 apply to use final preset lines as to use preset lines. DSL-020 rules 16 and 17 apply too: a use block of the task can't set with = or keep out with inherit a param whose address the final preset sets, and a use preset line of the same preset in the task, its base, its presets or an override changes nothing. This holds for the tasks of included workspaces (DSL-022) too: one whose own body sets with = an address the final preset sets with = fails every build in the configuration, and an override can't change that, since it applies after the final preset."
   ],
   "invariants": [
     "IDENT-INV-001"
@@ -34,7 +35,11 @@
     "DSL-027-S07",
     "DSL-027-S08",
     "DSL-027-S09",
-    "DSL-027-S10"
+    "DSL-027-S10",
+    "DSL-027-S11",
+    "DSL-027-S12",
+    "DSL-027-S13",
+    "DSL-027-S14"
   ],
   "contracts": [],
   "decisions": [

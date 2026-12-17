@@ -9,7 +9,7 @@
     "The workspace contains a jolt.workspace file at its root."
   ],
   "rules": [
-    "jolt list prints the name of every task in the workspace, one per line, sorted by name in byte order: those defined with task blocks, those components generate (DSL-010), and those that inherit from another task (DSL-019).",
+    "jolt list prints the name of every task in the workspace, one per line, sorted by name in byte order: those defined with task blocks, those components generate (DSL-010), and those that inherit from another task (DSL-019). It doesn't print abstract tasks (DSL-019), which can't be built.",
     "It reads and parses every recipe as jolt build does (ENGINE-001), but never instantiates a task, runs a job, or changes .jolt or the local cache.",
     "A syntax error, or two definitions of one task name, are reported as jolt build reports them, with exit code 1, and no names are printed."
   ],
@@ -17,7 +17,8 @@
   "scenarios": [
     "ENGINE-011-S01",
     "ENGINE-011-S02",
-    "ENGINE-011-S03"
+    "ENGINE-011-S03",
+    "ENGINE-011-S04"
   ],
   "contracts": [],
   "decisions": [

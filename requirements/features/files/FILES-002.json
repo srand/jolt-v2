@@ -1,0 +1,54 @@
+{
+  "id": "FILES-002",
+  "title": "Pack a directory into a deterministic tar, tar.gz, tar.zst or zip archive with rule.archive",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "Recipe authors package a release, an SDK or any assembled tree as one archive file that other tasks, images and downloads use, without a job that runs tar or zip, and get the same bytes, and so the same digest, from every machine that builds it.",
+  "preconditions": [
+    "A task uses rule.archive (DSL-008)."
+  ],
+  "rules": [
+    "rule.archive is a builtin rule shipped with Jolt, in the family archive (DSL-008). It declares its params by their short names, so that a task sets each one in task scope as archive.<name> (archive.format) or in a use rule.archive { ... } block: dir (path, no default), the directory to pack, which is a workspace directory, a directory of a direct dependency's artifact read as <task>.<artifact>.<field> (DSL-009), or a directory a job of the same task produces, read as the result of an earlier use line (DSL-008 rule 36), typically t.dir of t = use rule.tree (FILES-001); format (string in [\"tar\", \"tar.gz\", \"tar.zst\", \"zip\"], default \"tar.gz\"); and name (string, default the task's name), the archive's file name without its extension. The rule packs dir with one job of the primitive job kind archive (DSL-008), which waits for the job that produces a dir of the last two kinds.",
+    "The archive job writes the file <name>.<format> at the top of its output directory, such as app.release.tar.gz. A tar archive is uncompressed; tar.gz is a tar archive compressed with gzip, and tar.zst one compressed with zstd, each at a fixed compression level that is the same on every machine; zip is a zip archive. Jolt writes these formats itself with go++ (ADR-0003), without a host program.",
+    "The archive holds, with paths relative to dir, / as separator and no leading ./: an entry for every file, every symbolic link and every directory below dir, empty directories included (CACHE-004, CACHE-005), and nothing else; dir itself has no entry. For a workspace dir, the files are those glob(\"<dir>/**\") returns (DSL-003), except the output directory .jolt, with the directories that hold them. Directory entries end with /. Entries are ordered by path in UTF-8 byte order, so that each directory precedes everything below it.",
+    "Every entry has fixed metadata, whatever the files had on the machine that packs them: modification time 0 (1970-01-01T00:00:00Z) in a tar archive, and 1980-01-01 00:00:00, the earliest time a zip entry holds, in a zip archive; no access or change time and no extended attributes; owner and group 0, with empty owner and group names; mode 0755 for a directory and for an executable file (IDENT-001 rule 5), 0644 for any other file, and 0777 for a symbolic link, which keeps its target string (CACHE-004), also on Windows, where the link is placed as a copy (CACHE-004 rule 6). A tar archive is in the POSIX ustar format, with a PAX extended header only for an entry whose path or link target ustar can't hold. A zip archive stores files with deflate and directories and links uncompressed, each with its Unix mode in the entry's external attributes, a link's target as its content, and no extra fields. The gzip header holds no file name, comment or modification time.",
+    "So the same tree gives a byte-identical archive on every machine and OS, in every Jolt release with the same fingerprint format version (IDENT-001 rule 14), whatever the workspace's path and the files' timestamps, owners and permissions other than the executable flag.",
+    "The archive job publishes the named artifact dist (DSL-009) with the field file, the archive. dist is not transitive: only tasks that require the task directly see it, as <task>.dist.file, and a rule reads it as deps.dist.file. The rule also provides (DSL-008) file, the path of the archive, for the later use lines of the same task; without an assigned result it is provided into the family as archive.file.",
+    "Jolt itself performs the archive job, without running a command, as for oci.build (DOCKER-001). It takes 1 CPU of the CPU limit, as a job that executes commands with cpus 1 does (ENGINE-005), runs where the task's executing jobs run (ENGINE-005, DIST-001), needs no toolchain, and is shown and logged like any job (ENGINE-006), for example \"succeeded app.release archive app.release.tar.gz (1.4 s)\".",
+    "The fingerprint of an archive job covers its fingerprint format version, its job kind, format and name, and dir, identified as a directory source of rule.tree is (FILES-001 rule 9): for a workspace directory, the path relative to dir, content and executable flag of every file below it, and for a directory of a dependency's artifact or a job's output, the fingerprint of the job that produces it and the directory's path within that job's output. It doesn't cover the configuration's attributes (IDENT-INV-001). Changing a file's timestamps or owner doesn't pack the archive again.",
+    "Each of these is an evaluation error naming the task, the param and the location of the assignment: no value for dir (DSL-004); a workspace dir that doesn't exist, isn't a directory, lies outside the workspace or below the output directory .jolt; a format not in the list above, as for any param typed with a list of values; a name that is empty, is . or .., or contains / or \\. A dir of a dependency's artifact or a job's output that isn't a directory when the job runs fails the job with an error naming the job and the path, and the job publishes nothing (CACHE-INV-002).",
+    "An archive that rule.archive packs unpacks, with rule.http.get and extract = true (DOWNLOAD-001) or with tar or unzip, into the tree it was packed from: the same paths, contents, executable flags, symbolic links and empty directories."
+  ],
+  "invariants": [
+    "IDENT-INV-001",
+    "CACHE-INV-001",
+    "CACHE-INV-002"
+  ],
+  "scenarios": [
+    "FILES-002-S01",
+    "FILES-002-S02",
+    "FILES-002-S03",
+    "FILES-002-S04",
+    "FILES-002-S05",
+    "FILES-002-S06",
+    "FILES-002-S07",
+    "FILES-002-S08",
+    "FILES-002-S09"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0003",
+    "ADR-0004",
+    "ADR-0007"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "integration"
+    ],
+    "notes": "The byte-identity scenario packs the same tree in two workspaces at different paths, with different file timestamps and umasks. The artifact is named dist, not archive, which is the named artifact of static libraries that C/C++ links read (DSL-009, CXX-002)."
+  },
+  "open_questions": []
+}

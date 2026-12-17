@@ -14,7 +14,7 @@
     "Each build with --force draws one new random taint, a 128-bit value. The fingerprint of every job of a forced task instance includes the taint (IDENT-INV-001), so none of them hits an artifact cached by any other build.",
     "Jobs that read the output of a forced job get a different fingerprint through it, as for any changed dependency (IDENT-001); other jobs keep their fingerprints and are looked up as usual.",
     "For a forced compile job, the taint is part of its base fingerprint (IDENT-002), so no earlier include record applies.",
-    "The artifacts of forced jobs are stored in the local cache and placed in .jolt/out as usual. Without --remote they are never published to the shared cache (CACHE-002), whatever the client's permissions. With --remote, the workers that run forced jobs publish their artifacts to the shared cache like any other (DIST-001), under fingerprints that include the build's taint, so no other build matches them.",
+    "The artifacts of forced jobs are stored in the local cache and placed in .jolt/out as usual. Without --remote they are never published to the shared cache (CACHE-002), whatever the client's permissions. With --remote, the workers that run forced jobs, and the client for the forced jobs the scheduler assigns to it when its token may write to the shared cache, publish their artifacts to the shared cache like any other (DIST-001), under fingerprints that include the build's taint, so no other build matches them.",
     "A build without --force computes every fingerprint without a taint, so it never hits an artifact of a forced job."
   ],
   "invariants": [

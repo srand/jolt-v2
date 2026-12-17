@@ -175,6 +175,52 @@ that names another configuration for it, is an error naming the task and
 both configurations. A task has at most one `use config` line, and a
 component, class or preset can't have one.
 
+### Which configuration a task instance is built in
+
+Jolt decides it by the first of these that applies:
+
+1. the task's own `use config.<name>`;
+2. the `@<config>` of the request, `requires` entry or
+   [tool](../rules/tools-and-hosts.md#tools) that names the task; `@exec`
+   is the execution platform of the configuration of the task whose entry
+   or tool it is;
+3. for a dependency or a tool, the configuration of the task that requires
+   it or whose rule uses it;
+4. for a request without `@`, `default_config` in `jolt.workspace`, or the
+   builtin configuration `host` without one.
+
+So a configuration passes down through every level of `requires`. With
+`jolt build image@linux-amd64-gcc`, where `image` requires
+`firmware@cortex-m4-gcc` and `firmware` requires `hal`, `hal` is built in
+`cortex-m4-gcc`: it follows `firmware`, not the request.
+
+`@exec` names the configuration `<name>.exec`, the execution platform of
+the configuration `<name>`. When the configuration runs its jobs on its own
+OS and architecture (it has no `exec` block of another platform) and
+neither its config block nor its `exec` block applies
+[presets](../guide/configurations.md#build-variants-presets-for-a-configuration),
+`<name>.exec` is `<name>` itself: in `linux-amd64-gcc`, `codegen@exec`
+and `codegen` are one task instance, built once.
+
+When the execution platform is another OS or architecture, as for
+`cortex-m4-gcc` with its `exec` block for `linux`/`amd64`,
+`cortex-m4-gcc.exec` is a build for that machine: it has the `exec`
+block's `os` and `arch` and its presets, the same `toolchain`, as the
+builtin toolchain of each kind (a named toolchain's version, drivers and
+task don't carry over), and none of the configuration's other attributes.
+`sysroot`, `root` and attributes of your own, such as `board`, describe the
+target, so a tool built `@exec` that reads `config.board` fails with an
+error naming `board` and `cortex-m4-gcc.exec`.
+
+`@exec` belongs in a `requires` entry or a tool, where there is a
+requiring task whose execution platform it names. A request can't name an
+execution platform: `jolt build codegen@exec` and
+`jolt build codegen@cortex-m4-gcc.exec` are errors that say so.
+
+`host` names the builtin configuration wherever a configuration is named,
+as in `default_config = host`, `lib@host` or `use config.host`, and a
+`config host` block is an error.
+
 Requiring a task that doesn't exist is an error naming the task and the
 location of the entry. A task instance that requires itself, directly or
 through others, is an error naming every task instance in the cycle.

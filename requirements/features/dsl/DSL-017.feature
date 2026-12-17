@@ -124,3 +124,45 @@ Feature: Keep every recipe in one canonical format, enforced by the build
     Then the error names "app/jolt.build" and line 2
     And "app/jolt.build" is unchanged
     And the command exits with exit code 1
+
+  @DSL-017-S09
+  Scenario: jolt fmt writes abstract tasks, final presets and let lines with single spaces
+    Given "app/jolt.build" contains:
+      """
+      abstract   task app.common:app.base {
+        use  final   preset.abi
+        let   v="1"
+        cxx.defines=["V=${v}"]
+      }
+      """
+    When the user runs "jolt fmt app/jolt.build"
+    Then "app/jolt.build" contains:
+      """
+      abstract task app.common : app.base {
+        use final preset.abi
+        let v = "1"
+        cxx.defines = ["V=${v}"]
+      }
+      """
+
+  @DSL-017-S10
+  Scenario: jolt fmt rewrites the old keyword provides to provide
+    Given line 11 of "build/rules/pb.rules" is "  provides sources += outputs(\".pb.cc\")"
+    When the user runs "jolt fmt build/rules/pb.rules"
+    Then line 11 of "build/rules/pb.rules" is "  provide sources += outputs(\".pb.cc\")"
+    And no other line of the file changes
+
+  @DSL-017-S11
+  Scenario: A rules file with the old keyword provides fails the build until it is formatted
+    Given line 11 of "build/rules/pb.rules" is "  provides sources += outputs(\".pb.cc\")"
+    When the user runs "jolt build app"
+    Then the build fails
+    And the error names "build/rules/pb.rules", line 11 and says to run "jolt fmt"
+
+  @DSL-017-S12
+  Scenario: A remote include that isn't in canonical format still builds
+    Given jolt.workspace includes a remote workspace by url and sha256 (DSL-024), whose "rules/pb.rules" has the line "  provides sources += outputs(\".pb.cc\")"
+    And the task "api" of the workspace uses rule.pb of that include
+    When the user runs "jolt build api"
+    Then the build doesn't fail for the format of "rules/pb.rules"
+    And rule.pb provides sources as with provide

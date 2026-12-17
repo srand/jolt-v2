@@ -62,7 +62,7 @@ Feature: Set values for specific source files
 
   @DSL-012-S07
   Scenario: Generated files received through a result can be matched
-    Given the task "api" has msgs = use rule.pb { protos = ["proto/a.proto"] }, where rule.pb provides sources += outputs(".pb.cc")
+    Given the task "api" has msgs = use rule.pb { protos = ["proto/a.proto"] }, where rule.pb has the line provide sources += outputs(".pb.cc")
     And then has use rule.cxx.library { sources = msgs.sources }
     And "api/jolt.build" contains file "*.pb.cc" { cxx.flags += ["-Wno-unused"] }
     When the task "api" is evaluated

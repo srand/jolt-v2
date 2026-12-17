@@ -9,7 +9,7 @@
     "A build has started (ENGINE-001)."
   ],
   "rules": [
-    "A job that executes commands is named in output by its task instance (ENGINE-002), its job kind (DSL-014) and its first declared output, for example lib:debug=false@linux-amd64-gcc cxx.compile a.o.",
+    "A job that executes commands is named in output by its task instance (ENGINE-002), its job kind (DSL-014) and its first declared output, for example lib@linux-amd64-gcc cxx.compile a.o, or lib:debug=true@linux-amd64-gcc cxx.compile a.o for an instance that binds debug, whose default is false, to true: the task instance shows only the parameters bound to a value other than their default (ENGINE-002 rule 14), wherever a job is named, in its line, the status line and jolt.log.",
     "When a job that executes commands finishes, the client prints one line with its final state, its name and how long it ran, for example \"succeeded lib@linux-amd64-gcc cxx.compile a.o (1.2 s)\". At the default level, jobs that only discover, parse, instantiate, look up or fetch get no line, unless they fail.",
     "Every jolt command accepts -v or --verbose, before or after the command's name, any number of times: once selects the verbose level, twice or more the debug level. Without it, the level is the default level. What a command other than jolt build adds at each level is up to that command.",
     "At the verbose level and above, jolt build also prints a line for each job that only discovers, parses, instantiates, looks up or fetches, when it finishes: its final state, its kind, its name and how long it ran, for example \"succeeded parse lib/jolt.build (0.0 s)\". A lookup's line ends its name with \": hit\" or \": miss\".",
@@ -28,7 +28,7 @@
     "In printed job output and in .jolt/log, the client replaces the real workspace directory of the machine that ran the job, and the fixed workspace path /jolt/ws (J:\\ws on Windows, CXX-001), with the real workspace root on the client's machine. The job's stored output keeps what the job printed.",
     "A cache hit prints nothing. The output of a job that executed is stored with its artifact, but it is not shown again when a later build hits that artifact.",
     "Every build that starts writes its logs to .jolt/log/<id>/, where <id> is the build's start time in UTC as YYYYMMDDTHHMMSSZ, followed by -2, -3 and so on if that directory already exists.",
-    "That directory holds jolt.log, with everything the client prints at the debug level, whatever the build's level, without the status line, and one file per job that executed in the build, at <config>/<task>/<kind>-<output>.log, with the path parts percent-encoded as in ENGINE-004, holding the job's complete stdout and stderr.",
+    "That directory holds jolt.log, with everything the client prints at the debug level, whatever the build's level, without the status line, and one file per job that executed in the build, at <config>/<task>/<kind>-<output>.log, where <task> names the task instance as the output directory does (ENGINE-004 rule 11), the task name followed by +<param>=<value> for each parameter bound to a value other than its default, so that lib and lib:debug=true have their own directories, with the path parts percent-encoded as in ENGINE-004, holding the job's complete stdout and stderr.",
     "The file .jolt/log/latest holds the <id> of the most recently started build.",
     "When a build starts, log directories other than the 10 most recent, counting the new one, are removed.",
     "The client's own work that isn't a job's command is reported as jobs of its own kinds, each with a line in the format of rule 4 (its final state, its kind, its name and how long it ran) printed when it ends: nix.prepare <the shell file, as jolt.workspace names it> for preparing the build's Nix environment (DIST-005); index <the workspace root, relative to the current directory, or . when it is the current directory> for indexing the workspace (DIST-001); toolchain.discover <configuration> for discovering a C/C++ toolchain, toolchain.discover <configuration> go for a go toolchain and toolchain.discover <configuration> rust for a rust toolchain (IDENT-001, IDENT-003), each with \" in <image digest>\" added for one in an image (SANDBOX-008); image.unpack <image digest> of <task> for unpacking an image (SANDBOX-008); stage <job> for staging a job, which places and checks its dependency artifacts (CACHE-001, SANDBOX-001); download <job> for downloading a job's artifact from the shared cache (ENGINE-004); and upload <job> for uploading one to it (CACHE-002). For example \"succeeded nix.prepare shell.nix (1.6 s)\" or \"succeeded stage app@linux-amd64-gcc cxx.link app (3.2 s)\". At the default level such a line is printed only when the work did more than check what it kept: nix.prepare when it ran nix-instantiate or nix-shell, toolchain.discover when it ran the toolchain's drivers, index when it hashed a file, image.unpack when it unpacked the image, download when it downloaded an artifact, upload when it uploaded one, and stage when it took 1 s or more. At the verbose level and above every such line is printed, and nix.prepare and toolchain.discover end their name with \": kept\" when they used a kept result, as a lookup's line ends with \": hit\" or \": miss\" (rule 4). Work that fails prints its line with the state failed at every level, followed by its error. No line ending with \"...\" is printed for any of this work.",
@@ -77,7 +77,9 @@
     "ENGINE-006-S35",
     "ENGINE-006-S36",
     "ENGINE-006-S37",
-    "ENGINE-006-S38"
+    "ENGINE-006-S38",
+    "ENGINE-006-S39",
+    "ENGINE-006-S40"
   ],
   "contracts": [
     "contracts/scheduler.proto"

@@ -87,3 +87,33 @@ Feature: Help developers write recipes in VS Code with a language server
     Given rule gen.pp provides sources and headers, and the task "t" has pp = use rule.gen.pp
     When the user hovers over "pp" in "pp.sources"
     Then the hover names rule.gen.pp and the fields "sources" and "headers"
+
+  @IDE-001-S15
+  Scenario: Locals are completed where an expression may stand
+    Given the task "lib" has the lines "  let version = \"1.2.3\"" and "  let gen: path = \"gen\"" before line 6
+    When the user types "  cxx.defines = [\"V=${v" on line 6 of "lib/jolt.build"
+    Then the completions include "version"
+
+  @IDE-001-S16
+  Scenario: Hover on a local shows its type and its let
+    Given line 4 of "lib/jolt.build" is "  let gen: path = \"gen\"", in the task "lib"
+    When the user hovers over "gen" in "${gen.name}" on line 6
+    Then the hover shows the type path and "lib/jolt.build" line 4
+
+  @IDE-001-S17
+  Scenario: Go to the definition of a local
+    Given line 4 of "lib/jolt.build" is "  let gen: path = \"gen\"", in the task "lib"
+    When the user goes to the definition of "gen" in "${gen.name}" on line 6
+    Then the editor shows "lib/jolt.build" at line 4
+
+  @IDE-001-S18
+  Scenario: Abstract tasks are completed as bases, not in requires
+    Given "fw/jolt.build" defines the abstract task "fw.base" and the task "fw : fw.base"
+    When the user types "  requires = [f" in the task "app"
+    Then the completions include "fw" and not "fw.base"
+
+  @IDE-001-S19
+  Scenario: Family addresses are completed in an export block
+    Given the task "net" uses rule.cxx.library, which declares sources and defines
+    When the user types "    defines += cxx." inside "export headers { ... }" in "net"
+    Then the completions include the addresses "cxx.sources" and "cxx.defines"

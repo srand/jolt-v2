@@ -294,8 +294,10 @@ worker, naming the job and the capability.
 ### for each
 
 `for each <x> in <list> { ... }` repeats its body for each element; each
-`job` block inside declares one job. One job per file means one cached
-result per file:
+`job` block inside declares one job. The list is evaluated once, before
+the first element, so the loop always ends (see
+[Loops are bounded](../language/expressions.md#loops-are-bounded)). One
+job per file means one cached result per file:
 
 ```jolt
 rule proto.cxx {
@@ -333,6 +335,15 @@ everywhere.
 
 Input paths, such as `p` above, and outputs of other jobs stay symbolic
 too: they become real paths on the machine that runs the job.
+
+A placeholder isn't a syntax of its own: `out`, `cpus`, `host.<name>`, a
+tool's name and `root` are names whose values are placeholders, and
+`${out}` is ordinary [string interpolation](../language/expressions.md#evaluation-time-and-job-time),
+evaluated with the recipe. That is why they exist only in rules (and
+`root` only in `export env`), why a string that holds one can't be used
+where evaluation needs its text, such as in `replace` or as a job's
+`outputs`, and why `\${HOME}` is the way to hand `${HOME}` to a shell
+unexpanded.
 
 ## outputs
 

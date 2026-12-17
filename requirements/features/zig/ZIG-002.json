@@ -1,0 +1,47 @@
+{
+  "id": "ZIG-002",
+  "title": "Run Zig tests with rule.zig.test and publish a JUnit report",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "Developers and CI pipelines run the tests of Zig sources with Jolt, as a cached job that runs on workers, with failed tests named in the build's error and a JUnit report like rule.googletest.run's.",
+  "preconditions": [
+    "A task uses rule.zig.test (DSL-008), and its configuration names a zig toolchain (DSL-005, DSL-023)."
+  ],
+  "rules": [
+    "rule.zig.test is a builtin rule shipped with Jolt, in the family zig (DSL-008). It declares root, optimize, args and cc, as rule.zig.executable does (ZIG-001), and filter (string, default \"\"), zig test's --test-filter, which isn't passed when it is empty. A task can forward filter from the command line as with rule.googletest.run (CXX-007 rule 5).",
+    "It declares one job of the primitive job kind zig.test, which runs zig test on root with -O, -target, the caches in its temp directory, cc and the declared inputs as a zig.build job of ZIG-001 has them, --test-filter <filter> if filter isn't empty, and then args, so that zig compiles the tests of root and the files it imports and runs them in the job's sandbox (SANDBOX-001).",
+    "The job writes a JUnit XML report <task>.xml with one test case for each test that the test binary runs, named as zig names it (such as main.test.parse empty input), passed, failed with zig's error name and stack trace as its message, or skipped (error.SkipZigTest). The task publishes it in its report artifact, like rule.googletest.run's (CXX-007 rule 6), and the rule provides (DSL-008) report, that file, for the later use lines of the same task.",
+    "A zig.test job whose zig test exits with a non-zero status fails; the build's error names the task instance and each failed test, and, if the tests didn't run because the compile failed, zig's output. The build failure policy applies (ENGINE-003). A failed run isn't stored in the cache.",
+    "rule.zig.test in a configuration whose os or arch differs from its execution platform's (DSL-005), or whose zig toolchain sets a target for another os or architecture, is an evaluation error naming the task and the configuration, and saying that Zig tests run only for the execution platform.",
+    "A task that uses rule.zig.test in a configuration whose toolchain names no zig is an evaluation error naming the task, the rule and the configuration (ZIG-001 rule 9).",
+    "The fingerprint of a zig.test job covers what a zig.build job's covers (ZIG-001 rule 10) and filter, so a run with unchanged inputs that succeeded is found in the cache and not run again (CACHE-001); jolt build --force runs it again regardless (ENGINE-007)."
+  ],
+  "invariants": [
+    "IDENT-INV-001",
+    "CACHE-INV-001",
+    "CACHE-INV-002"
+  ],
+  "scenarios": [
+    "ZIG-002-S01",
+    "ZIG-002-S02",
+    "ZIG-002-S03",
+    "ZIG-002-S04",
+    "ZIG-002-S05",
+    "ZIG-002-S06"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0007",
+    "ADR-0008"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "integration"
+    ],
+    "notes": "Tests need a zig toolchain and skip with a message without one."
+  },
+  "open_questions": []
+}

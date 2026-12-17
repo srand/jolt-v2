@@ -17,8 +17,8 @@ Feature: Write rules that declare jobs and compose within a task
             run     = ["${protoc}", "--cpp_out=${out}", p]
           }
         }
-        provides sources += outputs(".pb.cc")
-        provides headers += outputs(".pb.h")
+        provide sources += outputs(".pb.cc")
+        provide headers += outputs(".pb.h")
       }
       """
     And "api/proto" contains "a.proto" and "b.proto"
@@ -219,7 +219,7 @@ Feature: Write rules that declare jobs and compose within a task
 
   @DSL-008-S26
   Scenario: Providing into another family is an error
-    Given line 11 of "build/rules/pb.rules" is "  provides cxx.sources += outputs(\".pb.cc\")"
+    Given line 11 of "build/rules/pb.rules" is "  provide cxx.sources += outputs(\".pb.cc\")"
     And the task "api" has use rule.pb { protos = glob("proto/*.proto") }
     When the user runs "jolt build api"
     Then the build fails before any job of "api" runs
@@ -249,7 +249,7 @@ Feature: Write rules that declare jobs and compose within a task
 
   @DSL-008-S30
   Scenario: The same rule used twice unassigned sees the first use's provides
-    Given rule.demo.step declares param names: list<string> = [], provides names += ["step"], and has one job whose run lists names
+    Given rule.demo.step declares param names: list<string> = [], has the line provide names += ["step"], and has one job whose run lists names
     And the task "t" has use rule.demo.step twice, unassigned
     When the task "t" is evaluated
     Then the job of the first use receives names []
@@ -481,29 +481,29 @@ Feature: Write rules that declare jobs and compose within a task
   Scenario: A task's export block reads the result of the use line that applies it
     Given "build/rules/tree.rules" contains:
       """
-      rule tree.gen {
+      rule gen.tree {
         job {
           outputs = ["tree/"]
           run     = ["gen", "${out}/tree"]
         }
-        provides dir = outputs("tree/")[0]
+        provide dir = outputs("tree/")[0]
         export headers { incpaths: list<path> = [] }
       }
       """
     And "t/jolt.build" contains:
       """
       task t {
-        r = use rule.tree.gen
+        r = use rule.gen.tree
         export headers { incpaths = [r.dir / "include"] }
       }
       """
     When the task "t" is evaluated
     Then evaluation succeeds
-    And the headers artifact of "t" has the incpath "tree/include" of the tree.gen job's output
+    And the headers artifact of "t" has the incpath "tree/include" of the gen.tree job's output
 
   @DSL-008-S60
   Scenario: A field the rule provides after its export block can't be read there
-    Given rule tree.gen of DSL-008-S59 also has provides docs = outputs("tree/")[0] after its export block
+    Given rule gen.tree of DSL-008-S59 also has provide docs = outputs("tree/")[0] after its export block
     And line 3 of "t/jolt.build" is "  export headers { incpaths = [r.docs] }"
     When the task "t" is evaluated
     Then evaluation fails with an error naming "docs", the field "dir" and "t/jolt.build" line 3

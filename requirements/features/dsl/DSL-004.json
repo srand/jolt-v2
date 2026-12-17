@@ -17,7 +17,13 @@
     "A parameter without a default must be bound; building a task with an unbound parameter is an error naming the task and the parameter.",
     "Binding a parameter to a value outside its allowed values is an error naming the parameter, the value and the allowed values.",
     "A build request on the command line is <task>[:<param>=<value>[,<param>=<value>...]][@<config>][:<job>]: the parameters follow one colon after the task name, separated by commas, @<config> selects a configuration, and :<job> names one job (ENGINE-010), for example jolt build lib:debug=true,opt=2@linux-amd64-gcc:src/a.o. A value may be quoted with single or double quotes inside the request; the quotes aren't part of the value, and inside them \",\", \":\" and \"@\" are literal, as in jolt build \"unittests:filter='A*:B*'\", which binds filter to A*:B*. An unquoted value ends at the first \",\", \"@\" or \":\". The form with one colon per parameter, lib:a=1:b=2, is an error with the hint \"params are separated by ',': lib:a=1,b=2\"; a request that binds a single parameter is the same in both forms.",
-    "A task instance is a task with all parameters bound, in a configuration. Two requests for the same task with the same parameter values, in configurations that agree on every attribute the task reads, are one task instance, built once."
+    "A task instance is a task with all parameters bound, in a configuration. Two requests for the same task with the same parameter values, in configurations that agree on every attribute the task reads, are one task instance, built once.",
+    "jolt build -d <task>:<param>=<value>, or --default <task>:<param>=<value>, changes the default of the parameter <param> of the task <task> for that build: every instance of <task> in the build, in every configuration, for which neither its request (rule 8) nor the requires entry that reaches it (DSL-007) binds <param> gets <value>, as if the task declared <value> as the default. A parameter without a default gets one, so that it no longer has to be bound (rule 6). A binding in a request or a requires entry always wins over -d. The option may be given any number of times, for different tasks and parameters. <task>, <param> and <value> are written as in a request, with the same quoting (rule 8): jolt build -d \"lib:pattern='A*:B*'\" gives pattern the value A*:B*.",
+    "A task instance whose parameter gets its value from -d is the same task instance, with the same fingerprints (IDENT-INV-001), as one whose request or requires entry binds that parameter to that value (rule 9): with -d lib:debug=true, the requests lib and lib:debug=true are one task instance, built once, and hit the artifacts that jolt build lib:debug=true stored. -d itself is part of no fingerprint.",
+    "A value that -d gives isn't the parameter's default where Jolt leaves out parameters at their default: the output directory (ENGINE-004 rule 11) and every printed task instance (ENGINE-002 rule 14) show the parameter with that value whenever it differs from the default the task declares, as for a bound value, and leave it out when it equals it. With -d lib:debug=true, where debug defaults to false, the archive of the request lib is placed at .jolt/out/linux-amd64-gcc/lib+debug=true/archive/ and its jobs are named lib:debug=true@linux-amd64-gcc.",
+    "jolt build checks every -d once every recipe has been parsed and before it instantiates any task instance, so with -d instantiation doesn't start before parsing has finished (ENGINE-002 rule 5). Each of these is an error naming the option as given, and jolt build exits with code 2 without instantiating any task instance (ENGINE-003 rule 13): <task> names a task that no recipe defines; <param> isn't a parameter of the task, in which case the error also lists the parameters it declares; <value> isn't of the parameter's type (DSL-002), in which case the error also names the type; <value> is outside the parameter's allowed values, in which case the error also names the allowed values (rule 7); the same <task>:<param> is given twice with different values, in which case the error names both options. The same <task>:<param> given twice with the same value is as if given once.",
+    "jolt inspect (ENGINE-009) and jolt clean <request>... (ENGINE-012) accept -d and --default with the same meaning and errors as jolt build, so that they show or clean the task instance that jolt build with the same options builds; jolt inspect shows a parameter's value that -d gives as coming from -d, naming the option, not as its default. jolt list (ENGINE-011), which prints no task instance, doesn't accept -d: giving it is a usage error, as for any unknown option (ADR-0011).",
+    "A -d argument may bind several parameters of one task with the comma list of a request (rule 8): -d lib:a=1,b=2 is the same as -d lib:a=1 -d lib:b=2. An argument with @<config> or :<job> (-d lib:a=1@linux-amd64-gcc), or that binds no parameter (-d lib), is a usage error naming the option and saying that -d takes <task>:<param>=<value>[,<param>=<value>...], exit code 2 (ENGINE-003 rule 13)."
   ],
   "invariants": [],
   "scenarios": [
@@ -32,7 +38,17 @@
     "DSL-004-S09",
     "DSL-004-S10",
     "DSL-004-S11",
-    "DSL-004-S12"
+    "DSL-004-S12",
+    "DSL-004-S13",
+    "DSL-004-S14",
+    "DSL-004-S15",
+    "DSL-004-S16",
+    "DSL-004-S17",
+    "DSL-004-S18",
+    "DSL-004-S19",
+    "DSL-004-S20",
+    "DSL-004-S21",
+    "DSL-004-S22"
   ],
   "contracts": [],
   "decisions": [

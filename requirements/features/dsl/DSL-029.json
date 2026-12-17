@@ -1,0 +1,60 @@
+{
+  "id": "DSL-029",
+  "title": "Name a value inside a block with let",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "Recipe and rule authors can name a value they use several times in a block, such as a version string or a generated directory, and write it once, without making it a value of task scope that rules would see or that derived tasks would inherit.",
+  "preconditions": [
+    "The workspace contains a jolt.workspace file at its root."
+  ],
+  "rules": [
+    "let <name> = <expression> and let <name>: <type> = <expression> define a local: a name for the value of the expression. <name> is a single identifier; a name with a \".\" is an evaluation error naming it and its location. <type> is a value type of DSL-002 (string, bool, int, size, duration, path, list<T> or map<string, T>); tool (DSL-008 rule 32) or any other type is an evaluation error naming it and its location.",
+    "The expression is evaluated once, where the let stands, whether or not the local is read; a local that nothing reads is neither an error nor a warning. It reads what an expression at that place reads (the task's params, config.<attribute>, the artifacts of direct dependencies, results after their use line, task-scope addresses on the right side of a use block, DSL-008, DSL-009; in a rule, its params, deps, exports, outputs() and the variable of an enclosing for each), and the locals visible there, with the same errors. Reading a local gives its value.",
+    "With a type, the value is converted and checked as a param's value is (DSL-002): a string where a path is expected becomes a path relative to the directory of the file the let is written in, or, in a *.classes file, of the component that applies the class (DSL-002 rule 5); a value that doesn't convert is DSL-002's type error naming the expected type, the actual type and the location of the let. Without a type, the local has the type of its value.",
+    "A local is visible from the statement after its let to the end of the block that holds the let, including the blocks nested in that block after the let: use blocks, export blocks, file blocks, switch cases, for each bodies, job blocks, and the task blocks of a class or component. It isn't visible anywhere else. Unlike a task-scope assignment (DSL-008 rule 6), a let is ordered: reading a local before its let, in its block or a block nested in it, is an evaluation error naming the local, the location of the read and the location of the let.",
+    "A local can't be changed. An assignment (= or +=) whose left side is the name of a visible local, and isn't a param, field or address that the block sets (a rule's param by its short name in a use block, DSL-008; a job's field; an export block's field, DSL-009), is an evaluation error naming the local, the location of the assignment and the location of the let, and saying that a local can't be changed. In use rule.pp.gen { level = level }, the left side is the param level of rule.pp.gen and the right side reads the local level.",
+    "A second let of the same name in the same block is an evaluation error naming the name and both locations. So is a name that hides another: a let in a nested block with the name of a local visible there, a let with the name of the variable of an enclosing for each or comprehension, and a for each's or comprehension's variable with the name of a local visible there.",
+    "A local whose name is also a name the block can read is an evaluation error naming the local, the other name and the location of the let, whichever of the two comes first in the block: a param of the task, rule or class; the symbol of a result of the task (DSL-008); deps, exports or config; the name of a direct dependency of the task or its first part (DSL-009 rule 13); the family of a rule the task uses; in a rule, a tool's name (DSL-008).",
+    "A let may stand in a task body (an abstract task's included, DSL-019), an override body (DSL-028), a preset body (DSL-020), a use block (DSL-008), an export block (DSL-009), a file block (DSL-012), a component body and its task blocks, a class body and its task blocks (DSL-010), a rule body, a for each body and a job block (DSL-008), and a case or default of a switch (DSL-013) in any of these. A let anywhere else (at the top level of a file, in a block of jolt.workspace (workspace, config, exec), in a resources block (DSL-014), or in a host, syslib or toolchain definition) is an evaluation error naming its location.",
+    "A local isn't a task-scope value, a param, a component value or a field. The rules a task uses never read it: it reaches a rule only through a value the task gives the rule, such as a use block's param or a task-scope assignment that reads it. The classes a component applies don't read the component's locals (DSL-010 rule 7), and a preset's locals are visible only in the preset's body. The statements a task inherits from its base (DSL-019) read the base's locals as the base does; the new task's own body doesn't see them, and an override's body (DSL-028) doesn't see the locals of the task it amends.",
+    "A local influences fingerprints only through the values it gives (IDENT-INV-001): a job gets the same fingerprint whether a value it receives is written in place or through a local, and whatever the local is named.",
+    "jolt inspect shows no locals (ENGINE-009): a param's value that an assignment reading a local gave has that assignment as its origin.",
+    "The canonical format (DSL-017) writes let <name> = <expression> and let <name>: <type> = <expression> with one space between their parts and none before the \":\". A let line isn't an assignment line: it isn't padded, and it ends a run of assignment lines (DSL-017 rule 4).",
+    "The language server (IDE-001) completes the visible locals where an expression may stand, shows over a local its declared type, or else the type of its value, and the file and line of its let, and goes from a read of a local to its let."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "DSL-029-S01",
+    "DSL-029-S02",
+    "DSL-029-S03",
+    "DSL-029-S04",
+    "DSL-029-S05",
+    "DSL-029-S06",
+    "DSL-029-S07",
+    "DSL-029-S08",
+    "DSL-029-S09",
+    "DSL-029-S10",
+    "DSL-029-S11",
+    "DSL-029-S12",
+    "DSL-029-S13",
+    "DSL-029-S14",
+    "DSL-029-S15",
+    "DSL-029-S16",
+    "DSL-029-S17",
+    "DSL-029-S18"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0007"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ]
+  },
+  "open_questions": []
+}

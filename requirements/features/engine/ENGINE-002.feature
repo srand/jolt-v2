@@ -25,7 +25,7 @@ Feature: Instantiate the requested tasks and their dependencies
     Then the build has exactly these task instances:
       | task instance                     |
       | app@linux-amd64-gcc               |
-      | lib:debug=false@linux-amd64-gcc   |
+      | lib@linux-amd64-gcc               |
 
   @ENGINE-002-S02
   Scenario: A bare jolt build builds the task named default
@@ -40,7 +40,7 @@ Feature: Instantiate the requested tasks and their dependencies
       | task instance                     |
       | default@linux-amd64-gcc           |
       | app@linux-amd64-gcc               |
-      | lib:debug=false@linux-amd64-gcc   |
+      | lib@linux-amd64-gcc               |
 
   @ENGINE-002-S03
   Scenario: A bare jolt build without a default task fails after parsing
@@ -54,7 +54,7 @@ Feature: Instantiate the requested tasks and their dependencies
   Scenario: Instantiation starts before every recipe is parsed
     Given parsing "ws/huge/jolt.build" takes 10 seconds
     When the user runs "jolt build lib" in "ws"
-    Then the job that instantiates "lib:debug=false@linux-amd64-gcc" starts before the parse job for "ws/huge/jolt.build" finishes
+    Then the job that instantiates "lib@linux-amd64-gcc" starts before the parse job for "ws/huge/jolt.build" finishes
 
   @ENGINE-002-S05
   Scenario: A duplicate task found after instantiation started still fails the build
@@ -97,7 +97,7 @@ Feature: Instantiate the requested tasks and their dependencies
   Scenario: A task instance reached twice is instantiated once
     Given "ws/test/jolt.build" defines a task "test" with requires = [app, lib]
     When the user runs "jolt build test app" in "ws"
-    Then the build has exactly one job that instantiates "lib:debug=false@linux-amd64-gcc"
+    Then the build has exactly one job that instantiates "lib@linux-amd64-gcc"
     And exactly one job that instantiates "app@linux-amd64-gcc"
 
   @ENGINE-002-S11
@@ -105,7 +105,7 @@ Feature: Instantiate the requested tasks and their dependencies
     Given the task "lib" has requires = [app]
     When the user runs "jolt build app" in "ws"
     Then the build fails
-    And the error names the cycle "app@linux-amd64-gcc", "lib:debug=false@linux-amd64-gcc", "app@linux-amd64-gcc"
+    And the error names the cycle "app@linux-amd64-gcc", "lib@linux-amd64-gcc", "app@linux-amd64-gcc"
 
   @ENGINE-002-S12
   Scenario: A dependent task's jobs don't wait for its dependency's jobs to run
@@ -127,5 +127,22 @@ Feature: Instantiate the requested tasks and their dependencies
       """
     When the user runs "jolt build gen" in "ws"
     Then the build fails
-    And the error names the requested task instance "gen:n=@linux-amd64-gcc"
+    And the error names the requested task instance "gen@linux-amd64-gcc"
     And the error names the task instance at which the chain passed 1000 task instances
+
+  @ENGINE-002-S14
+  Scenario: A printed task instance shows the parameters bound to values other than their default
+    Given "ws/app/jolt.build" has requires = [lib { debug = true }]
+    And the task "lib" has requires = [app]
+    When the user runs "jolt build app" in "ws"
+    Then the build fails
+    And the error names the cycle "app@linux-amd64-gcc", "lib:debug=true@linux-amd64-gcc", "app@linux-amd64-gcc"
+
+  @ENGINE-002-S15
+  Scenario: A printed value that holds a colon is quoted as in a request
+    Given the task "lib" also has param tag: string = ""
+    And "ws/app/jolt.build" has requires = [lib { tag = "a:b" }]
+    And the task "lib" has requires = [app]
+    When the user runs "jolt build app" in "ws"
+    Then the build fails
+    And the error names the cycle "app@linux-amd64-gcc", "lib:tag='a:b'@linux-amd64-gcc", "app@linux-amd64-gcc"

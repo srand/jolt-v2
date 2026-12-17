@@ -239,3 +239,11 @@ Feature: Build and install a CMake project with rule.cmake and use it from C/C++
     When the user runs "jolt build app@linux-amd64-gcc"
     Then the compile of "main.c" gets -I with the staged "install/include" of "zlib"
     And the link of "app" uses "main.o" and then the staged "install/lib/libz.a"
+
+  @CMAKE-001-S31
+  Scenario: A CMake project finds the pkg-config module of a rule.autotools dependency
+    Given the task "ffi" builds libffi with rule.autotools (AUTOTOOLS-001), which installs "lib/pkgconfig/libffi.pc"
+    And the task "glue" requires "ffi" and uses rule.cmake on a project that runs pkg_check_modules(FFI libffi)
+    When the user runs "jolt build glue@linux-amd64-gcc"
+    Then the cmake job waits for the autotools artifact of "ffi"
+    And pkg_check_modules finds libffi with the cflags and libs of the staged install of "ffi"

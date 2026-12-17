@@ -102,6 +102,20 @@ First release:
 18. Code generation from protocol buffers and FlatBuffers schemas for C++,
     Go and Rust, passed on to the language's rules as a result (PROTO-001,
     PROTO-002, PROTO-003, FLATBUF-001).
+19. Directory trees and archives: builtin rules that assemble a directory
+    from workspace files, dependencies' artifacts and earlier results, and
+    pack one into a deterministic tar, tar.gz, tar.zst or zip archive
+    (FILES-001, FILES-002).
+20. A builtin rule for projects built with a configure script and make,
+    autoreconf included, whose installed libraries and programs C/C++
+    tasks use (AUTOTOOLS-001).
+21. Builtin rules for Zig: programs and libraries built with zig
+    build-exe and build-lib, cross-compiled for the configuration, tests
+    run into a JUnit report, and a zig toolchain named by configurations
+    (ZIG-001, ZIG-002).
+22. A python toolchain named by configurations, with packages pinned by
+    their hashes, fetched by Jolt and installed in a cached environment,
+    and tests run with pytest into a JUnit report (PYTHON-001, PYTHON-002).
 
 ## Out of scope
 
@@ -127,8 +141,9 @@ First release:
 These are intended, but out of scope for the first release. Each needs its
 own requirements before it is built; do not build them on speculation.
 
-- **Builtin rules beyond C/C++, CMake and Meson.** For example autotools,
-  Node.js and Python.
+- **Builtin rules beyond those of the first release.** For example
+  Node.js, and Python beyond its toolchain and pytest (PYTHON-001,
+  PYTHON-002).
 - **A package library.** Prebuilt or buildable packages such as zlib, OpenSSL
   and LLVM. Loading a pinned archive of recipes (DSL-024) is in scope; the
   package recipes themselves, rewritten in the DSL, are a separate project

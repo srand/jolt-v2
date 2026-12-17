@@ -94,3 +94,54 @@ Feature: Build a static or shared C/C++ library with rule.cxx.library
     Given the task "lib" sets cxx.shared = true and assigns its use to a result, as out = use rule.cxx.library
     When the task "lib" is evaluated for windows-amd64-gcc
     Then out.library is ["lib.dll", "lib.lib"], the files of the shared artifact of "lib", in that order
+
+  @CXX-002-S12
+  Scenario Outline: cxx.flags reach every language, each language's list only its own
+    Given "lib/src" also contains "c.c", "s.S" and "gen.inc"
+    And the task "lib" sets cxx.sources = ["src/a.cpp", "src/c.c", "src/s.S", "src/gen.inc"]
+    And it sets cxx.flags = ["-fno-common"], cxx.cflags = ["-Wstrict-prototypes"], cxx.cxxflags = ["-fno-rtti"] and cxx.asflags = ["-Wa,--noexecstack"]
+    And it has file "src/gen.inc" { cxx.language = "c" }
+    When the task "lib" is evaluated for linux-amd64-gcc
+    Then the flags of the compile of "<source>" are <flags>
+
+    Examples:
+      | source      | flags                                    |
+      | src/a.cpp   | ["-fno-common", "-fno-rtti"]             |
+      | src/c.c     | ["-fno-common", "-Wstrict-prototypes"]   |
+      | src/s.S     | ["-fno-common", "-Wa,--noexecstack"]     |
+      | src/gen.inc | ["-fno-common", "-Wstrict-prototypes"]   |
+
+  @CXX-002-S13
+  Scenario: The language's flags come after cxx.flags, and both after the other settings
+    Given the task "lib" sets cxx.optimize = "speed", cxx.flags = ["-O3"] and cxx.cxxflags = ["-O1"]
+    When the compile job of "src/a.cpp" is evaluated for linux-amd64-gcc
+    Then its arguments have "-O2", then "-O3", then "-O1"
+    And no argument for language, std, optimize, debug_info, warnings, pic, visibility, defines or incpaths comes after "-O1"
+
+  @CXX-002-S14
+  Scenario: A compile reads a private file listed in cxx.candidates, which isn't exported
+    Given "lib/src" also contains "detail.h", and "a.cpp" has #include "detail.h"
+    And the task "lib" sets cxx.candidates = ["src/detail.h"]
+    When the user runs "jolt build lib@linux-amd64-gcc"
+    Then the compile of "a.cpp" succeeds
+    And the headers artifact of "lib" doesn't hold "src/detail.h"
+
+  @CXX-002-S15
+  Scenario: A dependent task's compiles don't see the library's cxx.candidates
+    Given "lib/src" also contains "detail.h", and the task "lib" sets cxx.candidates = ["src/detail.h"]
+    And a task "app" in "app/jolt.build" that uses rule.cxx.executable, requires "lib" and has the source "main.cpp" with #include "../lib/src/detail.h"
+    When the user runs "jolt build app@linux-amd64-gcc"
+    Then the compile of "main.cpp" fails with the compiler's error that "../lib/src/detail.h" isn't found
+
+  @CXX-002-S16
+  Scenario: A shared library links its dependencies' archives and libs in a link group on Linux
+    Given the task "lib" sets cxx.shared = true and cxx.libs = ["m"], and requires a static library "base"
+    When the user runs "jolt build lib@linux-amd64-gcc"
+    Then the link of "lib" uses "src/a.cpp.o" and "src/b.cpp.o", then "-Wl,--start-group", "libbase.a", "-lm" and "-Wl,--end-group", in that order
+
+  @CXX-002-S17
+  Scenario: A pkg-config system library's flags come before cxx.flags
+    Given "rules/system.rules" has syslib glib { pkgconfig = "glib-2.0" }, and the --cflags of "glib-2.0.pc" are "-I/usr/include/glib-2.0 -pthread"
+    And the task "lib" requires syslib.glib and sets cxx.flags = ["-O3"] and cxx.cxxflags = ["-O1"]
+    When the compile job of "src/a.cpp" is evaluated for linux-amd64-gcc
+    Then its flags are ["-pthread", "-O3", "-O1"], in that order

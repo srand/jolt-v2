@@ -12,7 +12,9 @@
     "While evaluating a task instance, the evaluator records every configuration attribute the task instance reads, including reads made by the rules and classes it uses.",
     "Every job of a task instance includes in its fingerprint the values of exactly the recorded attributes, plus the OS, the architecture and the toolchain identity, always.",
     "Changing the value of a configuration attribute that a task instance didn't read leaves the fingerprints of its jobs unchanged.",
-    "Changing the value of an attribute that a task instance read changes the fingerprints of its jobs."
+    "Changing the value of an attribute that a task instance read changes the fingerprints of its jobs.",
+    "Every configuration attribute read while evaluating the task instance is recorded, wherever the expression that reads it is written: the task's body and its requires entries, its base tasks (DSL-019), the overrides that amend it (DSL-028), the presets it applies (DSL-020), the class and component that generate it (DSL-010), its file blocks (DSL-012), and the rules it uses, their param defaults included (DSL-008). A read inside a switch case that doesn't apply isn't recorded (DSL-013).",
+    "A task instance's reads are its own. A dependency's reads are recorded for the dependency's task instance and its jobs, and reach the jobs of a task that requires it only through the fingerprints of the dependency's jobs they depend on (IDENT-001), not as reads of the requiring task: changing an attribute that only a dependency reads changes the fingerprints of the requiring task's jobs that depend on the dependency's changed jobs, and of no other job of the requiring task."
   ],
   "invariants": [
     "IDENT-INV-001"
@@ -20,7 +22,8 @@
   "scenarios": [
     "DSL-006-S01",
     "DSL-006-S02",
-    "DSL-006-S03"
+    "DSL-006-S03",
+    "DSL-006-S04"
   ],
   "contracts": [],
   "decisions": [

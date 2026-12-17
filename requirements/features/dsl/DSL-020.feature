@@ -108,3 +108,77 @@ Feature: Define a group of values once with preset and apply it to several tasks
     When the task "jolt.lib" is evaluated
     Then evaluation succeeds without an error
     And its compile of "a.cpp" has std "c++26"
+
+  @DSL-020-S13
+  Scenario: A task's = doesn't drop a final preset's += values
+    Given the preset "abi" sets cxx.defines += ["ABI=2"]
+    And the task "jolt.lib" also has use final preset.abi and cxx.defines = ["LIB"]
+    When the task "jolt.lib" is evaluated
+    Then its compile of "a.cpp" has the defines ["LIB", "ABI=2"]
+
+  @DSL-020-S14
+  Scenario: Setting with = an address a final preset sets with = is an error
+    Given line 2 of "abi/jolt.build" is "  cxx.std = \"c++23\"", in the preset "abi"
+    And line 10 of "jolt.build" is "  use final preset.abi" and line 12 is "  cxx.std = \"c++20\"", in the task "jolt.lib"
+    When the task "jolt.lib" is evaluated
+    Then evaluation fails with an error naming cxx.std, "abi/jolt.build" line 2, "jolt.build" line 10 and "jolt.build" line 12
+
+  @DSL-020-S15
+  Scenario: A final preset's = replaces a value set before it
+    Given the preset "abi" sets cxx.std = "c++23"
+    And the task "jolt.lib" has use preset.jolt.cxx and, after it, use final preset.abi
+    When the task "jolt.lib" is evaluated
+    Then evaluation succeeds without an error
+    And its compile of "a.cpp" has std "c++23"
+
+  @DSL-020-S16
+  Scenario: A task derived from a task with a final preset can't replace its values
+    Given the preset "abi" sets cxx.std = "c++23" on line 2 of "abi/jolt.build"
+    And the task "jolt.lib" has use final preset.abi on line 10 of "jolt.build"
+    And line 15 of "jolt.build" is "  cxx.std = \"c++20\"", in the task "jolt.lib.old : jolt.lib"
+    When the task "jolt.lib.old" is evaluated
+    Then evaluation fails with an error naming cxx.std, "abi/jolt.build" line 2, "jolt.build" line 10 and "jolt.build" line 15
+
+  @DSL-020-S17
+  Scenario: The += values of several final presets come last, in the order of their use lines
+    Given the preset "abi" sets cxx.defines += ["ABI=2"] and the preset "hardening" sets cxx.defines += ["FORTIFY=3"]
+    And the task "jolt.lib" has, in this order, use final preset.abi, use final preset.hardening and cxx.defines += ["LIB"]
+    When the task "jolt.lib" is evaluated
+    Then its compile of "a.cpp" has the defines ["LIB", "ABI=2", "FORTIFY=3"]
+
+  @DSL-020-S18
+  Scenario: A final preset in a use block applies after the block's own values
+    Given the preset "abi" sets cxx.defines += ["ABI=2"]
+    And the task "app" has a use rule.cxx.library block with the lines use final preset.abi, sources = ["a.cpp"] and defines = ["X"]
+    When the task "app" is evaluated
+    Then its compile of "a.cpp" has the defines ["X", "ABI=2"]
+
+  @DSL-020-S19
+  Scenario: Only a preset can be final
+    Given line 9 of "jolt.build" is "  use final rule.cxx.library", in the task "jolt.lib"
+    When the task "jolt.lib" is evaluated
+    Then evaluation fails with an error naming "jolt.build" line 9 and saying that only a preset can be final
+
+  @DSL-020-S20
+  Scenario: A use block's = for a param a final preset sets is an error
+    Given line 2 of "abi/jolt.build" is "  cxx.defines += [\"ABI=2\"]", in the preset "abi"
+    And the task "jolt.lib" has use final preset.abi on line 10 of "jolt.build"
+    And line 8 of "jolt.build", the use line of the task "jolt.lib", is "  use rule.cxx.library { defines = [\"LIB\"] }"
+    When the task "jolt.lib" is evaluated
+    Then evaluation fails with an error naming the param defines, "jolt.build" line 8, "abi/jolt.build" line 2 and "jolt.build" line 10
+
+  @DSL-020-S21
+  Scenario: An inherit statement that keeps a final preset's value from a rule is an error
+    Given line 2 of "abi/jolt.build" is "  cxx.defines += [\"ABI=2\"]", in the preset "abi"
+    And the task "jolt.lib" has use final preset.abi on line 10 of "jolt.build"
+    And line 8 of "jolt.build", the use line of the task "jolt.lib", is "  use rule.cxx.library { inherit [std] }"
+    When the task "jolt.lib" is evaluated
+    Then evaluation fails with an error naming the param defines, "jolt.build" line 8, "abi/jolt.build" line 2 and "jolt.build" line 10
+
+  @DSL-020-S22
+  Scenario: A preset applied as final isn't applied again
+    Given the preset "abi" sets cxx.std = "c++23" and cxx.defines += ["ABI=2"]
+    And the task "jolt.lib" has, in this order, use final preset.abi and use preset.abi
+    When the task "jolt.lib" is evaluated
+    Then evaluation succeeds without an error
+    And its compile of "a.cpp" has std "c++23" and the define "ABI=2" once

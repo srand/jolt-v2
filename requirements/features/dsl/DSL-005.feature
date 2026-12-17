@@ -84,3 +84,16 @@ Feature: Define named configurations in the workspace
     Given line 5 of "jolt.workspace" is "config arm.exec {"
     When the user runs "jolt build lib"
     Then the build fails before any job runs, with an error naming "arm.exec", "jolt.workspace" line 5 and that exec is reserved
+
+  @DSL-005-S10
+  Scenario: A configuration named host is an error
+    Given line 5 of "jolt.workspace" is "config host {"
+    When the user runs "jolt build lib"
+    Then the build fails before any job runs, with an error naming "jolt.workspace" line 5 and saying that host is the builtin configuration
+
+  @DSL-005-S11
+  Scenario: The execution platform of another platform has none of the configuration's own attributes
+    Given the task "fw" in "cortex-m4-gcc" uses a tool "codegen" built @exec
+    And line 3 of "codegen/jolt.build" reads config.board
+    When the user runs "jolt build fw@cortex-m4-gcc"
+    Then the build fails with an evaluation error naming the attribute "board", the configuration "cortex-m4-gcc.exec" and "codegen/jolt.build" line 3

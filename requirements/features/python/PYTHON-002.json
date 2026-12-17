@@ -1,0 +1,52 @@
+{
+  "id": "PYTHON-002",
+  "title": "Run pytest with rule.pytest, in one job or one job per test file, and publish a JUnit report",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "Developers and CI pipelines run their Python tests with pytest from the configuration's python toolchain, as one cached job or as one job per test file that runs side by side and on workers, with failed tests named in the build's error and a JUnit report like rule.googletest.run's.",
+  "preconditions": [
+    "A task uses rule.pytest (DSL-008), and its configuration names a python toolchain whose packages include pytest (PYTHON-001)."
+  ],
+  "rules": [
+    "rule.pytest is a builtin rule shipped with Jolt, in the family pytest (DSL-008). It declares its params by their short names, so that a task sets each one in task scope as pytest.<name> or in a use rule.pytest { ... } block: sources (list<path>, default []), the Python files of the task, its tests, conftest.py files and the modules they import; data (list<path>, default []), other files the tests read, such as pytest.ini, pyproject.toml and test fixtures; paths (list<path>, default [\".\"]), what pytest collects tests from, relative to the task's recipe directory; filter (string, default \"\"), pytest's -k; markers (string, default \"\"), pytest's -m; and parallel (bool, default false). Each of sources and data accepts workspace files, files of direct dependencies' artifacts and files jobs of the same task produce, read as results of earlier use lines (DSL-008 rule 36). A task can forward filter, markers and parallel from the command line, as with rule.googletest.run (CXX-007 rule 5, CXX-008).",
+    "The inputs of every job of the rule are the files of sources and data, as declared inputs (SANDBOX-001): nothing else of the workspace is readable, so that a test that reads another file of the workspace fails its job with the sandbox's error naming the path (SANDBOX-001 rule 6). A task that uses rule.pytest with empty sources is an evaluation error naming the task.",
+    "Every job of the rule runs pytest as python -m pytest with the interpreter and environment of the configuration's python toolchain (PYTHON-001 rule 9), in the task's recipe directory as its root directory, with -p no:cacheprovider and without writing bytecode, so that pytest writes nothing into the workspace; with -k <filter> if filter isn't empty and -m <markers> if markers isn't empty. The tests may run the host programs the task grants with use host.<name> in its use block of rule.pytest (DSL-015), as CXX-007 rule 3 says for rule.googletest.run.",
+    "With parallel = false, one job of the primitive job kind pytest.test runs pytest on paths and writes a JUnit XML report (--junitxml). With parallel = true, a job of the primitive job kind pytest.list runs pytest --collect-only on paths and creates (ADR-0004) one pytest.test job for each test file in which it collected at least one test, named by the file's path relative to the recipe directory, which runs pytest on that file and writes a JUnit XML report of its own.",
+    "A job of the primitive job kind pytest.report, which waits for all pytest.test jobs, merges their reports (one report with parallel = false) into one JUnit XML report <task>.xml, published in the task's report artifact, like rule.googletest.run's (CXX-007 rule 6). The rule also provides (DSL-008) report, that file, for the later use lines of the same task.",
+    "A pytest.test job whose pytest exits with a status other than 0 or 5 fails; the build's error names the task instance, the test file with parallel = true, and each failed or erroring test by its node id (tests/test_parse.py::test_empty), as its report names them. The build failure policy applies (ENGINE-003). A pytest.list job that fails names the task instance and pytest's exit status and output. Exit status 5, no tests collected, succeeds with a report that holds no test case, and a listing that collects no test creates no pytest.test job, as CXX-008 rule 5 says for googletest.",
+    "The fingerprint of a pytest.list job covers its inputs, paths, filter, markers and the python toolchain's identity (PYTHON-001 rule 8); that of a pytest.test job covers its inputs, its paths or its test file, filter, markers, the identities of the host programs granted to it and the python toolchain's identity. So a run with unchanged inputs that succeeded is found in the cache and not run again (CACHE-001), and with parallel = true, when a build in which one test file failed is repeated with the same inputs, only that file's job runs again. jolt build --force runs them again regardless (ENGINE-007).",
+    "pytest.list, pytest.test and pytest.report are primitive job kinds (DSL-008), each needing 1 CPU by default, so pytest.test jobs run side by side as CPUs allow (ENGINE-005) and on workers in a distributed build (DIST-001); a task can change a kind's resources with resources pytest.test { ... } (DSL-014).",
+    "A task that uses rule.pytest in a configuration whose toolchain names no python is an evaluation error naming the task, the rule and the configuration. One whose python toolchain's packages file has no entry for pytest, or that sets no packages, is an evaluation error naming the task, the toolchain and saying that its packages don't include pytest."
+  ],
+  "invariants": [
+    "IDENT-INV-001",
+    "CACHE-INV-001",
+    "CACHE-INV-002"
+  ],
+  "scenarios": [
+    "PYTHON-002-S01",
+    "PYTHON-002-S02",
+    "PYTHON-002-S03",
+    "PYTHON-002-S04",
+    "PYTHON-002-S05",
+    "PYTHON-002-S06",
+    "PYTHON-002-S07",
+    "PYTHON-002-S08",
+    "PYTHON-002-S09",
+    "PYTHON-002-S10"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0004"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "integration"
+    ],
+    "notes": "Tests install pytest from wheels served by the test program's package index (PYTHON-001). Deferred to a later requirement (decided 2026-12-10): with parallel = true, giving sources as candidates and letting each pytest.test job write a depfile of the source files of the modules it imported (IDENT-002), so that editing one module runs only the test files that import it; until then every job's inputs are all of sources and data (rule 2)."
+  },
+  "open_questions": []
+}

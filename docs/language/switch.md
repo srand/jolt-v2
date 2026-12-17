@@ -31,6 +31,19 @@ the OS, the architecture and the toolchain, always. So:
 - two configurations that differ only in attributes a task doesn't read
   build the same task instance once.
 
+A read counts wherever the expression that reads is written: in the task's
+body or its `requires` entries, a [base task](inheritance.md), an
+[override](overrides.md), a [preset](presets.md) it applies, the
+[class and component](classes.md) that generate it, a
+[file block](file-blocks.md), or a rule it uses, a param's default
+included. Only reads in `switch` cases that don't apply don't count
+([below](#switches-and-reads)).
+
+A task's reads are its own. When `app` requires `firmware`, and only
+`firmware` reads `board`, `board` is not a read of `app`: changing it
+changes `firmware`'s jobs, and the jobs of `app` that depend on them
+change through their fingerprints, as with any change to a dependency.
+
 ## switch
 
 `switch` chooses statements by a value:

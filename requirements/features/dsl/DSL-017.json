@@ -8,16 +8,19 @@
   "preconditions": [],
   "rules": [
     "Every jolt.build, jolt.workspace, *.rules and *.classes file has one canonical format, defined by the rules below. jolt fmt rewrites a file into it.",
-    "A recipe file that isn't in canonical format fails the build, like a syntax error (DSL-001), with an error naming the file and the first line that differs and saying to run jolt fmt.",
+    "A recipe file of the workspace, or of a workspace it includes by path (DSL-022), that isn't in canonical format fails the build, like a syntax error (DSL-001), with an error naming the file and the first line that differs and saying to run jolt fmt.",
     "Blocks are indented by 2 spaces per level. A block's closing brace is on its own line, at the indentation of the line that opened it. A block that holds a single statement and was written on one line stays on one line, as name { statement }, with one space inside each brace.",
     "Consecutive assignment lines in one block, with no blank line, comment line or other statement between them, form a run. In a run, the targets are padded with spaces so that the = of every operator (= or +=) is in the same column, one space after the longest target and its operator; each line has one space after its operator. A blank line or any other line ends the run.",
-    "Other statements have single spaces between their parts: use rule.cxx.library, param debug: bool = false, tool protoc = task protoc@exec, provides sources += outputs(\".pb.cc\"), for each p in protos {, case \"linux\", \"macos\" {.",
+    "Other statements have single spaces between their parts: use rule.cxx.library, param debug: bool = false, tool protoc = task protoc@exec, provide sources += outputs(\".pb.cc\"), for each p in protos {, case \"linux\", \"macos\" {.",
     "In expressions, binary operators (+, ==, !=, &&, ||, in) and the ? and : of a condition have one space on each side; ! has none after it. Lists are written [a, b], calls f(a, b), member access a.b, maps, bindings and attributes { k = v } and [k = v], and quantities 12 GiB and 30 min.",
     "A list or map that was written with a line break after its opening bracket or brace is written with one element per line, indented one level, each followed by a comma, and the closing bracket or brace on its own line. Otherwise it is written on one line, without a trailing comma. There is no line-length limit.",
     "Comments are kept. A comment on its own line is indented like the statements around it; a comment after a statement is separated from it by one space. String literals are kept exactly as written.",
     "At most one blank line is kept between statements, none directly after an opening brace or before a closing brace, and none at the start of the file. Lines have no trailing white space, and the file ends with exactly one newline.",
     "Formatting a file that is already in canonical format changes nothing, and formatting never changes what a file means: the formatted file parses to the same statements and expressions.",
-    "jolt fmt with no arguments formats every recipe file of the workspace (ENGINE-001) and its rules directory (DSL-011), and not those of the workspaces it includes (DSL-022), each of which is formatted from its own root; with paths, only those files. jolt fmt --check changes nothing, lists the files that aren't in canonical format, and exits with code 1 if there are any. A file with a syntax error is reported as in DSL-001 and left unchanged, and jolt fmt then exits with code 1."
+    "jolt fmt with no arguments formats every recipe file of the workspace (ENGINE-001) and its rules directory (DSL-011), and not those of the workspaces it includes (DSL-022), each of which is formatted from its own root; with paths, only those files. jolt fmt --check changes nothing, lists the files that aren't in canonical format, and exits with code 1 if there are any. A file with a syntax error is reported as in DSL-001 and left unchanged, and jolt fmt then exits with code 1.",
+    "abstract task <name> { and abstract task <name> : <base> { (DSL-019), use final preset.<name> (DSL-020) and let <name> = <expression> and let <name>: <type> = <expression> (DSL-029) have single spaces between their parts, as rule 5 says, and none before the : of a let's type. A let line isn't an assignment line: it isn't padded, and it ends a run (rule 4).",
+    "jolt fmt writes the keyword provides, the earlier spelling of the statement provide (DSL-008), as provide, and changes nothing else on that line; a file that holds provides is therefore never in canonical format (rule 2). The rewritten file means the same as before (rule 10).",
+    "The canonical-format check of rule 2 doesn't apply to the files of remote includes (DSL-024), which are pinned by their SHA-256 and can't be reformatted by the including workspace: Jolt reads them whether or not they are in canonical format, and a remote include whose rules files still say provides builds (DSL-008)."
   ],
   "invariants": [],
   "scenarios": [
@@ -28,7 +31,11 @@
     "DSL-017-S05",
     "DSL-017-S06",
     "DSL-017-S07",
-    "DSL-017-S08"
+    "DSL-017-S08",
+    "DSL-017-S09",
+    "DSL-017-S10",
+    "DSL-017-S11",
+    "DSL-017-S12"
   ],
   "contracts": [],
   "decisions": [

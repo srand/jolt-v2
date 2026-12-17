@@ -89,7 +89,7 @@ Feature: Show build progress and the output of jobs, and keep their logs
   Scenario: The verbose level shows the jobs that don't execute commands
     When the user runs "jolt build -v lib"
     Then the output has a line like "succeeded parse lib/jolt.build (0.0 s)" for each recipe
-    And a line for the instantiation of "lib:debug=false@linux-amd64-gcc"
+    And a line for the instantiation of "lib@linux-amd64-gcc"
     And a line for the lookup of each job of "lib", ending its name with ": hit" or ": miss"
 
   @ENGINE-006-S13
@@ -271,3 +271,16 @@ Feature: Show build progress and the output of jobs, and keep their logs
     Then the terminal shows "one", "two" in red and "three", in that order, after the job's line
     And the job's log file holds "one", "two" and "three" in that order without escape codes
 
+  @ENGINE-006-S39
+  Scenario: A job's name shows only the parameters bound to values other than their default
+    Given the task "lib" has param debug: bool = false and param opt: int = 2
+    When the user runs "jolt build lib:debug=true,opt=2" in "ws"
+    Then the output has a line that starts with "succeeded lib:debug=true@linux-amd64-gcc cxx.compile a.o ("
+    And the jolt.log of the build names the job "lib:debug=true@linux-amd64-gcc cxx.compile a.o"
+    And no line names "opt=2"
+
+  @ENGINE-006-S40
+  Scenario: Two instances of a task keep their job logs apart
+    Given the task "lib" has param debug: bool = false, the task "app" requires lib, and the task "tool" requires lib { debug = true }
+    When the user runs "jolt build app tool" in "ws"
+    Then the build's log directory holds "linux-amd64-gcc/lib/cxx.compile-a.o.log" and "linux-amd64-gcc/lib+debug=true/cxx.compile-a.o.log"

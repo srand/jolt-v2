@@ -64,3 +64,103 @@ Feature: Evaluate recipes without hidden inputs
     When the task "lib" is evaluated
     Then evaluation fails
     And the error names "lib/jolt.build" line 6 and the key "a.c"
+
+  @DSL-003-S10
+  Scenario: A comprehension over a map is an error
+    Given line 5 of "lib/jolt.build" evaluates [for k in { a = "1" }: k]
+    When the task "lib" is evaluated
+    Then evaluation fails
+    And the error names "lib/jolt.build" line 5 and the type map
+
+  @DSL-003-S11
+  Scenario: for each in a task's body is an error
+    Given "lib/jolt.build" contains:
+      """
+      task lib {
+        use rule.cxx.library
+        cxx.sources = ["a.c"]
+        for each f in ["a.c"] {
+          cxx.defines += ["X"]
+        }
+      }
+      """
+    When the task "lib" is evaluated
+    Then evaluation fails
+    And the error names "lib/jolt.build" line 4
+
+  @DSL-003-S12
+  Scenario: A job on a worker gets the client's value of a listed variable
+    Given the task "lib" declares env = ["CC_LAUNCHER"]
+    And the client's environment has CC_LAUNCHER="ccache" and the worker's has CC_LAUNCHER="sccache"
+    When a job of "lib" runs on the worker in "jolt build --remote lib"
+    Then the job's environment contains CC_LAUNCHER with the value "ccache"
+
+  @DSL-003-S13
+  Scenario: A listed variable the client doesn't set isn't set in the job
+    Given the task "lib" declares env = ["CC_LAUNCHER"]
+    And the client's environment doesn't set CC_LAUNCHER
+    When a job of "lib" runs
+    Then the job's environment doesn't contain CC_LAUNCHER
+    And setting CC_LAUNCHER to "" in the client's environment changes the fingerprints of the jobs of "lib"
+
+  @DSL-003-S14
+  Scenario: ${out} in a task's body is an error
+    Given line 4 of "lib/jolt.build" is:
+      """
+        cxx.defines = ["OUT=${out}"]
+      """
+    When the task "lib" is evaluated
+    Then evaluation fails
+    And the error names "lib/jolt.build" line 4 and the unknown name "out"
+
+  @DSL-003-S15
+  Scenario: A placeholder where evaluation needs the text is an error
+    Given line 6 of "rules/gen.rules", in a job block of the rule "gen", is:
+      """
+          outputs = ["${out}/a.h"]
+      """
+    And the task "app" uses rule.gen
+    When the task "app" is evaluated
+    Then evaluation fails
+    And the error names "rules/gen.rules" line 6 and says that outputs are relative to ${out}, without placeholders
+
+  @DSL-003-S16
+  Scenario: \${ reaches the command as written
+    Given a job of the rule "show" uses host.sh and has:
+      """
+          run = ["${host.sh}", "-c", "echo \${HOME}"]
+      """
+    When the job runs
+    Then its command's third argument is "echo ${HOME}"
+    And the job prints the path of its private home directory
+
+  @DSL-003-S17
+  Scenario: Two entries of a map literal with the same key are an error
+    Given line 4 of "lib/jolt.build" evaluates { a = "1", "a" = "2" }
+    When the task "lib" is evaluated
+    Then evaluation fails
+    And the error names "lib/jolt.build" line 4 and the key "a"
+
+  @DSL-003-S18
+  Scenario: A map literal's entries are ordered by key
+    When a recipe evaluates { b = "1", a = "2" } == { a = "2", b = "1" }
+    Then the value is true
+    And the keys of { b = "1", a = "2" } are "a" and "b", in that order
+
+  @DSL-003-S19
+  Scenario: Listing a variable the sandbox sets in env is an error
+    Given line 3 of "lib/jolt.build" is:
+      """
+        env         = ["PATH"]
+      """
+    When the task "lib" is evaluated
+    Then evaluation fails
+    And the error names the variable "PATH" and "lib/jolt.build" line 3
+
+  @DSL-003-S20
+  Scenario: An exported variable takes precedence over the env list
+    Given the task "lib" declares env = ["SDK_ROOT"] and requires "sdk"
+    And "sdk" exports SDK_ROOT = "${root}/sdk" with export env
+    And the client's environment has SDK_ROOT="/opt/sdk"
+    When a job of "lib" runs
+    Then the job's environment contains SDK_ROOT with the path of the staged outputs of "sdk" followed by "/sdk", not "/opt/sdk"

@@ -95,3 +95,39 @@ Feature: Fingerprint a compile by the headers it actually read
     Given line 4 of "rules/proto.rules" declares candidates in a job block that has no depfile
     When the user runs "jolt build api"
     Then evaluation fails with an error naming the job and "rules/proto.rules" line 4
+
+  @IDENT-002-S14
+  Scenario: Changing a cxx.candidates file that a compile embedded rebuilds only that compile
+    Given "a.cpp" has #embed "data/logo.bin" and the task "lib" sets cxx.candidates = ["data/logo.bin"]
+    And "jolt build lib" has succeeded and its artifacts and include records are cached
+    When "data/logo.bin" is changed and the user runs "jolt build lib"
+    Then the compile of "a.cpp" is executed
+    And the compile of "b.cpp" isn't executed
+
+  @IDENT-002-S15
+  Scenario: Changing a cxx.candidates file that no compile read rebuilds nothing
+    Given "a.cpp" has #embed "data/logo.bin" and the task "lib" sets cxx.candidates = ["data/logo.bin", "data/unused.bin"]
+    And "jolt build lib" has succeeded and its artifacts and include records are cached
+    When "data/unused.bin" is changed and the user runs "jolt build lib"
+    Then neither the compile of "a.cpp" nor that of "b.cpp" is executed
+
+  @IDENT-002-S16
+  Scenario: Adding a candidate for one file rebuilds only that file's compile
+    When the task "lib" gets file "a.cpp" { cxx.candidates += ["data/extra.bin"] } and the user runs "jolt build lib"
+    Then the compile of "a.cpp" is executed
+    And the compile of "b.cpp" isn't executed
+
+  @IDENT-002-S17
+  Scenario: An assembly source's candidates count by content
+    Given the task "lib" also has the source "blob.S", whose .incbin reads "data/fw.bin", and sets cxx.candidates = ["data/fw.bin"]
+    And "jolt build lib" has succeeded and its artifacts and include records are cached
+    When "data/fw.bin" is changed and the user runs "jolt build lib"
+    Then the compile of "blob.S" is executed
+    And neither the compile of "a.cpp" nor that of "b.cpp" is executed
+
+  @IDENT-002-S18
+  Scenario: With msvc, every cxx.candidates file counts by content
+    Given the task "lib" sets cxx.candidates = ["data/unused.bin"], which no source reads
+    And "jolt build lib@windows-amd64-msvc" has succeeded and its artifacts and include records are cached
+    When "data/unused.bin" is changed and the user runs "jolt build lib@windows-amd64-msvc"
+    Then the compiles of "a.cpp" and "b.cpp" are executed

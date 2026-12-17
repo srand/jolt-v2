@@ -23,3 +23,10 @@ Feature: Fingerprint only the configuration attributes a task reads
   Scenario: OS, architecture and toolchain always count
     When arch changes from "amd64" to "arm64" in "c"
     Then the fingerprints of the jobs of "lib" in "c" change
+
+  @DSL-006-S04
+  Scenario: A read in a preset counts for the task that applies it
+    Given the preset "boards" sets cxx.defines = ["BOARD_${config.board}"]
+    And the task "app" has use preset.boards and reads no other configuration attribute except os
+    When board changes from "stm32f4" to "stm32h7" in "c"
+    Then the fingerprints of the jobs of "app" in "c" change

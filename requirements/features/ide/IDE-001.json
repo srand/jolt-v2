@@ -13,12 +13,14 @@
     "A VS Code extension, in editors/vscode of this repository, assumes that Jolt is installed and bundles no copy of it: it uses the jolt on PATH, or the one its jolt.path setting names, for everything but highlighting. It starts jolt lsp for diagnostics, completion, hover and navigation, and formats documents with that jolt's formatter, the same as jolt fmt. It highlights the files with a TextMate grammar that works without jolt.",
     "Diagnostics: for the open file, the server reports syntax errors (DSL-001), non-canonical formatting (DSL-017) and evaluation errors of the tasks, rules and classes the file defines (unknown names, type errors, unknown rules, tasks and classes, values no rule declares, and the other errors evaluation reports), each at its file, line and column, within 1 second of the last change to a file of up to 2000 lines. They are computed from the open editors' contents, not only from the files on disk.",
     "Diagnostics evaluate recipes as jolt build does, with the workspace's default configuration, but never run a job, never change .jolt or the local cache, and never run a host program.",
-    "Completion: the server completes task names in requires and after task references, rule names after use rule., class names after use class., the params of the rules a task uses (and their per_file ones in file blocks), the fields of primitive jobs (CXX-004), configuration names after @, after default_config = and after use config., and the attributes of config. after config. In a task it also completes, after <result>., the fields of that result (DSL-008); at the start of a statement in a use rule.<name> block, that rule's params by their short names and inherit; inside inherit [ ... ], the names of the rule's params, and none after inherit; and, after <family>. on the right side of a use block, the task-scope addresses of that family that the rules the task uses declare.",
+    "Completion: the server completes task names in requires and after task references, rule names after use rule., class names after use class., the params of the rules a task uses (and their per_file ones in file blocks), the fields of primitive jobs (CXX-004), configuration names after @, after default_config = and after use config., and the attributes of config. after config. In a task it also completes, after <result>., the fields of that result (DSL-008); at the start of a statement in a use rule.<name> block, that rule's params by their short names and inherit; inside inherit [ ... ], the names of the rule's params, and none after inherit; and, after <family>. on the right side of a use block or of an assignment in the task's export block (DSL-009), the task-scope addresses of that family that the rules the task uses declare.",
     "Hover: over a task name the server shows its documentation (the # comment lines above it) and where it is defined; over a param, its type, allowed values, default and documentation; over a rule or class name, its params; over a result's symbol, the rule of its use line and the fields it has; over a param's short name in a use block, that param as above.",
     "Go to definition: from a task, rule, class, host program or system library name to where it is defined; from a path in a recipe to that file.",
     "Formatting: the server formats a document exactly as jolt fmt does (DSL-017), and refuses a document with a syntax error, reporting the error.",
     "A file the server can't evaluate because of an error in another file reports that error at the first line of the file it affects, naming the other file, line and column.",
-    "If the extension can't run jolt, it shows one error saying that Jolt must be installed and naming the jolt.path setting; highlighting still works."
+    "If the extension can't run jolt, it shows one error saying that Jolt must be installed and naming the jolt.path setting; highlighting still works.",
+    "The language server and the TextMate grammar know abstract task (DSL-019), use final preset (DSL-020) and let (DSL-029): the grammar highlights abstract, final and let as keywords. In a task, abstract or not, the server completes, where an expression may stand, the locals visible there (DSL-029 rule 4); shows over a local its declared type, or else the type of its value, and the file and line of its let; and goes from a read of a local to its let. It completes abstract tasks after task <name> : and not in requires or a tool line, where they can't be named (DSL-019 rule 11), and preset names after use final preset. An abstract task gets no diagnostics of its own for the errors it may leave (DSL-019 rule 10); an error in its statements is reported at its location in the abstract task's file when a task derived from it is evaluated, as rule 9 says for an error in another file.",
+    "The TextMate grammar highlights provide, and its earlier spelling provides (DSL-008), as keywords; the server's formatting rewrites provides to provide, as jolt fmt does (DSL-017)."
   ],
   "invariants": [],
   "scenarios": [
@@ -35,7 +37,12 @@
     "IDE-001-S11",
     "IDE-001-S12",
     "IDE-001-S13",
-    "IDE-001-S14"
+    "IDE-001-S14",
+    "IDE-001-S15",
+    "IDE-001-S16",
+    "IDE-001-S17",
+    "IDE-001-S18",
+    "IDE-001-S19"
   ],
   "contracts": [],
   "decisions": [

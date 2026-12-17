@@ -1,0 +1,56 @@
+{
+  "id": "FILES-001",
+  "title": "Assemble a directory tree from workspace files, dependencies' artifacts and earlier results with rule.tree",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "Recipe authors lay out a directory, such as an image's build context, a release's file layout or an SDK, from files of the workspace, other tasks' programs and libraries and what earlier rules of the same task produced, without writing a job that copies them, so that the tree is cached and fingerprinted like any artifact and later rules, such as rule.archive and rule.oci.build, take it as their input.",
+  "preconditions": [
+    "A task uses rule.tree (DSL-008)."
+  ],
+  "rules": [
+    "rule.tree is a builtin rule shipped with Jolt, in the family tree (DSL-008). It declares one param, files (map<string, path>, default {}), which a task sets in task scope as tree.files or by its short name in a use rule.tree { ... } block: each key is a destination, a path in the tree, and its value is the source placed there. The rule builds the tree with one job of the primitive job kind tree (DSL-008).",
+    "A destination is a relative path with / as separator, of one or more parts, none of them empty, . or .., without a leading or trailing / and without \\, such as \"bin/app\" or \"etc/app.conf\"; or exactly \".\", the root of the tree, for a directory source only. Any other key is an evaluation error naming the task, the key and the location of the assignment that gives it.",
+    "A source is one of: a workspace path, a file or a directory, written relative to the recipe's directory like any path value (DSL-002); a file or directory of a direct dependency's named artifact, read as <task>.<artifact>.<field> (DSL-009), or a path below one, given with the path operator (DSL-002), such as app.bin.program or sdk.download.dir / \"include\"; or a file or directory a job of the same task produces, read as a field of the result of an earlier use line, such as src.dir of src = use rule.http.get (DSL-008 rule 36). The tree job waits for the job that produces a source of the last two kinds and reads that source as its input. Each of these is an evaluation error naming the task, the key, the source and the location of the assignment: a workspace path that doesn't exist; a path outside the workspace, absolute or leading above the workspace root with ..; a path below the output directory .jolt.",
+    "A file source is placed at its destination as a file with the same content and executable flag (IDENT-001 rule 5), and a source that is a symbolic link as a link with the same target, not followed (CACHE-004). A directory source is placed at its destination with everything below it, at the same paths relative to it: for a workspace directory, every file below it as glob(\"<dir>/**\") returns them (DSL-003), except the output directory .jolt, with each symbolic link among them placed as a link, and not its empty directories, since a workspace directory's inputs are its files (DSL-003): a tree that needs an empty directory takes it from an artifact or a job's output; for a directory of a dependency's artifact or of a job's output, every file, symbolic link and empty directory below it (CACHE-004, CACHE-005). The destination \".\" places the directory's contents at the root of the tree. The tree holds nothing but what its entries place.",
+    "One entry's destination may lie below another's whose source is a directory, and two directory sources may place directories at the same path, whose contents are then merged. Two entries conflict when they place a file or link at the same path of the tree, or one places a file or link where the other places a directory. A conflict between two workspace sources is an evaluation error naming the task, the path in the tree and both keys; any other conflict fails the tree job with an error naming the job, the path in the tree and both keys, and the job publishes nothing (CACHE-INV-002).",
+    "A symbolic link in the tree must meet the target rule of CACHE-004 rule 3 within the tree: a link whose target is absolute, leads outside the tree or names nothing in it fails the tree job with an error naming the job, the link's path in the tree and its target, so that a workspace link to a file outside its directory source fails rather than being placed broken.",
+    "The tree job of an unassigned use rule.tree publishes the named artifact tree (DSL-009) with the field dir: the directory output tree/ (DSL-008 rule 25), which holds the tree. With an empty files the tree is the empty directory tree/. The tree artifact is not transitive: only tasks that require the task directly see it, as <task>.tree.dir (DSL-009), and a rule reads it as deps.tree.dir. The rule also provides (DSL-008) dir, the path of tree/, so that a later use line of the same task reads it as a result: with t = use rule.tree { ... }, a later rule of the task reads t.dir; without an assigned result it is provided into the family as tree.dir for the task's later use lines. The tree job of an assigned use (t = use rule.tree) publishes no tree artifact: it only provides dir, so that a task may assemble intermediate trees on several assigned use lines. A task with more than one unassigned use rule.tree is an evaluation error naming the task and the locations of both use lines.",
+    "Jolt itself performs the tree job, without running a command, as for oci.build (DOCKER-001). It reads only its sources: workspace sources as its declared inputs (SANDBOX-001) and the other sources from the artifacts and outputs it waits for. It doesn't count toward the CPU limit (ENGINE-005), runs where the task's executing jobs run, on the client's machine or with --remote on a worker of the configuration's execution platform (ENGINE-005, DIST-001), needs no toolchain, and is shown and logged like any job (ENGINE-006), for example \"succeeded app.context tree (0.2 s)\".",
+    "The fingerprint of a tree job covers its fingerprint format version, its job kind and each entry: its destination, and its source, identified, for a workspace file, by its path relative to the workspace root, its content and its executable flag (IDENT-001 rule 4), for a workspace directory, by those of every file below it, and for a source in a dependency's artifact or in a job's output, by the fingerprint of the job that produces it and the source's path within that job's output (IDENT-001). It doesn't cover the configuration's attributes, so a tree of workspace files has the same fingerprint in every configuration (IDENT-INV-001). Changing a source file's content or executable flag, adding or removing a file below a directory source, or changing a destination builds the tree again; nothing else does.",
+    "rule.tree composes within one task as DSL-008 rule 36 requires: its sources accept the results of earlier use lines, and its result's dir is accepted by every path param of a builtin rule that reads a directory, such as dir of rule.archive (FILES-002) and context of rule.oci.build (DOCKER-001)."
+  ],
+  "invariants": [
+    "IDENT-INV-001",
+    "CACHE-INV-001",
+    "CACHE-INV-002"
+  ],
+  "scenarios": [
+    "FILES-001-S01",
+    "FILES-001-S02",
+    "FILES-001-S03",
+    "FILES-001-S04",
+    "FILES-001-S05",
+    "FILES-001-S06",
+    "FILES-001-S07",
+    "FILES-001-S08",
+    "FILES-001-S09",
+    "FILES-001-S10",
+    "FILES-001-S11",
+    "FILES-001-S12"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0004",
+    "ADR-0007"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "integration"
+    ],
+    "notes": "Needs no host program or toolchain: the tree job is performed by Jolt."
+  },
+  "open_questions": []
+}

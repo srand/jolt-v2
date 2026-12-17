@@ -4,14 +4,14 @@
   "type": "functional",
   "priority": "medium",
   "status": "approved",
-  "intent": "Recipe authors can keep settings that many tasks share, such as the C++ standard, optimization and compiler flags, in one place, without making a task of them, so that changing them once changes every task that uses them.",
+  "intent": "Recipe authors can keep settings that many tasks share, such as the C++ standard, optimization and compiler flags, in one place, without making a task of them, so that changing them once changes every task that uses them; and can make a preset final, such as one with ABI flags, so that no task drops or replaces its values.",
   "preconditions": [
     "The workspace contains a jolt.workspace file at its root."
   ],
   "rules": [
     "A preset is defined with preset <name> { ... } in any jolt.build file of the workspace. <name> is one or more identifiers joined by \".\", like a task name (DSL-004). A preset isn't a task: it can't be requested, required, built or listed (ENGINE-011), and has no artifacts or jobs.",
     "Preset names are unique across the workspace. Two presets with the same name are an evaluation error naming both files and lines. A preset may have the same name as a task.",
-    "A preset's body holds only assignments (name = value and name += value) and use preset.<name> lines. Any other statement in it (a use rule line, requires, an export or file block, a param, env) is an evaluation error naming the statement and its location.",
+    "A preset's body holds only assignments (name = value and name += value), use preset.<name> and use final preset.<name> lines (rule 12), and let lines (DSL-029). Any other statement in it (a use rule line, requires, an export or file block, a param, env) is an evaluation error naming the statement and its location.",
     "A task applies a preset with use preset.<name> in its body. The preset's values are applied as if written first in the task's body, before its own assignments, presets in the order of the task's use preset lines: in the task, name = value replaces a preset's value and name += [...] appends to it; a later preset's = replaces an earlier one's, and its += appends.",
     "use preset.<name> inside a use block (use rule.<name> { use preset.<name> ... }, DSL-008) applies the preset to that rule only: the preset's values at the task-scope address of one of that rule's params (<family>.<name> of the rule's family, or the address the param declares with from, DSL-008) apply as if written first in the block, setting that param, in the order of the block's use preset lines and before the block's own assignments. Its values at other addresses are ignored, and it doesn't change task scope, so the task's other rules don't see its values.",
     "A preset can use other presets with use preset.<name>; their values come first, in the order of its use lines, then its own. A cycle of presets is an evaluation error naming the presets in the cycle.",
@@ -19,7 +19,13 @@
     "A preset value that no rule used by the task declares is ignored for that task, as an inherited value is (DSL-019), and is never an error, unless a use block of the task reads its address: a name read there counts as declared (DSL-008), so the read gets the preset's value.",
     "Values keep the file they were written in: a relative path in a preset stays relative to the preset's recipe directory (DSL-002).",
     "use preset.<name> in a component applies the preset to every task it generates (DSL-010), before the values the component and its classes give them. use preset.<name> in a task block of a class applies it to the tasks that block generates.",
-    "A preset's values reach the rules of a task like the task's own values, and influence fingerprints only through them (IDENT-INV-001). Changing a preset value rebuilds exactly the jobs whose rules read it."
+    "A preset's values reach the rules of a task like the task's own values, and influence fingerprints only through them (IDENT-INV-001). Changing a preset value rebuilds exactly the jobs whose rules read it.",
+    "use final preset.<name> applies a preset as a final preset. It may stand wherever use preset.<name> may: in a task body, a preset body, a component and its task blocks, a task block of a class (rule 10), an override (DSL-028), a use block (rule 5) and a config block or exec block (DSL-027). It names a preset as use preset.<name> does, with the same errors (rules 6 and 7), and its values at addresses no rule of the task declares are ignored as in rule 8. final anywhere else, such as use final rule.<name> or use final class.<name>, is an evaluation error naming its location and saying that only a preset can be final.",
+    "A final preset's = values apply where the preset's values would apply with use preset.<name> (rules 4, 5 and 10, DSL-027 rule 4): an = applied to the task before them is replaced by them, as by any later =. After a final preset has set an address with =, nothing applied to the task after it may set that address with =: not a later preset, final or not, the task's own assignments and file blocks (DSL-012), the body of a task derived from it (DSL-019), an override (DSL-028), and, for a final preset in a use block, the block's own assignments and the blocks that amend it (DSL-019 rule 3, DSL-028 rule 4). Each such = is an evaluation error naming the address, the file and line of the final preset's assignment, the file and line of its use final preset line, and the file and line of the other assignment.",
+    "A final preset's += values aren't applied where its use line stands: they are appended after everything else the task gives the address (the presets of its configuration, DSL-027, what it inherits from its base, DSL-019, its presets, its own assignments and its overrides, DSL-028), so that no = drops them. For a source a file block matches (DSL-012), they are appended after the file blocks' values. For a final preset in a use block, they are appended after the block's own statements and those of the blocks that amend it. The += values of several final presets are appended in the order in which their use lines apply to the task (rule 4, DSL-019 rule 2, DSL-027 rule 4, DSL-028 rules 4 and 5).",
+    "In a preset's body, use final preset.<name> makes the preset it names final wherever the using preset is applied, final or not; and use final preset.<name> applies the preset it names, and every preset that preset uses (rule 6), as final presets.",
+    "In a use block (DSL-008), for a param whose task-scope address a final preset applied to the task sets, with = or +=, each of these is an evaluation error naming the param, the file and line of the block's statement, the file and line of the final preset's assignment and the file and line of its use final preset line: setting the param with = in the block, or in a block that amends it (DSL-019 rule 3, DSL-028 rule 4); an inherit statement that doesn't let the param through (inherit none, or an inherit list without it, DSL-008 rule 12). So a final preset's values reach every rule of the task that declares their address.",
+    "A preset applied to a task as final isn't applied to it again: a later use preset.<name> or use final preset.<name> of the same preset for the same task, or for the same use block, whether in the task's body, a preset it uses, its configuration (DSL-027), its base (DSL-019) or an override (DSL-028), changes nothing."
   ],
   "invariants": [
     "IDENT-INV-001"
@@ -36,7 +42,17 @@
     "DSL-020-S09",
     "DSL-020-S10",
     "DSL-020-S11",
-    "DSL-020-S12"
+    "DSL-020-S12",
+    "DSL-020-S13",
+    "DSL-020-S14",
+    "DSL-020-S15",
+    "DSL-020-S16",
+    "DSL-020-S17",
+    "DSL-020-S18",
+    "DSL-020-S19",
+    "DSL-020-S20",
+    "DSL-020-S21",
+    "DSL-020-S22"
   ],
   "contracts": [],
   "decisions": [

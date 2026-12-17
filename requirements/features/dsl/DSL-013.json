@@ -9,7 +9,7 @@
     "The workspace contains a jolt.workspace file at its root."
   ],
   "rules": [
-    "switch <expression> { case <value>[, <value>...] { ... } ... [default { ... }] } may appear wherever the surrounding block's statements may appear: in tasks, components, file blocks, rules, classes and host program definitions (DSL-015), and nested in other switches.",
+    "switch <expression> { case <value>[, <value>...] { ... } ... [default { ... }] } may appear wherever the surrounding block's statements may appear: in tasks, components, file blocks, export blocks of tasks and of rules (DSL-009), rules, classes and host program definitions (DSL-015), and nested in other switches. In an export block, its cases hold what the export block may hold: export headers { switch config.os { case \"windows\" { defines += [\"LIB_WIN32\"] } } }.",
     "Case values are literals. The first case whose values include the subject's value applies; there is no fall-through.",
     "A case or default may contain anything the surrounding block allows, including assignments, use, requires, file blocks, export, nested switch, and, inside a class, task blocks.",
     "If no case matches and there is no default, the switch adds nothing; this is not an error.",
@@ -20,7 +20,8 @@
     "A task that a class or component generates inside a case of a switch exists only in the configurations where that case applies, for the component's values. Requesting or requiring it in a configuration where it doesn't exist is an error naming the task and the configuration.",
     "jolt list, which reads no configuration, lists every task that any case of a class or component can generate (ENGINE-011).",
     "Task names are unique across all cases: two task blocks that can generate the same name are an error naming both places, even if their cases can never both apply (DSL-004, DSL-010).",
-    "A class declares its params outside switches: a param in a case of a switch in a class is an evaluation error naming its location."
+    "A class declares its params outside switches: a param in a case of a switch in a class is an evaluation error naming its location.",
+    "A field declaration with a type (DSL-009 rule 2) in a case or default of a switch in a rule's export block is an evaluation error naming its location, raised when the rule's file is loaded, as a class param in a case is (rule 12): an artifact's fields don't depend on the configuration. The cases of such a switch only assign or append to fields declared outside it."
   ],
   "invariants": [
     "IDENT-INV-001"
@@ -38,7 +39,9 @@
     "DSL-013-S10",
     "DSL-013-S11",
     "DSL-013-S12",
-    "DSL-013-S13"
+    "DSL-013-S13",
+    "DSL-013-S14",
+    "DSL-013-S15"
   ],
   "contracts": [],
   "decisions": [

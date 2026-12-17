@@ -136,3 +136,24 @@ Feature: Build a container image from a Dockerfile with rule.oci.build
     Given the task "busybox.old" also pulls an image with name "busybox:1.36", and "app.image" requires both "busybox" and "busybox.old"
     When the user runs "jolt build app.image"
     Then the build fails with an evaluation error naming "busybox:1.36" and the tasks "busybox" and "busybox.old"
+
+  @DOCKER-001-S21
+  Scenario: The build context is a tree that a rule of the same task assembles
+    Given the task "app" uses rule.cxx.executable and its bin artifact has the program "app"
+    And "app/jolt.build" contains:
+      """
+      task app.image {
+        requires = [busybox, app]
+        t = use rule.tree {
+          files = {
+            "Dockerfile" = "Dockerfile"
+            "bin/app"    = app.bin.program
+          }
+        }
+        use rule.oci.build { context = t.dir  source = "Dockerfile" }
+      }
+      """
+    And "app/Dockerfile" contains "FROM busybox:1.36" and "COPY bin/app /usr/bin/app"
+    When the user runs "jolt build app.image"
+    Then the oci.build job waits for the tree job and copies "bin/app" from the tree into a layer at "/usr/bin/app"
+    And after the program of "app" changes, the tree job and the oci.build job run again

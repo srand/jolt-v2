@@ -21,7 +21,11 @@
     "A dotted name is resolved against the task's direct dependencies by the longest match: with requires = [jolt, jolt.lib], jolt.lib.headers.incpaths reads the headers of jolt.lib, and an artifact named lib of jolt can't be read this way.",
     "Reading <task>.<artifact>.<field> makes the jobs that use the value wait for that artifact only, and the fingerprints of the jobs that produce it are part of their fingerprints, as for deps.<artifact>.<field>.",
     "Each of these is an evaluation error naming the location: <task> names a task that exists but isn't a direct dependency, in which case the error names the task and says it isn't in requires; the dependency has no artifact of that name, in which case the error names the task, the artifact and the artifacts it has; the artifact has no such field, in which case the error names the field and the fields it has; the same task is a direct dependency through two requires entries, in which case the error names both entries.",
-    "A direct dependency whose name is also a name the task body can read (a param of a rule the task uses, by its task-scope address <family>.<name> (DSL-008), the symbol of a result of the task, or deps, exports or config), or whose first part is, is an evaluation error naming the dependency, the other name and the location of the requires entry."
+    "A direct dependency whose name is also a name the task body can read (a param of a rule the task uses, by its task-scope address <family>.<name> (DSL-008), the symbol of a result of the task, or deps, exports or config), or whose first part is, is an evaluation error naming the dependency, the other name and the location of the requires entry.",
+    "An export block, a task's or a rule's, may hold switch blocks (DSL-013) whose cases hold what the export block may hold, as in export headers { switch config.os { case \"windows\" { defines += [\"LIB_WIN32\"] } default { defines += [\"LIB_POSIX\"] } } }. A switch on config.<attr> there counts as reading the attribute (DSL-013 rule 8).",
+    "A task's export block may read the task's task-scope values by their address <family>.<name> (DSL-008 rule 5), as the right side of a use block does (DSL-008 rule 11): export headers { defines += cxx.defines } adds to the exported defines the defines the task gives its rules of family cxx. As there, a task-scope name read in an export block counts as declared, so assigning it in task scope isn't the undeclared-name error of DSL-008 rule 14, and reading an address that the task doesn't set and that no rule the task uses declares, such as a misspelled cxx.defins, is an evaluation error naming the name and its location.",
+    "The value an export block reads at <family>.<name> is the task-scope value as the task's own statements give it: every assignment to that address outside use blocks, wherever it comes from (the task body, the presets it applies outside use blocks, DSL-020, and the classes, components, base tasks and overrides that give the task values, DSL-010, DSL-019, DSL-028), whether it appears before or after the export block and the use lines, since task scope is declarative (DSL-008 rule 6). It doesn't include what rules provide into task scope (DSL-008 rule 21), what a use block gives its rule (DSL-008 rule 9), or a file block's per-file values (DSL-012). So the value doesn't depend on where the export block is applied (rule 3) or on which rules have run by then; a value a rule provides is read through a result instead (rule 4).",
+    "Reading in an export block an address that a rule the task uses declares but that the task never sets: a bare read, as in defines += cxx.defines or defines = cxx.defines, leaves the field the value it has, so that += adds nothing; inside an expression, as in cxx.defines + [\"X\"], the address reads as the default of the param that declares it, evaluated as that rule evaluates it. When the rules the task uses that declare the address give it different defaults, or its default reads other params, reading it inside an expression is an evaluation error naming the address and the location and saying that the task doesn't set it."
   ],
   "invariants": [],
   "scenarios": [
@@ -37,7 +41,13 @@
     "DSL-009-S10",
     "DSL-009-S11",
     "DSL-009-S12",
-    "DSL-009-S13"
+    "DSL-009-S13",
+    "DSL-009-S14",
+    "DSL-009-S15",
+    "DSL-009-S16",
+    "DSL-009-S17",
+    "DSL-009-S18",
+    "DSL-009-S19"
   ],
   "contracts": [],
   "decisions": [

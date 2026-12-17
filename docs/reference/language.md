@@ -11,17 +11,13 @@ explains each part with examples.
 | Identifier | Letters, digits and `_`, not starting with a digit; a `-` between two such characters is part of the identifier (`linux-amd64-gcc`). |
 | Dotted name | Identifiers joined by `.`: `jolt.lib`, `cxx.sources`, `rule.cxx.library`. |
 | Definition name | The name of a task, preset, rule, class or component, and each task name a class generates from `${name}`: parts joined by `.`, each starting with an ASCII letter or `_` and holding only ASCII letters, digits and `_` (`gopp.protoc_gen_gopp`). No `-` and no empty part. A configuration's name may also hold `-` (`linux-amd64-gcc`). A name that breaks the rule is an error naming it, the part that breaks it and where it is defined. |
-| String | `"..."` on one line, with `${expression}` interpolation. |
+| String | `"..."` on one line, with `${expression}` interpolation, evaluated with the recipe. Escapes: `\"`, `\\`, `\n`, `\t`, `\$` (so `\${` is literal text); any other is a syntax error. A `$` not followed by `{` is literal. |
 | Int | Decimal digits: `0`, `42`. |
 | Bool | `true`, `false`. |
 | Size | An int, a space and `B`, `KiB`, `MiB`, `GiB` or `TiB`: `512 MiB`. |
 | Duration | An int, a space and `s`, `min` or `h`: `90 s`. |
 | List | `[a, b]`, optionally one element per line with trailing commas. |
-| Map | `{ key = value }`, keys as names or strings. |
-
-> TODO(docs): string escapes aren't specified by a requirement. The parser
-> accepts `\"`, `\\`, `\n`, `\t` and `\$` (src/dsl/parser.cpp), and the
-> DOWNLOAD-001 scenarios use `\"`.
+| Map | `{ key = value }`. A key is text, not an expression: a name (an identifier, `-` allowed between its characters: `protoc-gen-cpp`) or a string for any other key (`"x.y"`, `"64"`, and `"for"` as the first key). A quoted key takes the string escapes; `${` in a key is a syntax error. A name and the same string are one key; a repeated key is an error. Entries are ordered by key. See [Map keys](../language/expressions.md#map-keys). |
 
 ## Statements by file
 
@@ -59,8 +55,8 @@ explains each part with examples.
 | `use caps.<name>` | rule, use block of `use rule.<name>` | Grants the rule's jobs a [capability](../rules/writing-rules.md#capabilities): `caps.network`, `caps.kvm`, `caps.device.<name>`, `caps.secret.<name>`, `caps.sandbox` or `caps.emulation`. |
 | `requires = [...]`, `requires += [...]` | task (not a preset) | Declares dependencies. Entries: `t`, `t { p = v }`, `t@c`, `t@c { p = v }`, `t@exec`, `private t`, `syslib.<name>`. |
 | `local = true` | task, class task block, component task block | With `--remote`, the task's jobs run on the client, never on the cluster. A bool, `false` by default; inherited from a base task; not part of any fingerprint. |
-| `env = [...]` | task | Environment variables passed into the task's jobs. |
-| `export <artifact> { ... }` | task, rule | Defines or adds to a named artifact. In a rule, fields may be typed: `files: list<path> = ...`. |
+| `env = [...]` | task | Variables of the client's environment passed into the task's jobs, with the client's values on a worker too; not a variable the sandbox sets, such as `PATH` or `HOME`. |
+| `export <artifact> { ... }` | task, rule | Defines or adds to a named artifact. In a rule, fields may be typed: `files: list<path> = ...`, outside any `switch`. It may hold `switch` blocks. |
 | `file "<pattern>" { ... }` | task, component | Per-file values. |
 | `switch <expr> { case <v>[, <v>...] { ... } ... [default { ... }] }` | anywhere statements are allowed | Chooses statements. |
 | `for each <x> in <list> { ... }` | rule | Repeats its body for each element. |
@@ -68,7 +64,7 @@ explains each part with examples.
 | `run = python [<script>, <arg>, ...]`, `run = python { <code> }` | plain job | The job's command as a Python script or inline Python code, with the rule's values as globals and module `jolt` ([Python jobs](../rules/python.md)). The inline code ends at the `}` that closes it outside Python's strings and comments. |
 | `resources [<kind>] { ... }` | job, task, override | `cpus`, `memory`, `timeout`. In a task, optionally for one job kind. |
 | `tool <name> = task <task>[@<config>]` | rule | Makes a task's program available as `${<name>}`. |
-| `provides <name> += <list>` | rule | Provides a value by short name: the field `<result>.<name>` of an assigned use, or else added to the task-scope value `<family>.<name>` of the rule's own family for the use lines that follow. |
+| `provide <name> += <list>` | rule | Provides a value by short name: the field `<result>.<name>` of an assigned use, or else added to the task-scope value `<family>.<name>` of the rule's own family for the use lines that follow. The earlier spelling `provides` still parses; `jolt fmt` rewrites it to `provide`, and a file that holds it isn't in canonical format. |
 | `exec { os = ..., arch = ... }` | config | The execution platform. |
 
 ## Names a task body can read
@@ -78,7 +74,7 @@ explains each part with examples.
 | a parameter of the task | its bound value |
 | `config.<attribute>` | a configuration attribute (recorded as a read) |
 | `<task>.<artifact>.<field>` | a field of a direct dependency's named artifact |
-| `<family>.<name>` | in a use block's right side: the task-scope value at that address |
+| `<family>.<name>` | in a use block's right side and in an export block: the task-scope value at that address; in an export block, the task's own value, without what rules provide |
 | `<result>.<name>` | in later use blocks, export blocks and file blocks: a field of a result |
 
 ## Names a rule body can read
@@ -100,6 +96,14 @@ explains each part with examples.
 | `${host.<name>}` | A host program's executable. |
 | `${<tool>}`, `${<tool>.<program>}` | A tool's program, or one of its named programs. |
 | `${root}` | In `export env`: the staged outputs of the exporting task's jobs. |
+
+`out`, `cpus`, `host.<name>`, a tool's name and `root` are names whose
+values are placeholders; they exist only where listed (in a task's body,
+`${out}` is an unknown name). A string that holds a placeholder or a path
+is an error where evaluation needs its text: as a path, an argument of
+`join`, `replace`, `starts_with`, `ends_with` or `split`, the right side
+of `/`, a key in `m[k]` or a map comprehension, and a job's `outputs` or
+`depfile`. See [Evaluation time and job time](../language/expressions.md#evaluation-time-and-job-time).
 
 ## Types
 

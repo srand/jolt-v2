@@ -54,3 +54,30 @@ Feature: Translate toolchain-neutral compile, archive and link settings for gcc,
     Given a task with a C source and cxx.c_std = "c23"
     When it is evaluated for windows-amd64-msvc
     Then evaluation fails with an error naming "c23" and msvc
+
+  @CXX-004-S08
+  Scenario Outline: gcc and clang link a dependency's archives and libs in a link group except on macOS
+    Given a task "app" that uses rule.cxx.executable with the source "main.cpp", requires "lib" and sets cxx.libs = ["z"]
+    When the link job of "app" is evaluated for <config>
+    Then its arguments after the object "main.cpp.o" (main.cpp.obj with msvc) are <args>, in that order
+
+    Examples:
+      | config             | args                                               |
+      | linux-amd64-gcc    | "-Wl,--start-group liblib.a -lz -Wl,--end-group"   |
+      | linux-amd64-clang  | "-Wl,--start-group liblib.a -lz -Wl,--end-group"   |
+      | windows-amd64-gcc  | "-Wl,--start-group liblib.a -lz -Wl,--end-group"   |
+      | macos-arm64-clang  | "liblib.a -lz"                                     |
+      | windows-amd64-msvc | "lib.lib z.lib"                                    |
+
+  @CXX-004-S09
+  Scenario: The link group is passed whichever linker the driver runs
+    Given a task "app" that uses rule.cxx.executable with the source "main.cpp", requires "lib" and sets cxx.ldflags = ["-fuse-ld=lld"]
+    When the user runs "jolt build app@linux-amd64-clang"
+    Then the link of "app" uses "-Wl,--start-group", "liblib.a", "-Wl,--end-group", then "-fuse-ld=lld", in that order
+    And the link succeeds
+
+  @CXX-004-S10
+  Scenario: A link without archives, shared libraries or libs has no link group
+    Given a task "solo" that uses rule.cxx.executable with the source "main.cpp", no requires and no cxx.libs
+    When the link job of "solo" is evaluated for linux-amd64-gcc
+    Then its arguments have neither "-Wl,--start-group" nor "-Wl,--end-group"

@@ -10,7 +10,7 @@
   ],
   "rules": [
     "cxx.compile, cxx.archive and cxx.link are primitive job kinds (DSL-008). Their fields are type-checked like params, and a field the primitive doesn't know is an evaluation error naming it.",
-    "cxx.compile has the fields source, language, std, optimize, debug_info, warnings, pic, visibility, defines, incpaths and flags. It writes one object, named after the source's path relative to the task's directory, with .o (.obj with msvc) appended, so that two sources with the same name in different directories don't collide.",
+    "cxx.compile has the fields source, language, std, optimize, debug_info, warnings, pic, visibility, defines, incpaths, flags and candidates (list<path>, default empty): files the compile may read besides its source, which are staged in its sandbox and are candidate headers of the compile (IDENT-002 rules 2 and 15). It writes one object, named after the source's path relative to the task's directory, with .o (.obj with msvc) appended, so that two sources with the same name in different directories don't collide.",
     "The compiler is gcc for C and g++ for C++ with gcc; clang and clang++ with clang; cl.exe with /TC or /TP with msvc. Assembly is compiled by the gcc or clang driver as assembler-with-cpp.",
     "For a toolchain that a task provides (DSL-016), the primitives run the drivers, archiver and linker that its export names, with its sysroot, include and library directories, instead of looking them up by name. When the toolchain has a sysroot, from a toolchain task's export or the configuration's sysroot attribute (DSL-005), every compile and link passes --sysroot with it, right after the driver, as a placeholder in the job's command, so that the command a recipe shows is the one that runs.",
     "std becomes -std=<value> with gcc and clang. With msvc it becomes /std:c11, /std:c17, /std:c++17 or /std:c++20, and /std:c++latest for c++23 and c++26; c23 with msvc is an evaluation error naming the toolchain.",
@@ -22,7 +22,7 @@
     "A compile's arguments are, in order: those for language and std, optimize, debug_info, warnings, pic and visibility; the defines; the incpaths; and flags last, so that raw flags can override the rest.",
     "Every compile asks the compiler for its dependency output (-MD -MF with gcc and clang, /showIncludes with msvc) to find the headers it read (IDENT-002), and passes the prefix maps of CXX-001. The /showIncludes lines are removed from the output that is shown and logged (ENGINE-006). With C++20 modules (CXX-006), gcc compiles also get -gno-record-gcc-switches, so that the job's own module mapper path isn't recorded in the debug information, and clang compiles of a module interface get -fmodules-embed-all-files, so that importers don't need the interface's sources.",
     "cxx.archive builds a static library with ar in deterministic mode (no timestamps, owners or modes) for gcc and clang, and lib.exe /Brepro for msvc.",
-    "cxx.link links an executable or a shared library. It uses the C++ driver if any of its objects was compiled as C++, and the C driver otherwise; link.exe with msvc. libs become -l<name> (<name>.lib with msvc); ldflags are passed last. msvc compiles and links use /Brepro.",
+    "cxx.link links an executable or a shared library. It uses the C++ driver if any of its objects was compiled as C++, and the C driver otherwise; link.exe with msvc. Its arguments are, in order: its objects; its archive files; its shared libraries; its libs, which become -l<name> (<name>.lib with msvc); and its ldflags last. With gcc and clang on every target except macOS (configurations whose os is linux, none or windows, such as MinGW's), the archive files, shared libraries and libs are enclosed in one -Wl,--start-group ... -Wl,--end-group, so that the linker resolves archives that need each other whatever their order. This holds whichever linker the driver runs (GNU ld, gold, lld or mold); for those that already resolve archives in any order, such as lld and mold, the group changes nothing. Inside the group they keep the order the job gives them, for the builtin rules the dependency order of CXX-003 rule 3, so that the output stays byte-identical (rule 15). The objects stay before the group and the ldflags after it, and a link with no archive file, shared library or lib has no group. On macOS (ld64) and with msvc (link.exe), which resolve archives in any order, the link has no group. The group is part of cxx.link only: go builds with cgo (GO-001) and Rust builds with cc = true (RUST-001) link their dependencies as those requirements say, without it. msvc compiles and links use /Brepro.",
     "The same inputs, settings and toolchain identity give byte-identical objects, archives, executables and shared libraries, on any machine (CXX-001, IDENT-001).",
     "A compiler, archiver or linker that exits with an error fails the job, and its output is shown as in ENGINE-006."
   ],
@@ -36,7 +36,10 @@
     "CXX-004-S04",
     "CXX-004-S05",
     "CXX-004-S06",
-    "CXX-004-S07"
+    "CXX-004-S07",
+    "CXX-004-S08",
+    "CXX-004-S09",
+    "CXX-004-S10"
   ],
   "contracts": [],
   "decisions": [

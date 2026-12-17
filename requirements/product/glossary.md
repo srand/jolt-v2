@@ -10,6 +10,7 @@
 | output directory | `.jolt` at the workspace root, where Jolt writes its output; never part of recipe discovery | |
 | recipe | A file named exactly `jolt.build`, at most one per directory | not: `*.jolt` (legacy Jolt's Python recipes) |
 | task | Named, parameterizable unit of work defined in a recipe | not: target, rule |
+| abstract task | Task defined with `abstract task`, only a base for the tasks derived from it (`task <name> : <base>`); never built, requested, required or listed itself, and may leave params unbound (DSL-019) | not: template, preset, class |
 | build request | A task to build, with parameter bindings and an optional configuration, as given to `jolt build`: `<task>[:<param>=<value>[,<param>=<value>...]][@<config>][:<job>]`, the parameters after one colon and separated by commas (for example `lib:debug=true,opt=2@linux-amd64-gcc`, DSL-004); a bare `jolt build` requests the task named `default` | not: target |
 | task instance | A task with all of its parameters bound | not: variant, configuration |
 | job | Unit of scheduling and execution; may produce an artifact, create jobs, or both | not: action, step, executor |
@@ -31,7 +32,7 @@
 | worker | Process that runs jobs, with an OS, an architecture and toolchains | not: executor, agent, node |
 | scheduler | Assigns ready jobs to workers | not: coordinator, master |
 | client | The `jolt` process that a developer or CI runs | not: CLI (as a component name) |
-| toolchain | Compiler suite (gcc, clang or msvc), or a go or rust toolchain (GO-001, RUST-001), installed on the machine, provided by a task (DSL-016) or found inside a configuration's image (SANDBOX-008), identified by its kind, version and files: for C/C++ the hashes of its programs and runtime files and the contents of its default include directories and sysroot, for go its GOROOT, for rust its sysroot, or for a distribution's rustc under /usr only rustc, cargo, lib/rustlib/ and the libraries rustc loads (IDENT-001, RUST-001) | |
+| toolchain | Compiler suite (gcc, clang or msvc), or a go, rust, zig or python toolchain (GO-001, RUST-001, ZIG-001, PYTHON-001), installed on the machine, provided by a task (DSL-016) or found inside a configuration's image (SANDBOX-008), identified by its kind, version and files: for C/C++ the hashes of its programs and runtime files and the contents of its default include directories and sysroot, for go its GOROOT, for rust its sysroot, or for a distribution's rustc under /usr only rustc, cargo, lib/rustlib/ and the libraries rustc loads, for zig its executable and library directory, for python its interpreter and standard library, with the content of its packages file when it has one (IDENT-001, RUST-001, ZIG-001, PYTHON-001) | |
 | configuration | Named set of attributes in `jolt.workspace`: target OS, architecture, toolchain, optional toolchain version and sysroot, any other attributes, and an execution platform | not: platform, profile, variant |
 | execution platform | The OS and architecture a configuration's jobs must run on (`exec`); defaults to the target's own | not: target, host |
 | resources | The CPUs, memory and time limit a job declares; used for scheduling and stopping hung jobs, never part of its fingerprint | not: requirements, limits, quota |
@@ -42,4 +43,6 @@
 | named artifact | One of several artifacts a task publishes, such as `headers` or `archive` | |
 | class | Reusable set of task definitions in a `*.classes` file | not: rule, template |
 | preset | Named group of values in a `jolt.build`, applied to tasks with `use preset.<name>`; not a task (DSL-020) | not: profile, class, task |
+| final preset | A preset applied with `use final preset.<name>`: nothing applied to the task after it may set with `=` an address it sets with `=`, and its `+=` values come after everything else, so no task drops them (DSL-020, DSL-027) | |
+| local | Name for a value inside one block, defined with `let <name>[: <type>] = <expression>`; immutable, visible from its `let` to the end of the block, and never seen by rules (DSL-029) | not: param, task-scope value, variable |
 | component | Named instance in a `jolt.build` that applies one or more classes and holds their shared values | not: project, module |

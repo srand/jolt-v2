@@ -22,3 +22,9 @@ Feature: List the tasks of the workspace with jolt list
     When the user runs "jolt list"
     Then the command exits with exit code 1
     And the error names "lib/jolt.build" line 3, and no task name is printed
+
+  @ENGINE-011-S04
+  Scenario: Abstract tasks aren't listed
+    Given "fw/jolt.build" defines the abstract task "fw.base" and the task "fw : fw.base"
+    When the user runs "jolt list"
+    Then the output contains "fw" and doesn't contain "fw.base"

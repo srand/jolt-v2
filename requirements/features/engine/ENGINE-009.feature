@@ -191,3 +191,10 @@ Feature: Inspect a task's parameters, dependencies, jobs and fingerprints with j
     When the user runs "jolt inspect -v app"
     Then each cxx.scan job is followed by "(created when <that cxx.scan job's name> runs)", and no cxx.compile job of "greet.cppm" or "main.cpp" is shown
     And no job runs
+
+  @ENGINE-009-S24
+  Scenario: Inspecting an abstract task is reported as jolt build reports it
+    Given "fw/jolt.build" defines the abstract task "fw.base" and the task "fw : fw.base"
+    When the user runs "jolt inspect fw.base"
+    Then the command exits with the exit code "jolt build fw.base" exits with
+    And the error names "fw.base" and says that it is abstract and that only tasks derived from it can be built

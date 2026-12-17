@@ -112,3 +112,36 @@ Feature: Apply presets to every task built in a configuration with use preset in
     And the task "app" has use rule.cxx.executable { defines += ["LEVEL=${app.level}"] }
     When the user runs "jolt build app@linux-amd64-gcc-release"
     Then the compile of "main.cpp" runs g++ with -DLEVEL=3
+
+  @DSL-027-S11
+  Scenario: A task's = doesn't drop the += values of a configuration's final preset
+    Given "jolt.build" also has preset abi { cxx.defines += ["ABI=2"] }
+    And the config block "linux-amd64-gcc-release" also has use final preset.abi
+    And the task "app" also sets cxx.defines = ["APP"]
+    When the user runs "jolt build app@linux-amd64-gcc-release"
+    Then the compile of "main.cpp" runs g++ with -DAPP and -DABI=2 and without -DNDEBUG
+
+  @DSL-027-S12
+  Scenario: A task's = at an address a configuration's final preset sets with = is an error
+    Given line 2 of "abi/jolt.build" is "  cxx.std = \"c++23\"", in the preset "abi"
+    And line 18 of "jolt.workspace" is "  use final preset.abi", in the config block "linux-amd64-gcc-release"
+    And line 15 of "jolt.build" is "  cxx.std = \"c++20\"", in the task "app"
+    When the user runs "jolt build app@linux-amd64-gcc-release"
+    Then the build fails before any job runs
+    And the error names cxx.std, "abi/jolt.build" line 2, "jolt.workspace" line 18, "jolt.build" line 15 and the configuration "linux-amd64-gcc-release"
+
+  @DSL-027-S13
+  Scenario: In a configuration without the final preset, the task's = applies
+    Given the preset "abi", the use final preset.abi line and the task "app" of DSL-027-S12
+    When the user runs "jolt build app@linux-amd64-gcc-debug"
+    Then the build succeeds
+    And the compile of "main.cpp" runs g++ with -std=c++20
+
+  @DSL-027-S14
+  Scenario: A task's use preset line of a configuration's final preset changes nothing
+    Given "jolt.build" also has preset abi { cxx.std = "c++23" }
+    And the config block "linux-amd64-gcc-release" also has use final preset.abi
+    And the task "app" also has use preset.abi
+    When the user runs "jolt build app@linux-amd64-gcc-release"
+    Then the build succeeds
+    And the compile of "main.cpp" runs g++ with -std=c++23

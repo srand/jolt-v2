@@ -85,3 +85,81 @@ Feature: Define tasks with typed parameters and unique names
   Scenario: One colon per parameter is an error with a hint
     When the user runs "jolt build lib:backend=epoll:debug=true"
     Then the build fails with an error saying "params are separated by ',': lib:backend=epoll,debug=true"
+
+  @DSL-004-S13
+  Scenario: -d changes the default for every instance that doesn't bind the parameter
+    Given "app/jolt.build" defines task app with requires = [lib { backend = "epoll" }]
+    And "test/jolt.build" defines task test with requires = [lib { backend = "epoll", debug = false }]
+    When the user runs "jolt build -d lib:debug=true app test"
+    Then the build has a task instance of "lib" with debug = true and backend = "epoll", which "app" requires
+    And a task instance of "lib" with debug = false and backend = "epoll", which "test" requires
+
+  @DSL-004-S14
+  Scenario: A binding in the request wins over -d
+    When the user runs "jolt build -d lib:debug=true lib:backend=epoll,debug=false"
+    Then the build has exactly one task instance of "lib", with debug = false and backend = "epoll"
+
+  @DSL-004-S15
+  Scenario: A value from -d gives the same task instance and fingerprints as a binding
+    Given the task "lib" also has use rule.cxx.library and cxx.sources = ["a.cpp"]
+    And "jolt build lib:backend=epoll,debug=true" has succeeded
+    When the user runs "jolt build --default lib:debug=true lib:backend=epoll"
+    Then every job of "lib" is a cache hit
+    And no job executes a command
+
+  @DSL-004-S16
+  Scenario: -d gives a parameter without a default its value
+    When the user runs "jolt build -d lib:backend=iocp lib"
+    Then the build doesn't fail for the unbound parameter "backend"
+    And the build has a task instance of "lib" with debug = false and backend = "iocp"
+
+  @DSL-004-S17
+  Scenario: A value from -d is shown where values other than the default are
+    Given the default configuration is "linux-amd64-gcc"
+    And the task "lib" also has use rule.cxx.library and cxx.sources = ["a.cpp"]
+    When the user runs "jolt build -d lib:debug=true lib:backend=epoll"
+    Then the archive of "lib" is placed at ".jolt/out/linux-amd64-gcc/lib+debug=true+backend=epoll/archive/"
+    And every job line of "lib" names the task instance "lib:debug=true,backend=epoll@linux-amd64-gcc"
+
+  @DSL-004-S18
+  Scenario Outline: An invalid -d ends the command before any task instance is instantiated
+    When the user runs "jolt build <options> lib:backend=epoll"
+    Then the command exits with exit code 2
+    And no task instance is instantiated
+    And the error names the option "<option>" and <detail>
+
+    Examples:
+      | options                               | option                | detail                                                   |
+      | -d lbi:debug=true                     | -d lbi:debug=true     | says that no task "lbi" exists                           |
+      | -d lib:debgu=true                     | -d lib:debgu=true     | lists the parameters "debug" and "backend"               |
+      | -d lib:debug=maybe                    | -d lib:debug=maybe    | names the type "bool"                                    |
+      | -d lib:backend=kqueue                 | -d lib:backend=kqueue | names the allowed values "epoll" and "iocp"              |
+      | -d lib:debug=true -d lib:debug=false  | -d lib:debug=true     | names the other option "-d lib:debug=false"              |
+
+  @DSL-004-S19
+  Scenario: A quoted -d value holds colons, commas and at signs
+    Given the task "lib" also has param pattern: string = "*"
+    When the user runs "jolt build -d \"lib:pattern='A*:B*,C@D'\" lib:backend=epoll"
+    Then the build has a task instance of "lib" with backend = "epoll" and pattern = "A*:B*,C@D"
+
+  @DSL-004-S20
+  Scenario: jolt inspect shows a value from -d as coming from -d
+    When the user runs "jolt inspect -d lib:debug=true lib:backend=epoll"
+    Then the output shows the parameter debug with the value true, coming from the option "-d lib:debug=true", not marked as the default
+
+  @DSL-004-S21
+  Scenario: One -d binds several parameters of a task
+    When the user runs "jolt build -d lib:debug=true,backend=iocp lib"
+    Then the build has a task instance of "lib" with debug = true and backend = "iocp"
+
+  @DSL-004-S22
+  Scenario Outline: A -d argument that isn't a list of bindings is a usage error
+    When the user runs "jolt build <option> lib:backend=epoll"
+    Then the command exits with exit code 2
+    And the error names the option "<option>" and says that -d takes <task>:<param>=<value>[,<param>=<value>...]
+
+    Examples:
+      | option                            |
+      | -d lib:debug=true@linux-amd64-gcc |
+      | -d lib:debug=true:src/a.o         |
+      | -d lib                            |

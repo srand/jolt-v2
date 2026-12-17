@@ -137,3 +137,33 @@ Feature: Amend a task of an included workspace with override task <task> { ... }
     When the user runs "jolt build app"
     Then the build fails
     And the error names the statement "use rule.http.get" and "app/jolt.build" line 2
+
+  @DSL-028-S14
+  Scenario: An override may name a value with let
+    Given "app/jolt.build" contains:
+      """
+      override task zlib {
+        let opts = ["ZLIB_COMPAT=ON"]
+        cmake.options += opts
+      }
+      """
+    When the user runs "jolt build zlib"
+    Then the configure job of "zlib" runs cmake with -DZLIB_COMPAT=ON
+
+  @DSL-028-S15
+  Scenario: An override of an abstract task reaches every task derived from it
+    Given "third_party/joltpkgs/pkgs/zlib/jolt.build" also contains:
+      """
+      abstract task zlib.common {
+        use rule.cmake
+        cmake.options = ["ZLIB_BUILD_EXAMPLES=OFF"]
+      }
+
+      task zlib.static : zlib.common {
+        cmake.srcdir = zlib.src.download.dir
+        requires     = [zlib.src]
+      }
+      """
+    And "app/jolt.build" contains "override task zlib.common { cmake.options += [\"ZLIB_COMPAT=ON\"] }"
+    When the user runs "jolt build zlib.static"
+    Then the configure job of "zlib.static" runs cmake with -DZLIB_BUILD_EXAMPLES=OFF and -DZLIB_COMPAT=ON

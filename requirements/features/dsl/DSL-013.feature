@@ -123,3 +123,33 @@ Feature: Choose values with a switch
     When the user runs "jolt build net"
     Then the build fails
     And the error names "net.check" and both task blocks
+
+  @DSL-013-S14
+  Scenario Outline: A switch inside an export block chooses an exported value
+    Given "lib/jolt.build" contains:
+      """
+      task lib {
+        use rule.cxx.library
+        export headers {
+          incpaths = ["include"]
+          switch config.os {
+            case "windows" { defines += ["LIB_WIN32"] }
+            default { defines += ["LIB_POSIX"] }
+          }
+        }
+      }
+      """
+    When the task "lib" is evaluated in a configuration with os "<os>"
+    Then the headers artifact of "lib" has the defines <defines> and the incpath "lib/include"
+    And the task instance records a read of config.os
+
+    Examples:
+      | os      | defines         |
+      | windows | ["LIB_WIN32"]   |
+      | linux   | ["LIB_POSIX"]   |
+
+  @DSL-013-S15
+  Scenario: A typed field declared in a switch of a rule's export block is an error
+    Given line 6 of "build/rules/gen.rules" is "      case \"windows\" { defines: list<string> = [\"WIN\"] }", inside a switch config.os in the export headers block of rule gen.lib
+    When the user runs "jolt build lib"
+    Then evaluation fails with an error naming "build/rules/gen.rules" line 6

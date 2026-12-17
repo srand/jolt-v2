@@ -16,7 +16,10 @@
     "Lists are written [a, b] and maps { key = value }. xs[i] indexes a list and m[k] a map, and [for x in xs: expr] and {for x in xs: key = value} are list and map comprehensions (DSL-003).",
     "A syntax error names the file, the line and the column where parsing failed, and what was expected there.",
     "A syntax error in one recipe fails the build under the normal failure policy, and the syntax errors of every recipe parsed so far are reported together.",
-    "A jolt.build file may contain task, component and preset blocks only (DSL-020); a rule or class block in a jolt.build file is an error naming the file and line."
+    "A jolt.build file may contain task, component and preset blocks only (DSL-020); a rule or class block in a jolt.build file is an error naming the file and line.",
+    "A string is written on one line. In a string, \\\" writes a double quote, \\\\ a backslash, \\n a newline, \\t a tab and \\$ a dollar sign, so that \\${ writes the text ${ without starting an interpolation; any other backslash sequence, such as \\q, is a syntax error naming its location and the escapes there are. A $ that isn't followed by { is an ordinary character, as in \"costs $5\". ${ starts an interpolation, which ends at its matching } on the same line; braces and strings inside it nest, as in \"${join(xs, \"}\")}\". What an interpolation inserts, and when, is DSL-003's (rules 16 to 19).",
+    "In a map literal, each key is written as a name or as a string: { LEVEL = \"2\" }, { \"Accept\" = \"application/zip\" }. A key is written as a name when it is an identifier: ASCII letters, digits and _, not starting with a digit, with - allowed between two of them, as in { protoc-gen-cpp = \"bin/protoc-gen-cpp\" }. A name key is its own text, never a read of a value of that name (DSL-003 rule 11). Any other key, such as one that holds . or a space or is all digits, is written as a string: { \"x.y\" = 1 }, { \"64\" = 1 }; a dotted key written as a name, as { a.b = 1 }, is a syntax error at the \".\" saying that \"=\" was expected after a. A name key may be a word of the language, such as true, task or in, except that { followed by the name for starts a map comprehension (DSL-003), so a first key for is written \"for\". A key written as a name and the same text written as a string are the same key (DSL-003 rule 20). Entries are separated by commas.",
+    "In a key written as a string, the escapes of rule 9 work as in any other string: { \"a\\\"b\" = 1 } has the key a\"b. A key is never interpolated: ${ in a key, written as a string or as a name, as in { \"lib${name}\" = 1 }, is a syntax error naming its location and saying that a key computed from a value is written with a map comprehension, {for x in xs: key = value} (DSL-003)."
   ],
   "invariants": [],
   "scenarios": [
@@ -24,7 +27,12 @@
     "DSL-001-S02",
     "DSL-001-S03",
     "DSL-001-S04",
-    "DSL-001-S05"
+    "DSL-001-S05",
+    "DSL-001-S06",
+    "DSL-001-S07",
+    "DSL-001-S08",
+    "DSL-001-S09",
+    "DSL-001-S10"
   ],
   "contracts": [],
   "decisions": [

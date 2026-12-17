@@ -81,7 +81,7 @@ Feature: Export named artifacts and read dependencies' artifacts
 
   @DSL-009-S12
   Scenario: An export block reads a result
-    Given rule.gen.proto provides incpaths += outputs("gen/")
+    Given rule.gen.proto has the line provide incpaths += outputs("gen/")
     And the task "proto" has p = use rule.gen.proto { protos = ["a.proto"] } and then use rule.cxx.library
     And has export headers { incpaths += p.incpaths }
     And the task "app" uses rule.cxx.executable and has requires = [proto]
@@ -95,3 +95,58 @@ Feature: Export named artifacts and read dependencies' artifacts
     And line 4 is "  export headers { incpaths += p.incpaths }"
     When the task "proto" is evaluated
     Then evaluation fails with an error naming the result "p", the export block on "proto/jolt.build" line 4 and the use line on line 3
+
+  @DSL-009-S14
+  Scenario: An export block reads a task-scope value
+    Given the task "lib" also has cxx.defines = ["LIB_STATIC"] and export headers { defines += cxx.defines }
+    When the task "app" is evaluated
+    Then deps.headers.defines for "app" contains "LIB_STATIC"
+
+  @DSL-009-S15
+  Scenario: An export block reads the task's whole value, wherever its assignments are
+    Given "net/jolt.build" contains:
+      """
+      task net {
+        export headers { defines += cxx.defines }
+        use rule.cxx.library
+        cxx.defines  = ["A"]
+        cxx.defines += ["B"]
+      }
+      """
+    When the task "net" is evaluated
+    Then the headers artifact of "net" has the defines ["A", "B"]
+
+  @DSL-009-S16
+  Scenario: An export block reads the task's own value, not what a rule provided
+    Given "build/rules/gen.rules" has rule gen.defs, which declares param defines: list<string> = [] and has the line provide defines += ["GEN"]
+    And "net/jolt.build" contains:
+      """
+      task net {
+        use rule.gen.defs
+        use rule.cxx.library
+        gen.defines = ["OWN"]
+        export headers { defines += gen.defines }
+      }
+      """
+    When the task "net" is evaluated
+    Then the headers artifact of "net" has the defines ["OWN"]
+
+  @DSL-009-S17
+  Scenario: An export block reading a task-scope address nothing declares is an error
+    Given line 3 of "lib/jolt.build" is "  export headers { defines += cxx.defins }"
+    And the task "lib" doesn't set cxx.defins
+    When the task "lib" is evaluated
+    Then evaluation fails with an error naming "cxx.defins" and "lib/jolt.build" line 3
+
+  @DSL-009-S18
+  Scenario: A bare read of an address the task doesn't set adds nothing
+    Given the task "lib" sets no cxx.defines and has export headers { defines += cxx.defines }
+    When the task "app" is evaluated
+    Then deps.headers.defines for "app" is []
+
+  @DSL-009-S19
+  Scenario: An address the task doesn't set reads as its param's default inside an expression
+    Given the task "lib" sets no cxx.defines, and rule.cxx.library's param defines defaults to []
+    And the task "lib" has export headers { defines = cxx.defines + ["LIB"] }
+    When the task "app" is evaluated
+    Then deps.headers.defines for "app" is ["LIB"]

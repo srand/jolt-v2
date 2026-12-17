@@ -183,9 +183,15 @@ which describes your machine: its OS and architecture, and the C/C++
 toolchain that `host_toolchain` in the workspace block names, or else, on
 Linux and macOS, the toolchain that `cc` on your `PATH` belongs to (or
 else gcc, then clang). The build prints the toolchain it chose. If none is found, the
-error suggests setting `default_config`.
+error suggests setting `default_config`. `host` can be named like any
+configuration, as in `default_config = host` or `app@host`, so no
+configuration of the workspace can be named `host`.
 
-Naming a configuration that isn't defined is an error naming it.
+Naming a configuration that isn't defined is an error naming it. How a
+dependency's configuration follows from its requiring task's is in
+[Which configuration a task instance is built in](../language/tasks.md#which-configuration-a-task-instance-is-built-in),
+which also says what the execution platform `<name>.exec` of a
+configuration holds, and why a request can't name it.
 
 ### Running jobs
 

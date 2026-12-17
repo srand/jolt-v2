@@ -212,3 +212,11 @@ Feature: Run jobs on the client's machine unless the build is sent to the cluste
     When the user runs "jolt build lib" in "ws"
     Then at no time does the local cache hold more than 1 staging directory of the build's jobs
     And the build succeeds
+
+  @ENGINE-005-S30
+  Scenario: A client that uses a jobserver takes no jobs from the cluster
+    Given jolt.workspace configures a scheduler whose workers' CPUs are all taken by jobs of another build
+    And MAKEFLAGS is "--jobserver-auth=fifo:/tmp/js" for a jobserver FIFO with 8 free slots
+    When the user runs "jolt build --remote lib" in "ws"
+    Then no compile job of "lib" runs on the client's machine
+    And the client takes no slot from the jobserver for a compile job of "lib"

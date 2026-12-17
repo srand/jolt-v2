@@ -48,3 +48,27 @@ Feature: Declare dependencies that pass configuration down
     Given the task "test" has use config.py-env
     When the user runs "jolt build test@linux-amd64-gcc"
     Then the build fails with an evaluation error naming "test", "py-env" and "linux-amd64-gcc"
+
+  @DSL-007-S08
+  Scenario: A configuration passes down through every level of requires
+    Given the task "image" has requires = [firmware@cortex-m4-gcc], and "firmware" has requires = [hal]
+    When the user runs "jolt build image@linux-amd64-gcc"
+    Then the build has a task instance of "hal" for "cortex-m4-gcc"
+    And no task instance of "hal" for "linux-amd64-gcc"
+
+  @DSL-007-S09
+  Scenario: @exec on a configuration's own platform is that configuration
+    Given the configuration "linux-amd64-gcc" has no exec block and no use preset lines
+    And the task "app" has requires = [codegen@exec, lib], and "lib" has requires = [codegen]
+    When the user runs "jolt build app@linux-amd64-gcc"
+    Then the build has one task instance of "codegen", for "linux-amd64-gcc"
+
+  @DSL-007-S10
+  Scenario: A build request can't use @exec
+    When the user runs "jolt build codegen@exec"
+    Then the build fails before any job runs, with an error saying that exec names the execution platform of a requiring task's configuration
+
+  @DSL-007-S11
+  Scenario: A build request can't name an execution platform
+    When the user runs "jolt build codegen@cortex-m4-gcc.exec"
+    Then the build fails before any job runs, with an error saying that exec names the execution platform of a requiring task's configuration

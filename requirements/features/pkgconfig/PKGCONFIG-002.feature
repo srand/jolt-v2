@@ -50,3 +50,16 @@ Feature: Describe a system library by its pkg-config module and use its flags an
     Given the client runs in a Nix shell whose PKG_CONFIG_PATH holds "glib-2.0.pc" from the store path "/nix/store/abc-glib-2.84.0-dev"
     When the user runs "jolt build app"
     Then the fingerprint of the compile of "main.cpp" identifies the module's include files by that store path's name, not their contents
+
+  @PKGCONFIG-002-S07
+  Scenario Outline: Compiles of every language get the module's other cflags before cxx.flags
+    Given the --cflags of "glib-2.0.pc" also have "-pthread"
+    And the task "app" also has the sources "util.c" and "start.S", and sets cxx.flags = ["-O3"]
+    When the task "app" is evaluated
+    Then the flags of the compile of "<source>" have "-pthread", then "-O3"
+
+    Examples:
+      | source   |
+      | main.cpp |
+      | util.c   |
+      | start.S  |

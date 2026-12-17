@@ -14,7 +14,10 @@
     "@exec builds the dependency for the execution platform of the jobs that use it; exec is reserved and can't name a configuration.",
     "A dependency marked private (requires = [private zlib]) is visible to the requiring task but not passed further up.",
     "Requiring a task that doesn't exist is an error naming the task and the location of the requires entry.",
-    "A task may pin its configuration with use config.<name> in its body: its instances are always built in that configuration, whether a request names it without @<config> (DSL-004) or a task of another configuration requires it, so that a task such as a test in a fixed environment (SANDBOX-008) needs no @ on the command line. A task with more than one use config line, or use config in a component, class or preset, is an evaluation error naming its location. A request with @<config> naming another configuration, and a requires entry whose @<config> names another configuration, are evaluation errors naming the task, its configuration and the other one."
+    "A task may pin its configuration with use config.<name> in its body: its instances are always built in that configuration, whether a request names it without @<config> (DSL-004) or a task of another configuration requires it, so that a task such as a test in a fixed environment (SANDBOX-008) needs no @ on the command line. A task with more than one use config line, or use config in a component, class or preset, is an evaluation error naming its location. A request with @<config> naming another configuration, and a requires entry whose @<config> names another configuration, are evaluation errors naming the task, its configuration and the other one.",
+    "The configuration of a task instance is the first of these that applies: the configuration its task pins with use config.<name> (rule 6; a conflicting @<config> is rule 6's error); the configuration that the build request (DSL-004), the requires entry (rule 2) or the tool (DSL-008 rules 27 and 32) naming it gives with @<config>, or with @exec the execution platform of the configuration of the task instance whose entry or tool it is (rule 3); for a dependency or a tool, the configuration of the task instance that requires it or whose rule uses it; and for a build request without @<config>, default_config, or host without one (DSL-005 rule 7). A configuration therefore passes down through every level of requires: with jolt build image@linux-amd64-gcc, where image requires firmware@cortex-m4-gcc and firmware requires hal, hal is built in cortex-m4-gcc.",
+    "@exec names <name>.exec (DSL-005 rule 11), the execution platform of the configuration <name> of the task instance whose entry or tool it is. When that platform is <name>'s own OS and architecture, and neither <name>'s config block nor its exec block has use preset lines (DSL-027 rule 10), <name>.exec is <name> itself: codegen@exec is the task instance of codegen in <name>, the same task instance as an entry codegen with the same parameters, built once.",
+    "A build request (DSL-004) can't name an execution platform: jolt build codegen@exec, and codegen@<name>.exec for any configuration <name>, are errors saying that exec names the execution platform of the configuration of a requiring task, in a requires entry or a tool, and that a request names a configuration of jolt.workspace or host; no build starts."
   ],
   "invariants": [],
   "scenarios": [
@@ -24,7 +27,11 @@
     "DSL-007-S04",
     "DSL-007-S05",
     "DSL-007-S06",
-    "DSL-007-S07"
+    "DSL-007-S07",
+    "DSL-007-S08",
+    "DSL-007-S09",
+    "DSL-007-S10",
+    "DSL-007-S11"
   ],
   "contracts": [],
   "decisions": [

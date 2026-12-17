@@ -1,7 +1,7 @@
 // The scheduler's gRPC services (ADR-0010): between the client and the
 // scheduler (Builds), and between a worker and the scheduler (Workers).
 //
-// requirements: [CMAKE-002, DOCKER-004, DOCKER-006, CXX-001, DIST-001, DIST-002, DIST-003, DIST-004, DIST-005, DSL-015, DSL-018, DSL-023, ENGINE-003, ENGINE-004, ENGINE-006, ENGINE-007, GO-001, IDENT-002, PKGCONFIG-002, RUST-001, SANDBOX-004, SANDBOX-005, SANDBOX-006, SANDBOX-007, SANDBOX-008, SANDBOX-009, SEC-001]
+// requirements: [CMAKE-002, DOCKER-004, DOCKER-006, CXX-001, DIST-001, DIST-002, DIST-003, DIST-004, DIST-005, DSL-015, DSL-018, DSL-023, ENGINE-003, ENGINE-004, ENGINE-006, ENGINE-007, GO-001, IDENT-002, PKGCONFIG-002, PYTHON-001, RUST-001, SANDBOX-004, SANDBOX-005, SANDBOX-006, SANDBOX-007, SANDBOX-008, SANDBOX-009, SEC-001, ZIG-001]
 // invariants:   [CACHE-INV-002, CACHE-INV-004, IDENT-INV-001, SEC-INV-001]
 //
 // The build's Nix environment (DIST-005): a client that runs in a Nix shell
@@ -61,6 +61,11 @@ service Builds {
   // One build's whole exchange (DIST-001, ADR-0004): the client opens it
   // (or attaches to it again), streams its executing jobs as their lookups
   // miss, and receives their states, output and results while they run.
+  // The client also runs jobs of its own build that would otherwise wait
+  // (DIST-001): it offers what it can take (ClientEvent.offer), the
+  // scheduler assigns it jobs (BuildEvent.client_assign), and the client
+  // reports their results (client_command_succeeded, client_result,
+  // client_returned).
   //
   // The first ClientEvent is either open or attach; anything else ends the
   // call with INVALID_ARGUMENT.
@@ -128,6 +133,10 @@ message ClientEvent {
     Ack ack = 7;
     FinishBuild finish = 8;
     NixDerivations nix_derivations = 9;
+    ClientOffer offer = 10;
+    ClientCommandSucceeded client_command_succeeded = 11;
+    ClientJobResult client_result = 12;
+    ClientJobReturned client_returned = 13;
   }
 }
 
@@ -243,7 +252,7 @@ message NixSource {
 message ToolchainRequest {
   string configuration = 1;  // the configuration that names it (DSL-005)
   Platform platform = 2;     // its execution platform
-  string kind = 3;           // gcc, clang, msvc, go (GO-001) or rust (RUST-001)
+  string kind = 3;           // gcc, clang, msvc, go (GO-001), rust (RUST-001), zig (ZIG-001) or python (PYTHON-001)
   string version = 4;        // the version of the configuration's toolchain definition, empty if unset (DSL-023)
 }
 
@@ -282,6 +291,20 @@ message ClusterJob {
   // them (DIST-001).
   bool inputs_ready = 3;
   JobDescription description = 4;
+  // Only in a resubmit (DIST-004): the client is still staging or running
+  // this job, which the scheduler had assigned to it (DIST-001), as attempt
+  // client_attempt. The scheduler records it as assigned to the client with
+  // that attempt and assigns it to no worker; the client reports it as any
+  // job assigned to it. Set in a first open, it ends the call with
+  // INVALID_ARGUMENT.
+  bool on_client = 5;
+  uint32 client_attempt = 6;
+  // Only in a resubmit (DIST-004): the job reads an artifact that only the
+  // client's local cache holds (ClientJobResult.local_only, DIST-001). The
+  // scheduler assigns it only to the client, and it doesn't fail after the
+  // no-worker wait for want of a worker. Set in a first open, it ends the
+  // call with INVALID_ARGUMENT.
+  bool client_only = 7;
 }
 
 // The client has pushed every workspace object these jobs declare as inputs
@@ -310,6 +333,102 @@ message Ack {
 // and closes the stream.
 message FinishBuild {}
 
+// What the client can take of its own build's jobs on its machine
+// (DIST-001). The client sends none with jolt build --cluster-only, or when
+// it uses a jobserver (ENGINE-005). Otherwise sent once the scheduler has chosen the build's toolchain
+// identities (BuildEvent.opened), and again whenever any of it changes;
+// each offer replaces the one before, and an offer with free_cpus 0 takes
+// none. The scheduler assigns the client a ready job of the build only when
+// it doesn't assign it to a worker at once: no worker that can run it has
+// its CPUs and memory free, it holds the job for a busy worker (DIST-003),
+// or no registered worker can run it at all, which then doesn't fail after
+// the no-worker wait while the client can run it. A free worker that can
+// run the job always gets it first, whatever the start-time estimates of
+// DIST-003, in which the client takes no part; the exception is a job that
+// reads an artifact only the client holds (ClientJobResult.local_only),
+// which goes only to the client. The job's declared cpus and memory
+// (DSL-014) must fit in free_cpus and free_memory less what the scheduler
+// assigned to the client in ClientAssigns after last_event_seq, and the
+// client must be able to run it: platform is the job's execution platform;
+// every identity of JobDescription.toolchains is in toolchains, except for
+// a job with nix_toolchain, a toolchain a task provides or root, which
+// needs only the platform; every capability the job needs besides network
+// and sandbox (JobInfluences.caps) is in caps; and an oci.run job needs
+// oci_run, for a platform that is the client's or in emulated_platforms
+// (DOCKER-004, DOCKER-006). Jobs go to the client in the order they became
+// ready (DIST-001). A job may be assigned to the client before an
+// InputsReady names it: the client stages its inputs from its own
+// workspace.
+message ClientOffer {
+  Platform platform = 1;
+  // What it has free under the build's -j, the machine's CPU limit and its
+  // memory threshold, after its other jobs that execute commands, such as
+  // local tasks' (ENGINE-005, DIST-006).
+  uint32 free_cpus = 2;
+  uint64 free_memory = 3;
+  // The identities the scheduler chose (ToolchainChoice.identity) that the
+  // client's own toolchains, found and identified as for a local build,
+  // have (IDENT-001, CXX-005).
+  repeated bytes toolchains = 4;
+  // As RegisterWorker.caps, oci_run and emulated_platforms, for what the
+  // client's machine offers the jobs of a local build (SANDBOX-005 to
+  // SANDBOX-007, DOCKER-004); never a secret's value.
+  repeated string caps = 5;
+  bool oci_run = 6;
+  repeated string emulated_platforms = 7;
+  // The last BuildEvent.seq the client had received when it computed this
+  // offer: the scheduler counts against the offer only what it assigned to
+  // the client in later events.
+  uint64 last_event_seq = 8;
+}
+
+// An attempt of a job that the scheduler assigned to the client.
+message ClientAttempt {
+  uint64 job_id = 1;
+  uint32 attempt = 2;  // as AttemptId.attempt, from 1
+}
+
+// The command of a job assigned to the client succeeded, and the upload of
+// its artifact has started if the client's token may write to the shared
+// cache (CACHE-002). The scheduler may now assign to the client the jobs
+// that depend on it, which use the client's local copy (DIST-001, DIST-003);
+// to workers only after ClientJobResult.
+message ClientCommandSucceeded {
+  ClientAttempt attempt = 1;
+  bytes fingerprint = 2;  // the client's own (IDENT-002 for a compile)
+}
+
+// The result of a job assigned to the client. SUCCEEDED: the artifact, and
+// for a compile its include record, are uploaded to the shared cache under
+// fingerprint (DIST-001, CACHE-002), and the scheduler treats the job as it
+// treats one a worker uploaded; or, with local_only, the client's token
+// may not write to the shared cache and the artifact is only in the
+// client's local cache: the scheduler then assigns every job that reads it
+// only to the client, and such a job doesn't fail after the no-worker wait
+// for want of a worker (DIST-001). FAILED: the job failed on the client
+// (ENGINE-003) and nothing was published (CACHE-INV-002); the client
+// applies the build failure policy, and sends StopBuild unless the build
+// keeps going. A client that can't upload sends ClientJobReturned instead.
+message ClientJobResult {
+  ClientAttempt attempt = 1;
+  JobState state = 2;
+  bytes fingerprint = 3;
+  string error = 4;
+  uint64 run_ms = 5;
+  uint64 staging_ms = 6;
+  bool local_only = 7;
+}
+
+// The job goes back to ready without failing (ENGINE-003): the client
+// couldn't stage it because of infrastructure, such as a dependency
+// artifact it couldn't fetch, or couldn't upload its artifact (DIST-001).
+// It counts toward the limit on returns; cause names the failure. The job
+// may then be assigned to a worker or to the client again.
+message ClientJobReturned {
+  ClientAttempt attempt = 1;
+  string cause = 2;
+}
+
 message BuildEvent {
   // Increases by 1 with every event of the build, across reattaches, from 1.
   // BuildAttached is the exception: it has seq 0, doesn't advance the
@@ -323,6 +442,7 @@ message BuildEvent {
     JobStateChanged job_state = 5;
     JobOutput job_output = 6;
     JobFinished job_finished = 7;
+    ClientAssign client_assign = 8;
   }
 }
 
@@ -437,6 +557,19 @@ message JobFinished {
   uint64 staging_ms = 9;
 }
 
+// Jobs of the build that the scheduler assigns to the client (DIST-001; see
+// ClientOffer); each is now staging there (ENGINE-003). The client has
+// their descriptions, since it submitted them. The scheduler sends no
+// JobStateChanged, JobOutput or JobFinished for an attempt it assigned to
+// the client: the client shows and logs it as a job it runs itself
+// (ENGINE-006), and reports it with client_command_succeeded,
+// client_result or client_returned. When the scheduler applies the failure
+// policy to the jobs it holds (ENGINE-003), it doesn't cancel those
+// assigned to the client, which the client stops by the same policy.
+message ClientAssign {
+  repeated ClientAttempt attempts = 1;
+}
+
 // ---------------------------------------------------------------------------
 // Worker <-> scheduler
 // ---------------------------------------------------------------------------
@@ -542,13 +675,13 @@ message RegisterWorker {
 }
 
 message OfferedToolchain {
-  string kind = 1;     // gcc, clang, msvc, go (GO-001) or rust (RUST-001)
+  string kind = 1;     // gcc, clang, msvc, go (GO-001), rust (RUST-001), zig (ZIG-001) or python (PYTHON-001)
   string version = 2;  // as the driver reports it
   string path = 3;     // the driver's path, as DIST-002 prints it
   bytes identity = 4;  // IDENT-001
   // A C/C++ toolchain's target, as its driver reports it (the Target line
   // of gcc -v or clang -v); a rust toolchain's rustc's host triple; empty
-  // for go (DIST-002, RUST-001 rule 8).
+  // for go, zig and python (DIST-002, RUST-001 rule 8).
   string triple = 5;
 }
 

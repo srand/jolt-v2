@@ -11,7 +11,7 @@
   "rules": [
     "A system library (DSL-018) may be defined with syslib <name> { pkgconfig = \"<module>\" } instead of libs: its compile and link flags come from the pkg-config module <module>. A syslib with both libs and pkgconfig, or with neither, is an evaluation error naming the syslib and the location of its definition.",
     "The module is resolved by Jolt's own pkg-config (PKGCONFIG-001) on the machine that runs the job, when the job is staging, like a syslib's libs (DSL-018); the machine's pkg-config is never run. It searches the directories of the PKG_CONFIG_PATH of the client or worker process, then the toolchain's default library directories' pkgconfig/ subdirectories and <dir>/share/pkgconfig for the prefix of each; on a worker, a job that needs the build's exported Nix environment uses that environment's PKG_CONFIG_PATH instead (DIST-005). A module that isn't found fails the job with an error naming the syslib, the module and the machine. Requires are resolved the same way, transitively.",
-    "The syslib's headers artifact has the include directories (-I) of the module's --cflags as incpaths, its -D values as defines, and its other cflags as flags; its archive artifact has the library names (-l) of the module's --libs as libs, its library directories (-L) as libdirs, and its other link flags as flags. Like every archive artifact, it is transitive except through a private dependency (DSL-009): rule.cxx.library and rule.cxx.executable compiles get the cflags and links get the libs of the syslibs their task instance sees (CXX-002, CXX-003).",
+    "The syslib's headers artifact has the include directories (-I) of the module's --cflags as incpaths, its -D values as defines, and its other cflags as flags; its archive artifact has the library names (-l) of the module's --libs as libs, its library directories (-L) as libdirs, and its other link flags as flags. Like every archive artifact, it is transitive except through a private dependency (DSL-009): rule.cxx.library and rule.cxx.executable compiles of every language (C, C++ and assembly) get the cflags, the other cflags before the task's cxx.flags (CXX-002 rule 5), and links get the libs of the syslibs their task instance sees (CXX-002, CXX-003).",
     "Compile and link jobs that get them may read the include and library directories the module names (SANDBOX-001).",
     "The fingerprint of each compile whose task instance sees the syslib includes the module's name, version and cflags, and the files of the include directories its cflags name that aren't among the toolchain's default include directories, identified as those are (IDENT-001): by path relative to the directory and content. The fingerprint of each link includes the module's libs and, for each -l name, the content hash of the file it resolves to in the module's library directories or the toolchain's (DSL-018). In a build that has a Nix environment, a file in a store path of the environment's closure is identified by that store path's name and its path within it instead, and its contents aren't hashed (DSL-018, DIST-005). Other jobs' fingerprints don't include them (IDENT-INV-001).",
     "In rule.meson and rule.cmake jobs, Jolt's pkg-config answers the modules of the system libraries the task requires that are described by pkgconfig (PKGCONFIG-001), with the same flags, and no other module of the machine. The fingerprints of those jobs include the identities above."
@@ -25,7 +25,8 @@
     "PKGCONFIG-002-S03",
     "PKGCONFIG-002-S04",
     "PKGCONFIG-002-S05",
-    "PKGCONFIG-002-S06"
+    "PKGCONFIG-002-S06",
+    "PKGCONFIG-002-S07"
   ],
   "contracts": [],
   "decisions": [],

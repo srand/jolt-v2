@@ -1,22 +1,29 @@
 {
   "id": "DSL-019",
-  "title": "Define a task from another task with task <name> : <base>",
+  "title": "Define a task from another task with task <name> : <base>, and a task that is only a base with abstract task",
   "type": "functional",
   "priority": "medium",
   "status": "approved",
-  "intent": "Recipe authors can add a task that works on another task's sources and settings, for example a library built from an executable's sources, or a static analysis of a library's sources, without repeating them.",
+  "intent": "Recipe authors can add a task that builds like another task with a few changes, for example a debug variant of an executable, without repeating it, and can keep the settings that several tasks share, such as an executable's and a library's common sources, or a parameterized template, in an abstract task that is never built itself.",
   "preconditions": [
     "The workspace contains a jolt.workspace file at its root."
   ],
   "rules": [
     "task <name> : <base> { ... } defines a task that inherits from the task <base>, which can be defined in any jolt.build file of the workspace. A base that doesn't exist is an evaluation error naming it and the location.",
-    "The new task gets the base task's params, assignments, requires entries, file blocks (DSL-012) and env lines (DSL-003), as if they were written first in its own body. It doesn't get the base task's use lines, the values inside their use blocks, or its export blocks: it uses only the rules it names, and exports only what its rules and its own export blocks define.",
-    "Values inside the base task's use blocks (use rule.<name> { ... }, DSL-008) aren't passed on, because they belong to the use line, not to task scope. A recipe that shares values with derived tasks keeps them in task scope.",
+    "The new task gets the base task's params, assignments, requires entries, use preset lines (DSL-020), use lines with their use blocks (DSL-008), assigned ones (r = use rule.<name>) with their results included, export blocks (DSL-009), file blocks (DSL-012), switch blocks (DSL-013), resources blocks (DSL-014), env lines (DSL-003) and local (DIST-006), as if they were written first in its own body, in the base task's order. So it uses the base task's rules, in the base task's order and before the rules of its own use lines; its later use blocks, export blocks and file blocks may read the inherited results (DSL-008 rule 18); and an export block of its own for an artifact that an inherited export block also adds to applies after the inherited one, both right after the export block of the rule that defines the artifact (DSL-009 rule 3). A resources block of its own applies after the inherited ones, field by field. It can't remove an inherited use line or export block: a task that must not use a rule of the task it shares settings with derives, with that task, from an abstract task (rule 9). It also gets the base task's use config line (DSL-007 rule 6); a use config line in its own body replaces the inherited one, instead of being DSL-007's error of two use config lines.",
+    "A use rule.<name> { ... } line in the new task's body for a rule that the base task uses, itself or through its own base, doesn't use the rule again: it amends the inherited use line's block, as a use block in an override does (DSL-028 rule 4). Its statements apply after the inherited block's, with the same meaning as statements written at its end: name = value replaces the inherited block's value of the param, name += [...] appends to it, and its use preset lines (DSL-020 rule 5), use <result> lines (DSL-008 rule 19), use host lines (DSL-015) and use caps lines (SANDBOX-004) apply there. The rule runs once, at the position of the inherited use line, with the amended block, and its result, if the inherited line assigns one, keeps the inherited symbol. An inherit statement in it when the inherited block has one is the error of two inherit statements in one block (DSL-008 rule 12), naming both lines. Each of these is an evaluation error naming the location of the new task's use line: the base task has more than one use line of that rule that applies in the task instance's configuration (after their switch blocks select their cases), in which case the error also names those use lines; the new task's use line is assigned (s = use rule.<name>), in which case the error also names the inherited use line and says to amend it with use rule.<name> { ... }; the new task's use line has no block, which would change nothing, in which case the error also names the inherited use line and says that the task already uses the rule.",
     "In the new task's body, name = value replaces an inherited value, and name += [...] appends to it. requires += [...] adds dependencies; requires = [...] replaces them.",
     "The base task can itself inherit from a task; the chain is applied from the first base. A cycle of inheriting tasks is an evaluation error naming the tasks in the cycle.",
     "An inherited value that no rule used by the new task declares is not an error (DSL-008); only names assigned in the new task's own body must be declared by one of its rules.",
     "Values keep the file they were written in, so an inherited relative path stays relative to the base task's recipe directory (DSL-002).",
-    "The new task's instances are separate from the base task's: requests and requires name them by the new task's name, and their params are bound like any task's (DSL-004)."
+    "The new task's instances are separate from the base task's: requests and requires name them by the new task's name, and their params are bound like any task's (DSL-004).",
+    "abstract task <name> { ... } and abstract task <name> : <base> { ... } at the top level of a jolt.build file define an abstract task: a task that is only a base for the tasks derived from it. Its name is a task name (DSL-004 rules 2 to 4), unique among all the workspace's tasks, abstract or not. Its body may hold everything a task's body may, and its base may be abstract or not. abstract before anything else (a task block of a class or a component, override task, preset) is an evaluation error naming its location and saying that only a task defined at the top level of a jolt.build file can be abstract.",
+    "An abstract task is never evaluated as a task instance of its own. It may declare params without defaults that nothing binds, leave values its rules need unset, and assign names no rule it uses declares: the error of an unbound param (DSL-004 rule 6), of a rule that needs a value (DSL-008) and of an undeclared name (DSL-008 rule 14) are never reported for the abstract task itself. Its statements are evaluated as part of each task derived from it (rule 2), whose errors name their locations in the abstract task's file. Its base, and the chain of its bases, must exist and have no cycle (rules 1 and 5), as for any task.",
+    "Each of these is an evaluation error naming the abstract task and the location of the request or line, and saying that the task is abstract and only tasks derived from it can be built: a request for it (jolt build, DSL-004), including a bare jolt build when the task named default is abstract; a requires entry naming it (DSL-007), in a task, override, class or component; a tool line or tool param value naming it (task <task>, DSL-008). A build with such a request fails before any job runs.",
+    "jolt list doesn't list abstract tasks (ENGINE-011), and jolt inspect of an abstract task is the error of rule 11, as jolt build reports it (ENGINE-009 rule 1).",
+    "A task derived from an abstract task is an ordinary task: it is evaluated, requested, required and listed like any other, every param it inherits is bound by requests and requires entries or its default (DSL-004), and it gets the errors of rule 10 that the abstract task doesn't. A parameterized template is an abstract task with params; presets have no params (DSL-020 rule 3).",
+    "The new task may declare a param it inherits again, with the same type, to give it another default or other allowed values, as in param board: string = \"nrf52\" in a task derived from an abstract task with param board: string. The new declaration replaces the inherited one for the new task and the tasks derived from it, and the inherited statements read the param's value as bound for the new task. A declaration with another type is an evaluation error naming the param and both declarations.",
+    "An override (DSL-028) may amend an abstract task of an included workspace: every task derived from it gets the amended statements, as it gets the abstract task's own (DSL-028 rule 7). DSL-028 rule 3's checks of the override's statements (an address no rule used by the task declares, a use rule.<name> block for a rule the task doesn't use) apply to each task derived from the abstract task when it is evaluated, not to the abstract task itself, and an error names the derived task, the statement and its location."
   ],
   "invariants": [],
   "scenarios": [
@@ -26,7 +33,24 @@
     "DSL-019-S04",
     "DSL-019-S05",
     "DSL-019-S06",
-    "DSL-019-S07"
+    "DSL-019-S07",
+    "DSL-019-S08",
+    "DSL-019-S09",
+    "DSL-019-S10",
+    "DSL-019-S11",
+    "DSL-019-S12",
+    "DSL-019-S13",
+    "DSL-019-S14",
+    "DSL-019-S15",
+    "DSL-019-S16",
+    "DSL-019-S17",
+    "DSL-019-S18",
+    "DSL-019-S19",
+    "DSL-019-S20",
+    "DSL-019-S21",
+    "DSL-019-S22",
+    "DSL-019-S23",
+    "DSL-019-S24"
   ],
   "contracts": [],
   "decisions": [

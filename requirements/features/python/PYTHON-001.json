@@ -1,0 +1,62 @@
+{
+  "id": "PYTHON-001",
+  "title": "Name a python toolchain in configurations, with packages pinned by their hashes installed in an environment Jolt builds as a cached job",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "Developers whose code generators, build scripts and tests are written in Python get one interpreter and one set of packages per configuration, pinned by version and hash, fetched by Jolt without network in jobs and installed in a cached environment, so that every machine and worker runs the same Python and two configurations with different packages build side by side.",
+  "preconditions": [
+    "A configuration names a python toolchain in its toolchain list (DSL-005)."
+  ],
+  "rules": [
+    "Jolt ships the builtin toolchain python (DSL-023): the interpreter python3 found on the PATH of the client or worker process, with its symbolic links followed, or through the build's Nix environment (DIST-005). Its version is the interpreter's platform.python_version() (3.12.4), which DSL-023's version matches, so \"3.12\" matches 3.12.4 but not 3.1.2. Configurations name it, or a toolchain defined on it, in their toolchain list, at most one python per configuration (DSL-005). Workers detect the python3 on their PATH and report it as a toolchain of kind python with its version and identity (DIST-002), and the scheduler chooses a python toolchain's identity as for go and rust (DIST-001 rule 10).",
+    "The identity of an interpreter found on the machine is its kind, python, its version, and the content hashes of its executable, of the files of its standard library directories (sysconfig's stdlib and platstdlib, lib-dynload included) except their site-packages and dist-packages directories, and of the libpython shared library it loads, if it loads one, identified as in IDENT-001 rule 4 with paths relative to each directory. An interpreter whose resolved executable lies in a Nix store path is a Nix toolchain, identified by its kind, its version and the sorted names of its store paths, as IDENT-001 rule 12 says. IDENT-001 rule 13 and IDENT-003 apply to it as to a go toolchain. A job that uses it may read those files (SANDBOX-001 rule 3), and no site-packages or dist-packages directory of the machine is on its sys.path.",
+    "A python toolchain definition (DSL-023) may set version and packages (path), a requirements file in pip's hash-checking format, relative to the *.rules file that defines it like any path written there (DSL-002), such as toolchain py312 : python { version = \"3.12\"  packages = \"requirements.lock\" }. Each requirement of the file is one entry <name>[<extras>]==<version>, optionally followed by an environment marker after ;, with one or more --hash=sha256:<64 lower-case hexadecimal characters>, possibly continued over several lines with a backslash at the end of a line; comments and blank lines are allowed. Each of these is an evaluation error naming the file, its line and the entry: a requirement not pinned with ==; one without a sha256 hash; a URL, path or editable requirement; an option line, such as -r, -c, -e, --index-url or --find-links; two entries of one package. A packages file that doesn't exist, or lies outside the workspace, is an evaluation error naming the definition, the path and its location.",
+    "For each configuration whose python toolchain sets packages, Jolt declares one job of the primitive job kind python.wheels. Jolt itself performs it, as for go.modules (GO-003): for each entry whose environment marker holds for the toolchain's interpreter, or that has none, it fetches from the job's index the one wheel of the entry's version that the interpreter would install: of the files of that version whose sha256 is among the entry's hashes, the wheel with the tag the interpreter prefers most among the tags it supports, as pip chooses. The only command the job runs is the toolchain's interpreter, in its sandbox without network, to report the tags it supports and evaluate the entries' markers; no command reaches the network, and no other job gets network access.",
+    "The client sets the job's index when it declares the job, from the environment variable PIP_INDEX_URL of the jolt process: https://pypi.org/simple when it is unset or empty; otherwise it must be an https URL of an index that serves the simple repository API, and any other value fails the python.wheels job, without fetching anything, with an error naming PIP_INDEX_URL and its value. The machine that runs the job, a worker included (DIST-001), fetches from the job's index and ignores its own PIP_INDEX_URL.",
+    "Each of these fails the python.wheels job with an error naming the package, its version and the reason, and nothing is published: an entry with no wheel the interpreter supports, such as one with only a source distribution, in which case the error names the tags the interpreter supports and says that source distributions aren't built; a fetched file whose sha256 isn't among the entry's hashes, in which case the error names the expected hashes and the actual one; a package that a fetched wheel requires (its Requires-Dist, for the interpreter's environment) that the file doesn't list, in which case the error names both packages and the file; an index that can't be reached or answers with an error.",
+    "Jolt then declares one job of the primitive job kind python.venv, which waits for the python.wheels job and runs the toolchain's interpreter in its sandbox, without network, to create a virtual environment without pip and without the system's site packages, and installs every fetched wheel into it as pip installs a wheel (its files, its .data directories and its console scripts), without running any code of the packages. Its artifact is the environment. Jobs that use the toolchain (rule 9, PYTHON-002) wait for the python.venv job and read its artifact at one fixed path, the same on every machine and in the python.venv job (SANDBOX-001 rule 18), so that the paths the environment holds, in its pyvenv.cfg and its console scripts' #! lines, are valid wherever they run. The python.wheels and python.venv jobs are named by the toolchain and the configuration in the build's output (ENGINE-006), for example \"succeeded py312@linux-amd64 python.venv (8.2 s)\".",
+    "The identity of a python toolchain that sets packages is the identity of its interpreter and the content of its packages file. The fingerprint of the python.wheels job covers the content of the packages file, the job's index and the interpreter's identity; that of the python.venv job covers the interpreter's identity and the python.wheels job's fingerprint; and every job that uses the toolchain covers its identity (IDENT-INV-001). So both jobs are found in the cache, local or shared, while the interpreter and the packages file are unchanged, and two configurations whose python toolchains have different packages files get their own environments, built side by side in one build, with different fingerprints for the jobs that use them.",
+    "A python job (DSL-025) in a configuration that names a python toolchain runs that toolchain's interpreter instead of the host program python3. With packages it runs the environment's interpreter with -I and -B, and without -S, so that the site module puts the environment's site-packages, and only it, on sys.path and its packages are importable; without packages it runs the interpreter with -I, -S and -B, as DSL-025 rule 3 says. In a configuration that names no python toolchain, python jobs run host python3 as DSL-025 rule 3 says.",
+    "A python toolchain definition may set task = <task> instead of finding the interpreter on the machine, as for the C/C++ kinds (DSL-016, DSL-023): the task exports export toolchain { kind = python  python = \"<path>\" }, where python names the interpreter, relative to the outputs of the task's jobs (DSL-016 rule 2), and its identity is its kind and the fingerprints of the jobs that produce its toolchain artifact (DSL-016 rule 6), with the content of the packages file when the definition sets packages, in which case the environment is built with that interpreter. task together with version is the evaluation error of DSL-023 rule 2.",
+    "A machine without an interpreter that matches the definition fails the build before it starts, as for any toolchain (DSL-023 rule 3). A rule that runs the python toolchain in a configuration that names none is an evaluation error naming the task, the rule and the configuration (PYTHON-002 rule 9); python jobs then run host python3 (rule 9).",
+    "A configuration with an image root (SANDBOX-008) that names a python toolchain is an evaluation error naming the configuration and the toolchain, and saying that python jobs in such a configuration run the image's python3 (DSL-025 rule 3)."
+  ],
+  "invariants": [
+    "IDENT-INV-001",
+    "CACHE-INV-001",
+    "CACHE-INV-002"
+  ],
+  "scenarios": [
+    "PYTHON-001-S01",
+    "PYTHON-001-S02",
+    "PYTHON-001-S03",
+    "PYTHON-001-S04",
+    "PYTHON-001-S05",
+    "PYTHON-001-S06",
+    "PYTHON-001-S07",
+    "PYTHON-001-S08",
+    "PYTHON-001-S09",
+    "PYTHON-001-S10",
+    "PYTHON-001-S11",
+    "PYTHON-001-S12",
+    "PYTHON-001-S13"
+  ],
+  "contracts": [
+    "contracts/scheduler.proto#Workers.Work"
+  ],
+  "decisions": [
+    "ADR-0004",
+    "ADR-0007",
+    "ADR-0008"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "integration"
+    ],
+    "notes": "Tests serve wheels from a package index implemented in the test program (HTTPS with a test CA), not from PyPI, and need a python3 on the test machine (or in the Nix shell). Deferred to a later requirement (decided 2026-12-10): a placeholder such as ${toolchain.python} that lets any rule's job command run the toolchain's interpreter with its environment; until then only python jobs (DSL-025) and rule.pytest (PYTHON-002) run it."
+  },
+  "open_questions": []
+}

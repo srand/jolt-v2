@@ -148,3 +148,11 @@ Feature: Build and install a Meson project with rule.meson and use it from C/C++
     Given the task "abseil" has use rule.meson { pkgconfig = ["absl_log", "absl_strings"] }
     When the user runs "jolt inspect abseil"
     Then the archive artifact of "abseil" shows the file "jolt-pkgconfig.libs", which a link expands into the libraries it lists when it runs
+
+  @MESON-001-S21
+  Scenario: A Meson project finds the pkg-config module of a rule.autotools dependency
+    Given the task "ffi" builds libffi with rule.autotools (AUTOTOOLS-001), which installs "lib/pkgconfig/libffi.pc"
+    And the task "glib" requires "ffi" and sets meson.opaque = true on a project whose meson.build has dependency('libffi')
+    When the user runs "jolt build glib@linux-amd64-gcc"
+    Then the meson job waits for the autotools artifact of "ffi"
+    And dependency('libffi') finds it with the cflags and libs of the staged install of "ffi"

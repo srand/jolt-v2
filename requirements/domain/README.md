@@ -93,10 +93,10 @@ the only way it leaves a cache:
 
 - When a lookup job hits, the build takes a hold on that artifact in that
   cache.
-- In a remote build, when a job that ran on a worker succeeds, the build
-  takes a hold on the artifact the worker uploaded to the shared cache
-  (DIST-001), so that jobs on other workers and the client can still fetch
-  it later in the build.
+- In a remote build, when a job that ran on a worker, or on the client for
+  the cluster, succeeds, the build takes a hold on the artifact uploaded to
+  the shared cache (DIST-001), so that jobs on other workers and the client
+  can still fetch it later in the build.
 - The workspace objects a remote build pushed, found or fetched in the
   shared cache's object store are protected the same way while the build
   renews its holds (DIST-001).

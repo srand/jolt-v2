@@ -103,7 +103,7 @@ Feature: Run a build's executing jobs on the cluster with --remote
 
   @DIST-001-S14
   Scenario: A job that declares more memory than any worker has fails after 60 seconds
-    Given every registered worker has 32 GiB of memory
+    Given every registered worker has 32 GiB of memory, and the client's machine has 32 GiB too
     And the compile jobs of "lib" declare 64 GiB of memory (DSL-014)
     And no worker with more memory registers
     When the user runs "jolt build --remote lib"
@@ -231,3 +231,92 @@ Feature: Run a build's executing jobs on the cluster with --remote
     And worker "w1" of linux arm64 reports gcc-amd64, rust, whose rustc's host triple is aarch64-unknown-linux-gnu, and gcc, the host configuration's kind, whose target is aarch64-linux-gnu
     When the user runs "jolt build --remote tool@amd64-on-arm"
     Then the description of the rust.build job of "tool" lists the chosen identities of gcc-amd64, rust and that gcc, and the job is assigned to "w1"
+
+  @DIST-001-S31
+  Scenario: The client runs jobs that the busy cluster would make wait
+    Given the client runs on Linux amd64, its gcc has the identity the scheduler chose, and its machine has a CPU limit of 4 and runs nothing else
+    And a single registered worker, whose CPUs are all taken by jobs of another build for the next 10 minutes
+    And "lib" has 8 compile jobs that each declare 1 CPU
+    When the user runs "jolt build --remote lib"
+    Then 4 compile jobs of "lib" run on the client's machine at once, without waiting for the worker
+    And the build succeeds before the worker has finished the other build's jobs
+
+  @DIST-001-S32
+  Scenario: A free worker gets a job before the client
+    Given the client runs on Linux amd64 and its gcc has the identity the scheduler chose
+    And a single registered worker with 8 free CPUs
+    And "lib" has 8 compile jobs that each declare 1 CPU and become ready together
+    When the user runs "jolt build --remote lib"
+    Then every compile job of "lib" is assigned to the worker
+    And none runs on the client's machine
+
+  @DIST-001-S33
+  Scenario: -j limits the cluster jobs the client takes
+    Given the client runs on Linux amd64, its gcc has the identity the scheduler chose, and its machine has a CPU limit of 16
+    And every registered worker's CPUs are taken by jobs of another build for the whole build
+    And "lib" has 10 compile jobs that each declare 1 CPU
+    When the user runs "jolt build --remote -j 2 lib"
+    Then at no time do more than 2 compile jobs of "lib" run on the client's machine
+
+  @DIST-001-S34
+  Scenario: A client whose toolchain differs from the cluster's takes no job that uses it
+    Given every registered worker reports gcc identity "A", and the client's gcc has identity "B"
+    And every registered worker's CPUs are taken by jobs of another build
+    When the user runs "jolt build --remote lib"
+    Then the compile jobs of "lib" are fingerprinted with identity "A"
+    And none of them runs on the client's machine; they run on the workers once their CPUs are free
+
+  @DIST-001-S35
+  Scenario: A job the client ran for the cluster is published under the fingerprint a worker would give it
+    Given a CI client whose token may write to the shared cache, on Linux amd64 with the gcc identity the scheduler chose
+    And "jolt build --remote lib" ran the compile job of "lib/a.cpp" on the client's machine, while every worker was busy
+    When another client runs "jolt build --remote lib" with an empty local cache
+    Then the lookup of the compile job of "lib/a.cpp" hits in the shared cache
+    And the job runs nowhere
+
+  @DIST-001-S36
+  Scenario: A client with a read-only token keeps what it runs for the cluster in its local cache
+    Given a developer client whose token has read-only access to the shared cache, on Linux amd64 with the gcc identity the scheduler chose
+    And every registered worker's CPUs are taken by jobs of another build
+    When the compile job of "lib/a.cpp" succeeds on the client's machine in "jolt build --remote lib"
+    Then its artifact is in the client's local cache
+    And the client uploads no artifact to the shared cache
+
+  @DIST-001-S37
+  Scenario: A job that only the client can run doesn't fail after 60 seconds
+    Given every registered worker has 32 GiB of memory, and the client's machine, on Linux amd64 with the gcc identity the scheduler chose, has 128 GiB
+    And the compile jobs of "lib" declare 64 GiB of memory (DSL-014)
+    When the user runs "jolt build --remote lib"
+    Then the compile jobs of "lib" run on the client's machine, one at a time
+    And the build succeeds
+
+  @DIST-001-S38
+  Scenario: With a read-only token, a job that reads what the client ran stays on the client
+    Given a developer client whose token has read-only access to the shared cache, on Linux amd64 with the gcc identity the scheduler chose
+    And the compile jobs of "lib" ran on the client's machine while every worker was busy
+    When the link job of "app", which reads their artifacts, becomes ready while a worker with free CPUs can run it
+    Then the link job is assigned to the client, not to the worker
+    And the build succeeds
+
+  @DIST-001-S39
+  Scenario: --cluster-only keeps the client from taking cluster jobs
+    Given the client runs on Linux amd64 and its gcc has the identity the scheduler chose
+    And every registered worker's CPUs are taken by jobs of another build for the next minute
+    When the user runs "jolt build --remote --cluster-only lib"
+    Then no compile job of "lib" runs on the client's machine
+    And the compile jobs of "lib" run on the workers once their CPUs are free
+
+  @DIST-001-S40
+  Scenario: --cluster-only without --remote is a usage error
+    When the user runs "jolt build --cluster-only lib"
+    Then the command exits with exit code 2
+    And the error names "--cluster-only" and says it needs --remote
+
+  @DIST-001-S41
+  Scenario: The client's own toolchain is never chosen for the cluster
+    Given no registered worker reports a clang identity, and the client runs on Linux amd64 with clang
+    And a configuration "linux-amd64-clang"
+    And no worker that reports clang registers
+    When the user runs "jolt build --remote lib@linux-amd64-clang"
+    Then no compile job of "lib" runs on the client's machine
+    And after 60 seconds the compile jobs of "lib" fail with an error naming linux/amd64 and clang
