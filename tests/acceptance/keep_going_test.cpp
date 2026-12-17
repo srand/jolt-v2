@@ -307,7 +307,10 @@ TEST_F(KeepGoingTest, ENGINE018_S06_AnInterruptCancelsTheMerge) {
     auto second = std::make_shared<std::optional<std::chrono::steady_clock::time_point>>();
     auto r = run({"unittests"}, [=](const BuildStatus& s) {
         if (*seen < 0) {
-            if (s.longest.find(" job shard") == std::string::npos) return 0;
+            // A shard's command must be running, not only listed as the
+            // longest job: a first interrupt before it started cancels it
+            // and ends the build before the second one is sent.
+            if (s.running == 0 || s.longest.find(" job shard") == std::string::npos || s.longest_seconds < 0.5) return 0;
             *seen = 0;
             return 1;
         }
