@@ -2,12 +2,13 @@
 # build.jolt stays the reference (ADR-0002).
 
 # The C++ settings Jolt's own code is compiled with: C++26 with static
-# reflection (ADR-0001), warnings as errors (DSL-020).
+# reflection (ADR-0001), warnings as errors (DSL-020). Its raw flags are
+# C++ options, in cxx.cxxflags, which C and assembly sources don't get.
 preset jolt.cxx {
   cxx.std      = "c++26"
   cxx.optimize = "speed"
   cxx.warnings = "error"
-  cxx.flags    = ["-freflection", "-pedantic", "-Wno-unused-parameter", "-fno-omit-frame-pointer"]
+  cxx.cxxflags = ["-freflection", "-pedantic", "-Wno-unused-parameter", "-fno-omit-frame-pointer"]
 }
 
 # Jolt's programs, linked fully statically against musl (ADR-0016): one

@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include <cstdlib>
+#include <map>
 
 using namespace jolt::engine;
 using namespace jolt::testing;
@@ -766,4 +767,45 @@ TEST_F(PerFileTest, DSL012_S14_AUseBlocksPlusEqualsBuildsOnFileBlockValues) {
     std::string b = compileArgs(r, "net@linux-amd64-gcc", "src/fast_path.cpp");
     EXPECT_NE(b.find("\"-DZ\""), std::string::npos) << b;
     EXPECT_EQ(b.find("-DX"), std::string::npos) << b;
+}
+
+// DSL-012 rule 4: the builtin C/C++ rules declare flags, cflags, cxxflags,
+// asflags and candidates per_file too (CXX-002), each reaching only the
+// matching sources' compiles.
+TEST_F(PerFileTest, DSL012_TheBuiltinCxxRulesDeclareTheirFlagListsAndCandidatesPerFile) {
+    write("mix/jolt.build", R"(task mix {
+  use rule.cxx.library
+  cxx.sources = ["a.cpp", "b.cpp", "c.c", "s.S"]
+
+  file "a.cpp" {
+    cxx.cxxflags   += ["-fno-rtti"]
+    cxx.candidates += ["data/a.bin"]
+  }
+  file "c.c" { cxx.cflags += ["-Wstrict-prototypes"] }
+  file "s.S" {
+    cxx.flags   += ["-g0"]
+    cxx.asflags += ["-Wa,--noexecstack"]
+  }
+}
+)");
+    for (const char* f : {"mix/a.cpp", "mix/b.cpp", "mix/c.c", "mix/s.S", "mix/data/a.bin"}) write(f, "\n");
+    auto r = run({"mix"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    std::map<std::string, std::pair<std::vector<std::string>, std::vector<std::string>>> got;  // flags, candidates by source
+    for (const auto& i : r.instances) {
+        if (i.name != "mix@linux-amd64-gcc") continue;
+        for (const auto& j : i.jobs) {
+            if (j.kind != "cxx.compile") continue;
+            auto& [flags, candidates] = got[j.fields.at("source").text];
+            for (const auto& v : j.fields.at("flags").items) flags.push_back(v.Plain());
+            for (const auto& v : j.fields.at("candidates").items) candidates.push_back(v.text);
+        }
+    }
+    using V = std::vector<std::string>;
+    EXPECT_EQ(got["mix/a.cpp"].first, (V{"-fno-rtti"}));
+    EXPECT_EQ(got["mix/a.cpp"].second, (V{"mix/data/a.bin"}));
+    EXPECT_EQ(got["mix/b.cpp"].first, V{});
+    EXPECT_EQ(got["mix/b.cpp"].second, V{});
+    EXPECT_EQ(got["mix/c.c"].first, (V{"-Wstrict-prototypes"}));
+    EXPECT_EQ(got["mix/s.S"].first, (V{"-g0", "-Wa,--noexecstack"}));
 }

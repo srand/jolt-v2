@@ -57,7 +57,8 @@ The compile of `src/fast_path.cpp` gets the defines `NET_STATIC` and
 
 Only params that a rule marks `per_file` can be set in a file block. The
 builtin C/C++ rules mark `cxx.defines`, `cxx.incpaths`, `cxx.flags`,
-`cxx.cflags` and `cxx.language`. Setting any other param in a file block,
+`cxx.cflags`, `cxx.cxxflags`, `cxx.asflags`, `cxx.candidates` and
+`cxx.language`. Setting any other param in a file block,
 such as `cxx.ldflags`, is an error saying it can't vary per file.
 
 `cxx.language` per file compiles a source with an unusual extension:

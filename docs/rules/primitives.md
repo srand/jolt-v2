@@ -72,7 +72,8 @@ built from them.
 | `visibility` | `"default"` or `"hidden"`. |
 | `defines` | Preprocessor definitions, `NAME` or `NAME=VALUE`. |
 | `incpaths` | Include directories. |
-| `flags` | Raw compiler flags, passed last so that they can override the rest. |
+| `flags` | Raw compiler flags, passed last so that they can override the rest; the other cflags of the task's pkg-config system libraries come right before them. |
+| `candidates` | Files the compile may read besides its source (`list<path>`, default empty): staged in its sandbox and counted as candidate headers, by path, and by content once its compiler reports reading them; for an assembly source and with msvc, always by content. |
 
 The object is named after the source's path relative to the task's
 directory, with `.o` appended (`.obj` with msvc), so `src/net/util.cpp`
@@ -88,6 +89,12 @@ and `src/io/util.cpp` don't collide: `src/net/util.cpp.o`,
 > for a shared library), `name`, `objects`, `archives`, `shared_libs`,
 > `runtime`, `libs`, `ldflags` and `debug_info`. Document them once a
 > requirement fixes them.
+
+A link's arguments are its objects, its archives, its shared libraries,
+its libs (`-l<name>`) and its ldflags, in that order. With gcc and clang
+on every target but macOS, the archives, shared libraries and libs are
+enclosed in `-Wl,--start-group ... -Wl,--end-group`; a link with none of
+them has no group.
 
 ## http
 

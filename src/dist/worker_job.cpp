@@ -238,7 +238,12 @@ std::variant<std::unique_ptr<WorkerJob>, std::string> PrepareJob(const Descripti
         job.inputs.push_back(dsl::Value::Generated(id, g.path));
     };
     if (inf.kind == "cxx.compile") {
-        if (!inf.inputs.empty()) job.inputs.push_back(dsl::Value::Path(inf.inputs.front().path));
+        // Its source field names it: an assembly source's inputs and
+        // generated inputs also hold its candidates, by content (IDENT-002
+        // rule 15).
+        auto source = job.fields.find("source");
+        if (source != job.fields.end() && source->second.kind == dsl::Value::Kind::path) job.inputs.push_back(source->second);
+        else if (!inf.inputs.empty()) job.inputs.push_back(dsl::Value::Path(inf.inputs.front().path));
         else if (!inf.generated.empty()) job.inputs.push_back(dsl::Value::Generated(producer(inf.generated.front().producer), inf.generated.front().path));
         for (const auto& key : inf.candidate_headers) {
             auto colon = key.find(':');

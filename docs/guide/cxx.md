@@ -135,11 +135,58 @@ task lib {
 }
 ```
 
-C sources get `cxx.c_std` and `cxx.cflags`; C++ sources get `cxx.std` and
-`cxx.flags`; assembly gets neither. Every compile gets the task's
-`cxx.optimize`, `cxx.debug_info` and `cxx.warnings`. Assembly with msvc is
-an error. See [Per-file values](../language/file-blocks.md) for setting
-defines, include paths and flags for some files only.
+C sources get `cxx.c_std`, C++ sources `cxx.std`, and assembly no
+standard. Raw flags come in two kinds: `cxx.flags` reach the sources of
+every language, and each language has a list of its own, `cxx.cflags` for
+C, `cxx.cxxflags` for C++ and `cxx.asflags` for assembly, which come after
+`cxx.flags`. A C++-only option such as `-freflection` belongs in
+`cxx.cxxflags`, so that the task's C and assembly sources don't get it:
+
+```jolt
+task lib {
+  use rule.cxx.library
+  cxx.sources  = glob("src/*.cpp", "src/*.c", "src/*.S")
+  cxx.flags    = ["-fno-omit-frame-pointer"]
+  cxx.cxxflags = ["-freflection"]
+  cxx.asflags  = ["-Wa,--noexecstack"]
+}
+```
+
+A source whose `cxx.language` is set gets the list of that language,
+whatever its extension. `cxx.asflags` are arguments of the gcc or clang
+driver that compiles the assembly, so an option of the assembler itself is
+written `-Wa,<option>`. Every compile gets the task's `cxx.optimize`,
+`cxx.debug_info` and `cxx.warnings`. Assembly with msvc is an error. See
+[Per-file values](../language/file-blocks.md) for setting defines, include
+paths and flags for some files only.
+
+## Private files a compile reads
+
+A compile's sandbox holds its source, the task's `cxx.headers` and the
+headers of the dependencies it sees. A header the task keeps to itself, or
+data that `#embed` reads, goes in `cxx.candidates`:
+
+```jolt
+task lib {
+  use rule.cxx.library
+  cxx.sources    = glob("src/*.cpp")
+  cxx.headers    = glob("include/**/*.h")
+  cxx.candidates = glob("src/*.h") + ["data/logo.bin"]
+  export headers { incpaths = ["include"] }
+}
+```
+
+The task's own compiles may read them; they are never exported, so the
+compiles of tasks that require `lib` don't see them. Like headers, they
+count in a compile's fingerprint by path, and by content only once its
+compiler reports reading them: changing `data/logo.bin` recompiles only
+the sources that embed it. gcc and clang report only what the
+preprocessor reads (`#include`, `#embed`), so a file that a flag names,
+such as profile data, counts by path only. An assembly source's
+candidates, which its `.incbin` may read without the compiler reporting
+it, and every candidate with msvc, count by content. Set them per file
+with a file block (`file "a.cpp" { cxx.candidates += [...] }`) so that
+only that file's compile depends on them.
 
 ## What the settings become
 
@@ -161,9 +208,21 @@ arguments:
 
 A compile's arguments come in this order: language and standard, optimize,
 debug info, warnings, PIC and visibility, defines, include paths, and the
-raw `cxx.flags` (or `cxx.cflags`) last, so that a raw flag can override
-the rest: `cxx.flags = ["-O3"]` wins over the `-O2` of `"speed"`.
-`cxx.ldflags` are passed last at link.
+raw flags last, so that a raw flag can override the rest:
+`cxx.flags = ["-O3"]` wins over the `-O2` of `"speed"`. The raw flags are,
+in order, the other cflags of the pkg-config system libraries the task
+sees (such as `-pthread`), `cxx.flags`, and the list of the source's
+language (`cxx.cflags`, `cxx.cxxflags` or `cxx.asflags`), so that
+`cxx.cxxflags = ["-O1"]` wins over `cxx.flags = ["-O3"]`.
+
+A link's arguments are its objects, then the archives of its
+dependencies in dependency order, their shared libraries and the libs,
+then `cxx.ldflags` last. With gcc and clang on every target but macOS,
+the archives, shared libraries and libs are enclosed in one
+`-Wl,--start-group ... -Wl,--end-group`, so that archives that need each
+other link whatever their order, with whichever linker the driver runs
+(GNU ld, gold, lld or mold). A link without any has no group; macOS's
+ld64 and msvc's link.exe, which resolve archives in any order, get none.
 
 The compiler is `gcc` for C and `g++` for C++ with gcc, `clang` and
 `clang++` with clang, and `cl.exe` with msvc. A link uses the C++ driver if

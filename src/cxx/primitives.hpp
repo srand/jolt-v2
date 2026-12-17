@@ -28,6 +28,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <variant>
 #include <vector>
@@ -92,8 +93,10 @@ public:
     const std::vector<dsl::Value>& Values() const;
     bool Contains(const dsl::Value& v) const;
     // The inputs of a compile of source: source, then every candidate
-    // header but source, in order; the headers are shared.
-    dsl::ValueList InputsOf(const dsl::Value& source) const;
+    // header but source, in order; the headers are shared. With own, the
+    // compile's own candidates (its candidates field, CXX-004), those that
+    // are neither source nor a candidate header, once each, after source.
+    dsl::ValueList InputsOf(const dsl::Value& source, const std::vector<dsl::Value>& own = {}) const;
     // The list of Values(), to share read-only, as a list value's items
     // can (dsl::CowVector).
     std::shared_ptr<const std::vector<dsl::Value>> Shared() const;
@@ -191,5 +194,40 @@ std::string ObjectName(const dsl::Value& source, const Context& ctx);
 // The language a source's extension implies (CXX-002): c, c++ or asm;
 // nothing for any other extension.
 std::optional<std::string> LanguageOf(const std::string& path);
+
+// Whether a compile of this language with this toolchain counts the files
+// of its candidates field by content as well as by path, whether or not
+// its compiler reports reading them: an assembly source's (gcc's and
+// clang's dependency file doesn't name what .incbin reads), and every
+// compile with msvc (IDENT-002 rule 15).
+bool CandidatesCountByContent(const std::string& language, const std::string& toolchain);
+
+// Whether a link with this toolchain for this target encloses its archive
+// files, shared libraries and libs in -Wl,--start-group ...
+// -Wl,--end-group: gcc and clang on every target but macOS (CXX-004
+// rule 14).
+bool LinkGroups(const std::string& toolchain, const std::string& target_os);
+
+// The link group's arguments (CXX-004 rule 14).
+inline constexpr const char* StartGroup = "-Wl,--start-group";
+inline constexpr const char* EndGroup = "-Wl,--end-group";
+
+// Where the cflags of a compile's (or scan's) system libraries described
+// by pkgconfig go in its run: the index of its first flag, so that they
+// come after its other arguments and before its flags (CXX-002 rule 5,
+// PKGCONFIG-002 rule 3). nflags is the number of its flags field's values.
+// Nothing for a run that doesn't end as Translate makes it.
+std::optional<std::size_t> FlagsAt(const std::string& kind, std::span<const dsl::Value> run, std::size_t nflags);
+
+// Where the libs of a link's system libraries described by pkgconfig go in
+// its run: after its own libs, inside its link group if it has one, and
+// before its ldflags (CXX-003 rule 3, CXX-004 rule 14). nldflags is the
+// number of its ldflags field's values; grouped says whether the run has a
+// link group there.
+struct LibsAt {
+    std::size_t at = 0;
+    bool grouped = false;
+};
+std::optional<LibsAt> LinkLibsAt(std::span<const dsl::Value> run, std::size_t nldflags);
 
 }  // namespace jolt::cxx

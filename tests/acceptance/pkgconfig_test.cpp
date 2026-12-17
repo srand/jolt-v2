@@ -495,3 +495,52 @@ TEST_F(PkgConfigSyslibTest, PKGCONFIG002_ItsCflagsPassThroughASharedLibraryAndIt
     EXPECT_EQ(link.find(" -lglib-2.0"), std::string::npos) << link;
     EXPECT_EQ(jolt::ident::Output({out("app/bin/app")}).value_or(""), "42 42\n");
 }
+
+namespace {
+
+// The module's --cflags with -pthread too, which isn't an include
+// directory or a define: one of its other cflags (PKGCONFIG-002 rule 3).
+void withPthread(const std::string& machine) {
+    WriteFile(Join(machine, "lib/pkgconfig/glib-2.0.pc"),
+              "prefix=" + machine + "\nlibdir=${prefix}/lib\nincludedir=${prefix}/include\n\nName: GLib\nDescription: GLib for tests\n"
+              "Version: 2.84.0\nLibs: -L${libdir} -lglib-2.0\nCflags: -I${includedir}/glib-2.0 -I${libdir}/glib-2.0/include -pthread\n");
+}
+
+}  // namespace
+
+TEST_F(PkgConfigSyslibTest, PKGCONFIG002_S07_CompilesOfEveryLanguageGetTheModulesOtherCflagsBeforeCxxFlags) {
+    withPthread(machine);
+    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [syslib.glib]\n  cxx.sources = [\"main.cpp\", \"util.c\", \"start.S\"]\n"
+                            "  cxx.flags   = [\"-O3\"]\n}\n");
+    write("app/util.c", "#include <glib.h>\nint util(void) { return g_answer(); }\n");
+    write("app/start.S", ".text\n");
+    verbosity = 2;
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    for (const char* object : {"main.cpp.o", "util.c.o", "start.S.o"}) {
+        SCOPED_TRACE(object);
+        std::string compile = commandOf(app + " cxx.compile " + object);
+        ASSERT_FALSE(compile.empty()) << printed;
+        // The module's include directories, then its other cflags, then
+        // cxx.flags, before the source.
+        auto inc = compile.find(" -I" + Join(machine, "include/glib-2.0")), pthread = compile.find(" -pthread ");
+        EXPECT_NE(inc, std::string::npos) << compile;
+        EXPECT_NE(pthread, std::string::npos) << compile;
+        EXPECT_LT(inc, pthread) << compile;
+        EXPECT_NE(compile.find(" -pthread -O3 -c "), std::string::npos) << compile;
+    }
+    EXPECT_EQ(jolt::ident::Output({out("app/bin/app")}).value_or(""), "42\n");
+}
+
+TEST_F(PkgConfigSyslibTest, CXX002_S17_APkgConfigSystemLibrarysFlagsComeBeforeCxxFlags) {
+    withPthread(machine);
+    write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  requires     = [syslib.glib]\n  cxx.sources  = [\"src/a.cpp\"]\n"
+                            "  cxx.flags    = [\"-O3\"]\n  cxx.cxxflags = [\"-O1\"]\n}\n");
+    write("lib/src/a.cpp", "#include <glib.h>\nint a() { return g_answer(); }\n");
+    verbosity = 2;
+    auto r = run({"lib"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    std::string compile = commandOf("lib@linux-amd64-gcc cxx.compile src/a.cpp.o");
+    ASSERT_FALSE(compile.empty()) << printed;
+    EXPECT_NE(compile.find(" -pthread -O3 -O1 -c "), std::string::npos) << compile;
+}

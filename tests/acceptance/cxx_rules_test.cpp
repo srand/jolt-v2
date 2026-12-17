@@ -15,6 +15,8 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <functional>
+#include <map>
 #include <cstdlib>
 #include <sstream>
 #include <tuple>
@@ -221,9 +223,9 @@ TEST_F(CxxRulesTest, CXX002_CSourcesGetCStdAndCflags) {
     write("lib/src/c.c", "int c(void) { return 3; }\n");
     write("lib/jolt.build", R"(task lib {
   use rule.cxx.library
-  cxx.sources = glob("src/*.c*")
-  cxx.cflags  = ["-DIS_C"]
-  cxx.flags   = ["-DIS_CXX"]
+  cxx.sources  = glob("src/*.c*")
+  cxx.cflags   = ["-DIS_C"]
+  cxx.cxxflags = ["-DIS_CXX"]
 }
 )");
     auto r = run({"lib"}, false);
@@ -232,6 +234,8 @@ TEST_F(CxxRulesTest, CXX002_CSourcesGetCStdAndCflags) {
         bool isC = args(*c).find("c.c") != std::string::npos;
         EXPECT_NE(args(*c).find(isC ? "-x c -std=c17" : "-x c++ -std=c++20"), std::string::npos) << args(*c);
         EXPECT_NE(args(*c).find(isC ? "-DIS_C" : "-DIS_CXX"), std::string::npos) << args(*c);
+        // Each language's list only for its own sources (CXX-002 rule 5).
+        EXPECT_EQ(args(*c).find(isC ? "-DIS_CXX" : "-DIS_C "), std::string::npos) << args(*c);
     }
 }
 
@@ -992,4 +996,248 @@ TEST_F(CxxRulesTest, ENGINE010_S04_AnOutputNoJobDeclaresIsAnError) {
     EXPECT_NE(errors(r).find("\"lib@linux-amd64-gcc\""), std::string::npos) << errors(r);
     EXPECT_NE(errors(r).find("\"src/nosuch.cpp.o\""), std::string::npos) << errors(r);
     EXPECT_EQ(WithoutClientWork(printed).find("succeeded"), std::string::npos) << printed;
+}
+
+// ---- flags of every language, candidates and link groups (CXX-002 rules 5
+// and 13, CXX-003 rule 3, CXX-004 rule 14)
+
+namespace {
+
+std::vector<std::string> plain(const jolt::dsl::Value& list) {
+    std::vector<std::string> out;
+    for (const auto& v : list.items) out.push_back(v.Plain());
+    return out;
+}
+
+}  // namespace
+
+TEST_F(CxxRulesTest, CXX002_S12_CxxFlagsReachEveryLanguageEachLanguagesListOnlyItsOwn) {
+    write("lib/src/c.c", "int c(void) { return 3; }\n");
+    write("lib/src/s.S", ".text\n");
+    write("lib/src/gen.inc", "int gen(void) { return 4; }\n");
+    write("lib/jolt.build", R"(task lib {
+  use rule.cxx.library
+  cxx.sources  = ["src/a.cpp", "src/c.c", "src/s.S", "src/gen.inc"]
+  cxx.flags    = ["-fno-common"]
+  cxx.cflags   = ["-Wstrict-prototypes"]
+  cxx.cxxflags = ["-fno-rtti"]
+  cxx.asflags  = ["-Wa,--noexecstack"]
+  file "src/gen.inc" { cxx.language = "c" }
+}
+)");
+    auto r = run({"lib"}, false);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    std::map<std::string, std::vector<std::string>> flags;
+    std::map<std::string, std::string> command;
+    for (const auto* c : jobs(instance(r, "lib@linux-amd64-gcc"), "cxx.compile")) {
+        flags[c->fields.at("source").text] = plain(c->fields.at("flags"));
+        command[c->fields.at("source").text] = args(*c);
+    }
+    using V = std::vector<std::string>;
+    EXPECT_EQ(flags["lib/src/a.cpp"], (V{"-fno-common", "-fno-rtti"}));
+    EXPECT_EQ(flags["lib/src/c.c"], (V{"-fno-common", "-Wstrict-prototypes"}));
+    EXPECT_EQ(flags["lib/src/s.S"], (V{"-fno-common", "-Wa,--noexecstack"}));
+    EXPECT_EQ(flags["lib/src/gen.inc"], (V{"-fno-common", "-Wstrict-prototypes"}));
+    // In the commands, last before the source.
+    EXPECT_NE(command["lib/src/s.S"].find(" -fno-common -Wa,--noexecstack -c <lib/src/s.S>"), std::string::npos) << command["lib/src/s.S"];
+    EXPECT_NE(command["lib/src/gen.inc"].find(" -x c "), std::string::npos) << command["lib/src/gen.inc"];
+}
+
+TEST_F(CxxRulesTest, CXX002_S13_TheLanguagesFlagsComeAfterCxxFlagsAndBothAfterTheOtherSettings) {
+    write("lib/jolt.build", R"(task lib {
+  use rule.cxx.library
+  cxx.sources  = ["src/a.cpp"]
+  cxx.optimize = "speed"
+  cxx.flags    = ["-O3"]
+  cxx.cxxflags = ["-O1"]
+  export headers { incpaths = ["include"] }
+}
+)");
+    auto r = run({"lib"}, false);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    auto compiles = jobs(instance(r, "lib@linux-amd64-gcc"), "cxx.compile");
+    ASSERT_EQ(compiles.size(), 1u);
+    std::string a = args(*compiles[0]);
+    auto o2 = a.find(" -O2 "), o3 = a.find(" -O3 "), o1 = a.find(" -O1 ");
+    ASSERT_NE(o1, std::string::npos) << a;
+    EXPECT_LT(o2, o3) << a;
+    EXPECT_LT(o3, o1) << a;
+    // Only the source and the object after them.
+    EXPECT_EQ(a.substr(o1), " -O1 -c <lib/src/a.cpp> -o <out>/src/a.cpp.o") << a;
+}
+
+TEST_F(CxxRulesTest, CXX002_S14_ACompileReadsAPrivateFileListedInCxxCandidatesWhichIsntExported) {
+    if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+    write("lib/src/detail.h", "#pragma once\nconstexpr int detail = 1;\n");
+    write("lib/src/a.cpp", "#include \"lib/lib.h\"\n#include \"detail.h\"\nint a() { return detail; }\n");
+    // Without it, the compile doesn't see the file.
+    auto without = run({"lib"}, true);
+    EXPECT_NE(without.exit_code, 0) << printed;
+    write("lib/jolt.build", R"(task lib {
+  use rule.cxx.library
+  cxx.sources    = glob("src/*.cpp")
+  cxx.headers    = glob("include/**/*.h")
+  cxx.candidates = ["src/detail.h"]
+  export headers {
+    incpaths = ["include"]
+    defines  = ["LIB_API=1"]
+  }
+}
+)");
+    auto r = run({"lib"}, true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_NE(printed.find("succeeded lib@linux-amd64-gcc cxx.compile src/a.cpp.o"), std::string::npos) << printed;
+    // The headers artifact holds the task's headers, not its candidates.
+    const std::string headers = Join(ws, ".jolt/out/linux-amd64-gcc/lib/headers");
+    EXPECT_TRUE(IsRegular(Join(headers, "include/lib/lib.h"))) << printed;
+    for (const auto& f : WalkTree(headers)) EXPECT_EQ(f.find("detail.h"), std::string::npos) << f;
+}
+
+TEST_F(CxxRulesTest, CXX002_S15_ADependentTasksCompilesDontSeeTheLibrarysCxxCandidates) {
+    if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+    write("lib/src/detail.h", "#pragma once\nconstexpr int detail = 1;\n");
+    write("lib/jolt.build", R"(task lib {
+  use rule.cxx.library
+  cxx.sources    = glob("src/*.cpp")
+  cxx.headers    = glob("include/**/*.h")
+  cxx.candidates = ["src/detail.h"]
+  export headers { incpaths = ["include"] }
+}
+)");
+    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [lib]\n  cxx.sources = [\"main.cpp\"]\n}\n");
+    write("app/main.cpp", "#include \"../lib/src/detail.h\"\nint main() { return detail; }\n");
+    auto r = run({"app"}, true);
+    EXPECT_NE(r.exit_code, 0) << printed;
+    std::string e = errors(r) + printed;
+    EXPECT_NE(e.find("../lib/src/detail.h: No such file or directory"), std::string::npos) << e;
+}
+
+TEST_F(CxxRulesTest, CXX002_S16_ASharedLibraryLinksItsDependenciesArchivesAndLibsInALinkGroupOnLinux) {
+    write("lib/jolt.build", R"(task lib {
+  use rule.cxx.library
+  requires    = [base]
+  cxx.sources = glob("src/*.cpp")
+  cxx.headers = glob("include/**/*.h")
+  cxx.shared  = true
+  cxx.libs    = ["m"]
+  export headers { incpaths = ["include"] }
+}
+)");
+    auto r = run({"lib"}, true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    auto links = jobs(instance(r, "lib@linux-amd64-gcc"), "cxx.link");
+    ASSERT_EQ(links.size(), 1u);
+    std::string a = args(*links[0]);
+    EXPECT_NE(a.find(" <src/a.cpp.o> <src/b.cpp.o> -Wl,--start-group <libbase.a> -lm -Wl,--end-group"), std::string::npos) << a;
+    EXPECT_TRUE(IsRegular(Join(ws, ".jolt/out/linux-amd64-gcc/lib/shared/liblib.so")));
+}
+
+TEST_F(CxxRulesTest, CXX003_S07_OnLinuxTheDependenciesArchivesAndLibsAreLinkedInALinkGroup) {
+    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [util]\n  cxx.sources = [\"main.cpp\"]\n  cxx.ldflags = [\"-Wl,--gc-sections\"]\n}\n");
+    auto r = run({"app"}, true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    auto links = jobs(instance(r, "app@linux-amd64-gcc"), "cxx.link");
+    ASSERT_EQ(links.size(), 1u);
+    std::string a = args(*links[0]);
+    EXPECT_TRUE(a.ends_with(" <main.cpp.o> -Wl,--start-group <libutil.a> <libbase.a> -lpthread -Wl,--end-group -Wl,--gc-sections")) << a;
+    EXPECT_EQ(runProgram(Join(ws, ".jolt/out/linux-amd64-gcc/app/bin/app")), "42\n");
+}
+
+TEST_F(CxxRulesTest, CXX003_S08_ArchivesThatNeedEachOtherLinkOnLinux) {
+    write("util/jolt.build", R"(task util {
+  use rule.cxx.library
+  requires    = [base]
+  cxx.sources = ["init.cpp", "use.cpp"]
+}
+)");
+    write("util/init.cpp", "int util_init() { return 2; }\n");
+    write("util/use.cpp", "int base_init();\nint use() { return base_init(); }\n");
+    write("base/jolt.build", "task base {\n  use rule.cxx.library\n  cxx.sources = [\"base.cpp\"]\n}\n");
+    write("base/base.cpp", "int util_init();\nint base_init() { return 40 + util_init(); }\n");
+    write("app/main.cpp", "#include <cstdio>\nint use();\nint main() { std::printf(\"%d\\n\", use()); }\n");
+    auto r = run({"app"}, true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(runProgram(Join(ws, ".jolt/out/linux-amd64-gcc/app/bin/app")), "42\n");
+}
+
+namespace {
+
+const std::string groupConfigs = R"(workspace {
+  default_config = linux-amd64-gcc
+}
+config linux-amd64-gcc {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+}
+config linux-amd64-clang {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "clang"
+}
+config windows-amd64-gcc {
+  os        = "windows"
+  arch      = "amd64"
+  toolchain = "gcc"
+}
+config macos-arm64-clang {
+  os        = "macos"
+  arch      = "arm64"
+  toolchain = "clang"
+}
+)";
+
+}  // namespace
+
+// Evaluated only: no macOS or Windows toolchain runs here. msvc's compiles
+// and links aren't translated yet (CXX-004), so its row ("lib.lib z.lib",
+// no group) can't be checked.
+TEST_F(CxxRulesTest, CXX004_S08_GccAndClangLinkADependencysArchivesAndLibsInALinkGroupExceptOnMacos) {
+    write("jolt.workspace", groupConfigs);
+    write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  cxx.sources = glob(\"src/*.cpp\")\n}\n");
+    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [lib]\n  cxx.sources = [\"main.cpp\"]\n  cxx.libs    = [\"z\"]\n}\n");
+    for (const auto& [config, want] : std::vector<std::pair<std::string, std::string>>{
+             {"linux-amd64-gcc", " <main.cpp.o> -Wl,--start-group <liblib.a> -lz -Wl,--end-group"},
+             {"linux-amd64-clang", " <main.cpp.o> -Wl,--start-group <liblib.a> -lz -Wl,--end-group"},
+             {"windows-amd64-gcc", " <main.cpp.o> -Wl,--start-group <liblib.a> -lz -Wl,--end-group"},
+             {"macos-arm64-clang", " <main.cpp.o> <liblib.a> -lz"}}) {
+        SCOPED_TRACE(config);
+        auto r = run({"app@" + config}, false);
+        ASSERT_EQ(r.exit_code, 0) << errors(r);
+        auto links = jobs(instance(r, "app@" + config), "cxx.link");
+        ASSERT_EQ(links.size(), 1u);
+        EXPECT_TRUE(args(*links[0]).ends_with(want)) << args(*links[0]);
+    }
+}
+
+TEST_F(CxxRulesTest, CXX004_S09_TheLinkGroupIsPassedWhicheverLinkerTheDriverRuns) {
+    write("jolt.workspace", groupConfigs);
+    write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  cxx.sources = glob(\"src/*.cpp\")\n  cxx.headers = glob(\"include/**/*.h\")\n"
+                            "  export headers { incpaths = [\"include\"] }\n}\n");
+    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [lib]\n  cxx.sources = [\"main.cpp\"]\n  cxx.ldflags = [\"-fuse-ld=lld\"]\n}\n");
+    write("app/main.cpp", "#include <cstdio>\n#include \"lib/lib.h\"\nint main() { std::printf(\"%d\\n\", a() + b()); }\n");
+    const std::string inst = "app@linux-amd64-clang";
+    const std::string want = " -Wl,--start-group <liblib.a> -Wl,--end-group -fuse-ld=lld";
+    auto evaluated = run({inst}, false);
+    ASSERT_EQ(evaluated.exit_code, 0) << errors(evaluated);
+    auto links = jobs(instance(evaluated, inst), "cxx.link");
+    ASSERT_EQ(links.size(), 1u);
+    EXPECT_TRUE(args(*links[0]).ends_with(want)) << args(*links[0]);
+    // And the link succeeds, if clang and lld are on the machine.
+    if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+    if (!OnPath("clang++") || !OnPath("ld.lld")) GTEST_SKIP() << "clang++ or ld.lld isn't on PATH";
+    auto r = run({inst}, true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(runProgram(Join(ws, ".jolt/out/linux-amd64-clang/app/bin/app")), "3\n");
+}
+
+TEST_F(CxxRulesTest, CXX004_S10_ALinkWithoutArchivesSharedLibrariesOrLibsHasNoLinkGroup) {
+    write("solo/jolt.build", "task solo {\n  use rule.cxx.executable\n  cxx.sources = [\"main.cpp\"]\n}\n");
+    write("solo/main.cpp", "int main() { return 0; }\n");
+    auto r = run({"solo"}, false);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    auto links = jobs(instance(r, "solo@linux-amd64-gcc"), "cxx.link");
+    ASSERT_EQ(links.size(), 1u);
+    EXPECT_EQ(args(*links[0]).find("--start-group"), std::string::npos) << args(*links[0]);
+    EXPECT_EQ(args(*links[0]).find("--end-group"), std::string::npos) << args(*links[0]);
 }

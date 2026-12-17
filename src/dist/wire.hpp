@@ -74,7 +74,7 @@ struct Execution {
     // pkg-config module, by name, for the jobs of a kind that
     // UsesSyslibModules.
     std::map<std::string, std::vector<std::string>> syslibs;
-    std::map<std::string, std::string> syslib_modules;
+    engine::SyslibModules syslib_modules;  // in dependency order
     std::vector<StagedByName> staged_by_name;  // CXX-001
 };
 

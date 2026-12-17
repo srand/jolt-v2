@@ -5,6 +5,7 @@
 #include "cache/shared_store.hpp"
 #include "cxx/googletest.hpp"
 #include "cxx/modules.hpp"
+#include "cxx/primitives.hpp"
 #include "golang/modules.hpp"
 #include "golang/primitives.hpp"
 #include "rust/crates.hpp"
@@ -3885,6 +3886,27 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             inf.generated.push_back(ident::GeneratedInput{req.producers.at(in.producer), in.text});
         }
     }
+    // The candidates of an assembly source's compile, and of every compile
+    // with msvc, count by content too, after its source, whether or not
+    // its compiler reports reading them (IDENT-002 rule 15); they are
+    // staged as its candidate headers.
+    if (job.kind == "cxx.compile" && cxx::CandidatesCountByContent(job.language, t.spec.kind)) {
+        if (auto it = job.fields.find("candidates"); it != job.fields.end()) {
+            for (const auto& in : it->second.items) {
+                if (in.kind != dsl::Value::Kind::path) continue;
+                if (!in.producer.empty()) {
+                    inf.generated.push_back(ident::GeneratedInput{req.producers.at(in.producer), in.text});
+                    continue;
+                }
+                auto id = ident::IdentifyFile(root, in.text, &index_);
+                if (auto* e = std::get_if<std::string>(&id)) {
+                    res.error = std::format("{}:{}:{}: the candidate {}", job.file, job.pos.line, job.pos.col, *e);
+                    return res;
+                }
+                inf.inputs.push_back(std::get<ident::FileId>(id));
+            }
+        }
+    }
     // The copy outlives the block: addCandidates keeps its span
     // (candidateValues), which the candidates are read from further on.
     std::vector<dsl::Value> copy;
@@ -4037,7 +4059,11 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     const bool moduleLibs = job.kind == "cxx.link" || pkgconfigJob || resolvesLibraries;
     std::vector<std::shared_ptr<const SyslibModule>> modules;  // for the job's pkg-config
     std::vector<std::string> moduleDirs;                       // the directories they name, which the job may read
-    std::vector<std::string> moduleFlags;                      // added to a compile's or a link's command
+    // Added to a compile's or a link's command: a compile's -D, -U and -I
+    // of every module, then their other cflags, before its flags (CXX-002
+    // rule 5); a link's libs after its own, in its link group (CXX-004
+    // rule 14).
+    std::vector<std::string> moduleFlags, moduleOtherCflags;
     for (const auto& [name, module] : req.syslib_modules) {
         if (!moduleCflags && !moduleLibs) break;
         // Inside an image, found there, with paths inside it (SANDBOX-008).
@@ -4082,7 +4108,15 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                     else inf.hosts.emplace_back(iname, includeDir(d));
                 }
             }
-            if (!pkgconfigJob && !resolvesLibraries) moduleFlags.insert(moduleFlags.end(), m->resolved.cflags.begin(), m->resolved.cflags.end());
+            if (!pkgconfigJob && !resolvesLibraries) {
+                const auto& cf = m->resolved.cflags;
+                for (std::size_t k = 0; k < cf.size(); ++k) {
+                    const bool own = cf[k].starts_with("-I") || cf[k].starts_with("-D") || cf[k].starts_with("-U");
+                    auto& to = own ? moduleFlags : moduleOtherCflags;
+                    to.push_back(cf[k]);
+                    if (own && cf[k].size() == 2 && k + 1 < cf.size()) to.push_back(cf[++k]);  // -I <dir>
+                }
+            }
         }
         if (moduleLibs) {
             ident::Hasher h;
@@ -5264,7 +5298,33 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         for (const auto& f : l.flags) out.push_back(prefix + f);
         return out;
     };
-    for (const auto& a : job.run) {
+    // A compile's cflags of its system libraries' pkg-config modules before
+    // its flags, in dependency order (CXX-002 rule 5, PKGCONFIG-002 rule 3);
+    // a link's libs after its own, inside its link group (CXX-004 rule 14),
+    // before its ldflags.
+    moduleFlags.insert(moduleFlags.end(), moduleOtherCflags.begin(), moduleOtherCflags.end());
+    std::size_t moduleAt = job.run.size();
+    bool moduleGroup = false;
+    auto countOf = [&](const char* field) -> std::size_t {
+        auto it = job.fields.find(field);
+        return it == job.fields.end() ? 0 : it->second.items.size();
+    };
+    if (!moduleFlags.empty() && (job.kind == "cxx.compile" || job.kind == "cxx.scan")) {
+        if (auto at = cxx::FlagsAt(job.kind, job.run.Get(), countOf("flags"))) moduleAt = *at;
+    } else if (!moduleFlags.empty() && job.kind == "cxx.link") {
+        if (auto at = cxx::LinkLibsAt(job.run.Get(), countOf("ldflags"))) {
+            moduleAt = at->at;
+            moduleGroup = !at->grouped && cxx::LinkGroups(t.spec.kind, req.config ? req.config->attrs.at("os").Plain() : std::string());
+        }
+    }
+    auto addModuleFlags = [&] {
+        if (moduleGroup) spec.argv.push_back(cxx::StartGroup);
+        for (const auto& f : moduleFlags) spec.argv.push_back(f);
+        if (moduleGroup) spec.argv.push_back(cxx::EndGroup);
+    };
+    for (std::size_t k = 0; k < job.run.size(); ++k) {
+        const auto& a = job.run[k];
+        if (k == moduleAt) addModuleFlags();
         if (auto list = libraries(a)) {
             for (auto& x : *list) spec.argv.push_back(std::move(x));
             continue;
@@ -5274,9 +5334,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         if (!expand(a, arg)) return res;
         spec.argv.push_back(std::move(arg));
     }
-    // A compile's cflags and a link's libs of its system libraries'
-    // pkg-config modules, after the rest (PKGCONFIG-002).
-    for (const auto& f : moduleFlags) spec.argv.push_back(f);
+    if (moduleAt == job.run.size()) addModuleFlags();
     // A rust job that cross-compiles: the host triple and the C driver of
     // the host configuration's toolchain, cargo's linker for it (RUST-001
     // rule 8), among the helper's options, before its "--".

@@ -452,3 +452,69 @@ TEST_F(DepfileTest, IDENT002_AddingACandidateRunsTheJobAgain) {
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_TRUE(ran()) << printed;
 }
+
+// ---- cxx.candidates (CXX-002 rule 13, IDENT-002 rules 2, 5 and 15)
+
+namespace {
+
+// a.cpp embeds data/logo.bin (C++26 #embed), which gcc's dependency file
+// names; b.cpp reads nothing of data/.
+class CandidatesTest : public HeadersTest {
+protected:
+    void SetUp() override {
+        HeadersTest::SetUp();
+        if (IsSkipped()) return;
+        write("lib/data/logo.bin", "AB");
+        write("lib/data/unused.bin", "unused");
+        write("lib/data/extra.bin", "extra");
+        write("lib/data/fw.bin", "FW01");
+        write("lib/a.cpp", "#include \"x.h\"\nstatic const unsigned char logo[] = {\n#embed \"data/logo.bin\"\n};\nint a() { return x + logo[0]; }\n");
+        build("[\"data/logo.bin\", \"data/unused.bin\"]");
+    }
+    void build(const std::string& candidates, const std::string& sources = "[\"a.cpp\", \"b.cpp\"]", const std::string& extra = "") {
+        write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  cxx.std        = \"c++26\"\n  cxx.sources    = " + sources +
+                                    "\n  cxx.headers    = [\"x.h\", \"y.h\"]\n  cxx.candidates = " + candidates + "\n" + extra +
+                                    "  export headers { incpaths = [\".\"] }\n}\n");
+    }
+};
+
+}  // namespace
+
+TEST_F(CandidatesTest, IDENT002_S14_ChangingACxxCandidatesFileThatACompileEmbeddedRebuildsOnlyThatCompile) {
+    ASSERT_EQ(run({"lib"}).exit_code, 0) << printed;
+    write("lib/data/logo.bin", "CD");
+    auto r = run({"lib"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(compiled("lib", "a.cpp.o")) << printed;
+    EXPECT_FALSE(compiled("lib", "b.cpp.o")) << printed;
+}
+
+TEST_F(CandidatesTest, IDENT002_S15_ChangingACxxCandidatesFileThatNoCompileReadRebuildsNothing) {
+    ASSERT_EQ(run({"lib"}).exit_code, 0) << printed;
+    write("lib/data/unused.bin", "changed");
+    auto r = run({"lib"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_FALSE(compiled("lib", "a.cpp.o")) << printed;
+    EXPECT_FALSE(compiled("lib", "b.cpp.o")) << printed;
+}
+
+TEST_F(CandidatesTest, IDENT002_S16_AddingACandidateForOneFileRebuildsOnlyThatFilesCompile) {
+    ASSERT_EQ(run({"lib"}).exit_code, 0) << printed;
+    build("[\"data/logo.bin\", \"data/unused.bin\"]", "[\"a.cpp\", \"b.cpp\"]", "  file \"a.cpp\" { cxx.candidates += [\"data/extra.bin\"] }\n");
+    auto r = run({"lib"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(compiled("lib", "a.cpp.o")) << printed;
+    EXPECT_FALSE(compiled("lib", "b.cpp.o")) << printed;
+}
+
+TEST_F(CandidatesTest, IDENT002_S17_AnAssemblySourcesCandidatesCountByContent) {
+    write("lib/blob.S", ".section .rodata\n.globl fw\nfw:\n.incbin \"data/fw.bin\"\n");
+    build("[\"data/fw.bin\"]", "[\"a.cpp\", \"b.cpp\", \"blob.S\"]", "  file \"a.cpp\" { cxx.candidates += [\"data/logo.bin\"] }\n");
+    ASSERT_EQ(run({"lib"}).exit_code, 0) << printed;
+    write("lib/data/fw.bin", "FW02");
+    auto r = run({"lib"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(compiled("lib", "blob.S.o")) << printed;
+    EXPECT_FALSE(compiled("lib", "a.cpp.o")) << printed;
+    EXPECT_FALSE(compiled("lib", "b.cpp.o")) << printed;
+}

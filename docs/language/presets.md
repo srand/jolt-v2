@@ -11,7 +11,7 @@ preset jolt.cxx {
   cxx.std      = "c++26"
   cxx.optimize = "speed"
   cxx.warnings = "error"
-  cxx.flags    = ["-freflection"]
+  cxx.cxxflags = ["-freflection"]
 }
 
 task jolt.lib {
@@ -23,13 +23,14 @@ task jolt.lib {
 task jolt.cli {
   use rule.cxx.executable
   use preset.jolt.cxx
-  requires    = [jolt.lib]
-  cxx.sources = glob("cmd/jolt/*.cpp")
-  cxx.flags  += ["-pedantic"]
+  requires      = [jolt.lib]
+  cxx.sources   = glob("cmd/jolt/*.cpp")
+  cxx.cxxflags += ["-pedantic"]
 }
 ```
 
-`jolt.cli` compiles with the flags `["-freflection", "-pedantic"]`.
+`jolt.cli` compiles its C++ sources with the flags
+`["-freflection", "-pedantic"]`.
 
 Example: `examples/configs` in the Jolt repository applies one preset to two tasks.
 

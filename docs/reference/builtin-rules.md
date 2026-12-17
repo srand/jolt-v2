@@ -23,8 +23,11 @@ library with one `cxx.archive` job, or a shared library with one
 | `headers` | `cxx.headers` | `list<path>` | `[]` | | The task's headers: the `files` of its `headers` artifact, and candidate headers of its compiles. |
 | `incpaths` | `cxx.incpaths` | `list<path>` | `[]` | yes | Include directories for this task's compiles. |
 | `defines` | `cxx.defines` | `list<string>` | `[]` | yes | Definitions for this task's compiles, `NAME` or `NAME=VALUE`. |
-| `cflags` | `cxx.cflags` | `list<string>` | `[]` | yes | Raw flags for C sources, passed last. |
-| `flags` | `cxx.flags` | `list<string>` | `[]` | yes | Raw flags for C++ sources, passed last. |
+| `flags` | `cxx.flags` | `list<string>` | `[]` | yes | Raw flags for sources of every language, passed last, after the other cflags of the task's pkg-config system libraries. |
+| `cflags` | `cxx.cflags` | `list<string>` | `[]` | yes | Raw flags for C sources, passed after `cxx.flags`. |
+| `cxxflags` | `cxx.cxxflags` | `list<string>` | `[]` | yes | Raw flags for C++ sources, passed after `cxx.flags`. |
+| `asflags` | `cxx.asflags` | `list<string>` | `[]` | yes | Raw flags for assembly sources, passed to the gcc or clang driver after `cxx.flags`; an assembler option is `-Wa,<option>`. |
+| `candidates` | `cxx.candidates` | `list<path>` | `[]` | yes | Files this task's own compiles may read besides their sources and headers: private headers, data for `#embed`, ... Staged for each compile, never exported. They count by path, and by content only once the compiler reports reading them; for assembly sources and with msvc, always by content. |
 | `language` | `cxx.language` | `string` in `c`, `c++`, `asm` | from the extension | yes | The source's language. |
 | `c_std` | `cxx.c_std` | `string` in `c11`, `c17`, `c23` | `c17` | | The C standard. |
 | `std` | `cxx.std` | `string` in `c++17`, `c++20`, `c++23`, `c++26` | `c++20` | | The C++ standard. |
@@ -33,7 +36,7 @@ library with one `cxx.archive` job, or a shared library with one
 | `warnings` | `cxx.warnings` | `string` in `default`, `all`, `error` | `default` | | Warning level. |
 | `shared` | `cxx.shared` | `bool` | `false` | | Build a shared library instead of a static one. |
 | `visibility` | `cxx.visibility` | `string` in `default`, `hidden` | `default` | | Which symbols a shared library exports. |
-| `ldflags` | `cxx.ldflags` | `list<string>` | `[]` | | Raw flags for the link of a shared library, passed last. |
+| `ldflags` | `cxx.ldflags` | `list<string>` | `[]` | | Raw flags for the link of a shared library, passed last, after the link group. |
 | `libs` | `cxx.libs` | `list<string>` | `[]` | | Libraries to link, by `-l` name. Passed on to dependents in the `archive` or `shared` artifact. |
 | `name` | `cxx.name` | `string` | the task's name | | Names the files: `lib<name>.a`, `lib<name>.so`, ... |
 | `modules` | `cxx.modules` | `bool` | `false` | | C++20 named modules: each C++ source (also `.cppm`) gets a `cxx.scan` job, and its compile is ordered by what the scan finds it imports. Needs `cxx.std` = `c++20` or later and gcc or clang. |
@@ -44,6 +47,14 @@ library with one `cxx.archive` job, or a shared library with one
 | `archive` (static) | `files`: `lib<name>.a` (`<name>.lib` with msvc); `libs`: `cxx.libs` | yes | `cxx.archive` |
 | `modules` (with `cxx.modules`) | `scans` (`list<path>`): the scan results of its sources, from which Jolt knows each module's BMI; `std`: `cxx.std`; `toolchain`: the configuration's toolchain | yes | `cxx.scan` |
 | `shared` (shared) | `files`: `lib<name>.so` (Linux), `lib<name>.dylib` (macOS), `<name>.dll` and `<name>.lib` (Windows); `libs`: `cxx.libs`; `runtime`: the shared libraries it needs at run time | no | `cxx.link` |
+
+A shared library is linked with its objects, then its dependencies'
+archives, shared libraries and libs in dependency order, then
+`cxx.ldflags`. With gcc and clang on every target but macOS, the
+archives, shared libraries and libs are in one link group
+(`-Wl,--start-group ... -Wl,--end-group`), so that archives that need
+each other link whatever their order; a link with none of them has no
+group, and ld64 (macOS) and msvc's link.exe get none.
 
 It also provides `library` as a result for the later use lines of its
 task: the `files` of its `archive` artifact, or with `cxx.shared = true`
@@ -58,7 +69,8 @@ Compiles like `rule.cxx.library` and links one executable with one
 
 Params: those of `rule.cxx.library` except `cxx.shared` and
 `cxx.visibility`. `cxx.ldflags` applies to the link of the executable;
-`cxx.name` names it (`<name>`, or `<name>.exe` on Windows).
+`cxx.name` names it (`<name>`, or `<name>.exe` on Windows). Its link uses
+the same order and link group as a shared library's.
 
 | Artifact | Fields | Produced by |
 | --- | --- | --- |

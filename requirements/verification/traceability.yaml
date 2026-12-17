@@ -1654,12 +1654,42 @@ requirements:
         ref: tests/acceptance/cxx_test.cpp#CxxTest.CXX004
       - kind: integration
         ref: tests/acceptance/cxx_test.cpp#CxxTest.CXX004
+      # Rule 14, link groups (S08-S10): S08 and S09 by evaluation for gcc
+      # and clang on Linux, Windows (MinGW) and macOS; S09's link runs only
+      # where clang++ and ld.lld are on PATH. msvc's link.exe isn't
+      # translated yet, so S08's msvc row is unchecked.
+      - kind: unit
+        ref: tests/cxx/primitives_test.cpp#CXX004.S08_GccAndClangLinkInALinkGroupExceptOnMacos
+      - kind: acceptance
+        ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.CXX004_S08_GccAndClangLinkADependencysArchivesAndLibsInALinkGroupExceptOnMacos
+      - kind: acceptance
+        ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.CXX004_S09_TheLinkGroupIsPassedWhicheverLinkerTheDriverRuns
+      - kind: acceptance
+        ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.CXX004_S10_ALinkWithoutArchivesSharedLibrariesOrLibsHasNoLinkGroup
   - id: CXX-002
     implementation:
       - src/builtin/cxx.rules
       - src/builtin/builtin.cpp
       - src/cxx/primitives.cpp
+      - src/engine/execute.cpp
+      - src/engine/session.cpp
     evidence:
+      # Rules 5 and 13: flags of every language (S12, S13, S17) and
+      # cxx.candidates (S14, S15); rule 8's link group (S16).
+      - kind: acceptance
+        ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.CXX002_S12_CxxFlagsReachEveryLanguageEachLanguagesListOnlyItsOwn
+      - kind: acceptance
+        ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.CXX002_S13_TheLanguagesFlagsComeAfterCxxFlagsAndBothAfterTheOtherSettings
+      - kind: acceptance
+        ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.CXX002_S14_ACompileReadsAPrivateFileListedInCxxCandidatesWhichIsntExported
+      - kind: acceptance
+        ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.CXX002_S15_ADependentTasksCompilesDontSeeTheLibrarysCxxCandidates
+      - kind: acceptance
+        ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.CXX002_S16_ASharedLibraryLinksItsDependenciesArchivesAndLibsInALinkGroupOnLinux
+      - kind: acceptance
+        ref: tests/acceptance/pkgconfig_test.cpp#PkgConfigSyslibTest.CXX002_S17_APkgConfigSystemLibrarysFlagsComeBeforeCxxFlags
+      - kind: unit
+        ref: tests/cxx/primitives_test.cpp#CXX002.SystemLibrariesCflagsGoBeforeTheFlags
       # The result library (rule 12, DSL-008-S51).
       - kind: acceptance
         ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.DSL008_S51_CxxLibraryFeedsALaterRuleOfTheSameTask
@@ -1679,6 +1709,11 @@ requirements:
       - src/builtin/cxx.rules
       - src/cxx/primitives.cpp
     evidence:
+      # Rule 3's link group (S07, S08).
+      - kind: acceptance
+        ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.CXX003_S07_OnLinuxTheDependenciesArchivesAndLibsAreLinkedInALinkGroup
+      - kind: acceptance
+        ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.CXX003_S08_ArchivesThatNeedEachOtherLinkOnLinux
       - kind: acceptance
         ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.CXX003
       - kind: integration
@@ -1720,6 +1755,14 @@ requirements:
       - src/cxx/primitives.cpp
       - src/dist/worker_job.cpp
     evidence:
+      # cxx.candidates (rules 2, 5 and 15, S14-S17). S18 (msvc) by the rule
+      # only: msvc's compiles aren't translated yet (CXX-004).
+      - kind: acceptance
+        ref: tests/acceptance/headers_test.cpp#CandidatesTest.IDENT002
+      - kind: unit
+        ref: tests/cxx/primitives_test.cpp#IDENT002.S17_S18_AssemblyAndMsvcCandidatesCountByContent
+      - kind: unit
+        ref: tests/cxx/primitives_test.cpp#CXX004.ACompilesCandidatesAreCandidateHeadersAfterItsSource
       - kind: unit
         ref: tests/acceptance/headers_test.cpp#IDENT002
       # A task's candidate headers, once each and shared by its compiles.
@@ -1836,6 +1879,9 @@ requirements:
         ref: tests/acceptance/perfile_test.cpp#PerFileTest.DSL012
       - kind: acceptance
         ref: tests/acceptance/classes_test.cpp#ClassesTest.DSL012
+      # Rule 4: flags, cflags, cxxflags, asflags and candidates per_file.
+      - kind: acceptance
+        ref: tests/acceptance/perfile_test.cpp#PerFileTest.DSL012_TheBuiltinCxxRulesDeclareTheirFlagListsAndCandidatesPerFile
   - id: DSL-013
     implementation:
       - src/dsl/eval.hpp
@@ -3387,6 +3433,9 @@ requirements:
         ref: tests/acceptance/pkgconfig_test.cpp#PkgConfigSyslibTest.PKGCONFIG002
       - kind: acceptance
         ref: tests/acceptance/cluster_test.cpp#ClusterTest.PKGCONFIG002
+      # Rule 3: the other cflags before cxx.flags, for every language (S07).
+      - kind: acceptance
+        ref: tests/acceptance/pkgconfig_test.cpp#PkgConfigSyslibTest.PKGCONFIG002_S07_CompilesOfEveryLanguageGetTheModulesOtherCflagsBeforeCxxFlags
   # DOCKER-001, DOCKER-002: rulings on the image artifact (2026-11-29): its
   # digest field is a path to <task>.digest, a file holding the digest of the
   # image manifest, which is known only once the job has run; archive and

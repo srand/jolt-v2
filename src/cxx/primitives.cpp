@@ -83,9 +83,23 @@ bool CandidateHeaders::Contains(const Value& v) const {
     return false;
 }
 
-dsl::ValueList CandidateHeaders::InputsOf(const Value& source) const {
-    if (!data_) return dsl::ValueList{source};
-    if (!Contains(source)) return dsl::ValueList({source}, std::shared_ptr<const std::vector<Value>>(data_, &data_->list));
+dsl::ValueList CandidateHeaders::InputsOf(const Value& source, const std::vector<Value>& own) const {
+    // The compile's own candidates first, after its source: the candidate
+    // headers stay one shared tail.
+    std::vector<Value> head{source};
+    for (const auto& c : own) {
+        if (Contains(c) || std::find(head.begin(), head.end(), c) != head.end()) continue;
+        head.push_back(c);
+    }
+    if (!data_) return dsl::ValueList(std::move(head));
+    if (!Contains(source)) return dsl::ValueList(std::move(head), std::shared_ptr<const std::vector<Value>>(data_, &data_->list));
+    if (head.size() > 1) {
+        // A source that is a candidate header too: once, first.
+        for (const auto& h : data_->list) {
+            if (!(h == source)) head.push_back(h);
+        }
+        return head;
+    }
     // A source that is a candidate header too: once, first.
     std::vector<Value> inputs{source};
     for (const auto& h : data_->list) {
@@ -123,6 +137,9 @@ const std::vector<FieldDecl> compileFields = {
     field("defines", strings()),
     field("incpaths", paths()),
     field("flags", strings()),
+    // Files it may read besides its source, staged and counted as candidate
+    // headers (CXX-004 rule 2, IDENT-002 rules 2 and 15).
+    field("candidates", paths()),
 };
 
 const std::vector<FieldDecl> archiveFields = {
@@ -245,7 +262,13 @@ std::variant<Command, std::string> compile(const FieldValues& f, const Context& 
     std::string scanned = ScanResultName(source, ctx);
     const bool clang = ctx.toolchain == "clang";
     c.outputs.push_back(mode == Mode::scan ? scanned : obj);
-    c.inputs = ctx.candidate_headers.InputsOf(source);
+    // Its candidates, which count as candidate headers (IDENT-002 rule 2),
+    // after its source.
+    std::vector<Value> own;
+    for (const auto& v : getList(f, "candidates")) {
+        if (v.kind == Value::Kind::path) own.push_back(v);
+    }
+    c.inputs = ctx.candidate_headers.InputsOf(source, own);
 
     // clang's scanner runs with the compile's command after it (CXX-006).
     if (mode == Mode::scan && clang) {
@@ -419,19 +442,10 @@ std::variant<Command, std::string> link(const FieldValues& f, const Context& ctx
     prefixMaps(c);
     c.run.push_back(text("-o"));
     c.run.push_back(withPlaceholder("", "out", "/" + out));
-    // Objects, archives in dependency order, shared libraries, libs, and
-    // ldflags last (CXX-003).
-    for (const char* list : {"objects", "archives", "shared_libs"}) {
-        for (const auto& p : getList(f, list)) {
-            c.inputs.push_back(p);
-            c.run.push_back(withPath("", p));
-        }
-    }
     // The linker checks the libraries the shared libraries need, where they
     // are staged.
     std::vector<std::string> dirs;
     for (const auto& p : getList(f, "runtime")) {
-        c.inputs.push_back(p);
         std::string dir = filepath::Dir(p.text).str();
         Value d = p.producer.empty() ? Value::Path(dir) : Value::Generated(p.producer, dir);
         std::string key = d.producer + "|" + d.text;
@@ -439,7 +453,27 @@ std::variant<Command, std::string> link(const FieldValues& f, const Context& ctx
         dirs.push_back(key);
         c.run.push_back(withPath("-Wl,-rpath-link,", d));
     }
-    for (const auto& l : getList(f, "libs")) c.run.push_back(text("-l" + l.Plain()));
+    // Objects, archives in dependency order, shared libraries, libs, and
+    // ldflags last (CXX-003 rule 3, CXX-004 rule 14). With gcc and clang
+    // except on macOS, the archives, shared libraries and libs are in one
+    // link group, so that archives that need each other resolve whatever
+    // their order; a link without any has no group.
+    for (const auto& p : getList(f, "objects")) {
+        c.inputs.push_back(p);
+        c.run.push_back(withPath("", p));
+    }
+    const auto archives = getList(f, "archives"), sharedLibs = getList(f, "shared_libs"), libs = getList(f, "libs");
+    const bool group = LinkGroups(ctx.toolchain, ctx.target_os) && (!archives.empty() || !sharedLibs.empty() || !libs.empty());
+    if (group) c.run.push_back(text(StartGroup));
+    for (const auto* list : {&archives, &sharedLibs}) {
+        for (const auto& p : *list) {
+            c.inputs.push_back(p);
+            c.run.push_back(withPath("", p));
+        }
+    }
+    for (const auto& l : libs) c.run.push_back(text("-l" + l.Plain()));
+    if (group) c.run.push_back(text(EndGroup));
+    for (const auto& p : getList(f, "runtime")) c.inputs.push_back(p);
     for (const auto& l : getList(f, "ldflags")) c.run.push_back(l);
     return c;
 }
@@ -503,6 +537,41 @@ std::optional<std::string> LanguageOf(const std::string& p) {
     if (ext == ".cc" || ext == ".cpp" || ext == ".cxx" || ext == ".c++") return "c++";
     if (ext == ".S" || ext == ".s") return "asm";
     return std::nullopt;
+}
+
+bool CandidatesCountByContent(const std::string& language, const std::string& toolchain) { return language == "asm" || toolchain == "msvc"; }
+
+bool LinkGroups(const std::string& toolchain, const std::string& target_os) {
+    return (toolchain == "gcc" || toolchain == "clang") && target_os != "macos";
+}
+
+namespace {
+
+bool isText(const Value& v, std::string_view t) {
+    return v.segments.size() == 1 && v.segments[0].kind == Segment::Kind::text && v.segments[0].text == t;
+}
+
+}  // namespace
+
+std::optional<std::size_t> FlagsAt(const std::string& kind, std::span<const Value> run, std::size_t nflags) {
+    // A compile's run ends with its flags, then -c, its source, -o and its
+    // object; gcc's scan's with its flags, its source, -o and its
+    // preprocessed output, clang's like a compile's (compile).
+    if (kind != "cxx.compile" && kind != "cxx.scan") return std::nullopt;
+    if (run.size() < 4 || !isText(run[run.size() - 2], "-o")) return std::nullopt;
+    const bool clangScan = kind == "cxx.scan" && !run[0].segments.empty() && run[0].segments[0].kind == Segment::Kind::placeholder &&
+                           run[0].segments[0].text == "toolchain.scan_deps";
+    const std::size_t tail = kind == "cxx.compile" || clangScan ? 4 : 3;
+    if (tail == 4 && !isText(run[run.size() - 4], "-c")) return std::nullopt;
+    if (run.size() < tail + nflags) return std::nullopt;
+    return run.size() - tail - nflags;
+}
+
+std::optional<LibsAt> LinkLibsAt(std::span<const Value> run, std::size_t nldflags) {
+    if (run.size() < nldflags) return std::nullopt;
+    const std::size_t at = run.size() - nldflags;
+    if (at > 0 && isText(run[at - 1], EndGroup)) return LibsAt{at - 1, true};
+    return LibsAt{at, false};
 }
 
 std::variant<Command, std::string> Translate(const std::string& kind, const FieldValues& fields, const Context& ctx) {

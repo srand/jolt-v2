@@ -623,7 +623,7 @@ std::variant<Execution, std::string> FromWire(const pb::JobExecution& p) {
             const pb::SyslibLibs& s = *p.Syslibs[k];
             if (s.Pkgconfig) {
                 if (s.Libs.size() != 0) throw std::string(std::format("syslib {}: libs and pkgconfig are both set", str(s.Name)));
-                e.syslib_modules.emplace(str(s.Name), str(*s.Pkgconfig));
+                engine::AddSyslibModule(e.syslib_modules, str(s.Name), str(*s.Pkgconfig));
             } else {
                 e.syslibs.emplace(str(s.Name), strings(s.Libs));
             }

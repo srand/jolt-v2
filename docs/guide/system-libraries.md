@@ -75,10 +75,14 @@ evaluation error naming the system library and where it is defined.
   for the prefix of each, such as `/usr`. `Requires` are resolved the same
   way. A module that isn't found fails the job, naming the system library,
   the module and the machine.
-- **Flags.** Compiles of C/C++ tasks that see the library get the module's
-  `--cflags`, after their other flags; links get its `--libs`. Like every
-  archive artifact it is transitive, except through a private dependency.
-  The jobs may read the include and library directories the flags name.
+- **Flags.** Compiles of C/C++ tasks that see the library, of every
+  language, get the module's `--cflags`: its include directories and
+  defines after the task's, and its other cflags (such as `-pthread`)
+  before `cxx.flags`, in dependency order, so that the task's own flags
+  can override them. Links get its `--libs`, after the task's libs and
+  inside the link group. Like every archive artifact it is transitive,
+  except through a private dependency. The jobs may read the include and
+  library directories the flags name.
 - **Fingerprints.** A compile's fingerprint covers the module's name,
   version and cflags, and the files (by path and content) of the include
   directories its cflags name, except the toolchain's default ones: an

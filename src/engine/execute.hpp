@@ -94,6 +94,18 @@ struct RootDrivers {
 // The key of a path in RunRequest::staged: its producer and its text.
 inline std::string StagedKey(const std::string& producer, const std::string& text) { return producer + "\n" + text; }
 
+// System libraries described by a pkg-config module, each name with its
+// module, in dependency order (PKGCONFIG-002, CXX-002 rule 5).
+using SyslibModules = std::vector<std::pair<std::string, std::string>>;
+
+// Adds a system library to the list unless it has it.
+inline void AddSyslibModule(SyslibModules& to, const std::string& name, const std::string& module) {
+    for (const auto& [n, _] : to) {
+        if (n == name) return;
+    }
+    to.emplace_back(name, module);
+}
+
 struct RunRequest {
     const dsl::DeclaredJob* job = nullptr;
     // Called when its command starts, once it has its CPUs: from then on it
@@ -158,10 +170,11 @@ struct RunRequest {
     // failure or an interrupt (ENGINE-003). Never if unset.
     std::function<bool()> abandon;
     // The system libraries described by a pkg-config module that its task
-    // instance sees, by name, with their modules (PKGCONFIG-002), for a job
-    // of a kind that UsesSyslibModules: for a link, those it sees as
-    // archive artifacts; for the others, as headers artifacts.
-    std::map<std::string, std::string> syslib_modules;
+    // instance sees, by name, with their modules, in dependency order
+    // (PKGCONFIG-002, CXX-002 rule 5), for a job of a kind that
+    // UsesSyslibModules: for a link, those it sees as archive artifacts;
+    // for the others, as headers artifacts.
+    SyslibModules syslib_modules;
     // For a job that runs a command in a configuration with a root
     // (SANDBOX-008): the image whose root file system it runs in, as /,
     // read-only; its toolchain, host programs and system libraries are

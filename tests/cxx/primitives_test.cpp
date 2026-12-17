@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <string>
+#include <tuple>
 #include <vector>
 
 using namespace jolt;
@@ -184,7 +185,7 @@ TEST(CXX004, LinkOrderIsObjectsArchivesSharedLibsLibsLdflags) {
         {"output", Value::String("app")},
     };
     EXPECT_EQ(args(translate("cxx.link", f)),
-              "${toolchain.cc} -Wl,-rpath,$ORIGIN -ffile-prefix-map=${ws}=/jolt/ws -ffile-prefix-map=${out}=/jolt/out -ffile-prefix-map=${deps}=/jolt/deps -ffile-prefix-map=${tmp}=/jolt/tmp -ffile-prefix-map=${home}=/jolt/home -o ${out}/app <main.o> <libutil.a> <libbase.a> <libnet.so> -lpthread "
+              "${toolchain.cc} -Wl,-rpath,$ORIGIN -ffile-prefix-map=${ws}=/jolt/ws -ffile-prefix-map=${out}=/jolt/out -ffile-prefix-map=${deps}=/jolt/deps -ffile-prefix-map=${tmp}=/jolt/tmp -ffile-prefix-map=${home}=/jolt/home -o ${out}/app <main.o> -Wl,--start-group <libutil.a> <libbase.a> <libnet.so> -lpthread -Wl,--end-group "
               "-static-libgcc");
 }
 
@@ -228,5 +229,140 @@ TEST(CXX001, CompilesAndLinksMapTheJobsDirectoriesToFixedPaths) {
                               "-ffile-prefix-map=${tmp}=/jolt/tmp", "-ffile-prefix-map=${home}=/jolt/home"}) {
             EXPECT_NE(a.find(m), std::string::npos) << kind << ": " << a;
         }
+    }
+}
+
+// ---- link groups (CXX-004 rule 14)
+
+namespace {
+
+cxx::FieldValues groupedLink() {
+    return {
+        {"objects", Value::List({Value::Generated("app/c#0", "main.cpp.o")})},
+        {"archives", Value::List({Value::Generated("lib/a#1", "liblib.a")})},
+        {"libs", Value::List({Value::String("z")})},
+        {"output", Value::String("app")},
+    };
+}
+
+}  // namespace
+
+// CXX-004-S08, by the command: gcc and clang group the archives, shared
+// libraries and libs on Linux, Windows (MinGW) and bare metal, not on
+// macOS. msvc's link.exe isn't translated yet, so its row is unchecked.
+TEST(CXX004, S08_GccAndClangLinkInALinkGroupExceptOnMacos) {
+    for (const auto& [toolchain, os, want] : std::vector<std::tuple<std::string, std::string, std::string>>{
+             {"gcc", "linux", " <main.cpp.o> -Wl,--start-group <liblib.a> -lz -Wl,--end-group"},
+             {"clang", "linux", " <main.cpp.o> -Wl,--start-group <liblib.a> -lz -Wl,--end-group"},
+             {"gcc", "windows", " <main.cpp.o> -Wl,--start-group <liblib.a> -lz -Wl,--end-group"},
+             {"gcc", "none", " <main.cpp.o> -Wl,--start-group <liblib.a> -lz -Wl,--end-group"},
+             {"clang", "macos", " <main.cpp.o> <liblib.a> -lz"}}) {
+        SCOPED_TRACE(toolchain + " " + os);
+        auto ctx = context(toolchain);
+        ctx.target_os = os;
+        EXPECT_TRUE(args(translate("cxx.link", groupedLink(), ctx)).ends_with(want)) << args(translate("cxx.link", groupedLink(), ctx));
+    }
+    EXPECT_TRUE(cxx::LinkGroups("gcc", "linux"));
+    EXPECT_FALSE(cxx::LinkGroups("clang", "macos"));
+    EXPECT_FALSE(cxx::LinkGroups("msvc", "windows"));
+}
+
+// The objects before the group, the ldflags after it, whichever linker
+// they choose (CXX-004-S09).
+TEST(CXX004, S09_TheLdflagsComeAfterTheLinkGroup) {
+    auto f = groupedLink();
+    f["ldflags"] = Value::List({Value::String("-fuse-ld=lld")});
+    std::string a = args(translate("cxx.link", f, context("clang")));
+    EXPECT_TRUE(a.ends_with(" <main.cpp.o> -Wl,--start-group <liblib.a> -lz -Wl,--end-group -fuse-ld=lld")) << a;
+}
+
+TEST(CXX004, S10_ALinkWithoutArchivesSharedLibrariesOrLibsHasNoLinkGroup) {
+    cxx::FieldValues f{{"objects", Value::List({Value::Generated("solo/c#0", "main.cpp.o")})},
+                       {"ldflags", Value::List({Value::String("-static")})},
+                       {"output", Value::String("solo")}};
+    std::string a = args(translate("cxx.link", f));
+    EXPECT_EQ(a.find("--start-group"), std::string::npos) << a;
+    EXPECT_EQ(a.find("--end-group"), std::string::npos) << a;
+    // A shared library alone, or a lib alone, makes one.
+    f["shared_libs"] = Value::List({Value::Generated("net/l#1", "libnet.so")});
+    EXPECT_TRUE(args(translate("cxx.link", f)).ends_with(" <main.cpp.o> -Wl,--start-group <libnet.so> -Wl,--end-group -static"));
+}
+
+// Where Jolt adds the libs of a link's pkg-config system libraries: inside
+// its group, before its ldflags (PKGCONFIG-002, CXX-004 rule 14).
+TEST(CXX004, TheLibsOfSystemLibrariesGoInsideTheLinkGroupBeforeTheLdflags) {
+    auto f = groupedLink();
+    f["ldflags"] = Value::List({Value::String("-static")});
+    auto c = translate("cxx.link", f);
+    auto at = cxx::LinkLibsAt(c.run, 1);
+    ASSERT_TRUE(at.has_value());
+    EXPECT_TRUE(at->grouped);
+    EXPECT_EQ(c.run[at->at].Plain(), "-Wl,--end-group");
+    // Without a group, before the ldflags.
+    cxx::FieldValues solo{{"objects", Value::List({Value::Generated("solo/c#0", "main.cpp.o")})},
+                          {"ldflags", Value::List({Value::String("-static")})},
+                          {"output", Value::String("solo")}};
+    auto s = translate("cxx.link", solo);
+    at = cxx::LinkLibsAt(s.run, 1);
+    ASSERT_TRUE(at.has_value());
+    EXPECT_FALSE(at->grouped);
+    EXPECT_EQ(at->at, s.run.size() - 1);
+}
+
+// ---- candidates (CXX-002 rule 13, CXX-004 rule 2, IDENT-002 rules 2 and 15)
+
+TEST(CXX004, ACompilesCandidatesAreCandidateHeadersAfterItsSource) {
+    auto ctx = context();
+    ctx.candidate_headers = {Value::Path("lib/include/a.h"), Value::Path("lib/src/shared.h")};
+    auto f = compileFields();
+    f["candidates"] = Value::List({Value::Path("lib/src/detail.h"), Value::Path("lib/src/shared.h"), Value::Path("lib/data/logo.bin"),
+                                   Value::Path("lib/src/detail.h"), Value::Path("lib/src/a.cpp")});
+    auto c = translate("cxx.compile", f, ctx);
+    // Once each, and the task's candidate headers stay one shared list.
+    EXPECT_EQ(c.inputs, (std::vector<Value>{Value::Path("lib/src/a.cpp"), Value::Path("lib/src/detail.h"), Value::Path("lib/data/logo.bin"),
+                                            Value::Path("lib/include/a.h"), Value::Path("lib/src/shared.h")}));
+    EXPECT_EQ(c.inputs.Shared(), ctx.candidate_headers.Shared());
+    // The command doesn't name them.
+    EXPECT_EQ(args(c).find("logo.bin"), std::string::npos) << args(c);
+    // Without candidate headers of the task, too.
+    auto alone = translate("cxx.compile", f);
+    EXPECT_EQ(alone.inputs, (std::vector<Value>{Value::Path("lib/src/a.cpp"), Value::Path("lib/src/detail.h"), Value::Path("lib/src/shared.h"),
+                                                Value::Path("lib/data/logo.bin")}));
+}
+
+// IDENT-002-S17 and S18, by the rule: an assembly source's candidates, and
+// every msvc compile's, count by content; a C or C++ compile's with gcc or
+// clang only by path, and by content once its dependency file names them.
+TEST(IDENT002, S17_S18_AssemblyAndMsvcCandidatesCountByContent) {
+    EXPECT_TRUE(cxx::CandidatesCountByContent("asm", "gcc"));
+    EXPECT_TRUE(cxx::CandidatesCountByContent("asm", "clang"));
+    EXPECT_TRUE(cxx::CandidatesCountByContent("c++", "msvc"));
+    EXPECT_TRUE(cxx::CandidatesCountByContent("c", "msvc"));
+    EXPECT_FALSE(cxx::CandidatesCountByContent("c++", "gcc"));
+    EXPECT_FALSE(cxx::CandidatesCountByContent("c", "clang"));
+}
+
+// Where Jolt adds the cflags of a compile's pkg-config system libraries:
+// right before its flags (CXX-002 rule 5, PKGCONFIG-002 rule 3).
+TEST(CXX002, SystemLibrariesCflagsGoBeforeTheFlags) {
+    auto c = translate("cxx.compile", compileFields());
+    auto at = cxx::FlagsAt("cxx.compile", c.run, 1);
+    ASSERT_TRUE(at.has_value());
+    EXPECT_EQ(c.run[*at].Plain(), "-O3");
+    EXPECT_EQ(c.run[*at + 1].Plain(), "-c");
+    // A compile with no flags: right before -c.
+    auto none = translate("cxx.compile", {{"source", Value::Path("lib/a.c")}});
+    at = cxx::FlagsAt("cxx.compile", none.run, 0);
+    ASSERT_TRUE(at.has_value());
+    EXPECT_EQ(none.run[*at].Plain(), "-c");
+    // gcc's and clang's scans (CXX-006).
+    auto f = compileFields();
+    f["std"] = Value::String("c++26");
+    for (const char* toolchain : {"gcc", "clang"}) {
+        SCOPED_TRACE(toolchain);
+        auto scan = translate("cxx.scan", f, context(toolchain));
+        at = cxx::FlagsAt("cxx.scan", scan.run, 1);
+        ASSERT_TRUE(at.has_value()) << args(scan);
+        EXPECT_EQ(scan.run[*at].Plain(), "-O3") << args(scan);
     }
 }

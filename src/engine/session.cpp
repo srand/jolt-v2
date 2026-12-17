@@ -821,7 +821,8 @@ private:
         // modules (PKGCONFIG-002): whose libs tasks that require it link,
         // as archive artifacts are passed, and whose cflags they compile
         // with, as headers artifacts are, also through a shared library.
-        std::map<std::string, std::string> syslib_modules, syslib_module_headers;
+        // Both in dependency order (CXX-002 rule 5).
+        SyslibModules syslib_modules, syslib_module_headers;
         // The environment variables that tasks that require it get: its own
         // export env and those it passes up (DSL-016).
         std::vector<ExportedEnv> env;
@@ -3487,7 +3488,7 @@ private:
                      const dsl::TaskEvaluation& te, const std::set<std::string>& reads, const std::map<std::string, ToolFiles>& tools,
                      const std::map<std::string, ToolFiles>& programs,
                      const SharedMap<std::string, std::string>& staged, const std::map<std::string, std::vector<std::string>>& syslibs,
-                     const std::map<std::string, std::string>& syslibModules, const std::map<std::string, std::string>& syslibModuleHeaders,
+                     const SyslibModules& syslibModules, const SyslibModules& syslibModuleHeaders,
                      const std::optional<TaskToolchain>& taskToolchain, const std::vector<ExportedEnv>& env) {
         std::vector<std::pair<std::string, dsl::Value>> configReads;
         for (const auto& r : reads) configReads.emplace_back(r, cfg.attrs.at(r));
@@ -4978,7 +4979,7 @@ private:
                     // One described by a pkg-config module gets its flags
                     // and libraries on the machine that runs each job that
                     // sees it, when the job is staging (PKGCONFIG-002).
-                    if (!def->pkgconfig.empty()) inst.syslib_modules[lib] = inst.syslib_module_headers[lib] = def->pkgconfig;
+                    if (!def->pkgconfig.empty()) inst.syslib_modules = inst.syslib_module_headers = SyslibModules{{lib, def->pkgconfig}};
                     else inst.syslibs[lib] = def->libs;
                     instances_.emplace(instName, std::move(inst));
                 }
@@ -5030,7 +5031,7 @@ private:
         std::map<std::string, dsl::ArtifactFields> depArtifacts, passedUp;
         std::map<std::string, std::string> staged, passedOrigins;  // by StagedKey (CXX-001)
         std::map<std::string, std::vector<std::string>> seenSyslibs, passedSyslibs;  // DSL-018
-        std::map<std::string, std::string> seenModules, passedModules, seenModuleHeaders, passedModuleHeaders;  // PKGCONFIG-002
+        SyslibModules seenModules, passedModules, seenModuleHeaders, passedModuleHeaders;  // PKGCONFIG-002, in dependency order
         std::vector<ExportedEnv> seenEnv, passedEnv;  // DSL-016, in dependency order
         // Without a private dependency, it passes up the transitive
         // artifacts it sees: the same merge, made once and shared.
@@ -5089,12 +5090,12 @@ private:
                 if (!d.private_) passedSyslibs.emplace(k, v);
             }
             for (const auto& [k, v] : dep.syslib_modules) {
-                seenModules.emplace(k, v);
-                if (!d.private_) passedModules.emplace(k, v);
+                AddSyslibModule(seenModules, k, v);
+                if (!d.private_) AddSyslibModule(passedModules, k, v);
             }
             for (const auto& [k, v] : dep.syslib_module_headers) {
-                seenModuleHeaders.emplace(k, v);
-                if (!d.private_) passedModuleHeaders.emplace(k, v);
+                AddSyslibModule(seenModuleHeaders, k, v);
+                if (!d.private_) AddSyslibModule(passedModuleHeaders, k, v);
             }
             for (const auto& x : dep.env) {
                 auto same = [&](const ExportedEnv& y) { return y.instance == x.instance && y.name == x.name && y.op == x.op; };
