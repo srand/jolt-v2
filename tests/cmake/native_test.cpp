@@ -262,6 +262,14 @@ TEST(CMAKE002, S09_AnEdgeNamingAnOutsidePathFailsTheImport) {
                   .find("\"/usr/local/include\""),
               std::string::npos);
     EXPECT_NE(importError(std::string(rules) + "build x: c /etc/passwd\n  COMMAND = true\nbuild all: phony x\n").find("\"/etc/passwd\""), std::string::npos);
+    // A URL names no path, as xz's -DPACKAGE_URL="https://tukaani.org/xz/",
+    // but a file URL names the path after "file://".
+    const std::string url = std::string(rules) + "build x.o: c\n  COMMAND = /usr/bin/gcc \"-DPACKAGE_URL=\\\"https://tukaani.org/xz/\\\"\" -c a.c\n"
+                                                 "build all: phony x.o\n";
+    EXPECT_EQ(imported(url).size(), 1u) << importError(url);
+    EXPECT_NE(importError(std::string(rules) + "build x.o: c\n  COMMAND = /usr/bin/gcc -DDATA=\\\"file:///opt/data\\\" -c a.c\nbuild all: phony x.o\n")
+                  .find("\"/opt/data\""),
+              std::string::npos);
     // The toolchain, the host programs, /bin/sh and the two directories are allowed.
     auto v = imported(std::string(rules) + "build x: c /jolt/src/a\n  COMMAND = /bin/sh -c '/usr/bin/gcc -o /jolt/build/x /jolt/src/a'\nbuild all: phony x\n");
     ASSERT_EQ(v.size(), 1u);

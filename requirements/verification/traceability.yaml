@@ -3614,6 +3614,10 @@ requirements:
     # its library in autotools::AddedFile, stored in its artifact; .jolt/out
     # (Session's placeArtifacts), a tool's files and the dependencies staged
     # by name (Executor) place it beside the library (engine::AddedWith).
+    # Rules 5 and 13: both jobs list the include directories of the
+    # dependencies' headers artifacts that a job produced in DepsFile, so
+    # that make, as configure, sees the directories of its -I flags
+    # (AutotoolsTest.AUTOTOOLS001_TheBuildJobCompilesAgainstTheDependenciesIncludeDirectories).
     evidence:
       - kind: unit
         ref: tests/autotools/autotools_test.cpp#AUTOTOOLS001

@@ -414,6 +414,16 @@ bool pathChar(char c) { return std::isalnum(static_cast<unsigned char>(c)) || st
 // still ends one, as in "-ffile-prefix-map=/a=/b".
 bool continuesPath(const std::string& t, std::size_t k) { return pathChar(t[k]) || (t[k] == '=' && (k + 1 == t.size() || t[k + 1] != '/')); }
 
+// The scheme of a URL whose "//" starts at t[i], as "https" in
+// "https://tukaani.org/xz/", or "" if none does.
+std::string schemeBefore(const std::string& t, std::size_t i) {
+    if (i < 2 || t[i - 1] != ':' || i + 1 >= t.size() || t[i + 1] != '/') return {};
+    std::size_t s = i - 1;
+    while (s > 0 && (std::isalnum(static_cast<unsigned char>(t[s - 1])) || std::strchr("+.-", t[s - 1]))) --s;
+    if (!std::isalpha(static_cast<unsigned char>(t[s]))) return {};
+    return t.substr(s, i - 1 - s);
+}
+
 bool below(const std::string& p, const std::string& dir) { return p == dir || (p.size() > dir.size() && p.starts_with(dir) && p[dir.size()] == '/'); }
 
 }  // namespace
@@ -704,7 +714,19 @@ std::variant<std::vector<Imported>, std::string> Import(const Graph& graph, cons
             const std::string& t = part.text;
             for (std::size_t i = 0; i < t.size(); ++i) {
                 if (t[i] != '/') continue;
-                bool start = i == 0 || !pathChar(t[i - 1]);
+                // A URL names no path of the machine (CMAKE-002 rule 7), as
+                // xz's -DPACKAGE_URL="https://tukaani.org/xz/", except a file
+                // URL, whose path after "file://" is checked.
+                const std::string scheme = schemeBefore(t, i);
+                if (!scheme.empty() && scheme != "file") {
+                    while (i < t.size() && !std::isspace(static_cast<unsigned char>(t[i])) && !std::strchr("\"'\\", t[i])) ++i;
+                    continue;
+                }
+                if (scheme == "file") {
+                    i += 2;
+                    if (i >= t.size() || t[i] != '/') continue;
+                }
+                bool start = i == 0 || !pathChar(t[i - 1]) || scheme == "file";
                 if (!start) {
                     // After a flag such as -I or -L.
                     std::size_t j = i;
