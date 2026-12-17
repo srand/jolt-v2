@@ -188,7 +188,21 @@ std::variant<std::unique_ptr<WorkerJob>, std::string> PrepareJob(const Descripti
         if (req.task_toolchain->link) rename(*req.task_toolchain->link);
         for (auto& v : req.task_toolchain->incpaths) rename(v);
         for (auto& v : req.task_toolchain->libpaths) rename(v);
+        for (auto& v : req.task_toolchain->runtime_libpaths) rename(v);  // DSL-034
         renameEnv(req.task_toolchain->env);
+    }
+    // The toolchains of the executables it starts (DSL-034).
+    {
+        std::map<std::string, engine::RunToolchain> renamed;
+        for (auto& [exe, rt] : req.run_toolchains) {
+            rename(rt.cxx);
+            if (rt.sysroot) rename(*rt.sysroot);
+            for (auto& v : rt.runtime_libpaths) rename(v);
+            std::string id = exe;
+            if (auto it = w->names.find(id); it != w->names.end()) id = it->second;
+            renamed.insert_or_assign(std::move(id), std::move(rt));
+        }
+        req.run_toolchains = std::move(renamed);
     }
     for (auto& [_, v] : job.fields) rename(v);
 
@@ -224,7 +238,14 @@ std::variant<std::unique_ptr<WorkerJob>, std::string> PrepareJob(const Descripti
         if (req.task_toolchain->link) check(*req.task_toolchain->link);
         for (const auto& v : req.task_toolchain->incpaths) check(v);
         for (const auto& v : req.task_toolchain->libpaths) check(v);
+        for (const auto& v : req.task_toolchain->runtime_libpaths) check(v);
         checkEnv(req.task_toolchain->env);
+    }
+    for (const auto& [exe, rt] : req.run_toolchains) {  // DSL-034
+        if (!req.producers.contains(exe)) unknown = exe;
+        check(rt.cxx);
+        if (rt.sysroot) check(*rt.sysroot);
+        for (const auto& v : rt.runtime_libpaths) check(v);
     }
     for (const auto& [_, v] : job.fields) check(v);
     if (unknown) {

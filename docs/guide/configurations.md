@@ -385,6 +385,51 @@ config linux-arm64-sdk {
   A new SDK tarball changes it and rebuilds. Any machine with the execution
   platform can run the jobs, with no compiler installed.
 
+### Running what the toolchain built
+
+A program built with a gcc or clang toolchain from a task often needs the
+toolchain's own shared libraries when it runs: its `libstdc++.so.6`, or a
+library of its sysroot. On Linux, a job whose command starts with such a
+program, a unit test run by `rule.googletest.run` or a
+[tool](../reference/builtin-rules.md) of a rule, gets them from the
+toolchain artifact, with no `LD_LIBRARY_PATH` in the recipe (DSL-034):
+
+- The job also waits for the toolchain artifact and reads it.
+- The program is started by the toolchain's own dynamic loader, if the
+  sysroot has the loader the program names (`<sysroot>/lib64/ld-linux-x86-64.so.2`
+  for a program that names `/lib64/ld-linux-x86-64.so.2`); otherwise by the
+  loader it names on the machine.
+- Its libraries are searched beside the program first, then in the
+  toolchain's run-time library directories, then on the machine. Those
+  directories are the ones `runtime_libpaths` names, and then the library
+  directories the C++ driver reports (`-print-search-dirs`) that lie in the
+  toolchain artifact:
+
+  ```jolt
+  export toolchain {
+    kind             = "gcc"
+    cc               = "tree/bin/gcc"
+    cxx              = "tree/bin/g++"
+    ar               = "tree/bin/ar"
+    sysroot          = "tree/sysroot"
+    runtime_libpaths = ["tree/opt/vendor/lib"]
+  }
+  ```
+
+  A `runtime_libpaths` entry that isn't a directory of the artifact fails
+  the job that runs the program. When the machine's loader starts the
+  program, the reported directories inside the sysroot are left out, so
+  that it never loads the sysroot's C library.
+- This applies to that program only. Every other program of the job, and
+  every program it starts, runs as before, and the job's environment is
+  unchanged. The program sees its own path as `argv[0]`, but
+  `/proc/self/exe` is the loader.
+- Only the first word of a command gets this: a program that a shell or
+  another program of the job starts runs with the machine's loader and
+  libraries.
+- The program's `bin` artifact is unchanged: the toolchain's libraries
+  aren't copied beside it, so running it by hand needs them on the machine.
+
 > TODO(docs): DSL-016's scenarios unpack the SDK with a job of a workspace
 > rule; that `export toolchain` paths may point into the `tree/` of
 > `rule.http.get`, as above, follows from "relative to the outputs of the

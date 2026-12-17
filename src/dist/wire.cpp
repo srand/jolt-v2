@@ -408,6 +408,7 @@ Execution ExecutionOf(const engine::RunRequest& in) {
     e.language = job.language;
     e.resources = job.resources;
     e.task_toolchain = req.task_toolchain;
+    e.run_toolchains = req.run_toolchains;
     e.exported_env = req.exported_env;
     e.syslibs = req.syslibs;
     e.syslib_modules = req.syslib_modules;
@@ -453,7 +454,21 @@ Execution ExecutionOf(const engine::RunRequest& in) {
         if (e.task_toolchain->link) rename(*e.task_toolchain->link);
         for (auto& v : e.task_toolchain->incpaths) rename(v);
         for (auto& v : e.task_toolchain->libpaths) rename(v);
+        for (auto& v : e.task_toolchain->runtime_libpaths) rename(v);
         renameEnv(e.task_toolchain->env);
+    }
+    // The toolchains of the executables it starts, by the executable's
+    // producer (DSL-034).
+    {
+        std::map<std::string, engine::RunToolchain> renamed;
+        for (auto& [exe, rt] : e.run_toolchains) {
+            rename(rt.cxx);
+            if (rt.sysroot) rename(*rt.sysroot);
+            for (auto& v : rt.runtime_libpaths) rename(v);
+            auto it = req.producers.find(exe);
+            renamed.insert_or_assign(it == req.producers.end() ? exe : ident::Hex(it->second), std::move(rt));
+        }
+        e.run_toolchains = std::move(renamed);
     }
     renameEnv(e.exported_env);
     return e;
@@ -495,6 +510,7 @@ void ApplyExecution(const Execution& e, dsl::DeclaredJob& job, engine::RunReques
     job.language = e.language;
     job.resources = e.resources;
     req.task_toolchain = e.task_toolchain;
+    req.run_toolchains = e.run_toolchains;
     req.exported_env = e.exported_env;
     req.syslibs = e.syslibs;
     req.syslib_modules = e.syslib_modules;
@@ -562,7 +578,17 @@ pb::JobExecution ToWire(const Execution& e) {
         if (t.sysroot) p.TaskToolchain->Sysroot = make_ptr<pb::Value>(ToWire(*t.sysroot));
         // The clang-tidy of rule.cxx.tidy (CXX-010, DSL-016 rule 12).
         if (t.clang_tidy && t.kind != "msvc") p.TaskToolchain->ClangTidy = make_ptr<pb::Value>(ToWire(*t.clang_tidy));
+        for (const auto& v : t.runtime_libpaths) push(p.TaskToolchain->RuntimeLibpaths, ToWire(v));  // DSL-034
         for (const auto& env : t.env) push(p.TaskToolchain->Env, exportedEnv(env));
+    }
+    for (const auto& [exe, rt] : e.run_toolchains) {  // DSL-034
+        pb::RunToolchain r;
+        r.Executable = str(exe);
+        r.Task = str(rt.task);
+        r.Cxx = make_ptr<pb::Value>(ToWire(rt.cxx));
+        if (rt.sysroot) r.Sysroot = make_ptr<pb::Value>(ToWire(*rt.sysroot));
+        for (const auto& v : rt.runtime_libpaths) push(r.RuntimeLibpaths, ToWire(v));
+        push(p.RunToolchains, std::move(r));
     }
     for (const auto& env : e.exported_env) push(p.ExportedEnv, exportedEnv(env));
     for (const auto& [name, libs] : e.syslibs) {
@@ -642,8 +668,19 @@ std::variant<Execution, std::string> FromWire(const pb::JobExecution& p) {
             }
             if (tp.Sysroot) t.sysroot = value(*tp.Sysroot);
             if (tp.ClangTidy && t.kind != "msvc") t.clang_tidy = value(*tp.ClangTidy);  // CXX-010
+            t.runtime_libpaths = each(tp.RuntimeLibpaths, [](const pb::Value& v) { return value(v); });  // DSL-034
             t.env = each(tp.Env, [](const pb::ExportedEnv& env) { return exportedEnv(env); });
             e.task_toolchain = std::move(t);
+        }
+        for (auto& [exe, rt] : each(p.RunToolchains, [](const pb::RunToolchain& r) {  // DSL-034
+                 engine::RunToolchain rt;
+                 rt.task = str(r.Task);
+                 rt.cxx = value(r.Cxx, "run toolchain cxx");
+                 if (r.Sysroot) rt.sysroot = value(*r.Sysroot);
+                 rt.runtime_libpaths = each(r.RuntimeLibpaths, [](const pb::Value& v) { return value(v); });
+                 return std::pair(str(r.Executable), std::move(rt));
+             })) {
+            e.run_toolchains.insert_or_assign(std::move(exe), std::move(rt));
         }
         e.exported_env = each(p.ExportedEnv, [](const pb::ExportedEnv& env) { return exportedEnv(env); });
         for (std::size_t k = 0; k < p.Syslibs.size(); ++k) {

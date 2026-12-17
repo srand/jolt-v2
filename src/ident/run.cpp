@@ -255,15 +255,36 @@ std::optional<std::string> interpreterOf(const std::string& exe) { return ElfRea
 
 }  // namespace
 
+std::optional<std::string> Interpreter(const std::string& exe) { return interpreterOf(exe); }
+
 std::vector<std::string> SharedLibraries(const std::string& exe, const std::string& loader_of) {
-    std::vector<std::string> out;
     auto interp = interpreterOf(loader_of.empty() ? exe : loader_of);
     if (!interp) return {};  // static, or not ELF: it needs none
+    return SharedLibrariesWith(*interp, {}, exe);
+}
+
+std::vector<std::string> SharedLibrariesWith(const std::string& loader, const std::vector<std::string>& dirs, const std::string& exe) {
+    std::vector<std::string> out;
+    const std::string* interp = &loader;
+    // The directories it searches first, as LD_LIBRARY_PATH's (DSL-034).
+    std::vector<std::string> with;
+    if (!dirs.empty()) {
+        std::string path;
+        for (const auto& d : dirs) path += (path.empty() ? "" : ":") + d;
+        with = {"--library-path", path};
+    }
+    auto command = [&](bool list) {
+        std::vector<std::string> argv{loader};
+        argv.insert(argv.end(), with.begin(), with.end());
+        if (list) argv.push_back("--list");
+        argv.push_back(exe);
+        return argv;
+    };
     OutputOptions quiet;
     quiet.with_stderr = false;
     std::string failed;
     quiet.failed_output = &failed;
-    auto text = Output({*interp, "--list", exe}, quiet);
+    auto text = Output(command(true), quiet);
     // A library it can't find fails the listing (SANDBOX-001 rule 19):
     // musl's loader has listed what it found; glibc's lists nothing with
     // --list, but does, with "not found" for the rest, in the trace mode
@@ -277,7 +298,7 @@ std::vector<std::string> SharedLibraries(const std::string& exe, const std::stri
         OutputOptions trace = quiet;
         trace.failed_output = nullptr;
         trace.env.emplace_back("LD_TRACE_LOADED_OBJECTS", "1");
-        text = Output({*interp, exe}, trace);
+        text = Output(command(false), trace);
         if (!text) return {};
     }
     // Lines as ldd prints them: "\tlibc.so.6 => /lib/libc.so.6 (0x...)"

@@ -84,6 +84,20 @@ struct TaskToolchain {
     // names it (CXX-010, DSL-016 rule 1); no part of the toolchain's
     // identity.
     std::optional<dsl::Value> clang_tidy = {};
+    // gcc and clang: the directories of the shared libraries that programs
+    // built with it need at run time, if the export names them (DSL-034
+    // rule 6); part of the toolchain's identity.
+    std::vector<dsl::Value> runtime_libpaths = {};
+};
+
+// The gcc or clang toolchain from a task that built an executable which
+// starts a job's command (DSL-034): what finds its dynamic loader and its
+// run-time library directories in the toolchain artifact.
+struct RunToolchain {
+    std::string task;                          // the task instance that provides it
+    dsl::Value cxx;                            // its C++ driver, which reports its library directories
+    std::optional<dsl::Value> sysroot;
+    std::vector<dsl::Value> runtime_libpaths;  // as the export names them
 };
 
 // The image a configuration's root names (SANDBOX-008): the image artifact
@@ -264,6 +278,11 @@ struct RunRequest {
     // For a C/C++ primitive in a configuration whose toolchain a task
     // provides (DSL-016, DSL-023).
     std::optional<TaskToolchain> task_toolchain;
+    // The toolchains from a task that built the executables its commands
+    // may start with, its tools' programs and the outputs its command
+    // names first, by the id of the job that produced the executable
+    // (DSL-034).
+    std::map<std::string, RunToolchain> run_toolchains;
     // The environment variables its task's dependencies export, in
     // dependency order (DSL-016).
     std::vector<ExportedEnv> exported_env;
@@ -1046,6 +1065,21 @@ private:
                                                                        const std::function<std::string(std::string)>& inJob,
                                                                        const std::function<std::string(const std::string&)>& fromJob);
     gopp::sync::Mutex taskReportsMu_;  // held while a toolchain from a task reports
+
+    // The library directories that the C++ driver of a toolchain from a
+    // task reports (-print-search-dirs, with --sysroot of sysroot if it
+    // isn't empty), in its order, as paths of the staging directory of the
+    // job that asked: the driver runs in that job's sandbox (spec), never
+    // outside one, once per toolchain in this process (DSL-034 rule 6).
+    // cxx and sysroot are paths of the staging directory.
+    std::variant<std::vector<std::string>, std::string> toolchainLibraryDirs(const std::string& key, const sandbox::Spec& spec, const std::string& cxx,
+                                                                             const std::string& sysroot, const std::string& stage,
+                                                                             const std::function<std::string(std::string)>& inJob,
+                                                                             const std::function<std::string(const std::string&)>& fromJob);
+    gopp::sync::Mutex libraryDirsMu_;
+    // By toolchain: each directory relative to the staging directory
+    // (true) or as it is.
+    std::map<std::string, std::vector<std::pair<bool, std::string>>> libraryDirs_;
 
     gopp::sync::Mutex mu_;
     gopp::sync::Mutex discoverMu_;  // held while a toolchain is discovered

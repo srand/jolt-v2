@@ -1026,3 +1026,50 @@ TEST(SANDBOX001, SharedLibrariesFollowTheRunpathAndLeaveOutWhatIsntFound) {
     if (tried == 0) GTEST_SKIP() << "no C compiler on this machine links a program dynamically";
 #endif
 }
+
+// DSL-034 rules 4 and 5: the loader an executable names, and the libraries
+// it loads when a loader searches given directories first, which the
+// machine's own search doesn't find.
+TEST(DSL034, SharedLibrariesWithSearchesTheGivenDirectoriesFirst) {
+#if !defined(__linux__)
+    GTEST_SKIP() << "ELF programs and their loaders are Linux's";
+#else
+    using namespace jolt::testing;
+    std::size_t tried = 0;
+    for (const std::string cc : {"/usr/bin/gcc", "x86_64-unknown-linux-gnu-gcc", "gcc"}) {
+        SCOPED_TRACE(cc);
+        const std::string dir = Join(TempDir(), "jolt-sharedlibs-with-" + std::to_string(os::Getpid()));
+        RemoveAll(dir);
+        WriteFile(Join(dir, "f.c"), "int f(void) { return 0; }\n");
+        WriteFile(Join(dir, "m.c"), "int f(void);\nint main(void) { return f(); }\n");
+        MkdirAll(Join(dir, "lib"));
+        MkdirAll(Join(dir, "bin"));
+        const std::string lib = Join(dir, "lib", "libf.so"), exe = Join(dir, "bin", "m");
+        // No rpath: only a directory given to the loader finds libf.so.
+        const bool built = Output({cc, "-shared", "-fPIC", "-o", lib, Join(dir, "f.c")}) &&
+                           Output({cc, "-o", exe, Join(dir, "m.c"), "-L" + Join(dir, "lib"), "-lf"});
+        if (!built || NeededLibraries(exe).empty()) {
+            RemoveAll(dir);
+            continue;  // no such compiler, or it links statically
+        }
+        ++tried;
+        auto named = [](const std::vector<std::string>& libs, const std::string& base) {
+            return std::find_if(libs.begin(), libs.end(), [&](const std::string& l) { return Base(l) == base; }) != libs.end();
+        };
+        auto loader = Interpreter(exe);
+        ASSERT_TRUE(loader);
+        EXPECT_TRUE(Base(*loader).starts_with("ld-")) << *loader;
+        EXPECT_FALSE(named(SharedLibraries(exe), "libf.so"));
+        auto libs = SharedLibrariesWith(*loader, {Join(dir, "empty"), Join(dir, "lib")}, exe);
+        auto f = std::find_if(libs.begin(), libs.end(), [](const std::string& l) { return Base(l) == "libf.so"; });
+        ASSERT_NE(f, libs.end()) << ::testing::PrintToString(libs);
+        EXPECT_EQ(Canonical(*f), Canonical(lib));
+        // With no directory it lists what SharedLibraries does.
+        EXPECT_EQ(SharedLibrariesWith(*loader, {}, exe), SharedLibraries(exe));
+        // A file that isn't ELF names no loader.
+        EXPECT_FALSE(Interpreter(Join(dir, "m.c")));
+        RemoveAll(dir);
+    }
+    if (tried == 0) GTEST_SKIP() << "no C compiler on this machine links a program dynamically";
+#endif
+}

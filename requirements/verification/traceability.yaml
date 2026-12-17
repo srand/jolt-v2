@@ -5717,3 +5717,30 @@ requirements:
         ref: tests/cxx/build_options_test.cpp#CXX013
       - kind: acceptance
         ref: tests/acceptance/builtin_preset_test.cpp#BuiltinPresetTest.DSL032_TheBuiltinPresetsValues
+  - id: DSL-034
+    implementation:
+      - src/engine/session.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+      - src/ident/run.hpp
+      - src/ident/run.cpp
+      - src/dist/wire.hpp
+      - src/dist/wire.cpp
+      - src/dist/worker_job.cpp
+      - requirements/contracts/scheduler.proto
+      - docs/guide/configurations.md
+      - docs/reference/builtin-rules.md
+    evidence:
+      # A real SDK in the toolchain task's tree, laid out from the Nix
+      # shell's gcc 16, binutils, musl and googletest: S01 to S07.
+      - kind: acceptance
+        ref: tests/acceptance/toolchain_runtime_test.cpp#ToolchainRuntimeTest.DSL034
+      # Rule 11: the unit test runs on a worker, with -rr.
+      - kind: integration
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.DSL034_AUnitTestBuiltWithAToolchainFromATaskRunsOnAWorker
+      - kind: unit
+        ref: tests/ident/ident_test.cpp#DSL034
+      - kind: unit
+        ref: tests/dist/wire_test.cpp#WireDSL034
+      - kind: contract
+        ref: tests/dist/contract_test.cpp#ContractDSL034

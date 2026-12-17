@@ -1,0 +1,50 @@
+{
+  "id": "DSL-034",
+  "title": "Run a program built with a toolchain from a task with that toolchain's shared libraries",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "A team that builds with an SDK runs the unit tests and tools it builds with that SDK in Jolt's jobs, and they find the SDK's own run-time libraries, such as its libstdc++.so.6, without an LD_LIBRARY_PATH in the recipes and without those libraries being installed on the machine.",
+  "preconditions": [
+    "A configuration uses a gcc or clang toolchain from a task (DSL-016, DSL-023).",
+    "A job's command starts with a dynamically linked executable that a job of that configuration built."
+  ],
+  "rules": [
+    "This requirement applies to a job on Linux whose command (DSL-008), or a step of whose command, has as its first word a dynamically linked executable of a dependency artifact, or of a tool's bin artifact, that a job built in a configuration whose toolchain is a gcc or clang toolchain from a task (DSL-016): the googletest.run, googletest.list and googletest.suite jobs of rule.googletest.run (CXX-007, CXX-008), a job of a rule whose command starts with a tool (DSL-008), and a job of any other rule whose command starts with such an executable. The toolchain is the one of the configuration that built the executable, also when the job that runs it belongs to another configuration, as for a tool built for the execution platform. An msvc toolchain from a task is unchanged, and so is an executable built with a toolchain installed on the machine.",
+    "Only the first word of a command gets this. An executable that another program of the job starts, such as one a shell runs from an argument of the job or one the first executable starts itself, runs as SANDBOX-001 rule 19 says, with the dynamic loader it names and the machine's libraries.",
+    "Such a job also depends on the toolchain artifact of that toolchain, and waits for it, besides the artifact that holds the executable. The toolchain artifact is shown to the job read-only, as its other dependency artifacts are (SANDBOX-001 rules 16 and 17).",
+    "The dynamic loader that starts the executable is the toolchain's, if it has one: the file at the path the executable names as its loader (PT_INTERP), below the sysroot of the export toolchain. If the export names no sysroot, or the sysroot has no file at that path, it is the loader the executable names, on the machine.",
+    "The shared libraries the executable needs, directly or through other shared libraries, are searched first in the executable's own directory, so that the libraries beside it in its bin artifact (CXX-003 rule 3) are found; then in the toolchain's run-time library directories (rule 6), in their order; then as the loader resolves them otherwise (the executable's RUNPATH, the loader's cache and default directories, SANDBOX-001 rule 19). A library found in a run-time library directory of the toolchain is the one the program loads, also when the machine has a library of the same name.",
+    "The toolchain's run-time library directories are, in this order: the directories that the task's export toolchain names in the optional field runtime_libpaths (a path or a list of paths, relative to the outputs of the task's jobs as the export's other paths are, DSL-016 rule 2), in the order it names them; then the library directories that the toolchain's C++ driver reports (the libraries of -print-search-dirs, with --sysroot of the export's sysroot if it names one) that exist and lie inside the toolchain artifact, in the order it reports them. Directories outside the toolchain artifact aren't among them. When the loader is the machine's (rule 4), the reported directories inside the export's sysroot aren't among them either, so that the machine's loader never loads the C library of the sysroot; the directories of runtime_libpaths are searched as named.",
+    "The loader and the directories apply to that executable's process only: every other program of the job, such as its toolchain's drivers and its host programs, and every program the executable starts, runs as before, and no environment variable of the job changes. The executable sees its own path as its first argument (argv[0]), and its other arguments, as without this requirement; the file it finds as /proc/self/exe is the loader.",
+    "runtime_libpaths is allowed for the kinds gcc and clang. For another kind it is an evaluation error naming the field, the kind and the task. An entry that none of the task's jobs outputs is an evaluation error, as for the export's other paths. An entry that isn't a directory in the toolchain artifact fails a job this requirement applies to, before its command runs, with an error naming the field, the path and the toolchain task.",
+    "Nothing else of the executable changes: its bin artifact holds the same files as before, with no copy of the toolchain's libraries beside the executable. A library that resolves nowhere isn't an error of Jolt's: the program fails as its loader reports (SANDBOX-001 rule 19). An executable that isn't dynamically linked, or isn't an ELF file, runs as before.",
+    "The job's fingerprint doesn't cover the resolved library files (SANDBOX-001 rule 19): the executable's fingerprint covers the identity of the toolchain it was built with (DSL-016 rule 6). runtime_libpaths is part of the toolchain's identity, so changing it builds the configuration's executables again and runs the jobs that run them again.",
+    "Such a job can run on a worker or another client (DIST-001): its job description carries, for each such executable, the toolchain's sysroot, C++ driver and runtime_libpaths as paths in the toolchain artifact (DSL-016 rule 12), and the machine that runs the job stages the artifact and resolves the loader and the libraries there."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "DSL-034-S01",
+    "DSL-034-S02",
+    "DSL-034-S03",
+    "DSL-034-S04",
+    "DSL-034-S05",
+    "DSL-034-S06",
+    "DSL-034-S07"
+  ],
+  "contracts": [
+    "contracts/scheduler.proto"
+  ],
+  "decisions": [],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "contract"
+    ],
+    "notes": "Requested 2026-12-16 with a test of unit tests linked against a shared library that a toolchain task provides. User's decisions 2026-12-16 and 2026-12-17: the library is found without LD_LIBRARY_PATH in the recipe; for a test, staging the toolchain is enough (this requirement); the run-time library directories are both those the driver reports and those the export names, in the field runtime_libpaths; a missing runtime_libpaths directory fails the job; Linux only, macOS later; the lookup is per program, by starting the executable through a loader (ld.so --library-path ... --argv0), not job-wide through LD_LIBRARY_PATH, so that the job's other programs are unaffected; the toolchain's own loader is used when its sysroot has one; only the first word of a command is covered. Amends (approved 2026-12-17): SANDBOX-001 rules 2 and 19 (the toolchain artifact's loader and run-time library directories serve the first word of a command), DSL-016 rules 1, 6 and 12 (the optional export toolchain field runtime_libpaths, part of the identity and of the job description), CXX-007 rule 9 and DSL-008 rule 28 (the toolchain artifact is staged besides bin), and requirements/contracts/scheduler.proto (TaskToolchain.runtime_libpaths, JobExecution.run_toolchains). The acceptance tests build a real toolchain task from the Nix shell's gcc 16, binutils, musl and googletest, copied into the task's tree with rule.tree as the msvc tests copy clang-cl, with a specs file that names a loader path no machine has, and skip outside nix-shell. Follow-up, not part of this requirement: placing the toolchain's shared libraries beside the executable in bin on request, for example for a minimal OCI image built from the artifact (the user's use case, 2026-12-16)."
+  },
+  "open_questions": []
+}

@@ -521,6 +521,54 @@ TEST(ContractDIST001, ToolchainsIsField15OfTheJobDescription) {
     EXPECT_EQ(throughTheWire(plain).Toolchains.size(), 0u);
 }
 
+TEST(ContractDSL034, RuntimeLibpathsIsField14AndARunToolchainHasFields1To5) {
+    // TaskToolchain.runtime_libpaths = 14; RunToolchain.executable = 1,
+    // task = 2, cxx = 3, sysroot = 4 and runtime_libpaths = 5, which
+    // JobExecution carries in run_toolchains = 16 (DSL-034 rule 11).
+    auto path = [](const std::string& p) {
+        pb::Value v;
+        v.Kind = pb::Value_Kind::PATH;
+        v.Text = gopp::string(p);
+        v.Producer = "ab";
+        return v;
+    };
+    // Each Value: kind = 1 (PATH = 5), text = 3, producer = 4; 10 bytes.
+    auto field = [](char tag, const std::string& text) { return std::string(1, tag) + std::string("\x0a\x08\x05\x1a\x02", 5) + text + "\x22\x02" "ab"; };
+    pb::TaskToolchain t;
+    t.Kind = "gcc";
+    t.RuntimeLibpaths = gopp::append(std::move(t.RuntimeLibpaths), gopp::make_ptr<pb::Value>(path("r1")));
+    {
+        auto [wire, err] = gopp::proto::Marshal(t);
+        ASSERT_TRUE(err == nullptr);
+        std::string w(reinterpret_cast<const char*>(wire.data()), wire.size());
+        EXPECT_EQ(w, std::string("\x0a\x03gcc", 5) + field('\x72', "r1"));
+        EXPECT_EQ(throughTheWire(t).RuntimeLibpaths.size(), 1u);
+    }
+    pb::RunToolchain r;
+    r.Executable = "ef";
+    r.Task = "sdk";
+    r.Cxx = gopp::make_ptr<pb::Value>(path("cx"));
+    r.Sysroot = gopp::make_ptr<pb::Value>(path("sr"));
+    r.RuntimeLibpaths = gopp::append(std::move(r.RuntimeLibpaths), gopp::make_ptr<pb::Value>(path("r1")));
+    const std::string run = std::string("\x0a\x02" "ef" "\x12\x03sdk", 9) + field('\x1a', "cx") + field('\x22', "sr") + field('\x2a', "r1");
+    {
+        auto [wire, err] = gopp::proto::Marshal(r);
+        ASSERT_TRUE(err == nullptr);
+        EXPECT_EQ(std::string(reinterpret_cast<const char*>(wire.data()), wire.size()), run);
+        auto back = throughTheWire(r);
+        EXPECT_EQ(std::string(back.Executable), "ef");
+        ASSERT_TRUE(back.Sysroot);
+        EXPECT_EQ(std::string(back.Sysroot->Text), "sr");
+    }
+    pb::JobExecution e;
+    e.RunToolchains = gopp::append(std::move(e.RunToolchains), gopp::make_ptr<pb::RunToolchain>(r));
+    auto [wire, err] = gopp::proto::Marshal(e);
+    ASSERT_TRUE(err == nullptr);
+    const std::string w(reinterpret_cast<const char*>(wire.data()), wire.size());
+    const std::string tagged = std::string("\x82\x01", 2) + std::string(1, static_cast<char>(run.size())) + run;
+    EXPECT_NE(w.find(tagged), std::string::npos);
+}
+
 TEST(ContractDSL016, AnMsvcTaskToolchainsClLinkLibIncpathsAndLibpathsAreFields8To12) {
     // TaskToolchain.cl = 8, link = 9, lib = 10, incpaths = 11 and
     // libpaths = 12, Values: an msvc toolchain from a task, which a job

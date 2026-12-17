@@ -4706,6 +4706,21 @@ private:
             if (auto* e = std::get_if<std::string>(&v)) return *e;
             tt.clang_tidy = std::get<dsl::Value>(v);
         }
+        // The directories of the shared libraries that the programs built
+        // with it need at run time, if it names them (DSL-034 rules 6 and 8).
+        if (const dsl::Value* v = field("runtime_libpaths")) {
+            if (msvc) {
+                return std::format("the export toolchain of the task \"{}\", of kind {}, names runtime_libpaths, which a gcc or clang toolchain names", task,
+                                   tt.kind);
+            }
+            std::vector<dsl::Value> items = v->kind == dsl::Value::Kind::list ? std::vector<dsl::Value>(v->items.begin(), v->items.end())
+                                                                              : std::vector<dsl::Value>{*v};
+            for (const auto& item : items) {
+                auto d = outputOf("runtime_libpaths", item, true);
+                if (auto* e = std::get_if<std::string>(&d)) return *e;
+                tt.runtime_libpaths.push_back(std::get<dsl::Value>(d));
+            }
+        }
         tt.env = inst.env;  // DSL-016
         return tt;
     }
@@ -5782,6 +5797,18 @@ private:
             // and the jobs that produce them (DSL-016).
             // A job Jolt runs itself runs no command, so neither reaches it.
             if (!cxx::RunsNoCommand(job.kind)) withToolchainAndEnv(d, cxx::IsPrimitive(job.kind) ? taskToolchain : std::nullopt, env);
+            // An executable its command starts with that a toolchain from a
+            // task built: that toolchain's, of this instance or of the
+            // instance that built it (DSL-034).
+            if (!cxx::RunsNoCommand(job.kind)) {
+                withRunToolchains(d, job, [&](const std::string& p) -> std::optional<TaskToolchain> {
+                    std::lock_guard lock(mu_);
+                    auto it = declared_.find(p);
+                    if (it == declared_.end() || it->second.instance == name) return taskToolchain;
+                    auto in = instances_.find(it->second.instance);
+                    return in == instances_.end() ? std::nullopt : in->second.task_toolchain;
+                });
+            }
             // A cxx.tidy job also runs the clang-tidy its export toolchain
             // names, which it reads (CXX-010 rules 9 and 11).
             if (job.kind == "cxx.tidy" && taskToolchain && taskToolchain->clang_tidy) d.producers.insert(taskToolchain->clang_tidy->producer);
@@ -5864,6 +5891,54 @@ private:
         d.req.exported_env = env;
         for (const auto& x : env) {
             for (const auto& f : x.root_files) d.producers.insert(f.producer);
+        }
+    }
+
+    // The producers of the executables a job's commands may start with: its
+    // tools' programs, and the output its command, or a step of it, names
+    // first (DSL-034 rule 1).
+    static std::set<std::string> startedExecutables(const RunRequest& req, const dsl::DeclaredJob& job) {
+        std::set<std::string> out;
+        for (const auto& [name, tf] : req.tools) {
+            if (tf.program && !tf.program->producer.empty()) out.insert(tf.program->producer);
+            for (const auto& [prog, v] : tf.programs) {
+                if (!v.producer.empty()) out.insert(v.producer);
+            }
+        }
+        auto first = [&](std::size_t k) {
+            if (k >= job.run.size()) return;
+            for (const auto& seg : job.run[k].segments) {
+                if (seg.kind == dsl::Segment::Kind::path && !seg.producer.empty()) out.insert(seg.producer);
+            }
+        };
+        first(0);
+        std::size_t from = 0;
+        for (const auto& [step, count] : job.steps) {
+            first(from);
+            from += count;
+        }
+        return out;
+    }
+
+    // A job whose command may start with an executable that a gcc or clang
+    // toolchain from a task built gets that toolchain's loader and run-time
+    // library directories, and reads the toolchain artifact (DSL-034
+    // rules 1 and 3). toolchainOf gives the toolchain of the instance of
+    // the job that produced an executable.
+    static void withRunToolchains(Declared& d, const dsl::DeclaredJob& job,
+                                  const std::function<std::optional<TaskToolchain>(const std::string&)>& toolchainOf) {
+        for (const auto& p : startedExecutables(d.req, job)) {
+            std::optional<TaskToolchain> tt = toolchainOf(p);
+            if (!tt || (tt->kind != "gcc" && tt->kind != "clang")) continue;
+            RunToolchain rt;
+            rt.task = tt->task;
+            rt.cxx = tt->cxx;
+            rt.sysroot = tt->sysroot;
+            rt.runtime_libpaths = tt->runtime_libpaths;
+            d.producers.insert(rt.cxx.producer);
+            if (rt.sysroot) d.producers.insert(rt.sysroot->producer);
+            for (const auto& v : rt.runtime_libpaths) d.producers.insert(v.producer);
+            d.req.run_toolchains.insert_or_assign(p, std::move(rt));
         }
     }
 
@@ -5984,6 +6059,13 @@ private:
             if (d.req.log_file) x.req.log_file = filepath::Join(parentPath(*d.req.log_file), encode(cj.job.kind + "-" + cj.label) + ".log").str();
             withToolchainAndEnv(x, inst.task_toolchain, inst.seen_env);
             withRoot(x, cxx::RunsNoCommand(cj.job.kind) ? std::nullopt : inst.image_root);  // SANDBOX-008
+            // The toolchains that built the executables it starts, as the
+            // creating job's (DSL-034).
+            for (const auto& [exe, rt] : x.req.run_toolchains) {
+                x.producers.insert(rt.cxx.producer);
+                if (rt.sysroot) x.producers.insert(rt.sysroot->producer);
+                for (const auto& v : rt.runtime_libpaths) x.producers.insert(v.producer);
+            }
             readsOutputsOf(x, cj.job);
             // The files of the tools it runs, as the creating job's, such as
             // a googletest program's bin artifact (CXX-008).

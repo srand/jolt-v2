@@ -3,7 +3,7 @@
 // on a cluster set up with jolt cluster init, enrollment and what is
 // connected (Cluster, DIST-008).
 //
-// requirements: [CMAKE-002, DOCKER-004, DOCKER-006, CXX-001, CXX-010, DIST-001, DIST-002, DIST-003, DIST-004, DIST-005, DIST-008, DOWNLOAD-003, DSL-015, DSL-016, DSL-018, DSL-023, ENGINE-003, ENGINE-004, ENGINE-006, ENGINE-007, ENGINE-016, ENGINE-018, GO-001, IDENT-002, PERL-001, PKGCONFIG-002, PYTHON-001, RUST-001, SANDBOX-004, SANDBOX-005, SANDBOX-006, SANDBOX-007, SANDBOX-008, SANDBOX-009, SEC-001, ZIG-001]
+// requirements: [CMAKE-002, DOCKER-004, DOCKER-006, CXX-001, CXX-010, DIST-001, DIST-002, DIST-003, DIST-004, DIST-005, DIST-008, DOWNLOAD-003, DSL-015, DSL-016, DSL-018, DSL-023, DSL-034, ENGINE-003, ENGINE-004, ENGINE-006, ENGINE-007, ENGINE-016, ENGINE-018, GO-001, IDENT-002, PERL-001, PKGCONFIG-002, PYTHON-001, RUST-001, SANDBOX-004, SANDBOX-005, SANDBOX-006, SANDBOX-007, SANDBOX-008, SANDBOX-009, SEC-001, ZIG-001]
 // invariants:   [CACHE-INV-002, CACHE-INV-004, IDENT-INV-001, SEC-INV-001]
 //
 // The build's Nix environment (DIST-005): a client that runs in a Nix shell
@@ -1187,6 +1187,9 @@ message JobExecution {
   repeated StagedByName staged_by_name = 14;
   // The host programs its commands may use (DSL-015), with their dirs.
   repeated HostProgram host_programs = 15;
+  // The toolchains from a task that built the executables its commands
+  // may start with (DSL-034).
+  repeated RunToolchain run_toolchains = 16;
 }
 
 message StagedByName {
@@ -1253,6 +1256,20 @@ message TaskToolchain {
   repeated Value incpaths = 11;
   repeated Value libpaths = 12;
   optional Value clang_tidy = 13;  // gcc and clang: the clang-tidy of rule.cxx.tidy (CXX-010)
+  repeated Value runtime_libpaths = 14;  // gcc and clang: its run-time library directories (DSL-034 rule 6)
+}
+
+// The gcc or clang toolchain from a task that built an executable which a
+// command of the job starts with (DSL-034 rule 11): the machine that runs
+// the job finds the executable's dynamic loader and its run-time library
+// directories in the toolchain artifact, which is among the job's
+// dependencies.
+message RunToolchain {
+  string executable = 1;  // the fingerprint, in hex, of the job that produced the executable, as in a Value
+  string task = 2;        // the task instance that provides the toolchain
+  Value cxx = 3;          // its C++ driver, which reports its library directories
+  optional Value sysroot = 4;
+  repeated Value runtime_libpaths = 5;
 }
 
 message ExportedEnv {

@@ -7,6 +7,7 @@
 // the output directory and every job's fingerprint must be the same, as the
 // worker recomputes each fingerprint from what it staged and runs a job only
 // if it equals the client's (ADR-0006, CACHE-INV-004).
+#include "acceptance/gcc_sdk.hpp"
 #include "acceptance/image_program.hpp"
 #include "cache/testserver.hpp"
 #include "cli/cluster.hpp"
@@ -1008,6 +1009,34 @@ TEST_F(MsvcClusterTest, DSL016_S10_AJobUsingAnMsvcToolchainFromATaskRunsOnAWorke
         }
         EXPECT_TRUE(onW1) << job << " didn't succeed on w1:\n" << log;
     }
+}
+
+// DSL-034 rule 11: a unit test built with a gcc toolchain from a task runs
+// on a worker, which stages the toolchain artifact and finds the program's
+// loader and its libraries there: libstdc++.so.6 in a directory the driver
+// reports, and libhello.so in the one runtime_libpaths names. The SDK is
+// the one of toolchain_runtime_test.cpp (gcc_sdk.hpp).
+TEST_F(ClusterTest, DSL034_AUnitTestBuiltWithAToolchainFromATaskRunsOnAWorker) {
+    namespace gccsdk = jolt::testing::gccsdk;
+    std::string unavailable;
+    gccsdk::LayOut(Join(ws, "sdk/files"), Join(base, "vendor"), Join(base, "vendor-cache"), unavailable);
+    if (!unavailable.empty()) GTEST_SKIP() << unavailable;
+    ASSERT_FALSE(HasFatalFailure());
+    write("sdk/jolt.build", gccsdk::sdkBuild("tree/opt/hello/lib"));
+    write("build/rules/toolchains.rules", "toolchain sdk : gcc { task = gcc_sdk }\n");
+    write("app/jolt.build", gccsdk::appBuild("hello", ""));
+    write("app/tests.cpp", gccsdk::testsSource("hello"));
+    extraConfigs = gccsdk::configText;
+    defaultConfig = "linux-amd64-sdk";
+    // -rr: no job runs on the client (DIST-007).
+    remoteOnly = true;
+    // The report holds when the tests ran and how long they took.
+    volatileSuffixes = {".xml"};
+    auto r = compare({"unittests"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << workerLogs();
+    const std::string xml = readFile(Join(ws, ".jolt/out/linux-amd64-sdk/unittests/report/hello.tests.xml"));
+    EXPECT_TRUE(contains(xml, "name=\"IsStartedByTheSdksLoader\"")) << xml;
+    EXPECT_TRUE(contains(xml, "failures=\"0\"")) << xml;
 }
 
 TEST_F(ClusterTest, CMAKE001_RuleCmakeInPerEdgeMode) {

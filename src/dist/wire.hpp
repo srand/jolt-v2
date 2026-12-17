@@ -68,6 +68,8 @@ struct Execution {
     std::string language;
     dsl::Resources resources;                  // DSL-014
     std::optional<engine::TaskToolchain> task_toolchain;  // DSL-016
+    // By the producer of the executable (DSL-034).
+    std::map<std::string, engine::RunToolchain> run_toolchains;
     std::vector<engine::ExportedEnv> exported_env;        // DSL-016
     // The system libraries the job's task instance sees (DSL-018,
     // PKGCONFIG-002): those with libs, for a link, and those described by a

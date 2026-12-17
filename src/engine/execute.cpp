@@ -5753,6 +5753,59 @@ std::variant<Executor::TaskToolchainReport, std::string> Executor::taskToolchain
     return *r;
 }
 
+std::variant<std::vector<std::string>, std::string> Executor::toolchainLibraryDirs(const std::string& key, const sandbox::Spec& spec,
+                                                                                   const std::string& cxx, const std::string& sysroot,
+                                                                                   const std::string& stage,
+                                                                                   const std::function<std::string(std::string)>& inJob,
+                                                                                   const std::function<std::string(const std::string&)>& fromJob) {
+    auto staged = [&](const std::vector<std::pair<bool, std::string>>& dirs) {
+        std::vector<std::string> out;
+        for (const auto& [below, d] : dirs) out.push_back(below ? slash(stage, d) : d);
+        return out;
+    };
+    std::lock_guard lock(libraryDirsMu_);
+    if (auto it = libraryDirs_.find(key); it != libraryDirs_.end()) return staged(it->second);
+    sandbox::Spec q = spec;
+    q.argv = {inJob(cxx)};
+    if (!sysroot.empty()) q.argv.push_back("--sysroot=" + inJob(sysroot));
+    q.argv.push_back("-print-search-dirs");
+    q.env = sandbox::JobEnvironment(parentPath(cxx), slash(stage, "home"), slash(stage, "tmp"));
+    for (auto& kv : q.env) kv.second = inJob(kv.second);
+    q.cwd = inJob(slash(stage, "tmp"));
+    q.scratch = slash(slash(stage, "scratch"), "library-dirs");
+    os::MkdirAll(q.scratch, 0777);
+    q.timeout = std::chrono::seconds(60);
+    q.on_output = {};
+    sandbox::Result r = sandbox::Run(q);
+    std::string cmd;
+    for (const auto& a : q.argv) cmd += (cmd.empty() ? "" : " ") + a;
+    if (r.error) return std::format("{}: {}", cmd, *r.error);
+    if (!r.violations.empty()) return std::format("{}: {}", cmd, sandbox::ViolationsText(r.violations));
+    if (r.timed_out) return std::format("{}: it didn't end within its time limit", cmd);
+    if (r.exit_code != 0) return std::format("{} exited with code {}: {}", cmd, r.exit_code, trimmed(r.output));
+    std::vector<std::pair<bool, std::string>> dirs;
+    std::istringstream lines(r.output);
+    for (std::string line; std::getline(lines, line);) {
+        if (!line.starts_with("libraries:")) continue;
+        std::string list = trimmed(line.substr(10));
+        if (list.starts_with("=")) list.erase(0, 1);
+        for (std::size_t k = 0; k <= list.size();) {
+            std::size_t end = list.find(':', k);
+            if (end == std::string::npos) end = list.size();
+            std::string dir = list.substr(k, end - k);
+            k = end + 1;
+            if (dir.empty()) continue;
+            // As this machine has it: below the staging directory where
+            // the job sees it at its fixed paths.
+            const std::string p = normal(fromJob(normal(dir)));
+            std::pair<bool, std::string> d = p.starts_with(stage + "/") ? std::pair(true, p.substr(stage.size() + 1)) : std::pair(false, p);
+            if (std::find(dirs.begin(), dirs.end(), d) == dirs.end()) dirs.push_back(std::move(d));
+        }
+    }
+    libraryDirs_[key] = dirs;
+    return staged(dirs);
+}
+
 RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (req.job && req.job->kind == "http") return runHttp(req);
     if (req.job && req.job->kind == "perl.fetch") return runPerlFetch(req);  // PERL-001
@@ -6111,6 +6164,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         if (tt.link) fields.emplace_back("link", &*tt.link);
         for (const auto& v : tt.incpaths) fields.emplace_back("incpath", &v);
         for (const auto& v : tt.libpaths) fields.emplace_back("libpath", &v);
+        // The run-time library directories it names (DSL-034 rule 10).
+        for (const auto& v : tt.runtime_libpaths) fields.emplace_back("runtime_libpath", &v);
         e.List(fields.size());
         for (const auto& [name, v] : fields) {
             e.String(name);
@@ -7901,6 +7956,17 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         for (const auto& [prog, v] : tf.programs) toolExes[name + "." + prog] = slash(dir, v.text);
     }
     for (const auto& [name, exe] : toolExes) exes.push_back(exe);
+    // The executables its commands may start with that a toolchain from a
+    // task built, where they are staged, with the jobs that produced them
+    // (DSL-034).
+    std::map<std::string, std::string> startable;
+    for (const auto& [name, tf] : req.tools) {
+        const std::string dir = slash(slash(stage, "tools"), name);
+        if (tf.program && req.run_toolchains.contains(tf.program->producer)) startable[slash(dir, tf.program->text)] = tf.program->producer;
+        for (const auto& [prog, v] : tf.programs) {
+            if (req.run_toolchains.contains(v.producer)) startable[slash(dir, v.text)] = v.producer;
+        }
+    }
     // Inside an image, its host programs, system programs and toolchain are
     // the image's, which it sees whole, and nothing of the machine's is
     // mounted for them (SANDBOX-008).
@@ -8255,6 +8321,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             // arguments (a link's big.a) isn't run, and isn't read here.
             const std::string host = onHost(at);
             if (!isExecutableFile(host)) continue;
+            if (req.run_toolchains.contains(seg.producer)) startable[at] = seg.producer;  // DSL-034
             for (const auto& lib : sharedLibraries(host)) {
                 if (!outside(relativeTo(normal(lib), normal(cache_.Dir())))) continue;
                 mounts.insert(lib);
@@ -8826,6 +8893,84 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         }
         spec.argv.insert(spec.argv.begin() + static_cast<std::ptrdiff_t>(*tidySystemAt), added.begin(), added.end());
     }
+    // An executable that a toolchain from a task built and that starts a
+    // command: the loader that starts it, the toolchain's own if its
+    // sysroot has it, and the directories its libraries are searched in
+    // first, its own and the toolchain's run-time library directories, by
+    // the executable's path in the job (DSL-034 rules 4 to 7). Inside an
+    // image, the image's loader and libraries serve (SANDBOX-008).
+    std::map<std::string, std::vector<std::string>> loaders;
+    for (const auto& [at, producer] : startable) {
+        if (image) break;
+        const RunToolchain& rt = req.run_toolchains.at(producer);
+        const std::string exe = onHost(at);
+        auto interp = ident::Interpreter(exe);
+        if (!interp) continue;  // static, or not ELF (rule 9)
+        std::set<std::string> artifact;  // where the toolchain artifact is staged
+        auto stagedOf = [&](const dsl::Value& v) {
+            const std::string dir = slash(slash(stage, "deps"), ident::Hex(req.producers.at(v.producer)));
+            artifact.insert(dir);
+            return slash(dir, v.text);
+        };
+        const std::string cxx = stagedOf(rt.cxx);
+        const std::string sysroot = rt.sysroot ? stagedOf(*rt.sysroot) : std::string();
+        // The toolchain's loader, at the path the executable names below
+        // the sysroot, or the one it names on the machine (rule 4).
+        std::string loader = *interp;
+        const bool own = !sysroot.empty() && isRegular(onHost(sysroot + *interp));
+        if (own) loader = sysroot + *interp;
+        std::vector<std::string> dirs{parentPath(at)};
+        auto add = [&](const std::string& d) {
+            if (std::find(dirs.begin(), dirs.end(), d) == dirs.end()) dirs.push_back(d);
+        };
+        for (const auto& v : rt.runtime_libpaths) {
+            const std::string d = normal(stagedOf(v));
+            if (!isDirectory(onHost(d))) {
+                res.error = std::format("{}: runtime_libpaths of the export toolchain of the task \"{}\" names \"{}\", which isn't a directory in its "
+                                        "toolchain artifact",
+                                        req.name, rt.task, v.text);
+                return res;
+            }
+            add(d);
+        }
+        std::string key = own ? "own" : "machine";
+        for (const dsl::Value* v : {&rt.cxx, rt.sysroot ? &*rt.sysroot : nullptr}) {
+            if (v) key += "\n" + ident::Hex(req.producers.at(v->producer)) + "\n" + v->text;
+        }
+        auto reported = toolchainLibraryDirs(key, spec, cxx, sysroot, stage, inJob, fromJob);
+        if (auto* e = std::get_if<std::string>(&reported)) {
+            res.error = std::format("{}: the toolchain of the task \"{}\": {}", req.name, rt.task, *e);
+            return res;
+        }
+        for (const auto& d : std::get<std::vector<std::string>>(reported)) {
+            const bool inside = std::any_of(artifact.begin(), artifact.end(), [&](const std::string& a) { return !outside(relativeTo(d, a)); });
+            if (!inside || !isDirectory(onHost(d))) continue;
+            // The machine's loader never loads the sysroot's C library (rule 6).
+            if (!own && !sysroot.empty() && !outside(relativeTo(d, normal(sysroot)))) continue;
+            add(d);
+        }
+        // With the machine's loader and no directory of the toolchain,
+        // nothing changes.
+        if (!own && dirs.size() == 1) continue;
+        if (!own && !isRegular(loader)) continue;  // the program fails as the kernel reports
+        // What it loads of the machine, besides the toolchain artifact.
+        std::vector<std::string> hostDirs;
+        for (const auto& d : dirs) hostDirs.push_back(onHost(d));
+        std::vector<std::string> libs = ident::SharedLibrariesWith(onHost(loader), hostDirs, exe);
+        if (!own) libs.push_back(loader);
+        for (const auto& lib : libs) {
+            if (!outside(relativeTo(normal(lib), normal(cache_.Dir())))) continue;
+            for (const std::string& m : {lib, canonical(lib)}) {
+                if (m.empty() || viewed(m)) continue;
+                if (std::none_of(spec.mounts.begin(), spec.mounts.end(), [&](const sandbox::Mount& x) { return x.path == m; })) {
+                    spec.mounts.push_back(sandbox::Mount{m, false});
+                }
+            }
+        }
+        std::string path;
+        for (const auto& d : dirs) path += (path.empty() ? "" : ":") + inJob(d);
+        loaders[inJob(at)] = {inJob(loader), "--library-path", path, "--argv0", inJob(at)};
+    }
     if (debug_) {
         std::string cmd, env, ro, rw;
         for (const auto& a : spec.argv) cmd += (cmd.empty() ? "" : " ") + a;
@@ -8892,6 +9037,10 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             continue;
         }
         spec.argv = commands[k];
+        // Started by its toolchain's loader, with its libraries (DSL-034).
+        if (!spec.argv.empty()) {
+            if (auto l = loaders.find(spec.argv[0]); l != loaders.end()) spec.argv.insert(spec.argv.begin(), l->second.begin(), l->second.end());
+        }
         if (limit) {
             auto left = *limit - std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
             spec.timeout = std::max(left, std::chrono::milliseconds(1));

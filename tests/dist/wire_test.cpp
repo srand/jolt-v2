@@ -211,6 +211,54 @@ TEST(WireDIST001, ADescriptionThroughTheWireKeepsItsExecution) {
     EXPECT_EQ(back.producers, desc.producers);
 }
 
+// A job that starts an executable built with a toolchain from a task goes
+// to a worker with that toolchain's C++ driver, sysroot and
+// runtime_libpaths, by the executable's producer, and a task toolchain
+// with its runtime_libpaths (DSL-034 rule 11, DSL-016 rule 12).
+TEST(WireDSL034, TheRunToolchainsAndRuntimeLibpathsReachTheWorker) {
+    Execution e;
+    engine::TaskToolchain t;
+    t.kind = "gcc";
+    t.task = "gcc_sdk";
+    t.cc = dsl::Value::Generated("sdk#0", "tree/bin/gcc");
+    t.cxx = dsl::Value::Generated("sdk#0", "tree/bin/g++");
+    t.ar = dsl::Value::Generated("sdk#0", "tree/bin/ar");
+    t.runtime_libpaths = {dsl::Value::Generated("sdk#0", "tree/opt/hello/lib")};
+    e.task_toolchain = t;
+    engine::RunToolchain rt;
+    rt.task = "gcc_sdk";
+    rt.cxx = t.cxx;
+    rt.sysroot = dsl::Value::Generated("sdk#0", "tree/sysroot");
+    rt.runtime_libpaths = t.runtime_libpaths;
+    e.run_toolchains["tests#3"] = rt;
+    engine::RunToolchain bare;
+    bare.task = "other_sdk";
+    bare.cxx = dsl::Value::Generated("other#0", "bin/clang++");
+    e.run_toolchains["gen#1"] = bare;
+    auto p = ToWire(e);
+    ASSERT_TRUE(p.TaskToolchain);
+    EXPECT_EQ(p.TaskToolchain->RuntimeLibpaths.size(), 1u);
+    ASSERT_EQ(p.RunToolchains.size(), 2u);
+    auto r = FromWire(p);
+    ASSERT_TRUE(std::holds_alternative<Execution>(r)) << std::get<std::string>(r);
+    const Execution& back = std::get<Execution>(r);
+    ASSERT_TRUE(back.task_toolchain);
+    ASSERT_EQ(back.task_toolchain->runtime_libpaths.size(), 1u);
+    EXPECT_TRUE(back.task_toolchain->runtime_libpaths[0] == t.runtime_libpaths[0]);
+    ASSERT_EQ(back.run_toolchains.size(), 2u);
+    const engine::RunToolchain& tests = back.run_toolchains.at("tests#3");
+    EXPECT_EQ(tests.task, "gcc_sdk");
+    EXPECT_TRUE(tests.cxx == rt.cxx);
+    ASSERT_TRUE(tests.sysroot);
+    EXPECT_TRUE(*tests.sysroot == *rt.sysroot);
+    ASSERT_EQ(tests.runtime_libpaths.size(), 1u);
+    EXPECT_TRUE(tests.runtime_libpaths[0] == rt.runtime_libpaths[0]);
+    const engine::RunToolchain& gen = back.run_toolchains.at("gen#1");
+    EXPECT_EQ(gen.task, "other_sdk");
+    EXPECT_FALSE(gen.sysroot);
+    EXPECT_TRUE(gen.runtime_libpaths.empty());
+}
+
 // An msvc toolchain from a task goes to a worker with its cl, link and
 // lib, and the directories of the msvc CRT and the Windows SDK, in
 // TaskToolchain's fields 8 to 12, not in cc, cxx and ar (DSL-016 rule 12).

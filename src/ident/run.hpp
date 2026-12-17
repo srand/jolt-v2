@@ -53,6 +53,16 @@ std::optional<std::string> Output(const std::vector<std::string>& argv, const Ou
 // shared object, which names none.
 std::vector<std::string> SharedLibraries(const std::string& exe, const std::string& loader_of = {});
 
+// The dynamic loader an ELF executable names (PT_INTERP); nothing for a
+// static executable or a file that isn't ELF.
+std::optional<std::string> Interpreter(const std::string& exe);
+
+// The shared libraries exe loads when loader starts it and searches dirs
+// first, as LD_LIBRARY_PATH's directories (<loader> --library-path <dirs>
+// --list <exe>): what SharedLibraries lists, for a loader and directories
+// other than the machine's (DSL-034).
+std::vector<std::string> SharedLibrariesWith(const std::string& loader, const std::vector<std::string>& dirs, const std::string& exe);
+
 // The shared libraries an ELF executable or library names as needed: its
 // DT_NEEDED entries, in order, as written (sonames such as libc.so.6);
 // nothing for a static executable or a file that isn't ELF.
