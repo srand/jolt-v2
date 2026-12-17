@@ -1,0 +1,8 @@
+# The python3 on PATH, of any version 3.x, with the packages that
+# requirements.lock pins by their hashes (PYTHON-001). Jolt fetches their
+# wheels in a python.wheels job and installs them into a virtual
+# environment in a python.venv job, both cached.
+toolchain py3 : python {
+  version  = "3"
+  packages = "requirements.lock"
+}

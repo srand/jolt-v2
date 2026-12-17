@@ -1,0 +1,12 @@
+workspace {
+  default_config = linux-amd64
+  rules          = "rules"
+}
+
+# gcc for C/C++ and py3 for Python: the python toolchain's interpreter and
+# its packages run the python jobs and rule.pytest of this configuration.
+config linux-amd64 {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = ["gcc", "py3"]
+}

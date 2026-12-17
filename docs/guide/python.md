@@ -7,6 +7,9 @@ and `rule.pytest` runs Python tests with pytest from them. The packages
 are fetched by Jolt itself and checked against their hashes; no job gets
 network access.
 
+Example: `examples/pytest` in the Jolt repository pins pytest in a python
+toolchain and runs a few tests with `rule.pytest`.
+
 ## A python toolchain in the configuration
 
 The builtin toolchain `python` is the `python3` on `PATH` (in a workspace

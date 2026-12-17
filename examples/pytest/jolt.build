@@ -1,0 +1,24 @@
+# The tests of units.py, run by pytest from the toolchain py3's environment
+# (rule.pytest, PYTHON-002). sources are the Python files, data the other
+# files the tests read: nothing else of the workspace is readable.
+# parallel, filter (pytest's -k) and markers (pytest's -m) are bound on the
+# command line:
+#   jolt build units.test:parallel=true
+#   jolt build "units.test:filter='temperature'"
+#   jolt build "units.test:markers='not slow'"
+task units.test {
+  param parallel: bool = false
+  param filter: string = ""
+  param markers: string = ""
+  use rule.pytest {
+    sources  = glob("**/*.py")
+    data     = ["pytest.ini", "tests/data/lengths.json"]
+    parallel = parallel
+    filter   = filter
+    markers  = markers
+  }
+}
+
+task default {
+  requires = [units.test]
+}
