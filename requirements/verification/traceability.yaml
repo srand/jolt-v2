@@ -208,6 +208,12 @@ requirements:
   # progress (download::RoundTrip closes its body) and stops retries, and
   # git through ident::Output's ctx, which kills its process group; the job
   # prints "cancelled <job> (<time>)" and stores nothing (CACHE-INV-002).
+  # The second interrupt also cancels the lookups still computing
+  # fingerprints (Session::cancelling_, checked before each fingerprint);
+  # the first lets them finish, as running jobs. A lookup computes each
+  # fingerprint, or finds it waiting for a creating job or a compile
+  # (IDENT-002), once (Session::waitsFor_), so that the lookups above a
+  # creating job that never ran end promptly when the build stops.
   # Not stopped by the second interrupt: the steps before the build starts
   # (nix.prepare), after which every job is cancelled.
   - id: ENGINE-003

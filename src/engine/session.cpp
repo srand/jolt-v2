@@ -1562,6 +1562,9 @@ private:
     // The jobs executing commands on this machine, whose sandboxes a second
     // interrupt kills; one stopped already once it has come.
     std::set<std::shared_ptr<sandbox::Cancel>> cancels_;
+    // A second interrupt came while the build ran: the lookups that are
+    // computing fingerprints, Jolt's own work, stop too (ENGINE-003 rule 10).
+    std::atomic<bool> cancelling_{false};
 
     bool interrupted() {
         std::lock_guard lock(interruptMu_);
@@ -1590,6 +1593,7 @@ private:
         // counts, once those that hadn't started are cancelled.
         if (n == 1) emit(0, InterruptedText(ended ? 0 : status().running) + "\n");
         if (!ended && n == 2) {
+            cancelling_ = true;
             for (const auto& c : running) c->Stop();
             if (remote_) remote_->Stop(true);
         }
@@ -3870,8 +3874,12 @@ private:
     JobId rootJob(const std::string& producer) {
         if (auto it = rootJobs_.find(producer); it != rootJobs_.end()) return it->second;
         const std::string name = declared_.at(producer).req.name;
-        JobId j = build_.Add(JobSpec{"root", name, {need(producer)}, [this, producer, name](JobContext&) -> JobError {
+        JobId j = build_.Add(JobSpec{"root", name, {need(producer)}, [this, producer, name](JobContext& ctx) -> JobError {
             auto fp = fingerprintOf(producer);
+            if (fp.cancelled) {
+                ctx.Cancel();
+                return std::nullopt;
+            }
             if (fp.error) return fp.error;
             if (!fp.fingerprint) return std::nullopt;  // known once it has run: the jobs in the image wait for it then
             if (cache_->Contains(ident::Hex(*fp.fingerprint)) || (shared_ && shared_->Fetch(*fp.fingerprint, name))) return std::nullopt;
@@ -4145,6 +4153,11 @@ private:
             }
             prefetchFingerprints(id);
             auto fp = fingerprintOf(id);
+            // Cancelled by a second interrupt (ENGINE-003 rule 10).
+            if (fp.cancelled) {
+                ctx.Cancel();
+                return std::nullopt;
+            }
             if (fp.error) return fp.error;
             auto result = [&](const char* r) {
                 std::lock_guard lock(logMu_);
@@ -4284,7 +4297,8 @@ private:
     // the lookups of other jobs that read the same ones wait for it. The same
     // fingerprints are computed, each once, as fingerprintOf would compute
     // them (IDENT-001, IDENT-002, ENGINE-004); which jobs are looked up
-    // doesn't change. After an error the rest is left to fingerprintOf.
+    // doesn't change. After an error, or a second interrupt, the rest is
+    // left to fingerprintOf.
     void prefetchFingerprints(const std::string& id) {
         // The jobs it reads, transitively, by the producers they read.
         std::vector<std::string> ids;
@@ -4343,7 +4357,7 @@ private:
                     {
                         std::lock_guard lock(mu);
                         while (ready.empty() && inflight > 0 && !failed) changed.Wait();
-                        if (ready.empty() || failed) break;
+                        if (ready.empty() || failed || cancelling_) break;
                         k = ready.back();
                         ready.pop_back();
                         ++inflight;
@@ -4380,95 +4394,154 @@ private:
     }
 
     // A fingerprint, or why there is none: an error, or the compiles that
-    // must run before it is known (IDENT-002).
+    // must run before it is known (IDENT-002), or the creating jobs that
+    // must create their jobs first (ADR-0004).
     struct Fingerprinted {
         std::optional<ident::Digest> fingerprint;
         std::optional<std::string> error;
         std::set<std::string> unknown;
+        // A second interrupt stopped its computation (ENGINE-003 rule 10):
+        // its lookup is cancelled. error says so for the other callers.
+        bool cancelled = false;
     };
+
+    // What the fingerprint of a job that fingerprintOf found unknown waits
+    // for, its unknown set, by the job's id, so that the lookups of the jobs
+    // that read it, and of the jobs that read those, don't walk every job
+    // below it again: with jobs that several jobs read, that walk is
+    // exponential in the depth of the graph. A set holds while every job in
+    // it still holds the fingerprint up (blocks), and is computed again
+    // once one doesn't: only those jobs' running or creating their jobs
+    // changes what the jobs above them read. Under mu_.
+    std::map<std::string, std::set<std::string>> waitsFor_;
+
+    // Whether the fingerprints of the jobs that read the outputs of the
+    // declared job b still wait for it, as fingerprintOf found: a job that
+    // creates jobs until it has created them (ADR-0004), any other until its
+    // fingerprint is known, which for a compile no include record matched is
+    // once it has run (IDENT-002), and for one whose lookup fails it
+    // (CXX-006), never. Called with mu_ held.
+    bool blocksLocked(const std::string& b) {
+        const Declared& d = declared_.at(b);
+        if (d.creates) return !d.created;
+        std::lock_guard lock(*fpsMu_);
+        return !fps_->contains(b);
+    }
 
     // A declared job's fingerprint, from the fingerprints of the jobs it
     // reads, which need neither looking up nor executing (IDENT-001), except
     // compiles that no include record matches (IDENT-002).
     Fingerprinted fingerprintOf(const std::string& id) {
-        {
-            std::lock_guard lock(*fpsMu_);
-            if (auto it = fps_->find(id); it != fps_->end()) return Fingerprinted{it->second, std::nullopt, {}};
-            if (unknown_->contains(id)) return Fingerprinted{std::nullopt, std::nullopt, {id}};
-        }
-        RunRequest req;
-        std::shared_ptr<dsl::DeclaredJob> job;
-        std::set<std::string> producers;
-        {
-            std::lock_guard lock(mu_);
-            const Declared& d = declared_.at(id);
-            req = d.req;
-            job = d.job;
-            producers = d.producers;
-            markLocked(req, d.instance);
-            // Its lookup fails it (CXX-006): those that read its outputs
-            // wait for it.
-            if (d.error) return Fingerprinted{std::nullopt, std::nullopt, {id}};
-        }
-        Fingerprinted out;
-        for (const auto& p : producers) {
-            auto fp = fingerprintOf(p);
-            if (fp.error) return fp;
-            if (!fp.unknown.empty()) {
-                out.unknown.insert(fp.unknown.begin(), fp.unknown.end());
-                continue;
-            }
-            // A job that reads the outputs of a job that creates jobs reads
-            // those of the jobs it creates, which are known once it has run
-            // or hit (ADR-0004); then it no longer reads the creating job's.
-            bool creates, created, stale;
-            {
-                std::lock_guard lock(mu_);
-                const Declared& x = declared_.at(p);
-                creates = x.creates;
-                created = x.created;
-                stale = !declared_.at(id).producers.contains(p);
-            }
-            if (creates && !created) {
-                out.unknown.insert(p);
-                continue;
-            }
-            if (creates && stale) return fingerprintOf(id);  // its jobs were created meanwhile
-            req.producers[p] = *fp.fingerprint;
-        }
-        if (!out.unknown.empty()) return out;
-        std::shared_ptr<gopp::sync::Mutex> once;
-        {
-            std::lock_guard lock(*fpsMu_);
-            auto& m = (*looking_)[id];
-            if (!m) m = std::make_shared<gopp::sync::Mutex>();
-            once = m;
-        }
-        std::lock_guard looking(*once);
-        {
-            // Another lookup of it finished meanwhile.
-            std::lock_guard lock(*fpsMu_);
-            if (auto it = fps_->find(id); it != fps_->end()) return Fingerprinted{it->second, std::nullopt, {}};
-            if (unknown_->contains(id)) return Fingerprinted{std::nullopt, std::nullopt, {id}};
-        }
-        req.job = job.get();
-        req.lookup_only = true;
-        RunResult r = executor_->Run(req);
-        if (r.error) {
-            out.error = r.error;
-            return out;
-        }
-        if (r.unknown) {
+        // Again when the jobs it reads have changed meanwhile: a job that
+        // creates jobs created them.
+        for (;;) {
+            if (cancelling_) return Fingerprinted{std::nullopt, "interrupted", {}, true};
             {
                 std::lock_guard lock(*fpsMu_);
-                unknown_->insert(id);
+                if (auto it = fps_->find(id); it != fps_->end()) return Fingerprinted{it->second, std::nullopt, {}};
+                if (unknown_->contains(id)) return Fingerprinted{std::nullopt, std::nullopt, {id}};
             }
-            out.unknown.insert(id);
+            std::vector<std::string> producers;
+            {
+                std::lock_guard lock(mu_);
+                const Declared& d = declared_.at(id);
+                // Its lookup fails it (CXX-006): those that read its outputs
+                // wait for it.
+                if (d.error) return Fingerprinted{std::nullopt, std::nullopt, {id}};
+                if (auto w = waitsFor_.find(id); w != waitsFor_.end()) {
+                    if (std::ranges::all_of(w->second, [&](const std::string& b) { return blocksLocked(b); })) {
+                        return Fingerprinted{std::nullopt, std::nullopt, w->second};
+                    }
+                    waitsFor_.erase(w);
+                }
+                producers.assign(d.producers.begin(), d.producers.end());
+            }
+            Fingerprinted out;
+            std::map<std::string, ident::Digest> known;
+            bool changed = false;
+            for (const auto& p : producers) {
+                auto fp = fingerprintOf(p);
+                if (fp.error) return fp;
+                if (!fp.unknown.empty()) {
+                    out.unknown.insert(fp.unknown.begin(), fp.unknown.end());
+                    continue;
+                }
+                // A job that reads the outputs of a job that creates jobs
+                // reads those of the jobs it creates, which are known once it
+                // has run or hit (ADR-0004); then it no longer reads the
+                // creating job's.
+                bool creates, created, stale;
+                {
+                    std::lock_guard lock(mu_);
+                    const Declared& x = declared_.at(p);
+                    creates = x.creates;
+                    created = x.created;
+                    stale = !declared_.at(id).producers.contains(p);
+                }
+                if (creates && !created) {
+                    out.unknown.insert(p);
+                    continue;
+                }
+                if (creates && stale) {  // its jobs were created meanwhile
+                    changed = true;
+                    break;
+                }
+                known.emplace(p, *fp.fingerprint);
+            }
+            if (changed) continue;
+            if (!out.unknown.empty()) {
+                std::lock_guard lock(mu_);
+                waitsFor_.insert_or_assign(id, out.unknown);
+                return out;
+            }
+            // Its request only now that its fingerprint can be computed, as
+            // it is with the jobs it reads.
+            RunRequest req;
+            std::shared_ptr<dsl::DeclaredJob> job;
+            {
+                std::lock_guard lock(mu_);
+                const Declared& d = declared_.at(id);
+                if (!std::ranges::equal(d.producers, producers)) continue;
+                req = d.req;
+                job = d.job;
+                markLocked(req, d.instance);
+            }
+            for (auto& [p, fp] : known) req.producers[p] = fp;
+            std::shared_ptr<gopp::sync::Mutex> once;
+            {
+                std::lock_guard lock(*fpsMu_);
+                auto& m = (*looking_)[id];
+                if (!m) m = std::make_shared<gopp::sync::Mutex>();
+                once = m;
+            }
+            std::lock_guard looking(*once);
+            {
+                // Another lookup of it finished meanwhile.
+                std::lock_guard lock(*fpsMu_);
+                if (auto it = fps_->find(id); it != fps_->end()) return Fingerprinted{it->second, std::nullopt, {}};
+                if (unknown_->contains(id)) return Fingerprinted{std::nullopt, std::nullopt, {id}};
+            }
+            if (cancelling_) return Fingerprinted{std::nullopt, "interrupted", {}, true};
+            if (opts_.before_lookup) opts_.before_lookup(req.name);
+            req.job = job.get();
+            req.lookup_only = true;
+            RunResult r = executor_->Run(req);
+            if (r.error) {
+                out.error = r.error;
+                return out;
+            }
+            if (r.unknown) {
+                {
+                    std::lock_guard lock(*fpsMu_);
+                    unknown_->insert(id);
+                }
+                out.unknown.insert(id);
+                return out;
+            }
+            recordFingerprint(id, r.fingerprint);
+            out.fingerprint = r.fingerprint;
             return out;
         }
-        recordFingerprint(id, r.fingerprint);
-        out.fingerprint = r.fingerprint;
-        return out;
     }
 
     // A directory of a job's output that a job names, which no artifact of

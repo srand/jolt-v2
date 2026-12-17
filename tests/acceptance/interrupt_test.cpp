@@ -8,12 +8,15 @@
 #include <gopp/chan.hpp>
 #include <gopp/os.hpp>
 #include <gopp/sync.hpp>
+#include <gopp/time.hpp>
 
 #include <gtest/gtest.h>
 
 #include <atomic>
 #include <chrono>
+#include <format>
 #include <functional>
+#include <memory>
 
 using namespace jolt::engine;
 using namespace jolt::testing;
@@ -97,7 +100,7 @@ rule consume {
             printed += s;
         };
         if (tweak) tweak(o);
-        auto c = gopp::make_chan<int>(16);
+        auto c = o.interrupts ? *o.interrupts : gopp::make_chan<int>(16);
         o.interrupts = c;
         if (interrupt) {
             o.status = [c, interrupt](const BuildStatus& s) {
@@ -351,4 +354,140 @@ TEST_F(InterruptTest, ENGINE004_S18_AnArtifactBuiltButNotPlacedStaysOnlyInTheLoc
     EXPECT_EQ(out().find(jobB + " ("), std::string::npos) << out();
     EXPECT_EQ(ReadFile(Join(ws, ".jolt/out/linux-amd64-gcc/lib/out/a")), "a\n");
     EXPECT_EQ(ReadFile(Join(ws, ".jolt/out/linux-amd64-gcc/lib/out/b")), "b\n");
+}
+
+// ---- lookups when the build stops (ENGINE-003 rules 8, 10 and 11,
+// ENGINE-004)
+
+namespace {
+
+// A rule whose depth layers of two jobs each read both jobs of the layer
+// below, the first layer the listing of a googletest.list job (ADR-0004),
+// which creates jobs: until it has, the fingerprint of every job above it
+// waits for it. Its program is prog's, whose job fails.
+std::string diamondRules(int depth) {
+    auto layer = [](int k, char side) { return std::format("l{:02}{}", k, side); };
+    std::string s = R"(rule failing {
+  use host.jolttest
+  job {
+    outputs = ["x.prog"]
+    run     = ["${host.jolttest}", "__jolt-test", "exit", "-", "no program", "1"]
+  }
+  export bin { program = outputs(".prog") }
+}
+rule diamond {
+  param program: path
+  use host.jolttest
+  job googletest.list {
+    program = program
+  }
+)";
+    for (int k = 1; k <= depth; ++k) {
+        for (char side : {'a', 'b'}) {
+            std::string in = k == 1 ? "outputs(\".list\")" : std::format("outputs(\".{}\") + outputs(\".{}\")", layer(k - 1, 'a'), layer(k - 1, 'b'));
+            s += std::format(R"(  job {{
+    inputs  = {}
+    outputs = ["x.{}"]
+    run     = ["${{host.jolttest}}", "__jolt-test", "write", "${{out}}/x.{}", "x"]
+  }}
+)",
+                             in, layer(k, side), layer(k, side));
+        }
+    }
+    s += std::format("  export out {{ files = outputs(\".{}\") + outputs(\".{}\") }}\n}}\n", layer(depth, 'a'), layer(depth, 'b'));
+    return s;
+}
+
+}  // namespace
+
+TEST_F(InterruptTest, ENGINE003_TheLookupsOfJobsAboveACreatingJobEndPromptlyWhenTheBuildStops) {
+    // 30 layers: 2^30 paths from the top to the googletest.list job. Each
+    // job's fingerprint is computed, or found waiting, once, not once per
+    // path (IDENT-001, ENGINE-004): the lookups end, the googletest.list job
+    // waits for prog's job, which fails, and the build ends (rule 11).
+    write("build/rules/diamond.rules", diamondRules(30));
+    write("prog/jolt.build", "task prog {\n  use rule.failing\n}\n");
+    write("top/jolt.build", "task top {\n  use rule.diamond\n  requires        = [prog]\n  diamond.program = prog.bin.program[0]\n}\n");
+    auto start = std::chrono::steady_clock::now();
+    auto r = run({"top"});
+    auto took = std::chrono::steady_clock::now() - start;
+    EXPECT_EQ(r.exit_code, 1) << errors(r) << out();
+    EXPECT_EQ(stateOf(r, "job", "prog@linux-amd64-gcc job x.prog"), State::failed) << out();
+    for (const auto& j : r.jobs) {
+        if (j.kind == "job") {
+            EXPECT_NE(j.state, State::succeeded) << j.name;
+        }
+    }
+    EXPECT_LT(took, std::chrono::seconds(5)) << std::chrono::duration<double>(took).count() << " s";
+}
+
+TEST_F(InterruptTest, ENGINE003_S11_ASecondInterruptCancelsARunningLookup) {
+    // A lookup of 40 jobs, each read by the next, whose fingerprints take
+    // 100 ms each to compute: the second interrupt cancels it, Jolt's own
+    // work, at once (rule 10).
+    std::string rules = "rule chain {\n  use host.jolttest\n";
+    for (int k = 1; k <= 40; ++k) {
+        std::string in = k == 1 ? "[]" : std::format("outputs(\".c{:02}\")", k - 1);
+        rules += std::format("  job {{\n    inputs  = {}\n    outputs = [\"x.c{:02}\"]\n    run     = [\"${{host.jolttest}}\", \"__jolt-test\", \"write\", "
+                             "\"${{out}}/x.c{:02}\", \"x\"]\n  }}\n",
+                             in, k, k);
+    }
+    rules += "  export out { files = outputs(\".c40\") }\n}\n";
+    write("build/rules/chain.rules", rules);
+    write("chain/jolt.build", "task chain {\n  use rule.chain\n}\n");
+    auto interrupts = gopp::make_chan<int>(16);
+    auto calls = std::make_shared<std::atomic<int>>(0);
+    tweak = [&](SessionOptions& o) {
+        o.interrupts = interrupts;
+        o.before_lookup = [interrupts, calls](const std::string&) {
+            if (++*calls == 3) {
+                interrupts.trySend(1);
+                interrupts.trySend(1);
+            }
+            gopp::time::Sleep(std::chrono::milliseconds(100));
+        };
+    };
+    auto start = std::chrono::steady_clock::now();
+    auto r = run({"chain"});
+    auto took = std::chrono::steady_clock::now() - start;
+    EXPECT_EQ(r.exit_code, 130) << errors(r) << out();
+    EXPECT_EQ(stateOf(r, "lookup", "chain@linux-amd64-gcc job x.c40"), State::cancelled) << out();
+    EXPECT_LE(calls->load(), 5);
+    EXPECT_LT(took, std::chrono::seconds(3)) << std::chrono::duration<double>(took).count() << " s";
+    EXPECT_TRUE(r.errors.empty()) << errors(r) << "a cancelled job isn't listed (rule 12)";
+    for (const auto& j : r.jobs) EXPECT_NE(j.kind, "job") << j.name << " was added";
+}
+
+TEST_F(InterruptTest, ENGINE003_S10_TheFirstInterruptLetsARunningLookupFinish) {
+    // The lookup finishes (rule 10); the job it adds on its miss is added
+    // as cancelled and never runs (rule 8).
+    std::string rules = "rule chain {\n  use host.jolttest\n";
+    for (int k = 1; k <= 8; ++k) {
+        std::string in = k == 1 ? "[]" : std::format("outputs(\".c{:02}\")", k - 1);
+        rules += std::format("  job {{\n    inputs  = {}\n    outputs = [\"x.c{:02}\"]\n    run     = [\"${{host.jolttest}}\", \"__jolt-test\", \"write\", "
+                             "\"${{out}}/x.c{:02}\", \"x\"]\n  }}\n",
+                             in, k, k);
+    }
+    rules += "  export out { files = outputs(\".c08\") }\n}\n";
+    write("build/rules/chain.rules", rules);
+    write("chain/jolt.build", "task chain {\n  use rule.chain\n}\n");
+    auto interrupts = gopp::make_chan<int>(16);
+    auto calls = std::make_shared<std::atomic<int>>(0);
+    tweak = [&](SessionOptions& o) {
+        o.interrupts = interrupts;
+        o.before_lookup = [interrupts, calls](const std::string&) {
+            if (++*calls == 3) interrupts.trySend(1);
+            gopp::time::Sleep(std::chrono::milliseconds(100));
+        };
+    };
+    auto r = run({"chain"});
+    EXPECT_EQ(r.exit_code, 130) << errors(r) << out();
+    EXPECT_EQ(calls->load(), 8);
+    EXPECT_EQ(stateOf(r, "lookup", "chain@linux-amd64-gcc job x.c08"), State::succeeded) << out();
+    EXPECT_NE(stateOf(r, "job", "chain@linux-amd64-gcc job x.c08"), State::succeeded) << out();
+    for (const auto& j : r.jobs) {
+        if (j.kind == "job") {
+            EXPECT_EQ(j.state, State::cancelled) << j.name;
+        }
+    }
 }
