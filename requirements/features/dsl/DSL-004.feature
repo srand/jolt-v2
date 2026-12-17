@@ -177,8 +177,8 @@ Feature: Define tasks with typed parameters and unique names
 
   @DSL-004-S25
   Scenario: A value outside the allowed values given in a requires entry is an error at that value
-    Given line 4 of "app/jolt.build" is "  requires = [\"lib:backend=kqueue\"]"
+    Given line 4 of "app/jolt.build" is "  requires = [lib { backend = \"kqueue\" }]"
     When the user runs "jolt build app"
     Then the build fails
-    And the error names "app/jolt.build" line 4 at the column of "backend=kqueue", the parameter "backend", the value "kqueue" and the allowed values "epoll" and "iocp"
+    And the error names "app/jolt.build" line 4 at the column of "\"kqueue\"", the parameter "backend", the value "kqueue" and the allowed values "epoll" and "iocp"
     And the language server shows that error at "app/jolt.build" line 4, not at the declaration of backend in "lib/jolt.build"
