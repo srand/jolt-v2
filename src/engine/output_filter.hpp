@@ -31,7 +31,8 @@ public:
 
     // secrets: values masked as "****" (as Redact does); msvc_compile: drop
     // /showIncludes lines and keep their headers.
-    // tidy_job: drop clang-tidy's summary lines (CXX-010 rule 6).
+    // tidy_job: drop clang-tidy's summary lines, and emit everything as
+    // stderr (CXX-010 rule 6).
     OutputFilter(std::vector<std::string> secrets, bool msvc_compile, Emit emit, bool tidy_job = false);
 
     // Thread-safe.

@@ -169,3 +169,15 @@ TEST(OutputFilter, CXX010_OtherJobsKeepLinesThatLookLikeSummaries) {
     f.Close();
     EXPECT_EQ(seen, "2 warnings generated.\n");
 }
+
+TEST(OutputFilter, CXX010_S19_ATidyJobsStdoutIsStderr) {
+    std::vector<std::pair<std::string, bool>> seen;
+    OutputFilter f({}, false, [&](std::string_view t, bool err) { seen.emplace_back(std::string(t), err); }, true);
+    f.Write("a.cpp:1:2: warning: w [bugprone-x]\n", false);
+    f.Write("1 warning generated.\n", true);
+    f.Close();
+    ASSERT_EQ(seen.size(), 1u);
+    EXPECT_EQ(seen[0].first, "a.cpp:1:2: warning: w [bugprone-x]\n");
+    EXPECT_TRUE(seen[0].second);
+    for (const auto& part : f.Emitted()) EXPECT_TRUE(part.to_stderr);
+}

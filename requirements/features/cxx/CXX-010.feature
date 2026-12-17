@@ -154,3 +154,10 @@ Feature: Check C/C++ sources with the toolchain's clang-tidy using rule.cxx.tidy
     Given the sources of "lib" include headers of the toolchain for which clang-tidy hides 6553 warnings, and have no diagnostic of their own
     When the user runs "jolt build lib"
     Then the cxx.tidy jobs succeed, and no "warnings generated." line is shown or logged
+
+  @CXX-010-S19
+  Scenario: Diagnostics are shown as stderr
+    Given "lib/parser.cpp" line 12 has 1 bugprone-integer-division warning, which clang-tidy writes to stdout
+    And the client's stdout is a terminal and NO_COLOR is not set
+    When the user runs "jolt build lib"
+    Then the warning is shown on the job's stderr, as a compiler's diagnostics are, and not in grey
