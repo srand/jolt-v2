@@ -7,12 +7,12 @@ Feature: Apply presets to every task built in a configuration with use preset in
   Background:
     Given "jolt.build" contains:
       """
-      preset debug {
+      preset dbg {
         cxx.optimize   = "debug"
         cxx.debug_info = true
       }
 
-      preset release {
+      preset rel {
         cxx.optimize   = "speed"
         cxx.debug_info = false
         cxx.defines   += ["NDEBUG"]
@@ -34,14 +34,14 @@ Feature: Apply presets to every task built in a configuration with use preset in
         os        = "linux"
         arch      = "amd64"
         toolchain = "gcc"
-        use preset.debug
+        use preset.dbg
       }
 
       config linux-amd64-gcc-release {
         os        = "linux"
         arch      = "amd64"
         toolchain = "gcc"
-        use preset.release
+        use preset.rel
       }
       """
 
@@ -86,14 +86,14 @@ Feature: Apply presets to every task built in a configuration with use preset in
 
   @DSL-027-S07
   Scenario: An address no rule declares is an error
-    Given line 7 of "jolt.build" is "  cxx.optimise = \"speed\"" in the preset "release"
+    Given line 7 of "jolt.build" is "  cxx.optimise = \"speed\"" in the preset "rel"
     When the user runs "jolt build app@linux-amd64-gcc-release"
     Then the build fails
     And the error names "cxx.optimise", "jolt.build" line 7 and the configuration "linux-amd64-gcc-release"
 
   @DSL-027-S08
   Scenario: The execution platform gets its exec block's presets, not the configuration's
-    Given the configuration "linux-amd64-gcc-debug" has the block exec { os = "linux" arch = "amd64" use preset.release }
+    Given the configuration "linux-amd64-gcc-debug" has the block exec { os = "linux" arch = "amd64" use preset.rel }
     And the task "app" uses the tool "gen", a C++ executable, which is built in "linux-amd64-gcc-debug.exec"
     When the user runs "jolt build app@linux-amd64-gcc-debug"
     Then the compiles of "gen" run g++ with -O2 and without -g
@@ -108,7 +108,7 @@ Feature: Apply presets to every task built in a configuration with use preset in
 
   @DSL-027-S10
   Scenario: A configuration's preset may set an address that a use block reads
-    Given the preset "release" also sets app.level = "3"
+    Given the preset "rel" also sets app.level = "3"
     And the task "app" has use rule.cxx.executable { defines += ["LEVEL=${app.level}"] }
     When the user runs "jolt build app@linux-amd64-gcc-release"
     Then the compile of "main.cpp" runs g++ with -DLEVEL=3
