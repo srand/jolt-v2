@@ -1,0 +1,50 @@
+{
+  "id": "DOTNET-003",
+  "title": "Compile C# sources into an assembly with rule.dotnet.library and rule.dotnet.executable, and publish a framework-dependent program that runs with the configuration's .NET runtime",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "Developers who write C# get their libraries and programs compiled by Jolt with the configuration's .NET SDK, against other tasks' assemblies and locked NuGet packages, so that they are cached and distributed like the rest of the build, and other tasks can run the programs as tools.",
+  "preconditions": [],
+  "rules": [
+    "rule.dotnet.library is a builtin rule shipped with Jolt, in the family dotnet (DSL-008). It declares sources (list<path>, default []), the .cs files to compile; resources (list<path>, default []), files embedded in the assembly; resource_root (path, default the task's recipe directory), each resource's name in the assembly being <name>. followed by its path relative to resource_root with each / replaced by .; nuget (list<string>, default []), package IDs of the toolchain's lock; defines (list<string>, default []), csc's -define; nullable (string?, default none), csc's -nullable, one of enable, disable, warnings and annotations; cscopts (list<string>, default []), further csc arguments; and name (string, default the task's name with each / replaced by .), the assembly's name without .dll. Each of sources and resources accepts workspace files, files of direct dependencies' artifacts and files jobs of the same task produce, read as results of earlier use lines (DSL-008 rule 36).",
+    "It declares one job of the primitive job kind dotnet.compile, which runs the SDK's C# compiler (csc.dll of its Roslyn directory, with the toolchain's dotnet) with -noconfig, -nostdlib, -target:library, -out:${out}/<name>.dll, -debug:portable with the PDB beside it, -deterministic, -pathmap that maps the job's directories to fixed paths, -define, -nullable, the references of rule 4, the analyzers of rule 5, each resource as -resource, then cscopts and sources. The same inputs give a byte-identical assembly and PDB (CXX-001's reproducibility applies). Its declared inputs are sources and resources (SANDBOX-001). A compile error fails the job with csc's output.",
+    "The job publishes the artifact dotnet (DSL-009) with the fields dll, the task's assembly; pdb, its PDB; and nuget, the packages of nuget with their versions from the lock. Like every archive artifact, dotnet is transitive except through a private dependency (DSL-009). The rule also provides (DSL-008) dll, the task's assembly, for the later use lines of the same task.",
+    "The references of a dotnet.compile job are the reference assemblies of the toolchain's targeting pack for its target framework (DOTNET-001 rule 2); the assemblies of the dotnet artifacts of its task instance's dependencies, transitively as rule 3 says; and the compile assets of the lock's entries for the nuget packages of the task and of those dependencies, with all the entries they depend on in the lock's graph (DOTNET-001 rule 6), read from the artifact of the dotnet.packages job (DOTNET-001 rule 8), each once. A package's compile assets are the .dll files of its ref/ folder for the nearest framework compatible with the target framework, as DOTNET-002 rule 3 chooses one, or of its lib/ folder when it has no ref/ folder. A package's build/, buildTransitive/, contentFiles/, tools/ and runtimes/ folders are not used. The job waits for the jobs that produce those assemblies.",
+    "The analyzers of a dotnet.compile job, each passed with -analyzer, are those of the targeting pack's analyzers/dotnet/cs/ folder, and those of analyzers/dotnet/cs/ (or analyzers/dotnet/ when it has no cs/ folder) of each package whose compile assets rule 4 uses, and of the packages in the lock's graph below the task's nuget packages that have only analyzers, so that source generators and analyzers run as they do in dotnet build.",
+    "rule.dotnet.executable declares the params of rule.dotnet.library, and main (string?, default none), csc's -main, the type whose Main method starts the program when the sources have more than one. Its dotnet.compile job compiles with -target:exe instead of -target:library. A job of the primitive job kind dotnet.bin then lays out its bin artifact, a framework-dependent application: lib/<name>.dll and lib/<name>.pdb; lib/<name>.runtimeconfig.json, naming the framework Microsoft.NETCore.App at <major>.<minor>.0 of the target framework, with the runtime's default roll-forward to a later patch or minor version; the assembly of each dotnet artifact of rule 4's dependencies in lib/; and the runtime assets of each package of rule 4, the .dll files of its lib/ folder for the nearest compatible framework, in lib/; and a launcher bin/<name> (bin/<name>.cmd for a configuration with os windows) that runs $DOTNET_ROOT/dotnet when DOTNET_ROOT is set and dotnet on PATH otherwise, with lib/<name>.dll found relative to the launcher's own location and the launcher's arguments. Two assemblies of tasks that would get one file name in lib/ are an evaluation error naming both tasks; a package's runtime asset whose file name is that of another file of lib/ fails the dotnet.bin job with an error naming both packages or the package and the task.",
+    "The bin artifact (DSL-008, DSL-009) names the launcher as its program, so other tasks can use the program as a tool. A job of another task that runs it as a tool (DSL-008 rule 27) also gets the dotnet toolchain of the tool task's configuration, as a job that uses the toolchain does (DOTNET-001 rule 3): DOTNET_ROOT set to its root and its files readable, and the toolchain's identity in the job's fingerprint.",
+    "The fingerprint of a dotnet.compile job covers its declared inputs by content, the params, the dotnet toolchain's identity (IDENT-001), the fingerprints of the jobs that produce the assemblies of its references, and the sha512 of each package whose assets it uses, from the lock. That of a dotnet.bin job covers its params, the configuration's os, the toolchain's target framework and the fingerprints of the jobs whose files it copies.",
+    "Each of these is an evaluation error naming the task and its location: a task that uses rule.dotnet.library or rule.dotnet.executable in a configuration whose toolchain names no dotnet, naming the rule and the configuration as well; empty sources; an entry of nuget that isn't a package of the toolchain's lock, or a toolchain that sets no packages, naming the entry and the toolchain and saying to add it to the toolchain's packages and run jolt nuget lock; a nullable that isn't one of its four values, naming the value; a resource outside resource_root, naming it.",
+    "dotnet.compile and dotnet.bin are primitive job kinds needing 1 CPU by default; a task changes their resources with resources dotnet.compile { ... } (DSL-014).",
+    "The repository holds the example examples/dotnet, a workspace of its own as the other examples are (examples/README.md), with a row in that README's table. Its rules define a dotnet toolchain whose packages are a NuGet library, such as Humanizer.Core, with its lock written by jolt nuget lock; it has a library task (rule.dotnet.library) that uses the package and a program task (rule.dotnet.executable) that requires the library task. Its README.md says what each task shows, which requirements it illustrates (DOTNET-001 to DOTNET-003), the commands to run, among them the program's run and jolt nuget lock after a version change, and their output; and that the dotnet.packages job fetches from nuget.org. jolt build in its directory, in the repository's Nix shell with network, succeeds and the program prints its output."
+  ],
+  "invariants": [
+    "IDENT-INV-001",
+    "CACHE-INV-001",
+    "CACHE-INV-002"
+  ],
+  "scenarios": [
+    "DOTNET-003-S01",
+    "DOTNET-003-S02",
+    "DOTNET-003-S03",
+    "DOTNET-003-S04",
+    "DOTNET-003-S05",
+    "DOTNET-003-S06",
+    "DOTNET-003-S07",
+    "DOTNET-003-S08",
+    "DOTNET-003-S09",
+    "DOTNET-003-S10"
+  ],
+  "contracts": [],
+  "decisions": [],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "integration"
+    ],
+    "notes": "Tests need a .NET SDK on the test machine (or in the Nix shell, which shell.nix then provides) and skip with a message without one; their NuGet packages come from the test program's feed (DOTNET-001). Amends DSL-008 rule 3 (the builtin family dotnet). User's decisions 2026-12-17: C# only, compiled by csc without MSBuild or a project file; executables are framework-dependent, run by the toolchain's dotnet. Not covered: F#, Visual Basic, self-contained and NativeAOT publishing, test rules (xUnit, NUnit, MSTest), packing NuGet packages, older target frameworks than the SDK's own, and native assets of packages (runtimes/). Approved 2026-12-17."
+  },
+  "open_questions": []
+}

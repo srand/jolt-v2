@@ -1,0 +1,44 @@
+{
+  "id": "DOTNET-002",
+  "title": "Resolve a dotnet toolchain's NuGet packages with jolt nuget lock and write its lock file, as NuGet chooses versions",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "Developers adding or upgrading a NuGet package get one command that resolves the dependency graph for the toolchain's target framework and writes a reviewable lock file, so that builds never resolve anything and stay reproducible.",
+  "preconditions": [],
+  "rules": [
+    "jolt nuget lock [<toolchain>...] resolves the named dotnet toolchains of the workspace root's rules (DSL-023) and writes the lock file of each. Without a name it resolves every dotnet toolchain of the workspace root's rules that sets packages. A name that isn't a toolchain, or names one that isn't of kind dotnet or sets no packages, is an error naming it, and nothing is written. Toolchains of included workspaces (DSL-022) are locked from within those workspaces.",
+    "The command runs on the client, with network, and runs no command and no code of the packages. It reads the service index of the source that DOTNET-001 rule 9 names for the toolchain (client.conf's, or the definition's) and fetches .nuspec files, version lists (index.json) and .nupkg files from the feed's package base address, with the credential of its hosts from client.conf (DOWNLOAD-003). It doesn't need a .NET SDK or any other program.",
+    "It starts from the definition's packages and reads each package's .nuspec. Of its dependency groups it applies the one whose targetFramework is the nearest compatible with the toolchain's target_framework, as NuGet chooses it: the same netX.Y or a lower net5.0 or later, then netcoreappX.Y, then netstandardX.Y, each the highest version first; a group without targetFramework applies when none of those does, and a package with neither has no dependencies. A dependency's include and exclude attributes are not applied. Package IDs are compared without regard to case.",
+    "Each package gets one version in the lock: the version written in the definition's packages, if it lists the package; otherwise the highest of the lowest versions that the ranges requested for it anywhere in the graph allow, a range's lowest version being its inclusive lower bound, or, for a range without one, the lowest version that the feed's version list holds within it. Versions are compared as NuGet compares them: by major, minor, patch and revision, a prerelease before its release, prerelease labels without regard to case, and build metadata ignored. The dependencies of each package are those of its chosen version's .nuspec, and an entry's deps name the chosen versions of its dependencies.",
+    "A version written in the definition that is above the upper bound of a range requested for the package elsewhere in the graph is printed as a warning naming the package, the range and the package that requests it, as NuGet's NU1608 does, and the lock is written. Any other chosen version that a range requested for the package doesn't allow is an error of rule 8, as NuGet's NU1605 and NU1107 are.",
+    "Each package in the lock must have, in its .nupkg, assets for the toolchain's target framework, or no assets of lib/ and ref/ at all, such as a package of analyzers only or a package that only depends on others. The assets of a folder are those of its nearest compatible framework, as rule 3 chooses a dependency group.",
+    "It writes the lock of DOTNET-001 rule 6: the sha512 of each .nupkg, computed from the file it fetched, each entry's deps, the target_framework and the input_hash of the definition. The file is canonical: keys sorted, two spaces of indentation and a newline at the end, so that the same definition and the same feed contents give a byte-identical file. It is written only when all of the toolchain's resolution succeeded, by replacing the old file in one step, so that a failed run leaves the old lock file as it was. For each toolchain it prints one line per package added to, removed from or changed in the lock, with its old and new version, the warnings of rule 5, and then the lock file's path and the number of packages it holds, or that the lock file is unchanged.",
+    "Each of these fails the command with exit code 1 and an error naming the toolchain, the package and the reason, and writes no lock file of that toolchain: a package or version the feed doesn't hold (404), in which case the error also names the chain of packages that requires it, from the definition's entry down; a feed that can't be reached or answers with another error; a service index without a PackageBaseAddress/3.0.0 resource; a .nuspec that isn't valid XML, naming the package; a range that no version of the feed's version list satisfies; a chosen version that a requested range doesn't allow (rule 5), naming each range and the package that requests it; a package without assets for the target framework (rule 6), naming the frameworks it has assets for. An error in jolt.workspace or the rules files is printed as jolt build prints it, with exit code 2 (DSL-011 rule 9). The command exits with 0 when every named toolchain was locked."
+  ],
+  "invariants": [
+    "SEC-INV-001"
+  ],
+  "scenarios": [
+    "DOTNET-002-S01",
+    "DOTNET-002-S02",
+    "DOTNET-002-S03",
+    "DOTNET-002-S04",
+    "DOTNET-002-S05",
+    "DOTNET-002-S06",
+    "DOTNET-002-S07",
+    "DOTNET-002-S08",
+    "DOTNET-002-S09"
+  ],
+  "contracts": [],
+  "decisions": [],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "security"
+    ],
+    "notes": "Tests serve service indexes, .nuspec files, version lists and .nupkg files from a NuGet v3 feed implemented in the test program (HTTPS with a test CA). Resolution unit tests cover framework compatibility and the nearest dependency group, ranges with and without inclusive bounds, version ordering and normalization, case-insensitive IDs, the warning of rule 5 and the conflicts of rule 8. Resolution follows NuGet's lowest applicable version, with a version written in the definition winning as NuGet's direct dependency does, so that a lock agrees with what dotnet restore picks (JAVA-002 chose the highest requested version for Maven instead). User's decision 2026-12-17: NuGet's own version choice, as drafted. Approved 2026-12-17."
+  },
+  "open_questions": []
+}

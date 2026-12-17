@@ -163,6 +163,10 @@ First release:
     maven lock into a lock file with the hash of every jar and fetched by
     Jolt, libraries and programs compiled with javac, and JUnit tests in one
     job or one job per class with a JUnit report (JAVA-001 to JAVA-004).
+36. C# built by Jolt: a .NET SDK toolchain, NuGet packages resolved by jolt
+    nuget lock into a lock file with the hash of every package and fetched
+    by Jolt, and libraries and framework-dependent programs compiled with
+    csc (DOTNET-001 to DOTNET-003).
 
 ## Out of scope
 
@@ -192,7 +196,10 @@ own requirements before it is built; do not build them on speculation.
   Python beyond its toolchain and pytest (PYTHON-001, PYTHON-002), and
   Node.js beyond npm packages, scripts and tests (NODE-001, NODE-002,
   NODE-003), and Java beyond javac, jars and JUnit tests (JAVA-001 to
-  JAVA-004), such as Kotlin, Gradle or running mvn.
+  JAVA-004), such as Kotlin, Gradle or running mvn, and .NET beyond C#
+  libraries and framework-dependent programs (DOTNET-001 to DOTNET-003),
+  such as tests, F#, self-contained or NativeAOT programs, or running
+  dotnet build.
 - **A package library.** Prebuilt or buildable packages such as zlib, OpenSSL
   and LLVM. Loading a pinned archive of recipes (DSL-024) is in scope; the
   package recipes themselves, rewritten in the DSL, are a separate project
