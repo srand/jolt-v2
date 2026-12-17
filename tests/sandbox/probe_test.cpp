@@ -14,7 +14,7 @@ using Step = ProbeResult::Step;
 
 namespace {
 
-HostFacts plainHost() {
+[[maybe_unused]] HostFacts plainHost() {
     HostFacts h;
     h.apparmor_restrict_unprivileged_userns = 0;
     h.max_user_namespaces = 63000;
@@ -22,7 +22,7 @@ HostFacts plainHost() {
     return h;
 }
 
-HostFacts ubuntuHost() {
+[[maybe_unused]] HostFacts ubuntuHost() {
     HostFacts h = plainHost();
     h.apparmor_restrict_unprivileged_userns = 1;
     return h;
@@ -31,15 +31,22 @@ HostFacts ubuntuHost() {
 }  // namespace
 
 TEST(SandboxProbe, ASuccessfulProbeIsAvailableWhateverTheSysctlsSay) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Linux only: the diagnosis of Linux's sandbox probe (docs/windows-port.md, milestone 2)";
+#else
     // Where AppArmor restricts user namespaces but a profile allows them for
     // jolt, the probe succeeds and the sandbox is available.
     EXPECT_EQ(Diagnose(ProbeResult{}, ubuntuHost()), std::nullopt);
     EXPECT_EQ(Diagnose(ProbeResult{}, plainHost()), std::nullopt);
     HostFacts unknown;  // no sysctls readable
     EXPECT_EQ(Diagnose(ProbeResult{}, unknown), std::nullopt);
+#endif
 }
 
 TEST(SandboxProbe, AppArmorRestrictionNamesTheProfileTheExecutableAndTheCommand) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Linux only: the diagnosis of Linux's sandbox probe (docs/windows-port.md, milestone 2)";
+#else
     // Under Ubuntu's restriction creating the namespace works and the mount
     // in it is denied.
     auto why = Diagnose(ProbeResult{Step::PrivateMounts, EACCES}, ubuntuHost());
@@ -55,9 +62,13 @@ TEST(SandboxProbe, AppArmorRestrictionNamesTheProfileTheExecutableAndTheCommand)
               std::string::npos)
         << *why;
     EXPECT_NE(why->find("kernel.apparmor_restrict_unprivileged_userns=0"), std::string::npos) << *why;
+#endif
 }
 
 TEST(SandboxProbe, EveryFailedStepIsAFailureNamingTheStep) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Linux only: the diagnosis of Linux's sandbox probe (docs/windows-port.md, milestone 2)";
+#else
     const std::pair<Step, const char*> steps[] = {
         {Step::Fork, "can't start the process that tries the sandbox"},
         {Step::UserNamespace, "can't create a user namespace"},
@@ -77,9 +88,13 @@ TEST(SandboxProbe, EveryFailedStepIsAFailureNamingTheStep) {
         // Without the restriction, no AppArmor advice.
         EXPECT_EQ(why->find("AppArmor"), std::string::npos) << *why;
     }
+#endif
 }
 
 TEST(SandboxProbe, DisabledUserNamespacesSayHowToEnableThem) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Linux only: the diagnosis of Linux's sandbox probe (docs/windows-port.md, milestone 2)";
+#else
     HostFacts h = plainHost();
     h.max_user_namespaces = 0;
     auto why = Diagnose(ProbeResult{Step::UserNamespace, ENOSPC}, h);
@@ -94,6 +109,7 @@ TEST(SandboxProbe, DisabledUserNamespacesSayHowToEnableThem) {
     ASSERT_TRUE(why);
     EXPECT_NE(why->find("unprivileged user namespaces are disabled"), std::string::npos) << *why;
     EXPECT_NE(why->find("set kernel.unprivileged_userns_clone=1"), std::string::npos) << *why;
+#endif
 }
 
 TEST(SandboxProbe, UnavailableIsTheDiagnosisOfTheProbeOnThisMachine) {

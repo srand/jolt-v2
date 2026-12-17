@@ -25,7 +25,6 @@
 #include <gopp/net/http/httptest.hpp>
 #include <gopp/os.hpp>
 #include <gopp/sync.hpp>
-#include <gopp/sys/unix.hpp>
 
 #include <gtest/gtest.h>
 
@@ -55,7 +54,7 @@ std::optional<std::string> onPath(const std::string& name) {
     while (k <= p.size()) {
         std::size_t c = p.find(':', k);
         std::string dir = p.substr(k, c == std::string::npos ? std::string::npos : c - k);
-        if (!dir.empty() && IsRegular(Join(dir, name)) && !gopp::unix::Access(Join(dir, name), gopp::unix::X_OK_)) return Join(dir, name);
+        if (!dir.empty() && IsRegular(Join(dir, name)) && jolt::testing::IsExecutable(Join(dir, name))) return Join(dir, name);
         if (c == std::string::npos) break;
         k = c + 1;
     }

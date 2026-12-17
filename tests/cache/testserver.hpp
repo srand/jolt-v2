@@ -20,6 +20,14 @@
 #include <string>
 #include <vector>
 
+// Skips the test on Windows, where the shared cache doesn't run: its
+// server is Linux's (docs/windows-port.md).
+#if defined(_WIN32)
+#define JOLT_SKIP_WITHOUT_SHARED_CACHE() GTEST_SKIP() << "the shared cache runs only on Linux (docs/windows-port.md)"
+#else
+#define JOLT_SKIP_WITHOUT_SHARED_CACHE() (void)0
+#endif
+
 namespace jolt::testing {
 
 class TestCacheServer {

@@ -307,6 +307,9 @@ TEST_F(IndexTest, DIST001_ADeletedFileLeavesTheIndex) {
 }
 
 TEST_F(IndexTest, DIST001_TheFileIsntWrittenWhenNothingChanged) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Linux only: inode numbers (docs/windows-port.md)";
+#else
     write("a.cpp", "int a;\n");
     build();
     gopp::syscall::Stat_t before, after;
@@ -315,6 +318,7 @@ TEST_F(IndexTest, DIST001_TheFileIsntWrittenWhenNothingChanged) {
     ASSERT_FALSE(gopp::syscall::Stat(file, &after));
     EXPECT_EQ(before.Ino, after.Ino);  // replaced by a rename if written
     EXPECT_EQ(before.Mtim.Nsec, after.Mtim.Nsec);
+#endif
 }
 
 TEST_F(IndexTest, ENGINE001_TheIndexHoldsWhatDiscoveryWalks) {

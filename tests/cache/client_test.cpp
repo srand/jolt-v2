@@ -129,6 +129,7 @@ protected:
                    "jolt-client-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
         removeAll(dir);
         mkdirs(dir);
+        JOLT_SKIP_WITHOUT_SHARED_CACHE();
         server = std::make_unique<TestCacheServer>(join(dir, "server"));
     }
     void TearDown() override {

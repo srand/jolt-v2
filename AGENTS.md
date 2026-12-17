@@ -141,6 +141,16 @@ nix-shell --run 'artifacts/jolt/bin/jolt build -j 4 jolt.verify'   # at most 4 C
 top of the machine-wide CPU limit; use it to keep a build from taking the
 whole machine when others share it.
 
+The Windows port (docs/windows-port.md) cross-compiles with the new Jolt
+for the configuration `windows-amd64-gcc` (go++'s MinGW-w64 GCC 16, which
+shell.nix adds only with `JOLT_WINDOWS=1`) and runs the test program
+under wine from go++'s `nix/windows.nix` shell (give the scope 12G):
+
+```sh
+JOLT_WINDOWS=1 artifacts/jolt/bin/jolt build -j 6 jolt.cli@windows-amd64-gcc jolt.tests@windows-amd64-gcc
+nix-shell third_party/go++/nix/windows.nix --run 'wine .jolt/out/windows-amd64-gcc/jolt.tests/bin/jolt.tests.exe --gtest_brief=1'
+```
+
 While working on a change, build and test with the new Jolt: it caches each
 compile, in a cache every checkout and worktree shares, so a change rebuilds
 only what it touches (measured: one changed source, 26 to 41 s, against

@@ -15,7 +15,6 @@
 #include <gopp/os.hpp>
 #include <gopp/os/exec.hpp>
 #include <gopp/sync.hpp>
-#include <gopp/sys/unix.hpp>
 
 #include <gtest/gtest.h>
 
@@ -58,7 +57,7 @@ std::optional<std::string> goOnPath() {
     while (k <= p.size()) {
         std::size_t c = p.find(':', k);
         std::string dir = p.substr(k, c == std::string::npos ? std::string::npos : c - k);
-        if (!dir.empty() && IsRegular(Join(dir, "go")) && !gopp::unix::Access(Join(dir, "go"), gopp::unix::X_OK_)) return Join(dir, "go");
+        if (!dir.empty() && IsRegular(Join(dir, "go")) && jolt::testing::IsExecutable(Join(dir, "go"))) return Join(dir, "go");
         if (c == std::string::npos) break;
         k = c + 1;
     }

@@ -13,7 +13,9 @@
 #include <gopp/io.hpp>
 #include <gopp/os.hpp>
 #include <gopp/sync.hpp>
+#if !defined(_WIN32)
 #include <gopp/sys/unix.hpp>
+#endif
 #include <gopp/syscall.hpp>
 #include <gopp/time.hpp>
 
@@ -1006,7 +1008,7 @@ namespace {
 // The bytes this process has read with read system calls (/proc/self/io).
 // Reads through io_uring, which go++'s file calls use where the fiber's
 // processor has other fibers to run, aren't counted: see Reads.
-std::uint64_t bytesRead() {
+[[maybe_unused]] std::uint64_t bytesRead() {
     std::istringstream in(ReadFile("/proc/self/io"));
     std::string key;
     std::uint64_t value = 0;
@@ -1052,6 +1054,7 @@ rule tamper {
 // IN_ACCESS events, which read(2) and io_uring's reads both raise (only
 // for the directory's own files: for a file below a subdirectory, the
 // subdirectory needs a watch of its own).
+#if !defined(_WIN32)
 class Reads {
 public:
     explicit Reads(const std::string& dir) {
@@ -1093,10 +1096,14 @@ public:
 private:
     int fd_ = -1;
 };
+#endif
 
 }  // namespace
 
 TEST_F(NeededTest, CACHE001_S11_StagingAnUnchangedArtifactAgainReadsNoneOfItsFiles) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Linux only: inotify, inode numbers, reflinks (docs/windows-port.md)";
+#else
     write("build/rules/big.rules", bigRules);
     write("lib/jolt.build", "task lib {\n  param debug: bool = false\n  param name: string = \"\"\n  use rule.big\n}\n");
     write("app/jolt.build", "task app {\n  requires = [lib]\n  use rule.seen\n}\n");
@@ -1116,6 +1123,7 @@ TEST_F(NeededTest, CACHE001_S11_StagingAnUnchangedArtifactAgainReadsNoneOfItsFil
     EXPECT_LT(bytesRead() - before, std::uint64_t(4) << 20);
     const auto read = reads.Since();
     EXPECT_TRUE(read.empty()) << "read again: " << *read.begin();
+#endif
 }
 
 TEST_F(NeededTest, CACHE001_S12_AStagedFileChangedInPlaceIsFoundTheNextTimeItIsStaged) {
@@ -1169,6 +1177,7 @@ struct Inode {
     unsigned perm = 0;
 };
 
+#if !defined(_WIN32)
 std::optional<Inode> inodeOf(const std::string& p) {
     gopp::syscall::Stat_t st;
     if (gopp::syscall::Stat(p, &st)) return std::nullopt;
@@ -1193,6 +1202,7 @@ bool clones(const std::string& dir) {
     Remove(b);
     return ok;
 }
+#endif
 
 class PlaceTest : public NeededTest {
 protected:
@@ -1216,6 +1226,9 @@ protected:
 }  // namespace
 
 TEST_F(PlaceTest, ENGINE004_S14_ARequestedArtifactsFilesAreHardLinksWhereTheFileSystemCantCloneThem) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Linux only: inotify, inode numbers, reflinks (docs/windows-port.md)";
+#else
     if (clones(Dir(ws))) GTEST_SKIP() << Dir(ws) << "'s file system clones files";
     ASSERT_EQ(run({"app"}).exit_code, 0) << printed;
     auto r = run({"app"});
@@ -1229,9 +1242,13 @@ TEST_F(PlaceTest, ENGINE004_S14_ARequestedArtifactsFilesAreHardLinksWhereTheFile
     EXPECT_EQ(out->perm & 0222, 0u) << std::oct << out->perm;
     EXPECT_NE(out->perm & 0100, 0u) << std::oct << out->perm;
     EXPECT_EQ(read(Join(ws, placed)), "#!/bin/sh\necho tool\n");
+#endif
 }
 
 TEST_F(PlaceTest, ENGINE004_S15_ARequestedArtifactsFilesAreClonesWhereTheFileSystemSupportsReflinks) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Linux only: inotify, inode numbers, reflinks (docs/windows-port.md)";
+#else
     // A file system that clones files: JOLT_TEST_REFLINK_DIR's, or the
     // tests' own if it does (Btrfs, XFS).
     std::string base(gopp::os::Getenv("JOLT_TEST_REFLINK_DIR").view());
@@ -1254,9 +1271,13 @@ TEST_F(PlaceTest, ENGINE004_S15_ARequestedArtifactsFilesAreClonesWhereTheFileSys
     EXPECT_EQ(in->nlink, 1u);
     EXPECT_NE(out->perm & 0100, 0u) << std::oct << out->perm;
     EXPECT_EQ(read(Join(ws, placed)), "#!/bin/sh\necho tool\n");
+#endif
 }
 
 TEST_F(PlaceTest, ENGINE004_S16_ARequestedArtifactsFilesAreCopiesWhereTheLocalCacheIsOnAnotherFileSystem) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Linux only: inotify, inode numbers, reflinks (docs/windows-port.md)";
+#else
     // The local cache in the temporary directory (a tmpfs here), the
     // workspace in the home directory.
     cache = Join(TempDir(), "jolt-place-cache-" + std::to_string(gopp::os::Getpid()));
@@ -1272,9 +1293,13 @@ TEST_F(PlaceTest, ENGINE004_S16_ARequestedArtifactsFilesAreCopiesWhereTheLocalCa
     EXPECT_NE(out->ino, in->ino);
     EXPECT_NE(out->perm & 0100, 0u) << std::oct << out->perm;
     EXPECT_EQ(read(Join(ws, placed)), "#!/bin/sh\necho tool\n");
+#endif
 }
 
 TEST_F(PlaceTest, ENGINE004_S17_WritingToAHardLinkedFileOfJoltOutMakesTheNextBuildBuildItAgain) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Linux only: inotify, inode numbers, reflinks (docs/windows-port.md)";
+#else
     if (clones(Dir(ws))) GTEST_SKIP() << Dir(ws) << "'s file system clones files";
     auto first = run({"app"});
     ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
@@ -1296,9 +1321,13 @@ TEST_F(PlaceTest, ENGINE004_S17_WritingToAHardLinkedFileOfJoltOutMakesTheNextBui
     EXPECT_NE(printed.find("corrupt"), std::string::npos) << printed;
     EXPECT_EQ(jobsOf(r, "job"), std::vector<std::string>{"app@linux-amd64-gcc job app"});
     EXPECT_EQ(read(Join(ws, placed)), "#!/bin/sh\necho tool\n");
+#endif
 }
 
 TEST_F(NeededTest, CACHE001_S17_AnArtifactsFilesHaveNoWritePermissionAndPlacingThemByHardLinkDoesntHashThemAgain) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Linux only: inotify, inode numbers, reflinks (docs/windows-port.md)";
+#else
     if (clones(Dir(ws))) GTEST_SKIP() << Dir(ws) << "'s file system clones files";
     auto first = run({"lib"});
     ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
@@ -1320,6 +1349,7 @@ TEST_F(NeededTest, CACHE001_S17_AnArtifactsFilesHaveNoWritePermissionAndPlacingT
         EXPECT_EQ(Perm(Join(files, f)) & 0222, 0u) << f << " " << std::oct << Perm(Join(files, f));
     }
     EXPECT_EQ(inodeOf(Join(ws, ".jolt/out/linux-amd64-gcc/lib/archive/lib.a"))->ino, in->ino);
+#endif
 }
 
 TEST_F(NeededTest, SANDBOX001_S16_AJobCantChangeADependencyArtifact) {
@@ -1339,6 +1369,9 @@ TEST_F(NeededTest, SANDBOX001_S16_AJobCantChangeADependencyArtifact) {
 }
 
 TEST_F(NeededTest, SANDBOX001_S17_ALargeDependencyArtifactIsStagedWithoutAFilePerJob) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Linux only: inotify, inode numbers, reflinks (docs/windows-port.md)";
+#else
     std::string outputs;
     std::string make = "i=0; while [ $i -lt 2000 ]; do echo $i > ${out}/f$i.a; i=$((i+1)); done";
     for (int k = 0; k < 2000; ++k) outputs += std::format("{}\"f{}.a\"", k ? ", " : "", k);
@@ -1373,6 +1406,7 @@ TEST_F(NeededTest, SANDBOX001_S17_ALargeDependencyArtifactIsStagedWithoutAFilePe
         ASSERT_FALSE(err) << err.Error().view();
         EXPECT_EQ(static_cast<const gopp::syscall::Stat_t*>(fi->Sys())->Nlink, 1u);
     }
+#endif
 }
 
 // Indexing the workspace is reported as the job index <workspace root>

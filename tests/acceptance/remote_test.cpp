@@ -422,6 +422,7 @@ protected:
         RemoveAll(base);
         ws = Join(base, "ws");
         localCache = Join(base, "cache");
+        JOLT_SKIP_WITHOUT_SHARED_CACHE();
         cache = std::make_unique<TestCacheServer>(Join(base, "server"));
         cache->Start();
         ciToken = cache->Token(Role::ci);
@@ -1080,6 +1081,9 @@ TEST_F(RemoteTest, DIST001_S39_RemoteOnlyKeepsTheClientFromTakingClusterJobs) {
 // ENGINE-005-S30: a client that uses a jobserver takes no jobs from the
 // cluster, and takes no slot for them.
 TEST_F(RemoteTest, ENGINE005_S30_AClientThatUsesAJobserverTakesNoJobsFromTheCluster) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Linux only: make's FIFO jobserver (docs/windows-port.md, milestone 3)";
+#else
     const std::string gcc = clientGcc(Join(base, "ident"));
     if (gcc.empty()) GTEST_SKIP() << "no gcc on PATH";
     startScheduler();
@@ -1111,6 +1115,7 @@ TEST_F(RemoteTest, ENGINE005_S30_AClientThatUsesAJobserverTakesNoJobsFromTheClus
     });
     EXPECT_EQ(got, "++++++++");
     f->Close();
+#endif
 }
 
 // ---------------------------------------------------------------------------

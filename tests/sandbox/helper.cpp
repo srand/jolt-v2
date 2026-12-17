@@ -22,11 +22,15 @@
 #include <gopp/path/filepath.hpp>
 #include <gopp/runtime.hpp>
 #include <gopp/sync.hpp>
+#if !defined(_WIN32)
 #include <gopp/sys/unix.hpp>
+#endif
 #include <gopp/syscall.hpp>
 #include <gopp/time.hpp>
 
+#if !defined(_WIN32)
 #include <sys/syscall.h>  // SYS_io_uring_setup
+#endif
 
 #include <algorithm>
 #include <array>
@@ -317,6 +321,16 @@ int run(const std::vector<std::string>& a) {
         out(err ? "error: " + err.Error().str() + "\n" : std::string("ran\n"));
         return 0;
     }
+#if defined(_WIN32)
+    // The commands below run in a Linux sandbox only: Windows has no exec,
+    // io_uring, /proc or sched_getaffinity (docs/windows-port.md).
+    for (const char* only : {"exec-each", "uring-setup", "procs", "nproc"}) {
+        if (cmd == only) {
+            errOut(std::format("error: the helper command {} is Linux's\n", cmd));
+            return 2;
+        }
+    }
+#else
     if (cmd == "exec-each") {
         // exec-each <path>... -- <arg>...: runs each path in turn in this
         // process, with the args, as execvp tries each directory of PATH;
@@ -342,6 +356,7 @@ int run(const std::vector<std::string>& a) {
         out(!err ? std::string("ok\n") : err == gopp::unix::ENOSYS_ ? std::string("ENOSYS\n") : "error: " + why(err) + "\n");
         return 0;
     }
+#endif
     if (cmd == "lookup") {
         need(2);
         auto [addrs, err] = gopp::net::LookupHost(a[1]);
@@ -423,6 +438,7 @@ int run(const std::vector<std::string>& a) {
         out(std::format("{}\n{}\n", os::Getuid(), os::Getgid()));
         return 0;
     }
+#if !defined(_WIN32)
     if (cmd == "procs") {
         int n = 0;
         for (const auto& name : ReadDirNames("/proc")) {
@@ -437,6 +453,7 @@ int run(const std::vector<std::string>& a) {
         out(std::format("{}\n", set.Count()));
         return 0;
     }
+#endif
     if (cmd == "devices") {
         // As a shell's > opens them: with O_CREAT (SANDBOX-002).
         for (const char* dev : {"/dev/null", "/dev/zero"}) {
@@ -603,8 +620,7 @@ int run(const std::vector<std::string>& a) {
         // Leaves "sleep <seconds>" running, with this process's stdout and
         // stderr, and returns.
         need(2);
-        auto [self, lerr] = os::Readlink("/proc/self/exe");
-        if (lerr) return fail("/proc/self/exe", lerr);
+        const std::string self = HelperProgram();
         auto c = os::exec::Command(self, helperArg, "sleep", a[1]);
         c->Stdout = gopp::ptr<os::File>(&os::Stdout);
         c->Stderr = gopp::ptr<os::File>(&os::Stderr);
@@ -1303,9 +1319,13 @@ std::optional<int> HelperMain(int argc, char** argv) {
 }
 
 bool NixStoreReadOnly() {
+#if defined(_WIN32)
+    return false;  // no Nix on Windows
+#else
     using gopp::unix::Access;
     return !Access("/nix/var/nix/db", gopp::unix::R_OK_) && Access("/nix/var/nix/db", gopp::unix::W_OK_) &&
            !Exists("/nix/var/nix/daemon-socket/socket");
+#endif
 }
 
 std::optional<std::string> OnPath(const std::string& name) {
@@ -1324,7 +1344,14 @@ std::optional<std::string> OnPath(const std::string& name) {
     return std::nullopt;
 }
 
-std::string HelperProgram() { return Canonical("/proc/self/exe"); }
+std::string HelperProgram() {
+#if defined(_WIN32)
+    auto [self, err] = os::Executable();
+    return err ? std::string() : Canonical(self.str());
+#else
+    return Canonical("/proc/self/exe");
+#endif
+}
 
 std::vector<std::string> Helper(std::vector<std::string> command) {
     command.insert(command.begin(), {HelperProgram(), helperArg});
@@ -1542,6 +1569,14 @@ bool IsDir(std::string_view path) {
 bool IsRegular(std::string_view path) {
     auto [fi, err] = os::Stat(path);
     return !err && fi->Mode().IsRegular();
+}
+
+bool IsExecutable(const std::string& path) {
+#if defined(_WIN32)
+    return IsRegular(path);
+#else
+    return IsRegular(path) && !gopp::unix::Access(path, gopp::unix::X_OK_);
+#endif
 }
 
 bool IsSymlink(std::string_view path) {

@@ -253,6 +253,7 @@ protected:
                   .str();
         (void)gopp::os::RemoveAll(dir);
         (void)gopp::os::MkdirAll(dir, 0777);
+        JOLT_SKIP_WITHOUT_SHARED_CACHE();
         server = std::make_unique<jolt::testing::TestCacheServer>(gopp::filepath::Join(dir, "server").str());
         server->Start();
     }

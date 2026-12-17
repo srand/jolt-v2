@@ -286,6 +286,9 @@ bool Exists(std::string_view path);
 // Whether path is a directory or a regular file, following links.
 bool IsDir(std::string_view path);
 bool IsRegular(std::string_view path);
+// Whether this process may execute path (access(2) with X_OK); on Windows,
+// which has no execute permission, whether it is a regular file.
+bool IsExecutable(const std::string& path);
 // Whether path is a symbolic link (os.Lstat).
 bool IsSymlink(std::string_view path);
 // os.Readlink; "" if path isn't a link.

@@ -89,6 +89,7 @@ protected:
         std::string home(gopp::os::Getenv("HOME").view());
         base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "shared-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
         RemoveAll(base);
+        JOLT_SKIP_WITHOUT_SHARED_CACHE();
         server = std::make_unique<TestCacheServer>(Join(base, "server"));
         ci = Machine{Join(base, "ci", "ws"), Join(base, "ci", "cache"), ""};
         dev = Machine{Join(base, "dev", "ws"), Join(base, "dev", "cache"), ""};

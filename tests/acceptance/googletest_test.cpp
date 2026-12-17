@@ -844,6 +844,9 @@ TEST(Staging, TheProgramIsTheCachesFile) {
 // the disk took in time (a 460 MB program, twice per job). The job runs the
 // local cache's own file, shown read-only in its sandbox (ADR-0020).
 TEST_F(GoogletestTest, CXX008_ATestJobsProgramIsTheLocalCachesFileNotACopy) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Linux only: inode numbers (docs/windows-port.md)";
+#else
     write("lib/tests.cpp", testsSource() + stagingTest);
     write("tests/jolt.build", unittests8);
     auto r = run({"unittests:parallel=true"});
@@ -867,6 +870,7 @@ TEST_F(GoogletestTest, CXX008_ATestJobsProgramIsTheLocalCachesFileNotACopy) {
         if (!err && fi->Mode().IsRegular() && std::to_string(static_cast<const gopp::syscall::Stat_t*>(fi->Sys())->Ino) == m[1].str()) inCache = true;
     }
     EXPECT_TRUE(inCache) << log;
+#endif
 }
 
 // ---- ENGINE-009 rule 16: jolt inspect shows the jobs a job of kind list

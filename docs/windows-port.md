@@ -7,7 +7,10 @@ branch of this port. The client and workers run on Linux, macOS and Windows
 on Linux only. go++ (`third_party/go++`) runs on Windows since its own port
 (`third_party/go++/docs/windows-port.md`): runtime, syscall, os, os/exec,
 os/signal, net, crypto, net/http, x/grpc, x/protobuf, the codecs and x/term;
-not x/sys and x/pty, which are Linux's.
+not x/pty, which is Linux's, and of x/sys only the beginning of its windows
+package that this port added (go++ branch `jolt-windows-xsys`: LockFileEx,
+UnlockFileEx, GetDiskFreeSpaceEx, GlobalMemoryStatusEx,
+GetActiveProcessorCount).
 
 A missing go++ backend is a blocker in go++, never a platform shim in Jolt
 (vision). Where Jolt needs something on Windows that go++ doesn't have yet,
@@ -54,7 +57,14 @@ As in go++: platform code lives in files named for the platform.
   that differ: on Linux go++'s syscall functions themselves (`Stat_t`,
   `Stat`, `Lstat`, `Fstat`, `Flock`, `statfs`, `kill(pid, 0)`), so that
   Linux's code and cost stay as they were; on Windows what go++ offers
-  (`sys_windows.cpp`).
+  (`sys_windows.cpp`): `Flock` is LockFileEx over the whole file, as Go's
+  cmd/go locks files, `SpaceOf` GetDiskFreeSpaceEx.
+- The test program's Linux-only tests skip on Windows with the reason
+  (`#if defined(_WIN32)` `GTEST_SKIP()`); the test files of what is Linux's
+  alone (the seccomp filter, Nix, the shared cache's store, the index's
+  benchmark) aren't in the Windows test program. Tests of the shared
+  cache's server skip (`JOLT_SKIP_WITHOUT_SHARED_CACHE`), as do those that
+  need the sandbox (`sandbox::Unavailable()`).
 
 ## Milestones
 
@@ -112,24 +122,22 @@ start a process suspended and assign it to the job before it runs.
 The other Linux-only parts that milestone 2 settles, as they decide how a
 job runs and how the local cache is kept:
 
-- File locks (`files::Flock`): go++ has no `LockFileEx`; LockFileEx can't
-  lock a directory, which the cache's roots and staging directories are
-  locked as. Until then `Flock` fails with `ErrUnsupported`, which the
-  callers treat as a file system without locks (the local cache, the
-  machine-wide CPU slots of ENGINE-005, the device locks of SANDBOX-007,
-  the token file).
+- File locks (`files::Flock`): LockFileEx, which can't lock a directory,
+  which the local cache's staging directories are locked as (their
+  locks fail on Windows: who may remove a stage another process uses is
+  open), and whose locks are mandatory rather than advisory.
 - The local cache's owner-only ACL and read-only files (CACHE-001 rules 2
   and 16), the token file's ACL check (SEC-001 rule 10).
 - Block cloning on ReFS (`FSCTL_DUPLICATE_EXTENTS_TO_FILE`) for copies of
   dependency artifacts (ENGINE-004 rule 15).
-- Free disk space (`GetDiskFreeSpaceExW`), the machine's memory
-  (`GlobalMemoryStatusEx`) and its logical CPUs
-  (`GetActiveProcessorCount`): not in go++ yet; the local cache's default
-  limit is then 100 GiB, the memory check never holds jobs back, and the
-  CPU count is the process's affinity's.
-- File identities (the volume and file index) in `files::Stat_t`: go++'s
-  FileInfo keeps them to itself; stamps use the size and modification
-  time.
+- Done in milestone 1 with x/sys/windows: free disk space
+  (GetDiskFreeSpaceEx) for the caches' default limits, the machine's
+  memory (GlobalMemoryStatusEx) for ENGINE-005's memory check and its
+  logical CPUs of every processor group (GetActiveProcessorCount).
+- File identities in `files::Stat_t`: `Fstat` has the file index
+  (GetFileInformationByHandle); `Stat` and `Lstat` have none, as go++'s
+  FileInfo keeps it to itself; stamps use the size and modification time
+  (Windows has no change time).
 
 ### 3. The terminal, the worker and the client end to end
 

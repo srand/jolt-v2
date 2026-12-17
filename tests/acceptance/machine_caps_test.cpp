@@ -14,8 +14,12 @@
 #include <gopp/bufio.hpp>
 #include <gopp/os.hpp>
 #include <gopp/os/exec.hpp>
+#if !defined(_WIN32)
 #include <gopp/pty.hpp>
+#endif
+#if !defined(_WIN32)
 #include <gopp/sys/unix.hpp>
+#endif
 #include <gopp/syscall.hpp>
 
 #include <gtest/gtest.h>
@@ -140,6 +144,7 @@ config linux-amd64-gcc {
 
 // A pseudo-terminal: the job uses its slave as the device, the test its
 // master.
+#if !defined(_WIN32)
 struct Pty {
     gopp::ptr<gopp::os::File> master;
     std::string slave;
@@ -167,6 +172,7 @@ struct Pty {
         return s;
     }
 };
+#endif
 
 // When an interval job slept: its start and end, in nanoseconds.
 std::pair<long long, long long> interval(const std::string& p) {
@@ -181,6 +187,9 @@ std::pair<long long, long long> interval(const std::string& p) {
 // ---------------------------------------------------------------- SANDBOX-005
 
 TEST_F(MachineCapsTest, SANDBOX005_S01_AJobWithCapsKvmUsesDevKvm) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Linux only: devices and /dev/kvm (docs/windows-port.md)";
+#else
     if (gopp::unix::Access("/dev/kvm", gopp::unix::R_OK_ | gopp::unix::W_OK_)) GTEST_SKIP() << "the machine has no /dev/kvm the user can read and write";
     write("rules/vm.rules", rule("vm.test", "  use caps.kvm\n", job("kvm.txt", {"open", "/dev/kvm", "${out}/kvm.txt"})) +
                                 rule("plain", "", job("nokvm.txt", {"open", "/dev/kvm", "${out}/nokvm.txt"})));
@@ -190,6 +199,7 @@ TEST_F(MachineCapsTest, SANDBOX005_S01_AJobWithCapsKvmUsesDevKvm) {
     EXPECT_EQ(read(out("img.test", "kvm.txt")), "opened\n");
     // A job without the capability has no /dev/kvm.
     EXPECT_EQ(read(out("img.plain", "nokvm.txt")), "error: " + std::string(std::strerror(ENOENT)) + "\n");
+#endif
 }
 
 TEST_F(MachineCapsTest, SANDBOX005_S02_AMachineWithoutKvmCantRunTheJob) {
@@ -210,6 +220,9 @@ TEST_F(MachineCapsTest, SANDBOX005_S02_AMachineWithoutKvmCantRunTheJob) {
 // ---------------------------------------------------------------- SANDBOX-006
 
 TEST_F(MachineCapsTest, SANDBOX006_S01_AJobWithCapsDeviceUsesTheDeviceAndNoOther) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Linux only: devices and /dev/kvm (docs/windows-port.md)";
+#else
     Pty board1, board2;
     if (!board1.Ok() || !board2.Ok()) GTEST_SKIP() << "can't open pseudo-terminals";
     machine("machine { devices { board1 = \"" + board1.slave + "\" } }\n");
@@ -224,9 +237,13 @@ TEST_F(MachineCapsTest, SANDBOX006_S01_AJobWithCapsDeviceUsesTheDeviceAndNoOther
     EXPECT_EQ(read(out("fw.test", "dev.txt")), "opened\n");
     // ...and no other device: the other pseudo-terminal isn't there.
     EXPECT_EQ(read(out("fw.test", "other.txt")), "error: " + std::string(std::strerror(ENOENT)) + "\n");
+#endif
 }
 
 TEST_F(MachineCapsTest, SANDBOX006_S02_ADeviceIsUsedByOneJobAtATime) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Linux only: devices and /dev/kvm (docs/windows-port.md)";
+#else
     ASSERT_FALSE(gopp::syscall::Mkfifo(Join(base, "board1"), 0600));
     machine("machine {\n  cpus = 8\n  devices {\n    board1 = \"" + Join(base, "board1") + "\"\n  }\n}\n");
     write("rules/hil.rules", rule("hil.flash", "  use caps.device.board1\n",
@@ -241,9 +258,13 @@ TEST_F(MachineCapsTest, SANDBOX006_S02_ADeviceIsUsedByOneJobAtATime) {
     for (std::size_t k = 1; k < spans.size(); ++k) {
         EXPECT_LE(spans[k - 1].second, spans[k].first) << "two jobs that use board1 ran at the same time";
     }
+#endif
 }
 
 TEST_F(MachineCapsTest, SANDBOX006_S02_AJobWaitsForADeviceAnotherBuildHolds) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Linux only: devices and /dev/kvm (docs/windows-port.md)";
+#else
     // Another build or worker of the machine holds board1 for a while: the
     // job starts only once it is free.
     ASSERT_FALSE(gopp::syscall::Mkfifo(Join(base, "board1"), 0600));
@@ -270,6 +291,7 @@ TEST_F(MachineCapsTest, SANDBOX006_S02_AJobWaitsForADeviceAnotherBuildHolds) {
     holder->Wait();
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_GE(interval(out("fw.test", "a.txt")).first, released);
+#endif
 }
 
 TEST_F(MachineCapsTest, SANDBOX006_S03_ADeviceTheMachineDoesntDeclareCantBeUsed) {
@@ -299,6 +321,9 @@ TEST_F(MachineCapsTest, SANDBOX006_ADeviceWhosePathDoesntExistFailsTheJobNamingI
 }
 
 TEST_F(MachineCapsTest, SANDBOX006_TheDevicesPathIsntFingerprinted) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Linux only: devices and /dev/kvm (docs/windows-port.md)";
+#else
     Pty a, b;
     if (!a.Ok() || !b.Ok()) GTEST_SKIP() << "can't open pseudo-terminals";
     machine("machine { devices { board1 = \"" + a.slave + "\" } }\n");
@@ -309,6 +334,7 @@ TEST_F(MachineCapsTest, SANDBOX006_TheDevicesPathIsntFingerprinted) {
     auto r = run({"fw.test"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_EQ(WithoutClientWork(printed), "") << "found in the cache";
+#endif
 }
 
 TEST_F(MachineCapsTest, SANDBOX006_S05_TheMachineFileSetsTheMachinesCpuLimit) {

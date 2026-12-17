@@ -8,7 +8,9 @@
 
 #include <gopp/chan.hpp>
 #include <gopp/os.hpp>
+#if !defined(_WIN32)
 #include <gopp/pty.hpp>
+#endif
 #include <gopp/runtime.hpp>
 #include <gopp/sync.hpp>
 #include <gopp/syscall.hpp>
@@ -533,6 +535,7 @@ rule wide {
 namespace {
 
 // A FIFO holding tokens bytes '+', and a file that keeps it open.
+#if !defined(_WIN32)
 struct Fifo {
     std::string path;
     gopp::ptr<gopp::os::File> f;
@@ -563,6 +566,7 @@ struct Fifo {
         return static_cast<int>(got.size());
     }
 };
+#endif
 
 std::string slurp(const std::string& p) {
     return ReadFile(p);
@@ -632,6 +636,9 @@ protected:
 };
 
 TEST_F(JobserverTest, ENGINE005_S18_JobsTakeTheirSlotsFromAnExternalJobserver) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Linux only: make's FIFO jobserver (docs/windows-port.md, milestone 3)";
+#else
     if (LogicalCpus() < 5) GTEST_SKIP() << "needs a CPU limit above 4";
     Fifo fifo(Join(Dir(ws), "js"), 3);
     SessionOptions o = options(slowTasks());
@@ -641,9 +648,13 @@ TEST_F(JobserverTest, ENGINE005_S18_JobsTakeTheirSlotsFromAnExternalJobserver) {
     EXPECT_LE(peak, 4) << "3 tokens and jolt's implicit slot";
     EXPECT_GE(peak, 2) << "the build's jobs run in parallel up to the jobserver's slots";
     EXPECT_EQ(fifo.Tokens(), 3) << "the FIFO holds its 3 tokens again when the build ends";
+#endif
 }
 
 TEST_F(JobserverTest, ENGINE005_S19_ABuildStartedByMakeUsesMakesJobserver) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Linux only: make's FIFO jobserver (docs/windows-port.md, milestone 3)";
+#else
     if (LogicalCpus() < 3) GTEST_SKIP() << "needs a CPU limit above 2";
     Fifo fifo(Join(Dir(ws), "js"), 1);
     SessionOptions o = options(slowTasks());
@@ -653,6 +664,7 @@ TEST_F(JobserverTest, ENGINE005_S19_ABuildStartedByMakeUsesMakesJobserver) {
     EXPECT_LE(peak, 2);
     EXPECT_EQ(peak, 2) << "the token and the implicit slot";
     EXPECT_EQ(fifo.Tokens(), 1);
+#endif
 }
 
 TEST_F(JobserverTest, ENGINE005_AMakeflagsJobserverThatCantBeUsedIsIgnoredWithAWarning) {
@@ -671,6 +683,9 @@ TEST_F(JobserverTest, ENGINE005_AMakeflagsJobserverThatCantBeUsedIsIgnoredWithAW
 }
 
 TEST_F(JobserverTest, ENGINE005_S20_ACharacterDeviceServesAsTheJobserver) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Linux only: make's FIFO jobserver (docs/windows-port.md, milestone 3)";
+#else
     // A pseudo-terminal's slave is a character device; this test writes
     // what comes out of the master back into it, so that it behaves like a
     // FIFO holding 7 tokens, as the jobserver /dev/steve does.
@@ -707,9 +722,13 @@ TEST_F(JobserverTest, ENGINE005_S20_ACharacterDeviceServesAsTheJobserver) {
     EXPECT_GE(peak, 2);
     // The job reached the device in its sandbox, through MAKEFLAGS.
     EXPECT_EQ(seen(), "MAKEFLAGS=--jobserver-auth=fifo:" + dev + "\ntoken\n");
+#endif
 }
 
 TEST_F(JobserverTest, ENGINE005_S21_JobsPassTheJobserverToMakeInsideThem) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Linux only: make's FIFO jobserver (docs/windows-port.md, milestone 3)";
+#else
     Fifo fifo(Join(Dir(ws), "js"), 3);
     makeTask();
     SessionOptions o = options({"ext"});
@@ -728,9 +747,13 @@ TEST_F(JobserverTest, ENGINE005_S21_JobsPassTheJobserverToMakeInsideThem) {
     ASSERT_EQ(again.instances.size(), 1u);
     EXPECT_EQ(again.instances[0].fingerprints, with);
     EXPECT_EQ(seen(), "MAKEFLAGS=--jobserver-auth=fifo:" + fifo.path + "\ntoken\n") << "not run again";
+#endif
 }
 
 TEST_F(JobserverTest, ENGINE005_S22_MinusJOverridesTheJobserver) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Linux only: make's FIFO jobserver (docs/windows-port.md, milestone 3)";
+#else
     if (LogicalCpus() < 3) GTEST_SKIP() << "needs a CPU limit above 2";
     // No tokens: with the jobserver, one job at a time.
     Fifo fifo(Join(Dir(ws), "js"), 0);
@@ -744,9 +767,13 @@ TEST_F(JobserverTest, ENGINE005_S22_MinusJOverridesTheJobserver) {
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     EXPECT_EQ(peak, 2) << "-j 2, not the jobserver's single slot";
     EXPECT_EQ(seen(), "MAKEFLAGS=\n") << "jobs get no MAKEFLAGS jobserver";
+#endif
 }
 
 TEST_F(JobserverTest, ENGINE005_S23_AJobserverPathThatIsntAFifoOrCharacterDeviceIsAnError) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Linux only: make's FIFO jobserver (docs/windows-port.md, milestone 3)";
+#else
     write("app/jolt.build", "task app {\n  use rule.plain\n}\n");
     SessionOptions o = options({"app"});
     o.jobserver = "/etc/hosts";
@@ -754,6 +781,7 @@ TEST_F(JobserverTest, ENGINE005_S23_AJobserverPathThatIsntAFifoOrCharacterDevice
     EXPECT_EQ(r.exit_code, 2);
     EXPECT_NE(errors(r).find("--jobserver"), std::string::npos) << errors(r);
     EXPECT_NE(errors(r).find("\"/etc/hosts\""), std::string::npos) << errors(r);
+#endif
 }
 
 TEST_F(JobserverTest, ENGINE005_S25_ABuildConfiguredWithAnotherLimitWarnsAndUsesTheRecordedOne) {

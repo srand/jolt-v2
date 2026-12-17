@@ -41,6 +41,7 @@ protected:
                    .str();
         os::RemoveAll(base);
         ws = filepath::Join(base, "ws").str();
+        JOLT_SKIP_WITHOUT_SHARED_CACHE();
         server = std::make_unique<TestCacheServer>(filepath::Join(base, "server").str());
         server->Start();
         index = std::make_unique<jolt::ident::WorkspaceIndex>(ws, filepath::Join(base, "index").str());

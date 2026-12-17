@@ -226,6 +226,7 @@ protected:
         RemoveAll(base);
         ws = Join(base, "ws");
         MkdirAll(ws);
+        JOLT_SKIP_WITHOUT_SHARED_CACHE();
         cache = std::make_unique<TestCacheServer>(Join(base, "server"));
         cache->Start();
         ciToken = cache->Token(Role::ci);
@@ -1844,6 +1845,9 @@ TEST_F(CapsClusterTest, SANDBOX010_S08_ARemoteBuildPlacesTheJobOnAWorkerThatOffe
 }
 
 TEST_F(CapsClusterTest, SANDBOX006_S04_ARemoteBuildPlacesTheJobOnTheWorkerThatHasTheDevice) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Linux only: devices (docs/windows-port.md)";
+#else
     MkdirAll(Join(base, "w1"));
     ASSERT_FALSE(gopp::syscall::Mkfifo(Join(base, "w1", "ttyUSB0"), 0600));
     startWorker("w2");
@@ -1858,6 +1862,7 @@ TEST_F(CapsClusterTest, SANDBOX006_S04_ARemoteBuildPlacesTheJobOnTheWorkerThatHa
     // It opened w1's device (a FIFO, opened without waiting for a reader).
     EXPECT_EQ(readFile(Join(ws, ".jolt/out/linux-amd64-gcc/fw.test/out/flash.txt")), "opened\n");
     ranOnW1("fw.test@linux-amd64-gcc job flash.txt");
+#endif
 }
 
 TEST_F(CapsClusterTest, SANDBOX007_S05_ARemoteBuildPlacesTheJobOnAWorkerThatHasTheSecret) {

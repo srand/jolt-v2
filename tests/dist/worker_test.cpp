@@ -35,7 +35,9 @@
 #include <gopp/os.hpp>
 #include <gopp/path/filepath.hpp>
 #include <gopp/sync.hpp>
+#if !defined(_WIN32)
 #include <gopp/sys/unix.hpp>
+#endif
 #include <gopp/time.hpp>
 
 #include <gtest/gtest.h>
@@ -318,6 +320,7 @@ protected:
         mkdirAll(base);
         ws = filepath::Join(base, "ws").str();
         jolt::testing::HelperOnPath();
+        JOLT_SKIP_WITHOUT_SHARED_CACHE();
         cache = std::make_unique<jolt::testing::TestCacheServer>(filepath::Join(base, "cache").str());
         cache->Start();
         workerToken = cache->Token(Role::worker);
@@ -1511,6 +1514,9 @@ TEST_F(WorkerTest, DIST002_AWorkerRegistersWithTheNamesOfItsCapabilities) {
 // When /dev/kvm appears or becomes unusable while the worker runs, it
 // registers again, on the same call, with the new list (DIST-002 rule 13).
 TEST_F(WorkerTest, DIST002_AWorkerRegistersAgainWhenKvmAppearsOrDisappears) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Linux only: /dev/kvm (docs/windows-port.md)";
+#else
     startScheduler();
     jolt::cli::WorkerCliOptions o;
     o.path = "";
@@ -1533,6 +1539,7 @@ TEST_F(WorkerTest, DIST002_AWorkerRegistersAgainWhenKvmAppearsOrDisappears) {
     // Registered again on the same call, not reconnected.
     EXPECT_EQ(w->log->count("registered with the scheduler"), 1u) << w->log->str();
     EXPECT_FALSE(w->log->has("lost the connection")) << w->log->str();
+#endif
 }
 
 // A secrets directory others can read stops the worker before it

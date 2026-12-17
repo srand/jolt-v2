@@ -5,19 +5,20 @@
 //
 // - Flock: advisory locks on open files, which the local cache, the
 //   machine-wide CPU slots (ENGINE-005), the device locks (SANDBOX-007) and
-//   the token file (SEC-001) take. go++ has no file locks for Windows yet
-//   (LockFileEx, which Go's internal/syscall/windows has), and LockFileEx
-//   can't lock a directory, which the cache's roots and stages are locked
-//   as: until both are settled Flock fails there with ErrUnsupported, which
-//   the callers treat as a file system without locks.
+//   the token file (SEC-001) take. On Windows LockFileEx over the whole
+//   file (x/sys/windows), as Go's cmd/go locks files there: the lock is the
+//   handle's, as flock(2)'s is the open file's, but mandatory, and a
+//   directory can't be locked, which the cache's stages are locked as
+//   (docs/windows-port.md).
 // - Stat, Lstat, Fstat and Stat_t: a file's type, size, identity and times without
 //   allocating a FileInfo. On Windows from os::Stat and os::Lstat, with
-//   the type bits of S_IFMT_, the modification time as Mtim and Ctim, and
-//   no file identity (Ino is 0): go++'s FileInfo keeps the volume and file
-//   index to itself (os::SameFile).
+//   the type bits of S_IFMT_ and the modification time as Mtim and Ctim;
+//   the file's index on its volume as Ino from Fstat alone
+//   (GetFileInformationByHandle), 0 from Stat and Lstat: go++'s FileInfo
+//   keeps it to itself (os::SameFile).
 // - Space: the size of the file system that holds a path and the bytes
-//   free on it for this user, from statfs(2). On Windows nothing yet: go++
-//   has no GetDiskFreeSpaceExW.
+//   free on it for this user, from statfs(2); on Windows from
+//   GetDiskFreeSpaceEx.
 // - ProcessAlive: whether a process of that id exists, as kill(pid, 0)
 //   tells; on Windows whether os::FindProcess can open it.
 #pragma once
@@ -25,6 +26,9 @@
 #include <gopp/errors.hpp>
 #include <gopp/os.hpp>
 #include <gopp/syscall.hpp>
+#if defined(_WIN32)
+#include <gopp/sys/windows.hpp>
+#endif
 
 #include <cstdint>
 #include <optional>
@@ -69,8 +73,9 @@ struct Space {
 
 inline std::optional<Space> SpaceOf(const std::string& path) {
 #if defined(_WIN32)
-    (void)path;
-    return std::nullopt;
+    Space s;
+    if (gopp::windows::GetDiskFreeSpaceEx(path, &s.avail, &s.total, nullptr)) return std::nullopt;
+    return s;
 #else
     gopp::syscall::Statfs_t st;
     if (gopp::syscall::Statfs(path, &st)) return std::nullopt;
@@ -99,9 +104,18 @@ inline bool ProcessAlive(long pid) {
 // and another holds it.
 inline gopp::error Flock(gopp::os::File& f, int how) {
 #if defined(_WIN32)
-    (void)f;
-    (void)how;
-    return gopp::errors::ErrUnsupported;
+    namespace windows = gopp::windows;
+    const auto h = static_cast<windows::Handle>(f.Fd());
+    constexpr gopp::uint32 all = ~gopp::uint32(0);
+    windows::Overlapped ol;
+    // flock(2) converts a lock the file holds; LockFileEx adds one.
+    const gopp::error uerr = windows::UnlockFileEx(h, 0, all, all, &ol);
+    // A file that holds no lock: ERROR_NOT_LOCKED_ (wine: ERROR_LOCK_VIOLATION_).
+    if (how & LOCK_UN) return uerr == windows::ERROR_NOT_LOCKED_ || uerr == windows::ERROR_LOCK_VIOLATION_ ? nullptr : uerr;
+    gopp::uint32 flags = (how & LOCK_EX) ? windows::LOCKFILE_EXCLUSIVE_LOCK_ : 0;
+    if (how & LOCK_NB) flags |= windows::LOCKFILE_FAIL_IMMEDIATELY_;
+    auto err = windows::LockFileEx(h, flags, 0, all, all, &ol);
+    return err == windows::ERROR_LOCK_VIOLATION_ ? gopp::syscall::EWOULDBLOCK_ : err;
 #else
     return gopp::syscall::Flock(static_cast<int>(f.Fd()), how);
 #endif

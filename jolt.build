@@ -40,14 +40,15 @@ task jolt.proto {
 # On Windows (docs/windows-port.md) without Linux's sources: the sandbox's
 # (linux.cpp, seccomp.cpp, record.cpp) and the files named *_linux.cpp,
 # whose counterparts are named *_windows.cpp, which Linux's builds compile
-# to nothing; and without x/sys and x/pty, which go++ has only for Linux.
+# to nothing; with x/sys's windows package and without x/pty, which go++ has
+# only for Linux.
 task jolt.lib {
   use rule.cxx.library
   use preset.jolt.cxx
 
   switch config.os {
     case "windows" {
-      requires    = [gopp, gopp.cmd, gopp.term, gopp.zstd, gopp.lz4, gopp.xz, gopp.bzip2, blake3, jolt.proto]
+      requires    = [gopp, gopp.cmd, gopp.sys, gopp.term, gopp.zstd, gopp.lz4, gopp.xz, gopp.bzip2, blake3, jolt.proto]
       cxx.sources = [for f in glob("src/*/*.cpp") if !(f.name in ["linux.cpp", "seccomp.cpp", "record.cpp"] || ends_with(f.name, "_linux.cpp")): f]
     }
     default {
@@ -93,8 +94,23 @@ task jolt.tests {
   use rule.cxx.executable
   use preset.jolt.program
   use rule.gopp_only.check { use preset.jolt.gopp_only }
-  requires    = [jolt.lib, syslib.googletest, syslib.mimalloc]
-  cxx.sources = ["tests/main.cpp"] + glob("tests/*/*.cpp")
+  # On Windows (docs/windows-port.md) without mimalloc, and with Linux's
+  # 8 MiB main-thread stack, where the tests run (MinGW's is 2 MiB).
+  switch config.os {
+    case "windows" {
+      requires    = [jolt.lib, syslib.googletest]
+      cxx.ldflags = ["-static", "-Wl,--stack,8388608"]
+      # Without the tests of what is Linux's alone: the seccomp filter, the
+      # index's benchmark, the shared cache's server and store, the
+      # scheduler (which run only on Linux) and Nix (DIST-005: no Windows
+      # client has a Nix environment).
+      cxx.sources = ["tests/main.cpp"] + [for f in glob("tests/*/*.cpp") if !("${f}" in ["tests/sandbox/abi32_test.cpp", "tests/ident/index_bench_test.cpp", "tests/cache/shared_store_test.cpp", "tests/cache/server_test.cpp", "tests/dist/server_test.cpp", "tests/ident/nix_test.cpp", "tests/acceptance/nix_shell_test.cpp"]): f]
+    }
+    default {
+      requires    = [jolt.lib, syslib.googletest, syslib.mimalloc]
+      cxx.sources = ["tests/main.cpp"] + glob("tests/*/*.cpp")
+    }
+  }
   # tests/acceptance/inspect_test.cpp embeds the schema of jolt inspect
   # --json with #embed (ENGINE-009).
   cxx.headers  = glob("tests/*/*.hpp") + ["requirements/contracts/inspect.schema.json"]

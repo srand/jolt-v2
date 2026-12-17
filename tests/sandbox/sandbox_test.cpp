@@ -2,7 +2,9 @@
 #include "sandbox/sandbox.hpp"
 
 #include "sandbox/helper.hpp"
+#if !defined(_WIN32)
 #include "sandbox/seccomp.hpp"
+#endif
 #include "sandbox/netserver.hpp"
 
 #include <gopp/os.hpp>
@@ -696,8 +698,12 @@ TEST(SANDBOX001, ViolationsAreNamedWithTheirAccess) {
 }
 
 TEST(SANDBOX001, TheReportKeepsEachPathAsItIs) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Linux only: the seccomp listener's report (docs/windows-port.md)";
+#else
     std::vector<Violation> v = {{"read", "/a\tb\nc\\d"}, {"lookup", "example.com"}};
     std::string report;
     for (const auto& x : v) report += jolt::sandbox::seccomp::Encode(x);
     EXPECT_EQ(jolt::sandbox::seccomp::Decode(report), v);
+#endif
 }

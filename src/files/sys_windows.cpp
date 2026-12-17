@@ -36,7 +36,12 @@ gopp::error Stat(std::string_view path, Stat_t* st) {
 gopp::error Fstat(gopp::os::File& f, Stat_t* st) {
     auto [fi, err] = f.Stat();
     if (err) return err;
-    return fill(fi, st);
+    if (auto ferr = fill(fi, st)) return ferr;
+    // The file's index on its volume, as Go's os.SameFile compares it.
+    gopp::syscall::ByHandleFileInformation d;
+    if (gopp::syscall::GetFileInformationByHandle(f.Fd(), &d)) return nullptr;
+    st->Ino = (static_cast<gopp::uint64>(d.FileIndexHigh) << 32) | d.FileIndexLow;
+    return nullptr;
 }
 
 gopp::error Lstat(std::string_view path, Stat_t* st) {

@@ -10,10 +10,14 @@
 #include <gopp/os.hpp>
 #include <gopp/os/exec.hpp>
 #include <gopp/path/filepath.hpp>
+#if !defined(_WIN32)
 #include <gopp/pty.hpp>
+#endif
 #include <gopp/runtime.hpp>
 #include <gopp/sync.hpp>
+#if !defined(_WIN32)
 #include <gopp/sys/unix.hpp>
+#endif
 #include <gopp/syscall.hpp>
 #include <gopp/term.hpp>
 #include <gopp/time.hpp>
@@ -27,7 +31,9 @@
 using namespace jolt::engine;
 namespace os = gopp::os;
 namespace filepath = gopp::filepath;
+#if !defined(_WIN32)
 namespace unix = gopp::unix;
+#endif
 
 namespace {
 
@@ -308,6 +314,7 @@ namespace {
 // A FIFO in dir holding tokens bytes '+', and a descriptor that keeps it
 // open, to count them later.
 // Its descriptor is non-blocking: reads and writes never wait.
+#if !defined(_WIN32)
 struct Fifo {
     std::string path;
     int fd = -1;
@@ -330,10 +337,11 @@ struct Fifo {
         return static_cast<int>(got.size());
     }
 };
+#endif
 
 // Runs jobs on fibers, each taking n CPUs of slots and the jobserver for
 // hold; returns the most jobs running at once.
-int maxRunning(CpuSlots& slots, Jobserver& js, int jobs, int n, std::chrono::milliseconds hold) {
+[[maybe_unused]] int maxRunning(CpuSlots& slots, Jobserver& js, int jobs, int n, std::chrono::milliseconds hold) {
     std::atomic<int> running{0}, peak{0};
     gopp::sync::WaitGroup ts;
     for (int k = 0; k < jobs; ++k) {
@@ -348,7 +356,7 @@ int maxRunning(CpuSlots& slots, Jobserver& js, int jobs, int n, std::chrono::mil
     return peak;
 }
 
-std::unique_ptr<Jobserver> openJobserver(const std::string& p) {
+[[maybe_unused]] std::unique_ptr<Jobserver> openJobserver(const std::string& p) {
     auto js = Jobserver::Open(p);
     if (auto* e = std::get_if<std::string>(&js)) {
         ADD_FAILURE() << *e;
@@ -360,6 +368,9 @@ std::unique_ptr<Jobserver> openJobserver(const std::string& p) {
 }  // namespace
 
 TEST_F(CpusTest, ENGINE005_S18_JobsTakeTheirSlotsFromAnExternalJobserver) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Linux only: make's FIFO jobserver (docs/windows-port.md, milestone 3)";
+#else
     Fifo fifo(sub("fifo"), 3);
     auto js = openJobserver(fifo.path);
     ASSERT_TRUE(js);
@@ -368,9 +379,13 @@ TEST_F(CpusTest, ENGINE005_S18_JobsTakeTheirSlotsFromAnExternalJobserver) {
     EXPECT_LE(peak, 4) << "3 tokens and the implicit slot";
     EXPECT_GE(peak, 2);
     EXPECT_EQ(fifo.Tokens(), 3) << "every token is given back";
+#endif
 }
 
 TEST_F(CpusTest, ENGINE005_AJobThatCantGetItsSlotsRunsAloneOnThoseItHolds) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Linux only: make's FIFO jobserver (docs/windows-port.md, milestone 3)";
+#else
     Fifo fifo(sub("fifo"), 1);
     auto js = openJobserver(fifo.path);
     ASSERT_TRUE(js);
@@ -396,18 +411,26 @@ TEST_F(CpusTest, ENGINE005_AJobThatCantGetItsSlotsRunsAloneOnThoseItHolds) {
     wide.Wait();
     EXPECT_TRUE(wideStarted);
     EXPECT_EQ(fifo.Tokens(), 1);
+#endif
 }
 
 TEST_F(CpusTest, ENGINE005_TheMachinesCpuLimitStillAppliesWithAJobserver) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Linux only: make's FIFO jobserver (docs/windows-port.md, milestone 3)";
+#else
     Fifo fifo(sub("fifo"), 7);
     auto js = openJobserver(fifo.path);
     ASSERT_TRUE(js);
     CpuSlots slots(sub("slots"), 2);
     EXPECT_LE(maxRunning(slots, *js, 8, 1, std::chrono::milliseconds(40)), 2);
     EXPECT_EQ(fifo.Tokens(), 7);
+#endif
 }
 
 TEST_F(CpusTest, ENGINE005_S20_ACharacterDeviceServesAsTheJobserver) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Linux only: make's FIFO jobserver (docs/windows-port.md, milestone 3)";
+#else
     // A pseudo-terminal's slave is a character device; what is written to
     // it comes out of the master, which this test writes back into it, so
     // that it behaves like a FIFO, as /dev/steve does.
@@ -447,6 +470,7 @@ TEST_F(CpusTest, ENGINE005_S20_ACharacterDeviceServesAsTheJobserver) {
     gopp::syscall::Close(fd);
     slave->Close();
     master->Close();
+#endif
 }
 
 TEST(ENGINE005, MakeflagsNamesTheJobserver) {
@@ -471,6 +495,9 @@ TEST(ENGINE005, MakeflagsNamesTheJobserver) {
 }
 
 TEST_F(CpusTest, ENGINE005_S23_OnlyAFifoOrCharacterDeviceIsAJobserver) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Linux only: make's FIFO jobserver (docs/windows-port.md, milestone 3)";
+#else
     auto why = NotAJobserver("/etc/hosts");
     ASSERT_TRUE(why);
     EXPECT_NE(why->find("\"/etc/hosts\""), std::string::npos) << *why;
@@ -481,6 +508,7 @@ TEST_F(CpusTest, ENGINE005_S23_OnlyAFifoOrCharacterDeviceIsAJobserver) {
     Fifo fifo(sub("fifo"), 0);
     EXPECT_FALSE(NotAJobserver(fifo.path));
     EXPECT_TRUE(std::holds_alternative<std::string>(Jobserver::Open("/etc/hosts")));
+#endif
 }
 
 // The fixed place and the agreed limit (ENGINE-005).
@@ -542,6 +570,9 @@ TEST_F(CpusTest, ENGINE005_TheRecordedLimitIsReplacedWhenNoJobHoldsACpu) {
 }
 
 TEST_F(CpusTest, ENGINE005_S26_TheCpuAffinityDoesntChangeTheMachinesLimit) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Linux only: CPU affinity (docs/windows-port.md, milestone 2)";
+#else
     if (LogicalCpus() < 2) GTEST_SKIP() << "needs two CPUs";
     int machine = LogicalCpus();  // without a narrower affinity
     unix::CPUSet was, one;
@@ -566,6 +597,7 @@ TEST_F(CpusTest, ENGINE005_S26_TheCpuAffinityDoesntChangeTheMachinesLimit) {
     EXPECT_EQ(limit, machine) << "the same limit as a process without an affinity";
     // Its jobs are pinned to CPUs it may run on.
     EXPECT_EQ(pinned, (std::vector<int>{first, first}));
+#endif
 }
 
 // The jobs of a process that wait for CPUs don't each poll the slots: one

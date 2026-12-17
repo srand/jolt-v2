@@ -98,6 +98,7 @@ protected:
                    .str();
         os::RemoveAll(base);
         mkdirAll(base);
+        JOLT_SKIP_WITHOUT_SHARED_CACHE();
         server = std::make_unique<jolt::testing::TestCacheServer>(filepath::Join(base, "server").str());
         server->Start();
     }

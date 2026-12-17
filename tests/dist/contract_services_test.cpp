@@ -875,6 +875,7 @@ TEST(ContractDIST003, HeldInRegistrationsAndHeartbeatsIsWhatPlacementCounts) {
 // in RegisterWorker.held when it registers again.
 TEST(ContractDIST003, TheWorkerReportsATreeItStagedInAHeartbeatAndInItsNextRegistration) {
     TestDir dir;
+    JOLT_SKIP_WITHOUT_SHARED_CACHE();
     jolt::testing::TestCacheServer cache(filepath::Join(dir.path, "cache").str());
     cache.Start();
     // The job's input tree, pushed to the workspace object store as a client

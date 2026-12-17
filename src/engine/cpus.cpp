@@ -9,7 +9,9 @@
 #include <gopp/os/signal.hpp>
 #include <gopp/path/filepath.hpp>
 #include <gopp/runtime.hpp>
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#include <gopp/sys/windows.hpp>
+#else
 #include <gopp/sys/unix.hpp>
 #endif
 #include <gopp/syscall.hpp>
@@ -54,9 +56,8 @@ namespace {
 
 int LogicalCpus() {
 #if defined(_WIN32)
-    // The CPUs of the process's affinity: go++ has no call yet for the
-    // machine's (GetActiveProcessorCount); docs/windows-port.md.
-    int n = gopp::runtime::NumCPU();
+    // The machine's, of every processor group (ENGINE-005).
+    const auto n = static_cast<int>(gopp::windows::GetActiveProcessorCount(gopp::windows::ALL_PROCESSOR_GROUPS_));
     return n > 0 ? n : 1;
 #else
     // The machine's, not the process's CPU affinity's (ENGINE-005): the
@@ -402,9 +403,10 @@ int CpuSlots::Limit() const { return readLimit(dir_).value_or(configured_); }
 
 bool EnoughMemory() {
 #if defined(_WIN32)
-    // go++ has no call yet for the machine's memory (GlobalMemoryStatusEx):
-    // never too little; docs/windows-port.md.
-    return true;
+    // As on Linux: the memory available is a tenth of the machine's at least.
+    gopp::windows::MemoryStatusEx m;
+    if (gopp::windows::GlobalMemoryStatusEx(&m) || m.TotalPhys == 0) return true;
+    return m.AvailPhys * 10 >= m.TotalPhys;
 #else
     auto [data, err] = os::ReadFile("/proc/meminfo");
     auto w = words(err ? std::string_view() : gopp::asStringView(data));

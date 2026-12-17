@@ -323,7 +323,7 @@ TEST_F(ArchiveTest, FILES002_S03_AZipKeepsLinksAndEmptyDirectoriesWithFixedTimes
         EXPECT_EQ(f->Extra.size(), 0u) << f->Name.view();
         EXPECT_EQ(f->ExternalAttrs >> 16 >> 12, f->Name.view().ends_with("/") ? 004u : f->Name.view() == "bin/sh" ? 012u : 010u) << f->Name.view();
     }
-    EXPECT_EQ(names, (std::vector<std::string>{"bin/", "bin/busybox", "bin/sh", "tmp/"}));
+    ASSERT_EQ(names, (std::vector<std::string>{"bin/", "bin/busybox", "bin/sh", "tmp/"}));
     const auto& sh = zr->File[2];
     EXPECT_EQ((sh->ExternalAttrs >> 16) & 07777, 0777u);
     EXPECT_EQ(sh->Method, gopp::zip::Store);

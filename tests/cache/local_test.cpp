@@ -439,6 +439,9 @@ TEST_F(LocalCacheTest, CACHE001_S06_AMatchedIncludeRecordIsUsed) {
 // which writes the file; and so does a match after another process changed
 // the file, which this process then reads again.
 TEST_F(LocalCacheTest, CACHE001_MatchingTheFirstIncludeRecordOnlyMarksItUsed) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Linux only: inode numbers and change times (docs/windows-port.md)";
+#else
     auto c = open();
     const auto a = bigRecord(10, 'a'), b = bigRecord(10, 'b');
     c->AddIncludeRecord(fp('b'), a);
@@ -464,6 +467,7 @@ TEST_F(LocalCacheTest, CACHE001_MatchingTheFirstIncludeRecordOnlyMarksItUsed) {
     open()->MatchedIncludeRecord(fp('b'), b);
     c->MatchedIncludeRecord(fp('b'), a);
     EXPECT_EQ(open()->IncludeRecords(fp('b')), (std::vector<LocalCache::IncludeRecord>{a, b}));
+#endif
 }
 
 TEST_F(LocalCacheTest, S08_CorruptArtifactIsRemoved) {
@@ -909,11 +913,13 @@ struct Ino {
     bool operator==(const Ino&) const = default;
 };
 
+#if !defined(_WIN32)
 Ino inoOf(const std::string& p) {
     gopp::syscall::Stat_t st;
     if (gopp::syscall::Stat(p, &st)) return {};
     return {static_cast<std::uint64_t>(st.Dev), static_cast<std::uint64_t>(st.Ino)};
 }
+#endif
 
 }  // namespace
 
@@ -942,6 +948,9 @@ TEST_F(LocalCacheTest, CACHE001_AStoredFileHasNoWritePermissionAndKeepsItsExecut
 // change times that linking and unlinking give the cache's file are
 // recorded, so that neither makes the next read hash it again.
 TEST_F(LocalCacheTest, ENGINE004_AFilePlacedInJoltOutIsAHardLinkWhoseChangeTimeIsRecorded) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Linux only: inode numbers and change times (docs/windows-port.md)";
+#else
     auto c = open();
     write("tool", "#!/bin/sh\n");
     ASSERT_FALSE(gopp::os::Chmod(join(out, "tool"), 0755));
@@ -972,6 +981,7 @@ TEST_F(LocalCacheTest, ENGINE004_AFilePlacedInJoltOutIsAHardLinkWhoseChangeTimeI
     ASSERT_FALSE(again->Check(fp('f')));
     EXPECT_EQ(c->BytesHashed(), 0u);
     EXPECT_EQ(again->BytesHashed(), 0u);
+#endif
 }
 
 // Many files of one artifact, placed and removed as a build's .jolt/out is
@@ -1110,6 +1120,9 @@ TEST_F(LocalCacheTest, ENGINE004_AWriteToAPlacedHardLinkIsFoundCorrupt) {
 // Where the cache's file system isn't the destination's, a copy, which
 // keeps the executable flag.
 TEST_F(LocalCacheTest, ENGINE004_AFilePlacedOnAnotherFileSystemIsACopy) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Linux only: inode numbers and change times (docs/windows-port.md)";
+#else
     auto c = open();
     write("tool", "#!/bin/sh\n");
     ASSERT_FALSE(gopp::os::Chmod(join(out, "tool"), 0755));
@@ -1130,6 +1143,7 @@ TEST_F(LocalCacheTest, ENGINE004_AFilePlacedOnAnotherFileSystemIsACopy) {
     EXPECT_EQ(read(join(other, "tool")), "#!/bin/sh\n");
     EXPECT_EQ(permOf(join(other, "tool")), 0755u);
     removeAll(other);
+#endif
 }
 
 // ---- symbolic links (CACHE-004)
