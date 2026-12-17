@@ -194,7 +194,9 @@ TEST_F(StderrTest, ENGINE006_S38_AJobsStdoutAndStderrAreShownInTheOrderTheyArriv
     ASSERT_EQ(cli("s", s.out, s.out, true), 0) << s.all();
     const std::string shown = s.all();
     const std::size_t line = shown.find("succeeded s@linux-amd64-gcc job x (");
-    const std::size_t one = shown.find("one\n", line), two = shown.find("\x1b[31mtwo\x1b[0m\n", line), three = shown.find("three\n", line);
+    // stdout in grey, stderr in red (ENGINE-006 rule 28).
+    const std::size_t one = shown.find("\x1b[90mone\x1b[0m\n", line), two = shown.find("\x1b[31mtwo\x1b[0m\n", line),
+                      three = shown.find("\x1b[90mthree\x1b[0m\n", line);
     ASSERT_NE(line, std::string::npos) << shown;
     ASSERT_NE(one, std::string::npos) << shown;
     ASSERT_NE(two, std::string::npos) << shown;
@@ -252,9 +254,11 @@ TEST_F(StderrTest, ENGINE006_S47_MuteHidesASucceededJobsOutputAndTheWindowThroug
         EXPECT_EQ(shown.find(window), std::string::npos) << shown;
     }
     {
+        // The window is disabled for now (ENGINE-006 rule 29): none on a
+        // terminal either.
         Streams s;
         ASSERT_EQ(cli("s", s.out, s.out, true), 0) << s.all();
-        EXPECT_NE(s.all().find(window), std::string::npos) << s.all();
+        EXPECT_EQ(s.all().find(window), std::string::npos) << s.all();
     }
     {
         // Not a terminal: no window.

@@ -35,6 +35,9 @@ struct BuildOptions {
     // stderr is a terminal and NO_COLOR isn't set to a value: a job's
     // stderr is printed in red (ENGINE-006 rule 28).
     bool red_stderr = false;
+    // stdout is a terminal and NO_COLOR isn't set to a value: a job's
+    // stdout is printed in grey (ENGINE-006 rule 28).
+    bool grey_stdout = false;
     std::size_t columns = 80;           // the terminal's width
     // The terminal's width now, asked before each frame, as it may be
     // resized; 0 or unset for columns.

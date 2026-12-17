@@ -34,8 +34,10 @@ class Live {
 public:
     // out is a terminal if terminal; width gives its width in columns, 0 if
     // unknown (80 then). err is the client's stderr; red: a job's stderr
-    // is written in red on it (Red).
-    Live(gopp::io::Writer& out, bool terminal, std::function<std::size_t()> width, gopp::io::Writer& err, bool red);
+    // is written in red on it (Red); grey: a job's stdout is written in
+    // grey on out (Grey).
+    Live(gopp::io::Writer& out, bool terminal, std::function<std::size_t()> width, gopp::io::Writer& err, bool red,
+         bool grey = false);
     // A job's stderr on out too, not in red.
     Live(gopp::io::Writer& out, bool terminal, std::function<std::size_t()> width) : Live(out, terminal, std::move(width), out, false) {}
     ~Live();
@@ -65,6 +67,7 @@ private:
     std::function<std::size_t()> width_;
     gopp::io::Writer& err_;
     const bool red_;
+    const bool grey_;
     gopp::sync::Mutex mu_;
     std::vector<std::string> lines_;  // the region's, as given
     std::vector<std::string> shown_;  // the region's, as drawn
@@ -76,5 +79,8 @@ private:
 // "\x1b[31m" and ends, before its newline, with "\x1b[0m"; the last too
 // if it has no newline. Empty if text is.
 std::string Red(std::string_view text);
+// text in grey, "\x1b[90m" in place of Red's "\x1b[31m" (ENGINE-006 rule
+// 28): a job's stdout.
+std::string Grey(std::string_view text);
 
 }  // namespace jolt::cli

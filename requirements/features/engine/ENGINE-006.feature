@@ -268,7 +268,7 @@ Feature: Show build progress and the output of jobs, and keep their logs
   Scenario: A job's stdout and stderr are shown in the order they arrived, without the red in the logs
     Given a job of "ws" whose command writes "one" to stdout, then after 100 ms "two" to stderr, then after 100 ms "three" to stdout
     When the user runs "jolt build" in "ws" in a terminal whose stdout and stderr are the same
-    Then the terminal shows "one", "two" in red and "three", in that order, after the job's line
+    Then the terminal shows "one" in grey, "two" in red and "three" in grey, in that order, after the job's line
     And the job's log file holds "one", "two" and "three" in that order without escape codes
 
   @ENGINE-006-S39
@@ -354,3 +354,11 @@ Feature: Show build progress and the output of jobs, and keep their logs
     When the user runs "jolt build -j 4" in "ws" with stdout redirected to a file
     Then the file has the line "running lib@linux-amd64-gcc job b (1 min 0 s)"
     And no line that starts with "running lib@linux-amd64-gcc job a"
+
+  @ENGINE-006-S51
+  Scenario: A command's stdout is printed in grey on the client's stdout when that is a terminal
+    Given a job "app@linux-amd64-gcc job out" of "ws" that writes "-- Configuring done" to stdout and succeeds
+    When the user runs "jolt build" in "ws" in a terminal
+    Then the client's stdout has the line "succeeded app@linux-amd64-gcc job out (<time>)" without escape codes
+    And right after it "\x1b[90m-- Configuring done\x1b[0m" followed by a newline
+    And with NO_COLOR=1, or with stdout redirected to a file, the line "-- Configuring done" has no escape codes

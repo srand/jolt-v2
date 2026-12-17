@@ -225,3 +225,20 @@ TEST(Live, ENGINE006_S36_NotRedWhenNotAsked) {
     EXPECT_EQ(s.of(true), "warning\n");
     EXPECT_EQ(s.of(false), begin + "failed a job x (1.0 s)\n" + end);
 }
+
+TEST(Live, ENGINE006_S51_OnATerminalAJobsStdoutIsGreyAndItsLineIsnt) {
+    EXPECT_EQ(jolt::cli::Grey("one\ntwo"), "\x1b[90mone\x1b[0m\n\x1b[90mtwo\x1b[0m");
+    Streams s;
+    Live live(s.out, false, [] { return std::size_t(80); }, s.err, true, true);
+    live.PrintJob("succeeded app job out (1.0 s)\n",
+                  {OutputPart{"-- Configuring done\n", false}, OutputPart{"warning\n", true}, OutputPart{"done", false}});
+    EXPECT_EQ(s.of(false), "succeeded app job out (1.0 s)\n\x1b[90m-- Configuring done\x1b[0m\n\x1b[90mdone\x1b[0m\n");
+    EXPECT_EQ(s.of(true), "\x1b[31mwarning\x1b[0m\n");
+}
+
+TEST(Live, ENGINE006_S51_NotGreyWhenNotAsked) {
+    Streams s;
+    Live live(s.out, false, [] { return std::size_t(80); }, s.err, false, false);
+    live.PrintJob("succeeded app job out (1.0 s)\n", {OutputPart{"-- Configuring done\n", false}});
+    EXPECT_EQ(s.of(false), "succeeded app job out (1.0 s)\n-- Configuring done\n");
+}

@@ -18,15 +18,18 @@ constexpr std::string_view clearLine = "\x1b[K";    // from the cursor to the en
 
 }  // namespace
 
-Live::Live(gopp::io::Writer& out, bool terminal, std::function<std::size_t()> width, gopp::io::Writer& err, bool red)
-    : out_(out), terminal_(terminal), width_(std::move(width)), err_(err), red_(red) {}
+Live::Live(gopp::io::Writer& out, bool terminal, std::function<std::size_t()> width, gopp::io::Writer& err, bool red,
+           bool grey)
+    : out_(out), terminal_(terminal), width_(std::move(width)), err_(err), red_(red), grey_(grey) {}
 
-std::string Red(std::string_view text) {
+namespace {
+
+std::string colour(std::string_view code, std::string_view text) {
     std::string s;
     for (std::size_t at = 0; at < text.size();) {
         const std::size_t nl = text.find('\n', at);
         const std::size_t end = nl == std::string_view::npos ? text.size() : nl;
-        s += "\x1b[31m";
+        s += code;
         s += text.substr(at, end - at);
         s += "\x1b[0m";
         if (nl == std::string_view::npos) break;
@@ -35,6 +38,12 @@ std::string Red(std::string_view text) {
     }
     return s;
 }
+
+}  // namespace
+
+std::string Red(std::string_view text) { return colour("\x1b[31m", text); }
+
+std::string Grey(std::string_view text) { return colour("\x1b[90m", text); }
 
 Live::~Live() { Close(); }
 
@@ -60,7 +69,9 @@ void Live::PrintJob(std::string_view line, const std::vector<sandbox::OutputPart
     for (std::size_t k = 0; k < output.size(); ++k) {
         std::string data = output[k].data;
         if (k + 1 == output.size() && !data.empty() && !data.ends_with('\n')) data += '\n';
-        add(output[k].to_stderr, output[k].to_stderr && red_ ? Red(data) : std::move(data));
+        if (output[k].to_stderr && red_) data = Red(data);
+        else if (!output[k].to_stderr && grey_) data = Grey(data);
+        add(output[k].to_stderr, std::move(data));
     }
     if (writes.empty()) return;
     std::lock_guard lock(mu_);

@@ -66,10 +66,12 @@ int Build(const BuildOptions& bo, const std::string& cwd, io::Writer& out, io::W
         return bo.rows;
     };
     // The output window and the running lines (ENGINE-006 rules 29 to 31).
-    opts.window = bo.terminal && !bo.mute;
+    // The output window is disabled for now (ENGINE-006 rule 29, user's
+    // decision 2026-12-13); the engine still keeps its lines.
+    opts.window = false;
     opts.mute = bo.mute;
     opts.running_lines = !bo.terminal;
-    auto live = std::make_shared<Live>(out, bo.terminal, width, err, bo.red_stderr);
+    auto live = std::make_shared<Live>(out, bo.terminal, width, err, bo.red_stderr, bo.grey_stdout);
     opts.print = [live](const std::string& text) { live->Print(text); };
     // A job's output on the streams its commands wrote it to (ENGINE-006
     // rules 7 and 28).
