@@ -131,6 +131,12 @@ First release:
     the headers of dependencies, generators, toolchains from tasks and
     configuration images placed at real paths, without running the
     compiles (IDE-002).
+26. Code coverage of C/C++ (gcc and clang), Go and Rust tests: a
+    configuration whose preset sets cxx.coverage, go.coverage and
+    rust.coverage builds and runs the tests instrumented, and each test
+    task, and rule.coverage.report over several of them, publishes an HTML
+    report of the lines, functions and branches of the workspace's own code
+    that the tests ran (COVERAGE-001).
 
 ## Out of scope
 

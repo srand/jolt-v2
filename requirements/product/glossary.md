@@ -22,6 +22,8 @@
 | include record | The headers one compile read and their content hashes, stored in the cache under the compile's base fingerprint (IDENT-002) | not: manifest, depfile |
 | compilation database | `compile_commands.json` in clang's JSON Compilation Database format, which jolt compdb writes for the requested tasks and their dependencies, with real paths on the client (IDE-002) | not: include record, compdb record |
 | compdb record | The compiles an opaque job ran, with the generated files they read, recorded in its artifact at its fixed paths and read only by jolt compdb (IDE-002) | not: compilation database, depfile |
+| coverage data | Per source file, the hit counts of its executable lines, the call counts of its functions and which of its branches were taken, in Jolt's own format, that a test job collects and coverage.report jobs merge (COVERAGE-001) | not: coverage report, profile |
+| coverage report | The HTML pages, html/index.html and one page per listed file, that a coverage.report job writes from merged coverage data into a coverage artifact (COVERAGE-001) | not: coverage data, test report |
 | base fingerprint | A compile's fingerprint without header contents, with only the paths of its candidate headers (IDENT-002) | not: fingerprint |
 | workspace tree | Merkle tree of the BLAKE3 hashes of the workspace's files, indexed by the client and pushed to the shared cache's workspace object store for remote builds (DIST-001) | not: snapshot, checkout |
 | build priority | A build's rank for the scheduler, -10 to 10, capped by the token's role (DIST-001) | |

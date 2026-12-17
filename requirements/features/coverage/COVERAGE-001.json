@@ -1,0 +1,63 @@
+{
+  "id": "COVERAGE-001",
+  "title": "Measure the code coverage of C/C++, Go and Rust tests in a coverage configuration and publish it as an HTML report, per test task and merged with rule.coverage.report",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "A developer or CI pipeline sees which lines, functions and branches of the workspace's own C/C++, Go and Rust code its tests run, by building the test tasks in a configuration whose preset turns coverage on, and gets a browsable HTML report for each test task and one merged over several test tasks, cached and distributed like any other artifact.",
+  "preconditions": [
+    "The tests are run with rule.googletest.run (CXX-007, CXX-008), rule.go.test (GO-002) or rule.rust.test (RUST-002).",
+    "Coverage is turned on per configuration with a preset applied in its config block (DSL-020, DSL-027), for example preset coverage { cxx.coverage = true  go.coverage = true  rust.coverage = true } and config linux-amd64-gcc-cov { ... use preset.coverage }."
+  ],
+  "rules": [
+    "The builtin rules declare a param coverage: bool = false: rule.cxx.library and rule.cxx.executable as cxx.coverage, rule.rust.test as rust.coverage and rule.go.test as go.coverage, each in its rule's family (DSL-008); rule.googletest.run declares coverage: bool from cxx.coverage (DSL-008), so that one preset value cxx.coverage = true both instruments the C/C++ tasks and makes their test runs collect coverage. A task's own assignment replaces a configuration's preset value, as DSL-027 rule 4 says. Nothing else changes with coverage = true: optimize, debug_info and the other settings keep their values.",
+    "cxx.compile and cxx.link (CXX-004) get the field coverage (bool, default false), which rule.cxx.library and rule.cxx.executable set from cxx.coverage. With gcc, coverage = true adds --coverage to the compile and the link, and the compile's artifact holds the object's notes file (.gcno) beside the object. With clang it adds -fprofile-instr-generate -fcoverage-mapping to the compile and -fprofile-instr-generate to the link. With msvc it is an evaluation error naming the task, the toolchain and saying msvc has no coverage support in Jolt. The lib and bin artifacts (CXX-002, CXX-003) record whether they are instrumented, and a link links the toolchain's coverage runtime when its own coverage is true or when an object or archive it links is instrumented, so that an uninstrumented program can link an instrumented library. Projects that rule.cmake, rule.meson and rule.autotools build (CMAKE-001, MESON-001, AUTOTOOLS-001) aren't instrumented, whatever cxx.coverage is, and their files aren't measured.",
+    "Instrumented compiles and links keep CXX-001: every path they embed is under its fixed path, and a compile or link of the same job on two machines produces byte-identical artifacts, the notes files included, given a deterministic compiler.",
+    "With coverage = true, each job of rule.googletest.run that runs a program (googletest.run, and with googletest.parallel = true each googletest.suite, CXX-008) collects the coverage data the program writes while it runs into its own output directory, writing nowhere else (SANDBOX-001), and converts them into Jolt's coverage data with the configuration's C/C++ toolchain: with gcc, its gcov, the one in the directory of its cc driver with the same version; with clang, its llvm-profdata and llvm-cov, in the directory of its clang driver. A toolchain from a task (DSL-016) names them in its toolchain export as gcov, or as llvm_profdata and llvm_cov. A program that isn't instrumented, because its task builds it with cxx.coverage = false and links nothing instrumented, fails the job with an error naming the job's task instance, the program's task and cxx.coverage. A toolchain without these tools fails the job with an error naming the toolchain and the missing tool.",
+    "With go.coverage = true, each go.test job (GO-002) runs go test with -cover, -covermode=count (atomic when race = true) and -coverpkg set to every package of the module, so that a package's tests count for the module's other packages too, and converts the profile into Jolt's coverage data. Packages outside the module, such as those of GO-003, aren't measured, and C code that cgo compiles isn't instrumented.",
+    "With rust.coverage = true, each rust.test job (RUST-002) adds -C instrument-coverage to RUSTFLAGS, writes the test binaries' profiles into its own output directory, and converts them into Jolt's coverage data with the llvm-profdata and llvm-cov of the rust toolchain's sysroot (the llvm-tools component, in lib/rustlib/<host triple>/bin), which RUST-001 rule 1 already covers in the toolchain's identity. A rust toolchain without them is an evaluation error naming the toolchain, the two tools and the llvm-tools component. Crates of RUST-003 aren't measured, doc tests aren't measured, and C code that build scripts compile (cc = true) isn't instrumented.",
+    "Jolt's coverage data hold, for each measured source file with its path relative to the root of the build's workspace, every executable line with its hit count, every function with its name, first line and call count, and, where the tool reports them, every branch with its line and whether it was taken: gcc's branches as gcov reports them, except those that exist only for exception handling; clang's branches as llvm-cov reports them; no branches for Go and Rust. A file counts as measured only if its path lies under the workspace root as the job sees it (CXX-001 rule 2), so files of the toolchain, the sysroot, the system, dependency artifacts and the output directory, generated sources among them, never appear. Only files compiled into a program or test binary that a test job ran are measured: a source of an instrumented library that no test program links isn't listed, not even at 0 %. The data are Jolt's own format, read only by Jolt's coverage jobs; they aren't a stable interface.",
+    "Merging coverage data sums the hit counts of the same line and the call counts of the same function (same file, name and first line), and takes a branch as taken when any of the merged data took it. Merging is independent of order, so the merged data and the reports made from them are the same whichever job finished first.",
+    "A test task with coverage = true for its test rule has a job of the primitive job kind coverage.report, which waits for every test job of the rule, merges their coverage data and writes the HTML report. The task exports the artifact coverage, which holds the merged data under data/ and the report under html/, with html/index.html as its entry page; requesting the task leaves it in the output directory (ENGINE-004). The rule also provides (DSL-008) coverage, that directory, for the later use lines of the same task. A test task whose test rule has coverage = false has no coverage.report job and no coverage artifact, and its jobs are as without this requirement.",
+    "rule.coverage.report is a builtin rule in the family coverage. A task that uses it merges the coverage artifacts of the tasks in its requires (DSL-007) that have one, in one job of kind coverage.report, and exports their merge as its own coverage artifact, laid out as in rule 9. A task that uses it where none of its required tasks has a coverage artifact, for example in a configuration whose preset doesn't turn coverage on, is an evaluation error naming the task, the configuration and the params cxx.coverage, go.coverage and rust.coverage.",
+    "The report lists the measured files of the workspace that holds the task writing it, except files under the directory of an included workspace (DSL-022) and files whose path relative to the workspace root matches a pattern of the param coverage.exclude (list<string>, default []), in glob's syntax (DSL-003). coverage.exclude is declared by rule.coverage.report and, from coverage.exclude (DSL-008), by rule.googletest.run, rule.go.test and rule.rust.test, so a preset or a task sets it once in task scope. The data under data/ aren't filtered, so that a rule.coverage.report task of the including workspace can report files that an included workspace's test tasks measured.",
+    "html/index.html shows a totals row and then one row per listed file, sorted by path: the file's path relative to the workspace root, linked to its page, and for lines, functions and branches the covered count, the total and the percentage, truncated to one decimal (99.96 % is shown as 99.9 %). A line is covered when its hit count is above 0, a function when its call count is above 0, a branch when it was taken. A file or total without branches shows – instead of the branch numbers.",
+    "Each listed file has a page, html/files/<path relative to the workspace root>.html, that shows its source as it was when its tests ran, every line with its hit count (none for lines that aren't executable), lines with hit count 0 marked as not covered, lines with branches not all taken marked with taken/total, and a table of its functions with their call counts. The source shown is read by the coverage.report job as a declared input.",
+    "The report's pages load nothing from the network and need no server, so they open from the artifact's directory in a browser, and they hold no time, machine or user names: the same merged data and sources give byte-identical pages.",
+    "A coverage.report job's fingerprint covers the fingerprints of the jobs whose data it merges, the value of coverage.exclude and the sources it shows (IDENT-001); coverage, as a param, is part of the fingerprints of the compiles, links and test jobs that read it. So instrumented and uninstrumented objects are separate artifacts, a repeated build whose sources didn't change finds every job, the report included, in the cache and runs no test (CACHE-001), and jobs that read none of these params share their cache entries between a coverage configuration and the configuration it is otherwise equal to (DSL-027 rule 7). jolt build --force runs them again (ENGINE-007).",
+    "A test job that fails publishes no coverage data, and the build failure policy applies (ENGINE-003): the task's coverage.report job doesn't run and its coverage artifact isn't published, and the build's error is the test rule's (CXX-007, GO-002, RUST-002).",
+    "The jobs of this requirement are jobs like the others: in a distributed build (DIST-001) test jobs run on workers and coverage.report jobs wherever the scheduler places them, and a report of a remote build is byte-identical to the report of the same build run locally.",
+    "coverage.report is a primitive job kind (DSL-008) needing 1 CPU by default; a task can change its resources with resources coverage.report { ... } (DSL-014)."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "COVERAGE-001-S01",
+    "COVERAGE-001-S02",
+    "COVERAGE-001-S03",
+    "COVERAGE-001-S04",
+    "COVERAGE-001-S05",
+    "COVERAGE-001-S06",
+    "COVERAGE-001-S07",
+    "COVERAGE-001-S08",
+    "COVERAGE-001-S09",
+    "COVERAGE-001-S10",
+    "COVERAGE-001-S11",
+    "COVERAGE-001-S12",
+    "COVERAGE-001-S13",
+    "COVERAGE-001-S14",
+    "COVERAGE-001-S15",
+    "COVERAGE-001-S16"
+  ],
+  "contracts": [],
+  "decisions": [],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ],
+    "notes": "Python (rule.pytest) and Zig coverage, other report formats (LCOV, Cobertura, a terminal summary) and thresholds that fail the build are left out by the user's decisions of 2026-12-13 and would be separate requirements. Instrumenting CMake, Meson and autotools projects is not part of this requirement. First release (vision item 26); the assumptions on exception branches, uninstrumented CMake, Meson, autotools, cgo and build-script code, Rust doc tests and unlinked sources were accepted by the user on 2026-12-13."
+  },
+  "open_questions": []
+}
