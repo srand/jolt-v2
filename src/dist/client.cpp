@@ -121,7 +121,7 @@ struct RemoteBuild::State : std::enable_shared_from_this<State> {
         bool final = false;
         RemoteResult result;
         std::uint32_t attempt = 0;
-        std::string output;  // of the current attempt
+        std::vector<sandbox::OutputPart> output;  // of the current attempt, each part on its stream
         std::string workspace_dir;
         std::function<void()> running;
         bool ran = false;
@@ -474,7 +474,11 @@ struct RemoteBuild::State : std::enable_shared_from_this<State> {
                 }
             } else if (e.JobOutput) {
                 auto it = jobs.find(e.JobOutput->JobId);
-                if (it != jobs.end() && !it->second.final && e.JobOutput->Attempt == it->second.attempt) it->second.output += text(e.JobOutput->Data);
+                if (it != jobs.end() && !it->second.final && e.JobOutput->Attempt == it->second.attempt) {
+                    // On the stream the command wrote it to; stdout from a
+                    // worker that doesn't say (contracts/scheduler.proto).
+                    sandbox::AppendOutput(it->second.output, text(e.JobOutput->Data), e.JobOutput->Stderr);
+                }
             } else if (e.JobFinished) {
                 auto it = jobs.find(e.JobFinished->JobId);
                 if (it != jobs.end() && !it->second.final) {

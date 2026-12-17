@@ -131,7 +131,30 @@ TEST_F(SandboxTest, S10_ProcessesLeftBehindAreKilled) {
 TEST_F(SandboxTest, ExitCodeAndOutputAreReported) {
     auto r = run({"exit", "out", "err", "3"});
     EXPECT_EQ(r.exit_code, 3);
-    EXPECT_EQ(r.output, "out\nerr\n");
+    // stdout and stderr are read apart, so written at once they may be read
+    // in either order (ENGINE-006 rule 8); each part is on its stream.
+    using jolt::sandbox::OutputPart;
+    const std::vector<OutputPart> outFirst{{"out\n", false}, {"err\n", true}}, errFirst{{"err\n", true}, {"out\n", false}};
+    EXPECT_TRUE(r.parts == outFirst || r.parts == errFirst) << r.output;
+    EXPECT_EQ(r.output, jolt::sandbox::JoinOutput(r.parts));
+}
+
+TEST_F(SandboxTest, ENGINE006_S38_StdoutAndStderrAreKeptApartInTheOrderRead) {
+    auto r = run({"say", "out:one", "err:two", "out:three"});
+    EXPECT_EQ(r.exit_code, 0) << r.output;
+    EXPECT_EQ(r.parts, (std::vector<jolt::sandbox::OutputPart>{{"one\n", false}, {"two\n", true}, {"three\n", false}}));
+    EXPECT_EQ(r.output, "one\ntwo\nthree\n");
+}
+
+TEST(SandboxOutput, ENGINE006_PartsFromTheSameStreamAreJoined) {
+    std::vector<jolt::sandbox::OutputPart> parts;
+    jolt::sandbox::AppendOutput(parts, "a", false);
+    jolt::sandbox::AppendOutput(parts, "b\n", false);
+    jolt::sandbox::AppendOutput(parts, "", true);
+    jolt::sandbox::AppendOutput(parts, "c\n", true);
+    jolt::sandbox::AppendOutput(parts, "d\n", false);
+    EXPECT_EQ(parts, (std::vector<jolt::sandbox::OutputPart>{{"ab\n", false}, {"c\n", true}, {"d\n", false}}));
+    EXPECT_EQ(jolt::sandbox::JoinOutput(parts), "ab\nc\nd\n");
 }
 
 TEST_F(SandboxTest, TmpIsThePrivateTempDirectory) {

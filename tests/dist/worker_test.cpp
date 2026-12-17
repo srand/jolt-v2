@@ -265,6 +265,16 @@ struct BuildClient {
         }
         return out;
     }
+    // The job's output, each part on its stream, as JobOutput.stderr says
+    // (ENGINE-006 rule 28).
+    std::vector<jolt::sandbox::OutputPart> outputParts(std::uint64_t job) {
+        std::lock_guard g(mu);
+        std::vector<jolt::sandbox::OutputPart> out;
+        for (const auto& e : events) {
+            if (e.JobOutput && e.JobOutput->JobId == job) jolt::sandbox::AppendOutput(out, text(e.JobOutput->Data), e.JobOutput->Stderr);
+        }
+        return out;
+    }
 };
 
 // A worker started with cli::Worker.
@@ -670,6 +680,31 @@ TEST_F(WorkerTest, DIST001_AJobRunsOnTheWorkerAndItsArtifactIsPublished) {
     auto dl = std::get<std::unique_ptr<jolt::cache::Client>>(client)->DownloadArtifact(job.fingerprint, filepath::Join(base, "downloaded").str());
     ASSERT_TRUE(std::holds_alternative<jolt::cache::Client::Downloaded>(dl));
     EXPECT_EQ(readFile(filepath::Join(base, "downloaded", "out.txt")), "hello from the client\n");
+}
+
+// A worker sends what the command wrote to stdout and to stderr apart
+// (ENGINE-006 rules 16 and 28, contracts/scheduler.proto JobOutput.stderr).
+TEST_F(WorkerTest, ENGINE006_S37_AWorkerSendsTheCommandsStdoutAndStderrApart) {
+    identify();
+    startScheduler();
+    jolt::cli::WorkerCliOptions o;
+    o.path = "";
+    startWorker(gccToolchain() + "  id = \"w1\"\n", o);
+    ASSERT_TRUE(eventually([&] { return schedLog.has("worker w1 registered"); })) << schedLog.str();
+
+    BuildClient c(schedAddr, ciToken);
+    c.open(buildId('s'));
+    ASSERT_FALSE(c.identity().empty());
+    write("lib/in.txt", "in\n");
+    auto job = describe("lib job out.txt", {"lib/in.txt"},
+                        {txt("jolttest"), txt("__jolt-test"), txt("say"), txt("out:done"), txt("err:warning: deprecated"),
+                         arg({Segment(Segment::Kind::text, "file:"), Segment(Segment::Kind::placeholder, "out"), Segment(Segment::Kind::text, "/out.txt")})},
+                        {"out.txt"});
+    c.submit(1, job.desc);
+    auto f = c.finished(1);
+    ASSERT_TRUE(f);
+    EXPECT_EQ(f->State, pb::JobState::SUCCEEDED) << std::string(f->Error.view());
+    EXPECT_EQ(c.outputParts(1), (std::vector<jolt::sandbox::OutputPart>{{"done\n", false}, {"warning: deprecated\n", true}}));
 }
 
 // A job whose description claims an influence the worker doesn't stage

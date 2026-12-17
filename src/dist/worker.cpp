@@ -994,7 +994,10 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
     if (stopped(key)) return finish(key, std::nullopt);
 
     // ---- the fingerprint, recomputed from what was staged (ADR-0006).
-    std::string printed;
+    // What the job printed, each part on its stream (ENGINE-006 rules 7
+    // and 28), and what its commands wrote, if they ran.
+    std::vector<sandbox::OutputPart> printed;
+    std::optional<std::vector<sandbox::OutputPart>> commandOutput;
     gopp::sync::Mutex printMu;
     engine::Executor exec(
         ws, *local_, *cpus_,
@@ -1015,8 +1018,14 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
         },
         [&](const std::string& line) {
             std::lock_guard g(printMu);
-            printed += line;
+            sandbox::AppendOutput(printed, line, false);
         });
+    exec.SetJobLines([&](const std::string& line, const std::string&, const std::vector<sandbox::OutputPart>& output) {
+        std::lock_guard g(printMu);
+        sandbox::AppendOutput(printed, line, false);
+        for (const auto& p : output) sandbox::AppendOutput(printed, p.data, p.to_stderr);
+        commandOutput = output;
+    });
     exec.KeepIndexUnchanged();
     exec.SetHttp(o_.http);
     exec.SetMachine(machine_);  // SANDBOX-005, SANDBOX-006, SANDBOX-007
@@ -1136,14 +1145,18 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
     const auto ended = std::chrono::steady_clock::now();
     if (stopped(key)) return finish(key, std::nullopt);  // cancelled: nothing is published (CACHE-INV-002)
     // In chunks of at most 1 MiB, well below the limit (DIST-004).
-    auto output = [&](const std::string& data) {
+    // Each part on its stream (ENGINE-006 rules 7 and 28).
+    auto output = [&](const std::vector<sandbox::OutputPart>& parts) {
         constexpr std::size_t chunk = 1u << 20;
-        for (std::size_t at = 0; at < data.size(); at += chunk) {
-            pb::WorkerEvent e;
-            e.Output = make_ptr<pb::AttemptOutput>();
-            e.Output->Attempt = id;
-            e.Output->Data = bytes(data.substr(at, chunk));
-            report(key, e);
+        for (const auto& p : parts) {
+            for (std::size_t at = 0; at < p.data.size(); at += chunk) {
+                pb::WorkerEvent e;
+                e.Output = make_ptr<pb::AttemptOutput>();
+                e.Output->Attempt = id;
+                e.Output->Data = bytes(p.data.substr(at, chunk));
+                e.Output->Stderr = p.to_stderr;
+                report(key, e);
+            }
         }
     };
     if (res.error) {
@@ -1165,7 +1178,15 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
     auto art = local_->Read(hex);
     if (auto* e = std::get_if<std::string>(&art)) return returned(std::format("the artifact of {} isn't in the local cache: {}", d.name, *e));
     const cache::Artifact& artifact = std::get<cache::Artifact>(art);
-    output(artifact.output);
+    // What its commands wrote, on their streams; a local hit's stored
+    // output, which keeps no streams, as stdout.
+    if (commandOutput) {
+        output(*commandOutput);
+    } else {
+        std::vector<sandbox::OutputPart> stored;
+        sandbox::AppendOutput(stored, artifact.output, false);
+        output(stored);
+    }
     std::string outDir = filepath::Join(jobDir, "publish").str();
     if (auto e = local_->Extract(hex, outDir)) return returned(std::format("the artifact of {} can't be read: {}", d.name, *e));
     if (auto e = cache_->UploadArtifact(*build, res.fingerprint, outDir, artifact.files, artifact.output)) {

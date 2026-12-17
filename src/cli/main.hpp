@@ -18,7 +18,10 @@ namespace jolt::cli {
 // does: jolt build doesn't free the memory of the build first.
 // terminal_width: the terminal's width now, as it may be resized; 0 or
 // unset for terminal_columns.
+// err_terminal: err is a terminal; jolt build then prints what jobs wrote to
+// stderr in red, unless NO_COLOR is set to a value (ENGINE-006 rule 28).
 int Main(std::vector<std::string> args, const std::string& cwd, gopp::io::Writer& out, gopp::io::Writer& err,
-         std::size_t terminal_columns = 0, bool exits_after = false, std::function<std::size_t()> terminal_width = {});
+         std::size_t terminal_columns = 0, bool exits_after = false, std::function<std::size_t()> terminal_width = {},
+         bool err_terminal = false);
 
 }  // namespace jolt::cli

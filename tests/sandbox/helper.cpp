@@ -533,6 +533,21 @@ int run(const std::vector<std::string>& a) {
         gopp::time::Sleep(seconds(a[1]));
         return 0;
     }
+    if (cmd == "say") {
+        // Each "out:<text>" or "err:<text>" with a newline on its stream,
+        // 100 ms apart (ENGINE-006 rule 8).
+        for (std::size_t k = 1; k < a.size(); ++k) {
+            if (k > 1) gopp::time::Sleep(gopp::time::Millisecond * 100);
+            if (a[k].starts_with("err:")) {
+                errOut(a[k].substr(4) + "\n");
+            } else if (a[k].starts_with("file:")) {
+                WriteFile(a[k].substr(5), "said\n");
+            } else {
+                out(a[k].substr(a[k].starts_with("out:") ? 4 : 0) + "\n");
+            }
+        }
+        return 0;
+    }
     if (cmd == "print-sleep") {
         need(3);
         out(a[1] + "\n");

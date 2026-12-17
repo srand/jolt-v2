@@ -571,7 +571,9 @@ public:
         executor_->SetGit(opts_.git);                     // DOWNLOAD-002
         executor_->SetMachine(machine_);                  // SANDBOX-005, SANDBOX-006, SANDBOX-007
         executor_->SetWork(work_->Starter());  // ENGINE-006
-        executor_->SetJobLines([this](const std::string& line, const std::string& verbose) { emitJobLine(line, verbose); });
+        executor_->SetJobLines([this](const std::string& line, const std::string& verbose, const std::vector<sandbox::OutputPart>& output) {
+            emitJobLine(line, verbose, output);
+        });
         // Transfer lines on a terminal; none for --remote, whose jobs'
         // transfers happen on workers (ENGINE-006 rule 26).
         if (opts_.status && !remoteMode()) executor_->SetTransfers(&transfers_);
@@ -1148,13 +1150,20 @@ private:
         if (level <= opts_.verbosity) print(text);
     }
     // The line of a job that executed commands: with its staging time at
-    // the verbose level and in jolt.log (ENGINE-006).
-    void emitJobLine(const std::string& line, const std::string& verbose) {
+    // the verbose level and in jolt.log (ENGINE-006); then its output, each
+    // part on its stream (rules 7, 8 and 28), in jolt.log as it was
+    // written, one part after the other.
+    void emitJobLine(const std::string& line, const std::string& verbose, const std::vector<sandbox::OutputPart>& output = {}) {
+        std::string text = sandbox::JoinOutput(output);
+        if (!text.empty() && !text.ends_with('\n')) text += '\n';
         {
             std::lock_guard lock(logMu_);
-            if (log_) log_->Write(gopp::as_bytes(verbose));
+            if (log_) log_->Write(gopp::as_bytes(verbose + text));
         }
-        print(opts_.verbosity >= 1 ? verbose : line);
+        const std::string& shown = opts_.verbosity >= 1 ? verbose : line;
+        if (!opts_.print_job) return print(shown + text);
+        std::lock_guard lock(printMu_);
+        opts_.print_job(shown, output);
     }
     void print(const std::string& text) {
         if (!opts_.print) return;
@@ -2468,12 +2477,16 @@ private:
             ClientRun ran = runForCluster(ctx, id, req, job_id, res.client_attempt);
             if (!ran.returned) return ran.error;
         }
-        std::string output = res.output;
+        // Each part on its stream (ENGINE-006 rules 7, 16 and 28).
+        std::vector<sandbox::OutputPart> parts = res.output;
         const std::string ws = root_;
-        for (const std::string& from : {res.workspace_dir, std::string("/jolt/ws")}) {
-            if (from.empty()) continue;
-            for (std::size_t at = 0; (at = output.find(from, at)) != std::string::npos; at += ws.size()) output.replace(at, from.size(), ws);
+        for (auto& p : parts) {
+            for (const std::string& from : {res.workspace_dir, std::string("/jolt/ws")}) {
+                if (from.empty()) continue;
+                for (std::size_t at = 0; (at = p.data.find(from, at)) != std::string::npos; at += ws.size()) p.data.replace(at, from.size(), ws);
+            }
         }
+        const std::string output = sandbox::JoinOutput(parts);
         if (res.state == dist::pb::JobState::CANCELLED) {
             // One that became running, cancelled by a second interrupt,
             // says so, as a job on this machine does (ENGINE-003, ENGINE-006
@@ -2502,11 +2515,7 @@ private:
             // worker (ENGINE-006).
             std::string verbose =
                 std::format("{} {} ({}, staged in {})\n", state, req.name, took, secondsText(static_cast<double>(res.staging_ms) / 1000));
-            if (!output.empty()) {
-                text += output.ends_with('\n') ? output : output + "\n";
-                verbose += output.ends_with('\n') ? output : output + "\n";
-            }
-            emitJobLine(text, verbose);
+            emitJobLine(text, verbose, parts);
         };
         if (res.state != dist::pb::JobState::SUCCEEDED) {
             if (!output.empty() || res.run_ms) line("failed");

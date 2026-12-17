@@ -679,6 +679,7 @@ Status Scheduler::FromWorker(const std::string& worker, std::uint64_t connection
         ev.JobOutput->JobId = j->id;
         ev.JobOutput->Attempt = j->attempt;
         ev.JobOutput->Data = e.Output->Data;
+        ev.JobOutput->Stderr = e.Output->Stderr;  // ENGINE-006 rules 7 and 28
         emit(*b, std::move(ev));
         return Status{};
     }

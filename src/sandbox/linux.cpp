@@ -1572,6 +1572,30 @@ void Cancel::Detach() {
     kill_ = nullptr;
 }
 
+namespace {
+
+// One of a command's streams, appending what it reads to the parts both
+// share, in the order read.
+class PartsWriter : public io::Writer {
+public:
+    struct Shared {
+        gopp::sync::Mutex mu;
+        std::vector<OutputPart> parts;
+    };
+    PartsWriter(std::shared_ptr<Shared> shared, bool to_stderr) : shared_(std::move(shared)), to_stderr_(to_stderr) {}
+    std::pair<isize, error> Write(std::span<const byte> p) override {
+        std::lock_guard lock(shared_->mu);
+        AppendOutput(shared_->parts, std::string_view(reinterpret_cast<const char*>(p.data()), p.size()), to_stderr_);
+        return {static_cast<isize>(p.size()), error{}};
+    }
+
+private:
+    std::shared_ptr<Shared> shared_;
+    bool to_stderr_;
+};
+
+}  // namespace
+
 Result Run(const Spec& spec) {
     Result res;
     if (auto why = Unavailable()) {
@@ -1640,11 +1664,13 @@ Result Run(const Spec& spec) {
     }
     cmd->SysProcAttr = attr;
 
-    // CombinedOutput, with the process killed if the job is cancelled: the
-    // sandbox's PID 1 takes every process of its namespace with it.
-    auto buf = make_ptr<bytes::Buffer>();
-    cmd->Stdout = buf;
-    cmd->Stderr = buf;
+    // stdout and stderr, each read on its own and kept in the order read
+    // (ENGINE-006 rules 8 and 28), with the process killed if the job is
+    // cancelled: the sandbox's PID 1 takes every process of its namespace
+    // with it.
+    auto parts = std::make_shared<PartsWriter::Shared>();
+    cmd->Stdout = make_ptr<PartsWriter>(parts, false);
+    cmd->Stderr = make_ptr<PartsWriter>(parts, true);
     error err = cmd->Start();
     if (spec.step) cmd->ExtraFiles.front()->Close();
     if (!err && spec.step) {
@@ -1681,7 +1707,11 @@ Result Run(const Spec& spec) {
         err = cmd->Wait();
         if (spec.cancel) spec.cancel->Detach();
     }
-    res.output = std::string(asStringView(buf->Bytes()));
+    {
+        std::lock_guard lock(parts->mu);
+        res.parts = std::move(parts->parts);
+    }
+    res.output = JoinOutput(res.parts);
     if (spec.cancel && spec.cancel->Stopped()) {
         res.cancelled = true;
         res.error = "stopped: the job was cancelled";

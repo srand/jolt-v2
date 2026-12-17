@@ -366,8 +366,12 @@ public:
     void SetWork(StartWork start) { work_ = std::move(start); }
     // Where the line of a job that executed commands goes, as it reads at
     // the default level and at the verbose level, which adds its staging
-    // time (ENGINE-006); to print, at the default level, if unset.
-    void SetJobLines(std::function<void(const std::string&, const std::string&)> lines) { job_lines_ = std::move(lines); }
+    // time (ENGINE-006), each with its newline, and then its output, each
+    // part on the stream its command wrote it to (rules 7 and 28); to
+    // print, at the default level, the line and the output after it, if
+    // unset.
+    using JobLines = std::function<void(const std::string& line, const std::string& verbose, const std::vector<sandbox::OutputPart>& output)>;
+    void SetJobLines(JobLines lines) { job_lines_ = std::move(lines); }
     // Where the downloads of http, git, go.modules and rust.crates jobs and
     // the blobs of oci.pull and oci.push jobs report their progress, for
     // the transfer lines of a terminal (ENGINE-006 rule 26); nowhere if
@@ -634,7 +638,7 @@ private:
     std::function<void(const std::string&)> print_;
     std::function<void(const std::string&)> debug_;  // the debug level's lines (ENGINE-006)
     StartWork work_;                                  // ENGINE-006
-    std::function<void(const std::string&, const std::string&)> job_lines_;
+    JobLines job_lines_;
     Transfers* transfers_ = nullptr;  // ENGINE-006 rule 26
     std::shared_ptr<Work> work(std::string kind, std::string name) {
         return work_ ? work_(std::move(kind), std::move(name)) : std::make_shared<Work>();

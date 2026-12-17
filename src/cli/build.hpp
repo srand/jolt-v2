@@ -31,6 +31,9 @@ struct BuildOptions {
     std::optional<int> jobs;            // -j, --jobs (ENGINE-005)
     std::optional<std::string> jobserver;  // --jobserver (ENGINE-005)
     bool terminal = false;              // stdout is a terminal: draw a status line (ENGINE-006)
+    // stderr is a terminal and NO_COLOR isn't set to a value: a job's
+    // stderr is printed in red (ENGINE-006 rule 28).
+    bool red_stderr = false;
     std::size_t columns = 80;           // the terminal's width
     // The terminal's width now, asked before each frame, as it may be
     // resized; 0 or unset for columns.

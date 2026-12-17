@@ -1441,9 +1441,36 @@ requirements:
       - src/download/git.cpp
       - src/golang/modules.cpp
       - src/oci/oci.cpp
+      # Rules 7, 8, 16 and 28: a command's stdout and stderr read apart, in
+      # the order read (sandbox::Result::parts), sent apart by workers
+      # (AttemptOutput.stderr, JobOutput.stderr), printed on the client's
+      # stdout and stderr, stderr in red on a terminal without NO_COLOR.
+      - src/sandbox/sandbox.hpp
+      - src/sandbox/output.cpp
+      - src/sandbox/linux.cpp
+      - src/dist/worker.cpp
+      - src/dist/scheduler.cpp
+      - cmd/jolt/main.cpp
     evidence:
       - kind: unit
         ref: tests/cli/live_test.cpp#Live.ENGINE006
+      # Rules 7, 8, 15 and 28 end to end through the command line, with
+      # stderr a terminal or not and NO_COLOR, and the order of the parts
+      # (S34, S35, S36, S38).
+      - kind: acceptance
+        ref: tests/acceptance/stderr_test.cpp#StderrTest.ENGINE006
+      # Rule 8 in the sandbox: stdout and stderr read apart, in the order
+      # read, a stream's consecutive reads joined.
+      - kind: integration
+        ref: tests/sandbox/sandbox_test.cpp#SandboxTest.ENGINE006
+      - kind: unit
+        ref: tests/sandbox/sandbox_test.cpp#SandboxOutput.ENGINE006
+      # Rule 16: a worker's stdout and stderr apart, on the client and from
+      # a real worker (S37).
+      - kind: acceptance
+        ref: tests/acceptance/remote_test.cpp#RemoteTest.ENGINE006_S37_AJobThatRanOnAWorkerHasItsStdoutAndStderrApart
+      - kind: integration
+        ref: tests/dist/worker_test.cpp#WorkerTest.ENGINE006_S37_AWorkerSendsTheCommandsStdoutAndStderrApart
       - kind: unit
         ref: tests/engine/terminal_test.cpp#Terminal.ENGINE006
       # Rule 26 end to end through the command line in a terminal (S29,

@@ -40,6 +40,9 @@
 //                                  and " (empty)" if it is
 //   sleep <seconds>                sleeps
 //   print-sleep <text> <seconds>   prints text, then sleeps
+//   say <stream>:<text>...         writes each text and a newline to stdout ("out:") or
+//                                  stderr ("err:"), 100 ms apart; "file:<path>" writes
+//                                  "said" and a newline to path instead
 //   ignore-term <seconds>          sleeps, ignoring SIGTERM
 //   on-term <seconds>              sleeps; on SIGTERM prints "terminating" and exits with 0
 //   spawn-sleep <seconds>          starts "sleep <seconds>" in the background, prints "started"

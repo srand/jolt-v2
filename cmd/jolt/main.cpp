@@ -56,7 +56,9 @@ int run(int argc, char** argv) {
         auto [w, h, e] = gopp::term::GetSize(1);
         return e || w <= 0 ? 0 : static_cast<std::size_t>(w);
     };
-    return jolt::cli::Main(std::move(args), cwd.str(), gopp::os::Stdout, gopp::os::Stderr, columns, /*exits_after=*/true, width);
+    // A job's stderr is red on a terminal (ENGINE-006 rule 28).
+    const bool errTerminal = gopp::term::IsTerminal(2);
+    return jolt::cli::Main(std::move(args), cwd.str(), gopp::os::Stdout, gopp::os::Stderr, columns, /*exits_after=*/true, width, errTerminal);
 }
 
 }  // namespace

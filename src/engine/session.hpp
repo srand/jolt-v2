@@ -10,6 +10,7 @@
 #include "engine/build.hpp"
 #include "engine/build_mode.hpp"
 #include "engine/terminal.hpp"
+#include "sandbox/sandbox.hpp"
 
 #include <gopp/chan.hpp>
 
@@ -102,6 +103,12 @@ struct SessionOptions {
     // Where ENGINE-006's lines and job output go; nowhere if empty. Called
     // from the build's fibers, one call at a time.
     std::function<void(const std::string&)> print;
+    // Where the line of a job that executed commands goes (its newline
+    // included), with its output after it, each part on the stream its
+    // command wrote it to (ENGINE-006 rules 7, 8 and 28): one call, never
+    // interleaved with another call of it or of print. To print, the
+    // line and the output joined, if empty.
+    std::function<void(const std::string& line, const std::vector<sandbox::OutputPart>& output)> print_job;
     // When jolt build started, which the build's total time counts from
     // (ENGINE-006); when RunSession is called if unset.
     std::optional<std::chrono::steady_clock::time_point> started;

@@ -172,6 +172,9 @@ public:
 
     // What a job prints; a job whose name contains "fail" fails.
     std::string output = "warning: unused variable 'x'\n";
+    // What it prints on stderr after output, if anything (ENGINE-006 rule
+    // 28).
+    std::string err_output;
     // While set, a job whose name contains hold_ waits before it reports
     // its result.
     void Hold(std::string part) {
@@ -326,6 +329,14 @@ private:
             out.Output->Data = bytes(output);
             s.Send(out);
         }
+        if (!err_output.empty()) {
+            pb::WorkerEvent out;
+            out.Output = make_ptr<pb::AttemptOutput>();
+            out.Output->Attempt = a.Attempt;
+            out.Output->Data = bytes(err_output);
+            out.Output->Stderr = true;
+            s.Send(out);
+        }
         for (;;) {
             std::string hold;
             {
@@ -390,6 +401,10 @@ protected:
     std::string modeOption;
     std::optional<std::string> clientConf;
     std::optional<std::vector<std::pair<std::string, std::string>>> environment;  // MAKEFLAGS (ENGINE-005)
+    // The lines of the jobs that executed commands, and their output on
+    // its streams, if set (ENGINE-006 rule 28).
+    bool captureJobs = false;
+    std::vector<std::pair<std::string, std::vector<jolt::sandbox::OutputPart>>> jobsPrinted;
     gopp::sync::Mutex printedMu;
     // What the build printed so far, while it runs.
     std::string printedNow() {
@@ -493,6 +508,12 @@ protected:
             std::lock_guard g(printedMu);
             printed += s;
         };
+        if (captureJobs) {
+            o.print_job = [this](const std::string& line, const std::vector<jolt::sandbox::OutputPart>& output) {
+                std::lock_guard g(printedMu);
+                jobsPrinted.emplace_back(line, output);
+            };
+        }
         o.before_parse = std::move(beforeParse);
         o.token = SessionOptions::TokenSource{token.empty() ? std::nullopt : std::optional<std::string>(token), Join(base, "no-token-file")};
         o.shared_timeout = 2000ms;
@@ -790,6 +811,20 @@ TEST_F(RemoteTest, DIST001_S11_AWorkersOutputIsShownOnTheClient) {
     auto r = build({"pair"}, ciToken);
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     EXPECT_TRUE(contains(printed, "succeeded pair@linux-amd64-gcc job pair.txt (1.2 s)\nwarning: unused variable 'x'\n")) << printed;
+}
+
+TEST_F(RemoteTest, ENGINE006_S37_AJobThatRanOnAWorkerHasItsStdoutAndStderrApart) {
+    startScheduler();
+    workspace();
+    auto& w = worker({.id = "w1"});
+    w.output = "done\n";
+    w.err_output = "warning: deprecated\n";
+    captureJobs = true;
+    auto r = build({"pair"}, ciToken);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    ASSERT_EQ(jobsPrinted.size(), 1u) << printed;
+    EXPECT_EQ(jobsPrinted[0].first, "succeeded pair@linux-amd64-gcc job pair.txt (1.2 s)\n");
+    EXPECT_EQ(jobsPrinted[0].second, (std::vector<jolt::sandbox::OutputPart>{{"done\n", false}, {"warning: deprecated\n", true}}));
 }
 
 TEST_F(RemoteTest, DIST001_S12_AnArtifactOnlyInTheLocalCacheIsBuiltAgainOnTheCluster) {

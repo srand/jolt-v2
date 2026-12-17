@@ -21,6 +21,7 @@
 #include "ident/hash.hpp"
 #include "ident/nix.hpp"
 
+#include "sandbox/sandbox.hpp"
 #include "scheduler.pb.hpp"
 
 #include <gopp/ptr.hpp>
@@ -93,7 +94,9 @@ struct RemoteResult {
         std::string name, client, worker;
     };
     std::vector<Diff> mismatch;  // for a fingerprint mismatch (CACHE-INV-004)
-    std::string output;          // what the attempt that finished printed (ENGINE-006)
+    // What the attempt that finished printed, each part on the stream it
+    // was written to (ENGINE-006 rules 7 and 28; JobOutput.stderr).
+    std::vector<sandbox::OutputPart> output;
     std::string workspace_dir;   // the worker's workspace directory for it (CommandDetail)
     std::uint64_t run_ms = 0;
     std::uint64_t staging_ms = 0;  // how long it was staging on the worker (ENGINE-006)

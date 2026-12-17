@@ -154,3 +154,74 @@ TEST(Live, ENGINE006_EachPrintIsOneWriteWhateverTheOutputsSize) {
     EXPECT_TRUE(w.calls[1].starts_with(begin + "\r\x1b[J" + "failed a cxx.compile a.o (1.0 s)\n"));
     EXPECT_TRUE(w.calls[1].ends_with("status\x1b[J" + end));
 }
+
+// ---- a job's stderr on the client's stderr (ENGINE-006 rule 28)
+
+namespace {
+
+using jolt::sandbox::OutputPart;
+
+// Two writers that record their writes in one sequence, as out and err.
+struct Streams {
+    struct Side : gopp::io::Writer {
+        Streams* s;
+        bool err;
+        Side(Streams* s, bool err) : s(s), err(err) {}
+        std::pair<gopp::isize, gopp::error> Write(std::span<const gopp::byte> p) override {
+            s->calls.emplace_back(err, std::string(reinterpret_cast<const char*>(p.data()), p.size()));
+            return {static_cast<gopp::isize>(p.size()), nullptr};
+        }
+    };
+    std::vector<std::pair<bool, std::string>> calls;  // (on err, bytes)
+    Side out{this, false}, err{this, true};
+    std::string of(bool onErr) const {
+        std::string t;
+        for (const auto& [e, b] : calls) {
+            if (e == onErr) t += b;
+        }
+        return t;
+    }
+};
+
+}  // namespace
+
+TEST(Live, ENGINE006_S34_RedWrapsEachLineAndALastLineWithoutANewline) {
+    EXPECT_EQ(jolt::cli::Red(""), "");
+    EXPECT_EQ(jolt::cli::Red("a.c:3:1: error\n"), "\x1b[31ma.c:3:1: error\x1b[0m\n");
+    EXPECT_EQ(jolt::cli::Red("one\n\ntwo"), "\x1b[31mone\x1b[0m\n\x1b[31m\x1b[0m\n\x1b[31mtwo\x1b[0m");
+    // Escape codes the command wrote are kept.
+    EXPECT_EQ(jolt::cli::Red("\x1b[1mbold\x1b[0m\n"), "\x1b[31m\x1b[1mbold\x1b[0m\x1b[0m\n");
+}
+
+TEST(Live, ENGINE006_S35_WithoutATerminalAJobsStderrGoesToErrAsItIs) {
+    Streams s;
+    Live live(s.out, false, [] { return std::size_t(80); }, s.err, false);
+    live.PrintJob("failed a cxx.compile a.o (1.0 s)\n", {OutputPart{"a.c:3:1: error: expected ';'\n", true}});
+    EXPECT_EQ(s.of(false), "failed a cxx.compile a.o (1.0 s)\n");
+    EXPECT_EQ(s.of(true), "a.c:3:1: error: expected ';'\n");
+    ASSERT_EQ(s.calls.size(), 2u);
+    EXPECT_FALSE(s.calls[0].first);  // the line first
+}
+
+TEST(Live, ENGINE006_S34_OnATerminalAJobsStderrIsRedBetweenTheErasedAndTheRedrawnRegion) {
+    Streams s;
+    Live live(s.out, true, [] { return std::size_t(80); }, s.err, true);
+    live.Update({"transfer", "status"});
+    live.PrintJob("failed a cxx.compile a.o (1.0 s)\n",
+                  {OutputPart{"In file included\n", false}, OutputPart{"a.c:3:1: error: expected ';'\n", true}, OutputPart{"done", false}});
+    // The region drawn, then: erased and the line and stdout on out, the
+    // red stderr on err, and the rest of stdout, with the newline it lacks,
+    // and the region again on out.
+    ASSERT_EQ(s.calls.size(), 4u);
+    EXPECT_EQ(s.calls[1], std::pair(false, begin + "\r\x1b[1A\x1b[J" + "failed a cxx.compile a.o (1.0 s)\nIn file included\n"));
+    EXPECT_EQ(s.calls[2], std::pair(true, std::string("\x1b[31ma.c:3:1: error: expected ';'\x1b[0m\n")));
+    EXPECT_EQ(s.calls[3], std::pair(false, "done\n" + begin + "transfer\x1b[K\nstatus\x1b[J" + end));
+}
+
+TEST(Live, ENGINE006_S36_NotRedWhenNotAsked) {
+    Streams s;
+    Live live(s.out, true, [] { return std::size_t(80); }, s.err, false);
+    live.PrintJob("failed a job x (1.0 s)\n", {OutputPart{"warning", true}});
+    EXPECT_EQ(s.of(true), "warning\n");
+    EXPECT_EQ(s.of(false), begin + "failed a job x (1.0 s)\n" + end);
+}

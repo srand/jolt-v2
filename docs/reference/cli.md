@@ -101,8 +101,14 @@ What it prints:
 - **Default level**: one line per job that ran a command, when it
   finishes, such as
   `succeeded lib@linux-amd64-gcc cxx.compile a.cpp.o (1.2 s)`, followed by
-  the job's output if it printed any (always, for a failed job). Output of
-  one job is never interleaved with another's. Cache hits print nothing.
+  the job's output if it printed any (always, for a failed job). What the
+  job's commands wrote to stdout goes to jolt's stdout, and what they wrote
+  to stderr to jolt's stderr, in the order jolt read it (the two are read
+  separately, so output written to both within a short time may change
+  order). When stderr is a terminal and `NO_COLOR` isn't set to a value,
+  that stderr output is red; the logs and the stored output have no
+  colour codes. Output of one job is never interleaved with another's, on
+  either stream. Cache hits print nothing.
   On a terminal, a status line at the bottom counts succeeded, cached,
   running, waiting and failed jobs, and names the job that has been
   running longest. Above it, while jobs download or upload, a transfer
@@ -117,7 +123,7 @@ What it prints:
   ends, before the job's own line. Transfers of the shared cache and of
   `--remote` builds have none, and nothing of this is written when
   stdout isn't a terminal: no status line, no transfer lines and no
-  escape codes. The status and transfer lines are redrawn in place 5
+  escape codes on stdout (none on stderr either when it isn't a terminal). The status and transfer lines are redrawn in place 5
   times a second, each change in one write in synchronized output, cut
   to the terminal's width (read again before each redraw, so a resized
   terminal is followed), with the cursor hidden meanwhile and shown again
@@ -248,7 +254,7 @@ itself, and sends each job that has to execute to the scheduler as soon as
 its lookup misses, while it pushes the workspace files the job declares to
 the shared cache. A lookup counts only the shared cache: an artifact that
 only the local cache holds is built again on the cluster. Workers' output
-is shown as a local job's, and requested artifacts are fetched from the
+is shown as a local job's, stdout and stderr apart, and requested artifacts are fetched from the
 shared cache into `.jolt/out`. Jobs that create jobs from an artifact
 (`cmake.import`, `meson.import`) still run on the client. The client also
 runs the build's cluster jobs that no free worker can take, with the CPUs

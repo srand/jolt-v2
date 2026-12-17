@@ -3726,9 +3726,17 @@ RunResult Executor::runOciRun(const RunRequest& req, const std::string& root) {
     const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
     if (req.started) req.started();
     auto start = std::chrono::steady_clock::now();
-    auto failed = [&](const std::string& why, const std::string& output = {}) {
+    // Its line, and then its output, each part on its stream (ENGINE-006
+    // rules 7 and 28).
+    auto jobLine = [&](const char* state, const std::vector<sandbox::OutputPart>& output) {
+        const std::string took = seconds(std::chrono::steady_clock::now() - start);
+        if (!job_lines_) return print_(report(state, req.name, took, sandbox::JoinOutput(output)));
+        const std::string line = report(state, req.name, took, "");
+        job_lines_(line, line, output);
+    };
+    auto failed = [&](const std::string& why, const std::vector<sandbox::OutputPart>& output = {}) {
         res.error = std::format("{}: {}", req.name, why);
-        print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), output));
+        jobLine("failed", output);
         return res;
     };
     debug(std::format("run {}", req.name));
@@ -3865,7 +3873,8 @@ RunResult Executor::runOciRun(const RunRequest& req, const std::string& root) {
                      secretValues));
     }
     sandbox::Result r = sandbox::Run(spec);
-    r.output = Redact(std::move(r.output), secretValues);
+    for (auto& p : r.parts) p.data = Redact(std::move(p.data), secretValues);
+    r.output = sandbox::JoinOutput(r.parts);
     if (req.log_file) {
         os::MkdirAll(parentPath(*req.log_file), 0777);
         writeText(*req.log_file, r.output);
@@ -3883,13 +3892,13 @@ RunResult Executor::runOciRun(const RunRequest& req, const std::string& root) {
     // (rule 10).
     if (!r.violations.empty()) {
         const std::string status = !r.error && r.exit_code != 0 ? std::format(" exited with code {};", r.exit_code) : std::string(":");
-        return failed(std::format("{}: RUN{} {}", at, status, sandbox::ViolationsText(r.violations)), r.output);
+        return failed(std::format("{}: RUN{} {}", at, status, sandbox::ViolationsText(r.violations)), r.parts);
     }
-    if (r.timed_out) return failed(std::format("{}: RUN timed out after {}", at, TimeLimitText(job.resources.timeout)), r.output);
-    if (r.error) return failed(std::format("{}: RUN: {}", at, *r.error), r.output);
-    if (r.exit_code != 0) return failed(std::format("{}: RUN exited with code {}", at, r.exit_code), r.output);
-    if (auto e = cache_.Store(fp, slash(stage, "out"), {oci::RunOutput(plan, *step)}, r.output)) return failed(*e, r.output);
-    print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), r.output));
+    if (r.timed_out) return failed(std::format("{}: RUN timed out after {}", at, TimeLimitText(job.resources.timeout)), r.parts);
+    if (r.error) return failed(std::format("{}: RUN: {}", at, *r.error), r.parts);
+    if (r.exit_code != 0) return failed(std::format("{}: RUN exited with code {}", at, r.exit_code), r.parts);
+    if (auto e = cache_.Store(fp, slash(stage, "out"), {oci::RunOutput(plan, *step)}, r.output)) return failed(*e, r.parts);
+    jobLine("succeeded", r.parts);
     return res;
 }
 
@@ -6458,7 +6467,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         }
     }
     sandbox::Result r;
-    std::string output;
+    // What its commands wrote, each part on its stream (ENGINE-006 rules
+    // 7, 8 and 28).
+    std::vector<sandbox::OutputPart> parts;
     std::string failedStep;
     const auto limit = spec.timeout;
     for (std::size_t k = 0; k < commands.size(); ++k) {
@@ -6474,7 +6485,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             spec.timeout = std::max(left, std::chrono::milliseconds(1));
         }
         r = sandbox::Run(spec);
-        output += r.output;
+        for (const auto& p : r.parts) sandbox::AppendOutput(parts, p.data, p.to_stderr);
         // configure's description of the machine in config.log
         // (autotools::IsPlatformProbe).
         if (autotools::IsPrimitive(job.kind)) {
@@ -6487,18 +6498,27 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     }
     // Its secrets' values replaced by **** in its output and log, and in
     // the output stored with its artifact (SANDBOX-007).
-    r.output = Redact(std::move(output), secretValues);
+    for (auto& p : parts) p.data = Redact(std::move(p.data), secretValues);
     // An msvc compile's /showIncludes lines name the headers it read
     // (IDENT-002 rule 5); they aren't shown, logged or stored (CXX-004
     // rule 12).
     const bool msvcCompile = job.kind == "cxx.compile" && !job.run.empty() && job.run[0].segments.size() == 1 &&
                              job.run[0].segments[0].kind == dsl::Segment::Kind::placeholder && job.run[0].segments[0].text == cxx::MsvcCl;
     std::vector<std::string> shownIncludes;
-    if (msvcCompile) shownIncludes = cxx::TakeShowIncludes(r.output);
+    if (msvcCompile) {
+        for (auto& p : parts) {
+            auto taken = cxx::TakeShowIncludes(p.data);
+            shownIncludes.insert(shownIncludes.end(), taken.begin(), taken.end());
+        }
+        std::erase_if(parts, [](const sandbox::OutputPart& p) { return p.data.empty(); });
+    }
     // Paths of the fixed workspace path point at the client's checkout
     // (ENGINE-006, CXX-001); the stored output keeps what the job printed.
-    std::string stored = r.output;
-    for (std::size_t at; (at = r.output.find("/jolt/ws/")) != std::string::npos;) r.output.replace(at, 8, root);
+    std::string stored = sandbox::JoinOutput(parts);
+    for (auto& p : parts) {
+        for (std::size_t at; (at = p.data.find("/jolt/ws/")) != std::string::npos;) p.data.replace(at, 8, root);
+    }
+    r.output = sandbox::JoinOutput(parts);
     // A failed configure step: its config.log after its output, the last
     // 100 lines shown and all of it in the job's log (AUTOTOOLS-001 rule 18).
     std::string logged = r.output;
@@ -6507,7 +6527,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             const std::string sep = r.output.empty() || r.output.ends_with("\n") ? "" : "\n";
             logged = r.output + sep + "config.log:\n" + *log;
             const std::string tail = autotools::LastLines(*log, 100);
-            r.output += sep + (tail.size() == log->size() ? std::string("config.log:\n") : std::string("the last 100 lines of config.log:\n")) + tail;
+            const std::string shown = sep + (tail.size() == log->size() ? std::string("config.log:\n") : std::string("the last 100 lines of config.log:\n")) + tail;
+            r.output += shown;
+            sandbox::AppendOutput(parts, shown, false);
         }
     }
     if (req.log_file) {
@@ -6516,10 +6538,10 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     }
     std::string took = seconds(std::chrono::steady_clock::now() - start);
     // Its line, with its staging time at the verbose level (ENGINE-006).
+    // r.output is parts, joined.
     auto jobLine = [&](const char* state, const std::string& output) {
-        std::string line = report(state, req.name, took, output);
-        if (!job_lines_) return print_(line);
-        job_lines_(line, report(state, req.name, std::format("{}, staged in {}", took, seconds(stagedFor)), output));
+        if (!job_lines_) return print_(report(state, req.name, took, output));
+        job_lines_(report(state, req.name, took, ""), report(state, req.name, std::format("{}, staged in {}", took, seconds(stagedFor)), ""), parts);
     };
     // A cmake.edge job's errors also name its edge's description (CMAKE-002).
     const std::string who = description.empty() ? req.name : req.name + ": " + description;

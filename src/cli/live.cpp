@@ -18,8 +18,23 @@ constexpr std::string_view clearLine = "\x1b[K";    // from the cursor to the en
 
 }  // namespace
 
-Live::Live(gopp::io::Writer& out, bool terminal, std::function<std::size_t()> width)
-    : out_(out), terminal_(terminal), width_(std::move(width)) {}
+Live::Live(gopp::io::Writer& out, bool terminal, std::function<std::size_t()> width, gopp::io::Writer& err, bool red)
+    : out_(out), terminal_(terminal), width_(std::move(width)), err_(err), red_(red) {}
+
+std::string Red(std::string_view text) {
+    std::string s;
+    for (std::size_t at = 0; at < text.size();) {
+        const std::size_t nl = text.find('\n', at);
+        const std::size_t end = nl == std::string_view::npos ? text.size() : nl;
+        s += "\x1b[31m";
+        s += text.substr(at, end - at);
+        s += "\x1b[0m";
+        if (nl == std::string_view::npos) break;
+        s += '\n';
+        at = nl + 1;
+    }
+    return s;
+}
 
 Live::~Live() { Close(); }
 
@@ -28,6 +43,58 @@ void Live::Print(std::string_view text) {
     std::lock_guard lock(mu_);
     if (!terminal_ || closed_) return write(std::string(text));
     write(frame(text));
+}
+
+void Live::PrintJob(std::string_view line, const std::vector<sandbox::OutputPart>& output) {
+    // What goes on each stream, in order: on stderr false or true.
+    std::vector<std::pair<bool, std::string>> writes;
+    auto add = [&](bool to_stderr, std::string bytes) {
+        if (bytes.empty()) return;
+        if (!writes.empty() && writes.back().first == to_stderr) {
+            writes.back().second += bytes;
+        } else {
+            writes.emplace_back(to_stderr, std::move(bytes));
+        }
+    };
+    add(false, std::string(line));
+    for (std::size_t k = 0; k < output.size(); ++k) {
+        std::string data = output[k].data;
+        if (k + 1 == output.size() && !data.empty() && !data.ends_with('\n')) data += '\n';
+        add(output[k].to_stderr, output[k].to_stderr && red_ ? Red(data) : std::move(data));
+    }
+    if (writes.empty()) return;
+    std::lock_guard lock(mu_);
+    auto put = [&](bool to_stderr, const std::string& bytes) {
+        if (bytes.empty()) return;
+        (void)(to_stderr ? err_ : out_).Write(gopp::as_bytes(std::string_view(bytes)));
+    };
+    if (!terminal_ || closed_) {
+        for (const auto& [to_stderr, bytes] : writes) put(to_stderr, bytes);
+        return;
+    }
+    // The region erased, the line and output written, and the region drawn
+    // again, within one synchronized update.
+    std::string b(syncBegin);
+    if (!shown_.empty()) {
+        b += '\r';
+        if (shown_.size() > 1) b += std::format("\x1b[{}A", shown_.size() - 1);
+        b += clearToEnd;
+        shown_.clear();
+    }
+    for (auto& [to_stderr, bytes] : writes) {
+        if (!to_stderr) {
+            b += bytes;
+            continue;
+        }
+        put(false, b);
+        b.clear();
+        put(true, bytes);
+    }
+    // Drawn again from the row after the output, which ends with a
+    // newline.
+    std::string redraw = frame({});
+    b += redraw.empty() ? std::string(syncEnd) : redraw;
+    put(false, b);
 }
 
 void Live::Update(std::vector<std::string> lines) {

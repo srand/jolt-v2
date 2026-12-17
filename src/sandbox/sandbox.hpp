@@ -183,9 +183,28 @@ struct Violation {
     friend bool operator==(const Violation&, const Violation&) = default;
 };
 
+// A part of a command's output, as read from one of its streams
+// (ENGINE-006 rules 7, 8 and 28).
+struct OutputPart {
+    std::string data;
+    bool to_stderr = false;  // written to stderr; to stdout if not
+    friend bool operator==(const OutputPart&, const OutputPart&) = default;
+};
+
+// Appends data read from one stream to parts, to the last part if that
+// came from the same stream.
+void AppendOutput(std::vector<OutputPart>& parts, std::string_view data, bool to_stderr);
+// The parts' data, one after the other.
+std::string JoinOutput(const std::vector<OutputPart>& parts);
+
 struct Result {
     int exit_code = 0;       // the command's, or 128 + signal
-    std::string output;      // stdout and stderr, interleaved as written
+    // stdout and stderr in the order they were read: parts, joined.
+    std::string output;
+    // The same, each part on the stream it was written to; stdout and
+    // stderr are read separately, so parts written to the two within a
+    // short time may be read in another order (ENGINE-006 rule 8).
+    std::vector<OutputPart> parts;
     std::optional<std::string> error;  // the sandbox couldn't be set up; the command didn't run
     bool timed_out = false;  // stopped for its time limit (SANDBOX-003)
     bool cancelled = false;  // stopped through Spec::cancel

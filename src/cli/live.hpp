@@ -10,7 +10,14 @@
 // the region's height is its number of lines. The cursor is hidden while
 // the region is shown. Without a terminal, printed text is written as it is,
 // and nothing else.
+//
+// A job's output goes on the stream its command wrote it to (ENGINE-006
+// rules 7 and 28): what it wrote to stderr on err, in red if asked, the
+// region erased before it and drawn again after it, as stdout and stderr
+// may be the same terminal.
 #pragma once
+
+#include "sandbox/sandbox.hpp"
 
 #include <gopp/io.hpp>
 #include <gopp/sync.hpp>
@@ -26,14 +33,21 @@ namespace jolt::cli {
 class Live {
 public:
     // out is a terminal if terminal; width gives its width in columns, 0 if
-    // unknown (80 then).
-    Live(gopp::io::Writer& out, bool terminal, std::function<std::size_t()> width);
+    // unknown (80 then). err is the client's stderr; red: a job's stderr
+    // is written in red on it (Red).
+    Live(gopp::io::Writer& out, bool terminal, std::function<std::size_t()> width, gopp::io::Writer& err, bool red);
+    // A job's stderr on out too, not in red.
+    Live(gopp::io::Writer& out, bool terminal, std::function<std::size_t()> width) : Live(out, terminal, std::move(width), out, false) {}
     ~Live();
     Live(const Live&) = delete;
     Live& operator=(const Live&) = delete;
 
     // Prints text above the region.
     void Print(std::string_view text);
+    // Prints a job's line above the region, and then its output, each part
+    // on its stream, as one: nothing else is written in between. A
+    // newline ends the output if it doesn't end with one.
+    void PrintJob(std::string_view line, const std::vector<sandbox::OutputPart>& output);
     // Replaces the region's lines; redrawn if what it shows changes.
     void Update(std::vector<std::string> lines);
     // Erases the region and shows the cursor again; later prints go as
@@ -49,11 +63,18 @@ private:
     gopp::io::Writer& out_;
     const bool terminal_;
     std::function<std::size_t()> width_;
+    gopp::io::Writer& err_;
+    const bool red_;
     gopp::sync::Mutex mu_;
     std::vector<std::string> lines_;  // the region's, as given
     std::vector<std::string> shown_;  // the region's, as drawn
     bool hidden_ = false;             // the cursor is hidden
     bool closed_ = false;
 };
+
+// text in red (ENGINE-006 rule 28): each of its lines starts with
+// "\x1b[31m" and ends, before its newline, with "\x1b[0m"; the last too
+// if it has no newline. Empty if text is.
+std::string Red(std::string_view text);
 
 }  // namespace jolt::cli

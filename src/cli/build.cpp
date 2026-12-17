@@ -49,8 +49,11 @@ int Build(const BuildOptions& bo, const std::string& cwd, io::Writer& out, io::W
         }
         return bo.columns;
     };
-    auto live = std::make_shared<Live>(out, bo.terminal, width);
+    auto live = std::make_shared<Live>(out, bo.terminal, width, err, bo.red_stderr);
     opts.print = [live](const std::string& text) { live->Print(text); };
+    // A job's output on the streams its commands wrote it to (ENGINE-006
+    // rules 7 and 28).
+    opts.print_job = [live](const std::string& line, const std::vector<sandbox::OutputPart>& output) { live->PrintJob(line, output); };
     // The cursor comes back also when SIGINT or SIGTERM ends jolt outside
     // the build.
     std::optional<std::uint64_t> atExit;

@@ -160,7 +160,7 @@ std::variant<std::optional<std::pair<engine::BuildMode, std::string>>, std::stri
 }  // namespace
 
 int Main(std::vector<std::string> args, const std::string& cwd, io::Writer& out, io::Writer& err, std::size_t terminal_columns, bool exits_after,
-         std::function<std::size_t()> terminal_width) {
+         std::function<std::size_t()> terminal_width, bool err_terminal) {
     // A command records its exit code and returns no error, so that cobra
     // reports only mistakes on the command line (ADR-0011).
     int code = 0;
@@ -192,6 +192,7 @@ int Main(std::vector<std::string> args, const std::string& cwd, io::Writer& out,
         bo.terminal = terminal_columns > 0;
         bo.columns = terminal_columns;
         bo.width = terminal_width;
+        bo.red_stderr = err_terminal && os::Getenv("NO_COLOR").empty();  // ENGINE-006 rule 28
         bo.exits_after = exits_after;
         bo.priority = static_cast<int>(priority);
         if (salt_given && bo.salt.empty()) {
