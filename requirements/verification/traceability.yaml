@@ -565,6 +565,26 @@ requirements:
         ref: tests/acceptance/session_test.cpp#SessionTest.DSL007
       - kind: unit
         ref: tests/dsl/parser_test.cpp#DSL007
+  # ENGINE-019: task instances that require each other are evaluated
+  # together, in rounds, until their own artifacts no longer change
+  # (evaluateGrouped in session.cpp). Not covered: a cycle of values that
+  # passes through a task-scope value or a rule's deps.<artifact> read
+  # rather than a <task>.<artifact>.<field> read in an export block is not
+  # named as rule 11's error (it settles on the values, or fails as values
+  # that keep changing); rule 13's bill of materials (SBOM-001 not started).
+  - id: ENGINE-019
+    implementation:
+      - src/engine/session.cpp
+      - src/dsl/eval.hpp
+      - src/dsl/eval.cpp
+      - src/dsl/rules.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/cyclic_requires_test.cpp#CyclicRequiresTest.ENGINE019
+      - kind: unit
+        ref: tests/dsl/exports_test.cpp#ENGINE019
+      - kind: integration
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.ENGINE019_TwoLibrariesThatRequireEachOtherBuildOnWorkers
   - id: ENGINE-002
     implementation:
       - src/engine/session.hpp
@@ -5795,3 +5815,45 @@ requirements:
         ref: tests/acceptance/cxx_embed_test.cpp#CxxEmbedMsvcTest.CXX014
       - kind: unit
         ref: tests/cxx/embed_test.cpp#CXX014
+  - id: DSL-034
+    implementation:
+      - src/engine/session.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+      - src/ident/run.hpp
+      - src/ident/run.cpp
+      - src/dist/wire.hpp
+      - src/dist/wire.cpp
+      - src/dist/worker_job.cpp
+      - requirements/contracts/scheduler.proto
+      - docs/guide/configurations.md
+      - docs/reference/builtin-rules.md
+    evidence:
+      # A real SDK in the toolchain task's tree, laid out from the Nix
+      # shell's gcc 16, binutils, musl and googletest: S01 to S07.
+      - kind: acceptance
+        ref: tests/acceptance/toolchain_runtime_test.cpp#ToolchainRuntimeTest.DSL034
+      # Rule 11: the unit test runs on a worker, with -rr.
+      - kind: integration
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.DSL034_AUnitTestBuiltWithAToolchainFromATaskRunsOnAWorker
+      - kind: unit
+        ref: tests/ident/ident_test.cpp#DSL034
+      - kind: unit
+        ref: tests/dist/wire_test.cpp#WireDSL034
+      - kind: contract
+        ref: tests/dist/contract_test.cpp#ContractDSL034
+  - id: DSL-035
+    implementation:
+      - src/dsl/parser.cpp
+      - src/dsl/ast.hpp
+      - src/dsl/config.cpp
+      # S04: the final preset's error names the config's use preset line.
+      - src/dsl/rules.cpp
+      - docs/guide/configurations.md
+      - docs/reference/workspace.md
+    evidence:
+      # S01 to S10; S10 runs its jobs in the sandbox.
+      - kind: acceptance
+        ref: tests/acceptance/config_inherit_test.cpp#ConfigInheritTest.DSL035
+      - kind: unit
+        ref: tests/dsl/config_inherit_test.cpp#DSL035
