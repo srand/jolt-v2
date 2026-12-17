@@ -55,4 +55,9 @@ struct LoginOptions {
 // The exit code: 0, or 1 with an error on err naming the file, never the token.
 int Login(const LoginOptions& o, gopp::io::Writer& out, gopp::io::Writer& err);
 
+// One line of in, without echoing it when in is a terminal, without the
+// spaces around it: how jolt login reads a token and jolt cluster join a
+// join string (SEC-001, DIST-008).
+std::string ReadHiddenLine(std::istream* in, bool in_is_terminal);
+
 }  // namespace jolt::cli

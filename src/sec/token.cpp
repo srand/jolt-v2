@@ -66,7 +66,42 @@ struct StoredToken {
     Time created{};
     std::string hash;  // hex
     std::optional<Time> revoked;
+    std::optional<std::string> machine;  // DIST-008
 };
+
+// A machine name as the store writes it: %XX for a space, a control
+// character, a byte outside ASCII and %.
+std::string escapeName(std::string_view s) {
+    std::string out;
+    for (unsigned char c : s) {
+        if (c <= ' ' || c >= 0x7f || c == '%') out += std::format("%{:02X}", c);
+        else out += static_cast<char>(c);
+    }
+    return out;
+}
+
+std::optional<std::string> unescapeName(std::string_view s) {
+    auto hex = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        return -1;
+    };
+    std::string out;
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        if (s[i] != '%') {
+            out += s[i];
+            continue;
+        }
+        if (i + 2 >= s.size()) return std::nullopt;
+        int hi = hex(s[i + 1]), lo = hex(s[i + 2]);
+        if (hi < 0 || lo < 0) return std::nullopt;
+        out += static_cast<char>(hi * 16 + lo);
+        i += 2;
+    }
+    if (out.empty()) return std::nullopt;
+    return out;
+}
 
 struct StoreData {
     std::uint64_t next = 1;
@@ -112,7 +147,7 @@ std::variant<StoreData, std::string> parseStore(const std::string& file, std::st
             sawNext = true;
             continue;
         }
-        if (f.size() != 4 && !(f.size() == 6 && f[4] == "revoked")) return bad();
+        if (f.size() < 4 || f.size() % 2 != 0) return bad();
         StoredToken t;
         t.id = std::string(f[0]);
         auto role = ParseRole(f[1]);
@@ -121,10 +156,18 @@ std::variant<StoreData, std::string> parseStore(const std::string& file, std::st
         t.role = *role;
         t.created = fromSeconds(*created);
         t.hash = std::string(f[3]);
-        if (f.size() == 6) {
-            auto revoked = parseNumber<std::int64_t>(f[5]);
-            if (!revoked) return bad();
-            t.revoked = fromSeconds(*revoked);
+        // Then "machine <name>" and "revoked <time>", each at most once.
+        for (std::size_t k = 4; k < f.size(); k += 2) {
+            if (f[k] == "revoked" && !t.revoked) {
+                auto revoked = parseNumber<std::int64_t>(f[k + 1]);
+                if (!revoked) return bad();
+                t.revoked = fromSeconds(*revoked);
+            } else if (f[k] == "machine" && !t.machine) {
+                t.machine = unescapeName(f[k + 1]);
+                if (!t.machine) return bad();
+            } else {
+                return bad();
+            }
         }
         if (!ids.insert(t.id).second || !hashes.insert(t.hash).second) return bad();
         d.tokens.push_back(std::move(t));
@@ -138,6 +181,7 @@ std::string encodeStore(const StoreData& d) {
     out += std::format("\nnext {}\n", d.next);
     for (const auto& t : d.tokens) {
         out += std::format("{} {} {} {}", t.id, RoleName(t.role), toSeconds(t.created), t.hash);
+        if (t.machine) out += std::format(" machine {}", escapeName(*t.machine));
         if (t.revoked) out += std::format(" revoked {}", toSeconds(*t.revoked));
         out += '\n';
     }
@@ -245,7 +289,7 @@ std::map<std::string, Time> readLastUse(const std::string& store) {
     return out;
 }
 
-TokenInfo infoOf(const StoredToken& t) { return TokenInfo{t.id, t.role, t.created, std::nullopt}; }
+TokenInfo infoOf(const StoredToken& t) { return TokenInfo{t.id, t.role, t.created, std::nullopt, t.machine}; }
 
 // Runs change on the store under its lock and writes the result.
 template <class T, class F>
@@ -299,7 +343,7 @@ bool IsToken(std::string_view s) {
 Result<TokenStore::Created> TokenStore::Create(Role role, Time now) {
     std::string token = NewToken();
     return change<Created>(file_, [&](StoreData& d) -> Result<Created> {
-        StoredToken t{std::format("t-{}", d.next++), role, std::chrono::floor<std::chrono::seconds>(now), hashOf(token), std::nullopt};
+        StoredToken t{std::format("t-{}", d.next++), role, std::chrono::floor<std::chrono::seconds>(now), hashOf(token), std::nullopt, std::nullopt};
         d.tokens.push_back(t);
         return Created{token, infoOf(t)};
     });
@@ -316,7 +360,7 @@ Result<TokenInfo> TokenStore::Import(Role role, std::string_view token, Time now
                 return StoreError{std::format("{} already holds that token, as {}{}", file_, t.id, t.revoked ? " (revoked)" : "")};
             }
         }
-        StoredToken t{std::format("t-{}", d.next++), role, std::chrono::floor<std::chrono::seconds>(now), hash, std::nullopt};
+        StoredToken t{std::format("t-{}", d.next++), role, std::chrono::floor<std::chrono::seconds>(now), hash, std::nullopt, std::nullopt};
         d.tokens.push_back(t);
         return infoOf(t);
     });
@@ -344,6 +388,130 @@ Result<TokenInfo> TokenStore::Revoke(std::string_view id, Time now) {
         it->revoked = std::chrono::floor<std::chrono::seconds>(now);
         return infoOf(*it);
     });
+}
+
+
+std::optional<StoreError> TokenStore::Init() {
+    ChangeLock lock(file_);
+    if (lock.Error()) return StoreError{*lock.Error()};
+    if (!os::Stat(file_).second) return std::nullopt;
+    if (auto err = replaceFile(file_, encodeStore(StoreData{}))) return StoreError{*err};
+    return std::nullopt;
+}
+
+namespace {
+
+// The number of an id "t-<n>", or 0.
+std::uint64_t idNumber(std::string_view id) {
+    if (!id.starts_with("t-")) return 0;
+    return parseNumber<std::uint64_t>(id.substr(2)).value_or(0);
+}
+
+// Both stores of a cluster, locked for one change: the scheduler's first.
+struct BothStores {
+    std::string a, b;  // the scheduler's and the cache's files
+    ChangeLock la, lb;
+    StoreData da, db;
+    StoreData oldA;
+    bool aMissing = false;
+    std::optional<std::string> error;
+
+    BothStores(const std::string& sched, const std::string& cache) : a(sched), b(cache), la(sched), lb(cache) {
+        if (la.Error()) error = *la.Error();
+        else if (lb.Error()) error = *lb.Error();
+        if (error) return;
+        aMissing = !!os::Stat(a).second;
+        auto x = loadStore(a);
+        if (auto* e = std::get_if<std::string>(&x)) {
+            error = *e;
+            return;
+        }
+        auto y = loadStore(b);
+        if (auto* e = std::get_if<std::string>(&y)) {
+            error = *e;
+            return;
+        }
+        da = std::move(std::get<StoreData>(x));
+        db = std::move(std::get<StoreData>(y));
+        oldA = da;
+    }
+
+    // Writes both; if the cache's store can't be written, the scheduler's
+    // is restored.
+    std::optional<std::string> write() {
+        if (auto err = replaceFile(a, encodeStore(da))) return err;
+        if (auto err = replaceFile(b, encodeStore(db))) {
+            if (aMissing) (void)os::Remove(a);
+            else (void)replaceFile(a, encodeStore(oldA));
+            return err;
+        }
+        return std::nullopt;
+    }
+};
+
+StoredToken* findId(StoreData& d, std::string_view id) {
+    auto it = std::find_if(d.tokens.begin(), d.tokens.end(), [&](const StoredToken& t) { return t.id == id; });
+    return it == d.tokens.end() ? nullptr : &*it;
+}
+
+}  // namespace
+
+Result<TokenStore::Created> EnrolledTokens::Enroll(Role role, std::string_view machine, Time now) {
+    std::string token = NewToken();
+    BothStores s(scheduler_, cache_);
+    if (s.error) return StoreError{*s.error};
+    // The next id that neither store has used (SEC-001 rule 7).
+    std::uint64_t n = std::max(s.da.next, s.db.next);
+    for (const auto* d : {&s.da, &s.db}) {
+        for (const auto& t : d->tokens) n = std::max(n, idNumber(t.id) + 1);
+    }
+    StoredToken t{std::format("t-{}", n), role, std::chrono::floor<std::chrono::seconds>(now), hashOf(token), std::nullopt,
+                  std::string(machine)};
+    s.da.tokens.push_back(t);
+    s.db.tokens.push_back(t);
+    s.da.next = s.db.next = n + 1;
+    if (auto err = s.write()) return StoreError{*err};
+    return TokenStore::Created{token, infoOf(t)};
+}
+
+Result<std::vector<TokenInfo>> EnrolledTokens::List() const {
+    auto x = loadStore(scheduler_);
+    if (auto* e = std::get_if<std::string>(&x)) return StoreError{*e};
+    auto y = loadStore(cache_);
+    if (auto* e = std::get_if<std::string>(&y)) return StoreError{*e};
+    auto& da = std::get<StoreData>(x);
+    auto& db = std::get<StoreData>(y);
+    auto useA = readLastUse(scheduler_), useB = readLastUse(cache_);
+    std::vector<TokenInfo> out;
+    for (const auto& t : da.tokens) {
+        if (!t.machine || t.revoked) continue;
+        const StoredToken* other = findId(db, t.id);
+        if (!other || other->hash != t.hash || other->revoked) continue;
+        TokenInfo i = infoOf(t);
+        for (const auto* uses : {&useA, &useB}) {
+            if (auto it = uses->find(t.id); it != uses->end() && (!i.last_use || it->second > *i.last_use)) i.last_use = it->second;
+        }
+        out.push_back(std::move(i));
+    }
+    std::sort(out.begin(), out.end(), [](const TokenInfo& l, const TokenInfo& r) { return idNumber(l.id) < idNumber(r.id); });
+    return out;
+}
+
+Result<TokenInfo> EnrolledTokens::Revoke(std::string_view id, Time now) {
+    BothStores s(scheduler_, cache_);
+    if (s.error) return StoreError{*s.error};
+    StoredToken* a = findId(s.da, id);
+    StoredToken* b = findId(s.db, id);
+    if (!a || !b || !a->machine || a->hash != b->hash) {
+        return StoreError{std::format("{} isn't a token of jolt cluster join: revoke a token of jolt token with jolt token revoke", id)};
+    }
+    if (a->revoked && b->revoked) return StoreError{std::format("{} is already revoked", id)};
+    const Time at = std::chrono::floor<std::chrono::seconds>(now);
+    if (!a->revoked) a->revoked = at;
+    if (!b->revoked) b->revoked = at;
+    TokenInfo info = infoOf(*a);
+    if (auto err = s.write()) return StoreError{*err};
+    return info;
 }
 
 

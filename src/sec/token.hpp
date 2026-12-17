@@ -9,6 +9,13 @@
 //   next 8
 //   t-7 ci 1764363600 <64 hex: the token's hash>
 //   t-3 developer 1764300000 <hash> revoked 1764360000
+//   t-9 worker 1764400000 <hash> machine w1
+//
+// A token created by enrollment (DIST-008) records the name of the machine
+// that enrolled it, after "machine", with any space, control character,
+// non-ASCII byte and % as %XX. It is in both stores of a cluster, the
+// scheduler's and the shared cache's, under the same id: the next one that
+// neither store has used (EnrolledTokens).
 //
 // Ids are "t-<n>" and never reused. A revoked token stays in the store,
 // marked revoked, so that a server can name it in its log when it refuses
@@ -61,6 +68,8 @@ struct TokenInfo {
     Role role = Role::developer;
     Time created{};
     std::optional<Time> last_use;  // as the server recorded it, if ever
+    // The machine that enrolled it (DIST-008); none for jolt token's.
+    std::optional<std::string> machine;
 };
 
 // An error of a token store operation, for the operator.
@@ -79,6 +88,9 @@ public:
 
     const std::string& File() const { return file_; }
 
+    // Creates an empty store, mode 0600, if the file doesn't exist.
+    std::optional<StoreError> Init();
+
     struct Created {
         std::string token;  // shown once, never stored
         TokenInfo info;
@@ -96,6 +108,30 @@ public:
 
 private:
     std::string file_;
+};
+
+// The tokens of a cluster set up with jolt cluster init (DIST-008, SEC-001
+// rule 7): each is in both the scheduler's and the shared cache's store,
+// under the same id and with the same hash, with the name of the machine
+// that enrolled it. Changes lock the scheduler's store, then the cache's.
+class EnrolledTokens {
+public:
+    EnrolledTokens(std::string scheduler_store, std::string cache_store)
+        : scheduler_(std::move(scheduler_store)), cache_(std::move(cache_store)) {}
+
+    // A new token of role for machine, in both stores, under the next id
+    // that neither has used. If the second store can't be written, the
+    // first is restored.
+    Result<TokenStore::Created> Enroll(Role role, std::string_view machine, Time now = std::chrono::system_clock::now());
+    // The enrolled tokens that aren't revoked, by id, with the later of
+    // their last uses on either server. Tokens of jolt token aren't listed.
+    Result<std::vector<TokenInfo>> List() const;
+    // Revokes an enrolled token in both stores. An id that isn't an
+    // enrolled token of both, or is already revoked, is an error.
+    Result<TokenInfo> Revoke(std::string_view id, Time now = std::chrono::system_clock::now());
+
+private:
+    std::string scheduler_, cache_;
 };
 
 // Who made a request: the token's id and role.

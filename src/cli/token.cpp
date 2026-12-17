@@ -168,9 +168,11 @@ int TokenList(const TokenOptions& o, io::Writer& out, io::Writer& err) {
         fmt::Println(err, "{}", e->message);
         return 1;
     }
-    fmt::Println(out, "{:<10} {:<10} {:<21} {}", "ID", "ROLE", "CREATED", "LAST USE");
+    // The machine name of a token of enrollment (DIST-008), - for others.
+    fmt::Println(out, "{:<10} {:<10} {:<20} {:<21} {}", "ID", "ROLE", "MACHINE", "CREATED", "LAST USE");
     for (const auto& t : std::get<std::vector<sec::TokenInfo>>(r)) {
-        fmt::Println(out, "{:<10} {:<10} {:<21} {}", t.id, sec::RoleName(t.role), utc(t.created), t.last_use ? utc(*t.last_use) : "never");
+        fmt::Println(out, "{:<10} {:<10} {:<20} {:<21} {}", t.id, sec::RoleName(t.role), t.machine.value_or("-"), utc(t.created),
+                     t.last_use ? utc(*t.last_use) : "never");
     }
     return 0;
 }
@@ -185,6 +187,19 @@ int TokenRevoke(const TokenOptions& o, io::Writer& out, io::Writer& err) {
     }
     fmt::Println(out, "revoked token {}", o.id);
     return 0;
+}
+
+std::string ReadHiddenLine(std::istream* in, bool in_is_terminal) {
+    std::string line;
+    {
+        NoEcho quiet(in_is_terminal);
+        if (in) std::getline(*in, line);
+    }
+    auto space = [](char c) { return c == ' ' || c == '\t' || c == '\r'; };
+    while (!line.empty() && space(line.back())) line.pop_back();
+    std::size_t i = 0;
+    while (i < line.size() && space(line[i])) ++i;
+    return line.substr(i);
 }
 
 int Login(const LoginOptions& o, io::Writer& out, io::Writer& err) {

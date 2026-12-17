@@ -223,3 +223,91 @@ TEST_F(TokenTest, SEC001_AServerWhoseStoreCantBeReadRefusesEveryTokenUntilItCan)
     ASSERT_FALSE(os::Chmod(s.File(), 0600));
     EXPECT_EQ(accepted(v, t.token), "t-1 ci");
 }
+
+// SEC-001 rules 5 and 7, DIST-008: tokens of enrollment, in both stores of
+// a cluster under the same id, with the machine that enrolled them.
+TEST_F(TokenTest, SEC001_DIST008_EnrollmentCreatesOneTokenInBothStoresUnderTheNextIdNeitherHasUsed) {
+    const std::string sched = dir + "/scheduler.tokens", cache = dir + "/cache.tokens";
+    // jolt token used t-1 and t-2 on the scheduler, t-1 on the cache.
+    ok(TokenStore(sched).Create(Role::ci));
+    ok(TokenStore(sched).Create(Role::ci));
+    ok(TokenStore(cache).Create(Role::ci));
+    EnrolledTokens both(sched, cache);
+    auto c = ok(both.Enroll(Role::worker, "w 1%"));
+    EXPECT_EQ(c.info.id, "t-3");
+    EXPECT_EQ(c.info.machine, std::optional<std::string>("w 1%"));
+    EXPECT_TRUE(IsToken(c.token));
+    // Valid on both, under the same id; the stores hold only its hash and
+    // the machine name, escaped.
+    Verifier vs(sched), vc(cache);
+    EXPECT_EQ(accepted(vs, c.token), "t-3 worker");
+    EXPECT_EQ(accepted(vc, c.token), "t-3 worker");
+    EXPECT_EQ(read(sched).find(c.token), std::string::npos);
+    EXPECT_NE(read(sched).find("machine w%201%25"), std::string::npos) << read(sched);
+    EXPECT_EQ(perm(sched), 0600u);
+    EXPECT_EQ(perm(cache), 0600u);
+    // The next one of either store is after it.
+    EXPECT_EQ(ok(TokenStore(cache).Create(Role::developer)).info.id, "t-4");
+    EXPECT_EQ(ok(both.Enroll(Role::developer, "laptop")).info.id, "t-5");
+
+    // jolt token list names the machine; jolt cluster tokens lists only
+    // the enrolled tokens.
+    auto listed = ok(TokenStore(sched).List());
+    ASSERT_EQ(listed.size(), 4u);
+    EXPECT_EQ(listed[2].machine, std::optional<std::string>("w 1%"));
+    EXPECT_FALSE(listed[0].machine);
+    auto enrolled = ok(both.List());
+    ASSERT_EQ(enrolled.size(), 2u);
+    EXPECT_EQ(enrolled[0].id, "t-3");
+    EXPECT_EQ(enrolled[1].id, "t-5");
+    EXPECT_EQ(enrolled[1].machine, std::optional<std::string>("laptop"));
+    // Its last use is the later of the two servers'.
+    EXPECT_TRUE(enrolled[0].last_use.has_value());
+}
+
+TEST_F(TokenTest, SEC001_DIST008_RevokingAnEnrolledTokenRefusesItOnBothStores) {
+    const std::string sched = dir + "/scheduler.tokens", cache = dir + "/cache.tokens";
+    EnrolledTokens both(sched, cache);
+    auto laptop = ok(both.Enroll(Role::developer, "laptop"));
+    auto desktop = ok(both.Enroll(Role::developer, "desktop"));
+    auto other = ok(TokenStore(sched).Create(Role::ci));  // jolt token's
+    ok(both.Revoke(laptop.info.id));
+    Verifier vs(sched), vc(cache);
+    EXPECT_EQ(accepted(vs, laptop.token), "refused");
+    EXPECT_EQ(accepted(vc, laptop.token), "refused");
+    EXPECT_EQ(accepted(vs, desktop.token), desktop.info.id + " developer");
+    EXPECT_EQ(accepted(vc, desktop.token), desktop.info.id + " developer");
+    auto left = ok(both.List());
+    ASSERT_EQ(left.size(), 1u);
+    EXPECT_EQ(left[0].machine, std::optional<std::string>("desktop"));
+    // Again, or a token of jolt token, is an error naming the id.
+    auto again = both.Revoke(laptop.info.id);
+    ASSERT_TRUE(std::holds_alternative<StoreError>(again));
+    EXPECT_NE(std::get<StoreError>(again).message.find(laptop.info.id), std::string::npos);
+    auto notEnrolled = both.Revoke(other.info.id);
+    ASSERT_TRUE(std::holds_alternative<StoreError>(notEnrolled));
+    EXPECT_NE(std::get<StoreError>(notEnrolled).message.find("jolt token revoke"), std::string::npos);
+    EXPECT_EQ(accepted(vs, other.token), other.info.id + " ci");
+}
+
+TEST_F(TokenTest, SEC001_DIST008_AnEnrollmentThatCantWriteTheSecondStoreLeavesTheFirstAsItWas) {
+    const std::string sched = dir + "/scheduler.tokens";
+    ok(TokenStore(sched).Create(Role::ci));
+    const std::string before = read(sched);
+    // The cache's store is in a directory that can't be created.
+    ASSERT_FALSE(os::WriteFile(dir + "/file", "x", 0600));
+    EnrolledTokens both(sched, dir + "/file/cache.tokens");
+    EXPECT_TRUE(std::holds_alternative<StoreError>(both.Enroll(Role::worker, "w1")));
+    EXPECT_EQ(read(sched), before);
+}
+
+TEST_F(TokenTest, SEC001_InitCreatesAnEmptyOwnerOnlyStoreOnce) {
+    const std::string store = dir + "/new/tokens";
+    EXPECT_FALSE(TokenStore(store).Init());
+    EXPECT_EQ(perm(store), 0600u);
+    EXPECT_TRUE(ok(TokenStore(store).List()).empty());
+    auto c = ok(TokenStore(store).Create(Role::ci));
+    EXPECT_FALSE(TokenStore(store).Init());  // keeps what it holds
+    EXPECT_EQ(ok(TokenStore(store).List()).size(), 1u);
+    (void)c;
+}
