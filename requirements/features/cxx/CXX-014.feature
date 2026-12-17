@@ -42,7 +42,7 @@ Feature: Embed files in a C or C++ program as byte arrays with rule.cxx.embed
   Scenario: Editing an embedded file rebuilds only what reads it
     Given "jolt build app" succeeded
     When the user edits "app/certs/ca.pem" and runs "jolt build app"
-    Then the cxx.embed job, the compile of "embed.c" and the link run again, and the compile of "main.cpp" is found in the cache
+    Then the cxx.embed job, the compile of "embed.c" and the link run again, and the cxx.embed_header job and the compile of "main.cpp" are found in the cache
 
   @CXX-014-S06
   Scenario: Two files with the same identifier are an error
