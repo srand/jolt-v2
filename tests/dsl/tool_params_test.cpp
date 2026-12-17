@@ -25,7 +25,7 @@ std::shared_ptr<const File> parse(const std::string& path, const std::string& te
     return std::make_shared<const File>(std::move(*r.file));
 }
 
-// rule idl.gen of DSL-008-S52, and rule tree.gen of DSL-008-S59 and S60.
+// rule idl.gen of DSL-008-S52, and rule gen.tree of DSL-008-S59 and S60.
 const char* rulesText = R"(rule idl.gen {
   param idlc: tool = host.idlc
   param idls: list<path>
@@ -53,7 +53,7 @@ rule idl.unused {
   }
 }
 
-rule tree.gen {
+rule gen.tree {
   job {
     outputs = ["tree/"]
     run     = ["gen", "${out}/tree"]
@@ -252,14 +252,14 @@ TEST(DSL008, ATaskValueIsParsedAndFormattedAsWritten) {
 // ---- DSL-008 rule 18: an export block reads the result of its use line
 
 TEST(DSL008, S59_ATasksExportBlockReadsTheResultOfTheUseLineThatAppliesIt) {
-    const auto e = ok(evaluate("task t {\n  r = use rule.tree.gen\n  export headers { incpaths = [r.dir / \"include\"] }\n}\n"));
+    const auto e = ok(evaluate("task t {\n  r = use rule.gen.tree\n  export headers { incpaths = [r.dir / \"include\"] }\n}\n"));
     auto a = e.exports.find("headers");
     ASSERT_NE(a, e.exports.end());
-    EXPECT_EQ(a->second.at("incpaths").String(), "[out:api/tree.gen#0/tree/include]");
+    EXPECT_EQ(a->second.at("incpaths").String(), "[out:api/gen.tree#0/tree/include]");
 }
 
 TEST(DSL008, S60_AFieldTheRuleProvidesAfterItsExportBlockCantBeReadThere) {
-    const auto er = err(evaluate("task t {\n  r = use rule.tree.gen\n  export headers { incpaths = [r.docs] }\n}\n"));
+    const auto er = err(evaluate("task t {\n  r = use rule.gen.tree\n  export headers { incpaths = [r.docs] }\n}\n"));
     EXPECT_EQ(er.path, "api/jolt.build");
     EXPECT_EQ(er.pos.line, 3);
     EXPECT_NE(er.message.find("docs"), std::string::npos) << er.String();

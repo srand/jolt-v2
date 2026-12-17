@@ -334,6 +334,20 @@ TEST_F(RulesTest, DSL008_S18_AWorkspaceRuleNamedInABuiltinFamilyIsAnError) {
     for (const auto& i : r.instances) EXPECT_TRUE(i.fingerprints.empty()) << i.name;  // no job ran
 }
 
+// The families of rule.tree and rule.archive (FILES-001, FILES-002) are
+// reserved too (DSL-008 rule 3).
+TEST_F(RulesTest, DSL008_S18_TheFamiliesTreeAndArchiveAreBuiltin) {
+    for (const std::string family : {"tree", "archive"}) {
+        write("build/rules/demo.rules", demoRule);
+        write("build/rules/x.rules", "rule " + family + ".mine {\n  job {\n    outputs = [\"m\"]\n    run     = [\"m\"]\n  }\n}\n");
+        write("t/jolt.build", "task t {\n  use rule.demo.gen\n  demo.n = \"x\"\n}\n");
+        auto r = run({"t"});
+        EXPECT_EQ(r.exit_code, 1) << family;
+        EXPECT_NE(errors(r).find("the rule \"" + family + ".mine\" is in the family \"" + family + "\" of Jolt's builtin rules"), std::string::npos)
+            << errors(r);
+    }
+}
+
 // A workspace rule with exactly a builtin rule's name gets the error of
 // DSL-011 instead (DSL-008).
 TEST_F(RulesTest, DSL008_AWorkspaceRuleWithABuiltinRulesNameIsDefinedTwice) {

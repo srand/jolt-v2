@@ -31,6 +31,10 @@ struct BuildJob {
     bool text = false;       // source is the Dockerfile's text
     std::string source;      // the text, or the Dockerfile's workspace path
     std::string context;     // the context's workspace path, "" for the root
+    // A context in a dependency's artifact or a job's output, as t.dir of
+    // t = use rule.tree (DOCKER-001 rule 1): the path, with its producer;
+    // context is then "". Its files are known when the job runs.
+    dsl::Value context_output;
     std::map<std::string, std::string> buildargs, labels, annotations;
     std::string target;
     std::string platform;

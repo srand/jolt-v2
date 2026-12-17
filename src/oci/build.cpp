@@ -826,6 +826,9 @@ std::vector<std::string> Unignored(const std::vector<std::string>& listing, cons
 
 std::optional<std::string> IgnoreFile(const BuildJob& job, const std::function<bool(const std::string&)>& isFile) {
     if (!job.text && isFile(job.source + ".dockerignore")) return job.source + ".dockerignore";
+    // A context in a job's output has its .dockerignore there, read when
+    // the job runs (DOCKER-001 rule 1).
+    if (!job.context_output.producer.empty()) return std::nullopt;
     std::string root = job.context.empty() ? std::string(".dockerignore") : job.context + "/.dockerignore";
     if (isFile(root)) return root;
     return std::nullopt;
@@ -1017,10 +1020,17 @@ std::variant<BuildJob, FieldError> CheckBuild(const cxx::FieldValues& f, const s
     }
     // The rule's default "." is the task's directory (DSL-002).
     j.context = taskDir;
-    if (const Value* c = get("context")) j.context = c->text;
+    if (const Value* c = get("context")) {
+        if (c->producer.empty()) {
+            j.context = c->text;
+        } else {
+            j.context_output = *c;  // DOCKER-001 rule 1
+            j.context.clear();
+        }
+    }
     if (j.context == ".") j.context.clear();
     while (j.context.ends_with("/")) j.context.pop_back();
-    if (files.is_dir && !files.is_dir(j.context.empty() ? std::string(".") : j.context)) {
+    if (j.context_output.producer.empty() && files.is_dir && !files.is_dir(j.context.empty() ? std::string(".") : j.context)) {
         return FieldError{"context", in(std::format("{} \"{}\" isn't a directory of the workspace", n("context"), j.context.empty() ? "." : j.context))};
     }
     j.buildargs = map("buildargs");
@@ -1365,9 +1375,14 @@ std::variant<cxx::Command, std::string> TranslateBuild(const cxx::FieldValues& f
     auto plan = PlanBuild(text, j, images);
     if (auto* e = std::get_if<DockerfileError>(&plan)) return e->line > 0 ? std::format("{}:{}: {}", j.text ? "the Dockerfile" : j.source, e->line, e->message) : e->message;
     std::vector<std::string> listing;
+    const bool produced = !j.context_output.producer.empty();
+    // A context in a job's output is an input as a whole, which the job
+    // waits for; the files its COPY and ADD read are found when it runs
+    // (DOCKER-001 rule 5).
+    if (produced) c.inputs.push_back(j.context_output);
     // The files and symbolic links of the context, links never followed.
     const auto& below = ctx.entries_below ? ctx.entries_below : ctx.files_below;
-    if (below) {
+    if (below && !produced) {
         std::string prefix = j.context.empty() ? std::string() : j.context + "/";
         for (const auto& f : below(j.context.empty() ? std::string(".") : j.context)) {
             if (f.starts_with(prefix)) listing.push_back(f.substr(prefix.size()));
@@ -1378,7 +1393,7 @@ std::variant<cxx::Command, std::string> TranslateBuild(const cxx::FieldValues& f
     // (DOCKER-005).
     auto ignore = IgnoreFile(j, [&](const std::string& p) { return ctx.read_file && ctx.read_file(p).has_value(); });
     if (ignore) listing = Unignored(listing, ctx.read_file(*ignore).value_or(""));
-    auto files = ContextFiles(pl, listing, j.stage, j.run);
+    auto files = produced ? std::variant<std::vector<std::string>, DockerfileError>(std::vector<std::string>{}) : ContextFiles(pl, listing, j.stage, j.run);
     if (auto* e = std::get_if<DockerfileError>(&files)) return std::format("{}:{}: {}", j.text ? "the Dockerfile" : j.source, e->line, e->message);
     for (const auto& f : std::get<std::vector<std::string>>(files)) c.inputs.push_back(Value::Path(j.context.empty() ? f : j.context + "/" + f));
     if (ignore && std::find(c.inputs.begin(), c.inputs.end(), Value::Path(*ignore)) == c.inputs.end()) c.inputs.push_back(Value::Path(*ignore));

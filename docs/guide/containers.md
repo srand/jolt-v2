@@ -130,9 +130,14 @@ whichever use line comes first. Two pulls of one task under one name, or
 two dependencies that publish images under the same name, are errors
 naming both: a `FROM` naming it would be ambiguous.
 
-`oci.context` and `oci.source` take workspace paths only: a directory
-that a job of the task produces, such as the `dir` of a
-`rule.http.get`, is an error naming the param and its line.
+`oci.source` takes a workspace path only. `oci.context` may also be a
+directory of a direct dependency's artifact, or one that a job of the
+same task produces, such as the `dir` of `t = use rule.tree`: the
+`oci.build` jobs then wait for that job and read the context from its
+output, and their fingerprint covers that job's fingerprint and the
+context's path within its output. A layout that differs from the
+workspace's is assembled with `rule.tree`; see
+[Staging and packaging](packaging.md#an-images-build-context).
 
 ### Stages
 

@@ -169,7 +169,7 @@ TEST_F(ArtifactsTest, DSL009_S02_CompilesWaitForHeadersNotForTheArchive) {
 namespace {
 
 // A rule whose job reads one directory, as rule.cmake reads srcdir.
-const char* treeRule = R"(rule tree {
+const char* walkRule = R"(rule walk {
   param srcdir: path = "."
   use host.sh
   job {
@@ -193,11 +193,11 @@ const jolt::dsl::Value* firstInput(const SessionResult& r, const std::string& in
 }  // namespace
 
 TEST_F(ArtifactsTest, DSL009_S07_ATaskReadsOneDependencysArtifactByTheDependencysName) {
-    write("build/rules/tree.rules", treeRule);
+    write("build/rules/walk.rules", walkRule);
     write("third_party/jolt.build", std::string("task protobuf_src {\n  use rule.http.get\n  http.url    = \"https://files.example/p.tar.gz\"\n  http.sha256 = \"") + sha +
                                         "\"\n}\n\ntask abseil_src {\n  use rule.http.get\n  http.url    = \"https://files.example/a.tar.gz\"\n  http.sha256 = \"" + sha +
                                         "\"\n}\n");
-    write("protobuf/jolt.build", "task protobuf {\n  use rule.tree\n  requires    = [protobuf_src, abseil_src]\n  tree.srcdir = protobuf_src.download.dir\n}\n");
+    write("protobuf/jolt.build", "task protobuf {\n  use rule.walk\n  requires    = [protobuf_src, abseil_src]\n  walk.srcdir = protobuf_src.download.dir\n}\n");
     auto r = run({"protobuf"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     const auto* in = firstInput(r, "protobuf@linux-amd64-gcc");
@@ -208,12 +208,12 @@ TEST_F(ArtifactsTest, DSL009_S07_ATaskReadsOneDependencysArtifactByTheDependency
 }
 
 TEST_F(ArtifactsTest, DSL009_S08_ADottedDependencyNameIsResolvedByTheLongestMatch) {
-    write("build/rules/tree.rules", treeRule);
+    write("build/rules/walk.rules", walkRule);
     write("jroot/inc/a.h", "");
     write("jlib/inc/b.h", "");
     write("jroot/jolt.build", "task jolt {\n  use rule.library\n  export headers { incpaths = [\"inc\"] }\n}\n");
     write("jlib/jolt.build", "task jolt.lib {\n  use rule.library\n  export headers { incpaths = [\"inc\"] }\n}\n");
-    write("app2/jolt.build", "task app2 {\n  use rule.tree\n  requires    = [jolt, jolt.lib]\n  tree.srcdir = jolt.lib.headers.incpaths[0]\n}\n");
+    write("app2/jolt.build", "task app2 {\n  use rule.walk\n  requires    = [jolt, jolt.lib]\n  walk.srcdir = jolt.lib.headers.incpaths[0]\n}\n");
     auto r = run({"app2"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     const auto* in = firstInput(r, "app2@linux-amd64-gcc");
@@ -222,9 +222,9 @@ TEST_F(ArtifactsTest, DSL009_S08_ADottedDependencyNameIsResolvedByTheLongestMatc
 }
 
 TEST_F(ArtifactsTest, DSL009_S09_ReadingATaskThatIsntADirectDependencyIsAnError) {
-    write("build/rules/tree.rules", treeRule);
+    write("build/rules/walk.rules", walkRule);
     write("base/jolt.build", "task base {\n  use rule.library\n  export headers { incpaths = [\"include\"] }\n}\n");
-    write("app/jolt.build", "task app {\n  use rule.tree\n  requires    = [lib]\n  tree.srcdir = base.headers.incpaths[0]\n}\n");
+    write("app/jolt.build", "task app {\n  use rule.walk\n  requires    = [lib]\n  walk.srcdir = base.headers.incpaths[0]\n}\n");
     auto r = run({"app"});
     EXPECT_NE(r.exit_code, 0);
     std::string e = errors(r);
@@ -234,8 +234,8 @@ TEST_F(ArtifactsTest, DSL009_S09_ReadingATaskThatIsntADirectDependencyIsAnError)
 }
 
 TEST_F(ArtifactsTest, DSL009_S10_ADependencyWithoutTheArtifactReadIsAnError) {
-    write("build/rules/tree.rules", treeRule);
-    write("app/jolt.build", "task app {\n  use rule.tree\n  requires    = [lib]\n  tree.srcdir = lib.download.dir\n}\n");
+    write("build/rules/walk.rules", walkRule);
+    write("app/jolt.build", "task app {\n  use rule.walk\n  requires    = [lib]\n  walk.srcdir = lib.download.dir\n}\n");
     auto r = run({"app"});
     EXPECT_NE(r.exit_code, 0);
     std::string e = errors(r);
@@ -319,9 +319,9 @@ TEST_F(ArtifactsTest, DSL009_ADependencyNamedLikeAResultNamesTheRequiresEntry) {
 }
 
 TEST_F(ArtifactsTest, DSL009_ATaskRequiredTwiceCantBeReadByName) {
-    write("build/rules/tree.rules", treeRule);
+    write("build/rules/walk.rules", walkRule);
     write("two/jolt.build", "task two {\n  param v: bool = false\n  use rule.library\n  export headers { incpaths = [\"include\"] }\n}\n");
-    write("app/jolt.build", "task app {\n  use rule.tree\n  requires    = [two { v = true }, two]\n  tree.srcdir = two.headers.incpaths[0]\n}\n");
+    write("app/jolt.build", "task app {\n  use rule.walk\n  requires    = [two { v = true }, two]\n  walk.srcdir = two.headers.incpaths[0]\n}\n");
     auto r = run({"app"});
     EXPECT_NE(r.exit_code, 0);
     std::string e = errors(r);

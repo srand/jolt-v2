@@ -2,7 +2,7 @@
 
 A builtin rule declares its params by short names, such as `sources`. Its
 family is the first part of its name: `cxx`, `cmake`, `meson`, `http`,
-`patch`, `git`, `googletest`, `oci`, `go`, `rust`, `protobuf` or `flatbuffers`. A task sets a param in task scope by its task-scope
+`patch`, `tree`, `archive`, `git`, `googletest`, `oci`, `go`, `rust`, `protobuf` or `flatbuffers`. A task sets a param in task scope by its task-scope
 address `<family>.<name>` (`cxx.sources`), which every rule of the family
 the task uses receives, and in a `use rule.<name> { ... }` block by its
 short name (`sources`), for that rule only. The tables list both. See
@@ -259,6 +259,98 @@ Its fingerprint covers the content of each patch file and their order,
 `patch.strip`, and the files of `patch.dir`; not the task, the
 configuration or the patch files' names.
 
+## rule.tree
+
+Lays out a directory from workspace files, files and directories of the
+artifacts of direct dependencies, and what earlier use lines of the task
+produced, with one `tree` job, which Jolt runs itself: no command runs.
+Guide: [Staging and packaging](../guide/packaging.md).
+
+| Param | Task-scope address | Type | Default | Meaning |
+| --- | --- | --- | --- | --- |
+| `files` | `tree.files` | `map<string, path>` | `{}` | Each key is a destination, a path in the tree; its value is the source placed there. |
+
+| Artifact | Fields | Transitive |
+| --- | --- | --- |
+| `tree` | `dir = tree/`: the tree | no |
+
+A destination is a relative path with `/` as separator, such as
+`"bin/app"`: no empty, `.` or `..` part, no leading or trailing `/` and
+no `\`; or `"."`, the root of the tree, for a directory source only. A
+source is a workspace file or directory, relative to the recipe; a file
+or directory of a direct dependency's artifact, such as
+`app.bin.program` or `sdk.download.dir / "include"`; or a field of the
+result of an earlier use line, such as `src.dir` of
+`src = use rule.http.get`. The `tree` job waits for the jobs that produce
+sources of the last two kinds.
+
+A file is placed with its content and executable flag, a symbolic link as
+a link with the same target. A directory is placed with everything below
+it: for a workspace directory, its files as `glob("<dir>/**")` returns
+them (not `.jolt`, and not its empty directories); for a directory of an
+artifact or a job's output, also its links and empty directories. Two
+directory sources at one path merge. Two entries that place a file or
+link at one path, or a file where the other places a directory,
+conflict: between two workspace sources that is an evaluation error
+naming the task, the path and both keys; otherwise the `tree` job fails,
+naming the path and both keys. A link whose target is absolute, leads
+outside the tree or names nothing in it fails the job.
+
+A destination that isn't a relative path, and a workspace source that
+doesn't exist, lies outside the workspace or below `.jolt`, are
+evaluation errors naming the task, the key and the line.
+
+An unassigned `use rule.tree` publishes the `tree` artifact, read as
+`<task>.tree.dir` by tasks that require the task; a task may have only
+one. An assigned one, `t = use rule.tree { ... }`, publishes nothing and
+only provides `dir` to the later use lines (`t.dir`), so a task may lay
+out several intermediate trees. The job's fingerprint covers each
+destination and its source: a workspace file's path, content and
+executable flag, the files below a workspace directory, or the
+fingerprint of the job that produces a source and its path in that job's
+output. It doesn't cover the configuration, so a tree of workspace files
+is built once for every configuration.
+
+## rule.archive
+
+Packs a directory into one deterministic archive file with one `archive`
+job, which Jolt runs itself, with 1 CPU: no `tar` or `zip` program is
+needed. Guide: [Staging and packaging](../guide/packaging.md#packing-a-release).
+
+| Param | Task-scope address | Type | Default | Meaning |
+| --- | --- | --- | --- | --- |
+| `dir` | `archive.dir` | `path` | required | The directory to pack: a workspace directory, a directory of a direct dependency's artifact, or one a job of the task produces, such as `t.dir` of `t = use rule.tree`. |
+| `format` | `archive.format` | `string` in `tar`, `tar.gz`, `tar.zst`, `zip` | `"tar.gz"` | The archive's format. |
+| `name` | `archive.name` | `string` | `""`, the task's name | The archive's file name without its extension; not `.` or `..`, without `/` or `\`. |
+
+| Artifact | Fields | Transitive |
+| --- | --- | --- |
+| `dist` | `file = <name>.<format>`: the archive | no |
+
+It also provides `file`, the archive, to the later use lines of the task
+(`a = use rule.archive { ... }`, then `a.file`).
+
+The archive holds an entry for every file, symbolic link and directory
+below `dir`, empty directories included (for a workspace `dir`, its
+files as `glob("<dir>/**")` returns them, not `.jolt`, with the
+directories that hold them), with paths relative to `dir`, ordered by
+path in byte order; directories end with `/`. Every entry has fixed
+metadata: modification time 0 (1980-01-01 in a zip), owner and group 0
+without names, mode 0755 for directories and executable files, 0644 for
+other files, 0777 for links, which keep their targets. A tar is in the
+ustar format, with a PAX header only for a path ustar can't hold; a zip
+deflates files and stores directories and links, with Unix modes and no
+extra fields; gzip's header has no name or time. The same tree therefore
+gives the same bytes on every machine, whatever the files' timestamps,
+owners and permissions other than the executable flag.
+
+The job's fingerprint covers `format`, `name` and the files below `dir`
+(their paths relative to `dir`, contents and executable flags), or the
+fingerprint of the job that produces `dir` and its path in that job's
+output; not the configuration. A missing `dir`, a workspace `dir` that
+isn't a directory, a `format` not in the list and an invalid `name` are
+evaluation errors naming the task, the param and the line.
+
 ## rule.git
 
 Check out a git repository at a pinned commit, with its submodules, with
@@ -493,7 +585,7 @@ Assembles an image from a Dockerfile, without a container runtime: one
 | Param | Task-scope address | Type | Default | Meaning |
 | --- | --- | --- | --- | --- |
 | `source` | `oci.source` | `string` | `"Dockerfile"` | The Dockerfile's path, relative to the recipe, or its text if it has a newline; a workspace path only. |
-| `context` | `oci.context` | `path` | `"."` | The directory `COPY` and `ADD` read; a workspace path only. |
+| `context` | `oci.context` | `path` | `"."` | The directory `COPY` and `ADD` read: a workspace directory, a directory of a direct dependency's artifact, or one a job of the task produces, such as `t.dir` of `t = use rule.tree`. |
 | `buildargs` | `oci.buildargs` | `map<string, string>` | `{}` | Values of the Dockerfile's `ARG`s. |
 | `labels` | `oci.labels` | `map<string, string>` | `{}` | Labels added to the image's configuration. |
 | `annotations` | `oci.annotations` | `map<string, string>` | `{}` | Annotations added to the image's manifest. |
@@ -513,9 +605,13 @@ name of an image a `rule.oci.pull` on an earlier use line of the same
 task pulls. Two direct dependencies that publish images under the same
 name are an error naming the image and both tasks. A task that pulls an
 image and builds one publishes the built image, whichever use line comes
-first: its image artifact is the build's, without a `name`. `context` and
-`source` take workspace paths only: a path that a job produces is an
-error naming the rule, the param and the line.
+first: its image artifact is the build's, without a `name`. `source`
+takes a workspace path only: a path that a job produces is an error
+naming the rule, the param and the line. A `context` that a job produces
+or a dependency publishes is read from that job's output, which the
+`oci.build` jobs wait for; their fingerprint covers that job's
+fingerprint and the context's path within its output, and its
+`.dockerignore` applies as a workspace context's does.
 
 ## rule.oci.push
 

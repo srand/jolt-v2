@@ -1,0 +1,49 @@
+# The builtin rules that stage and package files: rule.tree lays out a
+# directory from workspace files, dependencies' artifacts and earlier
+# results (FILES-001), and rule.archive packs a directory into a
+# deterministic tar, tar.gz, tar.zst or zip archive (FILES-002). Jolt runs
+# their primitives tree and archive itself, without a host program, a
+# command or a sandbox. Their params have short names in the families tree
+# and archive, so tasks set them as tree.files and archive.<name> (DSL-008).
+
+# files maps each destination in the tree, such as "bin/app", or "." for
+# its root, to its source: a workspace file or directory, a file or
+# directory of a dependency's artifact (app.bin.program), or one a job of
+# the same task produces (src.dir of src = use rule.http.get).
+rule tree {
+  param files: map<string, path> = {}
+
+  job tree {
+    files = files
+  }
+
+  # An assigned use publishes no tree artifact: it only provides dir, as
+  # t.dir of t = use rule.tree (FILES-001 rule 7).
+  export tree {
+    dir: path = outputs("tree/")[0]
+  }
+  provides dir = outputs("tree/")[0]
+}
+
+# dir is the directory to pack: a workspace directory, a directory of a
+# dependency's artifact, or one a job of the same task produces, as t.dir
+# of t = use rule.tree. name is the archive's file name without its
+# extension; "" is the task's name.
+rule archive {
+  param dir: path
+  param format: string in ["tar", "tar.gz", "tar.zst", "zip"] = "tar.gz"
+  param name: string = ""
+
+  job archive {
+    dir    = dir
+    format = format
+    name   = name
+  }
+
+  export dist {
+    file: path = outputs("")[0]
+  }
+  # The archive, for a later use line of the task, as a.file of
+  # a = use rule.archive, or else archive.file (FILES-002 rule 6).
+  provides file = outputs("")[0]
+}

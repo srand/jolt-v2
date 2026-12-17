@@ -13,6 +13,7 @@
 #include "download/git.hpp"
 #include "meson/meson.hpp"
 #include "patch/patch.hpp"
+#include "files/files.hpp"
 #include "flatbuffers/primitives.hpp"
 #include "protobuf/primitives.hpp"
 
@@ -481,13 +482,13 @@ std::variant<Command, std::string> link(const FieldValues& f, const Context& ctx
 }  // namespace
 
 bool IsPrimitive(const std::string& kind) {
-    return kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.archive" || kind == "cxx.link" || kind == "cmake" || kind == "http" || kind == "patch" || kind == "git" || golang::IsPrimitive(kind) || rust::IsPrimitive(kind) || cmake::native::IsPrimitive(kind) ||
+    return kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.archive" || kind == "cxx.link" || kind == "cmake" || kind == "http" || kind == "patch" || kind == "git" || kind == "tree" || kind == "archive" || golang::IsPrimitive(kind) || rust::IsPrimitive(kind) || cmake::native::IsPrimitive(kind) ||
            meson::IsPrimitive(kind) || googletest::IsPrimitive(kind) || oci::IsPrimitive(kind) || protobuf::IsPrimitive(kind) ||
            flatbuffers::IsPrimitive(kind);
 }
 
 bool RunsNoCommand(const std::string& kind) {
-    return kind == "http" || kind == "patch" || kind == "git" || kind == "go.modules" || kind == "go.report" || kind == "rust.crates" || kind == "rust.report" || cmake::native::IsImport(kind) ||
+    return kind == "http" || kind == "patch" || kind == "git" || kind == "tree" || kind == "archive" || kind == "go.modules" || kind == "go.report" || kind == "rust.crates" || kind == "rust.report" || cmake::native::IsImport(kind) ||
            kind == "googletest.report" || oci::IsPrimitive(kind);
 }
 
@@ -499,6 +500,8 @@ const std::vector<FieldDecl>& Fields(const std::string& kind) {
     if (kind == "cmake") return cmake::Fields();
     if (kind == "http") return download::Fields();
     if (kind == "patch") return patch::Fields();  // PATCH-001
+    if (kind == "tree") return files::TreeFields();  // FILES-001
+    if (kind == "archive") return files::ArchiveFields();  // FILES-002
     if (kind == "git") return git::Fields();  // DOWNLOAD-002
     if (kind == "go.modules") return golang::ModulesFields();  // GO-003
     if (golang::IsPrimitive(kind)) return golang::Fields(kind);  // GO-001, GO-002
@@ -606,6 +609,40 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
             for (const auto& f : below(pj.dir.text.empty() ? std::string(".") : pj.dir.text)) c.inputs.push_back(Value::Path(f));
         }
         c.outputs = patch::Outputs();
+        return c;
+    }
+    if (kind == "tree") {
+        // Executes no command: Jolt lays out the tree (FILES-001). Its
+        // inputs are its sources: a path of another job's output, which it
+        // waits for, a workspace file, or the files and links below a
+        // workspace directory.
+        auto j = files::CheckTree(fields, ctx.task_name);
+        if (auto* e = std::get_if<files::FieldError>(&j)) return e->message;
+        Command c;
+        const auto& below = ctx.entries_below ? ctx.entries_below : ctx.files_below;
+        for (const auto& e : std::get<files::TreeJob>(j).entries) {
+            std::vector<std::string> inside;
+            if (e.source.producer.empty() && below) inside = below(e.source.text.empty() ? std::string(".") : e.source.text);
+            if (inside.empty()) c.inputs.push_back(e.source);
+            for (const auto& f : inside) c.inputs.push_back(Value::Path(f));
+        }
+        c.outputs = files::TreeOutputs();
+        return c;
+    }
+    if (kind == "archive") {
+        // Executes no command: Jolt packs dir (FILES-002). Its inputs are
+        // dir: a directory of another job's output, or the files and links
+        // below a workspace directory.
+        auto j = files::CheckArchive(fields, ctx.task_name);
+        if (auto* e = std::get_if<files::FieldError>(&j)) return e->message;
+        const files::ArchiveJob& aj = std::get<files::ArchiveJob>(j);
+        Command c;
+        if (!aj.dir.producer.empty()) {
+            c.inputs.push_back(aj.dir);
+        } else if (const auto& below = ctx.entries_below ? ctx.entries_below : ctx.files_below) {
+            for (const auto& f : below(aj.dir.text.empty() ? std::string(".") : aj.dir.text)) c.inputs.push_back(Value::Path(f));
+        }
+        c.outputs = files::ArchiveOutputs(aj);
         return c;
     }
     if (kind == "git") {

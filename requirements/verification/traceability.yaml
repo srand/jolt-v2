@@ -506,7 +506,7 @@ requirements:
       - kind: acceptance
         ref: tests/acceptance/rust_test.cpp#RustTest.DSL008_S61_APathAJobProducesIsAnErrorForWorkspace
       - kind: acceptance
-        ref: tests/acceptance/oci_test.cpp#OciBuildTest.DSL008_S61_APathAJobProducesIsAnErrorForContextAndSource
+        ref: tests/acceptance/oci_test.cpp#OciBuildTest.DSL008_S61_APathAJobProducesIsAnErrorForSource
       # A value provided into task scope that reaches a later rule's param
       # of another type is a type error naming the param and the providing
       # use line (DSL-002), not a silent value.
@@ -3483,6 +3483,10 @@ requirements:
         ref: tests/oci/oci_test.cpp#DOCKER001
       - kind: integration
         ref: tests/acceptance/oci_test.cpp#OciBuildTest.DOCKER003_ABuiltImageIsPushedUnderItsTags
+      # S21 (as amended with FILES-001): a context that a rule.tree of the
+      # same task lays out, read from the tree job's output.
+      - kind: integration
+        ref: tests/acceptance/oci_test.cpp#OciBuildTest.DOCKER001_S21_TheBuildContextIsATreeThatARuleOfTheSameTaskAssembles
       - kind: security
         ref: tests/acceptance/oci_test.cpp#LayerLinkTest.DOCKER001
       # S16: layers go through a link that names a directory inside
@@ -3723,6 +3727,57 @@ requirements:
         ref: tests/acceptance/patch_test.cpp#PatchTest.PATCH001_S05_AFileNameLeadingOutsideTheTreeFailsTheJob
       - kind: security
         ref: tests/acceptance/patch_test.cpp#PatchTest.PATCH001_Security_ALinkLeadingOutsideIsNeverFollowed
+  # FILES-001, FILES-002: Jolt performs the tree and archive jobs itself.
+  # Integration: a tree job's output read by an archive job of the same
+  # task (FILES-002-S01) and by a later task (FILES-002-S03), and an
+  # oci.build context laid out by rule.tree (DOCKER-001-S21). The
+  # end-to-end tests that run a producing job skip where the sandbox is
+  # unavailable.
+  - id: FILES-001
+    implementation:
+      - src/files/files.hpp
+      - src/files/files.cpp
+      - src/builtin/files.rules
+      - src/builtin/builtin.cpp
+      - src/cxx/primitives.cpp
+      - src/dsl/rules.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+      - src/engine/session.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/files_test.cpp#FilesTest.FILES001
+      - kind: unit
+        ref: tests/files/files_test.cpp#FILES001
+      - kind: integration
+        ref: tests/acceptance/files_test.cpp#FilesTest.FILES001_S02_AnAssignedTreeIsReadAsAResultAndPublishesNoTreeArtifact
+      - kind: integration
+        ref: tests/acceptance/oci_test.cpp#OciBuildTest.DOCKER001_S21_TheBuildContextIsATreeThatARuleOfTheSameTaskAssembles
+      - kind: security
+        ref: tests/acceptance/files_test.cpp#FilesTest.FILES001_S06_ASourceOutsideTheWorkspaceIsAnEvaluationError
+      - kind: security
+        ref: tests/acceptance/files_test.cpp#FilesTest.FILES001_S08_LinksAreKeptAndOneLeadingOutsideTheTreeFails
+  - id: FILES-002
+    implementation:
+      - src/files/files.hpp
+      - src/files/files.cpp
+      - src/builtin/files.rules
+      - src/builtin/builtin.cpp
+      - src/cxx/primitives.cpp
+      - src/dsl/rules.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/files_test.cpp#FilesTest.FILES002
+      - kind: unit
+        ref: tests/files/files_test.cpp#FILES002
+      - kind: unit
+        ref: tests/files/files_test.cpp#ArchiveTest.FILES002
+      - kind: integration
+        ref: tests/acceptance/files_test.cpp#FilesTest.FILES002_S01_ATreeResultIsPackedAsATarGzWithFixedMetadataInPathOrder
+      - kind: integration
+        ref: tests/acceptance/files_test.cpp#FilesTest.FILES002_S03_AZipKeepsSymbolicLinksAndEmptyDirectories
   - id: GO-001
     implementation:
       - src/builtin/go.rules

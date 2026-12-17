@@ -3544,6 +3544,8 @@ private:
                 }
             }
             d.req.name = std::format("{} {} {}", name, job.kind, job.outputs.empty() ? std::string() : job.outputs.front());
+            // A tree job by its task and kind alone (FILES-001).
+            if (job.kind == "tree") d.req.name = std::format("{} tree", name);
             // An http job is named by the file it downloads (DOWNLOAD-001).
             if (job.kind == "http") {
                 auto checked = download::Check(job.fields, def.name);

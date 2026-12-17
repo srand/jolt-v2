@@ -865,6 +865,53 @@ TEST_F(OciBuildTest, DOCKER001_S01_JoltAssemblesTheImageAndPublishesItAsAnOciArc
     }
 }
 
+// The build context is the tree a rule.tree of the same task lays out from
+// the Dockerfile and the program of the task app (FILES-001, DSL-008 rule
+// 36): the oci.build job waits for the tree job and reads the context from
+// its output.
+TEST_F(OciBuildTest, DOCKER001_S21_TheBuildContextIsATreeThatARuleOfTheSameTaskAssembles) {
+    if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+    write("build/rules/test.rules", std::string(imageRules) +
+                                        "\nrule test.program {\n  param program: path\n  use host.jolttest\n  job {\n    inputs  = [program]\n"
+                                        "    outputs = [\"app\"]\n    run     = [\"${host.jolttest}\", \"__jolt-test\", \"copy\", program, \"${out}/app\"]\n  }\n"
+                                        "  export bin {\n    program = outputs(\"app\")\n  }\n}\n");
+    write("program/jolt.build", "task app {\n  use rule.test.program { program = \"app.sh\" }\n}\n");
+    write("program/app.sh", "#!/bin/sh\necho app 1\n");
+    write("app/Dockerfile", "FROM busybox:1.36\nCOPY bin/app /usr/bin/app\n");
+    write("app/jolt.build", "task app.image {\n  requires = [busybox, app]\n  t = use rule.tree {\n    files = {\n      \"Dockerfile\" = \"Dockerfile\",\n"
+                            "      \"bin/app\" = app.bin.program,\n    }\n  }\n  use rule.oci.build {\n    context = t.dir\n    source  = \"Dockerfile\"\n  }\n}\n");
+    auto r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    std::size_t treeDone = 0, buildStarted = 0;
+    for (const auto& j : r.jobs) {
+        if (j.kind != "job") continue;
+        if (j.name == "app.image@linux-amd64-gcc tree") treeDone = j.finished;
+        if (j.name.starts_with("app.image@linux-amd64-gcc oci.build")) buildStarted = j.started;
+    }
+    ASSERT_GT(treeDone, 0u) << printed;
+    EXPECT_GT(buildStarted, treeDone) << printed;
+    Built b = readImage(out("app.image/image/app.image.oci.tar"));
+    ASSERT_EQ(b.layers.size(), 2u) << printed;
+    bool copied = false;
+    for (const auto& e : layerEntries(b.blob(b.layers[1]))) {
+        if (e.name == "usr/bin/app") copied = e.content == "#!/bin/sh\necho app 1\n";
+    }
+    EXPECT_TRUE(copied);
+    // A new program builds the tree and the image again.
+    write("program/app.sh", "#!/bin/sh\necho app 2\n");
+    r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_NE(printed.find("succeeded app.image@linux-amd64-gcc tree"), std::string::npos) << printed;
+    EXPECT_NE(printed.find("succeeded app.image@linux-amd64-gcc oci.build"), std::string::npos) << printed;
+    b = readImage(out("app.image/image/app.image.oci.tar"));
+    ASSERT_EQ(b.layers.size(), 2u);
+    copied = false;
+    for (const auto& e : layerEntries(b.blob(b.layers[1]))) {
+        if (e.name == "usr/bin/app") copied = e.content == "#!/bin/sh\necho app 2\n";
+    }
+    EXPECT_TRUE(copied);
+}
+
 // The defaults of platform and tags, from the configuration and the task's
 // name, are in each declared job's own fields, so that a worker, which has
 // neither, builds the same image (DIST-001).
@@ -2138,12 +2185,13 @@ TEST_F(OciTest, DOCKER003_S09_ATaskPullsAnImageAndPushesItToAnotherRegistry) {
     EXPECT_EQ(manifests["mirror/busybox@1.36"].second, amd64.manifest);
 }
 
-// DSL-008 rule 36: context and source of rule.oci.build name the root of
-// the build and take workspace paths only: a path a job produces is an
-// evaluation error naming the rule, the param and the line.
-TEST_F(OciBuildTest, DSL008_S61_APathAJobProducesIsAnErrorForContextAndSource) {
+// DSL-008 rule 36: source of rule.oci.build takes workspace paths only: a
+// path a job produces is an evaluation error naming the rule, the param and
+// the line. context accepts one since DOCKER-001's amendment (rule 1,
+// DOCKER001_S21).
+TEST_F(OciBuildTest, DSL008_S61_APathAJobProducesIsAnErrorForSource) {
     buildApp();
-    for (const auto& [param, value] : std::vector<std::pair<std::string, std::string>>{{"context", "src.dir"}, {"source", "\"${src.dir}/Dockerfile\""}}) {
+    for (const auto& [param, value] : std::vector<std::pair<std::string, std::string>>{{"source","\"${src.dir}/Dockerfile\""}}) {
         SCOPED_TRACE(param);
         write("app/jolt.build", "task app.image {\n  src = use rule.http.get\n  use rule.oci.build { " + param + " = " + value +
                                     " }\n  http.url    = \"https://files.example/app.tar.gz\"\n  http.sha256 = \"" + std::string(64, 'a') + "\"\n}\n");

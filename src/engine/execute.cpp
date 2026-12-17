@@ -2458,6 +2458,387 @@ RunResult Executor::runPatch(const RunRequest& req, const std::string& root) {
     return res;
 }
 
+std::variant<std::pair<std::vector<files::Item>, bool>, std::string> Executor::outputEntries(const std::string& hex, const std::string& path) {
+    using R = std::variant<std::pair<std::vector<files::Item>, bool>, std::string>;
+    auto a = cache_.Read(hex);
+    if (auto* e = std::get_if<std::string>(&a)) return R(std::in_place_index<1>, *e);
+    std::string base = path;
+    while (base.ends_with('/')) base.pop_back();
+    std::vector<files::Item> out;
+    bool dir = base.empty(), found = base.empty();
+    for (const auto& e : std::get<cache::Artifact>(a).files) {
+        std::string rel;
+        if (!base.empty() && e.path == base) {
+            found = true;
+            if (e.IsDirectory()) {
+                dir = true;  // an empty directory (CACHE-005)
+                continue;
+            }
+        } else if (base.empty() || e.path.starts_with(base + "/")) {
+            found = dir = true;
+            rel = base.empty() ? e.path : e.path.substr(base.size() + 1);
+        } else {
+            continue;
+        }
+        files::Item i;
+        i.path = rel;
+        i.executable = e.executable;
+        if (e.IsLink()) {
+            i.kind = files::Item::Kind::link;
+            i.target = e.link_target;
+        } else if (e.IsDirectory()) {
+            i.kind = files::Item::Kind::dir;
+        }
+        out.push_back(std::move(i));
+    }
+    if (!found) return R(std::in_place_index<1>, std::format("{} isn't in the output of the job that produces it", path));
+    return R(std::in_place_index<0>, std::pair{std::move(out), dir});
+}
+
+std::optional<std::string> Executor::stageOciContext(const RunRequest& req, const oci::BuildJob& bj, const std::string& stage, bool ignoreGiven,
+                                                     std::string& contextDir, std::vector<std::string>& listing, std::string& ignoreText) {
+    const std::string hex = ident::Hex(req.producers.at(bj.context_output.producer));
+    auto entries = outputEntries(hex, bj.context_output.text);
+    if (auto* e = std::get_if<std::string>(&entries)) return std::format("the context {}", *e);
+    if (!std::get<0>(entries).second) return std::format("the context {} isn't a directory", bj.context_output.text);
+    std::string from = bj.context_output.text;
+    while (from.ends_with('/')) from.pop_back();
+    contextDir = slash(slash(stage, "tmp"), "jolt-context");
+    os::MkdirAll(contextDir, 0777);
+    if (auto e = from.empty() ? cache_.Extract(hex, contextDir) : cache_.ExtractFile(hex, from + "/", contextDir)) return *e;
+    listing.clear();
+    for (const auto& i : std::get<0>(entries).first) {
+        if (i.kind != files::Item::Kind::dir) listing.push_back(i.path);
+    }
+    std::sort(listing.begin(), listing.end());
+    // Its own .dockerignore, unless the Dockerfile has one (DOCKER-005).
+    if (!ignoreGiven) {
+        if (auto t = readWhole(slash(contextDir, ".dockerignore"))) ignoreText = *t;
+    }
+    if (!ignoreText.empty()) listing = oci::Unignored(listing, ignoreText);
+    return std::nullopt;
+}
+
+std::shared_ptr<gopp::sync::Mutex> Executor::buildingOnce(const std::string& fp) {
+    std::lock_guard lock(buildingMu_);
+    auto& m = building_[fp];
+    if (!m) m = std::make_shared<gopp::sync::Mutex>();
+    return m;
+}
+
+RunResult Executor::runTree(const RunRequest& req, const std::string& root) {
+    RunResult res;
+    const dsl::DeclaredJob& job = *req.job;
+    auto checked = files::CheckTree(job.fields, req.task);
+    if (auto* e = std::get_if<files::FieldError>(&checked)) {
+        res.error = e->message;
+        return res;
+    }
+    const files::TreeJob& tj = std::get<files::TreeJob>(checked);
+    auto failNow = [&](const std::string& why) {
+        res.error = std::format("{}: {}", req.name, why);
+        return res;
+    };
+    auto producerOf = [&](const dsl::Value& v) -> const ident::Digest* {
+        auto it = req.producers.find(v.producer);
+        return it == req.producers.end() ? nullptr : &it->second;
+    };
+
+    // ---- the fingerprint: each entry, by its destination and its source:
+    // a workspace file by its path, content and executable flag, a
+    // workspace directory by those of every file below it, and a path of
+    // a job's output by that job's fingerprint and the path; neither the
+    // task, its parameters nor the configuration (FILES-001 rule 9,
+    // IDENT-001). What each workspace source places is found meanwhile.
+    ident::JobInfluences inf;
+    inf.kind = job.kind;
+    auto text1 = [&](std::vector<std::string> parts) {
+        ident::Arg arg;
+        for (auto& p : parts) arg.push_back({ident::ArgPart::Kind::text, std::move(p), {}});
+        inf.run.push_back(std::move(arg));
+    };
+    auto placedAt = [](const std::string& dest, const std::string& rel) { return dest == "." ? rel : rel.empty() ? dest : dest + "/" + rel; };
+    std::vector<std::vector<files::Item>> placed(tj.entries.size());
+    for (std::size_t k = 0; k < tj.entries.size(); ++k) {
+        const files::TreeEntry& e = tj.entries[k];
+        const dsl::Value& src = e.source;
+        if (!src.producer.empty()) {
+            const ident::Digest* d = producerOf(src);
+            if (!d) return failNow(std::format("the source {} of \"{}\" isn't another job's output", src.text, e.dest));
+            inf.generated.push_back(ident::GeneratedInput{*d, src.text});
+            text1({"entry", e.dest, ident::Hex(*d), src.text});
+            continue;
+        }
+        text1({"entry", e.dest, src.text});
+        const std::string abs = src.text.empty() ? root : slash(root, src.text);
+        auto type = typeOf(abs);
+        if (!type) return failNow(std::format("the source \"{}\" of \"{}\" doesn't exist", src.text, e.dest));
+        if (type->IsDir()) {
+            // Its files and links, as glob("<dir>/**") finds them, without
+            // the output directory .jolt and its empty directories (DSL-003).
+            auto listed = files::ListDirectory(abs, false, true);
+            if (auto* err = std::get_if<std::string>(&listed)) return failNow(*err);
+            for (auto& i : std::get<std::vector<files::Item>>(listed)) {
+                if (i.kind == files::Item::Kind::dir) continue;
+                auto id = ident::IdentifyFile(root, src.text.empty() ? i.path : src.text + "/" + i.path, &index_);
+                if (auto* err = std::get_if<std::string>(&id)) return failNow(std::format("the input {}", *err));
+                inf.inputs.push_back(std::get<ident::FileId>(id));
+                i.path = placedAt(e.dest, i.path);
+                i.key = e.dest;
+                placed[k].push_back(std::move(i));
+            }
+            continue;
+        }
+        if (e.dest == ".") return failNow(std::format("the destination \".\" places a directory's contents, and its source \"{}\" isn't a directory", src.text));
+        auto id = ident::IdentifyFile(root, src.text, &index_);
+        if (auto* err = std::get_if<std::string>(&id)) return failNow(std::format("the input {}", *err));
+        const ident::FileId& fid = std::get<ident::FileId>(id);
+        files::Item i;
+        i.path = e.dest;
+        i.key = e.dest;
+        i.from = abs;
+        i.executable = fid.executable;
+        if (fid.link_target) {
+            i.kind = files::Item::Kind::link;
+            i.target = *fid.link_target;
+        }
+        inf.inputs.push_back(fid);
+        placed[k].push_back(std::move(i));
+    }
+    inf.outputs = job.outputs;
+    inf.salt = req.salt;
+    inf.taint = req.taint;
+    res.fingerprint = ident::Fingerprint(inf);
+    const std::string fp = ident::Hex(res.fingerprint);
+    if (req.inspect || req.describe) res.influences = inf;
+    if (req.describe) return res;
+    if (req.inspect ? cache_.Contains(fp) : cache_.Has(fp)) {
+        res.hit = true;
+        if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
+        return res;
+    }
+    if (!req.inspect && req.lookup_only) debug(std::format("lookup {}: fingerprint {}: miss", req.name, fp));
+    if (req.lookup_only) return res;
+    // Once per fingerprint in a build (FILES-001-S09).
+    const auto once = buildingOnce(fp);
+    std::lock_guard building(*once);
+    if (cache_.Has(fp)) {
+        res.hit = true;
+        return res;
+    }
+
+    // ---- the layout, outside any sandbox and without a command or CPUs
+    // (FILES-001 rule 8): everything is written below the job's own stage.
+    const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
+    auto stageMade = cache_.NewStage(stage, {"out", "tmp"});
+    if (auto* e = std::get_if<std::string>(&stageMade)) {
+        res.error = std::format("{}: can't stage the job: {}", stage, *e);
+        return res;
+    }
+    // Held while the job runs, and removed when it ends (CACHE-001).
+    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
+    if (req.started) req.started();
+    auto start = std::chrono::steady_clock::now();
+    auto failed = [&](const std::string& why) {
+        res.error = std::format("{}: {}", req.name, why);
+        print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+        return res;
+    };
+    debug(std::format("run {}", req.name));
+    // What each source of a job's output places: every file, link and
+    // empty directory below a directory (CACHE-004, CACHE-005).
+    std::vector<bool> isDir(tj.entries.size(), false);
+    for (std::size_t k = 0; k < tj.entries.size(); ++k) {
+        const files::TreeEntry& e = tj.entries[k];
+        if (e.source.producer.empty()) continue;
+        auto listed = outputEntries(ident::Hex(*producerOf(e.source)), e.source.text);
+        if (auto* err = std::get_if<std::string>(&listed)) return failed(std::format("the source of \"{}\": {}", e.dest, *err));
+        auto& [items, dir] = std::get<0>(listed);
+        isDir[k] = dir;
+        if (!dir && e.dest == ".") {
+            return failed(std::format("the destination \".\" places a directory's contents, and its source {} is a file", e.source.text));
+        }
+        for (auto& i : items) {
+            i.path = placedAt(e.dest, i.path);
+            i.key = e.dest;
+            placed[k].push_back(std::move(i));
+        }
+        // An empty directory as the source: the directory itself.
+        if (dir && items.empty() && e.dest != ".") {
+            files::Item i;
+            i.path = e.dest;
+            i.kind = files::Item::Kind::dir;
+            i.key = e.dest;
+            placed[k].push_back(std::move(i));
+        }
+    }
+    std::vector<files::Item> all;
+    for (auto& p : placed) all.insert(all.end(), p.begin(), p.end());
+    if (auto c = files::FindConflict(all)) return failed(files::ConflictMessage(*c));
+    if (auto bad = files::BadLink(all)) return failed(*bad);
+    const std::string tree = slash(slash(stage, "out"), "tree");
+    os::MkdirAll(tree, 0777);
+    for (std::size_t k = 0; k < tj.entries.size(); ++k) {
+        const files::TreeEntry& e = tj.entries[k];
+        const std::string to = e.dest == "." ? tree : slash(tree, e.dest);
+        if (!e.source.producer.empty()) {
+            const std::string hex = ident::Hex(*producerOf(e.source));
+            std::string from = e.source.text;
+            while (from.ends_with('/')) from.pop_back();
+            if (isDir[k]) {
+                os::MkdirAll(to, 0777);
+                if (auto err = from.empty() ? cache_.Extract(hex, to) : cache_.ExtractFile(hex, from + "/", to)) return failed(*err);
+            } else {
+                os::MkdirAll(filepath::Dir(to).str(), 0777);
+                if (auto err = cache_.ExtractFile(hex, from, to)) return failed(*err);
+            }
+            continue;
+        }
+        for (const auto& i : placed[k]) {
+            const std::string at = slash(tree, i.path);
+            os::MkdirAll(filepath::Dir(at).str(), 0777);
+            std::string why;
+            if (i.kind == files::Item::Kind::link) {
+                if (auto lec = cache::PlaceLink(i.target, at)) why = lec.message();
+            } else if (auto err = copyFile(i.from, at, true)) {
+                why = errText(err);
+            } else if (auto [info, ierr] = os::Stat(at); !ierr) {
+                if (auto ce = os::Chmod(at, info->Mode().Perm() | 0200)) why = errText(ce);
+            }
+            if (!why.empty()) return failed(std::format("{} can't be placed at {}: {}", relativeTo(i.from, root), i.path, why));
+        }
+    }
+    // Its files, symbolic links (CACHE-004) and empty directories (CACHE-005).
+    std::vector<std::string> outFiles;
+    if (auto err = treeEntries(tree, slash(stage, "out"), true, outFiles)) return failed(std::format("the tree can't be read: {}", errText(err)));
+    if (outFiles.empty()) outFiles.push_back("tree");  // an empty tree/ (CACHE-005)
+    std::sort(outFiles.begin(), outFiles.end());
+    if (auto e = cache_.Store(fp, slash(stage, "out"), outFiles, "")) return failed(*e);
+    print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+    return res;
+}
+
+RunResult Executor::runArchive(const RunRequest& req, const std::string& root) {
+    RunResult res;
+    const dsl::DeclaredJob& job = *req.job;
+    auto checked = files::CheckArchive(job.fields, req.task);
+    if (auto* e = std::get_if<files::FieldError>(&checked)) {
+        res.error = e->message;
+        return res;
+    }
+    const files::ArchiveJob& aj = std::get<files::ArchiveJob>(checked);
+    auto failNow = [&](const std::string& why) {
+        res.error = std::format("{}: {}", req.name, why);
+        return res;
+    };
+    if (job.outputs.size() != 1) return failNow("the job writes one archive");
+
+    // ---- the fingerprint: format, name and dir, a workspace directory by
+    // the path relative to it, content and executable flag of every file
+    // below it, and a directory of a job's output by that job's
+    // fingerprint and the directory's path; neither the task, its
+    // parameters nor the configuration (FILES-002 rule 8, IDENT-001).
+    ident::JobInfluences inf;
+    inf.kind = job.kind;
+    auto text1 = [&](std::vector<std::string> parts) {
+        ident::Arg arg;
+        for (auto& p : parts) arg.push_back({ident::ArgPart::Kind::text, std::move(p), {}});
+        inf.run.push_back(std::move(arg));
+    };
+    text1({"format", aj.format});
+    text1({"name", aj.name});
+    std::vector<files::Item> items;
+    const ident::Digest* producer = nullptr;
+    if (!aj.dir.producer.empty()) {
+        auto it = req.producers.find(aj.dir.producer);
+        if (it == req.producers.end()) return failNow(std::format("the directory {} isn't another job's output", aj.dir.text));
+        producer = &it->second;
+        inf.generated.push_back(ident::GeneratedInput{*producer, aj.dir.text});
+        text1({"dir", ident::Hex(*producer), aj.dir.text});
+    } else {
+        const std::string abs = aj.dir.text.empty() ? root : slash(root, aj.dir.text);
+        if (!isDirectory(abs)) return failNow(std::format("the directory {} doesn't exist", aj.dir.text.empty() ? "." : aj.dir.text));
+        auto listed = files::ListDirectory(abs, false, true);
+        if (auto* err = std::get_if<std::string>(&listed)) return failNow(*err);
+        items = std::move(std::get<std::vector<files::Item>>(listed));
+        for (const auto& i : items) {
+            if (i.kind == files::Item::Kind::dir) continue;
+            auto id = ident::IdentifyFile(root, aj.dir.text.empty() ? i.path : aj.dir.text + "/" + i.path, &index_);
+            if (auto* err = std::get_if<std::string>(&id)) return failNow(std::format("the input {}", *err));
+            ident::FileId fid = std::get<ident::FileId>(id);
+            fid.path = i.path;  // relative to dir
+            inf.inputs.push_back(std::move(fid));
+        }
+    }
+    inf.outputs = job.outputs;
+    inf.salt = req.salt;
+    inf.taint = req.taint;
+    res.fingerprint = ident::Fingerprint(inf);
+    const std::string fp = ident::Hex(res.fingerprint);
+    if (req.inspect || req.describe) res.influences = inf;
+    if (req.describe) return res;
+    if (req.inspect ? cache_.Contains(fp) : cache_.Has(fp)) {
+        res.hit = true;
+        if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
+        return res;
+    }
+    if (!req.inspect && req.lookup_only) debug(std::format("lookup {}: fingerprint {}: miss", req.name, fp));
+    if (req.lookup_only) return res;
+    const auto once = buildingOnce(fp);
+    std::lock_guard building(*once);
+    if (cache_.Has(fp)) {
+        res.hit = true;
+        return res;
+    }
+
+    // ---- the packing, outside any sandbox and without a command, on the
+    // CPUs it declares, 1 (FILES-002 rule 7), taken before it is staged
+    // (ENGINE-005).
+    CpuGrant grant = AcquireCpus(cpus_, build_cpus_.get(), job.resources.cpus, std::chrono::seconds(60), jobserver_.get());
+    // Cancelled while it waited for them (ENGINE-003): never staged.
+    if (req.abandon && req.abandon()) {
+        res.cancelled = true;
+        return res;
+    }
+    const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
+    auto stageMade = cache_.NewStage(stage, {"out", "tmp"});
+    if (auto* e = std::get_if<std::string>(&stageMade)) {
+        res.error = std::format("{}: can't stage the job: {}", stage, *e);
+        return res;
+    }
+    // Held while the job runs, and removed when it ends (CACHE-001).
+    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
+    if (req.started) req.started();
+    auto start = std::chrono::steady_clock::now();
+    auto failed = [&](const std::string& why) {
+        res.error = std::format("{}: {}", req.name, why);
+        print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+        return res;
+    };
+    debug(std::format("run {}", req.name));
+    if (producer) {
+        // The directory, with its files, links and empty directories
+        // (CACHE-004, CACHE-005), placed below the stage's tmp.
+        const std::string hex = ident::Hex(*producer);
+        auto listed = outputEntries(hex, aj.dir.text);
+        if (auto* err = std::get_if<std::string>(&listed)) return failed(*err);
+        if (!std::get<0>(listed).second) return failed(std::format("{} isn't a directory", aj.dir.text));
+        std::string from = aj.dir.text;
+        while (from.ends_with('/')) from.pop_back();
+        const std::string dir = slash(slash(stage, "tmp"), "dir");
+        os::MkdirAll(dir, 0777);
+        if (auto err = from.empty() ? cache_.Extract(hex, dir) : cache_.ExtractFile(hex, from + "/", dir)) return failed(*err);
+        auto again = files::ListDirectory(dir, true, false);
+        if (auto* err = std::get_if<std::string>(&again)) return failed(*err);
+        items = std::move(std::get<std::vector<files::Item>>(again));
+    }
+    const std::string name = job.outputs.front();
+    if (auto e = files::WriteArchive(items, aj.format, slash(slash(stage, "out"), name))) return failed(*e);
+    if (auto e = cache_.Store(fp, slash(stage, "out"), {name}, "")) return failed(*e);
+    print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+    return res;
+}
+
 RunResult Executor::runLockfileFetch(const RunRequest& req, const std::string& root, const LockfileFetch& f) {
     RunResult res;
     const dsl::DeclaredJob& job = *req.job;
@@ -2646,7 +3027,10 @@ RunResult Executor::runOciBuild(const RunRequest& req, const std::string& root) 
     // (CACHE-004, IDENT-001).
     std::string contextDir = bj.context.empty() ? root : slash(root, bj.context);
     std::vector<std::string> listing;
-    {
+    // A context in a job's output is read once the job is staged
+    // (DOCKER-001 rule 1).
+    const bool producedContext = !bj.context_output.producer.empty();
+    if (!producedContext) {
         filepath::WalkDir(contextDir, [&](std::string_view at, const gopp::ptr<gopp::fs::DirEntry>& d, gopp::error err) -> gopp::error {
             if (err) return err;
             const std::string p(at);
@@ -2666,7 +3050,7 @@ RunResult Executor::runOciBuild(const RunRequest& req, const std::string& root) 
         ignoreText = readWhole(slash(root, *ignoreFile)).value_or("");
         listing = oci::Unignored(listing, ignoreText);
     }
-    auto files = oci::ContextFiles(plan, listing, bj.stage);
+    auto files = producedContext ? std::variant<std::vector<std::string>, oci::DockerfileError>(std::vector<std::string>{}) : oci::ContextFiles(plan, listing, bj.stage);
     if (auto* e = std::get_if<oci::DockerfileError>(&files)) return failNow(where(*e));
     // The images and stages its stage reads; every image without a stage.
     std::vector<std::string> usedImages = plan.images;
@@ -2698,6 +3082,14 @@ RunResult Executor::runOciBuild(const RunRequest& req, const std::string& root) 
         inf.inputs.push_back(std::get<ident::FileId>(id));
     }
     text1({"context", bj.context});
+    // A context in a job's output: that job's fingerprint and the path
+    // within its output (DOCKER-001 rule 9).
+    if (producedContext) {
+        auto it = req.producers.find(bj.context_output.producer);
+        if (it == req.producers.end()) return failNow(std::format("the context {} isn't another job's output", bj.context_output.text));
+        text1({"context-output", bj.context_output.text});
+        inf.generated.push_back(ident::GeneratedInput{it->second, bj.context_output.text});
+    }
     for (const auto& [k, v] : bj.buildargs) text1({"buildarg", k, v});
     for (const auto& [k, v] : bj.labels) text1({"label", k, v});
     for (const auto& [k, v] : bj.annotations) text1({"annotation", k, v});
@@ -2788,6 +3180,11 @@ RunResult Executor::runOciBuild(const RunRequest& req, const std::string& root) 
         std::string file = slash(slash(stage, "tmp"), std::format("run-{}.layer.tar", idx));
         if (auto e = cache_.ExtractFile(ident::Hex(req.producers.at(a.producer)), a.text, file)) return failed(*e);
         runs[idx] = file;
+    }
+    if (producedContext) {
+        if (auto e = stageOciContext(req, bj, stage, ignoreFile.has_value(), contextDir, listing, ignoreText)) return failed(*e);
+        auto checkedFiles = oci::ContextFiles(plan, listing, bj.stage);
+        if (auto* e = std::get_if<oci::DockerfileError>(&checkedFiles)) return failed(where(*e));
     }
     oci::BuildInput input{contextDir, bases, stages, slash(stage, "tmp"), slash(stage, "out"), job.outputs, runs, {}, {}, {}};
     input.ignore = ignoreText;
@@ -2931,23 +3328,28 @@ RunResult Executor::runOciRun(const RunRequest& req, const std::string& root) {
     const oci::Stage& stageDef = plan.stages.at(*bj.stage);
     std::string contextDir = bj.context.empty() ? root : slash(root, bj.context);
     std::vector<std::string> listing;
-    filepath::WalkDir(contextDir, [&](std::string_view at, const gopp::ptr<gopp::fs::DirEntry>& d, gopp::error err) -> gopp::error {
-        if (err) return err;
-        const std::string p(at);
-        if (p == contextDir) return nullptr;
-        if (d->IsDir() && d->Name() == ".jolt") return filepath::SkipDir;
-        const os::FileMode t = d->Type();
-        if (t.IsRegular() || (t & os::ModeSymlink)) listing.push_back(relativeTo(p, contextDir));
-        return nullptr;
-    });
-    std::sort(listing.begin(), listing.end());
+    // A context in a job's output is read once the job is staged
+    // (DOCKER-001 rule 1).
+    const bool producedContext = !bj.context_output.producer.empty();
+    if (!producedContext) {
+        filepath::WalkDir(contextDir, [&](std::string_view at, const gopp::ptr<gopp::fs::DirEntry>& d, gopp::error err) -> gopp::error {
+            if (err) return err;
+            const std::string p(at);
+            if (p == contextDir) return nullptr;
+            if (d->IsDir() && d->Name() == ".jolt") return filepath::SkipDir;
+            const os::FileMode t = d->Type();
+            if (t.IsRegular() || (t & os::ModeSymlink)) listing.push_back(relativeTo(p, contextDir));
+            return nullptr;
+        });
+        std::sort(listing.begin(), listing.end());
+    }
     const auto ignoreFile = oci::IgnoreFile(bj, [&](const std::string& p) { return isRegular(slash(root, p)); });
     std::string ignoreText;
     if (ignoreFile) {
         ignoreText = readWhole(slash(root, *ignoreFile)).value_or("");
         listing = oci::Unignored(listing, ignoreText);
     }
-    auto files = oci::ContextFiles(plan, listing, bj.stage, bj.run);
+    auto files = producedContext ? std::variant<std::vector<std::string>, oci::DockerfileError>(std::vector<std::string>{}) : oci::ContextFiles(plan, listing, bj.stage, bj.run);
     if (auto* e = std::get_if<oci::DockerfileError>(&files)) return failNow(where(*e));
 
     // ---- the fingerprint (DOCKER-004 rule 8): the platform, the global
@@ -2986,6 +3388,13 @@ RunResult Executor::runOciRun(const RunRequest& req, const std::string& root) {
             if (auto* e = std::get_if<std::string>(&id)) return failNow(std::format("the input {}", *e));
             inf.inputs.push_back(std::get<ident::FileId>(id));
         }
+    }
+    // A context in a job's output (DOCKER-001 rule 9).
+    if (producedContext) {
+        auto it = req.producers.find(bj.context_output.producer);
+        if (it == req.producers.end()) return failNow(std::format("the context {} isn't another job's output", bj.context_output.text));
+        text1({"context-output", bj.context_output.text});
+        inf.generated.push_back(ident::GeneratedInput{it->second, bj.context_output.text});
     }
     for (std::size_t d : step->stages) {
         auto it = bj.stage_inputs.find(d);
@@ -3082,6 +3491,11 @@ RunResult Executor::runOciRun(const RunRequest& req, const std::string& root) {
         std::string file = slash(slash(stage, "tmp"), std::format("run-{}.layer.tar", idx));
         if (auto e = cache_.ExtractFile(ident::Hex(req.producers.at(a.producer)), a.text, file)) return failed(*e);
         runs[idx] = file;
+    }
+    if (producedContext) {
+        if (auto e = stageOciContext(req, bj, stage, ignoreFile.has_value(), contextDir, listing, ignoreText)) return failed(*e);
+        auto checkedFiles = oci::ContextFiles(plan, listing, bj.stage, bj.run);
+        if (auto* e = std::get_if<oci::DockerfileError>(&checkedFiles)) return failed(where(*e));
     }
     oci::BuildInput input{contextDir, bases, stageFiles, slash(stage, "tmp"), slash(stage, "out"), {}, runs, {}, {}, {}};
     input.ignore = ignoreText;
@@ -3501,6 +3915,8 @@ void Executor::PrepareCandidates(const dsl::DeclaredJob& job, const std::string&
 RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (req.job && req.job->kind == "http") return runHttp(req);
     if (req.job && req.job->kind == "patch") return runPatch(req, root);  // PATCH-001
+    if (req.job && req.job->kind == "tree") return runTree(req, root);  // FILES-001
+    if (req.job && req.job->kind == "archive") return runArchive(req, root);  // FILES-002
     if (req.job && req.job->kind == "git") return runGit(req);  // DOWNLOAD-002
     if (req.job && req.job->kind == "go.modules") return runGoModules(req, root);  // GO-003
     if (req.job && req.job->kind == "rust.crates") return runRustCrates(req, root);  // RUST-003

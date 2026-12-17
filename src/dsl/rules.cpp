@@ -13,6 +13,7 @@
 #include "download/git.hpp"
 #include "dsl/format.hpp"
 #include "patch/patch.hpp"
+#include "files/files.hpp"
 #include "flatbuffers/primitives.hpp"
 #include "protobuf/primitives.hpp"
 #include "dsl/lexer.hpp"
@@ -88,6 +89,13 @@ bool isRegularFile(const std::string& p) {
 bool isDirectory(const std::string& p) {
     auto [fi, err] = gos::Stat(p);
     return !err && fi->IsDir();
+}
+
+// The type of p itself, a symbolic link not followed; nothing if it doesn't exist.
+std::optional<gos::FileMode> typeAt(const std::string& p) {
+    auto [fi, err] = gos::Lstat(p);
+    if (err) return std::nullopt;
+    return fi->Mode().Type();
 }
 
 // The contents of the file p; "" for a directory, which opens but can't be
@@ -413,6 +421,7 @@ public:
         dir_ = taskDir_;
         componentFiles_ = false;
         resultSymbols(std::get<std::vector<ParamDecl>>(declared));
+        oneUnassignedTree();
         shadowedDependencies(std::get<std::vector<ParamDecl>>(declared));
         // Preset values first, then the task's own (DSL-020). They aren't the
         // task's own assignments, so a value no rule declares is ignored.
@@ -1129,6 +1138,13 @@ private:
         std::optional<Value> v;
         for (const auto& p : tv.pieces) {
             Value piece = p.value;
+            // A source of rule.tree read from an artifact's field that lists
+            // one file, as app.bin.program, is that file (FILES-001 rule 3).
+            if (name == "tree.files" && piece.kind == Value::Kind::map) {
+                for (auto& [key, src] : piece.entries.Mut()) {
+                    if (src.kind == Value::Kind::list && src.items.size() == 1 && src.items[0].kind == Value::Kind::path) src = Value(src.items[0]);
+                }
+            }
             if (!p.typed) {
                 auto r = Coerce(std::move(piece), t, p.pos, contextAt(p.file, p.dir));
                 if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
@@ -1206,8 +1222,55 @@ private:
         if (!def.file.starts_with("<builtin>/")) return false;
         static const std::set<std::pair<std::string, std::string>> only{
             {"go.executable", "module"},   {"go.test", "module"},   {"protobuf.go", "module"},   {"flatbuffers.go", "module"},
-            {"rust.executable", "workspace"}, {"rust.test", "workspace"}, {"oci.build", "context"}, {"oci.build", "source"}};
+            {"rust.executable", "workspace"}, {"rust.test", "workspace"}, {"oci.build", "source"}};
         return only.contains({def.name, param});
+    }
+
+    static bool isBuiltin(const RuleDef& def, const std::string& name) { return def.name == name && def.file.starts_with("<builtin>/"); }
+
+    // The sources of rule.tree's files as its use block writes them, before
+    // they become paths: a workspace path that is absolute or leads above
+    // the workspace root is an error naming the task, the key, the source
+    // and the line of the entry (FILES-001 rule 3).
+    // A list of several paths, as an artifact's field that lists several
+    // programs, is no source either.
+    void treeSourcesInWorkspace(const Value& v, const Expr& written, const std::string& file, const std::string& dir) const {
+        if (v.kind != Value::Kind::map) return;
+        for (const auto& [key, src] : v.entries) {
+            Pos pos = written.pos;
+            if (written.kind == Expr::Kind::map) {
+                for (const auto& en : written.entries) {
+                    if (en.key == key) pos = en.pos;
+                }
+            }
+            if (src.kind == Value::Kind::list && src.items.size() != 1) {
+                fail(file, pos,
+                     std::format("the task \"{}\": tree.files maps \"{}\" to a list of {} paths, {}; a source is one file or directory", t_.name, key,
+                                 src.items.size(), src.String()));
+            }
+            if (src.kind != Value::Kind::string || !src.IsPlainString()) continue;
+            const std::string rel = src.Plain();
+            if (ResolvePath(dir, rel)) continue;
+            fail(file, pos,
+                 std::format("the task \"{}\": tree.files maps \"{}\" to the source \"{}\", which lies outside the workspace; a source is a path in the "
+                             "workspace, a dependency's artifact or an earlier result",
+                             t_.name, key, rel));
+        }
+    }
+
+    // Where the entry key of the map param of the rule running now is
+    // written: in the last assignment of its use block that writes a map
+    // holding it, or else nothing.
+    std::optional<std::pair<std::string, Pos>> mapEntryAt(const std::string& param, const std::string& key) const {
+        auto it = sources_.find(param);
+        if (it == sources_.end()) return std::nullopt;
+        for (auto b = it->second.block.rbegin(); b != it->second.block.rend(); ++b) {
+            if (!b->stmt || !b->stmt->value || b->stmt->value->kind != Expr::Kind::map) continue;
+            for (const auto& en : b->stmt->value->entries) {
+                if (en.key == key) return std::pair{b->block ? b->block->file : use_->file, en.pos};
+            }
+        }
+        return std::nullopt;
     }
 
     // A path in v that a job produces, if there is one.
@@ -1267,6 +1330,24 @@ private:
                      std::format("the dependency \"{}\" of \"{}\" has the name of {}, so {}.<artifact>.<field> can't read it; rename the task",
                                  name, t_.name, it->second, n));
             }
+        }
+    }
+
+    // A task publishes the tree artifact of one unassigned use rule.tree
+    // (FILES-001 rule 7): a second is an error naming the task and both
+    // use lines.
+    void oneUnassignedTree() const {
+        const Use* first = nullptr;
+        for (const auto& u : uses_) {
+            if (u.rule != "tree" || !u.stmt->result.empty() || u.override_) continue;
+            if (!first) {
+                first = &u;
+                continue;
+            }
+            fail(u.file, u.stmt->pos,
+                 std::format("the task \"{}\" uses rule.tree without a result on {}:{} and {}:{}, and publishes one tree artifact; assign the "
+                             "others to results, as t = use rule.tree",
+                             t_.name, first->file, first->stmt->pos.line, u.file, u.stmt->pos.line));
         }
     }
 
@@ -1952,7 +2033,10 @@ private:
             paramTypes_[s.name] = type;
             if (auto pd = pending.find(s.name); pd != pending.end()) {
                 earlier_ = &scope;
-                for (const auto& [k, st, b] : pd->second) local[s.name].pieces[k].value = eval(*st->value, readScope(*st->value, *b, s.name, type), b->file, b->dir);
+                for (const auto& [k, st, b] : pd->second) {
+                    local[s.name].pieces[k].value = eval(*st->value, readScope(*st->value, *b, s.name, type), b->file, b->dir);
+                    if (isBuiltin(*def, "tree") && s.name == "files") treeSourcesInWorkspace(local[s.name].pieces[k].value, *st->value, b->file, b->dir);  // FILES-001
+                }
                 earlier_ = nullptr;
             }
             Value v;
@@ -2029,8 +2113,17 @@ private:
             if (def->name == "oci.pull" && def->file.starts_with("<builtin>/") && built_) {
                 if (auto img = out_.exports.find("image"); img != out_.exports.end()) builtImage = img->second;
             }
+            // An assigned rule.tree publishes no tree artifact: it only
+            // provides dir (FILES-001 rule 7).
+            const bool assignedTree = isBuiltin(*def, "tree") && !u.stmt->result.empty();
+            std::optional<ArtifactFields> tree;
+            if (auto t = out_.exports.find("tree"); assignedTree && t != out_.exports.end()) tree = t->second;
             ruleBody(def->stmt->body->stmts, scope, run);
             if (builtImage) out_.exports["image"] = std::move(*builtImage);
+            if (assignedTree) {
+                if (tree) out_.exports["tree"] = std::move(*tree);
+                else out_.exports.erase("tree");
+            }
         }
         // An assigned use's provides are the fields of its result (DSL-008).
         if (!u.stmt->result.empty()) {
@@ -2229,8 +2322,11 @@ private:
         for (const auto& [n, v] : froms) images.insert(n);
         // Each COPY and ADD source matches files of the context; a symbolic
         // link is listed by its own path, never followed (CACHE-004).
+        // A context in a job's output has files known only when the job
+        // runs, which checks them (DOCKER-001 rule 1).
+        const bool producedContext = !j.context_output.producer.empty();
         std::vector<std::string> listing =
-            filesBelow(j.context.empty() ? ctx_.workspace : inWorkspace(ctx_.workspace, j.context), true);
+            producedContext ? std::vector<std::string>{} : filesBelow(j.context.empty() ? ctx_.workspace : inWorkspace(ctx_.workspace, j.context), true);
         std::sort(listing.begin(), listing.end());
         // .dockerignore excludes files of the context (DOCKER-005).
         if (auto ignore = oci::IgnoreFile(j, wf.is_file)) listing = oci::Unignored(listing, readFile(inWorkspace(ctx_.workspace, *ignore)).value_or(""));
@@ -2268,8 +2364,10 @@ private:
                                                                            name, name, sp, it->second.task, list)});
                 }
             }
-            auto files = oci::ContextFiles(pl, listing);
-            if (auto* e = std::get_if<oci::DockerfileError>(&files)) at(*e);
+            if (!producedContext) {
+                auto files = oci::ContextFiles(pl, listing);
+                if (auto* e = std::get_if<oci::DockerfileError>(&files)) at(*e);
+            }
             plans.emplace_back(platform, std::get<oci::Plan>(std::move(plan)));
         }
         // The ONBUILD triggers the image records, for the tasks that build
@@ -2816,7 +2914,10 @@ private:
             if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
             Value v = std::get<Value>(r);
             if (d->directory && v.kind == Value::Kind::path && !v.producer.empty() && !v.text.empty() && !v.text.ends_with("/")) v.text += "/";
-            if (!d->allowed.empty()) {
+            // An archive's format set through the rule's param is checked
+            // where the task sets it (FILES-002 rule 9), below.
+            const bool checkedBelow = kind == "archive" && paramTypes_.contains(dottedName(*f.value));
+            if (!d->allowed.empty() && !checkedBelow) {
                 if (!v.IsPlainString() || std::find(d->allowed.begin(), d->allowed.end(), v.Plain()) == d->allowed.end()) {
                     std::string allowed;
                     for (const auto& a : d->allowed) allowed += (allowed.empty() ? "" : ", ") + std::format("\"{}\"", a);
@@ -2881,6 +2982,84 @@ private:
             for (const auto& p : std::get<patch::Job>(checked).patches) {
                 if (!p.producer.empty() || isRegularFile(inWorkspace(ctx_.workspace, p.text))) continue;
                 failAt("patches", std::format("the task \"{}\": {} lists the patch file \"{}\", which doesn't exist", t_.name, paramOf("patches"), p.text));
+            }
+        }
+        if (kind == "tree") {  // FILES-001
+            // An error about an entry is found at the entry, where the use
+            // block writes it, or else where the task sets files.
+            auto failEntry = [&](const std::string& key, const std::string& message) {
+                if (std::string param = paramKey("files"); !param.empty()) {
+                    if (auto at = mapEntryAt(param, key)) fail(at->first, at->second, message);
+                }
+                failAt("files", message);
+            };
+            auto checked = files::CheckTree(fields, t_.name, paramOf);
+            if (auto* e = std::get_if<files::FieldError>(&checked)) failEntry(e->key, e->message);
+            // Each workspace source exists, inside the workspace and not
+            // below its output directory; what the workspace sources place
+            // doesn't conflict (FILES-001 rules 3 and 5). The sources of
+            // jobs' outputs are checked when the job runs.
+            std::vector<files::Item> placed;
+            for (const auto& e : std::get<files::TreeJob>(checked).entries) {
+                const Value& src = e.source;
+                if (!src.producer.empty()) continue;
+                const std::string shown = src.text.empty() ? "." : src.text;
+                auto bad = [&](const std::string& why) {
+                    failEntry(e.dest, std::format("the task \"{}\": {} maps \"{}\" to the source \"{}\", which {}", t_.name, paramOf("files"), e.dest, shown, why));
+                };
+                if (src.text == ".jolt" || src.text.starts_with(".jolt/")) bad("lies below the output directory .jolt");
+                const std::string abs = inWorkspace(ctx_.workspace, src.text);
+                auto type = typeAt(abs);
+                if (!type) {
+                    bad("doesn't exist");
+                    continue;
+                }
+                if (!type->IsDir()) {
+                    if (e.dest == ".") bad("is a file: the destination \".\" places a directory's contents at the root of the tree");
+                    files::Item i;
+                    i.path = e.dest;
+                    i.key = e.dest;
+                    placed.push_back(std::move(i));
+                    continue;
+                }
+                for (const auto& f : filesBelow(abs, true)) {
+                    files::Item i;
+                    i.path = e.dest == "." ? f : e.dest + "/" + f;
+                    i.key = e.dest;
+                    placed.push_back(std::move(i));
+                }
+            }
+            if (auto c = files::FindConflict(placed)) {
+                failEntry(c->second, std::format("the task \"{}\": {}", t_.name, files::ConflictMessage(*c)));
+            }
+        }
+        if (kind == "archive") {  // FILES-002
+            // name "" is the task's name, its default; set to "" by the
+            // task, in its use block or in task scope, an error.
+            if (std::string key = paramKey("name"); !key.empty()) {
+                bool given = blockPos_.contains(key);
+                if (auto v = values_.find(Address(run.def, key)); !given && v != values_.end()) given = v->second.from_task;
+                if (auto n = fields.find("name"); given && n != fields.end() && n->second.IsPlainString() && n->second.Plain().empty()) {
+                    failAt("name", std::format("the task \"{}\": {} \"\" is empty: it names the archive's file, without its extension; leave it out for "
+                                               "the task's name",
+                                               t_.name, paramOf("name")));
+                }
+            }
+            auto checked = files::CheckArchive(fields, t_.name, paramOf);
+            if (auto* e = std::get_if<files::FieldError>(&checked)) failAt(e->field, e->message);
+            // A workspace dir must be a directory of the workspace, not
+            // below its output directory; one of a job's output is checked
+            // when the job runs.
+            const Value& dir = std::get<files::ArchiveJob>(checked).dir;
+            if (dir.producer.empty()) {
+                const std::string shown = dir.text.empty() ? "." : dir.text;
+                if (dir.text == ".jolt" || dir.text.starts_with(".jolt/")) {
+                    failAt("dir", std::format("the task \"{}\": {} \"{}\" lies below the output directory .jolt", t_.name, paramOf("dir"), shown));
+                }
+                if (!isDirectory(inWorkspace(ctx_.workspace, dir.text))) {
+                    failAt("dir", std::format("the task \"{}\": {} \"{}\" {}", t_.name, paramOf("dir"), shown,
+                                              typeAt(inWorkspace(ctx_.workspace, dir.text)) ? "isn't a directory" : "doesn't exist"));
+                }
             }
         }
         if (kind == "go.modules") {  // GO-003

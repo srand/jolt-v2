@@ -16,6 +16,7 @@
 #include "oci/oci.hpp"
 #include "download/download.hpp"
 #include "download/git.hpp"
+#include "files/files.hpp"
 #include "ident/fingerprint.hpp"
 #include "ident/go.hpp"
 #include "ident/rust.hpp"
@@ -593,6 +594,30 @@ private:
     // copy without a command (PATCH-001), with the request's paths relative
     // to root.
     RunResult runPatch(const RunRequest& req, const std::string& root);
+    // A tree job, which lays out a directory from workspace files and
+    // other jobs' outputs without a command (FILES-001), and an archive
+    // job, which packs a directory (FILES-002), with the request's paths
+    // relative to root.
+    RunResult runTree(const RunRequest& req, const std::string& root);
+    RunResult runArchive(const RunRequest& req, const std::string& root);
+    // Held while a tree or archive job with the fingerprint fp is built,
+    // so that two jobs of one build with the same fingerprint, as a tree
+    // of workspace files in two configurations, build it once: the second
+    // finds it in the cache (FILES-001-S09).
+    std::shared_ptr<gopp::sync::Mutex> buildingOnce(const std::string& fp);
+    gopp::sync::Mutex buildingMu_;
+    std::map<std::string, std::shared_ptr<gopp::sync::Mutex>> building_;  // by fingerprint
+    // The entries of the output of the job with the fingerprint hex at
+    // path and below it, relative to path (path itself as ""), and whether
+    // path is a directory there; an error if it holds no such path.
+    std::variant<std::pair<std::vector<files::Item>, bool>, std::string> outputEntries(const std::string& hex, const std::string& path);
+    // A build context in a job's output (DOCKER-001 rule 1): placed below
+    // the stage's tmp as contextDir, with the files and links below it in
+    // listing, without those its .dockerignore excludes, unless the
+    // Dockerfile's own ignore file was given (ignoreGiven), whose text
+    // ignoreText holds already.
+    std::optional<std::string> stageOciContext(const RunRequest& req, const oci::BuildJob& bj, const std::string& stage, bool ignoreGiven,
+                                               std::string& contextDir, std::vector<std::string>& listing, std::string& ignoreText);
     // A git job, which runs the machine's git but no command of the recipe
     // (DOWNLOAD-002).
     RunResult runGit(const RunRequest& req);
