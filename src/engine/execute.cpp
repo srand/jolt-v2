@@ -2563,7 +2563,7 @@ RunResult Executor::runReport(const RunRequest& req) {
     // the suite jobs that wrote them, and the report it writes (CXX-008).
     ident::JobInfluences inf;
     inf.kind = job.kind;
-    inf.task = req.task;
+    inf.task = req.FingerprintTask();
     for (const auto& in : job.inputs) {
         if (in.producer.empty()) {
             res.error = std::format("{}: {} isn't the report of a suite job", req.name, in.text);
@@ -4033,7 +4033,7 @@ RunResult Executor::runOciRun(const RunRequest& req, const std::string& root) {
             // Per task, id and platform, below the local cache directory.
             ident::Hasher h;
             ident::Encoder e(h);
-            e.String(req.task);
+            e.String(req.FingerprintTask());
             e.String(m.id);
             e.String(bj.platform);
             const std::string dir = slash(slash(cache_.Dir(), "oci-cache"), ident::Hex(h.Final()).substr(0, 32));
@@ -4117,7 +4117,7 @@ RunResult Executor::runOciPush(const RunRequest& req) {
     // No credential is part of it.
     ident::JobInfluences inf;
     inf.kind = job.kind;
-    inf.task = req.task;
+    inf.task = req.FingerprintTask();
     inf.generated.push_back(ident::GeneratedInput{req.producers.at(pj.archive.producer), pj.archive.text});
     for (const auto& r : pj.refs) inf.run.push_back(ident::Arg{{ident::ArgPart::Kind::text, r.String(), {}}});
     inf.salt = req.salt;
@@ -4816,7 +4816,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // ---- the fingerprint (IDENT-001)
     ident::JobInfluences inf;
     inf.kind = job.kind;
-    inf.task = req.task;
+    inf.task = req.FingerprintTask();
     // A cmake.edge job's command holds what its params change, so that an
     // edge configure doesn't change keeps its fingerprint (CMAKE-002). So
     // does a googletest job's: its fingerprint covers its program and the

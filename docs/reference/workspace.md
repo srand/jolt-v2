@@ -35,7 +35,7 @@ the file.
 | `host_toolchain` | a toolchain name | The C/C++ toolchain (of kind gcc, clang or msvc, builtin or defined in the rules directory) of the builtin configuration `host`, instead of the one `cc` on `PATH` belongs to; for example a toolchain for `rustc`'s host triple, which links Rust build scripts when a Rust job cross-compiles. Naming no toolchain, or a go or rust one, is an error. |
 | `rules` | string, or list of strings | The workspace's rules directories, relative to the workspace root, that hold its `*.rules` and `*.classes` files: one, as `rules = "rules"`, or several, as `rules = ["rules", "build/rules"]`. See [Rules directories](#rules-directories). |
 | `exclude` | list of strings | Directories, relative to the workspace root, that recipe discovery doesn't walk. |
-| `include` | list | Directories, relative to the workspace root, each holding another project's `jolt.workspace`, whose recipes are part of the build, and remote includes `{ url = "https://...", sha256 = "..." }`, archives of recipes pinned by their hash. See [Including another workspace](#including-another-workspace) and [Remote includes](#remote-includes). |
+| `include` | list | Directories, relative to the workspace root, each holding another project's `jolt.workspace`, whose recipes are part of the build, and remote includes `{ url = "https://...", sha256 = "..." }`, archives of recipes pinned by their hash; `{ dir = "..." }` and a remote include may add `namespace` and `tasks`. See [Including another workspace](#including-another-workspace), [Remote includes](#remote-includes) and [Namespaces and the tasks you see](#namespaces-and-the-tasks-you-see). |
 | `cache { url = ... }` | block | The address of the shared cache. Must be `https://`. |
 | `scheduler { url = ... }` | block | The address of the build cluster's scheduler. Must be `https://`. |
 | `ca` | string | A PEM file, relative to the workspace root, with certificates to trust in addition to the OS's root certificates. |
@@ -160,7 +160,9 @@ workspace {
   may include others in turn, relative to its own root.
 - Its tasks are named, required and requested by their own names:
   `requires = [lib]`, `jolt build lib`. Task names are unique across the
-  workspace and every included workspace.
+  workspace and every included workspace, unless the include entry gives
+  a namespace or lists the tasks you see
+  ([Namespaces and the tasks you see](#namespaces-and-the-tasks-you-see)).
 - Its tasks are built in the configuration of the task that requires
   them, or the one the command line requests, from the configurations of
   this `jolt.workspace`. Its own `config` blocks, `default_config`,
@@ -250,6 +252,49 @@ note: the task "zlib" at zlib/jolt.build line 1 replaces the task "zlib" of a re
 
 Two remote includes that define the same task name are an error naming
 both, as are the workspace root and one of its directory includes.
+
+## Namespaces and the tasks you see
+
+An include entry may be an object, `{ dir = "third_party/protobuf" }`,
+the same as `"third_party/protobuf"`, or a remote include, with two
+optional fields:
+
+```jolt
+workspace {
+  default_config = linux-amd64-gcc
+  include        = [
+    { dir = "third_party/protobuf", namespace = "third_party.protobuf", tasks = ["protoc", "protobuf"] },
+    { url = "https://example.com/pkgs/rev1.tar.gz", sha256 = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", namespace = "pkgs" },
+  ]
+}
+```
+
+- `namespace` puts the included workspace's tasks under it, everywhere in
+  the build: its task `protoc` is `third_party.protobuf.protoc` in your
+  `requires`, on the command line, in `jolt list`, `jolt inspect`,
+  completion, job lines and `.jolt/out`. The same task name in two
+  namespaced workspaces is no clash. A namespace is parts joined by `.`,
+  each following the rule for a part of a task name; any other is an
+  error naming the part and the entry's file and line.
+- The included recipes keep their own names: `requires = [protobuf]` in
+  its recipes names `third_party.protobuf.protobuf`. A name it doesn't
+  define is looked up as your workspace names its tasks, so it can require
+  a `zlib` you provide.
+- Namespaces nest: a workspace included as `third_party.protobuf` that
+  includes `absl` with `namespace = "absl"` puts its tasks under
+  `third_party.protobuf.absl`.
+- `tasks` lists the tasks your workspace sees, by their names in the
+  included workspace: only they can be required, requested, listed and
+  completed. The others are still built when a listed task requires them,
+  and never clash with a task of another workspace. A name that the included workspace doesn't define,
+  or defines as an abstract task, is an error naming the entry's file and
+  line, and requiring an unlisted task is an error saying that the entry
+  doesn't list it.
+- Neither changes fingerprints: a job's task name is its name in its own
+  workspace, so a namespaced build shares the cache entries of the
+  workspace built on its own.
+- A task of the workspace root replaces a remote include's by its full
+  name: a root task `zlib` doesn't replace `pkgs.zlib`.
 
 ## config blocks
 

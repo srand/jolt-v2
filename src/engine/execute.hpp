@@ -141,6 +141,11 @@ struct RunRequest {
     std::function<void(std::string_view text, bool to_stderr)> output;
     std::string name;     // as ENGINE-006 shows it: <task instance> <kind> <first output>
     std::string task;
+    // The task's name in its own workspace, which its fingerprint holds,
+    // when task is named under an include entry's namespace (DSL-030);
+    // empty when that is task.
+    std::string fingerprint_task;
+    std::string FingerprintTask() const { return fingerprint_task.empty() ? task : fingerprint_task; }
     std::string task_dir;  // its recipe's directory in the workspace, where its commands start (CXX-001)
     // For a job of a task of an included workspace (DSL-022): that
     // workspace's directory, relative to the workspace root. Its job runs

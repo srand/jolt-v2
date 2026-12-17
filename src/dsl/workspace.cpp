@@ -1,7 +1,9 @@
 #include "dsl/workspace.hpp"
 
 #include "dsl/eval.hpp"
+#include "dsl/lexer.hpp"
 
+#include <algorithm>
 #include <format>
 
 namespace jolt::dsl {
@@ -129,18 +131,79 @@ private:
 
     // include = ["<dir>", ...] (DSL-022): directories relative to the
     // workspace root, each with the position of its entry, for errors; or
-    // remote includes { url = "...", sha256 = "..." } (DSL-024).
+    // remote includes { url = "...", sha256 = "..." } (DSL-024); or
+    // { dir = "..." }, each object with an optional namespace and tasks
+    // (DSL-030).
     void include(WorkspaceSettings& out, const Stmt& s) const {
         if (s.value->kind != Expr::Kind::list) fail(s.value->pos, "include is a list of directories, as include = [\"third_party/lib\"]");
         for (const auto& item : s.value->args) {
             if (item->kind == Expr::Kind::map) {
-                out.include.push_back(remote(*item));
+                out.include.push_back(object(*item));
                 continue;
             }
             Value v = eval(*item, ValueType::Of(ValueType::Kind::string));
             if (!v.IsPlainString()) fail(item->pos, "an include entry can't contain placeholders");
-            out.include.push_back(IncludeEntry{v.Plain(), "", "", item->pos});
+            IncludeEntry e;
+            e.dir = v.Plain();
+            e.pos = item->pos;
+            out.include.push_back(std::move(e));
         }
+    }
+
+    // An include entry's object (DSL-030): { dir = "<dir>" } or the remote
+    // include's { url = ..., sha256 = ... } (DSL-024), each with the
+    // optional namespace and tasks. Both dir and url, neither, or any other
+    // field is an error naming the entry's line.
+    IncludeEntry object(const Expr& m) const {
+        const Entry* dir = nullptr;
+        const Entry* url = nullptr;
+        const Entry* ns = nullptr;
+        const Entry* tasks = nullptr;
+        for (const auto& en : m.entries) {
+            const Entry** slot = en.key == "dir" ? &dir : en.key == "url" ? &url : en.key == "namespace" ? &ns : en.key == "tasks" ? &tasks : nullptr;
+            if (en.key == "sha256") continue;  // the remote include's (DSL-024)
+            if (!slot) {
+                fail(en.pos, std::format("unknown key \"{}\" in an include entry; it holds dir, or url and sha256, and optionally namespace and "
+                                         "tasks",
+                                         en.key));
+            }
+            if (*slot) fail(en.pos, std::format("an include entry has {} only once", en.key));
+            *slot = &en;
+        }
+        if (dir && url) fail(m.pos, "an include entry has dir or url, not both: { dir = \"<dir>\" } or { url = \"https://...\", sha256 = \"...\" }");
+        const bool sha = std::any_of(m.entries.begin(), m.entries.end(), [](const Entry& en) { return en.key == "sha256"; });
+        if (!dir && !url && !sha) {
+            fail(m.pos, "an include entry needs dir, a directory, or url and sha256, a remote include: { dir = \"<dir>\" } or "
+                        "{ url = \"https://...\", sha256 = \"...\" }");
+        }
+        auto text = [&](const Entry& en, const char* what) {
+            Value v = eval(*en.value, ValueType::Of(ValueType::Kind::string));
+            if (!v.IsPlainString()) fail(en.value->pos, std::format("the {} of an include entry can't contain placeholders", what));
+            return v.Plain();
+        };
+        IncludeEntry e;
+        if (dir) {
+            for (const auto& en : m.entries) {
+                if (en.key == "sha256") fail(en.pos, "unknown key \"sha256\" in an include entry with dir; sha256 goes with url, in a remote include");
+            }
+            e.dir = text(*dir, "dir");
+            e.pos = m.pos;
+        } else {
+            e = remote(m);
+        }
+        if (ns) {
+            e.namespace_ = text(*ns, "namespace");
+            e.namespace_pos = ns->value->pos;
+            e.has_namespace = true;
+        }
+        if (tasks) {
+            e.tasks.emplace();
+            for (const auto& v : eval(*tasks->value, ValueType::ListOf(ValueType::Of(ValueType::Kind::string))).items) {
+                if (!v.IsPlainString()) fail(tasks->value->pos, "the tasks of an include entry can't contain placeholders");
+                e.tasks->push_back(v.Plain());
+            }
+        }
+        return e;
     }
 
     // { url = "https://.../<file>.tar.gz", sha256 = "<64 hex>" } (DSL-024):
@@ -153,6 +216,7 @@ private:
         const Entry* url = nullptr;
         const Entry* sha = nullptr;
         for (const auto& en : m.entries) {
+            if (en.key == "namespace" || en.key == "tasks") continue;  // DSL-030
             const Entry** slot = en.key == "url" ? &url : en.key == "sha256" ? &sha : nullptr;
             if (!slot) fail(en.pos, std::format("unknown key \"{}\" in a remote include; it holds url and sha256", en.key));
             if (*slot) fail(en.pos, std::format("a remote include has {} only once", en.key));
@@ -236,6 +300,17 @@ private:
 };
 
 }  // namespace
+
+std::optional<Error> CheckNamespace(const std::string& file, const IncludeEntry& e) {
+    if (!e.has_namespace) return std::nullopt;
+    auto bad = BadNamePart(e.namespace_);
+    if (!bad) return std::nullopt;
+    std::string how = bad->empty() ? std::string("has an empty part") : std::format("breaks the naming rule in its part \"{}\"", *bad);
+    return Error{file, e.namespace_pos,
+                 std::format("the namespace \"{}\" {}: a namespace is parts joined by \".\", each starting with a letter or _ and holding only "
+                             "letters, digits and _",
+                             e.namespace_, how)};
+}
 
 std::string RemoteIncludeFilename(const std::string& url) {
     std::string path = url.substr(0, url.find_first_of("?#"));

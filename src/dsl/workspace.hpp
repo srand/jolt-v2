@@ -13,15 +13,29 @@ namespace jolt::dsl {
 
 // An entry of include = [...]: a directory, as written, relative to the
 // workspace root (DSL-022), or a remote include { url = "https://...",
-// sha256 = "<hash>" } (DSL-024), and where it is written.
+// sha256 = "<hash>" } (DSL-024), and where it is written; with the object
+// form { dir = ... } or { url = ..., sha256 = ... }, optionally a namespace
+// and the tasks the including workspace sees (DSL-030).
 struct IncludeEntry {
     std::string dir;     // empty for a remote include
     std::string url;     // a remote include's https:// URL of a tar or zip archive (DOWNLOAD-001's extensions)
     std::string sha256;  // the archive's SHA-256, 64 lower-case hexadecimal characters
     Pos pos;
+    bool has_namespace = false;
+    std::string namespace_;  // as written
+    Pos namespace_pos;       // where it is written
+    // The tasks the including workspace sees, by their names in the
+    // included workspace; every task without a list.
+    std::optional<std::vector<std::string>> tasks;
 
     bool IsRemote() const { return !url.empty(); }
 };
+
+// The error for an include entry's namespace that isn't parts joined by
+// ".", each following DSL-004's rule for a part of a task name, naming it,
+// the part and the entry's file and line (DSL-030); nothing for a valid
+// namespace or none.
+std::optional<Error> CheckNamespace(const std::string& file, const IncludeEntry& e);
 
 // The file name a remote include's url names: the last segment of its path,
 // without query or fragment (DSL-024).

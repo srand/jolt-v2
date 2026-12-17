@@ -588,8 +588,8 @@ public:
         if (auto* e = std::get_if<dsl::Error>(&hostTc)) return early(1, e->String());
         hostToolchain_ = std::get<std::optional<dsl::Toolchain>>(hostTc);
         // The workspaces it includes (DSL-022).
-        workspaces_.push_back(Workspace{"", settings_, false, "", ""});
-        if (auto e = loadIncludes()) return early(1, *e);
+        workspaces_.push_back(Workspace::Of("", settings_, false, "", ""));
+        if (auto e = loadIncludes()) return early(includeUsage_ ? 2 : 1, *e);
 
         // jolt build --remote: what it needs, or an error before the build
         // starts (ENGINE-005, DIST-001, SEC-001).
@@ -803,6 +803,7 @@ public:
         InterruptsTaken interruptsTaken(*this);
         // Also for jolt list and diagnostics, as an unknown toolchain (DSL-027).
         addConfigPresetsCheck();
+        addIncludeTasksCheck();  // DSL-030
         if (check_) {
             addCheck();
         } else if (list_) {
@@ -1074,17 +1075,35 @@ private:
     // A remote include (DSL-024) is unpacked into .jolt/remote/<sha256>,
     // which is its dir; it and the workspaces it includes are remote, with
     // the url of that remote include and its dir as remote_root.
+    // Its include entry may put its tasks under a namespace, composed with
+    // those of the workspaces that include it (prefix), and list the tasks
+    // its including workspace sees (DSL-030).
     struct Workspace {
         std::string dir;
         dsl::WorkspaceSettings settings;
         bool remote = false;
         std::string url;
         std::string remote_root;
+        std::string prefix;  // "" for none, else "third_party.protobuf"
+        std::optional<std::vector<std::string>> listed;  // its include entry's tasks
+        std::string entry_file;  // its include entry's jolt.workspace, and where the entry is
+        dsl::Pos entry_pos;
+
+        static Workspace Of(std::string dir, dsl::WorkspaceSettings settings, bool remote, std::string url, std::string remote_root) {
+            Workspace w;
+            w.dir = std::move(dir);
+            w.settings = std::move(settings);
+            w.remote = remote;
+            w.url = std::move(url);
+            w.remote_root = std::move(remote_root);
+            return w;
+        }
     };
     std::vector<Workspace> workspaces_;
     // The definitions of tasks of remote workspaces, which a task of the
     // workspace root or a directory include replaces in tasks_ (DSL-024).
     std::map<std::string, dsl::TaskDef> remoteTasks_;
+    bool includeUsage_ = false;  // loadIncludes's error is an include entry's invalid namespace (DSL-030)
 
     gopp::sync::Mutex mu_;
     gopp::sync::Cond changed_{&mu_};
@@ -1100,6 +1119,10 @@ private:
     // see their own and the builtin ones (DSL-022).
     Scoped<dsl::ClassDef> classes_;  // DSL-010
     std::map<std::string, dsl::TaskDef> tasks_;  // across every workspace (DSL-004, DSL-022)
+    // The tasks the workspace root doesn't see, as an include entry's tasks
+    // doesn't list them (DSL-030): by their workspace and full name. They
+    // never clash with a task of another workspace.
+    std::map<std::string, std::map<std::string, dsl::TaskDef>> hidden_;
     Scoped<dsl::PresetDef> presets_;  // DSL-020
     // The overrides of tasks (DSL-028), by the workspace whose recipe holds
     // them and the task they amend.
@@ -2953,6 +2976,18 @@ private:
                                definedAt(b));
         };
         for (auto& t : tasks) {
+            // Under its include entry's namespace (DSL-030).
+            const std::string ws = wsOf(t.file);
+            t.local = t.name;
+            if (const Workspace* w = workspaceAt(ws); w && !w->prefix.empty()) t.name = w->prefix + "." + t.name;
+            // One that an include entry's tasks doesn't list is apart: it
+            // clashes only with its own workspace's tasks (DSL-030).
+            if (hiddenBy(ws, t.name, "")) {
+                auto& scope = hidden_[ws];
+                if (auto it = scope.find(t.name); it != scope.end()) return twice(it->second, t);
+                scope.emplace(t.name, std::move(t));
+                continue;
+            }
             const bool remote = remoteOf(t.file) != nullptr;
             // Two tasks of remote includes are an error even once a task of
             // the workspace root replaced the first (DSL-024).
@@ -3044,7 +3079,7 @@ private:
             const std::string& ws = it->second;
             const dsl::OverrideDef* o = nullptr;
             if (auto s = overrides_.find(ws); s != overrides_.end()) {
-                if (auto t = s->second.find(def.name); t != s->second.end()) o = &t->second;
+                if (auto t = s->second.find(nameIn(def.name, ws)); t != s->second.end()) o = &t->second;  // DSL-030
             }
             if (!o) continue;
             dsl::Amend(out, *o, [this, ws](const std::string& n) { return waitFor(presets_, ws, n); });
@@ -3070,18 +3105,25 @@ private:
             for (const dsl::OverrideDef* o : all) {
                 const std::string ws = wsOf(o->file);
                 auto at = [&](const std::string& msg) { return std::format("{}:{}:{}: {}", o->file, o->pos.line, o->pos.col, msg); };
-                auto it = tasks_.find(o->task);
-                if (it == tasks_.end()) return at(std::format("there is no task named \"{}\" to override", o->task));
-                const std::string tws = wsOf(it->second.file);
+                // Named as its workspace names it (DSL-030).
+                const Workspace* ow = workspaceAt(ws);
+                const std::string full = ow && !ow->prefix.empty() ? ow->prefix + "." + o->task : o->task;
+                const dsl::TaskDef* t = nullptr;
+                if (auto it = tasks_.find(full); it != tasks_.end()) t = &it->second;
+                for (const auto& [hws, scope] : hidden_) {
+                    if (auto it = scope.find(full); !t && it != scope.end() && (hws == ws || includes(ws, hws))) t = &it->second;
+                }
+                if (!t) return at(std::format("there is no task named \"{}\" to override", o->task));
+                const std::string tws = wsOf(t->file);
                 if (tws == ws) {
                     return at(std::format("the task \"{}\" at {} is a task of this override's own workspace: change the task itself; override amends "
                                           "a task of an included workspace",
-                                          o->task, definedAt(it->second)));
+                                          o->task, definedAt(*t)));
                 }
                 if (!includes(ws, tws)) {
                     return at(std::format("the task \"{}\" at {} is a task of the workspace of {}, which this override's workspace ({}) doesn't "
                                           "include; a workspace overrides tasks of the workspaces it includes",
-                                          o->task, definedAt(it->second), workspaceFile(tws), workspaceFile(ws)));
+                                          o->task, definedAt(*t), workspaceFile(tws), workspaceFile(ws)));
                 }
             }
             return std::nullopt;
@@ -3156,6 +3198,21 @@ private:
             const Workspace parent = workspaces_[w];
             for (const auto& inc : entries) {
                 auto fail = [&](const std::string& msg) { return std::format("{}:{}:{}: {}", wfile, inc.pos.line, inc.pos.col, msg); };
+                // Its namespace, a usage error before anything is fetched
+                // (DSL-030).
+                if (auto e = dsl::CheckNamespace(wfile, inc)) {
+                    includeUsage_ = true;
+                    return e->String();
+                }
+                // Its tasks' namespace, composed with its includer's.
+                auto named = [&](Workspace w) {
+                    w.prefix = parent.prefix;
+                    if (inc.has_namespace) w.prefix = w.prefix.empty() ? inc.namespace_ : w.prefix + "." + inc.namespace_;
+                    w.listed = inc.tasks;
+                    w.entry_file = wfile;
+                    w.entry_pos = inc.pos;
+                    return w;
+                };
                 if (inc.IsRemote()) {
                     // A remote include (DSL-024): its archive fetched or
                     // taken from the local cache, unpacked into
@@ -3171,7 +3228,7 @@ private:
                     if (!std::get<bool>(ready)) continue;  // jolt lsp, before any build fetched it (IDE-001)
                     auto loaded = includedSettings(rel);
                     if (auto* e = std::get_if<std::string>(&loaded)) return *e;
-                    workspaces_.push_back(Workspace{rel, std::get<dsl::WorkspaceSettings>(loaded), true, inc.url, rel});
+                    workspaces_.push_back(named(Workspace::Of(rel, std::get<dsl::WorkspaceSettings>(loaded), true, inc.url, rel)));
                     includer_[rel] = wdir;  // DSL-028
                     continue;
                 }
@@ -3213,7 +3270,7 @@ private:
                 auto loaded = includedSettings(rel);
                 if (auto* e = std::get_if<std::string>(&loaded)) return *e;
                 // A directory of a remote workspace is remote too (DSL-024).
-                workspaces_.push_back(Workspace{rel, std::get<dsl::WorkspaceSettings>(loaded), parent.remote, parent.url, parent.remote_root});
+                workspaces_.push_back(named(Workspace::Of(rel, std::get<dsl::WorkspaceSettings>(loaded), parent.remote, parent.url, parent.remote_root)));
                 includer_[rel] = wdir;  // DSL-028
             }
         }
@@ -3533,21 +3590,64 @@ private:
         }, /*runs_after_stop=*/true});
     }
 
+    // Checks the tasks of every include entry that lists them once every
+    // recipe is parsed and every component expanded (DSL-030 rule 7): each
+    // names, as the included workspace names it, a task that workspace
+    // sees, and not an abstract one; an error names it, the included
+    // workspace and the include entry's file and line.
+    void addIncludeTasksCheck() {
+        if (std::none_of(workspaces_.begin(), workspaces_.end(), [](const Workspace& w) { return w.listed.has_value(); })) return;
+        build_.Add(JobSpec{"check", "tasks of the include entries", {}, [this](JobContext&) -> JobError {
+            std::lock_guard lock(mu_);
+            while (parsing_ > 0 || expanding_ > 0) changed_.Wait();
+            // A task may be missing only because its recipe failed to parse,
+            // which is the error to report.
+            if (stopped_) return std::nullopt;
+            for (const auto& y : workspaces_) {
+                if (!y.listed) continue;
+                const std::string shown = y.remote && y.dir == y.remote_root ? y.url : y.dir;
+                for (const auto& n : *y.listed) {
+                    const dsl::TaskDef* found = nullptr;
+                    auto consider = [&](const std::string& ws, const dsl::TaskDef& t) {
+                        if (found || (ws != y.dir && !includes(y.dir, ws))) return;
+                        if (nameIn(t.name, y.dir) != n || hiddenBy(ws, t.name, y.dir)) return;
+                        found = &t;
+                    };
+                    for (const auto& [name, t] : tasks_) consider(wsOf(t.file), t);
+                    for (const auto& [name, t] : remoteTasks_) consider(wsOf(t.file), t);  // also one the root replaced (DSL-024)
+                    for (const auto& [ws, scope] : hidden_) {
+                        for (const auto& [name, t] : scope) consider(ws, t);
+                    }
+                    auto at = [&](const std::string& msg) { return std::format("{}:{}:{}: {}", y.entry_file, y.entry_pos.line, y.entry_pos.col, msg); };
+                    if (!found) return at(std::format("the include entry's tasks lists \"{}\", but the included workspace {} defines no task \"{}\"", n, shown, n));
+                    if (found->abstract_) {
+                        return at(std::format("the include entry's tasks lists \"{}\", but the task \"{}\" of the included workspace {} is abstract (at {}): "
+                                              "only tasks derived from it can be built",
+                                              n, n, shown, definedAt(*found)));
+                    }
+                }
+            }
+            return std::nullopt;
+        }, /*runs_after_stop=*/true});
+    }
+
     // An inheriting task with its base's statements first, through the
     // whole chain of bases (DSL-019); an error for a missing base or a cycle.
     std::optional<std::string> compose(dsl::TaskDef& def) {
         std::vector<std::string> chain{def.name};
         std::string file = def.file;  // where the base being looked for is named
         while (!def.base.empty()) {
-            if (std::find(chain.begin(), chain.end(), def.base) != chain.end()) {
+            // Named as the workspace of the file that names it names it
+            // (DSL-030), whether its include entry lists it or not.
+            auto base = resolveTask(wsOf(file), def.base, nullptr, /*visible=*/false);
+            if (!base) return std::format("{}:{}:{}: there is no task named \"{}\" to inherit from", file, def.base_pos.line, def.base_pos.col, def.base);
+            if (std::find(chain.begin(), chain.end(), base->name) != chain.end()) {
                 std::string cycle;
                 for (const auto& n : chain) cycle += std::format("\"{}\" -> ", n);
                 return std::format("{}:{}:{}: a cycle of tasks inheriting from each other: {}\"{}\"", file, def.base_pos.line, def.base_pos.col, cycle,
-                                   def.base);
+                                   base->name);
             }
-            auto base = waitForTask(def.base);
-            if (!base) return std::format("{}:{}:{}: there is no task named \"{}\" to inherit from", file, def.base_pos.line, def.base_pos.col, def.base);
-            chain.push_back(def.base);
+            chain.push_back(base->name);
             // The base's statements go first, then its own base's ahead of those.
             dsl::TaskDef b = *base;
             std::string next = b.base;
@@ -3564,18 +3664,115 @@ private:
 
     // Waits until the task is defined, or every recipe has been parsed and
     // every component expanded.
-    std::optional<dsl::TaskDef> waitForTask(const std::string& name) {
+    // A remote include's task, once no recipe that may replace it is left
+    // (DSL-024); an included workspace's, once no recipe that may override
+    // it is left (DSL-028). Named as the workspace root names it (DSL-030).
+    std::optional<dsl::TaskDef> waitForTask(const std::string& name, std::string* unlisted = nullptr) { return resolveTask("", name, unlisted); }
+
+    // The workspace in directory dir, or null.
+    const Workspace* workspaceAt(const std::string& dir) const {
+        for (const auto& w : workspaces_) {
+            if (w.dir == dir) return &w;
+        }
+        return nullptr;
+    }
+
+    // A task's full name as the workspace v names it: without v's namespace
+    // (DSL-030).
+    std::string nameIn(const std::string& full, const std::string& v) const {
+        const Workspace* w = workspaceAt(v);
+        if (!w || w->prefix.empty()) return full;
+        return full.starts_with(w->prefix + ".") ? full.substr(w->prefix.size() + 1) : full;
+    }
+
+    // The included workspace whose include entry's tasks doesn't list the
+    // task of full name full of the workspace ws, which the recipes of the
+    // workspace v therefore don't see; null if they see it (DSL-030). A
+    // list restricts what is outside the included workspace, not its own
+    // recipes and those of the workspaces it includes.
+    const Workspace* hiddenBy(const std::string& ws, const std::string& full, const std::string& v) const {
+        for (std::string y = ws; !y.empty();) {
+            const Workspace* w = workspaceAt(y);
+            if (!w) break;
+            if (w->listed && v != y && !includes(y, v)) {
+                const std::string n = nameIn(full, y);
+                if (std::find(w->listed->begin(), w->listed->end(), n) == w->listed->end()) return w;
+            }
+            auto it = includer_.find(y);
+            if (it == includer_.end()) break;
+            y = it->second;
+        }
+        return nullptr;
+    }
+
+    // The error for a task that an include entry's tasks doesn't list
+    // (DSL-030).
+    static std::string unlistedError(const std::string& name, const Workspace& w) {
+        return std::format("the task \"{}\" isn't seen here: the include entry at {}:{} doesn't list it in its tasks", name, w.entry_file,
+                           w.entry_pos.line);
+    }
+
+    // The task that the recipes of the workspace v name name (DSL-030
+    // rule 4): as v names its tasks, under its namespace, its own first;
+    // else as the workspace that includes it names them, and so on up to
+    // the workspace root. A task that an include entry's tasks hides from
+    // v sets unlisted to the error, unless visible is false (a base,
+    // DSL-019). Waits as waitForTask does.
+    std::optional<dsl::TaskDef> resolveTask(const std::string& v, const std::string& name, std::string* unlisted = nullptr, bool visible = true) {
         std::lock_guard lock(mu_);
         for (;;) {
             bool done = parsing_ == 0 && expanding_ == 0;
-            // A remote include's task, once no recipe that may replace it
-            // is left (DSL-024); an included workspace's, once no recipe
-            // that may override it is left (DSL-028).
-            if (auto it = tasks_.find(name); it != tasks_.end() && (done || (!remoteOf(it->second.file) && wsOf(it->second.file).empty()))) {
-                return amended(it->second);
+            // The workspace root's own task, at once (DSL-024, DSL-028).
+            if (v.empty()) {
+                if (auto it = tasks_.find(name); it != tasks_.end() && (done || (!remoteOf(it->second.file) && wsOf(it->second.file).empty()))) {
+                    return amended(it->second);
+                }
             }
-            if (done) return std::nullopt;
+            if (done) break;
             changed_.Wait();
+        }
+        for (std::string at = v;;) {
+            const Workspace* w = workspaceAt(at);
+            const std::string full = w && !w->prefix.empty() ? w->prefix + "." + name : name;
+            // A task the workspace root doesn't see: at's own first, then
+            // those of other workspaces that v sees.
+            const dsl::TaskDef* found = nullptr;
+            std::string foundWs;
+            const Workspace* hider = nullptr;
+            auto consider = [&](const std::string& ws, const std::map<std::string, dsl::TaskDef>& scope) {
+                if (found) return;
+                auto it = scope.find(full);
+                if (it == scope.end()) return;
+                const Workspace* h = visible ? hiddenBy(ws, full, v) : nullptr;
+                if (h) {
+                    if (!hider) hider = h;
+                    return;
+                }
+                found = &it->second;
+                foundWs = ws;
+            };
+            if (auto own = hidden_.find(at); own != hidden_.end()) consider(at, own->second);
+            for (const auto& [ws, scope] : hidden_) {
+                if (ws != at) consider(ws, scope);
+            }
+            if (found) {
+                dsl::TaskDef d = amended(*found);
+                // Named apart from a task of the same name of another
+                // workspace (DSL-030 rule 6, as DSL-022 names a system
+                // library).
+                bool clash = tasks_.contains(full);
+                for (const auto& [ws, scope] : hidden_) clash = clash || (ws != foundWs && scope.contains(full));
+                if (clash) d.name = std::format("{} in {}", full, foundWs);
+                return d;
+            }
+            if (auto it = tasks_.find(full); it != tasks_.end()) return amended(it->second);
+            if (hider) {
+                if (unlisted) *unlisted = unlistedError(name, *hider);
+                return std::nullopt;
+            }
+            if (at.empty()) return std::nullopt;
+            auto inc = includer_.find(at);
+            at = inc == includer_.end() ? std::string() : inc->second;
         }
     }
 
@@ -4110,7 +4307,9 @@ private:
                                        d.task, d.option);
                 }
             }
-            auto def = waitForTask(d.task);
+            std::string unlisted;
+            auto def = waitForTask(d.task, &unlisted);
+            if (!def && !unlisted.empty()) return std::format("{}: {}", d.option, unlisted);  // DSL-030
             if (!def) return std::format("{}: there is no task named \"{}\" in the workspace", d.option, d.task);
             auto declared = dsl::DeclaredParams(*def);
             if (auto* e = std::get_if<dsl::Error>(&declared)) return e->String();
@@ -4161,9 +4360,11 @@ private:
             } settled{this};
             auto cfg = config(r.config);
             if (auto* e = std::get_if<std::string>(&cfg)) return *e;
-            auto def = waitForTask(r.task);
+            std::string unlisted;
+            auto def = waitForTask(r.task, &unlisted);
             if (!def) {
                 if (is_default) return std::string("no task given, and the workspace has no task named default");
+                if (!unlisted.empty()) return std::format("{} (requested as \"{}\")", unlisted, r.text);  // DSL-030
                 return std::format("there is no task named \"{}\" in the workspace (requested as \"{}\")", r.task, r.text);
             }
             // An abstract task is only a base (DSL-019).
@@ -4804,6 +5005,8 @@ private:
                 d.req.name = std::format("{} oci.push {}", name, label);
             }
             d.req.task = def.name;
+            // Its fingerprints hold its name in its own workspace (DSL-030).
+            d.req.fingerprint_task = def.local;
             d.req.task_dir = parentPath(def.file);
             d.req.workspace = wsOf(def.file);  // DSL-022
             if (!logDir_.empty()) {
@@ -6336,7 +6539,11 @@ private:
                 resolved.push_back(Dep{instName, d.private_});
                 return std::nullopt;
             }
-            auto depDef = waitForTask(d.task);
+            // Named as the workspace of the file that names it names it
+            // (DSL-030).
+            std::string unlisted;
+            auto depDef = resolveTask(wsOf(d.file), d.task, &unlisted);
+            if (!depDef && !unlisted.empty()) return std::format("{}:{}:{}: {}", d.file, d.pos.line, d.pos.col, unlisted);
             if (!depDef) return std::format("{}:{}:{}: there is no task named \"{}\" in the workspace", d.file, d.pos.line, d.pos.col, d.task);
             // An abstract task is only a base: it can't be required or be a
             // tool (DSL-019).
@@ -6476,7 +6683,7 @@ private:
         // task name (DSL-009).
         dsl::DirectDeps direct;
         direct.task = def.name;
-        direct.task_exists = [this](const std::string& n) { return waitForTask(n).has_value(); };
+        direct.task_exists = [this, ws](const std::string& n) { return resolveTask(ws, n).has_value(); };  // DSL-030
         {
             const auto& refs = std::get<std::vector<dsl::DepRef>>(deps);
             std::lock_guard lock(mu_);

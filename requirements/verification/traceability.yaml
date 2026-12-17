@@ -4766,6 +4766,25 @@ requirements:
         ref: tests/dsl/format_test.cpp#DSL029
       - kind: unit
         ref: tests/lsp/server_test.cpp#IDE001.S15
+  # DSL-030: the include entry's object form with namespace and tasks
+  # (src/dsl/workspace.cpp); the session names a namespaced workspace's
+  # tasks under it, resolves names in a recipe's own workspace first, then
+  # its includers', keeps tasks an include entry doesn't list apart
+  # (hidden_), checks the lists once every recipe is parsed, and gives the
+  # executor the task's own name for its fingerprints (execute.hpp).
+  - id: DSL-030
+    implementation:
+      - src/dsl/workspace.hpp
+      - src/dsl/workspace.cpp
+      - src/dsl/task.hpp
+      - src/engine/session.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/namespace_test.cpp#NamespaceTest.DSL030
+      - kind: unit
+        ref: tests/dsl/workspace_test.cpp#DSL030
   # PYTHON-001: the builtin toolchain kind python (src/dsl/config.cpp), its
   # packages setting resolved relative to the rules file (src/dsl/rules.cpp)
   # and an image root's error (S13). The interpreter is found and identified

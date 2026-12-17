@@ -313,3 +313,66 @@ TEST(DSL024, TheArchivesFileNameIsTheLastSegmentOfTheUrlsPath) {
     EXPECT_EQ(RemoteIncludeFilename("https://example.com/a.zip?x=/b.tar#c"), "a.zip");
     EXPECT_EQ(RemoteIncludeFilename("https://example.com"), "");
 }
+
+// An include entry's object form, with its namespace and tasks (DSL-030).
+TEST(DSL030, AnIncludeEntrysObjectHoldsDirOrUrlWithNamespaceAndTasks) {
+    auto r = load("workspace {\n  include = [\n    \"a\",\n    { dir = \"third_party/protobuf\", namespace = \"third_party.protobuf\", tasks = [\"protoc\", \"protobuf\"] },\n"
+                  "    { dir = \"b\" },\n    { url = \"https://example.com/pkgs/rev1.tar.gz\", sha256 = \"" +
+                  pkgsSha + "\", namespace = \"pkgs\" },\n  ]\n}\n");
+    ASSERT_TRUE(std::holds_alternative<WorkspaceSettings>(r)) << std::get<Error>(r).String();
+    const auto& inc = std::get<WorkspaceSettings>(r).include;
+    ASSERT_EQ(inc.size(), 4u);
+    EXPECT_EQ(inc[0].dir, "a");
+    EXPECT_FALSE(inc[0].has_namespace);
+    EXPECT_FALSE(inc[0].tasks);
+    EXPECT_EQ(inc[1].dir, "third_party/protobuf");
+    EXPECT_EQ(inc[1].pos.line, 4);
+    EXPECT_TRUE(inc[1].has_namespace);
+    EXPECT_EQ(inc[1].namespace_, "third_party.protobuf");
+    ASSERT_TRUE(inc[1].tasks);
+    EXPECT_EQ(*inc[1].tasks, (std::vector<std::string>{"protoc", "protobuf"}));
+    // { dir = "b" } is the same as "b".
+    EXPECT_EQ(inc[2].dir, "b");
+    EXPECT_FALSE(inc[2].IsRemote());
+    EXPECT_FALSE(inc[2].has_namespace);
+    EXPECT_FALSE(inc[2].tasks);
+    EXPECT_TRUE(inc[3].IsRemote());
+    EXPECT_EQ(inc[3].namespace_, "pkgs");
+    EXPECT_FALSE(CheckNamespace("jolt.workspace", inc[1]));
+    EXPECT_FALSE(CheckNamespace("jolt.workspace", inc[0]));
+}
+
+TEST(DSL030, AnInvalidObjectIsAnErrorOnItsLine) {
+    struct Case {
+        std::string entry, message;
+    };
+    const std::string remote = "url = \"https://example.com/pkgs/rev1.tar.gz\", sha256 = \"" + pkgsSha + "\"";
+    for (const auto& c : std::vector<Case>{
+             {"{ dir = \"a\", " + remote + " }", "dir or url, not both"},
+             {"{ namespace = \"pb\" }", "needs dir"},
+             {"{ dir = \"a\", strip = 1 }", "unknown key \"strip\""},
+             {"{ dir = \"a\", sha256 = \"" + pkgsSha + "\" }", "unknown key \"sha256\""},
+             {"{ dir = \"a\", dir = \"b\" }", "dir only once"},
+             {"{ dir = \"a\", tasks = \"protoc\" }", ""},
+         }) {
+        auto e = err("workspace {\n  default_config = linux-amd64-gcc\n  include        = [" + c.entry + "]\n}\n");
+        EXPECT_EQ(e.path, "jolt.workspace") << c.entry;
+        EXPECT_EQ(e.pos.line, 3) << c.entry;
+        EXPECT_NE(e.message.find(c.message), std::string::npos) << c.entry << ": " << e.message;
+    }
+}
+
+// Rule 2: a namespace breaking DSL-004's rule for a part.
+TEST(DSL030, S05_ANamespaceThatBreaksTheNamingRuleNamesItsPartAndLine) {
+    for (const auto& [ns, part] : std::vector<std::pair<std::string, std::string>>{
+             {"third-party", "\"third-party\""}, {"a..b", "an empty part"}, {"a.1b", "\"1b\""}, {"", "an empty part"}}) {
+        auto r = load("workspace {\n  default_config = linux-amd64-gcc\n  include        = [{ dir = \"third_party/protobuf\", namespace = \"" + ns + "\" }]\n}\n");
+        ASSERT_TRUE(std::holds_alternative<WorkspaceSettings>(r)) << std::get<Error>(r).String();
+        auto e = CheckNamespace("jolt.workspace", std::get<WorkspaceSettings>(r).include.at(0));
+        ASSERT_TRUE(e) << ns;
+        EXPECT_EQ(e->path, "jolt.workspace");
+        EXPECT_EQ(e->pos.line, 3);
+        EXPECT_NE(e->message.find("the namespace \"" + ns + "\""), std::string::npos) << e->message;
+        EXPECT_NE(e->message.find(part), std::string::npos) << e->message;
+    }
+}

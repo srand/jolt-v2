@@ -94,6 +94,10 @@ std::variant<bool, Error> GuardsHold(const std::vector<Guard>& guards, const Con
 // A task block in a jolt.build file, or a task a component generates.
 struct TaskDef {
     std::string name;
+    // Its name in its own workspace, which its fingerprints hold, once the
+    // engine named it under its include entry's namespace (DSL-030); empty
+    // when that is name.
+    std::string local;
     std::string file;  // workspace-relative; its directory is the task's
     Pos pos;
     const Stmt* stmt = nullptr;
