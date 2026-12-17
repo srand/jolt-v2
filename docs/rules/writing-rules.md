@@ -99,6 +99,14 @@ A param has a short name (a single identifier, no dots), a
 `per_file` (see [Per-file values](../language/file-blocks.md)).
 The rule's body reads a param by its short name.
 
+A value outside a param's allowed values is an evaluation error at the
+assignment that gives it: `example.mode = "tiny"` in a task's body fails
+at that line of the task, naming the task, the param, the value and the
+allowed values. This holds for every rule, builtin or written in the
+workspace, wherever the value is assigned: task scope, a use block, a
+preset or a file block. A default outside the list is the same error at
+the default.
+
 A default may read `deps`, the artifacts of the task's dependencies (see
 [Named artifacts and dependencies](../language/artifacts.md)):
 

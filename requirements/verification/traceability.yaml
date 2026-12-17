@@ -471,6 +471,14 @@ requirements:
       # task instance.
       - kind: acceptance
         ref: tests/acceptance/rules_test.cpp#RulesTest.DSL008_S62_AWorkspaceRulesParamDefaultReadsDeps
+      # Rule 39 (S63, S64): a param's allowed values, checked at the
+      # assignment for every rule (checkAllowed in rules.cpp).
+      - kind: acceptance
+        ref: tests/acceptance/rules_test.cpp#RulesTest.DSL008_S63_ARuleParamsValueOutsideItsAllowedValuesIsAnErrorAtTheTasksAssignment
+      - kind: acceptance
+        ref: tests/acceptance/rules_test.cpp#RulesTest.DSL008_S64_ABuiltinRulesParamIsCheckedAgainstItsAllowedValuesInAUseBlock
+      - kind: acceptance
+        ref: tests/acceptance/rules_test.cpp#RulesTest.DSL008_AllowedValuesAreCheckedWhereverTheValueIsAssigned
       - kind: acceptance
         ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.DSL008
       - kind: acceptance

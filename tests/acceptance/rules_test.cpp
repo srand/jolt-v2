@@ -1256,3 +1256,75 @@ TEST_F(RulesTest, DSL011_AnyNameDefinedInTwoRulesDirectoriesIsAnError) {
         EXPECT_NE(e.find("tools/rules/" + c.file + " line 2"), std::string::npos) << e;
     }
 }
+
+// ---- DSL-008 rule 39: a rule param's allowed values
+
+namespace {
+
+const char* packRule = R"(rule pack {
+  param level: string in ["fast", "best"] = "fast"
+  job {
+    outputs = ["out.pack"]
+    run     = ["pack", "--${level}"]
+  }
+}
+)";
+
+}  // namespace
+
+TEST_F(RulesTest, DSL008_S63_ARuleParamsValueOutsideItsAllowedValuesIsAnErrorAtTheTasksAssignment) {
+    write("build/rules/pack.rules", packRule);
+    write("app/jolt.build", "task app {\n  use rule.pack\n  pack.level = \"max\"\n}\n");
+    auto r = run({"app"});
+    EXPECT_EQ(r.exit_code, 1);
+    const std::string e = errors(r);
+    EXPECT_NE(e.find("app/jolt.build:3:"), std::string::npos) << e;
+    EXPECT_NE(e.find("\"app\""), std::string::npos) << e;
+    EXPECT_NE(e.find("pack.level"), std::string::npos) << e;
+    EXPECT_NE(e.find("\"max\""), std::string::npos) << e;
+    EXPECT_NE(e.find("\"fast\", \"best\""), std::string::npos) << e;
+    EXPECT_EQ(e.find("pack.rules"), std::string::npos) << e;
+    // A value in the list is fine.
+    write("app/jolt.build", "task app {\n  use rule.pack\n  pack.level = \"best\"\n}\n");
+    r = run({"app"});
+    EXPECT_EQ(r.exit_code, 0) << errors(r);
+}
+
+TEST_F(RulesTest, DSL008_S64_ABuiltinRulesParamIsCheckedAgainstItsAllowedValuesInAUseBlock) {
+    write("lib/jolt.build", "task lib {\n  use rule.cxx.library {\n    sources = [\"a.cpp\"]\n    std     = \"c++99\"\n  }\n}\n");
+    write("lib/a.cpp", "");
+    auto r = run({"lib"});
+    EXPECT_EQ(r.exit_code, 1);
+    const std::string e = errors(r);
+    EXPECT_NE(e.find("lib/jolt.build:4:"), std::string::npos) << e;
+    EXPECT_NE(e.find("\"lib\""), std::string::npos) << e;
+    EXPECT_NE(e.find("std (cxx.std)"), std::string::npos) << e;
+    EXPECT_NE(e.find("\"c++99\""), std::string::npos) << e;
+    EXPECT_NE(e.find("\"c++26\""), std::string::npos) << e;
+}
+
+// Rule 39: in a preset, at the preset's assignment; per file, at the file
+// block's; a default outside the list, at the default.
+TEST_F(RulesTest, DSL008_AllowedValuesAreCheckedWhereverTheValueIsAssigned) {
+    write("build/rules/pack.rules", packRule);
+    write("app/jolt.build", "preset fastest {\n  pack.level = \"max\"\n}\n\ntask app {\n  use rule.pack\n  use preset.fastest\n}\n");
+    auto r = run({"app"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("app/jolt.build:2:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("\"max\""), std::string::npos) << errors(r);
+
+    write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  cxx.sources = [\"a.cpp\", \"b.cpp\"]\n  file \"b.cpp\" {\n    cxx.language = \"fortran\"\n  }\n}\n");
+    write("lib/a.cpp", "");
+    write("lib/b.cpp", "");
+    r = run({"lib"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("lib/jolt.build:5:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("\"fortran\""), std::string::npos) << errors(r);
+
+    write("build/rules/pack.rules", "rule pack {\n  param level: string in [\"fast\", \"best\"] = \"max\"\n  job {\n    outputs = [\"o\"]\n    run     = [\"p\"]\n  }\n}\n");
+    write("app/jolt.build", "task app {\n  use rule.pack\n}\n");
+    r = run({"app"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("build/rules/pack.rules:2:"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("\"max\""), std::string::npos) << errors(r);
+}

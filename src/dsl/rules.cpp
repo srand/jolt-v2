@@ -954,6 +954,21 @@ private:
         return it->second;
     }
 
+    // A value of the param name (at address) of the rule running now
+    // outside its allowed values is an evaluation error at the assignment
+    // that gives it (DSL-008 rule 39), for every rule: in its use block the
+    // param is named by its short name and its address, in task scope by
+    // its address.
+    void checkAllowed(const std::string& name, const std::string& address, const Value& v, const std::vector<Value>& allowed,
+                      const std::string& file, Pos pos) const {
+        if (std::find(allowed.begin(), allowed.end(), v) != allowed.end()) return;
+        std::string list;
+        for (const auto& a : allowed) list += (list.empty() ? "" : ", ") + a.String();
+        std::string param = address;
+        if (auto ps = sources_.find(name); ps != sources_.end() && !ps->second.block.empty()) param = std::format("{} ({})", name, address);
+        fail(file, pos, std::format("the task \"{}\": {} can't be {}; it is one of {}", t_.name, param, v.String(), list));
+    }
+
     // A per_file param's value for one source: the rule's value with the
     // matching file blocks applied in written order, which set it by its
     // address (DSL-012); nothing if none match. They are task-scope values
@@ -1078,7 +1093,22 @@ private:
             }
         }
         if (!any) return std::nullopt;
-        return combine(address, tv, paramTypes_.at(name));
+        Value v = combine(address, tv, paramTypes_.at(name));
+        // Its allowed values, checked at the file block's assignment that
+        // gives it, or else at the use block's (DSL-008 rule 39).
+        if (const auto* allowed = scope.Allowed(name)) {
+            std::pair<std::string, Pos> at{t_.file, {}};
+            for (const auto& entry : ps.block) {
+                if (entry.stmt && entry.stmt->value) at = {entry.block ? entry.block->file : use_->file, entry.stmt->value->pos};
+            }
+            for (std::size_t k : blocks) {
+                for (const auto& [n, piece] : fileBlocks_[k].assignments) {
+                    if (n == address || ps.reads.contains(n)) at = {piece.file, piece.pos};
+                }
+            }
+            checkAllowed(name, address, v, *allowed, at.first, at.second);
+        }
+        return v;
     }
 
     // For jolt inspect (ENGINE-009): each source the task's rules received
@@ -2088,6 +2118,15 @@ private:
             } else {
                 fail(u.file, u.stmt->pos, std::format("the rule \"{}\" needs a value for \"{}\", which the task \"{}\" doesn't set", def->name, address, t_.name));
             }
+            // A value outside the param's allowed values is an error where
+            // it is assigned, for every rule, and a default outside them is
+            // the error at the default (DSL-008 rule 39).
+            std::optional<std::vector<Value>> allowed;
+            if (s.allowed) {
+                const Value list = eval(*s.allowed, Scope(), def->file, ownDir(def->file), ValueType::ListOf(type));
+                allowed = static_cast<const std::vector<Value>&>(list.items);
+                checkAllowed(s.name, address, v, *allowed, written.first, written.second);
+            }
             if (s.name == "sources" && v.kind == Value::Kind::list) {
                 received_.insert(received_.end(), v.items.begin(), v.items.end());
                 receivedHere = v.items;
@@ -2099,7 +2138,7 @@ private:
             // (DSL-008).
             if (type.kind == ValueType::Kind::tool) v = toolParam(s.name, v, written.first, written.second, run);
             scope.Set(s.name, std::move(v));
-            if (s.allowed) scope.SetAllowed(s.name, eval(*s.allowed, Scope(), def->file, ownDir(def->file), ValueType::ListOf(type)).items);
+            if (allowed) scope.SetAllowed(s.name, *allowed);
             if (s.per_file) {
                 perFile_.insert(address);
                 perFileHere_.emplace(s.name, address);
@@ -2931,10 +2970,10 @@ private:
             if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
             Value v = std::get<Value>(r);
             if (d->directory && v.kind == Value::Kind::path && !v.producer.empty() && !v.text.empty() && !v.text.ends_with("/")) v.text += "/";
-            // An archive's format set through the rule's param is checked
-            // where the task sets it (FILES-002 rule 9), below.
-            const bool checkedBelow = kind == "archive" && paramTypes_.contains(dottedName(*f.value));
-            if (!d->allowed.empty() && !checkedBelow) {
+            // A field set from a param with allowed values, as rule.archive's
+            // format, was checked where the task sets the param (DSL-008
+            // rule 39, FILES-002 rule 20).
+            if (!d->allowed.empty()) {
                 if (!v.IsPlainString() || std::find(d->allowed.begin(), d->allowed.end(), v.Plain()) == d->allowed.end()) {
                     std::string allowed;
                     for (const auto& a : d->allowed) allowed += (allowed.empty() ? "" : ", ") + std::format("\"{}\"", a);
