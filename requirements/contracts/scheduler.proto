@@ -867,12 +867,13 @@ service Cluster {
   // Not rate-limited: a join secret is 256 bits.
   rpc Enroll(EnrollRequest) returns (EnrollResponse);
 
-  // jolt cluster ls (DIST-008 rule 19), on the cluster's machine. Its
-  // "authorization: Bearer <secret>" metadata carries the secret that the
-  // running jolt cluster serve keeps in its cluster directory for the
-  // time it runs, readable only by its owner; any other value ends the
-  // call with UNAUTHENTICATED, a token of any role included: no token
-  // lists the cluster.
+  // jolt cluster ls (DIST-008 rule 19), on a machine joined with the
+  // inspect join string. Its "authorization: Bearer <token>" metadata
+  // carries the user's token, checked against the scheduler's token store
+  // as Builds' and Workers' calls are (SEC-001): a missing, unknown or
+  // revoked token ends the call with UNAUTHENTICATED, and a token of any
+  // role but inspect with PERMISSION_DENIED, whose message names the
+  // role. Only inspect tokens may call it, and it is all they may call.
   rpc List(ListRequest) returns (ListResponse);
 }
 
@@ -884,7 +885,7 @@ message EnrollRequest {
 message EnrollResponse {
   string token = 1;          // the new token (SEC-001): never printed or logged
   string token_id = 2;       // t-<n>, the same in both token stores
-  string role = 3;           // developer, ci or worker: the join secret's
+  string role = 3;           // developer, ci, worker or inspect: the join secret's
   bytes ca_certificate = 4;  // the cluster's CA certificate, DER
 }
 

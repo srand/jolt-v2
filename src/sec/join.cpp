@@ -35,6 +35,7 @@ std::uint8_t roleByte(Role r) {
     case Role::developer: return 0;
     case Role::ci: return 1;
     case Role::worker: return 2;
+    case Role::inspect: return 3;
     }
     return 0;
 }
@@ -83,6 +84,7 @@ std::variant<JoinString, std::string> ParseJoinString(std::string_view s) {
     case 0: j.role = Role::developer; break;
     case 1: j.role = Role::ci; break;
     case 2: j.role = Role::worker; break;
+    case 3: j.role = Role::inspect; break;
     default: return std::string("it names no role Jolt knows");
     }
     std::size_t at = 2;

@@ -41,6 +41,11 @@ namespace jolt::dist {
 
 namespace pb = ::jolt::scheduler::v1;
 
+// A scheduler's url, "https://host[:port][/]", as "host:port" (443 if it
+// names no port), the target of a gRPC client; index 1 an error naming
+// the url.
+std::variant<std::string, std::string> SchedulerTarget(const std::string& url);
+
 // An installed toolchain that a configuration of the build names, for which
 // the scheduler chooses an identity (OpenBuild.toolchains, DIST-001).
 struct RemoteToolchainRequest {

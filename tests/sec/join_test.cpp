@@ -27,7 +27,7 @@ std::string encodeRaw(std::string_view raw) {
 }  // namespace
 
 TEST(JoinDIST008, AJoinStringCarriesItsVersionRoleUrlsCaHashAndSecret) {
-    for (Role r : {Role::developer, Role::ci, Role::worker}) {
+    for (Role r : {Role::developer, Role::ci, Role::worker, Role::inspect}) {
         JoinString j = example(r);
         std::string s = EncodeJoinString(j);
         EXPECT_TRUE(s.starts_with("jolt_join_")) << s;
@@ -47,6 +47,14 @@ TEST(JoinDIST008, AJoinStringCarriesItsVersionRoleUrlsCaHashAndSecret) {
     ASSERT_FALSE(err);
     EXPECT_EQ(raw[0], 1);
     EXPECT_EQ(raw[1], 1);
+    // The role bytes: 0 developer, 1 ci, 2 worker, 3 inspect.
+    int want = 0;
+    for (Role r : {Role::developer, Role::ci, Role::worker, Role::inspect}) {
+        std::string e = EncodeJoinString(example(r));
+        auto [b, berr] = gopp::base64::RawURLEncoding.DecodeString(std::string_view(e).substr(JoinPrefix.size()));
+        ASSERT_FALSE(berr);
+        EXPECT_EQ(b[1], want++) << RoleName(r);
+    }
 }
 
 TEST(JoinDIST008, JoinSecretsAre256RandomBits) {
@@ -66,6 +74,7 @@ TEST(JoinDIST008, S08_AStringThatIsntAWellFormedJoinStringIsRefusedWithoutRepeat
         good + "AAAA",                    // bytes after the secret
         encodeRaw(std::string("\x02\x00", 2)),  // version 2
         encodeRaw(std::string("\x01\x07", 2)),  // an unknown role
+        encodeRaw(std::string("\x01\x04", 2)),  // the first role byte after inspect
     };
     for (const auto& s : bad) {
         auto r = ParseJoinString(s);

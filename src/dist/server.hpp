@@ -11,6 +11,7 @@
 #include "scheduler_grpc.pb.hpp"
 
 #include <gopp/chan.hpp>
+#include <gopp/context.hpp>
 #include <gopp/crypto/tls.hpp>
 #include <gopp/errors.hpp>
 #include <gopp/net.hpp>
@@ -70,6 +71,13 @@ public:
     // (DIST-008), on the next Serve. Without it, Cluster's calls end with
     // UNIMPLEMENTED.
     void SetCluster(gopp::ptr<pb::ClusterServer> cluster);
+
+    // For the Cluster service: the caller of a call, from its token, as
+    // Builds and Workers check theirs (SEC-001), or the UNAUTHENTICATED
+    // error that ends it, logged; and the log line of a call refused as
+    // permission denied.
+    std::pair<Caller, gopp::error> Authenticate(const gopp::ptr<gopp::context::Context>& ctx, std::string_view method);
+    void LogPermissionDenied(std::string_view method, const Caller& who, const std::string& why);
 
     // Serves Builds and Workers on lis, over TLS 1.3 only (SEC-001), with
     // the certificate of tls. Returns when the server stops: nil after

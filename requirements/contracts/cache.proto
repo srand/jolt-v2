@@ -22,13 +22,16 @@
 //   runs.
 //
 // Roles (SEC-001): developer tokens may call every method except the ones
-// marked "write"; ci and worker tokens may call every method.
+// marked "write"; ci and worker tokens may call every method; inspect
+// tokens (DIST-008) may call none.
 //
 // Status codes, for every method:
 //
 //   UNAUTHENTICATED     the token is missing, malformed, unknown or revoked.
 //   PERMISSION_DENIED   a "write" method with a developer token; the message
-//                       names the role and says the token can't write.
+//                       names the role and says the token can't write. Any
+//                       method with an inspect token; the message names
+//                       the role.
 //   INVALID_ARGUMENT    a malformed request: a digest or fingerprint that
 //                       isn't 32 bytes, an object whose content doesn't
 //                       match its digest or size, an undecodable tree

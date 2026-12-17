@@ -51,7 +51,7 @@ struct Status {
 // Who makes a call, as its token says (SEC-001).
 struct Caller {
     std::string token_id;
-    std::string role;  // developer, ci or worker
+    std::string role;  // developer, ci, worker or inspect
 };
 
 class Scheduler {

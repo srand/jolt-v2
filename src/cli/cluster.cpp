@@ -6,6 +6,7 @@
 #include "dist/worker_config.hpp"
 #include "dsl/format.hpp"
 #include "dsl/parser.hpp"
+#include "engine/client_config.hpp"
 #include "sandbox/sandbox.hpp"
 #include "sec/client.hpp"
 #include "sec/join.hpp"
@@ -80,8 +81,6 @@ int serve(const ClusterOptions& o, io::Writer& err) {
     return code;
 }
 
-constexpr sec::Role Roles[] = {sec::Role::developer, sec::Role::ci, sec::Role::worker};
-
 std::optional<dist::ClusterInfo> load(const ClusterOptions& o, std::string_view command, io::Writer& err) {
     auto loaded = dist::LoadCluster(o.dir);
     if (auto* e = std::get_if<std::string>(&loaded)) {
@@ -110,15 +109,20 @@ int ClusterInit(const ClusterOptions& o, io::Writer& out, io::Writer& err) {
     }
     const auto& res = std::get<dist::ClusterInitResult>(r);
     const auto& c = res.cluster;
-    if (res.readdressed) {
-        fmt::Println(err, "jolt cluster init: the cluster in {} now has the advertise address {}, with a new server certificate from its CA; "
-                          "machines that joined before reach it again once they join again with --force",
-                     o.dir, c.advertise);
+    if (!res.changed.empty()) {
+        // Rule 5: what changed, and that everything else was kept.
+        std::string what;
+        for (std::size_t k = 0; k < res.changed.size(); ++k) {
+            what += (k == 0 ? "" : k + 1 == res.changed.size() ? " and " : ", ") + res.changed[k];
+        }
+        fmt::Println(err, "jolt cluster init: the cluster in {} now has {}{}, and keeps its CA, tokens, join secrets and shared cache; machines "
+                          "that joined before reach it again once they join again with --force",
+                     o.dir, what, res.readdressed ? ", with a new server certificate from its CA" : "");
     } else {
         fmt::Println(err, "jolt cluster init: set up the cluster in {} at {}", o.dir, c.advertise);
     }
     // The join strings (rule 6): each on its own line after its role's name.
-    for (sec::Role role : Roles) {
+    for (sec::Role role : dist::JoinRoles) {
         auto j = dist::JoinStringOf(c, role);
         if (auto* e = std::get_if<dist::ClusterInitError>(&j)) {
             fmt::Println(err, "jolt cluster init: {}", e->message);
@@ -139,7 +143,7 @@ int ClusterServe(const ClusterOptions& o, io::Writer& err) {
 int ClusterJoinString(const ClusterOptions& o, const std::string& roleName, bool rotate, io::Writer& out, io::Writer& err) {
     auto role = sec::ParseRole(roleName);
     if (!role) {
-        fmt::Println(err, "jolt cluster join-string: unknown role \"{}\": the roles are developer, ci and worker", roleName);
+        fmt::Println(err, "jolt cluster join-string: unknown role \"{}\": the roles are developer, ci, worker and inspect", roleName);
         return 2;
     }
     auto c = load(o, "join-string", err);
@@ -191,7 +195,47 @@ int ClusterRevoke(const ClusterOptions& o, const std::string& id, io::Writer& ou
     return 0;
 }
 
-int ClusterLs(const ClusterOptions& o, io::Writer& out, io::Writer& err) { return dist::ListCluster(o.dir, out, err); }
+int ClusterLs(const ClusterLsOptions& o, io::Writer& out, io::Writer& err) {
+    // The scheduler, ca and token as jolt build --remote finds them
+    // (DSL-026, SEC-001).
+    const std::string file = o.client_config.empty() ? engine::DefaultClientConfig() : o.client_config;
+    auto loaded = engine::LoadClientConfig(file);
+    if (auto* e = std::get_if<std::string>(&loaded)) {
+        fmt::Println(err, "jolt cluster ls: {}", *e);
+        return 1;
+    }
+    const auto& conf = std::get<engine::ClientConfig>(loaded);
+    if (!conf.scheduler_url) {
+        fmt::Println(err, "jolt cluster ls: {} names no scheduler: join the cluster with the inspect join string of jolt cluster init, "
+                          "with jolt cluster join",
+                     file);
+        return 1;
+    }
+    dist::ListTarget t;
+    t.scheduler_url = *conf.scheduler_url;
+    t.timeout = o.timeout;
+    if (conf.ca) {
+        auto [data, rerr] = os::ReadFile(*conf.ca);
+        if (rerr) {
+            fmt::Println(err, "jolt cluster ls: can't read the ca {} of {}", *conf.ca, file);
+            return 1;
+        }
+        t.ca_pem = std::string(asStringView(data));
+    }
+    auto token = sec::LoadToken(o.token ? *o.token : sec::TokenSource::FromEnvironment());
+    if (auto* e = std::get_if<sec::TokenError>(&token)) {
+        fmt::Println(err, "jolt cluster ls: {}", e->message);
+        return 1;
+    }
+    const auto& tok = std::get<std::optional<std::string>>(token);
+    if (!tok) {
+        fmt::Println(err, "jolt cluster ls: no token is configured: join the cluster with the inspect join string of jolt cluster init, "
+                          "with jolt cluster join, or set JOLT_TOKEN");
+        return 1;
+    }
+    t.token = *tok;
+    return dist::ListCluster(t, out, err);
+}
 
 namespace {
 
@@ -340,7 +384,8 @@ int ClusterJoin(const ClusterJoinOptions& o, io::Writer& out, io::Writer& err) {
     if (auto e = sec::WriteTokenFile(tokenFile, en.token)) return failed(*e);
     if (auto e = dist::WriteClusterFile(ca, en.ca_pem, 0644)) return failed(*e);
     if (auto e = dist::WriteClusterFile(clientFile, std::get<0>(conf), 0644)) return failed(*e);
-    fmt::Println(out, "joined the cluster at {} as a {} machine named {}, token {}", j.scheduler_url, sec::RoleName(j.role), machine, en.token_id);
+    fmt::Println(out, "joined the cluster at {} as {} {} machine named {}, token {}", j.scheduler_url, j.role == sec::Role::inspect ? "an" : "a",
+                 sec::RoleName(j.role), machine, en.token_id);
     fmt::Println(out, "wrote the token file {}, the cluster's CA certificate {} and {}", tokenFile, ca, clientFile);
     std::optional<std::string> envToken;
     if (o.env_token) envToken = *o.env_token;

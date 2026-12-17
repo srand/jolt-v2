@@ -18,12 +18,14 @@
 //   join-secret-developer  the role's join secret, base64url, mode 0600
 //   join-secret-ci
 //   join-secret-worker
+//   join-secret-inspect    (a cluster made before the inspect role gets it
+//                          on its next init or serve)
 //   advertise-addr         the advertise address, written last: a directory
 //                          holds a cluster once it has this file
-//   serve.secret           while jolt cluster serve runs: the secret that
-//                          jolt cluster ls authenticates with, mode 0600
 //
 // The configuration files name the other files relative to the directory.
+// The CA certificate and the server certificates start 1 hour before they
+// are made, so that a client whose clock is a little behind accepts them.
 #pragma once
 
 #include "sec/join.hpp"
@@ -67,7 +69,6 @@ struct ClusterFiles {
     std::string Storage() const { return Path("cache"); }
     std::string Secret(sec::Role r) const;
     std::string Advertise() const { return Path("advertise-addr"); }
-    std::string ServeSecret() const { return Path("serve.secret"); }
 };
 
 // What a cluster directory holds.
@@ -96,17 +97,30 @@ bool HoldsCluster(const std::string& dir);
 // says to create one with jolt cluster init.
 std::variant<ClusterInfo, std::string> LoadCluster(const std::string& dir);
 
-// The machine's non-loopback IP addresses, without link-local ones, which
-// other machines can't reach without a zone.
-std::vector<std::string> NonLoopbackAddresses();
+// The roles of the join strings, in the order init prints them.
+inline constexpr sec::Role JoinRoles[] = {sec::Role::developer, sec::Role::ci, sec::Role::worker, sec::Role::inspect};
+
+// The machine's IP addresses.
+std::vector<std::string> MachineAddresses();
+// Those of addresses that may be the advertise address (DIST-008 rule 3):
+// neither loopback nor link-local (fe80::/10, 169.254.0.0/16), which other
+// machines can't reach without a zone, nor unspecified; in order, once each.
+std::vector<std::string> AdvertiseCandidates(const std::vector<std::string>& addresses);
+
+// Writes the join secret of each role the cluster has none of: a cluster
+// made before the inspect role has no inspect join secret. An error names
+// the file.
+std::optional<std::string> EnsureJoinSecrets(const ClusterFiles& f);
 
 struct ClusterInitOptions {
     std::string dir{DefaultClusterDir};
     std::optional<std::string> advertise_addr;  // --advertise-addr
-    int scheduler_port = DefaultClusterSchedulerPort;
-    int cache_port = DefaultClusterCachePort;
-    // Seams for tests: the machine's non-loopback addresses
-    // (NonLoopbackAddresses), its host name (os::Hostname) and the clock.
+    // --scheduler-port and --cache-port: DefaultClusterSchedulerPort and
+    // DefaultClusterCachePort for a new cluster, an existing one's if unset.
+    std::optional<int> scheduler_port;
+    std::optional<int> cache_port;
+    // Seams for tests: the machine's IP addresses (MachineAddresses), its
+    // host name (os::Hostname) and the clock.
     std::function<std::vector<std::string>()> addresses;
     std::function<std::string()> hostname;
     std::function<gopp::time::Time()> now;
@@ -119,16 +133,21 @@ struct ClusterInitError {
 
 struct ClusterInitResult {
     ClusterInfo cluster;
-    // An existing cluster whose advertise address changed: a new server
-    // certificate, everything else kept (DIST-008 rule 5).
-    bool readdressed = false;
+    // What changed in an existing cluster (DIST-008 rule 5), each as "the
+    // advertise address 10.0.0.6" or "the shared cache's port 9190"; empty
+    // for a new cluster.
+    std::vector<std::string> changed;
+    bool readdressed = false;  // a new advertise address, with a new server certificate
 };
 
 // jolt cluster init's setup (DIST-008 rules 1 to 5), before it serves:
 // creates the cluster in o.dir, or gives an existing one a new advertise
-// address. Exit code 2 for an advertise address it can't choose; 1 for a
-// directory that holds a cluster already or can't be written, which leaves
-// no partial cluster behind.
+// address or ports: a new address issues a new server certificate and key
+// from the cluster's CA, a new port is written to scheduler.conf or
+// cache.conf, and everything else is kept. Exit code 2 for an advertise
+// address it can't choose; 1 for a directory that holds a cluster already,
+// with nothing to change, or can't be written, which leaves no partial
+// cluster behind.
 std::variant<ClusterInitResult, ClusterInitError> InitCluster(const ClusterInitOptions& o);
 
 // The role's join string (DIST-008 rule 6), or an error naming the file.
@@ -144,8 +163,10 @@ std::optional<std::string> RotateJoinSecret(const ClusterInfo& c, sec::Role role
 std::variant<std::optional<sec::Role>, std::string> RoleOfJoinSecret(const ClusterFiles& f, std::string_view secret);
 
 // Renews the server certificate if fewer than RenewWithin of it remain at
-// now: a new one from the cluster's CA for the same names and key, valid 1
-// year, written in place of the old one at once (DIST-008 rule 10).
+// now: a new one from the cluster's CA for the same names, valid 1 year,
+// with a new ECDSA P-256 key, both written in place of the old ones, the
+// key first, so that the servers' reload loads the new pair together once
+// the certificate is there (DIST-008 rule 10).
 struct Renewal {
     bool renewed = false;
     gopp::time::Time not_after;  // of the certificate in use now

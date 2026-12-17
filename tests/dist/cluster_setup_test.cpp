@@ -16,6 +16,7 @@
 #include "cache_grpc.pb.hpp"
 #include "scheduler_grpc.pb.hpp"
 
+#include <gopp/bytes.hpp>
 #include <gopp/context.hpp>
 #include <gopp/crypto/ecdsa.hpp>
 #include <gopp/crypto/tls.hpp>
@@ -147,6 +148,7 @@ struct OpenedBuild {
     ptr<grpc::BidiStreamingClient<pb::ClientEvent, pb::BuildEvent>> stream;
     context::CancelFunc cancel;
     codes::Code code = codes::Unknown;
+    std::string message;  // of an error
     ~OpenedBuild() {
         if (cancel) cancel();
         if (cc) cc->Close();
@@ -176,13 +178,15 @@ std::unique_ptr<OpenedBuild> openBuild(const std::string& addr, const std::strin
     stream->Send(open);
     auto [e, rerr] = stream->Recv();
     b->code = rerr ? grpc::status::Convert(rerr)->Code() : (e->Opened ? codes::OK : codes::Unknown);
+    if (rerr) b->message = grpc::status::Convert(rerr)->Message().str();
     return b;
 }
 
 codes::Code buildCode(const std::string& addr, const std::string& token, const std::string& caPem) { return openBuild(addr, token, caPem)->code; }
 
-// A call of the shared cache with token: its status code.
-codes::Code cacheCode(const std::string& addr, const std::string& token, const std::string& caPem) {
+// A call of the shared cache with token, a read (Lookup) or a write
+// (AddIncludeRecords): its status code.
+codes::Code cacheCode(const std::string& addr, const std::string& token, const std::string& caPem, bool write = false) {
     tls::Config cfg;
     cfg.RootCAs = x509::NewCertPool();
     cfg.RootCAs->AppendCertsFromPEM(caPem);
@@ -190,9 +194,15 @@ codes::Code cacheCode(const std::string& addr, const std::string& token, const s
     if (err) return codes::Unknown;
     auto [ctx, cancel] = context::WithTimeout(context::Background(), 30s);
     ctx = grpc::metadata::AppendToOutgoingContext(ctx, {"authorization", "Bearer " + token});
-    jolt::cache::v1::LookupRequest req;
-    req.BuildId = bytes(std::string(16, 'b'));
-    auto [res, cerr] = jolt::cache::v1::NewCacheClient(cc)->Lookup(ctx, req);
+    gopp::error cerr;
+    if (write) {
+        jolt::cache::v1::AddIncludeRecordsRequest req;
+        cerr = jolt::cache::v1::NewCacheClient(cc)->AddIncludeRecords(ctx, req).second;
+    } else {
+        jolt::cache::v1::LookupRequest req;
+        req.BuildId = bytes(std::string(16, 'b'));
+        cerr = jolt::cache::v1::NewCacheClient(cc)->Lookup(ctx, req).second;
+    }
     cancel();
     cc->Close();
     return cerr ? grpc::status::Convert(cerr)->Code() : codes::OK;
@@ -394,11 +404,25 @@ protected:
         EXPECT_EQ(cli::ClusterTokens(options(), o, e), 0) << e.all();
         return o.all();
     }
-    std::string ls(int* c = nullptr) {
+    // jolt cluster ls on machine, with its client.conf and token file.
+    cli::ClusterLsOptions lsOptions(const std::string& machine) const {
+        cli::ClusterLsOptions o;
+        o.client_config = join({configDir(machine), "client.conf"});
+        o.token = jolt::sec::TokenSource{std::nullopt, join({configDir(machine), "token"})};
+        o.timeout = 10s;
+        return o;
+    }
+    std::string ls(const std::string& machine, int* c = nullptr) {
         LogLines o, e;
-        int x = cli::ClusterLs(options(), o, e);
+        int x = cli::ClusterLs(lsOptions(machine), o, e);
         if (c) *c = x;
         return o.all() + e.all();
+    }
+    // The ops machine, joined with the inspect join string.
+    void joinOps() {
+        auto info = std::get<dist::ClusterInfo>(dist::LoadCluster(dir()));
+        auto r = joinAs("ops", std::get<std::string>(dist::JoinStringOf(info, Role::inspect)));
+        ASSERT_EQ(r.code, 0) << r.err;
     }
     // The id that jolt cluster tokens lists for machine.
     std::string tokenIdOf(const std::string& machine) {
@@ -433,7 +457,7 @@ protected:
 
 }  // namespace
 
-TEST_F(DIST008, S01_InitCreatesTheClusterPrintsThreeJoinStringsAndServes) {
+TEST_F(DIST008, S01_InitCreatesTheClusterPrintsFourJoinStringsAndServes) {
     auto o = options();
     o.advertise_addr.reset();
     o.addresses = [] { return std::vector<std::string>{"10.0.0.5"}; };
@@ -444,7 +468,7 @@ TEST_F(DIST008, S01_InitCreatesTheClusterPrintsThreeJoinStringsAndServes) {
     dist::ClusterFiles f{dir()};
     for (const auto& p : {f.CaCert(), f.ServerCert(), f.SchedulerConf(), f.CacheConf()}) EXPECT_TRUE(exists(p)) << p;
     for (const auto& p : {f.CaKey(), f.ServerKey(), f.SchedulerTokens(), f.CacheTokens(), f.Secret(Role::developer), f.Secret(Role::ci),
-                          f.Secret(Role::worker)}) {
+                          f.Secret(Role::worker), f.Secret(Role::inspect)}) {
         EXPECT_EQ(perm(p), 0600u) << p;
     }
     // A CA, ECDSA P-256 for 10 years, and a server certificate from it for
@@ -469,7 +493,7 @@ TEST_F(DIST008, S01_InitCreatesTheClusterPrintsThreeJoinStringsAndServes) {
 
     // A join string per role, each after its role's name, and how to join.
     std::string printedOut = out->all();
-    for (Role r : {Role::developer, Role::ci, Role::worker}) {
+    for (Role r : {Role::developer, Role::ci, Role::worker, Role::inspect}) {
         std::string j = printed(r);
         EXPECT_TRUE(j.starts_with("jolt_join_")) << printedOut;
         auto parsed = jolt::sec::ParseJoinString(j);
@@ -675,7 +699,8 @@ TEST_F(DIST008, S11_RotationLeavesMachinesThatAlreadyJoinedWorking) {
     ASSERT_TRUE(w->running) << w->err->all();
     auto laptop = joinAs("laptop", printed(Role::developer));
     ASSERT_EQ(laptop.code, 0) << laptop.err;
-    for (const char* role : {"worker", "developer"}) {
+    ASSERT_EQ(joinAs("ops", printed(Role::inspect)).code, 0);
+    for (const char* role : {"worker", "developer", "inspect"}) {
         LogLines o, e;
         ASSERT_EQ(cli::ClusterJoinString(options(), role, true, o, e), 0) << e.all();
         EXPECT_TRUE(o.all().starts_with("jolt_join_"));
@@ -683,7 +708,7 @@ TEST_F(DIST008, S11_RotationLeavesMachinesThatAlreadyJoinedWorking) {
     // Past two heartbeats, the worker is still registered and connected,
     // and the developer's token still valid.
     gopp::time::Sleep(2500ms);
-    std::string listed = ls();
+    std::string listed = ls("ops");
     EXPECT_TRUE(contains(listed, "w1")) << listed;
     EXPECT_TRUE(contains(listed, "connected")) << listed;
     EXPECT_FALSE(contains(w->err->all(), "re-registered")) << w->err->all();
@@ -803,7 +828,6 @@ TEST_F(DIST008, S16_ARestartedClusterKeepsItsTokensAndJoinStrings) {
     ASSERT_EQ(joinAs("laptop", js).code, 0);
     EXPECT_EQ(stop(), 0) << log->all();
     EXPECT_TRUE(contains(log->all(), "stopped with exit code 0")) << log->all();
-    EXPECT_FALSE(exists(dist::ClusterFiles{dir()}.ServeSecret()));
 
     ASSERT_TRUE(start(options(), false)) << log->all();
     EXPECT_EQ(buildCode(schedulerAddr(), tokenOf("laptop"), caOf("laptop")), codes::OK);
@@ -827,9 +851,18 @@ TEST_F(DIST008, S17_TheServerCertificateIsRenewedBeforeItExpires) {
     ASSERT_EQ(buildCode(schedulerAddr(), tokenOf("laptop"), caOf("laptop")), codes::OK);
     auto old = certOf(dist::ClusterFiles{dir()}.ServerCert());
     ASSERT_TRUE(old);
+    const std::string oldKey = readFile(dist::ClusterFiles{dir()}.ServerKey());
 
     *fake = false;  // now
     ASSERT_TRUE(log->waitFor("renewed the server certificate")) << log->all();
+    // With a new key, written in place of the old one, owner-only; the
+    // files hold a pair.
+    dist::ClusterFiles files{dir()};
+    EXPECT_NE(readFile(files.ServerKey()), oldKey);
+    EXPECT_EQ(perm(files.ServerKey()), 0600u);
+    EXPECT_FALSE(tls::LoadX509KeyPair(files.ServerCert(), files.ServerKey()).second);
+    auto renewed = certOf(files.ServerCert());
+    ASSERT_TRUE(renewed);
     // New connections get a certificate for 1 year from the same CA.
     auto ca = certOf(dist::ClusterFiles{dir()}.CaCert());
     for (const auto& addr : {schedulerAddr(), cacheAddr()}) {
@@ -837,6 +870,12 @@ TEST_F(DIST008, S17_TheServerCertificateIsRenewedBeforeItExpires) {
         ASSERT_FALSE(chain.empty()) << addr;
         const auto& leaf = *chain.front();
         EXPECT_FALSE(leaf.Equal(old)) << addr;
+        // The servers present the new certificate, and the handshake
+        // proved they hold its key: the new pair was loaded together.
+        EXPECT_TRUE(leaf.Equal(renewed)) << addr;
+        EXPECT_FALSE(gopp::bytes::Equal(leaf.RawSubjectPublicKeyInfo, old->RawSubjectPublicKeyInfo)) << addr;
+        // It starts 1 hour before it was made.
+        EXPECT_NEAR(gopp::time::Now().Sub(leaf.NotBefore).Minutes(), 60, 2) << addr;
         EXPECT_NEAR(leaf.NotAfter.Sub(gopp::time::Now()).Hours() / 24, 365, 1.5) << addr;
         EXPECT_FALSE(leaf.CheckSignatureFrom(*ca)) << addr;
         EXPECT_TRUE(hasName(leaf, "127.0.0.1"));
@@ -866,13 +905,24 @@ TEST_F(DIST008, S17_ACertificateWithMoreThan30DaysLeftIsKept) {
     ASSERT_TRUE(std::holds_alternative<dist::ClusterInitResult>(dist::InitCluster(io)));
     dist::ClusterFiles f{dir()};
     std::string before = readFile(f.ServerCert());
+    const std::string keyBefore = readFile(f.ServerKey());
     auto r = dist::RenewServerCertificate(f, gopp::time::Now());
     EXPECT_TRUE(r.error.empty()) << r.error;
     EXPECT_FALSE(r.renewed);
     EXPECT_EQ(readFile(f.ServerCert()), before);
-    r = dist::RenewServerCertificate(f, gopp::time::Now().Add(2 * 24 * gopp::time::Hour));  // 29 days left
+    EXPECT_EQ(readFile(f.ServerKey()), keyBefore);
+    const auto at = gopp::time::Now().Add(2 * 24 * gopp::time::Hour);  // 29 days left
+    r = dist::RenewServerCertificate(f, at);
     EXPECT_TRUE(r.renewed);
     EXPECT_NE(readFile(f.ServerCert()), before);
+    // A new key, and the certificate from 1 hour before the renewal to 1
+    // year after it.
+    EXPECT_NE(readFile(f.ServerKey()), keyBefore);
+    EXPECT_FALSE(tls::LoadX509KeyPair(f.ServerCert(), f.ServerKey()).second);
+    auto c = certOf(f.ServerCert());
+    ASSERT_TRUE(c);
+    EXPECT_EQ(c->NotBefore.Unix(), at.Add(-gopp::time::Hour).Unix());
+    EXPECT_EQ(c->NotAfter.Unix(), at.AddDate(1, 0, 0).Unix());
 }
 
 TEST_F(DIST008, S18_S22_EnrollmentsAndRefusedEnrollmentsAreLoggedWithoutSecrets) {
@@ -896,14 +946,13 @@ TEST_F(DIST008, S18_S22_EnrollmentsAndRefusedEnrollmentsAreLoggedWithoutSecrets)
     // No line has a join string, a join secret or a token.
     dist::ClusterFiles f{dir()};
     std::vector<std::string> secrets{old, ro.all().substr(0, ro.all().size() - 1), w1Token, printed(Role::developer), printed(Role::ci)};
-    for (Role role : {Role::developer, Role::ci, Role::worker}) {
+    secrets.push_back(printed(Role::inspect));
+    for (Role role : {Role::developer, Role::ci, Role::worker, Role::inspect}) {
         std::string s = readFile(f.Secret(role));
         secrets.push_back(s.substr(0, s.size() - 1));
         auto [raw, err] = gopp::base64::RawURLEncoding.DecodeString(secrets.back());
         secrets.push_back(std::string(reinterpret_cast<const char*>(raw.data()), raw.size()));
     }
-    std::string serveSecret = readFile(f.ServeSecret());
-    secrets.push_back(serveSecret.substr(0, serveSecret.size() - 1));
     std::string logs = log->all() + w->out->all() + w->err->all() + r.out + r.err + re.all();
     for (const auto& s : secrets) {
         ASSERT_GE(s.size(), 32u);
@@ -923,16 +972,23 @@ TEST_F(DIST008, S19_ServeRefusesADirectoryWithoutACluster) {
 }
 
 TEST_F(DIST008, S20_ClusterLsListsTheSchedulerTheSharedCacheTheWorkersAndTheClients) {
+    // A machine that hasn't joined has no scheduler in client.conf.
     int c = -1;
-    ls(&c);
+    std::string notJoined = ls("ops", &c);
     EXPECT_NE(c, 0);
-    // A cluster that isn't running.
+    EXPECT_TRUE(contains(notJoined, "names no scheduler")) << notJoined;
+    EXPECT_TRUE(contains(notJoined, "inspect join string")) << notJoined;
+
+    // ops joins with the inspect join string; a cluster that isn't running
+    // can't be reached.
     ASSERT_TRUE(start(options())) << log->all();
+    auto ops = joinAs("ops", printed(Role::inspect));
+    ASSERT_EQ(ops.code, 0) << ops.err;
     ASSERT_EQ(stop(), 0);
-    std::string notRunning = ls(&c);
+    std::string notRunning = ls("ops", &c);
     EXPECT_NE(c, 0);
-    EXPECT_TRUE(contains(notRunning, dir())) << notRunning;
-    EXPECT_TRUE(contains(notRunning, "isn't running")) << notRunning;
+    EXPECT_TRUE(contains(notRunning, "https://" + schedulerAddr())) << notRunning;
+    EXPECT_TRUE(contains(notRunning, "the cluster isn't running or can't be reached")) << notRunning;
 
     ASSERT_TRUE(start(options(), false)) << log->all();
     auto info = std::get<dist::ClusterInfo>(dist::LoadCluster(dir()));
@@ -943,7 +999,7 @@ TEST_F(DIST008, S20_ClusterLsListsTheSchedulerTheSharedCacheTheWorkersAndTheClie
     auto build = openBuild(schedulerAddr(), tokenOf("laptop"), caOf("laptop"));
     ASSERT_EQ(build->code, codes::OK);
 
-    std::string listed = ls(&c);
+    std::string listed = ls("ops", &c);
     EXPECT_EQ(c, 0) << listed;
     std::string w1 = tokenIdOf("w1"), laptop = tokenIdOf("laptop");
     std::istringstream in(listed);
@@ -957,7 +1013,60 @@ TEST_F(DIST008, S20_ClusterLsListsTheSchedulerTheSharedCacheTheWorkersAndTheClie
     EXPECT_TRUE(contains(lines["worker"], "w1 machine w1 token " + w1 + " linux/")) << listed;
     EXPECT_TRUE(contains(lines["worker"], "CPUs, 0 jobs running, connected")) << listed;
     EXPECT_TRUE(contains(lines["client"], "laptop token " + laptop + " role developer, 1 build open")) << listed;
-    for (const auto& s : {tokenOf("laptop"), std::get<std::string>(js)}) EXPECT_FALSE(contains(listed, s));
+    // The listing itself isn't a client.
+    EXPECT_FALSE(contains(lines["client"], "ops")) << listed;
+    for (const auto& s : {tokenOf("laptop"), tokenOf("ops"), std::get<std::string>(js), std::get<std::string>(dist::JoinStringOf(info, Role::inspect))}) {
+        EXPECT_FALSE(s.empty());
+        EXPECT_FALSE(contains(listed, s));
+    }
+
+    // JOLT_TOKEN takes precedence over the token file, as for jolt build.
+    auto o = lsOptions("ops");
+    o.token->env = tokenOf("laptop");
+    LogLines lo, le;
+    EXPECT_NE(cli::ClusterLs(o, lo, le), 0);
+    EXPECT_TRUE(contains(le.all(), "the role developer may not list the cluster")) << le.all();
+}
+
+// Rule 19: a scheduler of jolt scheduler, not jolt cluster serve, has no
+// listing.
+TEST_F(DIST008, S20_ClusterLsOnASchedulerNotSetUpWithClusterInitSaysSo) {
+    dist::ClusterInitOptions io;
+    io.dir = dir();
+    io.advertise_addr = "127.0.0.1";
+    io.scheduler_port = schedulerPort;
+    io.cache_port = cachePort;
+    auto made = dist::InitCluster(io);
+    ASSERT_TRUE(std::holds_alternative<dist::ClusterInitResult>(made));
+    const auto& info = std::get<dist::ClusterInitResult>(made).cluster;
+    auto ops = std::get<jolt::sec::TokenStore::Created>(
+        jolt::sec::EnrolledTokens(info.files.SchedulerTokens(), info.files.CacheTokens()).Enroll(Role::inspect, "ops"));
+    ASSERT_FALSE(os::MkdirAll(configDir("ops"), 0700));
+    ASSERT_FALSE(jolt::sec::WriteTokenFile(join({configDir("ops"), "token"}), ops.token));
+    ASSERT_FALSE(os::WriteFile(join({configDir("ops"), "ca.pem"}), info.ca_pem, 0644));
+    ASSERT_FALSE(os::WriteFile(join({configDir("ops"), "client.conf"}),
+                               std::format("ca = \"ca.pem\"\nscheduler {{ url = \"https://{}\" }}\n", schedulerAddr()), 0644));
+    dist::ServeSettings s;
+    s.listen = schedulerAddr();
+    s.cert = info.files.ServerCert();
+    s.key = info.files.ServerKey();
+    s.token_store = info.files.SchedulerTokens();
+    s.version = "0.0.0-dev";
+    LogLines slog;
+    auto stopScheduler = make_chan<bool>();
+    auto ready = make_chan<std::string>(1);
+    auto exit = make_chan<int>(1);
+    gopp::go([s, &slog, stopScheduler, ready, exit] {
+        exit.send(dist::RunScheduler(s, slog, stopScheduler, [ready](const std::string& a) { ready.send(a); }));
+    });
+    ready.recv();
+    int c = -1;
+    std::string listed = ls("ops", &c);
+    stopScheduler.close();
+    EXPECT_EQ(exit.recv(), 0);
+    EXPECT_NE(c, 0);
+    EXPECT_TRUE(contains(listed, "wasn't set up with jolt cluster init")) << listed;
+    EXPECT_FALSE(contains(listed + slog.all(), ops.token));
 }
 
 TEST_F(DIST008, S21_InitWithANewAdvertiseAddressReissuesTheServerCertificateAndKeepsTheCluster) {
@@ -975,6 +1084,7 @@ TEST_F(DIST008, S21_InitWithANewAdvertiseAddressReissuesTheServerCertificateAndK
     ASSERT_FALSE(jolt::sec::WriteTokenFile(join({configDir("laptop"), "token"}), laptop.token));
     const std::string caBefore = readFile(f.CaCert());
     const std::string secretBefore = readFile(f.Secret(Role::developer));
+    const std::string keyBefore = readFile(f.ServerKey());
 
     ASSERT_TRUE(start(options())) << log->all();  // --advertise-addr 127.0.0.1
     auto server = certOf(f.ServerCert());
@@ -986,7 +1096,10 @@ TEST_F(DIST008, S21_InitWithANewAdvertiseAddressReissuesTheServerCertificateAndK
     EXPECT_FALSE(server->CheckSignatureFrom(*ca));
     EXPECT_EQ(readFile(f.CaCert()), caBefore);
     EXPECT_EQ(readFile(f.Secret(Role::developer)), secretBefore);
-    for (Role r : {Role::developer, Role::ci, Role::worker}) {
+    // A new key with the new certificate (rule 5).
+    EXPECT_NE(readFile(f.ServerKey()), keyBefore);
+    EXPECT_EQ(perm(f.ServerKey()), 0600u);
+    for (Role r : {Role::developer, Role::ci, Role::worker, Role::inspect}) {
         auto j = std::get<jolt::sec::JoinString>(jolt::sec::ParseJoinString(printed(r)));
         EXPECT_EQ(j.scheduler_url, "https://" + schedulerAddr());
         EXPECT_EQ(j.cache_url, "https://" + cacheAddr());
@@ -1019,7 +1132,8 @@ TEST_F(DIST008, Security_NoOutputOrLogHoldsATokenJoinStringOrJoinSecret) {
     keep(joinAs("late", joinStrings[1]));             // rotated
     EXPECT_EQ(cli::ClusterTokens(options(), o2, e2), 0);
     EXPECT_EQ(cli::ClusterRevoke(options(), tokenIdOf("runner"), o3, e3), 0);
-    outputs += e1.all() + o2.all() + e2.all() + o3.all() + e3.all() + ls();
+    keep(joinAs("ops", printed(Role::inspect)));
+    outputs += e1.all() + o2.all() + e2.all() + o3.all() + e3.all() + ls("ops");
     outputs += w->out->all() + w->err->all();
     EXPECT_EQ(stop(), 0);
     outputs += log->all();
@@ -1040,9 +1154,11 @@ TEST_F(DIST008, Security_NoOutputOrLogHoldsATokenJoinStringOrJoinSecret) {
     }
 }
 
-// The Cluster service refuses a malformed enrollment, and jolt cluster ls's
-// call without the secret of the running serve (contracts/scheduler.proto).
-TEST_F(DIST008, Contract_TheClusterServiceRefusesMalformedEnrollmentsAndListsOnlyWithTheServeSecret) {
+// The Cluster service refuses a malformed enrollment, and lists only for an
+// inspect token: no token or an unknown one is UNAUTHENTICATED, a token of
+// another role PERMISSION_DENIED naming it (contracts/scheduler.proto,
+// SEC-001 rule 10).
+TEST_F(DIST008, Contract_TheClusterServiceRefusesMalformedEnrollmentsAndListsOnlyForAnInspectToken) {
     ASSERT_TRUE(start(options())) << log->all();
     tls::Config cfg;
     cfg.RootCAs = x509::NewCertPool();
@@ -1065,10 +1181,320 @@ TEST_F(DIST008, Contract_TheClusterServiceRefusesMalformedEnrollmentsAndListsOnl
     EXPECT_TRUE(log->waitFor("a malformed request")) << log->all();
     EXPECT_FALSE(contains(log->all(), "bad\nname"));
 
-    auto [l1, le1] = client->List(context::Background(), pb::ListRequest{});
-    EXPECT_EQ(grpc::status::Convert(le1)->Code(), codes::Unauthenticated);
-    auto ctx = grpc::metadata::AppendToOutgoingContext(context::Background(), {"authorization", "Bearer " + jolt::sec::NewToken()});
-    auto [l2, le2] = client->List(ctx, pb::ListRequest{});
-    EXPECT_EQ(grpc::status::Convert(le2)->Code(), codes::Unauthenticated);
+    auto list = [&](const std::string& token) {
+        auto ctx = token.empty() ? context::Background()
+                                 : grpc::metadata::AppendToOutgoingContext(context::Background(), {"authorization", "Bearer " + token});
+        auto [res, lerr] = client->List(ctx, pb::ListRequest{});
+        return std::pair{lerr ? grpc::status::Convert(lerr)->Code() : codes::OK, lerr ? grpc::status::Convert(lerr)->Message().str() : std::string()};
+    };
+    EXPECT_EQ(list("").first, codes::Unauthenticated);
+    EXPECT_EQ(list(jolt::sec::NewToken()).first, codes::Unauthenticated);
+    dist::ClusterFiles f{dir()};
+    jolt::sec::EnrolledTokens stores(f.SchedulerTokens(), f.CacheTokens());
+    for (Role r : {Role::developer, Role::ci, Role::worker}) {
+        auto t = std::get<jolt::sec::TokenStore::Created>(stores.Enroll(r, "m"));
+        auto [code, message] = list(t.token);
+        EXPECT_EQ(code, codes::PermissionDenied) << jolt::sec::RoleName(r);
+        EXPECT_TRUE(contains(message, std::format("the role {} may not list the cluster", jolt::sec::RoleName(r)))) << message;
+        EXPECT_FALSE(contains(message, t.token));
+    }
+    auto inspect = std::get<jolt::sec::TokenStore::Created>(stores.Enroll(Role::inspect, "ops"));
+    auto [code, message] = list(inspect.token);
+    EXPECT_EQ(code, codes::OK) << message;
+    EXPECT_TRUE(log->waitFor("refused as permission denied")) << log->all();
+    // A revoked inspect token is refused as unauthenticated.
+    ASSERT_TRUE(std::holds_alternative<jolt::sec::TokenInfo>(stores.Revoke(inspect.info.id)));
+    EXPECT_EQ(list(inspect.token).first, codes::Unauthenticated);
     cc->Close();
+}
+
+// The decision of 2026-12-13 (code only): the CA certificate and the server
+// certificate start 1 hour before init makes them, for clients whose clock
+// is behind, and end 10 years and 1 year after it.
+TEST_F(DIST008, S01_TheCertificatesStartAnHourBeforeTheyAreMade) {
+    const auto now = gopp::time::Now();
+    dist::ClusterInitOptions o;
+    o.dir = dir();
+    o.advertise_addr = "10.0.0.5";
+    o.now = [now] { return now; };
+    ASSERT_TRUE(std::holds_alternative<dist::ClusterInitResult>(dist::InitCluster(o)));
+    dist::ClusterFiles f{dir()};
+    auto ca = certOf(f.CaCert());
+    auto server = certOf(f.ServerCert());
+    ASSERT_TRUE(ca && server);
+    EXPECT_EQ(ca->NotBefore.Unix(), now.Add(-gopp::time::Hour).Unix());
+    EXPECT_EQ(ca->NotAfter.Unix(), now.AddDate(10, 0, 0).Unix());
+    EXPECT_EQ(server->NotBefore.Unix(), now.Add(-gopp::time::Hour).Unix());
+    EXPECT_EQ(server->NotAfter.Unix(), now.AddDate(1, 0, 0).Unix());
+}
+
+TEST_F(DIST008, S23_InitWithANewPortChangesTheClustersPortAndKeepsTheCluster) {
+    ASSERT_TRUE(start(options())) << log->all();
+    ASSERT_EQ(joinAs("laptop", printed(Role::developer)).code, 0);
+    std::map<Role, std::string> secrets;
+    for (Role r : {Role::developer, Role::ci, Role::worker, Role::inspect}) {
+        secrets[r] = std::get<jolt::sec::JoinString>(jolt::sec::ParseJoinString(printed(r))).secret;
+    }
+    ASSERT_EQ(stop(), 0);
+    dist::ClusterFiles f{dir()};
+    const std::string cert = readFile(f.ServerCert()), key = readFile(f.ServerKey()), ca = readFile(f.CaCert());
+    const std::string listed = tokens();
+    const std::string schedulerConf = readFile(f.SchedulerConf());
+
+    // jolt cluster init --dir ... --cache-port <new>.
+    const int newCachePort = portOf(jolt::testing::FreeAddr());
+    auto o = options();
+    o.advertise_addr.reset();
+    o.scheduler_port.reset();
+    o.cache_port = newCachePort;
+    ASSERT_TRUE(start(o)) << log->all();
+    EXPECT_TRUE(contains(log->all(), std::format("the shared cache's port {}", newCachePort))) << log->all();
+    EXPECT_TRUE(log->waitFor(std::format("the scheduler on port {}, the shared cache on port {}", schedulerPort, newCachePort))) << log->all();
+    EXPECT_TRUE(contains(readFile(f.CacheConf()), std::format("listen      = \":{}\"", newCachePort))) << readFile(f.CacheConf());
+    EXPECT_EQ(readFile(f.SchedulerConf()), schedulerConf);
+    // The join strings name the new port, with the same join secrets.
+    for (Role r : {Role::developer, Role::ci, Role::worker, Role::inspect}) {
+        auto j = std::get<jolt::sec::JoinString>(jolt::sec::ParseJoinString(printed(r)));
+        EXPECT_EQ(j.scheduler_url, "https://" + schedulerAddr());
+        EXPECT_EQ(j.cache_url, std::format("https://127.0.0.1:{}", newCachePort));
+        EXPECT_EQ(j.secret, secrets[r]);
+    }
+    // The certificate, the CA and the tokens are unchanged.
+    EXPECT_EQ(readFile(f.ServerCert()), cert);
+    EXPECT_EQ(readFile(f.ServerKey()), key);
+    EXPECT_EQ(readFile(f.CaCert()), ca);
+    EXPECT_EQ(tokens(), listed);
+    // The shared cache listens on the new port, laptop's token valid there.
+    EXPECT_FALSE(presented(std::format("127.0.0.1:{}", newCachePort)).empty());
+    EXPECT_NE(cacheCode(std::format("127.0.0.1:{}", newCachePort), tokenOf("laptop"), caOf("laptop")), codes::Unauthenticated);
+    EXPECT_EQ(buildCode(schedulerAddr(), tokenOf("laptop"), caOf("laptop")), codes::OK);
+    EXPECT_EQ(stop(), 0);
+
+    // The same ports again change nothing, and init refuses as before.
+    auto same = options();
+    same.cache_port = newCachePort;
+    auto before = snapshot();
+    ASSERT_FALSE(start(same));
+    EXPECT_NE(exitCode, 0);
+    EXPECT_TRUE(contains(log->all(), "jolt cluster serve")) << log->all();
+    EXPECT_EQ(snapshot(), before);
+}
+
+// Rules 4 and 5: any combination of a new address and new ports; options
+// not given keep the cluster's values.
+TEST_F(DIST008, S23_ANewAddressAndANewPortTogetherAndOptionsNotGivenKeepTheClustersValues) {
+    dist::ClusterInitOptions io;
+    io.dir = dir();
+    io.advertise_addr = "10.0.0.5";
+    io.scheduler_port = 9191;
+    io.hostname = [] { return std::string("build1"); };
+    ASSERT_TRUE(std::holds_alternative<dist::ClusterInitResult>(dist::InitCluster(io)));
+    dist::ClusterFiles f{dir()};
+    const std::string key = readFile(f.ServerKey()), ca = readFile(f.CaCert()), secret = readFile(f.Secret(Role::inspect));
+
+    dist::ClusterInitOptions again;
+    again.dir = dir();
+    again.advertise_addr = "10.0.0.6";
+    again.cache_port = 9190;
+    again.hostname = io.hostname;
+    auto r = dist::InitCluster(again);
+    ASSERT_TRUE(std::holds_alternative<dist::ClusterInitResult>(r)) << std::get<dist::ClusterInitError>(r).message;
+    const auto& res = std::get<dist::ClusterInitResult>(r);
+    EXPECT_TRUE(res.readdressed);
+    EXPECT_EQ(res.changed.size(), 2u);
+    EXPECT_EQ(res.cluster.SchedulerUrl(), "https://10.0.0.6:9191");  // its scheduler port kept
+    EXPECT_EQ(res.cluster.CacheUrl(), "https://10.0.0.6:9190");
+    EXPECT_TRUE(contains(readFile(f.SchedulerConf()), "listen      = \":9191\""));
+    EXPECT_TRUE(contains(readFile(f.CacheConf()), "listen      = \":9190\""));
+    auto server = certOf(f.ServerCert());
+    ASSERT_TRUE(server);
+    EXPECT_TRUE(hasName(*server, "10.0.0.6"));
+    EXPECT_FALSE(hasName(*server, "10.0.0.5"));
+    EXPECT_NE(readFile(f.ServerKey()), key);  // a new key with the new certificate
+    EXPECT_FALSE(tls::LoadX509KeyPair(f.ServerCert(), f.ServerKey()).second);
+    EXPECT_EQ(readFile(f.CaCert()), ca);
+    EXPECT_EQ(readFile(f.Secret(Role::inspect)), secret);
+    auto loaded = std::get<dist::ClusterInfo>(dist::LoadCluster(dir()));
+    EXPECT_EQ(loaded.advertise, "10.0.0.6");
+    EXPECT_EQ(loaded.scheduler_port, 9191);
+    EXPECT_EQ(loaded.cache_port, 9190);
+
+    // A port alone, given as the cluster has it, is no change.
+    dist::ClusterInitOptions none;
+    none.dir = dir();
+    none.scheduler_port = 9191;
+    auto refused = dist::InitCluster(none);
+    ASSERT_TRUE(std::holds_alternative<dist::ClusterInitError>(refused));
+    EXPECT_TRUE(contains(std::get<dist::ClusterInitError>(refused).message, "jolt cluster serve"));
+}
+
+TEST_F(DIST008, S24_AnInspectTokenListsTheClusterAndDoesNothingElse) {
+    ASSERT_TRUE(start(options())) << log->all();
+    auto ops = joinAs("ops", printed(Role::inspect));
+    ASSERT_EQ(ops.code, 0) << ops.err;
+    ASSERT_EQ(joinAs("laptop", printed(Role::developer)).code, 0);
+    // ops joined as a developer machine does (rule 14).
+    const std::string clientFile = join({configDir("ops"), "client.conf"});
+    EXPECT_EQ(perm(join({configDir("ops"), "token"})), 0600u);
+    EXPECT_EQ(caOf("ops"), readFile(dist::ClusterFiles{dir()}.CaCert()));
+    auto conf = jolt::engine::LoadClientConfig(clientFile);
+    ASSERT_TRUE(std::holds_alternative<jolt::engine::ClientConfig>(conf)) << std::get<std::string>(conf);
+    EXPECT_EQ(std::get<jolt::engine::ClientConfig>(conf).scheduler_url, std::optional<std::string>("https://" + schedulerAddr()));
+    EXPECT_TRUE(contains(ops.out, "as an inspect machine named ops")) << ops.out;
+    EXPECT_TRUE(contains(tokens(), " inspect ")) << tokens();
+    // ... with the same --force rules (rule 16).
+    auto again = joinAs("ops", printed(Role::inspect));
+    EXPECT_NE(again.code, 0);
+    EXPECT_TRUE(contains(again.err, "--force")) << again.err;
+    ASSERT_EQ(joinAs("ops", printed(Role::inspect), true).code, 0);
+
+    // The scheduler refuses its build as permission denied, naming the
+    // role inspect; it can't read from or write to the shared cache.
+    auto build = openBuild(schedulerAddr(), tokenOf("ops"), caOf("ops"));
+    EXPECT_EQ(build->code, codes::PermissionDenied);
+    EXPECT_TRUE(contains(build->message, "inspect")) << build->message;
+    EXPECT_EQ(cacheCode(cacheAddr(), tokenOf("ops"), caOf("ops")), codes::PermissionDenied);
+    EXPECT_EQ(cacheCode(cacheAddr(), tokenOf("ops"), caOf("ops"), true), codes::PermissionDenied);
+    // Nor register a worker.
+    {
+        tls::Config cfg;
+        cfg.RootCAs = x509::NewCertPool();
+        cfg.RootCAs->AppendCertsFromPEM(caOf("ops"));
+        auto [cc, err] = grpc::NewClient(schedulerAddr(), {grpc::WithTransportCredentials(grpc::credentials::NewTLS(cfg))});
+        ASSERT_FALSE(err);
+        auto [ctx, cancel] = context::WithTimeout(context::Background(), 30s);
+        ctx = grpc::metadata::AppendToOutgoingContext(ctx, {"authorization", "Bearer " + tokenOf("ops")});
+        auto [stream, serr] = pb::NewWorkersClient(cc)->Work(ctx);
+        ASSERT_FALSE(serr);
+        pb::WorkerEvent reg;
+        reg.Register = make_ptr<pb::RegisterWorker>();
+        reg.Register->WorkerId = "ops";
+        stream->Send(reg);
+        auto [m, rerr] = stream->Recv();
+        EXPECT_EQ(grpc::status::Convert(rerr)->Code(), codes::PermissionDenied);
+        EXPECT_TRUE(contains(grpc::status::Convert(rerr)->Message().str(), "an inspect token may not register a worker"));
+        cancel();
+        cc->Close();
+    }
+
+    // ops lists the cluster; laptop, a developer, may not.
+    int c = -1;
+    std::string listed = ls("ops", &c);
+    EXPECT_EQ(c, 0) << listed;
+    EXPECT_TRUE(contains(listed, "scheduler")) << listed;
+    std::string refused = ls("laptop", &c);
+    EXPECT_NE(c, 0);
+    EXPECT_TRUE(contains(refused, "the role developer may not list the cluster")) << refused;
+    EXPECT_FALSE(contains(refused, tokenOf("laptop")));
+}
+
+TEST_F(DIST008, S25_ALinkLocalAddressDoesntCountAsTheAdvertiseAddress) {
+    auto o = options();
+    o.advertise_addr.reset();
+    // build1's addresses: loopback, 10.0.0.5, and link-local ones.
+    o.addresses = [] { return std::vector<std::string>{"127.0.0.1", "::1", "fe80::1", "10.0.0.5", "169.254.10.20", "fe80::1%eth0"}; };
+    ASSERT_TRUE(start(o)) << log->all();
+    auto server = certOf(dist::ClusterFiles{dir()}.ServerCert());
+    ASSERT_TRUE(server);
+    EXPECT_TRUE(hasName(*server, "10.0.0.5"));
+    EXPECT_FALSE(hasName(*server, "fe80::1"));
+    EXPECT_FALSE(hasName(*server, "169.254.10.20"));
+    for (Role r : {Role::developer, Role::ci, Role::worker, Role::inspect}) {
+        auto j = std::get<jolt::sec::JoinString>(jolt::sec::ParseJoinString(printed(r)));
+        EXPECT_EQ(j.scheduler_url, std::format("https://10.0.0.5:{}", schedulerPort));
+        EXPECT_EQ(j.cache_url, std::format("https://10.0.0.5:{}", cachePort));
+    }
+    EXPECT_EQ(stop(), 0);
+}
+
+TEST_F(DIST008, S25_OnlyAddressesThatAreNeitherLoopbackNorLinkLocalAreCandidates) {
+    EXPECT_EQ(dist::AdvertiseCandidates({"127.0.0.1", "::1", "fe80::1", "fe80::abcd%eth0", "febf::1", "169.254.0.1", "169.254.255.254",
+                                         "0.0.0.0", "::", "10.0.0.5", "10.0.0.5", "2001:db8::5", "169.255.0.1", "fec0::1"}),
+              (std::vector<std::string>{"10.0.0.5", "2001:db8::5", "169.255.0.1", "fec0::1"}));
+    // Two that count still need --advertise-addr.
+    dist::ClusterInitOptions o;
+    o.dir = dir();
+    o.addresses = [] { return std::vector<std::string>{"fe80::1", "10.0.0.5", "192.168.1.20"}; };
+    auto r = dist::InitCluster(o);
+    ASSERT_TRUE(std::holds_alternative<dist::ClusterInitError>(r));
+    EXPECT_EQ(std::get<dist::ClusterInitError>(r).code, 2);
+    EXPECT_FALSE(contains(std::get<dist::ClusterInitError>(r).message, "fe80::1"));
+}
+
+// A cluster directory made before the inspect role has no inspect join
+// secret: serve and init create it, and keep the other roles' secrets.
+TEST_F(DIST008, AClusterMadeBeforeTheInspectRoleGetsItsInspectJoinSecret) {
+    dist::ClusterInitOptions io;
+    io.dir = dir();
+    io.advertise_addr = "127.0.0.1";
+    io.scheduler_port = schedulerPort;
+    io.cache_port = cachePort;
+    ASSERT_TRUE(std::holds_alternative<dist::ClusterInitResult>(dist::InitCluster(io)));
+    dist::ClusterFiles f{dir()};
+    ASSERT_FALSE(os::Remove(f.Secret(Role::inspect)));
+    const std::string developer = readFile(f.Secret(Role::developer));
+
+    ASSERT_TRUE(start(options(), false)) << log->all();  // serve
+    EXPECT_EQ(perm(f.Secret(Role::inspect)), 0600u);
+    EXPECT_EQ(readFile(f.Secret(Role::developer)), developer);
+    LogLines o, e;
+    ASSERT_EQ(cli::ClusterJoinString(options(), "inspect", false, o, e), 0) << e.all();
+    std::string js = o.all().substr(0, o.all().size() - 1);
+    EXPECT_EQ(std::get<jolt::sec::JoinString>(jolt::sec::ParseJoinString(js)).role, Role::inspect);
+    ASSERT_EQ(joinAs("ops", js).code, 0);
+    EXPECT_EQ(ls("ops").find("scheduler"), 0u) << ls("ops");
+    EXPECT_EQ(stop(), 0);
+
+    // init on a cluster without it, given a new port, writes it too.
+    ASSERT_FALSE(os::Remove(f.Secret(Role::inspect)));
+    io.cache_port = portOf(jolt::testing::FreeAddr());
+    ASSERT_TRUE(std::holds_alternative<dist::ClusterInitResult>(dist::InitCluster(io)));
+    EXPECT_EQ(perm(f.Secret(Role::inspect)), 0600u);
+    EXPECT_EQ(readFile(f.Secret(Role::developer)), developer);
+}
+
+TEST_F(DIST008, S17_JoinStringRotateWorksForTheInspectRole) {
+    ASSERT_TRUE(start(options())) << log->all();
+    std::string old = printed(Role::inspect);
+    LogLines o, e;
+    ASSERT_EQ(cli::ClusterJoinString(options(), "inspect", true, o, e), 0) << e.all();
+    std::string fresh = o.all().substr(0, o.all().size() - 1);
+    EXPECT_NE(fresh, old);
+    auto r = joinAs("ops", old);
+    EXPECT_NE(r.code, 0);
+    EXPECT_TRUE(contains(r.err, "the join string is no longer valid")) << r.err;
+    ASSERT_EQ(joinAs("ops", fresh).code, 0);
+}
+
+// SEC-001, DIST-008 rule 6: no output or log of the inspect role's life
+// holds its join string, join secret or token: its join, ls, the refusals
+// of its build, cache calls and a developer's ls, and a rotation.
+TEST_F(DIST008, Security_NoOutputOrLogHoldsAnInspectTokenOrJoinString) {
+    ASSERT_TRUE(start(options())) << log->all();
+    const std::string js = printed(Role::inspect);
+    std::string outputs;
+    auto keep = [&](const Joined& j) { outputs += j.out + j.err; };
+    keep(joinAs("ops", js));
+    keep(joinAs("ops", js));  // refused: no --force
+    keep(joinAs("laptop", printed(Role::developer)));
+    outputs += ls("ops") + ls("laptop");
+    auto build = openBuild(schedulerAddr(), tokenOf("ops"), caOf("ops"));
+    outputs += build->message;
+    (void)cacheCode(cacheAddr(), tokenOf("ops"), caOf("ops"));
+    (void)cacheCode(cacheAddr(), tokenOf("ops"), caOf("ops"), true);
+    LogLines o1, e1, o2, e2;
+    ASSERT_EQ(cli::ClusterJoinString(options(), "inspect", true, o1, e1), 0);
+    keep(joinAs("late", js));  // rotated
+    EXPECT_EQ(cli::ClusterTokens(options(), o2, e2), 0);
+    outputs += e1.all() + o2.all() + e2.all();
+    EXPECT_EQ(stop(), 0);
+    outputs += log->all();
+
+    std::string secret = readFile(dist::ClusterFiles{dir()}.Secret(Role::inspect));
+    std::vector<std::string> secrets{js, o1.all().substr(0, o1.all().size() - 1), tokenOf("ops"), secret.substr(0, secret.size() - 1)};
+    for (const auto& s : secrets) {
+        ASSERT_GE(s.size(), 40u) << s;
+        EXPECT_FALSE(contains(outputs, s)) << s;
+        EXPECT_FALSE(contains(outputs, s.substr(12, 24))) << s;
+    }
 }

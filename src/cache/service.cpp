@@ -400,7 +400,11 @@ template <class F>
 gopp::error guarded(sec::Verifier& verifier, const ServerLog& log, const Ctx& ctx, std::string_view method, F&& call) {
     auto auth = sec::Authenticate(verifier, ctx);
     gopp::error err = auth.err;
-    if (!err && auth.identity->role == sec::Role::developer && IsWriteMethod(method)) {
+    if (!err && auth.identity->role == sec::Role::inspect) {
+        // An inspect token only lists the cluster (SEC-001 rule 10, DIST-008).
+        err = status::Errorf(codes::PermissionDenied, "an inspect token can't use the shared cache: {} needs a developer, ci or worker token",
+                             method);
+    } else if (!err && auth.identity->role == sec::Role::developer && IsWriteMethod(method)) {
         err = status::Errorf(codes::PermissionDenied, "a {} token can't write to the shared cache: {} needs a ci or worker token",
                              sec::RoleName(auth.identity->role), method);
     }

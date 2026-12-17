@@ -1,7 +1,8 @@
 // jolt cluster serve (DIST-008 rules 7 to 10, 17 and 19): the scheduler
 // (DIST-004) and the shared cache (CACHE-003) of a cluster directory in one
 // process, with the Cluster service of contracts/scheduler.proto on the
-// scheduler: enrollment, and what jolt cluster ls shows.
+// scheduler: enrollment, and what jolt cluster ls shows to an inspect
+// token.
 #pragma once
 
 #include "cache/server_config.hpp"
@@ -46,10 +47,22 @@ struct ClusterServeOptions {
 // the directory or the server. Linux only (the caller checks).
 int ServeCluster(const ClusterServeOptions& o, gopp::io::Writer& log);
 
-// jolt cluster ls (DIST-008 rule 19): asks the jolt cluster serve that
-// runs on dir what is connected and prints one line per part on out.
-// Returns 0, or 1 with an error on err naming dir if no jolt cluster serve
-// runs on it.
-int ListCluster(const std::string& dir, gopp::io::Writer& out, gopp::io::Writer& err);
+// Where jolt cluster ls (DIST-008 rule 19) asks, as a client reaches the
+// scheduler: the scheduler url and CA certificates of the user's
+// client.conf (empty: the OS's roots only) and the user's token.
+struct ListTarget {
+    std::string scheduler_url;
+    std::string ca_pem;
+    std::string token;  // never printed
+    std::chrono::milliseconds timeout = std::chrono::seconds(10);
+};
+
+// jolt cluster ls: asks the scheduler of t what is connected, over TLS 1.3
+// with t's token, and prints one line per part on out. Returns 0, or 1
+// with an error on err: one naming the scheduler url and saying the
+// cluster isn't running or can't be reached; one saying the scheduler
+// wasn't set up with jolt cluster init (UNIMPLEMENTED); or the scheduler's
+// refusal of the token, which for a role other than inspect names it.
+int ListCluster(const ListTarget& t, gopp::io::Writer& out, gopp::io::Writer& err);
 
 }  // namespace jolt::dist

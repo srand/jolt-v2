@@ -94,6 +94,10 @@ void Scheduler::emit(Build& b, pb::BuildEvent e) {
 }
 
 Scheduler::Connected Scheduler::Connect(const Caller& who, const pb::ClientEvent& first, Clock::time_point now) {
+    // An inspect token only lists the cluster (SEC-001 rule 10, DIST-008).
+    if (who.role == "inspect" && (first.Open || first.Attach)) {
+        return {Status{Code::permission_denied, "an inspect token may not submit builds: it may only list the cluster"}, {}, 0};
+    }
     if (first.Open) return open(who, *first.Open, first.Seq, now);
     if (first.Attach) return attach(who, *first.Attach, first.Seq, now);
     if (first.NixDerivations) {
@@ -500,7 +504,7 @@ void Scheduler::command(const std::string& worker, pb::WorkerCommand c) {
 Scheduler::Registered Scheduler::Connect(const Caller& who, const pb::WorkerEvent& first, Clock::time_point now) {
     if (!first.Register) return {Status{Code::invalid_argument, "the first message of a worker must register it"}, {}, 0};
     if (who.role != "worker") {
-        return {Status{Code::permission_denied, std::format("a {} token may not register a worker", who.role)}, str(first.Register->WorkerId), 0};
+        return {Status{Code::permission_denied, std::format("{} {} token may not register a worker", who.role == "inspect" ? "an" : "a", who.role)}, str(first.Register->WorkerId), 0};
     }
     Registered r = registerWorker(*first.Register, ++connections_, now);
     // Its token, for jolt cluster ls (DIST-008).

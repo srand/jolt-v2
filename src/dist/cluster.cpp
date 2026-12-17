@@ -184,6 +184,10 @@ void addName(x509::Certificate& t, const std::string& name) {
     t.DNSNames.push_back(string(name));
 }
 
+// How long before it is made a certificate starts: a client whose clock is
+// a little behind accepts it.
+constexpr time::Duration ClockSkew = time::Hour;
+
 // A server certificate from the CA, valid 1 year from now, for the names of
 // names (a template's DNSNames and IPAddresses), in PEM with the CA's.
 TextOr issueServer(const x509::Certificate& ca, ecdsa::PrivateKey& caKey, const ecdsa::PrivateKey& key,
@@ -191,7 +195,7 @@ TextOr issueServer(const x509::Certificate& ca, ecdsa::PrivateKey& caKey, const 
                                                    const std::vector<net::IP>& ips, time::Time now) {
     x509::Certificate t;
     t.Subject.CommonName = string(commonName);
-    t.NotBefore = now;
+    t.NotBefore = now.Add(-ClockSkew);
     t.NotAfter = now.AddDate(1, 0, 0);
     t.KeyUsage = x509::KeyUsageDigitalSignature;
     t.ExtKeyUsage = {x509::ExtKeyUsageServerAuth};
@@ -231,23 +235,65 @@ std::string cacheConf(int port) {
 std::string hostnameOf(const ClusterInitOptions& o) { return o.hostname ? o.hostname() : os::Hostname().first.str(); }
 time::Time nowOf(const ClusterInitOptions& o) { return o.now ? o.now() : time::Now(); }
 
-constexpr sec::Role AllRoles[] = {sec::Role::developer, sec::Role::ci, sec::Role::worker};
+// A new server certificate from the cluster's CA for commonName and the
+// names, with a new key, written in place of the old ones: the key first,
+// so that a reload between the two writes fails to pair the new key with
+// the old certificate and keeps the pair in use, and the next one, once
+// the certificate is there too, loads the new pair together (SEC-001).
+std::optional<std::string> reissueServer(const ClusterFiles& f, const std::string& commonName, const std::vector<string>& dns,
+                                         const std::vector<net::IP>& ips, time::Time now) {
+    auto ca = loadCert(f.CaCert());
+    if (auto* e = std::get_if<std::string>(&ca)) return *e;
+    auto caKey = loadKey(f.CaKey());
+    if (auto* e = std::get_if<std::string>(&caKey)) return *e;
+    auto key = newKey();
+    if (auto* e = std::get_if<std::string>(&key)) return *e;
+    auto chain = issueServer(*std::get<0>(ca), *std::get<0>(caKey), *std::get<0>(key), commonName, dns, ips, now);
+    if (chain.index() == 1) return std::get<1>(chain);
+    auto keyText = keyPem(*std::get<0>(key));
+    if (keyText.index() == 1) return std::get<1>(keyText);
+    if (auto e = writeAtomic(f.ServerKey(), std::get<0>(keyText), 0600)) return e;
+    return writeAtomic(f.ServerCert(), std::get<0>(chain), 0644);
+}
 
 // Gives the cluster in c a new advertise address (DIST-008 rule 5).
 std::optional<std::string> readdress(const ClusterInfo& c, const std::string& addr, const ClusterInitOptions& o) {
-    auto ca = loadCert(c.files.CaCert());
-    if (auto* e = std::get_if<std::string>(&ca)) return *e;
-    auto caKey = loadKey(c.files.CaKey());
-    if (auto* e = std::get_if<std::string>(&caKey)) return *e;
-    auto key = loadKey(c.files.ServerKey());
-    if (auto* e = std::get_if<std::string>(&key)) return *e;
     x509::Certificate names;
     addName(names, addr);
     addName(names, hostnameOf(o));
-    auto chain = issueServer(*std::get<0>(ca), *std::get<0>(caKey), *std::get<0>(key), addr, names.DNSNames, names.IPAddresses, nowOf(o));
-    if (chain.index() == 1) return std::get<1>(chain);
-    if (auto e = writeAtomic(c.files.ServerCert(), std::get<0>(chain), 0644)) return e;
+    if (auto e = reissueServer(c.files, addr, names.DNSNames, names.IPAddresses, nowOf(o))) return e;
     return writeAtomic(c.files.Advertise(), addr + "\n", 0600);
+}
+
+// The configuration file with the port of its listen setting replaced,
+// keeping everything else (DIST-008 rule 5).
+std::optional<std::string> changePort(const std::string& file, int port) {
+    auto text = readText(file);
+    if (!text) return std::format("can't read {}", file);
+    std::string out;
+    bool done = false;
+    std::string_view rest = *text;
+    while (!rest.empty()) {
+        auto nl = rest.find('\n');
+        std::string_view line = rest.substr(0, nl == std::string_view::npos ? rest.size() : nl + 1);
+        rest.remove_prefix(line.size());
+        std::string_view body = line;
+        while (!body.empty() && (body.front() == ' ' || body.front() == '\t')) body.remove_prefix(1);
+        if (!done && body.starts_with("listen") && body.size() > 6 && (body[6] == ' ' || body[6] == '\t' || body[6] == '=')) {
+            auto open = line.find('"'), close = open == std::string_view::npos ? open : line.find('"', open + 1);
+            if (close != std::string_view::npos) {
+                auto [host, oldPort, err] = net::SplitHostPort(line.substr(open + 1, close - open - 1));
+                if (!err) {
+                    out += std::string(line.substr(0, open + 1)) + hostPort(host.str(), port) + std::string(line.substr(close));
+                    done = true;
+                    continue;
+                }
+            }
+        }
+        out += line;
+    }
+    if (!done) return std::format("{} has no listen setting with a port", file);
+    return writeAtomic(file, out, 0644);
 }
 
 }  // namespace
@@ -289,7 +335,7 @@ std::variant<ClusterInfo, std::string> LoadCluster(const std::string& dir) {
     return c;
 }
 
-std::vector<std::string> NonLoopbackAddresses() {
+std::vector<std::string> MachineAddresses() {
     std::vector<std::string> out;
     auto [addrs, err] = net::InterfaceAddrs();
     if (err) return out;
@@ -297,11 +343,30 @@ std::vector<std::string> NonLoopbackAddresses() {
         net::IP ip;
         if (auto n = dynamic_pointer_cast<net::IPNet>(a)) ip = n->IP;
         else if (auto i = dynamic_pointer_cast<net::IPAddr>(a)) ip = i->IP;
+        if (ip.size() > 0) out.push_back(ip.String().str());
+    }
+    return out;
+}
+
+std::vector<std::string> AdvertiseCandidates(const std::vector<std::string>& addresses) {
+    std::vector<std::string> out;
+    for (const auto& a : addresses) {
+        // An address with a zone, such as fe80::1%eth0, is link-local.
+        if (a.find('%') != std::string::npos) continue;
+        net::IP ip = net::ParseIP(a);
         if (ip.size() == 0 || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsUnspecified()) continue;
         std::string s = ip.String().str();
         if (std::find(out.begin(), out.end(), s) == out.end()) out.push_back(s);
     }
     return out;
+}
+
+std::optional<std::string> EnsureJoinSecrets(const ClusterFiles& f) {
+    for (sec::Role r : JoinRoles) {
+        if (exists(f.Secret(r))) continue;
+        if (auto e = writeAtomic(f.Secret(r), secretText(sec::NewJoinSecret()) + "\n", 0600)) return e;
+    }
+    return std::nullopt;
 }
 
 std::variant<ClusterInitResult, ClusterInitError> InitCluster(const ClusterInitOptions& o) {
@@ -310,12 +375,34 @@ std::variant<ClusterInitResult, ClusterInitError> InitCluster(const ClusterInitO
         auto loaded = LoadCluster(dir);
         if (auto* e = std::get_if<std::string>(&loaded)) return ClusterInitError{1, *e};
         ClusterInfo c = std::get<ClusterInfo>(loaded);
-        if (!o.advertise_addr || *o.advertise_addr == c.advertise) {
+        // Rule 5: what is given and differs from the cluster's changes;
+        // everything else is kept.
+        const bool newAddr = o.advertise_addr && !o.advertise_addr->empty() && *o.advertise_addr != c.advertise;
+        const bool newSchedulerPort = o.scheduler_port && *o.scheduler_port != c.scheduler_port;
+        const bool newCachePort = o.cache_port && *o.cache_port != c.cache_port;
+        if (!newAddr && !newSchedulerPort && !newCachePort) {
             return ClusterInitError{1, std::format("{} already holds a cluster: start it with jolt cluster serve --dir {}", dir, dir)};
         }
-        if (auto e = readdress(c, *o.advertise_addr, o)) return ClusterInitError{1, std::format("{}: {}", dir, *e)};
-        c.advertise = *o.advertise_addr;
-        return ClusterInitResult{c, true};
+        ClusterInitResult res;
+        if (newSchedulerPort) {
+            if (auto e = changePort(c.files.SchedulerConf(), *o.scheduler_port)) return ClusterInitError{1, std::format("{}: {}", dir, *e)};
+            c.scheduler_port = *o.scheduler_port;
+            res.changed.push_back(std::format("the scheduler's port {}", c.scheduler_port));
+        }
+        if (newCachePort) {
+            if (auto e = changePort(c.files.CacheConf(), *o.cache_port)) return ClusterInitError{1, std::format("{}: {}", dir, *e)};
+            c.cache_port = *o.cache_port;
+            res.changed.push_back(std::format("the shared cache's port {}", c.cache_port));
+        }
+        if (newAddr) {
+            if (auto e = readdress(c, *o.advertise_addr, o)) return ClusterInitError{1, std::format("{}: {}", dir, *e)};
+            c.advertise = *o.advertise_addr;
+            res.changed.insert(res.changed.begin(), std::format("the advertise address {}", c.advertise));
+            res.readdressed = true;
+        }
+        if (auto e = EnsureJoinSecrets(c.files)) return ClusterInitError{1, std::format("{}: {}", dir, *e)};
+        res.cluster = c;
+        return res;
     }
 
     // The advertise address, before anything is written (rule 3).
@@ -324,15 +411,16 @@ std::variant<ClusterInitResult, ClusterInitError> InitCluster(const ClusterInitO
         addr = *o.advertise_addr;
         if (addr.empty()) return ClusterInitError{2, "--advertise-addr is empty: give the host name or IP address the cluster is reached at"};
     } else {
-        auto all = o.addresses ? o.addresses() : NonLoopbackAddresses();
+        auto all = AdvertiseCandidates(o.addresses ? o.addresses() : MachineAddresses());
         if (all.size() != 1) {
             std::string list;
             for (const auto& a : all) list += (list.empty() ? "" : ", ") + a;
             if (all.empty()) {
-                return ClusterInitError{2, "this machine has no non-loopback IP address: choose the address the cluster is reached at with --advertise-addr"};
+                return ClusterInitError{2, "this machine has no IP address that is neither loopback nor link-local: choose the address the "
+                                           "cluster is reached at with --advertise-addr"};
             }
-            return ClusterInitError{2, std::format("this machine has more than one non-loopback IP address ({}): choose the one the cluster is "
-                                                   "reached at with --advertise-addr",
+            return ClusterInitError{2, std::format("this machine has more than one IP address that is neither loopback nor link-local ({}): "
+                                                   "choose the one the cluster is reached at with --advertise-addr",
                                                    list)};
         }
         addr = all.front();
@@ -363,7 +451,7 @@ std::variant<ClusterInitResult, ClusterInitError> InitCluster(const ClusterInitO
     if (auto* e = std::get_if<std::string>(&caKey)) return fail(*e);
     x509::Certificate t;
     t.Subject.CommonName = string(std::format("Jolt cluster CA {}", addr));
-    t.NotBefore = now;
+    t.NotBefore = now.Add(-ClockSkew);
     t.NotAfter = now.AddDate(10, 0, 0);
     t.KeyUsage = x509::KeyUsageCertSign | x509::KeyUsageCRLSign | x509::KeyUsageDigitalSignature;
     t.BasicConstraintsValid = true;
@@ -393,9 +481,9 @@ std::variant<ClusterInitResult, ClusterInitError> InitCluster(const ClusterInitO
     if (!e) e = write(f.CaCert(), pemOf("CERTIFICATE", caDer), 0644);
     if (!e) e = write(f.ServerKey(), std::get<0>(keyText), 0600);
     if (!e) e = write(f.ServerCert(), std::get<0>(chain), 0644);
-    if (!e) e = write(f.SchedulerConf(), schedulerConf(o.scheduler_port), 0644);
-    if (!e) e = write(f.CacheConf(), cacheConf(o.cache_port), 0644);
-    for (sec::Role r : AllRoles) {
+    if (!e) e = write(f.SchedulerConf(), schedulerConf(o.scheduler_port.value_or(DefaultClusterSchedulerPort)), 0644);
+    if (!e) e = write(f.CacheConf(), cacheConf(o.cache_port.value_or(DefaultClusterCachePort)), 0644);
+    for (sec::Role r : JoinRoles) {
         if (!e) e = write(f.Secret(r), secretText(sec::NewJoinSecret()) + "\n", 0600);
     }
     for (const auto& store : {f.SchedulerTokens(), f.CacheTokens()}) {
@@ -413,7 +501,9 @@ std::variant<ClusterInitResult, ClusterInitError> InitCluster(const ClusterInitO
 
     auto loaded = LoadCluster(dir);
     if (auto* le = std::get_if<std::string>(&loaded)) return fail(*le);
-    return ClusterInitResult{std::get<ClusterInfo>(loaded), false};
+    ClusterInitResult res;
+    res.cluster = std::get<ClusterInfo>(loaded);
+    return res;
 }
 
 namespace {
@@ -447,7 +537,7 @@ std::optional<std::string> RotateJoinSecret(const ClusterInfo& c, sec::Role role
 
 std::variant<std::optional<sec::Role>, std::string> RoleOfJoinSecret(const ClusterFiles& f, std::string_view secret) {
     std::optional<sec::Role> found;
-    for (sec::Role r : AllRoles) {
+    for (sec::Role r : JoinRoles) {
         auto held = readSecret(f, r);
         if (held.index() == 1) return std::get<1>(held);
         const std::string& h = std::get<0>(held);
@@ -466,22 +556,7 @@ Renewal RenewServerCertificate(const ClusterFiles& f, time::Time now) {
     const auto& leaf = *std::get<0>(cur);
     r.not_after = leaf.NotAfter;
     if (!leaf.NotAfter.Before(now.Add(time::Duration(RenewWithin)))) return r;
-    auto ca = loadCert(f.CaCert());
-    auto caKey = loadKey(f.CaKey());
-    auto key = loadKey(f.ServerKey());
-    for (const std::string* e : {std::get_if<std::string>(&ca), std::get_if<std::string>(&caKey), std::get_if<std::string>(&key)}) {
-        if (e) {
-            r.error = *e;
-            return r;
-        }
-    }
-    auto chain = issueServer(*std::get<0>(ca), *std::get<0>(caKey), *std::get<0>(key), leaf.Subject.CommonName.str(), leaf.DNSNames,
-                             leaf.IPAddresses, now);
-    if (chain.index() == 1) {
-        r.error = std::get<1>(chain);
-        return r;
-    }
-    if (auto e = writeAtomic(f.ServerCert(), std::get<0>(chain), 0644)) {
+    if (auto e = reissueServer(f, leaf.Subject.CommonName.str(), leaf.DNSNames, leaf.IPAddresses, now)) {
         r.error = *e;
         return r;
     }

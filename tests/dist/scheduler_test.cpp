@@ -2212,6 +2212,27 @@ TEST(SchedulerDOCKER004, ARunStepNoWorkerCanRunFailsNamingIt) {
 
 // ---- DIST-008: what jolt cluster ls shows of the scheduler (rule 19)
 
+// SEC-001 rule 10, DIST-008 S24: an inspect token may neither open nor
+// attach to a build nor register a worker, and the refusal names the role.
+TEST(SchedulerDIST008, S24_AnInspectTokenMayNotSubmitBuildsOrRegisterAWorker) {
+    const Caller inspect{"t-ops", "inspect"};
+    Sim sim;
+    auto r = sim.open(inspect, sim.openMsg(buildId('1')));
+    EXPECT_EQ(r.status.code, Code::permission_denied);
+    EXPECT_TRUE(contains(r.status.message, "an inspect token may not submit builds")) << r.status.message;
+    EXPECT_FALSE(sim.s.HasBuild(buildId('1')));
+    sim.open(buildId('2'));
+    auto a = sim.attach(inspect, buildId('2'), 0);
+    EXPECT_EQ(a.status.code, Code::permission_denied);
+    EXPECT_TRUE(contains(a.status.message, "inspect")) << a.status.message;
+    pb::WorkerEvent e;
+    e.Register = gopp::make_ptr<pb::RegisterWorker>(sim.reg("w1", {Offered{}}, "linux", 8, 32 * GiB));
+    auto w = sim.s.Connect(inspect, e, sim.now);
+    EXPECT_EQ(w.status.code, Code::permission_denied);
+    EXPECT_TRUE(contains(w.status.message, "an inspect token may not register a worker")) << w.status.message;
+    EXPECT_TRUE(sim.s.Workers().empty());
+}
+
 TEST(SchedulerDIST008, S20_EachWorkerHasItsTokenPlatformCpusRunningJobsAndConnectionAndEachClientItsOpenBuilds) {
     Sim sim;
     sim.worker("w1");

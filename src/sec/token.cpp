@@ -312,6 +312,7 @@ std::string_view RoleName(Role r) {
         case Role::developer: return "developer";
         case Role::ci: return "ci";
         case Role::worker: return "worker";
+        case Role::inspect: return "inspect";
     }
     return "developer";
 }
@@ -320,6 +321,7 @@ std::optional<Role> ParseRole(std::string_view s) {
     if (s == "developer") return Role::developer;
     if (s == "ci") return Role::ci;
     if (s == "worker") return Role::worker;
+    if (s == "inspect") return Role::inspect;
     return std::nullopt;
 }
 

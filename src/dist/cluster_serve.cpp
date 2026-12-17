@@ -1,16 +1,16 @@
 #include "dist/cluster_serve.hpp"
 
 #include "cache/server.hpp"
+#include "dist/client.hpp"
 #include "dist/serve.hpp"
 #include "dist/server_config.hpp"
+#include "sec/client.hpp"
 #include "sec/grpc.hpp"
 
 #include "scheduler_grpc.pb.hpp"
 
 #include <gopp/context.hpp>
-#include <gopp/crypto/subtle.hpp>
 #include <gopp/crypto/tls.hpp>
-#include <gopp/crypto/x509.hpp>
 #include <gopp/encoding/pem.hpp>
 #include <gopp/fmt.hpp>
 #include <gopp/grpc.hpp>
@@ -94,7 +94,6 @@ bool validMachine(std::string_view m) {
 struct ClusterService final : pb::ClusterServer {
     ClusterInfo info;
     std::shared_ptr<ClusterLog> log;
-    std::string serveSecret;
     std::atomic<SchedulerServer*> scheduler{nullptr};
     std::atomic<cache::CacheServer*> cache{nullptr};
     std::atomic<bool> cacheReady{false};
@@ -139,11 +138,20 @@ struct ClusterService final : pb::ClusterServer {
     }
 
     std::pair<ptr<pb::ListResponse>, error> List(ptr<context::Context> ctx, const pb::ListRequest&) override {
-        auto values = grpc::metadata::ValueFromIncomingContext(ctx, "authorization");
-        std::string_view want = serveSecret;
-        bool ok = values.size() == 1 && values[0].view().starts_with("Bearer ") &&
-                  subtle::ConstantTimeCompare(as_bytes(values[0].view().substr(7)), as_bytes(want)) == 1;
-        if (!ok) return {nullptr, grpc::status::Error(codes::Unauthenticated, "jolt cluster ls authenticates with the secret of the running jolt cluster serve")};
+        // The token, checked against the scheduler's store as its own
+        // calls' are; only an inspect token lists (SEC-001 rule 10).
+        constexpr std::string_view method = pb::Cluster_List_FullMethodName;
+        SchedulerServer* srv = scheduler.load();
+        if (!srv) return {nullptr, grpc::status::Error(codes::Unavailable, "the scheduler is stopping")};
+        auto [who, aerr] = srv->Authenticate(ctx, method);
+        if (aerr) return {nullptr, aerr};
+        if (who.role != "inspect") {
+            std::string why = std::format("the role {} may not list the cluster: only a token of the inspect join string of jolt cluster init "
+                                          "may (token {})",
+                                          who.role, who.token_id);
+            srv->LogPermissionDenied(method, who, why);
+            return {nullptr, grpc::status::Error(codes::PermissionDenied, why)};
+        }
 
         // Machine names by token id (SEC-001 rule 5).
         std::map<std::string, std::string> machines;
@@ -237,19 +245,14 @@ int ServeCluster(const ClusterServeOptions& o, io::Writer& logw) {
     auto log = std::make_shared<ClusterLog>(logw);
     auto say = [log](const std::string& line) { log->line("cluster", line); };
 
-    // The secret jolt cluster ls authenticates with, while it runs.
-    auto service = make_ptr<ClusterService>();
-    service->info = info;
-    service->log = log;
-    service->serveSecret = sec::NewToken();
-    if (auto e = WriteClusterFile(files.ServeSecret(), service->serveSecret + "\n", 0600)) {
+    // A cluster made before the inspect role gets its join secret.
+    if (auto e = EnsureJoinSecrets(files)) {
         fmt::Println(logw, "jolt cluster serve: {}", *e);
         return 1;
     }
-    struct removeSecret {
-        std::string p;
-        ~removeSecret() { (void)os::Remove(p); }
-    } cleanup{files.ServeSecret()};
+    auto service = make_ptr<ClusterService>();
+    service->info = info;
+    service->log = log;
 
     // The shared cache (CACHE-003).
     auto started = cache::CacheServer::Start(cc, [log](const std::string& line) { log->line("cache", line); });
@@ -366,41 +369,45 @@ int ServeCluster(const ClusterServeOptions& o, io::Writer& logw) {
     return code;
 }
 
-int ListCluster(const std::string& dir, io::Writer& out, io::Writer& err) {
-    auto loaded = LoadCluster(dir);
-    if (auto* e = std::get_if<std::string>(&loaded)) {
-        fmt::Println(err, "jolt cluster ls: {}", *e);
+int ListCluster(const ListTarget& t, io::Writer& out, io::Writer& err) {
+    const std::string& url = t.scheduler_url;
+    auto target = SchedulerTarget(url);
+    if (target.index() == 1) {
+        fmt::Println(err, "jolt cluster ls: the scheduler url {}", std::get<1>(target));
         return 1;
     }
-    const ClusterInfo& info = std::get<ClusterInfo>(loaded);
-    auto notRunning = [&](std::string_view why) {
-        fmt::Println(err, "jolt cluster ls: the cluster in {} isn't running: start it with jolt cluster serve --dir {} ({})", dir, dir, why);
+    auto tlsConfig = sec::ClientTLS(t.ca_pem);
+    if (auto* e = std::get_if<std::string>(&tlsConfig)) {
+        fmt::Println(err, "jolt cluster ls: the ca: {}", *e);
+        return 1;
+    }
+    auto unreachable = [&](std::string_view why) {
+        fmt::Println(err, "jolt cluster ls: can't reach the scheduler {}: the cluster isn't running or can't be reached ({})", url, why);
         return 1;
     };
-    auto [data, rerr] = os::ReadFile(info.files.ServeSecret());
-    if (rerr) return notRunning("no jolt cluster serve runs on it");
-    std::string secret(asStringView(data));
-    while (!secret.empty() && (secret.back() == '\n' || secret.back() == '\r')) secret.pop_back();
-
-    // The scheduler on this machine, verified against the cluster's CA for
-    // the advertise address.
-    tls::Config cfg;
-    cfg.MinVersion = tls::VersionTLS13;
-    cfg.MaxVersion = tls::VersionTLS13;
-    cfg.RootCAs = x509::NewCertPool();
-    cfg.RootCAs->AppendCertsFromPEM(info.ca_pem);
-    cfg.ServerName = string(info.advertise);
-    const std::string target = net::JoinHostPort("127.0.0.1", std::to_string(info.scheduler_port)).str();
-    auto [cc, cerr] = grpc::NewClient(target, {grpc::WithTransportCredentials(grpc::credentials::NewTLS(cfg))});
-    if (cerr) return notRunning(cerr.Error().str());
-    auto [ctx, cancel] = context::WithTimeout(context::Background(), 10 * time::Second);
-    ctx = grpc::metadata::AppendToOutgoingContext(ctx, {"authorization", "Bearer " + secret});
+    auto [cc, cerr] = grpc::NewClient(std::get<0>(target), {grpc::WithTransportCredentials(grpc::credentials::NewTLS(std::get<tls::Config>(tlsConfig))),
+                                                            grpc::WithPerRPCCredentials(sec::BearerCredentials(t.token))});
+    if (cerr) return unreachable(cerr.Error().str());
+    auto [ctx, cancel] = context::WithTimeout(context::Background(), time::Duration(t.timeout));
     auto [res, lerr] = pb::NewClusterClient(cc)->List(ctx, pb::ListRequest{});
     cancel();
     cc->Close();
     if (lerr) {
-        auto s = grpc::status::Convert(lerr);
-        return notRunning(std::format("its scheduler on {} didn't answer: {}", target, s->Message().str()));
+        auto st = grpc::status::Convert(lerr);
+        const std::string msg = st->Message().str();
+        switch (st->Code()) {
+        case codes::Unimplemented:
+            fmt::Println(err, "jolt cluster ls: the scheduler {} wasn't set up with jolt cluster init: it offers no listing of the cluster", url);
+            return 1;
+        case codes::Unauthenticated: fmt::Println(err, "jolt cluster ls: the scheduler {} refused the token: {}", url, msg); return 1;
+        case codes::PermissionDenied: fmt::Println(err, "jolt cluster ls: the scheduler {} refused to list the cluster: {}", url, msg); return 1;
+        case codes::Unavailable:
+        case codes::DeadlineExceeded:
+        case codes::Canceled:
+        case codes::Unknown:
+        case codes::Internal: return unreachable(msg);
+        default: fmt::Println(err, "jolt cluster ls: the scheduler {} refused to list the cluster: {}", url, msg); return 1;
+        }
     }
 
     auto size = [](std::uint64_t b) { return cache::FormatSize(b); };

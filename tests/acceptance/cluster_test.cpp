@@ -581,8 +581,9 @@ TEST_F(ClusterTest, DIST001_APlainJobAndItsDependentRunOnAWorker) {
 // DIST-008: a cluster of jolt cluster init, a worker and a developer's
 // machine that joined it with jolt cluster join, and a remote build of the
 // developer with nothing but what join wrote (S05, S06); then the
-// developer's token revoked (S14). The fixture's own servers are unused.
-TEST_F(ClusterTest, DIST008_S05_S06_S14_ADeveloperBuildsOnAWorkerOfAJoinedClusterUntilItsTokenIsRevoked) {
+// developer's token revoked (S14); a machine joined with the inspect join
+// string can't build (S24). The fixture's own servers are unused.
+TEST_F(ClusterTest, DIST008_S05_S06_S14_S24_ADeveloperBuildsOnAWorkerOfAJoinedClusterUntilItsTokenIsRevokedAndAnInspectMachineCant) {
     jolt::cli::ClusterOptions c;
     c.dir = Join(base, "cluster");
     c.goos = "linux";
@@ -680,6 +681,30 @@ TEST_F(ClusterTest, DIST008_S05_S06_S14_ADeveloperBuildsOnAWorkerOfAJoinedCluste
     EXPECT_EQ(r.exit_code, 0) << errors(r) << printed << w->log->str() << log->str();
     EXPECT_EQ(readFile(Join(ws, ".jolt/out/linux-amd64-gcc/gen/out/count.txt")), "2\n");
     EXPECT_FALSE(contains(printed + w->log->str() + log->str(), token));
+
+    // S24: a machine joined with the inspect join string can't build: the
+    // scheduler refuses it as permission denied, naming the role.
+    {
+        jolt::cli::ClusterJoinOptions ij;
+        ij.config_dir = Join(base, "ops");
+        ij.hostname = [] { return std::string("ops"); };
+        ij.env_token = std::optional<std::string>{};
+        std::istringstream iin(joinString("inspect") + "\n");
+        ij.in = &iin;
+        Log io, ie;
+        ASSERT_EQ(jolt::cli::ClusterJoin(ij, io, ie), 0) << ie.str();
+        std::string opsToken = readFile(Join(base, "ops", "token"));
+        while (!opsToken.empty() && opsToken.back() == '\n') opsToken.pop_back();
+        clientConfig = Join(base, "ops", "client.conf");
+        clientToken = opsToken;
+        RemoveAll(Join(ws, ".jolt"));
+        auto refused = run({"gen"}, true, Join(base, "ops-cache"));
+        EXPECT_NE(refused.exit_code, 0) << printed;
+        EXPECT_TRUE(contains(errors(refused) + printed, "an inspect token may not submit builds")) << errors(refused) << printed;
+        EXPECT_FALSE(contains(printed + log->str(), opsToken));
+        clientConfig = Join(base, "laptop", "client.conf");
+        clientToken = token;
+    }
 
     // Revoked, the next build is refused.
     std::string id;

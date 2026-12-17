@@ -4,6 +4,7 @@
 
 #include "cli/worker.hpp"
 #include "dist/cluster_serve.hpp"
+#include "sec/client.hpp"
 
 #include <gopp/chan.hpp>
 #include <gopp/io.hpp>
@@ -24,8 +25,10 @@ namespace jolt::cli {
 struct ClusterOptions {
     std::string dir{dist::DefaultClusterDir};    // --dir
     std::optional<std::string> advertise_addr;   // init --advertise-addr
-    int scheduler_port = dist::DefaultClusterSchedulerPort;  // init --scheduler-port
-    int cache_port = dist::DefaultClusterCachePort;          // init --cache-port
+    // init --scheduler-port and --cache-port, if given: 9091 and 9090 for a
+    // new cluster, an existing one's ports if not given.
+    std::optional<int> scheduler_port;
+    std::optional<int> cache_port;
 
     // For tests: the OS it runs on ("linux", "darwin", "windows"; this
     // one's if empty), the seams of dist::ClusterInitOptions and
@@ -54,8 +57,19 @@ int ClusterJoinString(const ClusterOptions& o, const std::string& role, bool rot
 int ClusterTokens(const ClusterOptions& o, gopp::io::Writer& out, gopp::io::Writer& err);
 // jolt cluster revoke <id>: on both the scheduler and the shared cache.
 int ClusterRevoke(const ClusterOptions& o, const std::string& id, gopp::io::Writer& out, gopp::io::Writer& err);
-// jolt cluster ls: what the running jolt cluster serve has connected.
-int ClusterLs(const ClusterOptions& o, gopp::io::Writer& out, gopp::io::Writer& err);
+// jolt cluster ls (DIST-008 rule 19), on a machine joined with the inspect
+// join string: asks the scheduler of the user's client.conf, verified
+// against its ca, with the user's token (JOLT_TOKEN or the token file), as
+// jolt build --remote reaches it.
+struct ClusterLsOptions {
+    // For tests: client.conf (engine::DefaultClientConfig() if empty), the
+    // token's source (sec::TokenSource::FromEnvironment() if unset) and how
+    // long the scheduler may take to answer.
+    std::string client_config;
+    std::optional<sec::TokenSource> token;
+    std::chrono::milliseconds timeout = std::chrono::seconds(10);
+};
+int ClusterLs(const ClusterLsOptions& o, gopp::io::Writer& out, gopp::io::Writer& err);
 
 struct ClusterJoinOptions {
     // The arguments that aren't options: a usage error, never repeated.

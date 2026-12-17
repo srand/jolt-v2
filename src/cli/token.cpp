@@ -38,6 +38,11 @@ std::optional<sec::Role> roleOf(const TokenOptions& o, io::Writer& err) {
     if (!r) {
         if (o.role.empty()) fmt::Println(err, "--role is required: developer, ci or worker");
         else fmt::Println(err, "unknown role \"{}\": the roles are developer, ci and worker", o.role);
+    } else if (*r == sec::Role::inspect) {
+        // Created only by enrollment (SEC-001 rule 5, DIST-008).
+        fmt::Println(err, "--role inspect: an inspect token comes only from the inspect join string of jolt cluster init, with jolt "
+                          "cluster join; jolt token creates and imports developer, ci and worker tokens");
+        return std::nullopt;
     }
     return r;
 }

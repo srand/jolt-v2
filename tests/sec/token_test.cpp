@@ -1,5 +1,6 @@
 // Tests of tokens and token stores (SEC-001), on real files.
 #include "sec/token.hpp"
+#include "cli/token.hpp"
 #include "files/paths.hpp"
 
 #include <gtest/gtest.h>
@@ -9,12 +10,22 @@
 
 #include <regex>
 #include <set>
+#include <sstream>
 
 using namespace jolt::sec;
 namespace os = gopp::os;
 namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
 namespace {
+
+// What a command writes.
+struct Text final : gopp::io::Writer {
+    std::string text;
+    std::pair<gopp::isize, gopp::error> Write(std::span<const gopp::byte> p) override {
+        text.append(reinterpret_cast<const char*>(p.data()), p.size());
+        return {static_cast<gopp::isize>(p.size()), nullptr};
+    }
+};
 
 class TokenTest : public ::testing::Test {
 protected:
@@ -310,4 +321,53 @@ TEST_F(TokenTest, SEC001_InitCreatesAnEmptyOwnerOnlyStoreOnce) {
     EXPECT_FALSE(TokenStore(store).Init());  // keeps what it holds
     EXPECT_EQ(ok(TokenStore(store).List()).size(), 1u);
     (void)c;
+}
+
+// SEC-001 rules 4 and 5, DIST-008: an inspect token is enrolled in both
+// stores like the others' tokens, and only by enrollment: jolt token create
+// and import refuse --role inspect, naming the inspect join string.
+TEST_F(TokenTest, SEC001_DIST008_AnInspectTokenIsEnrolledInBothStores) {
+    const std::string sched = dir + "/scheduler.tokens", cache = dir + "/cache.tokens";
+    EnrolledTokens both(sched, cache);
+    auto c = ok(both.Enroll(Role::inspect, "ops"));
+    Verifier vs(sched), vc(cache);
+    EXPECT_EQ(accepted(vs, c.token), c.info.id + " inspect");
+    EXPECT_EQ(accepted(vc, c.token), c.info.id + " inspect");
+    EXPECT_NE(read(sched).find(" inspect "), std::string::npos) << read(sched);
+    auto listed = ok(both.List());
+    ASSERT_EQ(listed.size(), 1u);
+    EXPECT_EQ(listed[0].role, Role::inspect);
+    EXPECT_EQ(ParseRole("inspect"), std::optional(Role::inspect));
+    EXPECT_EQ(RoleName(Role::inspect), "inspect");
+}
+
+TEST_F(TokenTest, SEC001_TokenCreateAndImportRefuseTheRoleInspect) {
+    const std::string conf = dir + "/cache.conf";
+    ASSERT_FALSE(os::WriteFile(conf,
+                               "cache {\n  listen = \"127.0.0.1:0\"\n  storage = \"storage\"\n  certificate = \"c.pem\"\n  key = \"c.key\"\n"
+                               "  token_store = \"tokens\"\n}\n",
+                               0644));
+    jolt::cli::TokenOptions o;
+    o.config = conf;
+    o.role = "inspect";
+    Text out, err;
+    EXPECT_EQ(jolt::cli::TokenCreate(o, out, err), 1);
+    EXPECT_EQ(out.text, "");
+    EXPECT_NE(err.text.find("inspect join string of jolt cluster init"), std::string::npos) << err.text;
+
+    const std::string token = NewToken();
+    std::istringstream in(token + "\n");
+    o.in = &in;
+    Text out2, err2;
+    EXPECT_EQ(jolt::cli::TokenImport(o, out2, err2), 1);
+    EXPECT_NE(err2.text.find("inspect join string of jolt cluster init"), std::string::npos) << err2.text;
+    EXPECT_EQ((out2.text + err2.text).find(token), std::string::npos);
+    // Nothing was added to the store.
+    EXPECT_EQ(read(dir + "/tokens").find("inspect"), std::string::npos);
+
+    // The other roles are still created.
+    o.role = "ci";
+    Text out3, err3;
+    EXPECT_EQ(jolt::cli::TokenCreate(o, out3, err3), 0) << err3.text;
+    EXPECT_TRUE(IsToken(out3.text.substr(0, out3.text.size() - 1))) << out3.text;
 }

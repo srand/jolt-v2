@@ -4,7 +4,7 @@
 // (RFC 4648 section 5) of these bytes, in order:
 //
 //   1 byte         the format version: 1
-//   1 byte         the role: 0 developer, 1 ci, 2 worker
+//   1 byte         the role: 0 developer, 1 ci, 2 worker, 3 inspect
 //   uvarint + n    the length and the UTF-8 bytes of the scheduler's url
 //   uvarint + n    the length and the UTF-8 bytes of the shared cache's url
 //   32 bytes       the SHA-256 hash of the cluster's CA certificate (DER)

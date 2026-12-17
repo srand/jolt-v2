@@ -70,8 +70,10 @@ bool retryable(codes::Code c) {
     return c == codes::Unavailable || c == codes::DeadlineExceeded || c == codes::Canceled || c == codes::Internal || c == codes::Unknown;
 }
 
+}  // namespace
+
 // "https://host[:port][/]" to "host:port".
-std::variant<std::string, std::string> targetOf(const std::string& url) {
+std::variant<std::string, std::string> SchedulerTarget(const std::string& url) {
     constexpr std::string_view scheme = "https://";
     using R = std::variant<std::string, std::string>;
     if (!url.starts_with(scheme)) return R(std::in_place_index<1>, std::format("{}: the url isn't https", url));
@@ -82,6 +84,8 @@ std::variant<std::string, std::string> targetOf(const std::string& url) {
     if (!hasPort) rest += ":443";
     return R(std::in_place_index<0>, rest);
 }
+
+namespace {
 
 std::string platformText(const RemoteToolchainRequest& t) { return t.os + "/" + t.arch; }
 
@@ -547,7 +551,7 @@ struct RemoteBuild::State : std::enable_shared_from_this<State> {
 std::variant<std::unique_ptr<RemoteBuild>, std::string> RemoteBuild::Open(RemoteOptions options) {
     auto s = std::make_shared<State>();
     s->o = std::move(options);
-    auto target = targetOf(s->o.url);
+    auto target = SchedulerTarget(s->o.url);
     if (target.index() == 1) return std::get<1>(target);
     s->target = std::get<0>(target);
     auto tlsConfig = sec::ClientTLS(s->o.ca_pem);

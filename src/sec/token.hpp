@@ -10,6 +10,7 @@
 //   t-7 ci 1764363600 <64 hex: the token's hash>
 //   t-3 developer 1764300000 <hash> revoked 1764360000
 //   t-9 worker 1764400000 <hash> machine w1
+//   t-10 inspect 1764400100 <hash> machine ops
 //
 // A token created by enrollment (DIST-008) records the name of the machine
 // that enrolled it, after "machine", with any space, control character,
@@ -45,9 +46,11 @@
 
 namespace jolt::sec {
 
-enum class Role { developer, ci, worker };
+// inspect only lists the cluster (DIST-008 rule 19), and is created only by
+// enrollment with the inspect join string.
+enum class Role { developer, ci, worker, inspect };
 
-// "developer", "ci" or "worker".
+// "developer", "ci", "worker" or "inspect".
 std::string_view RoleName(Role r);
 std::optional<Role> ParseRole(std::string_view s);
 

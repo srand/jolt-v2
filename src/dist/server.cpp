@@ -407,6 +407,14 @@ void SchedulerServer::SetCluster(ptr<pb::ClusterServer> cluster) {
     impl_->cluster = std::move(cluster);
 }
 
+std::pair<Caller, gopp::error> SchedulerServer::Authenticate(const ptr<context::Context>& ctx, std::string_view method) {
+    return impl_->authenticate(ctx, method);
+}
+
+void SchedulerServer::LogPermissionDenied(std::string_view method, const Caller& who, const std::string& why) {
+    impl_->refused(method, who, Status{Code::permission_denied, why});
+}
+
 std::pair<std::vector<Scheduler::WorkerSummary>, std::vector<Scheduler::ClientSummary>> SchedulerServer::Summary() {
     std::lock_guard g(impl_->mu);
     return {impl_->core.Workers(), impl_->core.Clients()};
