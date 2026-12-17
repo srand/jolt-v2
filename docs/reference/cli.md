@@ -403,7 +403,10 @@ directories.
 | `--check` | Change nothing; list the files that aren't canonical and exit with 1 if there are any. |
 
 A file with a syntax error is reported and left unchanged, and the exit
-code is 1.
+code is 1, also for a `jolt.workspace` that doesn't parse. A rules
+directory that `jolt.workspace` lists and that doesn't exist is an error in
+`jolt.workspace`, with exit code 2, as for `jolt build`; the other files
+are still formatted.
 
 ## jolt clean
 

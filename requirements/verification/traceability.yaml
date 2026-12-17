@@ -203,13 +203,17 @@ requirements:
       # <request> and a bare jolt (Session::Run, loadIncludes,
       # includedSettings, workspaceFailed_), and from jolt fmt for a rules
       # directory that doesn't exist. Errors of *.rules files (toolchain
-      # definitions) and of fetching a remote include stay 1.
+      # definitions) stay 1; a remote include that can't be loaded is 2
+      # (DSL-024 rule 3). jolt fmt's exception: a jolt.workspace it can't
+      # parse is a syntax error, exit code 1 (DSL-017 rule 11).
       - kind: acceptance
         ref: tests/acceptance/build_test.cpp#BuildTest.DSL011_S12_AnErrorInJoltWorkspaceExitsWithCode2
       - kind: acceptance
         ref: tests/acceptance/build_test.cpp#BuildTest.DSL011_EveryErrorInAJoltWorkspaceExitsWithCode2
       - kind: acceptance
         ref: tests/acceptance/build_test.cpp#BuildTest.DSL011_S03_ClearTextAddressIsRejected
+      - kind: acceptance
+        ref: tests/cli/fmt_test.cpp#FmtTest.DSL011_AJoltWorkspaceFmtCantParseExitsWithCode1
   - id: DSL-017
     implementation:
       - src/dsl/format.hpp
@@ -2585,9 +2589,14 @@ requirements:
       # the tasks the root sees by their full names, and their diagnostics
       # resolve names as jolt build does (the session's resolveTask); the
       # open editors' recipes of included workspaces are used too (rule 3).
-      # A recipe of an included workspace is still checked in its own
-      # workspace, as if built on its own: DSL-030 rule 4's fallback to the
-      # includer's names isn't followed there (open question).
+      # Rule 1 (S20): a recipe of an included workspace is checked in the
+      # outermost workspace whose include entries reach its own (Server::place,
+      # Server::reaches: directory entries, and a remote include's
+      # .jolt/remote/<sha256>), its names resolved, completed, hovered and
+      # followed as that workspace's recipes see them (CheckRecipe's check
+      # job and TakeSymbols resolve through resolveTask from the recipe's
+      # workspace); a remote include's files get no formatting diagnostic
+      # (DSL-017 rule 14).
       - kind: unit
         ref: tests/lsp/server_test.cpp#IDE001
   # IDE-003: Run Build Task's tasks and Build request… in the extension
@@ -3885,6 +3894,8 @@ requirements:
   # unpacked root is an included workspace (DSL-022) whose directory is
   # .jolt/remote/<sha256>, so its fingerprints are relative to it and the
   # url and sha256 aren't in any. registerTasks applies ResolveTaskClash.
+  # Rule 3 (S09): fetching, the hash, the unpack checks and a root without
+  # jolt.workspace exit with 2 (remoteInclude's IncludeError codes).
   - id: DSL-024
     implementation:
       - src/dsl/workspace.hpp
@@ -4836,6 +4847,10 @@ requirements:
       # S12 with a remote include: its url in place of the directory.
       - kind: acceptance
         ref: tests/acceptance/remote_include_test.cpp#RemoteIncludeTest.DSL030_S12_AHiddenTaskOfARemoteIncludeIsNamedWithItsUrl
+      # S14 (rule 9): the root's task doesn't replace one a remote include
+      # hides; the hidden one is named <name> in <url>.
+      - kind: acceptance
+        ref: tests/acceptance/remote_include_test.cpp#RemoteIncludeTest.DSL030_S14_TheRootDoesntReplaceATaskARemoteIncludeHides
       - kind: unit
         ref: tests/dsl/workspace_test.cpp#DSL030
       # The language server with namespaces and tasks lists (IDE-001):

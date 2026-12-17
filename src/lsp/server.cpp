@@ -3,6 +3,7 @@
 
 #include "dsl/format.hpp"
 #include "dsl/parser.hpp"
+#include "dsl/workspace.hpp"
 #include "engine/discover.hpp"
 #include "engine/session.hpp"
 
@@ -367,30 +368,106 @@ std::string WorkspacePath(const std::string& uri) {
     return p;
 }
 
+// A file's contents: an open editor's, or else the file on disk's.
+std::optional<std::string> Server::openOrRead(const std::string& path) const {
+    for (const auto& [u, t] : documents_) {
+        if (pathOf(u) == path) return t;
+    }
+    auto [data, err] = os::ReadFile(path);
+    if (err) return std::nullopt;
+    return std::string(gopp::asStringView(data));
+}
+
+namespace {
+
+// A file's path relative to a workspace root.
+std::string relativeTo(const std::string& root, const std::string& file) {
+    auto [rel, rerr] = filepath::Rel(root, file);
+    return rerr ? file : rel.str();
+}
+
+// A directory after symbolic links are resolved, as the build compares
+// included directories (DSL-022); as written if it can't be.
+std::string canonical(const std::string& dir) {
+    auto [p, err] = filepath::EvalSymlinks(dir);
+    return err ? filepath::Clean(dir).str() : p.str();
+}
+
+}  // namespace
+
+// Whether the include entries of the jolt.workspace in top reach the
+// workspace whose root is target, directly or through the workspaces they
+// include, at any depth (IDE-001 rule 1): a directory entry its directory,
+// a remote include .jolt/remote/<sha256> below top, where a build in top
+// unpacks it (DSL-024).
+bool Server::reaches(const std::string& top, const std::string& target) const {
+    const std::string want = canonical(target);
+    std::vector<std::string> todo{top};
+    std::set<std::string> seen{canonical(top)};
+    while (!todo.empty()) {
+        const std::string dir = todo.back();
+        todo.pop_back();
+        auto text = openOrRead(filepath::Join(dir, "jolt.workspace").str());
+        if (!text) continue;
+        auto parsed = dsl::Parse(dsl::SourceFile{"jolt.workspace", *text, dsl::FileKind::workspace});
+        if (!parsed.file) continue;
+        auto settings = dsl::LoadWorkspaceSettings(*parsed.file);
+        auto* ws = std::get_if<dsl::WorkspaceSettings>(&settings);
+        if (!ws) continue;
+        for (const auto& inc : ws->include) {
+            const std::string next = inc.IsRemote() ? filepath::Join(top, ".jolt", "remote", inc.sha256).str() : filepath::Join(dir, inc.dir).str();
+            const std::string c = canonical(next);
+            if (c == want) return true;
+            if (seen.insert(c).second) todo.push_back(next);
+        }
+    }
+    return false;
+}
+
+std::optional<Server::Place> Server::place(const std::string& uri) const {
+    auto own = WorkspaceRoot(uri);
+    if (!own) return std::nullopt;
+    Place p{*own, {}, *own};
+    // Up from the file's own workspace root: the jolt.workspace nearest
+    // the file system's root whose include entries reach it.
+    for (std::string d = filepath::Dir(*own).str();; d = filepath::Dir(d).str()) {
+        if (auto [fi, err] = os::Stat(filepath::Join(d, "jolt.workspace")); !err && fi->Mode().IsRegular() && reaches(d, *own)) p.root = d;
+        if (filepath::Dir(d).str() == d) break;
+    }
+    p.path = relativeTo(p.root, pathOf(uri));
+    return p;
+}
+
 Value Server::diagnostics(const std::string& uri) {
     Value::array list;
     const std::string& text = documents_.at(uri);
-    std::string path = WorkspacePath(uri);
+    auto at = place(uri);
+    std::string path = at ? at->path : WorkspacePath(uri);
     dsl::SourceFile src{path, text, dsl::KindOf(path)};
-    // Syntax errors (DSL-001), then non-canonical formatting (DSL-017).
+    // Syntax errors (DSL-001), then non-canonical formatting (DSL-017),
+    // which a remote include's files are exempt from (DSL-017 rule 14).
     dsl::ParseResult r = dsl::Parse(src);
     if (r.error) {
         list.push_back(diagnostic(*r.error, 1));
-    } else if (auto root = WorkspaceRoot(uri)) {
-        if (auto e = dsl::CheckFormat(src)) list.push_back(diagnostic(*e, 2));
-        // Evaluation errors (IDE-001), from the open documents' contents.
+    } else if (at) {
+        if (!path.starts_with(".jolt/remote/")) {
+            if (auto e = dsl::CheckFormat(src)) list.push_back(diagnostic(*e, 2));
+        }
+        // Evaluation errors (IDE-001), from the open documents' contents,
+        // in the outermost workspace that includes the file's (rule 1).
         engine::SessionOptions opts;
-        opts.cwd = filepath::Dir(pathOf(uri));
+        opts.cwd = at->root;
         // Every open document below the root, also one of a workspace it
         // includes (DSL-022, DSL-030), by its path relative to the root.
         for (const auto& [u, t] : documents_) {
-            auto [rel, rerr] = filepath::Rel(*root, pathOf(u));
+            auto [rel, rerr] = filepath::Rel(at->root, pathOf(u));
             if (rerr || rel.str() == ".." || rel.str().starts_with("../")) continue;
             opts.sources[rel.str()] = t;
         }
         auto checked = engine::CheckRecipe(opts, path);
         for (const auto& err : checked.errors) list.push_back(sessionDiagnostic(err, path));
-        symbols_[*root] = std::move(checked.symbols);
+        symbols_[at->own] = std::move(checked.symbols);
+        checkedIn_[at->own] = at->root;
     } else if (auto e = dsl::CheckFormat(src)) {
         list.push_back(diagnostic(*e, 2));
     }
@@ -415,9 +492,11 @@ Value Server::formatting(const std::string& uri, bool& failed, std::string& erro
 
 Value Server::completion(const std::string& uri, int line, int character) const {
     Value::array items;
-    auto root = WorkspaceRoot(uri);
-    auto ys = root ? symbols_.find(*root) : symbols_.end();
+    auto at = place(uri);
+    auto ys = at ? symbols_.find(at->own) : symbols_.end();
     if (ys == symbols_.end() || !documents_.contains(uri)) return Value(std::move(items));
+    // Relative to the root it was checked in, as the symbols' files are.
+    const std::string path = relativeTo(checkedIn_.at(at->own), pathOf(uri));
     auto lines = linesOf(documents_.at(uri));
     if (line < 0 || static_cast<std::size_t>(line) >= lines.size()) return Value(std::move(items));
     const std::string& text = lines[static_cast<std::size_t>(line)];
@@ -442,7 +521,7 @@ Value Server::completion(const std::string& uri, int line, int character) const 
     std::string trimmed = before.substr(0, start);
     while (!trimmed.empty() && trimmed.back() == ' ') trimmed.pop_back();
     bool afterUse = trimmed.ends_with("use");
-    const engine::Symbol* task = enclosingTask(ys->second, WorkspacePath(uri), line + 1);
+    const engine::Symbol* task = enclosingTask(ys->second, path, line + 1);
     // The first part of a dotted name being typed: a result or a family.
     std::string head = typed.find('.') == std::string::npos ? std::string() : typed.substr(0, typed.find('.'));
     const engine::SymbolResult* result = task && !head.empty() ? resultOf(*task, head) : nullptr;
@@ -523,16 +602,17 @@ Value Server::completion(const std::string& uri, int line, int character) const 
 }
 
 Value Server::hover(const std::string& uri, int line, int character) const {
-    auto root = WorkspaceRoot(uri);
-    auto ys = root ? symbols_.find(*root) : symbols_.end();
+    auto where = place(uri);
+    auto ys = where ? symbols_.find(where->own) : symbols_.end();
     if (ys == symbols_.end() || !documents_.contains(uri)) return Value();
+    const std::string path = relativeTo(checkedIn_.at(where->own), pathOf(uri));
     auto lines = linesOf(documents_.at(uri));
     if (line < 0 || static_cast<std::size_t>(line) >= lines.size()) return Value();
     const std::string& text = lines[static_cast<std::size_t>(line)];
     auto [start, end] = nameAt(text, static_cast<std::size_t>(character));
     if (start == end) return Value();
     std::string name = text.substr(start, end - start);
-    const engine::Symbol* task = enclosingTask(ys->second, WorkspacePath(uri), line + 1);
+    const engine::Symbol* task = enclosingTask(ys->second, path, line + 1);
     // The rule of the use block the name is on the left side of (DSL-008).
     const engine::Symbol* useRule = nullptr;
     bool lhs = name.find('.') == std::string::npos && text.find_first_not_of(' ') == start;
@@ -546,7 +626,7 @@ Value Server::hover(const std::string& uri, int line, int character) const {
     const Local* local = localNamed(locals, name.substr(0, name.find('.')));
     if (local && start + local->name.size() >= static_cast<std::size_t>(character)) {
         // A local: its type and its let (DSL-029).
-        md = std::format("**local {}**{}{}\n\n{} line {}", local->name, local->type.empty() ? "" : ": ", local->type, WorkspacePath(uri), local->line + 1);
+        md = std::format("**local {}**{}{}\n\n{} line {}", local->name, local->type.empty() ? "" : ": ", local->type, path, local->line + 1);
         end = start + local->name.size();
     } else if (name.starts_with("rule.")) {
         if (auto* r = find(ys->second.rules, name.substr(5))) md = std::format("**rule {}**\n\n{}{}```jolt\n{}```\n\n{}", r->name, r->doc, r->doc.empty() ? "" : "\n\n", paramsText(*r), at(*r));
@@ -581,9 +661,11 @@ Value Server::hover(const std::string& uri, int line, int character) const {
 }
 
 Value Server::definition(const std::string& uri, int line, int character) const {
-    auto root = WorkspaceRoot(uri);
-    auto ys = root ? symbols_.find(*root) : symbols_.end();
+    auto where = place(uri);
+    auto ys = where ? symbols_.find(where->own) : symbols_.end();
     if (ys == symbols_.end() || !documents_.contains(uri)) return Value();
+    // The root of the workspace the symbols' files are relative to.
+    const std::string& root = checkedIn_.at(where->own);
     auto lines = linesOf(documents_.at(uri));
     if (line < 0 || static_cast<std::size_t>(line) >= lines.size()) return Value();
     const std::string& text = lines[static_cast<std::size_t>(line)];
@@ -614,7 +696,7 @@ Value Server::definition(const std::string& uri, int line, int character) const 
         if (close != std::string::npos && col < close) {
             std::string s = text.substr(open + 1, close - open - 1);
             if (!s.empty() && s.find("${") == std::string::npos && !uri.ends_with(".classes")) {
-                std::string p = filepath::Join(filepath::Dir(filepath::Join(*root, WorkspacePath(uri))), s).str();
+                std::string p = filepath::Join(filepath::Dir(pathOf(uri)), s).str();
                 if (auto [fi, serr] = os::Stat(p); !serr && fi->Mode().IsRegular()) {
                     return Value(Value::object{{"uri", gopp::string(fileUri(p))}, {"range", range(1, 1, 1, 1)}});
                 }
@@ -632,7 +714,7 @@ Value Server::definition(const std::string& uri, int line, int character) const 
     if (!y) y = find(ys->second.hosts, name);
     if (!y) y = find(ys->second.syslibs, name);
     if (!y || y->builtin) return Value();
-    return location(*root, *y);
+    return location(root, *y);
 }
 
 std::vector<Value> Server::Handle(const Value& m) {

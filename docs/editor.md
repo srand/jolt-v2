@@ -19,7 +19,18 @@ does so out of the box.
   `tasks` lists, so requiring a task the list hides is the build's error
   ([namespaces](reference/workspace.md#namespaces-and-the-tasks-you-see)). The open editors' contents
   of an included workspace's files count too. A file of an included
-  workspace is checked in that workspace, as if it were built on its own.
+  workspace is checked as part of the outermost workspace that includes
+  it: the server looks in the directories above the file's own
+  `jolt.workspace` for workspaces whose include entries reach it, directly
+  or through other included workspaces, and uses the one nearest the file
+  system's root. The file's names then mean what they mean when
+  `jolt build` runs there: a task name the included workspace doesn't
+  define is the including workspace's, so `requires = [zlib]` in a
+  namespaced workspace finds the root's `zlib`, and completion, hover and
+  go to definition follow it. A workspace that nothing above it includes
+  is checked on its own. A file of a remote include, unpacked in
+  `.jolt/remote/`, is checked in the workspace whose build unpacked it, and
+  isn't held to the canonical format.
 - **Completion** of task names in `requires`, by the names the workspace
   sees (not abstract tasks, which
   are completed after `task <name> :` instead), rule names after

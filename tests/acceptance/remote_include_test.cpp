@@ -331,7 +331,7 @@ TEST_F(RemoteIncludeTest, DSL024_S03_AnArchiveWhoseHashDiffersIsAnError) {
     std::string other = archive("pkgs-rev1", {{"zlib/data.txt", "evil\n"}});
     serve("/pkgs/rev1.tar.gz", other);
     auto r = build({"app"});
-    EXPECT_NE(r.exit_code, 0);
+    EXPECT_EQ(r.exit_code, 2);
     EXPECT_TRUE(ran(r).empty());
     for (const std::string& s : {url("/pkgs/rev1.tar.gz"), hexOf(rev1), hexOf(other), std::string("jolt.workspace:3:")}) {
         EXPECT_NE(errors(r).find(s), std::string::npos) << s << " in " << errors(r);
@@ -349,7 +349,7 @@ TEST_F(RemoteIncludeTest, DSL024_S04_AUrlThatIsntHttpsIsAnError) {
     plain.replace(0, 5, "http");
     rootWorkspace({{plain, hexOf(rev1)}});
     auto r = build({"app"});
-    EXPECT_NE(r.exit_code, 0);
+    EXPECT_EQ(r.exit_code, 2);
     EXPECT_TRUE(ran(r).empty());
     EXPECT_NE(errors(r).find("jolt.workspace:3:"), std::string::npos) << errors(r);
     EXPECT_EQ(requestsFor("/pkgs/rev1.tar.gz"), 0u);
@@ -381,7 +381,7 @@ TEST_F(RemoteIncludeTest, DSL024_S06_AnArchiveEntryThatLeavesTheTreeIsAnError) {
     serve("/pkgs/evil.tar.gz", evil);
     rootWorkspace({{url("/pkgs/evil.tar.gz"), hexOf(evil)}});
     auto r = build({"app"});
-    EXPECT_NE(r.exit_code, 0);
+    EXPECT_EQ(r.exit_code, 2);
     EXPECT_TRUE(ran(r).empty());
     for (const std::string& s : {url("/pkgs/evil.tar.gz"), std::string("\"../../etc/evil\"")}) {
         EXPECT_NE(errors(r).find(s), std::string::npos) << s << " in " << errors(r);
@@ -499,7 +499,7 @@ TEST_F(RemoteIncludeTest, DSL024_ARootWithoutAJoltWorkspaceIsAnErrorNamingTheUrl
     serve("/pkgs/bare.tar.gz", bare);
     rootWorkspace({{url("/pkgs/bare.tar.gz"), hexOf(bare)}});
     auto r = evaluate({"app"});
-    EXPECT_NE(r.exit_code, 0);
+    EXPECT_EQ(r.exit_code, 2);
     EXPECT_NE(errors(r).find(url("/pkgs/bare.tar.gz") + " holds no jolt.workspace"), std::string::npos) << errors(r);
     EXPECT_FALSE(Exists(remoteRoot(hexOf(bare))));
 }
@@ -507,7 +507,7 @@ TEST_F(RemoteIncludeTest, DSL024_ARootWithoutAJoltWorkspaceIsAnErrorNamingTheUrl
 TEST_F(RemoteIncludeTest, DSL024_AUrlThatCantBeFetchedIsAnErrorNamingTheUrlAndTheReason) {
     rootWorkspace({{url("/pkgs/missing.tar.gz"), hexOf(rev1)}});
     auto r = build({"app"});
-    EXPECT_NE(r.exit_code, 0);
+    EXPECT_EQ(r.exit_code, 2);
     EXPECT_TRUE(ran(r).empty());
     EXPECT_NE(errors(r).find(url("/pkgs/missing.tar.gz")), std::string::npos) << errors(r);
     EXPECT_NE(errors(r).find("status 404"), std::string::npos) << errors(r);
@@ -590,7 +590,7 @@ TEST_F(RemoteIncludeTest, DSL024_AnEntryWithAnAbsolutePathIsAnError) {
     serve("/pkgs/evil.tar.gz", evil);
     rootWorkspace({{url("/pkgs/evil.tar.gz"), hexOf(evil)}});
     auto r = evaluate({"app"});
-    EXPECT_NE(r.exit_code, 0);
+    EXPECT_EQ(r.exit_code, 2);
     EXPECT_NE(errors(r).find("\"/etc/evil\" has an absolute path"), std::string::npos) << errors(r);
     EXPECT_FALSE(Exists(remoteRoot(hexOf(evil))));
 }
@@ -600,7 +600,7 @@ TEST_F(RemoteIncludeTest, DSL024_AnEntryThatLeavesTheTopLevelDirectoryIsAnError)
     serve("/pkgs/evil.tar.gz", evil);
     rootWorkspace({{url("/pkgs/evil.tar.gz"), hexOf(evil)}});
     auto r = evaluate({"app"});
-    EXPECT_NE(r.exit_code, 0);
+    EXPECT_EQ(r.exit_code, 2);
     EXPECT_NE(errors(r).find("\"pkgs-rev1/../../evil\" leaves the tree"), std::string::npos) << errors(r);
 }
 
@@ -610,7 +610,7 @@ TEST_F(RemoteIncludeTest, DSL024_ASymbolicLinkLeadingOutsideTheTreeIsAnError) {
         serve("/pkgs/evil.tar.gz", evil);
         rootWorkspace({{url("/pkgs/evil.tar.gz"), hexOf(evil)}});
         auto r = evaluate({"app"});
-        EXPECT_NE(r.exit_code, 0) << target;
+        EXPECT_EQ(r.exit_code, 2) << target;
         EXPECT_NE(errors(r).find(url("/pkgs/evil.tar.gz")), std::string::npos) << errors(r);
         EXPECT_NE(errors(r).find("zlib/evil\""), std::string::npos) << errors(r);
         EXPECT_FALSE(Exists(remoteRoot(hexOf(evil))));
@@ -622,7 +622,7 @@ TEST_F(RemoteIncludeTest, DSL024_AHardLinkLeadingOutsideTheTreeIsAnError) {
     serve("/pkgs/evil.tar.gz", evil);
     rootWorkspace({{url("/pkgs/evil.tar.gz"), hexOf(evil)}});
     auto r = evaluate({"app"});
-    EXPECT_NE(r.exit_code, 0);
+    EXPECT_EQ(r.exit_code, 2);
     EXPECT_NE(errors(r).find("\"pkgs-rev1/zlib/hard\""), std::string::npos) << errors(r);
 }
 
@@ -684,4 +684,53 @@ TEST_F(RemoteIncludeTest, DSL030_S12_AHiddenTaskOfARemoteIncludeIsNamedWithItsUr
     EXPECT_EQ(curl->deps, std::vector<std::string>{"zlib in " + url("/pkgs/rev1.tar.gz") + "@linux-amd64-gcc"});
     // app gets the other include's zlib.
     EXPECT_EQ(instance(r, "app@linux-amd64-gcc")->deps, std::vector<std::string>{"zlib@linux-amd64-gcc"});
+}
+
+// DSL-024 rule 3: a remote include that can't be loaded is an error found
+// before the build starts, with exit code 2 (ENGINE-003 rule 13).
+TEST_F(RemoteIncludeTest, DSL024_S09_ARemoteIncludeThatCantBeLoadedExitsWithCode2) {
+    std::string other = archive("pkgs-rev1", {{"zlib/data.txt", "other\n"}});
+    rootWorkspace({{url("/pkgs/rev1.tar.gz"), hexOf(other)}});  // a sha256 that differs from the archive's
+    auto r = build({});
+    EXPECT_EQ(r.exit_code, 2) << errors(r);
+    EXPECT_TRUE(ran(r).empty());
+    EXPECT_NE(errors(r).find(hexOf(other)), std::string::npos) << errors(r);
+}
+
+// DSL-030 rule 9: a task that an include entry's tasks hides is never
+// replaced by the root's task of the same name; the hidden one is named
+// <name> in <url> (rule 6).
+TEST_F(RemoteIncludeTest, DSL030_S14_TheRootDoesntReplaceATaskARemoteIncludeHides) {
+    // protobuf copies the artifact of the zlib it requires.
+    const std::string useRule = "\nrule pkg.use {\n  use host.jolttest\n  job {\n    inputs  = deps.pkg.files\n    outputs = [\"use.txt\"]\n"
+                                "    run     = [\"${host.jolttest}\", \"__jolt-test\", \"copy\"] + deps.pkg.files + [\"${out}/use.txt\"]\n  }\n"
+                                "  export pkg { files = outputs(\".txt\") }\n}\n";
+    std::string proto = archive("proto", {{"protobuf/jolt.build", "task protobuf {\n  use rule.pkg.use\n  requires = [zlib]\n}\n"},
+                                          {"rules/pkg.rules", std::string(pkgRules) + useRule}});
+    serve("/proto.tar.gz", proto);
+    write("jolt.workspace", "workspace {\n  default_config = linux-amd64-gcc\n  include        = [{ url = \"" + url("/proto.tar.gz") + "\", sha256 = \"" +
+                                hexOf(proto) + "\", tasks = [\"protobuf\"] }]\n  rules          = \"rules\"\n}\nconfig linux-amd64-gcc {\n  os        = \"linux\"\n"
+                                "  arch      = \"amd64\"\n  toolchain = \"gcc\"\n}\n");
+    write("zlib/jolt.build", "task zlib {\n  use rule.root.copy { src = \"root-data.txt\" }\n}\n");
+    write("zlib/root-data.txt", "root zlib\n");
+    auto r = evaluate({"protobuf", "zlib"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    const std::string hidden = "zlib in " + url("/proto.tar.gz") + "@linux-amd64-gcc";
+    const InstanceInfo* protobuf = instance(r, "protobuf@linux-amd64-gcc");
+    ASSERT_NE(protobuf, nullptr);
+    EXPECT_EQ(protobuf->deps, std::vector<std::string>{hidden});
+    ASSERT_NE(instance(r, hidden), nullptr);
+    EXPECT_NE(args(instance(r, hidden)).find("copy .jolt/remote/" + hexOf(proto) + "/zlib/data.txt"), std::string::npos) << args(instance(r, hidden));
+    ASSERT_NE(instance(r, "zlib@linux-amd64-gcc"), nullptr);
+    EXPECT_NE(args(instance(r, "zlib@linux-amd64-gcc")).find("root-data.txt"), std::string::npos) << args(instance(r, "zlib@linux-amd64-gcc"));
+    // No note says that the root's zlib replaces the hidden one.
+    EXPECT_EQ(notes(r).find("replaces"), std::string::npos) << notes(r);
+    if (auto why = cantBuild()) GTEST_SKIP() << *why;
+    auto b = build({"protobuf", "zlib"});
+    ASSERT_EQ(b.exit_code, 0) << errors(b) << printed;
+    EXPECT_TRUE(ranTask(b, "zlib in " + url("/proto.tar.gz"))) << ::testing::PrintToString(ran(b));
+    EXPECT_TRUE(ranTask(b, "zlib")) << ::testing::PrintToString(ran(b));
+    // protobuf got the remote include's zlib; the root's zlib is its own.
+    EXPECT_EQ(readFile(Join(ws, ".jolt/out/linux-amd64-gcc/protobuf/pkg/use.txt")), "zlib\n");
+    EXPECT_EQ(readFile(Join(ws, ".jolt/out/linux-amd64-gcc/zlib/pkg/pkg.txt")), "root zlib\n");
 }

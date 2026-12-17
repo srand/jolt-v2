@@ -852,3 +852,112 @@ TEST(IDE001, DSL030_AnIncludedRecipeOnlyTheEditorHasIsUsed) {
     ASSERT_EQ(out.size(), 1u);
     EXPECT_TRUE(out[0]["params"]["diagnostics"].AsArray().empty()) << diagnosticsText(out[0]);
 }
+
+// ---- a recipe of an included workspace is checked as part of the
+// outermost workspace that includes it (IDE-001 rule 1)
+
+namespace {
+
+const char* s20Config = "\n\nconfig linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n}\n";
+
+}  // namespace
+
+TEST(IDE001, S20_ARecipeOfAnIncludedWorkspaceIsCheckedAsPartOfTheWorkspaceThatIncludesIt) {
+    Workspace ws;
+    writeFile(filepath::Join(ws.root, "jolt.workspace").str(),
+              std::string("workspace {\n  default_config = linux-amd64-gcc\n  include        = [{ dir = \"third_party/protobuf\", namespace = \"pb\" }]\n}") + s20Config);
+    mkdirAll(filepath::Join(ws.root, "zlib").str());
+    writeFile(filepath::Join(ws.root, "zlib", "jolt.build").str(), "# The root's zlib.\ntask zlib {\n}\n");
+    mkdirAll(filepath::Join(ws.root, "third_party", "protobuf").str());
+    writeFile(filepath::Join(ws.root, "third_party", "protobuf", "jolt.workspace").str(), "workspace {\n}\n");
+    const std::string text = "task protobuf {\n  requires = [zlib]\n}\n";
+    writeFile(filepath::Join(ws.root, "third_party", "protobuf", "jolt.build").str(), text);
+    jolt::lsp::Server s;
+    std::string uri = ws.uri("third_party/protobuf/jolt.build");
+    auto opened = s.Handle(open(uri, text));
+    ASSERT_EQ(opened.size(), 1u);
+    EXPECT_TRUE(opened[0]["params"]["diagnostics"].AsArray().empty()) << diagnosticsText(opened[0]);
+    // Go to definition on zlib leads to the root's task.
+    auto def = s.Handle(at("textDocument/definition", 40, uri, 1, 15));
+    ASSERT_EQ(def.size(), 1u);
+    ASSERT_TRUE(def[0]["result"].IsObject());
+    EXPECT_EQ(std::string(def[0]["result"]["uri"].AsString()), ws.uri("zlib/jolt.build"));
+    EXPECT_EQ(def[0]["result"]["range"]["start"]["line"].AsNumber(), 1);
+    auto hover = s.Handle(at("textDocument/hover", 41, uri, 1, 15));
+    ASSERT_TRUE(hover[0]["result"].IsObject());
+    std::string md(hover[0]["result"]["contents"]["value"].AsString());
+    EXPECT_NE(md.find("The root's zlib."), std::string::npos) << md;
+    EXPECT_NE(md.find("zlib/jolt.build line 2"), std::string::npos) << md;
+    // Completion offers the names the recipe can write: its own task by its
+    // own name, and the root's.
+    s.Handle(change(uri, "task protobuf {\n  requires = [z]\n}\n"));
+    auto out = s.Handle(at("textDocument/completion", 42, uri, 1, 15));
+    auto ls = labels(out[0]["result"]);
+    EXPECT_TRUE(has(ls, "zlib")) << ::testing::PrintToString(ls);
+    EXPECT_TRUE(has(ls, "protobuf")) << ::testing::PrintToString(ls);
+    // A name neither workspace defines is DSL-007's error, as in a build.
+    auto bad = s.Handle(change(uri, "task protobuf {\n  requires = [zstd]\n}\n"));
+    EXPECT_NE(diagnosticsText(bad[0]).find("there is no task named \"zstd\""), std::string::npos) << diagnosticsText(bad[0]);
+}
+
+// The outermost workspace: the root includes mid, which includes inner;
+// inner's recipe requires the root's zlib.
+TEST(IDE001, S20_TheOutermostWorkspaceThatIncludesItThroughAnother) {
+    Workspace ws;
+    writeFile(filepath::Join(ws.root, "jolt.workspace").str(),
+              std::string("workspace {\n  default_config = linux-amd64-gcc\n  include        = [\"mid\"]\n}") + s20Config);
+    mkdirAll(filepath::Join(ws.root, "zlib").str());
+    writeFile(filepath::Join(ws.root, "zlib", "jolt.build").str(), "task zlib {\n}\n");
+    mkdirAll(filepath::Join(ws.root, "mid", "inner").str());
+    writeFile(filepath::Join(ws.root, "mid", "jolt.workspace").str(), "workspace {\n  include = [{ dir = \"inner\", namespace = \"in\" }]\n}\n");
+    writeFile(filepath::Join(ws.root, "mid", "inner", "jolt.workspace").str(), "workspace {\n}\n");
+    const std::string text = "task inner {\n  requires = [zlib]\n}\n";
+    jolt::lsp::Server s;
+    std::string uri = ws.uri("mid/inner/jolt.build");
+    auto opened = s.Handle(open(uri, text));
+    ASSERT_EQ(opened.size(), 1u);
+    EXPECT_TRUE(opened[0]["params"]["diagnostics"].AsArray().empty()) << diagnosticsText(opened[0]);
+    auto def = s.Handle(at("textDocument/definition", 43, uri, 1, 15));
+    ASSERT_TRUE(def[0]["result"].IsObject());
+    EXPECT_EQ(std::string(def[0]["result"]["uri"].AsString()), ws.uri("zlib/jolt.build"));
+}
+
+// A workspace that no jolt.workspace above it includes is checked on its
+// own: the enclosing directory's tasks aren't known there.
+TEST(IDE001, S20_AWorkspaceNoneIncludesIsCheckedOnItsOwn) {
+    Workspace ws;
+    mkdirAll(filepath::Join(ws.root, "zlib").str());
+    writeFile(filepath::Join(ws.root, "zlib", "jolt.build").str(), "task zlib {\n}\n");
+    mkdirAll(filepath::Join(ws.root, "other").str());
+    writeFile(filepath::Join(ws.root, "other", "jolt.workspace").str(), std::string("workspace {\n  default_config = linux-amd64-gcc\n}") + s20Config);
+    jolt::lsp::Server s;
+    auto opened = s.Handle(open(ws.uri("other/jolt.build"), "task other {\n  requires = [zlib]\n}\n"));
+    ASSERT_EQ(opened.size(), 1u);
+    EXPECT_NE(diagnosticsText(opened[0]).find("there is no task named \"zlib\""), std::string::npos) << diagnosticsText(opened[0]);
+}
+
+// A file of an unpacked remote include (DSL-024) is checked as part of the
+// workspace whose build unpacked it, and isn't held to the canonical
+// format (DSL-017 rule 14).
+TEST(IDE001, S20_ARemoteIncludesFileIsCheckedInTheWorkspaceThatIncludesIt) {
+    Workspace ws;
+    const std::string sha(64, 'a');
+    writeFile(filepath::Join(ws.root, "jolt.workspace").str(),
+              std::string("workspace {\n  default_config = linux-amd64-gcc\n  include        = [{ url = \"https://example.com/pkgs.tar.gz\", sha256 = \"") + sha +
+                  "\", tasks = [\"curl\"] }]\n}" + s20Config);
+    const std::string remote = filepath::Join(ws.root, ".jolt", "remote", sha).str();
+    mkdirAll(filepath::Join(remote, "zlib").str());
+    mkdirAll(filepath::Join(remote, "curl").str());
+    writeFile(filepath::Join(remote, "jolt.workspace").str(), "workspace {\n}\n");
+    writeFile(filepath::Join(remote, "zlib", "jolt.build").str(), "task zlib {\n}\n");
+    const std::string text = "task curl {\n    requires=[zlib]\n}\n";  // not in canonical format
+    writeFile(filepath::Join(remote, "curl", "jolt.build").str(), text);
+    jolt::lsp::Server s;
+    std::string uri = ws.uri(".jolt/remote/" + sha + "/curl/jolt.build");
+    auto opened = s.Handle(open(uri, text));
+    ASSERT_EQ(opened.size(), 1u);
+    EXPECT_TRUE(opened[0]["params"]["diagnostics"].AsArray().empty()) << diagnosticsText(opened[0]);
+    auto def = s.Handle(at("textDocument/definition", 44, uri, 1, 15));
+    ASSERT_TRUE(def[0]["result"].IsObject());
+    EXPECT_EQ(std::string(def[0]["result"]["uri"].AsString()), ws.uri(".jolt/remote/" + sha + "/zlib/jolt.build"));
+}

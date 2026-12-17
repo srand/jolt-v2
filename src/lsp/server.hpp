@@ -30,8 +30,22 @@ public:
 private:
     std::map<std::string, std::string> documents_;  // uri -> text
     // The symbols of each workspace, by its root, from the latest
-    // diagnostics of one of its files.
+    // diagnostics of one of its files, as its recipes see them, and the
+    // root of the workspace it was checked in (IDE-001 rule 1).
     std::map<std::string, engine::Symbols> symbols_;
+    std::map<std::string, std::string> checkedIn_;
+
+    // Where a file is checked (IDE-001 rule 1): the root of the outermost
+    // workspace that includes the file's own workspace, or of its own;
+    // the file's path relative to that root; and its own workspace's root.
+    struct Place {
+        std::string root;
+        std::string path;
+        std::string own;
+    };
+    std::optional<Place> place(const std::string& uri) const;
+    bool reaches(const std::string& top, const std::string& target) const;
+    std::optional<std::string> openOrRead(const std::string& path) const;
     bool shutdown_ = false;
     bool exited_ = false;
 

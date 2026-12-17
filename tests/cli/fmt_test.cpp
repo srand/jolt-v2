@@ -148,6 +148,22 @@ TEST_F(FmtTest, DSL011_ARulesDirectoryThatDoesntExistIsReportedAndTheRestFormatt
 
 // DSL-017 rule 11: jolt fmt formats the workspace root's files, not those
 // of the workspaces it includes (DSL-022).
+// DSL-011 rule 10: jolt fmt is the exception to exit code 2 for an error
+// in jolt.workspace: a jolt.workspace it can't parse is reported as a
+// syntax error and left unchanged, with exit code 1 (DSL-017 rule 11); the
+// other files are still formatted.
+TEST_F(FmtTest, DSL011_AJoltWorkspaceFmtCantParseExitsWithCode1) {
+    const std::string broken = "workspace {\n  rules = \n";
+    auto ws = write("jolt.workspace", broken);
+    auto recipe = write("a/jolt.build", messy);
+    EXPECT_EQ(run({}), 1);
+    EXPECT_NE(err.String().str().find("jolt.workspace:"), std::string::npos) << err.String().str();
+    EXPECT_EQ(read(ws), broken);
+    EXPECT_EQ(read(recipe), "task a {\n  x = 1\n}\n");
+    EXPECT_EQ(run({"jolt.workspace"}), 1);
+    EXPECT_EQ(run({"--check"}), 1);
+}
+
 TEST_F(FmtTest, DSL017_WithoutPathsLeavesIncludedWorkspacesAlone) {
     write("jolt.workspace", "workspace {\n  include = [\"third_party/lib\"]\n}\n");
     write("third_party/lib/jolt.workspace", "workspace {\n  rules = \"rules\"\n}\n");

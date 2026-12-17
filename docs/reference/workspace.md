@@ -239,6 +239,9 @@ from there.
   workspace's root; otherwise the archive's root is. A root without a
   `jolt.workspace` is an error naming the url.
 
+Each of these errors is found before the build starts: `jolt build` exits
+with code 2.
+
 The root is then an included workspace, with every rule of
 [Including another workspace](#including-another-workspace): its tasks
 are required by their own names (`requires = [zlib]`), its recipes see
@@ -307,7 +310,11 @@ workspace {
   workspace, so a namespaced build shares the cache entries of the
   workspace built on its own.
 - A task of the workspace root replaces a remote include's by its full
-  name: a root task `zlib` doesn't replace `pkgs.zlib`.
+  name: a root task `zlib` doesn't replace `pkgs.zlib`. Nor does it
+  replace a task that the entry's `tasks` hides: a remote include that
+  lists only `protobuf` keeps building its own `zlib` for `protobuf`,
+  shown as `zlib in https://example.com/proto.tar.gz`, while your `zlib`
+  is built for your tasks.
 
 ## config blocks
 

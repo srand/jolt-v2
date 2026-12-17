@@ -233,8 +233,42 @@ public:
     void SetCheck(std::string file) { check_ = std::move(file); }
 
     // Every task, rule, class, configuration, host program and system
-    // library, once Run returned (IDE-001).
+    // library, once Run returned (IDE-001), as the recipes of the checked
+    // recipe's workspace name and see them: the workspace root's, or an
+    // included workspace's, whose task names resolve as in a build (DSL-030
+    // rule 4).
     Symbols TakeSymbols() {
+        const std::string view = check_ ? wsOf(*check_) : std::string();
+        // The names an included workspace's recipes can write: each task's
+        // name as that workspace or one that includes it names it, as the
+        // build resolves it.
+        std::vector<std::pair<std::string, dsl::TaskDef>> viewTasks;
+        if (!view.empty()) {
+            std::set<std::string> names;
+            {
+                std::lock_guard lock(mu_);
+                std::vector<std::string> fulls;
+                for (const auto& [name, t] : tasks_) fulls.push_back(name);
+                for (const auto& [ws, scope] : hidden_) {
+                    for (const auto& [name, t] : scope) fulls.push_back(name);
+                }
+                for (std::string at = view;;) {
+                    const Workspace* w = workspaceAt(at);
+                    const std::string prefix = w ? w->prefix : std::string();
+                    for (const auto& f : fulls) {
+                        if (prefix.empty()) names.insert(f);
+                        else if (f.starts_with(prefix + ".")) names.insert(f.substr(prefix.size() + 1));
+                    }
+                    if (at.empty()) break;
+                    auto inc = includer_.find(at);
+                    at = inc == includer_.end() ? std::string() : inc->second;
+                }
+            }
+            for (const auto& n : names) {
+                std::string unlisted;
+                if (auto d = resolveTask(view, n, &unlisted); d && unlisted.empty()) viewTasks.emplace_back(n, std::move(*d));
+            }
+        }
         auto paramsOf = [](const dsl::Stmt* s) {
             std::vector<SymbolParam> out;
             if (!s || !s->body) return out;
@@ -263,7 +297,7 @@ public:
         };
         Symbols out;
         std::lock_guard lock(mu_);
-        for (const auto& [name, t] : tasks_) {
+        auto taskSymbol = [&](const std::string& name, const dsl::TaskDef& t) {
             Symbol y = symbol(name, t.file, t.pos, t.stmt);
             y.abstract_ = t.abstract_;  // DSL-019
             if (t.stmt && t.stmt->body) {
@@ -276,6 +310,11 @@ public:
                 }
             }
             out.tasks.push_back(std::move(y));
+        };
+        if (view.empty()) {
+            for (const auto& [name, t] : tasks_) taskSymbol(name, t);
+        } else {
+            for (const auto& [name, t] : viewTasks) taskSymbol(name, t);  // sorted by name, as names was
         }
         // Each override, as the task it amends at the override's location
         // (DSL-028).
@@ -293,9 +332,8 @@ public:
         }
         std::set<std::string> builtins;
         for (const auto& [name, text] : builtin::RuleFiles()) builtins.insert(name);
-        // Those the workspace root's recipes see: the checked recipe is the
-        // root's, an included workspace's is checked as its own (DSL-022).
-        for (const auto& [name, r] : visibleTo(rules_, "")) {
+        // Those the checked recipe's workspace sees (DSL-022).
+        for (const auto& [name, r] : visibleTo(rules_, view)) {
             Symbol y = symbol(name, r->file, r->pos, r->stmt);
             y.builtin = builtins.contains(r->file);
             for (auto& p : y.params) p.address = dsl::Address(*r, p.name);
@@ -311,9 +349,9 @@ public:
             if (r->stmt && r->stmt->body) provided(r->stmt->body->stmts);
             out.rules.push_back(std::move(y));
         }
-        for (const auto& [name, c] : visibleTo(classes_, "")) out.classes.push_back(symbol(name, c->file, c->pos, c->stmt));
-        for (const auto& [name, h] : visibleTo(hosts_, "")) out.hosts.push_back(symbol(name, h->file, h->pos, h->stmt));
-        for (const auto& [name, l] : visibleTo(syslibs_, "")) out.syslibs.push_back(symbol(name, l->file, l->pos, nullptr));
+        for (const auto& [name, c] : visibleTo(classes_, view)) out.classes.push_back(symbol(name, c->file, c->pos, c->stmt));
+        for (const auto& [name, h] : visibleTo(hosts_, view)) out.hosts.push_back(symbol(name, h->file, h->pos, h->stmt));
+        for (const auto& [name, l] : visibleTo(syslibs_, view)) out.syslibs.push_back(symbol(name, l->file, l->pos, nullptr));
         for (const auto& [name, c] : configs_) {
             if (!c.host) out.configs.push_back(symbol(name, "jolt.workspace", c.pos, nullptr));
         }
@@ -3185,8 +3223,9 @@ private:
     }
 
     // An error of loadIncludes, with its exit code: 2 for an error in a
-    // jolt.workspace (DSL-011 rule 10), 1 for one of a *.rules file or of
-    // fetching a remote include.
+    // jolt.workspace (DSL-011 rule 10) or a remote include that can't be
+    // loaded (DSL-024 rule 3), 1 for one of a *.rules file, the local cache
+    // or the file system.
     struct IncludeError {
         int code;
         std::string error;
@@ -3234,7 +3273,7 @@ private:
                     }
                     included.emplace(rel, Entry{wfile, inc.pos});
                     auto ready = remoteInclude(inc);
-                    if (auto* e = std::get_if<std::string>(&ready)) return IncludeError{1, fail(*e).error};
+                    if (auto* e = std::get_if<IncludeError>(&ready)) return IncludeError{e->code, fail(e->error).error};
                     if (!std::get<bool>(ready)) continue;  // jolt lsp, before any build fetched it (IDE-001)
                     auto loaded = includedSettings(rel);
                     if (auto* e = std::get_if<IncludeError>(&loaded)) return *e;
@@ -3326,13 +3365,16 @@ private:
     // only once all of that holds. Once there, the unpacked root is used
     // as it is and nothing is fetched. False if it isn't there and can't be
     // made: for jolt lsp, which doesn't touch the cache (IDE-001). An error
-    // names the url.
-    std::variant<bool, std::string> remoteInclude(const dsl::IncludeEntry& inc) {
+    // names the url. One of fetching, the hash, the unpack checks or the
+    // missing jolt.workspace is found before the build starts, with exit
+    // code 2 (DSL-024 rule 3, ENGINE-003 rule 13); one of the local cache
+    // or of the file system has exit code 1.
+    std::variant<bool, IncludeError> remoteInclude(const dsl::IncludeEntry& inc) {
         const std::string remote = filepath::Join(root_, ".jolt", "remote").str();
         const std::string dest = filepath::Join(remote, inc.sha256).str();
         if (auto [fi, err] = os::Stat(dest); !err && fi->IsDir()) return true;
         if (check_) return false;
-        if (auto e = openCache()) return *e;
+        if (auto e = openCache()) return IncludeError{1, *e};
         download::Job j;
         j.method = "GET";
         j.url = inc.url;
@@ -3347,33 +3389,33 @@ private:
         } cleanup{work};
         os::RemoveAll(work);
         if (auto err = os::MkdirAll(filepath::Join(work, "archive"), 0777)) {
-            return std::format("the remote include {}: can't create {}: {}", inc.url, work, errText(err));
+            return IncludeError{1, std::format("the remote include {}: can't create {}: {}", inc.url, work, errText(err))};
         }
         const std::string file = below(filepath::Join(work, "archive").str(), j.filename);
         const std::string key = ident::Hex(ident::HashBytes("jolt remote include archive\n" + inc.sha256));
         bool cached = cache_->Has(key) && !cache_->ExtractFile(key, j.filename, file);
         if (!cached) {
-            if (auto e = download::Fetch(j, file, opts_.http)) return std::format("the remote include can't be fetched: {}", *e);
+            if (auto e = download::Fetch(j, file, opts_.http)) return IncludeError{2, std::format("the remote include can't be fetched: {}", *e)};
         }
         // Its root: the one top-level directory that holds every entry,
         // dropped as DOWNLOAD-001's strip drops it, or else the archive's.
         auto entries = download::Entries(j, file);
-        if (auto* e = std::get_if<std::string>(&entries)) return std::format("the remote include {}: {}", inc.url, *e);
+        if (auto* e = std::get_if<std::string>(&entries)) return IncludeError{2, std::format("the remote include {}: {}", inc.url, *e)};
         if (download::TopDirectory(std::get<std::vector<download::Entry>>(entries))) j.strip = 1;
         const std::string tree = filepath::Join(work, "tree").str();
-        if (auto e = download::Unpack(j, file, tree)) return std::format("the remote include {}: {}", inc.url, *e);
+        if (auto e = download::Unpack(j, file, tree)) return IncludeError{2, std::format("the remote include {}: {}", inc.url, *e)};
         if (auto [fi, err] = os::Lstat(filepath::Join(tree, "jolt.workspace")); err || !fi->Mode().IsRegular()) {
-            return std::format("the remote include {} holds no jolt.workspace at its root", inc.url);
+            return IncludeError{2, std::format("the remote include {} holds no jolt.workspace at its root", inc.url)};
         }
         if (!cached) {
             if (auto e = cache_->Store(key, filepath::Join(work, "archive").str(), {j.filename}, "")) {
-                return std::format("the remote include {}: can't keep its archive in the local cache: {}", inc.url, *e);
+                return IncludeError{1, std::format("the remote include {}: can't keep its archive in the local cache: {}", inc.url, *e)};
             }
         }
         // Another build of this checkout may have placed it first.
         if (auto err = os::Rename(tree, dest)) {
             if (auto [fi, serr] = os::Stat(dest); serr || !fi->IsDir()) {
-                return std::format("the remote include {}: can't place it in {}: {}", inc.url, dest, errText(err));
+                return IncludeError{1, std::format("the remote include {}: can't place it in {}: {}", inc.url, dest, errText(err))};
             }
         }
         return true;
@@ -4448,25 +4490,39 @@ private:
     // parsed and every component expanded (IDE-001).
     void addCheck() {
         build_.Add(JobSpec{"check", *check_, {}, [this](JobContext& ctx) -> JobError {
+            // The recipe's workspace: its tasks are named, and resolved, as
+            // its own recipes name them (DSL-030 rule 4), also those an
+            // include entry's tasks hides from the workspace root.
             std::vector<std::string> names;
+            std::vector<std::string> amends;  // the tasks its overrides amend, as the root names them
+            std::string view;
             {
                 std::lock_guard lock(mu_);
                 while (parsing_ > 0 || expanding_ > 0) changed_.Wait();
-                for (const auto& [name, def] : tasks_) {
+                view = wsOf(*check_);
+                auto add = [&](const std::string& name, const dsl::TaskDef& def) {
                     // An abstract task gets no diagnostics of its own (DSL-019, IDE-001).
-                    if (def.file == *check_ && def.origin.empty() && !def.abstract_) names.push_back(name);
+                    if (def.file == *check_ && def.origin.empty() && !def.abstract_) names.push_back(nameIn(name, view));
+                };
+                for (const auto& [name, def] : tasks_) add(name, def);
+                for (const auto& [ws, scope] : hidden_) {
+                    for (const auto& [name, def] : scope) add(name, def);
                 }
                 // And the tasks its overrides amend (DSL-028).
                 for (const auto& [ws, scope] : overrides_) {
                     for (const auto& [name, o] : scope) {
-                        if (o.file == *check_ && tasks_.contains(name) && std::find(names.begin(), names.end(), name) == names.end()) names.push_back(name);
+                        if (o.file == *check_ && tasks_.contains(name) && std::find(amends.begin(), amends.end(), name) == amends.end()) amends.push_back(name);
                     }
                 }
             }
             auto cfg = config(std::nullopt);
             if (auto* e = std::get_if<std::string>(&cfg)) return *e;
-            for (const auto& n : names) {
-                auto def = waitForTask(n);
+            std::vector<std::pair<std::string, std::optional<dsl::TaskDef>>> defs;
+            for (const auto& n : names) defs.emplace_back(n, resolveTask(view, n));
+            for (const auto& n : amends) {
+                if (std::find(names.begin(), names.end(), n) == names.end()) defs.emplace_back(n, waitForTask(n));
+            }
+            for (auto& [n, def] : defs) {
                 if (!def) continue;
                 if (auto e = compose(*def)) return e;
                 auto declared = dsl::DeclaredParams(*def);
