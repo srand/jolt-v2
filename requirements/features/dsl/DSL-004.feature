@@ -163,3 +163,9 @@ Feature: Define tasks with typed parameters and unique names
       | -d lib:debug=true@linux-amd64-gcc |
       | -d lib:debug=true:src/a.o         |
       | -d lib                            |
+
+  @DSL-004-S23
+  Scenario: jolt inspect --json gives a value from -d the origin of the option
+    When the user runs "jolt inspect --json -d lib:debug=true lib:backend=epoll"
+    Then the parameter debug in the output has the value true, "is_default" false and the origin {"kind": "option", "name": "-d lib:debug=true", "others": false}
+    And the parameter backend, which the request binds, has no origin
