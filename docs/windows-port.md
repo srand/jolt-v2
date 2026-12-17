@@ -198,50 +198,66 @@ command, which costs time on large trees.
   Linux's: x/term changes echo only together with line input).
 - Processes: a job object instead of a process group for what a toolchain
   probe or a host program starts (`ident/run.cpp` kills the process alone
-  on Windows), Ctrl-C and `CTRL_BREAK_EVENT` (ENGINE-003), make's
-  jobserver as a named semaphore (ENGINE-005; FIFOs are refused on
-  Windows).
+  on Windows), Ctrl-C and `CTRL_BREAK_EVENT` (ENGINE-003). (Done in
+  milestone 2 part B: make's jobserver as a named semaphore, ENGINE-005
+  rule 23.)
 - The worker (DIST-002): `%ProgramData%\jolt\worker.conf`, msvc
   installations from vswhere, a service stop; no Nix (DIST-005 rule 9).
-- The client without Nix (DIST-005 rule 14), `PATH` lists with `;`.
+- The client without Nix (DIST-005 rule 14). (`PATH` lists with `;`:
+  done in milestone 2.)
 - An end-to-end build of a C++ task with msvc and with mingw on Windows.
 
 ## Status
 
-Milestone 2, part A, from Linux, under wine 11 (each googletest suite in
-a wine process of its own, 600 s at most), on 2026-12-13, against
+Milestone 2, parts A and B, from Linux, under wine 11 (each googletest
+suite in a wine process of its own, 600 s at most), on 2026-12-13, against
 milestone 1's run the same day:
 
-| | milestone 2 A | milestone 1 |
-| --- | --- | --- |
-| run | 3239 (294 suites, none crashed or timed out) | 3223 (292 suites) |
-| passed | 1901 | 1824 |
-| skipped | 997 | 984: 735 need the sandbox, 117 the shared cache's server, 15 Linux's facilities, 117 a program the tests don't find under wine (g++, go, rustc, zig, newuidmap, ...) |
-| failed | 341 | 415 |
+| | milestone 2 (A and B) | milestone 2 A | milestone 1 |
+| --- | --- | --- | --- |
+| run | 3250 (294 suites, none crashed or timed out) | 3239 | 3223 (292 suites) |
+| passed | 2076 | 1901 | 1824 |
+| skipped | 1086 | 997 | 984: 735 need the sandbox, 117 the shared cache's server, 15 Linux's facilities, 117 a program the tests don't find under wine (g++, go, rustc, zig, newuidmap, ...) |
+| failed | 88 | 341 | 415 |
 
-No test that passed fails: 66 failures pass now (the local cache's
-staging, among them), 8 failures and 2 passes skip (the mode-bit tests of
-secrets and the token file, and those that need an owner-only ACL, which
-wine doesn't keep), and the new tests pass or skip.
+No test that failed in milestone 1's run is missing from the failures it
+explains, and no test that passed there fails. Part B (DSL-002 rule 10,
+ENGINE-005 rule 23, SANDBOX-006 rule 7) made Jolt's paths `/`-separated
+(`src/files/paths.hpp`), which fixed the command lines, pkg-config, OCI
+layer, LSP URI and recipe path failures; the tests that build a
+`linux-amd64-gcc` workspace with g++, or need the Linux machine's
+`/usr/bin/g++`, git http-backend or a Linux host directory, skip on Windows
+saying so (`JOLT_SKIP_LINUX_WORKSPACE`); tests of the executable bit expect
+none on Windows (IDENT-001), and of the default directories `%APPDATA%`,
+`%LOCALAPPDATA%` and `%ProgramData%`.
 
 go++'s tests of x/sys/windows (`GoXSysWindows.*` in gopp.tests.windows):
-4 of 4 pass under wine.
+14 of 14 pass under wine, the named semaphores among them.
 
-What fails is milestone 3's:
+What still fails (88):
 
-- Paths: Jolt uses `filepath`, whose separator is `\` on Windows, for
-  paths that are `/`-separated by definition: the paths of recipes and
-  their command lines (DSL-003: the same result on every OS), pkg-config's
-  paths of a Linux system image, OCI layers' paths, `file://` URIs of the
-  LSP. Those need go++'s `path` (or `filepath.ToSlash`) where the path
-  isn't the machine's.
-- Tests that write workspaces for the configuration `linux-amd64-gcc`,
-  whose toolchain (g++) Windows doesn't have; tests that need host
-  programs that are Linux programs here (git, cmake, ninja through wine).
-- Unix permissions: tests that expect a directory's or a file's mode
-  bits (0700, 0644, 0755): the executable bit (IDENT-001 says no
-  file is executable on Windows; tests expect Linux's), read-only files.
+- Symbolic links under wine: a dangling link, or one to a directory, is
+  neither a link nor a directory to `Lstat` and `ReadDir` (`?---------`),
+  so the target rule's checks (CACHE-004), the OCI layers' links
+  (DOCKER001 S16/S17, CACHE004 S09/S12), the download's links, globbing
+  and discovery past links (DSL-003, ENGINE-001), patch's link checks
+  (PATCH-001's security tests) don't see them. Whether Windows itself
+  (developer mode, `SeCreateSymbolicLinkPrivilege`) behaves like Linux
+  here needs a Windows machine.
+- The executable bit: a few patch and download tests still expect it
+  (PATCH001 S04, `PatchTreeTest.CreatesDeletesRenamesAndChangesModes`,
+  DOWNLOAD001 S16); IDENT-001 says no file is executable on Windows.
+- Unix permissions: the token store's 0600 (SEC-001), read-only files of
+  the local cache (`CACHE001_AStoredFileHasNoWritePermission...`), the
+  replaced-file and eviction tests of the local cache.
+- A few more workspaces for `linux-amd64-gcc` (CxxRulesTest, CxxTest,
+  OciSameTaskTest, OciTest DOCKER003 S02, InspectTest, ConfigReadsTest),
+  and Linux toolchain fakes (IDENT-003's rustc and g++ scripts).
+- Process groups (ENGINE-003's `OutputKillsItsProcessGroup`), unreadable
+  directories (ENGINE-001 S08), the device lock across processes
+  (SANDBOX-006, a Linux-only device).
 - Hangs under wine, go++'s to look into: once in two runs the test
-  program didn't exit after `ContractDIST004`'s tests had all passed; the scheduler's
-  `ServerDIST004.S01` waited forever for the scheduler to stop (the
-  scheduler's tests are no longer in the Windows test program).
+  program didn't exit after `ContractDIST004`'s tests had all passed; the
+  scheduler's `ServerDIST004.S01` waited forever for the scheduler to stop
+  (the scheduler's tests are no longer in the Windows test program). Not
+  seen in part B's runs.
