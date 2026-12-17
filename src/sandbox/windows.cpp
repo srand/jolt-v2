@@ -274,6 +274,11 @@ std::vector<std::string> NetworkFiles() {
 
 std::optional<int> InitMain(int, char**) { return std::nullopt; }
 
+// Image ids are Linux's user namespaces' (ADR-0022).
+std::variant<ImageIds, std::string> MachineImageIds() { return std::string("subordinate ids are Linux's"); }
+std::optional<std::string> RunWithImageIds(const std::vector<std::string>&, const ImageIds&) { return "subordinate ids are Linux's"; }
+std::optional<std::string> RemoveWithImageIds(const std::string&, const ImageIds&) { return "subordinate ids are Linux's"; }
+
 ProbeResult Probe() {
     // Windows's probe is Unavailable's: its steps are Linux's namespaces.
     return ProbeResult{ProbeResult::Step::None, 0};

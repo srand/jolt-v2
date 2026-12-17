@@ -22,6 +22,7 @@
 //                                  newline to it if given; writes "opened" or
 //                                  "error: <why>" to file
 //   ids                            prints the user and group ids
+//   chown <id> <path>...           makes id the user and group of each path, not followed
 //   procs                          prints the number of processes /proc shows
 //   nproc                          prints the number of CPUs it may run on
 //   devices                        writes /dev/null and /dev/zero, reads 16 bytes of /dev/urandom

@@ -4,6 +4,7 @@
 
 #include "cache/links.hpp"
 #include "sandbox/helper.hpp"
+#include "sandbox/sandbox.hpp"
 
 #include <gopp/bufio.hpp>
 #include <gopp/os.hpp>
@@ -661,6 +662,28 @@ TEST_F(LocalCacheTest, CACHE001_S14_ALeftoverStagingDirectoryIsRemovedWhenTheCac
     // Nothing is left to reclaim.
     EXPECT_EQ(open()->Reclaimed(), 0u);
 }
+
+#if defined(__linux__)
+TEST_F(LocalCacheTest, CACHE001_S14_ALeftoverStagingDirectoryWithAnImagesFilesIsRemovedWhenTheCacheIsOpened) {
+    auto ids = jolt::sandbox::MachineImageIds();
+    if (const auto* why = std::get_if<std::string>(&ids)) GTEST_SKIP() << "this machine can't map subordinate ids: " << *why;
+    if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+    open();
+    // A Dockerfile RUN step's directory as its killed sandbox leaves it: the
+    // image's files, of the image's root, the user's first subordinate id
+    // (ADR-0022), which the user can't remove.
+    const std::string job = leftover(cacheDir, "jobs", "0123456789abcdef-0123456789abcdef", 1000);
+    const std::string lower = join(job, "step", "lower");
+    writeFile(join(lower, "etc", "passwd"), "root:x:0:0::/root:/bin/sh\n");
+    ASSERT_EQ(jolt::sandbox::RunWithImageIds({"__jolt-test", "chown", "1", join(lower, "etc", "passwd"), join(lower, "etc"), lower},
+                                             std::get<jolt::sandbox::ImageIds>(ids)),
+              std::nullopt);
+    ASSERT_TRUE(gopp::os::Remove(join(lower, "etc", "passwd")));
+    auto c = open();
+    EXPECT_FALSE(exists(job));
+    EXPECT_EQ(open()->Reclaimed(), 0u);
+}
+#endif
 
 TEST_F(LocalCacheTest, CACHE001_S16_AWorkersLeftoverStagingDirectoryIsRemovedWhenTheCacheIsOpened) {
     open();

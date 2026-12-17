@@ -441,6 +441,13 @@ int run(const std::vector<std::string>& a) {
         out(std::format("{}\n{}\n", os::Getuid(), os::Getgid()));
         return 0;
     }
+    if (cmd == "chown" && a.size() >= 3) {
+        const int id = std::stoi(a[1]);
+        for (std::size_t i = 2; i < a.size(); ++i) {
+            if (auto err = os::Lchown(a[i], id, id)) return fail(a[i], err);
+        }
+        return 0;
+    }
 #if !defined(_WIN32)
     if (cmd == "procs") {
         int n = 0;

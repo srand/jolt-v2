@@ -13,6 +13,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace jolt::sandbox {
@@ -290,6 +291,25 @@ HostFacts ReadHostFacts();
 std::optional<std::string> Diagnose(const ProbeResult& probe, const HostFacts& host);
 
 Result Run(const Spec& spec);
+
+// The ids of a Dockerfile RUN step's init (ADR-0022): the user as 0 and its
+// 65536 subordinate ids as 1 to 65536, which newuidmap and newgidmap map.
+struct ImageIds {
+    long subuid = 0, subgid = 0;       // the first of the 65536 subordinate ids of each
+    std::string newuidmap, newgidmap;  // the programs that write the maps
+};
+// This machine's, for the user who runs jolt: newuidmap and newgidmap on
+// PATH and the user's ranges in /etc/subuid and /etc/subgid; why not, if
+// it can't map them (oci::CheckRunSupport).
+std::variant<ImageIds, std::string> MachineImageIds();
+// Runs this executable with args as root of a user namespace with ids, as a
+// step's init is, and waits for it; why not, with what it printed, if it
+// can't or doesn't exit with 0.
+std::optional<std::string> RunWithImageIds(const std::vector<std::string>& args, const ImageIds& ids);
+// Removes the tree at path from such a namespace, where the files that a
+// step left with the image's ids can be removed (CACHE-001 rule 16); why
+// not, if it can't.
+std::optional<std::string> RemoveWithImageIds(const std::string& path, const ImageIds& ids);
 
 // The sandbox's PID 1: Run starts the running executable again with the
 // arguments "__jolt-sandbox-init <spec>", and Probe with

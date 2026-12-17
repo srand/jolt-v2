@@ -48,6 +48,12 @@ constexpr const char* initArg = "__jolt-sandbox-init";
 // Run to map them with newuidmap and newgidmap, then becomes the init, which
 // is then root in the namespace (DOCKER-004, ADR-0022).
 constexpr const char* initWaitArg = "__jolt-sandbox-init-wait";
+// RunWithImageIds's process: it waits, as initWaitArg's does, then runs
+// this executable again with the rest of its arguments, as root of its user
+// namespace.
+constexpr const char* mappedArg = "__jolt-sandbox-mapped";
+// RemoveWithImageIds's, which RunWithImageIds runs: removes a tree.
+constexpr const char* removeArg = "__jolt-sandbox-remove";
 // Probe's child, in the sandbox's namespaces, and the process that child
 // starts in the command's nested user namespace, which only exits.
 constexpr const char* probeArg = "__jolt-sandbox-probe";
@@ -1409,6 +1415,28 @@ std::optional<int> InitMain(int argc, char** argv) {
         syscall::Exec("/proc/self/exe", args, env);
         return setupFailed;
     }
+    if (arg == mappedArg && argc >= 3) {
+        std::array<byte, 1> b{};
+        for (;;) {
+            auto [n, rerr] = syscall::Read(3, b);
+            if (rerr && errors::Is(rerr, syscall::EINTR_)) continue;
+            if (rerr || n != 1) return setupFailed;
+            break;
+        }
+        syscall::Close(3);
+        std::vector<string> args = {string("/proc/self/exe")};
+        for (int i = 2; i < argc; ++i) args.push_back(string(argv[i]));
+        std::vector<string> env = {string("JOLT_SANDBOX_INIT=1")};
+        syscall::Exec("/proc/self/exe", args, env);
+        return setupFailed;
+    }
+    if (arg == removeArg && argc == 3) {
+        if (auto err = os::RemoveAll(argv[2])) {
+            os::Stderr.Write(as_bytes(std::format("can't remove {}: {}\n", argv[2], errText(err))));
+            return 1;
+        }
+        return 0;
+    }
     if (arg == probeArg && argc >= 3) return probeChild(argv[2]);
     if (arg == probeNestedArg) return 0;
     if (arg == execArg) return execMain(argc, argv);
@@ -1558,6 +1586,80 @@ private:
 
 }  // namespace
 
+namespace {
+
+// Maps the ids of the user namespace of process pid as a step's init's are
+// (ADR-0022): the user as 0, the subordinate ids as 1 to 65536.
+std::optional<std::string> mapImageIds(int pid, const ImageIds& ids) {
+    auto map = [&](const std::string& prog, long own, long sub) -> std::optional<std::string> {
+        auto m = os::exec::Command(string(prog), string(std::to_string(pid)), string("0"), string(std::to_string(own)), string("1"),
+                                   string("1"), string(std::to_string(sub)), string("65536"));
+        auto [out, merr] = m->CombinedOutput();
+        if (!merr) return std::nullopt;
+        std::string said(asStringView(out));
+        while (!said.empty() && (said.back() == '\n' || said.back() == ' ')) said.pop_back();
+        return std::format("{} failed: {}", prog, said.empty() ? merr.Error().str() : said);
+    };
+    auto why = map(ids.newuidmap, static_cast<long>(os::Getuid()), ids.subuid);
+    if (!why) why = map(ids.newgidmap, static_cast<long>(os::Getgid()), ids.subgid);
+    return why;
+}
+
+}  // namespace
+
+std::variant<ImageIds, std::string> MachineImageIds() {
+    const unsigned uid = static_cast<unsigned>(os::Getuid());
+    auto s = oci::CheckRunSupport(os::Getenv("PATH").str(), "/etc/subuid", "/etc/subgid", oci::UserName(uid), uid);
+    if (s.missing) return *s.missing;
+    return ImageIds{s.subuid, s.subgid, s.newuidmap, s.newgidmap};
+}
+
+std::optional<std::string> RunWithImageIds(const std::vector<std::string>& args, const ImageIds& ids) {
+    auto [self, xerr] = os::Readlink("/proc/self/exe");
+    if (xerr) return std::format("can't find this executable: {}", errText(xerr));
+    auto cmd = make_ptr<os::exec::Cmd>();
+    cmd->Path = self;
+    cmd->Args = {self, string(mappedArg)};
+    for (const auto& a : args) cmd->Args = append(cmd->Args, string(a));
+    cmd->Env = {string("JOLT_SANDBOX_INIT=1")};  // not the client's environment
+    auto out = make_ptr<bytes::Buffer>();
+    cmd->Stdout = out;
+    cmd->Stderr = out;
+    syscall::SysProcAttr attr;
+    attr.Cloneflags = syscall::CLONE_NEWUSER_;
+    attr.Pdeathsig = syscall::SIGKILL_;
+    cmd->SysProcAttr = attr;
+    // It waits until its ids are mapped, which only newuidmap and
+    // newgidmap can do, from outside.
+    auto [r, w, perr] = os::Pipe();
+    if (perr) return std::format("can't start it: {}", errText(perr));
+    cmd->ExtraFiles = {r};
+    error err = cmd->Start();
+    r->Close();
+    if (err) {
+        w->Close();
+        return std::format("can't start it: {}", errText(err));
+    }
+    if (auto why = mapImageIds(cmd->Process->Pid, ids)) {
+        cmd->Process->Kill();
+        w->Close();
+        cmd->Wait();
+        return std::format("can't map the subordinate ids: {}", *why);
+    }
+    w->Write(as_bytes(std::string_view("1")));
+    w->Close();
+    if (auto werr = cmd->Wait()) {
+        std::string said = out->String().str();
+        while (!said.empty() && (said.back() == '\n' || said.back() == ' ')) said.pop_back();
+        return said.empty() ? werr.Error().str() : said;
+    }
+    return std::nullopt;
+}
+
+std::optional<std::string> RemoveWithImageIds(const std::string& path, const ImageIds& ids) {
+    return RunWithImageIds({std::string(removeArg), path}, ids);
+}
+
 Result Run(const Spec& spec) {
     Result res;
     if (auto why = Unavailable()) {
@@ -1640,19 +1742,7 @@ Result Run(const Spec& spec) {
         // The init's ids: the user as 0, and the subordinate ids as 1 to
         // 65536, which the command's namespace maps to the image's.
         const ImageStep& st = *spec.step;
-        const std::string pid = std::to_string(cmd->Process->Pid);
-        auto map = [&](const std::string& prog, long own, long sub) -> std::optional<std::string> {
-            auto m = os::exec::Command(string(prog), string(pid), string("0"), string(std::to_string(own)), string("1"), string("1"),
-                                       string(std::to_string(sub)), string("65536"));
-            auto [out, merr] = m->CombinedOutput();
-            if (!merr) return std::nullopt;
-            std::string said(asStringView(out));
-            while (!said.empty() && (said.back() == '\n' || said.back() == ' ')) said.pop_back();
-            return std::format("{} failed: {}", prog, said.empty() ? merr.Error().str() : said);
-        };
-        auto why = map(st.newuidmap, static_cast<long>(os::Getuid()), st.subuid);
-        if (!why) why = map(st.newgidmap, static_cast<long>(os::Getgid()), st.subgid);
-        if (why) {
+        if (auto why = mapImageIds(cmd->Process->Pid, ImageIds{st.subuid, st.subgid, st.newuidmap, st.newgidmap})) {
             cmd->Process->Kill();
             mapped->Close();
             cmd->Wait();

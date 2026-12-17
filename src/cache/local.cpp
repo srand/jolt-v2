@@ -5,6 +5,9 @@
 
 #include "files/acl.hpp"
 #include "files/sys.hpp"
+#if defined(__linux__)
+#include "sandbox/sandbox.hpp"
+#endif
 
 #include <gopp/errors.hpp>
 #include <gopp/io.hpp>
@@ -1557,6 +1560,9 @@ std::variant<std::unique_ptr<Stage>, std::string> LocalCache::NewStage(const std
 
 std::uint64_t LocalCache::ReclaimStages() {
     std::uint64_t freed = 0;
+#if defined(__linux__)
+    std::optional<std::variant<sandbox::ImageIds, std::string>> imageIds;  // the machine's, once needed
+#endif
     for (const std::string& where : {join(dir_, "jobs"), filepath::Join(dir_, "worker", "jobs").str()}) {
         auto [entries, err] = os::ReadDir(where);
         for (const auto& e : entries) {
@@ -1575,6 +1581,16 @@ std::uint64_t LocalCache::ReclaimStages() {
             if (serr || merr || !os::SameFile(now, mine)) continue;
             freed += regularBytes(at);
             removeTree(at);
+#if defined(__linux__)
+            // What a Dockerfile RUN step's sandbox left with the image's
+            // ids, the user's subordinate ids, when its process was killed:
+            // removed as root of a user namespace that maps them, as the
+            // step's init would have (ADR-0022), still held.
+            if (auto [fi, lerr] = os::Lstat(at); !lerr) {
+                if (!imageIds) imageIds = sandbox::MachineImageIds();
+                if (const auto* ids = std::get_if<sandbox::ImageIds>(&*imageIds)) (void)sandbox::RemoveWithImageIds(at, *ids);
+            }
+#endif
         }
     }
     return freed;

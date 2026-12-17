@@ -798,6 +798,7 @@ requirements:
       - src/cli/clean.cpp
       - src/files/acl.hpp
       - src/files/acl.cpp
+      - src/sandbox/linux.cpp
     evidence:
       - kind: unit
         ref: tests/files/acl_test.cpp#CACHE001
@@ -863,6 +864,14 @@ requirements:
         ref: tests/cache/local_test.cpp#LocalCacheTest.CACHE001_S15_AStagingDirectoryAnotherProcessHoldsIsKeptUntilItIsKilled
       - kind: unit
         ref: tests/cache/local_test.cpp#LocalCacheTest.CACHE001_S15_AStagingDirectoryThisProcessHoldsIsKept
+      # A Dockerfile RUN step's directory that its killed sandbox left holds
+      # files of the image's ids, the user's subordinate ids, which the user
+      # can't remove: Open removes what removeTree leaves of a stage from a
+      # user namespace that maps them as the step's init does (ADR-0022,
+      # sandbox::RemoveWithImageIds), on Linux, where newuidmap and newgidmap
+      # and the user's ranges are (skipped elsewhere, as in jolt.verify).
+      - kind: integration
+        ref: tests/cache/local_test.cpp#LocalCacheTest.CACHE001_S14_ALeftoverStagingDirectoryWithAnImagesFilesIsRemovedWhenTheCacheIsOpened
       - kind: unit
         ref: tests/cache/local_test.cpp#LocalCacheTest.CACHE001_S16_AWorkersLeftoverStagingDirectoryIsRemovedWhenTheCacheIsOpened
       - kind: unit
