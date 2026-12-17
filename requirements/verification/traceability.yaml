@@ -3428,10 +3428,16 @@ requirements:
       - src/dsl/rules.cpp
       - src/cmake/native.hpp
       - src/cmake/native.cpp
+      - src/engine/execute.hpp
       - src/engine/execute.cpp
       - src/engine/session.cpp
       - src/ident/run.hpp
       - src/ident/run.cpp
+    # Rule 9, S20: the build job copies the file the DT_SONAME of
+    # install/lib/lib<name>.so names to the top of ${out} and lists it with
+    # its library in autotools::AddedFile, stored in its artifact; .jolt/out
+    # (Session's placeArtifacts), a tool's files and the dependencies staged
+    # by name (Executor) place it beside the library (engine::AddedWith).
     evidence:
       - kind: unit
         ref: tests/autotools/autotools_test.cpp#AUTOTOOLS001

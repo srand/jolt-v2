@@ -13,6 +13,7 @@
 
 #include <optional>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -63,6 +64,24 @@ std::optional<dsl::HostDef> FallbackHost(const std::string& name);
 // where their sandbox shows them: listing them stages them at those paths,
 // below cmake::native::DepsDir, for both jobs alike (AUTOTOOLS-001 rule 12).
 inline constexpr const char* DepsFile = "jolt-autotools-deps";
+
+// The file at the top of the build job's ${out}, stored in its artifact,
+// that lists the files the job added to the shared artifact's files when
+// it finished: the one field of an export a job completes rather than the
+// evaluation (AUTOTOOLS-001 rule 9, an exception to DSL-009 rule 3). Each
+// line is "<file>\t<added>": <file> a library lib<name>.so of the shared
+// artifact's files, <added> the file its DT_SONAME names, both at the top
+// of ${out}. Wherever the artifact's files are placed or staged (the
+// requested artifacts in .jolt/out, the files of a tool, the dependencies
+// staged by name), each added file goes beside the file it is listed with,
+// so that a task's export shared block can't name it or remove it apart
+// from its library. The build job stores the list only when it adds a
+// file: the artifact, as its fingerprint, doesn't depend on the name.
+inline constexpr const char* AddedFile = "jolt-autotools.added";
+// The list's text, from (file, added) pairs.
+std::string EncodeAdded(const std::vector<std::pair<std::string, std::string>>& added);
+// The files the list's text adds with file, in order.
+std::vector<std::string> AddedWith(const std::string& text, const std::string& file);
 
 // The modification time every file of the work directory gets when a job
 // places it (AUTOTOOLS-001 rules 4 and 7), so that make remakes none of

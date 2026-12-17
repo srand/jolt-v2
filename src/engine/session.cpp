@@ -5777,6 +5777,15 @@ private:
                         auto e = cache_->ExtractFile(ident::Hex(fp), f.text, below(dir, f.text), cache::LocalCache::Place::out, &linked);
                         addOutLinks(ident::Hex(fp), linked);
                         if (e) return e;
+                        // With it, the files its job added to the artifact
+                        // when it finished, such as the file a shared
+                        // library's soname names (AUTOTOOLS-001 rule 9).
+                        for (const auto& a : AddedWith(*cache_, ident::Hex(fp), f.text)) {
+                            linked.clear();
+                            e = cache_->ExtractFile(ident::Hex(fp), a, below(dir, a), cache::LocalCache::Place::out, &linked);
+                            addOutLinks(ident::Hex(fp), linked);
+                            if (e) return e;
+                        }
                         continue;
                     }
                     // Directories, such as incpaths, describe the artifact; only files are placed.

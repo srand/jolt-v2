@@ -71,6 +71,14 @@ compiles against the installed `include/` and links the installed
   names another file, as `libffi.so.8` for a libtool library, the build
   job also copies that file to the top of its output, beside
   `lib<name>.so`, since the executables load the library by its soname.
+  The evaluation can't know that name, so the build job adds the file to
+  the `shared` artifact's `files` when it finishes, and it is cached and
+  published with the artifact: wherever `lib<name>.so` is placed (in
+  `.jolt/out`, beside an executable that requires the task, among a tool's
+  files), the file its soname names goes with it. This is the one field of
+  an artifact that a job completes rather than the evaluation; a task's
+  `export shared` block can't name that file or remove it apart from
+  `lib<name>.so`.
   A library listed here that `make install`
   doesn't produce fails the build job, naming the missing file.
 - **`pkgconfig`**, in place of `libs`, names pkg-config modules the project

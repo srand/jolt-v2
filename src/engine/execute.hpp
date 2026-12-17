@@ -300,6 +300,12 @@ struct RelocatedRequest {
 };
 std::unique_ptr<RelocatedRequest> Relocate(const RunRequest& req);
 
+// The files that the job whose artifact is fp (in hex) added beside its
+// file path when it finished, which go wherever path is placed or staged:
+// those rule.autotools's build job adds to its shared artifact
+// (autotools::AddedFile, AUTOTOOLS-001 rule 9). Empty for most artifacts.
+std::vector<std::string> AddedWith(cache::LocalCache& cache, const std::string& fp, const std::string& path);
+
 // Whether a job's sandbox shows its dependency artifacts as read-only views
 // of the local cache's own files (SANDBOX-001, ADR-0020): on Linux.
 // Elsewhere they are linked into the job's staging directory.

@@ -121,6 +121,9 @@ rule autotools {
       }
     }
     case true {
+      # The build job adds to files, beside each lib<name>.so, the file
+      # its soname names, which the evaluation can't know (AUTOTOOLS-001
+      # rule 9): the engine places it wherever lib<name>.so goes.
       export shared {
         files   = [for o in outputs(".so") + outputs(".dylib") if o.dir.name != "lib": o]
         libs    = []

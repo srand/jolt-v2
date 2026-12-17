@@ -5921,7 +5921,18 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                 }
             }
             if (viewed(to)) return std::nullopt;
-            return cache_.ExtractFile(hex, text, to, cache::LocalCache::Place::link);
+            if (auto e = cache_.ExtractFile(hex, text, to, cache::LocalCache::Place::link)) return e;
+            // The files its job added beside it when it finished, such as
+            // the file a shared library's soname names, which the linker
+            // looks for beside it (AUTOTOOLS-001 rule 9).
+            if (!it->second.ends_with(text)) return std::nullopt;
+            const std::string dirOf = it->second.substr(0, it->second.size() - text.size());
+            for (const auto& a : AddedWith(cache_, hex, text)) {
+                const std::string at = slash(slash(stage, "deps"), dirOf + a);
+                if (exists(at) || viewed(at)) continue;
+                if (auto e = cache_.ExtractFile(hex, a, at, cache::LocalCache::Place::link)) return e;
+            }
+            return std::nullopt;
         }
         if (isDirectory(slash(root, text))) {
             os::MkdirAll(to, 0777);
@@ -6091,6 +6102,14 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             } else {
                 if (!f.producer.empty()) serr = os::Link(src, to);
                 if (f.producer.empty() || serr) serr = copyFile(src, to, true);
+            }
+            // The files its job added beside it when it finished, such as
+            // the file a shared library's soname names (AUTOTOOLS-001 rule 9).
+            if (!f.producer.empty()) {
+                for (const auto& a : AddedWith(cache_, ident::Hex(req.producers.at(f.producer)), f.text)) {
+                    dsl::Value v = dsl::Value::Generated(f.producer, a);
+                    if (std::find(files.begin(), files.end(), v) == files.end()) files.push_back(std::move(v));
+                }
             }
             if (serr) why = errText(serr);
             if (!why.empty()) {
@@ -7025,8 +7044,11 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // the top of ${out}, beside the executables that link it (MESON-001).
     // rule.autotools's build job too (AUTOTOOLS-001 rules 7 and 9), with
     // the file the DT_SONAME of install/lib/lib<name>.so names, if that
-    // differs, which it stores beside them (AUTOTOOLS-001 rule 9, S20).
+    // differs, which it stores beside them and adds to the shared
+    // artifact's files with the list autotools::AddedFile (AUTOTOOLS-001
+    // rule 9, S20).
     std::vector<std::string> sonameOutputs;
+    std::vector<std::pair<std::string, std::string>> sonameAdded;
     if (job.kind == "meson" || job.kind == "meson.install" || job.kind == "autotools.build") {
         os::MkdirAll(slash(slash(slash(stage, "out"), "install"), "include"), 0777);
         auto shared = job.fields.find("shared");
@@ -7039,12 +7061,20 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                 if (exists(lib)) copyFile(lib, slash(slash(stage, "out"), file), true);
                 if (job.kind != "autotools.build" || !exists(lib)) continue;
                 auto soname = ident::Soname(lib);
-                if (!soname || *soname == file || soname->find('/') != std::string::npos || *soname == "." || *soname == "..") continue;
+                if (!soname || *soname == file || soname->find_first_of("/\t\n") != std::string::npos || *soname == "." || *soname == ".." ||
+                    *soname == autotools::AddedFile) {
+                    continue;
+                }
                 const std::string named = slash(slash(slash(slash(stage, "out"), "install"), "lib"), *soname);
                 if (!exists(named)) continue;
                 copyFile(named, slash(slash(stage, "out"), *soname), true);
                 sonameOutputs.push_back(*soname);
+                sonameAdded.emplace_back(file, *soname);
             }
+        }
+        if (!sonameAdded.empty()) {
+            writeText(slash(slash(stage, "out"), autotools::AddedFile), autotools::EncodeAdded(sonameAdded));
+            sonameOutputs.push_back(autotools::AddedFile);
         }
     }
     // With pkgconfig, the task's libraries from its installed modules,
@@ -7373,6 +7403,20 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (added && shared_.added && req.taint.empty()) shared_.added(req.name, base, *added);
     jobLine("succeeded", r.output);
     return res;
+}
+
+std::vector<std::string> AddedWith(cache::LocalCache& cache, const std::string& fp, const std::string& path) {
+    if (path.empty() || path.ends_with("/") || path == autotools::AddedFile) return {};
+    auto a = cache.Read(fp, false);
+    auto* art = std::get_if<cache::Artifact>(&a);
+    if (!art || std::none_of(art->files.begin(), art->files.end(), [](const cache::FileEntry& f) { return f.path == autotools::AddedFile && f.IsFile(); })) {
+        return {};
+    }
+    // Checked as any file of the artifact is before it is read (CACHE-001);
+    // a corrupt artifact is removed, and placing its files reports it.
+    if (cache.Check(fp, autotools::AddedFile)) return {};
+    auto text = readWhole(slash(cache.FilesDir(fp), autotools::AddedFile));
+    return text ? autotools::AddedWith(*text, path) : std::vector<std::string>{};
 }
 
 }  // namespace jolt::engine

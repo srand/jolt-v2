@@ -276,6 +276,21 @@ TEST(AUTOTOOLS001, LastLinesOfConfigLog) {
 // The work directory: a copy of srcdir, then every file and directory with
 // the same modification time and writable by its owner, links kept
 // (AUTOTOOLS-001 rules 4 and 7).
+// The list of the files the build job adds to the shared artifact when it
+// finishes pairs each with the library it goes beside (AUTOTOOLS-001 rule
+// 9, S20).
+TEST(AUTOTOOLS001, S20_TheAddedFilesGoWithTheirLibrary) {
+    const std::string text = autotools::EncodeAdded({{"libffi.so", "libffi.so.8"}, {"libz.so", "libz.so.1"}});
+    EXPECT_EQ(text, "libffi.so\tlibffi.so.8\nlibz.so\tlibz.so.1\n");
+    EXPECT_EQ(autotools::AddedWith(text, "libffi.so"), (std::vector<std::string>{"libffi.so.8"}));
+    EXPECT_EQ(autotools::AddedWith(text, "libz.so"), (std::vector<std::string>{"libz.so.1"}));
+    EXPECT_TRUE(autotools::AddedWith(text, "libffi.so.8").empty());
+    EXPECT_TRUE(autotools::AddedWith(text, "install/lib/libffi.so").empty());
+    EXPECT_TRUE(autotools::AddedWith("", "libffi.so").empty());
+    // A last line without a newline counts.
+    EXPECT_EQ(autotools::AddedWith("libffi.so\tlibffi.so.8", "libffi.so"), (std::vector<std::string>{"libffi.so.8"}));
+}
+
 TEST(AUTOTOOLS001, TheCopyOfSrcdirHasOneModificationTime) {
     std::string home(gopp::os::Getenv("HOME").view());
     std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "autotools-" + std::to_string(gopp::os::Getpid()));

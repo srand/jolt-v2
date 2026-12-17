@@ -697,8 +697,10 @@ TEST_F(AutotoolsTest, AUTOTOOLS001_S19_ThePlatformProbesOfAConfigureScriptAreNot
 
 // A project that installs a versioned shared library with a soname and its
 // links, as libtool does: the build job reads the DT_SONAME of
-// install/lib/libffi.so and copies the file it names, libffi.so.8, to the
-// top of its output beside libffi.so (AUTOTOOLS-001 rule 9).
+// install/lib/libffi.so, copies the file it names, libffi.so.8, to the top
+// of its output beside libffi.so, and adds it to the shared artifact's
+// files when it finishes, so that an executable that links libffi.so, and
+// so needs libffi.so.8, has it beside it and runs (AUTOTOOLS-001 rule 9).
 TEST_F(AutotoolsTest, AUTOTOOLS001_S20_TheFileTheSonameNamesIsCopiedBesideTheSharedLibrary) {
     write("third_party/ffi/configure", tabs(R"SH(#!/bin/sh
 prefix=/usr/local
@@ -733,6 +735,25 @@ EOF
     EXPECT_TRUE(IsRegular(Join(files, "libffi.so.8")));
     EXPECT_EQ(ReadFile(Join(files, "libffi.so.8")), ReadFile(Join(files, "libffi.so")));
     EXPECT_EQ(jolt::ident::Soname(Join(files, "libffi.so")).value_or(""), "libffi.so.8");
+    // The shared artifact's files, as .jolt/out holds them: the evaluation
+    // named only libffi.so; the job added libffi.so.8.
+    std::vector<std::string> placed = ReadDirNames(out("ffi/shared"));
+    std::sort(placed.begin(), placed.end());
+    EXPECT_EQ(placed, (std::vector<std::string>{"libffi.so", "libffi.so.8"}));
+    // An executable task that requires ffi has libffi.so.8 beside its
+    // program, which names it, and runs.
+    r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(IsRegular(out("app/bin/libffi.so.8")));
+    EXPECT_EQ(jolt::ident::Output({out("app/bin/app")}).value_or(""), "42\n");
+    // From the cache too: a new build places the same, running nothing.
+    RemoveAll(Join(ws, ".jolt/out"));
+    r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(RanJobs(r, "app@linux-amd64-gcc").empty()) << printed;
+    EXPECT_TRUE(RanJobs(r, inst).empty()) << printed;
+    EXPECT_TRUE(IsRegular(out("app/bin/libffi.so.8")));
+    EXPECT_EQ(jolt::ident::Output({out("app/bin/app")}).value_or(""), "42\n");
     // A library whose soname is its own name copies nothing more.
     std::string configure = ReadFile(Join(ws, "third_party/ffi/configure"));
     const std::string flag = "-Wl,-soname,libffi.so.8";

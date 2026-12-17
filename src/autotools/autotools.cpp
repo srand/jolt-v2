@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <format>
+#include <string_view>
 
 namespace jolt::autotools {
 
@@ -443,6 +444,28 @@ bool IsPlatformProbe(const std::string& path) {
         if (path == p) return true;
     }
     return false;
+}
+
+std::string EncodeAdded(const std::vector<std::pair<std::string, std::string>>& added) {
+    std::string text;
+    for (const auto& [file, a] : added) text += file + "\t" + a + "\n";
+    return text;
+}
+
+std::vector<std::string> AddedWith(const std::string& text, const std::string& file) {
+    std::vector<std::string> added;
+    std::size_t at = 0;
+    while (at < text.size()) {
+        std::size_t nl = text.find('\n', at);
+        if (nl == std::string::npos) nl = text.size();
+        const std::string_view line(text.data() + at, nl - at);
+        at = nl + 1;
+        const std::size_t tab = line.find('\t');
+        if (tab == std::string_view::npos || line.substr(0, tab) != file) continue;
+        std::string a(line.substr(tab + 1));
+        if (!a.empty() && std::find(added.begin(), added.end(), a) == added.end()) added.push_back(std::move(a));
+    }
+    return added;
 }
 
 std::string LastLines(const std::string& text, std::size_t n) {
