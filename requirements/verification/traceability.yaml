@@ -2703,6 +2703,37 @@ requirements:
         ref: "editors/vscode/test/acceptance.test.js#IDE003_S07 a compiler error appears in the Problems panel"
       - kind: acceptance
         ref: "editors/vscode/test/acceptance.test.js#IDE003_S08 a recipe error offers no task names and no message"
+  # IDE-004: the compilation database kept current from the extension
+  # (editors/vscode/compdb.js): jolt compdb for the last build request of
+  # IDE-003's tasks, on the command and, with jolt.compdb.auto, on opening,
+  # saving a recipe, the end of a build of another request and file events;
+  # a 2-second debounce, one run per Jolt workspace plus one queued, a status
+  # bar item and output channel, the one-time C/C++ question. Unit tests of
+  # every scenario with the clock and jolt stood in for (S03, S05, S07, S09,
+  # S11 and S12 there only); acceptance tests against a real jolt
+  # ($JOLT_TEST_JOLT, in nix-shell for gcc, protoc and protobuf).
+  - id: IDE-004
+    implementation:
+      - editors/vscode/compdb.js
+      - editors/vscode/extension.js
+      - editors/vscode/package.json
+    evidence:
+      - kind: unit
+        ref: editors/vscode/test/compdb.test.js#IDE004
+      - kind: acceptance
+        ref: "editors/vscode/test/acceptance.test.js#IDE004_S01 opening a folder without a database generates one"
+      - kind: acceptance
+        ref: "editors/vscode/test/acceptance.test.js#IDE004_S02 the database reflects the last built task"
+      - kind: acceptance
+        ref: "editors/vscode/test/acceptance.test.js#IDE004_S10 before any build, the database is the default task's"
+      - kind: acceptance
+        ref: "editors/vscode/test/acceptance.test.js#IDE004_S04 building another task regenerates the database after the build"
+      - kind: acceptance
+        ref: "editors/vscode/test/acceptance.test.js#IDE004_S06 a failed generation is shown in the status bar only"
+      - kind: acceptance
+        ref: "editors/vscode/test/acceptance.test.js#IDE004_S08 C/C++ is offered the database once"
+      - kind: acceptance
+        ref: "editors/vscode/test/acceptance.test.js#IDE004_S13 files under .jolt and the database itself don't regenerate it"
   # DIST-001: the client's side of --remote (src/dist/client.*,
   # src/engine/session.cpp, jolt build --remote and --priority): the build
   # opened under the shared cache's build id with a toolchain request per

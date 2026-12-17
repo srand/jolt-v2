@@ -1,8 +1,8 @@
 {
   "name": "jolt",
   "displayName": "Jolt",
-  "description": "Jolt recipes: highlighting, diagnostics, completion, hover, go to definition and formatting with jolt lsp (IDE-001); build tasks and requests with Run Build Task (IDE-003).",
-  "version": "0.2.0",
+  "description": "Jolt recipes: highlighting, diagnostics, completion, hover, go to definition and formatting with jolt lsp (IDE-001); build tasks and requests with Run Build Task (IDE-003); the compilation database kept current with jolt compdb (IDE-004).",
+  "version": "0.3.0",
   "publisher": "jolt",
   "license": "UNLICENSED",
   "engines": {
@@ -53,6 +53,13 @@
         "editor.defaultFormatter": "jolt.jolt"
       }
     },
+    "commands": [
+      {
+        "command": "jolt.compdb.generate",
+        "title": "Generate Compilation Database",
+        "category": "Jolt"
+      }
+    ],
     "configuration": {
       "title": "Jolt",
       "properties": {
@@ -60,6 +67,12 @@
           "type": "string",
           "default": "",
           "description": "The jolt program to run. When empty, the jolt on PATH."
+        },
+        "jolt.compdb.auto": {
+          "type": "boolean",
+          "default": true,
+          "scope": "resource",
+          "description": "Keep compile_commands.json at the workspace root current: run jolt compdb when the folder opens without one, when a recipe is saved, after a build of another request and when a file is created, deleted or renamed. Jolt: Generate Compilation Database runs it whatever this says."
         }
       }
     },

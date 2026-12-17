@@ -1,7 +1,9 @@
-// End-to-end tests of IDE-003's scenarios: the extension's task provider
-// and request input against a real jolt in a real workspace. VS Code itself
-// is the stand-in of fake-vscode.js. The jolt is $JOLT_TEST_JOLT; the tests
-// skip without it. S07 builds with gcc, so it skips unless gcc is on PATH
+// End-to-end tests of IDE-003's and IDE-004's scenarios: the extension's
+// task provider, request input and compilation database upkeep against a
+// real jolt in a real workspace. VS Code itself is the stand-in of
+// fake-vscode.js. The jolt is $JOLT_TEST_JOLT; the tests skip without it.
+// IDE-003 S07 and the IDE-004 tests build or discover gcc, so they skip
+// unless gcc is on PATH, and IDE-004 S06 also needs protoc and protobuf
 // (run inside nix-shell).
 'use strict';
 
@@ -12,7 +14,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFile, execFileSync } = require('node:child_process');
 const { createTasks, BUILD_REQUEST } = require('../tasks');
-const { fakeVscode, Memento } = require('./fake-vscode');
+const { createCompdb, GENERATE, CPPTOOLS } = require('../compdb');
+const { fakeVscode, Memento, FakeClock } = require('./fake-vscode');
 const pkg = require('../package.json');
 
 const jolt = process.env.JOLT_TEST_JOLT;
@@ -150,4 +153,222 @@ test('IDE003_S08 a recipe error offers no task names and no message', { skip }, 
     t.after(w.cleanup);
     w.write('lib/jolt.build', 'task lib {\n  param = = =\n}\n');
     assert.deepEqual(names(await w.tasks.provideTasks()), [BUILD_REQUEST]);
+});
+
+// IDE-004: the Background's workspace: tasks default and app, app requiring
+// dep of the included workspace third_party/dep, whose header main.cpp
+// includes.
+function onPath(program) {
+    try {
+        execFileSync(program, ['--version'], { stdio: 'ignore' });
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+const skipCompdb = skip || (hasGcc() ? false : 'no gcc on PATH');
+
+// extension.js's runStreaming.
+function runStreaming(program, args, cwd, onOutput) {
+    return new Promise((resolve) => {
+        execFile(program, args, { cwd, maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) => {
+            onOutput((stdout || '') + (stderr || ''));
+            resolve({ ok: !err });
+        });
+    });
+}
+
+function compdbWorkspace({ database = false } = {}) {
+    const ws = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'jolt-ide004-')));
+    const write = (rel, text) => {
+        fs.mkdirSync(path.dirname(path.join(ws, rel)), { recursive: true });
+        fs.writeFileSync(path.join(ws, rel), text);
+    };
+    write('jolt.workspace', 'workspace {\n  default_config = linux-amd64-gcc\n  include        = ["third_party/dep"]\n  rules          = "build/rules"\n}\n\n' +
+        'config linux-amd64-gcc {\n  os        = "linux"\n  arch      = "amd64"\n  toolchain = "gcc"\n}\n');
+    write('build/rules/test.rules', 'syslib protobuf { pkgconfig = "protobuf" }\n');
+    write('third_party/dep/jolt.workspace', 'workspace {\n}\n');
+    write('third_party/dep/jolt.build', 'task dep {\n  use rule.cxx.library\n  cxx.sources = ["dep.cpp"]\n  cxx.headers = ["include/dep.h"]\n' +
+        '  export headers { incpaths = ["include"] }\n}\n');
+    write('third_party/dep/dep.cpp', 'int dep() { return 1; }\n');
+    write('third_party/dep/include/dep.h', 'int dep();\n');
+    write('app/jolt.build', 'task app {\n  use rule.cxx.executable\n  requires    = [dep]\n  cxx.sources = ["main.cpp"]\n}\n\n' +
+        'task default {\n  use rule.cxx.executable\n  cxx.sources = ["d.cpp"]\n}\n');
+    write('app/main.cpp', '#include "dep.h"\nint main() { return dep(); }\n');
+    write('app/d.cpp', 'int main() { return 0; }\n');
+    if (database) write('compile_commands.json', '[]\n');
+    const fake = fakeVscode([ws]);
+    const clock = new FakeClock();
+    const calls = [];
+    const state = new Memento();
+    const compdb = createCompdb({
+        vscode: fake.vscode,
+        program: () => jolt,
+        run: (program, args, cwd, onOutput) => {
+            calls.push({ program, args, cwd });
+            return runStreaming(program, args, cwd, onOutput);
+        },
+        state,
+        isFile: (p) => {
+            try {
+                return fs.statSync(p).isFile();
+            } catch {
+                return false;
+            }
+        },
+        timers: clock,
+    });
+    const subs = compdb.register();
+    const folder = fake.vscode.workspace.workspaceFolders[0];
+    const db = path.join(ws, 'compile_commands.json');
+    const entries = () => JSON.parse(fs.readFileSync(db, 'utf8'));
+    const files = () => entries().map((e) => path.relative(ws, e.file)).sort();
+    const settle = async () => {
+        for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+        await compdb.idle();
+    };
+    const buildTask = (request) => new fake.vscode.Task({ type: 'jolt', request }, folder, request, 'jolt');
+    return {
+        ws, write, db, entries, files, settle, buildTask, clock, calls, compdb, folder, state, ...fake,
+        cleanup: () => {
+            for (const s of subs) s.dispose();
+            fs.rmSync(ws, { recursive: true, force: true });
+        },
+    };
+}
+
+test('IDE004_S01 opening a folder without a database generates one', { skip: skipCompdb }, async (t) => {
+    const w = compdbWorkspace();
+    t.after(w.cleanup);
+    assert.ok(!fs.existsSync(w.db));
+    w.clock.advance(2000);
+    await w.settle();
+    assert.deepEqual(w.calls.map((c) => [c.args, c.cwd]), [[['compdb'], w.ws]]);
+    assert.deepEqual(w.files(), ['app/d.cpp'], w.outputChannels[0].text);
+    assert.equal(w.statusBarItems[0].visible, false);
+});
+
+test('IDE004_S02 the database reflects the last built task', { skip: skipCompdb }, async (t) => {
+    const w = compdbWorkspace({ database: true });
+    t.after(w.cleanup);
+    const task = w.buildTask('app@linux-amd64-gcc');
+    w.user.startTask(task);
+    w.user.endTask(task);
+    await w.vscode.commands.executeCommand(GENERATE);
+    await w.settle();
+    assert.deepEqual(w.calls[0].args, ['compdb', 'app@linux-amd64-gcc']);
+    assert.equal(w.calls[0].cwd, w.ws);
+    assert.deepEqual(w.files(), ['app/main.cpp', 'third_party/dep/dep.cpp'], w.outputChannels[0].text);
+    // The included workspace's header resolves.
+    const main = w.entries().find((e) => e.file.endsWith('app/main.cpp'));
+    assert.ok(main.arguments.includes(`-I${path.join(w.ws, 'third_party/dep/include')}`), JSON.stringify(main.arguments));
+});
+
+test('IDE004_S10 before any build, the database is the default task\'s', { skip: skipCompdb }, async (t) => {
+    const w = compdbWorkspace({ database: true });
+    t.after(w.cleanup);
+    await w.vscode.commands.executeCommand(GENERATE);
+    await w.settle();
+    assert.deepEqual(w.calls[0].args, ['compdb']);
+    assert.deepEqual(w.files(), ['app/d.cpp'], w.outputChannels[0].text);
+});
+
+test('IDE004_S04 building another task regenerates the database after the build', { skip: skipCompdb }, async (t) => {
+    const w = compdbWorkspace({ database: true });
+    t.after(w.cleanup);
+    w.user.startTask(w.buildTask('app'));
+    await w.vscode.commands.executeCommand(GENERATE);
+    await w.settle();
+    assert.deepEqual(w.files(), ['app/main.cpp', 'third_party/dep/dep.cpp']);
+    const task = w.buildTask('default');
+    w.user.startTask(task);
+    // The build itself, failing: d.cpp doesn't compile.
+    w.write('app/d.cpp', 'int main() { return y; }\n');
+    const built = await run(jolt, ['build', 'default'], w.ws);
+    assert.equal(built.ok, false);
+    w.clock.advance(5000);
+    await w.settle();
+    assert.equal(w.calls.length, 1, 'jolt compdb ran while the build ran');
+    w.user.endTask(task);
+    w.clock.advance(2000);
+    await w.settle();
+    assert.deepEqual(w.calls.map((c) => c.args), [['compdb', 'app'], ['compdb', 'default']]);
+    assert.deepEqual(w.files(), ['app/d.cpp']);
+});
+
+test('IDE004_S06 a failed generation is shown in the status bar only', {
+    skip: skipCompdb || (onPath('protoc') ? false : 'no protoc on PATH'),
+}, async (t) => {
+    const w = compdbWorkspace({ database: true });
+    t.after(w.cleanup);
+    try {
+        execFileSync('pkg-config', ['--exists', 'protobuf'], { stdio: 'ignore' });
+    } catch {
+        t.skip('no pkg-config module protobuf (nix-shell provides it)');
+        return;
+    }
+    w.write('msgs/jolt.build', 'task msgs {\n  pb = use rule.protobuf.cxx { protos = ["msgs.proto"] }\n  use rule.cxx.library { use pb }\n' +
+        '  requires = [syslib.protobuf]\n  export headers { incpaths += pb.incpaths }\n}\n');
+    w.write('msgs/msgs.proto', 'syntax = "proto3";\npackage msgs;\nmessage Hello { string name = 1; }\n');
+    w.write('app/jolt.build', 'task app {\n  use rule.cxx.executable\n  requires    = [dep, msgs]\n  cxx.sources = ["main.cpp"]\n}\n\n' +
+        'task default {\n  use rule.cxx.executable\n  cxx.sources = ["d.cpp"]\n}\n');
+    w.write('app/main.cpp', '#include "dep.h"\n#include "msgs.pb.h"\nint main() { msgs::Hello h; return dep(); }\n');
+    w.user.startTask(w.buildTask('app'));
+    await w.vscode.commands.executeCommand(GENERATE);
+    await w.settle();
+    const item = w.statusBarItems[0];
+    assert.equal(item.visible, false, w.outputChannels[0].text);
+    const before = fs.readFileSync(w.db, 'utf8');
+    w.write('msgs/msgs.proto', 'syntax = "proto3";\npackage msgs;\nmessage Hello { string name = 1 }\n');
+    await w.vscode.commands.executeCommand(GENERATE);
+    await w.settle();
+    assert.ok(item.visible);
+    assert.match(item.text, /Compilation database failed/);
+    assert.deepEqual(w.messages, []);
+    await w.vscode.commands.executeCommand(item.command);
+    assert.ok(w.outputChannels[0].shown);
+    assert.match(w.outputChannels[0].text, /msgs\.proto/);
+    assert.equal(fs.readFileSync(w.db, 'utf8'), before);
+});
+
+test('IDE004_S08 C/C++ is offered the database once', { skip: skipCompdb }, async (t) => {
+    const w = compdbWorkspace({ database: true });
+    t.after(w.cleanup);
+    w.extensions.add(CPPTOOLS);
+    w.answers.push('Yes');
+    await w.vscode.commands.executeCommand(GENERATE);
+    await w.settle();
+    assert.equal(w.messages.length, 1);
+    assert.deepEqual(w.settings.writes.map((x) => [x.key, x.value]), [['C_Cpp.default.compileCommands', '${workspaceFolder}/compile_commands.json']]);
+    await w.vscode.commands.executeCommand(GENERATE);
+    await w.settle();
+    assert.equal(w.messages.length, 1);
+});
+
+// Every file a build and jolt compdb create, rename or delete in the
+// workspace, as the OS reports them, goes to the extension's watcher.
+test('IDE004_S13 files under .jolt and the database itself don\'t regenerate it', { skip: skipCompdb }, async (t) => {
+    const w = compdbWorkspace({ database: true });
+    t.after(w.cleanup);
+    const seen = new Set();
+    const fsw = fs.watch(w.ws, { recursive: true }, (event, name) => {
+        if (name) seen.add(path.join(w.ws, name.toString()));
+    });
+    t.after(() => fsw.close());
+    const built = await run(jolt, ['build', 'app'], w.ws);
+    assert.ok(built.ok, built.stdout + built.stderr);
+    await w.vscode.commands.executeCommand(GENERATE);
+    await w.settle();
+    assert.equal(w.calls.length, 1);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.ok([...seen].some((p) => p.includes(`${path.sep}.jolt${path.sep}out`)), [...seen].join('\n'));
+    assert.ok([...seen].some((p) => path.basename(p).startsWith('compile_commands.json')), [...seen].join('\n'));
+    for (const p of seen) {
+        if (fs.existsSync(p)) w.watchers[0].create(p);
+        else w.watchers[0].remove(p);
+    }
+    w.clock.advance(10000);
+    await w.settle();
+    assert.equal(w.calls.length, 1);
 });

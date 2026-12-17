@@ -70,9 +70,48 @@ is highlighted as Python, with VS Code's Python grammar.
 cd editors/vscode
 npm install
 npx @vscode/vsce package
-code --install-extension jolt-0.1.0.vsix
+code --install-extension jolt-0.3.0.vsix
 ```
 
 The extension formats these files with `jolt fmt` every time they are saved,
 so recipes stay canonical. To turn that off, set `editor.formatOnSave` to
 `false` for the `[jolt]` language in your settings.
+
+### The compilation database
+
+The extension keeps `compile_commands.json` at the workspace root current
+by running [`jolt compdb`](reference/cli.md#jolt-compdb), so that Microsoft's C/C++
+extension or clangd resolves the headers of your dependencies, those of
+included workspaces, generated headers and the toolchain's, without
+include paths in `.clangd` or your settings.
+
+It runs `jolt compdb <request>` in the workspace folder for the request of
+the last build task you started there with Run Build Task (a task name, a
+request typed in *Build request…*, or a `tasks.json` request), or
+`jolt compdb` with no request before any build, which requests what a bare
+`jolt build` does, the `default` task. The command *Jolt: Generate
+Compilation Database* runs it at any time. With the setting
+`jolt.compdb.auto` (on by default) it also runs:
+
+- when you open a folder whose workspace root has no `compile_commands.json`;
+- when you save a `jolt.workspace`, `jolt.build`, `*.rules` or `*.classes` file;
+- when a build task of another request than the database's ends, whether
+  it failed or not;
+- when a file or directory is created, deleted or renamed, except under
+  `.jolt` and `.git` and except the database itself.
+
+Changes within 2 seconds of each other run it once, 2 seconds after the
+last. One `jolt compdb` runs per workspace at a time; whatever happens
+while it runs makes it run once more afterwards. The status bar shows
+when it runs and when it failed; clicking it shows `jolt compdb`'s output.
+A failure shows no other message, and the earlier `compile_commands.json`
+stays in use.
+
+With Microsoft's C/C++ extension, and `C_Cpp.default.compileCommands` not
+set in your user or workspace settings, the extension asks once, after the
+first successful run, whether C/C++ should use the database; *Yes* sets
+`C_Cpp.default.compileCommands` in the folder's workspace settings to
+`${workspaceFolder}/compile_commands.json`. clangd needs no setting: it
+finds `compile_commands.json` at the workspace root. Apart from that one
+setting and `jolt compdb`'s own output, the extension writes nothing into
+the workspace.

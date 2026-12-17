@@ -1,13 +1,16 @@
 // The Jolt extension (IDE-001, ADR-0012): highlighting comes from the
 // TextMate grammar; everything else from the installed jolt's language
 // server, jolt lsp. Jolt is not bundled. Run Build Task offers the
-// workspace's tasks and build requests (IDE-003, tasks.js).
+// workspace's tasks and build requests (IDE-003, tasks.js); jolt compdb
+// keeps the compilation database current (IDE-004, compdb.js).
 'use strict';
 
 const vscode = require('vscode');
-const { execFile } = require('child_process');
+const fs = require('fs');
+const { execFile, spawn } = require('child_process');
 const { LanguageClient } = require('vscode-languageclient/node');
 const { createTasks, TYPE } = require('./tasks');
+const { createCompdb } = require('./compdb');
 
 let client;
 
@@ -38,6 +41,36 @@ function run(program, args, cwd) {
     });
 }
 
+// Runs program with args in cwd, with no time limit, passing what it
+// prints to onOutput as it prints it. ok: it exited with code 0.
+function runStreaming(program, args, cwd, onOutput) {
+    return new Promise((resolve) => {
+        let child;
+        try {
+            child = spawn(program, args, { cwd, windowsHide: true });
+        } catch (e) {
+            onOutput(`couldn't run ${program}: ${e.message}\n`);
+            resolve({ ok: false });
+            return;
+        }
+        child.stdout.on('data', (d) => onOutput(d.toString()));
+        child.stderr.on('data', (d) => onOutput(d.toString()));
+        child.on('error', (e) => {
+            onOutput(`couldn't run ${program}: ${e.message}\n`);
+            resolve({ ok: false });
+        });
+        child.on('close', (code) => resolve({ ok: code === 0 }));
+    });
+}
+
+function isFile(p) {
+    try {
+        return fs.statSync(p).isFile();
+    } catch {
+        return false;
+    }
+}
+
 async function start() {
     const program = joltPath();
     if (!(await runs(program))) {
@@ -66,6 +99,8 @@ async function stop() {
 function activate(context) {
     const tasks = createTasks({ vscode, program: joltPath, run, state: context.workspaceState });
     context.subscriptions.push(vscode.tasks.registerTaskProvider(TYPE, tasks));
+    const compdb = createCompdb({ vscode, program: joltPath, run: runStreaming, state: context.workspaceState, isFile });
+    context.subscriptions.push(...compdb.register());
     context.subscriptions.push(vscode.workspace.onDidChangeConfiguration(async (e) => {
         if (e.affectsConfiguration('jolt.path')) {
             await stop();
