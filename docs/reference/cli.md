@@ -363,7 +363,11 @@ cached as a job's artifact; they never run outside a sandbox.
 
 The database and `.jolt/compdb` are replaced only when every needed job
 succeeded; when one fails, both stay as the last `jolt compdb` left them,
-and the exit code is that of `jolt build`. `jolt build` never changes
+and the exit code is that of `jolt build`. When `-o` names a file in
+`.jolt/compdb`, as the VS Code extension's does
+(`.jolt/compdb/compile_commands.json`), the rest of `.jolt/compdb` is
+replaced around it and the database is then replaced at once, so it is
+never missing. `jolt build` never changes
 them and `jolt compdb` never changes `.jolt/out`. Without a compile, it
 writes `[]` and warns. It ends with the database's path and its number of
 entries.

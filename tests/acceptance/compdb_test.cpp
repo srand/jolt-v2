@@ -422,6 +422,83 @@ TEST_F(CompdbProtoTest, IDE002_S13_AFailedJobLeavesTheEarlierDatabaseUnchanged) 
     EXPECT_FALSE(r.compdb_entries);
 }
 
+// Rule 12 (IDE-004-S16): -o in .jolt/compdb, where the VS Code extension
+// writes the database. Emptying .jolt/compdb keeps it, the placed files are
+// replaced around it, and the database is then replaced all at once.
+TEST_F(CompdbProtoTest, IDE002_Rule12_EmptyingJoltCompdbKeepsTheDatabaseOutputNamesThere) {
+    const std::string db = Join(ws, ".jolt/compdb/compile_commands.json");
+    MkdirAll(Join(ws, ".jolt/compdb"));
+    auto r = compdb({"app"}, ".jolt/compdb/compile_commands.json");
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    ASSERT_EQ(r.compdb_path, db);
+    const Entry* pbcc = nullptr;
+    auto es = entries(db);
+    pbcc = entryFor(es, "msgs.pb.cc");
+    ASSERT_NE(pbcc, nullptr) << ReadFile(db);
+    const std::string placed = pbcc->file;
+    ASSERT_TRUE(IsRegular(placed)) << placed;
+    EXPECT_FALSE(Exists(Join(ws, "compile_commands.json")));
+    // A file the new database doesn't name is removed; the placed files are
+    // placed again, and the database is replaced.
+    WriteFile(Join(ws, ".jolt/compdb/marker"), "x");
+    WriteFile(Join(ws, ".jolt/compdb/linux-amd64-gcc/stale"), "x");
+    WriteFile(placed, "stale\n");
+    r = compdb({"lib", "app"}, ".jolt/compdb/compile_commands.json");
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_FALSE(Exists(Join(ws, ".jolt/compdb/marker")));
+    EXPECT_FALSE(Exists(Join(ws, ".jolt/compdb/linux-amd64-gcc/stale")));
+    ASSERT_TRUE(IsRegular(placed)) << placed;
+    EXPECT_NE(ReadFile(placed), "stale\n");
+    es = entries(db);
+    EXPECT_NE(entryFor(es, "msgs.pb.cc"), nullptr) << ReadFile(db);
+    for (const auto& e : es) EXPECT_EQ(syntaxError(e), std::nullopt);
+    // Nothing is left beside it: no temporary file or directory.
+    for (const auto& n : ReadDirNames(Join(ws, ".jolt"))) EXPECT_FALSE(n.ends_with(".new")) << n;
+    for (const auto& n : ReadDirNames(Join(ws, ".jolt/compdb"))) EXPECT_TRUE(n == "compile_commands.json" || n == "linux-amd64-gcc") << n;
+}
+
+// Rule 12: while .jolt/compdb is emptied and filled again, the file kept
+// is never removed: it is the same file, with the same text, afterwards,
+// until ReplaceFile replaces it all at once (rule 11).
+TEST(IDE002, Rule12_PlaceCompdbNeverRemovesTheKeptFile) {
+    const std::string base = Join(TempDir(), "compdb-keep-" + std::to_string(gopp::os::Getpid()));
+    RemoveAll(base);
+    auto opened = jolt::cache::LocalCache::Open(Join(base, "cache"));
+    ASSERT_TRUE(std::holds_alternative<std::unique_ptr<jolt::cache::LocalCache>>(opened));
+    auto& cache = *std::get<std::unique_ptr<jolt::cache::LocalCache>>(opened);
+    const std::string dir = Join(base, "ws/.jolt/compdb");
+    for (const std::string& keep : {std::string("compile_commands.json"), std::string("sub/cc.json")}) {
+        RemoveAll(dir);
+        WriteFile(Join(dir, keep), "old");
+        WriteFile(Join(dir, "c/app/stale.h"), "x");
+        WriteFile(Join(dir, "sub/other"), "x");
+        auto [before, err] = gopp::os::Stat(Join(dir, keep));
+        ASSERT_FALSE(err);
+        CompdbPlacement p;
+        p.kind = CompdbPlacement::Kind::text;
+        p.at = "c/app/gen.h";
+        p.path = "new";
+        CompdbPlacement q = p;
+        q.at = "sub/placed.h";
+        EXPECT_EQ(PlaceCompdb(cache, dir, {p, q}, Join(dir, keep)), std::nullopt) << keep;
+        auto [after, err2] = gopp::os::Stat(Join(dir, keep));
+        ASSERT_FALSE(err2) << keep;
+        EXPECT_TRUE(gopp::os::SameFile(before, after)) << keep;
+        EXPECT_EQ(ReadFile(Join(dir, keep)), "old");
+        EXPECT_EQ(ReadFile(Join(dir, "c/app/gen.h")), "new");
+        EXPECT_EQ(ReadFile(Join(dir, "sub/placed.h")), "new");
+        EXPECT_FALSE(Exists(Join(dir, "c/app/stale.h")));
+        EXPECT_FALSE(Exists(Join(dir, "sub/other")));
+        // Nothing is left beside dir.
+        for (const auto& n : ReadDirNames(Dir(dir))) EXPECT_EQ(n, "compdb");
+    }
+    // A file outside dir isn't kept: dir is replaced as before.
+    WriteFile(Join(dir, "compile_commands.json"), "old");
+    EXPECT_EQ(PlaceCompdb(cache, dir, {}, Join(base, "ws/compile_commands.json")), std::nullopt);
+    EXPECT_FALSE(Exists(Join(dir, "compile_commands.json")));
+    RemoveAll(base);
+}
+
 // S10: C++20 modules, with clang.
 TEST_F(CompdbTest, IDE002_S10_ModuleInterfacesAreCompiledForTheCompilesThatImportThem) {
     if (!OnPath("clang++") || !OnPath("clang-scan-deps")) GTEST_SKIP() << "clang++ or clang-scan-deps isn't on PATH";

@@ -44,6 +44,53 @@ bool isDir(const std::string& p) {
     return !err && fi->IsDir();
 }
 
+// A directory itself, not a link to one.
+bool isRealDir(const std::string& p) {
+    auto [fi, err] = os::Lstat(p);
+    return !err && fi->IsDir();
+}
+
+// Removes what dir holds except the file at keep, a /-separated path below
+// it, and the directories on the way to it (IDE-002 rule 12).
+std::optional<std::string> removeExcept(const std::string& dir, std::string_view keep) {
+    const std::size_t slash = keep.find('/');
+    const std::string_view first = keep.substr(0, slash);
+    auto [entries, err] = os::ReadDir(dir);
+    if (err) return std::format("{}: {}", dir, errText(err));
+    for (const auto& e : entries) {
+        const std::string name(e->Name());
+        const std::string at = filepath::Join(dir, name).str();
+        if (name == first) {
+            if (slash == std::string_view::npos) continue;  // the kept file
+            if (isRealDir(at)) {
+                if (auto why = removeExcept(at, keep.substr(slash + 1))) return why;
+                continue;
+            }
+        }
+        if (auto rerr = os::RemoveAll(at)) return std::format("{}: {}", at, errText(rerr));
+    }
+    return std::nullopt;
+}
+
+// Moves what from holds into to, entry by entry, merging into the
+// directories that removeExcept left there.
+std::optional<std::string> moveInto(const std::string& from, const std::string& to) {
+    auto [entries, err] = os::ReadDir(from);
+    if (err) return std::format("{}: {}", from, errText(err));
+    for (const auto& e : entries) {
+        const std::string name(e->Name());
+        const std::string src = filepath::Join(from, name).str();
+        const std::string dst = filepath::Join(to, name).str();
+        if (isRealDir(src) && isRealDir(dst)) {
+            if (auto why = moveInto(src, dst)) return why;
+            continue;
+        }
+        if (isRealDir(dst)) (void)os::RemoveAll(dst);
+        if (auto rerr = os::Rename(src, dst)) return std::format("{}: {}", dst, errText(rerr));
+    }
+    return std::nullopt;
+}
+
 }  // namespace
 
 std::string CompdbJson(const std::vector<CompdbEntry>& entries) {
@@ -81,7 +128,8 @@ std::optional<std::string> ReplaceFile(const std::string& path, std::string_view
     return std::nullopt;
 }
 
-std::optional<std::string> PlaceCompdb(cache::LocalCache& cache, const std::string& dir, const std::vector<CompdbPlacement>& placements) {
+std::optional<std::string> PlaceCompdb(cache::LocalCache& cache, const std::string& dir, const std::vector<CompdbPlacement>& placements,
+                                       const std::string& keep) {
     const std::string next = std::format("{}.{}.new", dir, suffix());
     (void)os::RemoveAll(next);
     auto failed = [&](std::string why) -> std::optional<std::string> {
@@ -149,8 +197,18 @@ std::optional<std::string> PlaceCompdb(cache::LocalCache& cache, const std::stri
         }
     }
     (void)os::Remove(links);
-    if (auto err = os::RemoveAll(dir)) return failed(std::format("{}: {}", dir, errText(err)));
-    if (auto err = os::Rename(next, dir)) return failed(std::format("{}: {}", dir, errText(err)));
+    // The database itself, when -o names a file in dir, stays where it is
+    // while the rest is replaced, so that it is never missing; it is then
+    // replaced all at once (IDE-002 rules 11 and 12).
+    const std::string kept = filepath::Clean(keep).str();
+    if (!keep.empty() && kept.starts_with(dir + "/") && isRealDir(dir)) {
+        if (auto e = removeExcept(dir, std::string_view(kept).substr(dir.size() + 1))) return failed(*e);
+        if (auto e = moveInto(next, dir)) return failed(*e);
+        (void)os::RemoveAll(next);
+    } else {
+        if (auto err = os::RemoveAll(dir)) return failed(std::format("{}: {}", dir, errText(err)));
+        if (auto err = os::Rename(next, dir)) return failed(std::format("{}: {}", dir, errText(err)));
+    }
     // Its hard links, by their paths below it: "<fingerprint>\0<path in
     // the artifact>\0<file>\0" each.
     std::string text;

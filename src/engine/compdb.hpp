@@ -31,6 +31,10 @@ std::optional<std::string> ReplaceFile(const std::string& path, std::string_view
 // copy), in a directory beside it that then replaces it, so that dir holds
 // what the database names and nothing else (IDE-002 rules 6 and 12). The
 // same placement given twice is placed once. dir is unchanged on an error.
-std::optional<std::string> PlaceCompdb(cache::LocalCache& cache, const std::string& dir, const std::vector<CompdbPlacement>& placements);
+// keep, an absolute path, is the database's file: when it lies below dir,
+// it stays in place while dir's other files are replaced around it, so
+// that it is never missing (IDE-002 rule 12).
+std::optional<std::string> PlaceCompdb(cache::LocalCache& cache, const std::string& dir, const std::vector<CompdbPlacement>& placements,
+                                       const std::string& keep = {});
 
 }  // namespace jolt::engine

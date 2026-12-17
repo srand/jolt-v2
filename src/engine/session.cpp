@@ -7459,7 +7459,7 @@ private:
             res.errors.push_back(e);
             res.report.succeeded = false;
         };
-        if (auto e = PlaceCompdb(*cache_, filepath::Join(root_, ".jolt", "compdb").str(), placements)) return failed(*e);
+        if (auto e = PlaceCompdb(*cache_, filepath::Join(root_, ".jolt", "compdb").str(), placements, compdbPath_)) return failed(*e);
         if (auto e = ReplaceFile(compdbPath_, CompdbJson(entries))) return failed(*e);
         if (entries.empty()) {
             std::string names;
