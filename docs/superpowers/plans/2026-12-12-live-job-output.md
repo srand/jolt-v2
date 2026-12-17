@@ -8,6 +8,8 @@
 
 **Tech Stack:** C++26 on go++ (`gopp::os::exec`, `gopp::sync`, `gopp::go`, channels), googletest, the test helper program (`tests/sandbox/helper.hpp`).
 
+**Depends on:** the merge of ENGINE-006 rule 28 (another session), see Global Constraints.
+
 **Spec:** `requirements/features/engine/ENGINE-006.json` (+ `.feature`, S41–S49), `requirements/features/dsl/DSL-026.json` (+ `.feature`, S06–S08), design note `docs/superpowers/specs/2026-12-12-live-job-output-design.md`.
 
 ## Global Constraints
@@ -18,7 +20,7 @@
 - Running line: `running <job> (<time>)`, `<time>` = `TotalTimeText` (rule 12), on stdout, only when stdout isn't a terminal, not in jolt.log, for a job silent for the interval since it became running / last wrote / last such line. Interval: `running_interval` in client.conf, default 60 s, `0 s` off.
 - `--mute`/`-m`: no window, a succeeded job's line has no output after it (local and remote); failed jobs' output, jolt.log, job log files, stored output, running lines unchanged.
 - Remote output: the concatenation of an attempt's `AttemptOutput` data stays byte-identical to what the client prints and logs today for that job (`RemoteResult::output`). No change to `contracts/scheduler.proto` (fields `JobOutput.stderr = 4`, `AttemptOutput.stderr = 3` already exist).
-- ENGINE-006 rule 28's printing (stderr on the client's stderr, red) is NOT in this plan; this plan only carries the stderr flag end to end so that rule 28's plan can use it.
+- ENGINE-006 rule 28 (stderr on the client's stderr, red) is implemented in another session. **Start this plan only after that work is merged to master, and rebase `live-job-output` onto it.** Then, before each task, check what rule 28's merge already provides and build on it rather than beside it: Task 1 (the sandbox's separate streams: keep its interface if it has one, and add only the live callback), Task 4 (the stderr flag in the worker, scheduler and client: likely done; keep only the live streaming and batching), Task 6 (the printing of a finished job's output by stream: `JobLine` must carry the output as rule 28's parts, and --mute drops those parts for a succeeded job). The window shows both streams alike, without color (rule 29).
 - Tests are named after the scenario: `TEST(ENGINE006, S44_...)`, `TEST_F(Fixture, ENGINE006_S41_...)`, `TEST(DSL026, S06_...)`.
 - Build and test with the main checkout's new Jolt, inside a memory-capped scope under the shared lock, at most `-j 6`:
   `flock /home/rbrt/git/jopp/.git/jolt-build.lock systemd-run --user --scope -q -p MemoryMax=10G -p MemorySwapMax=0 nix-shell --run "/home/rbrt/git/jopp/artifacts/jolt/bin/jolt build -j 6 \"jolt.verify:filter='<filter>'\""`
