@@ -220,6 +220,25 @@ TEST(CXX002, S11_OnWindowsASharedLibraryIsItsDllAndItsImportLibrary) {
     EXPECT_EQ(translate("cxx.link", f).outputs, (std::vector<std::string>{"libjolt.so"}));
 }
 
+// CXX-003 rule 2: an executable is <name>.exe on Windows, with gcc or clang
+// (MinGW) as with msvc, and <name> elsewhere.
+TEST(CXX003, OnWindowsAnExecutableIsItsNameDotExe) {
+    for (const char* toolchain : {"gcc", "clang"}) {
+        SCOPED_TRACE(toolchain);
+        auto ctx = context(toolchain);
+        ctx.target_os = "windows";
+        ctx.task_name = "app";
+        cxx::FieldValues f{{"objects", Value::List({})}};
+        auto c = translate("cxx.link", f, ctx);
+        EXPECT_EQ(c.outputs, (std::vector<std::string>{"app.exe"}));
+        EXPECT_NE(args(c).find("-o ${out}/app.exe"), std::string::npos) << args(c);
+        cxx::FieldValues named{{"objects", Value::List({})}, {"name", Value::String("jolt")}};
+        EXPECT_EQ(translate("cxx.link", named, ctx).outputs, (std::vector<std::string>{"jolt.exe"}));
+        ctx.target_os = "linux";
+        EXPECT_EQ(translate("cxx.link", f, ctx).outputs, (std::vector<std::string>{"app"}));
+    }
+}
+
 TEST(CXX001, CompilesAndLinksMapTheJobsDirectoriesToFixedPaths) {
     for (const char* kind : {"cxx.compile", "cxx.link"}) {
         cxx::FieldValues f = std::string(kind) == "cxx.compile" ? cxx::FieldValues{{"source", Value::Path("lib/a.cpp")}}

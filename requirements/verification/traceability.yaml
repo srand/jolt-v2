@@ -1901,6 +1901,8 @@ requirements:
       - src/builtin/cxx.rules
       - src/cxx/primitives.cpp
     evidence:
+      - kind: unit
+        ref: tests/cxx/primitives_test.cpp#CXX003.OnWindowsAnExecutableIsItsNameDotExe
       # Rule 3's link group (S07, S08).
       - kind: acceptance
         ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.CXX003_S07_OnLinuxTheDependenciesArchivesAndLibsAreLinkedInALinkGroup
