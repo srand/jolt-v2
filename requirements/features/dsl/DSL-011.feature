@@ -104,7 +104,7 @@ Feature: Configure the workspace in jolt.workspace
 
   @DSL-011-S12
   Scenario: An error in jolt.workspace exits with code 2
-    Given jolt.workspace has an unknown setting "cache_dir" in its workspace block on line 4
+    Given jolt.workspace has cache { url = "http://cache.example:9090" } in its workspace block on line 4
     When the user runs "jolt build"
     Then the command exits with exit code 2 before any job runs
     And the error names jolt.workspace line 4
