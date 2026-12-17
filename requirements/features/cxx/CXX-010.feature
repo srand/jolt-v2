@@ -114,7 +114,7 @@ Feature: Check C/C++ sources with the toolchain's clang-tidy using rule.cxx.tidy
       """
       task proto {
         cxx.sources = ["main.cpp", "start.S"]
-        use rule.protobuf.cxx { sources = ["msg.proto"] }
+        use rule.protobuf.cxx { protos = ["msg.proto"] }
         use rule.cxx.library
         use rule.cxx.tidy
       }
