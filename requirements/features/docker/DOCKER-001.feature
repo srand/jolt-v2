@@ -146,11 +146,14 @@ Feature: Build a container image from a Dockerfile with rule.oci.build
         requires = [busybox, app]
         t = use rule.tree {
           files = {
-            "Dockerfile" = "Dockerfile"
-            "bin/app"    = app.bin.program
+            "Dockerfile" = "Dockerfile",
+            "bin/app" = app.bin.program,
           }
         }
-        use rule.oci.build { context = t.dir  source = "Dockerfile" }
+        use rule.oci.build {
+          context = t.dir
+          source = "Dockerfile"
+        }
       }
       """
     And "app/Dockerfile" contains "FROM busybox:1.36" and "COPY bin/app /usr/bin/app"

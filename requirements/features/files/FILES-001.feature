@@ -13,9 +13,9 @@ Feature: Assemble a directory tree with rule.tree
         requires = [app]
         use rule.tree {
           files = {
-            "bin/app"      = app.bin.program
-            "etc/app.conf" = "app.conf"
-            "share/doc"    = "docs"
+            "bin/app" = app.bin.program,
+            "etc/app.conf" = "app.conf",
+            "share/doc" = "docs",
           }
         }
       }
@@ -45,7 +45,7 @@ Feature: Assemble a directory tree with rule.tree
 
   @FILES-001-S04
   Scenario: Two workspace sources placed at the same path are an evaluation error
-    Given line 6 of "release/jolt.build" is "            \"share/doc/README.md\" = \"app.conf\""
+    Given line 6 of "release/jolt.build" is "            \"share/doc/README.md\" = \"app.conf\","
     When the user runs "jolt build app.release"
     Then the build fails before any job runs, with an evaluation error naming "app.release", the path "share/doc/README.md" and the keys "share/doc" and "share/doc/README.md"
 
@@ -59,13 +59,13 @@ Feature: Assemble a directory tree with rule.tree
 
   @FILES-001-S06
   Scenario: A source outside the workspace is an evaluation error
-    Given line 6 of "release/jolt.build" is "            \"etc/passwd\" = \"/etc/passwd\""
+    Given line 6 of "release/jolt.build" is "            \"etc/passwd\" = \"/etc/passwd\","
     When the user runs "jolt build app.release"
     Then the build fails with an evaluation error naming "app.release", the key "etc/passwd", the source "/etc/passwd" and "release/jolt.build" line 6
 
   @FILES-001-S07
   Scenario Outline: A destination that isn't a relative path in the tree is an evaluation error
-    Given line 6 of "release/jolt.build" is "            \"<key>\" = \"app.conf\""
+    Given line 6 of "release/jolt.build" is "            \"<key>\" = \"app.conf\","
     When the user runs "jolt build app.release"
     Then the build fails with an evaluation error naming "app.release", the key "<key>" and "release/jolt.build" line 6
 
@@ -91,7 +91,7 @@ Feature: Assemble a directory tree with rule.tree
 
   @FILES-001-S10
   Scenario: A workspace source that doesn't exist is an evaluation error
-    Given line 6 of "release/jolt.build" is "            \"etc/extra.conf\" = \"extra.conf\"" and "release/extra.conf" doesn't exist
+    Given line 6 of "release/jolt.build" is "            \"etc/extra.conf\" = \"extra.conf\"," and "release/extra.conf" doesn't exist
     When the user runs "jolt build app.release"
     Then the build fails with an evaluation error naming "app.release", the key "etc/extra.conf", the source "extra.conf" and "release/jolt.build" line 6
 

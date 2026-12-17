@@ -13,8 +13,8 @@ Feature: Pack a directory into a deterministic archive with rule.archive
         requires = [app]
         t = use rule.tree {
           files = {
-            "bin/app"      = app.bin.program
-            "etc/app.conf" = "app.conf"
+            "bin/app" = app.bin.program,
+            "etc/app.conf" = "app.conf",
           }
         }
         use rule.archive { dir = t.dir }
@@ -63,15 +63,15 @@ Feature: Pack a directory into a deterministic archive with rule.archive
 
   @FILES-002-S07
   Scenario: A format that isn't one of the four is an evaluation error
-    Given line 9 of "release/jolt.build" is "  use rule.archive { dir = t.dir  format = \"rar\" }"
+    Given line 9 of "release/jolt.build" is replaced by the lines "  use rule.archive {", "    dir = t.dir", "    format = \"rar\"" and "  }"
     When the user runs "jolt build app.release"
-    Then the build fails with an evaluation error naming "app.release", the param format, the value "rar" and "release/jolt.build" line 9
+    Then the build fails with an evaluation error naming "app.release", the param format, the value "rar" and "release/jolt.build" line 11
 
   @FILES-002-S08
   Scenario Outline: An invalid archive name is an evaluation error
-    Given line 9 of "release/jolt.build" is "  use rule.archive { dir = t.dir  name = \"<name>\" }"
+    Given line 9 of "release/jolt.build" is replaced by the lines "  use rule.archive {", "    dir = t.dir", "    name = \"<name>\"" and "  }"
     When the user runs "jolt build app.release"
-    Then the build fails with an evaluation error naming "app.release", the param name and "release/jolt.build" line 9
+    Then the build fails with an evaluation error naming "app.release", the param name and "release/jolt.build" line 11
 
     Examples:
       | name     |
