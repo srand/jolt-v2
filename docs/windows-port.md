@@ -81,8 +81,10 @@ As in go++: platform code lives in files named for the platform.
 - [x] The shared cache's store (`shared_store_windows.cpp`): Linux only, as
   the product's scope says; `SharedStore::Open` fails.
 - [x] Dockerfile RUN steps (`oci/run.cpp`): their overlay layer is Linux's.
-- [ ] The test program for Windows, tests that need milestone 2 or 3 skip
-  with the reason.
+- [x] The test program for Windows; tests of Linux's facilities skip with
+  the reason, those that need the sandbox skip with its error.
+- [x] File locks, free space, the machine's memory and CPUs through
+  go++'s x/sys/windows.
 
 ### 2. The Windows sandbox (ADR-0008, "Windows (partial)")
 
@@ -158,5 +160,36 @@ job runs and how the local cache is kept:
 
 ## Status
 
-Milestone 1, from Linux, under wine 11: see the commit that completes it
-for the test counts.
+Milestone 1, from Linux, under wine 11 (each googletest suite in a wine
+process of its own, 600 s at most), on 2026-12-13:
+
+| | tests |
+| --- | --- |
+| run | 3223 (292 suites, none crashed or timed out) |
+| passed | 1824 |
+| skipped | 984: 735 need the sandbox, 117 the shared cache's server, 15 Linux's facilities, 117 a program the tests don't find under wine (g++, go, rustc, zig, newuidmap, ...) |
+| failed | 415 |
+
+go++'s tests of x/sys/windows (`GoXSysWindows.*` in gopp.tests.windows):
+4 of 4 pass under wine.
+
+What fails is milestone 3's (and, for staging, milestone 2's):
+
+- Paths: Jolt uses `filepath`, whose separator is `\` on Windows, for
+  paths that are `/`-separated by definition: the paths of recipes and
+  their command lines (DSL-003: the same result on every OS), pkg-config's
+  paths of a Linux system image, OCI layers' paths, `file://` URIs of the
+  LSP. Those need go++'s `path` (or `filepath.ToSlash`) where the path
+  isn't the machine's.
+- Tests that write workspaces for the configuration `linux-amd64-gcc`,
+  whose toolchain (g++) Windows doesn't have; tests that need host
+  programs that are Linux programs here (git, cmake, ninja through wine).
+- Staging a job's inputs fails with "Broken pipe" before the sandbox's
+  error: staging on Windows is milestone 2's (per-job copies, ADR-0020).
+- Unix permissions: the secrets' and the token file's mode checks
+  (SANDBOX-007, SEC-001 rule 10), the executable bit (IDENT-001 says no
+  file is executable on Windows; tests expect Linux's), read-only files.
+- Hangs under wine, go++'s to look into: once in two runs the test
+  program didn't exit after `ContractDIST004`'s tests had all passed; the scheduler's
+  `ServerDIST004.S01` waited forever for the scheduler to stop (the
+  scheduler's tests are no longer in the Windows test program).

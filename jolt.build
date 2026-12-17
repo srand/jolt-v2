@@ -104,7 +104,7 @@ task jolt.tests {
       # index's benchmark, the shared cache's server and store, the
       # scheduler (which run only on Linux) and Nix (DIST-005: no Windows
       # client has a Nix environment).
-      cxx.sources = ["tests/main.cpp"] + [for f in glob("tests/*/*.cpp") if !("${f}" in ["tests/sandbox/abi32_test.cpp", "tests/ident/index_bench_test.cpp", "tests/cache/shared_store_test.cpp", "tests/cache/server_test.cpp", "tests/dist/server_test.cpp", "tests/ident/nix_test.cpp", "tests/acceptance/nix_shell_test.cpp"]): f]
+      cxx.sources = ["tests/main.cpp"] + [for f in glob("tests/*/*.cpp") if !(f.name in ["abi32_test.cpp", "index_bench_test.cpp", "shared_store_test.cpp", "nix_test.cpp", "nix_shell_test.cpp"] || (f.name == "server_test.cpp" && f.dir.name != "lsp")): f]
     }
     default {
       requires    = [jolt.lib, syslib.googletest, syslib.mimalloc]
