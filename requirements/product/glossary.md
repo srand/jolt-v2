@@ -20,6 +20,8 @@
 | rule result | The symbol a use line is assigned to (`pp = use rule.<name>`), whose fields are what the rule provides; read in later use blocks, export blocks and file blocks (DSL-008) | not: artifact |
 | fingerprint | BLAKE3 hash of everything that influences a job's result, including the fingerprint format version (IDENT-001) | not: hash, digest, identity, key |
 | include record | The headers one compile read and their content hashes, stored in the cache under the compile's base fingerprint (IDENT-002) | not: manifest, depfile |
+| compilation database | `compile_commands.json` in clang's JSON Compilation Database format, which jolt compdb writes for the requested tasks and their dependencies, with real paths on the client (IDE-002) | not: include record, compdb record |
+| compdb record | The compiles an opaque job ran, with the generated files they read, recorded in its artifact at its fixed paths and read only by jolt compdb (IDE-002) | not: compilation database, depfile |
 | base fingerprint | A compile's fingerprint without header contents, with only the paths of its candidate headers (IDENT-002) | not: fingerprint |
 | workspace tree | Merkle tree of the BLAKE3 hashes of the workspace's files, indexed by the client and pushed to the shared cache's workspace object store for remote builds (DIST-001) | not: snapshot, checkout |
 | build priority | A build's rank for the scheduler, -10 to 10, capped by the token's role (DIST-001) | |

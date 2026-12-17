@@ -124,6 +124,13 @@ First release:
     shared cache on one Linux machine, and jolt cluster join adds a
     developer machine, CI runner or worker with a join string, which it
     trades for a token of its own (DIST-008).
+25. A compilation database for clangd and similar tools: jolt compdb
+    writes one compile_commands.json for the requested tasks and their
+    dependencies, from rule.cxx, the native and opaque modes of the CMake
+    and Meson rules, autotools and the C code of Go and Rust builds, with
+    the headers of dependencies, generators, toolchains from tasks and
+    configuration images placed at real paths, without running the
+    compiles (IDE-002).
 
 ## Out of scope
 
@@ -170,9 +177,10 @@ own requirements before it is built; do not build them on speculation.
   rules such as "only the owner can cancel a build".
 - **Web UI or dashboard.** A view of builds, workers and the cache, as a
   separate client of the scheduler.
-- **IDE integration beyond the language server.** For example generating
-  `compile_commands.json`. The language server and VS Code extension for
-  recipes are in the first release (IDE-001).
+- **IDE integration beyond the language server and the compilation
+  database.** For example a debugger configuration or a VS Code task
+  provider. The language server and VS Code extension for recipes (IDE-001)
+  and jolt compdb (IDE-002) are in the first release.
 - **Test-specific features.** For example JUnit-style result reports and
   retries of flaky tests.
 - **Deploy tasks.** Tasks with side effects outside the build (deploying,
