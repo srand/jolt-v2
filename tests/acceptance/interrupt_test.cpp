@@ -17,6 +17,9 @@
 #include <format>
 #include <functional>
 #include <memory>
+#include <optional>
+#include <utility>
+#include <vector>
 
 using namespace jolt::engine;
 using namespace jolt::testing;
@@ -29,6 +32,13 @@ protected:
     std::string printed;
     gopp::sync::Mutex printedMu;
     std::function<void(SessionOptions&)> tweak;  // changes the options of run's builds
+    // The timing asserts measure a reaction from the event that triggers it
+    // (an interrupt sent, a job's end), not from the build's start, which a
+    // loaded machine delays with indexing, discovery and staging: what each
+    // print said and when, and when the last interrupt was sent.
+    using Clock = std::chrono::steady_clock;
+    std::vector<std::pair<Clock::time_point, std::string>> prints;
+    std::optional<Clock::time_point> lastSent;
 
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
@@ -85,10 +95,33 @@ rule consume {
         write(task + "/jolt.build", "task " + task + " {\n  use rule.slow { seconds = \"" + seconds + "\" }\n}\n");
     }
 
+    // Records that an interrupt is sent now; before it is sent.
+    void markSent() {
+        std::lock_guard g(printedMu);
+        lastSent = Clock::now();
+    }
+    Clock::time_point sentAt() {
+        std::lock_guard g(printedMu);
+        EXPECT_TRUE(lastSent.has_value()) << "no interrupt was sent";
+        return lastSent.value_or(Clock::now());
+    }
+    // When the first print with needle in it came; now if none did.
+    Clock::time_point printedAt(const std::string& needle) {
+        std::lock_guard g(printedMu);
+        for (const auto& [t, s] : prints) {
+            if (s.find(needle) != std::string::npos) return t;
+        }
+        ADD_FAILURE() << "never printed: " << needle;
+        return Clock::now();
+    }
+    static double secs(Clock::duration d) { return std::chrono::duration<double>(d).count(); }
+
     // Runs the build; interrupt is told each status (several times a
     // second) and returns how many interrupts to send now.
     SessionResult run(std::vector<std::string> requests, std::function<int(const BuildStatus&)> interrupt = {}, bool keepGoing = false) {
         printed.clear();
+        prints.clear();
+        lastSent.reset();
         SessionOptions o;
         o.cwd = ws;
         o.requests = std::move(requests);
@@ -96,15 +129,19 @@ rule consume {
         o.keep_going = keepGoing;
         o.stage_after = std::chrono::hours(1);
         o.print = [this](const std::string& s) {
+            auto now = Clock::now();
             std::lock_guard g(printedMu);
             printed += s;
+            prints.emplace_back(now, s);
         };
         if (tweak) tweak(o);
         auto c = o.interrupts ? *o.interrupts : gopp::make_chan<int>(16);
         o.interrupts = c;
         if (interrupt) {
-            o.status = [c, interrupt](const BuildStatus& s) {
-                for (int n = interrupt(s); n > 0; --n) c.trySend(1);
+            o.status = [this, c, interrupt](const BuildStatus& s) {
+                int n = interrupt(s);
+                if (n > 0) markSent();
+                for (; n > 0; --n) c.trySend(1);
             };
         }
         return RunSession(o);
@@ -179,12 +216,18 @@ TEST_F(InterruptTest, ENGINE003_S10_AnInterruptLetsRunningJobsFinishAndCancelsTh
 
 TEST_F(InterruptTest, ENGINE003_S11_ASecondInterruptCancelsTheRunningJobsWithoutPublishing) {
     slow("lib", "60");
-    auto start = std::chrono::steady_clock::now();
     auto r = run({"app"}, whileRunning(libJob, 1, 1));
-    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(30)) << "lib's command was stopped";
+    auto returned = Clock::now();
     EXPECT_EQ(r.exit_code, 130) << errors(r) << out();
     EXPECT_EQ(stateOf(r, "job", libJob), State::cancelled);
     EXPECT_NE(out().find("cancelled " + libJob + " ("), std::string::npos) << out();
+    // lib's command, 60 s left, was stopped on the second interrupt: rule 10
+    // says at once and S11 gives no number; 5 s from the second interrupt to
+    // the build's end, which waits for the command (rule 11), far below the
+    // 60 s it would otherwise run.
+    EXPECT_LE(printedAt("cancelled " + libJob + " ("), returned);
+    auto took = returned - sentAt();
+    EXPECT_LT(took, std::chrono::seconds(5)) << secs(took) << " s";
     EXPECT_FALSE(cached("lib")) << "no artifact is published for it";
     EXPECT_TRUE(r.summary.starts_with("build failed in ")) << r.summary;
     EXPECT_TRUE(r.errors.empty()) << errors(r) << "a cancelled job isn't listed (rule 12)";
@@ -193,11 +236,13 @@ TEST_F(InterruptTest, ENGINE003_S11_ASecondInterruptCancelsTheRunningJobsWithout
 
 TEST_F(InterruptTest, ENGINE003_S11_BothInterruptsAtOnceCancelTheRunningJob) {
     slow("lib", "60");
-    auto start = std::chrono::steady_clock::now();
     auto r = run({"lib"}, whileRunning(libJob, 2));
-    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(30));
+    auto returned = Clock::now();
     EXPECT_EQ(r.exit_code, 130) << errors(r) << out();
     EXPECT_EQ(stateOf(r, "job", libJob), State::cancelled);
+    // As above: rule 10's at once, 5 s from the interrupts to the build's end.
+    auto took = returned - sentAt();
+    EXPECT_LT(took, std::chrono::seconds(5)) << secs(took) << " s";
     EXPECT_FALSE(cached("lib"));
 }
 
@@ -408,9 +453,8 @@ TEST_F(InterruptTest, ENGINE003_TheLookupsOfJobsAboveACreatingJobEndPromptlyWhen
     write("build/rules/diamond.rules", diamondRules(30));
     write("prog/jolt.build", "task prog {\n  use rule.failing\n}\n");
     write("top/jolt.build", "task top {\n  use rule.diamond\n  requires        = [prog]\n  diamond.program = prog.bin.program[0]\n}\n");
-    auto start = std::chrono::steady_clock::now();
     auto r = run({"top"});
-    auto took = std::chrono::steady_clock::now() - start;
+    auto returned = Clock::now();
     EXPECT_EQ(r.exit_code, 1) << errors(r) << out();
     EXPECT_EQ(stateOf(r, "job", "prog@linux-amd64-gcc job x.prog"), State::failed) << out();
     for (const auto& j : r.jobs) {
@@ -418,7 +462,11 @@ TEST_F(InterruptTest, ENGINE003_TheLookupsOfJobsAboveACreatingJobEndPromptlyWhen
             EXPECT_NE(j.state, State::succeeded) << j.name;
         }
     }
-    EXPECT_LT(took, std::chrono::seconds(5)) << std::chrono::duration<double>(took).count() << " s";
+    // From prog's job's end to the build's: the waiting lookups, the
+    // client's own work, end at once as cancelled (rule 14), within a second
+    // as S16 bounds the client's work a failure cancels.
+    auto took = returned - printedAt("failed prog@linux-amd64-gcc job x.prog");
+    EXPECT_LT(took, std::chrono::seconds(1)) << secs(took) << " s";
 }
 
 TEST_F(InterruptTest, ENGINE003_S11_ASecondInterruptCancelsARunningLookup) {
@@ -439,21 +487,23 @@ TEST_F(InterruptTest, ENGINE003_S11_ASecondInterruptCancelsARunningLookup) {
     auto calls = std::make_shared<std::atomic<int>>(0);
     tweak = [&](SessionOptions& o) {
         o.interrupts = interrupts;
-        o.before_lookup = [interrupts, calls](const std::string&) {
+        o.before_lookup = [this, interrupts, calls](const std::string&) {
             if (++*calls == 3) {
+                markSent();
                 interrupts.trySend(1);
                 interrupts.trySend(1);
             }
             gopp::time::Sleep(std::chrono::milliseconds(100));
         };
     };
-    auto start = std::chrono::steady_clock::now();
     auto r = run({"chain"});
-    auto took = std::chrono::steady_clock::now() - start;
+    auto took = Clock::now() - sentAt();
     EXPECT_EQ(r.exit_code, 130) << errors(r) << out();
     EXPECT_EQ(stateOf(r, "lookup", "chain@linux-amd64-gcc job x.c40"), State::cancelled) << out();
     EXPECT_LE(calls->load(), 5);
-    EXPECT_LT(took, std::chrono::seconds(3)) << std::chrono::duration<double>(took).count() << " s";
+    // From the interrupts to the build's end: the lookup ends as cancelled
+    // within a second, as S15 bounds it after the first interrupt.
+    EXPECT_LT(took, std::chrono::seconds(1)) << secs(took) << " s";
     EXPECT_TRUE(r.errors.empty()) << errors(r) << "a cancelled job isn't listed (rule 12)";
     for (const auto& j : r.jobs) EXPECT_NE(j.kind, "job") << j.name << " was added";
 }
@@ -524,14 +574,15 @@ TEST_F(InterruptTest, ENGINE003_AFailureCancelsARunningLookup) {
             gopp::time::Sleep(std::chrono::milliseconds(100));
         };
     };
-    auto start = std::chrono::steady_clock::now();
     auto r = run({"prog", "chain"});
-    auto took = std::chrono::steady_clock::now() - start;
+    auto took = Clock::now() - printedAt("failed prog@linux-amd64-gcc job x.prog");
     EXPECT_EQ(r.exit_code, 1) << errors(r) << out();
     EXPECT_EQ(stateOf(r, "job", "prog@linux-amd64-gcc job x.prog"), State::failed) << out();
     EXPECT_EQ(stateOf(r, "lookup", "chain@linux-amd64-gcc job x.c60"), State::cancelled) << out();
     EXPECT_LT(calls->load(), 60);
-    EXPECT_LT(took, std::chrono::seconds(5)) << std::chrono::duration<double>(took).count() << " s";
+    // From prog's job's end to the build's: the lookup, the client's own
+    // work, ends as cancelled within a second (rule 14, as S16 bounds it).
+    EXPECT_LT(took, std::chrono::seconds(1)) << secs(took) << " s";
 }
 
 // ---- the client's own work when the build stops (ENGINE-003 rule 14,
@@ -580,7 +631,6 @@ config slow {
             WriteFile(marker, "");
         };
     };
-    auto start = std::chrono::steady_clock::now();
     auto r = run({"lib", "tool@slow"}, [libRunning, sent](const BuildStatus& s) {
         if (s.longest == libJob) *libRunning = true;
         // lib's command and the discovery.
@@ -588,12 +638,20 @@ config slow {
         *sent = true;
         return 1;
     });
-    auto took = std::chrono::steady_clock::now() - start;
+    auto returned = Clock::now();
     EXPECT_TRUE(*sent) << out();
     EXPECT_EQ(r.exit_code, 130) << errors(r) << out();
     EXPECT_NE(out().find("interrupted: waiting for 1 running job; interrupt again to cancel them\n"), std::string::npos) << out();
     EXPECT_EQ(stateOf(r, "job", libJob), State::succeeded) << out();
     EXPECT_NE(out().find("cancelled toolchain.discover slow ("), std::string::npos) << out();
     EXPECT_NE(stateOf(r, "lookup", "tool@slow job out"), State::succeeded) << out();
-    EXPECT_LT(took, std::chrono::seconds(20)) << std::chrono::duration<double>(took).count() << " s";
+    // From the interrupt to the discovery's line: the client's own work ends
+    // at once as cancelled (rule 14), within a second as S15 bounds a lookup.
+    auto took = printedAt("cancelled toolchain.discover slow (") - sentAt();
+    EXPECT_LT(took, std::chrono::seconds(1)) << secs(took) << " s";
+    // And its driver, 30 s of sleep, was stopped: the build, which waits for
+    // it (rule 11), ends once lib's job, at most 3 s more, has; 10 s from the
+    // interrupt.
+    auto ended = returned - sentAt();
+    EXPECT_LT(ended, std::chrono::seconds(10)) << secs(ended) << " s";
 }

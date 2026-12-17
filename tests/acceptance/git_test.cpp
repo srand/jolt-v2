@@ -362,13 +362,15 @@ TEST_F(GitTest, ENGINE003_ASecondInterruptStopsAFetchInProgress) {
         }
         c.trySend(1);
     };
-    auto start = std::chrono::steady_clock::now();
     auto r = RunSession(o);
+    auto returned = std::chrono::steady_clock::now();
     stall.store(false);
     std::lock_guard g(printedMu);
-    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(30)) << printed;
     EXPECT_EQ(r.exit_code, 130) << errors(r) << printed;
     ASSERT_TRUE(second) << printed;
+    // The build ends after the second interrupt; measured from that
+    // interrupt, not the build's start.
+    EXPECT_LT(returned - *second, std::chrono::seconds(30)) << printed;
     ASSERT_TRUE(cancelledAt) << printed;
     EXPECT_LT(*cancelledAt - *second, std::chrono::seconds(1)) << "git is killed at once\n" << printed;
     EXPECT_EQ(printed.find("failed " + name), std::string::npos) << printed;

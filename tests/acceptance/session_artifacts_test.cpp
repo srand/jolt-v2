@@ -19,6 +19,7 @@
 #include <chrono>
 #include <functional>
 #include <memory>
+#include <optional>
 
 using namespace jolt::engine;
 using namespace jolt::testing;
@@ -201,16 +202,21 @@ TEST_F(SessionArtifactsTest, ENGINE016_S07_ACancelledJobPlacesNoSessionArtifact)
     WriteFile(out("smoke/logs/run.log"), "an earlier build\n");
     const std::string job = "smoke@linux-amd64-gcc job run.log";
     auto seen = std::make_shared<int>(-1);
-    auto start = std::chrono::steady_clock::now();
+    auto second = std::make_shared<std::optional<std::chrono::steady_clock::time_point>>();
     auto r = run({"smoke"}, [=](const BuildStatus& s) {
         if (*seen < 0) {
             if (s.longest != job) return 0;
             *seen = 0;
             return 1;
         }
-        return ++*seen == 2 ? 1 : 0;
+        if (++*seen != 2) return 0;
+        *second = std::chrono::steady_clock::now();
+        return 1;
     });
-    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(30)) << "the job was stopped";
+    // Measured from the second interrupt, not the build's start, which a
+    // loaded machine delays: the job's 60 s command was stopped.
+    ASSERT_TRUE(second->has_value()) << shown();
+    EXPECT_LT(std::chrono::steady_clock::now() - **second, std::chrono::seconds(30)) << "the job was stopped";
     EXPECT_EQ(r.exit_code, 130) << errors(r) << shown();
     EXPECT_FALSE(Exists(out("smoke/logs"))) << ReadFile(out("smoke/logs/run.log"));
 }

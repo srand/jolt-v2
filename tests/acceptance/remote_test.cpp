@@ -36,6 +36,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstring>
 #include <sstream>
 
@@ -1164,16 +1165,21 @@ TEST_F(RemoteTest, ENGINE003_S11_ASecondInterruptCancelsTheRunningClusterJob) {
     auto& w = worker({.id = "w1"});
     w.Hold("out.txt");  // never released: only the cancel ends it
     interrupts = gopp::make_chan<int>(4);
-    gopp::go([&w, c = *interrupts] {
+    // When the second interrupt was sent; the build ends after it.
+    auto second = std::make_shared<std::atomic<std::chrono::steady_clock::rep>>(0);
+    gopp::go([&w, c = *interrupts, second] {
         for (int i = 0; i < 1000 && w.Assigned() == 0; ++i) gopp::time::Sleep(gopp::time::Millisecond * 10);
         gopp::time::Sleep(gopp::time::Millisecond * 300);
         c.trySend(1);
         gopp::time::Sleep(gopp::time::Millisecond * 200);
+        second->store(std::chrono::steady_clock::now().time_since_epoch().count());
         c.trySend(1);
     });
-    auto start = std::chrono::steady_clock::now();
     auto r = build({"gen"}, ciToken);
-    EXPECT_LT(std::chrono::steady_clock::now() - start, 20s);
+    // Measured from the second interrupt, not the build's start, which a
+    // loaded machine delays: the held cluster job was cancelled.
+    ASSERT_NE(second->load(), 0) << printed;
+    EXPECT_LT(std::chrono::steady_clock::now() - std::chrono::steady_clock::time_point(std::chrono::steady_clock::duration(second->load())), 20s);
     EXPECT_EQ(r.exit_code, 130) << errors(r) << printed;
     EXPECT_TRUE(contains(printed, "cancelled gen@linux-amd64-gcc job out.txt (")) << printed;
     EXPECT_FALSE(contains(printed, "succeeded gen@linux-amd64-gcc job out.txt")) << printed;

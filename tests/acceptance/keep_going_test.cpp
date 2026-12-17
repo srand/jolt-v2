@@ -19,6 +19,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 
 using namespace jolt::engine;
 using namespace jolt::testing;
@@ -303,16 +304,21 @@ TEST_F(KeepGoingTest, ENGINE018_S05_AFailureInAnotherTaskStopsTheShardsAndTheMer
 TEST_F(KeepGoingTest, ENGINE018_S06_AnInterruptCancelsTheMerge) {
     unittests("    sleep = \"60\"\n");
     auto seen = std::make_shared<int>(-1);
-    auto start = std::chrono::steady_clock::now();
+    auto second = std::make_shared<std::optional<std::chrono::steady_clock::time_point>>();
     auto r = run({"unittests"}, [=](const BuildStatus& s) {
         if (*seen < 0) {
             if (s.longest.find(" job shard") == std::string::npos) return 0;
             *seen = 0;
             return 1;
         }
-        return ++*seen == 2 ? 1 : 0;
+        if (++*seen != 2) return 0;
+        *second = std::chrono::steady_clock::now();
+        return 1;
     });
-    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(40)) << "the shards were stopped";
+    // Measured from the second interrupt, not the build's start, which a
+    // loaded machine delays: the shards' 60 s commands were stopped.
+    ASSERT_TRUE(second->has_value()) << shown();
+    EXPECT_LT(std::chrono::steady_clock::now() - **second, std::chrono::seconds(40)) << "the shards were stopped";
     EXPECT_EQ(r.exit_code, 130) << errors(r) << shown();
     EXPECT_EQ(line("merged.xml"), "") << shown();
     EXPECT_FALSE(Exists(out("unittests/junit/merged.xml")));

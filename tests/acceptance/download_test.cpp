@@ -868,15 +868,17 @@ TEST_F(DownloadTest, ENGINE003_S14_ASecondInterruptStopsADownloadInProgress) {
         }
         c.trySend(1);
     };
-    auto start = std::chrono::steady_clock::now();
     auto r = RunSession(o);
+    auto returned = std::chrono::steady_clock::now();
     stop->store(true);
     slow->Close();
     std::lock_guard g(printedMu);
-    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(30)) << printed;
     EXPECT_EQ(r.exit_code, 130) << errors(r) << printed;
     EXPECT_NE(printed.find("interrupted: waiting for 1 running job; interrupt again to cancel them\n"), std::string::npos) << printed;
     ASSERT_TRUE(second) << printed;
+    // The build ends after the second interrupt, not after the download's
+    // 2 minutes; measured from that interrupt, not the build's start.
+    EXPECT_LT(returned - *second, std::chrono::seconds(30)) << printed;
     ASSERT_TRUE(cancelledAt) << printed;
     EXPECT_LT(*cancelledAt - *second, std::chrono::seconds(1)) << "the download stops within a second\n" << printed;
     EXPECT_EQ(printed.find("failed " + name), std::string::npos) << printed;
