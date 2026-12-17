@@ -70,3 +70,21 @@ Feature: Build a Go program with rule.go.executable
     Given "svc/main.go" embeds "svc/static/index.html" with //go:embed and "jolt build svc" succeeded
     When the user edits "svc/static/index.html" and runs "jolt build svc"
     Then the go.build job runs again, since its depfile names "svc/static/index.html"
+
+  @GO-001-S10
+  Scenario: preset.go.race builds the program with the race detector and cgo
+    Given a configuration "race" like "linux-amd64" whose config block holds "use preset.go.race", and "svc" leaves go.cgo false
+    When the user runs "jolt build svc@race"
+    Then go build runs with -race, CGO_ENABLED=1 and CC from the gcc toolchain, and the program runs
+
+  @GO-001-S11
+  Scenario: The race detector needs a C/C++ toolchain
+    Given the configuration "linux-amd64-go" has toolchain = ["go123"] only, and "svc" sets go.race = true
+    When the user runs "jolt build svc@linux-amd64-go"
+    Then the build fails with an evaluation error naming "svc", "race" and "linux-amd64-go"
+
+  @GO-001-S12
+  Scenario: The race detector on an unsupported platform is an error
+    Given the configuration "windows-arm64" has os = "windows", arch = "arm64" and toolchain = ["clang", "go123"], and "svc" sets go.race = true
+    When the user runs "jolt build svc@windows-arm64"
+    Then the build fails with an evaluation error naming "svc", "race" and "windows-arm64"

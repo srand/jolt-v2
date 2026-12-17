@@ -1,0 +1,46 @@
+{
+  "id": "CXX-013",
+  "title": "Build with link-time optimization, hardening and frame pointers through typed params, and apply them with builtin presets",
+  "type": "functional",
+  "priority": "medium",
+  "status": "draft",
+  "intent": "A C/C++ developer turns on link-time optimization, the usual security hardening or frame pointers for profiling with one portable setting or preset, for one task or a whole configuration, and gets the matching flags of gcc, clang or msvc on every compile, archive and link without writing them per toolchain.",
+  "preconditions": [],
+  "rules": [
+    "The rules rule.cxx.library and rule.cxx.executable declare lto, hardening and frame_pointers (bool, each default false), in the family cxx (DSL-008), so that a task, a preset or a configuration sets cxx.lto, cxx.hardening and cxx.frame_pointers. Every compile, archive and link of the task gets their flags as the rules below say, as it gets those of cxx.sanitizers (CXX-011); with all three false nothing changes.",
+    "cxx.lto = true gives, with gcc, -flto=auto to every compile and link of the task; with clang, -flto=thin to every compile and link, and on configurations whose os is linux or windows also -fuse-ld=lld to every link; with msvc, /GL to every compile, /LTCG to every link and /LTCG to the archive (lib.exe). The output stays byte-identical for the same inputs (CXX-004 rule 15), whatever number of CPUs the link's LTO uses.",
+    "With cxx.lto = true, the cxx.archive job of a static library builds the archive with the archiver of the toolchain that knows its LTO objects: gcc-ar with gcc and llvm-ar with clang, in deterministic mode (CXX-004 rule 13), so that the archive's symbol index lists the objects' symbols and the archive links. The archive artifact records lto = true, and a link that links an archive with lto = true gets the link flags of rule 2 even when its own task's cxx.lto is false, so that LTO objects from a dependency always link.",
+    "cxx.hardening = true gives, with gcc and clang: every compile -fstack-protector-strong; every compile whose cxx.optimize isn't none -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 (with none, no _FORTIFY_SOURCE, as it needs optimization); every C++ compile -D_GLIBCXX_ASSERTIONS, and with clang also -D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST; every compile on arch amd64 -fcf-protection=full, and on arch arm64 with os linux -mbranch-protection=standard. On os linux, every compile of an executable also gets -fPIE and every compile of a static library -fPIC (a shared library's compiles are already position-independent, CXX-002 rule 8), every link of an executable -pie, and every link of an executable or shared library -Wl,-z,relro,-z,now. On os macos and windows no PIE or relro flag is given: macOS executables are position-independent by default and macOS has no relro, and MinGW's linker marks executables dynamicbase by default.",
+    "cxx.hardening = true gives, with msvc: every compile /GS /guard:cf; every link /guard:cf /DYNAMICBASE /HIGHENTROPYVA, and on arch amd64 also /CETCOMPAT.",
+    "cxx.hardening = true on a configuration whose os is none is an evaluation error naming the task and the configuration, since a bare-metal program provides its own stack-protector and fortify runtime.",
+    "cxx.frame_pointers = true gives, with gcc and clang, every compile -fno-omit-frame-pointer, and on arch amd64 and arm64 also -mno-omit-leaf-frame-pointer. A compile that cxx.sanitizers (CXX-011 rule 2) already gives -fno-omit-frame-pointer gets it once. With msvc it gives nothing on amd64 and arm64: /Oy- exists only in the x86 compiler, and the unwind data of amd64 and the frame records of arm64 already give a profiler full stacks.",
+    "The flags of rules 2 to 7 come in a compile's arguments after those of warnings, pic and visibility and before its defines (CXX-004 rule 11), and in a link's arguments before its ldflags (CXX-004 rule 14), so that a task's cxx.defines, cxx.flags and cxx.ldflags can override them (cxx.flags += [\"-U_FORTIFY_SOURCE\"]).",
+    "The fingerprint of every compile, archive and link covers lto, hardening and frame_pointers (IDENT-001), as they count as the params they are, so builds with and without them never share objects, archives or programs.",
+    "Jolt ships the builtin presets (DSL-032) preset.cxx.lto, which sets cxx.lto = true; preset.cxx.hardened, which sets cxx.hardening = true; and preset.cxx.profiling, which sets cxx.frame_pointers = true and cxx.debug_info = true. preset.release, preset.release_debug_info, preset.debug, preset.min_size and preset.cxx.release and its siblings (DSL-032 rules 3 and 5) don't change: none of them uses these presets.",
+    "lto, hardening and frame_pointers are params of rule.cxx.library and rule.cxx.executable only: cxx.lto, cxx.hardening and cxx.frame_pointers, and the presets of rule 10, don't reach the projects that rule.cmake (CMAKE-001) and rule.meson (MESON-001) build, which are in other families (DSL-008 rule 5) and keep their own settings."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "CXX-013-S01",
+    "CXX-013-S02",
+    "CXX-013-S03",
+    "CXX-013-S04",
+    "CXX-013-S05",
+    "CXX-013-S06",
+    "CXX-013-S07",
+    "CXX-013-S08",
+    "CXX-013-S09"
+  ],
+  "contracts": [],
+  "decisions": [],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ],
+    "notes": "Amends, when approved, CXX-002 rule 2 (the params lto, hardening and frame_pointers), CXX-003 rule 1 by reference, and CXX-004 rules 11, 13 and 14 (where the flags go, the LTO archiver). DSL-032 lists the three presets. Tests check the commands of the jobs for gcc and clang and, with the msvc toolchain from a task (JOLT_TEST_XWIN, clang-cl and lld-link), for msvc; that a hardened gcc executable on Linux is PIE with BIND_NOW and GNU_RELRO (read from its ELF headers by the test program); and that an LTO archive links into a non-LTO executable. musl ignores _FORTIFY_SOURCE; tests check the flag, not its effect. User's decisions 2026-12-15: three bool params, three presets, preset.release unchanged, not passed to rule.cmake or rule.meson."
+  },
+  "open_questions": []
+}

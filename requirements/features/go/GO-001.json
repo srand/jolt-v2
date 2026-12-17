@@ -9,12 +9,14 @@
     "A task uses rule.go.executable (DSL-008), and its configuration names a go toolchain (DSL-005)."
   ],
   "rules": [
-    "rule.go.executable is a builtin rule shipped with Jolt, in the family go (DSL-008). It declares module (path, default \".\"), the directory that holds go.mod; package (string, default \".\"), the main package to build, relative to module; name (string, default the name of the package's directory: the last element of the path module/package after normalization, relative to the recipe's directory, so svc for module \".\" and package \".\" in svc/jolt.build, and server for package \"./cmd/server\"); tags (list<string>, default []); ldflags (list<string>, default []); sources (list<path>, default []), generated Go files added to their packages through -overlay (PROTO-002); and cgo (bool, default false).",
+    "rule.go.executable is a builtin rule shipped with Jolt, in the family go (DSL-008). It declares module (path, default \".\"), the directory that holds go.mod; package (string, default \".\"), the main package to build, relative to module; name (string, default the name of the package's directory: the last element of the path module/package after normalization, relative to the recipe's directory, so svc for module \".\" and package \".\" in svc/jolt.build, and server for package \"./cmd/server\"); tags (list<string>, default []); ldflags (list<string>, default []); sources (list<path>, default []), generated Go files added to their packages through -overlay (PROTO-002); cgo (bool, default false); and race (bool, default false), rule 7.",
     "It declares one job of the primitive job kind go.build, which runs go build -trimpath -buildvcs=false -o ${out}/<name> with the configuration's go toolchain (DSL-005), GOOS and GOARCH from the configuration's os and arch (linux, darwin or windows; amd64 or arm64), -tags and -ldflags from the params, GOCACHE in the job's temp directory, and the modules of GO-003 as GOMODCACHE with GOFLAGS=-mod=mod, GOPROXY=off and GOSUMDB=off. Its declared inputs are go.mod and go.sum (SANDBOX-001). Every other file below module is a candidate (IDENT-002 rules 13 and 14): staged and readable, and counted in the job's base fingerprint by its path only. After go build succeeds, the job writes a depfile naming the files that go list -deps reports for the package and the packages of the module it imports: their GoFiles, CgoFiles, CFiles, HFiles, SFiles, SysoFiles, EmbedFiles, IgnoredGoFiles and IgnoredOtherFiles. Packages outside the module (the standard library and the modules of GO-003) aren't named; the toolchain identity and the go.modules job's fingerprint cover them. So the job's fingerprint covers the contents of exactly those files, and editing any other file below module doesn't build the program again.",
     "The job publishes the bin artifact (DSL-008, DSL-009) with the program <name> as its program, so other tasks can use it as a tool.",
     "With cgo = false the job runs with CGO_ENABLED=0. With cgo = true it runs with CGO_ENABLED=1, CC and CXX from the configuration's C/C++ toolchain, CGO_CFLAGS with the incpaths and defines of its dependencies' headers artifacts, and CGO_LDFLAGS with its dependencies' archives, shared libraries and libs and the system libraries its task instance sees (DSL-009, DSL-018). cgo = true in a configuration without a C/C++ toolchain kind is an evaluation error naming the task and the configuration.",
     "A task that uses rule.go.executable in a configuration whose toolchain names no go is an evaluation error naming the task, the rule and the configuration. A package that isn't a main package fails the job with go build's output.",
-    "The fingerprint of a go.build job covers go.mod and go.sum, the candidates its depfile names, by content, and the paths of all its candidates (IDENT-002), the params, GOOS and GOARCH, the identity of the go toolchain (IDENT-001), with cgo also the C/C++ toolchain's identity and the dependency artifacts it reads, and the fingerprint of the go.modules job (GO-003). The same inputs give a byte-identical program (CXX-001's reproducibility applies, through -trimpath and -buildvcs=false)."
+    "The fingerprint of a go.build job covers go.mod and go.sum, the candidates its depfile names, by content, and the paths of all its candidates (IDENT-002), the params (race included), GOOS and GOARCH, the identity of the go toolchain (IDENT-001), with cgo or race also the C/C++ toolchain's identity and the dependency artifacts it reads, and the fingerprint of the go.modules job (GO-003). The same inputs give a byte-identical program (CXX-001's reproducibility applies, through -trimpath and -buildvcs=false).",
+    "With race = true, go build gets -race and runs with cgo as rule 4 says (CGO_ENABLED=1, CC and CXX from the configuration's C/C++ toolchain, and the CGO_CFLAGS and CGO_LDFLAGS of the task's dependencies), whatever cgo is, since the race detector needs cgo. Each of these is an evaluation error naming the task, the param race and the configuration: race = true in a configuration without a C/C++ toolchain kind; race = true on an os and arch that Go's race detector doesn't support, which among Jolt's os and arch values (DSL-013) as of Go 1.24 are all but linux/amd64, linux/arm64, macos/amd64, macos/arm64 and windows/amd64 (so windows/arm64, every arm Cortex-M arch, and os none). A go toolchain that rejects -race for the configuration anyway fails the job with go build's output.",
+    "Jolt ships the builtin preset (DSL-032) preset.go.race, which sets go.race = true, so that a configuration builds every Go program and runs every Go test (GO-002) of its tasks with the race detector: config race { use preset.go.race }. preset.release and the other combined presets of DSL-032 don't use it."
   ],
   "invariants": [
     "IDENT-INV-001",
@@ -30,7 +32,10 @@
     "GO-001-S06",
     "GO-001-S07",
     "GO-001-S08",
-    "GO-001-S09"
+    "GO-001-S09",
+    "GO-001-S10",
+    "GO-001-S11",
+    "GO-001-S12"
   ],
   "contracts": [
     "contracts/scheduler.proto#Workers.Work"
@@ -44,7 +49,7 @@
       "unit",
       "integration"
     ],
-    "notes": "Tests need a go toolchain on the test machine (or in the Nix shell) and skip with a message without one."
+    "notes": "Tests need a go toolchain on the test machine (or in the Nix shell) and skip with a message without one. Amended 2026-12-15 (draft): the param race (rule 7) on rule.go.executable and, through GO-002 rule 1, rule.go.test, which turns cgo on; the preset preset.go.race (rule 8); scenarios S10 to S12. Amends GO-002 rule 3 to match (race no longer needs cgo = true). Race tests skip, naming it, when the C/C++ toolchain can't link Go's race runtime (built for glibc; the musl toolchain of shell.nix may not link it)."
   },
   "open_questions": []
 }

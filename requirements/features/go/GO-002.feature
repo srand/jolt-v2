@@ -56,3 +56,9 @@ Feature: Run Go tests with rule.go.test and publish a JUnit report
     Given "jolt build svc.test" succeeded
     When the user edits "svc/docs/notes.md", which no package of the module embeds or holds, and runs "jolt build svc.test"
     Then the go.test job is found in the cache and go test doesn't run
+
+  @GO-002-S08
+  Scenario: race turns on cgo for the tests
+    Given the use block of "svc.test" sets race = true and leaves cgo false
+    When the user runs "jolt build svc.test"
+    Then go test runs with -race and CGO_ENABLED=1 with the configuration's C/C++ toolchain, and the build succeeds

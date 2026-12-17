@@ -49,3 +49,16 @@ Feature: Compile with strict warnings and with sanitizers through typed params, 
     Given "jolt build lib" succeeded
     When the user runs "jolt build lib@asan"
     Then every compile of lib runs again
+
+  @CXX-011-S08
+  Scenario: MemorySanitizer needs clang on Linux
+    Given the configuration "linux-amd64-gcc" applies preset.cxx.msan
+    When the user runs "jolt build lib"
+    Then the build fails with an evaluation error naming "lib", "memory" and the gcc toolchain
+
+  @CXX-011-S09
+  Scenario: A read of uninitialized memory fails the test with MemorySanitizer
+    Given the configuration "msan" names the clang toolchain on linux and amd64 and applies preset.cxx.msan
+    And a test of "lib.tests" branches on an uninitialized int
+    When the user runs "jolt build unittests@msan"
+    Then every compile and link gets -fsanitize=memory, and the googletest job, run with MSAN_OPTIONS=halt_on_error=1, fails with MemorySanitizer's report
