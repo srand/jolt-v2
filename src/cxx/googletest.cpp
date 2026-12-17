@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <charconv>
+#include <gopp/syscall.hpp>
+
 #include <csignal>
 #include <format>
 #include <map>
@@ -253,21 +255,22 @@ double toDouble(const std::map<std::string, std::string>& a, const char* name) {
     return v;
 }
 
+// go++'s numbers, Linux's, which Go's Windows port uses too.
 std::string signalName(int sig) {
     switch (sig) {
-    case SIGSEGV: return "SIGSEGV";
-    case SIGABRT: return "SIGABRT";
-    case SIGBUS: return "SIGBUS";
-    case SIGFPE: return "SIGFPE";
-    case SIGILL: return "SIGILL";
-    case SIGKILL: return "SIGKILL";
-    case SIGTERM: return "SIGTERM";
-    case SIGINT: return "SIGINT";
-    case SIGPIPE: return "SIGPIPE";
-    case SIGTRAP: return "SIGTRAP";
-    case SIGQUIT: return "SIGQUIT";
-    case SIGALRM: return "SIGALRM";
-    case SIGHUP: return "SIGHUP";
+    case gopp::syscall::SIGSEGV_.value: return "SIGSEGV";
+    case gopp::syscall::SIGABRT_.value: return "SIGABRT";
+    case gopp::syscall::SIGBUS_.value: return "SIGBUS";
+    case gopp::syscall::SIGFPE_.value: return "SIGFPE";
+    case gopp::syscall::SIGILL_.value: return "SIGILL";
+    case gopp::syscall::SIGKILL_.value: return "SIGKILL";
+    case gopp::syscall::SIGTERM_.value: return "SIGTERM";
+    case gopp::syscall::SIGINT_.value: return "SIGINT";
+    case gopp::syscall::SIGPIPE_.value: return "SIGPIPE";
+    case gopp::syscall::SIGTRAP_.value: return "SIGTRAP";
+    case gopp::syscall::SIGQUIT_.value: return "SIGQUIT";
+    case gopp::syscall::SIGALRM_.value: return "SIGALRM";
+    case gopp::syscall::SIGHUP_.value: return "SIGHUP";
     default: return std::format("signal {}", sig);
     }
 }

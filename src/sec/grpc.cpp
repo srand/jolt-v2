@@ -1,5 +1,7 @@
 #include "sec/grpc.hpp"
 
+#include "files/sys.hpp"
+
 #include <gopp/encoding/base64.hpp>
 #include <gopp/errors.hpp>
 #include <gopp/fmt.hpp>
@@ -20,8 +22,8 @@ std::variant<std::shared_ptr<CertificateFiles>, std::string> CertificateFiles::L
 }
 
 CertificateFiles::Stamp CertificateFiles::stampOf(const std::string& p) const {
-    syscall::Stat_t st;
-    if (syscall::Stat(p, &st)) return std::nullopt;
+    files::Stat_t st;
+    if (files::Stat(p, &st)) return std::nullopt;
     return std::pair{st.Mtim.Nano(), static_cast<std::uint64_t>(st.Ino)};
 }
 

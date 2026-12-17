@@ -9,7 +9,9 @@
 #include <gopp/errors.hpp>
 #include <gopp/fmt.hpp>
 #include <gopp/os.hpp>
+#if !defined(_WIN32)
 #include <gopp/sys/unix.hpp>
+#endif
 #include <gopp/syscall.hpp>
 
 #include <chrono>
@@ -51,7 +53,18 @@ std::optional<sec::TokenStore> storeOf(const TokenOptions& o, io::Writer& err) {
     return sec::TokenStore(std::get<TokenStoreLocation>(loc).store);
 }
 
-// Turns off echo on a terminal while a token is typed.
+// Turns off echo on a terminal while a token is typed. On Windows not yet:
+// the console's echo is a mode of its input handle, which go++'s x/term
+// changes only together with line input (MakeRaw); docs/windows-port.md,
+// milestone 3.
+#if defined(_WIN32)
+class NoEcho {
+public:
+    explicit NoEcho(bool) {}
+    NoEcho(const NoEcho&) = delete;
+    NoEcho& operator=(const NoEcho&) = delete;
+};
+#else
 class NoEcho {
 public:
     explicit NoEcho(bool on) {
@@ -73,6 +86,7 @@ private:
     unix::Termios saved_{};
     bool active_ = false;
 };
+#endif
 
 }  // namespace
 

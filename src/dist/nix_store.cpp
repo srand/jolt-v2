@@ -2,6 +2,8 @@
 
 #include "ident/run.hpp"
 
+#include "files/sys.hpp"
+
 #include <gopp/bufio.hpp>
 #include <gopp/io.hpp>
 #include <gopp/os.hpp>
@@ -451,10 +453,9 @@ std::shared_ptr<NixStore> SystemNixStore(std::string roots_dir, std::vector<std:
 
 std::uint64_t DefaultNixStoreSize() {
     constexpr std::uint64_t most = std::uint64_t(100) << 30;
-    gopp::syscall::Statfs_t s;
-    if (gopp::syscall::Statfs("/nix/store", &s)) return most;
-    std::uint64_t size = static_cast<std::uint64_t>(s.Blocks) * static_cast<std::uint64_t>(s.Frsize);
-    return std::min(size / 10, most);
+    auto s = files::SpaceOf("/nix/store");
+    if (!s) return most;
+    return std::min(s->total / 10, most);
 }
 
 NixRoots::NixRoots(std::shared_ptr<NixStore> store, std::string state, std::uint64_t limit, Now now)

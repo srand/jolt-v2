@@ -5,10 +5,14 @@
 #include "ident/hash.hpp"
 #include "sandbox/sandbox.hpp"
 
+#include "files/sys.hpp"
+
 #include <gopp/errors.hpp>
 #include <gopp/os.hpp>
 #include <gopp/path/filepath.hpp>
+#if !defined(_WIN32)
 #include <gopp/sys/unix.hpp>
+#endif
 #include <gopp/syscall.hpp>
 #include <gopp/time.hpp>
 
@@ -351,7 +355,7 @@ std::variant<DeviceLock, std::monostate, std::string> DeviceLock::TryAcquire(con
     auto [f, err] = os::OpenFile(file, os::O_RDWR_ | os::O_CREATE_, 0666);
     if (err) return std::format("can't open the lock of the device {}: {}: {}", path, file, errnoText(err));
     f->Chmod(0666);
-    if (gopp::syscall::Flock(static_cast<int>(f->Fd()), gopp::syscall::LOCK_EX_ | gopp::syscall::LOCK_NB_)) {
+    if (files::Flock(*f, files::LOCK_EX | files::LOCK_NB)) {
         f->Close();
         return std::monostate{};
     }

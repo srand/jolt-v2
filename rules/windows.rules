@@ -1,0 +1,11 @@
+# Building Jolt for Windows (docs/windows-port.md).
+
+# GCC 16 for x86_64-w64-mingw32 with the UCRT: go++'s drivers
+# (third_party/go++/nix/windows.nix), which shell.nix puts on PATH with
+# JOLT_WINDOWS=1 (DSL-023). The same definition as go++'s
+# rules/windows.rules, whose toolchains this workspace doesn't see.
+toolchain mingw : gcc {
+  version = "16"
+  cc      = "x86_64-w64-mingw32-gcc"
+  cxx     = "x86_64-w64-mingw32-g++"
+}

@@ -2,6 +2,8 @@
 
 #include "ident/hash.hpp"
 
+#include "files/sys.hpp"
+
 #include <gopp/crypto/rand.hpp>
 #include <gopp/encoding/base64.hpp>
 #include <gopp/errors.hpp>
@@ -196,7 +198,7 @@ public:
         // Waits as a blocking call, which hands the processor to another
         // thread meanwhile.
         for (;;) {
-            auto ferr = syscall::Flock(static_cast<int>(file_->Fd()), syscall::LOCK_EX_);
+            auto ferr = files::Flock(*file_, files::LOCK_EX);
             if (!ferr) break;
             if (ferr != syscall::EINTR_) {
                 error_ = std::format("can't lock {}: {}", lock, errnoText(ferr));
@@ -365,9 +367,9 @@ Verifier::Verifier(std::string store, Options options) : store_(std::move(store)
 Verifier::~Verifier() = default;
 
 void Verifier::refresh() {
-    syscall::Stat_t st;
+    files::Stat_t st;
     std::optional<std::tuple<std::uintmax_t, std::int64_t, std::uint64_t>> stamp;
-    if (!syscall::Stat(store_, &st)) {
+    if (!files::Stat(store_, &st)) {
         stamp = std::tuple{static_cast<std::uintmax_t>(st.Size), st.Mtim.Nano(), static_cast<std::uint64_t>(st.Ino)};
     }
     // A store that couldn't be read is tried again on every request, since

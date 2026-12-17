@@ -2,11 +2,15 @@
 
 #include "cache/links.hpp"
 
+#include "files/sys.hpp"
+
 #include <gopp/errors.hpp>
 #include <gopp/io.hpp>
 #include <gopp/os.hpp>
 #include <gopp/path/filepath.hpp>
+#if defined(__linux__)
 #include <gopp/sys/unix.hpp>
+#endif
 #include <gopp/syscall.hpp>
 #include <gopp/time.hpp>
 
@@ -70,15 +74,11 @@ bool IsEmptyDirectory(const std::string& p) {
 
 namespace {
 
-// The size of the file system's blocks that its counts count, as
-// statvfs(3)'s f_frsize.
-std::uint64_t fragment(const syscall::Statfs_t& st) { return static_cast<std::uint64_t>(st.Frsize > 0 ? st.Frsize : st.Bsize); }
-
 // Free bytes on the file system that holds p.
 std::optional<std::uint64_t> freeBytes(const std::string& p) {
-    syscall::Statfs_t st;
-    if (syscall::Statfs(p, &st)) return std::nullopt;
-    return st.Bavail * fragment(st);
+    auto s = files::SpaceOf(p);
+    if (!s) return std::nullopt;
+    return s->avail;
 }
 
 }  // namespace
@@ -91,9 +91,9 @@ std::uint64_t DefaultLimit(const std::string& dir) {
         if (p.find('/') == std::string::npos || parent == p) break;
         p = std::move(parent);
     }
-    syscall::Statfs_t st;
-    if (syscall::Statfs(p, &st)) return std::uint64_t(100) << 30;
-    return LimitFor(st.Blocks * fragment(st));
+    auto s = files::SpaceOf(p);
+    if (!s) return std::uint64_t(100) << 30;
+    return LimitFor(s->total);
 }
 
 namespace {
@@ -107,11 +107,7 @@ std::string randomSuffix() {
     return std::format("{:016x}", rng());
 }
 
-bool processAlive(long pid) {
-    if (pid <= 0 || pid > std::numeric_limits<int>::max()) return false;
-    auto err = syscall::Kill(static_cast<int>(pid), syscall::Signal(0));
-    return !err || err == syscall::EPERM_;
-}
+bool processAlive(long pid) { return files::ProcessAlive(pid); }
 
 std::optional<std::string> readAll(const std::string& p) {
     auto [data, err] = os::ReadFile(p);
@@ -127,7 +123,7 @@ gopp::error copyFile(const std::string& from, const std::string& to, os::FileMod
     if (err) return err;
     auto [fi, serr] = in->Stat();
     if (serr) return serr;
-    if (!fi->Mode().IsRegular()) return syscall::errnoError(fi->IsDir() ? EISDIR : ENOTSUP);
+    if (!fi->Mode().IsRegular()) return fi->IsDir() ? syscall::EISDIR_ : syscall::ENOTSUP_;
     auto [out, oerr] = os::OpenFile(to, os::O_WRONLY_ | os::O_CREATE_ | os::O_TRUNC_, 0200);
     if (oerr) return oerr;
     if (auto e = out->Chmod(((fi->Mode() & (os::ModePerm | os::ModeSetuid | os::ModeSetgid | os::ModeSticky)) & ~drop) | add)) return e;
@@ -149,8 +145,8 @@ using Stamp = FileStamp;
 // One lstat (ADR-0020), into a Stat_t on the stack: syscall::Lstat rather
 // than os::Lstat, which would allocate a FileInfo per file of the check.
 std::optional<Stamp> stampOf(const std::string& p) {
-    syscall::Stat_t st;
-    if (syscall::Lstat(p, &st) || (st.Mode & syscall::S_IFMT_) != syscall::S_IFREG_) return std::nullopt;
+    files::Stat_t st;
+    if (files::Lstat(p, &st) || (st.Mode & syscall::S_IFMT_) != syscall::S_IFREG_) return std::nullopt;
     Stamp s;
     s.ino = st.Ino;
     s.size = static_cast<std::uint64_t>(st.Size);
@@ -198,7 +194,7 @@ std::int64_t writeStamps(const std::string& file, const std::map<std::string, St
         return 0;
     }
     std::int64_t was = 0;
-    if (syscall::Stat_t st; !syscall::Lstat(file, &st)) was = st.Size;
+    if (files::Stat_t st; !files::Lstat(file, &st)) was = st.Size;
     if (os::Rename(tmp, file)) {
         (void)os::Remove(tmp);
         return 0;
@@ -247,7 +243,7 @@ public:
         if (auto [f, err] = os::OpenFile(join(c.dir_, sizeName), os::O_RDWR_ | os::O_CREATE_, 0600); !err) file_ = f;
         // Flock without LOCK_NB_ waits as a blocking call, which hands the
         // P to another thread meanwhile. Closing the file releases it.
-        locked_ = lock_ && file_ && !syscall::Flock(static_cast<int>(lock_->Fd()), syscall::LOCK_EX_);
+        locked_ = lock_ && file_ && !files::Flock(*lock_, files::LOCK_EX);
     }
     ~SizeLock() {
         if (file_) (void)file_->Close();
@@ -643,7 +639,7 @@ gopp::error cloneFile(const std::string& from, const std::string& to, os::FileMo
     // (FSCTL_DUPLICATE_EXTENTS_TO_FILE), once go++ has them for macOS and
     // Windows; until then a hard link or a copy (ENGINE-004 rule 15).
     (void)from, (void)to, (void)mode;
-    return syscall::errnoError(ENOTSUP);
+    return syscall::ENOTSUP_;
 #endif
 }
 
@@ -1162,9 +1158,9 @@ std::uint64_t recordDigest(const LocalCache::IncludeRecord& r) {
 std::string recordsFile(const std::string& dir, const std::string& base) { return filepath::Join(dir, "includes", base.substr(0, 2), base).str(); }
 
 // The stamp of an open file (CACHE-001's file record).
-std::optional<Stamp> stampOfFd(int fd) {
-    syscall::Stat_t st;
-    if (syscall::Fstat(fd, &st) || (st.Mode & syscall::S_IFMT_) != syscall::S_IFREG_) return std::nullopt;
+std::optional<Stamp> stampOfFd(gopp::os::File& f) {
+    files::Stat_t st;
+    if (files::Fstat(f, &st) || (st.Mode & syscall::S_IFMT_) != syscall::S_IFREG_) return std::nullopt;
     Stamp s;
     s.ino = st.Ino;
     s.size = static_cast<std::uint64_t>(st.Size);
@@ -1179,7 +1175,7 @@ std::vector<LocalCache::IncludeRecord> LocalCache::IncludeRecords(const std::str
     const std::string file = recordsFile(dir_, base);
     auto [f, err] = os::Open(file);
     if (err) return {};
-    auto stamp = stampOfFd(static_cast<int>(f->Fd()));
+    auto stamp = stampOfFd(*f);
     auto [data, rerr] = io::ReadAll(*f);
     (void)f->Close();
     if (rerr) return {};
@@ -1204,7 +1200,7 @@ std::int64_t updateRecords(const std::string& file, const std::function<bool(std
     // Flock without LOCK_NB_ waits as a blocking call, which hands the P
     // to another thread meanwhile.
     auto [lock, lerr] = os::OpenFile(file + ".lock", os::O_RDWR_ | os::O_CREATE_, 0600);
-    if (!lerr) (void)syscall::Flock(static_cast<int>(lock->Fd()), syscall::LOCK_EX_);
+    if (!lerr) (void)files::Flock(*lock, files::LOCK_EX);
     auto was = readAll(file);
     std::vector<LocalCache::IncludeRecord> records = parseRecords(was.value_or(""));
     std::int64_t delta = 0;
@@ -1368,7 +1364,7 @@ std::shared_ptr<void> LocalCache::UseRoot(const std::string& name) {
     use->dir = d;
     // Waits while removeRoot moves it away. Where the file system has no
     // locks, it is used without one.
-    (void)syscall::Flock(static_cast<int>(d->Fd()), syscall::LOCK_SH_);
+    (void)files::Flock(*d, files::LOCK_SH);
     // Still the directory at its path, not one moved away meanwhile.
     auto [now, serr] = os::Stat(at);
     auto [mine, merr] = d->Stat();
@@ -1383,7 +1379,7 @@ std::optional<std::uint64_t> LocalCache::removeRoot(const std::string& name) {
     if (err) return 0;
     RootUse locked{d};
     // A job that uses it holds a shared lock: kept.
-    if (syscall::Flock(static_cast<int>(d->Fd()), syscall::LOCK_EX_ | syscall::LOCK_NB_) == syscall::EWOULDBLOCK_) return std::nullopt;
+    if (files::Flock(*d, files::LOCK_EX | files::LOCK_NB) == syscall::EWOULDBLOCK_) return std::nullopt;
     const std::uint64_t size = regularBytes(at);
     // Out of its path while locked, so that a job that waits for it finds
     // it gone and unpacks it again; then removed, beside the cache's partial
@@ -1433,7 +1429,7 @@ std::variant<std::unique_ptr<Stage>, std::string> LocalCache::NewStage(const std
     held->dir = d;
     // Where the file system has no locks it is used without one, and no
     // process can take one to find it unheld either (ReclaimStages).
-    (void)syscall::Flock(static_cast<int>(d->Fd()), syscall::LOCK_EX_ | syscall::LOCK_NB_);
+    (void)files::Flock(*d, files::LOCK_EX | files::LOCK_NB);
     gopp::error err;
     for (const char* sub : dirs) {
         if (auto e = os::MkdirAll(join(tmp, sub), 0777)) err = e;
@@ -1466,7 +1462,7 @@ std::uint64_t LocalCache::ReclaimStages() {
             RootUse locked{d};
             // A process holds it, or the file system has no locks and
             // nothing says it isn't held: kept.
-            if (syscall::Flock(static_cast<int>(d->Fd()), syscall::LOCK_EX_ | syscall::LOCK_NB_)) continue;
+            if (files::Flock(*d, files::LOCK_EX | files::LOCK_NB)) continue;
             // Still the directory at its path, not one removed meanwhile by
             // the process that held it.
             auto [now, serr] = os::Lstat(at);
@@ -1515,8 +1511,8 @@ void LocalCache::dropCorrupt(const std::string& fp) { (void)removeArtifact(fp); 
 void LocalCache::RemoveIncludeRecords(const std::string& base) {
     const std::string file = recordsFile(dir_, base);
     SizeLock lock(*this);
-    syscall::Stat_t st;
-    if (syscall::Lstat(file, &st) || os::Remove(file)) return;
+    files::Stat_t st;
+    if (files::Lstat(file, &st) || os::Remove(file)) return;
     if ((st.Mode & syscall::S_IFMT_) == syscall::S_IFREG_) lock.Add(-static_cast<std::int64_t>(st.Size));
 }
 

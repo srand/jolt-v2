@@ -21,6 +21,7 @@
 #include <gopp/encoding/json.hpp>
 #include <gopp/fmt.hpp>
 #include <gopp/os.hpp>
+#include <gopp/syscall.hpp>
 #include <gopp/path/filepath.hpp>
 
 #include <algorithm>
@@ -29,7 +30,6 @@
 #include <map>
 #include <set>
 
-#include <sys/wait.h>
 
 namespace jolt::rust {
 
@@ -60,8 +60,9 @@ void print(const std::string& s) { (void)gos::Stdout.WriteString(s); }
 
 int exitCode(int status) {
     if (status == -1) return 127;
-    if (WIFEXITED(status)) return WEXITSTATUS(status);
-    return 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
+    const gopp::syscall::WaitStatus ws(static_cast<gopp::uint32>(status));
+    if (ws.Exited()) return ws.ExitStatus();
+    return 128 + (ws.Signaled() ? static_cast<int>(ws.Signal().value) : 0);
 }
 
 // A TOML literal string.

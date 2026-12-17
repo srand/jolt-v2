@@ -3,7 +3,11 @@
 #include "ident/run.hpp"
 
 #include "ident/hash.hpp"
+#if defined(__linux__)
 #include "sandbox/record.hpp"
+#endif
+
+#include "files/sys.hpp"
 
 #include <gopp/crypto/sha256.hpp>
 #include <gopp/errors.hpp>
@@ -557,6 +561,7 @@ std::string NixDerivationFile(const std::string& cache_dir, const std::string& f
 
 namespace {
 
+#if defined(__linux__)
 // ---- DIST-005 rule 2: the derivation path, kept with what its evaluation
 // depended on (Linux)
 
@@ -603,8 +608,8 @@ struct PathState {
 };
 
 PathState examine(const std::string& p, bool follow) {
-    syscall::Stat_t st;
-    gopp::error err = follow ? syscall::Stat(p, &st) : syscall::Lstat(p, &st);
+    files::Stat_t st;
+    gopp::error err = follow ? files::Stat(p, &st) : files::Lstat(p, &st);
     PathState s;
     if (!err) {
         s.full = std::format("{} {} {}", st.Ino, st.Size, st.Mtim.Nano());
@@ -870,12 +875,14 @@ void keepEntry(const std::string& entry, const std::string& content) {
     }
 }
 
+#endif  // __linux__
+
 // nix-instantiate <file>: the derivation path it prints, or why it failed.
 // On Linux, the derivation path kept for file is used instead while what
 // its evaluation depended on is as it was (DIST-005 rule 2); otherwise
 // nix-instantiate runs, recorded, and what it gives is kept.
 std::variant<std::string, StoreResult> instantiate(const NixShell& shell, const std::string& file, const std::string& exe) {
-    auto debug = [&](const std::string& line) {
+    [[maybe_unused]] auto debug = [&](const std::string& line) {
         if (shell.debug) shell.debug(line);
     };
     auto derivationOf = [](std::string out) {

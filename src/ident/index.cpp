@@ -1,5 +1,8 @@
 #include "ident/index.hpp"
 
+#include "files/sys.hpp"
+
+#include <gopp/io.hpp>
 #include <gopp/os.hpp>
 #include <gopp/path/filepath.hpp>
 #include <gopp/runtime.hpp>
@@ -161,9 +164,9 @@ std::int64_t nowNs() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
 
-std::int64_t mtimeOf(const syscall::Stat_t& st) { return st.Mtim.Nano(); }
+std::int64_t mtimeOf(const files::Stat_t& st) { return st.Mtim.Nano(); }
 
-bool isRegular(const syscall::Stat_t& st) { return (st.Mode & syscall::S_IFMT_) == syscall::S_IFREG_; }
+bool isRegular(const files::Stat_t& st) { return (st.Mode & syscall::S_IFMT_) == syscall::S_IFREG_; }
 
 // p without "." and ".." elements and doubled slashes, as
 // std::filesystem::path::lexically_normal gave it: with a trailing slash
@@ -201,6 +204,33 @@ void hashInto(const std::string& path, IndexEntry& e, bool follow = false) {
     // processor has other fibers to run, otherwise as blocking calls, which
     // hand the processor to another thread. The buffer is the call's own,
     // as another fiber of this thread may hash while this one is parked.
+#if defined(_WIN32)
+    // Through os::File on Windows, where a descriptor is a handle, and
+    // where opening a file follows a link (the walk found it with Lstat).
+    (void)follow;
+    auto hash = [&] {
+        auto [f, err] = os::Open(path);
+        if (err) return false;
+        Hasher h;
+        const std::size_t size = static_cast<std::size_t>(std::min<std::uint64_t>(e.size + 1, 1 << 18));
+        std::unique_ptr<gopp::byte[]> buf(new gopp::byte[size]);
+        bool good = true;
+        for (;;) {
+            auto [n, rerr] = f->Read(std::span<gopp::byte>(buf.get(), size));
+            if (n > 0) h.Update(std::string_view(reinterpret_cast<const char*>(buf.get()), static_cast<std::size_t>(n)));
+            if (rerr == gopp::io::EOF_) break;
+            if (rerr) {
+                good = false;
+                break;
+            }
+        }
+        auto [fi, serr] = f->Stat();
+        if (good && (serr || static_cast<std::uint64_t>(fi->Size()) != e.size || fi->ModTime().UnixNano() != e.mtime_ns)) e.unverified = true;
+        (void)f->Close();
+        if (good) e.digest = h.Final();
+        return good;
+    };
+#else
     auto hash = [&] {
         auto [fd, err] = syscall::Open(path, syscall::O_RDONLY_ | syscall::O_CLOEXEC_ | (follow ? 0 : syscall::O_NOFOLLOW_), 0);
         if (err) return false;
@@ -224,6 +254,7 @@ void hashInto(const std::string& path, IndexEntry& e, bool follow = false) {
         if (good) e.digest = h.Final();
         return good;
     };
+#endif
     bool ok = hash();
     if (!ok) {
         e.unreadable = true;
@@ -679,8 +710,8 @@ std::optional<Digest> WorkspaceIndex::Hash(const std::string& p) {
 std::optional<Digest> WorkspaceIndex::hashOutside(const std::string& key, const std::string& p) {
     // A file outside the workspace is followed if it is a link, as the
     // programs that read it do. One stat, into a Stat_t on the stack.
-    syscall::Stat_t st;
-    if (syscall::Stat(p, &st) || !isRegular(st)) return HashFile(p);
+    files::Stat_t st;
+    if (files::Stat(p, &st) || !isRegular(st)) return HashFile(p);
     IndexEntry e;
     e.path = key;
     e.size = static_cast<std::uint64_t>(st.Size);
@@ -713,8 +744,8 @@ std::optional<std::string> WorkspaceIndex::Changed(const std::string& p) {
     if (!rel) return std::nullopt;
     auto e = Find(*rel);
     if (!e || e->type != IndexType::file) return std::nullopt;
-    syscall::Stat_t st;
-    if (syscall::Lstat(p, &st) || !isRegular(st) || static_cast<std::uint64_t>(st.Size) != e->size || mtimeOf(st) != e->mtime_ns) {
+    files::Stat_t st;
+    if (files::Lstat(p, &st) || !isRegular(st) || static_cast<std::uint64_t>(st.Size) != e->size || mtimeOf(st) != e->mtime_ns) {
         return std::format("{} changed during the build: its size or modification time isn't what it was when the build indexed the workspace", *rel);
     }
     return std::nullopt;
@@ -747,8 +778,8 @@ void WorkspaceIndex::Save() {
     c.outside.reserve(outside_.size());
     for (auto& [key, o] : outside_) {
         if (!o.used) {
-            syscall::Stat_t st;
-            if (syscall::Stat(key, &st)) {
+            files::Stat_t st;
+            if (files::Stat(key, &st)) {
                 changed = true;
                 continue;
             }

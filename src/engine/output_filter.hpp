@@ -26,14 +26,14 @@ class OutputFilter {
 public:
     // Called with text that is final, in order, under the filter's lock: it
     // must not block or call back into the filter.
-    using Emit = std::function<void(std::string_view text, bool stderr)>;
+    using Emit = std::function<void(std::string_view text, bool to_stderr)>;
 
     // secrets: values masked as "****" (as Redact does); msvc_compile: drop
     // /showIncludes lines and keep their headers.
     OutputFilter(std::vector<std::string> secrets, bool msvc_compile, Emit emit);
 
     // Thread-safe.
-    void Write(std::string_view data, bool stderr);
+    void Write(std::string_view data, bool to_stderr);
     // Emits everything held back.
     void Close();
     // All emitted text, each part on its stream, in order.

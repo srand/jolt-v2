@@ -2,12 +2,16 @@
 
 #include "engine/sigexit.hpp"
 
+#include "files/sys.hpp"
+
 #include <gopp/chan.hpp>
 #include <gopp/errors.hpp>
 #include <gopp/os/signal.hpp>
 #include <gopp/path/filepath.hpp>
 #include <gopp/runtime.hpp>
+#if !defined(_WIN32)
 #include <gopp/sys/unix.hpp>
+#endif
 #include <gopp/syscall.hpp>
 #include <gopp/time.hpp>
 
@@ -24,12 +28,14 @@ namespace jolt::engine {
 namespace os = gopp::os;
 namespace filepath = gopp::filepath;
 namespace syscall = gopp::syscall;
+#if !defined(_WIN32)
 namespace unix = gopp::unix;
+#endif
 
 namespace {
 
 // The whitespace-separated words of text, as >> reads them.
-std::vector<std::string_view> words(std::string_view text) {
+[[maybe_unused]] std::vector<std::string_view> words(std::string_view text) {
     constexpr std::string_view blanks = " \t\n\r\f\v";
     std::vector<std::string_view> out;
     std::size_t at = 0;
@@ -47,6 +53,12 @@ std::vector<std::string_view> words(std::string_view text) {
 }  // namespace
 
 int LogicalCpus() {
+#if defined(_WIN32)
+    // The CPUs of the process's affinity: go++ has no call yet for the
+    // machine's (GetActiveProcessorCount); docs/windows-port.md.
+    int n = gopp::runtime::NumCPU();
+    return n > 0 ? n : 1;
+#else
     // The machine's, not the process's CPU affinity's (ENGINE-005): the
     // online CPUs, as 0-3,8-11, since musl's sysconf counts the affinity.
     auto [data, err] = os::ReadFile("/sys/devices/system/cpu/online");
@@ -72,6 +84,7 @@ int LogicalCpus() {
     // sysconf counts too.
     int n = gopp::runtime::NumCPU();
     return n > 0 ? n : 1;
+#endif
 }
 
 CpuGrant& CpuGrant::operator=(CpuGrant&& o) noexcept {
@@ -150,8 +163,8 @@ Lock openExisting(const std::string& p) {
 
 // flock(2) without waiting: whether f is now locked so (LOCK_SH_ or
 // LOCK_EX_).
-bool lockNow(const Lock& f, int how) { return !syscall::Flock(static_cast<int>(f->Fd()), how | syscall::LOCK_NB_); }
-void unlock(const Lock& f) { syscall::Flock(static_cast<int>(f->Fd()), syscall::LOCK_UN_ | syscall::LOCK_NB_); }
+bool lockNow(const Lock& f, int how) { return !files::Flock(*f, how | files::LOCK_NB); }
+void unlock(const Lock& f) { files::Flock(*f, files::LOCK_UN | files::LOCK_NB); }
 
 void pause() { gopp::time::Sleep(gopp::time::Millisecond * 20); }
 
@@ -244,7 +257,7 @@ struct CpuSlotsState {
             if (mine[k]) continue;
             // Created, and made writable by every user, once per process.
             if (!files[k]) files[k] = openLock(under(dir, std::format("cpu{}", k)));
-            if (!files[k] || !lockNow(files[k], syscall::LOCK_EX_)) continue;
+            if (!files[k] || !lockNow(files[k], files::LOCK_EX)) continue;
             mine[k] = 1;
             ++*cursor;
             return k;
@@ -302,7 +315,7 @@ struct CpuSlotsState {
             // Held back no longer: no other job starts until this one has
             // its CPUs, on the machine (the gate) or in this process.
             if (!gateExclusive) {
-                if (gate && !lockNow(gate, syscall::LOCK_EX_)) return;  // another process's job first
+                if (gate && !lockNow(gate, files::LOCK_EX)) return;  // another process's job first
                 gateExclusive = true;
             }
             if (!memory || !fill(*held)) {
@@ -314,7 +327,7 @@ struct CpuSlotsState {
         }
         if (!memory || waiters.empty()) return;
         // While a job of another process is held back, it holds the gate.
-        if (gate && !lockNow(gate, syscall::LOCK_SH_)) return;
+        if (gate && !lockNow(gate, files::LOCK_SH)) return;
         for (std::size_t k = 0; k < waiters.size();) {
             if (!fill(waiters[k])) ++k;  // granted ones leave waiters
             if (cursor >= limit && pool.empty()) break;  // nothing free for anyone after it
@@ -345,12 +358,14 @@ CpuSlots::CpuSlots(std::string dir, std::optional<int> limit)
     state_->dir = dir_;
     // Jobs are pinned to CPUs this process may run on (SANDBOX-002), which
     // its affinity may make fewer than the limit counts.
+#if !defined(_WIN32)
     unix::CPUSet set;
     if (!unix::SchedGetaffinity(0, &set)) {
         for (int c = 0; c < static_cast<int>(set.size() * 64); ++c) {
             if (set.IsSet(c)) state_->allowed.push_back(c);
         }
     }
+#endif
     // The first process records its limit, and so does a process that
     // starts while no job holds a CPU, so that a changed setting takes
     // effect once the machine is idle; every other uses the recorded one.
@@ -358,13 +373,13 @@ CpuSlots::CpuSlots(std::string dir, std::optional<int> limit)
     // this one looks.
     std::optional<int> recorded = readLimit(dir_);
     Lock gate = openLock(under(dir_, "gate"));
-    if (gate && lockNow(gate, syscall::LOCK_EX_)) {
+    if (gate && lockNow(gate, files::LOCK_EX)) {
         bool idle = true;
         int upto = std::max(recorded.value_or(0), configured_);
         for (int cpu = 0; idle && cpu < upto; ++cpu) {
             Lock f = openExisting(under(dir_, std::format("cpu{}", cpu)));
             if (!f) continue;  // never taken
-            if (!lockNow(f, syscall::LOCK_EX_)) idle = false;
+            if (!lockNow(f, files::LOCK_EX)) idle = false;
             f->Close();
         }
         if (idle || !recorded) {
@@ -386,6 +401,11 @@ CpuSlots::CpuSlots(std::string dir, std::optional<int> limit)
 int CpuSlots::Limit() const { return readLimit(dir_).value_or(configured_); }
 
 bool EnoughMemory() {
+#if defined(_WIN32)
+    // go++ has no call yet for the machine's memory (GlobalMemoryStatusEx):
+    // never too little; docs/windows-port.md.
+    return true;
+#else
     auto [data, err] = os::ReadFile("/proc/meminfo");
     auto w = words(err ? std::string_view() : gopp::asStringView(data));
     long long total = -1, avail = -1;
@@ -399,6 +419,7 @@ bool EnoughMemory() {
     }
     if (total <= 0 || avail < 0) return true;
     return avail * 10 >= total;
+#endif
 }
 
 BuildCpuGrant BuildCpus::Acquire(int n, std::chrono::seconds starvation) {
@@ -444,7 +465,7 @@ std::optional<CpuGrant> CpuSlots::TryAcquire() {
     // A job held back too long, of this process or another (which holds
     // the gate exclusively): no CPU for anything else until it has its own.
     if (st.gateExclusive || std::any_of(st.waiters.begin(), st.waiters.end(), [](auto* w) { return w->starving; })) return std::nullopt;
-    if (st.gate && !lockNow(st.gate, syscall::LOCK_SH_)) return std::nullopt;
+    if (st.gate && !lockNow(st.gate, files::LOCK_SH)) return std::nullopt;
     int cursor = 0;
     int k = st.nextFree(limit, &cursor);
     if (st.gate) unlock(st.gate);
@@ -593,6 +614,11 @@ MakeflagsJobserver ParseMakeflags(const std::string& makeflags) {
 }
 
 std::variant<std::unique_ptr<Jobserver>, std::string> Jobserver::Open(const std::string& path) {
+#if defined(_WIN32)
+    // make's jobserver on Windows is a named semaphore, not a FIFO
+    // (docs/windows-port.md, milestone 3).
+    return std::format("can't use the jobserver \"{}\": jobservers aren't supported on Windows yet", path);
+#endif
     if (auto why = NotAJobserver(path)) return *why;
     // Non-blocking, on the poller: reads and writes park the fiber.
     auto [f, err] = os::OpenFile(path, os::O_RDWR_ | syscall::O_NONBLOCK_, 0);

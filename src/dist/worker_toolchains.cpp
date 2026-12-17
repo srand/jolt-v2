@@ -6,7 +6,9 @@
 #include <gopp/os.hpp>
 #include <gopp/path/filepath.hpp>
 #include <gopp/sync.hpp>
+#if !defined(_WIN32)
 #include <gopp/sys/unix.hpp>
+#endif
 
 #include <algorithm>
 #include <cctype>
@@ -29,7 +31,11 @@ bool versionSuffix(std::string_view s) {
 
 bool executable(const std::string& p) {
     auto [fi, err] = os::Stat(p);
+#if defined(_WIN32)
+    return !err && fi->Mode().IsRegular();  // Windows has no execute permission to check
+#else
     return !err && fi->Mode().IsRegular() && !unix::Access(p, unix::X_OK_);
+#endif
 }
 
 // dir/name, as written: a directory of PATH keeps its spelling ("." stays),

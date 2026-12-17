@@ -28,6 +28,16 @@
 # compiler is native musl (pkgsMusl), so gcc and g++ are on PATH unprefixed.
 # cache.nixos.org has none of the musl packages: the first nix-shell builds
 # GCC and the libraries from source, once per pin.
+#
+# With JOLT_WINDOWS=1 in the environment, the shell also has go++'s GCC 16
+# for MinGW-w64 (UCRT) with its static libraries (third_party/go++/nix/
+# windows.nix), whose drivers the configuration windows-amd64-gcc of
+# jolt.workspace names (docs/windows-port.md):
+#
+#   JOLT_WINDOWS=1 artifacts/jolt/bin/jolt build jolt.cli@windows-amd64-gcc
+#
+# Without it the shell is as before: Linux's builds don't build the cross
+# GCC, and their Nix environment (DIST-005) doesn't carry it.
 let
   nixpkgs = builtins.fetchTarball {
     url = "https://github.com/NixOS/nixpkgs/archive/2786a2a72088ecf32aea5b3ec52099e6a7cff78f.tar.gz";
@@ -35,6 +45,8 @@ let
   };
   pkgs = import nixpkgs { };
   musl = pkgs.pkgsMusl;
+  windows = builtins.getEnv "JOLT_WINDOWS" == "1";
+  mingw = (import ./third_party/go++/nix/windows.nix).toolchain;
 
   # Static libraries only, so that a system library resolves to lib<name>.a
   # (DSL-018) and -static links it.
@@ -318,7 +330,7 @@ in
     xz
     bzip2
     tools
-  ];
+  ] ++ pkgs.lib.optional windows mingw;
   # python3 for the projects the tests of rule.cmake and rule.meson build
   # (jolt.verify's googletest.hosts), last on PATH: in nix-shell the
   # machine's python3, which legacy Jolt runs on, stays ahead of it, and in

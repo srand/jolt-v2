@@ -100,11 +100,11 @@ void OutputFilter::drain(bool final) {
     }
 }
 
-void OutputFilter::Write(std::string_view data, bool stderr) {
+void OutputFilter::Write(std::string_view data, bool to_stderr) {
     std::lock_guard lock(mu_);
     if (closed_) return;
     pending_.append(data);
-    tags_.append(data.size(), stderr ? '1' : '0');
+    tags_.append(data.size(), to_stderr ? '1' : '0');
     drain(false);
 }
 

@@ -52,7 +52,13 @@ void relaySignals() {
                 }
                 for (const auto& f : run) f();
                 os::signal::Reset(sig);
+#if defined(_WIN32)
+                // Windows has no signal to raise again: the process ends as
+                // the console's default handler ends it.
+                os::Exit(static_cast<int>(0xC000013AU));  // STATUS_CONTROL_C_EXIT
+#else
                 syscall::Kill(os::Getpid(), sig.asSyscall().first);
+#endif
                 return;
             }
         });

@@ -12,6 +12,7 @@ markdown_extensions:
       permalink: true
 exclude_docs: |
   superpowers/
+  windows-port.md
 nav:
   - Introduction: index.md
   - Getting started: getting-started.md

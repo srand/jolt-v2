@@ -4,7 +4,9 @@
 #include <gopp/io.hpp>
 #include <gopp/os.hpp>
 #include <gopp/path/filepath.hpp>
+#if !defined(_WIN32)
 #include <gopp/sys/unix.hpp>
+#endif
 #include <gopp/syscall.hpp>
 #include <gopp/time.hpp>
 
@@ -19,7 +21,9 @@ namespace jolt::oci {
 
 namespace filepath = gopp::filepath;
 namespace gos = gopp::os;
+#if !defined(_WIN32)
 namespace unix = gopp::unix;
+#endif
 namespace syscall = gopp::syscall;
 
 namespace {
@@ -176,7 +180,9 @@ RunSupport CheckRunSupport(const std::string& path, const std::string& subuidFil
 }
 
 std::string MachinePlatform() {
-#if defined(__x86_64__)
+#if defined(_WIN32)
+    return "windows/amd64";
+#elif defined(__x86_64__)
     return "linux/amd64";
 #elif defined(__aarch64__)
     return "linux/arm64";
@@ -225,6 +231,16 @@ bool RunsPlatform(const std::string& platform, const std::string& dir) {
     auto e = EmulatedPlatforms(dir);
     return std::find(e.begin(), e.end(), p) != e.end();
 }
+
+#if defined(_WIN32)
+
+// A RUN step's overlay is Linux's (DOCKER-004, ADR-0022): there is no upper
+// directory to write on Windows.
+std::optional<std::string> WriteUpperLayer(const std::string&, const std::string&, int, const std::set<std::string>&) {
+    return std::string("a Dockerfile RUN step's layer can only be written on Linux");
+}
+
+#else
 
 namespace {
 
@@ -357,5 +373,7 @@ std::optional<std::string> WriteUpperLayer(const std::string& upper, const std::
     if (auto ce = f->Close()) return std::format("can't write {}: {}", file, ce.Error().str());
     return std::nullopt;
 }
+
+#endif  // _WIN32
 
 }  // namespace jolt::oci

@@ -21,3 +21,17 @@ config linux-amd64-gcc {
   arch      = "amd64"
   toolchain = "gcc"
 }
+
+# Windows x86-64, cross-compiled on Linux with go++'s GCC 16 for MinGW-w64
+# (UCRT), which shell.nix adds with JOLT_WINDOWS=1 (docs/windows-port.md):
+#   JOLT_WINDOWS=1 jolt build jolt.cli@windows-amd64-gcc
+# The toolchain mingw is go++'s (third_party/go++/rules/windows.rules).
+config windows-amd64-gcc {
+  os        = "windows"
+  arch      = "amd64"
+  toolchain = "mingw"
+  exec {
+    os   = "linux"
+    arch = "amd64"
+  }
+}

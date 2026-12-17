@@ -124,7 +124,8 @@ host go {
 
 # C++ generated from .proto files with protoc, the builtin host program of
 # rule.protobuf.cxx (PROTO-001), which nix-shell provides (shell.nix), and
-# go++'s protoc-gen-gopp (ADR-0010); the generated code isn't checked in. For foo.proto it writes
+# go++'s protoc-gen-gopp (ADR-0010), built for the execution platform, which
+# runs it in a cross build for Windows; the generated code isn't checked in. For foo.proto it writes
 # foo.pb.cpp and foo.pb.hpp, and foo_grpc.pb.cpp and foo_grpc.pb.hpp for its
 # services. It provides the generated sources, headers and their directory,
 # gen/, as sources, headers and incpaths: a task assigns the use to a result
@@ -132,7 +133,7 @@ host go {
 # in its use block (DSL-008).
 rule jolt.proto {
   param protos: list<path>
-  tool protoc_gen_gopp = task gopp.protoc_gen_gopp
+  tool protoc_gen_gopp = task gopp.protoc_gen_gopp@exec
   use host.protoc
 
   for each p in protos {

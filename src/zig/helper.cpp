@@ -11,12 +11,12 @@
 
 #include <gopp/fmt.hpp>
 #include <gopp/os.hpp>
+#include <gopp/syscall.hpp>
 #include <gopp/path/filepath.hpp>
 
 #include <cctype>
 #include <format>
 
-#include <sys/wait.h>
 
 namespace jolt::zig {
 
@@ -93,8 +93,9 @@ bool summary(const std::string& line) {
 
 int exitCode(int status) {
     if (status == -1) return 127;
-    if (WIFEXITED(status)) return WEXITSTATUS(status);
-    return 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
+    const gopp::syscall::WaitStatus ws(static_cast<gopp::uint32>(status));
+    if (ws.Exited()) return ws.ExitStatus();
+    return 128 + (ws.Signaled() ? static_cast<int>(ws.Signal().value) : 0);
 }
 
 void print(const std::string& s) { (void)gos::Stdout.WriteString(s); }

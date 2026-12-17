@@ -12,7 +12,9 @@
 #include <gopp/os/signal.hpp>
 #include <gopp/path/filepath.hpp>
 #include <gopp/runtime.hpp>
+#if !defined(_WIN32)
 #include <gopp/sys/unix.hpp>
+#endif
 #include <gopp/syscall.hpp>
 
 #include <charconv>
@@ -32,7 +34,11 @@ bool onPath(const std::string& path_env, const std::string& name) {
         if (dir.empty()) continue;
         std::string p = filepath::Join(dir, name).str();
         auto [fi, serr] = os::Stat(p);
+#if defined(_WIN32)
+        if (!serr && fi->Mode().IsRegular()) return true;  // Windows has no execute permission to check
+#else
         if (!serr && fi->Mode().IsRegular() && !unix::Access(p, unix::X_OK_)) return true;
+#endif
     }
     return false;
 }

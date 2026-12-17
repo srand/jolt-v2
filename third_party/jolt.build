@@ -3,7 +3,12 @@
 # code.
 task blake3 {
   use rule.cxx.library
-  cxx.sources  = ["blake3/blake3.c", "blake3/blake3_dispatch.c", "blake3/blake3_portable.c"] + glob("blake3/*_x86-64_unix.S")
+  # The assembly for the target's calling convention: System V's on Linux,
+  # Win64's (the GNU assembler's syntax) on Windows.
+  switch config.os {
+    case "windows" { cxx.sources = ["blake3/blake3.c", "blake3/blake3_dispatch.c", "blake3/blake3_portable.c"] + glob("blake3/*_x86-64_windows_gnu.S") }
+    default { cxx.sources = ["blake3/blake3.c", "blake3/blake3_dispatch.c", "blake3/blake3_portable.c"] + glob("blake3/*_x86-64_unix.S") }
+  }
   cxx.headers  = ["blake3/blake3.h", "blake3/blake3_impl.h"]
   cxx.optimize = "speed"
   export headers { incpaths = ["blake3"] }

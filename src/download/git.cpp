@@ -7,7 +7,6 @@
 #include <format>
 #include <map>
 #include <set>
-#include <sys/wait.h>
 #include <system_error>
 
 #include <gopp/chan.hpp>
@@ -135,7 +134,8 @@ public:
         if (status == -1) return Result{std::format("can't run {}", p_.git), {}};
         std::string msg = trimmed(err);
         if (msg.empty()) msg = trimmed(failedOut);
-        if (msg.empty()) msg = std::format("git {} exited with status {}", args.empty() ? std::string() : args.front(), WIFEXITED(status) ? WEXITSTATUS(status) : -1);
+        const gopp::syscall::WaitStatus ws(static_cast<gopp::uint32>(status));
+        if (msg.empty()) msg = std::format("git {} exited with status {}", args.empty() ? std::string() : args.front(), ws.Exited() ? ws.ExitStatus() : -1);
         return Result{msg, {}};
     }
 

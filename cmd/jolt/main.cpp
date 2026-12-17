@@ -10,7 +10,9 @@
 #include <gopp/os.hpp>
 #include <gopp/term.hpp>
 
+#if !defined(_WIN32)
 #include <mimalloc.h>
+#endif
 
 #include <string>
 #include <vector>
@@ -25,7 +27,10 @@ namespace {
 // initialization, whose constructor's priority is 101, which would
 // otherwise tell the process to refuse huge pages, and so the programs it
 // starts too, and before the static initializers of the default priority.
+// (Windows's programs keep the UCRT's malloc: ADR-0016 is musl's.)
+#if !defined(_WIN32)
 [[gnu::constructor(102)]] void smallPages() { mi_option_set(mi_option_allow_thp, 0); }
+#endif
 
 int run(int argc, char** argv) {
     // Started as pkg-config, in a job's sandbox (PKGCONFIG-001).
@@ -39,10 +44,14 @@ int run(int argc, char** argv) {
     // The same executable is the sandbox's PID 1 (ADR-0008).
     if (auto code = jolt::sandbox::InitMain(argc, argv)) return *code;
     std::vector<std::string> args(argv + 1, argv + argc);
+    // x/term's descriptors: 1 and 2 on Linux, the console's handles on
+    // Windows.
+    const int stdoutFd = static_cast<int>(gopp::os::Stdout.Fd());
+    const int stderrFd = static_cast<int>(gopp::os::Stderr.Fd());
     // The status line needs stdout to be a terminal, and its width (ENGINE-006).
     std::size_t columns = 0, rows = 0;
-    if (gopp::term::IsTerminal(1)) {
-        auto [width, height, err] = gopp::term::GetSize(1);
+    if (gopp::term::IsTerminal(stdoutFd)) {
+        auto [width, height, err] = gopp::term::GetSize(stdoutFd);
         if (!err) {
             columns = width > 0 ? static_cast<std::size_t>(width) : 80;
             rows = height > 0 ? static_cast<std::size_t>(height) : 0;
@@ -55,16 +64,16 @@ int run(int argc, char** argv) {
     }
     // Asked again before each frame of the status line, as the terminal may
     // be resized.
-    auto width = []() -> std::size_t {
-        auto [w, h, e] = gopp::term::GetSize(1);
+    auto width = [stdoutFd]() -> std::size_t {
+        auto [w, h, e] = gopp::term::GetSize(stdoutFd);
         return e || w <= 0 ? 0 : static_cast<std::size_t>(w);
     };
-    auto height = []() -> std::size_t {
-        auto [w, h, e] = gopp::term::GetSize(1);
+    auto height = [stdoutFd]() -> std::size_t {
+        auto [w, h, e] = gopp::term::GetSize(stdoutFd);
         return e || h <= 0 ? 0 : static_cast<std::size_t>(h);
     };
     // A job's stderr is red on a terminal (ENGINE-006 rule 28).
-    const bool errTerminal = gopp::term::IsTerminal(2);
+    const bool errTerminal = gopp::term::IsTerminal(stderrFd);
     return jolt::cli::Main(std::move(args), cwd.str(), gopp::os::Stdout, gopp::os::Stderr, columns, /*exits_after=*/true, width, errTerminal, rows, height);
 }
 

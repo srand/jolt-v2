@@ -138,7 +138,7 @@ struct RunRequest {
     // and must not call into the executor. The workspace path /jolt/ws
     // isn't replaced, and text the executor adds after the command (a failed
     // configure's config.log) isn't passed. Not called for a lookup or a hit.
-    std::function<void(std::string_view text, bool stderr)> output;
+    std::function<void(std::string_view text, bool to_stderr)> output;
     std::string name;     // as ENGINE-006 shows it: <task instance> <kind> <first output>
     std::string task;
     std::string task_dir;  // its recipe's directory in the workspace, where its commands start (CXX-001)

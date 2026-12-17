@@ -306,7 +306,7 @@ int Main(std::vector<std::string> args, const std::string& cwd, io::Writer& out,
         .RunE = [&](cmd::Command&, std::span<const string> a) -> error {
             co.requests = strings(a);
             co.defaults = defaultOptions(args, defaultValues);
-            co.terminal = term::IsTerminal(0);
+            co.terminal = term::IsTerminal(static_cast<int>(os::Stdin.Fd()));
             co.confirm = [&] {
                 gopp::fmt::Print(out, "Remove it all? [y/N] ");
                 std::string line;
@@ -598,7 +598,7 @@ int Main(std::vector<std::string> args, const std::string& cwd, io::Writer& out,
         .RunE = [&](cmd::Command& c, std::span<const string>) -> error {
             tokenSetup(c);
             to.in = &in;
-            to.in_is_terminal = term::IsTerminal(0);
+            to.in_is_terminal = term::IsTerminal(static_cast<int>(os::Stdin.Fd()));
             code = TokenImport(to, out, err);
             return nullptr;
         },
@@ -643,7 +643,7 @@ int Main(std::vector<std::string> args, const std::string& cwd, io::Writer& out,
         .RunE = [&](cmd::Command&, std::span<const string>) -> error {
             LoginOptions lo;
             lo.in = &in;
-            lo.in_is_terminal = term::IsTerminal(0);
+            lo.in_is_terminal = term::IsTerminal(static_cast<int>(os::Stdin.Fd()));
             lo.file = sec::TokenFilePath();
             code = Login(lo, out, err);
             return nullptr;

@@ -36,23 +36,40 @@ task jolt.proto {
 }
 
 # Everything of Jolt but main(), shared by the client and the tests.
+#
+# On Windows (docs/windows-port.md) without Linux's sources: the sandbox's
+# (linux.cpp, seccomp.cpp, record.cpp) and the files named *_linux.cpp,
+# whose counterparts are named *_windows.cpp, which Linux's builds compile
+# to nothing; and without x/sys and x/pty, which go++ has only for Linux.
 task jolt.lib {
   use rule.cxx.library
   use preset.jolt.cxx
 
-  requires    = [gopp, gopp.cmd, gopp.sys, gopp.term, gopp.pty, gopp.zstd, gopp.lz4, gopp.xz, gopp.bzip2, blake3, jolt.proto]
-  cxx.name    = "jolt"
-  cxx.sources = glob("src/*/*.cpp")
+  switch config.os {
+    case "windows" {
+      requires    = [gopp, gopp.cmd, gopp.term, gopp.zstd, gopp.lz4, gopp.xz, gopp.bzip2, blake3, jolt.proto]
+      cxx.sources = [for f in glob("src/*/*.cpp") if !(f.name in ["linux.cpp", "seccomp.cpp", "record.cpp"] || ends_with(f.name, "_linux.cpp")): f]
+    }
+    default {
+      requires    = [gopp, gopp.cmd, gopp.sys, gopp.term, gopp.pty, gopp.zstd, gopp.lz4, gopp.xz, gopp.bzip2, blake3, jolt.proto]
+      cxx.sources = glob("src/*/*.cpp")
+    }
+  }
+  cxx.name = "jolt"
   # src/builtin/builtin.cpp embeds the builtin rules with #embed.
   cxx.headers = glob("src/*/*.hpp", "src/builtin/*.rules")
   export headers { incpaths = ["src"] }
 }
 
-# The jolt client.
+# The jolt client. On Windows, with the UCRT's malloc: mimalloc replaces
+# musl's (ADR-0016), which Windows doesn't have.
 task jolt.cli {
   use rule.cxx.executable
   use preset.jolt.program
-  requires    = [jolt.lib, syslib.mimalloc]
+  switch config.os {
+    case "windows" { requires = [jolt.lib] }
+    default { requires = [jolt.lib, syslib.mimalloc] }
+  }
   cxx.name    = "jolt"
   cxx.sources = glob("cmd/jolt/*.cpp")
 }

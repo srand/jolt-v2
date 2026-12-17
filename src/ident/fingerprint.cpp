@@ -2,12 +2,16 @@
 
 #include "ident/run.hpp"
 
+#include "files/sys.hpp"
+
 #include <gopp/errors.hpp>
 #include <gopp/runtime.hpp>
 #include <gopp/os.hpp>
 #include <gopp/path/filepath.hpp>
 #include <gopp/sync.hpp>
+#if !defined(_WIN32)
 #include <gopp/sys/unix.hpp>
+#endif
 #include <gopp/syscall.hpp>
 
 #include <algorithm>
@@ -593,7 +597,11 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
     auto findIn = [](const std::vector<std::string>& dirs, const std::string& prog) -> std::optional<std::string> {
         for (const auto& d : dirs) {
             const std::string p = under(d, prog);
+#if defined(_WIN32)
+            if (isRegularFile(p)) return normal(p);  // Windows has no execute permission to check
+#else
             if (isRegularFile(p) && !gopp::unix::Access(p, gopp::unix::X_OK_)) return normal(p);
+#endif
         }
         return std::nullopt;
     };
@@ -880,8 +888,8 @@ bool PathInStore(const std::string& path) {
 std::string DiscoveryFileStamp(const std::string& path) {
     // The file at path, a link not followed, and what it resolves to.
     auto stampOf = [](const std::string& p, bool follow) {
-        syscall::Stat_t st;
-        if (follow ? syscall::Stat(p, &st) : syscall::Lstat(p, &st)) return std::string("-");
+        files::Stat_t st;
+        if (follow ? files::Stat(p, &st) : files::Lstat(p, &st)) return std::string("-");
         return std::format("{} {} {} {}", st.Ino, st.Size, st.Mtim.Nano(), st.Mode);
     };
     return std::format("{}\n {}\n {}\n {}\n", path, stampOf(path, false), weaklyCanonical(path), stampOf(path, true));
@@ -933,8 +941,8 @@ std::optional<std::string> ToolchainStamps(const ToolchainSpec& spec, const std:
     std::set<std::string> seen;
     for (const auto& d : dirs) {
         if (!seen.insert(d).second) continue;
-        syscall::Stat_t st;
-        out += "dir " + d + " " + (syscall::Stat(d, &st) ? std::string("-") : std::format("{} {}", st.Ino, st.Mtim.Nano())) + "\n";
+        files::Stat_t st;
+        out += "dir " + d + " " + (files::Stat(d, &st) ? std::string("-") : std::format("{} {}", st.Ino, st.Mtim.Nano())) + "\n";
     }
     return out;
 }

@@ -440,9 +440,12 @@ std::variant<Flags, std::string> Collect(Resolver& r, const std::vector<Constrai
 }
 
 std::variant<Resolved, std::string> Resolve(Resolver& r, const std::string& module) {
-    auto shared = Collect(r, {Constraint{module, "", ""}}, false);
+    // One vector for both (MinGW's GCC 16 warns, wrongly, of freeing a
+    // temporary one: -Wfree-nonheap-object).
+    const std::vector<Constraint> wanted = {Constraint{module, "", ""}};
+    auto shared = Collect(r, wanted, false);
     if (auto* e = std::get_if<std::string>(&shared)) return *e;
-    auto static_ = Collect(r, {Constraint{module, "", ""}}, true);
+    auto static_ = Collect(r, wanted, true);
     if (auto* e = std::get_if<std::string>(&static_)) return *e;
     const Flags& f = std::get<Flags>(shared);
     Resolved out;

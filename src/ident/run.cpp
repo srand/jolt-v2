@@ -21,6 +21,17 @@ std::optional<std::string> Output(const std::vector<std::string>& argv, const Ou
     std::vector<string> args(argv.begin() + 1, argv.end());
     auto cmd = opts.ctx ? os::exec::CommandContext(opts.ctx, argv[0], std::span<const string>(args))
                         : os::exec::Command(argv[0], std::span<const string>(args));
+#if defined(_WIN32)
+    // Windows has no process groups: the process alone is killed. (A job
+    // object would take what it started along; docs/windows-port.md.)
+    if (opts.ctx) {
+        os::exec::Cmd* c = cmd.get();  // not a ptr: the Cmd holds Cancel
+        cmd->Cancel = [c]() -> gopp::error {
+            if (!c->Process) return nullptr;
+            return c->Process->Kill();
+        };
+    }
+#else
     if (opts.own_group) {
         syscall::SysProcAttr attr;
         attr.Setpgid = true;
@@ -35,11 +46,12 @@ std::optional<std::string> Output(const std::vector<std::string>& argv, const Ou
             return syscall::Kill(group ? -c->Process->Pid : c->Process->Pid, syscall::SIGKILL_);
         };
     }
+#endif
 
     // Its stdin, and its stdout if it goes to a file, opened here, as the
     // spawn's file actions opened them: relative to this process's working
     // directory, before the child changes to its own.
-    std::string in = opts.stdin_file.empty() ? std::string("/dev/null") : opts.stdin_file;
+    std::string in = opts.stdin_file.empty() ? std::string(os::DevNull) : opts.stdin_file;
     auto [stdinFile, ierr] = os::Open(in);
     if (ierr) return std::nullopt;
     cmd->Stdin = stdinFile;
@@ -84,7 +96,11 @@ std::optional<std::string> Output(const std::vector<std::string>& argv, const Ou
     if (stdoutFile) (void)stdoutFile->Close();
     (void)stdinFile->Close();
     if (!cmd->ProcessState) return std::nullopt;  // not started
+#if defined(_WIN32)
+    const int status = static_cast<int>(cmd->ProcessState->Sys().ExitCode);  // a wait status is its exit code
+#else
     const int status = static_cast<int>(cmd->ProcessState->Sys().value);
+#endif
     if (opts.wait_status) *opts.wait_status = status;
     if (errText) *opts.stderr_text = errText->String().str();
     std::string text = out->String().str();
