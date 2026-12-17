@@ -64,3 +64,12 @@ nix-shell: 0.49 s.
   glibc itself (libc.so.6, ld-linux) and libraries tied to the kernel or
   drivers usually can't move between machines; licensing of what is
   shipped. Requested by the user, 2026-12-15.
+- **jolt fix.** Apply the formatted files that rule.lint's format mode
+  keeps (LINT-001, its lint and formatted session artifacts) to the
+  workspace, refusing a file changed since its job read it; possibly
+  clang-tidy's fixes too (CXX-010). Deferred by the user 2026-12-15.
+- **Signing (SIGN).** Sign artifacts before publishing: Authenticode with
+  osslsigncode, macOS codesign, minisign and GPG signatures, keys from
+  caps.secret (SANDBOX-007), the fingerprint covering the public
+  certificate; notarization and cosign later. Delayed by the user
+  2026-12-15.

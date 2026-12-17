@@ -3,7 +3,7 @@
   "title": "Expand CMake configure_file templates with rule.cmake.template, without running cmake",
   "type": "functional",
   "priority": "medium",
-  "status": "draft",
+  "status": "approved",
   "intent": "Recipe authors who build a project's sources with rule.cxx.* instead of its CMakeLists.txt still generate its config.h, version.h and similar files from the project's own config.h.in templates, with the same output CMake's configure_file writes, as cached jobs that need no cmake and work in every configuration.",
   "preconditions": [
     "A task uses rule.cmake.template (DSL-008)."

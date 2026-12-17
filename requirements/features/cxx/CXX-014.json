@@ -3,7 +3,7 @@
   "title": "Embed files in a C or C++ program as byte arrays with rule.cxx.embed",
   "type": "functional",
   "priority": "medium",
-  "status": "draft",
+  "status": "approved",
   "intent": "A C/C++ developer puts data files (images, shaders, certificates, scripts) into a library or program with one use line, reads them through a generated header from C and C++, and gets them rebuilt only when their contents change, on every toolchain.",
   "preconditions": [],
   "rules": [

@@ -3,7 +3,7 @@
   "title": "Run a CMake project's ctest tests with rule.cmake.test, one job per test by default, and publish a JUnit report",
   "type": "functional",
   "priority": "medium",
-  "status": "draft",
+  "status": "approved",
   "intent": "Recipe authors run the tests a third-party or in-house CMake project declares with add_test against the build that rule.cmake made of it, each test as its own cached and distributable job, so that a change reruns only the tests it affects, failed tests are named, and every run leaves a JUnit report like the other test rules'.",
   "preconditions": [
     "A task uses rule.cmake (CMAKE-001) with cmake.opaque = false (CMAKE-002), followed by use rule.cmake.test.",

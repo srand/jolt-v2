@@ -3,7 +3,7 @@
   "title": "Generate API documentation with doxygen using rule.doxygen, from a Doxyfile and declared inputs, reproducibly, as html and optional xml artifacts",
   "type": "functional",
   "priority": "medium",
-  "status": "draft",
+  "status": "approved",
   "intent": "A C/C++ team generates its API documentation with doxygen as a cached job of the build, from the Doxyfile it already has, with every file doxygen reads declared, warnings optionally failing the build, and no timestamps, so that the same sources give the same pages on every machine.",
   "preconditions": [],
   "rules": [

@@ -49,7 +49,7 @@
       "unit",
       "integration"
     ],
-    "notes": "Tests need a go toolchain on the test machine (or in the Nix shell) and skip with a message without one. Amended 2026-12-15 (draft): the param race (rule 7) on rule.go.executable and, through GO-002 rule 1, rule.go.test, which turns cgo on; the preset preset.go.race (rule 8); scenarios S10 to S12. Amends GO-002 rule 3 to match (race no longer needs cgo = true). Race tests skip, naming it, when the C/C++ toolchain can't link Go's race runtime (built for glibc; the musl toolchain of shell.nix may not link it)."
+    "notes": "Tests need a go toolchain on the test machine (or in the Nix shell) and skip with a message without one. Amended 2026-12-15 (user-approved): the param race (rule 7) on rule.go.executable and, through GO-002 rule 1, rule.go.test, which turns cgo on; the preset preset.go.race (rule 8); scenarios S10 to S12. Amends GO-002 rule 3 to match (race no longer needs cgo = true). Race tests skip, naming it, when the C/C++ toolchain can't link Go's race runtime (built for glibc; the musl toolchain of shell.nix may not link it)."
   },
   "open_questions": []
 }

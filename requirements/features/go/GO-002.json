@@ -42,7 +42,7 @@
       "unit",
       "integration"
     ],
-    "notes": "Tests need a go toolchain and skip with a message without one. Amended 2026-12-15 (draft): rule 3, race = true turns cgo on as GO-001 rule 7 says, instead of being an evaluation error without cgo = true; scenario S08."
+    "notes": "Tests need a go toolchain and skip with a message without one. Amended 2026-12-15 (user-approved): rule 3, race = true turns cgo on as GO-001 rule 7 says, instead of being an evaluation error without cgo = true; scenario S08."
   },
   "open_questions": []
 }

@@ -3,7 +3,7 @@
   "title": "Check or format-check files with a linter or formatter using rule.lint, one cached job per file or batch, and publish a JUnit report",
   "type": "functional",
   "priority": "medium",
-  "status": "draft",
+  "status": "approved",
   "intent": "A developer or CI pipeline runs any linter or formatter (shellcheck, ruff, clang-format, gofmt, rustfmt, or a program a task builds) over a task's files as part of the build: a clean file is never checked again until it, the tool, its arguments or its configuration change, every failing file is named in one build, and a formatter's changes are shown as a diff and kept for a later step to apply.",
   "preconditions": [],
   "rules": [

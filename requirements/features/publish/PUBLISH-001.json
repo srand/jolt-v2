@@ -3,7 +3,7 @@
   "title": "Upload a build's files with rule.http.put and publish a GitHub release with rule.github.release, in every build that requests them",
   "type": "functional",
   "priority": "medium",
-  "status": "draft",
+  "status": "approved",
   "intent": "Release engineers and CI pipelines publish what a build produced, to a file server or as a GitHub release with its assets, from the same recipe that builds it, with a secret of the machine that never reaches a fingerprint, a log or the recipe, and without the upload ever being skipped by a cache hit.",
   "preconditions": [
     "A task has use rule.http.put or use rule.github.release (DSL-008) and names files that its dependencies' artifacts hold or that its earlier use lines produce."

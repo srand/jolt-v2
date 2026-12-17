@@ -3,7 +3,7 @@
   "title": "Build a MkDocs site with rule.mkdocs from the python toolchain's pinned packages, strictly and reproducibly, as an html artifact",
   "type": "functional",
   "priority": "medium",
-  "status": "draft",
+  "status": "approved",
   "intent": "A team builds its documentation site with MkDocs and its plugins as a cached job of the build, with versions pinned by hash, so that a broken link or a missing page fails the build and the same sources give the same site on every machine.",
   "preconditions": [
     "The configuration names a python toolchain (PYTHON-001) whose packages file pins mkdocs, the plugins and themes the site uses, and the packages they require."

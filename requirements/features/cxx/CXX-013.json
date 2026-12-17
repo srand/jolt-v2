@@ -3,7 +3,7 @@
   "title": "Build with link-time optimization, hardening and frame pointers through typed params, and apply them with builtin presets",
   "type": "functional",
   "priority": "medium",
-  "status": "draft",
+  "status": "approved",
   "intent": "A C/C++ developer turns on link-time optimization, the usual security hardening or frame pointers for profiling with one portable setting or preset, for one task or a whole configuration, and gets the matching flags of gcc, clang or msvc on every compile, archive and link without writing them per toolchain.",
   "preconditions": [],
   "rules": [

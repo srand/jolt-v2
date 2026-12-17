@@ -3,7 +3,7 @@
   "title": "Run a Meson project's tests with rule.meson.test, one job per test by default, and publish a JUnit report",
   "type": "functional",
   "priority": "medium",
-  "status": "draft",
+  "status": "approved",
   "intent": "Recipe authors run the tests a Meson project declares with test() against the build that rule.meson made of it, each test as its own cached and distributable job, so that a change reruns only the tests it affects, failed tests are named, and every run leaves a JUnit report like the other test rules'.",
   "preconditions": [
     "A task uses rule.meson (MESON-001) with meson.opaque = false (MESON-002), followed by use rule.meson.test.",

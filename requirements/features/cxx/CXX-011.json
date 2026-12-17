@@ -36,7 +36,7 @@
       "acceptance",
       "unit"
     ],
-    "notes": "Amends CXX-002 (warnings value strict, param sanitizers) and CXX-004 rule 8 (strict's flags). Sanitizer runtimes link statically where the toolchain supports it with -static (musl builds may lack sanitizer runtimes: tests skip a sanitizer the toolchain can't link, naming it). User's decisions 2026-12-15: a new warnings level; sanitizers halt on the first report. Amended 2026-12-15 (draft): the sanitizer value \"memory\" (MemorySanitizer: clang on Linux only, not with address, leak or thread; scenarios S08 and S09), MSAN_OPTIONS=halt_on_error=1 for the test rules, preset.cxx.msan, and rule 7 (documentation: everything, the C++ standard library included, must be instrumented). Tests of \"memory\" skip, naming it, when the clang toolchain can't link MemorySanitizer's runtime (not with -static on musl)."
+    "notes": "Amends CXX-002 (warnings value strict, param sanitizers) and CXX-004 rule 8 (strict's flags). Sanitizer runtimes link statically where the toolchain supports it with -static (musl builds may lack sanitizer runtimes: tests skip a sanitizer the toolchain can't link, naming it). User's decisions 2026-12-15: a new warnings level; sanitizers halt on the first report. Amended 2026-12-15 (user-approved): the sanitizer value \"memory\" (MemorySanitizer: clang on Linux only, not with address, leak or thread; scenarios S08 and S09), MSAN_OPTIONS=halt_on_error=1 for the test rules, preset.cxx.msan, and rule 7 (documentation: everything, the C++ standard library included, must be instrumented). Tests of \"memory\" skip, naming it, when the clang toolchain can't link MemorySanitizer's runtime (not with -static on musl)."
   },
   "open_questions": []
 }
