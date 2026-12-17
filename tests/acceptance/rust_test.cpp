@@ -689,12 +689,12 @@ namespace {
 // The index's row of a file of a coverage report: lines, functions and
 // branches, each as covered, total and percentage (COVERAGE-001 rule 12).
 std::vector<std::string> coverageRow(const std::string& index, const std::string& file) {
-    std::regex re("<a href=\"files/" + std::regex_replace(file, std::regex(R"([.])"), R"(\.)") + R"(\.html">[^<]*</a></td>((?:<td>[^<]*</td>){9}))");
+    std::regex re("<a href=\"files/" + std::regex_replace(file, std::regex(R"([.])"), R"(\.)") + R"(\.html">[^<]*</a></td>(.*?)</tr>)");
     std::smatch m;
     if (!std::regex_search(index, m, re)) return {};
     std::vector<std::string> cells;
     std::string row = m[1];
-    std::regex cell("<td>([^<]*)</td>");
+    std::regex cell(R"(<td(?: class="pct [a-z]+")?>([^<]*)</td>)");
     for (auto it = std::sregex_iterator(row.begin(), row.end(), cell); it != std::sregex_iterator(); ++it) cells.push_back((*it)[1]);
     return cells;
 }

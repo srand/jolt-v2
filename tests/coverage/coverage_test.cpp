@@ -216,8 +216,8 @@ TEST(COVERAGE001, Unit_ReportPages) {
     // Sorted by path, linked to their pages; a file without branches shows –.
     EXPECT_LT(index.find("src/lexer.cpp"), index.find("src/parser.cpp"));
     EXPECT_NE(index.find("href=\"files/src/parser.cpp.html\""), std::string::npos);
-    EXPECT_NE(index.find("<td>1</td><td>2</td><td>50.0 %</td>"), std::string::npos) << index;
-    EXPECT_NE(index.find("<td>–</td><td>–</td><td>–</td>"), std::string::npos) << index;
+    EXPECT_NE(index.find("<td>1</td><td>2</td><td class=\"pct medium\">50.0 %</td>"), std::string::npos) << index;
+    EXPECT_NE(index.find("<td>–</td><td>–</td><td class=\"pct none\">–</td>"), std::string::npos) << index;
     // Nothing from the network.
     EXPECT_EQ(index.find("http"), std::string::npos);
     EXPECT_EQ(index.find("<script"), std::string::npos);

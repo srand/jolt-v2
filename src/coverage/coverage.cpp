@@ -916,24 +916,88 @@ Totals TotalsOf(const FileData& f) {
 
 namespace {
 
-constexpr std::string_view style = R"(body { font-family: sans-serif; margin: 1.5em; color: #222; }
-table { border-collapse: collapse; }
-th, td { padding: 0.2em 0.6em; text-align: right; border-bottom: 1px solid #ddd; }
-th:first-child, td:first-child { text-align: left; }
-tr.total td { font-weight: bold; }
-pre { margin: 0; }
-table.source td { border: none; padding: 0 0.5em; font-family: monospace; white-space: pre; text-align: right; }
-table.source td.text { text-align: left; }
-tr.miss td { background: #fdd; }
-tr.partial td { background: #ffd; }
+// The pages' style: section bars and summary cards, a meter per measure,
+// green where covered and red where not, and percentages tinted by level
+// (high from 80 %, medium from 50 %, low below). Covered source lines are
+// the ones whose hit-count cell isn't empty and that aren't marked miss.
+constexpr std::string_view style = R"(* { box-sizing: border-box; }
+body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 14px; color: #333; background: #fff; }
+a { color: #0b62c4; text-decoration: none; }
+a:hover { text-decoration: underline; }
+.bar { background: #6f6f6f; color: #fff; padding: 0.55em 1.2em; font-size: 1.35em; font-weight: 300; margin: 0; }
+.bar a { color: #fff; }
+.crumbs { padding: 0.8em 1.2em 0; color: #777; }
+.crumbs h1 { display: inline; font-size: 1em; font-weight: 600; color: #333; margin: 0; }
+main { padding: 1.2em; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(19em, 1fr)); gap: 1.2em; padding: 1.2em; }
+.card { border: 1px solid #ccc; background: linear-gradient(#fff, #f2f2f2); padding: 0.9em 1em 1.1em; min-width: 0; }
+.card h2 { font-size: 1.5em; font-weight: 300; color: #555; margin: 0 0 0.6em; }
+.card .body { display: flex; align-items: center; gap: 0.9em; }
+.card > .facts { width: 100%; }
+.big { font-size: 2.4em; font-weight: 700; line-height: 1; color: #444; padding-left: 0.25em; border-left: 5px solid #bbb; white-space: nowrap; }
+.big.high { border-color: #0aad0a; }
+.big.medium { border-color: #e6b800; }
+.big.low { border-color: #c00; }
+.facts { border-collapse: collapse; flex: 1; min-width: 0; }
+.facts th { text-align: left; font-weight: 600; padding: 0.15em 0.6em 0.15em 0; border-bottom: 1px solid #ddd; white-space: nowrap; }
+.facts td { text-align: right; padding: 0.15em 0; border-bottom: 1px solid #ddd; white-space: nowrap; }
+.facts tr:last-child th, .facts tr:last-child td { border-bottom: none; }
+table.cov { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+table.cov th, table.cov td { padding: 0.35em 0.6em; border: 1px solid #d4d4d4; text-align: right; white-space: nowrap; }
+table.cov th { background: #e8e8e8; font-weight: 600; }
+table.cov th.group { background: #dcdcdc; text-align: center; }
+table.cov td:first-child, table.cov th:first-child { text-align: left; white-space: normal; }
+table.cov tr.total td { font-weight: 700; background: #eee; }
+td.pct.high { background: #e6f5d0; }
+td.pct.medium { background: #fff4c2; }
+td.pct.low { background: #fce1e5; }
+td.meter { width: 7em; }
+.meter span { display: block; height: 0.8em; background: #c00; }
+.meter span span { background: #0aad0a; }
+.meter span.none { background: #ddd; }
+table.source { border-collapse: collapse; width: 100%; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; }
+table.source th { background: #e8e8e8; text-align: right; padding: 0.3em 0.6em; border-bottom: 1px solid #ccc; }
+table.source th:last-child { text-align: left; }
+table.source td { padding: 0 0.6em; white-space: pre; text-align: right; vertical-align: top; color: #333; }
+table.source td:first-child { color: #999; background: #f6f6f6; border-right: 1px solid #ddd; }
+table.source td.text { text-align: left; width: 100%; }
+table.source tr:not(.miss) > td:nth-child(2):not(:empty) { background: #c9eec0; }
+table.source tr:not(.miss):not(.partial) > td:nth-child(2):not(:empty) ~ td.text { background: #eefbea; }
+table.source tr.miss td:not(:first-child) { background: #fce1e5; }
+table.source tr.miss td:nth-child(2) { background: #f4b6c0; }
+table.source tr.partial td:not(:first-child) { background: #fff4c2; }
+table.source tr.partial td:nth-child(3) { background: #ffe680; }
+table.source tr:target td { outline: 2px solid #0b62c4; }
+table.functions { border-collapse: collapse; min-width: 30em; font-variant-numeric: tabular-nums; }
+table.functions th, table.functions td { padding: 0.3em 0.8em; border: 1px solid #d4d4d4; text-align: right; }
+table.functions th { background: #e8e8e8; }
+table.functions th:first-child, table.functions td:first-child { text-align: left; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+table.functions tr.miss td { background: #fce1e5; }
 )";
 
-// The cells of covered, total and percentage of one measure; "–" for each
-// where there is nothing to measure and dash is set (branches, rule 12).
+// The level of a measure's percentage: high from 80 %, medium from 50 %,
+// low below; none where there is nothing to measure.
+std::string level(std::int64_t covered, std::int64_t total) {
+    if (total <= 0) return "none";
+    const std::int64_t tenths = covered * 1000 / total;
+    return tenths >= 800 ? "high" : tenths >= 500 ? "medium" : "low";
+}
+
+// The meter of a measure: green as wide as the covered part, red for the
+// rest; grey where there is nothing to measure.
+std::string meter(std::int64_t covered, std::int64_t total) {
+    if (total <= 0) return "<td class=\"meter\"><span class=\"none\"></span></td>";
+    return std::format("<td class=\"meter\"><span><span style=\"width:{}%\"></span></span></td>", Percent(covered, total));
+}
+
+// The cells of covered, total and percentage of one measure, and its meter;
+// "–" for each where there is nothing to measure and dash is set
+// (branches, rule 12).
 std::string cells(std::int64_t covered, std::int64_t total, bool dash) {
-    if (dash && total == 0) return "<td>–</td><td>–</td><td>–</td>";
+    if (dash && total == 0) return "<td>–</td><td>–</td><td class=\"pct none\">–</td>" + meter(0, 0);
     const std::string pct = Percent(covered, total);
-    return std::format("<td>{}</td><td>{}</td><td>{}</td>", covered, total, total > 0 ? pct + " %" : pct);
+    return std::format("<td>{}</td><td>{}</td><td class=\"pct {}\">{}</td>{}", covered, total, level(covered, total), total > 0 ? pct + " %" : pct,
+                       meter(covered, total));
 }
 
 std::string row(const std::string& first, const Totals& t, const std::string& cls) {
@@ -942,12 +1006,42 @@ std::string row(const std::string& first, const Totals& t, const std::string& cl
 }
 
 std::string page(const std::string& title, const std::string& body) {
-    return std::format("<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<title>{}</title>\n<style>\n{}</style>\n</head>\n<body>\n{}</body>\n</html>\n",
-                       html(title), style, body);
+    return std::format(
+        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
+        "<title>{}</title>\n<style>\n{}</style>\n</head>\n<body>\n{}</body>\n</html>\n",
+        html(title), style, body);
+}
+
+// A summary card of one measure: its percentage, large, and its counts.
+std::string card(std::string_view title, std::string_view noun, std::int64_t covered, std::int64_t total) {
+    const std::string pct = Percent(covered, total);
+    return std::format(
+        "<div class=\"card\"><h2>{}</h2><div class=\"body\"><div class=\"big {}\">{}</div><table class=\"facts\">"
+        "<tr><th>Covered {}:</th><td>{}</td></tr><tr><th>Uncovered {}:</th><td>{}</td></tr><tr><th>Total {}:</th><td>{}</td></tr>"
+        "</table></div></div>\n",
+        title, level(covered, total), total > 0 ? pct + "%" : pct, noun, covered, noun, total - covered, noun, total);
+}
+
+std::string cards(const Totals& t, std::size_t files) {
+    std::string out = "<div class=\"cards\">\n";
+    if (files > 0) {
+        out += std::format(
+            "<div class=\"card\"><h2>Information</h2><table class=\"facts\"><tr><th>Files:</th><td>{}</td></tr><tr><th>Lines:</th><td>{}</td></tr>"
+            "<tr><th>Functions:</th><td>{}</td></tr><tr><th>Branches:</th><td>{}</td></tr></table></div>\n",
+            files, t.lines, t.functions, t.branches > 0 ? std::to_string(t.branches) : "–");
+    }
+    out += card("Line coverage", "lines", t.lines_hit, t.lines);
+    out += card("Function coverage", "functions", t.functions_hit, t.functions);
+    if (t.branches > 0) out += card("Branch coverage", "branches", t.branches_taken, t.branches);
+    else out += "<div class=\"card\"><h2>Branch coverage</h2><div class=\"body\"><div class=\"big none\">–</div><p>No branches measured.</p></div></div>\n";
+    return out + "</div>\n";
 }
 
 constexpr std::string_view headings =
-    "<tr><th>File</th><th colspan=\"3\">Lines</th><th colspan=\"3\">Functions</th><th colspan=\"3\">Branches</th></tr>\n";
+    "<tr><th rowspan=\"2\">File</th><th class=\"group\" colspan=\"4\">Line coverage</th><th class=\"group\" colspan=\"4\">Function coverage</th>"
+    "<th class=\"group\" colspan=\"4\">Branch coverage</th></tr>\n"
+    "<tr><th>Covered</th><th>Total</th><th colspan=\"2\">Percentage</th><th>Covered</th><th>Total</th><th colspan=\"2\">Percentage</th>"
+    "<th>Covered</th><th>Total</th><th colspan=\"2\">Percentage</th></tr>\n";
 
 }  // namespace
 
@@ -965,7 +1059,8 @@ std::vector<std::pair<std::string, std::string>> Report(const Data& listed, cons
         all.branches_taken += t.branches_taken;
         rows += row(std::format("<a href=\"files/{}.html\">{}</a>", href(path), html(path)), t, "");
     }
-    std::string body = "<h1>Coverage</h1>\n<table>\n" + std::string(headings) + row("Total", all, "total") + rows + "</table>\n";
+    std::string body = "<h1 class=\"bar\">Summary</h1>\n" + cards(all, listed.files.size()) + "<h2 class=\"bar\">Coverage</h2>\n<main>\n<table class=\"cov\">\n" +
+                       std::string(headings) + row("Total", all, "total") + rows + "</table>\n</main>\n";
     out.emplace_back("index.html", page("Coverage", body));
 
     for (const auto& [path, f] : listed.files) {
@@ -973,8 +1068,8 @@ std::vector<std::pair<std::string, std::string>> Report(const Data& listed, cons
         std::string up = "../";
         for (char c : path) up += c == '/' ? "../" : "";
         Totals t = TotalsOf(f);
-        std::string b = std::format("<p><a href=\"{}index.html\">Coverage</a></p>\n<h1>{}</h1>\n<table>\n{}{}</table>\n", up, html(path), headings,
-                                    row(html(path), t, "total"));
+        std::string b = std::format("<div class=\"bar\"><a href=\"{}index.html\">Coverage</a></div>\n<div class=\"crumbs\"><a href=\"{}index.html\">Summary</a> / <h1>{}</h1></div>\n{}",
+                                    up, up, html(path), cards(t, 0));
         // Its lines: hit count where executable, branches not all taken.
         std::map<std::int64_t, std::pair<std::int64_t, std::int64_t>> branches;  // line -> (taken, total)
         for (const auto& [key, taken] : f.branches) {
@@ -995,7 +1090,7 @@ std::vector<std::pair<std::string, std::string>> Report(const Data& listed, cons
         }
         std::int64_t last = static_cast<std::int64_t>(lines.size());
         if (!f.lines.empty()) last = std::max(last, f.lines.rbegin()->first);
-        b += "<h2>Source</h2>\n";
+        b += "<h2 class=\"bar\">Source</h2>\n<main>\n";
         if (!text) b += "<p>The source can't be read.</p>\n";
         b += "<table class=\"source\">\n<tr><th>Line</th><th>Hits</th><th>Branches</th><th>Source</th></tr>\n";
         for (std::int64_t n = 1; n <= last; ++n) {
@@ -1010,12 +1105,12 @@ std::vector<std::pair<std::string, std::string>> Report(const Data& listed, cons
             b += std::format("<tr id=\"L{}\"{}><td>{}</td><td>{}</td><td>{}</td><td class=\"text\">{}</td></tr>\n", n,
                              cls.empty() ? "" : " class=\"" + cls + "\"", n, count, bt, html(src));
         }
-        b += "</table>\n<h2>Functions</h2>\n<table>\n<tr><th>Function</th><th>Line</th><th>Calls</th></tr>\n";
+        b += "</table>\n</main>\n<h2 class=\"bar\">Functions</h2>\n<main>\n<table class=\"functions\">\n<tr><th>Function</th><th>Line</th><th>Calls</th></tr>\n";
         for (const auto& [key, calls] : f.functions) {
             b += std::format("<tr{}><td>{}</td><td><a href=\"#L{}\">{}</a></td><td>{}</td></tr>\n", calls == 0 ? " class=\"miss\"" : "", html(key.second),
                              key.first, key.first, calls);
         }
-        b += "</table>\n";
+        b += "</table>\n</main>\n";
         out.emplace_back("files/" + path + ".html", page(path, b));
     }
     return out;

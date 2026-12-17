@@ -561,13 +561,17 @@ The merge doesn't depend on the order of the data. It writes them under
 `data/` and an HTML report under `html/` of the task's `coverage`
 artifact (`.jolt/out/<config>/<task>/coverage/html/index.html`):
 
-- `index.html` has a row of totals and one row per source file, sorted
-  by path, with the lines, functions and branches covered, their total,
-  and the percentage, truncated to one decimal; `–` where a file has no
-  branches.
-- `files/<path>.html` shows each line of the file with its hit count:
-  lines that didn't run are marked, as are lines with branches not all
-  taken (`1/2`); and the file's functions with their calls.
+- `index.html` starts with summary cards: the number of files, and the
+  line, function and branch coverage of all of them. Then a table has a
+  row of totals and one row per source file, sorted by path, with the
+  lines, functions and branches covered, their total, and the percentage,
+  truncated to one decimal, with a bar, green for the covered part and red
+  for the rest; `–` where a file has no branches. A percentage is tinted
+  green from 80 %, yellow from 50 % and red below.
+- `files/<path>.html` has the file's summary cards and shows each line of
+  the file with its hit count: lines that ran are green, lines that didn't
+  are red, and lines with branches not all taken are yellow, with the
+  branches taken (`1/2`); then the file's functions with their calls.
 
 The report lists only the files of the task's workspace: not those of the
 workspaces it includes, which have reports of their own, not generated

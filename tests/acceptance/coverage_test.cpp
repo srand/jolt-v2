@@ -226,12 +226,12 @@ protected:
     // covered, total and percentage.
     static std::vector<std::string> rowOf(const std::string& index, const std::string& file) {
         std::regex re("<a href=\"files/" + std::regex_replace(file, std::regex(R"([.])"), R"(\.)") +
-                      R"(\.html">[^<]*</a></td>((?:<td>[^<]*</td>){9}))");
+                      R"(\.html">[^<]*</a></td>(.*?)</tr>)");
         std::smatch m;
         if (!std::regex_search(index, m, re)) return {};
         std::vector<std::string> cells;
         std::string row = m[1];
-        std::regex cell("<td>([^<]*)</td>");
+        std::regex cell(R"(<td(?: class="pct [a-z]+")?>([^<]*)</td>)");
         for (auto it = std::sregex_iterator(row.begin(), row.end(), cell); it != std::sregex_iterator(); ++it) cells.push_back((*it)[1]);
         return cells;
     }
