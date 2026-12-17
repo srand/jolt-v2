@@ -864,7 +864,34 @@ void SharedStore::dropCorrupt(const Digest& d) {
     for (const auto& x : gone) removeObject(x, nullptr);
 }
 
+void SharedStore::removeSession(std::map<SessionKey, SessionInfo>::iterator it) {
+    for (const auto& [path, f] : it->second.files) {
+        if (!f.IsFile()) continue;
+        if (auto o = objects_.find(f.hash); o != objects_.end() && o->second.sessions > 0) --o->second.sessions;
+    }
+    size_ -= it->second.bytes;
+    sessions_.erase(it);
+}
+
+void SharedStore::dropSessions(const BuildId& build) {
+    for (auto it = sessions_.lower_bound(SessionKey{build, {}, {}}); it != sessions_.end() && it->first.build == build;) {
+        auto next = std::next(it);
+        removeSession(it);
+        it = next;
+    }
+}
+
+void SharedStore::pruneSessions() {
+    const Time t = now();
+    for (auto it = sessions_.begin(); it != sessions_.end();) {
+        auto next = std::next(it);
+        if (t - it->second.uploaded >= SessionArtifactLifetime) removeSession(it);
+        it = next;
+    }
+}
+
 void SharedStore::pruneExpired() {
+    pruneSessions();  // ENGINE-016 rule 6
     for (auto it = builds_.begin(); it != builds_.end();) {
         const BuildId& b = it->first;
         BuildHolds& h = it->second;
@@ -1110,6 +1137,9 @@ Status SharedStore::RenewHolds(const BuildId& build) {
 
 Status SharedStore::ReleaseHolds(const BuildId& build, const std::vector<Digest>& fingerprints, bool all) {
     std::lock_guard lock(mu_);
+    // The build's session artifacts go with all of its holds (ENGINE-016
+    // rule 6).
+    if (all) dropSessions(build);
     auto it = builds_.find(build);
     if (it == builds_.end()) return std::nullopt;
     if (all) {
@@ -1131,6 +1161,66 @@ Status SharedStore::ReleaseHolds(const BuildId& build, const std::vector<Digest>
     }
     appendHolds(build, log);
     return std::nullopt;
+}
+
+Status SharedStore::PutSessionArtifact(const SessionKey& key, std::vector<FileEntry> files) {
+    if (key.task_instance.empty()) return invalid("the session artifact's task_instance is empty");
+    if (key.artifact.empty()) return invalid("the session artifact's name is empty");
+    std::sort(files.begin(), files.end(), [](const FileEntry& a, const FileEntry& b) { return a.path < b.path; });
+    for (std::size_t k = 0; k < files.size(); ++k) {
+        const auto& f = files[k];
+        if (!validPath(f.path)) return invalid(std::format("\"{}\" isn't a valid path of an artifact's file", f.path));
+        if (k > 0 && files[k - 1].path == f.path) return invalid(std::format("\"{}\" is listed twice", f.path));
+        if (f.IsDirectory() && (f.size != 0 || f.executable || f.hash != Digest{} || f.IsLink())) {
+            return invalid(std::format("the empty directory \"{}\" has a size, hash, executable flag or link target", f.path));
+        }
+        if (f.IsLink() && (f.size != 0 || f.executable || f.hash != Digest{})) {
+            return invalid(std::format("the symbolic link \"{}\" has a size, hash or executable flag", f.path));
+        }
+    }
+    std::lock_guard lock(mu_);
+    pruneSessions();
+    auto existing = sessions_.find(key);
+    std::uint64_t bytes = 0;
+    std::set<Digest> keep;
+    for (const auto& f : files) {
+        // A path another part gave (ENGINE-016, contracts/cache.proto).
+        if (existing != sessions_.end() && existing->second.files.contains(f.path)) {
+            return invalid(std::format("\"{}\" is already a file of the session artifact \"{}\" of {}", f.path, key.artifact, key.task_instance));
+        }
+        bytes += f.path.size() + 64;
+        if (!f.IsFile()) continue;
+        auto it = objects_.find(f.hash);
+        if (it == objects_.end()) return precondition(std::format("the file \"{}\" ({}) isn't in the store", f.path, ident::Hex(f.hash)));
+        if (it->second.size != f.size) {
+            return invalid(std::format("the file \"{}\" has {} bytes in the store, not {}", f.path, it->second.size, f.size));
+        }
+        keep.insert(f.hash);
+    }
+    // Counted against the size as an artifact is (CACHE-002).
+    if (auto e = ensureRoom(bytes, keep)) return e;
+    // ensureRoom may have evicted; the objects are kept.
+    auto [it, fresh] = sessions_.try_emplace(key);
+    if (fresh) it->second.uploaded = now();
+    for (auto& f : files) {
+        if (f.IsFile()) ++objects_.at(f.hash).sessions;
+        it->second.files.emplace(f.path, std::move(f));
+    }
+    it->second.bytes += bytes;
+    size_ += bytes;
+    return std::nullopt;
+}
+
+Result<std::vector<FileEntry>> SharedStore::GetSessionArtifact(const SessionKey& key) {
+    std::lock_guard lock(mu_);
+    pruneSessions();
+    auto it = sessions_.find(key);
+    if (it == sessions_.end()) {
+        return notFound(std::format("the shared cache holds no session artifact \"{}\" of {} for the build", key.artifact, key.task_instance));
+    }
+    std::vector<FileEntry> out;
+    for (const auto& [path, f] : it->second.files) out.push_back(f);
+    return out;
 }
 
 Result<SharedArtifact> SharedStore::GetArtifact(const Digest& fingerprint) {

@@ -229,10 +229,15 @@ std::string render(const Inspection& in, engine::InspectLevel level) {
         }
     }
     o += "\nArtifacts\n";
-    if (in.artifacts.empty()) o += "  none\n";
-    for (const auto& [a, fields] : in.artifacts) {
-        o += "  " + a + "\n";
-        for (const auto& [f, v] : fields) o += std::format("    {} = {}\n", f, text(v));
+    if (in.artifacts.empty() && in.session_artifacts.empty()) o += "  none\n";
+    // Its named artifacts and its session artifacts, marked session
+    // (ENGINE-016 rule 8), by name.
+    std::map<std::string, std::pair<const dsl::ArtifactFields*, bool>> all;
+    for (const auto& [a, fields] : in.artifacts) all.emplace(a, std::pair{&fields, false});
+    for (const auto& [a, fields] : in.session_artifacts) all.emplace(a, std::pair{&fields, true});
+    for (const auto& [a, entry] : all) {
+        o += "  " + a + (entry.second ? "  (session)" : "") + "\n";
+        for (const auto& [f, v] : *entry.first) o += std::format("    {} = {}\n", f, text(v));
     }
     // Jobs from the verbose level on, everything about them at the debug level.
     if (level == engine::InspectLevel::instance) return o;

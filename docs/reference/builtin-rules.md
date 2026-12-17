@@ -569,6 +569,7 @@ filter }`.
 | Artifact | Fields | Produced by |
 | --- | --- | --- |
 | `report` | `files` (`list<path>`): one JUnit XML report per program, `<task of the program>.xml` | `googletest.run`, or `googletest.report` with `googletest.parallel = true` |
+| `junit` (session) | `files` (`list<path>`): the same reports as `report`, which a failed run leaves in `.jolt/out/<config>/<task>/junit/` too | as `report` |
 | `coverage` (with `cxx.coverage = true`) | `data` (`list<path>`): `data/`, its merged coverage data; `html` (`list<path>`): `html/`, the HTML report, `html/index.html` first; `sources` (`list<path>`): the sources the report shows | `coverage.report` |
 
 It also provides `report`, those report files, as a result for the later
@@ -701,6 +702,7 @@ and `go.report`. Guide, with the params: [Go programs](../guide/go.md).
 | `rule.go.executable` | `bin` | `program`: the program | no |
 | `rule.go.executable`, `rule.go.test` | `modules` | `dir = modcache/`: the module cache | no |
 | `rule.go.test` | `report` | `files`: `<task>.xml` | no |
+| `rule.go.test` | `junit` (session) | `files`: `<task>.xml`, as `report` | no |
 | `rule.go.test`, `go.coverage = true` | `coverage` | `data`, `html` and `sources` (the module), as for `rule.googletest.run` | no |
 
 `rule.go.executable` also provides `program` and `cache`, the module
@@ -725,6 +727,7 @@ toolchain, over the jobs `rust.crates`, `rust.build`, `rust.test`,
 | `rule.rust.executable` | `bin` | `program`: the binary | no |
 | `rule.rust.executable`, `rule.rust.test` | `crates` | `dir = crates/`: the crates of `Cargo.lock`, vendored | no |
 | `rule.rust.test` | `report` | `files`: `<task>.xml` | no |
+| `rule.rust.test` | `junit` (session) | `files`: `<task>.xml`, as `report` | no |
 | `rule.rust.test`, `rust.coverage = true` | `coverage` | `data`, `html` and `sources` (the Cargo workspace), as for `rule.googletest.run` | no |
 
 `rule.rust.executable` also provides `program` and `cache`, the
@@ -765,6 +768,7 @@ configuration's python toolchain, over the jobs `pytest.test`,
 | Rule | Artifact | Fields | Transitive |
 | --- | --- | --- | --- |
 | `rule.pytest` | `report` | `files`: `<task>.xml` | no |
+| `rule.pytest` | `junit` (session) | `files`: `<task>.xml`, as `report` | no |
 
 `rule.pytest` also provides `report`, the path of `<task>.xml`, as a
 result for the later use lines of the task. A configuration's python

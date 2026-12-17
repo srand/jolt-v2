@@ -269,14 +269,55 @@ std::pair<ptr<v1::GetNixPathsResponse>, gopp::error> CacheServices::GetNixPaths(
     return {out, nullptr};
 }
 
-std::pair<ptr<v1::PutSessionArtifactResponse>, gopp::error> CacheServices::PutSessionArtifact(
-    Ctx, const v1::PutSessionArtifactRequest&) {
-    return fail<v1::PutSessionArtifactResponse>(status::Error(codes::Unimplemented, "session artifacts (ENGINE-016)"));
+namespace {
+
+// A session artifact's key (ENGINE-016), or INVALID_ARGUMENT.
+std::pair<SessionKey, gopp::error> sessionKeyOf(const ptr<v1::SessionArtifactKey>& k) {
+    if (!k) return {SessionKey{}, invalid("key is missing")};
+    auto [build, berr] = buildOf(k->BuildId);
+    if (berr) return {SessionKey{}, berr};
+    return {SessionKey{build, std::string(k->TaskInstance.view()), std::string(k->Artifact.view())}, nullptr};
 }
 
-std::pair<ptr<v1::SessionArtifact>, gopp::error> CacheServices::GetSessionArtifact(
-    Ctx, const v1::GetSessionArtifactRequest&) {
-    return fail<v1::SessionArtifact>(status::Error(codes::Unimplemented, "session artifacts (ENGINE-016)"));
+}  // namespace
+
+std::pair<ptr<v1::PutSessionArtifactResponse>, gopp::error> CacheServices::PutSessionArtifact(Ctx, const v1::PutSessionArtifactRequest& in) {
+    auto [key, kerr] = sessionKeyOf(in.Key);
+    if (kerr) return fail<v1::PutSessionArtifactResponse>(kerr);
+    auto [files, ferr] = filesOf(in.Files);
+    if (ferr) return fail<v1::PutSessionArtifactResponse>(ferr);
+    const std::size_t count = files.size();
+    if (auto e = store_.PutSessionArtifact(key, std::move(files))) return fail<v1::PutSessionArtifactResponse>(toStatus(*e));
+    if (log_) log_(std::format("stored {} files of the session artifact {} of {} ({})", count, key.artifact, key.task_instance, in.Job.view()));
+    return {make_ptr<v1::PutSessionArtifactResponse>(), nullptr};
+}
+
+std::pair<ptr<v1::SessionArtifact>, gopp::error> CacheServices::GetSessionArtifact(Ctx, const v1::GetSessionArtifactRequest& in) {
+    auto [key, kerr] = sessionKeyOf(in.Key);
+    if (kerr) return fail<v1::SessionArtifact>(kerr);
+    auto r = store_.GetSessionArtifact(key);
+    if (auto* e = std::get_if<StoreError>(&r)) return fail<v1::SessionArtifact>(toStatus(*e));
+    auto out = make_ptr<v1::SessionArtifact>();
+    auto k = make_ptr<v1::SessionArtifactKey>();
+    k->BuildId = bytes(key.build);
+    k->TaskInstance = string(key.task_instance);
+    k->Artifact = string(key.artifact);
+    out->Key = k;
+    for (const auto& f : std::get<std::vector<FileEntry>>(r)) {
+        auto e = make_ptr<v1::FileEntry>();
+        e->Path = string(f.path);
+        if (f.IsLink()) {
+            e->LinkTarget = string(f.link_target);  // CACHE-004
+        } else if (f.IsDirectory()) {
+            e->Directory = true;  // CACHE-005
+        } else {
+            e->Size_ = f.size;
+            e->Executable = f.executable;
+            e->Hash = bytes(f.hash);
+        }
+        out->Files = append(std::move(out->Files), e);
+    }
+    return {out, nullptr};
 }
 
 std::pair<ptr<v1::PutNixPathsResponse>, gopp::error> CacheServices::PutNixPaths(Ctx, const v1::PutNixPathsRequest& in) {
@@ -399,7 +440,7 @@ gopp::error CacheServices::ReadObject(const v1::ReadObjectRequest& in, ptr<grpc:
 
 bool IsWriteMethod(std::string_view full_method) {
     return full_method == v1::Cache_PutArtifact_FullMethodName || full_method == v1::Cache_AddIncludeRecords_FullMethodName ||
-           full_method == v1::Cache_PutNixPaths_FullMethodName;
+           full_method == v1::Cache_PutNixPaths_FullMethodName || full_method == v1::Cache_PutSessionArtifact_FullMethodName;
 }
 
 namespace {

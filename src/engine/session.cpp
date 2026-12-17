@@ -1062,6 +1062,12 @@ private:
         // settling wakes only them, not every waiting instance of the build.
         std::shared_ptr<gopp::sync::Cond> settled;
         std::map<std::string, dsl::ArtifactFields> exports;  // its own named artifacts
+        // Its session artifacts (ENGINE-016): never seen by the tasks that
+        // require it, placed by the client from the jobs that ran.
+        std::map<std::string, dsl::ArtifactFields> session;
+        // Its session artifacts' directories in .jolt/out were emptied for
+        // this build, once it was requested (ENGINE-016 rule 4).
+        bool session_cleared = false;
         std::map<std::string, dsl::ArtifactFields> visible;  // what tasks that require it see (DSL-009)
         std::string out_dir;   // .jolt/out/<config>/<task> (ENGINE-004)
         std::string task_dir;  // its recipe's directory in the workspace
@@ -1756,6 +1762,7 @@ private:
             in.rule_params = inst->rule_params;
             in.per_file = inst->per_file;
             in.artifacts = inst->exports;
+            in.session_artifacts = inst->session;  // ENGINE-016 rule 8
         }
         // The default level shows no jobs and computes no fingerprint
         // (ENGINE-009).
@@ -2658,6 +2665,20 @@ private:
         std::shared_ptr<sandbox::Cancel> cancel = cancellable();
         local.cancel = cancel;
         local.abandon = [this] { return build_.Stopped(); };
+        // The parts of session artifacts it produces, placed as a local
+        // job's (ENGINE-016 rule 2).
+        std::vector<SessionPart> sessionParts;
+        {
+            std::lock_guard lock(mu_);
+            sessionParts = sessionPartsLocked(id);
+        }
+        auto sessionPlaced = std::make_shared<bool>(false);
+        if (!sessionParts.empty()) {
+            local.session_out = [this, sessionParts, sessionPlaced, name = req.name](const std::string& out) {
+                *sessionPlaced = true;
+                placeSession(sessionParts, name, &out, nullptr);
+            };
+        }
         const auto started = std::chrono::steady_clock::now();
         RunResult r = executor_->Run(local);
         cancellableDone(cancel);
@@ -2671,6 +2692,7 @@ private:
             remote_->ClientResult(job, attempt, false, ident::Digest{}, *r.error, ms, 0, false);
             return {false, r.error};
         }
+        if (!sessionParts.empty() && !*sessionPlaced && !r.hit) placeSession(sessionParts, req.name, nullptr, &r.fingerprint);
         recordFingerprint(id, r.fingerprint);  // a compile's is known only now (IDENT-002)
         remote_->ClientCommandSucceeded(job, attempt, r.fingerprint);
         const bool localOnly = !shared_->MayWrite();
@@ -6016,6 +6038,7 @@ private:
                 std::shared_ptr<dsl::DeclaredJob> job;
                 std::set<std::string> producers;
                 bool local;
+                std::vector<SessionPart> sessionParts;
                 {
                     std::lock_guard lock(mu_);
                     const Declared& x = declared_.at(id);
@@ -6024,6 +6047,7 @@ private:
                     producers = x.producers;
                     local = instances_.at(x.instance).local;
                     markLocked(req, x.instance);
+                    sessionParts = sessionPartsLocked(id);  // ENGINE-016
                 }
                 req.job = job.get();
                 {
@@ -6068,6 +6092,16 @@ private:
                 req.abandon = [this] { return build_.Stopped(); };
                 req.started = commit(cancel);
                 jctx.OnStop([cancel] { cancel->Stop(); });
+                // The parts of session artifacts it produces, from its
+                // ${out} once its commands have ended, whether they
+                // succeeded or failed (ENGINE-016 rule 2).
+                auto sessionPlaced = std::make_shared<bool>(false);
+                if (!sessionParts.empty()) {
+                    req.session_out = [this, sessionParts, sessionPlaced, name = req.name](const std::string& out) {
+                        *sessionPlaced = true;
+                        placeSession(sessionParts, name, &out, nullptr);
+                    };
+                }
                 RunResult r = executor_->Run(req);
                 // Its command has ended, and its line was printed, if any
                 // (ENGINE-006 rule 29).
@@ -6078,6 +6112,9 @@ private:
                     return std::nullopt;
                 }
                 if (r.error) return r.error;
+                // A job that ran without commands of its own, as a merged
+                // report, places its parts from its artifact (ENGINE-016).
+                if (!sessionParts.empty() && !*sessionPlaced && !r.hit) placeSession(sessionParts, req.name, nullptr, &r.fingerprint);
                 recordFingerprint(id, r.fingerprint);  // a compile's is known only now
                 // Its artifact goes to the shared cache in the background,
                 // unless forced (CACHE-002, ENGINE-007).
@@ -6473,6 +6510,86 @@ private:
         }
     }
 
+    // The part of a session artifact that a job produces (ENGINE-016): the
+    // paths of its outputs in it, relative to its ${out} (a directory ends
+    // with "/"), and the artifact's directory in .jolt/out.
+    struct SessionPart {
+        std::string instance;
+        std::string artifact;
+        std::string dir;
+        std::vector<std::string> paths;
+    };
+
+    // The parts of session artifacts of a requested task instance that the
+    // declared job id produces (ENGINE-016 rules 2 and 4). Called with mu_
+    // held.
+    std::vector<SessionPart> sessionPartsLocked(const std::string& id) {
+        std::vector<SessionPart> out;
+        if (inspect_ || !opts_.run_jobs || opts_.compdb) return out;
+        auto d = declared_.find(id);
+        if (d == declared_.end()) return out;
+        const Instance& inst = instances_.at(d->second.instance);
+        if (!inst.requested || !inst.session_cleared) return out;
+        for (const auto& [art, fields] : inst.session) {
+            std::vector<dsl::Value> files;
+            for (const auto& [f, v] : fields) artifactFiles(v, files);
+            SessionPart p{d->second.instance, art, filepath::Join(inst.out_dir, encode(art)).str(), {}};
+            for (const auto& f : files) {
+                if (f.producer == id) p.paths.push_back(f.text);
+            }
+            if (!p.paths.empty()) out.push_back(std::move(p));
+        }
+        return out;
+    }
+
+    // Places the parts of session artifacts a job produced in .jolt/out
+    // (ENGINE-016 rules 2 and 4): from its ${out} once its commands ended,
+    // out, or else from its artifact in the local cache, fp. A path the job
+    // didn't write, as a test program that crashed writes no report, is
+    // left out; a part that can't be placed is a warning naming the job and
+    // the artifact, which changes no result.
+    void placeSession(const std::vector<SessionPart>& parts, const std::string& job, const std::string* out, const ident::Digest* fp) {
+        for (const auto& p : parts) {
+            std::vector<std::string> placed;
+            std::optional<std::string> failed;
+            for (const auto& path : p.paths) {
+                const std::string to = below(p.dir, path);
+                if (out) {
+                    std::string from = below(*out, path);
+                    while (from.ends_with("/")) from.pop_back();
+                    auto [fi, serr] = os::Lstat(from);
+                    if (serr) continue;
+                    if (fi->IsDir()) {
+                        std::string dest = to;
+                        while (dest.ends_with("/")) dest.pop_back();
+                        os::MkdirAll(dest, 0777);
+                        if (auto e = autotools::CopyTree(from, dest)) failed = *e;
+                    } else {
+                        os::MkdirAll(filepath::Dir(to), 0777);
+                        if (auto e = copyFile(from, to)) failed = std::format("{}: {}", to, errText(e));
+                    }
+                } else if (fp) {
+                    std::vector<cache::LocalCache::Linked> linked;
+                    auto e = cache_->ExtractFile(ident::Hex(*fp), path, to, cache::LocalCache::Place::out, &linked);
+                    addOutLinks(ident::Hex(*fp), linked);
+                    if (e) failed = *e;
+                }
+                if (failed) break;
+                placed.push_back(to);
+            }
+            if (failed) {
+                emit(0, std::format("warning: {}: the session artifact {} can't be placed: {}\n", job, p.artifact, *failed));
+                continue;
+            }
+            // The junit session artifact, for the email report (ENGINE-015
+            // rule 9).
+            if (emailPlan_ && p.artifact == "junit" && !placed.empty()) {
+                std::lock_guard lock(logMu_);
+                placedReports_.push_back(PlacedArtifact{p.instance, p.artifact, placed});
+            }
+        }
+    }
+
     // Once a requested instance is evaluated, the jobs that produce its
     // named artifacts are needed, and each artifact is placed at
     // .jolt/out/<config>/<task>/<artifact>/ when they are done (ENGINE-004).
@@ -6488,6 +6605,20 @@ private:
         }
         if (inspect_ || !opts_.run_jobs || !inst.requested || inst.state != Instance::State::evaluated || inst.placed) return;
         inst.placed = true;
+        // Its session artifacts (ENGINE-016 rules 2 and 4): their
+        // directories hold only what this build's jobs place in them, and
+        // requesting it runs the jobs that produce them, as for its other
+        // artifacts, but nothing is fetched for them: a job that is a cache
+        // hit places none.
+        for (const auto& [art, fields] : inst.session) {
+            (void)os::RemoveAll(filepath::Join(inst.out_dir, encode(art)).str());
+            std::vector<dsl::Value> files;
+            for (const auto& [f, v] : fields) artifactFiles(v, files);
+            for (const auto& f : files) {
+                if (!f.producer.empty()) need(f.producer);
+            }
+        }
+        inst.session_cleared = true;
         // Its jobs that publish nothing run whenever it is requested
         // (DOCKER-003).
         for (const auto& id : declaredOf(name)) {
@@ -6978,6 +7109,7 @@ private:
             for (const auto& d : resolved) inst.dep_entries.emplace_back(d.name, d.private_);
         }
         std::map<std::string, dsl::ArtifactFields> depArtifacts, passedUp;
+        std::map<std::string, std::string> sessionDeps;  // ENGINE-016: artifact -> its task
         std::map<std::string, std::string> staged, passedOrigins;  // by StagedKey (CXX-001)
         std::map<std::string, std::vector<std::string>> seenSyslibs, passedSyslibs;  // DSL-018
         SyslibModules seenModules, passedModules, seenModuleHeaders, passedModuleHeaders;  // PKGCONFIG-002, in dependency order
@@ -7001,6 +7133,9 @@ private:
             // without holding the session's mutex, so that instances merge
             // their dependencies' artifacts in parallel.
             const Instance& dep = *evaluated;
+            // Its session artifacts, which no expression reads (ENGINE-016
+            // rule 3).
+            for (const auto& [art, _] : dep.session) sessionDeps.emplace(art, dep.info.task);
             // Its transitive artifacts with those it passes up, its own first
             // (visible holds both); then its others.
             merge(depArtifacts, dep.visible, Which::transitive);
@@ -7088,6 +7223,7 @@ private:
             }
         }
         ectx.direct = &direct;
+        ectx.session_deps = &sessionDeps;  // ENGINE-016
         // Its toolchain, from a task (DSL-016), whose exported environment
         // reaches every job of the configuration, before its dependencies'.
         std::optional<TaskToolchain> taskToolchain;
@@ -7203,6 +7339,7 @@ private:
             inst.info.jobs = te.jobs;
             inst.info.env = te.env;
             inst.exports = te.exports;
+            inst.session = te.session;  // ENGINE-016
             inst.rules = te.rules;
             if (inspect_) {  // ENGINE-009
                 inst.rule_params = te.rule_params;

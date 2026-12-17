@@ -152,13 +152,22 @@ std::vector<FailedTests> FailedTestsOf(const std::vector<PlacedArtifact>& placed
             for (auto& t : tests) it->second.push_back(std::move(t));
         }
     };
+    // The reports of the report artifacts and the junit session artifacts
+    // (ENGINE-016), and those of failed test jobs: a report found more than
+    // once, as a successful run's in both artifacts, is read once
+    // (ENGINE-015 rule 9).
+    std::set<std::pair<std::string, std::string>> read;  // instance, report
+    auto addReport = [&](const std::string& instance, std::string xml) {
+        if (!read.emplace(instance, xml).second) return;
+        add(instance, FailedTestsOfReport(xml));
+    };
     for (const auto& p : placed) {
-        if (p.artifact != "report") continue;
+        if (p.artifact != "report" && p.artifact != "junit") continue;
         for (const auto& path : p.paths) {
-            if (path.ends_with(".xml")) add(p.instance, FailedTestsOfReport(readFile(path)));
+            if (path.ends_with(".xml")) addReport(p.instance, readFile(path));
         }
     }
-    for (const auto& f : failed) add(f.instance, FailedTestsOfReport(f.xml));
+    for (const auto& f : failed) addReport(f.instance, f.xml);
     std::vector<FailedTests> out;
     for (auto& [instance, tests] : byInstance) {
         FailedTests f;

@@ -281,10 +281,12 @@ int run(const std::vector<std::string>& a) {
     }
     if (cmd == "write") {
         bool append = false;
+        int status = 0;  // --exit <status>: exits with it once written
         std::size_t k = 1;
         for (; k < a.size() && a[k].starts_with("--"); ++k) {
             if (a[k] == "--append") append = true;
             else if (a[k] == "--sleep" && k + 1 < a.size()) gopp::time::Sleep(seconds(a[++k]));
+            else if (a[k] == "--exit" && k + 1 < a.size()) status = std::stoi(a[++k]);
         }
         if (k + 2 > a.size()) {
             errOut("__jolt-test write: missing arguments\n");
@@ -295,7 +297,7 @@ int run(const std::vector<std::string>& a) {
         auto [n, werr] = f->WriteString(a[k + 1] + "\n");
         auto cerr = f->Close();
         if (werr) return fail(a[k], werr);
-        return cerr ? fail(a[k], cerr) : 0;
+        return cerr ? fail(a[k], cerr) : status;
     }
     if (cmd == "read") {
         need(2);

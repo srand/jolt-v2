@@ -162,6 +162,19 @@ struct NixPathRecord {
 // dash, and a name of letters, digits and +-._?=.
 bool ValidStorePathName(std::string_view name);
 
+// A session artifact's key (contracts/cache.proto SessionArtifactKey,
+// ENGINE-016): the build, the task instance and the artifact's name.
+struct SessionKey {
+    BuildId build{};
+    std::string task_instance;
+    std::string artifact;
+    auto operator<=>(const SessionKey&) const = default;
+};
+
+// How long the shared cache keeps a build's session artifacts at most,
+// from their first upload (ENGINE-016 rule 6).
+inline constexpr std::chrono::hours SessionArtifactLifetime{24};
+
 struct EvictionReport {
     std::size_t artifacts = 0;
     std::size_t include_records = 0;  // base fingerprints whose records were evicted
@@ -297,6 +310,19 @@ public:
     // missing or its digest, size or NAR hash differs from the record.
     // One it already holds is a use and is kept as it is (DIST-005).
     Status PutNixPaths(std::vector<NixPathRecord> paths);
+    // Adds the part of a session artifact that one job produced, whose
+    // files' objects are in the store, to the session artifact of key
+    // (ENGINE-016): INVALID_ARGUMENT for an empty task instance or name, a
+    // path that isn't valid or that the artifact has already, from this or
+    // an earlier part; FAILED_PRECONDITION for a file whose object isn't
+    // stored. Never under a fingerprint, never looked up. Kept until the
+    // build's holds are all released, and at most SessionArtifactLifetime
+    // after its first part; its files count against the size as an
+    // artifact's do.
+    Status PutSessionArtifact(const SessionKey& key, std::vector<FileEntry> files);
+    // Every part of the session artifact of key so far, sorted by path.
+    // NOT_FOUND if none was uploaded, or it was dropped.
+    Result<std::vector<FileEntry>> GetSessionArtifact(const SessionKey& key);
 
     // ------------------------------------------------------- ObjectStore
 
@@ -343,8 +369,9 @@ private:
         std::vector<Digest> parents;    // tree objects that list it
         std::vector<Digest> artifacts;  // artifacts whose root or output it is
         std::vector<Digest> nix_paths;  // Nix store paths whose NAR it is, by nixKey
+        std::size_t sessions = 0;       // files of session artifacts that it is (ENGINE-016)
         std::map<BuildId, Time> protected_by;
-        std::size_t refs() const { return parents.size() + artifacts.size() + nix_paths.size(); }
+        std::size_t refs() const { return parents.size() + artifacts.size() + nix_paths.size() + sessions; }
     };
     struct NixInfo {
         std::string name;
@@ -362,6 +389,12 @@ private:
     struct IncludeInfo {
         std::uint64_t bytes = 0;
         Time used{};
+    };
+    // A session artifact (ENGINE-016), kept in memory: a restart drops it.
+    struct SessionInfo {
+        std::map<std::string, FileEntry> files;  // by path
+        Time uploaded{};                         // its first part
+        std::uint64_t bytes = 0;                 // of its record, counted in size_
     };
     struct BuildHolds {
         std::set<Digest> artifacts;
@@ -395,6 +428,11 @@ private:
     void removeObject(const Digest& d, std::vector<Digest>* orphaned);
     void removeArtifact(const Digest& fp, std::vector<Digest>* orphaned);
     void removeIncludes(const Digest& base);
+    // Drops a session artifact, or every one of build, or those older than
+    // SessionArtifactLifetime (ENGINE-016 rule 6).
+    void removeSession(std::map<SessionKey, SessionInfo>::iterator it);
+    void dropSessions(const BuildId& build);
+    void pruneSessions();
     void dropCorrupt(const Digest& d);
     void pruneExpired();
     bool holdsChild(const Digest& d, ObjectKind kind) const;
@@ -424,6 +462,7 @@ private:
     std::map<Digest, IncludeInfo> includes_;
     std::map<Digest, NixInfo> nix_;  // by nixKey
     std::map<BuildId, BuildHolds> builds_;
+    std::map<SessionKey, SessionInfo> sessions_;  // ENGINE-016
     std::uint64_t size_ = 0;
 };
 

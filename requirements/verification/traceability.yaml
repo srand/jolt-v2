@@ -2663,6 +2663,64 @@ requirements:
       # Rule 12: secrets stay masked.
       - kind: security
         ref: tests/acceptance/email_test.cpp#EmailTest.ENGINE015_S16_SecretsStayMaskedInTheReport
+      # Rule 9: the report reads the junit session artifacts too
+      # (FailedTestsOf), a report found in both read once.
+      - kind: unit
+        ref: tests/engine/email_report_test.cpp#ENGINE015.Rule9_FailedTestsOfJunitSessionArtifactsAreReadOnceWithTheReportAndAFailedJobs
+  # ENGINE-016: session artifacts. The parser reads export <name> session
+  # (Stmt::session), jolt fmt keeps it, the TaskEvaluator keeps them apart
+  # from the exports (TaskEvaluation::session), so they are never in deps,
+  # the cache or a fingerprint, and reading one through deps. or exports. is
+  # an evaluation error (eval.cpp SessionReadError). The session clears and
+  # places them under .jolt/out for requested instances after a job that
+  # ran, succeeded or failed (RunRequest::session_out, placeSession). The
+  # shared cache stores them by (build, task instance, artifact)
+  # (SharedStore::PutSessionArtifact / GetSessionArtifact, dropped on
+  # ReleaseHolds and after 24 hours). Not yet: a remote worker's upload and
+  # the client's download (rule 5, S04, S05), which need a scheduler
+  # contract change naming each job's session parts.
+  - id: ENGINE-016
+    implementation:
+      - src/dsl/ast.hpp
+      - src/dsl/ast.cpp
+      - src/dsl/parser.cpp
+      - src/dsl/format.cpp
+      - src/dsl/eval.hpp
+      - src/dsl/eval.cpp
+      - src/dsl/rules.hpp
+      - src/dsl/rules.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+      - src/engine/session.hpp
+      - src/engine/session.cpp
+      - src/engine/email_report.cpp
+      - src/cli/inspect.cpp
+      - src/cache/shared_store.hpp
+      - src/cache/shared_store_linux.cpp
+      - src/cache/shared_store_windows.cpp
+      - src/cache/service.hpp
+      - src/cache/service.cpp
+      - src/cache/client.hpp
+      - src/cache/client.cpp
+      - src/builtin/googletest.rules
+      - src/builtin/go.rules
+      - src/builtin/rust.rules
+      - src/builtin/python.rules
+      - editors/vscode/syntaxes/jolt.tmLanguage.json
+      - docs/reference/language.md
+      - docs/reference/builtin-rules.md
+      - docs/shared-cache.md
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/session_artifacts_test.cpp#SessionArtifactsTest.ENGINE016
+      - kind: unit
+        ref: tests/dsl/exports_test.cpp#ENGINE016
+      - kind: unit
+        ref: tests/dsl/format_test.cpp#ENGINE016
+      - kind: contract
+        ref: tests/cache/contract_test.cpp#ContractCacheENGINE016
+      - kind: unit
+        ref: tests/cache/shared_store_test.cpp#SharedStoreENGINE016
   - id: ENGINE-012
     implementation:
       - src/cli/clean.cpp

@@ -256,6 +256,29 @@ TEST(ENGINE015, Rule9_FailedTestsAtMostFiftyPerTaskInstance) {
     RemoveAll(dir);
 }
 
+TEST(ENGINE015, Rule9_FailedTestsOfJunitSessionArtifactsAreReadOnceWithTheReportAndAFailedJobs) {
+    // ENGINE-016: the junit session artifact holds the same reports as the
+    // report artifact, and a failed local job's report is also given by
+    // the job; each report is read once.
+    std::string dir = Join(TempDir(), "jolt-email-session-" + std::to_string(gopp::os::Getpid()));
+    RemoveAll(dir);
+    const std::string xml = "<testsuites><testsuite name=\"Parser\"><testcase name=\"Nested\"><failure/></testcase></testsuite></testsuites>";
+    WriteFile(Join(dir, "report", "lib.tests.xml"), xml);
+    WriteFile(Join(dir, "junit", "lib.tests.xml"), xml);
+    WriteFile(Join(dir, "junit", "other.xml"),
+              "<testsuites><testsuite name=\"Lexer\"><testcase name=\"Numbers\"><failure/></testcase></testsuite></testsuites>");
+    auto f = FailedTestsOf({PlacedArtifact{"unittests@linux-amd64-gcc", "report", {Join(dir, "report", "lib.tests.xml")}},
+                            PlacedArtifact{"unittests@linux-amd64-gcc", "junit", {Join(dir, "junit", "lib.tests.xml"), Join(dir, "junit", "other.xml")}},
+                            PlacedArtifact{"remote@linux-amd64-gcc", "junit", {Join(dir, "junit", "lib.tests.xml")}}},
+                           {EmailData::FailedReport{"unittests@linux-amd64-gcc", xml}});
+    ASSERT_EQ(f.size(), 2u);
+    EXPECT_EQ(f[0].instance, "unittests@linux-amd64-gcc");
+    EXPECT_EQ(f[0].tests, (std::vector<std::string>{"Parser.Nested", "Lexer.Numbers"}));
+    EXPECT_EQ(f[1].instance, "remote@linux-amd64-gcc");
+    EXPECT_EQ(f[1].tests, std::vector<std::string>{"Parser.Nested"});
+    RemoveAll(dir);
+}
+
 TEST(ENGINE015, Rule10_CoverageTotalsFromTheReportsSummary) {
     // COVERAGE-001's index.html totals row.
     const std::string html =

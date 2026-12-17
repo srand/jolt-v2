@@ -521,6 +521,12 @@ private:
             // entries (DSL-009): with none that has it, an artifact is empty,
             // and so is each of its fields.
             std::string d = dotted(*e.args[0]);
+            // A session artifact is read only by the client (ENGINE-016
+            // rule 3).
+            if (d == "deps" && ctx_.session_deps) {
+                if (auto it = ctx_.session_deps->find(m); it != ctx_.session_deps->end()) sessionRead(e, d, m, it->second);
+            }
+            if (d == "exports" && ctx_.session_own && ctx_.session_own->contains(m)) sessionRead(e, d, m, ctx_.session_task);
             if (d == "deps") return Value::Map({});
             if (d.starts_with("deps.") && d.find('.', 5) == std::string::npos) return Value::List({});
             std::string name = dotted(*e.args[0]);
@@ -540,6 +546,12 @@ private:
                                     dotted(*e.args[0]).empty() ? std::string("tool") : dotted(*e.args[0])));
         }
         fail(e.pos, std::format("a {} has no members", base.TypeName()));
+    }
+
+    // An error for a read of the session artifact name, which owner
+    // exports, as <family>.<name> (ENGINE-016 rule 3).
+    [[noreturn]] void sessionRead(const Expr& e, const std::string& family, const std::string& name, const std::string& owner) {
+        fail(e.pos, SessionReadError(family, name, ctx_.session_task, owner));
     }
 
     // The dotted name of e, as config.os, or "" if it isn't one.
@@ -945,6 +957,13 @@ std::variant<ValueType, EvalError> TypeFromAst(const Type& t, const std::string&
                      std::format("unknown type \"{}\"; the types are string, bool, int, size, duration, path, list<T> "
                                  "and map<string, T>",
                                  t.name)};
+}
+
+std::string SessionReadError(const std::string& family, const std::string& name, const std::string& reader, const std::string& owner) {
+    const std::string by = reader.empty() ? std::string() : std::format(" in the task \"{}\"", reader);
+    return std::format("{}.{}{} reads \"{}\", a session artifact of the task \"{}\", which no job reads: a session artifact is read only by the "
+                       "client",
+                       family, name, by, name, owner);
 }
 
 std::variant<Value, EvalError> Evaluate(const Expr& e, const Scope& scope, const EvalContext& ctx,

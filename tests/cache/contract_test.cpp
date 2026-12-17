@@ -61,8 +61,7 @@ TEST(ContractCACHE002, TheCacheServicesHaveTheContractsNames) {
     EXPECT_EQ(pb::ObjectStore_FindMissing_FullMethodName, "/jolt.cache.v1.ObjectStore/FindMissing");
     EXPECT_EQ(methodsOf(pb::Cache_ServiceDesc),
               (std::set<std::string>{"Lookup", "RenewHolds", "ReleaseHolds", "GetArtifact", "PutArtifact", "GetIncludeRecords",
-                                     "AddIncludeRecords", "GetNixPaths", "PutNixPaths", "PutSessionArtifact",
-                                     "GetSessionArtifact"}));
+                                     "AddIncludeRecords", "GetNixPaths", "PutNixPaths", "PutSessionArtifact", "GetSessionArtifact"}));
     EXPECT_EQ(methodsOf(pb::ObjectStore_ServiceDesc),
               (std::set<std::string>{"FindMissing", "PutObjects", "WriteObject", "GetObjects", "ReadObject"}));
     // Large objects are streamed: WriteObject from the client, ReadObject
@@ -754,4 +753,151 @@ TEST_F(ContractCacheDIST005, SecurityAMismatchingNarIsRefusedWithTheWholeRequest
     std::vector<gopp::ptr<pb::NixPath>> many(1025, nixPath(a, "nar of a"));
     EXPECT_EQ(codeOf(put(ci, many)), codes::InvalidArgument);
     EXPECT_TRUE(names(ci, {a, b}).empty());
+}
+
+// ------------------------------------------------------------ ENGINE-016
+
+namespace {
+
+// The real server in process: session artifacts, whose files the real
+// client puts in the object store first, through the generated stubs.
+class ContractCacheENGINE016 : public ContractCacheDIST005 {
+protected:
+    static gopp::slice<gopp::byte> build(char c) { return bytes(std::string(16, c)); }
+    static gopp::ptr<pb::SessionArtifactKey> key(char b, const std::string& instance = "unittests@linux-amd64-gcc", const std::string& art = "junit") {
+        auto k = gopp::make_ptr<pb::SessionArtifactKey>();
+        k->BuildId = build(b);
+        k->TaskInstance = instance;
+        k->Artifact = art;
+        return k;
+    }
+    static gopp::ptr<pb::FileEntry> file(const std::string& path, const std::string& content) {
+        auto f = gopp::make_ptr<pb::FileEntry>();
+        f->Path = path;
+        f->Size_ = content.size();
+        f->Hash = raw(HashBytes(content));
+        return f;
+    }
+    static gopp::error putSession(Stubs& s, gopp::ptr<pb::SessionArtifactKey> k, const std::vector<gopp::ptr<pb::FileEntry>>& files,
+                                  const std::string& job = "unittests@linux-amd64-gcc googletest.run lib.tests.xml") {
+        pb::PutSessionArtifactRequest r;
+        r.Key = std::move(k);
+        r.Job = job;
+        for (const auto& f : files) r.Files = gopp::append(std::move(r.Files), f);
+        return s.cache->PutSessionArtifact(s.ctx(), r).second;
+    }
+    static std::pair<gopp::ptr<pb::SessionArtifact>, gopp::error> getSession(Stubs& s, gopp::ptr<pb::SessionArtifactKey> k) {
+        pb::GetSessionArtifactRequest r;
+        r.Key = std::move(k);
+        return s.cache->GetSessionArtifact(s.ctx(), r);
+    }
+};
+
+}  // namespace
+
+TEST_F(ContractCacheENGINE016, TheSessionArtifactMessagesHaveTheContractsFieldNumbers) {
+    auto tag = [](const auto& m) {
+        auto [w, err] = gopp::proto::Marshal(m);
+        EXPECT_TRUE(err == nullptr);
+        return w.size() ? static_cast<unsigned>(w[0]) : 0u;
+    };
+    pb::SessionArtifactKey b;
+    b.BuildId = build(1);
+    EXPECT_EQ(tag(b), (1u << 3) | 2u);
+    pb::SessionArtifactKey t;
+    t.TaskInstance = "x";
+    EXPECT_EQ(tag(t), (2u << 3) | 2u);
+    pb::SessionArtifactKey a;
+    a.Artifact = "junit";
+    EXPECT_EQ(tag(a), (3u << 3) | 2u);
+    pb::PutSessionArtifactRequest k;
+    k.Key = key('a');
+    EXPECT_EQ(tag(k), (1u << 3) | 2u);
+    pb::PutSessionArtifactRequest j;
+    j.Job = "job";
+    EXPECT_EQ(tag(j), (2u << 3) | 2u);
+    pb::PutSessionArtifactRequest f;
+    f.Files = gopp::append(std::move(f.Files), file("a.xml", "x"));
+    EXPECT_EQ(tag(f), (3u << 3) | 2u);
+    pb::GetSessionArtifactRequest g;
+    g.Key = key('a');
+    EXPECT_EQ(tag(g), (1u << 3) | 2u);
+    pb::SessionArtifact sa;
+    sa.Files = gopp::append(std::move(sa.Files), file("a.xml", "x"));
+    EXPECT_EQ(tag(sa), (2u << 3) | 2u);
+    EXPECT_EQ(pb::Cache_PutSessionArtifact_FullMethodName, "/jolt.cache.v1.Cache/PutSessionArtifact");
+    EXPECT_EQ(pb::Cache_GetSessionArtifact_FullMethodName, "/jolt.cache.v1.Cache/GetSessionArtifact");
+}
+
+TEST_F(ContractCacheENGINE016, PartsOfOneKeyMergeSortedByPathAndAreKeptPerBuildTaskInstanceAndArtifact) {
+    putNars({"<testsuites a/>", "<testsuites b/>"});
+    Stubs worker(server->Addr(), server->Token(jolt::sec::Role::worker));
+    ASSERT_FALSE(putSession(worker, key('a'), {file("z.xml", "<testsuites b/>")}));
+    ASSERT_FALSE(putSession(worker, key('a'), {file("lib.tests.xml", "<testsuites a/>")}, "another job"));
+    // Any role reads it, every part so far, sorted by path.
+    Stubs dev(server->Addr(), server->Token(jolt::sec::Role::developer));
+    auto [res, err] = getSession(dev, key('a'));
+    ASSERT_FALSE(err) << err;
+    ASSERT_EQ(res->Files.size(), 2u);
+    EXPECT_EQ(std::string(res->Files[0]->Path.view()), "lib.tests.xml");
+    EXPECT_EQ(str(res->Files[0]->Hash), raw32(HashBytes("<testsuites a/>")));
+    EXPECT_EQ(res->Files[0]->Size_, std::string("<testsuites a/>").size());
+    EXPECT_EQ(std::string(res->Files[1]->Path.view()), "z.xml");
+    ASSERT_TRUE(res->Key);
+    EXPECT_EQ(std::string(res->Key->Artifact.view()), "junit");
+    // Another build, task instance or artifact: none was uploaded.
+    EXPECT_EQ(codeOf(getSession(dev, key('b')).second), codes::NotFound);
+    EXPECT_EQ(codeOf(getSession(dev, key('a', "other@linux-amd64-gcc")).second), codes::NotFound);
+    EXPECT_EQ(codeOf(getSession(dev, key('a', "unittests@linux-amd64-gcc", "logs")).second), codes::NotFound);
+}
+
+TEST_F(ContractCacheENGINE016, APathTwoPartsGiveIsInvalidAndAMissingObjectAPrecondition) {
+    putNars({"<testsuites a/>"});
+    Stubs ci(server->Addr(), server->Token(jolt::sec::Role::ci));
+    ASSERT_FALSE(putSession(ci, key('a'), {file("lib.tests.xml", "<testsuites a/>")}));
+    auto twice = putSession(ci, key('a'), {file("lib.tests.xml", "<testsuites a/>")});
+    EXPECT_EQ(codeOf(twice), codes::InvalidArgument);
+    EXPECT_NE(messageOf(twice).find("lib.tests.xml"), std::string::npos) << messageOf(twice);
+    EXPECT_EQ(codeOf(putSession(ci, key('c'), {file("x.xml", "never uploaded")})), codes::FailedPrecondition);
+    EXPECT_EQ(codeOf(getSession(ci, key('c')).second), codes::NotFound);
+    // A key without a build id, task instance or name.
+    auto noBuild = key('a');
+    noBuild->BuildId = {};
+    EXPECT_EQ(codeOf(putSession(ci, noBuild, {file("lib.tests.xml", "<testsuites a/>")})), codes::InvalidArgument);
+    EXPECT_EQ(codeOf(putSession(ci, key('d', ""), {file("lib.tests.xml", "<testsuites a/>")})), codes::InvalidArgument);
+    EXPECT_EQ(codeOf(putSession(ci, key('d', "unittests", ""), {file("lib.tests.xml", "<testsuites a/>")})), codes::InvalidArgument);
+}
+
+TEST_F(ContractCacheENGINE016, SecurityOnlyATokenThatMayWriteUploadsASessionArtifact) {
+    putNars({"<testsuites a/>"});
+    Stubs dev(server->Addr(), server->Token(jolt::sec::Role::developer));
+    auto denied = putSession(dev, key('a'), {file("lib.tests.xml", "<testsuites a/>")});
+    EXPECT_EQ(codeOf(denied), codes::PermissionDenied);
+    EXPECT_EQ(codeOf(getSession(dev, key('a')).second), codes::NotFound);
+    Stubs anon(server->Addr(), "");
+    EXPECT_EQ(codeOf(putSession(anon, key('a'), {file("lib.tests.xml", "<testsuites a/>")})), codes::Unauthenticated);
+    EXPECT_EQ(codeOf(getSession(anon, key('a')).second), codes::Unauthenticated);
+}
+
+TEST_F(ContractCacheENGINE016, S09_TheSharedCacheKeepsSessionArtifactsOnlyForTheirBuild) {
+    putNars({"<testsuites a/>"});
+    Stubs worker(server->Addr(), server->Token(jolt::sec::Role::worker));
+    ASSERT_FALSE(putSession(worker, key('a'), {file("lib.tests.xml", "<testsuites a/>")}));
+    ASSERT_FALSE(putSession(worker, key('b'), {file("lib.tests.xml", "<testsuites a/>")}));
+    Stubs ci(server->Addr(), server->Token(jolt::sec::Role::ci));
+    ASSERT_FALSE(getSession(ci, key('a')).second);
+    // Releasing some holds of the build keeps them; releasing all drops them.
+    pb::ReleaseHoldsRequest some;
+    some.BuildId = build('a');
+    some.Fingerprints = gopp::append(std::move(some.Fingerprints), raw(base(1)));
+    ASSERT_FALSE(ci.cache->ReleaseHolds(ci.ctx(), some).second);
+    ASSERT_FALSE(getSession(ci, key('a')).second);
+    pb::ReleaseHoldsRequest all;
+    all.BuildId = build('a');
+    all.All = true;
+    ASSERT_FALSE(ci.cache->ReleaseHolds(ci.ctx(), all).second);
+    auto [gone, err] = getSession(ci, key('a'));
+    EXPECT_EQ(codeOf(err), codes::NotFound);
+    // Another build's are kept.
+    EXPECT_FALSE(getSession(ci, key('b')).second);
 }

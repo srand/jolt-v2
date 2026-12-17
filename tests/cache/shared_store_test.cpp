@@ -1279,3 +1279,65 @@ TEST_F(SharedStoreDIST005, StorePathsCountTowardTheLimitAndAreEvictedLeastRecent
     // The evicted store path's NAR went with it.
     EXPECT_EQ(missing(*s, {HashBytes(big + '2')}).size(), 1u);
 }
+
+// ------------------------------------------------------------ ENGINE-016
+
+namespace {
+
+class SharedStoreENGINE016 : public SharedStoreTest {
+protected:
+    static SessionKey key(std::uint8_t b, const std::string& art = "junit") { return SessionKey{build(b), "unittests@linux-amd64-gcc", art}; }
+    static std::vector<std::string> paths(SharedStore& s, const SessionKey& k) {
+        std::vector<std::string> out;
+        auto r = s.GetSessionArtifact(k);
+        if (auto* files = std::get_if<std::vector<FileEntry>>(&r)) {
+            for (const auto& f : *files) out.push_back(f.path);
+        }
+        return out;
+    }
+};
+
+}  // namespace
+
+TEST_F(SharedStoreENGINE016, ASessionArtifactIsKeptAtMost24HoursFromItsFirstPart) {
+    auto s = open();
+    ASSERT_FALSE(s->PutObjects(build(1), {file("<a/>"), file("<b/>")}));
+    ASSERT_FALSE(s->PutSessionArtifact(key(1), {entry("a.xml", "<a/>")}));
+    advance(std::chrono::hours(23));
+    ASSERT_FALSE(s->PutSessionArtifact(key(1), {entry("b.xml", "<b/>")}));
+    EXPECT_EQ(paths(*s, key(1)), (std::vector<std::string>{"a.xml", "b.xml"}));
+    advance(std::chrono::hours(1));
+    EXPECT_EQ(code(s->GetSessionArtifact(key(1))), ErrorCode::not_found);
+}
+
+TEST_F(SharedStoreENGINE016, ASessionArtifactCountsAgainstTheSizeAndKeepsItsObjectsUntilDropped) {
+    auto s = open(std::uint64_t{100});  // smaller than the object
+    const std::string big(4000, 'x');
+    ASSERT_FALSE(s->PutObjects(build(1), {file(big)}));
+    const std::uint64_t objects = s->Size();
+    ASSERT_FALSE(s->PutSessionArtifact(key(1, "logs"), {entry("run.log", big)}));
+    EXPECT_GT(s->Size(), objects) << "its record counts too";
+    // Past the objects' protection, eviction keeps the session artifact's
+    // object while the session artifact is kept.
+    advance(HoldExpiry + std::chrono::seconds(1));
+    s->EvictToLimit();
+    EXPECT_TRUE(missing(*s, {HashBytes(big)}).empty());
+    ASSERT_FALSE(s->ReleaseHolds(build(1), {}, true));
+    EXPECT_EQ(code(s->GetSessionArtifact(key(1, "logs"))), ErrorCode::not_found);
+    EXPECT_EQ(s->Size(), objects) << "its record no longer counts";
+}
+
+TEST_F(SharedStoreENGINE016, ReleasingAllHoldsOfABuildDropsOnlyItsSessionArtifacts) {
+    auto s = open();
+    ASSERT_FALSE(s->PutObjects(build(1), {file("<a/>")}));
+    ASSERT_FALSE(s->PutSessionArtifact(key(1), {entry("a.xml", "<a/>")}));
+    ASSERT_FALSE(s->PutSessionArtifact(key(2), {entry("a.xml", "<a/>")}));
+    ASSERT_FALSE(s->ReleaseHolds(build(1), {fp(3)}, false));
+    EXPECT_EQ(paths(*s, key(1)).size(), 1u) << "some holds released: kept";
+    ASSERT_FALSE(s->ReleaseHolds(build(1), {}, true));
+    EXPECT_EQ(code(s->GetSessionArtifact(key(1))), ErrorCode::not_found);
+    EXPECT_EQ(paths(*s, key(2)).size(), 1u);
+    // A duplicate path of another part, and a file not in the store.
+    EXPECT_EQ(code(s->PutSessionArtifact(key(2), {entry("a.xml", "<a/>")})), ErrorCode::invalid_argument);
+    EXPECT_EQ(code(s->PutSessionArtifact(key(2), {entry("b.xml", "<b/>")})), ErrorCode::failed_precondition);
+}

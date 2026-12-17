@@ -106,6 +106,12 @@ public:
     // write. Adds Nix store paths whose NARs are already objects of the
     // store (DIST-005).
     CallError PutNixPaths(const std::vector<NixPathRecord>& paths);
+    // write. Adds the part of a session artifact that the job produced,
+    // whose files' objects are already in the store (ENGINE-016).
+    CallError PutSessionArtifact(const SessionKey& key, const std::string& job, const std::vector<FileEntry>& files);
+    // Every part of a session artifact so far, sorted by path; NOT_FOUND if
+    // none was uploaded or it was dropped (ENGINE-016).
+    Result<std::vector<FileEntry>> GetSessionArtifact(const SessionKey& key, gopp::ptr<gopp::context::Context> ctx = nullptr);
 
     // ---- ObjectStore
     Result<std::vector<Digest>> FindMissing(const BuildId& build, const std::vector<Digest>& digests);

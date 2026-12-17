@@ -5,8 +5,9 @@
 //
 //   copy <from> <to>               copies a file
 //   exists <path>                  prints "visible" or "missing"
-//   write [--append] [--sleep <s>] <path> <text>
-//                                  writes text and a newline, as a shell's > or >> would
+//   write [--append] [--sleep <s>] [--exit <status>] <path> <text>
+//                                  writes text and a newline, as a shell's > or >> would,
+//                                  then exits with status (0 by default)
 //   read <path>                    prints a file
 //   try-read <path>                tries to read a file; prints "read" or "error: <why>", and
 //                                  succeeds either way

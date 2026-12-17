@@ -435,6 +435,8 @@ public:
           prefix_(std::move(prefix)), inspect_(inspect) {
         ctx_.file = t.file;
         ctx_.config = &config;
+        ctx_.session_own = &ownSession_;  // ENGINE-016
+        ctx_.session_task = t.name;
         config_ = &config;
         taskDir_ = fileDir(t.file);
     }
@@ -657,6 +659,15 @@ private:
     // the order the names are first provided, when its use is assigned.
     std::vector<std::pair<std::string, TaskValue>> provided_;
     std::vector<ExportRef> exports_;    // the task's export blocks
+    // Whether each artifact is a session artifact, as its first export
+    // block says, and where that block is (ENGINE-016 rule 1).
+    struct ExportKind {
+        bool session = false;
+        std::string file;
+        Pos pos;
+    };
+    std::map<std::string, ExportKind> exportKinds_;
+    std::set<std::string> ownSession_;  // the task's session artifacts, which no expression reads (ENGINE-016)
     std::set<const Stmt*> applied_;     // those applied after the rule export that defines their artifact
     std::string file_;                  // of the part of the task's body being collected
     std::string dir_;                   // its relative paths' directory (PathDir)
@@ -1981,6 +1992,14 @@ private:
             for (std::size_t dot = d.find('.'); !known && dot != std::string::npos; dot = d.find('.', dot + 1)) {
                 known = knownAddress(d.substr(0, d.find('.', dot + 1)));
             }
+            // A dependency's session artifact is read only by the client
+            // (ENGINE-016 rule 3).
+            if (!known && d.starts_with("deps.") && ctx_.session_deps) {
+                const std::string art = d.substr(5, d.find('.', 5) == std::string::npos ? std::string::npos : d.find('.', 5) - 5);
+                if (auto it = ctx_.session_deps->find(art); it != ctx_.session_deps->end()) {
+                    fail(u.file, pos, SessionReadError("deps", art, t_.name, it->second));
+                }
+            }
             if (!known) fail(u.file, pos, std::format("no rule used by the task \"{}\" declares \"{}\"", t_.name, d));
         }
     }
@@ -3161,6 +3180,18 @@ private:
     void exportBlock(const Stmt& s, const Scope& outer, const std::string& file, const std::string& dir, bool from_task, RuleRun* run = nullptr) {
         std::string name = s.label ? dottedName(*s.label) : std::string();
         if (name.empty()) fail(file, s.pos, "an export needs the artifact's name: export headers { ... }");
+        // An artifact is a session artifact, or not, wherever it is
+        // exported (ENGINE-016 rule 1).
+        auto [kind, first] = exportKinds_.try_emplace(name, ExportKind{s.session, file, s.pos});
+        if (!first && kind->second.session != s.session) {
+            const ExportKind& k = kind->second;
+            auto what = [](bool session) { return session ? "a session artifact" : "an artifact that isn't a session artifact"; };
+            fail(file, s.pos,
+                 std::format("the artifact \"{}\" is exported as {} on {} line {} and as {} here: an artifact is a session artifact, or not, "
+                             "wherever it is exported (export {} session {{ ... }})",
+                             name, what(k.session), k.file, k.pos.line, what(s.session), name));
+        }
+        if (s.session) ownSession_.insert(name);
         exportFields(name, s, s.body->stmts, outer, file, dir, from_task, run);
     }
 
@@ -3168,7 +3199,7 @@ private:
     // that applies (DSL-009, DSL-013), added to the artifact name.
     void exportFields(const std::string& name, const Stmt& s, const std::vector<Stmt>& stmts, const Scope& outer, const std::string& file,
                       const std::string& dir, bool from_task, RuleRun* run) {
-        ArtifactFields& fields = out_.exports[name];
+        ArtifactFields& fields = ownSession_.contains(name) ? out_.session[name] : out_.exports[name];
         // The block's lets, visible in it only (DSL-029); a switch case's
         // body is a block of its own.
         Scope scope(&outer);

@@ -46,8 +46,8 @@ std::string dumpStmt(const Stmt& s) {
     case Stmt::Kind::assign:
         return std::format("({} {} {})", s.op, joined(s.target), Dump(*s.value));
     case Stmt::Kind::block:
-        return std::format("({}{}{}{}{}{})", s.abstract_ ? "abstract " : "", s.keyword, s.name.empty() ? "" : " " + s.name, s.label ? " " + Dump(*s.label) : "",
-                           s.base ? " : " + Dump(*s.base) : "", dumpBody(*s.body));
+        return std::format("({}{}{}{}{}{}{})", s.abstract_ ? "abstract " : "", s.keyword, s.name.empty() ? "" : " " + s.name, s.label ? " " + Dump(*s.label) : "",
+                           s.base ? " : " + Dump(*s.base) : "", s.session ? " session" : "", dumpBody(*s.body));
     case Stmt::Kind::param: {
         std::string out = std::format("(param {} {}", s.name, dumpType(s.type));
         if (s.address) out += " from " + *s.address;

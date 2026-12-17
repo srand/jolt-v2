@@ -38,6 +38,8 @@ Result<std::vector<SharedIncludeRecord>> SharedStore::GetIncludeRecords(const Di
 Status SharedStore::AddIncludeRecords(const std::vector<NewIncludeRecord>&) { return unsupported(); }
 Result<std::vector<NixPathRecord>> SharedStore::GetNixPaths(const std::vector<std::string>&) { return unsupported(); }
 Status SharedStore::PutNixPaths(std::vector<NixPathRecord>) { return unsupported(); }
+Status SharedStore::PutSessionArtifact(const SessionKey&, std::vector<FileEntry>) { return unsupported(); }
+Result<std::vector<FileEntry>> SharedStore::GetSessionArtifact(const SessionKey&) { return unsupported(); }
 Result<std::vector<Digest>> SharedStore::FindMissing(const BuildId&, const std::vector<Digest>&) { return unsupported(); }
 Status SharedStore::PutObjects(const BuildId&, const std::vector<Object>&) { return unsupported(); }
 Result<std::unique_ptr<ObjectWriter>> SharedStore::WriteObject(const BuildId&, const Digest&, std::uint64_t) { return unsupported(); }

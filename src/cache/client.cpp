@@ -346,6 +346,77 @@ Client::Result<bool> Client::PutArtifact(const Digest& fingerprint, const std::v
     return res->AlreadyPresent;
 }
 
+namespace {
+
+pb::SessionArtifactKey sessionKey(const SessionKey& key);
+
+}  // namespace
+
+CallError Client::PutSessionArtifact(const SessionKey& key, const std::string& job, const std::vector<FileEntry>& files) {
+    pb::PutSessionArtifactRequest req;
+    req.Key = make_ptr<pb::SessionArtifactKey>(sessionKey(key));
+    req.Job = string(job);
+    for (const auto& f : files) {
+        auto e = make_ptr<pb::FileEntry>();
+        e->Path = string(f.path);
+        if (f.IsLink()) {
+            e->LinkTarget = string(f.link_target);  // CACHE-004
+        } else if (f.IsDirectory()) {
+            e->Directory = true;  // CACHE-005
+        } else {
+            e->Size_ = f.size;
+            e->Executable = f.executable;
+            e->Hash = bytes(f.hash);
+        }
+        req.Files = append(std::move(req.Files), e);
+    }
+    auto [res, err] = impl_->unary(req, [c = impl_->cache](ptr<context::Context> ctx, const auto& r) { return c->PutSessionArtifact(ctx, r); });
+    (void)res;
+    if (err) return errorOf(err);
+    return {};
+}
+
+Client::Result<std::vector<FileEntry>> Client::GetSessionArtifact(const SessionKey& key, ptr<context::Context> cctx) {
+    pb::GetSessionArtifactRequest req;
+    req.Key = make_ptr<pb::SessionArtifactKey>(sessionKey(key));
+    auto [res, err] = impl_->unary(req, [c = impl_->cache](ptr<context::Context> ctx, const auto& r) { return c->GetSessionArtifact(ctx, r); }, cctx);
+    if (err) return errorOf(err);
+    std::vector<FileEntry> out;
+    for (const auto& f : res->Files) {
+        if (!f) return protocolError("the session artifact has an empty file entry");
+        if (f->Directory) {
+            FileEntry d;
+            d.path = std::string(f->Path.view());
+            d.directory = true;
+            out.push_back(std::move(d));
+            continue;
+        }
+        if (!f->LinkTarget.view().empty()) {
+            FileEntry l;
+            l.path = std::string(f->Path.view());
+            l.link_target = std::string(f->LinkTarget.view());
+            out.push_back(std::move(l));
+            continue;
+        }
+        auto h = DigestFromBytes(view(f->Hash));
+        if (!h) return protocolError(std::format("the session artifact's file {} has no valid hash", f->Path.view()));
+        out.push_back(FileEntry{std::string(f->Path.view()), f->Size_, *h, f->Executable});
+    }
+    return out;
+}
+
+namespace {
+
+pb::SessionArtifactKey sessionKey(const SessionKey& key) {
+    pb::SessionArtifactKey k;
+    k.BuildId = bytes(key.build);
+    k.TaskInstance = string(key.task_instance);
+    k.Artifact = string(key.artifact);
+    return k;
+}
+
+}  // namespace
+
 Client::Result<std::vector<SharedIncludeRecord>> Client::GetIncludeRecords(const Digest& base) {
     pb::GetIncludeRecordsRequest req;
     req.BaseFingerprint = bytes(base);

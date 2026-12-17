@@ -135,6 +135,11 @@ rule rust.test {
   export report {
     files: list<path> = outputs(".xml")
   }
+  # The same reports as the session artifact junit, which a failed run
+  # leaves in .jolt/out too (ENGINE-016).
+  export junit session {
+    files: list<path> = outputs(".xml")
+  }
   # The crates and the merged report, for a later use line of the task
   # (DSL-008, RUST-002, RUST-003).
   provide cache = outputs("crates/")[0]

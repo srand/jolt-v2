@@ -92,6 +92,15 @@
           }
         },
         {
+          "comment": "export <name> session { ... }: a session artifact (ENGINE-016)",
+          "match": "^\\s*(export)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s+(session)\\b",
+          "captures": {
+            "1": { "name": "keyword.other.declaration.jolt" },
+            "2": { "name": "entity.name.type.jolt" },
+            "3": { "name": "keyword.control.jolt" }
+          }
+        },
+        {
           "comment": "configuration names may also hold - (DSL-005)",
           "match": "^\\s*(job|export|file|env|toolchain|config|primitive|syslib|tool|host)\\s+([A-Za-z_][A-Za-z0-9_.\\-]*)?",
           "captures": {

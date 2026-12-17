@@ -127,6 +127,7 @@ private:
             if (!s.name.empty()) head += " " + s.name;  // override task <task> (DSL-028)
             if (s.label) head += " " + expr(*s.label, level);
             if (s.base) head += " : " + expr(*s.base, level);
+            if (s.session) head += " session";  // ENGINE-016
             return head + " " + body(*s.body, level);
         }
         case Stmt::Kind::param: {

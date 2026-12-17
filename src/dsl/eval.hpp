@@ -131,12 +131,23 @@ struct EvalContext {
     // (DSL-002), and a class's are relative to the recipe directory of the
     // component that applies it (DSL-010).
     std::optional<std::string> path_dir;
+    // The session artifacts no expression reads (ENGINE-016 rule 3): those
+    // of the task's dependencies, by name, each with the task that exports
+    // it (deps.<name>), and the task's own (exports.<name>); and the task
+    // whose expressions read them, for errors.
+    const std::map<std::string, std::string>* session_deps = nullptr;
+    const std::set<std::string>* session_own = nullptr;
+    std::string session_task;
 };
 
 // The type a param declares (DSL-002), or an error naming an unknown type.
 // tool is a type of a rule's params only (rule_param), never an element
 // type; elsewhere it is an error naming the param, if given (DSL-008).
 std::variant<ValueType, EvalError> TypeFromAst(const Type& t, const std::string& file, const std::string& param = {}, bool rule_param = false);
+
+// The error of a read of the session artifact name, which owner exports,
+// as <family>.<name> by the task reader (ENGINE-016 rule 3).
+std::string SessionReadError(const std::string& family, const std::string& name, const std::string& reader, const std::string& owner);
 
 // Evaluates e. With expected, the value is checked against that type, and a
 // string where a path is expected becomes a path relative to the file's

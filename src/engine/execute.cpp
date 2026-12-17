@@ -8157,6 +8157,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     }
     filter.Close();
     if (req.command_ended) req.command_ended();
+    // What it produced of session artifacts, whether it succeeded or
+    // failed, unless it was cancelled (ENGINE-016 rule 2).
+    if (req.session_out && !r.cancelled) req.session_out(slash(stage, "out"));
     std::vector<sandbox::OutputPart> parts = filter.Emitted();
     std::vector<std::string> shownIncludes = filter.ShownIncludes();
     // Paths of the fixed workspace path point at the client's checkout

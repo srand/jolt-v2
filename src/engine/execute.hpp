@@ -195,6 +195,13 @@ struct RunRequest {
     // commands.
     std::function<void()> command_started;
     std::function<void()> command_ended;
+    // Called once its commands have ended, after command_ended, whether
+    // they succeeded or failed, unless it was cancelled, with the
+    // directory of its outputs (${out}) on this machine, before anything of
+    // them is stored: it keeps the parts of the session artifacts the job
+    // produces (ENGINE-016 rule 2). Not called for a lookup, a hit, or the
+    // work Jolt performs itself.
+    std::function<void(const std::string& out)> session_out;
     // Called with what its command writes, as it writes it, secrets masked
     // and an msvc compile's /showIncludes lines dropped, each text on its
     // stream, while it runs: on the executor's thread that runs the command (and

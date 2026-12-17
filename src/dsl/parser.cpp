@@ -302,6 +302,11 @@ private:
             const Token& t = next();
             s.label = parseString(t);
         }
+        // export <name> session { ... }: a session artifact (ENGINE-016).
+        if (s.keyword == "export" && s.label && atWord("session") && !peek().newline_before && peek(1).kind == Tok::lbrace) {
+            next();
+            s.session = true;
+        }
         if (!at(Tok::lbrace)) {
             expected(s.label ? Describe(Tok::lbrace) : std::format("\"=\", \"+=\" or \"{{\" after \"{}\"", s.keyword));
         }

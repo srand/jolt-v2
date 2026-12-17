@@ -193,6 +193,10 @@ struct PerFileValues {
 struct TaskEvaluation {
     std::vector<DeclaredJob> jobs;
     std::map<std::string, ArtifactFields> exports;  // its own named artifacts, by name
+    // Its session artifacts, by name (ENGINE-016): never an artifact under
+    // a fingerprint, never read by a job, placed by the client from the
+    // jobs that ran.
+    std::map<std::string, ArtifactFields> session;
     std::vector<ToolRef> tools;
     std::map<std::string, Value> values;  // the task's values after every rule ran, by name
     std::vector<std::string> env;         // environment variables passed into its jobs (DSL-003)

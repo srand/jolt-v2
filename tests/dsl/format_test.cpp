@@ -346,3 +346,11 @@ TEST(DSL020, S19_OnlyAPresetCanBeFinalIsASyntaxError) {
     EXPECT_NE(d.find("app/jolt.build:2:"), std::string::npos) << d;
     EXPECT_NE(d.find("only a preset can be final"), std::string::npos) << d;
 }
+
+// ENGINE-016: session follows the artifact's name of an export block.
+TEST(ENGINE016, Rule1_ASessionExportBlockParsesAndKeepsItsFormat) {
+    EXPECT_EQ(dump("r.rules", "rule r {\n  export logs session { files = [] }\n}\n"), "(rule r (export logs session (= files (list))))");
+    EXPECT_EQ(format("r.rules", "rule r {\n  export   logs   session{\nfiles = []\n}\n}\n"), "rule r {\n  export logs session {\n    files = []\n  }\n}\n");
+    // Without a block after it, session is the name of nothing.
+    EXPECT_TRUE(dump("r.rules", "rule r {\n  export logs session\n}\n").starts_with("error: "));
+}

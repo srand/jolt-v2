@@ -79,7 +79,7 @@ struct EmailPlan {
 // files and directories.
 struct PlacedArtifact {
     std::string instance;
-    std::string artifact;  // report or coverage
+    std::string artifact;  // report or coverage, or the session artifact junit (ENGINE-016)
     std::vector<std::string> paths;
 };
 
@@ -394,6 +394,7 @@ struct Inspection {
     std::map<std::string, std::vector<std::string>> syslibs;
     std::vector<std::string> rules;
     std::map<std::string, dsl::ArtifactFields> artifacts;
+    std::map<std::string, dsl::ArtifactFields> session_artifacts;  // ENGINE-016 rule 8
     std::vector<dsl::RuleParams> rule_params;  // each rule's params, values and origins
     std::vector<dsl::PerFileValues> per_file;  // per-file values where they differ (DSL-012)
 

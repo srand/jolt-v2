@@ -57,6 +57,7 @@ explains each part with examples.
 | `local = true` | task, class task block, component task block | With `--remote`, the task's jobs run on the client, never on the cluster. A bool, `false` by default; inherited from a base task; not part of any fingerprint. |
 | `env = [...]` | task | Variables of the client's environment passed into the task's jobs, with the client's values on a worker too; not a variable the sandbox sets, such as `PATH` or `HOME`. |
 | `export <artifact> { ... }` | task, rule | Defines or adds to a named artifact. In a rule, fields may be typed: `files: list<path> = ...`, outside any `switch`. It may hold `switch` blocks. |
+| `export <artifact> session { ... }` | task, rule | Defines or adds to a session artifact: a named artifact that the client places in `.jolt/out/<config>/<task>/<artifact>/` from the jobs that ran in this build, whether they succeeded or failed, such as a failed test run's report or a log. It is never cached, never in a fingerprint, and no job reads it: `deps.<artifact>` and `exports.<artifact>` of one are errors. An artifact is a session artifact wherever it is exported, or nowhere: export blocks of one artifact that disagree are an error. A job that is a cache hit or was cancelled places none of it. |
 | `file "<pattern>" { ... }` | task, component | Per-file values. |
 | `switch <expr> { case <v>[, <v>...] { ... } ... [default { ... }] }` | anywhere statements are allowed | Chooses statements. |
 | `for each <x> in <list> { ... }` | rule | Repeats its body for each element. |
@@ -83,8 +84,8 @@ explains each part with examples.
 | --- | --- |
 | a param of the rule | the value the task gave it, or its default |
 | `config.<attribute>` | a configuration attribute |
-| `deps.<artifact>.<field>` | a field collected over the task's dependencies |
-| `exports.<artifact>.<field>` | a field of the task's own named artifact |
+| `deps.<artifact>.<field>` | a field collected over the task's dependencies; never of a session artifact |
+| `exports.<artifact>.<field>` | a field of the task's own named artifact; never of a session artifact |
 | `outputs(<suffix>)` | outputs of this rule's jobs so far that end with the suffix |
 
 ## Placeholders in commands

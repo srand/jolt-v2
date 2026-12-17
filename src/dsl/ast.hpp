@@ -142,6 +142,7 @@ struct Stmt {
     bool abstract_ = false;           // abstract task <name> { ... } (DSL-019)
     bool final_ = false;              // use final preset.<name> (DSL-020)
     bool per_file = false;            // param
+    bool session = false;             // export <name> session { ... }: a session artifact (ENGINE-016)
     std::optional<Body> body;         // block, use, for_each, host
     std::vector<SwitchCase> cases;    // switch
 };

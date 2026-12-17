@@ -7,6 +7,7 @@
 
 #include <gtest/gtest.h>
 
+#include <map>
 #include <memory>
 #include <set>
 #include <string>
@@ -407,4 +408,82 @@ TEST(DSL013, S15_ATypedFieldDeclaredInASwitchOfARulesExportBlockIsAnError) {
     auto e = err(evaluateCc("task lib {\n  use rule.gen.lib\n}\n", "linux", nullptr, rules));
     EXPECT_EQ(e.path, "rules/cc.rules");
     EXPECT_EQ(e.pos.line, 6);
+}
+
+// ---- ENGINE-016: session artifacts
+
+namespace {
+
+// A rule with a session artifact, logs, besides its archive, and one that
+// reads its dependencies' logs.
+const char* sessionRulesText = R"(rule smoke {
+  job {
+    outputs = ["run.log", "lib.a"]
+    run     = ["smoke"]
+  }
+  export logs session {
+    files: list<path> = outputs(".log")
+  }
+  export archive { files = outputs(".a") }
+}
+
+rule reader {
+  job {
+    outputs = ["x"]
+    run     = ["cat"] + deps.logs.files
+  }
+}
+)";
+
+std::variant<TaskEvaluation, Error> evaluateSession(const std::string& build, const std::map<std::string, std::string>* sessionDeps = nullptr) {
+    auto rf = CollectRules(parse("rules/s.rules", sessionRulesText, FileKind::rules));
+    if (auto* e = std::get_if<Error>(&rf)) return *e;
+    const RuleFile file = std::get<RuleFile>(rf);
+    auto ts = CollectTasks(parse("t/jolt.build", build, FileKind::build));
+    if (auto* e = std::get_if<Error>(&ts)) return *e;
+    const TaskDef t = std::get<std::vector<TaskDef>>(ts).at(0);
+    Config config;
+    EvalContext ctx(t.file);
+    ctx.session_deps = sessionDeps;
+    return EvaluateTask(
+        t, {}, config,
+        [&](const std::string& n) -> std::optional<RuleDef> {
+            for (const auto& d : file.rules) {
+                if (d.name == n) return d;
+            }
+            return std::nullopt;
+        },
+        [](const std::string&) -> std::optional<HostDef> { return std::nullopt; }, ctx, Value::Map({}), "t/");
+}
+
+}  // namespace
+
+TEST(ENGINE016, Rule1_ASessionArtifactIsKeptApartFromTheTasksArtifacts) {
+    const auto e = ok(evaluateSession("task t {\n  use rule.smoke\n  export logs session { files += [\"extra.log\"] }\n}\n"));
+    EXPECT_FALSE(e.exports.contains("logs")) << "never an artifact under a fingerprint";
+    EXPECT_TRUE(e.exports.contains("archive"));
+    ASSERT_TRUE(e.session.contains("logs"));
+    EXPECT_EQ(e.session.at("logs").at("files").String(), "[out:t/smoke#0/run.log, path:t/extra.log]");
+}
+
+TEST(ENGINE016, Rule1_ExportBlocksOfOneArtifactThatDisagreeAreAnErrorNamingBoth) {
+    const auto e = err(evaluateSession("task t {\n  use rule.smoke\n  export logs { files += [\"extra.log\"] }\n}\n"));
+    EXPECT_EQ(e.path, "t/jolt.build");
+    EXPECT_EQ(e.pos.line, 3);
+    EXPECT_NE(e.message.find("\"logs\""), std::string::npos) << e.message;
+    EXPECT_NE(e.message.find("rules/s.rules line 6"), std::string::npos) << e.message;
+    EXPECT_NE(e.message.find("a session artifact"), std::string::npos) << e.message;
+}
+
+TEST(ENGINE016, S08_ReadingADependencysSessionArtifactIsAnError) {
+    const std::map<std::string, std::string> deps{{"logs", "lib"}};
+    const auto e = err(evaluateSession("task t {\n  use rule.reader\n}\n", &deps));
+    EXPECT_EQ(e.path, "rules/s.rules");
+    EXPECT_EQ(e.pos.line, 15);
+    EXPECT_NE(e.message.find("deps.logs"), std::string::npos) << e.message;
+    EXPECT_NE(e.message.find("\"t\""), std::string::npos) << e.message;
+    EXPECT_NE(e.message.find("\"lib\""), std::string::npos) << e.message;
+    EXPECT_NE(e.message.find("a session artifact is read only by the client"), std::string::npos) << e.message;
+    // A dependency's artifact that isn't a session artifact stays empty when absent.
+    ok(evaluateSession("task t {\n  use rule.reader\n}\n"));
 }
