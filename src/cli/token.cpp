@@ -156,7 +156,7 @@ int TokenRevoke(const TokenOptions& o, io::Writer& out, io::Writer& err) {
 std::string ReadHiddenLine(std::istream* in, bool in_is_terminal) {
     std::string line;
     {
-        NoEcho quiet(in_is_terminal);
+        NoEcho quiet(os::Stdin, in_is_terminal);
         if (in) std::getline(*in, line);
     }
     auto space = [](char c) { return c == ' ' || c == '\t' || c == '\r'; };
