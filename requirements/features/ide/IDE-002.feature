@@ -69,7 +69,7 @@ Feature: Write a compilation database of the requested tasks and their dependenc
     Given the configuration "sdk" whose toolchain is a gcc cross compiler for aarch64 exported by the task "poky_sdk" (DSL-016)
     When the user runs "jolt compdb app@sdk"
     Then the entry for "app/main.cpp" starts with the driver below "/home/dev/ws/.jolt/compdb/sdk/poky_sdk/toolchain/"
-    And it has "--target=aarch64-poky-linux" and "-nostdlibinc" right after the driver
+    And it has "-nostdinc" right after the driver, and neither "--target" nor "-nostdlibinc"
     And each of its -isystem arguments names an existing directory below "/home/dev/ws/.jolt/compdb/sdk/poky_sdk/toolchain/"
     And the only run of a driver of "poky_sdk" to write the database was in a sandboxed job
 
@@ -138,3 +138,18 @@ Feature: Write a compilation database of the requested tasks and their dependenc
     Given "app" also requires lib:debug=true, whose cxx.defines are ["DEBUG"]
     When the user runs "jolt compdb app"
     Then the database has 2 entries for "lib/a.cpp", the one without "-DDEBUG" first, since lib comes first in app's dependency order
+
+  @IDE-002-S18
+  Scenario: A gcc toolchain's entries are commands its driver accepts
+    Given the configuration "linux-amd64-gcc" whose toolchain is gcc, and "app/main.cpp" includes <string>
+    When the user runs "jolt compdb app"
+    Then the entry for "app/main.cpp" has "-nostdinc" right after the driver, then an -isystem argument for each of the toolchain's C++ system include directories, in its search order
+    And it has neither "--target" nor "-nostdlibinc"
+    And the entry's driver, run with the entry's arguments and -fsyntax-only in place of its output, succeeds
+
+  @IDE-002-S19
+  Scenario: A clang toolchain's entries keep clang's builtin headers and name its target
+    Given the configuration "linux-amd64-clang" whose toolchain is clang, and "app/main.cpp" includes <string> and <immintrin.h>
+    When the user runs "jolt compdb app@linux-amd64-clang"
+    Then the entry for "app/main.cpp" has "--target=" with the target clang reports and "-nostdlibinc" right after the driver
+    And the entry's driver, run with the entry's arguments and -fsyntax-only in place of its output, succeeds
