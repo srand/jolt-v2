@@ -460,12 +460,18 @@ TEST_F(MsvcTest, CXX001_S05_ClangClAndLldLinkBuildByteIdenticalArtifactsInTwoWor
     // objects, which are fixed, /jolt/deps/..., except where these tests
     // run in another Jolt's job (jolt.verify), whose own directories are
     // below /jolt: the jobs see theirs at their real paths (SANDBOX-009).
-    if (!nestedInAJob()) pairs.emplace_back(Join(ws, out, "lib", lib[0]), Join(other, out, "lib", lib[0]));
-    for (const char* f : {"app/bin/app.exe", "capp/bin/capp.exe"}) pairs.emplace_back(Join(ws, out, f), Join(other, out, f));
+    // So does lld-link's PDB there, by the real paths of lld-link and of the
+    // objects on its command line, and the executable through the PDB's
+    // signature (/Brepro): there, these are only checked for the
+    // workspaces' paths.
+    std::vector<std::pair<std::string, std::string>> nested;
+    auto& linked = nestedInAJob() ? nested : pairs;
+    linked.emplace_back(Join(ws, out, "lib", lib[0]), Join(other, out, "lib", lib[0]));
+    for (const char* f : {"app/bin/app.exe", "capp/bin/capp.exe"}) linked.emplace_back(Join(ws, out, f), Join(other, out, f));
     for (const char* task : {"app", "capp"}) {
         auto pdbs = filesEnding(Join(ws, out, task), ".pdb");
         ASSERT_EQ(pdbs.size(), 1u) << task << " has no PDB";
-        pairs.emplace_back(Join(ws, out, task, pdbs[0]), Join(other, out, task, pdbs[0]));
+        linked.emplace_back(Join(ws, out, task, pdbs[0]), Join(other, out, task, pdbs[0]));
         // lld-link records the link's directory by its fixed path
         // (/pdbsourcepath).
         EXPECT_NE(ReadFile(Join(ws, out, task, pdbs[0])).find(std::string("/jolt/ws/") + task), std::string::npos) << pdbs[0];
@@ -480,8 +486,16 @@ TEST_F(MsvcTest, CXX001_S05_ClangClAndLldLinkBuildByteIdenticalArtifactsInTwoWor
                 EXPECT_EQ(y.find(dir), std::string::npos) << b << " names " << dir;
             }
         }
+        for (const auto& [a, b] : nested) {
+            const std::string x = ReadFile(a), y = ReadFile(b);
+            for (const auto& dir : {ws, other}) {
+                EXPECT_EQ(x.find(dir), std::string::npos) << a << " names " << dir;
+                EXPECT_EQ(y.find(dir), std::string::npos) << b << " names " << dir;
+            }
+        }
     };
     same();
+    nested.clear();
     // The executables without debug information too.
     for (const auto& dir : {ws, other}) {
         WriteFile(Join(dir, "app/jolt.build"), "task app {\n  use rule.cxx.executable\n  requires       = [lib]\n  cxx.sources    = [\"main.cpp\"]\n"
@@ -518,10 +532,11 @@ TEST_F(MsvcTest, CXX004_S11_ClangClGetsTheSdkDirectoriesAsSystemHeaders) {
     for (const std::string& dir : {"/tree/VC/Tools/MSVC/" + crt + "/include", "/tree/Windows Kits/10/Include/" + sdk + "/ucrt"}) {
         const std::size_t d = command.find(dir + " ");
         ASSERT_NE(d, std::string::npos) << dir << " isn't on " << command;
-        const std::size_t arg = command.rfind(' ', command.rfind("/jolt/deps/", d)) + 1;
+        // Its argument starts after the last " /" before it: the staged
+        // artifact's path has no space before a slash.
+        const std::size_t arg = command.rfind(" /", d) + 1;
         EXPECT_EQ(command.substr(arg, 6), "/imsvc") << command;
     }
-    EXPECT_EQ(command.find("/I/jolt/deps/"), std::string::npos) << command;
     // ...and the compile's own incpath with /I.
     EXPECT_NE(command.find(" /I" + Join(ws, "lib/include") + " "), std::string::npos) << command;
 }

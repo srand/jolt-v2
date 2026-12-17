@@ -829,6 +829,13 @@ TEST_F(MsvcClusterTest, DSL016_S10_AJobUsingAnMsvcToolchainFromATaskRunsOnAWorke
     // -rr: no job runs on the client (DIST-007). The worker's artifacts
     // and fingerprints are the local build's.
     remoteOnly = true;
+    // In another Jolt's job (jolt.verify), whose own directories are below
+    // /jolt, the jobs see their directories at their real paths
+    // (SANDBOX-009), which differ between the client and the worker:
+    // lld-link's PDB records those of lld-link and of the objects, and the
+    // executable the PDB's signature (/Brepro). There, only their presence
+    // is compared.
+    if (base == "/jolt" || base.starts_with("/jolt/")) volatileSuffixes = {".exe", ".pdb"};
     auto r = compare({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << workerLogs();
     EXPECT_TRUE(IsRegular(Join(ws, ".jolt/out/windows-amd64-msvc/app/bin/app.exe"))) << "no app.exe";
