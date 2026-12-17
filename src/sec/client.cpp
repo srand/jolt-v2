@@ -1,5 +1,7 @@
 #include "sec/client.hpp"
 
+#include "files/acl.hpp"
+
 #include <gopp/errors.hpp>
 #include <gopp/os.hpp>
 #include <gopp/path/filepath.hpp>
@@ -75,9 +77,16 @@ std::variant<std::optional<std::string>, TokenError> LoadToken(const TokenSource
                                       source.file, source.file)};
     }
 #else
-    // TODO(SEC-001): refuse a token file with an ACL entry for another user,
-    // once Jolt builds for Windows.
     if (os::Stat(source.file).second) return std::optional<std::string>{};
+    // Only its owner, SYSTEM and the Administrators group may have access
+    // through its ACL (SEC-001 rule 11).
+    auto seen = files::ExposedTo(source.file);
+    if (seen.error) return TokenError{*seen.error};
+    if (seen.exposed) {
+        return TokenError{std::format("{}: the token file can be read or written by others than its owner: its ACL grants {} access; remove "
+                                      "that entry, for example with: {}",
+                                      source.file, seen.exposed->account, files::IcaclsHint(source.file, seen.exposed->owner))};
+    }
 #endif
     auto text = readAll(source.file);
     if (!text) return TokenError{std::format("{}: can't read the token file", source.file)};
@@ -109,6 +118,12 @@ std::optional<std::string> WriteTokenFile(const std::string& file, std::string_v
     if (!ok) {
         (void)os::Remove(tmp);
         return std::format("{}: can't write the token file", file);
+    }
+    // On Windows, an ACL of its owner, SYSTEM and the Administrators group
+    // alone, which LoadToken accepts (SEC-001 rule 11).
+    if (auto e = files::RestrictToOwner(tmp)) {
+        (void)os::Remove(tmp);
+        return *e;
     }
     if (auto err = os::Rename(tmp, file)) {
         (void)os::Remove(tmp);

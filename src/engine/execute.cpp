@@ -399,6 +399,17 @@ bool ViewsDependencies() {
 
 namespace {
 
+// How a dependency's file is placed in a job's staging directory where its
+// sandbox can't show the local cache's own (ViewsDependencies): a hard
+// link, which the job only reads; on Windows each job's own copy
+// (SANDBOX-001 rule 17, ADR-0020), as a hard link shares the cache file's
+// ACL, which the job's grant of read access would change for every job.
+#if defined(_WIN32)
+constexpr cache::LocalCache::Place depPlace = cache::LocalCache::Place::copy;
+#else
+constexpr cache::LocalCache::Place depPlace = cache::LocalCache::Place::link;
+#endif
+
 std::atomic<std::size_t> stagingJobs{0};
 std::atomic<std::size_t> peakStagingJobs{0};
 
@@ -5637,7 +5648,14 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         const std::string c = filepath::Clean(p).str();
         return c == JobDir || c.starts_with(std::string(JobDir) + "/");
     };
+    // On macOS and Windows a job sees its own directories at their real
+    // paths (SANDBOX-001 rule 18).
+#if defined(__linux__)
     const bool atFixed = !belowJobDir(root_) && !belowJobDir(cache_.Dir()) && !belowJobDir(stage);
+#else
+    (void)belowJobDir;
+    const bool atFixed = false;
+#endif
     auto inJob = [&](std::string s) { return atFixed ? ReplacePrefixPaths(std::move(s), stage, JobDir) : s; };
     auto fromJob = [&](const std::string& p) {
         if (atFixed && (p == JobDir || p.starts_with(std::string(JobDir) + "/"))) {
@@ -5884,8 +5902,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         }
         // Links, not copies, where the sandbox can't show the cache's own
         // files: the job only reads deps, and a copy of a large artifact for
-        // each of many jobs takes them longer than running does.
-        if (auto e = cache_.Extract(hex, slash(slash(stage, "deps"), hex), cache::LocalCache::Place::link)) {
+        // each of many jobs takes them longer than running does. On
+        // Windows, copies (depPlace).
+        if (auto e = cache_.Extract(hex, slash(slash(stage, "deps"), hex), depPlace)) {
             res.error = *e;
             return res;
         }
@@ -5951,7 +5970,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                 }
             }
             if (viewed(to)) return std::nullopt;
-            if (auto e = cache_.ExtractFile(hex, text, to, cache::LocalCache::Place::link)) return e;
+            if (auto e = cache_.ExtractFile(hex, text, to, depPlace)) return e;
             // The files its job added beside it when it finished, such as
             // the file a shared library's soname names, which the linker
             // looks for beside it (AUTOTOOLS-001 rule 9).
@@ -5960,7 +5979,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             for (const auto& a : AddedWith(cache_, hex, text)) {
                 const std::string at = slash(slash(stage, "deps"), dirOf + a);
                 if (exists(at) || viewed(at)) continue;
-                if (auto e = cache_.ExtractFile(hex, a, at, cache::LocalCache::Place::link)) return e;
+                if (auto e = cache_.ExtractFile(hex, a, at, depPlace)) return e;
             }
             return std::nullopt;
         }
@@ -6074,7 +6093,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         for (const auto& f : x.root_files) {
             std::string to = slash(slash(slash(stage, "deps"), x.root), f.text);
             if (viewed(to) || exists(to)) continue;
-            if (auto e = cache_.ExtractFile(ident::Hex(req.producers.at(f.producer)), f.text, to, cache::LocalCache::Place::link)) {
+            if (auto e = cache_.ExtractFile(ident::Hex(req.producers.at(f.producer)), f.text, to, depPlace)) {
                 res.error = *e;
                 return res;
             }
@@ -6130,7 +6149,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                 }
                 serr = nullptr;
             } else {
-                if (!f.producer.empty()) serr = os::Link(src, to);
+                if (!f.producer.empty() && depPlace == cache::LocalCache::Place::link) serr = os::Link(src, to);
                 if (f.producer.empty() || serr) serr = copyFile(src, to, true);
             }
             // The files its job added beside it when it finished, such as
@@ -6453,25 +6472,27 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     for (const auto& m : fixed) spec.mounts.push_back(m);
 
     // The command, with its placeholders substituted on this machine (DSL-008).
+    // PATH's list separator: ':', ';' on Windows (SANDBOX-001 rule 9).
+    const std::string sep(1, filepath::ListSeparator);
     std::string path;
-    for (const auto& b : t.bin_dirs) path += (path.empty() ? "" : ":") + b;
+    for (const auto& b : t.bin_dirs) path += (path.empty() ? "" : sep) + b;
     for (const auto& [name, h] : hosts) {
-        path += (path.empty() ? "" : ":") + parentPath(h.exe);
+        path += (path.empty() ? "" : sep) + parentPath(h.exe);
         // The interpreter that env finds on PATH (MESON-001).
-        if (h.interpreters.size() > 1 && h.interpreter) path += ":" + parentPath(*h.interpreter);
+        if (h.interpreters.size() > 1 && h.interpreter) path += sep + parentPath(*h.interpreter);
     }
     // Programs such as /bin/sh are also found by name: Nix's ninja runs sh
     // through PATH (CMAKE-001).
-    for (const auto& p : job.system_programs) path += (path.empty() ? "" : ":") + parentPath(p);
-    if (gt) path += (path.empty() ? "" : ":") + slash(gt->goroot, "bin");
+    for (const auto& p : job.system_programs) path += (path.empty() ? "" : sep) + parentPath(p);
+    if (gt) path += (path.empty() ? "" : sep) + slash(gt->goroot, "bin");
     if (rt) {
-        path += (path.empty() ? "" : ":") + slash(rt->sysroot, "bin");
-        path += ":" + parentPath(rt->cargo);
+        path += (path.empty() ? "" : sep) + slash(rt->sysroot, "bin");
+        path += sep + parentPath(rt->cargo);
     }
     // Inside an image, the image's PATH (SANDBOX-008).
     if (image) path = image->path;
     // Jolt's pkg-config before every other program (PKGCONFIG-001).
-    if (pkgconfigJob) path = slash(pkgconfig::JobDir, "bin") + (path.empty() ? "" : ":") + path;
+    if (pkgconfigJob) path = slash(pkgconfig::JobDir, "bin") + (path.empty() ? "" : sep) + path;
     bool dropArg = false;  // the argument expanded last is left out (cxx::MsvcOption)
     auto expand = [&](const dsl::Value& a, std::string& arg) -> bool {
         for (const auto& s : a.segments) {
@@ -6678,18 +6699,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             }
         }
     }
-    spec.env = {{"PATH", path},
-                {"HOME", slash(stage, "home")},
-                {"TMPDIR", slash(stage, "tmp")},
-                {"TEMP", slash(stage, "tmp")},
-                {"TMP", slash(stage, "tmp")},
-                {"LANG", "C.UTF-8"},
-                {"TZ", "UTC"},
-                // Python can't write bytecode next to its read-only modules,
-                // and trying is a violation (SANDBOX-001 rules 6, 9).
-                {"PYTHONDONTWRITEBYTECODE", "1"},
-                {"USER", "jolt"},
-                {"LOGNAME", "jolt"}};
+    spec.env = sandbox::JobEnvironment(path, slash(stage, "home"), slash(stage, "tmp"));
     // Inside an image, its ENV first (SANDBOX-008); then, as for every job,
     // the declared variables and those dependencies export, over it.
     if (image) {

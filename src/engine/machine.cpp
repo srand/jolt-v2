@@ -2,6 +2,7 @@
 
 #include "dsl/eval.hpp"
 #include "dsl/parser.hpp"
+#include "files/acl.hpp"
 #include "ident/hash.hpp"
 #include "sandbox/sandbox.hpp"
 
@@ -152,16 +153,30 @@ const std::vector<std::pair<std::string, std::string>>& environmentOf(const Mach
     return own;
 }
 
+#if defined(_WIN32)
+// Others than its owner, SYSTEM and the Administrators group may access it
+// through its ACL (SANDBOX-007 rule 2, SEC-001 rule 11): the error names
+// the file and the user or group, and how to remove that entry.
+std::optional<std::string> refused(const std::string& p, const char* what) {
+    auto [fi, serr] = os::Stat(p);
+    if (serr) return std::nullopt;
+    auto seen = files::ExposedTo(p);
+    if (seen.error) return *seen.error;
+    if (!seen.exposed) return std::nullopt;
+    return std::format("{}: the {} can be read or written by others than its owner: its ACL grants {} access; remove that entry, for "
+                       "example with: {}",
+                       p, what, seen.exposed->account, files::IcaclsHint(p, seen.exposed->owner));
+}
+
+std::optional<std::string> refusedDir(const std::string& dir) { return refused(dir, "secrets directory"); }
+
+std::optional<std::string> refusedFile(const std::string& file) { return refused(file, "secret file"); }
+#else
 // Others than its owner may read or write it (SANDBOX-007, SEC-001).
 bool exposed(const std::string& p) {
-#if defined(_WIN32)
-    (void)p;
-    return false;
-#else
     auto [fi, err] = os::Stat(p);
     if (err) return false;
     return static_cast<bool>(fi->Mode().Perm() & 077);
-#endif
 }
 
 std::optional<std::string> refusedDir(const std::string& dir) {
@@ -173,6 +188,7 @@ std::optional<std::string> refusedFile(const std::string& file) {
     if (!exposed(file)) return std::nullopt;
     return std::format("{}: the secret file can be read or written by others than its owner; restrict it with: chmod 600 {}", file, file);
 }
+#endif
 
 // p with its symbolic links resolved, as far as it exists, made absolute
 // (std::filesystem's weakly_canonical); p itself if it can't be.

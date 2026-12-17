@@ -2,6 +2,7 @@
 
 #include "cache/links.hpp"
 
+#include "files/acl.hpp"
 #include "files/sys.hpp"
 
 #include <gopp/errors.hpp>
@@ -38,7 +39,11 @@ namespace {
 // system call's error (strerror's).
 std::string message(const gopp::error& err) {
     if (!err) return {};
+#if !defined(_WIN32)
     if (const auto* e = errors::As<syscall::Errno>(err)) return std::generic_category().message(e->Code);
+#endif
+    // On Windows an Errno is a Windows error, which go++ names: strerror
+    // would take ERROR_SHARING_VIOLATION (32) for EPIPE, "Broken pipe".
     return std::string(err->Error().view());
 }
 
@@ -309,6 +314,9 @@ std::variant<std::unique_ptr<LocalCache>, std::string> LocalCache::Open(const st
     (void)os::MkdirAll(join(dir, "holds"), 0777);
     // Readable and writable only by its owner (CACHE-001).
     if (auto err = os::Chmod(dir, 0700)) return std::format("{}: can't restrict the local cache to its owner: {}", dir, message(err));
+    // On Windows, an ACL of its owner, SYSTEM and the Administrators group
+    // alone, inherited by all it holds (CACHE-001 rule 3).
+    if (auto e = files::RestrictToOwner(dir)) return *e;
 
     // Partial data of processes that died while storing (tmp/<pid>-<random>).
     const std::string tmp = join(dir, "tmp");
@@ -1414,6 +1422,101 @@ Stage::~Stage() {
     lock_.reset();
 }
 
+#if defined(_WIN32)
+
+namespace {
+
+// Windows can't lock a directory (LockFileEx locks a file's bytes), so a
+// staging directory is held through a lock file beside it,
+// <stage>.stage-lock, locked from before the directory appears until it
+// has been removed (CACHE-001 rule 16): the system releases the lock when
+// the process ends, however it ends.
+constexpr std::string_view StageLockSuffix = ".stage-lock";
+
+struct StageLock {
+    ptr<os::File> file;
+    std::string path;
+    ~StageLock() {
+        if (file) (void)file->Close();
+        // Unheld now; whoever removes it, it is gone.
+        (void)os::Remove(path);
+    }
+};
+
+// The lock file of the staging directory at path, held; nothing if another
+// process holds it or it can't be opened.
+std::shared_ptr<StageLock> holdStage(const std::string& path) {
+    const std::string at = path + std::string(StageLockSuffix);
+    auto [f, err] = os::OpenFile(at, os::O_RDWR_ | os::O_CREATE_, 0600);
+    if (err) return nullptr;
+    if (files::Flock(*f, files::LOCK_EX | files::LOCK_NB)) {
+        (void)f->Close();
+        return nullptr;
+    }
+    auto held = std::make_shared<StageLock>();
+    held->file = f;
+    held->path = at;
+    return held;
+}
+
+}  // namespace
+
+std::variant<std::unique_ptr<Stage>, std::string> LocalCache::NewStage(const std::string& path, std::initializer_list<const char*> dirs) {
+    // Held before it exists: no process can find it at path unheld and
+    // take it for a leftover. Made in the cache's tmp/ (partial data,
+    // which Open leaves while this process runs), then moved into place.
+    if (auto err = os::MkdirAll(filepath::Dir(path).str(), 0777)) return message(err);
+    auto held = holdStage(path);
+    if (!held) return std::format("can't lock {}{}", path, StageLockSuffix);
+    const std::string tmp = filepath::Join(dir_, "tmp", std::format("{}-stage-{}", os::Getpid(), randomSuffix())).str();
+    gopp::error err = os::MkdirAll(tmp, 0777);
+    for (const char* sub : dirs) {
+        if (err) break;
+        err = os::MkdirAll(join(tmp, sub), 0777);
+    }
+    if (!err) err = os::Rename(tmp, path);
+    if (err) {
+        (void)os::RemoveAll(tmp);
+        return message(err);
+    }
+    {
+        std::lock_guard lock(linkMu_);
+        staged_[path];
+    }
+    std::weak_ptr<LocalCache*> self = self_;
+    return std::make_unique<Stage>(path, std::move(held), [self, path] {
+        if (auto c = self.lock()) (*c)->unstage(path);
+    });
+}
+
+std::uint64_t LocalCache::ReclaimStages() {
+    std::uint64_t freed = 0;
+    for (const std::string& where : {join(dir_, "jobs"), filepath::Join(dir_, "worker", "jobs").str()}) {
+        auto [entries, err] = os::ReadDir(where);
+        for (const auto& e : entries) {
+            const std::string name = e->Name().str();
+            if (!e->IsDir()) {
+                // The lock file of a stage that is gone, left by a process
+                // that ended between removing the stage and its lock file.
+                if (!name.ends_with(StageLockSuffix)) continue;  // a file a job reads through, not a stage's
+                const std::string stage = join(where, name.substr(0, name.size() - StageLockSuffix.size()));
+                if (auto [fi, serr] = os::Lstat(stage); !serr) continue;  // its stage's, below
+                (void)holdStage(stage);  // removed when released, if no process holds it
+                continue;
+            }
+            const std::string at = join(where, name);
+            // A process holds it: kept.
+            auto held = holdStage(at);
+            if (!held) continue;
+            freed += regularBytes(at);
+            removeTree(at);
+        }
+    }
+    return freed;
+}
+
+#else
+
 std::variant<std::unique_ptr<Stage>, std::string> LocalCache::NewStage(const std::string& path, std::initializer_list<const char*> dirs) {
     // Made and locked as the cache's partial data, which Open leaves while
     // this process runs, then moved into place held: no process can find
@@ -1474,6 +1577,8 @@ std::uint64_t LocalCache::ReclaimStages() {
     }
     return freed;
 }
+
+#endif  // _WIN32
 
 std::optional<std::uint64_t> LocalCache::Remove(const std::string& fp) {
     if (!validFingerprint(fp)) return 0;

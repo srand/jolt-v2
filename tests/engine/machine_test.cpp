@@ -3,12 +3,18 @@
 // (SANDBOX-006), secrets and their redaction (SANDBOX-007), and the names a
 // worker registers with (DIST-002).
 #include "engine/machine.hpp"
+#include "files/acl.hpp"
 
 #include <gopp/os.hpp>
 #include <gopp/os/exec.hpp>
 #include <gopp/path/filepath.hpp>
+#if defined(_WIN32)
+#include <gopp/sys/windows.hpp>
+#endif
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <span>
 #include <string>
 #include <variant>
 #include <vector>
@@ -188,6 +194,52 @@ TEST_F(MachineTest, SANDBOX007_ASecretFileOthersCanReadIsRefused) {
     EXPECT_FALSE(v.value);
     EXPECT_NE(v.error.find("chmod 600 " + f), std::string::npos) << v.error;
 }
+
+#if defined(_WIN32)
+// SANDBOX-007 S06: on Windows a secret file whose ACL grants BUILTIN\Users
+// read access is refused, naming the file and the group and saying to
+// remove the entry with icacls.
+TEST_F(MachineTest, SANDBOX007_S06_OnWindowsASecretFileTheUsersGroupCanReadIsRefused) {
+    namespace windows = gopp::windows;
+    os::MkdirAll(at("secrets"), 0777);
+    ASSERT_FALSE(jolt::files::RestrictToOwner(at("secrets")));
+    const std::string f = write("secrets/deploy_key", "v");
+    ASSERT_FALSE(jolt::files::RestrictToOwner(f));
+    Machine m;
+    m.environment = std::vector<std::pair<std::string, std::string>>{};
+    m.secrets_dir = at("secrets");
+    // Its owner's alone: accepted.
+    auto ok = LookUpSecret(m, "deploy_key");
+    ASSERT_TRUE(ok.value) << ok.error;
+    // BUILTIN\Users may read it.
+    auto [users, uerr] = windows::StringToSid("S-1-5-32-545");
+    ASSERT_FALSE(uerr);
+    auto [sd, gerr] = windows::GetNamedSecurityInfo(f, windows::SE_FILE_OBJECT_, windows::DACL_SECURITY_INFORMATION_);
+    ASSERT_FALSE(gerr) << gerr;
+    auto [dacl, def, derr] = sd->DACL();
+    (void)def;
+    windows::EXPLICIT_ACCESS_ ea;
+    ea.AccessPermissions = windows::FILE_GENERIC_READ_;
+    ea.AccessMode = windows::GRANT_ACCESS_;
+    ea.Trustee.TrusteeForm = windows::TRUSTEE_IS_SID_;
+    ea.Trustee.TrusteeValue = windows::TrusteeValueFromSID(users);
+    auto [acl, aerr] = windows::ACLFromEntries(std::span<const windows::EXPLICIT_ACCESS_>(&ea, 1), derr ? nullptr : dacl);
+    ASSERT_FALSE(aerr) << aerr;
+    ASSERT_FALSE(windows::SetNamedSecurityInfo(f, windows::SE_FILE_OBJECT_, windows::DACL_SECURITY_INFORMATION_, nullptr, nullptr, acl, nullptr));
+    auto back = jolt::files::ReadDacl(f);
+    ASSERT_TRUE(std::holds_alternative<jolt::files::Dacl>(back)) << std::get<std::string>(back);
+    const auto& entries = std::get<jolt::files::Dacl>(back).entries;
+    if (std::none_of(entries.begin(), entries.end(), [](const auto& e) { return e.sid == "S-1-5-32-545"; })) {
+        GTEST_SKIP() << "this system keeps no ACL entry for BUILTIN\\Users on a file (wine keeps its Unix mode bits alone); "
+                        "the decision is tested by SANDBOX007.S06_AnAclEntryForTheUsersGroupExposesASecret";
+    }
+    auto v = LookUpSecret(m, "deploy_key");
+    EXPECT_FALSE(v.value);
+    EXPECT_NE(v.error.find(f), std::string::npos) << v.error;
+    EXPECT_NE(v.error.find("BUILTIN\\Users"), std::string::npos) << v.error;
+    EXPECT_NE(v.error.find("icacls " + f + " /inheritance:r /grant:r "), std::string::npos) << v.error;
+}
+#endif
 
 TEST(SANDBOX007, EveryOccurrenceOfAValueIsRedacted) {
     EXPECT_EQ(Redact("k=s3cr3t-key and s3cr3t-key\n", {"s3cr3t-key"}), "k=**** and ****\n");

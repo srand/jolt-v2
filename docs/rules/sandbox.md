@@ -153,7 +153,11 @@ its line and the value, and no build starts.
   directory, readable only by it; no other secret of the machine. The
   value comes from `JOLT_SECRET_<NAME>` in the environment of `jolt`, or
   else the file `<name>` of `secrets_dir`; a directory or file that others
-  can read or write is refused, saying to run `chmod 700` or `chmod 600`.
+  can read or write is refused, saying to run `chmod 700` or `chmod 600`
+  (on Windows, one whose ACL grants any access to a user or group other
+  than its owner, SYSTEM and the Administrators group, naming that user or
+  group and saying to remove the entry, for example with
+  `icacls <path> /inheritance:r /grant:r <owner>:F`).
   A build that would run such a job on your machine without the secret
   fails before it starts, naming the secret and where it was looked for.
   Every occurrence of the value in the job's output and log is shown as
@@ -246,8 +250,9 @@ the local cache's own copy, mounted in the job's sandbox: staging an
 artifact costs the same however many files it holds, writes nothing per
 file, and many jobs share one copy. A job that tries to write into one
 gets a read-only file system error, and the cache's copy stays as it was.
-On macOS and Windows each job gets its own copy instead, cloned where the
-file system can.
+On macOS and Windows each job gets its own copy instead, which its sandbox
+lets it read and not write (on Windows a plain copy for now: ReFS's block
+cloning isn't used yet).
 
 ## Paths in the artifacts
 
@@ -293,7 +298,29 @@ fails with an error naming the step and how to enable it:
 ## Other platforms
 
 macOS and Windows sandboxes are specified with documented exceptions, such
-as denying access with a permission error instead of hiding paths, and are
-not available yet. See [Status](../index.md#status-of-this-documentation).
+as denying access with a permission error instead of hiding paths. macOS's
+isn't available yet. See [Status](../index.md#status-of-this-documentation).
+
+On Windows each command runs with an AppContainer token of its own, in a
+job object (ADR-0008). Jolt creates an AppContainer profile for it, deleted
+when the command ends (and those that a killed Jolt left are deleted the
+next time a Jolt process sets up its sandbox), and gives the profile's SID ACL entries:
+read and execute on the job's inputs, its copies of the dependency
+artifacts, its toolchain and host programs, write on its output, temp and
+home directories, and on its working directory only the right to enter it.
+The entries are removed when the command ends. A path that every AppContainer may read already (most of
+`C:\Windows` and `C:\Program Files` grant ALL APPLICATION PACKAGES read
+access) gets no entry. Everything else gets an access-denied error, which
+doesn't fail the job: Windows can't report it. The job has no network, not
+even a loopback, unless its rule grants `caps.network`, which gives it the
+internetClient, internetClientServer and privateNetworkClientServer
+capabilities. Its environment has `USERPROFILE` (its home directory),
+`TEMP`, `TMP`, `TMPDIR`, `SystemRoot` and `NUMBER_OF_PROCESSORS`, the number
+of CPUs it was given, which are also its job object's CPU affinity. At its
+time limit its process group gets `CTRL_BREAK_EVENT`, and its job object is
+terminated 10 s later; when its command ends, the job object ends every
+process still running. A machine that can't create an AppContainer profile
+or a job object (Windows before 8, wine) runs no job: each fails with an
+error naming what is missing.
 
 Next: [C and C++](../guide/cxx.md).

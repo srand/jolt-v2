@@ -583,7 +583,9 @@ network: `kvm` if `/dev/kvm` exists and its user can read and write it,
 `device.<name>` for each entry of `devices`, and `secret.<name>` for each
 `JOLT_SECRET_<NAME>` of its environment and each file of `secrets_dir`;
 never a secret's value. A secrets directory or file that others than its
-owner can read or write stops it, saying to run `chmod 700` or `chmod 600`.
+owner can read or write stops it, saying to run `chmod 700` or `chmod 600`
+(on Windows, one whose ACL grants others access, naming them and saying to
+run `icacls <path> /inheritance:r /grant:r <owner>:F`).
 
 With a store at `/nix/store` and `nix-store` on `PATH` it has Nix: it takes
 the jobs of builds that export a Nix environment, realises their store paths
@@ -629,7 +631,11 @@ to the token file, which only you can read and write (mode 0600):
 set), `%APPDATA%\jolt\token` on Windows. A token is never accepted as an
 argument. The client uses `JOLT_TOKEN` instead of the file when it is set,
 which suits CI. A token file that others can read or write is refused, with
-an error saying to run `chmod 600` on it.
+an error saying to run `chmod 600` on it; on Windows, a token file whose ACL
+grants any access to a user or group other than its owner, SYSTEM and the
+Administrators group, with an error naming that user or group and saying
+to remove the entry with `icacls`. `jolt login` writes it with an ACL of
+those three alone.
 
 ## Files Jolt writes
 

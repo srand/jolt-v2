@@ -89,57 +89,94 @@ As in go++: platform code lives in files named for the platform.
 ### 2. The Windows sandbox (ADR-0008, "Windows (partial)")
 
 What SANDBOX-001 rules 1, 9, 15, 17, 18, SANDBOX-002 rules 1, 6, 11, 14,
-SANDBOX-003 rule 2 and SANDBOX-009 rule 7 ask of Windows:
+SANDBOX-003 rule 3 and SANDBOX-009 rule 7 ask of Windows. Part A (the
+sandbox, staging, the local cache, the ACL checks) is in
+`src/sandbox/windows.cpp`, `src/sandbox/windows_plan.cpp`,
+`src/files/acl.cpp` and `src/cache/local.cpp`; part B (`/`-separated paths,
+the jobserver as a named semaphore, no devices) is another branch's.
 
-- Each job's command runs with an AppContainer token (a restricted token,
-  SANDBOX-002 rule 6) in a job object with
-  `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, the CPU affinity of the CPUs it was
-  given and `NUMBER_OF_PROCESSORS` their count (SANDBOX-002 rule 14).
-- Its output, temp and home directories and a staging directory with
-  per-job copies of its inputs and dependency artifacts (cloned where the
-  volume can, copied otherwise; SANDBOX-001 rule 17, ADR-0020) get an ACL
-  entry for the AppContainer's SID; workspace files are copied, never
-  re-ACLed. Its own directories are at their real paths (rule 18).
-- Environment: SANDBOX-001 rule 9 with `USERPROFILE`, `SystemRoot` and
-  `NUMBER_OF_PROCESSORS`; no `USER` or `LOGNAME`.
-- The `NUL` device (SANDBOX-002 rule 1); `HKLM\SYSTEM` and `HKLM\SOFTWARE`
-  readable, registry writes denied, an empty `HKEY_CURRENT_USER` (rule 11).
-- Time limit: `CTRL_BREAK_EVENT`, then the job object terminated 10 s
-  later (SANDBOX-003 rule 2).
-- caps.sandbox: accepted, counted in the fingerprint, the job runs like any
-  other (SANDBOX-009 rule 7).
-- Blocked accesses don't fail the job and aren't named (SANDBOX-001 rule
-  15).
+- [x] Each command runs with an AppContainer token of its own (a
+  restricted token, SANDBOX-002 rule 6): a profile `jolt.<pid>.<n>.<random>`
+  created for it and deleted when it ends; the profiles of Jolt processes
+  that no longer run (a killed client or worker) are deleted when a
+  process first sets up its sandbox (from the user's AppContainer
+  Mappings in the registry).
+- [x] In a job object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, which the
+  process joins before it runs (go++'s `SysProcAttr.JobObject`), the CPU
+  affinity of the CPUs given and `NUMBER_OF_PROCESSORS` their count
+  (SANDBOX-002 rule 14); when the command ends the job object is
+  terminated, which ends every process it started (SANDBOX-001 rule 11).
+  More than the 64 CPUs of one processor group is an error for now.
+- [x] ACL entries for the AppContainer's SID (`windows_plan.hpp`'s
+  `Grants`): read and execute on each read-only mount (inputs, the job's
+  copies of its dependency artifacts and tools, toolchain, host programs),
+  inherited below a directory; write on its output, temp and home
+  directories; on its working directory only the right to enter it. A path
+  that ALL APPLICATION PACKAGES may read already gets none (SANDBOX-001
+  rule 15). The entries are removed when the command ends. A DACL is read,
+  changed and written under a lock (this process's mutex and
+  `%TEMP%\jolt-acl.lock` among processes), so that concurrent jobs don't
+  lose each other's entries.
+- [x] Per-job copies of dependency artifacts and tools' files
+  (SANDBOX-001 rule 17, ADR-0020): `Place::copy` where Linux shows the
+  cache's own files and other systems link them, as a hard link would
+  share the cache file's ACL. Block cloning on ReFS
+  (`FSCTL_DUPLICATE_EXTENTS_TO_FILE`) isn't used yet.
+- [x] Real paths (SANDBOX-001 rule 18): no `/jolt/...` paths off Linux; a
+  mount with another `at` fails the job with an error.
+- [x] Environment (SANDBOX-001 rule 9, `sandbox::JobEnvironment`): `PATH`
+  (`;`-separated), `USERPROFILE`, `TMPDIR`, `TEMP`, `TMP`, `LANG`, `TZ`,
+  `PYTHONDONTWRITEBYTECODE`, `SystemRoot`, `NUMBER_OF_PROCESSORS`; no
+  `HOME`, `USER` or `LOGNAME`. The program is found on the job's `PATH`
+  with `PATHEXT`.
+- [x] The network: none, not even a loopback, without capabilities; with
+  caps.network the internetClient, internetClientServer and
+  privateNetworkClientServer capabilities (SANDBOX-004).
+- [x] The `NUL` device, `HKLM\SYSTEM` and `HKLM\SOFTWARE` readable and
+  registry writes denied (SANDBOX-002 rules 1 and 11): what an
+  AppContainer gets from Windows's own ACLs; Jolt changes no registry ACL.
+- [x] Time limit (SANDBOX-003 rule 3): `CTRL_BREAK_EVENT` to the command's
+  process group (`CREATE_NEW_PROCESS_GROUP`), then the job object
+  terminated `grace` (10 s) later.
+- [x] caps.sandbox (SANDBOX-009 rule 7): accepted, in the fingerprint, the
+  job runs like any other (Windows detects no violations to turn off).
+- [x] Without AppContainers or job objects (Windows before 8, wine:
+  `CreateAppContainerProfile` is `E_NOTIMPL`) `sandbox::Unavailable()`
+  names the facility, and every job fails with it before its command
+  starts (SANDBOX-001 rule 1).
+- [x] The local cache's staging directories (CACHE-001 rule 16): Windows
+  can't lock a directory, so each is held through a lock file beside it,
+  `jobs/<stage>.stage-lock`, locked before the directory appears and
+  removed after it; `ReclaimStages` removes a stage whose lock it can
+  take, and a lock file whose stage is gone. No handle stays open on the
+  stage, which let Windows refuse its rename: "can't stage the job:
+  Broken pipe" was `ERROR_SHARING_VIOLATION` (32) read as `EPIPE`.
+- [x] The local cache's owner-only ACL (CACHE-001 rule 3): a protected DACL
+  of its owner, SYSTEM and the Administrators group, set when another has
+  access; its files read-only (rule 17) through go++'s `Chmod`.
+- [x] Secrets and the token file (SANDBOX-007 rule 2, S06; SEC-001 rule
+  11): one whose ACL grants any access to a user or group other than its
+  owner, SYSTEM and the Administrators group is refused, naming the file
+  and the user or group (go++'s `SID::LookupAccount`, branch
+  `jolt-windows-lookupaccount`) and saying to run
+  `icacls <path> /inheritance:r /grant:r <owner>:F`. `jolt login` writes
+  the token file with such an ACL.
 
-go++ needs, in its `syscall` (as Go's `x/sys/windows` and
-`internal/syscall/windows` have them): AppContainer profiles
-(`CreateAppContainerProfile`, `DeriveAppContainerSidFromAppContainerName`),
-`SECURITY_CAPABILITIES` and the process-thread attribute list for it in
-`StartProcess`, job objects (`CreateJobObject`,
-`SetInformationJobObject`, `AssignProcessToJobObject`,
-`TerminateJobObject`), ACLs (`SetNamedSecurityInfo`, `SetEntriesInAcl`),
-restricted tokens (`CreateRestrictedToken`), the registry, and a way to
-start a process suspended and assign it to the job before it runs.
+What only a real Windows can verify (wine has no AppContainers, keeps no
+ACL but its Unix mode bits, no job limits, no `CTRL_BREAK_EVENT` to a
+group), so the tests that need the sandbox skip with
+`sandbox::Unavailable()`'s reason under wine: SANDBOX-001 S14 (an
+undeclared path is denied, the job succeeds) and S16 (a job can't change
+its copy of a dependency artifact), SANDBOX-002 S08 (the registry), the
+time limit's sequence (SANDBOX-003 rule 3), the CPU affinity, the network
+capabilities (SANDBOX-004), the AppContainer profile's deletion and the
+leftovers' (ADR-0008), and SANDBOX-007 S06 with BUILTIN\Users (under wine
+the decision is unit-tested; `MachineTest.SANDBOX007_S06...` skips when the
+file system keeps no such entry).
 
-The other Linux-only parts that milestone 2 settles, as they decide how a
-job runs and how the local cache is kept:
-
-- File locks (`files::Flock`): LockFileEx, which can't lock a directory,
-  which the local cache's staging directories are locked as (their
-  locks fail on Windows: who may remove a stage another process uses is
-  open), and whose locks are mandatory rather than advisory.
-- The local cache's owner-only ACL and read-only files (CACHE-001 rules 2
-  and 16), the token file's ACL check (SEC-001 rule 10).
-- Block cloning on ReFS (`FSCTL_DUPLICATE_EXTENTS_TO_FILE`) for copies of
-  dependency artifacts (ENGINE-004 rule 15).
-- Done in milestone 1 with x/sys/windows: free disk space
-  (GetDiskFreeSpaceEx) for the caches' default limits, the machine's
-  memory (GlobalMemoryStatusEx) for ENGINE-005's memory check and its
-  logical CPUs of every processor group (GetActiveProcessorCount).
-- File identities in `files::Stat_t`: `Fstat` has the file index
-  (GetFileInformationByHandle); `Stat` and `Lstat` have none, as go++'s
-  FileInfo keeps it to itself; stamps use the size and modification time
-  (Windows has no change time).
+Still open: block cloning; processor groups beyond 64 CPUs; toolchains
+outside `C:\Program Files` get an inherited entry on their whole tree per
+command, which costs time on large trees.
 
 ### 3. The terminal, the worker and the client end to end
 

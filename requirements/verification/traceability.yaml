@@ -770,7 +770,11 @@ requirements:
       - src/engine/execute.cpp
       - src/dist/worker.cpp
       - src/cli/clean.cpp
+      - src/files/acl.hpp
+      - src/files/acl.cpp
     evidence:
+      - kind: unit
+        ref: tests/files/acl_test.cpp#CACHE001
       - kind: integration
         ref: tests/cache/local_test.cpp#LocalCacheTest
       - kind: acceptance
@@ -1136,7 +1140,11 @@ requirements:
       - src/cli/main.cpp
       - src/dist/client.cpp
       - src/engine/session.cpp
+      - src/files/acl.hpp
+      - src/files/acl.cpp
     evidence:
+      - kind: unit
+        ref: tests/files/acl_test.cpp#SEC001
       - kind: acceptance
         ref: tests/acceptance/shared_cache_test.cpp#SharedCacheTest.SEC001
       - kind: acceptance
@@ -1167,7 +1175,15 @@ requirements:
       - src/ident/run.cpp
       - packaging/apparmor/jolt
       - src/engine/execute.cpp
+      - src/sandbox/windows.cpp
+      - src/sandbox/windows_plan.hpp
+      - src/sandbox/windows_plan.cpp
+      - src/sandbox/sandbox.cpp
     evidence:
+      - kind: unit
+        ref: tests/sandbox/windows_plan_test.cpp#SANDBOX001
+      - kind: unit
+        ref: tests/files/acl_test.cpp#SANDBOX001.Rule15_WhatAllApplicationPackagesMayReadNeedsNoGrant
       - kind: acceptance
         ref: tests/acceptance/go_test.cpp#GoTest.SANDBOX001_S15_AGoJobCanReadItsToolchainsGoroot
       - kind: integration
@@ -1568,7 +1584,11 @@ requirements:
   - id: SANDBOX-002
     implementation:
       - src/sandbox/linux.cpp
+      - src/sandbox/windows.cpp
+      - src/sandbox/windows_plan.cpp
     evidence:
+      - kind: unit
+        ref: tests/sandbox/windows_plan_test.cpp#SANDBOX002
       - kind: integration
         ref: tests/engine/cpus_test.cpp#SANDBOX002
       - kind: integration
@@ -1578,6 +1598,7 @@ requirements:
       - src/sandbox/sandbox.hpp
       - src/sandbox/linux.cpp
       - src/engine/execute.cpp
+      - src/sandbox/windows.cpp
     evidence:
       - kind: integration
         ref: tests/sandbox/sandbox_test.cpp#SandboxTest.SANDBOX003
@@ -1680,7 +1701,11 @@ requirements:
       - src/dist/scheduler.hpp
       - src/dist/scheduler.cpp
       - src/cli/worker.cpp
+      - src/files/acl.hpp
+      - src/files/acl.cpp
     evidence:
+      - kind: unit
+        ref: tests/files/acl_test.cpp#SANDBOX007.S06_AnAclEntryForTheUsersGroupExposesASecret
       - kind: acceptance
         ref: tests/acceptance/machine_caps_test.cpp#MachineCapsTest.SANDBOX007
       - kind: acceptance
@@ -1796,6 +1821,7 @@ requirements:
       - src/engine/execute.cpp
       - src/dist/scheduler.cpp
       - jolt.build
+      - src/sandbox/windows.cpp
     evidence:
       - kind: security
         ref: tests/sandbox/sandbox_test.cpp#SandboxTest.SANDBOX009_S01_ASandboxTheJobStartsDetectsItsOwnViolations
