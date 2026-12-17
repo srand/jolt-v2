@@ -27,6 +27,8 @@ ci:
 jolt_join_AQEU...
 worker:
 jolt_join_AQIU...
+inspect:
+jolt_join_AQMU...
 A machine joins with jolt cluster join, which reads the join string of its role from standard input.
 ```
 
@@ -41,10 +43,14 @@ jolt cluster serve
 ```
 
 `init` on a directory that already holds a cluster refuses, and says to use
-`serve`, unless `--advertise-addr` names a new address: then it issues a
-new server certificate for that address from the same CA and keeps
-everything else, the tokens and join strings included. Machines that
-joined at the old address join again with `--force` to point at the new one.
+`serve`, unless `--advertise-addr` names a new address or `--scheduler-port`
+or `--cache-port` a new port. A new address gets a new server certificate,
+with a new key, from the same CA; a new port is written to `scheduler.conf`
+or `cache.conf`. Any combination is allowed, and an option not given keeps
+the cluster's value. Everything else is kept, the CA, the tokens, the join
+secrets and the shared cache's storage included; `init` prints the join
+strings with the new urls and serves. Machines that joined before join
+again with `--force` to point at the new address or port.
 
 Both commands are Linux only (exit code 2 elsewhere). They log what the
 scheduler and the shared cache log, each line prefixed with `scheduler:`,
@@ -67,18 +73,21 @@ systemd, run `jolt cluster serve` as a service with `KillSignal=SIGTERM`.
 | `scheduler.conf`, `cache.conf` | The servers' configuration, as `jolt scheduler` and `jolt cache serve` read it. |
 | `scheduler.tokens`, `cache.tokens` | The token stores: every enrolled token is in both, with the same id. |
 | `cache/` | The shared cache's storage. |
-| `join-secret-developer`, `join-secret-ci`, `join-secret-worker` | The secret of each role's join string. |
+| `join-secret-developer`, `join-secret-ci`, `join-secret-worker`, `join-secret-inspect` | The secret of each role's join string. A cluster made before the inspect role gets `join-secret-inspect` on its next `init` or `serve`. |
 | `advertise-addr` | The address the join strings name. |
-| `serve.secret` | While it serves: the secret `jolt cluster ls` asks with. |
 
 The directory and every key, secret and token store are readable only by
-their user. The server certificate is renewed from the CA, with the same
-key and names, when fewer than 30 days of it remain; both servers then
-reload it without a restart, and machines that joined notice nothing.
+their user. The certificates start 1 hour before they are made, so that a
+machine whose clock is a little behind accepts them. The server
+certificate is renewed from the CA, for the same names and with a new key,
+when fewer than 30 days of it remain; both servers then reload the new
+certificate and key together without a restart, and machines that joined
+notice nothing.
 
 ## Joining a machine
 
-On a developer's or a CI machine, with the join string of its role:
+On a developer's or a CI machine, or an operator's that only inspects the
+cluster, with the join string of its role:
 
 ```sh
 jolt cluster join < developer.join
@@ -120,16 +129,32 @@ jolt cluster tokens               # the enrolled tokens: id, role, machine, crea
 jolt cluster revoke t-4           # refused on both servers from the next request
 jolt cluster join-string worker   # print a role's join string again
 jolt cluster join-string worker --rotate   # a new one; the old one stops working
-jolt cluster ls                   # the servers, workers and clients of the running cluster
 ```
 
 Rotating a join string doesn't affect the machines that joined with the old
-one: their tokens stay valid. `jolt cluster ls` shows each server's
-address and state (with the shared cache's used size and limit), each
-worker's id, machine, token, platform, CPUs, running jobs and connection,
-and each client's machine, token, role and open builds. Every command takes
-`--dir`. The tokens of `jolt token` and those enrolled with `jolt cluster
-join` live side by side; `jolt cluster revoke` revokes only enrolled ones.
+one: their tokens stay valid. Each of these commands takes `--dir`. The
+tokens of `jolt token` and those enrolled with `jolt cluster join` live
+side by side; `jolt cluster revoke` revokes only enrolled ones.
+
+On a machine joined with the inspect join string:
+
+```sh
+jolt cluster ls                   # the servers, workers and clients of the running cluster
+```
+
+`jolt cluster ls` reaches the scheduler as `jolt build --remote` does: at
+the scheduler url of your `client.conf`, verified against its `ca`, with
+your token (`JOLT_TOKEN` or the token file). It shows each server's address
+and state (with the shared cache's used size and limit), each worker's id,
+machine, token, platform, CPUs, running jobs and connection, and each
+client's machine, token, role and open builds. Only an inspect token may
+list the cluster; any other is refused, naming its role. An inspect token
+may do nothing else: the scheduler refuses its builds and worker
+registrations, and the shared cache every call. It comes only from the
+inspect join string; `jolt token create` and `import` refuse `--role
+inspect`. When the scheduler can't be reached, `ls` names its url and says
+the cluster isn't running or can't be reached; a scheduler started with
+`jolt scheduler` rather than `jolt cluster serve` has no listing.
 
 The scheduler logs every enrollment with the token's id, role, machine and
 the peer's address, and every refused one with the reason, never a join string, join secret or token.
@@ -141,7 +166,7 @@ A join string is `jolt_join_` followed by unpadded base64url of:
 | Bytes | Field |
 | --- | --- |
 | 1 | format version: 1 |
-| 1 | role: 0 developer, 1 ci, 2 worker |
+| 1 | role: 0 developer, 1 ci, 2 worker, 3 inspect |
 | varint + n | the scheduler's url, `https://<host>:<port>` |
 | varint + n | the shared cache's url |
 | 32 | SHA-256 of the cluster's CA certificate (DER) |

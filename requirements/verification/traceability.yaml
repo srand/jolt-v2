@@ -1148,6 +1148,9 @@ requirements:
   # right?
   - id: SEC-001
     implementation:
+      - src/cache/service.cpp
+      - src/dist/scheduler.cpp
+      - src/dist/cluster_serve.cpp
       - src/cli/console.hpp
       - src/cli/console.cpp
       - src/sec/client.hpp
@@ -1202,6 +1205,18 @@ requirements:
         ref: tests/sec/token_test.cpp#TokenTest.SEC001_DIST008_EnrollmentCreatesOneTokenInBothStoresUnderTheNextIdNeitherHasUsed
       - kind: security
         ref: tests/sec/token_test.cpp#TokenTest.SEC001_DIST008_RevokingAnEnrolledTokenRefusesItOnBothStores
+      # The inspect role (rules 5, 6, 10): enrolled only, and allowed only
+      # the cluster's listing.
+      - kind: security
+        ref: tests/sec/token_test.cpp#TokenTest.SEC001_TokenCreateAndImportRefuseTheRoleInspect
+      - kind: security
+        ref: tests/sec/token_test.cpp#TokenTest.SEC001_DIST008_AnInspectTokenIsEnrolledInBothStores
+      - kind: security
+        ref: tests/dist/cluster_setup_test.cpp#DIST008.S24_AnInspectTokenListsTheClusterAndDoesNothingElse
+      - kind: security
+        ref: tests/dist/cluster_setup_test.cpp#DIST008.Contract_TheClusterServiceRefusesMalformedEnrollmentsAndListsOnlyForAnInspectToken
+      - kind: security
+        ref: tests/dist/scheduler_test.cpp#SchedulerDIST008.S24_AnInspectTokenMayNotSubmitBuildsOrRegisterAWorker
   - id: SANDBOX-001
     implementation:
       - src/sandbox/sandbox.hpp
@@ -4953,11 +4968,15 @@ requirements:
       - src/dist/serve.hpp
       - src/dist/serve.cpp
       - requirements/contracts/scheduler.proto
+      - requirements/contracts/cache.proto
+      - src/dist/client.hpp
+      - src/dist/client.cpp
+      - src/cache/service.cpp
     evidence:
       - kind: acceptance
         ref: tests/dist/cluster_setup_test.cpp#DIST008
       - kind: acceptance
-        ref: tests/acceptance/cluster_test.cpp#ClusterTest.DIST008_S05_S06_S14_ADeveloperBuildsOnAWorkerOfAJoinedClusterUntilItsTokenIsRevoked
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.DIST008_S05_S06_S14_S24_ADeveloperBuildsOnAWorkerOfAJoinedClusterUntilItsTokenIsRevokedAndAnInspectMachineCant
       - kind: integration
         ref: tests/sec/token_test.cpp#TokenTest.SEC001_DIST008
       - kind: integration
@@ -4966,6 +4985,11 @@ requirements:
         ref: tests/sec/join_test.cpp#JoinDIST008
       - kind: security
         ref: tests/dist/cluster_setup_test.cpp#DIST008.Security_NoOutputOrLogHoldsATokenJoinStringOrJoinSecret
+      # The inspect role (rules 2, 6, 14, 16, 17, 19; S24).
+      - kind: security
+        ref: tests/dist/cluster_setup_test.cpp#DIST008.Security_NoOutputOrLogHoldsAnInspectTokenOrJoinString
+      - kind: security
+        ref: tests/dist/cluster_setup_test.cpp#DIST008.S24_AnInspectTokenListsTheClusterAndDoesNothingElse
       - kind: security
         ref: tests/dist/cluster_setup_test.cpp#DIST008.S09_AServerWhoseCADoesntMatchTheJoinStringIsRefused
       - kind: security
@@ -4975,4 +4999,4 @@ requirements:
       - kind: contract
         ref: tests/dist/contract_test.cpp#ContractDIST008
       - kind: contract
-        ref: tests/dist/cluster_setup_test.cpp#DIST008.Contract_TheClusterServiceRefusesMalformedEnrollmentsAndListsOnlyWithTheServeSecret
+        ref: tests/dist/cluster_setup_test.cpp#DIST008.Contract_TheClusterServiceRefusesMalformedEnrollmentsAndListsOnlyForAnInspectToken

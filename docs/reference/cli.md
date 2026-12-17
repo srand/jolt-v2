@@ -618,6 +618,9 @@ and last use, never the token; `revoke` takes effect on the server's next
 request, without a restart. Developer tokens may read the shared cache; ci
 and worker tokens may also write to it. On the scheduler, developer and ci
 tokens may submit builds and only worker tokens may register workers.
+Inspect tokens may only list the cluster with `jolt cluster ls`; they come
+only from the inspect join string of `jolt cluster init`, and `create` and
+`import` refuse `--role inspect`.
 
 ## jolt cluster
 
@@ -625,10 +628,10 @@ tokens may submit builds and only worker tokens may register workers.
 jolt cluster init [--dir <dir>] [--advertise-addr <addr>] [--scheduler-port <port>] [--cache-port <port>]
 jolt cluster serve [--dir <dir>]
 jolt cluster join [--name <machine>] [--config <worker.conf>] [--force] < join-string
-jolt cluster join-string developer|ci|worker [--rotate] [--dir <dir>]
+jolt cluster join-string developer|ci|worker|inspect [--rotate] [--dir <dir>]
 jolt cluster tokens [--dir <dir>]
 jolt cluster revoke <id> [--dir <dir>]
-jolt cluster ls [--dir <dir>]
+jolt cluster ls
 ```
 
 Sets up a build cluster (see [Setting up a cluster](../cluster.md)). `init`
@@ -640,8 +643,10 @@ serves as `serve` does. Without `--advertise-addr` it advertises the
 machine's one address that isn't loopback or link-local, and exits with 2
 naming them when there are none or several. On a directory that already
 holds a cluster it exits with 1, saying to use `serve`, unless
-`--advertise-addr` is a new address: then it reissues the server
-certificate for it and keeps the rest. `serve` runs the scheduler (port
+`--advertise-addr` is a new address or `--scheduler-port` or `--cache-port`
+a new port: a new address reissues the server certificate, with a new key,
+a new port is written to `scheduler.conf` or `cache.conf`, options not
+given keep the cluster's values, and the rest is kept. `serve` runs the scheduler (port
 9091) and the shared cache (port 9090) of the cluster in `--dir` in one
 process, with log lines prefixed `scheduler:`, `cache:` or `cluster:`, and
 a `ready at` line once both listen; it renews the server certificate when
@@ -653,7 +658,7 @@ only (exit code 2 elsewhere).
 given as an argument is a usage error, exit code 2, and isn't repeated),
 checks that the scheduler's certificate chain ends at the CA the join string
 pins and is for its host, enrolls the machine, and writes its token file,
-`ca.pem` and `client.conf` (developer and ci), or `worker.conf` with `ca.pem`
+`ca.pem` and `client.conf` (developer, ci and inspect), or `worker.conf` with `ca.pem`
 and `token` beside it (worker; `--config`, default `/etc/jolt/worker.conf`)
 and then runs the worker. It refuses, before connecting, to replace a token
 file, a `client.conf` naming a cache or a scheduler, or a `worker.conf`,
@@ -662,11 +667,16 @@ unless `--force` is given.
 `join-string` prints a role's join string; `--rotate` replaces its secret
 first, so that the old string stops working (tokens already enrolled stay
 valid). `tokens` lists the enrolled tokens with their id, role, machine,
-creation and last use; `revoke` revokes one on both servers. `ls` asks the
-running cluster for its servers, workers and clients.
+creation and last use; `revoke` revokes one on both servers. `ls`, on a
+machine joined with the inspect join string, asks the scheduler of
+`client.conf`, verified against its `ca`, with your token (`JOLT_TOKEN` or
+the token file), for the cluster's servers, workers and clients; any token
+but an inspect one is refused, naming its role. It exits with 1 when the
+scheduler can't be reached, naming its url, or wasn't set up with `jolt
+cluster init`.
 
 A join string is `jolt_join_` and unpadded base64url of: a format version
-byte (1), a role byte (0 developer, 1 ci, 2 worker), the scheduler's and the
+byte (1), a role byte (0 developer, 1 ci, 2 worker, 3 inspect), the scheduler's and the
 shared cache's urls, each after its length as an unsigned LEB128 varint,
 the SHA-256 of the CA certificate's DER (32 bytes), and the join secret (32
 bytes).
