@@ -11,11 +11,13 @@
 #include <gopp/chan.hpp>
 #include <gopp/os.hpp>
 #include <gopp/sync.hpp>
+#include <gopp/time.hpp>
 
 #include <gtest/gtest.h>
 
 #include <chrono>
 #include <functional>
+#include <map>
 #include <memory>
 
 using namespace jolt::engine;
@@ -77,6 +79,8 @@ protected:
     std::string base, ws, cache;
     std::string printed;
     gopp::sync::Mutex printedMu;
+    // SessionOptions::cpus_given_back, for the next run, if set.
+    std::function<void(const std::string&, bool)> givenBack;
 
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
@@ -128,6 +132,7 @@ protected:
         o.requests = std::move(requests);
         o.cache_dir = cache;
         o.jobs = jobs;
+        o.cpus_given_back = givenBack;
         o.print = [this](const std::string& s) {
             std::lock_guard g(printedMu);
             printed += s;
@@ -199,6 +204,54 @@ TEST_F(KeepGoingTest, ENGINE018_S02_FailFastCancelsTheShardsThatHaventStartedAnd
         }
     }
     EXPECT_NE(line("merged.xml").find("after a failure"), std::string::npos) << text;
+}
+
+// ENGINE-003 rule 8: the failure policy applies when the failed job ends,
+// before its CPUs are given to another job (ENGINE-005). With -j 1 the
+// shard jobs wait for the one CPU; shards 0 and 1 fail, so whichever runs
+// first fails while another shard waits. When the failed job gives back
+// its CPU the build has already stopped, and, though the hook holds the
+// failed job there a while, the waiting shards are cancelled: the other
+// failing shard never runs, and no shard starts after the failure.
+TEST_F(KeepGoingTest, ENGINE003_Rule8_AFailureStopsTheBuildBeforeTheFailedJobsCpusAreGivenBack) {
+    unittests("    fail_fast = true\n    crashing  = \"0\"\n");
+    gopp::sync::Mutex mu;
+    std::map<std::string, bool> stoppedAt;  // by job, whether the build had stopped when it gave back its CPUs
+    givenBack = [&](const std::string& job, bool stopped) {
+        {
+            std::lock_guard g(mu);
+            stoppedAt.emplace(job, stopped);
+        }
+        // Were the build still scheduling, a waiting shard would take the
+        // CPU and start now.
+        if (!stopped) gopp::time::Sleep(300 * gopp::time::Millisecond);
+    };
+    auto r = run({"unittests"}, {}, 1);
+    EXPECT_EQ(r.exit_code, 1) << errors(r) << shown();
+    const std::string text = shown();
+    std::size_t failed = 0, failedAt = std::string::npos;
+    for (const char* i : {"0", "1"}) {
+        const std::string l = line(std::string("shard") + i + ".xml");
+        if (l.rfind("failed ", 0) == 0) {
+            ++failed;
+            failedAt = text.find(l);
+        }
+    }
+    ASSERT_EQ(failed, 1u) << "the first failure cancels the other failing shard, which hadn't started\n" << text;
+    for (const char* i : {"0", "1", "2"}) {
+        const std::string l = line(std::string("shard") + i + ".xml");
+        if (!l.empty()) {
+            EXPECT_LE(text.find(l), failedAt) << "shard" << i << " started after the failure\n" << text;
+        }
+    }
+    std::lock_guard g(mu);
+    for (const char* i : {"0", "1"}) {
+        const std::string o = std::string("shard") + i + ".xml";
+        if (line(o).rfind("failed ", 0) != 0) continue;
+        auto it = stoppedAt.find(job(o));
+        ASSERT_NE(it, stoppedAt.end()) << job(o) << " gave back no CPUs\n" << text;
+        EXPECT_TRUE(it->second) << job(o) << " gave back its CPU before the build stopped\n" << text;
+    }
 }
 
 TEST_F(KeepGoingTest, ENGINE018_S03_WhenEveryShardSucceedsTheMergeIsAnOrdinaryCachedJob) {

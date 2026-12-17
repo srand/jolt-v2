@@ -176,6 +176,10 @@ struct SessionOptions {
     // session artifacts (ENGINE-016 rule 5), with the job's name; for
     // tests, which restart the shared cache then (rule 6).
     std::function<void(const std::string&)> before_session_download;
+    // Called when a job that executed on this machine has given back its
+    // CPUs (ENGINE-005), with its name and whether the build had stopped
+    // scheduling by then (ENGINE-003 rule 8); for tests.
+    std::function<void(const std::string& job, bool stopped)> cpus_given_back;
     // Where ENGINE-006's lines and job output go; nowhere if empty. Called
     // from the build's fibers, one call at a time.
     std::function<void(const std::string&)> print;

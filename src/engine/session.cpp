@@ -2890,6 +2890,39 @@ private:
         return std::nullopt;
     }
 
+    // The CPUs a job took on this machine (ENGINE-005), held from the end
+    // of its run (RunRequest::hold_cpus) until the build has recorded its
+    // end, then given back: a failure stops the build before another job
+    // can start on them (ENGINE-003 rule 8). Given back when it goes out
+    // of scope at the latest.
+    class HeldCpus {
+    public:
+        HeldCpus(Session& s, std::string job) : s_(s), job_(std::move(job)) {}
+        HeldCpus(const HeldCpus&) = delete;
+        HeldCpus& operator=(const HeldCpus&) = delete;
+        ~HeldCpus() { GiveBack(); }
+        // For RunRequest::hold_cpus.
+        std::function<void(CpuGrant)> Hold() {
+            return [this](CpuGrant g) {
+                grant_ = std::move(g);
+                held_ = true;
+            };
+        }
+        void GiveBack() {
+            if (!held_) return;
+            held_ = false;
+            const bool stopped = s_.build_.Stopped();
+            grant_ = CpuGrant();
+            if (s_.opts_.cpus_given_back) s_.opts_.cpus_given_back(job_, stopped);
+        }
+
+    private:
+        Session& s_;
+        std::string job_;
+        CpuGrant grant_;
+        bool held_ = false;
+    };
+
     struct ClientRun {
         bool returned = false;  // back to ready: wait for the job again
         JobError error;
@@ -2928,6 +2961,8 @@ private:
                 if (!keep.empty()) keepForAfterFailure(id, keep, out);
             };
         }
+        HeldCpus cpus(*this, req.name);
+        local.hold_cpus = cpus.Hold();
         const auto started = std::chrono::steady_clock::now();
         RunResult r = executor_->Run(local);
         cancellableDone(cancel);
@@ -2940,8 +2975,12 @@ private:
         if (r.error) {
             clusterFailed(req.name);  // ENGINE-018 rule 11
             remote_->ClientResult(job, attempt, false, ident::Digest{}, *r.error, ms, 0, false);
+            // The failure stops the build before its CPUs are given back
+            // (ENGINE-003 rule 8).
+            ctx.Fail(*r.error);
             return {false, r.error};
         }
+        cpus.GiveBack();
         // After a failure: nothing is published or uploaded, and no job
         // reads its outputs (ENGINE-018 rule 5, CACHE-INV-002).
         if (req.after_failure) {
@@ -6543,6 +6582,8 @@ private:
                         if (!keep.empty()) keepForAfterFailure(id, keep, out);
                     };
                 }
+                HeldCpus cpus(*this, req.name);
+                req.hold_cpus = cpus.Hold();
                 RunResult r = executor_->Run(req);
                 // Its command has ended, and its line was printed, if any
                 // (ENGINE-006 rule 29).
@@ -6552,7 +6593,14 @@ private:
                     jctx.Cancel();
                     return std::nullopt;
                 }
-                if (r.error) return r.error;
+                if (r.error) {
+                    // The failure stops the build before its CPUs are given
+                    // back (ENGINE-003 rule 8): no job that it cancels
+                    // starts on them.
+                    jctx.Fail(*r.error);
+                    return r.error;
+                }
+                cpus.GiveBack();
                 // After a failure: nothing is published, and no job reads
                 // its outputs (ENGINE-018 rule 5, CACHE-INV-002).
                 if (afterFailureRun) {

@@ -407,6 +407,13 @@ requirements:
         ref: tests/cache/client_test.cpp#ClientTest.CACHE002_AnInterruptStopsTheWaitingForUploads
       - kind: unit
         ref: tests/dist/scheduler_test.cpp#SchedulerENGINE003
+      # Rule 8's last sentence: a job that failed on this machine gives back
+      # its CPUs (RunRequest::hold_cpus) only once the failure has stopped
+      # the build, so no job the failure cancels starts on them; on the
+      # cluster, the scheduler frees a worker's CPUs and applies the policy
+      # in one step (SchedulerENGINE003.Rule8_*).
+      - kind: acceptance
+        ref: tests/acceptance/keep_going_test.cpp#KeepGoingTest.ENGINE003_Rule8_AFailureStopsTheBuildBeforeTheFailedJobsCpusAreGivenBack
       - kind: acceptance
         ref: tests/acceptance/build_test.cpp#BuildTest.ENGINE003_S12_ErrorBeforeTheBuildStartsExitsWith2
       - kind: acceptance

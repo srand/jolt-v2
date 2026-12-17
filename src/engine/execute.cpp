@@ -61,6 +61,17 @@ namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
 
 namespace {
 
+// Hands a job's CPUs to req.hold_cpus when its run ends, if it is set,
+// instead of giving them back: declared after the grant, so that it runs
+// first (ENGINE-003 rule 8).
+struct CpusToCaller {
+    const RunRequest& req;
+    CpuGrant& grant;
+    ~CpusToCaller() {
+        if (req.hold_cpus && !grant.Cpus().empty()) req.hold_cpus(std::move(grant));
+    }
+};
+
 // a / b as std::filesystem's operator/ writes it: b itself if it is
 // absolute (on Windows also C:/...), otherwise b after a and a separator,
 // without cleaning.
@@ -2821,6 +2832,7 @@ RunResult Executor::runReport(const RunRequest& req) {
     // ---- the merge, outside any sandbox, on the CPUs it declares (DSL-014),
     // taken before it is staged (ENGINE-005).
     CpuGrant grant = AcquireCpus(cpus_, build_cpus_.get(), job.resources.cpus, std::chrono::seconds(60), jobserver_.get());
+    CpusToCaller toCaller{req, grant};  // ENGINE-003 rule 8
     CpusCounted counted = countCpus(req, grant);  // DIST-001 rule 26
     // Cancelled while it waited for them (ENGINE-003): never staged.
     if (req.abandon && req.abandon()) {
@@ -2944,6 +2956,7 @@ RunResult Executor::runCoverageReport(const RunRequest& req, const std::string& 
     // ---- the merge and the report, outside any sandbox, on the CPUs it
     // declares (rule 18, DSL-014), taken before it is staged (ENGINE-005).
     CpuGrant grant = AcquireCpus(cpus_, build_cpus_.get(), job.resources.cpus, std::chrono::seconds(60), jobserver_.get());
+    CpusToCaller toCaller{req, grant};  // ENGINE-003 rule 8
     CpusCounted counted = countCpus(req, grant);  // DIST-001 rule 26
     if (req.abandon && req.abandon()) {
         res.cancelled = true;
@@ -3611,6 +3624,7 @@ RunResult Executor::runArchive(const RunRequest& req, const std::string& root) {
     // CPUs it declares, 1 (FILES-002 rule 7), taken before it is staged
     // (ENGINE-005).
     CpuGrant grant = AcquireCpus(cpus_, build_cpus_.get(), job.resources.cpus, std::chrono::seconds(60), jobserver_.get());
+    CpusToCaller toCaller{req, grant};  // ENGINE-003 rule 8
     CpusCounted counted = countCpus(req, grant);  // DIST-001 rule 26
     // Cancelled while it waited for them (ENGINE-003): never staged.
     if (req.abandon && req.abandon()) {
@@ -4266,6 +4280,7 @@ RunResult Executor::runOciRun(const RunRequest& req, const std::string& root) {
 
     // The CPUs it runs on, machine-wide (ENGINE-005).
     CpuGrant grant = AcquireCpus(cpus_, build_cpus_.get(), job.resources.cpus, std::chrono::seconds(60), jobserver_.get());
+    CpusToCaller toCaller{req, grant};  // ENGINE-003 rule 8
     CpusCounted counted = countCpus(req, grant);  // DIST-001 rule 26
     // Cancelled while it waited for them (ENGINE-003): never staged.
     if (req.abandon && req.abandon()) {
@@ -6637,6 +6652,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     CpuGrant grant = req.compdb ? CpuGrant()
                                 : AcquireCpus(cpus_, build_cpus_.get(), req.job ? req.job->resources.cpus : 1, std::chrono::seconds(60),
                                               jobserver_.get());
+    CpusToCaller toCaller{req, grant};  // ENGINE-003 rule 8
     CpusCounted counted = countCpus(req, grant);  // DIST-001 rule 26
     const auto cpusGranted = std::chrono::steady_clock::now();
     if (staging) staging->Resume();

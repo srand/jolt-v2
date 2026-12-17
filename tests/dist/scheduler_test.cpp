@@ -1577,6 +1577,28 @@ TEST(SchedulerENGINE003, S06_ByDefaultAFailureStopsSchedulingAndLetsRunningJobsF
     EXPECT_EQ(sim.state(b, 2), pb::JobState::SUCCEEDED);
 }
 
+// Rule 8: a worker's failed result frees the worker's CPU and stops the
+// build in one step, so the job that waited for that CPU is cancelled
+// before it can be assigned there.
+TEST(SchedulerENGINE003, Rule8_AFailedResultStopsTheBuildBeforeTheWorkersCpusAreAssignedAgain) {
+    Sim sim;
+    sim.worker("w1", {Offered{}}, "linux", 1);
+    const auto b = buildId('1');
+    sim.open(b);
+    ASSERT_TRUE(sim.submit(b, {{.id = 1}, {.id = 2}}).ok());
+    sim.tick();
+    auto first = sim.assigned("w1");
+    ASSERT_EQ(first.size(), 1u);
+    const std::uint64_t ran = sim.state(b, 1) == pb::JobState::READY ? 2 : 1;
+    const std::uint64_t waiting = ran == 1 ? 2 : 1;
+    ASSERT_EQ(sim.state(b, waiting), pb::JobState::READY);
+    sim.running("w1", b, ran);
+    sim.result("w1", b, ran, pb::JobState::FAILED, 0, "the command exited with code 1");
+    EXPECT_EQ(sim.state(b, waiting), pb::JobState::CANCELLED);
+    sim.tick();
+    EXPECT_TRUE(sim.assigned("w1").empty());
+}
+
 TEST(SchedulerENGINE003, S07_JobsCreatedAfterAFailureAreAddedAsCancelled) {
     Sim sim;
     sim.worker("w1");

@@ -289,6 +289,13 @@ struct RunRequest {
     // (lookup_only), asked between the files whose contents it hashes: it
     // is then cancelled (ENGINE-003 rule 14).
     std::function<bool()> abandon;
+    // If set, the CPUs the job took on this machine (ENGINE-005) go to it
+    // when the job's run ends, whatever its end, instead of back to the CPU
+    // limits: its caller gives them back once the build has recorded the
+    // job's end, so that a failure stops the build before another job can
+    // start on them (ENGINE-003 rule 8). Not called for a job that took
+    // none: a lookup, a hit, or one cancelled before it got them.
+    std::function<void(CpuGrant)> hold_cpus;
     // The system libraries described by a pkg-config module that its task
     // instance sees, by name, with their modules, in dependency order
     // (PKGCONFIG-002, CXX-002 rule 5), for a job of a kind that
