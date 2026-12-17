@@ -11,7 +11,7 @@
   "rules": [
     "A configuration is defined in jolt.workspace with config <name> { ... }. <name> is one or more parts joined by \".\", each starting with an ASCII letter or _ and holding only ASCII letters, digits, _ and -, for example linux-amd64-gcc. Any other name is an error naming it and the location of the config line, and no build starts.",
     "os, arch and toolchain are required attributes; a configuration that lacks one is an error naming the configuration and the attribute.",
-    "The values of os and arch must come from the fixed lists built into Jolt (DSL-013); any other value is an error naming the configuration, the attribute and the value. toolchain names a toolchain, builtin or defined in the workspace's rules (DSL-023), or a list of them, at most one of each language: one C/C++ toolchain (of kind gcc, clang or msvc), one go (GO-001), one rust (RUST-001), one zig (ZIG-001) and one python (PYTHON-001). An unknown toolchain is an error naming it and the toolchains there are; a list with two toolchains of one language, or an empty list, is an error naming the configuration.",
+    "The values of os and arch must come from the fixed lists built into Jolt (DSL-013); any other value is an error naming the configuration, the attribute and the value. toolchain names a toolchain, builtin or defined in the workspace's rules (DSL-023), or a list of them, at most one of each language: one C/C++ toolchain (of kind gcc, clang or msvc), one go (GO-001), one rust (RUST-001), one zig (ZIG-001) and one python (PYTHON-001). An unknown toolchain is an error naming it and the toolchains there are; a list with two toolchains of one language, or an empty list, is an error naming the configuration. os may also be written as the literal none, the same as os = \"none\" (DSL-033 rule 6).",
     "sysroot and root (SANDBOX-008) are standard optional attributes, and any other attribute name is allowed. A toolchain's version, drivers and providing task are set in its definition (DSL-023), not in the configuration: toolchain.version and toolchain.task are errors there (DSL-023).",
     "A configuration has an execution platform, written as an exec block that sets os and arch. It defaults to the configuration's own os and arch, and is required when os = \"none\"; a configuration with os = \"none\" and no exec block is an error.",
     "Recipes and rules read attributes as config.<name>. Reading an attribute that the configuration doesn't define is an evaluation error naming the attribute and the configuration.",
@@ -46,7 +46,8 @@
     "required": [
       "acceptance",
       "unit"
-    ]
+    ],
+    "notes": "Amended 2026-12-15 (user-approved): rule 3: os = none (DSL-033)."
   },
   "open_questions": []
 }

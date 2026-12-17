@@ -7,7 +7,7 @@
   "intent": "Teams that build with an SDK, such as a Yocto SDK, keep it in the workspace or build it with a task, and every job that needs it gets its compilers and environment, cached and shared like any artifact, on any worker with the right OS and architecture.",
   "preconditions": [],
   "rules": [
-    "A task provides a toolchain with export toolchain { kind = ...  ... }, a named artifact (DSL-009). kind is gcc, clang, msvc or python (PYTHON-001). For gcc and clang it names cc, cxx and ar, and optionally sysroot and clang_tidy, the clang-tidy that rule.cxx.tidy runs (CXX-010); for msvc it names cl, link and lib, and the include and library directories incpaths and libpaths; for python it names python, the interpreter. A missing field is an evaluation error naming the field and the task.",
+    "A task provides a toolchain with export toolchain { kind = ...  ... }, a named artifact (DSL-009). kind is gcc, clang, msvc or python (PYTHON-001). For gcc and clang it names cc, cxx and ar, and optionally sysroot and clang_tidy, the clang-tidy that rule.cxx.tidy runs (CXX-010); for msvc it names cl, link and lib, and the include and library directories incpaths and libpaths; for python it names python, the interpreter. A missing field is an evaluation error naming the field and the task. gcc and clang may also name objcopy, dsymutil and strip (CXX-015), and gcc, clang and msvc rc (CXX-017); a missing one is an error only when a task needs it.",
     "Paths in export toolchain and export env are relative to the outputs of the task's jobs (DSL-008), for example an SDK that a job unpacked from a tarball in the workspace.",
     "A configuration uses a toolchain from a task by naming a toolchain whose definition sets task = <task> (DSL-023). Its toolchain attribute must equal the export's kind; a different kind, or a task without export toolchain, is an evaluation error naming the configuration and the task.",
     "The toolchain task is built for the execution platform of the jobs that use it, as with @exec (DSL-007). Every cxx.compile, cxx.archive and cxx.link job in the configuration depends on its toolchain artifact, and waits only for that artifact, not for the rest of the toolchain task (DSL-009).",
@@ -18,7 +18,7 @@
     "For a variable exported with +=, the entries are joined with the OS's path list separator and placed before the variable's other value. Entries of earlier dependencies, in dependency order, come first, and all exported PATH entries come before the PATH that the sandbox sets (SANDBOX-001).",
     "Two dependencies that set the same variable with = to different values are an evaluation error naming the variable and both tasks. Exporting a variable that the sandbox sets itself (HOME, USERPROFILE, TMPDIR, TEMP, TMP, LANG, TZ, USER, LOGNAME, SystemRoot or NUMBER_OF_PROCESSORS), or setting PATH with =, is an evaluation error naming the variable and the location.",
     "Exported environment variables are part of the exporting task's artifact, so changing them changes the fingerprints of the jobs that get them, through their dependency fingerprints (IDENT-INV-001).",
-    "A job that uses a C/C++ toolchain from a task (gcc, clang or msvc) can run on a worker or another client (DIST-001): its job description carries the export's fields (for gcc and clang cc, cxx, ar, sysroot and clang_tidy; for msvc cl, link, lib, incpaths and libpaths) as paths in the toolchain artifact, and the machine that runs the job stages that artifact and resolves them there."
+    "A job that uses a C/C++ toolchain from a task (gcc, clang or msvc) can run on a worker or another client (DIST-001): its job description carries the export's fields (for gcc and clang cc, cxx, ar, sysroot and clang_tidy; for msvc cl, link, lib, incpaths and libpaths) as paths in the toolchain artifact, and the machine that runs the job stages that artifact and resolves them there. The job description also carries objcopy, dsymutil, strip and rc when the export names them."
   ],
   "invariants": [
     "IDENT-INV-001"
@@ -47,7 +47,8 @@
       "unit",
       "integration",
       "contract"
-    ]
+    ],
+    "notes": "Amended 2026-12-15 (user-approved): rules 1 and 12 add the fields of CXX-015 and CXX-017."
   },
   "open_questions": []
 }

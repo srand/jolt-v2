@@ -12,7 +12,7 @@
     "Blocks are indented by 2 spaces per level. A block's closing brace is on its own line, at the indentation of the line that opened it. A block that holds a single statement and was written on one line stays on one line, as name { statement }, with one space inside each brace.",
     "Consecutive assignment lines in one block, with no blank line, comment line or other statement between them, form a run. In a run, the targets are padded with spaces so that the = of every operator (= or +=) is in the same column, one space after the longest target and its operator; each line has one space after its operator. A blank line or any other line ends the run.",
     "Other statements have single spaces between their parts: use rule.cxx.library, param debug: bool = false, tool protoc = task protoc@exec, provide sources += outputs(\".pb.cc\"), for each p in protos {, case \"linux\", \"macos\" {.",
-    "In expressions, binary operators (+, ==, !=, &&, ||, in) and the ? and : of a condition have one space on each side; ! has none after it. Lists are written [a, b], calls f(a, b), member access a.b, maps, bindings and attributes { k = v } and [k = v], and quantities 12 GiB and 30 min.",
+    "In expressions, binary operators (+, ==, !=, &&, ||, in) and the ? and : of a condition have one space on each side; ! has none after it. Lists are written [a, b], calls f(a, b), member access a.b, maps, bindings and attributes { k = v } and [k = v], and quantities 12 GiB and 30 min. An optional type is written with ? directly after the type (path?), the literal none as none, and ?? with one space on each side (DSL-033).",
     "A list or map that was written with a line break after its opening bracket or brace is written with one element per line, indented one level, each followed by a comma, and the closing bracket or brace on its own line. Otherwise it is written on one line, without a trailing comma. There is no line-length limit.",
     "Comments are kept. A comment on its own line is indented like the statements around it; a comment after a statement is separated from it by one space. String literals are kept exactly as written.",
     "At most one blank line is kept between statements, none directly after an opening brace or before a closing brace, and none at the start of the file. Lines have no trailing white space, and the file ends with exactly one newline.",
@@ -45,7 +45,8 @@
     "required": [
       "acceptance",
       "unit"
-    ]
+    ],
+    "notes": "Amended 2026-12-15 (user-approved): rule 6 formats T?, none and ?? (DSL-033)."
   },
   "open_questions": []
 }

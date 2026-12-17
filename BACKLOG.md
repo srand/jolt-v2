@@ -84,3 +84,8 @@ nix-shell: 0.49 s.
   graph analysis reports only reachable vulnerabilities. Secret scanning
   (gitleaks) and SAST (semgrep) as rule.lint presets. Parked by the user
   2026-12-15.
+- **Automatic license scanning (SBOM-001).** Identify licenses from the
+  text of license and source files (SPDX license matching) for components
+  that declare none (Go modules, tasks without rule.sbom.license) and to
+  fill in licenseConcluded; the sbom artifact already holds copies of the
+  license files for a scanner. Deferred by the user 2026-12-15.

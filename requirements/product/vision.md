@@ -152,6 +152,13 @@ First release:
 31. Publishing from the build: uploads with HTTP PUT and GitHub releases,
     performed in every build that requests them (PUBLISH-001), and
     documentation sites built with MkDocs and doxygen (DOCS-001, DOCS-002).
+32. Release-ready C/C++ builds: debug information split into its own
+    artifact, precompiled headers, and Windows resources, version
+    information and manifests (CXX-015, CXX-016, CXX-017).
+33. A software bill of materials of a task and everything it is built from,
+    in CycloneDX or SPDX, cached and deterministic, with licenses from
+    package metadata or declared with pinned license files (SBOM-001).
+34. Optional values in the recipe language: T? types and none (DSL-033).
 
 ## Out of scope
 

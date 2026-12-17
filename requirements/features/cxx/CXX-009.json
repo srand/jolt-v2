@@ -12,7 +12,7 @@
   "rules": [
     "Jolt finds msvc installations by running %ProgramFiles(x86)%\\Microsoft Visual Studio\\Installer\\vswhere.exe with -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -format json -utf8, never through PATH, INCLUDE, LIB or a developer command prompt's other variables. A missing vswhere.exe means no installation.",
     "For each installation it lists, the MSVC tools are those of the version that <installationPath>\\VC\\Auxiliary\\Build\\Microsoft.VCToolsVersion.default.txt names: cl.exe, link.exe and lib.exe in VC\\Tools\\MSVC\\<version>\\bin\\Host<host>\\<target>, where <host> and <target> are x64, x86 or arm64 for the machine's and the configuration's architecture (amd64, 386, arm64; DSL-013); its include directory VC\\Tools\\MSVC\\<version>\\include and its library directory lib\\<target>.",
-    "The Windows SDK is the newest version under the Windows 10/11 Kits root that HKLM\\SOFTWARE\\Microsoft\\Windows Kits\\Installed Roots names in KitsRoot10 (the 64-bit view, then the 32-bit one) whose Include\\<version>\\um holds windows.h. Its include directories are Include\\<version>\\ucrt, um, shared, winrt and cppwinrt, those that exist; its library directories Lib\\<version>\\ucrt\\<target> and Lib\\<version>\\um\\<target>.",
+    "The Windows SDK is the newest version under the Windows 10/11 Kits root that HKLM\\SOFTWARE\\Microsoft\\Windows Kits\\Installed Roots names in KitsRoot10 (the 64-bit view, then the 32-bit one) whose Include\\<version>\\um holds windows.h. Its include directories are Include\\<version>\\ucrt, um, shared, winrt and cppwinrt, those that exist; its library directories Lib\\<version>\\ucrt\\<target> and Lib\\<version>\\um\\<target>. The SDK's bin\\<version>\\<host>\\rc.exe is the msvc toolchain's resource compiler (CXX-017).",
     "The toolchain's include and library directories are the MSVC tools' and then the SDK's, passed on the command line as CXX-004 rule 10 says; they are its default include directories for its identity (IDENT-001 rule 9).",
     "An installation's version is cl.exe's, as it reports it (for example 19.42.34436). The builtin msvc is the installation with the newest version; a toolchain definition's version (DSL-023 rule 2) picks the newest installation that matches it. A definition's cl names a cl.exe of an installation: that installation's tools and the SDK of rule 3 are used.",
     "No installation, none that matches the definition's version, an installation without the tools for the configuration's architecture, or no Windows SDK makes a build that uses the toolchain fail before any job runs, with an error naming the toolchain and what is missing (vswhere.exe, the installation, the directory or the SDK), and saying that Visual Studio's or the Build Tools' \"Desktop development with C++\" workload provides them, or that a task can provide an msvc toolchain (DSL-016).",
@@ -37,7 +37,7 @@
       "acceptance",
       "unit"
     ],
-    "notes": "Needs a Windows machine with Visual Studio or the Build Tools for the acceptance tests; the parsing of vswhere's JSON, the version file and the SDK layout is unit-tested on every OS with fake trees."
+    "notes": "Needs a Windows machine with Visual Studio or the Build Tools for the acceptance tests; the parsing of vswhere's JSON, the version file and the SDK layout is unit-tested on every OS with fake trees. Amended 2026-12-15 (user-approved): rule 3 names rc.exe (CXX-017)."
   },
   "open_questions": []
 }

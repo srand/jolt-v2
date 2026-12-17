@@ -11,8 +11,8 @@
   "rules": [
     "rule.cxx.executable declares the same params as rule.cxx.library (CXX-002), by the same short names in the family cxx (DSL-008), except shared and visibility (cxx.shared and cxx.visibility in task scope), and compiles its cxx.sources the same way.",
     "It links the objects with one cxx.link job (CXX-004) into <name>, or <name>.exe on Windows, where <name> is its cxx.name param, a string that defaults to the task's name.",
-    "The link uses, in this order: the task's objects; the archive files of deps.archive in dependency order, which is the order that resolves static libraries (DSL-009); the shared libraries of deps.shared; the cxx.libs of the task and the libs of deps.archive and deps.shared, each named once in first-seen order; and the task's cxx.ldflags. With gcc and clang on every target except macOS, the archive files, shared libraries and libs are inside one link group (CXX-004 rule 14), in that same order, so that archives that need each other resolve whatever their order; the objects stay before the group and the cxx.ldflags after it.",
-    "The executable is published as the bin artifact, together with every shared library it needs, directly or through other shared libraries, placed beside it: the files and the runtime of deps.shared (CXX-002). It is linked only with the files of deps.shared. On Linux it is linked with rpath $ORIGIN, and on macOS with @loader_path, so that it finds them. On Windows the DLLs beside the .exe are found without further settings. With msvc and debug_info = true, the link also writes <name>.pdb, which is published in bin beside the executable, as a file that isn't the program; a DLL's PDB (CXX-002) is an output of its link but isn't published.",
+    "The link uses, in this order: the task's objects; the archive files of deps.archive in dependency order, which is the order that resolves static libraries (DSL-009); the shared libraries of deps.shared; the cxx.libs of the task and the libs of deps.archive and deps.shared, each named once in first-seen order; and the task's cxx.ldflags. With gcc and clang on every target except macOS, the archive files, shared libraries and libs are inside one link group (CXX-004 rule 14), in that same order, so that archives that need each other resolve whatever their order; the objects stay before the group and the cxx.ldflags after it. The task's resource objects (CXX-017) follow its objects, and with msvc a precompiled header's object (CXX-016) follows them.",
+    "The executable is published as the bin artifact, together with every shared library it needs, directly or through other shared libraries, placed beside it: the files and the runtime of deps.shared (CXX-002). It is linked only with the files of deps.shared. On Linux it is linked with rpath $ORIGIN, and on macOS with @loader_path, so that it finds them. On Windows the DLLs beside the .exe are found without further settings. With msvc and debug_info = true, the link also writes <name>.pdb, which is published in bin beside the executable, as a file that isn't the program; a DLL's PDB (CXX-002) is an output of its link but isn't published. With cxx.split_debug the bin artifact holds the stripped executable and stripped shared libraries, their debug information going to the debug artifact, and with msvc the PDB is published there instead of in bin (CXX-015).",
     "The bin artifact's program field names the executable, so that the task can be used as a tool (DSL-008).",
     "The executable in .jolt/out/<config>/<task>/bin/ (ENGINE-004), and a copy staged in a job's sandbox, runs without any environment variable or other setting pointing to its libraries.",
     "The link job waits only for the archive and shared artifacts of its dependencies, and the compiles only for their headers artifacts (DSL-009)."
@@ -36,7 +36,8 @@
     "required": [
       "acceptance",
       "integration"
-    ]
+    ],
+    "notes": "Amended 2026-12-15 (user-approved): rules 3 and 4 refer to CXX-015, CXX-016 and CXX-017."
   },
   "open_questions": []
 }

@@ -3,7 +3,7 @@
   "title": "Write a software bill of materials of a task and its dependencies with rule.sbom, and declare licenses with rule.sbom.license",
   "type": "functional",
   "priority": "medium",
-  "status": "draft",
+  "status": "approved",
   "intent": "Release engineers and compliance teams get, from the build itself, a deterministic and cached CycloneDX or SPDX bill of materials of a program: the workspace's tasks, the downloads, repositories, Go modules, crates, npm and Python packages, images, system libraries and toolchains it is built from, each identified by a package URL and hash, with build tools marked apart, and the declared licenses with copies of the license files, so that a later scanner can work from the artifact alone.",
   "preconditions": [
     "A task uses rule.sbom (DSL-008), and the tasks of its closure may use rule.sbom.license."
@@ -61,9 +61,7 @@
       "unit",
       "integration"
     ],
-    "notes": "Tests check the documents against the CycloneDX 1.6 and SPDX 2.3 JSON schemas, and fetch from servers implemented in the test program (http, module proxy, crates, npm registry, package index, OCI registry), not from the internet. User's decisions 2026-12-15: rule.sbom of family sbom, cached and deterministic, CycloneDX 1.6 by default and SPDX 2.3 as an option; the closure with tools of the exec configuration marked build-time; downloads, git, Go, cargo, PyPI, npm, system libraries, Nix store paths, toolchains and OCI images; licenses from package metadata or rule.sbom.license with files pinned by SHA-256 and copied into the artifact, NOASSERTION otherwise; automatic license scanning to the backlog."
+    "notes": "Tests check the documents against the CycloneDX 1.6 and SPDX 2.3 JSON schemas, and fetch from servers implemented in the test program (http, module proxy, crates, npm registry, package index, OCI registry), not from the internet. User's decisions 2026-12-15: rule.sbom of family sbom, cached and deterministic, CycloneDX 1.6 by default and SPDX 2.3 as an option; the closure with tools of the exec configuration marked build-time; downloads, git, Go, cargo, PyPI, npm, system libraries, Nix store paths, toolchains and OCI images; licenses from package metadata or rule.sbom.license with files pinned by SHA-256 and copied into the artifact, NOASSERTION otherwise; automatic license scanning to the backlog. User 2026-12-15: Go modules have no license metadata; their LICENSE files are recorded with NOASSERTION (no scanning)."
   },
-  "open_questions": [
-    "Go modules carry no license metadata (go.mod has no license field; pkg.go.dev identifies licenses by scanning LICENSE files). The draft records a module's license files and declares NOASSERTION (rules 8 and 9) until license scanning (BACKLOG.md). Is that what the decision 'from package metadata where it exists (Go, ...)' meant, or should Go modules' licenses be identified now, which is scanning?"
-  ]
+  "open_questions": []
 }

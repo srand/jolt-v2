@@ -3,7 +3,7 @@
   "title": "Declare optional values with T? types and the literal none",
   "type": "functional",
   "priority": "medium",
-  "status": "draft",
+  "status": "approved",
   "intent": "A recipe or rule author declares a param or let that may hold no value, such as a precompiled header or a manifest that a task may or may not have, without inventing a sentinel like \"\" or [] for it, and a task clears a value a preset, class or configuration gave it.",
   "preconditions": [],
   "rules": [
@@ -46,7 +46,7 @@
       "unit",
       "contract"
     ],
-    "notes": "Amends, when approved: DSL-002 rule 1 (no null value becomes: none is the one value of an optional type, DSL-033), DSL-004 rules 8, 10 and 13 (none on the command line), DSL-005 (os = none), DSL-017 rule 6 (T?, none, ??), IDE-001, ENGINE-009 and contracts/inspect.schema.json ($defs.value gains null; x-requirements DSL-033). User's decisions 2026-12-15: typed optionals T? and the literal none; assigning none clears a value; ==, != and ??; T? only for params and lets, not inside collections; unquoted none on the command line; none distinct in fingerprints, null in inspect's JSON; none reserved, except that a configuration may write os = none; only the new params of CXX-016, CXX-017 and SBOM-001 use it, existing sentinel params unchanged."
+    "notes": "Amends (approved 2026-12-15): DSL-002 rule 1 (no null value becomes: none is the one value of an optional type, DSL-033), DSL-004 rules 8, 10 and 13 (none on the command line), DSL-005 (os = none), DSL-017 rule 6 (T?, none, ??), IDE-001, ENGINE-009 and contracts/inspect.schema.json ($defs.value gains null; x-requirements DSL-033). User's decisions 2026-12-15: typed optionals T? and the literal none; assigning none clears a value; ==, != and ??; T? only for params and lets, not inside collections; unquoted none on the command line; none distinct in fingerprints, null in inspect's JSON; none reserved, except that a configuration may write os = none; only the new params of CXX-016, CXX-017 and SBOM-001 use it, existing sentinel params unchanged."
   },
   "open_questions": []
 }
