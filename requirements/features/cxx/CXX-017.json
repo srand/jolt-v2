@@ -1,0 +1,50 @@
+{
+  "id": "CXX-017",
+  "title": "Compile Windows resources, version information and an application manifest into an executable or DLL",
+  "type": "functional",
+  "priority": "medium",
+  "status": "draft",
+  "intent": "A C/C++ developer gives a Windows executable or DLL its icons, dialogs, version information and application manifest from .rc files and a few params, with every toolchain that builds for Windows, rebuilt when a referenced file changes and byte-identical on every machine.",
+  "preconditions": [],
+  "rules": [
+    "rule.cxx.executable and rule.cxx.library declare, in the family cxx (DSL-008): resources (list<path>, per_file, DSL-012, default empty), resource scripts (.rc); version (string, default \"\"), the program's version; version_info (map<string, string>, default empty), the strings of its version information; and manifest (string, default \"\"), the path, relative to the task's recipe directory, of an application manifest. A task, a preset or a configuration sets them as cxx.resources, cxx.version, cxx.version_info and cxx.manifest.",
+    "A non-empty cxx.resources or cxx.manifest is an evaluation error naming the task, the param and the configuration when the configuration's os isn't windows, and naming the task and the param when the task builds a static library (cxx.shared = false), whose archive wouldn't link a resource that no code references. cxx.version and cxx.version_info are ignored, with no error, on configurations whose os isn't windows and for static libraries, so that a task sets its version once for every platform and a configuration or preset can set version_info for every task.",
+    "Each file of cxx.resources is compiled by one job of the new primitive job kind cxx.resource, with the fields source, defines, incpaths and candidates (list<path>), which writes one object named after the source's path relative to the task's directory with .o appended (gcc) or .res appended (clang and msvc): with gcc (MinGW's) by windres -O coff; with clang by llvm-rc; with msvc by rc.exe, or by llvm-rc when the msvc toolchain's rc is LLVM's (it reports itself as LLVM, as CXX-004 rule 13 tells llvm-lib). The script is preprocessed with RC_INVOKED defined, by the toolchain's own C driver with windres and llvm-rc, never by a program on PATH. A cxx.resource job is no cxx.compile: it gets no std, optimize, debug_info, warnings or flags, and no entry in jolt compdb (IDE-002).",
+    "A cxx.resource job gets, in this order, the incpaths and defines a C compile of the same task would get (CXX-002 rule 4), those of the resource's own file blocks (DSL-012) included, followed by the toolchain's own include directories, so that a script includes \"resource.h\" from the task's headers and <windows.h> or <winres.h> from the toolchain.",
+    "The files a resource script references (ICON, BITMAP, CURSOR, RCDATA, a manifest, #include) are read through cxx.candidates (CXX-002 rule 13): the job gets the cxx.candidates of its file as its candidates field, staged in its sandbox. As the resource compilers write no dependency file, the cxx.resource job counts its source, each of its candidates, and the files of its task's cxx.headers and of the headers artifacts of its dependencies, by path and by content (IDENT-001; it isn't a compile in the sense of IDENT-002 rule 1), so that changing an icon runs the job and the link again. A file that the script references and that isn't staged fails the job with the resource compiler's error (CXX-004 rule 16).",
+    "When cxx.version is set on a configuration whose os is windows, Jolt generates a resource script holding a VERSIONINFO resource and compiles it in one more cxx.resource job: FILEVERSION and PRODUCTVERSION are cxx.version's parts, with missing parts 0 (\"1.2\" is 1,2,0,0); FILEFLAGSMASK 0x3F and FILEFLAGS 0; FILEOS VOS_NT_WINDOWS32; FILETYPE VFT_APP for an executable and VFT_DLL for a DLL; one StringFileInfo block \"040904B0\" (language 0x0409, U.S. English, code page 1200, Unicode) holding the entries of cxx.version_info, sorted by key, plus FileVersion and ProductVersion with the value of cxx.version unless cxx.version_info sets them; and a VarFileInfo Translation of 0x0409, 1200. The values may hold any Unicode text and appear unchanged in the file's properties.",
+    "cxx.version must be one to four parts of decimal digits separated by \".\", each from 0 to 65535 (\"1\", \"1.2.3\", \"10.0.19041.1\"); any other value is an evaluation error naming the task, the param and the value. A key of cxx.version_info must be one of the standard string names Comments, CompanyName, FileDescription, FileVersion, InternalName, LegalCopyright, LegalTrademarks, OriginalFilename, PrivateBuild, ProductName, ProductVersion and SpecialBuild; any other key is an evaluation error naming the task and the key and listing the standard names. A task that needs another string writes its own VERSIONINFO in a resource script of cxx.resources and leaves cxx.version unset.",
+    "When cxx.manifest is set, the generated resource script of rule 6 (generated even when cxx.version isn't set) embeds the manifest file as a resource of type RT_MANIFEST (24) with ID 1 for an executable and 2 for a DLL, and the manifest file counts by content in that job's fingerprint. The program then holds exactly that manifest: the link writes and embeds no manifest of its own (with msvc /MANIFEST:NO). A manifest path that doesn't exist is an evaluation error naming the task and the path.",
+    "The objects of the cxx.resource jobs are linked into the executable or DLL by its cxx.link job, right after the task's objects (CXX-004 rule 14, CXX-003 rule 3), the resources in cxx.resources order and the generated one last. The link waits for the cxx.resource jobs, and the compiles don't. Linking two resources with the same type and ID, such as a VERSIONINFO of cxx.resources and the one of rule 6, fails the link with the linker's error naming the duplicate resource (CXX-004 rule 16).",
+    "For a machine toolchain, windres (gcc, also with the target as a prefix: x86_64-w64-mingw32-windres) and llvm-rc (clang) are found as the archiver is (IDENT-001 rule 9), and for a Nix toolchain on the PATH its driver is found on (CXX-005); for a machine msvc, rc.exe is the Windows SDK's bin\\<version>\\<host>\\rc.exe of the SDK that CXX-009 rule 3 finds. For a toolchain from a task (DSL-016) the resource compiler is the program its export toolchain names in the field rc, for every kind. The resource compiler's content hash is part of the toolchain's identity (IDENT-001 rule 9). A build in which a task needs a resource compiler and the toolchain has none fails before any job runs, with an error naming the toolchain, the program (windres, llvm-rc or rc) and the task.",
+    "The same scripts, referenced files, settings and toolchain identity give byte-identical resource objects, generated scripts and programs on any machine (CXX-001, CXX-004 rule 15): resource objects hold no time stamp and no path of the machine.",
+    "The fingerprint of each cxx.resource job covers its source and the files of rule 5, its defines and incpaths, and the toolchain's identity; that of the generated resource job covers cxx.version, cxx.version_info and the manifest's path and content (IDENT-001). Changing cxx.version runs only the generated resource job and the link again, not the compiles.",
+    "resources, version, version_info and manifest are params of rule.cxx.library and rule.cxx.executable only: they don't reach the projects that rule.cmake and rule.meson build (as CXX-013 rule 11)."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "CXX-017-S01",
+    "CXX-017-S02",
+    "CXX-017-S03",
+    "CXX-017-S04",
+    "CXX-017-S05",
+    "CXX-017-S06",
+    "CXX-017-S07",
+    "CXX-017-S08",
+    "CXX-017-S09",
+    "CXX-017-S10",
+    "CXX-017-S11"
+  ],
+  "contracts": [],
+  "decisions": [],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ],
+    "notes": "Amends, when approved: CXX-002 rule 2 (the params resources, version, version_info and manifest), CXX-003 rules 1 and 3 and CXX-004 rule 14 (resource objects linked after the task's objects; msvc /MANIFEST:NO with cxx.manifest), CXX-004 rule 1 (the primitive cxx.resource), IDENT-001 rule 9 (windres, llvm-rc and rc.exe found and identified as the archiver is), CXX-009 rule 3 (the SDK's rc.exe), DSL-016 rules 1 and 12 (the optional export toolchain field rc for gcc, clang and msvc, required only when a task needs it) and DSL-008 rule 3 (CXX-017 in the family cxx's list). DSL-023 needs no new setting: a definition's cc, cxx or cl finds windres, llvm-rc or rc as the archiver is found. Tests build for windows-amd64-gcc (go++'s MinGW GCC 16, windres) and with the msvc toolchain from a task (JOLT_TEST_XWIN, clang-cl, lld-link, llvm-lib and llvm-rc), and check with the test program, reading the PE file's resource directory, the icon, the VERSIONINFO values and the RT_MANIFEST resource, and that two workspaces give byte-identical programs; rc.exe is checked on a Windows machine with Visual Studio. User's decisions 2026-12-15: cxx.resources on executables and shared libraries, windres, llvm-rc or rc.exe; referenced files through cxx.candidates by content; an error on a configuration whose os isn't windows; cxx.version and cxx.version_info generate VERSIONINFO (language 0x0409, code page 1200); cxx.manifest embeds RT_MANIFEST 1 or 2; deterministic."
+  },
+  "open_questions": []
+}
