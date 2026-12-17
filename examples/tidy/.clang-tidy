@@ -1,3 +1,4 @@
-# The checks of every source in the workspace, unless a nearer
-# .clang-tidy says otherwise (report/.clang-tidy).
-Checks: '-*,bugprone-*,performance-*'
+# The checks of every source in the workspace: bugprone, performance and
+# the static analyzer (clang-analyzer), unless a nearer .clang-tidy says
+# otherwise (report/.clang-tidy).
+Checks: '-*,bugprone-*,performance-*,clang-analyzer-*'

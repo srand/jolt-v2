@@ -10,8 +10,12 @@ PATH, as it finds gcc. A toolchain definition can name one instead
 DSL-023), and a toolchain task can export one (`clang_tidy` in its
 `export toolchain`, DSL-016).
 
-- `.clang-tidy` turns on the bugprone and performance checks for the
-  whole workspace.
+- `.clang-tidy` turns on the bugprone and performance checks and the
+  static analyzer (`clang-analyzer-*`, which finds, for example, an
+  uninitialized variable returned) for the whole workspace. Compiler
+  warnings (`clang-diagnostic-*`) are reported only for the warnings the
+  compile flags enable: add `-Wall` to `cxx.flags` for those, as
+  rule.cxx.tidy doesn't read `cxx.warnings`.
 - `stats` is a library compiled and checked with the same settings.
 - `report` is an executable checked with `report/.clang-tidy`. That nearest
   file inherits the root's checks (`InheritParentConfig`) and adds
