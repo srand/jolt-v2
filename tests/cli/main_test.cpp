@@ -259,10 +259,10 @@ TEST(CLI, ENGINE006_TheWindowIsAboveTheTransferLinesAndTheStatusLine) {
     EXPECT_TRUE(lines[1].starts_with("↓ x")) << lines[1];
 }
 
-TEST(CLI, ENGINE006_S47_WithMuteTheRegionHasNoWindow) {
-    // The session leaves BuildStatus::window empty with --mute.
-    auto s = statusWithWindow({});
-    auto lines = jolt::cli::RegionLines(s, 40);
+TEST(CLI, ENGINE006_TheWindowIsNoLongerThanHalfTheTerminalsRows) {
+    auto s = statusWithWindow({"a: 1", "a: 2"});
+    // One row: no window line.
+    auto lines = jolt::cli::RegionLines(s, 1);
     ASSERT_EQ(lines.size(), 2u);
     EXPECT_TRUE(lines[0].starts_with("↓ x")) << lines[0];
 }

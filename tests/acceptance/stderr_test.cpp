@@ -109,18 +109,34 @@ config linux-amd64-gcc {
     }
     void TearDown() override { RemoveAll(Dir(ws)); }
 
-    // jolt build -m on the command line (the output window would show the
-    // job's output on stdout too, ENGINE-006 rule 29), stdout a terminal 80
-    // columns wide; stderr a terminal if errTerminal. The default local
-    // cache: a salt of its own makes the jobs run.
-    int cli(const std::string& request, gopp::io::Writer& out, gopp::io::Writer& err, bool errTerminal, bool mute = true) {
+    // jolt build on the command line, stdout a terminal 80 columns wide
+    // (columns; 0 if it isn't one); stderr a terminal if errTerminal. The
+    // default local cache: a salt of its own makes the jobs run.
+    int cli(const std::string& request, gopp::io::Writer& out, gopp::io::Writer& err, bool errTerminal, std::vector<std::string> flags = {},
+            std::size_t columns = 80) {
         std::string salt = std::format("stderr-{}-{}-{}", gopp::os::Getpid(), ::testing::UnitTest::GetInstance()->current_test_info()->name(),
                                        gopp::time::Now().UnixNano());
-        return jolt::cli::Main(mute ? std::vector<std::string>{"build", "-m", "--salt", salt, request} : std::vector<std::string>{"build", "--salt", salt, request}, ws, out, err, 80, false, {}, errTerminal);
+        std::vector<std::string> args{"build"};
+        args.insert(args.end(), flags.begin(), flags.end());
+        args.insert(args.end(), {"--salt", salt, request});
+        return jolt::cli::Main(std::move(args), ws, out, err, columns, false, {}, errTerminal);
     }
 };
 
 const std::string gccError = "a.c:3:1: error: expected ';'";
+
+// A line of the output window (ENGINE-006 rule 29): the job's name, then
+// its output.
+const std::string failWindow = "lib@linux-amd64-gcc job a.o: ";
+
+// Whether every occurrence of text in out follows the window prefix: it is
+// then only ever a window line, which the live region erases.
+bool onlyInTheWindow(const std::string& out, const std::string& text, const std::string& prefix) {
+    for (std::size_t at = out.find(text); at != std::string::npos; at = out.find(text, at + 1)) {
+        if (at < prefix.size() || out.compare(at - prefix.size(), prefix.size(), prefix) != 0) return false;
+    }
+    return true;
+}
 
 }  // namespace
 
@@ -129,7 +145,7 @@ TEST_F(StderrTest, ENGINE006_S34_ACommandsStderrIsPrintedInRedOnTheClientsStderr
     EXPECT_EQ(cli("lib", s.out, s.err, true), 1);
     const std::string out = s.of(false), err = s.of(true);
     EXPECT_NE(out.find("failed lib@linux-amd64-gcc job a.o ("), std::string::npos) << out;
-    EXPECT_EQ(out.find(gccError), std::string::npos) << out;
+    EXPECT_TRUE(onlyInTheWindow(out, gccError, failWindow)) << out;
     EXPECT_NE(err.find("\x1b[31m" + gccError + "\x1b[0m\n"), std::string::npos) << err;
     // Right after the job's line: the write on stderr that follows the
     // write of the line.
@@ -149,7 +165,7 @@ TEST_F(StderrTest, ENGINE006_S35_ACommandsStderrHasNoEscapeCodesWhenTheClientsSt
     EXPECT_NE(err.find(gccError + "\n"), std::string::npos) << err;
     EXPECT_EQ(err.find('\x1b'), std::string::npos) << err;
     EXPECT_NE(out.find("failed lib@linux-amd64-gcc job a.o ("), std::string::npos) << out;
-    EXPECT_EQ(out.find(gccError), std::string::npos) << out;
+    EXPECT_TRUE(onlyInTheWindow(out, gccError, failWindow)) << out;
 }
 
 TEST_F(StderrTest, ENGINE006_S36_NoColorTurnsTheRedOff) {
@@ -175,7 +191,7 @@ TEST_F(StderrTest, ENGINE006_NoColorSetToNothingKeepsTheRed) {
 TEST_F(StderrTest, ENGINE006_S38_AJobsStdoutAndStderrAreShownInTheOrderTheyArrivedWithoutTheRedInTheLogs) {
     // One terminal for stdout and stderr.
     Streams s;
-    ASSERT_EQ(cli("s", s.out, s.out, true, false), 0) << s.all();
+    ASSERT_EQ(cli("s", s.out, s.out, true), 0) << s.all();
     const std::string shown = s.all();
     const std::size_t line = shown.find("succeeded s@linux-amd64-gcc job x (");
     const std::size_t one = shown.find("one\n", line), two = shown.find("\x1b[31mtwo\x1b[0m\n", line), three = shown.find("three\n", line);
@@ -222,4 +238,29 @@ TEST_F(StderrTest, ENGINE006_S38_TheSessionGetsEachPartOnItsStreamInTheOrderThey
     EXPECT_EQ(jobs[0].second, (std::vector<OutputPart>{{"one\n", false}, {"two\n", true}, {"three\n", false}}));
     // Not printed a second time through print.
     EXPECT_EQ(printed.find("one\n"), std::string::npos) << printed;
+}
+
+TEST_F(StderrTest, ENGINE006_S47_MuteHidesASucceededJobsOutputAndTheWindowThroughTheCommandLine) {
+    const std::string window = "s@linux-amd64-gcc job x: ";
+    {
+        Streams s;
+        ASSERT_EQ(cli("s", s.out, s.out, true, {"-m"}), 0) << s.all();
+        const std::string shown = s.all();
+        const std::size_t line = shown.find("succeeded s@linux-amd64-gcc job x (");
+        ASSERT_NE(line, std::string::npos) << shown;
+        EXPECT_EQ(shown.find("one\n", line), std::string::npos) << shown;
+        EXPECT_EQ(shown.find(window), std::string::npos) << shown;
+    }
+    {
+        Streams s;
+        ASSERT_EQ(cli("s", s.out, s.out, true), 0) << s.all();
+        EXPECT_NE(s.all().find(window), std::string::npos) << s.all();
+    }
+    {
+        // Not a terminal: no window.
+        Streams s;
+        ASSERT_EQ(cli("s", s.out, s.out, false, {}, 0), 0) << s.all();
+        EXPECT_EQ(s.all().find(window), std::string::npos) << s.all();
+        EXPECT_NE(s.all().find("one\n"), std::string::npos) << s.all();
+    }
 }
