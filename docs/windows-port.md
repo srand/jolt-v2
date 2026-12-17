@@ -197,20 +197,26 @@ command, which costs time on large trees.
 
 ## Status
 
-Milestone 1, from Linux, under wine 11 (each googletest suite in a wine
-process of its own, 600 s at most), on 2026-12-13:
+Milestone 2, part A, from Linux, under wine 11 (each googletest suite in
+a wine process of its own, 600 s at most), on 2026-12-13, against
+milestone 1's run the same day:
 
-| | tests |
-| --- | --- |
-| run | 3223 (292 suites, none crashed or timed out) |
-| passed | 1824 |
-| skipped | 984: 735 need the sandbox, 117 the shared cache's server, 15 Linux's facilities, 117 a program the tests don't find under wine (g++, go, rustc, zig, newuidmap, ...) |
-| failed | 415 |
+| | milestone 2 A | milestone 1 |
+| --- | --- | --- |
+| run | 3239 (294 suites, none crashed or timed out) | 3223 (292 suites) |
+| passed | 1901 | 1824 |
+| skipped | 997 | 984: 735 need the sandbox, 117 the shared cache's server, 15 Linux's facilities, 117 a program the tests don't find under wine (g++, go, rustc, zig, newuidmap, ...) |
+| failed | 341 | 415 |
+
+No test that passed fails: 66 failures pass now (the local cache's
+staging, among them), 8 failures and 2 passes skip (the mode-bit tests of
+secrets and the token file, and those that need an owner-only ACL, which
+wine doesn't keep), and the new tests pass or skip.
 
 go++'s tests of x/sys/windows (`GoXSysWindows.*` in gopp.tests.windows):
 4 of 4 pass under wine.
 
-What fails is milestone 3's (and, for staging, milestone 2's):
+What fails is milestone 3's:
 
 - Paths: Jolt uses `filepath`, whose separator is `\` on Windows, for
   paths that are `/`-separated by definition: the paths of recipes and
@@ -221,10 +227,8 @@ What fails is milestone 3's (and, for staging, milestone 2's):
 - Tests that write workspaces for the configuration `linux-amd64-gcc`,
   whose toolchain (g++) Windows doesn't have; tests that need host
   programs that are Linux programs here (git, cmake, ninja through wine).
-- Staging a job's inputs fails with "Broken pipe" before the sandbox's
-  error: staging on Windows is milestone 2's (per-job copies, ADR-0020).
-- Unix permissions: the secrets' and the token file's mode checks
-  (SANDBOX-007, SEC-001 rule 10), the executable bit (IDENT-001 says no
+- Unix permissions: tests that expect a directory's or a file's mode
+  bits (0700, 0644, 0755): the executable bit (IDENT-001 says no
   file is executable on Windows; tests expect Linux's), read-only files.
 - Hangs under wine, go++'s to look into: once in two runs the test
   program didn't exit after `ContractDIST004`'s tests had all passed; the scheduler's
