@@ -57,6 +57,11 @@ struct ToolchainSpec {
     // The archiver that knows its LTO objects, gcc-ar or llvm-ar, beside
     // its driver, among programs if it is there (CXX-013 rule 3).
     std::string lto_ar = {};
+    // The programs that split a program's debug information (CXX-015):
+    // objcopy for gcc, llvm-objcopy for clang, and on macOS clang's
+    // dsymutil and strip, found as the archiver is; among programs if
+    // they are there.
+    std::string objcopy = {}, dsymutil = {}, strip = {};
     // Its C driver's default include directories (-x c), in its search
     // order, which jolt compdb names for a C compile; include_dirs are the
     // C++ driver's (IDE-002 rule 7). The identity covers include_dirs.

@@ -84,6 +84,11 @@ struct TaskToolchain {
     // names it (CXX-010, DSL-016 rule 1); no part of the toolchain's
     // identity.
     std::optional<dsl::Value> clang_tidy = {};
+    // gcc and clang: the objcopy, dsymutil and strip that split a
+    // program's debug information, if the export names them (CXX-015,
+    // DSL-016 rule 1). A job that splits names them in its command, as
+    // paths of the toolchain's artifact.
+    std::optional<dsl::Value> objcopy = {}, dsymutil = {}, strip = {};
     // gcc and clang: the directories of the shared libraries that programs
     // built with it need at run time, if the export names them (DSL-034
     // rule 6); part of the toolchain's identity.
@@ -649,6 +654,13 @@ public:
     // c (the job says why), or with --remote, where the scheduler chooses
     // its identity among the workers' (rule 12).
     std::optional<std::string> ClangTidyError(const dsl::Config& c);
+    // Why a task whose links split their programs' debug information can't
+    // build with the C/C++ toolchain of configuration c, a machine
+    // toolchain: it has no program, among programs (objcopy, dsymutil or
+    // strip, as cxx::SplitDebugPrograms names them), that it needs (CXX-015
+    // rule 9); nothing if it has them, if this machine has no toolchain for
+    // c (the job says why), or with --remote, where the worker checks.
+    std::optional<std::string> SplitDebugError(const dsl::Config& c, const std::vector<std::string>& programs);
     // The most CPUs its jobs that execute commands may take together: the
     // machine's CPU limit, and the build's -j if it is smaller (ENGINE-005).
     int CpuLimit() const;

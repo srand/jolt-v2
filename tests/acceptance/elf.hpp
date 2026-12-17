@@ -113,4 +113,42 @@ inline std::string DebugSections(std::string_view f) {
     return out;
 }
 
+// The names of the sections of an ELF file (CXX-015).
+inline std::vector<std::string> SectionNames(std::string_view f) {
+    std::vector<std::string> out;
+    for (const auto& s : elfdetail::sections(f)) out.push_back(s.name);
+    return out;
+}
+
+// Whether an ELF file has a section of this name with contents
+// (SHT_NOBITS, 8, has none: --only-keep-debug leaves the other sections
+// so).
+inline bool HasSection(std::string_view f, std::string_view name) {
+    for (const auto& s : elfdetail::sections(f)) {
+        if (s.name == name && s.type != 8 && s.size > 0) return true;
+    }
+    return false;
+}
+
+// The file name a .gnu_debuglink section names; empty if there is none.
+inline std::string DebugLink(std::string_view f) {
+    for (const auto& s : elfdetail::sections(f)) {
+        if (s.name != ".gnu_debuglink" || s.offset + s.size > f.size()) continue;
+        std::string_view d = f.substr(s.offset, s.size);
+        return std::string(d.data(), strnlen(d.data(), d.size()));
+    }
+    return {};
+}
+
+// How the section of this name is compressed: 0 not, else its Elf64_Chdr's
+// ch_type (1 zlib, 2 zstd); -1 if there is no such section.
+inline int SectionCompression(std::string_view f, std::string_view name) {
+    for (const auto& s : elfdetail::sections(f)) {
+        if (s.name != name) continue;
+        if (!(s.flags & 0x800)) return 0;  // SHF_COMPRESSED
+        return static_cast<int>(elfdetail::le(f, s.offset, 4));
+    }
+    return -1;
+}
+
 }  // namespace jolt::testing

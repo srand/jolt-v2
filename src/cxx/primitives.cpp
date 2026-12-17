@@ -188,6 +188,10 @@ const std::vector<FieldDecl> linkFields = {
     // Link-time optimization and hardening (CXX-013 rules 2 to 5).
     field("lto", boolean()),
     field("hardening", boolean()),
+    // Splits the debug information into the debug artifact, compressed
+    // (CXX-015).
+    field("split_debug", boolean()),
+    field("compress_debug", boolean()),
 };
 
 // cxx.tidy (CXX-010): what a compile of its source gets from CXX-004 for
@@ -787,6 +791,46 @@ std::variant<Command, std::string> archive(const FieldValues& f, const Context& 
     return c;
 }
 
+// Whether a link splits its program's debug information (CXX-015 rules 1
+// to 3): split_debug with debug_info.
+bool splits(const FieldValues& f) { return getBool(f, "split_debug") && getBool(f, "debug_info"); }
+
+// The steps after a gcc or clang link that split the program it wrote,
+// out (CXX-015 rules 4 to 6, 8): on ELF and PE Jolt's helper, which runs
+// the toolchain's objcopy, into <out>.debug and on ELF its copy below
+// .build-id/; on macOS dsymutil into <out>.dSYM, then strip -S.
+void splitDebug(Command& c, const FieldValues& f, const std::string& out, const Context& ctx) {
+    c.steps.emplace_back("link", c.run.size());
+    if (ctx.target_os == "macos") {
+        const std::string dsym = out + ".dSYM";
+        c.outputs.push_back(dsym + "/");
+        std::size_t before = c.run.size();
+        c.run.push_back(withPlaceholder("", DsymutilPlaceholder));
+        c.run.push_back(withPlaceholder("", "out", "/" + out));
+        c.run.push_back(text("-o"));
+        c.run.push_back(withPlaceholder("", "out", "/" + dsym));
+        c.steps.emplace_back("dsymutil", c.run.size() - before);
+        before = c.run.size();
+        c.run.push_back(withPlaceholder("", StripPlaceholder));
+        c.run.push_back(text("-S"));
+        c.run.push_back(withPlaceholder("", "out", "/" + out));
+        c.steps.emplace_back("strip", c.run.size() - before);
+        return;
+    }
+    const bool elf = ctx.target_os != "windows";
+    const std::string debug = out + ".debug";
+    c.outputs.push_back(debug);
+    if (elf) c.outputs.push_back(std::string(BuildIdDir) + "/");
+    const std::size_t before = c.run.size();
+    c.run.push_back(withPlaceholder("", SplitHelperPlaceholder));
+    c.run.push_back(withPlaceholder("--objcopy=", ObjcopyPlaceholder));
+    if (getBool(f, "compress_debug")) c.run.push_back(text("--compress"));
+    if (elf) c.run.push_back(withPlaceholder("--build-id-dir=", "out", "/" + std::string(BuildIdDir)));
+    c.run.push_back(withPlaceholder("", "out", "/" + out));
+    c.run.push_back(withPlaceholder("", "out", "/" + debug));
+    c.steps.emplace_back("split", c.run.size() - before);
+}
+
 std::variant<Command, std::string> link(const FieldValues& f, const Context& ctx) {
     Command c;
     bool shared = getString(f, "type", "executable") == "shared";
@@ -819,6 +863,10 @@ std::variant<Command, std::string> link(const FieldValues& f, const Context& ctx
     // Shared libraries beside it are found without any setting (CXX-003).
     c.run.push_back(text("-Wl,-rpath,$ORIGIN"));
     if (getBool(f, "debug_info")) c.run.push_back(text("-g"));
+    // A build ID that is a hash of the output, on ELF; object paths
+    // relative to the working directory on macOS (CXX-015 rules 4 and 6).
+    if (splits(f) && (ctx.target_os == "linux" || ctx.target_os == "none")) c.run.push_back(text("-Wl,--build-id=sha1"));
+    if (splits(f) && ctx.target_os == "macos") c.run.push_back(text("-Wl,-oso_prefix,."));
     // The coverage runtime, for its own instrumented objects or those of an
     // archive or shared library it links (COVERAGE-001 rule 2).
     if (getBool(f, "coverage")) c.run.push_back(text(ctx.toolchain == "clang" ? "-fprofile-instr-generate" : "--coverage"));
@@ -860,6 +908,7 @@ std::variant<Command, std::string> link(const FieldValues& f, const Context& ctx
     for (const auto& p : getList(f, "runtime")) c.inputs.push_back(p);
     for (const auto& a : optionLinkFlags(f, ctx)) c.run.push_back(text(a));  // CXX-013
     for (const auto& l : getList(f, "ldflags")) c.run.push_back(l);
+    if (splits(f)) splitDebug(c, f, out, ctx);  // CXX-015
     return c;
 }
 
@@ -1226,6 +1275,12 @@ std::optional<LibsAt> LinkLibsAt(std::span<const Value> run, std::size_t nldflag
     const std::size_t at = run.size() - nldflags;
     if (at > 0 && isText(run[at - 1], EndGroup)) return LibsAt{at - 1, true};
     return LibsAt{at, false};
+}
+
+std::vector<std::string> SplitDebugPrograms(const std::string& toolchain, const std::string& target_os, const FieldValues& link_fields) {
+    if (toolchain == "msvc" || !splits(link_fields)) return {};
+    if (target_os == "macos") return {"dsymutil", "strip"};
+    return {"objcopy"};
 }
 
 std::variant<Command, std::string> Translate(const std::string& kind, const FieldValues& fields, const Context& ctx) {

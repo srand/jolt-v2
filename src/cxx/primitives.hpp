@@ -338,6 +338,18 @@ bool IsTidySummaryLine(std::string_view line);
 // CXX-004 rule 13); the machine that runs the job substitutes it.
 inline constexpr const char* LtoArchiver = "toolchain.lto_ar";
 
+// The placeholders of a link that splits its program's debug information
+// (CXX-015), which the machine that runs the job substitutes: the
+// toolchain's objcopy (llvm-objcopy for clang), and on macOS its dsymutil
+// and strip; and Jolt's helper that runs objcopy (src/cxx/splitdebug.hpp).
+// The directory of the debug artifact that holds the debug files by build
+// ID, as gdb and debuginfod look them up (rule 4).
+inline constexpr const char* ObjcopyPlaceholder = "toolchain.objcopy";
+inline constexpr const char* DsymutilPlaceholder = "toolchain.dsymutil";
+inline constexpr const char* StripPlaceholder = "toolchain.strip";
+inline constexpr const char* SplitHelperPlaceholder = "cxx.split_helper";
+inline constexpr const char* BuildIdDir = ".build-id";
+
 // The link group's arguments (CXX-004 rule 14).
 inline constexpr const char* StartGroup = "-Wl,--start-group";
 inline constexpr const char* EndGroup = "-Wl,--end-group";
@@ -359,5 +371,10 @@ struct LibsAt {
     bool grouped = false;
 };
 std::optional<LibsAt> LinkLibsAt(std::span<const dsl::Value> run, std::size_t nldflags);
+
+// The program a link that splits its debug information (CXX-015) needs of
+// the toolchain of a target os, besides its drivers: objcopy, or on macOS
+// dsymutil and strip; none for a link that doesn't split, or with msvc.
+std::vector<std::string> SplitDebugPrograms(const std::string& toolchain, const std::string& target_os, const FieldValues& link_fields);
 
 }  // namespace jolt::cxx

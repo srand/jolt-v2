@@ -660,6 +660,41 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
             }
         }
     }
+    // The programs that split a program's debug information (CXX-015,
+    // IDENT-001 rule 9): gcc's objcopy, clang's llvm-objcopy (llvm-objcopy-21
+    // for clang++-21), and for a clang that targets macOS its dsymutil and
+    // strip, found as ar is, also with the target as a prefix; among
+    // programs if they are there. A toolchain without them is an error
+    // only for a task that splits (CXX-015 rule 9).
+    {
+        auto find = [&](const std::string& prog) { return nixToolchain ? resolveProgram(prog, env) : lookUp(prog); };
+        std::vector<std::string> objcopies;
+        if (kind == "clang") {
+            std::string named = filepath::Base(cxx).str();
+            if (auto at = named.find("clang++"); at != std::string::npos) {
+                named.replace(at, 7, "llvm-objcopy");
+                if (named != "llvm-objcopy") objcopies.push_back(named);
+            }
+            objcopies.push_back("llvm-objcopy");
+        } else {
+            objcopies.push_back("objcopy");
+        }
+        for (const auto& name : objcopies) {
+            if (auto found = find(name)) {
+                spec.objcopy = *found;
+                addProgram(spec.objcopy);
+                break;
+            }
+        }
+        if (kind == "clang" && (spec.target.find("apple") != std::string::npos || spec.target.find("darwin") != std::string::npos)) {
+            for (auto [name, to] : {std::pair{"dsymutil", &spec.dsymutil}, std::pair{"strip", &spec.strip}}) {
+                if (auto found = find(name)) {
+                    *to = *found;
+                    addProgram(*to);
+                }
+            }
+        }
+    }
     // The driver may run the assembler, and collect2 the linker, by their
     // plain names, whatever -print-prog-name reports: from PATH, which for
     // a toolchain outside the store is its program and drivers' directories,
@@ -783,7 +818,9 @@ bool driverVariable(std::string_view name) {
 // Version 2 has the C include directories (c_include): a kept spec of
 // version 1 doesn't decode, and the toolchain is discovered again.
 // Version 3 has the LTO archiver (lto_ar, CXX-013).
-constexpr std::string_view specHeader = "jolt toolchain spec 3";
+// Version 4 has the programs that split debug information (objcopy,
+// dsymutil and strip, CXX-015).
+constexpr std::string_view specHeader = "jolt toolchain spec 4";
 
 std::string encodeSpec(const std::string& key, const ToolchainSpec& s, const std::optional<std::string>& stamps) {
     std::string out;
@@ -809,6 +846,9 @@ std::string encodeSpec(const std::string& key, const ToolchainSpec& s, const std
     put("target", s.target);
     put("scan_deps", s.scan_deps);
     put("lto_ar", s.lto_ar);
+    put("objcopy", s.objcopy);
+    put("dsymutil", s.dsymutil);
+    put("strip", s.strip);
     // What it is compared with before it is used: none for a toolchain
     // whose files all lie in /nix/store (IDENT-003 rules 3 and 4).
     if (stamps) put("stamps", *stamps);
@@ -847,6 +887,9 @@ std::optional<ToolchainSpec> decodeSpec(const std::string& key, std::string_view
         else if (tag == "target") s.target = v;
         else if (tag == "scan_deps") s.scan_deps = v;
         else if (tag == "lto_ar") s.lto_ar = v;
+        else if (tag == "objcopy") s.objcopy = v;
+        else if (tag == "dsymutil") s.dsymutil = v;
+        else if (tag == "strip") s.strip = v;
         else if (tag == "stamps") stamps = v;
         else return std::nullopt;
     }
@@ -870,6 +913,9 @@ bool StoreOnlyToolchainSpec(const ToolchainSpec& s) {
     if (s.sysroot && !ok(*s.sysroot)) return false;
     if (!s.scan_deps.empty() && !ok(s.scan_deps)) return false;
     if (!s.lto_ar.empty() && !ok(s.lto_ar)) return false;
+    for (const auto& p : {s.objcopy, s.dsymutil, s.strip}) {
+        if (!p.empty() && !ok(p)) return false;
+    }
     // The directories it searches: a file that appears in one outside the
     // store could change what discovery finds. They needn't exist.
     for (const auto* list : {&s.program_dirs, &s.library_dirs}) {

@@ -416,7 +416,12 @@ config linux-arm64-sdk {
   clang export may also name `clang_tidy`, the clang-tidy that
   [`rule.cxx.tidy`](../reference/builtin-rules.md#rulecxxtidy) runs
   (CXX-010); a task that uses that rule with a toolchain whose export
-  names none fails before any job runs.
+  names none fails before any job runs. Likewise `objcopy`, and for a
+  clang that targets macOS `dsymutil` and `strip`, which
+  [`cxx.split_debug`](../reference/builtin-rules.md#split-debug-information)
+  runs (CXX-015): a task that splits with a toolchain whose export names
+  none fails before any job runs, naming the toolchain, the program and
+  the task.
 - Paths are relative to the outputs of the task's jobs, here the `tree/`
   that the download unpacks.
 - The kind of the toolchain definition, here gcc, must equal the export's

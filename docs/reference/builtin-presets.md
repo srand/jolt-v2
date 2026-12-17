@@ -54,12 +54,17 @@ values, and *Go to Definition* opens its definition read-only.
 | `preset.cxx.lto` | `cxx.lto = true` |
 | `preset.cxx.hardened` | `cxx.hardening = true` |
 | `preset.cxx.profiling` | `cxx.frame_pointers = true`, `cxx.debug_info = true` |
+| `preset.cxx.split_debug` | `cxx.split_debug = true` |
 
 See [`cxx.warnings`](builtin-rules.md#rulecxxlibrary) for the strict
 warnings, [Sanitizers](builtin-rules.md#sanitizers) for what
 `cxx.sanitizers` does to compiles, links and test jobs, and
 [Link-time optimization, hardening and frame pointers](builtin-rules.md#link-time-optimization-hardening-and-frame-pointers)
-for `cxx.lto`, `cxx.hardening` and `cxx.frame_pointers`.
+for `cxx.lto`, `cxx.hardening` and `cxx.frame_pointers`, and
+[Split debug information](builtin-rules.md#split-debug-information) for
+`cxx.split_debug`, which no other preset sets: a configuration that uses
+`preset.release_debug_info` and `preset.cxx.split_debug` gives
+optimized, stripped programs with their debug information beside them.
 `preset.cxx.msan` needs clang on Linux, and every library the program
 links, the C++ standard library included, built with MemorySanitizer
 too. None of the presets across languages uses these, nor

@@ -5737,6 +5737,32 @@ requirements:
         ref: tests/cxx/build_options_test.cpp#CXX013
       - kind: acceptance
         ref: tests/acceptance/builtin_preset_test.cpp#BuiltinPresetTest.DSL032_TheBuiltinPresetsValues
+  - id: CXX-015
+    implementation:
+      - src/builtin/cxx.rules
+      - src/builtin/presets.rules
+      - src/cxx/primitives.hpp
+      - src/cxx/primitives.cpp
+      - src/cxx/splitdebug.hpp
+      - src/cxx/splitdebug.cpp
+      - cmd/jolt/main.cpp
+      - src/ident/fingerprint.hpp
+      - src/ident/fingerprint.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+      - src/engine/session.cpp
+      - docs/reference/builtin-rules.md
+      - docs/reference/builtin-presets.md
+      - docs/guide/configurations.md
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/split_debug_test.cpp#SplitDebugTest.CXX015
+      - kind: acceptance
+        ref: tests/acceptance/msvc_test.cpp#MsvcTest.CXX015_S07_WithMsvcThePdbMovesIntoTheDebugArtifact
+      - kind: unit
+        ref: tests/cxx/split_debug_test.cpp#CxxSplitDebug.CXX015
+      - kind: acceptance
+        ref: tests/acceptance/builtin_preset_test.cpp#BuiltinPresetTest.DSL032_TheBuiltinPresetsValues
   - id: DSL-034
     implementation:
       - src/engine/session.cpp

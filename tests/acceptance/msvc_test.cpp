@@ -640,3 +640,32 @@ TEST_F(MsvcTest, IDENT002_AHeaderTheCompileReadIsInItsIncludeRecord) {
     EXPECT_NE(printed.find("succeeded lib@windows-amd64-msvc cxx.compile a.cpp.obj"), std::string::npos) << printed;
     EXPECT_EQ(printed.find("succeeded lib@windows-amd64-msvc cxx.compile b.cpp.obj"), std::string::npos) << printed;
 }
+
+// CXX-015 S07, rule 7: with cxx.split_debug the PDBs of an executable and
+// of a DLL are in the debug artifact, and none is in bin.
+TEST_F(MsvcTest, CXX015_S07_WithMsvcThePdbMovesIntoTheDebugArtifact) {
+    if (auto why = noToolchain()) GTEST_SKIP() << *why;
+    workspace(ws, true);
+    WriteFile(Join(ws, "core/jolt.build"),
+              "task core {\n  use rule.cxx.library\n  cxx.sources     = [\"core.c\"]\n  cxx.headers     = [\"core.h\"]\n  cxx.shared      = true\n"
+              "  cxx.split_debug = true\n  cxx.flags       = [\"/MD\"]\n  export headers { incpaths = [\".\"] }\n}\n");
+    WriteFile(Join(ws, "core/core.h"), "int core(void);\n");
+    WriteFile(Join(ws, "core/core.c"), "#include \"core.h\"\n__declspec(dllexport) int core(void) { return 42; }\n");
+    WriteFile(Join(ws, "app/jolt.build"),
+              "task app {\n  use rule.cxx.executable\n  requires        = [core]\n  cxx.sources     = [\"main.c\"]\n  cxx.split_debug = true\n"
+              "  cxx.flags       = [\"/MD\"]\n}\n");
+    WriteFile(Join(ws, "app/main.c"), "#include \"core.h\"\nint main(void) { return core() == 42 ? 0 : 1; }\n");
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string out = Join(ws, ".jolt/out/windows-amd64-msvc/app");
+    EXPECT_TRUE(IsRegular(Join(out, "bin/app.exe")));
+    EXPECT_TRUE(IsRegular(Join(out, "bin/core.dll")));
+    EXPECT_TRUE(filesEnding(Join(out, "bin"), ".pdb").empty());
+    auto pdbs = filesEnding(Join(out, "debug"), ".pdb");
+    std::sort(pdbs.begin(), pdbs.end());
+    EXPECT_EQ(pdbs, (std::vector<std::string>{"app.pdb", "core.pdb"}));
+    // The program names its PDB by its file name only (/PDBALTPATH:%_PDB%).
+    const std::string exe = ReadFile(Join(out, "bin/app.exe"));
+    EXPECT_NE(exe.find("app.pdb"), std::string::npos);
+    EXPECT_EQ(exe.find("/app.pdb"), std::string::npos);
+}

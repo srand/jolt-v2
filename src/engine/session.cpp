@@ -4749,6 +4749,16 @@ private:
             if (auto* e = std::get_if<std::string>(&v)) return *e;
             tt.clang_tidy = std::get<dsl::Value>(v);
         }
+        // The objcopy, dsymutil and strip that split a program's debug
+        // information, if it names them (CXX-015 rule 9, DSL-016 rule 1).
+        if (!msvc) {
+            for (auto [n, to] : {std::pair{"objcopy", &tt.objcopy}, std::pair{"dsymutil", &tt.dsymutil}, std::pair{"strip", &tt.strip}}) {
+                if (!field(n)) continue;
+                auto v = output(n, false);
+                if (auto* e = std::get_if<std::string>(&v)) return *e;
+                *to = std::get<dsl::Value>(v);
+            }
+        }
         // The directories of the shared libraries that the programs built
         // with it need at run time, if it names them (DSL-034 rules 6 and 8).
         if (const dsl::Value* v = field("runtime_libpaths")) {
@@ -5876,6 +5886,7 @@ private:
             {
                 auto declared = std::make_shared<dsl::DeclaredJob>(job);
                 withCoverageTools(d, *declared, taskToolchain);  // COVERAGE-001
+                withSplitTools(d, *declared, taskToolchain);     // CXX-015
                 // A Python job's global config: the attributes its task
                 // instance reads (DSL-025, DSL-006).
                 if (dsl::RunsPython(*declared)) dsl::AddPythonConfig(*declared, configReads);
@@ -6012,6 +6023,34 @@ private:
         if (!tt || !cxx::googletest::RunsProgram(job.kind) || cov == job.fields.end() || !cov->second.b) return;
         const std::map<std::string, const std::optional<dsl::Value>*> tools = {
             {coverage::GcovPlaceholder, &tt->gcov}, {coverage::ProfdataPlaceholder, &tt->llvm_profdata}, {coverage::LlvmCovPlaceholder, &tt->llvm_cov}};
+        for (auto& a : job.run.Mut()) {
+            bool has = false;
+            for (const auto& seg : a.segments) {
+                auto it = tools.find(seg.text);
+                has |= seg.kind == dsl::Segment::Kind::placeholder && it != tools.end() && it->second->has_value();
+            }
+            if (!has) continue;
+            for (auto& seg : a.segments.Mut()) {
+                auto it = tools.find(seg.text);
+                if (seg.kind != dsl::Segment::Kind::placeholder || it == tools.end() || !it->second->has_value()) continue;
+                const dsl::Value& tool = **it->second;
+                seg = dsl::Segment{dsl::Segment::Kind::path, tool.text, tool.producer};
+                d.producers.insert(tool.producer);
+            }
+        }
+    }
+
+    // A link that splits its program's debug information with a toolchain
+    // from a task runs the objcopy, or dsymutil and strip, its export
+    // toolchain names (CXX-015 rule 9, DSL-016): the placeholders of its
+    // command become those paths of the task's outputs, which the job
+    // reads, so that a worker that runs it stages them as it stages any
+    // other (DSL-016 rule 12). One the export doesn't name stays a
+    // placeholder: the evaluation fails before it runs.
+    static void withSplitTools(Declared& d, dsl::DeclaredJob& job, const std::optional<TaskToolchain>& tt) {
+        if (!tt || job.kind != "cxx.link") return;
+        const std::map<std::string, const std::optional<dsl::Value>*> tools = {
+            {cxx::ObjcopyPlaceholder, &tt->objcopy}, {cxx::DsymutilPlaceholder, &tt->dsymutil}, {cxx::StripPlaceholder, &tt->strip}};
         for (auto& a : job.run.Mut()) {
             bool has = false;
             for (const auto& seg : a.segments) {
@@ -8892,6 +8931,37 @@ private:
                 e = executor_->ClangTidyError(cfg);
             }
             if (e) return std::format("{}:{}:{}: {}: the task \"{}\" uses rule.cxx.tidy, but {}", def.file, def.pos.line, def.pos.col, name, def.name, *e);
+        }
+        // A task whose links split their programs' debug information with
+        // a toolchain that lacks a program they need fails the evaluation,
+        // before any job runs (CXX-015 rule 9); with --remote, or in an
+        // image, the machine that runs the job checks its own.
+        if (opts_.run_jobs && !inspect_ && !list_ && executor_ && !cfg.root) {
+            const dsl::Toolchain* named = cfg.CxxToolchain();
+            const std::string os = cfg.attrs.contains("os") ? cfg.attrs.at("os").Plain() : std::string();
+            for (const auto& job : te.jobs) {
+                if (job.kind != "cxx.link" || !named) continue;
+                const auto programs = cxx::SplitDebugPrograms(named->kind, os, job.fields);
+                if (programs.empty()) continue;
+                std::optional<std::string> e;
+                if (taskToolchain) {
+                    for (const auto& p : programs) {
+                        const auto& v = p == "objcopy" ? taskToolchain->objcopy : p == "dsymutil" ? taskToolchain->dsymutil : taskToolchain->strip;
+                        if (v) continue;
+                        e = std::format("the toolchain \"{}\" of the configuration \"{}\" is the task \"{}\"'s, whose export toolchain names no {}; a "
+                                        "toolchain task exports it (export toolchain {{ {} = ... }})",
+                                        named->name, cfg.name, taskToolchain->task, p, p);
+                        break;
+                    }
+                } else {
+                    e = executor_->SplitDebugError(cfg, programs);
+                }
+                if (e) {
+                    return std::format("{}:{}:{}: {}: the task \"{}\" sets cxx.split_debug = true, which splits its debug information, but {}", def.file,
+                                       def.pos.line, def.pos.col, name, def.name, *e);
+                }
+                break;
+            }
         }
         if (opts_.run_jobs) declarePythonEnv(name, cfg, te);  // PYTHON-001
         if (opts_.run_jobs) declarePerlEnv(name, cfg, te);    // PERL-001

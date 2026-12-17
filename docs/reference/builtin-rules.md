@@ -38,6 +38,8 @@ library with one `cxx.archive` job, or a shared library with one
 | `lto` | `cxx.lto` | `bool` | `false` | | Link-time optimization of every compile, archive and link; see [Link-time optimization, hardening and frame pointers](#link-time-optimization-hardening-and-frame-pointers). `preset.cxx.lto` sets it. |
 | `hardening` | `cxx.hardening` | `bool` | `false` | | The usual security hardening: stack protector, `_FORTIFY_SOURCE`, standard library assertions, control-flow protection, and on Linux PIE and read-only relocations. `preset.cxx.hardened` sets it. |
 | `frame_pointers` | `cxx.frame_pointers` | `bool` | `false` | | Keep frame pointers, for profilers. `preset.cxx.profiling` sets it with `cxx.debug_info = true`. |
+| `split_debug` | `cxx.split_debug` | `bool` | `false` | | Strip a shared library or executable and put its debug information in the `debug` artifact; see [Split debug information](#split-debug-information). Ignored for a static library and with `cxx.debug_info = false`. `preset.cxx.split_debug` sets it. |
+| `compress_debug` | `cxx.compress_debug` | `bool` | `true` | | With `cxx.split_debug`, compress the debug sections of the debug files with zstd, where the toolchain's objcopy supports it. |
 | `shared` | `cxx.shared` | `bool` | `false` | | Build a shared library instead of a static one. |
 | `visibility` | `cxx.visibility` | `string` in `default`, `hidden` | `default` | | Which symbols a shared library exports. |
 | `ldflags` | `cxx.ldflags` | `list<string>` | `[]` | | Raw flags for the link of a shared library, passed last, after the link group. |
@@ -52,6 +54,7 @@ library with one `cxx.archive` job, or a shared library with one
 | `archive` (static) | `files`: `lib<name>.a` (`<name>.lib` with msvc); `libs`: `cxx.libs`; `lto` (`list<path>`): the archive if `cxx.lto = true`, empty otherwise | yes | `cxx.archive` |
 | `modules` (with `cxx.modules`) | `scans` (`list<path>`): the scan results of its sources, from which Jolt knows each module's BMI; `std`: `cxx.std`; `toolchain`: the configuration's toolchain | yes | `cxx.scan` |
 | `shared` (shared) | `files`: `lib<name>.so` (Linux), `lib<name>.dylib` (macOS), `<name>.dll` and `<name>.lib` (Windows); `libs`: `cxx.libs`; `runtime`: the shared libraries it needs at run time | no | `cxx.link` |
+| `debug` (shared) | `files` (`list<path>`): with `cxx.split_debug`, its debug information, and that of the `debug` artifacts of its dependencies; see [Split debug information](#split-debug-information) | no | `cxx.link` |
 
 With `cxx.coverage = true`, the `archive` and `shared` artifacts also
 record the coverage: `coverage` (`list<path>`), the instrumented library;
@@ -73,6 +76,8 @@ task: the `files` of its `archive` artifact, or with `cxx.shared = true`
 those of its `shared` artifact, a list (`lib.library[0]`), or without an
 assigned result `cxx.library`. On Windows a shared library's `library` is
 the DLL and its import library, `[<name>.dll, <name>.lib]`, in that order.
+A shared library also provides `debug`, the `files` of its `debug`
+artifact (`cxx.debug` without an assigned result).
 
 ## rule.cxx.executable
 
@@ -86,7 +91,12 @@ the same order and link group as a shared library's.
 
 | Artifact | Fields | Produced by |
 | --- | --- | --- |
-| `bin` | `program`: the executable; `files`: the shared libraries it needs, placed beside it; `sanitizers` (`list<string>`): `cxx.sanitizers`; with coverage, also `coverage`, `notes` and `sources`, its own and those of what it links | `cxx.link` |
+| `bin` | `program`: the executable; `files`: the shared libraries it needs, placed beside it, and with msvc its PDB unless `cxx.split_debug` is set; `sanitizers` (`list<string>`): `cxx.sanitizers`; with coverage, also `coverage`, `notes` and `sources`, its own and those of what it links | `cxx.link` |
+| `debug` | `files` (`list<path>`): with `cxx.split_debug`, its debug information, and that of the shared libraries beside it in `bin`; see [Split debug information](#split-debug-information) | `cxx.link` |
+
+Like a shared library, it provides `debug`, the `files` of its `debug`
+artifact, as a result for the later use lines of its task (`cxx.debug`
+without an assigned result), and also `program`, its executable.
 
 ### Sanitizers
 
@@ -182,6 +192,59 @@ config linux-amd64-gcc-hardened {
   use preset.cxx.hardened
 }
 ```
+
+### Split debug information
+
+With `cxx.split_debug = true`, the link of a shared library or executable
+writes the stripped file in place of the unsplit one, under the same name,
+in its `shared` or `bin` artifact, and its debug information in its
+`debug` artifact, which `jolt build` leaves in
+`.jolt/out/<config>/<task>/debug/`. The program runs, runs as a tool and
+runs in `rule.googletest.run` as before. A static library and a task with
+`cxx.debug_info = false` ignore it, with no error and no `debug` artifact,
+so a configuration can set it for every task:
+
+```jolt
+config release {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+  use preset.release_debug_info
+  use preset.cxx.split_debug
+}
+```
+
+| Target | The link | The `debug` artifact |
+| --- | --- | --- |
+| ELF (`os` `linux` or `none`) with gcc or clang | `-Wl,--build-id=sha1`, then objcopy `--only-keep-debug` into `<file>.debug` and `--strip-debug --add-gnu-debuglink=<file>.debug` | `<file>.debug` (`app.debug`, `libcore.so.debug`) and a copy at `.build-id/<xx>/<rest>.debug` by the build ID, as gdb's `debug-file-directory` and debuginfod look it up |
+| Windows with gcc or clang (MinGW) | the same objcopy steps, without a build ID | `<file>.debug` (`app.exe.debug`, `core.dll.debug`); the import library is unchanged |
+| macOS | `-Wl,-oso_prefix,.`, then `dsymutil` into `<file>.dSYM` and `strip -S`, which keeps the symbol table | the bundle `<file>.dSYM` |
+| msvc | unchanged: the program names its PDB by its file name (`/PDBALTPATH:%_PDB%`) | the PDB of the executable, which is no longer in `bin`, and of a DLL |
+
+objcopy is GNU objcopy for gcc and llvm-objcopy for clang, found as the
+archiver is: in the toolchain's program directories and its drivers'
+directories, also with its target as a prefix, or for a Nix toolchain on
+its driver's PATH; dsymutil and strip are the macOS toolchain's. Their
+contents are part of the toolchain's identity. A toolchain from a task
+names them in its `export toolchain` as `objcopy`, `dsymutil` and `strip`.
+A build in which a task splits with a toolchain that lacks one fails
+before any job runs, naming the toolchain, the program and the task.
+
+With `cxx.compress_debug = true`, the default, the debug sections of the
+`.debug` files are compressed with zstd when the toolchain's objcopy
+lists zstd in its `--help`, and left uncompressed otherwise; with
+`false` they are uncompressed. It changes neither the stripped file, a
+`.dSYM` bundle nor a PDB.
+
+An executable's `debug` artifact also holds the files of the `debug`
+artifacts of the shared libraries it needs, transitively, in the same
+layout, so that one directory serves a debugger for everything in `bin`;
+a dependency built without `cxx.split_debug` adds nothing. No job waits
+for a `debug` artifact. The same inputs give byte-identical stripped and
+debug files on any machine. `cxx.split_debug` and `cxx.compress_debug`
+are part of the fingerprint of the link only: turning them on relinks
+without recompiling. Like the params of the previous section, they don't
+reach `rule.cmake` or `rule.meson` projects.
 
 ## rule.cxx.tidy
 

@@ -9,6 +9,7 @@
 #include "cxx/googletest.hpp"
 #include "cxx/modules.hpp"
 #include "cxx/primitives.hpp"
+#include "cxx/splitdebug.hpp"
 #include "engine/output_filter.hpp"
 #include "golang/modules.hpp"
 #include "golang/primitives.hpp"
@@ -950,6 +951,23 @@ std::optional<std::string> Executor::ClangTidyError(const dsl::Config& c) {
     return std::nullopt;
 }
 
+std::optional<std::string> Executor::SplitDebugError(const dsl::Config& c, const std::vector<std::string>& programs) {
+    if (remoteToolchain_ || programs.empty()) return std::nullopt;
+    auto x = toolchain(c, false);
+    const auto* t = std::get_if<Toolchain>(&x);
+    if (!t) return std::nullopt;
+    const dsl::Toolchain* named = c.CxxToolchain();
+    for (const auto& p : programs) {
+        const std::string& found = p == "objcopy" ? t->spec.objcopy : p == "dsymutil" ? t->spec.dsymutil : t->spec.strip;
+        if (!found.empty()) continue;
+        const std::string prog = p == "objcopy" && t->spec.kind == "clang" ? "llvm-objcopy" : p;
+        return std::format("the toolchain \"{}\" of the configuration \"{}\" has no {} on {}: it is looked for in the toolchain's program directories "
+                           "and its drivers' directories, also with its target as a prefix",
+                           named ? named->name : t->spec.kind, c.name, prog, machineName());
+    }
+    return std::nullopt;
+}
+
 std::variant<Executor::ClangTidy, std::string> Executor::clangTidy(const dsl::Config& c, const Toolchain& t, const Root* image) {
     const dsl::Toolchain* named = c.CxxToolchain();
     const std::string name = named ? named->name : t.spec.kind;
@@ -1482,6 +1500,23 @@ std::variant<Executor::Toolchain, std::string> Executor::rootToolchain(const dsl
                     std::string dir = line;
                     while (!dir.empty() && dir.front() == ' ') dir.erase(0, 1);
                     (c ? t.spec.c_include_dirs : t.spec.include_dirs).push_back(normal(trimmed(dir)));
+                }
+            }
+        }
+        // The objcopy that splits debug information (CXX-015), on the
+        // image's PATH, also with the target as a prefix; llvm-objcopy for
+        // clang. None is an error only for a task that splits.
+        {
+            std::vector<std::string> names;
+            if (t.spec.kind == "clang") names.push_back("llvm-objcopy");
+            else {
+                if (!t.spec.target.empty()) names.push_back(t.spec.target + "-objcopy");
+                names.push_back("objcopy");
+            }
+            for (const auto& n : names) {
+                if (auto o = inRoot(r, n)) {
+                    t.spec.objcopy = *o;
+                    break;
                 }
             }
         }
@@ -8131,6 +8166,19 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         fixed.push_back(sandbox::Mount{self.str(), false, zig::HelperPath});
         exes.push_back(self.str());
     }
+    // A link that splits its program's debug information: Jolt's helper
+    // runs the toolchain's objcopy (CXX-015).
+    if (job.kind == "cxx.link" && std::any_of(job.run.begin(), job.run.end(), [](const dsl::Value& a) {
+            return a.segments.size() == 1 && a.segments[0].kind == dsl::Segment::Kind::placeholder && a.segments[0].text == cxx::SplitHelperPlaceholder;
+        })) {
+        auto [self, serr] = os::Readlink("/proc/self/exe");
+        if (serr) {
+            res.error = std::format("{}: can't find the jolt executable, which splits the debug information in the job: {}", req.name, errText(serr));
+            return res;
+        }
+        fixed.push_back(sandbox::Mount{self.str(), false, cxx::SplitHelperPath});
+        exes.push_back(self.str());
+    }
     // A test job of a coverage configuration: Jolt's coverage helper runs
     // its program, and the toolchain's coverage tools convert its data
     // (COVERAGE-001 rule 4).
@@ -8433,6 +8481,14 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                     arg += tidyExe;  // CXX-010
                 } else if (s.text == cxx::LtoArchiver && !t.spec.lto_ar.empty()) {
                     arg += t.spec.lto_ar;  // gcc-ar or llvm-ar (CXX-013)
+                } else if (s.text == cxx::ObjcopyPlaceholder && !t.spec.objcopy.empty()) {
+                    arg += t.spec.objcopy;  // CXX-015
+                } else if (s.text == cxx::DsymutilPlaceholder && !t.spec.dsymutil.empty()) {
+                    arg += t.spec.dsymutil;
+                } else if (s.text == cxx::StripPlaceholder && !t.spec.strip.empty()) {
+                    arg += t.spec.strip;
+                } else if (s.text == cxx::SplitHelperPlaceholder) {
+                    arg += cxx::SplitHelperPath;
                 } else if (s.text == "toolchain.scan_deps" && !t.spec.scan_deps.empty()) {
                     arg += t.spec.scan_deps;  // clang's scanner (CXX-006)
                 } else if (s.text == autotools::TargetPlaceholder && !t.spec.target.empty()) {
@@ -8486,6 +8542,15 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                 } else if (s.text == cxx::LtoArchiver) {
                     res.error = std::format("{}: the toolchain has no {} beside {}, which archives the objects of cxx.lto = true (CXX-013)", req.name,
                                             t.spec.kind == "clang" ? "llvm-ar" : "gcc-ar", t.spec.cxx);
+                    return false;
+                } else if (s.text == cxx::ObjcopyPlaceholder || s.text == cxx::DsymutilPlaceholder || s.text == cxx::StripPlaceholder) {
+                    // Checked before any job runs, unless the job runs
+                    // where it wasn't (CXX-015 rule 9).
+                    const std::string prog = s.text == cxx::ObjcopyPlaceholder ? (t.spec.kind == "clang" ? "llvm-objcopy" : "objcopy")
+                                             : s.text == cxx::DsymutilPlaceholder ? "dsymutil"
+                                                                                  : "strip";
+                    res.error = std::format("{}: the toolchain of the configuration \"{}\" has no {} on {}, which cxx.split_debug needs (CXX-015)", req.name,
+                                            req.config ? req.config->name : std::string(), prog, machineName());
                     return false;
                 } else if (s.text == "toolchain.scan_deps") {
                     res.error = std::format("{}: the toolchain has no clang-scan-deps beside {}, which scans for C++20 modules", req.name,
@@ -8557,7 +8622,11 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (!moduleFlags.empty() && (job.kind == "cxx.compile" || job.kind == "cxx.scan" || tidyJob)) {
         if (auto at = cxx::FlagsAt(job.kind, job.run.Get(), countOf("flags"))) moduleAt = *at;
     } else if (!moduleFlags.empty() && job.kind == "cxx.link") {
-        if (auto at = cxx::LinkLibsAt(job.run.Get(), countOf("ldflags"))) {
+        // The link's own arguments, before the steps that split its
+        // program's debug information (CXX-015).
+        std::span<const dsl::Value> linkRun = job.run.Get();
+        if (!job.steps.empty()) linkRun = linkRun.first(std::min(linkRun.size(), job.steps.front().second));
+        if (auto at = cxx::LinkLibsAt(linkRun, countOf("ldflags"))) {
             moduleAt = at->at;
             moduleGroup = !at->grouped && cxx::LinkGroups(t.spec.kind, req.config ? req.config->attrs.at("os").Plain() : std::string());
         }
@@ -8585,9 +8654,21 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         }
         return q;
     };
+    // Where each step of a command of several steps starts in its
+    // arguments, which an argument left out or standing for several moves.
+    std::vector<std::size_t> stepAt;
+    std::set<std::size_t> stepStarts;
+    {
+        std::size_t from = 0;
+        for (const auto& [name, count] : job.steps) {
+            stepStarts.insert(from);
+            from += count;
+        }
+    }
     for (std::size_t k = 0; k < job.run.size(); ++k) {
         const auto& a = job.run[k];
         if (k == moduleAt) addModuleFlags();
+        if (stepStarts.contains(k)) stepAt.push_back(spec.argv.size());
         if (auto p = tidyArg(a); p && *p == cxx::TidyHeadersPlaceholder) {
             const std::string ws = regexQuoted(normal(root));
             spec.argv.push_back("--header-filter=^" + ws + "/");
@@ -9003,10 +9084,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (job.steps.empty()) {
         commands.push_back(spec.argv);
     } else {
-        std::size_t from = 0;
-        for (const auto& [name, count] : job.steps) {
-            commands.emplace_back(spec.argv.begin() + static_cast<std::ptrdiff_t>(from), spec.argv.begin() + static_cast<std::ptrdiff_t>(from + count));
-            from += count;
+        for (std::size_t k = 0; k < stepAt.size(); ++k) {
+            const std::size_t from = stepAt[k], to = k + 1 < stepAt.size() ? stepAt[k + 1] : spec.argv.size();
+            commands.emplace_back(spec.argv.begin() + static_cast<std::ptrdiff_t>(from), spec.argv.begin() + static_cast<std::ptrdiff_t>(to));
         }
     }
     sandbox::Result r;

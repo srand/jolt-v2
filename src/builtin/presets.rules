@@ -79,6 +79,12 @@ preset cxx.profiling {
   cxx.debug_info     = true
 }
 
+# C/C++ programs and shared libraries stripped, with their debug
+# information in the debug artifact (CXX-015).
+preset cxx.split_debug {
+  cxx.split_debug = true
+}
+
 # Rust with cargo's release profile.
 preset rust.release {
   rust.profile = "release"

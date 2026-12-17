@@ -316,6 +316,8 @@ TEST_F(BuiltinPresetTest, DSL032_TheBuiltinPresetsValues) {
     EXPECT_EQ(values("cxx.lto"), "cxx.lto = true\n");
     EXPECT_EQ(values("cxx.hardened"), "cxx.hardening = true\n");
     EXPECT_EQ(values("cxx.profiling"), "cxx.frame_pointers = true\ncxx.debug_info = true\n");
+    // And CXX-015's; preset.release_debug_info doesn't use it (CXX-015 rule 15).
+    EXPECT_EQ(values("cxx.split_debug"), "cxx.split_debug = true\n");
     EXPECT_EQ(values("go.race"), "go.race = true\n");
     EXPECT_EQ(values("rust.release"), "rust.profile = \"release\"\n");
     EXPECT_EQ(values("rust.debug"), "rust.profile = \"dev\"\n");
