@@ -1,0 +1,44 @@
+{
+  "id": "DOCS-002",
+  "title": "Generate API documentation with doxygen using rule.doxygen, from a Doxyfile and declared inputs, reproducibly, as html and optional xml artifacts",
+  "type": "functional",
+  "priority": "medium",
+  "status": "draft",
+  "intent": "A C/C++ team generates its API documentation with doxygen as a cached job of the build, from the Doxyfile it already has, with every file doxygen reads declared, warnings optionally failing the build, and no timestamps, so that the same sources give the same pages on every machine.",
+  "preconditions": [],
+  "rules": [
+    "rule.doxygen is a builtin rule shipped with Jolt, in the family doxygen (DSL-008). It declares its params by their short names, so that a task sets each one in task scope as doxygen.<name> or in a use rule.doxygen { ... } block: doxyfile (path, default \"Doxyfile\"); inputs (list<path>, no default), the files doxygen documents; data (list<path>, default []), other files it reads, such as the files of IMAGE_PATH, EXAMPLE_PATH, LAYOUT_FILE, HTML_HEADER, HTML_FOOTER, HTML_EXTRA_STYLESHEET and @INCLUDE; overrides (map<string, string>, default {}), Doxyfile tags by name with their values, such as { PROJECT_NUMBER = \"1.2\" }; warnings_as_errors (bool, default false); and xml (bool, default false). doxyfile, inputs and data accept workspace files, files of direct dependencies' artifacts and files jobs of the same task produce, read as results of earlier use lines (DSL-008 rule 36), such as a Doxyfile that a job configures or headers that a job generates.",
+    "A task that uses rule.doxygen has one job of the primitive job kind doxygen. Its inputs are doxyfile and the files of inputs and data, as declared inputs (SANDBOX-001): nothing else of the workspace is readable, so that a file the Doxyfile names that the task doesn't declare fails the job with the sandbox's error naming the path.",
+    "The job runs doxygen, the builtin host program doxygen (DSL-015), in its sandbox, without network, in doxyfile's directory, on a configuration that is the Doxyfile followed by overrides and then by the tags Jolt sets, which take precedence: INPUT, the files of inputs; RECURSIVE = NO, so that the Doxyfile's INPUT, FILE_PATTERNS and RECURSIVE don't decide what is documented; OUTPUT_DIRECTORY, the job's output directory; GENERATE_HTML = YES and HTML_OUTPUT = html; GENERATE_XML, YES with xml = true and NO otherwise, and XML_OUTPUT = xml; GENERATE_LATEX, GENERATE_RTF, GENERATE_MAN and GENERATE_DOCBOOK = NO; WARN_LOGFILE empty, so that warnings go to the job's output; WARN_AS_ERROR, FAIL_ON_WARNINGS with warnings_as_errors = true and NO otherwise; FULL_PATH_NAMES = YES with STRIP_FROM_PATH, the root of the task's workspace as the job sees it (CXX-001 rule 2), so that pages name files by their path relative to it; NUM_PROC_THREADS = 1; and the timestamp tag that doxygen's version knows, TIMESTAMP = NO for doxygen 1.9.8 and later, HTML_TIMESTAMP = NO before, from the version doxygen --version reports. With a granted host program dot (use host.dot in the rule's use block, DSL-015), DOT_PATH names it and the Doxyfile's HAVE_DOT applies; without it HAVE_DOT = NO.",
+    "A key of overrides that is one of the tags Jolt sets (rule 3) is an evaluation error naming the task, the key, its location and saying that rule.doxygen sets it; so is a key that isn't an upper-case Doxyfile tag name (letters, digits and _). A value of overrides is passed as the tag's value as it is written.",
+    "With warnings_as_errors = false, doxygen's warnings follow the job's line (ENGINE-006) and the job succeeds. With warnings_as_errors = true, doxygen runs to the end, reports every warning and exits with a status other than 0 if it reported any, which fails the job; its line is followed by the warnings, and the build's error names the task instance and the number of warnings. Any other exit status other than 0 fails the job with doxygen's output.",
+    "The job runs with SOURCE_DATE_EPOCH=0, and nothing of the machine's environment reaches it (SANDBOX-001), so that with the timestamps of rule 3 turned off the pages hold no date, time, user or machine name, and the same inputs and doxygen give byte-identical html and xml on every machine and in every run.",
+    "The task exports the named artifact html (DSL-009), html { dir = html/ }, with html/index.html as its entry page, and with xml = true the named artifact xml, xml { dir = xml/ }, with xml/index.xml, published by the doxygen job; requesting the task leaves them in .jolt/out/<config>/<task>/ (ENGINE-004). The rule also provides (DSL-008) html and, with xml = true, xml, those directories, for the later use lines of the same task.",
+    "The fingerprint of the doxygen job (IDENT-001) covers its job kind, the names and contents of its inputs (rule 2), the values of its params and the identities of doxygen and of the other host programs granted to it (DSL-015 rule 8). A successful job is stored in the cache (CACHE-001), so a later build with the same inputs doesn't run doxygen; editing a documented header, the Doxyfile or an override runs it again; a failed job isn't stored; jolt build --force runs it regardless (ENGINE-007).",
+    "Each of these is an evaluation error naming the task and its location: inputs not set (DSL-004) or empty; a doxyfile that doesn't exist, naming it. doxygen and dot are builtin host programs without dirs: the workspace's definition host <name> is used if it has one, and a workspace may define one without the error of DSL-015 rule 2, as for protoc (PROTO-001).",
+    "doxygen is a primitive job kind (DSL-008) needing 1 CPU by default; a task can change its resources with resources doxygen { ... } (DSL-014). It runs on workers in a distributed build like other jobs (DIST-001), with the worker's doxygen (DSL-015 rule 5)."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "DOCS-002-S01",
+    "DOCS-002-S02",
+    "DOCS-002-S03",
+    "DOCS-002-S04",
+    "DOCS-002-S05",
+    "DOCS-002-S06",
+    "DOCS-002-S07",
+    "DOCS-002-S08"
+  ],
+  "contracts": [],
+  "decisions": [],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ],
+    "notes": "Needs DSL-008 rule 3 (family doxygen). The acceptance tests run doxygen (and dot for the graph test), which shell.nix must provide and jolt.verify must grant with use host.doxygen and use host.dot. WARN_AS_ERROR = FAIL_ON_WARNINGS needs doxygen 1.9.0 or later; an older doxygen fails the job with doxygen's own error about the value. User's decisions 2026-12-15: doxygen as a granted host program on a Doxyfile param, overrides, warnings_as_errors as WARN_AS_ERROR, html and optional xml artifacts, no timestamps."
+  },
+  "open_questions": []
+}

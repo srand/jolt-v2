@@ -1,0 +1,56 @@
+{
+  "id": "PUBLISH-001",
+  "title": "Upload a build's files with rule.http.put and publish a GitHub release with rule.github.release, in every build that requests them",
+  "type": "functional",
+  "priority": "medium",
+  "status": "draft",
+  "intent": "Release engineers and CI pipelines publish what a build produced, to a file server or as a GitHub release with its assets, from the same recipe that builds it, with a secret of the machine that never reaches a fingerprint, a log or the recipe, and without the upload ever being skipped by a cache hit.",
+  "preconditions": [
+    "A task has use rule.http.put or use rule.github.release (DSL-008) and names files that its dependencies' artifacts hold or that its earlier use lines produce."
+  ],
+  "rules": [
+    "rule.http.put is a builtin rule shipped with Jolt, in the family http (DSL-008, DOWNLOAD-001), and rule.github.release one in the new family github. Each declares its params by their short names, so that a task sets each one in task scope as http.<name> or github.<name>, or in its use block. Their path params accept files of direct dependencies' artifacts, files jobs of the same task produce, read as results of earlier use lines, and workspace files (DSL-008 rule 36); a job of these rules waits for the jobs that produce its files.",
+    "Jobs of the primitive job kinds http.put and github.release are performed by Jolt itself, over HTTPS (or HTTP for http.put), with no command, in no sandbox, and no job gets network access (SANDBOX-001); each reaches only its URLs, through the proxy of HTTPS_PROXY, HTTP_PROXY and NO_PROXY of the client or worker process, as DOWNLOAD-001 rule 18 says. Like an oci.push job (DOCKER-003 rule 4), such a job is never looked up in a cache and never publishes an artifact: it runs in every build that needs it, after the jobs that produce its files, even when those were found in the cache (ENGINE-004), and nothing a build reads depends on it. It doesn't count toward the CPU limit (ENGINE-005). It runs on the client or on a worker like other jobs (DIST-001), unless the task is local (DIST-006).",
+    "rule.http.put declares files (list<path>, no default), the files to upload; url (string, no default), an absolute http:// or https:// URL: a url that ends with / is the directory to upload to, and each file is sent to url followed by its file name, percent-encoded; any other url is the target of the one file of files; headers (map<string, string>, default {}), request headers by name; secret (string, default \"\"), the name of a secret (SANDBOX-007) that authenticates the requests; auth (string in [\"bearer\", \"basic\", \"token\"], default \"bearer\"), how the secret is sent; username (string, default \"\"), the user name for auth = \"basic\"; status (list<int>, default [200, 201, 204]), the status codes that count as success; and retries (int, default 3). As rules of one family share their task-scope values (DSL-008 rule 5), a task that also uses rule.http.get sets url and headers in each use block.",
+    "rule.http.put declares one http.put job for each file of files, named in the build's output by the file's name, which sends one PUT request to the file's URL (rule 3) with the file's content as its body, Content-Length set, Content-Type: application/octet-stream unless headers names a Content-Type, and headers. A redirect isn't followed: a 3xx response is a status like any other. A final status that isn't in status fails the job with an error naming the job, the URL, the status code, for 401 and 403 the secret's name (or, without a secret, that none was sent), and at most the first 1024 bytes of the response body. A connection failure, a TLS failure, 60 s without receiving data, or a status of 429 or 5xx that isn't in status is retried up to retries times, after waiting 1, 4 and 10 s and then 10 s before each further attempt; after the last attempt the job fails with an error naming the job, the URL, the number of attempts and the last failure. Its line (ENGINE-006) names the URL and the status code, as in \"succeeded release.upload http.put app-1.0.tar.gz https://files.example/app/1.0/app-1.0.tar.gz 201 (1.2 s)\".",
+    "rule.github.release declares repo (string, no default), the repository as <owner>/<name>; tag (string, no default), the release's tag; name (string, default the tag), the release's title; notes (string, default \"\"), its description; target (string, default \"\"), the branch or commit GitHub creates the tag from when it doesn't exist, the repository's default branch when empty; draft (bool, default false); prerelease (bool, default false); assets (list<path>, default []), the files to attach; replace (bool, default false); secret (string, default \"github_token\"), the name of the secret that holds the token; and api (string, default \"https://api.github.com\"), the API's base URL, such as https://github.example.com/api/v3 for GitHub Enterprise Server.",
+    "rule.github.release declares one github.release job, named by repo and tag, which uses GitHub's REST API (Accept: application/vnd.github+json, X-GitHub-Api-Version: 2022-11-28, Authorization: Bearer with the token). It looks for the release whose tag_name is tag among the repository's releases, drafts included; if there is none, it creates one with tag, target, name, notes, draft and prerelease; an existing release is used as it is, and its name, notes, draft and prerelease aren't changed. It then attaches each file of assets, in the order of the list, under its file name, through the release's upload URL: an asset of that name that the release doesn't have is uploaded; one it has whose digest, as GitHub reports it (sha256:<hex>), equals the file's SHA-256 is kept and counts as attached, so that repeating a successful build succeeds without uploading; one whose digest differs, or that has none, is deleted and uploaded again with replace = true, and with replace = false fails the job with an error naming the asset, the release and saying to set replace = true. Assets the release has that assets doesn't name are kept. Its line names the release's html_url and the numbers of assets uploaded, replaced and kept.",
+    "A github.release job fails with an error naming the job, repo, tag, the request's URL and the status, and the secret's name when the status is 401 or 403, for a final status other than 2xx, and a 404 for the repository also says that the repository doesn't exist or the token may not read it. A request is retried, and fails after the last attempt, as rule 4 says for http.put with retries = 3; a 403 or 429 with a Retry-After header or x-ratelimit-remaining: 0 is retried after the time it gives, if that is at most 60 s, and otherwise fails the job naming the time. Assets attached before a failure stay attached; the next build continues from them as rule 6 says.",
+    "A job of these rules that names a secret has the capability caps.secret.<secret> (SANDBOX-007), without a use caps.secret line: the rule's param is the grant. The secret's value comes from the machine that runs the job, as SANDBOX-007 rule 2 says; a client that would run such a job without it fails the build before it starts, and in a distributed build the job is assigned only to workers that offer it (SANDBOX-007 rule 5). The value is sent only in the Authorization header of requests to the host of the job's URL (for github.release, the host of api and of the release's upload URL): with auth = \"bearer\" as Authorization: Bearer <value>, \"basic\" as Authorization: Basic with username and the value, \"token\" as Authorization: <value>, as DOWNLOAD-003 rule 2 sends a credential. It never appears in Jolt's output, logs, fingerprints, jolt inspect, artifacts, email reports (ENGINE-015) or any message to the scheduler or shared cache; every occurrence of it in an error or a response body that Jolt shows is replaced by **** (SANDBOX-007 rule 4). The credentials block of client.conf and worker.conf (DOWNLOAD-003) isn't used by these jobs.",
+    "Each of these is an evaluation error naming the task, the param and its location: files or url of rule.http.put not set (DSL-004), or files empty; a url that isn't an absolute http:// or https:// URL, or that has user information (DOWNLOAD-003 rule 8); a url that doesn't end with / while files has more than one file; a header named Authorization, Proxy-Authorization or Cookie, in any letter case, naming the header and not its value (DOWNLOAD-001 rule 5); a secret that isn't an identifier in lower case (SANDBOX-007 rule 1); auth = \"basic\" with an empty username or an empty secret; a status outside 100 to 599; retries outside 0 to 10; a repo that isn't <owner>/<name>; an empty tag; an api that isn't an absolute https:// URL; two files of files, or of assets, with the same file name, naming both.",
+    "The fingerprint of an http.put or github.release job, which only identifies it in the build's output, jolt inspect (ENGINE-009) and the scheduler (DIST-001), covers its job kind, its params, except the secret's value, which no fingerprint holds (IDENT-INV-001), and the fingerprints of the jobs that produce its files."
+  ],
+  "invariants": [
+    "IDENT-INV-001",
+    "CACHE-INV-002"
+  ],
+  "scenarios": [
+    "PUBLISH-001-S01",
+    "PUBLISH-001-S02",
+    "PUBLISH-001-S03",
+    "PUBLISH-001-S04",
+    "PUBLISH-001-S05",
+    "PUBLISH-001-S06",
+    "PUBLISH-001-S07",
+    "PUBLISH-001-S08",
+    "PUBLISH-001-S09",
+    "PUBLISH-001-S10",
+    "PUBLISH-001-S11",
+    "PUBLISH-001-S12",
+    "PUBLISH-001-S13"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0004"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "integration",
+      "security"
+    ],
+    "notes": "Needs DSL-008 rule 3 (family github; http also for PUBLISH-001) and the vision's 'Deploy tasks' entry under Later releases, which DOCKER-003 and this requirement narrow: jobs Jolt performs itself that run in every build. Tests upload to an HTTPS server and a GitHub API double implemented in the test program (with a test CA) that check the token, never to the internet; the security test greps the output, logs, cache, inspect output and recorded wire messages for the secret's value, as SANDBOX-007's does. The credentials come from caps.secret (user's decision 2026-12-15), named by a param of the rule, rather than from DOWNLOAD-003's per-host credentials block, because one host (api.github.com) may need different tokens for different repositories and a publishing recipe names which one it uses; the header forms, redaction and 401/403 messages follow DOWNLOAD-003. Signing artifacts before publishing them is deferred (BACKLOG, user's decision 2026-12-15)."
+  },
+  "open_questions": []
+}
