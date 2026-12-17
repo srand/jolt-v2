@@ -743,6 +743,7 @@ public:
         executor_->SetHttp(opts_.http);                   // DOWNLOAD-001
         executor_->SetStop(stopCtx_.first);               // ENGINE-003 rule 14
         executor_->SetProbeToolchains(opts_.probe_toolchains);  // IDENT-003
+        executor_->SetMsvcMachine(opts_.msvc_machine);    // CXX-009
         executor_->SetGit(opts_.git);                     // DOWNLOAD-002
         executor_->SetMachine(machine_);                  // SANDBOX-005, SANDBOX-006, SANDBOX-007
         executor_->SetWork(work_->Starter());  // ENGINE-006
@@ -882,8 +883,11 @@ public:
                 if (const dsl::Toolchain* pl = it->second.PerlToolchain(); pl && !pl->version.empty() && pl->task.empty()) {
                     if (auto e = executor_->CheckPerlToolchain(it->second)) return abandon(discovering, 2, *e);
                 }
+                // And of its C/C++ toolchain's version, or of an installed
+                // msvc, which a Windows machine may lack (CXX-009 rule 6).
                 const dsl::Toolchain* t = it->second.CxxToolchain();
-                if (!t || t->version.empty() || !t->task.empty()) continue;
+                const bool installedMsvc = t && t->kind == "msvc" && executor_->SearchesInstalledMsvc();
+                if (!t || !t->task.empty() || (t->version.empty() && !installedMsvc)) continue;
                 if (auto e = executor_->CheckToolchain(it->second)) return abandon(discovering, 2, *e);
             }
         }

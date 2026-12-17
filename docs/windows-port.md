@@ -226,11 +226,24 @@ modes, and `<gopp/sys/windows/svc.hpp>` (services), with
   it as SIGTERM and SIGINT do on Linux (rule 11): run by the service
   control manager it connects to it (`svc::Start`) and reports itself
   stopped with its exit code when it ends.
-- [ ] msvc installations found with vswhere (DIST-002 rule 5, DSL-005 rule
-  8): not done; an installed msvc (`version` or `cl` in a toolchain
-  definition) isn't supported on any machine yet, only msvc from a task
-  (DSL-016, CXX-004). Open question: how an installed msvc's cl, link, lib,
-  Windows SDK and their identity are found.
+- [x] msvc installations found with vswhere (CXX-009, DIST-002 rule 5,
+  DSL-005 rule 8): `src/ident/msvc.cpp` runs
+  `%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe`,
+  reads each installation's default MSVC tools version and its cl.exe's
+  version, and the newest Windows SDK under the registry's `KitsRoot10`
+  (`msvc_windows.cpp`, 64-bit view, then 32-bit); the executor gives the
+  compiles and links the directories as `/I` and `/LIBPATH:`
+  (`${toolchain.msvc_includes}`, `${toolchain.msvc_libpaths}`). Tested
+  on Linux against fake trees whose vswhere.exe and cl.exe are the test
+  program (`tests/ident/msvc_fake.hpp`), including builds whose jobs run
+  the fake cl.exe and lib.exe; under wine, the registry and
+  `%ProgramFiles(x86)%`. What only a real Windows with Visual Studio
+  proves: the real vswhere.exe's JSON and cl.exe's banner, a real compile
+  and link with the found directories (no `INCLUDE`/`LIB`), cross tools
+  (`Hostx64\arm64`) loading the host's DLLs, the AppContainer reading
+  Visual Studio and the SDK, and the identity's cost (hashing the SDK's
+  include and library directories once, then a stat of each file per
+  build).
 - [x] The client without Nix (DIST-005 rule 15): programs on `PATH` with
   `PATHEXT` (`ident::FindOnPath`, the executor's host programs and
   toolchains). A workspace that names a Nix shell still fails on a Windows
@@ -250,7 +263,6 @@ Open questions (requirements):
   never builds without its environment. Which holds for a Windows client
   of a workspace that names a shell? Jolt keeps rule 3: the build fails
   naming nix-instantiate.
-- DIST-002 rule 5 and DSL-005 rule 8: vswhere's msvc, as above.
 - DIST-002 rule 5 detects no gcc on Windows: a MinGW worker offers its
   g++ only through worker.conf's toolchains list.
 

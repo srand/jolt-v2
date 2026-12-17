@@ -1094,8 +1094,6 @@ std::variant<Executor::Toolchain, std::string> Executor::discoverToolchain(const
     std::string kind = named ? named->kind : std::string();
     if (!named) {
         result = std::format("the configuration \"{}\" names no C/C++ toolchain", c.name);
-    } else if (kind == "msvc") {
-        result = std::string("msvc toolchains aren't supported on this machine yet");
     } else {
         std::optional<std::variant<ident::ToolchainSpec, std::string>> given;
         if (toolchainLookup_) given = toolchainLookup_(c);
@@ -1109,7 +1107,27 @@ std::variant<Executor::Toolchain, std::string> Executor::discoverToolchain(const
         std::string driver = drivers.front();
         std::optional<std::variant<ident::ToolchainSpec, std::string>> spec = given;
         std::optional<std::string> other;  // the version of a toolchain found that doesn't match
-        for (std::size_t k = 0; !given && k < drivers.size(); ++k) {
+        // An installed msvc, found with vswhere on Windows (CXX-009); a
+        // worker gives the one the job needs.
+        const bool msvc = kind == "msvc";
+        if (msvc && !given) {
+            std::optional<ident::MsvcMachine> m = msvcMachine_;
+#if defined(_WIN32)
+            if (!m) m = ident::ThisMachineMsvc();
+#endif
+            if (m) {
+                m->ctx = stop_;
+                ran = true;
+                const auto arch = c.attrs.find("arch");
+                spec = ident::DiscoverMsvc(*m, ident::MsvcRequest{named->name, arch == c.attrs.end() ? std::string() : arch->second.Plain(),
+                                                                  named->version, named->cl});
+            } else {
+                spec = std::format("the msvc toolchain \"{}\" is an installed msvc, which Jolt finds only on Windows (CXX-009); a task can provide an "
+                                   "msvc toolchain (DSL-016)",
+                                   named->name);
+            }
+        }
+        for (std::size_t k = 0; !given && !msvc && k < drivers.size(); ++k) {
             std::variant<ident::ToolchainSpec, std::string> found;
             // In a build that has a Nix environment, its PATH finds the
             // driver, and the driver runs with its variables (CXX-005, DIST-005).
@@ -1134,6 +1152,8 @@ std::variant<Executor::Toolchain, std::string> Executor::discoverToolchain(const
             // No toolchain of the machine has its version (DSL-023).
             result = std::format("the configuration \"{}\" names the toolchain \"{}\" of version {}, but this machine has no {} of that version: {}",
                                  c.name, named->name, named->version, kind, *other);
+        } else if (auto* e = std::get_if<std::string>(&*spec); e && msvc) {
+            result = std::format("the configuration \"{}\": {}", c.name, *e);
         } else if (auto* e = std::get_if<std::string>(&*spec)) {
             result = std::format("the configuration \"{}\" needs {}: {}", c.name, driver, *e);
         } else {
@@ -8084,6 +8104,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         if (tt.objcopy) t.spec.objcopy = staged(*tt.objcopy);
         if (tt.dsymutil) t.spec.dsymutil = staged(*tt.dsymutil);
         if (tt.strip) t.spec.strip = staged(*tt.strip);
+    } else if (t.spec.kind == "msvc") {
+        msvcLink = t.spec.link;  // an installed msvc's (CXX-009)
     } else if (auto it = req.config->attrs.find("sysroot"); it != req.config->attrs.end() && it->second.IsPlainString()) {
         // The configuration's sysroot, part of the job's toolchain (DSL-005, SANDBOX-001).
         sysroot = it->second.Plain();
@@ -8913,6 +8935,18 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         }
         if (auto list = libraries(a)) {
             for (auto& x : *list) spec.argv.push_back(std::move(x));
+            continue;
+        }
+        // An installed msvc's include and library directories (CXX-009
+        // rule 4, CXX-004 rule 10).
+        if (a.segments.size() == 1 && a.segments[0].kind == dsl::Segment::Kind::placeholder &&
+            (a.segments[0].text == cxx::MsvcInstalledIncludes || a.segments[0].text == cxx::MsvcInstalledLibpaths)) {
+            if (t.spec.kind != "msvc") {
+                res.error = std::format("{}: the job names an installed msvc's directories, but its toolchain is {}", req.name, t.spec.kind);
+                return res;
+            }
+            const bool includes = a.segments[0].text == cxx::MsvcInstalledIncludes;
+            for (const auto& d : includes ? t.spec.include_dirs : t.spec.library_dirs) spec.argv.push_back((includes ? "/I" : "/LIBPATH:") + d);
             continue;
         }
         if (res.error) return res;

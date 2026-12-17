@@ -51,10 +51,10 @@ std::vector<ConfiguredToolchain> DetectToolchains(const std::string& path_env) {
     std::set<std::pair<std::string, std::string>> seen;  // name and the file it resolves to
     std::size_t start = 0;
     // gcc and clang pairs on Linux and macOS; Windows's C/C++ toolchains
-    // are its msvc installations (DIST-002 rule 5), which aren't detected
-    // yet (docs/windows-port.md).
+    // are its msvc installations (DIST-002 rule 5, CXX-009 rule 7).
 #if defined(_WIN32)
     start = path_env.size() + 1;
+    out = DetectMsvcToolchains(ident::ThisMachineMsvc());
 #endif
     while (start <= path_env.size()) {
         std::size_t colon = path_env.find(':', start);
@@ -94,6 +94,27 @@ std::vector<ConfiguredToolchain> DetectToolchains(const std::string& path_env) {
     if (auto py = ident::FindOnPath("python3", path_env); py && executable(*py)) out.push_back(ConfiguredToolchain{"python", *py});
     if (auto pl = ident::FindOnPath("perl", path_env); pl && executable(*pl)) out.push_back(ConfiguredToolchain{"perl", *pl});  // PERL-001
     return out;
+}
+
+std::vector<ConfiguredToolchain> DetectMsvcToolchains(const ident::MsvcMachine& m) {
+    std::vector<ConfiguredToolchain> out;
+    for (const auto& cl : ident::MsvcInstallationCls(m)) out.push_back(ConfiguredToolchain{"msvc", cl});
+    return out;
+}
+
+std::variant<WorkerToolchain, std::string> IdentifyMsvcToolchain(const std::string& cl, const ident::MsvcMachine& m, const std::string& cache_dir) {
+    auto spec = ident::DiscoverMsvc(m, ident::MsvcRequest{"msvc", m.host_arch, {}, cl});
+    if (auto* e = std::get_if<std::string>(&spec)) return std::format("{}: {}", cl, *e);
+    WorkerToolchain w;
+    w.kind = "msvc";
+    w.path = cl;
+    w.spec = std::get<ident::ToolchainSpec>(std::move(spec));
+    w.version = w.spec.version;
+    // As engine::Executor computes it for the same installation.
+    auto id = ident::CachedToolchainIdentity(w.spec, cache_dir);
+    if (auto* e = std::get_if<std::string>(&id)) return std::format("{}: {}", cl, *e);
+    w.identity = std::get<ident::Digest>(id);
+    return w;
 }
 
 std::optional<std::string> CargoOf(const std::string& rustc, const std::string& path_env) {
@@ -191,7 +212,13 @@ std::variant<WorkerToolchain, std::string> identifyGoOrRust(const ConfiguredTool
 }  // namespace
 
 std::variant<WorkerToolchain, std::string> IdentifyToolchain(const ConfiguredToolchain& t, const std::string& cache_dir, const std::string& path_env) {
-    if (t.kind == "msvc") return std::format("{}: msvc toolchains aren't supported on this machine yet", t.driver);
+    if (t.kind == "msvc") {
+#if defined(_WIN32)
+        return IdentifyMsvcToolchain(t.driver, ident::ThisMachineMsvc(), cache_dir);
+#else
+        return std::format("{}: an msvc toolchain is an installed msvc, which Jolt finds only on Windows (CXX-009)", t.driver);
+#endif
+    }
     if (t.kind == "go" || t.kind == "rust" || t.kind == "zig" || t.kind == "python" || t.kind == "perl") return identifyGoOrRust(t, cache_dir, path_env);
     // Kept in its cache directory between runs (IDENT-003).
     auto spec = ident::CachedDiscoverGnuToolchain(t.kind, CxxDriver(t), nullptr, {}, cache_dir);

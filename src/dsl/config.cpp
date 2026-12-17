@@ -12,6 +12,11 @@
 #include <gopp/os.hpp>
 #include <gopp/path/filepath.hpp>
 
+#if defined(_WIN32)
+#include "ident/msvc.hpp"
+#include "ident/nix.hpp"
+#endif
+
 namespace jolt::dsl {
 
 const std::vector<std::string>& KnownOses() {
@@ -572,8 +577,9 @@ std::string machineArch() {
 #endif
 }
 
-// The first executable named name on path, a PATH value.
-std::optional<std::string> onPath(const std::string& name, const std::string& p) {
+// The first executable named name on path, a PATH value (Linux and
+// macOS).
+[[maybe_unused]] std::optional<std::string> onPath(const std::string& name, const std::string& p) {
     std::size_t k = 0;
     while (k <= p.size()) {
         std::size_t colon = p.find(':', k);
@@ -619,6 +625,18 @@ std::variant<Config, std::string> HostConfig(const std::string& path) {
     c.exec_os = os;
     c.exec_arch = arch;
     std::string toolchain;
+#if defined(_WIN32)
+    // On Windows the newest msvc that vswhere finds, or else gcc, then
+    // clang, on PATH (DSL-005 rule 8, CXX-009).
+    if (auto found = ident::FindMsvcInstallations(ident::ThisMachineMsvc(), arch);
+        std::holds_alternative<std::vector<ident::MsvcInstallation>>(found) && !std::get<std::vector<ident::MsvcInstallation>>(found).empty()) {
+        toolchain = "msvc";
+    } else if (ident::FindOnPath("gcc", path)) {
+        toolchain = "gcc";
+    } else if (ident::FindOnPath("clang", path)) {
+        toolchain = "clang";
+    }
+#else
     if (auto cc = onPath("cc", path)) {
         // The name of the program cc leads to, through symbolic links.
         std::string real = *cc;
@@ -632,6 +650,7 @@ std::variant<Config, std::string> HostConfig(const std::string& path) {
     } else if (onPath("clang", path)) {
         toolchain = "clang";
     }
+#endif
     if (toolchain.empty()) {
         return std::string("no toolchain found for the builtin configuration host; set default_config in jolt.workspace");
     }

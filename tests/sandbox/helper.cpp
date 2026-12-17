@@ -1352,6 +1352,52 @@ int fakeSh(int argc, char** argv) {
     return status;
 }
 
+// vswhere.exe, cl.exe, lib.exe and link.exe, faked for the search for an
+// installed msvc and for the jobs that use one (helper.hpp, CXX-009).
+int fakeMsvc(int argc, char** argv) {
+    const std::string self = Base(argv[0]);
+    const std::string dir = filepath::Dir(argv[0]).str();
+    auto contents = [](const std::string& p) -> std::optional<std::string> {
+        auto [d, err] = os::ReadFile(p);
+        if (err) return std::nullopt;
+        return std::string(gopp::asStringView(d));
+    };
+    if (self == "vswhere.exe") {
+        std::string args;
+        for (int k = 1; k < argc; ++k) args += std::string(k > 1 ? " " : "") + argv[k];
+        WriteFile(Join(dir, "vswhere.args"), args);
+        out(contents(Join(dir, "vswhere.json")).value_or("[]"));
+        return 0;
+    }
+    if (self == "cl.exe" && argc == 1) {
+        std::string v = contents(Join(dir, "cl.version")).value_or("0.0");
+        while (!v.empty() && std::isspace(static_cast<unsigned char>(v.back()))) v.pop_back();
+        errOut("Microsoft (R) C/C++ Optimizing Compiler Version " + v + " for x64\nCopyright (C) Microsoft Corporation.  All rights reserved.\n\n");
+        out("usage: cl [ option... ] filename... [ /link linkoption... ]\n");
+        return 0;
+    }
+    // A compile, archive or link: its command line, one argument a line,
+    // and the contents of the files it names, to its output.
+    const std::string option = self == "cl.exe" ? "/Fo" : "/OUT:";
+    std::string text = std::string(argv[0]) + "\n", output;
+    for (int k = 1; k < argc; ++k) {
+        const std::string a = argv[k];
+        text += a + "\n";
+        if (a.starts_with(option)) output = a.substr(option.size());
+    }
+    for (int k = 1; k < argc; ++k) {
+        if (argv[k][0] == '/') {
+            if (auto c = contents(argv[k]); c && !std::string(argv[k]).starts_with(option)) text += *c;
+        }
+    }
+    if (output.empty()) {
+        errOut("fake " + self + ": no " + option + "\n");
+        return 2;
+    }
+    WriteFile(output, text);
+    return 0;
+}
+
 }  // namespace
 
 namespace {
@@ -1393,6 +1439,9 @@ std::optional<int> HelperMain(int argc, char** argv) {
     if (argc >= 3 && Base(argv[0]) == "sh" && std::string(argv[1]).starts_with("-") && std::string(argv[1]).find('c') != std::string::npos) return fakeSh(argc, argv);
     if (argc >= 1 && (Base(argv[0]) == "rustc" || Base(argv[0]) == "cargo")) return fakeRust(argc, argv);
     if (argc >= 1 && Base(argv[0]) == "fake-perl") return fakePerl(argc, argv);
+    if (argc >= 1 && (Base(argv[0]) == "vswhere.exe" || Base(argv[0]) == "cl.exe" || Base(argv[0]) == "lib.exe" || Base(argv[0]) == "link.exe")) {
+        return fakeMsvc(argc, argv);
+    }
     if (argc >= 1 && (Base(argv[0]) == "fake-clang++" || Base(argv[0]) == "fake-clang" || Base(argv[0]) == "fake-cross-clang++" ||
                       Base(argv[0]) == "fake-cross-clang" || Base(argv[0]) == "logged-clang++" || Base(argv[0]) == "logged-clang")) {
         return fakeClang(argc, argv);

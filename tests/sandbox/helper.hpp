@@ -88,6 +88,15 @@
 // and arguments it writes the version file of its privlib and " built" to
 // the file its last argument names.
 //
+// Run through copies called vswhere.exe, cl.exe, lib.exe and link.exe
+// (tests/ident/msvc_fake.hpp), it plays an installed msvc (CXX-009): vswhere.exe
+// writes its arguments to vswhere.args beside it and prints vswhere.json
+// from there ("[]" without it); cl.exe without arguments prints the banner
+// of the version cl.version beside it names to stderr, as cl.exe does; cl.exe
+// with arguments, lib.exe and link.exe write their path and arguments, one a
+// line, and the contents of the files that arguments starting with / name,
+// to the file /Fo<file> (cl.exe) or /OUT:<file> names.
+//
 // Run through links called rustc and cargo (FakeRustToolchain), it plays a
 // rust toolchain for its discovery (RUST-001): rustc -vV prints the release
 // 1.80.0 and the host x86_64-unknown-linux-gnu, and rustc --print sysroot

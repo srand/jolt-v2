@@ -4231,6 +4231,7 @@ private:
         ctx.sysroot = ctx_.toolchain_sysroot;
         ctx.toolchain_incpaths = ctx_.toolchain_incpaths;
         ctx.toolchain_libpaths = ctx_.toolchain_libpaths;
+        if (const Toolchain* tc = config_->CxxToolchain(); tc && tc->kind == "msvc" && tc->task.empty()) ctx.installed_msvc = true;  // CXX-009
         ctx.task_dir = fileDir(t_.file);
         ctx.workspace_dir = ctx_.workspace_dir;  // CXX-010
         auto addHeaders = [](std::vector<Value>& to, const Value* v) {

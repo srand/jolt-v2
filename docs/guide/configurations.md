@@ -339,6 +339,56 @@ with `/usr/bin/ld` and archives with `/usr/bin/ar`, and the toolchain's
 identity is the same as outside it. Ubuntu's gcc, whose target is
 `x86_64-linux-gnu`, archives with `/usr/bin/x86_64-linux-gnu-ar`.
 
+### msvc installed on Windows
+
+On a Windows client or worker, the builtin toolchain `msvc` (and a
+definition based on it without `task`) is Visual Studio's or the Build
+Tools' msvc, found without a developer command prompt: Jolt runs
+`%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe` (never
+one on `PATH`, and never `INCLUDE`, `LIB` or the prompt's other
+variables) for the installations with the MSVC tools.
+
+- Each installation's tools are those of the version its
+  `VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt` names:
+  `cl.exe`, `link.exe` and `lib.exe` in
+  `VC\Tools\MSVC\<version>\bin\Host<machine>\<target>` (`x64`, `x86` or
+  `arm64` for `amd64`, `386` and `arm64`), its `include` directory and
+  its `lib\<target>` directory.
+- The Windows SDK is the newest under the Windows Kits root that the
+  registry names (`KitsRoot10` of
+  `HKLM\SOFTWARE\Microsoft\Windows Kits\Installed Roots`) whose
+  `Include\<version>\um` has `windows.h`: its `ucrt`, `um`, `shared`,
+  `winrt` and `cppwinrt` include directories, and its `ucrt` and `um`
+  library directories for the target. Its `rc.exe` comes with it.
+- Compiles get the MSVC and SDK include directories with `/I`, links the
+  library directories with `/LIBPATH:`, on the command line.
+- An installation's version is the one its `cl.exe` reports, such as
+  `19.42.34436`. The builtin `msvc` is the newest installation; a
+  definition's `version` picks the newest that matches it, and its `cl`
+  the installation that `cl.exe` belongs to:
+
+  ```jolt
+  toolchain msvc2019 : msvc { version = "19.29" }
+  ```
+
+- The identity covers the version, `cl.exe`, `link.exe`, `lib.exe` and the
+  DLLs beside them, and the files of the include and library directories,
+  relative to each: every machine with the same installation and SDK has
+  the same identity, wherever they are installed.
+- No `vswhere.exe`, no installation (of the definition's version), no
+  tools for the configuration's architecture (such as no
+  `Hostx64\arm64` for `windows-arm64-msvc`), or no Windows SDK fails
+  the build before any job runs, naming the toolchain and what is
+  missing. Visual Studio's or the Build Tools' "Desktop development with
+  C++" workload provides them; a [task](#a-toolchain-from-a-task) can
+  provide an msvc toolchain instead, also on Linux and macOS, where no
+  installed msvc is found.
+- A worker without a `toolchains` list reports each installation, as a
+  toolchain of kind `msvc` with its version, its `cl.exe` for the
+  worker's architecture and its identity. On Windows the builtin
+  configuration `host` uses the newest installation, or, if there is
+  none, the `gcc`, then the `clang`, on `PATH`.
+
 ### Nix toolchains
 
 When the C++ driver found on `PATH` is a file in `/nix/store`, as in a

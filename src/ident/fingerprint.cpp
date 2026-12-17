@@ -231,6 +231,9 @@ std::variant<Digest, std::string> ToolchainIdentity(const ToolchainSpec& spec) {
     }
     std::vector<std::string> dirs(spec.include_dirs.begin(), spec.include_dirs.end());
     if (spec.sysroot) dirs.push_back(*spec.sysroot);
+    // An msvc toolchain's library directories, the files it links with
+    // (CXX-009).
+    if (spec.kind == "msvc") dirs.insert(dirs.end(), spec.library_dirs.begin(), spec.library_dirs.end());
     e.List(dirs.size());
     for (const auto& dir : dirs) {
         auto files = filesBelow(dir);
@@ -270,6 +273,7 @@ std::string statSignature(const ToolchainSpec& spec) {
     for (const auto& p : spec.runtime_files) add(p);
     std::vector<std::string> dirs(spec.include_dirs.begin(), spec.include_dirs.end());
     if (spec.sysroot) dirs.push_back(*spec.sysroot);
+    if (spec.kind == "msvc") dirs.insert(dirs.end(), spec.library_dirs.begin(), spec.library_dirs.end());
     for (const auto& d : dirs) {
         std::vector<std::string> todo{d};
         while (!todo.empty()) {

@@ -66,6 +66,11 @@ struct ToolchainSpec {
     // order, which jolt compdb names for a C compile; include_dirs are the
     // C++ driver's (IDE-002 rule 7). The identity covers include_dirs.
     std::vector<std::string> c_include_dirs = {};
+    // msvc's link.exe, among programs (CXX-009). An installed msvc's
+    // library directories are library_dirs, whose files its identity
+    // covers as it covers those of its include directories (IDENT-001
+    // rule 9).
+    std::string link = {};
 };
 
 // The file the driver's -print-file-name gives for name: the first regular

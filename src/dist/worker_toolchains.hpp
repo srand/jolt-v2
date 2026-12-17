@@ -7,6 +7,7 @@
 #include "dist/worker_config.hpp"
 #include "ident/fingerprint.hpp"
 #include "ident/go.hpp"
+#include "ident/msvc.hpp"
 #include "ident/perl.hpp"
 #include "ident/python.hpp"
 #include "ident/zig.hpp"
@@ -20,7 +21,7 @@
 namespace jolt::dist {
 
 struct WorkerToolchain {
-    std::string kind;            // gcc, clang, go, rust, zig, python or perl
+    std::string kind;            // gcc, clang, msvc, go, rust, zig, python or perl
     std::string version;         // as the driver reports it; go's, rustc's, zig's, python3's and perl's (GO-001, RUST-001, ZIG-001, PYTHON-001, PERL-001)
     std::string path;            // the driver, as configured or found: gcc, gcc-14, clang, go, rustc, python3 ...
     ident::ToolchainSpec spec;   // a C/C++ toolchain's
@@ -50,7 +51,21 @@ struct WorkerToolchain {
 // python3 on it, of kind python, and the perl on it, of kind perl
 // (DIST-002 rule 5, ZIG-001 rule 1, PYTHON-001 rule 1, PERL-001 rule 1):
 // the first of each.
+// On Windows, before the go, rust, zig, python and perl toolchains, the
+// msvc installations that vswhere lists (DetectMsvcToolchains of this
+// machine).
 std::vector<ConfiguredToolchain> DetectToolchains(const std::string& path_env);
+
+// The msvc installations that vswhere lists on machine m, of kind msvc,
+// each by the cl.exe for the machine's own architecture (DIST-002 rule 5,
+// CXX-009 rule 7).
+std::vector<ConfiguredToolchain> DetectMsvcToolchains(const ident::MsvcMachine& m);
+
+// The installed msvc whose cl.exe is cl, on machine m, for the machine's own
+// architecture, with its version (cl.exe's) and identity, computed as the
+// local executor computes it and kept in cache_dir (CXX-009 rules 5 and 7,
+// IDENT-001).
+std::variant<WorkerToolchain, std::string> IdentifyMsvcToolchain(const std::string& cl, const ident::MsvcMachine& m, const std::string& cache_dir);
 
 // The cargo of a rust toolchain whose driver is rustc: the cargo beside
 // rustc, or else the first on path_env.

@@ -8,6 +8,7 @@
 #include "dsl/email.hpp"
 #include "dsl/rules.hpp"
 #include "ident/fingerprint.hpp"
+#include "ident/msvc.hpp"
 #include "engine/build.hpp"
 #include "engine/build_mode.hpp"
 #include "engine/terminal.hpp"
@@ -118,6 +119,9 @@ struct SessionOptions {
     // jolt build --probe-toolchains: discover every toolchain the build
     // uses again, ignoring the discoveries the local cache keeps (IDENT-003).
     bool probe_toolchains = false;
+    // What the search for an installed msvc reads of the machine (CXX-009),
+    // instead of this one's: tests give fake trees.
+    std::optional<ident::MsvcMachine> msvc_machine;
     // -v: 0 the default level, 1 verbose, 2 debug (ENGINE-006). The build's
     // jolt.log always has the debug level.
     int verbosity = 0;

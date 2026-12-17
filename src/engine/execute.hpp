@@ -19,6 +19,7 @@
 #include "files/files.hpp"
 #include "ident/fingerprint.hpp"
 #include "ident/go.hpp"
+#include "ident/msvc.hpp"
 #include "ident/perl.hpp"
 #include "ident/python.hpp"
 #include "ident/rust.hpp"
@@ -530,6 +531,18 @@ public:
     // the local cache keeps, and keeps the new ones: jolt build
     // --probe-toolchains (IDENT-003).
     void SetProbeToolchains(bool probe) { probe_toolchains_ = probe; }
+    // What the search for an installed msvc reads of the machine (CXX-009):
+    // this one's on Windows, unless set; tests give fake trees.
+    void SetMsvcMachine(std::optional<ident::MsvcMachine> m) { msvcMachine_ = std::move(m); }
+    // Whether it searches for an installed msvc: on Windows, or with a
+    // machine set.
+    bool SearchesInstalledMsvc() const {
+#if defined(_WIN32)
+        return true;
+#else
+        return msvcMachine_.has_value();
+#endif
+    }
     // How git jobs run git (DOWNLOAD-002); tests give the environment that
     // trusts their server.
     void SetGit(git::Options o) { git_ = std::move(o); }
@@ -893,6 +906,7 @@ private:
     bool save_index_ = true;
     download::Options http_;
     bool probe_toolchains_ = false;  // IDENT-003
+    std::optional<ident::MsvcMachine> msvcMachine_;  // CXX-009
     gopp::ptr<gopp::context::Context> stop_;  // SetStop
     bool stopped() const { return stop_ && stop_->Err(); }
     git::Options git_;

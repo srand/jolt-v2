@@ -2528,6 +2528,32 @@ requirements:
         ref: tests/acceptance/googletest_test.cpp#GoogletestTest.CXX008
       - kind: unit
         ref: tests/cxx/googletest_test.cpp#CXX008
+  - id: CXX-009
+    implementation:
+      - src/ident/msvc.hpp
+      - src/ident/msvc.cpp
+      - src/ident/msvc_windows.cpp
+      - src/ident/fingerprint.hpp
+      - src/ident/fingerprint.cpp
+      - src/cxx/primitives.hpp
+      - src/cxx/primitives.cpp
+      - src/dsl/rules.cpp
+      - src/dsl/config.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+      - src/engine/session.hpp
+      - src/engine/session.cpp
+      - src/dist/worker_toolchains.hpp
+      - src/dist/worker_toolchains.cpp
+    evidence:
+      - kind: unit
+        ref: tests/ident/msvc_test.cpp#CXX009
+      - kind: unit
+        ref: tests/ident/msvc_test.cpp#MsvcSearchTest.CXX009
+      - kind: acceptance
+        ref: tests/acceptance/msvc_installed_test.cpp#MsvcInstalledTest.CXX009
+      - kind: unit
+        ref: tests/dist/msvc_worker_test.cpp#MsvcWorkerTest.CXX009
   - id: CXX-010
     implementation:
       - src/builtin/cxx.rules
