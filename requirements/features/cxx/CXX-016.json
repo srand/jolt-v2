@@ -1,0 +1,55 @@
+{
+  "id": "CXX-016",
+  "title": "Compile a task's C and C++ sources with a precompiled header named by cxx.pch and cxx.c_pch",
+  "type": "functional",
+  "priority": "medium",
+  "status": "draft",
+  "intent": "A C/C++ developer whose sources all include the same heavy headers names one header per language, and every compile of the task gets it precompiled once, with gcc, clang or msvc, without editing the sources, while the cache and its fingerprints stay as exact as without it.",
+  "preconditions": [],
+  "rules": [
+    "rule.cxx.library and rule.cxx.executable declare pch and c_pch (list<path>, default [], each holding at most one path), in the family cxx (DSL-008), so that a task, a preset or a configuration sets cxx.pch, the precompiled header of the task's C++ compiles, and cxx.c_pch, that of its C compiles. A path is a workspace file, or a file that an earlier use line's job of the task produces, read through its result (DSL-008). Neither is per_file: setting one in a file block is the error of DSL-012 rule 4. With both empty nothing in this requirement applies.",
+    "Each of these is an evaluation error naming the task and its location: cxx.pch or cxx.c_pch holding more than one path, also naming the param and the paths; cxx.pch or cxx.c_pch non-empty in a task with cxx.modules = true (CXX-006), also naming both params.",
+    "The header of cxx.pch is force-included in every compile of a C++ source of the task, and that of cxx.c_pch in every compile of a C source: -include <header> with gcc and clang and /FI<header> with msvc, so that a source compiles without including it itself. Assembly sources and header sources that aren't compiled (CXX-012) get neither. A source's language is the one CXX-002 rule 3 gives it, cxx.language included.",
+    "A task with cxx.pch has one job of the primitive job kind cxx.pch (DSL-008) for its C++ compiles, and one with cxx.c_pch for its C compiles, when at least one compile of that language uses it (rule 5); otherwise it has none. The job compiles the header with exactly the arguments that a compile of a source of that language with the task-scope values of every param gets (CXX-002 rules 4 and 5, CXX-004 rule 11): language, std, optimize, debug_info, warnings, pic, visibility, lto, hardening, frame_pointers, sanitizers and coverage (CXX-011, CXX-013, COVERAGE-001), the task's and its dependencies' defines and incpaths, the pkg-config flags, cxx.flags and the language's cxx.cxxflags or cxx.cflags; it differs from such a compile only as rules 6 to 8 say for each toolchain.",
+    "A compile of a C or C++ source uses the precompiled header of its language when its per-file values of cxx.defines, cxx.incpaths, cxx.flags, cxx.cflags, cxx.cxxflags and cxx.language (DSL-012) equal the task-scope values, compared by value. A source with a file block that changes any of them is compiled without the precompiled header, but still with the header force-included as rule 3 says, so that it compiles the header from its text; no error or warning is given. A per-file cxx.candidates doesn't count.",
+    "With gcc, the cxx.pch job compiles the header with -x c++-header (c-header for cxx.c_pch) into <header file name>.gch in its output directory, which holds nothing else. A compile that uses it gets -include <the job's output directory>/<header file name> -Winvalid-pch, so that gcc finds the .gch in place of the header; a .gch that gcc can't use fails the compile with gcc's warning naming the reason (ENGINE-006), and the compile never falls back to the header's text silently.",
+    "With clang, the cxx.pch job compiles the header with -x c++-header (c-header for cxx.c_pch) and -Xclang -fno-pch-timestamp into <header file name>.pch, so that a precompiled header built on one machine is accepted on another whose files have other modification times. A compile that uses it gets -include-pch <that file>.",
+    "With msvc, the cxx.pch job compiles an otherwise empty source that it generates, compiled as C++ (/TP) or C (/TC), with /Yc<header> /FI<header> /Fp<precompiled header> /Fo<object>, and writes the precompiled header and its object, named after the header's file name and the language, so that the C and C++ precompiled headers of one header don't collide. A compile that uses it gets /Yu<header> /FI<header> /Fp<precompiled header>, with <header> spelled as the cxx.pch job spells it. The object is linked into the task's executable or shared library, and archived into its static library, after the objects of the task's sources, as msvc needs for the debug information and symbols that the compiles using it share. This holds for cl and for clang-cl (CXX-001 rule 3).",
+    "In a compile's arguments, the force-include and the options of rules 6 to 8 come after the incpaths and before the flags (CXX-004 rule 11), so that cxx.flags and the language's list still come last.",
+    "The cxx.pch job is a compile in the sense of IDENT-002: its source is the header, which counts by content; its candidate headers are those that a compile of the task with task-scope values has (IDENT-002 rule 2, cxx.candidates and header sources of CXX-012 included), counted by path in its base fingerprint and by content when its compiler reports reading them; it adds include records and is looked up as IDENT-002 rules 6 to 8 say. It runs in the sandbox (SANDBOX-001), locally or on a worker (DIST-001), like a compile, and needs the resources of a cxx.compile job unless the task sets resources cxx.pch (DSL-014).",
+    "A compile that uses a precompiled header waits for its cxx.pch job and reads its artifact as an input identified by that job's fingerprint, which is part of the compile's base fingerprint (IDENT-001, IDENT-002 rule 12), as an imported module's BMI is (CXX-006 rule 5); the bytes of the precompiled header never count in its fingerprint. Its own candidate headers count as IDENT-002 says. A compile that force-includes the header without the precompiled header (rule 5) counts the header by content, as an input, and doesn't wait for the cxx.pch job.",
+    "So editing the header or any file it reads runs the cxx.pch job and every compile that uses it again; editing a source runs only that source's compile, and the cxx.pch job is found in the cache (CACHE-001). Changing a task-scope value that rule 4 lists runs the cxx.pch job and every compile again, as it does without a precompiled header.",
+    "The cxx.pch job's artifact is part of none of the task's named artifacts (DSL-009): dependent tasks never see it, and their compiles are unaffected by the task's cxx.pch and cxx.c_pch.",
+    "A precompiled header's bytes needn't be identical on two machines: gcc's .gch and msvc's .pch aren't. Since its users depend on the cxx.pch job's fingerprint and the artifact published under it never changes (CACHE-INV-003), every compile with the same fingerprint reads the same precompiled header, and objects, archives and executables built with it are byte-identical on any machine given a deterministic compiler (CXX-004 rule 15). Within one build, the msvc object of rule 8 that is linked or archived is the one of the artifact that the task's compiles read.",
+    "jolt compdb (IDE-002) gives a compile that uses a precompiled header the arguments it would get without it: the force-include of the header (-include <header>, or /FI<header> with msvc), at the header's path as IDE-002 rules 5 and 6 give it, in place of the options of rules 6 to 8, so that an editor parses the header from its text. The cxx.pch job has no entry and isn't needed by jolt compdb. An entry of a header source (CXX-012 rule 4) gets the force-include of the compile whose arguments it takes, except the entry of the header itself.",
+    "rule.cxx.tidy (CXX-010) declares pch and c_pch as rule.cxx.library does, and each cxx.tidy job of a C++ source gets -include <the cxx.pch header>, of a C source -include <the cxx.c_pch header>, never a precompiled header, so that clang-tidy checks the source as it compiles."
+  ],
+  "invariants": [
+    "IDENT-INV-001",
+    "CACHE-INV-003"
+  ],
+  "scenarios": [
+    "CXX-016-S01",
+    "CXX-016-S02",
+    "CXX-016-S03",
+    "CXX-016-S04",
+    "CXX-016-S05",
+    "CXX-016-S06",
+    "CXX-016-S07",
+    "CXX-016-S08",
+    "CXX-016-S09",
+    "CXX-016-S10",
+    "CXX-016-S11",
+    "CXX-016-S12"
+  ],
+  "contracts": [],
+  "decisions": [],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ],
+    "notes": "Amends, when approved: CXX-002 rule 2 (the params pch and c_pch) and CXX-003 rule 1 by reference; CXX-004 rules 1, 2 and 11 (the primitive job kind cxx.pch, the compile field that names the precompiled header to use, the position of its options) and rule 14 (the msvc pch object among the objects of a link); IDE-002 rules 2 and 4 (cxx.pch jobs aren't compiles of the database and aren't needed; entries force-include the header); CXX-010 rules 2 and 3 (tidy declares pch and c_pch and force-includes the header); IDENT-002 rule 1 (cxx.pch jobs count as compiles); DSL-008 rule 3 lists CXX-016 among the cxx family's requirements. Tests check the commands of the jobs for gcc and clang and, with the msvc toolchain from a task (JOLT_TEST_XWIN, clang-cl and lld-link), for msvc; that a source that doesn't include the header compiles; and the cache behaviour of rule 12. gcc's .gch is often 50 to 200 MB, which a distributed build transfers to the workers that compile with it. User's decisions 2026-12-15: one header per language per task (cxx.pch, cxx.c_pch), force-included, used by every compile with the task's values and not by those with other per-file values, a job of its own fingerprinted like a compile, users fingerprinted by its fingerprint, an error with cxx.modules."
+  },
+  "open_questions": []
+}
