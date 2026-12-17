@@ -38,7 +38,8 @@ struct ClientConfig {
 std::string DefaultClientConfig();
 
 // client.conf's settings; none if the file doesn't exist. Any statement but
-// ca, cache { url }, scheduler { url } and mode at the top level is an error
+// ca, cache { url }, scheduler { url }, mode and running_interval at the top
+// level is an error
 // naming the file, its line and the statement; so is a url that isn't https,
 // a ca file that doesn't exist or holds no PEM certificate, which names the
 // file and the ca path, and a mode that isn't one of the four build modes,

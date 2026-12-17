@@ -123,6 +123,12 @@ struct RunRequest {
     // Called when its command starts, once it has its CPUs: from then on it
     // is running (ENGINE-003, ENGINE-006). Not called for a lookup or a hit.
     std::function<void()> started;
+    // Called, after started, when the sandboxed commands of a job that
+    // executes them are about to run, and command_ended when they have all
+    // ended, before its line is printed (ENGINE-006 rule 30). Not called
+    // for the work Jolt performs itself.
+    std::function<void()> command_started;
+    std::function<void()> command_ended;
     // Called with what its command writes, as it writes it, secrets masked
     // and an msvc compile's /showIncludes lines dropped, each text on its
     // stream, while it runs: from the thread running the command, one call
@@ -219,6 +225,12 @@ struct RunRequest {
 // pkg-config module (PKGCONFIG-002): compiles and scans their cflags, links
 // their libs, and the jobs of rule.cmake and rule.meson both, which their
 // import jobs pass to the jobs they create.
+// Whether a job of kind executes commands, in a sandbox on the client's
+// machine or a worker, as opposed to the work Jolt performs itself (a
+// download, a tree, an archive, a report...): only such jobs get running
+// lines (ENGINE-006 rule 30).
+bool ExecutesCommands(const std::string& kind);
+
 bool UsesSyslibModules(const std::string& kind);
 
 // Whether jobs of the kind run the project's commands of rule.cmake or

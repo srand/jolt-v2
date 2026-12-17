@@ -243,6 +243,19 @@ TEST(Terminal, ENGINE006_S46_ASilentJobIsDueEachInterval) {
     EXPECT_EQ(s.Due(t0 + 2 * min, min), std::vector<std::string>{"running " + job + " (2 min 0 s)\n"});
 }
 
+TEST(Terminal, ENGINE006_RunningLinesDontDriftWithLateTicks) {
+    using Clock = SilentJobs::Clock;
+    const auto t0 = Clock::now();
+    const auto min = std::chrono::seconds(60);
+    SilentJobs s;
+    s.Started("j", t0);
+    EXPECT_EQ(s.Due(t0 + std::chrono::milliseconds(60200), min), std::vector<std::string>{"running j (1 min 0 s)\n"});
+    EXPECT_EQ(s.Due(t0 + std::chrono::milliseconds(120100), min), std::vector<std::string>{"running j (2 min 0 s)\n"});
+    // A tick that comes after several intervals gives one line.
+    EXPECT_EQ(s.Due(t0 + std::chrono::seconds(300), min), std::vector<std::string>{"running j (5 min 0 s)\n"});
+    EXPECT_TRUE(s.Due(t0 + std::chrono::seconds(310), min).empty());
+}
+
 TEST(Terminal, ENGINE006_S49_AJobThatWritesIsNeverDue) {
     using Clock = SilentJobs::Clock;
     const auto t0 = Clock::now();

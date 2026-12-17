@@ -1790,6 +1790,13 @@ std::optional<std::string> Executor::syslibFile(const Toolchain& t, const std::s
     return found;
 }
 
+bool ExecutesCommands(const std::string& kind) {
+    return !(kind == "http" || kind == "perl.fetch" || kind == "patch" || kind == "tree" || kind == "archive" || kind == "git" ||
+             kind == "go.modules" || kind == "rust.crates" || cmake::native::IsImport(kind) || kind == "googletest.report" ||
+             kind == "go.report" || kind == "rust.report" || kind == "pytest.report" || kind == "oci.pull" || kind == "oci.push" ||
+             kind == "oci.build");
+}
+
 bool UsesSyslibModules(const std::string& kind) {
     return kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.link" || kind == "cmake" || kind == "cmake.configure" ||
            kind == "cmake.import" || kind == "meson" || kind == "meson.configure" || kind == "meson.import" || cmake::native::IsEdge(kind) ||
@@ -3885,6 +3892,7 @@ RunResult Executor::runOciRun(const RunRequest& req, const std::string& root) {
     // Held while the job runs, and removed when it ends (CACHE-001).
     const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
     if (req.started) req.started();
+    if (req.command_started) req.command_started();
     auto start = std::chrono::steady_clock::now();
     // Its line, and then its output, each part on its stream (ENGINE-006
     // rules 7 and 28).
@@ -4040,6 +4048,7 @@ RunResult Executor::runOciRun(const RunRequest& req, const std::string& root) {
     spec.on_output = [&](std::string_view data, bool to_stderr) { filter.Write(data, to_stderr); };
     sandbox::Result r = sandbox::Run(spec);
     filter.Close();
+    if (req.command_ended) req.command_ended();
     r.parts = filter.Emitted();
     r.output = sandbox::JoinOutput(r.parts);
     if (req.log_file) {
@@ -6837,6 +6846,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         }
     }
     if (req.started) req.started();
+    if (req.command_started) req.command_started();
     auto start = std::chrono::steady_clock::now();
     // One command, or each step of the command in turn, in the same
     // directories; a failing step stops the job (CMAKE-001).
@@ -6889,6 +6899,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         }
     }
     filter.Close();
+    if (req.command_ended) req.command_ended();
     std::vector<sandbox::OutputPart> parts = filter.Emitted();
     std::vector<std::string> shownIncludes = filter.ShownIncludes();
     // Paths of the fixed workspace path point at the client's checkout

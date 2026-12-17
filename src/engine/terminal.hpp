@@ -90,7 +90,8 @@ public:
     void Ended(const std::string& job);
     // "running <job> (<TotalTimeText(now - started)>)\n" for each job silent
     // for interval since it started, last wrote or last got a line, in the
-    // order they started; each such job's mark moves to now.
+    // order they started; each such job's mark moves forward by whole
+    // intervals, to at most now.
     std::vector<std::string> Due(Clock::time_point now, Clock::duration interval);
 
 private:

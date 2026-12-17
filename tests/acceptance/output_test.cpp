@@ -1,6 +1,7 @@
 // End-to-end tests of the output window and --mute at the session's level
 // (ENGINE-006 rules 7, 29 and 31): real jobs, the status the terminal draws
 // and the lines the session prints.
+#include "engine/execute.hpp"
 #include "engine/session.hpp"
 #include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
@@ -274,13 +275,16 @@ TEST_F(OutputTest, ENGINE006_S46_WithoutATerminalASilentJobGetsRunningLines) {
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     const std::string job = "quiet@linux-amd64-gcc job x";
     auto lines = runningLines(printed);
-    ASSERT_EQ(lines.size(), 2u) << printed;
+    ASSERT_GE(lines.size(), 2u) << printed;
     EXPECT_TRUE(lines[0].starts_with("running " + job + " (1.")) << lines[0];
     EXPECT_TRUE(lines[1].starts_with("running " + job + " (2.")) << lines[1];
     const auto done = printed.find("succeeded " + job + " (");
     ASSERT_NE(done, std::string::npos) << printed;
-    EXPECT_LT(printed.find(lines[1]), done) << printed;
-    EXPECT_NE(printed.find("\n-- Configuring done\n", done), std::string::npos) << printed;
+    // No running line after the job's line, and its output directly after it.
+    EXPECT_EQ(printed.find("running ", done), std::string::npos) << printed;
+    const auto eol = printed.find('\n', done);
+    ASSERT_NE(eol, std::string::npos) << printed;
+    EXPECT_TRUE(printed.substr(eol + 1).starts_with("-- Configuring done\n")) << printed;
     EXPECT_TRUE(runningLines(ReadFile(Join(logDir(), "jolt.log"))).empty());
 }
 
@@ -317,5 +321,14 @@ TEST_F(OutputTest, DSL026_S06_ClientConfSetsTheRunningInterval) {
     o.running_lines = true;
     auto r = RunSession(o);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_EQ(runningLines(printed).size(), 2u) << printed;
+    EXPECT_GE(runningLines(printed).size(), 2u) << printed;
+}
+
+TEST(OutputRunningLines, ENGINE006_OnlyJobsThatExecuteCommandsGetRunningLines) {
+    EXPECT_TRUE(ExecutesCommands("job"));
+    EXPECT_TRUE(ExecutesCommands("cxx.compile"));
+    EXPECT_TRUE(ExecutesCommands("oci.run"));
+    for (const char* k : {"http", "git", "tree", "archive", "patch", "oci.pull", "oci.push", "googletest.report", "go.modules", "rust.crates"}) {
+        EXPECT_FALSE(ExecutesCommands(k)) << k;
+    }
 }

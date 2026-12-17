@@ -288,7 +288,9 @@ std::vector<std::string> SilentJobs::Due(Clock::time_point now, Clock::duration 
     for (auto& e : jobs_) {
         if (now - e.mark < interval) continue;
         out.push_back(std::format("running {} ({})\n", e.job, TotalTimeText(std::chrono::duration<double>(now - e.started))));
-        e.mark = now;
+        // At a whole multiple of the interval from the mark, so the lines
+        // don't drift; one line per call, however late.
+        e.mark += interval * ((now - e.mark) / interval);
     }
     return out;
 }

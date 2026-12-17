@@ -750,7 +750,12 @@ public:
                 for (bool done = false; !done;) {
                     if (opts_.status) refreshStatus();
                     if (runningLines) {
-                        for (const auto& line : silent_.Due(std::chrono::steady_clock::now(), runningInterval_)) print(line);
+                        // Under the print lock, so that no running line
+                        // follows the line of a job that ended first.
+                        std::lock_guard lock(printMu_);
+                        for (const auto& line : silent_.Due(std::chrono::steady_clock::now(), runningInterval_)) {
+                            if (opts_.print) opts_.print(line);
+                        }
                     }
                     gopp::select(gopp::recv(stopTicker, [&](bool) { done = true; }),
                                  gopp::recv(gopp::time::After(gopp::time::Millisecond * 200), [](gopp::time::Time) {}));
@@ -2553,7 +2558,16 @@ private:
             const std::string& name;
             ~Ended() { s->silent_.Ended(name); }
         } endedGuard{this, req.name};
-        std::uint64_t job_id = remote_->Submit(wire, false, req.started, clientOnly,
+        // Running from when it becomes running on its worker, if it
+        // executes commands there (rule 30).
+        std::function<void()> became = req.started;
+        if (req.job && ExecutesCommands(req.job->kind)) {
+            became = [this, name = req.name, started = req.started] {
+                if (started) started();
+                silent_.Started(name, std::chrono::steady_clock::now());
+            };
+        }
+        std::uint64_t job_id = remote_->Submit(wire, false, became, clientOnly,
                                                [this, name = req.name](std::string_view data, bool, const std::string& workspaceDir) {
                                                    jobWrote(name, data, workspaceDir);
                                                });
@@ -5365,11 +5379,13 @@ private:
                     for (const auto& p : producers) req.producers[p] = fps_->at(p);
                 }
                 req.started = [this, name = req.name] {
-                    const auto now = std::chrono::steady_clock::now();
-                    silent_.Started(name, now);  // ENGINE-006 rule 30
                     std::lock_guard lock(logMu_);
-                    started_[name] = now;
+                    started_[name] = std::chrono::steady_clock::now();
                 };
+                // Silent only while its commands run, and no more once they
+                // have ended, before its line (ENGINE-006 rule 30).
+                req.command_started = [this, name = req.name] { silent_.Started(name, std::chrono::steady_clock::now()); };
+                req.command_ended = [this, name = req.name] { silent_.Ended(name); };
                 // What its command writes, in the output window while it
                 // runs (ENGINE-006 rule 29).
                 req.output = [this, name = req.name](std::string_view data, bool) { jobWrote(name, data); };
