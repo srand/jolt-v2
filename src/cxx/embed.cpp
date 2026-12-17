@@ -29,6 +29,30 @@ const std::vector<FieldDecl>& Fields() {
     return fields;
 }
 
+const std::vector<FieldDecl>& HeaderFields() {
+    static const std::vector<FieldDecl> fields = [] {
+        auto field = [](std::string name, ValueType type) {
+            FieldDecl d;
+            d.name = std::move(name);
+            d.type = std::move(type);
+            return d;
+        };
+        const ValueType str = ValueType::Of(ValueType::Kind::string);
+        return std::vector<FieldDecl>{
+            field("files", ValueType::ListOf(ValueType::Of(ValueType::Kind::path))),
+            field("prefix", str),
+            field("header", str),
+            field("ids", ValueType::ListOf(str)),
+        };
+    }();
+    return fields;
+}
+
+std::vector<std::string> HeaderOutputs(const std::string& header) {
+    const std::string dir(HeaderDir);
+    return {dir + "/" + header + ".h", dir + "/"};
+}
+
 namespace {
 
 bool asciiAlnum(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'); }
@@ -100,7 +124,7 @@ std::string CopyName(const std::string& header, const std::string& id) { return 
 
 std::vector<std::string> Outputs(const std::string& header, const std::vector<std::string>& ids, bool copies) {
     const std::string dir(Dir);
-    std::vector<std::string> out = {dir + "/" + header + ".h", dir + "/" + header + ".c", dir + "/"};
+    std::vector<std::string> out = {dir + "/" + header + ".c"};
     if (copies) {
         for (const auto& id : ids) out.push_back(dir + "/" + CopyName(header, id));
     }

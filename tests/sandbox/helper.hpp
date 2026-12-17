@@ -120,6 +120,11 @@
 // as lib<name>.so or lib<name>.a in one of them ("cannot find -l<name>"
 // otherwise); with -Wl,--trace a link prints what it reads.
 //
+// Run through links called old-g++ and old-gcc (OldGccToolchain), it plays
+// a gcc older than 15: -dumpversion and -dumpfullversion print 14.2.0, and
+// any other command runs the real driver that <link>.real names with its
+// arguments, printing what it prints and exiting as it exits (CXX-014).
+//
 // Run through links called as, ld and ar (FakeBinutils), it fails,
 // printing "fake as: not the toolchain's" or "fake ld: ..." or "fake ar: ...".
 //
@@ -224,6 +229,12 @@ std::string FakeClangToolchain(const std::string& root);
 // logged-clang++ and logged-clang too, and an as and an ld in
 // <root>/libexec; returns its bin.
 std::string FakeLoggedClangToolchain(const std::string& root);
+
+// Creates an old gcc toolchain (see above) below root: <root>/bin with the
+// test program in it as old-g++ and old-gcc, which run the real drivers cxx
+// and cc, and the real as, ld and ar beside them; returns its bin.
+std::string OldGccToolchain(const std::string& root, const std::string& cxx, const std::string& cc, const std::string& as, const std::string& ld,
+                            const std::string& ar);
 
 // The target library directory of the fake cross toolchain.
 inline constexpr const char* FakeCrossLibDir = "/usr/aarch64-linux-gnu/lib";

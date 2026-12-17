@@ -2067,7 +2067,7 @@ std::string RustCoverageTools(const ident::RustToolchain& t, const oci::RootFs* 
 }
 
 bool ExecutesCommands(const std::string& kind) {
-    return !(kind == "http" || kind == "perl.fetch" || kind == "patch" || kind == "tree" || kind == "archive" || kind == "git" || kind == "cxx.embed" ||
+    return !(kind == "http" || kind == "perl.fetch" || kind == "patch" || kind == "tree" || kind == "archive" || kind == "git" || kind == "cxx.embed" || kind == "cxx.embed_header" ||
              kind == "go.modules" || kind == "rust.crates" || cmake::native::IsImport(kind) || kind == "googletest.report" ||
              kind == "go.report" || kind == "rust.report" || kind == "pytest.report" || kind == "oci.pull" || kind == "oci.push" ||
              kind == "oci.build" || kind == "coverage.report" || publish::IsPrimitive(kind));
@@ -3903,14 +3903,18 @@ RunResult Executor::runEmbed(const RunRequest& req, const std::string& root) {
     }
     const std::string prefix = field("prefix") ? field("prefix")->Plain() : std::string();
     const std::string header = field("header") ? field("header")->Plain() : std::string("embed");
-    if (ids.size() != files.size()) return failNow("its identifiers aren't set");
+    // The cxx.embed_header job reads no embedded file and no toolchain: it
+    // writes the header from the identifiers and header alone (rule 2).
+    const bool headerJob = job.kind == "cxx.embed_header";
+    if (!headerJob && ids.size() != files.size()) return failNow("its identifiers aren't set");
 
     // The toolchain's kind and version, which choose #embed or a byte
     // array (CXX-014 rule 3): a task's (DSL-016), whose version isn't
     // known, the image's in a configuration with a root (SANDBOX-008), or
     // the machine's.
     std::string kind, version;
-    if (req.task_toolchain) {
+    if (headerJob) {
+    } else if (req.task_toolchain) {
         kind = req.task_toolchain->kind;
     } else {
         std::variant<Toolchain, std::string> tc = std::string();
@@ -3950,10 +3954,19 @@ RunResult Executor::runEmbed(const RunRequest& req, const std::string& root) {
         for (auto& p : parts) arg.push_back({ident::ArgPart::Kind::text, std::move(p), {}});
         inf.run.push_back(std::move(arg));
     };
-    text1({"prefix", prefix});
-    text1({"header", header});
-    text1({"toolchain", kind, version});
-    for (std::size_t k = 0; k < files.size(); ++k) {
+    // The cxx.embed_header job's: its identifiers, in their order, and
+    // header (rule 8).
+    if (headerJob) {
+        text1({"header", header});
+        std::vector<std::string> idArg = {"ids"};
+        idArg.insert(idArg.end(), ids.begin(), ids.end());
+        text1(std::move(idArg));
+    } else {
+        text1({"prefix", prefix});
+        text1({"header", header});
+        text1({"toolchain", kind, version});
+    }
+    for (std::size_t k = 0; !headerJob && k < files.size(); ++k) {
         const dsl::Value& f = files[k];
         if (!f.producer.empty()) {
             auto it = req.producers.find(f.producer);
@@ -4006,7 +4019,7 @@ RunResult Executor::runEmbed(const RunRequest& req, const std::string& root) {
     };
     debug(std::format("run {}", req.name));
     std::vector<cxx::embed::File> contents;
-    for (std::size_t k = 0; k < files.size(); ++k) {
+    for (std::size_t k = 0; !headerJob && k < files.size(); ++k) {
         const dsl::Value& f = files[k];
         std::string from = slash(root, f.text);
         if (!f.producer.empty()) {
@@ -4021,20 +4034,21 @@ RunResult Executor::runEmbed(const RunRequest& req, const std::string& root) {
         if (rerr) return failed(std::format("the file {} of files can't be read: {}", f.producer.empty() ? f.text : f.String(), errText(rerr)));
         contents.push_back(cxx::embed::File{ids[k], std::string(gopp::asStringView(data))});
     }
-    const std::string dir = slash(slash(stage, "out"), cxx::embed::Dir);
+    const std::string dirName = headerJob ? cxx::embed::HeaderDir : cxx::embed::Dir;
+    const std::string dir = slash(slash(stage, "out"), dirName);
     os::MkdirAll(dir, 0777);
     std::vector<std::string> outFiles;
     auto write = [&](const std::string& rel, std::string_view text) {
         const std::string at = slash(dir, rel);
         os::MkdirAll(filepath::Dir(at).str(), 0777);
         writeText(at, text);
-        outFiles.push_back(std::string(cxx::embed::Dir) + "/" + rel);
+        outFiles.push_back(dirName + "/" + rel);
     };
-    write(header + ".h", cxx::embed::HeaderText(header, ids));
-    write(header + ".c", cxx::embed::SourceText(header, contents, useEmbed));
+    if (headerJob) write(header + ".h", cxx::embed::HeaderText(header, ids));
+    else write(header + ".c", cxx::embed::SourceText(header, contents, useEmbed));
     // The copies #embed reads, if the job declares them.
     const std::string data0 = std::string(cxx::embed::Dir) + "/" + (ids.empty() ? std::string() : cxx::embed::CopyName(header, ids[0]));
-    if (!ids.empty() && std::find(job.outputs.begin(), job.outputs.end(), data0) != job.outputs.end()) {
+    if (!headerJob && !ids.empty() && std::find(job.outputs.begin(), job.outputs.end(), data0) != job.outputs.end()) {
         for (const auto& c : contents) write(cxx::embed::CopyName(header, c.id), c.bytes);
     }
     std::sort(outFiles.begin(), outFiles.end());
@@ -6007,7 +6021,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (req.job && req.job->kind == "patch") return runPatch(req, root);  // PATCH-001
     if (req.job && req.job->kind == "tree") return runTree(req, root);  // FILES-001
     if (req.job && req.job->kind == "archive") return runArchive(req, root);  // FILES-002
-    if (req.job && req.job->kind == "cxx.embed") return runEmbed(req, root);  // CXX-014
+    if (req.job && (req.job->kind == "cxx.embed" || req.job->kind == "cxx.embed_header")) return runEmbed(req, root);  // CXX-014
     if (req.job && req.job->kind == "git") return runGit(req);  // DOWNLOAD-002
     if (req.job && req.job->kind == "go.modules") return runGoModules(req, root);  // GO-003
     if (req.job && req.job->kind == "rust.crates") return runRustCrates(req, root);  // RUST-003

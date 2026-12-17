@@ -48,8 +48,10 @@ bool IsPrimitive(const std::string& kind);
 // of the recipe), cmake.import (CMAKE-002), meson.import (MESON-002), googletest.report
 // (CXX-008), oci.pull (DOCKER-002), oci.push (DOCKER-003), http.put
 // (PUBLISH-001, src/publish/put.hpp), go.modules
-// and go.report (GO-003, GO-002), and rust.crates and rust.report
-// (RUST-003, RUST-002).
+// and go.report (GO-003, GO-002), rust.crates and rust.report
+// (RUST-003, RUST-002), and cxx.embed_header (CXX-014). cxx.embed isn't
+// one: it runs no command either, but reads the toolchain's kind and
+// version, which choose #embed or a byte array.
 bool RunsNoCommand(const std::string& kind);
 
 // Whether a job of this primitive kind creates jobs when it runs, which the

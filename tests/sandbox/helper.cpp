@@ -1354,7 +1354,40 @@ int fakeSh(int argc, char** argv) {
 
 }  // namespace
 
+namespace {
+
+// old-g++ and old-gcc: a gcc that reports 14.2.0 and otherwise runs the
+// real driver its link's .real file names (CXX-014).
+int oldGcc(int argc, char** argv) {
+    for (int k = 1; k < argc; ++k) {
+        const std::string_view a(argv[k]);
+        if (a == "-dumpversion" || a == "-dumpfullversion") {
+            out("14.2.0\n");
+            return 0;
+        }
+    }
+    auto [named, rerr] = os::ReadFile(std::string(argv[0]) + ".real");
+    if (rerr) return fail(std::string(argv[0]) + ".real", rerr);
+    std::string real(gopp::asStringView(named));
+    while (!real.empty() && (real.back() == '\n' || real.back() == '\r')) real.pop_back();
+    std::vector<gopp::string> args;
+    for (int k = 1; k < argc; ++k) args.push_back(gopp::string(argv[k]));
+    auto cmd = os::exec::Command(real, std::span<const gopp::string>(args));
+    auto stdoutBuf = gopp::make_ptr<gopp::bytes::Buffer>();
+    auto stderrBuf = gopp::make_ptr<gopp::bytes::Buffer>();
+    cmd->Stdout = stdoutBuf;
+    cmd->Stderr = stderrBuf;
+    gopp::error err = cmd->Run();
+    out(std::string(gopp::asStringView(stdoutBuf->Bytes())));
+    errOut(std::string(gopp::asStringView(stderrBuf->Bytes())));
+    if (err) return cmd->ProcessState ? cmd->ProcessState->ExitCode() : 127;
+    return 0;
+}
+
+}  // namespace
+
 std::optional<int> HelperMain(int argc, char** argv) {
+    if (argc >= 1 && (Base(argv[0]) == "old-g++" || Base(argv[0]) == "old-gcc")) return oldGcc(argc, argv);
     // As /bin/sh of the images the tests of Dockerfile RUN steps build on
     // (DOCKER-004), with -c; as sh without it, the helper (SANDBOX-001 S28).
     if (argc >= 3 && Base(argv[0]) == "sh" && std::string(argv[1]).starts_with("-") && std::string(argv[1]).find('c') != std::string::npos) return fakeSh(argc, argv);
@@ -1496,6 +1529,24 @@ std::string FakeClangToolchain(const std::string& root) {
     Remove(Join(root, "lnk"));
     Symlink("sub/dir", Join(root, "lnk"));
     WriteFile(Join(root, "sub/lib64/libfake.a"), "!<arch>\n");
+    return bin;
+}
+
+std::string OldGccToolchain(const std::string& root, const std::string& cxx, const std::string& cc, const std::string& as, const std::string& ld,
+                            const std::string& ar) {
+    const std::string bin = Join(root, "bin");
+    MkdirAll(bin);
+    for (const auto& [name, real] : {std::pair<std::string, std::string>{"old-g++", cxx}, {"old-gcc", cc}}) {
+        Remove(Join(bin, name));
+        Symlink(HelperProgram(), Join(bin, name));
+        WriteFile(Join(bin, name + ".real"), real + "\n");
+    }
+    // Its as, ld and ar beside its drivers, where a toolchain outside the
+    // Nix store finds them (IDENT-001 rule 9).
+    for (const auto& [name, real] : {std::pair<std::string, std::string>{"as", as}, {"ld", ld}, {"ar", ar}}) {
+        Remove(Join(bin, name));
+        Symlink(real, Join(bin, name));
+    }
     return bin;
 }
 

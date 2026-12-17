@@ -1,7 +1,9 @@
-// rule.cxx.embed (CXX-014): the primitive cxx.embed, which Jolt runs
-// itself, writes <header>.h and <header>.c, which define a byte array and
-// its size for each file it embeds, so that C and C++ code reads the files
-// through the header. With gcc 15 or later and clang 19 or later the .c
+// rule.cxx.embed (CXX-014): the primitives cxx.embed_header and cxx.embed,
+// which Jolt runs itself, write <header>.h and <header>.c, which declare and
+// define a byte array and its size for each file it embeds, so that C and
+// C++ code reads the files through the header. The header's job reads no
+// embedded file, so that the compiles that include it don't change when an
+// embedded file's contents do. With gcc 15 or later and clang 19 or later the .c
 // defines the bytes with #embed of a copy of the file beside it; with an
 // older gcc or clang, and with msvc, with a literal byte array.
 #pragma once
@@ -15,14 +17,23 @@
 
 namespace jolt::cxx::embed {
 
-// The directory of the job's output that holds <header>.h and <header>.c,
-// and the copies of the files that #embed reads, below <header>.data/.
+// The directory of the cxx.embed job's output that holds <header>.c, and
+// the copies of the files that #embed reads, below <header>.data/.
 inline constexpr const char* Dir = "embed";
+// The directory of the cxx.embed_header job's output that holds <header>.h.
+inline constexpr const char* HeaderDir = "include";
 
-// Its fields: files, prefix and header, as the rule's params give them, and
-// ids, the identifier of each file of files in their order, which Jolt sets
-// when the task is evaluated.
+// The fields of cxx.embed: files, prefix and header, as the rule's params
+// give them, and ids, the identifier of each file of files in their order,
+// which Jolt sets when the task is evaluated.
 const std::vector<FieldDecl>& Fields();
+// The fields of cxx.embed_header: header and ids, which Jolt sets from
+// files, which the job doesn't keep, and prefix when the task is evaluated.
+const std::vector<FieldDecl>& HeaderFields();
+
+// The outputs of the cxx.embed_header job, relative to ${out}:
+// <HeaderDir>/<header>.h and the directory <HeaderDir>/.
+std::vector<std::string> HeaderOutputs(const std::string& header);
 
 // The identifier of a file: prefix followed by its path (relative to the
 // task's recipe directory, or to the artifact or output directory it is a
@@ -47,9 +58,8 @@ bool UsesEmbed(const std::string& kind, const std::string& version);
 // them; never with msvc.
 bool WritesCopies(const std::string& kind);
 
-// The outputs of the job, relative to ${out}: <Dir>/<header>.h,
-// <Dir>/<header>.c, the directory <Dir>/, and with copies each file's copy
-// <Dir>/<header>.data/<id>.bin.
+// The outputs of the cxx.embed job, relative to ${out}: <Dir>/<header>.c,
+// and with copies each file's copy <Dir>/<header>.data/<id>.bin.
 std::vector<std::string> Outputs(const std::string& header, const std::vector<std::string>& ids, bool copies);
 
 // The copy of the file with the identifier id, relative to the directory

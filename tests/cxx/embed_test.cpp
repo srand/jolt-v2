@@ -130,10 +130,32 @@ TEST(CXX014, TheJobWritesThePairAndWithGccAndClangTheCopies) {
         // It waits for the job that produces a file.
         ASSERT_EQ(c.inputs.size(), 2u);
         EXPECT_EQ(c.inputs[1].producer, "app/tree#0");
-        std::vector<std::string> want = {"embed/embed.h", "embed/embed.c", "embed/"};
+        std::vector<std::string> want = {"embed/embed.c"};
         if (std::string(tc) != "msvc") want.insert(want.end(), {"embed/embed.data/res_assets_logo_png.bin", "embed/embed.data/res_index_html.bin"});
         EXPECT_EQ(c.outputs, want) << tc;
     }
     EXPECT_TRUE(IsPrimitive("cxx.embed"));
     EXPECT_FALSE(CreatesJobs("cxx.embed"));
+}
+
+// Rule 2: the cxx.embed_header job reads no file and writes only the
+// header, in a directory of its own, with every toolchain.
+TEST(CXX014, TheHeaderJobReadsNoFileAndWritesTheHeader) {
+    FieldValues f;
+    f["header"] = dsl::Value::String("res");
+    f["ids"] = dsl::Value::List({dsl::Value::String("res_assets_logo_png"), dsl::Value::String("res_index_html")});
+    for (const char* tc : {"gcc", "clang", "msvc"}) {
+        Context ctx;
+        ctx.toolchain = tc;
+        ctx.task_name = "app";
+        auto r = Translate("cxx.embed_header", f, ctx);
+        ASSERT_TRUE(std::holds_alternative<Command>(r)) << std::get<std::string>(r);
+        const Command& c = std::get<Command>(r);
+        EXPECT_TRUE(c.run.empty());
+        EXPECT_TRUE(c.inputs.empty());
+        EXPECT_EQ(c.outputs, (std::vector<std::string>{"include/res.h", "include/"})) << tc;
+    }
+    EXPECT_TRUE(IsPrimitive("cxx.embed_header"));
+    EXPECT_TRUE(RunsNoCommand("cxx.embed_header"));
+    EXPECT_FALSE(CreatesJobs("cxx.embed_header"));
 }

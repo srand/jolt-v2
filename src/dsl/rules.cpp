@@ -3658,11 +3658,16 @@ private:
     // (rule 4): the path of each file relative to the task's recipe
     // directory, to the directory output of a job of the task it is below,
     // or to the output of the job that produces it.
+    // The cxx.embed_header job of the same use (checks false) gets the
+    // same identifiers without the checks, and doesn't keep files, which it
+    // doesn't read (rule 2).
     template <typename ParamOf>
-    void embedChecks(cxx::FieldValues& fields, const Stmt& s, const std::string& file, const ParamOf& paramOf) {
+    void embedChecks(cxx::FieldValues& fields, const Stmt& s, const std::string& file, const ParamOf& paramOf, bool checks) {
         const std::string at = use_ ? use_->file : file;
         const Pos pos = use_ ? use_->stmt->pos : s.pos;
-        auto failUse = [&](const std::string& m) { fail(at, pos, std::format("the task \"{}\": {}", t_.name, m)); };
+        auto failUse = [&](const std::string& m) {
+            if (checks) fail(at, pos, std::format("the task \"{}\": {}", t_.name, m));
+        };
         std::vector<Value> files;
         if (auto f = fields.find("files"); f != fields.end()) files.assign(f->second.items.begin(), f->second.items.end());
         if (files.empty()) failUse(std::format("{} is empty: list the files to embed", paramOf("files")));
@@ -3671,7 +3676,7 @@ private:
         if (auto e = cxx::embed::HeaderError(header)) {
             failUse(std::format("{} \"{}\" isn't a file name without a directory: it {}", paramOf("header"), header, *e));
         }
-        if (auto [it, fresh] = embedHeaders_.try_emplace(header, at, pos); !fresh) {
+        if (auto [it, fresh] = checks ? embedHeaders_.try_emplace(header, at, pos) : std::pair(embedHeaders_.end(), true); !fresh) {
             failUse(std::format("rule.cxx.embed is used on {}:{} and {}:{} with the same header \"{}\"; set another header in one of them",
                                 it->second.first, it->second.second.line, at, pos.line, header));
         }
@@ -3714,6 +3719,10 @@ private:
         std::vector<Value> values;
         for (auto& id : ids) values.push_back(Value::String(std::move(id)));
         fields["ids"] = Value::List(std::move(values));
+        if (!checks) {
+            fields.erase("files");
+            fields.erase("prefix");
+        }
     }
 
     // A job block (DSL-008).
@@ -4036,7 +4045,7 @@ private:
                 }
             }
         }
-        if (kind == "cxx.embed") embedChecks(fields, s, file, paramOf);  // CXX-014
+        if (kind == "cxx.embed" || kind == "cxx.embed_header") embedChecks(fields, s, file, paramOf, kind == "cxx.embed");  // CXX-014
         if (kind == "go.modules") {  // GO-003
             auto checked = golang::CheckModules(fields, t_.name, paramOf);
             if (auto* e = std::get_if<golang::FieldError>(&checked)) failAt(e->field, e->message);

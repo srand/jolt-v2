@@ -5808,7 +5808,10 @@ requirements:
       - src/engine/execute.cpp
       - docs/guide/cxx.md
       - docs/reference/builtin-rules.md
+      - docs/rules/primitives.md
     evidence:
+      # S01, S02, S04 to S08; the byte array with a gcc that reports 14.2.0
+      # (tests/sandbox/helper.cpp's old-g++ and old-gcc, around the real gcc).
       - kind: acceptance
         ref: tests/acceptance/cxx_embed_test.cpp#CxxEmbedTest.CXX014
       - kind: acceptance

@@ -1003,13 +1003,13 @@ std::optional<std::string> CheckSanitizers(const std::vector<std::string>& sanit
 }
 
 bool IsPrimitive(const std::string& kind) {
-    return kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.tidy" || kind == "cxx.archive" || kind == "cxx.link" || kind == "cxx.embed" || kind == "cmake" || kind == "http" || kind == "patch" || kind == "git" || kind == "tree" || kind == "archive" || golang::IsPrimitive(kind) || rust::IsPrimitive(kind) || cmake::native::IsPrimitive(kind) ||
+    return kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.tidy" || kind == "cxx.archive" || kind == "cxx.link" || kind == "cxx.embed" || kind == "cxx.embed_header" || kind == "cmake" || kind == "http" || kind == "patch" || kind == "git" || kind == "tree" || kind == "archive" || golang::IsPrimitive(kind) || rust::IsPrimitive(kind) || cmake::native::IsPrimitive(kind) ||
            meson::IsPrimitive(kind) || autotools::IsPrimitive(kind) || googletest::IsPrimitive(kind) || oci::IsPrimitive(kind) || protobuf::IsPrimitive(kind) ||
            flatbuffers::IsPrimitive(kind) || python::IsPytest(kind) || zig::IsPrimitive(kind) || kind == "coverage.report" || ninja::IsPrimitive(kind) || publish::IsPrimitive(kind);
 }
 
 bool RunsNoCommand(const std::string& kind) {
-    return kind == "http" || kind == "patch" || kind == "git" || kind == "tree" || kind == "archive" || kind == "go.modules" || kind == "go.report" || kind == "rust.crates" || kind == "rust.report" || cmake::native::IsImport(kind) ||
+    return kind == "http" || kind == "patch" || kind == "git" || kind == "tree" || kind == "archive" || kind == "cxx.embed_header" || kind == "go.modules" || kind == "go.report" || kind == "rust.crates" || kind == "rust.report" || cmake::native::IsImport(kind) ||
            kind == "googletest.report" || kind == "pytest.report" || kind == "perl.fetch" || oci::IsPrimitive(kind) || kind == "coverage.report" || publish::IsPrimitive(kind);
 }
 
@@ -1043,6 +1043,7 @@ const std::vector<FieldDecl>& Fields(const std::string& kind) {
     if (kind == "cxx.link") return linkFields;
     if (kind == "cxx.tidy") return tidyFields;  // CXX-010
     if (kind == "cxx.embed") return embed::Fields();  // CXX-014
+    if (kind == "cxx.embed_header") return embed::HeaderFields();  // CXX-014
     if (kind == "coverage.report") return coverageReportFields;  // COVERAGE-001
     return noFields;
 }
@@ -1356,6 +1357,18 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
             for (const auto& f : below(pj.dir.text.empty() ? std::string(".") : pj.dir.text)) c.inputs.push_back(Value::Path(f));
         }
         c.outputs = patch::Outputs();
+        return c;
+    }
+    if (kind == "cxx.embed_header") {
+        // Executes no command and reads no file: Jolt writes the header
+        // from the identifiers and header alone (CXX-014 rule 2).
+        std::vector<std::string> ids;
+        for (const auto& v : getList(fields, "ids")) ids.push_back(v.Plain());
+        if (ids.empty()) return std::string("a cxx.embed_header job's identifiers are set when its task is evaluated");
+        const std::string header = getString(fields, "header", "embed");
+        if (auto e = embed::HeaderError(header)) return std::format("the header \"{}\" of the task \"{}\" {}", header, ctx.task_name, *e);
+        Command c;
+        c.outputs = embed::HeaderOutputs(header);
         return c;
     }
     if (kind == "cxx.embed") {

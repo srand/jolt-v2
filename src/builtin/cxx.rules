@@ -338,21 +338,24 @@ rule cxx.tidy {
   }
 }
 
-# rule.cxx.embed (CXX-014): one cxx.embed job, which Jolt runs itself,
-# writes <header>.h and <header>.c in the directory embed/ of its output.
-# The header declares, for each file of files in their order, the bytes
-# <id>[] and their number <id>_size, usable from C and C++; the source
-# defines them, with #embed of a copy of the file beside it with gcc 15 or
-# later and clang 19 or later, and with a literal byte array otherwise. A
-# file's <id> is prefix followed by its path, relative to the task's recipe
-# directory (or to the artifact or output directory it is a file of), with
-# every character other than an ASCII letter or digit replaced by _. Its
-# params have the addresses cxx.embed_files, cxx.embed_prefix and
-# cxx.embed_header in task scope, and the short names files, prefix and
-# header in its use block. It provides the source, the header, their
-# directory and the copies that #embed reads to the later use lines of the
-# task, as cxx.sources, cxx.headers, cxx.incpaths and cxx.candidates, so
-# that a later use rule.cxx.library or rule.cxx.executable compiles it.
+# rule.cxx.embed (CXX-014): two jobs, which Jolt runs itself. The
+# cxx.embed_header job writes <header>.h in the directory include/ of its
+# output, from the identifiers and header alone, so that the compiles that
+# include it don't change when an embedded file's contents do; it declares,
+# for each file of files in their order, the bytes <id>[] and their number
+# <id>_size, usable from C and C++. The cxx.embed job writes <header>.c in
+# the directory embed/ of its output, which defines them, with #embed of a
+# copy of the file beside it with gcc 15 or later and clang 19 or later,
+# and with a literal byte array otherwise. A file's <id> is prefix followed
+# by its path, relative to the task's recipe directory (or to the artifact
+# or output directory it is a file of), with every character other than an
+# ASCII letter or digit replaced by _. Its params have the addresses
+# cxx.embed_files, cxx.embed_prefix and cxx.embed_header in task scope, and
+# the short names files, prefix and header in its use block. It provides
+# the source, the header, the header's directory and the copies that
+# #embed reads to the later use lines of the task, as cxx.sources,
+# cxx.headers, cxx.incpaths and cxx.candidates, so that a later use
+# rule.cxx.library or rule.cxx.executable compiles it.
 rule cxx.embed {
   param files: list<path> from cxx.embed_files
   param prefix: string from cxx.embed_prefix = ""
@@ -364,8 +367,14 @@ rule cxx.embed {
     header = header
   }
 
+  job cxx.embed_header {
+    files  = files
+    prefix = prefix
+    header = header
+  }
+
   provide sources += outputs(".c")
   provide headers += outputs(".h")
-  provide incpaths += outputs("embed/")
+  provide incpaths += outputs("include/")
   provide candidates += outputs(".bin")
 }

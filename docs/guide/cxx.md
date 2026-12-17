@@ -231,11 +231,13 @@ task app {
 std::span<const unsigned char> logo(res_assets_logo_png, res_assets_logo_png_size);
 ```
 
-Its job writes `embed.h` and `embed.c`, which the later
+Its two jobs write `embed.h` and `embed.c`, which the later
 `use rule.cxx.executable` compiles with the task's settings. With gcc 15
 or later and clang 19 or later the source reads the files with `#embed`;
 otherwise, and with msvc, it holds them as byte arrays. Editing an
-embedded file compiles only `embed.c` again. See
+embedded file compiles only `embed.c` again (and links): the header
+depends only on the files' names, so `main.cpp`'s compile comes from the
+cache. See
 [rule.cxx.embed](../reference/builtin-rules.md#rulecxxembed) for the
 identifiers, `header` and the errors.
 

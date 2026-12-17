@@ -333,9 +333,9 @@ settings they are compiled with, a file block's per-file values included:
 
 ## rule.cxx.embed
 
-Embeds files in a C or C++ library or program as byte arrays: one
-`cxx.embed` job, which Jolt runs itself, writes `<header>.h` and
-`<header>.c`, and a later `use rule.cxx.library` or `use
+Embeds files in a C or C++ library or program as byte arrays: two jobs,
+which Jolt runs itself, write `<header>.h` (`cxx.embed_header`) and
+`<header>.c` (`cxx.embed`), each in a directory of its own, and a later `use rule.cxx.library` or `use
 rule.cxx.executable` of the task compiles the source with the task's
 settings. Requirement: CXX-014.
 
@@ -363,7 +363,7 @@ std::span<const unsigned char> logo(res_assets_logo_png, res_assets_logo_png_siz
 | --- | --- |
 | `sources` | `[<header>.c]` |
 | `headers` | `[<header>.h]` |
-| `incpaths` | the directory that holds them |
+| `incpaths` | the directory that holds `<header>.h` |
 | `candidates` | the copies of the files that `#embed` reads (gcc and clang) |
 
 - **Identifiers.** A file's identifier is `prefix` followed by its path,
@@ -390,10 +390,13 @@ std::span<const unsigned char> logo(res_assets_logo_png, res_assets_logo_png_siz
   only the use lines that read them (`use rule.cxx.library { use e }`).
   A dependent task that includes the header needs its directory in the
   task's export: `export headers { incpaths += e.incpaths }`.
-- **Caching.** The job's fingerprint covers the files' contents and
-  identifiers, `prefix`, `header` and the toolchain's kind and version.
-  Editing an embedded file runs the job and the compile of the source
-  again, and not the compiles that only include the header.
+- **Caching.** The `cxx.embed` job's fingerprint covers the files'
+  contents and identifiers, `prefix`, `header` and the toolchain's kind
+  and version. The `cxx.embed_header` job reads no embedded file: its
+  fingerprint covers only the identifiers, in their order, and `header`.
+  Editing an embedded file runs the `cxx.embed` job, the compile of the
+  source and the link again; the header's job and the compiles that only
+  include the header come from the cache.
 - **Errors.** At the use line, naming the task: an empty `files`; two
   files with the same identifier, or one's `<id>_size` equal to
   another's `<id>`; an identifier that starts with a digit or is a C or

@@ -7,6 +7,7 @@
 #include "sandbox/helper.hpp"
 
 #include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
 
 #include <gtest/gtest.h>
 
@@ -127,9 +128,16 @@ TEST_F(CxxEmbedTest, CXX014_S01_TheEmbeddedFilesAreCompiledIntoTheExecutable) {
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     auto embeds = jobs(r, "app", "cxx.embed");
     ASSERT_EQ(embeds.size(), 1u);
-    EXPECT_EQ(embeds[0]->outputs, (std::vector<std::string>{"embed/embed.h", "embed/embed.c", "embed/", "embed/embed.data/res_assets_logo_png.bin",
-                                                            "embed/embed.data/res_certs_ca_pem.bin"}));
-    EXPECT_TRUE(ran("cxx.embed embed/embed.h")) << printed;
+    EXPECT_EQ(embeds[0]->outputs,
+              (std::vector<std::string>{"embed/embed.c", "embed/embed.data/res_assets_logo_png.bin", "embed/embed.data/res_certs_ca_pem.bin"}));
+    // The header's job of its own, which reads no embedded file (rule 2).
+    auto headers = jobs(r, "app", "cxx.embed_header");
+    ASSERT_EQ(headers.size(), 1u);
+    EXPECT_EQ(headers[0]->outputs, (std::vector<std::string>{"include/embed.h", "include/"}));
+    EXPECT_TRUE(headers[0]->inputs.empty());
+    EXPECT_FALSE(headers[0]->fields.contains("files"));
+    EXPECT_TRUE(ran("cxx.embed embed/embed.c")) << printed;
+    EXPECT_TRUE(ran("cxx.embed_header include/embed.h")) << printed;
     EXPECT_TRUE(ran("cxx.compile main.cpp.o")) << printed;
     EXPECT_TRUE(ran("cxx.compile embed/embed.c.o")) << printed;
     EXPECT_EQ(program(), "10 45\n");
@@ -154,7 +162,7 @@ TEST_F(CxxEmbedTest, CXX014_S02_Gcc16ReadsTheDataWithEmbed) {
     EXPECT_EQ(c.find(ws), std::string::npos) << c;
     EXPECT_EQ(inCache("embed/embed.data/res_assets_logo_png.bin"), std::vector<std::string>{logo});
     // Byte-identical in another workspace and cache.
-    const std::string first = c, header = inCache("embed/embed.h").at(0);
+    const std::string first = c, header = inCache("include/embed.h").at(0);
     const std::string old = ws;
     ws = Join(Dir(old), "other");
     cache = Join(Dir(old), "cache2");
@@ -164,7 +172,7 @@ TEST_F(CxxEmbedTest, CXX014_S02_Gcc16ReadsTheDataWithEmbed) {
     r = run({"app"}, true);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_EQ(inCache("embed/embed.c"), std::vector<std::string>{first});
-    EXPECT_EQ(inCache("embed/embed.h"), std::vector<std::string>{header});
+    EXPECT_EQ(inCache("include/embed.h"), std::vector<std::string>{header});
 }
 
 // S04, rule 2.
@@ -195,9 +203,10 @@ TEST_F(CxxEmbedTest, CXX014_S05_EditingAnEmbeddedFileRebuildsOnlyWhatReadsIt) {
     write("app/certs/ca.pem", "+----BEGIN CERTIFICATE-----\n");
     r = run({"app"}, true);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_TRUE(ran("cxx.embed embed/embed.h")) << printed;
+    EXPECT_TRUE(ran("cxx.embed embed/embed.c")) << printed;
     EXPECT_TRUE(ran("cxx.compile embed/embed.c.o")) << printed;
     EXPECT_TRUE(ran("cxx.link app")) << printed;
+    EXPECT_FALSE(ran("cxx.embed_header include/embed.h")) << printed;
     EXPECT_FALSE(ran("cxx.compile main.cpp.o")) << printed;
     EXPECT_EQ(program(), "10 43\n");
     // Editing no embedded file runs neither.
@@ -205,7 +214,8 @@ TEST_F(CxxEmbedTest, CXX014_S05_EditingAnEmbeddedFileRebuildsOnlyWhatReadsIt) {
     r = run({"app"}, true);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_TRUE(ran("cxx.compile main.cpp.o")) << printed;
-    EXPECT_FALSE(ran("cxx.embed embed/embed.h")) << printed;
+    EXPECT_FALSE(ran("cxx.embed embed/embed.c")) << printed;
+    EXPECT_FALSE(ran("cxx.embed_header include/embed.h")) << printed;
     EXPECT_FALSE(ran("cxx.compile embed/embed.c.o")) << printed;
 }
 
@@ -305,7 +315,7 @@ TEST_F(CxxEmbedTest, CXX014_S08_AFileAJobOfTheTaskProducesIsEmbedded) {
     ASSERT_EQ(embeds[0]->inputs.size(), 1u);
     EXPECT_EQ(embeds[0]->inputs[0].producer, trees[0]->id);
     EXPECT_EQ(embeds[0]->fields.at("ids").items.at(0).Plain(), "res_index_html");
-    EXPECT_LT(printed.find("app@linux-amd64-gcc tree"), printed.find("succeeded app@linux-amd64-gcc cxx.embed")) << printed;
+    EXPECT_LT(printed.find("app@linux-amd64-gcc tree"), printed.find("succeeded app@linux-amd64-gcc cxx.embed embed/")) << printed;
     EXPECT_EQ(program(), "<h1>hi</h1>");
 }
 
@@ -393,6 +403,80 @@ TEST_F(CxxEmbedTest, CXX014_AResultFeedsALibraryWhoseDependentsIncludeTheHeader)
     EXPECT_TRUE(header);
 }
 
+// Rule 3: a gcc older than 15 gets a byte array. The toolchain gcc14 is
+// the machine's gcc 16 behind a wrapper that reports 14.2.0 (old-g++ and
+// old-gcc of the test program); its jobs write the pair, which a C and a
+// C++ program built with gcc 16 then read the bytes back from.
+TEST_F(CxxEmbedTest, CXX014_AGccOlderThan15GetsAByteArray) {
+    if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+    auto gxx = OnPath("g++"), gcc = OnPath("gcc"), as = OnPath("as");
+    if (!gxx || !gcc || !as) GTEST_SKIP() << "g++, gcc or as isn't on PATH";
+    // The real binutils beside the real as, not a Nix shell's wrapper
+    // scripts, which a toolchain outside the store doesn't run.
+    auto [asReal, aerr] = gopp::filepath::EvalSymlinks(*as);
+    ASSERT_FALSE(aerr) << *as;
+    const std::string binutils = Dir(asReal.str());
+    const std::string bin = jolt::testing::OldGccToolchain(Join(Dir(ws), "oldgcc"), *gxx, *gcc, asReal.str(), Join(binutils, "ld"), Join(binutils, "ar"));
+    write("jolt.workspace", R"(workspace {
+  default_config = linux-amd64-gcc
+  rules          = "rules"
+}
+config linux-amd64-gcc {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+}
+config linux-amd64-gcc14 {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc14"
+}
+)");
+    write("rules/toolchains.rules", "toolchain gcc14 : gcc {\n  version = \"14\"\n  cxx     = \"" + bin + "/old-g++\"\n  cc      = \"" + bin + "/old-gcc\"\n}\n");
+    write("data/jolt.build", R"(task data {
+  e = use rule.cxx.embed {
+    files  = ["assets/logo.png", "certs/ca.pem", "empty.txt"]
+    prefix = "res_"
+  }
+  export embedded { files = e.sources + e.headers }
+}
+)");
+    write("data/assets/logo.png", logo);
+    write("data/certs/ca.pem", "-----BEGIN CERTIFICATE-----\n");
+    write("data/empty.txt", "");
+    auto r = run({"data@linux-amd64-gcc14"}, true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    // A byte array, the empty file as one byte holding 0 with size 0.
+    auto sources = inCache("embed/embed.c");
+    ASSERT_EQ(sources.size(), 1u) << printed;
+    const std::string c = sources[0];
+    EXPECT_EQ(c.find("#embed"), std::string::npos) << c;
+    EXPECT_NE(c.find("const unsigned char res_assets_logo_png[] = {\n0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff\n};\n"
+                     "const size_t res_assets_logo_png_size = 10;\n"),
+              std::string::npos)
+        << c;
+    EXPECT_NE(c.find("const unsigned char res_empty_txt[] = {\n0\n};\nconst size_t res_empty_txt_size = 0;"), std::string::npos) << c;
+    // The pair, built into a C and a C++ program with gcc 16, with strict
+    // warnings: both read the bytes back.
+    write("app/embed.c", c);
+    write("app/embed.h", inCache("include/embed.h").at(0));
+    write("app/main.c", "#include <stdio.h>\n#include \"embed.h\"\nint cxx_first(void);\nint main(void) {\n"
+                        "  printf(\"%zu %d %d %zu\\n\", res_assets_logo_png_size, res_assets_logo_png[9], cxx_first(), res_empty_txt_size);\n  return 0;\n}\n");
+    write("app/main.cpp", "#include <span>\n#include \"embed.h\"\nextern \"C\" int cxx_first(void) {\n"
+                          "  return std::span<const unsigned char>(res_certs_ca_pem, res_certs_ca_pem_size)[0];\n}\n");
+    write("app/jolt.build", R"(task app {
+  cxx.sources  = ["embed.c", "main.c", "main.cpp"]
+  cxx.headers  = ["embed.h"]
+  cxx.warnings = "strict"
+  use rule.cxx.executable
+}
+)");
+    r = run({"app"}, true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(printed.find("warning"), std::string::npos) << printed;
+    EXPECT_EQ(program(), "10 255 45 0\n");
+}
+
 namespace {
 
 // The configuration windows-amd64-msvc names the toolchain winsdk, which
@@ -474,7 +558,7 @@ TEST_F(CxxEmbedMsvcTest, CXX014_S03_MsvcGetsAByteArray) {
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     auto embeds = jobs(r, "app", "cxx.embed");
     ASSERT_EQ(embeds.size(), 1u);
-    EXPECT_EQ(embeds[0]->outputs, (std::vector<std::string>{"embed/embed.h", "embed/embed.c", "embed/"}));
+    EXPECT_EQ(embeds[0]->outputs, (std::vector<std::string>{"embed/embed.c"}));
     auto sources = inCache("embed/embed.c");
     ASSERT_EQ(sources.size(), 1u);
     const std::string& c = sources[0];
