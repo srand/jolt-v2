@@ -25,7 +25,7 @@ Feature: Remove build results with jolt clean
   Scenario: Everything is removed after confirmation
     Given stdin is a terminal
     When the user runs "jolt clean" and confirms
-    Then .jolt/out, .jolt/log and every artifact and include record of the local cache are removed
+    Then .jolt/out, .jolt/log, .jolt/compdb and every artifact and include record of the local cache are removed
     And the output says how much disk space was freed
 
   @ENGINE-012-S04
@@ -38,7 +38,7 @@ Feature: Remove build results with jolt clean
   Scenario: --yes removes everything without asking
     Given stdin isn't a terminal
     When the user runs "jolt clean --yes"
-    Then .jolt/out, .jolt/log and every artifact and include record of the local cache are removed
+    Then .jolt/out, .jolt/log, .jolt/compdb and every artifact and include record of the local cache are removed
 
   @ENGINE-012-S05
   Scenario: An artifact a running build holds is kept

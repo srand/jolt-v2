@@ -119,9 +119,9 @@ Feature: Write a compilation database of the requested tasks and their dependenc
   @IDE-002-S15
   Scenario: jolt build leaves the database alone, and jolt clean removes what it placed
     Given "jolt compdb app" has succeeded
-    When the user runs "jolt build app" and then "jolt clean"
+    When the user runs "jolt build app" and then "jolt clean --yes"
     Then after "jolt build app", "compile_commands.json" and ".jolt/compdb" are unchanged
-    And after "jolt clean", ".jolt/compdb" doesn't exist and "compile_commands.json" is unchanged
+    And after "jolt clean --yes", ".jolt/compdb" doesn't exist and "compile_commands.json" is unchanged
 
   @IDE-002-S16
   Scenario Outline: Build options that don't apply are usage errors
