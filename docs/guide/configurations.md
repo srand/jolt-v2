@@ -51,7 +51,7 @@ toolchain gcc14 : gcc { version = "14" }
 | --- | --- | --- |
 | `os` | yes | `linux`, `macos`, `windows` or `none` (bare metal). |
 | `arch` | yes | `amd64`, `arm64`, `armv6m`, `armv7m`, `armv7em`, `armv8m.main`, `riscv32`, `riscv64` or `xtensa`. |
-| `toolchain` | yes | A toolchain: builtin (`gcc`, `clang`, `msvc`, `go`, `rust`, `zig` or `python`) or [defined](#named-toolchains), or a list of them, at most one of each language, as `["gcc14", "go", "rust"]`. |
+| `toolchain` | yes | A toolchain: builtin (`gcc`, `clang`, `msvc`, `go`, `rust`, `zig`, `python` or `perl`) or [defined](#named-toolchains), or a list of them, at most one of each language, as `["gcc14", "go", "rust"]`. |
 | `sysroot` | no | The sysroot every compile and link passes with `--sysroot`. |
 | `exec { os, arch }` | for `os = "none"` | The execution platform: the OS and architecture the configuration's jobs run on. Defaults to the configuration's own. |
 | anything else | no | Your own attributes, such as `board`, read as `config.board`. |
@@ -221,7 +221,7 @@ reads, not the configuration's name. See
 
 ## Named toolchains
 
-Jolt has the builtin toolchains `gcc`, `clang` and `msvc` (C/C++), `go`, `rust`, `zig` and `python`.
+Jolt has the builtin toolchains `gcc`, `clang` and `msvc` (C/C++), `go`, `rust`, `zig`, `python` and `perl`.
 Define your own in a `*.rules` file of the workspace's rules directory,
 based on a builtin toolchain or on another definition, and name it in
 configurations:
@@ -233,6 +233,7 @@ toolchain go123 : go { version = "1.23" }
 toolchain rust-musl : rust { target = "x86_64-unknown-linux-musl" }
 toolchain zig014 : zig { version = "0.14" }
 toolchain py312 : python { version = "3.12"  packages = "requirements.lock" }
+toolchain perl538 : perl { version = "5.38"  modules = "cpan.lock" }
 toolchain poky : gcc { task = poky_sdk }
 ```
 
@@ -241,9 +242,10 @@ toolchain poky : gcc { task = poky_sdk }
 | `version` | all | The version the machine's toolchain must have: equal to the version the driver reports, or a prefix of it that ends before a dot, so `"13"` matches 13 and 13.2.0 but not 130.1. |
 | `cc`, `cxx` | gcc, clang | The C and C++ drivers, by path, instead of `gcc`/`g++` or `clang`/`clang++` on `PATH`. Without `cc`, the C driver is the one beside the C++ driver. |
 | `cl` | msvc | The compiler driver, by path. |
-| `task` | gcc, clang, msvc | The task whose `export toolchain` provides the toolchain; see [A toolchain from a task](#a-toolchain-from-a-task). It decides the drivers, so it can't go with `version`, `cc`, `cxx` or `cl`. |
+| `task` | gcc, clang, msvc, python, perl | The task whose `export toolchain` provides the toolchain; see [A toolchain from a task](#a-toolchain-from-a-task). It decides the drivers, so it can't go with `version`, `cc`, `cxx` or `cl`. |
 | `target` | rust, zig | The Rust or Zig target triple its jobs build for, instead of the one of the configuration's `os` and `arch`; see [Rust programs](rust.md) and [Zig programs](zig.md). |
 | `packages` | python | A requirements file with the packages pinned by their hashes, relative to the `*.rules` file; see [Python packages and pytest](python.md). |
+| `modules` | perl | A file of pure-Perl CPAN distributions pinned by their hashes, relative to the `*.rules` file; see [Perl and CPAN modules](perl.md). |
 
 - A definition's kind is that of the builtin toolchain it is ultimately
   based on; settings it doesn't set come from its base. `gcc13x` above is
@@ -260,7 +262,7 @@ toolchain poky : gcc { task = poky_sdk }
   builtin or defined, a setting other than those above or one that
   doesn't apply to the kind (a go toolchain sets only `version`, a rust
   toolchain and a zig toolchain `version` and `target`, a python toolchain `version`,
-  `packages` and `task`), and an
+  `packages` and `task`, a perl toolchain `version`, `modules` and `task`), and an
   empty version.
 - The toolchains an
   [included workspace](../reference/workspace.md#including-another-workspace)

@@ -13,6 +13,7 @@
 #include "zig/primitives.hpp"
 #include "flatbuffers/primitives.hpp"
 #include "protobuf/primitives.hpp"
+#include "perl/modules.hpp"
 #include "python/packages.hpp"
 #include "python/pytest.hpp"
 #include "ident/go.hpp"
@@ -812,6 +813,70 @@ std::variant<ident::PythonToolchain, std::string> Executor::discoverPython(const
     return p;
 }
 
+std::variant<ident::PerlToolchain, std::string> Executor::perlToolchain(const dsl::Config& c, bool own) {
+    // A local job's, with --remote, is this machine's own (DIST-006).
+    own = own && remoteToolchain_;
+    auto& known = own ? ownPerlToolchains_ : perlToolchains_;
+    {
+        std::lock_guard discovering(perlMu_);
+        if (auto it = known.find(c.name); it != known.end()) return it->second;
+    }
+    // With --remote, the identity of the interpreter the scheduler chose
+    // among the workers' (PERL-001 rules 1 and 9, DIST-001 rule 10),
+    // waited for outside perlMu_.
+    std::optional<std::variant<ChosenToolchain, std::string>> remote;
+    if (remoteToolchain_ && !own) remote = remoteToolchain_(c, "perl");
+    std::lock_guard discovering(perlMu_);
+    if (auto it = known.find(c.name); it != known.end()) return it->second;
+    auto found = withRemoteIdentity<ident::PerlToolchain>(remote, [&] {
+        // This machine's own, kept as such (DIST-001 rule 27).
+        if (!remote) return discoverPerl(c);
+        if (auto it = ownPerlToolchains_.find(c.name); it != ownPerlToolchains_.end()) return it->second;
+        return ownPerlToolchains_.emplace(c.name, discoverPerl(c)).first->second;
+    });
+    return known.emplace(c.name, std::move(found)).first->second;
+}
+
+std::variant<ident::PerlToolchain, std::string> Executor::discoverPerl(const dsl::Config& c) {
+    // On a worker, the toolchain of the identity the job needs (DIST-001).
+    if (perlLookup_) {
+        if (auto p = perlLookup_(c)) return *p;
+    }
+    // The configuration's, or the builtin perl if it names none (PERL-001
+    // rule 11).
+    const dsl::Toolchain& named = c.PerlToolchainOrBuiltin();
+    // Reported as toolchain.discover <configuration> perl (ENGINE-006
+    // rule 23), at the default level only if the interpreter ran.
+    auto discovery = work("toolchain.discover", c.name + " perl");
+    FailsUnlessDone failed{*discovery};
+    bool ran = false;
+    // perl on the PATH of the build's Nix environment, or of this process
+    // (PERL-001 rule 1, DIST-005).
+    auto exe = findProgram("perl");
+    if (!exe) {
+        if (!c.PerlToolchain()) return std::format("the configuration \"{}\" uses the builtin toolchain perl, but perl isn't on the PATH of {}", c.name, machineName());
+        return std::format("the configuration \"{}\" names the toolchain \"{}\", but perl isn't on the PATH of {}", c.name, named.name, machineName());
+    }
+    ident::EnvOverlay env;
+    std::string nixPath;
+    if (nix_ && nixVariables_) {
+        env = nix_->variables;
+        nixPath = nix_->Variable("PATH").value_or("");
+    }
+    auto found = ident::DiscoverPerl(absoluteNormal(*exe), index_, cache_.Dir(), env, nixPath, probe_toolchains_, &ran);
+    if (ran) discovery->Did();
+    if (auto* e = std::get_if<std::string>(&found)) return std::format("the configuration \"{}\" needs perl: {}", c.name, *e);
+    auto& p = std::get<ident::PerlToolchain>(found);
+    // Of the definition's version (DSL-023).
+    if (!dsl::ToolchainVersionMatches(named.version, p.version)) {
+        return std::format("the configuration \"{}\" names the toolchain \"{}\" of version {}, but this machine has no perl of that version: {} "
+                           "is version {}",
+                           c.name, named.name, named.version, p.exe, p.version);
+    }
+    failed.done = true;
+    return p;
+}
+
 std::optional<ident::Digest> Executor::OwnIdentity(const dsl::Config& c, const std::string& which) {
     if (!remoteToolchain_) return std::nullopt;
     if (which == "go") {
@@ -823,6 +888,9 @@ std::optional<ident::Digest> Executor::OwnIdentity(const dsl::Config& c, const s
     } else if (which == "python") {
         auto p = pythonToolchain(c, true);
         if (auto* t = std::get_if<ident::PythonToolchain>(&p)) return t->identity;
+    } else if (which == "perl") {
+        auto p = perlToolchain(c, true);
+        if (auto* t = std::get_if<ident::PerlToolchain>(&p)) return t->identity;
     } else if (which == "cxx") {
         auto x = toolchain(c, true);
         if (auto* t = std::get_if<Toolchain>(&x)) return t->identity;
@@ -2010,6 +2078,97 @@ RunResult Executor::runHttp(const RunRequest& req) {
             return failed(std::format("can't keep {}: {}", dj.filename, errText(err)));
         }
         files.push_back("file/" + dj.filename);
+    }
+    if (stop.Stopped()) return failed("cancelled");
+    if (auto e = cache_.Store(fp, slash(stage, "out"), files, "")) return failed(*e);
+    print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+    return res;
+}
+
+RunResult Executor::runPerlFetch(const RunRequest& req) {
+    RunResult res;
+    const dsl::DeclaredJob& job = *req.job;
+    std::string modules;
+    for (const auto& [n, lines] : job.files) {
+        if (n != perl::ModulesFile) continue;
+        for (const auto& l : lines) modules += l.Plain() + "\n";
+    }
+    auto field = [&](const char* name) {
+        auto it = job.fields.find(name);
+        return it == job.fields.end() ? std::string() : it->second.Plain();
+    };
+    const std::string mirror = field(perl::MirrorField);
+    const std::string lock = field(perl::ModulesPathField);
+
+    // ---- the fingerprint: the modules file's content and the mirror
+    // (PERL-001 rule 9), neither the task nor the target.
+    ident::JobInfluences inf;
+    inf.kind = job.kind;
+    for (const auto& part : {mirror, modules}) {
+        ident::Arg arg;
+        arg.push_back({ident::ArgPart::Kind::text, part, {}});
+        inf.run.push_back(std::move(arg));
+    }
+    inf.outputs = job.outputs;
+    inf.salt = req.salt;
+    inf.taint = req.taint;
+    res.fingerprint = ident::Fingerprint(inf);
+    const std::string fp = ident::Hex(res.fingerprint);
+    if (req.inspect || req.describe) res.influences = inf;
+    if (req.describe) return res;
+    if (req.inspect ? cache_.Contains(fp) : cache_.Has(fp)) {
+        res.hit = true;
+        if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
+        return res;
+    }
+    if (!req.inspect && req.lookup_only) debug(std::format("lookup {}: fingerprint {}: miss", req.name, fp));
+    if (req.lookup_only) return res;
+
+    // ---- the archives, fetched by Jolt outside any sandbox and without
+    // CPUs (PERL-001 rule 5, ENGINE-005).
+    const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
+    auto stageMade = cache_.NewStage(stage, {"out", "tmp"});
+    if (auto* e = std::get_if<std::string>(&stageMade)) {
+        res.error = std::format("{}: can't stage the job: {}", stage, *e);
+        return res;
+    }
+    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
+    if (req.started) req.started();
+    auto start = std::chrono::steady_clock::now();
+    TransferStop stop(req.cancel);
+    auto failed = [&](const std::string& why) {
+        if (stop.Stopped()) {
+            res.cancelled = true;
+            res.error = std::format("{}: cancelled", req.name);
+            print_(report("cancelled", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+            return res;
+        }
+        res.error = std::format("{}: {}", req.name, why);
+        print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+        return res;
+    };
+    // A mirror that isn't https fails the job before anything is fetched.
+    if (auto e = perl::CheckMirror(mirror)) return failed(*e);
+    auto parsed = perl::ParseModules(modules);
+    if (auto* e = std::get_if<perl::ModulesError>(&parsed)) return failed(std::format("{}:{}: the entry \"{}\": {}", lock, e->line, e->entry, e->message));
+    debug(std::format("run {}\nmirror: {}", req.name, mirror));
+    const std::string archives = slash(slash(stage, "out"), "archives");
+    {
+        TransferScope transfer(transfers_, req.name, false);  // ENGINE-006 rule 26
+        download::Options o = http_;
+        o.progress = transfer.Progress();
+        o.ctx = stop.Ctx();
+        if (auto e = perl::FetchArchives(std::get<std::vector<perl::Module>>(parsed), mirror, archives, slash(stage, "tmp"), o)) {
+            transfer.End();
+            return failed(*e);
+        }
+    }
+    os::MkdirAll(archives, 0777);
+    std::vector<std::string> files;
+    for (const auto& m : std::get<std::vector<perl::Module>>(parsed)) files.push_back("archives/" + m.archive);
+    if (files.empty()) {
+        // An empty modules file: the empty directory is the artifact (CACHE-005).
+        treeEntries(slash(stage, "out"), slash(stage, "out"), true, files);
     }
     if (stop.Stopped()) return failed("cancelled");
     if (auto e = cache_.Store(fp, slash(stage, "out"), files, "")) return failed(*e);
@@ -4185,6 +4344,7 @@ void Executor::PrepareCandidates(const dsl::DeclaredJob& job, const std::string&
 
 RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (req.job && req.job->kind == "http") return runHttp(req);
+    if (req.job && req.job->kind == "perl.fetch") return runPerlFetch(req);  // PERL-001
     if (req.job && req.job->kind == "patch") return runPatch(req, root);  // PATCH-001
     if (req.job && req.job->kind == "tree") return runTree(req, root);  // FILES-001
     if (req.job && req.job->kind == "archive") return runArchive(req, root);  // FILES-002
@@ -4300,6 +4460,17 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             return s.kind == dsl::Segment::Kind::placeholder && s.text == python::InterpreterPlaceholder;
         });
     });
+    // A job that uses the perl toolchain: its command holds
+    // ${toolchain.perl} (PERL-001 rule 10), as the perl.lib job's and
+    // rule.autotools's configure job's when it runs autoreconf do.
+    auto perlIn = [](const dsl::Value& a) {
+        return std::any_of(a.segments.begin(), a.segments.end(), [](const dsl::Segment& s) {
+            return s.kind == dsl::Segment::Kind::placeholder && s.text == perl::InterpreterPlaceholder;
+        });
+    };
+    const bool plJob = std::any_of(job.run.begin(), job.run.end(), perlIn) || std::any_of(job.files.begin(), job.files.end(), [&](const auto& f) {
+                           return std::any_of(f.second.begin(), f.second.end(), perlIn);
+                       });
     // In a configuration with a root, the image the job runs in, whose
     // toolchain, host programs and system libraries it uses (SANDBOX-008).
     std::shared_ptr<const Root> image;
@@ -4411,6 +4582,62 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             pt = std::get<ident::PythonToolchain>(p);
         }
     }
+    // A job that uses perl: the configuration's perl toolchain, or the
+    // builtin perl if it names none (PERL-001 rules 1 and 11); a task's
+    // interpreter (rule 12), whose identity is its kind and the fingerprint
+    // of the job that produces it; or in an image, the image's perl.
+    std::optional<ident::PerlToolchain> plt;
+    bool perlTask = false;  // a task provides the interpreter (rule 12)
+    if (plJob) {
+        if (image) {
+            auto found = inRoot(*image, "perl");
+            auto exe = found ? resolvedInRoot(*image, *found) : std::nullopt;
+            if (!exe) {
+                res.error = std::format("{}: the image {} of the configuration \"{}\" has no perl on its PATH {}", req.name, image->fs.digest,
+                                        req.config->name, image->path);
+                return res;
+            }
+            ident::PerlToolchain p;
+            p.exe = *exe;
+            ident::Hasher h;
+            ident::Encoder e(h);
+            e.Field("root-perl-toolchain");
+            e.String(image->fs.digest);
+            e.String(p.exe);
+            p.identity = h.Final();
+            plt = std::move(p);
+        } else if (auto it = job.fields.find(perl::TaskInterpreterField); it != job.fields.end() && !it->second.producer.empty()) {
+            ident::PerlToolchain p;
+            ident::Hasher h;
+            ident::Encoder e(h);
+            e.Field("perl-toolchain-task");
+            e.String("perl");
+            e.Bytes(req.producers.at(it->second.producer));
+            e.String(it->second.text);
+            p.identity = h.Final();
+            plt = std::move(p);
+            perlTask = true;
+        } else {
+            auto p = perlToolchain(*req.config, req.own_toolchain);
+            if (auto* e = std::get_if<std::string>(&p)) {
+                res.error = std::format("{}: {}", req.name, *e);
+                return res;
+            }
+            plt = std::get<ident::PerlToolchain>(p);
+        }
+    }
+    // The identity the job's fingerprint covers of its perl toolchain: its
+    // interpreter's, with the modules file's content if it sets modules
+    // (PERL-001 rule 9).
+    std::optional<ident::Digest> perlIdentity;
+    if (plt) {
+        perlIdentity = plt->identity;
+        if (auto it = job.fields.find(perl::ModulesField); it != job.fields.end()) perlIdentity = ident::PerlModulesIdentity(plt->identity, it->second.Plain());
+    }
+    // The perl.lib job uses no C/C++ toolchain, nor does a plain job that
+    // runs perl in a configuration that names none.
+    const bool perlOnly =
+        plJob && !req.task_toolchain && (job.kind == "perl.lib" || (job.kind == "job" && !req.config->CxxToolchain()));
     // A zig.build or zig.test job runs the configuration's zig toolchain
     // (ZIG-001, ZIG-002), and no C/C++ toolchain.
     const bool zigJob = zig::IsPrimitive(job.kind);
@@ -4478,7 +4705,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             t = std::get<Toolchain>(std::move(tc));
             res.root_toolchain = RootDrivers{t.spec.kind, t.spec.cc, t.spec.cxx, t.spec.ar};
         }
-    } else if (((!goJob && !rustJob) || cgo || rustCxx) && !pyJob && !zigJob) {
+    } else if (((!goJob && !rustJob) || cgo || rustCxx) && !pyJob && !zigJob && !perlOnly) {
         auto tc = toolchain(*req.config, req.own_toolchain);
         if (auto* e = std::get_if<std::string>(&tc)) {
             // A toolchain no worker has names the job too (DIST-001).
@@ -4534,6 +4761,16 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // A zig job's: its zig toolchain's identity; its target is in its
     // command (ZIG-001 rule 10).
     if (zt) inf.toolchain = zt->identity;
+    // A job that uses perl: its perl toolchain's identity, with the C/C++
+    // toolchain's it also uses (PERL-001 rules 9 and 10).
+    if (perlIdentity) {
+        ident::Hasher h;
+        ident::Encoder e(h);
+        e.Field("perl-job-toolchains");
+        e.Bytes(*perlIdentity);
+        e.Bytes(inf.toolchain);
+        inf.toolchain = h.Final();
+    }
     // With --remote, the identities the scheduler chose of the toolchains
     // it uses, which the workers it is assigned to must offer
     // (JobDescription.toolchains, DIST-001): not a task's, a Nix toolchain
@@ -4542,7 +4779,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         auto chosen = [&](const ident::Digest& id) {
             if (id != ident::Digest{} && std::find(res.toolchains.begin(), res.toolchains.end(), id) == res.toolchains.end()) res.toolchains.push_back(id);
         };
-        const bool cxxUsed = ((!goJob && !rustJob) || cgo || rustCxx) && !pyJob && !zigJob && !req.task_toolchain;
+        const bool cxxUsed = ((!goJob && !rustJob) || cgo || rustCxx) && !pyJob && !zigJob && !perlOnly && !req.task_toolchain;
         if (cxxUsed && t.chosen) chosen(t.identity);
         if (gt && gt->store_paths.empty()) chosen(gt->identity);
         if (rt && rt->store_paths.empty()) chosen(rt->identity);
@@ -4550,6 +4787,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         // A python job's interpreter, whether or not the client has one
         // (DIST-001 rules 10 and 35, PYTHON-001).
         if (pt && !pyTask && pt->store_paths.empty()) chosen(pt->identity);
+        // A perl job's interpreter (DIST-001 rule 10, PERL-001 rule 10).
+        if (plt && !perlTask && plt->store_paths.empty()) chosen(plt->identity);
         if (hostLinker && hostLinker->chosen) chosen(hostLinker->identity);
     }
     // A compile's inputs after its source are its candidate headers, which
@@ -5844,6 +6083,31 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // The shared libraries of the interpreter it runs, a copy in the
     // environment or a task's, are its program's too.
     if (pt && pythonExe != pt->exe) exes.push_back(pythonExe);
+    // A job that uses perl: its interpreter, its core library directories
+    // and the libperl it loads, or a Nix interpreter's store paths
+    // (PERL-001 rules 2 and 3); never its vendor and site directories.
+    // Inside an image, the image's, which it sees whole.
+    std::string perlExe, perlLib;
+    if (plt) {
+        auto staged = [&](const dsl::Value& v) {
+            if (auto st = req.staged.find(StagedKey(v.producer, v.text)); st != req.staged.end()) return slash(slash(stage, "deps"), st->second);
+            return slash(slash(slash(stage, "deps"), ident::Hex(req.producers.at(v.producer))), v.text);
+        };
+        perlExe = plt->exe;
+        if (!image && !perlTask && !plt->exe.empty()) {
+            mounts.insert(plt->exe);
+            exes.push_back(plt->exe);
+            for (const auto& d : plt->dirs) mounts.insert(d);
+            for (const auto& p : plt->store_paths) mounts.insert(p);
+        }
+        // A task's interpreter (rule 12), and the library directory of a
+        // toolchain with modules at its fixed path (rule 8).
+        if (auto it = job.fields.find(perl::TaskInterpreterField); it != job.fields.end() && !it->second.producer.empty()) {
+            perlExe = staged(it->second);
+            exes.push_back(perlExe);
+        }
+        if (auto it = job.fields.find(perl::LibField); it != job.fields.end() && !it->second.producer.empty()) perlLib = staged(it->second);
+    }
     // The host configuration's C/C++ toolchain, which links the build
     // scripts of a rust job that cross-compiles (RUST-001 rule 8).
     if (hostLinker) {
@@ -6158,6 +6422,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                     arg += golang::HelperPath;
                 } else if (s.text == python::InterpreterPlaceholder && pt) {
                     arg += pythonExe;  // PYTHON-001
+                } else if (s.text == perl::InterpreterPlaceholder && plt) {
+                    arg += perlExe;  // PERL-001
                 } else if (s.text == rust::CargoPlaceholder && rt) {
                     arg += rt->cargo;  // RUST-001
                 } else if (s.text == rust::RustcPlaceholder && rt) {
@@ -6321,6 +6587,15 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // A Nix toolchain's variables (CXX-005).
     if (t.nix) {
         for (const auto& kv : t.nix->vars) spec.env.push_back(kv);
+    }
+    // A job that uses perl gets none of the machine's variables that change
+    // what perl loads; with modules, the library directory is on @INC
+    // ahead of the core library directories (PERL-001 rules 2 and 8).
+    if (plt) {
+        for (const auto& v : ident::PerlEnvironmentVariables()) {
+            std::erase_if(spec.env, [&](const auto& kv) { return kv.first == v; });
+        }
+        if (!perlLib.empty()) spec.env.emplace_back("PERL5LIB", perlLib);
     }
     // configure reads no config.site of the machine (AUTOTOOLS-001 rule 4).
     if (autotools::IsPrimitive(job.kind)) {
@@ -6818,6 +7093,15 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                 return res;
             }
             return fail(*e);
+        }
+    }
+    // A perl.lib job: the interpreter wrote the first error it found, which
+    // is the job's, or installed the modules (PERL-001 rule 7).
+    if (job.kind == "perl.lib") {
+        if (auto text = readWhole(slash(slash(stage, "tmp"), perl::LibErrorFile)); text && !text->empty()) {
+            res.error = std::format("{}: {}", req.name, *text);
+            jobLine("failed", r.output);
+            return res;
         }
     }
     // A python.venv job: its interpreter laid out the environment; Jolt

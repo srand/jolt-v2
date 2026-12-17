@@ -51,6 +51,7 @@ nav:
       - Rust programs: guide/rust.md
       - Zig programs: guide/zig.md
       - Python packages and pytest: guide/python.md
+      - Perl and CPAN modules: guide/perl.md
       - Protocol buffers: guide/protobuf.md
       - FlatBuffers: guide/flatbuffers.md
       - Common recipes: guide/recipes.md

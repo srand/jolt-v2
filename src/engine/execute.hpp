@@ -19,6 +19,7 @@
 #include "files/files.hpp"
 #include "ident/fingerprint.hpp"
 #include "ident/go.hpp"
+#include "ident/perl.hpp"
 #include "ident/python.hpp"
 #include "ident/rust.hpp"
 #include "ident/zig.hpp"
@@ -407,6 +408,8 @@ public:
     void SetPythonLookup(PythonLookup l) { pythonLookup_ = std::move(l); }
     using ZigLookup = std::function<std::optional<ident::ZigToolchain>(const dsl::Config&)>;
     void SetZigLookup(ZigLookup l) { zigLookup_ = std::move(l); }
+    using PerlLookup = std::function<std::optional<ident::PerlToolchain>(const dsl::Config&)>;
+    void SetPerlLookup(PerlLookup l) { perlLookup_ = std::move(l); }
 
     // The builtin configuration host (DSL-005) for an execution platform,
     // its os and arch, whose C/C++ toolchain links the build scripts and
@@ -417,8 +420,8 @@ public:
     void SetHostConfig(HostConfig h) { hostConfig_ = std::move(h); }
 
     // With --remote (DIST-001): the identity of a configuration's toolchain
-    // of a kind, "cxx" (its C/C++ toolchain), "go", "rust", "zig" or "python"
-    // (GO-001, RUST-001, ZIG-001, PYTHON-001), is the one the scheduler chose, or an error if none is
+    // of a kind, "cxx" (its C/C++ toolchain), "go", "rust", "zig", "python"
+    // or "perl" (GO-001, RUST-001, ZIG-001, PYTHON-001, PERL-001), is the one the scheduler chose, or an error if none is
     // available; it may block until it is known. Nothing for a toolchain
     // whose identity the client computes on this machine: a Nix toolchain
     // in a build that has a Nix environment (CXX-005, DIST-005). With the
@@ -432,7 +435,7 @@ public:
     using RemoteToolchain = std::function<std::optional<std::variant<ChosenToolchain, std::string>>(const dsl::Config&, const std::string& kind)>;
     void SetRemoteToolchain(RemoteToolchain f) { remoteToolchain_ = std::move(f); }
     // With --remote, the identity of this machine's own toolchain of a kind,
-    // "cxx", "go", "rust" or "python", for configuration c, found and
+    // "cxx", "go", "rust", "python" or "perl", for configuration c, found and
     // identified as for a local build (DIST-001 rule 27); nothing if it has
     // none.
     std::optional<ident::Digest> OwnIdentity(const dsl::Config& c, const std::string& which);
@@ -523,6 +526,13 @@ public:
     // The same for its python toolchain's interpreter (DSL-023, PYTHON-001).
     std::optional<std::string> CheckPythonToolchain(const dsl::Config& c) {
         auto t = pythonToolchain(c);
+        if (auto* e = std::get_if<std::string>(&t)) return *e;
+        return std::nullopt;
+    }
+    // The same for its perl toolchain's interpreter (DSL-023, PERL-001
+    // rule 13).
+    std::optional<std::string> CheckPerlToolchain(const dsl::Config& c) {
+        auto t = perlToolchain(c);
         if (auto* e = std::get_if<std::string>(&t)) return *e;
         return std::nullopt;
     }
@@ -657,6 +667,7 @@ private:
     RustLookup rustLookup_;
     PythonLookup pythonLookup_;
     ZigLookup zigLookup_;
+    PerlLookup perlLookup_;
     HostConfig hostConfig_;
     RemoteToolchain remoteToolchain_;
     std::shared_ptr<const ident::NixEnvironment> nix_;
@@ -672,6 +683,7 @@ private:
     RunResult run(const RunRequest& req, const std::string& root);
     // An http job, which runs no command (DOWNLOAD-001).
     RunResult runHttp(const RunRequest& req);
+    RunResult runPerlFetch(const RunRequest& req);  // PERL-001 rule 5
     // A patch job, which copies a directory and applies patch files to the
     // copy without a command (PATCH-001), with the request's paths relative
     // to root.
@@ -837,6 +849,15 @@ private:
     gopp::sync::Mutex pythonMu_;
     std::map<std::string, std::variant<ident::PythonToolchain, std::string>> pythonToolchains_;     // by configuration name
     std::map<std::string, std::variant<ident::PythonToolchain, std::string>> ownPythonToolchains_;  // with --remote, this machine's (DIST-006)
+    // The interpreter of a configuration's perl toolchain, or of the
+    // builtin perl if it names none, found on this machine's PATH and
+    // identified once per build (PERL-001 rules 1 and 11); with --remote,
+    // as for go.
+    std::variant<ident::PerlToolchain, std::string> perlToolchain(const dsl::Config& c, bool own = false);
+    std::variant<ident::PerlToolchain, std::string> discoverPerl(const dsl::Config& c);
+    gopp::sync::Mutex perlMu_;
+    std::map<std::string, std::variant<ident::PerlToolchain, std::string>> perlToolchains_;     // by configuration name
+    std::map<std::string, std::variant<ident::PerlToolchain, std::string>> ownPerlToolchains_;  // with --remote, this machine's (DIST-006)
     // The installed toolchain of this machine that a configuration names,
     // with discoverMu_ held.
     std::variant<Toolchain, std::string> discoverToolchain(const dsl::Config& c);

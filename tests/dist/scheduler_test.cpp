@@ -446,6 +446,33 @@ TEST(SchedulerDIST001, S42_APythonJobGoesOnlyToWorkersWithTheChosenPythonToolcha
     EXPECT_EQ(sim.assigned("w1").size(), 3u);
 }
 
+// Rule 10 (PERL-001-S12, PERL-001 rules 1 and 10): w1 reports perl 5.38.2
+// and w2 no perl; the scheduler chooses the identity w1 reports for the
+// configuration's perl toolchain of version 5.38, and the perl.lib job and
+// the job of gen, which list that identity, go only to w1.
+TEST(SchedulerDIST001, PERL001_S12_APerlJobGoesOnlyToWorkersWithTheChosenPerlToolchain) {
+    Sim sim;
+    sim.worker("w1", {{"gcc", "13.2.0", 'A'}, {"perl", "5.38.2", 'L'}});
+    sim.worker("w2", {{"gcc", "13.2.0", 'A'}});
+    const auto b = buildId('1');
+    auto o = sim.openMsg(b);
+    auto pl = requestOf("perl");
+    pl->Version = "5.38";
+    o.Toolchains = gopp::append(std::move(o.Toolchains), pl);
+    ASSERT_TRUE(sim.open(ci, std::move(o)).status.ok());
+    auto ev = sim.events(b);
+    ASSERT_FALSE(ev.empty());
+    ASSERT_TRUE(ev[0].Opened);
+    ASSERT_EQ(ev[0].Opened->Toolchains.size(), 2u);
+    EXPECT_EQ(text(ev[0].Opened->Toolchains[1]->Identity), identity('L'));  // the perl that w1 reports
+    // The perl.lib job (perl only) and the job of gen (gcc and perl).
+    std::vector<JobSpec> jobs = {{.id = 1, .toolchain = 0, .more = {'L'}}, {.id = 2, .toolchain = 'A', .more = {'L'}}};
+    ASSERT_TRUE(sim.submit(b, jobs).ok());
+    sim.tick();
+    EXPECT_TRUE(sim.assigned("w2").empty());
+    EXPECT_EQ(sim.assigned("w1").size(), 2u);
+}
+
 // Rule 10 (ZIG-001-S09): two workers report zig 0.14.0 with the same
 // identity; the scheduler chooses it for the configuration's zig toolchain
 // of version 0.14, and a zig.build job, which lists only that identity,

@@ -61,8 +61,8 @@ std::variant<ConfigMap, Error> configs(const std::string& text, const Toolchains
 
 TEST(DSL023, TheBuiltinToolchains) {
     const auto& b = BuiltinToolchains();
-    ASSERT_EQ(b.size(), 7u);
-    for (const char* k : {"gcc", "clang", "msvc", "go", "rust", "zig", "python"}) {
+    ASSERT_EQ(b.size(), 8u);
+    for (const char* k : {"gcc", "clang", "msvc", "go", "rust", "zig", "python", "perl"}) {
         ASSERT_TRUE(b.contains(k)) << k;
         EXPECT_EQ(b.at(k).kind, k);
         EXPECT_TRUE(b.at(k).version.empty());
@@ -74,6 +74,54 @@ TEST(DSL023, TheBuiltinToolchains) {
     EXPECT_TRUE(b.at("rust").target.empty());
     EXPECT_EQ(b.at("zig").Language(), "zig");  // ZIG-001
     EXPECT_TRUE(b.at("zig").target.empty());
+    EXPECT_EQ(b.at("perl").Language(), "perl");  // PERL-001
+}
+
+// PERL-001 rules 1 and 4, DSL-023 rule 2: a perl toolchain sets version,
+// modules (relative to its rules file) and task, which a toolchain based on
+// it inherits; a configuration names at most one, and one that names none
+// uses the builtin perl.
+TEST(PERL001, APerlToolchainSetsVersionModulesAndTask) {
+    auto t = ok(resolve("toolchain perl538 : perl {\n  version = \"5.38\"\n  modules = \"cpan.lock\"\n}\n"
+                        "toolchain perlmine : perl538 { }\n"
+                        "toolchain perlbuilt : perl { task = perl.build }\n"));
+    EXPECT_EQ(t.at("perl538").kind, "perl");
+    EXPECT_EQ(t.at("perl538").version, "5.38");
+    EXPECT_EQ(t.at("perl538").modules, "rules/cpan.lock");
+    EXPECT_EQ(t.at("perl538").modules_file, "rules/toolchains.rules");
+    EXPECT_EQ(t.at("perl538").modules_pos.line, 3);
+    EXPECT_EQ(t.at("perlmine").modules, "rules/cpan.lock");
+    EXPECT_EQ(t.at("perlbuilt").task, "perl.build");
+    auto c = configs("config linux-amd64 {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = [\"gcc\", \"perl538\"]\n}\n"
+                     "config plain {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n}\n",
+                     t);
+    ASSERT_TRUE((std::holds_alternative<std::map<std::string, Config>>(c))) << std::get<Error>(c).String();
+    const auto& cs = std::get<std::map<std::string, Config>>(c);
+    ASSERT_NE(cs.at("linux-amd64").PerlToolchain(), nullptr);
+    EXPECT_EQ(cs.at("linux-amd64").PerlToolchainOrBuiltin().name, "perl538");
+    EXPECT_EQ(cs.at("linux-amd64").CxxToolchain()->name, "gcc");
+    EXPECT_EQ(cs.at("plain").PerlToolchain(), nullptr);
+    EXPECT_EQ(cs.at("plain").PerlToolchainOrBuiltin().name, "perl");
+    auto two = configs("config linux-amd64 {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = [\"perl\", \"perl538\"]\n}\n", t);
+    ASSERT_TRUE(std::holds_alternative<Error>(two));
+    EXPECT_NE(std::get<Error>(two).String().find("names two perl toolchains"), std::string::npos) << std::get<Error>(two).String();
+}
+
+// DSL-023 rules 2 and 5: modules only for perl, and perl sets no drivers,
+// target or packages; task together with version is an error.
+TEST(PERL001, APerlToolchainThatSetsDriversTargetOrPackagesIsAnError) {
+    for (const char* s : {"cc = \"/usr/bin/gcc\"", "cxx = \"/usr/bin/g++\"", "cl = \"cl.exe\"", "target = \"x\"", "packages = \"req.txt\""}) {
+        std::string e = err(resolve(std::string("toolchain p : perl { ") + s + " }\n"));
+        EXPECT_NE(e.find("doesn't apply to a perl toolchain; a perl toolchain sets version, modules or task"), std::string::npos) << s << ": " << e;
+    }
+    for (const char* k : {"gcc", "go", "python"}) {
+        std::string e = err(resolve(std::string("toolchain x : ") + k + " { modules = \"cpan.lock\" }\n"));
+        EXPECT_NE(e.find("sets modules, which doesn't apply"), std::string::npos) << k << ": " << e;
+    }
+    std::string e = err(resolve("toolchain p : perl {\n  task    = perl.build\n  version = \"5.38\"\n}\n"));
+    EXPECT_NE(e.find("\"p\""), std::string::npos) << e;
+    e = err(resolve("toolchain p : perl { modules = \"../../cpan.lock\" }\n"));
+    EXPECT_NE(e.find("the modules file \"../../cpan.lock\" of the toolchain \"p\" lies outside the workspace"), std::string::npos) << e;
 }
 
 // ZIG-001 rule 2: a zig toolchain may set version and target, a Zig target
@@ -185,7 +233,7 @@ TEST(DSL023, S05_AnUnknownBaseIsAnErrorListingTheToolchains) {
     std::string e = err(resolve("toolchain gcc13 : gcc { version = \"13\" }\n\n# 3\ntoolchain x : gccc { version = \"13\" }\n"));
     EXPECT_NE(e.find("rules/toolchains.rules:4:15: "), std::string::npos) << e;
     EXPECT_NE(e.find("\"x\" is based on \"gccc\""), std::string::npos) << e;
-    EXPECT_NE(e.find("the toolchains are \"clang\", \"gcc\", \"gcc13\", \"go\", \"msvc\", \"python\", \"rust\", \"x\" or \"zig\""), std::string::npos) << e;
+    EXPECT_NE(e.find("the toolchains are \"clang\", \"gcc\", \"gcc13\", \"go\", \"msvc\", \"perl\", \"python\", \"rust\", \"x\" or \"zig\""), std::string::npos) << e;
 }
 
 TEST(DSL023, ACycleOfBasesIsAnErrorNamingIt) {
@@ -207,11 +255,11 @@ TEST(DSL023, ADuplicateOrBuiltinNameIsAnErrorNamingBothLocations) {
 
 TEST(DSL023, AnUnknownSettingIsAnError) {
     std::string e = err(resolve("toolchain x : gcc {\n  version = \"13\"\n  ar      = \"/usr/bin/ar\"\n}\n"));
-    EXPECT_NE(e.find("rules/toolchains.rules:3:3: the toolchain \"x\" sets \"ar\"; a toolchain definition sets version, cc, cxx, cl, task, target or packages"),
+    EXPECT_NE(e.find("rules/toolchains.rules:3:3: the toolchain \"x\" sets \"ar\"; a toolchain definition sets version, cc, cxx, cl, task, target, packages or modules"),
               std::string::npos)
         << e;
     e = err(resolve("toolchain x : gcc {\n  job { run = [] }\n}\n"));
-    EXPECT_NE(e.find("a toolchain definition sets version, cc, cxx, cl, task, target or packages"), std::string::npos) << e;
+    EXPECT_NE(e.find("a toolchain definition sets version, cc, cxx, cl, task, target, packages or modules"), std::string::npos) << e;
 }
 
 TEST(DSL023, ASettingThatDoesntApplyToTheKindIsAnError) {

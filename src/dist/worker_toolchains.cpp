@@ -78,6 +78,7 @@ std::vector<ConfiguredToolchain> DetectToolchains(const std::string& path_env) {
     }
     if (auto zig = ident::FindOnPath("zig", path_env); zig && executable(*zig)) out.push_back(ConfiguredToolchain{"zig", *zig});  // ZIG-001
     if (auto py = ident::FindOnPath("python3", path_env); py && executable(*py)) out.push_back(ConfiguredToolchain{"python", *py});
+    if (auto pl = ident::FindOnPath("perl", path_env); pl && executable(*pl)) out.push_back(ConfiguredToolchain{"perl", *pl});  // PERL-001
     return out;
 }
 
@@ -144,6 +145,14 @@ std::variant<WorkerToolchain, std::string> identifyGoOrRust(const ConfiguredTool
         w.python = std::get<ident::PythonToolchain>(std::move(found));
         w.version = w.python->version;
         w.identity = w.python->identity;
+    } else if (t.kind == "perl") {
+        // Its links followed, as the client's executor finds perl
+        // (PERL-001 rules 1 and 9).
+        auto found = ident::DiscoverPerl(exe, index, cache_dir);
+        if (auto* e = std::get_if<std::string>(&found)) return std::format("{}: {}", t.driver, *e);
+        w.perl = std::get<ident::PerlToolchain>(std::move(found));
+        w.version = w.perl->version;
+        w.identity = w.perl->identity;
     } else {
         auto cargo = CargoOf(t.driver, path_env.empty() ? std::string(gopp::os::Getenv("PATH").view()) : path_env);
         if (!cargo) return std::format("{}: there is no cargo beside it or on PATH", t.driver);
@@ -163,7 +172,7 @@ std::variant<WorkerToolchain, std::string> identifyGoOrRust(const ConfiguredTool
 
 std::variant<WorkerToolchain, std::string> IdentifyToolchain(const ConfiguredToolchain& t, const std::string& cache_dir, const std::string& path_env) {
     if (t.kind == "msvc") return std::format("{}: msvc toolchains aren't supported on this machine yet", t.driver);
-    if (t.kind == "go" || t.kind == "rust" || t.kind == "zig" || t.kind == "python") return identifyGoOrRust(t, cache_dir, path_env);
+    if (t.kind == "go" || t.kind == "rust" || t.kind == "zig" || t.kind == "python" || t.kind == "perl") return identifyGoOrRust(t, cache_dir, path_env);
     // Kept in its cache directory between runs (IDENT-003).
     auto spec = ident::CachedDiscoverGnuToolchain(t.kind, CxxDriver(t), nullptr, {}, cache_dir);
     if (auto* e = std::get_if<std::string>(&spec)) return *e;

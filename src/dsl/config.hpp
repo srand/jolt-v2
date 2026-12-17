@@ -26,14 +26,14 @@ struct ToolchainDef {
         std::string value;
         Pos pos;
     };
-    std::map<std::string, Setting> settings;  // version, cc, cxx, cl, task, target and packages, as set
+    std::map<std::string, Setting> settings;  // version, cc, cxx, cl, task, target, packages and modules, as set
 };
 
 // A toolchain, builtin or defined, with the settings it inherits from its
 // bases (DSL-023).
 struct Toolchain {
     std::string name;     // as configurations name it
-    std::string kind;     // gcc, clang, msvc, go, rust, zig or python: its builtin root's
+    std::string kind;     // gcc, clang, msvc, go, rust, zig, python or perl: its builtin root's
     std::string version;  // the version a machine toolchain must match, empty if unset
     std::string cc, cxx, cl;  // driver paths to use instead of looking them up on PATH, empty if unset
     std::string task;     // the task whose export toolchain provides it (DSL-016), empty if unset
@@ -43,17 +43,24 @@ struct Toolchain {
     std::string packages;
     std::string packages_file;
     Pos packages_pos;
+    // A perl toolchain's modules file (PERL-001 rule 4): its workspace
+    // path, and the file and position of the setting, empty if unset.
+    std::string modules;
+    std::string modules_file;
+    Pos modules_pos;
     std::string file;     // where it is defined, empty for a builtin one
     Pos pos;
     // C/C++ for gcc, clang and msvc; go for go; rust for rust; zig for zig;
-    // python for python.
-    std::string Language() const { return kind == "go" || kind == "rust" || kind == "zig" || kind == "python" ? kind : "C/C++"; }
+    // python for python; perl for perl.
+    std::string Language() const {
+        return kind == "go" || kind == "rust" || kind == "zig" || kind == "python" || kind == "perl" ? kind : "C/C++";
+    }
 };
 
 // The toolchains a workspace's configurations can name, by name.
 using Toolchains = std::map<std::string, Toolchain>;
 
-// The builtin toolchains: gcc, clang, msvc, go, rust, zig and python (DSL-023).
+// The builtin toolchains: gcc, clang, msvc, go, rust, zig, python and perl (DSL-023).
 const Toolchains& BuiltinToolchains();
 
 // The builtin toolchains and the definitions of a workspace's rules, their
@@ -107,6 +114,10 @@ struct Config {
     const Toolchain* RustToolchain() const;
     const Toolchain* ZigToolchain() const;     // ZIG-001
     const Toolchain* PythonToolchain() const;  // PYTHON-001
+    const Toolchain* PerlToolchain() const;    // PERL-001
+    // The perl toolchain its jobs that use perl use: the one it names, or
+    // the builtin perl if it names none (PERL-001 rule 11).
+    const Toolchain& PerlToolchainOrBuiltin() const;
 };
 
 // The fixed values of os, arch and config.toolchain (DSL-013).

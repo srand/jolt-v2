@@ -165,6 +165,10 @@ struct SessionOptions {
     // python.wheels jobs (PYTHON-001 rule 5); this process's environment's
     // if unset. Tests give their server's URL.
     std::optional<std::string> pip_index_url;
+    // The value of CPAN_MIRROR that the client sets as the mirror of its
+    // perl.fetch jobs (PERL-001 rule 5); this process's environment's if
+    // unset. Tests give their server's URL.
+    std::optional<std::string> cpan_mirror;
     // Where the shared cache's token comes from (SEC-001): JOLT_TOKEN's
     // value, if set, and the token file. From the environment if unset.
     struct TokenSource {

@@ -29,7 +29,7 @@ const std::vector<std::string>& KnownToolchains() {
 const Toolchains& BuiltinToolchains() {
     static const Toolchains v = [] {
         Toolchains t;
-        for (const char* k : {"gcc", "clang", "msvc", "go", "rust", "zig", "python"}) {
+        for (const char* k : {"gcc", "clang", "msvc", "go", "rust", "zig", "python", "perl"}) {
             Toolchain b;
             b.name = b.kind = k;
             t.emplace(k, std::move(b));
@@ -83,6 +83,18 @@ const Toolchain* Config::PythonToolchain() const {
         if (t.Language() == "python") return &t;
     }
     return nullptr;
+}
+
+const Toolchain* Config::PerlToolchain() const {
+    for (const auto& t : toolchains) {
+        if (t.Language() == "perl") return &t;
+    }
+    return nullptr;
+}
+
+const Toolchain& Config::PerlToolchainOrBuiltin() const {
+    if (const Toolchain* t = PerlToolchain()) return *t;
+    return BuiltinToolchains().at("perl");
 }
 
 namespace {
@@ -166,19 +178,23 @@ private:
         t.pos = d.pos;
         for (const auto& [key, s] : d.settings) {
             // target only for rust (RUST-001) and zig (ZIG-001); packages
-            // only for python (PYTHON-001); task for the C/C++ kinds and
-            // python; the drivers only for the C/C++ kinds.
+            // only for python (PYTHON-001); modules only for perl
+            // (PERL-001); task for the C/C++ kinds, python and perl; the
+            // drivers only for the C/C++ kinds.
             const bool python = t.kind == "python";
-            const bool cxxKind = t.kind != "go" && t.kind != "rust" && t.kind != "zig" && !python;
-            bool applies = key == "version" || (key == "packages" && python) || (key == "task" && python) ||
+            const bool perl = t.kind == "perl";
+            const bool cxxKind = t.kind != "go" && t.kind != "rust" && t.kind != "zig" && !python && !perl;
+            bool applies = key == "version" || (key == "packages" && python) || (key == "modules" && perl) || (key == "task" && (python || perl)) ||
                            (key == "target" ? t.kind == "rust" || t.kind == "zig"
-                                            : key != "packages" && cxxKind && (key == "task" || (key == "cl" ? t.kind == "msvc" : t.kind != "msvc")));
+                                            : key != "packages" && key != "modules" && cxxKind &&
+                                                  (key == "task" || (key == "cl" ? t.kind == "msvc" : t.kind != "msvc")));
             if (!applies) {
                 fail(d, s.pos, std::format("the toolchain \"{}\" sets {}, which doesn't apply to a {} toolchain; {}", d.name, key, t.kind,
                                            t.kind == "go"      ? std::string("a go toolchain sets only version")
                                            : t.kind == "rust" ? std::string("a rust toolchain sets version or target")
                                            : t.kind == "zig"  ? std::string("a zig toolchain sets version or target")
                                            : python           ? std::string("a python toolchain sets version, packages or task")
+                                           : perl             ? std::string("a perl toolchain sets version, modules or task")
                                            : t.kind == "msvc" ? std::string("an msvc toolchain sets version, cl or task")
                                                               : std::format("a {} toolchain sets version, cc, cxx or task", t.kind)));
             }
@@ -186,6 +202,12 @@ private:
                 t.packages = s.value;
                 t.packages_file = d.file;
                 t.packages_pos = s.pos;
+                continue;
+            }
+            if (key == "modules") {
+                t.modules = s.value;
+                t.modules_file = d.file;
+                t.modules_pos = s.pos;
                 continue;
             }
             std::string* to = key == "version" ? &t.version
@@ -263,6 +285,14 @@ public:
             fail(c.root->pos, std::format("the configuration \"{}\" has root = task {} and names the python toolchain \"{}\": python jobs in a "
                                           "configuration with an image root run the image's python3, so it names no python toolchain",
                                           name, c.root->task, py->name));
+        }
+        // Perl jobs in an image run the image's perl (PERL-001 rule 11).
+        for (const auto& [name, c] : out) {
+            const Toolchain* pl = c.PerlToolchain();
+            if (!c.root || !pl) continue;
+            fail(c.root->pos, std::format("the configuration \"{}\" has root = task {} and names the perl toolchain \"{}\": jobs that use perl in a "
+                                          "configuration with an image root run the image's perl, so it names no perl toolchain",
+                                          name, c.root->task, pl->name));
         }
         return out;
     }

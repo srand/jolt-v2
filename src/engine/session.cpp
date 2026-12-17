@@ -27,6 +27,7 @@
 #include "download/download.hpp"
 #include "golang/modules.hpp"
 #include "golang/primitives.hpp"
+#include "perl/modules.hpp"
 #include "python/packages.hpp"
 #include "python/pytest.hpp"
 #include "rust/crates.hpp"
@@ -691,6 +692,11 @@ public:
                 if (const dsl::Toolchain* py = it->second.PythonToolchain(); py && !py->version.empty() && py->task.empty()) {
                     if (auto e = executor_->CheckPythonToolchain(it->second)) return abandon(discovering, 2, *e);
                 }
+                // And of its perl toolchain's interpreter (PERL-001 rule 13),
+                // unless a task provides it.
+                if (const dsl::Toolchain* pl = it->second.PerlToolchain(); pl && !pl->version.empty() && pl->task.empty()) {
+                    if (auto e = executor_->CheckPerlToolchain(it->second)) return abandon(discovering, 2, *e);
+                }
                 const dsl::Toolchain* t = it->second.CxxToolchain();
                 if (!t || t->version.empty() || !t->task.empty()) continue;
                 if (auto e = executor_->CheckToolchain(it->second)) return abandon(discovering, 2, *e);
@@ -1033,6 +1039,25 @@ private:
     };
     std::map<std::string, PythonEnv> pythonEnvs_;
     std::map<std::string, std::string> venvAt_;
+    // The library of each configuration's perl toolchain (PERL-001): the
+    // ids of its perl.fetch and perl.lib jobs, once declared, by
+    // configuration name; and where jobs read each library, by the id of
+    // its perl.lib job.
+    struct PerlEnv {
+        std::string toolchain;    // the definition's name
+        bool modules = false;     // it sets modules
+        std::string text;         // the modules file's text
+        std::string path;         // its workspace path
+        std::vector<std::string> archives;  // the archives' names, in the file's order
+        std::string fetch, lib;   // the jobs' ids
+        std::string at;           // where jobs read the library, below deps
+        bool declared = false;
+        // The interpreter a task provides (PERL-001 rule 12): the output
+        // directory that holds it, which jobs read, and its path.
+        std::optional<dsl::Value> interpreter_dir, interpreter;
+    };
+    std::map<std::string, PerlEnv> perlEnvs_;
+    std::map<std::string, std::string> perlLibAt_;
     std::optional<dsl::Config> host_;
     // The toolchain jolt.workspace names with host_toolchain for host_
     // (DSL-011), if it names one.
@@ -1946,6 +1971,14 @@ private:
             if (const dsl::Toolchain* p = c.PythonToolchain(); p && p->task.empty() && !nixProgram("python3")) {
                 toolchainRequests_.push_back(toolchainRequest(name, c, *p));
             }
+            // Its perl toolchain, whose identity is its interpreter's, or
+            // the builtin perl, which its jobs that use perl use if it names
+            // none, unless a task provides the interpreter (PERL-001 rules
+            // 1, 9, 11 and 12). The scheduler answers for a request no
+            // worker can serve only when a job asks for it.
+            if (const dsl::Toolchain& p = c.PerlToolchainOrBuiltin(); p.task.empty() && !nixProgram("perl")) {
+                toolchainRequests_.push_back(toolchainRequest(name, c, p));
+            }
         }
         // The C/C++ toolchain of the builtin configuration host, which links
         // the build scripts of rust jobs that cross-compile (RUST-001 rule
@@ -2025,6 +2058,7 @@ private:
                                        : which == "rust"   ? c.RustToolchain()
                                        : which == "zig"    ? c.ZigToolchain()
                                        : which == "python" ? c.PythonToolchain()
+                                       : which == "perl"   ? &c.PerlToolchainOrBuiltin()
                                                            : c.CxxToolchain();
             if (!tc) return std::format("the configuration \"{}\" names no {} toolchain", c.name, which == "cxx" ? std::string("C/C++") : which);
             const std::string kind = tc->kind, version = tc->version;
@@ -2035,6 +2069,7 @@ private:
             if (which == "rust" && nixProgram("rustc")) return std::nullopt;
             if (which == "zig" && nixProgram("zig")) return std::nullopt;
             if (which == "python" && nixProgram("python3")) return std::nullopt;
+            if (which == "perl" && nixProgram("perl")) return std::nullopt;
             // The configuration's request of its execution platform: the
             // builtin configuration host has one per platform (RUST-001
             // rule 8).
@@ -2109,7 +2144,7 @@ private:
     // names, as for a local build (DIST-001 rule 27); nothing if it has none.
     std::optional<ident::Digest> ownIdentity(const dist::RemoteToolchainRequest& q) {
         std::string which;
-        if (q.kind == "go" || q.kind == "rust" || q.kind == "python") which = q.kind;
+        if (q.kind == "go" || q.kind == "rust" || q.kind == "python" || q.kind == "perl") which = q.kind;
         else if (q.kind == "gcc" || q.kind == "clang" || q.kind == "msvc") which = "cxx";
         else return std::nullopt;
         auto c = config(q.configuration);
@@ -3681,6 +3716,86 @@ private:
         return std::format("the export toolchain of the task \"{}\" names python = \"{}\", which none of its jobs outputs", named.task, p);
     }
 
+    // The argument ${toolchain.perl}: the perl toolchain's interpreter
+    // (PERL-001 rule 10).
+    static dsl::Value perlArg() {
+        dsl::Value v = dsl::Value::String("");
+        v.segments.push_back(dsl::Segment{dsl::Segment::Kind::placeholder, perl::InterpreterPlaceholder});
+        return v;
+    }
+
+    // Whether a job uses perl: its command holds ${toolchain.perl}
+    // (PERL-001 rule 10).
+    static bool usesPerl(const dsl::DeclaredJob& j) {
+        auto in = [](const dsl::Value& a) {
+            return std::any_of(a.segments.begin(), a.segments.end(), [](const dsl::Segment& s) {
+                return s.kind == dsl::Segment::Kind::placeholder && s.text == perl::InterpreterPlaceholder;
+            });
+        };
+        // In its command, or in a file it runs, as rule.autotools's
+        // wrappers of autoreconf's programs.
+        return std::any_of(j.run.begin(), j.run.end(), in) ||
+               std::any_of(j.files.begin(), j.files.end(), [&](const auto& f) { return std::any_of(f.second.begin(), f.second.end(), in); });
+    }
+    static bool usesPerl(const dsl::TaskEvaluation& te) {
+        return std::any_of(te.jobs.begin(), te.jobs.end(), [](const dsl::DeclaredJob& j) { return usesPerl(j); });
+    }
+
+    // The interpreter that a configuration's perl toolchain takes from its
+    // definition's task, from the task's export toolchain { kind = perl
+    // perl = "<path>" } (PERL-001 rule 12), as pythonFromTask finds a
+    // python interpreter: the output directory of the task's job that holds
+    // it, which jobs read whole, and its path. An empty error: the build
+    // stopped for another job's error.
+    std::variant<std::pair<dsl::Value, dsl::Value>, std::string> perlFromTask(JobContext& ctx, const dsl::Config& cfg, const dsl::Toolchain& named,
+                                                                               const Instance* self) {
+        auto def = waitForTask(named.task);
+        if (!def) {
+            return std::format("{}:{}:{}: the toolchain \"{}\" of the configuration \"{}\" has task = {}, but there is no task named \"{}\"", named.file,
+                               named.pos.line, named.pos.col, named.name, cfg.name, named.task, named.task);
+        }
+        std::string root;
+        {
+            std::lock_guard lock(mu_);
+            root = self->root;
+        }
+        auto r = resolve(ctx, *def, {}, *toolchainConfig(cfg), self, root);
+        if (!r.error.empty()) return r.error;
+        std::lock_guard lock(mu_);
+        {
+            auto st = waitSettledLocked(r.name);
+            if (st == Instance::State::failed) return std::format("the toolchain task \"{}\" of the configuration \"{}\" failed", r.name, cfg.name);
+            if (st != Instance::State::evaluated) return std::string();  // stopped
+        }
+        const Instance& inst = instances_.at(r.name);
+        auto exp = inst.exports.find("toolchain");
+        if (exp == inst.exports.end()) {
+            return std::format("the configuration \"{}\" takes its perl toolchain from the task \"{}\", which has no export toolchain", cfg.name,
+                               named.task);
+        }
+        const auto& f = exp->second;
+        auto kind = f.find("kind");
+        if (kind == f.end()) return std::format("the export toolchain of the task \"{}\" has no kind", named.task);
+        if (kind->second.Plain() != "perl") {
+            return std::format("the configuration \"{}\" has toolchain = \"{}\", a perl toolchain, but the task \"{}\" provides a {} toolchain", cfg.name,
+                               named.name, named.task, kind->second.Plain());
+        }
+        auto exe = f.find("perl");
+        if (exe == f.end()) return std::format("the export toolchain of the task \"{}\" has no perl", named.task);
+        const dsl::Value& v = exe->second;
+        std::string p = v.kind == dsl::Value::Kind::path ? v.text : v.Plain();
+        // Relative to the outputs of the task's jobs (DSL-016 rule 2).
+        for (const auto& j : inst.info.jobs) {
+            if (!v.producer.empty() && v.producer != j.id) continue;
+            for (const auto& o : j.outputs) {
+                if (o == p) return std::pair{dsl::Value::Generated(j.id, o), dsl::Value::Generated(j.id, p)};
+                std::string dir = o.ends_with("/") ? o : o + "/";
+                if (p.starts_with(dir)) return std::pair{dsl::Value::Generated(j.id, o), dsl::Value::Generated(j.id, p)};
+            }
+        }
+        return std::format("the export toolchain of the task \"{}\" names perl = \"{}\", which none of its jobs outputs", named.task, p);
+    }
+
     // The image a configuration's root names (SANDBOX-008): the image
     // artifact of its root task, built in the configuration @<config>
     // names or in host, once the task's instance is evaluated. An error
@@ -4094,6 +4209,160 @@ private:
         return it->second;
     }
 
+    // The library of a configuration's perl toolchain, its modules file
+    // read once per build: an error names the file, the line and the
+    // entry, or the definition, the path and where it is set (PERL-001
+    // rule 4).
+    std::variant<PerlEnv, std::string> perlEnv(const dsl::Config& cfg, const dsl::Toolchain& pl) {
+        {
+            std::lock_guard lock(mu_);
+            if (auto it = perlEnvs_.find(cfg.name); it != perlEnvs_.end()) return it->second;
+        }
+        PerlEnv env;
+        env.toolchain = pl.name;
+        if (!pl.modules.empty()) {
+            env.modules = true;
+            env.path = pl.modules;
+            auto [data, err] = os::ReadFile(filepath::Join(root_, pl.modules).str());
+            if (err) {
+                return std::format("{}:{}:{}: the modules file \"{}\" of the toolchain \"{}\" can't be read: {}", pl.modules_file, pl.modules_pos.line,
+                                   pl.modules_pos.col, pl.modules, pl.name, std::string(err->Error().view()));
+            }
+            env.text = std::string(gopp::asStringView(data));
+            auto parsed = perl::ParseModules(env.text);
+            if (auto* e = std::get_if<perl::ModulesError>(&parsed)) return std::format("{}:{}: the entry \"{}\": {}", pl.modules, e->line, e->entry, e->message);
+            for (const auto& m : std::get<std::vector<perl::Module>>(parsed)) env.archives.push_back(m.archive);
+            const std::string key = std::format("perl.lib@{}/{}", cfg.name, pl.name);
+            env.fetch = key + "#perl.fetch";
+            env.lib = key + "#perl.lib";
+            // Below deps, where no task's artifact is: a task's name has no @.
+            env.at = std::format("{}/{}@perl/lib", cfg.name, pl.name);
+        }
+        std::lock_guard lock(mu_);
+        auto [it, added] = perlEnvs_.emplace(cfg.name, std::move(env));
+        if (added && it->second.modules) perlLibAt_[it->second.lib] = it->second.at;
+        return it->second;
+    }
+
+    // Makes a task instance's jobs that use perl use its configuration's
+    // perl toolchain, or the builtin perl if it names none: a task's
+    // interpreter, and with modules, the library directory (PERL-001 rules
+    // 8, 10 to 12). In a configuration with an image root, they run the
+    // image's perl.
+    std::optional<std::string> usePerlToolchain(const dsl::Config& cfg, dsl::TaskEvaluation& te,
+                                                const std::optional<std::pair<dsl::Value, dsl::Value>>& interpreter) {
+        if (!usesPerl(te) || cfg.root) return std::nullopt;
+        const dsl::Toolchain& pl = cfg.PerlToolchainOrBuiltin();
+        auto found = perlEnv(cfg, pl);
+        if (auto* e = std::get_if<std::string>(&found)) return *e;
+        const PerlEnv& env = std::get<PerlEnv>(found);
+        if (interpreter) {
+            std::lock_guard lock(mu_);
+            auto& known = perlEnvs_.at(cfg.name);
+            if (!known.interpreter) {
+                known.interpreter_dir = interpreter->first;
+                known.interpreter = interpreter->second;
+            }
+        }
+        for (auto& j : te.jobs) {
+            if (!usesPerl(j)) continue;
+            if (interpreter) {
+                j.inputs.push_back(interpreter->first);
+                j.fields[perl::TaskInterpreterField] = interpreter->second;
+            }
+            if (!env.modules) continue;
+            j.inputs.push_back(dsl::Value::Generated(env.lib, "lib/"));
+            j.fields[perl::LibField] = dsl::Value::Generated(env.lib, "lib");
+            j.fields[perl::ModulesField] = dsl::Value::String(env.text);
+        }
+        return std::nullopt;
+    }
+
+    // Declares the perl.fetch and perl.lib jobs of a configuration's perl
+    // toolchain, once per build, as jobs of the first task instance that
+    // uses them (PERL-001 rules 5 and 7). They are named by the toolchain
+    // and the configuration (ENGINE-006 rule 8).
+    void declarePerlEnv(const std::string& name, const dsl::Config& cfg, const dsl::TaskEvaluation& te) {
+        bool uses = false;
+        for (const auto& j : te.jobs) uses = uses || j.fields.contains(perl::LibField);
+        if (!uses) return;
+        std::lock_guard lock(mu_);
+        auto it = perlEnvs_.find(cfg.name);
+        if (it == perlEnvs_.end() || !it->second.modules || it->second.declared) return;
+        PerlEnv& env = it->second;
+        env.declared = true;
+        const dsl::Toolchain& pl = cfg.PerlToolchainOrBuiltin();
+        auto lines = [](std::string_view text) {
+            std::vector<dsl::Value> out;
+            for (std::size_t at = 0; at < text.size();) {
+                std::size_t nl = text.find('\n', at);
+                if (nl == std::string_view::npos) nl = text.size();
+                out.push_back(dsl::Value::String(std::string(text.substr(at, nl - at))));
+                at = nl + 1;
+            }
+            return out;
+        };
+        auto placed = [](const char* placeholder, const std::string& file) {
+            dsl::Value v = dsl::Value::String("");
+            v.segments.push_back(dsl::Segment{dsl::Segment::Kind::placeholder, placeholder});
+            v.segments.push_back(dsl::Segment{dsl::Segment::Kind::text, "/" + file});
+            return v;
+        };
+        // The mirror, from the client's CPAN_MIRROR (PERL-001 rule 5).
+        const std::string mirror = perl::MirrorOf(opts_.cpan_mirror.value_or(os::Getenv("CPAN_MIRROR").str()));
+        dsl::DeclaredJob fetch;
+        fetch.id = env.fetch;
+        fetch.kind = "perl.fetch";
+        fetch.file = pl.file;
+        fetch.pos = pl.pos;
+        fetch.rule = "perl";
+        fetch.files.emplace_back(perl::ModulesFile, lines(env.text));
+        fetch.fields[perl::ModulesPathField] = dsl::Value::String(env.path);
+        fetch.fields[perl::MirrorField] = dsl::Value::String(mirror);
+        fetch.outputs = {"archives/"};
+        dsl::DeclaredJob lib;
+        lib.id = env.lib;
+        lib.kind = "perl.lib";
+        lib.file = pl.file;
+        lib.pos = pl.pos;
+        lib.rule = "perl";
+        {
+            auto& run = lib.run.Mut();
+            run.push_back(perlArg());
+            run.push_back(placed("tmp", perl::LibScriptFile));
+            dsl::Value archives = dsl::Value::String("");
+            archives.segments.push_back(dsl::Segment{dsl::Segment::Kind::path, "archives", env.fetch});
+            run.push_back(std::move(archives));
+            run.push_back(placed("out", "lib"));
+            run.push_back(dsl::Value::String(env.path));
+            run.push_back(placed("tmp", perl::LibErrorFile));
+            for (const auto& a : env.archives) run.push_back(dsl::Value::String(a));
+        }
+        lib.files.emplace_back(perl::LibScriptFile, lines(perl::LibScript()));
+        lib.inputs.push_back(dsl::Value::Generated(env.fetch, "archives/"));
+        lib.outputs = {"lib/"};
+        if (env.interpreter) {
+            lib.inputs.push_back(*env.interpreter_dir);
+            lib.fields[perl::TaskInterpreterField] = *env.interpreter;
+        }
+        Instance& inst = instances_.at(name);
+        const std::string label = std::format("{}@{}", env.toolchain, cfg.name);
+        for (auto* j : {&fetch, &lib}) {
+            Declared d;
+            if (j == &lib) d.producers.insert(env.fetch);
+            if (j == &lib && env.interpreter) d.producers.insert(env.interpreter->producer);
+            d.req.name = std::format("{} {}", label, j->kind);
+            d.req.config = &cfg;
+            if (!logDir_.empty()) d.req.log_file = filepath::Join(logDir_, encode(cfg.name), encode(label), encode(j->kind) + ".log").str();
+            d.instance = name;
+            d.index = inst.info.jobs.size();
+            inst.info.jobs.push_back(*j);
+            d.job = std::make_shared<dsl::DeclaredJob>(std::move(*j));
+            declaredOf_[name].insert(d.job->id);
+            declared_.insert_or_assign(d.job->id, std::move(d));
+        }
+    }
+
     // Makes a task instance's python and pytest jobs run its configuration's
     // python toolchain: its interpreter, or its environment's with -I and
     // -B, reading the environment (PYTHON-001 rule 9). A rule that runs it
@@ -4394,6 +4663,15 @@ private:
                 if (auto at = venvAt_.find(env->second.producer); at != venvAt_.end()) {
                     d.req.staged[StagedKey(env->second.producer, "venv/")] = at->second;
                     d.req.staged[StagedKey(env->second.producer, env->second.text)] = at->second + "/bin/python";
+                }
+            }
+            // The library of the perl toolchain, at its fixed path (PERL-001
+            // rule 8).
+            if (auto lib = job.fields.find(perl::LibField); lib != job.fields.end() && !lib->second.producer.empty()) {
+                std::lock_guard lock(mu_);
+                if (auto at = perlLibAt_.find(lib->second.producer); at != perlLibAt_.end()) {
+                    d.req.staged[StagedKey(lib->second.producer, "lib/")] = at->second;
+                    d.req.staged[StagedKey(lib->second.producer, lib->second.text)] = at->second;
                 }
             }
             stageDirectories(job, d.req.staged);  // DSL-002
@@ -6098,6 +6376,18 @@ private:
             pythonInterpreter = std::get<std::pair<dsl::Value, dsl::Value>>(found);
         }
         if (auto e = usePythonToolchain(name, def, cfg, te, pythonInterpreter)) return *e;
+        // Its jobs that use perl use the configuration's perl toolchain, or
+        // the builtin perl, and its library if it sets modules (PERL-001).
+        std::optional<std::pair<dsl::Value, dsl::Value>> perlInterpreter;
+        if (const dsl::Toolchain* pl = cfg.PerlToolchain(); pl && !pl->task.empty() && !cfg.root && usesPerl(te)) {
+            auto found = perlFromTask(ctx, cfg, *pl, self);
+            if (auto* e = std::get_if<std::string>(&found)) {
+                if (e->empty()) return std::nullopt;  // the build stopped, for another job's error
+                return std::format("{}: {}", name, *e);
+            }
+            perlInterpreter = std::get<std::pair<dsl::Value, dsl::Value>>(found);
+        }
+        if (auto e = usePerlToolchain(cfg, te, perlInterpreter)) return std::format("{}: {}", name, *e);
         // What tasks that require it see, made before the session's mutex is
         // taken: its own artifacts and those it passes up.
         std::map<std::string, dsl::ArtifactFields> visible;
@@ -6242,6 +6532,7 @@ private:
             }
         }
         if (opts_.run_jobs) declarePythonEnv(name, cfg, te);  // PYTHON-001
+        if (opts_.run_jobs) declarePerlEnv(name, cfg, te);    // PERL-001
         if (opts_.run_jobs) declareJobs(name, def, params, cfg, te, reads, tools, programs, stagedShared, seenSyslibs, seenModules, seenModuleHeaders,
                                         taskToolchain, seenEnv);
         {

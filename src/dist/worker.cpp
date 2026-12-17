@@ -315,7 +315,7 @@ pb::WorkerEvent Worker::registration(bool* complete) {
         ot->Identity = bytes(t.identity);
         // A C/C++ toolchain's target, rustc's host triple, nothing for go
         // and python (DIST-002, RUST-001 rule 8).
-        ot->Triple = t.rust ? t.rust->host : t.go || t.zig || t.python ? std::string() : t.spec.target;
+        ot->Triple = t.rust ? t.rust->host : t.go || t.zig || t.python || t.perl ? std::string() : t.spec.target;
         r->Toolchains = gopp::append(std::move(r->Toolchains), ot);
     }
     for (const auto& [key, a] : attempts_) {
@@ -858,7 +858,7 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
     // 8), listed in no particular order (CxxToolchainRoles). A job that
     // uses no toolchain, such as a download (DOWNLOAD-001), or the
     // toolchains inside its image (SANDBOX-008), lists none.
-    std::optional<WorkerToolchain> tc, hostTc, goTc, rustTc, zigTc, pyTc;
+    std::optional<WorkerToolchain> tc, hostTc, goTc, rustTc, zigTc, pyTc, perlTc;
     std::vector<WorkerToolchain> cxxTcs;
     if (d.nix_toolchain && !d.execution.task_toolchain) {
         if (!env) return failed(std::format("{}: its toolchain is a Nix toolchain, but it names no Nix environment", d.name));
@@ -901,6 +901,7 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
         else if (t.rust) rustTc = t;
         else if (t.zig) zigTc = t;
         else if (t.python) pyTc = t;
+        else if (t.perl) perlTc = t;  // PERL-001
         else cxxTcs.push_back(t);
     }
     {
@@ -919,8 +920,8 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
     // A toolchain from a task: its kind, gcc, clang or msvc (DSL-016 rule
     // 12).
     if (!tc && d.execution.task_toolchain) kind = d.execution.task_toolchain->kind;
-    if (!tc && !d.execution.task_toolchain && !d.nix_toolchain && (goTc || rustTc || zigTc || pyTc)) {
-        kind = goTc ? "go" : rustTc ? "rust" : zigTc ? "zig" : "python";
+    if (!tc && !d.execution.task_toolchain && !d.nix_toolchain && (goTc || rustTc || zigTc || pyTc || perlTc)) {
+        kind = goTc ? "go" : rustTc ? "rust" : zigTc ? "zig" : pyTc ? "python" : "perl";
     }
     auto prepared = PrepareJob(d, kind);
     if (auto* e = std::get_if<std::string>(&prepared)) return failed(*e);
@@ -1080,6 +1081,10 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
     if (pyTc) {
         ident::PythonToolchain p = *pyTc->python;
         exec.SetPythonLookup([p](const dsl::Config&) -> std::optional<ident::PythonToolchain> { return p; });
+    }
+    if (perlTc) {
+        ident::PerlToolchain p = *perlTc->perl;
+        exec.SetPerlLookup([p](const dsl::Config&) -> std::optional<ident::PerlToolchain> { return p; });
     }
     cache::Client* client = cache_.get();
     std::vector<cache::NewIncludeRecord> records;

@@ -44,7 +44,7 @@ inline constexpr std::string_view DefaultWorkerConfig = "/etc/jolt/worker.conf";
 
 // A toolchain the file lists: its kind and driver path (DIST-002).
 struct ConfiguredToolchain {
-    std::string kind;  // gcc, clang, msvc, go, rust, zig or python (a rust toolchain's driver is its rustc, a python one's its python3)
+    std::string kind;  // gcc, clang, msvc, go, rust, zig, python or perl (a rust toolchain's driver is its rustc, a python one's its python3, a perl one's its perl)
     std::string driver;
 };
 

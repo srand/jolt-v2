@@ -208,9 +208,9 @@ std::optional<std::string> interpreterOf(const std::string& exe) { return ElfRea
 
 }  // namespace
 
-std::vector<std::string> SharedLibraries(const std::string& exe) {
+std::vector<std::string> SharedLibraries(const std::string& exe, const std::string& loader_of) {
     std::vector<std::string> out;
-    auto interp = interpreterOf(exe);
+    auto interp = interpreterOf(loader_of.empty() ? exe : loader_of);
     if (!interp) return {};  // static, or not ELF: it needs none
     OutputOptions quiet;
     quiet.with_stderr = false;

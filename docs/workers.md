@@ -88,26 +88,27 @@ toolchain clang 18.1.8 /usr/bin/clang
 toolchain go 1.23.4 /usr/local/go/bin/go
 toolchain rust 1.83.0 /usr/bin/rustc
 toolchain python 3.12.4 /usr/bin/python3
+toolchain perl 5.38.2 /usr/bin/perl
 ```
 
 It detects each gcc and g++ pair and clang and clang++ pair on its `PATH`
 (also with a version suffix, as `gcc-14`), the `go` on its `PATH`, and
-`rustc` with `cargo` on its `PATH`, and the `python3` on its `PATH`, and
+`rustc` with `cargo` on its `PATH`, the `python3` and the `perl` on its `PATH`, and
 identifies each one as a client does: a go toolchain by its `GOROOT`, a
-rust toolchain by its sysroot, a python toolchain by its interpreter (see
-[Go](guide/go.md), [Rust](guide/rust.md) and [Python](guide/python.md)). It registers as the
+rust toolchain by its sysroot, a python or perl toolchain by its interpreter (see
+[Go](guide/go.md), [Rust](guide/rust.md), [Python](guide/python.md) and [Perl](guide/perl.md)). It registers as the
 machine's host name, or the `id` you set, with the kind, version, path and
 identity of each toolchain. Builds whose configurations name a toolchain,
-C/C++, go, rust or python, get the identity of that kind that most
+C/C++, go, rust, python or perl, get the identity of that kind that most
 workers report, and their jobs go only to workers that report every
 identity they use: a job that runs a python toolchain's interpreter, such
-as `python.venv` or `pytest.test`, needs its identity; a go job with cgo, or a rust job that links with the configuration's C/C++
+as `python.venv` or `pytest.test`, needs its identity, and so does a job that uses perl; a go job with cgo, or a rust job that links with the configuration's C/C++
 toolchain, needs both. So keep the toolchains of your workers identical;
 workers and clients of different Jolt versions aren't supported together.
 
 To offer only some toolchains, list them; the list replaces detection. A
 rust toolchain's driver is its `rustc`, with `cargo` beside it (or else on
-`PATH`); a python toolchain's is its `python3`:
+`PATH`); a python toolchain's is its `python3`, a perl toolchain's its `perl`:
 
 ```text
 worker {

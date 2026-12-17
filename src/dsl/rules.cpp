@@ -282,9 +282,11 @@ std::variant<RuleFile, Error> CollectRules(std::shared_ptr<const File> f) {
             for (const auto& st : s.body->stmts) {
                 bool assign = st.kind == Stmt::Kind::assign && st.op == "=" && st.target.size() == 1;
                 const std::string key = assign ? st.target[0] : std::string();
-                if (key != "version" && key != "cc" && key != "cxx" && key != "cl" && key != "task" && key != "target" && key != "packages") {
+                if (key != "version" && key != "cc" && key != "cxx" && key != "cl" && key != "task" && key != "target" && key != "packages" &&
+                    key != "modules") {
                     return Error{f->path, st.pos,
-                                 std::format("the toolchain \"{}\" sets {}; a toolchain definition sets version, cc, cxx, cl, task, target or packages",
+                                 std::format("the toolchain \"{}\" sets {}; a toolchain definition sets version, cc, cxx, cl, task, target, packages or "
+                                             "modules",
                                              d.name, assign ? "\"" + key + "\"" : std::string("something other than a setting"))};
                 }
                 if (d.settings.contains(key)) return Error{f->path, st.pos, std::format("the toolchain \"{}\" sets {} twice", d.name, key)};
@@ -302,15 +304,16 @@ std::variant<RuleFile, Error> CollectRules(std::shared_ptr<const File> f) {
                     return Error{f->path, st.value->pos,
                                  std::format("the toolchain \"{}\" has an empty {}", d.name, key)};
                 }
-                // A python toolchain's packages file, relative to the rules
-                // file like any path written there (PYTHON-001 rule 3,
+                // A python toolchain's packages file or a perl toolchain's
+                // modules file, relative to the rules file like any path
+                // written there (PYTHON-001 rule 3, PERL-001 rule 4,
                 // DSL-002), and inside the workspace.
-                if (key == "packages") {
+                if (key == "packages" || key == "modules") {
                     std::string dir = gopp::filepath::Dir(f->path).str();
                     std::string p = gopp::filepath::IsAbs(value) ? value : gopp::filepath::Clean(gopp::filepath::Join(dir, value)).str();
                     if (gopp::filepath::IsAbs(p) || p == ".." || p.starts_with("../")) {
                         return Error{f->path, st.value->pos,
-                                     std::format("the packages file \"{}\" of the toolchain \"{}\" lies outside the workspace", value, d.name)};
+                                     std::format("the {} file \"{}\" of the toolchain \"{}\" lies outside the workspace", key, value, d.name)};
                     }
                     value = p;
                 }
@@ -2519,6 +2522,10 @@ private:
         }
         scope.Set("out", Value::Placeholder("out"));
         scope.Set("cpus", Value::Placeholder("cpus"));
+        // ${toolchain.perl}: the interpreter of the configuration's perl
+        // toolchain, as the job sees it (PERL-001 rule 10), unless a param
+        // of the rule has the name.
+        if (!scope.Find("toolchain")) scope.Set("toolchain", Value::Map({{"perl", Value::Placeholder("toolchain.perl")}}));
         scope.Set("deps", deps_);
         scope.Set("exports", exportsValue());
         {

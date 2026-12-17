@@ -7,6 +7,7 @@
 #include "dist/worker_config.hpp"
 #include "ident/fingerprint.hpp"
 #include "ident/go.hpp"
+#include "ident/perl.hpp"
 #include "ident/python.hpp"
 #include "ident/zig.hpp"
 #include "ident/rust.hpp"
@@ -19,14 +20,15 @@
 namespace jolt::dist {
 
 struct WorkerToolchain {
-    std::string kind;            // gcc, clang, go, rust, zig or python
-    std::string version;         // as the driver reports it; go's, rustc's, zig's and python3's (GO-001, RUST-001, ZIG-001, PYTHON-001)
+    std::string kind;            // gcc, clang, go, rust, zig, python or perl
+    std::string version;         // as the driver reports it; go's, rustc's, zig's, python3's and perl's (GO-001, RUST-001, ZIG-001, PYTHON-001, PERL-001)
     std::string path;            // the driver, as configured or found: gcc, gcc-14, clang, go, rustc, python3 ...
     ident::ToolchainSpec spec;   // a C/C++ toolchain's
     std::optional<ident::GoToolchain> go;          // a go toolchain's (GO-001)
     std::optional<ident::RustToolchain> rust;      // a rust toolchain's (RUST-001)
     std::optional<ident::ZigToolchain> zig;        // a zig toolchain's (ZIG-001)
     std::optional<ident::PythonToolchain> python;  // a python toolchain's: its interpreter's (PYTHON-001)
+    std::optional<ident::PerlToolchain> perl;      // a perl toolchain's: its interpreter's (PERL-001)
     ident::Digest identity{};
 };
 
@@ -36,8 +38,9 @@ struct WorkerToolchain {
 // beside it. A driver found again in a later directory, as the same file,
 // is skipped. Then the go on path_env, of kind go, the rustc on it, of
 // kind rust, if cargo is on it too, the zig on it, of kind zig, and the
-// python3 on it, of kind python (DIST-002 rule 5, ZIG-001 rule 1,
-// PYTHON-001 rule 1): the first of each.
+// python3 on it, of kind python, and the perl on it, of kind perl
+// (DIST-002 rule 5, ZIG-001 rule 1, PYTHON-001 rule 1, PERL-001 rule 1):
+// the first of each.
 std::vector<ConfiguredToolchain> DetectToolchains(const std::string& path_env);
 
 // The cargo of a rust toolchain whose driver is rustc: the cargo beside
@@ -57,7 +60,8 @@ std::string CxxDriver(const ConfiguredToolchain& t);
 // (IDENT-001 rule 13, RUST-001). A zig toolchain's, of its zig, likewise
 // (ZIG-001 rule 1). A python toolchain's, of its interpreter
 // python3, its links followed, as the client's executor computes it
-// (PYTHON-001 rules 1 and 8). An error names the driver.
+// (PYTHON-001 rules 1 and 8). A perl toolchain's, of its interpreter perl,
+// likewise (PERL-001 rules 1 and 9). An error names the driver.
 std::variant<WorkerToolchain, std::string> IdentifyToolchain(const ConfiguredToolchain& t, const std::string& cache_dir,
                                                              const std::string& path_env = {});
 
