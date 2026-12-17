@@ -15,7 +15,7 @@
     "Task names are unique across the workspace. Two definitions of the same task name are an error naming both files and lines.",
     "A parameter is declared as param <name>: <type> with an optional list of allowed values (in [...]) and an optional default (= expression).",
     "A parameter without a default must be bound; building a task with an unbound parameter is an error naming the task and the parameter.",
-    "Binding a parameter to a value outside its allowed values is an error naming the parameter, the value and the allowed values.",
+    "Binding a parameter to a value outside its allowed values is an error naming the parameter, the value and the allowed values. Its location is the assignment that gives the value, as for a rule's param (DSL-008 rule 39): when a requires entry (DSL-007) binds it, the error is at that binding's value in the entry (its file, line and column), which jolt build prints and the language server shows there (IDE-001 rule 3); a binding in a request or a -d option names the request or the option as given (rule 13); a default outside the list is at the default (DSL-008 rule 39).",
     "A build request on the command line is <task>[:<param>=<value>[,<param>=<value>...]][@<config>][:<job>]: the parameters follow one colon after the task name, separated by commas, @<config> selects a configuration, and :<job> names one job (ENGINE-010), for example jolt build lib:debug=true,opt=2@linux-amd64-gcc:src/a.o. A value may be quoted with single or double quotes inside the request; the quotes aren't part of the value, and inside them \",\", \":\" and \"@\" are literal, as in jolt build \"unittests:filter='A*:B*'\", which binds filter to A*:B*. An unquoted value ends at the first \",\", \"@\" or \":\". The form with one colon per parameter, lib:a=1:b=2, is an error with the hint \"params are separated by ',': lib:a=1,b=2\"; a request that binds a single parameter is the same in both forms.",
     "A task instance is a task with all parameters bound, in a configuration. Two requests for the same task with the same parameter values, in configurations that agree on every attribute the task reads, are one task instance, built once.",
     "jolt build -d <task>:<param>=<value>, or --default <task>:<param>=<value>, changes the default of the parameter <param> of the task <task> for that build: every instance of <task> in the build, in every configuration, for which neither its request (rule 8) nor the requires entry that reaches it (DSL-007) binds <param> gets <value>, as if the task declared <value> as the default. A parameter without a default gets one, so that it no longer has to be bound (rule 6). A binding in a request or a requires entry always wins over -d. The option may be given any number of times, for different tasks and parameters. <task>, <param> and <value> are written as in a request, with the same quoting (rule 8): jolt build -d \"lib:pattern='A*:B*'\" gives pattern the value A*:B*.",
@@ -50,7 +50,8 @@
     "DSL-004-S21",
     "DSL-004-S22",
     "DSL-004-S23",
-    "DSL-004-S24"
+    "DSL-004-S24",
+    "DSL-004-S25"
   ],
   "contracts": [
     "contracts/inspect.schema.json"
