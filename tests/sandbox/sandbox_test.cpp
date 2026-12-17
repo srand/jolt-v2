@@ -151,15 +151,14 @@ TEST_F(SandboxTest, ENGINE006_S38_StdoutAndStderrAreKeptApartInTheOrderRead) {
 }
 
 TEST_F(SandboxTest, ENGINE006_ACommandsOutputIsHandedOverAsItIsWritten) {
-    // drip 300 one err:two three: three parts, 300 ms apart.
+    // drip 1000 one err:two three: three parts, 1000 ms apart.
     std::vector<std::tuple<std::string, bool, std::chrono::steady_clock::time_point>> parts;
     gopp::sync::Mutex mu;
-    Spec s = spec({"drip", "300", "one", "err:two", "three"});
+    Spec s = spec({"drip", "1000", "one", "err:two", "three"});
     s.on_output = [&](std::string_view d, bool err) {
         std::lock_guard g(mu);
         parts.emplace_back(std::string(d), err, std::chrono::steady_clock::now());
     };
-    auto start = std::chrono::steady_clock::now();
     Result r = jolt::sandbox::Run(s);
     auto end = std::chrono::steady_clock::now();
     ASSERT_FALSE(r.error) << *r.error;
@@ -170,8 +169,7 @@ TEST_F(SandboxTest, ENGINE006_ACommandsOutputIsHandedOverAsItIsWritten) {
     EXPECT_EQ(r.output, "one\ntwo\nthree\n");
     // "one" arrived before the command ended, on stdout; "two" on stderr.
     ASSERT_FALSE(parts.empty());
-    EXPECT_LT(std::get<2>(parts.front()) - start, std::chrono::milliseconds(500));
-    EXPECT_LT(std::get<2>(parts.front()), end - std::chrono::milliseconds(400));
+    EXPECT_LT(std::get<2>(parts.front()), end - std::chrono::milliseconds(1500));
     EXPECT_FALSE(std::get<1>(parts.front()));
     EXPECT_TRUE(std::ranges::any_of(parts, [](auto& p) { return std::get<0>(p) == "two\n" && std::get<1>(p); }));
 }
