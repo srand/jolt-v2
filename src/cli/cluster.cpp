@@ -282,7 +282,7 @@ int ClusterJoin(const ClusterJoinOptions& o, io::Writer& out, io::Writer& err) {
     const std::string configDir = o.config_dir.empty() ? dirOf(sec::TokenFilePath()) : o.config_dir;
     const std::string tokenFile = o.config_dir.empty() ? sec::TokenFilePath() : filepath::Join(configDir, "token").str();
     const std::string clientFile = filepath::Join(configDir, "client.conf").str();
-    const std::string workerFile = o.config ? filepath::Abs(*o.config).first.str() : std::string(dist::DefaultWorkerConfig);
+    const std::string workerFile = o.config ? filepath::Abs(*o.config).first.str() : dist::DefaultWorkerConfig();
     auto refuse = [&](const std::string& file, std::string_view what) {
         fmt::Println(err, "jolt cluster join: {} {}: --force replaces it", file, what);
         return 1;
