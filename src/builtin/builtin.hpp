@@ -10,7 +10,8 @@
 // rule.oci.push (DOCKER-002, DOCKER-003), rule.rust.executable and
 // rule.rust.test (RUST-001, RUST-002), rule.pytest (PYTHON-002), and
 // rule.zig.executable, rule.zig.library and rule.zig.test (ZIG-001,
-// ZIG-002).
+// ZIG-002), and the builtin presets, such as preset.release and
+// preset.cxx.asan (DSL-032, CXX-011).
 #pragma once
 
 #include <string>
@@ -20,6 +21,8 @@
 namespace jolt::builtin {
 
 // Each builtin *.rules file: the name it is reported under, and its text.
+// A builtin rules file may hold preset blocks, the builtin presets
+// (DSL-032), which a workspace's rules files can't.
 const std::vector<std::pair<std::string, std::string>>& RuleFiles();
 
 // Whether the host program defined in file is run through the interpreter
@@ -29,5 +32,8 @@ const std::vector<std::pair<std::string, std::string>>& RuleFiles();
 // autoheader, autom4te, aclocal and automake, which are Perl scripts
 // (AUTOTOOLS-001).
 bool RunsThroughInterpreter(const std::string& name, const std::string& file);
+
+// Whether a file named as RuleFiles names them is a builtin one.
+bool IsBuiltinFile(const std::string& file);
 
 }  // namespace jolt::builtin

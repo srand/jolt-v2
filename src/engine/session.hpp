@@ -589,7 +589,7 @@ struct SymbolResult {
 
 struct Symbol {
     std::string name;
-    std::string file;  // workspace path; a builtin rule's is its name, such as cxx.rules
+    std::string file;  // workspace path; a builtin rule's or preset's is its file's name, such as <builtin>/cxx.rules
     int line = 1;
     int col = 1;
     std::string doc;   // the # comment lines above it
@@ -599,10 +599,14 @@ struct Symbol {
     std::vector<std::string> provides;  // a rule's provided names, by short name (DSL-008)
     std::vector<SymbolResult> results;  // a task's results, in the order of its use lines
     bool abstract_ = false;             // an abstract task, only a base (DSL-019)
+    // A preset's statements as jolt fmt writes them, its use preset lines
+    // and values (DSL-020, DSL-032).
+    std::vector<std::string> statements;
 };
 
 struct Symbols {
     std::vector<Symbol> tasks, rules, classes, configs, hosts, syslibs;  // each sorted by name
+    std::vector<Symbol> presets;  // the workspace's and the builtin ones (DSL-020, DSL-032), sorted by name
     // The override task <task> blocks (DSL-028): each as the task it
     // amends, at the override's location.
     std::vector<Symbol> overrides;

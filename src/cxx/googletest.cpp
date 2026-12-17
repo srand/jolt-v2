@@ -39,6 +39,8 @@ const std::vector<FieldDecl> runFields = {
     // Coverage (COVERAGE-001 rule 4): collected and converted with the
     // notes files of gcc's instrumented compiles.
     field("coverage", boolean()), field("notes", ValueType::ListOf(path())),
+    // The program's sanitizers, from its bin artifact (CXX-011 rule 5).
+    field("sanitizers", ValueType::ListOf(str())),
 };
 
 // googletest.list: the options of its listing, those of the suite jobs it
@@ -48,6 +50,7 @@ const std::vector<FieldDecl> listFields = {
     field("program", path(), true), field("filter", str()),     field("disabled", boolean()), field("repeat", integer()),
     field("brief", boolean()),      field("shuffle", boolean()), field("seed", integer()),     field("fail_fast", boolean()),
     field("coverage", boolean()),   field("notes", ValueType::ListOf(path())),
+    field("sanitizers", ValueType::ListOf(str())),  // CXX-011
 };
 
 // googletest.suite: the listed test cases of one test suite of the program
@@ -57,6 +60,7 @@ const std::vector<FieldDecl> suiteFields = {
     field("tests", ValueType::ListOf(str()), true),               field("repeat", integer()),
     field("brief", boolean()),      field("disabled", boolean()),
     field("coverage", boolean()),   field("notes", ValueType::ListOf(path())),
+    field("sanitizers", ValueType::ListOf(str())),  // CXX-011
 };
 
 // googletest.report: the listings of the rule's googletest.list jobs, of
@@ -599,7 +603,7 @@ std::variant<std::vector<cmake::native::CreatedJob>, std::string> CreatedJobs(co
         std::vector<Value> names;
         for (const auto& t : tests) names.push_back(Value::String(t));
         f["tests"] = Value::List(std::move(names));
-        for (const char* name : {"repeat", "brief", "disabled", "coverage", "notes"}) {
+        for (const char* name : {"repeat", "brief", "disabled", "coverage", "notes", "sanitizers"}) {
             if (auto it = list.fields.find(name); it != list.fields.end()) f[name] = it->second;
         }
         auto cmd = googletest::Translate("googletest.suite", f, Context{});
@@ -644,6 +648,24 @@ std::string Failure(const dsl::DeclaredJob& job, int exit_code, const std::optio
     }
     if (n == 0) return std::format("the program of \"{}\" {}, and its report names no failed test", task, ended(exit_code));
     return std::format("{} of \"{}\" failed: {}", n == 1 ? "a test" : std::format("{} tests", n), task, failed);
+}
+
+std::vector<std::pair<std::string, std::string>> SanitizerEnvironment(const std::vector<std::string>& sanitizers, const std::string& os) {
+    std::vector<std::pair<std::string, std::string>> out;
+    auto has = [&](const char* s) { return std::find(sanitizers.begin(), sanitizers.end(), s) != sanitizers.end(); };
+    if (has("address")) out.emplace_back("ASAN_OPTIONS", os == "macos" ? "halt_on_error=1:detect_leaks=0" : "halt_on_error=1:detect_leaks=1");
+    if (has("undefined")) out.emplace_back("UBSAN_OPTIONS", "halt_on_error=1:print_stacktrace=1");
+    if (has("thread")) out.emplace_back("TSAN_OPTIONS", "halt_on_error=1");
+    return out;
+}
+
+std::vector<std::string> SanitizersOf(const dsl::DeclaredJob& job) {
+    std::vector<std::string> out;
+    if (job.kind != "googletest.run" && job.kind != "googletest.list" && job.kind != "googletest.suite") return out;
+    auto it = job.fields.find("sanitizers");
+    if (it == job.fields.end()) return out;
+    for (const auto& v : it->second.items) out.push_back(v.Plain());
+    return out;
 }
 
 }  // namespace jolt::cxx::googletest

@@ -351,6 +351,22 @@ public:
             if (r->stmt && r->stmt->body) provided(r->stmt->body->stmts);
             out.rules.push_back(std::move(y));
         }
+        // The presets, builtin ones too, with their statements (DSL-020,
+        // DSL-032).
+        for (const auto& [name, p] : visibleTo(presets_, view)) {
+            Symbol y = symbol(name, p->file, p->pos, p->stmt);
+            y.builtin = builtins.contains(p->file);
+            if (p->stmt && p->stmt->body) {
+                for (const auto& st : p->stmt->body->stmts) {
+                    std::string target;
+                    for (const auto& part : st.target) target += (target.empty() ? "" : ".") + part;
+                    if (auto used = dsl::UsedPreset(st)) y.statements.push_back(std::format("use {}preset.{}", st.final_ ? "final " : "", *used));
+                    else if (st.kind == dsl::Stmt::Kind::assign && st.value) y.statements.push_back(std::format("{} {} {}", target, st.op, dsl::FormatExpr(*st.value)));
+                    else if (st.kind == dsl::Stmt::Kind::let_ && st.value) y.statements.push_back(std::format("let {} = {}", st.name, dsl::FormatExpr(*st.value)));
+                }
+            }
+            out.presets.push_back(std::move(y));
+        }
         for (const auto& [name, c] : visibleTo(classes_, view)) out.classes.push_back(symbol(name, c->file, c->pos, c->stmt));
         for (const auto& [name, h] : visibleTo(hosts_, view)) out.hosts.push_back(symbol(name, h->file, h->pos, h->stmt));
         for (const auto& [name, l] : visibleTo(syslibs_, view)) out.syslibs.push_back(symbol(name, l->file, l->pos, nullptr));
@@ -3087,13 +3103,17 @@ private:
         executor_->SetSharedIncludeRecords(std::move(records));
     }
 
-    // The builtin rules (CXX-002, CXX-003), registered before any of the
-    // workspace's.
+    // The builtin rules (CXX-002, CXX-003) and the builtin presets
+    // (DSL-032), registered before any of the workspace's.
     std::optional<std::string> registerBuiltinRules() {
         for (const auto& [name, text] : builtin::RuleFiles()) {
             dsl::ParseResult pr = dsl::Parse(dsl::SourceFile{name, text, dsl::FileKind::rules});
             if (pr.error) return pr.error->String();
-            if (auto e = registerRules(std::make_shared<const dsl::File>(std::move(*pr.file)), builtinScope)) return *e;
+            auto file = std::make_shared<const dsl::File>(std::move(*pr.file));
+            if (auto e = registerRules(file, builtinScope)) return *e;
+            auto presets = dsl::CollectPresets(file);
+            if (auto* e = std::get_if<dsl::Error>(&presets)) return e->String();
+            if (auto e = registerPresets(std::move(std::get<std::vector<dsl::PresetDef>>(presets)), builtinScope)) return *e;
         }
         return std::nullopt;
     }
@@ -3294,10 +3314,32 @@ private:
 
     // Preset names are unique across the workspace (DSL-020), each
     // workspace's presets its own (DSL-022).
+    // A workspace preset can't take a builtin preset's name, nor start
+    // with a builtin family (DSL-032 rule 2); the builtin rules and presets
+    // are registered first.
     JobError registerPresets(std::vector<dsl::PresetDef> presets, const std::string& ws) {
         std::lock_guard lock(mu_);
         auto& scope = presets_[ws];
         for (auto& p : presets) {
+            if (ws != builtinScope) {
+                if (auto b = presets_.find(builtinScope); b != presets_.end()) {
+                    if (auto it = b->second.find(p.name); it != b->second.end()) {
+                        return std::format("{}:{}:{}: the preset preset.{} has the name of the builtin preset preset.{} that Jolt ships ({} line {}); "
+                                           "a workspace preset takes another name",
+                                           p.file, p.pos.line, p.pos.col, p.name, p.name, it->second.file, it->second.pos.line);
+                    }
+                }
+                if (auto dot = p.name.find('.'); dot != std::string::npos) {
+                    const std::string family = p.name.substr(0, dot);
+                    auto builtins = rules_.find(builtinScope);
+                    if (builtins != rules_.end() &&
+                        std::any_of(builtins->second.begin(), builtins->second.end(), [&](const auto& r) { return r.second.family == family; })) {
+                        return std::format("{}:{}:{}: the preset preset.{} starts with the family {} of Jolt's builtin rules and presets; a "
+                                           "workspace preset's name doesn't start with a builtin family",
+                                           p.file, p.pos.line, p.pos.col, p.name, family);
+                    }
+                }
+            }
             if (auto it = scope.find(p.name); it != scope.end()) {
                 const auto& a = it->second.file < p.file || (it->second.file == p.file && it->second.pos.line < p.pos.line) ? it->second : p;
                 const auto& b = &a == &it->second ? p : it->second;

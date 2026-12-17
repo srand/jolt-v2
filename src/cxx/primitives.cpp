@@ -138,7 +138,9 @@ const std::vector<FieldDecl> compileFields = {
     field("std", str(), {"c11", "c17", "c23", "c++17", "c++20", "c++23", "c++26"}),
     field("optimize", str(), {"none", "debug", "speed", "size"}),
     field("debug_info", boolean()),
-    field("warnings", str(), {"default", "all", "error"}),
+    field("warnings", str(), {"default", "all", "error", "strict"}),
+    // The sanitizers it is built with (CXX-011).
+    field("sanitizers", strings()),
     field("pic", boolean()),
     field("visibility", str(), {"default", "hidden"}),
     field("defines", strings()),
@@ -166,6 +168,7 @@ const std::vector<FieldDecl> linkFields = {
     field("libs", strings()),
     field("ldflags", strings()),
     field("debug_info", boolean()),
+    field("sanitizers", strings()),  // CXX-011
     field("name", str()),    // names the file; the task's name if empty (CXX-002, CXX-003)
     field("output", str()),  // <name>, or lib<name>.so for a shared library, by default
     // Links the coverage runtime (COVERAGE-001 rule 2).
@@ -236,6 +239,13 @@ std::vector<Value> getList(const FieldValues& f, const std::string& name) {
     const Value* v = get(f, name);
     if (!v) return {};
     return v->items;
+}
+
+// The sanitizers a compile or link is built with (CXX-011), in order.
+std::vector<std::string> sanitizersOf(const FieldValues& f) {
+    std::vector<std::string> out;
+    for (const auto& v : getList(f, "sanitizers")) out.push_back(v.Plain());
+    return out;
 }
 
 // The object a compile writes: the source's path relative to the task's
@@ -338,14 +348,10 @@ std::variant<Command, std::string> compile(const FieldValues& f, const Context& 
     if (opt == "speed") c.run.push_back(text("-O2"));
     if (opt == "size") c.run.push_back(text("-Os"));
     if (getBool(f, "debug_info")) c.run.push_back(text("-g"));
-    std::string warn = getString(f, "warnings");
-    if (warn == "all" || warn == "error") {
-        c.run.push_back(text("-Wall"));
-        c.run.push_back(text("-Wextra"));
-    }
-    if (warn == "error") c.run.push_back(text("-Werror"));
+    for (const auto& w : WarningFlags(ctx.toolchain, getString(f, "warnings"), lang)) c.run.push_back(text(w));
     if (getBool(f, "pic") && ctx.target_os == "linux") c.run.push_back(text("-fPIC"));
     if (getString(f, "visibility") == "hidden") c.run.push_back(text("-fvisibility=hidden"));
+    for (const auto& a : SanitizerCompileFlags(ctx.toolchain, sanitizersOf(f))) c.run.push_back(text(a));
     // The defines, the incpaths, and the raw flags last, so that they can
     // override the rest.
     for (const auto& d : getList(f, "defines")) c.run.push_back(text("-D" + d.Plain()));
@@ -548,9 +554,8 @@ std::variant<Command, std::string> msvcCompile(const FieldValues& f, const Conte
     if (opt == "speed") c.run.push_back(text("/O2"));
     if (opt == "size") c.run.push_back(text("/O1"));
     if (getBool(f, "debug_info")) c.run.push_back(text("/Z7"));
-    std::string warn = getString(f, "warnings");
-    if (warn == "all" || warn == "error") c.run.push_back(text("/W4"));
-    if (warn == "error") c.run.push_back(text("/WX"));
+    for (const auto& w : WarningFlags(ctx.toolchain, getString(f, "warnings"), lang)) c.run.push_back(text(w));
+    for (const auto& a : SanitizerCompileFlags(ctx.toolchain, sanitizersOf(f))) c.run.push_back(text(a));
     for (const auto& d : getList(f, "defines")) c.run.push_back(text("/D" + d.Plain()));
     for (const auto& i : getList(f, "incpaths")) c.run.push_back(withPath("/I", i));
     // The msvc CRT's and the Windows SDK's include directories, never
@@ -656,6 +661,7 @@ std::variant<Command, std::string> msvcLink(const FieldValues& f, const Context&
         c.run.push_back(withPlaceholder("", MsvcPdbSourcePath, dir));
     }
     c.run.push_back(text("/Brepro"));
+    for (const auto& a : SanitizerLinkFlags(ctx.toolchain, sanitizersOf(f))) c.run.push_back(text(a));  // CXX-011
     msvcPrefixMaps(c, ctx, MsvcLinkPathmap);
     for (const auto& d : ctx.toolchain_libpaths) c.run.push_back(withPath("/LIBPATH:", d));
     c.run.push_back(withPlaceholder("/OUT:", "out", "/" + out));
@@ -731,6 +737,7 @@ std::variant<Command, std::string> link(const FieldValues& f, const Context& ctx
     // The coverage runtime, for its own instrumented objects or those of an
     // archive or shared library it links (COVERAGE-001 rule 2).
     if (getBool(f, "coverage")) c.run.push_back(text(ctx.toolchain == "clang" ? "-fprofile-instr-generate" : "--coverage"));
+    for (const auto& a : SanitizerLinkFlags(ctx.toolchain, sanitizersOf(f))) c.run.push_back(text(a));  // CXX-011
     prefixMaps(c);
     c.run.push_back(text("-o"));
     c.run.push_back(withPlaceholder("", "out", "/" + out));
@@ -771,6 +778,78 @@ std::variant<Command, std::string> link(const FieldValues& f, const Context& ctx
 }
 
 }  // namespace
+
+std::vector<std::string> WarningFlags(const std::string& toolchain, const std::string& warnings, const std::string& language) {
+    std::vector<std::string> out;
+    const bool error = warnings == "error" || warnings == "strict";
+    if (toolchain == "msvc") {
+        if (warnings == "all" || error) out.push_back("/W4");
+        if (error) out.push_back("/WX");
+        if (warnings == "strict") out.push_back("/permissive-");
+        return out;
+    }
+    if (warnings == "all" || error) out.insert(out.end(), {"-Wall", "-Wextra"});
+    if (error) out.push_back("-Werror");
+    if (warnings == "strict") {
+        out.insert(out.end(), {"-Wpedantic", "-Wshadow", "-Wconversion", "-Wsign-conversion"});
+        // For C++ sources only (CXX-011 rule 1).
+        if (language == "c++") out.insert(out.end(), {"-Wnon-virtual-dtor", "-Wold-style-cast", "-Woverloaded-virtual"});
+    }
+    return out;
+}
+
+std::vector<std::string> SanitizerCompileFlags(const std::string& toolchain, const std::vector<std::string>& sanitizers) {
+    std::vector<std::string> out;
+    if (sanitizers.empty()) return out;
+    if (toolchain == "msvc") {
+        if (std::find(sanitizers.begin(), sanitizers.end(), "address") != sanitizers.end()) out.push_back("/fsanitize=address");
+        return out;
+    }
+    for (const auto& s : sanitizers) out.push_back("-fsanitize=" + s);
+    out.push_back("-fno-omit-frame-pointer");
+    if (std::find(sanitizers.begin(), sanitizers.end(), "undefined") != sanitizers.end()) out.push_back("-fno-sanitize-recover=undefined");
+    return out;
+}
+
+std::vector<std::string> SanitizerLinkFlags(const std::string& toolchain, const std::vector<std::string>& sanitizers) {
+    std::vector<std::string> out;
+    if (toolchain == "msvc") {
+        if (std::find(sanitizers.begin(), sanitizers.end(), "address") != sanitizers.end()) out.push_back("/fsanitize=address");
+        return out;
+    }
+    for (const auto& s : sanitizers) out.push_back("-fsanitize=" + s);
+    return out;
+}
+
+std::optional<std::string> CheckSanitizers(const std::vector<std::string>& sanitizers, const Context& ctx) {
+    if (sanitizers.empty()) return std::nullopt;
+    std::string list;
+    for (const auto& s : sanitizers) list += (list.empty() ? "" : ", ") + std::format("\"{}\"", s);
+    const std::string head = std::format("the task \"{}\" sets cxx.sanitizers = [{}]", ctx.task_name, list);
+    const std::string toolchain = std::format("the toolchain \"{}\" of the configuration \"{}\"", ctx.toolchain, ctx.config_name);
+    auto has = [&](const char* s) { return std::find(sanitizers.begin(), sanitizers.end(), s) != sanitizers.end(); };
+    for (const auto& s : sanitizers) {
+        if (s != "address" && s != "undefined" && s != "thread" && s != "leak") {
+            return std::format("{}: \"{}\" isn't a sanitizer; cxx.sanitizers holds \"address\", \"undefined\", \"thread\" or \"leak\"", head, s);
+        }
+    }
+    if (has("thread") && (has("address") || has("leak"))) {
+        return std::format("{}: \"thread\" can't be combined with \"{}\", with {}", head, has("address") ? "address" : "leak", toolchain);
+    }
+    if (ctx.toolchain == "msvc") {
+        for (const auto& s : sanitizers) {
+            if (s != "address") return std::format("{}: {} is msvc, which supports only the sanitizer \"address\", not \"{}\"", head, toolchain, s);
+        }
+    }
+    if (has("leak") && ctx.target_os != "linux") {
+        return std::format("{}: \"leak\" is supported only on linux, and the os of the configuration \"{}\" is \"{}\", with {}", head, ctx.config_name,
+                           ctx.target_os, toolchain);
+    }
+    if (ctx.target_os == "windows" && ctx.toolchain == "gcc") {
+        return std::format("{}: {} is gcc for windows, which supports no sanitizer", head, toolchain);
+    }
+    return std::nullopt;
+}
 
 bool IsPrimitive(const std::string& kind) {
     return kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.tidy" || kind == "cxx.archive" || kind == "cxx.link" || kind == "cmake" || kind == "http" || kind == "patch" || kind == "git" || kind == "tree" || kind == "archive" || golang::IsPrimitive(kind) || rust::IsPrimitive(kind) || cmake::native::IsPrimitive(kind) ||
@@ -1159,6 +1238,9 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
     }
     if (rust::IsPrimitive(kind)) return rust::Translate(kind, fields, ctx);  // RUST-001, RUST-002
     if (zig::IsPrimitive(kind)) return zig::Translate(kind, fields, ctx);    // ZIG-001, ZIG-002
+    if (kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.link") {
+        if (auto e = CheckSanitizers(sanitizersOf(fields), ctx)) return *e;  // CXX-011
+    }
     if (kind == "cxx.scan") {
         if (auto e = modulesSupported(fields, ctx)) return *e;  // CXX-006
         return compile(fields, ctx, Mode::scan);

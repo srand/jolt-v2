@@ -64,6 +64,7 @@ nav:
   - Editor support: editor.md
   - Reference:
       - Builtin rules: reference/builtin-rules.md
+      - Builtin presets: reference/builtin-presets.md
       - jolt.workspace: reference/workspace.md
       - Language: reference/language.md
       - Command line: reference/cli.md

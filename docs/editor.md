@@ -34,7 +34,9 @@ does so out of the box.
 - **Completion** of task names in `requires`, by the names the workspace
   sees (not abstract tasks, which
   are completed after `task <name> :` instead), rule names after
-  `use rule.`, class names after `use class.`, the params of the rules a
+  `use rule.`, class names after `use class.`, preset names, the
+  workspace's and the [builtin ones](reference/builtin-presets.md), after
+  `use preset.` and `use final preset.`, the params of the rules a
   task uses (by task-scope address in the task body, as `cxx.defines`, also
   after a family such as `cxx.` on the right side of a use block; by short
   name in a use block and in its `inherit` list), the fields of a result
@@ -45,10 +47,13 @@ does so out of the box.
 - **Hover**: over a task, its documentation (the `#` comments above it)
   and where it is defined; over a param, its type, allowed values, default
   and documentation, also by its short name in a use block; over a rule or
-  class, its params; over a result, its rule and its fields; over a local,
-  its type and the line of its `let`.
-- **Go to definition** of a task, rule, class, host program, system
-  library or local, and from a path in a recipe to that file.
+  class, its params; over a preset, its values and the presets it uses;
+  over a result, its rule and its fields; over a local, its type and the
+  line of its `let`.
+- **Go to definition** of a task, rule, class, preset, host program,
+  system library or local, and from a path in a recipe to that file. A
+  builtin rule or preset opens read-only, from the `jolt` that runs the
+  language server.
 - **Formatting**, exactly as `jolt fmt` formats. A document with a syntax
   error isn't formatted; the error is reported instead. The code of a
   `python { ... }` block is left as written

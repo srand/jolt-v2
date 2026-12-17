@@ -2,7 +2,8 @@
 // TextMate grammar; everything else from the installed jolt's language
 // server, jolt lsp. Jolt is not bundled. Run Build Task offers the
 // workspace's tasks and build requests (IDE-003, tasks.js); jolt compdb
-// keeps the compilation database current (IDE-004, compdb.js).
+// keeps the compilation database current (IDE-004, compdb.js). A builtin
+// rule or preset's definition opens read-only (DSL-032, builtin.js).
 'use strict';
 
 const vscode = require('vscode');
@@ -11,6 +12,7 @@ const { execFile, spawn } = require('child_process');
 const { LanguageClient } = require('vscode-languageclient/node');
 const { createTasks, TYPE } = require('./tasks');
 const { createCompdb } = require('./compdb');
+const { SCHEME, createBuiltinProvider } = require('./builtin');
 
 let client;
 
@@ -102,6 +104,9 @@ function activate(context) {
     const mkdir = (dir) => fs.mkdirSync(dir, { recursive: true });
     const compdb = createCompdb({ vscode, program: joltPath, run: runStreaming, state: context.workspaceState, isFile, mkdir });
     context.subscriptions.push(...compdb.register());
+    // Builtin rules and presets, shown read-only (DSL-032, builtin.js).
+    const request = () => (client ? (method, params) => client.sendRequest(method, params) : null);
+    context.subscriptions.push(vscode.workspace.registerTextDocumentContentProvider(SCHEME, createBuiltinProvider(request)));
     context.subscriptions.push(vscode.workspace.onDidChangeConfiguration(async (e) => {
         if (e.affectsConfiguration('jolt.path')) {
             await stop();

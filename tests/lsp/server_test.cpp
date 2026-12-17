@@ -582,11 +582,11 @@ TEST(IDE001, DSL028_AnOverridesErrorsAreShown) {
 // default configuration isn't the one that has it.
 TEST(IDE001, DSL027_S09_AConfigurationsUnknownPresetIsShownAtItsUseLine) {
     Workspace ws;
-    writeFile(filepath::Join(ws.root, "lib", "jolt.build").str(), "preset release {\n  cxx.optimize = \"speed\"\n}\n");
+    writeFile(filepath::Join(ws.root, "lib", "jolt.build").str(), "preset rel {\n  cxx.optimize = \"speed\"\n}\n");
     const std::string text = "workspace {\n  rules          = \"rules\"\n  default_config = linux-amd64-gcc\n}\n\n"
                              "config linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n}\n\n"
                              "config linux-amd64-gcc-release {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n"
-                             "  use preset.relase\n}\n";
+                             "  use preset.rle\n}\n";
     jolt::lsp::Server s;
     auto out = s.Handle(open(ws.uri("jolt.workspace"), text));
     ASSERT_EQ(out.size(), 1u);
@@ -595,11 +595,11 @@ TEST(IDE001, DSL027_S09_AConfigurationsUnknownPresetIsShownAtItsUseLine) {
     std::string message(diags[0]["message"].AsString());
     EXPECT_EQ(diags[0]["severity"].AsNumber(), 1) << message;
     EXPECT_EQ(diags[0]["range"]["start"]["line"].AsNumber(), 15) << message;  // line 16
-    EXPECT_NE(message.find("\"relase\""), std::string::npos) << message;
+    EXPECT_NE(message.find("\"rle\""), std::string::npos) << message;
     EXPECT_NE(message.find("\"linux-amd64-gcc-release\""), std::string::npos) << message;
     // Fixed in the editor: none.
     std::string fixed = text;
-    fixed.replace(fixed.find("relase"), 6, "release");
+    fixed.replace(fixed.find("rle"), 3, "rel");
     auto ok = s.Handle(open(ws.uri("jolt.workspace"), fixed));
     ASSERT_EQ(ok.size(), 1u);
     const auto& none = ok[0]["params"]["diagnostics"].AsArray();
@@ -960,4 +960,90 @@ TEST(IDE001, S20_ARemoteIncludesFileIsCheckedInTheWorkspaceThatIncludesIt) {
     auto def = s.Handle(at("textDocument/definition", 44, uri, 1, 15));
     ASSERT_TRUE(def[0]["result"].IsObject());
     EXPECT_EQ(std::string(def[0]["result"]["uri"].AsString()), ws.uri(".jolt/remote/" + sha + "/zlib/jolt.build"));
+}
+
+namespace {
+
+// A workspace preset and a task that applies a builtin one (DSL-032):
+// use preset.release is line 7, use final preset.cxx.strict line 8.
+const char* presetsText = "# Our C++ settings.\npreset ours {\n  cxx.std = \"c++26\"\n}\n\ntask lib {\n  use preset.release\n  use final preset.cxx.strict\n"
+                          "  use rule.cxx.library\n  cxx.sources = [\"a.cpp\"]\n}\n";
+
+Value request(const char* method, int id, Value params) {
+    return Value(Value::object{{"jsonrpc", "2.0"}, {"id", id}, {"method", method}, {"params", std::move(params)}});
+}
+
+}  // namespace
+
+// DSL-032 rule 6, IDE-001 rule 11: use preset. and use final preset. complete
+// the workspace's presets and the builtin ones.
+TEST(IDE001, DSL032_BuiltinPresetsAreCompletedAfterUsePreset) {
+    Workspace ws;
+    jolt::lsp::Server s;
+    std::string uri = ws.uri("lib/jolt.build");
+    s.Handle(open(uri, presetsText));
+    for (const char* line : {"  use preset.\n", "  use final preset.\n"}) {
+        std::string typing = presetsText;
+        typing.replace(typing.find("  use preset.release\n"), 21, line);
+        s.Handle(change(uri, typing));
+        auto out = s.Handle(at("textDocument/completion", 4, uri, 6, static_cast<int>(std::string(line).size() - 1)));
+        ASSERT_EQ(out.size(), 1u);
+        auto ls = labels(out[0]["result"]);
+        for (const char* name : {"ours", "release", "release_debug_info", "debug", "min_size", "cxx.strict", "cxx.asan", "rust.release", "zig.min_size"}) {
+            EXPECT_NE(std::find(ls.begin(), ls.end(), name), ls.end()) << line << name;
+        }
+    }
+}
+
+TEST(IDE001, DSL032_HoverOverABuiltinPresetShowsItsValues) {
+    Workspace ws;
+    jolt::lsp::Server s;
+    std::string uri = ws.uri("lib/jolt.build");
+    s.Handle(open(uri, presetsText));
+    auto out = s.Handle(at("textDocument/hover", 5, uri, 7, 22));  // preset.cxx.strict
+    ASSERT_EQ(out.size(), 1u);
+    std::string md(out[0]["result"]["contents"]["value"].AsString());
+    EXPECT_NE(md.find("builtin preset cxx.strict"), std::string::npos) << md;
+    EXPECT_NE(md.find("cxx.warnings = \"strict\""), std::string::npos) << md;
+    auto rel = s.Handle(at("textDocument/hover", 6, uri, 6, 14));  // preset.release
+    std::string r(rel[0]["result"]["contents"]["value"].AsString());
+    EXPECT_NE(r.find("use preset.cxx.release"), std::string::npos) << r;
+    EXPECT_NE(r.find("use preset.zig.release"), std::string::npos) << r;
+}
+
+// Go to definition opens a builtin preset read-only: a jolt-builtin: URI,
+// whose text jolt/builtinSource gives.
+TEST(IDE001, DSL032_GoToTheDefinitionOfABuiltinPresetOpensItReadOnly) {
+    Workspace ws;
+    jolt::lsp::Server s;
+    std::string uri = ws.uri("lib/jolt.build");
+    s.Handle(open(uri, presetsText));
+    auto out = s.Handle(at("textDocument/definition", 7, uri, 6, 14));
+    ASSERT_EQ(out.size(), 1u);
+    const auto& loc = out[0]["result"];
+    ASSERT_TRUE(loc.IsObject());
+    const std::string target(loc["uri"].AsString());
+    EXPECT_EQ(target, "jolt-builtin:///presets.rules");
+    const int line = static_cast<int>(loc["range"]["start"]["line"].AsNumber());
+    // The client may give the URI back as jolt-builtin:/presets.rules.
+    for (const std::string& u : {target, std::string("jolt-builtin:/presets.rules")}) {
+        auto src = s.Handle(request("jolt/builtinSource", 8, Value(Value::object{{"uri", gopp::string(u)}})));
+        ASSERT_EQ(src.size(), 1u);
+        ASSERT_TRUE(src[0]["result"].IsString()) << u;
+        const std::string text(src[0]["result"].AsString());
+        std::size_t at = 0;
+        for (int k = 0; k < line; ++k) at = text.find('\n', at) + 1;
+        EXPECT_EQ(text.substr(at, 16), "preset release {") << u;
+    }
+    auto bad = s.Handle(request("jolt/builtinSource", 9, Value(Value::object{{"uri", "jolt-builtin:///nothing.rules"}})));
+    ASSERT_EQ(bad.size(), 1u);
+    EXPECT_TRUE(bad[0]["error"].IsObject());
+    // A workspace preset's is its file and line.
+    std::string own = presetsText;
+    own.replace(own.find("preset.release"), 14, "preset.ours");
+    s.Handle(change(uri, own));
+    auto ours = s.Handle(at("textDocument/definition", 10, uri, 6, 14));
+    ASSERT_TRUE(ours[0]["result"].IsObject());
+    EXPECT_EQ(std::string(ours[0]["result"]["uri"].AsString()), uri);
+    EXPECT_EQ(ours[0]["result"]["range"]["start"]["line"].AsNumber(), 1);
 }

@@ -6167,6 +6167,10 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             inf.env.emplace_back(name, v.str());
         }
     }
+    // A test job's sanitizer options (CXX-011 rule 5).
+    for (const auto& kv : cxx::googletest::SanitizerEnvironment(cxx::googletest::SanitizersOf(job), req.config ? req.config->attrs.at("os").Plain() : std::string())) {
+        inf.env.push_back(kv);
+    }
     // The environment its dependencies export, with ${root} symbolic, and
     // the outputs ${root} stands for (DSL-016).
     for (const auto& x : req.exported_env) {
@@ -7882,6 +7886,12 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // A listing's instrumented clang program writes its data where nothing
     // keeps them (COVERAGE-001).
     if (job.kind == "googletest.list" && covField) spec.env.emplace_back("LLVM_PROFILE_FILE", std::string(coverage::DataDir) + "/list-%p.profraw");
+    // A program built with sanitizers stops at their first report, which
+    // fails its job (CXX-011 rule 5).
+    for (const auto& kv : cxx::googletest::SanitizerEnvironment(cxx::googletest::SanitizersOf(job), req.config ? req.config->attrs.at("os").Plain() : std::string())) {
+        std::erase_if(spec.env, [&](const auto& x) { return x.first == kv.first; });
+        spec.env.push_back(kv);
+    }
     // configure reads no config.site of the machine (AUTOTOOLS-001 rule 4).
     if (autotools::IsPrimitive(job.kind)) {
         std::erase_if(spec.env, [](const auto& kv) { return kv.first == "CONFIG_SITE"; });

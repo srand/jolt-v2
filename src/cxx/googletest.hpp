@@ -18,6 +18,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -106,5 +107,15 @@ std::variant<std::vector<cmake::native::CreatedJob>, std::string> CreatedJobs(co
 // signal ended it) failed: the failed tests its report names, or, without a
 // report, that there is none, with the exit status or signal.
 std::string Failure(const dsl::DeclaredJob& job, int exit_code, const std::optional<std::string>& report);
+
+// The environment a googletest.run, googletest.list or googletest.suite
+// job runs its program with when the program was built with sanitizers
+// (CXX-011 rule 5): ASAN_OPTIONS, UBSAN_OPTIONS and TSAN_OPTIONS for those
+// of its sanitizers they are for, so that a report ends the program with a
+// non-zero status; detect_leaks=0 when os is macos.
+std::vector<std::pair<std::string, std::string>> SanitizerEnvironment(const std::vector<std::string>& sanitizers, const std::string& os);
+
+// The sanitizers its job's field sanitizers names (CXX-011 rule 5).
+std::vector<std::string> SanitizersOf(const dsl::DeclaredJob& job);
 
 }  // namespace jolt::cxx::googletest

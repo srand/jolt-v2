@@ -186,6 +186,20 @@ struct Command {
     std::vector<std::pair<std::string, std::vector<dsl::Value>>> files;
 };
 
+// The arguments of cxx.warnings for a compile of a source of language
+// (c, c++ or asm) with the toolchain kind gcc, clang or msvc (CXX-004 rule
+// 8, CXX-011 rule 1).
+std::vector<std::string> WarningFlags(const std::string& toolchain, const std::string& warnings, const std::string& language);
+
+// The arguments of cxx.sanitizers for a compile, and for a link, with the
+// toolchain kind (CXX-011 rule 2).
+std::vector<std::string> SanitizerCompileFlags(const std::string& toolchain, const std::vector<std::string>& sanitizers);
+std::vector<std::string> SanitizerLinkFlags(const std::string& toolchain, const std::vector<std::string>& sanitizers);
+
+// The error of CXX-011 rule 3 for the sanitizers of ctx's task, naming the
+// task, the values and the configuration's toolchain, or nothing.
+std::optional<std::string> CheckSanitizers(const std::vector<std::string>& sanitizers, const Context& ctx);
+
 // The command for a primitive job with these fields, or an error message.
 std::variant<Command, std::string> Translate(const std::string& kind, const FieldValues& fields, const Context& ctx);
 

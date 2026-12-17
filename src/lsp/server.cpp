@@ -1,6 +1,7 @@
 #include "lsp/server.hpp"
 #include "files/paths.hpp"
 
+#include "builtin/builtin.hpp"
 #include "dsl/format.hpp"
 #include "dsl/parser.hpp"
 #include "dsl/workspace.hpp"
@@ -181,7 +182,16 @@ std::string fileUri(const std::string& p) {
     return "file://" + p;
 }
 
+// A builtin rule or preset's file, <builtin>/presets.rules, has the URI
+// jolt-builtin:///presets.rules, whose text jolt/builtinSource gives, for
+// the editor to show it read-only (IDE-001 rule 7, DSL-032 rule 6).
+constexpr std::string_view builtinScheme = "jolt-builtin:///";
+
 Value location(const std::string& root, const engine::Symbol& y) {
+    if (y.builtin) {
+        const std::string name = y.file.starts_with("<builtin>/") ? y.file.substr(10) : y.file;
+        return Value(Value::object{{"uri", gopp::string(std::string(builtinScheme) + name)}, {"range", range(y.line, y.col, y.line, y.col)}});
+    }
     return Value(Value::object{{"uri", gopp::string(fileUri(filepath::Join(root, y.file).str()))}, {"range", range(y.line, y.col, y.line, y.col)}});
 }
 
@@ -521,6 +531,8 @@ Value Server::completion(const std::string& uri, int line, int character) const 
     std::string trimmed = before.substr(0, start);
     while (!trimmed.empty() && trimmed.back() == ' ') trimmed.pop_back();
     bool afterUse = trimmed.ends_with("use");
+    // use final preset.<name> (DSL-020, IDE-001 rule 11).
+    bool afterUseFinal = trimmed.ends_with("use final");
     const engine::Symbol* task = enclosingTask(ys->second, path, line + 1);
     // The first part of a dotted name being typed: a result or a family.
     std::string head = typed.find('.') == std::string::npos ? std::string() : typed.substr(0, typed.find('.'));
@@ -549,7 +561,12 @@ Value Server::completion(const std::string& uri, int line, int character) const 
     if (task && !head.empty() && !trimmed.empty()) {
         for (const auto* p : usedParams(ys->second, *task)) family = family || p->address.starts_with(head + ".");
     }
-    if (afterUse && typed.starts_with("rule.")) {
+    if ((afterUse || afterUseFinal) && typed.starts_with("preset.")) {
+        // The workspace's presets and the builtin ones (DSL-020, DSL-032).
+        for (const auto& p : ys->second.presets) add(p.name, kindModule, start + 7, p.builtin ? "builtin preset" : "preset");
+    } else if (afterUseFinal) {
+        add("preset.", kindModule, start, "");
+    } else if (afterUse && typed.starts_with("rule.")) {
         for (const auto& r : ys->second.rules) add(r.name, kindFunction, start + 5, "rule");
     } else if (afterUse && typed.starts_with("class.")) {
         for (const auto& c : ys->second.classes) add(c.name, kindClass, start + 6, "class");
@@ -560,6 +577,7 @@ Value Server::completion(const std::string& uri, int line, int character) const 
         add("rule.", kindModule, start, "");
         add("class.", kindModule, start, "");
         add("config.", kindModule, start, "");
+        add("preset.", kindModule, start, "");
     } else if (trimmed.ends_with("@") || trimmed.ends_with("default_config =")) {
         for (const auto& c : ys->second.configs) add(c.name, kindConstant, start, "configuration");
     } else if (afterTaskColon(trimmed)) {
@@ -594,7 +612,7 @@ Value Server::completion(const std::string& uri, int line, int character) const 
     }
     // The locals visible where an expression may stand, as on the right
     // side of a statement (DSL-029).
-    if (!afterUse && head.empty() && !trimmed.empty() && !inInherit && !trimmed.ends_with("@") && !afterTaskColon(trimmed) &&
+    if (!afterUse && !afterUseFinal && head.empty() && !trimmed.empty() && !inInherit && !trimmed.ends_with("@") && !afterTaskColon(trimmed) &&
         !inRequires(lines, line, start) && trimmed.find('=') != std::string::npos) {
         for (const auto& l : visibleLocals(lines, line, start)) add(l.name, kindVariable, start, l.type.empty() ? "local" : "local: " + l.type);
     }
@@ -630,6 +648,13 @@ Value Server::hover(const std::string& uri, int line, int character) const {
         end = start + local->name.size();
     } else if (name.starts_with("rule.")) {
         if (auto* r = find(ys->second.rules, name.substr(5))) md = std::format("**rule {}**\n\n{}{}```jolt\n{}```\n\n{}", r->name, r->doc, r->doc.empty() ? "" : "\n\n", paramsText(*r), at(*r));
+    } else if (name.starts_with("preset.")) {
+        // A preset's values and the presets it uses (DSL-020, DSL-032).
+        if (auto* p = find(ys->second.presets, name.substr(7))) {
+            std::string body;
+            for (const auto& st : p->statements) body += st + "\n";
+            md = std::format("**{}preset {}**\n\n{}{}```jolt\n{}```\n\n{}", p->builtin ? "builtin " : "", p->name, p->doc, p->doc.empty() ? "" : "\n\n", body, at(*p));
+        }
     } else if (name.starts_with("class.")) {
         if (auto* c = find(ys->second.classes, name.substr(6))) md = std::format("**class {}**\n\n{}{}```jolt\n{}```\n\n{}", c->name, c->doc, c->doc.empty() ? "" : "\n\n", paramsText(*c), at(*c));
     } else if (const engine::SymbolResult* res = task ? resultOf(*task, name.substr(0, name.find('.'))) : nullptr) {
@@ -710,10 +735,11 @@ Value Server::definition(const std::string& uri, int line, int character) const 
     const engine::Symbol* y = nullptr;
     if (name.starts_with("rule.")) y = find(ys->second.rules, name.substr(5));
     else if (name.starts_with("class.")) y = find(ys->second.classes, name.substr(6));
+    else if (name.starts_with("preset.")) y = find(ys->second.presets, name.substr(7));
     if (!y) y = find(ys->second.tasks, name);
     if (!y) y = find(ys->second.hosts, name);
     if (!y) y = find(ys->second.syslibs, name);
-    if (!y || y->builtin) return Value();
+    if (!y) return Value();
     return location(root, *y);
 }
 
@@ -770,6 +796,20 @@ std::vector<Value> Server::Handle(const Value& m) {
         if (method == "textDocument/completion") out.push_back(response(id, completion(uri, line, character)));
         else if (method == "textDocument/hover") out.push_back(response(id, hover(uri, line, character)));
         else out.push_back(response(id, definition(uri, line, character)));
+    } else if (method == "jolt/builtinSource") {
+        // The text of a builtin rules file that a definition's
+        // jolt-builtin: URI names, shown read-only (DSL-032 rule 6).
+        std::string uri = params["uri"].IsString() ? std::string(params["uri"].AsString()) : std::string();
+        std::optional<std::string> text;
+        // As the client may write it, jolt-builtin:/presets.rules too.
+        if (std::size_t at = uri.find_first_not_of('/', 13); uri.starts_with("jolt-builtin:") && at != std::string::npos) {
+            const std::string file = "<builtin>/" + uri.substr(at);
+            for (const auto& [name, t] : builtin::RuleFiles()) {
+                if (name == file) text = t;
+            }
+        }
+        if (text) out.push_back(response(id, Value(gopp::string(*text))));
+        else out.push_back(errorResponse(id, -32602, "no builtin file has the URI " + uri));
     } else if (request) {
         out.push_back(errorResponse(id, -32601, "method not found: " + method));
     }

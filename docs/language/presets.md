@@ -126,6 +126,16 @@ and release builds. Those values come before everything else a task gets,
 also before the presets of its own `use preset` lines. See
 [Build variants](../guide/configurations.md#build-variants-presets-for-a-configuration).
 
+## Builtin presets
+
+Jolt ships presets of its own, such as `preset.release`,
+`preset.debug`, `preset.cxx.strict` and `preset.cxx.asan`, which apply
+like a workspace's presets without being defined in it; the
+[builtin presets](../reference/builtin-presets.md) page lists them and
+their values. Their names are reserved: a workspace preset named like one
+of them, or whose name starts with the family of a builtin rule, such as
+`preset cxx.mine`, is an error.
+
 ## Fingerprints
 
 A preset's values reach rules like the task's own values, and change

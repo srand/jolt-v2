@@ -321,6 +321,8 @@ std::variant<RuleFile, Error> CollectRules(std::shared_ptr<const File> f) {
                 d.settings.emplace(key, ToolchainDef::Setting{value, st.value->pos});
             }
             out.toolchains.push_back(std::move(d));
+        } else if (s.kind == Stmt::Kind::block && s.keyword == "preset" && f->path.starts_with("<builtin>/")) {
+            // A builtin preset (DSL-032), which CollectPresets collects.
         } else if (f->kind == FileKind::rules) {
             return Error{f->path, s.pos, "a .rules file may contain only rule, host, syslib and toolchain blocks"};
         }
@@ -3975,7 +3977,41 @@ private:
         };
         ctx.files_below = [below](const std::string& dir) { return below(dir, false); };
         ctx.entries_below = [below](const std::string& dir) { return below(dir, true); };
+        // The sanitizers a program was built with, which its bin artifact
+        // records (CXX-011 rule 5): of the direct dependency whose bin
+        // artifact's program it is, or of the task's own bin artifact for
+        // a program a job of the task links.
+        auto programSanitizers = [this](const Value& p) -> std::optional<Value> {
+            auto inBin = [&](const auto& fieldsOf) -> std::optional<Value> {
+                bool is = false;
+                std::optional<Value> sanitizers;
+                for (const auto& [name, v] : fieldsOf) {
+                    if (name == "program") is = v == p || std::find(v.items.begin(), v.items.end(), p) != v.items.end();
+                    if (name == "sanitizers") sanitizers = v;
+                }
+                return is ? sanitizers : std::nullopt;
+            };
+            if (!p.producer.empty() && std::any_of(out_.jobs.begin(), out_.jobs.end(), [&](const DeclaredJob& j) { return j.id == p.producer; })) {
+                auto bin = out_.exports.find("bin");
+                if (bin == out_.exports.end()) return std::nullopt;
+                auto it = bin->second.find("sanitizers");
+                return it == bin->second.end() ? std::nullopt : std::optional<Value>(it->second);
+            }
+            if (!ctx_.direct) return std::nullopt;
+            for (const auto& [task, arts] : ctx_.direct->artifacts) {
+                for (const auto& [art, fieldsOf] : arts.entries) {
+                    if (art != "bin") continue;
+                    if (auto s = inBin(fieldsOf.entries)) return s;
+                }
+            }
+            return std::nullopt;
+        };
         auto declare = [&](cxx::FieldValues fields, const std::string& jobKind) -> std::string {
+            if (jobKind == "googletest.run" || jobKind == "googletest.list") {
+                if (auto it = fields.find("program"); it != fields.end()) {
+                    if (auto sanitizers = programSanitizers(it->second); sanitizers && !sanitizers->items.empty()) fields["sanitizers"] = *sanitizers;
+                }
+            }
             auto cmd = cxx::Translate(jobKind, fields, ctx);
             if (auto* e = std::get_if<std::string>(&cmd)) fail(file, s.pos, *e);
             auto& c = std::get<cxx::Command>(cmd);

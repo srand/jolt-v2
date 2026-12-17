@@ -22,13 +22,15 @@ using namespace jolt::testing;
 
 namespace {
 
-// The Background of DSL-027.feature.
-const char* build = R"(preset debug {
+// The Background of DSL-027.feature, with its presets debug and release
+// named dbg and rel: preset.debug and preset.release are builtin presets,
+// whose names a workspace preset can't take (DSL-032 rule 2).
+const char* build = R"(preset dbg {
   cxx.optimize   = "debug"
   cxx.debug_info = true
 }
 
-preset release {
+preset rel {
   cxx.optimize   = "speed"
   cxx.debug_info = false
   cxx.defines   += ["NDEBUG"]
@@ -49,14 +51,14 @@ config linux-amd64-gcc-debug {
   os        = "linux"
   arch      = "amd64"
   toolchain = "gcc"
-  use preset.debug
+  use preset.dbg
 }
 
 config linux-amd64-gcc-release {
   os        = "linux"
   arch      = "amd64"
   toolchain = "gcc"
-  use preset.release
+  use preset.rel
 }
 )";
 
@@ -253,11 +255,11 @@ rule docs {
 }
 
 TEST_F(ConfigPresetTest, DSL027_S06_APresetThatDoesntExistIsAnError) {
-    replace("jolt.workspace", "  use preset.release\n", "  use preset.relase\n");
+    replace("jolt.workspace", "  use preset.rel\n", "  use preset.rle\n");
     auto r = evaluate({"app@linux-amd64-gcc-release"});
     EXPECT_NE(r.exit_code, 0);
     std::string e = errors(r);
-    EXPECT_NE(e.find("\"relase\""), std::string::npos) << e;
+    EXPECT_NE(e.find("\"rle\""), std::string::npos) << e;
     EXPECT_NE(e.find("\"linux-amd64-gcc-release\""), std::string::npos) << e;
     EXPECT_NE(e.find("jolt.workspace:17:"), std::string::npos) << e;
     // Once, though the task instance built in the configuration gets it too.
@@ -276,11 +278,11 @@ TEST_F(ConfigPresetTest, DSL027_S07_AnAddressNoRuleDeclaresIsAnError) {
 }
 
 TEST_F(ConfigPresetTest, DSL027_S09_AConfigurationTheBuildDoesntUseHasItsPresetsCheckedToo) {
-    replace("jolt.workspace", "  use preset.release\n", "  use preset.relase\n");
+    replace("jolt.workspace", "  use preset.rel\n", "  use preset.rle\n");
     auto r = evaluate({"app@linux-amd64-gcc-debug"});
     EXPECT_NE(r.exit_code, 0);
     std::string e = errors(r);
-    EXPECT_NE(e.find("\"relase\""), std::string::npos) << e;
+    EXPECT_NE(e.find("\"rle\""), std::string::npos) << e;
     EXPECT_NE(e.find("\"linux-amd64-gcc-release\""), std::string::npos) << e;
     EXPECT_NE(e.find("jolt.workspace:17:"), std::string::npos) << e;
     EXPECT_EQ(r.errors.size(), 1u) << e;
@@ -300,8 +302,8 @@ TEST_F(ConfigPresetTest, DSL027_S09_AnAddressNoRuleDeclaresInAConfigurationTheBu
 
 // Rule 9: an exec block's presets are checked too, as those of <name>.exec.
 TEST_F(ConfigPresetTest, DSL027_S09_AnExecBlocksPresetsAreCheckedToo) {
-    replace("jolt.workspace", "  use preset.release\n",
-            "  use preset.release\n  exec {\n    os   = \"linux\"\n    arch = \"amd64\"\n    use preset.fast\n  }\n");
+    replace("jolt.workspace", "  use preset.rel\n",
+            "  use preset.rel\n  exec {\n    os   = \"linux\"\n    arch = \"amd64\"\n    use preset.fast\n  }\n");
     auto r = evaluate({"app@linux-amd64-gcc-debug"});
     EXPECT_NE(r.exit_code, 0);
     std::string e = errors(r);
@@ -314,7 +316,7 @@ TEST_F(ConfigPresetTest, DSL027_S09_AnExecBlocksPresetsAreCheckedToo) {
 // report it as a build does; the diagnostics of jolt.workspace at the use
 // line.
 TEST_F(ConfigPresetTest, DSL027_S09_ListInspectAndDiagnosticsReportIt) {
-    replace("jolt.workspace", "  use preset.release\n", "  use preset.relase\n");
+    replace("jolt.workspace", "  use preset.rel\n", "  use preset.rle\n");
     SessionOptions o;
     o.cwd = ws;
     o.cache_dir = cache;
@@ -322,7 +324,7 @@ TEST_F(ConfigPresetTest, DSL027_S09_ListInspectAndDiagnosticsReportIt) {
     EXPECT_NE(l.exit_code, 0);
     ASSERT_EQ(l.errors.size(), 1u) << ::testing::PrintToString(l.errors);
     EXPECT_TRUE(l.errors[0].starts_with("jolt.workspace:17:3: ")) << l.errors[0];
-    EXPECT_NE(l.errors[0].find("\"relase\""), std::string::npos) << l.errors[0];
+    EXPECT_NE(l.errors[0].find("\"rle\""), std::string::npos) << l.errors[0];
     auto in = InspectTask(o, "app@linux-amd64-gcc-debug", InspectLevel::instance);
     EXPECT_NE(in.exit_code, 0);
     ASSERT_EQ(in.errors.size(), 1u) << ::testing::PrintToString(in.errors);
@@ -348,8 +350,8 @@ TEST_F(ConfigPresetTest, DSL027_S10_AConfigurationsPresetMaySetAnAddressThatAUse
 }
 
 TEST_F(ConfigPresetTest, DSL027_S08_TheExecutionPlatformGetsItsExecBlocksPresetsNotTheConfigurations) {
-    replace("jolt.workspace", "  use preset.debug\n",
-            "  use preset.debug\n  exec {\n    os   = \"linux\"\n    arch = \"amd64\"\n    use preset.release\n  }\n");
+    replace("jolt.workspace", "  use preset.dbg\n",
+            "  use preset.dbg\n  exec {\n    os   = \"linux\"\n    arch = \"amd64\"\n    use preset.rel\n  }\n");
     write("rules/codegen.rules", R"(rule codegen {
   tool gen = task gen@exec
   job {
@@ -373,7 +375,7 @@ TEST_F(ConfigPresetTest, DSL027_S08_TheExecutionPlatformGetsItsExecBlocksPresets
 
 // Rule 6: without an exec block's presets, the execution platform gets none.
 TEST_F(ConfigPresetTest, DSL027_TheExecutionPlatformDoesntGetTheConfigurationsPresets) {
-    replace("jolt.workspace", "  use preset.release\n", "  use preset.release\n  exec {\n    os   = \"linux\"\n    arch = \"amd64\"\n  }\n");
+    replace("jolt.workspace", "  use preset.rel\n", "  use preset.rel\n  exec {\n    os   = \"linux\"\n    arch = \"amd64\"\n  }\n");
     write("rules/codegen.rules", "rule codegen {\n  tool gen = task gen@exec\n  job {\n    outputs = [\"gen.txt\"]\n    run     = [\"${gen}\", \"${out}/gen.txt\"]\n  }\n}\n");
     replace("jolt.build", "  use rule.cxx.executable\n", "  use rule.cxx.executable\n  use rule.codegen\n");
     write("gen/jolt.build", "task gen {\n  use rule.cxx.executable\n  cxx.sources = [\"gen.cpp\"]\n}\n");
@@ -396,7 +398,7 @@ config linux-amd64-sdk {
   os        = "linux"
   arch      = "amd64"
   toolchain = "x"
-  use preset.release
+  use preset.rel
 }
 )");
     write("rules/toolchains.rules", "toolchain x : gcc { task = x_sdk }\n");
@@ -491,7 +493,7 @@ preset base {
   cxx.defines = ["BASE"]
 }
 )");
-    replace("jolt.workspace", "  use preset.release\n", "  use preset.release\n  use preset.strict\n");
+    replace("jolt.workspace", "  use preset.rel\n", "  use preset.rel\n  use preset.strict\n");
     auto r = evaluate({"app@linux-amd64-gcc-release"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     std::string c = compile(r, "app@linux-amd64-gcc-release", "main.cpp");
@@ -507,12 +509,12 @@ preset base {
 // rule 8: a relative path stays relative to the preset's directory.
 TEST_F(ConfigPresetTest, DSL027_AValueNoRuleOfTheTaskDeclaresIsIgnoredAndPathsStayThePresets) {
     write("jolt.build", "task app {\n  use rule.cxx.executable\n  cxx.sources = [\"main.cpp\"]\n}\n");
-    write("presets/jolt.build", R"(preset debug {
+    write("presets/jolt.build", R"(preset dbg {
   cxx.incpaths = ["include"]
   go.tags      = ["netgo"]
 }
 
-preset release {
+preset rel {
   cxx.optimize = "speed"
 }
 )");
@@ -526,7 +528,7 @@ preset release {
 // holds the config block, not an included workspace's.
 TEST_F(ConfigPresetTest, DSL027_AConfigurationsPresetsAreTheRootWorkspaces) {
     replace("jolt.workspace", "  rules          = \"rules\"\n", "  rules          = \"rules\"\n  include        = [\"third_party/zlib\"]\n");
-    replace("jolt.workspace", "  use preset.release\n", "  use preset.zlib.fast\n");
+    replace("jolt.workspace", "  use preset.rel\n", "  use preset.zlib.fast\n");
     write("third_party/zlib/jolt.workspace", "workspace {\n  rules = \"rules\"\n}\n");
     write("third_party/zlib/rules/.keep", "");
     write("third_party/zlib/jolt.build", "preset zlib.fast {\n  cxx.optimize = \"speed\"\n}\n");
@@ -538,7 +540,7 @@ TEST_F(ConfigPresetTest, DSL027_AConfigurationsPresetsAreTheRootWorkspaces) {
 TEST_F(ConfigPresetTest, DSL027_S11_ATasksEqualsDoesntDropTheConfigurationsFinalPresetsPlusEqualsValues) {
     write("jolt.build", std::string(build) + "\npreset abi { cxx.defines += [\"ABI=2\"] }\n");
     replace("jolt.build", "  cxx.sources = [\"main.cpp\"]\n", "  cxx.sources = [\"main.cpp\"]\n  cxx.defines = [\"APP\"]\n");
-    replace("jolt.workspace", "  use preset.release\n", "  use preset.release\n  use final preset.abi\n");
+    replace("jolt.workspace", "  use preset.rel\n", "  use preset.rel\n  use final preset.abi\n");
     auto r = evaluate({"app@linux-amd64-gcc-release"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     std::string c = compile(r, "app@linux-amd64-gcc-release", "main.cpp");
@@ -557,7 +559,7 @@ protected:
     void SetUp() override {
         ConfigPresetTest::SetUp();
         write("abi/jolt.build", "preset abi {\n  cxx.std = \"c++23\"\n}\n");
-        replace("jolt.workspace", "  use preset.release\n", "  use preset.release\n  use final preset.abi\n");
+        replace("jolt.workspace", "  use preset.rel\n", "  use preset.rel\n  use final preset.abi\n");
         replace("jolt.build", "  cxx.sources = [\"main.cpp\"]\n", "  cxx.sources = [\"main.cpp\"]\n  cxx.std     = \"c++20\"\n");
     }
 };
@@ -582,7 +584,7 @@ TEST_F(FinalAbiTest, DSL027_S13_InAConfigurationWithoutTheFinalPresetTheTasksEqu
 TEST_F(ConfigPresetTest, DSL027_S14_ATasksUsePresetLineOfAConfigurationsFinalPresetChangesNothing) {
     write("jolt.build", std::string(build) + "\npreset abi { cxx.std = \"c++23\" }\n");
     replace("jolt.build", "  cxx.sources = [\"main.cpp\"]\n", "  use preset.abi\n  cxx.sources = [\"main.cpp\"]\n");
-    replace("jolt.workspace", "  use preset.release\n", "  use preset.release\n  use final preset.abi\n");
+    replace("jolt.workspace", "  use preset.rel\n", "  use preset.rel\n  use final preset.abi\n");
     auto r = evaluate({"app@linux-amd64-gcc-release"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     EXPECT_TRUE(has(compile(r, "app@linux-amd64-gcc-release", "main.cpp"), "-std=c++23")) << compile(r, "app@linux-amd64-gcc-release", "main.cpp");

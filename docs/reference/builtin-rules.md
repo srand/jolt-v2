@@ -33,7 +33,8 @@ library with one `cxx.archive` job, or a shared library with one
 | `std` | `cxx.std` | `string` in `c++17`, `c++20`, `c++23`, `c++26` | `c++20` | | The C++ standard. |
 | `optimize` | `cxx.optimize` | `string` in `none`, `debug`, `speed`, `size` | `debug` | | Optimization level. |
 | `debug_info` | `cxx.debug_info` | `bool` | `true` | | Keep debug information. |
-| `warnings` | `cxx.warnings` | `string` in `default`, `all`, `error` | `default` | | Warning level. |
+| `warnings` | `cxx.warnings` | `string` in `default`, `all`, `error`, `strict` | `default` | | Warning level: with gcc and clang nothing, `-Wall -Wextra`, `-Wall -Wextra -Werror`, or for `strict` those of `error` and `-Wpedantic -Wshadow -Wconversion -Wsign-conversion`, plus for C++ sources `-Wnon-virtual-dtor -Wold-style-cast -Woverloaded-virtual`; with msvc nothing, `/W4`, `/W4 /WX`, or `/W4 /WX /permissive-`. `preset.cxx.strict` sets `strict`. |
+| `sanitizers` | `cxx.sanitizers` | `list<string>` of `address`, `undefined`, `thread`, `leak` | `[]` | | The sanitizers every compile and link of the task is built with; see [Sanitizers](#sanitizers). |
 | `shared` | `cxx.shared` | `bool` | `false` | | Build a shared library instead of a static one. |
 | `visibility` | `cxx.visibility` | `string` in `default`, `hidden` | `default` | | Which symbols a shared library exports. |
 | `ldflags` | `cxx.ldflags` | `list<string>` | `[]` | | Raw flags for the link of a shared library, passed last, after the link group. |
@@ -82,7 +83,44 @@ the same order and link group as a shared library's.
 
 | Artifact | Fields | Produced by |
 | --- | --- | --- |
-| `bin` | `program`: the executable; `files`: the shared libraries it needs, placed beside it; with coverage, also `coverage`, `notes` and `sources`, its own and those of what it links | `cxx.link` |
+| `bin` | `program`: the executable; `files`: the shared libraries it needs, placed beside it; `sanitizers` (`list<string>`): `cxx.sanitizers`; with coverage, also `coverage`, `notes` and `sources`, its own and those of what it links | `cxx.link` |
+
+### Sanitizers
+
+`cxx.sanitizers` names the sanitizers a task is built with, in any order
+of `"address"`, `"undefined"`, `"thread"` and `"leak"`. With gcc and
+clang every compile gets `-fsanitize=<value>` for each, in the list's
+order, and `-fno-omit-frame-pointer`, and with `"undefined"`
+`-fno-sanitize-recover=undefined`; every link, of executables and shared
+libraries, gets the same `-fsanitize` flags. With msvc, `"address"` gives
+`/fsanitize=address` to compiles and links. The fingerprints of the
+compiles and links cover it, so sanitized and unsanitized builds never
+share objects or programs. The builtin presets `preset.cxx.asan`
+(`["address", "undefined"]`), `preset.cxx.ubsan` and `preset.cxx.tsan`
+set it, usually for a whole configuration:
+
+```jolt
+config linux-amd64-gcc-asan {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+  use preset.cxx.asan
+}
+```
+
+Each of these is an error naming the task, the values and the
+configuration's toolchain: `"thread"` with `"address"` or `"leak"`; with
+msvc, any value but `"address"`; `"leak"` on a configuration whose `os`
+isn't `linux`; any value with gcc for `windows`. The toolchain must have
+the sanitizers' runtimes: a musl gcc, for one, has none, and the link
+fails.
+
+The `bin` artifact of an executable records its sanitizers, and the jobs
+of `rule.googletest.run` run such a program with `ASAN_OPTIONS=halt_on_error=1:detect_leaks=1`
+(`detect_leaks=0` on macOS), `UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1`
+and `TSAN_OPTIONS=halt_on_error=1`, as far as its sanitizers include them:
+a sanitizer's first report ends the program, fails the job and follows
+its line.
 
 ## rule.cxx.tidy
 

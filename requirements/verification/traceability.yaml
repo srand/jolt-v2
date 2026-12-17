@@ -5486,3 +5486,38 @@ requirements:
       # cache (rule 9).
       - kind: acceptance
         ref: tests/acceptance/cxx_modules_test.cpp#CreatedJobRequestTest.CLI001_ACreatedJobsOutputIsOfferedOnceItsCreatingJobIsCached
+  - id: DSL-032
+    implementation:
+      - src/builtin/presets.rules
+      - src/builtin/builtin.hpp
+      - src/builtin/builtin.cpp
+      - src/dsl/rules.cpp
+      - src/engine/session.hpp
+      - src/engine/session.cpp
+      - src/lsp/server.cpp
+      - editors/vscode/builtin.js
+      - editors/vscode/extension.js
+      - docs/reference/builtin-presets.md
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/builtin_preset_test.cpp#BuiltinPresetTest.DSL032
+      - kind: unit
+        ref: tests/lsp/server_test.cpp#IDE001.DSL032
+      - kind: unit
+        ref: editors/vscode/test/builtin.test.js#DSL032
+  - id: CXX-011
+    implementation:
+      - src/builtin/cxx.rules
+      - src/builtin/presets.rules
+      - src/cxx/primitives.hpp
+      - src/cxx/primitives.cpp
+      - src/cxx/googletest.hpp
+      - src/cxx/googletest.cpp
+      - src/dsl/rules.cpp
+      - src/engine/execute.cpp
+      - docs/reference/builtin-rules.md
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/sanitizers_test.cpp#SanitizersTest.CXX011
+      - kind: unit
+        ref: tests/cxx/sanitizers_test.cpp#CXX011

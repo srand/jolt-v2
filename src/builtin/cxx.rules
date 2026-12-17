@@ -15,6 +15,11 @@
 # whose sources clang's llvm-cov finds in them) and the sources compiled
 # (sources), which the test jobs
 # of rule.googletest.run and its coverage.report job read (COVERAGE-001).
+# cxx.warnings = "strict" adds CXX-011's strict warnings to those of
+# "error", and cxx.sanitizers builds every compile and link with the
+# sanitizers it names; the bin artifact records them in its field
+# sanitizers, which the test jobs of rule.googletest.run run the program
+# with (CXX-011).
 
 rule cxx.library {
   param sources: list<path>
@@ -31,7 +36,8 @@ rule cxx.library {
   param std: string in ["c++17", "c++20", "c++23", "c++26"] = "c++20"
   param optimize: string in ["none", "debug", "speed", "size"] = "debug"
   param debug_info: bool = true
-  param warnings: string in ["default", "all", "error"] = "default"
+  param warnings: string in ["default", "all", "error", "strict"] = "default"
+  param sanitizers: list<string> = []
   param shared: bool = false
   param visibility: string in ["default", "hidden"] = "default"
   param ldflags: list<string> = []
@@ -56,6 +62,7 @@ rule cxx.library {
           optimize   = optimize
           debug_info = debug_info
           warnings   = warnings
+          sanitizers = sanitizers
           pic        = shared
           visibility = visibility
           defines    = defines + deps.headers.defines
@@ -73,6 +80,7 @@ rule cxx.library {
           optimize   = optimize
           debug_info = debug_info
           warnings   = warnings
+          sanitizers = sanitizers
           pic        = shared
           visibility = visibility
           defines    = defines + deps.headers.defines
@@ -126,6 +134,7 @@ rule cxx.library {
         libs        = unique(libs + deps.archive.libs + deps.shared.libs)
         ldflags     = ldflags
         debug_info  = debug_info
+        sanitizers  = sanitizers
         coverage    = coverage || deps.archive.coverage != [] || deps.shared.coverage != []
       }
       # On Windows the DLL and its import library, in that order (CXX-002).
@@ -157,7 +166,8 @@ rule cxx.executable {
   param std: string in ["c++17", "c++20", "c++23", "c++26"] = "c++20"
   param optimize: string in ["none", "debug", "speed", "size"] = "debug"
   param debug_info: bool = true
-  param warnings: string in ["default", "all", "error"] = "default"
+  param warnings: string in ["default", "all", "error", "strict"] = "default"
+  param sanitizers: list<string> = []
   param ldflags: list<string> = []
   param libs: list<string> = []
   param name: string = ""
@@ -174,6 +184,7 @@ rule cxx.executable {
           optimize   = optimize
           debug_info = debug_info
           warnings   = warnings
+          sanitizers = sanitizers
           defines    = defines + deps.headers.defines
           incpaths   = incpaths + deps.headers.incpaths
           flags      = flags + cxxflags
@@ -189,6 +200,7 @@ rule cxx.executable {
           optimize   = optimize
           debug_info = debug_info
           warnings   = warnings
+          sanitizers = sanitizers
           defines    = defines + deps.headers.defines
           incpaths   = incpaths + deps.headers.incpaths
           flags      = flags + (language == "c" || language == "" && s.ext == ".c" ? cflags : language == "asm" || language == "" && (s.ext == ".S" || s.ext == ".s") ? asflags : cxxflags)
@@ -208,15 +220,17 @@ rule cxx.executable {
     libs        = unique(libs + deps.archive.libs + deps.shared.libs)
     ldflags     = ldflags
     debug_info  = debug_info
+    sanitizers  = sanitizers
     coverage    = coverage || deps.archive.coverage != [] || deps.shared.coverage != []
   }
   # An msvc program's PDB next to it (CXX-001 rule 3).
   export bin {
-    program              = [for o in outputs("") if o.ext != ".o" && o.ext != ".obj" && o.ext != ".pdb" && o.ext != ".gcno": o]
-    files                = unique(deps.shared.files + deps.shared.runtime) + outputs(".pdb")
-    coverage: list<path> = coverage || deps.archive.coverage != [] || deps.shared.coverage != [] ? [for o in outputs("") if o.ext != ".o" && o.ext != ".obj" && o.ext != ".pdb" && o.ext != ".gcno": o] : []
-    notes: list<path>    = unique(outputs(".gcno") + deps.archive.notes + deps.shared.notes + deps.archive.coverage + deps.shared.coverage)
-    sources: list<path>  = unique((coverage ? sources + headers : []) + deps.archive.sources + deps.shared.sources)
+    program                  = [for o in outputs("") if o.ext != ".o" && o.ext != ".obj" && o.ext != ".pdb" && o.ext != ".gcno": o]
+    files                    = unique(deps.shared.files + deps.shared.runtime) + outputs(".pdb")
+    coverage: list<path>     = coverage || deps.archive.coverage != [] || deps.shared.coverage != [] ? [for o in outputs("") if o.ext != ".o" && o.ext != ".obj" && o.ext != ".pdb" && o.ext != ".gcno": o] : []
+    notes: list<path>        = unique(outputs(".gcno") + deps.archive.notes + deps.shared.notes + deps.archive.coverage + deps.shared.coverage)
+    sources: list<path>      = unique((coverage ? sources + headers : []) + deps.archive.sources + deps.shared.sources)
+    sanitizers: list<string> = sanitizers
   }
   # The program, for a later use line of the task (DSL-008), as
   # rule.go.executable and rule.rust.executable provide theirs.

@@ -1,0 +1,114 @@
+# The builtin presets (DSL-032), applied like a workspace's presets (DSL-020,
+# DSL-027) with use preset.<name>. Their names are reserved: a workspace
+# preset can't take one, nor start with a builtin family (preset.cxx.mine).
+# A value of a family whose rules a task doesn't use is ignored for that
+# task, so preset.release and the others apply to a whole configuration,
+# whatever languages its tasks use.
+
+# C/C++ optimized for speed, without debug information, with NDEBUG.
+preset cxx.release {
+  cxx.optimize   = "speed"
+  cxx.debug_info = false
+  cxx.defines   += ["NDEBUG"]
+}
+
+# C/C++ optimized for speed, with debug information and NDEBUG.
+preset cxx.release_debug_info {
+  cxx.optimize   = "speed"
+  cxx.debug_info = true
+  cxx.defines   += ["NDEBUG"]
+}
+
+# C/C++ for debugging: optimized for debugging, with debug information.
+preset cxx.debug {
+  cxx.optimize   = "debug"
+  cxx.debug_info = true
+}
+
+# C/C++ optimized for size, without debug information, with NDEBUG.
+preset cxx.min_size {
+  cxx.optimize   = "size"
+  cxx.debug_info = false
+  cxx.defines   += ["NDEBUG"]
+}
+
+# C/C++ with the strict warnings, which fail the compile (CXX-011).
+preset cxx.strict {
+  cxx.warnings = "strict"
+}
+
+# C/C++ with AddressSanitizer and UndefinedBehaviorSanitizer (CXX-011).
+preset cxx.asan {
+  cxx.sanitizers = ["address", "undefined"]
+}
+
+# C/C++ with UndefinedBehaviorSanitizer (CXX-011).
+preset cxx.ubsan {
+  cxx.sanitizers = ["undefined"]
+}
+
+# C/C++ with ThreadSanitizer (CXX-011).
+preset cxx.tsan {
+  cxx.sanitizers = ["thread"]
+}
+
+# Rust with cargo's release profile.
+preset rust.release {
+  rust.profile = "release"
+}
+
+# Rust with cargo's dev profile.
+preset rust.debug {
+  rust.profile = "dev"
+}
+
+# Go programs linked without symbol table and debug information.
+preset go.release {
+  go.ldflags += ["-s", "-w"]
+}
+
+# Zig optimized with safety checks.
+preset zig.release {
+  zig.optimize = "ReleaseSafe"
+}
+
+# Zig for debugging.
+preset zig.debug {
+  zig.optimize = "Debug"
+}
+
+# Zig optimized for size.
+preset zig.min_size {
+  zig.optimize = "ReleaseSmall"
+}
+
+# Every language optimized, without debug information.
+preset release {
+  use preset.cxx.release
+  use preset.rust.release
+  use preset.go.release
+  use preset.zig.release
+}
+
+# Every language optimized, C/C++ with debug information.
+preset release_debug_info {
+  use preset.cxx.release_debug_info
+  use preset.rust.release
+  use preset.go.release
+  use preset.zig.release
+}
+
+# Every language for debugging.
+preset debug {
+  use preset.cxx.debug
+  use preset.rust.debug
+  use preset.zig.debug
+}
+
+# Every language optimized for size.
+preset min_size {
+  use preset.cxx.min_size
+  use preset.rust.release
+  use preset.go.release
+  use preset.zig.min_size
+}

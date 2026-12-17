@@ -72,6 +72,10 @@ constexpr char zigRules[] = {
 #embed "zig.rules"
     , '\0'};
 
+constexpr char presetsRules[] = {
+#embed "presets.rules"
+    , '\0'};
+
 }  // namespace
 
 const std::vector<std::pair<std::string, std::string>>& RuleFiles() {
@@ -93,6 +97,7 @@ const std::vector<std::pair<std::string, std::string>>& RuleFiles() {
         {"<builtin>/python.rules", std::string(pythonRules)},
         {"<builtin>/zig.rules", std::string(zigRules)},
         {"<builtin>/coverage.rules", std::string(coverageRules)},
+        {"<builtin>/presets.rules", std::string(presetsRules)},
     };
     return files;
 }
@@ -103,5 +108,7 @@ bool RunsThroughInterpreter(const std::string& name, const std::string& file) {
     return file == "<builtin>/autotools.rules" && (name == "autoreconf" || name == "autoconf" || name == "autoheader" || name == "autom4te" ||
                                                    name == "aclocal" || name == "automake");
 }
+
+bool IsBuiltinFile(const std::string& file) { return file.starts_with("<builtin>/"); }
 
 }  // namespace jolt::builtin

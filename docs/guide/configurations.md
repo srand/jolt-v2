@@ -96,21 +96,15 @@ config linux-amd64-gcc-release {
 }
 ```
 
-where a `jolt.build` of the workspace defines the
-[presets](../language/presets.md):
-
-```jolt
-preset debug {
-  cxx.optimize   = "debug"
-  cxx.debug_info = true
-}
-
-preset release {
-  cxx.optimize   = "speed"
-  cxx.debug_info = false
-  cxx.defines   += ["NDEBUG"]
-}
-```
+where `preset.debug` and `preset.release` are
+[builtin presets](../reference/builtin-presets.md), which Jolt ships:
+`preset.release` sets `cxx.optimize = "speed"`, `cxx.debug_info = false`
+and `cxx.defines += ["NDEBUG"]`, and builds Rust with cargo's release
+profile, Go without symbol table and Zig with `ReleaseSafe`;
+`preset.debug` sets `cxx.optimize = "debug"` and `cxx.debug_info = true`,
+cargo's dev profile and Zig's `Debug`. A workspace's own
+[presets](../language/presets.md), defined in its `jolt.build` files,
+apply the same way.
 
 `jolt build app@linux-amd64-gcc-release` compiles with `-O2 -DNDEBUG` and
 without `-g`, and so does every task `app` requires, including the tasks
@@ -122,9 +116,10 @@ of [included workspaces](../reference/workspace.md#including-another-workspace).
   each of these, `name = value` replaces the configuration's value and
   `name += [...]` appends to it, so a task can still override what it
   needs.
-- They are the presets of the `jolt.build` files of the workspace whose
-  `jolt.workspace` holds the config block. A name that isn't one of them
-  is an error naming the preset, the configuration and the `use` line.
+- They are the builtin presets and those of the `jolt.build` files of
+  the workspace whose `jolt.workspace` holds the config block. A name
+  that isn't one of them is an error naming the preset, the configuration
+  and the `use` line.
 - A value at an address that no rule of a task declares is ignored for
   that task: `cxx.optimize` doesn't concern a task built only with
   `rule.go.executable`. An address that no rule declares at all, builtin
