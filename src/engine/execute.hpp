@@ -503,6 +503,11 @@ public:
     using JobLines =
         std::function<void(const std::string& line, const std::string& verbose, const std::vector<sandbox::OutputPart>& output, bool succeeded)>;
     void SetJobLines(JobLines lines) { job_lines_ = std::move(lines); }
+    // Where the JUnit XML report that a failed test job wrote goes, with the
+    // job's name, for the email report's failed tests (ENGINE-015 rule 9):
+    // a failed job's outputs are never placed. Nowhere if unset.
+    using FailedReport = std::function<void(const std::string& job, const std::string& xml)>;
+    void SetFailedReport(FailedReport f) { failed_report_ = std::move(f); }
     // Where the downloads of http, git, go.modules and rust.crates jobs and
     // the blobs of oci.pull and oci.push jobs report their progress, for
     // the transfer lines of a terminal (ENGINE-006 rule 26); nowhere if
@@ -823,6 +828,7 @@ private:
     std::function<void(const std::string&)> debug_;  // the debug level's lines (ENGINE-006)
     StartWork work_;                                  // ENGINE-006
     JobLines job_lines_;
+    FailedReport failed_report_;
     Transfers* transfers_ = nullptr;  // ENGINE-006 rule 26
     std::shared_ptr<Work> work(std::string kind, std::string name) {
         return work_ ? work_(std::move(kind), std::move(name)) : std::make_shared<Work>();

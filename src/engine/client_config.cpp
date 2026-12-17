@@ -29,7 +29,7 @@ std::string errnoText(const gopp::error& err) {
 }
 
 constexpr std::string_view Settings =
-    "ca = \"<path>\", cache { url = \"https://...\" }, scheduler { url = \"https://...\" }, mode = \"<build mode>\" and running_interval = <duration>";
+    "ca = \"<path>\", cache { url = \"https://...\" }, scheduler { url = \"https://...\" }, mode = \"<build mode>\", running_interval = <duration> and email { ... }";
 
 struct Fail {
     dsl::Error err;
@@ -80,6 +80,12 @@ public:
                 c.running_interval = duration(*s.value);
             } else if (s.kind == dsl::Stmt::Kind::block && !s.label && (s.keyword == "cache" || s.keyword == "scheduler")) {
                 (s.keyword == "cache" ? c.cache_url : c.scheduler_url) = url(s);
+            } else if (s.kind == dsl::Stmt::Kind::block && s.keyword == "email") {
+                // The email report (ENGINE-015 rules 1 and 2).
+                if (c.email) fail(s.pos, std::format("client.conf has more than one email block; the first is on line {}", c.email->line));
+                auto e = dsl::LoadEmailBlock(f_.path, s, true);
+                if (auto* err = std::get_if<dsl::Error>(&e)) throw Fail{*err};
+                c.email = std::get<dsl::EmailBlock>(e);
             } else {
                 fail(s.pos, std::format("\"{}\" isn't a setting of client.conf, which holds only {}", statementName(s), Settings));
             }

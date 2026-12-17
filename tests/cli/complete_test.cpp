@@ -451,3 +451,12 @@ TEST(CompleteBash, CLI001_TheBashScriptJoinsWordsAtTheAtAndCutsAtEveryWordBreak)
     EXPECT_NE(script.find("[[ ${compline%%$tab*} == \"$cur\"* ||"), std::string::npos);
     EXPECT_EQ(script.find("__jolt_handle_special_char \"$cur\""), std::string::npos);
 }
+
+TEST_F(CompleteTest, ENGINE015_EmailWhenCompletesItsValues) {
+    // jolt build --email-when <TAB> (ENGINE-015 rule 4).
+    for (std::vector<std::string> args : {std::vector<std::string>{"build", "--email-when", ""}, {"build", "--email-when="}}) {
+        auto r = complete(args);
+        EXPECT_EQ(r.candidates, (std::vector<std::string>{"always", "failure", "never"})) << r.out;
+        EXPECT_TRUE(has(r.directive, NoFileComp)) << r.out;
+    }
+}

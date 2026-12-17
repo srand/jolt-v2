@@ -6,11 +6,13 @@
 //   cache     { url = "https://10.200.0.100:9190" }
 //   scheduler { url = "https://10.200.0.100:9191" }
 //   mode = "remote"                                    // the default build mode (DIST-007)
+//   email { server = "smtps://mail.example.com" from = "ci@example.com" to = [...] }  // ENGINE-015
 //
 // Each setting it has replaces jolt.workspace's (DSL-011); it holds no token
 // and changes no fingerprint.
 #pragma once
 
+#include "dsl/email.hpp"
 #include "engine/build_mode.hpp"
 
 #include <chrono>
@@ -31,6 +33,9 @@ struct ClientConfig {
     // "running" line says it still runs (ENGINE-006 rule 30); 0 s turns the
     // lines off.
     std::optional<std::chrono::seconds> running_interval;
+    // email { server = ... from = ... to = [...] ... }: the email report of
+    // every jolt build (ENGINE-015), with its server; checked.
+    std::optional<dsl::EmailBlock> email;
 };
 
 // $XDG_CONFIG_HOME/jolt/client.conf, by default ~/.config/jolt/client.conf
@@ -38,8 +43,8 @@ struct ClientConfig {
 std::string DefaultClientConfig();
 
 // client.conf's settings; none if the file doesn't exist. Any statement but
-// ca, cache { url }, scheduler { url }, mode and running_interval at the top
-// level is an error
+// ca, cache { url }, scheduler { url }, mode, running_interval and email { ... }
+// (ENGINE-015 rules 1 and 2) at the top level is an error
 // naming the file, its line and the statement; so is a url that isn't https,
 // a ca file that doesn't exist or holds no PEM certificate, which names the
 // file and the ca path, and a mode that isn't one of the four build modes,

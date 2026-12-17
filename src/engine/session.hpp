@@ -5,6 +5,7 @@
 
 #include "download/download.hpp"
 #include "download/git.hpp"
+#include "dsl/email.hpp"
 #include "dsl/rules.hpp"
 #include "ident/fingerprint.hpp"
 #include "engine/build.hpp"
@@ -52,6 +53,58 @@ std::string StatusText(const BuildStatus& s, std::size_t width);
 // the jobs the build waits for: "interrupted: waiting for <n> running
 // jobs; interrupt again to cancel them", or "interrupted" alone for none.
 std::string InterruptedText(std::size_t running);
+
+// What jolt build's command line asks of the email report (ENGINE-015 rule
+// 4): --email-when=<when> replaces when, if given.
+struct EmailRequest {
+    std::optional<dsl::EmailWhen> when;
+};
+
+// The email report a build sends (ENGINE-015): client.conf's server, from,
+// username and ca, and the recipients and when after jolt.workspace's,
+// client.conf's and --email-when (rules 4 and 13); never with when =
+// "never".
+struct EmailPlan {
+    std::string server;  // as written in client.conf
+    dsl::MailServer mail_server;
+    std::string from;
+    std::vector<std::string> to, cc, bcc;
+    std::optional<std::string> username;
+    dsl::EmailWhen when = dsl::EmailWhen::always;
+    std::optional<std::string> ca;  // client.conf's ca, absolute (SEC-001 rule 3)
+};
+
+// A requested task instance's report or coverage artifact as the build
+// placed it in its output directory (ENGINE-004): the absolute paths of its
+// files and directories.
+struct PlacedArtifact {
+    std::string instance;
+    std::string artifact;  // report or coverage
+    std::vector<std::string> paths;
+};
+
+// What the email report gives of a build that started (ENGINE-015 rules 8
+// to 10), beyond the result's exit code, errors and failed jobs.
+struct EmailData {
+    EmailPlan plan;
+    std::string workspace_root;
+    BuildMode mode = BuildMode::local;
+    std::vector<std::string> configs;  // of the requested task instances, sorted, each once
+    std::size_t ran = 0;     // jobs that executed commands and ended, succeeded or failed
+    std::size_t cached = 0;  // cache hits
+    // The output of each failed job as it was shown (ENGINE-006 rule 7), by
+    // the job's name.
+    std::map<std::string, std::string> failed_output;
+    std::vector<PlacedArtifact> placed;
+    // The JUnit XML reports that the requested task instances' failed test
+    // jobs wrote, by instance, in the order the jobs failed: a failed job's
+    // report isn't placed (CXX-007 rule 7).
+    struct FailedReport {
+        std::string instance;
+        std::string xml;
+    };
+    std::vector<FailedReport> failed_reports;
+};
 
 struct SessionOptions {
     std::string cwd;
@@ -235,6 +288,10 @@ struct SessionOptions {
     // it, or compile_commands.json at the workspace root if empty. A build
     // if unset.
     std::optional<std::string> compdb;
+    // jolt build's email report (ENGINE-015): set by jolt build alone, and
+    // not with --no-email. With client.conf's email block, the result has
+    // its EmailData.
+    std::optional<EmailRequest> email;
 };
 
 struct InstanceInfo {
@@ -266,6 +323,9 @@ struct SessionResult {
     // <time>", "build failed in <time>: ..." or, if no job's command started,
     // "build failed: ..." or nothing; also the last line of its jolt.log.
     std::string summary;
+    // The email report to send (ENGINE-015), for a build that started and
+    // whose machine's client.conf has an email block.
+    std::optional<EmailData> email;
 };
 
 SessionResult RunSession(const SessionOptions& opts);

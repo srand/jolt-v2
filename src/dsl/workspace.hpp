@@ -2,6 +2,7 @@
 #pragma once
 
 #include "dsl/ast.hpp"
+#include "dsl/email.hpp"
 #include "dsl/source.hpp"
 
 #include <optional>
@@ -70,6 +71,10 @@ struct WorkspaceSettings {
     // written.
     std::optional<std::string> host_toolchain;
     Pos host_toolchain_pos;
+    // email { to = [...] cc = [...] bcc = [...] when = "..." }: the email
+    // report's recipients and when it is sent (DSL-011 rule 11, ENGINE-015
+    // rule 13); only the workspace root's count.
+    std::optional<EmailBlock> email;
 };
 
 // Reads the settings of the single workspace block of a parsed

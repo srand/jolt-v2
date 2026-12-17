@@ -3,11 +3,13 @@
 #include "cli/live.hpp"
 #include "cli/scheduler.hpp"
 #include "engine/client_config.hpp"
+#include "engine/email_report.hpp"
 #include "engine/session.hpp"
 #include "engine/sigexit.hpp"
 
 #include <gopp/chan.hpp>
 #include <gopp/fmt.hpp>
+#include <gopp/os.hpp>
 
 #include <chrono>
 #include <format>
@@ -50,6 +52,10 @@ int Build(const BuildOptions& bo, const std::string& cwd, io::Writer& out, io::W
     opts.jolt_version = std::string(JoltVersion);
     opts.compdb = bo.compdb;  // IDE-002
     opts.client_config = engine::DefaultClientConfig();  // DSL-026
+    // The email report: jolt build's alone, not jolt compdb's (ENGINE-015
+    // rule 5), and not with --no-email.
+    if (!bo.compdb && !bo.no_email) opts.email = engine::EmailRequest{bo.email_when};
+    const auto startedAt = std::chrono::system_clock::now();
     // The process exits after the build: its memory isn't freed first.
     opts.exits_after = bo.exits_after;
     // On a terminal, the transfer lines and the status line stay at the
@@ -91,11 +97,11 @@ int Build(const BuildOptions& bo, const std::string& cwd, io::Writer& out, io::W
     // (ENGINE-003): the first stops scheduling, the second cancels the
     // running jobs; jolt then exits with 130, its terminal restored and its
     // jobserver's slots given back as the build ends.
-    auto interrupts = make_chan<int>(16);
+    auto interrupts = bo.interrupts ? *bo.interrupts : make_chan<int>(16);
     opts.interrupts = interrupts;
-    engine::SetInterruptHandler([interrupts] { interrupts.trySend(1); });
+    if (!bo.interrupts) engine::SetInterruptHandler([interrupts] { interrupts.trySend(1); });
     engine::SessionResult r = engine::RunSession(opts);
-    engine::ClearInterruptHandler();
+    if (!bo.interrupts) engine::ClearInterruptHandler();
     live->Close();  // the status line goes when the build ends
     if (atExit) engine::RemoveAtSignalExit(*atExit);
     for (const auto& n : r.notes) fmt::Println(err, "{}", n);
@@ -104,7 +110,40 @@ int Build(const BuildOptions& bo, const std::string& cwd, io::Writer& out, io::W
     if (!r.summary.empty()) fmt::Println(err, "{}", r.summary);
     // jolt compdb's database, last (IDE-002 rule 15).
     if (r.compdb_entries) fmt::Println(err, "{}", CompdbLine(r.compdb_path, *r.compdb_entries));
+    // The email report, after the build's last line and before jolt build
+    // exits (ENGINE-015 rule 6); a report that can't be sent is a warning,
+    // and the exit code stays the build's (rule 11).
+    if (r.email) {
+        if (auto warning = SendEmailReport(bo, r, startedAt, std::chrono::steady_clock::now() - *opts.started)) fmt::Println(err, "{}", *warning);
+    }
     return r.exit_code;
+}
+
+std::optional<std::string> SendEmailReport(const BuildOptions& bo, const engine::SessionResult& r, std::chrono::system_clock::time_point started,
+                                           std::chrono::steady_clock::duration took) {
+    const engine::EmailData& d = *r.email;
+    if (d.plan.when == dsl::EmailWhen::never) return std::nullopt;                       // rule 6
+    if (r.exit_code == 0 && d.plan.when == dsl::EmailWhen::failure) return std::nullopt;  // when = "failure" (rule 6)
+    auto [hostname, herr] = gopp::os::Hostname();
+    engine::ReportInput in;
+    in.exit_code = r.exit_code;
+    in.requests = bo.requests;
+    in.host = herr ? std::string("localhost") : std::string(hostname.view());
+    in.started = started;
+    in.duration = took;
+    in.failed_jobs = r.report.failed_jobs;
+    in.cancelled_jobs = r.report.cancelled_jobs;
+    in.failed = r.report.failed;
+    in.errors = r.errors;
+    in.data = d;
+    engine::ReportBody body = engine::ComposeReport(in);
+    std::string message = engine::Message(d.plan, body, std::chrono::system_clock::now(), in.host);
+    engine::SendOptions so;
+    // The password from JOLT_SMTP_PASSWORD alone (rule 3).
+    if (auto [pw, set] = gopp::os::LookupEnv("JOLT_SMTP_PASSWORD"); set) so.password = std::string(pw.view());
+    so.hello = in.host;
+    so.dial = bo.email_dial;
+    return engine::SendWarning(d.plan, engine::SendReport(d.plan, message, so));
 }
 
 std::string CompdbLine(const std::string& path, std::size_t entries) {

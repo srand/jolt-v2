@@ -8317,6 +8317,12 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                 if (auto e = readWhole(slash(slash(stage, "out"), cxx::googletest::CoverageErrorFile(job)))) res.error = std::format("{}: {}", who, *e);
             }
         }
+        // The JUnit report a failed test job wrote, for the email report
+        // (ENGINE-015 rule 9).
+        if (failed_report_ && (goJob || rustJob || python::RunsPytest(job.kind) || cxx::googletest::IsPrimitive(job.kind)) && !job.outputs.empty() &&
+            job.outputs.front().ends_with(".xml")) {
+            if (auto xml = readWhole(slash(slash(stage, "out"), job.outputs.front()))) failed_report_(req.name, *xml);
+        }
         if (auto import = headerUnit()) res.error = unsupported(*import);
         jobLine("failed", r.output);
         return res;

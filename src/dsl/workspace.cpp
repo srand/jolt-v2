@@ -43,9 +43,15 @@ public:
             } else if (s.kind == Stmt::Kind::block && !s.label && s.keyword == "nix") {
                 if (out.nix_shell) fail(s.pos, "the workspace block has more than one nix block");
                 out.nix_shell = nixShell(s);
+            } else if (s.kind == Stmt::Kind::block && s.keyword == "email") {
+                // The email report's recipients (DSL-011 rule 11, ENGINE-015 rule 13).
+                if (out.email) fail(s.pos, std::format("the workspace block has more than one email block; the first is on line {}", out.email->line));
+                auto e = LoadEmailBlock(f_.path, s, false);
+                if (auto* err = std::get_if<Error>(&e)) throw Fail{*err};
+                out.email = std::get<EmailBlock>(e);
             } else {
                 fail(s.pos, "the workspace block holds default_config, host_toolchain, exclude, include, rules, ca, cache { url = ... }, "
-                            "scheduler { url = ... } and nix { shell = ... }");
+                            "scheduler { url = ... }, nix { shell = ... } and email { ... }");
             }
         }
         return out;
@@ -97,7 +103,7 @@ private:
             out.ca = eval(*s.value, path).text;
         } else {
             fail(s.pos, std::format("unknown setting \"{}\"; the workspace block holds default_config, host_toolchain, exclude, include, rules, "
-                                    "ca, cache, scheduler and nix",
+                                    "ca, cache, scheduler, nix and email",
                                     key));
         }
     }

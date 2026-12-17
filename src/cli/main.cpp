@@ -190,6 +190,8 @@ int Main(std::vector<std::string> args, const std::string& wd, io::Writer& out, 
     gopp::isize jobs = 0;      // jolt build -j (ENGINE-005)
     string jobserver;          // jolt build --jobserver (ENGINE-005)
     std::vector<string> defaultValues;  // jolt build, inspect and clean -d (DSL-004)
+    string emailWhen;      // jolt build --email-when (ENGINE-015)
+    bool noEmail = false;  // jolt build --no-email (ENGINE-015)
     std::vector<ModeOption> modeGiven;  // jolt build's build mode options, in order (DIST-007)
     const std::string defaultUsage = "make <value> the default of the task's parameter, for every instance that doesn't bind it (repeatable)";
     auto runBuild = [&](std::span<const string> a, bool salt_given, bool jobs_given = false, bool jobserver_given = false) {
@@ -271,10 +273,30 @@ int Main(std::vector<std::string> args, const std::string& wd, io::Writer& out, 
                 "failglob): jolt build \"jolt.lib:src/dsl/*\".",
         .Args = cmd::ArbitraryArgs,
         .RunE = [&](cmd::Command& c, std::span<const string> a) -> error {
+            // The email report's options (ENGINE-015 rule 4): --email-when's
+            // value always, failure or never, and not with --no-email;
+            // usage errors before the build starts.
+            bo.no_email = noEmail;
+            bo.email_when.reset();
+            if (c.Flags()->Changed("email-when")) {
+                if (noEmail) {
+                    gopp::fmt::Println(err, "--email-when and --no-email can't be given together: --no-email sends no report");
+                    code = 2;
+                    return nullptr;
+                }
+                bo.email_when = dsl::ParseEmailWhen(emailWhen.view());
+                if (!bo.email_when) {
+                    gopp::fmt::Println(err, "--email-when \"{}\" isn't when a report is sent: it is always, failure or never", emailWhen.view());
+                    code = 2;
+                    return nullptr;
+                }
+            }
             runBuild(a, c.Flags()->Changed("salt"), c.Flags()->Changed("jobs"), c.Flags()->Changed("jobserver"));
             return nullptr;
         },
     });
+    build->Flags()->StringVar(&emailWhen, "email-when", "", "when this build sends its email report: always, failure or never, instead of the configured when");
+    build->Flags()->BoolVar(&noEmail, "no-email", false, "send no email report of this build");
     build->Flags()->BoolVarP(&bo.keep_going, "keep-going", "k", false, "keep building what doesn't depend on a failed job");
     build->Flags()->BoolVarP(&bo.force, "force", "f", false, "run the jobs of the requested tasks again, whatever the cache holds");
     build->Flags()->BoolVarP(&bo.mute, "mute", "m", false, "show no output of jobs that succeed");
@@ -845,6 +867,11 @@ int Main(std::vector<std::string> args, const std::string& wd, io::Writer& out, 
     compdb->ValidArgsFunction = completion(CompleteFor::compdb);
     inspect->ValidArgsFunction = completion(CompleteFor::inspect);
     for (auto* c : {build.get(), clean.get(), compdb.get(), inspect.get()}) c->RegisterFlagCompletionFunc("default", completion(CompleteFor::default_option));
+    // --email-when's values (ENGINE-015 rule 4, CLI-001).
+    build->RegisterFlagCompletionFunc("email-when", [](cmd::Command&, std::span<const string>, std::string_view) {
+        std::vector<cmd::Completion> out = {string("always"), string("failure"), string("never")};
+        return std::pair{out, cmd::ShellCompDirective::ShellCompDirectiveNoFileComp};
+    });
 
     std::vector<string> argv;
     for (const auto& a : args) argv.push_back(string(a));

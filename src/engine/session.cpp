@@ -715,6 +715,12 @@ public:
         executor_->SetGit(opts_.git);                     // DOWNLOAD-002
         executor_->SetMachine(machine_);                  // SANDBOX-005, SANDBOX-006, SANDBOX-007
         executor_->SetWork(work_->Starter());  // ENGINE-006
+        // The JUnit reports of failed test jobs (ENGINE-015 rule 9).
+        executor_->SetFailedReport([this](const std::string& job, const std::string& xml) {
+            if (!emailPlan_) return;
+            std::lock_guard lock(logMu_);
+            failedReports_.emplace_back(job, xml);
+        });
         executor_->SetJobLines(
             [this](const std::string& line, const std::string& verbose, const std::vector<sandbox::OutputPart>& output, bool succeeded) {
                 emitJobLine(line, verbose, output, succeeded);
@@ -797,6 +803,9 @@ public:
             if (modeFrom_.empty()) emit(1, std::format("mode {} by default\n", BuildModeName(mode_)));
             else emit(1, std::format("mode {} from {}\n", BuildModeName(mode_), modeFrom_));
             for (const auto& c : cluster_) emit(1, std::format("{} {} from {}\n", c.name, c.value, c.file));
+            // The email report's recipients and when, and where each came
+            // from (ENGINE-015 rule 13).
+            for (const auto& l : emailLines_) emit(1, l + "\n");
         }
         // local-only never connects to the shared cache (DIST-007).
         if (!inspect_ && !list_ && opts_.run_jobs && settings_.cache_url && mode_ != BuildMode::local_only) openSharedCache();
@@ -959,7 +968,13 @@ public:
             std::lock_guard lock(mu_);
             // Moved, not copied: the build is over, and a copy of every job
             // of a large workspace would be its largest allocation.
-            for (auto& [name, inst] : instances_) res.instances.push_back(std::move(inst.info));
+            for (auto& [name, inst] : instances_) {
+                // The configurations of the requested task instances, for
+                // the email report (ENGINE-015 rule 8).
+                if (emailPlan_ && inst.on_command_line && !inst.info.config.empty()) emailConfigs_.insert(inst.info.config);
+                if (emailPlan_ && inst.requested) emailRequested_.insert(name);
+                res.instances.push_back(std::move(inst.info));
+            }
             res.notes = notes_;
         }
         res.exit_code = res.report.succeeded ? 0 : 1;
@@ -981,7 +996,39 @@ public:
         }
         res.summary = summary(res, executed ? std::optional(std::chrono::steady_clock::now() - started_at_) : std::nullopt);
         if (!res.summary.empty()) logOnly(res.summary + "\n");
+        if (emailPlan_ && res.exit_code != 2) res.email = emailData(res);
         return res;
+    }
+
+    // What the email report gives of the build (ENGINE-015 rules 8 to 10).
+    EmailData emailData(const SessionResult& res) {
+        EmailData d;
+        d.plan = *emailPlan_;
+        d.workspace_root = root_;
+        d.mode = mode_;
+        d.configs.assign(emailConfigs_.begin(), emailConfigs_.end());
+        for (const auto& j : res.jobs) {
+            if (j.kind == "job" && (j.state == State::succeeded || j.state == State::failed) && j.started) d.ran++;
+        }
+        {
+            std::lock_guard lock(logMu_);
+            for (const auto& [id, result] : lookupResults_) {
+                if (result == "hit") d.cached++;
+            }
+            d.failed_output = failedOutput_;
+            d.placed = placedReports_;
+            // A failed test job's report, of the requested task instance
+            // whose job it is.
+            for (const auto& [job, xml] : failedReports_) {
+                for (const auto& inst : emailRequested_) {
+                    if (job.starts_with(inst + " ")) {
+                        d.failed_reports.push_back({inst, xml});
+                        break;
+                    }
+                }
+            }
+        }
+        return d;
     }
 
 private:
@@ -1377,6 +1424,11 @@ private:
         {
             std::lock_guard lock(logMu_);
             if (log_) log_->Write(gopp::as_bytes(verbose + text));
+            // A failed job's output as shown, for the email report
+            // (ENGINE-015 rule 8): its line is "failed <job> (<time>)".
+            if (emailPlan_ && !succeeded && line.starts_with("failed ")) {
+                if (auto paren = line.rfind(" ("); paren != std::string::npos && paren > 7) failedOutput_[line.substr(7, paren - 7)] = text;
+            }
         }
         const std::string& shown = opts_.verbosity >= 1 ? verbose : line;
         const bool muted = opts_.mute && succeeded;
@@ -2063,6 +2115,7 @@ private:
             modeFrom_ = std::format("{} line {}", conf, cc.mode_line);
             modeInConf_ = true;
         }
+        if (auto e = planEmail(cc, conf)) return e;
         // jolt compdb runs its needed jobs on the client (IDE-002 rule 1).
         if (opts_.compdb && (mode_ == BuildMode::remote || mode_ == BuildMode::remote_only)) {
             mode_ = BuildMode::local;
@@ -2071,6 +2124,78 @@ private:
         }
         return std::nullopt;
     }
+    // jolt build's email report (ENGINE-015 rules 1, 4 and 13): client.conf's
+    // email block turns it on; each of to, cc, bcc and when comes from the
+    // option, else client.conf, else the root's jolt.workspace, else its
+    // default. An option without the block, and no recipient at all, are
+    // errors before the build starts.
+    std::optional<std::string> planEmail(const ClientConfig& cc, const std::string& conf) {
+        if (!opts_.email) return std::nullopt;
+        const EmailRequest& req = *opts_.email;
+        if (!cc.email) {
+            if (req.when) {
+                return std::format("--email-when needs the email block of client.conf ({}), which names the mail server; it has none",
+                                   opts_.client_config ? *opts_.client_config : std::string("client.conf"));
+            }
+            return std::nullopt;  // reports are off on this machine (rule 13)
+        }
+        const dsl::EmailBlock& c = *cc.email;
+        const std::optional<dsl::EmailBlock>& w = settings_.email;
+        EmailPlan p;
+        p.server = *c.server;
+        p.mail_server = std::get<dsl::MailServer>(dsl::ParseMailServer(p.server));
+        p.from = *c.from;
+        p.username = c.username;
+        p.ca = cc.ca;
+        auto pick = [&](const char* name, std::optional<dsl::EmailList> dsl::EmailBlock::*field, std::vector<std::string>& into) {
+            std::string from;
+            if ((c.*field)) {
+                into = (c.*field)->addresses;
+                from = std::format("{} line {}", conf, (c.*field)->line);
+            } else if (w && ((*w).*field)) {
+                into = ((*w).*field)->addresses;
+                from = std::format("jolt.workspace line {}", ((*w).*field)->line);
+            }
+            std::string list;
+            for (const auto& a : into) list += (list.empty() ? "" : ", ") + a;
+            if (list.empty()) list = "(none)";
+            emailLines_.push_back(from.empty() ? std::format("email {} {} by default", name, list) : std::format("email {} {} from {}", name, list, from));
+        };
+        pick("to", &dsl::EmailBlock::to, p.to);
+        pick("cc", &dsl::EmailBlock::cc, p.cc);
+        pick("bcc", &dsl::EmailBlock::bcc, p.bcc);
+        // when: --email-when, else client.conf's, else jolt.workspace's,
+        // else always (rules 4, 6 and 13).
+        std::string whenFrom;
+        if (req.when) {
+            p.when = *req.when;
+            whenFrom = "from --email-when";
+        } else if (c.when) {
+            p.when = *c.when;
+            whenFrom = std::format("from {} line {}", conf, c.when_line);
+        } else if (w && w->when) {
+            p.when = *w->when;
+            whenFrom = std::format("from jolt.workspace line {}", w->when_line);
+        } else {
+            whenFrom = "by default";
+        }
+        emailLines_.push_back(std::format("email when {} {}", dsl::EmailWhenName(p.when), whenFrom));
+        if (p.when == dsl::EmailWhen::never) return std::nullopt;  // no report (rule 6)
+        if (p.to.empty() && p.cc.empty() && p.bcc.empty()) {
+            return std::format("{}:{}: the email block of client.conf and jolt.workspace give no recipient: set to, cc or bcc in either",
+                               conf, c.line);
+        }
+        emailPlan_ = std::move(p);
+        return std::nullopt;
+    }
+    std::optional<EmailPlan> emailPlan_;
+    std::map<std::string, std::string> failedOutput_;  // with logMu_
+    std::vector<PlacedArtifact> placedReports_;        // with logMu_
+    std::set<std::string> emailConfigs_;
+    std::vector<std::pair<std::string, std::string>> failedReports_;  // job name, JUnit XML; with logMu_
+    std::set<std::string> emailRequested_;  // the requested task instances' names
+    std::vector<std::string> emailLines_;  // jolt build -v's lines of where each came from (rule 13)
+
     std::vector<Inspection::ClusterSetting> cluster_;
     // The build mode (DIST-007), and where it was selected: the option as
     // given, or client.conf and its line; empty for the default.
@@ -6384,7 +6509,7 @@ private:
             std::string taskDir = inst.task_dir;
             auto fps = fps_;
             auto fpsMu = fpsMu_;
-            build_.Add(JobSpec{"fetch", name + " " + art, deps, [this, files, dir, taskDir, fps, fpsMu](JobContext& ctx) -> JobError {
+            build_.Add(JobSpec{"fetch", name + " " + art, deps, [this, files, dir, taskDir, fps, fpsMu, name, art](JobContext& ctx) -> JobError {
                 // Cancelled when the build stops, it places nothing in the
                 // workspace (ENGINE-003 rule 14): what it placed goes.
                 auto stopped = [&] {
@@ -6427,6 +6552,16 @@ private:
                 }
                 // Placed: from now on it finishes, unless the build stopped first.
                 if (!ctx.Commit()) return stopped();
+                // A report or coverage artifact, for the email report
+                // (ENGINE-015 rules 9 and 10).
+                if (emailPlan_ && (art == "report" || art == "coverage")) {
+                    PlacedArtifact pa{name, art, {}};
+                    for (const auto& f : files) {
+                        pa.paths.push_back(f.producer.empty() ? below(dir, placement(f, taskDir)) : below(dir, f.text));
+                    }
+                    std::lock_guard lock(logMu_);
+                    placedReports_.push_back(std::move(pa));
+                }
                 return std::nullopt;
             }});
         }

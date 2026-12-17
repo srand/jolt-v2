@@ -47,6 +47,7 @@ exist), prints it naming the file and line and exits with code 2.
 | `scheduler { url = ... }` | block | The address of the build cluster's scheduler. Must be `https://`. |
 | `ca` | string | A PEM file, relative to the workspace root, with certificates to trust in addition to the OS's root certificates. |
 | `nix { shell = ... }` | block | The Nix shell of the build's Nix environment, a file relative to the workspace root, such as `shell.nix`. See [Building in a Nix shell](../remote-builds.md#building-in-a-nix-shell). |
+| `email { ... }` | block | The recipients of the [email report](#email-reports) of each build, `to`, `cc` and `bcc` (lists of addresses), and `when` it is sent: `"always"` (the default), `"failure"` or `"never"`. Only the mail server in your `client.conf` turns reports on. |
 
 A `url` that isn't `https://` is an error: Jolt never talks to a cache or
 scheduler in clear text. A `url` without a port means port 443.
@@ -122,6 +123,7 @@ scheduler { url = "https://10.200.0.100:9191" }
 | `cache { url = ... }` | The address of the shared cache. Must be `https://`. |
 | `scheduler { url = ... }` | The address of the scheduler. Must be `https://`. |
 | `mode = "..."` | Your default [build mode](cli.md#build-modes): `"local"`, `"local-only"`, `"remote"` or `"remote-only"`. A mode option of `jolt build` (`-l`, `-ll`, `-r`, `-rr`) replaces it; without either the mode is local. Another value is an error naming `client.conf`, the line and the value. `jolt.workspace` sets no mode. |
+| `email { ... }` | The mail server, sender and recipients of the [email report](#email-reports) of every `jolt build` on this machine. |
 | `running_interval = ...` | How long a running job writes nothing before `jolt build` prints `running <job> (<time>)` for it when stdout isn't a terminal, and again after each further interval: a duration such as `running_interval = 30 s`, `60 s` by default; `0 s` turns the lines off. Anything that isn't a duration is an error naming `client.conf`, the line and the value. |
 
 Each of `ca`, `cache` and `scheduler` that `client.conf` has replaces the
@@ -144,6 +146,88 @@ Cluster
   cache      https://cache.example:9190  from jolt.workspace
   ca         /home/me/.config/jolt/certs/jolt-test-ca.pem  from /home/me/.config/jolt/client.conf
 ```
+
+## Email reports
+
+A machine whose `client.conf` has an `email` block, such as a CI agent,
+emails a report of every `jolt build` when the build has its result:
+whether it succeeded, failed or was interrupted, its requests, mode, start
+time, duration and job counts, each failed job with the build's error for
+it and the last 100 lines of its output as it was shown (secrets masked),
+the failed tests of the JUnit reports of the requested task instances (at
+most 50 each), and the coverage totals of those that export a coverage
+artifact. The message is plain text and HTML, with the subject
+`Jolt build <succeeded|failed|interrupted>: <requests> on <host>`.
+
+```text
+# client.conf
+email {
+  server   = "smtps://mail.example.com"   # or smtp://<host>[:<port>]
+  from     = "ci@example.com"
+  to       = ["team@example.com"]
+  cc       = ["lead@example.com"]
+  bcc      = ["audit@example.com"]
+  username = "ci"                         # AUTH PLAIN, with JOLT_SMTP_PASSWORD
+  when     = "failure"                    # always (the default), failure or never
+}
+```
+
+| Setting | Meaning |
+| --- | --- |
+| `server` | Required. `smtps://<host>[:<port>]`, TLS from the start, port 465 by default, or `smtp://<host>[:<port>]`, port 587 by default, which must switch to TLS with STARTTLS before anything else is sent, unless `<host>` is a loopback address (`127.0.0.0/8`, `::1` or `localhost`), where a relay on the same machine may be reached in clear text. The server's certificate is verified against the OS's root certificates plus `client.conf`'s `ca`. |
+| `from` | Required. The sender's address. |
+| `to`, `cc`, `bcc` | Lists of addresses, empty by default. The report goes to every address of all three. The `To` header lists `to`'s addresses, or is `undisclosed-recipients:;` when `to` is empty; the `Cc` header lists `cc`'s and is left out when `cc` is empty; `bcc`'s addresses appear in no header. |
+| `username` | Authenticate with AUTH PLAIN, only over TLS, with the password in the environment variable `JOLT_SMTP_PASSWORD`, which no file holds. Without the variable, no report is sent and `jolt build` warns. |
+| `when` | `"always"` (the default), `"failure"` (only a failed or interrupted build) or `"never"`. |
+
+Each address is one `name@domain`, without a display name. The workspace
+block of `jolt.workspace` may hold the same `email` block with only `to`,
+`cc`, `bcc` and `when`, so that a project commits its team's addresses;
+`server`, `from`, `username` or any other setting there is an error naming
+`jolt.workspace`, the line and the setting. It never turns reports on: a
+machine without the `email` block in `client.conf` sends nothing. Each of
+`to`, `cc`, `bcc` and `when` that `client.conf` sets replaces the
+workspace's, list by list; `jolt build --email-when=<when>` replaces `when`
+for one build, and `--no-email` sends no report (see
+[jolt build](cli.md#jolt-build)). Only the root's `jolt.workspace` counts:
+an included workspace's `email` block is checked and otherwise ignored.
+`jolt build -v` names where each came from, such as
+`email to team@example.com from /home/ci/.config/jolt/client.conf line 5`,
+`email cc lead@example.com from jolt.workspace line 6` or
+`email when always by default`.
+
+An invalid setting, in either file, is an error naming the file, the line
+and the value, and no build starts (exit code 2); so is an `email` block in
+`client.conf` that, with `jolt.workspace`'s, gives no recipient while
+`when` isn't `"never"`. A report that can't be sent (the server can't be
+reached, TLS or STARTTLS fails, the certificate isn't trusted,
+authentication or a recipient is refused, or the exchange takes longer than
+30 s) is a warning naming the server and the error: the exit code stays the
+build's. A recipient the server refuses while it accepts another is named
+in the warning; the others get the report. Only `jolt build` sends reports,
+never a build that ends before it starts (exit code 2), and never
+`jolt compdb`, `jolt inspect` or the other commands. The settings change no
+fingerprint.
+
+### In CI
+
+Put the `email` block in the CI agent's `client.conf`, the password in the
+CI system's secret store as `JOLT_SMTP_PASSWORD`, and the team's addresses
+in `jolt.workspace`:
+
+```text
+workspace {
+  default_config = linux-amd64-gcc
+  email {
+    to   = ["dev-team@example.com"]
+    when = "failure"
+  }
+}
+```
+
+Developers' machines, whose `client.conf` names no mail server, send
+nothing. A pipeline step that shouldn't send runs `jolt build --no-email`;
+one that should report every result runs `jolt build --email-when=always`.
 
 ## Including another workspace
 

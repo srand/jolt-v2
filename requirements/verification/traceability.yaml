@@ -148,6 +148,11 @@ requirements:
         ref: tests/dsl/workspace_test.cpp#DSL011
       - kind: acceptance
         ref: tests/acceptance/nix_shell_test.cpp#NixShellTest.DSL011_S05_ANixShellOutsideTheWorkspaceIsAnError
+      # Rule 11: the workspace block's email block (ENGINE-015 rule 13).
+      - kind: unit
+        ref: tests/engine/email_report_test.cpp#ENGINE015.Rule13_WorkspaceEmailBlockHoldsRecipientsAndWhenOnly
+      - kind: acceptance
+        ref: tests/acceptance/email_test.cpp#EmailTest.ENGINE015_S23_AServerInJoltWorkspaceIsAnErrorAndAnIncludedWorkspacesRecipientsAreIgnored
       # Rule 3 (S08–S11): rules is one directory or a list of them
       # (dsl::RulesEntry, each with its entry's position; one listed twice
       # in any spelling is an error of LoadWorkspaceSettings); the session
@@ -2610,6 +2615,54 @@ requirements:
       # Rule 8: jolt build --help says to quote a pattern.
       - kind: unit
         ref: tests/cli/main_test.cpp#CLI.ENGINE014_BuildHelpSaysToQuoteAPattern
+  # ENGINE-015: the email report. src/dsl/email.cpp reads and checks the
+  # email block of client.conf (DSL-026 rule 2) and of jolt.workspace's
+  # workspace block (rule 13, DSL-011 rule 11); session.cpp planEmail
+  # combines them with --email-when (rules 4 and 13), names each source
+  # under -v and collects what the report needs (failed jobs' output as
+  # shown, the JUnit reports of failed test jobs through the executor's
+  # FailedReport hook, as CXX-007 rule 7 places none, and the placed
+  # report and coverage artifacts of the requested task instances);
+  # src/engine/email_report.cpp composes the message and sends it with
+  # go++'s net/smtp (go++ branch smtp); cli/build.cpp sends it after the
+  # build's last line. The acceptance tests send to an SMTP server inside
+  # the test program (tests/acceptance/smtp_server.hpp) that presents Go's
+  # test certificate, trusted through client.conf's ca.
+  - id: ENGINE-015
+    implementation:
+      - src/dsl/email.hpp
+      - src/dsl/email.cpp
+      - src/dsl/workspace.cpp
+      - src/engine/client_config.cpp
+      - src/engine/session.hpp
+      - src/engine/session.cpp
+      - src/engine/execute.cpp
+      - src/engine/email_report.hpp
+      - src/engine/email_report.cpp
+      - src/cli/build.cpp
+      - src/cli/main.cpp
+      - docs/reference/workspace.md
+      - docs/reference/cli.md
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/email_test.cpp#EmailTest.ENGINE015
+      - kind: unit
+        ref: tests/engine/email_report_test.cpp#ENGINE015
+      # Rule 3: the password only from JOLT_SMTP_PASSWORD, never printed,
+      # logged or stored; no AUTH in clear text.
+      - kind: security
+        ref: tests/acceptance/email_test.cpp#EmailTest.ENGINE015_S13_AuthenticationTakesThePasswordFromJoltSmtpPasswordOnly
+      - kind: security
+        ref: tests/acceptance/email_test.cpp#EmailTest.ENGINE015_S13_NoAuthenticationOverPlainSmtp
+      # Rule 2: smtp:// to a host that isn't a loopback address must upgrade
+      # with STARTTLS; an untrusted certificate sends nothing.
+      - kind: security
+        ref: tests/acceptance/email_test.cpp#EmailTest.ENGINE015_S11_PlainSmtpToARemoteHostMustUpgradeWithStarttls
+      - kind: security
+        ref: tests/acceptance/email_test.cpp#EmailTest.ENGINE015_S10_AnUntrustedCertificateIsAWarning
+      # Rule 12: secrets stay masked.
+      - kind: security
+        ref: tests/acceptance/email_test.cpp#EmailTest.ENGINE015_S16_SecretsStayMaskedInTheReport
   - id: ENGINE-012
     implementation:
       - src/cli/clean.cpp
@@ -4236,6 +4289,11 @@ requirements:
         ref: tests/engine/client_config_test.cpp#ClientConfigTest.DSL026_SEC_NoTokenIsAcceptedAndTheErrorDoesntShowIt
       - kind: security
         ref: tests/acceptance/client_config_test.cpp#ClientConfTest.DSL026_S03_AnHttpUrlInClientConfIsAnError
+      # Rule 2: the email block (ENGINE-015 rules 1 and 2).
+      - kind: unit
+        ref: tests/engine/email_report_test.cpp#ENGINE015.Rule1_ClientConfEmailBlock
+      - kind: unit
+        ref: tests/engine/email_report_test.cpp#ENGINE015.Rule2_InvalidEmailSettingsAreErrorsNamingClientConfLineAndValue
   - id: DSL-027
     implementation:
       - src/dsl/config.hpp

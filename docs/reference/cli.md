@@ -96,6 +96,8 @@ given, and what they require.
 | `-r`, `--remote` | The build mode remote: run the jobs that execute on the build cluster of the scheduler that `jolt.workspace` or `client.conf` names, see below. |
 | `-rr`, `--remote-only` | The build mode remote-only: as `--remote`, but keep this machine from running the build's cluster jobs: every job waits for a worker. |
 | `--priority <n>` | The priority of a `--remote` build, from `-10` to `10`, `0` by default. A developer token allows at most `0`, a ci token `10`. |
+| `--email-when=<when>` | When this build sends its [email report](workspace.md#email-reports): `always`, `failure` or `never`, replacing the `when` of `client.conf` and `jolt.workspace`. It never turns reports on and sets no recipient. Without an `email` block in `client.conf`, with another value, or with `--no-email` it is an error (exit code `2`). |
+| `--no-email` | Send no [email report](workspace.md#email-reports) of this build. |
 
 What it prints:
 
@@ -173,7 +175,10 @@ What it prints:
   `mode local by default`, and the scheduler, shared cache and `ca` it
   uses, each with the file that set it, `jolt.workspace` or your
   [`client.conf`](workspace.md#clientconf-your-own-cluster), such as
-  `cache https://10.200.0.100:9190 from /home/me/.config/jolt/client.conf`.
+  `cache https://10.200.0.100:9190 from /home/me/.config/jolt/client.conf`,
+  and, with an [email report](workspace.md#email-reports), its `to`, `cc`,
+  `bcc` and `when`, each with where it came from, such as
+  `email when failure from --email-when`.
 - **Debug** (`-vv`): also each lookup's fingerprint and result, and for
   each job about to run, its complete command, environment, working
   directory and the paths its sandbox allows.

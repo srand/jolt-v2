@@ -4,8 +4,10 @@
 #include "engine/build_mode.hpp"
 #include "engine/session.hpp"
 
+#include <gopp/chan.hpp>
 #include <gopp/io.hpp>
 
+#include <chrono>
 #include <functional>
 #include <optional>
 #include <string>
@@ -54,6 +56,16 @@ struct BuildOptions {
     // building, to -o's path, or compile_commands.json at the workspace
     // root if empty.
     std::optional<std::string> compdb;
+    // The email report (ENGINE-015 rule 4): --email-when=<when>, if given,
+    // replaces when for this build; --no-email sends none.
+    std::optional<dsl::EmailWhen> email_when;
+    bool no_email = false;
+    // The address dialled for the mail server's host:port; tests give their
+    // server's.
+    std::function<std::string(const std::string&)> email_dial;
+    // The user's interrupts (ENGINE-003); SIGINT and SIGTERM if unset.
+    // Tests send their own.
+    std::optional<gopp::chan<int>> interrupts;
 };
 
 // The lines of the live region (ENGINE-006 rule 14): the window's last
@@ -67,5 +79,11 @@ std::string CompdbLine(const std::string& path, std::size_t entries);
 // Runs jolt build, or jolt compdb, from directory cwd. Returns the exit code (ENGINE-003):
 // 0 succeeded, 1 failed, 2 for an error before the build starts.
 int Build(const BuildOptions& opts, const std::string& cwd, gopp::io::Writer& out, gopp::io::Writer& err);
+
+// Sends the email report of a build that started (ENGINE-015), unless
+// when = "failure" and it succeeded, or when = "never"; the warning to print if it couldn't
+// be sent to every recipient.
+std::optional<std::string> SendEmailReport(const BuildOptions& bo, const engine::SessionResult& r, std::chrono::system_clock::time_point started,
+                                           std::chrono::steady_clock::duration took);
 
 }  // namespace jolt::cli
