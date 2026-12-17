@@ -97,6 +97,32 @@ struct RemoteResult {
     std::string workspace_dir;   // the worker's workspace directory for it (CommandDetail)
     std::uint64_t run_ms = 0;
     std::uint64_t staging_ms = 0;  // how long it was staging on the worker (ENGINE-006)
+    // Not final: the scheduler assigned the job to the client as this
+    // attempt, which the client now stages and runs itself, and reports
+    // (DIST-001 rule 25, BuildEvent.client_assign).
+    std::uint32_t client_attempt = 0;
+};
+
+// What the client offers to take of its build's jobs (ClientOffer,
+// DIST-001 rule 26).
+struct RemoteOffer {
+    std::string os, arch;
+    std::uint32_t free_cpus = 0;
+    std::uint64_t free_memory = 0;
+    std::vector<ident::Digest> toolchains;  // chosen identities its own toolchains have
+    std::vector<std::string> caps;
+    // The last event the client had received when it computed the offer
+    // (RemoteBuild::Load).
+    std::uint64_t last_event_seq = 0;
+};
+
+// The jobs assigned to the client that it hasn't reported yet, as of the
+// last event it received (DIST-001 rule 26).
+struct RemoteLoad {
+    std::uint64_t last_event_seq = 0;
+    std::uint64_t connection = 0;  // changes with each new call to the scheduler
+    std::int64_t cpus = 0;         // their declared CPUs (DSL-014)
+    std::int64_t memory = 0;
 };
 
 class RemoteBuild {
@@ -118,12 +144,35 @@ public:
 
     // Submits a cluster job; its job id. running is called once, when it
     // first runs on a worker (ENGINE-006's job line counts from then).
-    std::uint64_t Submit(gopp::ptr<pb::JobDescription> description, bool inputs_ready, std::function<void()> running = {});
+    // client_only: it reads an artifact only the client's local cache holds
+    // (DIST-001 rule 33), which a resubmit says (ClusterJob.client_only).
+    std::uint64_t Submit(gopp::ptr<pb::JobDescription> description, bool inputs_ready, std::function<void()> running = {}, bool client_only = false);
     // Every workspace object of the job's input tree is pushed (DIST-001).
     void InputsReady(std::uint64_t job);
-    // Waits until the job is final. If the scheduler is lost for good, the
+    // Waits until the job is final, or assigned to the client
+    // (RemoteResult::client_attempt). If the scheduler is lost for good, the
     // job fails with an error saying so.
     RemoteResult Wait(std::uint64_t job);
+
+    // ---- the jobs the scheduler assigns to the client (DIST-001 rules 25 to 33)
+
+    // The identity the scheduler chose for toolchain request i, if it is
+    // known yet; without waiting.
+    std::optional<ident::Digest> KnownToolchain(std::size_t i);
+    // The toolchain requests the build opened with.
+    const std::vector<RemoteToolchainRequest>& Requests() const;
+    RemoteLoad Load();
+    // ClientEvent.offer: replaces the offer before.
+    void Offer(const RemoteOffer& offer);
+    // The command of the client's attempt succeeded (ClientCommandSucceeded).
+    void ClientCommandSucceeded(std::uint64_t job, std::uint32_t attempt, const ident::Digest& fingerprint);
+    // The attempt's result (ClientJobResult): the job is final for the
+    // client. local_only: its artifact is only in the local cache.
+    void ClientResult(std::uint64_t job, std::uint32_t attempt, bool succeeded, const ident::Digest& fingerprint, const std::string& error,
+                      std::uint64_t run_ms, std::uint64_t staging_ms, bool local_only);
+    // The attempt goes back to ready (ClientJobReturned); Wait waits for
+    // the job again.
+    void ClientReturned(std::uint64_t job, std::uint32_t attempt, const std::string& cause);
 
     // StopBuild (ENGINE-003): the build stopped on the client.
     void Stop(bool cancel_running);

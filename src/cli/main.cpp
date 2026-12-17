@@ -128,6 +128,12 @@ int Main(std::vector<std::string> args, const std::string& cwd, io::Writer& out,
             code = 2;
             return;
         }
+        if (bo.cluster_only && !bo.remote) {
+            // A usage error before the build starts (DIST-001 rule 34, ENGINE-003).
+            gopp::fmt::Println(err, "--cluster-only needs --remote: it keeps the client from taking the cluster's jobs of a --remote build");
+            code = 2;
+            return;
+        }
         if (jobs_given) {
             // At least 1; an error before the build starts (ENGINE-005,
             // ENGINE-003). A non-number is cobra's usage error.
@@ -182,6 +188,8 @@ int Main(std::vector<std::string> args, const std::string& cwd, io::Writer& out,
                             "discover every toolchain the build uses again, rather than use what the local cache keeps of it");
     build->Flags()->BoolVar(&bo.remote, "remote", false, "run the jobs that execute on the cluster of jolt.workspace's scheduler");
     build->Flags()->IntVar(&priority, "priority", 0, "the priority of a --remote build, from -10 to 10");
+    build->Flags()->BoolVar(&bo.cluster_only, "cluster-only", false,
+                            "with --remote, run no jobs from the cluster on this machine, only those that create jobs and those of local tasks");
     build->Flags()->IntVarP(&jobs, "jobs", "j", 0, "use at most this many CPUs for the jobs that run on this machine");
     build->Flags()->StringVar(&jobserver, "jobserver", "", "take job slots from this jobserver, a FIFO or character device, as make does");
     build->Flags()->StringArrayVarP(&defaultValues, "default", "d", {}, defaultUsage);

@@ -125,9 +125,18 @@ struct RemoteBuild::State : std::enable_shared_from_this<State> {
         std::string workspace_dir;
         std::function<void()> running;
         bool ran = false;
+        // DIST-001: the attempt the scheduler assigned to the client, while
+        // the client hasn't reported it; pending until Wait hands it out.
+        std::uint32_t client_attempt = 0;
+        bool on_client = false;
+        bool client_pending = false;
+        bool client_only = false;  // it reads an artifact only the local cache holds
     };
     std::map<std::uint64_t, Job> jobs;
     std::uint64_t nextJob = 1;
+    bool opened = false;       // the build was opened once: another open resubmits it
+    bool resubmitted = false;  // it was resubmitted (DIST-004)
+    std::uint64_t connections = 0;
 
     // The build's Nix environment as OpenBuild sends it, and the batches of
     // derivations and input sources sent after it when they don't fit in it
@@ -273,12 +282,21 @@ struct RemoteBuild::State : std::enable_shared_from_this<State> {
                     sent.push_back(e);
                     resend.push_back(e);
                 };
+                if (opened) resubmitted = true;
+                opened = true;
                 for (auto& [id, j] : jobs) {
                     if (j.final) continue;
                     auto cj = make_ptr<pb::ClusterJob>();
                     cj->JobId = id;
                     cj->InputsReady = j.inputs_ready;
                     cj->Description = j.description;
+                    // Still on the client, and what reads only the client's
+                    // artifacts (DIST-001 rules 31 and 33).
+                    if (j.on_client) {
+                        cj->OnClient = true;
+                        cj->ClientAttempt = j.client_attempt;
+                    }
+                    cj->ClientOnly = j.client_only;
                     std::size_t n = submittedSize(*cj);
                     if (batchSize + n > MaxMessageBytes) flush();
                     batch.push_back(cj);
@@ -303,6 +321,7 @@ struct RemoteBuild::State : std::enable_shared_from_this<State> {
             stream = s;
             cancel = cancelCtx;
             readerDone = false;
+            ++connections;
         }
         auto self = shared_from_this();
         gopp::go([self, s] { self->read(s); });
@@ -441,6 +460,17 @@ struct RemoteBuild::State : std::enable_shared_from_this<State> {
                             mu.lock();
                         }
                     }
+                }
+            } else if (e.ClientAssign) {
+                // Jobs the client runs itself (DIST-001): Wait hands them out.
+                for (std::size_t k = 0; k < e.ClientAssign->Attempts.size(); ++k) {
+                    const auto& a = e.ClientAssign->Attempts[k];
+                    if (!a) continue;
+                    auto it = jobs.find(a->JobId);
+                    if (it == jobs.end() || it->second.final) continue;
+                    it->second.client_attempt = a->Attempt;
+                    it->second.on_client = true;
+                    it->second.client_pending = true;
                 }
             } else if (e.JobOutput) {
                 auto it = jobs.find(e.JobOutput->JobId);
@@ -584,7 +614,7 @@ std::variant<RemoteToolchainChoice, std::string> RemoteBuild::Toolchain(std::siz
     }
 }
 
-std::uint64_t RemoteBuild::Submit(ptr<pb::JobDescription> description, bool inputs_ready, std::function<void()> running) {
+std::uint64_t RemoteBuild::Submit(ptr<pb::JobDescription> description, bool inputs_ready, std::function<void()> running, bool client_only) {
     std::uint64_t id;
     pb::ClientEvent e;
     auto cj = make_ptr<pb::ClusterJob>();
@@ -598,6 +628,10 @@ std::uint64_t RemoteBuild::Submit(ptr<pb::JobDescription> description, bool inpu
         j.description = description;
         j.inputs_ready = inputs_ready;
         j.running = std::move(running);
+        j.client_only = client_only;
+        // Said only once the build was resubmitted: until then the
+        // scheduler knows from the client's results (DIST-001 rule 33).
+        cj->ClientOnly = client_only && s_->resubmitted;
         if (s_->fatal) {
             j.final = true;
             j.result.state = pb::JobState::FAILED;
@@ -638,8 +672,125 @@ RemoteResult RemoteBuild::Wait(std::uint64_t job) {
     for (;;) {
         auto& j = s_->jobs.at(job);
         if (j.final) return j.result;
+        if (j.client_pending) {
+            j.client_pending = false;
+            RemoteResult r;
+            r.client_attempt = j.client_attempt;
+            return r;
+        }
         s_->cond.Wait();
     }
+}
+
+std::optional<ident::Digest> RemoteBuild::KnownToolchain(std::size_t i) {
+    std::lock_guard g(s_->mu);
+    if (i >= s_->choices.size() || s_->choices[i].identity.size() != ident::Digest{}.size()) return std::nullopt;
+    ident::Digest d;
+    std::memcpy(d.data(), s_->choices[i].identity.data(), d.size());
+    return d;
+}
+
+const std::vector<RemoteToolchainRequest>& RemoteBuild::Requests() const { return s_->o.toolchains; }
+
+RemoteLoad RemoteBuild::Load() {
+    std::lock_guard g(s_->mu);
+    RemoteLoad l;
+    l.last_event_seq = s_->lastEvent;
+    l.connection = s_->connections;
+    for (const auto& [id, j] : s_->jobs) {
+        if (j.final || !j.on_client || !j.description) continue;
+        std::int64_t cpus = 1, memory = 0;
+        if (j.description->Execution && j.description->Execution->Resources) {
+            cpus = std::max<std::int64_t>(1, j.description->Execution->Resources->Cpus);
+            if (j.description->Execution->Resources->Memory) memory = static_cast<std::int64_t>(*j.description->Execution->Resources->Memory);
+        }
+        l.cpus += cpus;
+        l.memory += memory;
+    }
+    return l;
+}
+
+void RemoteBuild::Offer(const RemoteOffer& offer) {
+    pb::ClientEvent e;
+    auto& o = e.Offer = make_ptr<pb::ClientOffer>();
+    o->Platform = make_ptr<pb::Platform>();
+    o->Platform->Os = gopp::string(offer.os);
+    o->Platform->Arch = gopp::string(offer.arch);
+    o->FreeCpus = offer.free_cpus;
+    o->FreeMemory = offer.free_memory;
+    for (const auto& t : offer.toolchains) {
+        o->Toolchains = gopp::append(std::move(o->Toolchains), bytes(std::string_view(reinterpret_cast<const char*>(t.data()), t.size())));
+    }
+    for (const auto& c : offer.caps) o->Caps = gopp::append(std::move(o->Caps), gopp::string(c));
+    o->LastEventSeq = offer.last_event_seq;
+    s_->send(std::move(e), false);
+}
+
+namespace {
+
+ptr<pb::ClientAttempt> clientAttempt(std::uint64_t job, std::uint32_t attempt) {
+    auto a = make_ptr<pb::ClientAttempt>();
+    a->JobId = job;
+    a->Attempt = attempt;
+    return a;
+}
+
+gopp::slice<gopp::byte> digestBytes(const ident::Digest& d) { return bytes(std::string_view(reinterpret_cast<const char*>(d.data()), d.size())); }
+
+}  // namespace
+
+void RemoteBuild::ClientCommandSucceeded(std::uint64_t job, std::uint32_t attempt, const ident::Digest& fingerprint) {
+    pb::ClientEvent e;
+    e.ClientCommandSucceeded = make_ptr<pb::ClientCommandSucceeded>();
+    e.ClientCommandSucceeded->Attempt = clientAttempt(job, attempt);
+    e.ClientCommandSucceeded->Fingerprint = digestBytes(fingerprint);
+    s_->send(std::move(e), true);
+}
+
+void RemoteBuild::ClientResult(std::uint64_t job, std::uint32_t attempt, bool succeeded, const ident::Digest& fingerprint, const std::string& error,
+                               std::uint64_t run_ms, std::uint64_t staging_ms, bool local_only) {
+    {
+        std::lock_guard g(s_->mu);
+        auto it = s_->jobs.find(job);
+        if (it != s_->jobs.end() && !it->second.final) {
+            auto& j = it->second;
+            j.final = true;
+            j.on_client = false;
+            j.result.state = succeeded ? pb::JobState::SUCCEEDED : pb::JobState::FAILED;
+            j.result.fingerprint = fingerprint;
+            j.result.error = error;
+            j.result.run_ms = run_ms;
+            j.result.staging_ms = staging_ms;
+        }
+    }
+    pb::ClientEvent e;
+    e.ClientResult = make_ptr<pb::ClientJobResult>();
+    auto& r = *e.ClientResult;
+    r.Attempt = clientAttempt(job, attempt);
+    r.State = succeeded ? pb::JobState::SUCCEEDED : pb::JobState::FAILED;
+    r.Fingerprint = digestBytes(fingerprint);
+    r.Error = gopp::string(error);
+    r.RunMs = run_ms;
+    r.StagingMs = staging_ms;
+    r.LocalOnly = local_only;
+    s_->send(std::move(e), true);
+    s_->cond.Broadcast();
+}
+
+void RemoteBuild::ClientReturned(std::uint64_t job, std::uint32_t attempt, const std::string& cause) {
+    {
+        std::lock_guard g(s_->mu);
+        auto it = s_->jobs.find(job);
+        if (it != s_->jobs.end() && it->second.client_attempt == attempt) {
+            it->second.on_client = false;
+            it->second.client_pending = false;
+        }
+    }
+    pb::ClientEvent e;
+    e.ClientReturned = make_ptr<pb::ClientJobReturned>();
+    e.ClientReturned->Attempt = clientAttempt(job, attempt);
+    e.ClientReturned->Cause = gopp::string(cause);
+    s_->send(std::move(e), true);
 }
 
 void RemoteBuild::Stop(bool cancel_running) {

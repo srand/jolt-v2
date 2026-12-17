@@ -457,11 +457,24 @@ std::variant<Executor::Toolchain, std::string> Executor::toolchain(const dsl::Co
             // This machine's installed toolchain of the same kind, if it has
             // one, for what the client resolves itself as for a local build,
             // such as system libraries (DIST-001, DSL-018).
+            // Found once, and kept as this machine's own, which the
+            // client's offer names (DIST-001 rule 27).
             Toolchain t;
             {
                 std::lock_guard discovering(discoverMu_);
-                auto local = discoverToolchain(c);
-                if (auto* lt = std::get_if<Toolchain>(&local)) t = std::move(*lt);
+                std::optional<std::variant<Toolchain, std::string>> local;
+                {
+                    std::lock_guard lock(mu_);
+                    if (auto it = ownToolchains_.find(key); it != ownToolchains_.end()) local = it->second;
+                }
+                if (!local) {
+                    local = discoverToolchain(c);
+                    if (!stopped()) {
+                        std::lock_guard lock(mu_);
+                        ownToolchains_.emplace(key, *local);
+                    }
+                }
+                if (auto* lt = std::get_if<Toolchain>(&*local)) t = std::move(*lt);
             }
             if (const dsl::Toolchain* named = c.CxxToolchain()) t.spec.kind = named->kind;
             // Its identity and target are the workers' (DIST-001, RUST-001
@@ -535,7 +548,12 @@ std::variant<ident::GoToolchain, std::string> Executor::goToolchain(const dsl::C
     if (remoteToolchain_ && !own) remote = remoteToolchain_(c, "go");
     std::lock_guard discovering(goMu_);
     if (auto it = known.find(c.name); it != known.end()) return it->second;
-    auto found = withRemoteIdentity<ident::GoToolchain>(remote, [&] { return discoverGo(c); });
+    auto found = withRemoteIdentity<ident::GoToolchain>(remote, [&] {
+        // This machine's own, kept as such (DIST-001 rule 27).
+        if (!remote) return discoverGo(c);
+        if (auto it = ownGoToolchains_.find(c.name); it != ownGoToolchains_.end()) return it->second;
+        return ownGoToolchains_.emplace(c.name, discoverGo(c)).first->second;
+    });
     return known.emplace(c.name, std::move(found)).first->second;
 }
 
@@ -591,7 +609,12 @@ std::variant<ident::RustToolchain, std::string> Executor::rustToolchain(const ds
     if (remoteToolchain_ && !own) remote = remoteToolchain_(c, "rust");
     std::lock_guard discovering(rustMu_);
     if (auto it = known.find(c.name); it != known.end()) return it->second;
-    auto found = withRemoteIdentity<ident::RustToolchain>(remote, [&] { return discoverRust(c); });
+    auto found = withRemoteIdentity<ident::RustToolchain>(remote, [&] {
+        // This machine's own, kept as such (DIST-001 rule 27).
+        if (!remote) return discoverRust(c);
+        if (auto it = ownRustToolchains_.find(c.name); it != ownRustToolchains_.end()) return it->second;
+        return ownRustToolchains_.emplace(c.name, discoverRust(c)).first->second;
+    });
     return known.emplace(c.name, std::move(found)).first->second;
 }
 
@@ -650,7 +673,12 @@ std::variant<ident::PythonToolchain, std::string> Executor::pythonToolchain(cons
     if (remoteToolchain_ && !own) remote = remoteToolchain_(c, "python");
     std::lock_guard discovering(pythonMu_);
     if (auto it = known.find(c.name); it != known.end()) return it->second;
-    auto found = withRemoteIdentity<ident::PythonToolchain>(remote, [&] { return discoverPython(c); });
+    auto found = withRemoteIdentity<ident::PythonToolchain>(remote, [&] {
+        // This machine's own, kept as such (DIST-001 rule 27).
+        if (!remote) return discoverPython(c);
+        if (auto it = ownPythonToolchains_.find(c.name); it != ownPythonToolchains_.end()) return it->second;
+        return ownPythonToolchains_.emplace(c.name, discoverPython(c)).first->second;
+    });
     return known.emplace(c.name, std::move(found)).first->second;
 }
 
@@ -691,6 +719,30 @@ std::variant<ident::PythonToolchain, std::string> Executor::discoverPython(const
     }
     failed.done = true;
     return p;
+}
+
+std::optional<ident::Digest> Executor::OwnIdentity(const dsl::Config& c, const std::string& which) {
+    if (!remoteToolchain_) return std::nullopt;
+    if (which == "go") {
+        auto g = goToolchain(c, true);
+        if (auto* t = std::get_if<ident::GoToolchain>(&g)) return t->identity;
+    } else if (which == "rust") {
+        auto r = rustToolchain(c, true);
+        if (auto* t = std::get_if<ident::RustToolchain>(&r)) return t->identity;
+    } else if (which == "python") {
+        auto p = pythonToolchain(c, true);
+        if (auto* t = std::get_if<ident::PythonToolchain>(&p)) return t->identity;
+    } else if (which == "cxx") {
+        auto x = toolchain(c, true);
+        if (auto* t = std::get_if<Toolchain>(&x)) return t->identity;
+    }
+    return std::nullopt;
+}
+
+int Executor::CpuLimit() const {
+    int limit = cpus_.Limit();
+    if (build_cpus_) limit = std::min(limit, build_cpus_->Limit());
+    return std::max(1, limit);
 }
 
 std::vector<std::string> CxxDriverCandidates(const dsl::Toolchain& t) {
@@ -2232,6 +2284,7 @@ RunResult Executor::runReport(const RunRequest& req) {
     // ---- the merge, outside any sandbox, on the CPUs it declares (DSL-014),
     // taken before it is staged (ENGINE-005).
     CpuGrant grant = AcquireCpus(cpus_, build_cpus_.get(), job.resources.cpus, std::chrono::seconds(60), jobserver_.get());
+    CpusCounted counted = countCpus(req, grant);  // DIST-001 rule 26
     // Cancelled while it waited for them (ENGINE-003): never staged.
     if (req.abandon && req.abandon()) {
         res.cancelled = true;
@@ -2866,6 +2919,7 @@ RunResult Executor::runArchive(const RunRequest& req, const std::string& root) {
     // CPUs it declares, 1 (FILES-002 rule 7), taken before it is staged
     // (ENGINE-005).
     CpuGrant grant = AcquireCpus(cpus_, build_cpus_.get(), job.resources.cpus, std::chrono::seconds(60), jobserver_.get());
+    CpusCounted counted = countCpus(req, grant);  // DIST-001 rule 26
     // Cancelled while it waited for them (ENGINE-003): never staged.
     if (req.abandon && req.abandon()) {
         res.cancelled = true;
@@ -3520,6 +3574,7 @@ RunResult Executor::runOciRun(const RunRequest& req, const std::string& root) {
 
     // The CPUs it runs on, machine-wide (ENGINE-005).
     CpuGrant grant = AcquireCpus(cpus_, build_cpus_.get(), job.resources.cpus, std::chrono::seconds(60), jobserver_.get());
+    CpusCounted counted = countCpus(req, grant);  // DIST-001 rule 26
     // Cancelled while it waited for them (ENGINE-003): never staged.
     if (req.abandon && req.abandon()) {
         res.cancelled = true;
@@ -4974,6 +5029,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (staging) staging->Pause();
     CpuGrant grant = AcquireCpus(cpus_, build_cpus_.get(), req.job ? req.job->resources.cpus : 1, std::chrono::seconds(60),
                                  jobserver_.get());
+    CpusCounted counted = countCpus(req, grant);  // DIST-001 rule 26
     const auto cpusGranted = std::chrono::steady_clock::now();
     if (staging) staging->Resume();
     if (abandoned()) {

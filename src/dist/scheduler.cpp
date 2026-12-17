@@ -238,7 +238,76 @@ Status Scheduler::FromClient(const std::string& build, std::uint64_t connection,
         drop(b, "finished", now);
         return Status{};
     }
+    if (e.Offer || e.ClientCommandSucceeded || e.ClientResult || e.ClientReturned) return fromClientJob(b, e, now);
     return Status{Code::invalid_argument, "an empty client event"};
+}
+
+// The client's offer, and the jobs it ran for the cluster (DIST-001 rules
+// 25 to 33, contracts/scheduler.proto ClientOffer).
+Status Scheduler::fromClientJob(Build& b, const pb::ClientEvent& e, Clock::time_point now) {
+    if (e.Offer) {
+        pb::ClientOffer o = *e.Offer;
+        // Only identities the scheduler chose from what workers report,
+        // never the client's own (rule 37).
+        gopp::slice<gopp::slice<gopp::byte>> chosen;
+        for (std::size_t k = 0; k < o.Toolchains.size(); ++k) {
+            const std::string id = text(o.Toolchains[k]);
+            bool isChosen = false;
+            for (const auto& w : b.toolchains) isChosen = isChosen || (!w.identity.empty() && w.identity == id);
+            if (isChosen) chosen = gopp::append(std::move(chosen), o.Toolchains[k]);
+        }
+        o.Toolchains = std::move(chosen);
+        b.offered_cpus = std::max<std::int64_t>(b.offered_cpus, o.FreeCpus);
+        b.offered_memory = std::max<std::int64_t>(b.offered_memory, static_cast<std::int64_t>(o.FreeMemory));
+        b.offer = std::move(o);
+        return Status{};
+    }
+    if (e.ClientCommandSucceeded) {
+        Job* j = currentOnClient(b, e.ClientCommandSucceeded->Attempt.get());
+        if (!j || j->command_done) return Status{};
+        // Its dependents may start on the client with its local copy while
+        // the upload continues (rule 30, DIST-003).
+        j->command_done = true;
+        for (auto dep : j->dependents) updateReadiness(b, b.jobs.at(dep), now);
+        return Status{};
+    }
+    if (e.ClientResult) {
+        const pb::ClientJobResult& r = *e.ClientResult;
+        Job* j = currentOnClient(b, r.Attempt.get());
+        if (!j) return Status{};  // late or unknown: ignored (principles.md)
+        if (r.State != pb::JobState::SUCCEEDED) {
+            // It failed on the client (ENGINE-003), which applies the
+            // failure policy to what it runs (rule 29).
+            finish(b, *j, pb::JobState::FAILED, now, nullptr, str(r.Error).empty() ? j->name + ": failed on the client" : str(r.Error));
+            return Status{};
+        }
+        if (r.LocalOnly) {
+            // Only in the client's local cache: every job that reads it goes
+            // only to the client (rule 33).
+            b.local_only.insert(text(r.Fingerprint));
+            j->local_only_result = true;
+            for (auto dep : j->dependents) b.jobs.at(dep).client_only = true;
+        }
+        finish(b, *j, pb::JobState::SUCCEEDED, now);
+        return Status{};
+    }
+    // client_returned: back to ready, counted toward the returns (rule 29).
+    Job* j = currentOnClient(b, e.ClientReturned->Attempt.get());
+    if (!j) return Status{};
+    j->on_client = false;
+    j->staging_time += now - j->staging_since;
+    returnToReady(b, *j, str(e.ClientReturned->Cause), now, true, false);
+    return Status{};
+}
+
+Scheduler::Job* Scheduler::currentOnClient(Build& b, const pb::ClientAttempt* a) {
+    if (!a) return nullptr;
+    auto it = b.jobs.find(a->JobId);
+    if (it == b.jobs.end()) return nullptr;
+    Job& j = it->second;
+    if (!j.on_client || j.attempt != a->Attempt) return nullptr;
+    if (j.state != pb::JobState::STAGING && j.state != pb::JobState::RUNNING) return nullptr;
+    return &j;
 }
 
 Status Scheduler::submit(Build& b, const pb::SubmitJobs& s, Clock::time_point now) {
@@ -325,8 +394,26 @@ Status Scheduler::submit(Build& b, const pb::SubmitJobs& s, Clock::time_point no
                 j.trees.push_back(std::move(t));
             }
         }
+        // It reads an artifact only the client holds (rule 33): named so in
+        // a resubmit, or known from the client's results.
+        j.client_only = cj.ClientOnly;
+        if (d.Execution) {
+            for (std::size_t a = 0; a < d.Execution->Dependencies.size(); ++a) {
+                if (d.Execution->Dependencies[a] && b.local_only.contains(text(d.Execution->Dependencies[a]->Producer))) j.client_only = true;
+            }
+        }
+        if (d.Root && b.local_only.contains(text(d.Root->Producer))) j.client_only = true;
+        for (auto dep : j.deps) j.client_only = j.client_only || b.jobs.at(dep).local_only_result;
         j.state = pb::JobState::PENDING;
-        if (b.stopping) {
+        if (cj.OnClient) {
+            // Still staging or running on the client, which resubmits it
+            // (rule 31, DIST-004): assigned to no worker.
+            j.state = pb::JobState::STAGING;
+            j.on_client = true;
+            j.attempt = cj.ClientAttempt;
+            j.staging_since = now;
+            j.client_seq = 0;
+        } else if (b.stopping) {
             finish(b, j, pb::JobState::CANCELLED, now);  // added after a failure or stop (ENGINE-003)
         } else {
             updateReadiness(b, j, now);
@@ -702,6 +789,7 @@ void Scheduler::updateReadiness(Build& b, Job& j, Clock::time_point now) {
     if (j.state != pb::JobState::PENDING && j.state != pb::JobState::READY) return;
     std::string onlyOn;
     bool ready = true;
+    bool onClient = false;  // ready only on the client, with its local copy (DIST-001 rule 30)
     for (auto d : j.deps) {
         const Job& dep = b.jobs.at(d);
         if (dep.state == pb::JobState::SUCCEEDED) continue;
@@ -709,12 +797,19 @@ void Scheduler::updateReadiness(Build& b, Job& j, Clock::time_point now) {
             finish(b, j, pb::JobState::CANCELLED, now);
             return;
         }
+        if (dep.on_client && dep.command_done) {
+            onClient = true;
+            continue;
+        }
         if (dep.state == pb::JobState::RUNNING && dep.command_done && (onlyOn.empty() || onlyOn == dep.worker)) {
             onlyOn = dep.worker;
             continue;
         }
         ready = false;
     }
+    // Not both on a worker and on the client; and on the client only if it
+    // can run it, or else it waits for the upload.
+    if (onClient && (!onlyOn.empty() || !clientCanRun(b, j))) ready = false;
     if (ready && !onlyOn.empty()) {
         // Ready only there, and only if that worker can run it; otherwise
         // it waits for the uploads like a job on any other worker.
@@ -735,7 +830,16 @@ void Scheduler::updateReadiness(Build& b, Job& j, Clock::time_point now) {
             placement_.Forget(j.key);
             j.state = pb::JobState::PENDING;
             j.only_on.clear();
+            j.only_client_now = false;
             j.no_worker_since.reset();
+        } else if (onClient != j.only_client_now) {
+            j.only_client_now = onClient;
+            if (onClient) {
+                placement_.Forget(j.key);
+                j.no_worker_since.reset();
+            } else {
+                becomeReady(b, j, now);
+            }
         } else if (onlyOn != j.only_on) {
             j.only_on = onlyOn;
             auto e = eligible(b, j);
@@ -748,6 +852,7 @@ void Scheduler::updateReadiness(Build& b, Job& j, Clock::time_point now) {
     if (!ready) return;
     j.state = pb::JobState::READY;
     j.only_on = onlyOn;
+    j.only_client_now = onClient;
     j.ready_since = now;
     becomeReady(b, j, now);
 }
@@ -755,6 +860,8 @@ void Scheduler::updateReadiness(Build& b, Job& j, Clock::time_point now) {
 // Hands a ready job whose inputs are in the store to placement.
 void Scheduler::becomeReady(Build& b, Job& j, Clock::time_point now) {
     if (!j.inputs_ready || placement_.IsReady(j.key)) return;
+    // Only the client may run it (DIST-001 rules 30 and 33).
+    if (j.client_only || j.only_client_now) return;
     ClusterJob c;
     c.id = j.key;
     c.build = b.id;
@@ -838,18 +945,21 @@ void Scheduler::releaseFromWorker(Job& j, bool keepHistory, Clock::time_point no
 
 // An infrastructure failure: the job goes back to ready, unless it has
 // already returned as often as allowed (ENGINE-003).
-void Scheduler::returnToReady(Build& b, Job& j, const std::string& cause, Clock::time_point now, bool counted) {
+void Scheduler::returnToReady(Build& b, Job& j, const std::string& cause, Clock::time_point now, bool counted, bool announce) {
     j.worker.clear();
+    j.on_client = false;
     j.command_done = false;
     j.state = pb::JobState::PENDING;
     if (counted) ++j.returns;
-    pb::BuildEvent ev;
-    ev.JobState = make_ptr<pb::JobStateChanged>();
-    ev.JobState->JobId = j.id;
-    ev.JobState->State = pb::JobState::READY;
-    ev.JobState->Attempt = j.attempt;
-    ev.JobState->Cause = cause;
-    emit(b, std::move(ev));
+    if (announce) {
+        pb::BuildEvent ev;
+        ev.JobState = make_ptr<pb::JobStateChanged>();
+        ev.JobState->JobId = j.id;
+        ev.JobState->State = pb::JobState::READY;
+        ev.JobState->Attempt = j.attempt;
+        ev.JobState->Cause = cause;
+        emit(b, std::move(ev));
+    }
     if (verbose_) log(std::format("build {} job {} ready again: {}", hex(b.id), j.name, cause));
     if (j.returns > config_.max_returns) {
         finish(b, j, pb::JobState::FAILED, now, nullptr,
@@ -873,7 +983,7 @@ void Scheduler::finish(Build& b, Job& j, pb::JobState state, Clock::time_point n
         placement_.Forget(j.key);
         j.ready_time += now - j.ready_since;
     }
-    if ((was == pb::JobState::STAGING || was == pb::JobState::RUNNING) && state == pb::JobState::CANCELLED) {
+    if ((was == pb::JobState::STAGING || was == pb::JobState::RUNNING) && state == pb::JobState::CANCELLED && !j.on_client) {
         // Stopped on its worker; nothing is published (CACHE-INV-002).
         pb::WorkerCommand c;
         c.Cancel = make_ptr<pb::CancelAttempt>();
@@ -885,24 +995,32 @@ void Scheduler::finish(Build& b, Job& j, pb::JobState state, Clock::time_point n
         releaseFromWorker(j, false, now);
     }
     j.state = state;
-    pb::BuildEvent ev;
-    ev.JobFinished = make_ptr<pb::JobFinished>();
-    auto& f = *ev.JobFinished;
-    f.JobId = j.id;
-    f.State = state;
-    f.WorkerId = j.worker;
-    f.ReadyMs = millis(j.ready_time);
-    f.StagingMs = millis(j.staging_time);
-    if (result) {
-        f.Fingerprint = result->Fingerprint;
-        f.Error = result->Error;
-        f.Mismatch = result->Mismatch;
-        f.RunMs = result->RunMs;
-        if (result->StagingMs) f.StagingMs = result->StagingMs;
+    // The client reported an attempt it ran itself: it isn't told again
+    // (contracts/scheduler.proto ClientAssign).
+    if (!j.on_client) {
+        pb::BuildEvent ev;
+        ev.JobFinished = make_ptr<pb::JobFinished>();
+        auto& f = *ev.JobFinished;
+        f.JobId = j.id;
+        f.State = state;
+        f.WorkerId = j.worker;
+        f.ReadyMs = millis(j.ready_time);
+        f.StagingMs = millis(j.staging_time);
+        if (result) {
+            f.Fingerprint = result->Fingerprint;
+            f.Error = result->Error;
+            f.Mismatch = result->Mismatch;
+            f.RunMs = result->RunMs;
+            if (result->StagingMs) f.StagingMs = result->StagingMs;
+        }
+        if (!error.empty()) f.Error = error;
+        emit(b, std::move(ev));
     }
-    if (!error.empty()) f.Error = error;
-    emit(b, std::move(ev));
-    if (verbose_) log(std::format("build {} job {} {}{}", hex(b.id), j.name, stateName(state), j.worker.empty() ? "" : " on " + j.worker));
+    if (verbose_) {
+        log(std::format("build {} job {} {}{}", hex(b.id), j.name, stateName(state),
+                        j.on_client ? " on the client" : j.worker.empty() ? "" : " on " + j.worker));
+    }
+    j.on_client = false;
     j.worker.clear();
     j.no_worker_since.reset();
     switch (state) {
@@ -935,6 +1053,8 @@ void Scheduler::stop(Build& b, bool cancelRunning, Clock::time_point now) {
     for (auto& [jid, j] : b.jobs) {
         if (isFinal(j.state)) continue;
         if (j.state == pb::JobState::RUNNING && !cancelRunning) continue;
+        // The client stops those assigned to it by the same policy (DIST-001).
+        if (j.on_client) continue;
         finish(b, j, pb::JobState::CANCELLED, now);
     }
 }
@@ -1035,7 +1155,8 @@ void Scheduler::assign(Clock::time_point now) {
     // Jobs no registered worker could run for the whole wait fail (DIST-001).
     for (auto& [bid, b] : builds_) {
         for (auto& [jid, j] : b.jobs) {
-            if (j.state == pb::JobState::READY && j.no_worker_since && now - *j.no_worker_since >= config_.no_worker_wait) {
+            // Not while the client can run it (DIST-001 rules 15 and 25).
+            if (j.state == pb::JobState::READY && j.no_worker_since && now - *j.no_worker_since >= config_.no_worker_wait && !clientCanRun(b, j)) {
                 finish(b, j, pb::JobState::FAILED, now, nullptr, noWorkerError(b, j));
             }
         }
@@ -1096,6 +1217,89 @@ void Scheduler::assign(Clock::time_point now) {
         emit(b, std::move(ev));
         if (verbose_) log(std::format("build {} job {} staging on {}", hex(b.id), j.name, a.worker));
     }
+    // What no worker took at once goes to the build's client, if it can
+    // run it (DIST-001 rule 25).
+    for (auto& [bid, b] : builds_) assignToClient(b, now);
+}
+
+bool Scheduler::clientCanRun(const Build& b, const Job& j) const {
+    if (!b.offer || !j.description || !j.description->Influences) return false;
+    const pb::ClientOffer& o = *b.offer;
+    if (!o.Platform) return false;
+    // An oci.run job: only if the client runs them, for its platform or
+    // one it emulates (DOCKER-004, DOCKER-006).
+    const bool step = str(j.description->Influences->Kind) == "oci.run";
+    if (step && !o.OciRun) return false;
+    bool emulates = false;
+    for (std::size_t k = 0; step && k < o.EmulatedPlatforms.size(); ++k) emulates = emulates || str(o.EmulatedPlatforms[k]) == j.os + "/" + j.arch;
+    if ((str(o.Platform->Os) != j.os || str(o.Platform->Arch) != j.arch) && !emulates) return false;
+    if (!j.nix.empty() && j.nix != b.nix_identity) return false;
+    // Each identity the scheduler chose of the toolchains it needs, which
+    // the client's own toolchains have (rule 27).
+    for (const auto& t : j.toolchains) {
+        bool has = false;
+        for (std::size_t k = 0; k < o.Toolchains.size() && !has; ++k) has = text(o.Toolchains[k]) == t;
+        if (!has) return false;
+    }
+    for (const auto& c : j.caps) {
+        bool has = false;
+        for (std::size_t k = 0; k < o.Caps.size() && !has; ++k) has = str(o.Caps[k]) == c;
+        if (!has) return false;
+    }
+    return j.cpus <= b.offered_cpus && j.memory <= b.offered_memory;
+}
+
+bool Scheduler::freeWorkerFor(const Build& b, const Job& j) const {
+    for (const auto& id : eligible(b, j)) {
+        const WorkerState* w = placement_.Worker(id);
+        if (w && w->free_cpus >= j.cpus && w->free_memory >= j.memory) return true;
+    }
+    return false;
+}
+
+// The build's ready jobs that no worker took, in the order they became
+// ready, that fit in what the client offered less what it was assigned
+// since (DIST-001 rules 25 and 26, contracts/scheduler.proto ClientOffer).
+// A job that a free worker can run waits for it: one whose inputs aren't
+// pushed yet, or that is held while a free worker could take it.
+void Scheduler::assignToClient(Build& b, Clock::time_point now) {
+    if (!b.offer || !b.connection || b.stopping || b.dropped) return;
+    std::int64_t cpus = b.offer->FreeCpus, memory = static_cast<std::int64_t>(b.offer->FreeMemory);
+    std::vector<Job*> ready;
+    for (auto& [jid, j] : b.jobs) {
+        if (j.on_client && !isFinal(j.state) && j.client_seq > b.offer->LastEventSeq) {
+            cpus -= j.cpus;
+            memory -= j.memory;
+        }
+        if (j.state == pb::JobState::READY) ready.push_back(&j);
+    }
+    if (cpus <= 0) return;
+    std::stable_sort(ready.begin(), ready.end(), [](const Job* x, const Job* y) { return x->ready_since < y->ready_since; });
+    pb::BuildEvent ev;
+    ev.ClientAssign = make_ptr<pb::ClientAssign>();
+    const std::uint64_t seq = b.next_seq;
+    for (Job* j : ready) {
+        if (j->cpus > cpus || j->memory > memory || !clientCanRun(b, *j)) continue;
+        if (!j->client_only && !j->only_client_now && freeWorkerFor(b, *j)) continue;
+        placement_.Forget(j->key);
+        j->state = pb::JobState::STAGING;
+        ++j->attempt;
+        j->on_client = true;
+        j->client_seq = seq;
+        j->command_done = false;
+        j->worker.clear();
+        j->no_worker_since.reset();
+        j->ready_time += now - j->ready_since;
+        j->staging_since = now;
+        cpus -= j->cpus;
+        memory -= j->memory;
+        auto a = make_ptr<pb::ClientAttempt>();
+        a->JobId = j->id;
+        a->Attempt = j->attempt;
+        ev.ClientAssign->Attempts = gopp::append(std::move(ev.ClientAssign->Attempts), a);
+        if (verbose_) log(std::format("build {} job {} staging on the client", hex(b.id), j->name));
+    }
+    if (ev.ClientAssign->Attempts.size() > 0) emit(b, std::move(ev));
 }
 
 void Scheduler::Tick(Clock::time_point now) {
@@ -1149,6 +1353,14 @@ std::optional<pb::JobState> Scheduler::StateOf(const std::string& build, std::ui
     auto j = b->second.jobs.find(job);
     if (j == b->second.jobs.end()) return std::nullopt;
     return j->second.state;
+}
+
+std::optional<std::uint32_t> Scheduler::ClientAttemptOf(const std::string& build, std::uint64_t job) const {
+    auto b = builds_.find(build);
+    if (b == builds_.end()) return std::nullopt;
+    auto j = b->second.jobs.find(job);
+    if (j == b->second.jobs.end() || !j->second.on_client) return std::nullopt;
+    return j->second.attempt;
 }
 
 std::optional<std::pair<std::string, std::uint32_t>> Scheduler::AttemptOf(const std::string& build, std::uint64_t job) const {

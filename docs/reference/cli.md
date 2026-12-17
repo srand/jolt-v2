@@ -89,6 +89,7 @@ given, and what they require.
 | `-d <task>:<param>=<value>`, `--default ...` | Change the default of a task's parameter for this build; see [Changing a parameter's default](#changing-a-parameters-default-d). |
 | `-v`, `-vv` | More output, see below. |
 | `--remote` | Run the jobs that execute on the build cluster of the scheduler that `jolt.workspace` names, see below. |
+| `--cluster-only` | With `--remote`, keep this machine from running the build's cluster jobs: every job waits for a worker. Without `--remote` it is an error (exit code `2`). |
 | `--priority <n>` | The priority of a `--remote` build, from `-10` to `10`, `0` by default. A developer token allows at most `0`, a ci token `10`. |
 
 What it prints:
@@ -214,7 +215,10 @@ the shared cache. A lookup counts only the shared cache: an artifact that
 only the local cache holds is built again on the cluster. Workers' output
 is shown as a local job's, and requested artifacts are fetched from the
 shared cache into `.jolt/out`. Jobs that create jobs from an artifact
-(`cmake.import`, `meson.import`) still run on the client. If the
+(`cmake.import`, `meson.import`) still run on the client. The client also
+runs the build's cluster jobs that no free worker can take, with the CPUs
+and memory it has free (`-j` limits them), unless `--cluster-only` is
+given or the build uses a jobserver. If the
 connection drops, the client attaches to its build again, and resubmits
 it if the scheduler restarted; an unreachable scheduler is tried 8 times
 over about 150 s. `--remote` exits with `2` before the build starts when

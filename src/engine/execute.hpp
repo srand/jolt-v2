@@ -28,6 +28,7 @@
 #include <gopp/context.hpp>
 #include <gopp/sync.hpp>
 
+#include <atomic>
 #include <functional>
 #include <map>
 #include <memory>
@@ -146,6 +147,10 @@ struct RunRequest {
     // with the client's own toolchain, as in a local build, not with the
     // identity the scheduler chose.
     bool own_toolchain = false;
+    // With --remote, a cluster job the scheduler assigned to the client
+    // (DIST-001 rule 25): its CPUs aren't counted among those the client's
+    // other jobs hold (CpusHeldByOthers).
+    bool for_cluster = false;
     // For a C/C++ primitive in a configuration whose toolchain a task
     // provides (DSL-016, DSL-023).
     std::optional<TaskToolchain> task_toolchain;
@@ -413,6 +418,19 @@ public:
     };
     using RemoteToolchain = std::function<std::optional<std::variant<ChosenToolchain, std::string>>(const dsl::Config&, const std::string& kind)>;
     void SetRemoteToolchain(RemoteToolchain f) { remoteToolchain_ = std::move(f); }
+    // With --remote, the identity of this machine's own toolchain of a kind,
+    // "cxx", "go", "rust" or "python", for configuration c, found and
+    // identified as for a local build (DIST-001 rule 27); nothing if it has
+    // none.
+    std::optional<ident::Digest> OwnIdentity(const dsl::Config& c, const std::string& which);
+    // The most CPUs its jobs that execute commands may take together: the
+    // machine's CPU limit, and the build's -j if it is smaller (ENGINE-005).
+    int CpuLimit() const;
+    // The CPUs held now by its jobs that execute commands, but for the
+    // cluster's jobs the scheduler assigned to the client (DIST-001 rule 26).
+    int CpusHeldByOthers() const { return heldByOthers_.load(); }
+    // Whether its jobs take slots from a jobserver (ENGINE-005).
+    bool HasJobserver() const { return jobserver_ != nullptr; }
 
     // The build's Nix environment (DIST-005), if it has one: host programs,
     // system programs and system libraries that resolve inside its closure
@@ -572,6 +590,24 @@ private:
     CpuSlots& cpus_;
     std::unique_ptr<BuildCpus> build_cpus_;  // jolt build -j (ENGINE-005)
     std::unique_ptr<Jobserver> jobserver_;   // jolt build --jobserver, or MAKEFLAGS's (ENGINE-005)
+    // CpusHeldByOthers: counted while a grant of a job that isn't the
+    // cluster's is held.
+    std::atomic<int> heldByOthers_{0};
+    struct CpusCounted {
+        std::atomic<int>* n = nullptr;
+        int k = 0;
+        CpusCounted(std::atomic<int>* counter, int cpus) : n(counter), k(cpus) {
+            if (n) *n += k;
+        }
+        CpusCounted(const CpusCounted&) = delete;
+        CpusCounted& operator=(const CpusCounted&) = delete;
+        ~CpusCounted() {
+            if (n) *n -= k;
+        }
+    };
+    CpusCounted countCpus(const RunRequest& req, const CpuGrant& g) {
+        return CpusCounted(req.for_cluster ? nullptr : &heldByOthers_, static_cast<int>(g.Cpus().size()));
+    }
     HostLookup hosts_;
     std::function<void(const std::string&)> print_;
     std::function<void(const std::string&)> debug_;  // the debug level's lines (ENGINE-006)

@@ -60,6 +60,17 @@ TEST(CLI, CompletionScriptsAreAvailable) {
     EXPECT_NE(r.out.find("bash completion"), std::string::npos);
 }
 
+TEST(CLI, DIST001_S40_ClusterOnlyWithoutRemoteIsAUsageError) {
+    auto r = run({"build", "--cluster-only", "lib"});
+    EXPECT_EQ(r.code, 2);
+    EXPECT_NE(r.err.find("--cluster-only"), std::string::npos) << r.err;
+    EXPECT_NE(r.err.find("needs --remote"), std::string::npos) << r.err;
+    EXPECT_EQ(r.err.find("no jolt.workspace"), std::string::npos) << "the error comes before the build starts: " << r.err;
+    // With --remote it starts the build, which here finds no workspace.
+    auto ok = run({"build", "--remote", "--cluster-only", "lib"});
+    EXPECT_NE(ok.err.find("no jolt.workspace"), std::string::npos) << ok.err;
+}
+
 TEST(CLI, ENGINE008_S04_AnEmptySaltIsAnErrorBeforeTheBuildStarts) {
     auto r = run({"build", "--salt=", "lib"});
     EXPECT_EQ(r.code, 2);

@@ -12,6 +12,7 @@
 #include "dist/serve.hpp"
 #include "dist/stage.hpp"
 #include "dist/wire.hpp"
+#include "dist/worker_toolchains.hpp"
 #include "dsl/config.hpp"
 #include "engine/session.hpp"
 #include "ident/rust.hpp"
@@ -28,10 +29,12 @@
 #include <gopp/os.hpp>
 #include <gopp/runtime.hpp>
 #include <gopp/sync.hpp>
+#include <gopp/syscall.hpp>
 #include <gopp/time.hpp>
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <atomic>
 #include <cstring>
 #include <sstream>
@@ -83,7 +86,7 @@ rule pair {
   job {
     inputs  = [a, b]
     outputs = ["pair.txt"]
-    run     = ["${host.sh}", "-c", "cat \"$0\" \"$1\" > ${out}/pair.txt", a, b]
+    run     = ["${host.sh}", "-c", "for f in \"$0\" \"$1\"; do while read l; do echo \"$l\"; done < \"$f\"; done > ${out}/pair.txt", a, b]
   }
   export out { files = outputs(".txt") }
 }
@@ -123,6 +126,9 @@ public:
         std::string kind = "gcc", version = "13.2.0";
         char identity = 'A';
         std::uint32_t cpus = 4;
+        // An identity of its own for its toolchain, instead of 32 times
+        // identity's character: the client's gcc's (DIST-001 rule 27).
+        std::string real_identity = {};
         // More toolchains it reports, by kind, each with an identity of
         // 32 times its character.
         std::vector<std::pair<std::string, char>> more = {};
@@ -145,7 +151,7 @@ public:
         while (!done_.load()) gopp::time::Sleep(gopp::time::Millisecond * 10);
     }
 
-    std::string Identity() const { return std::string(32, o_.identity); }
+    std::string Identity() const { return o_.real_identity.empty() ? std::string(32, o_.identity) : o_.real_identity; }
     // The names of the jobs it ran, in order, and the toolchain identities
     // their descriptions named.
     std::vector<std::string> Ran() {
@@ -377,6 +383,14 @@ protected:
     std::string printed;
     std::optional<int> jobs;  // jolt build -j (ENGINE-005)
     std::optional<gopp::chan<int>> interrupts;  // the user's (ENGINE-003)
+    bool clusterOnly = false;                    // --cluster-only (DIST-001)
+    std::optional<std::vector<std::pair<std::string, std::string>>> environment;  // MAKEFLAGS (ENGINE-005)
+    gopp::sync::Mutex printedMu;
+    // What the build printed so far, while it runs.
+    std::string printedNow() {
+        std::lock_guard g(printedMu);
+        return printed;
+    }
 
     void SetUp() override {
         std::string home(gopp::os::Getenv("HOME").view());
@@ -466,7 +480,12 @@ protected:
         o.jobs = jobs;
         o.interrupts = interrupts;
         o.verbosity = verbosity;
-        o.print = [this](const std::string& s) { printed += s; };
+        o.cluster_only = clusterOnly;
+        o.environment = environment;
+        o.print = [this](const std::string& s) {
+            std::lock_guard g(printedMu);
+            printed += s;
+        };
         o.before_parse = std::move(beforeParse);
         o.token = SessionOptions::TokenSource{token.empty() ? std::nullopt : std::optional<std::string>(token), Join(base, "no-token-file")};
         o.shared_timeout = 2000ms;
@@ -799,6 +818,191 @@ TEST_F(RemoteTest, DIST001_AJobThatFailsOnAWorkerFailsTheBuild) {
     auto r = build({"fail"}, ciToken);
     EXPECT_EQ(r.exit_code, 1);
     EXPECT_TRUE(contains(errors(r), "the command exited with code 3")) << errors(r);
+}
+
+// ---------------------------------------------------------------------------
+// DIST-001 rules 25 to 37: the client runs the jobs of its build that would
+// wait. Its jobs run in its own sandbox, as a local build's.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// Whether the client can run jobs here, as a local build would.
+std::optional<std::string> clientCantRun() {
+    if (auto why = jolt::sandbox::Unavailable()) return *why;
+    if (!jolt::testing::OnPath("g++")) return std::string("no g++ for the configuration's toolchain");
+    return std::nullopt;
+}
+
+// The identity of the client's gcc, the first on PATH, as a worker beside
+// it computes it (DIST-002, ADR-0006): a worker that reports it has the
+// client's toolchain. Empty if there is none.
+std::string clientGcc(const std::string& cacheDir) {
+    const std::string path(gopp::os::Getenv("PATH").view());
+    for (const auto& t : jolt::dist::DetectToolchains(path)) {
+        if (t.kind != "gcc") continue;
+        auto w = jolt::dist::IdentifyToolchain(t, cacheDir, path);
+        if (auto* id = std::get_if<jolt::dist::WorkerToolchain>(&w)) return std::string(id->identity.begin(), id->identity.end());
+        return {};
+    }
+    return {};
+}
+
+}  // namespace
+
+// The worker has one CPU, which the first of the two independent jobs
+// holds until the client has run the other one: the client doesn't wait
+// for it (S31), and with a ci token its artifact is in the shared cache
+// under the fingerprint a worker would give it, so that another client
+// with an empty local cache runs nothing (S35). The worker reports the
+// client's gcc: the client has the toolchain identity the scheduler chose.
+TEST_F(RemoteTest, DIST001_S31_S35_TheClientRunsAJobTheBusyClusterWouldMakeWaitAndPublishesIt) {
+    if (auto why = clientCantRun()) GTEST_SKIP() << *why;
+    const std::string gcc = clientGcc(Join(base, "ident"));
+    if (gcc.empty()) GTEST_SKIP() << "no gcc on PATH";
+    startScheduler();
+    workspace();
+    auto& w = worker({.id = "w1", .cpus = 1, .real_identity = gcc});
+    w.Hold(".txt");
+    std::atomic<bool> before{false};
+    gopp::go([this, &w, &before] {
+        // Released once the client has run the other job.
+        for (int i = 0; i < 3000; ++i) {
+            std::string p = printedNow();
+            if (contains(p, "succeeded pair@") || contains(p, "succeeded huge@")) break;
+            gopp::time::Sleep(gopp::time::Millisecond * 10);
+        }
+        before.store(w.Ran().size() == 1);
+        w.Release();
+    });
+    auto r = build({"pair", "huge"}, ciToken);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(before.load()) << "the client's job finished while the worker held its own";
+    ASSERT_EQ(w.Ran().size(), 1u);
+    // The client's job ran in its own sandbox: its artifact is the real
+    // command's output, not a test worker's.
+    if (contains(w.Ran()[0], "pair")) {
+        EXPECT_EQ(readAll(Join(ws, ".jolt/out/linux-amd64-gcc/huge/out/out.txt")), "h!\n");
+    } else {
+        EXPECT_EQ(readAll(Join(ws, ".jolt/out/linux-amd64-gcc/pair/out/pair.txt")), "first\nsecond\n");
+    }
+    // S35: another client, with an empty local cache, runs nothing.
+    RemoveAll(localCache);
+    auto again = build({"pair", "huge"}, ciToken);
+    ASSERT_EQ(again.exit_code, 0) << errors(again) << printed;
+    EXPECT_EQ(w.Ran().size(), 1u);
+    EXPECT_FALSE(contains(printed, "succeeded pair@")) << printed;
+    EXPECT_FALSE(contains(printed, "succeeded huge@")) << printed;
+}
+
+// S32 at the level of a build: a free worker with enough CPUs gets every
+// job, the client none, although it could run them.
+TEST_F(RemoteTest, DIST001_S32_AFreeWorkerGetsTheJobsBeforeTheClient) {
+    const std::string gcc = clientGcc(Join(base, "ident"));
+    if (gcc.empty()) GTEST_SKIP() << "no gcc on PATH";
+    startScheduler();
+    workspace();
+    auto& w = worker({.id = "w1", .cpus = 8, .real_identity = gcc});
+    auto r = build({"pair", "huge", "gen"}, ciToken);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(w.Ran().size(), 4u);
+}
+
+// S37: no worker can run the build's jobs, here because the only worker of
+// linux/amd64 has no CPU for them, and the client can: they run there and
+// don't fail after the no-worker wait (1 s here).
+TEST_F(RemoteTest, DIST001_S37_AJobThatOnlyTheClientCanRunDoesntFailAfterTheWait) {
+    if (auto why = clientCantRun()) GTEST_SKIP() << *why;
+    const std::string gcc = clientGcc(Join(base, "ident"));
+    if (gcc.empty()) GTEST_SKIP() << "no gcc on PATH";
+    startScheduler();
+    workspace();
+    auto& w = worker({.id = "w1", .cpus = 0, .real_identity = gcc});
+    auto r = build({"gen"}, ciToken);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(w.Ran().empty());
+    EXPECT_EQ(readAll(Join(ws, ".jolt/out/linux-amd64-gcc/gen/out/count.txt")), "2\n");
+}
+
+// S36 and S38: with a read-only token, what the client ran stays in its
+// local cache, nothing is uploaded, and the count job, which reads the
+// shout job's artifact, runs on the client too.
+TEST_F(RemoteTest, DIST001_S36_S38_AClientWithAReadOnlyTokenKeepsWhatItRunsInItsLocalCache) {
+    if (auto why = clientCantRun()) GTEST_SKIP() << *why;
+    const std::string gcc = clientGcc(Join(base, "ident"));
+    if (gcc.empty()) GTEST_SKIP() << "no gcc on PATH";
+    startScheduler();
+    workspace();
+    auto& w = worker({.id = "w1", .cpus = 0, .real_identity = gcc});
+    auto r = build({"gen"}, devToken, true, 2);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(w.Ran().empty());
+    EXPECT_EQ(readAll(Join(ws, ".jolt/out/linux-amd64-gcc/gen/out/count.txt")), "2\n");
+    EXPECT_FALSE(contains(printed, "uploaded ")) << printed;
+    EXPECT_FALSE(contains(printed, "uploading")) << printed;
+    // Not in the shared cache: a ci client with an empty local cache and a
+    // worker with CPUs build them again there.
+    auto& x = worker({.id = "x1", .cpus = 8, .real_identity = gcc});
+    RemoveAll(localCache);
+    auto again = build({"gen"}, ciToken);
+    ASSERT_EQ(again.exit_code, 0) << errors(again) << printed;
+    EXPECT_EQ(x.Ran().size(), 2u);
+}
+
+// S39: with --cluster-only the client takes nothing: the second job waits
+// for the worker's CPU, although the client could run it.
+TEST_F(RemoteTest, DIST001_S39_ClusterOnlyKeepsTheClientFromTakingClusterJobs) {
+    const std::string gcc = clientGcc(Join(base, "ident"));
+    if (gcc.empty()) GTEST_SKIP() << "no gcc on PATH";
+    startScheduler();
+    workspace();
+    auto& w = worker({.id = "w1", .cpus = 1, .real_identity = gcc});
+    w.Hold(".txt");
+    gopp::go([&w] {
+        for (int i = 0; i < 1000 && w.Assigned() == 0; ++i) gopp::time::Sleep(gopp::time::Millisecond * 10);
+        gopp::time::Sleep(gopp::time::Millisecond * 1500);
+        w.Release();
+    });
+    clusterOnly = true;
+    auto r = build({"pair", "huge"}, ciToken);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(w.Ran().size(), 2u);
+}
+
+// ENGINE-005-S30: a client that uses a jobserver takes no jobs from the
+// cluster, and takes no slot for them.
+TEST_F(RemoteTest, ENGINE005_S30_AClientThatUsesAJobserverTakesNoJobsFromTheCluster) {
+    const std::string gcc = clientGcc(Join(base, "ident"));
+    if (gcc.empty()) GTEST_SKIP() << "no gcc on PATH";
+    startScheduler();
+    workspace();
+    auto& w = worker({.id = "w1", .cpus = 1, .real_identity = gcc});
+    w.Hold(".txt");
+    gopp::go([&w] {
+        for (int i = 0; i < 1000 && w.Assigned() == 0; ++i) gopp::time::Sleep(gopp::time::Millisecond * 10);
+        gopp::time::Sleep(gopp::time::Millisecond * 1500);
+        w.Release();
+    });
+    const std::string fifo = Join(base, "js");
+    MkdirAll(base);
+    ASSERT_FALSE(gopp::syscall::Mkfifo(fifo, 0600));
+    auto f = gopp::os::OpenFile(fifo, gopp::os::O_RDWR_ | gopp::syscall::O_NONBLOCK_, 0).first;
+    ASSERT_TRUE(f);
+    for (int k = 0; k < 8; ++k) ASSERT_EQ(f->WriteString("+").first, 1);
+    environment = std::vector<std::pair<std::string, std::string>>{{"MAKEFLAGS", "-j8 --jobserver-auth=fifo:" + fifo}};
+    auto r = build({"pair", "huge"}, ciToken);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(w.Ran().size(), 2u);
+    // Its 8 tokens are all there.
+    std::string got;
+    auto [rc, err] = f->SyscallConn();
+    ASSERT_FALSE(err);
+    rc->Control([&](gopp::uintptr fd) {
+        std::array<gopp::byte, 1> c{};
+        while (gopp::syscall::Read(static_cast<int>(fd), c).first == 1) got += static_cast<char>(c[0]);
+    });
+    EXPECT_EQ(got, "++++++++");
+    f->Close();
 }
 
 // ---------------------------------------------------------------------------

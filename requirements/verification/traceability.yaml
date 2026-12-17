@@ -2413,6 +2413,51 @@ requirements:
         ref: tests/dist/scheduler_test.cpp#SchedulerDIST001.S26_AGoJobGoesOnlyToWorkersWithTheChosenGoToolchain
       - kind: unit
         ref: tests/dist/scheduler_test.cpp#SchedulerDIST001.S27_ARustJobThatLinksWithTheCToolchainNeedsBothIdentities
+      # Rules 25 to 37, S31 to S41 and amended S14 (the client as a worker
+      # of its own build): the session offers the scheduler what it has
+      # free (session offerLoop: at most -j's CPUs less what its own jobs
+      # hold, Executor::CpusHeldByOthers; free memory less 10% of the
+      # machine's; the chosen identities equal to its own, Executor::
+      # OwnIdentity), not with --cluster-only or a jobserver (ENGINE-005
+      # S30). The scheduler assigns a READY job to the client only when no
+      # free eligible worker can take it now (Scheduler::assignToClient,
+      # freeWorkerFor, clientCanRun), and a job only the client can run
+      # doesn't fail after the no-worker wait. The client runs it as a
+      # local job (session runForCluster), uploads it with a writing token
+      # under the same fingerprint, or keeps it in its local cache with a
+      # read-only one; the jobs that read it then stay on the client
+      # (ClusterJob.client_only). Scheduler restart: ClusterJob.on_client,
+      # client_attempt (DIST-004).
+      - kind: unit
+        ref: tests/dist/scheduler_test.cpp#SchedulerDIST001.S31_TheClientRunsJobsThatTheBusyClusterWouldMakeWait
+      - kind: unit
+        ref: tests/dist/scheduler_test.cpp#SchedulerDIST001.S32_AFreeWorkerGetsAJobBeforeTheClient
+      - kind: unit
+        ref: tests/dist/scheduler_test.cpp#SchedulerDIST001.S33_TheClientIsAssignedNoMoreThanItOffers
+      - kind: unit
+        ref: tests/dist/scheduler_test.cpp#SchedulerDIST001.S34_AClientWhoseToolchainDiffersFromTheClustersTakesNoJobThatUsesIt
+      - kind: unit
+        ref: tests/dist/scheduler_test.cpp#SchedulerDIST001.S37_AJobThatOnlyTheClientCanRunDoesntFailAfter60Seconds
+      - kind: unit
+        ref: tests/dist/scheduler_test.cpp#SchedulerDIST001.S38_WithAReadOnlyTokenAJobThatReadsWhatTheClientRanStaysOnTheClient
+      - kind: unit
+        ref: tests/dist/scheduler_test.cpp#SchedulerDIST001.S41_TheClientsOwnToolchainIsNeverChosenForTheCluster
+      - kind: unit
+        ref: tests/dist/scheduler_test.cpp#SchedulerDIST001.S14_AJobThatDeclaresMoreMemoryThanTheWorkersAndTheClientHaveFails
+      - kind: acceptance
+        ref: tests/acceptance/remote_test.cpp#RemoteTest.DIST001_S31_S35_TheClientRunsAJobTheBusyClusterWouldMakeWaitAndPublishesIt
+      - kind: acceptance
+        ref: tests/acceptance/remote_test.cpp#RemoteTest.DIST001_S32_AFreeWorkerGetsTheJobsBeforeTheClient
+      - kind: acceptance
+        ref: tests/acceptance/remote_test.cpp#RemoteTest.DIST001_S36_S38_AClientWithAReadOnlyTokenKeepsWhatItRunsInItsLocalCache
+      - kind: acceptance
+        ref: tests/acceptance/remote_test.cpp#RemoteTest.DIST001_S37_AJobThatOnlyTheClientCanRunDoesntFailAfterTheWait
+      - kind: acceptance
+        ref: tests/acceptance/remote_test.cpp#RemoteTest.DIST001_S39_ClusterOnlyKeepsTheClientFromTakingClusterJobs
+      - kind: acceptance
+        ref: tests/cli/main_test.cpp#CLI.DIST001_S40_ClusterOnlyWithoutRemoteIsAUsageError
+      - kind: acceptance
+        ref: tests/acceptance/remote_test.cpp#RemoteTest.ENGINE005_S30_AClientThatUsesAJobserverTakesNoJobsFromTheCluster
       # S42 (rule 10, PYTHON-001 rule 1): a configuration's python
       # toolchain is requested and chosen as its go and rust toolchains are;
       # a job that runs the interpreter (python.wheels, python.venv,

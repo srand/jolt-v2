@@ -67,6 +67,22 @@ jolt build --remote --priority 5 app   # CI: a ci token allows up to 10
   are listed in no particular order, and a worker must report all of them.
   A job no worker can run fails after the scheduler's no-worker wait (60 s
   by default) with an error naming the platform and toolchains.
+- **Your machine helps.** The client offers the scheduler the CPUs and
+  memory it has free (at most `-j`'s CPUs, and its free memory less 10% of
+  the machine's), and the toolchains it has that are the ones the
+  scheduler chose. The scheduler gives it a job only when no free worker
+  can take it now: a job that would otherwise wait for a busy cluster, or
+  that no worker can run at all, which then doesn't fail after the
+  no-worker wait. A free worker always comes first. The client runs the
+  job in its own sandbox, as a local job, and with a token that may write
+  uploads the artifact to the shared cache under the same fingerprint a
+  worker would give it. With a developer's read-only token the artifact
+  stays in your local cache, and the jobs that read it run on your machine
+  too. Your own toolchain is never what the scheduler chooses, and a job
+  that uses a toolchain whose identity on your machine differs from the
+  chosen one stays on the workers. `--cluster-only` turns this off; a
+  build that uses a jobserver (`--jobserver` or `make`'s) never takes
+  cluster jobs.
 - **Output looks the same.** A worker's job line and output appear as for a
   local job, with the worker's paths replaced by your workspace's.
 - **Failures** follow the same policy as a local build: by default the

@@ -22,6 +22,7 @@ struct BuildOptions {
     bool probe_toolchains = false;      // --probe-toolchains (IDENT-003)
     int verbosity = 0;                  // -v (ENGINE-006)
     bool remote = false;                // --remote (DIST-001, ENGINE-005)
+    bool cluster_only = false;          // --cluster-only (DIST-001)
     int priority = 0;                   // --priority (DIST-001)
     std::optional<int> jobs;            // -j, --jobs (ENGINE-005)
     std::optional<std::string> jobserver;  // --jobserver (ENGINE-005)

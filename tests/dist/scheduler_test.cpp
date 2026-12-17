@@ -268,7 +268,81 @@ struct Sim {
     }
     std::vector<pb::BuildEvent> events(const std::string& build) { return s.TakeEvents(build, buildCalls.at(build)); }
     std::optional<pb::JobState> state(const std::string& build, std::uint64_t job) { return s.StateOf(build, job); }
+
+    // ---- the client as a worker of its build (DIST-001 rules 25 to 37)
+
+    // An offer of the client's: what it has free, as of the event lastSeq
+    // (0: every job assigned to it is subtracted), with the identities of
+    // toolchains.
+    Status offer(const std::string& build, std::uint32_t cpus, std::vector<char> tcs = {'A'}, std::uint64_t memory = 16 * GiB,
+                 std::uint64_t lastSeq = 0) {
+        pb::ClientEvent e;
+        e.Offer = gopp::make_ptr<pb::ClientOffer>();
+        e.Offer->Platform = gopp::make_ptr<pb::Platform>();
+        e.Offer->Platform->Os = "linux";
+        e.Offer->Platform->Arch = "amd64";
+        e.Offer->FreeCpus = cpus;
+        e.Offer->FreeMemory = memory;
+        for (char c : tcs) e.Offer->Toolchains = gopp::append(std::move(e.Offer->Toolchains), bytes(identity(c)));
+        e.Offer->LastEventSeq = lastSeq;
+        return client(build, e);
+    }
+    gopp::ptr<pb::ClientAttempt> clientAttempt(const std::string& build, std::uint64_t job) {
+        auto a = gopp::make_ptr<pb::ClientAttempt>();
+        a->JobId = job;
+        a->Attempt = s.ClientAttemptOf(build, job).value_or(0);
+        return a;
+    }
+    void clientSucceeded(const std::string& build, std::uint64_t job, bool localOnly = false, char fp = 'F') {
+        pb::ClientEvent c;
+        c.ClientCommandSucceeded = gopp::make_ptr<pb::ClientCommandSucceeded>();
+        c.ClientCommandSucceeded->Attempt = clientAttempt(build, job);
+        ASSERT_TRUE(client(build, c).ok());
+        pb::ClientEvent e;
+        e.ClientResult = gopp::make_ptr<pb::ClientJobResult>();
+        e.ClientResult->Attempt = clientAttempt(build, job);
+        e.ClientResult->State = pb::JobState::SUCCEEDED;
+        e.ClientResult->Fingerprint = bytes(std::string(32, fp));
+        e.ClientResult->LocalOnly = localOnly;
+        ASSERT_TRUE(client(build, e).ok());
+    }
+    void clientFailed(const std::string& build, std::uint64_t job, const std::string& error) {
+        pb::ClientEvent e;
+        e.ClientResult = gopp::make_ptr<pb::ClientJobResult>();
+        e.ClientResult->Attempt = clientAttempt(build, job);
+        e.ClientResult->State = pb::JobState::FAILED;
+        e.ClientResult->Error = error;
+        ASSERT_TRUE(client(build, e).ok());
+    }
+    void clientReturned(const std::string& build, std::uint64_t job, const std::string& cause) {
+        pb::ClientEvent e;
+        e.ClientReturned = gopp::make_ptr<pb::ClientJobReturned>();
+        e.ClientReturned->Attempt = clientAttempt(build, job);
+        e.ClientReturned->Cause = cause;
+        ASSERT_TRUE(client(build, e).ok());
+    }
 };
+
+// The jobs assigned to the client in events, in order.
+std::vector<std::uint64_t> clientAssigned(const std::vector<pb::BuildEvent>& events) {
+    std::vector<std::uint64_t> out;
+    for (const auto& e : events) {
+        if (!e.ClientAssign) continue;
+        for (std::size_t k = 0; k < e.ClientAssign->Attempts.size(); ++k) out.push_back(e.ClientAssign->Attempts[k]->JobId);
+    }
+    return out;
+}
+
+// Fills every CPU of a worker of 8 with jobs of another build.
+void busy(Sim& sim, const std::string& w, char build = '9') {
+    const auto other = buildId(build);
+    sim.open(other);
+    std::vector<JobSpec> jobs;
+    for (std::uint64_t k = 1; k <= 8; ++k) jobs.push_back({.id = k});
+    ASSERT_TRUE(sim.submit(other, jobs).ok());
+    sim.tick();
+    ASSERT_EQ(sim.assigned(w).size(), 8u);
+}
 
 std::vector<pb::JobFinished> finished(const std::vector<pb::BuildEvent>& events) {
     std::vector<pb::JobFinished> out;
@@ -680,6 +754,350 @@ TEST(SchedulerDIST001, AJobSucceedsOnlyOnceItsArtifactIsUploaded) {
     EXPECT_EQ(f[0].State, pb::JobState::SUCCEEDED);
     EXPECT_EQ(text(f[0].Fingerprint), std::string(32, 'F'));
     EXPECT_EQ(str(f[0].WorkerId), "w1");
+}
+
+// ---- DIST-001: the client takes the build's jobs that would wait (rules 25 to 37)
+
+TEST(SchedulerDIST001, S31_TheClientRunsJobsThatTheBusyClusterWouldMakeWait) {
+    Sim sim;
+    sim.worker("w1");
+    busy(sim, "w1");
+    const auto b = buildId('1');
+    sim.open(b);
+    std::vector<JobSpec> jobs;
+    for (std::uint64_t k = 1; k <= 8; ++k) jobs.push_back({.id = k});
+    ASSERT_TRUE(sim.submit(b, jobs).ok());
+    ASSERT_TRUE(sim.offer(b, 4).ok());
+    sim.tick();
+    // 4 at once, in the order they became ready, none of them on the worker.
+    EXPECT_EQ(clientAssigned(sim.events(b)), (std::vector<std::uint64_t>{1, 2, 3, 4}));
+    EXPECT_TRUE(sim.assigned("w1").empty());
+    EXPECT_EQ(sim.state(b, 1), pb::JobState::STAGING);
+    EXPECT_FALSE(sim.s.AttemptOf(b, 1).has_value());
+    EXPECT_EQ(sim.s.ClientAttemptOf(b, 1), 1u);
+    // Nothing more while they run; the next as each one succeeds.
+    sim.tick(1s);
+    EXPECT_TRUE(clientAssigned(sim.events(b)).empty());
+    sim.clientSucceeded(b, 1);
+    sim.tick();
+    auto ev = sim.events(b);
+    EXPECT_EQ(clientAssigned(ev), (std::vector<std::uint64_t>{5}));
+    // No JobFinished for an attempt the client ran (contracts/scheduler.proto ClientAssign).
+    EXPECT_TRUE(finished(ev).empty());
+    EXPECT_EQ(sim.state(b, 1), pb::JobState::SUCCEEDED);
+    for (std::uint64_t k = 2; k <= 5; ++k) sim.clientSucceeded(b, k);
+    sim.tick();
+    EXPECT_EQ(clientAssigned(sim.events(b)), (std::vector<std::uint64_t>{6, 7, 8}));
+    for (std::uint64_t k = 6; k <= 8; ++k) sim.clientSucceeded(b, k);
+    for (std::uint64_t k = 1; k <= 8; ++k) EXPECT_EQ(sim.state(b, k), pb::JobState::SUCCEEDED) << k;
+    EXPECT_TRUE(sim.assigned("w1").empty());
+}
+
+TEST(SchedulerDIST001, S32_AFreeWorkerGetsAJobBeforeTheClient) {
+    Sim sim;
+    sim.worker("w1");
+    const auto b = buildId('1');
+    sim.open(b);
+    ASSERT_TRUE(sim.offer(b, 4).ok());
+    // Their inputs aren't pushed yet: the free worker still gets them
+    // once they are, not the client.
+    std::vector<JobSpec> jobs;
+    for (std::uint64_t k = 1; k <= 8; ++k) jobs.push_back({.id = k, .inputs_ready = false});
+    ASSERT_TRUE(sim.submit(b, jobs).ok());
+    sim.tick();
+    EXPECT_TRUE(clientAssigned(sim.events(b)).empty());
+    pb::ClientEvent e;
+    e.InputsReady = gopp::make_ptr<pb::InputsReady>();
+    for (std::uint64_t k = 1; k <= 8; ++k) e.InputsReady->JobIds = gopp::append(std::move(e.InputsReady->JobIds), k);
+    ASSERT_TRUE(sim.client(b, e).ok());
+    sim.tick();
+    EXPECT_EQ(sim.assigned("w1").size(), 8u);
+    EXPECT_TRUE(clientAssigned(sim.events(b)).empty());
+}
+
+TEST(SchedulerDIST001, AJobWhoseInputsArentPushedGoesToTheClientWhenNoWorkerIsFree) {
+    Sim sim;
+    sim.worker("w1");
+    busy(sim, "w1");
+    const auto b = buildId('1');
+    sim.open(b);
+    ASSERT_TRUE(sim.offer(b, 4).ok());
+    ASSERT_TRUE(sim.submit(b, {{.id = 1, .inputs_ready = false}}).ok());
+    sim.tick();
+    // The client stages it from its own workspace (rule 29).
+    EXPECT_EQ(clientAssigned(sim.events(b)), (std::vector<std::uint64_t>{1}));
+}
+
+TEST(SchedulerDIST001, S33_TheClientIsAssignedNoMoreThanItOffers) {
+    Sim sim;
+    sim.worker("w1");
+    busy(sim, "w1");
+    const auto b = buildId('1');
+    sim.open(b);
+    std::vector<JobSpec> jobs;
+    for (std::uint64_t k = 1; k <= 10; ++k) jobs.push_back({.id = k});
+    ASSERT_TRUE(sim.submit(b, jobs).ok());
+    // -j 2: it offers 2 CPUs.
+    ASSERT_TRUE(sim.offer(b, 2).ok());
+    sim.tick();
+    auto ev = sim.events(b);
+    EXPECT_EQ(clientAssigned(ev), (std::vector<std::uint64_t>{1, 2}));
+    // An offer as of an event before those assignments counts them still;
+    // one as of the last event, which takes them into account, says 0.
+    std::uint64_t before = ev.front().Seq, last = ev.back().Seq;
+    ASSERT_TRUE(sim.offer(b, 2, {'A'}, 16 * GiB, before).ok());
+    sim.tick();
+    EXPECT_TRUE(clientAssigned(sim.events(b)).empty());
+    ASSERT_TRUE(sim.offer(b, 0, {'A'}, 16 * GiB, last).ok());
+    sim.tick();
+    EXPECT_TRUE(clientAssigned(sim.events(b)).empty());
+    // A job that declares more CPUs than offered isn't assigned.
+    sim.clientSucceeded(b, 1);
+    sim.clientSucceeded(b, 2);
+    ASSERT_TRUE(sim.submit(b, {{.id = 11, .cpus = 3}}).ok());
+    ASSERT_TRUE(sim.offer(b, 2, {'A'}, 16 * GiB, last).ok());
+    sim.tick();
+    EXPECT_EQ(clientAssigned(sim.events(b)), (std::vector<std::uint64_t>{3, 4}));
+}
+
+TEST(SchedulerDIST001, S34_AClientWhoseToolchainDiffersFromTheClustersTakesNoJobThatUsesIt) {
+    Sim sim;
+    sim.worker("w1", {{"gcc", "13.2.0", 'A'}});
+    busy(sim, "w1");
+    const auto b = buildId('1');
+    sim.open(b);
+    // Its gcc is B, which isn't the chosen identity: an offer of B names
+    // nothing the scheduler chose (rule 37).
+    ASSERT_TRUE(sim.offer(b, 4, {'B'}).ok());
+    // A compile, which needs A, and a job whose toolchain a task provides,
+    // which needs only the platform (rule 27).
+    ASSERT_TRUE(sim.submit(b, {{.id = 1}, {.id = 2, .toolchain = 0}}).ok());
+    sim.tick();
+    EXPECT_EQ(clientAssigned(sim.events(b)), (std::vector<std::uint64_t>{2}));
+    EXPECT_EQ(sim.state(b, 1), pb::JobState::READY);
+    // It waits for the worker, without failing for want of one.
+    sim.tick(30s);
+    sim.heartbeat("w1");
+    sim.tick(31s);
+    sim.heartbeat("w1");
+    EXPECT_EQ(sim.state(b, 1), pb::JobState::READY);
+}
+
+TEST(SchedulerDIST001, S41_TheClientsOwnToolchainIsNeverChosenForTheCluster) {
+    SchedulerConfig c;
+    c.worker_timeout = 600s;
+    Sim sim(c);
+    sim.worker("w1", {{"gcc", "13.2.0", 'A'}});
+    const auto b = buildId('1');
+    ASSERT_TRUE(sim.open(ci, sim.openMsg(b, 0, {"linux-amd64-clang"})).status.ok());
+    auto ev = sim.events(b);
+    ASSERT_TRUE(ev[0].Opened);
+    EXPECT_TRUE(ev[0].Opened->Toolchains[0]->Identity.size() == 0);  // no worker reports clang
+    // The client has a clang, C, which it can't make the build's choice.
+    ASSERT_TRUE(sim.offer(b, 4, {'C'}).ok());
+    ASSERT_TRUE(sim.submit(b, {{.id = 1, .toolchain = 'C'}}).ok());
+    sim.tick();
+    EXPECT_TRUE(clientAssigned(sim.events(b)).empty());
+    sim.tick(60s);
+    ev = sim.events(b);
+    auto f = finished(ev);
+    ASSERT_EQ(f.size(), 1u);
+    EXPECT_EQ(f[0].State, pb::JobState::FAILED);
+    EXPECT_TRUE(contains(str(f[0].Error), "linux/amd64")) << str(f[0].Error);
+    bool unavailable = false;
+    for (const auto& e : ev) unavailable = unavailable || (e.Toolchain && e.Toolchain->Unavailable);
+    EXPECT_TRUE(unavailable);
+}
+
+TEST(SchedulerDIST001, S37_AJobThatOnlyTheClientCanRunDoesntFailAfter60Seconds) {
+    Sim sim;
+    sim.worker("w1");  // 32 GiB
+    const auto b = buildId('1');
+    sim.open(b);
+    // The client's 128 GiB, less its threshold.
+    ASSERT_TRUE(sim.offer(b, 8, {'A'}, 115 * GiB).ok());
+    ASSERT_TRUE(sim.submit(b, {{.id = 1, .memory = 64 * GiB}, {.id = 2, .memory = 64 * GiB}}).ok());
+    sim.tick();
+    // One at a time: the second doesn't fit beside the first.
+    EXPECT_EQ(clientAssigned(sim.events(b)), (std::vector<std::uint64_t>{1}));
+    EXPECT_TRUE(sim.assigned("w1").empty());
+    sim.tick(30s);
+    sim.heartbeat("w1");
+    sim.tick(31s);
+    EXPECT_EQ(sim.state(b, 2), pb::JobState::READY);
+    sim.clientSucceeded(b, 1);
+    sim.tick();
+    EXPECT_EQ(clientAssigned(sim.events(b)), (std::vector<std::uint64_t>{2}));
+    sim.clientSucceeded(b, 2);
+    EXPECT_EQ(sim.state(b, 2), pb::JobState::SUCCEEDED);
+}
+
+TEST(SchedulerDIST001, S14_AJobThatDeclaresMoreMemoryThanTheWorkersAndTheClientHaveFails) {
+    Sim sim;
+    sim.worker("w1");  // 32 GiB
+    const auto b = buildId('1');
+    sim.open(b);
+    ASSERT_TRUE(sim.offer(b, 8, {'A'}, 28 * GiB).ok());  // the client's 32 GiB, less its threshold
+    ASSERT_TRUE(sim.submit(b, {{.id = 1, .memory = 64 * GiB}}).ok());
+    sim.tick(30s);
+    sim.heartbeat("w1");
+    sim.tick(30s);
+    auto f = finished(sim.events(b));
+    ASSERT_EQ(f.size(), 1u);
+    EXPECT_EQ(f[0].State, pb::JobState::FAILED);
+    EXPECT_TRUE(contains(str(f[0].Error), "memory")) << str(f[0].Error);
+}
+
+TEST(SchedulerDIST001, S38_WithAReadOnlyTokenAJobThatReadsWhatTheClientRanStaysOnTheClient) {
+    Sim sim;
+    sim.worker("w1");
+    busy(sim, "w1");
+    const auto b = buildId('1');
+    sim.open(b);
+    ASSERT_TRUE(sim.offer(b, 4).ok());
+    ASSERT_TRUE(sim.submit(b, {{.id = 1}, {.id = 2}}).ok());
+    sim.tick();
+    EXPECT_EQ(clientAssigned(sim.events(b)), (std::vector<std::uint64_t>{1, 2}));
+    // Only in the client's local cache.
+    sim.clientSucceeded(b, 1, true, 'X');
+    sim.clientSucceeded(b, 2, true, 'Y');
+    // The worker is free again.
+    for (std::uint64_t k = 1; k <= 8; ++k) sim.succeed("w1", buildId('9'), k);
+    // The link job reads X: it goes to the client, not the worker. A job
+    // that reads neither goes to the worker.
+    auto link = sim.job({.id = 3, .name = "link"});
+    auto dep = gopp::make_ptr<pb::DependencyArtifact>();
+    dep->Producer = bytes(std::string(32, 'X'));
+    dep->Tree = bytes(std::string(32, 'T'));
+    link.Description->Execution->Dependencies = gopp::append(std::move(link.Description->Execution->Dependencies), dep);
+    pb::ClientEvent e;
+    e.Jobs = gopp::make_ptr<pb::SubmitJobs>();
+    e.Jobs->Jobs = gopp::append(std::move(e.Jobs->Jobs), gopp::make_ptr<pb::ClusterJob>(link));
+    e.Jobs->Jobs = gopp::append(std::move(e.Jobs->Jobs), gopp::make_ptr<pb::ClusterJob>(sim.job({.id = 4})));
+    // And one that depends on 2 by deps.
+    e.Jobs->Jobs = gopp::append(std::move(e.Jobs->Jobs), gopp::make_ptr<pb::ClusterJob>(sim.job({.id = 5, .deps = {2}})));
+    ASSERT_TRUE(sim.client(b, e).ok());
+    ASSERT_TRUE(sim.offer(b, 1).ok());  // room for one at a time
+    sim.tick();
+    auto assigned = sim.assigned("w1");
+    ASSERT_EQ(assigned.size(), 1u);
+    EXPECT_EQ(assigned[0].Attempt->JobId, 4u);
+    EXPECT_EQ(clientAssigned(sim.events(b)), (std::vector<std::uint64_t>{3}));
+    // Job 5 waits for the client, and doesn't fail after the wait.
+    sim.tick(30s);
+    sim.heartbeat("w1");
+    sim.tick(31s);
+    sim.heartbeat("w1");
+    EXPECT_EQ(sim.state(b, 5), pb::JobState::READY);
+    sim.clientSucceeded(b, 3);
+    sim.tick();
+    EXPECT_EQ(clientAssigned(sim.events(b)), (std::vector<std::uint64_t>{5}));
+    EXPECT_TRUE(sim.assigned("w1").empty());
+}
+
+TEST(SchedulerDIST001, AJobThatReadsWhatTheClientRanMayStartThereBeforeItsUpload) {
+    Sim sim;
+    sim.worker("w1");
+    busy(sim, "w1");
+    const auto b = buildId('1');
+    sim.open(b);
+    ASSERT_TRUE(sim.offer(b, 4).ok());
+    ASSERT_TRUE(sim.submit(b, {{.id = 1}, {.id = 2, .deps = {1}}}).ok());
+    sim.tick();
+    EXPECT_EQ(clientAssigned(sim.events(b)), (std::vector<std::uint64_t>{1}));
+    // Its command succeeded; the upload continues (rule 30).
+    pb::ClientEvent c;
+    c.ClientCommandSucceeded = gopp::make_ptr<pb::ClientCommandSucceeded>();
+    c.ClientCommandSucceeded->Attempt = sim.clientAttempt(b, 1);
+    ASSERT_TRUE(sim.client(b, c).ok());
+    sim.tick();
+    EXPECT_EQ(clientAssigned(sim.events(b)), (std::vector<std::uint64_t>{2}));
+}
+
+TEST(SchedulerDIST001, AJobThatFailsOnTheClientFailsTheBuild) {
+    Sim sim;
+    sim.worker("w1");
+    busy(sim, "w1");
+    const auto b = buildId('1');
+    sim.open(b);
+    ASSERT_TRUE(sim.offer(b, 1).ok());
+    ASSERT_TRUE(sim.submit(b, {{.id = 1}, {.id = 2}}).ok());
+    sim.tick();
+    EXPECT_EQ(clientAssigned(sim.events(b)), (std::vector<std::uint64_t>{1}));
+    sim.clientFailed(b, 1, "job 1: the command exited with code 3");
+    EXPECT_EQ(sim.state(b, 1), pb::JobState::FAILED);
+    // The failure policy (ENGINE-003): the rest is cancelled.
+    EXPECT_EQ(sim.state(b, 2), pb::JobState::CANCELLED);
+}
+
+TEST(SchedulerDIST001, AJobTheClientCantStageReturnsToReadyAndMayGoToAWorker) {
+    Sim sim;
+    sim.worker("w1");
+    busy(sim, "w1");
+    const auto b = buildId('1');
+    sim.open(b);
+    ASSERT_TRUE(sim.offer(b, 1).ok());
+    ASSERT_TRUE(sim.submit(b, {{.id = 1}}).ok());
+    sim.tick();
+    EXPECT_EQ(clientAssigned(sim.events(b)), (std::vector<std::uint64_t>{1}));
+    ASSERT_TRUE(sim.offer(b, 0).ok());
+    sim.clientReturned(b, 1, "job 1: a dependency artifact can't be fetched");
+    EXPECT_EQ(sim.state(b, 1), pb::JobState::READY);
+    // A free worker takes it.
+    sim.succeed("w1", buildId('9'), 1);
+    sim.tick();
+    auto a = sim.assigned("w1");
+    ASSERT_EQ(a.size(), 1u);
+    EXPECT_EQ(a[0].Attempt->Attempt, 2u);
+}
+
+TEST(SchedulerDIST001, AStopDoesntCancelTheJobsOnTheClient) {
+    Sim sim;
+    sim.worker("w1");
+    busy(sim, "w1");
+    const auto b = buildId('1');
+    sim.open(b);
+    ASSERT_TRUE(sim.offer(b, 1).ok());
+    ASSERT_TRUE(sim.submit(b, {{.id = 1}, {.id = 2}}).ok());
+    sim.tick();
+    sim.events(b);
+    pb::ClientEvent stop;
+    stop.Stop = gopp::make_ptr<pb::StopBuild>();
+    stop.Stop->CancelRunning = true;
+    ASSERT_TRUE(sim.client(b, stop).ok());
+    EXPECT_EQ(sim.state(b, 1), pb::JobState::STAGING);  // the client stops it itself (ENGINE-003)
+    EXPECT_EQ(sim.state(b, 2), pb::JobState::CANCELLED);
+    sim.clientSucceeded(b, 1);
+    EXPECT_EQ(sim.state(b, 1), pb::JobState::SUCCEEDED);
+}
+
+TEST(SchedulerDIST001, AResubmitKeepsTheJobsTheClientIsRunning) {
+    Sim sim;
+    sim.worker("w1");
+    const auto b = buildId('1');
+    sim.open(b);
+    // As after a scheduler restart (DIST-004): job 1 still runs on the
+    // client, as attempt 2, and job 2 reads an artifact only it holds.
+    auto j1 = sim.job({.id = 1});
+    j1.OnClient = true;
+    j1.ClientAttempt = 2;
+    auto j2 = sim.job({.id = 2});
+    j2.ClientOnly = true;
+    pb::ClientEvent e;
+    e.Jobs = gopp::make_ptr<pb::SubmitJobs>();
+    e.Jobs->Jobs = gopp::append(std::move(e.Jobs->Jobs), gopp::make_ptr<pb::ClusterJob>(j1));
+    e.Jobs->Jobs = gopp::append(std::move(e.Jobs->Jobs), gopp::make_ptr<pb::ClusterJob>(j2));
+    ASSERT_TRUE(sim.client(b, e).ok());
+    sim.tick();
+    EXPECT_TRUE(sim.assigned("w1").empty());
+    EXPECT_EQ(sim.state(b, 1), pb::JobState::STAGING);
+    EXPECT_EQ(sim.s.ClientAttemptOf(b, 1), 2u);
+    EXPECT_EQ(sim.state(b, 2), pb::JobState::READY);
+    sim.clientSucceeded(b, 1);
+    EXPECT_EQ(sim.state(b, 1), pb::JobState::SUCCEEDED);
+    ASSERT_TRUE(sim.offer(b, 1).ok());
+    sim.tick();
+    EXPECT_EQ(clientAssigned(sim.events(b)), (std::vector<std::uint64_t>{2}));
 }
 
 // ---- DIST-002

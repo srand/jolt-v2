@@ -172,6 +172,13 @@ struct SessionOptions {
     // priority (--priority, -10 to 10).
     bool remote = false;
     int priority = 0;
+    // jolt build --remote --cluster-only: the client takes none of the
+    // build's jobs from the cluster (DIST-001 rule 34).
+    bool cluster_only = false;
+    // With --remote, the memory the client offers the cluster's jobs before
+    // what they were assigned of it (DIST-001 rule 26): its available
+    // memory above the memory threshold if unset; tests give their own.
+    std::optional<std::uint64_t> offer_memory;
     // The waits between attempts to reach the scheduler (principles.md,
     // Resilience) and how long it may take to answer; tests shorten them.
     std::optional<std::vector<std::chrono::milliseconds>> remote_backoff;

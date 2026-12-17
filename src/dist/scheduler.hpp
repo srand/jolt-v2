@@ -116,6 +116,8 @@ public:
     std::optional<pb::JobState> StateOf(const std::string& build, std::uint64_t job) const;
     // The worker a job is assigned to, and its current attempt.
     std::optional<std::pair<std::string, std::uint32_t>> AttemptOf(const std::string& build, std::uint64_t job) const;
+    // The current attempt of a job assigned to the build's client (DIST-001).
+    std::optional<std::uint32_t> ClientAttemptOf(const std::string& build, std::uint64_t job) const;
     const SchedulerConfig& Config() const { return config_; }
     // The build's Nix environment as the scheduler holds it (DIST-005).
     std::optional<pb::NixEnvironment> NixEnvironmentOf(const std::string& build) const;
@@ -154,6 +156,17 @@ private:
         std::string worker;        // while staging or running
         bool command_done = false; // its command succeeded and the upload continues (DIST-003)
         std::string only_on;       // ready only on this worker, which holds a dependency's local copy
+        // DIST-001: staging or running on the build's client, assigned to it
+        // in the event of seq client_seq (0 for one a resubmit named).
+        bool on_client = false;
+        std::uint64_t client_seq = 0;
+        // It reads an artifact only the client's local cache holds: only the
+        // client may run it, and it never fails for want of a worker.
+        bool client_only = false;
+        bool local_only_result = false;  // its artifact is one of those
+        // Ready only on the client, which holds a dependency's local copy
+        // while its upload continues (DIST-001 rule 30, DIST-003).
+        bool only_client_now = false;
         Clock::time_point ready_since{}, staging_since{};
         Clock::duration ready_time{}, staging_time{};
         std::optional<Clock::time_point> no_worker_since;
@@ -184,6 +197,13 @@ private:
         std::deque<pb::BuildEvent> log;  // not yet acknowledged
         std::uint64_t sent = 0;          // the last seq sent on the connection
         std::vector<pb::BuildEvent> first;  // sent before the log: attached
+        // What its client can take of its jobs (ClientEvent.offer, DIST-001),
+        // the most CPUs and memory it ever offered, which stand for what it
+        // can run at all, and the fingerprints of the artifacts it kept to
+        // itself (ClientJobResult.local_only).
+        std::optional<pb::ClientOffer> offer;
+        std::int64_t offered_cpus = 0, offered_memory = 0;
+        std::set<std::string> local_only;
     };
     struct Worker {
         std::string id;
@@ -227,7 +247,8 @@ private:
     std::set<std::string> eligible(const Build& b, const Job& j) const;
     void refreshEligibility(Clock::time_point now);
     // counted: whether it counts toward the limit on returns (ENGINE-003).
-    void returnToReady(Build& b, Job& j, const std::string& cause, Clock::time_point now, bool counted = true);
+    // announce: whether the client is told (not for an attempt it ran, DIST-001).
+    void returnToReady(Build& b, Job& j, const std::string& cause, Clock::time_point now, bool counted = true, bool announce = true);
     void finish(Build& b, Job& j, pb::JobState state, Clock::time_point now, const pb::AttemptResult* result = nullptr,
                 const std::string& error = {});
     void cancelDependents(Build& b, const Job& j, Clock::time_point now);
@@ -236,6 +257,16 @@ private:
     void releaseFromWorker(Job& j, bool keepHistory, Clock::time_point now);
     void setWorkerCapacity(const Worker& w);
     void assign(Clock::time_point now);
+    // DIST-001 rules 25 to 33: the build's client.
+    Status fromClientJob(Build& b, const pb::ClientEvent& e, Clock::time_point now);
+    Job* currentOnClient(Build& b, const pb::ClientAttempt* a);
+    // Whether the client could run the job at all, as its offers say:
+    // platform, toolchains, capabilities, and at most the CPUs and memory
+    // it ever offered.
+    bool clientCanRun(const Build& b, const Job& j) const;
+    // Whether a worker that can run the job has its CPUs and memory free now.
+    bool freeWorkerFor(const Build& b, const Job& j) const;
+    void assignToClient(Build& b, Clock::time_point now);
     std::string noWorkerError(const Build& b, const Job& j) const;
     // Whether a worker offers every one of the capabilities (SANDBOX-005,
     // SANDBOX-006, SANDBOX-007).

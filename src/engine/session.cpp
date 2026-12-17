@@ -210,6 +210,8 @@ public:
         : opts_(opts),
           build_(Options{opts.keep_going, [this] { buildStopped(); },
                          [this](const JobInfo& j, std::chrono::steady_clock::duration d) { jobFinished(j, d); }}) {}
+    // The client's offers end before what they read goes (DIST-001).
+    ~Session() { stopOffers(); }
 
     // Writes what destroying it would write: the workspace index and the
     // local cache's records (SessionOptions::exits_after).
@@ -748,6 +750,7 @@ public:
         }
         prepared_.Wait();
         // The build ends for the scheduler too (DIST-001).
+        stopOffers();
         if (remote_) remote_->Finish();
         // The client exits only once its uploads have finished, and the
         // build's holds go with it (CACHE-002).
@@ -935,6 +938,15 @@ private:
     std::vector<dist::RemoteToolchainRequest> toolchainRequests_;
     gopp::sync::Mutex treesMu_;
     std::map<ident::Digest, ident::Digest> artifactTrees_;
+    // The artifacts of the jobs the client ran for the cluster that only its
+    // local cache holds, with a read-only token, and their trees (DIST-001
+    // rule 33); under treesMu_.
+    std::map<ident::Digest, ident::Digest> localOnly_;
+    // The fiber that offers the scheduler what the client can take of the
+    // build's jobs (DIST-001 rule 26), while it runs.
+    std::shared_ptr<std::atomic<bool>> offerStop_ = std::make_shared<std::atomic<bool>>(false);
+    gopp::sync::WaitGroup offering_;
+    bool offeringStarted_ = false;
     std::unique_ptr<CpuSlots> cpus_;
     std::unique_ptr<Executor> executor_;
     // The fibers that make compiles' candidate lists ahead of their
@@ -2003,7 +2015,204 @@ private:
             const auto& ch = std::get<dist::RemoteToolchainChoice>(chosen);
             return Executor::ChosenToolchain{ch.identity, ch.triple};
         });
+        // The client also takes the build's jobs that would wait, unless
+        // --cluster-only or a jobserver says otherwise (DIST-001 rules 25
+        // and 34, ENGINE-005).
+        startOffers();
         return std::nullopt;
+    }
+
+    // ---- the client as a worker of its own build (DIST-001 rules 25 to 37)
+
+    // The client's OS and architecture, as a worker reports its own.
+    static std::pair<std::string, std::string> clientPlatform() {
+#if defined(__x86_64__) || defined(_M_X64)
+        const char* arch = "amd64";
+#elif defined(__aarch64__) || defined(_M_ARM64)
+        const char* arch = "arm64";
+#else
+        const char* arch = "unknown";
+#endif
+#if defined(__linux__)
+        const char* os = "linux";
+#elif defined(__APPLE__)
+        const char* os = "macos";
+#else
+        const char* os = "windows";
+#endif
+        return {os, arch};
+    }
+
+    // The memory the client has free for jobs: its available memory above
+    // the memory threshold, 10% of its total (ENGINE-005); or the test's.
+    std::int64_t freeMemory() const {
+        if (opts_.offer_memory) return static_cast<std::int64_t>(*opts_.offer_memory);
+        auto [data, err] = os::ReadFile("/proc/meminfo");
+        if (err) return 0;
+        std::int64_t total = 0, avail = 0;
+        std::string_view text = gopp::asStringView(data);
+        auto field = [&](std::string_view key) -> std::int64_t {
+            auto at = text.find(key);
+            if (at == std::string_view::npos) return 0;
+            at += key.size();
+            while (at < text.size() && text[at] == ' ') ++at;
+            std::int64_t v = 0;
+            while (at < text.size() && text[at] >= '0' && text[at] <= '9') v = v * 10 + (text[at++] - '0');
+            return v * 1024;
+        };
+        total = field("MemTotal:");
+        avail = field("MemAvailable:");
+        return std::max<std::int64_t>(0, avail - total / 10);
+    }
+
+    // The identity of the client's own toolchain that a toolchain request
+    // names, as for a local build (DIST-001 rule 27); nothing if it has none.
+    std::optional<ident::Digest> ownIdentity(const dist::RemoteToolchainRequest& q) {
+        std::string which;
+        if (q.kind == "go" || q.kind == "rust" || q.kind == "python") which = q.kind;
+        else if (q.kind == "gcc" || q.kind == "clang" || q.kind == "msvc") which = "cxx";
+        else return std::nullopt;
+        auto c = config(q.configuration);
+        auto* cp = std::get_if<const dsl::Config*>(&c);
+        if (!cp) return std::nullopt;
+        return executor_->OwnIdentity(**cp, which);
+    }
+
+    void startOffers() {
+        if (opts_.cluster_only || executor_->HasJobserver() || !remote_) return;
+        offeringStarted_ = true;
+        offering_.Add(1);
+        gopp::go([this, stop = offerStop_] {
+            offerLoop(*stop);
+            offering_.Done();
+        });
+    }
+
+    void stopOffers() {
+        if (!offeringStarted_) return;
+        offerStop_->store(true);
+        offering_.Wait();
+        offeringStarted_ = false;
+    }
+
+    // Offers what the client has free under -j, the CPU limit and the
+    // memory threshold, after its other jobs that execute commands and the
+    // jobs assigned to it, whenever that changes (DIST-001 rule 26,
+    // contracts/scheduler.proto ClientOffer).
+    void offerLoop(const std::atomic<bool>& stop) {
+        const auto [os, arch] = clientPlatform();
+        const auto& requests = remote_->Requests();
+        std::vector<std::optional<std::optional<ident::Digest>>> own(requests.size());
+        std::vector<std::string> caps;
+        if (machine_) {
+            auto offered = OfferedCaps(*machine_);
+            if (auto* c = std::get_if<std::vector<std::string>>(&offered)) caps = *c;
+        }
+        std::optional<std::tuple<std::uint64_t, std::int64_t, std::int64_t, std::vector<ident::Digest>>> last;
+        while (!stop.load()) {
+            std::vector<ident::Digest> toolchains;
+            for (std::size_t i = 0; i < requests.size() && !stop.load(); ++i) {
+                if (requests[i].os != os || requests[i].arch != arch) continue;
+                auto chosen = remote_->KnownToolchain(i);
+                if (!chosen) continue;
+                if (!own[i]) own[i] = ownIdentity(requests[i]);
+                if (*own[i] && **own[i] == *chosen && std::find(toolchains.begin(), toolchains.end(), *chosen) == toolchains.end()) {
+                    toolchains.push_back(*chosen);
+                }
+            }
+            dist::RemoteLoad load = remote_->Load();
+            const std::int64_t cpus = std::max<std::int64_t>(0, executor_->CpuLimit() - executor_->CpusHeldByOthers() - load.cpus);
+            const std::int64_t memory = std::max<std::int64_t>(0, freeMemory() - load.memory);
+            auto now = std::make_tuple(load.connection, cpus, memory, toolchains);
+            if (!stop.load() && last != now) {
+                dist::RemoteOffer o;
+                o.os = os;
+                o.arch = arch;
+                o.free_cpus = static_cast<std::uint32_t>(cpus);
+                o.free_memory = static_cast<std::uint64_t>(memory);
+                o.toolchains = toolchains;
+                o.caps = caps;
+                o.last_event_seq = load.last_event_seq;
+                remote_->Offer(o);
+                last = now;
+            }
+            for (int k = 0; k < 5 && !stop.load(); ++k) gopp::time::Sleep(gopp::time::Millisecond * 20);
+        }
+    }
+
+    // The tree of an artifact in the local cache (DIST-003): of its files.
+    std::optional<ident::Digest> localTree(const ident::Digest& fp) {
+        const std::string hex = ident::Hex(fp);
+        auto a = cache_->Read(hex, false);
+        auto* art = std::get_if<cache::Artifact>(&a);
+        if (!art) return std::nullopt;
+        std::vector<dist::FileInput> files;
+        for (const auto& f : art->files) {
+            if (!f.IsFile()) continue;
+            files.push_back(dist::FileInput{f.path, f.hash, f.size, f.executable});
+        }
+        auto t = dist::BuildTree(files, cache_->FilesDir(hex));
+        if (auto* mt = std::get_if<dist::MerkleTree>(&t)) return mt->root;
+        return std::nullopt;
+    }
+
+    struct ClientRun {
+        bool returned = false;  // back to ready: wait for the job again
+        JobError error;
+    };
+
+    // A cluster job the scheduler assigned to the client (DIST-001 rules 25
+    // to 30): staged and run as a job of a local build, on the client's
+    // CPUs under -j and the CPU limit (ENGINE-005), fingerprinted with the
+    // identities the scheduler chose, and published as a local build
+    // publishes: to the shared cache with a token that may write, which the
+    // scheduler waits for, or else only to the local cache.
+    ClientRun runForCluster(JobContext& ctx, const std::string& id, const RunRequest& req, std::uint64_t job, std::uint32_t attempt) {
+        RunRequest local = req;
+        local.for_cluster = true;
+        // Cancelled if the build stops before its command starts, and
+        // stopped by a second interrupt while it runs (ENGINE-003 rules 10
+        // and 14), as the scheduler would a worker's.
+        std::shared_ptr<sandbox::Cancel> cancel = cancellable();
+        local.cancel = cancel;
+        local.abandon = [this] { return build_.Stopped(); };
+        const auto started = std::chrono::steady_clock::now();
+        RunResult r = executor_->Run(local);
+        cancellableDone(cancel);
+        const auto ms = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count());
+        if (r.cancelled || (r.error && cancel->Stopped())) {
+            remote_->ClientReturned(job, attempt, std::format("{}: cancelled on the client: the build stopped", req.name));
+            ctx.Cancel();
+            return {};
+        }
+        if (r.error) {
+            remote_->ClientResult(job, attempt, false, ident::Digest{}, *r.error, ms, 0, false);
+            return {false, r.error};
+        }
+        recordFingerprint(id, r.fingerprint);  // a compile's is known only now (IDENT-002)
+        remote_->ClientCommandSucceeded(job, attempt, r.fingerprint);
+        const bool localOnly = !shared_->MayWrite();
+        if (!localOnly) {
+            // Uploaded as a worker uploads, a forced job's under its taint
+            // (rule 30, ENGINE-007); one that can't be goes back to ready
+            // (rule 29).
+            shared_->Upload(req.name, r.fingerprint);
+            if (auto e = shared_->WaitUploaded(r.fingerprint)) {
+                remote_->ClientReturned(job, attempt,
+                                        std::format("{}: its artifact can't be uploaded to the shared cache {}: {}", req.name, shared_->Url(), *e));
+                return {true, std::nullopt};
+            }
+            // Held for the build, as a worker's (rule 21).
+            sharedTree(r.fingerprint, req.name);
+        } else {
+            // Only in the local cache: the jobs that read it stay on the
+            // client (rule 33).
+            auto tree = localTree(r.fingerprint);
+            std::lock_guard g(treesMu_);
+            localOnly_[r.fingerprint] = tree.value_or(r.fingerprint);
+        }
+        remote_->ClientResult(job, attempt, true, r.fingerprint, {}, ms, 0, localOnly);
+        return {false, createJobs(id)};  // ADR-0004
     }
 
     // The tree of an artifact in the shared cache, held for the build and
@@ -2133,6 +2342,7 @@ private:
         // The artifacts it reads, from the shared cache only (DIST-001):
         // each at deps/<fingerprint>, and where its files are staged by name
         // (CXX-001).
+        bool clientOnly = false;
         for (const auto& [pid, pfp] : req.producers) {
             std::string producer;
             bool localProducer;
@@ -2141,6 +2351,24 @@ private:
                 const Declared& p = declared_.at(pid);
                 producer = p.req.name;
                 localProducer = instances_.at(p.instance).local;
+            }
+            // An artifact the client ran for the cluster and kept in its
+            // local cache: the job runs only on the client (DIST-001 rule 33).
+            std::optional<ident::Digest> kept;
+            {
+                std::lock_guard g(treesMu_);
+                if (auto it = localOnly_.find(pfp); it != localOnly_.end()) kept = it->second;
+            }
+            if (kept) {
+                clientOnly = true;
+                std::set<std::string> at = {ident::Hex(pfp)};
+                for (const auto& [key, where] : req.staged) {
+                    if (!key.starts_with(pid + "\n")) continue;
+                    std::string text = key.substr(pid.size() + 1);
+                    if (where.ends_with("/" + text)) at.insert(where.substr(0, where.size() - text.size() - 1));
+                }
+                for (const auto& a : at) desc.execution.dependencies.push_back(dist::DependencyArtifact{pfp, *kept, a, std::nullopt});
+                continue;
             }
             // A local job's artifact is uploaded before the job that reads
             // it is submitted, which waits for it (DIST-006).
@@ -2173,7 +2401,13 @@ private:
                 std::lock_guard lock(mu_);
                 imageJob = declared_.at(req.root->archive.producer).req.name;
             }
-            auto tree = sharedTree(pfp, imageJob);
+            std::optional<ident::Digest> tree;
+            {
+                std::lock_guard g(treesMu_);
+                if (auto it = localOnly_.find(pfp); it != localOnly_.end()) tree = it->second;
+            }
+            if (tree) clientOnly = true;  // DIST-001 rule 33
+            else tree = sharedTree(pfp, imageJob);
             if (!tree) return std::format("{}: the image of its root task \"{}\" isn't in the shared cache {}", req.name, req.root->task, shared_->Url());
             desc.root = dist::DependencyArtifact{pfp, *tree, ident::Hex(pfp), std::nullopt};
             desc.root_digest = desc.influences.root;
@@ -2185,7 +2419,7 @@ private:
         // build stops (StopBuild, ENGINE-003 rules 10 and 14); before, the
         // stop cancelled it.
         if (!ctx.Commit()) return std::nullopt;
-        std::uint64_t job_id = remote_->Submit(wire, false, req.started);
+        std::uint64_t job_id = remote_->Submit(wire, false, req.started, clientOnly);
         // Its inputs, pushed while the scheduler already knows it (DIST-001).
         dist::RemoteStore store(*shared_->client(), shared_->Build());
         dist::PushResult pushed = dist::Push({&mt}, store);
@@ -2194,7 +2428,15 @@ private:
                             pushed.uploaded_bytes));
         remote_->InputsReady(job_id);
 
-        dist::RemoteResult res = remote_->Wait(job_id);
+        // Run on a worker, or on the client when the scheduler assigns it
+        // there (DIST-001 rule 25).
+        dist::RemoteResult res;
+        for (;;) {
+            res = remote_->Wait(job_id);
+            if (!res.client_attempt) break;
+            ClientRun ran = runForCluster(ctx, id, req, job_id, res.client_attempt);
+            if (!ran.returned) return ran.error;
+        }
         std::string output = res.output;
         const std::string ws = root_;
         for (const std::string& from : {res.workspace_dir, std::string("/jolt/ws")}) {
