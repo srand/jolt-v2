@@ -1,0 +1,64 @@
+{
+  "id": "PERL-001",
+  "title": "Name a perl toolchain in configurations, with pure-Perl CPAN distributions pinned by their hashes installed in a library Jolt builds as a cached job",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "Recipe authors whose builds run Perl, such as autoreconf and automake (AUTOTOOLS-001) or a project's own Perl scripts, get one perl and one set of modules per configuration, identified like any toolchain and chosen for the cluster, so that every machine and worker runs the same Perl, with distribution perls and Nix perls alike.",
+  "preconditions": [
+    "A configuration names a perl toolchain in its toolchain list (DSL-005), or a job uses perl in a configuration that names none (rule 11)."
+  ],
+  "rules": [
+    "Jolt ships the builtin toolchain perl (DSL-023): the interpreter perl found on the PATH of the client or worker process, with its symbolic links followed, or through the build's Nix environment (DIST-005). Its version is the interpreter's $^V without the leading v (5.38.2), which DSL-023's version matches, so \"5.38\" matches 5.38.2 but not 5.3.8. Configurations name it, or a toolchain defined on it, in their toolchain list, at most one perl per configuration (DSL-005). Workers detect the perl on their PATH and report it as a toolchain of kind perl with its version and identity (DIST-002), and the scheduler chooses a perl toolchain's identity as for go, rust and python (DIST-001 rule 10).",
+    "The identity of an interpreter found on the machine is its kind, perl, its version, and the content hashes of its executable, of the files of its core library directories, the directories its Config names privlib and archlib, and of the libperl shared library it loads, if it loads one, identified as in IDENT-001 rule 4 with paths relative to each directory. Its vendor and site directories (Config's vendorlib, vendorarch, sitelib and sitearch, where they differ from privlib and archlib) are not part of its identity, and a job that uses the toolchain can't read them and doesn't have them on @INC; a job that uses it may read the files of its identity (SANDBOX-001 rule 3). The environment variables PERL5LIB, PERLLIB and PERL5OPT of the machine are not passed to such a job.",
+    "An interpreter whose resolved executable lies in a Nix store path is a Nix toolchain, identified by its kind, its version and the sorted names of its store paths, as IDENT-001 rule 12 says; IDENT-001 rule 13 and IDENT-003 apply to it as to a go toolchain. Its @INC is the one it was built with, so the modules of a perl built with perl.withPackages are on it and in its closure; rule 2's exclusion of vendor and site directories doesn't apply to store paths of its closure.",
+    "A perl toolchain definition (DSL-023) may set version, task (rule 12) and modules (path), a file listing CPAN distributions, relative to the *.rules file that defines it like any path written there (DSL-002), such as toolchain perl538 : perl { version = \"5.38\"  modules = \"cpan.lock\" }. Each entry of the file is one line <path> --hash=sha256:<64 lower-case hexadecimal characters>, where <path> is the distribution archive's path below authors/id/ on a CPAN mirror, such as E/ET/ETHER/Try-Tiny-0.31.tar.gz; comments starting with # and blank lines are allowed. Each of these is an evaluation error naming the file, its line and the entry: an entry without a sha256 hash, or with a malformed one; a path that isn't of the form <letter>/<two letters>/<author>/<archive>.tar.gz; two entries of one distribution name; any other line. A modules file that doesn't exist is an evaluation error naming the definition and the path.",
+    "For each configuration whose perl toolchain sets modules, Jolt declares one job of the primitive job kind perl.fetch, which Jolt itself performs, as for python.wheels (PYTHON-001 rule 4): it fetches each entry's archive from the job's mirror, at <mirror>/authors/id/<path>, and checks its sha256 against the entry's hash. It runs no command, and no other job gets network access. The client sets the job's mirror when it declares the job, from the environment variable CPAN_MIRROR of the jolt process: https://cpan.metacpan.org when it is unset or empty; otherwise it must be an https URL, and any other value fails the perl.fetch job, without fetching anything, with an error naming CPAN_MIRROR and its value. The machine that runs the job, a worker included (DIST-001), fetches from the job's mirror and ignores its own CPAN_MIRROR.",
+    "Each of these fails the perl.fetch job with an error naming the distribution and the reason, and nothing is published: a fetched archive whose sha256 isn't the entry's hash, in which case the error names the expected hash and the actual one; a mirror that can't be reached or answers with an error, such as 404 for a path it doesn't hold.",
+    "Jolt then declares one job of the primitive job kind perl.lib, which waits for the perl.fetch job and runs the toolchain's interpreter in its sandbox, without network, to unpack each archive and copy the modules under its lib/ directory (.pm and .pod files) into one library directory, without running any code of the distributions, such as Makefile.PL or Build.PL. Its artifact is the library directory. Each of these fails the perl.lib job with an error naming the distribution and the reason, and nothing is published: a distribution that holds XS code (a .xs file) or declares dynamic_config true in its META.json, in which case the error says that only pure-Perl distributions are installed; a module a distribution requires at runtime (its META.json prereqs runtime requires) that neither the interpreter's core library directories nor another entry of the file provides, in which case the error names both and the file.",
+    "Jobs that use the toolchain (rule 10) wait for the perl.lib job and read its artifact at one fixed path, the same on every machine (SANDBOX-001 rule 18), and run the interpreter with that directory on @INC, ahead of the core library directories. The perl.fetch and perl.lib jobs are named by the toolchain and the configuration in the build's output (ENGINE-006), as python.wheels and python.venv are.",
+    "The identity of a perl toolchain that sets modules is the identity of its interpreter and the content of its modules file. The fingerprint of the perl.fetch job covers the content of the modules file and the job's mirror; that of the perl.lib job covers the interpreter's identity and the perl.fetch job's fingerprint; and every job that uses the toolchain covers its identity (IDENT-INV-001). So both jobs are found in the cache, local or shared, while the interpreter and the modules file are unchanged, and two configurations whose perl toolchains have different modules files get their own library directories, built side by side in one build.",
+    "A rule's job uses the perl toolchain when its run list holds the placeholder ${toolchain.perl} (DSL-008), which stands for the path of the toolchain's interpreter as the job sees it, and the configure job of rule.autotools uses it when it runs autoreconf (AUTOTOOLS-001 rule 14). Such a job is given the interpreter and the files of rule 2 or 3 (and, with modules, the library directory of rule 8), its fingerprint covers the toolchain's identity, and under jolt build --remote it is assigned only to workers that report the identity chosen for it (DIST-001 rule 10).",
+    "In a configuration that names no perl toolchain, a job that uses perl (rule 10) uses the builtin toolchain perl, found as rule 1 says without a version to match, as if the configuration named it: it is identified, reported and chosen for the cluster as any perl toolchain (DIST-001 rule 10), and a machine without perl fails the job that uses it with an error naming perl and the machine. A configuration with an image root (SANDBOX-008) that names a perl toolchain is an evaluation error naming the configuration and the toolchain; in such a configuration a job that uses perl runs the image's perl, found on the image's PATH, which is part of the image's identity.",
+    "A perl toolchain definition may set task = <task> instead of finding the interpreter on the machine, as for python (PYTHON-001 rule 10, DSL-016): the task exports export toolchain { kind = perl  perl = \"<path>\" }, where perl names the interpreter, relative to the outputs of the task's jobs (DSL-016 rule 2), and its core library directories are the privlib and archlib its Config names, which must lie in the same artifact; a privlib or archlib outside it fails the jobs that use the toolchain with an error naming the task and the directory. Its identity is its kind and the fingerprints of the jobs that produce its toolchain artifact (DSL-016 rule 6), with the content of the modules file when the definition sets modules, in which case the library directory is built with that interpreter. task together with version is the evaluation error of DSL-023 rule 2.",
+    "A machine without an interpreter that matches a definition a configuration names fails the build before it starts, as for any toolchain (DSL-023 rule 3)."
+  ],
+  "invariants": [
+    "IDENT-INV-001",
+    "CACHE-INV-001",
+    "CACHE-INV-002"
+  ],
+  "scenarios": [
+    "PERL-001-S01",
+    "PERL-001-S02",
+    "PERL-001-S03",
+    "PERL-001-S04",
+    "PERL-001-S05",
+    "PERL-001-S06",
+    "PERL-001-S07",
+    "PERL-001-S08",
+    "PERL-001-S09",
+    "PERL-001-S10",
+    "PERL-001-S11",
+    "PERL-001-S12",
+    "PERL-001-S13",
+    "PERL-001-S14"
+  ],
+  "contracts": [
+    "contracts/scheduler.proto#Workers.Work"
+  ],
+  "decisions": [
+    "ADR-0004",
+    "ADR-0007",
+    "ADR-0008"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "integration"
+    ],
+    "notes": "Tests serve distributions from a CPAN mirror implemented in the test program (HTTPS with a test CA), not from CPAN, and need a perl on the test machine (or in the Nix shell)."
+  },
+  "open_questions": []
+}

@@ -86,10 +86,10 @@ Feature: Build and install a configure-and-make project with rule.autotools
     Then the autotools.build job succeeds without running autoconf, automake or aclocal
 
   @AUTOTOOLS-001-S10
-  Scenario: A change of cpus doesn't build the project again
-    Given "jolt build ffi@linux-amd64-gcc" succeeded
-    When the task sets resources autotools.build { cpus = 8 } and the user runs "jolt build ffi@linux-amd64-gcc"
-    Then both jobs are found in the cache
+  Scenario: The CPUs the build job is given don't change the fingerprints
+    Given "ffi" has resources autotools.build { cpus = 8 }
+    When the user runs "jolt inspect ffi@linux-amd64-gcc"
+    Then the fingerprints of the autotools.configure and autotools.build jobs equal their fingerprints with cpus = 2
 
   @AUTOTOOLS-001-S11
   Scenario: A srcdir without configure or configure.ac is an evaluation error
@@ -145,3 +145,17 @@ Feature: Build and install a configure-and-make project with rule.autotools
     When the user runs "jolt build ffi@linux-amd64-gcc"
     Then evaluation succeeds without an error about a duplicate host program
     And the autotools jobs run sed with the dirs of the workspace's definition readable
+
+  @AUTOTOOLS-001-S19
+  Scenario: The platform probes of a configure script are not sandbox violations
+    Given "third_party/ffi/configure" runs /usr/bin/uname -m and /bin/arch when it writes config.log
+    When the user runs "jolt build ffi@linux-amd64-gcc"
+    Then the build succeeds
+    And the job's config.log records "uname -m = unknown" and "/bin/arch = unknown"
+    And the output reports no sandbox violation
+
+  @AUTOTOOLS-001-S20
+  Scenario: The file the soname names is copied beside the shared library
+    Given the task "ffi" sets shared = true, and the project installs "lib/libffi.so.8.1.4" with the soname "libffi.so.8" and the links "lib/libffi.so.8" and "lib/libffi.so"
+    When the user runs "jolt build ffi@linux-amd64-gcc"
+    Then the shared artifact's files are "libffi.so" and "libffi.so.8" at the top of the job's output

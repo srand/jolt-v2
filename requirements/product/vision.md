@@ -116,6 +116,9 @@ First release:
 22. A python toolchain named by configurations, with packages pinned by
     their hashes, fetched by Jolt and installed in a cached environment,
     and tests run with pytest into a JUnit report (PYTHON-001, PYTHON-002).
+23. A perl toolchain named by configurations or used implicitly by
+    autoreconf, with pure-Perl CPAN distributions pinned by their hashes,
+    fetched by Jolt and installed in a cached library (PERL-001).
 
 ## Out of scope
 
