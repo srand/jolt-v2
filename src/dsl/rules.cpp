@@ -7,6 +7,7 @@
 #include "cxx/primitives.hpp"
 #include "oci/build.hpp"
 #include "oci/oci.hpp"
+#include "publish/put.hpp"
 #include "download/download.hpp"
 #include "golang/modules.hpp"
 #include "golang/primitives.hpp"
@@ -2719,6 +2720,10 @@ private:
             }
             built_ = true;
         }
+        // rule.http.put uploads at least one file, each under its own file
+        // name, and a url that doesn't end with / is the target of one
+        // file only (PUBLISH-001 rule 9).
+        if (isBuiltin(*def, "http.put")) putChecks(u, *def, run);
         // rule.oci.push pushes the images of the tasks the task requires,
         // and needs one (DOCKER-003).
         if (def->name == "oci.push" && def->file.starts_with("<builtin>/") && run.jobs.empty()) {
@@ -2726,6 +2731,41 @@ private:
                  std::format("the task \"{}\" uses rule.oci.push but requires no task with an image to push: none of its requires has an "
                              "image artifact, and it doesn't set archive to an image it builds itself (archive = [img.archive])",
                              t_.name));
+        }
+    }
+
+    // The checks of rule.http.put that concern the whole of its files
+    // (PUBLISH-001 rule 9), each an error at the param's location: in the
+    // use block, or else where the task sets it.
+    void putChecks(const Use& u, const RuleDef& def, const auto& run) {  // run: a RuleRun, declared below
+        auto paramOf = [&](const std::string& key) {
+            if (auto ps = sources_.find(key); ps != sources_.end() && !ps->second.block.empty()) return std::format("{} ({})", key, Address(def, key));
+            return Address(def, key);
+        };
+        auto failAt = [&](const std::string& key, const std::string& message) {
+            if (auto b = blockPos_.find(key); b != blockPos_.end()) fail(b->second.first, b->second.second, message);
+            if (auto v = values_.find(Address(def, key)); v != values_.end() && v->second.from_task) fail(v->second.first_file, v->second.first, message);
+            fail(u.file, u.stmt->pos, message);
+        };
+        std::vector<const DeclaredJob*> jobs;
+        for (std::size_t k : run.jobs) {
+            if (out_.jobs[k].kind == "http.put") jobs.push_back(&out_.jobs[k]);
+        }
+        if (jobs.empty()) failAt("files", std::format("the task \"{}\": {} is empty: it lists the files to upload", t_.name, paramOf("files")));
+        const std::string url = jobs.front()->fields.at("url").Plain();
+        if (jobs.size() > 1 && !url.ends_with("/")) {
+            failAt("url", std::format("the task \"{}\": {} \"{}\" must end with / for more than one file: {} lists {} files, and each is uploaded to "
+                                      "the directory url followed by its file name",
+                                      t_.name, paramOf("url"), url, paramOf("files"), jobs.size()));
+        }
+        std::map<std::string, std::string> seen;  // by file name, the first file's path
+        for (const auto* j : jobs) {
+            const std::string& path = j->fields.at("file").text;
+            auto [it, added] = seen.emplace(publish::FileName(path), path);
+            if (!added) {
+                failAt("files", std::format("the task \"{}\": {} lists \"{}\" and \"{}\", two files with the same file name \"{}\"", t_.name,
+                                            paramOf("files"), it->second, path, it->first));
+            }
         }
     }
 
@@ -3965,6 +4005,15 @@ private:
         if (kind == "oci.push") {  // DOCKER-003
             auto checked = oci::CheckPush(fields, t_.name, paramOf);
             if (auto* e = std::get_if<oci::FieldError>(&checked)) failAt(e->field, e->message);
+        }
+        if (publish::IsPrimitive(kind)) {  // PUBLISH-001
+            auto checked = publish::Check(fields, t_.name, paramOf);
+            if (auto* e = std::get_if<publish::FieldError>(&checked)) failAt(fields.contains(e->field) ? e->field : "headers", e->message);
+            // The param secret is the grant of caps.secret.<secret>, without
+            // a use caps line (rule 8).
+            if (const std::string& secret = std::get<publish::PutJob>(checked).secret; !secret.empty()) {
+                if (std::find(run.caps.begin(), run.caps.end(), "secret." + secret) == run.caps.end()) run.caps.push_back("secret." + secret);
+            }
         }
 
         // The go toolchain the Go rules need, and the C/C++ one of cgo

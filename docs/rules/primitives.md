@@ -59,6 +59,7 @@ built from them.
 | `oci.pull` | Fetches a container image pinned by its digest and writes it as an OCI image archive, without a command or sandbox. |
 | `oci.build` | Assembles one stage of a Dockerfile's image, without a command, a container runtime or a sandbox. |
 | `oci.push` | Uploads an image archive to a registry, without a command or sandbox; never looked up in a cache and publishes nothing. |
+| `http.put` | Uploads one file with a PUT request, without a command or sandbox; never looked up in a cache and publishes nothing (`rule.http.put`). |
 
 ## cxx.compile
 
@@ -220,5 +221,20 @@ version and the reason, when:
 
 A `oci.pull` job writes `<task>.oci.tar` and `<task>.digest`. See
 [Container images](../guide/containers.md).
+
+## http.put
+
+| Field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `file` | `path` | | The file to upload: another job's output or a workspace file. |
+| `url` | `string` | | The target URL, or a directory URL ending with `/` that the file's name is appended to. |
+| `headers` | `map<string, string>` | `{}` | Request headers. No credential headers. |
+| `secret` | `string` | `""` | The secret whose value authenticates the request; grants `caps.secret.<secret>`. |
+| `auth` | `string` | `"bearer"` | `"bearer"`, `"basic"` or `"token"`. |
+| `username` | `string` | `""` | The user name for `auth = "basic"`. |
+| `status` | `list<int>` | `[200, 201, 204]` | The status codes that count as success. |
+| `retries` | `int` | `3` | How often a transient failure is retried. |
+
+See [rule.http.put](../reference/builtin-rules.md#rulehttpput).
 
 Next: [The sandbox](sandbox.md).

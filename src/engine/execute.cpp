@@ -27,6 +27,7 @@
 #include "ninja/ninja.hpp"
 #include "autotools/autotools.hpp"
 #include "oci/layout.hpp"
+#include "publish/put.hpp"
 #include "oci/run.hpp"
 #include "patch/patch.hpp"
 #include "sandbox/sandbox.hpp"
@@ -2033,7 +2034,7 @@ bool ExecutesCommands(const std::string& kind) {
     return !(kind == "http" || kind == "perl.fetch" || kind == "patch" || kind == "tree" || kind == "archive" || kind == "git" ||
              kind == "go.modules" || kind == "rust.crates" || cmake::native::IsImport(kind) || kind == "googletest.report" ||
              kind == "go.report" || kind == "rust.report" || kind == "pytest.report" || kind == "oci.pull" || kind == "oci.push" ||
-             kind == "oci.build" || kind == "coverage.report");
+             kind == "oci.build" || kind == "coverage.report" || publish::IsPrimitive(kind));
 }
 
 bool UsesSyslibModules(const std::string& kind) {
@@ -4857,6 +4858,114 @@ RunResult Executor::runOciPush(const RunRequest& req) {
     return res;
 }
 
+RunResult Executor::runHttpPut(const RunRequest& req, const std::string& root) {
+    RunResult res;
+    const dsl::DeclaredJob& job = *req.job;
+    auto checked = publish::Check(job.fields, req.task);
+    if (auto* e = std::get_if<publish::FieldError>(&checked)) {
+        res.error = e->message;
+        return res;
+    }
+    const publish::PutJob& pj = std::get<publish::PutJob>(checked);
+    const dsl::Value& file = pj.file;
+    if (!file.producer.empty() && !req.producers.contains(file.producer)) {
+        res.error = std::format("{}: {} isn't the output of another job", req.name, file.text);
+        return res;
+    }
+
+    // ---- its fingerprint only identifies it: its kind, params, never the
+    // secret's value, and its file, by the fingerprint of the job that
+    // produces it or, a workspace file, by its content (PUBLISH-001 rule
+    // 10, IDENT-INV-001). It is never looked up and publishes nothing.
+    ident::JobInfluences inf;
+    inf.kind = job.kind;
+    inf.task = req.FingerprintTask();
+    if (!file.producer.empty()) {
+        inf.generated.push_back(ident::GeneratedInput{req.producers.at(file.producer), file.text});
+    } else {
+        auto id = ident::IdentifyFile(root, file.text, &index_);
+        if (auto* e = std::get_if<std::string>(&id)) {
+            res.error = std::format("{}: the file {}", req.name, *e);
+            return res;
+        }
+        inf.inputs.push_back(std::get<ident::FileId>(id));
+    }
+    for (const auto& field : publish::Influences(pj)) {
+        ident::Arg arg;
+        for (const auto& part : field) arg.push_back({ident::ArgPart::Kind::text, part, {}});
+        inf.run.push_back(std::move(arg));
+    }
+    inf.caps = job.caps;  // the secret's name only (SANDBOX-007)
+    inf.salt = req.salt;
+    inf.taint = req.taint;
+    res.fingerprint = ident::Fingerprint(inf);
+    if (req.inspect || req.describe) res.influences = inf;
+    if (req.describe || req.inspect || req.lookup_only) return res;
+
+    // The secret, from the machine that runs the job (PUBLISH-001 rule 8,
+    // SANDBOX-007 rule 2).
+    std::string authorization;
+    std::vector<std::string> secretValues;
+    if (!pj.secret.empty()) {
+        Machine fallback;
+        if (!machine_) fallback.name = machineName();
+        const Machine& machine = machine_ ? *machine_ : fallback;
+        SecretValue v = LookUpSecret(machine, pj.secret);
+        if (!v.value) {
+            res.error = std::format("{}: caps.secret.{}: {}", req.name, pj.secret, v.error);
+            return res;
+        }
+        secretValues.push_back(*v.value);
+        authorization = publish::Authorization(pj.auth, pj.username, *v.value);
+    }
+
+    const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", ident::Hex(res.fingerprint).substr(0, 16), randomSuffix()));
+    auto stageMade = cache_.NewStage(stage, {"tmp"});
+    if (auto* e = std::get_if<std::string>(&stageMade)) {
+        res.error = std::format("{}: can't stage the job: {}", stage, *e);
+        return res;
+    }
+    // Held while the job runs, and removed when it ends (CACHE-001).
+    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
+    if (req.started) req.started();
+    auto start = std::chrono::steady_clock::now();
+    // Stopped by a second interrupt, it is cancelled whatever failed
+    // (ENGINE-003 rule 10).
+    TransferStop stop(req.cancel);
+    auto failed = [&](const std::string& why) {
+        if (stop.Stopped()) {
+            res.cancelled = true;
+            res.error = std::format("{}: cancelled", req.name);
+            print_(report("cancelled", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+            return res;
+        }
+        res.error = Redact(std::format("{}: {}", req.name, why), secretValues);
+        print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+        return res;
+    };
+    debug(std::format("run {}\nrequest: PUT {}", req.name, pj.target));
+    std::string path;
+    if (!file.producer.empty()) {
+        path = slash(slash(stage, "tmp"), publish::FileName(file.text));
+        if (auto e = cache_.ExtractFile(ident::Hex(req.producers.at(file.producer)), file.text, path, cache::LocalCache::Place::link)) return failed(*e);
+    } else {
+        path = slash(root, file.text);
+    }
+    std::variant<publish::Uploaded, std::string> put;
+    {
+        TransferScope transfer(transfers_, req.name, true);  // ENGINE-006 rule 26
+        download::Options o = http_;
+        o.progress = transfer.Progress();
+        o.ctx = stop.Ctx();
+        put = publish::Put(pj, path, authorization, secretValues, o);
+    }
+    if (auto* e = std::get_if<std::string>(&put)) return failed(*e);
+    // Its line names the URL and the status code (PUBLISH-001 rule 4).
+    print_(report("succeeded", std::format("{} {} {}", req.name, pj.target, std::get<publish::Uploaded>(put).status),
+                  seconds(std::chrono::steady_clock::now() - start), ""));
+    return res;
+}
+
 std::variant<std::shared_ptr<const Executor::CandidateSet>, std::monostate, std::string> Executor::candidateSet(const RunRequest& req, const std::string& root,
                                                                                                              const dsl::Value& srcdir,
                                                                                                              const dsl::Value* configured) {
@@ -5659,6 +5768,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (req.job && req.job->kind == "coverage.report") return runCoverageReport(req, root);  // COVERAGE-001
     if (req.job && req.job->kind == "oci.pull") return runOciPull(req);  // DOCKER-002
     if (req.job && req.job->kind == "oci.push") return runOciPush(req);  // DOCKER-003
+    if (req.job && publish::IsPrimitive(req.job->kind)) return runHttpPut(req, root);  // PUBLISH-001
     if (req.job && req.job->kind == "oci.build") return runOciBuild(req, root);  // DOCKER-001
     if (req.job && req.job->kind == "oci.run") return runOciRun(req, root);  // DOCKER-004
     // A zig job with cc in a configuration that names a C/C++ toolchain

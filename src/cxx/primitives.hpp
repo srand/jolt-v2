@@ -46,7 +46,8 @@ bool IsPrimitive(const std::string& kind);
 // a sandbox or the configuration's toolchain: http (DOWNLOAD-001), patch
 // (PATCH-001), git (DOWNLOAD-002, which runs the machine's git but no command
 // of the recipe), cmake.import (CMAKE-002), meson.import (MESON-002), googletest.report
-// (CXX-008), oci.pull (DOCKER-002), oci.push (DOCKER-003), go.modules
+// (CXX-008), oci.pull (DOCKER-002), oci.push (DOCKER-003), http.put
+// (PUBLISH-001, src/publish/put.hpp), go.modules
 // and go.report (GO-003, GO-002), and rust.crates and rust.report
 // (RUST-003, RUST-002).
 bool RunsNoCommand(const std::string& kind);

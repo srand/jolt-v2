@@ -8,6 +8,7 @@
 #include "cxx/modules.hpp"
 #include "oci/oci.hpp"
 #include "download/download.hpp"
+#include "publish/put.hpp"
 #include "golang/modules.hpp"
 #include "golang/primitives.hpp"
 #include "rust/crates.hpp"
@@ -954,12 +955,12 @@ std::optional<std::string> CheckSanitizers(const std::vector<std::string>& sanit
 bool IsPrimitive(const std::string& kind) {
     return kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.tidy" || kind == "cxx.archive" || kind == "cxx.link" || kind == "cmake" || kind == "http" || kind == "patch" || kind == "git" || kind == "tree" || kind == "archive" || golang::IsPrimitive(kind) || rust::IsPrimitive(kind) || cmake::native::IsPrimitive(kind) ||
            meson::IsPrimitive(kind) || autotools::IsPrimitive(kind) || googletest::IsPrimitive(kind) || oci::IsPrimitive(kind) || protobuf::IsPrimitive(kind) ||
-           flatbuffers::IsPrimitive(kind) || python::IsPytest(kind) || zig::IsPrimitive(kind) || kind == "coverage.report" || ninja::IsPrimitive(kind);
+           flatbuffers::IsPrimitive(kind) || python::IsPytest(kind) || zig::IsPrimitive(kind) || kind == "coverage.report" || ninja::IsPrimitive(kind) || publish::IsPrimitive(kind);
 }
 
 bool RunsNoCommand(const std::string& kind) {
     return kind == "http" || kind == "patch" || kind == "git" || kind == "tree" || kind == "archive" || kind == "go.modules" || kind == "go.report" || kind == "rust.crates" || kind == "rust.report" || cmake::native::IsImport(kind) ||
-           kind == "googletest.report" || kind == "pytest.report" || kind == "perl.fetch" || oci::IsPrimitive(kind) || kind == "coverage.report";
+           kind == "googletest.report" || kind == "pytest.report" || kind == "perl.fetch" || oci::IsPrimitive(kind) || kind == "coverage.report" || publish::IsPrimitive(kind);
 }
 
 bool CreatesJobs(const std::string& kind) {
@@ -969,6 +970,7 @@ bool CreatesJobs(const std::string& kind) {
 const std::vector<FieldDecl>& Fields(const std::string& kind) {
     if (kind == "cmake") return cmake::Fields();
     if (kind == "http") return download::Fields();
+    if (publish::IsPrimitive(kind)) return publish::Fields();  // PUBLISH-001
     if (kind == "patch") return patch::Fields();  // PATCH-001
     if (kind == "tree") return files::TreeFields();  // FILES-001
     if (kind == "archive") return files::ArchiveFields();  // FILES-002
@@ -1270,6 +1272,15 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
         if (auto* e = std::get_if<download::FieldError>(&j)) return e->message;
         Command c;
         c.outputs = download::Outputs(std::get<download::Job>(j));
+        return c;
+    }
+    if (publish::IsPrimitive(kind)) {
+        // Executes no command: Jolt sends the request, after the job that
+        // produces its file, and keeps nothing (PUBLISH-001).
+        auto j = publish::Check(fields, ctx.task_name);
+        if (auto* e = std::get_if<publish::FieldError>(&j)) return e->message;
+        Command c;
+        c.inputs.push_back(std::get<publish::PutJob>(j).file);
         return c;
     }
     if (kind == "patch") {

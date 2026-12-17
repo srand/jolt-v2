@@ -84,3 +84,34 @@ rule http.post {
     }
   }
 }
+
+# One http.put job for each file of files, which Jolt sends itself as a
+# PUT request (PUBLISH-001): to url followed by the file's name if url ends
+# with /, else to url, the target of the one file. secret names the secret
+# (SANDBOX-007) whose value authenticates the requests, as auth says; the
+# param grants the job caps.secret.<secret>. Like oci.push (DOCKER-003),
+# it is never looked up in a cache and publishes nothing: it runs in every
+# build that needs it, after the jobs that produce its files.
+rule http.put {
+  param files: list<path>
+  param url: string
+  param headers: map<string, string> = {}
+  param secret: string = ""
+  param auth: string in ["bearer", "basic", "token"] = "bearer"
+  param username: string = ""
+  param status: list<int> = [200, 201, 204]
+  param retries: int = 3
+
+  for each f in files {
+    job http.put {
+      file     = f
+      url      = url
+      headers  = headers
+      secret   = secret
+      auth     = auth
+      username = username
+      status   = status
+      retries  = retries
+    }
+  }
+}

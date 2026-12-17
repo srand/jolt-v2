@@ -500,6 +500,57 @@ They also provide `dir` (and, with `http.extract = false`, `file`), the
 same paths, as a result for the later use lines of the task
 (`src = use rule.http.get { ... }`, then `srcdir = src.dir`).
 
+## rule.http.put
+
+Upload files a build produced, with one `http.put` job per file of
+`files`, each a PUT request that Jolt sends itself, with the file's
+content as its body (`Content-Type: application/octet-stream` unless
+`headers` names one). A `url` that ends with `/` is a directory: each file
+goes to `url` followed by its file name, percent-encoded. Any other `url`
+is the target of the one file of `files`. An `http.put` job is never looked
+up in a cache and publishes nothing: it runs in every build that requests
+the task, after the jobs that produce its files, even when those were found
+in the cache. Its line names the URL and the status code:
+
+```
+succeeded release.upload http.put app-1.0.tar.gz https://files.example/app/1.0/app-1.0.tar.gz 201 (1.2 s)
+```
+
+| Param | Task-scope address | Type | Default | Meaning |
+| --- | --- | --- | --- | --- |
+| `files` | `http.files` | `list<path>` | required | The files to upload: files of direct dependencies' artifacts, outputs of the task's earlier use lines, or workspace files. No two with the same file name. |
+| `url` | `http.url` | `string` | required | An absolute `http://` or `https://` URL without user information; it must end with `/` for more than one file. |
+| `headers` | `http.headers` | `map<string, string>` | `{}` | Request headers. No `Authorization`, `Proxy-Authorization` or `Cookie`. |
+| `secret` | `http.secret` | `string` | `""` | The name of a secret (an identifier in lower case) that authenticates the requests. |
+| `auth` | `http.auth` | `string` in `bearer`, `basic`, `token` | `bearer` | How the secret is sent: `Authorization: Bearer <value>`, `Authorization: Basic` with `username` and the value, or `Authorization: <value>`. |
+| `username` | `http.username` | `string` | `""` | The user name for `auth = "basic"`, which also needs `secret`. |
+| `status` | `http.status` | `list<int>` | `[200, 201, 204]` | The status codes, 100 to 599, that count as success. A redirect isn't followed. |
+| `retries` | `http.retries` | `int` | `3` | How often, 0 to 10, a connection or TLS failure, 60 s without data, or a status of 429 or 5xx that isn't in `status` is retried, after 1, 4 and 10 s, then 10 s. |
+
+The secret's value comes from the machine that runs the job, as for
+`use caps.secret.<name>` ([The sandbox](../rules/sandbox.md)): the
+environment variable `JOLT_SECRET_<NAME>` or the file `<name>` of the
+machine's `secrets_dir`. The param is the grant: the task needs no
+`use caps.secret` line. A build whose client lacks the secret fails before
+any job runs. The value never appears in Jolt's output, logs, fingerprints
+or `jolt inspect`; in an error, such as a 401 or 403 response's body, it is
+replaced by `****`. As the rules of the family `http` share their
+task-scope values, a task that also uses `rule.http.get` sets `url` and
+`headers` in each use block.
+
+```
+task release.upload {
+  requires = [app.pkg]
+  use rule.http.put {
+    files  = app.pkg.dist.files
+    url    = "https://files.example/app/1.0/"
+    secret = "files_token"
+  }
+}
+```
+
+It exports no artifact. The jobs run on the client.
+
 ## rule.patch
 
 Copies a directory and applies patch files to the copy with one `patch`

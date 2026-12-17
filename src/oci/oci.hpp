@@ -22,7 +22,7 @@ bool IsPrimitive(const std::string& kind);
 
 // Whether a job of this kind is never looked up in a cache and never
 // publishes an artifact, but runs in every build that needs it: oci.push
-// (DOCKER-003).
+// (DOCKER-003), and http.put (PUBLISH-001 rule 2), which uploads as it does.
 bool NeverCached(const std::string& kind);
 
 // Its fields, typed like params.

@@ -5722,6 +5722,12 @@ private:
                 label = fileName(job.fields.at("archive").text);
                 d.req.name = std::format("{} oci.push {}", name, label);
             }
+            // An http.put job, which writes nothing, by the file it uploads
+            // (PUBLISH-001 rule 4).
+            if (job.kind == "http.put" && job.fields.contains("file")) {
+                label = fileName(job.fields.at("file").text);
+                d.req.name = std::format("{} http.put {}", name, label);
+            }
             d.req.task = def.name;
             // Its fingerprints hold its name in its own workspace (DSL-030).
             d.req.fingerprint_task = def.local;

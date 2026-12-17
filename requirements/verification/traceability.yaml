@@ -4714,6 +4714,39 @@ requirements:
       # manifest, by digest, then the index under each reference.
       - kind: acceptance
         ref: tests/acceptance/oci_test.cpp#OciIndexTest.DOCKER006_S06_PushingAnIndexPushesEveryPlatformsImageAndTheIndex
+  # PUBLISH-001: rule.http.put only (rules 1 to 4 and 8 to 10 as they apply
+  # to it, S01 to S07). Pending: rule.github.release (rules 5 to 7, S08 to
+  # S13); an http.put job runs on the client, as oci.push does, not yet on a
+  # worker that offers caps.secret.<secret> (rules 2 and 8); and the proxy
+  # of HTTPS_PROXY, HTTP_PROXY and NO_PROXY (rule 2, DOWNLOAD-001 rule 18),
+  # which Jolt's HTTP client (go++'s http::Transport) doesn't use yet.
+  - id: PUBLISH-001
+    implementation:
+      - src/publish/put.hpp
+      - src/publish/put.cpp
+      - src/builtin/http.rules
+      - src/builtin/builtin.hpp
+      - src/cxx/primitives.hpp
+      - src/cxx/primitives.cpp
+      - src/oci/oci.hpp
+      - src/oci/oci.cpp
+      - src/dsl/rules.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+      - src/engine/session.cpp
+      - docs/reference/builtin-rules.md
+      - docs/rules/primitives.md
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/publish_test.cpp#PublishTest.PUBLISH001
+      - kind: unit
+        ref: tests/publish/put_test.cpp#PUBLISH001
+      - kind: integration
+        ref: tests/publish/put_test.cpp#HttpPrimitivePutTest.PUBLISH001
+      - kind: security
+        ref: tests/acceptance/publish_test.cpp#PublishTest.PUBLISH001_S03_TheSecretIsNeverShown
+      - kind: security
+        ref: tests/acceptance/publish_test.cpp#PublishTest.PUBLISH001_Rule9_ACredentialHeaderIsAnEvaluationErrorWithoutItsValue
   # DOCKER-004 (ADR-0022): each RUN step is an oci.run job; the sandbox's
   # init is root of a user namespace that newuidmap and newgidmap map onto
   # the user (0) and the subordinate range (1 to 65536); the step's command

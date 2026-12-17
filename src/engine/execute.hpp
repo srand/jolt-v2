@@ -959,6 +959,10 @@ private:
     // looked up or published (DOCKER-003).
     RunResult runOciPull(const RunRequest& req);
     RunResult runOciPush(const RunRequest& req);
+    // An http.put job, which uploads a file without a command and, as
+    // oci.push, is never looked up or published (PUBLISH-001), with a
+    // workspace file relative to root.
+    RunResult runHttpPut(const RunRequest& req, const std::string& root);
     // An oci.build job, which assembles an image without a command
     // (DOCKER-001), with the request's paths relative to root.
     RunResult runOciBuild(const RunRequest& req, const std::string& root);

@@ -4,7 +4,8 @@
 // CMAKE-002), rule.meson with the host program meson (MESON-001,
 // MESON-002), rule.ninja (NINJA-001), rule.autotools with the host programs autoreconf, autoconf,
 // autoheader, autom4te, aclocal, automake, libtoolize, m4 and perl
-// (AUTOTOOLS-001), rule.http.get and rule.http.post (DOWNLOAD-001), rule.patch
+// (AUTOTOOLS-001), rule.http.get and rule.http.post (DOWNLOAD-001),
+// rule.http.put (PUBLISH-001), rule.patch
 // (PATCH-001),
 // rule.googletest.run (CXX-007, CXX-008), rule.oci.pull and
 // rule.oci.push (DOCKER-002, DOCKER-003), rule.rust.executable and
