@@ -1,0 +1,73 @@
+# The builtin documentation rules: rule.mkdocs builds a MkDocs site
+# (DOCS-001) and rule.doxygen generates API documentation with doxygen
+# (DOCS-002). Their params have short names in the families mkdocs and
+# doxygen, so tasks set them as mkdocs.<name> and doxygen.<name> (DSL-008).
+#
+# rule.mkdocs runs MkDocs's build with --strict, with the interpreter and
+# environment of the configuration's python toolchain, whose packages
+# include mkdocs (PYTHON-001), in config's directory, with docs_dir set to
+# docs. Its inputs are config, every file below docs and data: a theme's
+# custom_dir, the files !include or a snippets plugin reads, and those
+# config inherits from with INHERIT are declared in data.
+rule mkdocs {
+  param config: path = "mkdocs.yml"
+  param docs: path = config.dir / "docs"
+  param data: list<path> = []
+
+  job mkdocs.build {
+    config = config
+    docs   = docs
+    data   = data
+  }
+
+  # The site, with html/index.html as its entry page.
+  export html {
+    dir: path = outputs("html/")[0]
+  }
+  # The site, for a later use line of the task, as s.html of
+  # s = use rule.mkdocs (DSL-008).
+  provide html = outputs("html/")[0]
+}
+
+# rule.doxygen runs the host program doxygen (doxygen is defined by Jolt
+# when the workspace doesn't define it, DSL-015) on doxyfile, its
+# overrides and then the tags Jolt sets: INPUT, the files of inputs, the
+# output directories, the timestamps off and others (DOCS-002 rule 3). data
+# declares the other files the Doxyfile names, such as LAYOUT_FILE,
+# IMAGE_PATH or @INCLUDE. A task that grants dot with use host.dot in its
+# use block gets graphs, if its Doxyfile sets HAVE_DOT = YES.
+rule doxygen {
+  param doxyfile: path = "Doxyfile"
+  param inputs: list<path>
+  param data: list<path> = []
+  param overrides: map<string, string> = {}
+  param warnings_as_errors: bool = false
+  param xml: bool = false
+
+  job doxygen {
+    doxyfile           = doxyfile
+    inputs             = inputs
+    data               = data
+    overrides          = overrides
+    warnings_as_errors = warnings_as_errors
+    xml                = xml
+  }
+
+  # The pages, with html/index.html as the entry page.
+  export html {
+    dir: path = outputs("html/")[0]
+  }
+  provide html = outputs("html/")[0]
+
+  # With xml = true, doxygen's XML too, with xml/index.xml.
+  switch xml {
+    case true {
+      export xml {
+        dir: path = outputs("xml/")[0]
+      }
+      provide xml = outputs("xml/")[0]
+    }
+    case false {
+    }
+  }
+}

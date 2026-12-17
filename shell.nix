@@ -18,8 +18,9 @@
 # of the Zig rules build with (ZIG-001, ZIG-002), and LLVM's clang-cl,
 # lld-link and llvm-lib with the msvc CRT and Windows SDK that xwin
 # downloads, for the tests of an msvc toolchain from a task (DSL-016,
-# CXX-004); building the shell accepts Microsoft's license for the CRT and
-# the SDK.
+# CXX-004), and doxygen and graphviz's dot, which the tests of rule.doxygen
+# run (DOCS-002); building the shell accepts Microsoft's license for the CRT
+# and the SDK.
 #
 #   nix-shell
 #   artifacts/jolt/bin/jolt build
@@ -274,6 +275,60 @@ let
       url = "https://files.pythonhosted.org/packages/88/5f/e351af9a41f866ac3f1fac4ca0613908d9a41741cfcf2228f4ad853b697d/pluggy-1.5.0-py3-none-any.whl"; }
   ]));
 
+  # MkDocs 1.6.1 and the packages it requires on Linux, as the wheels PyPI
+  # serves, fetched by their sha256, for the tests of rule.mkdocs
+  # (DOCS-001), which serve them from their package index as those of
+  # rule.pytest do. MarkupSafe and PyYAML are built for an interpreter's
+  # version: their wheels for CPython 3.12, 3.13 and 3.14, of which the
+  # test's packages file pins all and python.wheels takes the one the
+  # interpreter supports.
+  mkdocsWheels = pkgs.runCommand "jolt-test-mkdocs-wheels" { } (''
+    mkdir -p $out
+  '' + builtins.concatStringsSep "" (map (w: ''
+    cp ${pkgs.fetchurl { name = w.file; url = w.url; sha256 = w.sha256; }} $out/${w.file}
+  '') [
+    { file = "click-8.1.8-py3-none-any.whl"; sha256 = "63c132bbbed01578a06712a2d1f497bb62d9c1c0d329b7903a866228027263b2";
+      url = "https://files.pythonhosted.org/packages/7e/d4/7ebdbd03970677812aac39c869717059dbb71a4cfc033ca6e5221787892c/click-8.1.8-py3-none-any.whl"; }
+    { file = "ghp_import-2.1.0-py3-none-any.whl"; sha256 = "8337dd7b50877f163d4c0289bc1f1c7f127550241988d568c1db512c4324a619";
+      url = "https://files.pythonhosted.org/packages/f7/ec/67fbef5d497f86283db54c22eec6f6140243aae73265799baaaa19cd17fb/ghp_import-2.1.0-py3-none-any.whl"; }
+    { file = "jinja2-3.1.6-py3-none-any.whl"; sha256 = "85ece4451f492d0c13c5dd7c13a64681a86afae63a5f347908daf103ce6d2f67";
+      url = "https://files.pythonhosted.org/packages/62/a1/3d680cbfd5f4b8f15abc1d571870c5fc3e594bb582bc3b64ea099db13e56/jinja2-3.1.6-py3-none-any.whl"; }
+    { file = "Markdown-3.7-py3-none-any.whl"; sha256 = "7eb6df5690b81a1d7942992c97fad2938e956e79df20cbc6186e9c3a77b1c803";
+      url = "https://files.pythonhosted.org/packages/3f/08/83871f3c50fc983b88547c196d11cf8c3340e37c32d2e9d6152abe2c61f7/Markdown-3.7-py3-none-any.whl"; }
+    { file = "markupsafe-3.0.3-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl"; sha256 = "d6dd0be5b5b189d31db7cda48b91d7e0a9795f31430b7f271219ab30f1d3ac9d";
+      url = "https://files.pythonhosted.org/packages/3c/2e/8d0c2ab90a8c1d9a24f0399058ab8519a3279d1bd4289511d74e909f060e/markupsafe-3.0.3-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl"; }
+    { file = "markupsafe-3.0.3-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl"; sha256 = "ccfcd093f13f0f0b7fdd0f198b90053bf7b2f02a3927a30e63f3ccc9df56b676";
+      url = "https://files.pythonhosted.org/packages/a9/21/9b05698b46f218fc0e118e1f8168395c65c8a2c750ae2bab54fc4bd4e0e8/markupsafe-3.0.3-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl"; }
+    { file = "markupsafe-3.0.3-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl"; sha256 = "457a69a9577064c05a97c41f4e65148652db078a3a509039e64d3467b9e7ef97";
+      url = "https://files.pythonhosted.org/packages/41/3c/a36c2450754618e62008bf7435ccb0f88053e07592e6028a34776213d877/markupsafe-3.0.3-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl"; }
+    { file = "mergedeep-1.3.4-py3-none-any.whl"; sha256 = "70775750742b25c0d8f36c55aed03d24c3384d17c951b3175d898bd778ef0307";
+      url = "https://files.pythonhosted.org/packages/2c/19/04f9b178c2d8a15b076c8b5140708fa6ffc5601fb6f1e975537072df5b2a/mergedeep-1.3.4-py3-none-any.whl"; }
+    { file = "mkdocs_get_deps-0.2.0-py3-none-any.whl"; sha256 = "2bf11d0b133e77a0dd036abeeb06dec8775e46efa526dc70667d8863eefc6134";
+      url = "https://files.pythonhosted.org/packages/9f/d4/029f984e8d3f3b6b726bd33cafc473b75e9e44c0f7e80a5b29abc466bdea/mkdocs_get_deps-0.2.0-py3-none-any.whl"; }
+    { file = "mkdocs-1.6.1-py3-none-any.whl"; sha256 = "db91759624d1647f3f34aa0c3f327dd2601beae39a366d6e064c03468d35c20e";
+      url = "https://files.pythonhosted.org/packages/22/5b/dbc6a8cddc9cfa9c4971d59fb12bb8d42e161b7e7f8cc89e49137c5b279c/mkdocs-1.6.1-py3-none-any.whl"; }
+    { file = "packaging-24.2-py3-none-any.whl"; sha256 = "09abb1bccd265c01f4a3aa3f7a7db064b36514d2cba19a2f694fe6150451a759";
+      url = "https://files.pythonhosted.org/packages/88/ef/eb23f262cca3c0c4eb7ab1933c3b1f03d021f2c48f54763065b6f0e321be/packaging-24.2-py3-none-any.whl"; }
+    { file = "pathspec-0.12.1-py3-none-any.whl"; sha256 = "a0d503e138a4c123b27490a4f7beda6a01c6f288df0e4a8b79c7eb0dc7b4cc08";
+      url = "https://files.pythonhosted.org/packages/cc/20/ff623b09d963f88bfde16306a54e12ee5ea43e9b597108672ff3a408aad6/pathspec-0.12.1-py3-none-any.whl"; }
+    { file = "platformdirs-4.3.6-py3-none-any.whl"; sha256 = "73e575e1408ab8103900836b97580d5307456908a03e92031bab39e4554cc3fb";
+      url = "https://files.pythonhosted.org/packages/3c/a6/bc1012356d8ece4d66dd75c4b9fc6c1f6650ddd5991e421177d9f8f671be/platformdirs-4.3.6-py3-none-any.whl"; }
+    { file = "python_dateutil-2.9.0.post0-py2.py3-none-any.whl"; sha256 = "a8b2bc7bffae282281c8140a97d3aa9c14da0b136dfe83f850eea9a5f7470427";
+      url = "https://files.pythonhosted.org/packages/ec/57/56b9bcc3c9c6a792fcbaf139543cee77261f3651ca9da0c93f5c1221264b/python_dateutil-2.9.0.post0-py2.py3-none-any.whl"; }
+    { file = "pyyaml_env_tag-0.1-py3-none-any.whl"; sha256 = "af31106dec8a4d68c60207c1886031cbf839b68aa7abccdb19868200532c2069";
+      url = "https://files.pythonhosted.org/packages/5a/66/bbb1dd374f5c870f59c5bb1db0e18cbe7fa739415a24cbd95b2d1f5ae0c4/pyyaml_env_tag-0.1-py3-none-any.whl"; }
+    { file = "pyyaml-6.0.3-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl"; sha256 = "ba1cc08a7ccde2d2ec775841541641e4548226580ab850948cbfda66a1befcdc";
+      url = "https://files.pythonhosted.org/packages/8b/9d/b3589d3877982d4f2329302ef98a8026e7f4443c765c46cfecc8858c6b4b/pyyaml-6.0.3-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl"; }
+    { file = "pyyaml-6.0.3-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl"; sha256 = "0f29edc409a6392443abf94b9cf89ce99889a1dd5376d94316ae5145dfedd5d6";
+      url = "https://files.pythonhosted.org/packages/74/27/e5b8f34d02d9995b80abcef563ea1f8b56d20134d8f4e5e81733b1feceb2/pyyaml-6.0.3-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl"; }
+    { file = "pyyaml-6.0.3-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl"; sha256 = "c458b6d084f9b935061bc36216e8a69a7e293a2f1e68bf956dcd9e6cbcd143f5";
+      url = "https://files.pythonhosted.org/packages/88/f9/16491d7ed2a919954993e48aa941b200f38040928474c9e85ea9e64222c3/pyyaml-6.0.3-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl"; }
+    { file = "six-1.17.0-py2.py3-none-any.whl"; sha256 = "4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274";
+      url = "https://files.pythonhosted.org/packages/b7/ce/149a00dd41f10bc29e5921b496af8b574d8413afcd5e30dfa0ed46c2cc5e/six-1.17.0-py2.py3-none-any.whl"; }
+    { file = "watchdog-6.0.0-py3-none-manylinux2014_x86_64.whl"; sha256 = "20ffe5b202af80ab4266dcd3e91aae72bf2da48c0d33bdb15c66658e685e94e2";
+      url = "https://files.pythonhosted.org/packages/b5/e8/dbf020b4d98251a9860752a094d09a65e1b436ad181faf929983f697048f/watchdog-6.0.0-py3-none-manylinux2014_x86_64.whl"; }
+  ]));
+
   # The msvc CRT and the Windows SDK, for the tests of an msvc toolchain from
   # a task (DSL-016, CXX-004), which build for windows-amd64 on Linux with
   # LLVM's clang-cl, lld-link and llvm-lib (in tools below): what xwin
@@ -343,6 +398,9 @@ let
     # LLVM's clang-tidy, of the same clang, which the tests of rule.cxx.tidy
     # find on PATH for the gcc toolchain (CXX-010 rule 9).
     ln -s ${llvm.clang-unwrapped}/bin/clang-tidy $out/bin/
+    # doxygen, and graphviz's dot for its graphs, which the tests of
+    # rule.doxygen run (DOCS-002).
+    ln -s ${pkgs.doxygen}/bin/doxygen ${pkgs.graphviz}/bin/dot $out/bin/
   '';
 in
 (musl.mkShell.override { stdenv = musl.gcc16Stdenv; }) {
@@ -397,6 +455,9 @@ in
     # python toolchain and rule.pytest serve from their package index
     # (PYTHON-001, PYTHON-002).
     export JOLT_TEST_PYTHON_PYTEST=${pytestWheels}
+    # The wheels of MkDocs and what it requires, which the tests of
+    # rule.mkdocs serve from their package index (DOCS-001).
+    export JOLT_TEST_PYTHON_MKDOCS=${mkdocsWheels}
     # The msvc CRT and the Windows SDK that xwin downloads, for the tests of
     # an msvc toolchain from a task (DSL-016, CXX-004).
     export JOLT_TEST_XWIN=${xwin}

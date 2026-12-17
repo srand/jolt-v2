@@ -22,6 +22,7 @@
 #include "perl/modules.hpp"
 #include "python/packages.hpp"
 #include "python/pytest.hpp"
+#include "docs/docs.hpp"
 #include "ident/go.hpp"
 #include "ident/rust.hpp"
 #include "ident/run.hpp"
@@ -6343,6 +6344,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // runs perl in a configuration that names none.
     const bool perlOnly =
         plJob && !req.task_toolchain && (job.kind == "perl.lib" || (job.kind == "job" && !req.config->CxxToolchain()));
+    // A doxygen job uses no C/C++ toolchain (DOCS-002 rule 8).
+    const bool doxygenJob = job.kind == "doxygen";
     // A zig.build or zig.test job runs the configuration's zig toolchain
     // (ZIG-001, ZIG-002), and no C/C++ toolchain.
     const bool zigJob = zig::IsPrimitive(job.kind);
@@ -6361,7 +6364,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // The toolchain: a task's (DSL-016), whose identity is its kind and the
     // fingerprints of the jobs that produce it, or the machine's.
     Toolchain t;
-    if (req.task_toolchain && !pyJob && !zigJob) {
+    if (req.task_toolchain && !pyJob && !zigJob && !doxygenJob) {
         const TaskToolchain& tt = *req.task_toolchain;
         t.spec.kind = tt.kind;
         ident::Hasher h;
@@ -6412,7 +6415,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             t = std::get<Toolchain>(std::move(tc));
             res.root_toolchain = RootDrivers{t.spec.kind, t.spec.cc, t.spec.cxx, t.spec.ar};
         }
-    } else if (((!goJob && !rustJob) || cgo || rustCxx) && !pyJob && !zigJob && !perlOnly) {
+    } else if (((!goJob && !rustJob) || cgo || rustCxx) && !pyJob && !zigJob && !perlOnly && !doxygenJob) {
         auto tc = toolchain(*req.config, req.own_toolchain);
         if (auto* e = std::get_if<std::string>(&tc)) {
             // A toolchain no worker has names the job too (DIST-001).
@@ -6494,7 +6497,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         auto chosen = [&](const ident::Digest& id) {
             if (id != ident::Digest{} && std::find(res.toolchains.begin(), res.toolchains.end(), id) == res.toolchains.end()) res.toolchains.push_back(id);
         };
-        const bool cxxUsed = ((!goJob && !rustJob) || cgo || rustCxx) && !pyJob && !zigJob && !perlOnly && !req.task_toolchain;
+        const bool cxxUsed = ((!goJob && !rustJob) || cgo || rustCxx) && !pyJob && !zigJob && !perlOnly && !doxygenJob && !req.task_toolchain;
         if (cxxUsed && t.chosen) chosen(t.identity);
         if (gt && gt->store_paths.empty()) chosen(gt->identity);
         if (rt && rt->store_paths.empty()) chosen(rt->identity);
@@ -8608,6 +8611,27 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (image) path = image->path;
     // Jolt's pkg-config before every other program (PKGCONFIG-001).
     if (pkgconfigJob) path = slash(pkgconfig::JobDir, "bin") + (path.empty() ? "" : sep) + path;
+    // The tag that turns the timestamps off for the doxygen a doxygen job
+    // runs, from the version it reports (DOCS-002 rule 3).
+    std::string doxygenTimestamp;
+    if (doxygenJob && hosts.contains("doxygen")) {
+        std::optional<std::string> version;
+        if (image) {
+            auto v = runInRoot(*image, {hosts.at("doxygen").exe, "--version"}, {});
+            if (auto* e = std::get_if<1>(&v)) {
+                res.error = std::format("{}: {}", req.name, *e);
+                return res;
+            }
+            version = std::get<0>(v);
+        } else {
+            version = ident::Output({hosts.at("doxygen").exe, "--version"});
+        }
+        if (!version) {
+            res.error = std::format("{}: {} --version failed", req.name, hosts.at("doxygen").exe);
+            return res;
+        }
+        doxygenTimestamp = docs::TimestampTag(*version);
+    }
     bool dropArg = false;  // the argument expanded last is left out (cxx::MsvcOption)
     auto expand = [&](const dsl::Value& a, std::string& arg) -> bool {
         for (const auto& s : a.segments) {
@@ -8714,6 +8738,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                     if (auto it = req.coverage_workspaces.find(s.text.substr(19)); it != req.coverage_workspaces.end()) arg += it->second;
                 } else if (s.text.starts_with("host.") && hosts.contains(s.text.substr(5))) {
                     arg += hosts.at(s.text.substr(5)).exe;
+                } else if (s.text == docs::TimestampPlaceholder && !doxygenTimestamp.empty()) {
+                    arg += doxygenTimestamp;  // DOCS-002 rule 3
                 } else if (s.text == cxx::LtoArchiver) {
                     res.error = std::format("{}: the toolchain has no {} beside {}, which archives the objects of cxx.lto = true (CXX-013)", req.name,
                                             t.spec.kind == "clang" ? "llvm-ar" : "gcc-ar", t.spec.cxx);
@@ -8957,6 +8983,14 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         std::erase_if(spec.env, [&](const auto& x) { return x.first == kv.first; });
         spec.env.push_back(kv);
     }
+    // rule.mkdocs's and rule.doxygen's jobs date what they write
+    // 1970-01-01, and MkDocs's Python hashes with a fixed seed (DOCS-001
+    // rule 5, DOCS-002 rule 6).
+    if (docs::IsPrimitive(job.kind)) {
+        std::erase_if(spec.env, [](const auto& kv) { return kv.first == "SOURCE_DATE_EPOCH" || kv.first == "PYTHONHASHSEED"; });
+        spec.env.emplace_back("SOURCE_DATE_EPOCH", "0");
+        if (docs::IsMkdocs(job.kind)) spec.env.emplace_back("PYTHONHASHSEED", "0");
+    }
     // configure reads no config.site of the machine (AUTOTOOLS-001 rule 4).
     if (autotools::IsPrimitive(job.kind)) {
         std::erase_if(spec.env, [](const auto& kv) { return kv.first == "CONFIG_SITE"; });
@@ -9011,6 +9045,15 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // The directory of the recipe that defines its task (CXX-001); the build
     // directory for the jobs of rule.cmake's native mode (CMAKE-002).
     spec.cwd = ninjaJob && !ninjaBuild.empty() ? ninjaBuild : native ? std::string(cmake::native::BuildDir) : normal(slash(root, req.task_dir));
+    // doxygen runs in its Doxyfile's directory (DOCS-002 rule 3).
+    if (doxygenJob && job.fields.contains("doxyfile")) {
+        const dsl::Value& field = job.fields.at("doxyfile");
+        dsl::Value at = dsl::Value::String("");
+        at.segments.push_back(dsl::Segment{dsl::Segment::Kind::path, field.text, field.producer});
+        std::string doxyfile;
+        if (!expand(at, doxyfile)) return res;
+        spec.cwd = parentPath(doxyfile);
+    }
     spec.tmp = slash(stage, "tmp");
     spec.home = slash(stage, "home");
     spec.scratch = slash(stage, "scratch");
@@ -9455,6 +9498,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             }
             res.error = std::format("{}: {}", who, zig::Failure(job, r.exit_code, written, r.output));
         }
+        // MkDocs's warnings and errors, or doxygen's warnings (DOCS-001
+        // rule 4, DOCS-002 rule 5).
+        if (docs::IsPrimitive(job.kind)) res.error = std::format("{}: {}", who, docs::Failure(job, r.exit_code, r.output));
         // protoc's messages name the .proto files by their workspace paths (PROTO-001).
         if (protobuf::IsPrimitive(job.kind)) res.error = std::format("{}: {}", who, protobuf::Failure(job.fields, r.exit_code, r.output));
         // flatc's messages name the schemas by their workspace paths (FLATBUF-001).

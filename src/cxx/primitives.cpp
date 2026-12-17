@@ -7,6 +7,7 @@
 #include "cxx/embed.hpp"
 #include "cxx/googletest.hpp"
 #include "cxx/modules.hpp"
+#include "docs/docs.hpp"
 #include "oci/oci.hpp"
 #include "download/download.hpp"
 #include "publish/put.hpp"
@@ -1005,7 +1006,8 @@ std::optional<std::string> CheckSanitizers(const std::vector<std::string>& sanit
 bool IsPrimitive(const std::string& kind) {
     return kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.tidy" || kind == "cxx.archive" || kind == "cxx.link" || kind == "cxx.embed" || kind == "cxx.embed_header" || kind == "cmake" || kind == "http" || kind == "patch" || kind == "git" || kind == "tree" || kind == "archive" || golang::IsPrimitive(kind) || rust::IsPrimitive(kind) || cmake::native::IsPrimitive(kind) ||
            meson::IsPrimitive(kind) || autotools::IsPrimitive(kind) || googletest::IsPrimitive(kind) || oci::IsPrimitive(kind) || protobuf::IsPrimitive(kind) ||
-           flatbuffers::IsPrimitive(kind) || python::IsPytest(kind) || zig::IsPrimitive(kind) || kind == "coverage.report" || ninja::IsPrimitive(kind) || publish::IsPrimitive(kind);
+           flatbuffers::IsPrimitive(kind) || python::IsPytest(kind) || zig::IsPrimitive(kind) || kind == "coverage.report" || ninja::IsPrimitive(kind) || publish::IsPrimitive(kind) ||
+           docs::IsPrimitive(kind);
 }
 
 bool RunsNoCommand(const std::string& kind) {
@@ -1038,6 +1040,7 @@ const std::vector<FieldDecl>& Fields(const std::string& kind) {
     if (flatbuffers::IsPrimitive(kind)) return flatbuffers::Fields();    // FLATBUF-001
     if (python::IsPytest(kind)) return python::PytestFields(kind);       // PYTHON-002
     if (zig::IsPrimitive(kind)) return zig::Fields(kind);                 // ZIG-001, ZIG-002
+    if (docs::IsPrimitive(kind)) return docs::Fields(kind);               // DOCS-001, DOCS-002
     if (kind == "cxx.compile" || kind == "cxx.scan") return compileFields;  // CXX-006: the settings of its compile
     if (kind == "cxx.archive") return archiveFields;
     if (kind == "cxx.link") return linkFields;
@@ -1297,6 +1300,7 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
     if (protobuf::IsPrimitive(kind)) return protobuf::Translate(fields, ctx);            // PROTO-001, PROTO-002
     if (flatbuffers::IsPrimitive(kind)) return flatbuffers::Translate(fields, ctx);      // FLATBUF-001
     if (python::IsPytest(kind)) return python::TranslatePytest(kind, fields, ctx);       // PYTHON-002
+    if (docs::IsPrimitive(kind)) return docs::Translate(kind, fields, ctx);              // DOCS-001, DOCS-002
     if (kind == "coverage.report") {
         // Executes no command: Jolt merges the data and writes the report
         // (COVERAGE-001 rules 9 to 14). It reads the data, and the

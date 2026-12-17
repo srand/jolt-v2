@@ -11,7 +11,8 @@
 // rule.oci.push (DOCKER-002, DOCKER-003), rule.rust.executable and
 // rule.rust.test (RUST-001, RUST-002), rule.pytest (PYTHON-002), and
 // rule.zig.executable, rule.zig.library and rule.zig.test (ZIG-001,
-// ZIG-002), and the builtin presets, such as preset.release and
+// ZIG-002), rule.mkdocs and rule.doxygen (DOCS-001, DOCS-002), and the
+// builtin presets, such as preset.release and
 // preset.cxx.asan (DSL-032, CXX-011).
 #pragma once
 

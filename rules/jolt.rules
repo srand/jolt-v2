@@ -19,7 +19,8 @@
 # PROTO-002, FLATBUF-001), and the builtin autoreconf, autoconf,
 # autoheader, autom4te, aclocal, automake, libtoolize and m4, and the
 # utilities below, which the tests of rule.autotools run (AUTOTOOLS-001),
-# and perl below.
+# and perl below, and doxygen and dot below, which the tests of
+# rule.doxygen run (DOCS-002).
 host sh
 
 host nix-store {
@@ -100,6 +101,17 @@ host llvm-lib {
 # loads LLVM's libraries, and reads its builtin headers, from other store
 # paths than its own.
 host clang-tidy {
+  dirs = ["/nix/store"]
+}
+
+# doxygen, and graphviz's dot for its graphs, which the tests of
+# rule.doxygen run (DOCS-002): nix-shell provides them (shell.nix). Jolt
+# defines both itself when a workspace doesn't (DOCS-002 rule 9); these
+# definitions also serve a jolt that predates rule.doxygen. dot loads its
+# plugins from other store paths than its own.
+host doxygen
+
+host dot {
   dirs = ["/nix/store"]
 }
 

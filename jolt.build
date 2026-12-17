@@ -143,6 +143,7 @@ task jolt.verify {
     "JOLT_TEST_GO_FLATBUFFERS_VERSION",
     "JOLT_TEST_RUST_FLATBUFFERS",
     "JOLT_TEST_PYTHON_PYTEST",
+    "JOLT_TEST_PYTHON_MKDOCS",
     "JOLT_TEST_XWIN",
   ]
   # The tests start Jolt sandboxes of their own, which detect their own
@@ -189,6 +190,8 @@ task jolt.verify {
     use host.lld-link
     use host.llvm-lib
     use host.clang-tidy
+    use host.doxygen
+    use host.dot
     filter = filter
     brief  = true
   }

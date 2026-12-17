@@ -16,6 +16,7 @@
 #include "rust/primitives.hpp"
 #include "zig/primitives.hpp"
 #include "download/git.hpp"
+#include "docs/docs.hpp"
 #include "dsl/format.hpp"
 #include "patch/patch.hpp"
 #include "files/files.hpp"
@@ -4057,6 +4058,41 @@ private:
         if (kind == "git") {  // DOWNLOAD-002
             auto checked = git::Check(fields, t_.name, paramOf);
             if (auto* e = std::get_if<git::FieldError>(&checked)) failAt(e->field, e->message);
+        }
+        if (kind == "mkdocs.build") {  // DOCS-001 rule 8
+            // A workspace config must exist and a workspace docs be a
+            // directory; those of a job's output are checked when it runs.
+            const Value& config = fields.at("config");
+            if (config.producer.empty() && !isRegularFile(inWorkspace(ctx_.workspace, config.text))) {
+                failAt("config", std::format("the task \"{}\": {} \"{}\" doesn't exist", t_.name, paramOf("config"), config.text));
+            }
+            const Value& docs = fields.at("docs");
+            if (docs.producer.empty() && !isDirectory(inWorkspace(ctx_.workspace, docs.text))) {
+                failAt("docs", std::format("the task \"{}\": {} \"{}\" isn't a directory", t_.name, paramOf("docs"), docs.text.empty() ? "." : docs.text));
+            }
+        }
+        if (kind == "doxygen") {  // DOCS-002
+            // Whether the use block grants dot, whose DOT_PATH Jolt sets
+            // (rule 3).
+            const bool dot = std::find(run.granted.begin(), run.granted.end(), "dot") != run.granted.end() ||
+                             std::find(run.hosts.begin(), run.hosts.end(), "dot") != run.hosts.end();
+            fields[docs::DotField] = Value::Bool(dot);
+            // A key of overrides is found where the use block writes it
+            // (rule 4).
+            if (auto e = docs::CheckDoxygen(fields, t_.name, paramOf)) {
+                if (std::string param = paramKey(e->field); !param.empty() && !e->key.empty()) {
+                    if (auto at = mapEntryAt(param, e->key)) fail(at->first, at->second, e->message);
+                }
+                failAt(e->field, e->message);
+            }
+            if (const Value& in = fields.at("inputs"); in.kind == Value::Kind::list && in.items.empty()) {
+                failAt("inputs", std::format("the task \"{}\": {} is empty: it lists the files doxygen documents, as glob(\"include/**/*.hpp\")", t_.name,
+                                             paramOf("inputs")));
+            }
+            const Value& doxyfile = fields.at("doxyfile");
+            if (doxyfile.producer.empty() && !isRegularFile(inWorkspace(ctx_.workspace, doxyfile.text))) {
+                failAt("doxyfile", std::format("the task \"{}\": {} \"{}\" doesn't exist", t_.name, paramOf("doxyfile"), doxyfile.text));
+            }
         }
         if (auto e = cmake::native::Check(kind, fields, t_.name, paramOf)) failAt(e->field, e->message);
         if (auto e = cxx::googletest::Check(kind, fields, paramOf)) failAt(e->field, e->message);  // CXX-007, CXX-008

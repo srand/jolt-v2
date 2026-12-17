@@ -35,6 +35,7 @@
 #include "perl/modules.hpp"
 #include "python/packages.hpp"
 #include "python/pytest.hpp"
+#include "docs/docs.hpp"
 #include "rust/crates.hpp"
 #include "rust/primitives.hpp"
 #include "ident/hash.hpp"
@@ -192,7 +193,7 @@ const std::string builtinScope = "\x01builtin";
 // Jolt ships a rule of the family yet (npm, NODE-001).
 bool isListedBuiltinFamily(const std::string& family) {
     static const std::set<std::string> families = {"cxx", "cmake", "meson", "http", "googletest", "oci", "patch", "git", "go", "protobuf",
-                                                   "rust", "flatbuffers", "tree", "archive", "autotools", "zig", "pytest", "npm", "ninja"};
+                                                   "rust", "flatbuffers", "tree", "archive", "autotools", "zig", "pytest", "npm", "ninja", "mkdocs", "doxygen"};
     return families.contains(family);
 }
 
@@ -727,6 +728,7 @@ public:
                 auto h = waitFor(hosts_, ws, n);
                 if (!h) h = dsl::DefaultHost(n);
                 if (!h) h = autotools::FallbackHost(n);
+                if (!h) h = docs::FallbackHost(n);  // DOCS-002 rule 9
                 return h;
             },
             [this](const std::string& text) { emit(0, text); }, [this](const std::string& line) { emit(2, line + "\n"); });
@@ -1344,6 +1346,7 @@ private:
         std::string toolchain;           // the definition's name
         bool packages = false;           // it sets packages
         bool pytest = false;             // they include pytest (PYTHON-002 rule 9)
+        bool mkdocs = false;             // they include mkdocs (DOCS-001 rule 8)
         std::string requirements;        // the packages file's text
         std::string wheels, venv;        // the jobs' ids
         std::string at;                  // where jobs read the environment, below deps
@@ -4789,9 +4792,11 @@ private:
         return v;
     }
 
-    // Whether a task instance's jobs run python: python jobs and pytest's.
+    // Whether a task instance's jobs run python: python jobs, pytest's and
+    // rule.mkdocs's.
     static bool usesPython(const dsl::TaskEvaluation& te) {
-        return std::any_of(te.jobs.begin(), te.jobs.end(), [](const dsl::DeclaredJob& j) { return dsl::RunsPython(j) || python::IsPytest(j.kind); });
+        return std::any_of(te.jobs.begin(), te.jobs.end(),
+                           [](const dsl::DeclaredJob& j) { return dsl::RunsPython(j) || python::IsPytest(j.kind) || docs::IsMkdocs(j.kind); });
     }
 
     // The interpreter that a configuration's python toolchain takes from
@@ -5394,7 +5399,10 @@ private:
             if (auto* e = std::get_if<python::RequirementError>(&reqs)) {
                 return std::format("{}:{}: the entry \"{}\": {}", py.packages, e->line, e->entry, e->message);
             }
-            for (const auto& r : std::get<std::vector<python::Requirement>>(reqs)) env.pytest = env.pytest || r.normalized == "pytest";
+            for (const auto& r : std::get<std::vector<python::Requirement>>(reqs)) {
+                env.pytest = env.pytest || r.normalized == "pytest";
+                env.mkdocs = env.mkdocs || r.normalized == "mkdocs";
+            }
             const std::string key = std::format("python.env@{}/{}", cfg.name, py.name);
             env.wheels = key + "#python.wheels";
             env.venv = key + "#python.venv";
@@ -5566,17 +5574,25 @@ private:
     // -B, reading the environment (PYTHON-001 rule 9). A rule that runs it
     // in a configuration that names none, or rule.pytest with a toolchain
     // whose packages don't include pytest, is an evaluation error
-    // (PYTHON-002 rule 9).
+    // (PYTHON-002 rule 9); so is rule.mkdocs's, with mkdocs, naming the
+    // task's location too (DOCS-001 rule 8).
     std::optional<std::string> usePythonToolchain(const std::string& name, const dsl::TaskDef& def, const dsl::Config& cfg, dsl::TaskEvaluation& te,
                                                   const std::optional<std::pair<dsl::Value, dsl::Value>>& interpreter) {
-        bool pytest = false, python = false;
+        bool pytest = false, python = false, mkdocs = false;
         for (const auto& j : te.jobs) {
             pytest = pytest || python::IsPytest(j.kind);
             python = python || dsl::RunsPython(j);
+            mkdocs = mkdocs || docs::IsMkdocs(j.kind);
         }
-        if (!pytest && !python) return std::nullopt;
+        if (!pytest && !python && !mkdocs) return std::nullopt;
+        const std::string at = std::format("{}:{}:{}", def.file, def.pos.line, def.pos.col);
         const dsl::Toolchain* py = cfg.PythonToolchain();
         if (!py) {
+            if (mkdocs) {
+                return std::format("{}: {}: the task \"{}\" uses rule.mkdocs, which runs the python toolchain, but the configuration \"{}\" names no "
+                                   "python toolchain",
+                                   at, name, def.name, cfg.name);
+            }
             if (!pytest) return std::nullopt;  // python jobs run host python3 (DSL-025)
             return std::format("{}: the task \"{}\" uses rule.pytest, which runs the python toolchain, but the configuration \"{}\" names no python "
                                "toolchain",
@@ -5597,9 +5613,14 @@ private:
             return std::format("{}: the task \"{}\" uses rule.pytest, but the packages of the toolchain \"{}\" don't include pytest{}", name, def.name,
                                py->name, env.packages ? std::format(": {} has no entry for pytest", py->packages) : std::string(": it sets no packages"));
         }
+        if (mkdocs && !env.mkdocs) {
+            return std::format("{}: {}: the task \"{}\" uses rule.mkdocs, but the packages of the toolchain \"{}\" don't include mkdocs{}", at, name,
+                               def.name, py->name,
+                               env.packages ? std::format(": {} has no entry for mkdocs", py->packages) : std::string(": it sets no packages"));
+        }
         for (auto& j : te.jobs) {
             const bool pyRun = dsl::RunsPython(j);
-            if (!pyRun && !python::RunsPytest(j.kind)) continue;
+            if (!pyRun && !python::RunsPytest(j.kind) && !docs::IsMkdocs(j.kind)) continue;
             if (pyRun) {
                 // The toolchain's interpreter instead of host python3; with
                 // packages, with the site module, for the environment's
@@ -8726,7 +8747,13 @@ private:
         // The task's body through its rules (DSL-008).
         auto eval = dsl::EvaluateTask(
             def, params, cfg, [this, &ws](const std::string& n) { return waitFor(rules_, ws, n); },
-            [this, &ws](const std::string& n) { return waitFor(hosts_, ws, n); }, ectx, toValue(depArtifacts), name + "/",
+            [this, &ws](const std::string& n) {
+                // doxygen and dot, if the workspace doesn't define them
+                // (DOCS-002 rule 9).
+                auto h = waitFor(hosts_, ws, n);
+                return h ? h : docs::FallbackHost(n);
+            },
+            ectx, toValue(depArtifacts), name + "/",
             [this, &ws](const std::string& n) { return waitFor(presets_, ws, n); }, inspect_,
             // The configuration's presets are the root workspace's, the one
             // whose jolt.workspace holds its config block (DSL-027).

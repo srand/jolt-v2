@@ -2,7 +2,7 @@
 
 A builtin rule declares its params by short names, such as `sources`. Its
 family is the first part of its name: `cxx`, `cmake`, `meson`, `autotools`, `http`,
-`patch`, `tree`, `archive`, `git`, `googletest`, `oci`, `go`, `rust`, `protobuf` or `flatbuffers`. A task sets a param in task scope by its task-scope
+`patch`, `tree`, `archive`, `git`, `googletest`, `oci`, `go`, `rust`, `protobuf`, `flatbuffers`, `pytest`, `mkdocs` or `doxygen`. A task sets a param in task scope by its task-scope
 address `<family>.<name>` (`cxx.sources`), which every rule of the family
 the task uses receives, and in a `use rule.<name> { ... }` block by its
 short name (`sources`), for that rule only. The tables list both. See
@@ -1150,6 +1150,41 @@ also holds each test job's report; the build then fails, and `report`
 isn't published. A failure of another task's job, and an interrupt, stop
 them as any job.
 
+## rule.mkdocs
+
+Build a MkDocs site strictly, with `python -m mkdocs build --strict`, with
+the interpreter and environment of the configuration's python toolchain,
+whose packages include mkdocs, over the job `mkdocs.build`. Guide, with
+the params: [Documentation](../guide/documentation.md#a-mkdocs-site).
+
+| Rule | Artifact | Fields | Transitive |
+| --- | --- | --- | --- |
+| `rule.mkdocs` | `html` | `dir`: `html/`, the site, with `html/index.html` | no |
+
+`rule.mkdocs` also provides `html`, the site's directory, as a result for
+the later use lines of the task. The job reads `config`, every file below
+`docs` and `data`, without network, and runs with `SOURCE_DATE_EPOCH=0`
+and `PYTHONHASHSEED=0`. A configuration that names no python toolchain,
+or one whose packages don't include mkdocs, is an evaluation error naming
+the task and its location.
+
+## rule.doxygen
+
+Generate API documentation with the host program `doxygen`, over the job
+`doxygen`, from a Doxyfile, its overrides and the tags Jolt sets. Guide,
+with the params and the tags: [Documentation](../guide/documentation.md#api-documentation-with-doxygen).
+
+| Rule | Artifact | Fields | Transitive |
+| --- | --- | --- | --- |
+| `rule.doxygen` | `html` | `dir`: `html/`, with `html/index.html` | no |
+| `rule.doxygen` | `xml` (with `xml = true`) | `dir`: `xml/`, with `xml/index.xml` | no |
+
+`rule.doxygen` also provides `html` and, with `xml = true`, `xml`, those
+directories, as results for the later use lines of the task. The job runs
+with `SOURCE_DATE_EPOCH=0`, with the timestamps off, and uses no C/C++
+toolchain. A use block that grants `dot` (`use host.dot`) gets `DOT_PATH`
+and the Doxyfile's `HAVE_DOT`; without it, `HAVE_DOT = NO`.
+
 ## rule.protobuf.cxx, rule.protobuf.go and rule.protobuf.rust
 
 Generate C++, Go or Rust from `.proto` files with one `protobuf.generate` job
@@ -1334,6 +1369,8 @@ artifact.
 | `grpc_cpp_plugin` | `host grpc_cpp_plugin` |
 | `protoc-gen-go` | `host protoc-gen-go` |
 | `protoc-gen-go-grpc` | `host protoc-gen-go-grpc` |
+| `doxygen` | `host doxygen`, unless the workspace defines it, which it may |
+| `dot` | `host dot { dirs = ["../lib"] }`, with its plugins, unless the workspace defines it, which it may |
 
 ## Artifacts any task can export
 
