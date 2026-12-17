@@ -564,6 +564,32 @@ TEST_F(ClientTest, CACHE002_AnInterruptStopsTheWaitingForUploads) {
     EXPECT_NE(why->find("ended"), std::string::npos) << *why;
 }
 
+TEST_F(ClientTest, ENGINE003_AStoppedBuildCancelsAFetchAtOnce) {
+    // A lookup in a cache that doesn't answer takes the whole timeout; once
+    // the build stops (ENGINE-003 rule 14) it ends at once, as a miss, and
+    // the cache isn't taken for unreachable.
+    jolt::testing::SilentServer silent;
+    auto lc = local("local");
+    Printed printed;
+    SharedCacheOptions o = options(*lc, "jolt_x", printed, silent.Url());
+    o.timeout = std::chrono::milliseconds(10000);
+    auto shared = SharedCache::Open(o);
+    auto [ctx, cancel] = gopp::context::WithCancel(gopp::context::Background());
+    gopp::go([cancel] {
+        gopp::time::Sleep(200 * gopp::time::Millisecond);
+        cancel();
+    });
+    auto start = std::chrono::steady_clock::now();
+    EXPECT_FALSE(shared->Fetch(fp(30), "j", ctx));
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(2000));
+    EXPECT_TRUE(printed.lines.empty()) << printed.all();
+    // Not tried once the build has stopped.
+    start = std::chrono::steady_clock::now();
+    EXPECT_FALSE(shared->Fetch(fp(31), "j", ctx));
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(500));
+    shared->Finish();
+}
+
 TEST_F(ClientTest, CACHE002_S11_TheClientTriesTheCacheAgainAfterTheRetryDelay) {
     std::string addr = jolt::testing::FreeAddr();
     server->Config().listen = addr;

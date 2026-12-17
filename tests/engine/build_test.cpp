@@ -59,7 +59,8 @@ TEST(ENGINE003, S02_JobWaitsForItsDependencies) {
 TEST(ENGINE003, S06_FailureStopsSchedulingAndLetsRunningJobsFinish) {
     Build b;
     std::atomic<bool> tool_finished{false};
-    b.Add(job("tool/compile", [&](JobContext&) {
+    b.Add(job("tool/compile", [&](JobContext& ctx) {
+        EXPECT_TRUE(ctx.Commit());  // its command runs
         sleepMs(100);
         tool_finished = true;
         return JobError{};
@@ -290,6 +291,7 @@ TEST(ENGINE003, S10_AnInterruptLetsTheRunningJobFinishAndCancelsTheRest) {
     Build b(Options{.keep_going = true, .on_stop = [&] { ++stops; }, .on_finish = {}});
     std::atomic<bool> running{false}, release{false};
     JobId compile = b.Add(job("lib/compile-a", [&](JobContext& ctx) {
+        EXPECT_TRUE(ctx.Commit());  // its command runs
         running = true;
         while (!release.load()) sleepMs(1);
         // Added after the interrupt: cancelled, never run.
@@ -323,8 +325,8 @@ TEST(ENGINE003, S10_AnInterruptLetsTheRunningJobFinishAndCancelsTheRest) {
 TEST(ENGINE003, AJobThatRunsAfterAStopEndsCancelledAfterAnInterrupt) {
     // Such a job, as a parse, still runs once the build is interrupted, so
     // that what waits for it ends, but it ends as cancelled whatever it
-    // returns; one that was running when the interrupt came ends as it
-    // returns.
+    // returns; one that was running when the interrupt came ends as
+    // cancelled at once (rule 14).
     Build b;
     EXPECT_FALSE(b.Stopped());
     std::atomic<bool> started{false}, release{false}, lateRan{false};
@@ -343,7 +345,7 @@ TEST(ENGINE003, AJobThatRunsAfterAStopEndsCancelledAfterAnInterrupt) {
         release = true;
     });
     Report r = b.Run();
-    EXPECT_EQ(stateOf(b, "running"), State::succeeded);
+    EXPECT_EQ(stateOf(b, "running"), State::cancelled);
     EXPECT_EQ(stateOf(b, "late"), State::cancelled);
     EXPECT_TRUE(lateRan);
     EXPECT_EQ(r.failed_jobs, 0u);
@@ -358,4 +360,85 @@ TEST(ENGINE003, AnInterruptAfterAFailureDoesntCallOnStopAgain) {
     EXPECT_TRUE(b.Interrupt());
     EXPECT_EQ(stops, 1);
     EXPECT_EQ(r.failed_jobs, 1u);
+}
+
+// ---- what may finish at a stop (ENGINE-003 rule 14)
+
+TEST(ENGINE003, AStopCancelsARunningJobThatHasntCommittedAtOnce) {
+    // A lookup runs while lib's command fails: it ends as cancelled at
+    // once, its OnStop called and on_finish told, before its fiber returns;
+    // what it returns then is ignored, and it can't commit any more.
+    std::atomic<int> finished{0};
+    std::atomic<bool> stopped{false}, release{false}, committed{true};
+    std::atomic<bool> cancelledBeforeReturn{false}, returned{false};
+    Build b(Options{.keep_going = false, .on_stop = {}, .on_finish = [&](const JobInfo& j, auto) {
+                        if (j.name == "tool/lookup") {
+                            ++finished;
+                            cancelledBeforeReturn = j.state == State::cancelled && !returned.load();
+                        }
+                    }});
+    std::atomic<bool> lookupRuns{false};
+    b.Add(job("tool/lookup", [&](JobContext& ctx) {
+        ctx.OnStop([&] {
+            stopped = true;
+            release = true;
+        });
+        lookupRuns = true;
+        while (!release.load()) sleepMs(1);
+        sleepMs(20);
+        committed = ctx.Commit();
+        returned = true;
+        return JobError{};
+    }));
+    b.Add(job("lib/compile-a", [&](JobContext& ctx) {
+        EXPECT_TRUE(ctx.Commit());
+        while (!lookupRuns.load()) sleepMs(1);
+        return JobError{"a.cpp:3: expected ';'"};
+    }));
+    Report r = b.Run();
+    EXPECT_TRUE(stopped);
+    EXPECT_FALSE(committed);
+    EXPECT_EQ(finished.load(), 1);
+    EXPECT_TRUE(cancelledBeforeReturn);
+    EXPECT_EQ(stateOf(b, "tool/lookup"), State::cancelled);
+    EXPECT_EQ(stateOf(b, "lib/compile-a"), State::failed);
+    EXPECT_EQ(r.cancelled_jobs, 1u);
+}
+
+TEST(ENGINE003, OnStopIsCalledAtOnceForAJobAlreadyCancelled) {
+    Build b;
+    std::atomic<bool> interrupted{false}, called{false};
+    b.Add(job("stage", [&](JobContext& ctx) {
+        while (!interrupted.load()) sleepMs(1);
+        ctx.OnStop([&] { called = true; });
+        EXPECT_TRUE(called) << "already cancelled";
+        return JobError{};
+    }));
+    gopp::go([&] {
+        sleepMs(20);
+        b.Interrupt();
+        interrupted = true;
+    });
+    b.Run();
+    EXPECT_TRUE(called);
+    EXPECT_EQ(stateOf(b, "stage"), State::cancelled);
+}
+
+TEST(ENGINE003, AfterAFailureAJobThatRunsAfterAStopKeepsRunning) {
+    // DSL-001: the parses running when another job fails still report
+    // their syntax errors.
+    Build b;
+    std::atomic<bool> parsing{false};
+    b.Add(JobSpec{"parse", "b/jolt.build", {}, [&](JobContext&) -> JobError {
+        parsing = true;
+        sleepMs(50);
+        return JobError{"b/jolt.build:1:1: a syntax error"};
+    }, /*runs_after_stop=*/true});
+    b.Add(job("fails", [&](JobContext&) {
+        while (!parsing.load()) sleepMs(1);
+        return JobError{"boom"};
+    }));
+    Report r = b.Run();
+    EXPECT_EQ(stateOf(b, "b/jolt.build"), State::failed);
+    EXPECT_EQ(r.failed_jobs, 2u);
 }

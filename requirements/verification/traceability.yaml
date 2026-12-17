@@ -229,9 +229,31 @@ requirements:
   # progress (download::RoundTrip closes its body) and stops retries, and
   # git through ident::Output's ctx, which kills its process group; the job
   # prints "cancelled <job> (<time>)" and stores nothing (CACHE-INV-002).
-  # The second interrupt also cancels the lookups still computing
-  # fingerprints (Session::cancelling_, checked before each fingerprint);
-  # the first lets them finish, as running jobs. A lookup computes each
+  # Rule 14 (S15-S18, rules 8 and 10 as reworded): at a stop, a failure
+  # without --keep-going or the first interrupt, a running job ends as
+  # cancelled at once unless it has committed (JobContext::Commit): a local
+  # job commits when its command starts or its built-in work begins
+  # (RunRequest::started), a --remote job when it is submitted (the
+  # scheduler then decides, StopBuild), a fetch job once it has placed its
+  # files. Build::stopLocked cancels the others, calls their OnStop and
+  # on_finish; what their fibers return later is ignored. The session's
+  # stop context (Session::stopCtx_, stopping_) is done at the stop: lookups
+  # stop computing fingerprints (checked before each one, and between the
+  # files a lookup_only run hashes, RunRequest::abandon), the shared
+  # cache's lookups and downloads stop at once (SharedCache::Fetch's ctx,
+  # through cache::Client's calls), with "cancelled download <job>
+  # (<time>)" and nothing kept; a local job not yet started has its
+  # sandbox::Cancel stopped (OnStop) and is cancelled before its command
+  # starts; a fetch job removes what it placed; toolchain discovery kills
+  # its drivers (Executor::SetStop, ident::DiscoverGnuToolchain's ctx), is
+  # reported as cancelled and isn't kept. Uploads of succeeded jobs finish
+  # (S17). After a failure, jobs that run after a stop (discover, parse,
+  # component) keep running, so that every syntax error is reported
+  # (DSL-001 rule 8); an interrupt cancels them. Not stopped part of the way
+  # (they end as cancelled in the build but finish their current step):
+  # index, image.unpack, go and rust toolchain discovery, a single file's
+  # hash, and the describe and push of a --remote job before it is
+  # submitted. A lookup computes each
   # fingerprint, or finds it waiting for a creating job or a compile
   # (IDENT-002), once (Session::waitsFor_), so that the lookups above a
   # creating job that never ran end promptly when the build stops.
@@ -259,6 +281,14 @@ requirements:
       - src/oci/oci.cpp
       - src/ident/run.hpp
       - src/ident/run.cpp
+      - src/engine/client_work.hpp
+      - src/engine/client_work.cpp
+      - src/engine/execute.hpp
+      - src/cache/remote.hpp
+      - src/cache/client.hpp
+      - src/cache/client.cpp
+      - src/ident/fingerprint.hpp
+      - src/ident/fingerprint.cpp
     evidence:
       - kind: unit
         ref: tests/engine/build_test.cpp#ENGINE003
@@ -266,6 +296,16 @@ requirements:
         ref: tests/acceptance/interrupt_test.cpp#InterruptTest
       - kind: acceptance
         ref: tests/acceptance/download_test.cpp#DownloadTest.ENGINE003_S14_ASecondInterruptStopsADownloadInProgress
+      - kind: acceptance
+        ref: tests/acceptance/download_test.cpp#DownloadTest.ENGINE003_S18_AFirstInterruptLetsADownloadFinish
+      - kind: acceptance
+        ref: tests/acceptance/shared_cache_test.cpp#SharedCacheStopTest.ENGINE003_S15_AnInterruptCancelsARunningLookupAtOnce
+      - kind: acceptance
+        ref: tests/acceptance/shared_cache_test.cpp#SharedCacheStopTest.ENGINE003_S16_AFailureCancelsADownloadFromTheSharedCache
+      - kind: acceptance
+        ref: tests/acceptance/shared_cache_test.cpp#SharedCacheStopTest.ENGINE003_S17_AFirstInterruptLetsASucceededJobsUploadFinish
+      - kind: unit
+        ref: tests/cache/client_test.cpp#ClientTest.ENGINE003_AStoppedBuildCancelsAFetchAtOnce
       - kind: acceptance
         ref: tests/acceptance/git_test.cpp#GitTest.ENGINE003_ASecondInterruptStopsAFetchInProgress
       - kind: unit
@@ -1363,6 +1403,11 @@ requirements:
       # once the build has stopped (S32).
       - kind: acceptance
         ref: tests/acceptance/interrupt_test.cpp#InterruptTest.ENGINE006_S32_TheFirstInterruptSaysWhatTheBuildWaitsFor
+      # Rule 27 as amended: <n> and, from then on, the status line's running
+      # count only the jobs ENGINE-003 rule 14 lets finish, not the
+      # client's own work (Session::status once interrupted).
+      - kind: acceptance
+        ref: tests/acceptance/interrupt_test.cpp#InterruptTest.ENGINE006_TheFirstInterruptCountsOnlyTheJobsThatMayFinish
       - kind: acceptance
         ref: tests/acceptance/interrupt_test.cpp#InterruptTest.ENGINE006_TheFirstInterruptNamesOneRunningJobInTheSingular
       - kind: unit

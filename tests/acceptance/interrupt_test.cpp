@@ -458,18 +458,28 @@ TEST_F(InterruptTest, ENGINE003_S11_ASecondInterruptCancelsARunningLookup) {
     for (const auto& j : r.jobs) EXPECT_NE(j.kind, "job") << j.name << " was added";
 }
 
-TEST_F(InterruptTest, ENGINE003_S10_TheFirstInterruptLetsARunningLookupFinish) {
-    // The lookup finishes (rule 10); the job it adds on its miss is added
-    // as cancelled and never runs (rule 8).
+namespace {
+
+// A rule of n jobs, each reading the one before: the lookup of the last
+// computes the fingerprints of all n.
+std::string chainRules(int n) {
     std::string rules = "rule chain {\n  use host.jolttest\n";
-    for (int k = 1; k <= 8; ++k) {
+    for (int k = 1; k <= n; ++k) {
         std::string in = k == 1 ? "[]" : std::format("outputs(\".c{:02}\")", k - 1);
         rules += std::format("  job {{\n    inputs  = {}\n    outputs = [\"x.c{:02}\"]\n    run     = [\"${{host.jolttest}}\", \"__jolt-test\", \"write\", "
                              "\"${{out}}/x.c{:02}\", \"x\"]\n  }}\n",
                              in, k, k);
     }
-    rules += "  export out { files = outputs(\".c08\") }\n}\n";
-    write("build/rules/chain.rules", rules);
+    return rules + std::format("  export out {{ files = outputs(\".c{:02}\") }}\n}}\n", n);
+}
+
+}  // namespace
+
+TEST_F(InterruptTest, ENGINE003_S15_TheFirstInterruptCancelsARunningLookup) {
+    // A lookup of 8 jobs, each read by the next, whose fingerprints take
+    // 100 ms each to compute: the first interrupt cancels it at once, as
+    // the client's own work (rule 14), and no job is added for it.
+    write("build/rules/chain.rules", chainRules(8));
     write("chain/jolt.build", "task chain {\n  use rule.chain\n}\n");
     auto interrupts = gopp::make_chan<int>(16);
     auto calls = std::make_shared<std::atomic<int>>(0);
@@ -482,12 +492,101 @@ TEST_F(InterruptTest, ENGINE003_S10_TheFirstInterruptLetsARunningLookupFinish) {
     };
     auto r = run({"chain"});
     EXPECT_EQ(r.exit_code, 130) << errors(r) << out();
-    EXPECT_EQ(calls->load(), 8);
-    EXPECT_EQ(stateOf(r, "lookup", "chain@linux-amd64-gcc job x.c08"), State::succeeded) << out();
-    EXPECT_NE(stateOf(r, "job", "chain@linux-amd64-gcc job x.c08"), State::succeeded) << out();
-    for (const auto& j : r.jobs) {
-        if (j.kind == "job") {
-            EXPECT_EQ(j.state, State::cancelled) << j.name;
-        }
-    }
+    EXPECT_LE(calls->load(), 4);
+    EXPECT_EQ(stateOf(r, "lookup", "chain@linux-amd64-gcc job x.c08"), State::cancelled) << out();
+    EXPECT_TRUE(r.errors.empty()) << errors(r) << "a cancelled job isn't listed (rule 12)";
+    for (const auto& j : r.jobs) EXPECT_NE(j.kind, "job") << j.name << " was added";
+    // Nothing runs that the build waits for (ENGINE-006 rule 27).
+    EXPECT_NE(out().find("interrupted\n"), std::string::npos) << out();
+}
+
+TEST_F(InterruptTest, ENGINE003_AFailureCancelsARunningLookup) {
+    // prog's job fails while the lookup of chain computes the fingerprints
+    // of 60 jobs, 100 ms each: the build stops (rule 8), and the lookup
+    // ends as cancelled at once instead of computing the rest (rule 14).
+    write("build/rules/failing.rules", R"(rule failing {
+  use host.jolttest
+  job {
+    outputs = ["x.prog"]
+    run     = ["${host.jolttest}", "__jolt-test", "exit", "-", "no program", "1"]
+  }
+  export bin { program = outputs(".prog") }
+}
+)");
+    write("prog/jolt.build", "task prog {\n  use rule.failing\n}\n");
+    write("build/rules/chain.rules", chainRules(60));
+    write("chain/jolt.build", "task chain {\n  use rule.chain\n}\n");
+    auto calls = std::make_shared<std::atomic<int>>(0);
+    tweak = [&](SessionOptions& o) {
+        o.before_lookup = [calls](const std::string& name) {
+            if (!name.starts_with("chain@")) return;
+            ++*calls;
+            gopp::time::Sleep(std::chrono::milliseconds(100));
+        };
+    };
+    auto start = std::chrono::steady_clock::now();
+    auto r = run({"prog", "chain"});
+    auto took = std::chrono::steady_clock::now() - start;
+    EXPECT_EQ(r.exit_code, 1) << errors(r) << out();
+    EXPECT_EQ(stateOf(r, "job", "prog@linux-amd64-gcc job x.prog"), State::failed) << out();
+    EXPECT_EQ(stateOf(r, "lookup", "chain@linux-amd64-gcc job x.c60"), State::cancelled) << out();
+    EXPECT_LT(calls->load(), 60);
+    EXPECT_LT(took, std::chrono::seconds(5)) << std::chrono::duration<double>(took).count() << " s";
+}
+
+// ---- the client's own work when the build stops (ENGINE-003 rule 14,
+// ENGINE-006 rule 27)
+
+TEST_F(InterruptTest, ENGINE006_TheFirstInterruptCountsOnlyTheJobsThatMayFinish) {
+    // lib's command runs while tool's lookup discovers the toolchain of the
+    // configuration slow, whose driver now takes 30 s to answer: the
+    // interrupt waits for lib's job only (rule 27), and the discovery is
+    // cancelled, its driver stopped (ENGINE-003 rule 14).
+    slow("lib", "3");
+    write("tool/jolt.build", "task tool {\n  use rule.slow { seconds = \"0\" }\n}\n");
+    const std::string marker = Join(Dir(ws), "slow-now");
+    const std::string driver = Join(Dir(ws), "slow-g++");
+    WriteFile(driver, "#!/bin/sh\nif [ -e '" + marker + "' ]; then sleep 30; fi\nexec g++ \"$@\"\n", 0755);
+    write("jolt.workspace", R"(workspace {
+  default_config = linux-amd64-gcc
+  rules          = "build/rules"
+}
+config linux-amd64-gcc {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+}
+config slow {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "slowtc"
+}
+)");
+    write("build/rules/slowtc.rules", "toolchain slowtc : gcc {\n  cxx = \"" + driver + "\"\n}\n");
+    auto libRunning = std::make_shared<std::atomic<bool>>(false);
+    auto sent = std::make_shared<std::atomic<bool>>(false);
+    tweak = [&](SessionOptions& o) {
+        // tool's lookup, once lib's command runs, finds the driver slow.
+        o.before_lookup = [libRunning, marker](const std::string& name) {
+            if (!name.starts_with("tool@slow ")) return;
+            for (int k = 0; k < 200 && !*libRunning; ++k) gopp::time::Sleep(std::chrono::milliseconds(50));
+            WriteFile(marker, "");
+        };
+    };
+    auto start = std::chrono::steady_clock::now();
+    auto r = run({"lib", "tool@slow"}, [libRunning, sent](const BuildStatus& s) {
+        if (s.longest == libJob) *libRunning = true;
+        // lib's command and the discovery.
+        if (*sent || !*libRunning || s.running != 2) return 0;
+        *sent = true;
+        return 1;
+    });
+    auto took = std::chrono::steady_clock::now() - start;
+    EXPECT_TRUE(*sent) << out();
+    EXPECT_EQ(r.exit_code, 130) << errors(r) << out();
+    EXPECT_NE(out().find("interrupted: waiting for 1 running job; interrupt again to cancel them\n"), std::string::npos) << out();
+    EXPECT_EQ(stateOf(r, "job", libJob), State::succeeded) << out();
+    EXPECT_NE(out().find("cancelled toolchain.discover slow ("), std::string::npos) << out();
+    EXPECT_NE(stateOf(r, "lookup", "tool@slow job out"), State::succeeded) << out();
+    EXPECT_LT(took, std::chrono::seconds(20)) << std::chrono::duration<double>(took).count() << " s";
 }

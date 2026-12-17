@@ -52,6 +52,9 @@ public:
     // the build is reported with the build's errors instead (ENGINE-003),
     // and isn't given here.
     void Fail(std::string error = {});
+    // It was cancelled when the build stopped (ENGINE-003 rule 14): its
+    // line says cancelled and is printed at the default level.
+    void Cancel();
     // It waits for something that isn't its work, such as a job being
     // staged for its CPUs (ENGINE-005): that time isn't its time, and the
     // status line doesn't name it meanwhile.
@@ -92,6 +95,7 @@ public:
         std::size_t running = 0;
         std::size_t succeeded = 0;
         std::size_t failed = 0;
+        std::size_t cancelled = 0;
         std::string longest;
         double longest_seconds = 0;
     };
@@ -111,6 +115,7 @@ private:
         std::optional<std::chrono::steady_clock::time_point> since;  // running since, unless paused
         bool did = false;
         bool failed = false;
+        bool cancelled = false;
         std::string error;
     };
     void end(std::uint64_t id);
@@ -122,6 +127,7 @@ private:
     std::uint64_t next_ = 0;
     std::size_t succeeded_ = 0;
     std::size_t failed_ = 0;
+    std::size_t cancelled_ = 0;
 };
 
 }  // namespace jolt::engine

@@ -27,6 +27,27 @@ void JobContext::Cancel() {
     build_.jobs_.at(self_)->cancel = true;
 }
 
+bool JobContext::Commit() {
+    std::lock_guard lock(build_.mu_);
+    Build::Job& job = *build_.jobs_.at(self_);
+    if (IsFinal(job.info.state)) return false;
+    job.committed = true;
+    job.on_stop = nullptr;
+    return true;
+}
+
+void JobContext::OnStop(std::function<void()> stop) {
+    {
+        std::lock_guard lock(build_.mu_);
+        Build::Job& job = *build_.jobs_.at(self_);
+        if (!IsFinal(job.info.state)) {
+            job.on_stop = std::move(stop);
+            return;
+        }
+    }
+    if (stop) stop();
+}
+
 void Build::handOver(JobId from, JobId to) {
     std::lock_guard lock(mu_);
     jobs_.at(from)->handover = to;
@@ -112,14 +133,52 @@ void Build::stopLocked() {
     stopped_ = true;
     for (auto& job : jobs_) {
         State s = job->info.state;
-        if (job->spec.runs_after_stop) continue;
-        if (s == State::pending || s == State::ready || s == State::staging) job->info.state = State::cancelled;
+        // After a failure, a job that runs after a stop keeps running
+        // (DSL-001); an interrupt cancels it too.
+        if (job->spec.runs_after_stop && !interrupted_) continue;
+        if (s == State::pending || s == State::ready || s == State::staging) {
+            if (!job->spec.runs_after_stop) job->info.state = State::cancelled;
+        } else if (s == State::running && !job->committed && !job->interrupted) {
+            // Only a running command, Jolt's own transfers and uploads
+            // finish (ENGINE-003 rule 14): any other running job ends now.
+            job->info.state = State::cancelled;
+            job->info.finished = ++seq_;
+            for (JobId d : job->dependents) cancelLocked(d);
+            stoppedRunning_.push_back(job->info.id);
+        }
+    }
+}
+
+void Build::stopped() {
+    std::vector<std::pair<JobInfo, std::function<void()>>> ended;
+    {
+        std::lock_guard lock(mu_);
+        for (JobId id : stoppedRunning_) {
+            Job& job = *jobs_[id];
+            ended.emplace_back(job.info, std::move(job.on_stop));
+            job.on_stop = nullptr;
+        }
+        stoppedRunning_.clear();
+    }
+    for (auto& [info, stop] : ended) {
+        if (stop) stop();
+        if (opts_.on_finish) opts_.on_finish(info, std::chrono::steady_clock::now() - info.start_time);
     }
 }
 
 void Build::finish(JobId id, JobError err) {
-    bool stopping = finishLocked(id, std::move(err));
-    if (opts_.on_finish) {
+    bool ended;  // already, when the build stopped (stopLocked)
+    {
+        std::lock_guard lock(mu_);
+        ended = IsFinal(jobs_[id]->info.state);
+    }
+    bool stopping = !ended && finishLocked(id, std::move(err));
+    if (ended) {
+        std::lock_guard lock(mu_);
+        jobs_[id]->on_stop = nullptr;
+        startReadyLocked();
+    }
+    if (opts_.on_finish && !ended) {
         JobInfo info;
         {
             std::lock_guard lock(mu_);
@@ -127,6 +186,7 @@ void Build::finish(JobId id, JobError err) {
         }
         opts_.on_finish(info, std::chrono::steady_clock::now() - info.start_time);
     }
+    if (stopping) stopped();
     if (stopping && opts_.on_stop) opts_.on_stop();
     // Only now may Run return: the build's owner goes away then, and its
     // callbacks have run.
@@ -190,6 +250,7 @@ bool Build::Interrupt() {
         stopLocked();
         changed_.Broadcast();
     }
+    stopped();
     if (stopping && opts_.on_stop) opts_.on_stop();
     return true;
 }

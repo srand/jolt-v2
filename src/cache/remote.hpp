@@ -18,6 +18,7 @@
 #include "cache/local.hpp"
 
 #include <gopp/chan.hpp>
+#include <gopp/context.hpp>
 #include <gopp/sync.hpp>
 
 #include <atomic>
@@ -48,8 +49,9 @@ struct SharedCacheOptions {
     // the client reports as its own work (ENGINE-006 rule 23): its kind,
     // "download" or "upload", and the job whose artifact it is. The returned
     // function ends it once, with whether it moved the artifact and, if it
-    // failed, its error. Nothing is reported if unset.
-    std::function<std::function<void(bool moved, const std::string* error)>(std::string kind, std::string job)> work;
+    // failed, its error, or that it was cancelled, as a download when the
+    // build stops (ENGINE-003 rule 14). Nothing is reported if unset.
+    std::function<std::function<void(bool moved, const std::string* error, bool cancelled)>(std::string kind, std::string job)> work;
     // CACHE-002's timeout and retry delay, and domain/README.md's renewal
     // interval of holds; shorter in tests.
     std::chrono::milliseconds timeout{10000};
@@ -74,7 +76,11 @@ public:
     // download fails; a download that fails for another reason than
     // unreachability is logged through debug. job names the download
     // (SharedCacheOptions::work).
-    bool Fetch(const Digest& fingerprint, const std::string& job);
+    //
+    // When ctx is done, as when the build stops (ENGINE-003 rule 14), the
+    // lookup or download ends at once as a miss, its download reported as
+    // cancelled, and nothing of the artifact is kept.
+    bool Fetch(const Digest& fingerprint, const std::string& job, gopp::ptr<gopp::context::Context> ctx = nullptr);
 
     // With --remote (DIST-001): looks up the artifact under the build id,
     // which holds it in the shared cache until the build ends, and
@@ -148,12 +154,13 @@ private:
     void warn(const std::string& text);
     std::string scratch();
     // Starts reporting a download or upload; the result ends it, if not empty.
-    std::function<void(bool, const std::string*)> work(std::string kind, const std::string& job) {
+    std::function<void(bool, const std::string*, bool)> work(std::string kind, const std::string& job) {
         return options_.work ? options_.work(std::move(kind), job) : nullptr;
     }
     // Downloads a hit's artifact into the local cache, reported as download
     // <job>: its manifest's root, or nothing if that failed.
-    std::optional<Digest> download(const Digest& fingerprint, const std::string& job, const char* hit);
+    std::optional<Digest> download(const Digest& fingerprint, const std::string& job, const char* hit,
+                                   gopp::ptr<gopp::context::Context> ctx = nullptr);
 
     SharedCacheOptions options_;
     BuildId build_{};

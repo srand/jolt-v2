@@ -6,6 +6,7 @@
 #include "dsl/value.hpp"
 #include "ident/index.hpp"
 
+#include <gopp/context.hpp>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -74,8 +75,10 @@ using EnvOverlay = std::vector<std::pair<std::string, std::string>>;
 // build's Nix environment (CXX-005, DIST-005). The C driver is cc_driver,
 // if given, as a toolchain definition names it (DSL-023), and otherwise
 // the one beside the C++ driver.
+// When ctx is done, the drivers running are killed and discovery fails.
 std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string& kind, const std::string& cxx_driver,
-                                                              const EnvOverlay* env = nullptr, const std::string& cc_driver = {});
+                                                              const EnvOverlay* env = nullptr, const std::string& cc_driver = {},
+                                                              gopp::ptr<gopp::context::Context> ctx = nullptr);
 
 // ---- What toolchain discovery finds, kept per machine (IDENT-001, CXX-005)
 
@@ -155,7 +158,8 @@ std::variant<ToolchainSpec, std::string> CachedToolchainSpec(const std::string& 
 // rather than a kept discovery being used (ENGINE-006 rule 23).
 std::variant<ToolchainSpec, std::string> CachedDiscoverGnuToolchain(const std::string& kind, const std::string& cxx_driver,
                                                                     const EnvOverlay* env, const std::string& cc_driver,
-                                                                    const std::string& dir, bool probe = false, bool* discovered = nullptr);
+                                                                    const std::string& dir, bool probe = false, bool* discovered = nullptr,
+                                                                    gopp::ptr<gopp::context::Context> ctx = nullptr);
 
 // One argument of a command: text, a placeholder (stays symbolic), a
 // workspace path, or a file another job generates.

@@ -24,6 +24,7 @@
 #include "pkgconfig/pkgconfig.hpp"
 #include "sandbox/sandbox.hpp"
 
+#include <gopp/context.hpp>
 #include <gopp/sync.hpp>
 
 #include <functional>
@@ -168,7 +169,9 @@ struct RunRequest {
     // Whether the job is cancelled before it is staged: asked once it has
     // its CPUs, which it waits for while ready (ENGINE-005 rule 21). On the
     // client, whether the build stopped scheduling meanwhile, after a
-    // failure or an interrupt (ENGINE-003). Never if unset.
+    // failure or an interrupt (ENGINE-003). Never if unset. For a lookup
+    // (lookup_only), asked between the files whose contents it hashes: it
+    // is then cancelled (ENGINE-003 rule 14).
     std::function<bool()> abandon;
     // The system libraries described by a pkg-config module that its task
     // instance sees, by name, with their modules, in dependency order
@@ -324,6 +327,10 @@ public:
     // The external jobserver its jobs take slots from, and pass to make and
     // other jobserver clients inside them (ENGINE-005); none if unset.
     void SetJobserver(std::unique_ptr<Jobserver> js) { jobserver_ = std::move(js); }
+    // Done when the build stops (ENGINE-003 rule 14): the client's own
+    // work for jobs, such as toolchain discovery, stops at once, its
+    // programs killed, and is reported as cancelled. Never if unset.
+    void SetStop(gopp::ptr<gopp::context::Context> ctx) { stop_ = std::move(ctx); }
     // How http, oci.pull and oci.push jobs send their requests
     // (DOWNLOAD-001, DOCKER-002, DOCKER-003); tests give a transport that
     // trusts their server.
@@ -569,6 +576,8 @@ private:
     bool save_index_ = true;
     download::Options http_;
     bool probe_toolchains_ = false;  // IDENT-003
+    gopp::ptr<gopp::context::Context> stop_;  // SetStop
+    bool stopped() const { return stop_ && stop_->Err(); }
     git::Options git_;
     std::shared_ptr<const Machine> machine_;  // SANDBOX-005, SANDBOX-006, SANDBOX-007
     SharedIncludeRecords shared_;

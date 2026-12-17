@@ -171,12 +171,23 @@ use is a single warning; the build goes on without it and tries it again
 after 30 s. See [The shared cache](../shared-cache.md).
 
 Interrupting with Ctrl-C (SIGINT) or SIGTERM stops scheduling, as a failure
-does, also with `--keep-going`: jobs whose commands are running finish and
-publish their artifacts, and every other job is cancelled, including one
-that waits for its CPUs. The first Ctrl-C prints, above the status line
-and into `jolt.log`, what the build waits for:
-`interrupted: waiting for 3 running jobs; interrupt again to cancel them`
-(`1 running job` for one, `interrupted` alone when none is running). The
+does, also with `--keep-going`. When the build stops, after a failure or
+the first Ctrl-C, only three kinds of work finish: jobs whose commands are
+running, which publish their artifacts; the downloads and transfers Jolt
+performs itself for a job (`rule.http.get`, `rule.git`, Go modules and
+crates, `rule.oci.pull` and `rule.oci.push`); and the uploads to the shared
+cache of jobs that succeeded. Every other job is cancelled at once, even
+while it runs: lookups (with their lookups and downloads in the shared
+cache, which print `cancelled download <job> (<time>)`), jobs waiting for
+their CPUs or being staged, toolchain discovery (whose drivers are
+stopped, `cancelled toolchain.discover <configuration> (<time>)`), and the
+placing of artifacts in `.jolt/out`. None of them publishes or places
+anything. The first Ctrl-C prints, above the status line and into
+`jolt.log`, what the build waits for:
+`interrupted: waiting for 3 running jobs; interrupt again to cancel them`,
+counting only the jobs that may finish (`1 running job` for one,
+`interrupted` alone when none is); from then on the status line counts
+only those as running. The
 jobs' processes don't get the Ctrl-C: they run in a process group of their
 own, as does the `git` of a `rule.git` checkout. A second Ctrl-C cancels
 the running jobs too: their sandboxes are killed, and the work Jolt does

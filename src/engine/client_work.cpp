@@ -29,6 +29,12 @@ void Work::Fail(std::string error) {
     }
 }
 
+void Work::Cancel() {
+    if (!owner_) return;
+    std::lock_guard lock(owner_->mu_);
+    if (auto it = owner_->running_.find(id_); it != owner_->running_.end()) it->second.cancelled = true;
+}
+
 void Work::Pause() {
     if (!owner_) return;
     std::lock_guard lock(owner_->mu_);
@@ -73,7 +79,15 @@ void ClientWork::end(std::uint64_t id) {
         r = std::move(it->second);
         running_.erase(it);
         if (r.since) r.took += std::chrono::steady_clock::now() - *r.since;
-        if (CountsAsJob(r.kind)) ++(r.failed ? failed_ : succeeded_);
+        if (CountsAsJob(r.kind)) ++(r.cancelled ? cancelled_ : r.failed ? failed_ : succeeded_);
+    }
+    if (r.cancelled) {
+        // Its error, if any, is only how it was stopped. A stage that
+        // didn't take a while, as one cancelled while its job waited for
+        // its CPUs, only at the verbose level, as its line would be.
+        const int level = r.kind == "stage" && r.took < stage_after_ ? 1 : 0;
+        if (print_) print_(r.kind, level, std::format("cancelled {} {} ({})\n", r.kind, r.name, JobTime(r.took)));
+        return;
     }
     // A stage is work worth a line at the default level once it takes a
     // while; the others when they did more than check what they kept.
@@ -90,6 +104,7 @@ ClientWork::Counts ClientWork::Count() const {
     std::lock_guard lock(mu_);
     c.succeeded = succeeded_;
     c.failed = failed_;
+    c.cancelled = cancelled_;
     for (const auto& [id, r] : running_) {
         if (CountsAsJob(r.kind)) ++c.running;
         if (!r.since) continue;  // paused: not running now

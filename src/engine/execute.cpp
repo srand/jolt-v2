@@ -478,6 +478,8 @@ std::variant<Executor::Toolchain, std::string> Executor::toolchain(const dsl::Co
         if (auto it = known.find(key); it != known.end()) return it->second;
     }
     auto result = discoverToolchain(c);
+    // A discovery the build's stop cancelled isn't kept (ENGINE-003 rule 14).
+    if (stopped()) return result;
     std::lock_guard lock(mu_);
     return known.emplace(key, std::move(result)).first->second;
 }
@@ -671,9 +673,9 @@ std::variant<Executor::Toolchain, std::string> Executor::discoverToolchain(const
             if (nix_ && nixVariables_) {
                 auto exe = findProgram(drivers[k]);
                 if (!exe) found = std::format("{}: the compiler isn't found", drivers[k]);
-                else found = ident::CachedDiscoverGnuToolchain(kind, absoluteNormal(*exe), &nix_->variables, cc, cache_.Dir(), probe_toolchains_, &ran);
+                else found = ident::CachedDiscoverGnuToolchain(kind, absoluteNormal(*exe), &nix_->variables, cc, cache_.Dir(), probe_toolchains_, &ran, stop_);
             } else {
-                found = ident::CachedDiscoverGnuToolchain(kind, drivers[k], nullptr, cc, cache_.Dir(), probe_toolchains_, &ran);
+                found = ident::CachedDiscoverGnuToolchain(kind, drivers[k], nullptr, cc, cache_.Dir(), probe_toolchains_, &ran, stop_);
             }
             if (auto* s = std::get_if<ident::ToolchainSpec>(&found); s && !dsl::ToolchainVersionMatches(named->version, s->version)) {
                 if (!other) other = std::format("{} is version {}", s->cxx, s->version);
@@ -721,8 +723,10 @@ std::variant<Executor::Toolchain, std::string> Executor::discoverToolchain(const
     }
     if (discovering) {
         if (ran) discovering->Did();
-        // Its error is the job's or the build's (ENGINE-003).
-        if (std::holds_alternative<std::string>(result)) discovering->Fail();
+        // Stopped with the build (ENGINE-003 rule 14); otherwise its error
+        // is the job's or the build's (ENGINE-003).
+        if (stopped()) discovering->Cancel();
+        else if (std::holds_alternative<std::string>(result)) discovering->Fail();
     }
     return result;
 }
@@ -3941,7 +3945,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         std::shared_ptr<Work>& w;
         const RunResult& res;
         ~StageEnd() {
-            if (w && res.error) w->Fail();
+            if (w && res.cancelled) w->Cancel();  // ENGINE-003 rule 14
+            else if (w && res.error) w->Fail();
         }
     } stageEnd{staging, res};
     // The jobs of rule.cmake's and rule.meson's native modes (CMAKE-002,
@@ -4205,6 +4210,13 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             for (const auto& f : art->files) configuredFiles->emplace(f.path, f);
         }
     }
+    // A lookup's hashing of its inputs stops between files once abandon
+    // says so, as when the build stops (ENGINE-003 rule 14): cancelled.
+    auto lookupAbandoned = [&] {
+        if (!req.lookup_only || !req.abandon || !req.abandon()) return false;
+        res.cancelled = true;
+        return true;
+    };
     struct Candidate {
         std::string key;       // its path in include records
         ident::Digest hash{};  // its content now
@@ -4227,6 +4239,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         candidateValues = values;
         candidateKeys = candidateList(values, root, storage);
         for (std::uint32_t k : candidateKeys->checked) {
+            if (lookupAbandoned()) return false;
             const dsl::Value& in = values[k];
             if (in.producer.empty()) {
                 if (!index_.Hash(slash(root, in.text))) {
@@ -4270,6 +4283,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         return true;
     };
     for (std::size_t k = 0; k < job.inputs.size(); ++k) {
+        if (lookupAbandoned()) return res;
         const auto& in = job.inputs[k];
         if (edge && configured && in.producer == configured->producer) {
             const cache::FileEntry* f = nullptr;
@@ -5881,6 +5895,12 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // Its staging time: before it asked for its CPUs, and since it got
     // them (ENGINE-006).
     const auto stagedFor = stagedBefore + (std::chrono::steady_clock::now() - cpusGranted);
+    // A job the build's stop cancelled while it was staged never starts
+    // its command (ENGINE-003 rule 14).
+    if (abandoned()) {
+        res.cancelled = true;
+        return res;
+    }
     staging.reset();
     // The jobserver, for make and other jobserver clients inside the job:
     // in neither fingerprint nor the job's declared environment

@@ -32,6 +32,7 @@
 #include "sec/client.hpp"
 
 #include <gopp/chan.hpp>
+#include <gopp/context.hpp>
 #include <gopp/errors.hpp>
 #include <gopp/io.hpp>
 #include <gopp/os.hpp>
@@ -558,6 +559,7 @@ public:
             if (auto e = openJobserver()) return early(2, *e);
         }
         executor_->SetHttp(opts_.http);                   // DOWNLOAD-001
+        executor_->SetStop(stopCtx_.first);               // ENGINE-003 rule 14
         executor_->SetProbeToolchains(opts_.probe_toolchains);  // IDENT-003
         executor_->SetGit(opts_.git);                     // DOWNLOAD-002
         executor_->SetMachine(machine_);                  // SANDBOX-005, SANDBOX-006, SANDBOX-007
@@ -732,6 +734,7 @@ public:
             auto w = work_->Count();
             res.report.succeeded_jobs += w.succeeded;
             res.report.failed_jobs += w.failed;
+            res.report.cancelled_jobs += w.cancelled;
         }
         prepared_.Wait();
         // The build ends for the scheduler too (DIST-001).
@@ -1164,11 +1167,15 @@ private:
         // The client's own work, as jobs (ENGINE-006 rule 24): nix.prepare,
         // index, toolchain.discover and image.unpack count; any of it is
         // named when it has been running longest.
+        // Once interrupted, only the jobs that may finish count as running
+        // (ENGINE-006 rule 27, ENGINE-003 rule 14), which the client's own
+        // work, cancelled, isn't.
         auto w = work_->Count();
-        s.running += w.running;
+        const bool waits = !interrupted();
+        if (waits) s.running += w.running;
         s.succeeded += w.succeeded;
         s.failed += w.failed;
-        if (!w.longest.empty() && w.longest_seconds >= s.longest_seconds) {
+        if (waits && !w.longest.empty() && w.longest_seconds >= s.longest_seconds) {
             s.longest_seconds = w.longest_seconds;
             s.longest = w.longest;
         }
@@ -1555,6 +1562,7 @@ private:
     // Instances whose instantiation was cancelled will never be evaluated:
     // jobs waiting for them stop waiting.
     void buildStopped() {
+        stopWork();
         {
             std::lock_guard lock(mu_);
             stopped_ = true;
@@ -1582,9 +1590,17 @@ private:
     // The jobs executing commands on this machine, whose sandboxes a second
     // interrupt kills; one stopped already once it has come.
     std::set<std::shared_ptr<sandbox::Cancel>> cancels_;
-    // A second interrupt came while the build ran: the lookups that are
-    // computing fingerprints, Jolt's own work, stop too (ENGINE-003 rule 10).
-    std::atomic<bool> cancelling_{false};
+    // The build stopped, after a failure without --keep-going or an
+    // interrupt: the client's own work for jobs that may not finish stops
+    // at once (ENGINE-003 rule 14), lookups computing fingerprints, their
+    // shared cache's lookups and downloads, the staging of jobs whose
+    // commands haven't started, toolchain discovery. stopCtx_ is done then.
+    std::atomic<bool> stopping_{false};
+    std::pair<gopp::ptr<gopp::context::Context>, gopp::context::CancelFunc> stopCtx_ = gopp::context::WithCancel(gopp::context::Background());
+    void stopWork() {
+        if (stopping_.exchange(true)) return;
+        stopCtx_.second();
+    }
 
     bool interrupted() {
         std::lock_guard lock(interruptMu_);
@@ -1610,10 +1626,11 @@ private:
         if (!ended && n == 1) build_.Interrupt();
         // What the build waits for now, above the status line and in
         // jolt.log (ENGINE-006 rule 27): the running jobs the status line
-        // counts, once those that hadn't started are cancelled.
+        // counts, those that may finish (ENGINE-003 rule 14), once the
+        // others are cancelled.
         if (n == 1) emit(0, InterruptedText(ended ? 0 : status().running) + "\n");
         if (!ended && n == 2) {
-            cancelling_ = true;
+            stopWork();
             for (const auto& c : running) c->Stop();
             if (remote_) remote_->Stop(true);
         }
@@ -2125,6 +2142,10 @@ private:
         }
 
         auto wire = gopp::make_ptr<dist::pb::JobDescription>(dist::ToWire(desc));
+        // From now on the scheduler decides whether it finishes when the
+        // build stops (StopBuild, ENGINE-003 rules 10 and 14); before, the
+        // stop cancelled it.
+        if (!ctx.Commit()) return std::nullopt;
         std::uint64_t job_id = remote_->Submit(wire, false, req.started);
         // Its inputs, pushed while the scheduler already knows it (DIST-001).
         dist::RemoteStore store(*shared_->client(), shared_->Build());
@@ -2219,11 +2240,12 @@ private:
         o.print = [this](const std::string& text) { emit(0, text); };
         // Its downloads and uploads, as download <job> and upload <job>
         // (ENGINE-006 rule 23).
-        o.work = [this](std::string kind, std::string job) -> std::function<void(bool, const std::string*)> {
+        o.work = [this](std::string kind, std::string job) -> std::function<void(bool, const std::string*, bool)> {
             auto w = work_->Start(std::move(kind), std::move(job));
-            return [w](bool moved, const std::string* error) mutable {
+            return [w](bool moved, const std::string* error, bool cancelled) mutable {
                 if (moved) w->Did();
                 if (error) w->Fail(*error);
+                if (cancelled) w->Cancel();
                 w.reset();
             };
         };
@@ -4016,7 +4038,11 @@ private:
             }
             if (fp.error) return fp.error;
             if (!fp.fingerprint) return std::nullopt;  // known once it has run: the jobs in the image wait for it then
-            if (cache_->Contains(ident::Hex(*fp.fingerprint)) || (shared_ && shared_->Fetch(*fp.fingerprint, name))) return std::nullopt;
+            if (cache_->Contains(ident::Hex(*fp.fingerprint)) || (shared_ && shared_->Fetch(*fp.fingerprint, name, stopCtx_.first))) return std::nullopt;
+            if (stopping_) {
+                ctx.Cancel();
+                return std::nullopt;
+            }
             std::lock_guard lock(mu_);
             return std::format("{}: its image isn't in the local cache or the shared cache", declared_.at(producer).req.name);
         }});
@@ -4287,7 +4313,7 @@ private:
             }
             prefetchFingerprints(id);
             auto fp = fingerprintOf(id);
-            // Cancelled by a second interrupt (ENGINE-003 rule 10).
+            // Cancelled when the build stopped (ENGINE-003 rule 14).
             if (fp.cancelled) {
                 ctx.Cancel();
                 return std::nullopt;
@@ -4319,8 +4345,15 @@ private:
                     }
                 }
             }
+            // The shared cache's lookup and download stop at once when the
+            // build stops (ENGINE-003 rule 14).
             bool hit = fp.fingerprint &&
-                       (remote_ ? sharedTree(*fp.fingerprint, name).has_value() : (local || (shared_ && shared_->Fetch(*fp.fingerprint, name))));
+                       (remote_ ? sharedTree(*fp.fingerprint, name).has_value()
+                                : (local || (shared_ && shared_->Fetch(*fp.fingerprint, name, stopCtx_.first))));
+            if (stopping_) {
+                ctx.Cancel();
+                return std::nullopt;
+            }
             result(hit ? "hit" : "miss");
             if (!fp.unknown.empty() && !fp.unknown.contains(id)) {
                 std::lock_guard lock(mu_);
@@ -4375,17 +4408,32 @@ private:
                     std::lock_guard lock(logMu_);
                     started_[name] = std::chrono::steady_clock::now();
                 };
+                // Once its command starts, or the work Jolt performs itself
+                // for it, it may finish when the build stops; until then
+                // the stop cancels it at once (ENGINE-003 rule 14).
+                auto commit = [&jctx, started = req.started](const std::shared_ptr<sandbox::Cancel>& cancel) {
+                    return [&jctx, started, cancel] {
+                        if (!jctx.Commit()) {
+                            if (cancel) cancel->Stop();
+                            return;
+                        }
+                        started();
+                    };
+                };
                 // With --remote, on the cluster, except jobs that create
                 // jobs from an artifact without a command (DIST-001), the
                 // jobs of a task with local = true (DIST-006), and jobs that
                 // publish nothing, as oci.push (DOCKER-003), which the
                 // client runs.
                 if (remote_ && !local && !cmake::native::IsImport(job->kind) && !oci::NeverCached(job->kind)) return runRemote(jctx, id, req);
-                // Cancelled if the build stops before it has its CPUs, and
-                // stopped by a second interrupt while it runs (ENGINE-003).
+                // Cancelled if the build stops before its command starts,
+                // and stopped by a second interrupt while it runs
+                // (ENGINE-003 rules 10 and 14).
                 std::shared_ptr<sandbox::Cancel> cancel = cancellable();
                 req.cancel = cancel;
                 req.abandon = [this] { return build_.Stopped(); };
+                req.started = commit(cancel);
+                jctx.OnStop([cancel] { cancel->Stop(); });
                 RunResult r = executor_->Run(req);
                 cancellableDone(cancel);
                 if (r.cancelled || (r.error && cancel->Stopped())) {
@@ -4491,7 +4539,7 @@ private:
                     {
                         std::lock_guard lock(mu);
                         while (ready.empty() && inflight > 0 && !failed) changed.Wait();
-                        if (ready.empty() || failed || cancelling_) break;
+                        if (ready.empty() || failed || stopping_) break;
                         k = ready.back();
                         ready.pop_back();
                         ++inflight;
@@ -4569,7 +4617,7 @@ private:
         // Again when the jobs it reads have changed meanwhile: a job that
         // creates jobs created them.
         for (;;) {
-            if (cancelling_) return Fingerprinted{std::nullopt, "interrupted", {}, true};
+            if (stopping_) return Fingerprinted{std::nullopt, "interrupted", {}, true};
             {
                 std::lock_guard lock(*fpsMu_);
                 if (auto it = fps_->find(id); it != fps_->end()) return Fingerprinted{it->second, std::nullopt, {}};
@@ -4655,11 +4703,14 @@ private:
                 if (auto it = fps_->find(id); it != fps_->end()) return Fingerprinted{it->second, std::nullopt, {}};
                 if (unknown_->contains(id)) return Fingerprinted{std::nullopt, std::nullopt, {id}};
             }
-            if (cancelling_) return Fingerprinted{std::nullopt, "interrupted", {}, true};
+            if (stopping_) return Fingerprinted{std::nullopt, "interrupted", {}, true};
             if (opts_.before_lookup) opts_.before_lookup(req.name);
             req.job = job.get();
             req.lookup_only = true;
+            // Its inputs are hashed until the build stops (ENGINE-003 rule 14).
+            req.abandon = [this] { return stopping_.load(); };
             RunResult r = executor_->Run(req);
+            if (r.cancelled || (stopping_ && r.error)) return Fingerprinted{std::nullopt, "interrupted", {}, true};
             if (r.error) {
                 out.error = r.error;
                 return out;
@@ -4802,8 +4853,15 @@ private:
             std::string taskDir = inst.task_dir;
             auto fps = fps_;
             auto fpsMu = fpsMu_;
-            build_.Add(JobSpec{"fetch", name + " " + art, deps, [this, files, dir, taskDir, fps, fpsMu](JobContext&) -> JobError {
+            build_.Add(JobSpec{"fetch", name + " " + art, deps, [this, files, dir, taskDir, fps, fpsMu](JobContext& ctx) -> JobError {
+                // Cancelled when the build stops, it places nothing in the
+                // workspace (ENGINE-003 rule 14): what it placed goes.
+                auto stopped = [&] {
+                    os::RemoveAll(dir);
+                    return std::nullopt;
+                };
                 for (const auto& f : files) {
+                    if (stopping_) return stopped();
                     // A generated file at its path in its producer's output
                     // directory; a workspace file at its path in the task.
                     if (!f.producer.empty()) {
@@ -4827,6 +4885,8 @@ private:
                     os::MkdirAll(filepath::Dir(to), 0777);
                     if (auto err = copyFile(from, to)) return std::format("{}: {}", to, errText(err));
                 }
+                // Placed: from now on it finishes, unless the build stopped first.
+                if (!ctx.Commit()) return stopped();
                 return std::nullopt;
             }});
         }

@@ -495,11 +495,14 @@ std::uint64_t ToolchainDiscoveries() { return discoveries.load(); }
 void CountToolchainDiscovery() { ++discoveries; }
 
 std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string& kind, const std::string& driver, const EnvOverlay* env,
-                                                              const std::string& cc_driver) {
+                                                              const std::string& cc_driver, gopp::ptr<gopp::context::Context> ctx) {
     // The driver runs with env's variables, and programs are found on its
     // PATH, if it is given (CXX-005, DIST-005).
     OutputOptions with;
     if (env) with.env = *env;
+    with.ctx = ctx;
+    // Killed with what it started when ctx is done (ENGINE-003 rule 14).
+    with.own_group = ctx != nullptr;
     auto resolved = resolveProgram(driver, env);
     if (!resolved) return std::format("{}: the compiler isn't found", driver);
     const std::string cxx = *resolved;
@@ -963,10 +966,13 @@ std::variant<ToolchainSpec, std::string> CachedToolchainSpec(const std::string& 
 
 std::variant<ToolchainSpec, std::string> CachedDiscoverGnuToolchain(const std::string& kind, const std::string& cxx_driver, const EnvOverlay* env,
                                                                     const std::string& cc_driver, const std::string& dir, bool probe,
-                                                                    bool* discovered) {
+                                                                    bool* discovered, gopp::ptr<gopp::context::Context> ctx) {
     auto discover = [&] {
         if (discovered) *discovered = true;
-        return DiscoverGnuToolchain(kind, cxx_driver, env, cc_driver);
+        auto found = DiscoverGnuToolchain(kind, cxx_driver, env, cc_driver, ctx);
+        // Stopped part of the way: nothing of it is kept.
+        if (ctx && ctx->Err()) return std::variant<ToolchainSpec, std::string>(std::string("toolchain discovery was cancelled"));
+        return found;
     };
     auto key = dir.empty() ? std::nullopt : ToolchainSpecKey(kind, cxx_driver, env, cc_driver);
     if (!key) return discover();

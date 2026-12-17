@@ -37,6 +37,16 @@ public:
     // without an error: as a cluster job that the scheduler cancelled
     // (DIST-001, ENGINE-003). Its dependents are cancelled too.
     void Cancel();
+    // From now on this running job may finish when the build stops
+    // (ENGINE-003 rule 14): its task's command starts, or the work Jolt
+    // performs itself for it without a command. False if the build already
+    // stopped and cancelled it: it must not start.
+    bool Commit();
+    // Called once, outside the build's lock, if the build stops while this
+    // job runs and hasn't committed, and cancels it at once (ENGINE-003
+    // rule 14): it stops what it is doing. At once if that already
+    // happened. Replaces an earlier one.
+    void OnStop(std::function<void()> stop);
 
 private:
     Build& build_;
@@ -106,11 +116,18 @@ public:
     Report Run();
 
     // The user interrupted the build (ENGINE-003): it stops scheduling as on
-    // a failure, also with keep_going. Running jobs finish; every other job
-    // that isn't final is cancelled. A job that keeps being scheduled after
-    // a failure (runs_after_stop) still runs if it is added or ready, but
-    // ends as cancelled whatever it returns. Calls on_stop if this stopped
-    // the build. Whether this was the build's first interrupt.
+    // a failure, also with keep_going. Running jobs that committed finish;
+    // every other job that isn't final is cancelled, running ones at once
+    // (rule 14). A job that keeps being scheduled after a failure
+    // (runs_after_stop) still runs if it is added or ready, but ends as
+    // cancelled whatever it returns. Calls on_stop if this stopped the
+    // build. Whether this was the build's first interrupt.
+    //
+    // At a stop, a failure without keep_going or an interrupt, a running
+    // job that hasn't committed (JobContext::Commit) ends as cancelled at
+    // once, with on_finish called, and its OnStop; what its fiber returns
+    // later is ignored. After a failure, one that runs_after_stop keeps
+    // running (DSL-001).
     bool Interrupt();
     // Whether the build has stopped scheduling: a job failed without
     // keep_going, or the build was interrupted.
@@ -132,6 +149,8 @@ private:
         std::optional<JobId> handover;  // set by JobContext::HandOver
         bool cancel = false;            // set by JobContext::Cancel
         bool interrupted = false;       // started after the build was interrupted: ends as cancelled
+        bool committed = false;         // set by JobContext::Commit
+        std::function<void()> on_stop;  // set by JobContext::OnStop
     };
     friend class JobContext;
 
@@ -147,6 +166,9 @@ private:
     // them looks only at them, not at every job of the build: a large
     // build adds and finishes tens of thousands of jobs.
     std::vector<JobId> ready_;
+    // The running jobs the stop cancelled, whose on_finish and OnStop are
+    // still to be called outside the lock (stopped).
+    std::vector<JobId> stoppedRunning_;
 
     void readyLocked(Job& job);
     void startReadyLocked();
@@ -156,6 +178,7 @@ private:
     bool finishLocked(JobId id, JobError err);
     void cancelLocked(JobId id);
     void stopLocked();
+    void stopped();  // calls what stopLocked left for after the lock
 };
 
 }  // namespace jolt::engine

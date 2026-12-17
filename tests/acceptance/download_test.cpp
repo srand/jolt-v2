@@ -898,3 +898,48 @@ TEST_F(DownloadTest, ENGINE003_S14_ASecondInterruptStopsADownloadInProgress) {
     EXPECT_TRUE(ReadDirNames(Join(cache, "jobs")).empty());
     EXPECT_FALSE(Exists(out("protobuf_src")));
 }
+
+TEST_F(DownloadTest, ENGINE003_S18_AFirstInterruptLetsADownloadFinish) {
+    // 2 s left: 20 pieces 100 ms apart. Jolt's own work without a command
+    // finishes at a first interrupt (rule 14) and publishes its artifact.
+    archive = tarGz({{"protobuf-3.21.12/big.bin", noise(200'000), 0644}});
+    auto stop = std::make_shared<std::atomic<bool>>(false);
+    auto slow = stoppableServer(archive, 20, 100 * gopp::time::Millisecond, stop);
+    protobufSrc(slow->URL.str() + "/protobuf-cpp-3.21.12.tar.gz", {});
+    const std::string name = "protobuf_src@linux-amd64-gcc http protobuf-cpp-3.21.12.tar.gz";
+
+    gopp::sync::Mutex printedMu;
+    SessionOptions o;
+    o.cwd = ws;
+    o.requests = {"protobuf_src"};
+    o.cache_dir = cache;
+    o.print = [&](const std::string& s) {
+        std::lock_guard g(printedMu);
+        printed += s;
+    };
+    auto c = gopp::make_chan<int>(16);
+    o.interrupts = c;
+    bool sent = false;
+    o.status = [&](const BuildStatus& s) {
+        if (sent || s.longest != name) return;
+        sent = true;
+        c.trySend(1);
+    };
+    auto r = RunSession(o);
+    stop->store(true);
+    slow->Close();
+    std::lock_guard g(printedMu);
+    EXPECT_TRUE(sent) << printed;
+    EXPECT_EQ(r.exit_code, 130) << errors(r) << printed;
+    const std::string line = "interrupted: waiting for 1 running job; interrupt again to cancel them\n";
+    EXPECT_NE(printed.find(line), std::string::npos) << printed;
+    EXPECT_NE(printed.find("succeeded " + name + " ("), std::string::npos) << printed;
+    EXPECT_LT(printed.find(line), printed.find("succeeded " + name + " (")) << printed;
+    // Its artifact is published (CACHE-002).
+    SessionOptions io;
+    io.cwd = ws;
+    io.cache_dir = cache;
+    InspectResult in = InspectTask(io, "protobuf_src", InspectLevel::debug);
+    ASSERT_TRUE(in.inspection && !in.inspection->jobs.empty());
+    EXPECT_TRUE(in.inspection->jobs.front().cached);
+}

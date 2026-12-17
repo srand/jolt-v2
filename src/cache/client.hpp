@@ -19,6 +19,7 @@
 #include "ident/fingerprint.hpp"
 #include "ident/hash.hpp"
 
+#include <gopp/context.hpp>
 #include <gopp/grpc.hpp>
 
 #include <chrono>
@@ -88,10 +89,12 @@ public:
 
     // ---- Cache. Each takes as many entries as given, in batches the
     // contract allows.
-    Result<std::vector<bool>> Lookup(const BuildId& build, const std::vector<LookupEntry>& entries);
+    // A call given ctx ends as CANCELLED at once when ctx is done, as when
+    // the build stops (ENGINE-003 rule 14).
+    Result<std::vector<bool>> Lookup(const BuildId& build, const std::vector<LookupEntry>& entries, gopp::ptr<gopp::context::Context> ctx = nullptr);
     CallError RenewHolds(const BuildId& build);
     CallError ReleaseHolds(const BuildId& build, const std::vector<Digest>& fingerprints, bool all);
-    Result<SharedArtifact> GetArtifact(const Digest& fingerprint);  // NOT_FOUND if not held
+    Result<SharedArtifact> GetArtifact(const Digest& fingerprint, gopp::ptr<gopp::context::Context> ctx = nullptr);  // NOT_FOUND if not held
     // write. Whether the cache already held it.
     Result<bool> PutArtifact(const Digest& fingerprint, const std::vector<FileEntry>& files, std::optional<OutputRef> output);
     Result<std::vector<SharedIncludeRecord>> GetIncludeRecords(const Digest& base);
@@ -116,9 +119,9 @@ public:
         std::vector<Object> objects;
         std::vector<Digest> missing;
     };
-    Result<GotObjects> GetObjects(const std::vector<Digest>& digests);
+    Result<GotObjects> GetObjects(const std::vector<Digest>& digests, gopp::ptr<gopp::context::Context> ctx = nullptr);
     // Streams one object to sink, chunk by chunk; NOT_FOUND if not held.
-    CallError ReadObject(const Digest& digest, const std::function<void(std::string_view)>& sink);
+    CallError ReadObject(const Digest& digest, const std::function<void(std::string_view)>& sink, gopp::ptr<gopp::context::Context> ctx = nullptr);
 
     // ---- Artifacts as a whole
 
@@ -139,7 +142,8 @@ public:
         SharedArtifact manifest;
         std::string output;
     };
-    Result<Downloaded> DownloadArtifact(const Digest& fingerprint, const std::string& dir);
+    // Each of its calls ends at once when ctx is done.
+    Result<Downloaded> DownloadArtifact(const Digest& fingerprint, const std::string& dir, gopp::ptr<gopp::context::Context> ctx = nullptr);
 
     struct Impl;
 

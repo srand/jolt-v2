@@ -134,8 +134,9 @@ std::string SharedCache::scratch() {
     return gopp::filepath::Join(options_.local->Dir(), "tmp", std::format("{}-shared-{:016x}", gopp::os::Getpid(), rng())).str();
 }
 
-bool SharedCache::Fetch(const Digest& fingerprint, const std::string& job) {
-    if (!options_.local || !available()) return false;
+bool SharedCache::Fetch(const Digest& fingerprint, const std::string& job, gopp::ptr<gopp::context::Context> ctx) {
+    auto cancelled = [&] { return ctx && ctx->Err(); };
+    if (!options_.local || cancelled() || !available()) return false;
     const std::string hex = ident::Hex(fingerprint);
     // One download of a fingerprint at a time.
     std::shared_ptr<gopp::sync::Mutex> once;
@@ -147,14 +148,17 @@ bool SharedCache::Fetch(const Digest& fingerprint, const std::string& job) {
     }
     std::lock_guard fetching(*once);
     if (options_.local->Has(hex)) return true;
+    if (cancelled()) return false;
 
     LookupEntry entry{fingerprint, std::nullopt};
     {
         std::lock_guard g(mu_);
         if (auto it = matched_.find(fingerprint); it != matched_.end()) entry.include_match = it->second;
     }
-    auto hit = client_->Lookup(build_, {entry});
+    auto hit = client_->Lookup(build_, {entry}, ctx);
     if (auto* e = std::get_if<CallError>(&hit)) {
+        // Cancelled: the cache's reachability is as it was.
+        if (cancelled()) return false;
         record(*e, false);
         if (debug) debug(std::format("shared cache lookup {}: {}", hex, e->String()));
         return false;
@@ -168,7 +172,7 @@ bool SharedCache::Fetch(const Digest& fingerprint, const std::string& job) {
         std::lock_guard g(mu_);
         held_ = true;
     }
-    const bool ok = download(fingerprint, job, "hit, downloaded").has_value();
+    const bool ok = download(fingerprint, job, "hit, downloaded", ctx).has_value();
     // Every job that needs it uses the local copy now (domain/README.md).
     if (ok && available()) record(client_->ReleaseHolds(build_, {fingerprint}, false), false);
     return ok;
@@ -218,15 +222,23 @@ std::optional<Digest> SharedCache::Hold(const Digest& fingerprint, const std::st
     return download(fingerprint, job, "hit, held and downloaded");
 }
 
-std::optional<Digest> SharedCache::download(const Digest& fingerprint, const std::string& job, const char* hit) {
+std::optional<Digest> SharedCache::download(const Digest& fingerprint, const std::string& job, const char* hit,
+                                            gopp::ptr<gopp::context::Context> ctx) {
     const std::string hex = ident::Hex(fingerprint);
     // Reported as download <job> (ENGINE-006 rule 23).
     auto end = work("download", job);
     const std::string dir = scratch();
     const std::string files = gopp::filepath::Join(dir, "files").str();
-    auto got = client_->DownloadArtifact(fingerprint, files);
+    auto got = client_->DownloadArtifact(fingerprint, files, ctx);
     std::optional<Digest> root;
     std::string error;
+    if (ctx && ctx->Err()) {
+        // Cancelled (ENGINE-003 rule 14): nothing of it is kept.
+        (void)gopp::os::RemoveAll(dir);
+        if (debug) debug(std::format("shared cache download {}: cancelled", hex));
+        if (end) end(false, nullptr, true);
+        return std::nullopt;
+    }
     if (auto* e = std::get_if<CallError>(&got)) {
         // Evicted or corrupt on the server (NOT_FOUND): a miss (CACHE-002).
         record(*e, false);
@@ -246,7 +258,7 @@ std::optional<Digest> SharedCache::download(const Digest& fingerprint, const std
     (void)gopp::os::RemoveAll(dir);
     if (end) {
         const std::string failed = std::format("{}: downloading its artifact from the shared cache {} failed: {}", job, options_.url, error);
-        end(root.has_value(), root ? nullptr : &failed);
+        end(root.has_value(), root ? nullptr : &failed, false);
     }
     return root;
 }
@@ -323,7 +335,7 @@ std::optional<std::string> SharedCache::upload(const std::string& job, const Dig
     auto end = work("upload", job);
     auto failed = [&](const std::string& why) {
         const std::string warning = std::format("warning: {}: uploading to the shared cache {} failed: {}", job, options_.url, why);
-        if (end) end(false, &warning);
+        if (end) end(false, &warning, false);
         else warn(warning);
         return why;
     };
@@ -344,7 +356,7 @@ std::optional<std::string> SharedCache::upload(const std::string& job, const Dig
     record(e, true);
     if (e) return failed(e.String());
     if (debug) debug(std::format("uploaded {} to the shared cache: {}", job, hex));
-    if (end) end(true, nullptr);
+    if (end) end(true, nullptr, false);
     return std::nullopt;
 }
 

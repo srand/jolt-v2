@@ -104,8 +104,8 @@ gopp::error copyFile(const std::string& from, const std::string& to) {
 // timeout (CACHE-002): Progress after each message, Stop when it ends.
 class Watchdog {
 public:
-    Watchdog(time::Duration timeout) : timeout_(timeout) {
-        auto [ctx, cancel] = context::WithCancel(context::Background());
+    Watchdog(time::Duration timeout, ptr<context::Context> parent = nullptr) : timeout_(timeout), parent_(parent) {
+        auto [ctx, cancel] = context::WithCancel(parent ? parent : context::Background());
         ctx_ = ctx;
         cancel_ = cancel;
         last_->store(time::Now().UnixNano());
@@ -136,6 +136,7 @@ public:
     }
     // The call's error, as DEADLINE_EXCEEDED if the watchdog ended it.
     CallError Error(const gopp::error& err) const {
+        if (parent_ && parent_->Err()) return CallError{codes::Canceled, "cancelled"};
         if (fired_->load()) {
             return CallError{codes::DeadlineExceeded, std::format("no message for {} ms", timeout_.Nanoseconds() / 1000000)};
         }
@@ -144,6 +145,7 @@ public:
 
 private:
     time::Duration timeout_;
+    ptr<context::Context> parent_;
     ptr<context::Context> ctx_;
     context::CancelFunc cancel_;
     std::shared_ptr<std::atomic<std::int64_t>> last_ = std::make_shared<std::atomic<std::int64_t>>(0);
@@ -187,18 +189,26 @@ struct Client::Impl {
     // copy of the request, so that the caller gets its answer in time even
     // while a connection or TLS handshake doesn't heed the context; a call
     // left behind ends on its own.
+    // With a parent, it ends at once as CANCELLED when the parent is done.
     template <class Req, class F>
-    auto unary(const Req& in, F call) {
+    auto unary(const Req& in, F call, ptr<context::Context> parent = nullptr) {
         using R = decltype(call(ptr<context::Context>{}, in));
         auto req = std::make_shared<Req>(in);
-        auto [ctx, cancel] = context::WithTimeout(context::Background(), timeout);
+        auto [ctx, cancel] = context::WithTimeout(parent ? parent : context::Background(), timeout);
         auto done = make_chan<R>(1);
         gopp::go([req, ctx, call, done]() mutable { done.send(call(ctx, *req)); });
         R out;
         bool late = false;
-        select(recv(done, [&](R r) { out = std::move(r); }), recv(time::After(timeout), [&](time::Time) { late = true; }));
+        bool cancelled = false;
+        if (parent) {
+            select(recv(done, [&](R r) { out = std::move(r); }), recv(time::After(timeout), [&](time::Time) { late = true; }),
+                   recv(parent->Done(), [&](empty) { cancelled = true; }));
+        } else {
+            select(recv(done, [&](R r) { out = std::move(r); }), recv(time::After(timeout), [&](time::Time) { late = true; }));
+        }
         cancel();
-        if (late) out.second = status::Errorf(codes::DeadlineExceeded, "no answer within {} ms", timeout.Nanoseconds() / 1000000);
+        if (cancelled || (parent && parent->Err())) out.second = status::Errorf(codes::Canceled, "cancelled");
+        else if (late) out.second = status::Errorf(codes::DeadlineExceeded, "no answer within {} ms", timeout.Nanoseconds() / 1000000);
         return out;
     }
 };
@@ -227,7 +237,7 @@ Client::~Client() {
 
 // ---------------------------------------------------------------- Cache
 
-Client::Result<std::vector<bool>> Client::Lookup(const BuildId& build, const std::vector<LookupEntry>& entries) {
+Client::Result<std::vector<bool>> Client::Lookup(const BuildId& build, const std::vector<LookupEntry>& entries, ptr<context::Context> cctx) {
     std::vector<bool> hits;
     for (std::size_t off = 0; off < entries.size(); off += MaxLookupEntries) {
         pb::LookupRequest req;
@@ -243,7 +253,7 @@ Client::Result<std::vector<bool>> Client::Lookup(const BuildId& build, const std
             }
             req.Entries = append(std::move(req.Entries), e);
         }
-        auto [res, err] = impl_->unary(req, [c = impl_->cache](ptr<context::Context> ctx, const auto& r) { return c->Lookup(ctx, r); });
+        auto [res, err] = impl_->unary(req, [c = impl_->cache](ptr<context::Context> ctx, const auto& r) { return c->Lookup(ctx, r); }, cctx);
         if (err) return errorOf(err);
         if (res->Hit.size() != end - off) return protocolError("the lookup's answer has the wrong number of entries");
         for (bool h : res->Hit) hits.push_back(h);
@@ -267,10 +277,10 @@ CallError Client::ReleaseHolds(const BuildId& build, const std::vector<Digest>& 
     return errorOf(err);
 }
 
-Client::Result<SharedArtifact> Client::GetArtifact(const Digest& fingerprint) {
+Client::Result<SharedArtifact> Client::GetArtifact(const Digest& fingerprint, ptr<context::Context> cctx) {
     pb::GetArtifactRequest req;
     req.Fingerprint = bytes(fingerprint);
-    auto [res, err] = impl_->unary(req, [c = impl_->cache](ptr<context::Context> ctx, const auto& r) { return c->GetArtifact(ctx, r); });
+    auto [res, err] = impl_->unary(req, [c = impl_->cache](ptr<context::Context> ctx, const auto& r) { return c->GetArtifact(ctx, r); }, cctx);
     if (err) return errorOf(err);
     SharedArtifact a;
     a.fingerprint = fingerprint;
@@ -515,10 +525,10 @@ Client::Result<bool> Client::WriteObject(const BuildId& build, const Digest& dig
     return res->AlreadyPresent;
 }
 
-Client::Result<Client::GotObjects> Client::GetObjects(const std::vector<Digest>& digests) {
+Client::Result<Client::GotObjects> Client::GetObjects(const std::vector<Digest>& digests, ptr<context::Context> cctx) {
     pb::GetObjectsRequest req;
     for (const auto& d : digests) req.Digests = append(std::move(req.Digests), bytes(d));
-    auto [res, err] = impl_->unary(req, [c = impl_->objects](ptr<context::Context> ctx, const auto& r) { return c->GetObjects(ctx, r); });
+    auto [res, err] = impl_->unary(req, [c = impl_->objects](ptr<context::Context> ctx, const auto& r) { return c->GetObjects(ctx, r); }, cctx);
     if (err) return errorOf(err);
     GotObjects out;
     for (const auto& o : res->Objects) {
@@ -534,8 +544,8 @@ Client::Result<Client::GotObjects> Client::GetObjects(const std::vector<Digest>&
     return out;
 }
 
-CallError Client::ReadObject(const Digest& digest, const std::function<void(std::string_view)>& sink) {
-    Watchdog dog(impl_->timeout);
+CallError Client::ReadObject(const Digest& digest, const std::function<void(std::string_view)>& sink, ptr<context::Context> cctx) {
+    Watchdog dog(impl_->timeout, cctx);
     pb::ReadObjectRequest req;
     req.Digest = bytes(digest);
     auto [rs, err] = impl_->objects->ReadObject(dog.Context(), req);
@@ -637,8 +647,8 @@ CallError Client::UploadArtifact(const BuildId& build, const Digest& fingerprint
     }
 }
 
-Client::Result<Client::Downloaded> Client::DownloadArtifact(const Digest& fingerprint, const std::string& dir) {
-    auto got = GetArtifact(fingerprint);
+Client::Result<Client::Downloaded> Client::DownloadArtifact(const Digest& fingerprint, const std::string& dir, ptr<context::Context> cctx) {
+    auto got = GetArtifact(fingerprint, cctx);
     if (auto* e = std::get_if<CallError>(&got)) return *e;
     Downloaded d;
     d.manifest = std::get<SharedArtifact>(got);
@@ -678,7 +688,7 @@ Client::Result<Client::Downloaded> Client::DownloadArtifact(const Digest& finger
         const auto& targets = byDigest[digest];
         if (targets.empty()) {
             std::string content;
-            if (auto e = ReadObject(digest, [&](std::string_view chunk) { content.append(chunk); })) return e;
+            if (auto e = ReadObject(digest, [&](std::string_view chunk) { content.append(chunk); }, cctx)) return e;
             return place(digest, content);
         }
         const std::string first = filepath::Join(dir, targets.front()->path).str();
@@ -687,10 +697,13 @@ Client::Result<Client::Downloaded> Client::DownloadArtifact(const Digest& finger
         {
             auto [o, oerr] = os::Create(first);
             gopp::error werr = oerr;
-            if (auto e = ReadObject(digest, [&](std::string_view chunk) {
-                    h.Update(chunk);
-                    if (!werr) werr = o->WriteString(chunk).second;
-                })) {
+            if (auto e = ReadObject(
+                    digest,
+                    [&](std::string_view chunk) {
+                        h.Update(chunk);
+                        if (!werr) werr = o->WriteString(chunk).second;
+                    },
+                    cctx)) {
                 if (o) (void)o->Close();
                 return e;
             }
@@ -717,7 +730,7 @@ Client::Result<Client::Downloaded> Client::DownloadArtifact(const Digest& finger
     std::uint64_t batchBytes = 0;
     auto flush = [&]() -> std::optional<CallError> {
         if (batch.empty()) return std::nullopt;
-        auto r = GetObjects(batch);
+        auto r = GetObjects(batch, cctx);
         batch.clear();
         batchBytes = 0;
         if (auto* e = std::get_if<CallError>(&r)) return *e;
@@ -729,6 +742,7 @@ Client::Result<Client::Downloaded> Client::DownloadArtifact(const Digest& finger
         return std::nullopt;
     };
     for (const auto& [digest, size] : sizes) {
+        if (cctx && cctx->Err()) return CallError{codes::Canceled, "cancelled"};
         if (size == 0) {
             if (auto e = place(digest, "")) return *e;
             continue;
