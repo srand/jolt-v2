@@ -4,7 +4,9 @@
 // when a folder without a database opens, a recipe is saved, a build of
 // another request ends or a file is created, deleted or renamed. One
 // jolt compdb per Jolt workspace at a time, a status bar item and an output
-// channel, and the one-time question whether C/C++ should use the database.
+// channel, and the one-time questions whether C/C++ and clangd should use
+// the database. The database is written at jolt.compdb.path, by default
+// .jolt/compdb/compile_commands.json, below the workspace folder.
 // The vscode API, the way jolt is run, the file system and the timers are
 // passed in, so that the tests can drive this module.
 'use strict';
@@ -13,9 +15,14 @@ const path = require('path');
 
 const TYPE = 'jolt';
 const DATABASE = 'compile_commands.json';
+const PATH_SETTING = 'jolt.compdb.path';
+const DEFAULT_PATH = '.jolt/compdb/compile_commands.json';  // rule 9
 const DELAY = 2000;  // rule 3: triggers within 2 seconds start one generation
 const CPPTOOLS = 'ms-vscode.cpptools';
 const CPP_SETTING = 'default.compileCommands';
+const CLANGD = 'llvm-vs-code-extensions.vscode-clangd';
+const CLANGD_SETTING = 'arguments';
+const CLANGD_DIR = '--compile-commands-dir';
 const GENERATE = 'jolt.compdb.generate';
 const SHOW_OUTPUT = 'jolt.compdb.showOutput';
 const RECIPE_NAMES = new Set(['jolt.workspace', 'jolt.build']);
@@ -25,6 +32,9 @@ const RECIPE_EXTENSIONS = new Set(['.rules', '.classes']);
 const lastBuildKey = (folder) => `jolt.compdb.lastBuild:${folder.uri.toString()}`;
 const generatedForKey = (root) => `jolt.compdb.generatedFor:${root}`;
 const askedKey = (folder) => `jolt.compdb.askedCpptools:${folder.uri.toString()}`;
+const askedClangdKey = (folder) => `jolt.compdb.askedClangd:${folder.uri.toString()}`;
+const askedMoveKey = (folder) => `jolt.compdb.askedMoveCpptools:${folder.uri.toString()}`;
+const askedMoveClangdKey = (folder) => `jolt.compdb.askedMoveClangd:${folder.uri.toString()}`;
 
 // A file whose save regenerates the database (rule 3).
 function isRecipe(file) {
@@ -44,33 +54,93 @@ function findRoot(dir, isFile) {
     }
 }
 
+// jolt.compdb.path as the database's path relative to the workspace folder,
+// /-separated (rule 9): { rel } or, for an absolute path or one that leaves
+// the folder, { error } naming the setting and its value.
+function databasePath(value) {
+    const bad = (why) => ({ error: `${PATH_SETTING} is ${JSON.stringify(value)}: ${why}` });
+    if (typeof value !== 'string' || value.trim() === '') return bad('it must name a file relative to the workspace folder');
+    if (path.posix.isAbsolute(value) || path.win32.isAbsolute(value)) return bad('an absolute path is not used; it must be relative to the workspace folder');
+    const rel = path.posix.normalize(value);
+    if (rel === '..' || rel.startsWith('../')) return bad('a path outside the workspace folder is not used');
+    return { rel };
+}
+
+// The database's file on this machine, below the folder.
+const databaseFile = (folderPath, rel) => path.join(folderPath, ...rel.split('/'));
+
 // Whether a file created, deleted or renamed below root regenerates the
-// database (rule 3): not under .jolt or .git, and not the database itself,
-// nor the file jolt compdb writes beside it and renames over it.
-function watched(file, root) {
+// database (rule 3): not under .jolt or .git, and not the database itself
+// (database: its file), nor the file jolt compdb writes beside it and
+// renames over it.
+function watched(file, root, database = path.join(root, DATABASE)) {
     const parts = path.relative(root, file).split(path.sep);
     if (parts.some((p) => p === '.jolt' || p === '.git')) return false;
-    if (parts.length === 1) {
-        const name = parts[0];
-        if (name === DATABASE) return false;
-        if (name.startsWith(`${DATABASE}.`) && name.endsWith('.tmp')) return false;
+    if (database) {
+        if (file === database) return false;
+        if (path.dirname(file) === path.dirname(database)) {
+            const name = path.basename(file);
+            const db = path.basename(database);
+            if (name.startsWith(`${db}.`) && name.endsWith('.tmp')) return false;
+        }
     }
     return true;
 }
 
-// The value of C_Cpp.default.compileCommands for the database at root, as
-// seen from the folder (rule 6).
-function databaseSetting(folderPath, root) {
-    const rel = path.relative(folderPath, path.join(root, DATABASE)).split(path.sep).join('/');
+// The value of C_Cpp.default.compileCommands for the database at rel below
+// the folder (rules 6 and 10).
+function databaseSetting(rel) {
     return `\${workspaceFolder}/${rel}`;
+}
+
+// The clangd argument for the database at rel below the folder (rule 7).
+function clangdArgument(rel) {
+    const dir = path.posix.dirname(rel);
+    return dir === '.' ? `${CLANGD_DIR}=\${workspaceFolder}` : `${CLANGD_DIR}=\${workspaceFolder}/${dir}`;
+}
+
+// A setting's path as a path on this machine: ${workspaceFolder} replaced,
+// relative to the folder.
+function settingPath(folderPath, value) {
+    if (typeof value !== 'string' || value === '') return undefined;
+    const v = value.replace(/\$\{workspaceFolder\}/g, folderPath);
+    return path.resolve(folderPath, v);
+}
+
+// Whether p lies in the folder.
+function inFolder(folderPath, p) {
+    const rel = path.relative(folderPath, p);
+    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+// The --compile-commands-dir argument in args: its index, how many
+// arguments it takes (1 for --compile-commands-dir=<dir>, 2 for
+// --compile-commands-dir <dir>) and its directory; undefined if none.
+function clangdDirArgument(args) {
+    if (!Array.isArray(args)) return undefined;
+    for (let i = 0; i < args.length; i++) {
+        const a = args[i];
+        if (typeof a !== 'string') continue;
+        if (a.startsWith(`${CLANGD_DIR}=`)) return { index: i, count: 1, dir: a.slice(CLANGD_DIR.length + 1) };
+        if (a === CLANGD_DIR) return { index: i, count: 2, dir: args[i + 1] };
+    }
+    return undefined;
+}
+
+// The value of the folder's workspace settings (rules 6, 7 and 10).
+function folderValue(inspected) {
+    if (!inspected) return undefined;
+    return inspected.workspaceFolderValue !== undefined ? inspected.workspaceFolderValue : inspected.workspaceValue;
 }
 
 // deps: { vscode, program() -> the jolt to run, run(program, args, cwd,
 // onOutput) -> Promise<{ ok }>, state: a Memento (VS Code's workspace
-// storage), isFile(path) -> bool, timers: { setTimeout, clearTimeout },
+// storage), isFile(path) -> bool, mkdir(dir): creates dir and its parents
+// if they don't exist, timers: { setTimeout, clearTimeout },
 // delay: ms (DELAY) }.
 function createCompdb(deps) {
     const { vscode, program, run, state, isFile } = deps;
+    const mkdir = deps.mkdir || (() => {});
     const timers = deps.timers || { setTimeout, clearTimeout };
     const delay = deps.delay === undefined ? DELAY : deps.delay;
 
@@ -97,6 +167,8 @@ function createCompdb(deps) {
     }
 
     const auto = (folder) => vscode.workspace.getConfiguration('jolt', folder.uri).get('compdb.auto', true) !== false;
+    // jolt.compdb.path for the folder (rule 9), as databasePath gives it.
+    const databaseOf = (folder) => databasePath(vscode.workspace.getConfiguration('jolt', folder.uri).get('compdb.path', DEFAULT_PATH));
 
     // Rule 5: running, failed or nothing to show.
     function showStatus() {
@@ -104,56 +176,114 @@ function createCompdb(deps) {
         const failed = [...slots.values()].some((s) => s.failed);
         if (generating > 0) {
             item.text = '$(sync~spin) Compilation database';
-            item.tooltip = 'Jolt: generating compile_commands.json with jolt compdb';
+            item.tooltip = 'Jolt: generating the compilation database with jolt compdb';
             item.show();
         } else if (failed) {
             item.text = '$(error) Compilation database failed';
-            item.tooltip = 'Jolt: jolt compdb failed; the earlier compile_commands.json is still used. Click for its output.';
+            item.tooltip = 'Jolt: jolt compdb failed; the earlier compilation database is still used. Click for its output.';
             item.show();
         } else {
             item.hide();
         }
     }
 
-    // Rule 6: asks once, after a successful generation, whether C/C++ should
-    // use the database.
-    async function offerCpptools(folder, root) {
-        if (state.get(askedKey(folder), false)) return;
-        if (!vscode.extensions.getExtension(CPPTOOLS)) return;
+    // Asks once per workspace (key), and runs yes after Yes.
+    async function askOnce(folder, key, text, yes) {
+        if (state.get(key(folder), false)) return;
+        await state.update(key(folder), true);
+        const answer = await vscode.window.showInformationMessage(text, 'Yes', 'No');
+        if (answer === 'Yes') await yes();
+    }
+
+    // Rules 6 and 10: asks once, after a successful generation, whether
+    // C/C++ should use the database at rel, or, when the folder's settings
+    // name another database of the folder, use it at its new path.
+    async function offerCpptools(folder, rel) {
+        const folderPath = folder.uri.fsPath;
         const config = vscode.workspace.getConfiguration('C_Cpp', folder.uri);
         const set = config.inspect(CPP_SETTING);
-        if (set && (set.globalValue !== undefined || set.workspaceValue !== undefined || set.workspaceFolderValue !== undefined)) return;
-        await state.update(askedKey(folder), true);
-        const value = databaseSetting(folder.uri.fsPath, root);
-        const answer = await vscode.window.showInformationMessage(
-            `Should C/C++ use Jolt's compilation database? Yes sets C_Cpp.default.compileCommands to ${value} in this folder's settings.`,
-            'Yes', 'No');
-        if (answer === 'Yes') {
-            await config.update(CPP_SETTING, value, vscode.ConfigurationTarget.WorkspaceFolder);
+        const value = databaseSetting(rel);
+        const update = () => config.update(CPP_SETTING, value, vscode.ConfigurationTarget.WorkspaceFolder);
+        if (!set || (set.globalValue === undefined && set.workspaceValue === undefined && set.workspaceFolderValue === undefined)) {
+            if (!vscode.extensions.getExtension(CPPTOOLS)) return;
+            await askOnce(folder, askedKey,
+                `Should C/C++ use Jolt's compilation database? Yes sets C_Cpp.default.compileCommands to ${value} in this folder's settings.`,
+                update);
+            return;
         }
+        const current = folderValue(set);
+        const p = settingPath(folderPath, current);
+        if (!p || !inFolder(folderPath, p) || p === databaseFile(folderPath, rel)) return;
+        await askOnce(folder, askedMoveKey,
+            `Jolt's compilation database is now at ${value}. Should C/C++ use it there? Yes changes C_Cpp.default.compileCommands from ${current} to ${value} in this folder's settings.`,
+            update);
+    }
+
+    // Rules 7 and 10: asks once, after a successful generation, whether
+    // clangd should use the database at rel, unless it is at the workspace
+    // root, or, when the folder's settings name another directory of the
+    // folder, use its new directory.
+    async function offerClangd(folder, rel) {
+        if (rel === DATABASE) return;
+        const folderPath = folder.uri.fsPath;
+        const config = vscode.workspace.getConfiguration('clangd', folder.uri);
+        const set = config.inspect(CLANGD_SETTING) || {};
+        const arg = clangdArgument(rel);
+        const scopes = [set.globalValue, set.workspaceValue, set.workspaceFolderValue];
+        if (!scopes.some((v) => clangdDirArgument(v))) {
+            if (!vscode.extensions.getExtension(CLANGD)) return;
+            await askOnce(folder, askedClangdKey,
+                `Should clangd use Jolt's compilation database? Yes adds ${arg} to clangd.arguments in this folder's settings.`,
+                async () => {
+                    const args = config.get(CLANGD_SETTING, []);
+                    await config.update(CLANGD_SETTING, [...(Array.isArray(args) ? args : []), arg], vscode.ConfigurationTarget.WorkspaceFolder);
+                });
+            return;
+        }
+        const args = folderValue(set);
+        const found = clangdDirArgument(args);
+        if (!found) return;
+        const p = settingPath(folderPath, found.dir);
+        if (!p || !inFolder(folderPath, p) || p === path.dirname(databaseFile(folderPath, rel))) return;
+        const old = args.slice(found.index, found.index + found.count).join(' ');
+        await askOnce(folder, askedMoveClangdKey,
+            `Jolt's compilation database is now in ${arg.slice(CLANGD_DIR.length + 1)}. Should clangd use it there? Yes replaces ${old} with ${arg} in clangd.arguments in this folder's settings.`,
+            async () => {
+                const next = [...args];
+                next.splice(found.index, found.count, arg);
+                await config.update(CLANGD_SETTING, next, vscode.ConfigurationTarget.WorkspaceFolder);
+            });
     }
 
     // One jolt compdb for folder (rule 1): the last request built in it, or
-    // none; never -o.
+    // none, with -o jolt.compdb.path, whose directory is created first. A
+    // jolt.compdb.path that isn't used fails without running it (rule 9).
     async function generate(folder, key, s) {
         const request = state.get(lastBuildKey(folder));
-        const args = request ? ['compdb', request] : ['compdb'];
+        const db = databaseOf(folder);
+        const args = ['compdb', '-o', db.rel, ...(request ? [request] : [])];
         generating++;
         showStatus();
         output.clear();
-        output.appendLine(`jolt ${args.join(' ')} (in ${folder.uri.fsPath})`);
         let ok = false;
-        try {
-            ok = (await run(program(), args, folder.uri.fsPath, (text) => output.append(text))).ok;
-        } catch (e) {
-            output.appendLine(String(e && e.message ? e.message : e));
+        if (db.error) {
+            output.appendLine(db.error);
+        } else {
+            output.appendLine(`jolt ${args.join(' ')} (in ${folder.uri.fsPath})`);
+            try {
+                mkdir(path.dirname(databaseFile(folder.uri.fsPath, db.rel)));
+                ok = (await run(program(), args, folder.uri.fsPath, (text) => output.append(text))).ok;
+            } catch (e) {
+                output.appendLine(String(e && e.message ? e.message : e));
+            }
         }
         generating--;
         s.failed = !ok;
         if (ok) {
             await state.update(generatedForKey(key), request || '');
-            const root = rootOf(folder);
-            if (root) question = question.then(() => offerCpptools(folder, root));
+            if (rootOf(folder)) {
+                question = question.then(() => offerCpptools(folder, db.rel)).then(() => offerClangd(folder, db.rel));
+            }
         }
         showStatus();
     }
@@ -215,7 +345,8 @@ function createCompdb(deps) {
         const changed = (uri) => {
             if (path.basename(uri.fsPath) === 'jolt.workspace') roots.delete(folder.uri.toString());
             const root = rootOf(folder);
-            if (root && watched(uri.fsPath, root)) trigger(folder);
+            const db = databaseOf(folder);
+            if (root && watched(uri.fsPath, root, db.rel ? databaseFile(folder.uri.fsPath, db.rel) : null)) trigger(folder);
         };
         w.onDidCreate(changed);
         w.onDidDelete(changed);
@@ -224,8 +355,8 @@ function createCompdb(deps) {
 
     function opened(folder) {
         watch(folder);
-        const root = rootOf(folder);
-        if (root && !isFile(path.join(root, DATABASE))) trigger(folder);
+        const db = databaseOf(folder);
+        if (rootOf(folder) && (db.error || !isFile(databaseFile(folder.uri.fsPath, db.rel)))) trigger(folder);
     }
 
     function closed(folder) {
@@ -272,8 +403,8 @@ function createCompdb(deps) {
     return {
         register,
         generateAll,
-        // For the tests: resolves when no generation runs and the question
-        // of rule 6 is answered.
+        // For the tests: resolves when no generation runs and the questions
+        // of rules 6, 7 and 10 are answered.
         async idle() {
             for (;;) {
                 const running = [...slots.values()].map((s) => s.running).filter(Boolean);
@@ -285,4 +416,7 @@ function createCompdb(deps) {
     };
 }
 
-module.exports = { createCompdb, findRoot, watched, isRecipe, databaseSetting, DATABASE, DELAY, GENERATE, SHOW_OUTPUT, CPPTOOLS };
+module.exports = {
+    createCompdb, findRoot, watched, isRecipe, databasePath, databaseSetting, clangdArgument,
+    DATABASE, DEFAULT_PATH, DELAY, GENERATE, SHOW_OUTPUT, CPPTOOLS, CLANGD,
+};

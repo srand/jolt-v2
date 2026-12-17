@@ -99,7 +99,8 @@ async function stop() {
 function activate(context) {
     const tasks = createTasks({ vscode, program: joltPath, run, state: context.workspaceState });
     context.subscriptions.push(vscode.tasks.registerTaskProvider(TYPE, tasks));
-    const compdb = createCompdb({ vscode, program: joltPath, run: runStreaming, state: context.workspaceState, isFile });
+    const mkdir = (dir) => fs.mkdirSync(dir, { recursive: true });
+    const compdb = createCompdb({ vscode, program: joltPath, run: runStreaming, state: context.workspaceState, isFile, mkdir });
     context.subscriptions.push(...compdb.register());
     context.subscriptions.push(vscode.workspace.onDidChangeConfiguration(async (e) => {
         if (e.affectsConfiguration('jolt.path')) {

@@ -2681,7 +2681,10 @@ requirements:
   # build directory mapped, the build directory assembled at
   # <config>/<task>/.out/build. The hard links placed below .jolt/compdb
   # are recorded in .jolt/compdb.links and removed one by one before it is
-  # replaced (CACHE-001 rule 11). Not yet: opaque jobs' records (rule 9,
+  # replaced (CACHE-001 rule 11). Rule 12: when -o names a file below
+  # .jolt/compdb, PlaceCompdb removes everything else there and moves the
+  # new directory's entries in around it, so the database stays until
+  # ReplaceFile renames the new one over it. Not yet: opaque jobs' records (rule 9,
   # S05 to S07), deferred by the user 2026-12-14.
   - id: IDE-002
     implementation:
@@ -2737,6 +2740,10 @@ requirements:
         ref: tests/acceptance/compdb_test.cpp#IDE002.CompdbJsonIsClangsFormat
       - kind: unit
         ref: tests/acceptance/compdb_test.cpp#IDE002.ReplaceFileReplacesItWhole
+      - kind: unit
+        ref: tests/acceptance/compdb_test.cpp#IDE002.Rule12_PlaceCompdbNeverRemovesTheKeptFile
+      - kind: acceptance
+        ref: tests/acceptance/compdb_test.cpp#CompdbProtoTest.IDE002_Rule12_EmptyingJoltCompdbKeepsTheDatabaseOutputNamesThere
       - kind: integration
         ref: tests/acceptance/compdb_test.cpp#CompdbTest.IDE002_Rule7_ACEntryGetsTheCIncludeDirectoriesAndACxxEntryTheCxxOnes
       - kind: unit
@@ -2775,8 +2782,13 @@ requirements:
   # IDE-003's tasks, on the command and, with jolt.compdb.auto, on opening,
   # saving a recipe, the end of a build of another request and file events;
   # a 2-second debounce, one run per Jolt workspace plus one queued, a status
-  # bar item and output channel, the one-time C/C++ question. Unit tests of
-  # every scenario with the clock and jolt stood in for (S03, S05, S07, S09,
+  # bar item and output channel, the one-time C/C++ question; jolt compdb
+  # -o jolt.compdb.path (default .jolt/compdb/compile_commands.json, its
+  # directory created first, an absolute or '..' path a failed generation),
+  # the one-time clangd question (--compile-commands-dir in clangd.arguments)
+  # and the questions to move a setting that names another database or
+  # directory of the folder (rules 1, 7, 9, 10). Unit tests of
+  # every scenario with the clock and jolt stood in for (S03, S05, S07,
   # S11 and S12 there only); acceptance tests against a real jolt
   # ($JOLT_TEST_JOLT, in nix-shell for gcc, protoc and protobuf).
   - id: IDE-004
@@ -2801,6 +2813,18 @@ requirements:
         ref: "editors/vscode/test/acceptance.test.js#IDE004_S08 C/C++ is offered the database once"
       - kind: acceptance
         ref: "editors/vscode/test/acceptance.test.js#IDE004_S13 files under .jolt and the database itself don't regenerate it"
+      - kind: acceptance
+        ref: "editors/vscode/test/acceptance.test.js#IDE004_S09 clangd is offered the database once"
+      - kind: acceptance
+        ref: "editors/vscode/test/acceptance.test.js#IDE004_S14 the database can be kept at the workspace root"
+      - kind: acceptance
+        ref: "editors/vscode/test/acceptance.test.js#IDE004_S15 a path outside the workspace folder isn't used"
+      - kind: acceptance
+        ref: "editors/vscode/test/acceptance.test.js#IDE004_S16 jolt compdb keeps the database it writes in .jolt/compdb"
+      - kind: acceptance
+        ref: "editors/vscode/test/acceptance.test.js#IDE004_S17 a workspace set up for the root database is asked to move"
+      - kind: acceptance
+        ref: "editors/vscode/test/acceptance.test.js#IDE004_S18 after jolt clean, the database is generated again"
   # DIST-001: the client's side of --remote (src/dist/client.*,
   # src/engine/session.cpp, jolt build --remote and --priority): the build
   # opened under the shared cache's build id with a toolchain request per
