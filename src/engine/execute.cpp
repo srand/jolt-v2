@@ -167,6 +167,14 @@ bool isRegular(const std::string& p) {
     return !err && fi->Mode().IsRegular();
 }
 
+// A regular file with an execute permission bit: checked by its metadata,
+// without reading it, so that staging an artifact again reads none of its
+// files (CACHE-001 S11).
+bool isExecutableFile(const std::string& p) {
+    auto [fi, err] = os::Stat(p);
+    return !err && fi->Mode().IsRegular() && (fi->Mode().Perm() & 0111) != 0;
+}
+
 bool isDirectory(const std::string& p) {
     auto [fi, err] = os::Stat(p);
     return !err && fi->IsDir();
@@ -7627,8 +7635,10 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             auto st = req.staged.find(StagedKey(seg.producer, seg.text));
             const std::string at = st != req.staged.end() ? slash(slash(stage, "deps"), st->second)
                                                           : slash(slash(slash(stage, "deps"), ident::Hex(pit->second)), seg.text);
+            // Only an executable: an archive or a data file among the
+            // arguments (a link's big.a) isn't run, and isn't read here.
             const std::string host = onHost(at);
-            if (!isRegular(host)) continue;
+            if (!isExecutableFile(host)) continue;
             for (const auto& lib : sharedLibraries(host)) {
                 if (!outside(relativeTo(normal(lib), normal(cache_.Dir())))) continue;
                 mounts.insert(lib);
