@@ -131,13 +131,15 @@ int Worker(const WorkerCliOptions& o, io::Writer& err) {
         w.id = os::Hostname().first.str();
     }
     w.version = std::string(JoltVersion);
-    // Its devices and secrets (SANDBOX-006, SANDBOX-007), and /dev/kvm
-    // (SANDBOX-005), for jobs with capabilities.
+    // Its devices and secrets (SANDBOX-006, SANDBOX-007), /dev/kvm
+    // (SANDBOX-005) and binfmt_misc's emulators (SANDBOX-010), for jobs
+    // with capabilities.
     w.machine.name = w.id;
     w.machine.devices = c.devices;
     w.machine.secrets_dir = c.secrets_dir;
     w.machine.device_locks_dir = o.device_locks_dir;
     if (o.kvm_device) w.machine.kvm = *o.kvm_device;
+    if (o.binfmt_dir) w.machine.binfmt_dir = *o.binfmt_dir;
     w.machine.environment = o.environment;
     w.backoff = o.backoff;
     w.sandbox_unavailable = o.sandbox_unavailable;

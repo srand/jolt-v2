@@ -217,10 +217,10 @@ Error MisplacedCapability(const std::string& file, const Stmt& s) {
 std::optional<Error> UnknownCapability(const std::string& file, const Stmt& s, std::string& name) {
     // caps.network (SANDBOX-004), caps.kvm (SANDBOX-005), caps.device.<name>
     // (SANDBOX-006), caps.secret.<name>, a name in lower case (SANDBOX-007),
-    // and caps.sandbox (SANDBOX-009).
+    // caps.sandbox (SANDBOX-009) and caps.emulation (SANDBOX-010).
     name.clear();
     const auto& t = s.target;
-    if (t.size() == 2 && (t[1] == "network" || t[1] == "kvm" || t[1] == "sandbox")) {
+    if (t.size() == 2 && (t[1] == "network" || t[1] == "kvm" || t[1] == "sandbox" || t[1] == "emulation")) {
         name = t[1];
         return std::nullopt;
     }
@@ -237,7 +237,7 @@ std::optional<Error> UnknownCapability(const std::string& file, const Stmt& s, s
         return std::nullopt;
     }
     return Error{file, s.pos,
-                 std::format("there is no capability \"{}\"; the capabilities there are: network, kvm, sandbox, device.<name> and secret.<name>", dotted(t))};
+                 std::format("there is no capability \"{}\"; the capabilities there are: network, kvm, sandbox, emulation, device.<name> and secret.<name>", dotted(t))};
 }
 
 bool UsesHost(const Stmt& s) { return s.kind == Stmt::Kind::use && !s.target.empty() && s.target[0] == "host"; }

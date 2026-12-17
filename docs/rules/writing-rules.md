@@ -243,6 +243,7 @@ jobs:
 | `caps.kvm` | `/dev/kvm`, read and write, on a machine that has it. |
 | `caps.device.<name>` | The device the machine declares as `<name>`, one job at a time. |
 | `caps.sandbox` | No violation detection, so that the Jolt sandboxes the job starts detect their own; it stays confined ([Sandbox](sandbox.md#capabilities)). |
+| `caps.emulation` | The interpreters of the emulators registered with binfmt_misc without the `F` flag, such as qemu-user, so that programs of other architectures run ([Sandbox](sandbox.md#32-bit-and-emulated-programs)). |
 | `caps.secret.<name>` | The secret `<name>`, as `$JOLT_SECRET_<NAME>` and the file `secrets/<name>` of its temp directory. |
 
 A rule grants one with `use caps.<name>` in its body, like
@@ -277,15 +278,16 @@ case: `caps.secret.signing_key`.
 
 The names of a job's capabilities are part of its fingerprint, so granting
 or removing one runs the job again. Nothing else of them is: not what the
-network serves, not a device's path, not a secret's value. A job with
+network serves, not a device's path, not a secret's value, not an
+emulator. A job with
 capabilities is cached and shared like any other, so keep its result
 reproducible yourself, for example by pinning versions or checking
 checksums in its command, and keep secrets out of its outputs. See
 [The sandbox](sandbox.md#capabilities) for what such a job can reach and
 read.
 
-In a [remote build](../remote-builds.md), a job with `caps.kvm`, a device
-or a secret runs only on a worker that offers it (network every worker
+In a [remote build](../remote-builds.md), a job with `caps.kvm`,
+`caps.emulation`, a device or a secret runs only on a worker that offers it (network every worker
 has); a job no worker can run fails after the scheduler's wait for a
 worker, naming the job and the capability.
 

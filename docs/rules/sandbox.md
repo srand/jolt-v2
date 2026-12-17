@@ -118,8 +118,8 @@ applies to it unchanged.
 
 ## Capabilities
 
-Besides the network, a rule can grant its jobs `/dev/kvm`, a named device
-or a secret ([capabilities](writing-rules.md#capabilities)). They come from
+Besides the network, a rule can grant its jobs `/dev/kvm`, a named device,
+a secret or the machine's emulators ([capabilities](writing-rules.md#capabilities)). They come from
 the machine that runs the job: on your machine from your **machine file**,
 `$XDG_CONFIG_HOME/jolt/machine.conf` (by default
 `~/.config/jolt/machine.conf`), and on a worker from
@@ -169,6 +169,37 @@ its line and the value, and no build starts.
   are refused and its connections fail, but none of that is reported or
   fails the job; it fails only when its command does. Any machine offers
   it. On macOS and Windows it changes nothing but the fingerprint.
+- **`caps.emulation`**: for jobs that run programs of another architecture
+  through an emulator registered with the kernel's `binfmt_misc`, such as
+  `qemu-user`. The job can read the interpreter of each enabled
+  registration, at the path the registration names, and, for one that is
+  dynamically linked, its loader and libraries; they aren't the job's
+  inputs, and changing the emulator doesn't run the job again. A machine
+  offers it when `/proc/sys/fs/binfmt_misc` has at least one enabled
+  registration; on one that doesn't, the job fails before its command
+  runs, saying no emulator is registered with binfmt_misc. Only emulators
+  registered without the `F` flag need it (see below).
+
+## 32-bit and emulated programs
+
+On Linux a job's programs may be 32-bit: i386 programs on an x86-64
+machine, such as the tools of a Yocto SDK built for i686, and AArch32
+programs on an AArch64 machine whose CPU runs them. They run in the
+sandbox as 64-bit ones do, and what they try is checked the same way: a
+read of a hidden file of the workspace or a connection (through i386's
+`socketcall` too) is a violation exactly as it is for a 64-bit program.
+The x32 ABI isn't supported.
+
+A program of an architecture the machine doesn't run natively runs when the
+kernel has an emulator for it registered with `binfmt_misc`. An emulator
+registered with the `F` flag (as Debian's and Ubuntu's `qemu-user-binfmt`
+registers them) runs in every job's sandbox: the kernel opened it when it was
+registered. One registered without `F` is looked up by its path when the
+program starts, inside the sandbox, so it runs only in the jobs of a rule
+that uses `caps.emulation`; in any other job, running such a program fails
+the job with an error that names the program, the emulator and
+`caps.emulation`. A job that ran a program under emulation is cached like
+one that ran it natively.
 
 ## Environment
 

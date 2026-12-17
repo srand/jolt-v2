@@ -11,6 +11,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -76,6 +77,35 @@ struct ImageStep {
     std::vector<StepMount> mounts;
 };
 
+// A registration of binfmt_misc (SANDBOX-010): the kernel runs a program
+// whose first bytes match its magic, or whose name has its extension,
+// with its interpreter, such as qemu-user for another architecture's
+// programs. With the F flag the kernel opened the interpreter when it was
+// registered, and it runs in any sandbox; without it the interpreter is
+// looked up by its path when a program is executed, in the job's
+// sandbox.
+struct Emulator {
+    std::string name;         // the registration's
+    std::string interpreter;  // the path it names
+    bool fixed = false;       // the F flag
+    // What it matches: magic, under mask (every bit if empty), at offset;
+    // or, if set, the extension of the file's name (without the dot).
+    long offset = 0;
+    std::string magic, mask;
+    std::string extension;
+    friend bool operator==(const Emulator&, const Emulator&) = default;
+};
+
+// The enabled registrations of the binfmt_misc directory dir; none if it
+// isn't mounted there, or binfmt_misc is disabled (its status file says
+// so).
+std::vector<Emulator> Emulators(const std::string& dir = "/proc/sys/fs/binfmt_misc");
+
+// Whether the kernel runs a file named name (its last element) whose
+// first bytes are head with e's interpreter: its magic matches, or its
+// name has e's extension.
+bool Runs(const Emulator& e, std::string_view name, std::string_view head);
+
 struct Spec {
     std::vector<std::string> argv;  // argv[0] is found on the sandbox's PATH if it has no directory
     std::vector<std::pair<std::string, std::string>> env;  // the whole environment (SANDBOX-001)
@@ -128,6 +158,12 @@ struct Spec {
     // /etc/hosts of the machine are, over the image's. argv[0] is found on
     // the PATH of env inside the image.
     std::optional<ImageStep> step = {};
+    // The machine's binfmt_misc registrations (SANDBOX-010): the command
+    // executing a program that one without the F flag runs, whose
+    // interpreter isn't in the sandbox, fails the job (Result's
+    // missing_emulators). A job with caps.emulation has their interpreters
+    // in its mounts.
+    std::vector<Emulator> emulators = {};
 };
 
 // The files a job with network access may read besides its mounts, for
@@ -158,6 +194,14 @@ struct Result {
     // (SANDBOX-001). On Linux, outside an image's root, also a command that
     // isn't on the job's PATH but is on the machine's: "execute" its path.
     std::vector<Violation> violations;
+    // The programs the command executed whose emulator, registered with
+    // binfmt_misc without the F flag, isn't in its sandbox (SANDBOX-010
+    // rule 5): each program's path and its emulator's, once.
+    struct MissingEmulator {
+        std::string program, emulator;
+        friend bool operator==(const MissingEmulator&, const MissingEmulator&) = default;
+    };
+    std::vector<MissingEmulator> missing_emulators;
 };
 
 // The error that names a job's violations (SANDBOX-001 rules 6 and 8):

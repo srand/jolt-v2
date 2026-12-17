@@ -25,15 +25,19 @@ namespace jolt::sandbox::seccomp {
 // other calls that change a file by its path) and, unless it has the
 // machine's network, connect, sendto, sendmsg and sendmmsg go to the
 // listener; io_uring_setup and open_by_handle_at, which would get past the
-// filter, fail with ENOSYS, as does every call of another architecture's
-// ABI; the rest are allowed. Without detect, for a job with caps.sandbox
-// (SANDBOX-009), no call goes to a listener.
+// filter, fail with ENOSYS; the rest are allowed. It does so in the
+// machine's ABI and in the 32-bit one its CPU runs, i386 on x86-64 and
+// AArch32 on AArch64, each with its own numbers (where i386's socketcall
+// connects or sends, it goes to the listener too); every call of another
+// ABI, x32's among them, fails with ENOSYS (SANDBOX-010, ADR-0008).
+// Without detect, for a job with caps.sandbox (SANDBOX-009), no call goes
+// to a listener.
 std::vector<gopp::unix::SockFilter> Program(bool network, bool detect = true);
 
 // The filter of a program the client runs while recording the paths it
-// uses (DIST-005 rule 2): Program's path calls, with the machine's
-// network, and the calls that list a directory (getdents, getdents64),
-// which a Recorder records as listing it.
+// uses (DIST-005 rule 2): Program's path calls, in the same ABIs, with the
+// machine's network, and the calls that list a directory (getdents,
+// getdents64, i386's readdir), which a Recorder records as listing it.
 std::vector<gopp::unix::SockFilter> RecordProgram();
 
 // One line of the report per violation, and back.
@@ -60,8 +64,12 @@ public:
     // exists outside the sandbox.
     // watched: where reading, listing or checking a path that exists
     // outside the sandbox is a violation; elsewhere only executing it is.
+    // emulators: the binfmt_misc registrations of the machine (Spec's):
+    // executing a program that one registered without the F flag runs,
+    // whose interpreter isn't in the sandbox, is recorded as the access
+    // "emulate" of "<program>\t<interpreter>" (SANDBOX-010 rule 5).
     Supervisor(int listener, int hostRoot, std::vector<std::string> writable, std::vector<std::string> watched,
-               std::function<void(const Violation&)> record);
+               std::function<void(const Violation&)> record, std::vector<Emulator> emulators = {});
     // Reports the executes still held (Flush).
     ~Supervisor();
     Supervisor(const Supervisor&) = delete;
@@ -86,13 +94,21 @@ private:
     bool writable(const std::string& path) const;
     bool watched(const std::string& path) const;
     void checkAddress(int pid, gopp::uint64 addr, gopp::uint64 len);
-    void checkMsghdr(int pid, gopp::uint64 msg);
+    // wide: the call's ABI is 64-bit; a 32-bit one's structures have
+    // pointers and sizes of 32 bits.
+    void checkMsghdr(int pid, gopp::uint64 msg, bool wide);
+    void checkNetwork(int pid, int call, const gopp::uint64* args, bool wide);
+    // Records the access "emulate" if path is a program, or a script whose
+    // interpreter is one, that an emulator registered without the F flag
+    // runs and whose interpreter isn't in the sandbox.
+    void emulated(const std::string& path, bool follow, int depth = 0);
 
     int listener_;
     int hostRoot_;
     std::vector<std::string> writable_;
     std::vector<std::string> watched_;
     std::function<void(const Violation&)> record_;
+    std::vector<Emulator> emulators_;
     std::set<std::pair<std::string, std::string>> seen_;
     // The executes held: the process and the path, in the order tried.
     std::vector<std::pair<int, std::string>> held_;

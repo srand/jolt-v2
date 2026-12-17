@@ -131,11 +131,12 @@ scheduler.
 
 ## Devices, KVM and secrets
 
-Jobs whose rules use `caps.kvm`, `caps.device.<name>` or
+Jobs whose rules use `caps.kvm`, `caps.emulation`, `caps.device.<name>` or
 `caps.secret.<name>` ([capabilities](rules/writing-rules.md#capabilities))
 run only on workers that offer them. A worker offers `kvm` when `/dev/kvm`
-exists and its user can read and write it, and the devices and secrets you
-give it:
+exists and its user can read and write it, `emulation` when
+`/proc/sys/fs/binfmt_misc` has an enabled registration (an emulator such as
+qemu-user), and the devices and secrets you give it:
 
 ```text
 worker {

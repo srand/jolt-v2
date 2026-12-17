@@ -162,6 +162,16 @@ std::string encodeSpec(const Spec& s, const std::string& prog) {
             put(o, std::to_string(m.mode));
         }
     }
+    put(o, std::to_string(s.emulators.size()));
+    for (const auto& e : s.emulators) {
+        put(o, e.name);
+        put(o, e.interpreter);
+        put(o, e.fixed ? "1" : "0");
+        put(o, std::to_string(e.offset));
+        put(o, e.magic);
+        put(o, e.mask);
+        put(o, e.extension);
+    }
     return o;
 }
 
@@ -221,6 +231,17 @@ ReadSpec decodeSpec(std::string_view text) {
             st.mounts.push_back(std::move(m));
         }
         r.spec.step = std::move(st);
+    }
+    for (long long n = in.num(); n > 0; --n) {
+        Emulator e;
+        e.name = in.get();
+        e.interpreter = in.get();
+        e.fixed = in.get() == "1";
+        e.offset = static_cast<long>(in.num());
+        e.magic = in.get();
+        e.mask = in.get();
+        e.extension = in.get();
+        r.spec.emulators.push_back(std::move(e));
     }
     return r;
 }
@@ -1146,7 +1167,7 @@ int init(std::string_view specFile) {
         // tells the client to read the reason (setupFailed).
         report(said.empty() ? std::string("the command's first process ended before it installed the seccomp filter") : said);
     }
-    seccomp::Supervisor supervisor(listener, hostRoot, writable, watched, record);
+    seccomp::Supervisor supervisor(listener, hostRoot, writable, watched, record, s.emulators);
 
     // PID 1 reaps every process until the command exits. Past its time
     // limit, every process of the job gets SIGTERM, and those still running
@@ -1678,6 +1699,14 @@ Result Run(const Spec& spec) {
     }
     // What it tried that the sandbox forbids (SANDBOX-001 rules 6 and 8).
     res.violations = seccomp::Decode(readText(under(spec.scratch, "violations")));
+    // A program whose emulator isn't in the sandbox (SANDBOX-010 rule 5):
+    // "<program>\t<emulator>".
+    std::erase_if(res.violations, [&](const Violation& v) {
+        if (v.access != "emulate") return false;
+        const std::size_t tab = v.target.find('\t');
+        if (tab != std::string::npos) res.missing_emulators.push_back({v.target.substr(0, tab), v.target.substr(tab + 1)});
+        return true;
+    });
     // Stopped for its time limit (SANDBOX-003).
     res.timed_out = readText(under(spec.scratch, "timed-out")).starts_with('1');
     // A command that couldn't be executed says so on its output.

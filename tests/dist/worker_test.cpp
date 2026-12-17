@@ -1327,6 +1327,7 @@ TEST_F(WorkerTest, DIST002_AWorkerRegistersWithTheNamesOfItsCapabilities) {
     jolt::cli::WorkerCliOptions o;
     o.path = "";
     o.kvm_device = filepath::Join(base, "kvm").str();
+    o.binfmt_dir = filepath::Join(base, "no-binfmt").str();
     o.environment = std::vector<std::pair<std::string, std::string>>{{"JOLT_SECRET_SIGNING_KEY", "s3cr3t-key"}};
     auto w = startWorker(gccToolchain() + "  id = \"w1\"\n  devices {\n    board1 = \"/dev/ttyUSB0\"\n  }\n  secrets_dir = \"" + filepath::Join(base, "secrets").str() +
                              "\"\n",
@@ -1345,6 +1346,7 @@ TEST_F(WorkerTest, DIST002_AWorkerRegistersAgainWhenKvmAppearsOrDisappears) {
     jolt::cli::WorkerCliOptions o;
     o.path = "";
     o.kvm_device = filepath::Join(base, "kvm").str();
+    o.binfmt_dir = filepath::Join(base, "no-binfmt").str();
     o.environment = std::vector<std::pair<std::string, std::string>>{};
     auto w = startWorker(gccToolchain() + "  id = \"w1\"\n", o);
     ASSERT_TRUE(eventually([&] { return schedLog.has("worker w1 registered"); })) << schedLog.str() << w->log->str();

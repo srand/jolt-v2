@@ -1496,6 +1496,21 @@ TEST(SchedulerSANDBOX005, S03_AJobWithCapsKvmIsAssignedToTheWorkerWithKvm) {
     }
 }
 
+TEST(SchedulerSANDBOX010, S08_AJobWithCapsEmulationIsAssignedToTheWorkerThatOffersIt) {
+    for (int round = 0; round < 4; ++round) {
+        Sim sim;
+        // Registered in either order: placement doesn't decide it by chance.
+        if (round % 2) {
+            offeringWorker(sim, "w1", {});
+            offeringWorker(sim, "w2", {"emulation"});
+        } else {
+            offeringWorker(sim, "w2", {"emulation"});
+            offeringWorker(sim, "w1", {});
+        }
+        EXPECT_EQ(placedOn(sim, {"emulation"}, {"w1", "w2"}), std::vector<std::string>{"w2"});
+    }
+}
+
 TEST(SchedulerSANDBOX006, S04_AJobWithADeviceIsAssignedToTheWorkerThatDeclaresIt) {
     Sim sim;
     offeringWorker(sim, "w2", {"device.board2", "kvm"});

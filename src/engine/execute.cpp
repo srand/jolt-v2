@@ -4307,8 +4307,35 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     const Machine& machine = machine_ ? *machine_ : fallback;
     std::vector<std::string> devices;            // to hold, one job at a time (SANDBOX-006)
     std::vector<std::pair<std::string, std::string>> secrets;  // name, value (SANDBOX-007)
+    // The emulators binfmt_misc runs other architectures' programs with: a
+    // program one registered without the F flag runs fails the job unless
+    // caps.emulation puts it in its sandbox (SANDBOX-010).
+    // With F registrations only, there is nothing to tell, and the
+    // supervisor reads no program's first bytes.
+    const std::vector<sandbox::Emulator> emulators = sandbox::Emulators(machine.binfmt_dir);
+    if (std::any_of(emulators.begin(), emulators.end(), [](const auto& e) { return !e.fixed; })) spec.emulators = emulators;
     for (const auto& cap : job.caps) {
-        if (cap == "kvm") {
+        if (cap == "emulation") {
+            if (emulators.empty()) {
+                res.error = std::format("{}: caps.emulation: no emulator is registered with binfmt_misc on the machine {} ({} has no enabled "
+                                        "registration)",
+                                        req.name, machine.name, machine.binfmt_dir);
+                return res;
+            }
+            // Each interpreter at its path, its links followed (the
+            // sandbox shows a link as a link), and the loader and
+            // libraries of a dynamically linked one; none are inputs.
+            std::set<std::string> shown;
+            for (const auto& e : emulators) {
+                std::vector<std::string> files = {e.interpreter};
+                if (exists(e.interpreter)) {
+                    for (auto& lib : sharedLibraries(e.interpreter)) files.push_back(std::move(lib));
+                }
+                for (const auto& f : files) {
+                    if (exists(f) && shown.insert(f).second) spec.mounts.push_back(sandbox::Mount{f, false});
+                }
+            }
+        } else if (cap == "kvm") {
             if (!OffersKvm(machine)) {
                 res.error = std::format("{}: caps.kvm: the machine {} has no usable {}: it doesn't exist, or the user that runs Jolt can't read and "
                                         "write it",
@@ -5453,7 +5480,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         }
         r = sandbox::Run(spec);
         output += r.output;
-        if (r.timed_out || r.error || r.exit_code != 0 || !r.violations.empty()) {
+        if (r.timed_out || r.error || r.exit_code != 0 || !r.violations.empty() || !r.missing_emulators.empty()) {
             if (!job.steps.empty()) failedStep = job.steps[k].first;
             break;
         }
@@ -5497,6 +5524,17 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         auto text = readWhole(onHost(file));
         return text ? cxx::modules::HeaderUnitImport(*text) : std::nullopt;
     };
+    // A program whose emulator, registered without the F flag, isn't in its
+    // sandbox (SANDBOX-010 rule 5).
+    if (!r.missing_emulators.empty()) {
+        const auto& m = r.missing_emulators.front();
+        const std::string what = std::format("{} runs through the emulator {}, which binfmt_misc registers without the F flag: the emulator "
+                                             "isn't in the job's sandbox without caps.emulation (use caps.emulation in the rule)",
+                                             m.program, m.emulator);
+        res.error = failedStep.empty() ? std::format("{}: {}", who, what) : std::format("{}: the {} step: {}", who, failedStep, what);
+        jobLine("failed", r.output);
+        return res;
+    }
     if (!r.violations.empty()) {
         const std::string what = sandbox::ViolationsText(r.violations);
         res.error = failedStep.empty() ? std::format("{}: {}", who, what) : std::format("{}: the {} step: {}", who, failedStep, what);

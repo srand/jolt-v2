@@ -3,6 +3,7 @@
 #include "dsl/eval.hpp"
 #include "dsl/parser.hpp"
 #include "ident/hash.hpp"
+#include "sandbox/sandbox.hpp"
 
 #include <gopp/errors.hpp>
 #include <gopp/os.hpp>
@@ -267,9 +268,12 @@ SecretValue LookUpSecret(const Machine& m, const std::string& name) {
     return out;
 }
 
+bool OffersEmulation(const Machine& m) { return !sandbox::Emulators(m.binfmt_dir).empty(); }
+
 std::variant<std::vector<std::string>, std::string> OfferedCaps(const Machine& m) {
     std::set<std::string> caps;
     if (OffersKvm(m)) caps.insert("kvm");
+    if (OffersEmulation(m)) caps.insert("emulation");
     for (const auto& [name, path] : m.devices) caps.insert("device." + name);
     std::vector<std::pair<std::string, std::string>> own;
     for (const auto& [k, v] : environmentOf(m, own)) {

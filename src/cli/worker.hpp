@@ -44,6 +44,9 @@ struct WorkerCliOptions {
     // unset): SANDBOX-005, SANDBOX-006, SANDBOX-007.
     std::string device_locks_dir;
     std::optional<std::string> kvm_device;
+    // The binfmt_misc directory whose registrations make it offer
+    // caps.emulation (/proc/sys/fs/binfmt_misc if unset): SANDBOX-010.
+    std::optional<std::string> binfmt_dir;
     std::optional<std::vector<std::pair<std::string, std::string>>> environment;
     // Called with the settings the worker runs with, before it starts.
     std::function<void(const dist::WorkerOptions&)> on_start;

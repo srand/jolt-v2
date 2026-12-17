@@ -96,6 +96,8 @@ struct WorkerSetup {
     std::string conf = {};
     std::optional<std::string> kvm = {};
     std::vector<std::pair<std::string, std::string>> secrets = {};
+    // SANDBOX-010: its binfmt_misc directory (none if unset).
+    std::optional<std::string> binfmt_dir = {};
     // The PATH it detects its toolchains on, without a toolchain list
     // (DIST-002 rule 5); with toolchain false and none, an empty directory.
     std::optional<std::string> path = {};
@@ -306,6 +308,7 @@ protected:
         o.cpu_slots_dir = Join(base, "cpus");  // not the machine's (ENGINE-005)
         o.device_locks_dir = Join(base, "locks");
         o.kvm_device = setup.kvm.value_or(Join(dir, "no-kvm"));
+        o.binfmt_dir = setup.binfmt_dir.value_or(Join(dir, "no-binfmt"));
         o.environment = setup.secrets;
         o.backoff = {100ms};
         if (server) o.http.transport = server->Client().Transport;
@@ -1692,6 +1695,28 @@ TEST_F(CapsClusterTest, SANDBOX005_S03_ARemoteBuildPlacesTheJobOnAWorkerWithKvm)
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << workerLogs();
     EXPECT_EQ(readFile(Join(ws, ".jolt/out/linux-amd64-gcc/img.test/out/boot.txt")), "booted\n");
     ranOnW1("img.test@linux-amd64-gcc job boot.txt");
+}
+
+// w2's binfmt_misc directory (the test's) has an enabled registration: it
+// offers caps.emulation, and w1, which has none, doesn't.
+TEST_F(CapsClusterTest, SANDBOX010_S08_ARemoteBuildPlacesTheJobOnAWorkerThatOffersEmulation) {
+    const std::string binfmt = Join(base, "w2", "binfmt_misc");
+    MkdirAll(binfmt);
+    WriteFile(Join(base, "w2", "qemu-fake"), "", 0755);
+    WriteFile(Join(binfmt, "status"), "enabled\n");
+    WriteFile(Join(binfmt, "qemu-fake"), "enabled\ninterpreter " + Join(base, "w2", "qemu-fake") + "\nflags: \noffset 0\nmagic 4a4f4c5446414b45\n");
+    startWorker("w1");
+    startWorker("w2", WorkerSetup{.has_nix = std::nullopt, .nix_store = nullptr, .binfmt_dir = binfmt});
+    workspace(true);
+    write("build/rules/arm.rules", "host jolttest\nrule arm.test {\n  use host.jolttest\n  use caps.emulation\n" +
+                                       helperJob("ran.txt", {"write", "${out}/ran.txt", "emulated"}) + "  export out { files = outputs(\"\") }\n}\n");
+    write("armtest/jolt.build", "task armtest {\n  use rule.arm.test\n}\n");
+    auto r = run({"armtest"}, true, Join(base, "client-cache"));
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << workerLogs();
+    EXPECT_EQ(readFile(Join(ws, ".jolt/out/linux-amd64-gcc/armtest/out/ran.txt")), "emulated\n");
+    std::string log = schedulerLog.str();
+    EXPECT_TRUE(contains(log, "armtest@linux-amd64-gcc job ran.txt succeeded on w2")) << log;
+    EXPECT_FALSE(contains(log, "on w1")) << log;
 }
 
 TEST_F(CapsClusterTest, SANDBOX006_S04_ARemoteBuildPlacesTheJobOnTheWorkerThatHasTheDevice) {

@@ -209,6 +209,7 @@ TEST_F(MachineTest, DIST002_AWorkerOffersKvmItsDevicesAndTheNamesOfItsSecretsSor
     write("secrets/Not-A-Name", "x");
     Machine m;
     m.kvm = write("kvm", "", 0600);
+    m.binfmt_dir = at("no-binfmt");
     m.devices = {{"board1", "/dev/ttyUSB0"}};
     m.secrets_dir = at("secrets");
     m.environment = std::vector<std::pair<std::string, std::string>>{{"JOLT_SECRET_SIGNING_KEY", "s3cr3t-key"}, {"PATH", "/bin"}};
@@ -221,10 +222,31 @@ TEST_F(MachineTest, DIST002_AWorkerOffersKvmItsDevicesAndTheNamesOfItsSecretsSor
 TEST_F(MachineTest, DIST002_AMachineWithNothingOffersNothing) {
     Machine m;
     m.kvm = at("no-kvm");
+    m.binfmt_dir = at("no-binfmt");
     m.environment = std::vector<std::pair<std::string, std::string>>{};
     auto caps = OfferedCaps(m);
     ASSERT_TRUE(std::holds_alternative<std::vector<std::string>>(caps));
     EXPECT_TRUE(std::get<std::vector<std::string>>(caps).empty());
+}
+
+// SANDBOX-010 rule 6: binfmt_misc with an enabled registration offers
+// caps.emulation; with none enabled, or disabled, it doesn't.
+TEST_F(MachineTest, SANDBOX010_AMachineWithAnEnabledBinfmtRegistrationOffersEmulation) {
+    Machine m;
+    m.kvm = at("no-kvm");
+    m.binfmt_dir = at("binfmt_misc");
+    m.environment = std::vector<std::pair<std::string, std::string>>{};
+    write("binfmt_misc/status", "enabled\n");
+    write("binfmt_misc/register", "");
+    write("binfmt_misc/off", "disabled\ninterpreter /usr/bin/off\nflags: \noffset 0\nmagic 4f4646\n");
+    EXPECT_FALSE(OffersEmulation(m));
+    write("binfmt_misc/qemu-arm", "enabled\ninterpreter /usr/bin/qemu-arm\nflags: F\noffset 0\nmagic 7f454c46\n");
+    EXPECT_TRUE(OffersEmulation(m));
+    auto caps = OfferedCaps(m);
+    ASSERT_TRUE(std::holds_alternative<std::vector<std::string>>(caps));
+    EXPECT_EQ(std::get<std::vector<std::string>>(caps), std::vector<std::string>{"emulation"});
+    write("binfmt_misc/status", "disabled\n");
+    EXPECT_FALSE(OffersEmulation(m));
 }
 
 // A worker notices when its capabilities change while it runs: /dev/kvm
@@ -236,6 +258,7 @@ TEST_F(MachineTest, DIST002_S14_ACapsWatchNoticesWhenTheCapabilitiesChange) {
     write("secrets/deploy", "v");
     Machine m;
     m.kvm = write("kvm", "", 0600);
+    m.binfmt_dir = at("no-binfmt");
     m.secrets_dir = at("secrets");
     m.environment = std::vector<std::pair<std::string, std::string>>{{"JOLT_SECRET_SIGNING_KEY", "k"}};
     auto first = OfferedCaps(m);
@@ -272,6 +295,7 @@ TEST_F(MachineTest, DIST002_ACapsWatchKeepsItsListWhenTheSecretsCantBeRead) {
     write("secrets/deploy", "v");
     Machine m;
     m.kvm = at("no-kvm");
+    m.binfmt_dir = at("no-binfmt");
     m.secrets_dir = at("secrets");
     m.environment = std::vector<std::pair<std::string, std::string>>{};
     CapsWatch w(m, {"secret.deploy"});

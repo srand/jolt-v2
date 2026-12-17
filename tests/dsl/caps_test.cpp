@@ -203,6 +203,20 @@ TEST(SANDBOX005, ARuleThatUsesCapsKvmGrantsIt) {
     EXPECT_EQ(capsOf(std::get<TaskEvaluation>(r), "a"), std::vector<std::string>{"kvm"});
 }
 
+TEST(SANDBOX010, ARuleThatUsesCapsEmulationGrantsIt) {
+    auto r = evaluate("task t {\n  use rule.arm\n}\n", "rule arm {\n  use caps.emulation\n  job {\n    outputs = [\"a\"]\n    run = [\"a\"]\n  }\n}\n");
+    ASSERT_TRUE(std::holds_alternative<TaskEvaluation>(r)) << std::get<Error>(r).String();
+    EXPECT_EQ(capsOf(std::get<TaskEvaluation>(r), "a"), std::vector<std::string>{"emulation"});
+}
+
+TEST(SANDBOX010, AUseBlockGrantsCapsEmulation) {
+    auto r = evaluate("task t {\n  use rule.plain { use caps.emulation }\n  use rule.other\n}\n");
+    ASSERT_TRUE(std::holds_alternative<TaskEvaluation>(r)) << std::get<Error>(r).String();
+    const auto& e = std::get<TaskEvaluation>(r);
+    EXPECT_EQ(capsOf(e, "c"), std::vector<std::string>{"emulation"});
+    EXPECT_TRUE(capsOf(e, "d").empty());
+}
+
 TEST(SANDBOX009, AUseBlockGrantsCapsSandbox) {
     auto r = evaluate("task t {\n  use rule.plain { use caps.sandbox }\n  use rule.other\n}\n");
     ASSERT_TRUE(std::holds_alternative<TaskEvaluation>(r)) << std::get<Error>(r).String();
@@ -239,7 +253,7 @@ TEST(SANDBOX006, CapsDeviceWithoutANameIsAnErrorListingTheCapabilities) {
         auto r = evaluate("task t {\n  use rule.plain {\n    use " + cap + "\n  }\n}\n");
         ASSERT_TRUE(std::holds_alternative<Error>(r)) << cap;
         const Error& e = std::get<Error>(r);
-        EXPECT_NE(e.message.find("the capabilities there are: network, kvm, sandbox, device.<name> and secret.<name>"), std::string::npos) << e.message;
+        EXPECT_NE(e.message.find("the capabilities there are: network, kvm, sandbox, emulation, device.<name> and secret.<name>"), std::string::npos) << e.message;
     }
 }
 

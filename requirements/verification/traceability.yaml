@@ -1385,6 +1385,8 @@ requirements:
       - kind: unit
         ref: tests/dsl/caps_test.cpp#SANDBOX004
       - kind: unit
+        ref: tests/dsl/caps_test.cpp#SANDBOX010
+      - kind: unit
         ref: tests/ident/ident_test.cpp#SANDBOX004
       - kind: contract
         ref: tests/dist/contract_test.cpp#ContractSANDBOX004
@@ -1587,6 +1589,57 @@ requirements:
         ref: tests/dsl/caps_test.cpp#SANDBOX009
       - kind: unit
         ref: tests/dist/scheduler_test.cpp#SchedulerSANDBOX009
+  # SANDBOX-010: the filter has a block per ABI (the machine's and i386 on
+  # x86-64 or AArch32 on AArch64, hard-coded from the kernel's syscall
+  # tables), i386's socketcall filtered on its first argument; the
+  # supervisor and the recorder decode a call by its ABI (32-bit arguments,
+  # compat msghdr and mmsghdr, socketcall's argument array). The machine's
+  # binfmt_misc registrations go into the Spec; on an execve of a program
+  # that one without F runs (magic or extension), whose interpreter isn't
+  # in the sandbox and that no F registration also runs (or of a script
+  # whose #! interpreter is such a program), the supervisor records
+  # "emulate", which the engine turns into the rule-5 error.
+  # caps.emulation mounts each enabled registration's interpreter and the
+  # loader and libraries it loads. Tests of real emulation skip without a
+  # matching registration; the others use a binfmt_misc directory of the
+  # test's.
+  - id: SANDBOX-010
+    implementation:
+      - src/sandbox/seccomp.hpp
+      - src/sandbox/seccomp.cpp
+      - src/sandbox/binfmt.cpp
+      - src/sandbox/sandbox.hpp
+      - src/sandbox/linux.cpp
+      - src/dsl/task.hpp
+      - src/dsl/task.cpp
+      - src/engine/machine.hpp
+      - src/engine/machine.cpp
+      - src/engine/execute.cpp
+      - src/cli/worker.hpp
+      - src/cli/worker.cpp
+    evidence:
+      - kind: unit
+        ref: tests/sandbox/abi32_test.cpp#SANDBOX010
+      - kind: security
+        ref: tests/sandbox/abi32_test.cpp#Abi32Test.SANDBOX010_S01_AnI386ProgramRunsInTheSandbox
+      - kind: security
+        ref: tests/sandbox/abi32_test.cpp#Abi32Test.SANDBOX010_S02_AnI386ProgramReadingAHiddenFileIsReportedLikeA64BitOne
+      - kind: security
+        ref: tests/sandbox/abi32_test.cpp#Abi32Test.SANDBOX010_S03_AnI386ProgramConnectingIsReportedLikeA64BitOne
+      - kind: security
+        ref: tests/sandbox/abi32_test.cpp#Abi32Test.SANDBOX010_S06_AProgramWhoseEmulatorIsntInTheSandboxIsNamedWithIt
+      - kind: integration
+        ref: tests/sandbox/abi32_test.cpp#Abi32Test.SANDBOX010_S04_AnArmProgramRunsThroughAnEmulatorRegisteredWithF
+      - kind: acceptance
+        ref: tests/acceptance/emulation_test.cpp#EmulationTest.SANDBOX010
+      - kind: unit
+        ref: tests/dsl/caps_test.cpp#SANDBOX010
+      - kind: unit
+        ref: tests/dist/scheduler_test.cpp#SchedulerSANDBOX010
+      - kind: unit
+        ref: tests/engine/machine_test.cpp#MachineTest.SANDBOX010_AMachineWithAnEnabledBinfmtRegistrationOffersEmulation
+      - kind: acceptance
+        ref: tests/acceptance/cluster_test.cpp#CapsClusterTest.SANDBOX010_S08_ARemoteBuildPlacesTheJobOnAWorkerThatOffersEmulation
   - id: CXX-004
     implementation:
       - src/cxx/primitives.hpp

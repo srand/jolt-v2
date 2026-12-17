@@ -73,6 +73,10 @@ std::string DefaultDeviceLocksDir();
 // can read and write it (SANDBOX-005).
 bool OffersKvm(const Machine& m);
 
+// Whether the machine offers emulation: binfmt_misc is mounted at its
+// binfmt_dir and has at least one enabled registration (SANDBOX-010).
+bool OffersEmulation(const Machine& m);
+
 // A secret's value, or an error naming the secret and where it was looked
 // for: JOLT_SECRET_<NAME> of the environment, then the file <name> of the
 // secrets directory. A secrets directory or file that others than its
@@ -88,14 +92,15 @@ SecretValue LookUpSecret(const Machine& m, const std::string& name);
 std::string SecretVariable(const std::string& name);
 
 // The capabilities the machine offers besides network, sorted, as
-// RegisterWorker.caps lists them: "kvm", "device.<name>" for each declared
+// RegisterWorker.caps lists them: "kvm", "emulation", "device.<name>" for each declared
 // device, and "secret.<name>" for each secret in the environment or the
 // secrets directory, never a value (DIST-002). An error if the secrets
 // directory or one of its files is refused (LookUpSecret).
 std::variant<std::vector<std::string>, std::string> OfferedCaps(const Machine& m);
 
 // Notices that the capabilities a machine offers changed while it runs
-// (DIST-002): /dev/kvm appeared or became unusable, or a secret was added to
+// (DIST-002): /dev/kvm appeared or became unusable, an emulator was
+// registered or the last one removed, or a secret was added to
 // or removed from the secrets directory. Each Check computes OfferedCaps
 // again and compares it with the list it holds; a worker checks with each
 // heartbeat and registers again when the list changed.
