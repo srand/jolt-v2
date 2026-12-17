@@ -247,6 +247,52 @@ void OutputWindow::Write(const std::string& job, std::string_view data) {
     }
 }
 
+std::string TotalTimeText(std::chrono::duration<double> d) {
+    double s = std::max(0.0, d.count());
+    if (s < 10) return std::format("{:.1f} s", std::floor(s * 10) / 10);
+    auto whole = static_cast<long long>(s);
+    if (whole < 60) return std::format("{} s", whole);
+    if (whole < 3600) return std::format("{} min {} s", whole / 60, whole % 60);
+    return std::format("{} h {} min", whole / 3600, whole % 3600 / 60);
+}
+
+void SilentJobs::Started(const std::string& job, Clock::time_point at) {
+    std::lock_guard lock(mu_);
+    for (auto& e : jobs_) {
+        if (e.job == job) {
+            e.started = e.mark = at;
+            return;
+        }
+    }
+    jobs_.push_back({job, at, at});
+}
+
+void SilentJobs::Wrote(const std::string& job, Clock::time_point at) {
+    std::lock_guard lock(mu_);
+    for (auto& e : jobs_) {
+        if (e.job == job) {
+            e.mark = at;
+            return;
+        }
+    }
+}
+
+void SilentJobs::Ended(const std::string& job) {
+    std::lock_guard lock(mu_);
+    std::erase_if(jobs_, [&](const Entry& e) { return e.job == job; });
+}
+
+std::vector<std::string> SilentJobs::Due(Clock::time_point now, Clock::duration interval) {
+    std::lock_guard lock(mu_);
+    std::vector<std::string> out;
+    for (auto& e : jobs_) {
+        if (now - e.mark < interval) continue;
+        out.push_back(std::format("running {} ({})\n", e.job, TotalTimeText(std::chrono::duration<double>(now - e.started))));
+        e.mark = now;
+    }
+    return out;
+}
+
 void OutputWindow::End(const std::string& job) {
     std::lock_guard lock(mu_);
     jobs_[job].ended = true;

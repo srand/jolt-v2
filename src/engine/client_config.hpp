@@ -13,6 +13,7 @@
 
 #include "engine/build_mode.hpp"
 
+#include <chrono>
 #include <optional>
 #include <string>
 #include <variant>
@@ -26,6 +27,10 @@ struct ClientConfig {
     // mode = "...": the default build mode (DIST-007), and its line.
     std::optional<BuildMode> mode;
     int mode_line = 0;
+    // running_interval = 2 min: how long a job writes nothing before a
+    // "running" line says it still runs (ENGINE-006 rule 30); 0 s turns the
+    // lines off.
+    std::optional<std::chrono::seconds> running_interval;
 };
 
 // $XDG_CONFIG_HOME/jolt/client.conf, by default ~/.config/jolt/client.conf
@@ -37,7 +42,9 @@ std::string DefaultClientConfig();
 // naming the file, its line and the statement; so is a url that isn't https,
 // a ca file that doesn't exist or holds no PEM certificate, which names the
 // file and the ca path, and a mode that isn't one of the four build modes,
-// which names the file, its line and the value (DIST-007).
+// which names the file, its line and the value (DIST-007). running_interval
+// is a duration (DSL-014); anything else is an error naming the file, its
+// line and the value.
 std::variant<ClientConfig, std::string> LoadClientConfig(const std::string& file);
 
 }  // namespace jolt::engine

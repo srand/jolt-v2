@@ -72,6 +72,37 @@ private:
     std::map<std::string, JobState> jobs_;
 };
 
+// A build's total time: 4.2 s, 42 s, 1 min 20 s or 1 h 2 min, rounded down
+// (ENGINE-006).
+std::string TotalTimeText(std::chrono::duration<double> d);
+
+// Jobs that have written nothing for an interval (ENGINE-006 rule 30).
+// Thread-safe.
+class SilentJobs {
+public:
+    using Clock = std::chrono::steady_clock;
+
+    // job's command starts at at.
+    void Started(const std::string& job, Clock::time_point at);
+    // job wrote something at at; one that isn't running is ignored.
+    void Wrote(const std::string& job, Clock::time_point at);
+    // job's command has ended, and its line comes.
+    void Ended(const std::string& job);
+    // "running <job> (<TotalTimeText(now - started)>)\n" for each job silent
+    // for interval since it started, last wrote or last got a line, in the
+    // order they started; each such job's mark moves to now.
+    std::vector<std::string> Due(Clock::time_point now, Clock::duration interval);
+
+private:
+    struct Entry {
+        std::string job;
+        Clock::time_point started;
+        Clock::time_point mark;  // started, or the last write or line
+    };
+    gopp::sync::Mutex mu_;
+    std::vector<Entry> jobs_;  // in the order they started
+};
+
 // A job's transfer as its line shows it (ENGINE-006 rule 26).
 struct TransferStatus {
     std::string name;  // the job's, as its line names it

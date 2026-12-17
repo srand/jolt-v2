@@ -741,11 +741,17 @@ public:
         // stopped at once when the build ends.
         auto stopTicker = gopp::make_chan<bool>();
         auto ticker = std::make_shared<gopp::sync::WaitGroup>();
-        if (opts_.status) {
+        // It also prints the running lines of silent jobs, when stdout
+        // isn't a terminal (rule 30).
+        const bool runningLines = opts_.running_lines && runningInterval_ > std::chrono::milliseconds::zero();
+        if (opts_.status || runningLines) {
             ticker->Add(1);
-            gopp::go([this, stopTicker, ticker] {
+            gopp::go([this, stopTicker, ticker, runningLines] {
                 for (bool done = false; !done;) {
-                    refreshStatus();
+                    if (opts_.status) refreshStatus();
+                    if (runningLines) {
+                        for (const auto& line : silent_.Due(std::chrono::steady_clock::now(), runningInterval_)) print(line);
+                    }
                     gopp::select(gopp::recv(stopTicker, [&](bool) { done = true; }),
                                  gopp::recv(gopp::time::After(gopp::time::Millisecond * 200), [](gopp::time::Time) {}));
                 }
@@ -772,10 +778,10 @@ public:
         // The client exits only once its uploads have finished, and the
         // build's holds go with it (CACHE-002).
         if (shared_) shared_->Finish();
-        if (opts_.status) {
+        if (opts_.status || runningLines) {
             stopTicker.close();
             ticker->Wait();
-            refreshStatus();
+            if (opts_.status) refreshStatus();
         }
         for (const auto& e : res.report.failed) logOnly(e.error + "\n");
         if (inspect_ && !inspectInstance_.empty() && res.report.succeeded) gatherInspection();
@@ -1100,6 +1106,9 @@ private:
     // The lines running jobs wrote, for the status's output window
     // (ENGINE-006 rule 29).
     OutputWindow window_;
+    // The jobs that have written nothing for the running interval (ENGINE-006 rule 30).
+    SilentJobs silent_;
+    std::chrono::milliseconds runningInterval_ = std::chrono::seconds(60);
     gopp::ptr<os::File> log_;                   // .jolt/log/<id>/jolt.log
     std::vector<std::string> preLog_;           // nix.prepare's line, before log_ opened (ENGINE-006)
     std::string logDir_;
@@ -1198,6 +1207,12 @@ private:
         std::lock_guard lock(printMu_);
         opts_.print_job(shown, muted ? std::vector<sandbox::OutputPart>{} : output);
     }
+    // A job's command has ended: what it writes from now on isn't in the
+    // window, and it is no more silent (ENGINE-006 rules 29 and 30).
+    void jobEnded(const std::string& name) {
+        window_.End(name);
+        silent_.Ended(name);
+    }
     // What a running job wrote, on the client's machine or on a worker
     // whose workspace directory is workspaceDir: in the output window,
     // with that directory and the fixed workspace path replaced by the
@@ -1205,6 +1220,7 @@ private:
     // status shows the window. Quick: the executor calls it while its
     // command runs.
     void jobWrote(const std::string& name, std::string_view data, const std::string& workspaceDir = {}) {
+        silent_.Wrote(name, std::chrono::steady_clock::now());  // whatever the window shows
         if (!opts_.window || opts_.mute) return;
         window_.Write(name, inWorkspaceRoot(std::string(data), workspaceDir));
     }
@@ -1835,6 +1851,12 @@ private:
             if (auto* e = std::get_if<std::string>(&r)) return *e;
             cc = std::get<ClientConfig>(r);
             conf = *opts_.client_config;
+        }
+        // The interval of the running lines (ENGINE-006 rule 30, DSL-026).
+        if (opts_.running_interval) {
+            runningInterval_ = *opts_.running_interval;
+        } else if (cc.running_interval) {
+            runningInterval_ = *cc.running_interval;
         }
         if (cc.scheduler_url) settings_.scheduler_url = cc.scheduler_url;
         if (cc.cache_url) settings_.cache_url = cc.cache_url;
@@ -2525,6 +2547,12 @@ private:
         if (!ctx.Commit()) return std::nullopt;
         // What it writes on its worker, in the output window as it arrives
         // (ENGINE-006 rules 16 and 29).
+        // However this returns, the job is no more running (rule 30).
+        struct Ended {
+            Session* s;
+            const std::string& name;
+            ~Ended() { s->silent_.Ended(name); }
+        } endedGuard{this, req.name};
         std::uint64_t job_id = remote_->Submit(wire, false, req.started, clientOnly,
                                                [this, name = req.name](std::string_view data, bool, const std::string& workspaceDir) {
                                                    jobWrote(name, data, workspaceDir);
@@ -2552,7 +2580,7 @@ private:
         const std::string output = sandbox::JoinOutput(parts);
         // What it writes from now on isn't in the window (ENGINE-006 rule
         // 29): its line comes.
-        window_.End(req.name);
+        jobEnded(req.name);
         if (res.state == dist::pb::JobState::CANCELLED) {
             // One that became running, cancelled by a second interrupt,
             // says so, as a job on this machine does (ENGINE-003, ENGINE-006
@@ -5337,8 +5365,10 @@ private:
                     for (const auto& p : producers) req.producers[p] = fps_->at(p);
                 }
                 req.started = [this, name = req.name] {
+                    const auto now = std::chrono::steady_clock::now();
+                    silent_.Started(name, now);  // ENGINE-006 rule 30
                     std::lock_guard lock(logMu_);
-                    started_[name] = std::chrono::steady_clock::now();
+                    started_[name] = now;
                 };
                 // What its command writes, in the output window while it
                 // runs (ENGINE-006 rule 29).
@@ -5372,7 +5402,7 @@ private:
                 RunResult r = executor_->Run(req);
                 // Its command has ended, and its line was printed, if any
                 // (ENGINE-006 rule 29).
-                window_.End(req.name);
+                jobEnded(req.name);
                 cancellableDone(cancel);
                 if (r.cancelled || (r.error && cancel->Stopped())) {
                     jctx.Cancel();
@@ -6708,15 +6738,6 @@ std::string StatusText(const BuildStatus& s, std::size_t width) {
 std::string InterruptedText(std::size_t running) {
     if (running == 0) return "interrupted";
     return std::format("interrupted: waiting for {} running job{}; interrupt again to cancel them", running, running == 1 ? "" : "s");
-}
-
-std::string TotalTimeText(std::chrono::duration<double> d) {
-    double s = std::max(0.0, d.count());
-    if (s < 10) return std::format("{:.1f} s", std::floor(s * 10) / 10);
-    auto whole = static_cast<long long>(s);
-    if (whole < 60) return std::format("{} s", whole);
-    if (whole < 3600) return std::format("{} min {} s", whole / 60, whole % 60);
-    return std::format("{} h {} min", whole / 3600, whole % 3600 / 60);
 }
 
 ListResult ListTasks(const SessionOptions& opts) {

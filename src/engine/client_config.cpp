@@ -28,7 +28,7 @@ std::string errnoText(const gopp::error& err) {
 }
 
 constexpr std::string_view Settings =
-    "ca = \"<path>\", cache { url = \"https://...\" }, scheduler { url = \"https://...\" } and mode = \"<build mode>\"";
+    "ca = \"<path>\", cache { url = \"https://...\" }, scheduler { url = \"https://...\" }, mode = \"<build mode>\" and running_interval = <duration>";
 
 struct Fail {
     dsl::Error err;
@@ -75,6 +75,8 @@ public:
                     fail(s.value->pos, std::format("mode \"{}\" isn't a build mode: the modes are local, local-only, remote and remote-only", m));
                 }
                 c.mode_line = s.pos.line;
+            } else if (s.kind == dsl::Stmt::Kind::assign && s.target.size() == 1 && s.target[0] == "running_interval" && s.op == "=") {
+                c.running_interval = duration(*s.value);
             } else if (s.kind == dsl::Stmt::Kind::block && !s.label && (s.keyword == "cache" || s.keyword == "scheduler")) {
                 (s.keyword == "cache" ? c.cache_url : c.scheduler_url) = url(s);
             } else {
@@ -97,6 +99,17 @@ private:
         const dsl::Value& v = std::get<dsl::Value>(r);
         if (!v.IsPlainString()) fail(e.pos, std::format("the {} can't contain placeholders", what));
         return v.Plain();
+    }
+
+    // running_interval: a duration literal such as 60 s or 2 min (DSL-014).
+    std::chrono::seconds duration(const dsl::Expr& e) const {
+        auto r = dsl::Evaluate(e, dsl::Scope(), ctx_, dsl::ValueType::Of(dsl::ValueType::Kind::duration));
+        const dsl::Value* v = std::get_if<dsl::Value>(&r);
+        if (!v || v->kind != dsl::Value::Kind::duration) {
+            std::string written = e.text + (e.unit.empty() ? "" : " " + e.unit);
+            fail(e.pos, std::format("running_interval {} isn't a duration: write it as 60 s or 2 min, or 0 s to turn the lines off", written));
+        }
+        return std::chrono::seconds(v->i);
     }
 
     // A relative ca is relative to client.conf's directory (DSL-026); the

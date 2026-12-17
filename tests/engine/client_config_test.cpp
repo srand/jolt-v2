@@ -162,3 +162,22 @@ TEST_F(ClientConfigTest, DSL026_SEC_NoTokenIsAcceptedAndTheErrorDoesntShowIt) {
         EXPECT_FALSE(contains(e, token)) << e;
     }
 }
+
+TEST_F(ClientConfigTest, DSL026_S06_RunningIntervalIsADuration) {
+    auto r = load("running_interval = 2 min\n");
+    ASSERT_TRUE(std::holds_alternative<ClientConfig>(r)) << std::get<std::string>(r);
+    EXPECT_EQ(std::get<ClientConfig>(r).running_interval, std::chrono::seconds(120));
+}
+
+TEST_F(ClientConfigTest, DSL026_S07_RunningIntervalCanBeZero) {
+    auto r = load("running_interval = 0 s\n");
+    ASSERT_TRUE(std::holds_alternative<ClientConfig>(r)) << std::get<std::string>(r);
+    EXPECT_EQ(std::get<ClientConfig>(r).running_interval, std::chrono::seconds(0));
+}
+
+TEST_F(ClientConfigTest, DSL026_S08_ARunningIntervalThatIsntADurationIsAnError) {
+    const std::string e = error("\n\nrunning_interval = 60\n");
+    EXPECT_TRUE(contains(e, "client.conf")) << e;
+    EXPECT_TRUE(contains(e, ":3:")) << e;
+    EXPECT_TRUE(contains(e, "running_interval 60 isn't a duration")) << e;
+}

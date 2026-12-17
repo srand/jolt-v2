@@ -37,6 +37,26 @@ rule long {
   export out { files = outputs("") }
 }
 
+rule quiet {
+  use host.sh
+  use host.jolttest
+  job {
+    outputs = ["x"]
+    run     = ["${host.sh}", "-c", "\"$1\" __jolt-test drip 2500 '-- Configuring done' nonl: && : > \"$2/x\"", "sh", "${host.jolttest}", "${out}"]
+  }
+  export out { files = outputs("") }
+}
+
+rule chatty {
+  use host.sh
+  use host.jolttest
+  job {
+    outputs = ["x"]
+    run     = ["${host.sh}", "-c", "\"$1\" __jolt-test drip 200 a b c d e f g h i j k l m n o && : > \"$2/x\"", "sh", "${host.jolttest}", "${out}"]
+  }
+  export out { files = outputs("") }
+}
+
 rule say {
   use host.jolttest
   job {
@@ -97,6 +117,8 @@ config linux-amd64-gcc {
 )");
         WriteFile(Join(ws, "build/rules/test.rules"), rules);
         WriteFile(Join(ws, "long/jolt.build"), "task long {\n  use rule.long\n}\n");
+        WriteFile(Join(ws, "quiet/jolt.build"), "task quiet {\n  use rule.quiet\n}\n");
+        WriteFile(Join(ws, "chatty/jolt.build"), "task chatty {\n  use rule.chatty\n}\n");
         WriteFile(Join(ws, "app/jolt.build"), "task app {\n  use rule.say\n}\n");
         WriteFile(Join(ws, "warn/jolt.build"), "task warn {\n  use rule.warn\n}\n");
         WriteFile(Join(ws, "bad/jolt.build"), "task bad {\n  use rule.fail\n}\n");
@@ -229,4 +251,71 @@ TEST_F(OutputTest, ENGINE006_WithoutTheWindowStatusHasNoWindowLines) {
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     ASSERT_FALSE(windows.empty());
     for (const auto& w : windows) EXPECT_TRUE(w.empty()) << w.front();
+}
+
+// The lines that start with "running " in text.
+static std::vector<std::string> runningLines(const std::string& text) {
+    std::vector<std::string> out;
+    for (std::size_t at = 0; at < text.size();) {
+        std::size_t end = text.find('\n', at);
+        if (end == std::string::npos) end = text.size();
+        if (text.compare(at, 8, "running ") == 0) out.push_back(text.substr(at, end - at));
+        at = end + 1;
+    }
+    return out;
+}
+
+TEST_F(OutputTest, ENGINE006_S46_WithoutATerminalASilentJobGetsRunningLines) {
+    auto o = options({"quiet"});
+    o.print_job = {};
+    o.running_lines = true;
+    o.running_interval = std::chrono::seconds(1);
+    auto r = RunSession(o);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string job = "quiet@linux-amd64-gcc job x";
+    auto lines = runningLines(printed);
+    ASSERT_EQ(lines.size(), 2u) << printed;
+    EXPECT_TRUE(lines[0].starts_with("running " + job + " (1.")) << lines[0];
+    EXPECT_TRUE(lines[1].starts_with("running " + job + " (2.")) << lines[1];
+    const auto done = printed.find("succeeded " + job + " (");
+    ASSERT_NE(done, std::string::npos) << printed;
+    EXPECT_LT(printed.find(lines[1]), done) << printed;
+    EXPECT_NE(printed.find("\n-- Configuring done\n", done), std::string::npos) << printed;
+    EXPECT_TRUE(runningLines(ReadFile(Join(logDir(), "jolt.log"))).empty());
+}
+
+TEST_F(OutputTest, ENGINE006_S49_OnlyTheSilentJobGetsRunningLines) {
+    auto o = options({"chatty", "quiet"});
+    o.print_job = {};
+    o.running_lines = true;
+    o.running_interval = std::chrono::seconds(1);
+    auto r = RunSession(o);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    auto lines = runningLines(printed);
+    EXPECT_FALSE(lines.empty()) << printed;
+    for (const auto& l : lines) EXPECT_TRUE(l.starts_with("running quiet@linux-amd64-gcc job x (")) << l;
+}
+
+TEST_F(OutputTest, DSL026_S07_RunningIntervalZeroTurnsTheLinesOff) {
+    const std::string conf = Join(Dir(ws), "client.conf");
+    WriteFile(conf, "running_interval = 0 s\n");
+    auto o = options({"quiet"});
+    o.print_job = {};
+    o.client_config = conf;
+    o.running_lines = true;
+    auto r = RunSession(o);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(runningLines(printed).empty()) << printed;
+}
+
+TEST_F(OutputTest, DSL026_S06_ClientConfSetsTheRunningInterval) {
+    const std::string conf = Join(Dir(ws), "client.conf");
+    WriteFile(conf, "running_interval = 1 s\n");
+    auto o = options({"quiet"});
+    o.print_job = {};
+    o.client_config = conf;
+    o.running_lines = true;
+    auto r = RunSession(o);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(runningLines(printed).size(), 2u) << printed;
 }

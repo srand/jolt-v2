@@ -229,3 +229,38 @@ TEST(Terminal, ENGINE006_ACarriageReturnAfterTheCapStillResetsTheLine) {
     w.Write("j", "\r42%");
     EXPECT_EQ(w.Lines(), std::vector<std::string>{"j: 42%"});
 }
+
+TEST(Terminal, ENGINE006_S46_ASilentJobIsDueEachInterval) {
+    using Clock = SilentJobs::Clock;
+    const auto t0 = Clock::now();
+    const auto min = std::chrono::seconds(60);
+    const std::string job = "boost@linux-amd64-gcc cmake.configure build";
+    SilentJobs s;
+    s.Started(job, t0);
+    EXPECT_TRUE(s.Due(t0 + std::chrono::seconds(59), min).empty());
+    EXPECT_EQ(s.Due(t0 + min, min), std::vector<std::string>{"running " + job + " (1 min 0 s)\n"});
+    EXPECT_TRUE(s.Due(t0 + min + std::chrono::seconds(30), min).empty());
+    EXPECT_EQ(s.Due(t0 + 2 * min, min), std::vector<std::string>{"running " + job + " (2 min 0 s)\n"});
+}
+
+TEST(Terminal, ENGINE006_S49_AJobThatWritesIsNeverDue) {
+    using Clock = SilentJobs::Clock;
+    const auto t0 = Clock::now();
+    SilentJobs s;
+    s.Started("a", t0);
+    for (int k = 1; k <= 10; ++k) {
+        s.Wrote("a", t0 + std::chrono::seconds(10 * k));
+        EXPECT_TRUE(s.Due(t0 + std::chrono::seconds(10 * k + 1), std::chrono::seconds(60)).empty());
+    }
+}
+
+TEST(Terminal, ENGINE006_AnEndedJobIsNeverDue) {
+    using Clock = SilentJobs::Clock;
+    const auto t0 = Clock::now();
+    SilentJobs s;
+    s.Started("a", t0);
+    s.Started("b", t0 + std::chrono::seconds(1));
+    s.Ended("a");
+    s.Wrote("a", t0 + std::chrono::seconds(2));  // not running: ignored
+    EXPECT_EQ(s.Due(t0 + std::chrono::seconds(100), std::chrono::seconds(60)), std::vector<std::string>{"running b (1 min 39 s)\n"});
+}

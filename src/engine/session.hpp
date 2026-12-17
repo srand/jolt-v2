@@ -87,6 +87,13 @@ struct SessionOptions {
     // succeeded job's line is printed without its output; jolt.log, the
     // job log files and the stored output are as without it.
     bool mute = false;
+    // Whether a job silent for the running interval gets a "running <job>
+    // (<time>)" line (ENGINE-006 rule 30): jolt build sets it when stdout
+    // isn't a terminal.
+    bool running_lines = false;
+    // The interval of those lines: client.conf's running_interval, else 60
+    // s, if unset; 0 turns them off. Tests set it.
+    std::optional<std::chrono::milliseconds> running_interval;
     // How long staging a job takes before its stage line is printed at the
     // default level (ENGINE-006 rule 23): 1 s if unset; tests change it.
     std::optional<std::chrono::milliseconds> stage_after;
@@ -246,10 +253,6 @@ struct SessionResult {
     // "build failed: ..." or nothing; also the last line of its jolt.log.
     std::string summary;
 };
-
-// A build's total time: 4.2 s, 42 s, 1 min 20 s or 1 h 2 min, rounded down
-// (ENGINE-006).
-std::string TotalTimeText(std::chrono::duration<double> d);
 
 SessionResult RunSession(const SessionOptions& opts);
 
