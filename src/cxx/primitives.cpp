@@ -654,7 +654,7 @@ std::variant<Command, std::string> msvcCompile(const FieldValues& f, const Conte
         c.run.push_back(std::move(v));
     }
     // An installed msvc's (CXX-009 rule 4).
-    if (ctx.installed_msvc) c.run.push_back(withPlaceholder("", MsvcInstalledIncludes));
+    if (ctx.toolchain_incpaths.empty()) c.run.push_back(withPlaceholder("", MsvcInstalledIncludes));
     // The headers it read, for IDENT-002, the fixed paths (CXX-001), and
     // no timestamps (CXX-004 rule 14).
     c.run.push_back(text("/showIncludes"));
@@ -754,7 +754,7 @@ std::variant<Command, std::string> msvcLink(const FieldValues& f, const Context&
     for (const auto& a : SanitizerLinkFlags(ctx.toolchain, sanitizersOf(f))) c.run.push_back(text(a));  // CXX-011
     msvcPrefixMaps(c, ctx, MsvcLinkPathmap);
     for (const auto& d : ctx.toolchain_libpaths) c.run.push_back(withPath("/LIBPATH:", d));
-    if (ctx.installed_msvc) c.run.push_back(withPlaceholder("", MsvcInstalledLibpaths));  // CXX-009 rule 4
+    if (ctx.toolchain_libpaths.empty()) c.run.push_back(withPlaceholder("", MsvcInstalledLibpaths));  // CXX-009 rule 4
     c.run.push_back(withPlaceholder("/OUT:", "out", "/" + out));
     for (const auto& p : getList(f, "objects")) {
         c.inputs.push_back(p);

@@ -131,9 +131,6 @@ struct Context {
     // An msvc toolchain's include and library directories, from its task's
     // export (DSL-016): passed on the command line (CXX-004 rule 10).
     std::vector<dsl::Value> toolchain_incpaths, toolchain_libpaths;
-    // The toolchain is an installed msvc (CXX-009), whose include and
-    // library directories the machine that runs a job knows.
-    bool installed_msvc = false;
     std::string task_dir;   // the workspace path of the task's recipe directory
     // The directory of the task's workspace, relative to the workspace
     // root: an included workspace's (DSL-022), empty for the root's. A
@@ -286,7 +283,9 @@ inline constexpr const char* MsvcObjectName = "toolchain.object_name";
 inline constexpr const char* MsvcPdbSourcePath = "toolchain.pdbsourcepath";
 // An argument that stands for an installed msvc's include directories,
 // each with /I, or its library directories, each with /LIBPATH: (CXX-009
-// rule 4, CXX-004 rule 10), as the machine that runs the job finds them.
+// rule 4, CXX-004 rule 10), as the machine that runs the job finds them:
+// those of an msvc compile or link whose toolchain names none (no task
+// provides it). For an msvc toolchain from a task they stand for nothing.
 inline constexpr const char* MsvcInstalledIncludes = "toolchain.msvc_includes";
 inline constexpr const char* MsvcInstalledLibpaths = "toolchain.msvc_libpaths";
 
