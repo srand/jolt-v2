@@ -337,6 +337,31 @@ TEST_F(NinjaTest, NINJA001_AHeaderOutsideTheReachedTreeIsntReadableOrCounted) {
     EXPECT_NE(errors(r).find(edge("main.o")), std::string::npos) << errors(r) << printed;
 }
 
+// A build file that names the workspace's files by their absolute paths,
+// as a generator writes them (rule 6): /<ws>/lib/a.c compiled with
+// -I/<ws>/lib/include. Those paths extend the tree its compiles' headers
+// are in (rule 9), so the header beside the source is read, and a change
+// to it reruns the compile.
+TEST_F(NinjaTest, NINJA001_AbsoluteWorkspacePathsExtendTheTree) {
+    write("proj/jolt.build", "task abs {\n  use rule.ninja\n}\n");
+    write("proj/build.ninja", "rule cc\n  command = cc -MD -MF $out.d -I" + Join(ws, "lib/include") + " -c $in -o $out\n  deps = gcc\n  depfile = $out.d\n"
+                              "rule link\n  command = cc $in -o $out\nbuild a.o: cc " + Join(ws, "lib/a.c") + "\nbuild abs: link a.o\n");
+    write("lib/a.c", "#include \"x.h\"\nint main(void) { return ANSWER; }\n");
+    write("lib/include/x.h", "#define ANSWER 0\n");
+    const std::string abs = "abs@linux-amd64-gcc";
+    auto r = run({"abs"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(jolt::ident::Output({out("abs/files/build/abs")}).has_value()) << printed;
+    auto again = run({"abs"});
+    ASSERT_EQ(again.exit_code, 0) << errors(again) << printed;
+    EXPECT_EQ(ranOfKind(again, abs, "ninja.edge"), 0u) << printed;
+    write("lib/include/x.h", "#define ANSWER 3\n");
+    auto changed = run({"abs"});
+    ASSERT_EQ(changed.exit_code, 0) << errors(changed) << printed;
+    EXPECT_TRUE(ran(changed, edge("a.o", abs))) << printed;
+    EXPECT_FALSE(jolt::ident::Output({out("abs/files/build/abs")}).has_value()) << printed;  // exits with 3
+}
+
 // The common layout: build/build.ninja compiles ../src/a.c, which includes
 // a.h beside it (rule 6), and a change to a.h reruns the compile (rule 9).
 TEST_F(NinjaTest, NINJA001_ABuildDirectoryBesideItsSources) {

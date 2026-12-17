@@ -393,10 +393,26 @@ TEST(NINJA001, TheTreeTheBuildFilesRelativePathsReach) {
     auto g = parse("rule cc\n  command = cc -c $in -o $out\nbuild a.o: cc ../src/a.c\nbuild b.o: cc b.c\n");
     EXPECT_EQ(jolt::ninja::ReachedTree(g, Value::Path("project/build")), "..");
     EXPECT_EQ(jolt::ninja::TreeOf(Value::Path("project/build"), "..").text, "project");
-    // No edge leaves the build directory: the build directory itself.
-    auto inside = parse("rule cc\n  command = cc -I../inc -c $in -o $out\nbuild b.o: cc b.c\n");
+    // No path leaves the build directory: the build directory itself.
+    auto inside = parse("rule cc\n  command = cc -Iinc -c $in -o $out\nbuild b.o: cc b.c\n");
     EXPECT_EQ(jolt::ninja::ReachedTree(inside, Value::Path("project/build")), "");
     EXPECT_EQ(jolt::ninja::TreeOf(Value::Path("project/build"), "").text, "project/build");
+    // Paths in commands count: a word, after an option's letters or "=".
+    for (const char* cmd : {"cc -I../inc -c $in -o $out", "cc -I ../inc -c $in -o $out", "cl /I../inc /c $in", "cl /imsvc ../inc /c $in",
+                            "cc --sysroot=../inc -c $in", "cc \"-I../inc\" -c $in"}) {
+        auto c = parse(std::string("rule cc\n  command = ") + cmd + "\nbuild b.o: cc b.c\n");
+        EXPECT_EQ(jolt::ninja::ReachedTree(c, Value::Path("project/build")), "..") << cmd;
+    }
+    // Absolute paths into the workspace, by its directory or where jobs
+    // see it, count; others don't.
+    const std::vector<std::string> roots = {"/jolt/ninja", "/home/a/ws"};
+    auto abs = parse("rule cc\n  command = cc -I/home/a/ws/lib/include -c $in -o $out\nbuild a.o: cc /home/a/ws/lib/a.c\n");
+    EXPECT_EQ(jolt::ninja::ReachedTree(abs, Value::Path("project/build"), roots), "../..");
+    EXPECT_EQ(jolt::ninja::ReachedTree(abs, Value::Path("project/build")), "");
+    auto job = parse("rule cc\n  command = cc -I/jolt/ninja/project/inc -I/usr/include -I/home/a/other -c $in -o $out\nbuild b.o: cc b.c\n");
+    EXPECT_EQ(jolt::ninja::ReachedTree(job, Value::Path("project/build"), roots), "..");
+    auto own = parse("rule cc\n  command = cc -I/home/a/ws/project/build/inc -c $in -o $out\nbuild b.o: cc b.c\n");
+    EXPECT_EQ(jolt::ninja::ReachedTree(own, Value::Path("project/build"), roots), "");
     // The nearest directory that holds them: ../../project/src is in project.
     auto around = parse("rule cc\n  command = cc -c $in -o $out\nbuild a.o: cc ../../project/src/a.c\n");
     EXPECT_EQ(jolt::ninja::ReachedTree(around, Value::Path("project/build")), "..");

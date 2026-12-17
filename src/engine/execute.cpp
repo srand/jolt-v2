@@ -2895,7 +2895,7 @@ RunResult Executor::runNinjaImport(const RunRequest& req, const std::string& roo
     inf.run.push_back(ident::Arg{text("opaque"), text(opaque ? "true" : "false")});
     inf.run.push_back(ident::Arg{text("build directory"), text(dir.text)});
     // What its result holds (ninja::Encode), as it is read.
-    inf.run.push_back(ident::Arg{text("result"), text("3")});
+    inf.run.push_back(ident::Arg{text("result"), text("4")});
     // On a Windows execution platform, its paths and options are read as
     // Windows has them (rule 6).
     const bool windows = req.config && req.config->exec_os == "windows";
@@ -3017,8 +3017,12 @@ RunResult Executor::runNinjaImport(const RunRequest& req, const std::string& roo
         auto edges = cmake::ninja::Import(g, o);
         if (auto* e = std::get_if<std::string>(&edges)) return failed(*e);
         result.edges = std::get<std::vector<cmake::ninja::Imported>>(std::move(edges));
-        // Where a compile's candidate headers are (rule 9).
-        result.tree = ninja::ReachedTree(g, dir);
+        // Where a compile's candidate headers are (rule 9): the tree the
+        // build file's paths reach, through ../ or by absolute paths into
+        // the workspace or artifact its build directory is in.
+        std::vector<std::string> roots = {ninja::JobRoot};
+        if (file.producer.empty()) roots.push_back(wsRoot);
+        result.tree = ninja::ReachedTree(g, dir, roots);
         // A workspace file by its workspace path, which is where every
         // machine has it; a file of a dependency's artifact by where jobs
         // see it staged, which the created jobs read from that artifact.
@@ -7135,17 +7139,24 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         // relative paths reach, whose files are its candidates (rule 9):
         // a workspace tree's entries, but .jolt, shown whole, under the
         // build directory, which hides its own entry there. Nothing outside
-        // that tree is shown but what the job names.
+        // that tree is shown but what the job names. The entries are shown
+        // at their own paths too, where an absolute path names them.
         std::set<std::string> wholeShown;  // the tree's entries shown whole
         const std::string treeText = ninjaTree ? (ninjaTree->text == "." ? std::string() : ninjaTree->text) : base;
-        if (depfileEdge && srcdir->producer.empty() && ninjaTree && ninjaTree->text != srcdir->text) {
+        if (depfileEdge && srcdir->producer.empty() && ninjaTree) {
+            const bool beyond = ninjaTree->text != srcdir->text;  // the build directory's own are shown below
             auto [list, lerr] = os::ReadDir(normal(slash(root, ninjaTree->text)));
             for (const auto& e : list) {
                 const std::string name = e->Name().str();
                 if (name == ".jolt") continue;
                 const std::string rel = treeText.empty() ? name : slash(treeText, name);
-                fixed.push_back(sandbox::Mount{slash(root, rel), false, ninja::JobPath(rel)});
-                wholeShown.insert(ninja::JobPath(rel));
+                if (beyond) {
+                    fixed.push_back(sandbox::Mount{slash(root, rel), false, ninja::JobPath(rel)});
+                    wholeShown.insert(ninja::JobPath(rel));
+                }
+                // Also at its own path, where a command may name it, as
+                // -I/<workspace>/lib/include (rules 6 and 9).
+                if (!reserved(normal(slash(root, rel)))) mounts.insert(slash(root, rel));
             }
         }
         fixed.push_back(sandbox::Mount{build, true, ninjaBuild});
@@ -9255,6 +9266,10 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                     // directory is mirrored.
                     const std::string text = p.substr(std::strlen(ninja::JobRoot) + 1);
                     key = srcdir->producer.empty() ? text : srcdir->producer + ":" + text;
+                } else if (const std::string ws = normal(root); p.starts_with(ws + "/")) {
+                    // A workspace file at its own path, where an absolute
+                    // path names it (rule 6).
+                    key = p.substr(ws.size() + 1);
                 } else {
                     continue;
                 }

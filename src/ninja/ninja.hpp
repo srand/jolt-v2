@@ -62,10 +62,14 @@ dsl::Value BuildDirOf(const dsl::Value& file);
 std::optional<dsl::Value> SourceAt(const dsl::Value& build_dir, const std::string& rel);
 // The directory tree that the build file's relative paths reach (NINJA-001
 // rule 9), relative to the build directory: the nearest directory that
-// holds the build directory and every file the edges name through ../, of
-// those in the workspace or artifact the build directory is in ("" if none
-// leaves the build directory, ".." for build reading ../src/a.c).
-std::string ReachedTree(const cmake::ninja::Graph& g, const dsl::Value& build_dir);
+// holds the build directory and every path its edges name, in their files
+// or their commands, through ../ or by an absolute path into the workspace
+// or artifact the build directory is in ("" if none leaves the build
+// directory, ".." for build reading ../src/a.c or compiling with -I../inc).
+// roots: the absolute paths that name that workspace's or artifact's root,
+// as the build file may name it: the workspace's directory, and JobRoot,
+// where jobs see it.
+std::string ReachedTree(const cmake::ninja::Graph& g, const dsl::Value& build_dir, const std::vector<std::string>& roots = {});
 // That tree, as a directory value where the build directory is: a
 // workspace directory ("." for the workspace's root), or a directory of
 // the artifact ("" for its root, otherwise ending with "/").

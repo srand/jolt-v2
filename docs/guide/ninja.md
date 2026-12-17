@@ -59,14 +59,19 @@ it: headers below the build directory, elsewhere in its workspace through
 `../`, and in dependencies' artifacts.
 
 A compile can read the headers of the directory tree that the build file's
-relative paths reach: the nearest directory that holds the build directory
-and every file its edges name through `../`. For `project/build/build.ninja`
-compiling `../src/a.c`, that is `project/`, so `#include "../inc/x.h"` in
-`a.c` finds `project/inc/x.h` though no edge names it, on this machine and
-on a worker of a cluster, which gets that tree's files with the job. A
-header outside that tree isn't there: name it in an edge, or put the build
-directory where its `../` paths reach it. When no edge leaves the build
-directory, the tree is the build directory itself.
+paths reach: the nearest directory that holds the build directory and every
+path its edges name, in their files or their commands, through `../` or by
+an absolute path into the same workspace (or artifact, for a generated
+build file). For `project/build/build.ninja` compiling `../src/a.c`, or
+compiling with `-I../inc`, that is `project/`, so `#include "../inc/x.h"`
+in `a.c` finds `project/inc/x.h` though no edge names it; a build file that
+names `/<workspace>/lib/a.c` and `-I/<workspace>/lib/include` reaches the
+whole workspace. A worker of a cluster gets the tree's files with the
+job; a build file that names workspace files by absolute paths builds
+only on the client's machine for now, as those paths are the client's. A header outside the tree isn't
+there: name a path near it in an edge, or put the build directory where its
+paths reach it. When no path leaves the build directory, the tree is the
+build directory itself.
 
 On an edge with `deps = msvc`, and on every edge when the configuration's
 execution platform is Windows, a word such as `/c`, `/Fo$out`, `/I` or
@@ -75,6 +80,9 @@ not an absolute path, so cl's options may be written either way. A path
 after an option, as in `/I/opt/include`, is still checked. When the
 execution platform is Windows, absolute paths are those with a drive
 letter (`C:\`) and `\\server\share` paths.
+A known limitation: `\\server\share` paths are always outside what jobs
+may read for now, even on a share that holds the workspace, so the import
+fails for them.
 
 ## Paths outside the build directory
 

@@ -3,6 +3,7 @@
 #include "files/paths.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <format>
 #include <set>
 #include <sstream>
@@ -97,7 +98,7 @@ struct Reader {
     }
 };
 
-const char* header = "jolt ninja.edges 3";
+const char* header = "jolt ninja.edges 4";
 
 std::string parentOf(const std::string& p) {
     auto slash = p.rfind('/');
@@ -276,7 +277,7 @@ std::optional<Value> SourceAt(const Value& build_dir, const std::string& rel) {
     return Value::Generated(build_dir.producer, p);
 }
 
-std::string ReachedTree(const cmake::ninja::Graph& g, const Value& build_dir) {
+std::string ReachedTree(const cmake::ninja::Graph& g, const Value& build_dir, const std::vector<std::string>& roots) {
     std::string base = build_dir.text;
     if (base == ".") base.clear();
     while (base.ends_with("/")) base.pop_back();
@@ -288,13 +289,8 @@ std::string ReachedTree(const cmake::ninja::Graph& g, const Value& build_dir) {
         from = slash + 1;
     }
     std::size_t keep = dir.size();
-    auto reach = [&](const std::string& p) {
-        if (p.empty() || p.starts_with("/")) return;
-        const std::string rel = filepath::Clean(p).str();
-        if (rel != ".." && !rel.starts_with("../")) return;
-        // Only one in the workspace or artifact the build directory is in.
-        std::string t = filepath::Clean(base.empty() ? rel : base + "/" + rel).str();
-        if (t == ".." || t.starts_with("../")) return;
+    // A path of the workspace or artifact, relative to its root.
+    auto reachAt = [&](std::string t) {
         if (t == ".") t.clear();
         std::size_t common = 0;
         for (std::size_t from = 0; common < dir.size() && !t.empty() && from <= t.size(); ++common) {
@@ -304,9 +300,51 @@ std::string ReachedTree(const cmake::ninja::Graph& g, const Value& build_dir) {
         }
         keep = std::min(keep, common);
     };
+    // A path an edge names: through ../, or by an absolute path into the
+    // workspace or artifact the build directory is in (one of roots).
+    auto reach = [&](const std::string& p) {
+        if (p.empty()) return;
+        if (p.starts_with("/")) {
+            const std::string c = filepath::Clean(p).str();
+            for (const auto& r : roots) {
+                if (c == r) reachAt("");
+                else if (c.size() > r.size() && c.starts_with(r) && c[r.size()] == '/') reachAt(c.substr(r.size() + 1));
+                else continue;
+                return;
+            }
+            return;
+        }
+        const std::string rel = filepath::Clean(p).str();
+        if (rel != ".." && !rel.starts_with("../")) return;
+        // Only one in the workspace or artifact the build directory is in.
+        const std::string t = filepath::Clean(base.empty() ? rel : base + "/" + rel).str();
+        if (t == ".." || t.starts_with("../")) return;
+        reachAt(t);
+    };
+    // A command's words, and in each, the path after an option's letters
+    // (-I../inc, /I../inc, -I/ws/inc) or after "=" (--sysroot=../s).
+    auto reachCommand = [&](const std::string& command) {
+        std::size_t i = 0;
+        while (i < command.size()) {
+            while (i < command.size() && std::isspace(static_cast<unsigned char>(command[i]))) ++i;
+            std::size_t end = i;
+            while (end < command.size() && !std::isspace(static_cast<unsigned char>(command[end]))) ++end;
+            std::string w = command.substr(i, end - i);
+            i = end;
+            std::erase_if(w, [](char c) { return c == '"' || c == '\'' || c == ';' || c == ')' || c == '('; });
+            reach(w);
+            if (w.size() > 1 && (w[0] == '-' || w[0] == '/')) {
+                std::size_t k = w[0] == '-' && w.size() > 1 && w[1] == '-' ? 2 : 1;
+                while (k < w.size() && std::isalpha(static_cast<unsigned char>(w[k]))) ++k;
+                if (k > 1 && k < w.size()) reach(w.substr(k));
+            }
+            if (auto eq = w.find('='); eq != std::string::npos) reach(w.substr(eq + 1));
+        }
+    };
     for (const auto& e : g.edges) {
         for (const auto& p : e.outputs) reach(p);
         for (const auto& p : e.inputs) reach(p);
+        reachCommand(e.command);
     }
     std::string tree;
     for (std::size_t k = keep; k < dir.size(); ++k) tree += tree.empty() ? ".." : "/..";
