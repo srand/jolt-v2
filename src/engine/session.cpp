@@ -2314,12 +2314,6 @@ private:
         // The identities the scheduler chose of the toolchains it uses, which
         // its worker must offer (JobDescription.toolchains, DIST-001).
         desc.toolchains = r.toolchains;
-        // The job description's task toolchain names cc, cxx, ar and
-        // sysroot (scheduler.proto), not an msvc toolchain's link.
-        if (req.task_toolchain && req.task_toolchain->kind == "msvc") {
-            return std::format("{}: its msvc toolchain from the task \"{}\" can't be sent to a worker yet: the job description has no field for its link",
-                               req.name, req.task_toolchain->task);
-        }
         desc.execution = dist::ExecutionOf(req);
         // Its host programs' dirs, as their definitions give them (DSL-015).
         for (auto& h : desc.execution.host_programs) {

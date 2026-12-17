@@ -436,13 +436,19 @@ as clang (clang-cl) maps paths with `/clang:-ffile-prefix-map` instead of
 that the CRT's and the SDK's headers are system headers, and
 `/clang:-gno-codeview-command-line` and `/clang:-object-file-name=` with
 the object's fixed path, so that its debug information doesn't record the
-job's paths; llvm-lib gets no `/Brepro` and lld-link no
-`/pathmap`. The commands show these options as placeholders, such as
-`${toolchain.pathmap}`.
+job's paths; llvm-lib gets no `/Brepro`, and lld-link, instead of
+`/pathmap`, gets `/pdbsourcepath:` with the fixed path of the link's
+directory (`/jolt/ws/<task directory>`) and `/pdbaltpath:%_PDB%`, so that
+the executable and its PDB don't record the link's real directory. The
+commands show these options as placeholders, such as
+`${toolchain.pathmap}`. The task's own `incpaths` keep `/I`.
 
-> TODO(docs): such a toolchain's jobs can't run on workers yet with
-> `jolt build --remote`: the job description has no field for its link.
-> A job that runs a command in the execution configuration of a Windows
+Like a gcc or clang toolchain from a task, its jobs run on workers with
+`jolt build --remote` (or `-rr`): the job carries the export's `cl`,
+`link`, `lib`, `incpaths` and `libpaths`, and the worker stages the
+toolchain task's artifact and runs the programs from there.
+
+> TODO(docs): A job that runs a command in the execution configuration of a Windows
 > msvc configuration, such as one that unpacks the SDK with tar, fails
 > on Linux, where the builtin msvc can't be found; `rule.tree` and
 > `rule.http.get` run no command.

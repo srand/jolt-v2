@@ -245,6 +245,10 @@ inline constexpr const char* MsvcLinkPathmap = "toolchain.link_pathmap";
 inline constexpr const char* MsvcNoCommandLine = "toolchain.no_command_line";
 inline constexpr const char* MsvcInputs = "toolchain.inputs";
 inline constexpr const char* MsvcObjectName = "toolchain.object_name";
+// lld-link's /pdbsourcepath: with the fixed path of the link's directory,
+// which it records in the PDB in place of the real one (CXX-001 rule 3);
+// Microsoft's link maps it with /pathmap instead.
+inline constexpr const char* MsvcPdbSourcePath = "toolchain.pdbsourcepath";
 
 // What an msvc toolchain's programs report themselves as.
 struct MsvcFlavor {

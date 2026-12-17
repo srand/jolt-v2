@@ -211,6 +211,51 @@ TEST(WireDIST001, ADescriptionThroughTheWireKeepsItsExecution) {
     EXPECT_EQ(back.producers, desc.producers);
 }
 
+// An msvc toolchain from a task goes to a worker with its cl, link and
+// lib, and the directories of the msvc CRT and the Windows SDK, in
+// TaskToolchain's fields 8 to 12, not in cc, cxx and ar (DSL-016 rule 12).
+TEST(WireDSL016, AnMsvcTaskToolchainKeepsItsLinkAndDirectories) {
+    Execution e;
+    engine::TaskToolchain t;
+    t.kind = "msvc";
+    t.task = "msvc_sdk";
+    t.cc = t.cxx = dsl::Value::Generated("sdk#0", "tree/bin/clang-cl");
+    t.ar = dsl::Value::Generated("sdk#0", "tree/bin/llvm-lib");
+    t.link = dsl::Value::Generated("sdk#0", "tree/bin/lld-link");
+    t.incpaths = {dsl::Value::Generated("sdk#0", "tree/VC/include"), dsl::Value::Generated("sdk#0", "tree/Windows Kits/10/Include/ucrt")};
+    t.libpaths = {dsl::Value::Generated("sdk#0", "tree/VC/lib/x64")};
+    e.task_toolchain = t;
+    auto p = ToWire(e);
+    ASSERT_TRUE(p.TaskToolchain);
+    EXPECT_FALSE(p.TaskToolchain->Cc);
+    EXPECT_FALSE(p.TaskToolchain->Cxx);
+    EXPECT_FALSE(p.TaskToolchain->Ar);
+    ASSERT_TRUE(p.TaskToolchain->Cl);
+    ASSERT_TRUE(p.TaskToolchain->Link);
+    ASSERT_TRUE(p.TaskToolchain->Lib);
+    EXPECT_EQ(std::string(p.TaskToolchain->Link->Text), "tree/bin/lld-link");
+    EXPECT_EQ(p.TaskToolchain->Incpaths.size(), 2u);
+    EXPECT_EQ(p.TaskToolchain->Libpaths.size(), 1u);
+    auto r = FromWire(p);
+    ASSERT_TRUE(std::holds_alternative<Execution>(r)) << std::get<std::string>(r);
+    const auto& back = std::get<Execution>(r).task_toolchain;
+    ASSERT_TRUE(back);
+    EXPECT_EQ(back->kind, "msvc");
+    EXPECT_TRUE(back->cc == t.cc);
+    EXPECT_TRUE(back->cxx == t.cc);
+    EXPECT_TRUE(back->ar == t.ar);
+    ASSERT_TRUE(back->link);
+    EXPECT_TRUE(*back->link == *t.link);
+    ASSERT_EQ(back->incpaths.size(), 2u);
+    EXPECT_TRUE(back->incpaths[1] == t.incpaths[1]);
+    ASSERT_EQ(back->libpaths.size(), 1u);
+    EXPECT_TRUE(back->libpaths[0] == t.libpaths[0]);
+    EXPECT_FALSE(back->sysroot);
+    // An msvc toolchain without its link is refused.
+    p.TaskToolchain->Link = nullptr;
+    EXPECT_TRUE(std::holds_alternative<std::string>(FromWire(p)));
+}
+
 // A syslib on the wire has libs or a pkg-config module, not both
 // (SyslibLibs, PKGCONFIG-002).
 TEST(WireDIST001, ASyslibWithLibsAndPkgconfigIsntValid) {

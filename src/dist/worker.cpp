@@ -916,6 +916,9 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
     // worker isn't asked for: its configuration names none of the
     // worker's, and the job links with none (GO-001, RUST-001, PYTHON-001).
     std::string kind = tc ? tc->kind : std::string();
+    // A toolchain from a task: its kind, gcc, clang or msvc (DSL-016 rule
+    // 12).
+    if (!tc && d.execution.task_toolchain) kind = d.execution.task_toolchain->kind;
     if (!tc && !d.execution.task_toolchain && !d.nix_toolchain && (goTc || rustTc || zigTc || pyTc)) {
         kind = goTc ? "go" : rustTc ? "rust" : zigTc ? "zig" : "python";
     }

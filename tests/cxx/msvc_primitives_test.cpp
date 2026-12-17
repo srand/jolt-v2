@@ -91,6 +91,9 @@ TEST(CXX001, MsvcOnAWindowsMachineMapsToJ) {
     EXPECT_NE(a.find("${toolchain.pathmap}${ws}=J:\\ws"), std::string::npos) << a;
     EXPECT_NE(a.find("${toolchain.pathmap}${out}=J:\\out"), std::string::npos) << a;
     EXPECT_NE(a.find("${toolchain.object_name}J:\\out\\src\\a.cpp.obj"), std::string::npos) << a;
+    cxx::FieldValues link{{"objects", Value::List({Value::Generated("lib/cxx.compile#0", "a.cpp.obj")})}, {"debug_info", Value::Bool(true)}};
+    a = args(translate("cxx.link", link, ctx));
+    EXPECT_NE(a.find("${toolchain.pdbsourcepath}J:\\ws\\lib"), std::string::npos) << a;
 }
 
 TEST(CXX004, MsvcStdOptimizeDebugInfoAndWarnings) {
@@ -142,9 +145,10 @@ TEST(CXX004, S08_MsvcLinksArchivesAndLibsWithoutALinkGroup) {
                        {"libs", Value::List({Value::String("z")})},
                        {"debug_info", Value::Bool(true)}};
     auto c = translate("cxx.link", f, msvc("app"));
-    // An executable is <name>.exe on Windows (CXX-003 rule 2).
-    EXPECT_EQ(c.outputs, std::vector<std::string>{"app.exe"});
-    EXPECT_EQ(args(c), "${toolchain.link} /nologo /DEBUG /PDBALTPATH:%_PDB% /Brepro ${toolchain.link_pathmap}${ws}=/jolt/ws "
+    // An executable is <name>.exe on Windows (CXX-003 rule 2); with debug
+    // information, its PDB follows (CXX-001 rule 3).
+    EXPECT_EQ(c.outputs, (std::vector<std::string>{"app.exe", "app.pdb"}));
+    EXPECT_EQ(args(c), "${toolchain.link} /nologo /DEBUG /PDBALTPATH:%_PDB% ${toolchain.pdbsourcepath}/jolt/ws/lib /Brepro ${toolchain.link_pathmap}${ws}=/jolt/ws "
                        "${toolchain.link_pathmap}${out}=/jolt/out ${toolchain.link_pathmap}${deps}=/jolt/deps ${toolchain.link_pathmap}${tmp}=/jolt/tmp "
                        "${toolchain.link_pathmap}${home}=/jolt/home /LIBPATH:<tree/VC/lib/x64> /OUT:${out}/app.exe <main.cpp.obj> <lib.lib> z.lib");
 }
@@ -187,6 +191,10 @@ TEST(CXX004, MsvcOptionsDependOnTheToolchainsPrograms) {
     // which its prefix maps don't map.
     EXPECT_EQ(cxx::MsvcOption(cxx::MsvcObjectName, microsoft), "");
     EXPECT_EQ(cxx::MsvcOption(cxx::MsvcObjectName, llvm), "/clang:-object-file-name=");
+    // CXX-001 rule 3: lld-link records the fixed path of the link's
+    // directory; Microsoft's link maps it with /pathmap.
+    EXPECT_EQ(cxx::MsvcOption(cxx::MsvcPdbSourcePath, microsoft), "");
+    EXPECT_EQ(cxx::MsvcOption(cxx::MsvcPdbSourcePath, llvm), "/pdbsourcepath:");
     EXPECT_EQ(cxx::MsvcOption(cxx::MsvcInputs, microsoft), "");
     EXPECT_EQ(cxx::MsvcOption(cxx::MsvcInputs, llvm), "--");
     EXPECT_EQ(cxx::MsvcOption("toolchain.cc", llvm), std::nullopt);

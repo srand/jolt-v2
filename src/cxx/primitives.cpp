@@ -526,8 +526,19 @@ std::variant<Command, std::string> msvcLink(const FieldValues& f, const Context&
     // The PDB recorded by its name, relative to the output directory
     // (CXX-001 rule 3).
     if (getBool(f, "debug_info")) {
+        // The PDB, which the link names after its output, is an output too,
+        // after the program and the import library, so that it is part of
+        // the artifact (CXX-001 rule 3, S04, S05).
+        auto dot = out.rfind('.');
+        c.outputs.push_back((dot == std::string::npos || out.find('/', dot) != std::string::npos ? out : out.substr(0, dot)) + ".pdb");
         c.run.push_back(text("/DEBUG"));
         c.run.push_back(text("/PDBALTPATH:%_PDB%"));
+        // lld-link, which has no /pathmap, records the link's directory, the
+        // task's recipe directory in the workspace, by its fixed path
+        // (CXX-001 rule 3).
+        std::string dir = fixedPath("ws", ctx) + (ctx.task_dir.empty() ? "" : "/" + ctx.task_dir);
+        if (ctx.exec_os == "windows") std::replace(dir.begin(), dir.end(), '/', '\\');
+        c.run.push_back(withPlaceholder("", MsvcPdbSourcePath, dir));
     }
     c.run.push_back(text("/Brepro"));
     msvcPrefixMaps(c, ctx, MsvcLinkPathmap);
@@ -716,6 +727,7 @@ std::optional<std::string> MsvcOption(const std::string& placeholder, const Msvc
     if (placeholder == MsvcLinkPathmap) return std::string(flavor.lld_link ? "" : "/pathmap:");
     if (placeholder == MsvcNoCommandLine) return std::string(flavor.clang_cl ? "/clang:-gno-codeview-command-line" : "");
     if (placeholder == MsvcObjectName) return std::string(flavor.clang_cl ? "/clang:-object-file-name=" : "");
+    if (placeholder == MsvcPdbSourcePath) return std::string(flavor.lld_link ? "/pdbsourcepath:" : "");
     if (placeholder == MsvcInputs) return std::string(flavor.clang_cl ? "--" : "");
     return std::nullopt;
 }

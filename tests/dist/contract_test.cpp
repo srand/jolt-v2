@@ -520,6 +520,53 @@ TEST(ContractDIST001, ToolchainsIsField15OfTheJobDescription) {
     EXPECT_EQ(throughTheWire(plain).Toolchains.size(), 0u);
 }
 
+TEST(ContractDSL016, AnMsvcTaskToolchainsClLinkLibIncpathsAndLibpathsAreFields8To12) {
+    // TaskToolchain.cl = 8, link = 9, lib = 10, incpaths = 11 and
+    // libpaths = 12, Values: an msvc toolchain from a task, which a job
+    // carries to a worker (DSL-016 rule 12).
+    auto path = [](const std::string& p) {
+        pb::Value v;
+        v.Kind = pb::Value_Kind::PATH;
+        v.Text = gopp::string(p);
+        v.Producer = "ab";
+        return v;
+    };
+    pb::TaskToolchain t;
+    t.Kind = "msvc";
+    t.Cl = gopp::make_ptr<pb::Value>(path("cl"));
+    t.Link = gopp::make_ptr<pb::Value>(path("ln"));
+    t.Lib = gopp::make_ptr<pb::Value>(path("lb"));
+    t.Incpaths = gopp::append(std::move(t.Incpaths), gopp::make_ptr<pb::Value>(path("i1")));
+    t.Incpaths = gopp::append(std::move(t.Incpaths), gopp::make_ptr<pb::Value>(path("i2")));
+    t.Libpaths = gopp::append(std::move(t.Libpaths), gopp::make_ptr<pb::Value>(path("l1")));
+    auto [wire, err] = gopp::proto::Marshal(t);
+    ASSERT_TRUE(err == nullptr);
+    std::string w(reinterpret_cast<const char*>(wire.data()), wire.size());
+    // Each Value: kind = 1 (PATH = 5), text = 3, producer = 4; 10 bytes.
+    auto field = [](char tag, const std::string& text) { return std::string(1, tag) + std::string("\x0a\x08\x05\x1a\x02", 5) + text + "\x22\x02" "ab"; };
+    EXPECT_EQ(w, std::string("\x0a\x04msvc", 6) + field('\x42', "cl") + field('\x4a', "ln") + field('\x52', "lb") + field('\x5a', "i1") + field('\x5a', "i2") +
+                     field('\x62', "l1"));
+    auto back = throughTheWire(t);
+    ASSERT_TRUE(back.Cl);
+    ASSERT_TRUE(back.Link);
+    ASSERT_TRUE(back.Lib);
+    EXPECT_EQ(std::string(back.Cl->Text), "cl");
+    EXPECT_EQ(std::string(back.Link->Text), "ln");
+    EXPECT_EQ(std::string(back.Lib->Text), "lb");
+    ASSERT_EQ(back.Incpaths.size(), 2u);
+    EXPECT_EQ(std::string(back.Incpaths[1]->Text), "i2");
+    ASSERT_EQ(back.Libpaths.size(), 1u);
+    EXPECT_EQ(std::string(back.Libpaths[0]->Producer), "ab");
+    // A gcc or clang toolchain has none of them.
+    pb::TaskToolchain gcc;
+    gcc.Kind = "gcc";
+    gcc.Cc = gopp::make_ptr<pb::Value>(path("cc"));
+    auto g = throughTheWire(gcc);
+    EXPECT_FALSE(g.Cl);
+    EXPECT_FALSE(g.Link);
+    EXPECT_EQ(g.Incpaths.size(), 0u);
+}
+
 TEST(ContractDIST002, AWorkerReportsGoAndRustToolchainsAsCToolchains) {
     // RegisterWorker.toolchains = 7, OfferedToolchain of kind = 1, version
     // = 2, path = 3 and identity = 4: go and rust ones as C/C++ ones

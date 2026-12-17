@@ -189,11 +189,12 @@ rule cxx.executable {
     ldflags     = ldflags
     debug_info  = debug_info
   }
+  # An msvc program's PDB next to it (CXX-001 rule 3).
   export bin {
-    program = [for o in outputs("") if o.ext != ".o" && o.ext != ".obj": o]
-    files   = unique(deps.shared.files + deps.shared.runtime)
+    program = [for o in outputs("") if o.ext != ".o" && o.ext != ".obj" && o.ext != ".pdb": o]
+    files   = unique(deps.shared.files + deps.shared.runtime) + outputs(".pdb")
   }
   # The program, for a later use line of the task (DSL-008), as
   # rule.go.executable and rule.rust.executable provide theirs.
-  provide program = [for o in outputs("") if o.ext != ".o" && o.ext != ".obj" && o.ext != ".ddi": o][0]
+  provide program = [for o in outputs("") if o.ext != ".o" && o.ext != ".obj" && o.ext != ".ddi" && o.ext != ".pdb": o][0]
 }

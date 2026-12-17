@@ -120,6 +120,7 @@ class MsvcTest : public ::testing::Test {
 protected:
     std::string base, ws, cache;
     std::string printed;
+    int verbosity = 0;  // the client's (ENGINE-006)
     std::string crt, sdk;  // the versions of the msvc CRT and the Windows SDK
 
     void SetUp() override {
@@ -229,6 +230,7 @@ protected:
         o.requests = std::move(requests);
         o.cache_dir = in.empty() ? cache : in;
         o.run_jobs = jobs;
+        o.verbosity = verbosity;
         o.print = [this](const std::string& s) { printed += s; };
         return RunSession(o);
     }
@@ -333,8 +335,9 @@ TEST_F(MsvcTest, CXX004_S04_TheSdkDirectoriesAreOnTheCommandLine) {
     EXPECT_TRUE(inOrder(args, {"/LIBPATH:tree/VC/Tools/MSVC/" + crt + "/lib/x64", "/LIBPATH:tree/Windows Kits/10/Lib/" + sdk + "/ucrt/x64",
                                "/LIBPATH:tree/Windows Kits/10/Lib/" + sdk + "/um/x64", "/OUT:${out}/app.exe", "main.cpp.obj"}))
         << joined(args);
-    // An executable is <name>.exe on Windows (CXX-003 rule 2).
-    EXPECT_EQ(l->outputs, std::vector<std::string>{"app.exe"});
+    // An executable is <name>.exe on Windows (CXX-003 rule 2), with its
+    // PDB, as debug information is the default (CXX-001 rule 3).
+    EXPECT_EQ(l->outputs, (std::vector<std::string>{"app.exe", "app.pdb"}));
 }
 
 TEST_F(MsvcTest, CXX004_S07_C23WithMsvcIsAnError) {
@@ -428,19 +431,21 @@ TEST_F(MsvcTest, DSL016_CxxProgramsAndALibraryBuildForWindowsAmd64) {
     EXPECT_EQ(peMachine(ReadFile(Join(cache, objs[0]))), amd64);
 }
 
-TEST_F(MsvcTest, CXX001_TheSameObjectsInTwoWorkspacesAtDifferentPaths) {
+TEST_F(MsvcTest, CXX001_S05_ClangClAndLldLinkBuildByteIdenticalArtifactsInTwoWorkspaces) {
     if (auto why = noToolchain()) GTEST_SKIP() << *why;
     const std::string other = Join(base, "a-workspace-at-a-longer-path"), otherCache = Join(base, "cache2");
     for (const auto& dir : {ws, other}) {
         workspace(dir, true);
         sources(dir);
     }
+    // With debug information, the default (CXX-004 rule 6).
     auto r = run({"app", "capp", "lib"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     r = run({"app", "capp", "lib"}, true, other, otherCache);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    // Each object and the archive, byte for byte, and none names its
-    // workspace (CXX-001 rules 3 and 5, CXX-004 rule 15).
+    // Each object, the archive, the executables and their PDBs, byte for
+    // byte, and none names its workspace (CXX-001 rules 3 and 5, CXX-004
+    // rule 15).
     std::vector<std::pair<std::string, std::string>> pairs;
     for (const char* name : {"main.cpp.obj", "main.c.obj", "lib.c.obj"}) {
         auto a = filesEnding(cache, std::string("/") + name), b = filesEnding(otherCache, std::string("/") + name);
@@ -448,28 +453,36 @@ TEST_F(MsvcTest, CXX001_TheSameObjectsInTwoWorkspacesAtDifferentPaths) {
         ASSERT_EQ(b.size(), 1u) << name;
         pairs.emplace_back(Join(cache, a[0]), Join(otherCache, b[0]));
     }
-    auto lib = filesEnding(Join(ws, ".jolt/out/windows-amd64-msvc/lib"), "lib.lib");
+    const std::string out = ".jolt/out/windows-amd64-msvc";
+    auto lib = filesEnding(Join(ws, out, "lib"), "lib.lib");
     ASSERT_EQ(lib.size(), 1u);
     // lib, like llvm-lib, names an archive's members by the paths of its
     // objects, which are fixed, /jolt/deps/..., except where these tests
     // run in another Jolt's job (jolt.verify), whose own directories are
     // below /jolt: the jobs see theirs at their real paths (SANDBOX-009).
-    if (!nestedInAJob()) pairs.emplace_back(Join(ws, ".jolt/out/windows-amd64-msvc/lib", lib[0]), Join(other, ".jolt/out/windows-amd64-msvc/lib", lib[0]));
+    if (!nestedInAJob()) pairs.emplace_back(Join(ws, out, "lib", lib[0]), Join(other, out, "lib", lib[0]));
+    for (const char* f : {"app/bin/app.exe", "capp/bin/capp.exe"}) pairs.emplace_back(Join(ws, out, f), Join(other, out, f));
+    for (const char* task : {"app", "capp"}) {
+        auto pdbs = filesEnding(Join(ws, out, task), ".pdb");
+        ASSERT_EQ(pdbs.size(), 1u) << task << " has no PDB";
+        pairs.emplace_back(Join(ws, out, task, pdbs[0]), Join(other, out, task, pdbs[0]));
+        // lld-link records the link's directory by its fixed path
+        // (/pdbsourcepath).
+        EXPECT_NE(ReadFile(Join(ws, out, task, pdbs[0])).find(std::string("/jolt/ws/") + task), std::string::npos) << pdbs[0];
+    }
     auto same = [&] {
         for (const auto& [a, b] : pairs) {
             std::string x = ReadFile(a), y = ReadFile(b);
             EXPECT_FALSE(x.empty()) << a;
             EXPECT_TRUE(x == y) << a << " and " << b << " differ: " << firstDifference(x, y);
-            EXPECT_EQ(x.find(ws), std::string::npos) << a << " names its workspace";
-            EXPECT_EQ(y.find(other), std::string::npos) << b << " names its workspace";
+            for (const auto& dir : {ws, other}) {
+                EXPECT_EQ(x.find(dir), std::string::npos) << a << " names " << dir;
+                EXPECT_EQ(y.find(dir), std::string::npos) << b << " names " << dir;
+            }
         }
     };
     same();
-    // The executables too, without debug information. With it, lld-link's
-    // PDB records the link's command line and directory, which name the
-    // job's directories, and /Brepro derives the executable's timestamp
-    // and PDB signature from the PDB: lld-link has no /pathmap (an open
-    // question on CXX-001 rule 3), so they differ in those bytes alone.
+    // The executables without debug information too.
     for (const auto& dir : {ws, other}) {
         WriteFile(Join(dir, "app/jolt.build"), "task app {\n  use rule.cxx.executable\n  requires       = [lib]\n  cxx.sources    = [\"main.cpp\"]\n"
                                                "  cxx.flags      = [\"/MD\", \"/EHsc\"]\n  cxx.debug_info = false\n}\n");
@@ -481,8 +494,36 @@ TEST_F(MsvcTest, CXX001_TheSameObjectsInTwoWorkspacesAtDifferentPaths) {
     r = run({"app", "capp"}, true, other, otherCache);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     pairs.clear();
-    for (const char* f : {"app/bin/app.exe", "capp/bin/capp.exe"}) pairs.emplace_back(Join(ws, ".jolt/out/windows-amd64-msvc", f), Join(other, ".jolt/out/windows-amd64-msvc", f));
+    for (const char* f : {"app/bin/app.exe", "capp/bin/capp.exe"}) pairs.emplace_back(Join(ws, out, f), Join(other, out, f));
     same();
+}
+
+TEST_F(MsvcTest, CXX004_S11_ClangClGetsTheSdkDirectoriesAsSystemHeaders) {
+    if (auto why = noToolchain()) GTEST_SKIP() << *why;
+    workspace(ws, true);
+    WriteFile(Join(ws, "lib/jolt.build"), "task lib {\n  use rule.cxx.library\n  cxx.sources  = [\"src/a.cpp\"]\n  cxx.headers  = [\"include/a.h\"]\n"
+                                          "  cxx.incpaths = [\"include\"]\n  cxx.warnings = \"error\"\n  cxx.flags    = [\"/MD\"]\n}\n");
+    WriteFile(Join(ws, "lib/include/a.h"), "#define A 1\n");
+    WriteFile(Join(ws, "lib/src/a.cpp"), "#include <stdio.h>\n#include \"a.h\"\nint a() { return A; }\n");
+    verbosity = 2;
+    auto r = run({"lib"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    // The command as the debug level shows it (ENGINE-006).
+    const std::size_t at = printed.find("cxx.compile src/a.cpp.obj\ncommand: ");
+    ASSERT_NE(at, std::string::npos) << printed;
+    const std::size_t from = printed.find("command: ", at);
+    const std::string command = printed.substr(from, printed.find('\n', from) - from);
+    // The msvc CRT's and the Windows SDK's include directories, from the
+    // staged artifact of msvc_sdk, with /imsvc (CXX-004 rule 10)...
+    for (const std::string& dir : {"/tree/VC/Tools/MSVC/" + crt + "/include", "/tree/Windows Kits/10/Include/" + sdk + "/ucrt"}) {
+        const std::size_t d = command.find(dir + " ");
+        ASSERT_NE(d, std::string::npos) << dir << " isn't on " << command;
+        const std::size_t arg = command.rfind(' ', command.rfind("/jolt/deps/", d)) + 1;
+        EXPECT_EQ(command.substr(arg, 6), "/imsvc") << command;
+    }
+    EXPECT_EQ(command.find("/I/jolt/deps/"), std::string::npos) << command;
+    // ...and the compile's own incpath with /I.
+    EXPECT_NE(command.find(" /I" + Join(ws, "lib/include") + " "), std::string::npos) << command;
 }
 
 TEST_F(MsvcTest, CXX004_S06_ArchivesAreDeterministicWithLlvmLibWithoutBrepro) {
@@ -502,7 +543,7 @@ TEST_F(MsvcTest, CXX004_S06_ArchivesAreDeterministicWithLlvmLibWithoutBrepro) {
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_NE(printed.find("succeeded lib@windows-amd64-msvc cxx.archive"), std::string::npos) << printed;
     // The members' names are the objects' real paths in another Jolt's
-    // job (see CXX001_TheSameObjectsInTwoWorkspacesAtDifferentPaths).
+    // job (see CXX001_S05_ClangClAndLldLinkBuildByteIdenticalArtifactsInTwoWorkspaces).
     if (nestedInAJob()) GTEST_SKIP() << "the jobs of a Jolt in a job see their directories at their real paths (SANDBOX-009)";
     EXPECT_TRUE(first == ReadFile(Join(ws, ".jolt/out/windows-amd64-msvc/lib", libs[0])));
 }

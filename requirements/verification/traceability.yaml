@@ -1793,7 +1793,7 @@ requirements:
       # Rule 14, link groups (S08-S10): S08 and S09 by evaluation for gcc
       # and clang on Linux, Windows (MinGW) and macOS; S09's link runs only
       # where clang++ and ld.lld are on PATH. msvc (rules 2, 3, 5-8, 10,
-      # 12-14; S01, S04-S08 msvc): with a toolchain from a task, run with
+      # 12-14; S01, S04-S08 msvc, S11): with a toolchain from a task, run with
       # clang-cl, lld-link and llvm-lib and xwin's CRT and SDK in nix-shell
       # (JOLT_TEST_XWIN), evaluated everywhere.
       - kind: unit
@@ -1879,12 +1879,16 @@ requirements:
         ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.CXX001
       - kind: integration
         ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.CXX001
-      # Rule 3 for msvc: clang-cl's /clang:-ffile-prefix-map, byte-identical
-      # objects, archive and executables from two workspaces.
+      # Rule 3 for msvc (S05): clang-cl's /clang:-ffile-prefix-map,
+      # -gno-codeview-command-line and -object-file-name, lld-link's
+      # /pdbsourcepath and /pdbaltpath; byte-identical objects, archive,
+      # executables and PDBs from two workspaces.
       - kind: acceptance
-        ref: tests/acceptance/msvc_test.cpp#MsvcTest.CXX001_TheSameObjectsInTwoWorkspacesAtDifferentPaths
+        ref: tests/acceptance/msvc_test.cpp#MsvcTest.CXX001_S05_ClangClAndLldLinkBuildByteIdenticalArtifactsInTwoWorkspaces
       - kind: unit
         ref: tests/cxx/msvc_primitives_test.cpp#CXX001.MsvcOnAWindowsMachineMapsToJ
+      - kind: unit
+        ref: tests/cxx/msvc_primitives_test.cpp#CXX004.MsvcOptionsDependOnTheToolchainsPrograms
       # The map of where dependencies' files are staged, which a task
       # instance's jobs share.
       - kind: unit
@@ -2086,6 +2090,8 @@ requirements:
       - src/dsl/rules.cpp
       - src/engine/session.cpp
       - src/engine/execute.cpp
+      - src/dist/wire.cpp
+      - src/dist/worker_job.cpp
     evidence:
       - kind: acceptance
         ref: tests/acceptance/toolchain_test.cpp#ToolchainTest.DSL016
@@ -2094,6 +2100,14 @@ requirements:
         ref: tests/acceptance/msvc_test.cpp#MsvcTest.DSL016
       - kind: integration
         ref: tests/acceptance/cluster_test.cpp#ClusterTest.DSL016_ATaskProvidedToolchainAndItsExportedEnvironment
+      # Rule 12 (S10): an msvc toolchain from a task on a worker, with -rr;
+      # TaskToolchain's fields 8 to 12 (scheduler.proto).
+      - kind: acceptance
+        ref: tests/acceptance/cluster_test.cpp#MsvcClusterTest.DSL016_S10_AJobUsingAnMsvcToolchainFromATaskRunsOnAWorker
+      - kind: contract
+        ref: tests/dist/contract_test.cpp#ContractDSL016
+      - kind: unit
+        ref: tests/dist/wire_test.cpp#WireDSL016
       - kind: unit
         ref: tests/dsl/exports_test.cpp#DSL016
   - id: ENGINE-007

@@ -183,6 +183,10 @@ std::variant<std::unique_ptr<WorkerJob>, std::string> PrepareJob(const Descripti
         rename(req.task_toolchain->cxx);
         rename(req.task_toolchain->ar);
         if (req.task_toolchain->sysroot) rename(*req.task_toolchain->sysroot);
+        // An msvc toolchain's link and directories (DSL-016 rule 12).
+        if (req.task_toolchain->link) rename(*req.task_toolchain->link);
+        for (auto& v : req.task_toolchain->incpaths) rename(v);
+        for (auto& v : req.task_toolchain->libpaths) rename(v);
         renameEnv(req.task_toolchain->env);
     }
     for (auto& [_, v] : job.fields) rename(v);
@@ -215,6 +219,9 @@ std::variant<std::unique_ptr<WorkerJob>, std::string> PrepareJob(const Descripti
         check(req.task_toolchain->cxx);
         check(req.task_toolchain->ar);
         if (req.task_toolchain->sysroot) check(*req.task_toolchain->sysroot);
+        if (req.task_toolchain->link) check(*req.task_toolchain->link);
+        for (const auto& v : req.task_toolchain->incpaths) check(v);
+        for (const auto& v : req.task_toolchain->libpaths) check(v);
         checkEnv(req.task_toolchain->env);
     }
     for (const auto& [_, v] : job.fields) check(v);

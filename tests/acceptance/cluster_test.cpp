@@ -761,6 +761,91 @@ rule sdk {
     EXPECT_EQ(readFile(Join(ws, ".jolt/out/yocto-arm64/app/bin/app")), "FAKE with sdk/bin on PATH\n");
 }
 
+// DSL-016-S10: a job using an msvc toolchain from a task runs on a worker,
+// which stages the toolchain task's artifact and resolves its cl, link,
+// lib and directories there (DSL-016 rule 12). clang-cl, lld-link and
+// llvm-lib with the msvc CRT and the Windows SDK that xwin downloads
+// (shell.nix's JOLT_TEST_XWIN), as in msvc_test.cpp.
+class MsvcClusterTest : public ClusterTest {
+protected:
+    void SetUp() override {
+        for (const char* p : {"clang-cl", "lld-link", "llvm-lib"}) {
+            if (!jolt::testing::OnPath(p)) GTEST_SKIP() << p << " isn't on PATH: run the tests in nix-shell (shell.nix)";
+        }
+        if (gopp::os::Getenv("JOLT_TEST_XWIN").view().empty()) GTEST_SKIP() << "JOLT_TEST_XWIN isn't set: run the tests in nix-shell (shell.nix)";
+        // The scheduler names the worker each job succeeded on.
+        schedulerVerbose = true;
+        ClusterTest::SetUp();
+    }
+};
+
+TEST_F(MsvcClusterTest, DSL016_S10_AJobUsingAnMsvcToolchainFromATaskRunsOnAWorker) {
+    // The toolchain task's tree: xwin's CRT and SDK, and the programs.
+    const std::string files = Join(ws, "sdk/files");
+    const std::string xwin(gopp::os::Getenv("JOLT_TEST_XWIN").view());
+    for (const auto& rel : WalkTree(xwin)) {
+        const std::string src = Join(xwin, rel), dst = Join(files, rel);
+        if (IsDir(src)) {
+            MkdirAll(dst);
+            continue;
+        }
+        ASSERT_TRUE(CopyFile(src, dst)) << src;
+        Chmod(dst, 0644);
+    }
+    MkdirAll(Join(files, "bin"));
+    for (const char* name : {"clang-cl", "lld-link", "llvm-lib"}) {
+        ASSERT_TRUE(CopyFile(*jolt::testing::OnPath(name), Join(files, "bin", name))) << name;
+        Chmod(Join(files, "bin", name), 0755);
+    }
+    auto crts = ReadDirNames(Join(files, "VC/Tools/MSVC"));
+    auto sdks = ReadDirNames(Join(files, "Windows Kits/10/Include"));
+    ASSERT_EQ(crts.size(), 1u);
+    ASSERT_EQ(sdks.size(), 1u);
+    const std::string crt = crts[0], sdk = sdks[0];
+    write("sdk/jolt.build", "task msvc_sdk {\n  use rule.tree {\n    files = { \".\" = \"files\" }\n  }\n\n  export toolchain {\n    kind     = \"msvc\"\n"
+                            "    cl       = \"tree/bin/clang-cl\"\n    link     = \"tree/bin/lld-link\"\n    lib      = \"tree/bin/llvm-lib\"\n"
+                            "    incpaths = [\"tree/VC/Tools/MSVC/" + crt + "/include\", \"tree/Windows Kits/10/Include/" + sdk + "/ucrt\"]\n"
+                            "    libpaths = [\"tree/VC/Tools/MSVC/" + crt + "/lib/x64\", \"tree/Windows Kits/10/Lib/" + sdk + "/ucrt/x64\", \"tree/Windows Kits/10/Lib/" +
+                            sdk + "/um/x64\"]\n  }\n}\n");
+    write("build/rules/toolchains.rules", "toolchain winsdk : msvc { task = msvc_sdk }\n");
+    // A library and a program that links it.
+    write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  cxx.sources  = [\"src/lib.c\"]\n  cxx.headers  = [\"include/lib.h\"]\n"
+                            "  cxx.incpaths = [\"include\"]\n  cxx.flags    = [\"/MD\"]\n  export headers { incpaths = [\"include\"] }\n}\n");
+    write("lib/include/lib.h", "int lib_answer(void);\n");
+    write("lib/src/lib.c", "#include <stdio.h>\n#include \"lib.h\"\nint lib_answer(void) { return 42; }\n");
+    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [lib]\n  cxx.sources = [\"main.cpp\"]\n  cxx.flags   = [\"/MD\", \"/EHsc\"]\n}\n");
+    write("app/main.cpp", "#include <cstdio>\nextern \"C\" {\n#include \"lib.h\"\n}\nint main() {\n  std::printf(\"%d\\n\", lib_answer());\n  return 0;\n}\n");
+    extraConfigs = R"(config windows-amd64-msvc {
+  os        = "windows"
+  arch      = "amd64"
+  toolchain = "winsdk"
+  exec {
+    os   = "linux"
+    arch = "amd64"
+  }
+}
+)";
+    defaultConfig = "windows-amd64-msvc";
+    // -rr: no job runs on the client (DIST-007). The worker's artifacts
+    // and fingerprints are the local build's.
+    remoteOnly = true;
+    auto r = compare({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << workerLogs();
+    EXPECT_TRUE(IsRegular(Join(ws, ".jolt/out/windows-amd64-msvc/app/bin/app.exe"))) << "no app.exe";
+    // The compile, archive and link jobs ran on the worker, with the
+    // programs of the staged artifact of msvc_sdk.
+    const std::string log = schedulerLog.str();
+    for (const char* job : {"lib@windows-amd64-msvc cxx.compile", "lib@windows-amd64-msvc cxx.archive", "app@windows-amd64-msvc cxx.compile",
+                            "app@windows-amd64-msvc cxx.link"}) {
+        bool onW1 = false;
+        std::istringstream lines(log);
+        for (std::string line; std::getline(lines, line);) {
+            if (contains(line, job) && contains(line, "succeeded on w1")) onW1 = true;
+        }
+        EXPECT_TRUE(onW1) << job << " didn't succeed on w1:\n" << log;
+    }
+}
+
 TEST_F(ClusterTest, CMAKE001_RuleCmakeInPerEdgeMode) {
     for (const char* p : {"cmake", "ninja"}) {
         if (!jolt::testing::OnPath(p)) GTEST_SKIP() << p << " isn't on PATH";

@@ -449,6 +449,9 @@ Execution ExecutionOf(const engine::RunRequest& in) {
         rename(e.task_toolchain->cxx);
         rename(e.task_toolchain->ar);
         if (e.task_toolchain->sysroot) rename(*e.task_toolchain->sysroot);
+        if (e.task_toolchain->link) rename(*e.task_toolchain->link);
+        for (auto& v : e.task_toolchain->incpaths) rename(v);
+        for (auto& v : e.task_toolchain->libpaths) rename(v);
         renameEnv(e.task_toolchain->env);
     }
     renameEnv(e.exported_env);
@@ -541,9 +544,20 @@ pb::JobExecution ToWire(const Execution& e) {
         p.TaskToolchain = make_ptr<pb::TaskToolchain>();
         p.TaskToolchain->Kind = str(t.kind);
         p.TaskToolchain->Task = str(t.task);
-        p.TaskToolchain->Cc = make_ptr<pb::Value>(ToWire(t.cc));
-        p.TaskToolchain->Cxx = make_ptr<pb::Value>(ToWire(t.cxx));
-        p.TaskToolchain->Ar = make_ptr<pb::Value>(ToWire(t.ar));
+        if (t.kind == "msvc") {
+            // An msvc toolchain's cl, link and lib, and the directories of
+            // the msvc CRT and the Windows SDK (DSL-016 rule 12); cl is the
+            // engine's cc and cxx, lib its ar.
+            p.TaskToolchain->Cl = make_ptr<pb::Value>(ToWire(t.cc));
+            if (t.link) p.TaskToolchain->Link = make_ptr<pb::Value>(ToWire(*t.link));
+            p.TaskToolchain->Lib = make_ptr<pb::Value>(ToWire(t.ar));
+            for (const auto& v : t.incpaths) push(p.TaskToolchain->Incpaths, ToWire(v));
+            for (const auto& v : t.libpaths) push(p.TaskToolchain->Libpaths, ToWire(v));
+        } else {
+            p.TaskToolchain->Cc = make_ptr<pb::Value>(ToWire(t.cc));
+            p.TaskToolchain->Cxx = make_ptr<pb::Value>(ToWire(t.cxx));
+            p.TaskToolchain->Ar = make_ptr<pb::Value>(ToWire(t.ar));
+        }
         if (t.sysroot) p.TaskToolchain->Sysroot = make_ptr<pb::Value>(ToWire(*t.sysroot));
         for (const auto& env : t.env) push(p.TaskToolchain->Env, exportedEnv(env));
     }
@@ -610,9 +624,19 @@ std::variant<Execution, std::string> FromWire(const pb::JobExecution& p) {
             engine::TaskToolchain t;
             t.kind = str(tp.Kind);
             t.task = str(tp.Task);
-            t.cc = value(tp.Cc, "task toolchain cc");
-            t.cxx = value(tp.Cxx, "task toolchain cxx");
-            t.ar = value(tp.Ar, "task toolchain ar");
+            if (t.kind == "msvc") {
+                // cl, link and lib, and its directories (DSL-016 rule 12).
+                t.cc = value(tp.Cl, "task toolchain cl");
+                t.cxx = t.cc;
+                t.ar = value(tp.Lib, "task toolchain lib");
+                t.link = value(tp.Link, "task toolchain link");
+                t.incpaths = each(tp.Incpaths, [](const pb::Value& v) { return value(v); });
+                t.libpaths = each(tp.Libpaths, [](const pb::Value& v) { return value(v); });
+            } else {
+                t.cc = value(tp.Cc, "task toolchain cc");
+                t.cxx = value(tp.Cxx, "task toolchain cxx");
+                t.ar = value(tp.Ar, "task toolchain ar");
+            }
             if (tp.Sysroot) t.sysroot = value(*tp.Sysroot);
             t.env = each(tp.Env, [](const pb::ExportedEnv& env) { return exportedEnv(env); });
             e.task_toolchain = std::move(t);
