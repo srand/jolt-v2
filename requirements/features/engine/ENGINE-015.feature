@@ -113,3 +113,16 @@ Feature: Email a report of each build when jolt build ends, configured in client
     Given a job of "app" that uses the secret "deploy_key" prints its value and fails
     When the CI agent runs "jolt build app"
     Then the report gives that job's output with the value shown as "****"
+
+  @ENGINE-015-S17
+  Scenario: Bcc recipients get the report without appearing in it
+    Given the email block also has bcc = ["audit@example.com"]
+    When the CI agent runs "jolt build app"
+    Then "team@example.com" and "audit@example.com" receive the report
+    And its To header is "team@example.com", and "audit@example.com" appears in no header of the message
+
+  @ENGINE-015-S18
+  Scenario: --email-bcc replaces the bcc recipients, and bcc alone is enough
+    Given the email block has no to
+    When the CI agent runs "jolt build --email-bcc audit@example.com app"
+    Then "audit@example.com" receives the report, whose To header is "undisclosed-recipients:;"
