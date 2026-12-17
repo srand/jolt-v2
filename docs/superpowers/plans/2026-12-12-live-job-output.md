@@ -8,7 +8,7 @@
 
 **Tech Stack:** C++26 on go++ (`gopp::os::exec`, `gopp::sync`, `gopp::go`, channels), googletest, the test helper program (`tests/sandbox/helper.hpp`).
 
-**Depends on:** the merge of ENGINE-006 rule 28 (another session), see Global Constraints.
+**Builds on:** ENGINE-006 rule 28 (master f2023f1), see Global Constraints.
 
 **Spec:** `requirements/features/engine/ENGINE-006.json` (+ `.feature`, S41–S49), `requirements/features/dsl/DSL-026.json` (+ `.feature`, S06–S08), design note `docs/superpowers/specs/2026-12-12-live-job-output-design.md`.
 
@@ -20,7 +20,7 @@
 - Running line: `running <job> (<time>)`, `<time>` = `TotalTimeText` (rule 12), on stdout, only when stdout isn't a terminal, not in jolt.log, for a job silent for the interval since it became running / last wrote / last such line. Interval: `running_interval` in client.conf, default 60 s, `0 s` off.
 - `--mute`/`-m`: no window, a succeeded job's line has no output after it (local and remote); failed jobs' output, jolt.log, job log files, stored output, running lines unchanged.
 - Remote output: the concatenation of an attempt's `AttemptOutput` data stays byte-identical to what the client prints and logs today for that job (`RemoteResult::output`). No change to `contracts/scheduler.proto` (fields `JobOutput.stderr = 4`, `AttemptOutput.stderr = 3` already exist).
-- ENGINE-006 rule 28 (stderr on the client's stderr, red) is implemented in another session. **Start this plan only after that work is merged to master, and rebase `live-job-output` onto it.** Then, before each task, check what rule 28's merge already provides and build on it rather than beside it: Task 1 (the sandbox's separate streams: keep its interface if it has one, and add only the live callback), Task 4 (the stderr flag in the worker, scheduler and client: likely done; keep only the live streaming and batching), Task 6 (the printing of a finished job's output by stream: `JobLine` must carry the output as rule 28's parts, and --mute drops those parts for a succeeded job). The window shows both streams alike, without color (rule 29).
+- ENGINE-006 rule 28 (stderr on the client's stderr, red) is merged (master f2023f1, merged into this branch as eae968b). Build on it rather than beside it: Task 1 (the sandbox's separate streams: keep its interface if it has one, and add only the live callback), Task 4 (the stderr flag in the worker, scheduler and client: likely done; keep only the live streaming and batching), Task 6 (the printing of a finished job's output by stream: `JobLine` must carry the output as rule 28's parts, and --mute drops those parts for a succeeded job). The window shows both streams alike, without color (rule 29).
 - Tests are named after the scenario: `TEST(ENGINE006, S44_...)`, `TEST_F(Fixture, ENGINE006_S41_...)`, `TEST(DSL026, S06_...)`.
 - Build and test with the main checkout's new Jolt, inside a memory-capped scope under the shared lock, at most `-j 6`:
   `flock /home/rbrt/git/jopp/.git/jolt-build.lock systemd-run --user --scope -q -p MemoryMax=10G -p MemorySwapMax=0 nix-shell --run "/home/rbrt/git/jopp/artifacts/jolt/bin/jolt build -j 6 \"jolt.verify:filter='<filter>'\""`
@@ -44,7 +44,8 @@
 - Test: `tests/sandbox/sandbox_test.cpp`
 
 **Interfaces:**
-- Produces: `sandbox::Spec::on_output` — `std::function<void(std::string_view data, bool stderr)>`; called from the command's output readers, in the order the sandbox reads, one call at a time (the sandbox serializes calls with a `gopp::sync::Mutex`); `Result::output` is unchanged (both streams, interleaved as read).
+- Consumes (rule 28, on master): `sandbox::OutputPart{data, to_stderr}`, `AppendOutput`, `JoinOutput`, `Result::parts`, and `PartsWriter` in `linux.cpp`, which already reads stdout and stderr apart but hands them over only when the command ends.
+- Produces: `sandbox::Spec::on_output` — `std::function<void(std::string_view data, bool to_stderr)>`; called from `PartsWriter::Write` under its mutex (so in the order read, one call at a time), as well as appending to the parts; `Result::parts`/`output` unchanged.
 - Produces: helper command `drip <ms> <text>...`: writes each text and a newline, flushing, waiting `<ms>` before each next one; a text that starts with `err:` goes, without that prefix, to stderr; a text that starts with `nonl:` is written without a newline.
 
 - [ ] **Step 1: Add `drip` to the helper and document it in `helper.hpp`'s command list.**
@@ -74,7 +75,7 @@ TEST(Sandbox, ENGINE006_ACommandsOutputIsHandedOverAsItIsWritten) {
 
 - [ ] **Step 3: Run it: `VERIFY 'Sandbox.ENGINE006*'`** — expected FAIL (`on_output` isn't a member).
 
-- [ ] **Step 4: Implement.** In `linux.cpp`, replace the one shared `bytes::Buffer` for `cmd->Stdout`/`cmd->Stderr` with two `io::Writer`s that, under one mutex, append to the combined buffer and call `spec.on_output` (if set) with the bytes and the stream.
+- [ ] **Step 4: Implement.** Pass `spec.on_output` into `PartsWriter::Shared` and call it from `Write`.
 
 - [ ] **Step 5: Run `VERIFY 'Sandbox.*:SANDBOX*'`** — expected PASS.
 
@@ -101,14 +102,14 @@ TEST(Sandbox, ENGINE006_ACommandsOutputIsHandedOverAsItIsWritten) {
       OutputFilter(std::vector<std::string> secrets, bool msvc_compile, Emit emit);
       void Write(std::string_view data, bool stderr);  // thread-safe
       void Close();                                    // emits everything held back
-      std::string Emitted() const;                     // all emitted text, both streams, in order
+      std::vector<sandbox::OutputPart> Emitted() const; // all emitted text, each part on its stream, in order
       std::vector<std::string> ShownIncludes() const;  // as cxx::TakeShowIncludes returns them
   };
   }
   ```
 - Consumes: `Redact` and `cxx::TakeShowIncludes` semantics from `src/engine/execute.cpp` / `src/cxx/`.
 
-Per stream, text is emitted as soon as it can't change: complete lines at once (masked; for msvc, `/showIncludes` lines dropped); of an unterminated line, the part up to where a suffix could still be the start of a secret (or, for msvc, of a `/showIncludes` prefix), and the rest once more text or `Close` decides it. Guarantee: `Emitted()` after `Close()` == `Redact(all output)` with the msvc lines removed, i.e. what `Executor::Run` stores today.
+Per stream, text is emitted as soon as it can't change: complete lines at once (masked; for msvc, `/showIncludes` lines dropped); of an unterminated line, the part up to where a suffix could still be the start of a secret (or, for msvc, of a `/showIncludes` prefix), and the rest once more text or `Close` decides it. Guarantee: `JoinOutput(Emitted())` after `Close()` == `Redact(all output)` with the msvc lines removed, and `Emitted()`'s parts are what `Executor::Run` passes to its job-lines callback today (rule 28), i.e. nothing it stores or prints changes.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -122,11 +123,11 @@ TEST(OutputFilter, ENGINE006_ASecretSplitAcrossWritesIsNeverEmitted) {
     f.Write("en123 y\n", false);
     f.Close();
     EXPECT_EQ(seen, "x **** y\n");
-    EXPECT_EQ(f.Emitted(), "x **** y\n");
+    EXPECT_EQ(sandbox::JoinOutput(f.Emitted()), "x **** y\n");
 }
 TEST(OutputFilter, ENGINE006_AnUnfinishedLineThatCantStartASecretIsEmitted) // Write("55%") with secret "zz" → "55%" emitted before Close
 TEST(OutputFilter, ENGINE006_EachPartKeepsItsStream) // stdout "o\n", stderr "e\n" → emits ("o\n",false), ("e\n",true)
-TEST(OutputFilter, CXX004_ShowIncludesLinesAreDroppedAndTheirHeadersKept) // msvc: "Note: including file: C:\\a.h\nmain.c\n" → Emitted "main.c\n", ShownIncludes {"C:\\a.h"}
+TEST(OutputFilter, CXX004_ShowIncludesLinesAreDroppedAndTheirHeadersKept) // msvc: "Note: including file: C:\\a.h\nmain.c\n" → JoinOutput(Emitted()) "main.c\n", ShownIncludes {"C:\\a.h"}
 ```
 
 - [ ] **Step 2: Run `VERIFY 'OutputFilter.*'`** — expected FAIL (no such header).
@@ -144,7 +145,7 @@ TEST(OutputFilter, CXX004_ShowIncludesLinesAreDroppedAndTheirHeadersKept) // msv
 
 **Interfaces:**
 - Consumes: `sandbox::Spec::on_output` (Task 1), `OutputFilter` (Task 2).
-- Produces: `RunRequest::output` — `std::function<void(std::string_view text, bool stderr)>`: called with what the job's command wrote, as `OutputFilter` emits it, while it runs; never with `/jolt/ws` replaced (the client does that). The job's `r.output` (stored, printed, logged) is built from `OutputFilter::Emitted()` instead of `Redact(sandbox output)`; `cxx::TakeShowIncludes` is replaced by `ShownIncludes()`. Text the executor adds after the command (autotools' config.log tail on a failed configure, AUTOTOOLS-001 rule 18) is not passed to `output`.
+- Produces: `RunRequest::output` — `std::function<void(std::string_view text, bool stderr)>`: called with what the job's command wrote, as `OutputFilter` emits it, while it runs; never with `/jolt/ws` replaced (the client does that). The job's output parts (stored as `JoinOutput`, printed and logged through the job-lines callback as rule 28 does) are `OutputFilter::Emitted()` instead of the redacted sandbox parts; `cxx::TakeShowIncludes` is replaced by `ShownIncludes()`. Text the executor adds after the command (autotools' config.log tail on a failed configure, AUTOTOOLS-001 rule 18) is not passed to `output`.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -176,9 +177,10 @@ TEST_F(ExecuteTest, ENGINE006_TheLiveOutputIsTheStoredOutput) // a job printing 
 
 **Interfaces:**
 - Consumes: `RunRequest::output` (Task 3).
-- Produces: `RemoteBuild::Submit(..., bool client_only = false, std::function<void(std::string_view data, bool stderr, const std::string& workspace_dir)> output = {})` — called for each `JobOutput` of the job's current attempt, in order, outside the client's lock; `workspace_dir` is the attempt's `CommandDetail.workspace_dir` (empty before RUNNING). `RemoteResult::output` unchanged.
+- Consumes (rule 28, on master): workers set `AttemptOutput.stderr`, the scheduler forwards it as `JobOutput.stderr`, `RemoteResult::output` is `std::vector<sandbox::OutputPart>`; the worker's `output(parts)` sends parts in 1 MiB chunks once the job ends (`commandOutput`).
+- Produces: `RemoteBuild::Submit(..., bool client_only = false, std::function<void(std::string_view data, bool to_stderr, const std::string& workspace_dir)> output = {})` — called for each `JobOutput` of the job's current attempt, in order, outside the client's lock; `workspace_dir` is the attempt's `CommandDetail.workspace_dir` (empty before RUNNING). `RemoteResult::output` unchanged.
 
-Worker: the attempt's `req.output` appends to a pending buffer (per stream, in order); a fiber flushes it as `AttemptOutput{attempt, data, stderr}` every 100 ms, or at once when 64 KiB are pending, and the attempt flushes before `CommandSucceeded` or the failure. Text the executor adds after the command (config.log tail) and, for a hit, `artifact.output` are sent at the end as today. Remove the end-of-job `output(artifact.output)` for a job whose command ran (it was streamed). Scheduler: copy `e.Output->Stderr` into `JobOutput.Stderr`.
+Worker: the attempt's `req.output` appends to a pending buffer (per stream, in order); a fiber flushes it as `AttemptOutput{attempt, data, stderr}` every 100 ms, or at once when 64 KiB are pending, and the attempt flushes before `CommandSucceeded` or the failure. Text the executor adds after the command (config.log tail) and, for a hit, `artifact.output` are sent at the end as today. For a job whose command ran, the end-of-job `output(*commandOutput)` goes (it was streamed); a hit still sends its stored output at the end. The scheduler already forwards the flag.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -258,7 +260,7 @@ TEST(Terminal, ENGINE006_TheWindowIsAtMost10LinesOrHalfTheTerminal) // WindowHei
   - `BuildStatus::window` — `std::vector<std::string>`: `OutputWindow::Lines()` (up to 10); empty when `SessionOptions::window` is false.
   - `SessionOptions::window` (bool, default false): keep the window (the CLI sets it on a terminal without --mute).
   - `SessionOptions::mute` (bool): rule 31.
-  - `struct JobLine { std::string head, verbose_head, output; bool succeeded; };` in `execute.hpp`; `Executor::SetJobLines(std::function<void(const JobLine&)>)`. The session writes `verbose_head + output` to jolt.log (always), and prints `(verbosity >= 1 ? verbose_head : head) + (mute && succeeded ? "" : output)`. The remote path's `line(...)` builds a `JobLine` the same way.
+  - `Executor::JobLines` (rule 28: `(line, verbose, const std::vector<sandbox::OutputPart>& output)`) gains a 4th parameter `bool succeeded`. `emitJobLine` writes the verbose line and the output to jolt.log as now (always), and passes `print_job` the line with no parts when `opts_.mute && succeeded`. The remote path's `line("succeeded")` does the same with `res.output`.
   - The session's per-job output handler (`jobWrote(name, text, stderr)`): replaces `/jolt/ws` and the worker's workspace dir with the workspace root (rule 17) and writes to the window; ignored once the job's line was printed (`OutputWindow::End` when it finishes).
 
 - [ ] **Step 1: Write the failing tests**
