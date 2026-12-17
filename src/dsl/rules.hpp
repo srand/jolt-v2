@@ -128,6 +128,12 @@ struct DeclaredJob {
     std::map<std::string, Value> fields;
     std::string language;
     Resources resources;
+    // When it runs (ENGINE-018), neither part of its fingerprint: whether
+    // the jobs of its task instance with keep_going or after_failure still
+    // run when it fails, and whether it runs after the jobs whose outputs
+    // it reads have ended, whatever their end.
+    bool keep_going = false;
+    bool after_failure = false;
 };
 
 // A tool declaration (DSL-008): tool <name> = task <dependency>, or a tool

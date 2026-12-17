@@ -273,6 +273,9 @@ std::string render(const Inspection& in, engine::InspectLevel level) {
         for (const auto& x : j.outputs) os += (os.empty() ? "" : ", ") + x;
         o += "      outputs      " + os + "\n";
         o += "      command      " + command(j.command) + "\n";
+        // When it runs, when that isn't the default (ENGINE-018 rule 10).
+        if (j.keep_going) o += "      keep_going   true\n";
+        if (j.after_failure) o += "      after_failure true\n";
         if (j.influences) influencesText(o, j);
         o += later;
     }

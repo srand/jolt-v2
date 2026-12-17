@@ -3463,6 +3463,66 @@ private:
         MakePythonJob(j, p);
     }
 
+    // Whether a job reads another job's outputs: among its inputs, its
+    // candidates, its command's arguments, the files written for it and its
+    // fields (ENGINE-018 rule 7).
+    static bool readsJobOutputs(const DeclaredJob& j) {
+        std::function<bool(const Value&)> reads = [&](const Value& v) -> bool {
+            if (v.kind == Value::Kind::path && !v.producer.empty()) return true;
+            for (const auto& seg : v.segments) {
+                if (seg.kind == Segment::Kind::path && !seg.producer.empty()) return true;
+            }
+            for (const auto& item : v.items) {
+                if (reads(item)) return true;
+            }
+            for (const auto& [k, e] : v.entries) {
+                if (reads(e)) return true;
+            }
+            return false;
+        };
+        for (const auto& in : j.inputs) {
+            if (reads(in)) return true;
+        }
+        for (const auto& c : j.candidates) {
+            if (reads(c)) return true;
+        }
+        for (const auto& a : j.run) {
+            if (reads(a)) return true;
+        }
+        for (const auto& [name, lines] : j.files) {
+            for (const auto& l : lines) {
+                if (reads(l)) return true;
+            }
+        }
+        for (const auto& [name, v] : j.fields) {
+            if (reads(v)) return true;
+        }
+        return false;
+    }
+
+    // keep_going and after_failure, which every job block may set
+    // (ENGINE-018 rule 1): whether f sets one, which it then evaluates.
+    bool whenField(const Stmt& f, const Scope& scope, RuleRun& run, bool& keepGoing, bool& afterFailure) {
+        if (f.kind != Stmt::Kind::assign || f.op != "=" || f.target.size() != 1) return false;
+        const std::string& field = f.target[0];
+        if (field != "keep_going" && field != "after_failure") return false;
+        auto r = Evaluate(*f.value, scope, ruleContext(run), ValueType::Of(ValueType::Kind::boolean));
+        if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
+        const bool v = std::get<Value>(r).b;
+        (field == "keep_going" ? keepGoing : afterFailure) = v;
+        return true;
+    }
+
+    // An after_failure job runs after the jobs whose outputs it reads: one
+    // that reads none is an error at its job block (ENGINE-018 rule 7).
+    void checkAfterFailure(const DeclaredJob& j, const Stmt& s, const std::string& file) {
+        if (!j.after_failure || readsJobOutputs(j)) return;
+        const std::string what = j.kind == "job" ? std::string("the job") : std::format("the {} job", j.kind);
+        fail(file, s.pos,
+             std::format("{} of rule.{}{} has after_failure = true but reads no other job's outputs: it runs after the jobs whose outputs it reads", what,
+                         j.rule, j.outputs.empty() ? std::string() : " that writes " + j.outputs.front()));
+    }
+
     // A job block (DSL-008).
     void job(const Stmt& s, const Scope& outer, RuleRun& run) {
         const std::string& file = run.def.file;
@@ -3495,6 +3555,7 @@ private:
                 continue;
             }
             if (ownResources(f, scope, file)) continue;
+            if (whenField(f, scope, run, j.keep_going, j.after_failure)) continue;  // ENGINE-018
             if (f.kind != Stmt::Kind::assign || f.op != "=" || f.target.size() != 1) {
                 fail(file, f.pos, "a job block sets inputs, outputs and run, as inputs = [p]");
             }
@@ -3539,7 +3600,8 @@ private:
                 j.depfile = *norm;
                 depfileAt = f.pos;
             } else {
-                fail(file, f.pos, std::format("a job has no field \"{}\"; its fields are inputs, outputs, run, candidates and depfile", field));
+                fail(file, f.pos,
+                     std::format("a job has no field \"{}\"; its fields are inputs, outputs, run, candidates, depfile, keep_going and after_failure", field));
             }
         }
         if (!hasRun) fail(file, s.pos, "a job needs run, the command it executes");
@@ -3553,6 +3615,7 @@ private:
             }
             fail(file, *depfileAt, std::format("{} declares a depfile but no candidates: the depfile names which candidates its command read", job));
         }
+        checkAfterFailure(j, s, file);  // ENGINE-018 rule 7
         toolParamsUsed(j, run);
         if (pendingResources_) jobResources_[out_.jobs.size()] = *std::exchange(pendingResources_, std::nullopt);
         run.jobs.push_back(out_.jobs.size());
@@ -3581,12 +3644,14 @@ private:
         cxx::FieldValues fields;
         std::map<std::string, Pos> fieldPos;           // where each field's value is
         std::map<std::string, std::string> fieldParam;  // the rule param a field takes, if its value is one
+        bool keepGoing = false, afterFailure = false;  // ENGINE-018
         for (const auto& f : s.body->stmts) {
             if (f.kind == Stmt::Kind::let_) {
                 ruleLocal(f, scope, run);
                 continue;
             }
             if (ownResources(f, scope, file)) continue;
+            if (whenField(f, scope, run, keepGoing, afterFailure)) continue;
             if (f.kind != Stmt::Kind::assign || f.op != "=" || f.target.size() != 1) {
                 fail(file, f.pos, std::format("a {} job sets its fields, as {} = ...", kind, decls.front().name));
             }
@@ -4052,6 +4117,9 @@ private:
             j.depfile = std::move(c.depfile);
             j.fields = std::move(fields);
             j.language = c.language;
+            j.keep_going = keepGoing;
+            j.after_failure = afterFailure;
+            checkAfterFailure(j, s, file);  // ENGINE-018 rule 7
             toolParamsUsed(j, run);
             if (pendingResources_) jobResources_[out_.jobs.size()] = *std::exchange(pendingResources_, std::nullopt);
             run.jobs.push_back(out_.jobs.size());

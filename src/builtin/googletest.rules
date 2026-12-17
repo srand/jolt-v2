@@ -9,8 +9,11 @@
 # true, a googletest.list job lists the program's test cases and creates
 # one googletest.suite job for each test suite (ADR-0004), which runs the
 # listed test cases of that suite, and a googletest.report job merges
-# their reports. Either way the report artifact holds one JUnit XML report per
-# program, <task of the program>.xml. The jobs that run a program may use
+# their reports: the suite jobs keep going past each other's failures,
+# unless googletest.fail_fast is true, and the report job runs after them
+# whatever their end (ENGINE-018). Either way the report artifact holds
+# one JUnit XML report per program, <task of the program>.xml. The jobs
+# that run a program may use
 # the host programs that the task grants with use host.<name> in its use
 # block (DSL-015); the suite jobs get those of their googletest.list job.
 #
@@ -50,24 +53,26 @@ rule googletest.run {
           notes     = coverage ? deps.bin.notes : []
         }
       }
-      # shuffle, seed and fail_fast are set only to be checked: with
-      # googletest.parallel = true, they are errors.
+      # shuffle and seed are set only to be checked: with
+      # googletest.parallel = true, they are errors. The suite jobs the
+      # listing creates keep going as it does.
       case true {
         job googletest.list {
-          program   = p
-          filter    = filter
-          disabled  = disabled
-          repeat    = repeat
-          brief     = brief
-          shuffle   = shuffle
-          seed      = seed
-          fail_fast = fail_fast
-          coverage  = coverage
-          notes     = coverage ? deps.bin.notes : []
+          keep_going = !fail_fast
+          program    = p
+          filter     = filter
+          disabled   = disabled
+          repeat     = repeat
+          brief      = brief
+          shuffle    = shuffle
+          seed       = seed
+          coverage   = coverage
+          notes      = coverage ? deps.bin.notes : []
         }
         job googletest.report {
-          program  = p
-          listings = outputs(".list")
+          after_failure = true
+          program       = p
+          listings      = outputs(".list")
         }
       }
     }
@@ -78,9 +83,12 @@ rule googletest.run {
     files: list<path> = outputs(".xml")
   }
   # The same reports as the session artifact junit, which a failed run
-  # leaves in .jolt/out too (ENGINE-016).
+  # leaves in .jolt/out too (ENGINE-016), with the reports of the test
+  # jobs, which the report job gets from there when one failed (ENGINE-018
+  # rule 5): a listing there stands for the reports of the jobs it
+  # creates.
   export junit session {
-    files: list<path> = outputs(".xml")
+    files: list<path> = outputs(".xml") + outputs(".list")
   }
   # The reports, for a later use line of the task (DSL-008).
   provide report = outputs(".xml")

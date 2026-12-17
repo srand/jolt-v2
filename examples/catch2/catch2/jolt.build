@@ -1,0 +1,10 @@
+# Catch2 v3.16.1, checked out from git at the commit of its tag v3.16.1.
+# Only the directory extras is checked out: the amalgamated sources,
+# catch_amalgamated.hpp and catch_amalgamated.cpp, which hold all of Catch2
+# and its default main.
+task catch2_src {
+  use rule.git
+  git.url    = "https://github.com/catchorg/Catch2.git"
+  git.rev    = "08092139210881f01a34e60c5f2fd6afa0ea4024"
+  git.sparse = ["extras"]
+}

@@ -77,10 +77,13 @@ rule go.test {
 
   # With parallel = false, one go.test job for every package; with
   # parallel = true, a go.list job that creates one go.test job for each
-  # package with tests (ADR-0004). go.report merges their reports.
+  # package with tests (ADR-0004). go.report merges their reports. The
+  # go.test jobs keep going past each other's failures, and go.report runs
+  # after them whatever their end (ENGINE-018).
   switch parallel {
     case false {
       job go.test {
+        keep_going  = true
         module      = module
         modules     = outputs("modcache/")[0]
         packages    = packages
@@ -101,11 +104,13 @@ rule go.test {
         libs        = unique(deps.archive.libs + deps.shared.libs)
       }
       job go.report {
-        reports = outputs(".report")
+        after_failure = true
+        reports       = outputs(".report")
       }
     }
     case true {
       job go.list {
+        keep_going  = true
         module      = module
         modules     = outputs("modcache/")[0]
         packages    = packages
@@ -126,7 +131,8 @@ rule go.test {
         libs        = unique(deps.archive.libs + deps.shared.libs)
       }
       job go.report {
-        reports = outputs(".list")
+        after_failure = true
+        reports       = outputs(".list")
       }
     }
   }
@@ -139,9 +145,12 @@ rule go.test {
     files: list<path> = outputs(".xml")
   }
   # The same reports as the session artifact junit, which a failed run
-  # leaves in .jolt/out too (ENGINE-016).
+  # leaves in .jolt/out too (ENGINE-016), with the reports of the test
+  # jobs, which the report job gets from there when one failed (ENGINE-018
+  # rule 5): a listing there stands for the reports of the jobs it
+  # creates.
   export junit session {
-    files: list<path> = outputs(".xml")
+    files: list<path> = outputs(".xml") + outputs(".report") + outputs(".list")
   }
   # The module cache and the merged report, for a later use line of the
   # task (DSL-008, GO-002, GO-003).

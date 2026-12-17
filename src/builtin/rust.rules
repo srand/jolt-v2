@@ -80,10 +80,13 @@ rule rust.test {
   # With parallel = false, one rust.test job for the workspace, or for
   # package; with parallel = true, a rust.list job that creates one
   # rust.test job for each package with tests (ADR-0004). rust.report merges
-  # their reports.
+  # their reports. The rust.test jobs keep going past each other's
+  # failures, and rust.report runs after them whatever their end
+  # (ENGINE-018).
   switch parallel {
     case false {
       job rust.test {
+        keep_going  = true
         workspace   = workspace
         crates      = outputs("crates/")[0]
         package     = package
@@ -101,11 +104,13 @@ rule rust.test {
         libs        = unique(deps.archive.libs + deps.shared.libs)
       }
       job rust.report {
-        reports = outputs(".report")
+        after_failure = true
+        reports       = outputs(".report")
       }
     }
     case true {
       job rust.list {
+        keep_going  = true
         workspace   = workspace
         crates      = outputs("crates/")[0]
         package     = package
@@ -123,7 +128,8 @@ rule rust.test {
         libs        = unique(deps.archive.libs + deps.shared.libs)
       }
       job rust.report {
-        reports = outputs(".list")
+        after_failure = true
+        reports       = outputs(".list")
       }
     }
   }
@@ -136,9 +142,12 @@ rule rust.test {
     files: list<path> = outputs(".xml")
   }
   # The same reports as the session artifact junit, which a failed run
-  # leaves in .jolt/out too (ENGINE-016).
+  # leaves in .jolt/out too (ENGINE-016), with the reports of the test
+  # jobs, which the report job gets from there when one failed (ENGINE-018
+  # rule 5): a listing there stands for the reports of the jobs it
+  # creates.
   export junit session {
-    files: list<path> = outputs(".xml")
+    files: list<path> = outputs(".xml") + outputs(".report") + outputs(".list")
   }
   # The crates and the merged report, for a later use line of the task
   # (DSL-008, RUST-002, RUST-003).

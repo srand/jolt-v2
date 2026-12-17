@@ -577,7 +577,7 @@ Guide: [googletest programs](../guide/googletest.md).
 | `seed` | `googletest.seed` | `int`, 0 to 99999 | `0` | `--gtest_random_seed`. |
 | `brief` | `googletest.brief` | `bool` | `false` | `--gtest_brief`. |
 | `disabled` | `googletest.disabled` | `bool` | `false` | `--gtest_also_run_disabled_tests`. |
-| `fail_fast` | `googletest.fail_fast` | `bool` | `false` | `--gtest_fail_fast`. |
+| `fail_fast` | `googletest.fail_fast` | `bool` | `false` | `--gtest_fail_fast`; with `googletest.parallel = true`, the first failed suite job cancels those that haven't started instead. |
 | `parallel` | `googletest.parallel` | `bool` | `false` | Each test suite in a job of its own (`true`), or each program in one job (`false`). |
 | `coverage` | `cxx.coverage` | `bool` | `false` | Collect the programs' coverage data and publish a `coverage` artifact; see [Code coverage](#code-coverage). |
 | `exclude` | `coverage.exclude` | `list<string>` | `[]` | Glob patterns, relative to the workspace root, of files the coverage report leaves out, such as `"tests/**"`. |
@@ -591,9 +591,17 @@ which runs the program once with `--gtest_filter` set to exactly the
 suite's listed test cases (`Suite.Name`, joined with `:`); a test case
 whose suite or name starts with `DISABLED_` is listed only with
 `googletest.disabled = true`. A `googletest.report` job merges their
-reports, with a test count equal to the number of listed test cases. `googletest.shuffle`, a
-`googletest.seed` other than 0 and `googletest.fail_fast` are errors with
-`googletest.parallel = true`. Each of these jobs needs 1 CPU by default
+reports, with a test count equal to the number of listed test cases. `googletest.shuffle` and a
+`googletest.seed` other than 0 are errors with
+`googletest.parallel = true`. The suite jobs have `keep_going =
+!googletest.fail_fast` and the report job `after_failure = true`
+([keep_going and after_failure](language.md#keep_going-and-after_failure),
+ENGINE-018): when a suite job fails, the program's other suite jobs still
+run, unless `googletest.fail_fast` is true, which cancels those that
+haven't started, and the report job runs after them and merges the reports
+that exist into `junit`; the build then fails, and `report` isn't
+published. A failure of another task's job, and an interrupt, stop them as
+any job. Each of these jobs needs 1 CPU by default
 (`resources googletest.suite { ... }` in the task changes that). Every job
 that runs a program (`googletest.run`, `googletest.list` and
 `googletest.suite`) may use the host programs that the task grants with
@@ -607,7 +615,7 @@ filter }`.
 | Artifact | Fields | Produced by |
 | --- | --- | --- |
 | `report` | `files` (`list<path>`): one JUnit XML report per program, `<task of the program>.xml` | `googletest.run`, or `googletest.report` with `googletest.parallel = true` |
-| `junit` (session) | `files` (`list<path>`): the same reports as `report`, which a failed run leaves in `.jolt/out/<config>/<task>/junit/` too | as `report` |
+| `junit` (session) | `files` (`list<path>`): the same reports as `report`, which a failed run leaves in `.jolt/out/<config>/<task>/junit/` too, and with `googletest.parallel = true` each suite job's report | as `report`, and `googletest.suite` |
 | `coverage` (with `cxx.coverage = true`) | `data` (`list<path>`): `data/`, its merged coverage data; `html` (`list<path>`): `html/`, the HTML report, `html/index.html` first; `sources` (`list<path>`): the sources the report shows | `coverage.report` |
 
 It also provides `report`, those report files, as a result for the later
@@ -740,7 +748,7 @@ and `go.report`. Guide, with the params: [Go programs](../guide/go.md).
 | `rule.go.executable` | `bin` | `program`: the program | no |
 | `rule.go.executable`, `rule.go.test` | `modules` | `dir = modcache/`: the module cache | no |
 | `rule.go.test` | `report` | `files`: `<task>.xml` | no |
-| `rule.go.test` | `junit` (session) | `files`: `<task>.xml`, as `report` | no |
+| `rule.go.test` | `junit` (session) | `files`: `<task>.xml`, as `report`, and each `go.test` job's report | no |
 | `rule.go.test`, `go.coverage = true` | `coverage` | `data`, `html` and `sources` (the module), as for `rule.googletest.run` | no |
 
 `rule.go.executable` also provides `program` and `cache`, the module
@@ -752,6 +760,16 @@ patterns, leaves files out of its report).
 `go.module` names the module's root and takes workspace paths only: a
 directory that a job produces is an error naming the rule, the param and
 the line.
+
+`rule.go.test`'s test jobs (``go.test``, or with `go.parallel = true` the jobs
+``go.list`` creates) have `keep_going = true` and ``go.report`` has
+`after_failure = true` ([keep_going and
+after_failure](language.md#keep_going-and-after_failure), ENGINE-018): when
+a test job fails, the task's other test jobs still run, and ``go.report``
+runs after them and merges the reports that exist into `junit`, which
+also holds each test job's report; the build then fails, and `report`
+isn't published. A failure of another task's job, and an interrupt, stop
+them as any job.
 
 ## rule.rust.executable and rule.rust.test
 
@@ -765,7 +783,7 @@ toolchain, over the jobs `rust.crates`, `rust.build`, `rust.test`,
 | `rule.rust.executable` | `bin` | `program`: the binary | no |
 | `rule.rust.executable`, `rule.rust.test` | `crates` | `dir = crates/`: the crates of `Cargo.lock`, vendored | no |
 | `rule.rust.test` | `report` | `files`: `<task>.xml` | no |
-| `rule.rust.test` | `junit` (session) | `files`: `<task>.xml`, as `report` | no |
+| `rule.rust.test` | `junit` (session) | `files`: `<task>.xml`, as `report`, and each `rust.test` job's report | no |
 | `rule.rust.test`, `rust.coverage = true` | `coverage` | `data`, `html` and `sources` (the Cargo workspace), as for `rule.googletest.run` | no |
 
 `rule.rust.executable` also provides `program` and `cache`, the
@@ -777,6 +795,16 @@ directories `data/` and `html/` ([Code coverage](#code-coverage);
 names the Cargo workspace's root and takes workspace paths only: a
 directory that a job produces is an error naming the rule, the param and
 the line.
+
+`rule.rust.test`'s test jobs (``rust.test``, or with `rust.parallel = true` the jobs
+``rust.list`` creates) have `keep_going = true` and ``rust.report`` has
+`after_failure = true` ([keep_going and
+after_failure](language.md#keep_going-and-after_failure), ENGINE-018): when
+a test job fails, the task's other test jobs still run, and ``rust.report``
+runs after them and merges the reports that exist into `junit`, which
+also holds each test job's report; the build then fails, and `report`
+isn't published. A failure of another task's job, and an interrupt, stop
+them as any job.
 
 ## rule.zig.executable, rule.zig.library and rule.zig.test
 
@@ -806,12 +834,22 @@ configuration's python toolchain, over the jobs `pytest.test`,
 | Rule | Artifact | Fields | Transitive |
 | --- | --- | --- | --- |
 | `rule.pytest` | `report` | `files`: `<task>.xml` | no |
-| `rule.pytest` | `junit` (session) | `files`: `<task>.xml`, as `report` | no |
+| `rule.pytest` | `junit` (session) | `files`: `<task>.xml`, as `report`, and each `pytest.test` job's report | no |
 
 `rule.pytest` also provides `report`, the path of `<task>.xml`, as a
 result for the later use lines of the task. A configuration's python
 toolchain with packages also runs the jobs `python.wheels` and
 `python.venv`, which belong to no rule.
+
+`rule.pytest`'s test jobs (``pytest.test``, or with `pytest.parallel = true` the jobs
+``pytest.list`` creates) have `keep_going = true` and ``pytest.report`` has
+`after_failure = true` ([keep_going and
+after_failure](language.md#keep_going-and-after_failure), ENGINE-018): when
+a test job fails, the task's other test jobs still run, and ``pytest.report``
+runs after them and merges the reports that exist into `junit`, which
+also holds each test job's report; the build then fails, and `report`
+isn't published. A failure of another task's job, and an interrupt, stop
+them as any job.
 
 ## rule.protobuf.cxx, rule.protobuf.go and rule.protobuf.rust
 

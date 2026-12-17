@@ -308,6 +308,16 @@ struct RunRequest {
     // job uses none. Otherwise the configuration's is found in the image.
     std::optional<RootDrivers> root_toolchain;
     bool root_toolchain_given = false;
+    // For a job with after_failure = true that runs after a failure
+    // (ENGINE-018 rule 5): what it gets of each producer that didn't
+    // succeed, by job id: the directory that holds the outputs a failed
+    // producer's task exports into a session artifact, at their paths
+    // relative to its ${out}, or nothing for a cancelled one. An input it
+    // doesn't get is absent from its sandbox. It isn't looked up, its
+    // outputs aren't stored (session_out gets them), and its line says it
+    // ran after a failure. The producers that succeeded are staged as
+    // usual. Unset for any other run.
+    std::optional<std::map<std::string, std::optional<std::string>>> after_failure;
 };
 
 // The llvm-tools of a rust toolchain, which a rust.test job of a coverage

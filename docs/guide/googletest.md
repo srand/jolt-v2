@@ -163,18 +163,26 @@ creates no suite job, and the merged report holds no test case; a filter
 across suites, as `*.Empty:*.Numbers`, gives each suite job only its
 matching test cases.
 
-A failed suite job names its suite and each failed test case; by default
-the build stops, and the report artifact isn't published. A listing is
+A failed suite job names its suite and each failed test case. The
+program's other suite jobs still run, whatever the build's failure policy,
+and the `googletest.report` job runs after them and merges the reports
+they wrote into the session artifact `junit`; the build then fails, and
+the report artifact isn't published. With `googletest.fail_fast = true`,
+the first failed suite job cancels the suite jobs that haven't started,
+and the report job still merges the reports that exist. A failure of a job
+of another task, or an interrupt, stops them all (the suite jobs have
+`keep_going = !googletest.fail_fast` and the report job `after_failure =
+true`: see [Keep going past failures](../reference/language.md#keep_going-and-after_failure)). A listing is
 cached by the program, `googletest.filter` and `googletest.disabled`, and
 each suite job by the program, its suite, its test cases,
 `googletest.repeat`, `googletest.brief` and `googletest.disabled`: when a
 build in which one test case failed is repeated, only that test case's
 suite runs again.
 
-`googletest.shuffle`, a `googletest.seed` other than 0 and
-`googletest.fail_fast` are errors with `googletest.parallel = true`: the
-suites run as separate jobs in no fixed order, and the build already stops
-at the first failed job.
+`googletest.shuffle` and a `googletest.seed` other than 0 are errors with
+`googletest.parallel = true`: the suites run as separate jobs in no fixed
+order. `googletest.fail_fast` is allowed, and passes no `--gtest_fail_fast`
+to a suite job, which runs one suite: it stops the suite jobs instead.
 
 Each job needs 1 CPU by default. A task changes that for a kind:
 

@@ -299,6 +299,17 @@ int run(const std::vector<std::string>& a) {
         if (werr) return fail(a[k], werr);
         return cerr ? fail(a[k], cerr) : status;
     }
+    if (cmd == "merge") {
+        need(2);
+        std::string merged;
+        for (std::size_t k = 2; k < a.size(); ++k) {
+            auto [data, err] = os::ReadFile(a[k]);
+            if (err) merged += "absent " + filepath::Base(a[k]).str() + "\n";
+            else merged += std::string(gopp::asStringView(data));
+        }
+        if (auto err = os::WriteFile(a[1], merged, 0644)) return fail(a[1], err);
+        return 0;
+    }
     if (cmd == "read") {
         need(2);
         auto [data, err] = os::ReadFile(a[1]);

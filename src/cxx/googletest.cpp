@@ -44,11 +44,12 @@ const std::vector<FieldDecl> runFields = {
 };
 
 // googletest.list: the options of its listing, those of the suite jobs it
-// creates, and shuffle, seed and fail_fast, which it checks aren't set
-// (CXX-008).
+// creates, and shuffle and seed, which it checks aren't set (CXX-008).
+// googletest.fail_fast is its keep_going instead, which the suite jobs it
+// creates inherit (ENGINE-018 rule 8).
 const std::vector<FieldDecl> listFields = {
     field("program", path(), true), field("filter", str()),     field("disabled", boolean()), field("repeat", integer()),
-    field("brief", boolean()),      field("shuffle", boolean()), field("seed", integer()),     field("fail_fast", boolean()),
+    field("brief", boolean()),      field("shuffle", boolean()), field("seed", integer()),
     field("coverage", boolean()),   field("notes", ValueType::ListOf(path())),
     field("sanitizers", ValueType::ListOf(str())),  // CXX-011
 };
@@ -380,11 +381,6 @@ std::optional<FieldError> Check(const std::string& kind, const FieldValues& fiel
             return FieldError{"seed", std::format("{} = {} can't be set where googletest.parallel = true: the suites run as separate "
                                                   "jobs in no fixed order",
                                                   name("seed"), getInt(fields, "seed", 0))};
-        }
-        if (getBool(fields, "fail_fast")) {
-            return FieldError{"fail_fast", std::format("{} = true can't be set where googletest.parallel = true: the build failure policy "
-                                                       "already stops at the first failed job (ENGINE-003)",
-                                                       name("fail_fast"))};
         }
     }
     return std::nullopt;

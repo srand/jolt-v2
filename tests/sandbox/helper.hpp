@@ -9,6 +9,9 @@
 //                                  writes text and a newline, as a shell's > or >> would,
 //                                  then exits with status (0 by default)
 //   read <path>                    prints a file
+//   merge <out> <in>...            writes the contents of each in that exists to out, and
+//                                  "absent <name>" and a newline for each that doesn't
+//                                  (ENGINE-018)
 //   try-read <path>                tries to read a file; prints "read" or "error: <why>", and
 //                                  succeeds either way
 //   try-list <dir>                 as try-read, listing a directory: "<n> entries" or "error: <why>"

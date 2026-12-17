@@ -61,12 +61,64 @@ explains each part with examples.
 | `file "<pattern>" { ... }` | task, component | Per-file values. |
 | `switch <expr> { case <v>[, <v>...] { ... } ... [default { ... }] }` | anywhere statements are allowed | Chooses statements. |
 | `for each <x> in <list> { ... }` | rule | Repeats its body for each element. |
-| `job [<kind>] { ... }` | rule | Declares a job: plain (`inputs`, `outputs`, `run`, and optionally `candidates` and `depfile`) or a primitive kind such as `cxx.compile`. |
+| `job [<kind>] { ... }` | rule | Declares a job: plain (`inputs`, `outputs`, `run`, and optionally `candidates` and `depfile`) or a primitive kind such as `cxx.compile`. Every job block may also set `keep_going` and `after_failure` ([below](#keep_going-and-after_failure)). |
 | `run = python [<script>, <arg>, ...]`, `run = python { <code> }` | plain job | The job's command as a Python script or inline Python code, with the rule's values as globals and module `jolt` ([Python jobs](../rules/python.md)). The inline code ends at the `}` that closes it outside Python's strings and comments. |
 | `resources [<kind>] { ... }` | job, task, override | `cpus`, `memory`, `timeout`. In a task, optionally for one job kind. |
 | `tool <name> = task <task>[@<config>]` | rule | Makes a task's program available as `${<name>}`. |
 | `provide <name> += <list>` | rule | Provides a value by short name: the field `<result>.<name>` of an assigned use, or else added to the task-scope value `<family>.<name>` of the rule's own family for the use lines that follow. The earlier spelling `provides` still parses; `jolt fmt` rewrites it to `provide`, and a file that holds it isn't in canonical format. |
 | `exec { os = ..., arch = ... }` | config | The execution platform. |
+
+## keep_going and after_failure
+
+Every job block, plain or of a primitive kind, may set two `bool` fields,
+both `false` by default, which change when the job runs and not what it
+makes: neither is part of its fingerprint (ENGINE-018).
+
+- `keep_going = true`: when this job fails, the build fails, and its
+  failure policy (stop scheduling, unless `jolt build -k`) applies to every
+  job except the jobs of the same task instance with `keep_going` or
+  `after_failure`, which still run. A failure of a job without
+  `keep_going` stops them too. A rule gets fail-fast behaviour with
+  `keep_going = !fail_fast` on its test jobs.
+- `after_failure = true`: the job waits for the jobs whose outputs it reads
+  to end, and runs once each has succeeded, failed or been cancelled. A
+  failure of a job of its own task instance doesn't cancel it; a failure
+  of another task instance's job, and an interrupt, do. When every one of
+  them succeeded, it is an ordinary job, looked up in the cache. After a
+  failure, it runs without a lookup: of a failed job it gets only the
+  outputs its task exports into a session artifact (`export <name>
+  session`), and of a cancelled job nothing, so an input may be absent
+  from its sandbox; its outputs go only into its task's session artifacts,
+  never into the cache, and its line says it ran after a failure. A job
+  with `after_failure = true` that reads no other job's outputs is an
+  error.
+
+```jolt
+rule shard.test {
+  param fail_fast: bool = false
+
+  for each i in [0, 1, 2] {
+    job {
+      keep_going = !fail_fast
+      outputs    = ["shard${i}.xml"]
+      run        = ["${host.tests}", "--shard", "${i}", "--junit", "${out}/shard${i}.xml"]
+    }
+  }
+  job {
+    after_failure = true
+    inputs        = outputs(".xml")
+    outputs       = ["merged.xml"]
+    run           = python { ... }   # merges the inputs that exist
+  }
+  export junit session {
+    files: list<path> = outputs(".xml")
+  }
+}
+```
+
+`jolt inspect` shows them among a job's fields when they are true. The
+builtin test rules use them (see [Builtin rules](builtin-rules.md));
+`examples/catch2` in the Jolt repository runs Catch2 in shards with them.
 
 ## Names a task body can read
 

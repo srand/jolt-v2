@@ -2737,6 +2737,41 @@ requirements:
         ref: tests/cache/contract_test.cpp#ContractCacheENGINE016
       - kind: unit
         ref: tests/cache/shared_store_test.cpp#SharedStoreENGINE016
+  - id: ENGINE-018
+    implementation:
+      - src/dsl/rules.hpp
+      - src/dsl/rules.cpp
+      - src/engine/build.hpp
+      - src/engine/build.cpp
+      - src/engine/session.hpp
+      - src/engine/session.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+      - src/engine/email_report.cpp
+      - src/cli/inspect.cpp
+      - src/cxx/googletest.hpp
+      - src/cxx/googletest.cpp
+      - src/builtin/googletest.rules
+      - src/builtin/go.rules
+      - src/builtin/rust.rules
+      - src/builtin/python.rules
+      - docs/reference/language.md
+      - docs/reference/builtin-rules.md
+      - docs/guide/googletest.md
+      - examples/catch2
+    evidence:
+      # S01-S07 and S09; S08 (--remote) is outstanding: it needs the remote
+      # upload of a failed job's session parts (ENGINE-016 rule 5).
+      - kind: acceptance
+        ref: tests/acceptance/keep_going_test.cpp#KeepGoingTest.ENGINE018
+      - kind: acceptance
+        ref: tests/acceptance/googletest_test.cpp#GoogletestTest.CXX008_Rule6_AFailedSuiteLetsTheOtherSuitesRunAndTheReportMergesIntoJunit
+      - kind: acceptance
+        ref: tests/acceptance/googletest_test.cpp#GoogletestTest.CXX008_Rule7_FailFastWithParallelCancelsTheSuitesNotStartedAndStillMerges
+      - kind: unit
+        ref: tests/engine/keep_going_test.cpp#ENGINE018
+      - kind: unit
+        ref: tests/dsl/keep_going_test.cpp#ENGINE018
   - id: ENGINE-012
     implementation:
       - src/cli/clean.cpp

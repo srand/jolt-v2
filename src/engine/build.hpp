@@ -42,6 +42,10 @@ public:
     // performs itself for it without a command. False if the build already
     // stopped and cancelled it: it must not start.
     bool Commit();
+    // When this job succeeds, its dependents are cancelled instead of
+    // made ready: as an after_failure job that ran after a failure, whose
+    // outputs no other job reads (ENGINE-018 rule 5, CACHE-INV-002).
+    void CancelDependents();
     // Called once, outside the build's lock, if the build stops while this
     // job runs and hasn't committed, and cancels it at once (ENGINE-003
     // rule 14): it stops what it is doing. At once if that already
@@ -82,6 +86,17 @@ struct JobSpec {
     // that its owner, which may wait for the jobs it added to finish, can
     // count it as finished.
     std::function<void()> skipped = nullptr;
+    // The task instance the job belongs to, "" for none, and its
+    // keep_going and after_failure (ENGINE-018). When a job fails, the stop
+    // (ENGINE-003 rule 8) spares the jobs of the failed job's group with
+    // after_failure, and, if every failure so far was of a job with
+    // keep_going, those with keep_going, for as long as every failure is of
+    // that group and the build isn't interrupted (rules 2 and 3). A job with
+    // after_failure waits for its deps to end, whatever their end: a dep
+    // that fails or is cancelled doesn't cancel it (rule 3).
+    std::string group = {};
+    bool keep_going = false;
+    bool after_failure = false;
 };
 
 struct JobInfo {
@@ -151,6 +166,13 @@ public:
     // Whether the build has stopped scheduling: a job failed without
     // keep_going, or the build was interrupted.
     bool Stopped() const;
+    // Whether the build has stopped for a job of group with keep_going and
+    // after_failure: it stopped, and the stop doesn't spare such a job
+    // (ENGINE-018 rules 2 and 3).
+    bool StoppedFor(const std::string& group, bool keep_going, bool after_failure) const;
+    // A job's state, that of the job it handed over to once it succeeded
+    // (JobContext::HandOver), followed to the end.
+    State StateOf(JobId id) const;
 
     // Every job and its state, in the order they were added.
     std::vector<JobInfo> Jobs() const;
@@ -169,6 +191,7 @@ private:
         bool cancel = false;            // set by JobContext::Cancel
         bool interrupted = false;       // started after the build was interrupted: ends as cancelled
         bool committed = false;         // set by JobContext::Commit
+        bool cancel_dependents = false; // set by JobContext::CancelDependents
         std::function<void()> on_stop;  // set by JobContext::OnStop
     };
     friend class JobContext;
@@ -181,6 +204,12 @@ private:
     std::size_t seq_ = 0;     // the build's event sequence
     bool stopped_ = false;    // a job failed, without keep_going, or the build was interrupted
     bool interrupted_ = false;  // Interrupt was called
+    // The failures so far (ENGINE-018): the group of every failed job, when
+    // they are all of one group; whether they were of several, or of a job
+    // of none; whether one was of a job without keep_going.
+    std::optional<std::string> failGroup_;
+    bool failMixed_ = false;
+    bool failPlain_ = false;
     // The jobs made ready since jobs were last started, so that starting
     // them looks only at them, not at every job of the build: a large
     // build adds and finishes tens of thousands of jobs.
@@ -202,6 +231,10 @@ private:
     bool settle(JobId id, JobError err);
     bool finishLocked(JobId id, JobError err);
     void cancelLocked(JobId id);
+    void depEndedLocked(JobId id);   // a dependency of job id ended without succeeding
+    bool sparedLocked(const std::string& group, bool keep_going, bool after_failure) const;  // ENGINE-018
+    bool sparedLocked(const JobSpec& s) const { return sparedLocked(s.group, s.keep_going, s.after_failure); }
+    void failedLocked(const JobSpec& s);  // notes a failure for sparedLocked
     void stopLocked();
     void stopped();  // calls what stopLocked left for after the lock
     void skipLocked(Job& job);  // ends a job that never ran as cancelled

@@ -2791,6 +2791,13 @@ RunResult Executor::runReport(const RunRequest& req) {
         }
         inf.generated.push_back(ident::GeneratedInput{req.producers.at(in.producer), in.text});
     }
+    // After a failure: what it gets of a producer that didn't succeed
+    // (ENGINE-018 rule 5).
+    auto kept = [&](const std::string& producer) -> const std::optional<std::string>* {
+        if (!req.after_failure) return nullptr;
+        auto it = req.after_failure->find(producer);
+        return it == req.after_failure->end() ? nullptr : &it->second;
+    };
     inf.outputs = job.outputs;
     inf.caps = job.caps;  // SANDBOX-004
     inf.salt = req.salt;
@@ -2799,7 +2806,7 @@ RunResult Executor::runReport(const RunRequest& req) {
     const std::string fp = ident::Hex(res.fingerprint);
     if (req.inspect || req.describe) res.influences = inf;
     if (req.describe) return res;
-    if (req.inspect ? cache_.Contains(fp) : cache_.Has(fp)) {
+    if (!req.after_failure && (req.inspect ? cache_.Contains(fp) : cache_.Has(fp))) {
         res.hit = true;
         if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
         return res;
@@ -2830,9 +2837,10 @@ RunResult Executor::runReport(const RunRequest& req) {
     const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
     if (req.started) req.started();
     auto start = std::chrono::steady_clock::now();
+    const std::string after = req.after_failure ? ", after a failure" : "";  // ENGINE-018 rule 5
     auto failed = [&](const std::string& why) {
         res.error = std::format("{}: {}", req.name, why);
-        print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+        print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start) + after, ""));
         return res;
     };
     debug(std::format("run {}", req.name));
@@ -2840,6 +2848,14 @@ RunResult Executor::runReport(const RunRequest& req) {
     for (std::size_t k = 0; k < reportInputs.size(); ++k) {
         const auto& in = reportInputs[k];
         std::string file = slash(slash(stage, "tmp"), std::to_string(k));
+        if (const auto* from = kept(in.producer)) {
+            // A report it doesn't get, as a crashed suite's, is left out.
+            if (!*from || !isRegular(slash(**from, in.text))) continue;
+            auto text = readWhole(slash(**from, in.text));
+            if (!text) return failed(std::format("can't read {}", slash(**from, in.text)));
+            reports.push_back(std::move(*text));
+            continue;
+        }
         if (auto e = cache_.ExtractFile(ident::Hex(req.producers.at(in.producer)), in.text, file)) return failed(*e);
         auto text = readWhole(file);
         if (!text) return failed(std::format("can't read {}", file));
@@ -2848,6 +2864,13 @@ RunResult Executor::runReport(const RunRequest& req) {
     std::string merged;
     if (auto e = cxx::googletest::MergeReports(reports, merged, job.kind == "go.report" ? "go.test job" : job.kind == "rust.report" ? "rust.test job" : job.kind == "pytest.report" ? "pytest.test job" : "suite job")) return failed(*e);
     writeText(slash(slash(stage, "out"), job.outputs.front()), merged);
+    // After a failure, its report goes only into session artifacts
+    // (ENGINE-018 rule 5, CACHE-INV-002).
+    if (req.after_failure) {
+        if (req.session_out) req.session_out(slash(stage, "out"));
+        print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start) + after, ""));
+        return res;
+    }
     if (auto e = cache_.Store(fp, slash(stage, "out"), {job.outputs.front()}, "")) return failed(*e);
     print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
     return res;
@@ -6494,7 +6517,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             return res;
         }
     }
-    if (!req.compdb && (req.inspect ? cache_.Contains(fp) : cache_.Has(fp))) {
+    // After a failure, it runs without a lookup (ENGINE-018 rule 5).
+    if (!req.compdb && !req.after_failure && (req.inspect ? cache_.Contains(fp) : cache_.Has(fp))) {
         res.hit = true;
         if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
         return res;
@@ -6908,12 +6932,32 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         const std::string n = normal(p);
         return std::any_of(views.begin(), views.end(), [&](const auto& v) { return !outside(relativeTo(n, v.first)); });
     };
+    // After a failure, what it gets of a producer that didn't succeed
+    // (ENGINE-018 rule 5): the directory of a failed one's kept outputs, or
+    // none.
+    auto afterFailure = [&](const std::string& producer) -> const std::optional<std::string>* {
+        if (!req.after_failure) return nullptr;
+        auto it = req.after_failure->find(producer);
+        return it == req.after_failure->end() ? nullptr : &it->second;
+    };
     std::set<std::string> staged;
     for (const auto& [id, pfp] : req.producers) {
         // A native rule.cmake job's inputs are staged above.
         if (native && std::any_of(job.inputs.begin(), job.inputs.end(), [&](const dsl::Value& in) { return in.producer == id; })) continue;
         std::string hex = ident::Hex(pfp);
         if (!staged.insert(hex).second) continue;
+        if (const auto* kept = afterFailure(id)) {
+            // Copies of what it gets, an empty directory if nothing.
+            const std::string at = slash(slash(stage, "deps"), hex);
+            os::MkdirAll(at, 0777);
+            if (*kept && isDirectory(**kept)) {
+                if (auto e = autotools::CopyTree(**kept, at)) {
+                    res.error = std::format("{}: {}", req.name, *e);
+                    return res;
+                }
+            }
+            continue;
+        }
         if (ViewsDependencies()) {
             // Checked by its files' records (CACHE-001), then shown as it is.
             if (auto e = cache_.Check(hex)) {
@@ -6985,6 +7029,20 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         if (it == req.staged.end()) return std::nullopt;
         std::string to = slash(slash(stage, "deps"), it->second);
         if (exists(to)) return std::nullopt;
+        if (const auto* kept = afterFailure(producer)) {
+            // A path it doesn't get is absent (ENGINE-018 rule 5).
+            if (!*kept) return std::nullopt;
+            std::string from = slash(**kept, text);
+            while (from.ends_with("/")) from.pop_back();
+            if (isDirectory(from)) {
+                os::MkdirAll(to, 0777);
+                if (auto e = autotools::CopyTree(from, to)) return e;
+            } else if (exists(from)) {
+                os::MkdirAll(parentPath(to), 0777);
+                if (auto err = copyFile(from, to, false)) return std::format("{}: {}", to, errText(err));
+            }
+            return std::nullopt;
+        }
         if (!producer.empty()) {
             const std::string hex = ident::Hex(req.producers.at(producer));
             if (!artifactHas(cache_, hex, text)) return missingPath(req, producer, text);
@@ -8198,6 +8256,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         writeText(*req.log_file, logged);
     }
     std::string took = seconds(std::chrono::steady_clock::now() - start);
+    if (req.after_failure) took += ", after a failure";  // ENGINE-018 rule 5
     // Its line, with its staging time at the verbose level (ENGINE-006).
     // r.output is parts, joined.
     auto jobLine = [&](const char* state, const std::string& output) {
@@ -8707,6 +8766,13 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         added = record;
         res.fingerprint = ident::CompileFingerprint(base, record);
         fp = ident::Hex(res.fingerprint);
+    }
+    // After a failure, its outputs go only into session artifacts, which
+    // session_out took: nothing is stored (ENGINE-018 rule 5,
+    // CACHE-INV-002).
+    if (req.after_failure) {
+        jobLine("succeeded", r.output);
+        return res;
     }
     if (auto e = cache_.Store(fp, out, files, stored)) {
         // Such as a symbolic link that breaks CACHE-004's target rule: the

@@ -143,13 +143,15 @@ std::vector<std::string> FailedTestsOfReport(const std::string& xml) {
 
 std::vector<FailedTests> FailedTestsOf(const std::vector<PlacedArtifact>& placed, const std::vector<EmailData::FailedReport>& failed) {
     std::vector<std::pair<std::string, std::vector<std::string>>> byInstance;
+    // A failed test named by two reports of an instance, as a test job's
+    // report and the merged report that holds it in its junit session
+    // artifact (ENGINE-018), is listed once.
     auto add = [&](const std::string& instance, std::vector<std::string> tests) {
         if (tests.empty()) return;
         auto it = std::find_if(byInstance.begin(), byInstance.end(), [&](const auto& p) { return p.first == instance; });
-        if (it == byInstance.end()) {
-            byInstance.emplace_back(instance, std::move(tests));
-        } else {
-            for (auto& t : tests) it->second.push_back(std::move(t));
+        if (it == byInstance.end()) it = byInstance.insert(byInstance.end(), {instance, {}});
+        for (auto& t : tests) {
+            if (std::find(it->second.begin(), it->second.end(), t) == it->second.end()) it->second.push_back(std::move(t));
         }
     };
     // The reports of the report artifacts and the junit session artifacts

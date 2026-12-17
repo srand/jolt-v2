@@ -224,7 +224,10 @@ public:
           build_(Options{opts.keep_going, [this] { buildStopped(); },
                          [this](const JobInfo& j, std::chrono::steady_clock::duration d) { jobFinished(j, d); }}) {}
     // The client's offers end before what they read goes (DIST-001).
-    ~Session() { stopOffers(); }
+    ~Session() {
+        stopOffers();
+        removeKept();  // ENGINE-018
+    }
 
     // Writes what destroying it would write: the workspace index and the
     // local cache's records (SessionOptions::exits_after).
@@ -1168,6 +1171,10 @@ private:
         // Fails it before its command runs: a compile that imports an
         // unknown module, or one built with another cxx.std (CXX-006).
         std::optional<std::string> error;
+        // A job with after_failure = true that runs after a failure of one
+        // of its producers (ENGINE-018 rule 5): without a lookup, with what
+        // it gets of their outputs, its own only in session artifacts.
+        bool after_failure_run = false;
     };
 
     const SessionOptions& opts_;
@@ -1862,6 +1869,8 @@ private:
             if (creator) ij.created_by = names[*creator];
             ij.creates_when_run = pending.contains(index);
             ij.kind = job.kind;
+            ij.keep_going = job.keep_going;        // ENGINE-018 rule 10
+            ij.after_failure = job.after_failure;
             ij.inputs = job.inputs;
             ij.outputs = job.outputs;
             ij.command = job.run;
@@ -1999,6 +2008,136 @@ private:
         if (stopping_.exchange(true)) return;
         stopCtx_.second();
     }
+    // What stops the shared cache's lookups and downloads of the jobs that
+    // a failure spares (ENGINE-018 rules 2 and 3): an interrupt.
+    std::pair<gopp::ptr<gopp::context::Context>, gopp::context::CancelFunc> spareCtx_ = gopp::context::WithCancel(gopp::context::Background());
+
+    // Whether the build has stopped for the declared job id: it stopped,
+    // and the stop doesn't spare the job, as it spares those with
+    // keep_going or after_failure of the failed job's task instance
+    // (ENGINE-018 rules 2 and 3).
+    bool halted(const std::string& id) {
+        std::string group;
+        bool keepGoing = false, afterFailure = false;
+        {
+            std::lock_guard lock(mu_);
+            auto it = declared_.find(id);
+            if (it != declared_.end()) {
+                group = it->second.instance;
+                keepGoing = it->second.job->keep_going;
+                afterFailure = it->second.job->after_failure;
+            }
+        }
+        return build_.StoppedFor(group, keepGoing, afterFailure);
+    }
+    // The work of the declared job id that the stop stops, as halted says.
+    bool stoppingFor(const std::string& id) { return stopping_ && halted(id); }
+    gopp::ptr<gopp::context::Context> stopCtxFor(const std::string& id) { return stopping_ && !halted(id) ? spareCtx_.first : stopCtx_.first; }
+
+    // A job of a declared job, with the task instance it belongs to and its
+    // keep_going and after_failure (ENGINE-018). Called with mu_ held.
+    JobSpec ofDeclared(JobSpec spec, const std::string& id) {
+        const Declared& d = declared_.at(id);
+        spec.group = d.instance;
+        spec.keep_going = d.job->keep_going;
+        spec.after_failure = d.job->after_failure;
+        return spec;
+    }
+
+    // ---- after_failure (ENGINE-018 rule 5)
+
+    // The outputs of a job that failed, which its task exports into a
+    // session artifact, kept on the client for the after_failure jobs that
+    // read them, by job id: each a directory that holds them at their paths
+    // relative to ${out}. Removed when the session ends.
+    gopp::sync::Mutex keptMu_;
+    std::string keptDir_;                       // with keptMu_, made when first needed
+    std::map<std::string, std::string> kept_;   // with keptMu_
+
+    // The paths of the declared job id's outputs that its task instance
+    // exports into a session artifact, requested or not. Called with mu_
+    // held.
+    std::vector<std::string> sessionOutputsLocked(const std::string& id) {
+        std::vector<std::string> out;
+        auto d = declared_.find(id);
+        if (d == declared_.end() || d->second.creates) return out;
+        const Instance& inst = instances_.at(d->second.instance);
+        for (const auto& [art, fields] : inst.session) {
+            std::vector<dsl::Value> files;
+            for (const auto& [f, v] : fields) artifactFiles(v, files);
+            for (const auto& f : files) {
+                if (f.producer == id && std::find(out.begin(), out.end(), f.text) == out.end()) out.push_back(f.text);
+            }
+        }
+        return out;
+    }
+
+    // Whether a job of the declared job id's task instance has after_failure
+    // = true. Called with mu_ held.
+    bool instanceHasAfterFailureLocked(const std::string& id) {
+        auto d = declared_.find(id);
+        if (d == declared_.end()) return false;
+        auto ids = declaredOf_.find(d->second.instance);
+        if (ids == declaredOf_.end()) return false;
+        return std::any_of(ids->second.begin(), ids->second.end(), [&](const std::string& x) { return declared_.at(x).job->after_failure; });
+    }
+
+    // Keeps the paths of a job's ${out}, out, that exist, for the
+    // after_failure jobs that read its outputs after it failed.
+    void keepForAfterFailure(const std::string& id, const std::vector<std::string>& paths, const std::string& out) {
+        std::string dir;
+        {
+            std::lock_guard lock(keptMu_);
+            if (keptDir_.empty()) {
+                const std::string jobs = filepath::Join(cache_->Dir(), "jobs").str();
+                os::MkdirAll(jobs, 0777);
+                auto [made, err] = os::MkdirTemp(jobs, "after-failure-*");
+                if (err) return;
+                keptDir_ = made.str();
+            }
+            dir = filepath::Join(keptDir_, encode(id)).str();
+        }
+        (void)os::RemoveAll(dir);
+        for (std::string path : paths) {
+            std::string from = below(out, path);
+            while (from.ends_with("/")) from.pop_back();
+            auto [fi, serr] = os::Lstat(from);
+            if (serr) continue;
+            std::string to = below(dir, path);
+            while (to.ends_with("/")) to.pop_back();
+            if (fi->IsDir()) {
+                os::MkdirAll(to, 0777);
+                if (autotools::CopyTree(from, to)) continue;
+            } else {
+                os::MkdirAll(filepath::Dir(to), 0777);
+                if (copyFile(from, to)) continue;
+            }
+        }
+        std::lock_guard lock(keptMu_);
+        kept_[id] = dir;
+    }
+
+    void removeKept() {
+        std::lock_guard lock(keptMu_);
+        if (!keptDir_.empty()) (void)os::RemoveAll(keptDir_);
+        keptDir_.clear();
+        kept_.clear();
+    }
+
+    // Whether the after_failure job id runs after a failure, and
+    // otherwise the engine jobs of its producers that haven't ended, for
+    // which it waits (ENGINE-018 rules 3 to 5). Called with mu_ held.
+    std::pair<bool, std::vector<JobId>> afterFailureLocked(const std::string& id) {
+        bool failure = false;
+        std::vector<JobId> waiting;
+        for (const auto& p : declared_.at(id).producers) {
+            const JobId e = need(p);
+            const State st = build_.StateOf(e);
+            if (!IsFinal(st)) waiting.push_back(e);
+            else if (st != State::succeeded || declared_.at(p).after_failure_run) failure = true;
+        }
+        return {failure && waiting.empty(), waiting};
+    }
 
     bool interrupted() {
         std::lock_guard lock(interruptMu_);
@@ -2021,7 +2160,10 @@ private:
             ended = ended_;
             if (n == 2 && !ended) running.assign(cancels_.begin(), cancels_.end());
         }
-        if (!ended && n == 1) build_.Interrupt();
+        if (!ended && n == 1) {
+            build_.Interrupt();
+            spareCtx_.second();  // ENGINE-018
+        }
         // What the build waits for now, above the status line and in
         // jolt.log (ENGINE-006 rule 27): the running jobs the status line
         // counts, those that may finish (ENGINE-003 rule 14), once the
@@ -5653,6 +5795,9 @@ private:
             x.index = inst.info.jobs.size();
             x.creates = cxx::CreatesJobs(cj.job.kind);
             x.created_by = id;
+            // A created job keeps going as the job that created it, as a
+            // list job's test jobs (ENGINE-018 rule 9).
+            cj.job.keep_going = d.job->keep_going;
             for (const auto& o : cj.job.outputs) outputs.push_back(dsl::Value::Generated(cj.job.id, o));
             ids.insert(cj.job.id);
             withCoverageTools(x, cj.job, inst.task_toolchain);  // COVERAGE-001
@@ -5662,6 +5807,28 @@ private:
             declared_.insert_or_assign(x.job->id, std::move(x));
         }
         d.created = true;
+        // A session artifact that holds an output of the creating job holds
+        // the created jobs' outputs instead, but their coverage data
+        // (COVERAGE-001): a list job's junit holds its test jobs' reports,
+        // which an after_failure job gets after a failure (ENGINE-016 rule
+        // 7, ENGINE-018 rule 5).
+        for (auto& [art, fields] : inst.session) {
+            for (auto& [f, v] : fields) {
+                if (v.kind != dsl::Value::Kind::list) continue;
+                if (std::none_of(v.items.begin(), v.items.end(), [&](const dsl::Value& item) { return item.producer == id; })) continue;
+                std::vector<dsl::Value> items;
+                for (const auto& item : v.items) {
+                    if (item.producer != id) {
+                        items.push_back(item);
+                        continue;
+                    }
+                    for (const auto& o : outputs) {
+                        if (!o.text.ends_with(".cov")) items.push_back(o);
+                    }
+                }
+                v.items = std::move(items);
+            }
+        }
         for (auto& [other, o] : declared_) {
             if (!o.producers.contains(id) || ids.contains(other)) continue;
             auto reader = std::make_shared<dsl::DeclaredJob>(*o.job);
@@ -6018,10 +6185,33 @@ private:
             deps.push_back(rootJob(root->archive.producer));
             if (root->digest.producer != root->archive.producer) deps.push_back(rootJob(root->digest.producer));
         }
-        return build_.Add(JobSpec{"lookup", name, std::move(deps), [this, id, name](JobContext& ctx) -> JobError {
+        // A job with after_failure is looked up once the jobs whose outputs
+        // it reads have ended, and only if each succeeded (ENGINE-018 rules
+        // 3 and 4).
+        const bool afterFailure = declared_.at(id).job->after_failure;
+        if (afterFailure) {
+            for (const auto& p : declared_.at(id).producers) deps.push_back(need(p));
+        }
+        return build_.Add(ofDeclared(JobSpec{"lookup", name, std::move(deps), [this, id, name, afterFailure](JobContext& ctx) -> JobError {
             {
                 std::lock_guard lock(mu_);
                 if (const auto& e = declared_.at(id).error) return *e;  // CXX-006
+                if (afterFailure) {
+                    // Its producers may have changed since it was added, as
+                    // a list job's readers read the jobs it created
+                    // (ADR-0004): it waits for those too.
+                    auto [failure, waiting] = afterFailureLocked(id);
+                    if (!waiting.empty()) {
+                        ctx.HandOver(addLookup(id, {}));
+                        return std::nullopt;
+                    }
+                    // After a failure, it runs without a lookup (rule 5).
+                    if (failure) {
+                        declared_.at(id).after_failure_run = true;
+                        ctx.HandOver(addExecute(id));
+                        return std::nullopt;
+                    }
+                }
             }
             prefetchFingerprints(id);
             auto fp = fingerprintOf(id);
@@ -6061,8 +6251,8 @@ private:
             // build stops (ENGINE-003 rule 14).
             bool hit = fp.fingerprint &&
                        (remote_ ? sharedTree(*fp.fingerprint, name).has_value()
-                                : (local || (shared_ && shared_->Fetch(*fp.fingerprint, name, stopCtx_.first))));
-            if (stopping_) {
+                                : (local || (shared_ && shared_->Fetch(*fp.fingerprint, name, stopCtxFor(id)))));
+            if (stoppingFor(id)) {
                 ctx.Cancel();
                 return std::nullopt;
             }
@@ -6089,7 +6279,7 @@ private:
             std::lock_guard lock(mu_);
             ctx.HandOver(addExecute(id));
             return std::nullopt;
-        }});
+        }}, id));
     }
 
     // The job that executes a declared job, after the jobs whose outputs it
@@ -6097,12 +6287,15 @@ private:
     JobId addExecute(const std::string& id) {
         std::vector<JobId> producers;
         for (const auto& p : declared_.at(id).producers) producers.push_back(need(p));
-        return build_.Add(JobSpec{"job", declared_.at(id).req.name, producers, [this, id](JobContext& jctx) -> JobError {
+        return build_.Add(ofDeclared(JobSpec{"job", declared_.at(id).req.name, producers, [this, id](JobContext& jctx) -> JobError {
                 RunRequest req;
                 std::shared_ptr<dsl::DeclaredJob> job;
                 std::set<std::string> producers;
                 bool local;
                 std::vector<SessionPart> sessionParts;
+                bool afterFailureRun;
+                std::vector<std::string> keep;  // its outputs an after_failure job gets if it fails (ENGINE-018)
+                std::map<std::string, State> producerStates;
                 {
                     std::lock_guard lock(mu_);
                     const Declared& x = declared_.at(id);
@@ -6112,11 +6305,39 @@ private:
                     local = instances_.at(x.instance).local;
                     markLocked(req, x.instance);
                     sessionParts = sessionPartsLocked(id);  // ENGINE-016
+                    afterFailureRun = x.after_failure_run;
+                    if (instanceHasAfterFailureLocked(id)) keep = sessionOutputsLocked(id);
+                    if (afterFailureRun) {
+                        for (const auto& p : producers) {
+                            const Declared& pd = declared_.at(p);
+                            producerStates[p] = pd.after_failure_run ? State::cancelled : pd.engine ? build_.StateOf(*pd.engine) : State::cancelled;
+                        }
+                    }
                 }
                 req.job = job.get();
                 {
                     std::lock_guard lock(*fpsMu_);
-                    for (const auto& p : producers) req.producers[p] = fps_->at(p);
+                    for (const auto& p : producers) {
+                        // After a failure, a producer that never got a
+                        // fingerprint stands for one of its own: nothing is
+                        // looked up or published (ENGINE-018 rule 5).
+                        if (auto it = fps_->find(p); it != fps_->end()) req.producers[p] = it->second;
+                        else if (afterFailureRun) req.producers[p] = ident::HashBytes("after_failure\n" + p);
+                        else req.producers[p] = fps_->at(p);
+                    }
+                }
+                if (afterFailureRun) {
+                    // What it gets of each producer that didn't succeed: a
+                    // failed one's outputs in a session artifact, kept on the
+                    // client; a cancelled one's, nothing (ENGINE-018 rule 5).
+                    std::map<std::string, std::optional<std::string>> from;
+                    std::lock_guard lock(keptMu_);
+                    for (const auto& [p, st] : producerStates) {
+                        if (st == State::succeeded) continue;
+                        auto k = kept_.find(p);
+                        from[p] = st == State::failed && k != kept_.end() ? std::optional<std::string>(k->second) : std::nullopt;
+                    }
+                    req.after_failure = std::move(from);
                 }
                 req.started = [this, name = req.name] {
                     std::lock_guard lock(logMu_);
@@ -6147,23 +6368,32 @@ private:
                 // jobs of a task with local = true (DIST-006), and jobs that
                 // publish nothing, as oci.push (DOCKER-003), which the
                 // client runs.
-                if (remote_ && !local && !cmake::native::IsImport(job->kind) && !oci::NeverCached(job->kind)) return runRemote(jctx, id, req);
+                // An after_failure job that runs after a failure runs on the
+                // client, with what the client kept of its failed producers
+                // (ENGINE-018 rule 5; the parts of producers that failed on a
+                // worker are a later addition, ENGINE-016 rule 5).
+                if (remote_ && !local && !afterFailureRun && !cmake::native::IsImport(job->kind) && !oci::NeverCached(job->kind)) {
+                    return runRemote(jctx, id, req);
+                }
                 // Cancelled if the build stops before its command starts,
                 // and stopped by a second interrupt while it runs
                 // (ENGINE-003 rules 10 and 14).
                 std::shared_ptr<sandbox::Cancel> cancel = cancellable();
                 req.cancel = cancel;
-                req.abandon = [this] { return build_.Stopped(); };
+                req.abandon = [this, id] { return halted(id); };  // ENGINE-018
                 req.started = commit(cancel);
                 jctx.OnStop([cancel] { cancel->Stop(); });
                 // The parts of session artifacts it produces, from its
                 // ${out} once its commands have ended, whether they
                 // succeeded or failed (ENGINE-016 rule 2).
                 auto sessionPlaced = std::make_shared<bool>(false);
-                if (!sessionParts.empty()) {
-                    req.session_out = [this, sessionParts, sessionPlaced, name = req.name](const std::string& out) {
+                if (!sessionParts.empty() || !keep.empty()) {
+                    req.session_out = [this, id, keep, sessionParts, sessionPlaced, name = req.name](const std::string& out) {
                         *sessionPlaced = true;
-                        placeSession(sessionParts, name, &out, nullptr);
+                        if (!sessionParts.empty()) placeSession(sessionParts, name, &out, nullptr);
+                        // For the after_failure jobs of its task instance,
+                        // should it fail (ENGINE-018 rule 5).
+                        if (!keep.empty()) keepForAfterFailure(id, keep, out);
                     };
                 }
                 RunResult r = executor_->Run(req);
@@ -6176,6 +6406,12 @@ private:
                     return std::nullopt;
                 }
                 if (r.error) return r.error;
+                // After a failure: nothing is published, and no job reads
+                // its outputs (ENGINE-018 rule 5, CACHE-INV-002).
+                if (afterFailureRun) {
+                    jctx.CancelDependents();
+                    return std::nullopt;
+                }
                 // A job that ran without commands of its own, as a merged
                 // report, places its parts from its artifact (ENGINE-016).
                 if (!sessionParts.empty() && !*sessionPlaced && !r.hit) placeSession(sessionParts, req.name, nullptr, &r.fingerprint);
@@ -6188,7 +6424,7 @@ private:
                 // uploads nothing (DOCKER-003).
                 if (shared_ && (!r.hit || (remote_ && local)) && req.taint.empty() && !oci::NeverCached(job->kind)) shared_->Upload(req.name, r.fingerprint);
                 return createJobs(id);                 // ADR-0004
-        }});
+        }}, id));
     }
 
     void recordFingerprint(const std::string& id, const ident::Digest& fp) {
@@ -6355,7 +6591,7 @@ private:
         // Again when the jobs it reads have changed meanwhile: a job that
         // creates jobs created them.
         for (;;) {
-            if (stopping_) return Fingerprinted{std::nullopt, "interrupted", {}, true};
+            if (stoppingFor(id)) return Fingerprinted{std::nullopt, "interrupted", {}, true};
             {
                 std::lock_guard lock(*fpsMu_);
                 if (auto it = fps_->find(id); it != fps_->end()) return Fingerprinted{it->second, std::nullopt, {}};
@@ -6441,14 +6677,15 @@ private:
                 if (auto it = fps_->find(id); it != fps_->end()) return Fingerprinted{it->second, std::nullopt, {}};
                 if (unknown_->contains(id)) return Fingerprinted{std::nullopt, std::nullopt, {id}};
             }
-            if (stopping_) return Fingerprinted{std::nullopt, "interrupted", {}, true};
+            if (stoppingFor(id)) return Fingerprinted{std::nullopt, "interrupted", {}, true};
             if (opts_.before_lookup) opts_.before_lookup(req.name);
             req.job = job.get();
             req.lookup_only = true;
-            // Its inputs are hashed until the build stops (ENGINE-003 rule 14).
-            req.abandon = [this] { return stopping_.load(); };
+            // Its inputs are hashed until the build stops (ENGINE-003 rule
+            // 14), unless the stop spares the job (ENGINE-018).
+            req.abandon = [this, id] { return stoppingFor(id); };
             RunResult r = executor_->Run(req);
-            if (r.cancelled || (stopping_ && r.error)) return Fingerprinted{std::nullopt, "interrupted", {}, true};
+            if (r.cancelled || (stoppingFor(id) && r.error)) return Fingerprinted{std::nullopt, "interrupted", {}, true};
             if (r.error) {
                 out.error = r.error;
                 return out;
@@ -6592,6 +6829,9 @@ private:
         if (inspect_ || !opts_.run_jobs || opts_.compdb) return out;
         auto d = declared_.find(id);
         if (d == declared_.end()) return out;
+        // A job that creates jobs: its outputs there stand for those of the
+        // jobs it creates (createJobs).
+        if (d->second.creates) return out;
         const Instance& inst = instances_.at(d->second.instance);
         if (!inst.requested || !inst.session_cleared) return out;
         for (const auto& [art, fields] : inst.session) {

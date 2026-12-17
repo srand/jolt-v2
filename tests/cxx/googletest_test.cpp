@@ -364,14 +364,14 @@ TEST(CXX008, NoReportsMergeIntoAReportOfNoTestCase) {
     EXPECT_TRUE(std::get<std::vector<gt::Suite>>(parsed).empty());
 }
 
-TEST(CXX008, ShuffleSeedAndFailFastAreErrorsWithParallel) {
+TEST(CXX008, ShuffleAndSeedAreErrorsWithParallel) {
     auto check = [](const std::string& field, Value v) {
         cxx::FieldValues f;
         f["program"] = program;
         f[field] = std::move(v);
         return gt::Check("googletest.list", f, [](const std::string& n) { return "googletest." + n; });
     };
-    for (auto [field, v] : {std::pair{"shuffle", Value::Bool(true)}, std::pair{"seed", Value::Int(42)}, std::pair{"fail_fast", Value::Bool(true)}}) {
+    for (auto [field, v] : {std::pair{"shuffle", Value::Bool(true)}, std::pair{"seed", Value::Int(42)}}) {
         auto e = check(field, v);
         ASSERT_TRUE(e) << field;
         EXPECT_EQ(e->field, field);
@@ -380,7 +380,6 @@ TEST(CXX008, ShuffleSeedAndFailFastAreErrorsWithParallel) {
     }
     EXPECT_FALSE(check("shuffle", Value::Bool(false)));
     EXPECT_FALSE(check("seed", Value::Int(0)));
-    EXPECT_FALSE(check("fail_fast", Value::Bool(false)));
 }
 
 TEST(CXX008, AFailedSuiteJobNamesEachFailedTestCase) {

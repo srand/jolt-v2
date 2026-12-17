@@ -1,0 +1,42 @@
+# A Catch2 test program, compiled with Catch2's amalgamated sources. One
+# test case fails on purpose; tests.passing is the same program without
+# that failure.
+task tests {
+  use rule.cxx.executable
+  requires     = [catch2_src]
+  cxx.sources  = ["tests.cpp", catch2_src.git.dir / "extras/catch_amalgamated.cpp"]
+  cxx.incpaths = [catch2_src.git.dir / "extras"]
+}
+
+task tests.passing {
+  use rule.cxx.executable
+  requires     = [catch2_src]
+  cxx.sources  = ["tests.cpp", catch2_src.git.dir / "extras/catch_amalgamated.cpp"]
+  cxx.incpaths = [catch2_src.git.dir / "extras"]
+  cxx.defines  = ["ALL_PASS"]
+}
+
+# The program's test cases in 3 shards, each in a job of its own; a merge
+# job writes junit/merged.xml whether the shards passed or failed.
+task unittests {
+  requires = [tests]
+  use rule.catch2.test
+}
+
+# The same, stopping at the first failed shard.
+task unittests.fail_fast {
+  requires = [tests]
+  use rule.catch2.test {
+    fail_fast = true
+  }
+}
+
+# Every test case passes: the shards and the merge are cached.
+task unittests.passing {
+  requires = [tests.passing]
+  use rule.catch2.test
+}
+
+task default {
+  requires = [unittests.passing]
+}

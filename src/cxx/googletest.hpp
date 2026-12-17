@@ -44,9 +44,8 @@ struct FieldError {
 
 // A job's fields checked where the task sets them: googletest.repeat at
 // least 1 and googletest.seed between 0 and 99999 (CXX-007); for
-// googletest.list, no googletest.shuffle, googletest.seed or
-// googletest.fail_fast, which googletest.parallel = true rules out
-// (CXX-008). names gives the name messages call a field by: the rule param
+// googletest.list, no googletest.shuffle or googletest.seed, which
+// googletest.parallel = true rules out (CXX-008). names gives the name messages call a field by: the rule param
 // that sets it, as googletest.repeat; by default the field's own.
 std::optional<FieldError> Check(const std::string& kind, const FieldValues& fields,
                                 const std::function<std::string(const std::string&)>& names = {});

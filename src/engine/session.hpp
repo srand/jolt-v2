@@ -432,6 +432,9 @@ struct Inspection {
         // A job of kind list whose result the local cache doesn't hold: the
         // jobs it creates are known only once it runs.
         bool creates_when_run = false;
+        // When it runs (ENGINE-018 rule 10), shown when true.
+        bool keep_going = false;
+        bool after_failure = false;
     };
     std::vector<Job> jobs;
     // The outputs of the jobs the task instance declares, which a build

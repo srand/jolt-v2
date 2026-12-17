@@ -28,6 +28,11 @@ void JobContext::Cancel() {
     build_.jobs_.at(self_)->cancel = true;
 }
 
+void JobContext::CancelDependents() {
+    std::lock_guard lock(build_.mu_);
+    build_.jobs_.at(self_)->cancel_dependents = true;
+}
+
 bool JobContext::Commit() {
     std::lock_guard lock(build_.mu_);
     Build::Job& job = *build_.jobs_.at(self_);
@@ -81,12 +86,14 @@ JobId Build::addJob(JobSpec spec, std::function<void()>& skipped) {
     // After the stop, every job added is cancelled, one that runs after a
     // stop too: only the discover and parse jobs running or ready at a
     // failure go on, and the jobs they add are cancelled (ENGINE-003 rules
-    // 8 and 14).
-    bool doomed = stopped_;
+    // 8 and 14), except one the stop spares (ENGINE-018 rules 2 and 3). A
+    // job with after_failure isn't doomed by a dependency that failed or
+    // was cancelled: it waits only for those that haven't ended.
+    bool doomed = stopped_ && !sparedLocked(spec);
     for (JobId d0 : spec.deps) {
         Job& dep = *jobs_.at(targetLocked(d0));
         if (dep.info.state == State::failed || dep.info.state == State::cancelled) {
-            doomed = true;
+            if (!spec.after_failure) doomed = true;
         } else if (dep.info.state != State::succeeded) {
             ++job->waiting;
             dep.dependents.push_back(id);
@@ -122,7 +129,7 @@ void Build::startReadyLocked() {
     for (JobId r : ready) {
         auto& job = jobs_[r];
         if (job->info.state != State::ready) continue;
-        if (stopped_ && !job->spec.runs_after_stop) continue;
+        if (stopped_ && !job->spec.runs_after_stop && !sparedLocked(job->spec)) continue;
         job->info.state = State::running;
         job->interrupted = interrupted_;
         job->info.started = ++seq_;
@@ -151,7 +158,27 @@ void Build::cancelLocked(JobId id) {
     } else {
         skipLocked(job);
     }
-    for (JobId d : job.dependents) cancelLocked(d);
+    for (JobId d : job.dependents) depEndedLocked(d);
+}
+
+// A job with after_failure counts a dependency that failed or was cancelled
+// as ended, and runs once none is left (ENGINE-018 rule 3); any other job
+// is cancelled.
+void Build::depEndedLocked(JobId id) {
+    Job& job = *jobs_[id];
+    if (!job.spec.after_failure) return cancelLocked(id);
+    if (job.info.state == State::pending && --job.waiting == 0) readyLocked(job);
+}
+
+bool Build::sparedLocked(const std::string& group, bool keep_going, bool after_failure) const {
+    if (interrupted_ || failMixed_ || !failGroup_ || group.empty() || group != *failGroup_) return false;
+    return after_failure || (keep_going && !failPlain_);
+}
+
+void Build::failedLocked(const JobSpec& s) {
+    if (s.group.empty() || (failGroup_ && *failGroup_ != s.group)) failMixed_ = true;
+    if (!failGroup_) failGroup_ = s.group;
+    if (!s.keep_going) failPlain_ = true;
 }
 
 void Build::skipLocked(Job& job) {
@@ -177,14 +204,20 @@ void Build::stopLocked() {
         // is running or ready (DSL-001); an interrupt cancels it too
         // (ENGINE-003 rule 14).
         if (job->spec.runs_after_stop && !interrupted_) continue;
+        // A job the failures so far spare (ENGINE-018 rules 2 and 3); a
+        // later failure that doesn't stops it then.
+        if (sparedLocked(job->spec)) continue;
         if (s == State::pending || s == State::ready || s == State::staging) {
             skipLocked(*job);
+            // A job with after_failure that waits for it, which the stop
+            // spares, stops waiting for it (ENGINE-018 rule 3).
+            for (JobId d : job->dependents) depEndedLocked(d);
         } else if (s == State::running && !job->committed && !job->interrupted) {
             // Only a running command, Jolt's own transfers and uploads
             // finish (ENGINE-003 rule 14): any other running job ends now.
             job->info.state = State::cancelled;
             job->info.finished = ++seq_;
-            for (JobId d : job->dependents) cancelLocked(d);
+            for (JobId d : job->dependents) depEndedLocked(d);
             stoppedRunning_.push_back(job->info.id);
         }
     }
@@ -241,8 +274,9 @@ bool Build::settle(JobId id, JobError err) {
         return false;
     }
     if (opts_.on_finish) opts_.on_finish(info, std::chrono::steady_clock::now() - info.start_time);
-    if (stopping) stopped();
-    runSkipped();
+    // Also after a later failure, which may stop the jobs an earlier one
+    // spared (ENGINE-018).
+    stopped();
     if (stopping && opts_.on_stop) opts_.on_stop();
     return true;
 }
@@ -257,17 +291,24 @@ bool Build::finishLocked(JobId id, JobError err) {
         // whatever it returns; none should, as the interrupt cancels every
         // job that hasn't started and every job added afterwards.
         job.info.state = State::cancelled;
-        for (JobId d : job.dependents) cancelLocked(d);
+        for (JobId d : job.dependents) depEndedLocked(d);
         startReadyLocked();
     } else if (err) {
         job.info.state = State::failed;
         job.info.error = *err;
-        for (JobId d : job.dependents) cancelLocked(d);
+        failedLocked(job.spec);
+        for (JobId d : job.dependents) depEndedLocked(d);
         if (!opts_.keep_going) stopLocked();
         startReadyLocked();
     } else if (job.cancel) {
         job.info.state = State::cancelled;
-        for (JobId d : job.dependents) cancelLocked(d);
+        for (JobId d : job.dependents) depEndedLocked(d);
+        startReadyLocked();
+    } else if (job.cancel_dependents) {
+        // An after_failure job that ran after a failure: no job reads its
+        // outputs (ENGINE-018 rule 5).
+        job.info.state = State::succeeded;
+        for (JobId d : job.dependents) depEndedLocked(d);
         startReadyLocked();
     } else {
         job.info.state = State::succeeded;
@@ -277,11 +318,11 @@ bool Build::finishLocked(JobId id, JobError err) {
         for (JobId d : job.dependents) {
             Job& dep = *jobs_[d];
             if (to != id && target.info.state == State::failed) {
-                cancelLocked(d);
+                depEndedLocked(d);
             } else if (to != id && target.info.state != State::succeeded && !IsFinal(target.info.state)) {
                 target.dependents.push_back(d);
-            } else if (to != id && target.info.state == State::cancelled) {
-                cancelLocked(d);
+            } else if (to != id && (target.info.state == State::cancelled || target.cancel_dependents)) {
+                depEndedLocked(d);
             } else if (dep.info.state == State::pending && --dep.waiting == 0) {
                 readyLocked(dep);
             }
@@ -310,6 +351,16 @@ bool Build::Interrupt() {
 bool Build::Stopped() const {
     std::lock_guard lock(mu_);
     return stopped_;
+}
+
+bool Build::StoppedFor(const std::string& group, bool keep_going, bool after_failure) const {
+    std::lock_guard lock(mu_);
+    return stopped_ && !sparedLocked(group, keep_going, after_failure);
+}
+
+State Build::StateOf(JobId id) const {
+    std::lock_guard lock(mu_);
+    return jobs_.at(targetLocked(id))->info.state;
 }
 
 Report Build::Run() {

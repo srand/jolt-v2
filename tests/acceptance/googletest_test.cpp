@@ -759,6 +759,53 @@ TEST_F(GoogletestTest, CXX008_S10_AFilterAcrossSuitesRunsOnlyTheMatchingCasesOfE
     EXPECT_NE(xml.find("<testsuites tests=\"2\""), std::string::npos) << xml;
 }
 
+// A failed suite job lets the program's other suite jobs run, without
+// -k, and the report job merges every report into junit after it
+// (CXX-008 rule 6, through ENGINE-018's keep_going and after_failure).
+TEST_F(GoogletestTest, CXX008_Rule6_AFailedSuiteLetsTheOtherSuitesRunAndTheReportMergesIntoJunit) {
+    write("tests/jolt.build", unittests8);
+    write("lib/tests.cpp", testsSource("false"));
+    auto r = run({"unittests:parallel=true"});
+    ASSERT_EQ(r.exit_code, 1) << errors(r) << printed;
+    EXPECT_EQ(ran(r, " googletest.suite lib.tests Lexer").size(), 1u) << printed;
+    std::size_t line = printed.find(" googletest.report ");
+    ASSERT_NE(line, std::string::npos) << printed;
+    EXPECT_NE(printed.substr(line, printed.find('\n', line) - line).find("after a failure"), std::string::npos) << printed;
+    const std::string junit = Join(Dir(reportDir(r)), "junit");
+    std::string xml = readFile(Join(junit, "lib.tests.xml"));
+    EXPECT_EQ(testCases(xml), (std::vector<std::string>{"Parser.Empty", "Parser.Nested", "Lexer.Numbers"})) << xml;
+    EXPECT_NE(xml.find("<failure"), std::string::npos) << xml;
+    EXPECT_FALSE(Exists(Join(reportDir(r), "lib.tests.xml"))) << "the report artifact isn't published";
+}
+
+// googletest.fail_fast with parallel = true is allowed: the first failed
+// suite job cancels those that haven't started, and the report job still
+// merges the reports that exist (CXX-008 rule 7, ENGINE-018 rule 8).
+TEST_F(GoogletestTest, CXX008_Rule7_FailFastWithParallelCancelsTheSuitesNotStartedAndStillMerges) {
+    write("tests/jolt.build", R"(task unittests {
+  requires = [lib.tests]
+  use rule.googletest.run {
+    parallel  = true
+    fail_fast = true
+  }
+}
+)");
+    write("lib/tests.cpp", testsSource("false"));
+    auto r = run({"unittests"}, false, false, /*cpus=*/1);
+    ASSERT_EQ(r.exit_code, 1) << errors(r) << printed;
+    EXPECT_EQ(errors(r).find("googletest.parallel"), std::string::npos) << "not an evaluation error: " << errors(r);
+    auto js = jobs(r, "googletest.suite");
+    ASSERT_EQ(suites(js), (std::vector<std::string>{"Parser", "Lexer"}));
+    EXPECT_EQ(args(*js[0]).find("--gtest_fail_fast"), std::string::npos) << args(*js[0]);
+    ASSERT_EQ(ran(r, " googletest.suite lib.tests Parser").size(), 1u) << printed;
+    auto lexer = ran(r, " googletest.suite lib.tests Lexer");
+    const bool lexerRan = lexer.size() == 1 && lexer[0]->state == State::succeeded;
+    std::string xml = readFile(Join(Join(Dir(reportDir(r)), "junit"), "lib.tests.xml"));
+    auto cases = testCases(xml);
+    EXPECT_NE(std::find(cases.begin(), cases.end(), "Parser.Nested"), cases.end()) << xml;
+    EXPECT_EQ(std::find(cases.begin(), cases.end(), "Lexer.Numbers") != cases.end(), lexerRan) << xml << printed;
+}
+
 TEST_F(GoogletestTest, CXX008_ParallelFalseRunsOneJobPerProgram) {
     write("tests/jolt.build", unittests8);
     auto r = run({"unittests"});

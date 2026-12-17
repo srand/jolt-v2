@@ -8,8 +8,10 @@
 # pytest on paths; with parallel = true, a pytest.list job collects the
 # tests and creates one pytest.test job per test file (ADR-0004). Either
 # way a pytest.report job merges their reports into the report artifact's
-# <task>.xml. The jobs may use the host programs that the task grants with
-# use host.<name> in its use block (DSL-015).
+# <task>.xml. The pytest.test jobs keep going past each other's failures,
+# and pytest.report runs after them whatever their end (ENGINE-018). The
+# jobs may use the host programs that the task grants with use
+# host.<name> in its use block (DSL-015).
 
 rule pytest {
   param sources: list<path> = []
@@ -22,26 +24,30 @@ rule pytest {
   switch parallel {
     case false {
       job pytest.test {
-        sources = sources
-        data    = data
-        paths   = paths
-        filter  = filter
-        markers = markers
+        keep_going = true
+        sources    = sources
+        data       = data
+        paths      = paths
+        filter     = filter
+        markers    = markers
       }
       job pytest.report {
-        reports = outputs(".report")
+        after_failure = true
+        reports       = outputs(".report")
       }
     }
     case true {
       job pytest.list {
-        sources = sources
-        data    = data
-        paths   = paths
-        filter  = filter
-        markers = markers
+        keep_going = true
+        sources    = sources
+        data       = data
+        paths      = paths
+        filter     = filter
+        markers    = markers
       }
       job pytest.report {
-        reports = outputs(".list")
+        after_failure = true
+        reports       = outputs(".list")
       }
     }
   }
@@ -51,9 +57,12 @@ rule pytest {
     files: list<path> = outputs(".xml")
   }
   # The same reports as the session artifact junit, which a failed run
-  # leaves in .jolt/out too (ENGINE-016).
+  # leaves in .jolt/out too (ENGINE-016), with the reports of the test
+  # jobs, which the report job gets from there when one failed (ENGINE-018
+  # rule 5): a listing there stands for the reports of the jobs it
+  # creates.
   export junit session {
-    files: list<path> = outputs(".xml")
+    files: list<path> = outputs(".xml") + outputs(".report") + outputs(".list")
   }
   # The merged report, for a later use line of the task (DSL-008).
   provide report = outputs(".xml")[0]

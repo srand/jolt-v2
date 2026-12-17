@@ -1,0 +1,307 @@
+// keep_going and after_failure (ENGINE-018): a workspace rule's shard jobs
+// keep going past each other's failures, and a merge job runs after them
+// whatever their end, with the failed shards' reports from the session
+// artifact junit. Through the build session on a real workspace whose jobs
+// run in sandboxes; the test program's helper stands in for a sharded test
+// program and for the merge.
+#include "engine/session.hpp"
+#include "sandbox/helper.hpp"
+#include "sandbox/sandbox.hpp"
+
+#include <gopp/chan.hpp>
+#include <gopp/os.hpp>
+#include <gopp/sync.hpp>
+
+#include <gtest/gtest.h>
+
+#include <chrono>
+#include <functional>
+#include <memory>
+
+using namespace jolt::engine;
+using namespace jolt::testing;
+
+namespace {
+
+const char* workspaceText = R"(workspace {
+  default_config = linux-amd64-gcc
+  rules          = "build/rules"
+}
+config linux-amd64-gcc {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+}
+)";
+
+// The Background's rule.shard.test: one job per shard, in the order of
+// order, that writes shard<i>.xml with the shard's test case and exits with
+// 1 if it is the failing shard; the crashing shard writes no report. Each
+// sleeps for sleep seconds first. The merge job reads the shard reports
+// that exist and writes merged.xml.
+const char* shardRule = R"(rule shard.test {
+  param fail_fast: bool = false
+  param failing: string = "1"
+  param crashing: string = ""
+  param sleep: string = "0"
+  param order: list<string> = ["0", "1", "2"]
+  use host.jolttest
+
+  for each i in order {
+    job {
+      let crash = ["${host.jolttest}", "__jolt-test", "exit", "", "shard ${i} crashed", "3"]
+      let report = ["${host.jolttest}", "__jolt-test", "write", "--sleep", sleep, "--exit", i == failing ? "1" : "0", "${out}/shard${i}.xml", "case${i}"]
+      keep_going = !fail_fast
+      outputs    = ["shard${i}.xml"]
+      run        = i == crashing ? crash : report
+    }
+  }
+  job {
+    after_failure = true
+    inputs        = outputs(".xml")
+    outputs       = ["merged.xml"]
+    run           = ["${host.jolttest}", "__jolt-test", "merge", "${out}/merged.xml"] + outputs(".xml")
+  }
+
+  export junit session {
+    files: list<path> = outputs(".xml")
+  }
+  export report {
+    files: list<path> = outputs("merged.xml")
+  }
+}
+)";
+
+class KeepGoingTest : public ::testing::Test {
+protected:
+    std::string base, ws, cache;
+    std::string printed;
+    gopp::sync::Mutex printedMu;
+
+    void SetUp() override {
+        if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+        jolt::testing::HelperOnPath();  // host jolttest
+        std::string home(gopp::os::Getenv("HOME").view());
+        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
+                    "keep-going-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        RemoveAll(base);
+        ws = Join(base, "ws");
+        cache = Join(base, "cache");
+        MkdirAll(ws);
+        write("jolt.workspace", workspaceText);
+        write("build/rules/hosts.rules", "host jolttest\n");
+        write("build/rules/shard.rules", shardRule);
+        unittests("");
+    }
+    void TearDown() override {
+        if (!base.empty()) RemoveAll(base);
+    }
+    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
+    // The task unittests, with the use block's lines.
+    void unittests(const std::string& lines, const std::string& reqs = "") {
+        write("tests/jolt.build", "task unittests {\n" + reqs + "  use rule.shard.test {\n" + lines + "  }\n}\n");
+    }
+    std::string out(const std::string& rel) const { return Join(ws, ".jolt", "out", "linux-amd64-gcc", rel); }
+    std::string shown() {
+        std::lock_guard g(printedMu);
+        return printed;
+    }
+    static std::string job(const std::string& output) { return "unittests@linux-amd64-gcc job " + output; }
+    // The job's line, from its state to its end; "" if it has none.
+    std::string line(const std::string& output) {
+        const std::string text = shown();
+        const std::string name = " " + job(output) + " (";
+        std::size_t at = text.find(name);
+        if (at == std::string::npos) return "";
+        std::size_t start = text.rfind('\n', at);
+        start = start == std::string::npos ? 0 : start + 1;
+        return text.substr(start, text.find('\n', at) - start);
+    }
+
+    SessionResult run(std::vector<std::string> requests, std::function<int(const BuildStatus&)> interrupt = {}, std::optional<int> jobs = {}) {
+        {
+            std::lock_guard g(printedMu);
+            printed.clear();
+        }
+        SessionOptions o;
+        o.cwd = ws;
+        o.requests = std::move(requests);
+        o.cache_dir = cache;
+        o.jobs = jobs;
+        o.print = [this](const std::string& s) {
+            std::lock_guard g(printedMu);
+            printed += s;
+        };
+        if (interrupt) {
+            auto c = gopp::make_chan<int>(16);
+            o.interrupts = c;
+            o.status = [c, interrupt](const BuildStatus& s) {
+                for (int n = interrupt(s); n > 0; --n) c.trySend(1);
+            };
+        }
+        return RunSession(o);
+    }
+    static std::string errors(const SessionResult& r) {
+        std::string s;
+        for (const auto& e : r.errors) s += e + "\n";
+        return s + r.summary + "\n";
+    }
+};
+
+}  // namespace
+
+TEST_F(KeepGoingTest, ENGINE018_S01_EveryShardRunsAndTheMergeRunsAfterAFailure) {
+    auto r = run({"unittests"});
+    EXPECT_EQ(r.exit_code, 1) << errors(r) << shown();
+    EXPECT_EQ(line("shard1.xml").rfind("failed ", 0), 0u) << shown();
+    EXPECT_EQ(line("shard0.xml").rfind("succeeded ", 0), 0u) << shown();
+    EXPECT_EQ(line("shard2.xml").rfind("succeeded ", 0), 0u) << shown();
+    const std::string merge = line("merged.xml");
+    EXPECT_EQ(merge.rfind("succeeded ", 0), 0u) << shown();
+    EXPECT_NE(merge.find("after a failure"), std::string::npos) << merge;
+    const std::string merged = ReadFile(out("unittests/junit/merged.xml"));
+    for (const char* c : {"case0", "case1", "case2"}) EXPECT_NE(merged.find(c), std::string::npos) << c << "\n" << merged;
+    EXPECT_EQ(merged.find("absent"), std::string::npos) << merged;
+    // The shards' reports are there too, the failed one's included.
+    EXPECT_TRUE(Exists(out("unittests/junit/shard1.xml")));
+    // Its output goes only into the session artifact (rule 5).
+    EXPECT_FALSE(Exists(out("unittests/report"))) << "the merge publishes nothing";
+}
+
+TEST_F(KeepGoingTest, ENGINE018_S02_FailFastCancelsTheShardsThatHaventStartedAndStillMerges) {
+    unittests("    fail_fast = true\n    order     = [\"1\", \"0\", \"2\"]\n");
+    auto r = run({"unittests"}, {}, 1);
+    EXPECT_EQ(r.exit_code, 1) << errors(r) << shown();
+    const std::string text = shown();
+    const std::string failed = line("shard1.xml");
+    ASSERT_EQ(failed.rfind("failed ", 0), 0u) << text;
+    const std::size_t failedAt = text.find(failed);
+    const std::string merged = ReadFile(out("unittests/junit/merged.xml"));
+    EXPECT_NE(merged.find("case1"), std::string::npos) << merged;
+    std::size_t cancelled = 0;
+    for (const char* i : {"0", "2"}) {
+        const std::string shard = std::string("shard") + i + ".xml";
+        const std::string l = line(shard);
+        if (l.empty()) {
+            // Cancelled: it never ran, and the merge didn't get its report.
+            ++cancelled;
+            EXPECT_EQ(merged.find(std::string("case") + i), std::string::npos) << merged;
+            EXPECT_NE(merged.find("absent " + shard), std::string::npos) << merged;
+        } else {
+            // Only one that ran before shard 1 failed, one job at a time.
+            EXPECT_LT(text.find(l), failedAt) << text;
+            EXPECT_NE(merged.find(std::string("case") + i), std::string::npos) << merged;
+        }
+    }
+    EXPECT_GE(cancelled, 1u) << "the shards after the failure are cancelled\n" << text;
+    EXPECT_NE(line("merged.xml").find("after a failure"), std::string::npos) << text;
+}
+
+TEST_F(KeepGoingTest, ENGINE018_S03_WhenEveryShardSucceedsTheMergeIsAnOrdinaryCachedJob) {
+    unittests("    failing = \"none\"\n");
+    auto first = run({"unittests"});
+    ASSERT_EQ(first.exit_code, 0) << errors(first) << shown();
+    EXPECT_EQ(line("merged.xml").find("after a failure"), std::string::npos) << shown();
+    EXPECT_NE(ReadFile(out("unittests/report/merged.xml")).find("case2"), std::string::npos) << "published under its fingerprint";
+    auto second = run({"unittests"});
+    ASSERT_EQ(second.exit_code, 0) << errors(second) << shown();
+    for (const char* o : {"shard0.xml", "shard1.xml", "shard2.xml", "merged.xml"}) EXPECT_EQ(line(o), "") << o << " is a cache hit\n" << shown();
+}
+
+TEST_F(KeepGoingTest, ENGINE018_S04_AMergeAfterAFailureIsNeverCached) {
+    ASSERT_EQ(run({"unittests"}).exit_code, 1) << shown();
+    auto again = run({"unittests"});
+    EXPECT_EQ(again.exit_code, 1) << errors(again) << shown();
+    EXPECT_EQ(line("shard1.xml").rfind("failed ", 0), 0u) << shown();
+    EXPECT_NE(line("merged.xml").find("after a failure"), std::string::npos) << shown();
+    EXPECT_EQ(line("shard0.xml"), "") << "a cache hit\n" << shown();
+    EXPECT_EQ(line("shard2.xml"), "") << "a cache hit\n" << shown();
+    const std::string merged = ReadFile(out("unittests/junit/merged.xml"));
+    // The hits' reports are staged from the local cache, the failed one's
+    // from its session part.
+    for (const char* c : {"case0", "case1", "case2"}) EXPECT_NE(merged.find(c), std::string::npos) << c << "\n" << merged;
+}
+
+TEST_F(KeepGoingTest, ENGINE018_S05_AFailureInAnotherTaskStopsTheShardsAndTheMerge) {
+    write("build/rules/broken.rules", R"(rule broken {
+  use host.jolttest
+  job {
+    outputs = ["lib.o"]
+    run     = ["${host.jolttest}", "__jolt-test", "write", "--sleep", "0.5", "--exit", "1", "${out}/lib.o", "lib.cpp:1: error"]
+  }
+  export objects {
+    files: list<path> = outputs(".o")
+  }
+}
+)");
+    write("lib/jolt.build", "task lib {\n  use rule.broken\n}\n");
+    unittests("    failing = \"none\"\n    sleep   = \"3\"\n");
+    auto r = run({"unittests", "lib"});
+    EXPECT_EQ(r.exit_code, 1) << errors(r) << shown();
+    EXPECT_NE(errors(r).find("lib@linux-amd64-gcc"), std::string::npos) << errors(r);
+    EXPECT_EQ(line("merged.xml"), "") << "the merge is cancelled\n" << shown();
+    EXPECT_FALSE(Exists(out("unittests/junit/merged.xml")));
+}
+
+TEST_F(KeepGoingTest, ENGINE018_S06_AnInterruptCancelsTheMerge) {
+    unittests("    sleep = \"60\"\n");
+    auto seen = std::make_shared<int>(-1);
+    auto start = std::chrono::steady_clock::now();
+    auto r = run({"unittests"}, [=](const BuildStatus& s) {
+        if (*seen < 0) {
+            if (s.longest.find(" job shard") == std::string::npos) return 0;
+            *seen = 0;
+            return 1;
+        }
+        return ++*seen == 2 ? 1 : 0;
+    });
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(40)) << "the shards were stopped";
+    EXPECT_EQ(r.exit_code, 130) << errors(r) << shown();
+    EXPECT_EQ(line("merged.xml"), "") << shown();
+    EXPECT_FALSE(Exists(out("unittests/junit/merged.xml")));
+    EXPECT_FALSE(Exists(out("unittests/junit/shard0.xml")));
+}
+
+TEST_F(KeepGoingTest, ENGINE018_S07_AShardThatCrashedWithoutAReportIsSkippedByTheMerge) {
+    unittests("    failing  = \"none\"\n    crashing = \"1\"\n");
+    auto r = run({"unittests"});
+    EXPECT_EQ(r.exit_code, 1) << errors(r) << shown();
+    EXPECT_EQ(line("shard1.xml").rfind("failed ", 0), 0u) << shown();
+    const std::string merged = ReadFile(out("unittests/junit/merged.xml"));
+    EXPECT_NE(merged.find("case0"), std::string::npos) << merged;
+    EXPECT_NE(merged.find("case2"), std::string::npos) << merged;
+    EXPECT_NE(merged.find("absent shard1.xml"), std::string::npos) << "not in its sandbox\n" << merged;
+    EXPECT_FALSE(Exists(out("unittests/junit/shard1.xml")));
+}
+
+TEST_F(KeepGoingTest, ENGINE018_S09_AfterFailureOnAJobThatReadsNoJobsOutputsIsAnError) {
+    write("build/rules/lonely.rules", R"(rule lonely {
+  use host.jolttest
+  job {
+    after_failure = true
+    inputs        = ["data.txt"]
+    outputs       = ["copy.txt"]
+    run           = ["${host.jolttest}", "__jolt-test", "copy", "data.txt", "${out}/copy.txt"]
+  }
+}
+)");
+    write("lonely/jolt.build", "task lonely {\n  use rule.lonely\n}\n");
+    write("lonely/data.txt", "x\n");
+    auto r = run({"lonely"});
+    EXPECT_NE(r.exit_code, 0) << shown();
+    const std::string e = errors(r);
+    EXPECT_NE(e.find("build/rules/lonely.rules:3:"), std::string::npos) << e;
+    EXPECT_NE(e.find("rule.lonely"), std::string::npos) << e;
+    EXPECT_NE(e.find("the job of rule.lonely that writes copy.txt has after_failure = true but reads no other job's outputs"), std::string::npos) << e;
+}
+
+// Rule 1: neither field is part of the job's fingerprint.
+TEST_F(KeepGoingTest, ENGINE018_Rule1_TheFieldsArentPartOfTheFingerprint) {
+    unittests("    failing = \"none\"\n");
+    ASSERT_EQ(run({"unittests"}).exit_code, 0) << shown();
+    // keep_going false now: the shard jobs are the same jobs, cache hits.
+    unittests("    failing   = \"none\"\n    fail_fast = true\n");
+    auto r = run({"unittests"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << shown();
+    for (const char* o : {"shard0.xml", "shard1.xml", "shard2.xml", "merged.xml"}) EXPECT_EQ(line(o), "") << o << "\n" << shown();
+}
