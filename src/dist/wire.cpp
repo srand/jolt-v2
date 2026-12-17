@@ -682,6 +682,12 @@ pb::JobDescription ToWire(const Description& d) {
     p.NixToolchain = d.nix_toolchain;
     for (const auto& t : d.toolchains) p.Toolchains = gopp::append(std::move(p.Toolchains), bytes(t));  // DIST-001
     if (d.clang_tidy) p.ClangTidy = bytes(*d.clang_tidy);  // CXX-010 rule 12
+    for (const auto& sp : d.session_artifacts) {  // ENGINE-016 rule 5
+        auto w = make_ptr<pb::SessionPart>();
+        w->Artifact = str(sp.artifact);
+        for (const auto& path : sp.paths) w->Paths = gopp::append(std::move(w->Paths), str(path));
+        p.SessionArtifacts = gopp::append(std::move(p.SessionArtifacts), w);
+    }
     // The image it runs in, and its manifest's digest as the 32 bytes of
     // its sha256 (SANDBOX-008).
     if (d.root) {
@@ -732,6 +738,20 @@ std::variant<Description, std::string> FromWire(const pb::JobDescription& p) {
         d.nix_toolchain = p.NixToolchain;
         for (const auto& t : p.Toolchains) d.toolchains.push_back(digest(t, "toolchains"));  // DIST-001
         if (p.ClangTidy) d.clang_tidy = digest(*p.ClangTidy, "clang_tidy");  // CXX-010 rule 12
+        for (const auto& sp : p.SessionArtifacts) {  // ENGINE-016 rule 5
+            if (!sp) return std::format("{}: the description has an empty session_artifacts entry", d.name);
+            Description::SessionPart part{str(sp->Artifact), {}};
+            if (part.artifact.empty()) return std::format("{}: a session_artifacts entry names no artifact", d.name);
+            for (const auto& path : sp->Paths) {
+                std::string x = str(path);
+                // A path of the job's outputs, below ${out}.
+                if (x.empty() || x.front() == '/' || x == ".." || x.starts_with("../") || x.find("/../") != std::string::npos || x.ends_with("/..")) {
+                    return std::format("{}: the session artifact {} has the path \"{}\", which isn't below ${{out}}", d.name, part.artifact, x);
+                }
+                part.paths.push_back(std::move(x));
+            }
+            d.session_artifacts.push_back(std::move(part));
+        }
         // SANDBOX-008: an image needs its digest, which identifies it.
         if (p.Root) {
             DependencyArtifact a;

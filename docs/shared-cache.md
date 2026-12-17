@@ -111,8 +111,13 @@ Jolt's output, logs, fingerprints or artifacts.
   of the test rules, are kept for one build only: the cache stores them
   under the build's id, never under a fingerprint, counts them against its
   size, drops them when the build releases its holds, and at the latest
-  24 hours after their upload. Only a `ci` or `worker` token may upload
-  one.
+  24 hours after their upload. It keeps them in memory only: a restart
+  drops every build's. Only a `ci` or `worker` token may upload one. With
+  `--remote`, a worker uploads the part of a session artifact a job
+  produced once the job ends, whether it succeeded or failed, before it
+  reports the result, and the client downloads it and places it in
+  `.jolt/out`; a part that can't be uploaded or downloaded is a warning
+  naming the job and the artifact, and changes no result.
 - With `--remote` in a workspace that names a Nix shell, a `ci` or `worker`
   token also uploads the shell's *local* store paths, those no Nix binary
   cache has, before the build is submitted, for workers to import (see

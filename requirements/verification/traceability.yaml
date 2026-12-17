@@ -2676,9 +2676,16 @@ requirements:
   # ran, succeeded or failed (RunRequest::session_out, placeSession). The
   # shared cache stores them by (build, task instance, artifact)
   # (SharedStore::PutSessionArtifact / GetSessionArtifact, dropped on
-  # ReleaseHolds and after 24 hours). Not yet: a remote worker's upload and
-  # the client's download (rule 5, S04, S05), which need a scheduler
-  # contract change naming each job's session parts.
+  # ReleaseHolds and after 24 hours, kept in memory only, rule 6). With
+  # --remote, the client names each job's parts in
+  # JobDescription.session_artifacts; the worker uploads them
+  # (Client::UploadSessionArtifact) once the job ends, succeeded or
+  # failed, before its result; the client downloads them
+  # (Session::downloadSession, Client::DownloadFiles) and places them,
+  # warning when it can't (rules 5 and 6, S04, S05). jolt inspect --json
+  # names them in session_artifacts (rule 8). Not yet: rule 7, S10, S11
+  # (a test rule's report job merging its test jobs' reports after one
+  # failed), held for a generic mechanism.
   - id: ENGINE-016
     implementation:
       - src/dsl/ast.hpp
@@ -2706,6 +2713,9 @@ requirements:
       - src/builtin/go.rules
       - src/builtin/rust.rules
       - src/builtin/python.rules
+      - src/dist/wire.hpp
+      - src/dist/wire.cpp
+      - src/dist/worker.cpp
       - editors/vscode/syntaxes/jolt.tmLanguage.json
       - docs/reference/language.md
       - docs/reference/builtin-rules.md
@@ -2713,6 +2723,12 @@ requirements:
     evidence:
       - kind: acceptance
         ref: tests/acceptance/session_artifacts_test.cpp#SessionArtifactsTest.ENGINE016
+      - kind: acceptance
+        ref: tests/acceptance/cluster_test.cpp#SessionClusterTest.ENGINE016
+      - kind: acceptance
+        ref: tests/acceptance/inspect_test.cpp#InspectTest.ENGINE016_Rule8_JsonNamesTheSessionArtifacts
+      - kind: contract
+        ref: tests/acceptance/inspect_test.cpp#InspectTest.ENGINE016_Rule8_JsonNamesTheSessionArtifacts
       - kind: unit
         ref: tests/dsl/exports_test.cpp#ENGINE016
       - kind: unit

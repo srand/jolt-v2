@@ -763,6 +763,34 @@ TEST_F(InspectTest, ENGINE009_Contract_TheValidatorRejectsWhatTheSchemaDoesnt) {
     EXPECT_EQ(validationErrors("{\"definitions\":[{\"kind\":\"rule\",\"name\":\"x\",\"builtin\":true,\"doc\":\"\"}]}"), "");
 }
 
+// jolt inspect --json lists a task's session artifacts among its artifacts,
+// and names them in session_artifacts; a task without any has no
+// session_artifacts (ENGINE-016 rule 8).
+TEST_F(InspectTest, ENGINE016_Rule8_JsonNamesTheSessionArtifacts) {
+    write("smoke/jolt.build", R"(task smoke {
+  export logs session {
+    files = ["run.log"]
+  }
+  export notes {
+    files = ["notes.txt"]
+  }
+}
+)");
+    write("smoke/run.log", "ran\n");
+    write("smoke/notes.txt", "notes\n");
+    auto [code, text] = cli({"--json", "smoke"});
+    ASSERT_EQ(code, 0) << text;
+    EXPECT_EQ(validationErrors(text), "") << text;
+    EXPECT_NE(text.find("\"artifacts\":{\"logs\":{\"files\":[\"run.log\"]},\"notes\":{\"files\":[\"notes.txt\"]}}"),
+              std::string::npos)
+        << text;
+    EXPECT_NE(text.find("\"session_artifacts\":[\"logs\"]"), std::string::npos) << text;
+    auto [lcode, ltext] = cli({"--json", "zlib"});
+    ASSERT_EQ(lcode, 0) << ltext;
+    EXPECT_EQ(validationErrors(ltext), "") << ltext;
+    EXPECT_EQ(ltext.find("session_artifacts"), std::string::npos) << ltext;
+}
+
 TEST_F(InspectTest, ENGINE009_Contract_ATaskInstanceValidates) {
     write("lib/jolt.build", libWithPreset("  cxx.flags += [\"-DNDEBUG\"]\n  file \"a.cpp\" {\n    cxx.defines += [\"FAST\"]\n  }\n",
                                           "  cxx.flags = [\"-Wshadow\"]\n"));

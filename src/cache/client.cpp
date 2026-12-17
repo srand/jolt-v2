@@ -644,8 +644,7 @@ constexpr std::uint64_t SmallObject = MaxChunk;
 
 }  // namespace
 
-CallError Client::UploadArtifact(const BuildId& build, const Digest& fingerprint, const std::string& dir, const std::vector<FileEntry>& files,
-                                 const std::string& output) {
+CallError Client::pushObjects(const BuildId& build, const std::string& dir, const std::vector<FileEntry>& files, const std::string& output) {
     std::optional<OutputRef> out;
     if (!output.empty()) out = OutputRef{ident::HashBytes(output), output.size()};
     // Where each object's content comes from: a file of dir, or the output.
@@ -655,62 +654,65 @@ CallError Client::UploadArtifact(const BuildId& build, const Digest& fingerprint
         if (f.IsFile()) sources.emplace(f.hash, std::pair{f.path, f.size});
     }
     if (out) sources.emplace(out->digest, std::pair{std::string(), out->size});
-
-    auto push = [&]() -> CallError {
-        std::vector<Digest> all;
-        for (const auto& [d, s] : sources) all.push_back(d);
-        auto missing = FindMissing(build, all);
-        if (auto* e = std::get_if<CallError>(&missing)) return *e;
-        std::vector<Object> batch;
-        std::uint64_t batchBytes = 0;
-        auto flush = [&]() -> CallError {
-            if (batch.empty()) return {};
-            auto e = PutObjects(build, batch);
-            batch.clear();
-            batchBytes = 0;
-            return e;
-        };
-        for (const auto& d : std::get<std::vector<Digest>>(missing)) {
-            auto it = sources.find(d);
-            if (it == sources.end()) continue;
-            const auto& [path, size] = it->second;
-            const std::string at = filepath::Join(dir, path).str();
-            if (size > SmallObject) {
-                auto [in, oerr] = os::Open(at);
-                if (oerr) return CallError{codes::Canceled, std::format("can't read {}", at)};
-                auto r = WriteObject(build, d, size, [&]() -> std::variant<std::string, std::string> {
-                    std::string chunk(MaxChunk, '\0');
-                    auto [n, rerr] = io::ReadFull(*in, std::span<byte>(reinterpret_cast<byte*>(chunk.data()), chunk.size()));
-                    chunk.resize(static_cast<std::size_t>(n));
-                    if (rerr && rerr != io::EOF_ && rerr != io::ErrUnexpectedEOF) {
-                        return std::variant<std::string, std::string>(std::in_place_index<1>, "can't read " + at);
-                    }
-                    return std::variant<std::string, std::string>(std::in_place_index<0>, std::move(chunk));
-                });
-                if (auto* e = std::get_if<CallError>(&r)) return *e;
-                continue;
-            }
-            std::string content;
-            if (path.empty()) {
-                content = output;
-            } else {
-                auto c = readFile(at);
-                if (!c) return CallError{codes::Canceled, std::format("can't read {}", at)};
-                content = std::move(*c);
-            }
-            if (!batch.empty() && !BatchFits(batchBytes + content.size(), batch.size() + 1)) {
-                if (auto e = flush()) return e;
-            }
-            batchBytes += content.size();
-            batch.push_back(Object{d, ObjectKind::file, std::move(content)});
-        }
-        return flush();
+    if (sources.empty()) return {};
+    std::vector<Digest> all;
+    for (const auto& [d, s] : sources) all.push_back(d);
+    auto missing = FindMissing(build, all);
+    if (auto* e = std::get_if<CallError>(&missing)) return *e;
+    std::vector<Object> batch;
+    std::uint64_t batchBytes = 0;
+    auto flush = [&]() -> CallError {
+        if (batch.empty()) return {};
+        auto e = PutObjects(build, batch);
+        batch.clear();
+        batchBytes = 0;
+        return e;
     };
+    for (const auto& d : std::get<std::vector<Digest>>(missing)) {
+        auto it = sources.find(d);
+        if (it == sources.end()) continue;
+        const auto& [path, size] = it->second;
+        const std::string at = filepath::Join(dir, path).str();
+        if (size > SmallObject) {
+            auto [in, oerr] = os::Open(at);
+            if (oerr) return CallError{codes::Canceled, std::format("can't read {}", at)};
+            auto r = WriteObject(build, d, size, [&]() -> std::variant<std::string, std::string> {
+                std::string chunk(MaxChunk, '\0');
+                auto [n, rerr] = io::ReadFull(*in, std::span<byte>(reinterpret_cast<byte*>(chunk.data()), chunk.size()));
+                chunk.resize(static_cast<std::size_t>(n));
+                if (rerr && rerr != io::EOF_ && rerr != io::ErrUnexpectedEOF) {
+                    return std::variant<std::string, std::string>(std::in_place_index<1>, "can't read " + at);
+                }
+                return std::variant<std::string, std::string>(std::in_place_index<0>, std::move(chunk));
+            });
+            if (auto* e = std::get_if<CallError>(&r)) return *e;
+            continue;
+        }
+        std::string content;
+        if (path.empty()) {
+            content = output;
+        } else {
+            auto c = readFile(at);
+            if (!c) return CallError{codes::Canceled, std::format("can't read {}", at)};
+            content = std::move(*c);
+        }
+        if (!batch.empty() && !BatchFits(batchBytes + content.size(), batch.size() + 1)) {
+            if (auto e = flush()) return e;
+        }
+        batchBytes += content.size();
+        batch.push_back(Object{d, ObjectKind::file, std::move(content)});
+    }
+    return flush();
+}
 
+CallError Client::UploadArtifact(const BuildId& build, const Digest& fingerprint, const std::string& dir, const std::vector<FileEntry>& files,
+                                 const std::string& output) {
+    std::optional<OutputRef> out;
+    if (!output.empty()) out = OutputRef{ident::HashBytes(output), output.size()};
     std::vector<FileEntry> sorted = files;
     std::sort(sorted.begin(), sorted.end(), [](const FileEntry& a, const FileEntry& b) { return a.path < b.path; });
     for (int attempt = 0;; ++attempt) {
-        if (auto e = push()) return e;
+        if (auto e = pushObjects(build, dir, files, output)) return e;
         auto r = PutArtifact(fingerprint, sorted, out);
         if (std::holds_alternative<bool>(r)) return {};
         CallError e = std::get<CallError>(r);
@@ -720,12 +722,33 @@ CallError Client::UploadArtifact(const BuildId& build, const Digest& fingerprint
     }
 }
 
+CallError Client::UploadSessionArtifact(const BuildId& build, const SessionKey& key, const std::string& job, const std::string& dir,
+                                        const std::vector<FileEntry>& files) {
+    for (int attempt = 0;; ++attempt) {
+        if (auto e = pushObjects(build, dir, files, {})) return e;
+        auto e = PutSessionArtifact(key, job, files);
+        if (!e) return {};
+        if (e.code != codes::FailedPrecondition || attempt > 0) return e;
+    }
+}
+
 Client::Result<Client::Downloaded> Client::DownloadArtifact(const Digest& fingerprint, const std::string& dir, ptr<context::Context> cctx) {
     auto got = GetArtifact(fingerprint, cctx);
     if (auto* e = std::get_if<CallError>(&got)) return *e;
     Downloaded d;
     d.manifest = std::get<SharedArtifact>(got);
+    return downloadInto(std::move(d), dir, cctx);
+}
 
+CallError Client::DownloadFiles(const std::vector<FileEntry>& files, const std::string& dir, ptr<context::Context> cctx) {
+    Downloaded d;
+    d.manifest.files = files;
+    auto r = downloadInto(std::move(d), dir, cctx);
+    if (auto* e = std::get_if<CallError>(&r)) return *e;
+    return {};
+}
+
+Client::Result<Client::Downloaded> Client::downloadInto(Downloaded d, const std::string& dir, ptr<context::Context> cctx) {
     (void)os::MkdirAll(dir, 0777);
     // The files to write, by digest: one object may be several files.
     std::map<Digest, std::vector<const FileEntry*>> byDigest;

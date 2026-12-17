@@ -15,6 +15,7 @@
 #include "dist/keep_identities.hpp"
 #include "dist/serve.hpp"
 #include "dist/worker_toolchains.hpp"
+#include "engine/email_report.hpp"
 #include "engine/session.hpp"
 #include "ident/go.hpp"
 #include "ident/nix.hpp"
@@ -196,6 +197,11 @@ protected:
     std::optional<std::string> clientConfig;
     // The client's PIP_INDEX_URL (PYTHON-001 rule 5); this process's if unset.
     std::optional<std::string> pipIndex;
+    // jolt build's email report (ENGINE-015), if set.
+    std::optional<jolt::engine::EmailRequest> email;
+    // Called before the client downloads a remote job's session artifacts
+    // (ENGINE-016).
+    std::function<void(const std::string&)> beforeSessionDownload;
     // Variables of this process's environment the test set, with their
     // values before it; TearDown restores them.
     std::vector<std::pair<std::string, std::optional<std::string>>> savedEnv;
@@ -371,6 +377,8 @@ protected:
         o.remote_timeout = 5000ms;
         o.client_config = clientConfig;
         o.pip_index_url = pipIndex;
+        o.email = email;
+        o.before_session_download = beforeSessionDownload;
         if (server) o.http.transport = server->Client().Transport;
         if (clientEnv) o.environment = *clientEnv;
         else if (nixShell) o.environment = jolt::testing::EnvironmentWithPath(jolt::testing::FakeNixPrograms(Join(base, "fake-nix")));
@@ -2891,4 +2899,96 @@ TEST_F(TidyClusterTest, CXX010_S17_AWorkerWithoutAClangTidyGetsNoCxxTidyJob) {
     auto remote = run({"lib"}, true, Join(base, "remote-cache"));
     ASSERT_EQ(remote.exit_code, 0) << errors(remote) << printed << workerLogs();
     EXPECT_EQ(tidyWorkers(), (std::set<std::string>{"w1"})) << schedulerLog.str();
+}
+
+// ---------------------------------------------------------------- ENGINE-016
+// A test job that fails on a worker leaves its session artifact junit on the
+// client: the worker uploads it with PutSessionArtifact before it reports
+// its result, and the client downloads it with GetSessionArtifact (rule 5).
+
+class SessionClusterTest : public ClusterTest {
+protected:
+    void SetUp() override {
+        ClusterTest::SetUp();
+        if (IsSkipped()) return;
+        // The client takes none of the cluster's jobs: they run on the
+        // worker.
+        remoteOnly = true;
+        // The report has times in it.
+        volatileSuffixes = {".xml"};
+    }
+    // lib.tests, a googletest program with Parser.Empty, Parser.Nested and
+    // Lexer.Numbers, and unittests, which runs it (the Background of
+    // ENGINE-016); extra goes into its use block.
+    void googletest(bool nestedPasses, const std::string& extra = "") {
+        write("build/rules/system.rules", "syslib googletest { libs = [\"gtest\"] }\n");
+        write("lib/jolt.build", "task lib.tests {\n  use rule.cxx.executable\n  requires    = [syslib.googletest]\n  cxx.sources = [\"tests.cpp\"]\n}\n");
+        write("lib/tests.cpp", std::string("#include <gtest/gtest.h>\nTEST(Parser, Empty) {}\nTEST(Parser, Nested) { EXPECT_TRUE(") +
+                                   (nestedPasses ? "true" : "false") +
+                                   "); }\nTEST(Lexer, Numbers) {}\nint main(int argc, char** argv) {\n  ::testing::InitGoogleTest(&argc, argv);\n"
+                                   "  return RUN_ALL_TESTS();\n}\n");
+        write("tests/jolt.build", "task unittests {\n  requires = [lib.tests]\n  use rule.googletest.run" + (extra.empty() ? std::string() : " {\n" + extra + "  }") +
+                                      "\n}\n");
+        workspace(true);
+    }
+    std::string junit() { return readFile(Join(ws, ".jolt/out/linux-amd64-gcc/unittests/junit/lib.tests.xml")); }
+};
+
+TEST_F(SessionClusterTest, ENGINE016_S04_S05_AFailedRunOnAWorkerLeavesItsReportOnTheClientAndTheEmailReportNamesItsFailedTest) {
+    googletest(false);
+    // client.conf's email block (ENGINE-015): the build gives the email
+    // report's data.
+    std::string conf = Join(base, "xdg", "jolt", "client.conf");
+    MkdirAll(Dir(conf));
+    WriteFile(conf, "email {\n  server = \"smtps://mail.example.com\"\n  from   = \"ci@example.com\"\n  to     = [\"team@example.com\"]\n}\n");
+    clientConfig = conf;
+    email = jolt::engine::EmailRequest{};
+    startWorker("w1");
+    auto r = run({"unittests"}, true, Join(base, "remote-cache"));
+    ASSERT_EQ(r.exit_code, 1) << errors(r) << printed << workerLogs();
+    EXPECT_TRUE(contains(errors(r), "googletest.run")) << errors(r);
+    const std::string xml = junit();
+    EXPECT_TRUE(contains(xml, "name=\"Nested\"")) << xml << printed << workerLogs();
+    EXPECT_TRUE(contains(xml, "<failure")) << xml;
+    EXPECT_FALSE(IsRegular(Join(ws, ".jolt/out/linux-amd64-gcc/unittests/report/lib.tests.xml"))) << "no report artifact";
+    EXPECT_FALSE(contains(printed + workerLogs(), "warning")) << printed << workerLogs();
+    // The worker uploaded it under the build's id (cache.proto).
+    EXPECT_TRUE(cache->Logged("of the session artifact junit of unittests@linux-amd64-gcc")) << cache->Log();
+    // S05: the email report names the failed test of the remote build.
+    ASSERT_TRUE(r.email);
+    auto failed = jolt::engine::FailedTestsOf(r.email->placed, r.email->failed_reports);
+    ASSERT_EQ(failed.size(), 1u);
+    EXPECT_EQ(failed[0].instance, "unittests@linux-amd64-gcc");
+    EXPECT_EQ(failed[0].tests, std::vector<std::string>{"Parser.Nested"});
+}
+
+TEST_F(SessionClusterTest, ENGINE016_Rule5_ASucceededRunOnAWorkerPlacesItsSessionArtifactFromTheSharedCache) {
+    googletest(true);
+    startWorker("w1");
+    auto r = run({"unittests"}, true, Join(base, "remote-cache"));
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << workerLogs();
+    EXPECT_EQ(junit(), readFile(Join(ws, ".jolt/out/linux-amd64-gcc/unittests/report/lib.tests.xml")));
+}
+
+TEST_F(SessionClusterTest, ENGINE016_Rule6_ARestartOfTheSharedCacheDropsTheSessionArtifactsAndTheClientWarns) {
+    googletest(false);
+    startWorker("w1");
+    // The shared cache restarts after the worker uploaded the report, before
+    // the client downloads it.
+    bool restarted = false;
+    beforeSessionDownload = [&](const std::string& job) {
+        if (restarted || !contains(job, "googletest.run")) return;
+        restarted = true;
+        const std::string addr = cache->Addr();
+        cache->Stop();
+        cache->Config().listen = addr;
+        cache->Start();
+    };
+    auto r = run({"unittests"}, true, Join(base, "remote-cache"));
+    ASSERT_TRUE(restarted) << printed;
+    EXPECT_EQ(r.exit_code, 1) << errors(r) << printed << workerLogs();
+    EXPECT_TRUE(contains(printed, "warning: unittests@linux-amd64-gcc googletest.run lib.tests.xml: its part of the session artifact junit can't be "
+                                  "downloaded from the shared cache"))
+        << printed;
+    EXPECT_FALSE(IsRegular(Join(ws, ".jolt/out/linux-amd64-gcc/unittests/junit/lib.tests.xml")));
 }

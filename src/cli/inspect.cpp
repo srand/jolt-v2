@@ -510,13 +510,25 @@ std::string renderJson(const Inspection& in) {
         o += ",\"rules\":" + array(in.rules, [](const std::string& s) { return quote(s); });
         o += ",\"artifacts\":{" + [&] {
             std::string s;
-            for (const auto& [a, fields] : in.artifacts) {
+            // Its named artifacts and its session artifacts, by name
+            // (ENGINE-016 rule 8).
+            std::map<std::string, const dsl::ArtifactFields*> all;
+            for (const auto& [a, fields] : in.artifacts) all.emplace(a, &fields);
+            for (const auto& [a, fields] : in.session_artifacts) all.emplace(a, &fields);
+            for (const auto& [a, fields] : all) {
                 std::string fs;
-                for (const auto& [f, v] : fields) fs += (fs.empty() ? "" : ",") + quote(f) + ":" + json(v);
+                for (const auto& [f, v] : *fields) fs += (fs.empty() ? "" : ",") + quote(f) + ":" + json(v);
                 s += (s.empty() ? "" : ",") + quote(a) + ":{" + fs + "}";
             }
             return s;
         }() + "}";
+        // The names of its session artifacts, absent when it has none
+        // (ENGINE-016 rule 8).
+        if (!in.session_artifacts.empty()) {
+            std::vector<std::string> names;
+            for (const auto& [a, _] : in.session_artifacts) names.push_back(a);
+            o += ",\"session_artifacts\":" + array(names, [](const std::string& x) { return quote(x); });
+        }
         o += ",\"jobs\":" + array(in.jobs, [&](const Inspection::Job& j) {
             std::string s = "{\"kind\":" + quote(j.kind) + ",\"name\":" + quote(j.name);
             s += ",\"inputs\":" + array(j.inputs, [](const dsl::Value& v) { return json(v); });

@@ -118,6 +118,14 @@ struct Description {
     // (JobDescription.clang_tidy, CXX-010 rule 12); none for a toolchain a
     // task provides, the environment's Nix toolchain or one inside an image.
     std::optional<ident::Digest> clang_tidy;
+    // The outputs of the job that form a part of each session artifact
+    // (JobDescription.session_artifacts, ENGINE-016 rule 5): the worker
+    // uploads them once the job ends, whether it succeeded or failed.
+    struct SessionPart {
+        std::string artifact;
+        std::vector<std::string> paths;  // relative to ${out}; a directory ends with "/"
+    };
+    std::vector<SessionPart> session_artifacts;
 };
 
 // The execution part of what the client's executor receives for a job;

@@ -2935,6 +2935,14 @@ private:
             desc.root_toolchain = r.root_toolchain;
         }
 
+        // The parts of session artifacts it produces: the worker uploads
+        // them once it ends (ENGINE-016 rule 5).
+        std::vector<SessionPart> sessionParts;
+        {
+            std::lock_guard lock(mu_);
+            sessionParts = sessionPartsLocked(id);
+        }
+        desc.session_artifacts = remoteSessionParts(sessionParts);
         auto wire = gopp::make_ptr<dist::pb::JobDescription>(dist::ToWire(desc));
         // From now on the scheduler decides whether it finishes when the
         // build stops (StopBuild, ENGINE-003 rules 10 and 14); before, the
@@ -2985,6 +2993,9 @@ private:
         // What it writes from now on isn't in the window (ENGINE-006 rule
         // 29): its line comes.
         jobEnded(req.name);
+        // What it uploaded of session artifacts, whether it succeeded or
+        // failed (ENGINE-016 rule 5).
+        if (res.state != dist::pb::JobState::CANCELLED) downloadSession(req.name, instance, sessionParts);
         if (res.state == dist::pb::JobState::CANCELLED) {
             // One that became running, cancelled by a second interrupt,
             // says so, as a job on this machine does (ENGINE-003, ENGINE-006
@@ -3026,21 +3037,6 @@ private:
         // Held for the build, and read from the shared cache (DIST-001).
         if (!sharedTree(res.fingerprint, req.name)) {
             return std::format("{}: its artifact {} can't be read from the shared cache {}", req.name, ident::Hex(res.fingerprint), shared_->Url());
-        }
-        // The parts of session artifacts it produced, from its artifact,
-        // downloaded to the local cache (ENGINE-016 rule 2).
-        std::vector<SessionPart> sessionParts;
-        {
-            std::lock_guard lock(mu_);
-            sessionParts = sessionPartsLocked(id);
-        }
-        if (!sessionParts.empty()) {
-            if (!cache_->Contains(ident::Hex(res.fingerprint)) && !shared_->Fetch(res.fingerprint, req.name, stopCtx_.first)) {
-                emit(0, std::format("warning: {}: its session artifacts can't be placed: its artifact {} can't be downloaded from the shared cache {}\n",
-                                    req.name, ident::Hex(res.fingerprint), shared_->Url()));
-            } else {
-                placeSession(sessionParts, req.name, nullptr, &res.fingerprint);
-            }
         }
         return createJobs(id);  // ADR-0004
     }
@@ -6644,6 +6640,74 @@ private:
                 std::lock_guard lock(logMu_);
                 placedReports_.push_back(PlacedArtifact{p.instance, p.artifact, placed});
             }
+        }
+    }
+
+    // The session artifacts' parts of a remote job's description
+    // (JobDescription.session_artifacts, ENGINE-016 rule 5): those it
+    // produces.
+    static std::vector<dist::Description::SessionPart> remoteSessionParts(const std::vector<SessionPart>& parts) {
+        std::map<std::string, std::vector<std::string>> by;
+        auto add = [&](const std::string& art, const std::string& path) {
+            auto& v = by[art];
+            if (std::find(v.begin(), v.end(), path) == v.end()) v.push_back(path);
+        };
+        for (const auto& p : parts) {
+            for (const auto& path : p.paths) add(p.artifact, path);
+        }
+        std::vector<dist::Description::SessionPart> out;
+        for (auto& [art, paths] : by) out.push_back({art, std::move(paths)});
+        return out;
+    }
+
+    // Downloads what a remote job uploaded of session artifacts with
+    // GetSessionArtifact, once its result is known, whether it succeeded or
+    // failed (ENGINE-016 rule 5): places its parts as rule 4 says. A part that
+    // can't be downloaded, because the upload failed or the shared cache
+    // dropped it (rule 6), is a warning naming the job and the artifact.
+    void downloadSession(const std::string& name, const std::string& instance, const std::vector<SessionPart>& parts) {
+        const auto wanted = remoteSessionParts(parts);
+        if (wanted.empty()) return;
+        if (opts_.before_session_download) opts_.before_session_download(name);
+        cache::Client* client = shared_->client();
+        const std::string at = filepath::Join(cache_->Dir(), "jobs", std::format("session-{:x}-{:x}", gopp::os::Getpid(), std::random_device{}())).str();
+        auto made = cache_->NewStage(at, {});
+        if (auto* e = std::get_if<std::string>(&made)) {
+            emit(0, std::format("warning: {}: its session artifacts can't be placed: {}\n", name, *e));
+            return;
+        }
+        const std::unique_ptr<cache::Stage> held = std::move(std::get<0>(made));
+        for (const auto& w : wanted) {
+            const std::string dir = filepath::Join(at, encode(w.artifact)).str();
+            auto got = client ? client->GetSessionArtifact(cache::SessionKey{shared_->Build(), instance, w.artifact}, stopCtx_.first)
+                              : cache::Client::Result<std::vector<cache::FileEntry>>(cache::CallError{gopp::grpc::codes::Unavailable, "no shared cache"});
+            std::optional<std::string> problem;
+            if (auto* e = std::get_if<cache::CallError>(&got)) {
+                problem = e->String();
+            } else {
+                // Only this job's part: other jobs add theirs to the same
+                // artifact.
+                std::vector<cache::FileEntry> mine;
+                for (const auto& f : std::get<std::vector<cache::FileEntry>>(got)) {
+                    for (const auto& p : w.paths) {
+                        if (f.path == p || (p.ends_with("/") && f.path.starts_with(p))) {
+                            mine.push_back(f);
+                            break;
+                        }
+                    }
+                }
+                if (auto e = client->DownloadFiles(mine, dir, stopCtx_.first)) problem = e.String();
+            }
+            if (problem) {
+                emit(0, std::format("warning: {}: its part of the session artifact {} can't be downloaded from the shared cache {}: {}\n", name, w.artifact,
+                                    shared_->Url(), *problem));
+                continue;
+            }
+            std::vector<SessionPart> placing;
+            for (const auto& p : parts) {
+                if (p.artifact == w.artifact) placing.push_back(p);
+            }
+            if (!placing.empty()) placeSession(placing, name, &dir, nullptr);
         }
     }
 

@@ -1246,6 +1246,51 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
     };
     OutputBatcher batcher(sendOutput);
     req.output = [&](std::string_view text, bool to_stderr) { batcher.Write(text, to_stderr); };
+    // The parts of session artifacts it produces (ENGINE-016 rule 5),
+    // uploaded from its ${out} once its commands have ended, whether they
+    // succeeded or failed, before its result is reported; a job that ran no
+    // command of its own uploads them from its artifact below. A failed
+    // upload is a warning, and changes no result.
+    bool sessionUploaded = false;
+    auto uploadSession = [&](const std::string& from) {
+        sessionUploaded = true;
+        auto listed = files::ListDirectory(from, true, false);
+        for (const auto& part : d.session_artifacts) {
+            std::vector<cache::FileEntry> entries;
+            std::optional<std::string> problem;
+            if (auto* e = std::get_if<std::string>(&listed)) problem = *e;
+            for (const auto& item : problem ? std::vector<files::Item>{} : std::get<std::vector<files::Item>>(listed)) {
+                bool wanted = false;
+                for (const auto& p : part.paths) wanted = wanted || item.path == p || (p.ends_with("/") && item.path.starts_with(p));
+                if (!wanted) continue;
+                cache::FileEntry f;
+                f.path = item.path;
+                if (item.kind == files::Item::Kind::link) {
+                    f.link_target = item.target;
+                } else if (item.kind == files::Item::Kind::dir) {
+                    f.directory = true;
+                } else {
+                    auto [info, serr] = os::Stat(item.from);
+                    auto hash = ident::HashFile(item.from);
+                    if (serr || !hash) {
+                        problem = std::format("can't read {}", item.path);
+                        break;
+                    }
+                    f.size = static_cast<std::uint64_t>(info->Size());
+                    f.hash = *hash;
+                    f.executable = item.executable;
+                }
+                entries.push_back(std::move(f));
+            }
+            if (!problem) {
+                if (auto e = cache_->UploadSessionArtifact(*build, cache::SessionKey{*build, d.task_instance, part.artifact}, d.name, from, entries)) {
+                    problem = e.String();
+                }
+            }
+            if (problem) say(std::format("warning: {}: the session artifact {} can't be uploaded to the shared cache {}: {}", d.name, part.artifact, o_.cache, *problem));
+        }
+    };
+    if (!d.session_artifacts.empty()) req.session_out = [&](const std::string& out) { uploadSession(out); };
     engine::RunResult res = exec.Run(req);
     const auto ended = std::chrono::steady_clock::now();
     // Nothing is sent after a cancel (CACHE-INV-002); otherwise what was
@@ -1312,6 +1357,7 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
     }
     std::string outDir = filepath::Join(jobDir, "publish").str();
     if (auto e = local_->Extract(hex, outDir)) return returned(std::format("the artifact of {} can't be read: {}", d.name, *e));
+    if (!d.session_artifacts.empty() && !sessionUploaded) uploadSession(outDir);  // ENGINE-016 rule 5
     if (auto e = cache_->UploadArtifact(*build, res.fingerprint, outDir, artifact.files, artifact.output)) {
         return returned(std::format("the upload of the artifact of {} to the shared cache {} failed: {}", d.name, o_.cache, e.String()));
     }

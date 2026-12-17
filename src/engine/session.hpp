@@ -172,6 +172,10 @@ struct SessionOptions {
     // can see that, before its instantiate job returns, with the
     // instance's name; for tests, which delay it.
     std::function<void(const std::string&)> after_instance_failed;
+    // Called before the client downloads what a remote job uploaded of
+    // session artifacts (ENGINE-016 rule 5), with the job's name; for
+    // tests, which restart the shared cache then (rule 6).
+    std::function<void(const std::string&)> before_session_download;
     // Where ENGINE-006's lines and job output go; nowhere if empty. Called
     // from the build's fibers, one call at a time.
     std::function<void(const std::string&)> print;

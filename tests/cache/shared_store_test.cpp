@@ -1341,3 +1341,16 @@ TEST_F(SharedStoreENGINE016, ReleasingAllHoldsOfABuildDropsOnlyItsSessionArtifac
     EXPECT_EQ(code(s->PutSessionArtifact(key(2), {entry("a.xml", "<a/>")})), ErrorCode::invalid_argument);
     EXPECT_EQ(code(s->PutSessionArtifact(key(2), {entry("b.xml", "<b/>")})), ErrorCode::failed_precondition);
 }
+
+// Session artifacts are kept in memory only: a restart of the shared cache
+// drops every build's (ENGINE-016 rule 6).
+TEST_F(SharedStoreENGINE016, Rule6_ARestartDropsEveryBuildsSessionArtifacts) {
+    {
+        auto s = open();
+        ASSERT_FALSE(s->PutObjects(build(1), {file("<a/>")}));
+        ASSERT_FALSE(s->PutSessionArtifact(key(1), {entry("a.xml", "<a/>")}));
+        ASSERT_EQ(paths(*s, key(1)).size(), 1u);
+    }
+    auto again = open();
+    EXPECT_EQ(code(again->GetSessionArtifact(key(1))), ErrorCode::not_found);
+}

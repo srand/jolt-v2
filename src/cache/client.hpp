@@ -151,10 +151,26 @@ public:
     // Each of its calls ends at once when ctx is done.
     Result<Downloaded> DownloadArtifact(const Digest& fingerprint, const std::string& dir, gopp::ptr<gopp::context::Context> ctx = nullptr);
 
+    // Uploads the part of a session artifact a job produced (ENGINE-016
+    // rule 5): puts the files in dir (each at its path) that the store
+    // lacks, then adds them with PutSessionArtifact; with none, adds an
+    // empty part. Retried once as UploadArtifact is.
+    CallError UploadSessionArtifact(const BuildId& build, const SessionKey& key, const std::string& job, const std::string& dir,
+                                    const std::vector<FileEntry>& files);
+    // Downloads files, entries of a session artifact (GetSessionArtifact),
+    // into dir as DownloadArtifact does (ENGINE-016 rule 5).
+    CallError DownloadFiles(const std::vector<FileEntry>& files, const std::string& dir, gopp::ptr<gopp::context::Context> ctx = nullptr);
+
     struct Impl;
 
 private:
     Client() = default;
+    // Puts the objects of files in dir, and output, that the store lacks
+    // (UploadArtifact).
+    CallError pushObjects(const BuildId& build, const std::string& dir, const std::vector<FileEntry>& files, const std::string& output);
+    // Writes the files of manifest into dir, and reads its output
+    // (DownloadArtifact).
+    Result<Downloaded> downloadInto(Downloaded d, const std::string& dir, gopp::ptr<gopp::context::Context> ctx);
     std::string url_;
     std::unique_ptr<Impl> impl_;
 };
