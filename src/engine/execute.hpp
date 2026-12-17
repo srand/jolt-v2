@@ -126,13 +126,16 @@ struct RunRequest {
     // Called, after started, when the sandboxed commands of a job that
     // executes them are about to run, and command_ended when they have all
     // ended, before its line is printed (ENGINE-006 rule 30). Not called
-    // for the work Jolt performs itself.
+    // for the work Jolt performs itself, nor for the setup before the
+    // commands.
     std::function<void()> command_started;
     std::function<void()> command_ended;
     // Called with what its command writes, as it writes it, secrets masked
     // and an msvc compile's /showIncludes lines dropped, each text on its
-    // stream, while it runs: from the thread running the command, one call
-    // at a time, in order (ENGINE-006 rule 29). The workspace path /jolt/ws
+    // stream, while it runs: on the executor's thread that runs the command (and
+    // at its end, when the filter's last text is emitted), one call at a
+    // time, in order (ENGINE-006 rule 29). It must be quick, must not block
+    // and must not call into the executor. The workspace path /jolt/ws
     // isn't replaced, and text the executor adds after the command (a failed
     // configure's config.log) isn't passed. Not called for a lookup or a hit.
     std::function<void(std::string_view text, bool stderr)> output;
@@ -221,16 +224,16 @@ struct RunRequest {
     bool root_toolchain_given = false;
 };
 
-// Whether jobs of the kind get the system libraries described by a
-// pkg-config module (PKGCONFIG-002): compiles and scans their cflags, links
-// their libs, and the jobs of rule.cmake and rule.meson both, which their
-// import jobs pass to the jobs they create.
 // Whether a job of kind executes commands, in a sandbox on the client's
 // machine or a worker, as opposed to the work Jolt performs itself (a
 // download, a tree, an archive, a report...): only such jobs get running
 // lines (ENGINE-006 rule 30).
 bool ExecutesCommands(const std::string& kind);
 
+// Whether jobs of the kind get the system libraries described by a
+// pkg-config module (PKGCONFIG-002): compiles and scans their cflags, links
+// their libs, and the jobs of rule.cmake and rule.meson both, which their
+// import jobs pass to the jobs they create.
 bool UsesSyslibModules(const std::string& kind);
 
 // Whether jobs of the kind run the project's commands of rule.cmake or

@@ -1224,18 +1224,20 @@ private:
     // workspace root (ENGINE-006 rules 17 and 29). Kept only when the
     // status shows the window. Quick: the executor calls it while its
     // command runs.
-    void jobWrote(const std::string& name, std::string_view data, const std::string& workspaceDir = {}) {
+    // root is what /jolt/ws is there: the workspace root, or for a job of an
+    // included workspace (DSL-022) its directory below it.
+    void jobWrote(const std::string& name, std::string_view data, const std::string& workspaceDir = {}, const std::string& root = {}) {
         silent_.Wrote(name, std::chrono::steady_clock::now());  // whatever the window shows
         if (!opts_.window || opts_.mute) return;
-        window_.Write(name, inWorkspaceRoot(std::string(data), workspaceDir));
+        window_.Write(name, inWorkspaceRoot(std::string(data), workspaceDir, root.empty() ? root_ : root));
     }
     // data with the workspace directory of the machine that ran a job and
     // the fixed workspace path replaced by the workspace root (ENGINE-006
     // rule 17).
-    std::string inWorkspaceRoot(std::string data, const std::string& workspaceDir) const {
+    std::string inWorkspaceRoot(std::string data, const std::string& workspaceDir, const std::string& root) const {
         for (const std::string& from : {workspaceDir, std::string("/jolt/ws")}) {
             if (from.empty()) continue;
-            for (std::size_t at = 0; (at = data.find(from, at)) != std::string::npos; at += root_.size()) data.replace(at, from.size(), root_);
+            for (std::size_t at = 0; (at = data.find(from, at)) != std::string::npos; at += root.size()) data.replace(at, from.size(), root);
         }
         return data;
     }
@@ -2590,7 +2592,7 @@ private:
         }
         // Each part on its stream (ENGINE-006 rules 7, 16 and 28).
         std::vector<sandbox::OutputPart> parts = res.output;
-        for (auto& p : parts) p.data = inWorkspaceRoot(std::move(p.data), res.workspace_dir);
+        for (auto& p : parts) p.data = inWorkspaceRoot(std::move(p.data), res.workspace_dir, root_);
         const std::string output = sandbox::JoinOutput(parts);
         // What it writes from now on isn't in the window (ENGINE-006 rule
         // 29): its line comes.
@@ -5388,7 +5390,8 @@ private:
                 req.command_ended = [this, name = req.name] { silent_.Ended(name); };
                 // What its command writes, in the output window while it
                 // runs (ENGINE-006 rule 29).
-                req.output = [this, name = req.name](std::string_view data, bool) { jobWrote(name, data); };
+                const std::string jobRoot = req.workspace.empty() ? root_ : root_ + "/" + req.workspace;
+                req.output = [this, name = req.name, jobRoot](std::string_view data, bool) { jobWrote(name, data, {}, jobRoot); };
                 // Once its command starts, or the work Jolt performs itself
                 // for it, it may finish when the build stops; until then
                 // the stop cancels it at once (ENGINE-003 rule 14).

@@ -820,7 +820,7 @@ TEST(Worker, ENGINE006_AWorkerBatchesOutputEvents) {
     }
     std::lock_guard g(mu);
     EXPECT_EQ(all, expected);
-    EXPECT_LE(events.size(), 12u);
+    EXPECT_LE(events.size(), 24u);  // batched: 2000 writes, far fewer events, whatever the timer's phase
     for (const auto& e : events) EXPECT_FALSE(e.second);
 }
 

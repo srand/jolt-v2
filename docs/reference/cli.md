@@ -121,7 +121,7 @@ What it prints:
   and is gone when the build ends. A job's complete output is still
   printed in one piece with its line when it finishes (`--mute`
   hides that of a succeeded job and the window).
-  When stdout isn't a terminal, a job that has written nothing for a
+  When stdout isn't a terminal, a job that executes commands and has written nothing for a
   while is reported with `running <job> (<time>)` on stdout, such as
   `running lib cxx.link liblib.a (1 min 2 s)`, again after each further interval
   of silence; the interval is `running_interval` in

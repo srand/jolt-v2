@@ -2881,7 +2881,19 @@ RunResult Executor::runPatch(const RunRequest& req, const std::string& root) {
     std::string output;
     for (const auto& n : notes) output += n + "\n";
     if (auto e = cache_.Store(fp, slash(stage, "out"), files, output)) return failed(*e);
-    print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), output));
+    {
+        // Its line and its notes; --mute leaves out the notes of a job that
+        // succeeded (ENGINE-006 rule 31).
+        const std::string took = seconds(std::chrono::steady_clock::now() - start);
+        if (!job_lines_) {
+            print_(report("succeeded", req.name, took, output));
+        } else {
+            const std::string line = report("succeeded", req.name, took, "");
+            std::vector<sandbox::OutputPart> parts;
+            if (!output.empty()) parts.push_back({output, false});
+            job_lines_(line, line, parts, true);
+        }
+    }
     return res;
 }
 
@@ -3892,7 +3904,6 @@ RunResult Executor::runOciRun(const RunRequest& req, const std::string& root) {
     // Held while the job runs, and removed when it ends (CACHE-001).
     const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
     if (req.started) req.started();
-    if (req.command_started) req.command_started();
     auto start = std::chrono::steady_clock::now();
     // Its line, and then its output, each part on its stream (ENGINE-006
     // rules 7 and 28).
@@ -4046,6 +4057,8 @@ RunResult Executor::runOciRun(const RunRequest& req, const std::string& root) {
         if (req.output) req.output(text, to_stderr);
     });
     spec.on_output = [&](std::string_view data, bool to_stderr) { filter.Write(data, to_stderr); };
+    // Only the command counts as running, not the setup before it (ENGINE-006 rule 30).
+    if (req.command_started) req.command_started();
     sandbox::Result r = sandbox::Run(spec);
     filter.Close();
     if (req.command_ended) req.command_ended();
