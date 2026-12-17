@@ -2491,6 +2491,25 @@ requirements:
       # cxx.scan's compiles (rules 2, 6 to 10, S05 to S09).
       - kind: acceptance
         ref: tests/acceptance/cxx_modules_test.cpp#CreatedJobRequestTest.ENGINE010
+  - id: ENGINE-014
+    implementation:
+      - src/engine/session.cpp
+      - src/cli/main.cpp
+      - docs/reference/cli.md
+    evidence:
+      # S01-S05, S07, S08 on rule.cxx.library's compiles.
+      - kind: acceptance
+        ref: tests/acceptance/cxx_rules_test.cpp#OutputPatternTest.ENGINE014
+      # S06 and rules 3 and 5 with cxx.scan's created compiles.
+      - kind: acceptance
+        ref: tests/acceptance/cxx_modules_test.cpp#CreatedJobRequestTest.ENGINE014
+      - kind: unit
+        ref: tests/engine/request_test.cpp#RequestTest.ENGINE014
+      - kind: unit
+        ref: tests/engine/request_test.cpp#ENGINE014Pattern
+      # Rule 8: jolt build --help says to quote a pattern.
+      - kind: unit
+        ref: tests/cli/main_test.cpp#CLI.ENGINE014_BuildHelpSaysToQuoteAPattern
   - id: ENGINE-012
     implementation:
       - src/cli/clean.cpp

@@ -1014,6 +1014,115 @@ TEST_F(CxxRulesTest, ENGINE010_S04_AnOutputNoJobDeclaresIsAnError) {
     EXPECT_EQ(WithoutClientWork(printed).find("succeeded"), std::string::npos) << printed;
 }
 
+// ---- A request whose output is a glob pattern (ENGINE-014)
+
+namespace {
+
+const std::string jl = "jolt.lib@linux-amd64-gcc";
+
+}  // namespace
+
+// The Background: jolt.lib's compiles declare src/dsl/parse.cpp.o,
+// src/dsl/eval.cpp.o, src/dsl/sub/lex.cpp.o and src/cli/main.cpp.o.
+class OutputPatternTest : public CxxRulesTest {
+protected:
+    void SetUp() override {
+        CxxRulesTest::SetUp();
+        write("jl/jolt.build", R"(task jolt.lib {
+  use rule.cxx.library
+  cxx.sources = ["src/dsl/parse.cpp", "src/dsl/eval.cpp", "src/dsl/sub/lex.cpp", "src/cli/main.cpp"]
+}
+)");
+        write("jl/src/dsl/parse.cpp", "int parse() { return 1; }\n");
+        write("jl/src/dsl/eval.cpp", "int eval() { return 2; }\n");
+        write("jl/src/dsl/sub/lex.cpp", "int lex() { return 3; }\n");
+        write("jl/src/cli/main.cpp", "int cli() { return 4; }\n");
+    }
+    // The outputs of the compiles that were executed, sorted, each as many
+    // times as it ran.
+    static std::vector<std::string> compiled(const SessionResult& r) {
+        std::vector<std::string> out;
+        const std::string kind = jl + " cxx.compile ";
+        for (const auto& j : r.jobs) {
+            if (j.kind == "job" && j.state == State::succeeded && j.name.starts_with(kind)) out.push_back(j.name.substr(kind.size()));
+        }
+        std::sort(out.begin(), out.end());
+        return out;
+    }
+    static std::size_t executed(const SessionResult& r, const std::string& kind) {
+        std::size_t n = 0;
+        for (const auto& j : r.jobs) n += j.kind == "job" && j.name.find(" " + kind) != std::string::npos ? 1 : 0;
+        return n;
+    }
+    using V = std::vector<std::string>;
+};
+
+TEST_F(OutputPatternTest, ENGINE014_S01_StarNamesTheJobsOfOneDirectory) {
+    auto r = run({"jolt.lib@linux-amd64-gcc:src/dsl/*"}, true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(compiled(r), (V{"src/dsl/eval.cpp.o", "src/dsl/parse.cpp.o"})) << printed;
+    EXPECT_EQ(executed(r, "cxx.archive"), 0u) << printed;
+    EXPECT_NE(printed.find("succeeded " + jl + " cxx.compile src/dsl/parse.cpp.o"), std::string::npos) << printed;
+    EXPECT_NE(printed.find("succeeded " + jl + " cxx.compile src/dsl/eval.cpp.o"), std::string::npos) << printed;
+    // Nothing is placed in .jolt/out (rule 6).
+    EXPECT_FALSE(Exists(Join(ws, ".jolt/out/linux-amd64-gcc/jolt.lib")));
+}
+
+TEST_F(OutputPatternTest, ENGINE014_S02_StarDoesntMatchSlash) {
+    auto r = run({"jolt.lib:src/*/*.o"}, true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(compiled(r), (V{"src/cli/main.cpp.o", "src/dsl/eval.cpp.o", "src/dsl/parse.cpp.o"})) << printed;
+}
+
+TEST_F(OutputPatternTest, ENGINE014_S03_QuestionMarkMatchesOneCharacter) {
+    auto r = run({"jolt.lib:src/dsl/????.cpp.o"}, true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(compiled(r), (V{"src/dsl/eval.cpp.o"})) << printed;
+    EXPECT_EQ(executed(r, "cxx."), 1u) << printed;
+}
+
+TEST_F(OutputPatternTest, ENGINE014_S04_APatternThatMatchesNothingIsAnError) {
+    auto r = run({"jolt.lib:src/net/*"}, true);
+    EXPECT_EQ(r.exit_code, 1) << printed;
+    EXPECT_NE(errors(r).find("\"src/net/*\""), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("\"" + jl + "\""), std::string::npos) << errors(r);
+    EXPECT_EQ(WithoutClientWork(printed).find("succeeded"), std::string::npos) << printed;
+    EXPECT_TRUE(compiled(r).empty()) << printed;
+}
+
+TEST_F(OutputPatternTest, ENGINE014_S05_CachedJobsSaySoEachOfThem) {
+    ASSERT_EQ(run({"jolt.lib:src/dsl/*"}, true).exit_code, 0) << printed;
+    auto r = run({"jolt.lib:src/dsl/*"}, true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(executed(r, "cxx."), 0u) << printed;
+    EXPECT_NE(printed.find("found in the cache: " + jl + " cxx.compile src/dsl/parse.cpp.o"), std::string::npos) << printed;
+    EXPECT_NE(printed.find("found in the cache: " + jl + " cxx.compile src/dsl/eval.cpp.o"), std::string::npos) << printed;
+    EXPECT_EQ(printed.find("lex.cpp.o"), std::string::npos) << printed;
+}
+
+TEST_F(OutputPatternTest, ENGINE014_S07_APatternAndAPlainOutputInOneBuild) {
+    auto r = run({"jolt.lib:src/dsl/*", "jolt.lib:src/cli/main.cpp.o"}, true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(compiled(r), (V{"src/cli/main.cpp.o", "src/dsl/eval.cpp.o", "src/dsl/parse.cpp.o"})) << printed;
+    EXPECT_EQ(executed(r, "cxx.archive"), 0u) << printed;
+    // Overlapping patterns name each job once too (rule 7).
+    auto o = run({"jolt.lib:src/dsl/*", "jolt.lib:src/*/*.o", "jolt.lib:src/dsl/eval.cpp.o"}, true);
+    ASSERT_EQ(o.exit_code, 0) << errors(o) << printed;
+    EXPECT_EQ(executed(o, "cxx."), 0u) << printed;
+    for (const std::string out : {"src/dsl/parse.cpp.o", "src/dsl/eval.cpp.o", "src/cli/main.cpp.o"}) {
+        const std::string line = "found in the cache: " + jl + " cxx.compile " + out;
+        const auto at = printed.find(line);
+        EXPECT_NE(at, std::string::npos) << printed;
+        EXPECT_EQ(printed.find(line, at + 1), std::string::npos) << line << "\n" << printed;
+    }
+}
+
+TEST_F(OutputPatternTest, ENGINE014_S08_DoubleStarNamesTheJobsOfADirectoryAndItsSubdirectories) {
+    auto r = run({"jolt.lib:src/dsl/**/*.o"}, true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(compiled(r), (V{"src/dsl/eval.cpp.o", "src/dsl/parse.cpp.o", "src/dsl/sub/lex.cpp.o"})) << printed;
+}
+
 // ---- flags of every language, candidates and link groups (CXX-002 rules 5
 // and 13, CXX-003 rule 3, CXX-004 rule 14)
 

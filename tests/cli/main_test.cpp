@@ -167,6 +167,16 @@ TEST(CLI, ENGINE007_ForceAndItsShortFormTakeNoValue) {
     EXPECT_EQ(r.err.find("no jolt.workspace"), std::string::npos) << r.err;
 }
 
+// A request with a pattern is quoted where the shell would expand it
+// (ENGINE-014 rule 8).
+TEST(CLI, ENGINE014_BuildHelpSaysToQuoteAPattern) {
+    auto r = run({"build", "--help"});
+    EXPECT_NE(r.out.find("pattern"), std::string::npos) << r.out;
+    EXPECT_NE(r.out.find("zsh"), std::string::npos) << r.out;
+    EXPECT_NE(r.out.find("failglob"), std::string::npos) << r.out;
+    EXPECT_NE(r.out.find("\"jolt.lib:src/dsl/*\""), std::string::npos) << r.out;
+}
+
 TEST(CLI, BuildHelpShowsForceAndSalt) {
     auto r = run({"build", "--help"});
     EXPECT_NE(r.out.find("-f, --force"), std::string::npos) << r.out;

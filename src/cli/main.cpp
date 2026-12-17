@@ -265,7 +265,10 @@ int Main(std::vector<std::string> args, const std::string& wd, io::Writer& out, 
         .Short = "Build tasks: jolt build lib:debug=true@linux-amd64-gcc",
         .Long = "Builds the requested tasks, or the task named default, and the tasks they require. A request is "
                 "<task>[:<param>=<value>[,<param>=<value>...]][@<config>][:<output>]. A value that holds ',', ':' or "
-                "'@' is quoted inside the request: jolt build \"unittests:filter='A*:B*'\".",
+                "'@' is quoted inside the request: jolt build \"unittests:filter='A*:B*'\". An <output> with '*' or '?' is a "
+                "pattern that names every job with an output that matches ('*' and '?' within a directory, a part '**' any "
+                "number of directories): quote the request where the shell would expand it (zsh by default, bash with "
+                "failglob): jolt build \"jolt.lib:src/dsl/*\".",
         .Args = cmd::ArbitraryArgs,
         .RunE = [&](cmd::Command& c, std::span<const string> a) -> error {
             runBuild(a, c.Flags()->Changed("salt"), c.Flags()->Changed("jobs"), c.Flags()->Changed("jobserver"));

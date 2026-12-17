@@ -6741,24 +6741,48 @@ private:
         return std::nullopt;
     }
 
+    // Whether a job has a request's output, or an output that matches it
+    // when it is a pattern (ENGINE-010, ENGINE-014 rules 1 and 2).
+    static bool hasOutput(const dsl::DeclaredJob& j, const std::string& output) {
+        if (!IsOutputPattern(output)) return std::find(j.outputs.begin(), j.outputs.end(), output) != j.outputs.end();
+        return std::any_of(j.outputs.begin(), j.outputs.end(), [&](const std::string& o) { return MatchesOutputPattern(output, o); });
+    }
+
+    // The error of a request's output that no job has, naming it and the
+    // task instance (ENGINE-010 rule 2, ENGINE-014 rule 5).
+    static std::string noJob(const std::string& instance, const std::string& output, bool created) {
+        if (IsOutputPattern(output)) {
+            return std::format("no output of a job of the task instance \"{}\" matches the pattern \"{}\"{}", instance, output,
+                               created ? ", nor one of a job its jobs created" : "");
+        }
+        if (created) return std::format("no job of the task instance \"{}\" declares the output \"{}\", and no job its jobs created has it", instance, output);
+        return std::format("no job of the task instance \"{}\" declares the output \"{}\"", instance, output);
+    }
+
     // Needs the job of an evaluated task instance that has output
     // (ENGINE-010): a job it declares, which wins (rule 7), or else a job
-    // that one of its creating jobs creates when it runs (rule 6). Called
-    // with mu_ held.
+    // that one of its creating jobs creates when it runs (rule 6). A
+    // pattern needs every job with an output that matches, those its
+    // creating jobs create too, and so all of its creating jobs, whether or
+    // not a declared job matches (ENGINE-014 rule 3). Called with mu_ held.
     JobError wantJob(const std::string& instance, const std::string& output) {
         const auto& inst = instances_.at(instance);
+        const bool pattern = IsOutputPattern(output);
+        bool found = false;
         for (const auto& j : inst.info.jobs) {
-            if (std::find(j.outputs.begin(), j.outputs.end(), output) == j.outputs.end()) continue;
+            if (!hasOutput(j, output)) continue;
+            found = true;
             if (!declared_.contains(j.id)) return std::nullopt;  // jobs aren't run (tests of evaluation)
             announced_.insert(j.id);
             need(j.id);
-            return std::nullopt;
+            if (!pattern) return std::nullopt;
         }
         // Without a creating job, no job can have it: an error before any
-        // job runs (rule 2).
+        // job runs (rule 2, ENGINE-014 rule 5).
         const auto creating = std::find_if(inst.info.jobs.begin(), inst.info.jobs.end(), [](const dsl::DeclaredJob& j) { return cxx::CreatesJobs(j.kind); });
         if (creating == inst.info.jobs.end()) {
-            return std::format("no job of the task instance \"{}\" declares the output \"{}\"", instance, output);
+            if (found) return std::nullopt;
+            return noJob(instance, output, false);
         }
         // Jobs aren't run (tests of evaluation, jolt inspect, jolt list):
         // what its creating jobs create isn't known.
@@ -6770,9 +6794,10 @@ private:
     // The job that needs every creating job of a task instance that hasn't
     // created its jobs yet, and, once they all have, those they created
     // that create jobs too, at any depth; then the created job that has
-    // output, or fails the build if none has (ENGINE-010 rules 6 and 8). A
-    // creating job that fails fails the build before it (rule 9). Called
-    // with mu_ held.
+    // output, or every job with an output that matches a pattern
+    // (ENGINE-014 rule 3), or fails the build if none has (ENGINE-010 rules
+    // 6 and 8, ENGINE-014 rule 5). A creating job that fails fails the
+    // build before it (rule 9). Called with mu_ held.
     JobId wantCreated(const std::string& instance, const std::string& output) {
         std::vector<JobId> deps;
         std::set<std::string> pending;
@@ -6803,13 +6828,16 @@ private:
                 ctx.HandOver(wantCreated(instance, output));
                 return std::nullopt;
             }
+            bool found = false;
             for (const auto& j : instances_.at(instance).info.jobs) {
-                if (std::find(j.outputs.begin(), j.outputs.end(), output) == j.outputs.end()) continue;
+                if (!hasOutput(j, output)) continue;
+                found = true;
                 announced_.insert(j.id);
                 need(j.id);
-                return std::nullopt;
+                if (!IsOutputPattern(output)) return std::nullopt;
             }
-            return std::format("no job of the task instance \"{}\" declares the output \"{}\", and no job its jobs created has it", instance, output);
+            if (found) return std::nullopt;
+            return noJob(instance, output, true);
         }});
     }
 
@@ -6897,6 +6925,55 @@ std::variant<Request, std::string> ParseRequest(const std::string& s) {
         if (r.output->empty()) return fail("a job's output is missing after \":\"");
     }
     return r;
+}
+
+bool IsOutputPattern(std::string_view output) { return output.find_first_of("*?") != std::string_view::npos; }
+
+namespace {
+
+// One path part against one part of a pattern: '*' and '?' within it,
+// every other character itself (ENGINE-014 rule 2).
+bool matchPart(std::string_view pat, std::string_view part) {
+    if (pat.empty()) return part.empty();
+    if (pat[0] == '*') {
+        for (std::size_t k = 0; k <= part.size(); ++k) {
+            if (matchPart(pat.substr(1), part.substr(k))) return true;
+        }
+        return false;
+    }
+    if (part.empty()) return false;
+    if (pat[0] != '?' && pat[0] != part[0]) return false;
+    return matchPart(pat.substr(1), part.substr(1));
+}
+
+std::vector<std::string_view> splitSlash(std::string_view s) {
+    std::vector<std::string_view> out;
+    for (std::size_t b = 0;;) {
+        const std::size_t e = s.find('/', b);
+        out.push_back(s.substr(b, e == std::string_view::npos ? std::string_view::npos : e - b));
+        if (e == std::string_view::npos) return out;
+        b = e + 1;
+    }
+}
+
+bool matchParts(const std::vector<std::string_view>& pat, std::size_t p, const std::vector<std::string_view>& path, std::size_t k) {
+    if (p == pat.size()) return k == path.size();
+    if (pat[p] == "**") {
+        // As the last part, any file below, as in the recipes' glob
+        // (DSL-003); otherwise any number of directories, none included.
+        if (p + 1 == pat.size()) return k < path.size();
+        for (std::size_t j = k; j < path.size(); ++j) {
+            if (matchParts(pat, p + 1, path, j)) return true;
+        }
+        return false;
+    }
+    return k < path.size() && matchPart(pat[p], path[k]) && matchParts(pat, p + 1, path, k + 1);
+}
+
+}  // namespace
+
+bool MatchesOutputPattern(std::string_view pattern, std::string_view output) {
+    return matchParts(splitSlash(pattern), 0, splitSlash(output), 0);
 }
 
 std::string StatusText(const BuildStatus& s, std::size_t width) {

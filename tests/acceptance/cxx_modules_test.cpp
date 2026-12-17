@@ -804,6 +804,80 @@ TEST_F(CreatedJobRequestTest, ENGINE010_S09_ACachedCreatedJobSaysSo) {
     EXPECT_FALSE(Exists(Join(ws, ".jolt/out/linux-amd64-gcc/mods")));
 }
 
+// A pattern names the jobs that the creating jobs create too, once they all
+// have run (ENGINE-014 rules 3 and 5).
+TEST_F(CreatedJobRequestTest, ENGINE014_S06_CreatedJobsAreMatchedAfterTheCreatingJobsRan) {
+    write("mods/jolt.build", "task mods {\n  use rule.cxx.library\n  cxx.modules = true\n  cxx.sources = [\"src/a.cppm\", \"src/b.cppm\"]\n}\n");
+    auto r = run({"mods:src/*.o"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    auto scans = ranJobs(r, "cxx.scan");
+    ASSERT_EQ(scans.size(), 2u) << printed;
+    const JobInfo* a = ran(r, mods + " cxx.compile src/a.cppm.o");
+    const JobInfo* b = ran(r, mods + " cxx.compile src/b.cppm.o");
+    ASSERT_TRUE(a && b) << printed;
+    for (const auto* s : scans) {
+        EXPECT_LT(s->finished, a->started) << s->name;
+        EXPECT_LT(s->finished, b->started) << s->name;
+    }
+    EXPECT_EQ(ranJobs(r, "cxx.compile").size(), 2u) << printed;
+    EXPECT_TRUE(ranJobs(r, "cxx.archive").empty()) << printed;
+    EXPECT_FALSE(Exists(Join(ws, ".jolt/out/linux-amd64-gcc/mods")));
+    // Each hits the cache, each says so (rule 6).
+    auto again = run({"mods:src/*.o"});
+    ASSERT_EQ(again.exit_code, 0) << errors(again) << printed;
+    EXPECT_EQ(executed(again), 0u) << printed;
+    EXPECT_NE(printed.find("found in the cache: " + mods + " cxx.compile src/a.cppm.o"), std::string::npos) << printed;
+    EXPECT_NE(printed.find("found in the cache: " + mods + " cxx.compile src/b.cppm.o"), std::string::npos) << printed;
+}
+
+// Unlike an output, a pattern that a declared job matches needs the creating
+// jobs too, so that it names the same jobs whatever the cache holds
+// (ENGINE-014 rule 3).
+TEST_F(CreatedJobRequestTest, ENGINE014_APatternADeclaredJobMatchesStillNeedsEveryCreatingJob) {
+    std::string ws0 = workspaceText;
+    ws0.replace(ws0.find("workspace {\n"), 12, "workspace {\n  rules          = \"rules\"\n");
+    write("jolt.workspace", ws0);
+    write("rules/gen.rules", R"(host sh
+host mkdir
+
+rule gen {
+  use host.sh
+  use host.mkdir
+  job {
+    outputs = ["src/version.o"]
+    run     = ["${host.sh}", "-c", "${host.mkdir} -p ${out}/src && echo v > ${out}/src/version.o"]
+  }
+}
+)");
+    write("mods/jolt.build", R"(task mods {
+  use rule.cxx.library
+  use rule.gen
+  cxx.modules = true
+  cxx.sources = ["src/a.cppm", "src/b.cppm", "src/c.cppm"]
+}
+)");
+    auto r = run({"mods:src/*.o"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(ranJobs(r, "cxx.scan").size(), 3u) << printed;
+    EXPECT_EQ(ranJobs(r, "cxx.compile").size(), 3u) << printed;
+    EXPECT_NE(printed.find("src/version.o"), std::string::npos) << printed;
+    EXPECT_TRUE(ranJobs(r, "cxx.archive").empty()) << printed;
+}
+
+// A pattern that matches neither a declared nor a created job's output fails
+// once the creating jobs have succeeded, naming the pattern and the task
+// instance (ENGINE-014 rule 5).
+TEST_F(CreatedJobRequestTest, ENGINE014_APatternNoCreatedJobMatchesFailsAfterTheCreatingJobs) {
+    auto r = run({"mods:src/net/*"});
+    EXPECT_EQ(r.exit_code, 1) << printed;
+    EXPECT_EQ(ranJobs(r, "cxx.scan").size(), 3u) << printed;
+    EXPECT_TRUE(ranJobs(r, "cxx.compile").empty()) << printed;
+    const std::string e = errors(r);
+    EXPECT_NE(e.find("\"" + mods + "\""), std::string::npos) << e;
+    EXPECT_NE(e.find("\"src/net/*\""), std::string::npos) << e;
+    ASSERT_EQ(r.errors.size(), 1u) << e;
+}
+
 // Shell completion offers the output of a job created from a creating job's
 // artifact in the local cache, as jolt inspect -v shows it and jolt build
 // accepts it (CLI-001 rule 9, ENGINE-010 rule 2): not before the scans have

@@ -144,6 +144,92 @@ TEST_F(RequestTest, ENGINE010_AnEmptyOutputAfterTheColonIsAnError) {
     EXPECT_NE(errors(r).find("a job's output is missing after \":\""), std::string::npos) << errors(r);
 }
 
+// ---- An <output> that is a glob pattern (ENGINE-014)
+
+TEST_F(RequestTest, ENGINE014_S04_APatternThatMatchesNothingIsAnErrorNamingItAndTheInstance) {
+    auto r = run({"lib:src/net/*"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("no output of a job of the task instance \"lib@linux-amd64-gcc\" matches the pattern \"src/net/*\""),
+              std::string::npos)
+        << errors(r);
+}
+
+TEST_F(RequestTest, ENGINE014_APatternThatMatchesSomeOutputIsNoError) {
+    for (const std::string out : {"src/*", "src/?.o", "**/*.d", "src/**", "*/b.?"}) {
+        auto r = run({"lib:" + out});
+        EXPECT_EQ(r.exit_code, 0) << out << ": " << errors(r);
+    }
+    auto q = run({"lib:src/?.c"});
+    EXPECT_EQ(q.exit_code, 1) << errors(q);
+}
+
+// With creating jobs, whether a created job matches is known only once they
+// have run (rules 3 and 5).
+TEST_F(RequestTest, ENGINE014_APatternOfATaskInstanceWithCreatingJobsIsNoErrorBeforeTheyRun) {
+    write("mods/jolt.build", "task mods {\n  use rule.cxx.library\n  cxx.modules = true\n  cxx.sources = [\"a.cppm\"]\n}\n");
+    write("mods/a.cppm", "export module a;\n");
+    auto n = run({"mods:net/*"});
+    EXPECT_EQ(n.exit_code, 0) << errors(n);
+}
+
+TEST(ENGINE014Pattern, AnOutputWithAStarOrAQuestionMarkIsAPattern) {
+    EXPECT_TRUE(IsOutputPattern("src/dsl/*"));
+    EXPECT_TRUE(IsOutputPattern("src/?.o"));
+    EXPECT_TRUE(IsOutputPattern("src/**/x.o"));
+    EXPECT_FALSE(IsOutputPattern("src/dsl/parse.cpp.o"));
+    EXPECT_FALSE(IsOutputPattern("src/[ab].o"));  // '[' is no wildcard (rule 2)
+}
+
+TEST(ENGINE014Pattern, S01_StarMatchesTheOutputsOfOneDirectory) {
+    EXPECT_TRUE(MatchesOutputPattern("src/dsl/*", "src/dsl/parse.cpp.o"));
+    EXPECT_TRUE(MatchesOutputPattern("src/dsl/*", "src/dsl/eval.cpp.o"));
+    EXPECT_FALSE(MatchesOutputPattern("src/dsl/*", "src/dsl/sub/lex.cpp.o"));
+    EXPECT_FALSE(MatchesOutputPattern("src/dsl/*", "src/cli/main.cpp.o"));
+    EXPECT_FALSE(MatchesOutputPattern("src/dsl/*", "src/dsl"));
+}
+
+TEST(ENGINE014Pattern, S02_StarDoesntMatchSlash) {
+    EXPECT_TRUE(MatchesOutputPattern("src/*/*.o", "src/dsl/parse.cpp.o"));
+    EXPECT_TRUE(MatchesOutputPattern("src/*/*.o", "src/cli/main.cpp.o"));
+    EXPECT_FALSE(MatchesOutputPattern("src/*/*.o", "src/dsl/sub/lex.cpp.o"));
+    EXPECT_FALSE(MatchesOutputPattern("src/*.o", "src/dsl/parse.cpp.o"));
+    EXPECT_FALSE(MatchesOutputPattern("*", "a/b"));
+    EXPECT_TRUE(MatchesOutputPattern("*", "a.o"));
+}
+
+TEST(ENGINE014Pattern, S03_QuestionMarkMatchesOneCharacterButSlash) {
+    EXPECT_TRUE(MatchesOutputPattern("src/dsl/????.cpp.o", "src/dsl/eval.cpp.o"));
+    EXPECT_FALSE(MatchesOutputPattern("src/dsl/????.cpp.o", "src/dsl/parse.cpp.o"));
+    EXPECT_FALSE(MatchesOutputPattern("src/dsl/????.cpp.o", "src/dsl/sub/lex.cpp.o"));
+    EXPECT_FALSE(MatchesOutputPattern("src?dsl/eval.cpp.o", "src/dsl/eval.cpp.o"));
+    EXPECT_FALSE(MatchesOutputPattern("a?", "a"));
+}
+
+TEST(ENGINE014Pattern, S08_DoubleStarMatchesAnyNumberOfDirectories) {
+    EXPECT_TRUE(MatchesOutputPattern("src/dsl/**/*.o", "src/dsl/parse.cpp.o"));
+    EXPECT_TRUE(MatchesOutputPattern("src/dsl/**/*.o", "src/dsl/sub/lex.cpp.o"));
+    EXPECT_TRUE(MatchesOutputPattern("src/dsl/**/*.o", "src/dsl/a/b/c.o"));
+    EXPECT_FALSE(MatchesOutputPattern("src/dsl/**/*.o", "src/cli/main.cpp.o"));
+    EXPECT_TRUE(MatchesOutputPattern("**/*.o", "a.o"));
+    EXPECT_TRUE(MatchesOutputPattern("**/*.o", "x/y/a.o"));
+    // As the last part, any output below, as the recipes' glob (DSL-003).
+    EXPECT_TRUE(MatchesOutputPattern("src/**", "src/dsl/sub/lex.cpp.o"));
+    EXPECT_FALSE(MatchesOutputPattern("src/**", "lib/a.o"));
+    // Only a whole part '**' crosses directories: elsewhere it is two '*'.
+    EXPECT_FALSE(MatchesOutputPattern("src/a**.o", "src/a/b.o"));
+    EXPECT_TRUE(MatchesOutputPattern("src/a**.o", "src/abc.o"));
+    EXPECT_FALSE(MatchesOutputPattern("src/**.o", "src/dsl/a.o"));
+    EXPECT_TRUE(MatchesOutputPattern("src/**.o", "src/a.o"));
+}
+
+TEST(ENGINE014Pattern, AnyOtherCharacterMatchesItselfAndTheWholeOutputMatches) {
+    EXPECT_TRUE(MatchesOutputPattern("src/[ab]*.o", "src/[ab]x.o"));
+    EXPECT_FALSE(MatchesOutputPattern("src/[ab]*.o", "src/a.o"));
+    EXPECT_FALSE(MatchesOutputPattern("src/*.o", "src/a.o.d"));
+    EXPECT_FALSE(MatchesOutputPattern("dsl/*", "src/dsl/a.o"));
+    EXPECT_TRUE(MatchesOutputPattern("src\\*.o", "src\\a.o"));  // '\\' is no separator nor escape
+}
+
 // ---- The syntax itself (DSL-004 rule 8), without a workspace.
 
 namespace {

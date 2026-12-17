@@ -20,6 +20,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -263,8 +264,19 @@ struct Request {
     std::string task;
     std::vector<dsl::Binding> bindings;  // as text, the quotes of a quoted value removed
     std::optional<std::string> config;
-    std::optional<std::string> output;  // one job of the task instance, by its output (ENGINE-010)
+    std::optional<std::string> output;  // one job of the task instance, by its output (ENGINE-010), or a pattern (ENGINE-014)
 };
+
+// Whether a request's <output> is a glob pattern: it holds '*' or '?'
+// (ENGINE-014 rule 1).
+bool IsOutputPattern(std::string_view output);
+
+// Whether a job's output, relative to its task instance's output directory
+// with '/' (DSL-002 rule 10), matches a request's pattern as a whole:
+// '*' is any number of characters but '/', '?' one character but '/', a
+// path part '**' any number of directories (as the last part, any file
+// below), and every other character itself (ENGINE-014 rule 2).
+bool MatchesOutputPattern(std::string_view pattern, std::string_view output);
 
 // Parses a build request, or says what is wrong with it, naming it. A value
 // in single or double quotes holds "," ":" and "@"; an unquoted one ends at

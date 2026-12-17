@@ -27,7 +27,7 @@ with 0.
 | `<task>` | The task's full name. | `jolt.lib` |
 | `:<param>=<value>,...` | Binds task parameters, separated by commas after one `:`. A value ends at `,`, `@` or `:` unless it is quoted with `'` or `"` inside the request; one `:` per parameter is an error. | `lib:debug=true,backend=epoll`, `"unittests:filter='A*:B*'"` |
 | `@<config>` | The configuration; defaults to `default_config`. | `lib@linux-arm64-gcc` |
-| `:<output>` | (`jolt build` only) Only the job that has this output: one the task declares, or one its creating jobs create. A part after `:` without `=` is an output. | `jolt.lib@linux-amd64-gcc:src/cli/main.cpp.o` |
+| `:<output>` | (`jolt build` only) Only the job that has this output: one the task declares, or one its creating jobs create. A part after `:` without `=` is an output. An output with `*` or `?` is a pattern that names every job with an output that matches. | `jolt.lib@linux-amd64-gcc:src/cli/main.cpp.o`, `"jolt.lib:src/dsl/**/*.o"` |
 
 Example: `examples/requests` in the Jolt repository shows each part of a request, and `jolt inspect`.
 
@@ -192,6 +192,25 @@ source: when no declared job has it, every creating job of the task
 instance runs first (or hits), and the build fails, exit code `1`, if
 none of the jobs they created has it either. A declared job with the
 output wins, and then no creating job runs.
+
+An output that holds `*` or `?` is a glob pattern, matched against the
+whole of each output of the task instance's jobs (relative to its output
+directory, with `/` on every OS): `*` matches any number of characters
+but `/`, `?` one character but `/`, and a path part `**` any number of
+directories, none included; `[` and every other character match
+themselves. The request names every job with at least one output that
+matches, each once: `jolt.lib:src/dsl/*` the compiles of `src/dsl`,
+`jolt.lib:src/dsl/**/*.o` also those of its subdirectories. When the
+task instance has creating jobs, they all run (or hit) first, and the
+jobs they create are matched too. A pattern that matches no output is an
+error naming the pattern and the task instance, exit code `1`. Requests
+may mix patterns and outputs; the build needs the union of the jobs they
+name. Each named job prints its line, also on a cache hit, and nothing is
+placed in `.jolt/out`.
+
+Quote a request with a pattern where the shell would expand it itself:
+zsh by default, and bash with `failglob`, refuse a word that matches no
+file. For example `jolt build "jolt.lib:src/dsl/*"`.
 
 With a shared cache in `jolt.workspace` or `client.conf`, and in any build
 mode but local-only, a lookup that misses the local
