@@ -27,6 +27,7 @@ Feature: Parse recipe files and report syntax errors with their location
   @DSL-001-S03
   Scenario: Syntax errors from several recipes are reported together
     Given "a/jolt.build" and "b/jolt.build" each contain a syntax error
+    And the parse of "b/jolt.build" is running when the parse of "a/jolt.build" fails
     When the user runs "jolt build"
     Then the build fails
     And the errors for both "a/jolt.build" and "b/jolt.build" are reported
