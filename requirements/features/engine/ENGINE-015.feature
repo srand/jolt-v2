@@ -160,3 +160,17 @@ Feature: Email a report of each build when jolt build ends, configured in client
     When the CI agent runs "jolt build app"
     Then jolt build exits with code 2 with an error naming jolt.workspace, line 4 and server, and no build starts
     And without that line, the recipients in the email block of the included workspace "third_party/go++" receive nothing
+
+  @ENGINE-015-S24
+  Scenario: --email-when replaces when for one build
+    Given the email block also has when = "always"
+    When the CI agent runs "jolt build --email-when=failure app" and it succeeds
+    Then no message is sent
+    And when the CI agent runs "jolt build -v --email-when=failure app" and it fails, the report is sent and jolt build -v names --email-when for when
+
+  @ENGINE-015-S25
+  Scenario: --email-when needs a mail server and a valid value
+    Given client.conf has no email block
+    When the user runs "jolt build --email-when=failure app"
+    Then jolt build exits with code 2 before the build starts, with an error naming --email-when and saying it needs the email block of client.conf
+    And "jolt build --email-when=sometimes app" with the email block exits with code 2 naming --email-when and "sometimes" and listing always and failure
