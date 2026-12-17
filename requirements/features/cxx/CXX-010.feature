@@ -134,3 +134,17 @@ Feature: Check C/C++ sources with the toolchain's clang-tidy using rule.cxx.tidy
     Given "jolt build lib" has never run
     When the user runs "jolt build lib"
     Then the cxx.tidy jobs become ready without waiting for any cxx.compile job of "lib"
+
+  @CXX-010-S16
+  Scenario: A remote build checks with the clang-tidy the workers report
+    Given a cluster whose 2 workers offer the same clang toolchain, both reporting the same clang-tidy
+    And the client's machine has no clang-tidy
+    When the user runs "jolt build --remote lib"
+    Then the cxx.tidy jobs are fingerprinted with the workers' clang-tidy identity and run on the workers
+    And the build succeeds
+
+  @CXX-010-S17
+  Scenario: A worker without a clang-tidy gets no cxx.tidy job
+    Given a cluster whose worker "w1" offers the clang toolchain with a clang-tidy and whose worker "w2" offers the same toolchain without one
+    When the user runs "jolt build --remote lib"
+    Then every cxx.tidy job runs on "w1", and the compiles may run on either worker

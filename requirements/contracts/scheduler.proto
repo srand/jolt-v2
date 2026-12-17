@@ -372,6 +372,10 @@ message ClientOffer {
   // client's own toolchains, found and identified as for a local build,
   // have (IDENT-001, CXX-005).
   repeated bytes toolchains = 4;
+  // The clang-tidy identities the scheduler chose (ToolchainChoice.clang_tidy)
+  // that the client's own clang-tidy of those toolchains has (CXX-010
+  // rule 12).
+  repeated bytes clang_tidies = 9;
   // As RegisterWorker.caps, oci_run and emulated_platforms, for what the
   // client's machine offers the jobs of a local build (SANDBOX-005 to
   // SANDBOX-007, DOCKER-004); never a secret's value.
@@ -479,6 +483,12 @@ message ToolchainChoice {
   // rust job cross-compiles and checks the host configuration's C/C++
   // toolchain (RUST-001 rule 8, DIST-001).
   string triple = 4;
+  // For a gcc or clang toolchain, the clang-tidy identity chosen among the
+  // workers that report this identity (OfferedToolchain.clang_tidy), as the
+  // identity itself is chosen: the one most of them report, and of equally
+  // many the smallest digest; empty while none of them reports one
+  // (CXX-010 rule 12).
+  bytes clang_tidy = 5;
 }
 
 // The answer to an attach, sent before the replay with BuildEvent.seq 0: it
@@ -685,6 +695,9 @@ message OfferedToolchain {
   // of gcc -v or clang -v); a rust toolchain's rustc's host triple; empty
   // for go, zig and python (DIST-002, RUST-001 rule 8).
   string triple = 5;
+  // A gcc or clang toolchain's clang-tidy, found as CXX-010 rule 9 finds it
+  // on the worker: its identity (CXX-010 rule 8), empty if it has none.
+  bytes clang_tidy = 6;
 }
 
 // Keeps the worker alive for the 60 s rule, and the scheduler informed for
@@ -1061,6 +1074,13 @@ message JobDescription {
   // listed: one a task provides (DSL-016), the Nix toolchain of
   // nix_toolchain, or one inside the image of root (SANDBOX-008).
   repeated bytes toolchains = 15;
+  // A cxx.tidy job's chosen clang-tidy identity (ToolchainChoice.clang_tidy):
+  // the scheduler assigns the job only to a worker whose toolchain of
+  // toolchains reports it (OfferedToolchain.clang_tidy), and to the client
+  // only if ClientOffer.clang_tidies holds it. Unset for a job whose
+  // toolchain a task provides, the Nix toolchain of nix_toolchain or one
+  // inside the image of root (CXX-010 rule 12).
+  optional bytes clang_tidy = 16;
 }
 
 // The influences of IDENT-INV-001, as the client computed them.
