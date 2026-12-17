@@ -6909,6 +6909,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             const std::string shown = sep + (tail.size() == log->size() ? std::string("config.log:\n") : std::string("the last 100 lines of config.log:\n")) + tail;
             r.output += shown;
             sandbox::AppendOutput(parts, shown, false);
+            sandbox::AppendOutput(res.added, shown, false);
         }
     }
     if (req.log_file) {

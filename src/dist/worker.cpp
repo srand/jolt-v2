@@ -1060,7 +1060,6 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
     // and 28), and what its commands wrote, if they ran.
     std::vector<sandbox::OutputPart> printed;
     std::optional<std::vector<sandbox::OutputPart>> commandOutput;
-    std::vector<sandbox::OutputPart> lineParts;  // printed up to its command's output
     gopp::sync::Mutex printMu;
     engine::Executor exec(
         ws, *local_, *cpus_,
@@ -1086,7 +1085,6 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
     exec.SetJobLines([&](const std::string& line, const std::string&, const std::vector<sandbox::OutputPart>& output) {
         std::lock_guard g(printMu);
         sandbox::AppendOutput(printed, line, false);
-        lineParts = printed;
         for (const auto& p : output) sandbox::AppendOutput(printed, p.data, p.to_stderr);
         commandOutput = output;
     });
@@ -1211,6 +1209,9 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
     });
     // What the command writes goes on as it is written, in events of at
     // most 1 MiB (DIST-004), each on its stream (ENGINE-006 rules 16, 29).
+    // It is sent as the sandbox wrote it, with the fixed workspace path
+    // /jolt/ws as it is: the client maps that and the worker's directory to
+    // its own root (rule 17).
     auto sendOutput = [&](std::string data, bool to_stderr) {
         constexpr std::size_t chunk = 1u << 20;
         for (std::size_t at = 0; at < data.size(); at += chunk) {
@@ -1234,16 +1235,13 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
     }
     batcher.Flush();
     batcher.Stop();
-    const std::size_t streamed = batcher.Written();
-    // What the executor adds after the command's output (the config.log
-    // tail) and a hit's stored output go at the end: the parts without
-    // their first n bytes, which were streamed.
-    auto output = [&](const std::vector<sandbox::OutputPart>& parts, std::size_t skip = 0) {
+    const bool streamed = batcher.Written() > 0;
+    // In chunks of at most 1 MiB, well below the limit (DIST-004).
+    // Each part on its stream (ENGINE-006 rules 7 and 28).
+    auto output = [&](const std::vector<sandbox::OutputPart>& parts) {
         constexpr std::size_t chunk = 1u << 20;
         for (const auto& p : parts) {
-            const std::size_t drop = std::min(skip, p.data.size());
-            skip -= drop;
-            for (std::size_t at = drop; at < p.data.size(); at += chunk) {
+            for (std::size_t at = 0; at < p.data.size(); at += chunk) {
                 pb::WorkerEvent e;
                 e.Output = make_ptr<pb::AttemptOutput>();
                 e.Output->Attempt = id;
@@ -1253,12 +1251,18 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
             }
         }
     };
-    if (res.error) {
-        // The job's line, which precedes its command's output in what it
-        // printed, and the rest of the output.
+    // What goes after the streamed output: what the executor added after
+    // its command; the output of a job that ran with nothing streamed (a
+    // builtin job's); and, of a job that failed before its command, what it
+    // printed. The client prints the job's line itself, so the worker's own
+    // never follows the output (ENGINE-006 rules 7, 8 and 16).
+    auto rest = [&]() -> std::vector<sandbox::OutputPart> {
         std::lock_guard g(printMu);
-        output(commandOutput ? lineParts : printed);
-        if (commandOutput) output(*commandOutput, streamed);
+        if (!commandOutput) return printed;
+        return streamed ? res.added : *commandOutput;
+    };
+    if (res.error) {
+        output(rest());
         return failed(*res.error);
     }
     const std::string hex = ident::Hex(res.fingerprint);
@@ -1279,7 +1283,7 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
     // What its commands wrote, on their streams; a local hit's stored
     // output, which keeps no streams, as stdout.
     if (commandOutput) {
-        output(*commandOutput, streamed);
+        output(rest());
     } else {
         std::vector<sandbox::OutputPart> stored;
         sandbox::AppendOutput(stored, artifact.output, false);

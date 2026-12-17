@@ -245,6 +245,10 @@ struct RunResult {
     // is known only once it has run (IDENT-002).
     bool unknown = false;
     std::optional<std::string> error;
+    // What the executor added to the job's printed output after its command
+    // (the config.log tail of a failed configure step, AUTOTOOLS-001 rule
+    // 18), each part on its stream: not passed to RunRequest::output.
+    std::vector<sandbox::OutputPart> added;
     // With inspect: what the fingerprint was computed from, and for a
     // compile its base fingerprint and the include record that matched.
     std::optional<ident::JobInfluences> influences;

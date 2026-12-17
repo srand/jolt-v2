@@ -753,6 +753,51 @@ TEST_F(WorkerTest, ENGINE006_StderrIsMarkedOnTheWayToTheClient) {
     EXPECT_EQ(c.outputParts(1), (std::vector<jolt::sandbox::OutputPart>{{"warn\n", true}}));
 }
 
+// A job that fails after its command wrote to both streams sends that
+// output as one block, and no job line of the worker's own after it: the
+// client prints its line (ENGINE-006 rules 7, 8 and 16).
+TEST_F(WorkerTest, ENGINE006_AFailedJobsOutputIsTheCommandsAloneWithNoWorkerJobLine) {
+    identify();
+    startScheduler();
+    jolt::cli::WorkerCliOptions o;
+    o.path = "";
+    startWorker(gccToolchain() + "  id = \"w1\"\n", o);
+    ASSERT_TRUE(eventually([&] { return schedLog.has("worker w1 registered"); })) << schedLog.str();
+
+    BuildClient c(schedAddr, ciToken);
+    c.open(buildId('n'));
+    ASSERT_FALSE(c.identity().empty());
+    write("lib/in.txt", "in\n");
+    auto job = describe("lib job out.txt", {"lib/in.txt"}, {txt("jolttest"), txt("__jolt-test"), txt("exit"), txt("o"), txt("e"), txt("3")}, {});
+    c.submit(1, job.desc);
+    auto f = c.finished(1);
+    ASSERT_TRUE(f);
+    EXPECT_EQ(f->State, pb::JobState::FAILED) << std::string(f->Error.view());
+    EXPECT_EQ(c.outputParts(1), (std::vector<jolt::sandbox::OutputPart>{{"o\n", false}, {"e\n", true}}));
+}
+
+// What the command wrote with the fixed workspace path in it is sent once,
+// as written; the client maps the path to its root (ENGINE-006 rule 17).
+TEST_F(WorkerTest, ENGINE006_OutputNamingTheFixedWorkspacePathIsSentOnce) {
+    identify();
+    startScheduler();
+    jolt::cli::WorkerCliOptions o;
+    o.path = "";
+    startWorker(gccToolchain() + "  id = \"w1\"\n", o);
+    ASSERT_TRUE(eventually([&] { return schedLog.has("worker w1 registered"); })) << schedLog.str();
+
+    BuildClient c(schedAddr, ciToken);
+    c.open(buildId('p'));
+    ASSERT_FALSE(c.identity().empty());
+    write("lib/in.txt", "in\n");
+    auto job = describe("lib job out.txt", {"lib/in.txt"}, {txt("jolttest"), txt("__jolt-test"), txt("drip"), txt("0"), txt("/jolt/ws/a.c: error")}, {});
+    c.submit(1, job.desc);
+    auto f = c.finished(1);
+    ASSERT_TRUE(f);
+    EXPECT_EQ(f->State, pb::JobState::SUCCEEDED) << std::string(f->Error.view());
+    EXPECT_EQ(c.outputParts(1), (std::vector<jolt::sandbox::OutputPart>{{"/jolt/ws/a.c: error\n", false}}));
+}
+
 // 2000 lines in a second go out in a dozen events at most, unchanged.
 TEST(Worker, ENGINE006_AWorkerBatchesOutputEvents) {
     gopp::sync::Mutex mu;
