@@ -236,3 +236,11 @@ Feature: Confine each job to its declared inputs, its output directory and no ne
     And the job's command runs "sh -c true" through execvp
     When the user runs "jolt build gen" in "ws"
     Then the job fails with an error saying the sandbox forbids "execute /usr/bin/sh"
+
+  @SANDBOX-001-S30
+  Scenario: A job runs a program built against the system's libstdc++
+    Given the configuration's toolchain is the machine's glibc gcc, which links "tests" dynamically against libstdc++.so.6 in /usr/lib/x86_64-linux-gnu
+    And the task "unittests" has a workspace rule job whose command runs the bin artifact's program of "tests"
+    When the user runs "jolt build unittests" in "ws"
+    Then the program runs in the job's sandbox and the job succeeds
+    And the job can't read libz.so.1 in /usr/lib/x86_64-linux-gnu, which the program doesn't need
