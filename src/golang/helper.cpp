@@ -9,7 +9,10 @@
 // --modcache=<dir> --tmp=<dir> --goos= --goarch= --cgo=0|1 --cc= --cxx=
 // --cflag=<flag>... --ldflag=<flag>... --tags=<a,b> --overlay=<rel>=<file>...
 // --depfile=<file> --report=<file> --listing=<file> --pkg=<pattern>...
+// --coverage=<file>
 #include "golang/primitives.hpp"
+#include "coverage/coverage.hpp"
+#include "golang/modules.hpp"
 #include "files/paths.hpp"
 #include "golang/report.hpp"
 
@@ -36,7 +39,7 @@ namespace {
 
 struct Options {
     std::string mode;
-    std::string go, module, modcache, tmp, depfile, report, listing;
+    std::string go, module, modcache, tmp, depfile, report, listing, coverage;
     std::string module_ws, goos, goarch, tags, cc, cxx;
     bool cgo = false;
     std::vector<std::string> cflags, ldflags, pkgs, flags;
@@ -211,6 +214,10 @@ private:
         std::vector<std::string> args = {"test", "-json"};
         for (auto& a : common()) args.push_back(a);
         args.insert(args.end(), o_.flags.begin(), o_.flags.end());
+        // With coverage, the profile, which Jolt's coverage data are made
+        // from once the tests pass (COVERAGE-001 rule 5).
+        const std::string profile = filepath::Join(o_.tmp, "cover.out").str();
+        if (!o_.coverage.empty()) args.push_back("-coverprofile=" + profile);
         args.insert(args.end(), o_.pkgs.begin(), o_.pkgs.end());
         std::string json = filepath::Join(o_.tmp, "test.json").str();
         auto [code, stderrText] = go(args, json);
@@ -236,7 +243,42 @@ private:
             writeText(o_.report, JUnit(packages));
         }
         if (code != 0) return code;
-        return writeDepfile(true);
+        if (int d = writeDepfile(true); d != 0) return d;
+        return o_.coverage.empty() ? 0 : writeCoverage(profile);
+    }
+
+    // Jolt's coverage data of the module's files, from the profile go test
+    // wrote and the functions go tool cover -func finds in it (COVERAGE-001
+    // rules 5 and 7): not the files of other modules, nor generated sources.
+    int writeCoverage(const std::string& profile) const {
+        auto mod = ParseGoMod(readText(filepath::Join(o_.module, "go.mod").str()));
+        if (auto* e = std::get_if<ParseError>(&mod)) {
+            print(std::format("jolt-go: go.mod:{}: {}\n", e->line, e->message));
+            return 1;
+        }
+        const std::string modulePath = std::get<GoMod>(mod).module;
+        std::set<std::string> generated;
+        for (const auto& [rel, file] : o_.overlays) generated.insert(filepath::Clean(rel).str());
+        const std::string own = coverage::GoProfileOfModule(readText(profile), modulePath, generated);
+        const std::string ownFile = filepath::Join(o_.tmp, "cover.module.out").str();
+        writeText(ownFile, own);
+        const std::string funcsFile = filepath::Join(o_.tmp, "cover.func").str();
+        auto [code, output] = go({"tool", "cover", "-func=" + ownFile}, funcsFile);
+        if (code != 0) {
+            print("jolt-go: go tool cover -func failed:\n" + output);
+            return 1;
+        }
+        auto d = coverage::FromGoCoverProfile(own, readText(funcsFile), modulePath, o_.module_ws);
+        if (auto* e = std::get_if<std::string>(&d)) {
+            print("jolt-go: " + *e + "\n");
+            return 1;
+        }
+        (void)gos::MkdirAll(filepath::Dir(o_.coverage), 0777);
+        if (gos::WriteFile(o_.coverage, coverage::Encode(std::get<coverage::Data>(d)), 0666)) {
+            print(std::format("jolt-go: can't write {}\n", o_.coverage));
+            return 1;
+        }
+        return 0;
     }
 
     int list() const {
@@ -312,6 +354,7 @@ std::optional<int> ProgramMain(int argc, char** argv) {
         else if (key == "--report") o.report = value;
         else if (key == "--listing") o.listing = value;
         else if (key == "--pkg") o.pkgs.push_back(value);
+        else if (key == "--coverage") o.coverage = value;
         else if (key == "--overlay") {
             auto at = value.find('=');
             o.overlays.emplace_back(value.substr(0, at), at == std::string::npos ? std::string() : value.substr(at + 1));

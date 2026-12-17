@@ -8,11 +8,15 @@
 #include <cxxabi.h>
 
 #include <algorithm>
+#include <cctype>
 #include <charconv>
+#include <cstdint>
 #include <cstdlib>
 #include <format>
 #include <memory>
+#include <map>
 #include <set>
+#include <tuple>
 
 namespace jolt::coverage {
 
@@ -70,11 +74,383 @@ std::optional<std::int64_t> number(std::string_view s) {
 }
 
 // A C++ symbol demangled; as it is if it isn't one.
-std::string demangle(const std::string& name) {
+std::string demangleCxx(const std::string& name) {
     if (!name.starts_with("_Z")) return name;
     int status = 0;
     std::unique_ptr<char, void (*)(void*)> d(abi::__cxa_demangle(name.c_str(), nullptr, nullptr, &status), std::free);
     return status == 0 && d ? std::string(d.get()) : name;
+}
+
+// Rust's v0 mangling (RFC 2603) after its "_R", printed as rustc-demangle's
+// alternate form does: without the crates' disambiguators.
+class RustV0 {
+public:
+    explicit RustV0(std::string_view s) : s_(s) {}
+
+    std::optional<std::string> Demangle() {
+        // An encoding version, which only a future scheme would have.
+        if (pos_ < s_.size() && s_[pos_] >= '0' && s_[pos_] <= '9') return std::nullopt;
+        std::string out;
+        if (!path(out, true)) return std::nullopt;
+        // What follows, the instantiating crate and a vendor's suffix,
+        // isn't shown.
+        return out;
+    }
+
+private:
+    std::string_view s_;
+    std::size_t pos_ = 0;
+    int depth_ = 0;
+
+    bool eof() const { return pos_ >= s_.size(); }
+    char peek() const { return eof() ? '\0' : s_[pos_]; }
+    bool eat(char c) {
+        if (peek() != c) return false;
+        ++pos_;
+        return true;
+    }
+
+    // <base-62-number>: "_" is 0, digits then "_" their value plus 1.
+    std::optional<std::uint64_t> base62() {
+        if (eat('_')) return 0;
+        std::uint64_t v = 0;
+        while (!eof() && peek() != '_') {
+            char c = s_[pos_++];
+            int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'z' ? c - 'a' + 10 : c >= 'A' && c <= 'Z' ? c - 'A' + 36 : -1;
+            if (d < 0 || v > (UINT64_MAX - 61) / 62) return std::nullopt;
+            v = v * 62 + static_cast<std::uint64_t>(d);
+        }
+        if (!eat('_')) return std::nullopt;
+        return v + 1;
+    }
+    std::optional<std::uint64_t> decimal() {
+        if (eof() || peek() < '0' || peek() > '9') return std::nullopt;
+        if (eat('0')) return 0;
+        std::uint64_t v = 0;
+        while (!eof() && peek() >= '0' && peek() <= '9') {
+            if (v > UINT64_MAX / 10 - 9) return std::nullopt;
+            v = v * 10 + static_cast<std::uint64_t>(s_[pos_++] - '0');
+        }
+        return v;
+    }
+    // [<disambiguator>]: "s" <base-62-number>.
+    std::optional<std::uint64_t> disambiguator() {
+        if (!eat('s')) return 0;
+        auto v = base62();
+        if (!v) return std::nullopt;
+        return *v + 1;
+    }
+    // <undisambiguated-identifier>: ["u"] <decimal-number> ["_"] <bytes>;
+    // a punycode one ("u") as its encoded bytes.
+    std::optional<std::string> ident() {
+        const bool puny = eat('u');
+        auto n = decimal();
+        if (!n) return std::nullopt;
+        eat('_');
+        if (*n > s_.size() - pos_) return std::nullopt;
+        std::string name(s_.substr(pos_, *n));
+        pos_ += *n;
+        if (puny) name = "punycode{" + name + "}";
+        return name;
+    }
+
+    // A back reference: parses what is at the position it names, which
+    // lies before it, with parse.
+    bool backref(const std::function<bool()>& parse) {
+        auto at = base62();
+        if (!at || *at >= pos_) return false;
+        const std::size_t saved = pos_;
+        pos_ = static_cast<std::size_t>(*at);
+        bool ok = parse();
+        pos_ = saved;
+        return ok;
+    }
+
+    struct Depth {
+        int& d;
+        explicit Depth(int& x) : d(++x) {}
+        ~Depth() { --d; }
+    };
+
+    bool path(std::string& out, bool value) {
+        Depth guard(depth_);
+        if (depth_ > 200 || eof()) return false;
+        char tag = s_[pos_++];
+        switch (tag) {
+        case 'C': {
+            if (!disambiguator()) return false;
+            auto name = ident();
+            if (!name) return false;
+            out += *name;
+            return true;
+        }
+        case 'N': {
+            if (eof()) return false;
+            char ns = s_[pos_++];
+            if (!path(out, value)) return false;
+            auto dis = disambiguator();
+            if (!dis) return false;
+            auto name = ident();
+            if (!name) return false;
+            if (ns >= 'A' && ns <= 'Z') {
+                // A special namespace: a closure ({closure#0}) or a shim.
+                const std::string kind = ns == 'C' ? "closure" : ns == 'S' ? "shim" : std::string(1, ns);
+                out += "::{" + kind + (name->empty() ? "" : ":" + *name) + "#" + std::to_string(*dis) + "}";
+            } else if (!name->empty()) {
+                out += "::" + *name;
+            }
+            return true;
+        }
+        case 'M': {
+            // <T>: an inherent impl; its own path isn't shown.
+            if (!disambiguator()) return false;
+            std::string impl;
+            if (!path(impl, false)) return false;
+            out += "<";
+            if (!type(out)) return false;
+            out += ">";
+            return true;
+        }
+        case 'X': {
+            // <T as Trait>: a trait impl.
+            if (!disambiguator()) return false;
+            std::string impl;
+            if (!path(impl, false)) return false;
+            out += "<";
+            if (!type(out)) return false;
+            out += " as ";
+            if (!path(out, false)) return false;
+            out += ">";
+            return true;
+        }
+        case 'Y': {
+            out += "<";
+            if (!type(out)) return false;
+            out += " as ";
+            if (!path(out, false)) return false;
+            out += ">";
+            return true;
+        }
+        case 'I': {
+            if (!path(out, value)) return false;
+            out += value ? "::<" : "<";
+            for (bool first = true; !eat('E'); first = false) {
+                if (eof()) return false;
+                if (!first) out += ", ";
+                if (!genericArg(out)) return false;
+            }
+            out += ">";
+            return true;
+        }
+        case 'B':
+            return backref([&] { return path(out, value); });
+        default:
+            return false;
+        }
+    }
+
+    bool genericArg(std::string& out) {
+        if (eat('L')) {
+            if (!base62()) return false;
+            out += "'_";
+            return true;
+        }
+        if (eat('K')) return constant(out);
+        return type(out);
+    }
+
+    bool constant(std::string& out) {
+        Depth guard(depth_);
+        if (depth_ > 200) return false;
+        if (eat('p')) {
+            out += "_";
+            return true;
+        }
+        if (eat('B')) return backref([&] { return constant(out); });
+        if (eof()) return false;
+        const char t = s_[pos_++];
+        const bool negative = eat('n');
+        std::uint64_t v = 0;
+        bool big = false;
+        while (!eof() && peek() != '_') {
+            char c = s_[pos_++];
+            int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+            if (d < 0) return false;
+            if (v > (UINT64_MAX >> 4)) big = true;
+            v = (v << 4) | static_cast<std::uint64_t>(d);
+        }
+        if (!eat('_')) return false;
+        if (t == 'b') out += v ? "true" : "false";
+        else if (big) out += "{big}";
+        else out += (negative ? "-" : "") + std::to_string(v);
+        return true;
+    }
+
+    bool type(std::string& out) {
+        Depth guard(depth_);
+        if (depth_ > 200 || eof()) return false;
+        static const std::map<char, const char*> basic = {
+            {'a', "i8"},  {'b', "bool"}, {'c', "char"}, {'d', "f64"}, {'e', "str"},   {'f', "f32"}, {'h', "u8"},  {'i', "isize"}, {'j', "usize"},
+            {'l', "i32"}, {'m', "u32"},  {'n', "i128"}, {'o', "u128"}, {'s', "i16"}, {'t', "u16"}, {'u', "()"},  {'v', "..."},   {'x', "i64"},
+            {'y', "u64"}, {'z', "!"},    {'p', "_"},
+        };
+        const char tag = peek();
+        if (auto it = basic.find(tag); it != basic.end()) {
+            ++pos_;
+            out += it->second;
+            return true;
+        }
+        switch (tag) {
+        case 'A':
+            ++pos_;
+            out += "[";
+            if (!type(out)) return false;
+            out += "; ";
+            if (!constant(out)) return false;
+            out += "]";
+            return true;
+        case 'S':
+            ++pos_;
+            out += "[";
+            if (!type(out)) return false;
+            out += "]";
+            return true;
+        case 'T': {
+            ++pos_;
+            out += "(";
+            std::size_t n = 0;
+            for (; !eat('E'); ++n) {
+                if (eof()) return false;
+                if (n) out += ", ";
+                if (!type(out)) return false;
+            }
+            out += n == 1 ? ",)" : ")";
+            return true;
+        }
+        case 'R':
+        case 'Q':
+            ++pos_;
+            if (eat('L') && !base62()) return false;
+            out += tag == 'R' ? "&" : "&mut ";
+            return type(out);
+        case 'P':
+        case 'O':
+            ++pos_;
+            out += tag == 'P' ? "*const " : "*mut ";
+            return type(out);
+        case 'F': {
+            ++pos_;
+            if (eat('G') && !base62()) return false;
+            if (eat('U')) out += "unsafe ";
+            if (eat('K')) {
+                std::string abi;
+                if (eat('C')) {
+                    abi = "C";
+                } else {
+                    auto a = ident();
+                    if (!a) return false;
+                    abi = *a;
+                    std::replace(abi.begin(), abi.end(), '_', '-');
+                }
+                out += "extern \"" + abi + "\" ";
+            }
+            out += "fn(";
+            for (bool first = true; !eat('E'); first = false) {
+                if (eof()) return false;
+                if (!first) out += ", ";
+                if (!type(out)) return false;
+            }
+            out += ")";
+            std::string ret;
+            if (!type(ret)) return false;
+            if (ret != "()") out += " -> " + ret;
+            return true;
+        }
+        case 'D': {
+            ++pos_;
+            if (eat('G') && !base62()) return false;
+            out += "dyn ";
+            for (bool first = true; !eat('E'); first = false) {
+                if (eof()) return false;
+                if (!first) out += " + ";
+                if (!path(out, false)) return false;
+                // Its associated types' bindings: <Item = T>.
+                bool bound = false;
+                while (eat('p')) {
+                    auto name = ident();
+                    if (!name) return false;
+                    out += bound ? ", " : "<";
+                    out += *name + " = ";
+                    if (!type(out)) return false;
+                    bound = true;
+                }
+                if (bound) out += ">";
+            }
+            if (!eat('L') || !base62()) return false;
+            return true;
+        }
+        case 'B':
+            ++pos_;
+            return backref([&] { return type(out); });
+        default:
+            return path(out, false);
+        }
+    }
+};
+
+// A legacy Rust symbol's text as __cxa_demangle prints it, without its
+// hash (::h<16 hex digits>) and with Rust's escapes ($LT$, $u20$, ..)
+// replaced; nothing if it isn't one.
+std::optional<std::string> rustLegacy(const std::string& demangled) {
+    const auto at = demangled.rfind("::h");
+    if (at == std::string::npos || demangled.size() != at + 19) return std::nullopt;
+    for (std::size_t k = at + 3; k < demangled.size(); ++k) {
+        if (!std::isxdigit(static_cast<unsigned char>(demangled[k]))) return std::nullopt;
+    }
+    const std::string s = demangled.substr(0, at);
+    static const std::map<std::string, std::string> escapes = {{"SP", "@"}, {"BP", "*"}, {"RF", "&"}, {"LT", "<"}, {"GT", ">"},
+                                                               {"LP", "("}, {"RP", ")"}, {"C", ","}};
+    std::string out;
+    for (std::size_t k = 0; k < s.size(); ++k) {
+        if (s[k] == '$') {
+            auto end = s.find('$', k + 1);
+            if (end != std::string::npos) {
+                const std::string e = s.substr(k + 1, end - k - 1);
+                if (auto it = escapes.find(e); it != escapes.end()) {
+                    out += it->second;
+                    k = end;
+                    continue;
+                }
+                if (e.size() > 1 && e[0] == 'u') {
+                    unsigned v = 0;
+                    auto [p, ec] = std::from_chars(e.data() + 1, e.data() + e.size(), v, 16);
+                    if (ec == std::errc() && p == e.data() + e.size() && v < 0x80) {
+                        out += static_cast<char>(v);
+                        k = end;
+                        continue;
+                    }
+                }
+            }
+        }
+        // ".." is "::" in a legacy symbol's identifiers.
+        if (s[k] == '.' && k + 1 < s.size() && s[k + 1] == '.') {
+            out += "::";
+            ++k;
+            continue;
+        }
+        out += s[k];
+    }
+    return out;
+}
+
+// A function's symbol demangled: C++'s or Rust's (FromLcov).
+std::string demangle(const std::string& name) {
+    if (name.starts_with("_R")) return DemangleRust(name);
+    const std::string d = demangleCxx(name);
+    if (name.starts_with("_ZN")) {
+        if (auto r = rustLegacy(d)) return *r;
+    }
+    return d;
 }
 
 std::string html(std::string_view s) {
@@ -323,6 +699,173 @@ std::variant<Data, std::string> FromLcov(std::string_view lcov, const std::strin
             const bool taken = p[3] != "-" && p[3] != "0";
             bool& t = fd->branches[{*l, branchIndex[*l]++}];
             t = t || taken;
+        }
+    }
+    return out;
+}
+
+std::string DemangleRust(const std::string& symbol) {
+    if (symbol.starts_with("_R")) {
+        if (auto d = RustV0(std::string_view(symbol).substr(2)).Demangle()) return *d;
+        return symbol;
+    }
+    if (symbol.starts_with("_ZN")) {
+        if (auto r = rustLegacy(demangleCxx(symbol))) return *r;
+    }
+    return symbol;
+}
+
+namespace {
+
+// The lines of a text, without their line ends.
+std::vector<std::string_view> textLines(std::string_view text) {
+    std::vector<std::string_view> out;
+    std::size_t k = 0;
+    while (k < text.size()) {
+        std::size_t nl = text.find('\n', k);
+        if (nl == std::string_view::npos) nl = text.size();
+        std::string_view l = text.substr(k, nl - k);
+        while (!l.empty() && l.back() == '\r') l.remove_suffix(1);
+        out.push_back(l);
+        k = nl + 1;
+    }
+    return out;
+}
+
+// A block of a Go cover profile: file:startLine.startCol,endLine.endCol
+// statements count.
+struct GoBlock {
+    std::string file;
+    std::int64_t start_line = 0, start_col = 0, end_line = 0, end_col = 0, statements = 0, count = 0;
+};
+
+std::optional<GoBlock> goBlock(std::string_view line) {
+    const auto colon = line.rfind(':');
+    if (colon == std::string_view::npos) return std::nullopt;
+    GoBlock b;
+    b.file = std::string(line.substr(0, colon));
+    std::string_view rest = line.substr(colon + 1);
+    // startLine.startCol,endLine.endCol statements count
+    std::vector<std::int64_t> v;
+    std::size_t k = 0;
+    for (char sep : {'.', ',', '.', ' ', ' '}) {
+        auto at = rest.find(sep, k);
+        if (at == std::string_view::npos) return std::nullopt;
+        auto n = number(rest.substr(k, at - k));
+        if (!n) return std::nullopt;
+        v.push_back(*n);
+        k = at + 1;
+    }
+    auto last = number(rest.substr(k));
+    if (!last) return std::nullopt;
+    v.push_back(*last);
+    b.start_line = v[0];
+    b.start_col = v[1];
+    b.end_line = v[2];
+    b.end_col = v[3];
+    b.statements = v[4];
+    b.count = v[5];
+    return b;
+}
+
+}  // namespace
+
+std::string GoProfileOfModule(std::string_view profile, const std::string& module_path, const std::set<std::string>& skip) {
+    std::string out;
+    bool first = true;
+    for (auto line : textLines(profile)) {
+        if (first) {
+            first = false;
+            if (line.starts_with("mode:")) {
+                out += std::string(line) + "\n";
+                continue;
+            }
+        }
+        if (line.empty()) continue;
+        auto colon = line.rfind(':');
+        if (colon == std::string_view::npos) continue;
+        std::string_view file = line.substr(0, colon);
+        if (!file.starts_with(module_path + "/")) continue;  // a package outside the module
+        if (skip.contains(std::string(file.substr(module_path.size() + 1)))) continue;
+        out += std::string(line) + "\n";
+    }
+    return out;
+}
+
+std::variant<Data, std::string> FromGoCoverProfile(std::string_view profile, std::string_view funcs, const std::string& module_path, const std::string& dir) {
+    // The module's files by their paths relative to the module directory;
+    // none outside it.
+    auto relative = [&](std::string_view file) -> std::optional<std::string> {
+        if (!file.starts_with(module_path + "/")) return std::nullopt;
+        return std::string(file.substr(module_path.size() + 1));
+    };
+    // Each block once, with the counts of its copies summed: every package's
+    // test binary lists the blocks of every package -coverpkg names.
+    using Key = std::tuple<std::string, std::int64_t, std::int64_t, std::int64_t, std::int64_t>;
+    std::map<Key, GoBlock> blocks;
+    std::size_t lineNo = 0;
+    for (auto line : textLines(profile)) {
+        ++lineNo;
+        if (line.empty() || (lineNo == 1 && line.starts_with("mode:"))) continue;
+        auto b = goBlock(line);
+        if (!b) return std::format("the cover profile's line {} can't be read", lineNo);
+        auto rel = relative(b->file);
+        if (!rel) continue;
+        b->file = *rel;
+        Key key{b->file, b->start_line, b->start_col, b->end_line, b->end_col};
+        auto [it, added] = blocks.emplace(key, *b);
+        if (!added) it->second.count += b->count;
+    }
+    Data out;
+    std::map<std::string, std::vector<const GoBlock*>> byFile;  // in their order
+    for (const auto& [key, b] : blocks) {
+        FileData& fd = out.files[prefixed(dir, b.file)];
+        byFile[b.file].push_back(&b);
+        if (b.statements <= 0) continue;
+        // The lines it holds statements on: not its end line when it ends
+        // before that line's first column.
+        std::int64_t last = b.end_line > b.start_line && b.end_col <= 1 ? b.end_line - 1 : b.end_line;
+        for (std::int64_t l = b.start_line; l <= last; ++l) {
+            auto [at, added] = fd.lines.emplace(l, b.count);
+            if (!added) at->second = std::max(at->second, b.count);
+        }
+    }
+    // The functions go tool cover -func prints: <file>:<line>:<tab><name><tab><percent>.
+    std::map<std::string, std::vector<std::pair<std::int64_t, std::string>>> functions;
+    lineNo = 0;
+    for (auto line : textLines(funcs)) {
+        ++lineNo;
+        if (line.empty() || line.starts_with("total:")) continue;
+        auto tab = line.find('\t');
+        if (tab == std::string_view::npos || tab < 2 || line[tab - 1] != ':') return std::format("go tool cover -func's line {} can't be read", lineNo);
+        std::string_view where = line.substr(0, tab - 1);
+        auto colon = where.rfind(':');
+        if (colon == std::string_view::npos) return std::format("go tool cover -func's line {} can't be read", lineNo);
+        auto at = number(where.substr(colon + 1));
+        if (!at) return std::format("go tool cover -func's line {} can't be read", lineNo);
+        std::string_view rest = line.substr(tab);
+        auto b = rest.find_first_not_of('\t');
+        auto e = b == std::string_view::npos ? b : rest.find('\t', b);
+        if (b == std::string_view::npos) return std::format("go tool cover -func's line {} can't be read", lineNo);
+        auto rel = relative(where.substr(0, colon));
+        if (!rel) continue;
+        functions[*rel].emplace_back(*at, std::string(rest.substr(b, e == std::string_view::npos ? e : e - b)));
+    }
+    for (auto& [file, fns] : functions) {
+        std::sort(fns.begin(), fns.end());
+        const auto& fileBlocks = byFile[file];
+        FileData& fd = out.files[prefixed(dir, file)];
+        for (std::size_t k = 0; k < fns.size(); ++k) {
+            const std::int64_t from = fns[k].first;
+            const std::int64_t to = k + 1 < fns.size() ? fns[k + 1].first : INT64_MAX;
+            // Its body's first block: the first that starts at or after its
+            // line and before the next function's.
+            const GoBlock* entry = nullptr;
+            for (const auto* blk : fileBlocks) {
+                if (blk->start_line < from || blk->start_line >= to) continue;
+                if (!entry || std::pair(blk->start_line, blk->start_col) < std::pair(entry->start_line, entry->start_col)) entry = blk;
+            }
+            fd.functions[{from, fns[k].second}] += entry ? entry->count : 0;
         }
     }
     return out;

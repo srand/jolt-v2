@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <format>
 #include <memory>
+#include <set>
 #include <utility>
 
 #include <gopp/path/filepath.hpp>
@@ -851,8 +852,23 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
         // sources its pages show as declared inputs (rule 13).
         Command c;
         for (const auto& d : getList(fields, "data")) c.inputs.push_back(d);
+        // A workspace directory among them, a Go module's or a Cargo
+        // workspace's, stands for the Go and Rust sources below it
+        // (COVERAGE-001 rules 5 and 6).
+        std::set<std::string> seen;
+        auto add = [&](const Value& v) {
+            if (seen.insert(v.text).second) c.inputs.push_back(v);
+        };
         for (const auto& src : getList(fields, "sources")) {
-            if (src.kind == Value::Kind::path && src.producer.empty()) c.inputs.push_back(src);
+            if (src.kind != Value::Kind::path || !src.producer.empty()) continue;
+            std::vector<std::string> below = ctx.files_below ? ctx.files_below(src.text.empty() ? std::string(".") : src.text) : std::vector<std::string>{};
+            if (below.empty()) {
+                add(src);
+                continue;
+            }
+            for (const auto& f : below) {
+                if (f.ends_with(".go") || f.ends_with(".rs")) add(Value::Path(f));
+            }
         }
         c.outputs = {"data/", "html/"};
         return c;

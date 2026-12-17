@@ -13,16 +13,15 @@
 // Converters, one per tool, each taking the tool's output and the workspace
 // root as the job saw it (/jolt/ws, CXX-001 rule 2), keep only the files
 // under that root: FromGcovJson (gcc's gcov), FromLcov (llvm-cov export
-// -format=lcov, clang's). Go's and Rust's go through the same entry points
-// (FromGoCoverProfile and FromLcov, the latter what llvm-cov reports for a
-// rust toolchain's llvm-tools too), added with their rules (COVERAGE-001
-// rules 5 and 6).
+// -format=lcov, clang's, and a rust toolchain's llvm-tools', COVERAGE-001
+// rule 6) and FromGoCoverProfile (go test -coverprofile, rule 5).
 #pragma once
 
 #include <cstdint>
 #include <functional>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -72,8 +71,30 @@ void Merge(Data& into, const Data& from);
 std::variant<Data, std::string> FromGcovJson(std::string_view json_lines, const std::string& root, const std::string& prefix = {});
 
 // What llvm-cov export -format=lcov prints: SF, FN, FNDA, DA and BRDA
-// records. Function names are demangled.
+// records. Function names are demangled: C++'s, and Rust's (DemangleRust).
 std::variant<Data, std::string> FromLcov(std::string_view lcov, const std::string& root, const std::string& prefix = {});
+
+// A Rust symbol demangled as rustc-demangle shows it without hashes:
+// _RNvNtCs1234_6parser5tests6double (v0) and
+// _ZN6parser5tests6double17h0123456789abcdefE (legacy) both as
+// parser::tests::double. A symbol that isn't Rust's is returned as it is.
+std::string DemangleRust(const std::string& symbol);
+
+// A Go cover profile (go test -coverprofile, mode count or atomic) with
+// only the blocks of the module's own files: those whose import path lies
+// in the module module_path (rule 5), except the files of skip, by their
+// paths relative to the module's directory (generated sources, which go
+// reads through -overlay, rule 7).
+std::string GoProfileOfModule(std::string_view profile, const std::string& module_path, const std::set<std::string>& skip = {});
+
+// A Go cover profile of the module's files (GoProfileOfModule) and what go
+// tool cover -func printed for it, the functions with their first lines:
+// dir is the module's directory relative to the build's workspace root (""
+// for the root). A line's hit count is the largest of the blocks that hold
+// a statement on it, the same block listed again (by another package's
+// test binary) counting with the sum of its counts; a function's call count
+// is that of its body's first block. No branches (rule 7).
+std::variant<Data, std::string> FromGoCoverProfile(std::string_view profile, std::string_view funcs, const std::string& module_path, const std::string& dir);
 
 // A path of the tool's output as a workspace path: relative to root once
 // cwd makes it absolute and it is cleaned, and below root; nothing for a

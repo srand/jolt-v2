@@ -64,7 +64,11 @@ rule go.test {
   param parallel: bool = false
   param sources: list<path> = []
   param cgo: bool = false
-  # The files a coverage report leaves out (COVERAGE-001 rule 11).
+  # With coverage = true, go.coverage, the go.test jobs measure the
+  # coverage of every package of the module, and a coverage.report job
+  # merges their data into the artifact coverage (COVERAGE-001 rule 5); the
+  # files a coverage report leaves out (rule 11).
+  param coverage: bool = false
   param exclude: list<string> from coverage.exclude = []
 
   job go.modules {
@@ -85,6 +89,7 @@ rule go.test {
         short       = short
         timeout     = timeout
         race        = race
+        coverage    = coverage
         tags        = tags
         sources     = sources
         cgo         = cgo
@@ -109,6 +114,7 @@ rule go.test {
         short       = short
         timeout     = timeout
         race        = race
+        coverage    = coverage
         tags        = tags
         sources     = sources
         cgo         = cgo
@@ -136,4 +142,25 @@ rule go.test {
   # task (DSL-008, GO-002, GO-003).
   provide cache = outputs("modcache/")[0]
   provide report = outputs(".xml")[0]
+
+  # The coverage of every go.test job, merged; with parallel = true, the
+  # data of the jobs its listing creates. The report shows the module's Go
+  # sources (COVERAGE-001 rules 5 and 9).
+  switch coverage {
+    case true {
+      job coverage.report {
+        data    = outputs(".cov") + outputs(".list")
+        sources = [module]
+        exclude = exclude
+      }
+      export coverage {
+        data: list<path>    = outputs("data/")
+        html: path          = outputs("html/")[0]
+        sources: list<path> = [module]
+      }
+      provide coverage = outputs("data/") + outputs("html/")
+    }
+    case false {
+    }
+  }
 }

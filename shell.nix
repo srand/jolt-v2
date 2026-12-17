@@ -191,7 +191,31 @@ let
   # triple, x86_64-unknown-linux-gnu: that glibc gcc, which a workspace names
   # with host_toolchain when the musl target cross-compiles (RUST-001 rule 8,
   # DSL-011). Jolt runs the rustdoc beside rustc for doc tests (RUSTDOC).
-  rustc = pkgs.pkgsCross.musl64.buildPackages.rustc;
+  rustcWrapped = pkgs.pkgsCross.musl64.buildPackages.rustc;
+  # That rustc with the llvm-tools component, which coverage measures Rust
+  # tests with (COVERAGE-001 rule 6): llvm-profdata and llvm-cov in
+  # lib/rustlib/<host triple>/bin of its sysroot. Its sysroot is the wrapped
+  # rustc's, linked entry by entry, with those two of the LLVM of rustc's
+  # version (23) added; its rustc and rustdoc are the wrapper's scripts with
+  # --sysroot naming it.
+  rustc = let
+    sysroot = rustcWrapped.unwrapped;
+    host = "x86_64-unknown-linux-gnu";
+  in pkgs.runCommand "x86_64-unknown-linux-musl-rustc-llvm-tools-${rustcWrapped.version}" { } ''
+    mkdir -p $out/bin $out/lib/rustlib/${host}/bin
+    for e in ${sysroot}/lib/rustlib/*; do
+      [ "$(basename $e)" = ${host} ] || ln -s $e $out/lib/rustlib/
+    done
+    for e in ${sysroot}/lib/rustlib/${host}/*; do
+      [ "$(basename $e)" = bin ] || ln -s $e $out/lib/rustlib/${host}/
+    done
+    ln -s ${sysroot}/lib/rustlib/${host}/bin/* $out/lib/rustlib/${host}/bin/
+    ln -s ${llvm.llvm}/bin/llvm-profdata ${llvm.llvm}/bin/llvm-cov $out/lib/rustlib/${host}/bin/
+    for p in rustc rustdoc; do
+      sed 's|--sysroot ${sysroot}|--sysroot '"$out"'|' ${rustcWrapped}/bin/$p > $out/bin/$p
+      chmod +x $out/bin/$p
+    done
+  '';
 
   # go, which the tests of rule.go.executable and rule.go.test (GO-001) and
   # the Go end-to-end tests of rule.protobuf.go and rule.flatbuffers.go

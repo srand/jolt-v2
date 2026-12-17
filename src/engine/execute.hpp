@@ -76,6 +76,10 @@ struct TaskToolchain {
     // library directories of the msvc CRT and the Windows SDK (DSL-016).
     std::optional<dsl::Value> link = {};
     std::vector<dsl::Value> incpaths = {}, libpaths = {};
+    // gcc's gcov, clang's llvm-profdata and llvm-cov, if the export names
+    // them: the coverage tools of a test job of a coverage configuration
+    // (COVERAGE-001 rule 4).
+    std::optional<dsl::Value> gcov = {}, llvm_profdata = {}, llvm_cov = {};
 };
 
 // The image a configuration's root names (SANDBOX-008): the image artifact
@@ -292,6 +296,15 @@ struct RunRequest {
     std::optional<RootDrivers> root_toolchain;
     bool root_toolchain_given = false;
 };
+
+// The llvm-tools of a rust toolchain, which a rust.test job of a coverage
+// configuration converts its test binaries' profiles with (COVERAGE-001
+// rule 6): llvm-profdata and llvm-cov in lib/rustlib/<host triple>/bin of
+// its sysroot, inside the image fs if it is an image's. Sets profdata and
+// llvm_cov to their paths; an error naming the toolchain (name), the two
+// tools and the llvm-tools component if the sysroot lacks either.
+std::string RustCoverageTools(const ident::RustToolchain& t, const oci::RootFs* fs, const std::string& name, std::string& profdata,
+                              std::string& llvm_cov);
 
 // Whether a job of kind executes commands, in a sandbox on the client's
 // machine or a worker, as opposed to the work Jolt performs itself (a
@@ -544,6 +557,12 @@ public:
     // identified as for a local build (DIST-001 rule 27); nothing if it has
     // none.
     std::optional<ident::Digest> OwnIdentity(const dsl::Config& c, const std::string& which);
+    // Why the rust toolchain of configuration c can't measure the coverage
+    // of Rust tests: it lacks llvm-profdata or llvm-cov (COVERAGE-001 rule
+    // 6, RustCoverageTools); nothing if it has them, if this machine has no
+    // rust toolchain for c (the job says why), or with --remote, where a
+    // worker's runs the job.
+    std::optional<std::string> RustCoverageError(const dsl::Config& c);
     // The most CPUs its jobs that execute commands may take together: the
     // machine's CPU limit, and the build's -j if it is smaller (ENGINE-005).
     int CpuLimit() const;

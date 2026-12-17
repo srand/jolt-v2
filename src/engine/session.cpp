@@ -12,6 +12,7 @@
 #include "dsl/workspace.hpp"
 #include "cache/local.hpp"
 #include "cache/remote.hpp"
+#include "coverage/helper.hpp"
 #include "cxx/googletest.hpp"
 #include "cxx/modules.hpp"
 #include "cxx/primitives.hpp"
@@ -4103,6 +4104,17 @@ private:
             if (auto* e = std::get_if<std::string>(&v)) return *e;
             tt.sysroot = std::get<dsl::Value>(v);
         }
+        // gcc's gcov, or clang's llvm-profdata and llvm-cov, which a test
+        // job of a coverage configuration converts its data with, if it
+        // names them (COVERAGE-001 rule 4).
+        if (!msvc) {
+            for (auto [n, to] : {std::pair{"gcov", &tt.gcov}, std::pair{"llvm_profdata", &tt.llvm_profdata}, std::pair{"llvm_cov", &tt.llvm_cov}}) {
+                if (!field(n)) continue;
+                auto v = output(n, false);
+                if (auto* e = std::get_if<std::string>(&v)) return *e;
+                *to = std::get<dsl::Value>(v);
+            }
+        }
         tt.env = inst.env;  // DSL-016
         return tt;
     }
@@ -5178,6 +5190,7 @@ private:
             if (!cxx::RunsNoCommand(job.kind)) withRoot(d, imageRoot);
             {
                 auto declared = std::make_shared<dsl::DeclaredJob>(job);
+                withCoverageTools(d, *declared, taskToolchain);  // COVERAGE-001
                 // A Python job's global config: the attributes its task
                 // instance reads (DSL-025, DSL-006).
                 if (dsl::RunsPython(*declared)) dsl::AddPythonConfig(*declared, configReads);
@@ -5241,6 +5254,35 @@ private:
         d.req.exported_env = env;
         for (const auto& x : env) {
             for (const auto& f : x.root_files) d.producers.insert(f.producer);
+        }
+    }
+
+    // A test job of a coverage configuration whose C/C++ toolchain is a
+    // task's runs the coverage tools its export toolchain names, gcov, or
+    // llvm_profdata and llvm_cov (COVERAGE-001 rule 4, DSL-016): the
+    // placeholders of its command become those paths of the task's
+    // outputs, which the job reads, so that a worker that runs it stages
+    // them as it stages any other (DIST-001). A tool the export doesn't name
+    // stays a placeholder, and the job fails naming it.
+    static void withCoverageTools(Declared& d, dsl::DeclaredJob& job, const std::optional<TaskToolchain>& tt) {
+        auto cov = job.fields.find("coverage");
+        if (!tt || !cxx::googletest::RunsProgram(job.kind) || cov == job.fields.end() || !cov->second.b) return;
+        const std::map<std::string, const std::optional<dsl::Value>*> tools = {
+            {coverage::GcovPlaceholder, &tt->gcov}, {coverage::ProfdataPlaceholder, &tt->llvm_profdata}, {coverage::LlvmCovPlaceholder, &tt->llvm_cov}};
+        for (auto& a : job.run.Mut()) {
+            bool has = false;
+            for (const auto& seg : a.segments) {
+                auto it = tools.find(seg.text);
+                has |= seg.kind == dsl::Segment::Kind::placeholder && it != tools.end() && it->second->has_value();
+            }
+            if (!has) continue;
+            for (auto& seg : a.segments.Mut()) {
+                auto it = tools.find(seg.text);
+                if (seg.kind != dsl::Segment::Kind::placeholder || it == tools.end() || !it->second->has_value()) continue;
+                const dsl::Value& tool = **it->second;
+                seg = dsl::Segment{dsl::Segment::Kind::path, tool.text, tool.producer};
+                d.producers.insert(tool.producer);
+            }
         }
     }
 
@@ -5344,6 +5386,7 @@ private:
             x.created_by = id;
             for (const auto& o : cj.job.outputs) outputs.push_back(dsl::Value::Generated(cj.job.id, o));
             ids.insert(cj.job.id);
+            withCoverageTools(x, cj.job, inst.task_toolchain);  // COVERAGE-001
             inst.info.jobs.push_back(cj.job);
             x.job = std::make_shared<dsl::DeclaredJob>(std::move(cj.job));
             declaredOf_[x.instance].insert(x.job->id);
@@ -7079,6 +7122,18 @@ private:
                     SecretValue v = LookUpSecret(*machine_, cap.substr(7));
                     if (!v.value) return std::format("{}:{}:{}: {}: caps.{}: {}", job.file, job.pos.line, job.pos.col, name, cap, v.error);
                 }
+            }
+        }
+        // A rust toolchain without the llvm-tools that coverage measures
+        // Rust tests with fails the evaluation, before any job runs
+        // (COVERAGE-001 rule 6); with --remote, or in an image, where the
+        // job runs checks its own.
+        if (opts_.run_jobs && !inspect_ && !list_ && executor_ && !cfg.root) {
+            for (const auto& job : te.jobs) {
+                auto cov = job.fields.find("coverage");
+                if ((job.kind != "rust.test" && job.kind != "rust.list") || cov == job.fields.end() || !cov->second.b) continue;
+                if (auto e = executor_->RustCoverageError(cfg)) return std::format("{}:{}:{}: {}: {}", job.file, job.pos.line, job.pos.col, name, *e);
+                break;
             }
         }
         if (opts_.run_jobs) declarePythonEnv(name, cfg, te);  // PYTHON-001

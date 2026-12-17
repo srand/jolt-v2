@@ -11,7 +11,9 @@
 // --cflag=<flag>... --archive=<file>...
 // --shared=<file>... --lib=<name>... --generated=<dir> --bin=<name>
 // --out=<file> --report=<file> --depfile=<file> --listing=<file>
+// --coverage=<file> --raw=<dir> --profdata=<llvm-profdata> --llvm-cov=<llvm-cov>
 #include "golang/primitives.hpp"
+#include "coverage/coverage.hpp"
 #include "files/paths.hpp"
 #include "golang/report.hpp"
 #include "rust/primitives.hpp"
@@ -43,6 +45,10 @@ struct Options {
     std::string mode;
     std::string cargo, rustc, workspace, workspace_ws, cargo_config, crates, tmp, target, linker, host, host_linker;
     std::string cc, cxx, ar, generated, bin, out, report, depfile, listing;
+    // Coverage (COVERAGE-001 rule 6): the job's coverage data, the directory
+    // the test binaries write their profiles into, and the rust
+    // toolchain's llvm-tools that convert them.
+    std::string coverage, raw, profdata, llvm_cov;
     std::vector<std::string> cflags, archives, shared, libs, args;
 };
 
@@ -151,6 +157,11 @@ private:
         for (const auto& a : o_.archives) flags.push_back("-Clink-arg=" + a);
         for (const auto& s : o_.shared) flags.push_back("-Clink-arg=" + s);
         for (const auto& l : o_.libs) flags.push_back("-Clink-arg=-l" + l);
+        // The crates instrumented for coverage (COVERAGE-001 rule 6).
+        if (!o_.coverage.empty()) {
+            flags.push_back("-C");
+            flags.push_back("instrument-coverage");
+        }
         std::string encoded;
         for (std::size_t k = 0; k < flags.size(); ++k) encoded += (k ? "\x1f" : "") + flags[k];
         std::vector<std::pair<std::string, std::string>> e = {
@@ -180,6 +191,8 @@ private:
         // rule 8).
         if (!o_.host_linker.empty() && !o_.host.empty() && o_.host != o_.target) linkerOf(o_.host, o_.host_linker);
         if (!o_.generated.empty()) e.emplace_back("JOLT_GENERATED_DIR", o_.generated);  // PROTO-003
+        // Each test binary's profile, in the job's own output directory.
+        if (!o_.coverage.empty()) e.emplace_back("LLVM_PROFILE_FILE", filepath::Join(o_.raw, "%p-%m.profraw").str());
         if (!o_.cc.empty()) {
             std::string cflags;
             for (const auto& f : o_.cflags) cflags += (cflags.empty() ? "" : " ") + f;
@@ -334,14 +347,66 @@ private:
             print(buildOutput);
             return writeReport({}, built, buildOutput);
         }
+        std::vector<std::string> tests;  // the test binaries, for coverage
         for (const auto& m : jsonLines(readText(json))) {
             if (str(m["reason"]) != "compiler-artifact" || !m["executable"].IsString()) continue;
             auto it = names.find(str(m["package_id"]));
             if (it != names.end()) binaries.executables[filepath::Base(str(m["executable"])).str()] = it->second;
+            if (m["profile"]["test"].IsBool() && m["profile"]["test"].AsBool()) tests.push_back(str(m["executable"]));
         }
+        if (!o_.coverage.empty()) (void)gos::MkdirAll(o_.raw, 0777);
         auto [code, output] = cargo(o_.args);
         print(output);
-        return writeReport(ParseCargoTest(output, binaries), code, output);
+        int result = writeReport(ParseCargoTest(output, binaries), code, output);
+        // A test that fails publishes no coverage data (COVERAGE-001 rule 16).
+        if (result != 0 || o_.coverage.empty()) return result;
+        return writeCoverage(tests);
+    }
+
+    // Jolt's coverage data of the Cargo workspace's own files, from the
+    // profiles the test binaries wrote, with the rust toolchain's
+    // llvm-profdata and llvm-cov (COVERAGE-001 rules 6 and 7): not the
+    // files of the crates of Cargo.lock, the standard library or generated
+    // sources, which lie outside the workspace as the paths are remapped,
+    // and no branches.
+    int writeCoverage(std::vector<std::string> tests) const {
+        auto fail = [&](const std::string& why) {
+            print("jolt-rust: " + why + "\n");
+            return 1;
+        };
+        std::vector<std::string> raws;
+        if (auto [entries, err] = gos::ReadDir(o_.raw); !err) {
+            for (const auto& e : entries) {
+                if (!e->IsDir() && e->Name().str().ends_with(".profraw")) raws.push_back(filepath::Join(o_.raw, e->Name().str()).str());
+            }
+        }
+        std::sort(raws.begin(), raws.end());
+        std::sort(tests.begin(), tests.end());
+        tests.erase(std::unique(tests.begin(), tests.end()), tests.end());
+        coverage::Data d;
+        if (!raws.empty() && !tests.empty()) {
+            const std::string merged = filepath::Join(o_.tmp, "coverage.profdata").str();
+            std::vector<std::string> merge = {o_.profdata, "merge", "-sparse", "-o", merged};
+            merge.insert(merge.end(), raws.begin(), raws.end());
+            std::string failed;
+            ident::OutputOptions opts;
+            opts.failed_output = &failed;
+            if (!ident::Output(merge, opts)) return fail(std::format("{} merge failed: {}", o_.profdata, failed));
+            std::vector<std::string> args = {o_.llvm_cov, "export", "-format=lcov", "-instr-profile=" + merged, tests.front()};
+            for (std::size_t k = 1; k < tests.size(); ++k) args.push_back("-object=" + tests[k]);
+            opts.with_stderr = false;
+            std::string err;
+            opts.stderr_text = &err;
+            auto out = ident::Output(args, opts);
+            if (!out) return fail(std::format("{} export failed: {}{}", o_.llvm_cov, failed, err));
+            const std::string prefix = o_.workspace_ws == "." ? std::string() : o_.workspace_ws;
+            auto converted = coverage::FromLcov(*out, "/jolt/workspace", prefix);
+            if (auto* e = std::get_if<std::string>(&converted)) return fail(*e);
+            d = std::get<coverage::Data>(converted);
+            for (auto& [path, f] : d.files) f.branches.clear();
+        }
+        if (!writeText(o_.coverage, coverage::Encode(d))) return fail(std::format("can't write {}", o_.coverage));
+        return 0;
     }
 
     int list() const {
@@ -412,6 +477,7 @@ std::optional<int> ProgramMain(int argc, char** argv) {
             {"--cc", &o.cc},             {"--cxx", &o.cxx},         {"--ar", &o.ar},               {"--generated", &o.generated},
             {"--bin", &o.bin},           {"--out", &o.out},         {"--report", &o.report},       {"--depfile", &o.depfile},
             {"--listing", &o.listing},   {"--cargo-config", &o.cargo_config},
+            {"--coverage", &o.coverage}, {"--raw", &o.raw},         {"--profdata", &o.profdata},   {"--llvm-cov", &o.llvm_cov},
         };
         std::map<std::string, std::vector<std::string>*> many = {
             {"--cflag", &o.cflags}, {"--archive", &o.archives}, {"--shared", &o.shared}, {"--lib", &o.libs}};

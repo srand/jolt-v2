@@ -52,6 +52,11 @@ inline constexpr const char* HelperPath = "/jolt/rust/bin/jolt-rust";
 inline constexpr const char* CargoPlaceholder = "rust.cargo";
 inline constexpr const char* RustcPlaceholder = "rust.rustc";
 inline constexpr const char* HelperPlaceholder = "rust.helper";
+// The rust toolchain's llvm-profdata and llvm-cov, the llvm-tools component
+// in lib/rustlib/<host triple>/bin of its sysroot, which a rust.test job of
+// a coverage configuration converts its profiles with (COVERAGE-001 rule 6).
+inline constexpr const char* LlvmProfdataPlaceholder = "rust.llvm_profdata";
+inline constexpr const char* LlvmCovPlaceholder = "rust.llvm_cov";
 
 // The listing a rust.list job writes: each package of the workspace, by
 // name, workspace directory ("." for the root) and whether it has tests,

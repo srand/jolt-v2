@@ -908,6 +908,17 @@ std::optional<ident::Digest> Executor::OwnIdentity(const dsl::Config& c, const s
     return std::nullopt;
 }
 
+std::optional<std::string> Executor::RustCoverageError(const dsl::Config& c) {
+    if (remoteToolchain_) return std::nullopt;
+    auto r = rustToolchain(c, false);
+    const auto* t = std::get_if<ident::RustToolchain>(&r);
+    if (!t) return std::nullopt;
+    std::string profdata, llvmCov;
+    auto e = RustCoverageTools(*t, nullptr, c.RustToolchain() ? c.RustToolchain()->name : std::string("rust"), profdata, llvmCov);
+    if (e.empty()) return std::nullopt;
+    return e;
+}
+
 int Executor::CpuLimit() const {
     int limit = cpus_.Limit();
     if (build_cpus_) limit = std::min(limit, build_cpus_->Limit());
@@ -1874,6 +1885,21 @@ static CoverageTools findCoverageTools(const ident::ToolchainSpec& spec, const s
     return out;
 }
 
+std::string RustCoverageTools(const ident::RustToolchain& t, const oci::RootFs* fs, const std::string& name, std::string& profdata,
+                              std::string& llvm_cov) {
+    const std::string bin = slash(slash(slash(slash(t.sysroot, "lib"), "rustlib"), t.host), "bin");
+    profdata = slash(bin, "llvm-profdata");
+    llvm_cov = slash(bin, "llvm-cov");
+    auto have = [&](const std::string& p) { return isRegular(fs ? inside(*fs, p) : p); };
+    const bool p = have(profdata), c = have(llvm_cov);
+    if (p && c) return {};
+    profdata.clear();
+    llvm_cov.clear();
+    return std::format("the rust toolchain \"{}\" ({}, version {}) has no {} in {}: coverage measures Rust tests with llvm-profdata and llvm-cov "
+                       "of its llvm-tools component (rustup component add llvm-tools)",
+                       name, t.rustc, t.version, !p && !c ? "llvm-profdata and llvm-cov" : !p ? "llvm-profdata" : "llvm-cov", bin);
+}
+
 bool ExecutesCommands(const std::string& kind) {
     return !(kind == "http" || kind == "perl.fetch" || kind == "patch" || kind == "tree" || kind == "archive" || kind == "git" ||
              kind == "go.modules" || kind == "rust.crates" || cmake::native::IsImport(kind) || kind == "googletest.report" ||
@@ -2641,10 +2667,12 @@ RunResult Executor::runReport(const RunRequest& req) {
     ident::JobInfluences inf;
     inf.kind = job.kind;
     inf.task = req.FingerprintTask();
-    // A suite job's coverage data aren't a report (COVERAGE-001).
+    // A suite job's, go.test job's or rust.test job's coverage data aren't
+    // a report (COVERAGE-001).
     std::vector<dsl::Value> reportInputs;
     for (const auto& in : job.inputs) {
         if (job.kind == "googletest.report" && !in.text.ends_with(".xml")) continue;
+        if ((job.kind == "go.report" || job.kind == "rust.report") && in.text.ends_with(".cov")) continue;
         reportInputs.push_back(in);
     }
     for (const auto& in : reportInputs) {
@@ -5350,6 +5378,19 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             if (a.IsPlainString() && a.Plain().starts_with("--target=")) rustTarget = a.Plain().substr(9);
         }
     }
+    // A rust.test or rust.list job of a coverage configuration: the rust
+    // toolchain's llvm-tools, llvm-profdata and llvm-cov in
+    // lib/rustlib/<host triple>/bin of its sysroot, which its identity
+    // covers with the sysroot (COVERAGE-001 rule 6, RUST-001 rule 1).
+    std::string rustProfdata, rustLlvmCov;
+    if (rt && job.fields.contains("coverage") && job.fields.at("coverage").b) {
+        auto err = RustCoverageTools(*rt, image ? &image->fs : nullptr, req.config->RustToolchain() ? req.config->RustToolchain()->name : std::string("rust"),
+                                     rustProfdata, rustLlvmCov);
+        if (!err.empty()) {
+            res.error = std::format("{}: {}", req.name, err);
+            return res;
+        }
+    }
     // A rust job that cross-compiles, whose target isn't rustc's host
     // triple: its build scripts and procedural macros, host code, are
     // linked with the C/C++ toolchain of the builtin configuration host
@@ -5887,7 +5928,28 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             res.error = std::format("{}: coverage isn't supported for a test job in an image (SANDBOX-008)", req.name);
             return res;
         }
-        covTools = findCoverageTools(t.spec, t.nix ? t.nix->store_paths : std::vector<std::string>{});
+        if (req.task_toolchain) {
+            // A toolchain from a task: the tools its export names, which the
+            // session made paths of the task's outputs in the command; a
+            // placeholder left is a tool it doesn't name (COVERAGE-001 rule
+            // 4, DSL-016).
+            std::vector<std::string> needed;
+            if (req.task_toolchain->kind == "gcc") needed = {coverage::GcovPlaceholder};
+            else if (req.task_toolchain->kind == "clang") needed = {coverage::ProfdataPlaceholder, coverage::LlvmCovPlaceholder};
+            std::string missing;
+            for (const auto& n : needed) {
+                bool left = std::any_of(job.run.begin(), job.run.end(), [&](const dsl::Value& a) {
+                    return std::any_of(a.segments.begin(), a.segments.end(),
+                                       [&](const dsl::Segment& seg) { return seg.kind == dsl::Segment::Kind::placeholder && seg.text == n; });
+                });
+                if (left) missing += (missing.empty() ? "" : " and ") + std::string(n).substr(10);
+            }
+            if (needed.empty()) missing = std::format("{} has no coverage support in Jolt", req.task_toolchain->kind);
+            else if (!missing.empty()) missing = std::format("the export toolchain of the task \"{}\" names no {}", req.task_toolchain->task, missing);
+            covTools.missing = missing;
+        } else {
+            covTools = findCoverageTools(t.spec, t.nix ? t.nix->store_paths : std::vector<std::string>{});
+        }
         if (!covTools.missing.empty()) {
             const dsl::Toolchain* named = req.config ? req.config->CxxToolchain() : nullptr;
             res.error = std::format("{}: the toolchain \"{}\" has no coverage tools: {}", req.name, named ? named->name : t.spec.kind, covTools.missing);
@@ -7083,6 +7145,17 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         }
         fixed.push_back(sandbox::Mount{self.str(), false, rust::HelperPath});
         exes.push_back(self.str());
+        // Its llvm-tools, for coverage (COVERAGE-001 rule 6): in the
+        // sysroot, where they and the files their links lead to are
+        // mounted with it.
+        for (const auto& tool : {rustProfdata, rustLlvmCov}) {
+            if (image || tool.empty()) continue;
+            exes.push_back(tool);
+            if (std::string c = canonical(tool); !c.empty() && c != tool) {
+                mounts.insert(c);
+                exes.push_back(c);
+            }
+        }
     }
     // A zig job's toolchain is its executable and library directory, or a
     // Nix zig's store paths (SANDBOX-001 rule 3, ZIG-001 rule 1); Jolt's
@@ -7122,6 +7195,16 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                 exes.push_back(c);
             }
             exes.push_back(p);
+        }
+        // A task toolchain's tools, staged with the task's outputs: their
+        // shared libraries (DSL-016).
+        for (const auto& a : job.run) {
+            const std::string head = a.segments.empty() ? std::string() : a.segments.front().text;
+            if (a.segments.size() != 2 || a.segments[1].kind != dsl::Segment::Kind::path || a.segments[1].producer.empty()) continue;
+            if (head != "--gcov=" && head != "--profdata=" && head != "--cov=") continue;
+            if (auto it = req.producers.find(a.segments[1].producer); it != req.producers.end()) {
+                exes.push_back(slash(slash(slash(stage, "deps"), ident::Hex(it->second)), a.segments[1].text));
+            }
         }
     }
     // gcc's instrumented compile removes a stale data file at the path its
@@ -7375,6 +7458,10 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                     arg += rt->rustc;
                 } else if (s.text == rust::HelperPlaceholder && rt) {
                     arg += rust::HelperPath;
+                } else if (s.text == rust::LlvmProfdataPlaceholder && rt) {
+                    arg += rustProfdata;  // COVERAGE-001
+                } else if (s.text == rust::LlvmCovPlaceholder && rt) {
+                    arg += rustLlvmCov;
                 } else if (s.text == zig::ZigPlaceholder && zt) {
                     arg += zt->exe;  // ZIG-001
                 } else if (s.text == zig::HelperPlaceholder && zt) {

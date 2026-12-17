@@ -65,7 +65,12 @@ rule rust.test {
   param parallel: bool = false
   param generated: list<path> = []
   param cc: bool = false
-  # The files a coverage report leaves out (COVERAGE-001 rule 11).
+  # With coverage = true, rust.coverage, the rust.test jobs instrument the
+  # crates with -C instrument-coverage and measure the Cargo workspace's own
+  # files with the rust toolchain's llvm-tools, and a coverage.report job
+  # merges their data into the artifact coverage (COVERAGE-001 rule 6); the
+  # files a coverage report leaves out (rule 11).
+  param coverage: bool = false
   param exclude: list<string> from coverage.exclude = []
 
   job rust.crates {
@@ -83,6 +88,7 @@ rule rust.test {
         crates      = outputs("crates/")[0]
         package     = package
         filter      = filter
+        coverage    = coverage
         features    = features
         profile     = profile
         generated   = generated
@@ -104,6 +110,7 @@ rule rust.test {
         crates      = outputs("crates/")[0]
         package     = package
         filter      = filter
+        coverage    = coverage
         features    = features
         profile     = profile
         generated   = generated
@@ -132,4 +139,25 @@ rule rust.test {
   # (DSL-008, RUST-002, RUST-003).
   provide cache = outputs("crates/")[0]
   provide report = outputs(".xml")[0]
+
+  # The coverage of every rust.test job, merged; with parallel = true, the
+  # data of the jobs its listing creates. The report shows the Cargo
+  # workspace's Rust sources (COVERAGE-001 rules 6 and 9).
+  switch coverage {
+    case true {
+      job coverage.report {
+        data    = outputs(".cov") + outputs(".list")
+        sources = [workspace]
+        exclude = exclude
+      }
+      export coverage {
+        data: list<path>    = outputs("data/")
+        html: path          = outputs("html/")[0]
+        sources: list<path> = [workspace]
+      }
+      provide coverage = outputs("data/") + outputs("html/")
+    }
+    case false {
+    }
+  }
 }

@@ -59,6 +59,8 @@ const std::vector<FieldDecl> buildFields = [] {
 const std::vector<FieldDecl> testFields = [] {
     auto f = common();
     f.push_back(field("filter", str()));
+    // rust.coverage (COVERAGE-001 rule 6).
+    f.push_back(field("coverage", boolean()));
     return f;
 }();
 
@@ -103,6 +105,13 @@ Value withPlaceholder(std::string prefix, std::string name, std::string suffix =
     v.segments.push_back(Segment{Segment::Kind::placeholder, std::move(name)});
     if (!suffix.empty()) v.segments.push_back(Segment{Segment::Kind::text, std::move(suffix)});
     return v;
+}
+
+// The options of the helper that make a rust.test job's coverage data
+// stem.cov from the profiles its test binaries write below stem.raw/
+// (COVERAGE-001 rule 6).
+std::vector<Value> coverageOptions(const std::string& stem) {
+    return {withPlaceholder("--coverage=", "out", "/" + stem + ".cov"), withPlaceholder("--raw=", "out", "/" + stem + ".raw")};
 }
 
 // The workspace path of a workspace directory: "" for the root.
@@ -270,6 +279,14 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
         for (const auto& l : getList(f, "libs")) c.run.push_back(text("--lib=" + l.Plain()));
     }
     for (const auto& g : generated) c.run.push_back(withPath("--generated=", g));
+    // With coverage, the rust toolchain's llvm-tools convert the test
+    // binaries' profiles (COVERAGE-001 rule 6); a rust.list job passes them
+    // to the jobs it creates.
+    const bool coverage = kind != "rust.build" && getBool(f, "coverage");
+    if (coverage) {
+        c.run.push_back(withPlaceholder("--profdata=", LlvmProfdataPlaceholder));
+        c.run.push_back(withPlaceholder("--llvm-cov=", LlvmCovPlaceholder));
+    }
 
     std::vector<Value> cargo;
     cargo.push_back(text(kind == "rust.build" ? "build" : "test"));
@@ -310,9 +327,13 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
         c.outputs.push_back("rust.list");
         c.run.push_back(withPlaceholder("--listing=", "out", "/rust.list"));
     } else {
-        std::string report = "rust.test/" + (package.empty() ? std::string("all") : package) + ".report";
-        c.outputs.push_back(report);
-        c.run.push_back(withPlaceholder("--report=", "out", "/" + report));
+        const std::string stem = "rust.test/" + (package.empty() ? std::string("all") : package);
+        c.outputs.push_back(stem + ".report");
+        c.run.push_back(withPlaceholder("--report=", "out", "/" + stem + ".report"));
+        if (coverage) {
+            c.outputs.push_back(stem + ".cov");
+            for (auto& o : coverageOptions(stem)) c.run.push_back(std::move(o));
+        }
     }
     c.run.push_back(text("--"));
     for (auto& a : cargo) c.run.push_back(std::move(a));
@@ -430,6 +451,9 @@ std::variant<std::vector<cmake::native::CreatedJob>, std::string> CreatedJobs(co
         j.depfile = "rust.d";
         const std::string report = "rust.test/" + p.name + ".report";
         j.outputs = {report};
+        // With coverage, its coverage data (COVERAGE-001 rule 6).
+        const bool coverage = list.fields.contains("coverage") && list.fields.at("coverage").b;
+        if (coverage) j.outputs.push_back("rust.test/" + p.name + ".cov");
         // The list job's command, testing the package and writing its report.
         bool afterDashes = false;
         for (std::size_t k = 0; k < list.run.size(); ++k) {
@@ -442,6 +466,9 @@ std::variant<std::vector<cmake::native::CreatedJob>, std::string> CreatedJobs(co
             if (!afterDashes && head.starts_with("--listing=")) {
                 j.run.push_back(withPlaceholder("--report=", "out", "/" + report));
                 j.run.push_back(withPlaceholder("--depfile=", "out", "/" + j.depfile));
+                if (coverage) {
+                    for (auto& o : coverageOptions("rust.test/" + p.name)) j.run.push_back(std::move(o));
+                }
                 continue;
             }
             if (!afterDashes && a.IsPlainString() && a.Plain() == "--") {

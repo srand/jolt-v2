@@ -64,6 +64,8 @@ const std::vector<FieldDecl> testFields = [] {
     f.push_back(field("count", integer()));
     f.push_back(field("short", boolean()));
     f.push_back(field("race", boolean()));
+    // go.coverage (COVERAGE-001 rule 5).
+    f.push_back(field("coverage", boolean()));
     return f;
 }();
 
@@ -301,13 +303,19 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
         }
         return c;
     }
+    const bool coverage = getBool(f, "coverage");
     if (kind == "go.list") {
         c.outputs.push_back("go.list");
         c.run.push_back(withPlaceholder("--listing=", "out", "/go.list"));
     } else {
-        std::string report = "go.test/" + (get(f, "package") ? getString(f, "package") : std::string("all")) + ".report";
-        c.outputs.push_back(report);
-        c.run.push_back(withPlaceholder("--report=", "out", "/" + report));
+        const std::string stem = "go.test/" + (get(f, "package") ? getString(f, "package") : std::string("all"));
+        c.outputs.push_back(stem + ".report");
+        c.run.push_back(withPlaceholder("--report=", "out", "/" + stem + ".report"));
+        // With coverage, the job's coverage data (COVERAGE-001 rule 5).
+        if (coverage) {
+            c.outputs.push_back(stem + ".cov");
+            c.run.push_back(withPlaceholder("--coverage=", "out", "/" + stem + ".cov"));
+        }
     }
     c.run.push_back(text("--pkg=" + (get(f, "package") ? getString(f, "package") : getString(f, "packages", "./..."))));
     c.run.push_back(text("--"));
@@ -319,6 +327,14 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
     if (getBool(f, "short")) c.run.push_back(text("-short"));
     c.run.push_back(text("-timeout=" + getString(f, "timeout", "10m")));
     if (getBool(f, "race")) c.run.push_back(text("-race"));
+    // Coverage of every package of the module, whichever package's tests
+    // run it (COVERAGE-001 rule 5); a go.list job passes these to the jobs
+    // it creates.
+    if (coverage) {
+        c.run.push_back(text("-cover"));
+        c.run.push_back(text(getBool(f, "race") ? "-covermode=atomic" : "-covermode=count"));
+        c.run.push_back(text("-coverpkg=./..."));
+    }
     return c;
 }
 
@@ -369,6 +385,10 @@ std::variant<std::vector<cmake::native::CreatedJob>, std::string> CreatedJobs(co
         }
         const std::string report = "go.test/" + pkg + ".report";
         j.outputs = {report};
+        // With coverage, its coverage data (COVERAGE-001 rule 5).
+        const bool coverage = list.fields.contains("coverage") && list.fields.at("coverage").b;
+        const std::string cov = "go.test/" + pkg + ".cov";
+        if (coverage) j.outputs.push_back(cov);
         // The list job's command, testing the package and writing its report.
         bool afterDashes = false;
         for (const auto& a : list.run) {
@@ -380,6 +400,7 @@ std::variant<std::vector<cmake::native::CreatedJob>, std::string> CreatedJobs(co
             if (!afterDashes && (first.starts_with("--listing=") || first.starts_with("--depfile="))) continue;
             if (!afterDashes && first.starts_with("--pkg=")) {
                 j.run.push_back(withPlaceholder("--report=", "out", "/" + report));
+                if (coverage) j.run.push_back(withPlaceholder("--coverage=", "out", "/" + cov));
                 j.run.push_back(text("--pkg=" + pkg));
                 continue;
             }
