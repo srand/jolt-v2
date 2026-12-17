@@ -286,36 +286,36 @@ Feature: Show build progress and the output of jobs, and keep their logs
     Then the build's log directory holds "linux-amd64-gcc/lib/cxx.compile-a.o.log" and "linux-amd64-gcc/lib+debug=true/cxx.compile-a.o.log"
 
   @ENGINE-006-S41
-  Scenario: A long job's latest output line is shown while it runs
+  Scenario: A long job's output scrolls in the output window while it runs
     Given a task "boost" in "ws" whose job "boost@linux-amd64-gcc cmake.configure build" writes "-- Looking for pthread.h", then after 2 s "-- Looking for pthread.h - found" to stdout, then runs for 5 s more
     When the user runs "jolt build boost" in "ws" in a terminal
-    Then 3 s after the job started, the line above the status line is "boost@linux-amd64-gcc cmake.configure build: -- Looking for pthread.h - found"
-    And no line naming the job has been printed above it yet
+    Then 3 s after the job started, the two lines above the status line are "boost@linux-amd64-gcc cmake.configure build: -- Looking for pthread.h" and "boost@linux-amd64-gcc cmake.configure build: -- Looking for pthread.h - found"
+    And no line naming the job has been printed above the window yet
 
   @ENGINE-006-S42
-  Scenario: A job that runs on a worker has its output line too
+  Scenario: The output of a job that runs on a worker scrolls in the window too
     Given a task "app" in "ws" whose job "app@linux-amd64-gcc job out" writes "step 1 of 3" to stderr and then runs for 5 s, and runs on a worker of the cluster
     When the user runs "jolt build --remote app" in "ws" in a terminal
-    Then while the job runs, the line above the status line is "app@linux-amd64-gcc job out: step 1 of 3", without escape codes
+    Then while the job runs, the window's last line is "app@linux-amd64-gcc job out: step 1 of 3", without escape codes
 
   @ENGINE-006-S43
-  Scenario: An output line shows what a progress display redraws, without control characters, cut to the terminal's width
+  Scenario: The window shows what a progress display redraws, without control characters, cut to the terminal's width
     Given a job "app@linux-amd64-gcc job out" of "ws" that writes "\x1b[1m10%\x1b[0m\r\x1b[1m55%\x1b[0m" to stdout without a newline and then runs for 5 s
     When the user runs "jolt build" in "ws" in a terminal 30 columns wide
-    Then while the job runs, its output line is "app@linux-amd64-gcc job out: 5", the first 30 characters of "app@linux-amd64-gcc job out: 55%"
+    Then while the job runs, the window's last line is "app@linux-amd64-gcc job out: 5", the first 30 characters of "app@linux-amd64-gcc job out: 55%"
 
   @ENGINE-006-S44
-  Scenario: At most 4 output lines are shown
-    Given 6 jobs of "ws" that each write a line to stdout and then run for 5 s, all running at once
-    When the user runs "jolt build -j 6" in "ws" in a terminal
-    Then while they run, the 4 jobs that started first have output lines, followed by the line "and 2 more running jobs", above the status line
+  Scenario: The window holds the 10 most recent lines of all running jobs, in the order they arrived
+    Given a job "a@linux-amd64-gcc job out" of "ws" that writes "a1" to "a8", one line every 100 ms, and a job "b@linux-amd64-gcc job out" that starts 50 ms later and writes "b1" to "b8", one line every 100 ms, both then running for 5 s
+    When the user runs "jolt build -j 2" in "ws" in a terminal 40 lines high
+    Then while they run, the window has 10 lines: the last 10 of "a1", "b1", "a2", "b2" and so on up to "b8", each starting with its job's name and ": "
 
   @ENGINE-006-S45
-  Scenario: When a job finishes, its output line goes and its output is printed as before
-    Given a job "app@linux-amd64-gcc job out" of "ws" that writes "one" and "two" to stdout over 3 s and succeeds
-    When the user runs "jolt build" in "ws" in a terminal
-    Then once it finishes, the job has no output line
-    And the terminal shows the line "succeeded app@linux-amd64-gcc job out (3.0 s)" followed by "one" and "two"
+  Scenario: A finished job's output is printed above the window in one piece, and the window goes when the build ends
+    Given a job "app@linux-amd64-gcc job out" of "ws" that writes "one" and "two" to stdout over 3 s and succeeds, and a job "lib@linux-amd64-gcc job out" that writes "x" and runs for 10 s
+    When the user runs "jolt build -j 2" in "ws" in a terminal
+    Then once app's job finishes, the line "succeeded app@linux-amd64-gcc job out (3.0 s)" followed by "one" and "two" is printed above the window, while the window still shows "lib@linux-amd64-gcc job out: x"
+    And once the build ends, the terminal has no line that starts with "lib@linux-amd64-gcc job out: " or "app@linux-amd64-gcc job out: "
     And the build's jolt.log has no line that starts with "app@linux-amd64-gcc job out: "
 
   @ENGINE-006-S46
@@ -336,8 +336,8 @@ Feature: Show build progress and the output of jobs, and keep their logs
     And the job log file "linux-amd64-gcc/lib/cxx.compile-a.o.log" and the build's jolt.log hold "a.c:1:1: warning: unused"
 
   @ENGINE-006-S48
-  Scenario: -m mutes a succeeded job that ran on a worker and still shows its output line
+  Scenario: -m mutes a succeeded job that ran on a worker, whose output still scrolls in the window
     Given a task "app" in "ws" whose job "app@linux-amd64-gcc job out" writes "step 1 of 3" to stdout, runs for 5 s and succeeds, and runs on a worker of the cluster
     When the user runs "jolt build -m --remote app" in "ws" in a terminal
-    Then while the job runs, the line above the status line is "app@linux-amd64-gcc job out: step 1 of 3"
+    Then while the job runs, the window's last line is "app@linux-amd64-gcc job out: step 1 of 3"
     And the line that starts with "succeeded app@linux-amd64-gcc job out (" is not followed by "step 1 of 3"

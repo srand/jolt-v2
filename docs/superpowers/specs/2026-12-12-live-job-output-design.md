@@ -29,22 +29,28 @@ hides a job's output unless it fails.
   Delays output arbitrarily. Rejected.
 - C. Stream only jobs running longer than a few seconds, prefixed. Two
   behaviours, and the same interleaving as A. Rejected.
-- D (chosen). On a terminal, a live tail: one in-place line per running job
-  with its latest output line, above the transfer and status lines; the full
-  output is printed as one block when the job finishes, as today. When stdout
-  isn't a terminal, output stays in blocks, and a "running <job> (<time>)"
-  line every 30 s shows a long job is alive.
+- D. One in-place line per running job with its latest output line.
+  Superseded by E: it shows one line of each job, not the flow of output.
+- E (chosen, the user's design). On a terminal, a scrolling output window of
+  a fixed number of lines above the transfer and status lines, where every
+  running job's output goes as it arrives, each line tagged with its job.
+  When a job finishes, its output is printed atomically above the window, as
+  today. The window is removed when the build ends. When stdout isn't a
+  terminal, output stays in blocks, and a "running <job> (<time>)" line every
+  30 s shows a long job is alive.
 
 ## Decided
 
-- D on a terminal (user). No prefixed streaming anywhere (user, for Emacs).
+- A scrolling output window on a terminal, hidden when the build ends; finished jobs' output atomically above it (user). No prefixed streaming anywhere (user, for Emacs).
 - `--mute` as in legacy Jolt: only failed jobs' output is printed (user).
 
 ## Proposed by Claude (open questions in ENGINE-006)
 
-- Output line format `<job name>: <last line>`, at most 4 lines, then
-  "and <n> more running jobs"; carriage returns, escape codes and control
-  characters removed; cut to the terminal's width.
+- Window height 10 lines, or half the terminal if less; it grows to that
+  as lines arrive, then scrolls.
+- Each window line is `<job name>: <line>`; carriage returns, escape codes
+  and control characters removed; cut to the terminal's width.
+- A finished job's lines stay in the window until they scroll out.
 - 30 s interval for the non-terminal line, on stdout, not in jolt.log.
 - With `--mute`, workers keep streaming output (the tail needs it); no
   change to contracts/scheduler.proto, which already streams JobOutput live.
@@ -53,5 +59,5 @@ hides a job's output unless it fails.
 
 The client already receives a remote job's output as it happens
 (`src/dist/client.cpp`, JobOutput) and the terminal UI already draws
-transfer lines in place (`src/cli/live.cpp`): the tail is a third kind of
-in-place line fed from the same output path for local and remote jobs.
+transfer lines in place (`src/cli/live.cpp`): the window is a third kind of
+in-place block fed from the same output path for local and remote jobs.
