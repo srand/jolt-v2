@@ -517,6 +517,24 @@ and `rule.rust.test` provides `cache` and `report`, the path of
 workspace paths only: a directory that a job produces is an error naming
 the rule, the param and the line.
 
+## rule.zig.executable, rule.zig.library and rule.zig.test
+
+Build a Zig program or library and run Zig tests with the configuration's
+zig toolchain, over the jobs `zig.build` and `zig.test`. Guide, with the
+params: [Zig programs](../guide/zig.md).
+
+| Rule | Artifact | Fields | Transitive |
+| --- | --- | --- | --- |
+| `rule.zig.executable` | `bin` | `program`: the program | no |
+| `rule.zig.library` | `archive` | `files`: `lib<name>.a` (`<name>.lib` on Windows) | yes |
+| `rule.zig.library`, `shared = true` | `shared` | `files`: `lib<name>.so` (`.dylib`, `<name>.dll`); `runtime` | yes |
+| `rule.zig.library` | `headers` | `files`, `incpaths` and `defines`, empty: an `export headers` block of the task adds the library's C headers | yes |
+| `rule.zig.test` | `report` | `files`: `<task>.xml` | no |
+
+`rule.zig.executable` also provides `program`, `rule.zig.library`
+`archive` or `shared`, the library's path, and `rule.zig.test` `report`,
+the path of `<task>.xml`, as results for the later use lines of the task.
+
 ## rule.pytest
 
 Run Python tests with pytest, with the interpreter and environment of the

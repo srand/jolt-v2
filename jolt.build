@@ -133,6 +133,7 @@ task jolt.verify {
     use host.protoc-gen-tonic
     use host.flatc
     use host.go
+    use host.zig
     use host.autoreconf
     use host.autoconf
     use host.autoheader

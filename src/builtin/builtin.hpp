@@ -8,7 +8,9 @@
 // (PATCH-001),
 // rule.googletest.run (CXX-007, CXX-008), rule.oci.pull and
 // rule.oci.push (DOCKER-002, DOCKER-003), rule.rust.executable and
-// rule.rust.test (RUST-001, RUST-002), and rule.pytest (PYTHON-002).
+// rule.rust.test (RUST-001, RUST-002), rule.pytest (PYTHON-002), and
+// rule.zig.executable, rule.zig.library and rule.zig.test (ZIG-001,
+// ZIG-002).
 #pragma once
 
 #include <string>

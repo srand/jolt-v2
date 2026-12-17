@@ -21,6 +21,7 @@
 #include "ident/go.hpp"
 #include "ident/python.hpp"
 #include "ident/rust.hpp"
+#include "ident/zig.hpp"
 #include "ident/nix.hpp"
 #include "pkgconfig/pkgconfig.hpp"
 #include "sandbox/sandbox.hpp"
@@ -394,6 +395,8 @@ public:
     void SetRustLookup(RustLookup l) { rustLookup_ = std::move(l); }
     using PythonLookup = std::function<std::optional<ident::PythonToolchain>(const dsl::Config&)>;
     void SetPythonLookup(PythonLookup l) { pythonLookup_ = std::move(l); }
+    using ZigLookup = std::function<std::optional<ident::ZigToolchain>(const dsl::Config&)>;
+    void SetZigLookup(ZigLookup l) { zigLookup_ = std::move(l); }
 
     // The builtin configuration host (DSL-005) for an execution platform,
     // its os and arch, whose C/C++ toolchain links the build scripts and
@@ -404,8 +407,8 @@ public:
     void SetHostConfig(HostConfig h) { hostConfig_ = std::move(h); }
 
     // With --remote (DIST-001): the identity of a configuration's toolchain
-    // of a kind, "cxx" (its C/C++ toolchain), "go", "rust" or "python"
-    // (GO-001, RUST-001, PYTHON-001), is the one the scheduler chose, or an error if none is
+    // of a kind, "cxx" (its C/C++ toolchain), "go", "rust", "zig" or "python"
+    // (GO-001, RUST-001, ZIG-001, PYTHON-001), is the one the scheduler chose, or an error if none is
     // available; it may block until it is known. Nothing for a toolchain
     // whose identity the client computes on this machine: a Nix toolchain
     // in a build that has a Nix environment (CXX-005, DIST-005). With the
@@ -498,6 +501,12 @@ public:
     // The same for its rust toolchain (DSL-023, RUST-001).
     std::optional<std::string> CheckRustToolchain(const dsl::Config& c) {
         auto t = rustToolchain(c);
+        if (auto* e = std::get_if<std::string>(&t)) return *e;
+        return std::nullopt;
+    }
+    // The same for its zig toolchain (DSL-023, ZIG-001).
+    std::optional<std::string> CheckZigToolchain(const dsl::Config& c) {
+        auto t = zigToolchain(c);
         if (auto* e = std::get_if<std::string>(&t)) return *e;
         return std::nullopt;
     }
@@ -630,6 +639,7 @@ private:
     GoLookup goLookup_;
     RustLookup rustLookup_;
     PythonLookup pythonLookup_;
+    ZigLookup zigLookup_;
     HostConfig hostConfig_;
     RemoteToolchain remoteToolchain_;
     std::shared_ptr<const ident::NixEnvironment> nix_;
@@ -795,6 +805,13 @@ private:
     gopp::sync::Mutex rustMu_;
     std::map<std::string, std::variant<ident::RustToolchain, std::string>> rustToolchains_;     // by configuration name
     std::map<std::string, std::variant<ident::RustToolchain, std::string>> ownRustToolchains_;  // with --remote, this machine's (DIST-006)
+    // The zig toolchain of a configuration, found on this machine's PATH and
+    // identified once per build (ZIG-001); with --remote, as for go.
+    std::variant<ident::ZigToolchain, std::string> zigToolchain(const dsl::Config& c, bool own = false);
+    std::variant<ident::ZigToolchain, std::string> discoverZig(const dsl::Config& c);
+    gopp::sync::Mutex zigMu_;
+    std::map<std::string, std::variant<ident::ZigToolchain, std::string>> zigToolchains_;     // by configuration name
+    std::map<std::string, std::variant<ident::ZigToolchain, std::string>> ownZigToolchains_;  // with --remote, this machine's (DIST-006)
     // The interpreter of a configuration's python toolchain, found on this
     // machine's PATH and identified once per build (PYTHON-001); with
     // --remote, as for go.

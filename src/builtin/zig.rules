@@ -1,0 +1,120 @@
+# The builtin Zig rules (ZIG-001, ZIG-002), over the primitives zig.build
+# and zig.test. Their params have short names in the family zig, so tasks
+# set them as zig.<name> (DSL-008). root is the root source file, main.zig
+# in the recipe's directory by default. zig.build and zig.test run the
+# configuration's zig toolchain (DSL-005, DSL-023) for its target, with
+# zig's caches in the job's temp directory; with cc = true, also with the
+# headers, archives, shared libraries and libs of the task's dependencies
+# and the target's libc. They never run zig build: build.zig and
+# build.zig.zon aren't read.
+
+rule zig.executable {
+  param root: path = "main.zig"
+  param name: string = ""
+  param optimize: string in ["Debug", "ReleaseSafe", "ReleaseFast", "ReleaseSmall"] = "Debug"
+  param args: list<string> = []
+  param cc: bool = false
+
+  # zig build-exe on root; the program is named after root's stem unless
+  # name is set.
+  job zig.build {
+    root        = root
+    name        = name
+    optimize    = optimize
+    args        = args
+    cc          = cc
+    headers     = deps.headers.files
+    incpaths    = deps.headers.incpaths
+    defines     = deps.headers.defines
+    archives    = deps.archive.files
+    shared_libs = deps.shared.files
+    libs        = unique(deps.archive.libs + deps.shared.libs)
+  }
+
+  export bin {
+    program = outputs("")[0]
+  }
+  # The program, for a later use line of the task (DSL-008).
+  provide program = outputs("")[0]
+}
+
+rule zig.library {
+  param root: path = "main.zig"
+  param name: string = ""
+  param optimize: string in ["Debug", "ReleaseSafe", "ReleaseFast", "ReleaseSmall"] = "Debug"
+  param args: list<string> = []
+  param cc: bool = false
+  param shared: bool = false
+
+  # zig build-lib on root, with -dynamic for a shared library.
+  job zig.build {
+    root        = root
+    name        = name
+    optimize    = optimize
+    args        = args
+    cc          = cc
+    library     = true
+    shared      = shared
+    headers     = deps.headers.files
+    incpaths    = deps.headers.incpaths
+    defines     = deps.headers.defines
+    archives    = deps.archive.files
+    shared_libs = deps.shared.files
+    libs        = unique(deps.archive.libs + deps.shared.libs)
+  }
+
+  # The library's C headers, which an export headers block of the task
+  # adds (CXX-002).
+  export headers {
+    files: list<path>     = []
+    incpaths: list<path>  = []
+    defines: list<string> = []
+  }
+  switch shared {
+    case false {
+      export archive {
+        files = outputs("")
+      }
+      # The library, for a later use line of the task (DSL-008).
+      provide archive = outputs("")[0]
+    }
+    case true {
+      export shared {
+        files   = outputs("")
+        runtime = unique(deps.shared.files + deps.shared.runtime)
+      }
+      provide shared = outputs("")[0]
+    }
+  }
+}
+
+rule zig.test {
+  param root: path = "main.zig"
+  param optimize: string in ["Debug", "ReleaseSafe", "ReleaseFast", "ReleaseSmall"] = "Debug"
+  param args: list<string> = []
+  param cc: bool = false
+  param filter: string = ""
+
+  # zig test on root, which compiles the tests of root and the files it
+  # imports and runs them; the JUnit report <task>.xml (ZIG-002).
+  job zig.test {
+    root        = root
+    optimize    = optimize
+    args        = args
+    cc          = cc
+    filter      = filter
+    headers     = deps.headers.files
+    incpaths    = deps.headers.incpaths
+    defines     = deps.headers.defines
+    archives    = deps.archive.files
+    shared_libs = deps.shared.files
+    libs        = unique(deps.archive.libs + deps.shared.libs)
+  }
+
+  # Requesting the task runs its tests (ENGINE-004).
+  export report {
+    files: list<path> = outputs(".xml")
+  }
+  # The report, for a later use line of the task (DSL-008).
+  provide report = outputs(".xml")[0]
+}

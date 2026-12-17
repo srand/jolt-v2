@@ -2473,6 +2473,53 @@ TEST_F(ClusterTest, DIST001_S42_APythonJobGoesOnlyToWorkersWithTheChosenPythonTo
     EXPECT_FALSE(contains(errors(r) + printed + workerLogs(), "mismatch")) << workerLogs();
 }
 
+// ZIG-001-S09, DIST-001 rule 10, DIST-002 rules 5 and 6: w1 and w2 detect
+// the zig on PATH and report it with the same identity, w3 has gcc only;
+// the scheduler chooses that identity for the zig toolchain zig014, and the
+// zig.build job goes only to w1 or w2, where it runs with that zig with the
+// local build's fingerprint.
+TEST_F(ClusterTest, ZIG001_S09_WorkersReportTheirZigToolchainAndTheSchedulerChoosesItsIdentity) {
+    auto zig = OnPath("zig");
+    if (!zig) GTEST_SKIP() << "no zig on PATH: the Zig rules aren't tested (ZIG-001)";
+    const std::string zigDir = zig->substr(0, zig->rfind('/'));
+    std::optional<jolt::dist::ConfiguredToolchain> detected;
+    for (const auto& t : jolt::dist::DetectToolchains(zigDir)) {
+        if (t.kind == "zig") detected = t;
+    }
+    ASSERT_TRUE(detected);
+    EXPECT_EQ(detected->driver, *zig);
+    auto identified = jolt::dist::IdentifyToolchain(*detected, Join(base, "identify-cache"), zigDir);
+    ASSERT_TRUE(std::holds_alternative<jolt::dist::WorkerToolchain>(identified)) << std::get<std::string>(identified);
+    const auto& wt = std::get<jolt::dist::WorkerToolchain>(identified);
+    ASSERT_TRUE(wt.zig);
+    EXPECT_EQ(wt.identity, wt.zig->identity);
+    const std::string minor = wt.version.substr(0, wt.version.find('.', wt.version.find('.') + 1));
+
+    write("build/rules/toolchains.rules", "toolchain zig014 : zig { version = \"" + minor + "\" }\n");
+    write("hello/main.zig", "const std = @import(\"std\");\n\npub fn main() void {\n    std.debug.print(\"hello\\n\", .{});\n}\n");
+    write("hello/jolt.build", "task hello {\n  use rule.zig.executable { name = \"hello\" }\n}\n");
+    extraConfigs = "config linux-amd64-zig {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = [\"gcc\", \"zig014\"]\n}\n";
+    workspace(false);
+    auto local = run({"hello@linux-amd64-zig"}, false, Join(base, "local-cache"));
+    ASSERT_EQ(local.exit_code, 0) << errors(local) << printed;
+    const auto fps = fingerprintsOfKinds(local, {"zig.build"});
+    ASSERT_EQ(fps.size(), 1u) << printed;
+    RemoveAll(Join(ws, ".jolt"));
+
+    startWorker("w3");
+    auto& w1 = startWorker("w1", {.conf = toolchainBlock("zig", *zig)});
+    auto& w2 = startWorker("w2", {.conf = toolchainBlock("zig", *zig)});
+    for (auto* w : {&w1, &w2}) EXPECT_TRUE(contains(w->log->str(), std::format("toolchain zig {} {}", wt.version, *zig))) << w->log->str();
+    workspace(true);
+    auto r = run({"hello@linux-amd64-zig"}, true, Join(base, "remote-cache"));
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << workerLogs();
+    EXPECT_EQ(fingerprintsOfKinds(r, {"zig.build"}), fps);
+    EXPECT_TRUE(cached(Join(base, "w1", "cache"), fps[0]) || cached(Join(base, "w2", "cache"), fps[0])) << workerLogs();
+    EXPECT_FALSE(cached(Join(base, "w3", "cache"), fps[0])) << workerLogs();
+    EXPECT_EQ(jolt::ident::Output({Join(ws, ".jolt/out/linux-amd64-zig/hello/bin/hello")}).value_or("(failed)"), "hello\n");
+    EXPECT_FALSE(contains(errors(r) + printed + workerLogs(), "mismatch")) << workerLogs();
+}
+
 // DSL-003-S12: the client reads the values of a task's env list, and a job
 // on a worker gets them, never the worker's own.
 TEST_F(ClusterTest, DSL003_S12_AJobOnAWorkerGetsTheClientsValueOfAListedVariable) {

@@ -13,8 +13,9 @@
 # rule.flatbuffers.cxx, rule.flatbuffers.go and rule.flatbuffers.rust
 # (FLATBUF-001), and go, which the tests of the Go rules and of
 # rule.protobuf.go and rule.flatbuffers.go build with (GO-001, PROTO-002,
-# FLATBUF-001), and autoconf, automake, libtool, m4 and perl, which the
-# tests of rule.autotools run (AUTOTOOLS-001).
+# FLATBUF-001), autoconf, automake, libtool, m4 and perl, which the
+# tests of rule.autotools run (AUTOTOOLS-001), and zig 0.14, which the tests
+# of the Zig rules build with (ZIG-001, ZIG-002).
 #
 #   nix-shell
 #   artifacts/jolt/bin/jolt build
@@ -245,6 +246,7 @@ let
     ln -s ${pkgs.perl}/bin/perl $out/bin/
     ln -s ${pkgs.nix}/bin/nix-store $out/bin/
     ln -s ${rustc}/bin/rustc ${rustc}/bin/rustdoc ${pkgs.cargo}/bin/cargo $out/bin/
+    ln -s ${pkgs.zig_0_14}/bin/zig $out/bin/
     ln -s ${pkgs.gcc}/bin/gcc $out/bin/x86_64-unknown-linux-gnu-gcc
     ln -s ${pkgs.gcc}/bin/g++ $out/bin/x86_64-unknown-linux-gnu-g++
   '';

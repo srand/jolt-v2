@@ -676,6 +676,10 @@ public:
                 if (const dsl::Toolchain* r = it->second.RustToolchain(); r && !r->version.empty()) {
                     if (auto e = executor_->CheckRustToolchain(it->second)) return abandon(discovering, 2, *e);
                 }
+                // And of its zig toolchain's version (ZIG-001).
+                if (const dsl::Toolchain* z = it->second.ZigToolchain(); z && !z->version.empty()) {
+                    if (auto e = executor_->CheckZigToolchain(it->second)) return abandon(discovering, 2, *e);
+                }
                 // And of its python toolchain's interpreter (PYTHON-001 rule
                 // 11), unless a task provides it.
                 if (const dsl::Toolchain* py = it->second.PythonToolchain(); py && !py->version.empty() && py->task.empty()) {
@@ -1898,6 +1902,8 @@ private:
                 toolchainRequests_.push_back(toolchainRequest(name, c, *tc));
             }
             if (const dsl::Toolchain* g = c.GoToolchain(); g && !nixProgram("go")) toolchainRequests_.push_back(toolchainRequest(name, c, *g));
+            // Its zig toolchain (ZIG-001 rule 1).
+            if (const dsl::Toolchain* z = c.ZigToolchain(); z && !nixProgram("zig")) toolchainRequests_.push_back(toolchainRequest(name, c, *z));
             if (const dsl::Toolchain* r = c.RustToolchain()) {
                 if (!nixProgram("rustc")) toolchainRequests_.push_back(toolchainRequest(name, c, *r));
                 rustPlatforms.insert(platformOf(c));
@@ -1985,6 +1991,7 @@ private:
             auto [os, arch] = platformOf(c);
             const dsl::Toolchain* tc = which == "go"       ? c.GoToolchain()
                                        : which == "rust"   ? c.RustToolchain()
+                                       : which == "zig"    ? c.ZigToolchain()
                                        : which == "python" ? c.PythonToolchain()
                                                            : c.CxxToolchain();
             if (!tc) return std::format("the configuration \"{}\" names no {} toolchain", c.name, which == "cxx" ? std::string("C/C++") : which);
@@ -1994,6 +2001,7 @@ private:
             if (which == "cxx" && nixToolchain(*tc)) return std::nullopt;
             if (which == "go" && nixProgram("go")) return std::nullopt;
             if (which == "rust" && nixProgram("rustc")) return std::nullopt;
+            if (which == "zig" && nixProgram("zig")) return std::nullopt;
             if (which == "python" && nixProgram("python3")) return std::nullopt;
             // The configuration's request of its execution platform: the
             // builtin configuration host has one per platform (RUST-001

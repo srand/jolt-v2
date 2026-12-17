@@ -49,6 +49,7 @@ nav:
       - googletest programs: guide/googletest.md
       - Go programs: guide/go.md
       - Rust programs: guide/rust.md
+      - Zig programs: guide/zig.md
       - Python packages and pytest: guide/python.md
       - Protocol buffers: guide/protobuf.md
       - FlatBuffers: guide/flatbuffers.md

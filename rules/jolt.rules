@@ -61,6 +61,14 @@ host sed
 host grep
 host awk
 
+# zig, which the tests of rule.zig.executable, rule.zig.library and
+# rule.zig.test build with (ZIG-001, ZIG-002): nix-shell provides it
+# (shell.nix). It is a glibc program of the Nix store, whose library
+# directory is beside it in its store path, so the store is readable.
+host zig {
+  dirs = ["/nix/store"]
+}
+
 # rustc and cargo, which the tests of rule.rust.executable and rule.rust.test
 # build with (RUST-001, RUST-002), and the glibc gcc that links their
 # programs for x86_64-unknown-linux-gnu (its g++ is beside the program it

@@ -76,6 +76,7 @@ std::vector<ConfiguredToolchain> DetectToolchains(const std::string& path_env) {
     if (auto rustc = ident::FindOnPath("rustc", path_env); rustc && executable(*rustc) && CargoOf(*rustc, path_env)) {
         out.push_back(ConfiguredToolchain{"rust", *rustc});
     }
+    if (auto zig = ident::FindOnPath("zig", path_env); zig && executable(*zig)) out.push_back(ConfiguredToolchain{"zig", *zig});  // ZIG-001
     if (auto py = ident::FindOnPath("python3", path_env); py && executable(*py)) out.push_back(ConfiguredToolchain{"python", *py});
     return out;
 }
@@ -129,6 +130,12 @@ std::variant<WorkerToolchain, std::string> identifyGoOrRust(const ConfiguredTool
         w.go = std::get<ident::GoToolchain>(std::move(found));
         w.version = w.go->version;
         w.identity = w.go->identity;
+    } else if (t.kind == "zig") {
+        auto found = ident::DiscoverZig(exe, index, cache_dir);
+        if (auto* e = std::get_if<std::string>(&found)) return std::format("{}: {}", t.driver, *e);
+        w.zig = std::get<ident::ZigToolchain>(std::move(found));
+        w.version = w.zig->version;
+        w.identity = w.zig->identity;
     } else if (t.kind == "python") {
         // Its links followed, as the client's executor finds python3
         // (PYTHON-001 rules 1 and 8).
@@ -156,7 +163,7 @@ std::variant<WorkerToolchain, std::string> identifyGoOrRust(const ConfiguredTool
 
 std::variant<WorkerToolchain, std::string> IdentifyToolchain(const ConfiguredToolchain& t, const std::string& cache_dir, const std::string& path_env) {
     if (t.kind == "msvc") return std::format("{}: msvc toolchains aren't supported on this machine yet", t.driver);
-    if (t.kind == "go" || t.kind == "rust" || t.kind == "python") return identifyGoOrRust(t, cache_dir, path_env);
+    if (t.kind == "go" || t.kind == "rust" || t.kind == "zig" || t.kind == "python") return identifyGoOrRust(t, cache_dir, path_env);
     // Kept in its cache directory between runs (IDENT-003).
     auto spec = ident::CachedDiscoverGnuToolchain(t.kind, CxxDriver(t), nullptr, {}, cache_dir);
     if (auto* e = std::get_if<std::string>(&spec)) return *e;

@@ -33,11 +33,11 @@ struct ToolchainDef {
 // bases (DSL-023).
 struct Toolchain {
     std::string name;     // as configurations name it
-    std::string kind;     // gcc, clang, msvc, go or rust: its builtin root's
+    std::string kind;     // gcc, clang, msvc, go, rust, zig or python: its builtin root's
     std::string version;  // the version a machine toolchain must match, empty if unset
     std::string cc, cxx, cl;  // driver paths to use instead of looking them up on PATH, empty if unset
     std::string task;     // the task whose export toolchain provides it (DSL-016), empty if unset
-    std::string target;   // a rust toolchain's Rust target triple (RUST-001), empty if unset
+    std::string target;   // a rust toolchain's Rust target triple (RUST-001) or a zig one's Zig target triple (ZIG-001), empty if unset
     // A python toolchain's packages file (PYTHON-001): its workspace path,
     // and the file and position of the setting, empty if unset.
     std::string packages;
@@ -45,15 +45,15 @@ struct Toolchain {
     Pos packages_pos;
     std::string file;     // where it is defined, empty for a builtin one
     Pos pos;
-    // C/C++ for gcc, clang and msvc; go for go; rust for rust; python for
-    // python.
-    std::string Language() const { return kind == "go" || kind == "rust" || kind == "python" ? kind : "C/C++"; }
+    // C/C++ for gcc, clang and msvc; go for go; rust for rust; zig for zig;
+    // python for python.
+    std::string Language() const { return kind == "go" || kind == "rust" || kind == "zig" || kind == "python" ? kind : "C/C++"; }
 };
 
 // The toolchains a workspace's configurations can name, by name.
 using Toolchains = std::map<std::string, Toolchain>;
 
-// The builtin toolchains: gcc, clang, msvc, go, rust and python (DSL-023).
+// The builtin toolchains: gcc, clang, msvc, go, rust, zig and python (DSL-023).
 const Toolchains& BuiltinToolchains();
 
 // The builtin toolchains and the definitions of a workspace's rules, their
@@ -105,6 +105,7 @@ struct Config {
     const Toolchain* CxxToolchain() const;
     const Toolchain* GoToolchain() const;
     const Toolchain* RustToolchain() const;
+    const Toolchain* ZigToolchain() const;     // ZIG-001
     const Toolchain* PythonToolchain() const;  // PYTHON-001
 };
 

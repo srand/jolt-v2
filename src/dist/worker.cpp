@@ -315,7 +315,7 @@ pb::WorkerEvent Worker::registration(bool* complete) {
         ot->Identity = bytes(t.identity);
         // A C/C++ toolchain's target, rustc's host triple, nothing for go
         // and python (DIST-002, RUST-001 rule 8).
-        ot->Triple = t.rust ? t.rust->host : t.go || t.python ? std::string() : t.spec.target;
+        ot->Triple = t.rust ? t.rust->host : t.go || t.zig || t.python ? std::string() : t.spec.target;
         r->Toolchains = gopp::append(std::move(r->Toolchains), ot);
     }
     for (const auto& [key, a] : attempts_) {
@@ -858,7 +858,7 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
     // 8), listed in no particular order (CxxToolchainRoles). A job that
     // uses no toolchain, such as a download (DOWNLOAD-001), or the
     // toolchains inside its image (SANDBOX-008), lists none.
-    std::optional<WorkerToolchain> tc, hostTc, goTc, rustTc, pyTc;
+    std::optional<WorkerToolchain> tc, hostTc, goTc, rustTc, zigTc, pyTc;
     std::vector<WorkerToolchain> cxxTcs;
     if (d.nix_toolchain && !d.execution.task_toolchain) {
         if (!env) return failed(std::format("{}: its toolchain is a Nix toolchain, but it names no Nix environment", d.name));
@@ -899,6 +899,7 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
         }
         if (t.go) goTc = t;
         else if (t.rust) rustTc = t;
+        else if (t.zig) zigTc = t;
         else if (t.python) pyTc = t;
         else cxxTcs.push_back(t);
     }
@@ -915,7 +916,9 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
     // worker isn't asked for: its configuration names none of the
     // worker's, and the job links with none (GO-001, RUST-001, PYTHON-001).
     std::string kind = tc ? tc->kind : std::string();
-    if (!tc && !d.execution.task_toolchain && !d.nix_toolchain && (goTc || rustTc || pyTc)) kind = goTc ? "go" : rustTc ? "rust" : "python";
+    if (!tc && !d.execution.task_toolchain && !d.nix_toolchain && (goTc || rustTc || zigTc || pyTc)) {
+        kind = goTc ? "go" : rustTc ? "rust" : zigTc ? "zig" : "python";
+    }
     auto prepared = PrepareJob(d, kind);
     if (auto* e = std::get_if<std::string>(&prepared)) return failed(*e);
     std::unique_ptr<WorkerJob> wj = std::move(std::get<std::unique_ptr<WorkerJob>>(prepared));
@@ -1057,6 +1060,10 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
     if (rustTc) {
         ident::RustToolchain r = *rustTc->rust;
         exec.SetRustLookup([r](const dsl::Config&) -> std::optional<ident::RustToolchain> { return r; });
+    }
+    if (zigTc) {
+        ident::ZigToolchain z = *zigTc->zig;
+        exec.SetZigLookup([z](const dsl::Config&) -> std::optional<ident::ZigToolchain> { return z; });
     }
     if (pyTc) {
         ident::PythonToolchain p = *pyTc->python;

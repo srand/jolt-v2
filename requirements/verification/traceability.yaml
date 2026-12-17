@@ -4487,3 +4487,68 @@ requirements:
         ref: tests/acceptance/python_toolchain_test.cpp#PytestTest.PYTHON002_S02_WithParallelAListingJobCreatesOneJobPerTestFile
       - kind: unit
         ref: tests/python/packages_test.cpp#PythonPytest.PYTHON002
+  # ZIG-001: the zig toolchain kind (src/dsl/config.cpp), found and
+  # identified as a go toolchain is (src/ident/zig.cpp: zig version, zig
+  # env's lib_dir, the executable and the library directory's files, or a
+  # Nix zig's store paths), and rule.zig.executable and rule.zig.library
+  # (src/builtin/zig.rules) over zig.build (src/zig/primitives.cpp), which
+  # Jolt's Zig helper (src/zig/helper.cpp, the jolt executable as jolt-zig)
+  # runs with zig's caches in the job's temp directory. The abi of a job
+  # with cc is the C/C++ toolchain's target's environment, put in its
+  # command by the executor before its fingerprint is computed. Workers
+  # detect and report zig (src/dist/worker_toolchains.cpp), and the client
+  # asks the scheduler for a zig identity (src/engine/session.cpp).
+  - id: ZIG-001
+    implementation:
+      - src/dsl/config.hpp
+      - src/dsl/config.cpp
+      - src/dsl/rules.cpp
+      - src/ident/zig.hpp
+      - src/ident/zig.cpp
+      - src/ident/rust.hpp
+      - src/ident/rust.cpp
+      - src/builtin/zig.rules
+      - src/builtin/builtin.cpp
+      - src/zig/primitives.hpp
+      - src/zig/primitives.cpp
+      - src/zig/helper.cpp
+      - src/cxx/primitives.hpp
+      - src/cxx/primitives.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+      - src/engine/session.cpp
+      - src/dist/worker_toolchains.hpp
+      - src/dist/worker_toolchains.cpp
+      - src/dist/worker_config.cpp
+      - src/dist/worker.cpp
+      - cmd/jolt/main.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/zig_test.cpp#ZigTest.ZIG001
+      - kind: acceptance
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.ZIG001_S09_WorkersReportTheirZigToolchainAndTheSchedulerChoosesItsIdentity
+      - kind: integration
+        ref: tests/dist/scheduler_test.cpp#SchedulerDIST001.ZIG001_S09_AZigJobGoesOnlyToWorkersWithTheChosenZigToolchain
+      - kind: unit
+        ref: tests/zig/primitives_test.cpp#ZIG001
+      - kind: unit
+        ref: tests/dsl/toolchain_test.cpp#ZIG001
+  # ZIG-002: rule.zig.test (src/builtin/zig.rules) over zig.test
+  # (src/zig/primitives.cpp); the helper reads the test binary's lines
+  # (ParseTestOutput) into the JUnit report <task>.xml, and a failure names
+  # the report's failed tests, or zig's output if the tests didn't run
+  # (Failure). Rule 5's check is the primitive's translation.
+  - id: ZIG-002
+    implementation:
+      - src/builtin/zig.rules
+      - src/zig/primitives.hpp
+      - src/zig/primitives.cpp
+      - src/zig/helper.cpp
+      - src/engine/execute.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/zig_test.cpp#ZigTest.ZIG002
+      - kind: integration
+        ref: tests/acceptance/zig_test.cpp#ZigTest.ZIG002_S01_TheTestsRunAndTheirReportIsPublished
+      - kind: unit
+        ref: tests/zig/primitives_test.cpp#ZIG002

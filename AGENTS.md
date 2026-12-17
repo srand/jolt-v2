@@ -91,7 +91,8 @@ the tests of the Rust rules (RUST-001; a workspace that builds for musl
 names that gcc with `host_toolchain`, as rustc's host triple is gnu's, so
 that it links build scripts and procedural macros, DSL-011), go for the
 tests of the Go rules and the Go end-to-end tests of the protobuf and
-FlatBuffers rules (GO-001, PROTO-002, FLATBUF-001), and protoc (the builtin host
+FlatBuffers rules (GO-001, PROTO-002, FLATBUF-001), zig 0.14 for the tests of
+the Zig rules (ZIG-001, ZIG-002), and protoc (the builtin host
 program of rule.protobuf.cxx, which `rules/jolt.rules` uses too),
 grpc_cpp_plugin, protoc-gen-go, protoc-gen-go-grpc, protoc-gen-prost,
 protoc-gen-tonic and flatc (the builtin host program of the FlatBuffers
@@ -160,6 +161,7 @@ PATH of rule.autotools's jobs in those tests (AUTOTOOLS-001), and git and git-lf
 repositories with, and rustc, cargo and x86_64-unknown-linux-gnu-gcc, which
 the tests of the Rust rules build with, and go, which the tests of the Go
 rules and the Go tests of the protobuf and FlatBuffers rules build with,
+and zig, which the tests of the Zig rules build with (ZIG-001, ZIG-002),
 and protoc, grpc_cpp_plugin,
 protoc-gen-go, protoc-gen-go-grpc, protoc-gen-prost and protoc-gen-tonic,
 which the tests of the protobuf rules generate code with, and flatc, which

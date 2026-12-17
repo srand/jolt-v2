@@ -446,6 +446,34 @@ TEST(SchedulerDIST001, S42_APythonJobGoesOnlyToWorkersWithTheChosenPythonToolcha
     EXPECT_EQ(sim.assigned("w1").size(), 3u);
 }
 
+// Rule 10 (ZIG-001-S09): two workers report zig 0.14.0 with the same
+// identity; the scheduler chooses it for the configuration's zig toolchain
+// of version 0.14, and a zig.build job, which lists only that identity,
+// goes only to a worker that reports it.
+TEST(SchedulerDIST001, ZIG001_S09_AZigJobGoesOnlyToWorkersWithTheChosenZigToolchain) {
+    Sim sim;
+    sim.worker("w1", {{"gcc", "13.2.0", 'A'}, {"zig", "0.14.0", 'Z'}});
+    sim.worker("w2", {{"gcc", "13.2.0", 'A'}, {"zig", "0.14.0", 'Z'}});
+    sim.worker("w3", {{"gcc", "13.2.0", 'A'}, {"zig", "0.13.0", 'Y'}});
+    const auto b = buildId('1');
+    auto o = sim.openMsg(b);
+    auto z = requestOf("zig");
+    z->Version = "0.14";  // the definition's (DSL-023)
+    o.Toolchains = gopp::append(std::move(o.Toolchains), z);
+    ASSERT_TRUE(sim.open(ci, std::move(o)).status.ok());
+    auto ev = sim.events(b);
+    ASSERT_FALSE(ev.empty());
+    ASSERT_TRUE(ev[0].Opened);
+    ASSERT_EQ(ev[0].Opened->Toolchains.size(), 2u);
+    EXPECT_EQ(text(ev[0].Opened->Toolchains[1]->Identity), identity('Z'));
+    std::vector<JobSpec> jobs;
+    for (std::uint64_t k = 1; k <= 4; ++k) jobs.push_back({.id = k, .toolchain = 0, .more = {'Z'}});
+    ASSERT_TRUE(sim.submit(b, jobs).ok());
+    sim.tick();
+    EXPECT_TRUE(sim.assigned("w3").empty());
+    EXPECT_EQ(sim.assigned("w1").size() + sim.assigned("w2").size(), 4u);
+}
+
 // Rule 10: a rust job that links with the configuration's C/C++ toolchain
 // needs a worker that reports both chosen identities, its rust toolchain's
 // and its C/C++ toolchain's; a combination of them (influences.toolchain)

@@ -144,6 +144,12 @@ std::variant<RustToolchain, std::string> DiscoverRust(const std::string& rustc_e
 // x86_64-unknown-linux-musl doesn't. An empty triple matches none.
 bool TriplesMatch(const std::string& a, const std::string& b);
 
+// The environment of a target triple, as TriplesMatch reads it: gnu for
+// x86_64-linux-gnu and x86_64-redhat-linux, musl for
+// x86_64-unknown-linux-musl, msvc for x86_64-pc-windows-msvc; empty for
+// a triple without one, or an empty triple (ZIG-001 rule 5).
+std::string TripleEnvironment(const std::string& triple);
+
 // Whether the toolchain has the standard library of target: the directory
 // <sysroot>/lib/rustlib/<target>/lib (RUST-001 rule 1).
 bool HasRustTarget(const RustToolchain& t, const std::string& target);

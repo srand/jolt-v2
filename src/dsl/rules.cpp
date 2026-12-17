@@ -11,6 +11,7 @@
 #include "golang/primitives.hpp"
 #include "rust/crates.hpp"
 #include "rust/primitives.hpp"
+#include "zig/primitives.hpp"
 #include "download/git.hpp"
 #include "dsl/format.hpp"
 #include "patch/patch.hpp"
@@ -3755,6 +3756,14 @@ private:
                                          paramOf("cc"), run.def.name, config_->name));
             }
         }
+        // The zig toolchain the Zig rules need (ZIG-001 rule 9, ZIG-002
+        // rule 6).
+        if (zig::IsPrimitive(kind) && !config_->ZigToolchain()) {
+            fail(use_ ? t_.file : file, use_ ? use_->stmt->pos : s.pos,
+                 std::format("the task \"{}\" uses rule.{}, but the configuration \"{}\" names no zig toolchain; name one in its toolchain, as "
+                             "toolchain = [\"gcc\", \"zig\"]",
+                             t_.name, run.def.name, config_->name));
+        }
         if (protobuf::IsPrimitive(kind)) {  // PROTO-001, PROTO-002
             if (auto e = protobuf::Check(fields, t_.name, fileDir(t_.file), paramOf)) failAt(e->field, e->message);
         }
@@ -3805,6 +3814,8 @@ private:
         };
         ctx.config_name = config_->name;
         if (const Toolchain* r = config_->RustToolchain()) ctx.rust_target = r->target;  // RUST-001
+        if (const Toolchain* z = config_->ZigToolchain()) ctx.zig_target = z->target;    // ZIG-001
+        ctx.has_cxx_toolchain = config_->CxxToolchain() != nullptr;
         ctx.read_file = [this](const std::string& p) -> std::optional<std::string> { return readFile(inWorkspace(ctx_.workspace, p)); };
         // The direct dependency whose bin artifact's program a path is
         // (CXX-007): found among the artifacts of the task's direct

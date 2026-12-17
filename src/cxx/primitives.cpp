@@ -18,6 +18,7 @@
 #include "flatbuffers/primitives.hpp"
 #include "protobuf/primitives.hpp"
 #include "python/pytest.hpp"
+#include "zig/primitives.hpp"
 
 #include <algorithm>
 #include <format>
@@ -486,7 +487,7 @@ std::variant<Command, std::string> link(const FieldValues& f, const Context& ctx
 bool IsPrimitive(const std::string& kind) {
     return kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.archive" || kind == "cxx.link" || kind == "cmake" || kind == "http" || kind == "patch" || kind == "git" || kind == "tree" || kind == "archive" || golang::IsPrimitive(kind) || rust::IsPrimitive(kind) || cmake::native::IsPrimitive(kind) ||
            meson::IsPrimitive(kind) || autotools::IsPrimitive(kind) || googletest::IsPrimitive(kind) || oci::IsPrimitive(kind) || protobuf::IsPrimitive(kind) ||
-           flatbuffers::IsPrimitive(kind) || python::IsPytest(kind);
+           flatbuffers::IsPrimitive(kind) || python::IsPytest(kind) || zig::IsPrimitive(kind);
 }
 
 bool RunsNoCommand(const std::string& kind) {
@@ -516,6 +517,7 @@ const std::vector<FieldDecl>& Fields(const std::string& kind) {
     if (protobuf::IsPrimitive(kind)) return protobuf::Fields();          // PROTO-001, PROTO-002
     if (flatbuffers::IsPrimitive(kind)) return flatbuffers::Fields();    // FLATBUF-001
     if (python::IsPytest(kind)) return python::PytestFields(kind);       // PYTHON-002
+    if (zig::IsPrimitive(kind)) return zig::Fields(kind);                 // ZIG-001, ZIG-002
     if (kind == "cxx.compile" || kind == "cxx.scan") return compileFields;  // CXX-006: the settings of its compile
     if (kind == "cxx.archive") return archiveFields;
     if (kind == "cxx.link") return linkFields;
@@ -681,6 +683,7 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
         return c;
     }
     if (rust::IsPrimitive(kind)) return rust::Translate(kind, fields, ctx);  // RUST-001, RUST-002
+    if (zig::IsPrimitive(kind)) return zig::Translate(kind, fields, ctx);    // ZIG-001, ZIG-002
     if (kind == "cxx.scan") {
         if (auto e = modulesSupported(fields, ctx)) return *e;  // CXX-006
         return compile(fields, ctx, Mode::scan);

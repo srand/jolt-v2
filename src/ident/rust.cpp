@@ -423,6 +423,11 @@ bool TriplesMatch(const std::string& a, const std::string& b) {
     return x.arch == y.arch && x.os == y.os && x.env == y.env;
 }
 
+std::string TripleEnvironment(const std::string& triple) {
+    if (triple.empty()) return {};
+    return tripleParts(triple).env;
+}
+
 bool HasRustTarget(const RustToolchain& t, const std::string& target) {
     return isDirectory(filepath::Join(t.sysroot, "lib", "rustlib", target, "lib").str());
 }

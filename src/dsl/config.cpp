@@ -29,7 +29,7 @@ const std::vector<std::string>& KnownToolchains() {
 const Toolchains& BuiltinToolchains() {
     static const Toolchains v = [] {
         Toolchains t;
-        for (const char* k : {"gcc", "clang", "msvc", "go", "rust", "python"}) {
+        for (const char* k : {"gcc", "clang", "msvc", "go", "rust", "zig", "python"}) {
             Toolchain b;
             b.name = b.kind = k;
             t.emplace(k, std::move(b));
@@ -67,6 +67,13 @@ const Toolchain* Config::GoToolchain() const {
 const Toolchain* Config::RustToolchain() const {
     for (const auto& t : toolchains) {
         if (t.Language() == "rust") return &t;
+    }
+    return nullptr;
+}
+
+const Toolchain* Config::ZigToolchain() const {
+    for (const auto& t : toolchains) {
+        if (t.Language() == "zig") return &t;
     }
     return nullptr;
 }
@@ -158,18 +165,19 @@ private:
         t.file = d.file;
         t.pos = d.pos;
         for (const auto& [key, s] : d.settings) {
-            // target only for rust (RUST-001); packages only for python
-            // (PYTHON-001); task for the C/C++ kinds and python; the drivers
-            // only for the C/C++ kinds.
+            // target only for rust (RUST-001) and zig (ZIG-001); packages
+            // only for python (PYTHON-001); task for the C/C++ kinds and
+            // python; the drivers only for the C/C++ kinds.
             const bool python = t.kind == "python";
-            const bool cxxKind = t.kind != "go" && t.kind != "rust" && !python;
+            const bool cxxKind = t.kind != "go" && t.kind != "rust" && t.kind != "zig" && !python;
             bool applies = key == "version" || (key == "packages" && python) || (key == "task" && python) ||
-                           (key == "target" ? t.kind == "rust"
+                           (key == "target" ? t.kind == "rust" || t.kind == "zig"
                                             : key != "packages" && cxxKind && (key == "task" || (key == "cl" ? t.kind == "msvc" : t.kind != "msvc")));
             if (!applies) {
                 fail(d, s.pos, std::format("the toolchain \"{}\" sets {}, which doesn't apply to a {} toolchain; {}", d.name, key, t.kind,
                                            t.kind == "go"      ? std::string("a go toolchain sets only version")
                                            : t.kind == "rust" ? std::string("a rust toolchain sets version or target")
+                                           : t.kind == "zig"  ? std::string("a zig toolchain sets version or target")
                                            : python           ? std::string("a python toolchain sets version, packages or task")
                                            : t.kind == "msvc" ? std::string("an msvc toolchain sets version, cl or task")
                                                               : std::format("a {} toolchain sets version, cc, cxx or task", t.kind)));

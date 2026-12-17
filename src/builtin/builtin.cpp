@@ -64,6 +64,10 @@ constexpr char pythonRules[] = {
 #embed "python.rules"
     , '\0'};
 
+constexpr char zigRules[] = {
+#embed "zig.rules"
+    , '\0'};
+
 }  // namespace
 
 const std::vector<std::pair<std::string, std::string>>& RuleFiles() {
@@ -83,6 +87,7 @@ const std::vector<std::pair<std::string, std::string>>& RuleFiles() {
         {"<builtin>/protobuf.rules", std::string(protobufRules)},
         {"<builtin>/flatbuffers.rules", std::string(flatbuffersRules)},
         {"<builtin>/python.rules", std::string(pythonRules)},
+        {"<builtin>/zig.rules", std::string(zigRules)},
     };
     return files;
 }

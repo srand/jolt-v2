@@ -146,6 +146,11 @@ struct Context {
     // The target its rust toolchain's definition sets, empty for the
     // configuration's default (RUST-001).
     std::string rust_target;
+    // The target its zig toolchain's definition sets, empty for the
+    // configuration's default (ZIG-001 rule 5), and whether it names a
+    // C/C++ toolchain, whose target's abi a zig job with cc builds for.
+    std::string zig_target;
+    bool has_cxx_toolchain = false;
 };
 
 // The command of a primitive job: its run arguments, inputs and outputs.

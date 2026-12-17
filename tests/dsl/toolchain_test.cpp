@@ -61,8 +61,8 @@ std::variant<ConfigMap, Error> configs(const std::string& text, const Toolchains
 
 TEST(DSL023, TheBuiltinToolchains) {
     const auto& b = BuiltinToolchains();
-    ASSERT_EQ(b.size(), 6u);
-    for (const char* k : {"gcc", "clang", "msvc", "go", "rust", "python"}) {
+    ASSERT_EQ(b.size(), 7u);
+    for (const char* k : {"gcc", "clang", "msvc", "go", "rust", "zig", "python"}) {
         ASSERT_TRUE(b.contains(k)) << k;
         EXPECT_EQ(b.at(k).kind, k);
         EXPECT_TRUE(b.at(k).version.empty());
@@ -72,6 +72,40 @@ TEST(DSL023, TheBuiltinToolchains) {
     EXPECT_EQ(b.at("go").Language(), "go");
     EXPECT_EQ(b.at("rust").Language(), "rust");  // RUST-001
     EXPECT_TRUE(b.at("rust").target.empty());
+    EXPECT_EQ(b.at("zig").Language(), "zig");  // ZIG-001
+    EXPECT_TRUE(b.at("zig").target.empty());
+}
+
+// ZIG-001 rule 2: a zig toolchain may set version and target, a Zig target
+// triple, which a toolchain based on it inherits; a configuration names at
+// most one zig toolchain, beside the others.
+TEST(ZIG001, AZigToolchainSetsVersionAndATargetItsBasesInherit) {
+    auto t = ok(resolve("toolchain zig014 : zig { version = \"0.14\" }\n"
+                        "toolchain zig_mcu : zig014 { target = \"thumb-freestanding-eabi\" }\n"));
+    EXPECT_EQ(t.at("zig014").kind, "zig");
+    EXPECT_EQ(t.at("zig014").version, "0.14");
+    EXPECT_TRUE(t.at("zig014").target.empty());
+    EXPECT_EQ(t.at("zig_mcu").target, "thumb-freestanding-eabi");
+    EXPECT_EQ(t.at("zig_mcu").version, "0.14");
+    EXPECT_EQ(t.at("zig_mcu").Language(), "zig");
+    auto c = configs("config linux-amd64 {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = [\"gcc\", \"rust\", \"zig014\"]\n}\n", t);
+    ASSERT_TRUE((std::holds_alternative<std::map<std::string, Config>>(c))) << std::get<Error>(c).String();
+    const Config& cfg = std::get<std::map<std::string, Config>>(c).at("linux-amd64");
+    ASSERT_NE(cfg.ZigToolchain(), nullptr);
+    EXPECT_EQ(cfg.ZigToolchain()->name, "zig014");
+    EXPECT_EQ(cfg.CxxToolchain()->name, "gcc");
+    auto two = configs("config linux-amd64 {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = [\"zig\", \"zig014\"]\n}\n", t);
+    ASSERT_TRUE(std::holds_alternative<Error>(two));
+    EXPECT_NE(std::get<Error>(two).String().find("names two zig toolchains, \"zig\" and \"zig014\""), std::string::npos) << std::get<Error>(two).String();
+}
+
+// ZIG-001 rule 2, DSL-023 rule 5: zig isn't a C/C++ toolchain; a zig
+// definition that sets cc, cxx, cl or task is an evaluation error.
+TEST(ZIG001, AZigToolchainThatSetsDriversOrATaskIsAnError) {
+    for (const char* s : {"task = sdk", "cc = \"/usr/bin/gcc\"", "cxx = \"/usr/bin/g++\"", "cl = \"cl.exe\"", "packages = \"req.txt\""}) {
+        std::string e = err(resolve(std::string("toolchain z : zig { ") + s + " }\n"));
+        EXPECT_NE(e.find("doesn't apply to a zig toolchain; a zig toolchain sets version or target"), std::string::npos) << s << ": " << e;
+    }
 }
 
 // A rust toolchain may set target, a Rust target triple, which a toolchain
@@ -151,7 +185,7 @@ TEST(DSL023, S05_AnUnknownBaseIsAnErrorListingTheToolchains) {
     std::string e = err(resolve("toolchain gcc13 : gcc { version = \"13\" }\n\n# 3\ntoolchain x : gccc { version = \"13\" }\n"));
     EXPECT_NE(e.find("rules/toolchains.rules:4:15: "), std::string::npos) << e;
     EXPECT_NE(e.find("\"x\" is based on \"gccc\""), std::string::npos) << e;
-    EXPECT_NE(e.find("the toolchains are \"clang\", \"gcc\", \"gcc13\", \"go\", \"msvc\", \"python\", \"rust\" or \"x\""), std::string::npos) << e;
+    EXPECT_NE(e.find("the toolchains are \"clang\", \"gcc\", \"gcc13\", \"go\", \"msvc\", \"python\", \"rust\", \"x\" or \"zig\""), std::string::npos) << e;
 }
 
 TEST(DSL023, ACycleOfBasesIsAnErrorNamingIt) {

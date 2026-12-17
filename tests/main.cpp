@@ -3,6 +3,7 @@
 // Jolt's pkg-config in the jobs they run (PKGCONFIG-001).
 #include "golang/primitives.hpp"
 #include "rust/primitives.hpp"
+#include "zig/primitives.hpp"
 #include "pkgconfig/pkgconfig.hpp"
 #include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
@@ -21,6 +22,8 @@ int run(int argc, char** argv) {
     if (auto code = jolt::golang::ProgramMain(argc, argv)) return *code;
     // Started as jolt-rust, Jolt's Rust helper, in a Rust job's sandbox (RUST-001).
     if (auto code = jolt::rust::ProgramMain(argc, argv)) return *code;
+    // Started as jolt-zig, Jolt's Zig helper, in a Zig job's sandbox (ZIG-001).
+    if (auto code = jolt::zig::ProgramMain(argc, argv)) return *code;
     if (auto code = jolt::sandbox::InitMain(argc, argv)) return *code;
     // The tests' own command, which their sandboxes and jobs run.
     if (auto code = jolt::testing::HelperMain(argc, argv)) return *code;

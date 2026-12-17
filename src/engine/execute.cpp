@@ -10,6 +10,7 @@
 #include "golang/primitives.hpp"
 #include "rust/crates.hpp"
 #include "rust/primitives.hpp"
+#include "zig/primitives.hpp"
 #include "flatbuffers/primitives.hpp"
 #include "protobuf/primitives.hpp"
 #include "python/packages.hpp"
@@ -593,6 +594,62 @@ std::variant<ident::GoToolchain, std::string> Executor::discoverGo(const dsl::Co
     }
     failed.done = true;
     return g;
+}
+
+std::variant<ident::ZigToolchain, std::string> Executor::zigToolchain(const dsl::Config& c, bool own) {
+    // A local job's, with --remote, is this machine's own (DIST-006).
+    own = own && remoteToolchain_;
+    auto& known = own ? ownZigToolchains_ : zigToolchains_;
+    {
+        std::lock_guard discovering(zigMu_);
+        if (auto it = known.find(c.name); it != known.end()) return it->second;
+    }
+    // With --remote, the identity the scheduler chose, waited for outside
+    // zigMu_ (DIST-001).
+    std::optional<std::variant<ChosenToolchain, std::string>> remote;
+    if (remoteToolchain_ && !own) remote = remoteToolchain_(c, "zig");
+    std::lock_guard discovering(zigMu_);
+    if (auto it = known.find(c.name); it != known.end()) return it->second;
+    auto found = withRemoteIdentity<ident::ZigToolchain>(remote, [&] { return discoverZig(c); });
+    return known.emplace(c.name, std::move(found)).first->second;
+}
+
+std::variant<ident::ZigToolchain, std::string> Executor::discoverZig(const dsl::Config& c) {
+    // On a worker, the toolchain of the identity the job needs, whose
+    // configuration names no definition (DIST-001, DIST-002).
+    if (zigLookup_) {
+        if (auto z = zigLookup_(c)) return *z;
+    }
+    const dsl::Toolchain* named = c.ZigToolchain();
+    if (!named) return std::format("the configuration \"{}\" names no zig toolchain", c.name);
+    // Reported as toolchain.discover <configuration> zig (ENGINE-006 rule
+    // 23): at the default level only if zig ran, rather than a kept
+    // discovery being used (IDENT-003).
+    auto discovery = work("toolchain.discover", c.name + " zig");
+    FailsUnlessDone failed{*discovery};
+    bool ran = false;
+    // On the PATH of the build's Nix environment, or of this process
+    // (ZIG-001 rule 1, DIST-005).
+    auto exe = findProgram("zig");
+    if (!exe) return std::format("the configuration \"{}\" names the toolchain \"{}\", but zig isn't on the PATH of {}", c.name, named->name, machineName());
+    ident::EnvOverlay env;
+    std::string nixPath;
+    if (nix_ && nixVariables_) {
+        env = nix_->variables;
+        nixPath = nix_->Variable("PATH").value_or("");
+    }
+    auto found = ident::DiscoverZig(absoluteNormal(*exe), index_, cache_.Dir(), env, nixPath, probe_toolchains_, &ran);
+    if (ran) discovery->Did();
+    if (auto* e = std::get_if<std::string>(&found)) return std::format("the configuration \"{}\" needs zig: {}", c.name, *e);
+    auto& z = std::get<ident::ZigToolchain>(found);
+    // Of the definition's version (DSL-023).
+    if (!dsl::ToolchainVersionMatches(named->version, z.version)) {
+        return std::format("the configuration \"{}\" names the toolchain \"{}\" of version {}, but this machine has no zig of that version: {} is "
+                           "version {}",
+                           c.name, named->name, named->version, z.exe, z.version);
+    }
+    failed.done = true;
+    return z;
 }
 
 std::variant<ident::RustToolchain, std::string> Executor::rustToolchain(const dsl::Config& c, bool own) {
@@ -4052,6 +4109,43 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (req.job && req.job->kind == "oci.push") return runOciPush(req);  // DOCKER-003
     if (req.job && req.job->kind == "oci.build") return runOciBuild(req, root);  // DOCKER-001
     if (req.job && req.job->kind == "oci.run") return runOciRun(req, root);  // DOCKER-004
+    // A zig job with cc in a configuration that names a C/C++ toolchain
+    // builds for the abi of that toolchain's target (ZIG-001 rule 5), put
+    // in its command before its fingerprint is computed, so that the
+    // fingerprint and a worker's command have it. In an image, the error
+    // below says that zig jobs don't run there.
+    if (req.job && zig::IsPrimitive(req.job->kind) && !req.root) {
+        auto abi = [](const dsl::Value& a) {
+            return std::any_of(a.segments.begin(), a.segments.end(), [](const dsl::Segment& s) {
+                return s.kind == dsl::Segment::Kind::placeholder && s.text == zig::AbiPlaceholder;
+            });
+        };
+        if (std::any_of(req.job->run.begin(), req.job->run.end(), abi)) {
+            std::string env;
+            if (!req.task_toolchain) {
+                auto tc = toolchain(*req.config, req.own_toolchain);
+                if (auto* e = std::get_if<std::string>(&tc)) {
+                    RunResult failed;
+                    failed.error = remoteToolchain_ && !req.own_toolchain ? std::format("{}: {}", req.name, *e) : *e;
+                    return failed;
+                }
+                env = ident::TripleEnvironment(std::get<Toolchain>(tc).spec.target);
+            }
+            dsl::DeclaredJob withAbi = *req.job;
+            for (auto& a : withAbi.run.Mut()) {
+                if (!abi(a)) continue;
+                std::string text;
+                for (const auto& s : a.segments) {
+                    if (s.kind == dsl::Segment::Kind::placeholder) text += env.empty() ? std::string() : "-" + env;
+                    else text += s.text;
+                }
+                a = dsl::Value::String(text);
+            }
+            RunRequest r = req;
+            r.job = &withAbi;
+            return run(r, root);
+        }
+    }
     RunResult res;
     const dsl::DeclaredJob& job = *req.job;
     // Staging: from here until its CPUs are asked for, and from when it has
@@ -4212,10 +4306,26 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             pt = std::get<ident::PythonToolchain>(p);
         }
     }
+    // A zig.build or zig.test job runs the configuration's zig toolchain
+    // (ZIG-001, ZIG-002), and no C/C++ toolchain.
+    const bool zigJob = zig::IsPrimitive(job.kind);
+    std::optional<ident::ZigToolchain> zt;
+    if (zigJob) {
+        if (image) {
+            res.error = std::format("{}: zig jobs don't run in a configuration with an image root (root = task {})", req.name, req.root->task);
+            return res;
+        }
+        auto z = zigToolchain(*req.config, req.own_toolchain);
+        if (auto* e = std::get_if<std::string>(&z)) {
+            res.error = remoteToolchain_ && !req.own_toolchain ? std::format("{}: {}", req.name, *e) : *e;
+            return res;
+        }
+        zt = std::get<ident::ZigToolchain>(z);
+    }
     // The toolchain: a task's (DSL-016), whose identity is its kind and the
     // fingerprints of the jobs that produce it, or the machine's.
     Toolchain t;
-    if (req.task_toolchain && !pyJob) {
+    if (req.task_toolchain && !pyJob && !zigJob) {
         const TaskToolchain& tt = *req.task_toolchain;
         t.spec.kind = tt.kind;
         ident::Hasher h;
@@ -4260,7 +4370,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             t = std::get<Toolchain>(std::move(tc));
             res.root_toolchain = RootDrivers{t.spec.kind, t.spec.cc, t.spec.cxx, t.spec.ar};
         }
-    } else if (((!goJob && !rustJob) || cgo || rustCxx) && !pyJob) {
+    } else if (((!goJob && !rustJob) || cgo || rustCxx) && !pyJob && !zigJob) {
         auto tc = toolchain(*req.config, req.own_toolchain);
         if (auto* e = std::get_if<std::string>(&tc)) {
             // A toolchain no worker has names the job too (DIST-001).
@@ -4313,6 +4423,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // A python job's: its interpreter's identity; the environment's counts
     // through the python.venv job's fingerprint (PYTHON-001 rule 8).
     if (pt) inf.toolchain = pt->identity;
+    // A zig job's: its zig toolchain's identity; its target is in its
+    // command (ZIG-001 rule 10).
+    if (zt) inf.toolchain = zt->identity;
     // With --remote, the identities the scheduler chose of the toolchains
     // it uses, which the workers it is assigned to must offer
     // (JobDescription.toolchains, DIST-001): not a task's, a Nix toolchain
@@ -4321,10 +4434,11 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         auto chosen = [&](const ident::Digest& id) {
             if (id != ident::Digest{} && std::find(res.toolchains.begin(), res.toolchains.end(), id) == res.toolchains.end()) res.toolchains.push_back(id);
         };
-        const bool cxxUsed = ((!goJob && !rustJob) || cgo || rustCxx) && !pyJob && !req.task_toolchain;
+        const bool cxxUsed = ((!goJob && !rustJob) || cgo || rustCxx) && !pyJob && !zigJob && !req.task_toolchain;
         if (cxxUsed && t.chosen) chosen(t.identity);
         if (gt && gt->store_paths.empty()) chosen(gt->identity);
         if (rt && rt->store_paths.empty()) chosen(rt->identity);
+        if (zt && zt->store_paths.empty()) chosen(zt->identity);  // ZIG-001
         // A python job's interpreter, whether or not the client has one
         // (DIST-001 rules 10 and 35, PYTHON-001).
         if (pt && !pyTask && pt->store_paths.empty()) chosen(pt->identity);
@@ -5679,6 +5793,22 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         fixed.push_back(sandbox::Mount{self.str(), false, rust::HelperPath});
         exes.push_back(self.str());
     }
+    // A zig job's toolchain is its executable and library directory, or a
+    // Nix zig's store paths (SANDBOX-001 rule 3, ZIG-001 rule 1); Jolt's
+    // Zig helper runs zig in the job.
+    if (zt) {
+        for (const auto& d : zt->dirs) mounts.insert(d);
+        for (const auto& p : zt->store_paths) mounts.insert(p);
+        mounts.insert(zt->exe);
+        exes.push_back(zt->exe);
+        auto [self, serr] = os::Readlink("/proc/self/exe");
+        if (serr) {
+            res.error = std::format("{}: can't find the jolt executable, which runs zig in the job: {}", req.name, errText(serr));
+            return res;
+        }
+        fixed.push_back(sandbox::Mount{self.str(), false, zig::HelperPath});
+        exes.push_back(self.str());
+    }
     for (const auto& p : job.system_programs) {
         if (image) break;
         mounts.insert(p);
@@ -5903,6 +6033,10 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                     arg += rt->rustc;
                 } else if (s.text == rust::HelperPlaceholder && rt) {
                     arg += rust::HelperPath;
+                } else if (s.text == zig::ZigPlaceholder && zt) {
+                    arg += zt->exe;  // ZIG-001
+                } else if (s.text == zig::HelperPlaceholder && zt) {
+                    arg += zig::HelperPath;
                 } else if (s.text.starts_with("host.") && hosts.contains(s.text.substr(5))) {
                     arg += hosts.at(s.text.substr(5)).exe;
                 } else if (s.text == "toolchain.scan_deps") {
@@ -6332,6 +6466,15 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             std::optional<std::string> written;
             if (!job.outputs.empty() && isRegular(slash(slash(stage, "out"), job.outputs.front()))) written = readWhole(slash(slash(stage, "out"), job.outputs.front()));
             res.error = std::format("{}: {}", who, rust::Failure(job, r.exit_code, written));
+        }
+        // zig's output, or for zig test the tests that failed (ZIG-001,
+        // ZIG-002).
+        if (zigJob) {
+            std::optional<std::string> written;
+            if (job.kind == "zig.test" && !job.outputs.empty() && isRegular(slash(slash(stage, "out"), job.outputs.front()))) {
+                written = readWhole(slash(slash(stage, "out"), job.outputs.front()));
+            }
+            res.error = std::format("{}: {}", who, zig::Failure(job, r.exit_code, written, r.output));
         }
         // protoc's messages name the .proto files by their workspace paths (PROTO-001).
         if (protobuf::IsPrimitive(job.kind)) res.error = std::format("{}: {}", who, protobuf::Failure(job.fields, r.exit_code, r.output));
