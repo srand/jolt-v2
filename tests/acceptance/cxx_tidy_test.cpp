@@ -466,8 +466,11 @@ TEST_F(CxxTidyTest, CXX010_S10_AToolchainTaskExportsItsClangTidy) {
     auto cmds = commands("cxx.tidy");
     ASSERT_EQ(cmds.size(), 2u) << printed;
     for (const auto& c : cmds) {
-        EXPECT_TRUE(c.starts_with("/jolt/deps/")) << c;
-        EXPECT_NE(c.find("/bin/clang-tidy "), std::string::npos) << c;
+        // The toolchain artifact's, staged in the job's deps/ (at /jolt/deps,
+        // or where the stage is in a nested sandbox such as jolt.verify's).
+        const std::string exe = c.substr(0, c.find(' '));
+        EXPECT_TRUE(exe.ends_with("/bin/clang-tidy")) << c;
+        EXPECT_NE(exe.find("/deps/"), std::string::npos) << c;
         EXPECT_NE(c.find(" --target=x86_64-sdk-linux-gnu"), std::string::npos) << c;
     }
 }
