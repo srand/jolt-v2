@@ -9,8 +9,8 @@
     "The workspace contains a jolt.workspace file at its root."
   ],
   "rules": [
-    "The <output> of a request that names a job (ENGINE-010 rule 1) may be a glob pattern: an <output> that holds '*' or '?' is a pattern, for example jolt build jolt.lib:src/dsl/* or jolt build \"jolt.lib@linux-amd64-gcc:src/*/*.o\". Any other <output> names one output, as ENGINE-010 says.",
-    "A pattern has two wildcards: '*' matches any number of characters, none included, except '/', and '?' matches one character except '/'. There is no other wildcard: '**' is two '*', which match as one does, and '[' and the other characters match themselves. It is matched against the whole of each output, which ENGINE-010 writes relative to the task instance's output directory with '/' on every OS (DSL-002 rule 10), so src/dsl/* matches src/dsl/parse.cpp.o but not src/dsl/sub/lex.cpp.o.",
+    "The <output> of a request that names a job (ENGINE-010 rule 1) may be a glob pattern: an <output> that holds '*' or '?' is a pattern, for example jolt build jolt.lib:src/dsl/* or jolt build \"jolt.lib@linux-amd64-gcc:src/**/*.o\". Any other <output> names one output, as ENGINE-010 says.",
+    "A pattern has the wildcards of the recipes' glob (DSL-003): '*' matches any number of characters, none included, except '/'; '?' matches one character except '/'; and a path part that is '**' matches any number of directories, none included. There is no other wildcard: '[' and every other character match themselves. It is matched against the whole of each output, which ENGINE-010 writes relative to the task instance's output directory with '/' on every OS (DSL-002 rule 10), so src/dsl/* matches src/dsl/parse.cpp.o but not src/dsl/sub/lex.cpp.o, and src/dsl/**/*.o matches both.",
     "The pattern names every job of the task instance that has at least one output that matches, each job once, however many of its outputs match: the jobs the task instance declares, and, when it has creating jobs, the jobs they create (ENGINE-010 rule 6). When the task instance has creating jobs, they are all needed, as in ENGINE-010 rule 6, whether or not a declared job matches, so that a pattern names the same jobs whatever the cache holds.",
     "Each named job is needed (ENGINE-004) instead of the task instance's artifacts, as for a job ENGINE-010 names: it, and the jobs whose outputs it reads, are looked up and, if they miss, run. The named jobs run in parallel as the jobs of any build do (ENGINE-005).",
     "A pattern that matches no output is an error naming the pattern and the task instance, with exit code 1: before any job runs when the task instance has no creating job, otherwise once all its creating jobs have succeeded, as ENGINE-010 rule 8 says for one output.",
@@ -26,7 +26,8 @@
     "ENGINE-014-S04",
     "ENGINE-014-S05",
     "ENGINE-014-S06",
-    "ENGINE-014-S07"
+    "ENGINE-014-S07",
+    "ENGINE-014-S08"
   ],
   "contracts": [],
   "decisions": [

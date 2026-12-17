@@ -52,3 +52,9 @@ Feature: Build the jobs whose outputs match a glob pattern with jolt build
     When the user runs "jolt build jolt.lib:src/dsl/* jolt.lib:src/cli/main.cpp.o"
     Then the compiles of "src/dsl/parse.cpp", "src/dsl/eval.cpp" and "src/cli/main.cpp" are executed, each once
     And the archive job is not executed
+
+  @ENGINE-014-S08
+  Scenario: '**' names the jobs of a directory and its subdirectories
+    When the user runs "jolt build jolt.lib:src/dsl/**/*.o"
+    Then the compiles of "src/dsl/parse.cpp", "src/dsl/eval.cpp" and "src/dsl/sub/lex.cpp" are executed
+    And the compile of "src/cli/main.cpp" is not executed
