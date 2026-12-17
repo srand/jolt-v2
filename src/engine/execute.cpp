@@ -6,6 +6,7 @@
 #include "cache/shared_store.hpp"
 #include "coverage/coverage.hpp"
 #include "coverage/helper.hpp"
+#include "cxx/embed.hpp"
 #include "cxx/googletest.hpp"
 #include "cxx/modules.hpp"
 #include "cxx/primitives.hpp"
@@ -2066,7 +2067,7 @@ std::string RustCoverageTools(const ident::RustToolchain& t, const oci::RootFs* 
 }
 
 bool ExecutesCommands(const std::string& kind) {
-    return !(kind == "http" || kind == "perl.fetch" || kind == "patch" || kind == "tree" || kind == "archive" || kind == "git" ||
+    return !(kind == "http" || kind == "perl.fetch" || kind == "patch" || kind == "tree" || kind == "archive" || kind == "git" || kind == "cxx.embed" ||
              kind == "go.modules" || kind == "rust.crates" || cmake::native::IsImport(kind) || kind == "googletest.report" ||
              kind == "go.report" || kind == "rust.report" || kind == "pytest.report" || kind == "oci.pull" || kind == "oci.push" ||
              kind == "oci.build" || kind == "coverage.report" || publish::IsPrimitive(kind));
@@ -3877,6 +3878,165 @@ RunResult Executor::runTree(const RunRequest& req, const std::string& root) {
     std::vector<std::string> outFiles;
     if (auto err = treeEntries(tree, slash(stage, "out"), true, outFiles)) return failed(std::format("the tree can't be read: {}", errText(err)));
     if (outFiles.empty()) outFiles.push_back("tree");  // an empty tree/ (CACHE-005)
+    std::sort(outFiles.begin(), outFiles.end());
+    if (auto e = cache_.Store(fp, slash(stage, "out"), outFiles, "")) return failed(*e);
+    print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+    return res;
+}
+
+RunResult Executor::runEmbed(const RunRequest& req, const std::string& root) {
+    RunResult res;
+    const dsl::DeclaredJob& job = *req.job;
+    auto failNow = [&](const std::string& why) {
+        res.error = std::format("{}: {}", req.name, why);
+        return res;
+    };
+    auto field = [&](const char* name) -> const dsl::Value* {
+        auto it = job.fields.find(name);
+        return it == job.fields.end() ? nullptr : &it->second;
+    };
+    std::vector<dsl::Value> files;
+    if (const auto* f = field("files")) files.assign(f->items.begin(), f->items.end());
+    std::vector<std::string> ids;
+    if (const auto* f = field("ids")) {
+        for (const auto& v : f->items) ids.push_back(v.Plain());
+    }
+    const std::string prefix = field("prefix") ? field("prefix")->Plain() : std::string();
+    const std::string header = field("header") ? field("header")->Plain() : std::string("embed");
+    if (ids.size() != files.size()) return failNow("its identifiers aren't set");
+
+    // The toolchain's kind and version, which choose #embed or a byte
+    // array (CXX-014 rule 3): a task's (DSL-016), whose version isn't
+    // known, the image's in a configuration with a root (SANDBOX-008), or
+    // the machine's.
+    std::string kind, version;
+    if (req.task_toolchain) {
+        kind = req.task_toolchain->kind;
+    } else {
+        std::variant<Toolchain, std::string> tc = std::string();
+        if (req.root) {
+            auto r = rootOf(req);
+            if (auto* e = std::get_if<std::string>(&r)) return failNow(*e);
+            if (std::holds_alternative<std::monostate>(r)) {
+                if (req.lookup_only) {
+                    res.unknown = true;
+                    return res;
+                }
+                return failNow(std::format("the image of its root task \"{}\" isn't in the local cache", req.root->task));
+            }
+            tc = rootToolchain(*req.config, *std::get<std::shared_ptr<const Root>>(r), req.root_toolchain ? &*req.root_toolchain : nullptr);
+        } else {
+            tc = toolchain(*req.config, req.own_toolchain);
+        }
+        if (auto* e = std::get_if<std::string>(&tc)) {
+            if (req.root || (remoteToolchain_ && !req.own_toolchain)) return failNow(*e);
+            res.error = *e;
+            return res;
+        }
+        kind = std::get<Toolchain>(tc).spec.kind;
+        version = std::get<Toolchain>(tc).spec.version;
+    }
+    const bool useEmbed = cxx::embed::UsesEmbed(kind, version);
+
+    // ---- the fingerprint: the contents and identifiers of its files, a
+    // workspace file by its path and content and a file of a job's output
+    // by that job's fingerprint and its path; prefix, header, the
+    // toolchain's kind and version, and its outputs (CXX-014 rule 8,
+    // IDENT-001).
+    ident::JobInfluences inf;
+    inf.kind = job.kind;
+    auto text1 = [&](std::vector<std::string> parts) {
+        ident::Arg arg;
+        for (auto& p : parts) arg.push_back({ident::ArgPart::Kind::text, std::move(p), {}});
+        inf.run.push_back(std::move(arg));
+    };
+    text1({"prefix", prefix});
+    text1({"header", header});
+    text1({"toolchain", kind, version});
+    for (std::size_t k = 0; k < files.size(); ++k) {
+        const dsl::Value& f = files[k];
+        if (!f.producer.empty()) {
+            auto it = req.producers.find(f.producer);
+            if (it == req.producers.end()) return failNow(std::format("the file {} isn't another job's output", f.text));
+            inf.generated.push_back(ident::GeneratedInput{it->second, f.text});
+            text1({"file", ids[k], ident::Hex(it->second), f.text});
+            continue;
+        }
+        text1({"file", ids[k], f.text});
+        auto id = ident::IdentifyFile(root, f.text, &index_);
+        if (auto* err = std::get_if<std::string>(&id)) return failNow(std::format("the input {}", *err));
+        inf.inputs.push_back(std::get<ident::FileId>(id));
+    }
+    inf.outputs = job.outputs;
+    inf.salt = req.salt;
+    inf.taint = req.taint;
+    res.fingerprint = ident::Fingerprint(inf);
+    const std::string fp = ident::Hex(res.fingerprint);
+    if (req.inspect || req.describe) res.influences = inf;
+    if (req.describe) return res;
+    if (req.inspect ? cache_.Contains(fp) : cache_.Has(fp)) {
+        res.hit = true;
+        if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
+        return res;
+    }
+    if (!req.inspect && req.lookup_only) debug(std::format("lookup {}: fingerprint {}: miss", req.name, fp));
+    if (req.lookup_only) return res;
+    const auto once = buildingOnce(fp);
+    std::lock_guard building(*once);
+    if (cache_.Has(fp)) {
+        res.hit = true;
+        return res;
+    }
+
+    // ---- the files, written outside any sandbox and without a command or
+    // CPUs, below the job's own stage.
+    const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
+    auto stageMade = cache_.NewStage(stage, {"out", "tmp"});
+    if (auto* e = std::get_if<std::string>(&stageMade)) {
+        res.error = std::format("{}: can't stage the job: {}", stage, *e);
+        return res;
+    }
+    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
+    if (req.started) req.started();
+    auto start = std::chrono::steady_clock::now();
+    auto failed = [&](const std::string& why) {
+        res.error = std::format("{}: {}", req.name, why);
+        print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+        return res;
+    };
+    debug(std::format("run {}", req.name));
+    std::vector<cxx::embed::File> contents;
+    for (std::size_t k = 0; k < files.size(); ++k) {
+        const dsl::Value& f = files[k];
+        std::string from = slash(root, f.text);
+        if (!f.producer.empty()) {
+            // A file the job that produces it didn't produce fails the job,
+            // naming the file (CXX-014 rule 5).
+            from = slash(slash(stage, "tmp"), std::to_string(k));
+            if (auto err = cache_.ExtractFile(ident::Hex(req.producers.at(f.producer)), f.text, from)) {
+                return failed(std::format("the file {} of files isn't a file of its job's output: {}", f.String(), *err));
+            }
+        }
+        auto [data, rerr] = os::ReadFile(from);
+        if (rerr) return failed(std::format("the file {} of files can't be read: {}", f.producer.empty() ? f.text : f.String(), errText(rerr)));
+        contents.push_back(cxx::embed::File{ids[k], std::string(gopp::asStringView(data))});
+    }
+    const std::string dir = slash(slash(stage, "out"), cxx::embed::Dir);
+    os::MkdirAll(dir, 0777);
+    std::vector<std::string> outFiles;
+    auto write = [&](const std::string& rel, std::string_view text) {
+        const std::string at = slash(dir, rel);
+        os::MkdirAll(filepath::Dir(at).str(), 0777);
+        writeText(at, text);
+        outFiles.push_back(std::string(cxx::embed::Dir) + "/" + rel);
+    };
+    write(header + ".h", cxx::embed::HeaderText(header, ids));
+    write(header + ".c", cxx::embed::SourceText(header, contents, useEmbed));
+    // The copies #embed reads, if the job declares them.
+    const std::string data0 = std::string(cxx::embed::Dir) + "/" + (ids.empty() ? std::string() : cxx::embed::CopyName(header, ids[0]));
+    if (!ids.empty() && std::find(job.outputs.begin(), job.outputs.end(), data0) != job.outputs.end()) {
+        for (const auto& c : contents) write(cxx::embed::CopyName(header, c.id), c.bytes);
+    }
     std::sort(outFiles.begin(), outFiles.end());
     if (auto e = cache_.Store(fp, slash(stage, "out"), outFiles, "")) return failed(*e);
     print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
@@ -5847,6 +6007,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (req.job && req.job->kind == "patch") return runPatch(req, root);  // PATCH-001
     if (req.job && req.job->kind == "tree") return runTree(req, root);  // FILES-001
     if (req.job && req.job->kind == "archive") return runArchive(req, root);  // FILES-002
+    if (req.job && req.job->kind == "cxx.embed") return runEmbed(req, root);  // CXX-014
     if (req.job && req.job->kind == "git") return runGit(req);  // DOWNLOAD-002
     if (req.job && req.job->kind == "go.modules") return runGoModules(req, root);  // GO-003
     if (req.job && req.job->kind == "rust.crates") return runRustCrates(req, root);  // RUST-003

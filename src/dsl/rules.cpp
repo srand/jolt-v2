@@ -3,6 +3,7 @@
 
 #include "autotools/autotools.hpp"
 #include "cmake/native.hpp"
+#include "cxx/embed.hpp"
 #include "cxx/googletest.hpp"
 #include "cxx/primitives.hpp"
 #include "oci/build.hpp"
@@ -737,6 +738,9 @@ private:
     std::map<std::string, ParamSource> sources_;
     std::map<std::string, ValueOrigin> paramOrigins_;  // where the task-wide values of its params came from, by short name
     const Use* use_ = nullptr;  // the use line of the rule running now
+    // The header of each use of rule.cxx.embed of the task so far, with
+    // its use line (CXX-014).
+    std::map<std::string, std::pair<std::string, Pos>> embedHeaders_;
     const RuleDef* def_ = nullptr;  // the rule running now
     // The images the rule.oci.pull of the task's use lines so far pull, by
     // the name a Dockerfile's FROM names them by, with the archive its job
@@ -3649,6 +3653,69 @@ private:
                          j.rule, j.outputs.empty() ? std::string() : " that writes " + j.outputs.front()));
     }
 
+    // A cxx.embed job's checks, as errors at its use line naming the task
+    // (CXX-014 rule 5), and its identifiers, which it gets as its field ids
+    // (rule 4): the path of each file relative to the task's recipe
+    // directory, to the directory output of a job of the task it is below,
+    // or to the output of the job that produces it.
+    template <typename ParamOf>
+    void embedChecks(cxx::FieldValues& fields, const Stmt& s, const std::string& file, const ParamOf& paramOf) {
+        const std::string at = use_ ? use_->file : file;
+        const Pos pos = use_ ? use_->stmt->pos : s.pos;
+        auto failUse = [&](const std::string& m) { fail(at, pos, std::format("the task \"{}\": {}", t_.name, m)); };
+        std::vector<Value> files;
+        if (auto f = fields.find("files"); f != fields.end()) files.assign(f->second.items.begin(), f->second.items.end());
+        if (files.empty()) failUse(std::format("{} is empty: list the files to embed", paramOf("files")));
+        const std::string prefix = fields.contains("prefix") ? fields.at("prefix").Plain() : std::string();
+        const std::string header = fields.contains("header") ? fields.at("header").Plain() : std::string("embed");
+        if (auto e = cxx::embed::HeaderError(header)) {
+            failUse(std::format("{} \"{}\" isn't a file name without a directory: it {}", paramOf("header"), header, *e));
+        }
+        if (auto [it, fresh] = embedHeaders_.try_emplace(header, at, pos); !fresh) {
+            failUse(std::format("rule.cxx.embed is used on {}:{} and {}:{} with the same header \"{}\"; set another header in one of them",
+                                it->second.first, it->second.second.line, at, pos.line, header));
+        }
+        const std::string taskDir = fileDir(t_.file);
+        std::vector<std::string> ids, names;  // names: as the errors name them
+        for (const auto& f : files) {
+            std::string rel = f.text;
+            if (f.producer.empty()) {
+                if (!taskDir.empty()) {
+                    auto [r, err] = filepath::Rel(taskDir, f.text);
+                    if (!err) rel = r.str();
+                }
+                const std::string abs = inWorkspace(ctx_.workspace, f.text);
+                if (!isRegularFile(abs)) {
+                    failUse(std::format("{} lists \"{}\", which {}", paramOf("files"), rel, typeAt(abs) ? "isn't a file" : "doesn't exist"));
+                }
+            } else {
+                // Below a directory output of a job of the task: relative to it.
+                for (const auto& j : out_.jobs) {
+                    if (j.id != f.producer) continue;
+                    for (const auto& o : j.outputs) {
+                        if (o.ends_with("/") && rel.starts_with(o) && rel.size() > o.size()) {
+                            rel = rel.substr(o.size());
+                            break;
+                        }
+                    }
+                }
+            }
+            ids.push_back(cxx::embed::Identifier(prefix, rel));
+            names.push_back(f.producer.empty() ? rel : f.String());
+        }
+        if (auto c = cxx::embed::FindClash(ids)) {
+            failUse(std::format("{} lists \"{}\" and \"{}\", which both define the identifier {}; rename one of the files", paramOf("files"),
+                                names[c->a], names[c->b], c->id));
+        }
+        if (auto k = cxx::embed::FindInvalid(ids)) {
+            failUse(std::format("{} lists \"{}\", whose identifier {} {}; set {} so that it is a C identifier", paramOf("files"), names[*k],
+                                ids[*k], cxx::embed::IsKeyword(ids[*k]) ? "is a C or C++ keyword" : "starts with a digit", paramOf("prefix")));
+        }
+        std::vector<Value> values;
+        for (auto& id : ids) values.push_back(Value::String(std::move(id)));
+        fields["ids"] = Value::List(std::move(values));
+    }
+
     // A job block (DSL-008).
     void job(const Stmt& s, const Scope& outer, RuleRun& run) {
         const std::string& file = run.def.file;
@@ -3969,6 +4036,7 @@ private:
                 }
             }
         }
+        if (kind == "cxx.embed") embedChecks(fields, s, file, paramOf);  // CXX-014
         if (kind == "go.modules") {  // GO-003
             auto checked = golang::CheckModules(fields, t_.name, paramOf);
             if (auto* e = std::get_if<golang::FieldError>(&checked)) failAt(e->field, e->message);

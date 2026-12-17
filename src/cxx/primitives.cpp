@@ -4,6 +4,7 @@
 #include "cmake/cmake.hpp"
 #include "cmake/native.hpp"
 #include "coverage/helper.hpp"
+#include "cxx/embed.hpp"
 #include "cxx/googletest.hpp"
 #include "cxx/modules.hpp"
 #include "oci/oci.hpp"
@@ -1002,7 +1003,7 @@ std::optional<std::string> CheckSanitizers(const std::vector<std::string>& sanit
 }
 
 bool IsPrimitive(const std::string& kind) {
-    return kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.tidy" || kind == "cxx.archive" || kind == "cxx.link" || kind == "cmake" || kind == "http" || kind == "patch" || kind == "git" || kind == "tree" || kind == "archive" || golang::IsPrimitive(kind) || rust::IsPrimitive(kind) || cmake::native::IsPrimitive(kind) ||
+    return kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.tidy" || kind == "cxx.archive" || kind == "cxx.link" || kind == "cxx.embed" || kind == "cmake" || kind == "http" || kind == "patch" || kind == "git" || kind == "tree" || kind == "archive" || golang::IsPrimitive(kind) || rust::IsPrimitive(kind) || cmake::native::IsPrimitive(kind) ||
            meson::IsPrimitive(kind) || autotools::IsPrimitive(kind) || googletest::IsPrimitive(kind) || oci::IsPrimitive(kind) || protobuf::IsPrimitive(kind) ||
            flatbuffers::IsPrimitive(kind) || python::IsPytest(kind) || zig::IsPrimitive(kind) || kind == "coverage.report" || ninja::IsPrimitive(kind) || publish::IsPrimitive(kind);
 }
@@ -1041,6 +1042,7 @@ const std::vector<FieldDecl>& Fields(const std::string& kind) {
     if (kind == "cxx.archive") return archiveFields;
     if (kind == "cxx.link") return linkFields;
     if (kind == "cxx.tidy") return tidyFields;  // CXX-010
+    if (kind == "cxx.embed") return embed::Fields();  // CXX-014
     if (kind == "coverage.report") return coverageReportFields;  // COVERAGE-001
     return noFields;
 }
@@ -1354,6 +1356,22 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
             for (const auto& f : below(pj.dir.text.empty() ? std::string(".") : pj.dir.text)) c.inputs.push_back(Value::Path(f));
         }
         c.outputs = patch::Outputs();
+        return c;
+    }
+    if (kind == "cxx.embed") {
+        // Executes no command: Jolt writes the header and the source of the
+        // files (CXX-014). Its inputs are the files, of the workspace or of
+        // a job's output, which it waits for; its copies of them for #embed
+        // only with gcc and clang.
+        const std::vector<Value> files = getList(fields, "files");
+        std::vector<std::string> ids;
+        for (const auto& v : getList(fields, "ids")) ids.push_back(v.Plain());
+        if (ids.size() != files.size()) return std::string("a cxx.embed job's identifiers are set when its task is evaluated");
+        const std::string header = getString(fields, "header", "embed");
+        if (auto e = embed::HeaderError(header)) return std::format("the header \"{}\" of the task \"{}\" {}", header, ctx.task_name, *e);
+        Command c;
+        for (const auto& f : files) c.inputs.push_back(f);
+        c.outputs = embed::Outputs(header, ids, embed::WritesCopies(ctx.toolchain));
         return c;
     }
     if (kind == "tree") {

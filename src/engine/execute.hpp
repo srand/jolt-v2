@@ -931,6 +931,7 @@ private:
     // relative to root.
     RunResult runTree(const RunRequest& req, const std::string& root);
     RunResult runArchive(const RunRequest& req, const std::string& root);
+    RunResult runEmbed(const RunRequest& req, const std::string& root);
     // Held while a tree or archive job with the fingerprint fp is built,
     // so that two jobs of one build with the same fingerprint, as a tree
     // of workspace files in two configurations, build it once: the second

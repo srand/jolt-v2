@@ -331,6 +331,77 @@ settings they are compiled with, a file block's per-file values included:
 - **Errors.** An msvc toolchain, and `cxx.modules = true` in the task,
   are evaluation errors naming the task and the use line.
 
+## rule.cxx.embed
+
+Embeds files in a C or C++ library or program as byte arrays: one
+`cxx.embed` job, which Jolt runs itself, writes `<header>.h` and
+`<header>.c`, and a later `use rule.cxx.library` or `use
+rule.cxx.executable` of the task compiles the source with the task's
+settings. Requirement: CXX-014.
+
+```jolt
+task app {
+  use rule.cxx.embed { files = ["assets/logo.png", "certs/ca.pem"]  prefix = "res_" }
+  cxx.sources = ["main.cpp"]
+  use rule.cxx.executable
+}
+```
+
+```cpp
+#include "embed.h"
+// res_assets_logo_png[], res_assets_logo_png_size, res_certs_ca_pem[], res_certs_ca_pem_size
+std::span<const unsigned char> logo(res_assets_logo_png, res_assets_logo_png_size);
+```
+
+| Param | Task-scope address | Type | Default | Meaning |
+| --- | --- | --- | --- | --- |
+| `files` | `cxx.embed_files` | `list<path>` | required | The files to embed: workspace files, files of a direct dependency's artifact, or files a job of an earlier use line of the task produces (`t.dir / "index.html"` of `t = use rule.tree`). |
+| `prefix` | `cxx.embed_prefix` | `string` | `""` | Put before each file's identifier. |
+| `header` | `cxx.embed_header` | `string` | `"embed"` | The name of the header and the source, without extension and directory. |
+
+| Provides | Value |
+| --- | --- |
+| `sources` | `[<header>.c]` |
+| `headers` | `[<header>.h]` |
+| `incpaths` | the directory that holds them |
+| `candidates` | the copies of the files that `#embed` reads (gcc and clang) |
+
+- **Identifiers.** A file's identifier is `prefix` followed by its path,
+  with every character other than an ASCII letter or digit replaced by
+  `_`: the path relative to the task's recipe directory for a workspace
+  file, and relative to the artifact or output directory for a file of a
+  dependency's artifact or of a job's output. `"assets/logo.png"` with
+  `prefix = "res_"` gives `res_assets_logo_png` and
+  `res_assets_logo_png_size`.
+- **The header** declares, for each file in the order of `files`,
+  `extern const unsigned char <id>[];` and `extern const size_t
+  <id>_size;`, includes `<stddef.h>` and wraps the declarations in
+  `extern "C"` for C++. It needs no C++ standard library: a C++ program
+  reads a file as `std::span<const unsigned char>(<id>, <id>_size)`.
+- **The source** defines each file's bytes exactly, without a
+  terminating zero byte; an empty file is a one-byte array holding 0 with
+  size 0. With gcc 15 or later and clang 19 or later it reads them with
+  `#embed` of a copy of the file beside it, which the compile counts by
+  content; with an older gcc or clang, a toolchain from a task (whose
+  version isn't known) and msvc, as a literal byte array. It compiles
+  without a warning under every `cxx.warnings` and `cxx.c_std`.
+- **Without a result** the provided values reach the task's later use
+  lines. **With a result** (`e = use rule.cxx.embed { ... }`) they reach
+  only the use lines that read them (`use rule.cxx.library { use e }`).
+  A dependent task that includes the header needs its directory in the
+  task's export: `export headers { incpaths += e.incpaths }`.
+- **Caching.** The job's fingerprint covers the files' contents and
+  identifiers, `prefix`, `header` and the toolchain's kind and version.
+  Editing an embedded file runs the job and the compile of the source
+  again, and not the compiles that only include the header.
+- **Errors.** At the use line, naming the task: an empty `files`; two
+  files with the same identifier, or one's `<id>_size` equal to
+  another's `<id>`; an identifier that starts with a digit or is a C or
+  C++ keyword (set `prefix`); a `header` that isn't a file name without a
+  directory; two uses in one task with the same `header`; a workspace
+  file that doesn't exist. A file of a job's output that the job didn't
+  produce fails the `cxx.embed` job, naming the file.
+
 ## rule.cmake
 
 Builds and installs a CMake project. Guide:

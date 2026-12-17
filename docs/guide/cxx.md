@@ -211,6 +211,34 @@ set for it in a file block, it is compiled as a source of that language
 instead, and is still a candidate of the task's other compiles and
 `cxx.tidy` jobs.
 
+## Embedding files
+
+`rule.cxx.embed` puts data files (images, shaders, certificates) into a
+library or program through a generated header, from C and C++ alike:
+
+```jolt
+task app {
+  use rule.cxx.embed { files = ["assets/logo.png", "certs/ca.pem"]  prefix = "res_" }
+  cxx.sources = ["main.cpp"]
+  use rule.cxx.executable
+}
+```
+
+```cpp
+#include <span>
+#include "embed.h"
+
+std::span<const unsigned char> logo(res_assets_logo_png, res_assets_logo_png_size);
+```
+
+Its job writes `embed.h` and `embed.c`, which the later
+`use rule.cxx.executable` compiles with the task's settings. With gcc 15
+or later and clang 19 or later the source reads the files with `#embed`;
+otherwise, and with msvc, it holds them as byte arrays. Editing an
+embedded file compiles only `embed.c` again. See
+[rule.cxx.embed](../reference/builtin-rules.md#rulecxxembed) for the
+identifiers, `header` and the errors.
+
 ## What the settings become
 
 The rules translate toolchain-neutral settings into each toolchain's
