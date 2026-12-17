@@ -341,6 +341,21 @@ TEST(IDENT001, RealToolchainIsDiscovered) {
     ASSERT_TRUE(std::holds_alternative<Digest>(id)) << std::get<std::string>(id);
 }
 
+TEST(IDE002, Rule7_TheCAndCxxIncludeDirectoriesAreDiscoveredSeparately) {
+    if (!jolt::testing::OnPath("g++")) GTEST_SKIP() << "no g++ on PATH";
+    auto spec = DiscoverGnuToolchain("gcc", "g++");
+    ASSERT_TRUE(std::holds_alternative<ToolchainSpec>(spec)) << std::get<std::string>(spec);
+    const auto& s = std::get<ToolchainSpec>(spec);
+    ASSERT_FALSE(s.c_include_dirs.empty());
+    // libstdc++'s directories are the C++ driver's only.
+    auto libstdcxx = [](const std::vector<std::string>& dirs) {
+        return std::any_of(dirs.begin(), dirs.end(), [](const std::string& d) { return d.find("/c++/") != std::string::npos || d.ends_with("/c++"); });
+    };
+    EXPECT_TRUE(libstdcxx(s.include_dirs));
+    EXPECT_FALSE(libstdcxx(s.c_include_dirs));
+    EXPECT_NE(s.c_include_dirs, s.include_dirs);
+}
+
 namespace {
 
 // The machine's toolchain of the driver given by path, with dir first on
@@ -498,6 +513,7 @@ ToolchainSpec storeSpec(const std::string& file, const std::string& dir) {
     s.version = "16.2.0";
     s.programs = {file};
     s.include_dirs = {dir};
+    s.c_include_dirs = {dir};
     s.runtime_files = {file};
     s.cc = s.cxx = s.ar = file;
     s.program_dirs = {dir + "/libexec"};
@@ -520,7 +536,7 @@ struct CountedDiscovery {
 bool sameSpec(const ToolchainSpec& a, const ToolchainSpec& b) {
     return a.kind == b.kind && a.version == b.version && a.programs == b.programs && a.include_dirs == b.include_dirs && a.sysroot == b.sysroot &&
            a.runtime_files == b.runtime_files && a.cc == b.cc && a.cxx == b.cxx && a.ar == b.ar && a.program_dirs == b.program_dirs &&
-           a.library_dirs == b.library_dirs && a.target == b.target && a.scan_deps == b.scan_deps;
+           a.library_dirs == b.library_dirs && a.target == b.target && a.scan_deps == b.scan_deps && a.c_include_dirs == b.c_include_dirs;
 }
 
 std::size_t filesIn(const std::string& dir) { return entriesOf(dir).size(); }
@@ -555,6 +571,35 @@ TEST_F(FingerprintTest, IDENT001_AStoreToolchainsSpecIsKeptAndReused) {
     ASSERT_TRUE(std::holds_alternative<ToolchainSpec>(kept));
     EXPECT_TRUE(sameSpec(std::get<ToolchainSpec>(kept), full.spec));
     EXPECT_EQ(full.calls, 1);
+}
+
+TEST_F(FingerprintTest, IDE002_Rule7_AKeptSpecWithoutCIncludeDirectoriesIsDiscoveredAgain) {
+    auto files = storeFiles();
+    if (!files) GTEST_SKIP() << "no /nix/store on this machine";
+    CountedDiscovery d;
+    d.spec = storeSpec(files->first, files->second);
+    (void)CachedToolchainSpec(dir, "key", d.fn());
+    std::vector<std::string> entries = entriesOf(dir + "/toolchain-specs");
+    ASSERT_EQ(entries.size(), 1u);
+    std::string kept;
+    {
+        auto [data, err] = os::ReadFile(entries[0]);
+        ASSERT_FALSE(err);
+        kept = std::string(gopp::asStringView(data));
+    }
+    // As the format before C include directories wrote it: its version 1,
+    // without them.
+    const std::string v2 = "jolt toolchain spec 2";
+    ASSERT_EQ(kept.find(v2), 0u);
+    std::string older = "jolt toolchain spec 1" + kept.substr(v2.size());
+    const std::string c = std::string("c_include") + '\0' + files->second + '\0';
+    ASSERT_NE(older.find(c), std::string::npos);
+    older.erase(older.find(c), c.size());
+    ASSERT_FALSE(os::WriteFile(entries[0], older, 0666));
+    auto got = CachedToolchainSpec(dir, "key", d.fn());
+    ASSERT_TRUE(std::holds_alternative<ToolchainSpec>(got));
+    EXPECT_EQ(std::get<ToolchainSpec>(got).c_include_dirs, d.spec.c_include_dirs);
+    EXPECT_EQ(d.calls, 2) << "discovered again";
 }
 
 TEST_F(FingerprintTest, IDENT001_AnotherKeyIsAnotherToolchainSpec) {

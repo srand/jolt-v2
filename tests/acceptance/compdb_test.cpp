@@ -589,4 +589,211 @@ TEST(IDE002, ReplaceFileReplacesItWhole) {
     RemoveAll(dir);
 }
 
+
+// S08: a toolchain from a task (DSL-016), with DSL-016's fake SDK, whose
+// drivers also answer -E -v as gcc does: its target, and its system
+// include directories in the SDK, the C++ driver's with libstdc++'s. Every
+// run of a driver appends to the file JOLT_TEST_DRIVER_LOG names, which
+// only a run outside a job's sandbox gets and can write.
+const char* fakeSdkDriver = R"(#include <libgen.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+int main(int argc, char** argv) {
+    const char* log = getenv("JOLT_TEST_DRIVER_LOG");
+    if (log) {
+        FILE* l = fopen(log, "a");
+        if (l) {
+            fprintf(l, "%s\n", argv[0]);
+            fclose(l);
+        }
+    }
+    const char* out = 0;
+    const char* lang = 0;
+    int e = 0, v = 0;
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "-o") && i + 1 < argc) out = argv[i + 1];
+        if (!strcmp(argv[i], "-x") && i + 1 < argc) lang = argv[i + 1];
+        if (!strcmp(argv[i], "-E")) e = 1;
+        if (!strcmp(argv[i], "-v")) v = 1;
+    }
+    if (e && v && lang) {
+        char self[4096];
+        snprintf(self, sizeof self, "%s", argv[0]);
+        const char* bin = dirname(self);
+        fprintf(stderr, "Using built-in specs.\nTarget: aarch64-poky-linux\n");
+        fprintf(stderr, "#include \"...\" search starts here:\n#include <...> search starts here:\n");
+        if (!strcmp(lang, "c++")) fprintf(stderr, " %s/../sysroots/cortexa53-poky-linux/usr/include/c++/13\n", bin);
+        fprintf(stderr, " %s/../lib/gcc/aarch64-poky-linux/13/include\n", bin);
+        fprintf(stderr, " %s/../sysroots/cortexa53-poky-linux/usr/include\nEnd of search list.\n", bin);
+        return 0;
+    }
+    if (!out) return 0;
+    FILE* f = fopen(out, "w");
+    if (!f) return 1;
+    fprintf(f, "FAKE %s", basename(argv[0]));
+    fclose(f);
+    return 0;
+}
+)";
+
+const char* fakeSdkRules = R"(host sh
+
+rule sdk {
+  param src: path
+  use host.sh
+  job {
+    inputs  = [src]
+    outputs = ["sdk/bin/aarch64-poky-linux-gcc", "sdk/bin/aarch64-poky-linux-g++", "sdk/bin/aarch64-poky-linux-ar", "sdk/sysroots/cortexa53-poky-linux/usr/include/stdio.h", "sdk/sysroots/cortexa53-poky-linux/usr/include/c++/13/cstdio", "sdk/lib/gcc/aarch64-poky-linux/13/include/stddef.h"]
+    run     = ["${host.sh}", "-c", "for t in gcc g++ ar; do gcc -o ${out}/sdk/bin/aarch64-poky-linux-$t \"$0\" || exit 1; done; s=${out}/sdk/sysroots/cortexa53-poky-linux/usr/include; echo '#pragma once' > $s/stdio.h && echo '#pragma once' > $s/c++/13/cstdio && echo '#pragma once' > ${out}/sdk/lib/gcc/aarch64-poky-linux/13/include/stddef.h", src]
+  }
+}
+
+toolchain poky : gcc { task = poky_sdk }
+)";
+
+const char* fakeSdkBuild = R"(task poky_sdk {
+  use rule.sdk
+  sdk.src = "fake.c"
+
+  export toolchain {
+    kind    = "gcc"
+    cc      = "sdk/bin/aarch64-poky-linux-gcc"
+    cxx     = "sdk/bin/aarch64-poky-linux-g++"
+    ar      = "sdk/bin/aarch64-poky-linux-ar"
+    sysroot = "sdk/sysroots/cortexa53-poky-linux"
+  }
+  export env {
+    PATH += ["${root}/sdk/bin"]
+  }
+}
+)";
+
+class CompdbSdkTest : public CompdbTest {
+protected:
+    std::string log;
+
+    void SetUp() override {
+        CompdbTest::SetUp();
+        if (IsSkipped()) return;
+        write("jolt.workspace", std::string(workspaceText) + R"(config sdk {
+  os        = "linux"
+  arch      = "arm64"
+  toolchain = "poky"
+  exec {
+    os   = "linux"
+    arch = "amd64"
+  }
+}
+)");
+        write("build/rules/sdk.rules", fakeSdkRules);
+        write("sdk/jolt.build", fakeSdkBuild);
+        write("sdk/fake.c", fakeSdkDriver);
+        write("app/jolt.build", R"(task app {
+  use rule.cxx.executable
+  requires    = [lib]
+  cxx.sources = ["main.cpp", "util.c"]
+}
+)");
+        write("app/util.c", "int util(void) { return 0; }\n");
+        log = Join(Dir(ws), "driver.log");
+        gopp::os::Setenv("JOLT_TEST_DRIVER_LOG", log);
+    }
+    void TearDown() override {
+        gopp::os::Unsetenv("JOLT_TEST_DRIVER_LOG");
+        CompdbTest::TearDown();
+    }
+    // The -isystem directories of an entry, in order.
+    static std::vector<std::string> systemDirs(const Entry& e) {
+        std::vector<std::string> out;
+        for (std::size_t k = 0; k + 1 < e.arguments.size(); ++k) {
+            if (e.arguments[k] == "-isystem") out.push_back(e.arguments[k + 1]);
+        }
+        return out;
+    }
+};
+
+TEST_F(CompdbSdkTest, IDE002_S08_AToolchainFromATaskIsPlacedAndItsSystemIncludeDirectoriesAreNamed) {
+    auto r = compdb({"app@sdk"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string db = ReadFile(Join(ws, "compile_commands.json"));
+    auto es = entries(Join(ws, "compile_commands.json"));
+    // The toolchain task is built for the configuration's execution
+    // platform (DSL-016 rule 4), the instance poky_sdk@sdk.exec, whose
+    // directory is sdk.exec/poky_sdk (ENGINE-004 rule 11).
+    const std::string toolchain = Join(ws, ".jolt/compdb/sdk.exec/poky_sdk/toolchain") + "/";
+    const Entry* main = entryFor(es, "app/main.cpp");
+    ASSERT_NE(main, nullptr) << db;
+    ASSERT_GE(main->arguments.size(), 3u);
+    EXPECT_TRUE(main->arguments[0].starts_with(toolchain)) << db;
+    EXPECT_TRUE(main->arguments[0].ends_with("/aarch64-poky-linux-g++")) << db;
+    EXPECT_EQ(main->arguments[1], "--target=aarch64-poky-linux") << db;
+    EXPECT_EQ(main->arguments[2], "-nostdlibinc") << db;
+    auto dirs = systemDirs(*main);
+    ASSERT_EQ(dirs.size(), 3u) << db;
+    for (const auto& d : dirs) {
+        EXPECT_TRUE(d.starts_with(toolchain)) << d;
+        EXPECT_TRUE(IsDir(d)) << d;
+    }
+    // In the driver's search order, libstdc++'s first.
+    EXPECT_TRUE(dirs[0].ends_with("/sysroots/cortexa53-poky-linux/usr/include/c++/13")) << dirs[0];
+    EXPECT_TRUE(IsRegular(Join(dirs[0], "cstdio"))) << dirs[0];
+    EXPECT_TRUE(dirs[1].ends_with("/lib/gcc/aarch64-poky-linux/13/include")) << dirs[1];
+    EXPECT_TRUE(dirs[2].ends_with("/sysroots/cortexa53-poky-linux/usr/include")) << dirs[2];
+    // A C entry gets the C driver's directories (rule 7).
+    const Entry* util = entryFor(es, "app/util.c");
+    ASSERT_NE(util, nullptr) << db;
+    EXPECT_TRUE(util->arguments[0].ends_with("/aarch64-poky-linux-gcc")) << db;
+    EXPECT_EQ(util->arguments[1], "--target=aarch64-poky-linux") << db;
+    auto cdirs = systemDirs(*util);
+    EXPECT_EQ(cdirs, std::vector<std::string>(dirs.begin() + 1, dirs.end())) << db;
+    // The only run of a driver of poky_sdk was in a sandboxed job of its own.
+    EXPECT_FALSE(Exists(log)) << ReadFile(log);
+    EXPECT_NE(printed.find("succeeded toolchain.discover poky_sdk"), std::string::npos) << printed;
+    EXPECT_TRUE(ran(r, "cxx.compile").empty());
+    // Its result is kept as a job's artifact: the next database asks no
+    // driver again.
+    r = compdb({"app@sdk"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(printed.find("succeeded toolchain.discover poky_sdk"), std::string::npos) << printed;
+    EXPECT_EQ(ReadFile(Join(ws, "compile_commands.json")), db);
+    EXPECT_FALSE(Exists(log));
+}
+
+// Rule 7 for the client's own toolchain: a C entry gets the C driver's
+// system include directories, a C++ entry the C++ driver's.
+TEST_F(CompdbTest, IDE002_Rule7_ACEntryGetsTheCIncludeDirectoriesAndACxxEntryTheCxxOnes) {
+    write("app/jolt.build", R"(task app {
+  use rule.cxx.executable
+  requires    = [lib]
+  cxx.sources = ["main.cpp", "util.c"]
+}
+)");
+    write("app/util.c", "#include <stdio.h>\nint util(void) { return printf(\"x\"); }\n");
+    auto r = compdb({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string db = ReadFile(Join(ws, "compile_commands.json"));
+    auto es = entries(Join(ws, "compile_commands.json"));
+    auto systemDirs = [](const Entry& e) {
+        std::vector<std::string> out;
+        for (std::size_t k = 0; k + 1 < e.arguments.size(); ++k) {
+            if (e.arguments[k] == "-isystem") out.push_back(e.arguments[k + 1]);
+        }
+        return out;
+    };
+    auto libstdcxx = [](const std::vector<std::string>& dirs) {
+        return std::any_of(dirs.begin(), dirs.end(), [](const std::string& d) { return d.find("/c++/") != std::string::npos || d.ends_with("/c++"); });
+    };
+    const Entry* main = entryFor(es, "app/main.cpp");
+    const Entry* util = entryFor(es, "app/util.c");
+    ASSERT_NE(main, nullptr) << db;
+    ASSERT_NE(util, nullptr) << db;
+    EXPECT_TRUE(libstdcxx(systemDirs(*main))) << db;
+    EXPECT_FALSE(systemDirs(*util).empty()) << db;
+    EXPECT_FALSE(libstdcxx(systemDirs(*util))) << db;
+    EXPECT_EQ(syntaxError(*main), std::nullopt);
+    EXPECT_EQ(syntaxError(*util), std::nullopt);
+}
+
 }  // namespace

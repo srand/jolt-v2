@@ -896,6 +896,28 @@ private:
         if (debug_) debug_(line);
     }
 
+    // What a gcc or clang toolchain from a task (DSL-016) reports for jolt
+    // compdb (IDE-002 rule 7): its target, and the system include
+    // directories of its C++ and its C driver, in their search order, as
+    // paths of the staging directory of the compile that asked.
+    struct TaskToolchainReport {
+        std::string target;
+        std::vector<std::string> cxx_include_dirs, c_include_dirs;
+    };
+    // Runs the toolchain's drivers with -E -v in a sandboxed job of its
+    // own, toolchain.discover, in the sandbox of the compile staged at
+    // stage (spec, with its job's paths) with env as its environment:
+    // the toolchain's artifact and what the toolchain task exports
+    // (exported). Its result is kept in the local cache as a job's artifact,
+    // under a fingerprint of the toolchain's identity and exported, and
+    // reused by every later compile that asks, in this process or another.
+    std::variant<TaskToolchainReport, std::string> taskToolchainReport(const RunRequest& req, const Toolchain& t, const sandbox::Spec& spec,
+                                                                       const std::vector<std::pair<std::string, std::string>>& env,
+                                                                       const std::vector<const ExportedEnv*>& exported, const std::string& stage,
+                                                                       const std::function<std::string(std::string)>& inJob,
+                                                                       const std::function<std::string(const std::string&)>& fromJob);
+    gopp::sync::Mutex taskReportsMu_;  // held while a toolchain from a task reports
+
     gopp::sync::Mutex mu_;
     gopp::sync::Mutex discoverMu_;  // held while a toolchain is discovered
     // By configuration name and execution platform (toolchainKey): the

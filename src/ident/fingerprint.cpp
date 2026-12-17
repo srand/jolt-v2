@@ -668,6 +668,11 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
         linkEnv.emplace_back("PATH", path);
     }
     spec.include_dirs = includeDirs(*v);
+    // The C driver's, asked for separately: a C compile's differ from a
+    // C++ compile's (IDE-002 rule 7).
+    auto cv = Output({spec.cc, "-E", "-v", "-x", "c", "/dev/null", "-o", "/dev/null"}, with);
+    if (!cv) return std::format("{}: can't ask the C compiler for its include directories", spec.cc);
+    spec.c_include_dirs = includeDirs(*cv);
     // The runtime files, under the names the driver and the linker use.
     std::vector<std::string> runtime;
     // The C library's own libraries (glibc's libpthread, libdl and librt are
@@ -753,7 +758,9 @@ bool driverVariable(std::string_view name) {
 
 // The records of a kept spec: tag and value pairs, each ended by a NUL,
 // the first naming its key by its hash.
-constexpr std::string_view specHeader = "jolt toolchain spec 1";
+// Version 2 has the C include directories (c_include): a kept spec of
+// version 1 doesn't decode, and the toolchain is discovered again.
+constexpr std::string_view specHeader = "jolt toolchain spec 2";
 
 std::string encodeSpec(const std::string& key, const ToolchainSpec& s, const std::optional<std::string>& stamps) {
     std::string out;
@@ -768,6 +775,7 @@ std::string encodeSpec(const std::string& key, const ToolchainSpec& s, const std
     put("version", s.version);
     for (const auto& p : s.programs) put("program", p);
     for (const auto& p : s.include_dirs) put("include", p);
+    for (const auto& p : s.c_include_dirs) put("c_include", p);
     if (s.sysroot) put("sysroot", *s.sysroot);
     for (const auto& p : s.runtime_files) put("runtime", p);
     put("cc", s.cc);
@@ -804,6 +812,7 @@ std::optional<ToolchainSpec> decodeSpec(const std::string& key, std::string_view
         else if (tag == "version") s.version = v;
         else if (tag == "program") s.programs.emplace_back(v);
         else if (tag == "include") s.include_dirs.emplace_back(v);
+        else if (tag == "c_include") s.c_include_dirs.emplace_back(v);
         else if (tag == "sysroot") s.sysroot = v;
         else if (tag == "runtime") s.runtime_files.emplace_back(v);
         else if (tag == "cc") s.cc = v;
@@ -824,7 +833,7 @@ std::optional<ToolchainSpec> decodeSpec(const std::string& key, std::string_view
 
 bool StoreOnlyToolchainSpec(const ToolchainSpec& s) {
     auto ok = [](const std::string& p) { return inStore(p) && !os::Stat(p).second; };
-    std::vector<const std::vector<std::string>*> lists = {&s.programs, &s.include_dirs, &s.runtime_files};
+    std::vector<const std::vector<std::string>*> lists = {&s.programs, &s.include_dirs, &s.c_include_dirs, &s.runtime_files};
     for (const auto* list : lists) {
         for (const auto& p : *list) {
             if (!ok(p)) return false;

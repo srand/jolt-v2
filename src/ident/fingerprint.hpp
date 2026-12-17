@@ -42,7 +42,7 @@ struct ToolchainSpec {
     std::string kind;     // gcc, clang or msvc
     std::string version;  // as the driver reports it
     std::vector<std::string> programs;      // the drivers, the archiver and every program they run
-    std::vector<std::string> include_dirs;  // its default include directories
+    std::vector<std::string> include_dirs;  // its default include directories, of C++ (-x c++)
     std::optional<std::string> sysroot;
     std::vector<std::string> runtime_files; // C and C++ runtime files it links with
     std::string cc, cxx, ar;                // the C and C++ drivers and the archiver, among programs
@@ -54,6 +54,10 @@ struct ToolchainSpec {
     // clang's dependency scanner, clang-scan-deps, beside its driver, among
     // programs if it is there (CXX-006).
     std::string scan_deps = {};
+    // Its C driver's default include directories (-x c), in its search
+    // order, which jolt compdb names for a C compile; include_dirs are the
+    // C++ driver's (IDE-002 rule 7). The identity covers include_dirs.
+    std::vector<std::string> c_include_dirs = {};
 };
 
 // The file the driver's -print-file-name gives for name: the first regular

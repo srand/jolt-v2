@@ -2618,14 +2618,15 @@ requirements:
   # build directory mapped, the build directory assembled at
   # <config>/<task>/.out/build. The hard links placed below .jolt/compdb
   # are recorded in .jolt/compdb.links and removed one by one before it is
-  # replaced (CACHE-001 rule 11). Not yet: rule 7 for a toolchain from a
-  # task (S08), opaque jobs' records (rule 9, S05 to S07).
+  # replaced (CACHE-001 rule 11). Not yet: opaque jobs' records (rule 9,
+  # S05 to S07), deferred by the user 2026-12-14.
   - id: IDE-002
     implementation:
       - src/engine/compdb.cpp
       - src/engine/session.cpp
       - src/engine/execute.cpp
       - src/cache/local.cpp
+      - src/ident/fingerprint.cpp
       - src/cli/main.cpp
       - src/cli/build.cpp
       - src/cli/clean.cpp
@@ -2643,6 +2644,8 @@ requirements:
         ref: tests/acceptance/root_test.cpp#RootTest.IDE002_S09_PathsInsideAConfigurationsImageArePlacedUnderItsRoot
       - kind: acceptance
         ref: tests/acceptance/compdb_test.cpp#CompdbTest.IDE002_S10_ModuleInterfacesAreCompiledForTheCompilesThatImportThem
+      - kind: acceptance
+        ref: tests/acceptance/compdb_test.cpp#CompdbSdkTest.IDE002_S08_AToolchainFromATaskIsPlacedAndItsSystemIncludeDirectoriesAreNamed
       - kind: acceptance
         ref: tests/acceptance/compdb_test.cpp#CompdbTest.IDE002_S11_OutputWritesTheDatabaseElsewhere
       - kind: acceptance
@@ -2667,6 +2670,12 @@ requirements:
         ref: tests/acceptance/compdb_test.cpp#IDE002.CompdbJsonIsClangsFormat
       - kind: unit
         ref: tests/acceptance/compdb_test.cpp#IDE002.ReplaceFileReplacesItWhole
+      - kind: integration
+        ref: tests/acceptance/compdb_test.cpp#CompdbTest.IDE002_Rule7_ACEntryGetsTheCIncludeDirectoriesAndACxxEntryTheCxxOnes
+      - kind: unit
+        ref: tests/ident/ident_test.cpp#IDE002.Rule7_TheCAndCxxIncludeDirectoriesAreDiscoveredSeparately
+      - kind: unit
+        ref: tests/ident/ident_test.cpp#FingerprintTest.IDE002_Rule7_AKeptSpecWithoutCIncludeDirectoriesIsDiscoveredAgain
   # IDE-003: Run Build Task's tasks and Build request… in the extension
   # (editors/vscode/tasks.js); node tests, the acceptance ones against a
   # real jolt ($JOLT_TEST_JOLT) with VS Code's API stood in for.

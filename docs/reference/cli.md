@@ -346,6 +346,16 @@ compiles. The entries' directory is the project's build directory,
 assembled once in `.jolt/compdb/<config>/<task>/.out/build/` from the
 configure job's artifact and those outputs.
 
+With a gcc or clang toolchain, each entry has, right after the driver,
+`--target=<target>`, `-nostdlibinc` and an `-isystem` for each of the
+toolchain's system include directories, so that clangd finds the
+toolchain's headers rather than your machine's: a C entry gets the C
+driver's directories, a C++ entry the C++ driver's. A toolchain from a
+task is placed in `toolchain/` of that task's directory below
+`.jolt/compdb`, and its drivers report their target and directories in
+a sandboxed job of their own (`toolchain.discover`), whose result is
+cached as a job's artifact; they never run outside a sandbox.
+
 The database and `.jolt/compdb` are replaced only when every needed job
 succeeded; when one fails, both stay as the last `jolt compdb` left them,
 and the exit code is that of `jolt build`. `jolt build` never changes

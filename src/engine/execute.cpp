@@ -1323,18 +1323,23 @@ std::variant<Executor::Toolchain, std::string> Executor::rootToolchain(const dsl
                 a = colon + 1;
             }
         }
-        auto v = runInRoot(r, {cxx, "-E", "-v", "-x", "c++", "/dev/null", "-o", "/dev/null"});
-        if (v.index() == 1) return std::format("{}: can't ask {} for its include directories: {}", where, cxx, std::get<1>(v));
-        bool in = false;
-        std::istringstream vl(std::get<0>(v));
-        for (std::string line; std::getline(vl, line);) {
-            if (line.starts_with("Target: ")) t.spec.target = trimmed(line.substr(8));
-            if (line.starts_with("#include <...> search starts here:")) in = true;
-            else if (line.starts_with("End of search list.")) in = false;
-            else if (in) {
-                std::string dir = line;
-                while (!dir.empty() && dir.front() == ' ') dir.erase(0, 1);
-                t.spec.include_dirs.push_back(normal(trimmed(dir)));
+        // The C++ driver's include directories, and the C driver's, asked
+        // for separately (IDE-002 rule 7).
+        for (const bool c : {false, true}) {
+            const std::string& driver = c ? t.spec.cc : cxx;
+            auto v = runInRoot(r, {driver, "-E", "-v", "-x", c ? "c" : "c++", "/dev/null", "-o", "/dev/null"});
+            if (v.index() == 1) return std::format("{}: can't ask {} for its include directories: {}", where, driver, std::get<1>(v));
+            bool in = false;
+            std::istringstream vl(std::get<0>(v));
+            for (std::string line; std::getline(vl, line);) {
+                if (line.starts_with("Target: ") && !c) t.spec.target = trimmed(line.substr(8));
+                if (line.starts_with("#include <...> search starts here:")) in = true;
+                else if (line.starts_with("End of search list.")) in = false;
+                else if (in) {
+                    std::string dir = line;
+                    while (!dir.empty() && dir.front() == ' ') dir.erase(0, 1);
+                    (c ? t.spec.c_include_dirs : t.spec.include_dirs).push_back(normal(trimmed(dir)));
+                }
             }
         }
         // Its identity: the image's digest with its drivers' paths and
@@ -4519,16 +4524,22 @@ private:
 };
 
 // A gcc or clang toolchain's target and system include directories, right
-// after the driver driver, so that a tool that reads the entry finds the
+// after the driver, so that a tool that reads the entry finds the
 // toolchain's headers without running the driver (IDE-002 rule 7); an msvc
-// compile's are on its command line already. Inside an image, the entry's
-// paths below its root placed under .jolt/compdb (rule 8).
-void compdbToolchain(CompdbEntry& e, const CompdbPaths& paths, const ident::ToolchainSpec& tc, const std::string& driver, const std::string& imageRootfs) {
+// compile's are on its command line already. A C compile's are the C
+// driver's, a C++ compile's the C++ driver's: by the source's language, or
+// else by the driver. Inside an image, the entry's paths below its root
+// placed under .jolt/compdb (rule 8).
+void compdbToolchain(CompdbEntry& e, const CompdbPaths& paths, const ident::ToolchainSpec& tc, const std::string& driver, const std::string& source,
+                     const std::string& imageRootfs) {
     if ((tc.kind == "gcc" || tc.kind == "clang") && !e.arguments.empty() && (driver == tc.cc || driver == tc.cxx)) {
+        std::optional<std::string> language;
+        if (!source.empty()) language = cxx::LanguageOf(source);
+        const bool c = language == "c" || (language != "c++" && driver == tc.cc);
         std::vector<std::string> added;
         if (!tc.target.empty()) added.push_back("--target=" + tc.target);
         added.push_back("-nostdlibinc");
-        for (const auto& d : tc.include_dirs) {
+        for (const auto& d : c ? tc.c_include_dirs : tc.include_dirs) {
             added.push_back("-isystem");
             added.push_back(paths.MapText(d));
         }
@@ -4681,7 +4692,7 @@ CompdbEntry compdbEdgeEntry(const RunRequest& req, const dsl::DeclaredJob& job, 
         }
         e.arguments.push_back(m);
     }
-    compdbToolchain(e, paths, tc, driver, imageRootfs);
+    compdbToolchain(e, paths, tc, driver, file, imageRootfs);
     e.directory = build;
     // Its source: the word after -c, or its first input.
     e.file = file;
@@ -4725,7 +4736,7 @@ CompdbEntry compdbEntry(const RunRequest& req, const dsl::DeclaredJob& job, cons
     CompdbEntry e;
     e.directory = cwd;
     for (const auto& a : argv) e.arguments.push_back(paths.MapText(a));
-    compdbToolchain(e, paths, tc, argv.empty() ? std::string() : argv[0], imageRootfs);
+    compdbToolchain(e, paths, tc, argv.empty() ? std::string() : argv[0], job.inputs.empty() ? std::string() : job.inputs[0].text, imageRootfs);
     if (!job.inputs.empty()) {
         const dsl::Value& in = job.inputs[0];
         std::string src;
@@ -4821,6 +4832,130 @@ std::optional<std::string> checkTaskPerl(sandbox::Spec spec, const std::string& 
 }
 
 }  // namespace
+
+// jolt compdb (IDE-002 rule 7): a gcc or clang toolchain from a task
+// reports its target and its system include directories as its compiles
+// see them, in a sandboxed job of its own: its drivers never run outside
+// one, as an image's don't (SANDBOX-008 rule 6).
+std::variant<Executor::TaskToolchainReport, std::string> Executor::taskToolchainReport(
+    const RunRequest& req, const Toolchain& t, const sandbox::Spec& spec, const std::vector<std::pair<std::string, std::string>>& env,
+    const std::vector<const ExportedEnv*>& exported, const std::string& stage, const std::function<std::string(std::string)>& inJob,
+    const std::function<std::string(const std::string&)>& fromJob) {
+    const TaskToolchain& tt = *req.task_toolchain;
+    // Its fingerprint: the toolchain's identity, which covers the
+    // fingerprints of the jobs that produce its artifact and its drivers'
+    // paths in it (IDENT-001 rule 11), and what the toolchain task exports
+    // to its environment, with the fingerprints of the jobs whose outputs
+    // ${root} shows.
+    ident::Hasher h;
+    ident::Encoder e(h);
+    e.Field("jolt-toolchain-report");
+    e.Int(1);
+    e.String(tt.kind);
+    e.Bytes(t.identity);
+    e.List(exported.size());
+    for (const auto* x : exported) {
+        e.String(x->name);
+        e.String(x->op);
+        e.String(x->root);
+        e.List(x->values.size());
+        for (const auto& v : x->values) {
+            e.List(v.segments.size());
+            for (const auto& seg : v.segments) {
+                e.Int(static_cast<int>(seg.kind));
+                e.String(seg.text);
+            }
+        }
+        e.List(x->root_files.size());
+        for (const auto& f : x->root_files) {
+            e.String(f.text);
+            e.Bytes(req.producers.at(f.producer));
+        }
+    }
+    const std::string fp = ident::Hex(h.Final());
+    // Its artifact: a file of lines, a directory below the staging
+    // directory relative to it ("s"), any other as it is ("a").
+    constexpr std::string_view header = "jolt toolchain report 1";
+    auto decode = [&](const std::string& text) -> std::optional<TaskToolchainReport> {
+        TaskToolchainReport r;
+        std::istringstream lines(text);
+        std::string line;
+        if (!std::getline(lines, line) || line != header) return std::nullopt;
+        while (std::getline(lines, line)) {
+            if (line.starts_with("target ")) {
+                r.target = line.substr(7);
+                continue;
+            }
+            const std::size_t sp = line.find(' ');
+            if (sp == std::string::npos || line.size() < sp + 3 || line[sp + 2] != ' ') return std::nullopt;
+            const std::string field = line.substr(0, sp), path = line.substr(sp + 3);
+            const char where = line[sp + 1];
+            if ((field != "c" && field != "c++") || (where != 's' && where != 'a')) return std::nullopt;
+            (field == "c" ? r.c_include_dirs : r.cxx_include_dirs).push_back(where == 's' ? slash(stage, path) : path);
+        }
+        return r;
+    };
+    std::lock_guard lock(taskReportsMu_);
+    auto discovery = work("toolchain.discover", std::format("{} in a job's sandbox", tt.task));
+    if (cache_.Has(fp) && !cache_.Check(fp, "report")) {
+        if (auto text = readWhole(slash(cache_.FilesDir(fp), "report"))) {
+            if (auto r = decode(*text)) return *r;
+        }
+    }
+    discovery->Did();
+    auto failed = [&](std::string why) -> std::variant<TaskToolchainReport, std::string> {
+        discovery->Fail();
+        return why;
+    };
+    std::string text = std::string(header) + "\n";
+    for (const bool c : {false, true}) {
+        const std::string& driver = c ? t.spec.cc : t.spec.cxx;
+        sandbox::Spec q = spec;
+        q.argv = {inJob(driver), "-E", "-v", "-x", c ? "c" : "c++", "/dev/null", "-o", "/dev/null"};
+        q.env = env;
+        q.cwd = inJob(slash(stage, "tmp"));
+        q.scratch = slash(slash(stage, "scratch"), c ? "report-c" : "report-c++");
+        os::MkdirAll(q.scratch, 0777);
+        q.timeout = std::chrono::seconds(60);
+        q.on_output = {};
+        sandbox::Result r = sandbox::Run(q);
+        std::string cmd;
+        for (const auto& a : q.argv) cmd += (cmd.empty() ? "" : " ") + a;
+        if (r.error) return failed(std::format("{}: {}", cmd, *r.error));
+        if (!r.violations.empty()) return failed(std::format("{}: {}", cmd, sandbox::ViolationsText(r.violations)));
+        if (r.timed_out) return failed(std::format("{}: it didn't end within its time limit", cmd));
+        if (r.exit_code != 0) return failed(std::format("{} exited with code {}: {}", cmd, r.exit_code, trimmed(r.output)));
+        bool in = false;
+        std::istringstream lines(r.output);
+        for (std::string line; std::getline(lines, line);) {
+            if (line.starts_with("Target: ") && !c) text += "target " + trimmed(line.substr(8)) + "\n";
+            if (line.starts_with("#include <...> search starts here:")) {
+                in = true;
+            } else if (line.starts_with("End of search list.")) {
+                in = false;
+            } else if (in) {
+                std::string dir = trimmed(line);
+                while (!dir.empty() && dir.front() == ' ') dir.erase(0, 1);
+                if (dir.ends_with(" (framework directory)")) dir.resize(dir.size() - 22);
+                // As this machine has it: below the staging directory where
+                // the job sees it at its fixed paths.
+                const std::string p = normal(fromJob(normal(dir)));
+                const std::string field = c ? "c" : "c++";
+                if (p.starts_with(stage + "/")) text += field + " s " + p.substr(stage.size() + 1) + "\n";
+                else text += field + " a " + p + "\n";
+            }
+        }
+    }
+    // Kept as a job's artifact is; one that can't be stored is only asked
+    // again.
+    const std::string dir = slash(stage, "report");
+    os::MkdirAll(dir, 0777);
+    writeText(slash(dir, "report"), text);
+    (void)cache_.Store(fp, dir, {"report"}, "");
+    auto r = decode(text);
+    if (!r) return failed("its report can't be read");
+    return *r;
+}
 
 RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (req.job && req.job->kind == "http") return runHttp(req);
@@ -6777,8 +6912,10 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         fixed.push_back(sandbox::Mount{slash(pc, "syslib"), false, slash(at, "syslib")});
         exes.push_back(self.str());
     }
-    for (const auto& d : t.spec.include_dirs) {
-        if (!image && exists(d)) mounts.insert(d);
+    for (const auto* dirs : {&t.spec.include_dirs, &t.spec.c_include_dirs}) {
+        for (const auto& d : *dirs) {
+            if (!image && exists(d)) mounts.insert(d);
+        }
     }
     // The default library directories the compiler reports for the job's
     // target, -print-search-dirs' libraries (SANDBOX-001 rule 3): clang
@@ -7094,18 +7231,10 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             }
         }
     }
-    // jolt compdb: the compile's entry, its files named where they are
-    // placed below .jolt/compdb, instead of running it (IDE-002).
-    if (req.compdb && depfileEdge && srcdir && spec.argv.size() == 3) {
-        res.compdb = compdbEdgeEntry(req, job, root, stage, spec.argv[2], *srcdir, configured, compdbStaged, cache_, t.spec, root_,
-                                     image ? image->fs.rootfs : std::string());
-        return res;
-    }
-    if (req.compdb) {
-        res.compdb = compdbEntry(req, job, root, stage, spec.argv, normal(slash(root, req.task_dir)), views, compdbStaged, cache_, atFixed ? JobDir : "", t.spec, root_,
-                                 image ? image->fs.rootfs : std::string());
-        return res;
-    }
+    // jolt compdb: the compile's command as its entry names it, before the
+    // job's paths replace the staging directory's (IDE-002).
+    std::vector<std::string> compdbArgv;
+    if (req.compdb) compdbArgv = spec.argv;
     spec.env = sandbox::JobEnvironment(path, slash(stage, "home"), slash(stage, "tmp"));
     // Inside an image, its ENV first (SANDBOX-008); then, as for every job,
     // the declared variables and those dependencies export, over it.
@@ -7149,26 +7278,31 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         }
         return out;
     };
-    std::map<std::string, std::vector<std::string>> prepend;
-    std::vector<std::string> order;
-    for (const auto& x : req.exported_env) {
-        if (x.op == "=") {
-            std::erase_if(spec.env, [&](const auto& kv) { return kv.first == x.name; });
-            spec.env.emplace_back(x.name, substitute(x.values.at(0), x.root));
-            continue;
+    // Those of the exporting task instances that from takes, or all.
+    auto exportTo = [&](std::vector<std::pair<std::string, std::string>>& env, const std::function<bool(const ExportedEnv&)>& from) {
+        std::map<std::string, std::vector<std::string>> prepend;
+        std::vector<std::string> order;
+        for (const auto& x : req.exported_env) {
+            if (from && !from(x)) continue;
+            if (x.op == "=") {
+                std::erase_if(env, [&](const auto& kv) { return kv.first == x.name; });
+                env.emplace_back(x.name, substitute(x.values.at(0), x.root));
+                continue;
+            }
+            if (!prepend.contains(x.name)) order.push_back(x.name);
+            for (const auto& v : x.values) prepend[x.name].push_back(substitute(v, x.root));
         }
-        if (!prepend.contains(x.name)) order.push_back(x.name);
-        for (const auto& v : x.values) prepend[x.name].push_back(substitute(v, x.root));
-    }
-    for (const auto& name : order) {
-        std::string joined;
-        // The OS's list separator, ';' on Windows (as PATH above).
-        const std::string sep(1, gopp::filepath::ListSeparator);
-        for (const auto& e : prepend[name]) joined += (joined.empty() ? "" : sep) + e;
-        auto it = std::find_if(spec.env.begin(), spec.env.end(), [&](const auto& kv) { return kv.first == name; });
-        if (it == spec.env.end()) spec.env.emplace_back(name, joined);
-        else it->second = it->second.empty() ? joined : joined + sep + it->second;
-    }
+        for (const auto& name : order) {
+            std::string joined;
+            // The OS's list separator, ';' on Windows (as PATH above).
+            const std::string sep(1, gopp::filepath::ListSeparator);
+            for (const auto& e : prepend[name]) joined += (joined.empty() ? "" : sep) + e;
+            auto it = std::find_if(env.begin(), env.end(), [&](const auto& kv) { return kv.first == name; });
+            if (it == env.end()) env.emplace_back(name, joined);
+            else it->second = it->second.empty() ? joined : joined + sep + it->second;
+        }
+    };
+    exportTo(spec.env, {});
     // Commands don't create the directories of their outputs.
     // (Only the parent of an output directory: the command creates the
     // directory itself, DSL-008.)
@@ -7190,7 +7324,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
 
     // Its secrets, as JOLT_SECRET_<NAME> and as secrets/<name> in its temp
     // directory, readable only by the job (SANDBOX-007).
-    if (!secrets.empty()) {
+    if (!secrets.empty() && !req.compdb) {
         std::string dir = slash(slash(stage, "tmp"), "secrets");
         os::MkdirAll(dir, 0777);
         os::Chmod(dir, 0700);
@@ -7261,6 +7395,44 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // user's home is a violation (SANDBOX-001 rules 6 and 7).
     spec.watched = {root_, cache_.Dir()};
     if (auto [home, herr] = os::UserHomeDir(); !herr && !home.empty()) spec.watched.push_back(home.str());
+    // jolt compdb: the compile's entry, its files named where they are
+    // placed below .jolt/compdb, instead of running it (IDE-002). A gcc or
+    // clang toolchain from a task reports its target and system include
+    // directories in a sandboxed job of its own, never outside one (rule 7).
+    if (req.compdb) {
+        if (req.task_toolchain && (req.task_toolchain->kind == "gcc" || req.task_toolchain->kind == "clang")) {
+            const TaskToolchain& tt = *req.task_toolchain;
+            // Its environment: the sandbox's, with the toolchain's
+            // directories as PATH, and what the toolchain task exports.
+            std::string tcPath;
+            for (const auto& b : t.bin_dirs) tcPath += (tcPath.empty() ? "" : std::string(1, gopp::filepath::ListSeparator)) + b;
+            std::vector<std::pair<std::string, std::string>> env = sandbox::JobEnvironment(tcPath, slash(stage, "home"), slash(stage, "tmp"));
+            auto fromToolchainTask = [&](const ExportedEnv& x) { return x.instance == tt.task; };
+            exportTo(env, fromToolchainTask);
+            for (auto& kv : env) kv.second = inJob(kv.second);
+            std::vector<const ExportedEnv*> exported;
+            for (const auto& x : req.exported_env) {
+                if (fromToolchainTask(x)) exported.push_back(&x);
+            }
+            auto report = taskToolchainReport(req, t, spec, env, exported, stage, inJob, fromJob);
+            if (auto* e = std::get_if<std::string>(&report)) {
+                res.error = std::format("{}: the toolchain of the task \"{}\": {}", req.name, tt.task, *e);
+                return res;
+            }
+            const auto& rep = std::get<TaskToolchainReport>(report);
+            t.spec.target = rep.target;
+            t.spec.include_dirs = rep.cxx_include_dirs;
+            t.spec.c_include_dirs = rep.c_include_dirs;
+        }
+        if (depfileEdge && srcdir && compdbArgv.size() == 3) {
+            res.compdb = compdbEdgeEntry(req, job, root, stage, compdbArgv[2], *srcdir, configured, compdbStaged, cache_, t.spec, root_,
+                                         image ? image->fs.rootfs : std::string());
+        } else {
+            res.compdb = compdbEntry(req, job, root, stage, compdbArgv, normal(slash(root, req.task_dir)), views, compdbStaged, cache_,
+                                     atFixed ? JobDir : "", t.spec, root_, image ? image->fs.rootfs : std::string());
+        }
+        return res;
+    }
     if (debug_) {
         std::string cmd, env, ro, rw;
         for (const auto& a : spec.argv) cmd += (cmd.empty() ? "" : " ") + a;
