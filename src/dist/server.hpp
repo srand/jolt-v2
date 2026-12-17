@@ -8,6 +8,8 @@
 
 #include "dist/scheduler.hpp"
 
+#include "scheduler_grpc.pb.hpp"
+
 #include <gopp/chan.hpp>
 #include <gopp/crypto/tls.hpp>
 #include <gopp/errors.hpp>
@@ -64,6 +66,11 @@ public:
     SchedulerServer(const SchedulerServer&) = delete;
     SchedulerServer& operator=(const SchedulerServer&) = delete;
 
+    // Also serves cluster, the Cluster service of jolt cluster serve
+    // (DIST-008), on the next Serve. Without it, Cluster's calls end with
+    // UNIMPLEMENTED.
+    void SetCluster(gopp::ptr<pb::ClusterServer> cluster);
+
     // Serves Builds and Workers on lis, over TLS 1.3 only (SEC-001), with
     // the certificate of tls. Returns when the server stops: nil after
     // Stop.
@@ -74,6 +81,10 @@ public:
 
     // Applies the rules of time now, as the periodic tick does.
     void Tick();
+    // The registered workers and the clients with connected builds, for
+    // jolt cluster ls (DIST-008).
+    std::pair<std::vector<Scheduler::WorkerSummary>, std::vector<Scheduler::ClientSummary>> Summary();
+
     // Runs f on the core, under the server's lock: for tests.
     void WithCore(const std::function<void(Scheduler&)>& f);
 

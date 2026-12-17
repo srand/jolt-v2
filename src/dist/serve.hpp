@@ -32,6 +32,9 @@ struct ServeSettings {
     std::string version;           // Jolt's version, for the ready line
     Authenticate authenticate;     // the token store (SEC-001): token_store's if unset
     std::function<Clock::time_point()> now;  // the steady clock if unset
+    // jolt cluster serve's Cluster service (DIST-008), made once the
+    // server exists; none for jolt scheduler.
+    std::function<gopp::ptr<pb::ClusterServer>(SchedulerServer&)> cluster_service;
 };
 
 // Runs the scheduler until stop is closed or receives (the command relays

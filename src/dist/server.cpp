@@ -1,6 +1,7 @@
 #include "dist/server.hpp"
 
 #include "scheduler_grpc.pb.hpp"
+#include "sec/grpc.hpp"
 
 #include <gopp/context.hpp>
 #include <gopp/grpc.hpp>
@@ -62,15 +63,15 @@ void closeBody(const ptr<context::Context>& ctx) {
 }
 
 // The HTTP/2 handler in front of the gRPC server: it lends each call's
-// context its request body.
+// context its request body, and its peer's address (sec::PeerOf).
 struct frontHandler final : http::Handler {
-    explicit frontHandler(ptr<grpc::Server> s) : grpc(std::move(s)) {}
+    explicit frontHandler(ptr<grpc::Server> s) : next(jolt::sec::WithPeer(std::move(s))) {}
     void ServeHTTP(http::ResponseWriter& w, http::Request& r) override {
         auto ctx = context::WithValue(r.Context(), &bodyKey, make_ptr<bodyRef>(r.Body));
         auto r2 = r.WithContext(ctx);
-        grpc->ServeHTTP(w, *r2);
+        next->ServeHTTP(w, *r2);
     }
-    ptr<grpc::Server> grpc;
+    ptr<http::Handler> next;
 };
 
 std::string hexId(std::string_view s) {
@@ -97,6 +98,7 @@ struct SchedulerServer::impl final : pb::BuildsServer, pb::WorkersServer {
 
     gopp::sync::Mutex serveMu;
     std::vector<std::shared_ptr<http::Server>> servers;
+    ptr<pb::ClusterServer> cluster;  // DIST-008, if set
 
     explicit impl(ServerOptions o)
         : opts(std::move(o)), core(opts.config, opts.trees, opts.log, opts.verbose) {
@@ -344,6 +346,10 @@ gopp::error SchedulerServer::Serve(ptr<gopp::net::Listener> lis, gopp::tls::Conf
     auto g = grpc::NewServer({grpc::MaxRecvMsgSize(MaxMessageSize), grpc::MaxSendMsgSize(MaxMessageSize)});
     pb::RegisterBuildsServer(*g, ptr<pb::BuildsServer>(impl_.get()));
     pb::RegisterWorkersServer(*g, ptr<pb::WorkersServer>(impl_.get()));
+    {
+        std::lock_guard l(impl_->serveMu);
+        if (impl_->cluster) pb::RegisterClusterServer(*g, impl_->cluster);
+    }
 
     auto srv = std::make_shared<http::Server>();
     srv->Handler = make_ptr<frontHandler>(g);
@@ -394,6 +400,16 @@ void SchedulerServer::Stop() {
         gopp::time::Sleep(std::chrono::milliseconds(10));
     }
     for (auto& s : servers) s->Close();
+}
+
+void SchedulerServer::SetCluster(ptr<pb::ClusterServer> cluster) {
+    std::lock_guard l(impl_->serveMu);
+    impl_->cluster = std::move(cluster);
+}
+
+std::pair<std::vector<Scheduler::WorkerSummary>, std::vector<Scheduler::ClientSummary>> SchedulerServer::Summary() {
+    std::lock_guard g(impl_->mu);
+    return {impl_->core.Workers(), impl_->core.Clients()};
 }
 
 void SchedulerServer::Tick() { impl_->tick(); }

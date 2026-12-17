@@ -109,7 +109,26 @@ public:
     // no-worker wait, held jobs) and assigns ready jobs (DIST-003).
     void Tick(Clock::time_point now);
 
-    // ---- what it holds, for tests and the log
+    // ---- what it holds, for jolt cluster ls (DIST-008), tests and the log
+
+    // A registered worker: its id, its token's id, platform and logical
+    // CPUs, the jobs assigned to it that are staging or running, and
+    // whether its stream is connected, it is draining, or its stream is
+    // gone and it isn't yet lost (DIST-002, DIST-004).
+    struct WorkerSummary {
+        enum class State { connected, draining, disconnected };
+        std::string id, token_id, os, arch;
+        std::uint32_t cpus = 0;
+        std::uint32_t running = 0;
+        State state = State::connected;
+    };
+    std::vector<WorkerSummary> Workers() const;  // by worker id
+    // A token with builds whose client is connected, and how many.
+    struct ClientSummary {
+        std::string token_id, role;
+        std::uint32_t builds = 0;
+    };
+    std::vector<ClientSummary> Clients() const;  // by token id
 
     bool HasBuild(const std::string& build) const;
     bool HasWorker(const std::string& worker) const;
@@ -207,6 +226,7 @@ private:
     };
     struct Worker {
         std::string id;
+        std::string token_id;  // of the token it registered with
         pb::RegisterWorker reg;
         std::uint64_t connection = 0;  // 0 while away
         Clock::time_point last_seen{};

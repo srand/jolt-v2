@@ -12,6 +12,7 @@
 #include <gtest/gtest.h>
 
 #include <format>
+#include <set>
 
 namespace pb = jolt::scheduler::v1;
 
@@ -650,4 +651,76 @@ TEST(ContractSANDBOX007, AWorkerOffersASecretByNameInRegisterWorkerCaps) {
     ASSERT_TRUE(err == nullptr);
     std::string w(reinterpret_cast<const char*>(wire.data()), wire.size());
     EXPECT_EQ(w, std::string("\xa2\x01\x12secret.signing_key", 21));
+}
+
+// DIST-008: the Cluster service of jolt cluster serve, enrollment and what
+// jolt cluster ls shows.
+TEST(ContractDIST008, TheClusterServiceHasTheContractsNamesAndUnaryCalls) {
+    EXPECT_EQ(pb::Cluster_Enroll_FullMethodName, "/jolt.scheduler.v1.Cluster/Enroll");
+    EXPECT_EQ(pb::Cluster_List_FullMethodName, "/jolt.scheduler.v1.Cluster/List");
+    EXPECT_EQ(std::string(pb::Cluster_ServiceDesc.ServiceName), "jolt.scheduler.v1.Cluster");
+    EXPECT_EQ(pb::Cluster_ServiceDesc.Streams.size(), 0u);
+    std::set<std::string> methods;
+    for (const auto& m : pb::Cluster_ServiceDesc.Methods) methods.insert(std::string(m.MethodName));
+    EXPECT_EQ(methods, (std::set<std::string>{"Enroll", "List"}));
+}
+
+TEST(ContractDIST008, EnrollmentAndTheClusterListSurviveTheWireFormat) {
+    pb::EnrollRequest req;
+    req.JoinSecret = bytes(std::string(32, '\x05'));
+    req.Machine = "w1";
+    auto [w1, e1] = gopp::proto::Marshal(req);
+    ASSERT_FALSE(e1);
+    pb::EnrollRequest req2;
+    ASSERT_TRUE(gopp::proto::Unmarshal(std::span<const gopp::byte>(w1.data(), w1.size()), req2) == nullptr);
+    EXPECT_EQ(str(req2.JoinSecret), std::string(32, '\x05'));
+    EXPECT_EQ(std::string(req2.Machine.view()), "w1");
+
+    pb::EnrollResponse res;
+    res.Token = "jolt_x";
+    res.TokenId = "t-4";
+    res.Role = "worker";
+    res.CaCertificate = bytes("der");
+    auto [w2, e2] = gopp::proto::Marshal(res);
+    ASSERT_FALSE(e2);
+    pb::EnrollResponse res2;
+    ASSERT_TRUE(gopp::proto::Unmarshal(std::span<const gopp::byte>(w2.data(), w2.size()), res2) == nullptr);
+    EXPECT_EQ(std::string(res2.TokenId.view()), "t-4");
+    EXPECT_EQ(std::string(res2.Role.view()), "worker");
+    EXPECT_EQ(str(res2.CaCertificate), "der");
+
+    pb::ListResponse l;
+    l.Cache = gopp::make_ptr<pb::ServerState>();
+    l.Cache->Address = "10.0.0.5:9090";
+    l.Cache->Ready = true;
+    l.Cache->UsedSize = 100;
+    l.Cache->SizeLimit = 1000;
+    auto w = gopp::make_ptr<pb::WorkerState>();
+    w->WorkerId = "w1";
+    w->TokenId = "t-2";
+    w->Machine = "w1";
+    w->Os = "linux";
+    w->Arch = "amd64";
+    w->Cpus = 8;
+    w->Running = 2;
+    w->Connection = pb::WorkerState_Connection::DRAINING;
+    l.Workers = gopp::append(std::move(l.Workers), w);
+    auto c = gopp::make_ptr<pb::ClientState>();
+    c->TokenId = "t-4";
+    c->Machine = "laptop";
+    c->Role = "developer";
+    c->Builds = 1;
+    l.Clients = gopp::append(std::move(l.Clients), c);
+    auto [w3, e3] = gopp::proto::Marshal(l);
+    ASSERT_FALSE(e3);
+    pb::ListResponse l2;
+    ASSERT_TRUE(gopp::proto::Unmarshal(std::span<const gopp::byte>(w3.data(), w3.size()), l2) == nullptr);
+    ASSERT_TRUE(l2.Cache);
+    EXPECT_EQ(l2.Cache->SizeLimit, 1000u);
+    ASSERT_EQ(l2.Workers.size(), 1u);
+    EXPECT_EQ(l2.Workers[0]->Running, 2u);
+    EXPECT_EQ(l2.Workers[0]->Connection, pb::WorkerState_Connection::DRAINING);
+    ASSERT_EQ(l2.Clients.size(), 1u);
+    EXPECT_EQ(std::string(l2.Clients[0]->Machine.view()), "laptop");
+    EXPECT_EQ(l2.Clients[0]->Builds, 1u);
 }

@@ -82,6 +82,7 @@ int RunScheduler(const ServeSettings& s, gopp::io::Writer& logw, gopp::chan<bool
     opts.verbose = s.verbose;
     opts.now = s.now;
     auto server = std::make_shared<SchedulerServer>(std::move(opts));
+    if (s.cluster_service) server->SetCluster(s.cluster_service(*server));
 
     auto served = gopp::make_chan<gopp::error>(1);
     gopp::go([server, lis, tls, served] { served.send(server->Serve(lis, tls)); });

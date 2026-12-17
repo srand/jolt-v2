@@ -1,7 +1,9 @@
 // The scheduler's gRPC services (ADR-0010): between the client and the
-// scheduler (Builds), and between a worker and the scheduler (Workers).
+// scheduler (Builds), between a worker and the scheduler (Workers), and,
+// on a cluster set up with jolt cluster init, enrollment and what is
+// connected (Cluster, DIST-008).
 //
-// requirements: [CMAKE-002, DOCKER-004, DOCKER-006, CXX-001, DIST-001, DIST-002, DIST-003, DIST-004, DIST-005, DSL-015, DSL-016, DSL-018, DSL-023, ENGINE-003, ENGINE-004, ENGINE-006, ENGINE-007, GO-001, IDENT-002, PERL-001, PKGCONFIG-002, PYTHON-001, RUST-001, SANDBOX-004, SANDBOX-005, SANDBOX-006, SANDBOX-007, SANDBOX-008, SANDBOX-009, SEC-001, ZIG-001]
+// requirements: [CMAKE-002, DOCKER-004, DOCKER-006, CXX-001, DIST-001, DIST-002, DIST-003, DIST-004, DIST-005, DIST-008, DSL-015, DSL-016, DSL-018, DSL-023, ENGINE-003, ENGINE-004, ENGINE-006, ENGINE-007, GO-001, IDENT-002, PERL-001, PKGCONFIG-002, PYTHON-001, RUST-001, SANDBOX-004, SANDBOX-005, SANDBOX-006, SANDBOX-007, SANDBOX-008, SANDBOX-009, SEC-001, ZIG-001]
 // invariants:   [CACHE-INV-002, CACHE-INV-004, IDENT-INV-001, SEC-INV-001]
 //
 // The build's Nix environment (DIST-005): a client that runs in a Nix shell
@@ -837,6 +839,95 @@ message FetchStats {
   uint64 bytes = 1;
   uint64 objects = 2;
   uint64 ms = 3;
+}
+
+// ---------------------------------------------------------------------------
+// Cluster setup (DIST-008)
+// ---------------------------------------------------------------------------
+
+// Offered only by the scheduler of jolt cluster serve. A scheduler started
+// with jolt scheduler doesn't offer it: its calls end with UNIMPLEMENTED,
+// and jolt cluster join exits with an error saying the scheduler wasn't
+// set up with jolt cluster init (DIST-008).
+//
+// requirements: [DIST-008, SEC-001]
+service Cluster {
+  // jolt cluster join (DIST-008, SEC-001 rule 7). Takes no token: the join
+  // secret authenticates the call. The client sends it only once the TLS
+  // 1.3 handshake has verified the server's certificate chain against the
+  // CA the server presents, whose SHA-256 is the join string's, for the
+  // url's host. A join secret the cluster doesn't hold (rotated, or of
+  // another cluster) ends the call with UNAUTHENTICATED; a join_secret that
+  // isn't 32 bytes, or a machine that is empty or holds a control
+  // character, with INVALID_ARGUMENT. Otherwise the cluster creates a token
+  // of the secret's role in both the scheduler's and the shared cache's
+  // token store, under the same id, records machine with it, and returns
+  // it once. The server logs each enrollment and each refusal, with the
+  // peer address, never the join secret or the token (DIST-008 rule 8).
+  // Not rate-limited: a join secret is 256 bits.
+  rpc Enroll(EnrollRequest) returns (EnrollResponse);
+
+  // jolt cluster ls (DIST-008 rule 19), on the cluster's machine. Its
+  // "authorization: Bearer <secret>" metadata carries the secret that the
+  // running jolt cluster serve keeps in its cluster directory for the
+  // time it runs, readable only by its owner; any other value ends the
+  // call with UNAUTHENTICATED, a token of any role included: no token
+  // lists the cluster.
+  rpc List(ListRequest) returns (ListResponse);
+}
+
+message EnrollRequest {
+  bytes join_secret = 1;  // the role's 32-byte join secret, from the join string
+  string machine = 2;     // the machine's host name, or jolt cluster join --name
+}
+
+message EnrollResponse {
+  string token = 1;          // the new token (SEC-001): never printed or logged
+  string token_id = 2;       // t-<n>, the same in both token stores
+  string role = 3;           // developer, ci or worker: the join secret's
+  bytes ca_certificate = 4;  // the cluster's CA certificate, DER
+}
+
+message ListRequest {}
+
+message ListResponse {
+  ServerState scheduler = 1;
+  ServerState cache = 2;
+  repeated WorkerState workers = 3;  // by worker id
+  repeated ClientState clients = 4;  // by token id
+}
+
+message ServerState {
+  string address = 1;     // <advertise address>:<port>
+  bool ready = 2;
+  uint64 used_size = 3;   // the shared cache's, in bytes; 0 for the scheduler
+  uint64 size_limit = 4;  // the shared cache's, in bytes; 0 for the scheduler
+}
+
+message WorkerState {
+  enum Connection {
+    CONNECTION_UNSPECIFIED = 0;
+    CONNECTED = 1;
+    DRAINING = 2;
+    // Its stream is gone and it isn't yet lost (DIST-002, DIST-004).
+    DISCONNECTED = 3;
+  }
+  string worker_id = 1;
+  string token_id = 2;
+  string machine = 3;  // its token's machine name; empty for a token of jolt token
+  string os = 4;
+  string arch = 5;
+  uint32 cpus = 6;     // logical CPUs
+  uint32 running = 7;  // the jobs assigned to it, staging or running
+  Connection connection = 8;
+}
+
+// A token with at least one build whose client is connected.
+message ClientState {
+  string token_id = 1;
+  string machine = 2;  // its token's machine name; empty for a token of jolt token
+  string role = 3;
+  uint32 builds = 4;   // its open builds whose client is connected
 }
 
 // ---------------------------------------------------------------------------

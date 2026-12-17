@@ -2209,3 +2209,46 @@ TEST(SchedulerDOCKER004, ARunStepNoWorkerCanRunFailsNamingIt) {
     EXPECT_TRUE(contains(err, "app.image oci.run 0 line 2")) << err;
     EXPECT_TRUE(contains(err, "subordinate uid range")) << err;
 }
+
+// ---- DIST-008: what jolt cluster ls shows of the scheduler (rule 19)
+
+TEST(SchedulerDIST008, S20_EachWorkerHasItsTokenPlatformCpusRunningJobsAndConnectionAndEachClientItsOpenBuilds) {
+    Sim sim;
+    sim.worker("w1");
+    const auto b = buildId('1');
+    sim.open(b, 0, false, dev);
+    ASSERT_TRUE(sim.submit(b, {{.id = 1}, {.id = 2}}).ok());
+    sim.tick();
+    ASSERT_EQ(sim.assigned("w1").size(), 2u);
+    sim.running("w1", b, 1);
+    sim.running("w1", b, 2);
+    sim.worker("w2", {Offered{}}, "linux", 4);
+    sim.worker("w3");
+    pb::WorkerEvent drain;
+    drain.Draining = gopp::make_ptr<pb::Draining>();
+    ASSERT_TRUE(sim.send("w3", drain).ok());
+    sim.s.WorkerGone("w2", sim.workerCalls.at("w2"), sim.now);
+    // A ci build whose client went away isn't a connected client's.
+    const auto b2 = buildId('2');
+    sim.open(b2);
+    sim.s.ClientGone(b2, sim.buildCalls.at(b2), sim.now);
+
+    auto workers = sim.s.Workers();
+    ASSERT_EQ(workers.size(), 3u);
+    EXPECT_EQ(workers[0].id, "w1");
+    EXPECT_EQ(workers[0].token_id, "t-w");
+    EXPECT_EQ(workers[0].os, "linux");
+    EXPECT_EQ(workers[0].arch, "amd64");
+    EXPECT_EQ(workers[0].cpus, 8u);
+    EXPECT_EQ(workers[0].running, 2u);
+    EXPECT_EQ(workers[0].state, Scheduler::WorkerSummary::State::connected);
+    EXPECT_EQ(workers[1].cpus, 4u);
+    EXPECT_EQ(workers[1].running, 0u);
+    EXPECT_EQ(workers[1].state, Scheduler::WorkerSummary::State::disconnected);
+    EXPECT_EQ(workers[2].state, Scheduler::WorkerSummary::State::draining);
+    auto clients = sim.s.Clients();
+    ASSERT_EQ(clients.size(), 1u);
+    EXPECT_EQ(clients[0].token_id, "t-dev");
+    EXPECT_EQ(clients[0].role, "developer");
+    EXPECT_EQ(clients[0].builds, 1u);
+}

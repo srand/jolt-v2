@@ -502,7 +502,10 @@ Scheduler::Registered Scheduler::Connect(const Caller& who, const pb::WorkerEven
     if (who.role != "worker") {
         return {Status{Code::permission_denied, std::format("a {} token may not register a worker", who.role)}, str(first.Register->WorkerId), 0};
     }
-    return registerWorker(*first.Register, ++connections_, now);
+    Registered r = registerWorker(*first.Register, ++connections_, now);
+    // Its token, for jolt cluster ls (DIST-008).
+    if (r.status.ok()) workers_[r.worker].token_id = who.token_id;
+    return r;
 }
 
 Scheduler::Registered Scheduler::registerWorker(const pb::RegisterWorker& r, std::uint64_t connection, Clock::time_point now) {
@@ -1341,6 +1344,49 @@ void Scheduler::Tick(Clock::time_point now) {
 bool Scheduler::HasBuild(const std::string& build) const { return builds_.contains(build); }
 
 bool Scheduler::HasWorker(const std::string& worker) const { return workers_.contains(worker); }
+
+std::vector<Scheduler::WorkerSummary> Scheduler::Workers() const {
+    std::vector<WorkerSummary> out;
+    for (const auto& [id, w] : workers_) {
+        WorkerSummary s;
+        s.id = id;
+        s.token_id = w.token_id;
+        if (w.reg.Platform) {
+            s.os = str(w.reg.Platform->Os);
+            s.arch = str(w.reg.Platform->Arch);
+        }
+        s.cpus = w.reg.LogicalCpus;
+        s.state = w.connection == 0 ? WorkerSummary::State::disconnected
+                  : w.draining      ? WorkerSummary::State::draining
+                                    : WorkerSummary::State::connected;
+        out.push_back(std::move(s));
+    }
+    // The jobs assigned to each, staging or running.
+    for (const auto& [_, b] : builds_) {
+        for (const auto& [__, j] : b.jobs) {
+            if (j.on_client || j.worker.empty()) continue;
+            if (j.state != pb::JobState::STAGING && j.state != pb::JobState::RUNNING) continue;
+            for (auto& s : out) {
+                if (s.id == j.worker) ++s.running;
+            }
+        }
+    }
+    return out;
+}
+
+std::vector<Scheduler::ClientSummary> Scheduler::Clients() const {
+    std::map<std::string, ClientSummary> byToken;
+    for (const auto& [_, b] : builds_) {
+        if (b.dropped || b.connection == 0) continue;
+        ClientSummary& c = byToken[b.opener.token_id];
+        c.token_id = b.opener.token_id;
+        c.role = b.opener.role;
+        ++c.builds;
+    }
+    std::vector<ClientSummary> out;
+    for (auto& [_, c] : byToken) out.push_back(std::move(c));
+    return out;
+}
 
 std::optional<pb::NixEnvironment> Scheduler::NixEnvironmentOf(const std::string& build) const {
     auto b = builds_.find(build);
