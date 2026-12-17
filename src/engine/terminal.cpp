@@ -219,7 +219,12 @@ void OutputWindow::Write(const std::string& job, std::string_view data) {
             k += (c == '\r') ? 2 : 1;
             if (Entry* e = open()) {
                 if (st.cr) e->text = st.before;  // "\r" ended the previous write, "\n" starts this one
-                e->open = false;
+                if (stripControl(e->text).find_first_not_of(' ') == std::string::npos) {
+                    // A line without a visible character is never shown: it doesn't take a place.
+                    std::erase_if(entries_, [e](const Entry& x) { return &x == e; });
+                } else {
+                    e->open = false;
+                }
             }
             st.cr = false;
             st.before.clear();

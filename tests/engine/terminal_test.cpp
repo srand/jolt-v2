@@ -201,3 +201,31 @@ TEST(Terminal, ENGINE006_TheWindowIsAtMost10LinesOrHalfTheTerminal) {
     EXPECT_EQ(WindowHeight(12), 6u);
     EXPECT_EQ(WindowHeight(1), 0u);
 }
+
+TEST(Terminal, ENGINE006_LinesWithoutAVisibleCharacterDontPushVisibleLinesOut) {
+    OutputWindow w;
+    for (int k = 1; k <= 10; ++k) w.Write("a", "line " + std::to_string(k) + "\n");
+    for (int k = 0; k < 100; ++k) {
+        w.Write("b", "   \n");
+        w.Write("b", "\x1b[0m\n");
+        w.Write("b", "x\r  \n");
+    }
+    auto lines = w.Lines();
+    ASSERT_EQ(lines.size(), 10u);
+    EXPECT_EQ(lines.front(), "a: line 1");
+    EXPECT_EQ(lines.back(), "a: line 10");
+}
+
+TEST(Terminal, ENGINE006_Utf8SurvivesAndLinesZeroIsEmpty) {
+    OutputWindow w;
+    w.Write("j", "é→ü\n");
+    EXPECT_EQ(w.Lines(), std::vector<std::string>{"j: é→ü"});
+    EXPECT_TRUE(w.Lines(0).empty());
+}
+
+TEST(Terminal, ENGINE006_ACarriageReturnAfterTheCapStillResetsTheLine) {
+    OutputWindow w;
+    w.Write("j", std::string(70 * 1024, 'x'));
+    w.Write("j", "\r42%");
+    EXPECT_EQ(w.Lines(), std::vector<std::string>{"j: 42%"});
+}
