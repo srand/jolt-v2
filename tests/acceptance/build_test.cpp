@@ -6,10 +6,12 @@
 
 #include <gopp/bytes.hpp>
 #include <gopp/os.hpp>
+#include <gopp/time.hpp>
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
 #include <sstream>
 
 using namespace jolt::testing;
@@ -67,11 +69,30 @@ TEST_F(BuildTest, DSL001_S02_SyntaxErrorNamesFileLineColumn) {
 }
 
 TEST_F(BuildTest, DSL001_S03_SyntaxErrorsFromSeveralRecipesAreReportedTogether) {
+    // DSL-001 rule 7: the errors of every recipe parsed so far. A recipe
+    // that a running discover finds only after the first error stopped the
+    // build isn't parsed (ENGINE-003 rules 8 and 14), so the test makes
+    // sure b's parse runs when a's fails: a's parse waits, up to 10 s, for
+    // b's to start (with jolt build's order, either may come first).
     write("a/jolt.build", "task a {\n  x = [\n}\n");
     write("b/jolt.build", "task b {\n  y = (\n}\n");
-    EXPECT_EQ(build(), 1);
-    EXPECT_NE(errors().find("a/jolt.build:"), std::string::npos) << errors();
-    EXPECT_NE(errors().find("b/jolt.build:"), std::string::npos) << errors();
+    std::atomic<bool> aRunning{false}, bRunning{false};
+    jolt::engine::SessionOptions o;
+    o.cwd = ws;
+    o.requests = {};
+    o.cache_dir = Join(Dir(ws), "cache");
+    o.before_parse = [&](const std::string& rel) {
+        std::atomic<bool>& self = rel == "a/jolt.build" ? aRunning : bRunning;
+        std::atomic<bool>& other = rel == "a/jolt.build" ? bRunning : aRunning;
+        self = true;
+        for (int k = 0; k < 10000 && !other.load(); ++k) gopp::time::Sleep(gopp::time::Millisecond);
+    };
+    auto r = jolt::engine::RunSession(o);
+    std::string errs;
+    for (const auto& e : r.errors) errs += e + "\n";
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errs.find("a/jolt.build:"), std::string::npos) << errs;
+    EXPECT_NE(errs.find("b/jolt.build:"), std::string::npos) << errs;
 }
 
 TEST_F(BuildTest, DSL001_S04_RuleMayNotBeDefinedInRecipe) {

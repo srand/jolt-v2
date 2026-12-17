@@ -3,7 +3,9 @@
 #include "engine/session.hpp"
 #include "sandbox/helper.hpp"
 
+#include <gopp/chan.hpp>
 #include <gopp/os.hpp>
+#include <gopp/sync.hpp>
 #include <gopp/time.hpp>
 
 #include <gtest/gtest.h>
@@ -289,6 +291,154 @@ TEST_F(SessionTest, ENGINE003_S19_AFailureLetsRunningParseJobsFinishAndReportThe
         EXPECT_EQ(j->state, State::failed) << f;
         EXPECT_NE(errors(r).find(std::string(f) + ":"), std::string::npos) << f << "\n" << errors(r);
     }
+}
+
+namespace {
+
+bool until(const std::atomic<bool>& f) {
+    for (int k = 0; k < 10000 && !f.load(); ++k) gopp::time::Sleep(gopp::time::Millisecond);
+    return f.load();
+}
+
+const JobInfo* jobOf(const SessionResult& r, const std::string& kind, const std::string& name) {
+    auto j = std::find_if(r.jobs.begin(), r.jobs.end(), [&](const JobInfo& i) { return i.kind == kind && i.name == name; });
+    return j == r.jobs.end() ? nullptr : &*j;
+}
+
+}  // namespace
+
+// ENGINE-003-S07 and S19, rule 14: a discover job running when the parse of
+// a/jolt.build fails finishes, but the jobs it creates are added as
+// cancelled (rule 8): the parse of c/jolt.build, which holds a syntax
+// error, never runs and its error isn't reported, and c/d isn't walked;
+// the build ends without waiting for them. Deterministic: a's parse starts
+// only once c's listing has begun, and c's listing goes on only once the
+// build counts a failed job.
+TEST_F(SessionTest, ENGINE003_S07_AParseThatARunningDiscoverFindsAfterAFailureIsAddedAsCancelled) {
+    write("a/jolt.build", "task a {\n  x = [\n}\n");
+    write("c/jolt.build", "task c {\n  y = (\n}\n");
+    write("c/d/jolt.build", "task d {\n}\n");
+    std::atomic<bool> cListing{false}, failed{false}, aWaited{false}, cWaited{false};
+    std::atomic<int> parsedC{0};
+    SessionOptions o;
+    o.cwd = ws;
+    o.requests = {"a"};
+    o.run_jobs = false;
+    o.cache_dir = Join(Dir(ws), "cache");
+    o.status = [&](const BuildStatus& s) {
+        if (s.failed > 0) failed = true;
+    };
+    o.before_discover = [&](const std::string& rel) {
+        if (rel != "c") return;
+        cListing = true;
+        cWaited = until(failed);
+    };
+    o.before_parse = [&](const std::string& rel) {
+        if (rel == "a/jolt.build") aWaited = until(cListing);
+        if (rel.starts_with("c/")) ++parsedC;
+    };
+    auto r = RunSession(o);
+    EXPECT_TRUE(aWaited);
+    EXPECT_TRUE(cWaited) << "a's parse never failed while c was being listed";
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_EQ(parsedC.load(), 0);
+    const JobInfo* a = jobOf(r, "parse", "a/jolt.build");
+    ASSERT_NE(a, nullptr);
+    EXPECT_EQ(a->state, State::failed);
+    const JobInfo* c = jobOf(r, "discover", "c");
+    ASSERT_NE(c, nullptr);
+    EXPECT_EQ(c->state, State::succeeded) << "the discover running at the failure finishes";
+    for (auto [kind, name] : {std::pair{"parse", "c/jolt.build"}, std::pair{"discover", "c/d"}}) {
+        const JobInfo* j = jobOf(r, kind, name);
+        ASSERT_NE(j, nullptr) << name;
+        EXPECT_EQ(j->state, State::cancelled) << name;
+        EXPECT_EQ(j->started, 0u) << name << " never runs";
+    }
+    EXPECT_NE(errors(r).find("a/jolt.build:"), std::string::npos) << errors(r);
+    EXPECT_EQ(errors(r).find("c/jolt.build"), std::string::npos) << errors(r);
+    EXPECT_EQ(r.report.failed_jobs, 1u);
+}
+
+// ENGINE-003-S07 and S19, rule 14: the parse of b/jolt.build, running when
+// the parse of a/jolt.build fails, finishes, but the component job it
+// creates is added as cancelled and never expands (rule 8).
+TEST_F(SessionTest, ENGINE003_S19_AComponentThatARunningParseCreatesAfterAFailureIsAddedAsCancelled) {
+    write("rules/gen.classes", "class gen {\n  task ${name} {\n    requires = [missing]\n  }\n}\n");
+    write("a/jolt.build", "task a {\n  x = [\n}\n");
+    write("b/jolt.build", "component bc {\n  use class.gen\n}\n");
+    std::atomic<bool> bRunning{false}, failed{false}, aWaited{false}, bWaited{false};
+    SessionOptions o;
+    o.cwd = ws;
+    o.requests = {"a"};
+    o.run_jobs = false;
+    o.cache_dir = Join(Dir(ws), "cache");
+    o.status = [&](const BuildStatus& s) {
+        if (s.failed > 0) failed = true;
+    };
+    o.before_parse = [&](const std::string& rel) {
+        if (rel == "a/jolt.build") aWaited = until(bRunning);
+        if (rel == "b/jolt.build") {
+            bRunning = true;
+            bWaited = until(failed);
+        }
+    };
+    auto r = RunSession(o);
+    EXPECT_TRUE(aWaited);
+    EXPECT_TRUE(bWaited) << "a's parse never failed while b's ran";
+    EXPECT_EQ(r.exit_code, 1);
+    const JobInfo* b = jobOf(r, "parse", "b/jolt.build");
+    ASSERT_NE(b, nullptr);
+    EXPECT_EQ(b->state, State::succeeded);
+    const JobInfo* bc = jobOf(r, "component", "bc");
+    ASSERT_NE(bc, nullptr);
+    EXPECT_EQ(bc->state, State::cancelled);
+    EXPECT_EQ(bc->started, 0u) << "it never runs";
+    EXPECT_EQ(r.report.failed_jobs, 1u) << errors(r);
+}
+
+// ENGINE-003 rule 14 and ENGINE-006 rule 27: the first interrupt cancels
+// discover and parse jobs as it does the rest: the parse of c/jolt.build,
+// which a running discover finds after the interrupt, is added as
+// cancelled, and the interrupt's line counts no running job, as no command
+// runs. Deterministic: the interrupt is sent while c is being listed, and
+// the listing goes on once its line is printed.
+TEST_F(SessionTest, ENGINE006_S32_AnInterruptWhileDiscoveringCancelsTheRecipesFoundAfterItAndCountsNoRunningJob) {
+    write("c/jolt.build", "task c {\n  y = (\n}\n");
+    std::atomic<bool> interrupted{false}, cWaited{false};
+    std::atomic<int> parsedC{0};
+    gopp::sync::Mutex mu;
+    std::string printed;
+    auto c = gopp::make_chan<int>(16);
+    SessionOptions o;
+    o.cwd = ws;
+    o.requests = {"c"};
+    o.run_jobs = false;
+    o.cache_dir = Join(Dir(ws), "cache");
+    o.interrupts = c;
+    o.print = [&](const std::string& s) {
+        std::lock_guard g(mu);
+        printed += s;
+        if (printed.find("interrupted") != std::string::npos) interrupted = true;
+    };
+    o.before_discover = [&](const std::string& rel) {
+        if (rel != "c") return;
+        c.trySend(1);
+        cWaited = until(interrupted);
+    };
+    o.before_parse = [&](const std::string& rel) {
+        if (rel.starts_with("c/")) ++parsedC;
+    };
+    auto r = RunSession(o);
+    EXPECT_TRUE(cWaited) << printed;
+    EXPECT_EQ(r.exit_code, 130) << errors(r);
+    EXPECT_EQ(parsedC.load(), 0);
+    EXPECT_NE(printed.find("interrupted\n"), std::string::npos) << printed;
+    EXPECT_EQ(printed.find("waiting for"), std::string::npos) << printed;
+    const JobInfo* p = jobOf(r, "parse", "c/jolt.build");
+    ASSERT_NE(p, nullptr);
+    EXPECT_EQ(p->state, State::cancelled);
+    EXPECT_EQ(p->started, 0u);
+    EXPECT_EQ(errors(r).find("c/jolt.build"), std::string::npos) << errors(r);
 }
 
 // ENGINE-003 rule 12 with rule 14: the job whose error fails the build is

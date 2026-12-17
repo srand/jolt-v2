@@ -322,32 +322,47 @@ TEST(ENGINE003, S10_AnInterruptLetsTheRunningJobFinishAndCancelsTheRest) {
     EXPECT_EQ(r.failed_jobs, 0u);
 }
 
-TEST(ENGINE003, AJobThatRunsAfterAStopEndsCancelledAfterAnInterrupt) {
-    // Such a job, as a parse, still runs once the build is interrupted, so
-    // that what waits for it ends, but it ends as cancelled whatever it
-    // returns; one that was running when the interrupt came ends as
-    // cancelled at once (rule 14).
+TEST(ENGINE003, AnInterruptCancelsTheJobsThatRunAfterAStop) {
+    // The first interrupt cancels such jobs, as parses, as it does the rest
+    // (rule 14): one running ends as cancelled at once, one waiting never
+    // runs, and one added afterwards is added as cancelled and never runs.
+    // Those that never run call their skipped callback, once, so that what
+    // waits for them ends.
     Build b;
     EXPECT_FALSE(b.Stopped());
-    std::atomic<bool> started{false}, release{false}, lateRan{false};
+    std::atomic<bool> started{false}, release{false}, lateRan{false}, readyRan{false};
+    std::atomic<int> skipped{0};
     b.Add(JobSpec{"parse", "running", {}, [&](JobContext& ctx) -> JobError {
         started = true;
         while (!release.load()) sleepMs(1);
         ctx.build().Add(JobSpec{"parse", "late", {}, [&](JobContext&) -> JobError {
             lateRan = true;
             return JobError{"a syntax error"};
-        }, /*runs_after_stop=*/true});
+        }, /*runs_after_stop=*/true, [&] { ++skipped; }});
         return JobError{};
-    }, /*runs_after_stop=*/true});
+    }, /*runs_after_stop=*/true, [&] { ADD_FAILURE() << "running ran"; }});
     gopp::go([&] {
         while (!started.load()) sleepMs(1);
         b.Interrupt();
         release = true;
     });
+    // after-gate waits for gate, which finishes only after the interrupt.
+    JobId gate = b.Add(job("gate", [&](JobContext& ctx) {
+        ctx.Commit();  // false if the interrupt came first
+        while (!release.load()) sleepMs(1);
+        return JobError{};
+    }));
+    b.Add(JobSpec{"parse", "after-gate", {gate}, [&](JobContext&) -> JobError {
+        readyRan = true;
+        return JobError{};
+    }, /*runs_after_stop=*/true, [&] { ++skipped; }});
     Report r = b.Run();
     EXPECT_EQ(stateOf(b, "running"), State::cancelled);
     EXPECT_EQ(stateOf(b, "late"), State::cancelled);
-    EXPECT_TRUE(lateRan);
+    EXPECT_EQ(stateOf(b, "after-gate"), State::cancelled);
+    EXPECT_FALSE(lateRan);
+    EXPECT_FALSE(readyRan);
+    EXPECT_EQ(skipped.load(), 2);
     EXPECT_EQ(r.failed_jobs, 0u);
 }
 
@@ -460,6 +475,74 @@ TEST(ENGINE003, S19_AFailureLetsRunningParseJobsFinishAndReportTheirErrors) {
     EXPECT_EQ(r.failed[1].error, "b/jolt.build:2:8: expected \")\"");
     EXPECT_EQ(r.failed_jobs, 2u);
     EXPECT_EQ(r.cancelled_jobs, 1u);
+}
+
+// ENGINE-003-S07 and S19, rule 14: a parse or discover job that a parse
+// running at the failure creates afterwards, which would run after a stop
+// had it been added before, is added as cancelled (rule 8): it never runs,
+// its syntax error isn't reported, and its skipped callback is called once.
+TEST(ENGINE003, S19_AJobThatRunsAfterAStopAddedAfterTheFailureIsAddedAsCancelled) {
+    std::atomic<bool> bRunning{false}, stopped{false}, cRan{false};
+    std::atomic<int> skipped{0};
+    Build b(Options{.keep_going = false, .on_stop = [&] { stopped = true; }, .on_finish = {}});
+    b.Add(JobSpec{"parse", "a/jolt.build", {}, [&](JobContext&) -> JobError {
+        while (!bRunning.load()) sleepMs(1);
+        return JobError{"a/jolt.build:2:8: expected an expression"};
+    }, /*runs_after_stop=*/true});
+    b.Add(JobSpec{"discover", "b", {}, [&](JobContext& ctx) -> JobError {
+        bRunning = true;
+        while (!stopped.load()) sleepMs(1);
+        ctx.build().Add(JobSpec{"parse", "b/c/jolt.build", {}, [&](JobContext&) -> JobError {
+            cRan = true;
+            return JobError{"b/c/jolt.build:1:1: a syntax error"};
+        }, /*runs_after_stop=*/true, [&] { ++skipped; }});
+        return JobError{};
+    }, /*runs_after_stop=*/true});
+    Report r = b.Run();
+    EXPECT_FALSE(cRan);
+    EXPECT_EQ(skipped.load(), 1);
+    EXPECT_EQ(stateOf(b, "b"), State::succeeded);
+    EXPECT_EQ(stateOf(b, "b/c/jolt.build"), State::cancelled);
+    ASSERT_EQ(r.failed.size(), 1u);
+    EXPECT_EQ(r.failed[0].name, "a/jolt.build");
+    EXPECT_EQ(r.cancelled_jobs, 1u);
+}
+
+TEST(ENGINE003, WithKeepGoingAJobThatRunsAfterAStopAddedAfterAFailureRuns) {
+    // --keep-going doesn't stop the build at a failure (rule 8): nothing is
+    // cancelled.
+    std::atomic<bool> failed{false}, cRan{false};
+    Build b(Options{.keep_going = true, .on_stop = {}, .on_finish = [&](const JobInfo& j, auto) {
+                        if (j.state == State::failed) failed = true;
+                    }});
+    b.Add(JobSpec{"parse", "a/jolt.build", {}, [&](JobContext&) -> JobError { return JobError{"a syntax error"}; }, true});
+    b.Add(JobSpec{"discover", "b", {}, [&](JobContext& ctx) -> JobError {
+        while (!failed.load()) sleepMs(1);
+        ctx.build().Add(JobSpec{"parse", "b/jolt.build", {}, [&](JobContext&) -> JobError {
+            cRan = true;
+            return JobError{};
+        }, /*runs_after_stop=*/true, [] { ADD_FAILURE() << "b/jolt.build skipped"; }});
+        return JobError{};
+    }, /*runs_after_stop=*/true});
+    Report r = b.Run();
+    EXPECT_TRUE(cRan);
+    EXPECT_EQ(stateOf(b, "b/jolt.build"), State::succeeded);
+    EXPECT_EQ(r.failed_jobs, 1u);
+}
+
+TEST(ENGINE003, AJobCancelledBeforeItRunsCallsSkippedOnce) {
+    // Cancelled as a dependency failed, or as it was ready at a failure
+    // without running after a stop: skipped, once each; a job that ran
+    // never calls it.
+    std::atomic<int> skipped{0};
+    Build b;
+    b.Add(JobSpec{"x", "ran", {}, {}, false, [&] { ADD_FAILURE() << "ran was skipped"; }});
+    JobId fails = b.Add(job("fails", [](JobContext&) { return JobError{"boom"}; }));
+    b.Add(JobSpec{"x", "dependent", {fails}, {}, false, [&] { ++skipped; }});
+    Report r = b.Run();
+    EXPECT_EQ(skipped.load(), 1);
+    EXPECT_EQ(stateOf(b, "dependent"), State::cancelled);
+    EXPECT_EQ(r.failed_jobs, 1u);
 }
 
 TEST(ENGINE003, AfterAFailureAJobThatRunsAfterAStopKeepsRunning) {

@@ -302,6 +302,9 @@ requirements:
       - src/cache/client.cpp
       - src/ident/fingerprint.hpp
       - src/ident/fingerprint.cpp
+      - src/engine/session.hpp
+      - src/engine/discover.hpp
+      - src/engine/discover.cpp
     evidence:
       - kind: unit
         ref: tests/engine/build_test.cpp#ENGINE003
@@ -309,6 +312,18 @@ requirements:
         ref: tests/engine/build_test.cpp#ENGINE003.S19_AFailureLetsRunningParseJobsFinishAndReportTheirErrors
       - kind: acceptance
         ref: tests/acceptance/session_test.cpp#SessionTest.ENGINE003_S19_AFailureLetsRunningParseJobsFinishAndReportTheirErrors
+      # Rule 14's exception with rule 8 (S07, S19): a discover or parse job
+      # that a discover or parse running at the failure creates is added as
+      # cancelled and never runs (JobSpec::skipped settles the session's
+      # count of parses); the first interrupt cancels them all.
+      - kind: unit
+        ref: tests/engine/build_test.cpp#ENGINE003.S19_AJobThatRunsAfterAStopAddedAfterTheFailureIsAddedAsCancelled
+      - kind: unit
+        ref: tests/engine/build_test.cpp#ENGINE003.AnInterruptCancelsTheJobsThatRunAfterAStop
+      - kind: acceptance
+        ref: tests/acceptance/session_test.cpp#SessionTest.ENGINE003_S07_AParseThatARunningDiscoverFindsAfterAFailureIsAddedAsCancelled
+      - kind: acceptance
+        ref: tests/acceptance/session_test.cpp#SessionTest.ENGINE003_S19_AComponentThatARunningParseCreatesAfterAFailureIsAddedAsCancelled
       - kind: acceptance
         ref: tests/acceptance/session_test.cpp#SessionTest.ENGINE003_TheJobWhoseErrorFailsTheBuildIsReportedWithItBeforeTheJobsWaitingForIt
       - kind: acceptance
@@ -1429,6 +1444,10 @@ requirements:
         ref: tests/acceptance/interrupt_test.cpp#InterruptTest.ENGINE006_TheFirstInterruptCountsOnlyTheJobsThatMayFinish
       - kind: acceptance
         ref: tests/acceptance/interrupt_test.cpp#InterruptTest.ENGINE006_TheFirstInterruptNamesOneRunningJobInTheSingular
+      # Rule 27 with ENGINE-003 rule 14: discover and parse jobs, which the
+      # first interrupt cancels, are never counted ("interrupted" alone).
+      - kind: acceptance
+        ref: tests/acceptance/session_test.cpp#SessionTest.ENGINE006_S32_AnInterruptWhileDiscoveringCancelsTheRecipesFoundAfterItAndCountsNoRunningJob
       - kind: unit
         ref: tests/acceptance/interrupt_test.cpp#Interrupted.ENGINE006_TheFirstInterruptsLine
       - kind: acceptance

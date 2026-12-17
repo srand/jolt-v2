@@ -195,7 +195,9 @@ there:
 app/jolt.build:3:24: expected "," or "]", found "}"
 ```
 
-The syntax errors of every recipe parsed so far are reported together, so
-one build shows all of them.
+The syntax errors of every recipe parsed so far are reported together: the
+first error stops the build, but the recipes already being parsed then are
+parsed to the end and their errors shown with it. A recipe found only after
+the stop isn't parsed; the next build reports its errors.
 
 Next: [Types and values](types.md).

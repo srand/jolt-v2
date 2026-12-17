@@ -84,6 +84,9 @@ struct SessionOptions {
     std::optional<gopp::chan<int>> interrupts;
     // Called before a recipe is parsed, with its workspace path; for tests.
     std::function<void(const std::string&)> before_parse;
+    // Called before the workspace's walk lists a directory, with its
+    // workspace path, empty for the workspace root; for tests.
+    std::function<void(const std::string&)> before_discover;
     // Called before a task is resolved to its task instance, with the
     // task's name and the requiring task instance, empty for a build
     // request; for tests, which delay it.

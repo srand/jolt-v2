@@ -61,11 +61,21 @@ JobId Build::targetLocked(JobId id) const {
 }
 
 JobId Build::Add(JobSpec spec) {
+    JobId id = addJob(std::move(spec));
+    runSkipped();
+    return id;
+}
+
+JobId Build::addJob(JobSpec spec) {
     std::lock_guard lock(mu_);
     auto job = std::make_unique<Job>();
     JobId id = jobs_.size();
     job->info = JobInfo{id, spec.kind, spec.name, State::pending, {}};
-    bool doomed = stopped_ && !spec.runs_after_stop;
+    // After the stop, every job added is cancelled, one that runs after a
+    // stop too: only the discover and parse jobs running or ready at a
+    // failure go on, and the jobs they add are cancelled (ENGINE-003 rules
+    // 8 and 14).
+    bool doomed = stopped_;
     for (JobId d0 : spec.deps) {
         Job& dep = *jobs_.at(targetLocked(d0));
         if (dep.info.state == State::failed || dep.info.state == State::cancelled) {
@@ -127,19 +137,39 @@ void Build::startReadyLocked() {
 void Build::cancelLocked(JobId id) {
     Job& job = *jobs_[id];
     if (IsFinal(job.info.state)) return;
-    job.info.state = State::cancelled;
+    if (job.info.state == State::running) {
+        job.info.state = State::cancelled;
+    } else {
+        skipLocked(job);
+    }
     for (JobId d : job.dependents) cancelLocked(d);
+}
+
+void Build::skipLocked(Job& job) {
+    job.info.state = State::cancelled;
+    if (job.spec.skipped) skipped_.push_back(std::move(job.spec.skipped));
+    job.spec.skipped = nullptr;
+}
+
+void Build::runSkipped() {
+    std::vector<std::function<void()>> skipped;
+    {
+        std::lock_guard lock(mu_);
+        skipped.swap(skipped_);
+    }
+    for (auto& f : skipped) f();
 }
 
 void Build::stopLocked() {
     stopped_ = true;
     for (auto& job : jobs_) {
         State s = job->info.state;
-        // After a failure, a job that runs after a stop keeps running
-        // (DSL-001); an interrupt cancels it too.
+        // After a failure, a job that runs after a stop keeps going if it
+        // is running or ready (DSL-001); an interrupt cancels it too
+        // (ENGINE-003 rule 14).
         if (job->spec.runs_after_stop && !interrupted_) continue;
         if (s == State::pending || s == State::ready || s == State::staging) {
-            if (!job->spec.runs_after_stop) job->info.state = State::cancelled;
+            skipLocked(*job);
         } else if (s == State::running && !job->committed && !job->interrupted) {
             // Only a running command, Jolt's own transfers and uploads
             // finish (ENGINE-003 rule 14): any other running job ends now.
@@ -166,6 +196,7 @@ void Build::stopped() {
         if (stop) stop();
         if (opts_.on_finish) opts_.on_finish(info, std::chrono::steady_clock::now() - info.start_time);
     }
+    runSkipped();
 }
 
 void Build::finish(JobId id, JobError err) {
@@ -181,7 +212,7 @@ void Build::finish(JobId id, JobError err) {
 // stop cancelled it (stopLocked), or it failed early (JobContext::Fail),
 // and the result is ignored. Whether this ended it.
 bool Build::settle(JobId id, JobError err) {
-    bool stopping;
+    bool stopping = false, ended = false;
     JobInfo info;
     {
         std::lock_guard lock(mu_);
@@ -189,14 +220,20 @@ bool Build::settle(JobId id, JobError err) {
         if (IsFinal(job.info.state)) {
             job.on_stop = nullptr;
             startReadyLocked();
-            return false;
+        } else {
+            stopping = finishLocked(id, std::move(err));
+            job.on_stop = nullptr;
+            info = job.info;
+            ended = true;
         }
-        stopping = finishLocked(id, std::move(err));
-        job.on_stop = nullptr;
-        info = job.info;
+    }
+    if (!ended) {
+        runSkipped();
+        return false;
     }
     if (opts_.on_finish) opts_.on_finish(info, std::chrono::steady_clock::now() - info.start_time);
     if (stopping) stopped();
+    runSkipped();
     if (stopping && opts_.on_stop) opts_.on_stop();
     return true;
 }
@@ -207,8 +244,9 @@ bool Build::finishLocked(JobId id, JobError err) {
     Job& job = *jobs_[id];
     job.info.finished = ++seq_;
     if (job.interrupted) {
-        // A job that ran only to settle the build's own bookkeeping after
-        // the interrupt, such as a parse (runs_after_stop).
+        // A job that started after the interrupt ends as cancelled
+        // whatever it returns; none should, as the interrupt cancels every
+        // job that hasn't started and every job added afterwards.
         job.info.state = State::cancelled;
         for (JobId d : job.dependents) cancelLocked(d);
         startReadyLocked();
@@ -266,6 +304,12 @@ bool Build::Stopped() const {
 }
 
 Report Build::Run() {
+    Report r = runJobs();
+    runSkipped();
+    return r;
+}
+
+Report Build::runJobs() {
     std::lock_guard lock(mu_);
     startReadyLocked();
     // The build ends when nothing is running and nothing can become ready.
@@ -273,7 +317,7 @@ Report Build::Run() {
     Report r;
     // A job that never got to run after the build stopped is cancelled.
     for (auto& job : jobs_) {
-        if (!IsFinal(job->info.state)) job->info.state = State::cancelled;
+        if (!IsFinal(job->info.state)) skipLocked(*job);
     }
     for (const auto& job : jobs_) {
         switch (job->info.state) {

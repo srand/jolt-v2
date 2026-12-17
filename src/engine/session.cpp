@@ -2404,7 +2404,7 @@ private:
             if (auto* e = std::get_if<dsl::Error>(&components)) return e->String();
             for (auto& c : std::get<std::vector<dsl::ComponentDef>>(components)) addExpansion(ctx, std::move(c));
             return std::nullopt;
-        }, /*runs_after_stop=*/true});
+        }, /*runs_after_stop=*/true, [this] { parsingDone(); }});
     }
 
     // Stamps out a component's tasks (DSL-010). Tasks may still be generated
@@ -2432,7 +2432,10 @@ private:
                 return e->String();
             }
             return registerTasks(std::move(std::get<std::vector<dsl::TaskDef>>(tasks)));
-        }, /*runs_after_stop=*/true});
+        }, /*runs_after_stop=*/true, [this] {
+            std::lock_guard lock(mu_);
+            if (--expanding_ == 0) changed_.Broadcast();
+        }});
     }
 
     // Where a task is defined, for errors: a file and line, or the component
@@ -2887,6 +2890,7 @@ private:
             o.start = w.dir;
             o.exclude = std::set<std::string>(w.settings.exclude.begin(), w.settings.exclude.end());
             o.on_recipe = [this](JobContext& ctx, const std::string& rel) { addParse(ctx, rel); };
+            o.before_listing = opts_.before_discover;
             if (indexing) {
                 ident::WorkspaceIndex* index = &executor_->Index();
                 o.on_listing = [index](std::optional<ident::IndexEntry> dir, std::vector<ident::IndexEntry> entries) {
@@ -2916,7 +2920,7 @@ private:
                 addParse(ctx, rel);
                 parsingDone();
                 return std::nullopt;
-            }, /*runs_after_stop=*/true});
+            }, /*runs_after_stop=*/true, [this] { parsingDone(); }});
         }
         // Each rules directory of each workspace (DSL-011, DSL-022).
         for (const auto& w : workspaces_) {
@@ -2936,7 +2940,7 @@ private:
                     }
                     if (err) return std::format("{}: can't read the rules directory: {}", rules.empty() ? std::string(".") : rules, errText(err));
                     return std::nullopt;
-                }, /*runs_after_stop=*/true});
+                }, /*runs_after_stop=*/true, [this] { parsingDone(); }});
             }
         }
     }

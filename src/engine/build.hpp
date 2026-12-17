@@ -72,8 +72,16 @@ struct JobSpec {
     std::function<JobError(JobContext&)> run;
     // Keeps being scheduled after another job has failed, so that, for
     // example, every recipe is parsed and all syntax errors are reported
-    // together (DSL-001). Jobs that depend on a failed job are still cancelled.
+    // together (DSL-001). Jobs that depend on a failed job are still
+    // cancelled, and so is such a job added after the stop: only those
+    // running or ready at a failure go on (ENGINE-003 rule 14); an
+    // interrupt cancels them too.
     bool runs_after_stop = false;
+    // Called once, outside the build's lock, if the job ends without ever
+    // having run: added as cancelled, or cancelled before it started; so
+    // that its owner, which may wait for the jobs it added to finish, can
+    // count it as finished.
+    std::function<void()> skipped = nullptr;
 };
 
 struct JobInfo {
@@ -117,7 +125,8 @@ public:
 
     // Adds a job; from outside the build before Run, or from a running job.
     // A job added after the build has stopped scheduling is added as
-    // cancelled and never runs (ENGINE-003).
+    // cancelled and never runs (ENGINE-003 rules 8 and 14), one that
+    // runs_after_stop too.
     JobId Add(JobSpec spec);
 
     // Runs jobs until no job is running and none can become ready, and
@@ -127,16 +136,15 @@ public:
     // The user interrupted the build (ENGINE-003): it stops scheduling as on
     // a failure, also with keep_going. Running jobs that committed finish;
     // every other job that isn't final is cancelled, running ones at once
-    // (rule 14). A job that keeps being scheduled after a failure
-    // (runs_after_stop) still runs if it is added or ready, but ends as
-    // cancelled whatever it returns. Calls on_stop if this stopped the
-    // build. Whether this was the build's first interrupt.
+    // (rule 14), those that keep being scheduled after a failure
+    // (runs_after_stop) included. Calls on_stop if this stopped the build.
+    // Whether this was the build's first interrupt.
     //
     // At a stop, a failure without keep_going or an interrupt, a running
     // job that hasn't committed (JobContext::Commit) ends as cancelled at
     // once, with on_finish called, and its OnStop; what its fiber returns
-    // later is ignored. After a failure, one that runs_after_stop keeps
-    // running (DSL-001).
+    // later is ignored. After a failure, one that runs_after_stop and is
+    // running or ready keeps going (DSL-001).
     bool Interrupt();
     // Whether the build has stopped scheduling: a job failed without
     // keep_going, or the build was interrupted.
@@ -178,7 +186,12 @@ private:
     // The running jobs the stop cancelled, whose on_finish and OnStop are
     // still to be called outside the lock (stopped).
     std::vector<JobId> stoppedRunning_;
+    // The skipped callbacks of the jobs cancelled before they ran, still to
+    // be called outside the lock (runSkipped).
+    std::vector<std::function<void()>> skipped_;
 
+    JobId addJob(JobSpec spec);  // Add, but for its skipped callbacks
+    Report runJobs();             // Run, but for its skipped callbacks
     void readyLocked(Job& job);
     void startReadyLocked();
     void handOver(JobId from, JobId to);
@@ -189,6 +202,8 @@ private:
     void cancelLocked(JobId id);
     void stopLocked();
     void stopped();  // calls what stopLocked left for after the lock
+    void skipLocked(Job& job);  // ends a job that never ran as cancelled
+    void runSkipped();          // calls the skipped callbacks, outside the lock
 };
 
 }  // namespace jolt::engine

@@ -147,6 +147,10 @@ void addDirectory(Build& b, std::shared_ptr<const DiscoverOptions> opts, const s
             return std::nullopt;
         },
         /*runs_after_stop=*/true,
+        [opts] {
+            if (opts->on_error) opts->on_error();
+            if (opts->job_done) opts->job_done();
+        },
     });
 }
 

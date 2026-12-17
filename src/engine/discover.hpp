@@ -33,11 +33,14 @@ struct DiscoverOptions {
     // workspace-relative paths, and the directory's own entry, none for the
     // workspace root. Without it, entries aren't read beyond their type.
     std::function<void(std::optional<ident::IndexEntry>, std::vector<ident::IndexEntry>)> on_listing;
-    // Called when a directory can't be read, which fails its job (ENGINE-001).
+    // Called when a directory can't be read, which fails its job
+    // (ENGINE-001), and when a directory's job is cancelled before it lists
+    // the directory (ENGINE-003 rule 14): the walk is incomplete.
     std::function<void()> on_error;
     // Called before a directory is listed; for tests.
     std::function<void(const std::string&)> before_listing;
-    // Called when a directory's job is added, and when it has finished.
+    // Called when a directory's job is added, and when it has finished or
+    // was cancelled before it ran.
     std::function<void()> job_added;
     std::function<void()> job_done;
 };
