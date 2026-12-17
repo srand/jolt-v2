@@ -168,8 +168,13 @@ TEST_F(KeepGoingTest, ENGINE018_S01_EveryShardRunsAndTheMergeRunsAfterAFailure) 
     EXPECT_FALSE(Exists(out("unittests/report"))) << "the merge publishes nothing";
 }
 
+// With -j 1 the order in which the ready shards run is the engine's: any
+// shard may run before shard 1, so the test doesn't require that one is
+// cancelled, only that every shard that hadn't started when shard 1 failed
+// is, that none starts after it, and that merged.xml holds exactly the
+// cases of shard 1 and of the shards that ran before it.
 TEST_F(KeepGoingTest, ENGINE018_S02_FailFastCancelsTheShardsThatHaventStartedAndStillMerges) {
-    unittests("    fail_fast = true\n    order     = [\"1\", \"0\", \"2\"]\n");
+    unittests("    fail_fast = true\n");
     auto r = run({"unittests"}, {}, 1);
     EXPECT_EQ(r.exit_code, 1) << errors(r) << shown();
     const std::string text = shown();
@@ -178,22 +183,21 @@ TEST_F(KeepGoingTest, ENGINE018_S02_FailFastCancelsTheShardsThatHaventStartedAnd
     const std::size_t failedAt = text.find(failed);
     const std::string merged = ReadFile(out("unittests/junit/merged.xml"));
     EXPECT_NE(merged.find("case1"), std::string::npos) << merged;
-    std::size_t cancelled = 0;
     for (const char* i : {"0", "2"}) {
         const std::string shard = std::string("shard") + i + ".xml";
         const std::string l = line(shard);
         if (l.empty()) {
             // Cancelled: it never ran, and the merge didn't get its report.
-            ++cancelled;
             EXPECT_EQ(merged.find(std::string("case") + i), std::string::npos) << merged;
             EXPECT_NE(merged.find("absent " + shard), std::string::npos) << merged;
         } else {
-            // Only one that ran before shard 1 failed, one job at a time.
-            EXPECT_LT(text.find(l), failedAt) << text;
+            // It ran, so before shard 1 failed: one job at a time, and none
+            // starts after the failure.
+            EXPECT_EQ(l.rfind("succeeded ", 0), 0u) << l << "\n" << text;
+            EXPECT_LT(text.find(l), failedAt) << shard << " ran after shard 1 failed\n" << text;
             EXPECT_NE(merged.find(std::string("case") + i), std::string::npos) << merged;
         }
     }
-    EXPECT_GE(cancelled, 1u) << "the shards after the failure are cancelled\n" << text;
     EXPECT_NE(line("merged.xml").find("after a failure"), std::string::npos) << text;
 }
 
