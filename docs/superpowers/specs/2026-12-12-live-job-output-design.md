@@ -41,7 +41,7 @@ hides a job's output unless it fails.
 
 ## Decided
 
-- A scrolling output window on a terminal, hidden when the build ends; finished jobs' output atomically above it (user). No prefixed streaming anywhere (user, for Emacs).
+- A scrolling output window on a terminal, hidden when the build ends; finished jobs' output atomically above it (user). Nothing prefixed or interleaved stays on the terminal or reaches a pipe (user, for Emacs).
 - `--mute` as in legacy Jolt: only failed jobs' output is printed (user).
 
 ## Proposed by Claude (open questions in ENGINE-006)
@@ -52,7 +52,7 @@ hides a job's output unless it fails.
   and control characters removed; cut to the terminal's width.
 - A finished job's lines stay in the window until they scroll out.
 - 30 s interval for the non-terminal line, on stdout, not in jolt.log.
-- With `--mute`, workers keep streaming output (the tail needs it); no
+- With `--mute`, workers keep streaming output (the window needs it); no
   change to contracts/scheduler.proto, which already streams JobOutput live.
 
 ## Left to the builder
