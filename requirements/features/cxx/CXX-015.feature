@@ -10,7 +10,7 @@ Feature: Split a program's or shared library's debug information into a debug ar
 
   @CXX-015-S01
   Scenario: preset.cxx.split_debug strips the program and keeps its debug information
-    Given a configuration "release" whose config block holds "use preset.release_debug_info, preset.cxx.split_debug"
+    Given a configuration "release" whose config block holds the lines "use preset.release_debug_info" and "use preset.cxx.split_debug"
     When the user runs "jolt build app@release"
     Then ".jolt/out/release/app/bin/app" has no .debug_info section and a .gnu_debuglink naming "app.debug"
     And ".jolt/out/release/app/debug/" holds "app.debug" and ".build-id/<xx>/<rest>.debug" for app's build ID, with app's debug sections

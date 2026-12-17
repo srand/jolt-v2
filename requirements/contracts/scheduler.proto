@@ -1257,6 +1257,10 @@ message TaskToolchain {
   repeated Value libpaths = 12;
   optional Value clang_tidy = 13;  // gcc and clang: the clang-tidy of rule.cxx.tidy (CXX-010)
   repeated Value runtime_libpaths = 14;  // gcc and clang: its run-time library directories (DSL-034 rule 6)
+  optional Value objcopy = 15;   // gcc and clang: splits debug information (CXX-015)
+  optional Value dsymutil = 16;  // clang for macos (CXX-015)
+  optional Value strip = 17;     // clang for macos (CXX-015)
+  optional Value rc = 18;        // the resource compiler: windres, llvm-rc or rc (CXX-017)
 }
 
 // The gcc or clang toolchain from a task that built an executable which a
