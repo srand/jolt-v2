@@ -119,6 +119,11 @@ First release:
 23. A perl toolchain named by configurations or used implicitly by
     autoreconf, with pure-Perl CPAN distributions pinned by their hashes,
     fetched by Jolt and installed in a cached library (PERL-001).
+24. Setting up a cluster without containers or hand-made certificates and
+    tokens: jolt cluster init makes a CA and serves the scheduler and the
+    shared cache on one Linux machine, and jolt cluster join adds a
+    developer machine, CI runner or worker with a join string, which it
+    trades for a token of its own (DIST-008).
 
 ## Out of scope
 

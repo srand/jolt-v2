@@ -96,3 +96,10 @@ Feature: Authenticate every client and worker with a token over verified TLS
     When the operator runs "jolt token create --role ci --config /etc/jolt/cache.conf"
     Then the shared cache accepts the new token
     And the scheduler refuses it as unauthenticated
+
+  @SEC-001-S13
+  Scenario: A token created by enrollment is valid on both servers and listed with its machine's name
+    Given a cluster served with "jolt cluster serve --dir /srv/jolt" whose stores have used the ids t-1 to t-3 in the scheduler's and t-1 to t-5 in the shared cache's
+    When the developer machine "laptop" joins with the developer join string (DIST-008)
+    Then both the scheduler and the shared cache accept the token "laptop" received
+    And "jolt token list --config /srv/jolt/scheduler.conf" and "jolt token list --config /srv/jolt/cache.conf" each list it as t-6, role developer, machine "laptop"

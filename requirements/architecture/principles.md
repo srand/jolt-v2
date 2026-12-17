@@ -13,8 +13,8 @@
   | --- | --- | --- |
   | Client | Linux, macOS, Windows | amd64, arm64 |
   | Worker | Linux, macOS, Windows | amd64, arm64 |
-  | Scheduler | Linux, run as a container | amd64, arm64 |
-  | Shared cache | Linux, run as a container | amd64, arm64 |
+  | Scheduler | Linux, run as a container or with `jolt cluster serve` (DIST-008) | amd64, arm64 |
+  | Shared cache | Linux, run as a container or with `jolt cluster serve` (DIST-008) | amd64, arm64 |
 
   A worker must run on the OS of the toolchain a job needs (for example msvc
   jobs on Windows).
@@ -145,7 +145,10 @@ redeploy of the scheduler.
   server-side command (for example `jolt token create --role
   developer|ci|worker`). A token is a random secret shown once; the scheduler
   and cache each keep their own store of token hashes, and a token is
-  imported on the other server to be valid on both (SEC-001). Tokens can be listed and revoked, and a
+  imported on the other server to be valid on both (SEC-001). On a
+  cluster set up with `jolt cluster init`, the operator can instead hand out
+  a role's join string, with which a machine enrolls for a token of its own,
+  valid on both servers and revocable alone (DIST-008, SEC-001). Tokens can be listed and revoked, and a
   revoked token is refused on its next request. Tokens don't expire in the
   first release. The role sets the token's cache permission (developer: read;
   ci and worker: read+write), and only worker tokens may register a worker.
