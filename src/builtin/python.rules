@@ -1,0 +1,55 @@
+# The builtin rule that runs Python tests with pytest, rule.pytest
+# (PYTHON-002), with the interpreter and environment of the
+# configuration's python toolchain, whose packages include pytest
+# (PYTHON-001). Its params have short names in the family pytest, so
+# tasks set them as pytest.<name> (DSL-008). sources are the task's Python
+# files and data the other files its tests read: nothing else of the
+# workspace is readable. With parallel = false, one pytest.test job runs
+# pytest on paths; with parallel = true, a pytest.list job collects the
+# tests and creates one pytest.test job per test file (ADR-0004). Either
+# way a pytest.report job merges their reports into the report artifact's
+# <task>.xml. The jobs may use the host programs that the task grants with
+# use host.<name> in its use block (DSL-015).
+
+rule pytest {
+  param sources: list<path> = []
+  param data: list<path> = []
+  param paths: list<path> = ["."]
+  param filter: string = ""
+  param markers: string = ""
+  param parallel: bool = false
+
+  switch parallel {
+    case false {
+      job pytest.test {
+        sources = sources
+        data    = data
+        paths   = paths
+        filter  = filter
+        markers = markers
+      }
+      job pytest.report {
+        reports = outputs(".report")
+      }
+    }
+    case true {
+      job pytest.list {
+        sources = sources
+        data    = data
+        paths   = paths
+        filter  = filter
+        markers = markers
+      }
+      job pytest.report {
+        reports = outputs(".list")
+      }
+    }
+  }
+
+  # Requesting the task runs its tests (ENGINE-004).
+  export report {
+    files: list<path> = outputs(".xml")
+  }
+  # The merged report, for a later use line of the task (DSL-008).
+  provide report = outputs(".xml")[0]
+}

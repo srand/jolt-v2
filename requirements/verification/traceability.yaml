@@ -4267,3 +4267,71 @@ requirements:
         ref: tests/dsl/format_test.cpp#DSL029
       - kind: unit
         ref: tests/lsp/server_test.cpp#IDE001.S15
+  # PYTHON-001: the builtin toolchain kind python (src/dsl/config.cpp), its
+  # packages setting resolved relative to the rules file (src/dsl/rules.cpp)
+  # and an image root's error (S13). The interpreter is found and identified
+  # as go is (src/ident/python.cpp, Executor::pythonToolchain), its version
+  # checked before the build (session). The session declares a
+  # configuration's python.wheels and python.venv jobs once per build, as
+  # jobs of the first task instance whose python jobs use them
+  # (declarePythonEnv), and rewrites python jobs to run the toolchain's
+  # interpreter, or the environment's with -I -B, reading the environment at
+  # <config>/<toolchain>@python/venv below deps (usePythonToolchain). The
+  # packages file is parsed at evaluation (src/python/packages.cpp
+  # ParseRequirements); python.wheels runs the probe script in its sandbox,
+  # then Jolt fetches the wheels from the index of the client's
+  # PIP_INDEX_URL (FetchWheels); python.venv runs the venv script, which
+  # copies the interpreter (an artifact's links stay inside it, CACHE-004),
+  # then Jolt installs the wheels (InstallWheels, go++ zip). A task's
+  # interpreter (rule 10) is staged with the output directory that holds
+  # it (pythonFromTask). Workers don't report python toolchains yet: with
+  # --remote such jobs fail, naming the toolchain.
+  - id: PYTHON-001
+    implementation:
+      - src/dsl/config.hpp
+      - src/dsl/config.cpp
+      - src/dsl/rules.cpp
+      - src/python/packages.hpp
+      - src/python/packages.cpp
+      - src/ident/python.hpp
+      - src/ident/python.cpp
+      - src/ident/tree.hpp
+      - src/ident/tree.cpp
+      - src/download/download.hpp
+      - src/download/download.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+      - src/engine/session.hpp
+      - src/engine/session.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/python_toolchain_test.cpp#PythonToolchainTest.PYTHON001
+      - kind: integration
+        ref: tests/acceptance/python_toolchain_test.cpp#PythonToolchainTest.PYTHON001_S01_APythonJobImportsAPackageOfTheConfigurationsPythonToolchain
+      - kind: unit
+        ref: tests/python/packages_test.cpp#PythonPackages.PYTHON001
+  # PYTHON-002: rule.pytest (src/builtin/python.rules) over pytest.test,
+  # pytest.list and pytest.report (src/python/pytest.cpp). Their commands
+  # run the toolchain's interpreter through the runner script
+  # jolt-pytest.py, which runs pytest as python -m pytest does and maps
+  # exit status 5 to 0; pytest.list's listing of node ids becomes one
+  # pytest.test job per test file (CreatedPytestJobs); a failure names the
+  # node ids of the report's failed tests (FailedNodeIds). pytest.report is
+  # the executor's runReport, like googletest.report. The evaluation errors
+  # of rule 9 are the session's (usePythonToolchain).
+  - id: PYTHON-002
+    implementation:
+      - src/builtin/python.rules
+      - src/builtin/builtin.cpp
+      - src/python/pytest.hpp
+      - src/python/pytest.cpp
+      - src/cxx/primitives.cpp
+      - src/engine/execute.cpp
+      - src/engine/session.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/python_toolchain_test.cpp#PytestTest.PYTHON002
+      - kind: integration
+        ref: tests/acceptance/python_toolchain_test.cpp#PytestTest.PYTHON002_S02_WithParallelAListingJobCreatesOneJobPerTestFile
+      - kind: unit
+        ref: tests/python/packages_test.cpp#PythonPytest.PYTHON002

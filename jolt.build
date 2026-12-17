@@ -107,6 +107,7 @@ task jolt.verify {
     "JOLT_TEST_GO_FLATBUFFERS",
     "JOLT_TEST_GO_FLATBUFFERS_VERSION",
     "JOLT_TEST_RUST_FLATBUFFERS",
+    "JOLT_TEST_PYTHON_PYTEST",
   ]
   # The tests start Jolt sandboxes of their own, which detect their own
   # violations (SANDBOX-009).

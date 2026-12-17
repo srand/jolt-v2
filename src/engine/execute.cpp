@@ -12,6 +12,8 @@
 #include "rust/primitives.hpp"
 #include "flatbuffers/primitives.hpp"
 #include "protobuf/primitives.hpp"
+#include "python/packages.hpp"
+#include "python/pytest.hpp"
 #include "ident/go.hpp"
 #include "ident/rust.hpp"
 #include "ident/run.hpp"
@@ -630,6 +632,67 @@ std::variant<ident::RustToolchain, std::string> Executor::discoverRust(const dsl
     }
     failed.done = true;
     return r;
+}
+
+std::variant<ident::PythonToolchain, std::string> Executor::pythonToolchain(const dsl::Config& c, bool own) {
+    // A local job's, with --remote, is this machine's own (DIST-006).
+    own = own && remoteToolchain_;
+    auto& known = own ? ownPythonToolchains_ : pythonToolchains_;
+    {
+        std::lock_guard discovering(pythonMu_);
+        if (auto it = known.find(c.name); it != known.end()) return it->second;
+    }
+    // With --remote, workers don't report python toolchains yet (DIST-002):
+    // the jobs that run one fail, naming it.
+    std::lock_guard discovering(pythonMu_);
+    if (auto it = known.find(c.name); it != known.end()) return it->second;
+    if (remoteToolchain_ && !own) {
+        const dsl::Toolchain* named = c.PythonToolchain();
+        return known
+            .emplace(c.name, std::format("the configuration \"{}\" names the python toolchain \"{}\", which jolt build --remote doesn't run on workers yet",
+                                         c.name, named ? named->name : std::string("python")))
+            .first->second;
+    }
+    return known.emplace(c.name, discoverPython(c)).first->second;
+}
+
+std::variant<ident::PythonToolchain, std::string> Executor::discoverPython(const dsl::Config& c) {
+    // On a worker, the toolchain of the identity the job needs (DIST-001).
+    if (pythonLookup_) {
+        if (auto p = pythonLookup_(c)) return *p;
+    }
+    const dsl::Toolchain* named = c.PythonToolchain();
+    if (!named) return std::format("the configuration \"{}\" names no python toolchain", c.name);
+    // Reported as toolchain.discover <configuration> python (ENGINE-006
+    // rule 23), at the default level only if the interpreter ran.
+    auto discovery = work("toolchain.discover", c.name + " python");
+    FailsUnlessDone failed{*discovery};
+    bool ran = false;
+    // python3 on the PATH of the build's Nix environment, or of this
+    // process (PYTHON-001 rule 1, DIST-005).
+    auto exe = findProgram("python3");
+    if (!exe) {
+        return std::format("the configuration \"{}\" names the toolchain \"{}\", but python3 isn't on the PATH of {}", c.name, named->name,
+                           machineName());
+    }
+    ident::EnvOverlay env;
+    std::string nixPath;
+    if (nix_ && nixVariables_) {
+        env = nix_->variables;
+        nixPath = nix_->Variable("PATH").value_or("");
+    }
+    auto found = ident::DiscoverPython(absoluteNormal(*exe), index_, cache_.Dir(), env, nixPath, probe_toolchains_, &ran);
+    if (ran) discovery->Did();
+    if (auto* e = std::get_if<std::string>(&found)) return std::format("the configuration \"{}\" needs python: {}", c.name, *e);
+    auto& p = std::get<ident::PythonToolchain>(found);
+    // Of the definition's version (DSL-023).
+    if (!dsl::ToolchainVersionMatches(named->version, p.version)) {
+        return std::format("the configuration \"{}\" names the toolchain \"{}\" of version {}, but this machine has no python3 of that version: {} "
+                           "is version {}",
+                           c.name, named->name, named->version, p.exe, p.version);
+    }
+    failed.done = true;
+    return p;
 }
 
 std::vector<std::string> CxxDriverCandidates(const dsl::Toolchain& t) {
@@ -2102,7 +2165,8 @@ RunResult Executor::runImport(const RunRequest& req) {
 std::variant<std::vector<cmake::native::CreatedJob>, std::string> Executor::Created(const RunRequest& req, const ident::Digest& fp) {
     const bool goList = req.job && req.job->kind == "go.list";  // GO-002
     const bool rustList = req.job && req.job->kind == "rust.list";  // RUST-002
-    const bool list = req.job && (req.job->kind == "googletest.list" || goList || rustList);  // CXX-008
+    const bool pytestList = req.job && req.job->kind == "pytest.list";  // PYTHON-002
+    const bool list = req.job && (req.job->kind == "googletest.list" || goList || rustList || pytestList);  // CXX-008
     if (!req.job || (!cmake::native::IsImport(req.job->kind) && !list)) return std::format("{}: creates no jobs", req.name);
     if (list && req.job->outputs.empty()) return std::format("{}: the list job has no listing", req.name);
     const std::string listing = list ? req.job->outputs.front() : cmake::native::EdgesFileOf(req.job->kind);
@@ -2123,6 +2187,7 @@ std::variant<std::vector<cmake::native::CreatedJob>, std::string> Executor::Crea
     if (!text) return std::format("{}: can't read the jobs it created", req.name);
     if (goList) return golang::CreatedJobs(*req.job, *text);
     if (rustList) return rust::CreatedJobs(*req.job, *text);
+    if (pytestList) return python::CreatedPytestJobs(*req.job, *text);
     if (list) return cxx::googletest::CreatedJobs(*req.job, *text);
     return cmake::native::CreatedJobs(*req.job, *text);
 }
@@ -2196,7 +2261,7 @@ RunResult Executor::runReport(const RunRequest& req) {
         reports.push_back(std::move(*text));
     }
     std::string merged;
-    if (auto e = cxx::googletest::MergeReports(reports, merged, job.kind == "go.report" ? "go.test job" : job.kind == "rust.report" ? "rust.test job" : "suite job")) return failed(*e);
+    if (auto e = cxx::googletest::MergeReports(reports, merged, job.kind == "go.report" ? "go.test job" : job.kind == "rust.report" ? "rust.test job" : job.kind == "pytest.report" ? "pytest.test job" : "suite job")) return failed(*e);
     writeText(slash(slash(stage, "out"), job.outputs.front()), merged);
     if (auto e = cache_.Store(fp, slash(stage, "out"), {job.outputs.front()}, "")) return failed(*e);
     print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
@@ -3925,7 +3990,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (req.job && req.job->kind == "go.modules") return runGoModules(req, root);  // GO-003
     if (req.job && req.job->kind == "rust.crates") return runRustCrates(req, root);  // RUST-003
     if (req.job && cmake::native::IsImport(req.job->kind)) return runImport(req);
-    if (req.job && (req.job->kind == "googletest.report" || req.job->kind == "go.report" || req.job->kind == "rust.report")) return runReport(req);  // CXX-008, GO-002, RUST-002
+    if (req.job && (req.job->kind == "googletest.report" || req.job->kind == "go.report" || req.job->kind == "rust.report" || req.job->kind == "pytest.report")) return runReport(req);  // CXX-008, GO-002, RUST-002, PYTHON-002
     if (req.job && req.job->kind == "oci.pull") return runOciPull(req);  // DOCKER-002
     if (req.job && req.job->kind == "oci.push") return runOciPush(req);  // DOCKER-003
     if (req.job && req.job->kind == "oci.build") return runOciBuild(req, root);  // DOCKER-001
@@ -3971,6 +4036,14 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     const bool goJob = golang::RunsGo(job.kind);
     const bool cgo = golang::UsesCgo(job);
     const bool rustJob = rust::RunsCargo(job.kind);
+    // A job that runs the configuration's python toolchain: python.wheels,
+    // python.venv, pytest's jobs, and a python job in a configuration that
+    // names one (PYTHON-001 rule 9, PYTHON-002 rule 3).
+    const bool pyJob = std::any_of(job.run.begin(), job.run.end(), [](const dsl::Value& a) {
+        return std::any_of(a.segments.begin(), a.segments.end(), [](const dsl::Segment& s) {
+            return s.kind == dsl::Segment::Kind::placeholder && s.text == python::InterpreterPlaceholder;
+        });
+    });
     // In a configuration with a root, the image the job runs in, whose
     // toolchain, host programs and system libraries it uses (SANDBOX-008).
     std::shared_ptr<const Root> image;
@@ -4052,10 +4125,38 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             return res;
         }
     }
+    // A python job's interpreter (PYTHON-001): the machine's, or a task's
+    // (rule 10), whose identity is its kind and the fingerprint of the job
+    // that produces it.
+    std::optional<ident::PythonToolchain> pt;
+    if (pyJob) {
+        if (image) {
+            res.error = std::format("{}: python jobs in a configuration with an image root run the image's python3", req.name);
+            return res;
+        }
+        if (auto it = job.fields.find(python::TaskInterpreterField); it != job.fields.end() && !it->second.producer.empty()) {
+            ident::PythonToolchain p;
+            ident::Hasher h;
+            ident::Encoder e(h);
+            e.Field("python-toolchain-task");
+            e.String("python");
+            e.Bytes(req.producers.at(it->second.producer));
+            e.String(it->second.text);
+            p.identity = h.Final();
+            pt = std::move(p);
+        } else {
+            auto p = pythonToolchain(*req.config, req.own_toolchain);
+            if (auto* e = std::get_if<std::string>(&p)) {
+                res.error = remoteToolchain_ && !req.own_toolchain ? std::format("{}: {}", req.name, *e) : *e;
+                return res;
+            }
+            pt = std::get<ident::PythonToolchain>(p);
+        }
+    }
     // The toolchain: a task's (DSL-016), whose identity is its kind and the
     // fingerprints of the jobs that produce it, or the machine's.
     Toolchain t;
-    if (req.task_toolchain) {
+    if (req.task_toolchain && !pyJob) {
         const TaskToolchain& tt = *req.task_toolchain;
         t.spec.kind = tt.kind;
         ident::Hasher h;
@@ -4100,7 +4201,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             t = std::get<Toolchain>(std::move(tc));
             res.root_toolchain = RootDrivers{t.spec.kind, t.spec.cc, t.spec.cxx, t.spec.ar};
         }
-    } else if ((!goJob && !rustJob) || cgo || rustCxx) {
+    } else if (((!goJob && !rustJob) || cgo || rustCxx) && !pyJob) {
         auto tc = toolchain(*req.config, req.own_toolchain);
         if (auto* e = std::get_if<std::string>(&tc)) {
             // A toolchain no worker has names the job too (DIST-001).
@@ -4150,6 +4251,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         inf.toolchain = ident::RustJobIdentity(rt->identity, rustTarget, rustCxx ? std::optional<ident::Digest>(t.identity) : std::nullopt,
                                                hostLinker ? std::optional<ident::Digest>(hostLinker->identity) : std::nullopt);
     }
+    // A python job's: its interpreter's identity; the environment's counts
+    // through the python.venv job's fingerprint (PYTHON-001 rule 8).
+    if (pt) inf.toolchain = pt->identity;
     // With --remote, the identities the scheduler chose of the toolchains
     // it uses, which the workers it is assigned to must offer
     // (JobDescription.toolchains, DIST-001): not a task's, a Nix toolchain
@@ -4158,10 +4262,11 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         auto chosen = [&](const ident::Digest& id) {
             if (id != ident::Digest{} && std::find(res.toolchains.begin(), res.toolchains.end(), id) == res.toolchains.end()) res.toolchains.push_back(id);
         };
-        const bool cxxUsed = ((!goJob && !rustJob) || cgo || rustCxx) && !req.task_toolchain;
+        const bool cxxUsed = ((!goJob && !rustJob) || cgo || rustCxx) && !pyJob && !req.task_toolchain;
         if (cxxUsed && t.chosen) chosen(t.identity);
         if (gt && gt->store_paths.empty()) chosen(gt->identity);
         if (rt && rt->store_paths.empty()) chosen(rt->identity);
+        if (pt && !pt->exe.empty() && pt->store_paths.empty()) chosen(pt->identity);
         if (hostLinker && hostLinker->chosen) chosen(hostLinker->identity);
     }
     // A compile's inputs after its source are its candidate headers, which
@@ -5385,6 +5490,29 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         mounts.insert(p);
         exes.push_back(p);
     }
+    // A python job's interpreter, its standard library and the libpython
+    // it loads, or a Nix interpreter's store paths (PYTHON-001 rule 2).
+    if (pt && !pt->exe.empty()) {
+        mounts.insert(pt->exe);
+        exes.push_back(pt->exe);
+        for (const auto& d : pt->dirs) mounts.insert(d);
+        for (const auto& p : pt->store_paths) mounts.insert(p);
+    }
+    // The interpreter a python job runs: its toolchain's environment's
+    // (PYTHON-001 rule 9), a task's interpreter (rule 10), or the machine's.
+    std::string pythonExe;
+    if (pt) {
+        pythonExe = pt->exe;
+        auto staged = [&](const dsl::Value& v) {
+            if (auto st = req.staged.find(StagedKey(v.producer, v.text)); st != req.staged.end()) return slash(slash(stage, "deps"), st->second);
+            return slash(slash(slash(stage, "deps"), ident::Hex(req.producers.at(v.producer))), v.text);
+        };
+        if (auto it = job.fields.find(python::EnvField); it != job.fields.end() && !it->second.producer.empty()) pythonExe = staged(it->second);
+        else if (auto t = job.fields.find(python::TaskInterpreterField); t != job.fields.end() && !t->second.producer.empty()) pythonExe = staged(t->second);
+    }
+    // The shared libraries of the interpreter it runs, a copy in the
+    // environment or a task's, are its program's too.
+    if (pt && pythonExe != pt->exe) exes.push_back(pythonExe);
     // The host configuration's C/C++ toolchain, which links the build
     // scripts of a rust job that cross-compiles (RUST-001 rule 8).
     if (hostLinker) {
@@ -5664,6 +5792,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                     arg += gt->exe;  // GO-001
                 } else if (s.text == golang::HelperPlaceholder && gt) {
                     arg += golang::HelperPath;
+                } else if (s.text == python::InterpreterPlaceholder && pt) {
+                    arg += pythonExe;  // PYTHON-001
                 } else if (s.text == rust::CargoPlaceholder && rt) {
                     arg += rt->cargo;  // RUST-001
                 } else if (s.text == rust::RustcPlaceholder && rt) {
@@ -6077,6 +6207,14 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         if (protobuf::IsPrimitive(job.kind)) res.error = std::format("{}: {}", who, protobuf::Failure(job.fields, r.exit_code, r.output));
         // flatc's messages name the schemas by their workspace paths (FLATBUF-001).
         if (flatbuffers::IsPrimitive(job.kind)) res.error = std::format("{}: {}", who, flatbuffers::Failure(job.fields, r.exit_code, r.output, root));
+        // pytest names the tests that failed in its report (PYTHON-002).
+        if (python::RunsPytest(job.kind)) {
+            std::optional<std::string> written;
+            if (job.kind == "pytest.test" && !job.outputs.empty() && isRegular(slash(slash(stage, "out"), job.outputs.front()))) {
+                written = readWhole(slash(slash(stage, "out"), job.outputs.front()));
+            }
+            res.error = std::format("{}: {}", who, python::PytestFailure(job, r.exit_code, written, r.output));
+        }
         if (cxx::googletest::IsPrimitive(job.kind)) {
             std::optional<std::string> written;
             if (!job.outputs.empty() && isRegular(slash(slash(stage, "out"), job.outputs.front()))) written = readWhole(slash(slash(stage, "out"), job.outputs.front()));
@@ -6208,6 +6346,75 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                 return res;
             }
         }
+    }
+    // A python.wheels job: its interpreter reported its tags and markers'
+    // environment; Jolt fetches the wheels from the job's index, outside the
+    // sandbox (PYTHON-001 rules 4 to 6).
+    if (job.kind == "python.wheels") {
+        auto fileText = [&](const char* name) {
+            std::string text;
+            for (const auto& [n, lines] : job.files) {
+                if (n != name) continue;
+                for (const auto& l : lines) text += l.Plain() + "\n";
+            }
+            return text;
+        };
+        auto lockField = job.fields.find("packages");
+        const std::string lock = lockField == job.fields.end() ? std::string("the packages file") : lockField->second.Plain();
+        std::string index = fileText(python::IndexFileName);
+        while (!index.empty() && index.back() == '\n') index.pop_back();
+        auto fail = [&](const std::string& why) {
+            res.error = std::format("{}: {}", req.name, why);
+            jobLine("failed", r.output);
+            return res;
+        };
+        if (auto e = python::CheckIndex(index)) return fail(*e);
+        auto probeText = readWhole(slash(slash(stage, "tmp"), python::ProbeOutput));
+        if (!probeText) return fail("the interpreter reported no tags");
+        auto probe = python::ParseProbe(*probeText);
+        if (auto* e = std::get_if<std::string>(&probe)) return fail(*e);
+        auto reqs = python::ParseRequirements(fileText(python::RequirementsFile));
+        if (auto* e = std::get_if<python::RequirementError>(&reqs)) return fail(std::format("{}:{}: {}", lock, e->line, e->message));
+        TransferStop stop(req.cancel);
+        TransferScope transfer(transfers_, req.name, false);  // ENGINE-006 rule 26
+        download::Options o = http_;
+        o.progress = transfer.Progress();
+        o.ctx = stop.Ctx();
+        const std::string wheels = slash(slash(stage, "out"), "wheels");
+        os::MkdirAll(wheels, 0777);
+        auto e = python::FetchWheels(std::get<std::vector<python::Requirement>>(reqs), std::get<python::Probe>(probe), index, lock, wheels, slash(stage, "tmp"), o);
+        transfer.End();
+        if (e) {
+            if (stop.Stopped()) {
+                res.cancelled = true;
+                res.error = std::format("{}: cancelled", req.name);
+                jobLine("cancelled", "");
+                return res;
+            }
+            return fail(*e);
+        }
+    }
+    // A python.venv job: its interpreter laid out the environment; Jolt
+    // installs the wheels into it as pip does, without running their code
+    // (PYTHON-001 rule 7), for the fixed path where jobs read it.
+    if (job.kind == "python.venv") {
+        auto fail = [&](const std::string& why) {
+            res.error = std::format("{}: {}", req.name, why);
+            jobLine("failed", r.output);
+            return res;
+        };
+        auto layoutText = readWhole(slash(slash(stage, "tmp"), python::LayoutOutput));
+        if (!layoutText) return fail("the interpreter wrote no layout of the environment");
+        auto layout = python::ParseLayout(*layoutText);
+        if (auto* e = std::get_if<std::string>(&layout)) return fail(*e);
+        std::string wheels;
+        for (const auto& in : job.inputs) {
+            if (!in.producer.empty() && in.text.starts_with("wheels")) wheels = slash(cache_.FilesDir(ident::Hex(req.producers.at(in.producer))), "wheels");
+        }
+        auto prefixField = job.fields.find("prefix");
+        if (wheels.empty() || prefixField == job.fields.end()) return fail("the job has no wheels or prefix");
+        const std::string prefix = inJob(slash(slash(stage, "deps"), prefixField->second.Plain()));
+        if (auto e = python::InstallWheels(wheels, slash(slash(stage, "out"), "venv"), std::get<python::Layout>(layout), prefix)) return fail(*e);
     }
     // The files it stores: its output files, and every file below its
     // output directories (DSL-008). A symbolic link among them is stored as

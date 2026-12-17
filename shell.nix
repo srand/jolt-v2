@@ -213,6 +213,25 @@ let
   '';
   flatbuffersCrates = testCrates "jolt-test-flatbuffers-crates" ./tests/flatbuffers/crate/Cargo.lock ./tests/flatbuffers/crate/Cargo.toml;
 
+  # pytest 8.3.5 and the packages it requires on Linux, as the wheels PyPI
+  # serves, fetched by their sha256, for the tests of the python toolchain's
+  # packages and rule.pytest (PYTHON-001, PYTHON-002), which serve them
+  # from their package index. They are pure Python (py3-none-any).
+  pytestWheels = pkgs.runCommand "jolt-test-pytest-wheels" { } (''
+    mkdir -p $out
+  '' + builtins.concatStringsSep "" (map (w: ''
+    cp ${pkgs.fetchurl { name = w.file; url = w.url; sha256 = w.sha256; }} $out/${w.file}
+  '') [
+    { file = "pytest-8.3.5-py3-none-any.whl"; sha256 = "c69214aa47deac29fad6c2a4f590b9c4a9fdb16a403176fe154b79c0b4d4d820";
+      url = "https://files.pythonhosted.org/packages/30/3d/64ad57c803f1fa1e963a7946b6e0fea4a70df53c1a7fed304586539c2bac/pytest-8.3.5-py3-none-any.whl"; }
+    { file = "iniconfig-2.0.0-py3-none-any.whl"; sha256 = "b6a85871a79d2e3b22d2d1b94ac2824226a63c6b741c88f7ae975f18b6778374";
+      url = "https://files.pythonhosted.org/packages/ef/a6/62565a6e1cf69e10f5727360368e451d4b7f58beeac6173dc9db836a5b46/iniconfig-2.0.0-py3-none-any.whl"; }
+    { file = "packaging-24.2-py3-none-any.whl"; sha256 = "09abb1bccd265c01f4a3aa3f7a7db064b36514d2cba19a2f694fe6150451a759";
+      url = "https://files.pythonhosted.org/packages/88/ef/eb23f262cca3c0c4eb7ab1933c3b1f03d021f2c48f54763065b6f0e321be/packaging-24.2-py3-none-any.whl"; }
+    { file = "pluggy-1.5.0-py3-none-any.whl"; sha256 = "44e1ad92c8ca002de6377e165f3e0f1be63266ab4d554740532335b9d75ea669";
+      url = "https://files.pythonhosted.org/packages/88/5f/e351af9a41f866ac3f1fac4ca0613908d9a41741cfcf2228f4ad853b697d/pluggy-1.5.0-py3-none-any.whl"; }
+  ]));
+
   tools = pkgs.runCommand "jolt-host-tools" { } ''
     mkdir -p $out/bin
     for p in ${pkgs.cmake} ${pkgs.ninja} ${meson} ${pkgs.protobuf} ${pkgs.git} ${pkgs.git-lfs} ${pkgs.protoc-gen-go} ${pkgs.protoc-gen-go-grpc} ${pkgs.protoc-gen-prost} ${pkgs.protoc-gen-tonic} ${pkgs.flatbuffers} ${pkgs.go}; do
@@ -273,5 +292,9 @@ in
     export JOLT_TEST_GO_FLATBUFFERS=${pkgs.flatbuffers.src}
     export JOLT_TEST_GO_FLATBUFFERS_VERSION=v${pkgs.flatbuffers.version}+incompatible
     export JOLT_TEST_RUST_FLATBUFFERS=${flatbuffersCrates}
+    # The wheels of pytest and what it requires, which the tests of the
+    # python toolchain and rule.pytest serve from their package index
+    # (PYTHON-001, PYTHON-002).
+    export JOLT_TEST_PYTHON_PYTEST=${pytestWheels}
   '';
 }

@@ -123,6 +123,11 @@ beside it (`../lib/python3*`) readable. The fallback is used only for
 python jobs and isn't a builtin host program, so a workspace may define
 `host python3` without the error of redefining a builtin one.
 
+In a configuration that names a python toolchain, the job runs that
+toolchain's interpreter instead, and with packages its environment's,
+whose packages it can import: see
+[Python packages and pytest](../guide/python.md).
+
 `python3` runs with `-I -S -B`: `PYTHON*` variables and the user's site
 directory are ignored, the `site` module isn't imported, so no site
 directory of the machine or of the host program is on `sys.path`, and no

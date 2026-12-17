@@ -56,6 +56,10 @@ constexpr char flatbuffersRules[] = {
 #embed "flatbuffers.rules"
     , '\0'};
 
+constexpr char pythonRules[] = {
+#embed "python.rules"
+    , '\0'};
+
 }  // namespace
 
 const std::vector<std::pair<std::string, std::string>>& RuleFiles() {
@@ -73,6 +77,7 @@ const std::vector<std::pair<std::string, std::string>>& RuleFiles() {
         {"<builtin>/rust.rules", std::string(rustRules)},
         {"<builtin>/protobuf.rules", std::string(protobufRules)},
         {"<builtin>/flatbuffers.rules", std::string(flatbuffersRules)},
+        {"<builtin>/python.rules", std::string(pythonRules)},
     };
     return files;
 }

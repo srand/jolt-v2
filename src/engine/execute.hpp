@@ -19,6 +19,7 @@
 #include "files/files.hpp"
 #include "ident/fingerprint.hpp"
 #include "ident/go.hpp"
+#include "ident/python.hpp"
 #include "ident/rust.hpp"
 #include "ident/nix.hpp"
 #include "pkgconfig/pkgconfig.hpp"
@@ -386,6 +387,8 @@ public:
     void SetGoLookup(GoLookup l) { goLookup_ = std::move(l); }
     using RustLookup = std::function<std::optional<ident::RustToolchain>(const dsl::Config&)>;
     void SetRustLookup(RustLookup l) { rustLookup_ = std::move(l); }
+    using PythonLookup = std::function<std::optional<ident::PythonToolchain>(const dsl::Config&)>;
+    void SetPythonLookup(PythonLookup l) { pythonLookup_ = std::move(l); }
 
     // The builtin configuration host (DSL-005) for an execution platform,
     // its os and arch, whose C/C++ toolchain links the build scripts and
@@ -477,6 +480,12 @@ public:
     // The same for its rust toolchain (DSL-023, RUST-001).
     std::optional<std::string> CheckRustToolchain(const dsl::Config& c) {
         auto t = rustToolchain(c);
+        if (auto* e = std::get_if<std::string>(&t)) return *e;
+        return std::nullopt;
+    }
+    // The same for its python toolchain's interpreter (DSL-023, PYTHON-001).
+    std::optional<std::string> CheckPythonToolchain(const dsl::Config& c) {
+        auto t = pythonToolchain(c);
         if (auto* e = std::get_if<std::string>(&t)) return *e;
         return std::nullopt;
     }
@@ -584,6 +593,7 @@ private:
     ToolchainLookup toolchainLookup_;
     GoLookup goLookup_;
     RustLookup rustLookup_;
+    PythonLookup pythonLookup_;
     HostConfig hostConfig_;
     RemoteToolchain remoteToolchain_;
     std::shared_ptr<const ident::NixEnvironment> nix_;
@@ -749,6 +759,14 @@ private:
     gopp::sync::Mutex rustMu_;
     std::map<std::string, std::variant<ident::RustToolchain, std::string>> rustToolchains_;     // by configuration name
     std::map<std::string, std::variant<ident::RustToolchain, std::string>> ownRustToolchains_;  // with --remote, this machine's (DIST-006)
+    // The interpreter of a configuration's python toolchain, found on this
+    // machine's PATH and identified once per build (PYTHON-001); with
+    // --remote, as for go.
+    std::variant<ident::PythonToolchain, std::string> pythonToolchain(const dsl::Config& c, bool own = false);
+    std::variant<ident::PythonToolchain, std::string> discoverPython(const dsl::Config& c);
+    gopp::sync::Mutex pythonMu_;
+    std::map<std::string, std::variant<ident::PythonToolchain, std::string>> pythonToolchains_;     // by configuration name
+    std::map<std::string, std::variant<ident::PythonToolchain, std::string>> ownPythonToolchains_;  // with --remote, this machine's (DIST-006)
     // The installed toolchain of this machine that a configuration names,
     // with discoverMu_ held.
     std::variant<Toolchain, std::string> discoverToolchain(const dsl::Config& c);

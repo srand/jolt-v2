@@ -280,10 +280,10 @@ std::variant<RuleFile, Error> CollectRules(std::shared_ptr<const File> f) {
             for (const auto& st : s.body->stmts) {
                 bool assign = st.kind == Stmt::Kind::assign && st.op == "=" && st.target.size() == 1;
                 const std::string key = assign ? st.target[0] : std::string();
-                if (key != "version" && key != "cc" && key != "cxx" && key != "cl" && key != "task" && key != "target") {
+                if (key != "version" && key != "cc" && key != "cxx" && key != "cl" && key != "task" && key != "target" && key != "packages") {
                     return Error{f->path, st.pos,
-                                 std::format("the toolchain \"{}\" sets {}; a toolchain definition sets version, cc, cxx, cl, task or target", d.name,
-                                             assign ? "\"" + key + "\"" : std::string("something other than a setting"))};
+                                 std::format("the toolchain \"{}\" sets {}; a toolchain definition sets version, cc, cxx, cl, task, target or packages",
+                                             d.name, assign ? "\"" + key + "\"" : std::string("something other than a setting"))};
                 }
                 if (d.settings.contains(key)) return Error{f->path, st.pos, std::format("the toolchain \"{}\" sets {} twice", d.name, key)};
                 std::string value;
@@ -299,6 +299,18 @@ std::variant<RuleFile, Error> CollectRules(std::shared_ptr<const File> f) {
                 if (value.empty()) {
                     return Error{f->path, st.value->pos,
                                  std::format("the toolchain \"{}\" has an empty {}", d.name, key)};
+                }
+                // A python toolchain's packages file, relative to the rules
+                // file like any path written there (PYTHON-001 rule 3,
+                // DSL-002), and inside the workspace.
+                if (key == "packages") {
+                    std::string dir = gopp::filepath::Dir(f->path).str();
+                    std::string p = gopp::filepath::IsAbs(value) ? value : gopp::filepath::Clean(gopp::filepath::Join(dir, value)).str();
+                    if (gopp::filepath::IsAbs(p) || p == ".." || p.starts_with("../")) {
+                        return Error{f->path, st.value->pos,
+                                     std::format("the packages file \"{}\" of the toolchain \"{}\" lies outside the workspace", value, d.name)};
+                    }
+                    value = p;
                 }
                 d.settings.emplace(key, ToolchainDef::Setting{value, st.value->pos});
             }

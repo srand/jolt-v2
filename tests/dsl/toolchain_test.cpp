@@ -61,8 +61,8 @@ std::variant<ConfigMap, Error> configs(const std::string& text, const Toolchains
 
 TEST(DSL023, TheBuiltinToolchains) {
     const auto& b = BuiltinToolchains();
-    ASSERT_EQ(b.size(), 5u);
-    for (const char* k : {"gcc", "clang", "msvc", "go", "rust"}) {
+    ASSERT_EQ(b.size(), 6u);
+    for (const char* k : {"gcc", "clang", "msvc", "go", "rust", "python"}) {
         ASSERT_TRUE(b.contains(k)) << k;
         EXPECT_EQ(b.at(k).kind, k);
         EXPECT_TRUE(b.at(k).version.empty());
@@ -151,7 +151,7 @@ TEST(DSL023, S05_AnUnknownBaseIsAnErrorListingTheToolchains) {
     std::string e = err(resolve("toolchain gcc13 : gcc { version = \"13\" }\n\n# 3\ntoolchain x : gccc { version = \"13\" }\n"));
     EXPECT_NE(e.find("rules/toolchains.rules:4:15: "), std::string::npos) << e;
     EXPECT_NE(e.find("\"x\" is based on \"gccc\""), std::string::npos) << e;
-    EXPECT_NE(e.find("the toolchains are \"clang\", \"gcc\", \"gcc13\", \"go\", \"msvc\", \"rust\" or \"x\""), std::string::npos) << e;
+    EXPECT_NE(e.find("the toolchains are \"clang\", \"gcc\", \"gcc13\", \"go\", \"msvc\", \"python\", \"rust\" or \"x\""), std::string::npos) << e;
 }
 
 TEST(DSL023, ACycleOfBasesIsAnErrorNamingIt) {
@@ -173,11 +173,11 @@ TEST(DSL023, ADuplicateOrBuiltinNameIsAnErrorNamingBothLocations) {
 
 TEST(DSL023, AnUnknownSettingIsAnError) {
     std::string e = err(resolve("toolchain x : gcc {\n  version = \"13\"\n  ar      = \"/usr/bin/ar\"\n}\n"));
-    EXPECT_NE(e.find("rules/toolchains.rules:3:3: the toolchain \"x\" sets \"ar\"; a toolchain definition sets version, cc, cxx, cl, task or target"),
+    EXPECT_NE(e.find("rules/toolchains.rules:3:3: the toolchain \"x\" sets \"ar\"; a toolchain definition sets version, cc, cxx, cl, task, target or packages"),
               std::string::npos)
         << e;
     e = err(resolve("toolchain x : gcc {\n  job { run = [] }\n}\n"));
-    EXPECT_NE(e.find("a toolchain definition sets version, cc, cxx, cl, task or target"), std::string::npos) << e;
+    EXPECT_NE(e.find("a toolchain definition sets version, cc, cxx, cl, task, target or packages"), std::string::npos) << e;
 }
 
 TEST(DSL023, ASettingThatDoesntApplyToTheKindIsAnError) {

@@ -33,9 +33,11 @@ std::string ErrorMessage(const gopp::error& err);
 // directories outside it that its links lead to, which a job may read
 // (SANDBOX-001 rule 3). what names the toolchain and root_name its root in
 // errors: "the go toolchain", "GOROOT". An error names a file that can't be
-// read.
+// read. A directory whose name skip_dir accepts, if given, isn't walked and
+// doesn't count: a python toolchain's site-packages (PYTHON-001).
 std::variant<Digest, std::string> TreeIdentity(const std::string& root, WorkspaceIndex& index, std::vector<std::string>* dirs,
                                                const std::string& what, const std::string& root_name,
-                                               const std::function<void(Encoder&)>& head);
+                                               const std::function<void(Encoder&)>& head,
+                                               const std::function<bool(const std::string&)>& skip_dir = {});
 
 }  // namespace jolt::ident

@@ -327,7 +327,9 @@ Attempt once(const Job& j, const std::string& file, const Options& o, const gopp
         if (out->Close()) written = false;
         if (!written) return Attempt{std::format("{}: can't write {}", url, file), false};
         std::string sum = hex(h->Sum(gopp::slice<gopp::byte>()));
-        if (sum != j.sha256) return Attempt{std::format("{}: the SHA-256 of the response body is {}, but {} is expected", url, sum, j.sha256), false};
+        // An empty sha256 takes any body: a page Jolt reads, such as a
+        // package index's (PYTHON-001); http jobs always have one.
+        if (!j.sha256.empty() && sum != j.sha256) return Attempt{std::format("{}: the SHA-256 of the response body is {}, but {} is expected", url, sum, j.sha256), false};
         return Attempt{};
     }
 }

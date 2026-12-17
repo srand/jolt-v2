@@ -468,6 +468,22 @@ and `rule.rust.test` provides `cache` and `report`, the path of
 workspace paths only: a directory that a job produces is an error naming
 the rule, the param and the line.
 
+## rule.pytest
+
+Run Python tests with pytest, with the interpreter and environment of the
+configuration's python toolchain, over the jobs `pytest.test`,
+`pytest.list` and `pytest.report`. Guide, with the params:
+[Python packages and pytest](../guide/python.md).
+
+| Rule | Artifact | Fields | Transitive |
+| --- | --- | --- | --- |
+| `rule.pytest` | `report` | `files`: `<task>.xml` | no |
+
+`rule.pytest` also provides `report`, the path of `<task>.xml`, as a
+result for the later use lines of the task. A configuration's python
+toolchain with packages also runs the jobs `python.wheels` and
+`python.venv`, which belong to no rule.
+
 ## rule.protobuf.cxx, rule.protobuf.go and rule.protobuf.rust
 
 Generate C++, Go or Rust from `.proto` files with one `protobuf.generate` job

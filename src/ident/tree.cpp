@@ -67,7 +67,8 @@ std::string ErrorMessage(const gopp::error& err) {
 }
 
 std::variant<Digest, std::string> TreeIdentity(const std::string& root, WorkspaceIndex& index, std::vector<std::string>* dirs, const std::string& what,
-                                               const std::string& root_name, const std::function<void(Encoder&)>& head) {
+                                               const std::string& root_name, const std::function<void(Encoder&)>& head,
+                                               const std::function<bool(const std::string&)>& skip_dir) {
     struct File {
         std::string rel;
         Digest hash{};
@@ -121,6 +122,10 @@ std::variant<Digest, std::string> TreeIdentity(const std::string& root, Workspac
                 mode = tst->Mode();
             }
             if (mode.IsDir()) {
+                if (skip_dir && skip_dir(name)) {
+                    if (link) files.pop_back();
+                    continue;
+                }
                 pending.emplace_back(path, rel);
                 continue;
             }

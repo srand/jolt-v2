@@ -97,7 +97,8 @@ std::pair<gopp::ptr<gopp::http::Response>, gopp::error> RoundTrip(const gopp::pt
 
 // Sends the request, following redirects as j.redirect says, retrying
 // transient failures, and writes the response body to file once its
-// SHA-256 matches. An error names the url.
+// SHA-256 matches; any body if j.sha256 is empty, as for a page Jolt
+// reads (PYTHON-001). An error names the url.
 std::optional<std::string> Fetch(const Job& j, const std::string& file, const Options& o);
 
 // Unpacks file into dir after the format filename's extension names,

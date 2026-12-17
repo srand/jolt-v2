@@ -641,7 +641,7 @@ TEST_F(SessionTest, DSL023_S05_AToolchainWithAnUnknownBaseIsAnError) {
     std::string e = errors(r);
     EXPECT_NE(e.find("rules/toolchains.rules:4:"), std::string::npos) << e;
     EXPECT_NE(e.find("\"gccc\""), std::string::npos) << e;
-    EXPECT_NE(e.find("the toolchains are \"clang\", \"gcc\", \"gcc14\", \"go\", \"msvc\", \"rust\" or \"x\""), std::string::npos) << e;
+    EXPECT_NE(e.find("the toolchains are \"clang\", \"gcc\", \"gcc14\", \"go\", \"msvc\", \"python\", \"rust\" or \"x\""), std::string::npos) << e;
 }
 
 TEST_F(SessionTest, DSL023_S06_ToolchainVersionInAConfigurationIsAnErrorNamingTheReplacement) {

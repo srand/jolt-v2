@@ -102,7 +102,11 @@ prost that `tests/protobuf/prost/Cargo.lock` locks
 (`JOLT_TEST_RUST_PROST`); for the tests of the FlatBuffers rules
 (FLATBUF-001) the FlatBuffers headers (a pkg-config module `flatbuffers`),
 the Go runtime's source (`JOLT_TEST_GO_FLATBUFFERS`) and the crates that
-`tests/flatbuffers/crate/Cargo.lock` locks (`JOLT_TEST_RUST_FLATBUFFERS`); the
+`tests/flatbuffers/crate/Cargo.lock` locks (`JOLT_TEST_RUST_FLATBUFFERS`);
+for the tests of the python toolchain's packages and rule.pytest
+(PYTHON-001, PYTHON-002) the wheels of pytest and the packages it
+requires, fetched from PyPI by their hashes (`JOLT_TEST_PYTHON_PYTEST`),
+which the tests serve from their package index; the
 legacy build stays the reference for the gates. `jolt.workspace` names
 `shell.nix` (`nix { shell = "shell.nix" }`, DIST-005), so the new Jolt dumps
 that shell itself (`nix-shell --pure`, kept in the local cache under the
@@ -159,10 +163,11 @@ program itself (`tests/sandbox/helper.hpp`), so tests use C++ (and go++)
 rather than external tools. Its `env` passes shell.nix's
 `PKG_CONFIG_PATH` (the static protobuf, gRPC and FlatBuffers libraries the
 C++ tests of those rules compile and link with), `JOLT_TEST_GO_PROTOBUF`,
-`JOLT_TEST_RUST_PROST`, `JOLT_TEST_GO_FLATBUFFERS` and
-`JOLT_TEST_RUST_FLATBUFFERS` (and the two `_VERSION`s) from the client's
-environment into the job, so that the end-to-end tests of the protobuf and
-FlatBuffers rules run there: run it inside nix-shell, or they skip.
+`JOLT_TEST_RUST_PROST`, `JOLT_TEST_GO_FLATBUFFERS`,
+`JOLT_TEST_RUST_FLATBUFFERS` (and the two `_VERSION`s) and
+`JOLT_TEST_PYTHON_PYTEST` from the client's environment into the job, so
+that the end-to-end tests of the protobuf and FlatBuffers rules and of
+rule.pytest run there: run it inside nix-shell, or they skip.
 
 `scripts/servers.sh up|down|status` runs a test scheduler and shared cache
 on another Linux machine over ssh (`JOLT_SERVERS_SSH`, default `mac`): it

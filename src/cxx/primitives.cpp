@@ -16,6 +16,7 @@
 #include "files/files.hpp"
 #include "flatbuffers/primitives.hpp"
 #include "protobuf/primitives.hpp"
+#include "python/pytest.hpp"
 
 #include <algorithm>
 #include <format>
@@ -484,16 +485,16 @@ std::variant<Command, std::string> link(const FieldValues& f, const Context& ctx
 bool IsPrimitive(const std::string& kind) {
     return kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.archive" || kind == "cxx.link" || kind == "cmake" || kind == "http" || kind == "patch" || kind == "git" || kind == "tree" || kind == "archive" || golang::IsPrimitive(kind) || rust::IsPrimitive(kind) || cmake::native::IsPrimitive(kind) ||
            meson::IsPrimitive(kind) || googletest::IsPrimitive(kind) || oci::IsPrimitive(kind) || protobuf::IsPrimitive(kind) ||
-           flatbuffers::IsPrimitive(kind);
+           flatbuffers::IsPrimitive(kind) || python::IsPytest(kind);
 }
 
 bool RunsNoCommand(const std::string& kind) {
     return kind == "http" || kind == "patch" || kind == "git" || kind == "tree" || kind == "archive" || kind == "go.modules" || kind == "go.report" || kind == "rust.crates" || kind == "rust.report" || cmake::native::IsImport(kind) ||
-           kind == "googletest.report" || oci::IsPrimitive(kind);
+           kind == "googletest.report" || kind == "pytest.report" || oci::IsPrimitive(kind);
 }
 
 bool CreatesJobs(const std::string& kind) {
-    return cmake::native::IsImport(kind) || kind == "cxx.scan" || kind == "googletest.list" || kind == "go.list" || kind == "rust.list";
+    return cmake::native::IsImport(kind) || kind == "cxx.scan" || kind == "googletest.list" || kind == "go.list" || kind == "rust.list" || kind == "pytest.list";
 }
 
 const std::vector<FieldDecl>& Fields(const std::string& kind) {
@@ -512,6 +513,7 @@ const std::vector<FieldDecl>& Fields(const std::string& kind) {
     if (oci::IsPrimitive(kind)) return oci::Fields(kind);                // DOCKER-002, DOCKER-003
     if (protobuf::IsPrimitive(kind)) return protobuf::Fields();          // PROTO-001, PROTO-002
     if (flatbuffers::IsPrimitive(kind)) return flatbuffers::Fields();    // FLATBUF-001
+    if (python::IsPytest(kind)) return python::PytestFields(kind);       // PYTHON-002
     if (kind == "cxx.compile" || kind == "cxx.scan") return compileFields;  // CXX-006: the settings of its compile
     if (kind == "cxx.archive") return archiveFields;
     if (kind == "cxx.link") return linkFields;
@@ -585,6 +587,7 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
     if (oci::IsPrimitive(kind)) return oci::Translate(kind, fields, ctx);                // DOCKER-002, DOCKER-003
     if (protobuf::IsPrimitive(kind)) return protobuf::Translate(fields, ctx);            // PROTO-001, PROTO-002
     if (flatbuffers::IsPrimitive(kind)) return flatbuffers::Translate(fields, ctx);      // FLATBUF-001
+    if (python::IsPytest(kind)) return python::TranslatePytest(kind, fields, ctx);       // PYTHON-002
     if (kind == "http") {
         // Executes no command: Jolt sends the request (DOWNLOAD-001).
         auto j = download::Check(fields, ctx.task_name);

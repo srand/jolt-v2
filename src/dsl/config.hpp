@@ -26,7 +26,7 @@ struct ToolchainDef {
         std::string value;
         Pos pos;
     };
-    std::map<std::string, Setting> settings;  // version, cc, cxx, cl, task and target, as set
+    std::map<std::string, Setting> settings;  // version, cc, cxx, cl, task, target and packages, as set
 };
 
 // A toolchain, builtin or defined, with the settings it inherits from its
@@ -38,16 +38,22 @@ struct Toolchain {
     std::string cc, cxx, cl;  // driver paths to use instead of looking them up on PATH, empty if unset
     std::string task;     // the task whose export toolchain provides it (DSL-016), empty if unset
     std::string target;   // a rust toolchain's Rust target triple (RUST-001), empty if unset
+    // A python toolchain's packages file (PYTHON-001): its workspace path,
+    // and the file and position of the setting, empty if unset.
+    std::string packages;
+    std::string packages_file;
+    Pos packages_pos;
     std::string file;     // where it is defined, empty for a builtin one
     Pos pos;
-    // C/C++ for gcc, clang and msvc; go for go; rust for rust.
-    std::string Language() const { return kind == "go" || kind == "rust" ? kind : "C/C++"; }
+    // C/C++ for gcc, clang and msvc; go for go; rust for rust; python for
+    // python.
+    std::string Language() const { return kind == "go" || kind == "rust" || kind == "python" ? kind : "C/C++"; }
 };
 
 // The toolchains a workspace's configurations can name, by name.
 using Toolchains = std::map<std::string, Toolchain>;
 
-// The builtin toolchains: gcc, clang, msvc, go and rust (DSL-023).
+// The builtin toolchains: gcc, clang, msvc, go, rust and python (DSL-023).
 const Toolchains& BuiltinToolchains();
 
 // The builtin toolchains and the definitions of a workspace's rules, their
@@ -99,6 +105,7 @@ struct Config {
     const Toolchain* CxxToolchain() const;
     const Toolchain* GoToolchain() const;
     const Toolchain* RustToolchain() const;
+    const Toolchain* PythonToolchain() const;  // PYTHON-001
 };
 
 // The fixed values of os, arch and config.toolchain (DSL-013).

@@ -26,6 +26,8 @@
 #include "download/download.hpp"
 #include "golang/modules.hpp"
 #include "golang/primitives.hpp"
+#include "python/packages.hpp"
+#include "python/pytest.hpp"
 #include "rust/crates.hpp"
 #include "rust/primitives.hpp"
 #include "ident/hash.hpp"
@@ -669,6 +671,11 @@ public:
                 if (const dsl::Toolchain* r = it->second.RustToolchain(); r && !r->version.empty()) {
                     if (auto e = executor_->CheckRustToolchain(it->second)) return abandon(discovering, 2, *e);
                 }
+                // And of its python toolchain's interpreter (PYTHON-001 rule
+                // 11), unless a task provides it.
+                if (const dsl::Toolchain* py = it->second.PythonToolchain(); py && !py->version.empty() && py->task.empty()) {
+                    if (auto e = executor_->CheckPythonToolchain(it->second)) return abandon(discovering, 2, *e);
+                }
                 const dsl::Toolchain* t = it->second.CxxToolchain();
                 if (!t || t->version.empty() || !t->task.empty()) continue;
                 if (auto e = executor_->CheckToolchain(it->second)) return abandon(discovering, 2, *e);
@@ -983,6 +990,24 @@ private:
     std::map<std::string, Instance> instances_;
     std::map<std::string, std::set<std::string>> edges_;  // instance -> instances it requires
     std::map<std::string, dsl::Config> derived_;          // configurations made for @exec
+    // The environment of each configuration's python toolchain (PYTHON-001):
+    // the ids of its python.wheels and python.venv jobs, once declared, by
+    // configuration name; and where jobs read each environment, by the id
+    // of its python.venv job.
+    struct PythonEnv {
+        std::string toolchain;           // the definition's name
+        bool packages = false;           // it sets packages
+        bool pytest = false;             // they include pytest (PYTHON-002 rule 9)
+        std::string requirements;        // the packages file's text
+        std::string wheels, venv;        // the jobs' ids
+        std::string at;                  // where jobs read the environment, below deps
+        bool declared = false;
+        // The interpreter a task provides (PYTHON-001 rule 10): the output
+        // directory that holds it, which jobs read, and its path.
+        std::optional<dsl::Value> interpreter_dir, interpreter;
+    };
+    std::map<std::string, PythonEnv> pythonEnvs_;
+    std::map<std::string, std::string> venvAt_;
     std::optional<dsl::Config> host_;
     // The toolchain jolt.workspace names with host_toolchain for host_
     // (DSL-011), if it names one.
@@ -3172,8 +3197,9 @@ private:
     // toolchain task gets the machine's toolchain.
     const dsl::Config* toolchainConfig(const dsl::Config& c) {
         const dsl::Config* e = execConfig(c);
-        const dsl::Toolchain* t = e->CxxToolchain();
-        if (!t || t->task.empty()) return e;
+        // Any toolchain a task provides: C/C++ (DSL-016) or python
+        // (PYTHON-001 rule 10).
+        if (std::none_of(e->toolchains.begin(), e->toolchains.end(), [](const dsl::Toolchain& t) { return !t.task.empty(); })) return e;
         std::lock_guard lock(mu_);
         std::string name = c.name + ".exec";
         auto it = derived_.find(name);
@@ -3256,6 +3282,74 @@ private:
         }
         tt.env = inst.env;  // DSL-016
         return tt;
+    }
+
+    // The argument ${toolchain.python}: the python toolchain's interpreter
+    // (PYTHON-001).
+    static dsl::Value interpreterArg() {
+        dsl::Value v = dsl::Value::String("");
+        v.segments.push_back(dsl::Segment{dsl::Segment::Kind::placeholder, python::InterpreterPlaceholder});
+        return v;
+    }
+
+    // Whether a task instance's jobs run python: python jobs and pytest's.
+    static bool usesPython(const dsl::TaskEvaluation& te) {
+        return std::any_of(te.jobs.begin(), te.jobs.end(), [](const dsl::DeclaredJob& j) { return dsl::RunsPython(j) || python::IsPytest(j.kind); });
+    }
+
+    // The interpreter that a configuration's python toolchain takes from
+    // its definition's task, from the task's export toolchain { kind =
+    // python  python = "<path>" } (PYTHON-001 rule 10): the output directory
+    // of the task's job that holds it, which jobs read whole, as its
+    // standard library is there, and its path. An empty error: the build
+    // stopped for another job's error.
+    std::variant<std::pair<dsl::Value, dsl::Value>, std::string> pythonFromTask(JobContext& ctx, const dsl::Config& cfg, const dsl::Toolchain& named,
+                                                                                 const Instance* self) {
+        auto def = waitForTask(named.task);
+        if (!def) {
+            return std::format("{}:{}:{}: the toolchain \"{}\" of the configuration \"{}\" has task = {}, but there is no task named \"{}\"", named.file,
+                               named.pos.line, named.pos.col, named.name, cfg.name, named.task, named.task);
+        }
+        std::string root;
+        {
+            std::lock_guard lock(mu_);
+            root = self->root;
+        }
+        auto r = resolve(ctx, *def, {}, *toolchainConfig(cfg), self, root);
+        if (!r.error.empty()) return r.error;
+        std::lock_guard lock(mu_);
+        {
+            auto st = waitSettledLocked(r.name);
+            if (st == Instance::State::failed) return std::format("the toolchain task \"{}\" of the configuration \"{}\" failed", r.name, cfg.name);
+            if (st != Instance::State::evaluated) return std::string();  // stopped
+        }
+        const Instance& inst = instances_.at(r.name);
+        auto exp = inst.exports.find("toolchain");
+        if (exp == inst.exports.end()) {
+            return std::format("the configuration \"{}\" takes its python toolchain from the task \"{}\", which has no export toolchain", cfg.name,
+                               named.task);
+        }
+        const auto& f = exp->second;
+        auto kind = f.find("kind");
+        if (kind == f.end()) return std::format("the export toolchain of the task \"{}\" has no kind", named.task);
+        if (kind->second.Plain() != "python") {
+            return std::format("the configuration \"{}\" has toolchain = \"{}\", a python toolchain, but the task \"{}\" provides a {} toolchain", cfg.name,
+                               named.name, named.task, kind->second.Plain());
+        }
+        auto exe = f.find("python");
+        if (exe == f.end()) return std::format("the export toolchain of the task \"{}\" has no python", named.task);
+        const dsl::Value& v = exe->second;
+        std::string p = v.kind == dsl::Value::Kind::path ? v.text : v.Plain();
+        // Relative to the outputs of the task's jobs (DSL-016 rule 2).
+        for (const auto& j : inst.info.jobs) {
+            if (!v.producer.empty() && v.producer != j.id) continue;
+            for (const auto& o : j.outputs) {
+                if (o == p) return std::pair{dsl::Value::Generated(j.id, o), dsl::Value::Generated(j.id, p)};
+                std::string dir = o.ends_with("/") ? o : o + "/";
+                if (p.starts_with(dir)) return std::pair{dsl::Value::Generated(j.id, o), dsl::Value::Generated(j.id, p)};
+            }
+        }
+        return std::format("the export toolchain of the task \"{}\" names python = \"{}\", which none of its jobs outputs", named.task, p);
     }
 
     // The image a configuration's root names (SANDBOX-008): the image
@@ -3631,6 +3725,189 @@ private:
         return Resolved{name, {}};
     }
 
+    // The python toolchain's environment of a configuration, its packages
+    // file read once per build: an error names the file, the line and the
+    // entry, or the definition, the path and where it is set (PYTHON-001
+    // rule 3).
+    std::variant<PythonEnv, std::string> pythonEnv(const dsl::Config& cfg, const dsl::Toolchain& py) {
+        {
+            std::lock_guard lock(mu_);
+            if (auto it = pythonEnvs_.find(cfg.name); it != pythonEnvs_.end()) return it->second;
+        }
+        PythonEnv env;
+        env.toolchain = py.name;
+        if (!py.packages.empty()) {
+            env.packages = true;
+            auto [data, err] = os::ReadFile(filepath::Join(root_, py.packages).str());
+            if (err) {
+                return std::format("{}:{}:{}: the packages file \"{}\" of the toolchain \"{}\" can't be read: {}", py.packages_file, py.packages_pos.line,
+                                   py.packages_pos.col, py.packages, py.name, std::string(err->Error().view()));
+            }
+            env.requirements = std::string(gopp::asStringView(data));
+            auto reqs = python::ParseRequirements(env.requirements);
+            if (auto* e = std::get_if<python::RequirementError>(&reqs)) {
+                return std::format("{}:{}: the entry \"{}\": {}", py.packages, e->line, e->entry, e->message);
+            }
+            for (const auto& r : std::get<std::vector<python::Requirement>>(reqs)) env.pytest = env.pytest || r.normalized == "pytest";
+            const std::string key = std::format("python.env@{}/{}", cfg.name, py.name);
+            env.wheels = key + "#python.wheels";
+            env.venv = key + "#python.venv";
+            // Below deps, where no task's artifact is: a task's name has no @.
+            env.at = std::format("{}/{}@python/venv", cfg.name, py.name);
+        }
+        std::lock_guard lock(mu_);
+        auto [it, added] = pythonEnvs_.emplace(cfg.name, std::move(env));
+        if (added && it->second.packages) venvAt_[it->second.venv] = it->second.at;
+        return it->second;
+    }
+
+    // Makes a task instance's python and pytest jobs run its configuration's
+    // python toolchain: its interpreter, or its environment's with -I and
+    // -B, reading the environment (PYTHON-001 rule 9). A rule that runs it
+    // in a configuration that names none, or rule.pytest with a toolchain
+    // whose packages don't include pytest, is an evaluation error
+    // (PYTHON-002 rule 9).
+    std::optional<std::string> usePythonToolchain(const std::string& name, const dsl::TaskDef& def, const dsl::Config& cfg, dsl::TaskEvaluation& te,
+                                                  const std::optional<std::pair<dsl::Value, dsl::Value>>& interpreter) {
+        bool pytest = false, python = false;
+        for (const auto& j : te.jobs) {
+            pytest = pytest || python::IsPytest(j.kind);
+            python = python || dsl::RunsPython(j);
+        }
+        if (!pytest && !python) return std::nullopt;
+        const dsl::Toolchain* py = cfg.PythonToolchain();
+        if (!py) {
+            if (!pytest) return std::nullopt;  // python jobs run host python3 (DSL-025)
+            return std::format("{}: the task \"{}\" uses rule.pytest, which runs the python toolchain, but the configuration \"{}\" names no python "
+                               "toolchain",
+                               name, def.name, cfg.name);
+        }
+        auto found = pythonEnv(cfg, *py);
+        if (auto* e = std::get_if<std::string>(&found)) return *e;
+        const PythonEnv& env = std::get<PythonEnv>(found);
+        if (interpreter) {
+            std::lock_guard lock(mu_);
+            auto& known = pythonEnvs_.at(cfg.name);
+            if (!known.interpreter) {
+                known.interpreter_dir = interpreter->first;
+                known.interpreter = interpreter->second;
+            }
+        }
+        if (pytest && !env.pytest) {
+            return std::format("{}: the task \"{}\" uses rule.pytest, but the packages of the toolchain \"{}\" don't include pytest{}", name, def.name,
+                               py->name, env.packages ? std::format(": {} has no entry for pytest", py->packages) : std::string(": it sets no packages"));
+        }
+        for (auto& j : te.jobs) {
+            const bool pyRun = dsl::RunsPython(j);
+            if (!pyRun && !python::RunsPytest(j.kind)) continue;
+            if (pyRun) {
+                // The toolchain's interpreter instead of host python3; with
+                // packages, with the site module, for the environment's
+                // site-packages.
+                auto& run = j.run.Mut();
+                run[0] = interpreterArg();
+                if (env.packages && run.size() > 2 && run[2].IsPlainString() && run[2].Plain() == "-S") run.erase(run.begin() + 2);
+                std::erase(j.hosts, std::string("python3"));
+            }
+            // A task's interpreter, with what it reads beside it (rule 10).
+            if (interpreter) {
+                j.inputs.push_back(interpreter->first);
+                j.fields[python::TaskInterpreterField] = interpreter->second;
+            }
+            if (!env.packages) continue;
+            j.inputs.push_back(dsl::Value::Generated(env.venv, "venv/"));
+            j.fields[python::EnvField] = dsl::Value::Generated(env.venv, "venv/bin/python");
+        }
+        return std::nullopt;
+    }
+
+    // Declares the python.wheels and python.venv jobs of a configuration's
+    // python toolchain, once per build, as jobs of the first task instance
+    // that uses them (PYTHON-001 rules 4 and 7). They are named by the
+    // toolchain and the configuration (ENGINE-006).
+    void declarePythonEnv(const std::string& name, const dsl::Config& cfg, const dsl::TaskEvaluation& te) {
+        bool uses = false;
+        for (const auto& j : te.jobs) uses = uses || j.fields.contains(python::EnvField);
+        if (!uses) return;
+        std::lock_guard lock(mu_);
+        auto it = pythonEnvs_.find(cfg.name);
+        if (it == pythonEnvs_.end() || !it->second.packages || it->second.declared) return;
+        PythonEnv& env = it->second;
+        env.declared = true;
+        const dsl::Toolchain* py = cfg.PythonToolchain();
+        auto lines = [](std::string_view text) {
+            std::vector<dsl::Value> out;
+            for (std::size_t at = 0; at < text.size();) {
+                std::size_t nl = text.find('\n', at);
+                if (nl == std::string_view::npos) nl = text.size();
+                out.push_back(dsl::Value::String(std::string(text.substr(at, nl - at))));
+                at = nl + 1;
+            }
+            return out;
+        };
+        auto tmp = [](const std::string& file) {
+            dsl::Value v = dsl::Value::String("");
+            v.segments.push_back(dsl::Segment{dsl::Segment::Kind::placeholder, "tmp"});
+            v.segments.push_back(dsl::Segment{dsl::Segment::Kind::text, "/" + file});
+            return v;
+        };
+        auto start = [&](dsl::DeclaredJob& j, const char* script, std::string_view text) {
+            j.file = py ? py->file : std::string();
+            if (py) j.pos = py->pos;
+            j.rule = "python";
+            auto& run = j.run.Mut();
+            run.push_back(interpreterArg());
+            for (const char* a : {"-I", "-S", "-B"}) run.push_back(dsl::Value::String(a));
+            run.push_back(tmp(script));
+            j.files.emplace_back(script, lines(text));
+        };
+        // The index, from the client's PIP_INDEX_URL (PYTHON-001 rule 5).
+        const std::string index = python::IndexOf(opts_.pip_index_url.value_or(os::Getenv("PIP_INDEX_URL").str()));
+        dsl::DeclaredJob wheels;
+        wheels.id = env.wheels;
+        wheels.kind = "python.wheels";
+        start(wheels, python::ProbeFile, python::ProbeScript());
+        wheels.run.Mut().push_back(tmp(python::ProbeOutput));
+        wheels.files.emplace_back(python::RequirementsFile, lines(env.requirements));
+        wheels.files.emplace_back(python::IndexFileName, std::vector<dsl::Value>{dsl::Value::String(index)});
+        wheels.fields["packages"] = dsl::Value::String(py ? py->packages : std::string());
+        wheels.outputs = {"wheels/"};
+        dsl::DeclaredJob venv;
+        venv.id = env.venv;
+        venv.kind = "python.venv";
+        start(venv, python::VenvFile, python::VenvScript());
+        dsl::Value out = dsl::Value::String("");
+        out.segments.push_back(dsl::Segment{dsl::Segment::Kind::placeholder, "out"});
+        out.segments.push_back(dsl::Segment{dsl::Segment::Kind::text, "/venv"});
+        venv.run.Mut().push_back(std::move(out));
+        venv.run.Mut().push_back(tmp(python::LayoutOutput));
+        venv.inputs.push_back(dsl::Value::Generated(env.wheels, "wheels/"));
+        venv.fields["prefix"] = dsl::Value::String(env.at);
+        venv.outputs = {"venv/"};
+        if (env.interpreter) {
+            for (auto* j : {&wheels, &venv}) {
+                j->inputs.push_back(*env.interpreter_dir);
+                j->fields[python::TaskInterpreterField] = *env.interpreter;
+            }
+        }
+        Instance& inst = instances_.at(name);
+        const std::string label = std::format("{}@{}", env.toolchain, cfg.name);
+        for (auto* j : {&wheels, &venv}) {
+            Declared d;
+            if (j == &venv) d.producers.insert(env.wheels);
+            if (env.interpreter) d.producers.insert(env.interpreter->producer);
+            d.req.name = std::format("{} {}", label, j->kind);
+            d.req.config = &cfg;
+            if (!logDir_.empty()) d.req.log_file = filepath::Join(logDir_, encode(cfg.name), encode(label), encode(j->kind) + ".log").str();
+            d.instance = name;
+            d.index = inst.info.jobs.size();
+            inst.info.jobs.push_back(*j);
+            d.job = std::make_shared<dsl::DeclaredJob>(std::move(*j));
+            declaredOf_[name].insert(d.job->id);
+            declared_.insert_or_assign(d.job->id, std::move(d));
+        }
+    }
+
     // Records the jobs a task instance's rules declare (ENGINE-004,
     // ENGINE-005).
     void declareJobs(const std::string& name, const dsl::TaskDef& def, const dsl::BoundParams& params, const dsl::Config& cfg,
@@ -3777,6 +4054,15 @@ private:
                 d.req.env_values = std::move(values);
             }
             d.req.staged = staged;
+            // The environment of the python toolchain, at its fixed path
+            // (PYTHON-001 rule 7).
+            if (auto env = job.fields.find(python::EnvField); env != job.fields.end() && !env->second.producer.empty()) {
+                std::lock_guard lock(mu_);
+                if (auto at = venvAt_.find(env->second.producer); at != venvAt_.end()) {
+                    d.req.staged[StagedKey(env->second.producer, "venv/")] = at->second;
+                    d.req.staged[StagedKey(env->second.producer, env->second.text)] = at->second + "/bin/python";
+                }
+            }
             stageDirectories(job, d.req.staged);  // DSL-002
             if (job.kind == "cxx.link" || golang::UsesCgo(job) || rust::UsesCc(job)) d.req.syslibs = syslibs;  // DSL-018, GO-001, RUST-001
             // The system libraries described by a pkg-config module: their
@@ -5446,6 +5732,19 @@ private:
                                [this](const std::string& a) { return declaredAnywhere(a); }});
         if (auto* e = std::get_if<dsl::Error>(&eval)) return e->String();
         auto& te = std::get<dsl::TaskEvaluation>(eval);
+        // Its python jobs and pytest's run the configuration's python
+        // toolchain, and its environment if it sets packages (PYTHON-001,
+        // PYTHON-002).
+        std::optional<std::pair<dsl::Value, dsl::Value>> pythonInterpreter;
+        if (const dsl::Toolchain* py = cfg.PythonToolchain(); py && !py->task.empty() && usesPython(te)) {
+            auto found = pythonFromTask(ctx, cfg, *py, self);
+            if (auto* e = std::get_if<std::string>(&found)) {
+                if (e->empty()) return std::nullopt;  // the build stopped, for another job's error
+                return std::format("{}: {}", name, *e);
+            }
+            pythonInterpreter = std::get<std::pair<dsl::Value, dsl::Value>>(found);
+        }
+        if (auto e = usePythonToolchain(name, def, cfg, te, pythonInterpreter)) return *e;
         // What tasks that require it see, made before the session's mutex is
         // taken: its own artifacts and those it passes up.
         std::map<std::string, dsl::ArtifactFields> visible;
@@ -5589,6 +5888,7 @@ private:
                 }
             }
         }
+        if (opts_.run_jobs) declarePythonEnv(name, cfg, te);  // PYTHON-001
         if (opts_.run_jobs) declareJobs(name, def, params, cfg, te, reads, tools, programs, stagedShared, seenSyslibs, seenModules, seenModuleHeaders,
                                         taskToolchain, seenEnv);
         {
