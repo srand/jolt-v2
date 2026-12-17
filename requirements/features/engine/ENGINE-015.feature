@@ -126,3 +126,10 @@ Feature: Email a report of each build when jolt build ends, configured in client
     Given the email block has no to
     When the CI agent runs "jolt build --email-bcc audit@example.com app"
     Then "audit@example.com" receives the report, whose To header is "undisclosed-recipients:;"
+
+  @ENGINE-015-S19
+  Scenario: Cc recipients get the report and are named in its Cc header
+    Given the email block also has cc = ["lead@example.com"]
+    When the CI agent runs "jolt build --email-cc qa@example.com app"
+    Then "team@example.com" and "qa@example.com" receive the report, and "lead@example.com" doesn't
+    And its To header is "team@example.com" and its Cc header "qa@example.com"
