@@ -60,6 +60,7 @@ nav:
   - The shared cache: shared-cache.md
   - Remote builds: remote-builds.md
   - Running workers: workers.md
+  - Setting up a cluster: cluster.md
   - Editor support: editor.md
   - Reference:
       - Builtin rules: reference/builtin-rules.md

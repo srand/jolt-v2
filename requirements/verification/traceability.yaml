@@ -1182,6 +1182,12 @@ requirements:
         ref: tests/dist/server_test.cpp#ServerSEC001.TheSchedulersCertificateIsReloadedWhenItsFilesChangeAndAFailedReloadKeepsTheLastGoodOne
       - kind: integration
         ref: tests/dist/server_test.cpp#ServerSEC001.S12_JoltTokenConfigWithSchedulerConfManagesTheSchedulersStore
+      # The machine of a token enrolled by jolt cluster join, and
+      # enrollment in both stores under one id (DIST-008 rules 7, 18).
+      - kind: security
+        ref: tests/sec/token_test.cpp#TokenTest.SEC001_DIST008_EnrollmentCreatesOneTokenInBothStoresUnderTheNextIdNeitherHasUsed
+      - kind: security
+        ref: tests/sec/token_test.cpp#TokenTest.SEC001_DIST008_RevokingAnEnrolledTokenRefusesItOnBothStores
   - id: SANDBOX-001
     implementation:
       - src/sandbox/sandbox.hpp
@@ -4884,3 +4890,53 @@ requirements:
         ref: tests/acceptance/zig_test.cpp#ZigTest.ZIG002_S01_TheTestsRunAndTheirReportIsPublished
       - kind: unit
         ref: tests/zig/primitives_test.cpp#ZIG002
+  # DIST-008: jolt cluster. src/dist/cluster.cpp sets up the cluster
+  # directory (CA, server certificate, configuration, token stores, join
+  # secrets), renews the server certificate and enrolls a machine with the
+  # CA pinned (EnrollWith); src/dist/cluster_serve.cpp runs the scheduler and
+  # the shared cache in one process with the Cluster service of
+  # contracts/scheduler.proto; src/sec/join.cpp is the join string;
+  # src/cli/cluster.cpp the commands.
+  - id: DIST-008
+    implementation:
+      - src/dist/cluster.hpp
+      - src/dist/cluster.cpp
+      - src/dist/cluster_serve.hpp
+      - src/dist/cluster_serve.cpp
+      - src/sec/join.hpp
+      - src/sec/join.cpp
+      - src/sec/token.hpp
+      - src/sec/token.cpp
+      - src/cli/cluster.hpp
+      - src/cli/cluster.cpp
+      - src/cli/main.cpp
+      - src/dist/scheduler.hpp
+      - src/dist/scheduler.cpp
+      - src/dist/server.hpp
+      - src/dist/server.cpp
+      - src/dist/serve.hpp
+      - src/dist/serve.cpp
+      - requirements/contracts/scheduler.proto
+    evidence:
+      - kind: acceptance
+        ref: tests/dist/cluster_setup_test.cpp#DIST008
+      - kind: acceptance
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.DIST008_S05_S06_S14_ADeveloperBuildsOnAWorkerOfAJoinedClusterUntilItsTokenIsRevoked
+      - kind: integration
+        ref: tests/sec/token_test.cpp#TokenTest.SEC001_DIST008
+      - kind: integration
+        ref: tests/dist/scheduler_test.cpp#SchedulerDIST008
+      - kind: unit
+        ref: tests/sec/join_test.cpp#JoinDIST008
+      - kind: security
+        ref: tests/dist/cluster_setup_test.cpp#DIST008.Security_NoOutputOrLogHoldsATokenJoinStringOrJoinSecret
+      - kind: security
+        ref: tests/dist/cluster_setup_test.cpp#DIST008.S09_AServerWhoseCADoesntMatchTheJoinStringIsRefused
+      - kind: security
+        ref: tests/dist/cluster_setup_test.cpp#DIST008.S18_S22_EnrollmentsAndRefusedEnrollmentsAreLoggedWithoutSecrets
+      - kind: security
+        ref: tests/sec/join_test.cpp#JoinDIST008.S08_AStringThatIsntAWellFormedJoinStringIsRefusedWithoutRepeatingIt
+      - kind: contract
+        ref: tests/dist/contract_test.cpp#ContractDIST008
+      - kind: contract
+        ref: tests/dist/cluster_setup_test.cpp#DIST008.Contract_TheClusterServiceRefusesMalformedEnrollmentsAndListsOnlyWithTheServeSecret

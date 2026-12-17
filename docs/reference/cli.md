@@ -613,11 +613,63 @@ Manages the token store that a server configuration file names, on the
 server's host: `--config`, or `/etc/jolt/scheduler.conf` if it exists, and
 `/etc/jolt/cache.conf` otherwise. `create` prints the new token once, on
 stdout; `import` reads an existing token from stdin, so that one token can
-be valid on both servers; `list` shows each token's id, role, creation time
+be valid on both servers; `list` shows each token's id, role, machine (that of `jolt cluster join`), creation time
 and last use, never the token; `revoke` takes effect on the server's next
 request, without a restart. Developer tokens may read the shared cache; ci
 and worker tokens may also write to it. On the scheduler, developer and ci
 tokens may submit builds and only worker tokens may register workers.
+
+## jolt cluster
+
+```text
+jolt cluster init [--dir <dir>] [--advertise-addr <addr>] [--scheduler-port <port>] [--cache-port <port>]
+jolt cluster serve [--dir <dir>]
+jolt cluster join [--name <machine>] [--config <worker.conf>] [--force] < join-string
+jolt cluster join-string developer|ci|worker [--rotate] [--dir <dir>]
+jolt cluster tokens [--dir <dir>]
+jolt cluster revoke <id> [--dir <dir>]
+jolt cluster ls [--dir <dir>]
+```
+
+Sets up a build cluster (see [Setting up a cluster](../cluster.md)). `init`
+creates a cluster in `--dir` (default `/var/lib/jolt/cluster`): a CA, a
+server certificate for the advertise address and the host name, the
+servers' configuration, token stores and a join secret per role; prints a
+join string per role, each on the line after its role's name; and then
+serves as `serve` does. Without `--advertise-addr` it advertises the
+machine's one address that isn't loopback or link-local, and exits with 2
+naming them when there are none or several. On a directory that already
+holds a cluster it exits with 1, saying to use `serve`, unless
+`--advertise-addr` is a new address: then it reissues the server
+certificate for it and keeps the rest. `serve` runs the scheduler (port
+9091) and the shared cache (port 9090) of the cluster in `--dir` in one
+process, with log lines prefixed `scheduler:`, `cache:` or `cluster:`, and
+a `ready at` line once both listen; it renews the server certificate when
+fewer than 30 days of it remain. The first SIGTERM or SIGINT stops both
+gracefully, the second at once (exit code 1). `init` and `serve` are Linux
+only (exit code 2 elsewhere).
+
+`join` reads a join string from standard input (never an argument: one
+given as an argument is a usage error, exit code 2, and isn't repeated),
+checks that the scheduler's certificate chain ends at the CA the join string
+pins and is for its host, enrolls the machine, and writes its token file,
+`ca.pem` and `client.conf` (developer and ci), or `worker.conf` with `ca.pem`
+and `token` beside it (worker; `--config`, default `/etc/jolt/worker.conf`)
+and then runs the worker. It refuses, before connecting, to replace a token
+file, a `client.conf` naming a cache or a scheduler, or a `worker.conf`,
+unless `--force` is given.
+
+`join-string` prints a role's join string; `--rotate` replaces its secret
+first, so that the old string stops working (tokens already enrolled stay
+valid). `tokens` lists the enrolled tokens with their id, role, machine,
+creation and last use; `revoke` revokes one on both servers. `ls` asks the
+running cluster for its servers, workers and clients.
+
+A join string is `jolt_join_` and unpadded base64url of: a format version
+byte (1), a role byte (0 developer, 1 ci, 2 worker), the scheduler's and the
+shared cache's urls, each after its length as an unsigned LEB128 varint,
+the SHA-256 of the CA certificate's DER (32 bytes), and the join secret (32
+bytes).
 
 ## jolt login
 
