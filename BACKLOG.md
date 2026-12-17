@@ -50,3 +50,17 @@ nix-shell: 0.49 s.
   toolchain and target that builds compiler_rt and libc once.
 - **Python:** a `${toolchain.python}` placeholder for other rules'
   commands; a depfile of the modules each pytest file imports.
+- **Self-contained executables: collect host libraries too.** CXX-003
+  rule 4 places only the shared libraries of deps.shared beside an
+  executable (rpath $ORIGIN); the toolchain's run-time libraries
+  (libstdc++.so.6, libgcc_s.so.1) and linked system libraries (libz.so.1)
+  stay on the machine, and a job that runs the program reads them there
+  (SANDBOX-001 rule 19, 2026-12-15). Some cases want everything in the
+  artifact, for example to deploy or package a program for machines
+  without the same libraries: an option (per task or configuration) that
+  copies every library the executable resolves to, the host's included,
+  and possibly the dynamic loader (run through it, or patch PT_INTERP).
+  Open: the artifact's fingerprint must then cover those files' content;
+  glibc itself (libc.so.6, ld-linux) and libraries tied to the kernel or
+  drivers usually can't move between machines; licensing of what is
+  shipped. Requested by the user, 2026-12-15.
