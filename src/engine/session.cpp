@@ -2065,7 +2065,26 @@ private:
     }
     // The work of the declared job id that the stop stops, as halted says.
     bool stoppingFor(const std::string& id) { return stopping_ && halted(id); }
-    gopp::ptr<gopp::context::Context> stopCtxFor(const std::string& id) { return stopping_ && !halted(id) ? spareCtx_.first : stopCtx_.first; }
+    // What stops the shared cache's lookups and downloads of the declared
+    // job id: chosen when they start, so a job a failure may spare, one
+    // with keep_going or after_failure, gets the context only an interrupt
+    // cancels unless the build has already stopped for it; otherwise a
+    // download it starts before a failure that spares it, such as its
+    // session parts' after it succeeded, would be cancelled by that failure
+    // (ENGINE-018 rules 2, 3 and 11). A later failure that doesn't spare it
+    // lets its transfer finish, as a stop lets Jolt's own transfers finish
+    // (ENGINE-003 rule 14); what follows checks stoppingFor.
+    gopp::ptr<gopp::context::Context> stopCtxFor(const std::string& id) {
+        if (halted(id)) return stopCtx_.first;
+        return mayBeSpared(id) || stopping_ ? spareCtx_.first : stopCtx_.first;
+    }
+    // Whether a failure may spare the declared job id: it has keep_going or
+    // after_failure and a task instance.
+    bool mayBeSpared(const std::string& id) {
+        std::lock_guard lock(mu_);
+        auto it = declared_.find(id);
+        return it != declared_.end() && !it->second.instance.empty() && (it->second.job->keep_going || it->second.job->after_failure);
+    }
 
     // A job of a declared job, with the task instance it belongs to and its
     // keep_going and after_failure (ENGINE-018). Called with mu_ held.
