@@ -1,0 +1,44 @@
+{
+  "id": "IDE-003",
+  "title": "Build a task or a typed build request from VS Code's Run Build Task",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "Developers editing sources in a Jolt workspace build a task, with parameters and a configuration if they want, with Ctrl+Shift+B, without writing a tasks.json or leaving the editor, and see the compiler's errors in the Problems panel.",
+  "preconditions": [
+    "VS Code has the extension of IDE-001 and a folder inside a Jolt workspace open."
+  ],
+  "rules": [
+    "The extension provides VS Code tasks of type jolt in the build group, so that Run Build Task (Ctrl+Shift+B), when no default build task is configured, offers them. For each workspace folder it offers: one task per name that jolt list prints when run in the folder (ENGINE-011), the list asked anew each time VS Code asks for tasks, with no list kept from an earlier time; one task named Build request…; and the build requests entered through Build request… in that folder (rule 3), at most 10, the most recently built first, except those equal to a task name already offered.",
+    "A task named by a task name or a build request runs jolt build <request> in a VS Code terminal, with the workspace folder as the working directory and the request as one argument, exactly as written, with no shell in between, so that its quotes reach jolt as DSL-004 rule 8 reads them. The jolt is the one IDE-001 rule 2 names: the jolt.path setting, or jolt on PATH.",
+    "Build request… opens an input. Its first item is the text typed so far, which builds that request; below it, the candidates that jolt __complete build <typed text> prints in the folder (CLI-001), each with its description, in the order printed. The candidates are asked for again each time the text changes. Choosing a candidate replaces the typed text with it and keeps the input open; choosing the first item with non-empty text closes the input, builds the request as rule 2 does, and records it for rule 1. Closing the input builds nothing.",
+    "The extension reads jolt __complete build <word> as CLI-001 defines and tests it: one candidate per line, optionally followed by a tab and its description, and a last line of ':' and the directive's number. It takes no candidate from that last line.",
+    "A tasks.json entry {\"type\": \"jolt\", \"request\": \"<request>\"} runs that request as rule 2 does, so that VS Code's Configure Default Build Task, given one of the tasks of rule 1, makes Ctrl+Shift+B build it without the picker.",
+    "Each build's output is matched for the compiler diagnostics of gcc and clang, <file>:<line>:<column>: error|warning: <message>, and each match is shown in the Problems panel at that file, line and column, the file taken relative to the workspace folder when it isn't absolute. Problems of a build are replaced when the same task is built again.",
+    "When jolt list fails in a folder, because the folder isn't inside a workspace or because of an error in a recipe or jolt.workspace, the folder gets no task-name tasks, and the extension shows no message; Build request… and the recorded requests are still offered. When jolt can't run at all, the extension offers no tasks, beyond the one error of IDE-001 rule 10.",
+    "The extension writes nothing into the workspace: the recorded requests are kept in VS Code's own storage for the workspace."
+  ],
+  "invariants": [],
+  "scenarios": [
+    "IDE-003-S01",
+    "IDE-003-S02",
+    "IDE-003-S03",
+    "IDE-003-S04",
+    "IDE-003-S05",
+    "IDE-003-S06",
+    "IDE-003-S07",
+    "IDE-003-S08"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0011",
+    "ADR-0012"
+  ],
+  "verification": {
+    "required": [
+      "unit",
+      "acceptance"
+    ]
+  },
+  "open_questions": []
+}

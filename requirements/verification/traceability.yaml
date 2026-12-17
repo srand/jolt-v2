@@ -2567,6 +2567,33 @@ requirements:
     evidence:
       - kind: unit
         ref: tests/lsp/server_test.cpp#IDE001
+  # IDE-003: Run Build Task's tasks and Build request… in the extension
+  # (editors/vscode/tasks.js); node tests, the acceptance ones against a
+  # real jolt ($JOLT_TEST_JOLT) with VS Code's API stood in for.
+  - id: IDE-003
+    implementation:
+      - editors/vscode/tasks.js
+      - editors/vscode/extension.js
+      - editors/vscode/package.json
+    evidence:
+      - kind: unit
+        ref: editors/vscode/test/tasks.test.js#IDE003
+      - kind: acceptance
+        ref: "editors/vscode/test/acceptance.test.js#IDE003_S01 Run Build Task offers the workspace's tasks"
+      - kind: acceptance
+        ref: "editors/vscode/test/acceptance.test.js#IDE003_S02 a new task is offered without reloading"
+      - kind: acceptance
+        ref: "editors/vscode/test/acceptance.test.js#IDE003_S03 picking a task builds it in the workspace folder"
+      - kind: acceptance
+        ref: "editors/vscode/test/acceptance.test.js#IDE003_S04 Build request completes parameters and configurations"
+      - kind: acceptance
+        ref: "editors/vscode/test/acceptance.test.js#IDE003_S05 a typed request is built and offered again"
+      - kind: acceptance
+        ref: "editors/vscode/test/acceptance.test.js#IDE003_S06 a request from tasks.json is built"
+      - kind: acceptance
+        ref: "editors/vscode/test/acceptance.test.js#IDE003_S07 a compiler error appears in the Problems panel"
+      - kind: acceptance
+        ref: "editors/vscode/test/acceptance.test.js#IDE003_S08 a recipe error offers no task names and no message"
   # DIST-001: the client's side of --remote (src/dist/client.*,
   # src/engine/session.cpp, jolt build --remote and --priority): the build
   # opened under the shared cache's build id with a toolchain request per

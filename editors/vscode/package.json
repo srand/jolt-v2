@@ -1,8 +1,8 @@
 {
   "name": "jolt",
   "displayName": "Jolt",
-  "description": "Jolt recipes: highlighting, diagnostics, completion, hover, go to definition and formatting with jolt lsp (IDE-001).",
-  "version": "0.1.0",
+  "description": "Jolt recipes: highlighting, diagnostics, completion, hover, go to definition and formatting with jolt lsp (IDE-001); build tasks and requests with Run Build Task (IDE-003).",
+  "version": "0.2.0",
   "publisher": "jolt",
   "license": "UNLICENSED",
   "engines": {
@@ -13,7 +13,12 @@
     "Formatters"
   ],
   "main": "./extension.js",
-  "activationEvents": [],
+  "activationEvents": [
+    "workspaceContains:jolt.workspace"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
   "contributes": {
     "languages": [
       {
@@ -57,7 +62,41 @@
           "description": "The jolt program to run. When empty, the jolt on PATH."
         }
       }
-    }
+    },
+    "taskDefinitions": [
+      {
+        "type": "jolt",
+        "properties": {
+          "request": {
+            "type": "string",
+            "description": "The build request jolt build builds: <task>[:<param>=<value>,...][@<config>]."
+          },
+          "prompt": {
+            "type": "boolean",
+            "description": "Ask for the build request (Build request…)."
+          }
+        }
+      }
+    ],
+    "problemMatchers": [
+      {
+        "name": "jolt",
+        "owner": "jolt",
+        "source": "jolt",
+        "fileLocation": [
+          "autoDetect",
+          "${workspaceFolder}"
+        ],
+        "pattern": {
+          "regexp": "^(.+?):(\\d+):(\\d+):\\s+(?:fatal\\s+)?(error|warning):\\s+(.*)$",
+          "file": 1,
+          "line": 2,
+          "column": 3,
+          "severity": 4,
+          "message": 5
+        }
+      }
+    ]
   },
   "dependencies": {
     "vscode-languageclient": "^9.0.1"

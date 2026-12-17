@@ -209,7 +209,9 @@ prints the sudo command that installs it, and starts no worker.
 
 The VS Code extension is in `editors/vscode` (IDE-001, ADR-0012); it runs the
 installed `jolt lsp`. Package it with `npm install && npx @vscode/vsce package`
-in that directory.
+in that directory. Its build tasks (IDE-003) have node tests there: `npm
+test` (unit), and `JOLT_TEST_JOLT=<jolt> nix-shell ../../shell.nix --run
+'node --test test/acceptance.test.js'` (the scenarios against that jolt).
 
 Sources are in `src/<area>/`, tests in `tests/<area>/`. Tests for a scenario
 are named after its ID, for example `TEST(DSL001, S02_SyntaxErrorNamesFileLineColumn)`.
