@@ -1466,6 +1466,10 @@ struct State {
     // The layers and history entries of its base, below those the stage
     // adds, which squash merges (DOCKER-005).
     std::size_t base_layers = 0, base_history = 0;
+    // Its paths as the first tree_layers layers leave them, without
+    // content, for COPY and ADD destinations (DOCKER-001).
+    std::map<std::string, Entry> tree;
+    std::size_t tree_layers = 0;
 };
 
 // An error's text as std::error_code's message gives it for a system
@@ -1876,11 +1880,86 @@ std::optional<std::string> materialize(State& s, const std::string& dir, bool re
     return std::nullopt;
 }
 
-void addParents(std::map<std::string, Entry>& entries, const std::string& path) {
+// The paths of a stage as its layers leave them, relative to its root: each
+// one's type, mode, owner and a link's target (no content).
+using Tree = std::map<std::string, Entry>;
+
+// A path of the tree with the symbolic links on its way followed within the
+// root, an absolute target counted from the root, as Docker resolves a COPY
+// or ADD destination; with last, the last component's link too. A cycle,
+// or more than MaxLinkHops links, leaves the rest as it is.
+std::string resolveIn(const Tree& t, const std::string& path, bool last) {
+    auto parts = components(path);
+    std::vector<std::string> todo(parts.rbegin(), parts.rend());  // next at the back
+    std::vector<std::string> done;
+    int hops = 0;
+    while (!todo.empty()) {
+        done.push_back(todo.back());
+        todo.pop_back();
+        if (todo.empty() && !last) break;
+        auto it = t.find(join(done, done.size()));
+        if (it == t.end() || it->second.type != 'l' || ++hops > MaxLinkHops) continue;
+        done.pop_back();
+        const std::string& link = it->second.link;
+        auto target = components(link.starts_with("/") ? link : join(done, done.size()) + "/" + link);
+        done.clear();
+        todo.insert(todo.end(), target.rbegin(), target.rend());
+    }
+    return join(done, done.size());
+}
+
+// The tree with a layer applied: its entries, through the links of the
+// tree, and its whiteouts.
+void applyToTree(Tree& t, const Layer& layer) {
+    namespace tar = gopp::tar;
+    auto erase = [&](const std::string& p, bool self) {
+        if (self) t.erase(p);
+        const std::string below = p.empty() ? std::string() : p + "/";
+        for (auto it = t.lower_bound(below); it != t.end() && it->first.starts_with(below);) it = t.erase(it);
+    };
+    (void)readTar(layer.file, [&](const tar::Header& h, gopp::io::Reader&) -> std::optional<std::string> {
+        auto parts = components(h.Name.str());
+        if (parts.empty()) return std::nullopt;
+        const std::string base = parts.back();
+        const std::string parent = resolveIn(t, join(parts, parts.size() - 1), true);
+        const std::string path = parent.empty() ? base : parent + "/" + base;
+        if (base == ".wh..wh..opq") {
+            erase(parent, false);
+            return std::nullopt;
+        }
+        if (base.starts_with(".wh.")) {
+            erase(parent.empty() ? base.substr(4) : parent + "/" + base.substr(4), true);
+            return std::nullopt;
+        }
+        Entry e;
+        e.mode = static_cast<int>(h.Mode & 07777);
+        e.uid = static_cast<int>(h.Uid);
+        e.gid = static_cast<int>(h.Gid);
+        if (h.Typeflag == tar::TypeDir) {
+            e.type = 'd';
+            if (auto it = t.find(path); it != t.end() && it->second.type != 'd') erase(path, true);
+        } else {
+            e.type = h.Typeflag == tar::TypeSymlink ? 'l' : 'f';
+            if (e.type == 'l') e.link = h.Linkname.str();
+            erase(path, true);
+        }
+        t[path] = e;
+        return std::nullopt;
+    });
+}
+
+// The directories above path, for a layer's entries: a directory the stage
+// already has keeps its mode and owner.
+void addParents(std::map<std::string, Entry>& entries, const std::string& path, const Tree* tree = nullptr) {
     auto parts = components(path);
     for (std::size_t k = 1; k < parts.size(); ++k) {
         std::string p = join(parts, k);
-        if (!entries.contains(p)) entries[p] = Entry{'d', 0755, 0, 0, {}, {}};
+        if (entries.contains(p)) continue;
+        Entry d{'d', 0755, 0, 0, {}, {}};
+        if (tree) {
+            if (auto it = tree->find(p); it != tree->end() && it->second.type == 'd') d = it->second;
+        }
+        entries[p] = d;
     }
 }
 
@@ -1920,6 +1999,9 @@ std::optional<Entry> entryOf(const std::string& file, const Copy& c) {
 struct CopyFrom {
     const Vars* vars = nullptr;
     const BuildInput* in = nullptr;
+    // The stage's paths, for a destination that exists: none with --link,
+    // which doesn't read the stage (DOCKER-005).
+    const Tree* tree = nullptr;
 };
 
 // The last segment of a URL's path, without its query or fragment.
@@ -1941,6 +2023,19 @@ std::variant<std::map<std::string, Entry>, std::string> copyEntries(const std::s
     std::map<std::string, Entry> entries;
     bool destDir = c.dest.ends_with("/") || c.sources.size() > 1 || std::any_of(c.sources.begin(), c.sources.end(), hasWildcard) || c.dest == ".";
     std::string dest = imagePath(c.dest, workdir);
+    // A destination the stage has as a directory, or a link to one, takes
+    // the sources into it with or without a trailing slash, as in Docker;
+    // the links on the way to it are followed, never replaced.
+    if (more.tree) {
+        const std::string resolved = resolveIn(*more.tree, dest, true);
+        if (auto it = more.tree->find(resolved); it != more.tree->end() && it->second.type == 'd') {
+            destDir = true;
+            dest = resolved;
+        } else {
+            dest = resolveIn(*more.tree, dest, false);
+        }
+    }
+    if (dest.empty()) destDir = true;  // the root
     int tarCount = 0;
     auto owned = [&](Entry e) {
         if (c.owner) {
@@ -1950,7 +2045,7 @@ std::variant<std::map<std::string, Entry>, std::string> copyEntries(const std::s
         return e;
     };
     auto put = [&](const std::string& to, const Entry& e) {
-        addParents(entries, to);
+        addParents(entries, to, more.tree);
         entries[to] = e;
     };
     for (std::size_t si = 0; si < c.sources.size(); ++si) {
@@ -2053,9 +2148,13 @@ std::variant<std::map<std::string, Entry>, std::string> copyEntries(const std::s
             put(to, *e);
         }
     }
-    // The directories the instruction creates take its owner and mode.
+    // The directories the instruction creates take its owner and mode; those
+    // the stage has keep theirs.
     for (auto& [p, e] : entries) {
         if (e.type != 'd') continue;
+        if (more.tree) {
+            if (auto it = more.tree->find(p); it != more.tree->end() && it->second.type == 'd') continue;
+        }
         if (c.owner) {
             e.uid = c.owner->first;
             e.gid = c.owner->second;
@@ -2522,8 +2621,15 @@ std::optional<DockerfileError> runStages(const BuildJob& job, const Plan& plan, 
                     srcDir = other.rootfs;
                     files = listing(srcDir);
                 }
+                // The stage's paths so far, for the destination (--link
+                // reads nothing of the stage).
+                const Tree* tree = nullptr;
+                if (!cp.link) {
+                    for (; s.tree_layers < s.layers.size(); ++s.tree_layers) applyToTree(s.tree, s.layers[s.tree_layers]);
+                    tree = &s.tree;
+                }
                 auto entries = copyEntries(kw, cp, srcDir, files, workdir, filepath::Join(in.tmp, std::format("layer-{}", layerCount)).str(),
-                                           CopyFrom{&s.vars, &in});
+                                           CopyFrom{&s.vars, &in, tree});
                 if (auto* e = std::get_if<std::string>(&entries)) return DockerfileError{ins.line, *e};
                 auto layer = writeLayer(std::get<std::map<std::string, Entry>>(entries), filepath::Join(in.tmp, std::format("layer-{}.tar", layerCount++)).str());
                 if (auto* e = std::get_if<std::string>(&layer)) return DockerfileError{ins.line, *e};

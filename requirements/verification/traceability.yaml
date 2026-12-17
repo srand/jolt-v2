@@ -3691,6 +3691,14 @@ requirements:
       # dependencies that publish the same image name are an error.
       - kind: acceptance
         ref: tests/acceptance/oci_test.cpp#OciSameTaskTest.DOCKER001_S19_ATaskThatPullsAndBuildsPublishesTheBuiltImage
+      # Rule 2 with DOCKER-005 rule 1 (Docker's meaning): COPY, ADD and
+      # COPY --from to a destination without a trailing / that the stage has
+      # as a directory, or a link to one, copy into it; links on the way are
+      # followed, existing directories keep their mode and owner.
+      - kind: acceptance
+        ref: tests/acceptance/oci_test.cpp#OciBuildTest.DOCKER001_CopyAndAddIntoAnExistingDirectoryWithoutATrailingSlash
+      - kind: acceptance
+        ref: tests/acceptance/oci_test.cpp#LayerLinkTest.DOCKER001_CopyIntoAnExistingDirectoryOfTheBaseOrThroughALinkKeepsWhatIsThere
   - id: DOCKER-002
     implementation:
       - src/oci/oci.hpp

@@ -78,7 +78,7 @@ Supported instructions:
 | Instruction | What it does |
 | --- | --- |
 | `FROM` | `scratch`, an earlier stage (`AS <name>`), an image a task in `requires` provides (the `name` of a `rule.oci.pull` image or a tag of a `rule.oci.build` image), or the `name` of an image a `rule.oci.pull` on an earlier use line of the same task pulls. Nothing is pulled. |
-| `COPY`, `ADD` | Files and directories of the context (`oci.context`, by default the recipe's directory), or of an earlier stage with `COPY --from=<stage>`; `--chown=<uid>:<gid>` as numbers and `--chmod=<octal>`. `ADD` also unpacks a local tar archive (plain or gzip); it fetches nothing. |
+| `COPY`, `ADD` | Files and directories of the context (`oci.context`, by default the recipe's directory), or of an earlier stage with `COPY --from=<stage>`; `--chown=<uid>:<gid>` as numbers and `--chmod=<octal>`. `ADD` also unpacks a local tar archive (plain or gzip); it fetches nothing. A destination that the stage already has as a directory, or as a link to one, receives the sources with or without a trailing `/`, as in Docker. |
 | `ENV`, `ARG`, `LABEL`, `WORKDIR`, `USER`, `ENTRYPOINT`, `CMD`, `EXPOSE`, `VOLUME`, `STOPSIGNAL` | Set the image's configuration. `ARG`s take `oci.buildargs`. |
 
 `RUN` isn't supported yet: a Dockerfile with `RUN` in a stage that is

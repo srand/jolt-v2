@@ -1417,6 +1417,7 @@ struct TarEntry {
     std::string name;
     char type;
     std::string text;
+    int mode = 0;  // 0: 0755 for a directory, else 0644
 };
 
 std::string tarLayer(const std::vector<TarEntry>& entries) {
@@ -1428,7 +1429,7 @@ std::string tarLayer(const std::vector<TarEntry>& entries) {
         tar::Header h;
         h.Name = gopp::string(e.name);
         h.Typeflag = static_cast<decltype(h.Typeflag)>(e.type);
-        h.Mode = e.type == '5' ? 0755 : 0644;
+        h.Mode = e.mode ? e.mode : e.type == '5' ? 0755 : 0644;
         if (e.type == '2' || e.type == '1') h.Linkname = gopp::string(e.text);
         if (e.type == '0') h.Size = static_cast<gopp::int64>(e.text.size());
         EXPECT_FALSE(tw->WriteHeader(h));
@@ -1784,6 +1785,89 @@ TEST_F(LayerLinkTest, CACHE004_S12_COPYFromCopiesALinkWithTheLayersTarget) {
         if (e.name == "sh") link = e.type == gopp::tar::TypeSymlink && e.link == "/bin/busybox";
     }
     EXPECT_TRUE(link);
+}
+
+// ---- COPY and ADD to a destination without a trailing slash that is an
+// existing directory of the stage copy into it, as Docker does (DOCKER-001
+// rule 2, DOCKER-005 rule 1: the Dockerfile's meaning as Docker's reference
+// gives it); a destination that isn't a directory is the file's new path.
+
+namespace {
+
+// The entries of a layer by name, without a directory's trailing slash.
+std::map<std::string, LayerEntry> entriesByName(const std::string& blob) {
+    std::map<std::string, LayerEntry> out;
+    for (auto& e : layerEntries(blob)) {
+        std::string name = e.name;
+        while (name.ends_with("/")) name.pop_back();
+        out[name] = e;
+    }
+    return out;
+}
+
+std::string names(const std::map<std::string, LayerEntry>& entries) {
+    std::string s;
+    for (const auto& [n, e] : entries) s += n + " ";
+    return s;
+}
+
+}  // namespace
+
+TEST_F(OciBuildTest, DOCKER001_CopyAndAddIntoAnExistingDirectoryWithoutATrailingSlash) {
+    write("app/other.txt", "other\n");
+    write("app/more.txt", "more\n");
+    write("app/sub/inner.txt", "inner\n");
+    buildApp("FROM scratch\nCOPY hello.sh /opt/\nCOPY other.txt /opt\nADD more.txt /opt\nCOPY sub /opt\nCOPY other.txt /new\n"
+             "WORKDIR /opt\nCOPY more.txt .\nCOPY hello.sh /opt/sub2/\nCOPY other.txt sub2\n");
+    auto r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    Built b = readImage(archive());
+    ASSERT_EQ(b.layers.size(), 8u);
+    auto copied = entriesByName(b.blob(b.layers[1]));
+    ASSERT_TRUE(copied.contains("opt/other.txt")) << names(copied);
+    EXPECT_FALSE(copied.contains("opt") && copied["opt"].type != gopp::tar::TypeDir) << names(copied);
+    EXPECT_EQ(copied["opt/other.txt"].content, "other\n");
+    auto added = entriesByName(b.blob(b.layers[2]));
+    EXPECT_TRUE(added.contains("opt/more.txt")) << names(added);
+    // A directory source: its files, into the directory.
+    auto dir = entriesByName(b.blob(b.layers[3]));
+    EXPECT_TRUE(dir.contains("opt/inner.txt")) << names(dir);
+    // A destination that doesn't exist is the file's path.
+    auto file = entriesByName(b.blob(b.layers[4]));
+    ASSERT_TRUE(file.contains("new")) << names(file);
+    EXPECT_EQ(file["new"].type, gopp::tar::TypeReg);
+    EXPECT_EQ(file["new"].content, "other\n");
+    // Relative to the working directory too.
+    auto rel = entriesByName(b.blob(b.layers[7]));
+    EXPECT_TRUE(rel.contains("opt/sub2/other.txt")) << names(rel);
+}
+
+TEST_F(LayerLinkTest, DOCKER001_CopyIntoAnExistingDirectoryOfTheBaseOrThroughALinkKeepsWhatIsThere) {
+    baseImage({{{"usr/", '5', ""}, {"usr/bin/", '5', ""}, {"bin", '2', "usr/bin"}, {"tmp/", '5', "", 01777}, {"etc/", '5', ""}, {"etc/conf", '0', "c\n"}}});
+    write("app/other.txt", "other\n");
+    buildApp("FROM scratch AS b\nCOPY other.txt /tool\nFROM busybox:1.36\nCOPY --from=b /tool /usr/bin\nCOPY hello.sh /bin\nCOPY hello.sh /tmp\n"
+             "COPY other.txt /etc/conf\n");
+    auto r = run({"app.image"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    Built b = readImage(archive());
+    ASSERT_EQ(b.layers.size(), 5u);
+    // COPY --from: a file into the base's directory.
+    auto from = entriesByName(b.blob(b.layers[1]));
+    EXPECT_TRUE(from.contains("usr/bin/tool")) << names(from);
+    EXPECT_FALSE(from.contains("usr/bin") && from["usr/bin"].type != gopp::tar::TypeDir) << names(from);
+    // A link to a directory: through it, and the link stays.
+    auto link = entriesByName(b.blob(b.layers[2]));
+    EXPECT_TRUE(link.contains("usr/bin/hello.sh")) << names(link);
+    EXPECT_FALSE(link.contains("bin")) << names(link);
+    // The directory keeps its mode.
+    auto tmp = entriesByName(b.blob(b.layers[3]));
+    ASSERT_TRUE(tmp.contains("tmp/hello.sh")) << names(tmp);
+    ASSERT_TRUE(tmp.contains("tmp")) << names(tmp);
+    EXPECT_EQ(tmp["tmp"].mode & 07777, 01777);
+    // An existing file is replaced.
+    auto conf = entriesByName(b.blob(b.layers[4]));
+    ASSERT_TRUE(conf.contains("etc/conf")) << names(conf);
+    EXPECT_EQ(conf["etc/conf"].content, "other\n");
 }
 
 // ---- A symbolic link in the build context is listed and copied as a link,
