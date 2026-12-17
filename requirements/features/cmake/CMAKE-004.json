@@ -1,0 +1,56 @@
+{
+  "id": "CMAKE-004",
+  "title": "Expand CMake configure_file templates with rule.cmake.template, without running cmake",
+  "type": "functional",
+  "priority": "medium",
+  "status": "draft",
+  "intent": "Recipe authors who build a project's sources with rule.cxx.* instead of its CMakeLists.txt still generate its config.h, version.h and similar files from the project's own config.h.in templates, with the same output CMake's configure_file writes, as cached jobs that need no cmake and work in every configuration.",
+  "preconditions": [
+    "A task uses rule.cmake.template (DSL-008)."
+  ],
+  "rules": [
+    "rule.cmake.template is a builtin rule shipped with Jolt, in the family cmake (DSL-008). It expands templates written for CMake's configure_file(... @ONLY) without running cmake, with one job of the primitive job kind cmake.template for each template. A task uses it with or without rule.cmake (CMAKE-001), before or after it, and in any configuration, one whose toolchain is msvc included.",
+    "It declares these params by their short names, in the family cmake, so that a task sets each one in task scope as cmake.<name> or in its use block: templates (list<path>, default []), the template files, each a workspace file, a file of a direct dependency's artifact (DSL-009) or a file a job of the same task produces, read as the result of an earlier use line (DSL-008 rule 36), whose job the cmake.template job waits for; values (map<string, string>, default {}), the value of each name the templates use; and template_dir (string, default \"\"), the directory below the job's output in which the expanded files are placed, a relative path with / as separator without empty, . or .. parts. Each of these is an evaluation error naming the task, the param and the location of the assignment that gives it: a task that uses the rule with empty templates; a template_dir that isn't such a path; a key of values that is empty or holds a character other than A-Z, a-z, 0-9, _, /, ., + and -.",
+    "Each template's expanded file is named after the template's file name without its last suffix .in, or, if it doesn't end in .in, without its last suffix .cmake: config.h.in gives config.h, config.h.cmake gives config.h, and FooConfig.cmake.in gives FooConfig.cmake. It is placed at <template_dir>/<name> in the job's output. A template whose file name ends in neither, or is exactly .in or .cmake, is an evaluation error naming the task, the template and the location of templates, and saying that a template's name must end in .in or .cmake. Two templates that give the same output path are an evaluation error naming the task, the path and both templates.",
+    "An @-reference is an @ followed by one or more of the characters A-Z, a-z, 0-9, _, /, ., + and -, followed by an @, such as @CALC_VERSION@; references are found from the start of each line to its end without overlapping, as CMake finds them. Each reference is replaced by the value of its name in values, inserted as it is and not searched for references again. An @ that doesn't start a reference, such as the one of user@example.com, and @@ are kept. ${NAME}, $ENV{NAME} and $CACHE{NAME} are kept as they are, as configure_file(... @ONLY) keeps them, so that shell scripts and CMake scripts can be templates.",
+    "A reference whose name has no entry in values fails the cmake.template job, without writing its output, with an error naming the job, the template and, for each such reference, its line (counted from 1) and its name, for example \"config.h.in:12: no value for CALC_VERSION\". This differs on purpose from CMake, which replaces an unset name with nothing. A name that has an entry whose value is \"\" is replaced by nothing.",
+    "A line that holds # followed by optional spaces and tabs, then cmakedefine, then one or more spaces or tabs and a name of the characters A-Z, a-z, 0-9 and _ is a #cmakedefine line, and the first such occurrence on the line gives its name. When the name's value is true (rule 8), the line is kept with each occurrence of that #<spaces>cmakedefine, with the same spaces and tabs, written #<spaces>define, and its @-references are replaced (rule 4): #cmakedefine CALC_NAME \"@CALC_NAME@\" gives #define CALC_NAME \"calc\". When the value is false, or the name has no entry in values, the whole line is replaced by /* #undef <name> */, with no error, as CMake writes it: #cmakedefine HAVE_WINDOWS_H gives /* #undef HAVE_WINDOWS_H */.",
+    "A line that holds # followed by optional spaces and tabs, then cmakedefine01, then one or more spaces or tabs and a name is a #cmakedefine01 line: it is kept with #<spaces>cmakedefine01 written #<spaces>define, its @-references are replaced (rule 4), and \" 1\" is added at the end of the line when the name's value is true, \" 0\" when it is false or the name has no entry in values: #cmakedefine01 HAVE_THREADS gives #define HAVE_THREADS 1 or #define HAVE_THREADS 0.",
+    "A value is false, for #cmakedefine and #cmakedefine01, exactly when CMake's configure_file treats it as off: it is empty; or, in any mix of upper and lower case, it is 0, N, NO, OFF, FALSE or IGNORE; or it is NOTFOUND or ends in -NOTFOUND, in upper case. Every other value is true, for example 1, ON, Yes, 2, 0.0 and abc. This is CMake's test for #cmakedefine, not if()'s, which would also treat 0.0 as false and some other words as variable names.",
+    "The expanded file is byte for byte the file that CMake writes for the same template: given a template whose @-references all have values, and whose names CMake itself doesn't define in cmake -P, the expanded file is identical to the one that cmake -P writes running a script that sets each entry of values with set(<name> \"<value>\") and then calls configure_file(<template> <output> @ONLY), line endings, the template's last line without a newline and the executable flag included. Bytes are copied as they are, whatever the template's encoding.",
+    "The rule provides (DSL-008) files, every expanded file in the order of templates; headers, those whose name ends in a header extension of CXX-012 rule 1 (.h, .hh, .hpp, .hxx, .h++, .inl, .ipp or .tpp); sources, those whose name ends in an extension of a source that rule.cxx.library compiles (CXX-002); and incpaths, [the job's output directory], so that a later use line of the same task passes them on through the result: with cfg = use rule.cmake.template { ... }, use rule.cxx.library { use cfg } compiles the expanded sources and exports the expanded headers in its headers artifact (CXX-002), and use rule.cxx.library { incpaths += cfg.incpaths; candidates += cfg.headers } lets its compiles include them as private headers (CXX-002 rule 13); either way the compiles wait for the cmake.template jobs. A rule can't provide into another family (DSL-008 rule 22), so an unassigned use provides them only as cmake.files, cmake.headers, cmake.sources and cmake.incpaths, which no other builtin rule reads. The rule exports no artifact of its own: a task publishes expanded files through a rule that receives them or with an export block that reads the result (DSL-009).",
+    "Jolt itself performs each cmake.template job, without running a command, as for the tree job (FILES-001 rule 8). It reads only its template and needs no toolchain and no host program. It doesn't count toward the CPU limit (ENGINE-005), runs where the task's executing jobs run, on the client's machine or with --remote on a worker (DIST-001), and is shown and logged like any job (ENGINE-006), for example \"succeeded calc@linux-amd64-gcc cmake.template config.h (0.0 s)\".",
+    "The fingerprint of a cmake.template job covers its fingerprint format version, its job kind, its output path, every entry of values, sorted by name, and its template, identified, for a workspace file, by its content and executable flag (IDENT-001), and for a file in a dependency's artifact or in a job's output, by the fingerprint of the job that produces it and the file's path within that job's output (IDENT-001). It doesn't cover the configuration's attributes, so the same template and values have the same fingerprint, and the same expanded file, in every configuration and on every machine (IDENT-INV-001). Changing the template's content or executable flag, or adding, removing or changing an entry of values, runs the job again; changing nothing finds it in the cache (CACHE-001)."
+  ],
+  "invariants": [
+    "IDENT-INV-001",
+    "CACHE-INV-001"
+  ],
+  "scenarios": [
+    "CMAKE-004-S01",
+    "CMAKE-004-S02",
+    "CMAKE-004-S03",
+    "CMAKE-004-S04",
+    "CMAKE-004-S05",
+    "CMAKE-004-S06",
+    "CMAKE-004-S07",
+    "CMAKE-004-S08",
+    "CMAKE-004-S09",
+    "CMAKE-004-S10",
+    "CMAKE-004-S11",
+    "CMAKE-004-S12",
+    "CMAKE-004-S13",
+    "CMAKE-004-S14",
+    "CMAKE-004-S15"
+  ],
+  "contracts": [],
+  "decisions": [],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ],
+    "notes": "The equivalence of rule 9 is tested against the cmake of the test machine (shell.nix). User's decisions 2026-12-15: rule.cmake.template in the family cmake, usable without rule.cmake; @NAME@, #cmakedefine and #cmakedefine01 with CMake's semantics, not ${NAME}; a name used with no value is a job error naming file, line and name; outputs passed on to rule.cxx in the same task; deterministic; fingerprint covers the templates by content and the values."
+  },
+  "open_questions": []
+}

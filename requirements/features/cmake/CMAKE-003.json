@@ -1,0 +1,66 @@
+{
+  "id": "CMAKE-003",
+  "title": "Run a CMake project's ctest tests with rule.cmake.test, one job per test by default, and publish a JUnit report",
+  "type": "functional",
+  "priority": "medium",
+  "status": "draft",
+  "intent": "Recipe authors run the tests a third-party or in-house CMake project declares with add_test against the build that rule.cmake made of it, each test as its own cached and distributable job, so that a change reruns only the tests it affects, failed tests are named, and every run leaves a JUnit report like the other test rules'.",
+  "preconditions": [
+    "A task uses rule.cmake (CMAKE-001) with cmake.opaque = false (CMAKE-002), followed by use rule.cmake.test.",
+    "The project declares its tests with add_test, as ctest lists them."
+  ],
+  "rules": [
+    "rule.cmake.test is a builtin rule shipped with Jolt, in the family cmake (DSL-008). It runs the tests that a CMake project declares with add_test, as ctest lists them, against the build of the last use rule.cmake line before it in the same task, assigned to a result or not (CMAKE-001), as rule.oci.push pushes the image of an earlier use line (DOCKER-003 rule 3): it reads that use line's configure job's artifact and its imported jobs' outputs (CMAKE-002) and configures and builds nothing itself. Each of these is an evaluation error naming the task, rule.cmake.test and the location of its use line: a task with no use rule.cmake line before it; a rule.cmake use line before it whose cmake.opaque is true (CMAKE-001), in which case the error also names cmake.opaque and says that rule.cmake.test needs cmake.opaque = false.",
+    "It declares these params by their short names, in the family cmake, so that a task sets each one in task scope as cmake.<name> or in its use block: test_per_test (bool, default true), one job per test (true) or one job that runs ctest for every test (false); test_regex and test_exclude_regex (string, default \"\"), the regular expressions of ctest's -R and -E on test names; test_labels and test_exclude_labels (string, default \"\"), those of ctest's -L and -LE on test labels; test_data (list<path>, default [], meaning every file below cmake.srcdir), the files and directories of cmake.srcdir that the tests may read; and test_build_files (list<string>, default []), paths relative to the build directory of other build files that the tests read (rule 7). An empty filter string selects every test. A task can forward test_per_test and the filters from the command line, as with rule.googletest.run (CXX-007 rule 5, CXX-008). A test_data entry that isn't cmake.srcdir or below it, and a test_build_files entry that is absolute or contains a '..' segment, are evaluation errors naming the param, the entry and its location.",
+    "With test_per_test = true, a job of the primitive job kind cmake.test_list runs ctest --show-only=json-v1 with the filters of rule 2, in the build directory assembled from the configure job's artifact at its fixed path (CMAKE-002 rule 2), and creates (ADR-0004) one job of the primitive job kind cmake.test for each test it lists whose DISABLED property isn't true, named by the test's name; its line (ENGINE-006) names the task instance and the test, for example \"succeeded calc@linux-amd64-gcc cmake.test parse_empty (0.2 s)\". A test whose DISABLED property is true gets no job and is a skipped test case of the report (rule 9). A listing that names no test creates no cmake.test job, and the build succeeds with a report that holds no test case.",
+    "A cmake.test job runs its test's command, as ctest's listing gives it, without a shell, mapped as CMAKE-002 rules 5 and 6 map an imported edge's paths: paths below the source and build directories at the same fixed paths, paths into a dependency's staged artifact as files of that artifact, cmake and ctest as their host programs, and a program of a host program that the task grants with use host.<name> in its use block of rule.cmake.test (DSL-015) or /bin/sh as that program. A command whose program is any other absolute path fails that test's job, without running it, with an error naming the test and the path. A command that names a file below the build directory that no imported job outputs and the configure job's artifact doesn't hold, such as the program of a target that cmake.targets doesn't build, fails that test's job, without running it, with an error naming the test and the file and saying that its target isn't among those cmake.targets builds.",
+    "A cmake.test job honours the test's properties as ctest does: it runs in WORKING_DIRECTORY, by default the build directory of the add_test's directory; with the job's environment (SANDBOX-001), to which it adds ENVIRONMENT's NAME=VALUE entries and then applies ENVIRONMENT_MODIFICATION's operations; its exit status and output (stdout and stderr together) are judged with PASS_REGULAR_EXPRESSION, FAIL_REGULAR_EXPRESSION, SKIP_RETURN_CODE, SKIP_REGULAR_EXPRESSION and WILL_FAIL as ctest judges them, so that a test with WILL_FAIL = true passes when its command exits with a non-zero status, and a skipped test is a succeeded job whose report case is skipped; TIMEOUT is the job's timeout (DSL-014), so that a test that runs longer fails with the error \"timed out after <timeout>\" whatever WILL_FAIL is, and a test without TIMEOUT has the cmake.test kind's timeout, 1 h unless resources cmake.test { timeout = ... } changes it; PROCESSORS is the job's cpus (DSL-014), 1 without it; and a test with RUN_SERIAL = true runs while no other cmake.test job of its task instance runs, and two tests that share a RESOURCE_LOCK name never run at the same time, in a local and in a distributed build (DIST-001). LABELS only select tests (rule 2); DEPENDS, COST, RESOURCE_GROUPS and properties not named here don't change how a test runs.",
+    "A test whose FIXTURES_REQUIRED names fixtures runs, in its own job, the tests whose FIXTURES_SETUP name those fixtures, in ctest's order, then its command, then the tests whose FIXTURES_CLEANUP name them, each with its own properties (rule 5), as ctest runs them for one test. A setup test that fails fails the job, which names the test and the setup test and doesn't run the test's command; the cleanup tests still run. Setup and cleanup tests that the listing selects also get jobs of their own, as any test.",
+    "A cmake.test job's inputs, staged at their fixed paths: the source files the test needs, read-only, which are the files of test_data and the files below cmake.srcdir that its command, its ENVIRONMENT and ENVIRONMENT_MODIFICATION values, its WORKING_DIRECTORY's path and its REQUIRED_FILES name; the build files the test needs, which are the files below the build directory that those and test_build_files name, each with, when an imported job outputs it, that job's outputs and, recursively, the build files the edges of those jobs read (CMAKE-002 rule 4), so that a test program comes with the shared libraries it links; a named directory stands for every such file below it; and the cmake artifacts of the task's dependencies, at the fixed paths of the configure job (CMAKE-002 rule 6). The build directory is writable for the test, and nothing it writes there is part of an artifact. A test that reads another file of the workspace or of the build directory fails its job with the sandbox's error naming the path (SANDBOX-001 rule 6); test_data and test_build_files let it read more.",
+    "With test_per_test = false, one job of the primitive job kind cmake.test_all runs ctest --test-dir <build directory> -j ${cpus} --output-on-failure --no-tests=ignore --output-junit <report> with the filters of rule 2, in the build directory assembled, as for CMAKE-002's install job, from the configure job's artifact and the outputs of every imported job, with test_data and the dependencies' cmake artifacts staged as in rule 7. It needs 4 CPUs by default (DSL-014); ctest applies the properties itself.",
+    "A job of the primitive job kind cmake.test_report, which waits for all cmake.test jobs or for the cmake.test_all job, merges their JUnit XML reports into one report <task>.xml, with one test case per listed test, named by the test's name, and a test count equal to the number of listed tests, DISABLED ones as skipped test cases; it is published in the task's report artifact and the junit session artifact (ENGINE-016 rule 7), like rule.googletest.run's (CXX-007 rule 6, CXX-008 rule 4). The rule also provides (DSL-008) report, that file, for the later use lines of the same task.",
+    "A cmake.test job whose test fails, as rule 5 judges it, fails; so does the cmake.test_all job when ctest exits with a non-zero status. The build's error names the task instance and each failed test by its name, read from the reports, and the failed jobs' output is shown and logged as in ENGINE-006. The cmake.test jobs have keep_going = true and the cmake.test_report job has after_failure = true (ENGINE-018): when a cmake.test job fails, the task's other cmake.test jobs still run, and the report job merges the reports they wrote into the junit session artifact; the build then fails and the task's report artifact isn't published. A failure of a job of another task, and an interrupt, stop them as ENGINE-018 rules 2 and 3 say. A build report mail lists each failed test once (ENGINE-015 rule 9).",
+    "The fingerprint of the cmake.test_list job covers the configure job's fingerprint, the filters of rule 2 and the identity of ctest. That of a cmake.test job covers its test's command as rule 4 maps it, the properties of rule 5 that change what runs or how it is judged (not TIMEOUT, PROCESSORS, RUN_SERIAL or RESOURCE_LOCK, which like any job's resources don't count, DSL-014), the commands and properties of the setup and cleanup tests it runs (rule 6), the contents of its inputs (rule 7; for a cmake.srcdir in a dependency's artifact or produced by a job, the producing job's fingerprint, CMAKE-001), the identities of cmake, ctest, /bin/sh and the host programs granted to it (DSL-015), the toolchain's identity and the names of its capabilities (SANDBOX-004), as for any job (IDENT-INV-001). So a test that passed is found in the cache and not run again while those are unchanged (CACHE-001), and when a build in which one test failed is repeated without changes, only that test runs again; jolt build --force runs them again regardless (ENGINE-007). A failed run isn't stored in the cache. The cmake.test_all job's fingerprint covers its inputs of rule 8 by content, the filters and the same identities.",
+    "The tests run in the job's sandbox like any job (SANDBOX-001): without network access unless the task grants use caps.network in its use block of rule.cmake.test (SANDBOX-004), and a test that writes below cmake.srcdir fails its job with an error naming the path.",
+    "ctest is a builtin host program (DSL-015) with dirs = [\"../share/cmake-*\"], as cmake's (CMAKE-001 rule 14), which the cmake.test_list and cmake.test_all jobs run and every job of the rule may use; cmake, /bin/sh and the host programs the task grants in its use block of rule.cmake.test are on the PATH of every job of the rule. A machine without ctest fails the job with an error naming the program and the machine (DSL-015).",
+    "cmake.test_list, cmake.test, cmake.test_all and cmake.test_report are primitive job kinds (DSL-008); cmake.test_list, cmake.test_report and, without PROCESSORS, cmake.test need 1 CPU by default, so cmake.test jobs run side by side as CPUs allow (ENGINE-005) and on workers in a distributed build (DIST-001); a task can change a kind's resources with resources cmake.test { ... } (DSL-014)."
+  ],
+  "invariants": [
+    "IDENT-INV-001",
+    "CACHE-INV-001",
+    "CACHE-INV-002",
+    "ENGINE-INV-001"
+  ],
+  "scenarios": [
+    "CMAKE-003-S01",
+    "CMAKE-003-S02",
+    "CMAKE-003-S03",
+    "CMAKE-003-S04",
+    "CMAKE-003-S05",
+    "CMAKE-003-S06",
+    "CMAKE-003-S07",
+    "CMAKE-003-S08",
+    "CMAKE-003-S09",
+    "CMAKE-003-S10",
+    "CMAKE-003-S11",
+    "CMAKE-003-S12",
+    "CMAKE-003-S13",
+    "CMAKE-003-S14",
+    "CMAKE-003-S15",
+    "CMAKE-003-S16"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0004",
+    "ADR-0008"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "integration"
+    ],
+    "notes": "Acceptance tests need cmake, ctest and ninja on the test machine (shell.nix). User's decisions 2026-12-15: rule.cmake.test in the family cmake after use rule.cmake, import mode only; one job per test by default, listed by ctest --show-only=json-v1; an option for one job running ctest; label and name filters; a JUnit report; keep_going between test jobs. Needs entries in ENGINE-015 rule 9, ENGINE-016 rule 7 and ENGINE-018 rule 9 (lists of builtin test rules)."
+  },
+  "open_questions": []
+}
