@@ -491,7 +491,7 @@ const char* ppRules = R"(rule pp.gen {
       run     = ["pp", "-l", level, i]
     }
   }
-  provides sources += outputs(".cpp")
+  provide sources += outputs(".cpp")
 }
 
 rule tidy.run {
