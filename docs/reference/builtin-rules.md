@@ -19,7 +19,7 @@ library with one `cxx.archive` job, or a shared library with one
 
 | Param | Task-scope address | Type | Default | per_file | Meaning |
 | --- | --- | --- | --- | --- | --- |
-| `sources` | `cxx.sources` | `list<path>` | required | | The sources to compile. A header among them (`.h`, `.hh`, `.hpp`, `.hxx`, `.h++`, `.inl`, `.ipp`, `.tpp`) without `cxx.language` is a header source: not compiled, a candidate of every compile of the task, never exported. |
+| `sources` | `cxx.sources` | `list<path>` | required | | The sources to compile. A header among them (`.h`, `.hh`, `.hpp`, `.hxx`, `.h++`, `.inl`, `.ipp`, `.tpp`) without `cxx.language` is a header source: not compiled, a candidate of every compile of the task, never exported. One with `cxx.language` set is compiled, and is a candidate of the task's other compiles. |
 | `headers` | `cxx.headers` | `list<path>` | `[]` | | The task's headers: the `files` of its `headers` artifact, and candidate headers of its compiles. |
 | `incpaths` | `cxx.incpaths` | `list<path>` | `[]` | yes | Include directories for this task's compiles. |
 | `defines` | `cxx.defines` | `list<string>` | `[]` | yes | Definitions for this task's compiles, `NAME` or `NAME=VALUE`. |

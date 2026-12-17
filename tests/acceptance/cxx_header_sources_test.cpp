@@ -179,8 +179,11 @@ TEST_F(CxxHeaderSourcesTest, CXX012_S03_AHeaderInSourcesIsntExportedToDependentT
     EXPECT_NE(e.find("token.hpp: No such file or directory"), std::string::npos) << e;
 }
 
-// S04, rule 1: cxx.language overrides.
+// S04, rules 1 and 2: cxx.language overrides, and the compiled header is
+// still a candidate of the task's other compiles, which include it, though
+// never of its own.
 TEST_F(CxxHeaderSourcesTest, CXX012_S04_AHeaderWithCxxLanguageSetIsCompiled) {
+    if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
     write("parser/jolt.build", std::string(R"(task parser {
   use rule.cxx.library
   cxx.sources = ["src/parse.cpp", "src/lex.cpp", "src/token.hpp"]
@@ -189,12 +192,44 @@ TEST_F(CxxHeaderSourcesTest, CXX012_S04_AHeaderWithCxxLanguageSetIsCompiled) {
   }
 }
 )"));
-    auto r = run({"parser"}, false);
+    // An include guard: #pragma once in the file a compile compiles is a
+    // warning.
+    write("parser/src/token.hpp", "#ifndef TOKEN_HPP\n#define TOKEN_HPP\nconstexpr int token = 1;\n#endif\n");
+    auto r = run({"parser"}, true);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     auto compiles = jobs(r, "parser", "cxx.compile");
     EXPECT_EQ(sources(compiles), (std::vector<std::string>{"parser/src/parse.cpp", "parser/src/lex.cpp", "parser/src/token.hpp"}));
-    // It is no header source then, so no candidate of the others.
-    for (const auto* c : compiles) EXPECT_TRUE(candidates(*c).empty()) << c->fields.at("source").text;
+    for (const char* o : {"src/parse.cpp.o", "src/lex.cpp.o", "src/token.hpp.o"}) {
+        EXPECT_NE(printed.find(std::string("succeeded parser@linux-amd64-gcc cxx.compile ") + o), std::string::npos) << o << "\n" << printed;
+    }
+    for (const auto* c : compiles) {
+        const std::string& src = c->fields.at("source").text;
+        const std::vector<std::string> want = src == "parser/src/token.hpp" ? std::vector<std::string>{} : std::vector<std::string>{"parser/src/token.hpp"};
+        EXPECT_EQ(candidates(*c), want) << src;
+    }
+}
+
+// Rule 2: a header with cxx.language set gets a cxx.tidy job, and is a
+// candidate of the task's other cxx.tidy jobs, never of its own.
+TEST_F(CxxHeaderSourcesTest, CXX012_AHeaderWithCxxLanguageSetIsACandidateOfTheOtherTidyJobs) {
+    write("parser/jolt.build", std::string(R"(task parser {
+  cxx.sources = ["src/parse.cpp", "src/lex.cpp", "src/token.hpp"]
+  use rule.cxx.library
+  use rule.cxx.tidy
+  file "src/token.hpp" {
+    cxx.language = "c++"
+  }
+}
+)"));
+    auto r = run({"parser"}, false);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    auto tidies = jobs(r, "parser", "cxx.tidy");
+    EXPECT_EQ(sources(tidies), (std::vector<std::string>{"parser/src/parse.cpp", "parser/src/lex.cpp", "parser/src/token.hpp"}));
+    for (const auto* t : tidies) {
+        const std::string& src = t->fields.at("source").text;
+        const std::vector<std::string> want = src == "parser/src/token.hpp" ? std::vector<std::string>{} : std::vector<std::string>{"parser/src/token.hpp"};
+        EXPECT_EQ(candidates(*t), want) << src;
+    }
 }
 
 // Rule 5: a task whose sources are all header sources behaves as one with

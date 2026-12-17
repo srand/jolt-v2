@@ -208,7 +208,8 @@ never exported: a header of the task's interface goes in `cxx.headers`.
 [`jolt compdb`](../reference/cli.md#jolt-compdb) gives it an entry, so
 that your editor indexes it with the task's settings. With `cxx.language`
 set for it in a file block, it is compiled as a source of that language
-instead, and isn't a candidate of the others.
+instead, and is still a candidate of the task's other compiles and
+`cxx.tidy` jobs.
 
 ## What the settings become
 

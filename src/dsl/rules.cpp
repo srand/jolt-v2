@@ -753,9 +753,12 @@ private:
     const Scope* ruleScope_ = nullptr;
     // The header sources of the builtin C/C++ rule running now (CXX-012):
     // the files of its sources whose cxx.language isn't set and whose
-    // extension is a header's, in sources order. They get no job, and are
-    // candidates of its jobs.
+    // extension is a header's, in sources order. They get no job.
     std::vector<Value> headerSources_;
+    // The files of its sources whose extension is a header's, header
+    // sources or not, in sources order: candidates of its other jobs
+    // (CXX-012 rule 2).
+    std::vector<Value> headerCandidates_;
     // The state a rule that has per_file params ran with, so that jolt
     // inspect finds their per-file values as its jobs got them (ENGINE-009).
     struct RanRule {
@@ -1557,14 +1560,18 @@ private:
     // The header sources of the rule whose params are scope (CXX-012 rule
     // 1): the files of its sources with a header's extension whose
     // language, with the file blocks that match them (DSL-012), is "".
-    std::vector<Value> headerSourcesOf(const Scope& scope) {
+    // candidates gets every file of its sources with a header's extension,
+    // whatever its language (rule 2).
+    std::vector<Value> headerSourcesOf(const Scope& scope, std::vector<Value>& candidates) {
         std::vector<Value> out;
+        candidates.clear();
         const Value* sources = scope.Find("sources");
         if (!sources || sources->kind != Value::Kind::list) return out;
         const Value* language = scope.Find("language");
         auto address = perFileHere_.find("language");
         for (const auto& src : sources->items) {
             if (src.kind != Value::Kind::path || !cxx::IsHeaderSource(src.text)) continue;
+            if (std::find(candidates.begin(), candidates.end(), src) == candidates.end()) candidates.push_back(src);
             std::optional<Value> own;
             if (address != perFileHere_.end()) own = perFileValue("language", address->second, src, scope);
             const Value* lang = own ? &*own : language;
@@ -2603,10 +2610,14 @@ private:
             if (isBuiltin(*def, "cxx.tidy")) tidyChecks(u);  // CXX-010
             struct ClearHeaders {
                 std::vector<Value>& v;
-                ~ClearHeaders() { v.clear(); }
-            } clearHeaders{headerSources_};
+                std::vector<Value>& c;
+                ~ClearHeaders() {
+                    v.clear();
+                    c.clear();
+                }
+            } clearHeaders{headerSources_, headerCandidates_};
             if (cxxSourcesRule(*def)) {
-                headerSources_ = headerSourcesOf(scope);  // CXX-012
+                headerSources_ = headerSourcesOf(scope, headerCandidates_);  // CXX-012
                 // Those of the rules that compile, for jolt compdb (rule 4).
                 if (!isBuiltin(*def, "cxx.tidy")) {
                     for (const auto& h : headerSources_) {
@@ -3738,9 +3749,11 @@ private:
             if (!src.producer.empty() || lang == "asm") return;
         }
         // A header source of rule.cxx.library, rule.cxx.executable or
-        // rule.cxx.tidy gets no job, and is a candidate of the rule's
-        // other jobs, after their own candidates (CXX-012 rules 1 to 3).
-        if ((kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.tidy") && cxxSourcesRule(run.def) && !headerSources_.empty()) {
+        // rule.cxx.tidy gets no job (CXX-012 rules 1 and 3); it, and a file
+        // of the sources with a header's extension whose cxx.language is
+        // set, is a candidate of the rule's other jobs, after their own
+        // candidates (rule 2).
+        if ((kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.tidy") && cxxSourcesRule(run.def) && !headerCandidates_.empty()) {
             const Value& src = fields.at("source");
             if (std::find(headerSources_.begin(), headerSources_.end(), src) != headerSources_.end()) {
                 std::string lang = fields.contains("language") ? fields.at("language").Plain() : std::string();
@@ -3748,7 +3761,7 @@ private:
             }
             if (auto c = fields.find("candidates"); c != fields.end() && c->second.kind == Value::Kind::list) {
                 std::vector<Value> items(c->second.items.begin(), c->second.items.end());
-                for (const auto& h : headerSources_) {
+                for (const auto& h : headerCandidates_) {
                     if (h != src && std::find(items.begin(), items.end(), h) == items.end()) items.push_back(h);
                 }
                 c->second = Value::List(std::move(items));
