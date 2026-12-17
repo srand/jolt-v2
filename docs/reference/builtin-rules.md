@@ -345,10 +345,16 @@ workspace. Commands find the configuration's toolchain (`cc`, `c++`,
 the toolchain's. The import fails, naming the edge's first output, for an
 output over a source file or outside the build directory, an input that
 doesn't exist and that no edge outputs, an absolute path that isn't below
-the build directory, a workspace, the toolchain, a granted host program or
-`/bin/sh`, an edge with `dyndep`, and a target that isn't in the file. An
-edge with `deps = gcc` and a `depfile` is fingerprinted as a compile: a
-header change reruns only the compiles that read it.
+the build directory, a workspace, a dependency's staged artifact
+(`/jolt/deps/...`, read from that artifact), the toolchain, a granted host
+program or `/bin/sh`, a `../` path that leaves the workspace or artifact
+the build directory is in or leads into Jolt's own directories beside
+`/jolt/build`, an edge with `dyndep`, and a target that isn't in the file
+(with `ninja.opaque = true`, evaluation fails instead for a workspace
+file). An edge with `deps = gcc` and a `depfile` is fingerprinted as a
+compile: a change to any header it read, below the build directory,
+through `../` or in a dependency's artifact, reruns only the compiles that
+read it.
 
 | Artifact | Fields | When |
 | --- | --- | --- |

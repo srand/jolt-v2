@@ -2605,6 +2605,57 @@ std::string sourceKey(const dsl::Value& srcdir, const std::string& rel) {
     return normal(slash(srcdir.text, rel));
 }
 
+// The value that names a file or directory of a dependency's artifact, by
+// the path where a rule.ninja job sees it staged below /jolt/deps: the
+// innermost staged file or directory that holds it (NINJA-001 rule 6).
+std::optional<dsl::Value> stagedValue(const RunRequest& req, const std::string& path) {
+    const std::string deps = std::string(cmake::native::DepsDir) + "/";
+    const std::string p = normal(path);
+    if (!p.starts_with(deps)) return std::nullopt;
+    const std::string rel = p.substr(deps.size());
+    const std::pair<const std::string, std::string>* best = nullptr;
+    std::size_t bestSize = 0;
+    for (const auto& entry : req.staged) {
+        std::string where = entry.second;
+        while (where.ends_with("/")) where.pop_back();
+        if (where.empty() || (rel != where && !rel.starts_with(where + "/"))) continue;
+        if (!best || where.size() > bestSize) {
+            best = &entry;
+            bestSize = where.size();
+        }
+    }
+    if (!best) return std::nullopt;
+    const auto nl = best->first.find('\n');
+    if (nl == std::string::npos) return std::nullopt;
+    const std::string producer = best->first.substr(0, nl);
+    std::string text = best->first.substr(nl + 1);
+    if (rel.size() > bestSize) {
+        if (!text.ends_with("/")) text += "/";
+        text += rel.substr(bestSize + 1);
+    }
+    return producer.empty() ? dsl::Value::Path(text) : dsl::Value::Generated(producer, text);
+}
+
+// Where a rule.ninja job sees a file of a dependency's artifact staged,
+// relative to /jolt/deps: the inverse of stagedValue.
+std::optional<std::string> stagedWhere(const RunRequest& req, const dsl::Value& v) {
+    if (auto it = req.staged.find(StagedKey(v.producer, v.text)); it != req.staged.end()) return it->second;
+    std::optional<std::string> found;
+    std::size_t foundSize = 0;
+    for (const auto& [key, where] : req.staged) {
+        const auto nl = key.find('\n');
+        if (nl == std::string::npos || key.compare(0, nl, v.producer) != 0 || nl != v.producer.size()) continue;
+        std::string text = key.substr(nl + 1);
+        while (text.ends_with("/")) text.pop_back();
+        if (text.empty() || !v.text.starts_with(text + "/") || text.size() < foundSize) continue;
+        std::string at = where;
+        while (at.ends_with("/")) at.pop_back();
+        found = at + v.text.substr(text.size());
+        foundSize = text.size();
+    }
+    return found;
+}
+
 }  // namespace
 
 RunResult Executor::runImport(const RunRequest& req) {
@@ -2797,9 +2848,21 @@ RunResult Executor::runNinjaImport(const RunRequest& req, const std::string& roo
         hostPaths.emplace_back(std::get<Host>(found).exe, "host." + h);
     }
 
+    // Where its dependencies' artifacts are staged, as the jobs that
+    // generate a build file see them: a path below one is a file of that
+    // artifact (NINJA-001 rule 6).
+    std::vector<std::string> depRoots;
+    for (const auto& [key, where] : req.staged) {
+        std::string at = normal(slash(native::DepsDir, where));
+        while (at.size() > 1 && at.ends_with("/")) at.pop_back();
+        depRoots.push_back(std::move(at));
+    }
+    std::sort(depRoots.begin(), depRoots.end());
+    depRoots.erase(std::unique(depRoots.begin(), depRoots.end()), depRoots.end());
+
     // ---- the fingerprint: the file and those it includes, or the job that
-    // generates it, the targets, the toolchain and the host programs
-    // (NINJA-001 rule 5).
+    // generates it, the targets, the toolchain, the host programs and where
+    // its dependencies' artifacts are staged (NINJA-001 rule 5).
     ident::JobInfluences inf;
     inf.kind = job.kind;
     std::optional<std::variant<cmake::ninja::Graph, std::string>> parsed;
@@ -2837,6 +2900,11 @@ RunResult Executor::runNinjaImport(const RunRequest& req, const std::string& roo
     }
     for (const auto& b : t.bin_dirs) inf.run.push_back(ident::Arg{text("toolchain bin"), text(b)});
     for (const auto& [p, placeholder] : hostPaths) inf.run.push_back(ident::Arg{text(placeholder), text(p)});
+    if (!depRoots.empty()) {
+        ident::Arg deps{text("dependencies")};
+        for (const auto& d : depRoots) deps.push_back(text(d));
+        inf.run.push_back(std::move(deps));
+    }
     // The opaque job's inputs, which the import passes on (rule 13).
     if (opaque && file.producer.empty()) {
         ident::Arg inputs{text("inputs")};
@@ -2911,6 +2979,10 @@ RunResult Executor::runNinjaImport(const RunRequest& req, const std::string& roo
     o.targets = targets;
     o.default_targets = cmake::ninja::DefaultTargets(g, native::BuildDir);
     o.source = source;
+    // A ../ path only where the build directory's workspace or artifact
+    // holds it, and where its jobs can be shown it (rule 6).
+    o.readable = [&](const std::string& rel) { return ninja::SourceAt(dir, rel).has_value() && ninja::ShownAt(rel).has_value(); };
+    o.dependencies = depRoots;
     o.workspaces = {wsRoot};
     for (const auto& [p, placeholder] :
          {std::pair{t.spec.cc, std::string("toolchain.cc")}, std::pair{t.spec.cxx, std::string("toolchain.cxx")}, std::pair{t.spec.ar, std::string("toolchain.ar")}}) {
@@ -2935,10 +3007,15 @@ RunResult Executor::runNinjaImport(const RunRequest& req, const std::string& roo
         if (auto* e = std::get_if<std::string>(&edges)) return failed(*e);
         result.edges = std::get<std::vector<cmake::ninja::Imported>>(std::move(edges));
         // A workspace file by its workspace path, which is where every
-        // machine has it.
+        // machine has it; a file of a dependency's artifact by where jobs
+        // see it staged, which the created jobs read from that artifact.
         for (auto& e : result.edges) {
             for (auto& in : e.inputs) {
                 if (in.kind == cmake::ninja::FileRef::Kind::workspace) in.path = relativeTo(in.path, wsRoot);
+                if (in.kind == cmake::ninja::FileRef::Kind::dependency) {
+                    in.path = in.path.empty() ? depRoots.at(in.edge) : slash(depRoots.at(in.edge), in.path);
+                    in.edge = 0;
+                }
             }
         }
     }
@@ -2976,8 +3053,12 @@ std::variant<std::vector<cmake::native::CreatedJob>, std::string> Executor::Crea
     if (rustList) return rust::CreatedJobs(*req.job, *text);
     if (pytestList) return python::CreatedPytestJobs(*req.job, *text);
     if (list) return cxx::googletest::CreatedJobs(*req.job, *text);
-    // A command line runs as it is on Windows (NINJA-001 rule 7).
-    if (req.job->kind == "ninja.import") return ninja::CreatedJobs(*req.job, *text, req.config && req.config->exec_os == "windows");
+    // A command line runs as it is on Windows (NINJA-001 rule 7); a file of
+    // a dependency's artifact is read from it (rule 6).
+    if (req.job->kind == "ninja.import") {
+        return ninja::CreatedJobs(*req.job, *text, req.config && req.config->exec_os == "windows",
+                                  [&](const std::string& p) { return stagedValue(req, p); });
+    }
     return cmake::native::CreatedJobs(*req.job, *text);
 }
 
@@ -6678,10 +6759,34 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // none, it is known only once the compile has run (IDENT-002).
     // A candidate header's content now, by its key; nothing if it isn't
     // one.
+    // A rule.ninja compile's header outside its candidates, by its key: a
+    // workspace file, as one reached through ../, or a file of the
+    // artifact of the job that generates its build file or of a
+    // dependency (NINJA-001 rule 9).
+    std::map<std::string, std::map<std::string, ident::Digest>> artifactsNow;  // producer -> its files
+    auto elsewhereNow = [&](const std::string& key) -> std::optional<ident::Digest> {
+        for (const auto& [producer, pfp] : req.producers) {
+            if (!key.starts_with(producer + ":")) continue;
+            auto it = artifactsNow.find(producer);
+            if (it == artifactsNow.end()) {
+                it = artifactsNow.emplace(producer, std::map<std::string, ident::Digest>()).first;
+                if (auto a = cache_.Read(ident::Hex(pfp), !req.inspect); auto* art = std::get_if<cache::Artifact>(&a)) {
+                    for (const auto& f : art->files) {
+                        if (!f.IsDirectory() && !f.IsLink()) it->second.emplace(f.path, cache::ContentDigest(f));
+                    }
+                }
+            }
+            auto f = it->second.find(key.substr(producer.size() + 1));
+            if (f == it->second.end()) return std::nullopt;
+            return f->second;
+        }
+        if (key.empty() || filepath::IsAbs(key) || outside(key)) return std::nullopt;
+        return index_.Hash(slash(root, key));
+    };
     auto contentNow = [&](const std::string& key) -> std::optional<ident::Digest> {
         if (edgeCandidates) {
             auto it = edgeCandidates->files.find(key);
-            if (it == edgeCandidates->files.end()) return std::nullopt;
+            if (it == edgeCandidates->files.end()) return ninjaJob ? elsewhereNow(key) : std::nullopt;
             if (auto* d = std::get_if<ident::Digest>(&it->second)) return *d;
             return index_.Hash(std::get<std::string>(it->second));
         }
@@ -6979,12 +7084,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             return false;
         };
         // Where the job sees a file at rel, relative to the build directory.
-        auto shownAt = [&](const std::string& rel) -> std::optional<std::string> {
-            const std::string p = normal(slash(native::BuildDir, rel));
-            if (p.starts_with(std::string(native::BuildDir) + "/")) return p;
-            if (!p.starts_with(std::string(JobDir) + "/") || reserved(p)) return std::nullopt;
-            return p;
-        };
+        auto shownAt = [](const std::string& rel) { return ninja::ShownAt(rel); };
         const std::string base = srcdir->text == "." ? std::string() : srcdir->text;
         const std::string hex = srcdir->producer.empty() ? std::string() : ident::Hex(req.producers.at(srcdir->producer));
         std::set<std::string> listed;  // the sources' paths, each once
@@ -6993,16 +7093,49 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             if (!listed.insert(v.text).second) return;
             sources.emplace_back(v, named);
         };
+        // The files of dependencies' artifacts it reads, where it sees
+        // them staged (rule 6).
+        std::vector<dsl::Value> depInputs;
+        if (auto it = job.fields.find("dependencies"); it != job.fields.end()) depInputs = it->second.items;
+        auto isDependency = [&](const dsl::Value& in) {
+            return std::any_of(depInputs.begin(), depInputs.end(), [&](const dsl::Value& d) { return d.producer == in.producer && d.text == in.text; });
+        };
         for (const auto& in : job.inputs) {
+            if (isDependency(in)) continue;
             if (in.producer.empty() || in.producer == srcdir->producer) {
                 if (in.producer == srcdir->producer && !in.producer.empty() && (in.text == srcdir->text || in.text.ends_with("/"))) continue;
                 addSource(in, true);
+            }
+        }
+        // A compile's headers may be anywhere a ../ path names (rule 9):
+        // for a workspace build directory, the entries of the directory
+        // that holds it, shown beside it, but Jolt's own directories there;
+        // for a generated one, every file of the artifact it is in.
+        std::set<std::string> besideShown;  // the entries shown whole beside the build directory
+        if (depfileEdge && srcdir->producer.empty() && !base.empty()) {
+            const std::string parent = parentPath(base);
+            const std::string dirOnHost = parent.empty() ? normal(root) : slash(root, parent);
+            auto [list, lerr] = os::ReadDir(dirOnHost);
+            for (const auto& e : list) {
+                const std::string name = e->Name().str();
+                if (name == ".jolt") continue;
+                auto at = ninja::ShownAt(slash("..", name));
+                if (!at || at->starts_with(std::string(native::BuildDir) + "/")) continue;
+                fixed.push_back(sandbox::Mount{slash(dirOnHost, name), false, *at});
+                besideShown.insert(*at);
             }
         }
         if (depfileEdge && edgeCandidates) {
             for (const auto& [key, _] : edgeCandidates->files) {
                 if (srcdir->producer.empty()) addSource(dsl::Value::Path(key), false);
                 else if (key.starts_with(srcdir->producer + ":")) addSource(dsl::Value::Generated(srcdir->producer, key.substr(srcdir->producer.size() + 1)), false);
+            }
+            if (!srcdir->producer.empty()) {
+                if (auto a = cache_.Read(hex); auto* art = std::get_if<cache::Artifact>(&a)) {
+                    for (const auto& f : art->files) {
+                        if (!f.IsDirectory()) addSource(dsl::Value::Generated(srcdir->producer, f.path), false);
+                    }
+                }
             }
         }
         if (job.kind == "ninja" && !srcdir->producer.empty()) {
@@ -7037,18 +7170,52 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             if (rel.empty()) continue;
             auto at = shownAt(rel);
             if (!at) continue;
+            // Below an entry shown whole beside the build directory already.
+            if (std::any_of(besideShown.begin(), besideShown.end(), [&](const std::string& d) { return *at == d || at->starts_with(d + "/"); })) continue;
             fixed.push_back(sandbox::Mount{host, false, *at});
             if (at->starts_with(std::string(native::BuildDir) + "/")) ninjaShown.push_back(at->substr(std::strlen(native::BuildDir) + 1));
         }
         // The outputs of the edges it reads, in the build directory.
         for (const auto& in : job.inputs) {
-            if (in.producer.empty() || in.producer == srcdir->producer) continue;
+            if (in.producer.empty() || in.producer == srcdir->producer || isDependency(in)) continue;
             if (auto e = cache_.ExtractFile(ident::Hex(req.producers.at(in.producer)), in.text, slash(slash(stage, "out"), in.text))) {
                 res.error = *e;
                 return res;
             }
         }
         fixed.push_back(sandbox::Mount{slash(stage, "deps"), false, native::DepsDir});
+        // The files of dependencies' artifacts, staged where it names them
+        // (rule 6): a generated one from its producer's artifact, a
+        // workspace one shown there.
+        for (const auto& in : depInputs) {
+            auto where = stagedWhere(req, in);
+            if (!where) {
+                res.error = std::format("{}: no dependency's artifact stages {}", req.name, in.text);
+                return res;
+            }
+            const std::string to = slash(slash(stage, "deps"), *where);
+            if (in.producer.empty()) {
+                const std::string from = slash(root, in.text);
+                if (isDirectory(from)) {
+                    os::MkdirAll(to, 0777);
+                } else {
+                    os::MkdirAll(parentPath(to), 0777);
+                    writeText(to, "");
+                }
+                fixed.push_back(sandbox::Mount{from, false, slash(native::DepsDir, *where)});
+                continue;
+            }
+            const std::string dhex = ident::Hex(req.producers.at(in.producer));
+            bool file = false;
+            if (auto a = cache_.Read(dhex); auto* art = std::get_if<cache::Artifact>(&a)) {
+                file = std::any_of(art->files.begin(), art->files.end(), [&](const cache::FileEntry& f) { return f.path == in.text && !f.IsDirectory(); });
+            }
+            const std::string path = file || in.text.ends_with("/") ? in.text : in.text + "/";
+            if (auto e = cache_.ExtractFile(dhex, path, to)) {
+                res.error = *e;
+                return res;
+            }
+        }
     } else if (native) {
         // The source directory at its fixed path: all of srcdir for the
         // configure and install jobs and a job with a depfile, whose
@@ -9051,9 +9218,20 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             std::string p = normal(dep.starts_with("/") ? dep : slash(bld, dep));
             std::string key;
             if (ninjaJob) {
-                // A source file below the build directory (NINJA-001 rule 9).
-                if (!p.starts_with(bld + "/")) continue;
-                key = sourceKey(*srcdir, p.substr(bld.size() + 1));
+                // Every file it read where jobs may read (NINJA-001 rule 9):
+                // below the build directory, of a dependency's artifact, or
+                // beside the build directory, where a ../ path names it.
+                if (p.starts_with(bld + "/")) {
+                    key = sourceKey(*srcdir, p.substr(bld.size() + 1));
+                } else if (auto v = stagedValue(req, p)) {
+                    key = v->producer.empty() ? v->text : v->producer + ":" + v->text;
+                } else {
+                    const std::string rel = relativeTo(p, bld);
+                    if (rel.empty() || ninja::ShownAt(rel) != std::optional(p)) continue;
+                    auto at = ninja::SourceAt(*srcdir, rel);
+                    if (!at) continue;
+                    key = at->producer.empty() ? at->text : at->producer + ":" + at->text;
+                }
             } else if (p.starts_with(src + "/")) {
                 key = sourceKey(*srcdir, p.substr(src.size() + 1));
             } else if (p.starts_with(bld + "/")) {

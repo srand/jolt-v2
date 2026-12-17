@@ -137,6 +137,12 @@ struct ImportOptions {
     // that is a source file is an error. source_dir is then empty.
     std::string file = "build.ninja";
     std::function<bool(const std::string& rel)> source;
+    // For rule.ninja, whether a relative path that leaves the build
+    // directory (../) names a place a job may read: in the workspace or
+    // artifact the build directory is in, and where a job can be shown it
+    // (NINJA-001 rule 6). One that doesn't fails the import as an absolute
+    // path outside what jobs may read does.
+    std::function<bool(const std::string& rel)> readable;
     // The workspaces' directories, below which an absolute path names a
     // workspace file, and the directories below which absolute paths are
     // the toolchain's or the host programs' (NINJA-001 rule 6).

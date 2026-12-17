@@ -211,3 +211,81 @@ TEST(NINJA001, TheImportCreatesAnEdgeJobPerEdgeOrOneNinjaJob) {
     EXPECT_EQ(one[0].job.resources.cpus, 4);
     EXPECT_EQ(one[0].job.outputs, (std::vector<std::string>{"build/", "build/hello"}));
 }
+
+// A ../ path names a place beside the build directory, but not Jolt's own
+// directories there, nor anything above /jolt (rule 6).
+TEST(NINJA001, WhereAJobSeesAPathRelativeToTheBuildDirectory) {
+    EXPECT_EQ(jolt::ninja::ShownAt("main.c"), std::optional<std::string>("/jolt/build/main.c"));
+    EXPECT_EQ(jolt::ninja::ShownAt("sub/../main.c"), std::optional<std::string>("/jolt/build/main.c"));
+    EXPECT_EQ(jolt::ninja::ShownAt("../common/c.h"), std::optional<std::string>("/jolt/common/c.h"));
+    for (const char* own : {"../src/x.c", "../out/x", "../tmp/x", "../home/x", "../deps/x", "../tools/x", "../build", "../../x.c", ".."}) {
+        EXPECT_FALSE(jolt::ninja::ShownAt(own)) << own;
+    }
+}
+
+TEST(NINJA001, ADotDotInputWhereJobsMayNotReadFailsTheImport) {
+    auto o = options({"main.c", "util.c", "../src/x.c", "../../x.c", "../common/x.c"});
+    o.readable = [](const std::string& rel) { return rel == "../common/x.c"; };
+    for (const char* in : {"../src/x.c", "../../x.c"}) {
+        auto r = import(std::string(hello) + "build x.o: cc " + in + "\ndefault hello x.o\n", o);
+        ASSERT_TRUE(std::holds_alternative<std::string>(r)) << in;
+        const std::string& e = std::get<std::string>(r);
+        EXPECT_NE(e.find("\"x.o\""), std::string::npos) << e;
+        EXPECT_NE(e.find(std::string("\"") + in + "\""), std::string::npos) << e;
+        EXPECT_NE(e.find("neither below the build directory"), std::string::npos) << e;
+    }
+    auto ok = import(std::string(hello) + "build x.o: cc ../common/x.c\ndefault hello x.o\n", o);
+    EXPECT_TRUE(std::holds_alternative<std::vector<ninja::Imported>>(ok)) << std::get<std::string>(ok);
+}
+
+// An absolute path below a dependency's staged artifact is a file of that
+// artifact, by the innermost staged path that holds it (rule 6).
+TEST(NINJA001, AFileOfADependencysStagedArtifactIsReadFromIt) {
+    auto o = options({"main.c"});
+    o.dependencies = {"/jolt/deps/linux-amd64-gcc/dep/headers", "/jolt/deps/linux-amd64-gcc/dep/headers/include/v.h"};
+    auto r = import("rule cc\n  command = cc -I/jolt/deps/linux-amd64-gcc/dep/headers/include -c $in -o $out\n"
+                    "build main.o: cc main.c | /jolt/deps/linux-amd64-gcc/dep/headers/include/v.h\n",
+                    o);
+    ASSERT_TRUE(std::holds_alternative<std::vector<ninja::Imported>>(r)) << std::get<std::string>(r);
+    using K = ninja::FileRef::Kind;
+    EXPECT_EQ(std::get<std::vector<ninja::Imported>>(r).front().inputs,
+              (std::vector<ninja::FileRef>{{K::source, "main.c", 0}, {K::dependency, "", 1}, {K::dependency, "include", 0}}));
+    // Without it, the path is outside what jobs may read.
+    o.dependencies.clear();
+    auto none = import("rule cc\n  command = cc -c $in -o $out\nbuild main.o: cc main.c | /jolt/deps/linux-amd64-gcc/dep/headers/include/v.h\n", o);
+    ASSERT_TRUE(std::holds_alternative<std::string>(none));
+    EXPECT_NE(std::get<std::string>(none).find("/jolt/deps/linux-amd64-gcc/dep/headers/include/v.h"), std::string::npos);
+}
+
+TEST(NINJA001, AnEdgeReadsADependencysFileFromItsArtifact) {
+    jolt::dsl::DeclaredJob imp;
+    imp.id = "gen/ninja#0";
+    imp.kind = "ninja.import";
+    imp.fields["file"] = Value::Generated("gen/gen#0", "out/build.ninja");
+    jolt::ninja::Result r;
+    ninja::Imported e;
+    e.label = "main.o";
+    e.outputs = {"main.o"};
+    e.inputs = {{ninja::FileRef::Kind::dependency, "/jolt/deps/linux-amd64-gcc/dep/headers/include/v.h", 0}};
+    e.command = {{false, "cc -c main.c -o main.o"}};
+    r.edges = {e};
+    const std::string encoded = jolt::ninja::Encode(r);
+    auto decoded = jolt::ninja::Decode(encoded);
+    ASSERT_TRUE(std::holds_alternative<jolt::ninja::Result>(decoded));
+    EXPECT_EQ(std::get<jolt::ninja::Result>(decoded).edges.front().inputs, e.inputs);
+    auto c = jolt::ninja::CreatedJobs(imp, encoded, false, [](const std::string& p) -> std::optional<Value> {
+        if (p != "/jolt/deps/linux-amd64-gcc/dep/headers/include/v.h") return std::nullopt;
+        return Value::Generated("dep/hdr#0", "include/v.h");
+    });
+    ASSERT_TRUE((std::holds_alternative<std::vector<jolt::cmake::native::CreatedJob>>(c))) << std::get<std::string>(c);
+    const auto& job = std::get<std::vector<jolt::cmake::native::CreatedJob>>(c).front().job;
+    ASSERT_EQ(job.inputs.size(), 1u);
+    EXPECT_EQ(job.inputs.front().producer, "dep/hdr#0");
+    EXPECT_EQ(job.inputs.front().text, "include/v.h");
+    ASSERT_TRUE(job.fields.contains("dependencies"));
+    EXPECT_EQ(job.fields.at("dependencies").items.size(), 1u);
+    // A path no dependency's artifact holds any more fails.
+    auto missing = jolt::ninja::CreatedJobs(imp, encoded, false, [](const std::string&) -> std::optional<Value> { return std::nullopt; });
+    ASSERT_TRUE(std::holds_alternative<std::string>(missing));
+    EXPECT_NE(std::get<std::string>(missing).find("\"main.o\""), std::string::npos);
+}

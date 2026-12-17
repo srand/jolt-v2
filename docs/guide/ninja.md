@@ -53,7 +53,19 @@ with the sandbox's error. Grant a program with
 
 A changed source reruns only the edges that read it. With `deps = gcc` and
 a `depfile`, a compile counts the headers it read, so a header change
-reruns only the compiles that include it.
+reruns only the compiles that include it: headers below the build
+directory, beside it through `../`, and in dependencies' artifacts.
+
+## Paths outside the build directory
+
+A relative path that leaves the build directory, such as
+`../common/util.c`, is read from where the build directory is: in the
+workspace for a workspace file, or in the artifact that holds a generated
+one. Jobs see the build directory at a fixed path, `/jolt/build`, so a
+`../` path leads to `/jolt/<name>`: it may go up one level only, and not
+into `src`, `build`, `out`, `tmp`, `home`, `deps` or `tools`, which are
+Jolt's own. The import fails for a `../` path that goes further or into
+one of those.
 
 ## A generated build file
 
@@ -67,7 +79,11 @@ task gen {
 ```
 
 The import job waits for the generator's job. The generated file may name
-the workspace's sources by their absolute paths.
+the workspace's sources by their absolute paths, and the files of the
+task's dependencies' artifacts by the paths where the generator saw them
+staged, below `/jolt/deps` (as `${hdr}` gives a param
+`hdr: path = deps.vh.hdr`): a job that reads one reads it from that
+artifact and waits for the job that produced it.
 
 ## What the import refuses
 
@@ -75,10 +91,14 @@ The import job fails, naming the edge's first output, for:
 
 - an output that is a source file, or that is outside the build directory;
 - an input that doesn't exist and that no edge outputs;
-- an absolute path that isn't below the build directory, a workspace, the
-  toolchain, a granted host program or `/bin/sh`;
+- an absolute path that isn't below the build directory, a workspace, a
+  dependency's staged artifact, the toolchain, a granted host program or
+  `/bin/sh`, and a `../` path that leaves the workspace or the artifact
+  the build directory is in, or leads where jobs can't be shown it;
 - an edge with `dyndep`, which isn't supported yet.
 
 A target that isn't in the file fails it too (with `ninja.opaque = true`,
-evaluation, for a workspace file). Edges with `generator = 1`, which
+evaluation fails instead for a workspace file; a generated file can only
+be read once it exists). With `ninja.opaque = true`, the import job still
+runs first, and is shown, to read the file. Edges with `generator = 1`, which
 regenerate the file, aren't imported; `restat` and `pool` are ignored.

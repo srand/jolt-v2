@@ -13,6 +13,8 @@
 #include "cmake/ninja.hpp"
 #include "cxx/primitives.hpp"
 
+#include <functional>
+#include <optional>
 #include <string>
 #include <utility>
 #include <variant>
@@ -35,7 +37,9 @@ inline constexpr const char* FilesOutput = "ninja.files";
 inline constexpr const char* OutDir = "build/";
 
 // The import job's result: the edges it imports, or none with opaque =
-// true, and the targets' files, relative to the build directory.
+// true, and the targets' files, relative to the build directory. A file of
+// a dependency's artifact (FileRef::Kind::dependency) is by the absolute
+// path where jobs see it staged.
 struct Result {
     bool opaque = false;
     std::vector<cmake::ninja::Imported> edges;
@@ -52,10 +56,24 @@ dsl::Value BuildDirOf(const dsl::Value& file);
 // rule 6), as a value where the build directory is; nothing if it leaves
 // the workspace or the artifact the build directory is in.
 std::optional<dsl::Value> SourceAt(const dsl::Value& build_dir, const std::string& rel);
+// Where a job sees a path relative to the build directory, possibly with
+// ../ (NINJA-001 rules 3 and 6): below the build directory, or beside it
+// below /jolt, but not in Jolt's own directories there (the job's out,
+// tmp, home, deps and tools, and the native modes' source and build
+// directories); nothing if a job can't be shown it.
+std::optional<std::string> ShownAt(const std::string& rel);
+
+// A file or directory of a dependency's artifact, by the path where jobs
+// see it staged, below /jolt/deps (NINJA-001 rule 6): the value that names
+// it in that artifact, or nothing if no dependency's artifact holds it.
+using Dependency = std::function<std::optional<dsl::Value>(const std::string& staged)>;
 
 // The jobs of an import job, from its encoded result; windows: the
 // execution platform runs a command line as it is, without /bin/sh
 // (NINJA-001 rule 7).
-std::variant<std::vector<cmake::native::CreatedJob>, std::string> CreatedJobs(const dsl::DeclaredJob& import, const std::string& encoded, bool windows);
+// A job that reads a file of a dependency's artifact reads it from that
+// artifact (dependency), and lists it in its field dependencies.
+std::variant<std::vector<cmake::native::CreatedJob>, std::string> CreatedJobs(const dsl::DeclaredJob& import, const std::string& encoded, bool windows,
+                                                                              const Dependency& dependency = nullptr);
 
 }  // namespace jolt::ninja

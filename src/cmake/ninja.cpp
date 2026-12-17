@@ -633,10 +633,17 @@ std::variant<std::vector<Imported>, std::string> Import(const Graph& graph, cons
     std::map<std::size_t, std::size_t> position;  // edge -> index among the imported
     for (std::size_t k = 0; k < order.size(); ++k) position[order[k]] = k;
     // The dependency whose staged artifact holds a path, and the path in it.
+    // The innermost one, by p's directories, as rule.ninja's dependencies
+    // are every file and directory their artifacts stage (NINJA-001).
+    std::map<std::string, std::size_t> dependencyAt;
+    for (std::size_t k = 0; k < o.dependencies.size(); ++k) dependencyAt.emplace(o.dependencies[k], k);
     auto dependency = [&](const std::string& p) -> std::optional<std::pair<std::size_t, std::string>> {
-        for (std::size_t k = 0; k < o.dependencies.size(); ++k) {
-            const std::string& d = o.dependencies[k];
-            if (below(p, d)) return std::pair{k, p == d ? std::string() : p.substr(d.size() + 1)};
+        if (dependencyAt.empty()) return std::nullopt;
+        for (std::string d = p; !d.empty() && d != "/";) {
+            if (auto it = dependencyAt.find(d); it != dependencyAt.end()) return std::pair{it->second, p == d ? std::string() : p.substr(d.size() + 1)};
+            auto slash = d.rfind('/');
+            if (slash == std::string::npos) break;
+            d = d.substr(0, slash);
         }
         return std::nullopt;
     };
@@ -717,6 +724,9 @@ std::variant<std::vector<Imported>, std::string> Import(const Graph& graph, cons
             // named relative to it outside it (NINJA-001 rules 3 and 6).
             if (o.source && (below(abs, o.build_dir) || !p.starts_with("/"))) {
                 std::string rel = below(abs, o.build_dir) ? inBuild(abs) : relativeOut(p);
+                // One outside the build directory only where jobs may read
+                // it (NINJA-001 rule 6).
+                if (!below(abs, o.build_dir) && o.readable && !o.readable(rel)) return outside(e, p);
                 if (!o.source(rel)) {
                     return std::format("the edge \"{}\" reads \"{}\", which is missing and which no edge outputs", im.label, p);
                 }

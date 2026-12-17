@@ -289,3 +289,107 @@ TEST_F(NinjaTest, NINJA001_AnInputOutsideTheBuildDirectoryIsReadFromTheWorkspace
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_TRUE(IsRegular(out("hello/files/build/hello"))) << printed;
 }
+
+// A compile's header reached through ../, which no edge names, counts by
+// content (rule 9): changing it runs the compile again.
+TEST_F(NinjaTest, NINJA001_AHeaderReachedThroughDotDotRerunsTheCompile) {
+    write("hello/build.ninja", helloNinja("", "-MD -MF $out.d"));
+    write("common/c.h", "#define ANSWER 0\n");
+    write("hello/main.c", "#include \"../common/c.h\"\nint util(void);\nint main(void) { return util() + ANSWER; }\n");
+    auto first = run({"hello"});
+    ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
+    auto again = run({"hello"});
+    ASSERT_EQ(again.exit_code, 0) << errors(again) << printed;
+    EXPECT_EQ(ranOfKind(again, inst, "ninja.edge"), 0u) << printed;
+    write("common/c.h", "#define ANSWER (0 * 1)\n");
+    auto r = run({"hello"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(ran(r, edge("main.o"))) << printed;
+    EXPECT_TRUE(ran(r, edge("hello"))) << printed;
+    EXPECT_FALSE(ran(r, edge("util.o"))) << printed;
+}
+
+// A ../ input where jobs can't be shown it, as Jolt's own src directory
+// beside the build directory, fails the import (rule 6).
+TEST_F(NinjaTest, NINJA001_ADotDotInputInJoltsOwnDirectoriesFailsTheImport) {
+    write("src/x.c", "int x(void) { return 0; }\n");
+    write("hello/build.ninja", helloNinja("build x.o: cc ../src/x.c\ndefault hello x.o\n"));
+    auto r = run({"hello"});
+    EXPECT_EQ(r.exit_code, 1);
+    std::string e = errors(r);
+    EXPECT_NE(e.find(inst + " ninja.import"), std::string::npos) << e << printed;
+    EXPECT_NE(e.find("\"x.o\""), std::string::npos) << e;
+    EXPECT_NE(e.find("\"../src/x.c\""), std::string::npos) << e;
+    EXPECT_EQ(ranOfKind(r, inst, "ninja.edge"), 0u) << printed;
+}
+
+// A generated build.ninja that names a header of a dependency's artifact by
+// the absolute path where its generator saw it staged (rule 6): the compile
+// reads it from that artifact, waits for its producer, and runs again when
+// it changes.
+TEST_F(NinjaTest, NINJA001_AFileOfADependencysStagedArtifact) {
+    auto hdrRules = [&](const std::string& value) {
+        write("build/rules/hdr.rules", "rule hdr {\n  use host.jolttest\n  job {\n    outputs = [\"include/v.h\"]\n"
+                                       "    run     = [\"${host.jolttest}\", \"__jolt-test\", \"write\", \"${out}/include/v.h\", \"#define V " +
+                                           value + "\\n\"]\n  }\n  provide hdr = outputs(\"v.h\")[0]\n}\n");
+    };
+    hdrRules("0");
+    write("dep/jolt.build", "task dep {\n  h = use rule.hdr\n  export vh { hdr = h.hdr }\n}\n");
+    write("build/rules/gen.rules", R"(rule gen {
+  param srcdir: path
+  param hdr: path = deps.vh.hdr
+  use host.jolttest
+  job {
+    outputs = ["out/build.ninja"]
+    run     = ["${host.jolttest}", "__jolt-test", "write", "${out}/out/build.ninja", "rule cc\n  command = cc -include ${hdr} -c $in -o $out\nrule link\n  command = cc $in -o $out\nbuild main.o: cc ${srcdir}/main.c | ${hdr}\nbuild gen: link main.o\n"]
+  }
+  provide file = outputs("build.ninja")[0]
+}
+)");
+    write("gen/jolt.build", "task gen {\n  requires = [dep]\n  g = use rule.gen { srcdir = \"src\" }\n  use rule.ninja { file = g.file }\n}\n");
+    write("gen/src/main.c", "int main(void) { return V; }\n");
+    const std::string g = "gen@linux-amd64-gcc";
+    auto r = run({"gen"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(ran(r, edge("main.o", g))) << printed;
+    EXPECT_TRUE(IsRegular(out("gen/files/build/gen"))) << printed;
+    auto again = run({"gen"});
+    ASSERT_EQ(again.exit_code, 0) << errors(again) << printed;
+    EXPECT_EQ(ranOfKind(again, g, "ninja.edge"), 0u) << printed;
+    hdrRules("(0 * 1)");
+    auto changed = run({"gen"});
+    ASSERT_EQ(changed.exit_code, 0) << errors(changed) << printed;
+    EXPECT_TRUE(ran(changed, edge("main.o", g))) << printed;
+}
+
+// With opaque = true, the import job is shown as a job (rule 13), and a
+// target that isn't in a build file another job generates fails it, as
+// the file can only be read once it exists (rule 14).
+TEST_F(NinjaTest, NINJA001_TheOpaqueImportJobIsShownAndFailsForAnUnknownTargetOfAGeneratedFile) {
+    write("hello/jolt.build", "task hello {\n  use rule.ninja\n  ninja.opaque = true\n}\n");
+    auto shown = run({"hello"});
+    ASSERT_EQ(shown.exit_code, 0) << errors(shown) << printed;
+    bool importShown = false;
+    for (const auto& j : shown.jobs) {
+        if (j.kind == "job" && j.name.starts_with(inst + " ninja.import")) importShown = true;
+    }
+    EXPECT_TRUE(importShown) << printed;
+    write("build/rules/gen.rules", R"(rule gen {
+  use host.jolttest
+  job {
+    outputs = ["out/build.ninja"]
+    run     = ["${host.jolttest}", "__jolt-test", "write", "${out}/out/build.ninja", "rule cc\n  command = cc -c $in -o $out\nbuild main.o: cc main.c\n"]
+  }
+  provide file = outputs("build.ninja")[0]
+}
+)");
+    write("gen/jolt.build", "task gen {\n  g = use rule.gen\n  use rule.ninja {\n    file    = g.file\n    opaque  = true\n    targets = [\"nope\"]\n  }\n}\n");
+    auto r = run({"gen"});
+    EXPECT_EQ(r.exit_code, 1);
+    std::string e = errors(r);
+    const std::string g = "gen@linux-amd64-gcc";
+    EXPECT_NE(e.find(g + " ninja.import"), std::string::npos) << e << printed;
+    EXPECT_NE(e.find("\"nope\""), std::string::npos) << e;
+    EXPECT_NE(e.find("out/build.ninja"), std::string::npos) << e;
+    EXPECT_EQ(ranOfKind(r, g, "ninja"), 0u) << printed;
+}

@@ -190,7 +190,7 @@ std::string Encode(const Result& r) {
         put(o, std::to_string(e.inputs.size()));
         for (const auto& in : e.inputs) {
             using K = cmake::ninja::FileRef::Kind;
-            put(o, in.kind == K::edge ? "e" : in.kind == K::workspace ? "w" : "s");
+            put(o, in.kind == K::edge ? "e" : in.kind == K::workspace ? "w" : in.kind == K::dependency ? "d" : "s");
             if (in.kind == K::edge) put(o, std::to_string(in.edge));
             put(o, in.path);
         }
@@ -230,6 +230,8 @@ std::variant<Result, std::string> Decode(const std::string& text) {
                 ref.edge = std::stoul(at);
             } else if (kind == "w") {
                 ref.kind = K::workspace;
+            } else if (kind == "d") {
+                ref.kind = K::dependency;
             } else if (kind != "s") {
                 r.bad = true;
                 break;
@@ -264,7 +266,22 @@ std::optional<Value> SourceAt(const Value& build_dir, const std::string& rel) {
     return Value::Generated(build_dir.producer, p);
 }
 
-std::variant<std::vector<cmake::native::CreatedJob>, std::string> CreatedJobs(const dsl::DeclaredJob& import, const std::string& encoded, bool windows) {
+std::optional<std::string> ShownAt(const std::string& rel) {
+    const std::string build = cmake::native::BuildDir;
+    const std::string p = filepath::Clean(build + "/" + rel).str();
+    if (p.starts_with(build + "/")) return p;
+    const std::string jobDir = parentOf(build);  // /jolt
+    if (!p.starts_with(jobDir + "/")) return std::nullopt;
+    const std::string rest = p.substr(jobDir.size() + 1);
+    const std::string first = rest.substr(0, rest.find('/'));
+    for (const char* own : {"src", "build", "out", "tmp", "home", "deps", "tools"}) {
+        if (first == own) return std::nullopt;
+    }
+    return p;
+}
+
+std::variant<std::vector<cmake::native::CreatedJob>, std::string> CreatedJobs(const dsl::DeclaredJob& import, const std::string& encoded, bool windows,
+                                                                              const Dependency& dependency) {
     auto fileIt = import.fields.find("file");
     if (fileIt == import.fields.end()) return std::format("{}: the import job has no file", import.id);
     const Value file = fileIt->second;
@@ -326,10 +343,16 @@ std::variant<std::vector<cmake::native::CreatedJob>, std::string> CreatedJobs(co
             j.outputs.push_back(std::string(OutDir) + p);
             if (auto it = place.find(std::string(OutDir) + p); it != place.end()) cj.files.emplace_back(it->second, it->first);
         }
+        std::vector<Value> deps;  // the files of dependencies' artifacts it reads (rule 6)
         for (const auto& in : e.inputs) {
             using K = cmake::ninja::FileRef::Kind;
             if (in.kind == K::edge) {
                 j.inputs.push_back(Value::Generated(id(in.edge), std::string(OutDir) + in.path));
+            } else if (in.kind == K::dependency) {
+                auto v = dependency ? dependency(in.path) : std::nullopt;
+                if (!v) return std::format("{}: the edge \"{}\" reads \"{}\", which no dependency's artifact holds", import.id, e.label, in.path);
+                j.inputs.push_back(*v);
+                deps.push_back(*v);
             } else if (in.kind == K::workspace) {
                 j.inputs.push_back(Value::Path(in.path));
             } else if (auto at = SourceAt(dir, in.path)) {
@@ -343,6 +366,7 @@ std::variant<std::vector<cmake::native::CreatedJob>, std::string> CreatedJobs(co
         for (const auto& part : e.command) cmd.segments.push_back(Segment{part.placeholder ? Segment::Kind::placeholder : Segment::Kind::text, part.text});
         if (windows) j.run = {std::move(cmd)};
         else j.run = {Value::String("/bin/sh"), Value::String("-c"), std::move(cmd)};
+        if (!deps.empty()) j.fields["dependencies"] = Value::List(std::move(deps));
         j.fields["description"] = Value::String(e.description);
         j.fields["depfile"] = Value::String(e.depfile);
         out.push_back(std::move(cj));
