@@ -2428,7 +2428,7 @@ requirements:
       # free (session offerLoop: at most -j's CPUs less what its own jobs
       # hold, Executor::CpusHeldByOthers; free memory less 10% of the
       # machine's; the chosen identities equal to its own, Executor::
-      # OwnIdentity), not with --cluster-only or a jobserver (ENGINE-005
+      # OwnIdentity), not with --remote-only (DIST-007) or a jobserver (ENGINE-005
       # S30). The scheduler assigns a READY job to the client only when no
       # free eligible worker can take it now (Scheduler::assignToClient,
       # freeWorkerFor, clientCanRun), and a job only the client can run
@@ -2463,9 +2463,9 @@ requirements:
       - kind: acceptance
         ref: tests/acceptance/remote_test.cpp#RemoteTest.DIST001_S37_AJobThatOnlyTheClientCanRunDoesntFailAfterTheWait
       - kind: acceptance
-        ref: tests/acceptance/remote_test.cpp#RemoteTest.DIST001_S39_ClusterOnlyKeepsTheClientFromTakingClusterJobs
+        ref: tests/acceptance/remote_test.cpp#RemoteTest.DIST001_S39_RemoteOnlyKeepsTheClientFromTakingClusterJobs
       - kind: acceptance
-        ref: tests/cli/main_test.cpp#CLI.DIST001_S40_ClusterOnlyWithoutRemoteIsAUsageError
+        ref: tests/acceptance/build_mode_test.cpp#BuildModeTest.DIST001_S40_RemoteOnlyWithoutASchedulerIsAnError
       - kind: acceptance
         ref: tests/acceptance/remote_test.cpp#RemoteTest.ENGINE005_S30_AClientThatUsesAJobserverTakesNoJobsFromTheCluster
       # S42 (rule 10, PYTHON-001 rule 1): a configuration's python
@@ -3171,6 +3171,67 @@ requirements:
         ref: tests/dsl/local_test.cpp#DIST006
       - kind: unit
         ref: tests/cache/client_test.cpp#ClientTest.DIST006
+  # DIST-007: engine::BuildMode (src/engine/build_mode.hpp). jolt build's
+  # --local, --local-only, --remote and --remote-only, and -l and -r as
+  # hidden flags of their own (src/cli/main.cpp ModeFlag), record each
+  # option in order as pflag parses it, so that -ll and -l -l count as
+  # twice; selectedMode makes a short option given twice its doubled form,
+  # takes the same mode twice as once, and reports two different modes,
+  # naming both options as given, as a usage error (exit code 2). The
+  # session (applyClientConfig) takes the command line's mode, else
+  # client.conf's mode = "..." (engine::LoadClientConfig, which rejects
+  # another value naming the file, its line and the value), else local;
+  # local-only never opens the shared cache (openSharedCache), remote-only
+  # makes no offers (startOffers); remoteNeeds names the mode and where it
+  # was selected when there is no scheduler; -v prints "mode <mode> from
+  # <where>" or "mode local by default". No fingerprint reads the mode.
+  - id: DIST-007
+    implementation:
+      - src/engine/build_mode.hpp
+      - src/engine/client_config.hpp
+      - src/engine/client_config.cpp
+      - src/engine/session.hpp
+      - src/engine/session.cpp
+      - src/cli/build.hpp
+      - src/cli/build.cpp
+      - src/cli/main.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/remote_test.cpp#RemoteTest.DIST007_S01_WithoutAnOptionOrAClientConfModeTheBuildIsLocalAndUsesTheSharedCache
+      - kind: acceptance
+        ref: tests/acceptance/remote_test.cpp#RemoteTest.DIST007_S02_LocalOnlyNeverConnectsToTheSharedCache
+      - kind: acceptance
+        ref: tests/acceptance/remote_test.cpp#RemoteTest.DIST007_S03_LocalFetchesAHitFromTheSharedCache
+      - kind: acceptance
+        ref: tests/acceptance/remote_test.cpp#RemoteTest.DIST007_S04_RemoteSendsJobsToTheCluster
+      - kind: acceptance
+        ref: tests/acceptance/remote_test.cpp#RemoteTest.DIST007_S05_RemoteOnlyKeepsTheClientFromTakingClusterJobs
+      - kind: acceptance
+        ref: tests/acceptance/build_mode_test.cpp#BuildModeTest.DIST007_AShortOptionGivenTwiceIsItsDoubledForm
+      - kind: acceptance
+        ref: tests/acceptance/remote_test.cpp#RemoteTest.DIST007_S06_ClientConfSetsTheDefaultMode
+      - kind: acceptance
+        ref: tests/acceptance/build_mode_test.cpp#BuildModeTest.DIST007_S06_VerboseNamesTheModeAndClientConf
+      - kind: acceptance
+        ref: tests/acceptance/remote_test.cpp#RemoteTest.DIST007_S07_AModeOptionReplacesClientConfs
+      - kind: acceptance
+        ref: tests/acceptance/build_mode_test.cpp#BuildModeTest.DIST007_S07_AModeOptionReplacesClientConfs
+      - kind: acceptance
+        ref: tests/acceptance/build_mode_test.cpp#BuildModeTest.DIST007_S08_TwoDifferentModesOnOneCommandLineAreAUsageError
+      - kind: unit
+        ref: tests/cli/main_test.cpp#CLI.DIST007_S08_TwoModesAreAUsageErrorBeforeTheBuildStarts
+      - kind: acceptance
+        ref: tests/acceptance/build_mode_test.cpp#BuildModeTest.DIST007_TheSameModeTwiceIsAsIfGivenOnce
+      - kind: acceptance
+        ref: tests/acceptance/build_mode_test.cpp#BuildModeTest.DIST007_S09_AnUnknownModeInClientConfIsAnError
+      - kind: acceptance
+        ref: tests/acceptance/build_mode_test.cpp#BuildModeTest.DIST007_S10_ARemoteModeFromClientConfWithoutASchedulerIsAnErrorNamingClientConf
+      - kind: acceptance
+        ref: tests/acceptance/remote_test.cpp#RemoteTest.DIST007_S11_AJobHasTheSameFingerprintInEveryMode
+      - kind: acceptance
+        ref: tests/acceptance/build_mode_test.cpp#BuildModeTest.DIST007_WithoutAnOptionOrClientConfTheModeIsLocal
+      - kind: acceptance
+        ref: tests/acceptance/build_mode_test.cpp#BuildModeTest.DIST007_ClusterOnlyIsGone
   - id: CMAKE-001
     implementation:
       - src/cmake/cmake.hpp

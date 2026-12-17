@@ -8,6 +8,7 @@
 #include "dsl/rules.hpp"
 #include "ident/fingerprint.hpp"
 #include "engine/build.hpp"
+#include "engine/build_mode.hpp"
 #include "engine/terminal.hpp"
 
 #include <gopp/chan.hpp>
@@ -167,14 +168,15 @@ struct SessionOptions {
     // CACHE-002's timeout (10 s) and retry delay (30 s), and the renewal
     // interval of holds (30 s, domain/README.md); tests shorten them.
     std::optional<std::chrono::milliseconds> shared_timeout, shared_retry, shared_renew;
-    // jolt build --remote: executing jobs run on the cluster of
-    // jolt.workspace's scheduler (DIST-001, ENGINE-005), with the build's
-    // priority (--priority, -10 to 10).
-    bool remote = false;
+    // The build mode the command line selected (DIST-007), and the option
+    // as given, as "-rr"; client.conf's mode, or local, if unset. In the
+    // remote modes executing jobs run on the cluster of the scheduler
+    // (DIST-001, ENGINE-005), with the build's priority (--priority, -10 to
+    // 10); in remote-only the client takes none of them (DIST-001 rule 34);
+    // local-only never connects to the shared cache.
+    std::optional<BuildMode> mode;
+    std::string mode_option;
     int priority = 0;
-    // jolt build --remote --cluster-only: the client takes none of the
-    // build's jobs from the cluster (DIST-001 rule 34).
-    bool cluster_only = false;
     // With --remote, the memory the client offers the cluster's jobs before
     // what they were assigned of it (DIST-001 rule 26): its available
     // memory above the memory threshold if unset; tests give their own.

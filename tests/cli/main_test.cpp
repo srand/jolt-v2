@@ -60,15 +60,21 @@ TEST(CLI, CompletionScriptsAreAvailable) {
     EXPECT_NE(r.out.find("bash completion"), std::string::npos);
 }
 
-TEST(CLI, DIST001_S40_ClusterOnlyWithoutRemoteIsAUsageError) {
-    auto r = run({"build", "--cluster-only", "lib"});
+TEST(CLI, DIST007_S08_TwoModesAreAUsageErrorBeforeTheBuildStarts) {
+    auto r = run({"build", "-r", "-l", "lib"});
     EXPECT_EQ(r.code, 2);
-    EXPECT_NE(r.err.find("--cluster-only"), std::string::npos) << r.err;
-    EXPECT_NE(r.err.find("needs --remote"), std::string::npos) << r.err;
+    EXPECT_NE(r.err.find("-r and -l"), std::string::npos) << r.err;
     EXPECT_EQ(r.err.find("no jolt.workspace"), std::string::npos) << "the error comes before the build starts: " << r.err;
-    // With --remote it starts the build, which here finds no workspace.
-    auto ok = run({"build", "--remote", "--cluster-only", "lib"});
-    EXPECT_NE(ok.err.find("no jolt.workspace"), std::string::npos) << ok.err;
+    // One mode, given in any of its forms, starts the build, which here
+    // finds no workspace.
+    for (std::vector<std::string> options : {std::vector<std::string>{"-l"}, {"-ll"}, {"-r"}, {"-rr"}, {"-l", "-l"}, {"-r", "-r"}, {"--local"},
+                                             {"--local-only"}, {"--remote"}, {"--remote-only"}, {"-kl"}, {"-rrk"}}) {
+        std::vector<std::string> args{"build"};
+        args.insert(args.end(), options.begin(), options.end());
+        args.push_back("lib");
+        auto ok = run(args);
+        EXPECT_NE(ok.err.find("no jolt.workspace"), std::string::npos) << options[0] << ": " << ok.err;
+    }
 }
 
 TEST(CLI, ENGINE008_S04_AnEmptySaltIsAnErrorBeforeTheBuildStarts) {

@@ -31,8 +31,8 @@ int Build(const BuildOptions& bo, const std::string& cwd, io::Writer& out, io::W
     opts.verbosity = bo.verbosity;
     opts.requests = bo.requests;
     opts.defaults = bo.defaults;
-    opts.remote = bo.remote;
-    opts.cluster_only = bo.cluster_only;
+    opts.mode = bo.mode;
+    opts.mode_option = bo.mode_option;
     opts.priority = bo.priority;
     opts.jobs = bo.jobs;
     opts.jobserver = bo.jobserver;

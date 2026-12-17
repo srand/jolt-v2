@@ -508,7 +508,7 @@ public:
 
         // jolt build --remote: what it needs, or an error before the build
         // starts (ENGINE-005, DIST-001, SEC-001).
-        if (opts_.remote && !inspect_ && !list_ && !check_) {
+        if (remoteMode() && !inspect_ && !list_ && !check_) {
             if (auto e = remoteNeeds()) return early(2, *e);
         }
 
@@ -574,7 +574,7 @@ public:
         executor_->SetJobLines([this](const std::string& line, const std::string& verbose) { emitJobLine(line, verbose); });
         // Transfer lines on a terminal; none for --remote, whose jobs'
         // transfers happen on workers (ENGINE-006 rule 26).
-        if (opts_.status && !opts_.remote) executor_->SetTransfers(&transfers_);
+        if (opts_.status && !remoteMode()) executor_->SetTransfers(&transfers_);
         // The builtin configuration host for a job's execution platform,
         // whose C/C++ toolchain links the build scripts of a rust job that
         // cross-compiles (RUST-001 rule 8, DIST-001).
@@ -644,12 +644,16 @@ public:
         for (const auto& line : nixDebug_) emit(2, line + "\n");
         nixDebug_.clear();
         // At the verbose level, the file that set each of the scheduler,
-        // shared cache and ca the build uses (DSL-026).
+        // shared cache and ca the build uses (DSL-026), and the build mode
+        // and where it was selected (DIST-007).
         if (!inspect_ && !list_) {
+            if (modeFrom_.empty()) emit(1, std::format("mode {} by default\n", BuildModeName(mode_)));
+            else emit(1, std::format("mode {} from {}\n", BuildModeName(mode_), modeFrom_));
             for (const auto& c : cluster_) emit(1, std::format("{} {} from {}\n", c.name, c.value, c.file));
         }
-        if (!inspect_ && !list_ && opts_.run_jobs && settings_.cache_url) openSharedCache();
-        if (opts_.remote && !inspect_ && !list_) {
+        // local-only never connects to the shared cache (DIST-007).
+        if (!inspect_ && !list_ && opts_.run_jobs && settings_.cache_url && mode_ != BuildMode::local_only) openSharedCache();
+        if (remoteMode() && !inspect_ && !list_) {
             if (auto e = openRemote()) return abandon(discovering, 2, *e);
         }
         // .jolt/out holds only the requested artifacts of this build (ENGINE-004).
@@ -657,7 +661,7 @@ public:
         // The machine toolchain of the version that a requested
         // configuration's toolchain definition sets, or an error before the
         // build starts (DSL-023); with --remote, the scheduler chooses one.
-        if (!inspect_ && !list_ && !opts_.remote && opts_.run_jobs) {
+        if (!inspect_ && !list_ && !remoteMode() && opts_.run_jobs) {
             std::set<std::string> names;
             const std::string def = settings_.default_config.value_or("host");
             if (requests.empty()) names.insert(def);
@@ -1776,16 +1780,35 @@ private:
         if (settings_.scheduler_url) cluster_.push_back({"scheduler", *settings_.scheduler_url, cc.scheduler_url ? conf : ws});
         if (settings_.cache_url) cluster_.push_back({"cache", *settings_.cache_url, cc.cache_url ? conf : ws});
         if (settings_.ca) cluster_.push_back({"ca", *settings_.ca, cc.ca ? conf : ws});
+        // The build mode: the command line's replaces client.conf's; local
+        // without either (DIST-007).
+        if (opts_.mode) {
+            mode_ = *opts_.mode;
+            modeFrom_ = opts_.mode_option.empty() ? "--" + std::string(BuildModeName(mode_)) : opts_.mode_option;
+        } else if (cc.mode) {
+            mode_ = *cc.mode;
+            modeFrom_ = std::format("{} line {}", conf, cc.mode_line);
+            modeInConf_ = true;
+        }
         return std::nullopt;
     }
     std::vector<Inspection::ClusterSetting> cluster_;
+    // The build mode (DIST-007), and where it was selected: the option as
+    // given, or client.conf and its line; empty for the default.
+    BuildMode mode_ = opts_.mode.value_or(BuildMode::local);
+    std::string modeFrom_;
+    bool modeInConf_ = false;
+    bool remoteMode() const { return IsRemote(mode_); }
 
-    // What jolt build --remote needs before the build starts: a scheduler
-    // (ENGINE-005) and a shared cache (DIST-001) in jolt.workspace, a token
-    // (SEC-001) and the workspace's ca, if it names one. An error makes the
-    // command exit with code 2.
+    // What a remote mode needs before the build starts: a scheduler
+    // (ENGINE-005, DIST-007) in jolt.workspace or client.conf, a shared
+    // cache (DIST-001), a token (SEC-001) and the workspace's ca, if it
+    // names one. An error makes the command exit with code 2.
     std::optional<std::string> remoteNeeds() {
-        if (!settings_.scheduler_url) return std::string("--remote needs a scheduler in jolt.workspace");
+        if (!settings_.scheduler_url) {
+            return std::format("the build mode {}, selected {} {}, needs a scheduler in jolt.workspace or client.conf", BuildModeName(mode_),
+                               modeInConf_ ? "in" : "with", modeFrom_);
+        }
         if (!settings_.cache_url) return std::string("--remote needs a shared cache in jolt.workspace");
         sec::TokenSource src;
         if (opts_.token) {
@@ -2024,7 +2047,7 @@ private:
             return Executor::ChosenToolchain{ch.identity, ch.triple};
         });
         // The client also takes the build's jobs that would wait, unless
-        // --cluster-only or a jobserver says otherwise (DIST-001 rules 25
+        // --remote-only or a jobserver says otherwise (DIST-001 rules 25
         // and 34, ENGINE-005).
         startOffers();
         return std::nullopt;
@@ -2087,7 +2110,7 @@ private:
     }
 
     void startOffers() {
-        if (opts_.cluster_only || executor_->HasJobserver() || !remote_) return;
+        if (mode_ == BuildMode::remote_only || executor_->HasJobserver() || !remote_) return;
         offeringStarted_ = true;
         offering_.Add(1);
         gopp::go([this, stop = offerStop_] {

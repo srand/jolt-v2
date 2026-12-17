@@ -27,7 +27,8 @@ std::string errnoText(const gopp::error& err) {
     return err ? std::string(err.Error().view()) : std::string();
 }
 
-constexpr std::string_view Settings = "ca = \"<path>\", cache { url = \"https://...\" } and scheduler { url = \"https://...\" }";
+constexpr std::string_view Settings =
+    "ca = \"<path>\", cache { url = \"https://...\" }, scheduler { url = \"https://...\" } and mode = \"<build mode>\"";
 
 struct Fail {
     dsl::Error err;
@@ -66,6 +67,14 @@ public:
         for (const auto& s : f_.stmts) {
             if (s.kind == dsl::Stmt::Kind::assign && s.target.size() == 1 && s.target[0] == "ca" && s.op == "=") {
                 c.ca = ca(s);
+            } else if (s.kind == dsl::Stmt::Kind::assign && s.target.size() == 1 && s.target[0] == "mode" && s.op == "=") {
+                // The default build mode (DIST-007).
+                std::string m = text(*s.value, "mode");
+                c.mode = ParseBuildMode(m);
+                if (!c.mode) {
+                    fail(s.value->pos, std::format("mode \"{}\" isn't a build mode: the modes are local, local-only, remote and remote-only", m));
+                }
+                c.mode_line = s.pos.line;
             } else if (s.kind == dsl::Stmt::Kind::block && !s.label && (s.keyword == "cache" || s.keyword == "scheduler")) {
                 (s.keyword == "cache" ? c.cache_url : c.scheduler_url) = url(s);
             } else {

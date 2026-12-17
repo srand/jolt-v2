@@ -114,9 +114,11 @@ scheduler { url = "https://10.200.0.100:9191" }
 | `ca` | A PEM file with certificates to trust in addition to the OS's root certificates. A relative path is relative to the directory of `client.conf`. |
 | `cache { url = ... }` | The address of the shared cache. Must be `https://`. |
 | `scheduler { url = ... }` | The address of the scheduler. Must be `https://`. |
+| `mode = "..."` | Your default [build mode](cli.md#build-modes): `"local"`, `"local-only"`, `"remote"` or `"remote-only"`. A mode option of `jolt build` (`-l`, `-ll`, `-r`, `-rr`) replaces it; without either the mode is local. Another value is an error naming `client.conf`, the line and the value. `jolt.workspace` sets no mode. |
 
-Each setting `client.conf` has replaces the workspace block's, for every
-workspace you build; each one it leaves out comes from `jolt.workspace`.
+Each of `ca`, `cache` and `scheduler` that `client.conf` has replaces the
+workspace block's, for every workspace you build; each one it leaves out
+comes from `jolt.workspace`.
 Nothing else may be in the file: no workspace block, and no token, which
 stays in the token file or `JOLT_TOKEN`. Any other statement, a `url` that
 isn't `https://`, and a `ca` that doesn't exist or holds no PEM

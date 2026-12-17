@@ -1,6 +1,8 @@
 // jolt build (ENGINE-001 to ENGINE-003, so far as they are implemented).
 #pragma once
 
+#include "engine/build_mode.hpp"
+
 #include <gopp/io.hpp>
 
 #include <functional>
@@ -21,8 +23,10 @@ struct BuildOptions {
     std::string salt;                   // --salt (ENGINE-008)
     bool probe_toolchains = false;      // --probe-toolchains (IDENT-003)
     int verbosity = 0;                  // -v (ENGINE-006)
-    bool remote = false;                // --remote (DIST-001, ENGINE-005)
-    bool cluster_only = false;          // --cluster-only (DIST-001)
+    // -l, -ll, -r, -rr and their long forms (DIST-007): the build mode, and
+    // the option as given; client.conf's or local if unset.
+    std::optional<engine::BuildMode> mode;
+    std::string mode_option;
     int priority = 0;                   // --priority (DIST-001)
     std::optional<int> jobs;            // -j, --jobs (ENGINE-005)
     std::optional<std::string> jobserver;  // --jobserver (ENGINE-005)

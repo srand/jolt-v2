@@ -14,13 +14,17 @@
 #include "sec/client.hpp"
 
 #include <gopp/cmd.hpp>
+#include <gopp/errors.hpp>
 #include <gopp/fmt.hpp>
 #include <gopp/os.hpp>
 #include <gopp/term.hpp>
 
+#include <algorithm>
+#include <format>
 #include <istream>
 #include <streambuf>
 #include <string>
+#include <variant>
 
 namespace jolt::cli {
 
@@ -86,6 +90,73 @@ std::vector<std::pair<std::string, std::string>> defaultOptions(const std::vecto
     return out;
 }
 
+// An option that selects the build mode (DIST-007), each time it is given:
+// a short one, -l or -r, by its letter, or a long one by its mode.
+struct ModeOption {
+    char letter = 0;
+    engine::BuildMode mode = engine::BuildMode::local;
+    std::string spelled;  // as given, for a long one
+};
+
+// A flag that records itself in order each time it is given, so that -l -l
+// is -ll and two different modes can be named as given (DIST-007).
+class ModeFlag final : public pflag::Value {
+public:
+    ModeFlag(std::vector<ModeOption>* given, ModeOption option) : given_(given), option_(std::move(option)) {}
+    gopp::string String() const override { return "false"; }
+    gopp::error Set(gopp::string s) override {
+        if (s == "false") return nullptr;
+        if (s != "true") return errors::New("a build mode option takes no value");
+        given_->push_back(option_);
+        return nullptr;
+    }
+    gopp::string Type() const override { return "bool"; }
+
+private:
+    std::vector<ModeOption>* given_;
+    ModeOption option_;
+};
+
+// The build mode the options select, as given, or none; or a usage error
+// (DIST-007 rules 2 and 4). A short option given twice is its doubled form,
+// -l -l is -ll; the same mode given twice is as if given once; two
+// different modes are an error naming both options as given.
+std::variant<std::optional<std::pair<engine::BuildMode, std::string>>, std::string> selectedMode(const std::vector<ModeOption>& given) {
+    using engine::BuildMode;
+    struct Selected {
+        BuildMode mode;
+        std::string spelled;
+        std::size_t at;
+    };
+    std::vector<Selected> selected;
+    for (char letter : {'l', 'r'}) {
+        std::size_t n = 0, first = 0;
+        for (std::size_t k = 0; k < given.size(); ++k) {
+            if (given[k].letter != letter) continue;
+            if (n++ == 0) first = k;
+        }
+        if (n == 0) continue;
+        const std::string one = std::string("-") + letter, two = one + letter;
+        if (n > 2) {
+            return std::format("{} is given {} times: {} selects the build mode {} and {} the build mode {}", one, n, one,
+                               letter == 'l' ? "local" : "remote", two, letter == 'l' ? "local-only" : "remote-only");
+        }
+        BuildMode m = letter == 'l' ? (n == 1 ? BuildMode::local : BuildMode::local_only) : (n == 1 ? BuildMode::remote : BuildMode::remote_only);
+        selected.push_back({m, n == 1 ? one : two, first});
+    }
+    for (std::size_t k = 0; k < given.size(); ++k) {
+        if (!given[k].letter) selected.push_back({given[k].mode, given[k].spelled, k});
+    }
+    if (selected.empty()) return std::nullopt;
+    std::sort(selected.begin(), selected.end(), [](const Selected& a, const Selected& b) { return a.at < b.at; });
+    for (const auto& s : selected) {
+        if (s.mode == selected[0].mode) continue;
+        return std::format("{} and {} select different build modes, {} and {}: give one", selected[0].spelled, s.spelled,
+                           engine::BuildModeName(selected[0].mode), engine::BuildModeName(s.mode));
+    }
+    return std::pair{selected[0].mode, selected[0].spelled};
+}
+
 }  // namespace
 
 int Main(std::vector<std::string> args, const std::string& cwd, io::Writer& out, io::Writer& err, std::size_t terminal_columns, bool exits_after,
@@ -111,6 +182,7 @@ int Main(std::vector<std::string> args, const std::string& cwd, io::Writer& out,
     gopp::isize jobs = 0;      // jolt build -j (ENGINE-005)
     string jobserver;          // jolt build --jobserver (ENGINE-005)
     std::vector<string> defaultValues;  // jolt build, inspect and clean -d (DSL-004)
+    std::vector<ModeOption> modeGiven;  // jolt build's build mode options, in order (DIST-007)
     const std::string defaultUsage = "make <value> the default of the task's parameter, for every instance that doesn't bind it (repeatable)";
     auto runBuild = [&](std::span<const string> a, bool salt_given, bool jobs_given = false, bool jobserver_given = false) {
         bo.requests = strings(a);
@@ -128,11 +200,17 @@ int Main(std::vector<std::string> args, const std::string& cwd, io::Writer& out,
             code = 2;
             return;
         }
-        if (bo.cluster_only && !bo.remote) {
-            // A usage error before the build starts (DIST-001 rule 34, ENGINE-003).
-            gopp::fmt::Println(err, "--cluster-only needs --remote: it keeps the client from taking the cluster's jobs of a --remote build");
+        // The build mode; two different ones are a usage error before the
+        // build starts (DIST-007, ENGINE-003).
+        auto mode = selectedMode(modeGiven);
+        if (auto* e = std::get_if<std::string>(&mode)) {
+            gopp::fmt::Println(err, "{}", *e);
             code = 2;
             return;
+        }
+        if (const auto& m = std::get<0>(mode)) {
+            bo.mode = m->first;
+            bo.mode_option = m->second;
         }
         if (jobs_given) {
             // At least 1; an error before the build starts (ENGINE-005,
@@ -186,10 +264,27 @@ int Main(std::vector<std::string> args, const std::string& cwd, io::Writer& out,
     build->Flags()->StringVarP(&salt, "salt", "s", "", "include this text in every job's fingerprint");
     build->Flags()->BoolVar(&bo.probe_toolchains, "probe-toolchains", false,
                             "discover every toolchain the build uses again, rather than use what the local cache keeps of it");
-    build->Flags()->BoolVar(&bo.remote, "remote", false, "run the jobs that execute on the cluster of jolt.workspace's scheduler");
+    // The build modes (DIST-007): a long option each, and -l and -r, which
+    // given twice (-ll, -rr) select local-only and remote-only. The short
+    // ones are flags of their own, hidden, so that each option is named as
+    // given.
+    auto modeFlag = [&](std::string_view name, std::string_view shorthand, ModeOption o, std::string_view usage) {
+        pflag::Flag* f = build->Flags()->VarPF(make_ptr<ModeFlag>(&modeGiven, std::move(o)), name, shorthand, usage);
+        f->NoOptDefVal = "true";
+        if (!shorthand.empty()) f->Hidden = true;
+    };
+    using engine::BuildMode;
+    modeFlag("local", "", {0, BuildMode::local, "--local"},
+             "-l: run the jobs on this machine, with the shared cache if one is configured (the default)");
+    modeFlag("local-only", "", {0, BuildMode::local_only, "--local-only"},
+             "-ll: run the jobs on this machine, with the local cache only: never connect to the shared cache");
+    modeFlag("remote", "", {0, BuildMode::remote, "--remote"},
+             "-r: run the jobs on the cluster of the scheduler; this machine also runs those that would wait");
+    modeFlag("remote-only", "", {0, BuildMode::remote_only, "--remote-only"},
+             "-rr: run the jobs on the cluster of the scheduler, none of the cluster's jobs on this machine");
+    modeFlag("mode-l", "l", {'l', BuildMode::local, "-l"}, "-l, -ll");
+    modeFlag("mode-r", "r", {'r', BuildMode::remote, "-r"}, "-r, -rr");
     build->Flags()->IntVar(&priority, "priority", 0, "the priority of a --remote build, from -10 to 10");
-    build->Flags()->BoolVar(&bo.cluster_only, "cluster-only", false,
-                            "with --remote, run no jobs from the cluster on this machine, only those that create jobs and those of local tasks");
     build->Flags()->IntVarP(&jobs, "jobs", "j", 0, "use at most this many CPUs for the jobs that run on this machine");
     build->Flags()->StringVar(&jobserver, "jobserver", "", "take job slots from this jobserver, a FIFO or character device, as make does");
     build->Flags()->StringArrayVarP(&defaultValues, "default", "d", {}, defaultUsage);

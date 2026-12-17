@@ -80,7 +80,7 @@ jolt build --remote --priority 5 app   # CI: a ci token allows up to 10
   stays in your local cache, and the jobs that read it run on your machine
   too. Your own toolchain is never what the scheduler chooses, and a job
   that uses a toolchain whose identity on your machine differs from the
-  chosen one stays on the workers. `--cluster-only` turns this off; a
+  chosen one stays on the workers. `--remote-only` (`-rr`) turns this off; a
   build that uses a jobserver (`--jobserver` or `make`'s) never takes
   cluster jobs.
 - **Output looks the same.** A worker's job line and output appear as for a

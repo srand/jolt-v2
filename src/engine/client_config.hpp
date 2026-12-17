@@ -5,10 +5,13 @@
 //   ca = "certs/jolt-test-ca.pem"                      // relative to client.conf's directory
 //   cache     { url = "https://10.200.0.100:9190" }
 //   scheduler { url = "https://10.200.0.100:9191" }
+//   mode = "remote"                                    // the default build mode (DIST-007)
 //
 // Each setting it has replaces jolt.workspace's (DSL-011); it holds no token
 // and changes no fingerprint.
 #pragma once
+
+#include "engine/build_mode.hpp"
 
 #include <optional>
 #include <string>
@@ -20,6 +23,9 @@ struct ClientConfig {
     std::optional<std::string> ca;  // absolute; exists and holds a PEM certificate
     std::optional<std::string> cache_url;      // https only
     std::optional<std::string> scheduler_url;  // https only
+    // mode = "...": the default build mode (DIST-007), and its line.
+    std::optional<BuildMode> mode;
+    int mode_line = 0;
 };
 
 // $XDG_CONFIG_HOME/jolt/client.conf, by default ~/.config/jolt/client.conf
@@ -27,10 +33,11 @@ struct ClientConfig {
 std::string DefaultClientConfig();
 
 // client.conf's settings; none if the file doesn't exist. Any statement but
-// ca, cache { url } and scheduler { url } at the top level is an error naming
-// the file, its line and the statement; so is a url that isn't https, and a
-// ca file that doesn't exist or holds no PEM certificate, which names the
-// file and the ca path.
+// ca, cache { url }, scheduler { url } and mode at the top level is an error
+// naming the file, its line and the statement; so is a url that isn't https,
+// a ca file that doesn't exist or holds no PEM certificate, which names the
+// file and the ca path, and a mode that isn't one of the four build modes,
+// which names the file, its line and the value (DIST-007).
 std::variant<ClientConfig, std::string> LoadClientConfig(const std::string& file);
 
 }  // namespace jolt::engine

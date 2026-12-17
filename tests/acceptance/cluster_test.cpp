@@ -348,9 +348,9 @@ protected:
         write("jolt.workspace", w);
     }
 
-    // --cluster-only: the client takes none of the cluster's jobs (DIST-001
+    // --remote-only: the client takes none of the cluster's jobs (DIST-001
     // rule 34), for the scenarios about what no worker can run.
-    bool clusterOnly = false;
+    bool remoteOnly = false;
 
     SessionResult run(std::vector<std::string> requests, bool remote, const std::string& localCache) {
         printed.clear();
@@ -358,8 +358,7 @@ protected:
         o.cwd = ws;
         o.requests = std::move(requests);
         o.cache_dir = localCache;
-        o.remote = remote;
-        o.cluster_only = clusterOnly;
+        if (remote) o.mode = remoteOnly ? jolt::engine::BuildMode::remote_only : jolt::engine::BuildMode::remote;
         o.run_jobs = true;
         o.verbosity = verbosity;
         if (gopp::os::LookupEnv("JOLT_TEST_DIFF").second) o.verbosity = 2;
@@ -1050,7 +1049,7 @@ TEST_F(ClusterTest, DIST005_S04_AJobWhoseEnvironmentNoWorkerCanPrepareFailsAfter
     startWorker("w1", WorkerSetup{.has_nix = false, .nix_store = nullptr});
     // The client, in the environment it exports, could run it (DIST-001
     // rule 27): no worker can.
-    clusterOnly = true;
+    remoteOnly = true;
     write("build/rules/test.rules", plainRules);
     write("gen/in.txt", "a\n");
     write("gen/jolt.build", "task gen {\n  use rule.text.shout { src = \"in.txt\" }\n}\n");
@@ -1094,7 +1093,7 @@ TEST_F(ClusterTest, DIST005_S06_AStorePathNoWorkerCanRealiseFailsTheJobNamingIt)
     auto store = std::make_shared<jolt::testing::FakeNixStore>();
     store->unrealisable.insert(*shStorePath);
     startWorker("w1", WorkerSetup{.has_nix = true, .nix_store = store});
-    clusterOnly = true;  // as in S04
+    remoteOnly = true;  // as in S04
     write("build/rules/test.rules", plainRules);
     write("gen/in.txt", "a\n");
     write("gen/jolt.build", "task gen {\n  use rule.text.shout { src = \"in.txt\" }\n}\n");

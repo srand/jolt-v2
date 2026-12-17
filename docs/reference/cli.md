@@ -90,8 +90,10 @@ given, and what they require.
 | `--jobserver <path>` | Take job slots from an external jobserver, as GNU make and ninja do: `<path>` is a FIFO, or a character device that behaves like one (such as `/dev/steve`), holding one byte per free slot. Jolt has one implicit slot of its own, which one running job uses; every other job that runs a command takes one slot per CPU it needs (its `cpus`) and gives them back when it ends. A job that can't get all its slots runs once no other job of the build runs, on those it holds, and `${cpus}` gives their number. The machine's CPU limit still applies. Jobs get `MAKEFLAGS=--jobserver-auth=fifo:<path>` and can read and write `<path>`, so `make` inside them takes slots from the same pool; neither changes a fingerprint. Without `--jobserver`, Jolt uses the jobserver of `MAKEFLAGS`'s `--jobserver-auth=fifo:<path>`, so a build started by `make` shares its slots; the older `--jobserver-auth=<r>,<w>` form, or a jobserver that can't be opened, is ignored with a warning. A path that doesn't exist or isn't a FIFO or character device is an error (exit code `2`). Every slot is given back before Jolt exits, also on Ctrl-C. |
 | `-d <task>:<param>=<value>`, `--default ...` | Change the default of a task's parameter for this build; see [Changing a parameter's default](#changing-a-parameters-default-d). |
 | `-v`, `-vv` | More output, see below. |
-| `--remote` | Run the jobs that execute on the build cluster of the scheduler that `jolt.workspace` names, see below. |
-| `--cluster-only` | With `--remote`, keep this machine from running the build's cluster jobs: every job waits for a worker. Without `--remote` it is an error (exit code `2`). |
+| `-l`, `--local` | The build mode local, the default: run the jobs on this machine, with the shared cache if one is configured. See [Build modes](#build-modes). |
+| `-ll`, `--local-only` | The build mode local-only: run the jobs on this machine with the local cache only, never connecting to the shared cache. |
+| `-r`, `--remote` | The build mode remote: run the jobs that execute on the build cluster of the scheduler that `jolt.workspace` or `client.conf` names, see below. |
+| `-rr`, `--remote-only` | The build mode remote-only: as `--remote`, but keep this machine from running the build's cluster jobs: every job waits for a worker. |
 | `--priority <n>` | The priority of a `--remote` build, from `-10` to `10`, `0` by default. A developer token allows at most `0`, a ci token `10`. |
 
 What it prints:
@@ -147,8 +149,11 @@ What it prints:
   what was kept, such as `succeeded nix.prepare shell.nix: kept (0.0 s)`;
   also a line for each job that discovers, parses,
   instantiates, looks up (ending in `: hit` or `: miss`) or fetches, and,
-  when the build starts, the scheduler, shared cache and `ca` it uses, each
-  with the file that set it, `jolt.workspace` or your
+  when the build starts, its [build mode](#build-modes) and where it was
+  selected, such as `mode remote-only from -rr`,
+  `mode remote from /home/me/.config/jolt/client.conf line 1` or
+  `mode local by default`, and the scheduler, shared cache and `ca` it
+  uses, each with the file that set it, `jolt.workspace` or your
   [`client.conf`](workspace.md#clientconf-your-own-cluster), such as
   `cache https://10.200.0.100:9190 from /home/me/.config/jolt/client.conf`.
 - **Debug** (`-vv`): also each lookup's fingerprint and result, and for
@@ -164,7 +169,8 @@ A single-job request (`:<output>`) runs that job and the jobs it reads
 from, prints its line even on a cache hit, and places nothing in
 `.jolt/out`.
 
-With a shared cache in `jolt.workspace`, a lookup that misses the local
+With a shared cache in `jolt.workspace` or `client.conf`, and in any build
+mode but local-only, a lookup that misses the local
 cache asks the shared cache, and a hit is downloaded into the local cache.
 If the token may write (a ci or worker token), the artifact of every job
 that ran is uploaded in the background, and the build waits for its
@@ -210,7 +216,34 @@ succeeded, 0 failed, 25 cancelled`.
 Exit codes: `0` succeeded, `1` failed, `2` an error before the build
 started (no `jolt.workspace`, invalid command line), `130` interrupted.
 
-With `--remote`, the client still discovers, parses and looks up every job
+### Build modes
+
+A build runs in one of four build modes, which say where its jobs run and
+which caches it uses:
+
+| Mode | Option | Jobs run | Caches |
+| --- | --- | --- | --- |
+| local (the default) | `-l`, `--local` | on this machine | the local cache, and the shared cache if one is configured: lookups that miss locally ask it, and with a token that may write, what the build produces is uploaded |
+| local-only | `-ll`, `--local-only` | on this machine | the local cache only: Jolt never connects to the shared cache, looks nothing up there, uploads nothing and warns of nothing about it |
+| remote | `-r`, `--remote` | on the cluster; this machine also runs the cluster jobs that would wait | the shared cache, see below |
+| remote-only | `-rr`, `--remote-only` | on the cluster only: this machine runs only jobs that create jobs and those of `local = true` tasks | the shared cache |
+
+A short option given twice is its doubled form: `-l -l` is `-ll`, `-r -r`
+is `-rr`. The same mode given twice is as if given once
+(`-rr --remote-only`); two different modes, such as `-r -l` or
+`-l -rr`, are an error naming both options (exit code `2`).
+
+Your [`client.conf`](workspace.md#clientconf-your-own-cluster) may set
+the default mode, `mode = "remote"`; a mode option on the command line
+replaces it, and without either the mode is local. `jolt.workspace` sets
+no mode. The remote modes need a scheduler, in `jolt.workspace` or
+`client.conf`: without one, `jolt build` exits with `2` before the build
+starts, with an error naming the mode and where it was selected, such as
+`the build mode remote-only, selected with -rr, needs a scheduler in
+jolt.workspace or client.conf`. The mode is part of no fingerprint: a job
+has the same fingerprint, and shares its artifact, in every mode.
+
+With `--remote` (either remote mode), the client still discovers, parses and looks up every job
 itself, and sends each job that has to execute to the scheduler as soon as
 its lookup misses, while it pushes the workspace files the job declares to
 the shared cache. A lookup counts only the shared cache: an artifact that
@@ -219,13 +252,13 @@ is shown as a local job's, and requested artifacts are fetched from the
 shared cache into `.jolt/out`. Jobs that create jobs from an artifact
 (`cmake.import`, `meson.import`) still run on the client. The client also
 runs the build's cluster jobs that no free worker can take, with the CPUs
-and memory it has free (`-j` limits them), unless `--cluster-only` is
-given or the build uses a jobserver. If the
+and memory it has free (`-j` limits them), unless the mode is
+remote-only (`-rr`) or the build uses a jobserver. If the
 connection drops, the client attaches to its build again, and resubmits
 it if the scheduler restarted; an unreachable scheduler is tried 8 times
 over about 150 s. `--remote` exits with `2` before the build starts when
-`jolt.workspace` has no scheduler (`--remote needs a scheduler in
-jolt.workspace`) or no shared cache, when no token is configured or the
+neither `jolt.workspace` nor `client.conf` names a scheduler (see
+[Build modes](#build-modes)) or a shared cache, when no token is configured or the
 token file can be read by others, when the scheduler refuses the build
 (a priority the token doesn't allow, another fingerprint format version)
 or stays unreachable. See [Remote builds](../remote-builds.md).

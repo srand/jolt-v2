@@ -383,7 +383,12 @@ protected:
     std::string printed;
     std::optional<int> jobs;  // jolt build -j (ENGINE-005)
     std::optional<gopp::chan<int>> interrupts;  // the user's (ENGINE-003)
-    bool clusterOnly = false;                    // --cluster-only (DIST-001)
+    bool remoteOnly = false;                     // --remote-only (DIST-001, DIST-007)
+    // The build mode, which replaces build()'s remote and remoteOnly, the
+    // option as given, and the user's client.conf (DIST-007, DSL-026).
+    std::optional<BuildMode> mode;
+    std::string modeOption;
+    std::optional<std::string> clientConf;
     std::optional<std::vector<std::pair<std::string, std::string>>> environment;  // MAKEFLAGS (ENGINE-005)
     gopp::sync::Mutex printedMu;
     // What the build printed so far, while it runs.
@@ -475,12 +480,14 @@ protected:
         o.cwd = ws;
         o.requests = std::move(requests);
         o.cache_dir = localCache;
-        o.remote = remote;
+        if (mode) o.mode = mode;
+        else if (remote) o.mode = remoteOnly ? BuildMode::remote_only : BuildMode::remote;
+        o.mode_option = modeOption;
+        o.client_config = clientConf;
         o.priority = priority;
         o.jobs = jobs;
         o.interrupts = interrupts;
         o.verbosity = verbosity;
-        o.cluster_only = clusterOnly;
         o.environment = environment;
         o.print = [this](const std::string& s) {
             std::lock_guard g(printedMu);
@@ -949,9 +956,9 @@ TEST_F(RemoteTest, DIST001_S36_S38_AClientWithAReadOnlyTokenKeepsWhatItRunsInIts
     EXPECT_EQ(x.Ran().size(), 2u);
 }
 
-// S39: with --cluster-only the client takes nothing: the second job waits
+// S39: with --remote-only the client takes nothing: the second job waits
 // for the worker's CPU, although the client could run it.
-TEST_F(RemoteTest, DIST001_S39_ClusterOnlyKeepsTheClientFromTakingClusterJobs) {
+TEST_F(RemoteTest, DIST001_S39_RemoteOnlyKeepsTheClientFromTakingClusterJobs) {
     const std::string gcc = clientGcc(Join(base, "ident"));
     if (gcc.empty()) GTEST_SKIP() << "no gcc on PATH";
     startScheduler();
@@ -963,7 +970,7 @@ TEST_F(RemoteTest, DIST001_S39_ClusterOnlyKeepsTheClientFromTakingClusterJobs) {
         gopp::time::Sleep(gopp::time::Millisecond * 1500);
         w.Release();
     });
-    clusterOnly = true;
+    remoteOnly = true;
     auto r = build({"pair", "huge"}, ciToken);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_EQ(w.Ran().size(), 2u);
@@ -1102,10 +1109,15 @@ TEST_F(RemoteTest, DIST004_S05_AClientResubmitsItsBuildAfterASchedulerRestart) {
 // ---------------------------------------------------------------------------
 
 TEST_F(RemoteTest, ENGINE005_S02_RemoteWithoutASchedulerIsAnError) {
+    // Neither jolt.workspace nor a client.conf names a scheduler.
     workspace(false);
+    modeOption = "--remote";
     auto r = build({"pair"}, ciToken);
     EXPECT_EQ(r.exit_code, 2);
-    EXPECT_EQ(errors(r), "--remote needs a scheduler in jolt.workspace\n");
+    EXPECT_EQ(errors(r), "the build mode remote, selected with --remote, needs a scheduler in jolt.workspace or client.conf\n");
+    // No job is executed: the build didn't start.
+    EXPECT_TRUE(r.jobs.empty());
+    EXPECT_FALSE(Exists(Join(ws, ".jolt", "log")));
 }
 
 TEST_F(RemoteTest, ENGINE005_WithRemoteMinusJDoesntCountJobsSentToTheCluster) {
@@ -1139,7 +1151,7 @@ TEST_F(RemoteTest, SEC001_S08_ATokenFileOthersCanReadIsRefused) {
     o.cwd = ws;
     o.requests = {"pair"};
     o.cache_dir = localCache;
-    o.remote = true;
+    o.mode = BuildMode::remote;
     o.token = SessionOptions::TokenSource{std::nullopt, file};
     auto r = RunSession(o);
     EXPECT_EQ(r.exit_code, 2);
@@ -1153,4 +1165,191 @@ TEST_F(RemoteTest, SEC001_S10_WithoutATokenRemoteExitsWith2) {
     auto r = build({"pair"}, "");
     EXPECT_EQ(r.exit_code, 2);
     EXPECT_TRUE(contains(errors(r), "no token is configured")) << errors(r);
+}
+
+// ---------------------------------------------------------------------------
+// DIST-007: build modes. The Background: jolt.workspace names a scheduler
+// and a shared cache, and the token may write to it (ci). The scenarios'
+// "lib" is the task pair here, whose one job reads two files. S08 to S10,
+// which stop before the build starts, are in build_mode_test.cpp.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// The fingerprints of the task instance's jobs in a build's result.
+std::vector<std::string> fingerprintsOf(const SessionResult& r, const std::string& task) {
+    for (const auto& i : r.instances) {
+        if (i.task == task) return i.fingerprints;
+    }
+    return {};
+}
+
+}  // namespace
+
+TEST_F(RemoteTest, DIST007_S01_WithoutAnOptionOrAClientConfModeTheBuildIsLocalAndUsesTheSharedCache) {
+    if (auto why = clientCantRun()) GTEST_SKIP() << *why;
+    startScheduler();
+    workspace();
+    auto& w = worker({.id = "w1", .cpus = 8});
+    // No mode option, no client.conf.
+    auto r = build({"pair"}, ciToken, false, 1);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(contains(printed, "mode local by default\n")) << printed;
+    // The compile job ran on the client's machine, not on the cluster.
+    EXPECT_TRUE(contains(printed, "succeeded pair@")) << printed;
+    EXPECT_TRUE(w.Ran().empty());
+    EXPECT_EQ(readAll(Join(ws, ".jolt/out/linux-amd64-gcc/pair/out/pair.txt")), "first\nsecond\n");
+    // Its artifact was uploaded: with an empty local cache, the next build
+    // fetches it and runs nothing.
+    RemoveAll(localCache);
+    auto again = build({"pair"}, ciToken, false);
+    ASSERT_EQ(again.exit_code, 0) << errors(again) << printed;
+    EXPECT_FALSE(contains(printed, "succeeded pair@")) << printed;
+    EXPECT_EQ(readAll(Join(ws, ".jolt/out/linux-amd64-gcc/pair/out/pair.txt")), "first\nsecond\n");
+}
+
+TEST_F(RemoteTest, DIST007_S02_LocalOnlyNeverConnectsToTheSharedCache) {
+    if (auto why = clientCantRun()) GTEST_SKIP() << *why;
+    startScheduler();
+    workspace();
+    // The shared cache holds the job's artifact.
+    auto first = build({"pair"}, ciToken, false);
+    ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
+    RemoveAll(localCache);
+    // -ll: the job runs on the client although the shared cache holds its
+    // artifact; nothing was looked up there.
+    mode = BuildMode::local_only;
+    modeOption = "-ll";
+    auto r = build({"pair"}, ciToken, false, 2);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(contains(printed, "succeeded pair@")) << printed;
+    EXPECT_FALSE(contains(printed, "shared cache")) << printed;
+    // Without a token, a build that connected would warn that none is
+    // configured for the shared cache; with the server gone, that it is
+    // unreachable. -ll warns of neither.
+    RemoveAll(localCache);
+    cache->Stop();
+    auto offline = build({"pair"}, "", false, 2);
+    ASSERT_EQ(offline.exit_code, 0) << errors(offline) << printed;
+    EXPECT_TRUE(contains(printed, "succeeded pair@")) << printed;
+    EXPECT_FALSE(contains(printed, "shared cache")) << printed;
+    EXPECT_FALSE(contains(printed, "warning")) << printed;
+    EXPECT_FALSE(contains(errors(offline), "shared cache")) << errors(offline);
+}
+
+TEST_F(RemoteTest, DIST007_S03_LocalFetchesAHitFromTheSharedCache) {
+    if (auto why = clientCantRun()) GTEST_SKIP() << *why;
+    startScheduler();
+    workspace();
+    auto first = build({"pair"}, ciToken, false);
+    ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
+    RemoveAll(localCache);
+    RemoveAll(Join(ws, ".jolt"));
+    mode = BuildMode::local;
+    modeOption = "-l";
+    auto r = build({"pair"}, ciToken, false);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_FALSE(contains(printed, "succeeded pair@")) << "the job doesn't run: " << printed;
+    EXPECT_EQ(readAll(Join(ws, ".jolt/out/linux-amd64-gcc/pair/out/pair.txt")), "first\nsecond\n");
+}
+
+TEST_F(RemoteTest, DIST007_S04_RemoteSendsJobsToTheCluster) {
+    startScheduler();
+    workspace();
+    auto& w = worker({.id = "w1", .cpus = 8});
+    mode = BuildMode::remote;
+    modeOption = "-r";
+    auto r = build({"pair"}, ciToken, false, 1);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(contains(printed, "mode remote from -r\n")) << printed;
+    ASSERT_EQ(w.Ran().size(), 1u);
+    EXPECT_TRUE(contains(w.Ran()[0], "pair")) << w.Ran()[0];
+}
+
+// As DIST-001-S39: the worker's one CPU is taken; with -rr (-r -r, which
+// the command line makes remote-only, build_mode_test.cpp) the client,
+// which could run the second job, takes none, and both run on the worker
+// once its CPU is free.
+TEST_F(RemoteTest, DIST007_S05_RemoteOnlyKeepsTheClientFromTakingClusterJobs) {
+    const std::string gcc = clientGcc(Join(base, "ident"));
+    if (gcc.empty()) GTEST_SKIP() << "no gcc on PATH";
+    startScheduler();
+    workspace();
+    auto& w = worker({.id = "w1", .cpus = 1, .real_identity = gcc});
+    w.Hold(".txt");
+    gopp::go([&w] {
+        for (int i = 0; i < 1000 && w.Assigned() == 0; ++i) gopp::time::Sleep(gopp::time::Millisecond * 10);
+        gopp::time::Sleep(gopp::time::Millisecond * 1500);
+        w.Release();
+    });
+    mode = BuildMode::remote_only;
+    modeOption = "-rr";
+    auto r = build({"pair", "huge"}, ciToken, false);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    // Both ran on the worker (whose job lines the client shows as its own).
+    EXPECT_EQ(w.Ran().size(), 2u);
+}
+
+TEST_F(RemoteTest, DIST007_S06_ClientConfSetsTheDefaultMode) {
+    startScheduler();
+    workspace();
+    auto& w = worker({.id = "w1", .cpus = 8});
+    const std::string conf = Join(base, "xdg", "jolt", "client.conf");
+    write(conf, "mode = \"remote\"\n");
+    clientConf = conf;
+    auto r = build({"pair"}, ciToken, false, 1);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(w.Ran().size(), 1u) << "the job was sent to the scheduler";
+    EXPECT_TRUE(contains(printed, "mode remote from " + conf + " line 1\n")) << printed;
+}
+
+TEST_F(RemoteTest, DIST007_S07_AModeOptionReplacesClientConfs) {
+    if (auto why = clientCantRun()) GTEST_SKIP() << *why;
+    // No scheduler listens at jolt.workspace's address, and no token is
+    // configured: a build that connected to the scheduler would exit with
+    // code 2, and one that connected to the shared cache would warn.
+    schedulerAddr = jolt::testing::FreeAddr();
+    workspace();
+    const std::string conf = Join(base, "xdg", "jolt", "client.conf");
+    write(conf, "mode = \"remote\"\n");
+    clientConf = conf;
+    mode = BuildMode::local_only;
+    modeOption = "-ll";
+    auto r = build({"pair"}, "", false, 1);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(contains(printed, "mode local-only from -ll\n")) << printed;
+    EXPECT_TRUE(contains(printed, "succeeded pair@")) << printed;
+    EXPECT_FALSE(contains(printed, "shared cache")) << printed;
+    EXPECT_FALSE(contains(printed, "warning")) << printed;
+}
+
+TEST_F(RemoteTest, DIST007_S11_AJobHasTheSameFingerprintInEveryMode) {
+    if (auto why = clientCantRun()) GTEST_SKIP() << *why;
+    // The worker has the client's gcc, so that the scheduler chooses the
+    // toolchain identity the local build uses: the fingerprints may differ
+    // only by the mode.
+    const std::string gcc = clientGcc(Join(base, "ident"));
+    if (gcc.empty()) GTEST_SKIP() << "no gcc on PATH";
+    startScheduler();
+    workspace();
+    auto& w = worker({.id = "w1", .cpus = 8, .real_identity = gcc});
+    mode = BuildMode::local_only;
+    modeOption = "-ll";
+    auto local = build({"pair"}, ciToken, false);
+    ASSERT_EQ(local.exit_code, 0) << errors(local) << printed;
+    EXPECT_TRUE(w.Ran().empty());
+    // A clean copy of the workspace: no .jolt, an empty local cache. -ll
+    // uploaded nothing, so the worker runs the job.
+    RemoveAll(localCache);
+    RemoveAll(Join(ws, ".jolt"));
+    mode = BuildMode::remote;
+    modeOption = "-r";
+    auto remote = build({"pair"}, ciToken, false);
+    ASSERT_EQ(remote.exit_code, 0) << errors(remote) << printed;
+    ASSERT_EQ(w.Ran().size(), 1u);
+    const auto a = fingerprintsOf(local, "pair"), b = fingerprintsOf(remote, "pair");
+    ASSERT_EQ(a.size(), 1u);
+    ASSERT_EQ(b.size(), 1u);
+    EXPECT_FALSE(a[0].empty());
+    EXPECT_EQ(a[0], b[0]);
 }
