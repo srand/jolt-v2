@@ -255,6 +255,17 @@ int run(const std::vector<std::string>& a) {
         if (auto err = copyFile(a[1], a[2])) return fail(a[1], err);
         return 0;
     }
+    if (cmd == "fake-perl") {
+        // fake-perl <self> <dir> <version> [<privlib>]: a perl a task
+        // built (helper.hpp).
+        need(4);
+        MkdirAll(Join(a[2], "bin"));
+        if (auto err = copyFile(a[1], Join(a[2], "bin", "fake-perl"))) return fail(a[1], err);
+        if (auto err = os::Chmod(Join(a[2], "bin", "fake-perl"), 0755)) return fail(a[2], err);
+        WriteFile(Join(a[2], "lib", "perl5", "version"), a[3]);
+        if (a.size() > 4) WriteFile(Join(a[2], "bin", "fake-perl.privlib"), a[4]);
+        return 0;
+    }
     if (cmd == "exists") {
         need(2);
         out(Exists(a[1]) ? "visible\n" : "missing\n");
@@ -861,6 +872,25 @@ int fakeRust(int argc, char** argv) {
     return 1;
 }
 
+// A perl a task built, faked (helper.hpp).
+int fakePerl(int argc, char** argv) {
+    const std::string bin = filepath::Dir(argv[0]).str();
+    std::string privlib = Join(filepath::Dir(bin).str(), "lib", "perl5");
+    if (auto [d, err] = os::ReadFile(Join(bin, "fake-perl.privlib")); !err) privlib = std::string(gopp::asStringView(d));
+    if (argc >= 3 && !std::strcmp(argv[1], "-e")) {
+        out("=\n" + privlib + "\n" + privlib + "/x86_64-linux\n");
+        return 0;
+    }
+    if (argc >= 3) {
+        auto [v, err] = os::ReadFile(Join(privlib, "version"));
+        if (err) return fail(Join(privlib, "version"), err);
+        WriteFile(argv[argc - 1], std::string(gopp::asStringView(v)) + " built");
+        return 0;
+    }
+    errOut("fake perl: unsupported\n");
+    return 2;
+}
+
 // fake-clang++ and fake-clang, faked for a toolchain's discovery and for
 // compiles and links that need its library directories (helper.hpp).
 int fakeClang(int argc, char** argv) {
@@ -1232,6 +1262,7 @@ std::optional<int> HelperMain(int argc, char** argv) {
     // (DOCKER-004), with -c; as sh without it, the helper (SANDBOX-001 S28).
     if (argc >= 3 && Base(argv[0]) == "sh" && std::string(argv[1]).starts_with("-") && std::string(argv[1]).find('c') != std::string::npos) return fakeSh(argc, argv);
     if (argc >= 1 && (Base(argv[0]) == "rustc" || Base(argv[0]) == "cargo")) return fakeRust(argc, argv);
+    if (argc >= 1 && Base(argv[0]) == "fake-perl") return fakePerl(argc, argv);
     if (argc >= 1 && (Base(argv[0]) == "fake-clang++" || Base(argv[0]) == "fake-clang" || Base(argv[0]) == "fake-cross-clang++" ||
                       Base(argv[0]) == "fake-cross-clang" || Base(argv[0]) == "logged-clang++" || Base(argv[0]) == "logged-clang")) {
         return fakeClang(argc, argv);

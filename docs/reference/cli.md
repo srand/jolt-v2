@@ -426,7 +426,10 @@ cache {
 ```
 
 `min_free` is the free space the server keeps on the file system that
-holds its storage, whatever else uses it; `0 B` keeps none. Below it, or
+holds its storage, whatever else uses it; `0 B` keeps none. A `min_free`
+as large as that file system, or larger, stops the server before it
+listens, with an error naming the file (or `--min-free`), `min_free`, its
+value and the file system's size. `size_limit` must be more than `0 B`. Below it, or
 over `size_limit`, it evicts the least recently used artifacts that no
 build holds, before it stores each upload and at least once a minute. An
 upload that would leave less than `min_free` free after that is refused

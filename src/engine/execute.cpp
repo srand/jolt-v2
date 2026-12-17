@@ -4342,6 +4342,66 @@ void Executor::PrepareCandidates(const dsl::DeclaredJob& job, const std::string&
     (void)candidateList(*shared, root_, shared);
 }
 
+namespace {
+
+// What a task's perl reports of its Config in a job's sandbox (PERL-001
+// rule 12): "=", its privlib and archlib; or "?" and the directories of
+// its @INC if it can't load Config, which lies in archlib.
+constexpr std::string_view perlConfigCheck =
+    "if (eval { require Config; 1 }) { print \"=\\n$Config::Config{privlibexp}\\n$Config::Config{archlibexp}\\n\" } "
+    "else { print join(\"\\n\", \"?\", grep { !ref } @INC), \"\\n\" }";
+
+// Runs exe, a task's perl, in the job's sandbox spec, with its Config
+// query; an error, after the task's name, if a core library directory isn't
+// under artifact, where the job sees the toolchain artifact (PERL-001 rule
+// 12).
+std::optional<std::string> checkTaskPerl(sandbox::Spec spec, const std::string& exe, const std::string& artifact) {
+    spec.argv = {exe, "-e", std::string(perlConfigCheck)};
+    std::erase_if(spec.env, [](const auto& kv) { return kv.first == "PERL5LIB"; });
+    sandbox::Result r = sandbox::Run(spec);
+    if (r.error) return std::format("can't check its library directories in the job's sandbox: {}", *r.error);
+    std::string out;
+    for (const auto& p : r.parts) {
+        if (!p.to_stderr) out += p.data;
+    }
+    std::vector<std::string> lines;
+    for (std::size_t at = 0; at < out.size();) {
+        std::size_t nl = out.find('\n', at);
+        if (nl == std::string::npos) nl = out.size();
+        lines.push_back(out.substr(at, nl - at));
+        at = nl + 1;
+    }
+    auto inside = [&](const std::string& d) {
+        std::string c = filepath::Clean(d).str();
+        return c == artifact || c.starts_with(artifact + "/");
+    };
+    if (r.exit_code != 0 || r.timed_out || lines.empty() || (lines[0] == "=" && lines.size() < 3) || (lines[0] != "=" && lines[0] != "?")) {
+        std::string why = r.output;
+        while (!why.empty() && (why.back() == '\n' || why.back() == ' ')) why.pop_back();
+        return std::format("has a perl that doesn't report its library directories in the job's sandbox (exit code {}){}", r.exit_code,
+                           why.empty() ? std::string() : ": " + why);
+    }
+    if (lines[0] == "?") {
+        // Config.pm is in archlib, which the sandbox doesn't show.
+        std::string outside;
+        for (std::size_t k = 1; k < lines.size(); ++k) {
+            if (!lines[k].empty() && !inside(lines[k])) outside += (outside.empty() ? "" : ", ") + lines[k];
+        }
+        return std::format("has a perl that can't load its Config in the job's sandbox: its library directories {} lie outside the toolchain "
+                           "artifact, which the job sees at {}",
+                           outside.empty() ? std::string("(none on @INC)") : outside, artifact);
+    }
+    for (std::size_t k : {1u, 2u}) {
+        if (!inside(lines[k])) {
+            return std::format("has a perl whose {} {} lies outside the toolchain artifact, which the job sees at {}", k == 1 ? "privlib" : "archlib",
+                               lines[k], artifact);
+        }
+    }
+    return std::nullopt;
+}
+
+}  // namespace
+
 RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (req.job && req.job->kind == "http") return runHttp(req);
     if (req.job && req.job->kind == "perl.fetch") return runPerlFetch(req);  // PERL-001
@@ -6087,7 +6147,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // and the libperl it loads, or a Nix interpreter's store paths
     // (PERL-001 rules 2 and 3); never its vendor and site directories.
     // Inside an image, the image's, which it sees whole.
-    std::string perlExe, perlLib;
+    std::string perlExe, perlLib, perlArtifact;
     if (plt) {
         auto staged = [&](const dsl::Value& v) {
             if (auto st = req.staged.find(StagedKey(v.producer, v.text)); st != req.staged.end()) return slash(slash(stage, "deps"), st->second);
@@ -6105,6 +6165,10 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         if (auto it = job.fields.find(perl::TaskInterpreterField); it != job.fields.end() && !it->second.producer.empty()) {
             perlExe = staged(it->second);
             exes.push_back(perlExe);
+            // Where the toolchain artifact is: the interpreter's path
+            // without its path in the artifact (rule 12).
+            const std::string rel = "/" + it->second.text;
+            perlArtifact = perlExe.ends_with(rel) && perlExe.size() > rel.size() ? perlExe.substr(0, perlExe.size() - rel.size()) : parentPath(perlExe);
         }
         if (auto it = job.fields.find(perl::LibField); it != job.fields.end() && !it->second.producer.empty()) perlLib = staged(it->second);
     }
@@ -6734,6 +6798,17 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     }
     // Its time limit (SANDBOX-003, DSL-014).
     spec.timeout = std::chrono::seconds(req.job ? req.job->resources.timeout : 3600);
+    // A task's perl: its core library directories lie in its artifact,
+    // which this job's sandbox shows (PERL-001 rule 12). The interpreter
+    // reports them from its Config in the sandbox, before the commands, as
+    // no program a task built runs outside one.
+    if (perlTask && !perlArtifact.empty()) {
+        if (auto e = checkTaskPerl(spec, inJob(perlExe), inJob(perlArtifact))) {
+            const dsl::Toolchain* named = req.config ? req.config->PerlToolchain() : nullptr;
+            res.error = std::format("{}: the perl toolchain of the task \"{}\" {}", req.name, named ? named->task : std::string("?"), *e);
+            return res;
+        }
+    }
     if (req.started) req.started();
     auto start = std::chrono::steady_clock::now();
     // One command, or each step of the command in turn, in the same

@@ -267,6 +267,37 @@ config linux-amd64-nix {
     static void expectAll(const std::string& text, const std::vector<std::string>& parts) {
         for (const auto& p : parts) EXPECT_NE(text.find(p), std::string::npos) << p << "\n" << text;
     }
+    // The perl a task "builds": the test program as a relocatable perl whose
+    // privlib and archlib lie in the task's artifact (rule 12), or privlib
+    // instead if given; its job sees nothing of the machine's perl.
+    void taskPerl(const std::string& privlib = {}) {
+        HelperOnPath();  // host jolttest
+        write("jolt.workspace", ReadFile(Join(ws, "jolt.workspace")) + R"(config linux-amd64-built {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = ["gcc", "perlbuilt"]
+}
+)");
+        toolchains(minor, "toolchain perlbuilt : perl {\n  task = perl.build\n}\n");
+        write("rules/perlbuild.rules", std::format(R"(host jolttest
+rule perlbuild {{
+  use host.jolttest
+  job {{
+    outputs = ["install/"]
+    run     = ["${{host.jolttest}}", "__jolt-test", "fake-perl", "${{host.jolttest}}", "${{out}}/install", "5.99.1"{}]
+  }}
+}}
+)",
+                                                   privlib.empty() ? std::string() : ", \"" + privlib + "\""));
+        write("perl.build/jolt.build", R"(task perl.build {
+  use rule.perlbuild
+  export toolchain {
+    kind = "perl"
+    perl = "install/bin/fake-perl"
+  }
+}
+)");
+    }
 };
 
 }  // namespace
@@ -439,46 +470,32 @@ TEST_F(PerlToolchainTest, PERL001_S13_ANixPerlIsIdentifiedByItsStorePaths) {
 }
 
 TEST_F(PerlToolchainTest, PERL001_S14_ATaskProvidesThePerl) {
-    write("jolt.workspace", ReadFile(Join(ws, "jolt.workspace")) + R"(config linux-amd64-built {
-  os        = "linux"
-  arch      = "amd64"
-  toolchain = ["gcc", "perlbuilt"]
-}
-)");
-    toolchains(minor, "toolchain perlbuilt : perl {\n  task = perl.build\n}\n");
-    // perl.build "builds perl": a copy of the machine's interpreter, which
-    // runs gen.pl without modules.
-    write("rules/perlbuild.rules", R"(rule perlbuild {
-  job {
-    outputs = ["install/"]
-    run     = ["${toolchain.perl}", "-e", "mkdir(\"$ARGV[0]/install\"); mkdir(\"$ARGV[0]/install/bin\"); open(my $i, '<:raw', $^X) or die; open(my $o, '>:raw', \"$ARGV[0]/install/bin/perl\") or die; local $/; print {$o} <$i>; close($o) or die; chmod(0755, \"$ARGV[0]/install/bin/perl\") or die;", "${out}"]
-  }
-}
-)");
-    write("perl.build/jolt.build", R"(task perl.build {
-  use rule.perlbuild
-  export toolchain {
-    kind = "perl"
-    perl = "install/bin/perl"
-  }
-}
-)");
-    // gen.pl loads no module: the copy's core library directories are
-    // the machine perl's, outside the task's artifact, which jobs can't
-    // read (rule 12).
-    write("gen/gen.pl", "my $out = shift;\nopen(my $f, '>', $out) or die;\nprint $f sprintf('%vd', $^V) . ' built';\nclose($f) or die;\n");
+    // gen's job runs the task's perl, which reads its version from its
+    // privlib, in its artifact.
+    taskPerl();
     auto r = run({"gen@linux-amd64-built"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << logs();
-    EXPECT_EQ(greeting("linux-amd64-built"), version + " built");
+    EXPECT_EQ(greeting("linux-amd64-built"), "5.99.1 built");
     EXPECT_LT(printed.find("perl.build"), printed.find("succeeded gen@linux-amd64-built")) << printed;
     EXPECT_EQ(count("perl.fetch"), 0u) << printed;
     // Its identity is its kind and the fingerprints of the task's jobs: a
     // change of the task's job changes the fingerprint of gen's.
     const auto before = fingerprints(r, "gen@linux-amd64-built");
     std::string rules = ReadFile(Join(ws, "rules/perlbuild.rules"));
-    rules.replace(rules.find("or die;\", \"${out}\""), std::string("or die;\", \"${out}\"").size(), "or die; 1;\", \"${out}\"");
+    rules.replace(rules.find("5.99.1"), 6, "5.99.2");
     write("rules/perlbuild.rules", rules);
     r = run({"gen@linux-amd64-built"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << logs();
     EXPECT_NE(fingerprints(r, "gen@linux-amd64-built"), before);
+    EXPECT_EQ(greeting("linux-amd64-built"), "5.99.2 built");
+}
+
+TEST_F(PerlToolchainTest, PERL001_S15_ATasksPerlWhoseLibraryLiesOutsideItsArtifactFailsTheJobsThatUseIt) {
+    taskPerl("/usr/share/perl/5.40");
+    auto r = run({"gen@linux-amd64-built"});
+    EXPECT_NE(r.exit_code, 0) << printed;
+    const std::string all = errors(r) + printed;
+    expectAll(all, {"perl.build", "/usr/share/perl/5.40", "privlib"});
+    // It failed before its commands ran: no greeting.
+    EXPECT_FALSE(IsRegular(Join(ws, ".jolt/out/linux-amd64-built/gen/gen/greeting.txt"))) << all;
 }

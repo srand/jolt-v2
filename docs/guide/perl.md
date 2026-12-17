@@ -134,8 +134,14 @@ task perl.build {
 ```
 
 `perl` is relative to the outputs of the task's jobs, and its core
-library directories must be in the same output. The toolchain's identity
-is its kind and the fingerprints of the jobs that produce it.
+library directories, the `privlib` and `archlib` of its `Config`, must be
+in the same output: the jobs that use it see only that, wherever it is
+staged, so the perl must be built relocatable (`-Duserelocatableinc`).
+Each job that uses it first runs it in its own sandbox, before its
+commands, to ask for those two directories; one outside the toolchain's
+output fails the job with an error naming the task and the directory. A
+program a task built never runs outside a sandbox. The toolchain's
+identity is its kind and the fingerprints of the jobs that produce it.
 
 ## With --remote
 

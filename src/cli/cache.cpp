@@ -74,6 +74,11 @@ int CacheServe(const CacheServeOptions& o, io::Writer& err) {
         fmt::Println(err, "{}", *e);
         return 1;
     }
+    if (o.fs_size) c.fs_size = o.fs_size;
+    if (auto e = cache::CheckMinFree(c, o.min_free ? std::string_view("--min-free") : std::string_view(file))) {
+        fmt::Println(err, "{}", *e);
+        return 1;
+    }
 
     auto sink = std::make_shared<LogSink>(err);
     cache::ServerLog log = [sink](const std::string& line) { (*sink)(line); };

@@ -63,6 +63,19 @@
 //                                  to a server of its own (DIST-004)
 //   errors-exit <n>                returns while n fibers get go++'s net::ErrClosed from
 //                                  a closed listener (ENGINE-003)
+//   fake-perl <self> <dir> <version> [<privlib>]
+//                                  installs a fake perl in dir, as a task builds one
+//                                  (PERL-001 rule 12): self, the test program, as
+//                                  <dir>/bin/fake-perl, and the file lib/perl5/version
+//                                  saying version; with privlib, it reports that privlib
+//
+// Run through a link called fake-perl, it plays a relocatable perl whose
+// privlib is <root>/lib/perl5 (or the one in bin/fake-perl.privlib) and
+// archlib <privlib>/x86_64-linux, <root> being the directory above the
+// link's: with -e it prints "=", its privlib and archlib, each on a line, as
+// perl does for the query of Jolt's check (PERL-001 rule 12); with a script
+// and arguments it writes the version file of its privlib and " built" to
+// the file its last argument names.
 //
 // Run through links called rustc and cargo (FakeRustToolchain), it plays a
 // rust toolchain for its discovery (RUST-001): rustc -vV prints the release

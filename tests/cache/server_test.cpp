@@ -726,6 +726,113 @@ TEST_F(ServerTest, CACHE003_TheMinFreeOptionOverridesTheFile) {
     EXPECT_TRUE(err3.has({join(dir, "missing.conf")})) << err3.all();
 }
 
+TEST_F(ServerTest, CACHE003_SizeLimitIsMoreThanZeroAndMinFreeMayBeZero) {
+    auto load = [&](std::string_view setting) {
+        return jolt::cache::LoadServerConfig(
+            writeConfig(std::format("cache {{\n  certificate = \"a\"\n  key = \"b\"\n  {}\n}}\n", setting)));
+    };
+    std::string conf = join(dir, "cache.conf");
+    // size_limit 0 is an invalid value, in the file and as an option.
+    auto zero = load("size_limit = 0 B");
+    ASSERT_TRUE(std::holds_alternative<std::string>(zero));
+    EXPECT_NE(std::get<std::string>(zero).find(conf + ":4:"), std::string::npos) << std::get<std::string>(zero);
+    EXPECT_NE(std::get<std::string>(zero).find("size_limit"), std::string::npos) << std::get<std::string>(zero);
+    EXPECT_FALSE(jolt::cache::ParseSize("0"));
+    EXPECT_FALSE(jolt::cache::ParseSize("0 GiB"));
+    Lines err;
+    LinesWriter w(err);
+    jolt::cli::CacheServeOptions o;
+    o.config = writeConfig("cache {\n  certificate = \"tls/cache.pem\"\n  key = \"tls/cache.key\"\n  storage = \"storage\"\n}\n");
+    o.size_limit = "0 B";
+    o.on_listening = [](const std::string&) { ADD_FAILURE() << "it listened"; };
+    EXPECT_EQ(jolt::cli::CacheServe(o, w), 1);
+    EXPECT_TRUE(err.has({"--size-limit", "0 B"})) << err.all();
+
+    // min_free 0 keeps no minimum free space: the server starts with it,
+    // from the file and from --min-free, and refuses nothing for free space.
+    for (bool option : {false, true}) {
+        Lines err2;
+        LinesWriter w2(err2);
+        jolt::cli::CacheServeOptions o2;
+        o2.config = writeConfig(std::format("cache {{\n  certificate = \"tls/cache.pem\"\n  key = \"tls/cache.key\"\n"
+                                            "  storage = \"storage\"\n  {}\n}}\n",
+                                            option ? "min_free = 5 GiB" : "min_free = 0 B"));
+        if (option) o2.min_free = "0";
+        o2.listen = "127.0.0.1:0";
+        o2.signals = make_chan<os::Signal>(2);
+        auto listening = make_chan<std::string>(1);
+        o2.on_listening = [listening](const std::string& a) { listening.send(a); };
+        auto done = make_chan<int>(1);
+        go([&o2, &w2, done] { done.send(jolt::cli::CacheServe(o2, w2)); });
+        std::string addr = waitListening(listening, done, err2);
+        ASSERT_FALSE(addr.empty()) << err2.all();
+        o2.signals->send(os::Interrupt);
+        EXPECT_EQ(done.recv(), 0);
+        EXPECT_TRUE(err2.has({"minimum free space 0 bytes"})) << err2.all();
+    }
+    // With 1000 bytes free on a file system of 10 MiB, an upload that 10%
+    // of it would refuse is stored, and the checks between uploads evict
+    // nothing for free space.
+    ServerConfig c = config();
+    c.min_free = 0;
+    c.free_space = [] { return std::optional<std::uint64_t>(1000); };
+    c.fs_size = [] { return std::optional<std::uint64_t>(10u << 20); };
+    c.check_interval = std::chrono::milliseconds(50);
+    std::string t = token(jolt::sec::Role::ci);
+    start(c);
+    EXPECT_EQ(server->Store().MinFree(), 0u);
+    auto cl = dial(server->Addr(), t);
+    EXPECT_EQ(publish(*cl, fp(5), {{"lib/libz.a", "archive"}}), codes::OK);
+    time::Sleep(200 * time::Millisecond);
+    EXPECT_FALSE(log.has({"evicted"})) << log.all();
+    bool hit = false;
+    EXPECT_EQ(lookup(*cl, fp(5), &hit), codes::OK);
+    EXPECT_TRUE(hit);
+}
+
+TEST_F(ServerTest, CACHE003_S11_MinFreeAsLargeAsTheFileSystemIsRefusedAtStartup) {
+    auto fs100 = [] { return std::optional<std::uint64_t>(100ull << 30); };
+    std::string conf = writeConfig("cache {\n  certificate = \"tls/cache.pem\"\n  key = \"tls/cache.key\"\n  storage = \"storage\"\n"
+                                   "  min_free = 100 GiB\n}\n");
+    Lines err;
+    LinesWriter w(err);
+    jolt::cli::CacheServeOptions o;
+    o.config = conf;
+    o.listen = "127.0.0.1:0";
+    o.fs_size = fs100;
+    o.on_listening = [](const std::string&) { ADD_FAILURE() << "it listened"; };
+    EXPECT_NE(jolt::cli::CacheServe(o, w), 0);
+    EXPECT_TRUE(err.has({conf, "min_free 100 GiB", "file system that holds the storage directory", ", 100 GiB:"})) << err.all();
+    EXPECT_FALSE(err.has({"ready"})) << err.all();
+    EXPECT_FALSE(err.has({"starting"})) << err.all();
+
+    // Larger than the file system, as an option: the error names --min-free.
+    Lines err2;
+    LinesWriter w2(err2);
+    o.min_free = "200 GiB";
+    EXPECT_NE(jolt::cli::CacheServe(o, w2), 0);
+    EXPECT_TRUE(err2.has({"--min-free", "min_free 200 GiB", "100 GiB"})) << err2.all();
+    EXPECT_FALSE(err2.has({conf})) << err2.all();
+
+    // Just under the file system's size, it starts.
+    Lines err3;
+    LinesWriter w3(err3);
+    o.min_free = "102399 MiB";
+    o.signals = make_chan<os::Signal>(2);
+    auto listening = make_chan<std::string>(1);
+    o.on_listening = [listening](const std::string& a) { listening.send(a); };
+    auto done = make_chan<int>(1);
+    go([&o, &w3, done] { done.send(jolt::cli::CacheServe(o, w3)); });
+    std::string addr = waitListening(listening, done, err3);
+    ASSERT_FALSE(addr.empty()) << err3.all();
+    o.signals->send(os::Interrupt);
+    EXPECT_EQ(done.recv(), 0);
+
+    EXPECT_EQ(jolt::cache::FormatSize(100ull << 30), "100 GiB");
+    EXPECT_EQ(jolt::cache::FormatSize(0), "0 B");
+    EXPECT_EQ(jolt::cache::FormatSize(1536), "1.5 KiB (1536 B)");
+}
+
 TEST_F(ServerTest, CACHE002_TheServerChecksTheFreeSpaceBetweenUploads) {
     std::string t = token(jolt::sec::Role::ci);
     ServerConfig c = config();

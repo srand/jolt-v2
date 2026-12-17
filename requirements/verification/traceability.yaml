@@ -966,6 +966,10 @@ requirements:
         ref: tests/cache/server_test.cpp#ServerTest.CACHE003_Security_NoClearTextListenerAndNothingSecretInTheLog
       - kind: security
         ref: tests/cache/server_test.cpp#ServerTest.CACHE003_S08_HealthCheckNeedsNoToken
+      - kind: integration
+        ref: tests/cache/server_test.cpp#ServerTest.CACHE003_S11_MinFreeAsLargeAsTheFileSystemIsRefusedAtStartup
+      - kind: integration
+        ref: tests/cache/server_test.cpp#ServerTest.CACHE003_SizeLimitIsMoreThanZeroAndMinFreeMayBeZero
   # CACHE-004: an artifact holds files and symbolic links (cache::FileEntry
   # with link_target); the target rule is cache::CheckLinks (src/cache/links),
   # applied by the local cache's Store (every job's outputs, http's and
@@ -4646,7 +4650,10 @@ requirements:
   # interpreter with only its core directories mounted, PERL5LIB set to the
   # library's fixed path and the machine's PERL5LIB, PERLLIB and PERL5OPT
   # removed. A task's interpreter (rule 12) is staged as python's
-  # (perlFromTask). With --remote (rule 10, DIST-001 rule 10): workers
+  # (perlFromTask); before a job's commands, the executor runs it in the
+  # job's sandbox on a Config query (checkTaskPerl) and fails the job when
+  # its privlib or archlib isn't under the toolchain artifact's path in the
+  # job (S15; the tests' task perl is the test program as fake-perl). With --remote (rule 10, DIST-001 rule 10): workers
   # detect and report perl, and jobs that use it list its chosen identity.
   - id: PERL-001
     implementation:
@@ -4671,6 +4678,10 @@ requirements:
         ref: tests/acceptance/perl_toolchain_test.cpp#PerlToolchainTest.PERL001
       - kind: integration
         ref: tests/acceptance/perl_toolchain_test.cpp#PerlToolchainTest.PERL001_S01_AJobRunsTheConfigurationsPerlWithItsModules
+      - kind: acceptance
+        ref: tests/acceptance/perl_toolchain_test.cpp#PerlToolchainTest.PERL001_S14_ATaskProvidesThePerl
+      - kind: acceptance
+        ref: tests/acceptance/perl_toolchain_test.cpp#PerlToolchainTest.PERL001_S15_ATasksPerlWhoseLibraryLiesOutsideItsArtifactFailsTheJobsThatUseIt
       - kind: unit
         ref: tests/perl/modules_test.cpp#PERL001
       - kind: unit

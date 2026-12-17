@@ -6,6 +6,7 @@
 #include <gopp/io.hpp>
 #include <gopp/os.hpp>
 
+#include <cstdint>
 #include <functional>
 #include <optional>
 #include <string>
@@ -23,6 +24,8 @@ struct CacheServeOptions {
     std::optional<gopp::chan<gopp::os::Signal>> signals;
     // Called once the server listens, with its address; for tests.
     std::function<void(const std::string&)> on_listening;
+    // The size of the storage's file system, for tests; statvfs if unset.
+    std::function<std::optional<std::uint64_t>()> fs_size;
 };
 
 // Runs the server until it is asked to stop, logging to err (CACHE-003).

@@ -1,5 +1,7 @@
 #include "cache/server_config.hpp"
 
+#include "cache/shared_store.hpp"
+
 #include "dsl/eval.hpp"
 #include "dsl/parser.hpp"
 
@@ -126,6 +128,28 @@ std::optional<std::string> CheckServerConfig(const ServerConfig& c, const std::s
     if (!c.certificate) return std::format("{}: the certificate is missing: set certificate to the PEM file of the server's certificate chain", file);
     if (!c.key) return std::format("{}: the key is missing: set key to the PEM file of the server's private key", file);
     return std::nullopt;
+}
+
+std::optional<std::string> CheckMinFree(const ServerConfig& c, std::string_view source) {
+    if (!c.min_free) return std::nullopt;
+    std::optional<std::uint64_t> size = c.fs_size ? c.fs_size() : FileSystemSize(c.storage);
+    if (!size || *c.min_free < *size) return std::nullopt;
+    return std::format("{}: min_free {} is not less than the size of the file system that holds the storage directory {}, {}: "
+                       "set min_free to less than {}, or to 0 B to keep no minimum free space",
+                       source, FormatSize(*c.min_free), c.storage, FormatSize(*size), FormatSize(*size));
+}
+
+std::string FormatSize(std::uint64_t bytes) {
+    constexpr std::string_view units[] = {"B", "KiB", "MiB", "GiB", "TiB"};
+    int u = 0;
+    while (u < 4 && bytes != 0 && bytes % (1ull << (10 * (u + 1))) == 0) ++u;
+    if (u > 0 || bytes < 1024) return std::format("{} {}", bytes >> (10 * u), units[u]);
+    double v = static_cast<double>(bytes);
+    while (v >= 1024 && u < 4) {
+        v /= 1024;
+        ++u;
+    }
+    return std::format("{:.1f} {} ({} B)", v, units[u], bytes);
 }
 
 std::optional<std::uint64_t> ParseSize(std::string_view s, bool zero) {

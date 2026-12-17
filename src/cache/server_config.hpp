@@ -55,6 +55,18 @@ std::variant<ServerConfig, std::string> LoadServerConfig(const std::string& file
 // command-line options were applied: a missing certificate or key.
 std::optional<std::string> CheckServerConfig(const ServerConfig& c, const std::string& file);
 
+// A minimum free space equal to or larger than the file system that holds
+// the storage directory (c.fs_size, or FileSystemSize of the storage) is an
+// invalid value of min_free (CACHE-003 rule 3): the error names source (the
+// file, or the option --min-free), min_free, its value and the file
+// system's size. Nothing if min_free is unset or the size can't be queried.
+std::optional<std::string> CheckMinFree(const ServerConfig& c, std::string_view source);
+
+// A size as the configuration writes it: in the largest of B, KiB, MiB, GiB
+// and TiB that divides it, as 100 GiB; otherwise in bytes too, as
+// 1.5 GiB (1610612736 B).
+std::string FormatSize(std::uint64_t bytes);
+
 // A size as a command-line option gives it: bytes, or a number with B, KiB,
 // MiB, GiB or TiB, as in recipes (DSL-001); more than 0 unless zero is
 // allowed.
