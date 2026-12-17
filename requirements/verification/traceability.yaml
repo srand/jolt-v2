@@ -1792,8 +1792,16 @@ requirements:
         ref: tests/acceptance/cxx_test.cpp#CxxTest.CXX004
       # Rule 14, link groups (S08-S10): S08 and S09 by evaluation for gcc
       # and clang on Linux, Windows (MinGW) and macOS; S09's link runs only
-      # where clang++ and ld.lld are on PATH. msvc's link.exe isn't
-      # translated yet, so S08's msvc row is unchecked.
+      # where clang++ and ld.lld are on PATH. msvc (rules 2, 3, 5-8, 10,
+      # 12-14; S01, S04-S08 msvc): with a toolchain from a task, run with
+      # clang-cl, lld-link and llvm-lib and xwin's CRT and SDK in nix-shell
+      # (JOLT_TEST_XWIN), evaluated everywhere.
+      - kind: unit
+        ref: tests/cxx/msvc_primitives_test.cpp#CXX004
+      - kind: acceptance
+        ref: tests/acceptance/msvc_test.cpp#MsvcTest.CXX004
+      - kind: integration
+        ref: tests/acceptance/msvc_test.cpp#MsvcTest.DSL016_CxxProgramsAndALibraryBuildForWindowsAmd64
       - kind: unit
         ref: tests/cxx/primitives_test.cpp#CXX004.S08_GccAndClangLinkInALinkGroupExceptOnMacos
       - kind: acceptance
@@ -1810,6 +1818,12 @@ requirements:
       - src/engine/execute.cpp
       - src/engine/session.cpp
     evidence:
+      # Rules 3, 7 and 8 with msvc: assembly is an error, <name>.lib, and a
+      # DLL with its import library.
+      - kind: unit
+        ref: tests/cxx/msvc_primitives_test.cpp#CXX002
+      - kind: acceptance
+        ref: tests/acceptance/msvc_test.cpp#MsvcTest.CXX002_AssemblyWithMsvcIsAnErrorNamingTheFileAndTheToolchain
       # Rules 5 and 13: flags of every language (S12, S13, S17) and
       # cxx.candidates (S14, S15); rule 8's link group (S16).
       - kind: acceptance
@@ -1865,6 +1879,12 @@ requirements:
         ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.CXX001
       - kind: integration
         ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.CXX001
+      # Rule 3 for msvc: clang-cl's /clang:-ffile-prefix-map, byte-identical
+      # objects, archive and executables from two workspaces.
+      - kind: acceptance
+        ref: tests/acceptance/msvc_test.cpp#MsvcTest.CXX001_TheSameObjectsInTwoWorkspacesAtDifferentPaths
+      - kind: unit
+        ref: tests/cxx/msvc_primitives_test.cpp#CXX001.MsvcOnAWindowsMachineMapsToJ
       # The map of where dependencies' files are staged, which a task
       # instance's jobs share.
       - kind: unit
@@ -1891,10 +1911,12 @@ requirements:
       - src/cxx/primitives.cpp
       - src/dist/worker_job.cpp
     evidence:
-      # cxx.candidates (rules 2, 5 and 15, S14-S17). S18 (msvc) by the rule
-      # only: msvc's compiles aren't translated yet (CXX-004).
+      # cxx.candidates (rules 2, 5 and 15, S14-S17). S18 (msvc) and rule 5's
+      # /showIncludes with an msvc toolchain from a task (clang-cl).
       - kind: acceptance
         ref: tests/acceptance/headers_test.cpp#CandidatesTest.IDENT002
+      - kind: acceptance
+        ref: tests/acceptance/msvc_test.cpp#MsvcTest.IDENT002
       - kind: unit
         ref: tests/cxx/primitives_test.cpp#IDENT002.S17_S18_AssemblyAndMsvcCandidatesCountByContent
       - kind: unit
@@ -2067,6 +2089,9 @@ requirements:
     evidence:
       - kind: acceptance
         ref: tests/acceptance/toolchain_test.cpp#ToolchainTest.DSL016
+      # msvc's export (rule 1) with clang-cl, lld-link and llvm-lib.
+      - kind: acceptance
+        ref: tests/acceptance/msvc_test.cpp#MsvcTest.DSL016
       - kind: integration
         ref: tests/acceptance/cluster_test.cpp#ClusterTest.DSL016_ATaskProvidedToolchainAndItsExportedEnvironment
       - kind: unit

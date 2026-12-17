@@ -122,6 +122,9 @@ struct Context {
     std::string exec_arch;
     std::string task_name;  // for the names of archives, libraries and executables
     bool sysroot = false;   // the toolchain has a sysroot (DSL-016, DSL-005)
+    // An msvc toolchain's include and library directories, from its task's
+    // export (DSL-016): passed on the command line (CXX-004 rule 10).
+    std::vector<dsl::Value> toolchain_incpaths, toolchain_libpaths;
     std::string task_dir;   // the workspace path of the task's recipe directory
     // The headers a compile may read: the task's headers and those of the
     // headers artifacts of its dependencies (IDENT-002).
@@ -217,6 +220,45 @@ bool CandidatesCountByContent(const std::string& language, const std::string& to
 // -Wl,--end-group: gcc and clang on every target but macOS (CXX-004
 // rule 14).
 bool LinkGroups(const std::string& toolchain, const std::string& target_os);
+
+// The placeholders of an msvc toolchain's programs (CXX-004 rules 3, 13
+// and 14), and of the options that depend on which programs it has, which
+// the machine that runs the job substitutes once it knows them (DSL-008):
+// clang-cl, which reports itself as clang, maps paths with
+// /clang:-ffile-prefix-map= instead of /pathmap: (CXX-001 rule 3) and gets
+// the toolchain's include directories with /imsvc instead of /I; llvm-lib
+// gets no /Brepro (CXX-004 rule 13), and lld-link no /pathmap. clang-cl
+// also gets /clang:-gno-codeview-command-line, as its CodeView debug
+// information records its command line, with the job's real paths, which
+// the prefix maps don't cover (CXX-004 rule 15), and "--" before the
+// source, so that a path that starts with / isn't read as an option. An
+// argument whose placeholder substitutes nothing is left out.
+inline constexpr const char* MsvcCl = "toolchain.cl";
+inline constexpr const char* MsvcLink = "toolchain.link";
+inline constexpr const char* MsvcLib = "toolchain.lib";
+inline constexpr const char* MsvcPathmap = "toolchain.pathmap";
+inline constexpr const char* MsvcSysInclude = "toolchain.sysinclude";
+inline constexpr const char* MsvcLibRepro = "toolchain.lib_brepro";
+inline constexpr const char* MsvcLinkPathmap = "toolchain.link_pathmap";
+inline constexpr const char* MsvcNoCommandLine = "toolchain.no_command_line";
+inline constexpr const char* MsvcInputs = "toolchain.inputs";
+
+// What an msvc toolchain's programs report themselves as.
+struct MsvcFlavor {
+    bool clang_cl = false;  // its cl is clang-cl
+    bool llvm_lib = false;  // its lib is llvm-lib
+    bool lld_link = false;  // its link is lld-link
+};
+
+// The substitution of an msvc option placeholder for a toolchain of this
+// flavor: empty for an argument that is left out; nothing for a name that
+// isn't one.
+std::optional<std::string> MsvcOption(const std::string& placeholder, const MsvcFlavor& flavor);
+
+// The lines of msvc's /showIncludes output ("Note: including file:"),
+// which are taken out of output; returns the files they name (CXX-004 rule
+// 12, IDENT-002 rule 5).
+std::vector<std::string> TakeShowIncludes(std::string& output);
 
 // The link group's arguments (CXX-004 rule 14).
 inline constexpr const char* StartGroup = "-Wl,--start-group";

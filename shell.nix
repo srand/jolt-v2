@@ -14,8 +14,12 @@
 # (FLATBUF-001), and go, which the tests of the Go rules and of
 # rule.protobuf.go and rule.flatbuffers.go build with (GO-001, PROTO-002,
 # FLATBUF-001), autoconf, automake, libtool, m4 and perl, which the
-# tests of rule.autotools run (AUTOTOOLS-001), and zig 0.14, which the tests
-# of the Zig rules build with (ZIG-001, ZIG-002).
+# tests of rule.autotools run (AUTOTOOLS-001), zig 0.14, which the tests
+# of the Zig rules build with (ZIG-001, ZIG-002), and LLVM's clang-cl,
+# lld-link and llvm-lib with the msvc CRT and Windows SDK that xwin
+# downloads, for the tests of an msvc toolchain from a task (DSL-016,
+# CXX-004); building the shell accepts Microsoft's license for the CRT and
+# the SDK.
 #
 #   nix-shell
 #   artifacts/jolt/bin/jolt build
@@ -234,6 +238,53 @@ let
       url = "https://files.pythonhosted.org/packages/88/5f/e351af9a41f866ac3f1fac4ca0613908d9a41741cfcf2228f4ad853b697d/pluggy-1.5.0-py3-none-any.whl"; }
   ]));
 
+  # The msvc CRT and the Windows SDK, for the tests of an msvc toolchain from
+  # a task (DSL-016, CXX-004), which build for windows-amd64 on Linux with
+  # LLVM's clang-cl, lld-link and llvm-lib (in tools below): what xwin
+  # downloads from Microsoft for x64, without the debug runtime, splatted
+  # without symbolic links and trimmed to what the tests use: the CRT's
+  # headers, the UCRT's headers, and the import libraries of the DLL runtime
+  # (/MD) and kernel32. Building the shell accepts Microsoft's license for
+  # them (https://go.microsoft.com/fwlink/?LinkId=2086102): they are for
+  # development use only and aren't redistributed. nix/vs17-channel.json is
+  # the VS 17 release channel manifest of 2026-12-11 (VS 17.14.46); xwin 0.9.0
+  # can't unpack SDK 10.0.26100's headers, hence 10.0.22621. A fixed-output
+  # derivation: it may download, and its result is checked against
+  # outputHash. To update: change the versions or the manifest, set
+  # outputHash = pkgs.lib.fakeHash, build the shell and paste the hash it
+  # prints.
+  xwinSdkVersion = "10.0.22621";
+  xwinCrtVersion = "14.44.17.14";
+  xwin = pkgs.stdenvNoCC.mkDerivation {
+    name = "jolt-test-xwin-msvc-${xwinCrtVersion}-sdk-${xwinSdkVersion}-x64";
+    nativeBuildInputs = [ pkgs.xwin pkgs.cacert ];
+    dontUnpack = true;
+    buildPhase = ''
+      export SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
+      xwin --accept-license --manifest ${./nix/vs17-channel.json} \
+        --sdk-version ${xwinSdkVersion} --crt-version ${xwinCrtVersion} \
+        --arch x86_64 --cache-dir "$TMPDIR/xwin" --http-retry 3 \
+        splat --disable-symlinks --use-winsysroot-style --preserve-ms-arch-notation --output "$TMPDIR/splat"
+      # xwin moves files, which fails across file systems: splat in
+      # $TMPDIR, then copy what the tests use.
+      s="$TMPDIR/splat"
+      crt="VC/Tools/MSVC/${xwinCrtVersion}"
+      sdk="Windows Kits/10"
+      mkdir -p "$out/$crt/lib/x64" "$out/$sdk/Include/${xwinSdkVersion}" "$out/$sdk/Lib/${xwinSdkVersion}/ucrt/x64" "$out/$sdk/Lib/${xwinSdkVersion}/um/x64"
+      cp -r "$s/$crt/include" "$out/$crt/include"
+      for l in msvcrt vcruntime msvcprt oldnames; do cp "$s/$crt/lib/x64/$l.lib" "$out/$crt/lib/x64/"; done
+      cp -r "$s/$sdk/Include/${xwinSdkVersion}/ucrt" "$out/$sdk/Include/${xwinSdkVersion}/ucrt"
+      cp "$s/$sdk/Lib/${xwinSdkVersion}/ucrt/x64/ucrt.lib" "$out/$sdk/Lib/${xwinSdkVersion}/ucrt/x64/"
+      cp "$s/$sdk/Lib/${xwinSdkVersion}/um/x64/kernel32.Lib" "$out/$sdk/Lib/${xwinSdkVersion}/um/x64/kernel32.lib"
+    '';
+    dontInstall = true;
+    dontFixup = true;
+    outputHashMode = "recursive";
+    outputHashAlgo = "sha256";
+    outputHash = "sha256-iTRtwzb/ua6NJqq6gXnC88QfoLBIwLk3yV4X4BJxUJ8=";
+  };
+  llvm = pkgs.llvmPackages_23;
+
   tools = pkgs.runCommand "jolt-host-tools" { } ''
     mkdir -p $out/bin
     for p in ${pkgs.cmake} ${pkgs.ninja} ${meson} ${pkgs.protobuf} ${pkgs.git} ${pkgs.git-lfs} ${pkgs.protoc-gen-go} ${pkgs.protoc-gen-go-grpc} ${pkgs.protoc-gen-prost} ${pkgs.protoc-gen-tonic} ${pkgs.flatbuffers} ${pkgs.go}; do
@@ -249,6 +300,10 @@ let
     ln -s ${pkgs.zig_0_14}/bin/zig $out/bin/
     ln -s ${pkgs.gcc}/bin/gcc $out/bin/x86_64-unknown-linux-gnu-gcc
     ln -s ${pkgs.gcc}/bin/g++ $out/bin/x86_64-unknown-linux-gnu-g++
+    # LLVM's msvc-compatible driver, linker and librarian, by those names
+    # alone: clang and clang++ on PATH would be the builtin clang toolchain
+    # (DSL-023). The unwrapped clang: Nix's cc wrapper adds flags for Linux.
+    ln -s ${llvm.clang-unwrapped}/bin/clang-cl ${llvm.lld}/bin/lld-link ${llvm.llvm}/bin/llvm-lib $out/bin/
   '';
 in
 (musl.mkShell.override { stdenv = musl.gcc16Stdenv; }) {
@@ -303,5 +358,8 @@ in
     # python toolchain and rule.pytest serve from their package index
     # (PYTHON-001, PYTHON-002).
     export JOLT_TEST_PYTHON_PYTEST=${pytestWheels}
+    # The msvc CRT and the Windows SDK that xwin downloads, for the tests of
+    # an msvc toolchain from a task (DSL-016, CXX-004).
+    export JOLT_TEST_XWIN=${xwin}
   '';
 }

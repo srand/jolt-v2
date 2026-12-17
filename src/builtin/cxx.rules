@@ -92,21 +92,21 @@ rule cxx.library {
   switch shared {
     case false {
       job cxx.archive {
-        objects = [for o in outputs("") if o.ext == ".o" || o.ext == ".ddi": o]
+        objects = [for o in outputs("") if o.ext == ".o" || o.ext == ".obj" || o.ext == ".ddi": o]
         name    = name
       }
       export archive {
-        files = outputs(".a")
+        files = outputs(".a") + outputs(".lib")
         libs  = libs
       }
       # The library, for a later use line of the task (DSL-008, CXX-002).
-      provide library = outputs(".a")
+      provide library = outputs(".a") + outputs(".lib")
     }
     case true {
       job cxx.link {
         type        = "shared"
         name        = name
-        objects     = [for o in outputs("") if o.ext == ".o" || o.ext == ".ddi": o]
+        objects     = [for o in outputs("") if o.ext == ".o" || o.ext == ".obj" || o.ext == ".ddi": o]
         archives    = deps.archive.files
         shared_libs = deps.shared.files
         runtime     = deps.shared.runtime
@@ -181,7 +181,7 @@ rule cxx.executable {
 
   job cxx.link {
     name        = name
-    objects     = [for o in outputs("") if o.ext == ".o" || o.ext == ".ddi": o]
+    objects     = [for o in outputs("") if o.ext == ".o" || o.ext == ".obj" || o.ext == ".ddi": o]
     archives    = deps.archive.files
     shared_libs = deps.shared.files
     runtime     = deps.shared.runtime

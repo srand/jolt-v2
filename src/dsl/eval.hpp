@@ -113,6 +113,9 @@ struct EvalContext {
     // The toolchain of the task's jobs has a sysroot: from its toolchain
     // task, or the configuration's sysroot attribute (DSL-016, CXX-004).
     bool toolchain_sysroot = false;
+    // The include and library directories of an msvc toolchain from a task
+    // (DSL-016, CXX-004 rule 10): paths of its jobs' outputs.
+    std::vector<Value> toolchain_incpaths, toolchain_libpaths;
     // Functions that only exist where this expression is evaluated, such as
     // outputs() in a rule (DSL-008). Returns nothing for a name it doesn't
     // know; may throw an EvalError.

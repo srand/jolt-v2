@@ -2314,6 +2314,12 @@ private:
         // The identities the scheduler chose of the toolchains it uses, which
         // its worker must offer (JobDescription.toolchains, DIST-001).
         desc.toolchains = r.toolchains;
+        // The job description's task toolchain names cc, cxx, ar and
+        // sysroot (scheduler.proto), not an msvc toolchain's link.
+        if (req.task_toolchain && req.task_toolchain->kind == "msvc") {
+            return std::format("{}: its msvc toolchain from the task \"{}\" can't be sent to a worker yet: the job description has no field for its link",
+                               req.name, req.task_toolchain->task);
+        }
         desc.execution = dist::ExecutionOf(req);
         // Its host programs' dirs, as their definitions give them (DSL-015).
         for (auto& h : desc.execution.host_programs) {
@@ -3547,26 +3553,55 @@ private:
             return std::format("the configuration \"{}\" has toolchain = \"{}\", a {} toolchain, but the task \"{}\" provides a {} toolchain", cfg.name,
                                named.name, named.kind, task, tt.kind);
         }
-        if (tt.kind != "gcc" && tt.kind != "clang") return std::format("{} toolchains from a task aren't implemented yet (the task \"{}\")", tt.kind, task);
+        if (tt.kind != "gcc" && tt.kind != "clang" && tt.kind != "msvc") {
+            return std::format("{} toolchains from a task aren't implemented yet (the task \"{}\")", tt.kind, task);
+        }
         // Its paths are relative to the outputs of the task's jobs.
-        auto output = [&](const std::string& n, bool dir) -> std::variant<dsl::Value, std::string> {
-            const dsl::Value* v = field(n);
-            if (!v) return std::format("the export toolchain of the task \"{}\" has no {}", task, n);
-            if (v->kind == dsl::Value::Kind::path && !v->producer.empty()) return *v;
-            std::string p = v->kind == dsl::Value::Kind::path ? v->text : v->Plain();
+        auto outputOf = [&](const std::string& n, const dsl::Value& v, bool dir) -> std::variant<dsl::Value, std::string> {
+            if (v.kind == dsl::Value::Kind::path && !v.producer.empty()) return v;
+            std::string p = v.kind == dsl::Value::Kind::path ? v.text : v.Plain();
+            while (dir && p.size() > 1 && p.ends_with("/")) p.pop_back();
             for (const auto& j : inst.info.jobs) {
                 for (const auto& o : j.outputs) {
-                    if (o == p || (dir && o.starts_with(p + "/"))) return dsl::Value::Generated(j.id, p);
+                    // An output, a file or directory below an output
+                    // directory, or a directory that holds outputs.
+                    if (o == p || (o.ends_with("/") && p.starts_with(o)) || (dir && o.starts_with(p + "/"))) return dsl::Value::Generated(j.id, p);
                 }
             }
             return std::format("the export toolchain of the task \"{}\" names {} = \"{}\", which none of its jobs outputs", task, n, p);
         };
-        for (auto [n, to] : {std::pair{"cc", &tt.cc}, std::pair{"cxx", &tt.cxx}, std::pair{"ar", &tt.ar}}) {
+        auto output = [&](const std::string& n, bool dir) -> std::variant<dsl::Value, std::string> {
+            const dsl::Value* v = field(n);
+            if (!v) return std::format("the export toolchain of the task \"{}\" has no {}", task, n);
+            return outputOf(n, *v, dir);
+        };
+        // msvc names cl, link and lib, and the directories of the msvc CRT
+        // and the Windows SDK; gcc and clang cc, cxx and ar (DSL-016 rule 1).
+        const bool msvc = tt.kind == "msvc";
+        for (auto [n, to] : msvc ? std::vector{std::pair{"cl", &tt.cc}, std::pair{"lib", &tt.ar}}
+                                 : std::vector{std::pair{"cc", &tt.cc}, std::pair{"cxx", &tt.cxx}, std::pair{"ar", &tt.ar}}) {
             auto v = output(n, false);
             if (auto* e = std::get_if<std::string>(&v)) return *e;
             *to = std::get<dsl::Value>(v);
         }
-        if (field("sysroot")) {
+        if (msvc) {
+            tt.cxx = tt.cc;
+            auto l = output("link", false);
+            if (auto* e = std::get_if<std::string>(&l)) return *e;
+            tt.link = std::get<dsl::Value>(l);
+            for (auto [n, to] : {std::pair{"incpaths", &tt.incpaths}, std::pair{"libpaths", &tt.libpaths}}) {
+                const dsl::Value* v = field(n);
+                if (!v) return std::format("the export toolchain of the task \"{}\" has no {}", task, n);
+                std::vector<dsl::Value> items = v->kind == dsl::Value::Kind::list ? std::vector<dsl::Value>(v->items.begin(), v->items.end())
+                                                                                  : std::vector<dsl::Value>{*v};
+                for (const auto& item : items) {
+                    auto d = outputOf(n, item, true);
+                    if (auto* e = std::get_if<std::string>(&d)) return *e;
+                    to->push_back(std::get<dsl::Value>(d));
+                }
+            }
+        }
+        if (!msvc && field("sysroot")) {
             auto v = output("sysroot", true);
             if (auto* e = std::get_if<std::string>(&v)) return *e;
             tt.sysroot = std::get<dsl::Value>(v);
@@ -4418,6 +4453,10 @@ private:
             d.req.task_toolchain = taskToolchain;
             for (const auto* v : {&taskToolchain->cc, &taskToolchain->cxx, &taskToolchain->ar}) d.producers.insert(v->producer);
             if (taskToolchain->sysroot) d.producers.insert(taskToolchain->sysroot->producer);
+            if (taskToolchain->link) d.producers.insert(taskToolchain->link->producer);
+            for (const auto* list : {&taskToolchain->incpaths, &taskToolchain->libpaths}) {
+                for (const auto& v : *list) d.producers.insert(v.producer);
+            }
         }
         d.req.exported_env = env;
         for (const auto& x : env) {
@@ -6015,6 +6054,12 @@ private:
             instances_.at(name).image_root = std::get<RootImage>(ri);
         }
         ectx.toolchain_sysroot = (taskToolchain && taskToolchain->sysroot) || cfg.attrs.contains("sysroot");
+        // An msvc toolchain's include and library directories, which its
+        // compiles and links name on their command lines (CXX-004 rule 10).
+        if (taskToolchain) {
+            ectx.toolchain_incpaths = taskToolchain->incpaths;
+            ectx.toolchain_libpaths = taskToolchain->libpaths;
+        }
         // Two dependencies that set a variable to different values (DSL-016).
         for (std::size_t a = 0; a < seenEnv.size(); ++a) {
             for (std::size_t b = a + 1; b < seenEnv.size(); ++b) {

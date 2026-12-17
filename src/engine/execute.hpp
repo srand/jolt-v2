@@ -62,13 +62,19 @@ struct ExportedEnv {
 };
 
 // A toolchain that a task provides (DSL-016): its drivers and archiver, and
-// optionally its sysroot, as outputs of the task's jobs.
+// optionally its sysroot, as outputs of the task's jobs. For msvc, cc and
+// cxx are its cl and ar its lib, and it names its link and the include and
+// library directories of the msvc CRT and the Windows SDK.
 struct TaskToolchain {
-    std::string kind;  // gcc or clang
+    std::string kind;  // gcc, clang or msvc
     std::string task;  // the task instance that provides it
     dsl::Value cc, cxx, ar;
     std::optional<dsl::Value> sysroot;
     std::vector<ExportedEnv> env;  // what the toolchain task exports, for every job of the configuration
+    // msvc: cc and cxx are its cl, ar its lib; its link, and the include and
+    // library directories of the msvc CRT and the Windows SDK (DSL-016).
+    std::optional<dsl::Value> link = {};
+    std::vector<dsl::Value> incpaths = {}, libpaths = {};
 };
 
 // The image a configuration's root names (SANDBOX-008): the image artifact

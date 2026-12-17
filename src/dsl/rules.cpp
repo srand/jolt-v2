@@ -3780,6 +3780,8 @@ private:
         ctx.exec_arch = config_->exec_arch;
         ctx.task_name = t_.name;
         ctx.sysroot = ctx_.toolchain_sysroot;
+        ctx.toolchain_incpaths = ctx_.toolchain_incpaths;
+        ctx.toolchain_libpaths = ctx_.toolchain_libpaths;
         ctx.task_dir = fileDir(t_.file);
         auto addHeaders = [](std::vector<Value>& to, const Value* v) {
             if (!v || v->kind != Value::Kind::list) return;

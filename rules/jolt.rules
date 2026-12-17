@@ -69,6 +69,23 @@ host zig {
   dirs = ["/nix/store"]
 }
 
+# LLVM's clang-cl, lld-link and llvm-lib, which the tests of an msvc
+# toolchain from a task copy into the toolchain task's tree, with the msvc
+# CRT and Windows SDK of JOLT_TEST_XWIN (DSL-016, CXX-004): nix-shell
+# provides them (shell.nix). They load LLVM's libraries from other store
+# paths than their own.
+host clang-cl {
+  dirs = ["/nix/store"]
+}
+
+host lld-link {
+  dirs = ["/nix/store"]
+}
+
+host llvm-lib {
+  dirs = ["/nix/store"]
+}
+
 # rustc and cargo, which the tests of rule.rust.executable and rule.rust.test
 # build with (RUST-001, RUST-002), and the glibc gcc that links their
 # programs for x86_64-unknown-linux-gnu (its g++ is beside the program it

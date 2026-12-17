@@ -414,6 +414,40 @@ public:
     StagingJob& operator=(const StagingJob&) = delete;
 };
 
+// What an msvc toolchain's programs report themselves as (CXX-001 rule 3,
+// CXX-004 rule 13): clang-cl's --version names clang, llvm-lib's /? LLVM,
+// lld-link's --version LLD; Microsoft's cl, lib and link name none of
+// them. Asked once per program a process runs, by its path on this machine:
+// a toolchain's programs are files of an artifact, which don't change.
+gopp::sync::Mutex msvcFlavorsMu;
+std::map<std::string, bool> msvcFlavors;  // "<what>\n<path>" -> whether it reports as LLVM's
+
+bool reportsAs(const char* what, const std::string& program, const std::string& option, std::string_view name) {
+    if (program.empty()) return false;
+    const std::string key = std::string(what) + "\n" + program;
+    {
+        std::lock_guard lock(msvcFlavorsMu);
+        if (auto it = msvcFlavors.find(key); it != msvcFlavors.end()) return it->second;
+    }
+    std::string failed;
+    ident::OutputOptions o;
+    o.failed_output = &failed;
+    auto out = ident::Output({program, option}, o);
+    const std::string text = out ? *out : failed;
+    const bool is = text.find(name) != std::string::npos;
+    std::lock_guard lock(msvcFlavorsMu);
+    msvcFlavors[key] = is;
+    return is;
+}
+
+cxx::MsvcFlavor MsvcFlavorOf(const std::string& cl, const std::string& lib, const std::string& link) {
+    cxx::MsvcFlavor f;
+    f.clang_cl = reportsAs("cl", cl, "--version", "clang");
+    f.llvm_lib = reportsAs("lib", lib, "/?", "LLVM");
+    f.lld_link = reportsAs("link", link, "--version", "LLD");
+    return f;
+}
+
 }  // namespace
 
 std::size_t PeakStagingJobs() { return peakStagingJobs.load(); }
@@ -4395,6 +4429,10 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         e.String(tt.kind);
         std::vector<std::pair<std::string, const dsl::Value*>> fields = {{"cc", &tt.cc}, {"cxx", &tt.cxx}, {"ar", &tt.ar}};
         if (tt.sysroot) fields.emplace_back("sysroot", &*tt.sysroot);
+        // An msvc toolchain's link and directories (DSL-016 rule 6).
+        if (tt.link) fields.emplace_back("link", &*tt.link);
+        for (const auto& v : tt.incpaths) fields.emplace_back("incpath", &v);
+        for (const auto& v : tt.libpaths) fields.emplace_back("libpath", &v);
         e.List(fields.size());
         for (const auto& [name, v] : fields) {
             e.String(name);
@@ -5642,6 +5680,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     std::vector<std::string> exes;
     // A task's toolchain runs from its staged outputs (DSL-016).
     std::optional<std::string> sysroot;
+    std::string msvcLink;  // an msvc toolchain's link
+    cxx::MsvcFlavor msvcFlavor;
     if (req.task_toolchain) {
         const TaskToolchain& tt = *req.task_toolchain;
         auto staged = [&](const dsl::Value& v) { return slash(slash(slash(stage, "deps"), ident::Hex(req.producers.at(v.producer))), v.text); };
@@ -5649,6 +5689,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         t.spec.cxx = staged(tt.cxx);
         t.spec.ar = staged(tt.ar);
         if (tt.sysroot) sysroot = staged(*tt.sysroot);
+        if (tt.link) msvcLink = staged(*tt.link);
     } else if (auto it = req.config->attrs.find("sysroot"); it != req.config->attrs.end() && it->second.IsPlainString()) {
         // The configuration's sysroot, part of the job's toolchain (DSL-005, SANDBOX-001).
         sysroot = it->second.Plain();
@@ -5656,11 +5697,16 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     }
     if (req.task_toolchain) {
         std::set<std::string, PathLess> dirs;
-        for (const auto& p : {t.spec.cc, t.spec.cxx, t.spec.ar}) {
+        std::vector<std::string> programs{t.spec.cc, t.spec.cxx, t.spec.ar};
+        if (!msvcLink.empty()) programs.push_back(msvcLink);
+        for (const auto& p : programs) {
             exes.push_back(p);
             dirs.insert(parentPath(p));
         }
         t.bin_dirs.assign(dirs.begin(), dirs.end());
+        // What an msvc toolchain's programs are, which some of its options
+        // depend on (CXX-001 rule 3, CXX-004 rule 13).
+        if (req.task_toolchain->kind == "msvc") msvcFlavor = MsvcFlavorOf(onHost(t.spec.cc), onHost(t.spec.ar), onHost(msvcLink));
     }
     // The outputs of the tasks that export environment variables, where
     // their ${root} is (DSL-016).
@@ -6040,6 +6086,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (image) path = image->path;
     // Jolt's pkg-config before every other program (PKGCONFIG-001).
     if (pkgconfigJob) path = slash(pkgconfig::JobDir, "bin") + (path.empty() ? "" : ":") + path;
+    bool dropArg = false;  // the argument expanded last is left out (cxx::MsvcOption)
     auto expand = [&](const dsl::Value& a, std::string& arg) -> bool {
         for (const auto& s : a.segments) {
             switch (s.kind) {
@@ -6072,6 +6119,17 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                     arg += t.spec.cxx;
                 } else if (s.text == "toolchain.ar") {
                     arg += t.spec.ar;
+                } else if (s.text == cxx::MsvcCl) {
+                    arg += t.spec.cc;  // an msvc toolchain's cl (CXX-004)
+                } else if (s.text == cxx::MsvcLib) {
+                    arg += t.spec.ar;
+                } else if (s.text == cxx::MsvcLink && !msvcLink.empty()) {
+                    arg += msvcLink;
+                } else if (auto o = cxx::MsvcOption(s.text, msvcFlavor)) {
+                    // An option that depends on the msvc toolchain's
+                    // programs (CXX-001 rule 3, CXX-004 rule 13).
+                    if (o->empty()) dropArg = true;
+                    arg += *o;
                 } else if (s.text == "toolchain.scan_deps" && !t.spec.scan_deps.empty()) {
                     arg += t.spec.scan_deps;  // clang's scanner (CXX-006)
                 } else if (s.text == autotools::TargetPlaceholder && !t.spec.target.empty()) {
@@ -6193,6 +6251,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         if (res.error) return res;
         std::string arg;
         if (!expand(a, arg)) return res;
+        if (std::exchange(dropArg, false)) continue;
         spec.argv.push_back(std::move(arg));
     }
     if (moduleAt == job.run.size()) addModuleFlags();
@@ -6429,6 +6488,13 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // Its secrets' values replaced by **** in its output and log, and in
     // the output stored with its artifact (SANDBOX-007).
     r.output = Redact(std::move(output), secretValues);
+    // An msvc compile's /showIncludes lines name the headers it read
+    // (IDENT-002 rule 5); they aren't shown, logged or stored (CXX-004
+    // rule 12).
+    const bool msvcCompile = job.kind == "cxx.compile" && !job.run.empty() && job.run[0].segments.size() == 1 &&
+                             job.run[0].segments[0].kind == dsl::Segment::Kind::placeholder && job.run[0].segments[0].text == cxx::MsvcCl;
+    std::vector<std::string> shownIncludes;
+    if (msvcCompile) shownIncludes = cxx::TakeShowIncludes(r.output);
     // Paths of the fixed workspace path point at the client's checkout
     // (ENGINE-006, CXX-001); the stored output keeps what the job printed.
     std::string stored = r.output;
@@ -6878,6 +6944,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                 jobLine("failed", r.output);
                 return res;
             }
+        } else if (msvcCompile) {
+            deps = std::move(shownIncludes);
         } else {
             deps = DependencyFile(slash(slash(stage, "tmp"), "deps.d"));
         }

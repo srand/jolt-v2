@@ -196,8 +196,8 @@ TEST(CXX004, ASharedLibraryHasItsSoname) {
 
 // CXX-002-S11: on Windows a shared library is <name>.dll and its import
 // library <name>.lib, in that order; with gcc or clang (MinGW) the linker
-// writes the import library, and a DLL has no soname. msvc's link.exe isn't
-// translated yet (CXX-004), so only gcc and clang are checked.
+// writes the import library, and a DLL has no soname. msvc's link.exe is
+// checked in msvc_primitives_test.cpp.
 TEST(CXX002, S11_OnWindowsASharedLibraryIsItsDllAndItsImportLibrary) {
     for (const char* toolchain : {"gcc", "clang"}) {
         SCOPED_TRACE(toolchain);

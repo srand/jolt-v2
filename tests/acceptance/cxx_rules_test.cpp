@@ -881,8 +881,8 @@ TEST_F(CxxRulesTest, CXX002_S10_ALibraryCanBeNamedApartFromItsTask) {
 // CXX-002-S11: on Windows, with gcc and clang (MinGW), a shared library's
 // result library is [<name>.dll, <name>.lib], the files of its shared
 // artifact, in that order, as a task that requires it sees them in
-// deps.shared.files. Evaluated only: no Windows toolchain runs here, and
-// msvc's compiles and links aren't translated yet (CXX-004).
+// deps.shared.files. Evaluated only: no Windows toolchain runs here; msvc's
+// are in tests/cxx/msvc_primitives_test.cpp.
 TEST_F(CxxRulesTest, CXX002_S11_OnWindowsASharedLibrarysResultIsItsDllAndItsImportLibrary) {
     write("jolt.workspace", R"(workspace {
   default_config = linux-amd64-gcc
@@ -1189,9 +1189,9 @@ config macos-arm64-clang {
 
 }  // namespace
 
-// Evaluated only: no macOS or Windows toolchain runs here. msvc's compiles
-// and links aren't translated yet (CXX-004), so its row ("lib.lib z.lib",
-// no group) can't be checked.
+// Evaluated only: no macOS or Windows toolchain runs here. msvc's row
+// ("lib.lib z.lib", no group) is checked with an msvc toolchain from a task
+// (tests/acceptance/msvc_test.cpp).
 TEST_F(CxxRulesTest, CXX004_S08_GccAndClangLinkADependencysArchivesAndLibsInALinkGroupExceptOnMacos) {
     write("jolt.workspace", groupConfigs);
     write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  cxx.sources = glob(\"src/*.cpp\")\n}\n");

@@ -385,6 +385,67 @@ config linux-arm64-sdk {
 > `rule.http.get`, as above, follows from "relative to the outputs of the
 > task's jobs" but no scenario covers it.
 
+### msvc from a task: clang-cl on Linux
+
+An msvc toolchain from a task names its compiler, linker and librarian, and
+the include and library directories of the msvc CRT and the Windows SDK,
+which every compile and link passes on its command line (never through
+`INCLUDE` or `LIB`). With LLVM's clang-cl, lld-link and llvm-lib and the CRT
+and SDK that [xwin](https://github.com/Jake-Shadle/xwin) downloads, a Linux
+machine builds for Windows; here the task lays out a directory of the
+workspace with `rule.tree`:
+
+```jolt
+task msvc_sdk {
+  use rule.tree {
+    files = { "." = "files" }
+  }
+  export toolchain {
+    kind     = "msvc"
+    cl       = "tree/bin/clang-cl"
+    link     = "tree/bin/lld-link"
+    lib      = "tree/bin/llvm-lib"
+    incpaths = ["tree/VC/Tools/MSVC/14.44.17.14/include",
+                "tree/Windows Kits/10/Include/10.0.22621/ucrt"]
+    libpaths = ["tree/VC/Tools/MSVC/14.44.17.14/lib/x64",
+                "tree/Windows Kits/10/Lib/10.0.22621/ucrt/x64",
+                "tree/Windows Kits/10/Lib/10.0.22621/um/x64"]
+  }
+}
+```
+
+```jolt
+toolchain winsdk : msvc { task = msvc_sdk }
+```
+
+```jolt
+config windows-amd64-msvc {
+  os        = "windows"
+  arch      = "amd64"
+  toolchain = "winsdk"
+  exec {
+    os   = "linux"
+    arch = "amd64"
+  }
+}
+```
+
+The job that runs a program asks it what it is: a `cl` that reports itself
+as clang (clang-cl) maps paths with `/clang:-ffile-prefix-map` instead of
+`/pathmap`, gets the include directories with `/imsvc` instead of `/I`, so
+that the CRT's and the SDK's headers are system headers, and
+`/clang:-gno-codeview-command-line`, so that its debug information doesn't
+record the job's paths; llvm-lib gets no `/Brepro` and lld-link no
+`/pathmap`. The commands show these options as placeholders, such as
+`${toolchain.pathmap}`.
+
+> TODO(docs): such a toolchain's jobs can't run on workers yet with
+> `jolt build --remote`: the job description has no field for its link.
+> A job that runs a command in the execution configuration of a Windows
+> msvc configuration, such as one that unpacks the SDK with tar, fails
+> on Linux, where the builtin msvc can't be found; `rule.tree` and
+> `rule.http.get` run no command.
+
 ## Environment variables from a task
 
 A task can give environment variables to the jobs of every task that

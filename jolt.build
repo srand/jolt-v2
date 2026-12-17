@@ -97,8 +97,10 @@ task jolt.verify {
   # the tests of their Go and Rust rules build with (PROTO-002, PROTO-003,
   # FLATBUF-001), and PKG_CONFIG_PATH, where the tests of their C++ rules
   # find the static protobuf, gRPC and FlatBuffers libraries (PROTO-001,
-  # FLATBUF-001): shell.nix sets these variables to paths in /nix/store,
-  # which host.git and host.rustc make readable.
+  # FLATBUF-001), and JOLT_TEST_XWIN, the msvc CRT and Windows SDK that the
+  # tests of an msvc toolchain from a task build with (DSL-016, CXX-004):
+  # shell.nix sets these variables to paths in /nix/store, which host.git
+  # and host.rustc make readable.
   env = [
     "PKG_CONFIG_PATH",
     "JOLT_TEST_GO_PROTOBUF",
@@ -108,6 +110,7 @@ task jolt.verify {
     "JOLT_TEST_GO_FLATBUFFERS_VERSION",
     "JOLT_TEST_RUST_FLATBUFFERS",
     "JOLT_TEST_PYTHON_PYTEST",
+    "JOLT_TEST_XWIN",
   ]
   # The tests start Jolt sandboxes of their own, which detect their own
   # violations (SANDBOX-009).
@@ -149,6 +152,9 @@ task jolt.verify {
     use host.sed
     use host.grep
     use host.awk
+    use host.clang-cl
+    use host.lld-link
+    use host.llvm-lib
     filter = filter
     brief  = true
   }

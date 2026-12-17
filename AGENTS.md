@@ -108,7 +108,14 @@ the Go runtime's source (`JOLT_TEST_GO_FLATBUFFERS`) and the crates that
 for the tests of the python toolchain's packages and rule.pytest
 (PYTHON-001, PYTHON-002) the wheels of pytest and the packages it
 requires, fetched from PyPI by their hashes (`JOLT_TEST_PYTHON_PYTEST`),
-which the tests serve from their package index; the
+which the tests serve from their package index; for the tests of an msvc
+toolchain from a task (DSL-016, CXX-004) LLVM's clang-cl, lld-link and
+llvm-lib (by those names only, so that no clang on PATH becomes the builtin
+clang toolchain) and the msvc CRT and Windows SDK for x64 that xwin
+downloads from Microsoft, pinned by `nix/vs17-channel.json`, the versions
+and a fixed output hash, and trimmed to the headers and the import
+libraries of the DLL runtime (`JOLT_TEST_XWIN`): building the shell accepts
+Microsoft's license for them (development use only, not redistributed); the
 legacy build stays the reference for the gates. `jolt.workspace` names
 `shell.nix` (`nix { shell = "shell.nix" }`, DIST-005), so the new Jolt dumps
 that shell itself (`nix-shell --pure`, kept in the local cache under the
@@ -165,16 +172,18 @@ and zig, which the tests of the Zig rules build with (ZIG-001, ZIG-002),
 and protoc, grpc_cpp_plugin,
 protoc-gen-go, protoc-gen-go-grpc, protoc-gen-prost and protoc-gen-tonic,
 which the tests of the protobuf rules generate code with, and flatc, which
-the tests of the FlatBuffers rules generate code with. Anything else a test runs is the test
+the tests of the FlatBuffers rules generate code with, and clang-cl,
+lld-link and llvm-lib, which the tests of an msvc toolchain from a task copy
+into its toolchain task's tree. Anything else a test runs is the test
 program itself (`tests/sandbox/helper.hpp`), so tests use C++ (and go++)
 rather than external tools. Its `env` passes shell.nix's
 `PKG_CONFIG_PATH` (the static protobuf, gRPC and FlatBuffers libraries the
 C++ tests of those rules compile and link with), `JOLT_TEST_GO_PROTOBUF`,
 `JOLT_TEST_RUST_PROST`, `JOLT_TEST_GO_FLATBUFFERS`,
 `JOLT_TEST_RUST_FLATBUFFERS` (and the two `_VERSION`s) and
-`JOLT_TEST_PYTHON_PYTEST` from the client's environment into the job, so
-that the end-to-end tests of the protobuf and FlatBuffers rules and of
-rule.pytest run there: run it inside nix-shell, or they skip.
+`JOLT_TEST_PYTHON_PYTEST` and `JOLT_TEST_XWIN` from the client's
+environment into the job, so that the end-to-end tests of the protobuf and
+FlatBuffers rules, of rule.pytest and of msvc run there: run it inside nix-shell, or they skip.
 
 `scripts/servers.sh up|down|status` runs a test scheduler and shared cache
 on another Linux machine over ssh (`JOLT_SERVERS_SSH`, default `mac`): it

@@ -377,6 +377,91 @@ std::variant<Command, std::string> compile(const FieldValues& f, const Context& 
     return c;
 }
 
+// The fixed path of a job's directory (CXX-001 rule 2): under J:\ on a
+// Windows machine.
+std::string fixedPath(const std::string& name, const Context& ctx) {
+    if (ctx.exec_os == "windows") return "J:\\" + name;
+    return "/jolt/" + name;
+}
+
+// msvc's prefix maps (CXX-001 rule 3): /pathmap:, or the option the
+// placeholder stands for on the machine that runs the job.
+void msvcPrefixMaps(Command& c, const Context& ctx, const char* placeholder) {
+    for (const char* name : {"ws", "out", "deps", "tmp", "home"}) {
+        Value v = Value::String("");
+        v.segments.push_back(Segment{Segment::Kind::placeholder, placeholder});
+        v.segments.push_back(Segment{Segment::Kind::placeholder, name});
+        v.segments.push_back(Segment{Segment::Kind::text, "=" + fixedPath(name, ctx)});
+        c.run.push_back(std::move(v));
+    }
+}
+
+// An msvc compile (CXX-004): cl.exe with /TC or /TP, and the toolchain's
+// include directories on its command line (rule 10).
+std::variant<Command, std::string> msvcCompile(const FieldValues& f, const Context& ctx) {
+    Command c;
+    const Value& source = f.at("source");
+    std::string lang = getString(f, "language");
+    if (lang.empty()) {
+        auto l = LanguageOf(source.text);
+        if (!l) return std::format("\"{}\" has no C, C++ or assembly extension; set its language", source.text);
+        lang = *l;
+    }
+    // CXX-002 rule 3.
+    if (lang == "asm") return std::format("\"{}\" is an assembly source, which the msvc toolchain doesn't compile", source.text);
+    c.language = lang;
+    std::string obj = objectName(source, ctx);
+    c.outputs.push_back(obj);
+    std::vector<Value> own;
+    for (const auto& v : getList(f, "candidates")) {
+        if (v.kind == Value::Kind::path) own.push_back(v);
+    }
+    c.inputs = ctx.candidate_headers.InputsOf(source, own);
+    c.run.push_back(withPlaceholder("", MsvcCl));
+    c.run.push_back(text("/nologo"));
+    c.run.push_back(text(lang == "c" ? "/TC" : "/TP"));
+    std::string std = getString(f, "std");
+    if (!std.empty()) {
+        bool cxxStd = std.starts_with("c++");
+        if (cxxStd != (lang == "c++")) return std::format("std = \"{}\" doesn't apply to {} source \"{}\"", std, lang, source.text);
+        // CXX-004 rule 5.
+        if (std == "c23") return std::format("std = \"c23\" of \"{}\" isn't supported by the msvc toolchain", source.text);
+        c.run.push_back(text(std == "c++23" || std == "c++26" ? "/std:c++latest" : "/std:" + std));
+    }
+    std::string opt = getString(f, "optimize");
+    if (opt == "none" || opt == "debug") c.run.push_back(text("/Od"));
+    if (opt == "speed") c.run.push_back(text("/O2"));
+    if (opt == "size") c.run.push_back(text("/O1"));
+    if (getBool(f, "debug_info")) c.run.push_back(text("/Z7"));
+    std::string warn = getString(f, "warnings");
+    if (warn == "all" || warn == "error") c.run.push_back(text("/W4"));
+    if (warn == "error") c.run.push_back(text("/WX"));
+    for (const auto& d : getList(f, "defines")) c.run.push_back(text("/D" + d.Plain()));
+    for (const auto& i : getList(f, "incpaths")) c.run.push_back(withPath("/I", i));
+    // The msvc CRT's and the Windows SDK's include directories, never
+    // INCLUDE (CXX-004 rule 10, SANDBOX-001).
+    for (const auto& i : ctx.toolchain_incpaths) {
+        Value v = Value::String("");
+        v.segments.push_back(Segment{Segment::Kind::placeholder, MsvcSysInclude});
+        v.segments.push_back(Segment{Segment::Kind::path, i.text, i.producer});
+        c.run.push_back(std::move(v));
+    }
+    // The headers it read, for IDENT-002, the fixed paths (CXX-001), and
+    // no timestamps (CXX-004 rule 14).
+    c.run.push_back(text("/showIncludes"));
+    msvcPrefixMaps(c, ctx, MsvcPathmap);
+    c.run.push_back(withPlaceholder("", MsvcNoCommandLine));
+    c.run.push_back(text("/Brepro"));
+    for (const auto& fl : getList(f, "flags")) c.run.push_back(fl);
+    // The source last, after the placeholder of clang-cl's "--", so that a
+    // path that starts with / isn't read as an option.
+    c.run.push_back(text("/c"));
+    c.run.push_back(withPlaceholder("/Fo", "out", "/" + obj));
+    c.run.push_back(withPlaceholder("", MsvcInputs));
+    c.run.push_back(withPath("", source));
+    return c;
+}
+
 // A task name in a file name, percent-encoded as in ENGINE-004 (CXX-002).
 std::string encoded(const std::string& s) {
     std::string out;
@@ -395,6 +480,74 @@ std::string encoded(const std::string& s) {
 std::string nameOf(const FieldValues& f, const Context& ctx) {
     std::string n = getString(f, "name");
     return n.empty() ? ctx.task_name : n;
+}
+
+// An msvc static library: <name>.lib, with lib.exe /Brepro (CXX-002 rule 7,
+// CXX-004 rule 13).
+std::variant<Command, std::string> msvcArchive(const FieldValues& f, const Context& ctx) {
+    Command c;
+    std::string out = getString(f, "output", encoded(nameOf(f, ctx)) + ".lib");
+    c.outputs.push_back(out);
+    c.run.push_back(withPlaceholder("", MsvcLib));
+    c.run.push_back(text("/nologo"));
+    c.run.push_back(withPlaceholder("", MsvcLibRepro));
+    c.run.push_back(withPlaceholder("/OUT:", "out", "/" + out));
+    for (const auto& o : getList(f, "objects")) {
+        c.inputs.push_back(o);
+        c.run.push_back(withPath("", o));
+    }
+    return c;
+}
+
+// An msvc link (CXX-004 rule 14): link.exe, with the toolchain's library
+// directories on its command line (rule 10), then its objects, archive
+// files, import libraries, libs as <name>.lib and ldflags, with no link
+// group.
+std::variant<Command, std::string> msvcLink(const FieldValues& f, const Context& ctx) {
+    Command c;
+    bool shared = getString(f, "type", "executable") == "shared";
+    std::string base = encoded(nameOf(f, ctx));
+    std::string out = getString(f, "output", base + (shared ? ".dll" : ".exe"));
+    c.outputs.push_back(out);
+    c.run.push_back(withPlaceholder("", MsvcLink));
+    c.run.push_back(text("/nologo"));
+    if (shared) {
+        // The DLL and its import library, in that order (CXX-002).
+        std::string implib = (out.ends_with(".dll") ? out.substr(0, out.size() - 4) : out) + ".lib";
+        c.outputs.push_back(implib);
+        c.run.push_back(text("/DLL"));
+        c.run.push_back(withPlaceholder("/IMPLIB:", "out", "/" + implib));
+    }
+    // The PDB recorded by its name, relative to the output directory
+    // (CXX-001 rule 3).
+    if (getBool(f, "debug_info")) {
+        c.run.push_back(text("/DEBUG"));
+        c.run.push_back(text("/PDBALTPATH:%_PDB%"));
+    }
+    c.run.push_back(text("/Brepro"));
+    msvcPrefixMaps(c, ctx, MsvcLinkPathmap);
+    for (const auto& d : ctx.toolchain_libpaths) c.run.push_back(withPath("/LIBPATH:", d));
+    c.run.push_back(withPlaceholder("/OUT:", "out", "/" + out));
+    for (const auto& p : getList(f, "objects")) {
+        c.inputs.push_back(p);
+        c.run.push_back(withPath("", p));
+    }
+    for (const auto& p : getList(f, "archives")) {
+        c.inputs.push_back(p);
+        c.run.push_back(withPath("", p));
+    }
+    // A DLL is linked through its import library.
+    for (const auto& p : getList(f, "shared_libs")) {
+        c.inputs.push_back(p);
+        if (!p.text.ends_with(".dll")) c.run.push_back(withPath("", p));
+    }
+    for (const auto& l : getList(f, "libs")) {
+        std::string n = l.Plain();
+        c.run.push_back(text(n.ends_with(".lib") ? n : n + ".lib"));
+    }
+    for (const auto& p : getList(f, "runtime")) c.inputs.push_back(p);
+    for (const auto& l : getList(f, "ldflags")) c.run.push_back(l);
+    return c;
 }
 
 std::variant<Command, std::string> archive(const FieldValues& f, const Context& ctx) {
@@ -418,7 +571,8 @@ std::variant<Command, std::string> link(const FieldValues& f, const Context& ctx
     const bool windows = ctx.target_os == "windows";
     std::string ext = ctx.target_os == "macos" ? ".dylib" : windows ? ".dll" : ".so";
     std::string base = encoded(nameOf(f, ctx));
-    std::string out = getString(f, "output", shared ? (windows ? base : "lib" + base) + ext : base);
+    // An executable is <name>.exe on Windows (CXX-003 rule 2).
+    std::string out = getString(f, "output", shared ? (windows ? base : "lib" + base) + ext : windows ? base + ".exe" : base);
     c.outputs.push_back(out);
     // On Windows a shared library is <name>.dll and its import library
     // <name>.lib, in that order (CXX-002).
@@ -550,6 +704,40 @@ std::optional<std::string> LanguageOf(const std::string& p) {
 
 bool CandidatesCountByContent(const std::string& language, const std::string& toolchain) { return language == "asm" || toolchain == "msvc"; }
 
+std::optional<std::string> MsvcOption(const std::string& placeholder, const MsvcFlavor& flavor) {
+    if (placeholder == MsvcPathmap) return std::string(flavor.clang_cl ? "/clang:-ffile-prefix-map=" : "/pathmap:");
+    if (placeholder == MsvcSysInclude) return std::string(flavor.clang_cl ? "/imsvc" : "/I");
+    if (placeholder == MsvcLibRepro) return std::string(flavor.llvm_lib ? "" : "/Brepro");
+    if (placeholder == MsvcLinkPathmap) return std::string(flavor.lld_link ? "" : "/pathmap:");
+    if (placeholder == MsvcNoCommandLine) return std::string(flavor.clang_cl ? "/clang:-gno-codeview-command-line" : "");
+    if (placeholder == MsvcInputs) return std::string(flavor.clang_cl ? "--" : "");
+    return std::nullopt;
+}
+
+std::vector<std::string> TakeShowIncludes(std::string& output) {
+    static constexpr std::string_view note = "Note: including file:";
+    std::vector<std::string> files;
+    std::string kept;
+    kept.reserve(output.size());
+    for (std::size_t at = 0; at < output.size();) {
+        std::size_t nl = output.find('\n', at);
+        std::size_t end = nl == std::string::npos ? output.size() : nl + 1;
+        std::string_view line(output.data() + at, end - at);
+        if (line.starts_with(note)) {
+            // Indented by its depth of inclusion.
+            std::string_view file = line.substr(note.size());
+            while (!file.empty() && (file.back() == '\n' || file.back() == '\r')) file.remove_suffix(1);
+            while (!file.empty() && file.front() == ' ') file.remove_prefix(1);
+            if (!file.empty()) files.emplace_back(file);
+        } else {
+            kept.append(line);
+        }
+        at = end;
+    }
+    output = std::move(kept);
+    return files;
+}
+
 bool LinkGroups(const std::string& toolchain, const std::string& target_os) {
     return (toolchain == "gcc" || toolchain == "clang") && target_os != "macos";
 }
@@ -567,6 +755,12 @@ std::optional<std::size_t> FlagsAt(const std::string& kind, std::span<const Valu
     // object; gcc's scan's with its flags, its source, -o and its
     // preprocessed output, clang's like a compile's (compile).
     if (kind != "cxx.compile" && kind != "cxx.scan") return std::nullopt;
+    // An msvc compile's ends with its flags, then /c, /Fo, clang-cl's "--"
+    // and its source.
+    if (kind == "cxx.compile" && run.size() >= 4 && isText(run[run.size() - 4], "/c")) {
+        if (run.size() < 4 + nflags) return std::nullopt;
+        return run.size() - 4 - nflags;
+    }
     if (run.size() < 4 || !isText(run[run.size() - 2], "-o")) return std::nullopt;
     const bool clangScan = kind == "cxx.scan" && !run[0].segments.empty() && run[0].segments[0].kind == Segment::Kind::placeholder &&
                            run[0].segments[0].text == "toolchain.scan_deps";
@@ -687,6 +881,11 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
     if (kind == "cxx.scan") {
         if (auto e = modulesSupported(fields, ctx)) return *e;  // CXX-006
         return compile(fields, ctx, Mode::scan);
+    }
+    if (ctx.toolchain == "msvc") {
+        if (kind == "cxx.compile") return msvcCompile(fields, ctx);
+        if (kind == "cxx.archive") return msvcArchive(fields, ctx);
+        if (kind == "cxx.link") return msvcLink(fields, ctx);
     }
     if (ctx.toolchain != "gcc" && ctx.toolchain != "clang") {
         return std::format("{} with the {} toolchain isn't implemented yet", kind, ctx.toolchain);
