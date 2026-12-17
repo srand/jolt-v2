@@ -471,7 +471,7 @@ TEST_F(IncludeTest, DSL011_AnIncludedWorkspacesRulesDirectoryThatDoesntExistIsAn
     write("third_party/lib/jolt.workspace", "workspace {\n  default_config = linux-arm64-gcc\n  rules          = [\"rules\", \"tools/rulez\"]\n}\n" +
                                                 config("linux-arm64-gcc", "arm64"));
     auto r = evaluate({"app"});
-    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_EQ(r.exit_code, 2);
     EXPECT_NE(errors(r).find("third_party/lib/jolt.workspace:3:"), std::string::npos) << errors(r);
     EXPECT_NE(errors(r).find("the rules directory \"tools/rulez\" doesn't exist"), std::string::npos) << errors(r);
 }

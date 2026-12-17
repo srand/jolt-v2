@@ -132,12 +132,13 @@ TEST_F(FmtTest, DSL017_WithoutPathsFormatsEachRulesDirectory) {
 }
 
 // DSL-011 rule 3: a listed rules directory that doesn't exist is an error
-// naming it and its line; the other files are still formatted.
+// naming it and its line, with exit code 2 (rule 10); the other files are
+// still formatted.
 TEST_F(FmtTest, DSL011_ARulesDirectoryThatDoesntExistIsReportedAndTheRestFormatted) {
     write("jolt.workspace", "workspace {\n  rules = [\n    \"build/rules\",\n    \"tools/rulez\",\n  ]\n}\n");
     auto rule = write("build/rules/x.rules", "rule  x {\n}\n");
     auto recipe = write("a/jolt.build", messy);
-    EXPECT_EQ(run({}), 1);
+    EXPECT_EQ(run({}), 2);
     const std::string e = err.String().str();
     EXPECT_NE(e.find("jolt.workspace:4:"), std::string::npos) << e;
     EXPECT_NE(e.find("the rules directory \"tools/rulez\" doesn't exist"), std::string::npos) << e;

@@ -14,10 +14,14 @@ does so out of the box.
   open editors' contents, not only the files on disk, and the workspace's
   default configuration. An error in another file that stops this one from
   evaluating is shown on this file's first line, naming the other file.
-  The tasks of included workspaces are known, as in a build; a file of an
-  included workspace is checked in that workspace, as if it were built on
-  its own.
-- **Completion** of task names in `requires` (not abstract tasks, which
+  The tasks of included workspaces are known, as in a build: by their
+  full names under an include entry's `namespace`, and only those its
+  `tasks` lists, so requiring a task the list hides is the build's error
+  ([namespaces](reference/workspace.md#namespaces-and-the-tasks-you-see)). The open editors' contents
+  of an included workspace's files count too. A file of an included
+  workspace is checked in that workspace, as if it were built on its own.
+- **Completion** of task names in `requires`, by the names the workspace
+  sees (not abstract tasks, which
   are completed after `task <name> :` instead), rule names after
   `use rule.`, class names after `use class.`, the params of the rules a
   task uses (by task-scope address in the task body, as `cxx.defines`, also

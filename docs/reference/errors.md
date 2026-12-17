@@ -56,5 +56,5 @@ count of succeeded, failed and cancelled jobs.
 | --- | --- |
 | `0` | Success. |
 | `1` | The build (or check) failed. |
-| `2` | An error before the build started: no `jolt.workspace`, an invalid command line, an empty `--salt`, `jolt clean` with no terminal and no `--yes`, no machine toolchain of the version a requested configuration's toolchain definition sets, an invalid `client.conf`. |
+| `2` | An error before the build started: no `jolt.workspace`, an error in a `jolt.workspace` (the workspace root's or an included workspace's: its workspace block, a config block, any setting or include entry), an invalid command line, an empty `--salt`, `jolt clean` with no terminal and no `--yes`, no machine toolchain of the version a requested configuration's toolchain definition sets, an invalid `client.conf`. |
 | `130` | `jolt build` was interrupted (Ctrl-C or SIGTERM), whatever the state of its jobs. |

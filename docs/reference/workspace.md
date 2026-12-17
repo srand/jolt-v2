@@ -27,6 +27,13 @@ config linux-amd64-gcc {
 A file with no `workspace` block, or more than one, is an error naming
 the file.
 
+Every error in a `jolt.workspace`, the workspace root's or an included
+workspace's, in its workspace block, a config block, any setting or an
+include entry, is found before the build starts: `jolt build`, and every
+other command that reads `jolt.workspace` (`jolt list`, `jolt inspect`,
+`jolt clean <task>`, and `jolt fmt` for a rules directory that doesn't
+exist), prints it naming the file and line and exits with code 2.
+
 ## The workspace block
 
 | Setting | Type | Meaning |
@@ -286,7 +293,13 @@ workspace {
 - `tasks` lists the tasks your workspace sees, by their names in the
   included workspace: only they can be required, requested, listed and
   completed. The others are still built when a listed task requires them,
-  and never clash with a task of another workspace. A name that the included workspace doesn't define,
+  and never clash with a task of another workspace: one whose full name
+  another workspace's task also has is shown as `<name> in <dir>` in job
+  lines and `jolt inspect`, such as `utf8_range in third_party/protobuf`
+  (a remote include's url in place of `<dir>`). A name in the included
+  workspace's recipes that names a task its own include entries' lists
+  hide from them is an error saying that the entry doesn't list it; the
+  lookup doesn't go on to your workspace's task of that name. A name that the included workspace doesn't define,
   or defines as an abstract task, is an error naming the entry's file and
   line, and requiring an unlisted task is an error saying that the entry
   doesn't list it.

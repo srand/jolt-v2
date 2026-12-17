@@ -257,7 +257,8 @@ after the summary of a failed build, such as `build failed in 12 s: 40
 succeeded, 0 failed, 25 cancelled`.
 
 Exit codes: `0` succeeded, `1` failed, `2` an error before the build
-started (no `jolt.workspace`, invalid command line), `130` interrupted.
+started (no `jolt.workspace`, an error in a `jolt.workspace`, invalid
+command line), `130` interrupted.
 
 ### Build modes
 
@@ -316,7 +317,8 @@ Prints the name of every task, one per line, sorted: tasks defined with
 `task`, tasks that components generate (including those generated only in
 some configurations), and tasks that inherit from another. Presets aren't
 listed. It parses every recipe but builds nothing. A syntax error or a
-duplicate task name is reported with exit code 1.
+duplicate task name is reported with exit code 1; an error in a
+`jolt.workspace` with exit code 2, as for `jolt build`.
 
 ## jolt inspect
 

@@ -381,8 +381,12 @@ Value Server::diagnostics(const std::string& uri) {
         // Evaluation errors (IDE-001), from the open documents' contents.
         engine::SessionOptions opts;
         opts.cwd = filepath::Dir(pathOf(uri));
+        // Every open document below the root, also one of a workspace it
+        // includes (DSL-022, DSL-030), by its path relative to the root.
         for (const auto& [u, t] : documents_) {
-            if (auto r = WorkspaceRoot(u); r && *r == *root) opts.sources[WorkspacePath(u)] = t;
+            auto [rel, rerr] = filepath::Rel(*root, pathOf(u));
+            if (rerr || rel.str() == ".." || rel.str().starts_with("../")) continue;
+            opts.sources[rel.str()] = t;
         }
         auto checked = engine::CheckRecipe(opts, path);
         for (const auto& err : checked.errors) list.push_back(sessionDiagnostic(err, path));

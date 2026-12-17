@@ -666,3 +666,22 @@ TEST(DSL024, TheOneTopLevelDirectoryIsTheRoot) {
     EXPECT_EQ(TopDirectory({{"/abs/x"}, {"/abs/y"}}), std::nullopt);
     EXPECT_EQ(TopDirectory({}), std::nullopt);
 }
+
+// DSL-030 rule 6: a task that a remote include's entry hides, whose name
+// another workspace's task also has, is named <name> in <url>.
+TEST_F(RemoteIncludeTest, DSL030_S12_AHiddenTaskOfARemoteIncludeIsNamedWithItsUrl) {
+    // Another remote include defines zlib, and not curl.
+    std::string other = archive("pkgs-other", {{"curl/jolt.build", ""}, {"curl/data.txt", ""}});
+    serve("/pkgs/other.tar.gz", other);
+    write("jolt.workspace", "workspace {\n  default_config = linux-amd64-gcc\n  include        = [{ url = \"" + url("/pkgs/rev1.tar.gz") + "\", sha256 = \"" +
+                                hexOf(rev1) + "\", tasks = [\"curl\"] }, { url = \"" + url("/pkgs/other.tar.gz") + "\", sha256 = \"" + hexOf(other) +
+                                "\" }]\n  rules          = \"rules\"\n}\nconfig linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = \"amd64\"\n"
+                                "  toolchain = \"gcc\"\n}\n");
+    auto r = evaluate({"curl", "app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    const InstanceInfo* curl = instance(r, "curl@linux-amd64-gcc");
+    ASSERT_NE(curl, nullptr);
+    EXPECT_EQ(curl->deps, std::vector<std::string>{"zlib in " + url("/pkgs/rev1.tar.gz") + "@linux-amd64-gcc"});
+    // app gets the other include's zlib.
+    EXPECT_EQ(instance(r, "app@linux-amd64-gcc")->deps, std::vector<std::string>{"zlib@linux-amd64-gcc"});
+}

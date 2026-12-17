@@ -128,9 +128,10 @@ TEST_F(BuildTest, DSL017_UnformattedRulesFileFailsTheBuild) {
     EXPECT_NE(errors().find("build/rules/x.rules:1:"), std::string::npos) << errors();
 }
 
+// An error in jolt.workspace exits with 2 (DSL-011 rule 10).
 TEST_F(BuildTest, DSL017_UnformattedWorkspaceFileFailsTheBuild) {
     write("jolt.workspace", "workspace  {\n}\n");
-    EXPECT_EQ(build(), 1);
+    EXPECT_EQ(build(), 2);
     EXPECT_NE(errors().find("jolt.workspace:1:"), std::string::npos) << errors();
 }
 
@@ -146,7 +147,7 @@ TEST_F(BuildTest, DSL011_S10_ARulesDirectoryThatDoesntExistIsAnErrorNamingItsEnt
                             "  rules          = [\"build/rules\", \"tools/rulez\"]\n}\n");
     write("build/rules/x.rules", "host fmtr\n");
     write("jolt.build", "task default {\n}\n");
-    EXPECT_EQ(build(), 1);
+    EXPECT_EQ(build(), 2);
     EXPECT_NE(errors().find("jolt.workspace:5:"), std::string::npos) << errors();
     EXPECT_NE(errors().find("the rules directory \"tools/rulez\" doesn't exist"), std::string::npos) << errors();
     EXPECT_FALSE(Exists(Join(ws, ".jolt/log"))) << "it built";
@@ -157,11 +158,11 @@ TEST_F(BuildTest, DSL011_S10_ARulesDirectoryThatDoesntExistIsAnErrorNamingItsEnt
 TEST_F(BuildTest, DSL011_ARulesDirectoryThatIsntADirectoryIsAnErrorNamingItsEntry) {
     write("jolt.build", "task default {\n}\n");
     write("jolt.workspace", "workspace {\n  rules = \"rulez\"\n}\n");
-    EXPECT_EQ(build(), 1);
+    EXPECT_EQ(build(), 2);
     EXPECT_NE(errors().find("jolt.workspace:2:"), std::string::npos) << errors();
     EXPECT_NE(errors().find("the rules directory \"rulez\" doesn't exist"), std::string::npos) << errors();
     write("rulez", "");
-    EXPECT_EQ(build(), 1);
+    EXPECT_EQ(build(), 2);
     EXPECT_NE(errors().find("jolt.workspace:2:"), std::string::npos) << errors();
     EXPECT_NE(errors().find("the rules directory \"rulez\" isn't a directory"), std::string::npos) << errors();
 }
@@ -171,7 +172,7 @@ TEST_F(BuildTest, DSL011_S11_ARulesDirectoryListedTwiceIsAnError) {
                             "  rules          = [\n    \"build/rules\",\n    \"./build/rules/\",\n  ]\n}\n");
     write("build/rules/x.rules", "host fmtr\n");
     write("jolt.build", "task default {\n}\n");
-    EXPECT_EQ(build(), 1);
+    EXPECT_EQ(build(), 2);
     EXPECT_NE(errors().find("jolt.workspace:7:"), std::string::npos) << errors();
     EXPECT_NE(errors().find("the rules directory \"build/rules\" is listed twice, on lines 6 and 7"), std::string::npos) << errors();
     EXPECT_FALSE(Exists(Join(ws, ".jolt/log"))) << "it built";
@@ -179,8 +180,64 @@ TEST_F(BuildTest, DSL011_S11_ARulesDirectoryListedTwiceIsAnError) {
 
 TEST_F(BuildTest, DSL011_S03_ClearTextAddressIsRejected) {
     write("jolt.workspace", "workspace {\n  cache { url = \"http://cache.example:9090\" }\n}\n");
-    EXPECT_EQ(build(), 1);
+    EXPECT_EQ(build(), 2);
     EXPECT_NE(errors().find("http://cache.example:9090"), std::string::npos) << errors();
+}
+
+// DSL-011 rule 10: an error in jolt.workspace is found before the build
+// starts, and jolt build and every command that reads jolt.workspace exit
+// with code 2 (ENGINE-003 rule 13).
+TEST_F(BuildTest, DSL011_S12_AnErrorInJoltWorkspaceExitsWithCode2) {
+    write("jolt.workspace", "workspace {\n  default_config = host\n  rules          = []\n  cache { url = \"http://cache.example:9090\" }\n}\n");
+    write("jolt.build", "task default {\n}\n");
+    EXPECT_EQ(build(), 2);
+    EXPECT_NE(errors().find("jolt.workspace:4:"), std::string::npos) << errors();
+    EXPECT_NE(errors().find("http://cache.example:9090"), std::string::npos) << errors();
+    // Before any job ran: no log of a build.
+    EXPECT_FALSE(Exists(Join(ws, ".jolt/log"))) << "it built";
+    // The other commands that read jolt.workspace (jolt clean <request>
+    // reports what jolt inspect does; it opens the local cache first).
+    for (std::vector<std::string> args : {std::vector<std::string>{"list"}, {"inspect", "default"}, {}}) {
+        out = gopp::bytes::Buffer();
+        err = gopp::bytes::Buffer();
+        EXPECT_EQ(jolt::cli::Main(args, ws, out, err), 2) << (args.empty() ? std::string("jolt") : args[0]) << "\n" << errors();
+        EXPECT_NE(errors().find("jolt.workspace:4:"), std::string::npos) << errors();
+    }
+}
+
+// Rule 10 for each part of jolt.workspace: a config block, an include
+// entry, an included workspace's jolt.workspace and a syntax error.
+TEST_F(BuildTest, DSL011_EveryErrorInAJoltWorkspaceExitsWithCode2) {
+    write("jolt.build", "task default {\n}\n");
+    const std::string config = "config c {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gccc\"\n}\n";
+    write("jolt.workspace", "workspace {\n  default_config = c\n}\n\n" + config);
+    EXPECT_EQ(build(), 2) << errors();
+    EXPECT_NE(errors().find("jolt.workspace:8:"), std::string::npos) << errors();
+    // An include entry that names no workspace (DSL-022).
+    write("jolt.workspace", "workspace {\n  include = [\"third_party/missing\"]\n}\n");
+    EXPECT_EQ(build(), 2) << errors();
+    EXPECT_NE(errors().find("jolt.workspace:2:"), std::string::npos) << errors();
+    // An include entry object with an unknown field (DSL-030).
+    write("jolt.workspace", "workspace {\n  include = [{ dir = \"lib\", name = \"x\" }]\n}\n");
+    EXPECT_EQ(build(), 2) << errors();
+    EXPECT_NE(errors().find("jolt.workspace:2:"), std::string::npos) << errors();
+    // An error in an included workspace's jolt.workspace.
+    write("lib/jolt.workspace", "workspace {\n  bogus = 1\n}\n");
+    write("jolt.workspace", "workspace {\n  include = [\"lib\"]\n}\n");
+    EXPECT_EQ(build(), 2) << errors();
+    EXPECT_NE(errors().find("lib/jolt.workspace:2:"), std::string::npos) << errors();
+    // An include entry's tasks naming a task the included workspace
+    // doesn't define, found once every recipe is parsed (DSL-030 rule 7).
+    write("lib/jolt.workspace", "workspace {\n}\n");
+    write("lib/a/jolt.build", "task a {\n}\n");
+    write("jolt.workspace", "workspace {\n  include = [{ dir = \"lib\", tasks = [\"b\"] }]\n}\n");
+    EXPECT_EQ(build(), 2) << errors();
+    EXPECT_NE(errors().find("jolt.workspace:2:"), std::string::npos) << errors();
+    EXPECT_NE(errors().find("\"b\""), std::string::npos) << errors();
+    // A syntax error.
+    write("jolt.workspace", "workspace {\n  include = [\n");
+    EXPECT_EQ(build(), 2) << errors();
+    EXPECT_NE(errors().find("jolt.workspace:"), std::string::npos) << errors();
 }
 
 // DSL-011 last rule and S06, DSL-005: host_toolchain names the toolchain of
@@ -234,12 +291,12 @@ TEST_F(BuildTest, DSL011_S06_HostToolchainNamesTheToolchainOfTheBuiltinConfigura
 TEST_F(BuildTest, DSL011_S07_HostToolchainNamingARustToolchainIsAnError) {
     write("jolt.workspace", "workspace {\n  host_toolchain = \"rust\"\n}\n");
     write("lib/jolt.build", "task lib {\n}\n");
-    EXPECT_EQ(build({"lib"}), 1);
+    EXPECT_EQ(build({"lib"}), 2);
     EXPECT_NE(errors().find("jolt.workspace:2:"), std::string::npos) << errors();
     EXPECT_NE(errors().find("\"rust\""), std::string::npos) << errors();
     EXPECT_NE(errors().find("host_toolchain names a C/C++ toolchain"), std::string::npos) << errors();
     write("jolt.workspace", "workspace {\n  host_toolchain = \"gcc14\"\n}\n");
-    EXPECT_EQ(build({"lib"}), 1);
+    EXPECT_EQ(build({"lib"}), 2);
     EXPECT_NE(errors().find("jolt.workspace:2:"), std::string::npos) << errors();
     EXPECT_NE(errors().find("no toolchain named \"gcc14\""), std::string::npos) << errors();
 }

@@ -771,7 +771,7 @@ TEST_F(SessionTest, DSL005_ArbitraryAttributesCanBeRead) {
 TEST_F(SessionTest, DSL005_S05_BareMetalConfigurationNeedsAnExecutionPlatform) {
     write("jolt.workspace", "workspace {\n}\nconfig bare {\n  os        = \"none\"\n  arch      = \"armv7em\"\n  toolchain = \"gcc\"\n}\n");
     auto r = run({});
-    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_EQ(r.exit_code, 2);
     EXPECT_NE(errors(r).find("\"bare\" has os = \"none\", so an exec block is required"), std::string::npos) << errors(r);
 }
 
@@ -788,7 +788,7 @@ TEST_F(SessionTest, DSL005_S08_AConfigurationNameThatStartsWithADigitIsAnError) 
                             "  toolchain = \"gcc14\"\n}\n");
     write("lib/jolt.build", "task lib {\n}\n");
     auto r = run({"lib"});
-    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_EQ(r.exit_code, 2);
     EXPECT_NE(errors(r).find("jolt.workspace:5:"), std::string::npos) << errors(r);
     EXPECT_NE(errors(r).find("\"64bit-gcc\""), std::string::npos) << errors(r);
     EXPECT_TRUE(r.instances.empty());
@@ -801,7 +801,7 @@ TEST_F(SessionTest, DSL005_S09_AConfigurationNameEndingInExecIsAnError) {
                             "  toolchain = \"gcc14\"\n}\n");
     write("lib/jolt.build", "task lib {\n}\n");
     auto r = run({"lib"});
-    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_EQ(r.exit_code, 2);
     EXPECT_NE(errors(r).find("jolt.workspace:5:"), std::string::npos) << errors(r);
     EXPECT_NE(errors(r).find("\"arm.exec\""), std::string::npos) << errors(r);
     EXPECT_NE(errors(r).find("exec, which is reserved"), std::string::npos) << errors(r);
@@ -823,14 +823,14 @@ TEST_F(SessionTest, DSL005_ConfigurationNamesMayHoldHyphensAndDots) {
 TEST_F(SessionTest, DSL005_UnknownValuesOfFixedAttributesAreErrors) {
     write("jolt.workspace", "workspace {\n}\nconfig c {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"tcc\"\n}\n");
     auto r = run({});
-    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_EQ(r.exit_code, 2);
     EXPECT_NE(errors(r).find("toolchain = \"tcc\""), std::string::npos) << errors(r);
 }
 
 TEST_F(SessionTest, DSL005_MissingRequiredAttributeIsAnError) {
     write("jolt.workspace", "workspace {\n}\nconfig c {\n  os   = \"linux\"\n  arch = \"amd64\"\n}\n");
     auto r = run({});
-    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_EQ(r.exit_code, 2);
     EXPECT_NE(errors(r).find("\"c\" has no toolchain"), std::string::npos) << errors(r);
 }
 
@@ -838,7 +838,7 @@ TEST_F(SessionTest, DSL005_S07_AToolchainListWithTwoCxxKindsIsAnError) {
     write("jolt.workspace", "workspace {\n}\nconfig linux-amd64 {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = [\"gcc\", \"clang\"]\n}\n");
     write("app/jolt.build", "task app {\n}\n");
     auto r = run({"app"});
-    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_EQ(r.exit_code, 2);
     EXPECT_NE(errors(r).find("the configuration \"linux-amd64\" names two C/C++ toolchains"), std::string::npos) << errors(r);
 }
 
@@ -852,14 +852,14 @@ TEST_F(SessionTest, DSL005_AToolchainListHasOneToolchainOfEachLanguage) {
 
     write("jolt.workspace", "workspace {\n}\nconfig c {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = [\"go\", \"go\"]\n}\n");
     r = run({"app@c"});
-    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_EQ(r.exit_code, 2);
     EXPECT_NE(errors(r).find("names two go toolchains"), std::string::npos) << errors(r);
 }
 
 TEST_F(SessionTest, DSL005_AnEmptyToolchainListIsAnError) {
     write("jolt.workspace", "workspace {\n}\nconfig c {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = []\n}\n");
     auto r = run({});
-    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_EQ(r.exit_code, 2);
     EXPECT_NE(errors(r).find("the configuration \"c\" has an empty toolchain list"), std::string::npos) << errors(r);
 }
 
@@ -881,7 +881,7 @@ TEST_F(SessionTest, DSL023_S06_ToolchainVersionInAConfigurationIsAnErrorNamingTh
                             "  toolchain         = \"gcc\"\n  toolchain.version = \"13\"\n}\n");
     write("app/jolt.build", "task app {\n}\n");
     auto r = run({"app"});
-    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_EQ(r.exit_code, 2);
     std::string e = errors(r);
     EXPECT_NE(e.find("jolt.workspace:7:"), std::string::npos) << e;
     EXPECT_NE(e.find("toolchain.version"), std::string::npos) << e;
@@ -892,7 +892,7 @@ TEST_F(SessionTest, DSL023_ToolchainTaskInAConfigurationIsAnErrorNamingTheReplac
     write("jolt.workspace", "workspace {\n}\nconfig c {\n  os             = \"linux\"\n  arch           = \"amd64\"\n"
                             "  toolchain      = \"gcc\"\n  toolchain.task = \"sdk\"\n}\n");
     auto r = run({});
-    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_EQ(r.exit_code, 2);
     std::string e = errors(r);
     EXPECT_NE(e.find("jolt.workspace:7:"), std::string::npos) << e;
     EXPECT_NE(e.find("define a toolchain with task instead"), std::string::npos) << e;
@@ -901,7 +901,7 @@ TEST_F(SessionTest, DSL023_ToolchainTaskInAConfigurationIsAnErrorNamingTheReplac
 TEST_F(SessionTest, DSL023_AnUnknownToolchainListsTheToolchainsThereAre) {
     write("jolt.workspace", "workspace {\n  rules = \"rules\"\n}\nconfig c {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc13\"\n}\n");
     auto r = run({});
-    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_EQ(r.exit_code, 2);
     std::string e = errors(r);
     EXPECT_NE(e.find("no toolchain named \"gcc13\""), std::string::npos) << e;
     EXPECT_NE(e.find("\"gcc14\""), std::string::npos) << e;
@@ -921,7 +921,7 @@ TEST_F(SessionTest, DSL023_AnIncludedWorkspacesToolchainsAreItsOwn) {
     write("jolt.workspace", "workspace {\n  default_config = linux-amd64-gcc\n  rules          = \"rules\"\n  include        = [\"lib\"]\n}\n"
                             "config linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"libgcc\"\n}\n");
     r = run({"lib"});
-    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_EQ(r.exit_code, 2);
     EXPECT_NE(errors(r).find("no toolchain named \"libgcc\""), std::string::npos) << errors(r);
 }
 
@@ -970,7 +970,7 @@ TEST_F(SessionTest, DSL007_ExecIsReservedAndCantNameAConfiguration) {
     write("jolt.workspace", std::string(workspace) + "config exec {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n}\n");
     write("app/jolt.build", "task app {\n}\n");
     auto r = run({"app"});
-    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_EQ(r.exit_code, 2);
     EXPECT_NE(errors(r).find("jolt.workspace:"), std::string::npos) << errors(r);
     EXPECT_NE(errors(r).find("exec is reserved"), std::string::npos) << errors(r);
 }
@@ -1155,7 +1155,7 @@ TEST_F(SessionTest, DSL005_S10_AConfigurationNamedHostIsAnError) {
                             "  toolchain = \"gcc14\"\n}\n");
     write("lib/jolt.build", "task lib {\n}\n");
     auto r = run({"lib"});
-    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_EQ(r.exit_code, 2);
     EXPECT_NE(errors(r).find("jolt.workspace:5:"), std::string::npos) << errors(r);
     EXPECT_NE(errors(r).find("host is the builtin configuration"), std::string::npos) << errors(r);
     EXPECT_TRUE(r.instances.empty());

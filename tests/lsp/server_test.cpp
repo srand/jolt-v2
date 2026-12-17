@@ -742,3 +742,113 @@ TEST(IDE001, FormattingRewritesProvidesToProvide) {
     ASSERT_EQ(edits.size(), 1u);
     EXPECT_EQ(std::string(edits[0]["newText"].AsString()), "rule gen.pp {\n  provide sources += [\"a.cc\"]\n}\n");
 }
+
+// ---- namespaces and tasks lists of include entries (IDE-001 rules 3-7, DSL-030)
+
+namespace {
+
+// The workspace root includes third_party/protobuf, whose tasks protoc and
+// protobuf (with their documentation) are third_party.protobuf.protoc and
+// third_party.protobuf.protobuf; with a list, the root sees only protoc.
+// app/jolt.build is the root's recipe the tests open.
+void namespacedWorkspace(const Workspace& ws, const std::string& tasks) {
+    const std::string pb = filepath::Join(ws.root, "third_party", "protobuf").str();
+    mkdirAll(filepath::Join(pb, "protoc").str());
+    mkdirAll(filepath::Join(pb, "protobuf").str());
+    mkdirAll(filepath::Join(ws.root, "app").str());
+    writeFile(filepath::Join(pb, "jolt.workspace").str(), "workspace {\n}\n");
+    writeFile(filepath::Join(pb, "protoc", "jolt.build").str(), "# The protobuf compiler.\ntask protoc {\n  requires = [protobuf]\n}\n");
+    writeFile(filepath::Join(pb, "protobuf", "jolt.build").str(), "# The protobuf library.\ntask protobuf {\n}\n");
+    writeFile(filepath::Join(ws.root, "jolt.workspace").str(),
+              "workspace {\n  default_config = linux-amd64-gcc\n  include        = [{ dir = \"third_party/protobuf\", namespace = \"third_party.protobuf\"" +
+                  tasks + " }]\n  rules          = \"rules\"\n}\n\nconfig linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n}\n");
+}
+
+std::string diagnosticsText(const Value& published) {
+    std::string s;
+    for (const auto& d : published["params"]["diagnostics"].AsArray()) {
+        s += std::format("{}:{}: {}\n", d["range"]["start"]["line"].AsNumber(), d["range"]["start"]["character"].AsNumber(), std::string(d["message"].AsString()));
+    }
+    return s;
+}
+
+}  // namespace
+
+TEST(IDE001, DSL030_CompletionOffersNamespacedTasks) {
+    Workspace ws;
+    namespacedWorkspace(ws, ", tasks = [\"protoc\"]");
+    jolt::lsp::Server s;
+    std::string uri = ws.uri("app/jolt.build");
+    auto opened = s.Handle(open(uri, "task app {\n  requires = [third_party.protobuf.protoc]\n}\n"));
+    ASSERT_EQ(opened.size(), 1u);
+    EXPECT_TRUE(opened[0]["params"]["diagnostics"].AsArray().empty()) << diagnosticsText(opened[0]);
+    // Their full names, and not the task the list hides.
+    s.Handle(change(uri, "task app {\n  requires = [third_party.pro]\n}\n"));
+    auto out = s.Handle(at("textDocument/completion", 30, uri, 1, 28));
+    auto ls = labels(out[0]["result"]);
+    EXPECT_TRUE(has(ls, "third_party.protobuf.protoc")) << ::testing::PrintToString(ls);
+    EXPECT_TRUE(has(ls, "app")) << ::testing::PrintToString(ls);
+    EXPECT_FALSE(has(ls, "third_party.protobuf.protobuf")) << ::testing::PrintToString(ls);
+    EXPECT_FALSE(has(ls, "protoc")) << ::testing::PrintToString(ls);
+    EXPECT_FALSE(has(ls, "protobuf")) << ::testing::PrintToString(ls);
+    // Each replaces the whole dotted name typed so far.
+    for (const auto& item : out[0]["result"]["items"].AsArray()) {
+        EXPECT_EQ(item["textEdit"]["range"]["start"]["character"].AsNumber(), 14);
+    }
+}
+
+TEST(IDE001, DSL030_HoverAndDefinitionOfANamespacedTask) {
+    Workspace ws;
+    namespacedWorkspace(ws, "");
+    jolt::lsp::Server s;
+    std::string uri = ws.uri("app/jolt.build");
+    s.Handle(open(uri, "task app {\n  requires = [third_party.protobuf.protoc]\n}\n"));
+    auto hover = s.Handle(at("textDocument/hover", 31, uri, 1, 30));
+    ASSERT_EQ(hover.size(), 1u);
+    ASSERT_TRUE(hover[0]["result"].IsObject());
+    std::string md(hover[0]["result"]["contents"]["value"].AsString());
+    EXPECT_NE(md.find("task third_party.protobuf.protoc"), std::string::npos) << md;
+    EXPECT_NE(md.find("The protobuf compiler."), std::string::npos) << md;
+    EXPECT_NE(md.find("third_party/protobuf/protoc/jolt.build line 2"), std::string::npos) << md;
+    auto def = s.Handle(at("textDocument/definition", 32, uri, 1, 30));
+    ASSERT_EQ(def.size(), 1u);
+    ASSERT_TRUE(def[0]["result"].IsObject());
+    EXPECT_EQ(std::string(def[0]["result"]["uri"].AsString()), ws.uri("third_party/protobuf/protoc/jolt.build"));
+    EXPECT_EQ(def[0]["result"]["range"]["start"]["line"].AsNumber(), 1);
+}
+
+// Diagnostics resolve names as jolt build does: the full name, and a task
+// the include entry's tasks doesn't list is DSL-030 rule 7's error.
+TEST(IDE001, DSL030_DiagnosticsResolveNamesAsJoltBuild) {
+    Workspace ws;
+    namespacedWorkspace(ws, ", tasks = [\"protoc\"]");
+    jolt::lsp::Server s;
+    std::string uri = ws.uri("app/jolt.build");
+    auto unlisted = s.Handle(open(uri, "task app {\n  requires = [third_party.protobuf.protobuf]\n}\n"));
+    ASSERT_EQ(unlisted.size(), 1u);
+    const auto& diags = unlisted[0]["params"]["diagnostics"].AsArray();
+    ASSERT_EQ(diags.size(), 1u) << diagnosticsText(unlisted[0]);
+    std::string message(diags[0]["message"].AsString());
+    EXPECT_NE(message.find("\"third_party.protobuf.protobuf\""), std::string::npos) << message;
+    EXPECT_NE(message.find("the include entry at jolt.workspace:3 doesn't list it"), std::string::npos) << message;
+    EXPECT_EQ(diags[0]["range"]["start"]["line"].AsNumber(), 1) << message;
+    // Its name in its own workspace isn't the root's name for it.
+    auto own = s.Handle(change(uri, "task app {\n  requires = [protoc]\n}\n"));
+    std::string text = diagnosticsText(own[0]);
+    EXPECT_NE(text.find("there is no task named \"protoc\""), std::string::npos) << text;
+    auto good = s.Handle(change(uri, "task app {\n  requires = [third_party.protobuf.protoc]\n}\n"));
+    EXPECT_TRUE(good[0]["params"]["diagnostics"].AsArray().empty()) << diagnosticsText(good[0]);
+}
+
+// Diagnostics use the open editors' contents (IDE-001 rule 3), also those
+// of an included workspace's recipes: a task only the editor defines there
+// is known by its full name.
+TEST(IDE001, DSL030_AnIncludedRecipeOnlyTheEditorHasIsUsed) {
+    Workspace ws;
+    namespacedWorkspace(ws, "");
+    jolt::lsp::Server s;
+    s.Handle(open(ws.uri("third_party/protobuf/protoc/jolt.build"), "# The protobuf compiler.\ntask protoc {\n  requires = [protobuf]\n}\n\ntask protoc_plugin {\n}\n"));
+    auto out = s.Handle(open(ws.uri("app/jolt.build"), "task app {\n  requires = [third_party.protobuf.protoc_plugin]\n}\n"));
+    ASSERT_EQ(out.size(), 1u);
+    EXPECT_TRUE(out[0]["params"]["diagnostics"].AsArray().empty()) << diagnosticsText(out[0]);
+}

@@ -394,3 +394,50 @@ TEST_F(NamespaceTest, DSL030_TheIncludedWorkspacesOwnIncludesSeeItsUnlistedTasks
     ASSERT_EQ(e.exit_code, 0) << errors(e);
     EXPECT_EQ(instance(e, "pb.absl.base@linux-amd64-gcc")->deps, std::vector<std::string>{"pb.utf8_range@linux-amd64-gcc"});
 }
+
+// Rule 6: an unlisted task whose full name is also the name of another
+// workspace's task is named <name> in <dir> wherever a task instance or job
+// is named: in the job lines, the instances and jolt inspect.
+TEST_F(NamespaceTest, DSL030_S12_AHiddenTaskWithTheNameOfAnotherWorkspacesTaskIsNamedWithItsDirectory) {
+    task("", "utf8_range", "root", {});
+    workspace("", R"({ dir = "third_party/protobuf", tasks = ["protoc"] })");
+    auto e = evaluate({"protoc"});
+    ASSERT_EQ(e.exit_code, 0) << errors(e);
+    ASSERT_NE(instance(e, "utf8_range in third_party/protobuf@linux-amd64-gcc"), nullptr) << instances(e);
+    EXPECT_EQ(instance(e, "utf8_range@linux-amd64-gcc"), nullptr) << instances(e);
+    // jolt inspect names it so among a listed task's dependencies.
+    workspace("", R"({ dir = "third_party/protobuf", tasks = ["protoc", "protobuf"] })");
+    auto i = InspectTask(options({}, true), "protobuf", InspectLevel::instance);
+    ASSERT_EQ(i.exit_code, 0) << errors(i);
+    ASSERT_TRUE(i.inspection.has_value());
+    ASSERT_EQ(i.inspection->deps.size(), 1u);
+    EXPECT_EQ(i.inspection->deps[0].instance, "utf8_range in third_party/protobuf@linux-amd64-gcc");
+    workspace("", R"({ dir = "third_party/protobuf", tasks = ["protoc"] })");
+
+    if (auto why = cantBuild()) GTEST_SKIP() << *why;
+    auto r = build({"protoc"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(ranTask(r, "utf8_range in third_party/protobuf")) << joined(ran(r));
+    EXPECT_NE(printed.find("utf8_range in third_party/protobuf@linux-amd64-gcc"), std::string::npos) << printed;
+    // No job of the root's utf8_range.
+    EXPECT_FALSE(ranTask(r, "utf8_range")) << joined(ran(r));
+}
+
+// Rule 4: a name that a hidden task of the workspace has stops the lookup
+// with rule 7's error; the includer's task of that name isn't used.
+TEST_F(NamespaceTest, DSL030_S13_AHiddenTaskStopsTheLookupInsteadOfFallingBackToTheIncludersTask) {
+    task("", "crc", "root", {});
+    write("third_party/protobuf/jolt.workspace", "workspace {\n  include        = [{ dir = \"lib\", tasks = [\"core\"] }]\n"
+                                                 "  default_config = linux-amd64-gcc\n  rules          = \"rules\"\n}\n" + std::string(config));
+    workspace("third_party/protobuf/lib", "");
+    write("third_party/protobuf/lib/rules/lib.rules", copyRule("lib"));
+    task("third_party/protobuf/lib", "core", "lib", {});
+    task("third_party/protobuf/lib", "crc", "lib", {});
+    task("third_party/protobuf", "protobuf", "pb", {"crc"});
+    workspace("", R"({ dir = "third_party/protobuf", namespace = "pb" })");
+    auto r = build({"pb.protobuf"});
+    EXPECT_EQ(r.exit_code, 1) << errors(r);
+    EXPECT_NE(errors(r).find("\"crc\""), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("the include entry at third_party/protobuf/jolt.workspace:2 doesn't list it"), std::string::npos) << errors(r);
+    EXPECT_TRUE(ran(r).empty()) << joined(ran(r));
+}

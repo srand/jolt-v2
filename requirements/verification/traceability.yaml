@@ -194,6 +194,22 @@ requirements:
         ref: tests/acceptance/build_test.cpp#BuildTest.DSL011_S07_HostToolchainNamingARustToolchainIsAnError
       - kind: security
         ref: tests/acceptance/shared_cache_test.cpp#SharedCacheTest.SEC001_S04_AServerCertificateOutsideTheOsRootsAndTheWorkspaceCaIsRefused
+      # Rule 10 (S12): every error in a jolt.workspace, the root's or an
+      # included workspace's (its parse and canonical format, settings,
+      # rules directories, config blocks, host_toolchain, include entries,
+      # DSL-030's namespace and the tasks lists and DSL-027's presets of
+      # the config blocks, checked once every recipe is parsed), exits
+      # with 2 from jolt build, jolt list, jolt inspect, jolt clean
+      # <request> and a bare jolt (Session::Run, loadIncludes,
+      # includedSettings, workspaceFailed_), and from jolt fmt for a rules
+      # directory that doesn't exist. Errors of *.rules files (toolchain
+      # definitions) and of fetching a remote include stay 1.
+      - kind: acceptance
+        ref: tests/acceptance/build_test.cpp#BuildTest.DSL011_S12_AnErrorInJoltWorkspaceExitsWithCode2
+      - kind: acceptance
+        ref: tests/acceptance/build_test.cpp#BuildTest.DSL011_EveryErrorInAJoltWorkspaceExitsWithCode2
+      - kind: acceptance
+        ref: tests/acceptance/build_test.cpp#BuildTest.DSL011_S03_ClearTextAddressIsRejected
   - id: DSL-017
     implementation:
       - src/dsl/format.hpp
@@ -2565,6 +2581,13 @@ requirements:
       - editors/vscode/extension.js
       - editors/vscode/syntaxes/jolt.tmLanguage.json
     evidence:
+      # With DSL-030: the workspace root's recipes complete, hover and go to
+      # the tasks the root sees by their full names, and their diagnostics
+      # resolve names as jolt build does (the session's resolveTask); the
+      # open editors' recipes of included workspaces are used too (rule 3).
+      # A recipe of an included workspace is still checked in its own
+      # workspace, as if built on its own: DSL-030 rule 4's fallback to the
+      # includer's names isn't followed there (open question).
       - kind: unit
         ref: tests/lsp/server_test.cpp#IDE001
   # IDE-003: Run Build Task's tasks and Build request… in the extension
@@ -4810,8 +4833,16 @@ requirements:
     evidence:
       - kind: acceptance
         ref: tests/acceptance/namespace_test.cpp#NamespaceTest.DSL030
+      # S12 with a remote include: its url in place of the directory.
+      - kind: acceptance
+        ref: tests/acceptance/remote_include_test.cpp#RemoteIncludeTest.DSL030_S12_AHiddenTaskOfARemoteIncludeIsNamedWithItsUrl
       - kind: unit
         ref: tests/dsl/workspace_test.cpp#DSL030
+      # The language server with namespaces and tasks lists (IDE-001):
+      # completion, hover, definition and diagnostics in the workspace
+      # root's recipes.
+      - kind: unit
+        ref: tests/lsp/server_test.cpp#IDE001.DSL030
   # PYTHON-001: the builtin toolchain kind python (src/dsl/config.cpp), its
   # packages setting resolved relative to the rules file (src/dsl/rules.cpp)
   # and an image root's error (S13). The interpreter is found and identified

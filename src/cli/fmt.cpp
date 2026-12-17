@@ -98,6 +98,8 @@ int Fmt(const FmtOptions& fo, const std::string& cwd, io::Writer& out, io::Write
     bool check = fo.check;
     std::vector<std::string> paths = fo.paths;
     int code = 0;
+    // An error in jolt.workspace: exit code 2 (DSL-011 rule 10).
+    bool workspaceError = false;
     if (paths.empty()) {
         std::vector<std::string> problems;
         auto files = workspaceFiles(cwd, problems);
@@ -108,7 +110,7 @@ int Fmt(const FmtOptions& fo, const std::string& cwd, io::Writer& out, io::Write
         paths = std::get<std::vector<std::string>>(files);
         for (const auto& p : problems) {
             fmt::Println(err, "{}", p);
-            code = 1;
+            workspaceError = true;
         }
     }
     for (const auto& path : paths) {
@@ -140,7 +142,7 @@ int Fmt(const FmtOptions& fo, const std::string& cwd, io::Writer& out, io::Write
             code = 1;
         }
     }
-    return code;
+    return workspaceError ? 2 : code;
 }
 
 }  // namespace jolt::cli

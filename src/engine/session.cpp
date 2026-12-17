@@ -564,32 +564,35 @@ public:
             for (const auto& b : q->bindings) defaults_.push_back(DefaultOption{option, q->task, b.name, std::get<std::string>(b.value)});
         }
 
-        // jolt.workspace (DSL-011, DSL-005).
+        // jolt.workspace (DSL-011, DSL-005). An error in it, or in an
+        // included workspace's, is found before the build starts: exit
+        // code 2 (DSL-011 rule 10, ENGINE-003 rule 13).
         auto ws = parseRecipe(root_, "jolt.workspace", opts_.sources);
-        if (auto* e = std::get_if<std::string>(&ws)) return early(1, *e);
+        if (auto* e = std::get_if<std::string>(&ws)) return early(2, *e);
         const dsl::File& wsFile = std::get<dsl::File>(ws);
         auto settings = dsl::LoadWorkspaceSettings(wsFile);
-        if (auto* e = std::get_if<dsl::Error>(&settings)) return early(1, e->String());
+        if (auto* e = std::get_if<dsl::Error>(&settings)) return early(2, e->String());
         settings_ = std::get<dsl::WorkspaceSettings>(settings);
-        if (auto e = checkRulesDirs(wsFile, settings_)) return early(1, *e);
+        if (auto e = checkRulesDirs(wsFile, settings_)) return early(2, *e);
         // The user's client.conf replaces jolt.workspace's ca, cache and
         // scheduler; an invalid one stops the build before it starts
         // (DSL-026).
         if (auto e = applyClientConfig()) return early(2, *e);
-        // The toolchains its configurations name (DSL-023).
+        // The toolchains its configurations name (DSL-023); an error there
+        // is one of a *.rules file.
         auto toolchains = loadToolchains(settings_);
         if (auto* e = std::get_if<std::string>(&toolchains)) return early(1, *e);
         auto configs = dsl::LoadConfigs(wsFile, std::get<dsl::Toolchains>(toolchains));
-        if (auto* e = std::get_if<dsl::Error>(&configs)) return early(1, e->String());
+        if (auto* e = std::get_if<dsl::Error>(&configs)) return early(2, e->String());
         configs_ = std::get<std::map<std::string, dsl::Config>>(configs);
         // The toolchain of the builtin configuration host, if it names one
         // (DSL-011).
         auto hostTc = dsl::HostToolchain(settings_.host_toolchain, settings_.host_toolchain_pos, wsFile.path, std::get<dsl::Toolchains>(toolchains));
-        if (auto* e = std::get_if<dsl::Error>(&hostTc)) return early(1, e->String());
+        if (auto* e = std::get_if<dsl::Error>(&hostTc)) return early(2, e->String());
         hostToolchain_ = std::get<std::optional<dsl::Toolchain>>(hostTc);
         // The workspaces it includes (DSL-022).
         workspaces_.push_back(Workspace::Of("", settings_, false, "", ""));
-        if (auto e = loadIncludes()) return early(includeUsage_ ? 2 : 1, *e);
+        if (auto e = loadIncludes()) return early(e->code, e->error);
 
         // jolt build --remote: what it needs, or an error before the build
         // starts (ENGINE-005, DIST-001, SEC-001).
@@ -903,6 +906,9 @@ public:
         // A -d that isn't valid ends the command before any task instance
         // is instantiated (DSL-004, ENGINE-003 rule 13).
         if (defaultsFailed_) res.exit_code = 2;
+        // So does an error in a jolt.workspace that is found once every
+        // recipe is parsed (DSL-011 rule 10).
+        if (workspaceFailed_) res.exit_code = 2;
         // Interrupted, whatever the state of its jobs (ENGINE-003); its
         // summary is that of a failed build (ENGINE-006).
         if (interrupted()) res.exit_code = 130;
@@ -1103,7 +1109,6 @@ private:
     // The definitions of tasks of remote workspaces, which a task of the
     // workspace root or a directory include replaces in tasks_ (DSL-024).
     std::map<std::string, dsl::TaskDef> remoteTasks_;
-    bool includeUsage_ = false;  // loadIncludes's error is an include entry's invalid namespace (DSL-030)
 
     gopp::sync::Mutex mu_;
     gopp::sync::Cond changed_{&mu_};
@@ -3179,10 +3184,18 @@ private:
         return std::nullopt;
     }
 
+    // An error of loadIncludes, with its exit code: 2 for an error in a
+    // jolt.workspace (DSL-011 rule 10), 1 for one of a *.rules file or of
+    // fetching a remote include.
+    struct IncludeError {
+        int code;
+        std::string error;
+    };
+
     // Checks the include entries of the workspace root's jolt.workspace and
     // of every workspace it includes, at any depth, and reads their
     // jolt.workspace files (DSL-022).
-    std::optional<std::string> loadIncludes() {
+    std::optional<IncludeError> loadIncludes() {
         const std::string canonRoot = weaklyCanonical(root_).first;
         struct Entry {
             std::string file;
@@ -3197,13 +3210,10 @@ private:
             const std::string wroot = wdir.empty() ? canonRoot : below(canonRoot, wdir);
             const Workspace parent = workspaces_[w];
             for (const auto& inc : entries) {
-                auto fail = [&](const std::string& msg) { return std::format("{}:{}:{}: {}", wfile, inc.pos.line, inc.pos.col, msg); };
+                auto fail = [&](const std::string& msg) { return IncludeError{2, std::format("{}:{}:{}: {}", wfile, inc.pos.line, inc.pos.col, msg)}; };
                 // Its namespace, a usage error before anything is fetched
                 // (DSL-030).
-                if (auto e = dsl::CheckNamespace(wfile, inc)) {
-                    includeUsage_ = true;
-                    return e->String();
-                }
+                if (auto e = dsl::CheckNamespace(wfile, inc)) return IncludeError{2, e->String()};
                 // Its tasks' namespace, composed with its includer's.
                 auto named = [&](Workspace w) {
                     w.prefix = parent.prefix;
@@ -3224,10 +3234,10 @@ private:
                     }
                     included.emplace(rel, Entry{wfile, inc.pos});
                     auto ready = remoteInclude(inc);
-                    if (auto* e = std::get_if<std::string>(&ready)) return fail(*e);
+                    if (auto* e = std::get_if<std::string>(&ready)) return IncludeError{1, fail(*e).error};
                     if (!std::get<bool>(ready)) continue;  // jolt lsp, before any build fetched it (IDE-001)
                     auto loaded = includedSettings(rel);
-                    if (auto* e = std::get_if<std::string>(&loaded)) return *e;
+                    if (auto* e = std::get_if<IncludeError>(&loaded)) return *e;
                     workspaces_.push_back(named(Workspace::Of(rel, std::get<dsl::WorkspaceSettings>(loaded), true, inc.url, rel)));
                     includer_[rel] = wdir;  // DSL-028
                     continue;
@@ -3268,7 +3278,7 @@ private:
                 }
                 included.emplace(rel, Entry{wfile, inc.pos});
                 auto loaded = includedSettings(rel);
-                if (auto* e = std::get_if<std::string>(&loaded)) return *e;
+                if (auto* e = std::get_if<IncludeError>(&loaded)) return *e;
                 // A directory of a remote workspace is remote too (DSL-024).
                 workspaces_.push_back(named(Workspace::Of(rel, std::get<dsl::WorkspaceSettings>(loaded), parent.remote, parent.url, parent.remote_root)));
                 includer_[rel] = wdir;  // DSL-028
@@ -3280,21 +3290,21 @@ private:
     // An included workspace's jolt.workspace, parsed and checked like any
     // (DSL-011, DSL-005); of its settings, only include, exclude and rules
     // are used, relative to its root (DSL-022).
-    std::variant<dsl::WorkspaceSettings, std::string> includedSettings(const std::string& rel) {
+    std::variant<dsl::WorkspaceSettings, IncludeError> includedSettings(const std::string& rel) {
         auto f = parseRecipe(root_, rel + "/jolt.workspace", opts_.sources);
-        if (auto* e = std::get_if<std::string>(&f)) return *e;
+        if (auto* e = std::get_if<std::string>(&f)) return IncludeError{2, *e};
         auto settings = dsl::LoadWorkspaceSettings(std::get<dsl::File>(f));
-        if (auto* e = std::get_if<dsl::Error>(&settings)) return e->String();
-        if (auto e = checkRulesDirs(std::get<dsl::File>(f), std::get<dsl::WorkspaceSettings>(settings))) return *e;
+        if (auto* e = std::get_if<dsl::Error>(&settings)) return IncludeError{2, e->String()};
+        if (auto e = checkRulesDirs(std::get<dsl::File>(f), std::get<dsl::WorkspaceSettings>(settings))) return IncludeError{2, *e};
         // Its configurations name its own toolchains (DSL-023).
         auto toolchains = loadToolchains(std::get<dsl::WorkspaceSettings>(settings));
-        if (auto* e = std::get_if<std::string>(&toolchains)) return *e;
+        if (auto* e = std::get_if<std::string>(&toolchains)) return IncludeError{1, *e};
         auto configs = dsl::LoadConfigs(std::get<dsl::File>(f), std::get<dsl::Toolchains>(toolchains));
-        if (auto* e = std::get_if<dsl::Error>(&configs)) return e->String();
+        if (auto* e = std::get_if<dsl::Error>(&configs)) return IncludeError{2, e->String()};
         // Its host_toolchain is checked, and not used (DSL-022).
         const auto& s = std::get<dsl::WorkspaceSettings>(settings);
         auto hostTc = dsl::HostToolchain(s.host_toolchain, s.host_toolchain_pos, std::get<dsl::File>(f).path, std::get<dsl::Toolchains>(toolchains));
-        if (auto* e = std::get_if<dsl::Error>(&hostTc)) return e->String();
+        if (auto* e = std::get_if<dsl::Error>(&hostTc)) return IncludeError{2, e->String()};
         return std::get<dsl::WorkspaceSettings>(settings);
     }
 
@@ -3583,8 +3593,12 @@ private:
                 if (stopped_) return std::nullopt;
             }
             for (const auto& [name, c] : configs_) {
-                if (auto e = dsl::CheckConfigPresets(name, c.presets, presets)) return e->String();
-                if (auto e = dsl::CheckConfigPresets(name + ".exec", c.exec_presets, presets)) return e->String();
+                for (const auto& [n, list] : {std::pair{name, &c.presets}, std::pair{name + ".exec", &c.exec_presets}}) {
+                    if (auto e = dsl::CheckConfigPresets(n, *list, presets)) {
+                        workspaceFailed_ = true;  // DSL-011 rule 10
+                        return e->String();
+                    }
+                }
             }
             return std::nullopt;
         }, /*runs_after_stop=*/true});
@@ -3605,7 +3619,7 @@ private:
             if (stopped_) return std::nullopt;
             for (const auto& y : workspaces_) {
                 if (!y.listed) continue;
-                const std::string shown = y.remote && y.dir == y.remote_root ? y.url : y.dir;
+                const std::string shown = shownDir(y.dir);
                 for (const auto& n : *y.listed) {
                     const dsl::TaskDef* found = nullptr;
                     auto consider = [&](const std::string& ws, const dsl::TaskDef& t) {
@@ -3618,7 +3632,11 @@ private:
                     for (const auto& [ws, scope] : hidden_) {
                         for (const auto& [name, t] : scope) consider(ws, t);
                     }
-                    auto at = [&](const std::string& msg) { return std::format("{}:{}:{}: {}", y.entry_file, y.entry_pos.line, y.entry_pos.col, msg); };
+                    // An error in a jolt.workspace (DSL-011 rule 10).
+                    auto at = [&](const std::string& msg) {
+                        workspaceFailed_ = true;
+                        return std::format("{}:{}:{}: {}", y.entry_file, y.entry_pos.line, y.entry_pos.col, msg);
+                    };
                     if (!found) return at(std::format("the include entry's tasks lists \"{}\", but the included workspace {} defines no task \"{}\"", n, shown, n));
                     if (found->abstract_) {
                         return at(std::format("the include entry's tasks lists \"{}\", but the task \"{}\" of the included workspace {} is abstract (at {}): "
@@ -3675,6 +3693,13 @@ private:
             if (w.dir == dir) return &w;
         }
         return nullptr;
+    }
+
+    // A workspace's directory as names show it: relative to the workspace
+    // root, or a remote include's url (DSL-030 rule 6).
+    std::string shownDir(const std::string& dir) const {
+        const Workspace* w = workspaceAt(dir);
+        return w && w->remote && w->dir == w->remote_root ? w->url : dir;
     }
 
     // A task's full name as the workspace v names it: without v's namespace
@@ -3762,7 +3787,7 @@ private:
                 // library).
                 bool clash = tasks_.contains(full);
                 for (const auto& [ws, scope] : hidden_) clash = clash || (ws != foundWs && scope.contains(full));
-                if (clash) d.name = std::format("{} in {}", full, foundWs);
+                if (clash) d.name = std::format("{} in {}", full, shownDir(foundWs));
                 return d;
             }
             if (auto it = tasks_.find(full); it != tasks_.end()) return amended(it->second);
@@ -4258,6 +4283,7 @@ private:
     };
     std::vector<DefaultOption> defaults_;
     std::atomic<bool> defaultsFailed_{false};
+    std::atomic<bool> workspaceFailed_{false};  // a check of jolt.workspace after parsing failed (DSL-011 rule 10)
 
     // The jobs that resolve the build requests, or the request of the task
     // named default without any; Run counted them in unsettled_ already.
