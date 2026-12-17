@@ -218,7 +218,6 @@ void OutputWindow::Write(const std::string& job, std::string_view data) {
             // A line end ("\r\n" too).
             k += (c == '\r') ? 2 : 1;
             if (Entry* e = open()) {
-                if (st.cr) e->text = st.before;  // "\r" ended the previous write, "\n" starts this one
                 if (stripControl(e->text).find_first_not_of(' ') == std::string::npos) {
                     // A line without a visible character is never shown: it doesn't take a place.
                     std::erase_if(entries_, [e](const Entry& x) { return &x == e; });
@@ -227,21 +226,19 @@ void OutputWindow::Write(const std::string& job, std::string_view data) {
                 }
             }
             st.cr = false;
-            st.before.clear();
         } else if (c == '\r') {
+            // The text stays shown until something follows the '\r': a
+            // progress display that ends each update with one shows its
+            // latest update (rule 29).
             ++k;
-            if (Entry* e = open()) {
-                if (!st.cr) st.before = std::move(e->text);
-                e->text.clear();
-                st.cr = true;
-            }
+            if (open()) st.cr = true;
         } else {
             std::size_t n = 1;
             while (k + n < data.size() && data[k + n] != '\n' && data[k + n] != '\r') ++n;
             Entry& e = openOrNew();
+            if (st.cr) e.text.clear();
             if (e.text.size() < MaxOpenBytes) e.text.append(data.substr(k, std::min(n, MaxOpenBytes - e.text.size())));
             st.cr = false;
-            st.before.clear();
             k += n;
         }
     }

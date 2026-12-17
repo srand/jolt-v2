@@ -155,6 +155,21 @@ TEST(Terminal, ENGINE006_S43_AnOpenLineShowsWhatFollowsItsLastCarriageReturnWith
     EXPECT_EQ(w.Lines(), std::vector<std::string>{"app@linux-amd64-gcc job out: 55%"});
 }
 
+TEST(Terminal, ENGINE006_S50_AProgressDisplayThatEndsEachUpdateWithACarriageReturnShowsItsLatestUpdate) {
+    OutputWindow w;
+    w.Write("app@linux-amd64-gcc job out", "10%\r");
+    EXPECT_EQ(w.Lines(), std::vector<std::string>{"app@linux-amd64-gcc job out: 10%"});
+    w.Write("app@linux-amd64-gcc job out", "55%\r");
+    EXPECT_EQ(w.Lines(), std::vector<std::string>{"app@linux-amd64-gcc job out: 55%"});
+    // In one write too, and with several carriage returns in a row.
+    OutputWindow v;
+    v.Write("j", "1%\r2%\r\r");
+    EXPECT_EQ(v.Lines(), std::vector<std::string>{"j: 2%"});
+    // What follows the carriage return replaces the text, not only its start.
+    v.Write("j", "x");
+    EXPECT_EQ(v.Lines(), std::vector<std::string>{"j: x"});
+}
+
 TEST(Terminal, ENGINE006_S44_TheWindowHoldsTheLast10LinesOfAllJobsInTheOrderTheyArrived) {
     OutputWindow w;
     for (int k = 1; k <= 8; ++k) {

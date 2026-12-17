@@ -299,10 +299,16 @@ Feature: Show build progress and the output of jobs, and keep their logs
     Then while the job runs, the window's last line is "app@linux-amd64-gcc job out: step 1 of 3", without escape codes
 
   @ENGINE-006-S43
-  Scenario: The window shows what a progress display redraws, without control characters, cut to the terminal's width
+  Scenario: The window shows what a progress display redraws, without control characters, cut to one column less than the terminal's width
     Given a job "app@linux-amd64-gcc job out" of "ws" that writes "\x1b[1m10%\x1b[0m\r\x1b[1m55%\x1b[0m" to stdout without a newline and then runs for 5 s
-    When the user runs "jolt build" in "ws" in a terminal 30 columns wide
+    When the user runs "jolt build" in "ws" in a terminal 31 columns wide
     Then while the job runs, the window's last line is "app@linux-amd64-gcc job out: 5", the first 30 characters of "app@linux-amd64-gcc job out: 55%"
+
+  @ENGINE-006-S50
+  Scenario: A progress display that ends each update with a carriage return shows its latest update in the window
+    Given a job "app@linux-amd64-gcc job out" of "ws" that writes "10%\r" and then "55%\r" to stdout and then runs for 5 s
+    When the user runs "jolt build" in "ws" in a terminal
+    Then while the job runs, the window's last line is "app@linux-amd64-gcc job out: 55%"
 
   @ENGINE-006-S44
   Scenario: The window holds the 10 most recent lines of all running jobs, in the order they arrived

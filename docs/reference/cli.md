@@ -114,8 +114,11 @@ What it prints:
   status lines shows what they write as they write it: the last lines,
   at most 10 or half the terminal's height if less, each as
   `<job name>: <text>`. The text is what follows the line's last
-  carriage return, without escape codes and other control characters, a
-  tab as one space, cut to the terminal's width; lines with nothing
+  carriage return (or, while nothing has followed it yet, what came
+  before it, so a progress display that ends each update with a carriage
+  return shows its latest one), without escape codes and other control
+  characters, a tab as one space, cut to one column less than the
+  terminal's width; lines with nothing
   visible aren't shown. It shows stdout and stderr alike, without colour,
   for jobs on workers too, is never written to `jolt.log` or the job logs,
   and is gone when the build ends. A job's complete output is still

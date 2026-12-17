@@ -1476,7 +1476,7 @@ requirements:
       - kind: unit
         ref: tests/cli/live_test.cpp#Live.ENGINE006
       # Rules 29-31: the window and the running lines (S41, S43, S44, S46,
-      # S49), the output filter, and the sandbox handing output over as it is
+      # S49, S50), the output filter, and the sandbox handing output over as it is
       # written (S41).
       - kind: unit
         ref: tests/engine/output_filter_test.cpp#OutputFilter.ENGINE006

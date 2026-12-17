@@ -48,20 +48,19 @@ public:
     void End(const std::string& job);
     // The last max lines that hold a visible character (one that isn't a
     // space), as "<job>: <text>": the text after the line's last carriage
-    // return, without escape codes and other control characters, a tab as a
+    // return (before it, while nothing has followed it), without escape codes and other control characters, a tab as a
     // space. Not cut to a width.
     std::vector<std::string> Lines(std::size_t max = MaxLines) const;
 
 private:
     struct Entry {
         std::string job;
-        std::string text;  // raw, after the last '\r'
+        std::string text;  // raw, after the last '\r' that something followed
         bool open = true;
     };
     struct JobState {
         bool ended = false;
-        bool cr = false;        // the last byte written was a '\r' that cleared the open line
-        std::string before;     // what that '\r' cleared, in case a '\n' follows
+        bool cr = false;  // the last byte written was a '\r': the open line's next text replaces it
     };
 
     static constexpr std::size_t MaxEntries = 64;
