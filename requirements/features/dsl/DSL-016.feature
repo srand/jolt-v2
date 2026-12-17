@@ -90,3 +90,12 @@ Feature: Provide a toolchain and environment variables from a task
     When the user runs "jolt build app@yocto-arm64"
     Then the jobs of "app" have the staged "sdk/bin" of "poky_sdk" first in their PATH
     And "poky_sdk" is built once, for the execution platform
+
+  @DSL-016-S10
+  Scenario: A job using an msvc toolchain from a task runs on a worker
+    Given "winsdk" exports toolchain { kind = "msvc", cl, link, lib, incpaths, libpaths } of clang-cl, lld-link, llvm-lib and xwin's CRT and Windows SDK
+    And the configuration "windows-amd64-msvc" uses the toolchain from "winsdk"
+    And a scheduler with one Linux worker and no free CPU on the client
+    When the user runs "jolt build -rr lib@windows-amd64-msvc"
+    Then the compile, archive and link jobs of "lib" run on the worker with clang-cl, llvm-lib and lld-link from the staged artifact of "winsdk"
+    And the build succeeds

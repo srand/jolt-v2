@@ -81,3 +81,11 @@ Feature: Translate toolchain-neutral compile, archive and link settings for gcc,
     Given a task "solo" that uses rule.cxx.executable with the source "main.cpp", no requires and no cxx.libs
     When the link job of "solo" is evaluated for linux-amd64-gcc
     Then its arguments have neither "-Wl,--start-group" nor "-Wl,--end-group"
+
+  @CXX-004-S11
+  Scenario: clang-cl gets the SDK directories as system headers
+    Given the configuration "windows-amd64-msvc" uses an msvc toolchain from a task whose cl is clang-cl
+    And the task "lib" has the incpath "include"
+    When the compile job of "src/a.cpp" is staged for windows-amd64-msvc
+    Then its command names the Windows SDK and msvc include directories with /imsvc
+    And it names "include" with /I

@@ -37,3 +37,12 @@ Feature: Embed the same paths in compiled artifacts whichever machine built them
     When the user runs "jolt build lib@windows-amd64-msvc"
     Then the objects and PDB of "lib" name the source "J:\ws\lib\a.cpp"
     And they don't contain the string "C:\Users\alice\ws"
+
+  @CXX-001-S05
+  Scenario: clang-cl and lld-link build byte-identical artifacts in two workspaces
+    Given a configuration "windows-amd64-msvc" whose msvc toolchain from a task is clang-cl, lld-link and llvm-lib with xwin's CRT and Windows SDK
+    And the same commit is checked out at "/home/alice/ws" and at "/srv/ci/build-42/ws" on one Linux machine
+    And "lib" is linked into an executable "app" with debug info
+    When "jolt build app@windows-amd64-msvc" runs in both workspaces with empty caches
+    Then their objects, archives, executables and PDBs are byte-identical
+    And none of them contains the string "/home/alice/ws" or "/srv/ci/build-42/ws"

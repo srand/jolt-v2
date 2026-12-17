@@ -11,7 +11,7 @@
   "rules": [
     "Jobs see the real paths of the machine that runs them, except their own directories: on Linux, a job sees its output directory, its temp and home directories and the dependency artifacts it reads at the fixed paths of rule 2 (SANDBOX-001 rule 18). The workspace root, the toolchain's own directories, the sysroot and host programs keep their real paths, and this requirement doesn't remap any other path a job sees.",
     "Each machine-specific directory of a job has a fixed path: the workspace root is /jolt/ws, the job's output directory /jolt/out, each staged dependency artifact /jolt/deps/<config>/<task>/<artifact> (named and percent-encoded as in ENGINE-004), the temp directory /jolt/tmp and the home directory /jolt/home. On Windows, the same layout is under J:\\, for example J:\\ws.",
-    "The cxx.compile and cxx.link primitives pass the toolchain's prefix-map options so that each of those directories appears in the artifact under its fixed path: -ffile-prefix-map for gcc and clang, and /pathmap for msvc, with the PDB path recorded relative to the output directory. An msvc toolchain whose cl is clang-cl (its cl reports itself as clang, for example clang-cl from LLVM with the CRT and Windows SDK that xwin downloads, provided by a task, DSL-016) gets /clang:-ffile-prefix-map=<dir>=<fixed path> instead, since clang-cl accepts /pathmap but ignores it.",
+    "The cxx.compile and cxx.link primitives pass the toolchain's prefix-map options so that each of those directories appears in the artifact under its fixed path: -ffile-prefix-map for gcc and clang, and /pathmap for msvc, with the PDB path recorded relative to the output directory. An msvc toolchain whose cl is clang-cl (its cl reports itself as clang, for example clang-cl from LLVM with the CRT and Windows SDK that xwin downloads, provided by a task, DSL-016) gets /clang:-ffile-prefix-map=<dir>=<fixed path> instead, since clang-cl accepts /pathmap but ignores it, together with /clang:-gno-codeview-command-line, so that its command line, which names the job's real directories, isn't recorded in the debug information, and /clang:-object-file-name=<fixed output path>/<object>, so that the object's own name in the debug information is under the fixed path, which the prefix maps don't map. An msvc toolchain whose link is lld-link (it reports itself as LLD), which has no /pathmap, gets /pdbsourcepath:<fixed path of the job's directory> and /pdbaltpath:%_PDB% instead, so that the executable and its PDB don't record the link's real directory.",
     "The toolchain's own directories, the sysroot and host programs are not mapped; they appear under their real paths.",
     "A compile or link of the same job on two machines whose workspace, output, dependency, temp and home directories differ produces byte-identical artifacts, given a deterministic compiler.",
     "Prefix maps don't change any job's fingerprint, because the directories they map are placeholders that stay symbolic (DSL-008).",
@@ -24,7 +24,8 @@
     "CXX-001-S01",
     "CXX-001-S02",
     "CXX-001-S03",
-    "CXX-001-S04"
+    "CXX-001-S04",
+    "CXX-001-S05"
   ],
   "contracts": [],
   "decisions": [

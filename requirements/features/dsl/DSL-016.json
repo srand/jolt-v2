@@ -17,7 +17,8 @@
     "Exported environment variables apply to every job of every task that requires the exporting task, directly or through others, except through a private dependency (DSL-009). The variables that a configuration's toolchain task exports also apply to every job of every task instance in that configuration, without a requires entry, so the toolchain task is built only for the execution platform.",
     "For a variable exported with +=, the entries are joined with the OS's path list separator and placed before the variable's other value. Entries of earlier dependencies, in dependency order, come first, and all exported PATH entries come before the PATH that the sandbox sets (SANDBOX-001).",
     "Two dependencies that set the same variable with = to different values are an evaluation error naming the variable and both tasks. Exporting a variable that the sandbox sets itself (HOME, USERPROFILE, TMPDIR, TEMP, TMP, LANG, TZ, USER, LOGNAME, SystemRoot or NUMBER_OF_PROCESSORS), or setting PATH with =, is an evaluation error naming the variable and the location.",
-    "Exported environment variables are part of the exporting task's artifact, so changing them changes the fingerprints of the jobs that get them, through their dependency fingerprints (IDENT-INV-001)."
+    "Exported environment variables are part of the exporting task's artifact, so changing them changes the fingerprints of the jobs that get them, through their dependency fingerprints (IDENT-INV-001).",
+    "A job that uses a C/C++ toolchain from a task (gcc, clang or msvc) can run on a worker or another client (DIST-001): its job description carries the export's fields (for gcc and clang cc, cxx, ar and sysroot; for msvc cl, link, lib, incpaths and libpaths) as paths in the toolchain artifact, and the machine that runs the job stages that artifact and resolves them there."
   ],
   "invariants": [
     "IDENT-INV-001"
@@ -31,9 +32,12 @@
     "DSL-016-S06",
     "DSL-016-S07",
     "DSL-016-S08",
-    "DSL-016-S09"
+    "DSL-016-S09",
+    "DSL-016-S10"
   ],
-  "contracts": [],
+  "contracts": [
+    "contracts/scheduler.proto"
+  ],
   "decisions": [
     "ADR-0007"
   ],
@@ -41,7 +45,8 @@
     "required": [
       "acceptance",
       "unit",
-      "integration"
+      "integration",
+      "contract"
     ]
   },
   "open_questions": []

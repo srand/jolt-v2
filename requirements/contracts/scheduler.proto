@@ -1,7 +1,7 @@
 // The scheduler's gRPC services (ADR-0010): between the client and the
 // scheduler (Builds), and between a worker and the scheduler (Workers).
 //
-// requirements: [CMAKE-002, DOCKER-004, DOCKER-006, CXX-001, DIST-001, DIST-002, DIST-003, DIST-004, DIST-005, DSL-015, DSL-018, DSL-023, ENGINE-003, ENGINE-004, ENGINE-006, ENGINE-007, GO-001, IDENT-002, PERL-001, PKGCONFIG-002, PYTHON-001, RUST-001, SANDBOX-004, SANDBOX-005, SANDBOX-006, SANDBOX-007, SANDBOX-008, SANDBOX-009, SEC-001, ZIG-001]
+// requirements: [CMAKE-002, DOCKER-004, DOCKER-006, CXX-001, DIST-001, DIST-002, DIST-003, DIST-004, DIST-005, DSL-015, DSL-016, DSL-018, DSL-023, ENGINE-003, ENGINE-004, ENGINE-006, ENGINE-007, GO-001, IDENT-002, PERL-001, PKGCONFIG-002, PYTHON-001, RUST-001, SANDBOX-004, SANDBOX-005, SANDBOX-006, SANDBOX-007, SANDBOX-008, SANDBOX-009, SEC-001, ZIG-001]
 // invariants:   [CACHE-INV-002, CACHE-INV-004, IDENT-INV-001, SEC-INV-001]
 //
 // The build's Nix environment (DIST-005): a client that runs in a Nix shell
@@ -1099,13 +1099,18 @@ message RootToolchain {
 }
 
 message TaskToolchain {
-  string kind = 1;  // gcc or clang
+  string kind = 1;  // gcc, clang or msvc (DSL-016 rule 12)
   string task = 2;  // the task instance that provides it
-  Value cc = 3;
+  Value cc = 3;     // gcc and clang
   Value cxx = 4;
   Value ar = 5;
   optional Value sysroot = 6;
   repeated ExportedEnv env = 7;
+  Value cl = 8;     // msvc
+  Value link = 9;
+  Value lib = 10;
+  repeated Value incpaths = 11;
+  repeated Value libpaths = 12;
 }
 
 message ExportedEnv {
