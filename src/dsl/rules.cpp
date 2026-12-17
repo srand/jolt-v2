@@ -391,6 +391,9 @@ struct Piece {
     Pos use_pos{};
     // A final preset's value: its use final preset line (DSL-020).
     std::shared_ptr<const FinalUse> fin{};
+    // A configuration's preset value: the use preset line of the config
+    // block that applies it, final or not (DSL-027, DSL-035), for errors.
+    std::shared_ptr<const FinalUse> via{};
 };
 
 struct TaskValue {
@@ -607,6 +610,7 @@ private:
     std::vector<std::pair<std::string, Piece>> configFinalAppends_, finalAppends_;
     std::set<std::string> finalPresets_;  // the presets applied to the task as final (DSL-020 rule 17)
     std::string applyingConfig_;          // the configuration whose presets are being applied (DSL-027)
+    std::shared_ptr<const FinalUse> applyingUse_;  // and the use line of its config block being applied
     // The first value a final preset gives each address (DSL-020 rule 16).
     std::map<std::string, Piece> finalSets_;
 
@@ -617,13 +621,17 @@ private:
 
     // The error for an = after a final preset's = at an address (DSL-020
     // rule 13, DSL-027 rule 11).
-    [[noreturn]] void replacesFinal(const std::string& address, const Piece& final_, const std::string& file, Pos pos) const {
-        fail(file, pos,
+    // A value of a configuration's preset names the configuration's use
+    // line that applies it, which may be inherited from a base (DSL-035).
+    [[noreturn]] void replacesFinal(const std::string& address, const Piece& final_, const Piece& other) const {
+        fail(other.file, other.pos,
              std::format("{} is set by a final preset with = on {} line {}, applied by the use final preset line on {} line {}{}; nothing applied "
-                         "after it may set {} with =, as this = on {} line {} does",
+                         "after it may set {} with =, as this = on {} line {}{} does",
                          address, final_.file, final_.pos.line, final_.fin->file, final_.fin->pos.line,
-                         final_.fin->config.empty() ? std::string() : std::format(" of the configuration \"{}\"", final_.fin->config), address, file,
-                         pos.line));
+                         final_.fin->config.empty() ? std::string() : std::format(" of the configuration \"{}\"", final_.fin->config), address,
+                         other.file, other.pos.line,
+                         other.via ? std::format(", applied by the use preset line on {} line {}", other.via->file, other.via->pos.line)
+                                   : std::string()));
     }
 
     // The values of final presets (DSL-020 rules 13 and 14): an = after a
@@ -635,13 +643,13 @@ private:
             const Piece* fin = nullptr;
             for (const auto& p : tv.pieces) {
                 if (p.fin && !finalSets_.contains(address)) finalSets_.emplace(address, p);
-                if (fin && p.op == "=") replacesFinal(address, *fin, p.file, p.pos);
+                if (fin && p.op == "=") replacesFinal(address, *fin, p);
                 if (p.fin && p.op == "=" && !fin) fin = &p;
             }
             if (!fin) continue;
             for (const auto& b : fileBlocks_) {
                 for (const auto& [n, piece] : b.assignments) {
-                    if (n == address && piece.op == "=") replacesFinal(address, *fin, piece.file, piece.pos);
+                    if (n == address && piece.op == "=") replacesFinal(address, *fin, piece);
                 }
             }
         }
@@ -1913,6 +1921,7 @@ private:
             if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
             Piece piece{s.op, std::get<Value>(r), p->file, ownDir(p->file), s.value->pos, false, ValueOrigin{"preset", name, p->file, s.pos, false}};
             piece.fin = fin;
+            piece.via = applyingUse_;
             if (fin && s.op == "+=" && appends) appends->emplace_back(joined(s.target), std::move(piece));
             else into[joined(s.target)].push_back(std::move(piece));
         }
@@ -1930,9 +1939,11 @@ private:
         applyingConfig_ = config_->name;
         for (const auto& u : config_->presets) {
             std::vector<std::string> chain;
-            auto fin = u.final_ ? std::make_shared<const FinalUse>(FinalUse{u.file, u.pos, config_->name}) : nullptr;
-            applyPreset(u.name, u.file, u.pos, chain, out, &configPresets_.lookup, fin, &configFinalAppends_, &finalPresets_);
+            auto use = std::make_shared<const FinalUse>(FinalUse{u.file, u.pos, config_->name});
+            applyingUse_ = use;
+            applyPreset(u.name, u.file, u.pos, chain, out, &configPresets_.lookup, u.final_ ? use : nullptr, &configFinalAppends_, &finalPresets_);
         }
+        applyingUse_.reset();
         applyingConfig_.clear();
         return out;
     }
@@ -2279,7 +2290,7 @@ private:
             if (it == local.end()) continue;
             const Piece* fin = nullptr;
             for (const auto& piece : it->second.pieces) {
-                if (fin && piece.op == "=") replacesFinal(address, *fin, piece.file, piece.pos);
+                if (fin && piece.op == "=") replacesFinal(address, *fin, piece);
                 if (piece.fin && piece.op == "=" && !fin) fin = &piece;
             }
         }

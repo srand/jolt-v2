@@ -5764,3 +5764,18 @@ requirements:
         ref: tests/dist/wire_test.cpp#WireDSL034
       - kind: contract
         ref: tests/dist/contract_test.cpp#ContractDSL034
+  - id: DSL-035
+    implementation:
+      - src/dsl/parser.cpp
+      - src/dsl/ast.hpp
+      - src/dsl/config.cpp
+      # S04: the final preset's error names the config's use preset line.
+      - src/dsl/rules.cpp
+      - docs/guide/configurations.md
+      - docs/reference/workspace.md
+    evidence:
+      # S01 to S10; S10 runs its jobs in the sandbox.
+      - kind: acceptance
+        ref: tests/acceptance/config_inherit_test.cpp#ConfigInheritTest.DSL035
+      - kind: unit
+        ref: tests/dsl/config_inherit_test.cpp#DSL035

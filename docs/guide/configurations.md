@@ -163,6 +163,51 @@ of [included workspaces](../reference/workspace.md#including-another-workspace).
   built in it get only the `exec` block's presets, and the builtin
   toolchain of the kind of a toolchain that a task provides.
 
+### Configurations derived from another
+
+A configuration can be defined from another with `config <name> : <base>`,
+naming only what differs, such as a sanitizer variant:
+
+```jolt
+config linux-amd64 {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+  use preset.release
+}
+
+config linux-amd64-asan : linux-amd64 {
+  use preset.cxx.asan
+}
+```
+
+`jolt build app@linux-amd64-asan` builds with the base's OS,
+architecture, toolchain and `preset.release`, then
+[`preset.cxx.asan`](../reference/builtin-presets.md).
+
+- The derived configuration gets the base's attributes, its `use preset`
+  and `use final preset` lines and its `exec` block, as if they were
+  written first in its own block. The base may be defined before or after
+  it in `jolt.workspace`.
+- An attribute it sets replaces the base's (`toolchain` replaces the whole
+  value, a single toolchain or a list); the attributes it doesn't set keep
+  the base's, so it may leave out `os`, `arch` and `toolchain`.
+- Its own `use preset` lines apply after the base's: a preset of its own
+  replaces with `=` a value a preset of the base sets, and appends to it
+  with `+=`. A `use final preset` of the base stays final, and an inherited
+  `use preset` line can't be removed.
+- An `exec` block of its own amends the base's field by field: the `os` or
+  `arch` it sets replaces the base's, and its `use preset` lines come after
+  the base's `exec` block's.
+- A base may itself be derived. A base that doesn't exist, `host`, an
+  execution platform (`<name>.exec`) and a cycle of configurations are
+  errors, and no build starts.
+- The derived configuration is a configuration of its own, with task
+  instances of its own; its jobs' fingerprints count only the attributes
+  and preset values its tasks read, not its name or its base's. A job
+  that the derived configuration's presets don't reach has the same
+  fingerprint as in the base and is taken from the cache.
+
 ### Choosing a configuration
 
 `jolt build app@linux-arm64-clang` builds in that configuration;

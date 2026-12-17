@@ -435,6 +435,13 @@ build, whichever configuration it uses: an unknown preset, or an address
 no rule declares and no use block reads, fails the build. See
 [Build variants](../guide/configurations.md#build-variants-presets-for-a-configuration).
 
+`config <name> : <base> { ... }` defines a configuration from another of
+the same `jolt.workspace`: it gets the base's attributes, `use preset`
+lines and `exec` block, then its own, which replace the base's attributes
+and apply after its presets; its `exec` block amends the base's field by
+field. See
+[Configurations derived from another](../guide/configurations.md#configurations-derived-from-another).
+
 A toolchain's version, its drivers and the task that provides it are set
 in its definition, `toolchain <name> : <base> { ... }` in a `*.rules` file
 (see [Named toolchains](../guide/configurations.md#named-toolchains));

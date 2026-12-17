@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <format>
+#include <set>
 
 #include <gopp/os.hpp>
 #include <gopp/path/filepath.hpp>
@@ -260,7 +261,7 @@ public:
     Loader(const File& f, const Toolchains& toolchains) : f_(f), toolchains_(toolchains), ctx_{f.path, {}, nullptr} {}
 
     std::map<std::string, Config> Load() {
-        std::map<std::string, Config> out;
+        std::vector<std::string> order;
         for (const auto& s : f_.stmts) {
             if (s.kind != Stmt::Kind::block || s.keyword != "config") continue;
             const std::string name = s.label ? dottedName(*s.label) : std::string();
@@ -275,11 +276,16 @@ public:
                                                "configuration <name>.exec",
                                                name));
             }
-            if (auto it = out.find(name); it != out.end()) {
-                fail(s.label->pos, std::format("the configuration \"{}\" is also defined on line {}", name, it->second.pos.line));
+            if (auto it = stmts_.find(name); it != stmts_.end()) {
+                fail(s.label->pos, std::format("the configuration \"{}\" is also defined on line {}", name, it->second->pos.line));
             }
-            out.emplace(name, config(s, name));
+            stmts_.emplace(name, &s);
+            order.push_back(name);
         }
+        // Each with the lines it inherits from its bases (DSL-035), in
+        // any order of the config blocks.
+        std::map<std::string, Config> out;
+        for (const auto& name : order) out.emplace(name, resolve(name).c);
         checkRoots(out);
         // Python jobs in an image run the image's python3 (PYTHON-001 rule
         // 12, DSL-025 rule 3).
@@ -305,6 +311,54 @@ private:
     const File& f_;
     const Toolchains& toolchains_;
     EvalContext ctx_;
+
+    // A configuration as its config block, and those of its bases
+    // (DSL-035), define it, and whether one of them has an exec block.
+    struct Resolved {
+        Config c;
+        bool has_exec = false;
+    };
+    std::map<std::string, const Stmt*> stmts_;  // the config blocks, by name
+    std::map<std::string, Resolved> resolved_;
+    std::vector<std::string> chain_;  // the configurations being resolved, outermost first
+
+    // The configuration name, with what it inherits from its base, the
+    // chain applied from the first base (DSL-035).
+    const Resolved& resolve(const std::string& name) {
+        if (auto it = resolved_.find(name); it != resolved_.end()) return it->second;
+        const Stmt& s = *stmts_.at(name);
+        chain_.push_back(name);
+        Resolved r;
+        if (s.base) {
+            const std::string base = dottedName(*s.base);
+            const Pos at = s.base->pos;
+            if (base.empty()) fail(at, std::format("the base of the configuration \"{}\" is the name of a configuration: config <name> : <base> {{ ... }}", name));
+            if (base == "host") {
+                fail(at, std::format("the configuration \"{}\" is based on host, but host is the builtin configuration of the client's machine and "
+                                     "can't be a base",
+                                     name));
+            }
+            if (base == "exec" || base.ends_with(".exec")) {
+                fail(at, std::format("the configuration \"{}\" is based on \"{}\", but exec names an execution platform, which can't be a base",
+                                     name, base));
+            }
+            if (auto from = std::find(chain_.begin(), chain_.end(), base); from != chain_.end()) {
+                std::string cycle;
+                for (auto it = from; it != chain_.end(); ++it) cycle += std::format("\"{}\" ({} line {}) -> ", *it, f_.path, stmts_.at(*it)->pos.line);
+                fail(at, std::format("a cycle of configurations based on each other: {}\"{}\"", cycle, base));
+            }
+            if (!stmts_.contains(base)) {
+                std::vector<std::string> names;
+                for (const auto& [n, _] : stmts_) names.push_back(n);
+                fail(at, std::format("the configuration \"{}\" is based on \"{}\", but there is no configuration named \"{}\"; the configurations are {}",
+                                     name, base, base, joinQuoted(names)));
+            }
+            r = resolve(base);
+        }
+        config(s, name, r);
+        chain_.pop_back();
+        return resolved_.emplace(name, std::move(r)).first->second;
+    }
 
     // toolchain = "<name>" or a list of names, at most one of each language
     // (DSL-005, DSL-023).
@@ -395,16 +449,22 @@ private:
         return val;
     }
 
-    Config config(const Stmt& s, const std::string& name) {
-        Config c;
+    // Applies the config block s of the configuration name to r, which
+    // holds what it inherits from its base, if it has one (DSL-035): its
+    // attributes replace the inherited ones, its use preset lines come
+    // after the inherited ones, and its exec block amends the inherited one.
+    void config(const Stmt& s, const std::string& name, Resolved& r) {
+        Config& c = r.c;
+        const bool inherited_exec = r.has_exec;
         c.name = name;
         c.pos = s.pos;
-        bool has_exec = false, has_toolchain = false;
+        bool has_exec = false;
+        std::set<std::string> own;  // the attributes the block sets
         for (const auto& st : s.body->stmts) {
             if (st.kind == Stmt::Kind::block && st.keyword == "exec" && !st.label) {
                 if (has_exec) fail(st.pos, std::format("the configuration \"{}\" has more than one exec block", name));
                 has_exec = true;
-                std::string os, arch;
+                std::string os = inherited_exec ? c.exec_os : std::string(), arch = inherited_exec ? c.exec_arch : std::string();
                 for (const auto& e : st.body->stmts) {
                     // Its execution platform's presets (DSL-027).
                     if (auto p = presetUse(e)) {
@@ -433,15 +493,15 @@ private:
                 fail(st.pos, "a configuration holds attributes, written as name = value, use preset.<name> lines and an optional exec block");
             }
             std::string attr = joined(st.target);
-            if (c.attrs.contains(attr)) fail(st.pos, std::format("the attribute \"{}\" is set twice", attr));
+            if (!own.insert(attr).second) fail(st.pos, std::format("the attribute \"{}\" is set twice", attr));
             if (attr == "os") {
                 c.attrs[attr] = Value::String(fixed(st, name, "os", KnownOses()));
             } else if (attr == "arch") {
                 c.attrs[attr] = Value::String(fixed(st, name, "arch", KnownArches()));
             } else if (attr == "toolchain") {
-                if (has_toolchain) fail(st.pos, std::format("the attribute \"{}\" is set twice", attr));
-                has_toolchain = true;
+                // It replaces the inherited toolchains, all of them (DSL-035).
                 c.toolchains = toolchainsOf(st, name);
+                c.attrs.erase(attr);
                 // config.toolchain is the kind of its C/C++ toolchain (DSL-013).
                 if (const Toolchain* t = c.CxxToolchain()) c.attrs[attr] = Value::String(t->kind);
             } else if (attr == "toolchain.version" || attr == "toolchain.task") {
@@ -473,16 +533,17 @@ private:
                 c.attrs[attr] = std::get<Value>(r);
             }
         }
+        // Required, unless the base has them (DSL-035).
         for (const char* req : {"os", "arch", "toolchain"}) {
-            if (std::string_view(req) == "toolchain" ? !has_toolchain : !c.attrs.contains(req)) fail(s.pos, std::format("the configuration \"{}\" has no {}; os, arch and toolchain are required", name, req));
+            if (std::string_view(req) == "toolchain" ? c.toolchains.empty() : !c.attrs.contains(req)) fail(s.pos, std::format("the configuration \"{}\" has no {}; os, arch and toolchain are required", name, req));
         }
         std::string os = c.attrs["os"].Plain();
-        if (!has_exec) {
+        if (!has_exec && !inherited_exec) {
             if (os == "none") fail(s.pos, std::format("the configuration \"{}\" has os = \"none\", so an exec block is required", name));
             c.exec_os = os;
             c.exec_arch = c.attrs["arch"].Plain();
         }
-        return c;
+        r.has_exec = has_exec || inherited_exec;
     }
 };
 

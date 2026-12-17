@@ -292,11 +292,12 @@ private:
             }
         } else if ((at(Tok::ident) || (definition && at(Tok::integer))) && !peek().newline_before) {
             s.label = parseDottedName(definition);
-            // task <name> : <base> { ... } (DSL-019), and
-            // toolchain <name> : <base> { ... } (DSL-023).
-            if ((s.keyword == "task" || s.keyword == "toolchain") && at(Tok::colon) && !peek().newline_before) {
+            // task <name> : <base> { ... } (DSL-019),
+            // toolchain <name> : <base> { ... } (DSL-023), and
+            // config <name> : <base> { ... } (DSL-035).
+            if ((s.keyword == "task" || s.keyword == "toolchain" || s.keyword == "config") && at(Tok::colon) && !peek().newline_before) {
                 next();
-                s.base = parseDottedName();
+                s.base = parseDottedName(s.keyword == "config");
             }
         } else if (at(Tok::string) && !peek().newline_before) {
             const Token& t = next();

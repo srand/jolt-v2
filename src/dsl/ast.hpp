@@ -131,7 +131,7 @@ struct Stmt {
     std::string op;                   // "=" or "+=", for assign and provides
     std::string keyword;              // block
     ExprPtr label;                    // block: a name, a dotted name pattern or a string; may be null
-    ExprPtr base;                     // task <name> : <base> { ... } (DSL-019); may be null
+    ExprPtr base;                     // task, toolchain or config <name> : <base> { ... } (DSL-019, DSL-023, DSL-035); may be null
     std::string result;               // use: the symbol of "sym = use rule.x", empty if none (DSL-008)
     std::optional<std::vector<std::string>> names;  // inherit: the uses to inherit from; none means "inherit none"
     std::string name;                 // param, tool, provides, for_each, host, let; override: the kind it amends, as task (DSL-028)
