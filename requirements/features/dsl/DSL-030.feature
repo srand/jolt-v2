@@ -82,3 +82,22 @@ Feature: Place an included workspace's tasks under a namespace and choose which 
     And jolt.workspace includes "third_party/protobuf" with namespace "third_party.protobuf"
     When the user runs "jolt list"
     Then the output holds "third_party.protobuf.absl.base"
+
+  @DSL-030-S12
+  Scenario: A hidden task with the name of another workspace's task is named with its directory
+    Given the workspace root defines the task "utf8_range" too
+    And jolt.workspace has include = [{ dir = "third_party/protobuf", tasks = ["protoc"] }]
+    When the user runs "jolt build protoc"
+    Then the build succeeds
+    And the jobs of the hidden task are shown as "utf8_range in third_party/protobuf@linux-amd64-gcc"
+    And no job of the root's "utf8_range" is executed
+
+  @DSL-030-S13
+  Scenario: A hidden task stops the lookup instead of falling back to the includer's task
+    Given the workspace root defines the task "crc"
+    And "third_party/protobuf/jolt.workspace" has include = [{ dir = "lib", tasks = ["core"] }] on line 2, where "lib" defines the tasks "core" and "crc"
+    And the task "protobuf" of "third_party/protobuf" requires "crc", which "third_party/protobuf" itself doesn't define
+    And jolt.workspace includes "third_party/protobuf" with namespace "pb"
+    When the user runs "jolt build pb.protobuf"
+    Then the command exits with exit code 1
+    And the error names "crc" and says that the include entry at third_party/protobuf/jolt.workspace:2 doesn't list it

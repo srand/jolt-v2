@@ -101,3 +101,10 @@ Feature: Configure the workspace in jolt.workspace
     When the user runs "jolt build"
     Then the build fails
     And the error names "build/rules" and "jolt.workspace" lines 6 and 7
+
+  @DSL-011-S12
+  Scenario: An error in jolt.workspace exits with code 2
+    Given jolt.workspace has an unknown setting "cache_dir" in its workspace block on line 4
+    When the user runs "jolt build"
+    Then the command exits with exit code 2 before any job runs
+    And the error names jolt.workspace line 4
