@@ -57,7 +57,7 @@ Feature: Run remote jobs with the build's host programs, system libraries and Ni
   @DIST-005-S04
   Scenario: A job whose environment no worker can prepare fails after the no-worker wait
     Given no registered Linux amd64 worker has Nix
-    When the user runs "jolt build --remote proj"
+    When the user runs "jolt build --remote --cluster-only proj", so that the client takes no job (DIST-001 rule 27)
     Then after 60 seconds the cmake job of "proj" fails with an error naming the job, linux/amd64 and the Nix environment
     And the command exits with exit code 1
 
@@ -72,7 +72,7 @@ Feature: Run remote jobs with the build's host programs, system libraries and Ni
   @DIST-005-S06
   Scenario: A store path that no worker can realise fails the job, naming it
     Given no registered worker can realise "/nix/store/9w3fk2-cmake-3.30.5"
-    When the user runs "jolt build --remote proj"
+    When the user runs "jolt build --remote --cluster-only proj", so that the client takes no job (DIST-001 rule 27)
     Then after 60 seconds the cmake job of "proj" fails with an error naming linux/amd64, the Nix environment and "/nix/store/9w3fk2-cmake-3.30.5"
     And the command exits with exit code 1
 
