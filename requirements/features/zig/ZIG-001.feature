@@ -94,3 +94,24 @@ Feature: Build a Zig program or library with the configuration's zig toolchain
     When the user runs "jolt build hello@linux-amd64" in both
     Then both zig.build jobs have the same fingerprint
     And the debug information of the program built in "/home/a/ws" names "/home/a/ws", and that of the other "/home/b/ws"
+
+  @ZIG-001-S13
+  Scenario: A root file that doesn't exist is an evaluation error
+    Given "hello/jolt.build" has use rule.zig.executable { root = "src/missing.zig" }
+    When the user runs "jolt build hello@linux-amd64"
+    Then evaluation fails with an error naming "hello/src/missing.zig" and the task "hello"
+    And no job runs
+
+  @ZIG-001-S14
+  Scenario: cc = true with a task-provided C/C++ toolchain needs a zig target
+    Given the configuration "linux-amd64-sdk" has toolchain = ["sdk", "zig014"], where the toolchain sdk is provided by the task "sdk" (DSL-016)
+    And "hello/jolt.build" has use rule.zig.executable { cc = true }
+    When the user runs "jolt build hello@linux-amd64-sdk"
+    Then evaluation fails with an error naming the task "hello" and the configuration "linux-amd64-sdk", saying to define a zig toolchain with target
+
+  @ZIG-001-S15
+  Scenario: In a configuration with an image root, the image's zig builds the program
+    Given the configuration "linux-amd64-img" has root = task zigimage and toolchain = ["zig"], where the image of "zigimage" has zig 0.14.1 on its PATH
+    When the user runs "jolt build hello@linux-amd64-img"
+    Then the zig.build job of "hello" runs the image's zig inside the image
+    And the zig toolchain's identity names the image's digest and the path of zig inside it
