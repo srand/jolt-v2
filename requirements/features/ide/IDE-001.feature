@@ -117,3 +117,11 @@ Feature: Help developers write recipes in VS Code with a language server
     Given the task "net" uses rule.cxx.library, which declares sources and defines
     When the user types "    defines += cxx." inside "export headers { ... }" in "net"
     Then the completions include the addresses "cxx.sources" and "cxx.defines"
+
+  @IDE-001-S20
+  Scenario: A recipe of an included workspace is checked as part of the workspace that includes it
+    Given jolt.workspace at the root includes "third_party/protobuf" with namespace "pb", and the root defines the task "zlib"
+    And "third_party/protobuf/jolt.build" defines the task "protobuf" with requires = [zlib], and "third_party/protobuf" defines no "zlib"
+    When the editor opens "third_party/protobuf/jolt.build"
+    Then the server reports no diagnostic for "zlib"
+    And go to definition on "zlib" leads to the root's task "zlib"

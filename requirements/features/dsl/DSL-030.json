@@ -18,7 +18,7 @@
     "With tasks = [...], the including workspace sees only the listed tasks of the included workspace, each named by its name there (without the namespace): only they can be required by the including workspace's recipes, requested on the command line, listed by jolt list and completed (CLI-001). The included workspace's other tasks are still built when a listed task requires them, at any depth, and their jobs are shown as any job's; they are never a clash with a task of another workspace (DSL-022 rule 5). Without tasks, every task of the included workspace is seen. An unlisted task whose full name is also the name of a task that another workspace defines is named <name> in <dir> wherever a task instance or job is named, as a system library of an included workspace is (DSL-022 rule 7), with <dir> its workspace's directory relative to the workspace root, or a remote include's url: for example utf8_range in third_party/protobuf@linux-amd64-gcc, in ENGINE-006's lines, in the output directory (ENGINE-004) and in jolt inspect.",
     "A name in tasks that the included workspace doesn't define, or defines as an abstract task (DSL-019), is an error naming the name, the included workspace and the include entry's file and line. Requiring or requesting a task of the included workspace that tasks doesn't list is an error naming the task and saying that the include entry at <file>:<line> doesn't list it.",
     "A job of a namespaced or selected task has the fingerprint it has when the included workspace is built on its own (DSL-022 rule 9): the task name that is part of its influences is its name in its own workspace, without the namespace, so it hits the same cache entries (CACHE-001, CACHE-002) with or without a namespace.",
-    "A task of the workspace root replaces a task of a remote include of the same name (DSL-024 rule 6) by the full name: with a namespace, a root task zlib doesn't replace third_party.zlib.zlib. A namespaced workspace that requires zlib without defining it gets the root's zlib (rule 4)."
+    "A task of the workspace root replaces a task of a remote include of the same name (DSL-024 rule 6) by the full name: with a namespace, a root task zlib doesn't replace third_party.zlib.zlib. A namespaced workspace that requires zlib without defining it gets the root's zlib (rule 4). A task that an include entry's tasks hides (rule 6) is never replaced either: a remote include that hides its zlib keeps building that zlib for its own tasks while the root's zlib is built for the root's, the hidden one named zlib in <url> (rule 6)."
   ],
   "invariants": [
     "IDENT-INV-001"
@@ -36,7 +36,8 @@
     "DSL-030-S10",
     "DSL-030-S11",
     "DSL-030-S12",
-    "DSL-030-S13"
+    "DSL-030-S13",
+    "DSL-030-S14"
   ],
   "contracts": [],
   "decisions": [],

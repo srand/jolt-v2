@@ -9,7 +9,7 @@
     "The workspace contains a jolt.workspace file at its root."
   ],
   "rules": [
-    "jolt lsp runs a language server over stdin and stdout with the Language Server Protocol 3.17, for the workspace that contains the files it is asked about. It understands jolt.workspace, jolt.build, *.rules and *.classes files.",
+    "jolt lsp runs a language server over stdin and stdout with the Language Server Protocol 3.17, for the workspace that contains the files it is asked about. It understands jolt.workspace, jolt.build, *.rules and *.classes files. A file of an included workspace (DSL-022, DSL-030) is checked as part of the outermost workspace that includes it: the server walks up from the file's own workspace root through the parent directories, and of the jolt.workspace files there whose include entries reach that workspace, directly or through other included workspaces, it uses the one nearest the file system's root. Names in the file then resolve as jolt build run in that workspace resolves them (DSL-030 rule 4), and its diagnostics, completion, hover and definitions are those. A file that no such jolt.workspace includes is checked with its own workspace.",
     "A VS Code extension, in editors/vscode of this repository, assumes that Jolt is installed and bundles no copy of it: it uses the jolt on PATH, or the one its jolt.path setting names, for everything but highlighting. It starts jolt lsp for diagnostics, completion, hover and navigation, and formats documents with that jolt's formatter, the same as jolt fmt. It highlights the files with a TextMate grammar that works without jolt.",
     "Diagnostics: for the open file, the server reports syntax errors (DSL-001), non-canonical formatting (DSL-017) and evaluation errors of the tasks, rules and classes the file defines (unknown names, type errors, unknown rules, tasks and classes, values no rule declares, and the other errors evaluation reports), each at its file, line and column, within 1 second of the last change to a file of up to 2000 lines. They are computed from the open editors' contents, not only from the files on disk.",
     "Diagnostics evaluate recipes as jolt build does, with the workspace's default configuration, but never run a job, never change .jolt or the local cache, and never run a host program.",
@@ -42,7 +42,8 @@
     "IDE-001-S16",
     "IDE-001-S17",
     "IDE-001-S18",
-    "IDE-001-S19"
+    "IDE-001-S19",
+    "IDE-001-S20"
   ],
   "contracts": [],
   "decisions": [

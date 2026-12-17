@@ -62,3 +62,9 @@ Feature: Include a downloaded workspace of recipes, pinned by URL and hash
     And the include entry names that url and its sha256
     When the user runs "jolt build app"
     Then zlib is built from the archive's recipe, and then app
+
+  @DSL-024-S09
+  Scenario: A remote include that can't be loaded exits with code 2
+    Given jolt.workspace has a remote include whose sha256 differs from the archive's
+    When the user runs "jolt build"
+    Then the command exits with exit code 2 and no job runs

@@ -101,3 +101,11 @@ Feature: Place an included workspace's tasks under a namespace and choose which 
     When the user runs "jolt build pb.protobuf"
     Then the command exits with exit code 1
     And the error names "crc" and says that the include entry at third_party/protobuf/jolt.workspace:2 doesn't list it
+
+  @DSL-030-S14
+  Scenario: The root doesn't replace a task a remote include hides
+    Given jolt.workspace has a remote include of "https://example.com/proto.tar.gz", with its archive's sha256 and tasks = ["protobuf"], whose workspace defines "protobuf", which requires its own "zlib"
+    And the workspace root defines the task "zlib" too
+    When the user runs "jolt build protobuf zlib"
+    Then the jobs of the remote include's zlib are shown as "zlib in https://example.com/proto.tar.gz@linux-amd64-gcc"
+    And the jobs of the root's "zlib" are shown as "zlib@linux-amd64-gcc"
