@@ -70,11 +70,13 @@ std::vector<ConfiguredToolchain> DetectToolchains(const std::string& path_env) {
             out.push_back(std::move(t));
         }
     }
-    // The go on PATH (GO-001), and rustc with cargo (RUST-001).
+    // The go on PATH (GO-001), rustc with cargo (RUST-001), and python3
+    // (PYTHON-001 rule 1).
     if (auto go = ident::FindOnPath("go", path_env); go && executable(*go)) out.push_back(ConfiguredToolchain{"go", *go});
     if (auto rustc = ident::FindOnPath("rustc", path_env); rustc && executable(*rustc) && CargoOf(*rustc, path_env)) {
         out.push_back(ConfiguredToolchain{"rust", *rustc});
     }
+    if (auto py = ident::FindOnPath("python3", path_env); py && executable(*py)) out.push_back(ConfiguredToolchain{"python", *py});
     return out;
 }
 
@@ -105,8 +107,9 @@ std::string CxxDriver(const ConfiguredToolchain& t) {
 
 namespace {
 
-// A go or rust toolchain of a worker, identified as the client's executor
-// identifies one (GO-001, RUST-001), the hashes of its files kept in an
+// A go, rust or python toolchain of a worker, identified as the client's
+// executor identifies one (GO-001, RUST-001, PYTHON-001), the hashes of
+// its files kept in an
 // index of the worker's own, so that only files whose size or modification
 // time changed are hashed again (IDENT-001 rule 13); one at a time.
 std::variant<WorkerToolchain, std::string> identifyGoOrRust(const ConfiguredToolchain& t, const std::string& cache_dir, const std::string& path_env) {
@@ -126,6 +129,14 @@ std::variant<WorkerToolchain, std::string> identifyGoOrRust(const ConfiguredTool
         w.go = std::get<ident::GoToolchain>(std::move(found));
         w.version = w.go->version;
         w.identity = w.go->identity;
+    } else if (t.kind == "python") {
+        // Its links followed, as the client's executor finds python3
+        // (PYTHON-001 rules 1 and 8).
+        auto found = ident::DiscoverPython(exe, index, cache_dir);
+        if (auto* e = std::get_if<std::string>(&found)) return std::format("{}: {}", t.driver, *e);
+        w.python = std::get<ident::PythonToolchain>(std::move(found));
+        w.version = w.python->version;
+        w.identity = w.python->identity;
     } else {
         auto cargo = CargoOf(t.driver, path_env.empty() ? std::string(gopp::os::Getenv("PATH").view()) : path_env);
         if (!cargo) return std::format("{}: there is no cargo beside it or on PATH", t.driver);
@@ -145,7 +156,7 @@ std::variant<WorkerToolchain, std::string> identifyGoOrRust(const ConfiguredTool
 
 std::variant<WorkerToolchain, std::string> IdentifyToolchain(const ConfiguredToolchain& t, const std::string& cache_dir, const std::string& path_env) {
     if (t.kind == "msvc") return std::format("{}: msvc toolchains aren't supported on this machine yet", t.driver);
-    if (t.kind == "go" || t.kind == "rust") return identifyGoOrRust(t, cache_dir, path_env);
+    if (t.kind == "go" || t.kind == "rust" || t.kind == "python") return identifyGoOrRust(t, cache_dir, path_env);
     // Kept in its cache directory between runs (IDENT-003).
     auto spec = ident::CachedDiscoverGnuToolchain(t.kind, CxxDriver(t), nullptr, {}, cache_dir);
     if (auto* e = std::get_if<std::string>(&spec)) return *e;

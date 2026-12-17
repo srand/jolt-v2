@@ -424,6 +424,44 @@ TEST(ENGINE003, OnStopIsCalledAtOnceForAJobAlreadyCancelled) {
     EXPECT_EQ(stateOf(b, "stage"), State::cancelled);
 }
 
+// ENGINE-003-S19, rule 14's exception (DSL-001 rule 7): at a failure, a
+// parse that is running keeps going and finishes, so that its syntax error
+// is reported with the failing parse's; a job it creates after the
+// failure is added as cancelled (rule 8). Deterministic: a's parse fails
+// only once b's runs, and b's goes on only once the build has stopped.
+TEST(ENGINE003, S19_AFailureLetsRunningParseJobsFinishAndReportTheirErrors) {
+    std::atomic<bool> bRunning{false}, stopped{false}, bSawStop{false};
+    Build b(Options{.keep_going = false, .on_stop = [&] { stopped = true; }, .on_finish = {}});
+    b.Add(JobSpec{"parse", "a/jolt.build", {}, [&](JobContext&) -> JobError {
+        while (!bRunning.load()) sleepMs(1);
+        return JobError{"a/jolt.build:2:8: expected an expression"};
+    }, /*runs_after_stop=*/true});
+    b.Add(JobSpec{"parse", "b/jolt.build", {}, [&](JobContext& ctx) -> JobError {
+        bRunning = true;
+        while (!stopped.load()) sleepMs(1);
+        bSawStop = ctx.build().Stopped();
+        // A job the parse creates, such as a component's expansion or a
+        // task's job, after the failure.
+        ctx.build().Add(job("b/created", [](JobContext&) {
+            ADD_FAILURE() << "b/created must never run";
+            return JobError{};
+        }));
+        return JobError{"b/jolt.build:2:8: expected \")\""};
+    }, /*runs_after_stop=*/true});
+    Report r = b.Run();
+    EXPECT_TRUE(bSawStop);
+    EXPECT_FALSE(r.succeeded);
+    EXPECT_EQ(stateOf(b, "a/jolt.build"), State::failed);
+    EXPECT_EQ(stateOf(b, "b/jolt.build"), State::failed);
+    EXPECT_EQ(stateOf(b, "b/created"), State::cancelled);
+    // Both errors are reported, in the order the parses were added.
+    ASSERT_EQ(r.failed.size(), 2u);
+    EXPECT_EQ(r.failed[0].error, "a/jolt.build:2:8: expected an expression");
+    EXPECT_EQ(r.failed[1].error, "b/jolt.build:2:8: expected \")\"");
+    EXPECT_EQ(r.failed_jobs, 2u);
+    EXPECT_EQ(r.cancelled_jobs, 1u);
+}
+
 TEST(ENGINE003, AfterAFailureAJobThatRunsAfterAStopKeepsRunning) {
     // DSL-001: the parses running when another job fails still report
     // their syntax errors.

@@ -1876,8 +1876,9 @@ private:
             // its jobs find it inside the image (SANDBOX-008).
             if (c.root) continue;
             // Its C/C++ toolchain, unless a task provides it (DSL-016,
-            // DSL-023), its go toolchain (GO-001) and its rust toolchain
-            // (RUST-001), one request per kind (DIST-001).
+            // DSL-023), its go toolchain (GO-001), its rust toolchain
+            // (RUST-001) and its python toolchain (PYTHON-001), one request
+            // per kind (DIST-001).
             const dsl::Toolchain* tc = c.CxxToolchain();
             if (tc && tc->task.empty() && !nixToolchain(*tc)) {
                 // A Nix toolchain's identity comes from the build's Nix
@@ -1888,6 +1889,12 @@ private:
             if (const dsl::Toolchain* r = c.RustToolchain()) {
                 if (!nixProgram("rustc")) toolchainRequests_.push_back(toolchainRequest(name, c, *r));
                 rustPlatforms.insert(platformOf(c));
+            }
+            // Its python toolchain, whose identity is its interpreter's,
+            // unless a task provides the interpreter (PYTHON-001 rules 1,
+            // 8 and 10).
+            if (const dsl::Toolchain* p = c.PythonToolchain(); p && p->task.empty() && !nixProgram("python3")) {
+                toolchainRequests_.push_back(toolchainRequest(name, c, *p));
             }
         }
         // The C/C++ toolchain of the builtin configuration host, which links
@@ -1964,7 +1971,10 @@ private:
         executor_->SetRemoteToolchain([this, r, requests](const dsl::Config& c,
                                                           const std::string& which) -> std::optional<std::variant<Executor::ChosenToolchain, std::string>> {
             auto [os, arch] = platformOf(c);
-            const dsl::Toolchain* tc = which == "go" ? c.GoToolchain() : which == "rust" ? c.RustToolchain() : c.CxxToolchain();
+            const dsl::Toolchain* tc = which == "go"       ? c.GoToolchain()
+                                       : which == "rust"   ? c.RustToolchain()
+                                       : which == "python" ? c.PythonToolchain()
+                                                           : c.CxxToolchain();
             if (!tc) return std::format("the configuration \"{}\" names no {} toolchain", c.name, which == "cxx" ? std::string("C/C++") : which);
             const std::string kind = tc->kind, version = tc->version;
             // A Nix toolchain's identity, computed here from the build's Nix
@@ -1972,6 +1982,7 @@ private:
             if (which == "cxx" && nixToolchain(*tc)) return std::nullopt;
             if (which == "go" && nixProgram("go")) return std::nullopt;
             if (which == "rust" && nixProgram("rustc")) return std::nullopt;
+            if (which == "python" && nixProgram("python3")) return std::nullopt;
             // The configuration's request of its execution platform: the
             // builtin configuration host has one per platform (RUST-001
             // rule 8).

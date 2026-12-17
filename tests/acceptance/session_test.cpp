@@ -249,6 +249,48 @@ TEST_F(SessionTest, ENGINE002_SameRequestTwiceIsOneInstance) {
     EXPECT_EQ(jobsOf(r, "instantiate", "lib@linux-amd64-gcc"), 1u);
 }
 
+// ---- ENGINE-003
+
+// ENGINE-003-S19, rule 14's exception (DSL-001 rule 7): the parse of
+// b/jolt.build is running when the parse of a/jolt.build fails; it
+// finishes as failed, both syntax errors are reported, and the build exits
+// with 1. Deterministic: a's parse starts only once b's runs, and b's goes
+// on only once the build's status counts a failed job.
+TEST_F(SessionTest, ENGINE003_S19_AFailureLetsRunningParseJobsFinishAndReportTheirErrors) {
+    write("a/jolt.build", "task a {\n  x = [\n}\n");
+    write("b/jolt.build", "task b {\n  y = (\n}\n");
+    std::atomic<bool> bRunning{false}, failed{false}, aWaited{false}, bWaited{false};
+    auto until = [](const std::atomic<bool>& f) {
+        for (int k = 0; k < 10000 && !f.load(); ++k) gopp::time::Sleep(gopp::time::Millisecond);
+        return f.load();
+    };
+    SessionOptions o;
+    o.cwd = ws;
+    o.requests = {"a"};
+    o.run_jobs = false;
+    o.cache_dir = Join(Dir(ws), "cache");
+    o.status = [&](const BuildStatus& s) {
+        if (s.failed > 0) failed = true;
+    };
+    o.before_parse = [&](const std::string& rel) {
+        if (rel == "a/jolt.build") aWaited = until(bRunning);
+        if (rel == "b/jolt.build") {
+            bRunning = true;
+            bWaited = until(failed);
+        }
+    };
+    auto r = RunSession(o);
+    EXPECT_TRUE(aWaited);
+    EXPECT_TRUE(bWaited) << "a's parse never failed while b's ran";
+    EXPECT_EQ(r.exit_code, 1);
+    for (const char* f : {"a/jolt.build", "b/jolt.build"}) {
+        auto j = std::find_if(r.jobs.begin(), r.jobs.end(), [&](const JobInfo& i) { return i.kind == "parse" && i.name == f; });
+        ASSERT_NE(j, r.jobs.end()) << f;
+        EXPECT_EQ(j->state, State::failed) << f;
+        EXPECT_NE(errors(r).find(std::string(f) + ":"), std::string::npos) << f << "\n" << errors(r);
+    }
+}
+
 // ---- DSL-004
 
 class DSL004Test : public SessionTest {

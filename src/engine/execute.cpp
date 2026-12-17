@@ -500,7 +500,7 @@ struct FailsUnlessDone {
     }
 };
 
-// A configuration's go or rust toolchain of this machine, or with --remote
+// A configuration's go, rust or python toolchain of this machine, or with --remote
 // the scheduler's choice (DIST-001): this machine's of the same kind, if it
 // has one, for what the client resolves itself, with the chosen identity.
 template <class T>
@@ -643,18 +643,15 @@ std::variant<ident::PythonToolchain, std::string> Executor::pythonToolchain(cons
         std::lock_guard discovering(pythonMu_);
         if (auto it = known.find(c.name); it != known.end()) return it->second;
     }
-    // With --remote, workers don't report python toolchains yet (DIST-002):
-    // the jobs that run one fail, naming it.
+    // With --remote, the identity of the interpreter the scheduler chose
+    // among the workers' (PYTHON-001 rules 1 and 8, DIST-001 rule 10),
+    // waited for outside pythonMu_.
+    std::optional<std::variant<ChosenToolchain, std::string>> remote;
+    if (remoteToolchain_ && !own) remote = remoteToolchain_(c, "python");
     std::lock_guard discovering(pythonMu_);
     if (auto it = known.find(c.name); it != known.end()) return it->second;
-    if (remoteToolchain_ && !own) {
-        const dsl::Toolchain* named = c.PythonToolchain();
-        return known
-            .emplace(c.name, std::format("the configuration \"{}\" names the python toolchain \"{}\", which jolt build --remote doesn't run on workers yet",
-                                         c.name, named ? named->name : std::string("python")))
-            .first->second;
-    }
-    return known.emplace(c.name, discoverPython(c)).first->second;
+    auto found = withRemoteIdentity<ident::PythonToolchain>(remote, [&] { return discoverPython(c); });
+    return known.emplace(c.name, std::move(found)).first->second;
 }
 
 std::variant<ident::PythonToolchain, std::string> Executor::discoverPython(const dsl::Config& c) {
@@ -4134,6 +4131,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // (rule 10), whose identity is its kind and the fingerprint of the job
     // that produces it.
     std::optional<ident::PythonToolchain> pt;
+    bool pyTask = false;  // a task provides the interpreter (rule 10)
     if (pyJob) {
         if (image) {
             res.error = std::format("{}: python jobs in a configuration with an image root run the image's python3", req.name);
@@ -4149,6 +4147,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             e.String(it->second.text);
             p.identity = h.Final();
             pt = std::move(p);
+            pyTask = true;
         } else {
             auto p = pythonToolchain(*req.config, req.own_toolchain);
             if (auto* e = std::get_if<std::string>(&p)) {
@@ -4271,7 +4270,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         if (cxxUsed && t.chosen) chosen(t.identity);
         if (gt && gt->store_paths.empty()) chosen(gt->identity);
         if (rt && rt->store_paths.empty()) chosen(rt->identity);
-        if (pt && !pt->exe.empty() && pt->store_paths.empty()) chosen(pt->identity);
+        // A python job's interpreter, whether or not the client has one
+        // (DIST-001 rules 10 and 35, PYTHON-001).
+        if (pt && !pyTask && pt->store_paths.empty()) chosen(pt->identity);
         if (hostLinker && hostLinker->chosen) chosen(hostLinker->identity);
     }
     // A compile's inputs after its source are its candidate headers, which

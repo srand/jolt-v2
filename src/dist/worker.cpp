@@ -314,8 +314,8 @@ pb::WorkerEvent Worker::registration(bool* complete) {
         ot->Path = t.path;
         ot->Identity = bytes(t.identity);
         // A C/C++ toolchain's target, rustc's host triple, nothing for go
-        // (DIST-002, RUST-001 rule 8).
-        ot->Triple = t.rust ? t.rust->host : t.go ? std::string() : t.spec.target;
+        // and python (DIST-002, RUST-001 rule 8).
+        ot->Triple = t.rust ? t.rust->host : t.go || t.python ? std::string() : t.spec.target;
         r->Toolchains = gopp::append(std::move(r->Toolchains), ot);
     }
     for (const auto& [key, a] : attempts_) {
@@ -850,15 +850,15 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
     // description says its toolchain is the environment's Nix toolchain
     // gets it from the environment, never from the worker's own toolchains
     // (CXX-005, DIST-005). Each identity the description lists
-    // (JobDescription.toolchains), C/C++, go or rust, is one of the
+    // (JobDescription.toolchains), C/C++, go, rust or python, is one of the
     // installed toolchains the worker reported, still the same (DIST-001,
-    // DIST-002): the configuration's C/C++ toolchain, its go and rust
-    // toolchains, and a further C/C++ toolchain, the host configuration's,
+    // DIST-002): the configuration's C/C++ toolchain, its go, rust and
+    // python toolchains (PYTHON-001), and a further C/C++ toolchain, the host configuration's,
     // which links a cross-compiling rust job's build scripts (RUST-001 rule
     // 8), listed in no particular order (CxxToolchainRoles). A job that
     // uses no toolchain, such as a download (DOWNLOAD-001), or the
     // toolchains inside its image (SANDBOX-008), lists none.
-    std::optional<WorkerToolchain> tc, hostTc, goTc, rustTc;
+    std::optional<WorkerToolchain> tc, hostTc, goTc, rustTc, pyTc;
     std::vector<WorkerToolchain> cxxTcs;
     if (d.nix_toolchain && !d.execution.task_toolchain) {
         if (!env) return failed(std::format("{}: its toolchain is a Nix toolchain, but it names no Nix environment", d.name));
@@ -899,6 +899,7 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
         }
         if (t.go) goTc = t;
         else if (t.rust) rustTc = t;
+        else if (t.python) pyTc = t;
         else cxxTcs.push_back(t);
     }
     {
@@ -910,11 +911,11 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
         if (roles.host) hostTc = cxxTcs[*roles.host];
     }
 
-    // A go or rust job whose configuration's C/C++ toolchain the worker
-    // isn't asked for: its configuration names none of the worker's, and
-    // the job links with none (GO-001, RUST-001).
+    // A go, rust or python job whose configuration's C/C++ toolchain the
+    // worker isn't asked for: its configuration names none of the
+    // worker's, and the job links with none (GO-001, RUST-001, PYTHON-001).
     std::string kind = tc ? tc->kind : std::string();
-    if (!tc && !d.execution.task_toolchain && !d.nix_toolchain && (goTc || rustTc)) kind = goTc ? "go" : "rust";
+    if (!tc && !d.execution.task_toolchain && !d.nix_toolchain && (goTc || rustTc || pyTc)) kind = goTc ? "go" : rustTc ? "rust" : "python";
     auto prepared = PrepareJob(d, kind);
     if (auto* e = std::get_if<std::string>(&prepared)) return failed(*e);
     std::unique_ptr<WorkerJob> wj = std::move(std::get<std::unique_ptr<WorkerJob>>(prepared));
@@ -1047,8 +1048,8 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
         if (!has) return std::format("the description of {} names no C/C++ toolchain for the configuration host", d.name);
         return &hostConfig;
     });
-    // The go and rust toolchains of the identities the job needs (GO-001,
-    // RUST-001), not those on the worker's PATH.
+    // The go, rust and python toolchains of the identities the job needs
+    // (GO-001, RUST-001, PYTHON-001), not those on the worker's PATH.
     if (goTc) {
         ident::GoToolchain g = *goTc->go;
         exec.SetGoLookup([g](const dsl::Config&) -> std::optional<ident::GoToolchain> { return g; });
@@ -1056,6 +1057,10 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
     if (rustTc) {
         ident::RustToolchain r = *rustTc->rust;
         exec.SetRustLookup([r](const dsl::Config&) -> std::optional<ident::RustToolchain> { return r; });
+    }
+    if (pyTc) {
+        ident::PythonToolchain p = *pyTc->python;
+        exec.SetPythonLookup([p](const dsl::Config&) -> std::optional<ident::PythonToolchain> { return p; });
     }
     cache::Client* client = cache_.get();
     std::vector<cache::NewIncludeRecord> records;

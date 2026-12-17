@@ -249,7 +249,14 @@ requirements:
   # reported as cancelled and isn't kept. Uploads of succeeded jobs finish
   # (S17). After a failure, jobs that run after a stop (discover, parse,
   # component) keep running, so that every syntax error is reported
-  # (DSL-001 rule 8); an interrupt cancels them. Not stopped part of the way
+  # (rule 14's exception, DSL-001 rule 7, S19); an interrupt cancels them.
+  # Other jobs they create after the failure are added as cancelled (rule
+  # 8); a parse or component job a running discover or parse creates then
+  # is added and runs, as the session waits for every parse it counts
+  # (Session::parsing_). S19 is tested deterministically in the job graph
+  # (b's parse goes on only once the build has stopped) and in the session
+  # (b's parse, held in before_parse, goes on only once the status counts
+  # a's failure). Not stopped part of the way
   # (they end as cancelled in the build but finish their current step):
   # index, image.unpack, go and rust toolchain discovery, a single file's
   # hash, and the describe and push of a --remote job before it is
@@ -292,6 +299,10 @@ requirements:
     evidence:
       - kind: unit
         ref: tests/engine/build_test.cpp#ENGINE003
+      - kind: unit
+        ref: tests/engine/build_test.cpp#ENGINE003.S19_AFailureLetsRunningParseJobsFinishAndReportTheirErrors
+      - kind: acceptance
+        ref: tests/acceptance/session_test.cpp#SessionTest.ENGINE003_S19_AFailureLetsRunningParseJobsFinishAndReportTheirErrors
       - kind: acceptance
         ref: tests/acceptance/interrupt_test.cpp#InterruptTest
       - kind: acceptance
@@ -2375,6 +2386,18 @@ requirements:
         ref: tests/dist/scheduler_test.cpp#SchedulerDIST001.S26_AGoJobGoesOnlyToWorkersWithTheChosenGoToolchain
       - kind: unit
         ref: tests/dist/scheduler_test.cpp#SchedulerDIST001.S27_ARustJobThatLinksWithTheCToolchainNeedsBothIdentities
+      # S42 (rule 10, PYTHON-001 rule 1): a configuration's python
+      # toolchain is requested and chosen as its go and rust toolchains are;
+      # a job that runs the interpreter (python.wheels, python.venv,
+      # pytest.list, pytest.test, a python job of a configuration that names
+      # it) lists the interpreter's chosen identity, not a task's
+      # interpreter's or the Nix environment's, whether or not the client
+      # has a python3. Rule 27: the client takes no cluster job yet
+      # (ClientOffer isn't implemented), so no python job either.
+      - kind: unit
+        ref: tests/dist/scheduler_test.cpp#SchedulerDIST001.S42_APythonJobGoesOnlyToWorkersWithTheChosenPythonToolchain
+      - kind: acceptance
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.DIST001_S42_APythonJobGoesOnlyToWorkersWithTheChosenPythonToolchain
       - kind: contract
         ref: tests/dist/contract_test.cpp#ContractDIST001.ToolchainsIsField15OfTheJobDescription
       - kind: acceptance
@@ -4307,8 +4330,18 @@ requirements:
   # copies the interpreter (an artifact's links stay inside it, CACHE-004),
   # then Jolt installs the wheels (InstallWheels, go++ zip). A task's
   # interpreter (rule 10) is staged with the output directory that holds
-  # it (pythonFromTask). Workers don't report python toolchains yet: with
-  # --remote such jobs fail, naming the toolchain.
+  # it (pythonFromTask). With --remote (rule 1, DIST-001 rule 10, S42):
+  # workers detect the python3 on their PATH, or take one from worker.conf
+  # (kind python), and report it with its version and the interpreter's
+  # identity, computed as the client computes it (dist::IdentifyToolchain,
+  # ident::DiscoverPython); the client requests a configuration's python
+  # toolchain unless a task provides it or it is the Nix environment's, and
+  # fingerprints with the identity the scheduler chose
+  # (Executor::pythonToolchain, withRemoteIdentity); every job that runs the
+  # interpreter lists it in JobDescription.toolchains, and the worker runs
+  # it with the python3 of that identity (Executor::SetPythonLookup).
+  # python.wheels fetches on the worker from the index in its description,
+  # whatever the worker's PIP_INDEX_URL (rule 5).
   - id: PYTHON-001
     implementation:
       - src/dsl/config.hpp
@@ -4326,9 +4359,15 @@ requirements:
       - src/engine/execute.cpp
       - src/engine/session.hpp
       - src/engine/session.cpp
+      - src/dist/worker_toolchains.hpp
+      - src/dist/worker_toolchains.cpp
+      - src/dist/worker_config.cpp
+      - src/dist/worker.cpp
     evidence:
       - kind: acceptance
         ref: tests/acceptance/python_toolchain_test.cpp#PythonToolchainTest.PYTHON001
+      - kind: acceptance
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.DIST001_S42_APythonJobGoesOnlyToWorkersWithTheChosenPythonToolchain
       - kind: integration
         ref: tests/acceptance/python_toolchain_test.cpp#PythonToolchainTest.PYTHON001_S01_APythonJobImportsAPackageOfTheConfigurationsPythonToolchain
       - kind: unit

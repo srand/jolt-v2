@@ -399,8 +399,8 @@ public:
     void SetHostConfig(HostConfig h) { hostConfig_ = std::move(h); }
 
     // With --remote (DIST-001): the identity of a configuration's toolchain
-    // of a kind, "cxx" (its C/C++ toolchain), "go" or "rust" (GO-001,
-    // RUST-001), is the one the scheduler chose, or an error if none is
+    // of a kind, "cxx" (its C/C++ toolchain), "go", "rust" or "python"
+    // (GO-001, RUST-001, PYTHON-001), is the one the scheduler chose, or an error if none is
     // available; it may block until it is known. Nothing for a toolchain
     // whose identity the client computes on this machine: a Nix toolchain
     // in a build that has a Nix environment (CXX-005, DIST-005). With the

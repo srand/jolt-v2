@@ -37,6 +37,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <format>
 #include <map>
@@ -192,6 +193,8 @@ protected:
     bool schedulerVerbose = false;
     // The user's client.conf (DSL-026); none if unset.
     std::optional<std::string> clientConfig;
+    // The client's PIP_INDEX_URL (PYTHON-001 rule 5); this process's if unset.
+    std::optional<std::string> pipIndex;
     // Variables of this process's environment the test set, with their
     // values before it; TearDown restores them.
     std::vector<std::pair<std::string, std::optional<std::string>>> savedEnv;
@@ -361,6 +364,7 @@ protected:
         o.remote_backoff = std::vector<std::chrono::milliseconds>{50ms, 100ms, 200ms};
         o.remote_timeout = 5000ms;
         o.client_config = clientConfig;
+        o.pip_index_url = pipIndex;
         if (server) o.http.transport = server->Client().Transport;
         if (clientEnv) o.environment = *clientEnv;
         else if (nixShell) o.environment = jolt::testing::EnvironmentWithPath(jolt::testing::FakeNixPrograms(Join(base, "fake-nix")));
@@ -2358,6 +2362,105 @@ TEST_F(ClusterTest, DIST001_S27_ARustJobThatLinksWithTheCToolchainNeedsBothIdent
     EXPECT_TRUE(cached(Join(base, "w1", "cache"), builds[0])) << workerLogs();
     EXPECT_FALSE(cached(Join(base, "w2", "cache"), builds[0])) << workerLogs();
     EXPECT_EQ(readFile(Join(ws, ".jolt/out/linux-amd64-rust/tool/bin/tool")), program);
+    EXPECT_FALSE(contains(errors(r) + printed + workerLogs(), "mismatch")) << workerLogs();
+}
+
+// DIST-001 rule 10 and S42 (PYTHON-001 rules 1, 5 and 8, PYTHON-002): a
+// worker detects the python3 on its PATH and reports it as a toolchain of
+// kind python; the scheduler chooses the identity of the interpreter that
+// w1 reports, and the python.wheels, python.venv and pytest.test jobs of
+// rule.pytest go only to w1, where they run with that python3 with the
+// local build's fingerprints. python.wheels fetches on w1 from the job's
+// index, the client's PIP_INDEX_URL, not from the worker's own.
+TEST_F(ClusterTest, DIST001_S42_APythonJobGoesOnlyToWorkersWithTheChosenPythonToolchain) {
+    auto python3 = OnPath("python3");
+    if (!python3) GTEST_SKIP() << "no python3 on PATH";
+    const std::string pytestWheels(gopp::os::Getenv("JOLT_TEST_PYTHON_PYTEST").view());
+    if (pytestWheels.empty()) GTEST_SKIP() << "JOLT_TEST_PYTHON_PYTEST isn't set: run the tests in nix-shell (shell.nix)";
+
+    // Detected on PATH and identified as the client's executor identifies
+    // it (DIST-002 rules 5 and 6).
+    const std::string pyDir = python3->substr(0, python3->rfind('/'));
+    std::optional<jolt::dist::ConfiguredToolchain> detected;
+    for (const auto& t : jolt::dist::DetectToolchains(pyDir)) {
+        if (t.kind == "python") detected = t;
+    }
+    ASSERT_TRUE(detected);
+    EXPECT_EQ(detected->driver, *python3);
+    auto identified = jolt::dist::IdentifyToolchain(*detected, Join(base, "identify-cache"), pyDir);
+    ASSERT_TRUE(std::holds_alternative<jolt::dist::WorkerToolchain>(identified)) << std::get<std::string>(identified);
+    const auto& wt = std::get<jolt::dist::WorkerToolchain>(identified);
+    ASSERT_TRUE(wt.python);
+    EXPECT_FALSE(wt.version.empty());
+    EXPECT_EQ(wt.identity, wt.python->identity);
+
+    // The index: pytest's wheels and those it requires, with their hashes,
+    // which the packages file pins (PYTHON-001).
+    auto pages = std::make_shared<std::map<std::string, std::string>>();
+    std::map<std::string, std::string> links;  // by package
+    std::string lock;
+    for (const auto& rel : WalkTree(pytestWheels)) {
+        if (!rel.ends_with(".whl")) continue;
+        const std::string name = rel.substr(0, rel.find('-'));
+        std::string v = rel.substr(name.size() + 1);
+        v = v.substr(0, v.find('-'));
+        const std::string bytes = readFile(Join(pytestWheels, rel));
+        std::string sum;
+        for (auto c : gopp::sha256::Sum256(bytes)) sum += std::format("{:02x}", c);
+        (*pages)["/files/" + rel] = bytes;
+        links[name] += std::format("<a href=\"/files/{}#sha256={}\">{}</a><br/>\n", rel, sum, rel);
+        lock += std::format("{}=={} --hash=sha256:{}\n", name, v, sum);
+    }
+    ASSERT_FALSE(lock.empty()) << pytestWheels;
+    for (const auto& [name, l] : links) (*pages)["/simple/" + name + "/"] = "<!DOCTYPE html><html><body>\n" + l + "</body></html>\n";
+    auto fetched = std::make_shared<std::atomic<int>>(0);
+    server = gopp::httptest::NewTLSServer(gopp::make_ptr<gopp::http::HandlerFunc>([pages, fetched](gopp::http::ResponseWriter& w, gopp::http::Request& r) {
+        auto it = pages->find(r.URL.Path.str());
+        if (it == pages->end()) {
+            w.WriteHeader(404);
+            gopp::io::WriteString(w, "not found");
+            return;
+        }
+        if (it->first.starts_with("/files/")) ++*fetched;
+        gopp::io::WriteString(w, it->second);
+    }));
+    pipIndex = server->URL.str() + "/simple";
+    // A worker's own PIP_INDEX_URL, which it ignores (PYTHON-001 rule 5):
+    // the workers run in this process.
+    setEnv("PIP_INDEX_URL", "https://pip.invalid/simple");
+
+    write("build/rules/toolchains.rules", "toolchain py : python {\n  packages = \"requirements.lock\"\n}\n");
+    write("build/rules/requirements.lock", lock);
+    write("calc/calc.py", "def add(a, b):\n    return a + b\n");
+    write("calc/tests/test_add.py", "from calc import add\n\n\ndef test_one():\n    assert add(1, 0) == 1\n");
+    write("calc/jolt.build", "task calc.test {\n  use rule.pytest {\n    sources = glob(\"**/*.py\")\n  }\n}\n");
+    extraConfigs = "config linux-amd64-py {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = [\"gcc\", \"py\"]\n}\n";
+    const std::set<std::string> kinds = {"python.wheels", "python.venv", "pytest.test"};
+    workspace(false);
+    auto local = run({"calc.test@linux-amd64-py"}, false, Join(base, "local-cache"));
+    ASSERT_EQ(local.exit_code, 0) << errors(local) << printed;
+    const auto fps = fingerprintsOfKinds(local, kinds);
+    ASSERT_EQ(fps.size(), 3u) << printed;
+    const std::string report = ".jolt/out/linux-amd64-py/calc.test/report/calc.test.xml";
+    EXPECT_TRUE(contains(readFile(Join(ws, report)), "name=\"test_one\"")) << readFile(Join(ws, report));
+    RemoveAll(Join(ws, ".jolt"));
+
+    // w2 has gcc and no python; w1 has gcc and the python3.
+    startWorker("w2");
+    auto& w1 = startWorker("w1", {.conf = toolchainBlock("python", *python3)});
+    EXPECT_TRUE(contains(w1.log->str(), std::format("toolchain python {} {}", wt.version, *python3))) << w1.log->str();
+    workspace(true);
+    fetched->store(0);
+    auto r = run({"calc.test@linux-amd64-py"}, true, Join(base, "remote-cache"));
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << workerLogs();
+    EXPECT_EQ(fingerprintsOfKinds(r, kinds), fps);
+    for (const auto& fp : fps) {
+        EXPECT_TRUE(cached(Join(base, "w1", "cache"), fp)) << fp << workerLogs();
+        EXPECT_FALSE(cached(Join(base, "w2", "cache"), fp)) << fp << workerLogs();
+    }
+    // w1 fetched the wheels from the job's index.
+    EXPECT_GT(fetched->load(), 0);
+    EXPECT_TRUE(contains(readFile(Join(ws, report)), "name=\"test_one\"")) << readFile(Join(ws, report));
     EXPECT_FALSE(contains(errors(r) + printed + workerLogs(), "mismatch")) << workerLogs();
 }
 

@@ -342,6 +342,36 @@ TEST(SchedulerDIST001, S26_AGoJobGoesOnlyToWorkersWithTheChosenGoToolchain) {
     EXPECT_EQ(sim.assigned("w1").size(), 4u);
 }
 
+// Rule 10 (PYTHON-001 rule 1): the scheduler chooses an identity of a
+// configuration's python toolchain, its interpreter's, as of its go and
+// rust toolchains, and the python.venv and pytest.test jobs, which list
+// only that identity (JobDescription.toolchains), go only to workers that
+// report it.
+TEST(SchedulerDIST001, S42_APythonJobGoesOnlyToWorkersWithTheChosenPythonToolchain) {
+    Sim sim;
+    sim.worker("w1", {{"gcc", "13.2.0", 'A'}, {"python", "3.12.4", 'P'}});
+    sim.worker("w2", {{"gcc", "13.2.0", 'A'}});
+    const auto b = buildId('1');
+    auto o = sim.openMsg(b);
+    auto py = requestOf("python");
+    py->Version = "3.12";  // the definition's, a prefix of 3.12.4 (DSL-023)
+    o.Toolchains = gopp::append(std::move(o.Toolchains), py);
+    ASSERT_TRUE(sim.open(ci, std::move(o)).status.ok());
+    auto ev = sim.events(b);
+    ASSERT_FALSE(ev.empty());
+    ASSERT_TRUE(ev[0].Opened);
+    ASSERT_EQ(ev[0].Opened->Toolchains.size(), 2u);
+    EXPECT_EQ(text(ev[0].Opened->Toolchains[0]->Identity), identity('A'));
+    EXPECT_EQ(text(ev[0].Opened->Toolchains[1]->Identity), identity('P'));  // the python that w1 reports
+    // A python.venv job and two pytest.test jobs: only the interpreter's identity.
+    std::vector<JobSpec> jobs;
+    for (std::uint64_t k = 1; k <= 3; ++k) jobs.push_back({.id = k, .toolchain = 0, .more = {'P'}});
+    ASSERT_TRUE(sim.submit(b, jobs).ok());
+    sim.tick();
+    EXPECT_TRUE(sim.assigned("w2").empty());
+    EXPECT_EQ(sim.assigned("w1").size(), 3u);
+}
+
 // Rule 10: a rust job that links with the configuration's C/C++ toolchain
 // needs a worker that reports both chosen identities, its rust toolchain's
 // and its C/C++ toolchain's; a combination of them (influences.toolchain)
