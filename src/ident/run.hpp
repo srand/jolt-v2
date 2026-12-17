@@ -47,8 +47,9 @@ std::optional<std::string> Output(const std::vector<std::string>& argv, const Ou
 
 // The dynamic loader an ELF executable names, and the shared libraries it
 // loads, as the loader lists them (<loader> --list <exe>, which is what ldd
-// runs); nothing for a static executable or a file that isn't ELF.
-// With loader_of, the loader that executable names lists them, for a
+// runs); nothing for a static executable or a file that isn't ELF. A
+// library the loader can't find is left out, with the others listed
+// (SANDBOX-001 rule 19). With loader_of, the loader that executable names lists them, for a
 // shared object, which names none.
 std::vector<std::string> SharedLibraries(const std::string& exe, const std::string& loader_of = {});
 

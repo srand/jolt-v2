@@ -213,6 +213,81 @@ protected:
         // The driver's directory is on it.
         EXPECT_NE((":" + jobPath + ":").find(":" + Dir(cxx) + ":"), std::string::npos) << jobPath;
     }
+
+    // SANDBOX-001 rule 19, S30: the toolchain cxx and cc, a gcc for glibc,
+    // links app's <iostream> program dynamically against libstdc++.so.6,
+    // which its loader finds in a directory below libs (the system library
+    // directories, or the Nix store through the program's RUNPATH), and a
+    // workspace rule job of the task unittests runs the program, which
+    // writes whether it can read system libraries it doesn't need:
+    // /usr/lib/x86_64-linux-gnu/libz.so.1, and one there that no program
+    // of the toolchain loads either. Skipped where the toolchain doesn't
+    // link it that way.
+    void jobRunsADynamicallyLinkedProgram(const std::string& cxx, const std::string& cc, const std::string& libs) {
+        if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+        if (!jolt::ident::Output({cxx, "-dumpversion"})) GTEST_SKIP() << "there is no " << cxx;
+        // What the toolchain's programs load, which its jobs read (rule 3).
+        std::set<std::string> toolchainLibs;
+        std::vector<std::string> programs = {cxx, cc};
+        for (const char* p : {"ld", "as", "ar", "cc1", "cc1plus", "collect2", "lto-wrapper"}) {
+            if (auto at = jolt::ident::Output({cxx, std::string("-print-prog-name=") + p})) {
+                at->erase(at->find_last_not_of("\n") + 1);
+                if (!at->starts_with("/")) at = jolt::ident::Output({"sh", "-c", "command -v " + *at});
+                if (at) at->erase(at->find_last_not_of("\n") + 1);
+                if (at && !at->empty()) programs.push_back(*at);
+            }
+        }
+        for (const auto& p : programs) {
+            std::string c = Canonical(p.starts_with("/") ? p : jolt::ident::Output({"sh", "-c", "command -v " + p}).value_or(""));
+            if (c.ends_with("\n")) c.pop_back();
+            for (const auto& l : jolt::ident::SharedLibraries(Canonical(c))) toolchainLibs.insert(Canonical(l));
+        }
+        const std::string multiarch = "/usr/lib/x86_64-linux-gnu";
+        const std::string libz = multiarch + "/libz.so.1";
+        std::string other;  // a system library nothing of the job loads
+        for (const char* l : {"libbz2.so.1.0", "libexpat.so.1", "libsqlite3.so.0", "libffi.so.8", "libuuid.so.1", "liblzma.so.5", "libpcre2-8.so.0"}) {
+            const std::string p = Join(multiarch, l);
+            if (IsRegular(p) && !toolchainLibs.contains(Canonical(p))) {
+                other = p;
+                break;
+            }
+        }
+        workspace("\"dyn\"", "toolchain dyn : gcc {\n  cxx = \"" + cxx + "\"\n  cc  = \"" + cc + "\"\n}\n");
+        write("rules/run.rules", "rule run.program {\n  param program: list<path> = deps.bin.program\n  for each p in program {\n    job {\n"
+                                 "      inputs  = [p]\n      outputs = [\"ran.txt\"]\n      run     = [p, \"${out}/ran.txt\", \"" +
+                                     libz + "\", \"" + other + "\"]\n    }\n  }\n"
+                                     "  export out { files = outputs(\"\") }\n}\n");
+        write("app/main.cpp", "#include <fstream>\n#include <iostream>\nint main(int argc, char** argv) {\n"
+                              "    std::ofstream out(argv[1]);\n    out << \"hello\\n\";\n"
+                              "    for (int k = 2; k < argc; ++k) {\n        std::ifstream f(argv[k]);\n"
+                              "        if (*argv[k]) out << argv[k] << (f ? \" readable\" : \" unreadable\") << \"\\n\";\n    }\n}\n");
+        write("tests/jolt.build", "task unittests {\n  requires = [app]\n  use rule.run.program\n}\n");
+        auto r = run({"app@linux-amd64"});
+        ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+        const std::string exe = Join(ws, ".jolt/out/linux-amd64/app/bin/app");
+        const auto needed = jolt::ident::NeededLibraries(exe);
+        if (std::find(needed.begin(), needed.end(), "libstdc++.so.6") == needed.end()) GTEST_SKIP() << cxx << " doesn't link libstdc++.so.6 dynamically";
+        std::string libstdcxx;
+        for (const auto& l : jolt::ident::SharedLibraries(exe)) {
+            if (Base(l) == "libstdc++.so.6") libstdcxx = Canonical(l);
+        }
+        if (!libstdcxx.starts_with(libs)) GTEST_SKIP() << "the loader finds libstdc++.so.6 of " << cxx << " at \"" << libstdcxx << "\", not below " << libs;
+        r = run({"unittests@linux-amd64"});
+        ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+        const std::string ran = ReadFile(Join(ws, ".jolt/out/linux-amd64/unittests/out/ran.txt"));
+        EXPECT_TRUE(ran.starts_with("hello\n")) << ran;
+        // libz.so.1, unless a program of the toolchain loads it, as
+        // binutils' ld and as and gcc's cc1plus do on Ubuntu: rule 3 grants
+        // the job those.
+        if (IsRegular(libz) && !toolchainLibs.contains(Canonical(libz))) {
+            EXPECT_NE(ran.find(libz + " unreadable\n"), std::string::npos) << ran;
+        }
+        if (!other.empty()) {
+            EXPECT_NE(ran.find(other + " unreadable\n"), std::string::npos) << ran;
+        }
+        EXPECT_FALSE(IsRegular(libz) && other.empty() && toolchainLibs.contains(Canonical(libz)))
+            << "no system library of " << multiarch << " shows that the job can't read one the program doesn't need";
+    }
 };
 
 }  // namespace
@@ -331,6 +406,18 @@ TEST_F(NamedToolchainTest, SANDBOX001_S19_AStaticLinkWithTheMachinesGccBuilds) {
 
 TEST_F(NamedToolchainTest, SANDBOX001_S19_AStaticLinkWithTheMachinesClangBuilds) {
     machineToolchainLinksStatically("clang", "/usr/bin/clang++", "/usr/bin/clang");
+}
+
+// The machine's gcc links against its system's libstdc++.so.6, in
+// /usr/lib/x86_64-linux-gnu, which the job can't read otherwise (rule 3).
+TEST_F(NamedToolchainTest, SANDBOX001_S30_AJobRunsAProgramBuiltAgainstTheSystemsLibstdcxx) {
+    jobRunsADynamicallyLinkedProgram("/usr/bin/g++", "/usr/bin/gcc", "/usr/lib/");
+}
+
+// The shell's glibc gcc links against the libstdc++.so.6 of its Nix store
+// path, which the program's RUNPATH names.
+TEST_F(NamedToolchainTest, SANDBOX001_S30_AJobRunsAProgramBuiltAgainstANixLibstdcxxItsRunpathNames) {
+    jobRunsADynamicallyLinkedProgram("x86_64-unknown-linux-gnu-g++", "x86_64-unknown-linux-gnu-gcc", "/nix/store/");
 }
 
 // SANDBOX-001 rule 3, S20: the fake clang's static link fails, as its

@@ -1388,6 +1388,18 @@ requirements:
       # files is staged file by file, not shown as one producer's view.
       - kind: acceptance
         ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.SANDBOX001_AHeadersArtifactWithWorkspaceAndGeneratedHeadersIsStagedWhole
+      # Rule 19, S30: a workspace rule job runs a dependency's program that
+      # the machine's gcc linked against the system's libstdc++.so.6 (and
+      # the shell's glibc gcc against a Nix store's, through its RUNPATH);
+      # the job can't read libz.so.1, which the program doesn't need. The
+      # resolution (ident::SharedLibraries): $ORIGIN of the RUNPATH, and a
+      # library the loader can't find left out with the others listed.
+      - kind: acceptance
+        ref: tests/acceptance/named_toolchain_test.cpp#NamedToolchainTest.SANDBOX001_S30_AJobRunsAProgramBuiltAgainstTheSystemsLibstdcxx
+      - kind: acceptance
+        ref: tests/acceptance/named_toolchain_test.cpp#NamedToolchainTest.SANDBOX001_S30_AJobRunsAProgramBuiltAgainstANixLibstdcxxItsRunpathNames
+      - kind: unit
+        ref: tests/ident/ident_test.cpp#SANDBOX001.SharedLibrariesFollowTheRunpathAndLeaveOutWhatIsntFound
   - id: ENGINE-004
     # Rule 15: LocalCache::ExtractFile with Place::out tries FICLONE (go++'s
     # unix::IoctlFileClone), then a hard link to the cache's read-only file,

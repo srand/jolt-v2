@@ -7597,6 +7597,29 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         if (image) break;
         for (const auto& lib : sharedLibraries(onHost(exe))) mounts.insert(lib);
     }
+    // An executable of a dependency artifact that its command runs, as an
+    // argument or within one: the loader and the shared libraries it needs,
+    // as the machine's loader resolves them, under the name it resolves to
+    // and the file that name links to. Those in the local cache, beside it
+    // in its artifact, are read as part of the artifact (SANDBOX-001 rule 19).
+    for (const auto& a : job.run) {
+        if (image) break;
+        for (const auto& seg : a.segments) {
+            if (seg.kind != dsl::Segment::Kind::path || seg.producer.empty()) continue;
+            auto pit = req.producers.find(seg.producer);
+            if (pit == req.producers.end()) continue;
+            auto st = req.staged.find(StagedKey(seg.producer, seg.text));
+            const std::string at = st != req.staged.end() ? slash(slash(stage, "deps"), st->second)
+                                                          : slash(slash(slash(stage, "deps"), ident::Hex(pit->second)), seg.text);
+            const std::string host = onHost(at);
+            if (!isRegular(host)) continue;
+            for (const auto& lib : sharedLibraries(host)) {
+                if (!outside(relativeTo(normal(lib), normal(cache_.Dir())))) continue;
+                mounts.insert(lib);
+                if (std::string c = canonical(lib); !c.empty()) mounts.insert(c);
+            }
+        }
+    }
     // What a view shows already isn't mounted again: a mount point can't
     // be made inside the read-only view.
     for (auto it = mounts.begin(); it != mounts.end();) {

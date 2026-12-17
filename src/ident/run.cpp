@@ -261,8 +261,25 @@ std::vector<std::string> SharedLibraries(const std::string& exe, const std::stri
     if (!interp) return {};  // static, or not ELF: it needs none
     OutputOptions quiet;
     quiet.with_stderr = false;
+    std::string failed;
+    quiet.failed_output = &failed;
     auto text = Output({*interp, "--list", exe}, quiet);
-    if (!text) return {};
+    // A library it can't find fails the listing (SANDBOX-001 rule 19):
+    // musl's loader has listed what it found; glibc's lists nothing with
+    // --list, but does, with "not found" for the rest, in the trace mode
+    // that ldd uses, LD_TRACE_LOADED_OBJECTS, which only a glibc loader
+    // knows (another would run the program).
+    if (!text && !failed.empty()) text = failed;
+    if (!text) {
+        const std::string name = interp->substr(interp->rfind('/') + 1);
+        const bool glibc = name.starts_with("ld-linux") || name.starts_with("ld64.so.") || name == "ld.so.1";
+        if (!glibc) return {};
+        OutputOptions trace = quiet;
+        trace.failed_output = nullptr;
+        trace.env.emplace_back("LD_TRACE_LOADED_OBJECTS", "1");
+        text = Output({*interp, exe}, trace);
+        if (!text) return {};
+    }
     // Lines as ldd prints them: "\tlibc.so.6 => /lib/libc.so.6 (0x...)"
     // or "\t/lib64/ld-linux-x86-64.so.2 (0x...)".
     for (std::size_t k = 0; k < text->size();) {

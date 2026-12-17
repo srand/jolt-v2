@@ -24,6 +24,17 @@ turn it off; a job whose sandbox can't be set up fails.
   `dirs`;
 - for a link, the [system libraries](../guide/system-libraries.md) it
   links;
+- for a dynamically linked program of a dependency artifact that its
+  command runs, such as a test program built with the machine's gcc: the
+  loader and the shared libraries it needs, found as the machine's loader
+  finds them (its RUNPATH, the loader cache, then the default
+  directories), such as `libstdc++.so.6` in `/usr/lib/x86_64-linux-gnu`
+  and the system libraries it links. They aren't the job's inputs: the
+  program's own fingerprint covers what it was linked with. A library the
+  machine doesn't have is no error of Jolt's; the program fails as its
+  loader reports. Libraries beside the program in its artifact are read
+  with the artifact, and inside an image (SANDBOX-008) the image's own
+  libraries serve;
 - its own output, temp and home directories;
 - the system files and devices that ordinary programs need (below).
 
