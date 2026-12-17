@@ -141,12 +141,18 @@ void pathFlags(arg& a, const std::string& flag, const std::vector<Value>& paths,
     for (const auto& p : paths) a.text(sp.next() + flag).path(p);
 }
 
-// The files of the dependencies' headers and archive artifacts: those of
-// the workspace are inputs of the job, read by content; those of a job's
-// output are listed in DepsFile, which stages them where the sandbox shows
-// them, and count by their producer's fingerprint (AUTOTOOLS-001 rule 15).
+// The files of the dependencies' headers and archive artifacts, and the
+// include directories of their headers artifacts: those of the workspace
+// are inputs of the job, read by content; those of a job's output are
+// listed in DepsFile, which stages them where the sandbox shows them, and
+// count by their producer's fingerprint (AUTOTOOLS-001 rule 15). The build
+// job names the include directories nowhere else, and make compiles with
+// the -I flags that configure got (rules 5 and 13).
 void dependencyFiles(const FieldValues& f, Command& c) {
     std::vector<Value> lines;
+    for (const auto& v : getList(f, "incpaths")) {
+        if (!v.producer.empty()) lines.push_back(arg().path(v).v);
+    }
     for (const char* name : {"headers", "archives"}) {
         for (const auto& v : getList(f, name)) {
             if (v.producer.empty()) c.inputs.push_back(v);

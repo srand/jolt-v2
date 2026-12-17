@@ -205,11 +205,13 @@ TEST(AUTOTOOLS001, S16_TheDependenciesHeadersAndArchives) {
     std::string a = joined(stepOf(c, "configure"));
     EXPECT_NE(a.find(" CPPFLAGS=-I<crc> -I<install/include/> CFLAGS="), std::string::npos) << a;
     EXPECT_NE(a.find(" LDFLAGS=-L<> -lm PKG_CONFIG="), std::string::npos) << a;
-    // The workspace's header is an input; the others are listed.
+    // The workspace's header is an input; the others are listed, after the
+    // include directories of a job's output, which the build job names
+    // nowhere else (rule 13).
     EXPECT_NE(std::find(c.inputs.begin(), c.inputs.end(), Value::Path("crc/crc.h")), c.inputs.end());
     ASSERT_EQ(c.files.size(), 2u);
     EXPECT_EQ(c.files[0].first, autotools::DepsFile);
-    EXPECT_EQ(joined(c.files[0].second), "<gen.h> <libcrc.a>");
+    EXPECT_EQ(joined(c.files[0].second), "<install/include/> <gen.h> <libcrc.a>");
     EXPECT_EQ(c.files[1].first, "jolt-pkgconfig-path");
     f.emplace("configured", Value::List({Value::Generated("ffi#0", "build/")}));
     auto b = translate("autotools.build", f);

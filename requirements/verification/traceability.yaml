@@ -3547,6 +3547,8 @@ requirements:
       - src/engine/session.cpp
       - src/sandbox/sandbox.hpp
       - src/sandbox/linux.cpp
+    # Rule 7: a URL in a command, "<scheme>://...", names no path; the path
+    # after "file://" is checked (ninja::Import, CMAKE002.S09).
     evidence:
       - kind: acceptance
         ref: tests/acceptance/cmake_native_test.cpp#CMakeNativeTest.CMAKE002

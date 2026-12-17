@@ -801,3 +801,55 @@ TEST_F(AutotoolsTest, AUTOTOOLS001_AProgramTheProjectInstallsIsInTheBinArtifact)
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_EQ(jolt::ident::Output({out("ffi/bin/install/bin/ffitool")}).value_or(""), "42\n");
 }
+
+// Both jobs see the headers artifacts of the task's dependencies at the same
+// paths (AUTOTOOLS-001 rules 5 and 13): make compiles against a rule.autotools
+// dependency's install/include, and against a directory below it that the
+// dependency's export headers block adds, as configure does.
+TEST_F(AutotoolsTest, AUTOTOOLS001_TheBuildJobCompilesAgainstTheDependenciesIncludeDirectories) {
+    const std::string args = R"(prefix=/usr/local
+for a in "$@"; do
+  case $a in
+    --prefix=*) prefix=${a#--prefix=} ;;
+    --*) ;;
+    *=*) eval "${a%%=*}=\${a#*=}" ;;
+  esac
+done
+)";
+    // dep installs include/dep.h and include/sub/sub.h, and exports
+    // include/sub.
+    write("third_party/dep/configure", tabs("#!/bin/sh\n" + args + R"(cat > Makefile <<EOF
+prefix = $prefix
+all:
+install:
+<TAB>mkdir -p \$(DESTDIR)\$(prefix)/include/sub
+<TAB>cp dep.h \$(DESTDIR)\$(prefix)/include/
+<TAB>cp sub.h \$(DESTDIR)\$(prefix)/include/sub/
+EOF
+)"), 0755);
+    write("third_party/dep/dep.h", "#define DEP_ANSWER 40\n");
+    write("third_party/dep/sub.h", "#define SUB_ANSWER 2\n");
+    write("third_party/dep/jolt.build", "task dep {\n  r = use rule.autotools\n  export headers { incpaths += [r.install / \"include/sub\"] }\n}\n");
+    // use's configure and its make both include them.
+    write("third_party/use/configure", tabs("#!/bin/sh\n" + args + R"(printf '#include <dep.h>\n#include <sub.h>\n' | $CC $CPPFLAGS -E - > /dev/null || { echo "no dep.h or sub.h" >&2; exit 1; }
+cat > Makefile <<EOF
+CC = $CC
+AR = $AR
+CPPFLAGS = $CPPFLAGS
+prefix = $prefix
+all: libuse.a
+libuse.a: use.o
+<TAB>\$(AR) cr libuse.a use.o
+use.o: use.c
+<TAB>\$(CC) \$(CPPFLAGS) -c use.c -o use.o
+install: all
+<TAB>mkdir -p \$(DESTDIR)\$(prefix)/lib
+<TAB>cp libuse.a \$(DESTDIR)\$(prefix)/lib/
+EOF
+)"), 0755);
+    write("third_party/use/use.c", "#include <dep.h>\n#include <sub.h>\nint use_answer(void) { return DEP_ANSWER + SUB_ANSWER; }\n");
+    write("third_party/use/jolt.build", "task use {\n  requires = [dep]\n  use rule.autotools { libs = [\"use\"] }\n}\n");
+    auto r = run({"use"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(IsRegular(out("use/archive/install/lib/libuse.a")));
+}
