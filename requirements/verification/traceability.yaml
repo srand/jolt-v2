@@ -4175,11 +4175,15 @@ requirements:
       - src/engine/execute.hpp
       - src/engine/execute.cpp
       - src/engine/session.cpp
+      - src/engine/output_filter.hpp
+      - src/engine/output_filter.cpp
     evidence:
       - kind: acceptance
         ref: tests/acceptance/ninja_test.cpp#NinjaTest.NINJA001
       - kind: unit
         ref: tests/ninja/ninja_test.cpp#NINJA001
+      - kind: unit
+        ref: tests/engine/output_filter_test.cpp#OutputFilter.NINJA001
   - id: DOWNLOAD-001
     implementation:
       - src/download/download.hpp

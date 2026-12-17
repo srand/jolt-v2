@@ -25,6 +25,7 @@ struct Edge {
     std::string description;
     std::string depfile;
     std::string deps;
+    std::string msvc_deps_prefix;  // Ninja's msvc_deps_prefix, empty for its default
     std::string dyndep;
     bool generator = false;
     bool phony() const { return rule == "phony"; }
@@ -89,6 +90,11 @@ struct Imported {
     std::string label;        // its first output, as build.ninja names it
     std::string description;  // as Ninja shows it
     std::string depfile;      // relative to the build directory, if it has deps = gcc and a depfile
+    // Whether it has deps = msvc, with the prefix of the lines of the
+    // compiler's output that name the headers it read, empty for msvc's
+    // "Note: including file:" (rule.ninja, NINJA-001).
+    bool msvc_deps = false;
+    std::string msvc_deps_prefix;
     std::vector<std::string> outputs;  // relative to the build directory
     std::vector<FileRef> inputs;
     std::vector<CommandPart> command;

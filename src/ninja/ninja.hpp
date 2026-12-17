@@ -56,12 +56,16 @@ dsl::Value BuildDirOf(const dsl::Value& file);
 // rule 6), as a value where the build directory is; nothing if it leaves
 // the workspace or the artifact the build directory is in.
 std::optional<dsl::Value> SourceAt(const dsl::Value& build_dir, const std::string& rel);
-// Where a job sees a path relative to the build directory, possibly with
-// ../ (NINJA-001 rules 3 and 6): below the build directory, or beside it
-// below /jolt, but not in Jolt's own directories there (the job's out,
-// tmp, home, deps and tools, and the native modes' source and build
-// directories); nothing if a job can't be shown it.
-std::optional<std::string> ShownAt(const std::string& rel);
+// Where a job sees the workspace or the artifact that holds its build
+// directory: mirrored below JobRoot, by the paths there, so that a ../
+// path from the build directory names in the job what it names where the
+// build directory is (NINJA-001 rules 3 and 6), at a path that is the same
+// on every machine (rule 10).
+inline constexpr const char* JobRoot = "/jolt/ninja";
+// Where a job sees a file at that path of the workspace or artifact.
+std::string JobPath(const std::string& text);
+// Where a job sees the build directory.
+std::string JobBuildDir(const dsl::Value& build_dir);
 
 // A file or directory of a dependency's artifact, by the path where jobs
 // see it staged, below /jolt/deps (NINJA-001 rule 6): the value that names

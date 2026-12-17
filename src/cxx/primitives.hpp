@@ -294,7 +294,7 @@ std::optional<std::string> MsvcOption(const std::string& placeholder, const Msvc
 // The lines of msvc's /showIncludes output ("Note: including file:"),
 // which are taken out of output; returns the files they name (CXX-004 rule
 // 12, IDENT-002 rule 5).
-std::vector<std::string> TakeShowIncludes(std::string& output);
+std::vector<std::string> TakeShowIncludes(std::string& output, std::string_view note = "Note: including file:");
 
 // A cxx.tidy job's placeholders (CXX-010), which the machine that runs it
 // substitutes: the toolchain's clang-tidy (rule 9); the options that limit

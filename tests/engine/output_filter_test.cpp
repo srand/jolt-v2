@@ -181,3 +181,12 @@ TEST(OutputFilter, CXX010_S19_ATidyJobsStdoutIsStderr) {
     EXPECT_TRUE(seen[0].second);
     for (const auto& part : f.Emitted()) EXPECT_TRUE(part.to_stderr);
 }
+
+// A Ninja edge's msvc_deps_prefix names the lines instead (NINJA-001 rule 9).
+TEST(OutputFilter, NINJA001_AnotherIncludeNotePrefix) {
+    OutputFilter f({}, true, [](std::string_view, bool) {}, false, "Remarque : inclusion du fichier :");
+    f.Write("Remarque : inclusion du fichier :  /jolt/ninja/a.h\nNote: including file: kept\n", false);
+    f.Close();
+    EXPECT_EQ(sandbox::JoinOutput(f.Emitted()), "Note: including file: kept\n");
+    EXPECT_EQ(f.ShownIncludes(), (std::vector<std::string>{"/jolt/ninja/a.h"}));
+}

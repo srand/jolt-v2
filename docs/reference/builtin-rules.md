@@ -348,11 +348,12 @@ doesn't exist and that no edge outputs, an absolute path that isn't below
 the build directory, a workspace, a dependency's staged artifact
 (`/jolt/deps/...`, read from that artifact), the toolchain, a granted host
 program or `/bin/sh`, a `../` path that leaves the workspace or artifact
-the build directory is in or leads into Jolt's own directories beside
-`/jolt/build`, an edge with `dyndep`, and a target that isn't in the file
+the build directory is in, an edge with `dyndep`, and a target that isn't in the file
 (with `ninja.opaque = true`, evaluation fails instead for a workspace
-file). An edge with `deps = gcc` and a `depfile` is fingerprinted as a
-compile: a change to any header it read, below the build directory,
+file). Jobs see the workspace or artifact that holds the build directory
+below `/jolt/ninja`, so that `../` paths name the same files there. An edge
+with `deps = gcc` and a `depfile`, or with `deps = msvc`, is fingerprinted
+as a compile: a change to any header it read, below the build directory,
 through `../` or in a dependency's artifact, reruns only the compiles that
 read it.
 

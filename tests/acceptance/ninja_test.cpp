@@ -309,17 +309,62 @@ TEST_F(NinjaTest, NINJA001_AHeaderReachedThroughDotDotRerunsTheCompile) {
     EXPECT_FALSE(ran(r, edge("util.o"))) << printed;
 }
 
-// A ../ input where jobs can't be shown it, as Jolt's own src directory
-// beside the build directory, fails the import (rule 6).
-TEST_F(NinjaTest, NINJA001_ADotDotInputInJoltsOwnDirectoriesFailsTheImport) {
-    write("src/x.c", "int x(void) { return 0; }\n");
-    write("hello/build.ninja", helloNinja("build x.o: cc ../src/x.c\ndefault hello x.o\n"));
+// The common layout: build/build.ninja compiles ../src/a.c, which includes
+// a.h beside it (rule 6), and a change to a.h reruns the compile (rule 9).
+TEST_F(NinjaTest, NINJA001_ABuildDirectoryBesideItsSources) {
+    write("build/jolt.build", "task app {\n  use rule.ninja\n}\n");
+    write("build/build.ninja", "rule cc\n  command = cc -MD -MF $out.d -c $in -o $out\n  deps = gcc\n  depfile = $out.d\n"
+                               "rule link\n  command = cc $in -o $out\nbuild a.o: cc ../src/a.c\nbuild app: link a.o\n");
+    write("src/a.c", "#include \"a.h\"\nint main(void) { return ANSWER; }\n");
+    write("src/a.h", "#define ANSWER 0\n");
+    const std::string app = "app@linux-amd64-gcc";
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(IsRegular(out("app/files/build/app"))) << printed;
+    auto again = run({"app"});
+    ASSERT_EQ(again.exit_code, 0) << errors(again) << printed;
+    EXPECT_EQ(ranOfKind(again, app, "ninja.edge"), 0u) << printed;
+    write("src/a.h", "#define ANSWER (0 * 1)\n");
+    auto changed = run({"app"});
+    ASSERT_EQ(changed.exit_code, 0) << errors(changed) << printed;
+    EXPECT_TRUE(ran(changed, edge("a.o", app))) << printed;
+    EXPECT_TRUE(ran(changed, edge("app", app))) << printed;
+}
+
+// ../../ from a build directory two levels down, as an input and as a
+// header its depfile lists.
+TEST_F(NinjaTest, NINJA001_TwoLevelsUpFromTheBuildDirectory) {
+    write("x/y/jolt.build", "task two {\n  use rule.ninja\n}\n");
+    write("x/y/build.ninja", "rule cc\n  command = cc -MD -MF $out.d -c $in -o $out\n  deps = gcc\n  depfile = $out.d\n"
+                             "rule link\n  command = cc $in -o $out\nbuild main.o: cc main.c\nbuild l.o: cc ../../lib/l.c\nbuild two: link main.o l.o\n");
+    write("x/y/main.c", "#include \"../../lib/l.h\"\nint main(void) { return l() + EXTRA; }\n");
+    write("lib/l.h", "#define EXTRA 0\nint l(void);\n");
+    write("lib/l.c", "int l(void) { return 0; }\n");
+    const std::string two = "two@linux-amd64-gcc";
+    auto r = run({"two"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(IsRegular(out("two/files/build/two"))) << printed;
+    write("lib/l.h", "#define EXTRA (0 * 1)\nint l(void);\n");
+    auto header = run({"two"});
+    ASSERT_EQ(header.exit_code, 0) << errors(header) << printed;
+    EXPECT_TRUE(ran(header, edge("main.o", two))) << printed;
+    EXPECT_FALSE(ran(header, edge("l.o", two))) << printed;  // l.c doesn't include it
+    write("lib/l.c", "int l(void) { return 0 * 2; }\n");
+    auto source = run({"two"});
+    ASSERT_EQ(source.exit_code, 0) << errors(source) << printed;
+    EXPECT_TRUE(ran(source, edge("l.o", two))) << printed;
+    EXPECT_FALSE(ran(source, edge("main.o", two))) << printed;
+}
+
+// A ../ input that leaves the workspace fails the import (rule 6).
+TEST_F(NinjaTest, NINJA001_ADotDotInputOutsideTheWorkspaceFailsTheImport) {
+    write("hello/build.ninja", helloNinja("build x.o: cc ../../x.c\ndefault hello x.o\n"));
     auto r = run({"hello"});
     EXPECT_EQ(r.exit_code, 1);
     std::string e = errors(r);
     EXPECT_NE(e.find(inst + " ninja.import"), std::string::npos) << e << printed;
     EXPECT_NE(e.find("\"x.o\""), std::string::npos) << e;
-    EXPECT_NE(e.find("\"../src/x.c\""), std::string::npos) << e;
+    EXPECT_NE(e.find("\"../../x.c\""), std::string::npos) << e;
     EXPECT_EQ(ranOfKind(r, inst, "ninja.edge"), 0u) << printed;
 }
 
@@ -392,4 +437,61 @@ TEST_F(NinjaTest, NINJA001_TheOpaqueImportJobIsShownAndFailsForAnUnknownTargetOf
     EXPECT_NE(e.find("\"nope\""), std::string::npos) << e;
     EXPECT_NE(e.find("out/build.ninja"), std::string::npos) << e;
     EXPECT_EQ(ranOfKind(r, g, "ninja"), 0u) << printed;
+}
+
+// deps = msvc (rule 9): clang-cl's /showIncludes output names the headers
+// a compile read, which count by content, and its lines aren't shown. The
+// CRT and SDK headers are xwin's (shell.nix's JOLT_TEST_XWIN), copied into
+// the workspace beside the build directory. Its options are written with -,
+// as clang-cl takes them: /c would be an absolute path (rule 6).
+TEST_F(NinjaTest, NINJA001_AnEdgeWithDepsMsvc) {
+    if (!jolt::testing::OnPath("clang-cl")) GTEST_SKIP() << "clang-cl isn't on PATH: run the tests in nix-shell (shell.nix)";
+    const std::string xwin(gopp::os::Getenv("JOLT_TEST_XWIN").view());
+    if (xwin.empty()) GTEST_SKIP() << "JOLT_TEST_XWIN isn't set: run the tests in nix-shell (shell.nix)";
+    auto copyTree = [](const std::string& from, const std::string& to) {
+        MkdirAll(to);
+        for (const auto& rel : WalkTree(from)) {
+            const std::string src = Join(from, rel), dst = Join(to, rel);
+            if (IsDir(src)) {
+                MkdirAll(dst);
+                continue;
+            }
+            ASSERT_TRUE(CopyFile(src, dst)) << src;
+            Chmod(dst, 0644);
+        }
+    };
+    auto crts = ReadDirNames(Join(xwin, "VC/Tools/MSVC"));
+    auto sdks = ReadDirNames(Join(xwin, "Windows Kits/10/Include"));
+    ASSERT_EQ(crts.size(), 1u);
+    ASSERT_EQ(sdks.size(), 1u);
+    copyTree(Join(xwin, "VC/Tools/MSVC", crts[0], "include"), Join(ws, "sdk/crt"));
+    copyTree(Join(xwin, "Windows Kits/10/Include", sdks[0], "ucrt"), Join(ws, "sdk/ucrt"));
+    write("build/rules/hosts.rules", "host jolttest\nhost clang-cl\n");
+    write("win/jolt.build", "task win {\n  use rule.ninja {\n    use host.clang-cl\n  }\n}\n");
+    write("win/build.ninja", "rule cl\n  command = clang-cl -nologo -showIncludes -imsvc ../sdk/crt -imsvc ../sdk/ucrt -c $in -Fo$out\n"
+                             "  deps = msvc\n  description = CL $out\n"
+                             "build main.obj: cl main.c\nbuild util.obj: cl util.c\nbuild all: phony main.obj util.obj\ndefault all\n");
+    write("win/main.c", "#include <stdio.h>\n#include \"util.h\"\nint main(void) { printf(\"%d\\n\", ANSWER); return 0; }\n");
+    write("win/util.h", "#define ANSWER 1\n");
+    write("win/util.c", "int util(void) { return 0; }\n");
+    MakeTreeWritable(Join(ws, "sdk"));
+    const std::string win = "win@linux-amd64-gcc";
+    auto r = run({"win"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(ran(r, edge("main.obj", win))) << printed;
+    EXPECT_EQ(printed.find("Note: including file"), std::string::npos) << printed;
+    auto again = run({"win"});
+    ASSERT_EQ(again.exit_code, 0) << errors(again) << printed;
+    EXPECT_EQ(ranOfKind(again, win, "ninja.edge"), 0u) << printed;
+    write("win/util.h", "#define ANSWER (1 * 1)\n");
+    auto header = run({"win"});
+    ASSERT_EQ(header.exit_code, 0) << errors(header) << printed;
+    EXPECT_TRUE(ran(header, edge("main.obj", win))) << printed;
+    EXPECT_FALSE(ran(header, edge("util.obj", win))) << printed;
+    // A header of the SDK, beside the build directory, counts too.
+    write("sdk/ucrt/stdio.h", ReadFile(Join(ws, "sdk/ucrt/stdio.h")) + "\n/* changed */\n");
+    auto sdk = run({"win"});
+    ASSERT_EQ(sdk.exit_code, 0) << errors(sdk) << printed;
+    EXPECT_TRUE(ran(sdk, edge("main.obj", win))) << printed;
+    EXPECT_FALSE(ran(sdk, edge("util.obj", win))) << printed;
 }

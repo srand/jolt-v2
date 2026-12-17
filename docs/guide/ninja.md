@@ -52,20 +52,25 @@ with the sandbox's error. Grant a program with
 `ninja.env = { "NAME" = "value" }`.
 
 A changed source reruns only the edges that read it. With `deps = gcc` and
-a `depfile`, a compile counts the headers it read, so a header change
-reruns only the compiles that include it: headers below the build
-directory, beside it through `../`, and in dependencies' artifacts.
+a `depfile`, or `deps = msvc` (the `/showIncludes` lines of its output,
+which aren't shown, with Ninja's `msvc_deps_prefix`), a compile counts the
+headers it read, so a header change reruns only the compiles that include
+it: headers below the build directory, elsewhere in its workspace through
+`../`, and in dependencies' artifacts. Write cl's options with `-`
+(`-c`, `-showIncludes`), as clang-cl takes them: `/c` would be an
+absolute path.
 
 ## Paths outside the build directory
 
-A relative path that leaves the build directory, such as
-`../common/util.c`, is read from where the build directory is: in the
-workspace for a workspace file, or in the artifact that holds a generated
-one. Jobs see the build directory at a fixed path, `/jolt/build`, so a
-`../` path leads to `/jolt/<name>`: it may go up one level only, and not
-into `src`, `build`, `out`, `tmp`, `home`, `deps` or `tools`, which are
-Jolt's own. The import fails for a `../` path that goes further or into
-one of those.
+A relative path that leaves the build directory, such as `../src/a.c`
+from `build/build.ninja`, is read from where the build directory is: in
+the workspace for a workspace file, or in the artifact that holds a
+generated one, as many levels up as the file goes. Jobs see that
+workspace or artifact at a fixed path below `/jolt/ninja`, with the build
+directory at its place in it (`/jolt/ninja/build`), so a `../` path names
+the same file in a job as on disk, and an edge's fingerprint is the same
+in every checkout. The import fails for a `../` path that leaves the
+workspace or the artifact.
 
 ## A generated build file
 
@@ -94,7 +99,7 @@ The import job fails, naming the edge's first output, for:
 - an absolute path that isn't below the build directory, a workspace, a
   dependency's staged artifact, the toolchain, a granted host program or
   `/bin/sh`, and a `../` path that leaves the workspace or the artifact
-  the build directory is in, or leads where jobs can't be shown it;
+  the build directory is in;
 - an edge with `dyndep`, which isn't supported yet.
 
 A target that isn't in the file fails it too (with `ninja.opaque = true`,

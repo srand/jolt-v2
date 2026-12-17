@@ -212,29 +212,32 @@ TEST(NINJA001, TheImportCreatesAnEdgeJobPerEdgeOrOneNinjaJob) {
     EXPECT_EQ(one[0].job.outputs, (std::vector<std::string>{"build/", "build/hello"}));
 }
 
-// A ../ path names a place beside the build directory, but not Jolt's own
-// directories there, nor anything above /jolt (rule 6).
-TEST(NINJA001, WhereAJobSeesAPathRelativeToTheBuildDirectory) {
-    EXPECT_EQ(jolt::ninja::ShownAt("main.c"), std::optional<std::string>("/jolt/build/main.c"));
-    EXPECT_EQ(jolt::ninja::ShownAt("sub/../main.c"), std::optional<std::string>("/jolt/build/main.c"));
-    EXPECT_EQ(jolt::ninja::ShownAt("../common/c.h"), std::optional<std::string>("/jolt/common/c.h"));
-    for (const char* own : {"../src/x.c", "../out/x", "../tmp/x", "../home/x", "../deps/x", "../tools/x", "../build", "../../x.c", ".."}) {
-        EXPECT_FALSE(jolt::ninja::ShownAt(own)) << own;
-    }
+// A job sees the workspace or artifact that holds the build directory
+// mirrored below /jolt/ninja, so that every ../ path names there what it
+// names where the build directory is (rules 3, 6 and 10).
+TEST(NINJA001, AJobSeesTheBuildDirectoryWhereItIsInItsWorkspaceOrArtifact) {
+    EXPECT_EQ(jolt::ninja::JobBuildDir(Value::Path("build")), "/jolt/ninja/build");
+    EXPECT_EQ(jolt::ninja::JobBuildDir(Value::Path("a/b")), "/jolt/ninja/a/b");
+    EXPECT_EQ(jolt::ninja::JobBuildDir(Value::Path(".")), "/jolt/ninja");
+    EXPECT_EQ(jolt::ninja::JobBuildDir(jolt::ninja::BuildDirOf(Value::Generated("gen/job#0", "out/build.ninja"))), "/jolt/ninja/out");
+    EXPECT_EQ(jolt::ninja::JobPath("src/a.c"), "/jolt/ninja/src/a.c");
+    EXPECT_EQ(jolt::ninja::JobPath("out/"), "/jolt/ninja/out");
 }
 
-TEST(NINJA001, ADotDotInputWhereJobsMayNotReadFailsTheImport) {
-    auto o = options({"main.c", "util.c", "../src/x.c", "../../x.c", "../common/x.c"});
-    o.readable = [](const std::string& rel) { return rel == "../common/x.c"; };
-    for (const char* in : {"../src/x.c", "../../x.c"}) {
-        auto r = import(std::string(hello) + "build x.o: cc " + in + "\ndefault hello x.o\n", o);
-        ASSERT_TRUE(std::holds_alternative<std::string>(r)) << in;
-        const std::string& e = std::get<std::string>(r);
-        EXPECT_NE(e.find("\"x.o\""), std::string::npos) << e;
-        EXPECT_NE(e.find(std::string("\"") + in + "\""), std::string::npos) << e;
-        EXPECT_NE(e.find("neither below the build directory"), std::string::npos) << e;
-    }
-    auto ok = import(std::string(hello) + "build x.o: cc ../common/x.c\ndefault hello x.o\n", o);
+// A ../ input that leaves the workspace or artifact that holds the build
+// directory fails the import with rule 6's error; one inside it, whatever
+// its name, doesn't.
+TEST(NINJA001, ADotDotInputOutsideTheBuildDirectorysWorkspaceFailsTheImport) {
+    auto o = options({"main.c", "util.c", "../src/x.c", "../../x.c"});
+    o.build_dir = "/jolt/ninja/hello";
+    o.readable = [](const std::string& rel) { return rel != "../../x.c"; };
+    auto r = import(std::string(hello) + "build x.o: cc ../../x.c\ndefault hello x.o\n", o);
+    ASSERT_TRUE(std::holds_alternative<std::string>(r));
+    const std::string& e = std::get<std::string>(r);
+    EXPECT_NE(e.find("\"x.o\""), std::string::npos) << e;
+    EXPECT_NE(e.find("\"../../x.c\""), std::string::npos) << e;
+    EXPECT_NE(e.find("neither below the build directory"), std::string::npos) << e;
+    auto ok = import(std::string(hello) + "build x.o: cc ../src/x.c\ndefault hello x.o\n", o);
     EXPECT_TRUE(std::holds_alternative<std::vector<ninja::Imported>>(ok)) << std::get<std::string>(ok);
 }
 
@@ -288,4 +291,33 @@ TEST(NINJA001, AnEdgeReadsADependencysFileFromItsArtifact) {
     auto missing = jolt::ninja::CreatedJobs(imp, encoded, false, [](const std::string&) -> std::optional<Value> { return std::nullopt; });
     ASSERT_TRUE(std::holds_alternative<std::string>(missing));
     EXPECT_NE(std::get<std::string>(missing).find("\"main.o\""), std::string::npos);
+}
+
+// deps = msvc (rule 9): the edge's job counts the headers its
+// /showIncludes output names, with Ninja's msvc_deps_prefix.
+TEST(NINJA001, AnEdgeWithDepsMsvc) {
+    auto r = import("rule cl\n  command = clang-cl -showIncludes -c $in -Fo$out\n  deps = msvc\n  msvc_deps_prefix = Remarque : inclusion du fichier :\n"
+                    "build main.obj: cl main.c\n",
+                    options({"main.c"}));
+    ASSERT_TRUE(std::holds_alternative<std::vector<ninja::Imported>>(r)) << std::get<std::string>(r);
+    const auto& e = std::get<std::vector<ninja::Imported>>(r).front();
+    EXPECT_TRUE(e.msvc_deps);
+    EXPECT_EQ(e.msvc_deps_prefix, "Remarque : inclusion du fichier :");
+    EXPECT_TRUE(e.depfile.empty());
+    jolt::ninja::Result res;
+    res.edges = {e};
+    const std::string encoded = jolt::ninja::Encode(res);
+    auto d = jolt::ninja::Decode(encoded);
+    ASSERT_TRUE(std::holds_alternative<jolt::ninja::Result>(d));
+    EXPECT_TRUE(std::get<jolt::ninja::Result>(d).edges.front().msvc_deps);
+    EXPECT_EQ(std::get<jolt::ninja::Result>(d).edges.front().msvc_deps_prefix, "Remarque : inclusion du fichier :");
+    jolt::dsl::DeclaredJob imp;
+    imp.id = "hello/ninja#0";
+    imp.kind = "ninja.import";
+    imp.fields["file"] = Value::Path("hello/build.ninja");
+    auto c = jolt::ninja::CreatedJobs(imp, encoded, false);
+    ASSERT_TRUE((std::holds_alternative<std::vector<jolt::cmake::native::CreatedJob>>(c))) << std::get<std::string>(c);
+    const auto& job = std::get<std::vector<jolt::cmake::native::CreatedJob>>(c).front().job;
+    EXPECT_EQ(job.fields.at("deps").Plain(), "msvc");
+    EXPECT_EQ(job.fields.at("msvc_deps_prefix").Plain(), "Remarque : inclusion du fichier :");
 }

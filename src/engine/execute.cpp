@@ -2894,6 +2894,8 @@ RunResult Executor::runNinjaImport(const RunRequest& req, const std::string& roo
     inf.run.push_back(std::move(targetsArg));
     inf.run.push_back(ident::Arg{text("opaque"), text(opaque ? "true" : "false")});
     inf.run.push_back(ident::Arg{text("build directory"), text(dir.text)});
+    // What its result holds (ninja::Encode), as it is read.
+    inf.run.push_back(ident::Arg{text("result"), text("2")});
     for (const auto& [p, placeholder] :
          {std::pair{t.spec.cc, std::string("toolchain.cc")}, std::pair{t.spec.cxx, std::string("toolchain.cxx")}, std::pair{t.spec.ar, std::string("toolchain.ar")}}) {
         inf.run.push_back(ident::Arg{text(placeholder), text(p)});
@@ -2974,14 +2976,15 @@ RunResult Executor::runNinjaImport(const RunRequest& req, const std::string& roo
 
     cmake::ninja::ImportOptions o;
     o.source_dir.clear();
-    o.build_dir = native::BuildDir;
+    const std::string jobBuild = ninja::JobBuildDir(dir);
+    o.build_dir = jobBuild;
     o.file = file.text;
     o.targets = targets;
-    o.default_targets = cmake::ninja::DefaultTargets(g, native::BuildDir);
+    o.default_targets = cmake::ninja::DefaultTargets(g, jobBuild);
     o.source = source;
     // A ../ path only where the build directory's workspace or artifact
-    // holds it, and where its jobs can be shown it (rule 6).
-    o.readable = [&](const std::string& rel) { return ninja::SourceAt(dir, rel).has_value() && ninja::ShownAt(rel).has_value(); };
+    // holds it (rule 6).
+    o.readable = [&](const std::string& rel) { return ninja::SourceAt(dir, rel).has_value(); };
     o.dependencies = depRoots;
     o.workspaces = {wsRoot};
     for (const auto& [p, placeholder] :
@@ -2997,10 +3000,10 @@ RunResult Executor::runNinjaImport(const RunRequest& req, const std::string& roo
         // Only its targets are checked (rule 14): the run is Ninja's.
         std::set<std::string> outputs;
         for (const auto& e : g.edges) {
-            for (const auto& p : e.outputs) outputs.insert(normal(filepath::IsAbs(p) ? p : slash(native::BuildDir, p)));
+            for (const auto& p : e.outputs) outputs.insert(normal(filepath::IsAbs(p) ? p : slash(jobBuild, p)));
         }
         for (const auto& x : targets) {
-            if (!outputs.contains(normal(filepath::IsAbs(x) ? x : slash(native::BuildDir, x)))) return failed(std::format("{} has no target \"{}\"", file.text, x));
+            if (!outputs.contains(normal(filepath::IsAbs(x) ? x : slash(jobBuild, x)))) return failed(std::format("{} has no target \"{}\"", file.text, x));
         }
     } else {
         auto edges = cmake::ninja::Import(g, o);
@@ -5736,9 +5739,16 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     };
     const dsl::Value* srcdir = native ? field("srcdir") : nullptr;
     const dsl::Value* configured = native ? field("configured") : nullptr;
+    // Where a rule.ninja job sees its build directory (NINJA-001).
+    const std::string ninjaBuild = ninjaJob && srcdir ? ninja::JobBuildDir(*srcdir) : std::string();
     const std::string depfile = edge && field("depfile") ? field("depfile")->Plain() : std::string();
     const std::string description = edge && field("description") ? field("description")->Plain() : std::string();
-    const bool depfileEdge = !depfile.empty();
+    // A rule.ninja edge with deps = msvc, whose compiler's /showIncludes
+    // output names the headers it read (NINJA-001 rule 9), counts as a
+    // compile as one with a depfile does.
+    const bool msvcDepsEdge = ninjaJob && field("deps") && field("deps")->Plain() == "msvc";
+    const std::string msvcDepsPrefix = msvcDepsEdge && field("msvc_deps_prefix") ? field("msvc_deps_prefix")->Plain() : std::string("Note: including file:");
+    const bool depfileEdge = !depfile.empty() || msvcDepsEdge;
     // A go.build, go.test or go.list job runs the configuration's go
     // toolchain (GO-001, GO-002), and its C/C++ toolchain only with cgo.
     const bool goJob = golang::RunsGo(job.kind);
@@ -7060,14 +7070,18 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     }
     for (const auto& f : candidateFiles) mounts.insert(f);
     if (native && ninjaJob) {
-        // rule.ninja's jobs (NINJA-001): the build directory at its fixed
-        // path, writable, where the job writes its outputs and finds those
-        // of the edges it reads; its source files shown read-only at their
-        // places in it, and one outside it (../) where the build
-        // directory's relative path names it (rules 3 and 6); a workspace
-        // file the job reads also at its own path, where a command may
-        // name it (rule 6). All of them for a job with a depfile, whose
-        // candidates they are (rule 9), and for the opaque job (rule 13).
+        // rule.ninja's jobs (NINJA-001): the workspace or artifact that
+        // holds the build directory mirrored below /jolt/ninja, a path the
+        // same on every machine (rule 10), so that a ../ path from the
+        // build directory names there what it names where the build
+        // directory is (rules 3 and 6). The build directory writable, where
+        // the job writes its outputs and finds those of the edges it reads;
+        // its source files shown read-only at their places, in it and
+        // beside it; a workspace file the job reads also at its own path,
+        // where a command may name it (rule 6). All of them for a job with a
+        // depfile, whose candidates they are, with the whole workspace
+        // that holds its build directory (rule 9), and for the opaque job
+        // (rule 13).
         namespace native = cmake::native;
         if (!srcdir) {
             res.error = std::format("{}: the job has no srcdir", req.name);
@@ -7075,7 +7089,6 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         }
         const std::string build = slash(slash(stage, "out"), "build");
         os::MkdirAll(build, 0777);
-        fixed.push_back(sandbox::Mount{build, true, native::BuildDir});
         auto reserved = [&](const std::string& p) {
             for (const std::string& d : {std::string(native::SourceDir), std::string(native::BuildDir), std::string(native::DepsDir), slash(JobDir, "out"),
                                         slash(JobDir, "tmp"), slash(JobDir, "home"), slash(JobDir, "deps"), slash(JobDir, "tools")}) {
@@ -7083,8 +7096,6 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             }
             return false;
         };
-        // Where the job sees a file at rel, relative to the build directory.
-        auto shownAt = [](const std::string& rel) { return ninja::ShownAt(rel); };
         const std::string base = srcdir->text == "." ? std::string() : srcdir->text;
         const std::string hex = srcdir->producer.empty() ? std::string() : ident::Hex(req.producers.at(srcdir->producer));
         std::set<std::string> listed;  // the sources' paths, each once
@@ -7107,24 +7118,20 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                 addSource(in, true);
             }
         }
-        // A compile's headers may be anywhere a ../ path names (rule 9):
-        // for a workspace build directory, the entries of the directory
-        // that holds it, shown beside it, but Jolt's own directories there;
-        // for a generated one, every file of the artifact it is in.
-        std::set<std::string> besideShown;  // the entries shown whole beside the build directory
-        if (depfileEdge && srcdir->producer.empty() && !base.empty()) {
-            const std::string parent = parentPath(base);
-            const std::string dirOnHost = parent.empty() ? normal(root) : slash(root, parent);
-            auto [list, lerr] = os::ReadDir(dirOnHost);
+        // A compile's headers may be anywhere in the workspace a ../ path
+        // reaches (rule 9): its entries, but .jolt, shown whole, under the
+        // build directory, which hides its own entry there.
+        std::set<std::string> wholeShown;  // the workspace's entries shown whole
+        if (depfileEdge && srcdir->producer.empty()) {
+            auto [list, lerr] = os::ReadDir(normal(root));
             for (const auto& e : list) {
                 const std::string name = e->Name().str();
                 if (name == ".jolt") continue;
-                auto at = ninja::ShownAt(slash("..", name));
-                if (!at || at->starts_with(std::string(native::BuildDir) + "/")) continue;
-                fixed.push_back(sandbox::Mount{slash(dirOnHost, name), false, *at});
-                besideShown.insert(*at);
+                fixed.push_back(sandbox::Mount{slash(root, name), false, ninja::JobPath(name)});
+                wholeShown.insert(ninja::JobPath(name));
             }
         }
+        fixed.push_back(sandbox::Mount{build, true, ninjaBuild});
         if (depfileEdge && edgeCandidates) {
             for (const auto& [key, _] : edgeCandidates->files) {
                 if (srcdir->producer.empty()) addSource(dsl::Value::Path(key), false);
@@ -7166,14 +7173,14 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                     return res;
                 }
             }
-            const std::string rel = relativeTo(v.text, base.empty() ? std::string(".") : base);
-            if (rel.empty()) continue;
-            auto at = shownAt(rel);
-            if (!at) continue;
-            // Below an entry shown whole beside the build directory already.
-            if (std::any_of(besideShown.begin(), besideShown.end(), [&](const std::string& d) { return *at == d || at->starts_with(d + "/"); })) continue;
-            fixed.push_back(sandbox::Mount{host, false, *at});
-            if (at->starts_with(std::string(native::BuildDir) + "/")) ninjaShown.push_back(at->substr(std::strlen(native::BuildDir) + 1));
+            const std::string at = ninja::JobPath(v.text);
+            const bool inBuild = at.starts_with(ninjaBuild + "/");
+            // Outside the build directory, below an entry shown whole already.
+            if (!inBuild && std::any_of(wholeShown.begin(), wholeShown.end(), [&](const std::string& d) { return at == d || at.starts_with(d + "/"); })) {
+                continue;
+            }
+            fixed.push_back(sandbox::Mount{host, false, at});
+            if (inBuild) ninjaShown.push_back(at.substr(ninjaBuild.size() + 1));
         }
         // The outputs of the edges it reads, in the build directory.
         for (const auto& in : job.inputs) {
@@ -8536,7 +8543,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     }
     // The directory of the recipe that defines its task (CXX-001); the build
     // directory for the jobs of rule.cmake's native mode (CMAKE-002).
-    spec.cwd = native ? std::string(cmake::native::BuildDir) : normal(slash(root, req.task_dir));
+    spec.cwd = ninjaJob && !ninjaBuild.empty() ? ninjaBuild : native ? std::string(cmake::native::BuildDir) : normal(slash(root, req.task_dir));
     spec.tmp = slash(stage, "tmp");
     spec.home = slash(stage, "home");
     spec.scratch = slash(stage, "scratch");
@@ -8725,11 +8732,11 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // A cxx.tidy job's clang-tidy summary lines, not shown, logged or
     // stored either (CXX-010 rule 6).
     OutputFilter filter(
-        secretValues, msvcCompile,
+        secretValues, msvcCompile || msvcDepsEdge,
         [&](std::string_view text, bool to_stderr) {
             if (req.output) req.output(text, to_stderr);
         },
-        job.kind == "cxx.tidy");
+        job.kind == "cxx.tidy", msvcDepsPrefix);
     spec.on_output = [&](std::string_view data, bool to_stderr) { filter.Write(data, to_stderr); };
     std::string failedStep;
     const auto limit = spec.timeout;
@@ -9212,9 +9219,10 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         // new include record (CMAKE-002, IDENT-002): files of the source
         // directory and of the configure job's artifact, by their keys.
         namespace native = cmake::native;
-        const std::string src = native::SourceDir, bld = native::BuildDir;
+        const std::string src = native::SourceDir, bld = ninjaJob ? ninjaBuild : std::string(native::BuildDir);
         cache::LocalCache::IncludeRecord record;
-        for (const auto& dep : DependencyFile(slash(slash(out, "build"), depfile))) {
+        // Its depfile's, or with deps = msvc, its output's (NINJA-001 rule 9).
+        for (const auto& dep : msvcDepsEdge ? shownIncludes : DependencyFile(slash(slash(out, "build"), depfile))) {
             std::string p = normal(dep.starts_with("/") ? dep : slash(bld, dep));
             std::string key;
             if (ninjaJob) {
@@ -9225,12 +9233,13 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                     key = sourceKey(*srcdir, p.substr(bld.size() + 1));
                 } else if (auto v = stagedValue(req, p)) {
                     key = v->producer.empty() ? v->text : v->producer + ":" + v->text;
+                } else if (p.starts_with(std::string(ninja::JobRoot) + "/")) {
+                    // Where the workspace or artifact that holds the build
+                    // directory is mirrored.
+                    const std::string text = p.substr(std::strlen(ninja::JobRoot) + 1);
+                    key = srcdir->producer.empty() ? text : srcdir->producer + ":" + text;
                 } else {
-                    const std::string rel = relativeTo(p, bld);
-                    if (rel.empty() || ninja::ShownAt(rel) != std::optional(p)) continue;
-                    auto at = ninja::SourceAt(*srcdir, rel);
-                    if (!at) continue;
-                    key = at->producer.empty() ? at->text : at->producer + ":" + at->text;
+                    continue;
                 }
             } else if (p.starts_with(src + "/")) {
                 key = sourceKey(*srcdir, p.substr(src.size() + 1));

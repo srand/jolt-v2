@@ -97,7 +97,7 @@ struct Reader {
     }
 };
 
-const char* header = "jolt ninja.edges 1";
+const char* header = "jolt ninja.edges 2";
 
 std::string parentOf(const std::string& p) {
     auto slash = p.rfind('/');
@@ -120,7 +120,8 @@ std::optional<std::string> checkTargets(const Value& file, const std::vector<Val
     });
     if (auto* e = std::get_if<std::string>(&g)) return std::format("{}: {}", dir.empty() ? std::string(".") : dir, *e);
     const auto& graph = std::get<cmake::ninja::Graph>(g);
-    auto clean = [&](const std::string& p) { return filepath::Clean(p.starts_with("/") ? p : std::string(cmake::native::BuildDir) + "/" + p).str(); };
+    const std::string build = JobPath(dir);
+    auto clean = [&](const std::string& p) { return filepath::Clean(p.starts_with("/") ? p : build + "/" + p).str(); };
     std::set<std::string> outputs;
     for (const auto& e : graph.edges) {
         for (const auto& o : e.outputs) outputs.insert(clean(o));
@@ -185,6 +186,8 @@ std::string Encode(const Result& r) {
         put(o, e.label);
         put(o, e.description);
         put(o, e.depfile);
+        put(o, e.msvc_deps ? "msvc" : "");
+        put(o, e.msvc_deps_prefix);
         put(o, std::to_string(e.outputs.size()));
         for (const auto& p : e.outputs) put(o, p);
         put(o, std::to_string(e.inputs.size()));
@@ -215,6 +218,8 @@ std::variant<Result, std::string> Decode(const std::string& text) {
         e.label = r.get();
         e.description = r.get();
         e.depfile = r.get();
+        e.msvc_deps = r.get() == "msvc";
+        e.msvc_deps_prefix = r.get();
         for (std::size_t m = r.count(); m > 0 && !r.bad; --m) e.outputs.push_back(r.get());
         for (std::size_t m = r.count(); m > 0 && !r.bad; --m) {
             using K = cmake::ninja::FileRef::Kind;
@@ -266,19 +271,12 @@ std::optional<Value> SourceAt(const Value& build_dir, const std::string& rel) {
     return Value::Generated(build_dir.producer, p);
 }
 
-std::optional<std::string> ShownAt(const std::string& rel) {
-    const std::string build = cmake::native::BuildDir;
-    const std::string p = filepath::Clean(build + "/" + rel).str();
-    if (p.starts_with(build + "/")) return p;
-    const std::string jobDir = parentOf(build);  // /jolt
-    if (!p.starts_with(jobDir + "/")) return std::nullopt;
-    const std::string rest = p.substr(jobDir.size() + 1);
-    const std::string first = rest.substr(0, rest.find('/'));
-    for (const char* own : {"src", "build", "out", "tmp", "home", "deps", "tools"}) {
-        if (first == own) return std::nullopt;
-    }
-    return p;
+std::string JobPath(const std::string& text) {
+    const std::string t = filepath::Clean(text.empty() ? std::string(".") : text).str();
+    return t == "." ? std::string(JobRoot) : std::string(JobRoot) + "/" + t;
 }
+
+std::string JobBuildDir(const Value& build_dir) { return JobPath(build_dir.text); }
 
 std::variant<std::vector<cmake::native::CreatedJob>, std::string> CreatedJobs(const dsl::DeclaredJob& import, const std::string& encoded, bool windows,
                                                                               const Dependency& dependency) {
@@ -324,7 +322,7 @@ std::variant<std::vector<cmake::native::CreatedJob>, std::string> CreatedJobs(co
             j.outputs.push_back(std::string(OutDir) + f);
             cj.files.emplace_back(place.at(std::string(OutDir) + f), std::string(OutDir) + f);
         }
-        j.run = {placeholder("host.ninja"), Value::String("-C"), Value::String(cmake::native::BuildDir), Value::String("-f"),
+        j.run = {placeholder("host.ninja"), Value::String("-C"), Value::String(JobBuildDir(dir)), Value::String("-f"),
                  Value::String(nameOf(file.text)), Value::String("-j"), placeholder("cpus")};
         if (auto t = import.fields.find("targets"); t != import.fields.end()) {
             for (const auto& v : t->second.items) j.run.push_back(Value::String(v.Plain()));
@@ -369,6 +367,11 @@ std::variant<std::vector<cmake::native::CreatedJob>, std::string> CreatedJobs(co
         if (!deps.empty()) j.fields["dependencies"] = Value::List(std::move(deps));
         j.fields["description"] = Value::String(e.description);
         j.fields["depfile"] = Value::String(e.depfile);
+        // deps = msvc: the headers its output names count (rule 9).
+        if (e.msvc_deps) {
+            j.fields["deps"] = Value::String("msvc");
+            if (!e.msvc_deps_prefix.empty()) j.fields["msvc_deps_prefix"] = Value::String(e.msvc_deps_prefix);
+        }
         out.push_back(std::move(cj));
     }
     return out;

@@ -33,7 +33,10 @@ public:
     // /showIncludes lines and keep their headers.
     // tidy_job: drop clang-tidy's summary lines, and emit everything as
     // stderr (CXX-010 rule 6).
-    OutputFilter(std::vector<std::string> secrets, bool msvc_compile, Emit emit, bool tidy_job = false);
+    // include_note: the prefix of those lines, as Ninja's msvc_deps_prefix
+    // sets it (NINJA-001 rule 9).
+    OutputFilter(std::vector<std::string> secrets, bool msvc_compile, Emit emit, bool tidy_job = false,
+                 std::string include_note = "Note: including file:");
 
     // Thread-safe.
     void Write(std::string_view data, bool to_stderr);
@@ -50,6 +53,7 @@ private:
     std::vector<std::string> secrets_;
     bool msvc_;
     bool tidy_ = false;
+    std::string note_;
     Emit emit_;
     mutable gopp::sync::Mutex mu_;
     std::string pending_;  // written, not yet emitted

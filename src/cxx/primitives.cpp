@@ -1059,8 +1059,7 @@ std::optional<std::string> MsvcOption(const std::string& placeholder, const Msvc
     return std::nullopt;
 }
 
-std::vector<std::string> TakeShowIncludes(std::string& output) {
-    static constexpr std::string_view note = "Note: including file:";
+std::vector<std::string> TakeShowIncludes(std::string& output, std::string_view note) {
     std::vector<std::string> files;
     std::string kept;
     kept.reserve(output.size());

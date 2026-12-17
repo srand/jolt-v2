@@ -7,12 +7,8 @@
 
 namespace jolt::engine {
 
-namespace {
-constexpr std::string_view showIncludesNote = "Note: including file:";
-}  // namespace
-
-OutputFilter::OutputFilter(std::vector<std::string> secrets, bool msvc_compile, Emit emit, bool tidy_job)
-    : msvc_(msvc_compile), tidy_(tidy_job), emit_(std::move(emit)) {
+OutputFilter::OutputFilter(std::vector<std::string> secrets, bool msvc_compile, Emit emit, bool tidy_job, std::string include_note)
+    : msvc_(msvc_compile), tidy_(tidy_job), note_(std::move(include_note)), emit_(std::move(emit)) {
     for (auto& s : secrets) {
         if (!s.empty()) secrets_.push_back(std::move(s));
     }
@@ -50,7 +46,8 @@ void OutputFilter::drain(bool final) {
                 start = start == std::string_view::npos ? 0 : start + 1;
                 std::size_t nl = all.find('\n', start);
                 std::string_view line = all.substr(start, nl == std::string_view::npos ? std::string_view::npos : nl - start);
-                if (line.starts_with(showIncludesNote) || (nl == std::string_view::npos && showIncludesNote.starts_with(line))) {
+                const std::string_view note = note_;
+                if (line.starts_with(note) || (nl == std::string_view::npos && note.starts_with(line))) {
                     cut = start;
                     moved = true;
                 }
@@ -93,7 +90,7 @@ void OutputFilter::drain(bool final) {
                 at = end;
                 continue;
             }
-            auto taken = cxx::TakeShowIncludes(line);
+            auto taken = cxx::TakeShowIncludes(line, note_);
             if (taken.empty() && !line.empty()) {
                 kept += line;
                 kept_tags.append(tags, at, end - at);

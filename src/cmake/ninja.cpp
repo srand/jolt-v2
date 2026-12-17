@@ -183,6 +183,7 @@ public:
                 e.description = var("description");
                 e.depfile = var("depfile");
                 e.deps = var("deps");
+                e.msvc_deps_prefix = var("msvc_deps_prefix");
                 e.dyndep = var("dyndep");
                 e.generator = !var("generator").empty();
             }
@@ -689,6 +690,12 @@ std::variant<std::vector<Imported>, std::string> Import(const Graph& graph, cons
             if (std::find(im.outputs.begin(), im.outputs.end(), rel) == im.outputs.end()) im.outputs.push_back(rel);
         }
         if (e.deps == "gcc" && !e.depfile.empty()) im.depfile = inBuild(absolute(e.depfile));
+        // deps = msvc: the headers its /showIncludes output names
+        // (NINJA-001 rule 9).
+        if (e.deps == "msvc") {
+            im.msvc_deps = true;
+            im.msvc_deps_prefix = e.msvc_deps_prefix;
+        }
         if (auto it = linksOf.find(k); it != linksOf.end()) {
             for (const auto& [path, target] : it->second) im.links.emplace_back(inBuild(absolute(path)), target);
         }
