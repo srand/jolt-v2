@@ -471,7 +471,7 @@ public:
         req.task = "live";
         req.task_dir = "live";
         req.output = std::move(output);
-        exec.SetJobLines([&](const std::string&, const std::string&, const std::vector<jolt::sandbox::OutputPart>& parts) {
+        exec.SetJobLines([&](const std::string&, const std::string&, const std::vector<jolt::sandbox::OutputPart>& parts, bool) {
             stored = jolt::sandbox::JoinOutput(parts);
         });
         auto r = exec.Run(req);

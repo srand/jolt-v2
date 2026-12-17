@@ -406,6 +406,10 @@ protected:
     bool captureJobs = false;
     std::vector<std::pair<std::string, std::vector<jolt::sandbox::OutputPart>>> jobsPrinted;
     gopp::sync::Mutex printedMu;
+    // The output window and --mute (ENGINE-006 rules 29 and 31), and the
+    // build's status, if set.
+    bool window = false, mute = false;
+    std::function<void(const BuildStatus&)> onStatus;
     // What the build printed so far, while it runs.
     std::string printedNow() {
         std::lock_guard g(printedMu);
@@ -514,6 +518,9 @@ protected:
                 jobsPrinted.emplace_back(line, output);
             };
         }
+        o.window = window;
+        o.mute = mute;
+        o.status = onStatus;
         o.before_parse = std::move(beforeParse);
         o.token = SessionOptions::TokenSource{token.empty() ? std::nullopt : std::optional<std::string>(token), Join(base, "no-token-file")};
         o.shared_timeout = 2000ms;
@@ -825,6 +832,65 @@ TEST_F(RemoteTest, ENGINE006_S37_AJobThatRanOnAWorkerHasItsStdoutAndStderrApart)
     ASSERT_EQ(jobsPrinted.size(), 1u) << printed;
     EXPECT_EQ(jobsPrinted[0].first, "succeeded pair@linux-amd64-gcc job pair.txt (1.2 s)\n");
     EXPECT_EQ(jobsPrinted[0].second, (std::vector<jolt::sandbox::OutputPart>{{"done\n", false}, {"warning: deprecated\n", true}}));
+}
+
+TEST_F(RemoteTest, ENGINE006_S42_AWorkersJobIsInTheWindowWhileItRuns) {
+    startScheduler();
+    workspace();
+    auto& w = worker({.id = "w1"});
+    w.output.clear();
+    // On stderr, with a path of the fixed workspace path (ENGINE-006 rule
+    // 17), and then the job holds until the window showed it.
+    w.err_output = "/jolt/ws/two/a.txt: step 1 of 3\n";
+    w.Hold("pair");
+    window = true;
+    const std::string expected = "pair@linux-amd64-gcc job pair.txt: " + ws + "/two/a.txt: step 1 of 3";
+    gopp::sync::Mutex mu;
+    bool seen = false;
+    const auto started = std::chrono::steady_clock::now();
+    onStatus = [&](const BuildStatus& s) {
+        std::lock_guard g(mu);
+        if (!s.window.empty() && s.window.back() == expected && !contains(printedNow(), "succeeded pair@")) seen = true;
+        if (seen || std::chrono::steady_clock::now() - started > 20s) w.Release();
+    };
+    auto r = build({"pair"}, ciToken);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    std::lock_guard g(mu);
+    EXPECT_TRUE(seen) << printed;
+}
+
+TEST_F(RemoteTest, ENGINE006_S48_MuteHidesASucceededRemoteJobsOutput) {
+    startScheduler();
+    workspace();
+    auto& w = worker({.id = "w1"});
+    w.output = "step 1 of 3\n";
+    mute = true;
+    window = true;  // --mute shows no window, whatever the terminal
+    gopp::sync::Mutex mu;
+    std::vector<std::vector<std::string>> windows;
+    onStatus = [&](const BuildStatus& s) {
+        std::lock_guard g(mu);
+        windows.push_back(s.window);
+    };
+    captureJobs = true;
+    auto r = build({"pair"}, ciToken);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    ASSERT_EQ(jobsPrinted.size(), 1u) << printed;
+    EXPECT_TRUE(jobsPrinted[0].first.starts_with("succeeded pair@linux-amd64-gcc job pair.txt (")) << jobsPrinted[0].first;
+    EXPECT_TRUE(jobsPrinted[0].second.empty());
+    {
+        std::lock_guard g(mu);
+        for (const auto& win : windows) EXPECT_TRUE(win.empty()) << win.front();
+    }
+    // Without print_job, the line alone.
+    captureJobs = false;
+    jobsPrinted.clear();
+    w.output = "step 2 of 3\n";
+    write(Join(ws, "two/a.txt"), "changed\n");
+    auto again = build({"pair"}, ciToken);
+    ASSERT_EQ(again.exit_code, 0) << errors(again) << printed;
+    EXPECT_TRUE(contains(printed, "succeeded pair@linux-amd64-gcc job pair.txt (")) << printed;
+    EXPECT_FALSE(contains(printed, "step 2 of 3")) << printed;
 }
 
 TEST_F(RemoteTest, DIST001_S12_AnArtifactOnlyInTheLocalCacheIsBuiltAgainOnTheCluster) {

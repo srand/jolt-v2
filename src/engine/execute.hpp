@@ -385,10 +385,12 @@ public:
     // Where the line of a job that executed commands goes, as it reads at
     // the default level and at the verbose level, which adds its staging
     // time (ENGINE-006), each with its newline, and then its output, each
-    // part on the stream its command wrote it to (rules 7 and 28); to
+    // part on the stream its command wrote it to (rules 7 and 28), and
+    // whether it succeeded, whose output --mute leaves out (rule 31); to
     // print, at the default level, the line and the output after it, if
     // unset.
-    using JobLines = std::function<void(const std::string& line, const std::string& verbose, const std::vector<sandbox::OutputPart>& output)>;
+    using JobLines =
+        std::function<void(const std::string& line, const std::string& verbose, const std::vector<sandbox::OutputPart>& output, bool succeeded)>;
     void SetJobLines(JobLines lines) { job_lines_ = std::move(lines); }
     // Where the downloads of http, git, go.modules and rust.crates jobs and
     // the blobs of oci.pull and oci.push jobs report their progress, for

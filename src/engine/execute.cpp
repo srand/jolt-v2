@@ -3892,7 +3892,7 @@ RunResult Executor::runOciRun(const RunRequest& req, const std::string& root) {
         const std::string took = seconds(std::chrono::steady_clock::now() - start);
         if (!job_lines_) return print_(report(state, req.name, took, sandbox::JoinOutput(output)));
         const std::string line = report(state, req.name, took, "");
-        job_lines_(line, line, output);
+        job_lines_(line, line, output, std::string_view(state) == "succeeded");
     };
     auto failed = [&](const std::string& why, const std::vector<sandbox::OutputPart>& output = {}) {
         res.error = std::format("{}: {}", req.name, why);
@@ -6921,7 +6921,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // r.output is parts, joined.
     auto jobLine = [&](const char* state, const std::string& output) {
         if (!job_lines_) return print_(report(state, req.name, took, output));
-        job_lines_(report(state, req.name, took, ""), report(state, req.name, std::format("{}, staged in {}", took, seconds(stagedFor)), ""), parts);
+        job_lines_(report(state, req.name, took, ""), report(state, req.name, std::format("{}, staged in {}", took, seconds(stagedFor)), ""), parts,
+                   std::string_view(state) == "succeeded");
     };
     // A cmake.edge job's errors also name its edge's description (CMAKE-002).
     const std::string who = description.empty() ? req.name : req.name + ": " + description;

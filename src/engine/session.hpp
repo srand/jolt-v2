@@ -38,6 +38,10 @@ struct BuildStatus {
     // started, for the transfer lines (ENGINE-006 rule 26): none when the
     // build is --remote.
     std::vector<TransferStatus> transfers;
+    // The output window (ENGINE-006 rule 29): the most recent lines the
+    // running jobs wrote, at most 10, each "<job>: <text>", not cut to a
+    // width; none unless SessionOptions::window, or with --mute.
+    std::vector<std::string> window;
 };
 
 // The status line's text, cut to width columns.
@@ -76,6 +80,13 @@ struct SessionOptions {
     // terminal's status line and transfer lines (ENGINE-006); one call at a
     // time; not called if empty.
     std::function<void(const BuildStatus&)> status;
+    // Whether the status has the output window's lines (ENGINE-006 rule
+    // 29): jolt build sets it when stdout is a terminal.
+    bool window = false;
+    // jolt build -m, --mute (ENGINE-006 rule 31): no output window, and a
+    // succeeded job's line is printed without its output; jolt.log, the
+    // job log files and the stored output are as without it.
+    bool mute = false;
     // How long staging a job takes before its stage line is printed at the
     // default level (ENGINE-006 rule 23): 1 s if unset; tests change it.
     std::optional<std::chrono::milliseconds> stage_after;

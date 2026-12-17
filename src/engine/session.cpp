@@ -572,9 +572,10 @@ public:
         executor_->SetGit(opts_.git);                     // DOWNLOAD-002
         executor_->SetMachine(machine_);                  // SANDBOX-005, SANDBOX-006, SANDBOX-007
         executor_->SetWork(work_->Starter());  // ENGINE-006
-        executor_->SetJobLines([this](const std::string& line, const std::string& verbose, const std::vector<sandbox::OutputPart>& output) {
-            emitJobLine(line, verbose, output);
-        });
+        executor_->SetJobLines(
+            [this](const std::string& line, const std::string& verbose, const std::vector<sandbox::OutputPart>& output, bool succeeded) {
+                emitJobLine(line, verbose, output, succeeded);
+            });
         // Transfer lines on a terminal; none for --remote, whose jobs'
         // transfers happen on workers (ENGINE-006 rule 26).
         if (opts_.status && !remoteMode()) executor_->SetTransfers(&transfers_);
@@ -1096,6 +1097,9 @@ private:
     // transfer lines; a line that goes is removed at once, before its job's
     // line is printed (ENGINE-006 rule 26).
     Transfers transfers_{[this] { refreshStatus(); }};
+    // The lines running jobs wrote, for the status's output window
+    // (ENGINE-006 rule 29).
+    OutputWindow window_;
     gopp::ptr<os::File> log_;                   // .jolt/log/<id>/jolt.log
     std::vector<std::string> preLog_;           // nix.prepare's line, before log_ opened (ENGINE-006)
     std::string logDir_;
@@ -1177,8 +1181,11 @@ private:
     // The line of a job that executed commands: with its staging time at
     // the verbose level and in jolt.log (ENGINE-006); then its output, each
     // part on its stream (rules 7, 8 and 28), in jolt.log as it was
-    // written, one part after the other.
-    void emitJobLine(const std::string& line, const std::string& verbose, const std::vector<sandbox::OutputPart>& output = {}) {
+    // written, one part after the other. With --mute, a succeeded job's
+    // line is printed without its output, which jolt.log still has (rule
+    // 31).
+    void emitJobLine(const std::string& line, const std::string& verbose, const std::vector<sandbox::OutputPart>& output = {},
+                     bool succeeded = false) {
         std::string text = sandbox::JoinOutput(output);
         if (!text.empty() && !text.ends_with('\n')) text += '\n';
         {
@@ -1186,9 +1193,30 @@ private:
             if (log_) log_->Write(gopp::as_bytes(verbose + text));
         }
         const std::string& shown = opts_.verbosity >= 1 ? verbose : line;
-        if (!opts_.print_job) return print(shown + text);
+        const bool muted = opts_.mute && succeeded;
+        if (!opts_.print_job) return print(muted ? shown : shown + text);
         std::lock_guard lock(printMu_);
-        opts_.print_job(shown, output);
+        opts_.print_job(shown, muted ? std::vector<sandbox::OutputPart>{} : output);
+    }
+    // What a running job wrote, on the client's machine or on a worker
+    // whose workspace directory is workspaceDir: in the output window,
+    // with that directory and the fixed workspace path replaced by the
+    // workspace root (ENGINE-006 rules 17 and 29). Kept only when the
+    // status shows the window. Quick: the executor calls it while its
+    // command runs.
+    void jobWrote(const std::string& name, std::string_view data, const std::string& workspaceDir = {}) {
+        if (!opts_.window || opts_.mute) return;
+        window_.Write(name, inWorkspaceRoot(std::string(data), workspaceDir));
+    }
+    // data with the workspace directory of the machine that ran a job and
+    // the fixed workspace path replaced by the workspace root (ENGINE-006
+    // rule 17).
+    std::string inWorkspaceRoot(std::string data, const std::string& workspaceDir) const {
+        for (const std::string& from : {workspaceDir, std::string("/jolt/ws")}) {
+            if (from.empty()) continue;
+            for (std::size_t at = 0; (at = data.find(from, at)) != std::string::npos; at += root_.size()) data.replace(at, from.size(), root_);
+        }
+        return data;
     }
     void print(const std::string& text) {
         if (!opts_.print) return;
@@ -1246,6 +1274,7 @@ private:
             }
         }
         s.transfers = transfers_.Snapshot(now);
+        if (opts_.window && !opts_.mute) s.window = window_.Lines();  // ENGINE-006 rules 29 and 31
         // The client's own work, as jobs (ENGINE-006 rule 24): nix.prepare,
         // index, toolchain.discover and image.unpack count; any of it is
         // named when it has been running longest.
@@ -2494,7 +2523,12 @@ private:
         // build stops (StopBuild, ENGINE-003 rules 10 and 14); before, the
         // stop cancelled it.
         if (!ctx.Commit()) return std::nullopt;
-        std::uint64_t job_id = remote_->Submit(wire, false, req.started, clientOnly);
+        // What it writes on its worker, in the output window as it arrives
+        // (ENGINE-006 rules 16 and 29).
+        std::uint64_t job_id = remote_->Submit(wire, false, req.started, clientOnly,
+                                               [this, name = req.name](std::string_view data, bool, const std::string& workspaceDir) {
+                                                   jobWrote(name, data, workspaceDir);
+                                               });
         // Its inputs, pushed while the scheduler already knows it (DIST-001).
         dist::RemoteStore store(*shared_->client(), shared_->Build());
         dist::PushResult pushed = dist::Push({&mt}, store);
@@ -2514,14 +2548,11 @@ private:
         }
         // Each part on its stream (ENGINE-006 rules 7, 16 and 28).
         std::vector<sandbox::OutputPart> parts = res.output;
-        const std::string ws = root_;
-        for (auto& p : parts) {
-            for (const std::string& from : {res.workspace_dir, std::string("/jolt/ws")}) {
-                if (from.empty()) continue;
-                for (std::size_t at = 0; (at = p.data.find(from, at)) != std::string::npos; at += ws.size()) p.data.replace(at, from.size(), ws);
-            }
-        }
+        for (auto& p : parts) p.data = inWorkspaceRoot(std::move(p.data), res.workspace_dir);
         const std::string output = sandbox::JoinOutput(parts);
+        // What it writes from now on isn't in the window (ENGINE-006 rule
+        // 29): its line comes.
+        window_.End(req.name);
         if (res.state == dist::pb::JobState::CANCELLED) {
             // One that became running, cancelled by a second interrupt,
             // says so, as a job on this machine does (ENGINE-003, ENGINE-006
@@ -2550,7 +2581,7 @@ private:
             // worker (ENGINE-006).
             std::string verbose =
                 std::format("{} {} ({}, staged in {})\n", state, req.name, took, secondsText(static_cast<double>(res.staging_ms) / 1000));
-            emitJobLine(text, verbose, parts);
+            emitJobLine(text, verbose, parts, std::string_view(state) == "succeeded");
         };
         if (res.state != dist::pb::JobState::SUCCEEDED) {
             if (!output.empty() || res.run_ms) line("failed");
@@ -5309,6 +5340,9 @@ private:
                     std::lock_guard lock(logMu_);
                     started_[name] = std::chrono::steady_clock::now();
                 };
+                // What its command writes, in the output window while it
+                // runs (ENGINE-006 rule 29).
+                req.output = [this, name = req.name](std::string_view data, bool) { jobWrote(name, data); };
                 // Once its command starts, or the work Jolt performs itself
                 // for it, it may finish when the build stops; until then
                 // the stop cancels it at once (ENGINE-003 rule 14).
@@ -5336,6 +5370,9 @@ private:
                 req.started = commit(cancel);
                 jctx.OnStop([cancel] { cancel->Stop(); });
                 RunResult r = executor_->Run(req);
+                // Its command has ended, and its line was printed, if any
+                // (ENGINE-006 rule 29).
+                window_.End(req.name);
                 cancellableDone(cancel);
                 if (r.cancelled || (r.error && cancel->Stopped())) {
                     jctx.Cancel();

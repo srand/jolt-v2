@@ -1082,7 +1082,7 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
             std::lock_guard g(printMu);
             sandbox::AppendOutput(printed, line, false);
         });
-    exec.SetJobLines([&](const std::string& line, const std::string&, const std::vector<sandbox::OutputPart>& output) {
+    exec.SetJobLines([&](const std::string& line, const std::string&, const std::vector<sandbox::OutputPart>& output, bool) {
         std::lock_guard g(printMu);
         sandbox::AppendOutput(printed, line, false);
         for (const auto& p : output) sandbox::AppendOutput(printed, p.data, p.to_stderr);
