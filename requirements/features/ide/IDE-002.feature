@@ -71,7 +71,7 @@ Feature: Write a compilation database of the requested tasks and their dependenc
     Then the entry for "app/main.cpp" starts with the driver below "/home/dev/ws/.jolt/compdb/sdk/poky_sdk/toolchain/"
     And it has "--target=aarch64-poky-linux" and "-nostdlibinc" right after the driver
     And each of its -isystem arguments names an existing directory below "/home/dev/ws/.jolt/compdb/sdk/poky_sdk/toolchain/"
-    And no driver of "poky_sdk" ran on the client to write the database
+    And the only run of a driver of "poky_sdk" to write the database was in a sandboxed job
 
   @IDE-002-S09
   Scenario: Paths inside a configuration's image are placed under its root
