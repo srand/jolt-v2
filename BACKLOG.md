@@ -28,3 +28,25 @@ nix-shell: 0.49 s.
 - **Split src/engine/session.cpp.** It takes 31 s to compile at -O2, 81%
   of it in optimization and code generation of one large translation
   unit. Several smaller files would compile in parallel.
+
+## From the 2026-12-10 TODO walk-through
+
+- **Containers as services during a job.** For example a Selenium server
+  for a test run: start an image in its own sandbox sharing the job's
+  private network namespace, wait until ready, stop it with the job.
+  Parked by the user.
+- **rule.kbuild.** Linux kernels and out-of-tree modules. A dry-run import
+  of Kbuild's make graph isn't reliable (recursive makes run under -n,
+  generated config decides the objects, multi-pass vmlinux link); phase
+  jobs (config+prepare, vmlinux, modules) are the likely design. Parked by
+  the user.
+- **jolt inspect marks final presets** as a value's origin and in a
+  preset's uses (ENGINE-009, inspect.schema.json).
+- **Link groups for cgo and Rust `cc = true` links** (GO-001, RUST-001),
+  as cxx.link has on every gcc/clang link but macOS (CXX-004 rule 14).
+  Also check clang targeting the MSVC ABI on Windows, whose link.exe or
+  lld-link may not accept -Wl,--start-group.
+- **Zig:** modules shared across tasks (--dep, -M); a cached job per
+  toolchain and target that builds compiler_rt and libc once.
+- **Python:** a `${toolchain.python}` placeholder for other rules'
+  commands; a depfile of the modules each pytest file imports.
