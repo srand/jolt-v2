@@ -22,7 +22,7 @@ rule tree {
   export tree {
     dir: path = outputs("tree/")[0]
   }
-  provides dir = outputs("tree/")[0]
+  provide dir = outputs("tree/")[0]
 }
 
 # dir is the directory to pack: a workspace directory, a directory of a
@@ -45,5 +45,5 @@ rule archive {
   }
   # The archive, for a later use line of the task, as a.file of
   # a = use rule.archive, or else archive.file (FILES-002 rule 6).
-  provides file = outputs("")[0]
+  provide file = outputs("")[0]
 }

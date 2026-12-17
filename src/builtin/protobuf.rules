@@ -65,9 +65,9 @@ rule protobuf.cxx {
     files: list<path>    = protos
     incpaths: list<path> = import_paths
   }
-  provides sources += outputs(".pb.cc")
-  provides headers += outputs(".pb.h")
-  provides incpaths += outputs("cpp/")
+  provide sources += outputs(".pb.cc")
+  provide headers += outputs(".pb.h")
+  provide incpaths += outputs("cpp/")
 }
 
 # Go: <name>.pb.go for each of protos, and with grpc = true
@@ -109,7 +109,7 @@ rule protobuf.go {
     files: list<path>    = protos
     incpaths: list<path> = import_paths
   }
-  provides sources += outputs(".go")
+  provide sources += outputs(".go")
 }
 
 # Rust: a file per protobuf package, named by prost after the package
@@ -143,5 +143,5 @@ rule protobuf.rust {
     files: list<path>    = protos
     incpaths: list<path> = import_paths
   }
-  provides dir = outputs("rust/")[0]
+  provide dir = outputs("rust/")[0]
 }

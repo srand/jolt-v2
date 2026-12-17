@@ -31,6 +31,44 @@ with 0.
 
 Example: `examples/requests` in the Jolt repository shows each part of a request, and `jolt inspect`.
 
+Jolt prints a task instance in the same form, with only the parameters
+bound to a value other than the default the task declares, so that it can
+be pasted back as a request: `lib:debug=true@linux-amd64-gcc`, and
+`lib@linux-amd64-gcc` when every parameter of `lib` has its default. A
+value that holds `,`, `:`, `@`, a space or a quote is printed quoted, as
+`lib:tag='a:b'@linux-amd64-gcc`.
+
+### Changing a parameter's default: -d
+
+`jolt build`, `jolt inspect` and `jolt clean` take `-d` (`--default`)
+`<task>:<param>=<value>[,<param>=<value>...]`, any number of times. It
+changes the default of the task's parameter for the whole command: every
+instance of the task, in every configuration, whose request or requires
+entry doesn't bind the parameter gets the value, as if the task declared it
+as its default, and a parameter without a default no longer has to be
+bound. A binding in a request or a requires entry always wins over `-d`.
+
+```sh
+jolt build -d lib:debug=true app test   # every lib that app and test reach, unless it binds debug
+jolt build -d "lib:pattern='A*:B*'" lib  # quoted as in a request
+```
+
+An instance whose parameter gets its value from `-d` is the same task
+instance, with the same fingerprints, as one whose request binds the value:
+`jolt build -d lib:debug=true lib` hits what `jolt build lib:debug=true`
+stored. The value isn't the parameter's default where Jolt leaves out
+parameters at their default, so it shows in printed task instances and in
+`.jolt/out`. `jolt inspect` shows the value as coming from the option; with
+`--json` the parameter has the origin
+`{"kind": "option", "name": "-d lib:debug=true", "others": false}`.
+
+`-d` is checked once every recipe has been parsed, before any task instance
+is instantiated. A task that doesn't exist, a parameter the task doesn't
+declare, a value of the wrong type or outside the allowed values, or the
+same parameter given two different values, is an error naming the option,
+with exit code `2`; so is an argument with `@<config>` or `:<output>`, or
+without a parameter. `jolt list` doesn't take `-d`.
+
 ## jolt build
 
 ```text
@@ -48,6 +86,7 @@ given, and what they require.
 | `--probe-toolchains` | Discover every toolchain the build uses again, by running its drivers, rather than use what the local cache keeps of an earlier discovery, and keep the new result. Jolt discovers a toolchain again by itself when its drivers, the `as`, `ld` and `ar` they run, the directories it searched for those, or the environment variables the drivers read (PATH included) change; this option is for a change those don't show. It also evaluates the Nix shell `jolt.workspace` names again with `nix-instantiate`, which on Linux Jolt otherwise skips while nothing the evaluation read has changed (see [Building in a Nix shell](../remote-builds.md#building-in-a-nix-shell)). It doesn't change any fingerprint. |
 | `-j <n>`, `--jobs <n>` | Use at most `n` CPUs for this build's jobs that run commands on this machine, counted as for the machine's CPU limit: a job takes its `cpus`. A job that declares more than `n` gets `n`, and `${cpus}` gives `n`. The machine's CPU limit, shared by every build and worker on it, still applies. Without `-j`, only the CPU limit applies. `n` is at least `1`; `0`, a negative number or a non-number is an error (exit code `2`). With `--remote`, jobs sent to the cluster don't count. Hashing files for the [workspace index](../caching.md#the-workspace-index) counts too, one CPU per hashing thread, but never waits: it always hashes on at least one thread. `-j` doesn't change any fingerprint. `-j` overrides a jobserver: with it, neither `--jobserver` nor `MAKEFLAGS`'s jobserver is used or passed into jobs. |
 | `--jobserver <path>` | Take job slots from an external jobserver, as GNU make and ninja do: `<path>` is a FIFO, or a character device that behaves like one (such as `/dev/steve`), holding one byte per free slot. Jolt has one implicit slot of its own, which one running job uses; every other job that runs a command takes one slot per CPU it needs (its `cpus`) and gives them back when it ends. A job that can't get all its slots runs once no other job of the build runs, on those it holds, and `${cpus}` gives their number. The machine's CPU limit still applies. Jobs get `MAKEFLAGS=--jobserver-auth=fifo:<path>` and can read and write `<path>`, so `make` inside them takes slots from the same pool; neither changes a fingerprint. Without `--jobserver`, Jolt uses the jobserver of `MAKEFLAGS`'s `--jobserver-auth=fifo:<path>`, so a build started by `make` shares its slots; the older `--jobserver-auth=<r>,<w>` form, or a jobserver that can't be opened, is ignored with a warning. A path that doesn't exist or isn't a FIFO or character device is an error (exit code `2`). Every slot is given back before Jolt exits, also on Ctrl-C. |
+| `-d <task>:<param>=<value>`, `--default ...` | Change the default of a task's parameter for this build; see [Changing a parameter's default](#changing-a-parameters-default-d). |
 | `-v`, `-vv` | More output, see below. |
 | `--remote` | Run the jobs that execute on the build cluster of the scheduler that `jolt.workspace` names, see below. |
 | `--priority <n>` | The priority of a `--remote` build, from `-10` to `10`, `0` by default. A developer token allows at most `0`, a ci token `10`. |
@@ -519,7 +558,7 @@ an error saying to run `chmod 600` on it.
 | --- | --- |
 | `.jolt/out/<config>/<task>/<artifact>/` | The requested named artifacts of the last build. |
 | `.jolt/log/<id>/jolt.log` | Everything the build printed, at the debug level. `<id>` is the start time in UTC, `YYYYMMDDTHHMMSSZ`. |
-| `.jolt/log/<id>/<config>/<task>/<kind>-<output>.log` | The complete output of each job that ran. |
+| `.jolt/log/<id>/<config>/<task>/<kind>-<output>.log` | The complete output of each job that ran; `<task>` names the task instance as in `.jolt/out`, so `lib` and `lib:debug=true` have their own directories (`lib/`, `lib+debug=true/`). |
 | `.jolt/log/latest` | The `<id>` of the newest build. The 10 newest are kept. |
 | `~/.cache/jolt` (Linux, or `$XDG_CACHE_HOME/jolt`), `~/Library/Caches/jolt` (macOS), `%LOCALAPPDATA%\jolt` (Windows) | The local cache. |
 | `~/.config/jolt/token` (Linux and macOS, or `$XDG_CONFIG_HOME/jolt/token`), `%APPDATA%\jolt\token` (Windows) | The token `jolt login` stores, mode 0600. |

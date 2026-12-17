@@ -25,9 +25,9 @@ rule proto.cxx {
       run     = ["${protoc}", "--cpp_out=${out}/gen", "-I", p.dir, p]
     }
   }
-  provides sources += outputs(".pb.cc")
-  provides headers += outputs(".pb.h")
-  provides incpaths += outputs("gen/")
+  provide sources += outputs(".pb.cc")
+  provide headers += outputs(".pb.h")
+  provide incpaths += outputs("gen/")
 }
 ```
 

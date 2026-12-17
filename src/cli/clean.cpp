@@ -71,6 +71,7 @@ int Clean(const CleanOptions& co, const std::string& cwd, io::Writer& out, io::W
             engine::SessionOptions opts;
             opts.cwd = cwd;
             opts.cache_dir = dir;
+            opts.defaults = co.defaults;  // DSL-004
             engine::InspectResult r = engine::InspectTask(opts, request, engine::InspectLevel::debug);
             for (const auto& e : r.errors) fmt::Println(err, "{}", e);
             if (r.exit_code != 0) return r.exit_code;

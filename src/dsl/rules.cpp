@@ -192,6 +192,36 @@ std::variant<RuleFile, Error> CollectRules(std::shared_ptr<const File> f) {
                                              name, st.name, f->path, st.pos.line, st.name)};
                 }
             }
+            // A field declared with a type in a case of a switch in the
+            // rule's export block: an artifact's fields don't depend on the
+            // configuration (DSL-013).
+            std::function<const Stmt*(const std::vector<Stmt>&, bool)> typedInCase = [&](const std::vector<Stmt>& stmts, bool inExport) -> const Stmt* {
+                for (const auto& st : stmts) {
+                    if (inExport && st.kind == Stmt::Kind::switch_) {
+                        for (const auto& c : st.cases) {
+                            for (const auto& in : c.body.stmts) {
+                                if (in.kind == Stmt::Kind::assign && !in.type.name.empty()) return &in;
+                            }
+                            if (const Stmt* t = typedInCase(c.body.stmts, true)) return t;
+                        }
+                        continue;
+                    }
+                    const bool exportHere = inExport || (st.kind == Stmt::Kind::block && st.keyword == "export");
+                    if (st.body) {
+                        if (const Stmt* t = typedInCase(st.body->stmts, exportHere)) return t;
+                    }
+                    for (const auto& c : st.cases) {
+                        if (const Stmt* t = typedInCase(c.body.stmts, exportHere)) return t;
+                    }
+                }
+                return nullptr;
+            };
+            if (const Stmt* t = typedInCase(s.body->stmts, false)) {
+                return Error{f->path, t->pos,
+                             std::format("the field \"{}\" of the rule \"{}\" is declared with a type in a case of a switch: an artifact's fields "
+                                         "don't depend on the configuration, so declare it before the switch and assign or add to it in the case",
+                                         t->target.empty() ? std::string() : t->target[0], name)};
+            }
             out.rules.push_back(std::move(def));
         } else if (s.kind == Stmt::Kind::host) {
             out.hosts.push_back(HostDef{s.name, f->path, s.pos, &s, f, std::nullopt});
@@ -836,19 +866,7 @@ private:
             if (name == "env") {
                 Value v = eval(*s.value, scope, file_, dir_, ValueType::ListOf(ValueType::Of(ValueType::Kind::string)));
                 if (s.op == "=") out_.env.clear();
-                for (const auto& item : v.items) {
-                    // The sandbox sets these itself (DSL-003, SANDBOX-001 rule 9).
-                    static const std::set<std::string> sandboxSets = {"PATH", "HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP", "LANG", "TZ",
-                                                                      "PYTHONDONTWRITEBYTECODE", "USER", "LOGNAME", "SystemRoot",
-                                                                      "NUMBER_OF_PROCESSORS"};
-                    if (sandboxSets.contains(item.Plain())) {
-                        fail(file_, s.pos,
-                             std::format("env names \"{}\", which the sandbox sets in every job; env lists variables of the client's environment "
-                                         "for the task's jobs",
-                                         item.Plain()));
-                    }
-                    out_.env.push_back(item.Plain());
-                }
+                for (const auto& item : v.items) out_.env.push_back(item.Plain());
                 break;
             }
             auto& tv = values_[name];
@@ -926,11 +944,6 @@ private:
                 break;
             }
             fail(file_, s.pos, std::format("\"{}\" blocks in tasks aren't implemented yet", s.keyword));
-        case Stmt::Kind::for_each:
-            // A statement of a rule's body (DSL-003, DSL-008).
-            fail(file_, s.pos,
-                 "for each belongs in a rule's body, not in a task's: a task computes a list with a comprehension, as "
-                 "[for x in xs: expr], or a map with {for x in xs: key = value}");
         default:
             fail(file_, s.pos, "this statement isn't allowed in a task");
         }
@@ -1136,21 +1149,6 @@ private:
         return it->second;
     }
 
-    // A value of the param name (at address) of the rule running now
-    // outside its allowed values is an evaluation error at the assignment
-    // that gives it (DSL-008 rule 39), for every rule: in its use block the
-    // param is named by its short name and its address, in task scope by
-    // its address.
-    void checkAllowed(const std::string& name, const std::string& address, const Value& v, const std::vector<Value>& allowed,
-                      const std::string& file, Pos pos) const {
-        if (std::find(allowed.begin(), allowed.end(), v) != allowed.end()) return;
-        std::string list;
-        for (const auto& a : allowed) list += (list.empty() ? "" : ", ") + a.String();
-        std::string param = address;
-        if (auto ps = sources_.find(name); ps != sources_.end() && !ps->second.block.empty()) param = std::format("{} ({})", name, address);
-        fail(file, pos, std::format("the task \"{}\": {} can't be {}; it is one of {}", t_.name, param, v.String(), list));
-    }
-
     // A per_file param's value for one source: the rule's value with the
     // matching file blocks applied in written order, which set it by its
     // address (DSL-012); nothing if none match. They are task-scope values
@@ -1301,22 +1299,7 @@ private:
             }
         }
         if (!any) return std::nullopt;
-        Value v = combine(address, tv, paramTypes_.at(name));
-        // Its allowed values, checked at the file block's assignment that
-        // gives it, or else at the use block's (DSL-008 rule 39).
-        if (const auto* allowed = scope.Allowed(name)) {
-            std::pair<std::string, Pos> at{t_.file, {}};
-            for (const auto& entry : ps.block) {
-                if (entry.stmt && entry.stmt->value) at = {entry.block ? entry.block->file : use_->file, entry.stmt->value->pos};
-            }
-            for (std::size_t k : blocks) {
-                for (const auto& [n, piece] : fileBlocks_[k].assignments) {
-                    if (n == address || ps.reads.contains(n)) at = {piece.file, piece.pos};
-                }
-            }
-            checkAllowed(name, address, v, *allowed, at.first, at.second);
-        }
-        return v;
+        return combine(address, tv, paramTypes_.at(name));
     }
 
     // For jolt inspect (ENGINE-009): each source the task's rules received
@@ -2094,6 +2077,8 @@ private:
                 }
             }
         }
+        // So does one an export block of the task reads (DSL-009).
+        for (const auto& e : exports_) exportBlockReads(e.stmt->body->stmts, e.scope);
         for (const auto& [name, v] : values_) {
             if (v.from_task && !declared.contains(name) && !readNames_.contains(name)) {
                 fail(v.first_file, v.first, std::format("no rule used by the task \"{}\" declares \"{}\"", t_.name, name));
@@ -2106,6 +2091,17 @@ private:
                     if (s.kind == Stmt::Kind::assign) useBlockName(s, *u, *def, params);  // others are reported when the rule runs
                 }
             }
+        }
+    }
+
+    // The task-scope names the right sides of an export block's
+    // assignments read, in every case of its switches (DSL-009, DSL-013).
+    void exportBlockReads(const std::vector<Stmt>& stmts, const Scope& scope) {
+        for (const auto& st : stmts) {
+            if (st.kind == Stmt::Kind::assign && st.value) {
+                for (const auto& n : taskScopeReads(*st.value, scope)) readNames_.insert(n);
+            }
+            for (const auto& c : st.cases) exportBlockReads(c.body.stmts, scope);
         }
     }
 
@@ -2179,7 +2175,7 @@ private:
             const std::string family = p->name.substr(0, p->name.find('.'));
             if (family == def->family) {
                 fail(def->file, p->pos,
-                     std::format("the rule \"{}\" provides \"{}\": a rule provides by short names, as provides {}", def->name, p->name,
+                     std::format("the rule \"{}\" provides \"{}\": a rule provides by short names, as provide {}", def->name, p->name,
                                  p->name.substr(p->name.find('.') + 1)));
             }
             fail(def->file, p->pos,
@@ -2428,15 +2424,6 @@ private:
             } else {
                 fail(u.file, u.stmt->pos, std::format("the rule \"{}\" needs a value for \"{}\", which the task \"{}\" doesn't set", def->name, address, t_.name));
             }
-            // A value outside the param's allowed values is an error where
-            // it is assigned, for every rule, and a default outside them is
-            // the error at the default (DSL-008 rule 39).
-            std::optional<std::vector<Value>> allowed;
-            if (s.allowed) {
-                const Value list = eval(*s.allowed, Scope(), def->file, ownDir(def->file), ValueType::ListOf(type));
-                allowed = static_cast<const std::vector<Value>&>(list.items);
-                checkAllowed(s.name, address, v, *allowed, written.first, written.second);
-            }
             if (s.name == "sources" && v.kind == Value::Kind::list) {
                 received_.insert(received_.end(), v.items.begin(), v.items.end());
                 receivedHere = v.items;
@@ -2448,7 +2435,7 @@ private:
             // (DSL-008).
             if (type.kind == ValueType::Kind::tool) v = toolParam(s.name, v, written.first, written.second, run);
             scope.Set(s.name, std::move(v));
-            if (allowed) scope.SetAllowed(s.name, *allowed);
+            if (s.allowed) scope.SetAllowed(s.name, eval(*s.allowed, Scope(), def->file, ownDir(def->file), ValueType::ListOf(type)).items);
             if (s.per_file) {
                 perFile_.insert(address);
                 perFileHere_.emplace(s.name, address);
@@ -3054,11 +3041,19 @@ private:
     void exportBlock(const Stmt& s, const Scope& outer, const std::string& file, const std::string& dir, bool from_task, RuleRun* run = nullptr) {
         std::string name = s.label ? dottedName(*s.label) : std::string();
         if (name.empty()) fail(file, s.pos, "an export needs the artifact's name: export headers { ... }");
+        exportFields(name, s, s.body->stmts, outer, file, dir, from_task, run);
+    }
+
+    // The statements of an export block s, or of the case of a switch in it
+    // that applies (DSL-009, DSL-013), added to the artifact name.
+    void exportFields(const std::string& name, const Stmt& s, const std::vector<Stmt>& stmts, const Scope& outer, const std::string& file,
+                      const std::string& dir, bool from_task, RuleRun* run) {
         ArtifactFields& fields = out_.exports[name];
-        // The block's lets, visible in it only (DSL-029).
+        // The block's lets, visible in it only (DSL-029); a switch case's
+        // body is a block of its own.
         Scope scope(&outer);
-        if (auto e = BlockLets(s.body->stmts, scope, file)) throw Fail{*e};
-        for (const auto& f : s.body->stmts) {
+        if (auto e = BlockLets(stmts, scope, file)) throw Fail{*e};
+        for (const auto& f : stmts) {
             if (f.kind == Stmt::Kind::let_) {
                 if (run) {
                     ruleLocal(f, scope, *run);
@@ -3067,6 +3062,12 @@ private:
                     addResults(*f.value, scope, rs);
                     defineLocal(f, scope, file, dir, &rs);
                 }
+                continue;
+            }
+            if (f.kind == Stmt::Kind::switch_) {
+                // Its subject's configuration reads are the task instance's
+                // (DSL-013 rule 8).
+                if (const Body* b = matchingCase(f, scope, file, dir)) exportFields(name, s, b->stmts, scope, file, dir, from_task, run);
                 continue;
             }
             if (f.kind != Stmt::Kind::assign || f.target.size() != 1) fail(file, f.pos, "an export block holds fields, as incpaths = [\"include\"]");
@@ -3089,6 +3090,10 @@ private:
                 resultReads(*f.value, scope, file, &s);
                 Scope rs(&scope);
                 addResults(*f.value, scope, rs);
+                // And the task's own task-scope values it reads by their
+                // addresses; a bare read of one the task doesn't set leaves
+                // the field as it is (DSL-009).
+                if (!exportReads(*f.value, scope, file, rs)) continue;
                 v = eval(*f.value, rs, file, dir);
             }
             if (std::string param = dottedName(*f.value); !from_task && !param.empty()) {
@@ -3118,6 +3123,105 @@ private:
                 it->second.items.Append(v.items);
             }
         }
+    }
+
+    // The names an expression's comprehensions bind, as s in
+    // [for s in xs: s.stem]: no task-scope address starts with one.
+    static void boundNames(const Expr& e, std::set<std::string>& out) {
+        if (e.kind == Expr::Kind::comprehension || e.kind == Expr::Kind::map_comprehension) out.insert(e.text);
+        for (const auto& a : e.args) {
+            if (a) boundNames(*a, out);
+        }
+        for (const auto& p : e.parts) {
+            if (p.expr) boundNames(*p.expr, out);
+        }
+        for (const auto& en : e.entries) {
+            if (en.value) boundNames(*en.value, out);
+        }
+    }
+
+    // The task-scope addresses <family>.<name> that the right side of an
+    // assignment in a task's export block reads, set in into (DSL-009): the
+    // value the task's own statements give the address, not what rules
+    // provided, a use block gave or a file block gives per file. An address
+    // the task doesn't set that a rule the task uses declares reads, inside
+    // an expression, as the default of the param that declares it; false
+    // when the right side is just such an address, which leaves the field
+    // as it is. An address neither set nor declared is an error naming it
+    // and where it is read.
+    bool exportReads(const Expr& rhs, const Scope& scope, const std::string& file, Scope& into) {
+        std::vector<std::pair<std::string, Pos>> reads;
+        wholeDottedNames(rhs, reads);
+        std::set<std::string> bound;
+        boundNames(rhs, bound);
+        const std::string whole = dottedName(rhs);
+        for (const auto& [d, pos] : reads) {
+            const std::string first = d.substr(0, d.find('.'));
+            if (first == "deps" || first == "exports" || bound.contains(first) || !taskScopeName(d, scope)) continue;
+            const std::size_t second = d.find('.', d.find('.') + 1);
+            const std::string address = second == std::string::npos ? d : d.substr(0, second);
+            if (into.Find(address)) continue;
+            TaskValue own;
+            if (auto it = values_.find(address); it != values_.end()) {
+                for (const auto& p : it->second.pieces) {
+                    if (p.from.kind != "provided") own.pieces.push_back(read(p));
+                }
+            }
+            if (!own.pieces.empty()) {
+                std::optional<ValueType> type;
+                if (auto t = addressTypes_.find(address); t != addressTypes_.end()) type = t->second;
+                into.Set(address, combineAs(address, own, type));
+                continue;
+            }
+            if (!declaredAddresses_.contains(address)) fail(file, pos, std::format("no rule used by the task \"{}\" declares \"{}\"", t_.name, d));
+            if (d == whole) return false;
+            into.Set(address, exportDefault(address, file, pos));
+        }
+        return true;
+    }
+
+    // The default of the params at address of the rules the task uses, as
+    // those rules evaluate it, which an export block reads inside an
+    // expression when the task doesn't set the address. An error naming the
+    // address and where it is read (file, pos) when they have none, give
+    // different defaults, or a default reads other params (DSL-009).
+    Value exportDefault(const std::string& address, const std::string& file, Pos pos) {
+        auto unset = [&](const std::string& why) {
+            fail(file, pos,
+                 std::format("the export block reads \"{}\" inside an expression, which the task \"{}\" doesn't set, and {}; set {} in the task",
+                             address, t_.name, why, address));
+        };
+        std::optional<Value> found;
+        std::string from;
+        for (const auto& u : uses_) {
+            auto def = rules_(u.rule);
+            if (!def) continue;
+            std::set<std::string> params;
+            for (const auto& st : def->stmt->body->stmts) {
+                if (st.kind == Stmt::Kind::param) params.insert(st.name);
+            }
+            for (const auto& st : def->stmt->body->stmts) {
+                if (st.kind != Stmt::Kind::param || Address(*def, st.name) != address) continue;
+                if (!st.value) unset(std::format("rule.{} gives it no default", def->name));
+                std::set<std::string> names;
+                dottedNames(*st.value, names);
+                for (const auto& n : names) {
+                    if (params.contains(n.substr(0, n.find('.')))) unset(std::format("its default in rule.{} reads the param \"{}\"", def->name, n));
+                }
+                auto ty = TypeFromAst(st.type, def->file, st.name, true);
+                if (auto* e = std::get_if<EvalError>(&ty)) throw Fail{*e};
+                Scope none;
+                none.Set("deps", deps_);
+                Value v = eval(*st.value, none, def->file, ownDir(def->file), std::get<ValueType>(ty));
+                if (found && found->String() != v.String()) {
+                    unset(std::format("rule.{} and rule.{} give it different defaults", from, def->name));
+                }
+                if (!found) from = def->name;
+                found = std::move(v);
+            }
+        }
+        if (!found) unset("no rule the task uses gives it a default");
+        return *found;
     }
 
     // The task's own artifacts so far, as rules read them: exports.<artifact>.<field>.
@@ -3200,7 +3304,9 @@ private:
             if (const Value* v = scope.Find(s.name)) p.params.emplace_back(s.name, *v);
         }
         if (const Value* d = scope.Find("deps")) p.deps = *d;
-        p.task = prefix_.empty() ? t_.name : prefix_.substr(0, prefix_.size() - 1);
+        // The full name, with every parameter, those at their default
+        // included, unlike the printed task instance (DSL-025, ENGINE-002).
+        p.task = prefix_.empty() ? t_.name : InstanceName(t_.name, params_, config_->name);
         MakePythonJob(j, p);
     }
 
@@ -3334,10 +3440,10 @@ private:
             if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
             Value v = std::get<Value>(r);
             if (d->directory && v.kind == Value::Kind::path && !v.producer.empty() && !v.text.empty() && !v.text.ends_with("/")) v.text += "/";
-            // A field set from a param with allowed values, as rule.archive's
-            // format, was checked where the task sets the param (DSL-008
-            // rule 39, FILES-002 rule 20).
-            if (!d->allowed.empty()) {
+            // An archive's format set through the rule's param is checked
+            // where the task sets it (FILES-002 rule 9), below.
+            const bool checkedBelow = kind == "archive" && paramTypes_.contains(dottedName(*f.value));
+            if (!d->allowed.empty() && !checkedBelow) {
                 if (!v.IsPlainString() || std::find(d->allowed.begin(), d->allowed.end(), v.Plain()) == d->allowed.end()) {
                     std::string allowed;
                     for (const auto& a : d->allowed) allowed += (allowed.empty() ? "" : ", ") + std::format("\"{}\"", a);
@@ -3853,6 +3959,11 @@ std::set<std::string> UseBlockReads(const TaskDef& t) {
             return;
         }
         if (inUse && s.kind == Stmt::Kind::assign && s.value) dottedNames(*s.value, names);
+        // A task's export block reads task-scope values too (DSL-009).
+        if (!inUse && s.kind == Stmt::Kind::block && s.keyword == "export" && s.body && !(s.label && dottedName(*s.label) == "env")) {
+            for (const auto& b : s.body->stmts) visit(b, true);
+            return;
+        }
         if (s.kind == Stmt::Kind::switch_) {
             for (const auto& c : s.cases) {
                 for (const auto& b : c.body.stmts) visit(b, inUse);

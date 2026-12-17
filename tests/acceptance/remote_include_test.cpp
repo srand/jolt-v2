@@ -409,6 +409,28 @@ TEST_F(RemoteIncludeTest, DSL024_S07_ANewArchiveRebuildsOnlyWhatChanged) {
     }
 }
 
+// A remote include's files are read whether or not they are in canonical
+// format (DSL-017 rule 14): its rule that still says provides builds, and
+// provides as with provide (DSL-008).
+TEST_F(RemoteIncludeTest, DSL017_S12_ARemoteIncludeThatIsntInCanonicalFormatStillBuilds) {
+    std::string rev = archive("pkgs-old", {{"rules/gen.rules", R"(rule pkg.step {
+  param names: list<string> = []
+  job {
+    outputs = ["step.txt"]
+    run     = ["step"] + names
+  }
+  provides names += ["step"]
+}
+)"},
+                                           {"zlib/jolt.build", "task zlib {\n  use rule.pkg.step\n  use rule.pkg.step\n}\n"}});
+    serve("/pkgs/old.tar.gz", rev);
+    rootWorkspace({{url("/pkgs/old.tar.gz"), hexOf(rev)}});
+    auto e = evaluate({"zlib"});
+    ASSERT_EQ(e.exit_code, 0) << errors(e);
+    // The second use receives what the first provided.
+    EXPECT_EQ(args(instance(e, "zlib@linux-amd64-gcc")), "step step step ") << args(instance(e, "zlib@linux-amd64-gcc"));
+}
+
 // ---- more of the rules of DSL-024
 
 // S08: the same recipes as an xz-compressed tar archive; and, beyond the

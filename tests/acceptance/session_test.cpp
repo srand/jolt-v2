@@ -63,8 +63,10 @@ protected:
         WriteFile(Join(ws, rel), text);
     }
 
+    std::vector<std::pair<std::string, std::string>> defaults;  // jolt build -d (DSL-004)
     SessionResult run(std::vector<std::string> requests, std::function<void(const std::string&)> before_parse = {}) {
         SessionOptions o;
+        o.defaults = defaults;
         o.cwd = ws;
         o.requests = std::move(requests);
         o.run_jobs = false;
@@ -103,7 +105,7 @@ TEST_F(SessionTest, ENGINE002_S01_RequestedTaskAndDependenciesBecomeInstances) {
     appAndLib();
     auto r = run({"app"});
     EXPECT_EQ(r.exit_code, 0) << errors(r);
-    EXPECT_EQ(names(r), (V{"app@linux-amd64-gcc", "lib:debug=false@linux-amd64-gcc"}));
+    EXPECT_EQ(names(r), (V{"app@linux-amd64-gcc", "lib@linux-amd64-gcc"}));
 }
 
 TEST_F(SessionTest, ENGINE002_S02_BareBuildBuildsTheTaskNamedDefault) {
@@ -111,7 +113,7 @@ TEST_F(SessionTest, ENGINE002_S02_BareBuildBuildsTheTaskNamedDefault) {
     write("jolt.build", "task default {\n  requires = [app]\n}\n");
     auto r = run({});
     EXPECT_EQ(r.exit_code, 0) << errors(r);
-    EXPECT_EQ(names(r), (V{"app@linux-amd64-gcc", "default@linux-amd64-gcc", "lib:debug=false@linux-amd64-gcc"}));
+    EXPECT_EQ(names(r), (V{"app@linux-amd64-gcc", "default@linux-amd64-gcc", "lib@linux-amd64-gcc"}));
 }
 
 TEST_F(SessionTest, ENGINE002_S03_BareBuildWithoutDefaultTaskFailsAfterParsing) {
@@ -138,7 +140,7 @@ TEST_F(SessionTest, ENGINE002_S04_InstantiationStartsBeforeEveryRecipeIsParsed) 
     const JobInfo* inst = nullptr;
     const JobInfo* huge = nullptr;
     for (const auto& j : r.jobs) {
-        if (j.kind == "instantiate" && j.name == "lib:debug=false@linux-amd64-gcc") inst = &j;
+        if (j.kind == "instantiate" && j.name == "lib@linux-amd64-gcc") inst = &j;
         if (j.kind == "parse" && j.name == "huge/jolt.build") huge = &j;
     }
     ASSERT_TRUE(inst && huge);
@@ -192,7 +194,7 @@ TEST_F(SessionTest, ENGINE002_S10_TaskInstanceReachedTwiceIsInstantiatedOnce) {
     write("test/jolt.build", "task test {\n  requires = [app, lib]\n}\n");
     auto r = run({"test", "app"});
     EXPECT_EQ(r.exit_code, 0) << errors(r);
-    EXPECT_EQ(jobsOf(r, "instantiate", "lib:debug=false@linux-amd64-gcc"), 1u);
+    EXPECT_EQ(jobsOf(r, "instantiate", "lib@linux-amd64-gcc"), 1u);
     EXPECT_EQ(jobsOf(r, "instantiate", "app@linux-amd64-gcc"), 1u);
 }
 
@@ -201,7 +203,7 @@ TEST_F(SessionTest, ENGINE002_S11_DependencyCycleIsAnErrorNamingTheCycle) {
     write("app/jolt.build", "task app {\n  requires = [lib]\n}\n");
     auto r = run({"app"});
     EXPECT_EQ(r.exit_code, 1);
-    EXPECT_NE(errors(r).find("\"app@linux-amd64-gcc\" -> \"lib:debug=false@linux-amd64-gcc\" -> \"app@linux-amd64-gcc\""),
+    EXPECT_NE(errors(r).find("\"app@linux-amd64-gcc\" -> \"lib@linux-amd64-gcc\" -> \"app@linux-amd64-gcc\""),
               std::string::npos)
         << errors(r);
 }
@@ -213,11 +215,38 @@ TEST_F(SessionTest, ENGINE002_S13_ChainLongerThan1000InstancesIsAnError) {
     EXPECT_NE(errors(r).find("from \"gen\" is longer than 1000 task instances"), std::string::npos) << errors(r);
 }
 
+TEST_F(SessionTest, ENGINE002_S14_APrintedTaskInstanceShowsTheParametersBoundToValuesOtherThanTheirDefault) {
+    write("app/jolt.build", "task app {\n  requires = [lib { debug = true }]\n}\n");
+    write("lib/jolt.build", "task lib {\n  param debug: bool = false\n  requires = [app]\n}\n");
+    auto r = run({"app"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("\"app@linux-amd64-gcc\" -> \"lib:debug=true@linux-amd64-gcc\" -> \"app@linux-amd64-gcc\""), std::string::npos)
+        << errors(r);
+}
+
+TEST_F(SessionTest, ENGINE002_S15_APrintedValueThatHoldsAColonIsQuotedAsInARequest) {
+    write("app/jolt.build", "task app {\n  requires = [lib { tag = \"a:b\" }]\n}\n");
+    write("lib/jolt.build", "task lib {\n  param debug: bool = false\n  param tag: string = \"\"\n  requires = [app]\n}\n");
+    auto r = run({"app"});
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(errors(r).find("\"app@linux-amd64-gcc\" -> \"lib:tag='a:b'@linux-amd64-gcc\" -> \"app@linux-amd64-gcc\""), std::string::npos)
+        << errors(r);
+}
+
+// A value with a space or a quote is quoted too, in double quotes when it
+// holds a single quote (ENGINE-002 rule 14).
+TEST_F(SessionTest, ENGINE002_APrintedValueWithASpaceOrAQuoteIsQuoted) {
+    write("lib/jolt.build", "task lib {\n  param tag: string = \"\"\n}\n");
+    auto r = run({"lib:tag='a b'", "lib:tag=\"it's\""});
+    EXPECT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(names(r), (V{"lib:tag=\"it's\"@linux-amd64-gcc", "lib:tag='a b'@linux-amd64-gcc"}));
+}
+
 TEST_F(SessionTest, ENGINE002_SameRequestTwiceIsOneInstance) {
     appAndLib();
     auto r = run({"lib", "lib"});
     EXPECT_EQ(r.exit_code, 0) << errors(r);
-    EXPECT_EQ(jobsOf(r, "instantiate", "lib:debug=false@linux-amd64-gcc"), 1u);
+    EXPECT_EQ(jobsOf(r, "instantiate", "lib@linux-amd64-gcc"), 1u);
 }
 
 // ---- DSL-004
@@ -344,7 +373,7 @@ TEST_F(DSL004Test, S11_AQuotedValueHoldsCommasColonsAndAtSigns) {
     EXPECT_EQ(r.exit_code, 0) << errors(r);
     // The instance's name quotes the value, so that it reads back as the
     // same request (ENGINE-002).
-    EXPECT_EQ(names(r), (V{"lib:debug=false,backend=epoll,pattern='A*:B*,C@D'@linux-amd64-gcc"}));
+    EXPECT_EQ(names(r), (V{"lib:backend=epoll,pattern='A*:B*,C@D'@linux-amd64-gcc"}));
     auto d = run({"lib:pattern=\"A*:B*,C@D\",backend=epoll"});
     EXPECT_EQ(d.exit_code, 0) << errors(d);
     EXPECT_EQ(names(d), names(r));
@@ -356,10 +385,125 @@ TEST_F(DSL004Test, S12_OneColonPerParameterIsAnErrorWithAHint) {
     EXPECT_NE(errors(r).find("params are separated by ',': lib:backend=epoll,debug=true"), std::string::npos) << errors(r);
 }
 
+// ---- jolt build -d (DSL-004 S13 to S22)
+
+TEST_F(DSL004Test, S13_DChangesTheDefaultForEveryInstanceThatDoesntBindTheParameter) {
+    write("app/jolt.build", "task app {\n  requires = [lib { backend = \"epoll\" }]\n}\n");
+    write("test/jolt.build", "task test {\n  requires = [lib { backend = \"epoll\", debug = false }]\n}\n");
+    defaults = {{"-d lib:debug=true", "lib:debug=true"}};
+    auto r = run({"app", "test"});
+    EXPECT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(names(r), (V{"app@linux-amd64-gcc", "lib:backend=epoll@linux-amd64-gcc", "lib:debug=true,backend=epoll@linux-amd64-gcc",
+                          "test@linux-amd64-gcc"}));
+    for (const auto& i : r.instances) {
+        if (i.task == "app") {
+            EXPECT_EQ(i.deps, V{"lib:debug=true,backend=epoll@linux-amd64-gcc"});
+        }
+        if (i.task == "test") {
+            EXPECT_EQ(i.deps, V{"lib:backend=epoll@linux-amd64-gcc"});
+        }
+    }
+}
+
+TEST_F(DSL004Test, S14_ABindingInTheRequestWinsOverD) {
+    defaults = {{"-d lib:debug=true", "lib:debug=true"}};
+    auto r = run({"lib:backend=epoll,debug=false"});
+    EXPECT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(names(r), (V{"lib:backend=epoll@linux-amd64-gcc"}));
+}
+
+TEST_F(DSL004Test, S16_DGivesAParameterWithoutADefaultItsValue) {
+    defaults = {{"-d lib:backend=iocp", "lib:backend=iocp"}};
+    auto r = run({"lib"});
+    EXPECT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(names(r), (V{"lib:backend=iocp@linux-amd64-gcc"}));
+}
+
+TEST_F(DSL004Test, S18_AnInvalidDEndsTheCommandBeforeAnyTaskInstanceIsInstantiated) {
+    struct Case {
+        std::vector<std::pair<std::string, std::string>> defaults;
+        std::vector<std::string> want;
+    };
+    for (const auto& c : std::vector<Case>{
+             {{{"-d lbi:debug=true", "lbi:debug=true"}}, {"-d lbi:debug=true", "\"lbi\""}},
+             {{{"-d lib:debgu=true", "lib:debgu=true"}}, {"-d lib:debgu=true", "\"debug\"", "\"backend\""}},
+             {{{"-d lib:debug=maybe", "lib:debug=maybe"}}, {"-d lib:debug=maybe", "bool"}},
+             {{{"-d lib:backend=kqueue", "lib:backend=kqueue"}}, {"-d lib:backend=kqueue", "\"epoll\"", "\"iocp\""}},
+             {{{"-d lib:debug=true", "lib:debug=true"}, {"-d lib:debug=false", "lib:debug=false"}}, {"-d lib:debug=true", "-d lib:debug=false"}},
+         }) {
+        SCOPED_TRACE(c.want[0]);
+        defaults = c.defaults;
+        auto r = run({"lib:backend=epoll"});
+        EXPECT_EQ(r.exit_code, 2) << errors(r);
+        EXPECT_TRUE(r.instances.empty());
+        EXPECT_EQ(std::count_if(r.jobs.begin(), r.jobs.end(), [](const JobInfo& j) { return j.kind == "instantiate"; }), 0);
+        for (const auto& w : c.want) EXPECT_NE(errors(r).find(w), std::string::npos) << w << "\n" << errors(r);
+    }
+}
+
+// The same option given twice with the same value is as if given once.
+TEST_F(DSL004Test, TheSameDGivenTwiceWithTheSameValueIsAsIfGivenOnce) {
+    defaults = {{"-d lib:debug=true", "lib:debug=true"}, {"--default lib:debug=true", "lib:debug=true"}};
+    auto r = run({"lib:backend=epoll"});
+    EXPECT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(names(r), (V{"lib:debug=true,backend=epoll@linux-amd64-gcc"}));
+}
+
+TEST_F(DSL004Test, S19_AQuotedDValueHoldsColonsCommasAndAtSigns) {
+    write("lib/jolt.build",
+          "task lib {\n  param debug: bool = false\n  param backend: string in [\"epoll\", \"iocp\"]\n  param pattern: string = \"*\"\n}\n");
+    defaults = {{"-d lib:pattern='A*:B*,C@D'", "lib:pattern='A*:B*,C@D'"}};
+    auto r = run({"lib:backend=epoll"});
+    EXPECT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(names(r), (V{"lib:backend=epoll,pattern='A*:B*,C@D'@linux-amd64-gcc"}));
+}
+
+TEST_F(DSL004Test, S20_JoltInspectShowsAValueFromDAsComingFromD) {
+    SessionOptions o;
+    o.cwd = ws;
+    o.cache_dir = Join(Dir(ws), "cache");
+    o.defaults = {{"-d lib:debug=true", "lib:debug=true"}};
+    auto r = InspectTask(o, "lib:backend=epoll", InspectLevel::instance);
+    ASSERT_EQ(r.exit_code, 0) << [&] {
+        std::string s;
+        for (const auto& e : r.errors) s += e + "\n";
+        return s;
+    }();
+    ASSERT_TRUE(r.inspection);
+    bool found = false;
+    for (const auto& p : r.inspection->params) {
+        if (p.name != "debug") continue;
+        found = true;
+        ASSERT_TRUE(p.value);
+        EXPECT_EQ(*p.value, jolt::dsl::Value::Bool(true));
+        EXPECT_EQ(p.from_option, "-d lib:debug=true");
+        EXPECT_FALSE(p.is_default);
+    }
+    EXPECT_TRUE(found);
+    EXPECT_EQ(r.inspection->instance, "lib:debug=true,backend=epoll@linux-amd64-gcc");
+}
+
+TEST_F(DSL004Test, S21_OneDBindsSeveralParametersOfATask) {
+    defaults = {{"-d lib:debug=true,backend=iocp", "lib:debug=true,backend=iocp"}};
+    auto r = run({"lib"});
+    EXPECT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(names(r), (V{"lib:debug=true,backend=iocp@linux-amd64-gcc"}));
+}
+
+TEST_F(DSL004Test, S22_ADArgumentThatIsntAListOfBindingsIsAUsageError) {
+    for (const std::string arg : {"lib:debug=true@linux-amd64-gcc", "lib:debug=true:src/a.o", "lib"}) {
+        SCOPED_TRACE(arg);
+        defaults = {{"-d " + arg, arg}};
+        auto r = run({"lib:backend=epoll"});
+        EXPECT_EQ(r.exit_code, 2) << errors(r);
+        EXPECT_NE(errors(r).find("-d " + arg + ": -d takes <task>:<param>=<value>[,<param>=<value>...]"), std::string::npos) << errors(r);
+    }
+}
+
 TEST_F(DSL004Test, S12_ASingleParameterIsTheSameInBothForms) {
     auto r = run({"lib:backend=epoll"});
     EXPECT_EQ(r.exit_code, 0) << errors(r);
-    EXPECT_EQ(names(r), (V{"lib:debug=false,backend=epoll@linux-amd64-gcc"}));
+    EXPECT_EQ(names(r), (V{"lib:backend=epoll@linux-amd64-gcc"}));
 }
 
 // ---- DSL-005
@@ -389,7 +533,7 @@ TEST_F(SessionTest, DSL005_ArbitraryAttributesCanBeRead) {
     write("fw/jolt.build", "task fw {\n  param b: string = \"BOARD_${config.board}\"\n}\n");
     auto r = run({"fw@cortex-m4-gcc"});
     EXPECT_EQ(r.exit_code, 0) << errors(r);
-    EXPECT_EQ(names(r), (V{"fw:b=BOARD_stm32f4@cortex-m4-gcc"}));
+    EXPECT_EQ(names(r), (V{"fw@cortex-m4-gcc"}));
 }
 
 TEST_F(SessionTest, DSL005_S05_BareMetalConfigurationNeedsAnExecutionPlatform) {
@@ -472,7 +616,7 @@ TEST_F(SessionTest, DSL005_AToolchainListHasOneToolchainOfEachLanguage) {
     auto r = run({"app@c"});
     EXPECT_EQ(r.exit_code, 0) << errors(r);
     // config.toolchain is the C/C++ toolchain's kind (DSL-013).
-    EXPECT_EQ(names(r), (V{"app:t=gcc@c"}));
+    EXPECT_EQ(names(r), (V{"app@c"}));
 
     write("jolt.workspace", "workspace {\n}\nconfig c {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = [\"go\", \"go\"]\n}\n");
     r = run({"app@c"});
@@ -554,7 +698,7 @@ TEST_F(SessionTest, DSL023_AnIncludedWorkspacesToolchainsAreItsOwn) {
 TEST_F(SessionTest, DSL007_S01_DependencyInheritsTheConfiguration) {
     appAndLib();
     auto r = run({"app@windows-arm64-msvc"});
-    EXPECT_EQ(names(r), (V{"app@windows-arm64-msvc", "lib:debug=false@windows-arm64-msvc"}));
+    EXPECT_EQ(names(r), (V{"app@windows-arm64-msvc", "lib@windows-arm64-msvc"}));
 }
 
 TEST_F(SessionTest, DSL007_S02_DependencyCanSwitchConfiguration) {
@@ -578,7 +722,7 @@ TEST_F(SessionTest, DSL007_ExecDependencyIsBuiltForTheExecutionPlatform) {
     write("codegen/jolt.build", "task codegen {\n  param os: string = config.os\n}\n");
     auto r = run({"fw@cortex-m4-gcc"});
     EXPECT_EQ(r.exit_code, 0) << errors(r);
-    EXPECT_EQ(names(r), (V{"codegen:os=linux@cortex-m4-gcc.exec", "fw@cortex-m4-gcc"}));
+    EXPECT_EQ(names(r), (V{"codegen@cortex-m4-gcc.exec", "fw@cortex-m4-gcc"}));
 }
 
 TEST_F(SessionTest, DSL007_DependencyInAnotherConfigurationTakesParameters) {

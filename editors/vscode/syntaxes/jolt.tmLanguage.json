@@ -168,7 +168,7 @@
     },
     "keyword": {
       "patterns": [
-        { "match": "\\b(use|param|provides|requires|for|each|in|if|else|switch|case|default|per_file|private)\\b", "name": "keyword.control.jolt" }
+        { "match": "\\b(use|param|provide|provides|requires|for|each|in|if|else|switch|case|default|per_file|private)\\b", "name": "keyword.control.jolt" }
       ]
     },
     "constant": {

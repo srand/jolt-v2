@@ -30,6 +30,7 @@ int Build(const BuildOptions& bo, const std::string& cwd, io::Writer& out, io::W
     opts.probe_toolchains = bo.probe_toolchains;
     opts.verbosity = bo.verbosity;
     opts.requests = bo.requests;
+    opts.defaults = bo.defaults;
     opts.remote = bo.remote;
     opts.priority = bo.priority;
     opts.jobs = bo.jobs;

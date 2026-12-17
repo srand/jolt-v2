@@ -120,6 +120,25 @@ TEST(DSL017, S06_FormattingTwiceChangesNothing) {
     }
 }
 
+TEST(DSL017, S10_FmtRewritesTheOldKeywordProvidesToProvide) {
+    std::string text;
+    for (int i = 1; i <= 10; ++i) text += i == 1 ? "rule pb {\n" : "  # line " + std::to_string(i) + "\n";
+    std::string want = text + "  provide sources += outputs(\".pb.cc\")\n}\n";
+    text += "  provides sources += outputs(\".pb.cc\")\n}\n";
+    EXPECT_EQ(format("build/rules/pb.rules", text), want);
+}
+
+TEST(DSL017, S11_ARulesFileWithTheOldKeywordProvidesIsntCanonical) {
+    std::string text;
+    for (int i = 1; i <= 10; ++i) text += i == 1 ? "rule pb {\n" : "  # line " + std::to_string(i) + "\n";
+    text += "  provides sources += outputs(\".pb.cc\")\n}\n";
+    auto err = CheckFormat(SourceFile{"build/rules/pb.rules", text, FileKind::rules});
+    ASSERT_TRUE(err);
+    EXPECT_EQ(err->path, "build/rules/pb.rules");
+    EXPECT_EQ(err->pos.line, 11);
+    EXPECT_NE(err->message.find("jolt fmt"), std::string::npos) << err->message;
+}
+
 // ---- rules the scenarios don't pin down
 
 TEST(DSL017, FormattingNeverChangesMeaning) {
@@ -172,8 +191,8 @@ TEST(DSL017, OperatorsAlignOnTheirEqualsSign) {
 // Dotted param names (DSL-008) are written as one name, and assignments to
 // them align with the others in their run (DSL-017).
 TEST(DSL017, DottedParamNamesAreFormatted) {
-    EXPECT_EQ(format("x.rules", "rule r {\n  param  cxx.std :string = \"c++20\"\n  provides cxx.sources+=outputs(\".pb.cc\")\n}\n"),
-              "rule r {\n  param cxx.std: string = \"c++20\"\n  provides cxx.sources += outputs(\".pb.cc\")\n}\n");
+    EXPECT_EQ(format("x.rules", "rule r {\n  param  cxx.std :string = \"c++20\"\n  provide cxx.sources+=outputs(\".pb.cc\")\n}\n"),
+              "rule r {\n  param cxx.std: string = \"c++20\"\n  provide cxx.sources += outputs(\".pb.cc\")\n}\n");
     EXPECT_EQ(format("a/jolt.build", "task a {\n  requires = [b]\n  cxx.sources = [\"a.cpp\"]\n  cxx.flags += [\"-g\"]\n}\n"),
               "task a {\n  requires    = [b]\n  cxx.sources = [\"a.cpp\"]\n  cxx.flags  += [\"-g\"]\n}\n");
 }
@@ -183,7 +202,7 @@ TEST(DSL017, StatementsAndExpressionsGetSingleSpaces) {
   param   debug:bool=false
   param m :  map<string,int> = {a=1,b=2}
   tool   protoc =  task protoc @ exec
-  provides sources+=outputs( ".pb.cc" )
+  provide sources+=outputs( ".pb.cc" )
   x = !a&&b||c in [1,2]  ?  12   GiB : 30 min
   y = [ for s in xs if s.ext==".c" : s.stem ]
   for  each p  in  ps {
@@ -200,7 +219,7 @@ TEST(DSL017, StatementsAndExpressionsGetSingleSpaces) {
   param debug: bool = false
   param m: map<string, int> = { a = 1, b = 2 }
   tool protoc = task protoc@exec
-  provides sources += outputs(".pb.cc")
+  provide sources += outputs(".pb.cc")
   x = !a && b || c in [1, 2] ? 12 GiB : 30 min
   y = [for s in xs if s.ext == ".c": s.stem]
   for each p in ps {

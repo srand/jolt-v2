@@ -61,6 +61,31 @@ std::vector<std::string> strings(std::span<const string> args) {
     return out;
 }
 
+// The -d and --default options in args, each as given, as
+// "-d lib:debug=true", with the arguments pflag parsed, in the same order
+// (DSL-004). "-d" when the options can't be told apart in args.
+std::vector<std::pair<std::string, std::string>> defaultOptions(const std::vector<std::string>& args, const std::vector<string>& values) {
+    std::vector<std::string> spelled;
+    for (std::size_t k = 0; k < args.size(); ++k) {
+        const std::string& a = args[k];
+        if (a == "--") break;
+        if (a == "-d" || a == "--default") {
+            spelled.push_back(a);
+            ++k;
+        } else if (a.starts_with("--default=")) {
+            spelled.push_back("--default");
+        } else if (a.starts_with("-d") && a.size() > 2) {
+            spelled.push_back("-d");
+        }
+    }
+    std::vector<std::pair<std::string, std::string>> out;
+    for (std::size_t k = 0; k < values.size(); ++k) {
+        std::string option = spelled.size() == values.size() ? spelled[k] : std::string("-d");
+        out.emplace_back(option + " " + values[k].str(), values[k].str());
+    }
+    return out;
+}
+
 }  // namespace
 
 int Main(std::vector<std::string> args, const std::string& cwd, io::Writer& out, io::Writer& err, std::size_t terminal_columns, bool exits_after,
@@ -85,8 +110,11 @@ int Main(std::vector<std::string> args, const std::string& cwd, io::Writer& out,
     gopp::isize priority = 0;  // jolt build --priority (DIST-001)
     gopp::isize jobs = 0;      // jolt build -j (ENGINE-005)
     string jobserver;          // jolt build --jobserver (ENGINE-005)
+    std::vector<string> defaultValues;  // jolt build, inspect and clean -d (DSL-004)
+    const std::string defaultUsage = "make <value> the default of the task's parameter, for every instance that doesn't bind it (repeatable)";
     auto runBuild = [&](std::span<const string> a, bool salt_given, bool jobs_given = false, bool jobserver_given = false) {
         bo.requests = strings(a);
+        bo.defaults = defaultOptions(args, defaultValues);
         bo.salt = std::string(salt);
         bo.verbosity = static_cast<int>(verbosity);
         bo.terminal = terminal_columns > 0;
@@ -156,6 +184,7 @@ int Main(std::vector<std::string> args, const std::string& cwd, io::Writer& out,
     build->Flags()->IntVar(&priority, "priority", 0, "the priority of a --remote build, from -10 to 10");
     build->Flags()->IntVarP(&jobs, "jobs", "j", 0, "use at most this many CPUs for the jobs that run on this machine");
     build->Flags()->StringVar(&jobserver, "jobserver", "", "take job slots from this jobserver, a FIFO or character device, as make does");
+    build->Flags()->StringArrayVarP(&defaultValues, "default", "d", {}, defaultUsage);
     root->AddCommand(build);
 
     CleanOptions co;
@@ -168,6 +197,7 @@ int Main(std::vector<std::string> args, const std::string& cwd, io::Writer& out,
         .Args = cmd::ArbitraryArgs,
         .RunE = [&](cmd::Command&, std::span<const string> a) -> error {
             co.requests = strings(a);
+            co.defaults = defaultOptions(args, defaultValues);
             co.terminal = term::IsTerminal(0);
             co.confirm = [&] {
                 gopp::fmt::Print(out, "Remove it all? [y/N] ");
@@ -180,6 +210,7 @@ int Main(std::vector<std::string> args, const std::string& cwd, io::Writer& out,
         },
     });
     clean->Flags()->BoolVarP(&co.yes, "yes", "y", false, "remove everything without asking");
+    clean->Flags()->StringArrayVarP(&defaultValues, "default", "d", {}, defaultUsage);
     root->AddCommand(clean);
 
     auto lsp = cmd::New({
@@ -227,6 +258,7 @@ int Main(std::vector<std::string> args, const std::string& cwd, io::Writer& out,
         .Args = cmd::ExactArgs(1),
         .RunE = [&](cmd::Command& c, std::span<const string> a) -> error {
             io.request = std::string(a[0]);
+            io.defaults = defaultOptions(args, defaultValues);
             io.salt = std::string(inspectSalt);
             io.verbosity = static_cast<int>(verbosity);
             if (c.Flags()->Changed("salt") && io.salt.empty()) {
@@ -240,6 +272,7 @@ int Main(std::vector<std::string> args, const std::string& cwd, io::Writer& out,
     });
     inspect->Flags()->StringVarP(&inspectSalt, "salt", "s", "", "show fingerprints as jolt build --salt computes them (implies -vv)");
     inspect->Flags()->BoolVar(&io.json, "json", false, "print one JSON document with everything -vv shows (contracts/inspect.schema.json)");
+    inspect->Flags()->StringArrayVarP(&defaultValues, "default", "d", {}, defaultUsage);
     root->AddCommand(inspect);
 
     FmtOptions fo;

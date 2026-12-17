@@ -241,14 +241,30 @@ using BoundParams = std::vector<std::pair<std::string, Value>>;  // in declarati
 std::variant<BoundParams, Error> BindParams(const TaskDef& t, const std::vector<Binding>& bindings, const Config& config,
                                             EvalContext ctx);
 
+// The value text gives the parameter p of the task t, as the command line
+// binds it (DSL-004): of the parameter's type and among its allowed values;
+// otherwise an error message naming the parameter and the type or the
+// allowed values.
+std::variant<Value, std::string> ParamFromText(const TaskDef& t, const ParamDecl& p, const std::string& text);
+
 // A parameter's value as a build request writes it (DSL-004): in single
 // quotes, or in double quotes if it holds a single quote, when it holds ",",
-// ":" or "@" or starts with a quote, so that the request reads it back.
+// ":", "@", a space or a quote, so that the request reads it back
+// (ENGINE-002).
 std::string RequestValue(const std::string& value);
 
-// A task instance's name (ENGINE-002): <task>[:<param>=<value>[,<param>=<value>...]]@<config>,
-// with every parameter, in declaration order, separated by commas.
+// <task>[:<param>=<value>[,<param>=<value>...]]@<config>, with the
+// parameters given, in their order, separated by commas: with every
+// parameter, the full name python jobs get as task (DSL-025); with those of
+// PrintedParams, the task instance as Jolt prints it (ENGINE-002).
 std::string InstanceName(const std::string& task, const BoundParams& params, const std::string& config);
+
+// The parameters of params bound to a value other than the default the task
+// declares, in declaration order: a parameter without a default always, and
+// one whose default can't be evaluated too. A value that jolt build -d gives
+// isn't a default (DSL-004). These name a task instance where Jolt prints it
+// and in its output and log directories (ENGINE-002, ENGINE-004, ENGINE-006).
+BoundParams PrintedParams(const TaskDef& t, const BoundParams& params, const Config& config, EvalContext ctx);
 
 // One entry of requires (DSL-007).
 struct DepRef {

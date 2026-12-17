@@ -185,6 +185,7 @@ requirements:
       - src/cli/fmt.cpp
       - src/cli/build.cpp
       - cmd/jolt/main.cpp
+      - src/engine/session.cpp
     evidence:
       - kind: unit
         ref: tests/dsl/format_test.cpp#DSL017
@@ -192,6 +193,10 @@ requirements:
         ref: tests/cli/fmt_test.cpp#FmtTest
       - kind: acceptance
         ref: tests/acceptance/build_test.cpp#BuildTest.DSL017_S02_UnformattedRecipeFailsTheBuild
+      - kind: acceptance
+        ref: tests/acceptance/rules_test.cpp#RulesTest.DSL017_S11_ARulesFileWithTheOldKeywordProvidesFailsTheBuildUntilItIsFormatted
+      - kind: acceptance
+        ref: tests/acceptance/remote_include_test.cpp#RemoteIncludeTest.DSL017_S12_ARemoteIncludeThatIsntInCanonicalFormatStillBuilds
   - id: ENGINE-001
     implementation:
       - src/engine/discover.hpp
@@ -296,6 +301,10 @@ requirements:
       - src/dsl/classes.cpp
       - src/engine/session.cpp
       - src/engine/session.hpp
+      - src/cli/main.cpp
+      - src/cli/build.cpp
+      - src/cli/inspect.cpp
+      - src/cli/clean.cpp
     evidence:
       - kind: acceptance
         ref: tests/acceptance/session_test.cpp#DSL004Test
@@ -309,6 +318,12 @@ requirements:
         ref: tests/dsl/instance_test.cpp#DSL004
       - kind: unit
         ref: tests/dsl/parser_test.cpp#DSL004Parser
+      - kind: acceptance
+        ref: tests/acceptance/needed_test.cpp#NeededTest.DSL004
+      - kind: acceptance
+        ref: tests/acceptance/inspect_test.cpp#InspectTest.DSL004
+      - kind: unit
+        ref: tests/cli/main_test.cpp#CLI.DSL004
   # DIST-003: the trees, the push, staging and placement are built and
   # tested without the network (an in-memory store, simulated workers).
   # dist::ObjectStore is backed by the shared cache's ObjectStore service
@@ -1929,6 +1944,8 @@ requirements:
         ref: tests/acceptance/switch_test.cpp#SwitchTest.DSL013
       - kind: acceptance
         ref: tests/acceptance/config_reads_test.cpp#ConfigReadsTest.DSL013_S09
+      - kind: unit
+        ref: tests/dsl/exports_test.cpp#DSL013
   - id: DSL-010
     implementation:
       - src/dsl/classes.hpp

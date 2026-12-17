@@ -93,9 +93,9 @@ rule jolt.proto {
       run     = ["${host.protoc}", "--plugin=protoc-gen-gopp=${protoc_gen_gopp}", "--gopp_out=grpc:${out}/gen", "-I", p.dir, p]
     }
   }
-  provides sources += outputs(".pb.cpp")
-  provides headers += outputs(".pb.hpp")
-  provides incpaths += outputs("gen/")
+  provide sources += outputs(".pb.cpp")
+  provide headers += outputs(".pb.hpp")
+  provide incpaths += outputs("gen/")
 }
 
 # The ADR-0021 check, scripts/check_gopp_only.py: Jolt's code in src/,

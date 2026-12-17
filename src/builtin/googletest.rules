@@ -65,5 +65,5 @@ rule googletest.run {
     files: list<path> = outputs(".xml")
   }
   # The reports, for a later use line of the task (DSL-008).
-  provides report = outputs(".xml")
+  provide report = outputs(".xml")
 }

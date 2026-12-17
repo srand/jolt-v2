@@ -246,9 +246,10 @@ struct ConfigPresets {
 // naming the address, the value's file and line and the configuration.
 std::optional<Error> CheckConfigPresets(const std::string& config, const std::vector<Config::PresetUse>& uses, const ConfigPresets& presets);
 
-// The task-scope addresses that the use blocks of a task's body read on the
-// right sides of their assignments, as cxx.defines, also in the cases of
-// switches; a dotted name read there counts as declared (DSL-008 rule 11).
+// The task-scope addresses that the use blocks and export blocks of a task's
+// body read on the right sides of their assignments, as cxx.defines, also in
+// the cases of switches; a dotted name read there counts as declared
+// (DSL-008 rule 11, DSL-009).
 // Dotted names that name a result of the task's use lines, or config.<name>,
 // aren't addresses.
 std::set<std::string> UseBlockReads(const TaskDef& t);

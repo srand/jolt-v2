@@ -13,6 +13,9 @@ struct InspectOptions {
     int verbosity = 0;       // -v: jobs by kind and name; -vv: everything (ENGINE-006)
     std::string salt;        // --salt (ENGINE-008)
     bool json = false;       // --json
+    // -d, --default <task>:<param>=<value>[,...] (DSL-004): each option as
+    // given, as "-d lib:debug=true", and its argument.
+    std::vector<std::pair<std::string, std::string>> defaults;
 };
 
 // Runs jolt inspect from directory cwd. Returns the exit code, as jolt build

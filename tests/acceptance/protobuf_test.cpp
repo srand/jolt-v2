@@ -573,7 +573,7 @@ TEST_F(ProtobufTest, PROTO001_S11_GrpcWithAProtoADependencyGeneratesIsAnEvaluati
     outputs = ["api.proto"]
     run     = ["${host.jtcopy}", "__jolt-test", "tree", "${out}", "api.proto=syntax = 'proto3'; package api; message Hello { string name = 1; } service Greeter { rpc Say(Hello) returns (Hello); }"]
   }
-  provides protos = outputs(".proto")
+  provide protos = outputs(".proto")
 }
 )");
     write("protogen/jolt.build", "task protogen {\n  pg = use rule.gen.proto\n  export protos { files = pg.protos }\n}\n");
@@ -620,7 +620,7 @@ TEST_F(ProtobufTest, DSL002_S10_TheDirOfAFileAJobProducesIsADirectoryOfThatJobsO
     outputs = ["gen/types.proto", "gen/api.proto"]
     run     = ["${host.jtcopy}", "__jolt-test", "tree", "${out}", "gen/types.proto=syntax = 'proto3'; package api; message Person { string name = 1; }", "gen/api.proto=syntax = 'proto3'; package api; import 'types.proto'; message Hello { Person person = 1; }"]
   }
-  provides protos = outputs(".proto")
+  provide protos = outputs(".proto")
 }
 )");
     const bool link = needModule("protobuf");

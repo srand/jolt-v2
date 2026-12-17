@@ -49,6 +49,9 @@ std::string InterruptedText(std::size_t running);
 struct SessionOptions {
     std::string cwd;
     std::vector<std::string> requests;  // as on the command line: lib:debug=true@linux-amd64-gcc
+    // jolt build -d <task>:<param>=<value>[,...]: each option as given, as
+    // -d or --default with its argument, and the argument (DSL-004).
+    std::vector<std::pair<std::string, std::string>> defaults;
     bool keep_going = false;
     bool force = false;  // jolt build --force: the requested task instances' jobs miss the cache (ENGINE-007)
     std::string salt;    // jolt build --salt: in every job's fingerprint (ENGINE-008)
@@ -239,6 +242,7 @@ struct Inspection {
         std::optional<dsl::Value> default_value;
         std::optional<dsl::Value> value;    // as the request binds it
         bool is_default = false;
+        std::string from_option;            // the -d option that gives its value, if one does (DSL-004)
     };
     std::vector<Param> params;
     std::vector<std::string> unbound;  // params without a default the request doesn't bind

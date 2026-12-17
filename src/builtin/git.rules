@@ -32,5 +32,5 @@ rule git {
   # The checkout, for the later use lines of the same task: the field dir
   # of an assigned result (src = use rule.git, then srcdir = src.dir), or
   # else git.dir in task scope (DSL-008).
-  provides dir = outputs("tree/")[0]
+  provide dir = outputs("tree/")[0]
 }

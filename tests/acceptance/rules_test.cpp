@@ -28,8 +28,8 @@ const char* pbRule = R"(rule pb {
       run     = ["${protoc}", "--cpp_out=${out}", p]
     }
   }
-  provides sources += outputs(".pb.cc")
-  provides headers += outputs(".pb.h")
+  provide sources += outputs(".pb.cc")
+  provide headers += outputs(".pb.h")
 }
 rule pb.count {
   param sources: list<path> = []
@@ -779,17 +779,17 @@ const char* ppRules = R"(rule gen.pp {
     outputs = ["gen/", "gen/a.cc", "gen/a.h", "a.txt"]
     run     = ["pp"]
   }
-  provides sources += outputs(".cc")
-  provides headers += outputs(".h")
-  provides incpaths += outputs("gen/")
-  provides docs += outputs(".txt")
+  provide sources += outputs(".cc")
+  provide headers += outputs(".h")
+  provide incpaths += outputs("gen/")
+  provide docs += outputs(".txt")
 }
 rule gen.docs {
   job {
     outputs = ["a.txt"]
     run     = ["pp"]
   }
-  provides docs += outputs(".txt")
+  provide docs += outputs(".txt")
 }
 rule cc.archive {
   param sources: list<path>
@@ -842,7 +842,7 @@ TEST_F(RulesTest, DSL008_S25_AnUnassignedUseProvidesIntoItsOwnFamily) {
 
 TEST_F(RulesTest, DSL008_S26_ProvidingIntoAnotherFamilyIsAnError) {
     std::string rule = pbRule;
-    rule.replace(rule.find("provides sources"), 16, "provides cxx.sources");
+    rule.replace(rule.find("provide sources"), 15, "provide cxx.sources");
     write("build/rules/pb.rules", rule);
     write("api/jolt.build", "task api {\n  use rule.pb { protos = glob(\"proto/*.proto\") }\n}\n");
     auto r = run({"api"});
@@ -896,13 +896,34 @@ TEST_F(RulesTest, DSL008_S30_TheSameRuleUsedTwiceUnassignedSeesTheFirstUsesProvi
     outputs = ["step.txt"]
     run     = ["step"] + names
   }
-  provides names += ["step"]
+  provide names += ["step"]
 }
 )");
     write("t/jolt.build", "task t {\n  use rule.demo.step\n  use rule.demo.step\n}\n");
     auto r = run({"t"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     EXPECT_EQ(ruleArgs(r, "t@linux-amd64-gcc", "demo.step"), (std::vector<std::string>{"\"step\"", "\"step\" \"step\""}));
+}
+
+// The earlier spelling provides parses as provide (DSL-008), but a rules
+// file of the workspace that holds it isn't in canonical format, so the
+// build fails naming the file and the line (DSL-017 rule 2).
+TEST_F(RulesTest, DSL017_S11_ARulesFileWithTheOldKeywordProvidesFailsTheBuildUntilItIsFormatted) {
+    const std::string text = R"(rule demo.step {
+  param names: list<string> = []
+  job {
+    outputs = ["step.txt"]
+    run     = ["step"] + names
+  }
+  provides names += ["step"]
+}
+)";
+    write("build/rules/step.rules", text);
+    write("t/jolt.build", "task t {\n  use rule.demo.step\n  use rule.demo.step\n}\n");
+    auto r = run({"t"});
+    EXPECT_EQ(r.exit_code, 1);
+    std::string e = errors(r);
+    for (const char* s : {"build/rules/step.rules:7:", "jolt fmt"}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
 }
 
 TEST_F(RulesTest, DSL008_S34_AResultNamedLikeATaskParamIsAnError) {
@@ -1134,7 +1155,7 @@ rule pack.assets {
         EXPECT_NE(args(i.jobs[0]).find("icons/logo.png"), std::string::npos) << args(i.jobs[0]);
     }
     ASSERT_EQ(inputs.size(), 2u) << errors(r);
-    EXPECT_EQ(inputs.at("pkg:more=false@linux-amd64-gcc"), (std::vector<std::string>{"icons/logo.png"}));
+    EXPECT_EQ(inputs.at("pkg@linux-amd64-gcc"), (std::vector<std::string>{"icons/logo.png"}));
     EXPECT_EQ(inputs.at("pkg:more=true@linux-amd64-gcc"), (std::vector<std::string>{"icons/logo.png", "logos/mark.png"}));
     // A value in the use block: the default isn't read.
     write("pkg/jolt.build", "task pkg {\n  requires = [icons]\n  use rule.pack.bundle { files = [\"readme.txt\"] }\n}\n");

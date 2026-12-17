@@ -52,8 +52,8 @@ rule rust.executable {
   }
   # The program and the crates, for a later use line of the task (DSL-008,
   # RUST-003).
-  provides program = outputs("")[1]
-  provides cache = outputs("crates/")[0]
+  provide program = outputs("")[1]
+  provide cache = outputs("crates/")[0]
 }
 
 rule rust.test {
@@ -128,6 +128,6 @@ rule rust.test {
   }
   # The crates and the merged report, for a later use line of the task
   # (DSL-008, RUST-002, RUST-003).
-  provides cache = outputs("crates/")[0]
-  provides report = outputs(".xml")[0]
+  provide cache = outputs("crates/")[0]
+  provide report = outputs(".xml")[0]
 }

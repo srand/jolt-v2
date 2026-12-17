@@ -145,7 +145,7 @@ private:
         case Stmt::Kind::tool:
             return "tool " + s.name + " = task " + expr(*s.value, level);
         case Stmt::Kind::provides:
-            return "provides " + s.name + " " + s.op + " " + expr(*s.value, level);
+            return "provide " + s.name + " " + s.op + " " + expr(*s.value, level);
         case Stmt::Kind::for_each:
             return "for each " + s.name + " in " + expr(*s.value, level) + " " + body(*s.body, level);
         case Stmt::Kind::inherit: {

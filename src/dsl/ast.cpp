@@ -61,7 +61,7 @@ std::string dumpStmt(const Stmt& s) {
     case Stmt::Kind::tool:
         return std::format("(tool {} {})", s.name, Dump(*s.value));
     case Stmt::Kind::provides:
-        return std::format("(provides {} {} {})", s.name, s.op, Dump(*s.value));
+        return std::format("(provide {} {} {})", s.name, s.op, Dump(*s.value));
     case Stmt::Kind::for_each:
         return std::format("(for {} {}{})", s.name, Dump(*s.value), dumpBody(*s.body));
     case Stmt::Kind::switch_: {

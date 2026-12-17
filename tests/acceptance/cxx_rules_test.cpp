@@ -322,7 +322,7 @@ rule gen.header {
     outputs = ["gen.h"]
     run     = ["${host.jolttest}", "__jolt-test", "copy", file, "${out}/gen.h"]
   }
-  provides headers += outputs(".h")
+  provide headers += outputs(".h")
 }
 )");
     write("mixed/jolt.build", R"(task mixed {

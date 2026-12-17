@@ -192,7 +192,7 @@ TEST_F(PerFileTest, DSL012_S07_GeneratedFilesReceivedThroughAResultCanBeMatched)
     outputs = ["a.pb.cc"]
     run     = ["gen"]
   }
-  provides sources += outputs(".pb.cc")
+  provide sources += outputs(".pb.cc")
 }
 )");
     write("api/jolt.build", R"(task api {
@@ -232,7 +232,7 @@ TEST_F(PerFileTest, DSL012_GeneratedFilesProvidedIntoTaskScopeCanBeMatched) {
     outputs = ["a.pb.cc", "b.pb.cc"]
     run     = ["gen"]
   }
-  provides sources += outputs(".pb.cc")
+  provide sources += outputs(".pb.cc")
 }
 
 rule gen.b {
@@ -271,7 +271,7 @@ TEST_F(PerFileTest, DSL012_AFileBlockReadingAMissingResultFieldIsAnErrorEvenIfNo
     outputs = ["gen/"]
     run     = ["gen"]
   }
-  provides incpaths += outputs("gen/")
+  provide incpaths += outputs("gen/")
 }
 
 rule chk.one {
@@ -367,8 +367,8 @@ TEST_F(PerFileTest, DSL012_AFileBlockReadsAResult) {
     outputs = ["gen/", "gen/a.pb.cc"]
     run     = ["gen"]
   }
-  provides sources += outputs(".pb.cc")
-  provides incpaths += outputs("gen/")
+  provide sources += outputs(".pb.cc")
+  provide incpaths += outputs("gen/")
 }
 )");
     write("api/jolt.build", R"(task api {
@@ -392,7 +392,7 @@ TEST_F(PerFileTest, DSL012_AFileBlockReadingAResultForARuleBeforeItsUseLineIsAnE
     outputs = ["gen/"]
     run     = ["gen"]
   }
-  provides incpaths += outputs("gen/")
+  provide incpaths += outputs("gen/")
 }
 )");
     write("api/a.cpp", "");

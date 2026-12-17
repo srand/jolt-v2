@@ -58,9 +58,9 @@ rule gen.tree {
     outputs = ["tree/"]
     run     = ["gen", "${out}/tree"]
   }
-  provides dir = outputs("tree/")[0]
+  provide dir = outputs("tree/")[0]
   export headers { incpaths: list<path> = [] }
-  provides docs = outputs("tree/")[0]
+  provide docs = outputs("tree/")[0]
 }
 )";
 
@@ -277,7 +277,7 @@ TEST(DSL008, AProvidedValueOfAnotherTypeThanTheParamIsAnError) {
     outputs = ["tree/"]
     run     = ["gen", "${out}/tree"]
   }
-  provides dir = outputs("tree/")[0]
+  provide dir = outputs("tree/")[0]
 }
 
 rule gen.label {

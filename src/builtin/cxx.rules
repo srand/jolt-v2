@@ -100,7 +100,7 @@ rule cxx.library {
         libs  = libs
       }
       # The library, for a later use line of the task (DSL-008, CXX-002).
-      provides library = outputs(".a")
+      provide library = outputs(".a")
     }
     case true {
       job cxx.link {
@@ -120,7 +120,7 @@ rule cxx.library {
         libs    = libs
         runtime = unique(deps.shared.files + deps.shared.runtime)
       }
-      provides library = outputs(".so") + outputs(".dylib") + outputs(".dll") + outputs(".lib")
+      provide library = outputs(".so") + outputs(".dylib") + outputs(".dll") + outputs(".lib")
     }
   }
 }
@@ -195,5 +195,5 @@ rule cxx.executable {
   }
   # The program, for a later use line of the task (DSL-008), as
   # rule.go.executable and rule.rust.executable provide theirs.
-  provides program = [for o in outputs("") if o.ext != ".o" && o.ext != ".obj" && o.ext != ".ddi": o][0]
+  provide program = [for o in outputs("") if o.ext != ".o" && o.ext != ".obj" && o.ext != ".ddi": o][0]
 }

@@ -48,8 +48,8 @@ rule go.executable {
   }
   # The program and the module cache, for a later use line of the task
   # (DSL-008, GO-003).
-  provides program = outputs("")[1]
-  provides cache = outputs("modcache/")[0]
+  provide program = outputs("")[1]
+  provide cache = outputs("modcache/")[0]
 }
 
 rule go.test {
@@ -132,6 +132,6 @@ rule go.test {
   }
   # The module cache and the merged report, for a later use line of the
   # task (DSL-008, GO-002, GO-003).
-  provides cache = outputs("modcache/")[0]
-  provides report = outputs(".xml")[0]
+  provide cache = outputs("modcache/")[0]
+  provide report = outputs(".xml")[0]
 }

@@ -46,7 +46,7 @@ rule gen {
     outputs = ["gen/"]
     run     = ["gen"]
   }
-  provides incs += outputs("gen/")
+  provide incs += outputs("gen/")
 }
 )";
 

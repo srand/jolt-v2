@@ -44,28 +44,28 @@ rule oci.pull {
   # oci.archive, oci.name, oci.digest and oci.platform in task scope.
   # archive and digest are one path each. A rule.oci.build of a later use
   # line finds the image under its name either way (DOCKER-001).
-  provides archive = outputs(".oci.tar")[0]
+  provide archive = outputs(".oci.tar")[0]
   switch name == "" {
     case true {
       export image { name: string = image }
-      provides name = image
+      provide name = image
     }
     case false {
       export image { name: string = name }
-      provides name = name
+      provide name = name
     }
   }
-  provides digest = outputs(".digest")[0]
+  provide digest = outputs(".digest")[0]
   switch platforms == [] {
     case true {
       switch platform == "" {
         case true {
           export image { platform: string = "${config.os}/${config.arch}" }
-          provides platform = "${config.os}/${config.arch}"
+          provide platform = "${config.os}/${config.arch}"
         }
         case false {
           export image { platform: string = platform }
-          provides platform = platform
+          provide platform = platform
         }
       }
     }
@@ -119,16 +119,16 @@ rule oci.build {
       }
       # The image's files, for the later use lines of the same task
       # (DSL-008), as rule.oci.pull provides them.
-      provides archive = (outputs(".oci.tar") + outputs(".oci.tar.gz") + outputs(".oci.tar.bz2") + outputs(".oci.tar.xz") + outputs(".oci.tar.zst") + outputs(".oci.tar.lz4"))[0]
-      provides digest = outputs(".digest")[0]
+      provide archive = (outputs(".oci.tar") + outputs(".oci.tar.gz") + outputs(".oci.tar.bz2") + outputs(".oci.tar.xz") + outputs(".oci.tar.zst") + outputs(".oci.tar.lz4"))[0]
+      provide digest = outputs(".digest")[0]
     }
     case true {
       export image {
         rootfs = outputs("rootfs/")
         digest = outputs(".digest")
       }
-      provides rootfs = outputs("rootfs/")[0]
-      provides digest = outputs(".digest")[0]
+      provide rootfs = outputs("rootfs/")[0]
+      provide digest = outputs(".digest")[0]
     }
   }
   switch tags == [] {

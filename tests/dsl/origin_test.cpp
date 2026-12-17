@@ -24,7 +24,7 @@ const char* rulesText = R"(rule r {
 }
 
 rule r.p {
-  provides flags += ["provided"]
+  provide flags += ["provided"]
 }
 
 rule tidy.run {

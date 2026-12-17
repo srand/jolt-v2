@@ -161,3 +161,41 @@ TEST(CLI, ENGINE006_TheTotalTimeIsRoundedDown) {
     EXPECT_EQ(TotalTimeText(S(3599.9)), "59 min 59 s");
     EXPECT_EQ(TotalTimeText(S(3600.0)), "1 h 0 min");
 }
+
+// ---- -d, --default (DSL-004)
+
+TEST(CLI, DSL004_BuildInspectAndCleanTakeDAndListDoesnt) {
+    for (const char* cmd : {"build", "inspect", "clean"}) {
+        EXPECT_NE(run({cmd, "--help"}).out.find("-d, --default"), std::string::npos) << cmd;
+    }
+    auto r = run({"list", "-d", "lib:debug=true"});
+    EXPECT_EQ(r.code, 2);
+    EXPECT_NE(r.err.find("unknown shorthand flag"), std::string::npos) << r.err;
+}
+
+// The error names each option as given, -d or --default (DSL-004 rule 12).
+TEST(CLI, DSL004_TheErrorNamesTheOptionAsGiven) {
+    std::string ws = gopp::os::TempDir().str() + "/jolt-cli-d-" + std::to_string(gopp::os::Getpid());
+    gopp::os::RemoveAll(ws);
+    gopp::os::MkdirAll(ws + "/lib", 0777);
+    gopp::os::WriteFile(ws + "/jolt.workspace",
+                        "workspace {\n  default_config = linux-amd64-gcc\n}\nconfig linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = \"amd64\"\n"
+                        "  toolchain = \"gcc\"\n}\n",
+                        0666);
+    gopp::os::WriteFile(ws + "/lib/jolt.build", "task lib {\n  param debug: bool = false\n}\n", 0666);
+    auto at = [&](std::vector<std::string> args) {
+        gopp::bytes::Buffer out, err;
+        int code = jolt::cli::Main(std::move(args), ws, out, err);
+        return ::Run{code, out.String().str(), err.String().str()};
+    };
+    for (const auto& [args, option] : std::vector<std::pair<std::vector<std::string>, std::string>>{
+             {{"build", "--default", "lbi:debug=true", "lib"}, "--default lbi:debug=true"},
+             {{"build", "--default=lbi:debug=true", "lib"}, "--default lbi:debug=true"},
+             {{"build", "-d", "lbi:debug=true", "lib"}, "-d lbi:debug=true"},
+             {{"build", "-dlbi:debug=true", "lib"}, "-d lbi:debug=true"}}) {
+        auto r = at(args);
+        EXPECT_EQ(r.code, 2) << option;
+        EXPECT_NE(r.err.find(option + ": there is no task named \"lbi\""), std::string::npos) << r.err;
+    }
+    gopp::os::RemoveAll(ws);
+}

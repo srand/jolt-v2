@@ -50,8 +50,8 @@ toolchain gcc13x : gcc13 { cxx = "/opt/gcc-13/bin/g++" }
       run     = ["${protoc}", "--cpp_out=${out}", p]
     }
   }
-  provides cxx.sources += outputs(".pb.cc")
-  provides cxx.headers += outputs(".pb.h")
+  provide cxx.sources += outputs(".pb.cc")
+  provide cxx.headers += outputs(".pb.h")
 }
 )"},
     {"net/jolt.build", R"(component net {

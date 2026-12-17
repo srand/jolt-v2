@@ -61,7 +61,7 @@ rule text.shout {
     outputs = ["out.txt"]
     run     = ["${host.sh}", "-c", "while read l; do echo \"$l!\"; done < \"$0\" > ${out}/out.txt", src]
   }
-  provides texts += outputs(".txt")
+  provide texts += outputs(".txt")
   export out { files = outputs(".txt") }
 }
 

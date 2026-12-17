@@ -5,13 +5,17 @@
 
 #include <functional>
 #include <optional>
-#include <vector>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace jolt::cli {
 
 struct BuildOptions {
     std::vector<std::string> requests;  // build requests, as lib:debug=true@linux-amd64-gcc
+    // -d, --default <task>:<param>=<value>[,...] (DSL-004): each option as
+    // given, as "-d lib:debug=true", and its argument.
+    std::vector<std::pair<std::string, std::string>> defaults;
     bool keep_going = false;            // --keep-going (ENGINE-003)
     bool force = false;                 // --force (ENGINE-007)
     std::string salt;                   // --salt (ENGINE-008)

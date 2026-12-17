@@ -63,8 +63,8 @@ rule version_header {
     outputs = ["gen/", "gen/version.h"]
     run     = ["${host.python3}", script, version, "${out}/gen/version.h"]
   }
-  provides headers += outputs(".h")
-  provides incpaths += outputs("gen/")
+  provide headers += outputs(".h")
+  provide incpaths += outputs("gen/")
 }
 ```
 
@@ -319,9 +319,9 @@ rule proto.cxx {
       run     = ["${protoc}", "--cpp_out=${out}/gen", "-I", p.dir, p]
     }
   }
-  provides sources += outputs(".pb.cc")
-  provides headers += outputs(".pb.h")
-  provides incpaths += outputs("gen/")
+  provide sources += outputs(".pb.cc")
+  provide headers += outputs(".pb.h")
+  provide incpaths += outputs("gen/")
 }
 ```
 
@@ -412,16 +412,22 @@ rule unittests {
 }
 ```
 
-## provides
+## provide
 
-`provides <name> += <list>` names a value by its short name. When the task
+`provide <name> += <list>` names a value by its short name. When the task
 assigns the use to a result (`pb = use rule.proto.cxx`), the value is the
 field `pb.<name>` of the result, which the task passes to the rules after
 it in their use blocks. Otherwise it is added to the task-scope value
 `<family>.<name>` of the rule's own family, for the rules of that family
 listed after this one. A rule can't provide into another family's values:
-`provides cxx.sources += ...` is an error. See
+`provide cxx.sources += ...` is an error. See
 [How values reach rules](../language/data-flow.md#provides-one-rule-feeds-the-next).
+
+Earlier versions of the language spelled the statement `provides`. That
+spelling still parses, with the same meaning, but a file that holds it
+isn't in canonical format: `jolt build` fails on it until `jolt fmt`
+rewrites it to `provide`. The files of a remote include are read as they
+are, so a remote include that still says `provides` builds.
 
 ## switch in a rule
 

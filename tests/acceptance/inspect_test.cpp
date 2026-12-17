@@ -201,7 +201,7 @@ TEST_F(InspectTest, ENGINE009_S04_TheDebugLevelShowsJobsFingerprintsAndCacheStat
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     const Inspection& in = *r.inspection;
     ASSERT_EQ(in.jobs.size(), 2u);
-    EXPECT_EQ(fingerprints(in), fingerprints(b, "lib:debug=false,backend=epoll@linux-amd64-gcc"));
+    EXPECT_EQ(fingerprints(in), fingerprints(b, "lib:backend=epoll@linux-amd64-gcc"));
     for (const auto& j : in.jobs) {
         EXPECT_TRUE(j.cached) << j.name;
         EXPECT_FALSE(j.command.empty()) << j.name;
@@ -254,7 +254,7 @@ TEST_F(InspectTest, ENGINE009_S07_SaltedFingerprints) {
     ASSERT_EQ(b.exit_code, 0);
     auto r = inspect("lib:backend=epoll", InspectLevel::debug, "2026-11");
     ASSERT_EQ(r.exit_code, 0) << errors(r);
-    EXPECT_EQ(fingerprints(*r.inspection), fingerprints(b, "lib:debug=false,backend=epoll@linux-amd64-gcc"));
+    EXPECT_EQ(fingerprints(*r.inspection), fingerprints(b, "lib:backend=epoll@linux-amd64-gcc"));
     for (const auto& j : r.inspection->jobs) EXPECT_TRUE(j.cached) << j.name;
     // -s selects the debug level without -vv.
     auto [code, text] = cli({"-s", "2026-11", "lib:backend=epoll"});
@@ -268,7 +268,7 @@ TEST_F(InspectTest, ENGINE009_S08_JsonOutputForTools) {
     ASSERT_EQ(code, 0) << text;
     EXPECT_TRUE(text.starts_with("{\"task\":\"lib\"")) << text;
     EXPECT_NE(text.find("\"name\":\"backend\",\"type\":\"string\",\"doc\":\"\",\"allowed\":[\"epoll\",\"uring\"]"), std::string::npos) << text;
-    EXPECT_NE(text.find("\"instance\":{\"name\":\"lib:debug=false,backend=epoll@linux-amd64-gcc\""), std::string::npos) << text;
+    EXPECT_NE(text.find("\"instance\":{\"name\":\"lib:backend=epoll@linux-amd64-gcc\""), std::string::npos) << text;
     // Everything the debug level shows, without -vv.
     for (const char* s : {"\"inputs\":[", "\"command\":[", "\"influences\":{"}) EXPECT_NE(text.find(s), std::string::npos) << s << "\n" << text;
 }
@@ -340,14 +340,14 @@ TEST_F(InspectTest, ENGINE009_S11_TheVerboseLevelShowsEachJobsKindAndNameOnly) {
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     ASSERT_EQ(r.inspection->jobs.size(), 2u);
     EXPECT_EQ(r.inspection->jobs[0].kind, "cxx.compile");
-    EXPECT_EQ(r.inspection->jobs[0].name, "lib:debug=false,backend=epoll@linux-amd64-gcc cxx.compile a.cpp.o");
+    EXPECT_EQ(r.inspection->jobs[0].name, "lib:backend=epoll@linux-amd64-gcc cxx.compile a.cpp.o");
     for (const auto& j : r.inspection->jobs) {
         EXPECT_FALSE(j.fingerprint) << j.name;
         EXPECT_TRUE(j.inputs.empty() && j.outputs.empty() && j.command.empty()) << j.name;
     }
     auto [code, text] = cli({"-v", "lib:backend=epoll"});
     EXPECT_EQ(code, 0) << text;
-    EXPECT_NE(text.find("lib:debug=false,backend=epoll@linux-amd64-gcc cxx.compile a.cpp.o"), std::string::npos) << text;
+    EXPECT_NE(text.find("lib:backend=epoll@linux-amd64-gcc cxx.compile a.cpp.o"), std::string::npos) << text;
     EXPECT_NE(text.find("cxx.archive"), std::string::npos) << text;
     for (const char* s : {"fingerprint", "inputs", "outputs", "command"}) EXPECT_EQ(text.find(s), std::string::npos) << s << "\n" << text;
 }
@@ -784,6 +784,26 @@ TEST_F(InspectTest, ENGINE009_Contract_ATaskInstanceValidates) {
                         "jolt.build\",\"line\":12}]}]"),
               std::string::npos)
         << text;
+}
+
+// jolt inspect --json gives a value from -d the origin of the option, as given
+// (DSL-004 rule 25, user decision 2026-12-11); a bound value has none.
+TEST_F(InspectTest, DSL004_S23_JsonGivesAValueFromDTheOriginOfTheOption) {
+    auto [code, text] = cli({"--json", "-d", "lib:debug=true", "lib:backend=epoll"});
+    ASSERT_EQ(code, 0) << text;
+    EXPECT_EQ(validationErrors(text), "") << text;
+    EXPECT_NE(text.find("\"name\":\"debug\",\"type\":\"bool\",\"doc\":\"Build with assertions.\",\"default\":false,\"value\":true,\"is_default\":false,"
+                        "\"origin\":{\"kind\":\"option\",\"name\":\"-d lib:debug=true\",\"others\":false}}"),
+              std::string::npos)
+        << text;
+    auto backend = text.find("\"name\":\"backend\"");
+    ASSERT_NE(backend, std::string::npos) << text;
+    auto end = text.find('}', backend);
+    EXPECT_EQ(text.substr(backend, end - backend).find("\"origin\""), std::string::npos) << text;
+    // --default is named by its long name.
+    auto [lcode, ltext] = cli({"--json", "--default=lib:debug=true", "lib:backend=epoll"});
+    ASSERT_EQ(lcode, 0) << ltext;
+    EXPECT_NE(ltext.find("\"origin\":{\"kind\":\"option\",\"name\":\"--default lib:debug=true\",\"others\":false}"), std::string::npos) << ltext;
 }
 
 TEST_F(InspectTest, ENGINE009_Contract_AnUnboundParameterValidates) {

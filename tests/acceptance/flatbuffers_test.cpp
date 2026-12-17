@@ -333,7 +333,7 @@ TEST_F(FlatbuffersTest, FLATBUF001_S07_GrpcWithASchemaTheTaskGeneratesIsAnEvalua
     outputs = ["monster.fbs"]
     run     = ["${host.jtcopy}", "__jolt-test", "tree", "${out}", "monster.fbs=namespace msg; table Monster { name: string; hp: short = 100; } root_type Monster;"]
   }
-  provides schemas = outputs(".fbs")
+  provide schemas = outputs(".fbs")
 }
 )");
     write("msg/jolt.build", "task msg {\n  fbs = use rule.gen.fbs\n  fb = use rule.flatbuffers.cxx {\n    schemas = fbs.schemas\n    grpc    = true\n  }\n"
@@ -377,7 +377,7 @@ TEST_F(FlatbuffersTest, FLATBUF001_AGeneratedSchemaIncludesOneBesideItWithTheDef
     outputs = ["fbs/vec.fbs", "fbs/monster.fbs"]
     run     = ["${host.jtcopy}", "__jolt-test", "tree", "${out}", "fbs/vec.fbs=namespace common; struct Vec3 { x: float; y: float; z: float; }", "fbs/monster.fbs=include 'vec.fbs'; namespace msg; table Monster { name: string; pos: common.Vec3; } root_type Monster;"]
   }
-  provides schemas = outputs(".fbs")
+  provide schemas = outputs(".fbs")
 }
 )");
     write("msg/jolt.build", "task msg {\n  fbs = use rule.gen.fbs\n  fb = use rule.flatbuffers.cxx { schemas = fbs.schemas }\n  export headers { incpaths += fb.incpaths }\n}\n");
@@ -398,7 +398,7 @@ TEST_F(FlatbuffersTest, FLATBUF001_S13_GrpcWithASchemaADependencyGeneratesIsAnEv
     outputs = ["monster.fbs"]
     run     = ["${host.jtcopy}", "__jolt-test", "tree", "${out}", "monster.fbs=namespace msg; table Monster { name: string; hp: short = 100; } root_type Monster;"]
   }
-  provides schemas = outputs(".fbs")
+  provide schemas = outputs(".fbs")
 }
 )");
     write("gen/jolt.build", "task fbsgen {\n  fbs = use rule.gen.fbs\n  export schemas { files = fbs.schemas }\n}\n");

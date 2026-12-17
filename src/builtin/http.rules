@@ -32,15 +32,15 @@ rule http.get {
       export download {
         dir: path = outputs("tree/")[0]
       }
-      provides dir = outputs("tree/")[0]
+      provide dir = outputs("tree/")[0]
     }
     case false {
       export download {
         dir: path  = outputs("file/")[0]
         file: path = outputs("")[0]
       }
-      provides dir = outputs("file/")[0]
-      provides file = outputs("")[0]
+      provide dir = outputs("file/")[0]
+      provide file = outputs("")[0]
     }
   }
 }
@@ -72,15 +72,15 @@ rule http.post {
       export download {
         dir: path = outputs("tree/")[0]
       }
-      provides dir = outputs("tree/")[0]
+      provide dir = outputs("tree/")[0]
     }
     case false {
       export download {
         dir: path  = outputs("file/")[0]
         file: path = outputs("")[0]
       }
-      provides dir = outputs("file/")[0]
-      provides file = outputs("")[0]
+      provide dir = outputs("file/")[0]
+      provide file = outputs("")[0]
     }
   }
 }

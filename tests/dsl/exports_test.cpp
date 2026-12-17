@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include <memory>
+#include <set>
 #include <string>
 #include <variant>
 #include <vector>
@@ -198,4 +199,201 @@ TEST(DSL016, ExportToolchainIsANamedArtifact) {
         "task t {\n  use rule.library\n  export toolchain {\n    kind = \"gcc\"\n    cc = \"bin/gcc\"\n    cxx = \"bin/g++\"\n    ar = \"bin/ar\"\n  }\n}\n"));
     EXPECT_EQ(field(e, "toolchain", "kind"), "\"gcc\"");
     EXPECT_EQ(field(e, "toolchain", "cxx"), "\"bin/g++\"");
+}
+
+// ---- export blocks that read task-scope values and hold switches (DSL-009
+// rules 11 to 14, DSL-013 rules 1 and 13)
+
+namespace {
+
+// rule.cc.library stands in for rule.cxx.library: a param defines that
+// defaults to [] and a headers artifact with a typed field defines.
+// rule.gen.defs provides into its own family's value gen.defines.
+const char* ccRules = R"(rule cc.library {
+  param defines: list<string> = []
+  param incpaths: list<path> = []
+  job {
+    outputs = ["lib.a"]
+    run     = ["ar"] + defines
+  }
+  export headers {
+    incpaths: list<path>  = []
+    defines: list<string> = []
+  }
+}
+
+rule cc.extra {
+  param defines: list<string> = ["EXTRA"]
+}
+
+rule gen.defs {
+  param defines: list<string> = []
+  provide defines += ["GEN"]
+}
+
+rule gen.lib {
+  param defines: list<string> = []
+  export headers {
+    defines: list<string> = []
+    switch config.os {
+      case "windows" { defines += ["GEN_WIN32"] }
+      default { defines += ["GEN_POSIX"] }
+    }
+  }
+}
+)";
+
+Config osConfig(const std::string& os) {
+    Config c;
+    c.name = os;
+    c.attrs["os"] = Value::String(os);
+    c.attrs["arch"] = Value::String("amd64");
+    c.attrs["toolchain"] = Value::String("gcc");
+    return c;
+}
+
+// Evaluates the task of lib/jolt.build with ccRules in a configuration with
+// the os given, recording the configuration's attributes it reads.
+std::variant<TaskEvaluation, Error> evaluateCc(const std::string& build, const std::string& os = "linux", std::set<std::string>* reads = nullptr,
+                                               const char* rules = ccRules) {
+    auto rf = CollectRules(parse("rules/cc.rules", rules, FileKind::rules));
+    if (auto* e = std::get_if<Error>(&rf)) return *e;
+    const RuleFile file = std::get<RuleFile>(rf);
+    auto ts = CollectTasks(parse("lib/jolt.build", build, FileKind::build));
+    if (auto* e = std::get_if<Error>(&ts)) return *e;
+    const TaskDef t = std::get<std::vector<TaskDef>>(ts).at(0);
+    const Config config = osConfig(os);
+    EvalContext ctx(t.file);
+    ctx.config_reads = reads;
+    return EvaluateTask(
+        t, {}, config,
+        [&](const std::string& n) -> std::optional<RuleDef> {
+            for (const auto& d : file.rules) {
+                if (d.name == n) return d;
+            }
+            return std::nullopt;
+        },
+        [](const std::string&) -> std::optional<HostDef> { return std::nullopt; }, ctx, Value::Map({}), "lib/");
+}
+
+}  // namespace
+
+TEST(DSL009, S14_AnExportBlockReadsATaskScopeValue) {
+    const auto e = ok(evaluateCc("task lib {\n  use rule.cc.library\n  cc.defines = [\"LIB_STATIC\"]\n  export headers { defines += cc.defines }\n}\n"));
+    EXPECT_EQ(field(e, "headers", "defines"), "[\"LIB_STATIC\"]");
+}
+
+TEST(DSL009, S15_AnExportBlockReadsTheTasksWholeValueWhereverItsAssignmentsAre) {
+    const auto e = ok(evaluateCc(R"(task lib {
+  export headers { defines += cc.defines }
+  use rule.cc.library
+  cc.defines  = ["A"]
+  cc.defines += ["B"]
+}
+)"));
+    EXPECT_EQ(field(e, "headers", "defines"), "[\"A\", \"B\"]");
+}
+
+TEST(DSL009, S16_AnExportBlockReadsTheTasksOwnValueNotWhatARuleProvided) {
+    const auto e = ok(evaluateCc(R"(task lib {
+  use rule.gen.defs
+  use rule.cc.library
+  gen.defines = ["OWN"]
+  export headers { defines += gen.defines }
+}
+)"));
+    EXPECT_EQ(field(e, "headers", "defines"), "[\"OWN\"]");
+}
+
+TEST(DSL009, S17_AnExportBlockReadingATaskScopeAddressNothingDeclaresIsAnError) {
+    auto e = err(evaluateCc("task lib {\n  use rule.cc.library\n  export headers { defines += cc.defins }\n}\n"));
+    EXPECT_EQ(e.path, "lib/jolt.build");
+    EXPECT_EQ(e.pos.line, 3);
+    EXPECT_NE(e.message.find("cc.defins"), std::string::npos) << e.message;
+}
+
+TEST(DSL009, S18_ABareReadOfAnAddressTheTaskDoesntSetAddsNothing) {
+    auto e = ok(evaluateCc("task lib {\n  use rule.cc.library\n  export headers { defines += cc.defines }\n}\n"));
+    EXPECT_EQ(field(e, "headers", "defines"), "[]");
+    // With =, the field keeps the value it has.
+    e = ok(evaluateCc("task lib {\n  use rule.cc.library\n  export headers { defines = [\"X\"] }\n  export headers { defines = cc.defines }\n}\n"));
+    EXPECT_EQ(field(e, "headers", "defines"), "[\"X\"]");
+}
+
+TEST(DSL009, S19_AnAddressTheTaskDoesntSetReadsAsItsParamsDefaultInsideAnExpression) {
+    const auto e = ok(evaluateCc("task lib {\n  use rule.cc.library\n  export headers { defines = cc.defines + [\"LIB\"] }\n}\n"));
+    EXPECT_EQ(field(e, "headers", "defines"), "[\"LIB\"]");
+}
+
+// DSL-009 rule 14: rules that give the address different defaults make
+// reading it inside an expression an error naming it and the location.
+TEST(DSL009, AnUnsetAddressWithDifferentDefaultsInsideAnExpressionIsAnError) {
+    auto e = err(evaluateCc("task lib {\n  use rule.cc.library\n  use rule.cc.extra\n  export headers { defines = cc.defines + [\"LIB\"] }\n}\n"));
+    EXPECT_EQ(e.pos.line, 4);
+    EXPECT_NE(e.message.find("cc.defines"), std::string::npos) << e.message;
+    EXPECT_NE(e.message.find("doesn't set"), std::string::npos) << e.message;
+}
+
+// DSL-009 rule 12, DSL-008 rule 14: a task-scope name only an export block
+// reads counts as declared.
+TEST(DSL009, ANameOnlyAnExportBlockReadsCountsAsDeclared) {
+    const auto e = ok(evaluateCc("task lib {\n  use rule.cc.library\n  cc.public = [\"PUB\"]\n  export headers { defines += cc.public }\n}\n"));
+    EXPECT_EQ(field(e, "headers", "defines"), "[\"PUB\"]");
+    auto bad = err(evaluateCc("task lib {\n  use rule.cc.library\n  cc.public = [\"PUB\"]\n}\n"));
+    EXPECT_EQ(bad.pos.line, 3);
+    EXPECT_NE(bad.message.find("cc.public"), std::string::npos) << bad.message;
+}
+
+// A comprehension's variable isn't a task-scope address.
+TEST(DSL009, AComprehensionsVariableInAnExportBlockIsntAnAddress) {
+    const auto e = ok(evaluateCc(
+        "task lib {\n  use rule.cc.library\n  cc.incpaths = [\"a/b.h\"]\n  export headers { incpaths = [for p in cc.incpaths: p.dir] }\n}\n"));
+    EXPECT_EQ(field(e, "headers", "incpaths"), "[path:lib/a]");
+}
+
+TEST(DSL013, S14_ASwitchInsideAnExportBlockChoosesAnExportedValue) {
+    const std::string build = R"(task lib {
+  use rule.cc.library
+  export headers {
+    incpaths = ["include"]
+    switch config.os {
+      case "windows" { defines += ["LIB_WIN32"] }
+      default { defines += ["LIB_POSIX"] }
+    }
+  }
+}
+)";
+    for (const auto& [os, defines] : std::vector<std::pair<std::string, std::string>>{{"windows", "[\"LIB_WIN32\"]"}, {"linux", "[\"LIB_POSIX\"]"}}) {
+        std::set<std::string> reads;
+        const auto e = ok(evaluateCc(build, os, &reads));
+        EXPECT_EQ(field(e, "headers", "defines"), defines) << os;
+        EXPECT_EQ(field(e, "headers", "incpaths"), "[path:lib/include]") << os;
+        EXPECT_TRUE(reads.contains("os")) << os;
+    }
+}
+
+// The same in a rule's export block (DSL-013 rule 1).
+TEST(DSL013, ASwitchInsideARulesExportBlockChoosesAnExportedValue) {
+    for (const auto& [os, defines] : std::vector<std::pair<std::string, std::string>>{{"windows", "[\"GEN_WIN32\"]"}, {"linux", "[\"GEN_POSIX\"]"}}) {
+        std::set<std::string> reads;
+        const auto e = ok(evaluateCc("task lib {\n  use rule.gen.lib\n}\n", os, &reads));
+        EXPECT_EQ(field(e, "headers", "defines"), defines) << os;
+        EXPECT_TRUE(reads.contains("os")) << os;
+    }
+}
+
+TEST(DSL013, S15_ATypedFieldDeclaredInASwitchOfARulesExportBlockIsAnError) {
+    const char* rules = R"(rule gen.lib {
+  export headers {
+    defines: list<string> = []
+    switch config.os {
+      case "linux" { defines += ["LINUX"] }
+      case "windows" { defines: list<string> = ["WIN"] }
+    }
+  }
+}
+)";
+    auto e = err(evaluateCc("task lib {\n  use rule.gen.lib\n}\n", "linux", nullptr, rules));
+    EXPECT_EQ(e.path, "rules/cc.rules");
+    EXPECT_EQ(e.pos.line, 6);
 }

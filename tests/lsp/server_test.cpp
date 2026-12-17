@@ -384,8 +384,8 @@ const char* genRules = R"(rule gen.pp {
     outputs = ["a.cc", "a.h"]
     run     = ["pp"]
   }
-  provides sources += outputs(".cc")
-  provides headers += outputs(".h")
+  provide sources += outputs(".cc")
+  provide headers += outputs(".h")
 }
 )";
 
@@ -679,4 +679,43 @@ TEST(IDE001, S18_AbstractTasksAreCompletedAsBasesNotInRequires) {
     auto base = s.Handle(at("textDocument/completion", 27, uri, 0, 12));
     auto bs = labels(base[0]["result"]);
     EXPECT_NE(std::find(bs.begin(), bs.end(), "fw.base"), bs.end()) << ::testing::PrintToString(bs);
+}
+
+// ---- export blocks and provide (IDE-001 rules 4 and 12, DSL-009, DSL-008)
+
+namespace {
+
+// The task "net" uses rule.cxx.library; line 3 (0-based) is a statement of
+// its export headers block (S19).
+std::string exportText(const std::string& statement) {
+    return "task net {\n  use rule.cxx.library\n  export headers {\n" + statement + "\n  }\n  cxx.sources = [\"a.cpp\"]\n}\n";
+}
+
+}  // namespace
+
+TEST(IDE001, S19_FamilyAddressesAreCompletedInAnExportBlock) {
+    Workspace ws;
+    jolt::lsp::Server s;
+    std::string uri = ws.uri("lib/jolt.build");
+    auto opened = s.Handle(open(uri, exportText("    defines += cxx.defines")));
+    EXPECT_TRUE(opened[0]["params"]["diagnostics"].AsArray().empty()) << std::string(opened[0]["params"]["diagnostics"].AsArray()[0]["message"].AsString());
+    s.Handle(change(uri, exportText("    defines += cxx.")));
+    auto out = s.Handle(at("textDocument/completion", 23, uri, 3, 19));
+    auto ls = labels(out[0]["result"]);
+    EXPECT_TRUE(has(ls, "cxx.sources"));
+    EXPECT_TRUE(has(ls, "cxx.defines"));
+}
+
+// The server formats as jolt fmt does: provides becomes provide (IDE-001
+// rule 12, DSL-017).
+TEST(IDE001, FormattingRewritesProvidesToProvide) {
+    Workspace ws;
+    jolt::lsp::Server s;
+    std::string uri = ws.uri("rules/gen.rules");
+    s.Handle(open(uri, "rule gen.pp {\n  provides sources += [\"a.cc\"]\n}\n"));
+    auto out = s.Handle(parse(std::format(R"({{"jsonrpc":"2.0","id":24,"method":"textDocument/formatting","params":{{"textDocument":{{"uri":"{}"}}}}}})", uri)));
+    ASSERT_EQ(out.size(), 1u);
+    const auto& edits = out[0]["result"].AsArray();
+    ASSERT_EQ(edits.size(), 1u);
+    EXPECT_EQ(std::string(edits[0]["newText"].AsString()), "rule gen.pp {\n  provide sources += [\"a.cc\"]\n}\n");
 }

@@ -264,7 +264,7 @@ const char* genProtoRule = R"(rule gen.proto {
     outputs = ["gen/"]
     run     = ["${host.sh}", "-c", "mkdir ${out}/gen"]
   }
-  provides incpaths += outputs("gen/")
+  provide incpaths += outputs("gen/")
 }
 )";
 

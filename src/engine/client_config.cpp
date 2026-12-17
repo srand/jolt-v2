@@ -47,7 +47,7 @@ std::string statementName(const dsl::Stmt& s) {
     case dsl::Stmt::Kind::param: return "param";
     case dsl::Stmt::Kind::use: return "use";
     case dsl::Stmt::Kind::tool: return "tool";
-    case dsl::Stmt::Kind::provides: return "provides";
+    case dsl::Stmt::Kind::provides: return "provide";
     case dsl::Stmt::Kind::for_each: return "for each";
     case dsl::Stmt::Kind::switch_: return "switch";
     case dsl::Stmt::Kind::host: return "host";

@@ -174,7 +174,9 @@ std::string render(const Inspection& in, engine::InspectLevel level) {
         if (p.allowed) decl += " in " + text(*p.allowed);
         if (p.default_value) decl += " = " + text(*p.default_value);
         o += "  " + decl;
-        if (p.value) o += std::format("    {}{}", text(*p.value), p.is_default ? " (default)" : "");
+        if (p.value) {
+            o += std::format("    {}{}", text(*p.value), !p.from_option.empty() ? " (from " + p.from_option + ")" : p.is_default ? std::string(" (default)") : std::string());
+        }
         o += "\n";
         if (!p.doc.empty()) o += docText(p.doc, "      ");
     }
@@ -471,6 +473,8 @@ std::string renderJson(const Inspection& in) {
         if (p.allowed) s += ",\"allowed\":" + json(*p.allowed);
         if (p.default_value) s += ",\"default\":" + json(*p.default_value);
         if (p.value) s += ",\"value\":" + json(*p.value) + ",\"is_default\":" + (p.is_default ? "true" : "false");
+        // A value that -d gives carries the origin of the option (DSL-004 rule 25).
+        if (!p.from_option.empty()) s += ",\"origin\":{\"kind\":\"option\",\"name\":" + quote(p.from_option) + ",\"others\":false}";
         return s + "}";
     });
     if (!in.unbound.empty()) o += ",\"unbound\":" + array(in.unbound, [](const std::string& s) { return quote(s); });
@@ -543,6 +547,7 @@ int Inspect(const InspectOptions& io, const std::string& cwd, gopp::io::Writer& 
     engine::SessionOptions opts;
     opts.cwd = cwd;
     opts.salt = io.salt;
+    opts.defaults = io.defaults;                          // DSL-004
     opts.client_config = engine::DefaultClientConfig();  // DSL-026
     // rule.|preset.|host.|syslib.<name> always names a definition.
     if (engine::IsDefinitionRequest(io.request)) {

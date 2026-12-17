@@ -25,8 +25,11 @@ request; a syntax error in any recipe always does.
 ## Job errors
 
 A job that fails is reported by its name, as the build shows jobs:
-its task instance in command-line form, its kind and its first output, for
-example `net:debug=false@linux-amd64-gcc cxx.compile src/a.cpp.o`. The
+its task instance in command-line form, with only the parameters bound to
+a value other than their default, its kind and its first output, for
+example `net:debug=true@linux-amd64-gcc cxx.compile src/a.cpp.o`, or
+`net@linux-amd64-gcc cxx.compile src/a.cpp.o` when every parameter of
+`net` has its default. The
 error says why:
 
 - the command exited with an error, followed by its complete output;

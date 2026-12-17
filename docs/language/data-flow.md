@@ -175,7 +175,7 @@ ignored, and task scope doesn't change.
 
 ## Provides: one rule feeds the next
 
-A rule hands values to the rules after it with `provides`. This is how a
+A rule hands values to the rules after it with `provide`. This is how a
 code generator hands its output to a C++ rule. The rule `proto.cxx` from
 the Jolt repository's protobuf example runs `protoc` on each `.proto`
 file:
@@ -192,9 +192,9 @@ rule proto.cxx {
       run     = ["${protoc}", "--cpp_out=${out}/gen", "-I", p.dir, p]
     }
   }
-  provides sources += outputs(".pb.cc")
-  provides headers += outputs(".pb.h")
-  provides incpaths += outputs("gen/")
+  provide sources += outputs(".pb.cc")
+  provide headers += outputs(".pb.h")
+  provide incpaths += outputs("gen/")
 }
 ```
 

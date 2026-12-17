@@ -99,7 +99,7 @@ TEST_F(RequestTest, ENGINE010_AnOutputFollowsTheTaskItsParametersAndItsConfigura
 TEST_F(RequestTest, ENGINE010_AnOutputMayFollowTheTaskDirectly) {
     auto r = run({"lib:src/b.o"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
-    EXPECT_EQ(names(r), std::vector<std::string>{"lib:debug=false@linux-amd64-gcc"});
+    EXPECT_EQ(names(r), std::vector<std::string>{"lib@linux-amd64-gcc"});
 }
 
 TEST_F(RequestTest, ENGINE010_AnyDeclaredOutputOfAJobNamesIt) {
@@ -119,7 +119,7 @@ TEST_F(RequestTest, ENGINE010_ALastPartWithAnEqualsSignIsABindingNotAnOutput) {
 TEST_F(RequestTest, ENGINE010_AnOutputNoJobDeclaresIsAnErrorNamingItAndTheInstance) {
     auto r = run({"lib@linux-amd64-gcc:src/c.o"});
     EXPECT_EQ(r.exit_code, 1);
-    EXPECT_NE(errors(r).find("no job of the task instance \"lib:debug=false@linux-amd64-gcc\" declares the output \"src/c.o\""),
+    EXPECT_NE(errors(r).find("no job of the task instance \"lib@linux-amd64-gcc\" declares the output \"src/c.o\""),
               std::string::npos)
         << errors(r);
 }

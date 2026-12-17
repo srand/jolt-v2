@@ -12,6 +12,9 @@ namespace jolt::cli {
 
 struct CleanOptions {
     std::vector<std::string> requests;  // none: everything
+    // -d, --default <task>:<param>=<value>[,...] (DSL-004): each option as
+    // given, as "-d lib:debug=true", and its argument.
+    std::vector<std::pair<std::string, std::string>> defaults;
     bool yes = false;                   // --yes: don't ask
     std::string cache_dir;              // the local cache; its default location if empty
     bool terminal = false;              // whether stdin is a terminal, to ask on

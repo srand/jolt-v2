@@ -269,8 +269,17 @@ TEST(DSL001, IndexesAndMapComprehensionsParse) {
 
 // A param name, and the name provides adds to, may be dotted (DSL-008).
 TEST(DSL008, ParamAndProvidesNamesMayBeDotted) {
-    EXPECT_EQ(dump("x.rules", "rule r {\n  param cxx.std: string = \"c++20\"\n  provides cxx.sources += outputs(\".pb.cc\")\n  x = cxx.std\n}\n"),
-              "(rule r (param cxx.std string = \"c++20\") (provides cxx.sources += (call outputs \".pb.cc\")) (= x (. cxx std)))");
+    EXPECT_EQ(dump("x.rules", "rule r {\n  param cxx.std: string = \"c++20\"\n  provide cxx.sources += outputs(\".pb.cc\")\n  x = cxx.std\n}\n"),
+              "(rule r (param cxx.std string = \"c++20\") (provide cxx.sources += (call outputs \".pb.cc\")) (= x (. cxx std)))");
+}
+
+// provides, the earlier spelling of provide, still parses as provide,
+// with the same meaning (DSL-008).
+TEST(DSL008, TheEarlierSpellingProvidesParsesAsProvide) {
+    EXPECT_EQ(dump("x.rules", "rule r {\n  provides sources += outputs(\".pb.cc\")\n}\n"),
+              dump("x.rules", "rule r {\n  provide sources += outputs(\".pb.cc\")\n}\n"));
+    EXPECT_EQ(dump("x.rules", "rule r {\n  provides dir = outputs(\"tree/\")[0]\n}\n"),
+              "(rule r (provide dir = (index (call outputs \"tree/\") 0)))");
 }
 
 // ---- rule results (DSL-008, DSL-020)

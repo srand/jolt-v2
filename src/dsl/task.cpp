@@ -354,7 +354,7 @@ std::string overrideStatement(const Stmt& s) {
     case Stmt::Kind::switch_: return "the switch";
     case Stmt::Kind::for_each: return "the for each loop";
     case Stmt::Kind::tool: return std::format("the tool \"{}\"", s.name);
-    case Stmt::Kind::provides: return std::format("\"provides {}\"", s.name);
+    case Stmt::Kind::provides: return std::format("\"provide {}\"", s.name);
     case Stmt::Kind::host: return std::format("the host \"{}\"", s.name);
     case Stmt::Kind::let_: return std::format("the let \"{}\"", s.name);
     }
@@ -534,6 +534,21 @@ Value fromText(const std::string& text, const ParamDecl& p, const TaskDef& t) {
 
 }  // namespace
 
+std::variant<Value, std::string> ParamFromText(const TaskDef& t, const ParamDecl& p, const std::string& text) {
+    Value v;
+    try {
+        v = fromText(text, p, t);
+    } catch (const Fail& f) {
+        return f.err.message;
+    }
+    if (p.allowed && std::find(p.allowed->items.begin(), p.allowed->items.end(), v) == p.allowed->items.end()) {
+        std::string list;
+        for (const auto& a : p.allowed->items) list += (list.empty() ? "" : ", ") + std::format("\"{}\"", valueText(a));
+        return std::format("the parameter \"{}\" of \"{}\" can't be \"{}\"; its allowed values are {}", p.name, t.name, text, list);
+    }
+    return v;
+}
+
 Scope ParamScope(const BoundParams& params, const std::vector<ParamDecl>& decls) {
     Scope s;
     for (const auto& [k, v] : params) s.Set(k, v);
@@ -599,7 +614,7 @@ std::variant<BoundParams, Error> BindParams(const TaskDef& t, const std::vector<
 }
 
 std::string RequestValue(const std::string& v) {
-    bool quote = v.find_first_of(",:@") != std::string::npos || v.starts_with('\'') || v.starts_with('"');
+    bool quote = v.find_first_of(",:@ '\"") != std::string::npos;
     if (!quote) return v;
     const char q = v.find('\'') == std::string::npos ? '\'' : '"';
     return q + v + q;
@@ -611,6 +626,30 @@ std::string InstanceName(const std::string& task, const BoundParams& params, con
         s += (k ? "," : ":") + params[k].first + "=" + RequestValue(valueText(params[k].second));
     }
     return s + "@" + config;
+}
+
+BoundParams PrintedParams(const TaskDef& t, const BoundParams& params, const Config& config, EvalContext ctx) {
+    auto declared = DeclaredParams(t);
+    if (!std::holds_alternative<std::vector<ParamDecl>>(declared)) return params;
+    ctx.file = t.file;
+    ctx.config = &config;
+    ctx.config_reads = nullptr;  // naming the instance reads nothing of it
+    ctx.globs = nullptr;
+    BoundParams out, sofar;
+    for (const auto& [k, v] : params) {
+        const ParamDecl* d = nullptr;
+        for (const auto& p : std::get<std::vector<ParamDecl>>(declared)) {
+            if (p.name == k) d = &p;
+        }
+        bool isDefault = false;
+        if (d && d->default_value) {
+            auto dv = Evaluate(*d->default_value, ParamScope(sofar), ctx, d->type);
+            isDefault = std::holds_alternative<Value>(dv) && std::get<Value>(dv) == v;
+        }
+        if (!isDefault) out.emplace_back(k, v);
+        sofar.emplace_back(k, v);
+    }
+    return out;
 }
 
 namespace {

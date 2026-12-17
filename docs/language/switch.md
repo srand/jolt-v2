@@ -75,8 +75,23 @@ task nng {
 - A case may hold anything the surrounding block allows: assignments,
   `use` lines, `requires`, file blocks, `export`, nested switches, and in
   a class, task blocks.
-- `switch` works in tasks, components, file blocks, rules, classes and host
-  program definitions.
+- `switch` works in tasks, components, file blocks, export blocks (a
+  task's or a rule's), rules, classes and host program definitions. In an
+  export block its cases hold fields:
+
+  ```jolt
+  export headers {
+    incpaths = ["include"]
+    switch config.os {
+      case "windows" { defines += ["LIB_WIN32"] }
+      default { defines += ["LIB_POSIX"] }
+    }
+  }
+  ```
+
+  In a rule's export block, a case only assigns or adds to fields declared
+  outside the switch: a field declared with a type in a case is an error,
+  as an artifact's fields don't depend on the configuration.
 
 ### Checked case values
 

@@ -50,9 +50,9 @@ rule flatbuffers.cxx {
     files: list<path>    = schemas
     incpaths: list<path> = include_paths
   }
-  provides sources += outputs(".cc")
-  provides headers += outputs(".h")
-  provides incpaths += outputs("cpp/")
+  provide sources += outputs(".cc")
+  provide headers += outputs(".h")
+  provide incpaths += outputs("cpp/")
 }
 
 # Go: <name>_generated.go for each of schemas, one file per schema in the Go
@@ -94,7 +94,7 @@ rule flatbuffers.go {
     files: list<path>    = schemas
     incpaths: list<path> = include_paths
   }
-  provides sources += outputs(".go")
+  provide sources += outputs(".go")
 }
 
 # Rust: <name>_generated.rs for each of schemas, in the directory rust/ of
@@ -124,5 +124,5 @@ rule flatbuffers.rust {
     files: list<path>    = schemas
     incpaths: list<path> = include_paths
   }
-  provides dir = outputs("rust/")[0]
+  provide dir = outputs("rust/")[0]
 }

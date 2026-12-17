@@ -264,7 +264,9 @@ private:
         if (word == "use") return parseUse();
         if (word == "inherit") return parseInherit();
         if (word == "tool") return parseTool();
-        if (word == "provides") return parseProvides();
+        // provide (DSL-008); provides, its earlier spelling, still parses
+        // with the same meaning, and jolt fmt rewrites it (DSL-017).
+        if (word == "provide" || word == "provides") return parseProvides();
         if (word == "for") return parseForEach();
         if (word == "switch") return parseSwitch();
         if (word == "host") return parseHost();
@@ -501,7 +503,7 @@ private:
     Stmt parseProvides() {
         Stmt s;
         s.kind = Stmt::Kind::provides;
-        s.pos = next().pos;  // provides
+        s.pos = next().pos;  // provide or provides
         s.name = parseDottedText("the name of the list it adds to");
         if (!at(Tok::assign) && !at(Tok::plus_assign)) expected("\"=\" or \"+=\"");
         s.op = next().kind == Tok::assign ? "=" : "+=";

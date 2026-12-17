@@ -158,6 +158,9 @@ std::variant<dsl::File, std::string> parseRecipe(const std::string& root, const 
     if (r.error) return r.error->String();
     // An editor reports its own text's format apart (IDE-001).
     if (editor != sources.end()) return std::move(*r.file);
+    // A remote include's files, pinned by their SHA-256 and unpacked
+    // below .jolt/remote/, are read as they are (DSL-017 rule 14, DSL-024).
+    if (rel.starts_with(".jolt/remote/")) return std::move(*r.file);
     auto formatted = dsl::Format(*r.file);
     if (auto* e = std::get_if<dsl::Error>(&formatted)) return e->String();
     if (std::get<std::string>(formatted) != src.text) {
@@ -459,6 +462,16 @@ public:
             if (auto* e = std::get_if<std::string>(&r)) return early(2, *e);
             requests.push_back(std::get<Request>(r));
         }
+        // -d <task>:<param>=<value>[,<param>=<value>...]: a usage error
+        // otherwise, naming the option (DSL-004).
+        for (const auto& [option, arg] : opts_.defaults) {
+            auto r = ParseRequest(arg);
+            const Request* q = std::get_if<Request>(&r);
+            if (!q || q->config || q->output || q->bindings.empty()) {
+                return early(2, std::format("{}: -d takes <task>:<param>=<value>[,<param>=<value>...], as -d lib:debug=true", option));
+            }
+            for (const auto& b : q->bindings) defaults_.push_back(DefaultOption{option, q->task, b.name, std::get<std::string>(b.value)});
+        }
 
         // jolt.workspace (DSL-011, DSL-005).
         auto ws = parseRecipe(root_, "jolt.workspace", opts_.sources);
@@ -685,13 +698,12 @@ public:
                 std::lock_guard lock(mu_);
                 unsettled_ += requests.empty() ? 1 : requests.size();
             }
-            if (requests.empty()) {
-                Request def;
-                def.text = "default";
-                def.task = "default";
-                addRequest(def, /*is_default=*/true);
+            if (!defaults_.empty()) {
+                // The requests once every -d is checked (DSL-004).
+                addDefaultsCheck(requests);
+            } else {
+                addRequests(requests);
             }
-            for (const auto& r : requests) addRequest(r, false);
         }
 
         // The status line's ticker (ENGINE-006): 5 times a second, and
@@ -759,6 +771,9 @@ public:
             res.notes = notes_;
         }
         res.exit_code = res.report.succeeded ? 0 : 1;
+        // A -d that isn't valid ends the command before any task instance
+        // is instantiated (DSL-004, ENGINE-003 rule 13).
+        if (defaultsFailed_) res.exit_code = 2;
         // Interrupted, whatever the state of its jobs (ENGINE-003); its
         // summary is that of a failed build (ENGINE-006).
         if (interrupted()) res.exit_code = 130;
@@ -1302,7 +1317,9 @@ private:
                 }
             }
             bool bound = std::any_of(r.bindings.begin(), r.bindings.end(), [&](const dsl::Binding& b) { return b.name == p.name; });
-            if (!bound && !p.default_value) in.unbound.push_back(p.name);
+            // A value -d gives is shown as coming from it (DSL-004).
+            if (!bound) ip.from_option = defaultOption(def.name, p.name);
+            if (!bound && ip.from_option.empty() && !p.default_value) in.unbound.push_back(p.name);
             in.params.push_back(std::move(ip));
         }
         return std::nullopt;
@@ -1351,7 +1368,7 @@ private:
                 for (const auto& [k, v] : inst->params) {
                     if (k != p.name) continue;
                     p.value = v;
-                    p.is_default = p.default_value && *p.default_value == v;
+                    p.is_default = p.from_option.empty() && p.default_value && *p.default_value == v;
                 }
             }
             in.config_reads = inst->reads;
@@ -3306,6 +3323,102 @@ private:
 
     // ---- instantiation (ENGINE-002)
 
+    // One parameter's value from jolt build -d (DSL-004): the option as
+    // given, the task, the parameter and the value as text.
+    struct DefaultOption {
+        std::string option;
+        std::string task;
+        std::string param;
+        std::string value;
+    };
+    std::vector<DefaultOption> defaults_;
+    std::atomic<bool> defaultsFailed_{false};
+
+    // The jobs that resolve the build requests, or the request of the task
+    // named default without any; Run counted them in unsettled_ already.
+    void addRequests(const std::vector<Request>& requests) {
+        if (requests.empty()) {
+            Request def;
+            def.text = "default";
+            def.task = "default";
+            addRequest(def, /*is_default=*/true);
+        }
+        for (const auto& r : requests) addRequest(r, false);
+    }
+
+    // Checks every -d once every recipe has been parsed, then adds the
+    // requests; with an error, adds none, so no task instance is
+    // instantiated (DSL-004, ENGINE-002 rule 5).
+    void addDefaultsCheck(const std::vector<Request>& requests) {
+        build_.Add(JobSpec{"check", "-d", {}, [this, requests](JobContext&) -> JobError {
+            {
+                std::lock_guard lock(mu_);
+                while (parsing_ > 0 || expanding_ > 0) changed_.Wait();
+            }
+            if (auto e = checkDefaults()) {
+                defaultsFailed_ = true;
+                for (std::size_t k = 0; k < std::max<std::size_t>(1, requests.size()); ++k) settle();
+                return e;
+            }
+            addRequests(requests);
+            return std::nullopt;
+        }});
+    }
+
+    // The first -d that names no task, a parameter the task doesn't
+    // declare, a value not of its type or outside its allowed values, or
+    // the same parameter as another -d with another value (DSL-004).
+    std::optional<std::string> checkDefaults() {
+        for (std::size_t k = 0; k < defaults_.size(); ++k) {
+            const DefaultOption& d = defaults_[k];
+            for (std::size_t j = 0; j < k; ++j) {
+                const DefaultOption& o = defaults_[j];
+                if (o.task == d.task && o.param == d.param && o.value != d.value) {
+                    return std::format("{}: the parameter \"{}\" of \"{}\" gets another value from the other option {}", o.option, d.param,
+                                       d.task, d.option);
+                }
+            }
+            auto def = waitForTask(d.task);
+            if (!def) return std::format("{}: there is no task named \"{}\" in the workspace", d.option, d.task);
+            auto declared = dsl::DeclaredParams(*def);
+            if (auto* e = std::get_if<dsl::Error>(&declared)) return e->String();
+            const auto& params = std::get<std::vector<dsl::ParamDecl>>(declared);
+            const dsl::ParamDecl* p = nullptr;
+            std::string list;
+            for (const auto& q : params) {
+                if (q.name == d.param) p = &q;
+                list += (list.empty() ? "" : ", ") + std::format("\"{}\"", q.name);
+            }
+            if (!p) {
+                return std::format("{}: the task \"{}\" has no parameter \"{}\"; its parameters are: {}", d.option, d.task, d.param,
+                                   list.empty() ? std::string("none") : list);
+            }
+            auto v = dsl::ParamFromText(*def, *p, d.value);
+            if (auto* e = std::get_if<std::string>(&v)) return std::format("{}: {}", d.option, *e);
+        }
+        return std::nullopt;
+    }
+
+    // A request's or requires entry's bindings, and, for each parameter
+    // they don't bind that a -d gives, that value (DSL-004).
+    std::vector<dsl::Binding> withDefaults(const dsl::TaskDef& def, const std::vector<dsl::Binding>& bindings) const {
+        std::vector<dsl::Binding> out = bindings;
+        for (const auto& d : defaults_) {
+            if (d.task != def.name) continue;
+            bool bound = std::any_of(out.begin(), out.end(), [&](const dsl::Binding& b) { return b.name == d.param; });
+            if (!bound) out.push_back(dsl::Binding{d.param, d.value, "", {}});
+        }
+        return out;
+    }
+
+    // The -d option that gives a parameter of a task its value, or "".
+    std::string defaultOption(const std::string& task, const std::string& param) const {
+        for (const auto& d : defaults_) {
+            if (d.task == task && d.param == param) return d.option;
+        }
+        return {};
+    }
+
     // Adds the job that resolves a build request; Run counted it in
     // unsettled_ already.
     void addRequest(const Request& r, bool is_default) {
@@ -3446,10 +3559,12 @@ private:
         const dsl::Config& cfg = p ? *p->config : given;
         if (auto why = absentIn(def, cfg)) return Resolved{{}, *why};
         dsl::EvalContext ectx{def.file, root_, nullptr};
-        auto bound = dsl::BindParams(def, bindings, cfg, ectx);
+        auto bound = dsl::BindParams(def, defaults_.empty() ? bindings : withDefaults(def, bindings), cfg, ectx);
         if (auto* e = std::get_if<dsl::Error>(&bound)) return Resolved{{}, e->String()};
         dsl::BoundParams params = std::get<dsl::BoundParams>(bound);
-        std::string name = dsl::InstanceName(def.name, params, cfg.name);
+        // Named with the parameters bound to values other than their
+        // default (ENGINE-002).
+        std::string name = dsl::InstanceName(def.name, dsl::PrintedParams(def, params, cfg, ectx), cfg.name);
 
         std::lock_guard lock(mu_);
         if (parent) {
@@ -4734,27 +4849,10 @@ private:
     // value other than its default (ENGINE-004).
     std::string outName(const dsl::TaskDef& def, const dsl::BoundParams& params, const dsl::Config& cfg) {
         std::string s = encode(def.name);
-        auto declared = dsl::DeclaredParams(def);
-        if (!std::holds_alternative<std::vector<dsl::ParamDecl>>(declared)) return s;
-        dsl::BoundParams sofar;
-        for (const auto& [k, v] : params) {
-            const dsl::ParamDecl* d = nullptr;
-            for (const auto& p : std::get<std::vector<dsl::ParamDecl>>(declared)) {
-                if (p.name == k) d = &p;
-            }
-            bool isDefault = false;
-            if (d && d->default_value) {
-                dsl::EvalContext c(def.file, root_);
-                c.config = &cfg;
-                auto dv = dsl::Evaluate(*d->default_value, dsl::ParamScope(sofar), c, d->type);
-                isDefault = std::holds_alternative<dsl::Value>(dv) && std::get<dsl::Value>(dv) == v;
-            }
-            if (!isDefault) {
-                std::string text = v.IsPlainString() ? v.Plain() : v.kind == dsl::Value::Kind::boolean ? (v.b ? "true" : "false")
-                                   : v.kind == dsl::Value::Kind::integer ? std::to_string(v.i) : v.String();
-                s += "+" + encode(k) + "=" + encode(text);
-            }
-            sofar.emplace_back(k, v);
+        for (const auto& [k, v] : dsl::PrintedParams(def, params, cfg, dsl::EvalContext(def.file, root_))) {
+            std::string text = v.IsPlainString() ? v.Plain() : v.kind == dsl::Value::Kind::boolean ? (v.b ? "true" : "false")
+                               : v.kind == dsl::Value::Kind::integer ? std::to_string(v.i) : v.String();
+            s += "+" + encode(k) + "=" + encode(text);
         }
         return s;
     }

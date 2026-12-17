@@ -34,6 +34,31 @@ The values take the types the rule declares for the fields, so
 right after the rule's own export block, so the rule sees them: a C/C++
 library's own compiles use the include paths of its `headers` export too.
 
+An export block reads the task's task-scope values by their address, as a
+use block does:
+
+```jolt
+task net {
+  use rule.cxx.library
+  cxx.defines = ["NET_STATIC"]
+  export headers { defines += cxx.defines }
+}
+```
+
+The value is the one the task's own statements give the address (its
+body, the presets it applies, its classes, components, base tasks and
+overrides), wherever they are written, before or after the export block.
+It doesn't include what a rule provides into task scope, what a use block
+gives its rule, or a file block's per-file values; read a value a rule
+provides through a [result](data-flow.md#provides-one-rule-feeds-the-next)
+instead. If the task doesn't set the address, `defines += cxx.defines`
+adds nothing, and inside an expression, as in `cxx.defines + ["X"]`, the
+address reads as the default of the param that declares it. An address no
+rule the task uses declares, and that the task doesn't set, is an error.
+
+An export block may hold [switch](switch.md) blocks too, to export other
+values in other configurations.
+
 ## Reading dependencies in rules: deps
 
 A rule reads the artifacts of its task's dependencies as
