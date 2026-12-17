@@ -13,7 +13,7 @@ jolt build
 The examples are built and run in the repository's Nix shell
 (`nix-shell`), which provides gcc, cmake, ninja, meson, protoc and its
 plugins, flatc, go, rustc, cargo, googletest and the protobuf, gRPC and
-FlatBuffers libraries. Some fetch from
+FlatBuffers libraries, and clang-tidy. Some fetch from
 the network: their READMEs say what. Jolt writes its output to `.jolt/`
 in each example, which `.gitignore` ignores.
 
@@ -23,6 +23,7 @@ in each example, which `.gitignore` ignores.
 | [cxx](cxx/README.md) | A shared library with hidden visibility and its `library` result, a private dependency, headers exports, googletest with `rule.googletest.run`, each test suite in a job of its own with `jolt inspect -v` of the jobs a list job creates, and a request with a quoted param value. |
 | [configs](configs/README.md) | Two gcc configurations with an attribute of their own and one of clang, `switch config.<attr>`, a preset, `@<config>` in requests and `-j`. |
 | [coverage](coverage/README.md) | Code coverage: a preset that sets `cxx.coverage`, a coverage configuration that uses it, a googletest task whose HTML coverage report leaves a function, a line and a branch untested, and `rule.coverage.report` merging the test tasks' coverage. |
+| [tidy](tidy/README.md) | `rule.cxx.tidy`: clang-tidy from the gcc toolchain checks a library and an executable with their compile settings, a nearer `.clang-tidy` that inherits the root's, `cxx.checks`, and a task whose warning fails the build. |
 | [requests](requests/README.md) | The request syntax (params, quoted values, `@<config>`, one job by its output), task params, `jolt inspect`, `jolt list`, and a workspace rule whose param default reads `deps`. |
 | [downloads](downloads/README.md) | `rule.http.get` pinned by SHA-256, `rule.patch` with a diff and a git rename, `rule.git` with a sparse checkout, and CMake building the patched tree. |
 | [cmake-meson](cmake-meson/README.md) | A CMake project (`rule.cmake`) and a Meson project (`rule.meson`), one job per Ninja edge, used from `rule.cxx.executable`, directly and through a task in between, `find_package` of a dependency's dependency, and `jolt inspect -v` of the edge jobs. |

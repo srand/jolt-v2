@@ -1,0 +1,17 @@
+# Old code with a bugprone-integer-division warning on line 6 of
+# average.cpp. Every diagnostic fails its cxx.tidy job (CXX-010 rule 6), so
+# "jolt build legacy" fails and names the source.
+task legacy {
+  cxx.sources = ["average.cpp"]
+  use rule.cxx.library
+  use rule.cxx.tidy
+}
+
+# The same source with that check turned off by cxx.checks, which
+# clang-tidy applies after the .clang-tidy files' checks (CXX-010 rule 4).
+task legacy.relaxed {
+  cxx.sources = ["average.cpp"]
+  cxx.checks  = ["-bugprone-integer-division"]
+  use rule.cxx.library
+  use rule.cxx.tidy
+}

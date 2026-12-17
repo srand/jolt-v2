@@ -1,0 +1,11 @@
+# A static library whose sources are compiled and checked with the same
+# settings: rule.cxx.library and rule.cxx.tidy share every cxx.* value of
+# the task (CXX-010 rule 2).
+task stats {
+  cxx.sources = glob("src/*.cpp")
+  cxx.headers = glob("include/**/*.h")
+  cxx.std     = "c++20"
+  export headers { incpaths = ["include"] }
+  use rule.cxx.library
+  use rule.cxx.tidy
+}

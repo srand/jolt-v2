@@ -1,0 +1,12 @@
+workspace {
+  default_config = linux-amd64-gcc
+}
+
+# gcc compiles; rule.cxx.tidy runs the clang-tidy that the gcc toolchain
+# finds on PATH, as its C driver is found (CXX-010 rule 9). In the
+# repository's Nix shell that is LLVM's clang-tidy.
+config linux-amd64-gcc {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+}

@@ -1,0 +1,3 @@
+# The checks of every source in the workspace, unless a nearer
+# .clang-tidy says otherwise (report/.clang-tidy).
+Checks: '-*,bugprone-*,performance-*'

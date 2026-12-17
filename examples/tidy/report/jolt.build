@@ -1,0 +1,9 @@
+# An executable checked with report/.clang-tidy, which adds
+# modernize-use-nullptr to the workspace's checks.
+task report {
+  requires    = [stats]
+  cxx.sources = ["main.cpp"]
+  cxx.std     = "c++20"
+  use rule.cxx.executable
+  use rule.cxx.tidy
+}

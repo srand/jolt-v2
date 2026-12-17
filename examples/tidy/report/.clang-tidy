@@ -1,0 +1,4 @@
+# The workspace's checks, and modernize-use-nullptr for report/ only:
+# the nearest .clang-tidy applies, and this one inherits the root's.
+InheritParentConfig: true
+Checks: 'modernize-use-nullptr'
