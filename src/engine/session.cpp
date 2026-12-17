@@ -3011,6 +3011,21 @@ private:
         if (!sharedTree(res.fingerprint, req.name)) {
             return std::format("{}: its artifact {} can't be read from the shared cache {}", req.name, ident::Hex(res.fingerprint), shared_->Url());
         }
+        // The parts of session artifacts it produced, from its artifact,
+        // downloaded to the local cache (ENGINE-016 rule 2).
+        std::vector<SessionPart> sessionParts;
+        {
+            std::lock_guard lock(mu_);
+            sessionParts = sessionPartsLocked(id);
+        }
+        if (!sessionParts.empty()) {
+            if (!cache_->Contains(ident::Hex(res.fingerprint)) && !shared_->Fetch(res.fingerprint, req.name, stopCtx_.first)) {
+                emit(0, std::format("warning: {}: its session artifacts can't be placed: its artifact {} can't be downloaded from the shared cache {}\n",
+                                    req.name, ident::Hex(res.fingerprint), shared_->Url()));
+            } else {
+                placeSession(sessionParts, req.name, nullptr, &res.fingerprint);
+            }
+        }
         return createJobs(id);  // ADR-0004
     }
 
