@@ -1,0 +1,45 @@
+{
+  "id": "DIST-007",
+  "title": "Choose where a build runs and which caches it uses with a build mode",
+  "type": "functional",
+  "priority": "high",
+  "status": "approved",
+  "intent": "Developers choose per build, or once for all their workspaces in client.conf, whether a build runs on their machine or on the cluster, and whether it may use the shared cache, with one short option instead of combining flags.",
+  "preconditions": [
+    "jolt build is run in a workspace (DSL-011)."
+  ],
+  "rules": [
+    "jolt build runs in one of four build modes: local, local-only, remote and remote-only. local runs the build's jobs on the client's machine and uses the shared cache, if one is configured, as a build without --remote always has (CACHE-002): lookups that miss the local cache look in the shared cache and fetch its hits, and with a token that may write, what the build produces is uploaded (with a read-only token it stays in the local cache). local-only runs the jobs on the client's machine and uses the local cache only (CACHE-001): it never connects to the shared cache, even when jolt.workspace or client.conf names one, so it looks nothing up there, fetches and uploads nothing, and prints no warning about the shared cache being unreachable (CACHE-002 rule 11). remote is the build DIST-001 describes with --remote: jobs go to the cluster, and the client's machine also runs the cluster jobs that would wait (DIST-001 rules 25 to 37). remote-only is remote with the client taking no cluster jobs (DIST-001 rule 34).",
+    "The options select the mode: --local or -l for local, --local-only or -ll for local-only, --remote or -r for remote, and --remote-only or -rr for remote-only. A short option given twice is its doubled form: -l -l is -ll and -r -r is -rr. Wherever another requirement says --remote, it means either remote mode, remote or remote-only, however it was selected; where it says a build without --remote, it means local, and local-only only where that requirement says so.",
+    "The user's client.conf (DSL-026) may set the default mode with mode = \"local\", \"local-only\", \"remote\" or \"remote-only\"; another value is an error naming client.conf, its line and the value, and listing the four modes, and no build starts. jolt.workspace sets no mode. A mode option on the command line replaces client.conf's; without either, the mode is local.",
+    "Two different modes on one command line, such as -r -l, --local --remote-only or -l -rr, are a usage error naming both options as given, exit code 2 (ENGINE-003 rule 13). The same mode given twice, such as --remote --remote or -rr --remote-only, is as if given once.",
+    "remote and remote-only need a scheduler, from jolt.workspace or client.conf (DSL-011, DSL-026): without one, jolt build exits with code 2 before the build starts, with an error naming the mode, where it was selected (the option as given, or client.conf and its line) and saying that it needs a scheduler in jolt.workspace or client.conf. The local modes need neither a scheduler nor a shared cache.",
+    "jolt build -v names the build's mode and where it was selected: the option as given, client.conf, or the default. The mode is part of no fingerprint (IDENT-INV-001): the same job has the same fingerprint in every mode."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "DIST-007-S01",
+    "DIST-007-S02",
+    "DIST-007-S03",
+    "DIST-007-S04",
+    "DIST-007-S05",
+    "DIST-007-S06",
+    "DIST-007-S07",
+    "DIST-007-S08",
+    "DIST-007-S09",
+    "DIST-007-S10",
+    "DIST-007-S11"
+  ],
+  "contracts": [],
+  "decisions": [],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ],
+    "notes": ""
+  },
+  "open_questions": []
+}

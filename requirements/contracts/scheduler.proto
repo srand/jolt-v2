@@ -334,7 +334,7 @@ message Ack {
 message FinishBuild {}
 
 // What the client can take of its own build's jobs on its machine
-// (DIST-001). The client sends none with jolt build --cluster-only, or when
+// (DIST-001). The client sends none with jolt build --remote-only (-rr, DIST-007), or when
 // it uses a jobserver (ENGINE-005). Otherwise sent once the scheduler has chosen the build's toolchain
 // identities (BuildEvent.opened), and again whenever any of it changes;
 // each offer replaces the one before, and an offer with free_cpus 0 takes

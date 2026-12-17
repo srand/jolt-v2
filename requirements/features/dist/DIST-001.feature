@@ -299,18 +299,19 @@ Feature: Run a build's executing jobs on the cluster with --remote
     And the build succeeds
 
   @DIST-001-S39
-  Scenario: --cluster-only keeps the client from taking cluster jobs
+  Scenario: --remote-only keeps the client from taking cluster jobs
     Given the client runs on Linux amd64 and its gcc has the identity the scheduler chose
     And every registered worker's CPUs are taken by jobs of another build for the next minute
-    When the user runs "jolt build --remote --cluster-only lib"
+    When the user runs "jolt build --remote-only lib"
     Then no compile job of "lib" runs on the client's machine
     And the compile jobs of "lib" run on the workers once their CPUs are free
 
   @DIST-001-S40
-  Scenario: --cluster-only without --remote is a usage error
-    When the user runs "jolt build --cluster-only lib"
-    Then the command exits with exit code 2
-    And the error names "--cluster-only" and says it needs --remote
+  Scenario: --remote-only without a scheduler is an error
+    Given jolt.workspace and the user's client.conf name no scheduler
+    When the user runs "jolt build --remote-only lib"
+    Then the command exits with exit code 2 before the build starts
+    And the error names "--remote-only" and says it needs a scheduler in jolt.workspace or client.conf
 
   @DIST-001-S41
   Scenario: The client's own toolchain is never chosen for the cluster

@@ -19,10 +19,10 @@ Feature: Run jobs on the client's machine unless the build is sent to the cluste
 
   @ENGINE-005-S02
   Scenario: --remote without a scheduler is an error
-    Given jolt.workspace has no scheduler block
+    Given jolt.workspace has no scheduler block and the user's client.conf names no scheduler
     When the user runs "jolt build --remote lib" in "ws"
     Then the command exits with exit code 2
-    And the error is "--remote needs a scheduler in jolt.workspace"
+    And the error names "--remote" and says it needs a scheduler in jolt.workspace or client.conf
     And no job is executed
 
   @ENGINE-005-S03
