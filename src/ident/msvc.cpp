@@ -311,7 +311,10 @@ std::variant<ToolchainSpec, std::string> DiscoverMsvc(const MsvcMachine& m, cons
         spec.library_dirs.push_back(p);
     }
     // Its resource compiler (CXX-017), if it has one.
-    if (const std::string rc = filepath::Join(kits, "bin", *sdk, host, "rc.exe").str(); isFile(rc)) spec.programs.push_back(rc);
+    if (const std::string rc = filepath::Join(kits, "bin", *sdk, host, "rc.exe").str(); isFile(rc)) {
+        spec.programs.push_back(rc);
+        spec.rc = rc;
+    }
     return spec;
 }
 

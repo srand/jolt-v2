@@ -7,6 +7,8 @@
 
 #include <gopp/os.hpp>
 
+#include <algorithm>
+
 #include <gtest/gtest.h>
 
 using namespace jolt::ident;
@@ -118,6 +120,22 @@ TEST_F(MsvcSearchTest, CXX009_S01_TheBuiltinMsvcIsTheNewestInstallation) {
     EXPECT_EQ(s.library_dirs, (std::vector<std::string>{Join(tools, "lib/x64"), Join(lib, "ucrt/x64"), Join(lib, "um/x64")}));
     // vswhere.exe ran as rule 1 says.
     EXPECT_EQ(fake->VswhereArgs(), "-products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -format json -utf8");
+}
+
+// CXX-017 rule 10: the resource compiler of an installed msvc is its
+// Windows SDK's rc.exe, one of the toolchain's programs.
+TEST_F(MsvcSearchTest, CXX017_TheSdksRcExeIsTheResourceCompiler) {
+    machineOfS01();
+    auto r = DiscoverMsvc(fake->Machine(), MsvcRequest{"msvc", "amd64", "", ""});
+    ASSERT_TRUE(std::holds_alternative<ToolchainSpec>(r)) << error(r);
+    EXPECT_EQ(std::get<ToolchainSpec>(r).rc, "");
+    const std::string rc = Join(fake->Kits(), "bin/10.0.22621.0/x64/rc.exe");
+    WriteFile(rc, "MZ");
+    r = DiscoverMsvc(fake->Machine(), MsvcRequest{"msvc", "amd64", "", ""});
+    ASSERT_TRUE(std::holds_alternative<ToolchainSpec>(r)) << error(r);
+    const auto& s = std::get<ToolchainSpec>(r);
+    EXPECT_EQ(s.rc, rc);
+    EXPECT_NE(std::find(s.programs.begin(), s.programs.end(), rc), s.programs.end());
 }
 
 TEST_F(MsvcSearchTest, CXX009_S02_AToolchainDefinitionsVersionPicksAnOlderInstallation) {
