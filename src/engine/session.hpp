@@ -245,6 +245,10 @@ struct SessionOptions {
     // go.modules jobs (GO-003 rule 2); this process's environment's if
     // unset. Tests give their server's URL.
     std::optional<std::string> goproxy;
+    // The value of npm_config_registry that the client sets as the
+    // registry of its npm.packages jobs (NODE-001 rule 4); this process's
+    // environment's if unset. Tests give their server's URL.
+    std::optional<std::string> npm_registry;
     // The value of PIP_INDEX_URL that the client sets as the index of its
     // python.wheels jobs (PYTHON-001 rule 5); this process's environment's
     // if unset. Tests give their server's URL.

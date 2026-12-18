@@ -21,6 +21,7 @@
 #include "dotnet/nuget.hpp"
 #include "dotnet/primitives.hpp"
 #include "java/primitives.hpp"
+#include "node/primitives.hpp"
 #include "download/git.hpp"
 #include "docs/docs.hpp"
 #include "k8s/helm.hpp"
@@ -4444,6 +4445,13 @@ private:
                              "toolchain = [\"gcc\", \"dotnet\"]",
                              t_.name, run.def.name, config_->name));
         }
+        // The node toolchain the npm rules need (NODE-001 rule 10).
+        if (node::IsPrimitive(kind) && !config_->NodeToolchain()) {
+            fail(use_ ? t_.file : file, use_ ? use_->stmt->pos : s.pos,
+                 std::format("the task \"{}\" uses rule.{}, but the configuration \"{}\" names no node toolchain; name one in its toolchain, as "
+                             "toolchain = [\"gcc\", \"node\"]",
+                             t_.name, run.def.name, config_->name));
+        }
         // The java toolchain the Java rules need (JAVA-003 rule 7, JAVA-004
         // rule 7), and the jars of its lock that a job's class path holds
         // (JAVA-003 rules 3, 4 and 8).
@@ -4716,6 +4724,19 @@ private:
                 pendingResources_.reset();
                 return std::string();
             }
+            // One npm.packages and one npm.install job per dir of a task,
+            // whichever of the npm rules declare them (NODE-001 rules 3 and
+            // 7): a later rule's identical job is the earlier one.
+            if (jobKind == "npm.packages" || jobKind == "npm.install") {
+                for (std::size_t k = 0; k < out_.jobs.size(); ++k) {
+                    const DeclaredJob& o = out_.jobs[k];
+                    if (o.kind == j.kind && o.fields == j.fields && o.inputs == j.inputs && o.outputs == j.outputs) {
+                        pendingResources_.reset();
+                        run.jobs.push_back(k);
+                        return o.id;
+                    }
+                }
+            }
             if (pendingResources_) jobResources_[out_.jobs.size()] = *std::exchange(pendingResources_, std::nullopt);
             run.jobs.push_back(out_.jobs.size());
             intern(j);
@@ -4896,6 +4917,18 @@ private:
             if (fn == "nuget_lock" && run.def.file.starts_with("<builtin>/")) {
                 if (args.size() != 1 || args[0].kind != Value::Kind::list) throw EvalError{run.def.file, pos, "nuget_lock takes a list of package IDs"};
                 return nugetLock(args[0]);
+            }
+            // The builtin npm rules' job_outputs(<kind>): the outputs of
+            // this rule's jobs of that kind so far, as the artifact files of
+            // rule.npm.run names them (NODE-002 rule 4).
+            if (fn == "job_outputs" && run.def.file.starts_with("<builtin>/")) {
+                if (args.size() != 1 || !args[0].IsPlainString()) throw EvalError{run.def.file, pos, "job_outputs takes a job kind, as job_outputs(\"npm.run\")"};
+                std::vector<Value> out;
+                for (std::size_t k : run.jobs) {
+                    if (out_.jobs[k].kind != args[0].Plain()) continue;
+                    for (const auto& o : out_.jobs[k].outputs) out.push_back(Value::Generated(out_.jobs[k].id, o));
+                }
+                return Value::List(std::move(out));
             }
             if (fn == "native_build" && (isBuiltin(run.def, "cmake.test") || isBuiltin(run.def, "meson.test"))) {
                 if (args.size() != 1 || !args[0].IsPlainString()) throw EvalError{run.def.file, pos, "native_build takes one name"};

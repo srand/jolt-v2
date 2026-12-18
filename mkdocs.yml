@@ -57,6 +57,7 @@ nav:
       - Python packages and pytest: guide/python.md
       - Perl and CPAN modules: guide/perl.md
       - C# and NuGet packages: guide/dotnet.md
+      - Node.js packages and npm scripts: guide/node.md
       - Protocol buffers: guide/protobuf.md
       - FlatBuffers: guide/flatbuffers.md
       - Documentation: guide/documentation.md

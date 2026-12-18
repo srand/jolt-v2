@@ -62,8 +62,8 @@ std::variant<ConfigMap, Error> configs(const std::string& text, const Toolchains
 
 TEST(DSL023, TheBuiltinToolchains) {
     const auto& b = BuiltinToolchains();
-    ASSERT_EQ(b.size(), 10u);
-    for (const char* k : {"gcc", "clang", "msvc", "go", "rust", "zig", "python", "perl", "java", "dotnet"}) {
+    ASSERT_EQ(b.size(), 11u);
+    for (const char* k : {"gcc", "clang", "msvc", "go", "rust", "zig", "python", "perl", "java", "dotnet", "node"}) {
         ASSERT_TRUE(b.contains(k)) << k;
         EXPECT_EQ(b.at(k).kind, k);
         EXPECT_TRUE(b.at(k).version.empty());
@@ -72,6 +72,7 @@ TEST(DSL023, TheBuiltinToolchains) {
     EXPECT_EQ(b.at("msvc").Language(), "C/C++");
     EXPECT_EQ(b.at("go").Language(), "go");
     EXPECT_EQ(b.at("rust").Language(), "rust");  // RUST-001
+    EXPECT_EQ(b.at("node").Language(), "node");  // NODE-001
     EXPECT_TRUE(b.at("rust").target.empty());
     EXPECT_EQ(b.at("zig").Language(), "zig");  // ZIG-001
     EXPECT_TRUE(b.at("zig").target.empty());

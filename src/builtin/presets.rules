@@ -149,6 +149,30 @@ preset zig.min_size {
   zig.optimize = "ReleaseSmall"
 }
 
+# rule.npm.test with Vitest's JUnit reporter (NODE-003).
+preset npm.vitest {
+  npm.test_args = ["--reporter=junit", "--outputFile=\${junit}"]
+}
+
+# rule.npm.test with Jest and jest-junit, which must be among the package's
+# dependencies (NODE-003).
+preset npm.jest {
+  npm.test_args = ["--reporters=jest-junit"]
+  npm.test_env  = { "JEST_JUNIT_OUTPUT_FILE" = "\${junit}" }
+}
+
+# rule.npm.test with node --test's JUnit reporter (NODE-003).
+preset npm.node_test {
+  npm.test_args = ["--test-reporter=junit", "--test-reporter-destination=\${junit}"]
+}
+
+# rule.npm.test with Mocha and mocha-junit-reporter, which must be among the
+# package's dependencies (NODE-003).
+preset npm.mocha {
+  npm.test_args = ["--reporter", "mocha-junit-reporter"]
+  npm.test_env  = { "MOCHA_FILE" = "\${junit}" }
+}
+
 # Every language optimized, without debug information.
 preset release {
   use preset.cxx.release

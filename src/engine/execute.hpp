@@ -26,6 +26,7 @@
 #include "ident/zig.hpp"
 #include "ident/dotnet.hpp"
 #include "ident/java.hpp"
+#include "ident/node.hpp"
 #include "ident/nix.hpp"
 #include "pkgconfig/pkgconfig.hpp"
 #include "sandbox/sandbox.hpp"
@@ -638,6 +639,8 @@ public:
     void SetDotnetLookup(DotnetLookup l) { dotnetLookup_ = std::move(l); }
     using JavaLookup = std::function<std::optional<ident::JavaToolchain>(const dsl::Config&)>;
     void SetJavaLookup(JavaLookup l) { javaLookup_ = std::move(l); }
+    using NodeLookup = std::function<std::optional<ident::NodeToolchain>(const dsl::Config&)>;
+    void SetNodeLookup(NodeLookup l) { nodeLookup_ = std::move(l); }  // NODE-001
 
     // The builtin configuration host (DSL-005) for an execution platform,
     // its os and arch, whose C/C++ toolchain links the build scripts and
@@ -800,6 +803,12 @@ public:
     // The same for its zig toolchain (DSL-023, ZIG-001).
     std::optional<std::string> CheckZigToolchain(const dsl::Config& c) {
         auto t = zigToolchain(c);
+        if (auto* e = std::get_if<std::string>(&t)) return *e;
+        return std::nullopt;
+    }
+    // The same for its node toolchain (DSL-023, NODE-001 rule 10).
+    std::optional<std::string> CheckNodeToolchain(const dsl::Config& c) {
+        auto t = nodeToolchain(c);
         if (auto* e = std::get_if<std::string>(&t)) return *e;
         return std::nullopt;
     }
@@ -978,6 +987,7 @@ private:
     PerlLookup perlLookup_;
     DotnetLookup dotnetLookup_;
     JavaLookup javaLookup_;
+    NodeLookup nodeLookup_;
     HostConfig hostConfig_;
     RemoteToolchain remoteToolchain_;
     RemoteClangTidy remoteClangTidy_;
@@ -998,6 +1008,7 @@ private:
     RunResult runPerlFetch(const RunRequest& req);  // PERL-001 rule 5
     RunResult runDotnetPackages(const RunRequest& req);  // DOTNET-001 rule 8
     RunResult runJavaArtifacts(const RunRequest& req);  // JAVA-001 rule 7
+    RunResult runNpmPackages(const RunRequest& req, const std::string& root);  // NODE-001 rules 3 to 6
     // A patch job, which copies a directory and applies patch files to the
     // copy without a command (PATCH-001), with the request's paths relative
     // to root.
@@ -1226,6 +1237,13 @@ private:
     gopp::sync::Mutex javaMu_;
     std::map<std::string, std::variant<ident::JavaToolchain, std::string>> javaToolchains_;     // by configuration name
     std::map<std::string, std::variant<ident::JavaToolchain, std::string>> ownJavaToolchains_;  // with --remote, this machine's (DIST-006)
+    // The node toolchain of a configuration, found on this machine's PATH
+    // or the build's Nix environment's (NODE-001 rule 1).
+    std::variant<ident::NodeToolchain, std::string> nodeToolchain(const dsl::Config& c, bool own = false);
+    std::variant<ident::NodeToolchain, std::string> discoverNode(const dsl::Config& c);
+    gopp::sync::Mutex nodeMu_;
+    std::map<std::string, std::variant<ident::NodeToolchain, std::string>> nodeToolchains_;
+    std::map<std::string, std::variant<ident::NodeToolchain, std::string>> ownNodeToolchains_;
     // The interpreter of a configuration's python toolchain, found on this
     // machine's PATH and identified once per build (PYTHON-001); with
     // --remote, as for go.

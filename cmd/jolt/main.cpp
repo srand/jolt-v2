@@ -8,6 +8,7 @@
 #include "zig/primitives.hpp"
 #include "dotnet/primitives.hpp"
 #include "java/primitives.hpp"
+#include "node/primitives.hpp"
 #include "pkgconfig/pkgconfig.hpp"
 #include "sandbox/sandbox.hpp"
 
@@ -78,6 +79,7 @@ int run(int argc, char** argv) {
     if (auto code = jolt::dotnet::ProgramMain(argc, argv)) return *code;
     // Started as jolt-java, Jolt's Java helper, in a Java job's sandbox (JAVA-003).
     if (auto code = jolt::java::ProgramMain(argc, argv)) return *code;
+    if (auto code = jolt::node::ProgramMain(argc, argv)) return *code;
     // Started as jolt-coverage, Jolt's coverage helper, in a test job's sandbox (COVERAGE-001).
     if (auto code = jolt::coverage::ProgramMain(argc, argv)) return *code;
     // Started as jolt-split-debug, Jolt's helper that splits debug information, in a link job's sandbox (CXX-015).

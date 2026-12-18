@@ -22,6 +22,8 @@
 #include "dotnet/primitives.hpp"
 #include "java/maven.hpp"
 #include "java/primitives.hpp"
+#include "node/npm.hpp"
+#include "node/primitives.hpp"
 #include "flatbuffers/primitives.hpp"
 #include "protobuf/primitives.hpp"
 #include "perl/modules.hpp"
@@ -897,6 +899,63 @@ std::variant<ident::JavaToolchain, std::string> Executor::discoverJava(const dsl
     return j;
 }
 
+std::variant<ident::NodeToolchain, std::string> Executor::nodeToolchain(const dsl::Config& c, bool own) {
+    // A local job's, with --remote, is this machine's own (DIST-006).
+    own = own && remoteToolchain_;
+    auto& known = own ? ownNodeToolchains_ : nodeToolchains_;
+    {
+        std::lock_guard discovering(nodeMu_);
+        if (auto it = known.find(c.name); it != known.end()) return it->second;
+    }
+    // With --remote, the identity the scheduler chose, waited for outside
+    // nodeMu_ (DIST-001).
+    std::optional<std::variant<ChosenToolchain, std::string>> remote;
+    if (remoteToolchain_ && !own) remote = remoteToolchain_(c, "node");
+    std::lock_guard discovering(nodeMu_);
+    if (auto it = known.find(c.name); it != known.end()) return it->second;
+    auto found = withRemoteIdentity<ident::NodeToolchain>(remote, [&] { return discoverNode(c); });
+    return known.emplace(c.name, std::move(found)).first->second;
+}
+
+std::variant<ident::NodeToolchain, std::string> Executor::discoverNode(const dsl::Config& c) {
+    // On a worker, the toolchain of the identity the job needs, whose
+    // configuration names no definition (DIST-001, DIST-002).
+    if (nodeLookup_) {
+        if (auto n = nodeLookup_(c)) return *n;
+    }
+    const dsl::Toolchain* named = c.NodeToolchain();
+    if (!named) return std::format("the configuration \"{}\" names no node toolchain", c.name);
+    // Reported as toolchain.discover <configuration> node (ENGINE-006 rule
+    // 23): at the default level only if node ran.
+    auto discovery = work("toolchain.discover", c.name + " node");
+    FailsUnlessDone failed{*discovery};
+    bool ran = false;
+    // On the PATH of the build's Nix environment, or of this process
+    // (NODE-001 rule 1, DIST-005).
+    auto exe = findProgram("node");
+    if (!exe) return std::format("the configuration \"{}\" names the toolchain \"{}\", but node isn't on the PATH of {}", c.name, named->name, machineName());
+    auto npm = findProgram("npm");
+    ident::EnvOverlay env;
+    std::string nixPath;
+    if (nix_ && nixVariables_) {
+        env = nix_->variables;
+        nixPath = nix_->Variable("PATH").value_or("");
+    }
+    auto found = ident::DiscoverNode(absoluteNormal(*exe), npm ? absoluteNormal(*npm) : std::string(), index_, cache_.Dir(), env, nixPath,
+                                     probe_toolchains_, &ran);
+    if (ran) discovery->Did();
+    if (auto* e = std::get_if<std::string>(&found)) return std::format("the configuration \"{}\" needs node: {}", c.name, *e);
+    auto& n = std::get<ident::NodeToolchain>(found);
+    // Of the definition's version (DSL-023).
+    if (!dsl::ToolchainVersionMatches(named->version, n.version)) {
+        return std::format("the configuration \"{}\" names the toolchain \"{}\" of version {}, but this machine has no node of that version: {} is "
+                           "version {}",
+                           c.name, named->name, named->version, n.node, n.version);
+    }
+    failed.done = true;
+    return n;
+}
+
 std::variant<ident::RustToolchain, std::string> Executor::rustToolchain(const dsl::Config& c, bool own) {
     // A local job's, with --remote, is this machine's own (DIST-006).
     own = own && remoteToolchain_;
@@ -1107,6 +1166,9 @@ std::optional<ident::Digest> Executor::OwnIdentity(const dsl::Config& c, const s
     } else if (which == "java") {
         auto j = javaToolchain(c, true);
         if (auto* t = std::get_if<ident::JavaToolchain>(&j)) return t->identity;
+    } else if (which == "node") {
+        auto n = nodeToolchain(c, true);
+        if (auto* t = std::get_if<ident::NodeToolchain>(&n)) return t->identity;
     } else if (which == "cxx") {
         auto x = toolchain(c, true);
         if (auto* t = std::get_if<Toolchain>(&x)) return t->identity;
@@ -2301,7 +2363,7 @@ std::string RustCoverageTools(const ident::RustToolchain& t, const oci::RootFs* 
 
 bool ExecutesCommands(const std::string& kind) {
     return !(kind == "http" || kind == "perl.fetch" || kind == "java.artifacts" || kind == "java.report" || kind == "patch" || kind == "tree" || kind == "archive" || kind == "git" || kind == "cxx.embed" || kind == "cxx.embed_header" ||
-             kind == "go.modules" || kind == "rust.crates" || cmake::native::IsImport(kind) || kind == "googletest.report" ||
+             kind == "go.modules" || kind == "rust.crates" || kind == "npm.packages" || kind == "npm.report" || cmake::native::IsImport(kind) || kind == "googletest.report" ||
              kind == "go.report" || kind == "rust.report" || kind == "pytest.report" || kind == "oci.pull" || kind == "oci.push" ||
              kind == "oci.build" || kind == "coverage.report" || publish::IsPrimitive(kind) || sbom::IsPrimitive(kind) || k8s::RunsNoCommand(kind) || cmake::testrun::IsReport(kind));
 }
@@ -4776,6 +4838,10 @@ std::vector<std::string> Executor::CredentialHosts(const RunRequest& req) const 
                 }
             }
         }
+    } else if (job.kind == "npm.packages") {
+        // The job's registry (NODE-001 rule 4, DOWNLOAD-003 rule 7).
+        auto registry = node::RegistryURL(field(node::RegistryField));
+        if (auto* u = std::get_if<0>(&registry)) urls.push_back(*u);
     } else if (job.kind == "java.artifacts") {
         // The Maven repository (JAVA-001 rule 8).
         urls.push_back(java::RepositoryOf(field(java::RepositoryField)) + "/");
@@ -4932,6 +4998,54 @@ RunResult Executor::runGoModules(const RunRequest& req, const std::string& root)
         auto plan = golang::Plan(std::get<golang::GoMod>(mod), std::get<std::vector<golang::SumLine>>(sum), goMod, goSum);
         if (auto* e = std::get_if<std::string>(&plan)) return *e;
         return golang::FetchAll(std::get<std::vector<golang::Fetch>>(plan), proxy, modcache, tmp, o);
+    };
+    return runLockfileFetch(req, root, f);
+}
+
+RunResult Executor::runNpmPackages(const RunRequest& req, const std::string& root) {
+    const dsl::DeclaredJob& job = *req.job;
+    RunResult res;
+    std::string dir;
+    if (auto it = job.fields.find("dir"); it != job.fields.end()) dir = it->second.text;
+    if (dir == ".") dir.clear();
+    const std::string lock = dir.empty() ? std::string("package-lock.json") : dir + "/package-lock.json";
+    // Only package-lock.json (NODE-001 rule 5).
+    if (!isRegular(slash(root, lock))) {
+        for (const char* other : {"yarn.lock", "pnpm-lock.yaml"}) {
+            const std::string o = dir.empty() ? std::string(other) : dir + "/" + other;
+            if (isRegular(slash(root, o))) {
+                res.error = std::format("{}: {} has {} and no package-lock.json: only package-lock.json is supported; run npm install to write one", req.name,
+                                        dir.empty() ? std::string(".") : dir, other);
+                return res;
+            }
+        }
+    }
+    // The registry, from the client's npm_config_registry (rule 4): any
+    // other value than an https URL fails the job before anything is
+    // fetched.
+    std::string value;
+    if (auto it = job.fields.find(node::RegistryField); it != job.fields.end()) value = it->second.Plain();
+    auto registry = node::RegistryURL(value);
+    if (auto* e = std::get_if<1>(&registry)) {
+        res.error = std::format("{}: {}", req.name, *e);
+        return res;
+    }
+    const std::string url = std::get<0>(registry);
+    LockfileFetch f;
+    f.inputs = {lock};
+    // The registry's URL counts, not the tarballs, which their integrity
+    // hashes pin (rule 9).
+    f.influences = {{"registry", url}};
+    f.dir = node::CacheDir;
+    f.fetch = [&, lock, url](const std::string& out, const std::string& tmp, const download::Options& o) -> std::optional<std::string> {
+        debug(std::format("registry: {}", url));
+        auto text = readWhole(slash(root, lock));
+        if (!text) return std::format("{} can't be read", lock);
+        auto parsed = node::ParseLock(*text);
+        if (auto* e = std::get_if<std::string>(&parsed)) return std::format("{}: {}", lock, *e);
+        auto plan = node::Plan(std::get<node::Lock>(parsed), url);
+        if (auto* e = std::get_if<std::string>(&plan)) return std::format("{}: {}", lock, *e);
+        return node::FetchTarballs(std::get<std::vector<node::Tarball>>(plan), out, tmp, o);
     };
     return runLockfileFetch(req, root, f);
 }
@@ -6654,9 +6768,10 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (req.job && req.job->kind == "git") return runGit(req);  // DOWNLOAD-002
     if (req.job && req.job->kind == "go.modules") return runGoModules(req, root);  // GO-003
     if (req.job && req.job->kind == "rust.crates") return runRustCrates(req, root);  // RUST-003
+    if (req.job && req.job->kind == "npm.packages") return runNpmPackages(req, root);  // NODE-001
     if (req.job && req.job->kind == "ninja.import") return runNinjaImport(req, root);  // NINJA-001
     if (req.job && cmake::native::IsImport(req.job->kind)) return runImport(req);
-    if (req.job && (req.job->kind == "googletest.report" || req.job->kind == "go.report" || req.job->kind == "rust.report" || req.job->kind == "pytest.report" || req.job->kind == "java.report" || cmake::testrun::IsReport(req.job->kind))) return runReport(req);  // CXX-008, GO-002, RUST-002, PYTHON-002, CMAKE-003, MESON-003
+    if (req.job && (req.job->kind == "googletest.report" || req.job->kind == "go.report" || req.job->kind == "rust.report" || req.job->kind == "pytest.report" || req.job->kind == "java.report" || req.job->kind == "npm.report" || cmake::testrun::IsReport(req.job->kind))) return runReport(req);  // CXX-008, GO-002, RUST-002, PYTHON-002, CMAKE-003, MESON-003, NODE-003
     if (req.job && req.job->kind == "coverage.report") return runCoverageReport(req, root);  // COVERAGE-001
     if (req.job && req.job->kind == "oci.pull") return runOciPull(req);  // DOCKER-002
     if (req.job && req.job->kind == "oci.push") return runOciPush(req);  // DOCKER-003
@@ -7127,10 +7242,48 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             jdk = std::get<ident::JavaToolchain>(j);
         }
     }
+    // An npm.install, npm.run or npm.test job runs the configuration's node
+    // toolchain: the machine's, or a task's (NODE-001 rule 2), whose
+    // identity is its kind and the fingerprints of the jobs that produce
+    // node and npm. Only an npm.install job that runs install scripts uses
+    // the C/C++ toolchain (NODE-001 rule 8).
+    const bool nodeJob = node::RunsNode(job.kind);
+    const bool nodeOnly = nodeJob && !node::RunsInstallScripts(job);
+    std::optional<ident::NodeToolchain> nt;
+    bool nodeTask = false;  // a task provides node and npm (rule 2)
+    if (nodeJob) {
+        if (image) {
+            res.error = std::format("{}: npm jobs can't run in a configuration with an image root", req.name);
+            return res;
+        }
+        auto nodeField = job.fields.find(node::TaskNodeField);
+        auto npmField = job.fields.find(node::TaskNpmField);
+        if (nodeField != job.fields.end() && npmField != job.fields.end() && !nodeField->second.producer.empty() && !npmField->second.producer.empty()) {
+            ident::NodeToolchain n;
+            ident::Hasher h;
+            ident::Encoder e(h);
+            e.Field("node-toolchain-task");
+            e.String("node");
+            for (const auto* v : {&nodeField->second, &npmField->second}) {
+                e.Bytes(req.producers.at(v->producer));
+                e.String(v->text);
+            }
+            n.identity = h.Final();
+            nt = std::move(n);
+            nodeTask = true;
+        } else {
+            auto n = nodeToolchain(*req.config, req.own_toolchain);
+            if (auto* e = std::get_if<std::string>(&n)) {
+                res.error = remoteToolchain_ && !req.own_toolchain ? std::format("{}: {}", req.name, *e) : *e;
+                return res;
+            }
+            nt = std::get<ident::NodeToolchain>(n);
+        }
+    }
     // The toolchain: a task's (DSL-016), whose identity is its kind and the
     // fingerprints of the jobs that produce it, or the machine's.
     Toolchain t;
-    if (req.task_toolchain && !pyJob && !zigJob && !doxygenJob && !k8sJob && !dotnetOnly && !javaJob) {
+    if (req.task_toolchain && !pyJob && !zigJob && !doxygenJob && !k8sJob && !dotnetOnly && !javaJob && !nodeOnly) {
         const TaskToolchain& tt = *req.task_toolchain;
         t.spec.kind = tt.kind;
         ident::Hasher h;
@@ -7183,7 +7336,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             t = std::get<Toolchain>(std::move(tc));
             res.root_toolchain = RootDrivers{t.spec.kind, t.spec.cc, t.spec.cxx, t.spec.ar};
         }
-    } else if (((!goJob && !rustJob) || cgo || rustCxx) && !pyJob && !zigJob && !perlOnly && !doxygenJob && !k8sJob && !dotnetOnly && !javaJob) {
+    } else if (((!goJob && !rustJob) || cgo || rustCxx) && !pyJob && !zigJob && !perlOnly && !doxygenJob && !k8sJob && !dotnetOnly && !javaJob && !nodeOnly) {
         auto tc = toolchain(*req.config, req.own_toolchain);
         if (auto* e = std::get_if<std::string>(&tc)) {
             // A toolchain no worker has names the job too (DIST-001).
@@ -7293,6 +7446,20 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         inf.toolchain = jdk->identity;
         if (auto it = job.fields.find(java::LockTextField); it != job.fields.end()) inf.toolchain = ident::JavaLockIdentity(jdk->identity, it->second.Plain());
     }
+    // A job that runs node: the node toolchain's identity, with the C/C++
+    // toolchain's when it runs install scripts (NODE-001 rule 9).
+    if (nt) {
+        if (nodeOnly) {
+            inf.toolchain = nt->identity;
+        } else {
+            ident::Hasher h;
+            ident::Encoder e(h);
+            e.Field("npm-install-scripts-toolchains");
+            e.Bytes(nt->identity);
+            e.Bytes(inf.toolchain);
+            inf.toolchain = h.Final();
+        }
+    }
     // A job that runs a Java program as a tool: the JDK's identity with its
     // own toolchain's (JAVA-003 rule 6).
     if (jdk && toolJava) {
@@ -7321,7 +7488,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         auto chosen = [&](const ident::Digest& id) {
             if (id != ident::Digest{} && std::find(res.toolchains.begin(), res.toolchains.end(), id) == res.toolchains.end()) res.toolchains.push_back(id);
         };
-        const bool cxxUsed = ((!goJob && !rustJob) || cgo || rustCxx) && !pyJob && !zigJob && !perlOnly && !doxygenJob && !k8sJob && !dotnetOnly && !javaJob &&
+        const bool cxxUsed = ((!goJob && !rustJob) || cgo || rustCxx) && !pyJob && !zigJob && !perlOnly && !doxygenJob && !k8sJob && !dotnetOnly && !javaJob && !nodeOnly &&
                              !req.task_toolchain;
         if (cxxUsed && t.chosen) chosen(t.identity);
         if (gt && gt->store_paths.empty()) chosen(gt->identity);
@@ -7329,6 +7496,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         if (zt && zt->store_paths.empty()) chosen(zt->identity);  // ZIG-001
         if (dt && !dotnetTask && dt->store_paths.empty()) chosen(dt->identity);  // DOTNET-001: not a task's (rule 4)
         if (jdk && !jdkTask && jdk->store_paths.empty()) chosen(jdk->identity);  // JAVA-001
+        if (nt && !nodeTask && nt->store_paths.empty()) chosen(nt->identity);     // NODE-001
         // A python job's interpreter, whether or not the client has one
         // (DIST-001 rules 10 and 35, PYTHON-001).
         if (pt && !pyTask && pt->store_paths.empty()) chosen(pt->identity);
@@ -9457,6 +9625,49 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             exes.push_back(self.str());
         }
     }
+    // A job that runs node reads node, npm's package directory and node's
+    // headers, or those a task provides (SANDBOX-001 rule 3, NODE-001 rules
+    // 1 and 2); Jolt's npm helper runs npm in the job (NODE-001 to
+    // NODE-003).
+    std::string nodeExe, npmDir, nodePrefix;
+    if (nodeJob && nt) {
+        if (nodeTask) {
+            auto staged = [&](const dsl::Value& v) {
+                if (auto st = req.staged.find(StagedKey(v.producer, v.text)); st != req.staged.end()) return slash(slash(stage, "deps"), st->second);
+                return slash(slash(slash(stage, "deps"), ident::Hex(req.producers.at(v.producer))), v.text);
+            };
+            nodeExe = staged(job.fields.at(node::TaskNodeField));
+            npmDir = staged(job.fields.at(node::TaskNpmField));
+            const dsl::Toolchain* named = req.config->NodeToolchain();
+            auto missing = [&](const std::string& what) {
+                return std::format("{}: the task \"{}\" provides the node toolchain \"{}\", but {}", req.name, named ? named->task : std::string(),
+                                   named ? named->name : std::string("node"), what);
+            };
+            if (!isRegular(nodeExe)) {
+                res.error = missing(std::format("its node {} isn't a file", job.fields.at(node::TaskNodeField).text));
+                return res;
+            }
+            if (!isRegular(slash(slash(npmDir, "bin"), "npm-cli.js"))) {
+                res.error = missing(std::format("its npm {} has no bin/npm-cli.js", job.fields.at(node::TaskNpmField).text));
+                return res;
+            }
+            exes.push_back(nodeExe);
+        } else {
+            nodeExe = nt->node;
+            npmDir = nt->npm;
+            for (const auto& d : nt->dirs) mounts.insert(d);
+            for (const auto& p : nt->store_paths) mounts.insert(p);
+            exes.push_back(nt->node);
+        }
+        nodePrefix = parentPath(parentPath(nodeExe));
+        auto [self, serr] = os::Readlink("/proc/self/exe");
+        if (serr) {
+            res.error = std::format("{}: can't find the jolt executable, which runs npm in the job: {}", req.name, errText(serr));
+            return res;
+        }
+        fixed.push_back(sandbox::Mount{self.str(), false, node::HelperPath});
+        exes.push_back(self.str());
+    }
     // A link that splits its program's debug information: Jolt's helper
     // runs the toolchain's objcopy (CXX-015).
     if (job.kind == "cxx.link" && std::any_of(job.run.begin(), job.run.end(), [](const dsl::Value& a) {
@@ -9732,6 +9943,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         path += (path.empty() ? "" : sep) + slash(rt->sysroot, "bin");
         path += sep + parentPath(rt->cargo);
     }
+    // node first (NODE-001 rule 7).
+    if (!nodeExe.empty()) path = parentPath(nodeExe) + (path.empty() ? "" : sep) + path;
     // Inside an image, the image's PATH (SANDBOX-008).
     if (image) path = image->path;
     // Jolt's pkg-config before every other program (PKGCONFIG-001).
@@ -9870,6 +10083,14 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                     arg += dt->target_framework;
                 } else if (s.text == dotnet::PackagesPlaceholder && dt) {
                     arg += dotnetPackages;
+                } else if (s.text == node::HelperPlaceholder && nodeJob) {
+                    arg += node::HelperPath;  // NODE-001 to NODE-003
+                } else if (s.text == node::NodePlaceholder && !nodeExe.empty()) {
+                    arg += nodeExe;
+                } else if (s.text == node::NpmPlaceholder && !npmDir.empty()) {
+                    arg += npmDir;
+                } else if (s.text == node::PrefixPlaceholder && !nodePrefix.empty()) {
+                    arg += nodePrefix;
                 } else if (s.text == java::HelperPlaceholder && javaJob) {
                     arg += java::HelperPath;  // JAVA-003
                 } else if (s.text == java::HomePlaceholder && !javaHome.empty()) {
@@ -10165,6 +10386,20 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             std::erase_if(spec.env, [&](const auto& kv) { return kv.first == v; });
         }
         if (!javaHome.empty()) spec.env.emplace_back("JAVA_HOME", javaHome);
+    }
+    // A job that runs node gets none of the machine's variables that change
+    // what node and npm do; one that runs install scripts gets CC, CXX and
+    // AR from the C/C++ toolchain and npm_config_nodedir, node's prefix,
+    // whose include/node node-gyp builds against (NODE-001 rule 8).
+    if (nodeJob) {
+        std::erase_if(spec.env, [](const auto& kv) { return ident::NodeEnvironmentVariable(kv.first); });
+        if (!nodeOnly) {
+            for (const char* v : {"CC", "CXX", "AR"}) std::erase_if(spec.env, [&](const auto& kv) { return kv.first == v; });
+            spec.env.emplace_back("CC", t.spec.cc);
+            spec.env.emplace_back("CXX", t.spec.cxx);
+            spec.env.emplace_back("AR", t.spec.ar);
+            spec.env.emplace_back("npm_config_nodedir", nodePrefix);
+        }
     }
     // A listing's instrumented clang program writes its data where nothing
     // keeps them (COVERAGE-001).
@@ -10873,6 +11108,15 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             }
             res.error = std::format("{}: {}", who, java::Failure(job, r.exit_code, written, r.output));
         }
+        // npm's output, the helper's own error, or for npm.test the tests
+        // that failed (NODE-001 to NODE-003).
+        if (nodeJob) {
+            std::optional<std::string> written;
+            if (job.kind == "npm.test" && !job.outputs.empty() && isRegular(slash(slash(stage, "out"), job.outputs.front()))) {
+                written = readWhole(slash(slash(stage, "out"), job.outputs.front()));
+            }
+            res.error = std::format("{}: {}", who, node::Failure(job, r.exit_code, written, r.output));
+        }
         // MkDocs's warnings and errors, or doxygen's warnings (DOCS-001
         // rule 4, DOCS-002 rule 5).
         if (docs::IsPrimitive(job.kind)) res.error = std::format("{}: {}", who, docs::Failure(job, r.exit_code, r.output));
@@ -10925,6 +11169,13 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             if (auto xml = readWhole(slash(slash(stage, "out"), job.outputs.front()))) failed_report_(req.name, *xml);
         }
         if (auto import = headerUnit()) res.error = unsupported(*import);
+        jobLine("failed", r.output);
+        return res;
+    }
+    // A test script that exited with 0 without its JUnit report (NODE-003
+    // rule 3).
+    if (job.kind == "npm.test" && !job.outputs.empty() && !isRegular(slash(slash(stage, "out"), job.outputs.front()))) {
+        res.error = std::format("{}: {}", who, node::MissingReport(job));
         jobLine("failed", r.output);
         return res;
     }

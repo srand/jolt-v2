@@ -38,7 +38,7 @@ const std::vector<std::string>& KnownToolchains() {
 const Toolchains& BuiltinToolchains() {
     static const Toolchains v = [] {
         Toolchains t;
-        for (const char* k : {"gcc", "clang", "msvc", "go", "rust", "zig", "python", "perl", "java", "dotnet"}) {
+        for (const char* k : {"gcc", "clang", "msvc", "go", "rust", "zig", "python", "perl", "java", "dotnet", "node"}) {
             Toolchain b;
             b.name = b.kind = k;
             t.emplace(k, std::move(b));
@@ -104,6 +104,13 @@ const Toolchain* Config::PerlToolchain() const {
 const Toolchain* Config::DotnetToolchain() const {
     for (const auto& t : toolchains) {
         if (t.Language() == "dotnet") return &t;
+    }
+    return nullptr;
+}
+
+const Toolchain* Config::NodeToolchain() const {
+    for (const auto& t : toolchains) {
+        if (t.Language() == "node") return &t;
     }
     return nullptr;
 }
@@ -249,17 +256,19 @@ private:
             // only for python (PYTHON-001); modules only for perl
             // (PERL-001); artifacts, boms, exclusions, repository and lock
             // only for java (JAVA-001); task for the C/C++ kinds, python,
-            // perl and java; the drivers only for the C/C++ kinds;
+            // perl, java, dotnet and node (NODE-001 rule 2); the drivers
+            // only for the C/C++ kinds;
             // clang_tidy for gcc and clang (CXX-010).
             const bool python = t.kind == "python";
             const bool perl = t.kind == "perl";
             const bool java = t.kind == "java";
             const bool dotnet = t.kind == "dotnet";  // DOTNET-001 rule 5
+            const bool node = t.kind == "node";      // NODE-001 rule 2
             const bool javaKey = key == "artifacts" || key == "boms" || key == "exclusions" || key == "repository" || (key == "lock" && !dotnet);
             const bool dotnetKey = key == "target_framework" || key == "source" || (key == "lock" && !java);
-            const bool cxxKind = t.kind != "go" && t.kind != "rust" && t.kind != "zig" && !python && !perl && !java && !dotnet;
+            const bool cxxKind = t.kind != "go" && t.kind != "rust" && t.kind != "zig" && !python && !perl && !java && !dotnet && !node;
             bool applies = key == "version" || (key == "packages" && (s.is_list ? dotnet : python)) || (key == "modules" && perl) ||
-                           (javaKey && java) || (dotnetKey && dotnet) || (key == "task" && (python || perl || java || dotnet)) ||
+                           (javaKey && java) || (dotnetKey && dotnet) || (key == "task" && (python || perl || java || dotnet || node)) ||
                            (key == "target" ? t.kind == "rust" || t.kind == "zig"
                                             : key != "packages" && key != "modules" && !javaKey && !dotnetKey && cxxKind &&
                                                   (key == "task" || (key == "cl" ? t.kind == "msvc" : t.kind != "msvc")));
@@ -271,6 +280,7 @@ private:
                                            : python           ? std::string("a python toolchain sets version, packages (a file) or task")
                                            : perl             ? std::string("a perl toolchain sets version, modules or task")
                                            : java ? std::string("a java toolchain sets version, task, artifacts, boms, exclusions, repository or lock")
+                                           : node ? std::string("a node toolchain sets version or task")
                                            : dotnet ? std::string("a dotnet toolchain sets version, task, packages (a list of <id>/<version>), "
                                                                   "target_framework, source or lock")
                                            : t.kind == "msvc" ? std::string("an msvc toolchain sets version, cl or task")

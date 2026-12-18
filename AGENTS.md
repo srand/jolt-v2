@@ -108,7 +108,11 @@ JAVA-004) and the JUnit console launcher's jar
 their Maven repository, the .NET 8 SDK (`dotnet`) for the tests of the
 dotnet toolchain, `jolt generate nuget.lock` and the .NET rules
 (DOTNET-001 to DOTNET-003; the tests serve their own NuGet feed and
-compile their packages' assemblies with it), and protoc (the builtin host
+compile their packages' assemblies with it), Node.js 22 (`node` and
+`npm`) for the tests of the node toolchain and the npm rules (NODE-001 to
+NODE-003; the tests serve their own npm registry) and the tarballs that
+`tests/node/vitest/package-lock.json` locks (`JOLT_TEST_NODE_VITEST`),
+which the Vitest test serves from it, and protoc (the builtin host
 program of rule.protobuf.cxx, which `rules/jolt.rules` uses too),
 grpc_cpp_plugin, protoc-gen-go, protoc-gen-go-grpc, protoc-gen-prost,
 protoc-gen-tonic and flatc (the builtin host program of the FlatBuffers
@@ -211,6 +215,8 @@ and javac (defined in `rules/jolt.rules`), whose JDK the tests of the
 Java rules compile and run with (JAVA-001, JAVA-003, JAVA-004), and
 dotnet (defined in `rules/jolt.rules`), which the tests of the dotnet
 toolchain and the .NET rules build with (DOTNET-001 to DOTNET-003), and
+node and npm (defined in `rules/jolt.rules`), which the tests of the node
+toolchain and the npm rules run (NODE-001 to NODE-003), and
 protoc, grpc_cpp_plugin,
 protoc-gen-go, protoc-gen-go-grpc, protoc-gen-prost and protoc-gen-tonic,
 which the tests of the protobuf rules generate code with, and flatc, which
@@ -230,9 +236,9 @@ rather than external tools. Its `env` passes shell.nix's
 C++ tests of those rules compile and link with), `JOLT_TEST_GO_PROTOBUF`,
 `JOLT_TEST_RUST_PROST`, `JOLT_TEST_GO_FLATBUFFERS`,
 `JOLT_TEST_RUST_FLATBUFFERS` (and the two `_VERSION`s) and
-`JOLT_TEST_PYTHON_PYTEST`, `JOLT_TEST_PYTHON_MKDOCS`, `JOLT_TEST_JAVA_JUNIT` and `JOLT_TEST_XWIN` from the client's
+`JOLT_TEST_PYTHON_PYTEST`, `JOLT_TEST_PYTHON_MKDOCS`, `JOLT_TEST_JAVA_JUNIT`, `JOLT_TEST_NODE_VITEST` and `JOLT_TEST_XWIN` from the client's
 environment into the job, so that the end-to-end tests of the protobuf and
-FlatBuffers rules, of rule.pytest, rule.mkdocs, rule.java.test and of msvc run there: run it inside nix-shell, or they skip.
+FlatBuffers rules, of rule.pytest, rule.mkdocs, rule.java.test, Vitest and of msvc run there: run it inside nix-shell, or they skip.
 It also requires `jolt.test_gopp`, go++'s headers and archive, whose
 `export env` gives its job `JOLT_TEST_GOPP` (CXX-018 S01).
 

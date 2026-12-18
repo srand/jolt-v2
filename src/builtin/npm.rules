@@ -1,0 +1,114 @@
+# The builtin npm rules (NODE-001, NODE-002, NODE-003), over the primitives
+# npm.packages, which Jolt runs itself, fetching the tarballs
+# package-lock.json pins from the client's npm registry (npm_config_registry)
+# into an npm cache, npm.install, which installs them with npm ci --offline,
+# and npm.run, npm.test and npm.report. Their params have short names in the
+# family npm, so tasks set them as npm.<name> (DSL-008). dir is the directory
+# that holds package.json and package-lock.json, the recipe's directory by
+# default. npm.install, npm.run and npm.test run the configuration's node
+# toolchain (DSL-023) with its node first on PATH and the network off;
+# install_scripts = true runs the packages' install scripts, with the
+# configuration's C/C++ toolchain.
+#
+# One npm.packages job and one npm.install job serve every rule of the task
+# with the same dir. job_outputs(<kind>) gives the outputs of the rule's jobs
+# of that kind.
+
+rule npm.run {
+  param dir: path = "."
+  param install_scripts: bool = false
+  param script: string
+  param args: list<string> = []
+  param env: map<string, string> = {}
+  param workspace: string = ""
+  param outputs: list<string>
+  param sources: list<path> = []
+
+  job npm.packages {
+    dir = dir
+  }
+  job npm.install {
+    dir             = dir
+    packages        = outputs("npm-cache/")
+    install_scripts = install_scripts
+  }
+  # The script, in a copy of dir with its sources and node_modules.
+  job npm.run {
+    dir       = dir
+    script    = script
+    args      = args
+    env       = env
+    workspace = workspace
+    outputs   = outputs
+    sources   = sources
+    modules   = outputs("node_modules/")
+  }
+
+  export packages {
+    dir: path = outputs("npm-cache/")[0]
+  }
+  export modules {
+    dir: list<path> = outputs("node_modules/")
+  }
+  export files {
+    files: list<path> = job_outputs("npm.run")
+  }
+  # What the script wrote, for a later use line of the task (DSL-008).
+  provide files = job_outputs("npm.run")
+}
+
+rule npm.test {
+  param dir: path = "."
+  param install_scripts: bool = false
+  param script: string = "test"
+  param test_args: list<string> = []
+  param test_env: map<string, string> = {}
+  param workspaces: list<string> = []
+  param sources: list<path> = []
+
+  job npm.packages {
+    dir = dir
+  }
+  job npm.install {
+    dir             = dir
+    packages        = outputs("npm-cache/")
+    install_scripts = install_scripts
+  }
+  # One job for dir, or one per workspace, each writing its JUnit report.
+  for each w in workspaces != [] ? workspaces : [""] {
+    job npm.test {
+      keep_going = true
+      dir        = dir
+      script     = script
+      test_args  = test_args
+      test_env   = test_env
+      workspace  = w
+      sources    = sources
+      modules    = outputs("node_modules/")
+    }
+  }
+  job npm.report {
+    after_failure = true
+    reports       = outputs(".report")
+  }
+
+  export packages {
+    dir: path = outputs("npm-cache/")[0]
+  }
+  export modules {
+    dir: list<path> = outputs("node_modules/")
+  }
+  # Requesting the task runs its tests (ENGINE-004).
+  export report {
+    files: list<path> = outputs(".xml")
+  }
+  # The same reports as the session artifact junit, which a failed run
+  # leaves in .jolt/out too (ENGINE-016), with the reports of the test jobs,
+  # which the report job gets from there when one failed (ENGINE-018 rule
+  # 5).
+  export junit session {
+    files: list<path> = outputs(".xml") + outputs(".report")
+  }
+  # The merged report, for a later use line of the task (DSL-008).
+  provide report = outputs(".xml")[0]
+}

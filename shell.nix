@@ -279,6 +279,28 @@ let
       url = "https://files.pythonhosted.org/packages/88/5f/e351af9a41f866ac3f1fac4ca0613908d9a41741cfcf2228f4ad853b697d/pluggy-1.5.0-py3-none-any.whl"; }
   ]));
 
+  # Node.js 22, whose node and npm the tests of the node toolchain and the
+  # npm rules find on PATH (NODE-001 to NODE-003).
+  nodejs = pkgs.nodejs_22;
+
+  # Vitest 3.2.4 and the packages it requires on Linux x86-64, as the
+  # registry serves their tarballs, fetched by the sha512 integrity of
+  # tests/node/vitest/package-lock.json (the lock npm writes, without the
+  # packages of other platforms), for the test of preset.npm.vitest
+  # (NODE-003 S05), which serves them from its registry: the fixture's
+  # package.json and lock, and tarballs/<path of the resolved URL>, once
+  # for a version the lock has at several places.
+  vitestLock = builtins.fromJSON (builtins.readFile ./tests/node/vitest/package-lock.json);
+  vitestTarballs = pkgs.runCommand "jolt-test-node-vitest" { } (''
+    mkdir -p $out/tarballs
+    cp ${./tests/node/vitest/package.json} $out/package.json
+    cp ${./tests/node/vitest/package-lock.json} $out/package-lock.json
+  '' + builtins.concatStringsSep "" (pkgs.lib.mapAttrsToList (key: p:
+    let rel = pkgs.lib.removePrefix "https://registry.npmjs.org/" p.resolved; in ''
+      mkdir -p $out/tarballs/${builtins.dirOf rel}
+      [ -e $out/tarballs/${rel} ] || cp ${pkgs.fetchurl { url = p.resolved; hash = p.integrity; }} $out/tarballs/${rel}
+    '') (pkgs.lib.filterAttrs (key: p: key != "") vitestLock.packages)));
+
   # MkDocs 1.6.1 and the packages it requires on Linux, as the wheels PyPI
   # serves, fetched by their sha256, for the tests of rule.mkdocs
   # (DOCS-001), which serve them from their package index as those of
@@ -436,6 +458,9 @@ let
     # A JDK 21's javac, java and jar, which the tests of the java toolchain
     # and the Java rules find on PATH (JAVA-001 to JAVA-004).
     ln -s ${pkgs.jdk21_headless}/bin/javac ${pkgs.jdk21_headless}/bin/java ${pkgs.jdk21_headless}/bin/jar $out/bin/
+    # Node.js 22's node and npm, which the tests of the node toolchain and
+    # the npm rules find on PATH (NODE-001 to NODE-003).
+    ln -s ${nodejs}/bin/node ${nodejs}/bin/npm $out/bin/
   '';
 in
 (musl.mkShell.override { stdenv = musl.gcc16Stdenv; }) {
@@ -499,5 +524,8 @@ in
     # The JUnit Platform console launcher's jar, which the tests of
     # rule.java.test serve from their Maven repository (JAVA-004).
     export JOLT_TEST_JAVA_JUNIT=${javaJars}
+    # Vitest's tarballs, which the test of preset.npm.vitest serves from its
+    # npm registry (NODE-003 S05).
+    export JOLT_TEST_NODE_VITEST=${vitestTarballs}
   '';
 }

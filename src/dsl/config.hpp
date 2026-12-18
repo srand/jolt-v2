@@ -42,7 +42,7 @@ struct ToolchainDef {
 // bases (DSL-023).
 struct Toolchain {
     std::string name;     // as configurations name it
-    std::string kind;     // gcc, clang, msvc, go, rust, zig, python, perl, java or dotnet: its builtin root's
+    std::string kind;     // gcc, clang, msvc, go, rust, zig, python, perl, java, dotnet or node: its builtin root's
     std::string version;  // the version a machine toolchain must match, empty if unset
     std::string cc, cxx, cl;  // driver paths to use instead of looking them up on PATH, empty if unset
     // gcc and clang: the clang-tidy that rule.cxx.tidy runs (CXX-010), empty
@@ -95,17 +95,20 @@ struct Toolchain {
     std::string file;     // where it is defined, empty for a builtin one
     Pos pos;
     // C/C++ for gcc, clang and msvc; go for go; rust for rust; zig for zig;
-    // python for python; perl for perl; java for java; dotnet for dotnet.
+    // python for python; perl for perl; java for java; dotnet for dotnet;
+    // node for node.
     std::string Language() const {
-        return kind == "go" || kind == "rust" || kind == "zig" || kind == "python" || kind == "perl" || kind == "java" || kind == "dotnet" ? kind
-                                                                                                                                         : "C/C++";
+        return kind == "go" || kind == "rust" || kind == "zig" || kind == "python" || kind == "perl" || kind == "java" || kind == "dotnet" ||
+                       kind == "node"
+                   ? kind
+                   : "C/C++";
     }
 };
 
 // The toolchains a workspace's configurations can name, by name.
 using Toolchains = std::map<std::string, Toolchain>;
 
-// The builtin toolchains: gcc, clang, msvc, go, rust, zig, python, perl, java and dotnet (DSL-023).
+// The builtin toolchains: gcc, clang, msvc, go, rust, zig, python, perl, java, dotnet and node (DSL-023).
 const Toolchains& BuiltinToolchains();
 
 // The builtin toolchains and the definitions of a workspace's rules, their
@@ -162,6 +165,7 @@ struct Config {
     const Toolchain* PerlToolchain() const;    // PERL-001
     const Toolchain* JavaToolchain() const;    // JAVA-001
     const Toolchain* DotnetToolchain() const;  // DOTNET-001
+    const Toolchain* NodeToolchain() const;    // NODE-001
     // The perl toolchain its jobs that use perl use: the one it names, or
     // the builtin perl if it names none (PERL-001 rule 11).
     const Toolchain& PerlToolchainOrBuiltin() const;

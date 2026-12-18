@@ -31,6 +31,7 @@
 #include "zig/primitives.hpp"
 #include "dotnet/primitives.hpp"
 #include "java/primitives.hpp"
+#include "node/primitives.hpp"
 
 #include <algorithm>
 #include <format>
@@ -148,9 +149,6 @@ const std::vector<FieldDecl> compileFields = {
     field("std", str(), {"c11", "c17", "c23", "c++17", "c++20", "c++23", "c++26"}),
     field("optimize", str(), {"none", "debug", "speed", "size"}),
     field("debug_info", boolean()),
-    // With debug_info, "lines" keeps only functions and line tables
-    // (CXX-018 rule 2); msvc has no such mode and gives full information.
-    field("debug_level", str(), {"full", "lines"}),
     field("warnings", str(), {"default", "all", "error", "strict"}),
     // The sanitizers it is built with (CXX-011).
     field("sanitizers", strings()),
@@ -513,9 +511,7 @@ std::variant<Command, std::string> compile(const FieldValues& f, const Context& 
     if (opt == "debug") c.run.push_back(text("-Og"));
     if (opt == "speed") c.run.push_back(text("-O2"));
     if (opt == "size") c.run.push_back(text("-Os"));
-    // Line tables only: -g1 with gcc, -gline-tables-only with clang
-    // (CXX-018 rule 2).
-    if (getBool(f, "debug_info")) c.run.push_back(text(getString(f, "debug_level") != "lines" ? "-g" : clang ? "-gline-tables-only" : "-g1"));
+    if (getBool(f, "debug_info")) c.run.push_back(text("-g"));
     for (const auto& w : WarningFlags(ctx.toolchain, getString(f, "warnings"), lang)) c.run.push_back(text(w));
     if (getBool(f, "pic") && ctx.target_os == "linux") c.run.push_back(text("-fPIC"));
     if (getString(f, "visibility") == "hidden") c.run.push_back(text("-fvisibility=hidden"));
@@ -740,8 +736,6 @@ std::variant<Command, std::string> msvcCompile(const FieldValues& f, const Conte
     if (opt == "none" || opt == "debug") c.run.push_back(text("/Od"));
     if (opt == "speed") c.run.push_back(text("/O2"));
     if (opt == "size") c.run.push_back(text("/O1"));
-    // msvc has no line-tables-only mode: debug_level = "lines" is "full"
-    // (CXX-018 rule 2).
     if (getBool(f, "debug_info")) c.run.push_back(text("/Z7"));
     for (const auto& w : WarningFlags(ctx.toolchain, getString(f, "warnings"), lang)) c.run.push_back(text(w));
     for (const auto& a : SanitizerCompileFlags(ctx.toolchain, sanitizersOf(f))) c.run.push_back(text(a));
@@ -1135,12 +1129,12 @@ bool IsPrimitive(const std::string& kind) {
     return kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.tidy" || kind == "cxx.pch" || kind == "cxx.archive" || kind == "cxx.link" || kind == "cxx.embed" || kind == "cxx.embed_header" || kind == "cxx.resource" || kind == "cmake" || kind == "http" || kind == "patch" || kind == "git" || kind == "tree" || kind == "archive" || golang::IsPrimitive(kind) || rust::IsPrimitive(kind) || cmake::native::IsPrimitive(kind) ||
            meson::IsPrimitive(kind) || autotools::IsPrimitive(kind) || googletest::IsPrimitive(kind) || oci::IsPrimitive(kind) || protobuf::IsPrimitive(kind) ||
            flatbuffers::IsPrimitive(kind) || python::IsPytest(kind) || zig::IsPrimitive(kind) || dotnet::IsPrimitive(kind) || kind == "coverage.report" || ninja::IsPrimitive(kind) || publish::IsPrimitive(kind) ||
-           docs::IsPrimitive(kind) || java::IsPrimitive(kind) || sbom::IsPrimitive(kind) || k8s::IsPrimitive(kind) || cmake::testrun::IsPrimitive(kind);
+           docs::IsPrimitive(kind) || java::IsPrimitive(kind) || sbom::IsPrimitive(kind) || k8s::IsPrimitive(kind) || cmake::testrun::IsPrimitive(kind) || node::IsPrimitive(kind);
 }
 
 bool RunsNoCommand(const std::string& kind) {
     return kind == "http" || kind == "patch" || kind == "git" || kind == "tree" || kind == "archive" || kind == "cxx.embed_header" || kind == "go.modules" || kind == "go.report" || kind == "rust.crates" || kind == "rust.report" || cmake::native::IsImport(kind) ||
-           kind == "googletest.report" || kind == "pytest.report" || kind == "perl.fetch" || kind == "java.artifacts" || kind == "java.report" || oci::IsPrimitive(kind) || kind == "coverage.report" || publish::IsPrimitive(kind) || sbom::IsPrimitive(kind) || k8s::RunsNoCommand(kind) || cmake::testrun::IsReport(kind);
+           kind == "googletest.report" || kind == "pytest.report" || kind == "perl.fetch" || kind == "java.artifacts" || kind == "java.report" || kind == "npm.packages" || kind == "npm.report" || oci::IsPrimitive(kind) || kind == "coverage.report" || publish::IsPrimitive(kind) || sbom::IsPrimitive(kind) || k8s::RunsNoCommand(kind) || cmake::testrun::IsReport(kind);
 }
 
 bool CreatesJobs(const std::string& kind) {
@@ -1173,6 +1167,7 @@ const std::vector<FieldDecl>& Fields(const std::string& kind) {
     if (zig::IsPrimitive(kind)) return zig::Fields(kind);                 // ZIG-001, ZIG-002
     if (dotnet::IsPrimitive(kind)) return dotnet::Fields(kind);           // DOTNET-003
     if (java::IsPrimitive(kind)) return java::Fields(kind);               // JAVA-003, JAVA-004
+    if (node::IsPrimitive(kind)) return node::Fields(kind);               // NODE-001 to NODE-003
     if (docs::IsPrimitive(kind)) return docs::Fields(kind);               // DOCS-001, DOCS-002
     if (kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.pch") return compileFields;  // CXX-006, CXX-016: the settings of its compile
     if (kind == "cxx.archive") return archiveFields;
@@ -1615,6 +1610,7 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
     if (zig::IsPrimitive(kind)) return zig::Translate(kind, fields, ctx);    // ZIG-001, ZIG-002
     if (dotnet::IsPrimitive(kind)) return dotnet::Translate(kind, fields, ctx);  // DOTNET-003
     if (java::IsPrimitive(kind)) return java::Translate(kind, fields, ctx);  // JAVA-003, JAVA-004
+    if (node::IsPrimitive(kind)) return node::Translate(kind, fields, ctx);  // NODE-001 to NODE-003
     if (kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.pch" || kind == "cxx.link") {
         if (auto e = CheckSanitizers(sanitizersOf(fields), ctx)) return *e;  // CXX-011
         // CXX-013 rule 6.

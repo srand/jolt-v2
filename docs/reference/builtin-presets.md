@@ -99,3 +99,17 @@ too. None of the presets across languages uses these, nor
 | `preset.zig.release` | `zig.optimize = "ReleaseSafe"` |
 | `preset.zig.debug` | `zig.optimize = "Debug"` |
 | `preset.zig.min_size` | `zig.optimize = "ReleaseSmall"` |
+
+## npm
+
+Each sets the test arguments and environment of `rule.npm.test` for its
+framework's JUnit reporter, `\${junit}` being the path where the job's
+report goes; apply it in the rule's use block (`use rule.npm.test { use
+preset.npm.vitest }`).
+
+| Preset | Values |
+| --- | --- |
+| `preset.npm.vitest` | `npm.test_args = ["--reporter=junit", "--outputFile=\${junit}"]` |
+| `preset.npm.node_test` | `npm.test_args = ["--test-reporter=junit", "--test-reporter-destination=\${junit}"]` |
+| `preset.npm.jest` | `npm.test_args = ["--reporters=jest-junit"]`, `npm.test_env = { "JEST_JUNIT_OUTPUT_FILE" = "\${junit}" }`: the package needs jest-junit |
+| `preset.npm.mocha` | `npm.test_args = ["--reporter", "mocha-junit-reporter"]`, `npm.test_env = { "MOCHA_FILE" = "\${junit}" }`: the package needs mocha-junit-reporter |

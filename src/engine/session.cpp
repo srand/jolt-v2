@@ -40,6 +40,7 @@
 #include "dotnet/resolve.hpp"
 #include "java/maven.hpp"
 #include "java/primitives.hpp"
+#include "node/primitives.hpp"
 #include "python/packages.hpp"
 #include "python/pytest.hpp"
 #include "cmake/testrun.hpp"
@@ -959,6 +960,11 @@ public:
                 // a task provides it.
                 if (const dsl::Toolchain* j = it->second.JavaToolchain(); j && j->task.empty()) {
                     if (auto e = executor_->CheckJavaToolchain(it->second)) return abandon(discovering, 2, *e);
+                }
+                // And of its node toolchain (NODE-001 rule 10), unless a task
+                // provides it.
+                if (const dsl::Toolchain* nd = it->second.NodeToolchain(); nd && nd->task.empty()) {
+                    if (auto e = executor_->CheckNodeToolchain(it->second)) return abandon(discovering, 2, *e);
                 }
                 // And of its python toolchain's interpreter (PYTHON-001 rule
                 // 11), unless a task provides it.
@@ -2822,6 +2828,10 @@ private:
             if (const dsl::Toolchain* j = c.JavaToolchain(); j && j->task.empty() && !nixProgram("javac")) {
                 toolchainRequests_.push_back(toolchainRequest(name, c, *j));
             }
+            // Its node toolchain, unless a task provides it (NODE-001 rules 1 and 2).
+            if (const dsl::Toolchain* n = c.NodeToolchain(); n && n->task.empty() && !nixProgram("node")) {
+                toolchainRequests_.push_back(toolchainRequest(name, c, *n));
+            }
             if (const dsl::Toolchain* r = c.RustToolchain()) {
                 if (!nixProgram("rustc")) toolchainRequests_.push_back(toolchainRequest(name, c, *r));
                 rustPlatforms.insert(platformOf(c));
@@ -2921,6 +2931,7 @@ private:
                                        : which == "rust"   ? c.RustToolchain()
                                        : which == "zig"    ? c.ZigToolchain()
                                        : which == "java"   ? c.JavaToolchain()
+                                       : which == "node"   ? c.NodeToolchain()
                                        : which == "python" ? c.PythonToolchain()
                                        : which == "perl"   ? &c.PerlToolchainOrBuiltin()
                                        : which == "dotnet" ? c.DotnetToolchain()
@@ -2934,6 +2945,7 @@ private:
             if (which == "rust" && nixProgram("rustc")) return std::nullopt;
             if (which == "zig" && nixProgram("zig")) return std::nullopt;
             if (which == "java" && nixProgram("javac")) return std::nullopt;
+            if (which == "node" && nixProgram("node")) return std::nullopt;
             if (which == "python" && nixProgram("python3")) return std::nullopt;
             if (which == "perl" && nixProgram("perl")) return std::nullopt;
             if (which == "dotnet" && nixProgram("dotnet")) return std::nullopt;
@@ -3029,7 +3041,7 @@ private:
     // names, as for a local build (DIST-001 rule 27); nothing if it has none.
     std::optional<ident::Digest> ownIdentity(const dist::RemoteToolchainRequest& q) {
         std::string which;
-        if (q.kind == "go" || q.kind == "rust" || q.kind == "python" || q.kind == "perl" || q.kind == "java" || q.kind == "dotnet") which = q.kind;
+        if (q.kind == "go" || q.kind == "rust" || q.kind == "python" || q.kind == "perl" || q.kind == "java" || q.kind == "dotnet" || q.kind == "node") which = q.kind;
         else if (q.kind == "gcc" || q.kind == "clang" || q.kind == "msvc") which = "cxx";
         else return std::nullopt;
         auto c = config(q.configuration);
@@ -6078,6 +6090,84 @@ private:
         return std::format("the export toolchain of the task \"{}\" names home = \"{}\", which none of its jobs outputs", named.task, p);
     }
 
+    // The node and npm that a configuration's node toolchain takes from its
+    // definition's task, from the task's export toolchain { kind = node
+    // node = "<path>" npm = "<path>" } (NODE-001 rule 2), as javaFromTask
+    // finds a JDK: for each, the output of the task's job that holds it,
+    // which jobs read whole, and its path. An empty error: the build stopped
+    // for another job's error.
+    struct NodeFromTask {
+        std::pair<dsl::Value, dsl::Value> node, npm;
+    };
+    std::variant<NodeFromTask, std::string> nodeFromTask(JobContext& ctx, const dsl::Config& cfg, const dsl::Toolchain& named, const Instance* self) {
+        auto def = waitForTask(named.task);
+        if (!def) {
+            return std::format("{}:{}:{}: the toolchain \"{}\" of the configuration \"{}\" has task = {}, but there is no task named \"{}\"", named.file,
+                               named.pos.line, named.pos.col, named.name, cfg.name, named.task, named.task);
+        }
+        std::string root;
+        {
+            std::lock_guard lock(mu_);
+            root = self->root;
+        }
+        auto r = resolve(ctx, *def, {}, *toolchainConfig(cfg), self, root);
+        if (!r.error.empty()) return r.error;
+        std::lock_guard lock(mu_);
+        {
+            auto st = waitSettledLocked(r.name);
+            if (st == Instance::State::failed) return std::format("the toolchain task \"{}\" of the configuration \"{}\" failed", r.name, cfg.name);
+            if (st != Instance::State::evaluated) return std::string();  // stopped
+        }
+        const Instance& inst = instances_.at(r.name);
+        auto exp = inst.exports.find("toolchain");
+        if (exp == inst.exports.end()) {
+            return std::format("the configuration \"{}\" takes its node toolchain from the task \"{}\", which has no export toolchain", cfg.name,
+                               named.task);
+        }
+        const auto& f = exp->second;
+        auto kind = f.find("kind");
+        if (kind == f.end()) return std::format("the export toolchain of the task \"{}\" has no kind", named.task);
+        if (kind->second.Plain() != "node") {
+            return std::format("the configuration \"{}\" has toolchain = \"{}\", a node toolchain, but the task \"{}\" provides a {} toolchain", cfg.name,
+                               named.name, named.task, kind->second.Plain());
+        }
+        auto locate = [&](const char* field) -> std::variant<std::pair<dsl::Value, dsl::Value>, std::string> {
+            auto it = f.find(field);
+            if (it == f.end()) return std::format("the export toolchain of the task \"{}\" has no {}", named.task, field);
+            const dsl::Value& v = it->second;
+            std::string p = v.kind == dsl::Value::Kind::path ? v.text : v.Plain();
+            while (p.size() > 1 && p.ends_with("/")) p.pop_back();
+            // Relative to the outputs of the task's jobs (DSL-016 rule 2).
+            for (const auto& j : inst.info.jobs) {
+                if (!v.producer.empty() && v.producer != j.id) continue;
+                for (const auto& o : j.outputs) {
+                    std::string dir = o.ends_with("/") ? o : o + "/";
+                    if (o == p || dir == p + "/" || p.starts_with(dir)) return std::pair{dsl::Value::Generated(j.id, o), dsl::Value::Generated(j.id, p)};
+                }
+            }
+            return std::format("the export toolchain of the task \"{}\" names {} = \"{}\", which none of its jobs outputs", named.task, field, p);
+        };
+        auto n = locate("node");
+        if (auto* e = std::get_if<std::string>(&n)) return *e;
+        auto m = locate("npm");
+        if (auto* e = std::get_if<std::string>(&m)) return *e;
+        return NodeFromTask{std::get<0>(n), std::get<0>(m)};
+    }
+
+    // Makes a task instance's jobs that run node use the node and npm a
+    // task provides (NODE-001 rule 2).
+    void useNodeToolchain(dsl::TaskEvaluation& te, const std::optional<NodeFromTask>& from) {
+        if (!from) return;
+        for (auto& j : te.jobs) {
+            if (!node::RunsNode(j.kind)) continue;
+            for (const auto* p : {&from->node, &from->npm}) {
+                if (std::find(j.inputs.begin(), j.inputs.end(), p->first) == j.inputs.end()) j.inputs.push_back(p->first);
+            }
+            j.fields[node::TaskNodeField] = from->node.second;
+            j.fields[node::TaskNpmField] = from->npm.second;
+        }
+    }
+
     // Makes a task instance's Java jobs use its configuration's java
     // toolchain: the JDK a task provides, the lock's text, which the
     // toolchain's identity covers, and the jars of the java.artifacts job
@@ -6768,6 +6858,12 @@ private:
                 if (job.kind == "go.modules") {
                     std::string goproxy = opts_.goproxy.value_or(os::Getenv("GOPROXY").str());
                     declared->fields["goproxy"] = dsl::Value::String(goproxy);
+                }
+                // An npm.packages job's registry is the client's
+                // npm_config_registry (NODE-001 rule 4).
+                if (job.kind == "npm.packages") {
+                    std::string registry = opts_.npm_registry.value_or(os::Getenv("npm_config_registry").str());
+                    declared->fields[node::RegistryField] = dsl::Value::String(registry);
                 }
                 if (toolDotnetSdk && !dotnet::UsesToolchain(*declared)) {
                     if (const dsl::Toolchain* dn = d.req.dotnet_config->DotnetToolchain()) withDotnetSdk(*declared, *dn, *toolDotnetSdk, true);
@@ -9736,6 +9832,20 @@ private:
             javaHome = std::get<std::pair<dsl::Value, dsl::Value>>(found);
         }
         if (auto e = useJavaToolchain(cfg, te, javaHome)) return RoundEnd{true, std::format("{}: {}", name, *e)};
+        // Its jobs that run node use the configuration's node toolchain:
+        // node and npm from a task, if its definition sets task (NODE-001
+        // rule 2).
+        std::optional<NodeFromTask> nodeTask;
+        if (const dsl::Toolchain* nt = cfg.NodeToolchain();
+            nt && !nt->task.empty() && std::any_of(te.jobs.begin(), te.jobs.end(), [](const dsl::DeclaredJob& j) { return node::RunsNode(j.kind); })) {
+            auto found = nodeFromTask(ctx, cfg, *nt, self);
+            if (auto* e = std::get_if<std::string>(&found)) {
+                if (e->empty()) return RoundEnd{true, std::nullopt};  // the build stopped, for another job's error
+                return RoundEnd{true, std::format("{}: {}", name, *e)};
+            }
+            nodeTask = std::get<NodeFromTask>(found);
+        }
+        useNodeToolchain(te, nodeTask);
         // What tasks that require it see, made before the session's mutex is
         // taken: its own artifacts and those it passes up.
         std::map<std::string, dsl::ArtifactFields> visible;

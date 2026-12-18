@@ -1540,6 +1540,30 @@ configuration's dotnet toolchain with packages also runs the job
 `dotnet.packages`, which belongs to no rule. `dotnet.compile` and
 `dotnet.bin` need 1 CPU; `resources dotnet.compile { ... }` changes it.
 
+## rule.npm.run and rule.npm.test
+
+Run a script of a Node.js package's `package.json`, or its tests, with the
+configuration's node toolchain, over the jobs `npm.packages` (which Jolt
+performs itself, fetching the tarballs `package-lock.json` pins),
+`npm.install`, `npm.run`, `npm.test` and `npm.report`. Guide, with the
+params: [Node.js packages and npm scripts](../guide/node.md).
+
+| Rule | Artifact | Fields | Transitive |
+| --- | --- | --- | --- |
+| `rule.npm.run`, `rule.npm.test` | `packages` | `dir`: the npm cache of the fetched tarballs | no |
+| `rule.npm.run`, `rule.npm.test` | `modules` | `dir`: the `node_modules` directories of `npm.dir` and its workspaces | yes |
+| `rule.npm.run` | `files` | `files`: the script's `outputs` | no |
+| `rule.npm.test` | `report` | `files`: `<task>.xml` | no |
+| `rule.npm.test` | `junit` (session) | `files`: `<task>.xml`, as `report`, and each `npm.test` job's report | no |
+
+`rule.npm.run` also provides `files`, and `rule.npm.test` `report`, as
+results for the later use lines of the task. One `npm.packages` and one
+`npm.install` job serve every npm rule of a task with the same `npm.dir`.
+`rule.npm.test`'s `npm.test` jobs have `keep_going = true` and
+`npm.report` has `after_failure = true`, as for `rule.pytest`. `npm.run`,
+`npm.test` and `npm.report` need 1 CPU; `resources npm.test { ... }`
+changes it.
+
 ## rule.pytest
 
 Run Python tests with pytest, with the interpreter and environment of the

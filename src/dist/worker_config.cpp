@@ -181,8 +181,8 @@ private:
             if (s.target[0] == "kind") {
                 t.kind = string(s);
                 if (t.kind != "gcc" && t.kind != "clang" && t.kind != "msvc" && t.kind != "go" && t.kind != "rust" && t.kind != "zig" &&
-                    t.kind != "python" && t.kind != "perl" && t.kind != "java" && t.kind != "dotnet") {
-                    fail(s.value->pos, std::format("toolchain kind \"{}\" isn't gcc, clang, msvc, go, rust, zig, python, perl, java or dotnet", t.kind));
+                    t.kind != "python" && t.kind != "perl" && t.kind != "java" && t.kind != "dotnet" && t.kind != "node") {
+                    fail(s.value->pos, std::format("toolchain kind \"{}\" isn't gcc, clang, msvc, go, rust, zig, python, perl, java, dotnet or node", t.kind));
                 }
             } else if (s.target[0] == "driver") {
                 t.driver = path(s);

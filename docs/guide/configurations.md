@@ -261,7 +261,7 @@ reads, not the configuration's name. See
 
 ## Named toolchains
 
-Jolt has the builtin toolchains `gcc`, `clang` and `msvc` (C/C++), `go`, `rust`, `zig`, `python`, `perl` and `dotnet`.
+Jolt has the builtin toolchains `gcc`, `clang` and `msvc` (C/C++), `go`, `rust`, `zig`, `python`, `perl`, `java`, `dotnet` and `node`.
 Define your own in a `*.rules` file of the workspace's rules directory,
 based on a builtin toolchain or on another definition, and name it in
 configurations:

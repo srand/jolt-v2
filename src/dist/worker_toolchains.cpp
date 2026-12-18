@@ -95,6 +95,7 @@ std::vector<ConfiguredToolchain> DetectToolchains(const std::string& path_env) {
     if (auto pl = ident::FindOnPath("perl", path_env); pl && executable(*pl)) out.push_back(ConfiguredToolchain{"perl", *pl});  // PERL-001
     if (auto jc = ident::FindOnPath("javac", path_env); jc && executable(*jc)) out.push_back(ConfiguredToolchain{"java", *jc});  // JAVA-001
     if (auto d = ident::FindOnPath("dotnet", path_env); d && executable(*d)) out.push_back(ConfiguredToolchain{"dotnet", *d});  // DOTNET-001
+    if (auto n = ident::FindOnPath("node", path_env); n && executable(*n)) out.push_back(ConfiguredToolchain{"node", *n});  // NODE-001
     return out;
 }
 
@@ -209,6 +210,15 @@ std::variant<WorkerToolchain, std::string> identifyGoOrRust(const ConfiguredTool
         w.perl = std::get<ident::PerlToolchain>(std::move(found));
         w.version = w.perl->version;
         w.identity = w.perl->identity;
+    } else if (t.kind == "node") {
+        // Its links followed, with the npm on PATH, as the client's executor
+        // finds them (NODE-001 rule 1).
+        auto npm = ident::FindOnPath("npm", path_env);
+        auto found = ident::DiscoverNode(exe, npm ? *npm : std::string(), index, cache_dir);
+        if (auto* e = std::get_if<std::string>(&found)) return std::format("{}: {}", t.driver, *e);
+        w.node = std::get<ident::NodeToolchain>(std::move(found));
+        w.version = w.node->version;
+        w.identity = w.node->identity;
     } else if (t.kind == "dotnet") {
         // Its links followed, its SDK with the SDK's own target framework
         // (DOTNET-001 rules 1 and 2).
@@ -242,7 +252,7 @@ std::variant<WorkerToolchain, std::string> IdentifyToolchain(const ConfiguredToo
         return std::format("{}: an msvc toolchain is an installed msvc, which Jolt finds only on Windows (CXX-009)", t.driver);
 #endif
     }
-    if (t.kind == "go" || t.kind == "rust" || t.kind == "zig" || t.kind == "python" || t.kind == "perl" || t.kind == "java" || t.kind == "dotnet") {
+    if (t.kind == "go" || t.kind == "rust" || t.kind == "zig" || t.kind == "python" || t.kind == "perl" || t.kind == "java" || t.kind == "dotnet" || t.kind == "node") {
         return identifyGoOrRust(t, cache_dir, path_env);
     }
     // Kept in its cache directory between runs (IDENT-003).
