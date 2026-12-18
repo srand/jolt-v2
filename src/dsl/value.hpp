@@ -99,7 +99,13 @@ public:
         else p_ = std::make_shared<vector_type>(std::move(v));
         return *this;
     }
-    CowVector& operator=(std::initializer_list<T> l) { return *this = vector_type(l); }
+    // Builds the vector in its shared storage: no temporary vector, whose
+    // inlined destruction GCC 16 for MinGW warns about (free-nonheap-object).
+    CowVector& operator=(std::initializer_list<T> l) {
+        if (l.size() == 0) p_.reset();
+        else p_ = std::make_shared<vector_type>(l);
+        return *this;
+    }
 
     // The items, read-only.
     const vector_type& Get() const { return p_ ? *p_ : Empty(); }

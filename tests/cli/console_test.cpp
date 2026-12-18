@@ -50,7 +50,9 @@ TEST(Console, ENGINE006_OnAWindowsConsoleEscapeCodesAreTurnedOnAndTheModeRestore
         Terminal t(*out, true, *out, true);
         on = t.Out();
         EXPECT_EQ(t.Err(), on);
-        if (on) EXPECT_TRUE(modeOf(*out) & gopp::windows::ENABLE_VIRTUAL_TERMINAL_PROCESSING_);
+        if (on) {
+            EXPECT_TRUE(modeOf(*out) & gopp::windows::ENABLE_VIRTUAL_TERMINAL_PROCESSING_);
+        }
     }
     EXPECT_EQ(modeOf(*out), off) << "restored when it ends";
     (void)gopp::windows::SetConsoleMode(gopp::windows::Handle(out->Fd()), before);
