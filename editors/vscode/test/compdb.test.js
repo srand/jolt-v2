@@ -8,7 +8,7 @@ const { createCompdb, findRoot, watched, isRecipe, databasePath, databaseSetting
 const { fakeVscode, Memento, FakeClock } = require('./fake-vscode');
 const pkg = require('../package.json');
 
-// A jolt compdb that ends when the test says so: calls[i].finish(ok).
+// A jolt generate compdb that ends when the test says so: calls[i].finish(ok).
 function controlledRun(calls) {
     return (program, args, cwd, onOutput) => new Promise((resolve) => {
         calls.push({
@@ -21,7 +21,7 @@ function controlledRun(calls) {
     });
 }
 
-// A jolt compdb that ends at once with exit code 0, or 1 when fail().
+// A jolt generate compdb that ends at once with exit code 0, or 1 when fail().
 function immediateRun(calls, result = () => ({ ok: true, text: '' })) {
     return async (program, args, cwd, onOutput) => {
         calls.push({ program, args, cwd });
@@ -87,7 +87,7 @@ test('IDE004 changes under .jolt and .git and of the database itself are not wat
     assert.ok(!watched(DB, '/ws', DB));
     assert.ok(!watched('/ws/.git/index.lock', '/ws', DB));
     assert.ok(!watched('/ws/third_party/go++/.git', '/ws', DB));
-    // The database elsewhere (rule 9), and the file jolt compdb renames over it.
+    // The database elsewhere (rule 9), and the file jolt generate compdb renames over it.
     assert.ok(!watched('/ws/compile_commands.json', '/ws', '/ws/compile_commands.json'));
     assert.ok(!watched('/ws/compile_commands.json.1a2b3c.tmp', '/ws', '/ws/compile_commands.json'));
     assert.ok(!watched('/ws/build/cc.json', '/ws', '/ws/build/cc.json'));
@@ -130,14 +130,14 @@ test('IDE004_S01 opening a folder without a database generates one under .jolt/c
     w.clock.advance(2000);
     await w.settle();
     assert.deepEqual(w.mkdirs, ['/ws/.jolt/compdb']);
-    assert.deepEqual(w.calls.map((c) => [c.program, c.args, c.cwd]), [['/opt/jolt', ['compdb', '-o', '.jolt/compdb/compile_commands.json'], '/ws']]);
+    assert.deepEqual(w.calls.map((c) => [c.program, c.args, c.cwd]), [['/opt/jolt', ['generate', 'compdb', '-o', '.jolt/compdb/compile_commands.json'], '/ws']]);
 });
 
 test('IDE004_S01 a compile_commands.json at the root is not the database: opening the folder generates one', async () => {
     const w = setup({ files: ['/ws/jolt.workspace', '/ws/compile_commands.json'] });
     w.clock.advance(2000);
     await w.settle();
-    assert.deepEqual(argsOf(w.calls), [`compdb ${O}`]);
+    assert.deepEqual(argsOf(w.calls), [`generate compdb ${O}`]);
 });
 
 test('IDE004 opening a folder that has a database generates nothing', async () => {
@@ -162,8 +162,8 @@ test('IDE004_S02 the database reflects the last built task', async () => {
     w.user.endTask(t);
     await w.vscode.commands.executeCommand(GENERATE);
     await w.settle();
-    assert.equal(w.calls[0].args.join(' '), `compdb ${O} app@linux-amd64-gcc`);
-    assert.deepEqual(w.calls[0].args, ['compdb', '-o', '.jolt/compdb/compile_commands.json', 'app@linux-amd64-gcc']);
+    assert.equal(w.calls[0].args.join(' '), `generate compdb ${O} app@linux-amd64-gcc`);
+    assert.deepEqual(w.calls[0].args, ['generate', 'compdb', '-o', '.jolt/compdb/compile_commands.json', 'app@linux-amd64-gcc']);
     assert.equal(w.calls[0].cwd, '/ws');
 });
 
@@ -171,14 +171,14 @@ test('IDE004 a request is passed as one argument, as written, always with -o jol
     const w = setup();
     w.user.startTask(w.buildTask("lib:name='a b'@x"));
     await w.vscode.commands.executeCommand(GENERATE);
-    assert.deepEqual(w.calls[0].args, ['compdb', '-o', '.jolt/compdb/compile_commands.json', "lib:name='a b'@x"]);
+    assert.deepEqual(w.calls[0].args, ['generate', 'compdb', '-o', '.jolt/compdb/compile_commands.json', "lib:name='a b'@x"]);
 });
 
 test('IDE004 rule 1: the directory of jolt.compdb.path is created first, below the folder', async () => {
     const w = setup({ folders: ['/ws/app'], settings: { 'jolt.compdb.path': 'build/db/compile_commands.json' } });
     await w.vscode.commands.executeCommand(GENERATE);
     assert.deepEqual(w.mkdirs, ['/ws/app/build/db']);
-    assert.deepEqual(w.calls.map((c) => [c.args, c.cwd]), [[['compdb', '-o', 'build/db/compile_commands.json'], '/ws/app']]);
+    assert.deepEqual(w.calls.map((c) => [c.args, c.cwd]), [[['generate', 'compdb', '-o', 'build/db/compile_commands.json'], '/ws/app']]);
 });
 
 test('IDE004 rule 1: a directory that can\'t be created fails the generation, as rule 5 shows it', async () => {
@@ -204,7 +204,7 @@ test('IDE004 the last built request survives reopening the folder', async () => 
     first.user.startTask(first.buildTask('app'));
     const second = setup({ state });
     await second.vscode.commands.executeCommand(GENERATE);
-    assert.deepEqual(second.calls[0].args, ['compdb', '-o', '.jolt/compdb/compile_commands.json', 'app']);
+    assert.deepEqual(second.calls[0].args, ['generate', 'compdb', '-o', '.jolt/compdb/compile_commands.json', 'app']);
 });
 
 test('IDE004 Build request… itself is not a build; the request it starts is', async () => {
@@ -212,13 +212,13 @@ test('IDE004 Build request… itself is not a build; the request it starts is', 
     w.user.startTask(new w.vscode.Task({ type: 'jolt', prompt: true }, w.folder, 'Build request…', 'jolt'));
     w.user.startTask(new w.vscode.Task({ type: 'shell' }, w.folder, 'other', 'x'));
     await w.vscode.commands.executeCommand(GENERATE);
-    assert.deepEqual(w.calls[0].args, ['compdb', '-o', '.jolt/compdb/compile_commands.json']);
+    assert.deepEqual(w.calls[0].args, ['generate', 'compdb', '-o', '.jolt/compdb/compile_commands.json']);
 });
 
 test('IDE004_S10 before any build, the database is the default task\'s', async () => {
     const w = setup();
     await w.vscode.commands.executeCommand(GENERATE);
-    assert.deepEqual(w.calls.map((c) => [c.args, c.cwd]), [[['compdb', '-o', '.jolt/compdb/compile_commands.json'], '/ws']]);
+    assert.deepEqual(w.calls.map((c) => [c.args, c.cwd]), [[['generate', 'compdb', '-o', '.jolt/compdb/compile_commands.json'], '/ws']]);
 });
 
 test('IDE004 the command generates for each folder', async () => {
@@ -227,7 +227,7 @@ test('IDE004 the command generates for each folder', async () => {
     assert.deepEqual(w.calls.map((c) => c.cwd), ['/a', '/b']);
 });
 
-test('IDE004_S03 saving a recipe twice within 1 second runs jolt compdb once, 2 seconds after the second save', async () => {
+test('IDE004_S03 saving a recipe twice within 1 second runs jolt generate compdb once, 2 seconds after the second save', async () => {
     const w = setup();
     w.user.save('/ws/app/jolt.build');
     w.clock.advance(800);
@@ -237,7 +237,7 @@ test('IDE004_S03 saving a recipe twice within 1 second runs jolt compdb once, 2 
     assert.equal(w.calls.length, 0);
     w.clock.advance(1);
     await w.settle();
-    assert.deepEqual(argsOf(w.calls), [`compdb ${O}`]);
+    assert.deepEqual(argsOf(w.calls), [`generate compdb ${O}`]);
     w.clock.advance(10000);
     await w.settle();
     assert.equal(w.calls.length, 1);
@@ -263,16 +263,16 @@ test('IDE004_S04 building another task regenerates the database after the build,
     const w = setup();
     w.user.startTask(w.buildTask('app'));
     await w.vscode.commands.executeCommand(GENERATE);
-    assert.deepEqual(argsOf(w.calls), [`compdb ${O} app`]);
+    assert.deepEqual(argsOf(w.calls), [`generate compdb ${O} app`]);
     const t = w.buildTask('default');
     w.user.startTask(t);
     w.clock.advance(60000);  // the build runs
     await w.settle();
-    assert.equal(w.calls.length, 1, 'jolt compdb ran while the build ran');
+    assert.equal(w.calls.length, 1, 'jolt generate compdb ran while the build ran');
     w.user.endTask(t);       // the end event carries no exit code: any ends it
     w.clock.advance(2000);
     await w.settle();
-    assert.deepEqual(argsOf(w.calls), [`compdb ${O} app`, `compdb ${O} default`]);
+    assert.deepEqual(argsOf(w.calls), [`generate compdb ${O} app`, `generate compdb ${O} default`]);
     assert.equal(w.calls[1].cwd, '/ws');
 });
 
@@ -285,7 +285,7 @@ test('IDE004_S11 building the same task again doesn\'t regenerate', async () => 
     w.user.endTask(t);
     w.clock.advance(10000);
     await w.settle();
-    assert.deepEqual(argsOf(w.calls), [`compdb ${O} app`]);
+    assert.deepEqual(argsOf(w.calls), [`generate compdb ${O} app`]);
 });
 
 test('IDE004 a failed generation doesn\'t count as generated for its request', async () => {
@@ -300,7 +300,7 @@ test('IDE004 a failed generation doesn\'t count as generated for its request', a
     w.user.endTask(t);
     w.clock.advance(2000);
     await w.settle();
-    assert.deepEqual(argsOf(w.calls), [`compdb ${O}`, `compdb ${O} app`, `compdb ${O} app`]);
+    assert.deepEqual(argsOf(w.calls), [`generate compdb ${O}`, `generate compdb ${O} app`, `generate compdb ${O} app`]);
 });
 
 test('IDE004_S05 triggers during a generation start exactly one more afterwards', async () => {
@@ -313,7 +313,7 @@ test('IDE004_S05 triggers during a generation start exactly one more afterwards'
         w.clock.advance(2500);
     }
     await new Promise((r) => setImmediate(r));
-    assert.equal(w.calls.length, 1, 'a second jolt compdb started while the first ran');
+    assert.equal(w.calls.length, 1, 'a second jolt generate compdb started while the first ran');
     w.calls[0].finish(true);
     for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
     assert.equal(w.calls.length, 2);
@@ -351,7 +351,7 @@ test('IDE004 two folders of one Jolt workspace share one generation at a time', 
     await w.settle();
 });
 
-test('IDE004_S06 a failed generation is shown in the status bar only; clicking shows jolt compdb\'s output', async () => {
+test('IDE004_S06 a failed generation is shown in the status bar only; clicking shows jolt generate compdb\'s output', async () => {
     const w = setup({ run: controlledRun });
     const item = w.statusBarItems[0];
     assert.equal(item.visible, false);
@@ -404,7 +404,7 @@ test('IDE004_S07 automatic generation can be turned off', async () => {
     await w.settle();
     assert.equal(w.calls.length, 0);
     await w.vscode.commands.executeCommand(GENERATE);
-    assert.deepEqual(argsOf(w.calls), [`compdb ${O} app`], 'the command runs whatever the setting');
+    assert.deepEqual(argsOf(w.calls), [`generate compdb ${O} app`], 'the command runs whatever the setting');
 });
 
 test('IDE004 with jolt.compdb.auto false, opening a folder without a database generates nothing', async () => {
@@ -548,7 +548,7 @@ test('IDE004_S14 the database can be kept at the workspace root', async () => {
     w.extensions.add(CLANGD);
     await w.vscode.commands.executeCommand(GENERATE);
     await w.settle();
-    assert.deepEqual(w.calls.map((c) => [c.args, c.cwd]), [[['compdb', '-o', 'compile_commands.json'], '/ws']]);
+    assert.deepEqual(w.calls.map((c) => [c.args, c.cwd]), [[['generate', 'compdb', '-o', 'compile_commands.json'], '/ws']]);
     assert.deepEqual(w.messages, []);
     assert.deepEqual(w.settings.writes, []);
     // And it is the database the watcher leaves out.
@@ -657,7 +657,7 @@ test('IDE004_S18 after jolt clean, saving a recipe generates the database again'
     w.clock.advance(2000);
     await w.settle();
     assert.deepEqual(w.mkdirs, ['/ws/.jolt/compdb']);
-    assert.deepEqual(argsOf(w.calls), [`compdb ${O}`]);
+    assert.deepEqual(argsOf(w.calls), [`generate compdb ${O}`]);
 });
 
 test('IDE004_S12 a new, renamed or deleted file regenerates the database once, 2 seconds after the last', async () => {
@@ -675,7 +675,7 @@ test('IDE004_S12 a new, renamed or deleted file regenerates the database once, 2
     assert.equal(w.calls.length, 0);
     w.clock.advance(1);
     await w.settle();
-    assert.deepEqual(argsOf(w.calls), [`compdb ${O}`]);
+    assert.deepEqual(argsOf(w.calls), [`generate compdb ${O}`]);
     w.clock.advance(10000);
     await w.settle();
     assert.equal(w.calls.length, 1);

@@ -337,7 +337,7 @@ TEST_F(CompdbTest, IDE002_S17_ASourceCompiledByTwoTaskInstancesHasAnEntryForEach
 TEST_F(CompdbTest, IDE002_S16_BuildOptionsThatDontApplyAreUsageErrors) {
     for (const char* option : {"--force", "--remote", "--keep-going"}) {
         gopp::bytes::Buffer out, err;
-        int code = jolt::cli::Main({"compdb", option, "app"}, ws, out, err);
+        int code = jolt::cli::Main({"generate", "compdb", option, "app"}, ws, out, err);
         EXPECT_EQ(code, 2) << option;
         EXPECT_NE(err.String().str().find("unknown flag: " + std::string(option)), std::string::npos) << err.String().str();
     }
@@ -355,6 +355,55 @@ TEST_F(CompdbTest, IDE002_ABareCompdbRequestsTheDefaultTask) {
     auto r = compdb({});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_EQ(entries(Join(ws, "compile_commands.json")).size(), 3u);
+}
+
+// jolt generate compdb through the command line (CLI-002), with the local
+// cache under the test's directory: CLI-002's Background, an app without
+// lib.
+class GenerateCompdbTest : public CompdbTest {
+protected:
+    void SetUp() override {
+        CompdbTest::SetUp();
+        if (IsSkipped()) return;
+        write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  cxx.sources = [\"main.cpp\"]\n}\n");
+        write("app/main.cpp", "int main() { return 0; }\n");
+    }
+    // jolt <args> in the workspace, with $XDG_CACHE_HOME under the test's
+    // directory, so that jolt clean removes its local cache only.
+    int cli(std::vector<std::string> args, std::string* errOut = nullptr) {
+        auto [saved, had] = gopp::os::LookupEnv("XDG_CACHE_HOME");
+        gopp::os::Setenv("XDG_CACHE_HOME", Join(Dir(ws), "xdg-cache"));
+        gopp::bytes::Buffer out, err;
+        int code = jolt::cli::Main(std::move(args), ws, out, err);
+        if (had) gopp::os::Setenv("XDG_CACHE_HOME", saved);
+        else gopp::os::Unsetenv("XDG_CACHE_HOME");
+        if (errOut) *errOut = err.String().str();
+        return code;
+    }
+};
+
+TEST_F(GenerateCompdbTest, CLI002_S01_JoltGenerateCompdbWritesTheCompilationDatabaseAsJoltCompdbDid) {
+    std::string err;
+    ASSERT_EQ(cli({"generate", "compdb", "app"}, &err), 0) << err;
+    const std::string db = Join(ws, "compile_commands.json");
+    auto es = entries(db);
+    ASSERT_EQ(es.size(), 1u) << ReadFile(db);
+    EXPECT_EQ(es[0].file, Join(ws, "app/main.cpp"));
+    // The last line printed names the database and its 1 entry.
+    std::string last = err.substr(0, err.size() - (err.ends_with("\n") ? 1 : 0));
+    last = last.substr(last.rfind('\n') == std::string::npos ? 0 : last.rfind('\n') + 1);
+    EXPECT_EQ(last, std::format("wrote {}: 1 entry", db)) << err;
+}
+
+TEST_F(GenerateCompdbTest, CLI002_S08_JoltGenerateCompdbKeepsThePlacementDirectoryAndJoltCleanRemovesIt) {
+    std::string err;
+    ASSERT_EQ(cli({"generate", "compdb", "app"}, &err), 0) << err;
+    const std::string db = Join(ws, "compile_commands.json");
+    const std::string before = ReadFile(db);
+    ASSERT_TRUE(IsDir(Join(ws, ".jolt/compdb")));
+    ASSERT_EQ(cli({"clean", "--yes"}, &err), 0) << err;
+    EXPECT_FALSE(Exists(Join(ws, ".jolt/compdb")));
+    EXPECT_EQ(ReadFile(db), before);
 }
 
 // S02 and S13: a dependency's generated headers.

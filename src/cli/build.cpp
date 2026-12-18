@@ -52,7 +52,7 @@ int Build(const BuildOptions& bo, const std::string& cwd, io::Writer& out, io::W
     opts.jolt_version = std::string(JoltVersion);
     opts.compdb = bo.compdb;  // IDE-002
     opts.client_config = engine::DefaultClientConfig();  // DSL-026
-    // The email report: jolt build's alone, not jolt compdb's (ENGINE-015
+    // The email report: jolt build's alone, not jolt generate compdb's (ENGINE-015
     // rule 5), and not with --no-email.
     if (!bo.compdb && !bo.no_email) opts.email = engine::EmailRequest{bo.email_when};
     const auto startedAt = std::chrono::system_clock::now();
@@ -108,7 +108,7 @@ int Build(const BuildOptions& bo, const std::string& cwd, io::Writer& out, io::W
     for (const auto& e : r.errors) fmt::Println(err, "{}", e);
     // Its result and total time, last (ENGINE-003, ENGINE-006).
     if (!r.summary.empty()) fmt::Println(err, "{}", r.summary);
-    // jolt compdb's database, last (IDE-002 rule 15).
+    // jolt generate compdb's database, last (IDE-002 rule 15).
     if (r.compdb_entries) fmt::Println(err, "{}", CompdbLine(r.compdb_path, *r.compdb_entries));
     // The email report, after the build's last line and before jolt build
     // exits (ENGINE-015 rule 6); a report that can't be sent is a warning,

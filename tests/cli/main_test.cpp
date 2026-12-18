@@ -2,6 +2,7 @@
 #include "cli/build.hpp"
 #include "cli/main.hpp"
 #include "engine/session.hpp"
+#include "sandbox/helper.hpp"
 
 #include <gopp/bytes.hpp>
 #include <gopp/os.hpp>
@@ -11,6 +12,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <limits>
 
 namespace {
@@ -58,6 +60,71 @@ TEST(CLI, ShortFlagForKeepGoingIsAccepted) {
     auto r = run({"build", "-k", "app"});
     EXPECT_EQ(r.code, 2);
     EXPECT_NE(r.err.find("no jolt.workspace"), std::string::npos) << r.err;
+}
+
+// jolt generate <generator> (CLI-002). The generators of this build: compdb;
+// maven.lock, nuget.lock and helm.lock join it as they are added.
+TEST(CLI002, S03_WithoutAGeneratorTheGeneratorsAreListed) {
+    for (std::vector<std::string> args : {std::vector<std::string>{"generate"}, {"generate", "--help"}}) {
+        auto r = run(args);
+        EXPECT_EQ(r.code, 0) << args.size();
+        // One per line, its name and its one-line description.
+        EXPECT_NE(r.out.find("\n  compdb      Write a compilation database"), std::string::npos) << r.out;
+        EXPECT_NE(r.out.find("jolt generate [command]"), std::string::npos) << r.out;
+        EXPECT_EQ(r.err, "");
+    }
+    // jolt --help lists generate, not compdb.
+    auto r = run({"--help"});
+    EXPECT_NE(r.out.find("\n  generate "), std::string::npos) << r.out;
+    EXPECT_EQ(r.out.find("\n  compdb "), std::string::npos) << r.out;
+}
+
+TEST(CLI002, S04_AGeneratorsHelpShowsItsArgumentsAndOptions) {
+    auto r = run({"generate", "compdb", "--help"});
+    EXPECT_EQ(r.code, 0);
+    EXPECT_NE(r.out.find("jolt generate compdb [<request>...]"), std::string::npos) << r.out;
+    for (const char* option : {"-o, --output", "-d, --default", "-j, --jobs", "-s, --salt"}) {
+        EXPECT_NE(r.out.find(option), std::string::npos) << option << "\n" << r.out;
+    }
+}
+
+TEST(CLI002, S05_AnUnknownGeneratorIsAUsageErrorWithASuggestion) {
+    const std::string ws = jolt::testing::Join(jolt::testing::TempDir(), "jolt-cli002-s05-" + std::to_string(gopp::os::Getpid()));
+    jolt::testing::RemoveAll(ws);
+    jolt::testing::WriteFile(jolt::testing::Join(ws, "jolt.workspace"), "workspace {\n}\n");
+    jolt::testing::WriteFile(jolt::testing::Join(ws, "app/jolt.build"), "task app {\n}\n");
+    gopp::bytes::Buffer out, err;
+    int code = jolt::cli::Main({"generate", "compbd", "app"}, ws, out, err);
+    const std::string e = err.String().str();
+    EXPECT_EQ(code, 2);
+    EXPECT_NE(e.find("unknown generator \"compbd\" for \"jolt generate\""), std::string::npos) << e;
+    EXPECT_NE(e.find("Did you mean this?\n\tcompdb\n"), std::string::npos) << e;
+    EXPECT_NE(e.find("The generators:\n  compdb  Write a compilation database"), std::string::npos) << e;
+    // Nothing ran: nothing was written in the workspace.
+    auto names = jolt::testing::ReadDirNames(ws);
+    std::sort(names.begin(), names.end());
+    EXPECT_EQ(names, (std::vector<std::string>{"app", "jolt.workspace"}));
+    // A name far from every generator gets no suggestion, only the list.
+    auto r = run({"generate", "solution"});
+    EXPECT_EQ(r.code, 2);
+    EXPECT_NE(r.err.find("unknown generator \"solution\""), std::string::npos) << r.err;
+    EXPECT_EQ(r.err.find("Did you mean"), std::string::npos) << r.err;
+    EXPECT_NE(r.err.find("The generators:\n  compdb  "), std::string::npos) << r.err;
+    jolt::testing::RemoveAll(ws);
+}
+
+TEST(CLI002, S06_TheReplacedCommandsNoLongerExist) {
+    // jolt maven lock and jolt nuget lock join these rows when they move
+    // under jolt generate.
+    struct Row {
+        std::vector<std::string> args;
+        std::string name;
+    };
+    for (const Row& row : {Row{{"compdb", "app"}, "compdb"}, Row{{"helm", "lock"}, "helm"}}) {
+        auto r = run(row.args);
+        EXPECT_EQ(r.code, 2) << row.name;
+        EXPECT_NE(r.err.find("unknown command \"" + row.name + "\" for \"jolt\""), std::string::npos) << r.err;
+    }
 }
 
 TEST(CLI, CompletionScriptsAreAvailable) {

@@ -196,9 +196,10 @@ TEST_F(CompleteTest, CLI001_S02_IncludedWorkspacesTasksAndNoAbstractTask) {
 }
 
 TEST_F(CompleteTest, CLI001_S03_CleanAndInspectCompleteRequests) {
-    for (const char* command : {"clean", "compdb", "inspect"}) {
-        auto r = complete({command, "ap"});
-        EXPECT_EQ(r.candidates, (V{"app"})) << command << ": " << r.out;
+    for (V command : {V{"clean"}, V{"generate", "compdb"}, V{"inspect"}}) {
+        command.push_back("ap");
+        auto r = complete(command);
+        EXPECT_EQ(r.candidates, (V{"app"})) << command[0] << ": " << r.out;
     }
 }
 
@@ -277,9 +278,10 @@ TEST_F(CompleteTest, CLI001_S12_TheValueOfMinusDCompletesNoConfiguration) {
     // --default, and -d of jolt clean and jolt inspect.
     r = complete({"build", "--default", "lib:debug="});
     EXPECT_EQ(sorted(r.candidates), (V{"lib:debug=false", "lib:debug=true"})) << r.out;
-    for (const char* command : {"clean", "compdb", "inspect"}) {
-        r = complete({command, "-d", "ap"});
-        EXPECT_EQ(r.candidates, (V{"app:"})) << command << ": " << r.out;
+    for (V command : {V{"clean"}, V{"generate", "compdb"}, V{"inspect"}}) {
+        command.insert(command.end(), {"-d", "ap"});
+        r = complete(command);
+        EXPECT_EQ(r.candidates, (V{"app:"})) << command[0] << ": " << r.out;
     }
     // No job after the value's bindings.
     write("lib/jolt.build", libBuild(" = \"x\""));
@@ -316,9 +318,10 @@ TEST_F(CompleteTest, CLI001_S15_AfterTheTasksFirstColonOutputsWhenNoParameterMat
 
 TEST_F(CompleteTest, CLI001_S16_OnlyJoltBuildCompletesJobs) {
     write("lib/jolt.build", libBuild(" = \"x\""));
-    for (const char* command : {"inspect", "clean", "compdb"}) {
-        auto r = complete({command, "lib@linux-amd64-gcc:src/"});
-        EXPECT_TRUE(r.candidates.empty()) << command << ": " << r.out;
+    for (V command : {V{"inspect"}, V{"clean"}, V{"generate", "compdb"}}) {
+        command.push_back("lib@linux-amd64-gcc:src/");
+        auto r = complete(command);
+        EXPECT_TRUE(r.candidates.empty()) << command[0] << ": " << r.out;
         EXPECT_TRUE(has(r.directive, NoFileComp)) << r.out;
     }
 }
@@ -459,4 +462,24 @@ TEST_F(CompleteTest, ENGINE015_EmailWhenCompletesItsValues) {
         EXPECT_EQ(r.candidates, (std::vector<std::string>{"always", "failure", "never"})) << r.out;
         EXPECT_TRUE(has(r.directive, NoFileComp)) << r.out;
     }
+}
+
+TEST_F(CompleteTest, CLI002_S07_TabCompletesGeneratorsAndThenCompdbsBuildRequests) {
+    // The generators of this build, with their descriptions; never file
+    // names. The lock generators (maven.lock, nuget.lock, helm.lock) join
+    // compdb as they are added.
+    write("compdb.txt", "");
+    auto r = complete({"generate", ""});
+    EXPECT_EQ(r.candidates, (V{"compdb"})) << r.out;
+    EXPECT_FALSE(r.descriptions["compdb"].empty()) << r.out;
+    EXPECT_TRUE(has(r.directive, NoFileComp)) << r.out;
+    r = complete({"generate", "co"});
+    EXPECT_EQ(r.candidates, (V{"compdb"})) << r.out;
+    // After jolt generate compdb, build requests as CLI-001 gives them.
+    r = complete({"generate", "compdb", "ap"});
+    EXPECT_EQ(r.candidates, (V{"app"})) << r.out;
+    EXPECT_TRUE(has(r.directive, NoFileComp)) << r.out;
+    // jolt compdb is no command: nothing completes after it.
+    r = complete({"compdb", "ap"});
+    EXPECT_TRUE(r.candidates.empty()) << r.out;
 }

@@ -368,7 +368,7 @@ reads its precompiled header by the job's fingerprint, never by its
 bytes, so the cache stays exact even where `.gch` files differ from
 machine to machine. The task's `resources cxx.compile` apply to it unless
 it sets `resources cxx.pch`. The precompiled headers are in none of the
-task's artifacts, and dependent tasks never see them. `jolt compdb` gives
+task's artifacts, and dependent tasks never see them. `jolt generate compdb` gives
 each compile the force-include of the header instead, and runs no
 `cxx.pch` job. `cxx.pch = none` clears a precompiled header a preset or
 configuration gave; with `cxx.modules = true`, either param is an error.

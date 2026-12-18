@@ -600,7 +600,7 @@ email {
 }
 
 TEST_F(EmailTest, ENGINE015_S15_ACommandThatIsntABuildSendsNothing) {
-    // jolt compdb, jolt inspect and jolt clean through the command line, with
+    // jolt generate compdb, jolt inspect and jolt clean through the command line, with
     // client.conf naming this server: none of them connects to it.
     conf("email {\n  server = \"smtp://127.0.0.1:" + smtp->Addr().substr(smtp->Addr().rfind(':') + 1) +
          "\"\n  from = \"ci@example.com\"\n  to = [\"team@example.com\"]\n}\n");
@@ -608,7 +608,7 @@ TEST_F(EmailTest, ENGINE015_S15_ACommandThatIsntABuildSendsNothing) {
     // $XDG_CONFIG_HOME/jolt/client.conf.
     WriteFile(Join(base, "xdg", "jolt", "client.conf"), ReadFile(confPath()));
     gopp::os::Setenv("XDG_CONFIG_HOME", Join(base, "xdg"));
-    for (const auto& args : std::vector<std::vector<std::string>>{{"compdb", "app"}, {"inspect", "app"}, {"list"}}) {
+    for (const auto& args : std::vector<std::vector<std::string>>{{"generate", "compdb", "app"}, {"inspect", "app"}, {"list"}}) {
         gopp::bytes::Buffer out, err;
         jolt::cli::Main(args, ws, out, err);
     }

@@ -16,7 +16,7 @@ with 0.
 
 ## Build requests
 
-`jolt build`, `jolt compdb`, `jolt inspect` and `jolt clean` take build requests:
+`jolt build`, `jolt generate compdb`, `jolt inspect` and `jolt clean` take build requests:
 
 ```text
 <task>[:<param>=<value>[,<param>=<value>...]][@<config>][:<output>]
@@ -40,7 +40,7 @@ value that holds `,`, `:`, `@`, a space or a quote is printed quoted, as
 
 ### Changing a parameter's default: -d
 
-`jolt build`, `jolt compdb`, `jolt inspect` and `jolt clean` take `-d` (`--default`)
+`jolt build`, `jolt generate compdb`, `jolt inspect` and `jolt clean` take `-d` (`--default`)
 `<task>:<param>=<value>[,<param>=<value>...]`, any number of times. It
 changes the default of the task's parameter for the whole command: every
 instance of the task, in every configuration, whose request or requires
@@ -312,10 +312,33 @@ token file can be read by others, when the scheduler refuses the build
 (a priority the token doesn't allow, another fingerprint format version)
 or stays unreachable. See [Remote builds](../remote-builds.md).
 
-## jolt compdb
+## jolt generate
 
 ```text
-jolt compdb [-o <path>] [<request>...]
+jolt generate <generator> [<arg>...]
+```
+
+Runs a generator, built into Jolt, that writes a file for another tool or
+for the workspace. `jolt generate` without a generator, and `jolt generate
+--help`, list the generators with a line each; `jolt generate <generator>
+--help` shows a generator's arguments and options. A name that isn't a
+generator is a usage error, exit code 2, that lists the generators and
+suggests the one whose name is close; nothing runs. Tab completes the
+generators' names after `jolt generate` (see
+[jolt completion](#jolt-completion)). The generators:
+
+| Generator | Writes |
+| --- | --- |
+| [`compdb`](#jolt-generate-compdb) | A compilation database, `compile_commands.json`, for clangd and other tools. |
+
+A generator that needs a directory of its own under `.jolt` uses
+`.jolt/<generator>/`. `jolt generate` never sends an email report (only
+`jolt build` does).
+
+### jolt generate compdb
+
+```text
+jolt generate compdb [-o <path>] [<request>...]
 ```
 
 Writes a compilation database, `compile_commands.json` at the workspace
@@ -338,7 +361,7 @@ source (or, without one, its first C source), with the header as its file,
 without the output and dependency file options and without `output`. A
 task with no C or C++ source gives its header sources no entry.
 
-The compiles themselves don't run. `jolt compdb` runs, or finds in the
+The compiles themselves don't run. `jolt generate compdb` runs, or finds in the
 cache, only the jobs that make what they read available: generated
 sources and headers, dependencies' artifacts and the module files of
 C++20 module interfaces, whose compiles do run. Every path in an entry is
@@ -375,13 +398,13 @@ a sandboxed job of their own (`toolchain.discover`), whose result is
 cached as a job's artifact; they never run outside a sandbox.
 
 The database and `.jolt/compdb` are replaced only when every needed job
-succeeded; when one fails, both stay as the last `jolt compdb` left them,
+succeeded; when one fails, both stay as the last `jolt generate compdb` left them,
 and the exit code is that of `jolt build`. When `-o` names a file in
 `.jolt/compdb`, as the VS Code extension's does
 (`.jolt/compdb/compile_commands.json`), the rest of `.jolt/compdb` is
 replaced around it and the database is then replaced at once, so it is
 never missing. `jolt build` never changes
-them and `jolt compdb` never changes `.jolt/out`. Without a compile, it
+them and `jolt generate compdb` never changes `.jolt/out`. Without a compile, it
 writes `[]` and warns. It ends with the database's path and its number of
 entries.
 
@@ -529,7 +552,8 @@ jolt completion bash|zsh|fish|powershell [--no-descriptions]
 
 Prints a script that, loaded in that shell, completes Jolt's commands and
 options and the build requests of `jolt build`, `jolt clean`,
-`jolt compdb` and `jolt inspect`, including the value of `-d`:
+`jolt generate compdb` and `jolt inspect`, including the value of `-d`,
+and the generators' names after `jolt generate`:
 
 ```sh
 source <(jolt completion bash)            # bash, with the bash-completion package
@@ -867,8 +891,8 @@ those three alone.
 | `.jolt/log/<id>/jolt.log` | Everything the build printed, at the debug level. `<id>` is the start time in UTC, `YYYYMMDDTHHMMSSZ`. |
 | `.jolt/log/<id>/<config>/<task>/<kind>-<output>.log` | The complete output of each job that ran; `<task>` names the task instance as in `.jolt/out`, so `lib` and `lib:debug=true` have their own directories (`lib/`, `lib+debug=true/`). |
 | `.jolt/log/latest` | The `<id>` of the newest build. The 10 newest are kept. |
-| `.jolt/compdb/<config>/<task>/` | What the entries of the last `jolt compdb`'s database name outside the workspace. |
-| `compile_commands.json` | The database `jolt compdb` writes, at the workspace root unless `-o` names another file. |
+| `.jolt/compdb/<config>/<task>/` | What the entries of the last `jolt generate compdb`'s database name outside the workspace. |
+| `compile_commands.json` | The database `jolt generate compdb` writes, at the workspace root unless `-o` names another file. |
 | `~/.cache/jolt` (Linux, or `$XDG_CACHE_HOME/jolt`), `~/Library/Caches/jolt` (macOS), `%LOCALAPPDATA%\jolt` (Windows) | The local cache. |
 | `~/.config/jolt/token` (Linux and macOS, or `$XDG_CONFIG_HOME/jolt/token`), `%APPDATA%\jolt\token` (Windows) | The token `jolt login` stores, mode 0600. |
 | `~/.config/jolt/client.conf` (Linux and macOS, or `$XDG_CONFIG_HOME/jolt/client.conf`), `%APPDATA%\jolt\client.conf` (Windows) | Read, never written: your own scheduler, shared cache and `ca` for every workspace; see [client.conf](workspace.md#clientconf-your-own-cluster). |

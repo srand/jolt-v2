@@ -206,7 +206,7 @@ authentication or a recipient is refused, or the exchange takes longer than
 build's. A recipient the server refuses while it accepts another is named
 in the warning; the others get the report. Only `jolt build` sends reports,
 never a build that ends before it starts (exit code 2), and never
-`jolt compdb`, `jolt inspect` or the other commands. The settings change no
+`jolt generate compdb`, `jolt inspect` or the other commands. The settings change no
 fingerprint.
 
 ### In CI

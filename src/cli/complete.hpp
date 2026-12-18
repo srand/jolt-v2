@@ -8,7 +8,7 @@
 
 namespace jolt::cli {
 
-// Where the word is: an argument of jolt build, jolt clean, jolt compdb
+// Where the word is: an argument of jolt build, jolt clean, jolt generate compdb
 // (IDE-002) or jolt inspect, or the value of their -d, --default (CLI-001
 // rule 2).
 enum class CompleteFor { build, clean, compdb, inspect, default_option };

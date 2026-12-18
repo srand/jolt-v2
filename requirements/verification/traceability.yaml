@@ -2925,7 +2925,7 @@ requirements:
       # (DSL-017 rule 14).
       - kind: unit
         ref: tests/lsp/server_test.cpp#IDE001
-  # IDE-002: jolt compdb (src/cli/main.cpp, cli/build.cpp): a session in
+  # IDE-002: jolt generate compdb (src/cli/main.cpp, cli/build.cpp): a session in
   # compdb mode (SessionOptions::compdb) reaches the requested task
   # instances and those they require, needs the producers of each
   # cxx.compile's inputs (and the scans' modules job, CXX-006) and stages
@@ -3043,11 +3043,11 @@ requirements:
       - kind: acceptance
         ref: "editors/vscode/test/acceptance.test.js#IDE003_S08 a recipe error offers no task names and no message"
   # IDE-004: the compilation database kept current from the extension
-  # (editors/vscode/compdb.js): jolt compdb for the last build request of
+  # (editors/vscode/compdb.js): jolt generate compdb for the last build request of
   # IDE-003's tasks, on the command and, with jolt.compdb.auto, on opening,
   # saving a recipe, the end of a build of another request and file events;
   # a 2-second debounce, one run per Jolt workspace plus one queued, a status
-  # bar item and output channel, the one-time C/C++ question; jolt compdb
+  # bar item and output channel, the one-time C/C++ question; jolt generate compdb
   # -o jolt.compdb.path (default .jolt/compdb/compile_commands.json, its
   # directory created first, an absolute or '..' path a failed generation),
   # the one-time clangd question (--compile-commands-dir in clangd.arguments)
@@ -3085,7 +3085,7 @@ requirements:
       - kind: acceptance
         ref: "editors/vscode/test/acceptance.test.js#IDE004_S15 a path outside the workspace folder isn't used"
       - kind: acceptance
-        ref: "editors/vscode/test/acceptance.test.js#IDE004_S16 jolt compdb keeps the database it writes in .jolt/compdb"
+        ref: "editors/vscode/test/acceptance.test.js#IDE004_S16 jolt generate compdb keeps the database it writes in .jolt/compdb"
       - kind: acceptance
         ref: "editors/vscode/test/acceptance.test.js#IDE004_S17 a workspace set up for the root database is asked to move"
       - kind: acceptance
@@ -5737,6 +5737,27 @@ requirements:
       # cache (rule 9).
       - kind: acceptance
         ref: tests/acceptance/cxx_modules_test.cpp#CreatedJobRequestTest.CLI001_ACreatedJobsOutputIsOfferedOnceItsCreatingJobIsCached
+  # CLI-002: jolt generate <generator> (src/cli/main.cpp): a parent command
+  # whose subcommands are the builtin generators, compdb (IDE-002) so far;
+  # without one its help lists them (rule 3), an unknown one is a usage
+  # error naming it with cobra's suggestion and the list (rule 4), jolt
+  # compdb is gone (rule 5), Tab completes the generators and then
+  # compdb's requests (rule 7). The lock generators (maven.lock, nuget.lock,
+  # helm.lock) and S02 come with JAVA-002, DOTNET-002 and K8S-005.
+  - id: CLI-002
+    implementation:
+      - src/cli/main.cpp
+      - editors/vscode/compdb.js
+      - docs/reference/cli.md
+    evidence:
+      - kind: unit
+        ref: tests/cli/main_test.cpp#CLI002
+      - kind: unit
+        ref: tests/cli/complete_test.cpp#CompleteTest.CLI002_S07_TabCompletesGeneratorsAndThenCompdbsBuildRequests
+      - kind: acceptance
+        ref: tests/acceptance/compdb_test.cpp#GenerateCompdbTest.CLI002
+      - kind: acceptance
+        ref: tests/acceptance/email_test.cpp#EmailTest.ENGINE015_S15_ACommandThatIsntABuildSendsNothing
   - id: DSL-032
     implementation:
       - src/builtin/presets.rules

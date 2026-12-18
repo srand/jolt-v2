@@ -1,7 +1,7 @@
 {
   "name": "jolt",
   "displayName": "Jolt",
-  "description": "Jolt recipes: highlighting, diagnostics, completion, hover, go to definition and formatting with jolt lsp (IDE-001); build tasks and requests with Run Build Task (IDE-003); the compilation database kept current with jolt compdb (IDE-004).",
+  "description": "Jolt recipes: highlighting, diagnostics, completion, hover, go to definition and formatting with jolt lsp (IDE-001); build tasks and requests with Run Build Task (IDE-003); the compilation database kept current with jolt generate compdb (IDE-004).",
   "version": "0.4.0",
   "publisher": "jolt",
   "license": "UNLICENSED",
@@ -72,13 +72,13 @@
           "type": "boolean",
           "default": true,
           "scope": "resource",
-          "description": "Keep the compilation database at jolt.compdb.path current: run jolt compdb when the folder opens without one, when a recipe is saved, after a build of another request and when a file is created, deleted or renamed. Jolt: Generate Compilation Database runs it whatever this says."
+          "description": "Keep the compilation database at jolt.compdb.path current: run jolt generate compdb when the folder opens without one, when a recipe is saved, after a build of another request and when a file is created, deleted or renamed. Jolt: Generate Compilation Database runs it whatever this says."
         },
         "jolt.compdb.path": {
           "type": "string",
           "default": ".jolt/compdb/compile_commands.json",
           "scope": "resource",
-          "description": "Where jolt compdb writes the compilation database: a path relative to the workspace folder, /-separated. The default is under .jolt, which the repository ignores; compile_commands.json writes it at the workspace root. An absolute path, or one outside the folder, is not used."
+          "description": "Where jolt generate compdb writes the compilation database: a path relative to the workspace folder, /-separated. The default is under .jolt, which the repository ignores; compile_commands.json writes it at the workspace root. An absolute path, or one outside the folder, is not used."
         }
       }
     },

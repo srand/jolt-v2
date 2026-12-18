@@ -1,9 +1,9 @@
-// Keeps the compilation database current (IDE-004): runs jolt compdb
+// Keeps the compilation database current (IDE-004): runs jolt generate compdb
 // (IDE-002) for the last build request of IDE-003's build tasks, on the
 // command Jolt: Generate Compilation Database and, with jolt.compdb.auto,
 // when a folder without a database opens, a recipe is saved, a build of
 // another request ends or a file is created, deleted or renamed. One
-// jolt compdb per Jolt workspace at a time, a status bar item and an output
+// jolt generate compdb per Jolt workspace at a time, a status bar item and an output
 // channel, and the one-time questions whether C/C++ and clangd should use
 // the database. The database is written at jolt.compdb.path, by default
 // .jolt/compdb/compile_commands.json, below the workspace folder.
@@ -71,7 +71,7 @@ const databaseFile = (folderPath, rel) => path.join(folderPath, ...rel.split('/'
 
 // Whether a file created, deleted or renamed below root regenerates the
 // database (rule 3): not under .jolt or .git, and not the database itself
-// (database: its file), nor the file jolt compdb writes beside it and
+// (database: its file), nor the file jolt generate compdb writes beside it and
 // renames over it.
 function watched(file, root, database = path.join(root, DATABASE)) {
     const parts = path.relative(root, file).split(path.sep);
@@ -176,11 +176,11 @@ function createCompdb(deps) {
         const failed = [...slots.values()].some((s) => s.failed);
         if (generating > 0) {
             item.text = '$(sync~spin) Compilation database';
-            item.tooltip = 'Jolt: generating the compilation database with jolt compdb';
+            item.tooltip = 'Jolt: generating the compilation database with jolt generate compdb';
             item.show();
         } else if (failed) {
             item.text = '$(error) Compilation database failed';
-            item.tooltip = 'Jolt: jolt compdb failed; the earlier compilation database is still used. Click for its output.';
+            item.tooltip = 'Jolt: jolt generate compdb failed; the earlier compilation database is still used. Click for its output.';
             item.show();
         } else {
             item.hide();
@@ -256,13 +256,13 @@ function createCompdb(deps) {
             });
     }
 
-    // One jolt compdb for folder (rule 1): the last request built in it, or
+    // One jolt generate compdb for folder (rule 1): the last request built in it, or
     // none, with -o jolt.compdb.path, whose directory is created first. A
     // jolt.compdb.path that isn't used fails without running it (rule 9).
     async function generate(folder, key, s) {
         const request = state.get(lastBuildKey(folder));
         const db = databaseOf(folder);
-        const args = ['compdb', '-o', db.rel, ...(request ? [request] : [])];
+        const args = ['generate', 'compdb', '-o', db.rel, ...(request ? [request] : [])];
         generating++;
         showStatus();
         output.clear();

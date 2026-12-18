@@ -631,7 +631,7 @@ public:
         if (opts_.compdb) {
             for (const auto& r : requests) {
                 if (r.output) {
-                    return early(2, std::format("\"{}\" names a job of its task instance: jolt compdb takes task instances, not jobs (ENGINE-010)",
+                    return early(2, std::format("\"{}\" names a job of its task instance: jolt generate compdb takes task instances, not jobs (ENGINE-010)",
                                                 r.text));
                 }
             }
@@ -2430,7 +2430,7 @@ private:
         // jolt compdb runs its needed jobs on the client (IDE-002 rule 1).
         if (opts_.compdb && (mode_ == BuildMode::remote || mode_ == BuildMode::remote_only)) {
             mode_ = BuildMode::local;
-            modeFrom_ = "jolt compdb";
+            modeFrom_ = "jolt generate compdb";
             modeInConf_ = false;
         }
         return std::nullopt;

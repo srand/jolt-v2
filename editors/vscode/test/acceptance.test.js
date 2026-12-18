@@ -179,7 +179,7 @@ function runStreaming(program, args, cwd, onOutput) {
     });
 }
 
-// The database at the default jolt.compdb.path (rule 9), and jolt compdb's
+// The database at the default jolt.compdb.path (rule 9), and jolt generate compdb's
 // arguments for it.
 const DB = '.jolt/compdb/compile_commands.json';
 const O = ['-o', DB];
@@ -255,7 +255,7 @@ test('IDE004_S01 opening a folder without a database generates one', { skip: ski
     assert.ok(!fs.existsSync(path.join(w.ws, '.jolt')));
     w.clock.advance(2000);
     await w.settle();
-    assert.deepEqual(w.calls.map((c) => [c.args, c.cwd]), [[['compdb', ...O], w.ws]]);
+    assert.deepEqual(w.calls.map((c) => [c.args, c.cwd]), [[['generate', 'compdb', ...O], w.ws]]);
     assert.equal(w.db, path.join(w.ws, '.jolt', 'compdb', 'compile_commands.json'));
     assert.deepEqual(w.files(), ['app/d.cpp'], w.outputChannels[0].text);
     assert.ok(!fs.existsSync(path.join(w.ws, 'compile_commands.json')), 'a file was written at the workspace root');
@@ -270,7 +270,7 @@ test('IDE004_S02 the database reflects the last built task', { skip: skipCompdb 
     w.user.endTask(task);
     await w.vscode.commands.executeCommand(GENERATE);
     await w.settle();
-    assert.deepEqual(w.calls[0].args, ['compdb', ...O, 'app@linux-amd64-gcc']);
+    assert.deepEqual(w.calls[0].args, ['generate', 'compdb', ...O, 'app@linux-amd64-gcc']);
     assert.equal(w.calls[0].cwd, w.ws);
     assert.deepEqual(w.files(), ['app/main.cpp', 'third_party/dep/dep.cpp'], w.outputChannels[0].text);
     // The included workspace's header resolves.
@@ -283,7 +283,7 @@ test('IDE004_S10 before any build, the database is the default task\'s', { skip:
     t.after(w.cleanup);
     await w.vscode.commands.executeCommand(GENERATE);
     await w.settle();
-    assert.deepEqual(w.calls[0].args, ['compdb', ...O]);
+    assert.deepEqual(w.calls[0].args, ['generate', 'compdb', ...O]);
     assert.deepEqual(w.files(), ['app/d.cpp'], w.outputChannels[0].text);
 });
 
@@ -302,11 +302,11 @@ test('IDE004_S04 building another task regenerates the database after the build'
     assert.equal(built.ok, false);
     w.clock.advance(5000);
     await w.settle();
-    assert.equal(w.calls.length, 1, 'jolt compdb ran while the build ran');
+    assert.equal(w.calls.length, 1, 'jolt generate compdb ran while the build ran');
     w.user.endTask(task);
     w.clock.advance(2000);
     await w.settle();
-    assert.deepEqual(w.calls.map((c) => c.args), [['compdb', ...O, 'app'], ['compdb', ...O, 'default']]);
+    assert.deepEqual(w.calls.map((c) => c.args), [['generate', 'compdb', ...O, 'app'], ['generate', 'compdb', ...O, 'default']]);
     assert.deepEqual(w.files(), ['app/d.cpp']);
 });
 
@@ -366,7 +366,7 @@ test('IDE004_S08 C/C++ is offered the database once', { skip: skipCompdb }, asyn
     assert.equal(w.messages.length, 1);
 });
 
-// Every file a build and jolt compdb create, rename or delete in the
+// Every file a build and jolt generate compdb create, rename or delete in the
 // workspace, as the OS reports them, goes to the extension's watcher.
 test('IDE004_S13 files under .jolt and the database itself don\'t regenerate it', { skip: skipCompdb }, async (t) => {
     const w = compdbWorkspace({ database: true });
@@ -417,7 +417,7 @@ test('IDE004_S14 the database can be kept at the workspace root', { skip: skipCo
     w.extensions.add(CLANGD);
     await w.vscode.commands.executeCommand(GENERATE);
     await w.settle();
-    assert.deepEqual(w.calls.map((c) => [c.args, c.cwd]), [[['compdb', '-o', 'compile_commands.json'], w.ws]]);
+    assert.deepEqual(w.calls.map((c) => [c.args, c.cwd]), [[['generate', 'compdb', '-o', 'compile_commands.json'], w.ws]]);
     assert.equal(w.db, path.join(w.ws, 'compile_commands.json'));
     assert.deepEqual(w.files(), ['app/d.cpp'], w.outputChannels[0].text);
     assert.deepEqual(w.messages, []);
@@ -438,8 +438,8 @@ test('IDE004_S15 a path outside the workspace folder isn\'t used', { skip }, asy
 });
 
 // IDE-002 rule 12, as the extension uses it: the database in .jolt/compdb
-// is never missing while jolt compdb replaces it and the files it names.
-test('IDE004_S16 jolt compdb keeps the database it writes in .jolt/compdb', {
+// is never missing while jolt generate compdb replaces it and the files it names.
+test('IDE004_S16 jolt generate compdb keeps the database it writes in .jolt/compdb', {
     skip: skipCompdb || (onPath('protoc') ? false : 'no protoc on PATH'),
 }, async (t) => {
     const w = compdbWorkspace();
@@ -520,6 +520,6 @@ test('IDE004_S18 after jolt clean, the database is generated again', { skip: ski
     assert.equal(w.calls.length, 0);
     w.clock.advance(1);
     await w.settle();
-    assert.deepEqual(w.calls.map((c) => c.args), [['compdb', ...O]]);
+    assert.deepEqual(w.calls.map((c) => c.args), [['generate', 'compdb', ...O]]);
     assert.deepEqual(w.files(), ['app/d.cpp'], w.outputChannels[0].text);
 });

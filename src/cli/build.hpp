@@ -52,7 +52,7 @@ struct BuildOptions {
     // rows.
     std::function<std::size_t()> height;
     bool exits_after = false;           // the process exits after the build (engine::SessionOptions::exits_after)
-    // jolt compdb (IDE-002): write the compilation database instead of
+    // jolt generate compdb (IDE-002): write the compilation database instead of
     // building, to -o's path, or compile_commands.json at the workspace
     // root if empty.
     std::optional<std::string> compdb;
@@ -72,11 +72,11 @@ struct BuildOptions {
 // WindowHeight(rows) lines, the transfer lines, and the status line, last.
 std::vector<std::string> RegionLines(const engine::BuildStatus& s, std::size_t rows);
 
-// The line jolt compdb ends with (IDE-002 rule 15): the database's path
+// The line jolt generate compdb ends with (IDE-002 rule 15): the database's path
 // and its number of entries.
 std::string CompdbLine(const std::string& path, std::size_t entries);
 
-// Runs jolt build, or jolt compdb, from directory cwd. Returns the exit code (ENGINE-003):
+// Runs jolt build, or jolt generate compdb, from directory cwd. Returns the exit code (ENGINE-003):
 // 0 succeeded, 1 failed, 2 for an error before the build starts.
 int Build(const BuildOptions& opts, const std::string& cwd, gopp::io::Writer& out, gopp::io::Writer& err);
 

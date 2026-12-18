@@ -205,7 +205,7 @@ task parser {
 Such a header source gets no compile and no object (nor a `cxx.tidy` job
 of `rule.cxx.tidy`), is a candidate of every compile of the task, and is
 never exported: a header of the task's interface goes in `cxx.headers`.
-[`jolt compdb`](../reference/cli.md#jolt-compdb) gives it an entry, so
+[`jolt generate compdb`](../reference/cli.md#jolt-generate-compdb) gives it an entry, so
 that your editor indexes it with the task's settings. With `cxx.language`
 set for it in a file block, it is compiled as a source of that language
 instead, and is still a candidate of the task's other compiles and

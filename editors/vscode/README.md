@@ -27,7 +27,7 @@ Problems panel. To make Ctrl+Shift+B build one of them directly, use
 
 ## The compilation database
 
-The extension keeps a compilation database current with `jolt compdb`
+The extension keeps a compilation database current with `jolt generate compdb`
 (IDE-004), so that the C/C++ extension or clangd resolves the headers of
 dependencies, generated headers and the toolchain's. It writes it at
 `jolt.compdb.path`, relative to the workspace folder and `/`-separated, by
@@ -35,10 +35,10 @@ default `.jolt/compdb/compile_commands.json` (under `.jolt`, which the
 repository ignores); `compile_commands.json` keeps it at the workspace
 root, and an absolute path or one outside the folder fails the run, its
 output naming the setting. It creates the database's directory and runs
-`jolt compdb -o <jolt.compdb.path> <request>` in the workspace folder, for
+`jolt generate compdb -o <jolt.compdb.path> <request>` in the workspace folder, for
 the request of the last build task you started there (a task name, a
 request you typed in *Build request…*, or a `tasks.json` request), or
-`jolt compdb` with no request before any build, which is the `default`
+`jolt generate compdb` with no request before any build, which is the `default`
 task's. The last built request is kept in VS Code's storage for the
 workspace.
 
@@ -51,7 +51,7 @@ workspace.
   also when it failed), and when a file is created, deleted or renamed
   (not under `.jolt` or `.git`, and not the database itself). Changes
   within 2 seconds of each other run it once, 2 seconds after the last.
-- One `jolt compdb` runs per workspace at a time; changes while it runs
+- One `jolt generate compdb` runs per workspace at a time; changes while it runs
   run it once more afterwards.
 - The status bar shows *Compilation database* while it runs and
   *Compilation database failed* after a failure, until it next succeeds;
@@ -73,7 +73,7 @@ workspace.
   0.3, is asked once whether to use the database at its new path; *Yes*
   changes that setting. The old `compile_commands.json` is never deleted.
 
-Apart from `jolt compdb`'s output, the database's directory and the
+Apart from `jolt generate compdb`'s output, the database's directory and the
 settings you accept, the extension writes nothing into the workspace.
 
 ## Build and install

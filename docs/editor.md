@@ -85,7 +85,7 @@ so recipes stay canonical. To turn that off, set `editor.formatOnSave` to
 ### The compilation database
 
 The extension keeps a compilation database current by running
-[`jolt compdb`](reference/cli.md#jolt-compdb), so that Microsoft's C/C++
+[`jolt generate compdb`](reference/cli.md#jolt-generate-compdb), so that Microsoft's C/C++
 extension or clangd resolves the headers of your dependencies, those of
 included workspaces, generated headers and the toolchain's, without
 include paths in `.clangd` or your settings. It writes the database at the
@@ -96,11 +96,11 @@ your sources. Set it to `compile_commands.json` to keep the database at the
 workspace root; an absolute path, or one outside the folder, isn't used
 (the run fails, and its output names the setting).
 
-It runs `jolt compdb -o <jolt.compdb.path> <request>` in the workspace
+It runs `jolt generate compdb -o <jolt.compdb.path> <request>` in the workspace
 folder, creating the database's directory first, for the request of
 the last build task you started there with Run Build Task (a task name, a
 request typed in *Build request…*, or a `tasks.json` request), or
-`jolt compdb` with no request before any build, which requests what a bare
+`jolt generate compdb` with no request before any build, which requests what a bare
 `jolt build` does, the `default` task. The command *Jolt: Generate
 Compilation Database* runs it at any time. With the setting
 `jolt.compdb.auto` (on by default) it also runs:
@@ -114,11 +114,11 @@ Compilation Database* runs it at any time. With the setting
   `.jolt` and `.git` and except the database itself.
 
 Changes within 2 seconds of each other run it once, 2 seconds after the
-last. One `jolt compdb` runs per workspace at a time; whatever happens
+last. One `jolt generate compdb` runs per workspace at a time; whatever happens
 while it runs makes it run once more afterwards. The status bar shows
-when it runs and when it failed; clicking it shows `jolt compdb`'s output.
+when it runs and when it failed; clicking it shows `jolt generate compdb`'s output.
 A failure shows no other message, and the earlier database stays in use.
-`jolt compdb` replaces the database all at once, so it is never missing
+`jolt generate compdb` replaces the database all at once, so it is never missing
 while a new one is written.
 
 With Microsoft's C/C++ extension, and `C_Cpp.default.compileCommands` not
@@ -146,5 +146,5 @@ uses it. *No*, or dismissing a question, changes nothing, and it isn't
 asked again in that workspace.
 
 Apart from these settings, which you accept, the database's directory and
-`jolt compdb`'s own output, the extension writes nothing into the
+`jolt generate compdb`'s own output, the extension writes nothing into the
 workspace.
