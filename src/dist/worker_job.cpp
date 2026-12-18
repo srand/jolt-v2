@@ -273,7 +273,7 @@ std::variant<std::unique_ptr<WorkerJob>, std::string> PrepareJob(const Descripti
         }
         job.inputs.push_back(dsl::Value::Generated(id, g.path));
     };
-    if (inf.kind == "cxx.compile" || inf.kind == "cxx.tidy") {  // CXX-010: read as a compile
+    if (inf.kind == "cxx.compile" || inf.kind == "cxx.tidy" || inf.kind == "cxx.pch") {  // CXX-010, CXX-016: read as a compile
         // Its source field names it: an assembly source's inputs and
         // generated inputs also hold its candidates, by content (IDENT-002
         // rule 15).

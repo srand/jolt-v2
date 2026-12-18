@@ -5849,6 +5849,27 @@ requirements:
         ref: tests/cxx/split_debug_test.cpp#CxxSplitDebug.CXX015
       - kind: acceptance
         ref: tests/acceptance/builtin_preset_test.cpp#BuiltinPresetTest.DSL032_TheBuiltinPresetsValues
+  - id: CXX-016
+    implementation:
+      - src/builtin/cxx.rules
+      - src/cxx/primitives.hpp
+      - src/cxx/primitives.cpp
+      - src/dsl/rules.cpp
+      - src/engine/execute.cpp
+      - src/engine/session.cpp
+      - src/engine/compdb.cpp
+      - src/dist/worker_job.cpp
+      - docs/reference/builtin-rules.md
+      - docs/guide/cxx.md
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/pch_test.cpp#PchTest.CXX016
+      - kind: acceptance
+        ref: tests/acceptance/msvc_test.cpp#MsvcTest.CXX016_S03_MsvcCreatesThePrecompiledHeaderFromAStubAndArchivesItsObject
+      - kind: acceptance
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.CXX016_S12_APrecompiledHeaderBuiltOnOneWorkerIsUsedOnAnother
+      - kind: unit
+        ref: tests/cxx/pch_test.cpp#CXX016
   - id: DSL-033
     implementation:
       - src/dsl/value.hpp

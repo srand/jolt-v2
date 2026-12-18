@@ -47,6 +47,8 @@ library with one `cxx.archive` job, or a shared library with one
 | `name` | `cxx.name` | `string` | the task's name | | Names the files: `lib<name>.a`, `lib<name>.so`, ... |
 | `modules` | `cxx.modules` | `bool` | `false` | | C++20 named modules: each C++ source (also `.cppm`) gets a `cxx.scan` job, and its compile is ordered by what the scan finds it imports. Needs `cxx.std` = `c++20` or later and gcc or clang. |
 | `coverage` | `cxx.coverage` | `bool` | `false` | | Instrument the compiles and links for code coverage: gcc's `--coverage`, clang's `-fprofile-instr-generate -fcoverage-mapping`. An error with msvc. Usually set by a configuration's preset; see [Code coverage](#code-coverage). |
+| `pch` | `cxx.pch` | `path?` | `none` | | A header every C++ compile of the task force-includes, precompiled once; see [Precompiled headers](#precompiled-headers). An error with `cxx.modules`. |
+| `c_pch` | `cxx.c_pch` | `path?` | `none` | | The same for the task's C compiles. |
 
 | Artifact | Fields | Transitive | Produced by |
 | --- | --- | --- | --- |
@@ -251,6 +253,55 @@ are part of the fingerprint of the link only: turning them on relinks
 without recompiling. Like the params of the previous section, they don't
 reach `rule.cmake` or `rule.meson` projects.
 
+### Precompiled headers
+
+`cxx.pch` names one header that every C++ compile of the task
+force-includes, and `cxx.c_pch` one for its C compiles; the sources
+needn't include it themselves. Each is a workspace file, or a file that
+an earlier use line of the task generates. Requirement: CXX-016.
+
+```jolt
+task core {
+  use rule.cxx.library
+  cxx.sources = ["src/a.cpp", "src/b.cpp"]
+  cxx.headers = ["src/config.hpp"]
+  cxx.pch     = "src/pch.hpp"
+}
+```
+
+The header is compiled once per language by a job of its own, `cxx.pch`,
+with exactly the task-scope settings a compile of that language gets:
+gcc writes `pch.hpp.gch` (`-x c++-header`, or `c-header`), and each
+compile gets `-include <its directory>/pch.hpp -Winvalid-pch`, so that a
+`.gch` gcc can't use fails the compile with gcc's reason instead of
+falling back to the header's text; clang writes `pch.hpp.pch` with
+`-Xclang -fno-pch-timestamp`, and each compile gets `-include-pch`; msvc
+(cl or clang-cl) compiles an otherwise empty source with `/Yc` and `/FI`
+(clang-cl also with `-Xclang=-fno-pch-timestamp`) into `pch.hpp.cxx.pch` (`pch.h.c.pch` for C) and its object, each compile
+gets `/Yu`, `/FI` and `/Fp`, and the object is archived or linked after
+the objects of the task's sources. These options come after the
+incpaths and before the flags.
+
+A source whose file block changes `cxx.defines`, `cxx.incpaths`,
+`cxx.flags`, `cxx.cflags`, `cxx.cxxflags` or `cxx.language` is compiled
+without the precompiled header: it still force-includes the header, and
+compiles it from its text (`-include <header>`, `/FI<header>`). A task
+none of whose compiles uses it has no `cxx.pch` job. Assembly sources and
+header sources get neither.
+
+The `cxx.pch` job is a compile for the cache: its source is the header,
+and its candidate headers are the task's, so editing the header or a
+header it reads runs it and every compile that uses it again, while
+editing a source runs only that source's compile. A compile that uses it
+reads its precompiled header by the job's fingerprint, never by its
+bytes, so the cache stays exact even where `.gch` files differ from
+machine to machine. The task's `resources cxx.compile` apply to it unless
+it sets `resources cxx.pch`. The precompiled headers are in none of the
+task's artifacts, and dependent tasks never see them. `jolt compdb` gives
+each compile the force-include of the header instead, and runs no
+`cxx.pch` job. `cxx.pch = none` clears a precompiled header a preset or
+configuration gave; with `cxx.modules = true`, either param is an error.
+
 ## rule.cxx.tidy
 
 Checks each C and C++ source with clang-tidy, one `cxx.tidy` job per
@@ -272,7 +323,9 @@ compiled, with the same task-scope addresses, so a task that also uses
 `rule.cxx.library` or `rule.cxx.executable` checks its sources with the
 settings they are compiled with, a file block's per-file values included:
 `sources`, `headers`, `incpaths`, `defines`, `flags`, `cflags`,
-`cxxflags`, `candidates`, `language`, `c_std` and `std`. Its own param:
+`cxxflags`, `candidates`, `language`, `c_std`, `std`, `pch` and `c_pch`:
+each job gets `-include` with the header of its source's language, never
+a precompiled header (CXX-016). Its own param:
 
 | Param | Task-scope address | Type | Default | Meaning |
 | --- | --- | --- | --- | --- |

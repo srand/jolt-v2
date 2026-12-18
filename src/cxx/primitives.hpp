@@ -1,5 +1,5 @@
 // The primitives cxx.compile, cxx.archive and cxx.link (CXX-004), cxx.scan
-// (CXX-006), cxx.tidy (CXX-010), cmake
+// (CXX-006), cxx.tidy (CXX-010), cxx.pch (CXX-016), cmake
 // (CMAKE-001, src/cmake/cmake.hpp), cmake.configure, cmake.import and
 // cmake.install (CMAKE-002, src/cmake/native.hpp), meson, meson.configure,
 // meson.import and meson.install (MESON-001, MESON-002, src/meson/meson.hpp),
@@ -265,7 +265,10 @@ bool LinkGroups(const std::string& toolchain, const std::string& target_os);
 // the prefix maps don't cover (CXX-004 rule 15), its object's name at the
 // fixed output directory, which its debug information records and the
 // prefix maps don't map either (CXX-001 rule 3), and "--" before the
-// source, so that a path that starts with / isn't read as an option. An
+// source, so that a path that starts with / isn't read as an option, and,
+// in a cxx.pch job, -Xclang=-fno-pch-timestamp, so that the precompiled
+// header records no file times, which a compile on another machine, or
+// with its stub source written again, would not match (CXX-016 rule 8). An
 // argument whose placeholder substitutes nothing is left out.
 inline constexpr const char* MsvcCl = "toolchain.cl";
 inline constexpr const char* MsvcLink = "toolchain.link";
@@ -277,6 +280,7 @@ inline constexpr const char* MsvcLinkPathmap = "toolchain.link_pathmap";
 inline constexpr const char* MsvcNoCommandLine = "toolchain.no_command_line";
 inline constexpr const char* MsvcInputs = "toolchain.inputs";
 inline constexpr const char* MsvcObjectName = "toolchain.object_name";
+inline constexpr const char* MsvcPchNoTimestamp = "toolchain.pch_no_timestamp";
 // lld-link's /pdbsourcepath: with the fixed path of the link's directory,
 // which it records in the PDB in place of the real one (CXX-001 rule 3);
 // Microsoft's link maps it with /pathmap instead.
@@ -346,6 +350,31 @@ bool IsTidySummaryLine(std::string_view line);
 // gcc-ar or llvm-ar, which cxx.archive runs with cxx.lto (CXX-013 rule 3,
 // CXX-004 rule 13); the machine that runs the job substitutes it.
 inline constexpr const char* LtoArchiver = "toolchain.lto_ar";
+
+// Precompiled headers (CXX-016). A cxx.pch job compiles the header of
+// cxx.pch (or cxx.c_pch) with the task-scope settings of a compile of
+// its language: its fields are a compile's, with the header as source and
+// language c++ or c. A compile's field pch names the header it
+// force-includes, and pch_use says whether its per-file values are the
+// task-scope values, so that it uses the precompiled header; the rule's
+// cxx.pch job of its language then gives it the field precompiled, the
+// precompiled header to read (PrecompiledField), which no recipe sets.
+inline constexpr const char* PrecompiledField = "precompiled";
+// After a path to gcc's .gch in an argument: that path without its .gch,
+// which -include names so that gcc finds the .gch in its place (rule 6).
+inline constexpr const char* GchStemPlaceholder = "cxx.gch_stem";
+
+// The precompiled header a cxx.pch job of header writes for a language (c
+// or c++) with the toolchain kind: <header file name>.gch with gcc,
+// <header file name>.pch with clang, and with msvc <header file
+// name>.<cxx or c>.pch, whose object is the same name with .obj appended
+// (rules 6 to 8).
+std::string PchName(const std::string& header, const std::string& language, const std::string& toolchain);
+
+// A compile's arguments as jolt compdb gives them (IDE-002, CXX-016 rule
+// 15): run with the options that use its precompiled header replaced by
+// the force-include of the header; nothing for a compile that uses none.
+std::optional<std::vector<dsl::Value>> WithoutPrecompiledHeader(const FieldValues& fields, std::span<const dsl::Value> run);
 
 // The placeholders of a link that splits its program's debug information
 // (CXX-015), which the machine that runs the job substitutes: the

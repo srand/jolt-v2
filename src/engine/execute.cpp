@@ -2095,7 +2095,7 @@ bool ExecutesCommands(const std::string& kind) {
 }
 
 bool UsesSyslibModules(const std::string& kind) {
-    return kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.tidy" || kind == "cxx.link" || kind == "cmake" || kind == "cmake.configure" ||
+    return kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.tidy" || kind == "cxx.pch" || kind == "cxx.link" || kind == "cmake" || kind == "cmake.configure" ||
            kind == "cmake.import" || kind == "meson" || kind == "meson.configure" || kind == "meson.import" ||
            (cmake::native::IsEdge(kind) && kind != "ninja.edge") ||
            autotools::IsPrimitive(kind);
@@ -5397,7 +5397,7 @@ RunResult Executor::Run(const RunRequest& req) {
 
 void Executor::PrepareCandidates(const dsl::DeclaredJob& job, const std::string& workspace) {
     // As run's compile finds its candidates, without relocation.
-    if (!workspace.empty() || job.kind != "cxx.compile" || job.inputs.size() < 2) return;
+    if (!workspace.empty() || (job.kind != "cxx.compile" && job.kind != "cxx.pch") || job.inputs.size() < 2) return;
     const auto& shared = job.inputs.Shared();
     if (!shared || job.inputs.size() - shared->size() != 1) return;
     (void)candidateList(*shared, root_, shared);
@@ -6544,7 +6544,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // A cxx.tidy job reads its source's headers as a compile does, and
     // counts them the same way (CXX-010 rule 8).
     const bool tidyJob = job.kind == "cxx.tidy";
-    const bool compile = job.kind == "cxx.compile" || tidyJob || depfileEdge || depfileJob;
+    // A cxx.pch job is a compile of its header (CXX-016 rule 10).
+    const bool cxxCompile = job.kind == "cxx.compile" || job.kind == "cxx.pch";
+    const bool compile = cxxCompile || tidyJob || depfileEdge || depfileJob;
     std::shared_ptr<const CandidateSet> edgeCandidates;
     if (depfileEdge) {
         if (!srcdir || (!configured && !ninjaJob)) {
@@ -6672,7 +6674,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                                                f->IsLink() ? std::optional(f->link_target) : std::nullopt, f->IsDirectory()});
             continue;
         }
-        if ((job.kind == "cxx.compile" || tidyJob) && k > 0) break;  // its candidate headers
+        if ((cxxCompile || tidyJob) && k > 0) break;  // its candidate headers
         if (in.producer.empty()) {
             auto id = ident::IdentifyFile(root, in.text, &index_);
             if (auto* e = std::get_if<std::string>(&id)) {
@@ -6688,7 +6690,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // with msvc, count by content too, after its source, whether or not
     // its compiler reports reading them (IDENT-002 rule 15); they are
     // staged as its candidate headers.
-    if (job.kind == "cxx.compile" && cxx::CandidatesCountByContent(job.language, t.spec.kind)) {
+    if (cxxCompile && cxx::CandidatesCountByContent(job.language, t.spec.kind)) {
         if (auto it = job.fields.find("candidates"); it != job.fields.end()) {
             for (const auto& in : it->second.items) {
                 if (in.kind != dsl::Value::Kind::path) continue;
@@ -6723,7 +6725,25 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             inf.inputs.push_back(std::get<ident::FileId>(id));
         }
     }
-    if ((job.kind == "cxx.compile" || tidyJob) && job.inputs.size() > 1) {
+    // A compile that force-includes a header without its precompiled
+    // header counts the header by content, as an input (CXX-016 rule 11);
+    // one that uses the precompiled header counts it by the fingerprint of
+    // the cxx.pch job, as its argument names it.
+    if (auto h = job.fields.find("pch"); (job.kind == "cxx.compile" || tidyJob) && h != job.fields.end() && h->second.kind == dsl::Value::Kind::path &&
+                                         !job.fields.contains(cxx::PrecompiledField)) {
+        const dsl::Value& in = h->second;
+        if (!in.producer.empty()) {
+            inf.generated.push_back(ident::GeneratedInput{req.producers.at(in.producer), in.text});
+        } else {
+            auto id = ident::IdentifyFile(root, in.text, &index_);
+            if (auto* e = std::get_if<std::string>(&id)) {
+                res.error = std::format("{}:{}:{}: the header {}", job.file, job.pos.line, job.pos.col, *e);
+                return res;
+            }
+            inf.inputs.push_back(std::get<ident::FileId>(id));
+        }
+    }
+    if ((cxxCompile || tidyJob) && job.inputs.size() > 1) {
         // The source, then the candidate headers: the task's shared list
         // when the compile has one (CXX-002, IDENT-002), or the rest of
         // the compile's own list, as a compile whose source is a candidate
@@ -7012,7 +7032,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // searches the modules of its system libraries too (CMAKE-001,
     // MESON-001), like a job that runs Jolt's pkg-config.
     const bool resolvesLibraries = ResolvesLibraries(job);
-    const bool moduleCflags = job.kind == "cxx.compile" || job.kind == "cxx.scan" || tidyJob || pkgconfigJob || resolvesLibraries;
+    const bool moduleCflags = job.kind == "cxx.compile" || job.kind == "cxx.scan" || job.kind == "cxx.pch" || tidyJob || pkgconfigJob || resolvesLibraries;
     const bool moduleLibs = job.kind == "cxx.link" || pkgconfigJob || resolvesLibraries;
     std::vector<std::shared_ptr<const SyslibModule>> modules;  // for the job's pkg-config
     std::vector<std::string> moduleDirs;                       // the directories they name, which the job may read
@@ -8701,6 +8721,10 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             case dsl::Segment::Kind::placeholder:
                 if (s.text == "out") {
                     arg += slash(stage, "out");
+                } else if (s.text == cxx::GchStemPlaceholder) {
+                    // gcc's precompiled header by the name of its header
+                    // (CXX-016 rule 6).
+                    if (arg.ends_with(".gch")) arg.resize(arg.size() - 4);
                 } else if (s.text == "ws") {
                     arg += root;
                 } else if (s.text == "deps") {
@@ -8870,7 +8894,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         auto it = job.fields.find(field);
         return it == job.fields.end() ? 0 : it->second.items.size();
     };
-    if (!moduleFlags.empty() && (job.kind == "cxx.compile" || job.kind == "cxx.scan" || tidyJob)) {
+    if (!moduleFlags.empty() && (job.kind == "cxx.compile" || job.kind == "cxx.scan" || job.kind == "cxx.pch" || tidyJob)) {
         if (auto at = cxx::FlagsAt(job.kind, job.run.Get(), countOf("flags"))) moduleAt = *at;
     } else if (!moduleFlags.empty() && job.kind == "cxx.link") {
         // The link's own arguments, before the steps that split its
@@ -9376,7 +9400,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // stored with its artifact (SANDBOX-007); an msvc compile's
     // /showIncludes lines, which name the headers it read (IDENT-002 rule 5),
     // not shown, logged or stored (CXX-004 rule 12).
-    const bool msvcCompile = job.kind == "cxx.compile" && !job.run.empty() && job.run[0].segments.size() == 1 &&
+    const bool msvcCompile = (job.kind == "cxx.compile" || job.kind == "cxx.pch") && !job.run.empty() && job.run[0].segments.size() == 1 &&
                              job.run[0].segments[0].kind == dsl::Segment::Kind::placeholder && job.run[0].segments[0].text == cxx::MsvcCl;
     // A cxx.tidy job's clang-tidy summary lines, not shown, logged or
     // stored either (CXX-010 rule 6).

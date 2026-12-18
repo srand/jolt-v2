@@ -5753,7 +5753,18 @@ private:
         std::vector<std::pair<std::shared_ptr<const dsl::DeclaredJob>, std::string>> prepare;
         std::set<const void*> preparing;
         for (std::size_t k = 0; k < te.jobs.size(); ++k) {
-            const auto& job = te.jobs[k];
+            // jolt compdb gives a compile that uses a precompiled header the
+            // force-include of its header instead, which needs no cxx.pch
+            // job (IDE-002, CXX-016 rule 15).
+            std::optional<dsl::DeclaredJob> plain;
+            if (opts_.compdb && te.jobs[k].kind == "cxx.compile") {
+                if (auto run = cxx::WithoutPrecompiledHeader(te.jobs[k].fields, te.jobs[k].run.Get())) {
+                    plain = te.jobs[k];
+                    plain->run = dsl::CowVector<dsl::Value>(std::move(*run));
+                    plain->fields.erase(cxx::PrecompiledField);
+                }
+            }
+            const auto& job = plain ? *plain : te.jobs[k];
             Declared d;
             for (const auto& in : job.inputs) {
                 if (!in.producer.empty()) d.producers.insert(in.producer);
@@ -5954,7 +5965,7 @@ private:
             d.instance = name;
             d.index = k;
             d.creates = cxx::CreatesJobs(job.kind);
-            if (job.kind == "cxx.compile" && !inspect_ && !list_) {
+            if ((job.kind == "cxx.compile" || job.kind == "cxx.pch") && !inspect_ && !list_) {
                 const auto& shared = d.job->inputs.Shared();
                 if (shared && preparing.insert(shared.get()).second) prepare.emplace_back(d.job, d.req.workspace);
             }

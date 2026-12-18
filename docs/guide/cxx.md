@@ -293,6 +293,31 @@ In a clean build of `app` requiring `util`, the compile of `main.cpp`
 starts while `util` is still compiling; only the link waits for
 `libutil.a`.
 
+## Precompiled headers
+
+When every source of a task includes the same heavy headers, name one
+header that includes them as `cxx.pch` (and one for C sources as
+`cxx.c_pch`). Every compile force-includes it, so the sources needn't
+include it, and Jolt precompiles it once, in a `cxx.pch` job with the
+task's settings, before the compiles that use it:
+
+```
+task core {
+  use rule.cxx.library
+  cxx.sources = ["src/a.cpp", "src/b.cpp"]
+  cxx.headers = ["src/config.hpp"]
+  cxx.pch     = "src/pch.hpp"
+}
+```
+
+List the headers it includes from the workspace in `cxx.headers`, as for
+any compile. Editing one of them runs the `cxx.pch` job and every compile
+again; editing a source runs only its compile. A source whose file block
+changes its defines, incpaths, flags or language compiles the header from
+its text instead. It works with gcc, clang and msvc, but not with
+`cxx.modules`. See
+[Precompiled headers](../reference/builtin-rules.md#precompiled-headers).
+
 ## C++20 modules
 
 With `cxx.modules = true`, a task's sources can be C++20 named modules:

@@ -162,6 +162,11 @@ const std::vector<FieldDecl> compileFields = {
     field("hardening", boolean()),
     field("frame_pointers", boolean()),
     field("executable", boolean()),
+    // The header it force-includes, and whether it uses the precompiled
+    // header of the rule's cxx.pch job of its language, which then gives it
+    // the field precompiled (CXX-016 rules 3 and 5).
+    field("pch", ValueType::Optional(path())),
+    field("pch_use", boolean()),
 };
 
 const std::vector<FieldDecl> archiveFields = {
@@ -208,6 +213,9 @@ const std::vector<FieldDecl> tidyFields = {
     field("flags", strings()),
     field("candidates", paths()),
     field("checks", strings()),
+    // The header it force-includes, never a precompiled header (CXX-016
+    // rule 16).
+    field("pch", ValueType::Optional(path())),
 };
 
 // coverage.report (COVERAGE-001 rules 9 to 11): the coverage data it
@@ -357,9 +365,60 @@ void prefixMaps(Command& c) {
 }
 
 // What a compile command is for: an object (CXX-004), the scan result of a
-// cxx.scan job, or an object of a source that provides or imports modules
-// (CXX-006).
-enum class Mode { compile, scan, modules };
+// cxx.scan job, an object of a source that provides or imports modules
+// (CXX-006), or the precompiled header of a cxx.pch job (CXX-016).
+enum class Mode { compile, scan, modules, pch };
+
+// The header a compile force-includes (CXX-016 rule 3), if it has one.
+const Value* pchHeader(const FieldValues& f) {
+    const Value* h = get(f, "pch");
+    return h && h->kind == Value::Kind::path ? h : nullptr;
+}
+
+// The precompiled header a compile uses (CXX-016 rule 5), if it uses one.
+const Value* precompiled(const FieldValues& f) {
+    const Value* p = get(f, PrecompiledField);
+    return p && p->kind == Value::Kind::path ? p : nullptr;
+}
+
+// The candidates of a compile: its candidates field, then the header it
+// force-includes, which the compiler reads (or, with clang, checks that
+// its precompiled header was made from) like a header it includes
+// (CXX-016 rules 3 and 11, IDENT-002).
+std::vector<Value> ownCandidates(const FieldValues& f) {
+    std::vector<Value> own;
+    for (const auto& v : getList(f, "candidates")) {
+        if (v.kind == Value::Kind::path) own.push_back(v);
+    }
+    if (const Value* h = pchHeader(f)) {
+        if (std::find(own.begin(), own.end(), *h) == own.end()) own.push_back(*h);
+    }
+    return own;
+}
+
+// A gcc or clang compile's force-include and precompiled header options,
+// after its incpaths (CXX-016 rules 3, 6, 7 and 9): -include <header>,
+// or, with the precompiled header, gcc's -include <its .gch without .gch>
+// -Winvalid-pch, or clang's -include-pch <its .pch>.
+void pchOptions(Command& c, const FieldValues& f, const Context& ctx) {
+    const Value* h = pchHeader(f);
+    if (!h) return;
+    const Value* p = precompiled(f);
+    if (p && ctx.toolchain == "clang") {
+        c.run.push_back(text("-include-pch"));
+        c.run.push_back(withPath("", *p));
+        return;
+    }
+    c.run.push_back(text("-include"));
+    if (!p) {
+        c.run.push_back(withPath("", *h));
+        return;
+    }
+    Value stem = withPath("", *p);
+    stem.segments.push_back(Segment{Segment::Kind::placeholder, GchStemPlaceholder});
+    c.run.push_back(std::move(stem));
+    c.run.push_back(text("-Winvalid-pch"));
+}
 
 // The checks of CXX-006 for a task with cxx.modules = true: C++20 or later,
 // and a toolchain whose scanner and modules Jolt supports.
@@ -386,19 +445,19 @@ std::variant<Command, std::string> compile(const FieldValues& f, const Context& 
         if (!l) return std::format("\"{}\" has no C, C++ or assembly extension; set its language", source.text);
         lang = *l;
     }
-    if (mode != Mode::compile && lang != "c++") return std::format("\"{}\" isn't a C++ source; only C++ sources are scanned for modules", source.text);
+    if ((mode == Mode::scan || mode == Mode::modules) && lang != "c++") {
+        return std::format("\"{}\" isn't a C++ source; only C++ sources are scanned for modules", source.text);
+    }
+    // A precompiled header is of a C or C++ header (CXX-016 rule 4).
+    if (mode == Mode::pch && lang != "c" && lang != "c++") return std::format("the precompiled header \"{}\" is compiled as C or C++, not {}", source.text, lang);
     c.language = lang;
-    std::string obj = objectName(source, ctx);
+    std::string obj = mode == Mode::pch ? PchName(source.text, lang, ctx.toolchain) : objectName(source, ctx);
     std::string scanned = ScanResultName(source, ctx);
     const bool clang = ctx.toolchain == "clang";
     c.outputs.push_back(mode == Mode::scan ? scanned : obj);
     // Its candidates, which count as candidate headers (IDENT-002 rule 2),
     // after its source.
-    std::vector<Value> own;
-    for (const auto& v : getList(f, "candidates")) {
-        if (v.kind == Value::Kind::path) own.push_back(v);
-    }
-    c.inputs = ctx.candidate_headers.InputsOf(source, own);
+    c.inputs = ctx.candidate_headers.InputsOf(source, mode == Mode::pch ? getList(f, "candidates") : ownCandidates(f));
 
     // clang's scanner runs with the compile's command after it (CXX-006).
     if (mode == Mode::scan && clang) {
@@ -418,8 +477,18 @@ std::variant<Command, std::string> compile(const FieldValues& f, const Context& 
     c.run.push_back(withPlaceholder("", lang == "c" || lang == "asm" ? "toolchain.cc" : "toolchain.cxx"));
     if (ctx.sysroot) c.run.push_back(withPlaceholder("--sysroot=", "toolchain.sysroot"));  // CXX-004
     c.run.push_back(text("-x"));
-    // clang compiles a module unit as c++-module (CXX-006).
-    c.run.push_back(text(lang == "c" ? "c" : lang == "c++" ? (clang && !bmi.empty() ? "c++-module" : "c++") : "assembler-with-cpp"));
+    // clang compiles a module unit as c++-module (CXX-006), and a header
+    // is precompiled as c-header or c++-header, by clang without a
+    // timestamp (CXX-016 rules 6 and 7).
+    if (mode == Mode::pch) {
+        c.run.push_back(text(lang == "c" ? "c-header" : "c++-header"));
+        if (clang) {
+            c.run.push_back(text("-Xclang"));
+            c.run.push_back(text("-fno-pch-timestamp"));
+        }
+    } else {
+        c.run.push_back(text(lang == "c" ? "c" : lang == "c++" ? (clang && !bmi.empty() ? "c++-module" : "c++") : "assembler-with-cpp"));
+    }
     std::string std = getString(f, "std");
     if (!std.empty() && lang != "asm") {
         bool cxxStd = std.starts_with("c++");
@@ -442,6 +511,9 @@ std::variant<Command, std::string> compile(const FieldValues& f, const Context& 
     // override the rest.
     for (const auto& d : getList(f, "defines")) c.run.push_back(text("-D" + d.Plain()));
     for (const auto& i : getList(f, "incpaths")) c.run.push_back(withPath("-I", i));
+    // The force-include and precompiled header, before the flags (CXX-016
+    // rule 9).
+    if (mode == Mode::compile) pchOptions(c, f, ctx);
     if (mode == Mode::scan) {
         // gcc's scanner is its preprocessor, which writes the scan result in
         // P1689 beside a dependency file it needs (CXX-006).
@@ -481,6 +553,10 @@ std::variant<Command, std::string> compile(const FieldValues& f, const Context& 
         if (clang) {
             c.run.push_back(text("-fprofile-instr-generate"));
             c.run.push_back(text("-fcoverage-mapping"));
+        } else if (mode == Mode::pch) {
+            // A header has no object, notes file or data file of its own
+            // (CXX-016 rule 4).
+            c.run.push_back(text("--coverage"));
         } else {
             const std::string stem = obj.substr(0, obj.size() - 2);
             c.outputs.push_back(stem + ".gcno");
@@ -554,6 +630,10 @@ std::variant<Command, std::string> tidy(const FieldValues& f, const Context& ctx
     // The .clang-tidy files, after its own candidates: they count by
     // content, and are staged, as its source is.
     for (const auto& cfg : TidyConfigFiles(source.text, ctx.workspace_dir, ctx.read_file)) own.push_back(Value::Path(cfg));
+    // The header it force-includes, read as a header it includes (CXX-016
+    // rule 16).
+    const Value* forced = pchHeader(f);
+    if (forced && std::find(own.begin(), own.end(), *forced) == own.end()) own.push_back(*forced);
     c.inputs = ctx.candidate_headers.InputsOf(source, own);
 
     c.run.push_back(withPlaceholder("", TidyPlaceholder));
@@ -577,6 +657,10 @@ std::variant<Command, std::string> tidy(const FieldValues& f, const Context& ctx
     }
     for (const auto& d : getList(f, "defines")) c.run.push_back(text("-D" + d.Plain()));
     for (const auto& i : getList(f, "incpaths")) c.run.push_back(withPath("-I", i));
+    if (forced) {
+        c.run.push_back(text("-include"));
+        c.run.push_back(withPath("", *forced));
+    }
     for (const auto& fl : getList(f, "flags")) c.run.push_back(fl);
     // The headers it read, as a compile's (IDENT-002): clang-tidy drops
     // -MD and -MF, but not the preprocessor's own option.
@@ -604,8 +688,11 @@ void msvcPrefixMaps(Command& c, const Context& ctx, const char* placeholder) {
 }
 
 // An msvc compile (CXX-004): cl.exe with /TC or /TP, and the toolchain's
-// include directories on its command line (rule 10).
-std::variant<Command, std::string> msvcCompile(const FieldValues& f, const Context& ctx) {
+// include directories on its command line (rule 10). With pch, a cxx.pch
+// job's (CXX-016 rule 8): an otherwise empty source of its own, which it
+// writes in its ${tmp}, compiled with /Yc and /FI naming its source, the
+// header, into the precompiled header and its object.
+std::variant<Command, std::string> msvcCompile(const FieldValues& f, const Context& ctx, bool pch = false) {
     Command c;
     const Value& source = f.at("source");
     std::string lang = getString(f, "language");
@@ -617,13 +704,13 @@ std::variant<Command, std::string> msvcCompile(const FieldValues& f, const Conte
     // CXX-002 rule 3.
     if (lang == "asm") return std::format("\"{}\" is an assembly source, which the msvc toolchain doesn't compile", source.text);
     c.language = lang;
-    std::string obj = objectName(source, ctx);
+    const std::string pchFile = pch ? PchName(source.text, lang, ctx.toolchain) : std::string();
+    std::string obj = pch ? pchFile + ".obj" : objectName(source, ctx);
+    const std::string stub = lang == "c" ? "pch.c" : "pch.cpp";
+    if (pch) c.outputs.push_back(pchFile);
     c.outputs.push_back(obj);
-    std::vector<Value> own;
-    for (const auto& v : getList(f, "candidates")) {
-        if (v.kind == Value::Kind::path) own.push_back(v);
-    }
-    c.inputs = ctx.candidate_headers.InputsOf(source, own);
+    c.inputs = ctx.candidate_headers.InputsOf(source, pch ? getList(f, "candidates") : ownCandidates(f));
+    if (pch) c.files.emplace_back(stub, std::vector<Value>{});
     c.run.push_back(withPlaceholder("", MsvcCl));
     c.run.push_back(text("/nologo"));
     c.run.push_back(text(lang == "c" ? "/TC" : "/TP"));
@@ -655,6 +742,24 @@ std::variant<Command, std::string> msvcCompile(const FieldValues& f, const Conte
     }
     // An installed msvc's (CXX-009 rule 4).
     if (ctx.toolchain_incpaths.empty()) c.run.push_back(withPlaceholder("", MsvcInstalledIncludes));
+    // The force-include and precompiled header, before the flags (CXX-016
+    // rules 3, 8 and 9): /Yc or /Yu, and /FI, naming the header as the
+    // cxx.pch job does, and /Fp the precompiled header.
+    if (pch) {
+        c.run.push_back(withPath("/Yc", source));
+        c.run.push_back(withPath("/FI", source));
+        c.run.push_back(withPlaceholder("/Fp", "out", "/" + pchFile));
+        c.run.push_back(withPlaceholder("", MsvcPchNoTimestamp));
+    } else if (const Value* h = pchHeader(f)) {
+        const Value* p = precompiled(f);
+        if (p) c.run.push_back(withPath("/Yu", *h));
+        c.run.push_back(withPath("/FI", *h));
+        if (p) c.run.push_back(withPath("/Fp", *p));
+        // clang-cl checks that the source its precompiled header was made
+        // from is where it was: the cxx.pch job's empty one, in ${tmp},
+        // which the job sees at the same fixed path (SANDBOX-001 rule 18).
+        if (p) c.files.emplace_back(stub, std::vector<Value>{});
+    }
     // The headers it read, for IDENT-002, the fixed paths (CXX-001), and
     // no timestamps (CXX-004 rule 14).
     c.run.push_back(text("/showIncludes"));
@@ -672,7 +777,7 @@ std::variant<Command, std::string> msvcCompile(const FieldValues& f, const Conte
     c.run.push_back(text("/c"));
     c.run.push_back(withPlaceholder("/Fo", "out", "/" + obj));
     c.run.push_back(withPlaceholder("", MsvcInputs));
-    c.run.push_back(withPath("", source));
+    c.run.push_back(pch ? withPlaceholder("", "tmp", "/" + stub) : withPath("", source));
     return c;
 }
 
@@ -1007,7 +1112,7 @@ std::optional<std::string> CheckSanitizers(const std::vector<std::string>& sanit
 }
 
 bool IsPrimitive(const std::string& kind) {
-    return kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.tidy" || kind == "cxx.archive" || kind == "cxx.link" || kind == "cxx.embed" || kind == "cxx.embed_header" || kind == "cmake" || kind == "http" || kind == "patch" || kind == "git" || kind == "tree" || kind == "archive" || golang::IsPrimitive(kind) || rust::IsPrimitive(kind) || cmake::native::IsPrimitive(kind) ||
+    return kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.tidy" || kind == "cxx.pch" || kind == "cxx.archive" || kind == "cxx.link" || kind == "cxx.embed" || kind == "cxx.embed_header" || kind == "cmake" || kind == "http" || kind == "patch" || kind == "git" || kind == "tree" || kind == "archive" || golang::IsPrimitive(kind) || rust::IsPrimitive(kind) || cmake::native::IsPrimitive(kind) ||
            meson::IsPrimitive(kind) || autotools::IsPrimitive(kind) || googletest::IsPrimitive(kind) || oci::IsPrimitive(kind) || protobuf::IsPrimitive(kind) ||
            flatbuffers::IsPrimitive(kind) || python::IsPytest(kind) || zig::IsPrimitive(kind) || kind == "coverage.report" || ninja::IsPrimitive(kind) || publish::IsPrimitive(kind) ||
            docs::IsPrimitive(kind);
@@ -1215,6 +1320,7 @@ std::optional<std::string> MsvcOption(const std::string& placeholder, const Msvc
     if (placeholder == MsvcObjectName) return std::string(flavor.clang_cl ? "/clang:-object-file-name=" : "");
     if (placeholder == MsvcPdbSourcePath) return std::string(flavor.lld_link ? "/pdbsourcepath:" : "");
     if (placeholder == MsvcInputs) return std::string(flavor.clang_cl ? "--" : "");
+    if (placeholder == MsvcPchNoTimestamp) return std::string(flavor.clang_cl ? "-Xclang=-fno-pch-timestamp" : "");
     return std::nullopt;
 }
 
@@ -1263,17 +1369,18 @@ std::optional<std::size_t> FlagsAt(const std::string& kind, std::span<const Valu
         if (run.size() < 1 + nflags) return std::nullopt;
         return run.size() - 1 - nflags;
     }
-    if (kind != "cxx.compile" && kind != "cxx.scan") return std::nullopt;
+    // A cxx.pch job's run ends as a compile's (CXX-016 rule 4).
+    if (kind != "cxx.compile" && kind != "cxx.scan" && kind != "cxx.pch") return std::nullopt;
     // An msvc compile's ends with its flags, then /c, /Fo, clang-cl's "--"
     // and its source.
-    if (kind == "cxx.compile" && run.size() >= 4 && isText(run[run.size() - 4], "/c")) {
+    if (kind != "cxx.scan" && run.size() >= 4 && isText(run[run.size() - 4], "/c")) {
         if (run.size() < 4 + nflags) return std::nullopt;
         return run.size() - 4 - nflags;
     }
     if (run.size() < 4 || !isText(run[run.size() - 2], "-o")) return std::nullopt;
     const bool clangScan = kind == "cxx.scan" && !run[0].segments.empty() && run[0].segments[0].kind == Segment::Kind::placeholder &&
                            run[0].segments[0].text == "toolchain.scan_deps";
-    const std::size_t tail = kind == "cxx.compile" || clangScan ? 4 : 3;
+    const std::size_t tail = kind != "cxx.scan" || clangScan ? 4 : 3;
     if (tail == 4 && !isText(run[run.size() - 4], "-c")) return std::nullopt;
     if (run.size() < tail + nflags) return std::nullopt;
     return run.size() - tail - nflags;
@@ -1459,7 +1566,7 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
     }
     if (rust::IsPrimitive(kind)) return rust::Translate(kind, fields, ctx);  // RUST-001, RUST-002
     if (zig::IsPrimitive(kind)) return zig::Translate(kind, fields, ctx);    // ZIG-001, ZIG-002
-    if (kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.link") {
+    if (kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.pch" || kind == "cxx.link") {
         if (auto e = CheckSanitizers(sanitizersOf(fields), ctx)) return *e;  // CXX-011
         // CXX-013 rule 6.
         if (getBool(fields, "hardening") && ctx.target_os == "none") {
@@ -1475,12 +1582,13 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
     if (kind == "cxx.tidy") return tidy(fields, ctx);  // CXX-010
     if (ctx.toolchain == "msvc") {
         // COVERAGE-001 rule 2.
-        if ((kind == "cxx.compile" || kind == "cxx.link") && getBool(fields, "coverage")) {
+        if ((kind == "cxx.compile" || kind == "cxx.pch" || kind == "cxx.link") && getBool(fields, "coverage")) {
             return std::format("the task \"{}\" sets cxx.coverage = true, but its toolchain \"{}\" of the configuration \"{}\" is msvc, and msvc has no "
                                "coverage support in Jolt",
                                ctx.task_name, ctx.toolchain, ctx.config_name);
         }
         if (kind == "cxx.compile") return msvcCompile(fields, ctx);
+        if (kind == "cxx.pch") return msvcCompile(fields, ctx, true);  // CXX-016
         if (kind == "cxx.archive") return msvcArchive(fields, ctx);
         if (kind == "cxx.link") return msvcLink(fields, ctx);
     }
@@ -1488,9 +1596,47 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
         return std::format("{} with the {} toolchain isn't implemented yet", kind, ctx.toolchain);
     }
     if (kind == "cxx.compile") return compile(fields, ctx);
+    if (kind == "cxx.pch") return compile(fields, ctx, Mode::pch);  // CXX-016
     if (kind == "cxx.archive") return archive(fields, ctx);
     if (kind == "cxx.link") return link(fields, ctx);
     return std::format("there is no primitive named \"{}\"", kind);
+}
+
+std::string PchName(const std::string& header, const std::string& language, const std::string& toolchain) {
+    const std::string name = filepath::Base(header).str();
+    if (toolchain == "msvc") return name + (language == "c" ? ".c" : ".cxx") + ".pch";
+    return name + (toolchain == "clang" ? ".pch" : ".gch");
+}
+
+std::optional<std::vector<Value>> WithoutPrecompiledHeader(const FieldValues& fields, std::span<const Value> run) {
+    const Value* h = pchHeader(fields);
+    const Value* p = precompiled(fields);
+    if (!h || !p) return std::nullopt;
+    auto names = [&](const Value& a) {
+        return std::any_of(a.segments.begin(), a.segments.end(),
+                           [&](const Segment& s) { return s.kind == Segment::Kind::path && s.producer == p->producer && s.text == p->text; });
+    };
+    auto at = std::find_if(run.begin(), run.end(), names);
+    if (at == run.end()) return std::nullopt;
+    const std::size_t k = static_cast<std::size_t>(at - run.begin());
+    // Where its options start and end (pchOptions, msvcCompile).
+    std::size_t from = k, to = k + 1;
+    std::vector<Value> forced;
+    if (k >= 2 && run[k].segments.front().kind == Segment::Kind::text && run[k].segments.front().text == "/Fp") {
+        from = k - 2;  // /Yu, /FI, /Fp
+        forced.push_back(withPath("/FI", *h));
+    } else if (k >= 1 && (isText(run[k - 1], "-include") || isText(run[k - 1], "-include-pch"))) {
+        from = k - 1;
+        if (k + 1 < run.size() && isText(run[k + 1], "-Winvalid-pch")) to = k + 2;
+        forced.push_back(text("-include"));
+        forced.push_back(withPath("", *h));
+    } else {
+        return std::nullopt;
+    }
+    std::vector<Value> out(run.begin(), run.begin() + static_cast<std::ptrdiff_t>(from));
+    out.insert(out.end(), forced.begin(), forced.end());
+    out.insert(out.end(), run.begin() + static_cast<std::ptrdiff_t>(to), run.end());
+    return out;
 }
 
 }  // namespace jolt::cxx

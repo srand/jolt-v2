@@ -755,6 +755,23 @@ TEST_F(ClusterTest, DIST001_ACxxLibraryAndExecutableWithHeaders) {
     EXPECT_EQ(jolt::ident::Output({Join(ws, ".jolt/out/linux-amd64-gcc/app/bin/app")}).value_or(""), "42\n");
 }
 
+// CXX-016 S12: the compiles on the workers read the precompiled header
+// that the cxx.pch job published under its fingerprint, wherever it ran,
+// with no warning about an invalid precompiled header, and build what the
+// client builds alone.
+TEST_F(ClusterTest, CXX016_S12_APrecompiledHeaderBuiltOnOneWorkerIsUsedOnAnother) {
+    write("build/rules/.keep", "");
+    write("core/jolt.build", "task core {\n  use rule.cxx.library\n  cxx.sources = [\"src/a.cpp\", \"src/b.cpp\"]\n  cxx.headers = [\"src/config.hpp\"]\n"
+                             "  cxx.pch     = \"src/pch.hpp\"\n}\n");
+    write("core/src/pch.hpp", "#pragma once\n#include <vector>\n#include \"config.hpp\"\n");
+    write("core/src/config.hpp", "#pragma once\nconstexpr int base = 40;\n");
+    write("core/src/a.cpp", "int a() { std::vector<int> v{base, 1}; return v[0] + v[1]; }\n");
+    write("core/src/b.cpp", "int b() { std::vector<int> v{base}; return v[0]; }\n");
+    compare({"core"}, 2);
+    EXPECT_EQ(printed.find("Winvalid-pch"), std::string::npos) << printed;
+    EXPECT_EQ(workerLogs().find("Winvalid-pch"), std::string::npos) << workerLogs();
+}
+
 // ENGINE-019: two libraries that require each other build on workers as
 // they do locally: each one's compiles get the other's headers, and the
 // program links both archives.

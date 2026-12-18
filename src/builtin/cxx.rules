@@ -31,7 +31,12 @@
 # bundle <file>.dSYM on macOS, and with msvc the PDB, which then isn't in
 # bin. The debug artifact holds those of the task and of the debug
 # artifacts of its dependencies; cxx.compress_debug compresses the debug
-# sections with zstd (CXX-015).
+# sections with zstd (CXX-015). cxx.pch and cxx.c_pch name a header that
+# every C++ (or C) compile force-includes, precompiled once by a cxx.pch
+# job with the task-scope settings; a compile whose per-file values are the
+# task's reads the precompiled header, any other the header's text. With
+# msvc, the cxx.pch job's object is archived or linked after the others;
+# the precompiled headers are in no artifact (CXX-016).
 
 rule cxx.library {
   param sources: list<path>
@@ -62,11 +67,67 @@ rule cxx.library {
   param name: string = ""
   param modules: bool = false
   param coverage: bool = false
+  param pch: path? = none
+  param c_pch: path? = none
 
   export headers {
     files: list<path>     = headers
     incpaths: list<path>  = []
     defines: list<string> = []
+  }
+
+  # The precompiled headers (CXX-016): a cxx.pch job for cxx.pch with the
+  # task-scope settings of a C++ compile, and one for cxx.c_pch with those
+  # of a C compile, each a job of the task once a compile uses it. A
+  # compile force-includes the header of its source's language, and uses
+  # its precompiled header when its per-file values are the task's.
+  let task_defines = defines
+  let task_incpaths = incpaths
+  let task_flags = flags
+  let task_cflags = cflags
+  let task_cxxflags = cxxflags
+  let task_language = language
+  for each h in pch != none ? [pch] : [] {
+    job cxx.pch {
+      source         = h
+      language       = "c++"
+      std            = std
+      optimize       = optimize
+      debug_info     = debug_info
+      warnings       = warnings
+      sanitizers     = sanitizers
+      pic            = shared
+      visibility     = visibility
+      defines        = defines + deps.headers.defines
+      incpaths       = incpaths + exports.headers.incpaths + deps.headers.incpaths
+      flags          = flags + cxxflags
+      candidates     = candidates
+      coverage       = coverage
+      lto            = lto
+      hardening      = hardening
+      frame_pointers = frame_pointers
+    }
+  }
+  for each h in c_pch != none ? [c_pch] : [] {
+    job cxx.pch {
+      source         = h
+      language       = "c"
+      std            = c_std
+      optimize       = optimize
+      debug_info     = debug_info
+      warnings       = warnings
+      sanitizers     = sanitizers
+      pic            = shared
+      visibility     = visibility
+      defines        = defines + deps.headers.defines
+      incpaths       = incpaths + exports.headers.incpaths + deps.headers.incpaths
+      flags          = flags + cflags
+      candidates     = candidates
+      coverage       = coverage
+      lto            = lto
+      hardening      = hardening
+      frame_pointers = frame_pointers
+    }
   }
 
   for each s in sources {
@@ -111,6 +172,8 @@ rule cxx.library {
           lto            = lto
           hardening      = hardening
           frame_pointers = frame_pointers
+          pch            = language == "asm" || language == "" && (s.ext == ".S" || s.ext == ".s") ? none : language == "c" || language == "" && s.ext == ".c" ? c_pch : pch
+          pch_use        = defines == task_defines && incpaths == task_incpaths && flags == task_flags && cflags == task_cflags && cxxflags == task_cxxflags && language == task_language
         }
       }
     }
@@ -133,7 +196,7 @@ rule cxx.library {
   switch shared {
     case false {
       job cxx.archive {
-        objects = [for o in outputs("") if o.ext == ".o" || o.ext == ".obj" || o.ext == ".ddi": o]
+        objects = [for o in outputs("") if (o.ext == ".o" || o.ext == ".obj" || o.ext == ".ddi") && !(o in outputs(".pch.obj")): o] + outputs(".pch.obj")
         name    = name
         lto     = lto
       }
@@ -154,7 +217,7 @@ rule cxx.library {
       job cxx.link {
         type           = "shared"
         name           = name
-        objects        = [for o in outputs("") if o.ext == ".o" || o.ext == ".obj" || o.ext == ".ddi": o]
+        objects        = [for o in outputs("") if (o.ext == ".o" || o.ext == ".obj" || o.ext == ".ddi") && !(o in outputs(".pch.obj")): o] + outputs(".pch.obj")
         archives       = deps.archive.files
         shared_libs    = deps.shared.files
         runtime        = deps.shared.runtime
@@ -215,6 +278,60 @@ rule cxx.executable {
   param name: string = ""
   param modules: bool = false
   param coverage: bool = false
+  param pch: path? = none
+  param c_pch: path? = none
+
+  # The precompiled headers (CXX-016): a cxx.pch job for cxx.pch with the
+  # task-scope settings of a C++ compile, and one for cxx.c_pch with those
+  # of a C compile, each a job of the task once a compile uses it. A
+  # compile force-includes the header of its source's language, and uses
+  # its precompiled header when its per-file values are the task's.
+  let task_defines = defines
+  let task_incpaths = incpaths
+  let task_flags = flags
+  let task_cflags = cflags
+  let task_cxxflags = cxxflags
+  let task_language = language
+  for each h in pch != none ? [pch] : [] {
+    job cxx.pch {
+      source         = h
+      language       = "c++"
+      std            = std
+      optimize       = optimize
+      debug_info     = debug_info
+      warnings       = warnings
+      sanitizers     = sanitizers
+      defines        = defines + deps.headers.defines
+      incpaths       = incpaths + deps.headers.incpaths
+      flags          = flags + cxxflags
+      candidates     = candidates
+      coverage       = coverage
+      lto            = lto
+      hardening      = hardening
+      frame_pointers = frame_pointers
+      executable     = true
+    }
+  }
+  for each h in c_pch != none ? [c_pch] : [] {
+    job cxx.pch {
+      source         = h
+      language       = "c"
+      std            = c_std
+      optimize       = optimize
+      debug_info     = debug_info
+      warnings       = warnings
+      sanitizers     = sanitizers
+      defines        = defines + deps.headers.defines
+      incpaths       = incpaths + deps.headers.incpaths
+      flags          = flags + cflags
+      candidates     = candidates
+      coverage       = coverage
+      lto            = lto
+      hardening      = hardening
+      frame_pointers = frame_pointers
+      executable     = true
+    }
+  }
 
   for each s in sources {
     switch modules && (language == "c++" || language == "" && s.ext in [".cc", ".cpp", ".cxx", ".c++", ".cppm"]) {
@@ -256,6 +373,8 @@ rule cxx.executable {
           hardening      = hardening
           frame_pointers = frame_pointers
           executable     = true
+          pch            = language == "asm" || language == "" && (s.ext == ".S" || s.ext == ".s") ? none : language == "c" || language == "" && s.ext == ".c" ? c_pch : pch
+          pch_use        = defines == task_defines && incpaths == task_incpaths && flags == task_flags && cflags == task_cflags && cxxflags == task_cxxflags && language == task_language
         }
       }
     }
@@ -263,7 +382,7 @@ rule cxx.executable {
 
   job cxx.link {
     name           = name
-    objects        = [for o in outputs("") if o.ext == ".o" || o.ext == ".obj" || o.ext == ".ddi": o]
+    objects        = [for o in outputs("") if (o.ext == ".o" || o.ext == ".obj" || o.ext == ".ddi") && !(o in outputs(".pch.obj")): o] + outputs(".pch.obj")
     archives       = deps.archive.files
     shared_libs    = deps.shared.files
     runtime        = deps.shared.runtime
@@ -280,16 +399,16 @@ rule cxx.executable {
   # An msvc program's PDB next to it (CXX-001 rule 3), unless it is in the
   # debug artifact (CXX-015).
   export bin {
-    program                  = [for o in outputs("") if o.ext != ".o" && o.ext != ".obj" && o.ext != ".pdb" && o.ext != ".gcno" && (o.ext != ".debug" || !(o.stem in [for p in outputs(""): p.name])) && o.ext != ".dSYM" && o.name != ".build-id": o]
+    program                  = [for o in outputs("") if o.ext != ".o" && o.ext != ".obj" && o.ext != ".gch" && o.ext != ".pch" && o.ext != ".pdb" && o.ext != ".gcno" && (o.ext != ".debug" || !(o.stem in [for p in outputs(""): p.name])) && o.ext != ".dSYM" && o.name != ".build-id": o]
     files                    = unique(deps.shared.files + deps.shared.runtime) + (split_debug && debug_info ? [] : outputs(".pdb"))
-    coverage: list<path>     = coverage || deps.archive.coverage != [] || deps.shared.coverage != [] ? [for o in outputs("") if o.ext != ".o" && o.ext != ".obj" && o.ext != ".pdb" && o.ext != ".gcno" && (o.ext != ".debug" || !(o.stem in [for p in outputs(""): p.name])) && o.ext != ".dSYM" && o.name != ".build-id": o] : []
+    coverage: list<path>     = coverage || deps.archive.coverage != [] || deps.shared.coverage != [] ? [for o in outputs("") if o.ext != ".o" && o.ext != ".obj" && o.ext != ".gch" && o.ext != ".pch" && o.ext != ".pdb" && o.ext != ".gcno" && (o.ext != ".debug" || !(o.stem in [for p in outputs(""): p.name])) && o.ext != ".dSYM" && o.name != ".build-id": o] : []
     notes: list<path>        = unique(outputs(".gcno") + deps.archive.notes + deps.shared.notes + deps.archive.coverage + deps.shared.coverage)
     sources: list<path>      = unique((coverage ? sources + headers : []) + deps.archive.sources + deps.shared.sources)
     sanitizers: list<string> = sanitizers
   }
   # The program, for a later use line of the task (DSL-008), as
   # rule.go.executable and rule.rust.executable provide theirs.
-  provide program = [for o in outputs("") if o.ext != ".o" && o.ext != ".obj" && o.ext != ".ddi" && o.ext != ".pdb" && o.ext != ".gcno" && (o.ext != ".debug" || !(o.stem in [for p in outputs(""): p.name])) && o.ext != ".dSYM" && o.name != ".build-id": o][0]
+  provide program = [for o in outputs("") if o.ext != ".o" && o.ext != ".obj" && o.ext != ".gch" && o.ext != ".pch" && o.ext != ".ddi" && o.ext != ".pdb" && o.ext != ".gcno" && (o.ext != ".debug" || !(o.stem in [for p in outputs(""): p.name])) && o.ext != ".dSYM" && o.name != ".build-id": o][0]
   # Its split debug information, with that of the shared libraries beside
   # it in bin (CXX-015).
   export debug {
@@ -319,6 +438,8 @@ rule cxx.tidy {
   param c_std: string in ["c11", "c17", "c23"] = "c17"
   param std: string in ["c++17", "c++20", "c++23", "c++26"] = "c++20"
   param checks: list<string> = []
+  param pch: path? = none
+  param c_pch: path? = none
 
   for each s in sources {
     job cxx.tidy {
@@ -330,6 +451,7 @@ rule cxx.tidy {
       flags      = flags + (language == "c" || language == "" && s.ext == ".c" ? cflags : cxxflags)
       candidates = candidates
       checks     = checks
+      pch        = language == "c" || language == "" && s.ext == ".c" ? c_pch : pch
     }
   }
 

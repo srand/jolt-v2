@@ -532,6 +532,9 @@ public:
             auto& job = out_.jobs[k];
             std::vector<const ResourceFields*> order;
             if (auto it = taskResources_.find(job.kind); it != taskResources_.end()) order.push_back(&it->second);
+            // A cxx.pch job needs a compile's resources unless the task
+            // sets its own (CXX-016 rule 10).
+            else if (auto c = taskResources_.find("cxx.compile"); job.kind == "cxx.pch" && c != taskResources_.end()) order.push_back(&c->second);
             if (auto it = taskResources_.find(""); it != taskResources_.end()) order.push_back(&it->second);
             if (auto it = jobResources_.find(k); it != jobResources_.end()) order.push_back(&it->second);
             for (auto it = order.rbegin(); it != order.rend(); ++it) {
@@ -812,6 +815,14 @@ private:
     std::map<std::string, ResourceFields> taskResources_;
     std::set<std::string> partNames_;  // names its class gives its body (DSL-010)
     std::map<std::size_t, ResourceFields> jobResources_;
+    // The cxx.pch jobs the rule running now declared, by language, which
+    // become jobs of the task once a compile uses them (CXX-016 rule 4).
+    struct PendingPch {
+        DeclaredJob job;
+        std::optional<ResourceFields> resources;
+        std::string id;  // once declared
+    };
+    std::map<std::string, PendingPch> pendingPch_;
 
     [[noreturn]] void fail(const std::string& file, Pos pos, std::string msg) const { throw Fail{Error{file, pos, std::move(msg)}}; }
 
@@ -1566,6 +1577,30 @@ private:
     }
 
     static bool isBuiltin(const RuleDef& def, const std::string& name) { return def.name == name && def.file.starts_with("<builtin>/"); }
+
+    // A precompiled header in a task with C++20 modules is an error naming
+    // the task, where it sets the param and both params (CXX-016 rule 2).
+    void pchWithModules(const Use& u, const RuleDef& def, const Scope& scope) {
+        const Value* modules = scope.Find("modules");
+        if (!modules || modules->kind != Value::Kind::boolean || !modules->b) return;
+        for (const char* key : {"pch", "c_pch"}) {
+            const Value* v = scope.Find(key);
+            if (!v || v->kind != Value::Kind::path) continue;
+            std::string file = t_.file;
+            Pos pos = u.stmt->pos;
+            if (auto b = blockPos_.find(key); b != blockPos_.end()) {
+                file = b->second.first;
+                pos = b->second.second;
+            } else if (auto tv = values_.find(Address(def, key)); tv != values_.end() && !tv->second.first_file.empty()) {
+                file = tv->second.first_file;
+                pos = tv->second.first;
+            }
+            fail(file, pos,
+                 std::format("the task \"{}\" sets {} = \"{}\" with {} = true: a precompiled header and C++20 modules don't go together; "
+                             "set {} = none or {} = false",
+                             t_.name, Address(def, key), v->text, Address(def, "modules"), Address(def, key), Address(def, "modules")));
+        }
+    }
 
     // The builtin rules whose sources may hold header sources (CXX-012).
     static bool cxxSourcesRule(const RuleDef& def) {
@@ -2635,6 +2670,12 @@ private:
                     c.clear();
                 }
             } clearHeaders{headerSources_, headerCandidates_};
+            struct ClearPch {
+                std::map<std::string, PendingPch>& p;
+                ~ClearPch() { p.clear(); }
+            } clearPch{pendingPch_};
+            pendingPch_.clear();
+            if (cxxSourcesRule(*def) && !isBuiltin(*def, "cxx.tidy")) pchWithModules(u, *def, scope);  // CXX-016 rule 2
             if (cxxSourcesRule(*def)) {
                 headerSources_ = headerSourcesOf(scope, headerCandidates_);  // CXX-012
                 // Those of the rules that compile, for jolt compdb (rule 4).
@@ -3727,6 +3768,27 @@ private:
     }
 
     // A job block (DSL-008).
+    // The precompiled header of the rule's cxx.pch job of language, made a
+    // job of the task the first time a compile uses it, for a compile that
+    // force-includes header (CXX-016 rules 4 and 5); nothing if the rule
+    // declared none for it.
+    std::optional<Value> usePch(const std::string& language, const Value& header, RuleRun& run) {
+        auto it = pendingPch_.find(language);
+        if (it == pendingPch_.end()) return std::nullopt;
+        PendingPch& p = it->second;
+        if (auto src = p.job.fields.find("source"); src == p.job.fields.end() || !(src->second == header)) return std::nullopt;
+        if (p.id.empty()) {
+            DeclaredJob j = p.job;
+            j.id = std::format("{}{}#{}", prefix_, run.def.name, out_.jobs.size());
+            if (p.resources) jobResources_[out_.jobs.size()] = *p.resources;
+            run.jobs.push_back(out_.jobs.size());
+            intern(j);
+            p.id = j.id;
+            out_.jobs.push_back(std::move(j));
+        }
+        return Value::Generated(p.id, p.job.outputs.front());
+    }
+
     void job(const Stmt& s, const Scope& outer, RuleRun& run) {
         const std::string& file = run.def.file;
         // The block's lets, visible in it only (DSL-029).
@@ -3901,7 +3963,7 @@ private:
         // of the sources with a header's extension whose cxx.language is
         // set, is a candidate of the rule's other jobs, after their own
         // candidates (rule 2).
-        if ((kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.tidy") && cxxSourcesRule(run.def) && !headerCandidates_.empty()) {
+        if ((kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.tidy" || kind == "cxx.pch") && cxxSourcesRule(run.def) && !headerCandidates_.empty()) {
             const Value& src = fields.at("source");
             if (std::find(headerSources_.begin(), headerSources_.end(), src) != headerSources_.end()) {
                 std::string lang = fields.contains("language") ? fields.at("language").Plain() : std::string();
@@ -4404,12 +4466,32 @@ private:
             j.after_failure = afterFailure;
             checkAfterFailure(j, s, file);  // ENGINE-018 rule 7
             toolParamsUsed(j, run);
+            // A cxx.pch job waits for a compile that uses it (CXX-016 rule
+            // 4): one per language.
+            if (jobKind == "cxx.pch") {
+                std::string language = j.language;
+                pendingPch_.insert_or_assign(language, PendingPch{std::move(j), pendingResources_, {}});
+                pendingResources_.reset();
+                return std::string();
+            }
             if (pendingResources_) jobResources_[out_.jobs.size()] = *std::exchange(pendingResources_, std::nullopt);
             run.jobs.push_back(out_.jobs.size());
             intern(j);
             out_.jobs.push_back(std::move(j));
             return out_.jobs.back().id;
         };
+        // A compile whose per-file values are the task's uses the
+        // precompiled header of its language (CXX-016 rule 5).
+        if (kind == "cxx.compile") {
+            auto header = fields.find("pch");
+            auto use = fields.find("pch_use");
+            if (header != fields.end() && header->second.kind == Value::Kind::path && use != fields.end() && use->second.b) {
+                const Value& src = fields.at("source");
+                std::string lang = fields.contains("language") ? fields.at("language").Plain() : std::string();
+                if (lang.empty()) lang = cxx::LanguageOf(src.text).value_or("");
+                if (auto pre = usePch(lang, header->second, run)) fields[cxx::PrecompiledField] = *pre;
+            }
+        }
         if (buildPlans.empty()) {
             declare(std::move(fields), kind);
             return;

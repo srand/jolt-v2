@@ -669,3 +669,64 @@ TEST_F(MsvcTest, CXX015_S07_WithMsvcThePdbMovesIntoTheDebugArtifact) {
     EXPECT_NE(exe.find("app.pdb"), std::string::npos);
     EXPECT_EQ(exe.find("/app.pdb"), std::string::npos);
 }
+
+// CXX-016 S03, rule 8: clang-cl creates the precompiled header from a stub
+// with /Yc and /FI, the compiles use it with /Yu, /FI and /Fp, and the
+// archive holds the cxx.pch job's object after those of the sources.
+TEST_F(MsvcTest, CXX016_S03_MsvcCreatesThePrecompiledHeaderFromAStubAndArchivesItsObject) {
+    if (auto why = noToolchain()) GTEST_SKIP() << *why;
+    workspace(ws, true);
+    WriteFile(Join(ws, "core/jolt.build"),
+              "task core {\n  use rule.cxx.library\n  cxx.sources = [\"src/a.cpp\", \"src/b.cpp\"]\n  cxx.headers = [\"src/config.hpp\"]\n"
+              "  cxx.pch     = \"src/pch.hpp\"\n  cxx.flags   = [\"/MD\", \"/EHsc\"]\n}\n");
+    WriteFile(Join(ws, "core/src/pch.hpp"), "#pragma once\n#include <vector>\n#include \"config.hpp\"\n");
+    WriteFile(Join(ws, "core/src/config.hpp"), "#pragma once\nconstexpr int base = 40;\n");
+    WriteFile(Join(ws, "core/src/a.cpp"), "int a() { std::vector<int> v{base, 1}; return v[0] + v[1]; }\n");
+    WriteFile(Join(ws, "core/src/b.cpp"), "int b() { std::vector<int> v{base}; return v[0]; }\n");
+    auto r = run({"core"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    auto args = [](const jolt::dsl::DeclaredJob& j) {
+        std::string s;
+        for (const auto& a : j.run) {
+            s += " ";
+            for (const auto& seg : a.segments) {
+                if (seg.kind == jolt::dsl::Segment::Kind::text) s += seg.text;
+                if (seg.kind == jolt::dsl::Segment::Kind::placeholder) s += "${" + seg.text + "}";
+                if (seg.kind == jolt::dsl::Segment::Kind::path) s += "<" + (seg.producer.empty() ? "" : seg.producer + ":") + seg.text + ">";
+            }
+        }
+        return s + " ";
+    };
+    const auto* pch = job(r, "core", "cxx.pch");
+    ASSERT_NE(pch, nullptr);
+    EXPECT_NE(args(*pch).find(" /Yc<core/src/pch.hpp> /FI<core/src/pch.hpp> /Fp${out}/pch.hpp.cxx.pch ${toolchain.pch_no_timestamp} "), std::string::npos) << args(*pch);
+    EXPECT_NE(args(*pch).find(" ${tmp}/pch.cpp "), std::string::npos) << args(*pch);
+    std::size_t compiles = 0;
+    for (const auto& i : r.instances) {
+        for (const auto& j : i.jobs) {
+            if (i.task != "core" || j.kind != "cxx.compile") continue;
+            ++compiles;
+            EXPECT_NE(args(j).find(" /Yu<core/src/pch.hpp> /FI<core/src/pch.hpp> /Fp<" + pch->id + ":pch.hpp.cxx.pch> "), std::string::npos) << args(j);
+        }
+    }
+    EXPECT_EQ(compiles, 2u);
+    auto libs = filesEnding(Join(ws, ".jolt/out/windows-amd64-msvc/core"), "core.lib");
+    ASSERT_EQ(libs.size(), 1u);
+    const std::string lib = ReadFile(Join(ws, ".jolt/out/windows-amd64-msvc/core", libs[0]));
+    EXPECT_NE(lib.find("pch.hpp.cxx.pch.obj"), std::string::npos);
+    // The archive's members in the order of its command: the precompiled
+    // header's object after the sources' (an archive keeps long member
+    // names in a table ahead of the members, so the file's bytes don't
+    // show the order).
+    const auto* archive = job(r, "core", "cxx.archive");
+    ASSERT_NE(archive, nullptr);
+    const std::string members = args(*archive);
+    const auto a = members.find("a.cpp.obj"), b = members.find("b.cpp.obj"), p = members.find("pch.hpp.cxx.pch.obj");
+    ASSERT_NE(a, std::string::npos);
+    ASSERT_NE(b, std::string::npos);
+    ASSERT_NE(p, std::string::npos);
+    EXPECT_LT(a, p);
+    EXPECT_LT(b, p);
+    // The precompiled header is in no artifact (rule 13).
+    EXPECT_TRUE(filesEnding(Join(ws, ".jolt/out/windows-amd64-msvc/core"), ".pch").empty());
+}

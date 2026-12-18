@@ -135,6 +135,12 @@ CompdbEntry CompdbHeaderEntry(const CompdbEntry& compile, const std::string& lan
             continue;
         }
         if (a == "-MD" || a == "/showIncludes" || a.starts_with("/Fo") || a.starts_with("/clang:-object-file-name=")) continue;
+        // The header itself doesn't force-include itself (CXX-016 rule 15).
+        if (a == "-include" && k + 1 < in.size() && in[k + 1] == header) {
+            ++k;
+            continue;
+        }
+        if (a == "/FI" + header) continue;
         if (a == "-x" && k + 1 < in.size()) {
             e.arguments.push_back(a);
             e.arguments.push_back(kind);
