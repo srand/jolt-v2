@@ -105,7 +105,12 @@ std::vector<ConfiguredToolchain> DetectMsvcToolchains(const ident::MsvcMachine& 
 }
 
 std::variant<WorkerToolchain, std::string> IdentifyMsvcToolchain(const std::string& cl, const ident::MsvcMachine& m, const std::string& cache_dir) {
-    auto spec = ident::DiscoverMsvc(m, ident::MsvcRequest{"msvc", m.host_arch, {}, cl});
+    // Its target: the name of the bin/Host<host>/<target> directory that
+    // holds it, or else the machine's own architecture (CXX-009 rule 7).
+    std::string arch = ident::MsvcArchOf(filepath::Base(filepath::Dir(cl).str()).str());
+    if (arch.empty()) arch = m.host_arch;
+    // Kept in its cache directory between runs (CXX-009 rule 8, IDENT-003).
+    auto spec = ident::CachedDiscoverMsvc(m, ident::MsvcRequest{"msvc", arch, {}, cl}, cache_dir);
     if (auto* e = std::get_if<std::string>(&spec)) return std::format("{}: {}", cl, *e);
     WorkerToolchain w;
     w.kind = "msvc";

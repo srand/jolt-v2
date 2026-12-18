@@ -60,15 +60,19 @@ struct WorkerToolchain {
 // machine).
 std::vector<ConfiguredToolchain> DetectToolchains(const std::string& path_env);
 
-// The msvc installations that vswhere lists on machine m, of kind msvc,
-// each by the cl.exe for the machine's own architecture (DIST-002 rule 5,
-// CXX-009 rule 7).
+// The msvc installations that vswhere lists on machine m, of kind msvc:
+// one for each target architecture an installation has tools for on the
+// machine's (bin/Host<host>/<target> with cl.exe, link.exe and lib.exe),
+// each by that target's cl.exe (DIST-002 rule 5, CXX-009 rule 7,
+// ident::MsvcInstallationCls).
 std::vector<ConfiguredToolchain> DetectMsvcToolchains(const ident::MsvcMachine& m);
 
-// The installed msvc whose cl.exe is cl, on machine m, for the machine's own
-// architecture, with its version (cl.exe's) and identity, computed as the
-// local executor computes it and kept in cache_dir (CXX-009 rules 5 and 7,
-// IDENT-001).
+// The installed msvc whose cl.exe is cl, on machine m, for the target
+// architecture of cl's directory (x64, x86 or arm64; else the machine's
+// own), with its version (cl.exe's), its target (spec.target, the triple
+// the worker reports) and identity, computed as the local executor
+// computes it; its discovery and identity kept in cache_dir (CXX-009 rules
+// 5, 7 and 8, IDENT-001, IDENT-003).
 std::variant<WorkerToolchain, std::string> IdentifyMsvcToolchain(const std::string& cl, const ident::MsvcMachine& m, const std::string& cache_dir);
 
 // The cargo of a rust toolchain whose driver is rustc: the cargo beside
