@@ -42,7 +42,7 @@ Feature: Compile C# sources into an assembly with rule.dotnet.library and rule.d
   Scenario: A NuGet package that isn't in the lock is an evaluation error
     Given the task "text" sets dotnet.nuget = ["Serilog"], which the lock doesn't hold
     When the user runs "jolt build text"
-    Then the build fails with an evaluation error naming "text", "Serilog", "net8" and saying to add it to the toolchain's packages and run jolt nuget lock
+    Then the build fails with an evaluation error naming "text", "Serilog", "net8" and saying to add it to the toolchain's packages and run jolt generate nuget.lock
 
   @DOTNET-003-S07
   Scenario: The targeting pack's source generators run

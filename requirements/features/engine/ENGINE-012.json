@@ -36,7 +36,8 @@
   "verification": {
     "required": [
       "acceptance"
-    ]
+    ],
+    "notes": "Amended 2026-12-18 by CLI-002 (user-approved): the commands are jolt generate compdb, maven.lock, nuget.lock and helm.lock."
   },
   "open_questions": []
 }

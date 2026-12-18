@@ -16,7 +16,7 @@ it:
 - K8S-004 changes the value of image fields and must leave every other byte
   of a document as it was, comments and order included (K8S-004 rule 4).
 - K8S-005 reads Chart.yaml and a chart repository's index.yaml on the client
-  (jolt helm lock) and in helm.pull jobs.
+  (jolt generate helm.lock) and in helm.pull jobs.
 - K8S-006 reads manifests and CustomResourceDefinitions and validates them
   against OpenAPI schemas, naming each error by the field's path.
 
@@ -66,7 +66,7 @@ does not parse YAML itself.
   in the form K8S-004 needs (rapidyaml comes closest). It also wouldn't give
   Go's API, which every other encoding in go++ follows.
 - **Convert with a host program (yq) in jobs.** Doesn't serve the client
-  (jolt helm lock) and adds a host program to every manifests rule.
+  (jolt generate helm.lock) and adds a host program to every manifests rule.
 - **Do nothing: only host programs touch YAML.** kubeconform could validate
   and kustomize's images transformer could pin digests, but K8S-001's checks,
   K8S-005's lock and error messages that name Jolt's inputs would all be

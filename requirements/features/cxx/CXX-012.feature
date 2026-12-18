@@ -39,5 +39,5 @@ Feature: Accept C and C++ headers in cxx.sources without compiling them
 
   @CXX-012-S06
   Scenario: The compilation database indexes a header source
-    When the user runs "jolt compdb parser"
+    When the user runs "jolt generate compdb parser"
     Then compile_commands.json holds three entries, the third for "src/token.hpp" with parse.cpp's arguments, -x c++-header and no -o

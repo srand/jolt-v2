@@ -6,7 +6,7 @@ Feature: Name a dotnet toolchain in configurations, with NuGet packages pinned i
 
   Background:
     Given "rules/dotnet.rules" defines toolchain net8 : dotnet { version = "8"  target_framework = "net8.0"  packages = ["Serilog.Sinks.Console/6.0.0"]  lock = "nuget.lock" }
-    And "rules/nuget.lock" was written by jolt nuget lock for that definition, and pins Serilog.Sinks.Console 6.0.0 and its dependency Serilog 4.0.0 with their sha512 hashes
+    And "rules/nuget.lock" was written by jolt generate nuget.lock for that definition, and pins Serilog.Sinks.Console 6.0.0 and its dependency Serilog 4.0.0 with their sha512 hashes
     And the configuration "linux-amd64" names the toolchain net8
     And the dotnet on PATH runs the SDK 8.0.404, whose root holds the targeting pack and the shared runtime of net8.0
 
@@ -32,7 +32,7 @@ Feature: Name a dotnet toolchain in configurations, with NuGet packages pinned i
   Scenario: A stale lock is an error that says to lock again
     Given the definition's packages are changed to ["Serilog.Sinks.Console/6.1.0"] and "rules/nuget.lock" is not written again
     When the user runs "jolt build app"
-    Then the build fails before it starts with an evaluation error naming "net8", "rules/nuget.lock" and saying to run "jolt nuget lock net8"
+    Then the build fails before it starts with an evaluation error naming "net8", "rules/nuget.lock" and saying to run "jolt generate nuget.lock net8"
 
   @DOTNET-001-S05
   Scenario: client.conf replaces the definition's source without changing fingerprints

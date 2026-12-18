@@ -32,7 +32,7 @@ Feature: Complete build requests in the shell
 
   @CLI-001-S03
   Scenario: The commands that take requests complete them
-    When the user presses Tab after "jolt clean ap", "jolt compdb ap" and "jolt inspect ap", each in turn
+    When the user presses Tab after "jolt clean ap", "jolt generate compdb ap" and "jolt inspect ap", each in turn
     Then each completes the word to "app"
 
   @CLI-001-S04
@@ -103,7 +103,7 @@ Feature: Complete build requests in the shell
 
   @CLI-001-S16
   Scenario: Only jolt build completes jobs
-    When the user presses Tab after "jolt inspect lib@linux-amd64-gcc:src/", "jolt clean lib@linux-amd64-gcc:src/" and "jolt compdb lib@linux-amd64-gcc:src/", each in turn
+    When the user presses Tab after "jolt inspect lib@linux-amd64-gcc:src/", "jolt clean lib@linux-amd64-gcc:src/" and "jolt generate compdb lib@linux-amd64-gcc:src/", each in turn
     Then none of them has a candidate
 
   @CLI-001-S17

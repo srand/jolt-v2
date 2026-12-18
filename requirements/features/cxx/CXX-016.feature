@@ -74,7 +74,7 @@ Feature: Compile a task's C and C++ sources with a precompiled header named by c
 
   @CXX-016-S10
   Scenario: The compilation database force-includes the header instead of the precompiled header
-    When the user runs "jolt compdb core"
+    When the user runs "jolt generate compdb core"
     Then the entries of "src/a.cpp" and "src/b.cpp" hold -include with the real path of "src/pch.hpp" in the workspace and neither -Winvalid-pch nor a .gch path
     And the cxx.pch job doesn't run
 

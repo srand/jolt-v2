@@ -13,59 +13,59 @@ Feature: Keep the compilation database current from VS Code and let the C/C++ ex
   Scenario: Opening a folder without a database generates one
     Given there is no ".jolt/compdb/compile_commands.json" in the workspace folder, nor a ".jolt" directory
     When the user opens the folder
-    Then the extension creates ".jolt/compdb" and "jolt compdb -o .jolt/compdb/compile_commands.json" runs in the workspace folder
+    Then the extension creates ".jolt/compdb" and "jolt generate compdb -o .jolt/compdb/compile_commands.json" runs in the workspace folder
     And the database is written at ".jolt/compdb/compile_commands.json", and no file is written at the workspace root
 
   @IDE-004-S02
   Scenario: The database reflects the last built task
     Given the user built "app@linux-amd64-gcc" with the build task of IDE-003
     When the user runs the command Jolt: Generate Compilation Database
-    Then "jolt compdb app@linux-amd64-gcc" runs in the workspace folder
+    Then "jolt generate compdb app@linux-amd64-gcc" runs in the workspace folder
 
   @IDE-004-S10
   Scenario: Before any build, the database is the default task's
     Given no build task of IDE-003 has run in the workspace
     When the user runs the command Jolt: Generate Compilation Database
-    Then "jolt compdb" runs with no request in the workspace folder
+    Then "jolt generate compdb" runs with no request in the workspace folder
 
   @IDE-004-S03
   Scenario: Saving a recipe regenerates the database
     When the user saves "app/jolt.build" twice within 1 second
-    Then 2 seconds after the second save "jolt compdb" runs once
+    Then 2 seconds after the second save "jolt generate compdb" runs once
 
   @IDE-004-S04
   Scenario: Building another task regenerates the database after the build
     Given the database was last generated for "app"
     When the build task "default" of IDE-003 ends with exit code 1
-    Then "jolt compdb default" runs in the workspace folder
+    Then "jolt generate compdb default" runs in the workspace folder
     And it didn't run while the build ran
 
   @IDE-004-S11
   Scenario: Building the same task again doesn't regenerate
     Given the database was last generated for "app"
     When the build task "app" of IDE-003 ends
-    Then "jolt compdb" doesn't run
+    Then "jolt generate compdb" doesn't run
 
   @IDE-004-S05
   Scenario: Triggers during a generation start one more afterwards
-    Given "jolt compdb" is running
+    Given "jolt generate compdb" is running
     When the user saves "app/jolt.build" 3 times
-    Then the running "jolt compdb" is not stopped
-    And exactly one more "jolt compdb" runs after it ends
+    Then the running "jolt generate compdb" is not stopped
+    And exactly one more "jolt generate compdb" runs after it ends
 
   @IDE-004-S06
   Scenario: A failed generation is shown in the status bar only
     Given "app/main.cpp" includes a header that a failing job generates
-    When the generation runs and jolt compdb exits with code 1
+    When the generation runs and jolt generate compdb exits with code 1
     Then the status bar item says the compilation database failed and no other message is shown
-    And clicking it shows jolt compdb's output
+    And clicking it shows jolt generate compdb's output
     And the earlier ".jolt/compdb/compile_commands.json" is unchanged
 
   @IDE-004-S07
   Scenario: Automatic generation can be turned off
     Given jolt.compdb.auto is false
     When the user saves "app/jolt.build"
-    Then "jolt compdb" doesn't run
+    Then "jolt generate compdb" doesn't run
 
   @IDE-004-S08
   Scenario: C/C++ is offered the database once
@@ -86,31 +86,31 @@ Feature: Keep the compilation database current from VS Code and let the C/C++ ex
   @IDE-004-S12
   Scenario: A new, renamed or deleted file regenerates the database
     When the user creates "app/util.cpp", renames "app/old.cpp" to "app/new.cpp" and deletes "app/gone.cpp" within 1 second
-    Then 2 seconds after the last of them "jolt compdb" runs once
+    Then 2 seconds after the last of them "jolt generate compdb" runs once
 
   @IDE-004-S13
   Scenario: Files under .jolt and the database itself don't regenerate it
-    When a build writes files under ".jolt/out" and jolt compdb replaces ".jolt/compdb/compile_commands.json"
-    Then no further "jolt compdb" runs
+    When a build writes files under ".jolt/out" and jolt generate compdb replaces ".jolt/compdb/compile_commands.json"
+    Then no further "jolt generate compdb" runs
 
   @IDE-004-S14
   Scenario: The database can be kept at the workspace root
     Given jolt.compdb.path is "compile_commands.json" and the clangd extension is enabled
     When the user runs the command Jolt: Generate Compilation Database
-    Then "jolt compdb -o compile_commands.json" runs in the workspace folder
+    Then "jolt generate compdb -o compile_commands.json" runs in the workspace folder
     And no clangd setting is changed and no question is asked
 
   @IDE-004-S15
   Scenario: A path outside the workspace folder isn't used
     Given jolt.compdb.path is "../compile_commands.json"
     When the user runs the command Jolt: Generate Compilation Database
-    Then "jolt compdb" doesn't run
+    Then "jolt generate compdb" doesn't run
     And the status bar item says the compilation database failed, and its output names jolt.compdb.path and "../compile_commands.json"
 
   @IDE-004-S16
-  Scenario: jolt compdb keeps the database it writes in .jolt/compdb
+  Scenario: jolt generate compdb keeps the database it writes in .jolt/compdb
     Given ".jolt/compdb/compile_commands.json" and the files it names exist
-    When "jolt compdb -o .jolt/compdb/compile_commands.json" succeeds
+    When "jolt generate compdb -o .jolt/compdb/compile_commands.json" succeeds
     Then the files under ".jolt/compdb/<config>/<task>/" are replaced, and ".jolt/compdb/compile_commands.json" is replaced all at once and is never missing
 
   @IDE-004-S17
@@ -125,4 +125,4 @@ Feature: Keep the compilation database current from VS Code and let the C/C++ ex
   Scenario: After jolt clean, the database is generated again
     Given ".jolt/compdb/compile_commands.json" exists and the user runs "jolt clean"
     When the user saves "app/jolt.build"
-    Then 2 seconds later "jolt compdb -o .jolt/compdb/compile_commands.json" runs, after the extension creates ".jolt/compdb"
+    Then 2 seconds later "jolt generate compdb -o .jolt/compdb/compile_commands.json" runs, after the extension creates ".jolt/compdb"

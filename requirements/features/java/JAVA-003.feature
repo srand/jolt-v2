@@ -42,7 +42,7 @@ Feature: Compile Java sources into a jar with rule.java.library and rule.java.ex
   Scenario: A Maven artifact that isn't in the lock is an evaluation error
     Given the task "text" sets java.maven = ["org.slf4j:slf4j-api"], which the lock doesn't hold
     When the user runs "jolt build text"
-    Then the build fails with an evaluation error naming "text", "org.slf4j:slf4j-api", "jdk21" and saying to add it to the toolchain's artifacts and run jolt maven lock
+    Then the build fails with an evaluation error naming "text", "org.slf4j:slf4j-api", "jdk21" and saying to add it to the toolchain's artifacts and run jolt generate maven.lock
 
   @JAVA-003-S07
   Scenario: A main class that isn't in the jar fails the job

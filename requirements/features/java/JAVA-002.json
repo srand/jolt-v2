@@ -1,6 +1,6 @@
 {
   "id": "JAVA-002",
-  "title": "Resolve a java toolchain's Maven artifacts with jolt maven lock and write its lock file, the highest requested version of each artifact winning",
+  "title": "Resolve a java toolchain's Maven artifacts with jolt generate maven.lock and write its lock file, the highest requested version of each artifact winning",
   "type": "functional",
   "priority": "medium",
   "status": "approved",
@@ -9,7 +9,7 @@
     "The workspace's rules define a java toolchain that sets artifacts and lock (JAVA-001 rule 4)."
   ],
   "rules": [
-    "jolt maven lock [<toolchain>...] resolves the named java toolchains of the workspace root's rules (DSL-023) and writes the lock file of each. Without a name it resolves every java toolchain of the workspace root's rules that sets artifacts. A name that isn't a toolchain, or names one that isn't of kind java or sets no artifacts, is an error naming it, and nothing is written. Toolchains of included workspaces (DSL-022) are locked from within those workspaces.",
+    "jolt generate maven.lock [<toolchain>...] resolves the named java toolchains of the workspace root's rules (DSL-023) and writes the lock file of each. Without a name it resolves every java toolchain of the workspace root's rules that sets artifacts. A name that isn't a toolchain, or names one that isn't of kind java or sets no artifacts, is an error naming it, and nothing is written. Toolchains of included workspaces (DSL-022) are locked from within those workspaces.",
     "The command runs on the client, with network, and runs no command and no code of the artifacts. It fetches POM files and jars from the repository that JAVA-001 rule 8 names for the toolchain (client.conf's, or the definition's), with the credential of its host from client.conf (DOWNLOAD-003). It doesn't need a JDK, Maven or any other program.",
     "It starts from the definition's artifacts and reads each artifact's POM as Maven builds its model: the parent POMs, ${...} properties of the project, its parents and project.* fields, dependencyManagement, BOMs imported with scope import, and profiles that are activeByDefault; other profiles are not applied. It follows the dependencies of scope compile and runtime that are not optional, with the classifier they name, and not those of scope test, provided or system. An exclusion in a POM leaves the excluded artifact out below the dependency that declares it; the definition's exclusions (JAVA-001 rule 4) leave it out of the whole graph. A POM's relocation is followed to the artifact it names. A version range in a POM is resolved to the highest version the repository's maven-metadata.xml lists within it.",
     "Each artifact, by groupId, artifactId and classifier, gets one version in the lock: the version written in the definition's artifacts, if it lists the artifact; otherwise the version that one of the definition's boms manages, the first of boms in their order if several do; otherwise the highest of the versions requested for it anywhere in the graph, compared as Maven compares versions (1.10 after 1.9, 2.0-rc1 before 2.0). The dependencies of each artifact are those of its chosen version's POM, and an entry's deps name the chosen versions of its dependencies.",
@@ -38,7 +38,7 @@
       "unit",
       "security"
     ],
-    "notes": "Tests serve POMs, maven-metadata.xml and jars from a Maven repository implemented in the test program (HTTPS with a test CA). Resolution unit tests cover parents, properties, dependencyManagement, imported BOMs, exclusions, optional dependencies, ranges and version ordering. User's decision 2026-12-17: the highest requested version wins, as in Bazel's rules_jvm_external and Coursier. Approved 2026-12-17."
+    "notes": "Tests serve POMs, maven-metadata.xml and jars from a Maven repository implemented in the test program (HTTPS with a test CA). Resolution unit tests cover parents, properties, dependencyManagement, imported BOMs, exclusions, optional dependencies, ranges and version ordering. User's decision 2026-12-17: the highest requested version wins, as in Bazel's rules_jvm_external and Coursier. Approved 2026-12-17. Amended 2026-12-18 by CLI-002 (user-approved): the commands are jolt generate compdb, maven.lock, nuget.lock and helm.lock."
   },
   "open_questions": []
 }

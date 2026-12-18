@@ -3,7 +3,7 @@
   "title": "Generate files for other tools with jolt generate <generator>, which replaces jolt compdb, jolt maven lock, jolt nuget lock and jolt helm lock",
   "type": "functional",
   "priority": "medium",
-  "status": "draft",
+  "status": "approved",
   "intent": "Developers find every command that writes a file for another tool or for the workspace (a compilation database, a lock file, later IDE project files) in one place, jolt generate, with one way to list, name and complete them, so that new generators such as Visual Studio solutions are added without new top-level commands.",
   "preconditions": [],
   "rules": [

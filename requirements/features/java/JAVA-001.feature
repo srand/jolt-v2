@@ -6,7 +6,7 @@ Feature: Name a java toolchain in configurations, with Maven artifacts pinned in
 
   Background:
     Given "rules/java.rules" defines toolchain jdk21 : java { version = "21"  artifacts = ["com.google.guava:guava:33.3.1-jre"]  lock = "maven.lock" }
-    And "rules/maven.lock" was written by jolt maven lock for that definition, and pins guava 33.3.1-jre and its dependency failureaccess 1.0.2 with their sha256 hashes
+    And "rules/maven.lock" was written by jolt generate maven.lock for that definition, and pins guava 33.3.1-jre and its dependency failureaccess 1.0.2 with their sha256 hashes
     And the configuration "linux-amd64" names the toolchain jdk21
     And the javac on PATH reports "javac 21.0.5"
 
@@ -32,7 +32,7 @@ Feature: Name a java toolchain in configurations, with Maven artifacts pinned in
   Scenario: A stale lock is an error that says to lock again
     Given the definition's artifacts are changed to guava "33.4.0-jre" and "rules/maven.lock" is not written again
     When the user runs "jolt build app"
-    Then the build fails before it starts with an evaluation error naming "jdk21", "rules/maven.lock" and saying to run "jolt maven lock jdk21"
+    Then the build fails before it starts with an evaluation error naming "jdk21", "rules/maven.lock" and saying to run "jolt generate maven.lock jdk21"
 
   @JAVA-001-S05
   Scenario: client.conf replaces the definition's repository without changing fingerprints

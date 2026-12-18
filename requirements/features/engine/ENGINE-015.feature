@@ -104,7 +104,7 @@ Feature: Email a report of each build when jolt build ends, configured in client
 
   @ENGINE-015-S15
   Scenario: A command that isn't a build sends nothing
-    When the CI agent runs "jolt compdb app"
+    When the CI agent runs "jolt generate compdb app"
     Then no message is sent
 
   @ENGINE-015-S16

@@ -124,7 +124,7 @@ First release:
     shared cache on one Linux machine, and jolt cluster join adds a
     developer machine, CI runner or worker with a join string, which it
     trades for a token of its own (DIST-008).
-25. A compilation database for clangd and similar tools: jolt compdb
+25. A compilation database for clangd and similar tools: jolt generate compdb
     writes one compile_commands.json for the requested tasks and their
     dependencies, from rule.cxx, the native and opaque modes of the CMake
     and Meson rules, autotools and the C code of Go and Rust builds, with
@@ -170,7 +170,7 @@ First release:
 37. Kubernetes manifests built by Jolt: from YAML files, Helm charts and
     Kustomize overlays, rendered offline in sandboxed jobs; the images they
     name pinned to the digests of the images the build pulls or builds;
-    Helm chart dependencies pinned by hash with jolt helm lock and fetched
+    Helm chart dependencies pinned by hash with jolt generate helm.lock and fetched
     by Jolt; and manifests validated offline against the Kubernetes API
     schemas of a version and CRDs (K8S-001 to K8S-006). Applying manifests
     to a cluster stays a deploy task (later releases).
@@ -233,7 +233,7 @@ own requirements before it is built; do not build them on speculation.
 - **IDE integration beyond the language server and the compilation
   database.** For example a debugger configuration or a VS Code task
   provider. The language server and VS Code extension for recipes (IDE-001)
-  and jolt compdb (IDE-002) are in the first release.
+  and jolt generate compdb (IDE-002) are in the first release.
 - **Test-specific features.** For example JUnit-style result reports and
   retries of flaky tests.
 - **Deploy tasks.** Tasks with side effects outside the build beyond pushing

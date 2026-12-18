@@ -41,7 +41,7 @@ Feature: Run Java tests on the JUnit Platform with rule.java.test, in one job or
   Scenario: A lock without the console launcher is an evaluation error
     Given the lock of jdk21 has no entry for "org.junit.platform:junit-platform-console-standalone"
     When the user runs "jolt build text.test"
-    Then the build fails with an evaluation error naming "text.test", "jdk21" and saying to add junit-platform-console-standalone to the toolchain's artifacts and run jolt maven lock
+    Then the build fails with an evaluation error naming "text.test", "jdk21" and saying to add junit-platform-console-standalone to the toolchain's artifacts and run jolt generate maven.lock
 
   @JAVA-004-S07
   Scenario: A console launcher before 1.10 is an evaluation error
