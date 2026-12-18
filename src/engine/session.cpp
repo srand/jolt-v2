@@ -46,6 +46,7 @@
 #include "cmake/testrun.hpp"
 #include "docs/docs.hpp"
 #include "k8s/helm.hpp"
+#include "lint/lint.hpp"
 #include "rust/crates.hpp"
 #include "rust/primitives.hpp"
 #include "ident/hash.hpp"
@@ -204,7 +205,7 @@ const std::string builtinScope = "\x01builtin";
 bool isListedBuiltinFamily(const std::string& family) {
     static const std::set<std::string> families = {"cxx", "cmake", "meson", "http", "googletest", "oci", "patch", "git", "go", "protobuf",
                                                    "rust", "flatbuffers", "tree", "archive", "autotools", "zig", "pytest", "npm", "java", "ninja", "mkdocs", "doxygen",
-                                                   "dotnet"};
+                                                   "dotnet", "lint"};
     return families.contains(family);
 }
 
@@ -812,6 +813,7 @@ public:
                 if (!h) h = dsl::DefaultHost(n);
                 if (!h) h = autotools::FallbackHost(n);
                 if (!h) h = docs::FallbackHost(n);  // DOCS-002 rule 9
+                if (!h) h = lint::FallbackHost(n);  // LINT-001 rule 13
                 return h;
             },
             [this](const std::string& text) { emit(0, text); }, [this](const std::string& line) { emit(2, line + "\n"); });
@@ -6759,6 +6761,12 @@ private:
                 label = fileName(job.fields.at("archive").text);
                 d.req.name = std::format("{} oci.push {}", name, label);
             }
+            // A lint.run job by its first file, and the number of the files
+            // of its batch (LINT-001 rule 2).
+            if (job.kind == "lint.run") {
+                label = lint::Label(job);
+                d.req.name = std::format("{} lint.run {}", name, label);
+            }
             // An http.put job, which writes nothing, by the file it uploads
             // (PUBLISH-001 rule 4).
             if (job.kind == "http.put" && job.fields.contains("file")) {
@@ -9766,10 +9774,12 @@ private:
         auto eval = dsl::EvaluateTask(
             def, params, cfg, [this, &ws](const std::string& n) { return waitFor(rules_, ws, n); },
             [this, &ws](const std::string& n) {
-                // doxygen and dot, if the workspace doesn't define them
-                // (DOCS-002 rule 9).
+                // doxygen and dot, and the lint presets' programs, if the
+                // workspace doesn't define them (DOCS-002 rule 9, LINT-001
+                // rule 13).
                 auto h = waitFor(hosts_, ws, n);
-                return h ? h : docs::FallbackHost(n);
+                if (!h) h = docs::FallbackHost(n);
+                return h ? h : lint::FallbackHost(n);
             },
             ectx, toValue(depArtifacts), name + "/",
             [this, &ws](const std::string& n) { return waitFor(presets_, ws, n); }, inspect_,

@@ -173,6 +173,68 @@ preset npm.mocha {
   npm.test_env  = { "MOCHA_FILE" = "\${junit}" }
 }
 
+# rule.lint with clang-format, which formats C, C++ and the other languages
+# it knows, after the .clang-format or _clang-format files of the files'
+# directories (LINT-001).
+preset lint.clang_format {
+  lint.program      = host.clang-format
+  lint.mode         = "format"
+  lint.args         = []
+  lint.config_names = [".clang-format", "_clang-format"]
+  lint.batch        = 1
+}
+
+# rule.lint with ShellCheck, whose findings name each file and line as gcc
+# does (LINT-001).
+preset lint.shellcheck {
+  lint.program      = host.shellcheck
+  lint.mode         = "check"
+  lint.args         = ["--format=gcc"]
+  lint.config_names = [".shellcheckrc", "shellcheckrc"]
+  lint.batch        = 1
+}
+
+# rule.lint with Ruff's linter (LINT-001).
+preset lint.ruff_check {
+  lint.program      = host.ruff
+  lint.mode         = "check"
+  lint.args         = ["check", "--no-cache", "--output-format=concise"]
+  lint.config_names = ["pyproject.toml", "ruff.toml", ".ruff.toml"]
+  lint.batch        = 1
+}
+
+# rule.lint with Ruff's formatter, which reads each file from its standard
+# input (LINT-001).
+preset lint.ruff_format {
+  lint.program      = host.ruff
+  lint.mode         = "format"
+  lint.stdin        = true
+  lint.args         = ["format", "--no-cache", "--stdin-filename", "\${file}"]
+  lint.config_names = ["pyproject.toml", "ruff.toml", ".ruff.toml"]
+  lint.batch        = 1
+}
+
+# rule.lint with gofmt (LINT-001).
+preset lint.gofmt {
+  lint.program      = host.gofmt
+  lint.mode         = "format"
+  lint.args         = []
+  lint.config_names = []
+  lint.batch        = 1
+}
+
+# rule.lint with rustfmt, which reads each file from its standard input and
+# takes its configuration from the workspace's root, where the job runs
+# (LINT-001).
+preset lint.rustfmt {
+  lint.program      = host.rustfmt
+  lint.mode         = "format"
+  lint.stdin        = true
+  lint.args         = ["--emit", "stdout"]
+  lint.config_names = ["rustfmt.toml", ".rustfmt.toml"]
+  lint.batch        = 1
+}
+
 # Every language optimized, without debug information.
 preset release {
   use preset.cxx.release

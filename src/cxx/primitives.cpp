@@ -32,6 +32,7 @@
 #include "dotnet/primitives.hpp"
 #include "java/primitives.hpp"
 #include "node/primitives.hpp"
+#include "lint/lint.hpp"
 
 #include <algorithm>
 #include <format>
@@ -1136,12 +1137,12 @@ bool IsPrimitive(const std::string& kind) {
     return kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.tidy" || kind == "cxx.pch" || kind == "cxx.archive" || kind == "cxx.link" || kind == "cxx.embed" || kind == "cxx.embed_header" || kind == "cxx.resource" || kind == "cmake" || kind == "http" || kind == "patch" || kind == "git" || kind == "tree" || kind == "archive" || golang::IsPrimitive(kind) || rust::IsPrimitive(kind) || cmake::native::IsPrimitive(kind) ||
            meson::IsPrimitive(kind) || autotools::IsPrimitive(kind) || googletest::IsPrimitive(kind) || oci::IsPrimitive(kind) || protobuf::IsPrimitive(kind) ||
            flatbuffers::IsPrimitive(kind) || python::IsPytest(kind) || zig::IsPrimitive(kind) || dotnet::IsPrimitive(kind) || kind == "coverage.report" || ninja::IsPrimitive(kind) || publish::IsPrimitive(kind) ||
-           docs::IsPrimitive(kind) || java::IsPrimitive(kind) || sbom::IsPrimitive(kind) || k8s::IsPrimitive(kind) || cmake::testrun::IsPrimitive(kind) || node::IsPrimitive(kind);
+           docs::IsPrimitive(kind) || java::IsPrimitive(kind) || sbom::IsPrimitive(kind) || k8s::IsPrimitive(kind) || cmake::testrun::IsPrimitive(kind) || node::IsPrimitive(kind) || lint::IsPrimitive(kind);
 }
 
 bool RunsNoCommand(const std::string& kind) {
     return kind == "http" || kind == "patch" || kind == "git" || kind == "tree" || kind == "archive" || kind == "cxx.embed_header" || kind == "go.modules" || kind == "go.report" || kind == "rust.crates" || kind == "rust.report" || cmake::native::IsImport(kind) ||
-           kind == "googletest.report" || kind == "pytest.report" || kind == "perl.fetch" || kind == "java.artifacts" || kind == "java.report" || kind == "npm.packages" || kind == "npm.report" || oci::IsPrimitive(kind) || kind == "coverage.report" || publish::IsPrimitive(kind) || sbom::IsPrimitive(kind) || k8s::RunsNoCommand(kind) || cmake::testrun::IsReport(kind);
+           kind == "googletest.report" || kind == "pytest.report" || kind == "perl.fetch" || kind == "java.artifacts" || kind == "java.report" || kind == "npm.packages" || kind == "npm.report" || kind == "lint.report" || oci::IsPrimitive(kind) || kind == "coverage.report" || publish::IsPrimitive(kind) || sbom::IsPrimitive(kind) || k8s::RunsNoCommand(kind) || cmake::testrun::IsReport(kind);
 }
 
 bool CreatesJobs(const std::string& kind) {
@@ -1175,6 +1176,7 @@ const std::vector<FieldDecl>& Fields(const std::string& kind) {
     if (dotnet::IsPrimitive(kind)) return dotnet::Fields(kind);           // DOTNET-003
     if (java::IsPrimitive(kind)) return java::Fields(kind);               // JAVA-003, JAVA-004
     if (node::IsPrimitive(kind)) return node::Fields(kind);               // NODE-001 to NODE-003
+    if (lint::IsPrimitive(kind)) return lint::Fields(kind);               // LINT-001
     if (docs::IsPrimitive(kind)) return docs::Fields(kind);               // DOCS-001, DOCS-002
     if (kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.pch") return compileFields;  // CXX-006, CXX-016: the settings of its compile
     if (kind == "cxx.archive") return archiveFields;
@@ -1618,6 +1620,7 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
     if (dotnet::IsPrimitive(kind)) return dotnet::Translate(kind, fields, ctx);  // DOTNET-003
     if (java::IsPrimitive(kind)) return java::Translate(kind, fields, ctx);  // JAVA-003, JAVA-004
     if (node::IsPrimitive(kind)) return node::Translate(kind, fields, ctx);  // NODE-001 to NODE-003
+    if (lint::IsPrimitive(kind)) return lint::Translate(kind, fields, ctx);  // LINT-001
     if (kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.pch" || kind == "cxx.link") {
         if (auto e = CheckSanitizers(sanitizersOf(fields), ctx)) return *e;  // CXX-011
         // CXX-013 rule 6.

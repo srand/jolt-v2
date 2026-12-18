@@ -229,6 +229,11 @@ task jolt.verify {
     use host.dot
     use host.helm
     use host.kustomize
+    use host.clang-format
+    use host.shellcheck
+    use host.ruff
+    use host.gofmt
+    use host.rustfmt
     filter = filter
     brief  = true
   }

@@ -1,0 +1,74 @@
+# The builtin rule that runs a linter or formatter over a task's files,
+# rule.lint (LINT-001), over the primitives lint.run and lint.report. Its
+# params have short names in the family lint, so tasks set them as
+# lint.<name> (DSL-008). files are split into batches of batch files, each
+# checked by one lint.run job that runs program, a tool param (a host
+# program or a task's program), in the root of the task's workspace: in
+# mode "check" a run that exits with anything but 0 fails, in mode "format"
+# a file whose formatted content, the program's output, differs fails with
+# a unified diff. config and the files of config_names found in the
+# directories of the files and their parents are inputs of the jobs. The
+# lint.run jobs keep going past each other's failures, and lint.report
+# merges their JUnit reports after them whatever their end (ENGINE-018).
+# The builtin presets preset.lint.<tool> set the params for clang-format,
+# shellcheck, ruff, gofmt and rustfmt, the builtin host programs Jolt uses
+# when the workspace doesn't define them.
+#
+# lint_outputs("files") gives the outputs of the rule's lint.run jobs
+# other than their reports, lint_outputs("reports") their reports.
+
+rule lint {
+  param files: list<path>
+  param program: tool
+  param args: list<string> = []
+  param mode: string in ["check", "format"] = "check"
+  param stdin: bool = false
+  param config: list<path> = []
+  param config_names: list<string> = []
+  param batch: int = 1
+
+  # One job for each batch of batch files.
+  job lint.run {
+    keep_going   = true
+    files        = files
+    program      = "${program}"
+    args         = args
+    mode         = mode
+    stdin        = stdin
+    config       = config
+    config_names = config_names
+    batch        = batch
+  }
+  job lint.report {
+    after_failure = true
+    reports       = lint_outputs("reports")
+  }
+
+  # For each file, an empty <name>.lint in mode "check", or its formatted
+  # content at <name> in mode "format". Requesting the task runs its jobs
+  # (ENGINE-004).
+  export lint {
+    files: list<path> = lint_outputs("files")
+  }
+  export report {
+    files: list<path> = job_outputs("lint.report")
+  }
+  # The same report as the session artifact junit, which a failed run
+  # leaves in .jolt/out too (ENGINE-016), with the reports of the lint.run
+  # jobs, which the report job gets from there when one failed (ENGINE-018
+  # rule 5).
+  export junit session {
+    files: list<path> = job_outputs("lint.report") + lint_outputs("reports")
+  }
+  # The formatted files of the jobs that ran in this build, whether they
+  # succeeded or failed.
+  switch mode {
+    case "format" {
+      export formatted session {
+        files: list<path> = lint_outputs("files")
+      }
+    }
+  }
+  # The merged report, for a later use line of the task (DSL-008).
+  provide report = job_outputs("lint.report")[0]
+}

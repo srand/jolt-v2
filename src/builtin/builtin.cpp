@@ -100,6 +100,10 @@ constexpr char k8sRules[] = {
 #embed "k8s.rules"
     , '\0'};
 
+constexpr char lintRules[] = {
+#embed "lint.rules"
+    , '\0'};
+
 constexpr char presetsRules[] = {
 #embed "presets.rules"
     , '\0'};
@@ -132,6 +136,7 @@ const std::vector<std::pair<std::string, std::string>>& RuleFiles() {
         {"<builtin>/sbom.rules", std::string(sbomRules)},
         {"<builtin>/docs.rules", std::string(docsRules)},
         {"<builtin>/k8s.rules", std::string(k8sRules)},
+        {"<builtin>/lint.rules", std::string(lintRules)},
         {"<builtin>/presets.rules", std::string(presetsRules)},
     };
     return files;

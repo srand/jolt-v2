@@ -320,6 +320,19 @@ TEST_F(BuiltinPresetTest, DSL032_TheBuiltinPresetsValues) {
     // And CXX-015's; preset.release_debug_info doesn't use it (CXX-015 rule 15).
     EXPECT_EQ(values("cxx.split_debug"), "cxx.split_debug = true\n");
     EXPECT_EQ(values("go.race"), "go.race = true\n");
+    // And LINT-001's.
+    EXPECT_EQ(values("lint.clang_format"), "lint.program = host.clang-format\nlint.mode = \"format\"\nlint.args = []\n"
+                                           "lint.config_names = [\".clang-format\", \"_clang-format\"]\nlint.batch = 1\n");
+    EXPECT_EQ(values("lint.shellcheck"), "lint.program = host.shellcheck\nlint.mode = \"check\"\nlint.args = [\"--format=gcc\"]\n"
+                                         "lint.config_names = [\".shellcheckrc\", \"shellcheckrc\"]\nlint.batch = 1\n");
+    EXPECT_EQ(values("lint.ruff_check"), "lint.program = host.ruff\nlint.mode = \"check\"\nlint.args = [\"check\", \"--no-cache\", \"--output-format=concise\"]\n"
+                                         "lint.config_names = [\"pyproject.toml\", \"ruff.toml\", \".ruff.toml\"]\nlint.batch = 1\n");
+    EXPECT_EQ(values("lint.ruff_format"), "lint.program = host.ruff\nlint.mode = \"format\"\nlint.stdin = true\n"
+                                          "lint.args = [\"format\", \"--no-cache\", \"--stdin-filename\", \"\\${file}\"]\n"
+                                          "lint.config_names = [\"pyproject.toml\", \"ruff.toml\", \".ruff.toml\"]\nlint.batch = 1\n");
+    EXPECT_EQ(values("lint.gofmt"), "lint.program = host.gofmt\nlint.mode = \"format\"\nlint.args = []\nlint.config_names = []\nlint.batch = 1\n");
+    EXPECT_EQ(values("lint.rustfmt"), "lint.program = host.rustfmt\nlint.mode = \"format\"\nlint.stdin = true\nlint.args = [\"--emit\", \"stdout\"]\n"
+                                      "lint.config_names = [\"rustfmt.toml\", \".rustfmt.toml\"]\nlint.batch = 1\n");
     EXPECT_EQ(values("rust.release"), "rust.profile = \"release\"\n");
     EXPECT_EQ(values("rust.debug"), "rust.profile = \"dev\"\n");
     EXPECT_EQ(values("go.release"), "go.ldflags += [\"-s\", \"-w\"]\n");

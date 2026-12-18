@@ -165,6 +165,25 @@ host dot {
   dirs = ["/nix/store"]
 }
 
+# The programs of rule.lint's presets, which its tests run (LINT-001):
+# nix-shell provides them (shell.nix). Jolt defines them itself when a
+# workspace doesn't (LINT-001 rule 13); these definitions also serve a jolt
+# that predates rule.lint. clang-format loads LLVM's libraries, and rustfmt
+# rustc's, from other store paths than their own.
+host clang-format {
+  dirs = ["/nix/store"]
+}
+
+host shellcheck
+
+host ruff
+
+host gofmt
+
+host rustfmt {
+  dirs = ["/nix/store"]
+}
+
 # rustc and cargo, which the tests of rule.rust.executable and rule.rust.test
 # build with (RUST-001, RUST-002), and the glibc gcc that links their
 # programs for x86_64-unknown-linux-gnu (its g++ is beside the program it

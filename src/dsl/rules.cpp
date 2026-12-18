@@ -26,6 +26,7 @@
 #include "docs/docs.hpp"
 #include "k8s/helm.hpp"
 #include "k8s/k8s.hpp"
+#include "lint/lint.hpp"
 #include "dsl/format.hpp"
 #include "patch/patch.hpp"
 #include "files/files.hpp"
@@ -4835,6 +4836,31 @@ private:
             if (!staged.empty()) fields[k8s::StagedField] = Value::Map(std::move(staged));
             if (!stagedDirs.empty()) fields[k8s::StagedDirsField] = Value::Map(std::move(stagedDirs));
         }
+        // rule.lint's files in batches, one lint.run job each; a task's lint
+        // and report artifacts come from one use line (LINT-001 rules 2
+        // and 11).
+        if (kind == "lint.run") {
+            if (auto e = lint::Check(fields, t_.name, paramOf)) failAt(e->field, e->message);
+            if (use_) {
+                const std::pair<std::string, Pos> here{use_->file, use_->stmt->pos};
+                if (lintUse_ && (lintUse_->first != here.first || lintUse_->second.line != here.second.line || lintUse_->second.col != here.second.col)) {
+                    fail(here.first, here.second,
+                         std::format("the task \"{}\" uses rule.lint twice, at {} line {} and {} line {}: its lint and report artifacts come from "
+                                     "one use line; run another tool over the files in a task of its own",
+                                     t_.name, lintUse_->first, lintUse_->second.line, here.first, here.second.line));
+                }
+                lintUse_ = here;
+            }
+            const Value& files = fields.at("files");
+            const std::int64_t n = fields.contains("batch") && fields.at("batch").kind == Value::Kind::integer ? fields.at("batch").i : 1;
+            const std::vector<Value> all(files.items.begin(), files.items.end());
+            for (auto& batch : lint::Batches(all, static_cast<std::size_t>(n))) {
+                cxx::FieldValues f = fields;
+                f["files"] = Value::List(std::move(batch));
+                declare(std::move(f), kind);
+            }
+            return;
+        }
         if (buildPlans.empty()) {
             declare(std::move(fields), kind);
             return;
@@ -4903,6 +4929,9 @@ private:
     };
     std::vector<SecretUse> secretUses_;
     std::string dockerfile_;
+    // The use line of rule.lint that declared the task's lint.run jobs
+    // (LINT-001 rule 11).
+    std::optional<std::pair<std::string, Pos>> lintUse_;
     bool dockerfileText_ = false;
 
     // The context of expressions in a rule's body, with outputs(<ext>): the
@@ -4927,6 +4956,25 @@ private:
                 for (std::size_t k : run.jobs) {
                     if (out_.jobs[k].kind != args[0].Plain()) continue;
                     for (const auto& o : out_.jobs[k].outputs) out.push_back(Value::Generated(out_.jobs[k].id, o));
+                }
+                return Value::List(std::move(out));
+            }
+            // rule.lint's lint_outputs("files" or "reports"): the outputs of
+            // this rule's lint.run jobs other than their reports, which is
+            // each job's last output, or their reports (LINT-001 rules 7
+            // and 8).
+            if (fn == "lint_outputs" && run.def.file.starts_with("<builtin>/")) {
+                if (args.size() != 1 || !args[0].IsPlainString() || (args[0].Plain() != "files" && args[0].Plain() != "reports")) {
+                    throw EvalError{run.def.file, pos, "lint_outputs takes \"files\" or \"reports\""};
+                }
+                const bool reports = args[0].Plain() == "reports";
+                std::vector<Value> out;
+                for (std::size_t k : run.jobs) {
+                    const auto& j = out_.jobs[k];
+                    if (j.kind != "lint.run" || j.outputs.empty()) continue;
+                    for (std::size_t o = 0; o < j.outputs.size(); ++o) {
+                        if ((o + 1 == j.outputs.size()) == reports) out.push_back(Value::Generated(j.id, j.outputs[o]));
+                    }
                 }
                 return Value::List(std::move(out));
             }

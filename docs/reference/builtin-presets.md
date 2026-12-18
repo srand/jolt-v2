@@ -113,3 +113,33 @@ preset.npm.vitest }`).
 | `preset.npm.node_test` | `npm.test_args = ["--test-reporter=junit", "--test-reporter-destination=\${junit}"]` |
 | `preset.npm.jest` | `npm.test_args = ["--reporters=jest-junit"]`, `npm.test_env = { "JEST_JUNIT_OUTPUT_FILE" = "\${junit}" }`: the package needs jest-junit |
 | `preset.npm.mocha` | `npm.test_args = ["--reporter", "mocha-junit-reporter"]`, `npm.test_env = { "MOCHA_FILE" = "\${junit}" }`: the package needs mocha-junit-reporter |
+
+## Linters and formatters
+
+Each sets the params of [`rule.lint`](builtin-rules.md#rulelint) for one
+program, a builtin host program, with `lint.batch = 1`; apply it in the
+rule's use block (LINT-001):
+
+```jolt
+task lint.sh {
+  use rule.lint {
+    use preset.lint.shellcheck
+    files = glob("scripts/**/*.sh")
+  }
+}
+```
+
+| Preset | Values |
+| --- | --- |
+| `preset.lint.clang_format` | `lint.program = host.clang-format`, `lint.mode = "format"`, `lint.args = []`, `lint.config_names = [".clang-format", "_clang-format"]` |
+| `preset.lint.shellcheck` | `lint.program = host.shellcheck`, `lint.mode = "check"`, `lint.args = ["--format=gcc"]`, `lint.config_names = [".shellcheckrc", "shellcheckrc"]` |
+| `preset.lint.ruff_check` | `lint.program = host.ruff`, `lint.mode = "check"`, `lint.args = ["check", "--no-cache", "--output-format=concise"]`, `lint.config_names = ["pyproject.toml", "ruff.toml", ".ruff.toml"]` |
+| `preset.lint.ruff_format` | `lint.program = host.ruff`, `lint.mode = "format"`, `lint.stdin = true`, `lint.args = ["format", "--no-cache", "--stdin-filename", "${file}"]`, `lint.config_names = ["pyproject.toml", "ruff.toml", ".ruff.toml"]` |
+| `preset.lint.gofmt` | `lint.program = host.gofmt`, `lint.mode = "format"`, `lint.args = []`, `lint.config_names = []` |
+| `preset.lint.rustfmt` | `lint.program = host.rustfmt`, `lint.mode = "format"`, `lint.stdin = true`, `lint.args = ["--emit", "stdout"]`, `lint.config_names = ["rustfmt.toml", ".rustfmt.toml"]` |
+
+rustfmt reading its standard input takes its configuration from the job's
+working directory, the workspace's root: a task whose Rust sources have a
+configuration of their own below the root adds it with
+`lint.args += ["--config-path", "<path>"]` and `lint.config`. None of the
+presets across languages uses these.

@@ -142,7 +142,9 @@ and a fixed output hash, and trimmed to the headers and the import
 libraries of the DLL runtime (`JOLT_TEST_XWIN`): building the shell accepts
 Microsoft's license for them (development use only, not redistributed); for
 the tests of rule.cxx.tidy (CXX-010) the clang-tidy of that same LLVM, which
-they find on PATH as the gcc toolchain's; for the tests of rule.git over
+they find on PATH as the gcc toolchain's; for the tests of rule.lint
+(LINT-001) the clang-format of that same LLVM, ShellCheck, Ruff and
+rustfmt (gofmt is go's); for the tests of rule.git over
 ssh (DOWNLOAD-003) OpenSSH's ssh, sshd and ssh-keygen; the
 legacy build stays the reference for the gates. `jolt.workspace` names
 `shell.nix` (`nix { shell = "shell.nix" }`, DIST-005), so the new Jolt dumps
@@ -223,7 +225,9 @@ which the tests of the protobuf rules generate code with, and flatc, which
 the tests of the FlatBuffers rules generate code with, and clang-cl,
 lld-link, llvm-lib and llvm-rc, which the tests of an msvc toolchain from a task copy
 into its toolchain task's tree, and clang-tidy, which the tests of
-rule.cxx.tidy run (CXX-010), and doxygen and dot (defined in
+rule.cxx.tidy run (CXX-010), and clang-format, shellcheck, ruff, gofmt
+and rustfmt (defined in `rules/jolt.rules`, and builtin), which the tests
+of rule.lint run (LINT-001), and doxygen and dot (defined in
 `rules/jolt.rules`), which the tests of rule.doxygen run (DOCS-002),
 and ssh, sshd and ssh-keygen (defined in `rules/jolt.rules`), with which
 the tests of rule.git over ssh serve and fetch repositories (DOWNLOAD-003),

@@ -22,8 +22,9 @@
 # run (DOCS-002), helm and kustomize, which the tests of the Kubernetes
 # rules run (K8S-002, K8S-003), a JDK 21 with the JUnit Platform console launcher's
 # jar, for the tests of the java toolchain and the Java rules (JAVA-001 to
-# JAVA-004), and the .NET 8 SDK, which the tests of the .NET rules build
-# with (DOTNET-001 to DOTNET-003); building the shell accepts Microsoft's
+# JAVA-004), the .NET 8 SDK, which the tests of the .NET rules build
+# with (DOTNET-001 to DOTNET-003), and clang-format, ShellCheck, Ruff and
+# rustfmt, which the tests of rule.lint run (LINT-001); building the shell accepts Microsoft's
 # license for the msvc CRT and the Windows SDK.
 #
 #   nix-shell
@@ -461,6 +462,10 @@ let
     # Node.js 22's node and npm, which the tests of the node toolchain and
     # the npm rules find on PATH (NODE-001 to NODE-003).
     ln -s ${nodejs}/bin/node ${nodejs}/bin/npm $out/bin/
+    # The linters and formatters of rule.lint's presets, which its tests run
+    # (LINT-001): LLVM's clang-format, of the same clang as clang-tidy,
+    # ShellCheck, Ruff and rustfmt; gofmt is go's, above.
+    ln -s ${llvm.clang-unwrapped}/bin/clang-format ${pkgs.shellcheck}/bin/shellcheck ${pkgs.ruff}/bin/ruff ${pkgs.rustfmt}/bin/rustfmt $out/bin/
   '';
 in
 (musl.mkShell.override { stdenv = musl.gcc16Stdenv; }) {

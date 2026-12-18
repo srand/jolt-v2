@@ -2,6 +2,7 @@
 #include "cli/console.hpp"
 #include "cli/main.hpp"
 #include "coverage/helper.hpp"
+#include "lint/lint.hpp"
 #include "cxx/splitdebug.hpp"
 #include "golang/primitives.hpp"
 #include "rust/primitives.hpp"
@@ -82,6 +83,8 @@ int run(int argc, char** argv) {
     if (auto code = jolt::node::ProgramMain(argc, argv)) return *code;
     // Started as jolt-coverage, Jolt's coverage helper, in a test job's sandbox (COVERAGE-001).
     if (auto code = jolt::coverage::ProgramMain(argc, argv)) return *code;
+    // Started as jolt-lint, Jolt's lint helper, in a lint.run job's sandbox (LINT-001).
+    if (auto code = jolt::lint::ProgramMain(argc, argv)) return *code;
     // Started as jolt-split-debug, Jolt's helper that splits debug information, in a link job's sandbox (CXX-015).
     if (auto code = jolt::cxx::SplitDebugMain(argc, argv)) return *code;
     // The same executable is the sandbox's PID 1 (ADR-0008).

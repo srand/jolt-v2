@@ -61,6 +61,7 @@ nav:
       - Protocol buffers: guide/protobuf.md
       - FlatBuffers: guide/flatbuffers.md
       - Documentation: guide/documentation.md
+      - Linters and formatters: guide/lint.md
       - Common recipes: guide/recipes.md
   - Caching and fingerprints: caching.md
   - The shared cache: shared-cache.md

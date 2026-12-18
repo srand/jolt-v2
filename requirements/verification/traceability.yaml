@@ -6761,3 +6761,36 @@ requirements:
         ref: tests/acceptance/k8s_test.cpp#ValidateTest.K8S006
       - kind: unit
         ref: tests/k8s/manifests_test.cpp#K8S006
+  # LINT-001: rule.lint (src/builtin/lint.rules) over the primitives
+  # lint.run, one job per batch of files that Jolt's lint helper
+  # (src/lint/helper.cpp, the jolt executable as jolt-lint) runs in the
+  # job's sandbox in the root of the task's workspace, and lint.report, which
+  # the executor merges as googletest.report. The batches, rule 11's errors
+  # and the lint_outputs function are in src/dsl/rules.cpp; the job's label
+  # in src/engine/session.cpp; the presets in src/builtin/presets.rules; the
+  # builtin host programs clang-format, shellcheck, ruff, gofmt and rustfmt
+  # are lint::FallbackHost, used when the workspace defines none.
+  - id: LINT-001
+    implementation:
+      - src/builtin/lint.rules
+      - src/builtin/presets.rules
+      - src/builtin/builtin.cpp
+      - src/lint/lint.hpp
+      - src/lint/lint.cpp
+      - src/lint/helper.cpp
+      - src/dsl/rules.cpp
+      - src/cxx/primitives.cpp
+      - src/engine/execute.cpp
+      - src/engine/session.cpp
+      - cmd/jolt/main.cpp
+      - shell.nix
+      - rules/jolt.rules
+      - jolt.build
+      - docs/guide/lint.md
+      - docs/reference/builtin-rules.md
+      - docs/reference/builtin-presets.md
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/lint_test.cpp#LintTest.LINT001
+      - kind: unit
+        ref: tests/lint/lint_test.cpp#LINT001

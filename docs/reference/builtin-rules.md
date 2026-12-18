@@ -2,7 +2,7 @@
 
 A builtin rule declares its params by short names, such as `sources`. Its
 family is the first part of its name: `cxx`, `cmake`, `meson`, `autotools`, `http`,
-`patch`, `tree`, `archive`, `git`, `googletest`, `oci`, `go`, `rust`, `protobuf`, `flatbuffers`, `pytest`, `mkdocs`, `doxygen`, `k8s`, `helm` or `kustomize`. A task sets a param in task scope by its task-scope
+`patch`, `tree`, `archive`, `git`, `googletest`, `oci`, `go`, `rust`, `protobuf`, `flatbuffers`, `pytest`, `mkdocs`, `doxygen`, `lint`, `k8s`, `helm` or `kustomize`. A task sets a param in task scope by its task-scope
 address `<family>.<name>` (`cxx.sources`), which every rule of the family
 the task uses receives, and in a `use rule.<name> { ... }` block by its
 short name (`sources`), for that rule only. The tables list both. See
@@ -1630,6 +1630,85 @@ with `SOURCE_DATE_EPOCH=0`, with the timestamps off, and uses no C/C++
 toolchain. A use block that grants `dot` (`use host.dot`) gets `DOT_PATH`
 and the Doxyfile's `HAVE_DOT`; without it, `HAVE_DOT = NO`.
 
+## rule.lint
+
+Runs a linter or formatter over a task's files: one cached `lint.run` job
+per file, or per batch of files, and a `lint.report` job that merges their
+JUnit reports. Guide: [Linters and formatters](../guide/lint.md).
+Requirement: LINT-001.
+
+```jolt
+task lint.sh {
+  use rule.lint {
+    use preset.lint.shellcheck
+    files = glob("scripts/**/*.sh")
+  }
+}
+```
+
+| Param | Task-scope address | Type | Default | Meaning |
+| --- | --- | --- | --- | --- |
+| `files` | `lint.files` | `list<path>` | required | The files to check: workspace files, files of direct dependencies' artifacts, and files jobs of the same task produce. |
+| `program` | `lint.program` | `tool` | required | The linter or formatter: `host.<name>`, or `task <task>[@<config>]`, the program of a task's `bin` artifact. |
+| `args` | `lint.args` | `list<string>` | `[]` | Its arguments. An element that is exactly `${file}` is replaced by the files a run checks, and `${file}` inside a longer element by the one file it checks; with neither, and `stdin = false`, the files are appended. In a recipe, write it `\${file}`. |
+| `mode` | `lint.mode` | `string`: `"check"`, `"format"` | `"check"` | `"check"`: a run that exits with anything but 0 fails. `"format"`: the program's standard output is the file formatted, and a file whose output differs fails with a unified diff. |
+| `stdin` | `lint.stdin` | `bool` | `false` | The program reads the file from its standard input, one run per file. |
+| `config` | `lint.config` | `list<path>` | `[]` | Configuration files the program reads. |
+| `config_names` | `lint.config_names` | `list<string>` | `[]` | Names of configuration files the program searches for in parent directories: each file of that name in a file's directory or above it, up to its workspace's root, is an input. |
+| `batch` | `lint.batch` | `int` | `1` | Files per job. |
+
+| Artifact | Fields | Produced by |
+| --- | --- | --- |
+| `lint` | `files`: per file, an empty `<name>.lint` (mode `"check"`) or its formatted content at `<name>` (mode `"format"`) | `lint.run` |
+| `report` | `files`: `<task>.xml` | `lint.report` |
+| `junit` (session) | `files`: `<task>.xml` and each `lint.run` job's report | `lint.report`, `lint.run` |
+| `formatted` (session, mode `"format"`) | `files`: the formatted content of each file a job that ran in this build checked, at `<name>`, whether it passed or failed | `lint.run` |
+
+`<name>` is a file's path relative to the root of its workspace, or, for a
+file a job produced or a dependency's artifact holds, the producing task's
+name followed by its path in that output (`gen/include/version.h`). The
+rule also provides `report`, the path of `<task>.xml`.
+
+- **Jobs.** The files are split, in their order, into batches of `batch`
+  files; each batch is one `lint.run` job, named in the build's output by
+  its first file and, for more than one file, the number of its files
+  (`succeeded lint.sh lint.run scripts/a.sh +8`). A changed file runs only
+  its batch's job again. The job runs the program in its sandbox, without
+  network, in the root of the task's workspace, with each workspace file
+  named by its path relative to it (`scripts/a.sh`). It reads only its
+  files and their configuration files. In mode `"check"` without `stdin`
+  the program runs once for the batch, otherwise once per file.
+- **Failures.** The failed job's line is followed by the program's output
+  and, in mode `"format"`, a unified diff of each file that isn't
+  formatted (`--- a/<name>`, `+++ b/<name>`, three lines of context). With
+  a batch, the files a failed run's output names failed, or all of them
+  if it names none. The build's error names the task instance and each
+  failed file once. The `lint.run` jobs have `keep_going = true` and
+  `lint.report` has `after_failure = true`, so one build names every
+  failing file; the `lint` and `report` artifacts aren't published then.
+  Jolt never changes the workspace: after a failed format check
+  `.jolt/out/<config>/<task>/formatted/` holds the formatted files.
+- **Caching.** A job's fingerprint covers its files' names and contents,
+  the configuration files, the program's identity (a host program's hash,
+  or the fingerprints of the jobs that build a task's program), `args`,
+  `mode` and `stdin`. A clean job is cached, locally or on another
+  machine; a failed one runs again in every build.
+- **Reports.** Each job's JUnit report has one testsuite named after the
+  task with one testcase per file, of classname `lint.check` or
+  `lint.format`; a failed file has a failure whose message is
+  `exit status <n>` or `not formatted`, with the program's output or the
+  diff. The email report lists the failed files as failed tests.
+- **Errors.** Evaluation errors naming the task and the location: `files`
+  empty; `batch` less than 1; `${file}` inside a longer element of `args`
+  in mode `"check"` with `stdin = false` and `batch` greater than 1; two
+  files with the same `<name>`; a task that uses `rule.lint` twice (run
+  another tool in a task of its own).
+- **Presets.** `preset.lint.clang_format`, `preset.lint.shellcheck`,
+  `preset.lint.ruff_check`, `preset.lint.ruff_format`, `preset.lint.gofmt`
+  and `preset.lint.rustfmt` ([Builtin presets](builtin-presets.md#linters-and-formatters))
+  set the params for those programs, which are builtin host programs.
+  Change a job kind's resources with `resources lint.run { ... }`.
+
 ## rule.protobuf.cxx, rule.protobuf.go and rule.protobuf.rust
 
 Generate C++, Go or Rust from `.proto` files with one `protobuf.generate` job
@@ -1896,6 +1975,11 @@ is rendered from a copy in `${tmp}/chart`, with the charts of its
 | `dot` | `host dot { dirs = ["../lib"] }`, with its plugins, unless the workspace defines it, which it may |
 | `helm` | `host helm`, unless the workspace defines it, which it may |
 | `kustomize` | `host kustomize`, unless the workspace defines it, which it may |
+| `clang-format` | `host clang-format`, unless the workspace defines it, which it may |
+| `shellcheck` | `host shellcheck`, unless the workspace defines it, which it may |
+| `ruff` | `host ruff`, unless the workspace defines it, which it may |
+| `gofmt` | `host gofmt`, unless the workspace defines it, which it may |
+| `rustfmt` | `host rustfmt`, unless the workspace defines it, which it may |
 
 ## Artifacts any task can export
 

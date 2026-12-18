@@ -25,6 +25,7 @@
 #include "node/npm.hpp"
 #include "node/primitives.hpp"
 #include "flatbuffers/primitives.hpp"
+#include "lint/lint.hpp"
 #include "protobuf/primitives.hpp"
 #include "perl/modules.hpp"
 #include "python/packages.hpp"
@@ -2364,7 +2365,7 @@ std::string RustCoverageTools(const ident::RustToolchain& t, const oci::RootFs* 
 bool ExecutesCommands(const std::string& kind) {
     return !(kind == "http" || kind == "perl.fetch" || kind == "java.artifacts" || kind == "java.report" || kind == "patch" || kind == "tree" || kind == "archive" || kind == "git" || kind == "cxx.embed" || kind == "cxx.embed_header" ||
              kind == "go.modules" || kind == "rust.crates" || kind == "npm.packages" || kind == "npm.report" || cmake::native::IsImport(kind) || kind == "googletest.report" ||
-             kind == "go.report" || kind == "rust.report" || kind == "pytest.report" || kind == "oci.pull" || kind == "oci.push" ||
+             kind == "go.report" || kind == "rust.report" || kind == "pytest.report" || kind == "lint.report" || kind == "oci.pull" || kind == "oci.push" ||
              kind == "oci.build" || kind == "coverage.report" || publish::IsPrimitive(kind) || sbom::IsPrimitive(kind) || k8s::RunsNoCommand(kind) || cmake::testrun::IsReport(kind));
 }
 
@@ -3832,7 +3833,7 @@ RunResult Executor::runReport(const RunRequest& req) {
         reports = std::move(plain);
     }
     std::string merged;
-    if (auto e = cxx::googletest::MergeReports(reports, merged, testReport ? job.kind.substr(0, job.kind.find('.')) + ".test job" : job.kind == "go.report" ? "go.test job" : job.kind == "rust.report" ? "rust.test job" : job.kind == "pytest.report" ? "pytest.test job" : job.kind == "java.report" ? "java.test job" : "suite job")) return failed(*e);
+    if (auto e = cxx::googletest::MergeReports(reports, merged, testReport ? job.kind.substr(0, job.kind.find('.')) + ".test job" : job.kind == "go.report" ? "go.test job" : job.kind == "rust.report" ? "rust.test job" : job.kind == "pytest.report" ? "pytest.test job" : job.kind == "java.report" ? "java.test job" : job.kind == "lint.report" ? "lint.run job" : "suite job")) return failed(*e);
     writeText(slash(slash(stage, "out"), job.outputs.front()), merged);
     // After a failure, its report goes only into session artifacts
     // (ENGINE-018 rule 5, CACHE-INV-002).
@@ -6782,7 +6783,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (req.job && req.job->kind == "npm.packages") return runNpmPackages(req, root);  // NODE-001
     if (req.job && req.job->kind == "ninja.import") return runNinjaImport(req, root);  // NINJA-001
     if (req.job && cmake::native::IsImport(req.job->kind)) return runImport(req);
-    if (req.job && (req.job->kind == "googletest.report" || req.job->kind == "go.report" || req.job->kind == "rust.report" || req.job->kind == "pytest.report" || req.job->kind == "java.report" || req.job->kind == "npm.report" || cmake::testrun::IsReport(req.job->kind))) return runReport(req);  // CXX-008, GO-002, RUST-002, PYTHON-002, CMAKE-003, MESON-003, NODE-003
+    if (req.job && (req.job->kind == "googletest.report" || req.job->kind == "go.report" || req.job->kind == "rust.report" || req.job->kind == "pytest.report" || req.job->kind == "java.report" || req.job->kind == "npm.report" || req.job->kind == "lint.report" || cmake::testrun::IsReport(req.job->kind))) return runReport(req);  // CXX-008, GO-002, RUST-002, PYTHON-002, CMAKE-003, MESON-003, NODE-003, LINT-001
     if (req.job && req.job->kind == "coverage.report") return runCoverageReport(req, root);  // COVERAGE-001
     if (req.job && req.job->kind == "oci.pull") return runOciPull(req);  // DOCKER-002
     if (req.job && req.job->kind == "oci.push") return runOciPush(req);  // DOCKER-003
@@ -7819,6 +7820,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // and 15). A toolchain without them fails the job.
     const bool covField = job.fields.contains("coverage") && job.fields.at("coverage").b;
     const bool covJob = (job.kind == "googletest.run" || job.kind == "googletest.suite") && covField;
+    const bool lintJob = job.kind == "lint.run";  // LINT-001
     CoverageTools covTools;
     if (covJob) {
         if (image) {
@@ -9692,6 +9694,16 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         fixed.push_back(sandbox::Mount{self.str(), false, cxx::SplitHelperPath});
         exes.push_back(self.str());
     }
+    // A lint.run job: Jolt's lint helper runs its program (LINT-001).
+    if (lintJob) {
+        auto [self, serr] = os::Readlink("/proc/self/exe");
+        if (serr) {
+            res.error = std::format("{}: can't find the jolt executable, which runs the linter in the job: {}", req.name, errText(serr));
+            return res;
+        }
+        fixed.push_back(sandbox::Mount{self.str(), false, lint::HelperPath});
+        exes.push_back(self.str());
+    }
     // A test job of a coverage configuration: Jolt's coverage helper runs
     // its program, and the toolchain's coverage tools convert its data
     // (COVERAGE-001 rule 4).
@@ -10108,6 +10120,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                     arg += javaHome;
                 } else if (s.text == java::RepositoryPlaceholder && !javaJars.empty()) {
                     arg += javaJars;
+                } else if (s.text == lint::HelperPlaceholder && lintJob) {
+                    arg += lint::HelperPath;  // LINT-001
                 } else if (s.text == coverage::HelperPlaceholder && covJob) {
                     arg += coverage::HelperPath;  // COVERAGE-001
                 } else if (s.text == "coverage.mode" && covJob) {
@@ -10483,6 +10497,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // The directory of the recipe that defines its task (CXX-001); the build
     // directory for the jobs of rule.cmake's native mode (CMAKE-002).
     spec.cwd = ninjaJob && !ninjaBuild.empty() ? ninjaBuild : native ? std::string(cmake::native::BuildDir) : normal(slash(root, req.task_dir));
+    // A lint.run job runs in the root of the task's workspace, where its
+    // files are named relative to it (LINT-001 rule 3).
+    if (lintJob) spec.cwd = normal(root);
     // doxygen runs in its Doxyfile's directory (DOCS-002 rule 3).
     if (doxygenJob && job.fields.contains("doxyfile")) {
         const dsl::Value& field = job.fields.at("doxyfile");
@@ -11172,6 +11189,18 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             if (covJob) {
                 if (auto e = readWhole(slash(slash(stage, "out"), cxx::googletest::CoverageErrorFile(job)))) res.error = std::format("{}: {}", who, *e);
             }
+        }
+        // The files that failed, from its report, named once with the task
+        // instance (LINT-001 rule 5); the report, for the email report
+        // (ENGINE-015 rule 9).
+        if (lintJob) {
+            std::optional<std::string> written;
+            if (!job.outputs.empty() && isRegular(slash(slash(stage, "out"), job.outputs.back()))) written = readWhole(slash(slash(stage, "out"), job.outputs.back()));
+            const std::string marker = " lint.run ";
+            const std::size_t at = req.name.find(marker);
+            const std::string instance = at == std::string::npos ? req.name : req.name.substr(0, at);
+            res.error = lint::Failure(instance, job, r.exit_code, written, r.output);
+            if (failed_report_ && written) failed_report_(req.name, *written);
         }
         // The JUnit report a failed test job wrote, for the email report
         // (ENGINE-015 rule 9).
