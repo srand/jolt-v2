@@ -3,7 +3,7 @@
   "title": "Keep only the debug information a traceback needs, with cxx.debug_level = \"lines\" and the presets preset.cxx.release_traceback, preset.cxx.min_size_traceback and preset.cxx.traceback",
   "type": "functional",
   "priority": "medium",
-  "status": "draft",
+  "status": "approved",
   "intent": "A C/C++ developer ships optimized programs whose tracebacks, such as the one a go++ program prints on SIGQUIT or a std::stacktrace, name functions, source files and lines, without the size of full debug information, by applying one builtin preset.",
   "preconditions": [],
   "rules": [
