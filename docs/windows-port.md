@@ -233,7 +233,16 @@ modes, and `<gopp/sys/windows/svc.hpp>` (services), with
   version, and the newest Windows SDK under the registry's `KitsRoot10`
   (`msvc_windows.cpp`, 64-bit view, then 32-bit); the executor gives the
   compiles and links the directories as `/I` and `/LIBPATH:`
-  (`${toolchain.msvc_includes}`, `${toolchain.msvc_libpaths}`). Tested
+  (`${toolchain.msvc_includes}`, `${toolchain.msvc_libpaths}`). A
+  definition's `cl` brings the MSVC version whose `bin` directory holds
+  it (rule 5); a worker reports one msvc per target architecture it has
+  tools for, with the target as its triple (rule 7); the discovery is kept
+  in `toolchain-specs/` under rule 8's key and stamps
+  (`CachedDiscoverMsvc`: vswhere.exe's and the tools' file IDs through
+  `files::Fstat`, `%ProgramData%`'s `_Instances`, the default version
+  files, `KitsRoot10` and the Kits' `Include` and `Lib` directories), and
+  `ProgramStamp` reads the running jolt with `os::Executable` on Windows,
+  so that kept discoveries work there at all (IDENT-003). Tested
   on Linux against fake trees whose vswhere.exe and cl.exe are the test
   program (`tests/ident/msvc_fake.hpp`), including builds whose jobs run
   the fake cl.exe and lib.exe; under wine, the registry and

@@ -36,6 +36,10 @@ struct MsvcMachine {
     std::optional<std::string> kits_root;
     // The machine's architecture, as DSL-013 names it: amd64, 386 or arm64.
     std::string host_arch;
+    // %ProgramData%, whose Microsoft/VisualStudio/Packages/_Instances the
+    // Visual Studio Installer rewrites when it installs, updates or removes
+    // an installation (rule 8); empty if unset.
+    std::string program_data;
     // When done, the programs the search runs are killed.
     gopp::ptr<gopp::context::Context> ctx = nullptr;
 };
@@ -62,6 +66,14 @@ const std::vector<std::string>& VswhereArgs();
 // The MSVC tools' name of a DSL-013 architecture: x64 for amd64, x86 for
 // 386, arm64 for arm64; empty for another.
 std::string MsvcArchName(std::string_view arch);
+// The DSL-013 architecture of an MSVC tools' name (x64, x86 or arm64, in
+// any case): amd64, 386 or arm64; empty for another.
+std::string MsvcArchOf(std::string_view msvc_name);
+// The target triple of the msvc tools for a DSL-013 architecture, as
+// OfferedToolchain.triple reports a worker's (DIST-002 rule 7, rule 7):
+// x86_64-pc-windows-msvc, i686-pc-windows-msvc or aarch64-pc-windows-msvc;
+// empty for another.
+std::string MsvcTargetTriple(std::string_view arch);
 
 // The installationPath of each installation vswhere's JSON (-format json)
 // lists, in its order, /-separated; an error if it isn't such JSON.
@@ -106,9 +118,13 @@ struct MsvcRequest {
 };
 
 // The msvc toolchain of the request (rules 2 to 6): the newest
-// installation that matches its version, or the one whose cl.exe its cl
-// names; its tools for the request's architecture and the newest Windows
-// SDK. The spec's cc and cxx are cl.exe, ar lib.exe and link link.exe;
+// installation that matches its version, with the tools of its default
+// MSVC version; or, if its cl names a cl.exe, the installation that holds
+// it, with the tools of the MSVC version whose bin directory holds that
+// cl.exe (VC/Tools/MSVC/<version>/bin/...), its version the version that
+// version's cl.exe reports; its tools for the request's architecture and
+// the newest Windows SDK. The spec's target is MsvcTargetTriple of the
+// request's architecture. The spec's cc and cxx are cl.exe, ar lib.exe and link link.exe;
 // programs those and the DLLs beside them (and, when the target isn't the
 // machine's architecture, those of the machine's own tools, which a cross
 // cl.exe loads); include_dirs the MSVC tools' include directory and the
@@ -116,9 +132,32 @@ struct MsvcRequest {
 // error names the toolchain and what is missing, and says what provides it.
 std::variant<ToolchainSpec, std::string> DiscoverMsvc(const MsvcMachine& m, const MsvcRequest& r);
 
-// The cl.exe of each installation for the machine's own architecture, as a
-// worker detects them (DIST-002 rule 5): an installation's cl for
-// DiscoverMsvc with the machine's architecture. Nothing if there are none.
+// DiscoverMsvc, kept in dir (the local cache directory, or a worker's
+// cache directory) and reused as IDENT-003 says, under the key of rule 8:
+// this program (ProgramStamp), the request's architecture, version and cl,
+// the machine's architecture, %ProgramFiles(x86)%, %ProgramData% and
+// KitsRoot10 as the registry gives it, and the environment's variables
+// (DiscoveryEnvironmentKey); and checked before it is used against the
+// path, file ID, size and modification time of vswhere.exe, the
+// modification time of %ProgramData%/Microsoft/VisualStudio/Packages/
+// _Instances and of each of its entries, for each installation vswhere.exe
+// listed the content of its Microsoft.VCToolsVersion.default.txt and the
+// path, file ID, size and modification time of the cl.exe, link.exe and
+// lib.exe it used, and the modification time of the Windows Kits Include
+// and Lib directories. Discovered every time if dir is empty or this
+// program's file isn't known; with probe, discovered again and kept
+// (jolt build --probe-toolchains, IDENT-003 rule 6). discovered, if given,
+// is set to true when vswhere.exe and cl.exe ran rather than a kept
+// discovery being used. An error isn't kept.
+std::variant<ToolchainSpec, std::string> CachedDiscoverMsvc(const MsvcMachine& m, const MsvcRequest& r, const std::string& dir, bool probe = false,
+                                                            bool* discovered = nullptr);
+
+// The cl.exe of each target architecture each installation has tools for,
+// as a worker detects them (DIST-002 rule 5, rule 7): for each installation,
+// in vswhere's order, the cl.exe of its default MSVC version's
+// bin/Host<host>/<target> that has cl.exe, link.exe and lib.exe, for the
+// machine's own architecture first, then x64, x86 and arm64. The target of
+// each is its directory's name (MsvcArchOf). Nothing if there are none.
 std::vector<std::string> MsvcInstallationCls(const MsvcMachine& m);
 
 }  // namespace jolt::ident

@@ -29,12 +29,14 @@ protected:
 }  // namespace
 
 TEST_F(MsvcWorkerTest, CXX009_S05_AWorkerReportsItsMsvcInstallations) {
+    // The machine of S01, whose Visual Studio 2022 Build Tools also have the
+    // x64-hosted arm64 tools.
     fake->InstallVswhere();
-    const std::string vs2022 = fake->Install("Microsoft Visual Studio/2022/BuildTools", "14.42.34433", "19.42.34436");
+    const std::string vs2022 = fake->Install("Microsoft Visual Studio/2022/BuildTools", "14.42.34433", "19.42.34436", {"x64", "arm64"});
     const std::string vs2019 = fake->Install("Microsoft Visual Studio/2019/Community", "14.29.30133", "19.29.30154");
     fake->Sdk("10.0.22621.0");
     auto detected = DetectMsvcToolchains(fake->Machine());
-    ASSERT_EQ(detected.size(), 2u);
+    ASSERT_EQ(detected.size(), 3u);
     std::vector<WorkerToolchain> reported;
     for (const auto& t : detected) {
         EXPECT_EQ(t.kind, "msvc");
@@ -42,23 +44,46 @@ TEST_F(MsvcWorkerTest, CXX009_S05_AWorkerReportsItsMsvcInstallations) {
         ASSERT_TRUE(std::holds_alternative<WorkerToolchain>(id)) << std::get<std::string>(id);
         reported.push_back(std::get<WorkerToolchain>(id));
     }
-    EXPECT_EQ(reported[0].kind, "msvc");
-    EXPECT_EQ(reported[0].version, "19.42.34436");
-    EXPECT_EQ(reported[0].path, Join(vs2022, "VC/Tools/MSVC/14.42.34433/bin/Hostx64/x64/cl.exe"));
-    EXPECT_EQ(reported[1].kind, "msvc");
-    EXPECT_EQ(reported[1].version, "19.29.30154");
-    EXPECT_EQ(reported[1].path, Join(vs2019, "VC/Tools/MSVC/14.29.30133/bin/Hostx64/x64/cl.exe"));
+    // 19.42.34436 for x64, 19.42.34436 for arm64 and 19.29.30154 for x64,
+    // each with its cl.exe and target (OfferedToolchain.triple).
+    struct Want {
+        std::string version, path, arch, triple;
+    };
+    const std::vector<Want> want{
+        {"19.42.34436", Join(vs2022, "VC/Tools/MSVC/14.42.34433/bin/Hostx64/x64/cl.exe"), "amd64", "x86_64-pc-windows-msvc"},
+        {"19.42.34436", Join(vs2022, "VC/Tools/MSVC/14.42.34433/bin/Hostx64/arm64/cl.exe"), "arm64", "aarch64-pc-windows-msvc"},
+        {"19.29.30154", Join(vs2019, "VC/Tools/MSVC/14.29.30133/bin/Hostx64/x64/cl.exe"), "amd64", "x86_64-pc-windows-msvc"},
+    };
+    for (std::size_t k = 0; k < want.size(); ++k) {
+        EXPECT_EQ(reported[k].kind, "msvc");
+        EXPECT_EQ(reported[k].version, want[k].version);
+        EXPECT_EQ(reported[k].path, want[k].path);
+        EXPECT_EQ(reported[k].spec.target, want[k].triple);
+        EXPECT_EQ(reported[k].spec.cc, want[k].path);
+    }
+    // An identity of its own each.
     EXPECT_NE(reported[0].identity, reported[1].identity);
+    EXPECT_NE(reported[0].identity, reported[2].identity);
+    EXPECT_NE(reported[1].identity, reported[2].identity);
     // Each identity is the one a client computes for the same installation
-    // and the machine's architecture (IDENT-001, ADR-0006).
-    for (const auto& w : reported) {
-        auto spec = jolt::ident::DiscoverMsvc(fake->Machine(), jolt::ident::MsvcRequest{"msvc", "amd64", w.version, ""});
+    // and the configuration's architecture (IDENT-001, ADR-0006): a job of
+    // lib@windows-arm64-msvc names the arm64 one, which this worker reports.
+    for (std::size_t k = 0; k < want.size(); ++k) {
+        auto spec = jolt::ident::DiscoverMsvc(fake->Machine(), jolt::ident::MsvcRequest{"msvc", want[k].arch, reported[k].version, ""});
         ASSERT_TRUE(std::holds_alternative<jolt::ident::ToolchainSpec>(spec)) << std::get<std::string>(spec);
         auto id = jolt::ident::ToolchainIdentity(std::get<jolt::ident::ToolchainSpec>(spec));
         ASSERT_TRUE(std::holds_alternative<jolt::ident::Digest>(id));
-        EXPECT_EQ(w.identity, std::get<jolt::ident::Digest>(id)) << w.path;
-        EXPECT_EQ(w.spec.link, std::get<jolt::ident::ToolchainSpec>(spec).link);
+        EXPECT_EQ(reported[k].identity, std::get<jolt::ident::Digest>(id)) << reported[k].path;
+        EXPECT_EQ(reported[k].spec.link, std::get<jolt::ident::ToolchainSpec>(spec).link);
     }
+    // Identified again, as before each job (DIST-002 rule 9), from the kept
+    // discovery: neither vswhere.exe nor cl.exe runs (CXX-009 rule 8).
+    fake->ForgetRuns();
+    auto kept = IdentifyMsvcToolchain(reported[1].path, fake->Machine(), Join(base, "cache"));
+    ASSERT_TRUE(std::holds_alternative<WorkerToolchain>(kept)) << std::get<std::string>(kept);
+    EXPECT_EQ(std::get<WorkerToolchain>(kept).identity, reported[1].identity);
+    EXPECT_FALSE(fake->VswhereRan());
+    EXPECT_EQ(fake->ClRuns(), 0u);
 }
 
 TEST_F(MsvcWorkerTest, CXX009_AWorkerWithoutVswhereReportsNoMsvc) {

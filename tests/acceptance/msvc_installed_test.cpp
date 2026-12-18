@@ -11,6 +11,7 @@
 #include "sandbox/sandbox.hpp"
 
 #include <gopp/os.hpp>
+#include <gopp/time.hpp>
 
 #include <gtest/gtest.h>
 
@@ -55,6 +56,16 @@ config windows-amd64-msvc2019 {
     arch = "amd64"
   }
 }
+
+config windows-amd64-msvc1438 {
+  os        = "windows"
+  arch      = "amd64"
+  toolchain = "msvc1438"
+  exec {
+    os   = "linux"
+    arch = "amd64"
+  }
+}
 )";
 
 std::string shown(const jolt::dsl::Value& v) {
@@ -82,7 +93,10 @@ protected:
         cache = Join(base, "cache");
         fake.emplace(Join(base, "machine"));
         WriteFile(Join(ws, "jolt.workspace"), workspaceText);
-        WriteFile(Join(ws, "rules/toolchains.rules"), "toolchain msvc2019 : msvc { version = \"19.29\" }\n");
+        // S06: the cl of the 14.38.33130 tools of the 2022 Build Tools.
+        const std::string cl1438 = Join(base, "machine", "Microsoft Visual Studio/2022/BuildTools/VC/Tools/MSVC/14.38.33130/bin/Hostx64/x64/cl.exe");
+        WriteFile(Join(ws, "rules/toolchains.rules"),
+                  "toolchain msvc2019 : msvc { version = \"19.29\" }\n\ntoolchain msvc1438 : msvc { cl = \"" + cl1438 + "\" }\n");
         WriteFile(Join(ws, "lib/jolt.build"), "task lib {\n  use rule.cxx.library\n  cxx.sources = [\"lib.c\"]\n}\n");
         WriteFile(Join(ws, "lib/lib.c"), "int lib_answer(void) { return 42; }\n");
     }
@@ -115,6 +129,11 @@ protected:
         std::string s;
         for (const auto& e : r.errors) s += e + "\n";
         return s;
+    }
+    static std::vector<std::string> fingerprints(const SessionResult& r) {
+        std::vector<std::string> out;
+        for (const auto& i : r.instances) out.insert(out.end(), i.fingerprints.begin(), i.fingerprints.end());
+        return out;
     }
     static bool compiled(const SessionResult& r) {
         return std::any_of(r.jobs.begin(), r.jobs.end(), [](const JobInfo& j) { return j.kind == "cxx.compile"; });
@@ -242,4 +261,57 @@ TEST_F(MsvcInstalledTest, CXX009_AVersionNoInstallationHasFailsTheBuildBeforeItS
     EXPECT_NE(e.find("version 19.29"), std::string::npos) << e;
     EXPECT_NE(e.find("19.42.34436"), std::string::npos) << e;
     EXPECT_FALSE(compiled(r)) << printed;
+}
+
+TEST_F(MsvcInstalledTest, CXX009_S06_ADefinitionsClPicksTheMsvcVersionItBelongsTo) {
+    if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+    JOLT_SKIP_LINUX_WORKSPACE();
+    machineOfS01();
+    // The 2022 Build Tools also hold the 14.38.33130 tools, not their
+    // default.
+    fake->InstallTools(vs2022, "14.38.33130", "19.38.33141");
+    auto r = run({"lib@windows-amd64-msvc1438"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    expectCompiledWith(library("windows-amd64-msvc1438"), vs2022, "14.38.33130");
+    // The archive is made by the lib.exe beside that cl.exe.
+    EXPECT_TRUE(library("windows-amd64-msvc1438").starts_with(Join(vs2022, "VC/Tools/MSVC/14.38.33130/bin/Hostx64/x64/lib.exe") + "\n"))
+        << library("windows-amd64-msvc1438");
+}
+
+TEST_F(MsvcInstalledTest, CXX009_S07_ASecondBuildReusesTheKeptDiscovery) {
+    if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+    JOLT_SKIP_LINUX_WORKSPACE();
+    machineOfS01();
+    auto first = run({"lib@windows-amd64-msvc"});
+    ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
+    ASSERT_TRUE(fake->VswhereRan());
+    fake->ForgetRuns();
+    auto second = run({"lib@windows-amd64-msvc"});
+    ASSERT_EQ(second.exit_code, 0) << errors(second) << printed;
+    // Neither vswhere.exe nor any cl.exe ran to discover the toolchain.
+    EXPECT_FALSE(fake->VswhereRan());
+    EXPECT_EQ(fake->ClRuns(), 0u);
+    // The compiles' fingerprints are those of the first build.
+    EXPECT_FALSE(fingerprints(first).empty());
+    EXPECT_EQ(fingerprints(second), fingerprints(first));
+    EXPECT_FALSE(compiled(second)) << printed;
+}
+
+TEST_F(MsvcInstalledTest, CXX009_S08_AnUpdatedInstallationIsDiscoveredAgain) {
+    if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+    JOLT_SKIP_LINUX_WORKSPACE();
+    machineOfS01();
+    auto first = run({"lib@windows-amd64-msvc"});
+    ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
+    // The Visual Studio Installer updates the Build Tools to tools whose
+    // cl.exe reports 19.43.34808.
+    gopp::time::Sleep(20 * gopp::time::Millisecond);
+    fake->InstallTools(vs2022, "14.43.34808", "19.43.34808");
+    fake->SetDefaultTools(vs2022, "14.43.34808");
+    WriteFile(Join(fake->Instances(), "1", "state.json"), "{\"updated\": true}\n");
+    fake->ForgetRuns();
+    auto r = run({"lib@windows-amd64-msvc"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(fake->VswhereRan());
+    expectCompiledWith(library("windows-amd64-msvc"), vs2022, "14.43.34808");
 }

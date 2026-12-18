@@ -92,7 +92,8 @@
 // (tests/ident/msvc_fake.hpp), it plays an installed msvc (CXX-009): vswhere.exe
 // writes its arguments to vswhere.args beside it and prints vswhere.json
 // from there ("[]" without it); cl.exe without arguments prints the banner
-// of the version cl.version beside it names to stderr, as cl.exe does; cl.exe
+// of the version cl.version beside it names to stderr, as cl.exe does, and
+// adds a character to cl.runs beside it; cl.exe
 // with arguments, lib.exe and link.exe write their path and arguments, one a
 // line, and the contents of the files that arguments starting with / name,
 // to the file /Fo<file> (cl.exe) or /OUT:<file> names.

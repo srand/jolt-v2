@@ -1,7 +1,8 @@
 // A fake Windows machine with msvc installations for the search with
 // vswhere (CXX-009): a %ProgramFiles(x86)% whose vswhere.exe, and the
 // installations' cl.exe, lib.exe and link.exe, are the test program
-// (sandbox/helper.hpp), and a Windows Kits root with Windows SDKs.
+// (sandbox/helper.hpp), a Windows Kits root with Windows SDKs, and a
+// %ProgramData% with the Visual Studio Installer's instances.
 #pragma once
 
 #include "ident/msvc.hpp"
@@ -19,19 +20,24 @@ public:
     explicit FakeMsvc(std::string root) : root_(std::move(root)) {
         MkdirAll(root_);
         program_files_x86_ = Join(root_, "Program Files (x86)");
+        program_data_ = Join(root_, "ProgramData");
         kits_ = Join(root_, "Windows Kits", "10");
     }
 
     std::string Root() const { return root_; }
     std::string ProgramFilesX86() const { return program_files_x86_; }
+    std::string ProgramData() const { return program_data_; }
+    // The Visual Studio Installer's instances (CXX-009 rule 8).
+    std::string Instances() const { return Join(program_data_, "Microsoft/VisualStudio/Packages/_Instances"); }
     std::string Kits() const { return kits_; }
     std::string Vswhere() const { return Join(program_files_x86_, "Microsoft Visual Studio", "Installer", "vswhere.exe"); }
 
     // The machine, as the search reads it: amd64, with vswhere.exe if
-    // InstallVswhere was called, and the Kits root.
+    // InstallVswhere was called, the Kits root and %ProgramData%.
     ident::MsvcMachine Machine() const {
         ident::MsvcMachine m;
         m.program_files_x86 = program_files_x86_;
+        m.program_data = program_data_;
         m.kits_root = kits_;
         m.host_arch = "amd64";
         return m;
@@ -53,7 +59,25 @@ public:
                         const std::vector<std::string>& targets = {"x64"}) {
         const std::string inst = Join(root_, name);
         installations_.push_back(inst);
+        // Its instance, as the Visual Studio Installer keeps it.
+        WriteFile(Join(Instances(), std::to_string(installations_.size() - 1), "state.json"), "{}\n");
+        InstallTools(inst, tools_version, cl_version, targets);
+        SetDefaultTools(inst, tools_version);
+        writeList();
+        return inst;
+    }
+
+    // Names tools_version the default MSVC tools of the installation inst,
+    // in its Microsoft.VCToolsVersion.default.txt.
+    void SetDefaultTools(const std::string& inst, const std::string& tools_version) {
         WriteFile(Join(inst, "VC/Auxiliary/Build/Microsoft.VCToolsVersion.default.txt"), tools_version + "\r\n");
+    }
+
+    // The MSVC tools of tools_version in the installation inst, whose
+    // cl.exe reports cl_version, with the tools of Hostx64\<target> for
+    // each of targets; not its default unless SetDefaultTools names them.
+    void InstallTools(const std::string& inst, const std::string& tools_version, const std::string& cl_version,
+                      const std::vector<std::string>& targets = {"x64"}) {
         const std::string tools = Join(inst, "VC/Tools/MSVC", tools_version);
         WriteFile(Join(tools, "include/vcruntime.h"), "// " + tools_version + "\n");
         for (const auto& t : targets) {
@@ -64,8 +88,6 @@ public:
             WriteFile(Join(bin, "c1xx.dll"), "c1xx " + cl_version + " " + t + "\n");
             WriteFile(Join(bin, "cl.version"), cl_version + "\n");
         }
-        writeList();
-        return inst;
     }
 
     // A Windows SDK of version in the Kits root, with windows.h unless
@@ -82,9 +104,31 @@ public:
 
     // What vswhere.exe was last run with.
     std::string VswhereArgs() const { return ReadFile(Join(Dir(Vswhere()), "vswhere.args")); }
+    // Forgets that vswhere.exe and every cl.exe ran (ClRuns).
+    void ForgetRuns() const {
+        Remove(Join(Dir(Vswhere()), "vswhere.args"));
+        for (const auto& i : installations_) {
+            for (const auto& f : WalkTree(i)) {
+                if (Base(f) == "cl.runs") Remove(Join(i, f));
+            }
+        }
+    }
+    // Whether vswhere.exe ran since ForgetRuns.
+    bool VswhereRan() const { return IsRegular(Join(Dir(Vswhere()), "vswhere.args")); }
+    // How many times a cl.exe of the installations reported its version
+    // since ForgetRuns.
+    std::size_t ClRuns() const {
+        std::size_t n = 0;
+        for (const auto& i : installations_) {
+            for (const auto& f : WalkTree(i)) {
+                if (Base(f) == "cl.runs") n += ReadFile(Join(i, f)).size();
+            }
+        }
+        return n;
+    }
 
 private:
-    std::string root_, program_files_x86_, kits_;
+    std::string root_, program_files_x86_, program_data_, kits_;
     std::vector<std::string> installations_;
 
     // The test program at path: a symbolic link on Linux and macOS; on

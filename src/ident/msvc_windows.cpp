@@ -1,6 +1,6 @@
 // What the msvc search reads of a Windows machine (CXX-009): the directory
-// of vswhere.exe, the Windows Kits root of the registry, and the machine's
-// architecture.
+// of vswhere.exe, the Windows Kits root of the registry, %ProgramData% and
+// the machine's architecture.
 #if defined(_WIN32)
 
 #include "ident/msvc.hpp"
@@ -31,6 +31,8 @@ MsvcMachine ThisMachineMsvc() {
     MsvcMachine m;
     m.program_files_x86 = jolt::paths::FromOS(gopp::os::Getenv("ProgramFiles(x86)").view()).str();
     m.kits_root = KitsRootOf(gopp::registry::LOCAL_MACHINE_, KitsRootsKey);
+    // Where the Visual Studio Installer keeps its instances (rule 8).
+    m.program_data = jolt::paths::FromOS(gopp::os::Getenv("ProgramData").view()).str();
 #if defined(_M_ARM64) || defined(__aarch64__)
     m.host_arch = "arm64";
 #elif defined(_M_X64) || defined(__x86_64__)

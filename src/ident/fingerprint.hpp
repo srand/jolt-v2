@@ -167,11 +167,16 @@ std::optional<std::string> ToolchainStamps(const ToolchainSpec& spec, const std:
 // stamps, or without if stamps gives none (or isn't given) and it is
 // StoreOnlyToolchainSpec. An entry that can't be read or parsed counts as
 // missing, and is replaced. With probe, a kept entry isn't used, and is
-// replaced (jolt build --probe-toolchains, IDENT-003 rule 6).
+// replaced (jolt build --probe-toolchains, IDENT-003 rule 6). With still,
+// a kept entry with stamps is used if still(spec, its stamps) says it is as
+// it was, rather than if stamps gives the same: for stamps that name what
+// the discovery found besides the spec, such as an installed msvc's
+// installations (CXX-009 rule 8).
 std::variant<ToolchainSpec, std::string> CachedToolchainSpec(const std::string& dir, const std::string& key,
                                                              const std::function<std::variant<ToolchainSpec, std::string>()>& discover,
                                                              const std::function<std::optional<std::string>(const ToolchainSpec&)>& stamps = {},
-                                                             bool probe = false);
+                                                             bool probe = false,
+                                                             const std::function<bool(const ToolchainSpec&, const std::string&)>& still = {});
 
 // DiscoverGnuToolchain, kept in dir (the local cache directory, or a
 // worker's cache directory) under ToolchainSpecKey and checked with

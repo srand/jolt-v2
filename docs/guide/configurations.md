@@ -364,11 +364,22 @@ variables) for the installations with the MSVC tools.
   library directories with `/LIBPATH:`, on the command line.
 - An installation's version is the one its `cl.exe` reports, such as
   `19.42.34436`. The builtin `msvc` is the newest installation; a
-  definition's `version` picks the newest that matches it, and its `cl`
-  the installation that `cl.exe` belongs to:
+  definition's `version` picks the newest that matches it:
 
   ```jolt
   toolchain msvc2019 : msvc { version = "19.29" }
+  ```
+
+  A definition's `cl` picks the MSVC tools version whose `bin` directory
+  holds that `cl.exe`, even if it isn't the installation's default: its
+  `link.exe` and `lib.exe` beside it, that version's `include` and
+  `lib\<target>` directories, and the Windows SDK as above; the
+  toolchain's version is that `cl.exe`'s:
+
+  ```jolt
+  toolchain msvc1438 : msvc {
+    cl = "C:/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/VC/Tools/MSVC/14.38.33130/bin/Hostx64/x64/cl.exe"
+  }
   ```
 
 - The identity covers the version, `cl.exe`, `link.exe`, `lib.exe` and the
@@ -383,11 +394,26 @@ variables) for the installations with the MSVC tools.
   C++" workload provides them; a [task](#a-toolchain-from-a-task) can
   provide an msvc toolchain instead, also on Linux and macOS, where no
   installed msvc is found.
-- A worker without a `toolchains` list reports each installation, as a
-  toolchain of kind `msvc` with its version, its `cl.exe` for the
-  worker's architecture and its identity. On Windows the builtin
-  configuration `host` uses the newest installation, or, if there is
-  none, the `gcc`, then the `clang`, on `PATH`.
+- What Jolt finds is kept, in the local cache or a worker's cache
+  directory, and the next build uses it without running `vswhere.exe` or
+  any `cl.exe`, as for any toolchain (IDENT-003). It finds it again when
+  `vswhere.exe`, the Visual Studio Installer's instances
+  (`%ProgramData%\Microsoft\VisualStudio\Packages\_Instances`, which it
+  rewrites when it installs, updates or removes an installation), an
+  installation's `Microsoft.VCToolsVersion.default.txt`, a `cl.exe`,
+  `link.exe` or `lib.exe` it used, the registry's `KitsRoot10`, or the
+  Windows Kits' `Include` and `Lib` directories (an SDK added or removed)
+  changed; `jolt build --probe-toolchains` finds it again anyway.
+- A worker without a `toolchains` list reports, for each installation,
+  one toolchain of kind `msvc` for each target architecture (`x64`, `x86`,
+  `arm64`) it has tools for on the worker's architecture
+  (`bin\Host<machine>\<target>` with `cl.exe`, `link.exe` and `lib.exe`):
+  each with its version, its `cl.exe`, its target (as the triple
+  `x86_64-pc-windows-msvc`, `i686-pc-windows-msvc` or
+  `aarch64-pc-windows-msvc`) and its identity, which differ by target as
+  their library directories do. On Windows the builtin configuration
+  `host` uses the newest installation, or, if there is none, the `gcc`,
+  then the `clang`, on `PATH`.
 
 ### Nix toolchains
 

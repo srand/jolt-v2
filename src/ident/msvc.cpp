@@ -2,6 +2,7 @@
 #include "files/paths.hpp"
 
 #include "dsl/config.hpp"
+#include "files/sys.hpp"
 #include "ident/run.hpp"
 
 #include <gopp/encoding/json.hpp>
@@ -111,6 +112,154 @@ std::optional<std::string> clVersion(const std::string& cl, const MsvcMachine& m
     return ClVersionOf(out ? *out : failed);
 }
 
+// The installationPath of each installation vswhere.exe lists, run as rule
+// 1 says; or an error naming what is missing.
+std::variant<std::vector<std::string>, std::string> listInstallations(const MsvcMachine& m) {
+    if (m.program_files_x86.empty()) return std::format("there is no vswhere.exe: %ProgramFiles(x86)%, where it is installed, isn't set{}", Provides);
+    const std::string vswhere = VswherePath(m.program_files_x86);
+    if (!isFile(vswhere)) return std::format("there is no vswhere.exe at {}{}", vswhere, Provides);
+    std::vector<std::string> argv{vswhere};
+    for (const auto& a : VswhereArgs()) argv.push_back(a);
+    std::string failed;
+    OutputOptions o;
+    o.with_stderr = false;
+    o.failed_output = &failed;
+    o.ctx = m.ctx;
+    o.own_group = true;
+    auto out = Output(argv, o);
+    if (!out) return std::format("{} failed{}{}", vswhere, failed.empty() ? "" : ": ", trimmed(failed));
+    return ParseVswhere(*out);
+}
+
+// The installations of paths whose default MSVC tools have a cl.exe for
+// target, or else for host, each with that cl.exe's version.
+std::vector<MsvcInstallation> withDefaultTools(const MsvcMachine& m, const std::vector<std::string>& paths, const std::string& host,
+                                               const std::string& target) {
+    std::vector<MsvcInstallation> found;
+    for (const auto& p : paths) {
+        MsvcInstallation i;
+        i.path = p;
+        auto v = toolsVersionOf(p);
+        if (!v) continue;
+        i.tools_version = *v;
+        // The cl.exe for the target, or else the machine's own.
+        for (const std::string& t : {target, host}) {
+            if (t.empty() || host.empty()) continue;
+            const std::string cl = filepath::Join(binDir(i, host, t), "cl.exe").str();
+            if (!isFile(cl)) continue;
+            auto version = clVersion(cl, m);
+            if (!version) continue;
+            i.cl = cl;
+            i.cl_version = *version;
+            break;
+        }
+        if (!i.cl.empty()) found.push_back(std::move(i));
+    }
+    return found;
+}
+
+// The MSVC version whose bin directory holds cl, a cl.exe of installation:
+// the <version> of <installation>/VC/Tools/MSVC/<version>/bin/..., as cl
+// writes it; none if cl isn't there.
+std::optional<std::string> toolsVersionOfCl(std::string_view cl, std::string_view installation) {
+    std::string c(cl);
+    std::replace(c.begin(), c.end(), '\\', '/');
+    const std::string prefix = folded(installation) + "/vc/tools/msvc/";
+    if (!folded(c).starts_with(prefix)) return std::nullopt;
+    const std::string rest = c.substr(prefix.size());  // folding keeps the length
+    const std::size_t slash = rest.find('/');
+    if (slash == 0 || slash == std::string::npos) return std::nullopt;
+    if (!folded(rest.substr(slash + 1)).starts_with("bin/")) return std::nullopt;
+    return rest.substr(0, slash);
+}
+
+// The file at p as rule 8's key holds it: its path, file ID (inode
+// number, which Windows gives only for an open file), size and
+// modification time to the nanosecond, of the file it leads to and, for a
+// link, of the link itself; "-" for what can't be read.
+std::string fileIdStamp(const std::string& p) {
+    files::Stat_t l;
+    std::string out = p + " " + (files::Lstat(p, &l) ? std::string("-") : std::format("{} {} {} {}", l.Ino, l.Size, l.Mtim.Nano(), l.Mode));
+    auto [f, err] = os::Open(p);
+    if (err) return out + " -\n";
+    files::Stat_t st;
+    out += files::Fstat(*f, &st) ? std::string(" -") : std::format(" {} {} {}", st.Ino, st.Size, st.Mtim.Nano());
+    (void)f->Close();
+    return out + "\n";
+}
+
+// A directory's modification time to the nanosecond, "-" if it isn't there.
+std::string dirStamp(const std::string& p) {
+    files::Stat_t st;
+    return p + " " + (files::Stat(p, &st) ? std::string("-") : std::to_string(st.Mtim.Nano())) + "\n";
+}
+
+constexpr std::string_view stampsHeader = "jolt msvc stamps 1\n";
+constexpr std::string_view installationsEnd = "end installations\n";
+
+// What a kept discovery of spec for r is compared with before it is used
+// (rule 8): first the installations vswhere.exe listed, which the check
+// reads back (keptInstallations), then the stamps of the files and
+// directories rule 8 names.
+std::string msvcStamps(const MsvcMachine& m, const MsvcRequest& r, const std::vector<std::string>& installations, const ToolchainSpec& spec) {
+    std::string out(stampsHeader);
+    for (const auto& i : installations) out += "installation " + i + "\n";
+    out += installationsEnd;
+    out += "vswhere " + fileIdStamp(VswherePath(m.program_files_x86));
+    // The Visual Studio Installer's instances, which it rewrites when it
+    // installs, updates or removes an installation.
+    if (!m.program_data.empty()) {
+        const std::string instances =
+            filepath::Join(filepath::FromOS(m.program_data).str(), "Microsoft", "VisualStudio", "Packages", "_Instances").str();
+        out += "instances " + dirStamp(instances);
+        auto [entries, err] = os::ReadDir(instances);
+        std::vector<std::string> names;
+        for (const auto& e : entries) names.push_back(e->Name().str());
+        std::sort(names.begin(), names.end());
+        for (const auto& n : names) out += "instance " + dirStamp(filepath::Join(instances, n).str());
+    }
+    // Each installation's default MSVC version, and the tools of it that
+    // discovery ran or would use.
+    const std::string host = MsvcArchName(m.host_arch), target = MsvcArchName(r.arch);
+    for (const auto& p : installations) {
+        auto [data, err] = os::ReadFile(filepath::Join(p, "VC", "Auxiliary", "Build", "Microsoft.VCToolsVersion.default.txt").str());
+        out += "default " + p + "\n" + (err ? std::string("-") : std::string(gopp::asStringView(data))) + "\n";
+        MsvcInstallation i;
+        i.path = p;
+        if (auto v = toolsVersionOf(p)) i.tools_version = *v;
+        else continue;
+        for (const std::string& t : {target, host}) {
+            if (t.empty() || host.empty()) continue;
+            for (const char* program : {"cl.exe", "link.exe", "lib.exe"}) out += "tool " + fileIdStamp(filepath::Join(binDir(i, host, t), program).str());
+            if (t == host) break;
+        }
+    }
+    // The toolchain's own, which a definition's cl may take from another
+    // MSVC version than the default (rule 5).
+    for (const auto& p : {spec.cc, spec.link, spec.ar}) out += "toolchain " + fileIdStamp(p);
+    // The Windows Kits' versions: an SDK added or removed.
+    if (m.kits_root && !m.kits_root->empty()) {
+        const std::string kits = filepath::FromOS(*m.kits_root).str();
+        out += "kits " + dirStamp(filepath::Join(kits, "Include").str()) + "kits " + dirStamp(filepath::Join(kits, "Lib").str());
+    }
+    return out;
+}
+
+// The installations a kept discovery's stamps name; none if they aren't
+// msvcStamps.
+std::optional<std::vector<std::string>> keptInstallations(std::string_view kept) {
+    if (!kept.starts_with(stampsHeader)) return std::nullopt;
+    kept.remove_prefix(stampsHeader.size());
+    std::vector<std::string> out;
+    while (!kept.starts_with(installationsEnd)) {
+        const std::size_t nl = kept.find('\n');
+        if (nl == std::string_view::npos || !kept.starts_with("installation ")) return std::nullopt;
+        out.emplace_back(kept.substr(13, nl - 13));
+        kept.remove_prefix(nl + 1);
+    }
+    return out;
+}
+
 }  // namespace
 
 #if !defined(_WIN32)
@@ -131,6 +280,21 @@ std::string MsvcArchName(std::string_view arch) {
     if (arch == "amd64") return "x64";
     if (arch == "386") return "x86";
     if (arch == "arm64") return "arm64";
+    return {};
+}
+
+std::string MsvcArchOf(std::string_view msvc_name) {
+    const std::string n = folded(msvc_name);
+    if (n == "x64") return "amd64";
+    if (n == "x86") return "386";
+    if (n == "arm64") return "arm64";
+    return {};
+}
+
+std::string MsvcTargetTriple(std::string_view arch) {
+    if (arch == "amd64") return "x86_64-pc-windows-msvc";
+    if (arch == "386") return "i686-pc-windows-msvc";
+    if (arch == "arm64") return "aarch64-pc-windows-msvc";
     return {};
 }
 
@@ -197,82 +361,75 @@ std::optional<std::string> NewestWindowsSdk(const std::string& kits_root) {
 }
 
 std::variant<std::vector<MsvcInstallation>, std::string> FindMsvcInstallations(const MsvcMachine& m, const std::string& target_arch) {
-    if (m.program_files_x86.empty()) return std::format("there is no vswhere.exe: %ProgramFiles(x86)%, where it is installed, isn't set{}", Provides);
-    const std::string vswhere = VswherePath(m.program_files_x86);
-    if (!isFile(vswhere)) return std::format("there is no vswhere.exe at {}{}", vswhere, Provides);
-    std::vector<std::string> argv{vswhere};
-    for (const auto& a : VswhereArgs()) argv.push_back(a);
-    std::string failed;
-    OutputOptions o;
-    o.with_stderr = false;
-    o.failed_output = &failed;
-    o.ctx = m.ctx;
-    o.own_group = true;
-    auto out = Output(argv, o);
-    if (!out) return std::format("{} failed{}{}", vswhere, failed.empty() ? "" : ": ", trimmed(failed));
-    auto paths = ParseVswhere(*out);
+    auto paths = listInstallations(m);
     if (auto* e = std::get_if<std::string>(&paths)) return *e;
     const std::string host = MsvcArchName(m.host_arch), target = MsvcArchName(target_arch);
-    std::vector<MsvcInstallation> found;
-    for (const auto& p : std::get<std::vector<std::string>>(paths)) {
-        MsvcInstallation i;
-        i.path = p;
-        auto v = toolsVersionOf(p);
-        if (!v) continue;
-        i.tools_version = *v;
-        // The cl.exe for the target, or else the machine's own.
-        for (const std::string& t : {target, host}) {
-            if (t.empty() || host.empty()) continue;
-            const std::string cl = filepath::Join(binDir(i, host, t), "cl.exe").str();
-            if (!isFile(cl)) continue;
-            auto version = clVersion(cl, m);
-            if (!version) continue;
-            i.cl = cl;
-            i.cl_version = *version;
-            break;
-        }
-        if (!i.cl.empty()) found.push_back(std::move(i));
-    }
+    auto found = withDefaultTools(m, std::get<std::vector<std::string>>(paths), host, target);
     if (found.empty()) {
-        return std::format("{} lists no installation with the MSVC tools (Microsoft.VisualStudio.Component.VC.Tools.x86.x64) for Host{}{}", vswhere,
-                           host.empty() ? m.host_arch : host, Provides);
+        return std::format("{} lists no installation with the MSVC tools (Microsoft.VisualStudio.Component.VC.Tools.x86.x64) for Host{}{}",
+                           VswherePath(m.program_files_x86), host.empty() ? m.host_arch : host, Provides);
     }
     return found;
 }
 
-std::variant<ToolchainSpec, std::string> DiscoverMsvc(const MsvcMachine& m, const MsvcRequest& r) {
+namespace {
+
+// DiscoverMsvc, setting listed to the installations vswhere.exe listed.
+std::variant<ToolchainSpec, std::string> discoverMsvc(const MsvcMachine& m, const MsvcRequest& r, std::vector<std::string>& listed) {
     const std::string name = std::format("the msvc toolchain \"{}\"", r.toolchain);
     const std::string host = MsvcArchName(m.host_arch), target = MsvcArchName(r.arch);
     if (host.empty()) return std::format("{}: the MSVC tools don't run on this machine's architecture {}", name, m.host_arch);
     if (target.empty()) return std::format("{}: the MSVC tools don't build for the architecture {}", name, r.arch);
-    auto listed = FindMsvcInstallations(m, r.arch);
-    if (auto* e = std::get_if<std::string>(&listed)) return std::format("{}: {}", name, *e);
-    const auto& all = std::get<std::vector<MsvcInstallation>>(listed);
-    // The installation: the one of the definition's cl, or the newest that
-    // matches its version (rule 5).
-    const MsvcInstallation* chosen = nullptr;
-    std::string found;  // each installation and its version, for an error
-    for (const auto& i : all) found += std::format("{}{} is version {}", found.empty() ? "" : ", ", i.path, i.cl_version);
-    for (const auto& i : all) {
-        if (!r.cl.empty() && !within(r.cl, i.path)) continue;
-        if (!dsl::ToolchainVersionMatches(r.version, i.cl_version)) continue;
-        if (!chosen || MsvcVersionLess(chosen->cl_version, i.cl_version)) chosen = &i;
+    auto paths = listInstallations(m);
+    if (auto* e = std::get_if<std::string>(&paths)) return std::format("{}: {}", name, *e);
+    listed = std::get<std::vector<std::string>>(paths);
+    MsvcInstallation i;
+    std::string where;
+    if (!r.cl.empty()) {
+        // The definition's cl: the installation that holds it, with the
+        // tools of the MSVC version whose bin directory holds it (rule 5).
+        auto of = std::find_if(listed.begin(), listed.end(), [&](const std::string& p) { return within(r.cl, p); });
+        std::string all;  // each installation, for an error
+        for (const auto& p : listed) all += (all.empty() ? "" : ", ") + p;
+        if (of == listed.end()) {
+            return std::format("{} names the cl {}, which isn't a cl.exe of an installation that vswhere.exe lists ({}){}", name, r.cl,
+                               all.empty() ? std::string("none") : all, Provides);
+        }
+        auto version = toolsVersionOfCl(r.cl, *of);
+        if (!version) {
+            return std::format("{} names the cl {}, which isn't a cl.exe of the MSVC tools of the installation {} (VC\\Tools\\MSVC\\<version>\\bin){}",
+                               name, r.cl, *of, Provides);
+        }
+        i.path = *of;
+        i.tools_version = *version;
+        where = std::format("the installation {} (MSVC tools {})", i.path, i.tools_version);
+    } else {
+        // The newest installation that matches the definition's version,
+        // with its default MSVC version's tools (rules 2 and 5).
+        auto all = withDefaultTools(m, listed, host, target);
+        if (all.empty()) {
+            return std::format("{}: {} lists no installation with the MSVC tools (Microsoft.VisualStudio.Component.VC.Tools.x86.x64) for Host{}{}", name,
+                               VswherePath(m.program_files_x86), host, Provides);
+        }
+        const MsvcInstallation* chosen = nullptr;
+        std::string found;  // each installation and its version, for an error
+        for (const auto& c : all) found += std::format("{}{} is version {}", found.empty() ? "" : ", ", c.path, c.cl_version);
+        for (const auto& c : all) {
+            if (!dsl::ToolchainVersionMatches(r.version, c.cl_version)) continue;
+            if (!chosen || MsvcVersionLess(chosen->cl_version, c.cl_version)) chosen = &c;
+        }
+        if (!chosen) {
+            return std::format("{} is of version {}, but this machine has no msvc installation of that version: {}{}", name, r.version, found, Provides);
+        }
+        i = *chosen;
+        where = std::format("the installation {} (version {})", i.path, i.cl_version);
     }
-    if (!chosen && !r.cl.empty()) {
-        bool of = std::any_of(all.begin(), all.end(), [&](const MsvcInstallation& i) { return within(r.cl, i.path); });
-        if (!of) return std::format("{} names the cl {}, which isn't a cl.exe of an installation that vswhere.exe lists ({}){}", name, r.cl, found, Provides);
-    }
-    if (!chosen) {
-        return std::format("{} is of version {}, but this machine has no msvc installation of that version: {}{}", name, r.version, found, Provides);
-    }
-    const MsvcInstallation& i = *chosen;
     ToolchainSpec spec;
     spec.kind = "msvc";
-    spec.version = i.cl_version;
+    spec.target = MsvcTargetTriple(r.arch);
     // Its tools for the configuration's architecture (rule 2).
     const std::string bin = binDir(i, host, target);
     const std::string hostBin = binDir(i, host, host);
-    const std::string where = std::format("the installation {} (version {})", i.path, i.cl_version);
     if (!isDir(bin)) {
         return std::format("{}: {} has no Host{}\\{} tools directory {}, which builds for {}{}", name, where, host, target, bin, r.arch, Provides);
     }
@@ -281,6 +438,16 @@ std::variant<ToolchainSpec, std::string> DiscoverMsvc(const MsvcMachine& m, cons
         if (!isFile(p)) return std::format("{}: {} has no {}{}", name, where, p, Provides);
         *to = p;
     }
+    // Its version: that of the cl.exe it runs (rule 5).
+    if (i.cl != spec.cc) {
+        auto version = clVersion(spec.cc, m);
+        if (!version) return std::format("{}: {} doesn't report its version", name, spec.cc);
+        i.cl_version = *version;
+        if (!dsl::ToolchainVersionMatches(r.version, i.cl_version)) {
+            return std::format("{} is of version {}, but its cl {} is version {}{}", name, r.version, spec.cc, i.cl_version, Provides);
+        }
+    }
+    spec.version = i.cl_version;
     spec.cxx = spec.cc;
     spec.programs = {spec.cc, spec.link, spec.ar};
     for (const auto& d : filesEndingIn(bin, ".dll")) spec.programs.push_back(d);
@@ -318,13 +485,58 @@ std::variant<ToolchainSpec, std::string> DiscoverMsvc(const MsvcMachine& m, cons
     return spec;
 }
 
+}  // namespace
+
+std::variant<ToolchainSpec, std::string> DiscoverMsvc(const MsvcMachine& m, const MsvcRequest& r) {
+    std::vector<std::string> listed;
+    return discoverMsvc(m, r, listed);
+}
+
+std::variant<ToolchainSpec, std::string> CachedDiscoverMsvc(const MsvcMachine& m, const MsvcRequest& r, const std::string& dir, bool probe,
+                                                            bool* discovered) {
+    std::vector<std::string> listed;
+    auto discover = [&] {
+        if (discovered) *discovered = true;
+        CountToolchainDiscovery();
+        auto found = discoverMsvc(m, r, listed);
+        // Stopped part of the way: nothing of it is kept.
+        if (m.ctx && m.ctx->Err()) return std::variant<ToolchainSpec, std::string>(std::string("toolchain discovery was cancelled"));
+        return found;
+    };
+    const std::string program = ProgramStamp();
+    if (dir.empty() || program.empty()) return discover();
+    // Rule 8's key, with IDENT-003 rule 2's.
+    const std::string key = std::format("{}\nmsvc\narch {}\nversion {}\ncl {}\nhost {}\nprogram files {}\nprogram data {}\nkits {}\n", program, r.arch,
+                                        r.version, r.cl, m.host_arch, m.program_files_x86, m.program_data,
+                                        m.kits_root ? *m.kits_root : std::string("-")) +
+                            DiscoveryEnvironmentKey(nullptr);
+    return CachedToolchainSpec(
+        dir, key, discover, [&](const ToolchainSpec& s) -> std::optional<std::string> { return msvcStamps(m, r, listed, s); }, probe,
+        [&](const ToolchainSpec& s, const std::string& kept) {
+            auto installations = keptInstallations(kept);
+            return installations && msvcStamps(m, r, *installations, s) == kept;
+        });
+}
+
 std::vector<std::string> MsvcInstallationCls(const MsvcMachine& m) {
     std::vector<std::string> out;
     auto listed = FindMsvcInstallations(m, m.host_arch);
     if (!std::holds_alternative<std::vector<MsvcInstallation>>(listed)) return out;
     const std::string host = MsvcArchName(m.host_arch);
+    // The machine's own architecture first (rule 7).
+    std::vector<std::string> targets{host};
+    for (const char* t : {"x64", "x86", "arm64"}) {
+        if (t != host) targets.push_back(t);
+    }
     for (const auto& i : std::get<std::vector<MsvcInstallation>>(listed)) {
-        if (filepath::Dir(i.cl).str() == binDir(i, host, host)) out.push_back(i.cl);
+        for (const auto& t : targets) {
+            const std::string bin = binDir(i, host, t);
+            if (!isFile(filepath::Join(bin, "cl.exe").str()) || !isFile(filepath::Join(bin, "link.exe").str()) ||
+                !isFile(filepath::Join(bin, "lib.exe").str())) {
+                continue;
+            }
+            out.push_back(filepath::Join(bin, "cl.exe").str());
+        }
     }
     return out;
 }

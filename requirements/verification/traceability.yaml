@@ -2256,10 +2256,15 @@ requirements:
     # fingerprint after a kept and after a new discovery. The acceptance
     # tests use a fake clang whose drivers log each run (logged-clang++,
     # tests/sandbox/helper.hpp); S07 needs a Nix shell's g++ on PATH and
-    # counts discoveries (ToolchainDiscoveries).
+    # counts discoveries (ToolchainDiscoveries). An installed msvc's
+    # discovery (rule 4's exception, CXX-009 rule 8) is kept by
+    # CachedDiscoverMsvc (src/ident/msvc.cpp) under its own key and stamps,
+    # checked with CachedToolchainSpec's still callback.
     implementation:
       - src/ident/fingerprint.hpp
       - src/ident/fingerprint.cpp
+      - src/ident/msvc.hpp
+      - src/ident/msvc.cpp
       - src/ident/go.hpp
       - src/ident/go.cpp
       - src/ident/rust.hpp
@@ -2288,6 +2293,8 @@ requirements:
         ref: tests/acceptance/named_toolchain_test.cpp#KeptDiscoveryTest.IDENT003_S06_ProbeToolchainsDiscoversAgainThoughNothingChanged
       - kind: acceptance
         ref: tests/acceptance/named_toolchain_test.cpp#NamedToolchainTest.IDENT003_S07_ANixToolchainIsReusedWhileItsStorePathsExist
+      - kind: acceptance
+        ref: tests/acceptance/msvc_installed_test.cpp#MsvcInstalledTest.CXX009_S07_ASecondBuildReusesTheKeptDiscovery
       - kind: unit
         ref: tests/ident/ident_test.cpp#FingerprintTest.IDENT003_AToolchainOutsideTheStoreIsKeptWhileItIsAsItWas
       - kind: unit
@@ -2554,6 +2561,27 @@ requirements:
         ref: tests/acceptance/msvc_installed_test.cpp#MsvcInstalledTest.CXX009
       - kind: unit
         ref: tests/dist/msvc_worker_test.cpp#MsvcWorkerTest.CXX009
+      # Rule 7 (S05): one msvc per target the installation has tools for.
+      - kind: unit
+        ref: tests/dist/msvc_worker_test.cpp#MsvcWorkerTest.CXX009_S05_AWorkerReportsItsMsvcInstallations
+      - kind: unit
+        ref: tests/ident/msvc_test.cpp#MsvcSearchTest.CXX009_S05_AWorkerFindsAClForEachTargetOfAnInstallation
+      # Rule 5 (S06): a definition's cl brings its own MSVC version.
+      - kind: unit
+        ref: tests/ident/msvc_test.cpp#MsvcSearchTest.CXX009_S06_ADefinitionsClPicksTheMsvcVersionItBelongsTo
+      - kind: acceptance
+        ref: tests/acceptance/msvc_installed_test.cpp#MsvcInstalledTest.CXX009_S06_ADefinitionsClPicksTheMsvcVersionItBelongsTo
+      # Rule 8 (S07, S08): the discovery kept and checked.
+      - kind: unit
+        ref: tests/ident/msvc_test.cpp#MsvcSearchTest.CXX009_S07_AKeptDiscoveryRunsNeitherVswhereNorCl
+      - kind: acceptance
+        ref: tests/acceptance/msvc_installed_test.cpp#MsvcInstalledTest.CXX009_S07_ASecondBuildReusesTheKeptDiscovery
+      - kind: unit
+        ref: tests/ident/msvc_test.cpp#MsvcSearchTest.CXX009_S08_AnUpdatedInstallationIsDiscoveredAgain
+      - kind: unit
+        ref: tests/ident/msvc_test.cpp#MsvcSearchTest.CXX009_EachPartOfTheKeptDiscoverysKeyIsChecked
+      - kind: acceptance
+        ref: tests/acceptance/msvc_installed_test.cpp#MsvcInstalledTest.CXX009_S08_AnUpdatedInstallationIsDiscoveredAgain
   - id: CXX-010
     implementation:
       - src/builtin/cxx.rules

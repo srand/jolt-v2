@@ -807,7 +807,11 @@ std::string ProgramStamp() {
     static gopp::sync::Once once;
     static std::string stamp;
     once.Do([] {
+#if defined(_WIN32)
+        auto [self, err] = os::Executable();
+#else
         auto [self, err] = os::Readlink("/proc/self/exe");
+#endif
         if (err) return;
         auto [fi, serr] = os::Stat(self);
         if (serr) return;
@@ -857,7 +861,8 @@ bool driverVariable(std::string_view name) {
 // Version 4 has the programs that split debug information (objcopy,
 // dsymutil and strip, CXX-015).
 // Version 5 has the resource compiler (rc, CXX-017).
-constexpr std::string_view specHeader = "jolt toolchain spec 5";
+// Version 6 has an installed msvc's link.exe (link, CXX-009 rule 8).
+constexpr std::string_view specHeader = "jolt toolchain spec 6";
 
 std::string encodeSpec(const std::string& key, const ToolchainSpec& s, const std::optional<std::string>& stamps) {
     std::string out;
@@ -887,6 +892,7 @@ std::string encodeSpec(const std::string& key, const ToolchainSpec& s, const std
     put("dsymutil", s.dsymutil);
     put("strip", s.strip);
     put("rc", s.rc);
+    put("link", s.link);
     // What it is compared with before it is used: none for a toolchain
     // whose files all lie in /nix/store (IDENT-003 rules 3 and 4).
     if (stamps) put("stamps", *stamps);
@@ -929,6 +935,7 @@ std::optional<ToolchainSpec> decodeSpec(const std::string& key, std::string_view
         else if (tag == "dsymutil") s.dsymutil = v;
         else if (tag == "strip") s.strip = v;
         else if (tag == "rc") s.rc = v;
+        else if (tag == "link") s.link = v;
         else if (tag == "stamps") stamps = v;
         else return std::nullopt;
     }
@@ -1070,7 +1077,8 @@ std::optional<std::string> ToolchainStamps(const ToolchainSpec& spec, const std:
 
 std::variant<ToolchainSpec, std::string> CachedToolchainSpec(const std::string& dir, const std::string& key,
                                                              const std::function<std::variant<ToolchainSpec, std::string>()>& discover,
-                                                             const std::function<std::optional<std::string>(const ToolchainSpec&)>& stamps, bool probe) {
+                                                             const std::function<std::optional<std::string>(const ToolchainSpec&)>& stamps, bool probe,
+                                                             const std::function<bool(const ToolchainSpec&, const std::string&)>& still) {
     const std::string file = filepath::Join(dir, "toolchain-specs", Hex(HashBytes(key))).str();
     // --probe-toolchains discovers again whatever is kept (IDENT-003 rule 6).
     if (!probe) {
@@ -1081,7 +1089,8 @@ std::variant<ToolchainSpec, std::string> CachedToolchainSpec(const std::string& 
                 // A store toolchain's while its store paths exist (IDENT-003
                 // rule 3); any other's while it is as it was (rule 4).
                 if (!kept && StoreOnlyToolchainSpec(*s)) return *s;
-                if (kept && stamps && stamps(*s) == kept) return *s;
+                if (kept && still && still(*s, *kept)) return *s;
+                if (kept && !still && stamps && stamps(*s) == kept) return *s;
             }
         }
     }

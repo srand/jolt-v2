@@ -1370,6 +1370,8 @@ int fakeMsvc(int argc, char** argv) {
         return 0;
     }
     if (self == "cl.exe" && argc == 1) {
+        // Counted, one character a run, in cl.runs beside it (CXX-009 rule 8).
+        WriteFile(Join(dir, "cl.runs"), contents(Join(dir, "cl.runs")).value_or("") + "x");
         std::string v = contents(Join(dir, "cl.version")).value_or("0.0");
         while (!v.empty() && std::isspace(static_cast<unsigned char>(v.back()))) v.pop_back();
         errOut("Microsoft (R) C/C++ Optimizing Compiler Version " + v + " for x64\nCopyright (C) Microsoft Corporation.  All rights reserved.\n\n");

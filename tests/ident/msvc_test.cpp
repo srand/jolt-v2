@@ -7,7 +7,11 @@
 
 #include <gopp/os.hpp>
 
+#include <gopp/time.hpp>
+
 #include <algorithm>
+#include <cctype>
+#include <functional>
 
 #include <gtest/gtest.h>
 
@@ -172,6 +176,165 @@ TEST_F(MsvcSearchTest, CXX009_ADefinitionsClPicksItsInstallation) {
     EXPECT_NE(e.find("isn't a cl.exe of an installation"), std::string::npos) << e;
 }
 
+// Rule 5: a definition's cl brings the MSVC version whose bin directory
+// holds it, not the installation's default.
+TEST_F(MsvcSearchTest, CXX009_S06_ADefinitionsClPicksTheMsvcVersionItBelongsTo) {
+    machineOfS01();
+    fake->InstallTools(vs2022, "14.38.33130", "19.38.33141");
+    const std::string tools = Join(vs2022, "VC/Tools/MSVC/14.38.33130");
+    const std::string cl = Join(tools, "bin/Hostx64/x64/cl.exe");
+    auto r = DiscoverMsvc(fake->Machine(), MsvcRequest{"msvc1438", "amd64", "", cl});
+    ASSERT_TRUE(std::holds_alternative<ToolchainSpec>(r)) << error(r);
+    const auto& s = std::get<ToolchainSpec>(r);
+    EXPECT_EQ(s.version, "19.38.33141");
+    EXPECT_EQ(s.cc, cl);
+    EXPECT_EQ(s.link, Join(tools, "bin/Hostx64/x64/link.exe"));
+    EXPECT_EQ(s.ar, Join(tools, "bin/Hostx64/x64/lib.exe"));
+    EXPECT_EQ(s.include_dirs.front(), Join(tools, "include"));
+    EXPECT_EQ(s.library_dirs.front(), Join(tools, "lib/x64"));
+    EXPECT_EQ(s.library_dirs.back(), Join(fake->Kits(), "Lib/10.0.22621.0/um/x64"));
+    // Written as Windows writes it, in another case and with \.
+    std::string windows;
+    for (char c : cl) windows += c == '/' ? '\\' : c;
+    std::transform(windows.begin(), windows.end(), windows.begin(), [](char c) { return static_cast<char>(std::toupper(static_cast<unsigned char>(c))); });
+    auto w = DiscoverMsvc(fake->Machine(), MsvcRequest{"msvc1438", "amd64", "", windows});
+    ASSERT_TRUE(std::holds_alternative<ToolchainSpec>(w)) << error(w);
+    EXPECT_EQ(std::get<ToolchainSpec>(w).version, "19.38.33141");
+    // The default version's cl is the default's.
+    auto d = DiscoverMsvc(fake->Machine(), MsvcRequest{"msvc", "amd64", "", Join(vs2022, "VC/Tools/MSVC/14.42.34433/bin/Hostx64/x64/cl.exe")});
+    ASSERT_TRUE(std::holds_alternative<ToolchainSpec>(d)) << error(d);
+    EXPECT_EQ(std::get<ToolchainSpec>(d).version, "19.42.34436");
+    // With a version its cl doesn't have.
+    std::string e = error(DiscoverMsvc(fake->Machine(), MsvcRequest{"msvc1438", "amd64", "19.42", cl}));
+    EXPECT_NE(e.find("19.38.33141"), std::string::npos) << e;
+    EXPECT_NE(e.find("version 19.42"), std::string::npos) << e;
+    // A cl.exe of the installation outside its MSVC tools.
+    e = error(DiscoverMsvc(fake->Machine(), MsvcRequest{"mine", "amd64", "", Join(vs2022, "Common7/cl.exe")}));
+    EXPECT_NE(e.find("isn't a cl.exe of the MSVC tools of the installation"), std::string::npos) << e;
+}
+
+// Rule 8: a kept discovery is used without running vswhere.exe or any
+// cl.exe, and gives the same identity.
+TEST_F(MsvcSearchTest, CXX009_S07_AKeptDiscoveryRunsNeitherVswhereNorCl) {
+    machineOfS01();
+    const std::string dir = Join(base, "cache");
+    bool ran = false;
+    auto a = CachedDiscoverMsvc(fake->Machine(), MsvcRequest{"msvc", "amd64", "", ""}, dir, false, &ran);
+    ASSERT_TRUE(std::holds_alternative<ToolchainSpec>(a)) << error(a);
+    EXPECT_TRUE(ran);
+    EXPECT_TRUE(fake->VswhereRan());
+    EXPECT_GT(fake->ClRuns(), 0u);
+    fake->ForgetRuns();
+    const auto discoveries = ToolchainDiscoveries();
+    ran = false;
+    auto b = CachedDiscoverMsvc(fake->Machine(), MsvcRequest{"msvc", "amd64", "", ""}, dir, false, &ran);
+    ASSERT_TRUE(std::holds_alternative<ToolchainSpec>(b)) << error(b);
+    EXPECT_FALSE(ran);
+    EXPECT_EQ(ToolchainDiscoveries(), discoveries);
+    EXPECT_FALSE(fake->VswhereRan());
+    EXPECT_EQ(fake->ClRuns(), 0u);
+    const auto& sa = std::get<ToolchainSpec>(a);
+    const auto& sb = std::get<ToolchainSpec>(b);
+    EXPECT_EQ(sb.version, sa.version);
+    EXPECT_EQ(sb.cc, sa.cc);
+    EXPECT_EQ(sb.link, sa.link);
+    EXPECT_EQ(sb.ar, sa.ar);
+    EXPECT_EQ(sb.rc, sa.rc);
+    EXPECT_EQ(sb.target, sa.target);
+    EXPECT_EQ(sb.include_dirs, sa.include_dirs);
+    EXPECT_EQ(sb.library_dirs, sa.library_dirs);
+    EXPECT_EQ(sb.programs, sa.programs);
+    // IDENT-003 rule 7: the same identity.
+    auto ia = ToolchainIdentity(sa), ib = ToolchainIdentity(sb);
+    ASSERT_TRUE(std::holds_alternative<Digest>(ia));
+    ASSERT_TRUE(std::holds_alternative<Digest>(ib));
+    EXPECT_EQ(std::get<Digest>(ia), std::get<Digest>(ib));
+    // Another request is kept apart: another discovery.
+    ran = false;
+    auto old = CachedDiscoverMsvc(fake->Machine(), MsvcRequest{"msvc2019", "amd64", "19.29", ""}, dir, false, &ran);
+    ASSERT_TRUE(std::holds_alternative<ToolchainSpec>(old)) << error(old);
+    EXPECT_TRUE(ran);
+    EXPECT_EQ(std::get<ToolchainSpec>(old).version, "19.29.30154");
+    // --probe-toolchains discovers again (IDENT-003 rule 6).
+    fake->ForgetRuns();
+    ran = false;
+    auto p = CachedDiscoverMsvc(fake->Machine(), MsvcRequest{"msvc", "amd64", "", ""}, dir, true, &ran);
+    ASSERT_TRUE(std::holds_alternative<ToolchainSpec>(p)) << error(p);
+    EXPECT_TRUE(ran);
+    EXPECT_TRUE(fake->VswhereRan());
+    // Not kept without a cache directory.
+    ran = false;
+    (void)CachedDiscoverMsvc(fake->Machine(), MsvcRequest{"msvc", "amd64", "", ""}, "", false, &ran);
+    EXPECT_TRUE(ran);
+}
+
+// Rule 8: an update of an installation by the Visual Studio Installer is
+// noticed, and the toolchain discovered again.
+TEST_F(MsvcSearchTest, CXX009_S08_AnUpdatedInstallationIsDiscoveredAgain) {
+    machineOfS01();
+    const std::string dir = Join(base, "cache");
+    auto a = CachedDiscoverMsvc(fake->Machine(), MsvcRequest{"msvc", "amd64", "", ""}, dir);
+    ASSERT_TRUE(std::holds_alternative<ToolchainSpec>(a)) << error(a);
+    EXPECT_EQ(std::get<ToolchainSpec>(a).version, "19.42.34436");
+    gopp::time::Sleep(20 * gopp::time::Millisecond);
+    fake->InstallTools(vs2022, "14.43.34808", "19.43.34808");
+    fake->SetDefaultTools(vs2022, "14.43.34808");
+    WriteFile(Join(fake->Instances(), "1", "state.json"), "{\"updated\": true}\n");
+    fake->ForgetRuns();
+    bool ran = false;
+    auto b = CachedDiscoverMsvc(fake->Machine(), MsvcRequest{"msvc", "amd64", "", ""}, dir, false, &ran);
+    ASSERT_TRUE(std::holds_alternative<ToolchainSpec>(b)) << error(b);
+    EXPECT_TRUE(ran);
+    EXPECT_TRUE(fake->VswhereRan());
+    EXPECT_EQ(std::get<ToolchainSpec>(b).version, "19.43.34808");
+    EXPECT_EQ(std::get<ToolchainSpec>(b).cc, Join(vs2022, "VC/Tools/MSVC/14.43.34808/bin/Hostx64/x64/cl.exe"));
+}
+
+// Rule 8: each part of the key, changed alone, makes Jolt discover again.
+TEST_F(MsvcSearchTest, CXX009_EachPartOfTheKeptDiscoverysKeyIsChecked) {
+    machineOfS01();
+    const std::string dir = Join(base, "cache");
+    auto rediscovers = [&](const std::string& what, const std::function<void()>& change) {
+        auto first = CachedDiscoverMsvc(fake->Machine(), MsvcRequest{"msvc", "amd64", "", ""}, dir);
+        ASSERT_TRUE(std::holds_alternative<ToolchainSpec>(first)) << error(first);
+        bool ran = false;
+        (void)CachedDiscoverMsvc(fake->Machine(), MsvcRequest{"msvc", "amd64", "", ""}, dir, false, &ran);
+        ASSERT_FALSE(ran) << what << ": discovered again before the change";
+        gopp::time::Sleep(20 * gopp::time::Millisecond);
+        change();
+        (void)CachedDiscoverMsvc(fake->Machine(), MsvcRequest{"msvc", "amd64", "", ""}, dir, false, &ran);
+        EXPECT_TRUE(ran) << what;
+    };
+    // vswhere.exe, replaced.
+    rediscovers("vswhere.exe", [&] { fake->InstallVswhere(); });
+    // An instance of the Visual Studio Installer, added or removed.
+    rediscovers("a new instance", [&] { WriteFile(Join(fake->Instances(), "new", "state.json"), "{}\n"); });
+    rediscovers("a removed instance", [&] { RemoveAll(Join(fake->Instances(), "new")); });
+    // An installation's default version file, rewritten with another.
+    rediscovers("the default version", [&] {
+        fake->InstallTools(vs2019, "14.29.30140", "19.29.30159");
+        fake->SetDefaultTools(vs2019, "14.29.30140");
+    });
+    // A tool of an installation, replaced.
+    rediscovers("link.exe", [&] {
+        const std::string link = Join(vs2022, "VC/Tools/MSVC/14.42.34433/bin/Hostx64/x64/link.exe");
+        const std::string target = Readlink(link);
+        Remove(link);
+        if (target.empty()) WriteFile(link, "MZ");
+        else Symlink(target, link);
+    });
+    // A Windows SDK, added.
+    rediscovers("an SDK", [&] { fake->Sdk("10.0.26100.0"); });
+    // And removed.
+    rediscovers("a removed SDK", [&] { RemoveAll(Join(fake->Kits(), "Include/10.0.26100.0")); });
+    // Another Kits root is another key.
+    auto m = fake->Machine();
+    m.kits_root = Join(base, "kits2");
+    bool ran = false;
+    (void)CachedDiscoverMsvc(m, MsvcRequest{"msvc", "amd64", "", ""}, dir, false, &ran);
+    EXPECT_TRUE(ran);
+}
+
 TEST_F(MsvcSearchTest, CXX009_S03_NoVswhereIsAnErrorSayingWhatProvidesIt) {
     fake->Install("Microsoft Visual Studio/2022/BuildTools", "14.42.34433", "19.42.34436");
     fake->Sdk("10.0.22621.0");
@@ -277,6 +440,28 @@ TEST_F(MsvcSearchTest, CXX009_AWorkerFindsEachInstallationsOwnCl) {
     EXPECT_EQ(MsvcInstallationCls(fake->Machine()), (std::vector<std::string>{Join(vs2019, "VC/Tools/MSVC/14.29.30133/bin/Hostx64/x64/cl.exe"),
                                                                               Join(vs2022, "VC/Tools/MSVC/14.42.34433/bin/Hostx64/x64/cl.exe")}));
     EXPECT_TRUE(MsvcInstallationCls(FakeMsvc(Join(base, "none")).Machine()).empty());
+}
+
+// Rule 7: one cl.exe for each target an installation has tools for, the
+// machine's own first.
+TEST_F(MsvcSearchTest, CXX009_S05_AWorkerFindsAClForEachTargetOfAnInstallation) {
+    fake->InstallVswhere();
+    vs2022 = fake->Install("Microsoft Visual Studio/2022/BuildTools", "14.42.34433", "19.42.34436", {"arm64", "x64"});
+    vs2019 = fake->Install("Microsoft Visual Studio/2019/Community", "14.29.30133", "19.29.30154");
+    fake->Sdk("10.0.22621.0");
+    // Without lib.exe, a target isn't one.
+    fake->InstallTools(vs2022, "14.42.34433", "19.42.34436", {"x86"});
+    Remove(Join(vs2022, "VC/Tools/MSVC/14.42.34433/bin/Hostx64/x86/lib.exe"));
+    EXPECT_EQ(MsvcInstallationCls(fake->Machine()), (std::vector<std::string>{Join(vs2022, "VC/Tools/MSVC/14.42.34433/bin/Hostx64/x64/cl.exe"),
+                                                                              Join(vs2022, "VC/Tools/MSVC/14.42.34433/bin/Hostx64/arm64/cl.exe"),
+                                                                              Join(vs2019, "VC/Tools/MSVC/14.29.30133/bin/Hostx64/x64/cl.exe")}));
+    EXPECT_EQ(MsvcArchOf("x64"), "amd64");
+    EXPECT_EQ(MsvcArchOf("ARM64"), "arm64");
+    EXPECT_EQ(MsvcArchOf("x86"), "386");
+    EXPECT_EQ(MsvcArchOf("Hostx64"), "");
+    EXPECT_EQ(MsvcTargetTriple("amd64"), "x86_64-pc-windows-msvc");
+    EXPECT_EQ(MsvcTargetTriple("arm64"), "aarch64-pc-windows-msvc");
+    EXPECT_EQ(MsvcTargetTriple("386"), "i686-pc-windows-msvc");
 }
 
 #if defined(_WIN32)

@@ -1130,10 +1130,12 @@ std::variant<Executor::Toolchain, std::string> Executor::discoverToolchain(const
 #endif
             if (m) {
                 m->ctx = stop_;
-                ran = true;
                 const auto arch = c.attrs.find("arch");
-                spec = ident::DiscoverMsvc(*m, ident::MsvcRequest{named->name, arch == c.attrs.end() ? std::string() : arch->second.Plain(),
-                                                                  named->version, named->cl});
+                // Kept between runs (CXX-009 rule 8, IDENT-003).
+                spec = ident::CachedDiscoverMsvc(*m,
+                                                 ident::MsvcRequest{named->name, arch == c.attrs.end() ? std::string() : arch->second.Plain(),
+                                                                    named->version, named->cl},
+                                                 cache_.Dir(), probe_toolchains_, &ran);
             } else {
                 spec = std::format("the msvc toolchain \"{}\" is an installed msvc, which Jolt finds only on Windows (CXX-009); a task can provide an "
                                    "msvc toolchain (DSL-016)",
