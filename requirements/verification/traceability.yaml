@@ -5787,6 +5787,7 @@ requirements:
   # compdb is gone (rule 5), Tab completes the generators and then
   # compdb's requests (rule 7). The lock generators (maven.lock, nuget.lock,
   # helm.lock) and S02 come with JAVA-002, DOTNET-002 and K8S-005.
+  # helm.lock: src/cli/main.cpp, engine::HelmLock (K8S-005).
   - id: CLI-002
     implementation:
       - src/cli/main.cpp
@@ -6471,3 +6472,140 @@ requirements:
         ref: tests/acceptance/sbom_test.cpp#SbomTest.SBOM001
       - kind: unit
         ref: tests/sbom/sbom_test.cpp#SBOM001
+  # K8S-001: rule.k8s.manifests (src/builtin/k8s.rules), its job
+  # k8s.manifests performed by the executor (src/engine/k8s_run.cpp) with
+  # src/k8s/manifests.cpp (go++'s x/yaml, ADR-0023): documents split at
+  # their markers, each document's text kept, checked as a Kubernetes
+  # object; a <task>.yaml.sources beside the stream records where each
+  # document came from. The manifests a builtin rule of k8s, helm or
+  # kustomize provides reach later use lines as k8s.manifests, and two
+  # unassigned use lines that publish manifests are an error
+  # (src/dsl/rules.cpp provides).
+  - id: K8S-001
+    implementation:
+      - src/builtin/k8s.rules
+      - src/builtin/builtin.cpp
+      - src/k8s/manifests.hpp
+      - src/k8s/manifests.cpp
+      - src/k8s/k8s.hpp
+      - src/k8s/k8s.cpp
+      - src/cxx/primitives.cpp
+      - src/dsl/rules.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+      - src/engine/k8s_run.cpp
+      - jolt.build
+      - build.jolt
+      - docs/guide/kubernetes.md
+      - docs/reference/builtin-rules.md
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/k8s_test.cpp#ManifestsTest.K8S001
+      - kind: unit
+        ref: tests/k8s/manifests_test.cpp#K8S001
+  # K8S-002: rule.helm.template, the host program helm (builtin host,
+  # src/builtin/k8s.rules); the executor runs it without a C/C++ toolchain,
+  # with empty HELM_*_HOME directories, keeps its standard output as the
+  # manifests and checks them (src/engine/execute.cpp); the evaluation
+  # checks are k8s::Check (src/k8s/k8s.cpp).
+  - id: K8S-002
+    implementation:
+      - src/builtin/k8s.rules
+      - src/k8s/k8s.hpp
+      - src/k8s/k8s.cpp
+      - src/cxx/primitives.cpp
+      - src/dsl/rules.cpp
+      - src/engine/execute.cpp
+      - shell.nix
+      - rules/jolt.rules
+      - jolt.build
+      - docs/guide/kubernetes.md
+      - docs/reference/builtin-rules.md
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/k8s_test.cpp#HelmTest.K8S002
+  # K8S-003: rule.kustomize.build, the host program kustomize, run in the
+  # workspace root with its inputs only (src/engine/execute.cpp).
+  - id: K8S-003
+    implementation:
+      - src/builtin/k8s.rules
+      - src/k8s/k8s.hpp
+      - src/k8s/k8s.cpp
+      - src/cxx/primitives.cpp
+      - src/dsl/rules.cpp
+      - src/engine/execute.cpp
+      - shell.nix
+      - rules/jolt.rules
+      - jolt.build
+      - docs/guide/kubernetes.md
+      - docs/reference/builtin-rules.md
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/k8s_test.cpp#KustomizeTest.K8S003
+  # K8S-004: rule.k8s.images; the evaluation adds the images of the direct
+  # dependencies' image artifacts (src/dsl/rules.cpp k8sImages, with
+  # rule.oci.pull's new image field), k8s::PinImages edits the image
+  # fields' bytes in place (src/k8s/manifests.cpp).
+  - id: K8S-004
+    implementation:
+      - src/builtin/k8s.rules
+      - src/builtin/oci.rules
+      - src/k8s/manifests.cpp
+      - src/k8s/k8s.cpp
+      - src/dsl/rules.cpp
+      - src/engine/k8s_run.cpp
+      - docs/guide/kubernetes.md
+      - docs/reference/builtin-rules.md
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/k8s_test.cpp#ImagesTest.K8S004
+      - kind: unit
+        ref: tests/k8s/manifests_test.cpp#K8S004
+  # K8S-005: rule.helm.pull and its job helm.pull (src/k8s/helm.cpp
+  # PullChart over oci::GetManifest and GetBlob, src/oci/oci.cpp, or a
+  # chart repository's index.yaml); jolt generate helm.lock
+  # (src/cli/main.cpp, engine::HelmLock in src/engine/session.cpp,
+  # k8s::LockChart: semantic version constraints, canonical lock file); a
+  # workspace chart's lock read at evaluation, its entries declared as
+  # helm.pull jobs and staged into the helm.template job's copy of the
+  # chart (src/dsl/rules.cpp, src/engine/execute.cpp).
+  - id: K8S-005
+    implementation:
+      - src/builtin/k8s.rules
+      - src/k8s/helm.hpp
+      - src/k8s/helm.cpp
+      - src/k8s/k8s.cpp
+      - src/oci/oci.hpp
+      - src/oci/oci.cpp
+      - src/dsl/rules.cpp
+      - src/engine/session.hpp
+      - src/engine/session.cpp
+      - src/engine/execute.cpp
+      - src/engine/k8s_run.cpp
+      - src/cli/main.cpp
+      - docs/guide/kubernetes.md
+      - docs/reference/builtin-rules.md
+      - docs/reference/cli.md
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/k8s_test.cpp#HelmLockTest.K8S005
+      - kind: unit
+        ref: tests/k8s/helm_test.cpp#K8S005
+  # K8S-006: rule.k8s.validate; the validator of OpenAPI v3 schemas and
+  # CRDs' openAPIV3Schema (src/k8s/manifests.cpp Schemas and Validate),
+  # performed by the executor (src/engine/k8s_run.cpp), which names each
+  # document's file and position from the stream's .sources.
+  - id: K8S-006
+    implementation:
+      - src/builtin/k8s.rules
+      - src/k8s/manifests.hpp
+      - src/k8s/manifests.cpp
+      - src/k8s/k8s.cpp
+      - src/engine/k8s_run.cpp
+      - docs/guide/kubernetes.md
+      - docs/reference/builtin-rules.md
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/k8s_test.cpp#ValidateTest.K8S006
+      - kind: unit
+        ref: tests/k8s/manifests_test.cpp#K8S006

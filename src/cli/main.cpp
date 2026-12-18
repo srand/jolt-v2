@@ -516,6 +516,29 @@ int Main(std::vector<std::string> args, const std::string& wd, io::Writer& out, 
     });
     generate->AddCommand(nugetLock);
 
+    // jolt generate helm.lock [<dir>...] (K8S-005, CLI-002)
+    auto helmLock = cmd::New({
+        .Use = "helm.lock [<dir>...]",
+        .Short = "Pin Helm charts' dependencies and write their lock files",
+        .Long = "Resolves the dependencies that the Chart.yaml of each named chart directory lists, or of every workspace chart that a task "
+                "of the workspace root's recipes renders with rule.helm.template, to the highest version their constraint allows, from "
+                "their OCI registry or chart repository, and writes jolt.helm.lock next to Chart.yaml with each chart's version and "
+                "digest. A file:// dependency is locked too. Prints the dependencies added, removed or changed, then the lock file. Runs "
+                "no program and no code of the charts.",
+        .Args = cmd::ArbitraryArgs,
+        .RunE = [&](cmd::Command&, std::span<const string> a) -> error {
+            engine::SessionOptions opts;
+            opts.cwd = cwd;
+            opts.verbosity = static_cast<int>(verbosity);
+            opts.client_config = engine::DefaultClientConfig();  // DSL-026, DOWNLOAD-003
+            auto r = engine::HelmLock(opts, strings(a), [&](const std::string& line) { gopp::fmt::Println(out, "{}", line); });
+            for (const auto& e : r.errors) gopp::fmt::Println(err, "{}", e);
+            code = r.exit_code;
+            return nullptr;
+        },
+    });
+    generate->AddCommand(helmLock);
+
     // jolt generate maven.lock [<toolchain>...] (JAVA-002, CLI-002)
     auto mavenLock = cmd::New({
         .Use = "maven.lock [<toolchain>...]",

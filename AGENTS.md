@@ -122,7 +122,8 @@ which the tests serve from their package index; for the tests of
 rule.mkdocs (DOCS-001) the wheels of MkDocs and the packages it requires,
 MarkupSafe's and PyYAML's for CPython 3.12 to 3.14, fetched the same way
 (`JOLT_TEST_PYTHON_MKDOCS`); for the tests of rule.doxygen (DOCS-002)
-doxygen and graphviz's dot; for the tests of an msvc
+doxygen and graphviz's dot; for the tests of the Kubernetes rules
+(K8S-002, K8S-003) helm and kustomize; for the tests of an msvc
 toolchain from a task (DSL-016, CXX-004, CXX-017) LLVM's clang-cl,
 lld-link, llvm-lib and llvm-rc (by those names only, so that no clang on PATH becomes the builtin
 clang toolchain) and the msvc CRT and Windows SDK for x64 that xwin
@@ -211,7 +212,9 @@ into its toolchain task's tree, and clang-tidy, which the tests of
 rule.cxx.tidy run (CXX-010), and doxygen and dot (defined in
 `rules/jolt.rules`), which the tests of rule.doxygen run (DOCS-002),
 and ssh, sshd and ssh-keygen (defined in `rules/jolt.rules`), with which
-the tests of rule.git over ssh serve and fetch repositories (DOWNLOAD-003).
+the tests of rule.git over ssh serve and fetch repositories (DOWNLOAD-003),
+and helm and kustomize (defined in `rules/jolt.rules`), which the tests of
+rule.helm.template and rule.kustomize.build run (K8S-002, K8S-003).
 Anything else a test runs is the test
 program itself (`tests/sandbox/helper.hpp`), so tests use C++ (and go++)
 rather than external tools. Its `env` passes shell.nix's

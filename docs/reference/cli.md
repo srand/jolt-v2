@@ -330,6 +330,7 @@ generators' names after `jolt generate` (see
 | Generator | Writes |
 | --- | --- |
 | [`compdb`](#jolt-generate-compdb) | A compilation database, `compile_commands.json`, for clangd and other tools. |
+| [`helm.lock`](#jolt-generate-helmlock) | The lock files of Helm charts' dependencies, `jolt.helm.lock`. |
 | [`maven.lock`](#jolt-generate-mavenlock) | The lock files of java toolchains' Maven artifacts. |
 | [`nuget.lock`](#jolt-generate-nugetlock) | The lock files of dotnet toolchains' NuGet packages. |
 
@@ -483,6 +484,57 @@ valid XML, a range no version satisfies, ranges no one version satisfies,
 or a package without assets for the target framework; `2` for an error in
 `jolt.workspace` or the rules files, and for a name that isn't a dotnet
 toolchain with packages.
+
+### jolt generate helm.lock
+
+```text
+jolt generate helm.lock [<dir>...]
+```
+
+Locks the dependencies that `Chart.yaml` lists of the charts in the named
+directories (relative to the working directory), or without names of
+every workspace chart that a task of the workspace root's recipes renders
+with `rule.helm.template` (by a literal `chart`, or its default `"."`) and
+whose `Chart.yaml` lists dependencies
+([Kubernetes](../guide/kubernetes.md#chart-dependencies)). It runs on the
+client, with network, and needs no helm:
+
+- a repository `oci://<registry>/<path>` is resolved by listing the tags
+  of `<path>/<name>` and choosing the highest version that satisfies the
+  dependency's `version` as a semantic version constraint; the digest is
+  that of the chart's OCI manifest;
+- an `http` or `https` repository by its `index.yaml`, choosing likewise
+  among the entries of the name; the digest is `sha256:` and the sha256 of
+  the `.tgz` it fetches, which must match the digest `index.yaml` gives;
+- a repository `file://<path>` names a chart directory of the workspace,
+  which isn't fetched; its own dependencies are locked too.
+
+A version without an operator must match exactly, and pre-releases are
+chosen only by a constraint that names one. It writes `jolt.helm.lock`
+next to `Chart.yaml`: the format version 1, `input_hash` (the sha256 of
+the dependencies list as canonical JSON) and one entry per fetched
+dependency, by its name or alias, with `chart`, `version` and `digest`;
+keys sorted, two spaces of indentation and a newline at the end. For each
+chart it prints one line per dependency added (`+`), removed (`-`) or
+changed, then the lock file, or that it is unchanged:
+
+```console
+$ jolt generate helm.lock deploy/chart
+deploy/chart/jolt.helm.lock: + postgresql 15.5.1
+wrote deploy/chart/jolt.helm.lock
+```
+
+Credentials come from the registry's entry in the Docker config file for
+`oci://` and from `client.conf` for `http` and `https`; they never appear
+in the lock file or the output. A chart's lock file is written only when
+every dependency resolved, by replacing the old one in one step. Exit
+codes: `0` when every chart was locked; `1` when one couldn't be, with an
+error naming the chart, the dependency and why (a repository that can't
+be reached or answers with an error, no version within the constraint,
+naming the versions there are, an archive whose hash differs from
+`index.yaml`'s, a `file://` path that isn't a chart directory of the
+workspace), and for a name that isn't a directory holding a `Chart.yaml`;
+`2` for an error in the recipes or rules.
 
 ## jolt list
 

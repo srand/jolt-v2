@@ -43,6 +43,7 @@
 #include "python/packages.hpp"
 #include "python/pytest.hpp"
 #include "docs/docs.hpp"
+#include "k8s/helm.hpp"
 #include "rust/crates.hpp"
 #include "rust/primitives.hpp"
 #include "ident/hash.hpp"
@@ -401,6 +402,61 @@ public:
     // dotnet toolchain's packages, once Run returned (DOTNET-002).
     const dsl::Toolchains& RootToolchains() const { return rootToolchains_; }
     const std::string& Root() const { return root_; }
+    // The workspace chart directories that the tasks' use rule.helm.template
+    // lines name by a literal path, or "." by default, workspace-relative
+    // (K8S-005 rule 4).
+    std::set<std::string> HelmCharts() {
+        std::lock_guard lock(mu_);
+        std::set<std::string> out;
+        auto literal = [](const dsl::Expr* e) -> std::optional<std::string> {
+            if (!e || e->kind != dsl::Expr::Kind::string) return std::nullopt;
+            std::string text;
+            for (const auto& p : e->parts) {
+                if (p.expr) return std::nullopt;
+                text += p.text;
+            }
+            return text;
+        };
+        for (const auto& [name, def] : tasks_) {
+            if (def.abstract_) continue;
+            for (const auto& part : dsl::PartsOf(def)) {
+                const std::string dir = filepath::Dir(part.file).str();
+                auto at = [&](const std::string& p) {
+                    std::string c = filepath::Clean(filepath::IsAbs(p) ? p.substr(1) : (dir == "." ? p : dir + "/" + p)).str();
+                    return c;
+                };
+                std::optional<std::string> taskChart;
+                std::vector<const dsl::Stmt*> uses;
+                std::function<void(const dsl::Stmt&)> visit = [&](const dsl::Stmt& st) {
+                    if (st.kind == dsl::Stmt::Kind::assign && st.target == std::vector<std::string>{"helm", "chart"}) {
+                        if (auto l = literal(st.value.get())) taskChart = at(*l);
+                    }
+                    if (st.kind == dsl::Stmt::Kind::use && st.target == std::vector<std::string>{"rule", "helm", "template"}) uses.push_back(&st);
+                    if (st.kind == dsl::Stmt::Kind::switch_) {
+                        for (const auto& c : st.cases) {
+                            for (const auto& b : c.body.stmts) visit(b);
+                        }
+                    }
+                };
+                for (const dsl::Stmt* st : part.stmts) visit(*st);
+                for (const dsl::Stmt* u : uses) {
+                    std::optional<std::string> chart;
+                    bool set = false;
+                    if (u->body) {
+                        for (const auto& b : u->body->stmts) {
+                            if (b.kind == dsl::Stmt::Kind::assign && b.target == std::vector<std::string>{"chart"}) {
+                                set = true;
+                                if (auto l = literal(b.value.get())) chart = at(*l);
+                            }
+                        }
+                    }
+                    if (!set) chart = taskChart ? taskChart : std::optional<std::string>(at("."));
+                    if (chart) out.insert(*chart);
+                }
+            }
+        }
+        return out;
+    }
     std::pair<std::string, std::string> NugetSourceOf(const dsl::Toolchain& d) const { return nugetSourceOf(d); }
     // The credentials of client.conf with this machine's secrets, once Run
     // returned (DOWNLOAD-003, DOTNET-002 rule 2); none without a machine.
@@ -10439,6 +10495,78 @@ NugetLockResult NugetLock(const SessionOptions& opts, const std::vector<std::str
             continue;
         }
         for (const auto& l : res.lines) print(redact(std::format("{}: {}", t->name, l)));
+    }
+    (void)os::RemoveAll(tmp.str());
+    return out;
+}
+
+NugetLockResult HelmLock(const SessionOptions& opts, const std::vector<std::string>& dirs, const std::function<void(const std::string&)>& print) {
+    NugetLockResult out;
+    SessionOptions o = opts;
+    o.requests.clear();
+    o.run_jobs = false;
+    o.logs = false;
+    Session s(o);
+    s.SetList();
+    SessionResult r = s.Run();
+    if (r.exit_code != 0) {
+        // An error of the recipes or rules (K8S-005 rule 9, DSL-011 rule 9).
+        out.exit_code = 2;
+        out.errors = r.errors;
+        return out;
+    }
+    const std::string root = s.Root();
+    auto hasChart = [&](const std::string& rel) {
+        auto [fi, err] = os::Stat(filepath::Join(root, rel, "Chart.yaml").str());
+        return !err && !fi->IsDir();
+    };
+    // The charts: those named, relative to the working directory, as
+    // workspace paths; or every one the root's recipes render that lists
+    // dependencies.
+    std::vector<std::string> charts;
+    for (const auto& d : dirs) {
+        std::string abs = filepath::IsAbs(d) ? d : filepath::Join(opts.cwd, d).str();
+        auto [rel, rerr] = filepath::Rel(root, abs);
+        std::string shown = rerr ? d : rel.str();
+        if (rerr || shown.starts_with("..") || !hasChart(shown)) {
+            out.errors.push_back(std::format("jolt generate helm.lock: \"{}\" isn't a chart directory of the workspace: it holds no Chart.yaml", d));
+            continue;
+        }
+        charts.push_back(shown);
+    }
+    if (!out.errors.empty()) {
+        out.exit_code = 1;
+        return out;
+    }
+    if (dirs.empty()) {
+        for (const auto& c : s.HelmCharts()) {
+            if (!hasChart(c)) continue;
+            auto [data, err] = os::ReadFile(filepath::Join(root, c, "Chart.yaml").str());
+            if (err) continue;
+            auto parsed = k8s::ParseChart(gopp::asStringView(data));
+            if (auto* ch = std::get_if<k8s::Chart>(&parsed); ch && !ch->dependencies.empty()) charts.push_back(c);
+        }
+    }
+    // The requests carry the credentials of the Docker config file for
+    // registries and of client.conf for chart repositories (K8S-005 rule 7);
+    // no value is in what it prints.
+    download::Options http = opts.http;
+    if (!http.credentials) http.credentials = s.Credentials();
+    auto redact = [&](std::string text) { return http.credentials ? http.credentials->Redact(std::move(text)) : text; };
+    auto [tmp, terr] = os::MkdirTemp("", "jolt-helm-*");
+    if (terr) {
+        out.exit_code = 1;
+        out.errors.push_back(std::format("jolt generate helm.lock: can't make a temporary directory: {}", std::string(terr.Error().view())));
+        return out;
+    }
+    for (const auto& c : charts) {
+        auto res = k8s::LockChart(filepath::Join(root, c).str(), c, tmp.str(), http);
+        if (!res.ok) {
+            out.exit_code = 1;
+            out.errors.push_back(redact(std::format("jolt generate helm.lock: {}", res.error)));
+            continue;
+        }
+        for (const auto& l : res.lines) print(redact(l));
     }
     (void)os::RemoveAll(tmp.str());
     return out;

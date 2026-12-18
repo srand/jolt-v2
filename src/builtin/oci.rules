@@ -38,6 +38,8 @@ rule oci.pull {
     archive = outputs(".oci.tar")
     digest  = outputs(".digest")
   }
+  # The repository the image is pulled from, for rule.k8s.images (K8S-004).
+  export image { image: string = image }
   # The image's fields, for the later use lines of the same task (DSL-008,
   # DOCKER-002): the fields archive, name, digest and platform of an
   # assigned result, as base.archive of base = use rule.oci.pull, or else

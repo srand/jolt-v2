@@ -876,6 +876,65 @@ std::variant<std::optional<Credentials>, std::string> CredentialsFor(const std::
 
 // ---- pull
 
+std::variant<std::vector<std::string>, std::string> ListTags(const Reference& ref, const download::Options& o) {
+    Repository repo(ref, "pull", o);
+    std::vector<std::string> tags;
+    std::string next = "tags/list";
+    for (int pages = 0; !next.empty() && pages < 1000; ++pages) {
+        Reply r = repo.Do("GET", next, {{"Accept", "application/json"}});
+        if (r.error || r.status != 200) return failure(std::format("{}/{}: the tags", ref.registry, ref.repository), r);
+        json::Value v;
+        if (json::Unmarshal(std::string_view(r.body), &v) || !v.IsObject()) {
+            return std::format("{}/{}: the registry's list of tags isn't JSON", ref.registry, ref.repository);
+        }
+        if (v["tags"].IsArray()) {
+            for (const auto& t : v["tags"].AsArray()) {
+                if (t.IsString()) tags.push_back(t.AsString().str());
+            }
+        }
+        next.clear();
+        (void)pages;
+    }
+    return tags;
+}
+
+std::variant<Manifest, std::string> GetManifest(const Reference& ref, const std::string& reference, const download::Options& o) {
+    Repository repo(ref, "pull", o);
+    Reply r = repo.Do("GET", "manifests/" + reference, acceptManifests);
+    if (r.error || r.status != 200) return failure(std::format("{}/{}: the manifest {}", ref.registry, ref.repository, reference), r);
+    Manifest m;
+    m.digest = digestOf(r.body);
+    m.media_type = r.contentType;
+    m.bytes = std::move(r.body);
+    return m;
+}
+
+std::optional<std::string> GetBlob(const Reference& ref, const std::string& digest, const std::string& file, const download::Options& o) {
+    Repository repo(ref, "pull", o);
+    gopp::ptr<gopp::hash::Hash> sum;
+    gopp::ptr<gos::File> out;
+    bool written = false;
+    auto restart = [&] {
+        sum = gopp::sha256::New();
+        if (out) out->Close();
+        auto [f, err] = gos::OpenFile(file, gos::O_WRONLY_ | gos::O_CREATE_ | gos::O_TRUNC_, 0666);
+        out = err ? nullptr : f;
+        written = !err;
+    };
+    auto sink = [&](std::span<const gopp::byte> got) -> std::optional<std::string> {
+        (void)sum->Write(got);
+        if (written) written = !out->Write(got).second;
+        if (!written) return std::format("can't write {}", file);
+        return std::nullopt;
+    };
+    Reply r = repo.Do("GET", "blobs/" + digest, {}, nullptr, sink, restart);
+    if (out) out->Close();
+    if (r.error || r.status != 200) return failure(std::format("{}/{}: the blob {}", ref.registry, ref.repository, digest), r);
+    std::string got = "sha256:" + hexOf(sum->Sum(gopp::slice<gopp::byte>()));
+    if (got != digest) return std::format("{}/{}: the blob {} has the digest {}", ref.registry, ref.repository, digest, got);
+    return std::nullopt;
+}
+
 std::variant<std::string, std::string> Pull(const PullJob& j, const std::string& archive, const std::string& tmp, const download::Options& o) {
     auto fail = [&](const std::string& why) { return std::variant<std::string, std::string>(std::in_place_index<1>, std::format("{}: {}", j.image, why)); };
     Repository repo(j.ref, "pull", o);

@@ -2,7 +2,7 @@
 
 A builtin rule declares its params by short names, such as `sources`. Its
 family is the first part of its name: `cxx`, `cmake`, `meson`, `autotools`, `http`,
-`patch`, `tree`, `archive`, `git`, `googletest`, `oci`, `go`, `rust`, `protobuf`, `flatbuffers`, `pytest`, `mkdocs` or `doxygen`. A task sets a param in task scope by its task-scope
+`patch`, `tree`, `archive`, `git`, `googletest`, `oci`, `go`, `rust`, `protobuf`, `flatbuffers`, `pytest`, `mkdocs`, `doxygen`, `k8s`, `helm` or `kustomize`. A task sets a param in task scope by its task-scope
 address `<family>.<name>` (`cxx.sources`), which every rule of the family
 the task uses receives, and in a `use rule.<name> { ... }` block by its
 short name (`sources`), for that rule only. The tables list both. See
@@ -1621,7 +1621,7 @@ come only from its own use block and their defaults: neither a task-scope
 
 | Artifact | Fields | Transitive |
 | --- | --- | --- |
-| `image` | `archive`: `[<task>.oci.tar]`; `digest`: `[<task>.digest]`, a file holding the digest of the image manifest; `name`; `platform` | no |
+| `image` | `archive`: `[<task>.oci.tar]`; `digest`: `[<task>.digest]`, a file holding the digest of the image manifest; `name`; `image`, the `image` param, which `rule.k8s.images` writes; `platform` | no |
 
 The fingerprint covers `image`, `digest` and `platform`, not `name`.
 
@@ -1701,6 +1701,83 @@ Credentials come from the registry's `auths` entry (`auth` or
 `~/.docker/config.json`; credential helpers aren't run. It exports no
 artifact.
 
+## Kubernetes rules
+
+`rule.k8s.manifests`, `rule.helm.template`, `rule.kustomize.build` and
+`rule.k8s.images` publish the artifact `manifests`, whose field `file` is
+one YAML stream `<task>.yaml`, each document a Kubernetes object after a
+line `---`, and provide `manifests`, that path in a list. A later
+`rule.k8s.images` or `rule.k8s.validate` of the task receives it as
+`k8s.manifests`; without one they read the `manifests` artifacts of the
+task's direct dependencies. A task has one `manifests` artifact: two
+unassigned use lines that both produce manifests are an error naming both,
+unless the later one reads the earlier one's, as `rule.k8s.images` does.
+Every document must be a mapping with `apiVersion`, `kind` and
+`metadata.name`; a `List` isn't split. Guide:
+[Kubernetes](../guide/kubernetes.md).
+
+| Rule | Param | Task-scope address | Type | Default | Meaning |
+| --- | --- | --- | --- | --- | --- |
+| `rule.k8s.manifests` | `files` | `k8s.files` | `list<path>` | required | The YAML files whose documents it publishes, in order; empty and comment-only documents are left out. |
+| `rule.k8s.images` | `manifests` | `k8s.manifests` | `list<path>` | the task's own, else its direct dependencies' | The manifests whose pod templates' images it pins. |
+| `rule.k8s.images` | `repositories` | `k8s.repositories` | `map<string, string>` | `{}` | For an image reference, the repository to write instead of the image's own. |
+| `rule.k8s.images` | `strict` | `k8s.strict` | `bool` | `false` | Whether an image no dependency's image matches is an error, not a warning. |
+| `rule.k8s.validate` | `manifests` | `k8s.manifests` | `list<path>` | as for `rule.k8s.images` | The manifests to validate. |
+| `rule.k8s.validate` | `schemas` | `k8s.schemas` | `path` | required | A directory of the OpenAPI v3 documents of a Kubernetes version (`*_openapi.json`, as `api/openapi-spec/v3`). |
+| `rule.k8s.validate` | `crds` | `k8s.crds` | `list<path>` | `[]` | YAML files of CustomResourceDefinitions. |
+| `rule.k8s.validate` | `strict` | `k8s.strict` | `bool` | `true` | Whether a field the schema doesn't define is an error. |
+| `rule.k8s.validate` | `allow_unknown` | `k8s.allow_unknown` | `list<string>` | `[]` | `<apiVersion>/<kind>` or `<apiVersion>/*` whose documents aren't validated. |
+| `rule.helm.template` | `chart` | `helm.chart` | `path` | `"."` | The chart directory, holding `Chart.yaml`: of the workspace or of a dependency's artifact. |
+| `rule.helm.template` | `release` | `helm.release` | `string` | `""`, the task's name | The release name. |
+| `rule.helm.template` | `namespace` | `helm.namespace` | `string` | `"default"` | The release's namespace. |
+| `rule.helm.template` | `values` | `helm.values` | `list<path>` | `[]` | Values files, applied in order. |
+| `rule.helm.template` | `set` | `helm.set` | `map<string, string>` | `{}` | Values as strings (`--set-string`), in key order, after `values`. |
+| `rule.helm.template` | `kube_version` | `helm.kube_version` | `string` | required | The Kubernetes version, `<major>.<minor>[.<patch>]`. |
+| `rule.helm.template` | `api_versions` | `helm.api_versions` | `list<string>` | `[]` | More API versions for `Capabilities.APIVersions`. |
+| `rule.helm.template` | `include_crds` | `helm.include_crds` | `bool` | `true` | Whether the chart's CRDs are rendered. |
+| `rule.helm.template` | `hooks` | `helm.hooks` | `bool` | `true` | Whether hook resources are rendered. |
+| `rule.helm.template` | `args` | `helm.args` | `list<string>` | `[]` | More arguments to `helm template`; not `--repo`, `--dependency-update`, `--output-dir`, `--post-renderer`, `--namespace`, `--kube-version` or `--values` (`-f`). |
+| `rule.kustomize.build` | `dir` | `kustomize.dir` | `path` | `"."` | The kustomization's directory. |
+| `rule.kustomize.build` | `inputs` | `kustomize.inputs` | `list<path>` | `[]`, every file below `dir` | The files the build may read, as `glob("../../base/**") + glob("**")` for an overlay. |
+| `rule.kustomize.build` | `args` | `kustomize.args` | `list<string>` | `[]` | More arguments to `kustomize build`; not `--enable-helm`, `--enable-alpha-plugins`, `--enable-exec` or `--output` (`-o`). |
+| `rule.helm.pull` | `chart` | use block only | `string` | required | `oci://<registry>/<repository>`, or `<repository URL>/<name>`. |
+| `rule.helm.pull` | `version` | use block only | `string` | required | The chart's exact version. |
+| `rule.helm.pull` | `digest` | use block only | `string` | required | `sha256:<hex>`: of the OCI manifest for `oci://`, else of the `.tgz`. |
+
+| Rule | Artifact | Fields | Transitive |
+| --- | --- | --- | --- |
+| `rule.k8s.manifests`, `rule.k8s.images`, `rule.helm.template`, `rule.kustomize.build` | `manifests` | `file`: `<task>.yaml` | no |
+| `rule.k8s.validate` | `validate` | `file`: `<task>.validated`, empty | no |
+| `rule.helm.pull` | `chart` | `archive`: `<name>-<version>.tgz`; `dir`: `chart/`, the chart unpacked; `name`; `version`; `digest` | no |
+
+Jolt performs `k8s.manifests`, `k8s.images`, `k8s.validate` and
+`helm.pull` itself, without a command or a sandbox; no job gets network
+access. `helm.template` runs `${host.helm} template <release> <chart>
+--namespace <namespace> --kube-version <kube_version>`, then
+`--api-versions`, `--include-crds`, `--no-hooks`, `-f` and
+`--set-string` as the params say, then `args`, with `HOME`,
+`HELM_CACHE_HOME`, `HELM_CONFIG_HOME` and `HELM_DATA_HOME` empty
+directories of the job; `kustomize.build` runs `${host.kustomize} build
+<dir>` then `args` in the root of the task's workspace. Their standard
+output is the manifests; their standard error is shown after the job's
+line. Neither uses a C/C++ toolchain.
+
+`rule.k8s.images` replaces each image field of a pod template
+(`containers`, `initContainers` and `ephemeralContainers` of a Pod, of
+`spec.template.spec` of a Deployment, ReplicaSet, StatefulSet, DaemonSet,
+Job, ReplicationController and PodTemplate, and of
+`spec.jobTemplate.spec.template.spec` of a CronJob) that equals a tag of a
+built image or the `name` of a pulled one of a direct dependency with
+`<repository>:<tag>@<digest>`, every other byte of the document kept.
+`rule.k8s.validate` checks each document against the schema of its
+`apiVersion` and `kind`, from `schemas` or a served version of a
+CustomResourceDefinition of `crds` or of the manifests, and reports every
+error with the document's file, position, kind, namespace and name and
+the field's path. A workspace chart whose `Chart.yaml` lists dependencies
+is rendered from a copy in `${tmp}/chart`, with the charts of its
+`jolt.helm.lock` staged in `charts/` by `helm.pull` jobs (see
+[jolt generate helm.lock](cli.md#jolt-generate-helmlock)).
+
 ## Builtin host programs
 
 | Name | Definition |
@@ -1715,6 +1792,8 @@ artifact.
 | `protoc-gen-go-grpc` | `host protoc-gen-go-grpc` |
 | `doxygen` | `host doxygen`, unless the workspace defines it, which it may |
 | `dot` | `host dot { dirs = ["../lib"] }`, with its plugins, unless the workspace defines it, which it may |
+| `helm` | `host helm`, unless the workspace defines it, which it may |
+| `kustomize` | `host kustomize`, unless the workspace defines it, which it may |
 
 ## Artifacts any task can export
 

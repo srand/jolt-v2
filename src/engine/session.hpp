@@ -474,6 +474,14 @@ struct NugetLockResult {
 // packages, and writes their lock files; print gets each line of output.
 NugetLockResult NugetLock(const SessionOptions& opts, const std::vector<std::string>& names, const std::function<void(const std::string&)>& print);
 
+// jolt generate helm.lock [<dir>...] (K8S-005 rules 4 to 9): locks the
+// dependencies of the charts in the named directories (relative to the
+// working directory), or of every workspace chart a task of the workspace
+// root's recipes renders with rule.helm.template; print gets each line of
+// output. Exit code 1 for a chart that can't be locked, 2 for an error of
+// the recipes or rules.
+NugetLockResult HelmLock(const SessionOptions& opts, const std::vector<std::string>& dirs, const std::function<void(const std::string&)>& print);
+
 // Whether a bare jolt builds the task named default (ENGINE-013): not outside
 // a workspace, nor in one whose recipes parse and define no task named
 // default, where it prints the help instead; otherwise it does, so that the

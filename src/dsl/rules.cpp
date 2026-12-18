@@ -22,6 +22,8 @@
 #include "java/primitives.hpp"
 #include "download/git.hpp"
 #include "docs/docs.hpp"
+#include "k8s/helm.hpp"
+#include "k8s/k8s.hpp"
 #include "dsl/format.hpp"
 #include "patch/patch.hpp"
 #include "files/files.hpp"
@@ -1611,6 +1613,8 @@ private:
     // unassigned rule.oci.pull provided reaches them (DSL-008 rules 8 and
     // 21, DOCKER-002 rule 9).
     static bool ownBlockOnly(const RuleDef& def, const std::string& param) {
+        // rule.helm.pull's params too (K8S-005 rule 1).
+        if (def.name == "helm.pull" && def.file.starts_with("<builtin>/")) return param == "chart" || param == "version" || param == "digest";
         return def.name == "oci.pull" && def.file.starts_with("<builtin>/") && (param == "name" || param == "digest" || param == "platform");
     }
 
@@ -4437,6 +4441,30 @@ private:
             auto read = [this](const std::string& p) -> std::optional<std::string> { return readFile(inWorkspace(ctx_.workspace, p)); };
             if (auto e = flatbuffers::Check(fields, t_.name, fileDir(t_.file), paramOf, read)) failAt(e->field, e->message);
         }
+        // The Kubernetes rules (K8S-001 to K8S-006): their errors are found
+        // where the task sets the param, or else at the use line.
+        auto failK8s = [&](const std::string& field, const std::string& message) {
+            if (auto p = fieldParam.find(field); p != fieldParam.end()) {
+                auto v = values_.find(Address(run.def, p->second));
+                if (blockPos_.contains(p->second) || (v != values_.end() && v->second.from_task)) failAt(field, message);
+            }
+            if (use_) fail(use_->file, use_->stmt->pos, message);
+            failAt(field, message);
+        };
+        if (k8s::IsPrimitive(kind)) {
+            if (kind == "k8s.images") fields[k8s::ImagesField] = k8sImages();  // K8S-004 rule 2
+            k8s::Workspace w;
+            w.is_file = [this](const std::string& p) { return isRegularFile(inWorkspace(ctx_.workspace, p)); };
+            w.is_dir = [this](const std::string& p) { return isDirectory(inWorkspace(ctx_.workspace, p)); };
+            w.entries = [this](const std::string& p) {
+                std::vector<std::string> out;
+                for (const auto& f : filesBelow(inWorkspace(ctx_.workspace, p), false)) {
+                    if (f.find('/') == std::string::npos) out.push_back(f);
+                }
+                return out;
+            };
+            if (auto e = k8s::Check(kind, fields, t_.name, paramOf, w)) failK8s(e->field, e->message);
+        }
 
         cxx::Context ctx;
         if (auto tc = config_->attrs.find("toolchain"); tc != config_->attrs.end()) ctx.toolchain = tc->second.Plain();
@@ -4647,6 +4675,86 @@ private:
                 if (auto pre = usePch(lang, header->second, run)) fields[cxx::PrecompiledField] = *pre;
             }
         }
+        // A workspace chart's dependencies, staged in the job's copy of the
+        // chart: those of its jolt.helm.lock by helm.pull jobs, and file://
+        // charts of the workspace (K8S-005 rule 8).
+        if (kind == "helm.template" && fields.at("chart").producer.empty()) {
+            std::vector<std::pair<std::string, Value>> staged, stagedDirs;
+            std::set<std::string> visited;
+            std::function<void(const std::string&, const std::string&)> stage = [&](const std::string& dir, const std::string& prefix) {
+                if (!visited.insert(dir + "\x1f" + prefix).second) return;
+                const std::string shown = dir.empty() ? std::string(".") : dir;
+                auto text = readFile(inWorkspace(ctx_.workspace, dir.empty() ? std::string("Chart.yaml") : dir + "/Chart.yaml"));
+                if (!text) failK8s("chart", std::format("the task \"{}\": the chart {} has no Chart.yaml", t_.name, shown));
+                auto parsed = k8s::ParseChart(*text);
+                if (auto* e = std::get_if<std::string>(&parsed)) failK8s("chart", std::format("the task \"{}\": {}/Chart.yaml: {}", t_.name, shown, *e));
+                const k8s::Chart& chart = std::get<k8s::Chart>(parsed);
+                std::vector<std::string> vendored;
+                const std::string charts = dir.empty() ? std::string("charts") : dir + "/charts";
+                if (isDirectory(inWorkspace(ctx_.workspace, charts))) {
+                    for (const auto& f : filesBelow(inWorkspace(ctx_.workspace, charts), false)) vendored.push_back(f.substr(0, f.find('/')));
+                }
+                std::optional<k8s::Lock> lock;
+                const std::string lockFile = (dir.empty() ? std::string() : dir + "/") + k8s::LockFileName;
+                auto needLock = [&]() -> const k8s::Lock& {
+                    if (lock) return *lock;
+                    const std::string run = std::format("run jolt generate helm.lock {}", shown);
+                    auto lt = readFile(inWorkspace(ctx_.workspace, lockFile));
+                    if (!lt) {
+                        failK8s("chart", std::format("the task \"{}\": the chart {} lists dependencies, and its lock file {} doesn't exist: {}", t_.name,
+                                                     shown, lockFile, run));
+                    }
+                    auto pl = k8s::ParseLock(*lt);
+                    if (auto* e = std::get_if<k8s::LockError>(&pl)) {
+                        failK8s("chart", std::format("the task \"{}\": the chart {}: its lock file {} {}: {}: {}", t_.name, shown, lockFile,
+                                                     e->line > 0 ? std::format("line {}", e->line) : std::format("field {}", e->field), e->message, run));
+                    }
+                    lock = std::get<k8s::Lock>(std::move(pl));
+                    if (lock->input_hash != chart.input_hash) {
+                        failK8s("chart", std::format("the task \"{}\": the chart {}: its lock file {} is stale: the dependencies of its Chart.yaml "
+                                                     "changed since it was written: {}",
+                                                     t_.name, shown, lockFile, run));
+                    }
+                    return *lock;
+                };
+                for (const auto& d : chart.dependencies) {
+                    // Vendored in the chart's own charts/ (rule 8).
+                    if (std::any_of(vendored.begin(), vendored.end(), [&](const std::string& v) {
+                            return v == d.name || v == d.name + "-" + d.version + ".tgz";
+                        })) {
+                        continue;
+                    }
+                    if (d.repository.starts_with("file://")) {
+                        const std::string rel = d.repository.substr(7);
+                        std::string at = filepath::Clean(dir.empty() ? rel : dir + "/" + rel).str();
+                        if (at == ".") at.clear();
+                        if (!isRegularFile(inWorkspace(ctx_.workspace, at.empty() ? std::string("Chart.yaml") : at + "/Chart.yaml"))) {
+                            failK8s("chart", std::format("the task \"{}\": the chart {}: the dependency \"{}\" names {}, which isn't a chart directory "
+                                                         "of the workspace",
+                                                         t_.name, shown, d.Key(), d.repository));
+                        }
+                        std::vector<Value> files;
+                        for (const auto& f : filesBelow(inWorkspace(ctx_.workspace, at), false)) files.push_back(Value::Path(at.empty() ? f : at + "/" + f));
+                        staged.emplace_back(prefix + "charts/" + d.name + "/", Value::List(std::move(files)));
+                        stagedDirs.emplace_back(prefix + "charts/" + d.name + "/", Value::String(at));
+                        stage(at, prefix + "charts/" + d.name + "/");
+                        continue;
+                    }
+                    const k8s::Lock& l = needLock();
+                    auto e = l.dependencies.find(d.Key());
+                    if (e == l.dependencies.end()) {
+                        failK8s("chart", std::format("the task \"{}\": the chart {}: its lock file {} is stale: it has no entry \"{}\": run jolt "
+                                                     "generate helm.lock {}",
+                                                     t_.name, shown, lockFile, d.Key(), shown));
+                    }
+                    const std::string id = declare(k8s::PullFields(e->second.chart, e->second.version, e->second.digest), "helm.pull");
+                    staged.emplace_back(prefix + "charts/" + d.name + "-" + e->second.version + ".tgz", Value::Generated(id, out_.jobs.back().outputs.front()));
+                }
+            };
+            stage(fields.at("chart").text, "");
+            if (!staged.empty()) fields[k8s::StagedField] = Value::Map(std::move(staged));
+            if (!stagedDirs.empty()) fields[k8s::StagedDirsField] = Value::Map(std::move(stagedDirs));
+        }
         if (buildPlans.empty()) {
             declare(std::move(fields), kind);
             return;
@@ -4784,6 +4892,45 @@ private:
     }
     std::optional<dotnet::Lock> lock_;
 
+    // The images of the task's direct dependencies, for a k8s.images job
+    // (K8S-004 rule 2): for each, its task, the references a manifest's
+    // image field matches (a built image's tags, a pulled image's name),
+    // whether it is pulled, a pulled image's repository, and the file that
+    // holds its digest.
+    Value k8sImages() const {
+        std::vector<Value> out;
+        if (!ctx_.direct) return Value::List(std::move(out));
+        for (const auto& [task, arts] : ctx_.direct->artifacts) {
+            for (const auto& [art, fieldsOf] : arts.entries) {
+                if (art != "image") continue;
+                std::vector<Value> refs;
+                Value digest = Value::None();
+                std::string image;
+                bool pulled = false;
+                for (const auto& [name, v] : fieldsOf.entries) {
+                    if (name == "tags") {
+                        for (const auto& t : v.items) refs.push_back(Value::String(t.Plain()));
+                    } else if (name == "name" && v.kind != Value::Kind::list && !v.IsNone()) {
+                        refs.push_back(Value::String(v.Plain()));
+                        pulled = true;
+                    } else if (name == "image" && !v.IsNone()) {
+                        image = v.Plain();
+                        pulled = true;
+                    } else if (name == "digest") {
+                        digest = v.kind == Value::Kind::list ? (v.items.empty() ? Value::None() : v.items.front()) : v;
+                    }
+                }
+                if (digest.IsNone() || refs.empty()) continue;
+                out.push_back(Value::Map({{"task", Value::String(task)},
+                                          {"refs", Value::List(std::move(refs))},
+                                          {"pulled", Value::Bool(pulled)},
+                                          {"image", Value::String(image)},
+                                          {"digest", digest}}));
+            }
+        }
+        return Value::List(std::move(out));
+    }
+
     // provides <name> += <list> (DSL-008): the field <name> of the result
     // of an assigned use, or else the task-scope value <family>.<name> of
     // the rule's own family, for the use lines after this one.
@@ -4797,6 +4944,23 @@ private:
             auto it = std::find_if(provided_.begin(), provided_.end(), [&](const auto& f) { return f.first == s.name; });
             if (it == provided_.end()) it = provided_.insert(provided_.end(), {s.name, TaskValue{}});
             it->second.pieces.push_back(std::move(piece));
+            return;
+        }
+        // The manifests of a builtin rule of the families k8s, helm and
+        // kustomize reach the later use lines as k8s.manifests, in place of
+        // those of an earlier use line, which only a rule that reads them
+        // may replace (K8S-001 rules 2, 6 and 7).
+        if (s.name == "manifests" && run.def.file == "<builtin>/k8s.rules") {
+            TaskValue& tv = values_["k8s.manifests"];
+            auto earlier = std::find_if(tv.pieces.begin(), tv.pieces.end(), [](const Piece& p) { return p.from.kind == "provided"; });
+            if (earlier != tv.pieces.end() && !paramNames(run.def).contains("manifests")) {
+                fail(use_->file, use_->stmt->pos,
+                     std::format("the task \"{}\" publishes manifests from two use lines, {}:{} and {}:{}: a task has one manifests artifact; assign "
+                                 "one of them a result, as r = use rule.{}, or require a task that publishes the other",
+                                 t_.name, earlier->use_file, earlier->use_pos.line, use_->file, use_->stmt->pos.line, run.def.name));
+            }
+            std::erase_if(tv.pieces, [](const Piece& p) { return p.from.kind == "provided"; });
+            tv.pieces.push_back(std::move(piece));
             return;
         }
         values_[run.def.family + "." + s.name].pieces.push_back(std::move(piece));

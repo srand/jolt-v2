@@ -1,0 +1,158 @@
+# The builtin Kubernetes rules (K8S-001 to K8S-006), in the families k8s,
+# helm and kustomize (DSL-008): tasks set their params as k8s.<name>,
+# helm.<name> and kustomize.<name>.
+#
+# The rules that produce manifests, rule.k8s.manifests, rule.helm.template,
+# rule.kustomize.build and rule.k8s.images, publish the artifact manifests,
+# whose field file is one YAML stream <task>.yaml, one object a document,
+# and provide manifests, the path of that file in a list, which a later
+# rule.k8s.images or rule.k8s.validate of the task receives as
+# k8s.manifests. Without one, those rules read the manifests artifacts of
+# the task's direct dependencies (K8S-001 rule 6).
+#
+# Jolt performs k8s.manifests, k8s.images, k8s.validate and helm.pull
+# itself, without a command or a sandbox. helm and kustomize are builtin
+# host programs (DSL-015) that a workspace may define itself; their jobs
+# run them without network.
+
+host helm
+
+host kustomize
+
+# The YAML files of files, their documents in order, as one stream.
+rule k8s.manifests {
+  param files: list<path>
+
+  job k8s.manifests {
+    files = files
+  }
+
+  export manifests {
+    file: path = outputs(".yaml")[0]
+  }
+  provide manifests = outputs(".yaml")
+}
+
+# The manifests with the images of pod templates that match an image of a
+# direct dependency (its tags, or a pulled image's name) pinned to its
+# digest, <repository>:<tag>@<digest>; repositories gives another
+# repository for a reference. With strict, an image left unpinned is an
+# error, and otherwise a warning.
+rule k8s.images {
+  param manifests: list<path> = deps.manifests.file
+  param repositories: map<string, string> = {}
+  param strict: bool = false
+
+  job k8s.images {
+    manifests    = manifests
+    repositories = repositories
+    strict       = strict
+  }
+
+  export manifests {
+    file: path = outputs(".yaml")[0]
+  }
+  provide manifests = outputs(".yaml")
+}
+
+# The manifests validated against the OpenAPI v3 documents of a
+# Kubernetes version in the directory schemas and the
+# CustomResourceDefinitions of crds and of the manifests themselves. Its
+# artifact validate holds file, an empty <task>.validated.
+rule k8s.validate {
+  param manifests: list<path> = deps.manifests.file
+  param schemas: path
+  param crds: list<path> = []
+  param strict: bool = true
+  param allow_unknown: list<string> = []
+
+  job k8s.validate {
+    manifests     = manifests
+    schemas       = schemas
+    crds          = crds
+    strict        = strict
+    allow_unknown = allow_unknown
+  }
+
+  export validate {
+    file: path = outputs(".validated")[0]
+  }
+}
+
+# The chart rendered by helm template for kube_version; release "" is the
+# task's name. The dependencies its Chart.yaml lists are staged from its
+# jolt.helm.lock (K8S-005).
+rule helm.template {
+  param chart: path = "."
+  param release: string = ""
+  param namespace: string = "default"
+  param values: list<path> = []
+  param set: map<string, string> = {}
+  param kube_version: string
+  param api_versions: list<string> = []
+  param include_crds: bool = true
+  param hooks: bool = true
+  param args: list<string> = []
+
+  job helm.template {
+    chart        = chart
+    release      = release
+    namespace    = namespace
+    values       = values
+    set          = set
+    kube_version = kube_version
+    api_versions = api_versions
+    include_crds = include_crds
+    hooks        = hooks
+    args         = args
+  }
+
+  export manifests {
+    file: path = outputs(".yaml")[0]
+  }
+  provide manifests = outputs(".yaml")
+}
+
+# A Kustomize overlay built by kustomize build in the root of the task's
+# workspace; inputs [] is every file below dir.
+rule kustomize.build {
+  param dir: path = "."
+  param inputs: list<path> = []
+  param args: list<string> = []
+
+  job kustomize.build {
+    dir    = dir
+    inputs = inputs
+    args   = args
+  }
+
+  export manifests {
+    file: path = outputs(".yaml")[0]
+  }
+  provide manifests = outputs(".yaml")
+}
+
+# A chart pinned by its digest, fetched by Jolt: from an OCI registry for
+# oci://<registry>/<repository>, else from the repository of
+# <repository URL>/<name>. Its params are set in its use block only.
+rule helm.pull {
+  param chart: string
+  param version: string
+  param digest: string
+
+  job helm.pull {
+    chart   = chart
+    version = version
+    digest  = digest
+  }
+
+  export chart {
+    archive: path   = outputs(".tgz")[0]
+    dir: path       = outputs("chart/")[0]
+    name: string    = replace(outputs(".tgz")[0].name, "-${version}.tgz", "")
+    version: string = version
+    digest: string  = digest
+  }
+  provide archive = outputs(".tgz")[0]
+  provide dir = outputs("chart/")[0]
+}

@@ -12,7 +12,9 @@
 // rule.rust.test (RUST-001, RUST-002), rule.pytest (PYTHON-002), and
 // rule.zig.executable, rule.zig.library and rule.zig.test (ZIG-001,
 // ZIG-002), rule.java.library, rule.java.executable and rule.java.test
-// (JAVA-003, JAVA-004), rule.mkdocs and rule.doxygen (DOCS-001, DOCS-002), and the
+// (JAVA-003, JAVA-004), rule.mkdocs and rule.doxygen (DOCS-001, DOCS-002),
+// the Kubernetes rules rule.k8s.*, rule.helm.* and rule.kustomize.build with
+// the host programs helm and kustomize (K8S-001 to K8S-006), and the
 // builtin presets, such as preset.release and
 // preset.cxx.asan (DSL-032, CXX-011).
 #pragma once

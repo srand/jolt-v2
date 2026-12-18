@@ -119,6 +119,24 @@ std::variant<std::optional<Credentials>, std::string> CredentialsFor(const std::
 std::variant<std::string, std::string> Pull(const PullJob& j, const std::string& archive, const std::string& tmp,
                                             const download::Options& o);
 
+// The tags of a repository, as the registry lists them (the OCI
+// distribution API's tags/list, following its Link pages), for jolt
+// generate helm.lock (K8S-005). An error names the repository.
+std::variant<std::vector<std::string>, std::string> ListTags(const Reference& repo, const download::Options& o);
+
+// A manifest of a repository by tag or digest: its bytes, media type and
+// digest (of its bytes). An error names the reference.
+struct Manifest {
+    std::string bytes;
+    std::string media_type;
+    std::string digest;
+};
+std::variant<Manifest, std::string> GetManifest(const Reference& repo, const std::string& reference, const download::Options& o);
+
+// A blob of a repository written to file once its digest matches; an error
+// names the blob.
+std::optional<std::string> GetBlob(const Reference& repo, const std::string& digest, const std::string& file, const download::Options& o);
+
 // One reference an image was pushed to.
 struct Pushed {
     std::string ref;

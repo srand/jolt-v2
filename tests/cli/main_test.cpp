@@ -63,13 +63,14 @@ TEST(CLI, ShortFlagForKeepGoingIsAccepted) {
 }
 
 // jolt generate <generator> (CLI-002). The generators of this build: compdb
-// and maven.lock; nuget.lock and helm.lock join them as they are added.
+// helm.lock, maven.lock and nuget.lock.
 TEST(CLI002, S03_WithoutAGeneratorTheGeneratorsAreListed) {
     for (std::vector<std::string> args : {std::vector<std::string>{"generate"}, {"generate", "--help"}}) {
         auto r = run(args);
         EXPECT_EQ(r.code, 0) << args.size();
         // One per line, its name and its one-line description.
         EXPECT_NE(r.out.find("\n  compdb      Write a compilation database"), std::string::npos) << r.out;
+        EXPECT_NE(r.out.find("\n  helm.lock   Pin Helm charts' dependencies"), std::string::npos) << r.out;
         EXPECT_NE(r.out.find("\n  maven.lock  Resolve java toolchains' Maven artifacts"), std::string::npos) << r.out;
         EXPECT_NE(r.out.find("\n  nuget.lock  Resolve dotnet toolchains' NuGet packages"), std::string::npos) << r.out;
         EXPECT_NE(r.out.find("jolt generate [command]"), std::string::npos) << r.out;
@@ -102,6 +103,7 @@ TEST(CLI002, S05_AnUnknownGeneratorIsAUsageErrorWithASuggestion) {
     EXPECT_NE(e.find("unknown generator \"compbd\" for \"jolt generate\""), std::string::npos) << e;
     EXPECT_NE(e.find("Did you mean this?\n\tcompdb\n"), std::string::npos) << e;
     EXPECT_NE(e.find("The generators:\n  compdb  Write a compilation database"), std::string::npos) << e;
+    EXPECT_NE(e.find("\n  helm.lock   Pin Helm charts' dependencies"), std::string::npos) << e;
     EXPECT_NE(e.find("\n  maven.lock  Resolve java toolchains' Maven artifacts"), std::string::npos) << e;
     EXPECT_NE(e.find("\n  nuget.lock  Resolve dotnet toolchains' NuGet packages"), std::string::npos) << e;
     // Nothing ran: nothing was written in the workspace.

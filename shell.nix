@@ -19,7 +19,8 @@
 # lld-link and llvm-lib with the msvc CRT and Windows SDK that xwin
 # downloads, for the tests of an msvc toolchain from a task (DSL-016,
 # CXX-004), doxygen and graphviz's dot, which the tests of rule.doxygen
-# run (DOCS-002), a JDK 21 with the JUnit Platform console launcher's
+# run (DOCS-002), helm and kustomize, which the tests of the Kubernetes
+# rules run (K8S-002, K8S-003), a JDK 21 with the JUnit Platform console launcher's
 # jar, for the tests of the java toolchain and the Java rules (JAVA-001 to
 # JAVA-004), and the .NET 8 SDK, which the tests of the .NET rules build
 # with (DOTNET-001 to DOTNET-003); building the shell accepts Microsoft's
@@ -418,6 +419,9 @@ let
     # doxygen, and graphviz's dot for its graphs, which the tests of
     # rule.doxygen run (DOCS-002).
     ln -s ${pkgs.doxygen}/bin/doxygen ${pkgs.graphviz}/bin/dot $out/bin/
+    # helm and kustomize, which the tests of rule.helm.template and
+    # rule.kustomize.build run (K8S-002, K8S-003).
+    ln -s ${pkgs.kubernetes-helm}/bin/helm ${pkgs.kustomize}/bin/kustomize $out/bin/
     # The .NET 8 SDK, the binary cache's build of Microsoft's, which the
     # tests of the dotnet toolchain, jolt generate nuget.lock and the .NET rules
     # build with (DOTNET-001 to DOTNET-003): its dotnet, whose links lead to

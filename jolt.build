@@ -51,11 +51,11 @@ task jolt.lib {
 
   switch config.os {
     case "windows" {
-      requires    = [gopp, gopp.cmd, gopp.sys, gopp.term, gopp.zstd, gopp.lz4, gopp.xz, gopp.bzip2, blake3, jolt.proto]
+      requires    = [gopp, gopp.cmd, gopp.sys, gopp.term, gopp.zstd, gopp.lz4, gopp.xz, gopp.bzip2, gopp.yaml, blake3, jolt.proto]
       cxx.sources = [for f in glob("src/*/*.cpp") if !(f.name in ["linux.cpp", "seccomp.cpp", "record.cpp"] || ends_with(f.name, "_linux.cpp")): f]
     }
     default {
-      requires    = [gopp, gopp.cmd, gopp.sys, gopp.term, gopp.pty, gopp.zstd, gopp.lz4, gopp.xz, gopp.bzip2, blake3, jolt.proto]
+      requires    = [gopp, gopp.cmd, gopp.sys, gopp.term, gopp.pty, gopp.zstd, gopp.lz4, gopp.xz, gopp.bzip2, gopp.yaml, blake3, jolt.proto]
       cxx.sources = glob("src/*/*.cpp")
     }
   }
@@ -203,6 +203,8 @@ task jolt.verify {
     use host.clang-tidy
     use host.doxygen
     use host.dot
+    use host.helm
+    use host.kustomize
     filter = filter
     brief  = true
   }

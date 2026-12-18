@@ -28,6 +28,8 @@
 #include "python/packages.hpp"
 #include "python/pytest.hpp"
 #include "docs/docs.hpp"
+#include "k8s/k8s.hpp"
+#include "k8s/manifests.hpp"
 #include "ident/go.hpp"
 #include "ident/rust.hpp"
 #include "ident/run.hpp"
@@ -2253,7 +2255,7 @@ bool ExecutesCommands(const std::string& kind) {
     return !(kind == "http" || kind == "perl.fetch" || kind == "java.artifacts" || kind == "java.report" || kind == "patch" || kind == "tree" || kind == "archive" || kind == "git" || kind == "cxx.embed" || kind == "cxx.embed_header" ||
              kind == "go.modules" || kind == "rust.crates" || cmake::native::IsImport(kind) || kind == "googletest.report" ||
              kind == "go.report" || kind == "rust.report" || kind == "pytest.report" || kind == "oci.pull" || kind == "oci.push" ||
-             kind == "oci.build" || kind == "coverage.report" || publish::IsPrimitive(kind) || sbom::IsPrimitive(kind));
+             kind == "oci.build" || kind == "coverage.report" || publish::IsPrimitive(kind) || sbom::IsPrimitive(kind) || k8s::RunsNoCommand(kind));
 }
 
 bool UsesSyslibModules(const std::string& kind) {
@@ -6473,6 +6475,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (req.job && publish::IsPrimitive(req.job->kind)) return runHttpPut(req, root);  // PUBLISH-001
     if (req.job && req.job->kind == "sbom.license") return runSbomLicense(req, root);  // SBOM-001
     if (req.job && req.job->kind == "sbom") return runSbom(req);                       // SBOM-001
+    if (req.job && k8s::RunsNoCommand(req.job->kind)) return runK8s(req, root);  // K8S-001, K8S-004 to K8S-006
     if (req.job && req.job->kind == "oci.build") return runOciBuild(req, root);  // DOCKER-001
     if (req.job && req.job->kind == "oci.run") return runOciRun(req, root);  // DOCKER-004
     // A zig job with cc in a configuration that names a C/C++ toolchain
@@ -6786,6 +6789,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         plJob && !req.task_toolchain && (job.kind == "perl.lib" || (job.kind == "job" && !req.config->CxxToolchain()));
     // A doxygen job uses no C/C++ toolchain (DOCS-002 rule 8).
     const bool doxygenJob = job.kind == "doxygen";
+    // Nor do helm.template and kustomize.build, which run only their host
+    // program (K8S-002, K8S-003).
+    const bool k8sJob = k8s::RunsHost(job.kind);
     // A zig.build or zig.test job runs the configuration's zig toolchain
     // (ZIG-001, ZIG-002), and no C/C++ toolchain.
     const bool zigJob = zig::IsPrimitive(job.kind);
@@ -6898,7 +6904,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // The toolchain: a task's (DSL-016), whose identity is its kind and the
     // fingerprints of the jobs that produce it, or the machine's.
     Toolchain t;
-    if (req.task_toolchain && !pyJob && !zigJob && !doxygenJob && !dotnetOnly && !javaJob) {
+    if (req.task_toolchain && !pyJob && !zigJob && !doxygenJob && !k8sJob && !dotnetOnly && !javaJob) {
         const TaskToolchain& tt = *req.task_toolchain;
         t.spec.kind = tt.kind;
         ident::Hasher h;
@@ -6951,7 +6957,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             t = std::get<Toolchain>(std::move(tc));
             res.root_toolchain = RootDrivers{t.spec.kind, t.spec.cc, t.spec.cxx, t.spec.ar};
         }
-    } else if (((!goJob && !rustJob) || cgo || rustCxx) && !pyJob && !zigJob && !perlOnly && !doxygenJob && !dotnetOnly && !javaJob) {
+    } else if (((!goJob && !rustJob) || cgo || rustCxx) && !pyJob && !zigJob && !perlOnly && !doxygenJob && !k8sJob && !dotnetOnly && !javaJob) {
         auto tc = toolchain(*req.config, req.own_toolchain);
         if (auto* e = std::get_if<std::string>(&tc)) {
             // A toolchain no worker has names the job too (DIST-001).
@@ -7087,7 +7093,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         auto chosen = [&](const ident::Digest& id) {
             if (id != ident::Digest{} && std::find(res.toolchains.begin(), res.toolchains.end(), id) == res.toolchains.end()) res.toolchains.push_back(id);
         };
-        const bool cxxUsed = ((!goJob && !rustJob) || cgo || rustCxx) && !pyJob && !zigJob && !perlOnly && !doxygenJob && !dotnetOnly && !javaJob &&
+        const bool cxxUsed = ((!goJob && !rustJob) || cgo || rustCxx) && !pyJob && !zigJob && !perlOnly && !doxygenJob && !k8sJob && !dotnetOnly && !javaJob &&
                              !req.task_toolchain;
         if (cxxUsed && t.chosen) chosen(t.identity);
         if (gt && gt->store_paths.empty()) chosen(gt->identity);
@@ -9958,6 +9964,63 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     spec.home = slash(stage, "home");
     spec.scratch = slash(stage, "scratch");
     if (image) spec.root = image->fs.rootfs;  // SANDBOX-008
+    // helm and kustomize read no configuration of the machine: their homes
+    // are empty directories of the job (K8S-002 rule 3, K8S-003 rule 3).
+    // kustomize builds in the root of the task's workspace; helm renders
+    // a chart whose dependencies are staged from a copy of it in ${tmp}
+    // (K8S-005 rule 8).
+    if (k8sJob) {
+        if (job.kind == "kustomize.build") spec.cwd = normal(root);
+        if (job.kind == "helm.template") {
+            for (const auto& [k, sub] : {std::pair<const char*, const char*>{"HELM_CACHE_HOME", "cache"}, {"HELM_CONFIG_HOME", "config"}, {"HELM_DATA_HOME", "data"}}) {
+                const std::string dir = slash(slash(slash(stage, "home"), ".helm"), sub);
+                os::MkdirAll(dir, 0777);
+                std::erase_if(spec.env, [&](const auto& kv) { return kv.first == k; });
+                spec.env.emplace_back(k, dir);
+            }
+        }
+        if (auto st = job.fields.find(k8s::StagedField); st != job.fields.end() && !st->second.entries.empty()) {
+            const dsl::Value& chart = job.fields.at("chart");
+            const std::string copy = slash(slash(stage, "tmp"), k8s::ChartCopy);
+            auto copyTree = [&](const std::string& from, const std::string& to) -> std::optional<std::string> {
+                std::vector<std::string> files;
+                if (auto err = treeEntries(from, from, false, files)) return std::format("{}: {}", from, errText(err));
+                for (const auto& f : files) {
+                    if (!isRegular(slash(from, f))) continue;
+                    auto [data, rerr] = os::ReadFile(slash(from, f));
+                    if (rerr) return std::format("{}: {}", slash(from, f), errText(rerr));
+                    os::MkdirAll(parentPath(slash(to, f)), 0777);
+                    if (auto werr = os::WriteFile(slash(to, f), data, 0644)) return std::format("{}: {}", slash(to, f), errText(werr));
+                }
+                return std::nullopt;
+            };
+            if (auto e = copyTree(slash(root, chart.text), copy)) {
+                res.error = std::format("{}: can't copy the chart: {}", req.name, *e);
+                return res;
+            }
+            const dsl::Value* dirs = job.fields.contains(k8s::StagedDirsField) ? &job.fields.at(k8s::StagedDirsField) : nullptr;
+            for (const auto& [at, v] : st->second.entries) {
+                if (at.ends_with("/")) {
+                    std::string from;
+                    if (dirs) {
+                        for (const auto& [k, d] : dirs->entries) {
+                            if (k == at) from = d.Plain();
+                        }
+                    }
+                    if (auto e = copyTree(slash(root, from), slash(copy, at.substr(0, at.size() - 1)))) {
+                        res.error = std::format("{}: can't stage {}: {}", req.name, at, *e);
+                        return res;
+                    }
+                    continue;
+                }
+                os::MkdirAll(parentPath(slash(copy, at)), 0777);
+                if (auto e = cache_.ExtractFile(ident::Hex(req.producers.at(v.producer)), v.text, slash(copy, at))) {
+                    res.error = std::format("{}: can't stage {}: {}", req.name, at, *e);
+                    return res;
+                }
+            }
+        }
+    }
 
     // Its secrets, as JOLT_SECRET_<NAME> and as secrets/<name> in its temp
     // directory, readable only by the job (SANDBOX-007).
@@ -10228,6 +10291,15 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         },
         job.kind == "cxx.tidy", msvcDepsPrefix);
     spec.on_output = [&](std::string_view data, bool to_stderr) { filter.Write(data, to_stderr); };
+    // helm's and kustomize's standard output is the manifests, which only
+    // their standard error is shown with (K8S-002 rule 5, K8S-003 rule 5).
+    std::string k8sStdout;
+    if (k8sJob) {
+        spec.on_output = [&](std::string_view data, bool to_stderr) {
+            if (to_stderr) filter.Write(data, to_stderr);
+            else k8sStdout.append(data);
+        };
+    }
     std::string failedStep;
     const auto limit = spec.timeout;
     for (std::size_t k = 0; k < commands.size(); ++k) {
@@ -10259,6 +10331,14 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     }
     filter.Close();
     if (req.command_ended) req.command_ended();
+    // The manifests it wrote, checked as K8S-001 rule 4 says and published
+    // as one stream, each document after a line ---.
+    std::string k8sError;
+    if (k8sJob && !r.cancelled && !r.timed_out && !r.error && r.exit_code == 0 && r.violations.empty() && !job.outputs.empty()) {
+        auto objects = k8s::ReadObjects(k8sStdout, job.kind == "helm.template" ? "helm template's output" : "kustomize build's output");
+        if (auto* e = std::get_if<std::string>(&objects)) k8sError = *e;
+        else writeText(slash(slash(stage, "out"), job.outputs.front()), k8s::WriteStream(std::get<std::vector<k8s::Object>>(objects)));
+    }
     // doxygen's XML records its configuration with the workspace's path
     // on this machine: written as /jolt/ws, it is the same on every machine
     // (DOCS-002 rule 6, CXX-001 rule 2).
@@ -10381,6 +10461,11 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             return res;
         }
         for (const auto& o : job.outputs) writeText(slash(slash(stage, "out"), o), "");
+    }
+    if (!k8sError.empty()) {
+        res.error = std::format("{}: {}", who, k8sError);
+        jobLine("failed", r.output);
+        return res;
     }
     if (r.exit_code != 0) {
         res.error = failedStep.empty() ? std::format("{}: the command exited with code {}", who, r.exit_code)

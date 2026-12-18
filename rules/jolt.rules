@@ -20,7 +20,8 @@
 # autoheader, autom4te, aclocal, automake, libtoolize and m4, and the
 # utilities below, which the tests of rule.autotools run (AUTOTOOLS-001),
 # and perl below, and doxygen and dot below, which the tests of
-# rule.doxygen run (DOCS-002).
+# rule.doxygen run (DOCS-002), and helm and kustomize below, which the
+# tests of the Kubernetes rules run (K8S-002, K8S-003).
 host sh
 
 host nix-store {
@@ -152,6 +153,14 @@ host doxygen
 host dot {
   dirs = ["/nix/store"]
 }
+
+# helm and kustomize, which the tests of rule.helm.template and
+# rule.kustomize.build run (K8S-002, K8S-003): nix-shell provides them
+# (shell.nix). Jolt defines both itself when a workspace doesn't; these
+# definitions also serve a jolt that predates the Kubernetes rules.
+host helm
+
+host kustomize
 
 # rustc and cargo, which the tests of rule.rust.executable and rule.rust.test
 # build with (RUST-001, RUST-002), and the glibc gcc that links their

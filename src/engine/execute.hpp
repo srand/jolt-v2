@@ -1079,6 +1079,10 @@ private:
     // src/engine/sbom_run.cpp).
     RunResult runSbomLicense(const RunRequest& req, const std::string& root);
     RunResult runSbom(const RunRequest& req);
+    // The k8s.manifests, k8s.images, k8s.validate and helm.pull jobs, which
+    // Jolt performs itself (K8S-001, K8S-004, K8S-005, K8S-006,
+    // src/engine/k8s_run.cpp), with workspace paths relative to root.
+    RunResult runK8s(const RunRequest& req, const std::string& root);
     // An oci.build job, which assembles an image without a command
     // (DOCKER-001), with the request's paths relative to root.
     RunResult runOciBuild(const RunRequest& req, const std::string& root);
