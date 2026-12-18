@@ -1,5 +1,5 @@
 # The .NET 8 SDK on PATH, and the NuGet packages the C# code uses
-# directly. jolt nuget lock net8 resolves them and writes nuget.lock.
+# directly. jolt generate nuget.lock net8 resolves them and writes nuget.lock.
 toolchain net8 : dotnet {
   version          = "8"
   target_framework = "net8.0"

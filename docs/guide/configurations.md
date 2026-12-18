@@ -288,7 +288,7 @@ toolchain poky : gcc { task = poky_sdk }
 | `target` | rust, zig | The Rust or Zig target triple its jobs build for, instead of the one of the configuration's `os` and `arch`; see [Rust programs](rust.md) and [Zig programs](zig.md). |
 | `packages` | python | A requirements file with the packages pinned by their hashes, relative to the `*.rules` file; see [Python packages and pytest](python.md). |
 | `packages` | dotnet | The NuGet packages the C# code uses directly, a list of `"<id>/<version>"`; see [C# and NuGet packages](dotnet.md). |
-| `target_framework`, `lock`, `source` | dotnet | The target framework (`net8.0`), the lock file `jolt nuget lock` writes, relative to the `*.rules` file, and the NuGet feed's service index; see [C# and NuGet packages](dotnet.md). |
+| `target_framework`, `lock`, `source` | dotnet | The target framework (`net8.0`), the lock file `jolt generate nuget.lock` writes, relative to the `*.rules` file, and the NuGet feed's service index; see [C# and NuGet packages](dotnet.md). |
 | `modules` | perl | A file of pure-Perl CPAN distributions pinned by their hashes, relative to the `*.rules` file; see [Perl and CPAN modules](perl.md). |
 
 - A definition's kind is that of the builtin toolchain it is ultimately

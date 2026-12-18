@@ -1,4 +1,4 @@
-// jolt nuget lock (DOTNET-002): resolves a dotnet toolchain's NuGet
+// jolt generate nuget.lock (DOTNET-002): resolves a dotnet toolchain's NuGet
 // packages from a NuGet v3 feed, as NuGet chooses versions, and writes its
 // lock file (DOTNET-001 rule 6).
 #pragma once

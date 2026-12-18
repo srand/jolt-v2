@@ -110,7 +110,7 @@ TEST(DOTNET001, TheLockFileRoundTripsCanonically) {
 }
 
 // DOTNET-001 rule 7, DOTNET-001-S04: a missing, stale or invalid lock, or
-// deps naming a key that isn't an entry, says to run jolt nuget lock.
+// deps naming a key that isn't an entry, says to run jolt generate nuget.lock.
 TEST(DOTNET001, S04_AMissingStaleOrInvalidLockSaysToLockAgain) {
     Lock l;
     l.target_framework = "net8.0";
@@ -123,7 +123,7 @@ TEST(DOTNET001, S04_AMissingStaleOrInvalidLockSaysToLockAgain) {
         const std::string& e = std::get<std::string>(r);
         EXPECT_NE(e.find("rules/nuget.lock"), std::string::npos) << e;
         EXPECT_NE(e.find("\"net8\""), std::string::npos) << e;
-        EXPECT_NE(e.find("run jolt nuget lock net8"), std::string::npos) << e;
+        EXPECT_NE(e.find("run jolt generate nuget.lock net8"), std::string::npos) << e;
         EXPECT_NE(e.find(what), std::string::npos) << e;
     };
     says(CheckLock("net8", "rules/nuget.lock", std::nullopt, {"A/1.0.0"}, "net8.0"), "doesn't exist");

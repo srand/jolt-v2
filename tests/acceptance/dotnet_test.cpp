@@ -1,4 +1,4 @@
-// End-to-end tests of the dotnet toolchain (DOTNET-001), jolt nuget lock
+// End-to-end tests of the dotnet toolchain (DOTNET-001), jolt generate nuget.lock
 // (DOTNET-002) and the .NET rules (DOTNET-003), through the build session
 // on real workspaces with the dotnet on PATH. The NuGet feed is
 // implemented in the test program (HTTPS with a test certificate, through
@@ -318,7 +318,7 @@ public static class Program {
         o.force = force;
         return RunSession(o);
     }
-    // jolt nuget lock: the exit code, what it printed and its errors.
+    // jolt generate nuget.lock: the exit code, what it printed and its errors.
     struct Locked {
         int code = 0;
         std::string out, errors;
@@ -408,7 +408,7 @@ TEST_F(DotnetTest, DOTNET001_S04_AStaleLockIsAnErrorThatSaysToLockAgain) {
     toolchain("[\"Serilog.Sinks.Console/6.1.0\", \"Humanizer.Core/2.14.1\"]");
     auto r = run({"app"});
     ASSERT_EQ(r.exit_code, 2) << printed;
-    expectAll(errors(r), {"\"net8\"", "rules/nuget.lock", "stale", "run jolt nuget lock net8"});
+    expectAll(errors(r), {"\"net8\"", "rules/nuget.lock", "stale", "run jolt generate nuget.lock net8"});
     EXPECT_TRUE(requests().empty());
 }
 
@@ -673,7 +673,7 @@ TEST_F(DotnetTest, DOTNET003_S06_ANuGetPackageThatIsntInTheLockIsAnEvaluationErr
     write("text/jolt.build", "task text {\n  use rule.dotnet.library {\n    sources = [\"src/Words.cs\"]\n    nuget   = [\"Serilog.Extensions\"]\n  }\n}\n");
     auto r = run({"text"});
     ASSERT_NE(r.exit_code, 0) << printed;
-    expectAll(errors(r), {"text/jolt.build:", "\"text\"", "Serilog.Extensions", "\"net8\"", "add it to the toolchain's packages and run jolt nuget lock"});
+    expectAll(errors(r), {"text/jolt.build:", "\"text\"", "Serilog.Extensions", "\"net8\"", "add it to the toolchain's packages and run jolt generate nuget.lock"});
 }
 
 TEST_F(DotnetTest, DOTNET003_S07_TheTargetingPacksSourceGeneratorsRun) {

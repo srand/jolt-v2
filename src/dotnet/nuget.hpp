@@ -144,7 +144,7 @@ std::vector<std::string> Closure(const Lock& lock, const std::vector<std::string
 // The lock of a toolchain as the client checks it before the build
 // (DOTNET-001 rule 7): text is the lock file's content, nothing if it
 // doesn't exist. An error names the toolchain, the lock file and why, and
-// says to run jolt nuget lock <toolchain>.
+// says to run jolt generate nuget.lock <toolchain>.
 std::variant<Lock, std::string> CheckLock(const std::string& toolchain, const std::string& lock_path, const std::optional<std::string>& text,
                                           const std::vector<std::string>& packages, const std::string& target_framework);
 

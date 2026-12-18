@@ -10,7 +10,7 @@ lock` (DOTNET-002), which reads nuget.org:
 
 ```sh
 cd examples/dotnet
-jolt nuget lock net8
+jolt generate nuget.lock net8
 ```
 
 ```text
@@ -58,8 +58,8 @@ csc's warning CS1701 says that Humanizer's `net6.0` assembly was built
 against .NET 6's `System.Runtime`; the .NET 8 runtime runs it.
 
 After changing the version of a package in `rules/dotnet.rules`, run
-`jolt nuget lock net8` again: it prints each package it added, removed or
-changed (`changed Humanizer.Core 2.14.1 -> <new version>`) and rewrites
+`jolt generate nuget.lock net8` again: it prints each package it added,
+removed or changed (`changed Humanizer.Core 2.14.1 -> <new version>`) and rewrites
 the lock.
 
 The launcher runs `$DOTNET_ROOT/dotnet`, or the `dotnet` on `PATH` when

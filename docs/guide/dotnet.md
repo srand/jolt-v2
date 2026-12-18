@@ -67,11 +67,11 @@ machine's variables whose names start with `DOTNET_`, `NUGET_` or
 
 ## The lock file
 
-`jolt nuget lock` resolves the packages and writes the lock file, which
-you check in:
+`jolt generate nuget.lock` resolves the packages and writes the lock
+file, which you check in:
 
 ```console
-$ jolt nuget lock net8
+$ jolt generate nuget.lock net8
 net8: added Humanizer.Core 2.14.1
 net8: wrote rules/nuget.lock: 1 packages
 ```
@@ -88,7 +88,7 @@ must have assets for the target framework, or none in `lib/` and `ref/`.
 The lock is written only when everything resolved, in one step, and is
 canonical: locking the same definition against the same feed gives the
 same file. Without a name it locks every dotnet toolchain of the
-workspace's rules that sets packages. The [CLI reference](../reference/cli.md#jolt-nuget-lock)
+workspace's rules that sets packages. The [CLI reference](../reference/cli.md#jolt-generate-nugetlock)
 has the details.
 
 The lock holds, for each package of the graph, its ID as its `.nuspec`
@@ -97,7 +97,7 @@ packages it depends on; and the target framework and a hash of the
 definition's packages. Before a build that names the configuration, the
 client checks it: a missing lock, one that is stale because the
 definition's packages or target framework changed, and one that isn't
-valid are errors that say to run `jolt nuget lock net8`.
+valid are errors that say to run `jolt generate nuget.lock net8`.
 
 For each configuration whose dotnet toolchain sets packages, Jolt runs one
 job, `net8@linux-amd64 dotnet.packages`, which fetches each `.nupkg` from

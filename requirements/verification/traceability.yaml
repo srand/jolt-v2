@@ -6103,7 +6103,7 @@ requirements:
         ref: tests/dotnet/nuget_test.cpp#DOTNET001
       - kind: unit
         ref: tests/dsl/toolchain_test.cpp#DOTNET001
-  # DOTNET-002: jolt nuget lock (src/cli/main.cpp, src/engine/session.cpp
+  # DOTNET-002: jolt generate nuget.lock (src/cli/main.cpp, src/engine/session.cpp
   # NugetLock): the resolver of src/dotnet/resolve.cpp reads the feed's
   # .nuspec files and version lists, chooses the versions as NuGet does
   # (the definition's versions, else the lowest applicable), applies the

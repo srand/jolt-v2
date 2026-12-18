@@ -469,7 +469,7 @@ struct NugetLockResult {
     std::vector<std::string> errors;
 };
 
-// jolt nuget lock [<toolchain>...] (DOTNET-002): resolves the named dotnet
+// jolt generate nuget.lock [<toolchain>...] (DOTNET-002): resolves the named dotnet
 // toolchains of the workspace root's rules, or every one that sets
 // packages, and writes their lock files; print gets each line of output.
 NugetLockResult NugetLock(const SessionOptions& opts, const std::vector<std::string>& names, const std::function<void(const std::string&)>& print);

@@ -427,7 +427,7 @@ const LockEntry* FindPackage(const Lock& lock, std::string_view id) {
 std::variant<Lock, std::string> CheckLock(const std::string& toolchain, const std::string& lock_path, const std::optional<std::string>& text,
                                           const std::vector<std::string>& packages, const std::string& target_framework) {
     auto bad = [&](const std::string& why) {
-        return std::format("the lock file {} of the dotnet toolchain \"{}\" {}; run jolt nuget lock {}", lock_path, toolchain, why, toolchain);
+        return std::format("the lock file {} of the dotnet toolchain \"{}\" {}; run jolt generate nuget.lock {}", lock_path, toolchain, why, toolchain);
     };
     if (!text) return bad("doesn't exist");
     auto parsed = ParseLock(*text);
