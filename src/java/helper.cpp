@@ -158,17 +158,6 @@ int bin(const Options& o) {
 // launcher, then command and its options.
 std::vector<std::string> console(const Options& o, const std::string& command) {
     std::vector<std::string> argv = {o.one.at("--java")};
-    // The JVM resolves the host's name from a hosts file of its own, which
-    // names it: the launcher's XML reports ask for it, and the sandbox
-    // answers no name lookup (SANDBOX-002).
-    const std::string tmp = o.one.contains("--tmp") ? o.one.at("--tmp") : std::string(".");
-    const std::string hosts = filepath::Join(tmp, "jolt-hosts").str();
-    std::string host = "localhost";
-    if (auto [name, err] = gos::Hostname(); !err && !name.str().empty()) host = name.str();
-    (void)gos::MkdirAll(tmp, 0777);
-    if (!gos::WriteFile(hosts, std::format("127.0.0.1 localhost {}\n::1 localhost {}\n", host, host), 0666)) {
-        argv.push_back("-Djdk.net.hosts.file=" + hosts);
-    }
     if (auto it = o.many.find("--flag"); it != o.many.end()) argv.insert(argv.end(), it->second.begin(), it->second.end());
     argv.push_back("-jar");
     argv.push_back(o.one.at("--console"));

@@ -374,6 +374,27 @@ int run(const std::vector<std::string>& a) {
         return 0;
     }
 #endif
+    // Its own host name, looked up as a program that reports it does
+    // (SANDBOX-002 rule 9): the name and the addresses it resolves to.
+    if (cmd == "lookup-self") {
+        auto [name, herr] = gopp::os::Hostname();
+        if (herr) {
+            out("error: " + herr.Error().str() + "\n");
+            return 1;
+        }
+        auto [addrs, err] = gopp::net::LookupHost(name.str());
+        std::string text = name.str() + ":";
+        if (err) {
+            text += " error: " + err.Error().str();
+        } else {
+            std::vector<std::string> sorted;
+            for (const auto& x : addrs) sorted.push_back(std::string(x.view()));
+            std::sort(sorted.begin(), sorted.end());
+            for (const auto& x : sorted) text += " " + x;
+        }
+        out(text + "\n");
+        return 0;
+    }
     if (cmd == "lookup") {
         need(2);
         auto [addrs, err] = gopp::net::LookupHost(a[1]);

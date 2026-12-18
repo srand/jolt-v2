@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <format>
 #include <tuple>
 #include <vector>
 #include <string>
@@ -373,10 +374,12 @@ TEST_F(SandboxTest, SANDBOX004_WithNetworkEverythingElseStaysConfined) {
     r = jolt::sandbox::Run(s);
     EXPECT_NE(r.exit_code, 0);
     EXPECT_FALSE(Exists(Join(dir, "ws/gen/generated.h")));
-    // Without network, /etc/hosts holds only localhost (SANDBOX-002).
+    // Without network, /etc/hosts holds only localhost and the job's host
+    // name (SANDBOX-002 rule 9).
     r = run({"read", "/etc/hosts"});
-    EXPECT_EQ(r.output, "127.0.0.1 localhost\n::1 localhost\n");
+    EXPECT_TRUE(r.output.starts_with("127.0.0.1 localhost\n::1 localhost\n")) << r.output;
 }
+
 
 // ---- violations (SANDBOX-001 rules 6 to 8, ADR-0008)
 
@@ -706,4 +709,27 @@ TEST(SANDBOX001, TheReportKeepsEachPathAsItIs) {
     for (const auto& x : v) report += jolt::sandbox::seccomp::Encode(x);
     EXPECT_EQ(jolt::sandbox::seccomp::Decode(report), v);
 #endif
+}
+
+// SANDBOX-002 rule 9: without network, the host name the job sees resolves
+// to the loopback from /etc/hosts, without a lookup, as the JUnit console
+// launcher's (JAVA-004) and Python's socket.getfqdn do.
+TEST_F(SandboxTest, SANDBOX002_TheJobsHostNameResolvesToTheLoopback) {
+#if defined(_WIN32)
+    GTEST_SKIP() << "Linux only: /etc/hosts (SANDBOX-002 rule 9)";
+#endif
+    auto [name, herr] = gopp::os::Hostname();
+    ASSERT_FALSE(herr);
+    auto r = run({"read", "/etc/hosts"});
+    EXPECT_EQ(r.exit_code, 0) << r.output;
+    if (name.str() == "localhost") {
+        EXPECT_EQ(r.output, "127.0.0.1 localhost\n::1 localhost\n");
+    } else {
+        EXPECT_EQ(r.output, std::format("127.0.0.1 localhost\n::1 localhost\n127.0.0.1 {0}\n::1 {0}\n", name.str()));
+    }
+    r = run({"lookup-self"});
+    EXPECT_EQ(r.exit_code, 0) << r.output;
+    EXPECT_EQ(r.output.find("error"), std::string::npos) << r.output;
+    EXPECT_NE(r.output.find(" 127.0.0.1"), std::string::npos) << r.output;
+    EXPECT_TRUE(r.violations.empty()) << listed(r);
 }

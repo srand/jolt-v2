@@ -526,11 +526,16 @@ void setUp(const Spec& s) {
     check(syscall::Mount("tmpfs", under(root, "dev/shm"), "tmpfs", syscall::MS_NOSUID_ | syscall::MS_NODEV_, ""), "can't mount /dev/shm");
     for (const auto& m : devices) bindMount(root, m.path, m.writable);
 
-    // /etc/hosts holds only localhost (SANDBOX-002), unless the job has the
-    // machine's network, which mounted the machine's (SANDBOX-004).
+    // /etc/hosts holds only localhost and the host name the job sees, its
+    // UTS namespace's, on the loopback (SANDBOX-002 rule 9), unless the job
+    // has the machine's network, which mounted the machine's (SANDBOX-004).
     if (!s.network) {
         makeDirs(under(s.scratch, "etc"));
-        os::WriteFile(under(s.scratch, "etc/hosts"), std::string_view("127.0.0.1 localhost\n::1 localhost\n"), 0666);
+        std::string hosts = "127.0.0.1 localhost\n::1 localhost\n";
+        if (auto [name, herr] = os::Hostname(); !herr && !name.str().empty() && name.str() != "localhost") {
+            hosts += "127.0.0.1 " + name.str() + "\n::1 " + name.str() + "\n";
+        }
+        os::WriteFile(under(s.scratch, "etc/hosts"), std::string_view(hosts), 0666);
         makeDirs(under(root, "etc"));
         touch(under(root, "etc/hosts"), os::O_WRONLY_ | os::O_TRUNC_, 0666);
         check(syscall::Mount(under(s.scratch, "etc/hosts"), under(root, "etc/hosts"), "", syscall::MS_BIND_, ""), "can't mount /etc/hosts");

@@ -254,7 +254,9 @@ On Linux, a job also gets:
   `/etc/passwd` and `/etc/group`. Your own user name never appears in the
   job or its fingerprint;
 - `/tmp` and `/var/tmp` as its private temp directory;
-- an `/etc/hosts` with only `localhost`, unless it has the network
+- an `/etc/hosts` with only `localhost` and the host name the job sees,
+  both on the loopback, so that a program that resolves its own host
+  name gets 127.0.0.1 without a DNS lookup; unless it has the network
   capability (above).
 
 None of this is part of a job's fingerprint.
