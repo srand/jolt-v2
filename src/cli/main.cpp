@@ -493,15 +493,9 @@ int Main(std::vector<std::string> args, const std::string& wd, io::Writer& out, 
     fmt->Flags()->BoolVar(&fo.check, "check", false, "list files that aren't canonical, changing nothing");
     root->AddCommand(fmt);
 
-    // jolt maven lock [<toolchain>...] (JAVA-002)
-    auto maven = cmd::New({
-        .Use = "maven",
-        .Short = "Lock the Maven artifacts of java toolchains",
-        .Long = "Commands of the java toolchains' Maven artifacts (JAVA-001, JAVA-002).",
-        .Args = cmd::NoArgs,
-    });
+    // jolt generate maven.lock [<toolchain>...] (JAVA-002, CLI-002)
     auto mavenLock = cmd::New({
-        .Use = "lock [<toolchain>...]",
+        .Use = "maven.lock [<toolchain>...]",
         .Short = "Resolve java toolchains' Maven artifacts and write their lock files",
         .Long = "Resolves the Maven artifacts of the named java toolchains of the workspace's rules, or of every java toolchain that sets "
                 "artifacts, the highest requested version of each winning, and writes the lock file of each with the sha256 of every jar.",
@@ -518,8 +512,7 @@ int Main(std::vector<std::string> args, const std::string& wd, io::Writer& out, 
             return nullptr;
         },
     });
-    maven->AddCommand(mavenLock);
-    root->AddCommand(maven);
+    generate->AddCommand(mavenLock);
 
     // jolt cache serve and jolt cache check (CACHE-003)
     auto cacheCmd = cmd::New({

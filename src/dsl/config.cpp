@@ -273,7 +273,7 @@ private:
             }
             if ((!t.artifacts.list.empty() || !t.boms.list.empty()) && t.lock.empty()) {
                 const Toolchain::Entries& e = t.artifacts.list.empty() ? t.boms : t.artifacts;
-                throw Fail{Error{e.file, e.at, std::format("the toolchain \"{}\" sets {} but no lock; set lock = \"maven.lock\" and run jolt maven lock {}", d.name,
+                throw Fail{Error{e.file, e.at, std::format("the toolchain \"{}\" sets {} but no lock; set lock = \"maven.lock\" and run jolt generate maven.lock {}", d.name,
                                                            t.artifacts.list.empty() ? "boms" : "artifacts", d.name)}};
             }
             if (!t.lock.empty() && t.artifacts.list.empty()) {

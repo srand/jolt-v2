@@ -183,7 +183,7 @@ std::variant<ClassPath, std::string> ResolveClassPath(const Lock* lock, const st
     auto missing = [&](const std::string& entry, const std::string& param) {
         return R(std::in_place_index<1>,
                  std::format("the task \"{}\" sets {} \"{}\", but the lock of the java toolchain \"{}\" has no entry for it; add it to the toolchain's "
-                             "artifacts and run jolt maven lock {}",
+                             "artifacts and run jolt generate maven.lock {}",
                              task, param, entry, toolchain, toolchain));
     };
     ClassPath cp;
@@ -218,7 +218,7 @@ std::variant<ClassPath, std::string> ResolveClassPath(const Lock* lock, const st
         if (!e) {
             return R(std::in_place_index<1>,
                      std::format("the task \"{}\" uses rule.java.test, but the lock of the java toolchain \"{}\" has no entry for {}; add "
-                                 "junit-platform-console-standalone to the toolchain's artifacts and run jolt maven lock {}",
+                                 "junit-platform-console-standalone to the toolchain's artifacts and run jolt generate maven.lock {}",
                                  task, toolchain, ConsoleLauncher, toolchain));
         }
         if (CompareVersions(e->coordinate.version, "1.10") < 0) {

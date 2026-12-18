@@ -1,4 +1,4 @@
-// End-to-end tests of jolt maven lock (JAVA-002) on real workspaces. The
+// End-to-end tests of jolt generate maven.lock (JAVA-002) on real workspaces. The
 // Maven repository is implemented in the test program (HTTPS with a test
 // certificate, through a transport that trusts it), never the internet: it
 // serves the POMs and jars of JAVA-002's Background. No JDK is needed.

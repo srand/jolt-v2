@@ -62,14 +62,15 @@ TEST(CLI, ShortFlagForKeepGoingIsAccepted) {
     EXPECT_NE(r.err.find("no jolt.workspace"), std::string::npos) << r.err;
 }
 
-// jolt generate <generator> (CLI-002). The generators of this build: compdb;
-// maven.lock, nuget.lock and helm.lock join it as they are added.
+// jolt generate <generator> (CLI-002). The generators of this build: compdb
+// and maven.lock; nuget.lock and helm.lock join them as they are added.
 TEST(CLI002, S03_WithoutAGeneratorTheGeneratorsAreListed) {
     for (std::vector<std::string> args : {std::vector<std::string>{"generate"}, {"generate", "--help"}}) {
         auto r = run(args);
         EXPECT_EQ(r.code, 0) << args.size();
         // One per line, its name and its one-line description.
         EXPECT_NE(r.out.find("\n  compdb      Write a compilation database"), std::string::npos) << r.out;
+        EXPECT_NE(r.out.find("\n  maven.lock  Resolve java toolchains' Maven artifacts"), std::string::npos) << r.out;
         EXPECT_NE(r.out.find("jolt generate [command]"), std::string::npos) << r.out;
         EXPECT_EQ(r.err, "");
     }
@@ -114,13 +115,12 @@ TEST(CLI002, S05_AnUnknownGeneratorIsAUsageErrorWithASuggestion) {
 }
 
 TEST(CLI002, S06_TheReplacedCommandsNoLongerExist) {
-    // jolt maven lock and jolt nuget lock join these rows when they move
-    // under jolt generate.
+    // jolt nuget lock joins these rows when it moves under jolt generate.
     struct Row {
         std::vector<std::string> args;
         std::string name;
     };
-    for (const Row& row : {Row{{"compdb", "app"}, "compdb"}, Row{{"helm", "lock"}, "helm"}}) {
+    for (const Row& row : {Row{{"compdb", "app"}, "compdb"}, Row{{"helm", "lock"}, "helm"}, Row{{"maven", "lock"}, "maven"}}) {
         auto r = run(row.args);
         EXPECT_EQ(r.code, 2) << row.name;
         EXPECT_NE(r.err.find("unknown command \"" + row.name + "\" for \"jolt\""), std::string::npos) << r.err;

@@ -466,11 +466,12 @@ TEST_F(CompleteTest, ENGINE015_EmailWhenCompletesItsValues) {
 
 TEST_F(CompleteTest, CLI002_S07_TabCompletesGeneratorsAndThenCompdbsBuildRequests) {
     // The generators of this build, with their descriptions; never file
-    // names. The lock generators (maven.lock, nuget.lock, helm.lock) join
-    // compdb as they are added.
+    // names. The lock generators nuget.lock and helm.lock join compdb and
+    // maven.lock as they are added.
     write("compdb.txt", "");
     auto r = complete({"generate", ""});
-    EXPECT_EQ(r.candidates, (V{"compdb"})) << r.out;
+    EXPECT_EQ(r.candidates, (V{"compdb", "maven.lock"})) << r.out;
+    EXPECT_FALSE(r.descriptions["maven.lock"].empty()) << r.out;
     EXPECT_FALSE(r.descriptions["compdb"].empty()) << r.out;
     EXPECT_TRUE(has(r.directive, NoFileComp)) << r.out;
     r = complete({"generate", "co"});

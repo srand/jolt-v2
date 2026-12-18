@@ -60,7 +60,7 @@ struct ClassPath {
     std::string console_jar;                  // with test, the console launcher's jar in the Maven layout
 };
 // An error names the entry and the toolchain and says to add it to the
-// toolchain's artifacts and run jolt maven lock (JAVA-003 rule 8); also for
+// toolchain's artifacts and run jolt generate maven.lock (JAVA-003 rule 8); also for
 // a lock that lacks junit-platform-console-standalone, or has one before
 // 1.10, when test is set (JAVA-004 rule 7); with console_on_path too, the
 // console launcher's jar is on the class path, as the test classes compile

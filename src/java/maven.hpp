@@ -2,7 +2,7 @@
 // versions, the lock file that pins the resolved graph with the sha256 of
 // every jar, and the java.artifacts job, which Jolt performs itself,
 // fetching the lock's jars from a Maven repository and checking their
-// hashes. jolt maven lock (JAVA-002) resolves the graph and writes the lock
+// hashes. jolt generate maven.lock (JAVA-002) resolves the graph and writes the lock
 // (resolve.hpp).
 #pragma once
 
@@ -122,8 +122,8 @@ std::string WriteLock(const Lock& lock);
 
 // The lock file of a toolchain checked against its definition's artifacts,
 // boms and exclusions as they are now (JAVA-001 rule 6): an error naming the
-// toolchain, the lock file and the reason, and saying to run jolt maven
-// lock <toolchain>; text is nothing if the file doesn't exist.
+// toolchain, the lock file and the reason, and saying to run jolt generate
+// maven.lock <toolchain>; text is nothing if the file doesn't exist.
 std::variant<Lock, std::string> CheckLock(const std::optional<std::string>& text, const std::string& toolchain, const std::string& lock_path,
                                           const std::vector<std::string>& artifacts, const std::vector<std::string>& boms,
                                           const std::vector<std::string>& exclusions);

@@ -357,7 +357,7 @@ std::optional<EntryError> CheckEntries(const std::vector<std::string>& artifacts
                 return EntryError{list, k, std::format("the entry \"{}\" has a -SNAPSHOT version, which can't be pinned by its hash", e)};
             }
             if (IsRange(c->version)) {
-                return EntryError{list, k, std::format("the entry \"{}\" has a version range; write one version, which jolt maven lock pins", e)};
+                return EntryError{list, k, std::format("the entry \"{}\" has a version range; write one version, which jolt generate maven.lock pins", e)};
             }
             if (list == 0 && c->version.empty() && boms.empty()) {
                 return EntryError{list, k, std::format("the entry \"{}\" has no version, and the toolchain sets no boms to manage it", e)};
@@ -498,7 +498,7 @@ std::variant<Lock, std::string> CheckLock(const std::optional<std::string>& text
                                           const std::vector<std::string>& artifacts, const std::vector<std::string>& boms,
                                           const std::vector<std::string>& exclusions) {
     auto again = [&](const std::string& why) {
-        return std::format("the lock file {} of the java toolchain \"{}\" {}; run jolt maven lock {}", lock_path, toolchain, why, toolchain);
+        return std::format("the lock file {} of the java toolchain \"{}\" {}; run jolt generate maven.lock {}", lock_path, toolchain, why, toolchain);
     };
     if (!text) return again("doesn't exist");
     auto parsed = ParseLock(*text);

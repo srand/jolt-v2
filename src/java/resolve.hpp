@@ -1,4 +1,4 @@
-// jolt maven lock (JAVA-002): resolves a java toolchain's Maven artifacts
+// jolt generate maven.lock (JAVA-002): resolves a java toolchain's Maven artifacts
 // from a repository's POMs, the highest requested version of each artifact
 // winning, and computes the lock of JAVA-001 rule 5 from the jars it
 // fetches. It runs no command and no code of the artifacts.
@@ -34,7 +34,7 @@ struct LockRequest {
 // the repository doesn't hold, the chain of artifacts that requires it.
 std::variant<Lock, std::string> Resolve(const LockRequest& request, const RepositoryFetch& fetch);
 
-// The lines jolt maven lock prints for a lock written over old (rule 6):
+// The lines jolt generate maven.lock prints for a lock written over old (rule 6):
 // one per artifact added, removed or changed, by groupId, artifactId and
 // classifier, with its old and new version.
 std::vector<std::string> LockChanges(const std::optional<Lock>& old, const Lock& now);

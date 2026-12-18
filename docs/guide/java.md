@@ -44,7 +44,7 @@ config linux-amd64 {
 | `boms` | BOMs, `<groupId>:<artifactId>:<version>`, whose `dependencyManagement` gives versions. |
 | `exclusions` | `<groupId>:<artifactId>`s left out of the whole dependency graph. |
 | `repository` | The Maven repository, an `https://` URL; Maven Central (`https://repo.maven.apache.org/maven2`) by default. |
-| `lock` | The lock file, relative to the `*.rules` file. Write it with `jolt maven lock`. |
+| `lock` | The lock file, relative to the `*.rules` file. Write it with `jolt generate maven.lock`. |
 
 The JDK's identity, which the fingerprint of every job that compiles or
 runs Java covers, is its version and the content of its home directory
@@ -56,7 +56,7 @@ home = ... }` of a task that unpacks a JDK.
 ## The lock file
 
 ```sh
-jolt maven lock jdk21
+jolt generate maven.lock jdk21
 ```
 
 resolves the toolchain's artifacts from the repository's POMs, as Maven
@@ -84,7 +84,7 @@ it; the lock file is then left as it was.
 
 The build checks the lock against the definition before it starts: a lock
 whose artifacts, BOMs or exclusions are not those of the definition says
-to run `jolt maven lock <toolchain>` again.
+to run `jolt generate maven.lock <toolchain>` again.
 
 ## Fetching the jars
 

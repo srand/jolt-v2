@@ -330,6 +330,7 @@ generators' names after `jolt generate` (see
 | Generator | Writes |
 | --- | --- |
 | [`compdb`](#jolt-generate-compdb) | A compilation database, `compile_commands.json`, for clangd and other tools. |
+| [`maven.lock`](#jolt-generate-mavenlock) | The lock files of java toolchains' Maven artifacts. |
 
 A generator that needs a directory of its own under `.jolt` uses
 `.jolt/<generator>/`. `jolt generate` never sends an email report (only
@@ -417,6 +418,30 @@ Any other option of `jolt build` (`--force`, `--remote`, `-k`...) is an
 unknown option, and a request that names a job (`lib:a.cpp.o`) is a
 usage error: both exit with 2. The jobs run on this machine, with the
 shared cache, whatever build mode `client.conf` selects.
+
+### jolt generate maven.lock
+
+```text
+jolt generate maven.lock [<toolchain>...]
+```
+
+Resolves the Maven artifacts of the named java toolchains of the
+workspace's rules, or of every java toolchain that sets `artifacts`, from
+the toolchain's repository (or the one `client.conf`'s `maven` block
+names), and writes each toolchain's lock file: every artifact of the
+closure with its version, the sha256 of its jar and its dependencies
+([Java programs and JUnit tests](../guide/java.md#the-lock-file)). The
+highest requested version of an artifact wins; one written in `artifacts`,
+then one a BOM manages, wins over both. It prints the artifacts it added,
+removed or changed and the file it wrote with its number of artifacts, or
+that the file is unchanged; the same inputs give the same bytes.
+
+A name that isn't a java toolchain with artifacts, a `-SNAPSHOT` version,
+a dependency whose type isn't `jar` and a POM, jar or `maven-metadata.xml`
+the repository doesn't have are errors that name the toolchain and the
+artifact, with the chain of artifacts that requires it; that toolchain's
+lock file is left as it was, and the exit code is 1. An error in
+`jolt.workspace`, a rules file or `client.conf` exits with 2.
 
 ## jolt list
 
@@ -518,30 +543,6 @@ code is 1, also for a `jolt.workspace` that doesn't parse. A rules
 directory that `jolt.workspace` lists and that doesn't exist is an error in
 `jolt.workspace`, with exit code 2, as for `jolt build`; the other files
 are still formatted.
-
-## jolt maven lock
-
-```text
-jolt maven lock [<toolchain>...]
-```
-
-Resolves the Maven artifacts of the named java toolchains of the
-workspace's rules, or of every java toolchain that sets `artifacts`, from
-the toolchain's repository (or the one `client.conf`'s `maven` block
-names), and writes each toolchain's lock file: every artifact of the
-closure with its version, the sha256 of its jar and its dependencies
-([Java programs and JUnit tests](../guide/java.md#the-lock-file)). The
-highest requested version of an artifact wins; one written in `artifacts`,
-then one a BOM manages, wins over both. It prints the artifacts it added,
-removed or changed and the file it wrote with its number of artifacts, or
-that the file is unchanged; the same inputs give the same bytes.
-
-A name that isn't a java toolchain with artifacts, a `-SNAPSHOT` version,
-a dependency whose type isn't `jar` and a POM, jar or `maven-metadata.xml`
-the repository doesn't have are errors that name the toolchain and the
-artifact, with the chain of artifacts that requires it; that toolchain's
-lock file is left as it was, and the exit code is 1. An error in
-`jolt.workspace`, a rules file or `client.conf` exits with 2.
 
 ## jolt clean
 

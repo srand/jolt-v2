@@ -88,7 +88,7 @@ TEST(JAVA001, S04_TheLockIsCheckedAgainstTheDefinition) {
     // Stale.
     auto stale = CheckLock(text, "jdk21", "rules/maven.lock", {"com.google.guava:guava:33.4.0-jre"}, {}, {});
     ASSERT_TRUE(std::holds_alternative<std::string>(stale));
-    for (const char* part : {"jdk21", "rules/maven.lock", "jolt maven lock jdk21"}) {
+    for (const char* part : {"jdk21", "rules/maven.lock", "jolt generate maven.lock jdk21"}) {
         EXPECT_NE(std::get<std::string>(stale).find(part), std::string::npos) << std::get<std::string>(stale);
     }
     // Missing, invalid JSON (its line), a wrong version (the field), a
@@ -130,7 +130,7 @@ TEST(JAVA003, S06_AnEntryNotInTheLockIsAnError) {
     Lock l = lockOf({{"com.google.guava:guava:33.3.1-jre", {}}});
     auto cp = ResolveClassPath(&l, "jdk21", "app", {"org.slf4j:slf4j-api"}, {}, {}, false, false);
     ASSERT_TRUE(std::holds_alternative<std::string>(cp));
-    for (const char* part : {"org.slf4j:slf4j-api", "jdk21", "artifacts", "jolt maven lock"}) {
+    for (const char* part : {"org.slf4j:slf4j-api", "jdk21", "artifacts", "jolt generate maven.lock"}) {
         EXPECT_NE(std::get<std::string>(cp).find(part), std::string::npos) << std::get<std::string>(cp);
     }
     // Without a lock at all: the toolchain sets no artifacts.

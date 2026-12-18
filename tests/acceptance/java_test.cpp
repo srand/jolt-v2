@@ -287,7 +287,7 @@ TEST_F(JavaTest, JAVA001_S04_AStaleLockIsAnErrorThatSaysToLockAgain) {
     toolchain({"com.example:strings:1.1"});
     auto r = run({"text"});
     EXPECT_NE(r.exit_code, 0) << printed;
-    expectAll(errors(r), {"\"jdk\"", "rules/maven.lock", "jolt maven lock jdk"});
+    expectAll(errors(r), {"\"jdk\"", "rules/maven.lock", "jolt generate maven.lock jdk"});
     EXPECT_TRUE(requests().empty());
 }
 
@@ -404,7 +404,7 @@ TEST_F(JavaTest, JAVA003_S06_AMavenArtifactThatIsntInTheLockIsAnEvaluationError)
     write("text/jolt.build", "task text {\n  use rule.java.library {\n    sources = [\"src/Words.java\"]\n    maven   = [\"org.slf4j:slf4j-api\"]\n  }\n}\n");
     auto r = run({"text"});
     EXPECT_EQ(r.exit_code, 1) << printed;
-    expectAll(errors(r), {"\"text\"", "org.slf4j:slf4j-api", "\"jdk\"", "artifacts", "jolt maven lock"});
+    expectAll(errors(r), {"\"text\"", "org.slf4j:slf4j-api", "\"jdk\"", "artifacts", "jolt generate maven.lock"});
 }
 
 TEST_F(JavaTest, JAVA003_S07_AMainClassThatIsntInTheJarFailsTheJob) {
@@ -548,7 +548,7 @@ TEST_F(JavaTestRuleTest, JAVA004_S06_ALockWithoutTheConsoleLauncherIsAnEvaluatio
     lock({{"com.example:strings:1.0", {"com.example:base:2.0"}}, {"com.example:base:2.0", {}}}, {"com.example:strings:1.0"});
     auto r = run({"text.test"});
     EXPECT_NE(r.exit_code, 0) << printed;
-    expectAll(errors(r), {"\"text.test\"", "\"jdk\"", "junit-platform-console-standalone", "artifacts", "jolt maven lock"});
+    expectAll(errors(r), {"\"text.test\"", "\"jdk\"", "junit-platform-console-standalone", "artifacts", "jolt generate maven.lock"});
 }
 
 TEST_F(JavaTestRuleTest, JAVA004_S07_AConsoleLauncherBefore1_10IsAnEvaluationError) {

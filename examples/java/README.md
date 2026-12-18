@@ -4,7 +4,7 @@ The configuration names two toolchains, `["gcc", "jdk21"]` (DSL-005):
 `jdk21` (`rules/toolchains.rules`) is the `javac` on `PATH`, of version
 21, with two Maven artifacts, Guava and the JUnit console launcher
 `junit-platform-console-standalone`, whose closure `rules/maven.lock`
-pins by their sha256 (JAVA-001). `jolt maven lock` wrote that file from
+pins by their sha256 (JAVA-001). `jolt generate maven.lock` wrote that file from
 Maven Central's POMs (JAVA-002). Each build's `java.artifacts` job fetches
 the locked jars from Maven Central (`https://repo.maven.apache.org/maven2`)
 and checks their hashes, once: its result is cached.
@@ -30,7 +30,7 @@ jolt build                                          # greeter and text.test
 .jolt/out/linux-amd64/greeter/bin/greeter Ada Bob Eve
 jolt build text.test:parallel=true                  # one job per test class
 jolt build "text.test:filter='.*WordsTest',tags=fast"
-jolt maven lock jdk21                               # after changing a version in rules/toolchains.rules
+jolt generate maven.lock jdk21                               # after changing a version in rules/toolchains.rules
 ```
 
 ```text
@@ -92,11 +92,11 @@ has one suite per test class and one case per test method:
 </testsuites>
 ```
 
-`jolt maven lock` prints what it changed in the lock; run again with the
+`jolt generate maven.lock` prints what it changed in the lock; run again with the
 same inputs, it leaves the file as it is:
 
 ```text
-$ jolt maven lock jdk21
+$ jolt generate maven.lock jdk21
 jdk21:
   added com.google.code.findbugs:jsr305 3.0.2
   added com.google.errorprone:error_prone_annotations 2.28.0
@@ -107,17 +107,17 @@ jdk21:
   added org.checkerframework:checker-qual 3.43.0
   added org.junit.platform:junit-platform-console-standalone 1.11.3
 wrote rules/maven.lock: 8 artifacts
-$ jolt maven lock jdk21
+$ jolt generate maven.lock jdk21
 jdk21:
 rules/maven.lock is unchanged
 ```
 
 After a version change in `rules/toolchains.rules`, such as Guava
 `33.3.1-jre` to another, `jolt build` fails before it starts and says to
-run `jolt maven lock jdk21` again; that prints a `changed` line for each
+run `jolt generate maven.lock jdk21` again; that prints a `changed` line for each
 artifact whose version moved.
 
 It needs `javac`, `java` and `jar` of a JDK 21 on `PATH` (the
 repository's `shell.nix` provides them) and access to
 `https://repo.maven.apache.org` for the `java.artifacts` job and for
-`jolt maven lock`.
+`jolt generate maven.lock`.

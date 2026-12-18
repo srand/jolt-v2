@@ -1,4 +1,4 @@
-// jolt maven lock [<toolchain>...] (JAVA-002): resolves the named java
+// jolt generate maven.lock [<toolchain>...] (JAVA-002): resolves the named java
 // toolchains of the workspace root's rules, or every one that sets
 // artifacts, and writes the lock file of each (java/resolve.hpp).
 #pragma once
