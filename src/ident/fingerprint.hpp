@@ -62,6 +62,11 @@ struct ToolchainSpec {
     // dsymutil and strip, found as the archiver is; among programs if
     // they are there.
     std::string objcopy = {}, dsymutil = {}, strip = {};
+    // The resource compiler of a toolchain that targets Windows: windres
+    // for gcc (also <target>-windres), llvm-rc for clang, found as the
+    // archiver is; among programs if it is there (CXX-017 rule 10). A
+    // machine msvc's is the Windows SDK's rc.exe (CXX-009).
+    std::string rc = {};
     // Its C driver's default include directories (-x c), in its search
     // order, which jolt compdb names for a C compile; include_dirs are the
     // C++ driver's (IDE-002 rule 7). The identity covers include_dirs.

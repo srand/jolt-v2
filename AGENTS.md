@@ -116,8 +116,8 @@ rule.mkdocs (DOCS-001) the wheels of MkDocs and the packages it requires,
 MarkupSafe's and PyYAML's for CPython 3.12 to 3.14, fetched the same way
 (`JOLT_TEST_PYTHON_MKDOCS`); for the tests of rule.doxygen (DOCS-002)
 doxygen and graphviz's dot; for the tests of an msvc
-toolchain from a task (DSL-016, CXX-004) LLVM's clang-cl, lld-link and
-llvm-lib (by those names only, so that no clang on PATH becomes the builtin
+toolchain from a task (DSL-016, CXX-004, CXX-017) LLVM's clang-cl,
+lld-link, llvm-lib and llvm-rc (by those names only, so that no clang on PATH becomes the builtin
 clang toolchain) and the msvc CRT and Windows SDK for x64 that xwin
 downloads from Microsoft, pinned by `nix/vs17-channel.json`, the versions
 and a fixed output hash, and trimmed to the headers and the import
@@ -194,7 +194,7 @@ and protoc, grpc_cpp_plugin,
 protoc-gen-go, protoc-gen-go-grpc, protoc-gen-prost and protoc-gen-tonic,
 which the tests of the protobuf rules generate code with, and flatc, which
 the tests of the FlatBuffers rules generate code with, and clang-cl,
-lld-link and llvm-lib, which the tests of an msvc toolchain from a task copy
+lld-link, llvm-lib and llvm-rc, which the tests of an msvc toolchain from a task copy
 into its toolchain task's tree, and clang-tidy, which the tests of
 rule.cxx.tidy run (CXX-010), and doxygen and dot (defined in
 `rules/jolt.rules`), which the tests of rule.doxygen run (DOCS-002).

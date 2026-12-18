@@ -10,6 +10,7 @@
 #include "cxx/googletest.hpp"
 #include "cxx/modules.hpp"
 #include "cxx/primitives.hpp"
+#include "cxx/resources.hpp"
 #include "cxx/splitdebug.hpp"
 #include "engine/output_filter.hpp"
 #include "golang/modules.hpp"
@@ -970,6 +971,18 @@ std::optional<std::string> Executor::SplitDebugError(const dsl::Config& c, const
     return std::nullopt;
 }
 
+std::optional<std::string> Executor::ResourceCompilerError(const dsl::Config& c) {
+    if (remoteToolchain_) return std::nullopt;
+    auto x = toolchain(c, false);
+    const auto* t = std::get_if<Toolchain>(&x);
+    if (!t || !t->spec.rc.empty()) return std::nullopt;
+    const dsl::Toolchain* named = c.CxxToolchain();
+    const std::string prog = cxx::ResourceCompilerName(t->spec.kind);
+    return std::format("the toolchain \"{}\" of the configuration \"{}\" has no {} on {}: it is looked for in the toolchain's program directories and "
+                       "its drivers' directories, also with its target as a prefix",
+                       named ? named->name : t->spec.kind, c.name, prog, machineName());
+}
+
 std::variant<Executor::ClangTidy, std::string> Executor::clangTidy(const dsl::Config& c, const Toolchain& t, const Root* image) {
     const dsl::Toolchain* named = c.CxxToolchain();
     const std::string name = named ? named->name : t.spec.kind;
@@ -1538,6 +1551,22 @@ std::variant<Executor::Toolchain, std::string> Executor::rootToolchain(const dsl
             for (const auto& n : names) {
                 if (auto o = inRoot(r, n)) {
                     t.spec.objcopy = *o;
+                    break;
+                }
+            }
+        }
+        // The resource compiler (CXX-017), on the image's PATH: windres,
+        // also with the target as a prefix, or llvm-rc for clang.
+        {
+            std::vector<std::string> names;
+            if (t.spec.kind == "clang") names.push_back("llvm-rc");
+            else {
+                if (!t.spec.target.empty()) names.push_back(t.spec.target + "-windres");
+                names.push_back("windres");
+            }
+            for (const auto& n : names) {
+                if (auto o = inRoot(r, n)) {
+                    t.spec.rc = *o;
                     break;
                 }
             }
@@ -6395,6 +6424,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         if (tt.sysroot) fields.emplace_back("sysroot", &*tt.sysroot);
         // An msvc toolchain's link and directories (DSL-016 rule 6).
         if (tt.link) fields.emplace_back("link", &*tt.link);
+        // Its resource compiler (CXX-017 rule 10).
+        if (tt.rc) fields.emplace_back("rc", &*tt.rc);
         for (const auto& v : tt.incpaths) fields.emplace_back("incpath", &v);
         for (const auto& v : tt.libpaths) fields.emplace_back("libpath", &v);
         // The run-time library directories it names (DSL-034 rule 10).
@@ -8119,6 +8150,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         t.spec.ar = staged(tt.ar);
         if (tt.sysroot) sysroot = staged(*tt.sysroot);
         if (tt.link) msvcLink = staged(*tt.link);
+        if (tt.rc) t.spec.rc = staged(*tt.rc);  // CXX-017
         // The programs that split debug information, if the export names
         // them (CXX-015, DSL-016 rule 12).
         if (tt.objcopy) t.spec.objcopy = staged(*tt.objcopy);
@@ -8135,6 +8167,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         std::set<std::string, PathLess> dirs;
         std::vector<std::string> programs{t.spec.cc, t.spec.cxx, t.spec.ar};
         if (!msvcLink.empty()) programs.push_back(msvcLink);
+        if (!t.spec.rc.empty()) programs.push_back(t.spec.rc);
         for (const auto& p : programs) {
             exes.push_back(p);
             dirs.insert(parentPath(p));
@@ -8144,6 +8177,10 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         // depend on (CXX-001 rule 3, CXX-004 rule 13).
         if (req.task_toolchain->kind == "msvc") msvcFlavor = MsvcFlavorOf(onHost(t.spec.cc), onHost(t.spec.ar), onHost(msvcLink));
     }
+    // Whether an msvc toolchain's resource compiler is LLVM's llvm-rc, whose
+    // /? names LLVM, rather than rc.exe (CXX-017 rule 3).
+    const bool llvmRc = job.kind == "cxx.resource" && t.spec.kind == "msvc" && !t.spec.rc.empty() &&
+                        reportsAs("rc", req.task_toolchain ? onHost(t.spec.rc) : t.spec.rc, "/?", "LLVM");
     // The outputs of the tasks that export environment variables, where
     // their ${root} is (DSL-016).
     for (const auto& x : req.exported_env) {
@@ -8745,6 +8782,12 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                     arg += t.spec.ar;
                 } else if (s.text == cxx::MsvcLink && !msvcLink.empty()) {
                     arg += msvcLink;
+                } else if (s.text == cxx::RcPlaceholder && !t.spec.rc.empty()) {
+                    arg += t.spec.rc;  // windres, llvm-rc or rc.exe (CXX-017)
+                } else if (s.text == cxx::MsvcIfLlvmRc || s.text == cxx::MsvcIfRcExe) {
+                    // An argument of only one kind of msvc resource
+                    // compiler (CXX-017 rule 3).
+                    if (llvmRc != (s.text == cxx::MsvcIfLlvmRc)) dropArg = true;
                 } else if (auto o = cxx::MsvcOption(s.text, msvcFlavor)) {
                     // An option that depends on the msvc toolchain's
                     // programs (CXX-001 rule 3, CXX-004 rule 13).
@@ -8826,6 +8869,13 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                                                                                   : "strip";
                     res.error = std::format("{}: the toolchain of the configuration \"{}\" has no {} on {}, which cxx.split_debug needs (CXX-015)", req.name,
                                             req.config ? req.config->name : std::string(), prog, machineName());
+                    return false;
+                } else if (s.text == cxx::RcPlaceholder) {
+                    // Checked before any job runs, unless the job runs
+                    // where it wasn't (CXX-017 rule 10).
+                    res.error = std::format("{}: the toolchain of the configuration \"{}\" has no {} on {}, which compiles Windows resources (CXX-017)",
+                                            req.name, req.config ? req.config->name : std::string(), cxx::ResourceCompilerName(t.spec.kind),
+                                            machineName());
                     return false;
                 } else if (s.text == "toolchain.scan_deps") {
                     res.error = std::format("{}: the toolchain has no clang-scan-deps beside {}, which scans for C++20 modules", req.name,
@@ -9390,6 +9440,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     } else {
         for (std::size_t k = 0; k < stepAt.size(); ++k) {
             const std::size_t from = stepAt[k], to = k + 1 < stepAt.size() ? stepAt[k + 1] : spec.argv.size();
+            // A step whose every argument is left out, as an msvc resource
+            // job's preprocessing with rc.exe (CXX-017), doesn't run.
+            if (from == to) continue;
             commands.emplace_back(spec.argv.begin() + static_cast<std::ptrdiff_t>(from), spec.argv.begin() + static_cast<std::ptrdiff_t>(to));
         }
     }

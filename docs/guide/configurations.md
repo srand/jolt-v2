@@ -471,7 +471,12 @@ config linux-arm64-sdk {
   [`cxx.split_debug`](../reference/builtin-rules.md#split-debug-information)
   runs (CXX-015): a task that splits with a toolchain whose export names
   none fails before any job runs, naming the toolchain, the program and
-  the task.
+  the task. A gcc, clang or msvc export may name `rc`, its resource
+  compiler (windres, llvm-rc or rc.exe), which compiles
+  [Windows resources](../reference/builtin-rules.md#windows-resources)
+  (CXX-017) and is part of the toolchain's identity: a task with
+  resources whose toolchain's export names none fails before any job
+  runs.
 - Paths are relative to the outputs of the task's jobs, here the `tree/`
   that the download unpacks.
 - The kind of the toolchain definition, here gcc, must equal the export's

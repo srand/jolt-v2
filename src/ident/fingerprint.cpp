@@ -701,6 +701,34 @@ std::variant<ToolchainSpec, std::string> DiscoverGnuToolchain(const std::string&
             }
         }
     }
+    // The resource compiler of a toolchain that targets Windows (CXX-017
+    // rule 10, IDENT-001 rule 9): gcc's windres, also with the target as
+    // a prefix (x86_64-w64-mingw32-windres), clang's llvm-rc (llvm-rc-21
+    // for clang++-21), found as ar is; among programs if it is there. A
+    // toolchain without one is an error only for a task that needs it.
+    if (spec.target.find("mingw") != std::string::npos || spec.target.find("windows") != std::string::npos ||
+        spec.target.find("cygwin") != std::string::npos) {
+        std::vector<std::string> names;
+        if (kind == "clang") {
+            std::string named = filepath::Base(cxx).str();
+            if (auto at = named.find("clang++"); at != std::string::npos) {
+                named.replace(at, 7, "llvm-rc");
+                if (named != "llvm-rc") names.push_back(named);
+            }
+            names.push_back("llvm-rc");
+        } else {
+            if (!spec.target.empty()) names.push_back(spec.target + "-windres");
+            names.push_back("windres");
+        }
+        for (const auto& name : names) {
+            std::optional<std::string> found = nixToolchain ? resolveProgram(name, env) : lookUp(name);
+            if (found) {
+                spec.rc = *found;
+                addProgram(spec.rc);
+                break;
+            }
+        }
+    }
     // The driver may run the assembler, and collect2 the linker, by their
     // plain names, whatever -print-prog-name reports: from PATH, which for
     // a toolchain outside the store is its program and drivers' directories,
@@ -826,7 +854,8 @@ bool driverVariable(std::string_view name) {
 // Version 3 has the LTO archiver (lto_ar, CXX-013).
 // Version 4 has the programs that split debug information (objcopy,
 // dsymutil and strip, CXX-015).
-constexpr std::string_view specHeader = "jolt toolchain spec 4";
+// Version 5 has the resource compiler (rc, CXX-017).
+constexpr std::string_view specHeader = "jolt toolchain spec 5";
 
 std::string encodeSpec(const std::string& key, const ToolchainSpec& s, const std::optional<std::string>& stamps) {
     std::string out;
@@ -855,6 +884,7 @@ std::string encodeSpec(const std::string& key, const ToolchainSpec& s, const std
     put("objcopy", s.objcopy);
     put("dsymutil", s.dsymutil);
     put("strip", s.strip);
+    put("rc", s.rc);
     // What it is compared with before it is used: none for a toolchain
     // whose files all lie in /nix/store (IDENT-003 rules 3 and 4).
     if (stamps) put("stamps", *stamps);
@@ -896,6 +926,7 @@ std::optional<ToolchainSpec> decodeSpec(const std::string& key, std::string_view
         else if (tag == "objcopy") s.objcopy = v;
         else if (tag == "dsymutil") s.dsymutil = v;
         else if (tag == "strip") s.strip = v;
+        else if (tag == "rc") s.rc = v;
         else if (tag == "stamps") stamps = v;
         else return std::nullopt;
     }
@@ -919,7 +950,7 @@ bool StoreOnlyToolchainSpec(const ToolchainSpec& s) {
     if (s.sysroot && !ok(*s.sysroot)) return false;
     if (!s.scan_deps.empty() && !ok(s.scan_deps)) return false;
     if (!s.lto_ar.empty() && !ok(s.lto_ar)) return false;
-    for (const auto& p : {s.objcopy, s.dsymutil, s.strip}) {
+    for (const auto& p : {s.objcopy, s.dsymutil, s.strip, s.rc}) {
         if (!p.empty() && !ok(p)) return false;
     }
     // The directories it searches: a file that appears in one outside the

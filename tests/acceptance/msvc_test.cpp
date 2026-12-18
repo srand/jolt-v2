@@ -6,6 +6,7 @@
 // linux/amd64. The tests that only evaluate use a toolchain task of
 // placeholder files and run everywhere; those that run the toolchain skip
 // without clang-cl, lld-link and llvm-lib on PATH or JOLT_TEST_XWIN.
+#include "acceptance/pe.hpp"
 #include "engine/session.hpp"
 #include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
@@ -122,6 +123,7 @@ protected:
     std::string printed;
     int verbosity = 0;  // the client's (ENGINE-006)
     std::string crt, sdk;  // the versions of the msvc CRT and the Windows SDK
+    bool rc = false;       // the toolchain has llvm-rc as its rc (CXX-017)
 
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
@@ -149,7 +151,9 @@ protected:
         if (real) {
             const std::string xwin(gopp::os::Getenv("JOLT_TEST_XWIN").view());
             copyTree(xwin, files);
-            for (auto [name, as] : {std::pair{"clang-cl", "clang-cl"}, std::pair{"lld-link", "lld-link"}, std::pair{"llvm-lib", "llvm-lib"}}) {
+            std::vector<std::pair<const char*, const char*>> programs = {{"clang-cl", "clang-cl"}, {"lld-link", "lld-link"}, {"llvm-lib", "llvm-lib"}};
+            if (rc) programs.emplace_back("llvm-rc", "llvm-rc");
+            for (auto [name, as] : programs) {
                 MkdirAll(Join(files, "bin"));
                 ASSERT_TRUE(CopyFile(*OnPath(name), Join(files, "bin", as))) << name;
                 Chmod(Join(files, "bin", as), 0755);
@@ -180,6 +184,7 @@ protected:
         line("cl", "\"tree/bin/clang-cl\"");
         line("link", "\"tree/bin/lld-link\"");
         line("lib", "\"tree/bin/llvm-lib\"");
+        if (rc) line("rc", "\"tree/bin/llvm-rc\"");
         line("incpaths", "[\"tree/VC/Tools/MSVC/" + crt + "/include\", \"tree/Windows Kits/10/Include/" + sdk + "/ucrt\"]");
         line("libpaths", "[\"tree/VC/Tools/MSVC/" + crt + "/lib/x64\", \"tree/Windows Kits/10/Lib/" + sdk + "/ucrt/x64\", \"tree/Windows Kits/10/Lib/" + sdk +
                              "/um/x64\"]");
@@ -668,6 +673,92 @@ TEST_F(MsvcTest, CXX015_S07_WithMsvcThePdbMovesIntoTheDebugArtifact) {
     const std::string exe = ReadFile(Join(out, "bin/app.exe"));
     EXPECT_NE(exe.find("app.pdb"), std::string::npos);
     EXPECT_EQ(exe.find("/app.pdb"), std::string::npos);
+}
+
+// ---- Windows resources with llvm-rc (CXX-017)
+
+TEST_F(MsvcTest, CXX017_S08_ResourcesWithMsvcAndLlvmRc) {
+    if (auto why = noToolchain()) GTEST_SKIP() << *why;
+    if (!OnPath("llvm-rc")) GTEST_SKIP() << "llvm-rc isn't on PATH: run the tests in nix-shell (shell.nix)";
+    rc = true;
+    workspace(ws, true);
+    std::string ico;
+    {
+        // One 1x1 32-bit image.
+        auto le = [](std::string& s, std::uint64_t v, int n) {
+            for (int k = 0; k < n; ++k) s += static_cast<char>(v >> (8 * k) & 0xff);
+        };
+        std::string dib;
+        for (auto [v, n] : std::vector<std::pair<std::uint64_t, int>>{{40, 4}, {1, 4}, {2, 4}, {1, 2}, {32, 2}, {0, 4}, {0, 4}, {0, 4}, {0, 4}, {0, 4}, {0, 4},
+                                                                      {0xff336699, 4}, {0, 4}}) {
+            le(dib, v, n);
+        }
+        for (auto [v, n] : std::vector<std::pair<std::uint64_t, int>>{{0, 2}, {1, 2}, {1, 2}, {0x0101, 2}, {0, 2}, {1, 2}, {32, 2}, {dib.size(), 4}, {22, 4}}) {
+            le(ico, v, n);
+        }
+        ico += dib;
+    }
+    const std::string manifest = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<assembly xmlns=\"urn:schemas-microsoft-com:asm.v1\" manifestVersion=\"1.0\"/>\n";
+    WriteFile(Join(ws, "app/jolt.build"), "task app {\n  use rule.cxx.executable\n  cxx.sources      = [\"main.c\"]\n  cxx.headers      = [\"resource.h\"]\n"
+                                          "  cxx.resources    = [\"app.rc\"]\n  cxx.candidates   = [\"app.ico\"]\n  cxx.flags        = [\"/MD\"]\n"
+                                          "  cxx.version      = \"2.5.1\"\n  cxx.version_info = {\"CompanyName\" = \"Acme \u00c5B\"}\n"
+                                          "  cxx.manifest     = \"app.manifest\"\n}\n");
+    WriteFile(Join(ws, "app/main.c"), "int main(void) { return 0; }\n");
+    WriteFile(Join(ws, "app/resource.h"), "#define IDI_APP 101\n");
+    WriteFile(Join(ws, "app/app.rc"), "#include \"resource.h\"\nIDI_APP ICON \"app.ico\"\n");
+    WriteFile(Join(ws, "app/app.ico"), ico);
+    WriteFile(Join(ws, "app/app.manifest"), manifest);
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    // llvm-rc on app.rc writes app.rc.res, and the link gets /MANIFEST:NO.
+    const auto* res = job(r, "app", "cxx.resource");
+    ASSERT_NE(res, nullptr);
+    EXPECT_EQ(res->outputs, std::vector<std::string>{"app.rc.res"});
+    const auto* link = job(r, "app", "cxx.link");
+    ASSERT_NE(link, nullptr);
+    auto args = shownRun(*link);
+    EXPECT_NE(std::find(args.begin(), args.end(), "/MANIFEST:NO"), args.end()) << joined(args);
+    const auto all = PeResources(ReadFile(Join(ws, ".jolt/out/windows-amd64-msvc/app/bin/app.exe")));
+    std::size_t groups = 0, icons = 0, manifests = 0;
+    for (const auto& x : all) {
+        if (x.type == 14) {
+            ++groups;
+            EXPECT_EQ(x.id, 101u);
+        }
+        if (x.type == 3) {
+            ++icons;
+            EXPECT_EQ(x.data, IconImages(ico).at(0));
+        }
+        if (x.type == 24) {
+            ++manifests;
+            EXPECT_EQ(x.id, 1u);
+            EXPECT_EQ(x.data, manifest);
+        }
+        if (x.type == 16) {
+            auto v = ParseVersionInfo(x.data);
+            ASSERT_TRUE(v);
+            EXPECT_EQ(v->file_ms, 0x00020005u);
+            EXPECT_EQ(v->file_ls, 0x00010000u);
+            EXPECT_EQ(v->strings["040904B0"]["CompanyName"], "Acme \u00c5B");
+            EXPECT_EQ(v->strings["040904B0"]["FileVersion"], "2.5.1");
+        }
+    }
+    EXPECT_EQ(groups, 1u);
+    EXPECT_EQ(icons, 1u);
+    EXPECT_EQ(manifests, 1u);
+}
+
+// Rule 10: an msvc toolchain from a task whose export names no rc can't
+// compile resources: the build fails before any job runs.
+TEST_F(MsvcTest, CXX017_AnMsvcToolchainWithoutRcFails) {
+    workspace(ws, false);
+    WriteFile(Join(ws, "app/jolt.build"), "task app {\n  use rule.cxx.executable\n  cxx.sources   = [\"main.c\"]\n  cxx.resources = [\"app.rc\"]\n}\n");
+    WriteFile(Join(ws, "app/main.c"), "int main(void) { return 0; }\n");
+    WriteFile(Join(ws, "app/app.rc"), "\n");
+    auto r = run({"app"});
+    ASSERT_NE(r.exit_code, 0) << printed;
+    const std::string e = errors(r);
+    for (const char* name : {"\"winsdk\"", "\"app\"", "rc"}) EXPECT_NE(e.find(name), std::string::npos) << name << "\n" << e;
 }
 
 // CXX-016 S03, rule 8: clang-cl creates the precompiled header from a stub

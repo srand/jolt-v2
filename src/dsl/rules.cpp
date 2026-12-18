@@ -5,6 +5,7 @@
 #include "cmake/native.hpp"
 #include "cxx/embed.hpp"
 #include "cxx/googletest.hpp"
+#include "cxx/resources.hpp"
 #include "cxx/primitives.hpp"
 #include "oci/build.hpp"
 #include "oci/oci.hpp"
@@ -570,7 +571,8 @@ public:
             // The task's sources: the values of the params sources of its
             // rules, as cxx.sources for the builtin C/C++ rules (DSL-012, DSL-008).
             for (const auto& [name, v] : out_.values) {
-                if (!name.ends_with(".sources") || v.kind != Value::Kind::list) continue;
+                // And the resource scripts of the builtin C/C++ rules (CXX-017).
+                if (!(name.ends_with(".sources") || name.ends_with(".resources")) || v.kind != Value::Kind::list) continue;
                 for (const auto& src : v.items) {
                     if (src.kind == Value::Kind::path && matches(b.pattern, src)) any = true;
                 }
@@ -4158,6 +4160,21 @@ private:
         }
         if (auto e = cmake::native::Check(kind, fields, t_.name, paramOf)) failAt(e->field, e->message);
         if (auto e = cxx::googletest::Check(kind, fields, paramOf)) failAt(e->field, e->message);  // CXX-007, CXX-008
+        if (kind == "cxx.resource") {  // CXX-017 rules 2 and 7
+            // Each field comes from the rule's param of the same name (a
+            // resource script is the loop's file of the param resources),
+            // which the error names where the task sets it.
+            auto param = [](const std::string& field) { return field == "source" ? std::string("resources") : field; };
+            auto named = [&](const std::string& field) { return Address(run.def, param(field)); };
+            if (auto e = cxx::CheckResource(fields, t_.name, config_->attrs.at("os").Plain(), config_->name, named)) {
+                const std::string p = param(e->field);
+                if (auto b = blockPos_.find(p); b != blockPos_.end()) fail(b->second.first, b->second.second, e->message);
+                if (auto v = values_.find(Address(run.def, p)); v != values_.end() && v->second.from_task) {
+                    fail(v->second.first_file, v->second.first, e->message);
+                }
+                failAt(e->field, e->message);
+            }
+        }
         std::vector<std::pair<std::string, oci::Plan>> buildPlans;
         if (kind == "oci.build") {  // DOCKER-001
             // Whether the task set the param of tags, in its use block or

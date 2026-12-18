@@ -1,97 +1,153 @@
-// The CPUs, memory and time a job declares (DSL-014), through the build
-// session on real workspaces.
-#include "engine/cpus.hpp"
-#include "engine/execute.hpp"
+// End-to-end tests of Windows resources, version information and manifests
+// (CXX-017) with go++'s MinGW-w64 GCC for the configuration
+// windows-amd64-gcc, built on linux/amd64: windres compiles the scripts, and
+// the test program reads the resource directory of the .exe and .dll the
+// builds leave in .jolt/out (tests/acceptance/pe.hpp). The builds skip
+// without x86_64-w64-mingw32-gcc on PATH, which the Nix shell has with
+// JOLT_WINDOWS=1 (shell.nix); the evaluation errors run everywhere. llvm-rc
+// with an msvc toolchain from a task (S08) is in msvc_test.cpp.
+#include "acceptance/pe.hpp"
 #include "engine/session.hpp"
 #include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
 
-#include <gopp/chan.hpp>
 #include <gopp/os.hpp>
-#if !defined(_WIN32)
-#include <gopp/pty.hpp>
-#endif
-#include <gopp/runtime.hpp>
-#include <gopp/sync.hpp>
-#include <gopp/syscall.hpp>
-#include <gopp/term.hpp>
-#include <gopp/time.hpp>
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
-#include <array>
-#include <atomic>
-#include <cstdlib>
-#include <format>
-#include <optional>
-#include <sstream>
-
+#include <cstdint>
+#include <string>
+#include <vector>
 
 using namespace jolt::engine;
 using namespace jolt::testing;
 
 namespace {
 
-const char* ltoRule = R"(rule lto_link {
-  param objects: list<path> = []
-  job {
-    inputs  = objects
-    outputs = ["app"]
-    resources {
-      cpus   = 8
-      memory = 12 GiB
-    }
-    run = ["g++", "-flto=${cpus}", "-o", "${out}/app"] + objects
+// The Background of CXX-017, and the configuration linux-amd64-gcc of S09
+// and S10.
+const char* workspaceText = R"(workspace {
+  default_config = windows-amd64-gcc
+  rules          = "rules"
+}
+
+config windows-amd64-gcc {
+  os        = "windows"
+  arch      = "amd64"
+  toolchain = "mingw"
+  exec {
+    os   = "linux"
+    arch = "amd64"
   }
 }
-rule plain {
-  job {
-    outputs = ["out"]
-    run     = ["cc"]
-  }
-}
-)";
 
-constexpr std::int64_t GiB = 1LL << 30;
-
-class ResourcesTest : public ::testing::Test {
-protected:
-    std::string ws, cache;
-
-    void SetUp() override {
-        std::string home(gopp::os::Getenv("HOME").view());
-        std::string base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests", "resources-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-        RemoveAll(base);
-        ws = Join(base, "ws");
-        cache = Join(base, "cache");
-        MkdirAll(ws);
-        write("jolt.workspace", R"(workspace {
-  default_config = linux-amd64-gcc
-  rules          = "build/rules"
-}
 config linux-amd64-gcc {
   os        = "linux"
   arch      = "amd64"
   toolchain = "gcc"
-  cores     = 4
 }
-)");
-        write("build/rules/lto.rules", ltoRule);
-        write("app/main.cpp", "int main() { return 0; }\n");
+)";
+
+const char* toolchainsText = R"(toolchain mingw : gcc {
+  cc  = "x86_64-w64-mingw32-gcc"
+  cxx = "x86_64-w64-mingw32-g++"
+}
+)";
+
+const char* appBuild = R"(task app {
+  use rule.cxx.executable
+  cxx.sources    = ["main.cpp"]
+  cxx.headers    = ["resource.h"]
+  cxx.resources  = ["app.rc"]
+  cxx.candidates = ["app.ico"]
+}
+)";
+
+// An .ico file of one 1x1 32-bit image whose pixel is rgba.
+std::string icon(std::uint32_t rgba) {
+    auto le = [](std::string& s, std::uint64_t v, int n) {
+        for (int k = 0; k < n; ++k) s += static_cast<char>(v >> (8 * k) & 0xff);
+    };
+    std::string dib;
+    le(dib, 40, 4);  // BITMAPINFOHEADER
+    le(dib, 1, 4);
+    le(dib, 2, 4);  // twice the height: the image and its mask
+    le(dib, 1, 2);
+    le(dib, 32, 2);
+    for (int k = 0; k < 6; ++k) le(dib, 0, 4);
+    le(dib, rgba, 4);
+    le(dib, 0, 4);  // the mask's row
+    std::string ico;
+    le(ico, 0, 2);
+    le(ico, 1, 2);
+    le(ico, 1, 2);
+    ico += std::string{1, 1, 0, 0};
+    le(ico, 1, 2);
+    le(ico, 32, 2);
+    le(ico, dib.size(), 4);
+    le(ico, 22, 4);
+    return ico + dib;
+}
+
+const std::uint32_t rtIcon = 3, rtGroupIcon = 14, rtVersion = 16, rtManifest = 24;
+
+class ResourcesTest : public ::testing::Test {
+protected:
+    std::string base, ws, cache;
+    std::string printed;
+
+    void SetUp() override {
+        std::string home(gopp::os::Getenv("HOME").view());
+        base = Join(home.empty() ? std::string(".") : home, ".cache", "jolt-tests",
+                    "resources-" + std::to_string(gopp::os::Getpid()) + "-" + ::testing::UnitTest::GetInstance()->current_test_info()->name());
+        RemoveAll(base);
+        ws = Join(base, "ws");
+        cache = Join(base, "cache");
+        workspace(ws);
     }
     void TearDown() override {
-        RemoveAll(Dir(ws));
+        if (!base.empty()) {
+            MakeTreeWritable(base);
+            RemoveAll(base);
+        }
     }
-    void write(const std::string& rel, const std::string& text) {
-        WriteFile(Join(ws, rel), text);
+    static void workspace(const std::string& dir) {
+        WriteFile(Join(dir, "jolt.workspace"), workspaceText);
+        WriteFile(Join(dir, "rules/toolchains.rules"), toolchainsText);
+        WriteFile(Join(dir, "app/jolt.build"), appBuild);
+        WriteFile(Join(dir, "app/main.cpp"), "#include \"resource.h\"\nint main() { return IDI_APP == 101 ? 0 : 1; }\n");
+        WriteFile(Join(dir, "app/resource.h"), "#define IDI_APP 101\n");
+        WriteFile(Join(dir, "app/app.rc"), "#include \"resource.h\"\nIDI_APP ICON \"app.ico\"\n");
+        WriteFile(Join(dir, "app/app.ico"), icon(0xff336699));
     }
-    SessionResult run(std::vector<std::string> requests, bool jobs = false) {
+    void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
+    void replace(const std::string& file, const std::string& from, const std::string& text) {
+        std::string s = ReadFile(Join(ws, file));
+        auto at = s.find(from);
+        ASSERT_NE(at, std::string::npos) << from;
+        s.replace(at, from.size(), text);
+        write(file, s);
+    }
+    // Adds lines to the body of app.
+    void set(const std::string& lines) { replace("app/jolt.build", "task app {\n", "task app {\n" + lines); }
+
+    // Whether MinGW's gcc is there to build with; the reason it isn't.
+    static std::optional<std::string> noMingw() {
+        if (auto why = jolt::sandbox::Unavailable()) return why;
+        if (!OnPath("x86_64-w64-mingw32-gcc")) return std::string("x86_64-w64-mingw32-gcc isn't on PATH: run the tests in JOLT_WINDOWS=1 nix-shell");
+        return std::nullopt;
+    }
+
+    SessionResult run(std::vector<std::string> requests, bool jobs = true, const std::string& at = "", const std::string& in = "") {
+        printed.clear();
         SessionOptions o;
-        o.cwd = ws;
+        o.cwd = at.empty() ? ws : at;
+        o.cache_dir = in.empty() ? cache : in;
         o.requests = std::move(requests);
-        o.cache_dir = cache;
         o.run_jobs = jobs;
+        o.stage_after = std::chrono::hours(1);
+        o.print = [this](const std::string& s) { printed += s; };
         return RunSession(o);
     }
     static std::string errors(const SessionResult& r) {
@@ -99,707 +155,328 @@ config linux-amd64-gcc {
         for (const auto& e : r.errors) s += e + "\n";
         return s;
     }
-    // The most jobs of lib0..lib<n-1> that ran at once, from when each says
-    // it ran: the "<start> <end>" of __jolt-test interval in lib<k>/n/n, in
-    // nanoseconds of the monotonic clock.
-    int peakRunning(int n = 10) const {
-        std::vector<std::pair<long long, int>> events;  // time, +1 start or -1 end
-        for (int k = 0; k < n; ++k) {
-            std::istringstream f(ReadFile(Join(ws, std::format(".jolt/out/linux-amd64-gcc/lib{}/n/n", k))));
-            long long start = 0, end = 0;
-            if (f >> start >> end) {
-                events.push_back({start, 1});
-                events.push_back({end, -1});
+    // The jobs of kind of the instance that ran.
+    static std::size_t ranOf(const SessionResult& r, const std::string& instance, const std::string& kind) {
+        std::size_t n = 0;
+        for (const auto& j : r.jobs) {
+            if (j.kind == "job" && j.name.starts_with(instance + " " + kind + " ")) ++n;
+        }
+        return n;
+    }
+    static const jolt::dsl::DeclaredJob* job(const SessionResult& r, const std::string& task, const std::string& kind) {
+        for (const auto& i : r.instances) {
+            if (i.task != task) continue;
+            for (const auto& j : i.jobs) {
+                if (j.kind == kind) return &j;
             }
         }
-        std::sort(events.begin(), events.end());  // an end before a start at the same time
-        int running = 0, peak = 0;
-        for (const auto& [t, d] : events) peak = std::max(peak, running += d);
-        return peak;
+        return nullptr;
     }
-    // The jobs of the task instance of app, of this kind.
-    static std::vector<const jolt::dsl::DeclaredJob*> jobs(const SessionResult& r, const std::string& kind) {
-        std::vector<const jolt::dsl::DeclaredJob*> out;
+    static std::size_t jobsOf(const SessionResult& r, const std::string& kind) {
+        std::size_t n = 0;
         for (const auto& i : r.instances) {
-            if (i.task != "app") continue;
-            for (const auto& j : i.jobs) {
-                if (j.kind == kind) out.push_back(&j);
-            }
+            for (const auto& j : i.jobs) n += j.kind == kind;
+        }
+        return n;
+    }
+    std::string program(const std::string& task, const std::string& file, const std::string& at = "") const {
+        return ReadFile(Join(at.empty() ? ws : at, ".jolt/out/windows-amd64-gcc", task, file));
+    }
+    // A file the cache holds by name, a job's output: its only copy.
+    static std::string cached(const std::string& cacheDir, const std::string& name) {
+        std::vector<std::string> found;
+        for (const auto& rel : WalkTree(cacheDir)) {
+            if (Base(rel) == name && IsRegular(Join(cacheDir, rel))) found.push_back(ReadFile(Join(cacheDir, rel)));
+        }
+        EXPECT_EQ(found.size(), 1u) << name;
+        return found.empty() ? std::string() : found.front();
+    }
+    static std::vector<PeResource> ofType(const std::vector<PeResource>& all, std::uint32_t type) {
+        std::vector<PeResource> out;
+        for (const auto& r : all) {
+            if (r.type == type) out.push_back(r);
         }
         return out;
     }
-    // A rules file whose resources block, on line 5, holds field.
-    void bigRule(const std::string& field) {
-        write("build/rules/big.rules", "rule big {\n  job {\n    outputs = [\"x\"]\n    resources {\n      " + field + "\n    }\n    run = [\"cc\"]\n  }\n}\n");
-        write("app/jolt.build", "task app {\n  use rule.big\n}\n");
-    }
 };
 
 }  // namespace
 
-TEST_F(ResourcesTest, DSL014_S01_AJobsOwnResourcesBlockSetsItsResources) {
-    write("app/jolt.build", "task app {\n  use rule.lto_link\n}\n");
+TEST_F(ResourcesTest, CXX017_S01_AResourceScriptIsCompiledByWindresAndLinkedIn) {
+    if (auto why = noMingw()) GTEST_SKIP() << *why;
     auto r = run({"app"});
-    ASSERT_EQ(r.exit_code, 0) << errors(r);
-    auto link = jobs(r, "job");
-    ASSERT_EQ(link.size(), 1u);
-    EXPECT_EQ(link[0]->resources.cpus, 8);
-    EXPECT_EQ(link[0]->resources.memory, 12 * GiB);
-}
-
-TEST_F(ResourcesTest, DSL014_S02_AJobWithoutAResourcesBlockNeeds1CpuAndReservesNoMemory) {
-    write("app/jolt.build", "task app {\n  use rule.plain\n}\n");
-    auto r = run({"app"});
-    ASSERT_EQ(r.exit_code, 0) << errors(r);
-    auto j = jobs(r, "job");
-    ASSERT_EQ(j.size(), 1u);
-    EXPECT_EQ(j[0]->resources.cpus, 1);
-    EXPECT_FALSE(j[0]->resources.memory);
-    EXPECT_EQ(j[0]->resources.timeout, 3600);  // 1 h (SANDBOX-003)
-}
-
-TEST_F(ResourcesTest, DSL014_S03_ATaskOverridesResourcesByJobKindFieldByField) {
-    write("app/jolt.build", R"(task app {
-  use rule.cxx.executable
-  cxx.sources = ["main.cpp"]
-  resources { memory = 1 GiB }
-  resources cxx.link {
-    memory = 16 GiB
-    cpus   = 4
-  }
-}
-)");
-    auto r = run({"app"});
-    ASSERT_EQ(r.exit_code, 0) << errors(r);
-    auto links = jobs(r, "cxx.link");
-    ASSERT_EQ(links.size(), 1u);
-    EXPECT_EQ(links[0]->resources.cpus, 4);
-    EXPECT_EQ(links[0]->resources.memory, 16 * GiB);
-    auto compiles = jobs(r, "cxx.compile");
-    ASSERT_FALSE(compiles.empty());
-    for (const auto* c : compiles) {
-        EXPECT_EQ(c->resources.cpus, 1);
-        EXPECT_EQ(c->resources.memory, 1 * GiB);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const auto* res = job(r, "app", "cxx.resource");
+    ASSERT_NE(res, nullptr);
+    EXPECT_EQ(res->outputs, std::vector<std::string>{"app.rc.o"});
+    // windres -O coff, and the link gets the object right after the
+    // task's objects.
+    std::vector<std::string> args;
+    for (const auto& a : res->run) {
+        std::string s;
+        for (const auto& seg : a.segments) s += seg.kind == jolt::dsl::Segment::Kind::placeholder ? "${" + seg.text + "}" : seg.text;
+        args.push_back(s);
     }
+    EXPECT_EQ(args.front(), "${toolchain.rc}");
+    auto o = std::find(args.begin(), args.end(), "-O");
+    ASSERT_NE(o, args.end());
+    ASSERT_NE(o + 1, args.end());
+    EXPECT_EQ(*(o + 1), "coff");
+    const auto* link = job(r, "app", "cxx.link");
+    ASSERT_NE(link, nullptr);
+    std::vector<std::string> objects;
+    for (const auto& o : link->fields.at("objects").items) objects.push_back(o.text);
+    ASSERT_EQ(objects.size(), 2u);
+    EXPECT_EQ(objects[0], "main.cpp.o");
+    EXPECT_EQ(objects[1], "app.rc.o");
+    // The icon IDI_APP (101) with the bytes of app.ico.
+    auto all = PeResources(program("app", "bin/app.exe"));
+    auto groups = ofType(all, rtGroupIcon);
+    ASSERT_EQ(groups.size(), 1u);
+    EXPECT_EQ(groups[0].id, 101u);
+    auto icons = ofType(all, rtIcon);
+    ASSERT_EQ(icons.size(), 1u);
+    EXPECT_EQ(icons[0].data, IconImages(icon(0xff336699)).at(0));
 }
 
-TEST_F(ResourcesTest, DSL014_S04_ATasksResourcesBlockBeatsTheRulesOwnValues) {
-    write("app/jolt.build", "task app {\n  use rule.lto_link\n  resources job { cpus = 2 }\n}\n");
+TEST_F(ResourcesTest, CXX017_S02_ChangingAReferencedIconRebuildsTheResource) {
+    if (auto why = noMingw()) GTEST_SKIP() << *why;
     auto r = run({"app"});
-    ASSERT_EQ(r.exit_code, 0) << errors(r);
-    auto link = jobs(r, "job");
-    ASSERT_EQ(link.size(), 1u);
-    EXPECT_EQ(link[0]->resources.cpus, 2);
-    EXPECT_EQ(link[0]->resources.memory, 12 * GiB);
-}
-
-TEST_F(ResourcesTest, DSL014_S05_ChangingResourcesDoesntChangeFingerprints) {
-    if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
-    write("app/jolt.build", "task app {\n  use rule.lto_link\n}\n");
-    auto fingerprint = [&] {
-        SessionOptions o;
-        o.cwd = ws;
-        o.cache_dir = cache;
-        auto r = InspectTask(o, "app", InspectLevel::debug);
-        EXPECT_TRUE(r.inspection) << (r.errors.empty() ? "" : r.errors[0]);
-        return r.inspection && !r.inspection->jobs.empty() ? r.inspection->jobs[0].fingerprint.value_or("") : std::string();
-    };
-    std::string before = fingerprint();
-    EXPECT_FALSE(before.empty());
-    std::string text = ltoRule;
-    text.replace(text.find("cpus   = 8"), 10, "cpus   = 16");
-    text.replace(text.find("memory = 12 GiB"), 15, "memory = 24 GiB");
-    write("build/rules/lto.rules", text);
-    EXPECT_EQ(fingerprint(), before);
-}
-
-TEST_F(ResourcesTest, DSL014_S06_ADecimalSizeUnitIsAnErrorSuggestingTheBinaryOne) {
-    bigRule("memory = 12 GB");
-    auto r = run({"app"});
-    EXPECT_EQ(r.exit_code, 1);
-    EXPECT_NE(errors(r).find("build/rules/big.rules:5:"), std::string::npos) << errors(r);
-    EXPECT_NE(errors(r).find("12 GB: use 12 GiB"), std::string::npos) << errors(r);
-}
-
-TEST_F(ResourcesTest, DSL014_S07_AResourcesBlockCantReadConfigurationAttributes) {
-    bigRule("cpus = config.cores");
-    auto r = run({"app"});
-    EXPECT_EQ(r.exit_code, 1);
-    EXPECT_NE(errors(r).find("build/rules/big.rules:5:"), std::string::npos) << errors(r);
-    EXPECT_NE(errors(r).find("\"cores\""), std::string::npos) << errors(r);
-}
-
-TEST_F(ResourcesTest, DSL014_S08_InvalidResourcesAreErrors) {
-    for (auto [field, name, what] : {std::tuple{"cpus = 0", "cpus", "0"}, std::tuple{"memory = 0 B", "memory", "0 B"},
-                                     std::tuple{"gpus = 1", "gpus", "no field"}}) {
-        bigRule(field);
-        auto r = run({"app"});
-        EXPECT_EQ(r.exit_code, 1) << field;
-        std::string e = errors(r);
-        EXPECT_NE(e.find("build/rules/big.rules:5:"), std::string::npos) << e;
-        EXPECT_NE(e.find(std::string("\"") + name + "\""), std::string::npos) << e;
-        EXPECT_NE(e.find(what), std::string::npos) << e;
-    }
-}
-
-TEST_F(ResourcesTest, DSL014_AParamCanSetResources) {
-    write("build/rules/big.rules", R"(rule big {
-  param jobs: int = 3
-  job {
-    outputs = ["x"]
-    resources { cpus = jobs }
-    run = ["cc"]
-  }
-}
-)");
-    write("app/jolt.build", "task app {\n  use rule.big { jobs = 6 }\n}\n");
-    auto r = run({"app"});
-    ASSERT_EQ(r.exit_code, 0) << errors(r);
-    EXPECT_EQ(jobs(r, "job").at(0)->resources.cpus, 6);
-}
-
-TEST_F(ResourcesTest, DSL014_S09_ATaskNamingAnUnknownJobKindIsAnError) {
-    write("app/jolt.build", "task app {\n  use rule.lto_link\n  resources cxx.lnk { memory = 8 GiB }\n}\n");
-    auto r = run({"app"});
-    EXPECT_EQ(r.exit_code, 1);
-    EXPECT_NE(errors(r).find("app/jolt.build:3:"), std::string::npos) << errors(r);
-    EXPECT_NE(errors(r).find("\"cxx.lnk\""), std::string::npos) << errors(r);
-}
-
-TEST_F(ResourcesTest, DSL014_AKindNoJobOfTheTaskHasIsAllowed) {
-    write("app/jolt.build", "task app {\n  use rule.lto_link\n  resources cxx.compile { cpus = 2 }\n}\n");
-    auto r = run({"app"});
-    ASSERT_EQ(r.exit_code, 0) << errors(r);
-    EXPECT_EQ(jobs(r, "job").at(0)->resources.cpus, 8);
-}
-
-TEST_F(ResourcesTest, DSL014_S10_DurationLiterals) {
-    bigRule("timeout = 90 s");
-    auto r = run({"app"});
-    ASSERT_EQ(r.exit_code, 0) << errors(r);
-    EXPECT_EQ(jobs(r, "job").at(0)->resources.timeout, 90);
-    bigRule("timeout = 2 h");
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    write("app/app.ico", icon(0xff00ff00));
     r = run({"app"});
-    ASSERT_EQ(r.exit_code, 0) << errors(r);
-    EXPECT_EQ(jobs(r, "job").at(0)->resources.timeout, 7200);
-    bigRule("timeout = 30 m");
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(ranOf(r, "app@windows-amd64-gcc", "cxx.resource"), 1u) << printed;
+    EXPECT_EQ(ranOf(r, "app@windows-amd64-gcc", "cxx.link"), 1u) << printed;
+    EXPECT_EQ(ranOf(r, "app@windows-amd64-gcc", "cxx.compile"), 0u) << printed;
+    auto icons = ofType(PeResources(program("app", "bin/app.exe")), rtIcon);
+    ASSERT_EQ(icons.size(), 1u);
+    EXPECT_EQ(icons[0].data, IconImages(icon(0xff00ff00)).at(0));
+    // Changing resource.h, a header of the task, runs it again too.
+    write("app/resource.h", "#define IDI_APP 101\n#define UNUSED 1\n");
     r = run({"app"});
-    EXPECT_EQ(r.exit_code, 1);
-    EXPECT_NE(errors(r).find("build/rules/big.rules:5:"), std::string::npos) << errors(r);
-    EXPECT_NE(errors(r).find("30 m: use 30 min"), std::string::npos) << errors(r);
-    bigRule("timeout = 0 s");
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(ranOf(r, "app@windows-amd64-gcc", "cxx.resource"), 1u) << printed;
+}
+
+TEST_F(ResourcesTest, CXX017_S03_AReferencedFileOutsideCandidatesIsntReadable) {
+    if (auto why = noMingw()) GTEST_SKIP() << *why;
+    replace("app/jolt.build", "  cxx.candidates = [\"app.ico\"]\n", "  cxx.candidates = []\n");
+    auto r = run({"app"});
+    ASSERT_NE(r.exit_code, 0) << printed;
+    EXPECT_NE((errors(r) + printed).find("app.ico"), std::string::npos) << errors(r) << printed;
+    EXPECT_NE((errors(r) + printed).find("windres"), std::string::npos) << errors(r) << printed;
+}
+
+TEST_F(ResourcesTest, CXX017_S04_VersionInformationFromParams) {
+    if (auto why = noMingw()) GTEST_SKIP() << *why;
+    set("  cxx.version      = \"2.5.1\"\n  cxx.version_info = {\"CompanyName\" = \"Acme AB\", \"FileDescription\" = \"Acme app\", \"LegalCopyright\" = "
+        "\"© 2026 Ångström \\\"q\\\" \\\\ x\"}\n");
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    auto versions = ofType(PeResources(program("app", "bin/app.exe")), rtVersion);
+    ASSERT_EQ(versions.size(), 1u);
+    EXPECT_EQ(versions[0].id, 1u);
+    auto v = ParseVersionInfo(versions[0].data);
+    ASSERT_TRUE(v);
+    EXPECT_EQ(v->file_ms, 0x00020005u);
+    EXPECT_EQ(v->file_ls, 0x00010000u);
+    EXPECT_EQ(v->product_ms, 0x00020005u);
+    EXPECT_EQ(v->product_ls, 0x00010000u);
+    EXPECT_EQ(v->type, 1u);  // VFT_APP
+    EXPECT_EQ(v->os, 0x40004u);
+    EXPECT_EQ(v->flags_mask, 0x3Fu);
+    EXPECT_EQ(v->flags, 0u);
+    const std::map<std::string, std::string> want = {{"CompanyName", "Acme AB"},
+                                                     {"FileDescription", "Acme app"},
+                                                     {"FileVersion", "2.5.1"},
+                                                     {"LegalCopyright", "© 2026 Ångström \"q\" \\ x"},
+                                                     {"ProductVersion", "2.5.1"}};
+    EXPECT_EQ(v->strings["040904B0"], want);
+    EXPECT_EQ(v->translation, (std::vector<std::uint16_t>{0x0409, 1200}));
+    // The generated job's object is linked last, after the script's.
+    const auto* link = job(r, "app", "cxx.link");
+    ASSERT_NE(link, nullptr);
+    std::vector<std::string> objects;
+    for (const auto& o : link->fields.at("objects").items) objects.push_back(o.text);
+    EXPECT_EQ(objects, (std::vector<std::string>{"main.cpp.o", "app.rc.o", "jolt-resources.rc.o"}));
+    // Rule 12: changing the version runs the generated job and the link,
+    // not the compiles or the script's job.
+    replace("app/jolt.build", "\"2.5.1\"", "\"2.6\"");
     r = run({"app"});
-    EXPECT_EQ(r.exit_code, 1);
-    EXPECT_NE(errors(r).find("\"timeout\""), std::string::npos) << errors(r);
-    EXPECT_NE(errors(r).find("0 s"), std::string::npos) << errors(r);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(ranOf(r, "app@windows-amd64-gcc", "cxx.resource"), 1u) << printed;
+    EXPECT_EQ(ranOf(r, "app@windows-amd64-gcc", "cxx.link"), 1u) << printed;
+    EXPECT_EQ(ranOf(r, "app@windows-amd64-gcc", "cxx.compile"), 0u) << printed;
+    v = ParseVersionInfo(ofType(PeResources(program("app", "bin/app.exe")), rtVersion).at(0).data);
+    ASSERT_TRUE(v);
+    EXPECT_EQ(v->file_ms, 0x00020006u);
+    EXPECT_EQ(v->file_ls, 0u);
+    EXPECT_EQ(v->strings["040904B0"]["FileVersion"], "2.6");
 }
 
-TEST_F(ResourcesTest, DSL014_TheCpusPlaceholderIsTheNumberOfCpusGiven) {
+TEST_F(ResourcesTest, CXX017_S05_AnInvalidVersionIsAnError) {
+    set("  cxx.version = \"1.70000\"\n");
+    auto r = run({"app"}, false);
+    ASSERT_NE(r.exit_code, 0) << printed;
+    const std::string e = errors(r);
+    for (const char* name : {"\"app\"", "cxx.version", "\"1.70000\""}) EXPECT_NE(e.find(name), std::string::npos) << name << "\n" << e;
+    // Where the task sets it.
+    EXPECT_NE(e.find("app/jolt.build:2:"), std::string::npos) << e;
+    for (const char* bad : {"1.2.3.4.5", "1..2", "", "1.x", "-1", "65536"}) {
+        if (std::string(bad).empty()) continue;
+        replace("app/jolt.build", "\"1.70000\"", std::string("\"") + bad + "\"");
+        r = run({"app"}, false);
+        EXPECT_NE(r.exit_code, 0) << bad;
+        replace("app/jolt.build", std::string("\"") + bad + "\"", "\"1.70000\"");
+    }
+}
+
+TEST_F(ResourcesTest, CXX017_S06_AnUnknownVersionInfoKeyIsAnError) {
+    set("  cxx.version      = \"1.0\"\n  cxx.version_info = {\"CompanyNmae\" = \"Acme AB\"}\n");
+    auto r = run({"app"}, false);
+    ASSERT_NE(r.exit_code, 0) << printed;
+    const std::string e = errors(r);
+    for (const char* name : {"\"app\"", "\"CompanyNmae\"", "Comments, CompanyName, FileDescription, FileVersion, InternalName, LegalCopyright, "
+                                                          "LegalTrademarks, OriginalFilename, PrivateBuild, ProductName, ProductVersion, SpecialBuild"}) {
+        EXPECT_NE(e.find(name), std::string::npos) << name << "\n" << e;
+    }
+}
+
+TEST_F(ResourcesTest, CXX017_S07_AManifestIsEmbeddedInADllAsResource2) {
+    if (auto why = noMingw()) GTEST_SKIP() << *why;
+    const std::string manifest =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<assembly xmlns=\"urn:schemas-microsoft-com:asm.v1\" manifestVersion=\"1.0\">\n"
+        "  <assemblyIdentity name=\"Acme.Core\" version=\"1.0.0.0\" type=\"win32\"/>\n</assembly>\n";
+    write("core/jolt.build", "task core {\n  use rule.cxx.library\n  cxx.sources  = [\"core.cpp\"]\n  cxx.shared   = true\n  cxx.manifest = \"core.manifest\"\n}\n");
+    write("core/core.cpp", "int core() { return 42; }\n");
+    write("core/core.manifest", manifest);
+    auto r = run({"core"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    auto manifests = ofType(PeResources(program("core", "shared/core.dll")), rtManifest);
+    ASSERT_EQ(manifests.size(), 1u);
+    EXPECT_EQ(manifests[0].id, 2u);
+    EXPECT_EQ(manifests[0].data, manifest);
+    // An executable's is resource 1, and the manifest counts by content.
+    set("  cxx.manifest = \"app.manifest\"\n");
+    write("app/app.manifest", manifest);
+    r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    manifests = ofType(PeResources(program("app", "bin/app.exe")), rtManifest);
+    ASSERT_EQ(manifests.size(), 1u);
+    EXPECT_EQ(manifests[0].id, 1u);
+    write("app/app.manifest", manifest + "<!-- changed -->\n");
+    r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(ranOf(r, "app@windows-amd64-gcc", "cxx.resource"), 1u) << printed;
+    EXPECT_EQ(ofType(PeResources(program("app", "bin/app.exe")), rtManifest).at(0).data, manifest + "<!-- changed -->\n");
+    // A manifest that doesn't exist fails the build (DSL-002 rule 9).
+    replace("app/jolt.build", "\"app.manifest\"", "\"missing.manifest\"");
+    r = run({"app"});
+    EXPECT_NE(r.exit_code, 0) << printed;
+    EXPECT_NE((errors(r) + printed).find("missing.manifest"), std::string::npos) << errors(r) << printed;
+}
+
+// Rule 2: a static library can't have resources or a manifest; its
+// version is ignored.
+TEST_F(ResourcesTest, CXX017_AStaticLibraryCantHaveResources) {
+    write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  cxx.sources   = [\"lib.cpp\"]\n  cxx.resources = [\"lib.rc\"]\n}\n");
+    write("lib/lib.cpp", "int lib() { return 1; }\n");
+    write("lib/lib.rc", "\n");
+    auto r = run({"lib"}, false);
+    ASSERT_NE(r.exit_code, 0) << printed;
+    std::string e = errors(r);
+    for (const char* name : {"\"lib\"", "cxx.resources", "static library"}) EXPECT_NE(e.find(name), std::string::npos) << name << "\n" << e;
+    write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  cxx.sources  = [\"lib.cpp\"]\n  cxx.manifest = \"lib.manifest\"\n}\n");
+    write("lib/lib.manifest", "<assembly/>\n");
+    r = run({"lib"}, false);
+    ASSERT_NE(r.exit_code, 0) << printed;
+    e = errors(r);
+    for (const char* name : {"\"lib\"", "cxx.manifest", "static library"}) EXPECT_NE(e.find(name), std::string::npos) << name << "\n" << e;
+    write("lib/jolt.build", "task lib {\n  use rule.cxx.library\n  cxx.sources = [\"lib.cpp\"]\n  cxx.version = \"1.2\"\n}\n");
+    r = run({"lib"}, false);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(jobsOf(r, "cxx.resource"), 0u);
+}
+
+TEST_F(ResourcesTest, CXX017_S09_ResourcesOnLinuxAreAnError) {
+    auto r = run({"app@linux-amd64-gcc"}, false);
+    ASSERT_NE(r.exit_code, 0) << printed;
+    const std::string e = errors(r);
+    for (const char* name : {"\"app\"", "cxx.resources", "\"linux-amd64-gcc\""}) EXPECT_NE(e.find(name), std::string::npos) << name << "\n" << e;
+    // Where the task sets it.
+    EXPECT_NE(e.find("app/jolt.build:5:"), std::string::npos) << e;
+    // So is a manifest.
+    replace("app/jolt.build", "  cxx.resources  = [\"app.rc\"]\n", "  cxx.manifest   = \"app.manifest\"\n");
+    write("app/app.manifest", "<assembly/>\n");
+    r = run({"app@linux-amd64-gcc"}, false);
+    ASSERT_NE(r.exit_code, 0) << printed;
+    for (const char* name : {"\"app\"", "cxx.manifest", "\"linux-amd64-gcc\""}) EXPECT_NE(errors(r).find(name), std::string::npos) << name << "\n" << errors(r);
+}
+
+TEST_F(ResourcesTest, CXX017_S10_AVersionOnLinuxIsIgnored) {
     if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
-    if (LogicalCpus() < 2) GTEST_SKIP() << "needs two CPUs";
-    jolt::testing::HelperOnPath();  // host jolttest
-    write("build/rules/two.rules", R"(host jolttest
-
-rule two {
-  use host.jolttest
-  job {
-    outputs = ["n"]
-    resources { cpus = 2 }
-    run = ["${host.jolttest}", "__jolt-test", "write", "${out}/n", "${cpus}"]
-  }
-  export n { files = outputs("n") }
-}
-)");
-    write("app/jolt.build", "task app {\n  use rule.two\n}\n");
-    auto r = run({"app"}, /*jobs=*/true);
-    ASSERT_EQ(r.exit_code, 0) << errors(r);
-    EXPECT_EQ(ReadFile(Join(ws, ".jolt/out/linux-amd64-gcc/app/n/n")), "2\n");
+    write("tool/jolt.build", "task tool {\n  use rule.cxx.executable\n  cxx.sources      = [\"main.cpp\"]\n  cxx.version      = \"2.5.1\"\n"
+                             "  cxx.version_info = {\"Unknown\" = \"x\"}\n}\n");
+    write("tool/main.cpp", "int main() { return 0; }\n");
+    auto r = run({"tool@linux-amd64-gcc"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(jobsOf(r, "cxx.resource"), 0u);
 }
 
-// jolt build -j (ENGINE-005), through the build session.
-TEST_F(ResourcesTest, ENGINE005_S15_MinusJLimitsTheCpusOneBuildUses) {
+TEST_F(ResourcesTest, CXX017_S11_ResourcesAreByteIdenticalInAnotherWorkspace) {
+    if (auto why = noMingw()) GTEST_SKIP() << *why;
+    set("  cxx.version = \"2.5.1\"\n");
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string other = Join(base, "srv", "ci", "build-42", "ws");
+    workspace(other);
+    WriteFile(Join(other, "app/jolt.build"), ReadFile(Join(ws, "app/jolt.build")));
+    const std::string otherCache = Join(base, "cache2");
+    auto r2 = run({"app"}, true, other, otherCache);
+    ASSERT_EQ(r2.exit_code, 0) << errors(r2) << printed;
+    for (const char* name : {"app.rc.o", "jolt-resources.rc.o"}) {
+        const std::string a = cached(cache, name);
+        EXPECT_FALSE(a.empty()) << name;
+        EXPECT_EQ(a, cached(otherCache, name)) << name;
+    }
+    const std::string exe = program("app", "bin/app.exe");
+    EXPECT_FALSE(exe.empty());
+    EXPECT_EQ(exe, program("app", "bin/app.exe", other));
+}
+
+// Rule 10: a toolchain from a task that exports no rc fails before any
+// job runs, naming the toolchain, the program and the task.
+TEST_F(ResourcesTest, CXX017_AToolchainFromATaskWithoutRcFails) {
     if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
-    if (LogicalCpus() < 5) GTEST_SKIP() << "needs a CPU limit above -j 4";
-    jolt::testing::HelperOnPath();  // host jolttest
-    write("build/rules/slow.rules", R"(host jolttest
+    write("rules/toolchains.rules", std::string(toolchainsText) + R"(host sh
 
-rule slow {
-  use host.jolttest
+rule sdk {
+  use host.sh
   job {
-    outputs = ["n"]
-    resources { cpus = 1 }
-    run = ["${host.jolttest}", "__jolt-test", "interval", "${out}/n", "0.3"]
+    outputs = ["bin/cc", "bin/c++", "bin/ar"]
+    run     = ["${host.sh}", "-c", "for t in cc c++ ar; do printf '#!/bin/sh\nexit 1\n' > ${out}/bin/$t; chmod +x ${out}/bin/$t; done"]
   }
-  export n { files = outputs("n") }
+}
+
+toolchain cross : gcc { task = sdk }
+)");
+    write("jolt.workspace", std::string(workspaceText) + R"(
+config cross-config {
+  os        = "windows"
+  arch      = "amd64"
+  toolchain = "cross"
+  exec {
+    os   = "linux"
+    arch = "amd64"
+  }
 }
 )");
-    std::vector<std::string> requests;
-    for (int k = 0; k < 10; ++k) {
-        write(std::format("lib{}/jolt.build", k), std::format("task lib{} {{\n  use rule.slow\n}}\n", k));
-        requests.push_back(std::format("lib{}", k));
-    }
-    SessionOptions o;
-    o.cwd = ws;
-    o.requests = requests;
-    o.cache_dir = cache;
-    o.cpus = LogicalCpus();
-    o.cpu_slots_dir = Join(Dir(ws), "cpus");  // this build's alone
-    o.jobs = 4;
-    auto r = RunSession(o);
-    ASSERT_EQ(r.exit_code, 0) << errors(r);
-    // The most CPUs taken at once: each job takes one, so the most jobs
-    // that ran at once, from the times each wrote.
-    int peak = peakRunning();
-    EXPECT_LE(peak, 4);
-    EXPECT_GE(peak, 2) << "the build's jobs run in parallel up to -j";
-}
-
-TEST_F(ResourcesTest, ENGINE005_S29_OnlyJobsThatHoldTheirCpusHaveAStagingDirectory) {
-    if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
-    jolt::testing::HelperOnPath();  // host jolttest
-    write("build/rules/slow.rules", R"(host jolttest
-
-rule slow {
-  use host.jolttest
-  job {
-    outputs = ["n"]
-    resources { cpus = 1 }
-    run = ["${host.jolttest}", "__jolt-test", "interval", "${out}/n", "0.2"]
-  }
-  export n { files = outputs("n") }
-}
-)");
-    std::vector<std::string> requests;
-    for (int k = 0; k < 10; ++k) {
-        write(std::format("lib{}/jolt.build", k), std::format("task lib{} {{\n  use rule.slow\n}}\n", k));
-        requests.push_back(std::format("lib{}", k));
-    }
-    SessionOptions o;
-    o.cwd = ws;
-    o.requests = requests;
-    o.cache_dir = cache;
-    o.cpus = 1;
-    o.cpu_slots_dir = Join(Dir(ws), "cpus");  // this build's alone
-    // The most staging directories in the local cache at once, while the
-    // build runs, looked at every millisecond.
-    std::atomic<bool> done{false};
-    std::atomic<int> peak{0};
-    gopp::sync::WaitGroup watching;
-    watching.Go([&] {
-        while (!done.load()) {
-            int stages = 0;
-            for (const auto& name : ReadDirNames(Join(cache, "jobs"))) {
-                if (IsDir(Join(cache, "jobs", name))) ++stages;
-            }
-            if (stages > peak.load()) peak = stages;
-            gopp::time::Sleep(gopp::time::Millisecond);
-        }
-    });
-    auto r = RunSession(o);
-    done = true;
-    watching.Wait();
-    ASSERT_EQ(r.exit_code, 0) << errors(r);
-    EXPECT_EQ(peakRunning(), 1);
-    EXPECT_EQ(peak.load(), 1) << "a staging directory for each job that holds its CPU, and only for it";
-}
-
-// The same for what a job gathers to stage (ENGINE-005, IDENT-002): the
-// contents of its candidate headers and the files its sandbox shows, which
-// a job that waits for its CPUs doesn't hold, so that thousands of ready
-// compiles don't each hold their candidate headers.
-TEST_F(ResourcesTest, ENGINE005_S29_OnlyJobsThatHoldTheirCpusGatherTheirCandidates) {
-    if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
-    jolt::testing::HelperOnPath();  // host jolttest
-    // A job with candidates and a depfile counts as a compile (IDENT-002);
-    // its command takes 0.2 s and writes a depfile, its output, that names
-    // none of them.
-    write("build/rules/slow.rules", R"(host jolttest
-
-rule slow {
-  use host.jolttest
-  job {
-    candidates = glob("h/*.h")
-    depfile    = "deps.d"
-    outputs    = ["deps.d"]
-    resources { cpus = 1 }
-    run = ["${host.jolttest}", "__jolt-test", "write", "--sleep", "0.2", "${out}/deps.d", "deps.d:"]
-  }
-  export n { files = outputs("deps.d") }
-}
-)");
-    std::vector<std::string> requests;
-    for (int k = 0; k < 10; ++k) {
-        write(std::format("lib{}/jolt.build", k), std::format("task lib{} {{\n  use rule.slow\n}}\n", k));
-        for (int h = 0; h < 20; ++h) write(std::format("lib{}/h/h{}.h", k, h), std::format("#define H{} {}\n", h, k));
-        requests.push_back(std::format("lib{}", k));
-    }
-    SessionOptions o;
-    o.cwd = ws;
-    o.requests = requests;
-    o.cache_dir = cache;
-    o.cpus = 1;
-    o.cpu_slots_dir = Join(Dir(ws), "cpus");  // this build's alone
-    ResetPeakStagingJobs();
-    auto r = RunSession(o);
-    ASSERT_EQ(r.exit_code, 0) << errors(r);
-    EXPECT_EQ(PeakStagingJobs(), 1u) << "the candidates of each job that holds its CPU, and only of it";
-}
-
-TEST_F(ResourcesTest, CACHE001_S15_TheStagingDirectoryOfAJobThatAnotherBuildRunsIsKept) {
-    if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
-    jolt::testing::HelperOnPath();  // host jolttest
-    write("build/rules/slow.rules", R"(host jolttest
-
-rule slow {
-  use host.jolttest
-  job {
-    outputs = ["n"]
-    run     = ["${host.jolttest}", "__jolt-test", "interval", "${out}/n", "10"]
-  }
-  export n { files = outputs("n") }
-}
-rule quick {
-  use host.jolttest
-  job {
-    outputs = ["n"]
-    run     = ["${host.jolttest}", "__jolt-test", "interval", "${out}/n", "0"]
-  }
-  export n { files = outputs("n") }
-}
-)");
-    write("lib0/jolt.build", "task lib0 {\n  use rule.slow\n}\n");
-    write("lib1/jolt.build", "task lib1 {\n  use rule.quick\n}\n");
-    auto options = [&](const std::string& request) {
-        SessionOptions o;
-        o.cwd = ws;
-        o.requests = {request};
-        o.cache_dir = cache;
-        o.cpu_slots_dir = Join(Dir(ws), "cpus");  // these builds' alone
-        return o;
-    };
-    // One build runs lib0's job, which takes 10 s: long enough for the
-    // second build to run while it does, even on a loaded machine.
-    SessionResult first;
-    std::atomic<bool> finished{false};
-    gopp::sync::WaitGroup running;
-    running.Go([&] {
-        first = RunSession(options("lib0"));
-        finished = true;
-    });
-    std::string stage;
-    while (stage.empty() && !finished.load()) {
-        for (const auto& name : ReadDirNames(Join(cache, "jobs"))) {
-            if (IsDir(Join(cache, "jobs", name))) stage = Join(cache, "jobs", name);
-        }
-        if (stage.empty()) gopp::time::Sleep(gopp::time::Millisecond);
-    }
-    // Another build opens the local cache meanwhile.
-    std::optional<SessionResult> second;
-    if (!stage.empty()) second = RunSession(options("lib1"));
-    const bool kept = !stage.empty() && IsDir(Join(stage, "out"));
-    const bool firstStillRan = !finished.load();
-    running.Wait();
-    ASSERT_FALSE(stage.empty()) << "lib0's job was never staged: " << errors(first);
-    ASSERT_TRUE(firstStillRan) << "lib0's job ended before the second build did: the test needs it running";
-    EXPECT_EQ(second->exit_code, 0) << errors(*second);
-    EXPECT_TRUE(kept) << stage;
-    ASSERT_EQ(first.exit_code, 0) << errors(first);
-    EXPECT_FALSE(ReadFile(Join(ws, ".jolt/out/linux-amd64-gcc/lib0/n/n")).empty());
-}
-
-TEST_F(ResourcesTest, ENGINE005_S16_AJobThatNeedsMoreCpusThanMinusJGetsMinusJ) {
-    if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
-    if (LogicalCpus() < 2) GTEST_SKIP() << "needs two CPUs";
-    jolt::testing::HelperOnPath();  // host jolttest
-    write("build/rules/wide.rules", R"(host jolttest
-
-rule wide {
-  use host.jolttest
-  job {
-    outputs = ["n"]
-    resources { cpus = 8 }
-    run = ["${host.jolttest}", "__jolt-test", "write", "${out}/n", "-flto=${cpus}"]
-  }
-  export n { files = outputs("n") }
-}
-)");
-    write("app/jolt.build", "task app {\n  use rule.wide\n}\n");
-    SessionOptions o;
-    o.cwd = ws;
-    o.requests = {"app"};
-    o.cache_dir = cache;
-    o.jobs = 2;
-    auto r = RunSession(o);
-    ASSERT_EQ(r.exit_code, 0) << errors(r);
-    EXPECT_EQ(ReadFile(Join(ws, ".jolt/out/linux-amd64-gcc/app/n/n")), "-flto=2\n");
-}
-
-// The external jobserver (ENGINE-005), through the build session.
-namespace {
-
-// A FIFO holding tokens bytes '+', and a file that keeps it open.
-#if !defined(_WIN32)
-struct Fifo {
-    std::string path;
-    gopp::ptr<gopp::os::File> f;
-    Fifo(const std::string& p, int tokens) : path(p) {
-        MkdirAll(Dir(p));
-        gopp::syscall::Mkfifo(p, 0600);
-        f = gopp::os::OpenFile(p, gopp::os::O_RDWR_ | gopp::syscall::O_NONBLOCK_, 0).first;
-        for (int k = 0; f && k < tokens; ++k) {
-            if (f->WriteString("+").first != 1) break;
-        }
-    }
-    ~Fifo() {
-        if (f) f->Close();
-    }
-    // The tokens it holds now, read and written back.
-    int Tokens() {
-        if (!f) return -1;
-        std::string got;
-        // What it holds, without waiting for more: the descriptor is
-        // non-blocking, so a read of the empty FIFO fails with EAGAIN.
-        auto [rc, err] = f->SyscallConn();
-        if (err) return -1;
-        rc->Control([&](gopp::uintptr fd) {
-            std::array<gopp::byte, 1> c{};
-            while (gopp::syscall::Read(static_cast<int>(fd), c).first == 1) got += static_cast<char>(c[0]);
-        });
-        if (!got.empty() && f->WriteString(got).first != static_cast<gopp::isize>(got.size())) return -1;
-        return static_cast<int>(got.size());
-    }
-};
-#endif
-
-std::string slurp(const std::string& p) {
-    return ReadFile(p);
-}
-
-}  // namespace
-
-class JobserverTest : public ResourcesTest {
-protected:
-    // 10 independent tasks lib0..lib9 whose job sleeps 0.3 s and writes
-    // when it ran; their requests.
-    std::vector<std::string> slowTasks() {
-        write("build/rules/slow.rules", R"(rule slow {
-  use host.jolttest
-  job {
-    outputs = ["n"]
-    run     = ["${host.jolttest}", "__jolt-test", "interval", "${out}/n", "0.3"]
-  }
-  export n { files = outputs("n") }
-}
-)");
-        std::vector<std::string> requests;
-        for (int k = 0; k < 10; ++k) {
-            write(std::format("lib{}/jolt.build", k), std::format("task lib{} {{\n  use rule.slow\n}}\n", k));
-            requests.push_back(std::format("lib{}", k));
-        }
-        return requests;
-    }
-    // The task ext, whose job runs make: the helper, as a jobserver client
-    // that writes its MAKEFLAGS and takes and gives back a slot.
-    void makeTask() {
-        write("build/rules/make.rules", R"(rule make {
-  use host.jolttest
-  job {
-    outputs = ["seen"]
-    run     = ["${host.jolttest}", "__jolt-test", "jobserver", "${out}/seen"]
-  }
-  export seen { files = outputs("seen") }
-}
-)");
-        write("ext/jolt.build", "task ext {\n  use rule.make\n}\n");
-    }
-    std::string seen() { return slurp(Join(ws, ".jolt/out/linux-amd64-gcc/ext/seen/seen")); }
-    SessionOptions options(std::vector<std::string> requests) {
-        SessionOptions o;
-        o.cwd = ws;
-        o.requests = std::move(requests);
-        o.cache_dir = cache;
-        o.cpus = LogicalCpus();
-        o.cpu_slots_dir = Join(Dir(ws), "cpus");  // this build's alone
-        o.environment = std::vector<std::pair<std::string, std::string>>{};  // no MAKEFLAGS
-        return o;
-    }
-    // Runs the session and returns the most jobs of lib0..lib9 that ran at
-    // once, from when each says it ran.
-    std::pair<SessionResult, int> runCounting(const SessionOptions& o) {
-        auto r = RunSession(o);
-        int peak = peakRunning();
-        return {std::move(r), peak};
-    }
-    void SetUp() override {
-        ResourcesTest::SetUp();
-        if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
-        jolt::testing::HelperOnPath();  // host jolttest
-        write("build/rules/hosts.rules", "host jolttest\n");
-    }
-};
-
-TEST_F(JobserverTest, ENGINE005_S18_JobsTakeTheirSlotsFromAnExternalJobserver) {
-#if defined(_WIN32)
-    GTEST_SKIP() << "Linux only: make's FIFO jobserver (docs/windows-port.md, milestone 3)";
-#else
-    if (LogicalCpus() < 5) GTEST_SKIP() << "needs a CPU limit above 4";
-    Fifo fifo(Join(Dir(ws), "js"), 3);
-    SessionOptions o = options(slowTasks());
-    o.jobserver = fifo.path;
-    auto [r, peak] = runCounting(o);
-    ASSERT_EQ(r.exit_code, 0) << errors(r);
-    EXPECT_LE(peak, 4) << "3 tokens and jolt's implicit slot";
-    EXPECT_GE(peak, 2) << "the build's jobs run in parallel up to the jobserver's slots";
-    EXPECT_EQ(fifo.Tokens(), 3) << "the FIFO holds its 3 tokens again when the build ends";
-#endif
-}
-
-TEST_F(JobserverTest, ENGINE005_S19_ABuildStartedByMakeUsesMakesJobserver) {
-#if defined(_WIN32)
-    GTEST_SKIP() << "Linux only: make's FIFO jobserver (docs/windows-port.md, milestone 3)";
-#else
-    if (LogicalCpus() < 3) GTEST_SKIP() << "needs a CPU limit above 2";
-    Fifo fifo(Join(Dir(ws), "js"), 1);
-    SessionOptions o = options(slowTasks());
-    o.environment = std::vector<std::pair<std::string, std::string>>{{"MAKEFLAGS", "-j2 --jobserver-auth=fifo:" + fifo.path}};
-    auto [r, peak] = runCounting(o);
-    ASSERT_EQ(r.exit_code, 0) << errors(r);
-    EXPECT_LE(peak, 2);
-    EXPECT_EQ(peak, 2) << "the token and the implicit slot";
-    EXPECT_EQ(fifo.Tokens(), 1);
-#endif
-}
-
-TEST_F(JobserverTest, ENGINE005_AMakeflagsJobserverThatCantBeUsedIsIgnoredWithAWarning) {
-    write("app/jolt.build", "task app {\n  use rule.plain\n}\n");
-    for (std::string flags : {"--jobserver-auth=3,4", "--jobserver-auth=fifo:/nonexistent/js"}) {
-        SessionOptions o = options({"app"});
-        o.run_jobs = false;
-        o.environment = std::vector<std::pair<std::string, std::string>>{{"MAKEFLAGS", flags}};
-        auto r = RunSession(o);
-        EXPECT_EQ(r.exit_code, 0) << errors(r);
-        std::string notes;
-        for (const auto& n : r.notes) notes += n + "\n";
-        EXPECT_NE(notes.find("warning"), std::string::npos) << flags << ": " << notes;
-        EXPECT_NE(notes.find("MAKEFLAGS"), std::string::npos) << flags << ": " << notes;
-    }
-}
-
-TEST_F(JobserverTest, ENGINE005_S20_ACharacterDeviceServesAsTheJobserver) {
-#if defined(_WIN32)
-    GTEST_SKIP() << "Linux only: make's FIFO jobserver (docs/windows-port.md, milestone 3)";
-#else
-    // A pseudo-terminal's slave is a character device; this test writes
-    // what comes out of the master back into it, so that it behaves like a
-    // FIFO holding 7 tokens, as the jobserver /dev/steve does.
-    auto [master, slave, perr] = gopp::pty::Open();
-    if (perr) GTEST_SKIP() << "no pseudo-terminals";
-    std::string dev(slave->Name().view());
-    gopp::term::MakeRaw(static_cast<int>(slave->Fd()));
-    ASSERT_EQ(master->WriteString("+++++++").first, 7);
-    // The relay, until the master's read deadline stops it.
-    auto relayed = gopp::make_chan<bool>();
-    gopp::go([master, relayed] {
-        std::array<gopp::byte, 64> buf{};
-        for (;;) {
-            auto [n, err] = master->Read(buf);
-            if (n > 0 && master->Write(std::span<const gopp::byte>(buf.data(), static_cast<std::size_t>(n))).first != n) break;
-            if (err) break;
-        }
-        relayed.close();
-    });
-    makeTask();
-    std::vector<std::string> requests = slowTasks();
-    requests.push_back("ext");
-    SessionOptions o = options(requests);
-    o.jobserver = dev;
-    auto [r, peak] = runCounting(o);
-    master->SetReadDeadline(gopp::time::Now());
-    relayed.recv();
-    slave->Close();
-    master->Close();
-    ASSERT_EQ(r.exit_code, 0) << errors(r);
-    if (LogicalCpus() >= 9) {
-        EXPECT_LE(peak, 8) << "7 tokens and the implicit slot";
-    }
-    EXPECT_GE(peak, 2);
-    // The job reached the device in its sandbox, through MAKEFLAGS.
-    EXPECT_EQ(seen(), "MAKEFLAGS=--jobserver-auth=fifo:" + dev + "\ntoken\n");
-#endif
-}
-
-TEST_F(JobserverTest, ENGINE005_S21_JobsPassTheJobserverToMakeInsideThem) {
-#if defined(_WIN32)
-    GTEST_SKIP() << "Linux only: make's FIFO jobserver (docs/windows-port.md, milestone 3)";
-#else
-    Fifo fifo(Join(Dir(ws), "js"), 3);
-    makeTask();
-    SessionOptions o = options({"ext"});
-    o.jobserver = fifo.path;
-    auto r = RunSession(o);
-    ASSERT_EQ(r.exit_code, 0) << errors(r);
-    EXPECT_EQ(seen(), "MAKEFLAGS=--jobserver-auth=fifo:" + fifo.path + "\ntoken\n")
-        << "make inside reads a token from the FIFO";
-    EXPECT_EQ(fifo.Tokens(), 3);
-    ASSERT_EQ(r.instances.size(), 1u);
-    auto with = r.instances[0].fingerprints;
-    // Without --jobserver: the same fingerprint, so a cache hit.
-    o.jobserver.reset();
-    auto again = RunSession(o);
-    ASSERT_EQ(again.exit_code, 0) << errors(again);
-    ASSERT_EQ(again.instances.size(), 1u);
-    EXPECT_EQ(again.instances[0].fingerprints, with);
-    EXPECT_EQ(seen(), "MAKEFLAGS=--jobserver-auth=fifo:" + fifo.path + "\ntoken\n") << "not run again";
-#endif
-}
-
-TEST_F(JobserverTest, ENGINE005_S22_MinusJOverridesTheJobserver) {
-#if defined(_WIN32)
-    GTEST_SKIP() << "Linux only: make's FIFO jobserver (docs/windows-port.md, milestone 3)";
-#else
-    if (LogicalCpus() < 3) GTEST_SKIP() << "needs a CPU limit above 2";
-    // No tokens: with the jobserver, one job at a time.
-    Fifo fifo(Join(Dir(ws), "js"), 0);
-    makeTask();
-    std::vector<std::string> requests = slowTasks();
-    requests.push_back("ext");
-    SessionOptions o = options(requests);
-    o.environment = std::vector<std::pair<std::string, std::string>>{{"MAKEFLAGS", "--jobserver-auth=fifo:" + fifo.path}};
-    o.jobs = 2;
-    auto [r, peak] = runCounting(o);
-    ASSERT_EQ(r.exit_code, 0) << errors(r);
-    EXPECT_EQ(peak, 2) << "-j 2, not the jobserver's single slot";
-    EXPECT_EQ(seen(), "MAKEFLAGS=\n") << "jobs get no MAKEFLAGS jobserver";
-#endif
-}
-
-TEST_F(JobserverTest, ENGINE005_S23_AJobserverPathThatIsntAFifoOrCharacterDeviceIsAnError) {
-#if defined(_WIN32)
-    GTEST_SKIP() << "Linux only: make's FIFO jobserver (docs/windows-port.md, milestone 3)";
-#else
-    write("app/jolt.build", "task app {\n  use rule.plain\n}\n");
-    SessionOptions o = options({"app"});
-    o.jobserver = "/etc/hosts";
-    auto r = RunSession(o);
-    EXPECT_EQ(r.exit_code, 2);
-    EXPECT_NE(errors(r).find("--jobserver"), std::string::npos) << errors(r);
-    EXPECT_NE(errors(r).find("\"/etc/hosts\""), std::string::npos) << errors(r);
-#endif
-}
-
-TEST_F(JobserverTest, ENGINE005_S25_ABuildConfiguredWithAnotherLimitWarnsAndUsesTheRecordedOne) {
-    write("app/jolt.build", "task app {\n  use rule.plain\n}\n");
-    SessionOptions o = options({"app"});
-    o.run_jobs = false;
-    // A worker with the CPU limit 8 has a job running.
-    CpuSlots worker(o.cpu_slots_dir, 8);
-    CpuGrant running = worker.Acquire(1);
-    o.cpus = 4;
-    auto r = RunSession(o);
-    ASSERT_EQ(r.exit_code, 0) << errors(r);
-    std::string notes;
-    for (const auto& n : r.notes) notes += n + "\n";
-    EXPECT_NE(notes.find("warning"), std::string::npos) << notes;
-    EXPECT_NE(notes.find(" 4"), std::string::npos) << notes;
-    EXPECT_NE(notes.find(" 8"), std::string::npos) << notes;
+    write("sdk/jolt.build", "task sdk {\n  use rule.sdk\n\n  export toolchain {\n    kind = \"gcc\"\n    cc   = \"bin/cc\"\n    cxx  = \"bin/c++\"\n"
+                            "    ar   = \"bin/ar\"\n  }\n}\n");
+    auto r = run({"app@cross-config"});
+    ASSERT_NE(r.exit_code, 0) << printed;
+    const std::string e = errors(r);
+    for (const char* name : {"\"cross\"", "rc", "windres", "\"app\""}) EXPECT_NE(e.find(name), std::string::npos) << name << "\n" << e;
+    EXPECT_EQ(ranOf(r, "app@cross-config", "cxx.compile"), 0u) << printed;
 }

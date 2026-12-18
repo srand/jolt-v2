@@ -91,6 +91,11 @@ struct TaskToolchain {
     // placeholders, which the machine that runs it resolves in the
     // staged artifact, as cc, cxx and ar (DSL-016 rule 12).
     std::optional<dsl::Value> objcopy = {}, dsymutil = {}, strip = {};
+    // gcc, clang and msvc: the resource compiler, windres, llvm-rc or
+    // rc.exe, if the export names it (CXX-017 rule 10, DSL-016 rule 1);
+    // part of the toolchain's identity. The machine that runs a job
+    // resolves it in the staged toolchain artifact, as cc.
+    std::optional<dsl::Value> rc = {};
     // gcc and clang: the directories of the shared libraries that programs
     // built with it need at run time, if the export names them (DSL-034
     // rule 6); part of the toolchain's identity.
@@ -675,6 +680,12 @@ public:
     // rule 9); nothing if it has them, if this machine has no toolchain for
     // c (the job says why), or with --remote, where the worker checks.
     std::optional<std::string> SplitDebugError(const dsl::Config& c, const std::vector<std::string>& programs);
+    // Why a task with Windows resources can't build with the C/C++
+    // toolchain of configuration c, a machine toolchain: it has no
+    // resource compiler (windres, llvm-rc or rc, CXX-017 rule 10); nothing
+    // if it has one, if this machine has no toolchain for c, or with
+    // --remote, where the worker checks.
+    std::optional<std::string> ResourceCompilerError(const dsl::Config& c);
     // The most CPUs its jobs that execute commands may take together: the
     // machine's CPU limit, and the build's -j if it is smaller (ENGINE-005).
     int CpuLimit() const;

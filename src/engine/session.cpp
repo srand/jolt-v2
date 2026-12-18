@@ -17,6 +17,7 @@
 #include "cxx/googletest.hpp"
 #include "cxx/modules.hpp"
 #include "cxx/primitives.hpp"
+#include "cxx/resources.hpp"
 #include "oci/oci.hpp"
 #include "engine/client_config.hpp"
 #include "engine/compdb.hpp"
@@ -4769,6 +4770,13 @@ private:
                 *to = std::get<dsl::Value>(v);
             }
         }
+        // The resource compiler, windres, llvm-rc or rc, if it names one
+        // (CXX-017 rule 10, DSL-016 rule 1).
+        if (field("rc")) {
+            auto v = output("rc", false);
+            if (auto* e = std::get_if<std::string>(&v)) return *e;
+            tt.rc = std::get<dsl::Value>(v);
+        }
         // The directories of the shared libraries that the programs built
         // with it need at run time, if it names them (DSL-034 rules 6 and 8).
         if (const dsl::Value* v = field("runtime_libpaths")) {
@@ -6017,6 +6025,7 @@ private:
             for (const auto* v : {&taskToolchain->cc, &taskToolchain->cxx, &taskToolchain->ar}) d.producers.insert(v->producer);
             if (taskToolchain->sysroot) d.producers.insert(taskToolchain->sysroot->producer);
             if (taskToolchain->link) d.producers.insert(taskToolchain->link->producer);
+            if (taskToolchain->rc) d.producers.insert(taskToolchain->rc->producer);  // CXX-017
             for (const auto* list : {&taskToolchain->incpaths, &taskToolchain->libpaths}) {
                 for (const auto& v : *list) d.producers.insert(v.producer);
             }
@@ -9037,6 +9046,29 @@ private:
                 break;
             }
         }
+        // A task with Windows resources whose toolchain has no resource
+        // compiler fails before any job runs (CXX-017 rule 10); with
+        // --remote, or in an image, the machine that runs the job checks.
+        if (opts_.run_jobs && !inspect_ && !list_ && executor_ && !cfg.root) {
+            const dsl::Toolchain* named = cfg.CxxToolchain();
+            if (named && std::any_of(te.jobs.begin(), te.jobs.end(), [](const dsl::DeclaredJob& j) { return j.kind == "cxx.resource"; })) {
+                const std::string prog = cxx::ResourceCompilerName(named->kind);
+                std::optional<std::string> e;
+                if (taskToolchain) {
+                    if (!taskToolchain->rc) {
+                        e = std::format("the toolchain \"{}\" of the configuration \"{}\" is the task \"{}\"'s, whose export toolchain names no rc, its "
+                                        "resource compiler ({}); a toolchain task exports it (export toolchain {{ rc = ... }})",
+                                        named->name, cfg.name, taskToolchain->task, prog);
+                    }
+                } else {
+                    e = executor_->ResourceCompilerError(cfg);
+                }
+                if (e) {
+                    return std::format("{}:{}:{}: {}: the task \"{}\" has Windows resources (cxx.resources, cxx.version or cxx.manifest), but {}", def.file,
+                                       def.pos.line, def.pos.col, name, def.name, *e);
+                }
+            }
+        }
         if (opts_.run_jobs) declarePythonEnv(name, cfg, te);  // PYTHON-001
         if (opts_.run_jobs) declarePerlEnv(name, cfg, te);    // PERL-001
         if (opts_.run_jobs) declareJobs(name, def, params, cfg, te, reads, tools, programs, stagedShared, seenSyslibs, seenModules, seenModuleHeaders,
@@ -9254,7 +9286,7 @@ private:
         for (const dsl::Value* v : {&tt.cc, &tt.cxx, &tt.ar}) {
             if (v->producer == id) return true;
         }
-        return (tt.sysroot && tt.sysroot->producer == id) || (tt.link && tt.link->producer == id);
+        return (tt.sysroot && tt.sysroot->producer == id) || (tt.link && tt.link->producer == id) || (tt.rc && tt.rc->producer == id);
     }
 
     // The job that makes a compile's entry, after the jobs that make its

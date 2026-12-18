@@ -459,6 +459,7 @@ Execution ExecutionOf(const engine::RunRequest& in) {
             if (*v) rename(**v);  // CXX-015
         }
         if (e.task_toolchain->link) rename(*e.task_toolchain->link);
+        if (e.task_toolchain->rc) rename(*e.task_toolchain->rc);  // CXX-017
         for (auto& v : e.task_toolchain->incpaths) rename(v);
         for (auto& v : e.task_toolchain->libpaths) rename(v);
         for (auto& v : e.task_toolchain->runtime_libpaths) rename(v);
@@ -592,6 +593,8 @@ pb::JobExecution ToWire(const Execution& e) {
             if (t.strip) p.TaskToolchain->Strip = make_ptr<pb::Value>(ToWire(*t.strip));
         }
         for (const auto& v : t.runtime_libpaths) push(p.TaskToolchain->RuntimeLibpaths, ToWire(v));  // DSL-034
+        // Its resource compiler, if the export names one (CXX-017).
+        if (t.rc) p.TaskToolchain->Rc = make_ptr<pb::Value>(ToWire(*t.rc));
         for (const auto& env : t.env) push(p.TaskToolchain->Env, exportedEnv(env));
     }
     for (const auto& [exe, rt] : e.run_toolchains) {  // DSL-034
@@ -687,6 +690,7 @@ std::variant<Execution, std::string> FromWire(const pb::JobExecution& p) {
                 if (tp.Strip) t.strip = value(*tp.Strip);
             }
             t.runtime_libpaths = each(tp.RuntimeLibpaths, [](const pb::Value& v) { return value(v); });  // DSL-034
+            if (tp.Rc) t.rc = value(*tp.Rc);  // CXX-017
             t.env = each(tp.Env, [](const pb::ExportedEnv& env) { return exportedEnv(env); });
             e.task_toolchain = std::move(t);
         }

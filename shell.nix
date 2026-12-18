@@ -391,10 +391,11 @@ let
     ln -s ${pkgs.zig_0_14}/bin/zig $out/bin/
     ln -s ${pkgs.gcc}/bin/gcc $out/bin/x86_64-unknown-linux-gnu-gcc
     ln -s ${pkgs.gcc}/bin/g++ $out/bin/x86_64-unknown-linux-gnu-g++
-    # LLVM's msvc-compatible driver, linker and librarian, by those names
-    # alone: clang and clang++ on PATH would be the builtin clang toolchain
-    # (DSL-023). The unwrapped clang: Nix's cc wrapper adds flags for Linux.
-    ln -s ${llvm.clang-unwrapped}/bin/clang-cl ${llvm.lld}/bin/lld-link ${llvm.llvm}/bin/llvm-lib $out/bin/
+    # LLVM's msvc-compatible driver, linker, librarian and resource compiler
+    # (CXX-017), by those names alone: clang and clang++ on PATH would be
+    # the builtin clang toolchain (DSL-023). The unwrapped clang: Nix's cc
+    # wrapper adds flags for Linux.
+    ln -s ${llvm.clang-unwrapped}/bin/clang-cl ${llvm.lld}/bin/lld-link ${llvm.llvm}/bin/llvm-lib ${llvm.llvm}/bin/llvm-rc $out/bin/
     # LLVM's clang-tidy, of the same clang, which the tests of rule.cxx.tidy
     # find on PATH for the gcc toolchain (CXX-010 rule 9).
     ln -s ${llvm.clang-unwrapped}/bin/clang-tidy $out/bin/

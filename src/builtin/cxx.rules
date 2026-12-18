@@ -36,7 +36,13 @@
 # job with the task-scope settings; a compile whose per-file values are the
 # task's reads the precompiled header, any other the header's text. With
 # msvc, the cxx.pch job's object is archived or linked after the others;
-# the precompiled headers are in no artifact (CXX-016).
+# the precompiled headers are in no artifact (CXX-016). On a configuration
+# whose os is windows, each resource script of cxx.resources is compiled
+# by a cxx.resource job (windres, llvm-rc or rc.exe), with the defines and
+# include directories of a C compile and its cxx.candidates, and
+# cxx.version, cxx.version_info and cxx.manifest by one more, which
+# compiles the script Jolt generates; the link of an executable or DLL
+# links their objects after the task's (CXX-017).
 
 rule cxx.library {
   param sources: list<path>
@@ -67,6 +73,10 @@ rule cxx.library {
   param name: string = ""
   param modules: bool = false
   param coverage: bool = false
+  param resources: list<path> = [] per_file
+  param version: string = ""
+  param version_info: map<string, string> = {}
+  param manifest: path? = none
   param pch: path? = none
   param c_pch: path? = none
 
@@ -193,6 +203,31 @@ rule cxx.library {
     }
   }
 
+  # Its Windows resources, compiled after its objects and linked after
+  # them, and the script Jolt generates for its version information and
+  # manifest (CXX-017).
+  for each r in resources {
+    job cxx.resource {
+      source     = r
+      defines    = defines + deps.headers.defines
+      incpaths   = incpaths + exports.headers.incpaths + deps.headers.incpaths
+      candidates = candidates
+      type       = shared ? "shared" : "static"
+    }
+  }
+  switch manifest != none || version != "" && shared && config.os == "windows" {
+    case true {
+      job cxx.resource {
+        type         = shared ? "shared" : "static"
+        version      = shared && config.os == "windows" ? version : ""
+        version_info = version_info
+        manifest     = manifest != none ? [manifest] : []
+      }
+    }
+    case false {
+    }
+  }
+
   switch shared {
     case false {
       job cxx.archive {
@@ -217,7 +252,7 @@ rule cxx.library {
       job cxx.link {
         type           = "shared"
         name           = name
-        objects        = [for o in outputs("") if (o.ext == ".o" || o.ext == ".obj" || o.ext == ".ddi") && !(o in outputs(".pch.obj")): o] + outputs(".pch.obj")
+        objects        = [for o in outputs("") if (o.ext == ".o" || o.ext == ".obj" || o.ext == ".ddi") && !(o in outputs(".pch.obj")): o] + outputs(".pch.obj") + [for o in outputs("") if o.ext == ".res": o]
         archives       = deps.archive.files
         shared_libs    = deps.shared.files
         runtime        = deps.shared.runtime
@@ -230,6 +265,7 @@ rule cxx.library {
         hardening      = hardening
         split_debug    = split_debug
         compress_debug = compress_debug
+        manifest       = manifest != none
       }
       # On Windows the DLL and its import library, in that order (CXX-002).
       export shared {
@@ -278,6 +314,10 @@ rule cxx.executable {
   param name: string = ""
   param modules: bool = false
   param coverage: bool = false
+  param resources: list<path> = [] per_file
+  param version: string = ""
+  param version_info: map<string, string> = {}
+  param manifest: path? = none
   param pch: path? = none
   param c_pch: path? = none
 
@@ -380,9 +420,34 @@ rule cxx.executable {
     }
   }
 
+  # Its Windows resources, compiled after its objects and linked after
+  # them, and the script Jolt generates for its version information and
+  # manifest (CXX-017).
+  for each r in resources {
+    job cxx.resource {
+      source     = r
+      defines    = defines + deps.headers.defines
+      incpaths   = incpaths + deps.headers.incpaths
+      candidates = candidates
+      type       = "executable"
+    }
+  }
+  switch manifest != none || version != "" && config.os == "windows" {
+    case true {
+      job cxx.resource {
+        type         = "executable"
+        version      = config.os == "windows" ? version : ""
+        version_info = version_info
+        manifest     = manifest != none ? [manifest] : []
+      }
+    }
+    case false {
+    }
+  }
+
   job cxx.link {
     name           = name
-    objects        = [for o in outputs("") if (o.ext == ".o" || o.ext == ".obj" || o.ext == ".ddi") && !(o in outputs(".pch.obj")): o] + outputs(".pch.obj")
+    objects        = [for o in outputs("") if (o.ext == ".o" || o.ext == ".obj" || o.ext == ".ddi") && !(o in outputs(".pch.obj")): o] + outputs(".pch.obj") + [for o in outputs("") if o.ext == ".res": o]
     archives       = deps.archive.files
     shared_libs    = deps.shared.files
     runtime        = deps.shared.runtime
@@ -395,20 +460,21 @@ rule cxx.executable {
     hardening      = hardening
     split_debug    = split_debug
     compress_debug = compress_debug
+    manifest       = manifest != none
   }
   # An msvc program's PDB next to it (CXX-001 rule 3), unless it is in the
   # debug artifact (CXX-015).
   export bin {
-    program                  = [for o in outputs("") if o.ext != ".o" && o.ext != ".obj" && o.ext != ".gch" && o.ext != ".pch" && o.ext != ".pdb" && o.ext != ".gcno" && (o.ext != ".debug" || !(o.stem in [for p in outputs(""): p.name])) && o.ext != ".dSYM" && o.name != ".build-id": o]
+    program                  = [for o in outputs("") if o.ext != ".o" && o.ext != ".obj" && o.ext != ".res" && o.ext != ".gch" && o.ext != ".pch" && o.ext != ".pdb" && o.ext != ".gcno" && (o.ext != ".debug" || !(o.stem in [for p in outputs(""): p.name])) && o.ext != ".dSYM" && o.name != ".build-id": o]
     files                    = unique(deps.shared.files + deps.shared.runtime) + (split_debug && debug_info ? [] : outputs(".pdb"))
-    coverage: list<path>     = coverage || deps.archive.coverage != [] || deps.shared.coverage != [] ? [for o in outputs("") if o.ext != ".o" && o.ext != ".obj" && o.ext != ".gch" && o.ext != ".pch" && o.ext != ".pdb" && o.ext != ".gcno" && (o.ext != ".debug" || !(o.stem in [for p in outputs(""): p.name])) && o.ext != ".dSYM" && o.name != ".build-id": o] : []
+    coverage: list<path>     = coverage || deps.archive.coverage != [] || deps.shared.coverage != [] ? [for o in outputs("") if o.ext != ".o" && o.ext != ".obj" && o.ext != ".res" && o.ext != ".gch" && o.ext != ".pch" && o.ext != ".pdb" && o.ext != ".gcno" && (o.ext != ".debug" || !(o.stem in [for p in outputs(""): p.name])) && o.ext != ".dSYM" && o.name != ".build-id": o] : []
     notes: list<path>        = unique(outputs(".gcno") + deps.archive.notes + deps.shared.notes + deps.archive.coverage + deps.shared.coverage)
     sources: list<path>      = unique((coverage ? sources + headers : []) + deps.archive.sources + deps.shared.sources)
     sanitizers: list<string> = sanitizers
   }
   # The program, for a later use line of the task (DSL-008), as
   # rule.go.executable and rule.rust.executable provide theirs.
-  provide program = [for o in outputs("") if o.ext != ".o" && o.ext != ".obj" && o.ext != ".gch" && o.ext != ".pch" && o.ext != ".ddi" && o.ext != ".pdb" && o.ext != ".gcno" && (o.ext != ".debug" || !(o.stem in [for p in outputs(""): p.name])) && o.ext != ".dSYM" && o.name != ".build-id": o][0]
+  provide program = [for o in outputs("") if o.ext != ".o" && o.ext != ".obj" && o.ext != ".res" && o.ext != ".gch" && o.ext != ".pch" && o.ext != ".ddi" && o.ext != ".pdb" && o.ext != ".gcno" && (o.ext != ".debug" || !(o.stem in [for p in outputs(""): p.name])) && o.ext != ".dSYM" && o.name != ".build-id": o][0]
   # Its split debug information, with that of the shared libraries beside
   # it in bin (CXX-015).
   export debug {

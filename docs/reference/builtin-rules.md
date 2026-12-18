@@ -2,7 +2,7 @@
 
 A builtin rule declares its params by short names, such as `sources`. Its
 family is the first part of its name: `cxx`, `cmake`, `meson`, `autotools`, `http`,
-`patch`, `tree`, `archive`, `git`, `googletest`, `oci`, `go`, `rust`, `protobuf`, `flatbuffers`, `pytest`, `mkdocs` or `doxygen`. A task sets a param in task scope by its task-scope
+`patch`, `tree`, `archive`, `git`, `googletest`, `oci`, `go`, `rust`, `protobuf` or `flatbuffers`. A task sets a param in task scope by its task-scope
 address `<family>.<name>` (`cxx.sources`), which every rule of the family
 the task uses receives, and in a `use rule.<name> { ... }` block by its
 short name (`sources`), for that rule only. The tables list both. See
@@ -47,6 +47,10 @@ library with one `cxx.archive` job, or a shared library with one
 | `name` | `cxx.name` | `string` | the task's name | | Names the files: `lib<name>.a`, `lib<name>.so`, ... |
 | `modules` | `cxx.modules` | `bool` | `false` | | C++20 named modules: each C++ source (also `.cppm`) gets a `cxx.scan` job, and its compile is ordered by what the scan finds it imports. Needs `cxx.std` = `c++20` or later and gcc or clang. |
 | `coverage` | `cxx.coverage` | `bool` | `false` | | Instrument the compiles and links for code coverage: gcc's `--coverage`, clang's `-fprofile-instr-generate -fcoverage-mapping`. An error with msvc. Usually set by a configuration's preset; see [Code coverage](#code-coverage). |
+| `resources` | `cxx.resources` | `list<path>` | `[]` | yes | Windows resource scripts (`.rc`) of a DLL or executable; see [Windows resources](#windows-resources). An error on a configuration whose `os` isn't `windows` and for a static library. |
+| `version` | `cxx.version` | `string` | `""` | | The program's version, one to four numbers from 0 to 65535 (`"2.5.1"`): on Windows a generated VERSIONINFO resource. Ignored elsewhere and for a static library. |
+| `version_info` | `cxx.version_info` | `map<string, string>` | `{}` | | The strings of that VERSIONINFO (`CompanyName`, `FileDescription`, ...). |
+| `manifest` | `cxx.manifest` | `path?` | `none` | | An application manifest, embedded as `RT_MANIFEST` resource 1 (executable) or 2 (DLL). An error where `cxx.resources` is. |
 | `pch` | `cxx.pch` | `path?` | `none` | | A header every C++ compile of the task force-includes, precompiled once; see [Precompiled headers](#precompiled-headers). An error with `cxx.modules`. |
 | `c_pch` | `cxx.c_pch` | `path?` | `none` | | The same for the task's C compiles. |
 
@@ -94,7 +98,7 @@ the same order and link group as a shared library's.
 | Artifact | Fields | Produced by |
 | --- | --- | --- |
 | `bin` | `program`: the executable; `files`: the shared libraries it needs, placed beside it, and with msvc its PDB unless `cxx.split_debug` is set; `sanitizers` (`list<string>`): `cxx.sanitizers`; with coverage, also `coverage`, `notes` and `sources`, its own and those of what it links | `cxx.link` |
-| `debug` | `files` (`list<path>`): with `cxx.split_debug`, its debug information, and that of the `debug` artifacts of its dependencies, among them the shared libraries beside it in `bin`; see [Split debug information](#split-debug-information) | `cxx.link` |
+| `debug` | `files` (`list<path>`): with `cxx.split_debug`, its debug information, and that of the shared libraries beside it in `bin`; see [Split debug information](#split-debug-information) | `cxx.link` |
 
 Like a shared library, it provides `debug`, the `files` of its `debug`
 artifact, as a result for the later use lines of its task (`cxx.debug`
@@ -228,30 +232,92 @@ archiver is: in the toolchain's program directories and its drivers'
 directories, also with its target as a prefix, or for a Nix toolchain on
 its driver's PATH; dsymutil and strip are the macOS toolchain's. Their
 contents are part of the toolchain's identity. A toolchain from a task
-names them in its `export toolchain` as `objcopy`, `dsymutil` and `strip`;
-a worker that runs the link resolves them in the toolchain artifact it
-stages, as it does the drivers.
+names them in its `export toolchain` as `objcopy`, `dsymutil` and `strip`.
 A build in which a task splits with a toolchain that lacks one fails
 before any job runs, naming the toolchain, the program and the task.
 
 With `cxx.compress_debug = true`, the default, the debug sections of the
 `.debug` files are compressed with zstd when the toolchain's objcopy
 lists zstd in its `--help`, and left uncompressed otherwise; with
-`false` they are uncompressed. Uncompressed means decompressed
-(`--decompress-debug-sections`): sections the linker compressed, as some
-toolchains do by default, are uncompressed too. It changes neither the stripped file, a
+`false` they are uncompressed. It changes neither the stripped file, a
 `.dSYM` bundle nor a PDB.
 
-An executable's or shared library's `debug` artifact also holds the
-files of the `debug` artifacts of its direct dependencies (`deps.debug`),
-which hold those of their own, in the same layout, so that one directory
-serves a debugger for everything in `bin`;
+An executable's `debug` artifact also holds the files of the `debug`
+artifacts of the shared libraries it needs, transitively, in the same
+layout, so that one directory serves a debugger for everything in `bin`;
 a dependency built without `cxx.split_debug` adds nothing. No job waits
 for a `debug` artifact. The same inputs give byte-identical stripped and
 debug files on any machine. `cxx.split_debug` and `cxx.compress_debug`
 are part of the fingerprint of the link only: turning them on relinks
 without recompiling. Like the params of the previous section, they don't
 reach `rule.cmake` or `rule.meson` projects.
+
+### Windows resources
+
+On a configuration whose `os` is `windows`, a DLL or executable gets its
+icons, dialogs, version information and application manifest from
+resource scripts and a few params:
+
+```jolt
+task app {
+  use rule.cxx.executable
+  cxx.sources      = ["main.cpp"]
+  cxx.headers      = ["resource.h"]
+  cxx.resources    = ["app.rc"]
+  cxx.candidates   = ["app.ico"]
+  cxx.version      = "2.5.1"
+  cxx.version_info = {"CompanyName" = "Acme AB", "FileDescription" = "Acme app"}
+  cxx.manifest     = "app.manifest"
+}
+```
+
+Each script of `cxx.resources` is compiled by one `cxx.resource` job into
+an object named after the script's path relative to the task's directory
+with `.o` appended (gcc) or `.res` (clang and msvc):
+
+| Toolchain | Resource compiler |
+| --- | --- |
+| gcc (MinGW) | `windres -O coff`, preprocessing with the toolchain's C driver |
+| clang | `llvm-rc`, after the toolchain's C driver preprocessed the script |
+| msvc | `rc.exe`; or `llvm-rc`, after `cl /P` preprocessed the script, when the toolchain's rc reports itself as LLVM's |
+
+The script is preprocessed with `RC_INVOKED` defined and gets the defines
+and include directories of a C compile of the task, file blocks
+included, then the toolchain's include directories, so that it includes
+`"resource.h"` from the task's headers and `<windows.h>` from the
+toolchain. The files it references (`ICON`, `BITMAP`, `RCDATA`,
+`#include`, ...) are read through `cxx.candidates` and counted by content
+with the task's headers: changing an icon runs the resource job and the
+link again, not the compiles. A file it references that isn't staged
+fails the job with the resource compiler's error.
+
+`cxx.version` generates a script with a `VERSIONINFO` resource:
+`FILEVERSION` and `PRODUCTVERSION` from its parts (`"1.2"` is `1,2,0,0`),
+`FILETYPE` `VFT_APP` or `VFT_DLL`, one string table `040904B0` (U.S.
+English, Unicode) with the entries of `cxx.version_info`, sorted by key,
+and `FileVersion` and `ProductVersion` set to `cxx.version` unless
+`cxx.version_info` sets them. Its keys are the standard names `Comments`,
+`CompanyName`, `FileDescription`, `FileVersion`, `InternalName`,
+`LegalCopyright`, `LegalTrademarks`, `OriginalFilename`, `PrivateBuild`,
+`ProductName`, `ProductVersion` and `SpecialBuild`; another key, or a
+version that isn't one to four numbers from 0 to 65535, is an evaluation
+error. A task that needs another string writes its own `VERSIONINFO` in a
+script of `cxx.resources`. `cxx.version` and `cxx.version_info` are
+ignored on other platforms and for static libraries, so a task sets its
+version once for every platform. `cxx.manifest` adds the manifest to that
+generated script, which the link then embeds as the only manifest (with
+msvc `/MANIFEST:NO`).
+
+The link of the executable or DLL links the resource objects right after
+the task's objects, in `cxx.resources` order, and the generated one last;
+two resources with the same type and ID fail the link with the linker's
+error. The resource compiler is found as the archiver is (windres also
+with the target as a prefix, `x86_64-w64-mingw32-windres`), an installed
+msvc's is the `rc.exe` of its Windows SDK; a toolchain
+from a task names it in its `export toolchain` as `rc`. A build in which a
+task has resources and the toolchain has no resource compiler fails
+before any job runs. The resource objects and programs are byte-identical
+on any machine. Requirement: CXX-017.
 
 ### Precompiled headers
 
@@ -1208,45 +1274,6 @@ also holds each test job's report; the build then fails, and `report`
 isn't published. A failure of another task's job, and an interrupt, stop
 them as any job.
 
-## rule.mkdocs
-
-Build a MkDocs site strictly, with `python -m mkdocs build --strict`, with
-the interpreter and environment of the configuration's python toolchain,
-whose packages include mkdocs, over the job `mkdocs.build`. Guide, with
-the params: [Documentation](../guide/documentation.md#a-mkdocs-site).
-
-| Rule | Artifact | Fields | Transitive |
-| --- | --- | --- | --- |
-| `rule.mkdocs` | `html` | `dir`: `html/`, the site, with `html/index.html` | no |
-
-In `.jolt/out/<config>/<task>/html/` the site's files are placed directly,
-`index.html` among them, without the job's `html/` directory; the same
-holds for `rule.doxygen`'s `html` and `xml`.
-
-`rule.mkdocs` also provides `html`, the site's directory, as a result for
-the later use lines of the task. The job reads `config`, every file below
-`docs` and `data`, without network, and runs with `SOURCE_DATE_EPOCH=0`
-and `PYTHONHASHSEED=0`. A configuration that names no python toolchain,
-or one whose packages don't include mkdocs, is an evaluation error naming
-the task and its location.
-
-## rule.doxygen
-
-Generate API documentation with the host program `doxygen`, over the job
-`doxygen`, from a Doxyfile, its overrides and the tags Jolt sets. Guide,
-with the params and the tags: [Documentation](../guide/documentation.md#api-documentation-with-doxygen).
-
-| Rule | Artifact | Fields | Transitive |
-| --- | --- | --- | --- |
-| `rule.doxygen` | `html` | `dir`: `html/`, with `html/index.html` | no |
-| `rule.doxygen` | `xml` (with `xml = true`) | `dir`: `xml/`, with `xml/index.xml` | no |
-
-`rule.doxygen` also provides `html` and, with `xml = true`, `xml`, those
-directories, as results for the later use lines of the task. The job runs
-with `SOURCE_DATE_EPOCH=0`, with the timestamps off, and uses no C/C++
-toolchain. A use block that grants `dot` (`use host.dot`) gets `DOT_PATH`
-and the Doxyfile's `HAVE_DOT`; without it, `HAVE_DOT = NO`.
-
 ## rule.protobuf.cxx, rule.protobuf.go and rule.protobuf.rust
 
 Generate C++, Go or Rust from `.proto` files with one `protobuf.generate` job
@@ -1431,8 +1458,6 @@ artifact.
 | `grpc_cpp_plugin` | `host grpc_cpp_plugin` |
 | `protoc-gen-go` | `host protoc-gen-go` |
 | `protoc-gen-go-grpc` | `host protoc-gen-go-grpc` |
-| `doxygen` | `host doxygen`, unless the workspace defines it, which it may |
-| `dot` | `host dot { dirs = ["../lib"] }`, with its plugins, unless the workspace defines it, which it may |
 
 ## Artifacts any task can export
 
@@ -1442,5 +1467,5 @@ Jolt gives a meaning:
 | Artifact | Fields | See |
 | --- | --- | --- |
 | `bin` | `program` (one file), `programs` (a map from name to one file), `files` | [Tools](../rules/tools-and-hosts.md#tools) |
-| `toolchain` | `kind` (`gcc`, `clang`, `msvc`); gcc and clang: `cc`, `cxx`, `ar`, optional `sysroot`; optional coverage tools ([Code coverage](#code-coverage)): `gcov` for gcc, `llvm_profdata` and `llvm_cov` for clang; gcc and clang: optional `clang_tidy`, which [`rule.cxx.tidy`](#rulecxxtidy) runs, and optional `runtime_libpaths`, the directories of the shared libraries its programs need when a job runs them (DSL-034); gcc and clang: optional `objcopy`, and for macOS `dsymutil` and `strip`, which [`cxx.split_debug`](#split-debug-information) runs; msvc: `cl`, `link`, `lib`, `incpaths`, `libpaths` | [A toolchain from a task](../guide/configurations.md#a-toolchain-from-a-task) |
+| `toolchain` | `kind` (`gcc`, `clang`, `msvc`); gcc and clang: `cc`, `cxx`, `ar`, optional `sysroot`; optional coverage tools ([Code coverage](#code-coverage)): `gcov` for gcc, `llvm_profdata` and `llvm_cov` for clang; gcc and clang: optional `clang_tidy`, which [`rule.cxx.tidy`](#rulecxxtidy) runs, and optional `runtime_libpaths`, the directories of the shared libraries its programs need when a job runs them (DSL-034); msvc: `cl`, `link`, `lib`, `incpaths`, `libpaths` | [A toolchain from a task](../guide/configurations.md#a-toolchain-from-a-task) |
 | `env` | `NAME = "value"` and `LIST += [...]` entries | [Environment variables from a task](../guide/configurations.md#environment-variables-from-a-task) |

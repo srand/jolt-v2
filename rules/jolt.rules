@@ -96,6 +96,12 @@ host llvm-lib {
   dirs = ["/nix/store"]
 }
 
+# LLVM's llvm-rc, which the tests of Windows resources with an msvc
+# toolchain from a task copy into its tree (CXX-017).
+host llvm-rc {
+  dirs = ["/nix/store"]
+}
+
 # LLVM's clang-tidy, which the tests of rule.cxx.tidy find on PATH as the
 # gcc toolchain's (CXX-010 rule 9): nix-shell provides it (shell.nix). It
 # loads LLVM's libraries, and reads its builtin headers, from other store

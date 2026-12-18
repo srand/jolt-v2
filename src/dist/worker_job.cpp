@@ -189,6 +189,7 @@ std::variant<std::unique_ptr<WorkerJob>, std::string> PrepareJob(const Descripti
         }
         // An msvc toolchain's link and directories (DSL-016 rule 12).
         if (req.task_toolchain->link) rename(*req.task_toolchain->link);
+        if (req.task_toolchain->rc) rename(*req.task_toolchain->rc);  // CXX-017
         for (auto& v : req.task_toolchain->incpaths) rename(v);
         for (auto& v : req.task_toolchain->libpaths) rename(v);
         for (auto& v : req.task_toolchain->runtime_libpaths) rename(v);  // DSL-034
