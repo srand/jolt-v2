@@ -3,7 +3,7 @@
   "title": "Pass dependencies to a class's tasks through a param of type list<task>",
   "type": "functional",
   "priority": "medium",
-  "status": "draft",
+  "status": "approved",
   "intent": "Developers who stamp out tasks with classes and components (DSL-010) give each component its own dependencies, such as the libraries a component's library and test program need, as a class param, so that one class serves components with different dependencies instead of one class per dependency set.",
   "preconditions": [
     "The workspace contains a jolt.workspace file at its root."
@@ -35,11 +35,7 @@
       "acceptance",
       "unit"
     ],
-    "notes": "User's choices 2026-12-18: values written bare as requires lists, typed by the declaration; entries have everything a requires entry has; class params only; a class may concatenate with + and iterate (for each, comprehensions) reading name, config, private and params."
+    "notes": "User's choices 2026-12-18: values written bare as requires lists, typed by the declaration; entries have everything a requires entry has; class params only; a class may concatenate with + and iterate (for each, comprehensions) reading name, config, private and params. Approved by the user 2026-12-18 as drafted; its open questions stay as drafted: an iteration variable doesn't read the task's artifacts, entries are written bare (not as task <name>), and only lists (no single task type)."
   },
-  "open_questions": [
-    "Rule 8-like question left out: may an iteration variable read the referenced task's artifacts (d.<artifact>.<field>, DSL-009 rule 9)? Not drafted: d's members would clash with artifact names, and the task would have to be a direct dependency of the task that reads it.",
-    "A rule's tool param already writes a task reference as task <name>[@<config>] (DSL-008 rule 32). The user chose bare entries here; should task <name> also be accepted in a list<task> value, for consistency?",
-    "Should a single task reference (param main: task) be allowed too, or only lists, as drafted?"
-  ]
+  "open_questions": []
 }
