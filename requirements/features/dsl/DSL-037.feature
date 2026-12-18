@@ -106,3 +106,9 @@ Feature: Lay out a named artifact's files with the placement operator / and as
     Given a task "tool" that uses rule.cxx.executable and requires only static libraries, and a task "pkg" that requires "tool" and uses rule.tree with files = { "lib/" = tool.lib.files }
     When the user runs "jolt build pkg@linux-amd64-gcc" and "jolt build pkg@windows-amd64-gcc"
     Then both builds succeed, tool.lib.files is empty in both, and ".jolt/out/linux-amd64-gcc/tool/lib/" is an empty directory when "tool" is requested
+
+  @DSL-037-S18
+  Scenario: A Rust program's C++ shared library is in its lib artifact and found through its rpath
+    Given a task "rs" that uses rule.rust.executable with cc = true and requires a task "core" that uses rule.cxx.library with cxx.shared = true
+    When the user runs "jolt build rs@linux-amd64-gcc", copies ".jolt/out/linux-amd64-gcc/rs/bin/*" to "root/usr/bin/" and ".jolt/out/linux-amd64-gcc/rs/lib/*" to "root/usr/lib/", and runs "root/usr/bin/rs"
+    Then "root/usr/lib/" holds libcore.so and the program runs, finding it through its rpath $ORIGIN/../lib
