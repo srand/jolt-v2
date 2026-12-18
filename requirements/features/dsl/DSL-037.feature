@@ -94,3 +94,9 @@ Feature: Lay out a named artifact's files with the placement operator / and as
     Given the task "greeter" of examples/dotnet uses rule.dotnet.executable and requires the library task "text"
     When the user runs "jolt build greeter", copies ".jolt/out/linux-amd64/greeter/bin/*" to "root/usr/bin/" and ".jolt/out/linux-amd64/greeter/lib/*" to "root/usr/lib/", and runs "root/usr/bin/greeter ada"
     Then "root/usr/lib/greeter/" holds greeter.dll, greeter.runtimeconfig.json, text.dll and Humanizer.dll, "root/usr/bin/" holds only greeter, and the program prints the greeting
+
+  @DSL-037-S16
+  Scenario: A C++ program's shared libraries are a lib artifact that can be copied apart
+    Given a task "app" that uses rule.cxx.executable and requires a task "core" that uses rule.cxx.library with cxx.shared = true
+    When the user runs "jolt build app@linux-amd64-gcc", copies ".jolt/out/linux-amd64-gcc/app/bin/*" to "root/usr/bin/" and ".jolt/out/linux-amd64-gcc/app/lib/*" to "root/usr/lib/", and runs "root/usr/bin/app"
+    Then "root/usr/bin/" holds only app, "root/usr/lib/" holds libcore.so, and the program runs, finding libcore.so through its rpath $ORIGIN/../lib
