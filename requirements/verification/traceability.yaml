@@ -5995,3 +5995,32 @@ requirements:
         ref: tests/acceptance/config_inherit_test.cpp#ConfigInheritTest.DSL035
       - kind: unit
         ref: tests/dsl/config_inherit_test.cpp#DSL035
+  # SBOM-001: rule.sbom and rule.sbom.license, the primitives sbom and
+  # sbom.license that Jolt performs itself (src/engine/sbom_run.cpp), the
+  # closure, versions and license plan in session.cpp (planSbom,
+  # fillSbomPlan, versionOf), the documents in src/sbom/sbom.cpp. The
+  # documents are checked against the parts of the CycloneDX 1.6 and SPDX
+  # 2.3 JSON schemas they use (tests/sbom/schema.hpp), not by a full schema
+  # validator. Pending: npm packages (S12) until NODE-001; outputs()
+  # patterns (DSL-031) aren't needed by these rules. With --remote the sbom
+  # job runs on the client.
+  - id: SBOM-001
+    implementation:
+      - src/builtin/sbom.rules
+      - src/builtin/builtin.cpp
+      - src/sbom/sbom.hpp
+      - src/sbom/sbom.cpp
+      - src/cxx/primitives.cpp
+      - src/dsl/rules.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+      - src/engine/sbom_run.cpp
+      - src/engine/session.cpp
+      - docs/reference/builtin-rules.md
+      - docs/rules/primitives.md
+      - docs/guide/packaging.md
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/sbom_test.cpp#SbomTest.SBOM001
+      - kind: unit
+        ref: tests/sbom/sbom_test.cpp#SBOM001

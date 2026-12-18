@@ -12,6 +12,7 @@
 #include "oci/oci.hpp"
 #include "download/download.hpp"
 #include "publish/put.hpp"
+#include "sbom/sbom.hpp"
 #include "golang/modules.hpp"
 #include "golang/primitives.hpp"
 #include "rust/crates.hpp"
@@ -1123,12 +1124,12 @@ bool IsPrimitive(const std::string& kind) {
     return kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.tidy" || kind == "cxx.pch" || kind == "cxx.archive" || kind == "cxx.link" || kind == "cxx.embed" || kind == "cxx.embed_header" || kind == "cxx.resource" || kind == "cmake" || kind == "http" || kind == "patch" || kind == "git" || kind == "tree" || kind == "archive" || golang::IsPrimitive(kind) || rust::IsPrimitive(kind) || cmake::native::IsPrimitive(kind) ||
            meson::IsPrimitive(kind) || autotools::IsPrimitive(kind) || googletest::IsPrimitive(kind) || oci::IsPrimitive(kind) || protobuf::IsPrimitive(kind) ||
            flatbuffers::IsPrimitive(kind) || python::IsPytest(kind) || zig::IsPrimitive(kind) || kind == "coverage.report" || ninja::IsPrimitive(kind) || publish::IsPrimitive(kind) ||
-           docs::IsPrimitive(kind);
+           docs::IsPrimitive(kind) || sbom::IsPrimitive(kind);
 }
 
 bool RunsNoCommand(const std::string& kind) {
     return kind == "http" || kind == "patch" || kind == "git" || kind == "tree" || kind == "archive" || kind == "cxx.embed_header" || kind == "go.modules" || kind == "go.report" || kind == "rust.crates" || kind == "rust.report" || cmake::native::IsImport(kind) ||
-           kind == "googletest.report" || kind == "pytest.report" || kind == "perl.fetch" || oci::IsPrimitive(kind) || kind == "coverage.report" || publish::IsPrimitive(kind);
+           kind == "googletest.report" || kind == "pytest.report" || kind == "perl.fetch" || oci::IsPrimitive(kind) || kind == "coverage.report" || publish::IsPrimitive(kind) || sbom::IsPrimitive(kind);
 }
 
 bool CreatesJobs(const std::string& kind) {
@@ -1139,6 +1140,7 @@ const std::vector<FieldDecl>& Fields(const std::string& kind) {
     if (kind == "cmake") return cmake::Fields();
     if (kind == "http") return download::Fields();
     if (publish::IsPrimitive(kind)) return publish::Fields();  // PUBLISH-001
+    if (sbom::IsPrimitive(kind)) return sbom::Fields(kind);    // SBOM-001
     if (kind == "patch") return patch::Fields();  // PATCH-001
     if (kind == "tree") return files::TreeFields();  // FILES-001
     if (kind == "archive") return files::ArchiveFields();  // FILES-002
@@ -1462,6 +1464,25 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
         if (auto* e = std::get_if<publish::FieldError>(&j)) return e->message;
         Command c;
         c.inputs.push_back(std::get<publish::PutJob>(j).file);
+        return c;
+    }
+    if (kind == "sbom.license") {
+        // Executes no command: Jolt hashes and copies the license files
+        // (SBOM-001 rule 15), which are its inputs.
+        auto j = sbom::CheckLicense(fields, ctx.task_name);
+        if (auto* e = std::get_if<sbom::FieldError>(&j)) return e->message;
+        Command c;
+        for (const auto& [name, v] : std::get<sbom::LicenseJob>(j).files) c.inputs.push_back(v);
+        c.outputs = sbom::LicenseOutputs();
+        return c;
+    }
+    if (kind == "sbom") {
+        // Executes no command: Jolt writes the document (SBOM-001 rule 2);
+        // what it reads the session gives it.
+        auto f = sbom::CheckFormat(fields, ctx.task_name);
+        if (auto* e = std::get_if<sbom::FieldError>(&f)) return e->message;
+        Command c;
+        c.outputs = sbom::Outputs(ctx.task_name, std::get<std::string>(f));
         return c;
     }
     if (kind == "patch") {

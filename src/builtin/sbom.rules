@@ -1,0 +1,48 @@
+# The builtin rules for software bills of materials (SBOM-001), in the
+# family sbom (DSL-008): tasks set their params as sbom.<name>. Jolt
+# performs their primitives sbom and sbom.license itself, without a command
+# or a sandbox, as it performs http (DOWNLOAD-001).
+#
+# rule.sbom writes a CycloneDX 1.6 (format = "cyclonedx") or SPDX 2.3
+# (format = "spdx") JSON document of the task instance that uses it and of
+# its closure: the task instances it requires, their tools and toolchains,
+# and what their jobs fetch. Its artifact sbom holds file, the document,
+# and dir, the directory that holds it and licenses/, the copies of the
+# license files; file is also provided to the later use lines of the task.
+
+rule sbom {
+  param format: string in ["cyclonedx", "spdx"] = "cyclonedx"
+
+  job sbom {
+    format = format
+  }
+
+  export sbom {
+    file: path = outputs(".json")[0]
+    dir: path  = outputs(".json")[0].dir
+  }
+  provide file = outputs(".json")[0]
+}
+
+# rule.sbom.license declares the task's license, an SPDX license
+# expression, and its license files, each under the name the bill of
+# materials records it by, pinned by SHA-256 in sha256 if wanted. Its
+# artifact license holds expression, and files, a JSON file that gives each
+# file's name and hashes, and dir, which holds a copy of each file at
+# sha256/<hex>.
+rule sbom.license {
+  param files: map<string, path> = {}
+  param sha256: map<string, string> = {}
+  param license: string? = none
+
+  job sbom.license {
+    files   = files
+    sha256  = sha256
+    license = license
+  }
+
+  export license {
+    files: path = outputs("license.json")[0]
+    dir: path   = outputs("sha256/")[0]
+  }
+}

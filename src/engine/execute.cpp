@@ -2120,7 +2120,7 @@ bool ExecutesCommands(const std::string& kind) {
     return !(kind == "http" || kind == "perl.fetch" || kind == "patch" || kind == "tree" || kind == "archive" || kind == "git" || kind == "cxx.embed" || kind == "cxx.embed_header" ||
              kind == "go.modules" || kind == "rust.crates" || cmake::native::IsImport(kind) || kind == "googletest.report" ||
              kind == "go.report" || kind == "rust.report" || kind == "pytest.report" || kind == "oci.pull" || kind == "oci.push" ||
-             kind == "oci.build" || kind == "coverage.report" || publish::IsPrimitive(kind));
+             kind == "oci.build" || kind == "coverage.report" || publish::IsPrimitive(kind) || sbom::IsPrimitive(kind));
 }
 
 bool UsesSyslibModules(const std::string& kind) {
@@ -6082,6 +6082,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (req.job && req.job->kind == "oci.pull") return runOciPull(req);  // DOCKER-002
     if (req.job && req.job->kind == "oci.push") return runOciPush(req);  // DOCKER-003
     if (req.job && publish::IsPrimitive(req.job->kind)) return runHttpPut(req, root);  // PUBLISH-001
+    if (req.job && req.job->kind == "sbom.license") return runSbomLicense(req, root);  // SBOM-001
+    if (req.job && req.job->kind == "sbom") return runSbom(req);                       // SBOM-001
     if (req.job && req.job->kind == "oci.build") return runOciBuild(req, root);  // DOCKER-001
     if (req.job && req.job->kind == "oci.run") return runOciRun(req, root);  // DOCKER-004
     // A zig job with cc in a configuration that names a C/C++ toolchain
@@ -6476,6 +6478,18 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         t = std::get<Toolchain>(std::move(tc));
     }
     res.nix_toolchain = t.nix.has_value();
+    // The toolchains it runs, for a bill of materials (SBOM-001 rule 7).
+    if (req.version && !image) {
+        if (req.task_toolchain && !pyJob && !zigJob) {
+            res.toolchains_used.push_back(sbom::ToolchainUse{req.task_toolchain->kind, "", {}, req.task_toolchain->cc.producer, ""});
+        } else if (!t.spec.kind.empty()) {
+            res.toolchains_used.push_back(sbom::ToolchainUse{t.spec.kind, t.spec.version, t.nix ? t.nix->store_paths : std::vector<std::string>{}, "", ""});
+        }
+        if (gt) res.toolchains_used.push_back(sbom::ToolchainUse{"go", gt->version, gt->store_paths, "", ""});
+        if (rt) res.toolchains_used.push_back(sbom::ToolchainUse{"rust", rt->version, rt->store_paths, "", ""});
+        if (pt) res.toolchains_used.push_back(sbom::ToolchainUse{"python", pt->version, pt->store_paths, "", ""});
+        if (zt) res.toolchains_used.push_back(sbom::ToolchainUse{"zig", zt->version, zt->store_paths, "", ""});
+    }
 
     // ---- the fingerprint (IDENT-001)
     ident::JobInfluences inf;
@@ -6642,6 +6656,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         for (std::uint32_t k : candidateKeys->checked) {
             if (lookupAbandoned()) return false;
             const dsl::Value& in = values[k];
+            // A version reads no producer's artifact (SBOM-001 rule 4).
+            if (req.version && !in.producer.empty()) continue;
             if (in.producer.empty()) {
                 if (!index_.Hash(slash(root, in.text))) {
                     res.error = std::format("{}:{}:{}: the {} {} can't be read", job.file, job.pos.line, job.pos.col, what, in.text);
@@ -7248,6 +7264,21 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (req.inspect || req.describe) {
         res.influences = inf;
         if (compile) res.base = base;
+    }
+    // A compile's version covers every candidate header, as IDENT-001
+    // covers every input (SBOM-001 rule 4): a workspace file by its
+    // content, a generated one by its producer's fingerprint and path.
+    if (req.version && compile && !candidateValues.empty()) {
+        std::vector<ident::ReadHeader> all;
+        for (const auto& in : candidateValues) {
+            if (in.producer.empty()) {
+                auto h = index_.Hash(slash(root, in.text));
+                all.push_back(ident::ReadHeader{in.text, h ? *h : ident::Digest{}});
+            } else {
+                all.push_back(ident::ReadHeader{in.producer + ":" + in.text, ident::HashBytes(ident::Hex(req.producers.at(in.producer)) + ":" + in.text)});
+            }
+        }
+        res.fingerprint = ident::CompileFingerprint(base, std::move(all));
     }
     // A job sent to the cluster is described by its influences and, for a
     // compile, its base fingerprint (DIST-001, IDENT-002).

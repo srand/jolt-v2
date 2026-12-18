@@ -61,6 +61,8 @@ built from them.
 | `oci.build` | Assembles one stage of a Dockerfile's image, without a command, a container runtime or a sandbox. |
 | `oci.push` | Uploads an image archive to a registry, without a command or sandbox; never looked up in a cache and publishes nothing. |
 | `http.put` | Uploads one file with a PUT request, without a command or sandbox; never looked up in a cache and publishes nothing (`rule.http.put`). |
+| `sbom` | Writes a CycloneDX or SPDX bill of materials of its task instance's closure, without a command or sandbox (`rule.sbom`). |
+| `sbom.license` | Hashes and copies a task's license files and checks them against their pins, without a command or sandbox (`rule.sbom.license`). |
 
 ## cxx.compile
 
@@ -237,5 +239,26 @@ A `oci.pull` job writes `<task>.oci.tar` and `<task>.digest`. See
 | `retries` | `int` | `3` | How often a transient failure is retried. |
 
 See [rule.http.put](../reference/builtin-rules.md#rulehttpput).
+
+## sbom
+
+| Field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `format` | `string` | `"cyclonedx"` | `"cyclonedx"` or `"spdx"`. |
+
+Its outputs are the document, `<task>.cdx.json` or `<task>.spdx.json`, and
+`licenses/`. What it records comes from its task instance's closure, not
+from fields. See [rule.sbom](../reference/builtin-rules.md#rulesbom).
+
+## sbom.license
+
+| Field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `files` | `map<string, path>` | `{}` | The license files, by name. |
+| `sha256` | `map<string, string>` | `{}` | Pins of files, `sha256:<hex>`. |
+| `license` | `string?` | `none` | An SPDX license expression. |
+
+Its outputs are `license.json` and `sha256/`. See
+[rule.sbom.license](../reference/builtin-rules.md#rulesbomlicense).
 
 Next: [The sandbox](sandbox.md).

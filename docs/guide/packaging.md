@@ -123,3 +123,37 @@ COPY bin/app /usr/bin/app
 The `oci.build` job waits for the tree job, and a change to `app`'s
 program builds the tree and the image again. `source` is still the
 workspace's `app/Dockerfile`. See [Container images](containers.md).
+
+## A bill of materials
+
+`rule.sbom` writes a software bill of materials of a task and everything
+it requires, in CycloneDX 1.6 (the default) or SPDX 2.3 JSON: each task
+instance with a version that changes when one of its jobs does, each
+download, git checkout, Go module, crate, image and system library by its
+package URL and hash, and the toolchains that build them. It compiles
+nothing, and its document is the same on every machine, so it is cached
+like any artifact. Declare a third-party task's license, and its license
+files, with `rule.sbom.license`:
+
+```
+task zlib_src {
+  src = use rule.http.get {
+    url    = "https://zlib.net/zlib-1.3.1.tar.gz"
+    sha256 = "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23"
+    strip  = 1
+  }
+  use rule.sbom.license {
+    license = "Zlib"
+    files   = { "LICENSE" = src.dir / "LICENSE" }
+  }
+}
+
+task app.sbom {
+  requires = [app]
+  use rule.sbom
+}
+```
+
+`jolt build app.sbom` leaves `app.sbom.cdx.json` and a copy of each
+license file under `licenses/`. See
+[rule.sbom](../reference/builtin-rules.md#rulesbom).

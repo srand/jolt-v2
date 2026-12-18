@@ -10,6 +10,7 @@
 #include "oci/build.hpp"
 #include "oci/oci.hpp"
 #include "publish/put.hpp"
+#include "sbom/sbom.hpp"
 #include "download/download.hpp"
 #include "golang/modules.hpp"
 #include "golang/primitives.hpp"
@@ -759,6 +760,9 @@ private:
     };
     std::vector<PulledImage> pulled_;
     bool built_ = false;  // a rule.oci.build of the task's use lines so far ran
+    // The use lines of rule.sbom and rule.sbom.license so far, by rule: a
+    // task uses each at most once (SBOM-001 rule 12).
+    std::map<std::string, std::pair<std::string, Pos>> sbomUses_;
     // The rule's params before the one a use block's right side is read
     // for, which a param's default may read (DSL-008).
     const Scope* earlier_ = nullptr;
@@ -2664,6 +2668,13 @@ private:
             std::optional<ArtifactFields> tree;
             if (auto t = out_.exports.find("tree"); assignedTree && t != out_.exports.end()) tree = t->second;
             if (isBuiltin(*def, "cxx.tidy")) tidyChecks(u);  // CXX-010
+            if (isBuiltin(*def, "sbom") || isBuiltin(*def, "sbom.license")) {  // SBOM-001 rule 12
+                auto [first, added] = sbomUses_.emplace(def->name, std::pair(u.file, u.stmt->pos));
+                if (!added) {
+                    fail(u.file, u.stmt->pos, std::format("the task \"{}\" uses rule.{} twice: at {} line {} and {} line {}; a task uses it once", t_.name,
+                                                          def->name, first->second.first, first->second.second.line, u.file, u.stmt->pos.line));
+                }
+            }
             struct ClearHeaders {
                 std::vector<Value>& v;
                 std::vector<Value>& c;
@@ -4114,6 +4125,10 @@ private:
         if (kind == "go.modules") {  // GO-003
             auto checked = golang::CheckModules(fields, t_.name, paramOf);
             if (auto* e = std::get_if<golang::FieldError>(&checked)) failAt(e->field, e->message);
+        }
+        if (kind == "sbom.license") {  // SBOM-001 rule 17
+            auto checked = sbom::CheckLicense(fields, t_.name, paramOf);
+            if (auto* e = std::get_if<sbom::FieldError>(&checked)) failAt(e->field, e->message);
         }
         if (kind == "rust.crates") {  // RUST-003
             auto checked = rust::CheckCrates(fields, t_.name, paramOf);
