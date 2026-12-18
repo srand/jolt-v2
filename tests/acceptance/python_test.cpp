@@ -408,3 +408,12 @@ rule docs.html {
     EXPECT_TRUE(RanBefore(r, "lib@linux-amd64-gcc ", "app@linux-amd64-gcc ")) << printed;
     EXPECT_TRUE(RanBefore(r, "docs@linux-amd64-gcc ", "app@linux-amd64-gcc ")) << printed;
 }
+
+TEST_F(PythonTest, DSL033_S13_APythonJobGetsNoneAsNone) {
+    // An optional param that is none is in jolt.params and a global, as
+    // Python's None.
+    write("rules/gen.rules", "rule gen.version {\n  param version: string\n  param header: string? = none\n\n  job {\n    outputs = [\"gen/version.h\"]\n    run     = python { import jolt; (out / \"gen/version.h\").write_text(f\"{'header' in jolt.params} {jolt.params.header is None} {header is None}\") }\n  }\n  export gen { files = outputs(\".h\") }\n}\n");
+    auto r = run();
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << logs();
+    EXPECT_EQ(versionH(), "True True True");
+}

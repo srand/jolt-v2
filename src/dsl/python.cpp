@@ -85,6 +85,8 @@ def _load(file, cpus):
             return text(int(rest))
         if tag == "P":
             return pathlib.Path(text(int(rest)))
+        if tag == "Z":
+            return None
         if tag == "B":
             return rest == "1"
         if tag == "I":
@@ -243,19 +245,15 @@ public:
             for (const auto& item : v.items) value(item, 0);
             return;
         case Value::Kind::map: {
-            // A param that is none (DSL-033) is left out: the bootstrap,
-            // which every Python job's fingerprint holds, has no value for
-            // it, and a script tests for it with "name" in params.
-            const auto n = std::count_if(v.entries.begin(), v.entries.end(), [](const auto& en) { return !en.second.IsNone(); });
-            lines.push_back(text(std::format("{}{}", namespaces > 0 ? 'N' : 'M', n)));
+            // A param that is none (DSL-033) is Python's None.
+            lines.push_back(text(std::format("{}{}", namespaces > 0 ? 'N' : 'M', v.entries.size())));
             for (const auto& [k, e] : v.entries) {
-                if (e.IsNone()) continue;
                 lines.push_back(text("K" + escape(k)));
                 value(e, namespaces - 1);
             }
             return;
         }
-        case Value::Kind::none: segments('S', {}); return;  // not in a map: none can't be an element of a list (DSL-033)
+        case Value::Kind::none: lines.push_back(text("Z")); return;  // Python's None (DSL-033)
         }
     }
 };

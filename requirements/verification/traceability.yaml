@@ -5793,6 +5793,8 @@ requirements:
         ref: tests/acceptance/optional_test.cpp#OptionalTest.DSL033
       - kind: unit
         ref: tests/dsl/optional_test.cpp#DSL033
+      - kind: acceptance
+        ref: tests/acceptance/python_test.cpp#PythonTest.DSL033_S13_APythonJobGetsNoneAsNone
       - kind: unit
         ref: tests/lsp/server_test.cpp#IDE001.DSL033
       - kind: contract

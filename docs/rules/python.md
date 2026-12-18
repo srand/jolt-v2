@@ -106,6 +106,7 @@ for p in jolt.inputs:
 | `path` | `pathlib.Path`, on the machine that runs the job |
 | `list<T>` | `list` |
 | `map<string, T>` | `dict` |
+| `T?` that is `none` | `None`: the param is there, so `pch is None` (or `jolt.params.pch is None`) tests it |
 
 Paths are those of the machine that runs the job, also on a
 [worker](../workers.md): a workspace file where the job reads it, a
