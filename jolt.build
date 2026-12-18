@@ -120,6 +120,23 @@ task jolt.tests {
   cxx.incpaths = ["tests"]
 }
 
+# A prebuilt go++ for the test of CXX-018 S01, which builds a go++ program
+# in its own workspace: go++'s public headers in tree/include and its
+# library in tree/lib/libgopp.a. The jobs of the tasks that require it,
+# jolt.verify's, get the directory as JOLT_TEST_GOPP.
+task jolt.test_gopp {
+  requires = [gopp]
+  use rule.tree {
+    files = {
+      "include" = gopp.headers.incpaths[0],
+      "lib/libgopp.a" = gopp.archive.files[0],
+    }
+  }
+  export env {
+    JOLT_TEST_GOPP = "${root}/tree"
+  }
+}
+
 # Runs the unit tests in the sandbox of a googletest.run job (CXX-007):
 # jolt build jolt.verify, or a subset with
 # jolt build jolt.verify:filter='DSL001*', or of several with
@@ -128,7 +145,8 @@ task jolt.tests {
 # host programs of rules/jolt.rules.
 task jolt.verify {
   param filter: string = "*"
-  requires = [jolt.tests]
+  # jolt.test_gopp gives the tests JOLT_TEST_GOPP, a prebuilt go++ (CXX-018).
+  requires = [jolt.tests, jolt.test_gopp]
   # The sources and crates of the protobuf and FlatBuffers runtimes, which
   # the tests of their Go and Rust rules build with (PROTO-002, PROTO-003,
   # FLATBUF-001), and PKG_CONFIG_PATH, where the tests of their C++ rules

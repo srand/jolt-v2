@@ -5,12 +5,13 @@
 // makes of the fields the rules evaluated, as the tests of the builtin
 // presets do (DSL-032).
 //
-// The program of S01 stands in for a go++ program: it takes SIGQUIT and
-// prints the traceback of the thread that waited for it with
-// std::stacktrace, which symbolizes with the same libbacktrace of
-// libstdc++exp, from the program's own DWARF, as go++'s runtime does
-// (third_party/go++/src/runtime/traceback.cpp). The test program builds no
-// go++ in its sandbox.
+// The program of S01 is a go++ program: go++'s runtime takes SIGQUIT and
+// prints its traceback (third_party/go++/src/runtime/traceback.cpp). It
+// links a prebuilt go++, JOLT_TEST_GOPP: a directory with go++'s public
+// headers in include/ and its library in lib/libgopp.a, which jolt.verify
+// gets from the task jolt.test_gopp and the legacy test task from its
+// gopp artifact. Without it S01 skips. The program of the other tests is
+// plain C++, which needs no go++.
 #include "acceptance/elf.hpp"
 #include "cxx/primitives.hpp"
 #include "engine/session.hpp"
@@ -102,6 +103,56 @@ int main() {
   std::puts("ready"); std::fflush(stdout);
   wait_forever(&set);
   return jolt_local_marker;
+}
+)";
+
+// The go++ program of S01: wait_forever sleeps on line 12, on the main
+// thread, until SIGQUIT comes, and go++'s runtime prints the traceback.
+const char* goppMainText = R"(#include <gopp/fmt.hpp>
+#include <gopp/time.hpp>
+
+// Blocks until SIGQUIT comes: go++'s runtime prints its traceback, which
+// names this function and the line it sleeps on. The runtime installs its
+// handler of SIGQUIT before main.
+[[gnu::noipa]] void wait_forever() {
+  gopp::fmt::Println("ready");
+  for (;;) {
+    // The main thread sleeps: the traceback walks its stack by unwinding,
+    // without frame pointers.
+    gopp::time::Sleep(gopp::time::Hour);
+  }
+}
+
+int main() { wait_forever(); }
+)";
+
+// A library built elsewhere, as files of the workspace: its headers and
+// its archive, with the system libraries it links.
+const char* prebuiltRules = R"(rule prebuilt {
+  param headers: list<path>
+  param incpaths: list<path>
+  param archives: list<path>
+  param libs: list<string> = []
+
+  export headers {
+    files: list<path>    = headers
+    incpaths: list<path> = incpaths
+  }
+  export archive {
+    files: list<path>  = archives
+    libs: list<string> = libs
+  }
+}
+)";
+
+// The prebuilt go++ (JOLT_TEST_GOPP), with the system libraries of go++'s
+// rules/system.rules.
+const char* goppBuild = R"(task gopp {
+  use rule.prebuilt
+  prebuilt.headers  = glob("include/**/*.hpp")
+  prebuilt.incpaths = ["include"]
+  prebuilt.archives = ["lib/libgopp.a"]
+  prebuilt.libs     = ["uring", "ssl", "crypto", "z", "stdc++exp"]
 }
 )";
 
@@ -200,8 +251,32 @@ protected:
 }  // namespace
 
 TEST_F(TracebackTest, CXX018_S01_AReleaseTracebackProgramNamesFunctionsFilesAndLinesOnSigquit) {
+    const std::string prebuilt(gopp::os::Getenv("JOLT_TEST_GOPP").view());
+    if (prebuilt.empty()) GTEST_SKIP() << "JOLT_TEST_GOPP isn't set: run the tests with jolt build jolt.verify or python3 -m jolt build test, or set it to a prebuilt go++ (AGENTS.md)";
     if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
-    task("  use preset.cxx.release_traceback\n");
+    // The prebuilt go++, copied into the workspace as the task gopp.
+    for (const auto& rel : WalkTree(Join(prebuilt, "include"))) {
+        const std::string src = Join(prebuilt, "include", rel), dst = Join(ws, "gopp/include", rel);
+        if (IsDir(src)) {
+            MkdirAll(dst);
+            continue;
+        }
+        MkdirAll(Dir(dst));
+        ASSERT_TRUE(CopyFile(src, dst)) << src;
+        Chmod(dst, 0644);
+    }
+    MkdirAll(Join(ws, "gopp/lib"));
+    ASSERT_TRUE(CopyFile(Join(prebuilt, "lib/libgopp.a"), Join(ws, "gopp/lib/libgopp.a")));
+    Chmod(Join(ws, "gopp/lib/libgopp.a"), 0644);
+    WriteFile(Join(ws, "rules/prebuilt.rules"), prebuiltRules);
+    WriteFile(Join(ws, "gopp/jolt.build"), goppBuild);
+    WriteFile(Join(ws, "app/main.cpp"), goppMainText);
+    // go++'s settings (third_party/go++/jolt.build): C++26 with static
+    // reflection; the program links fully statically against musl, as
+    // Jolt's own (ADR-0016).
+    WriteFile(Join(ws, "app/jolt.build"), "task app {\n  use rule.cxx.executable\n  use preset.cxx.release_traceback\n  requires     = [gopp]\n"
+                                          "  cxx.sources  = [\"main.cpp\"]\n  cxx.std      = \"c++26\"\n"
+                                          "  cxx.cxxflags = [\"-freflection\"]\n  cxx.ldflags  = [\"-static\"]\n}\n");
     auto r = session({"app"}, true);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     std::string c = command(r, "app@linux-amd64-gcc", "cxx.compile");
@@ -211,20 +286,25 @@ TEST_F(TracebackTest, CXX018_S01_AReleaseTracebackProgramNamesFunctionsFilesAndL
 
     std::vector<gopp::string> none;
     auto cmd = gopp::os::exec::Command(program(), std::span<const gopp::string>(none));
-    auto [pipe, perr] = cmd->StdoutPipe();
-    ASSERT_FALSE(perr);
+    auto [out, oerr] = cmd->StdoutPipe();
+    ASSERT_FALSE(oerr);
+    auto [errPipe, eerr] = cmd->StderrPipe();
+    ASSERT_FALSE(eerr);
     ASSERT_FALSE(cmd->Start());
     gopp::os::exec::Cmd* p = cmd.get();
     // A program that hasn't printed its traceback within 30 s is killed.
     auto stop = gopp::time::AfterFunc(std::chrono::seconds(30), [p] { (void)p->Process->Kill(); });
-    gopp::bufio::Reader lines(pipe);
+    gopp::bufio::Reader lines(out);
     auto [ready, rerr] = lines.ReadString('\n');
     ASSERT_EQ(ready, "ready\n");
     ASSERT_FALSE(gopp::syscall::Kill(p->Process->Pid, gopp::syscall::SIGQUIT_));
+    // go++ prints the traceback on standard error.
+    auto [stderrText, serr] = gopp::io::ReadAll(*errPipe);
     auto [rest, aerr] = gopp::io::ReadAll(lines);
     stop->Stop();
     (void)cmd->Wait();
-    const std::string traceback(gopp::asStringView(rest));
+    const std::string traceback(gopp::asStringView(stderrText));
+    EXPECT_NE(traceback.find("SIGQUIT"), std::string::npos) << traceback;
     EXPECT_NE(traceback.find("wait_forever"), std::string::npos) << traceback;
     EXPECT_NE(traceback.find("main.cpp:12"), std::string::npos) << traceback;
 }

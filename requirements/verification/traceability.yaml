@@ -6006,6 +6006,11 @@ requirements:
       - docs/reference/builtin-presets.md
       - docs/guide/cxx.md
     evidence:
+      # S01 builds a go++ program against the prebuilt go++ of
+      # JOLT_TEST_GOPP (jolt.test_gopp in jolt.build, the legacy test task's
+      # gopp artifact), sends it SIGQUIT and checks go++'s traceback.
+      - kind: acceptance
+        ref: tests/acceptance/traceback_test.cpp#TracebackTest.CXX018_S01_AReleaseTracebackProgramNamesFunctionsFilesAndLinesOnSigquit
       - kind: acceptance
         ref: tests/acceptance/traceback_test.cpp#TracebackTest.CXX018
       - kind: unit

@@ -53,7 +53,13 @@ The legacy `test` task runs the test program with the Nix shell's `PATH`,
 `PKG_CONFIG_PATH`, `CMAKE_PREFIX_PATH` and `ACLOCAL_PATH` (build.jolt),
 not with the directories legacy Jolt adds for the requirements' artifacts
 (go++'s OpenSSL 4.1.0, zlib, CMake...): the tests find host programs,
-pkg-config modules and CMake packages as the shell provides them.
+pkg-config modules and CMake packages as the shell provides them. It also
+sets `JOLT_TEST_GOPP` to its go++ artifact (`include/` and
+`lib/libgopp.a`), the prebuilt go++ that the test of CXX-018 S01 builds a
+go++ program with; that test skips without it. With the new Jolt,
+`jolt.verify` gets it from the task `jolt.test_gopp` (`export env`); to run
+it with the test program directly, build `jolt.test_gopp` too and set
+`JOLT_TEST_GOPP=$PWD/.jolt/out/linux-amd64-gcc/jolt.test_gopp/tree/tree`.
 
 The ADR-0021 check (`scripts/check_gopp_only.py`) fails the build when a
 C++ file of `src/`, `tests/` or `cmd/` reaches the OS other than through go++ or
@@ -225,6 +231,8 @@ C++ tests of those rules compile and link with), `JOLT_TEST_GO_PROTOBUF`,
 `JOLT_TEST_PYTHON_PYTEST`, `JOLT_TEST_PYTHON_MKDOCS`, `JOLT_TEST_JAVA_JUNIT` and `JOLT_TEST_XWIN` from the client's
 environment into the job, so that the end-to-end tests of the protobuf and
 FlatBuffers rules, of rule.pytest, rule.mkdocs, rule.java.test and of msvc run there: run it inside nix-shell, or they skip.
+It also requires `jolt.test_gopp`, go++'s headers and archive, whose
+`export env` gives its job `JOLT_TEST_GOPP` (CXX-018 S01).
 
 `scripts/servers.sh up|down|status` runs a test scheduler and shared cache
 on another Linux machine over ssh (`JOLT_SERVERS_SSH`, default `mac`): it
