@@ -3,7 +3,7 @@
   "title": "Lay out a named artifact's files with the placement operator / and as in its export block",
   "type": "functional",
   "priority": "medium",
-  "status": "draft",
+  "status": "approved",
   "intent": "Rule and task authors decide where each file of a named artifact appears (collected from a subdirectory, placed into a directory, flattened or renamed), as legacy Jolt's artifact.collect allowed, so that artifacts land where users expect them and can be copied as they are, such as a site at <task>/html/index.html rather than <task>/html/html/index.html, without rule-specific placement in Jolt.",
   "preconditions": [
     "The workspace contains a jolt.workspace file at its root."
