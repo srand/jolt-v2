@@ -701,7 +701,7 @@ TEST_F(MsvcTest, CXX017_S08_ResourcesWithMsvcAndLlvmRc) {
     const std::string manifest = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<assembly xmlns=\"urn:schemas-microsoft-com:asm.v1\" manifestVersion=\"1.0\"/>\n";
     WriteFile(Join(ws, "app/jolt.build"), "task app {\n  use rule.cxx.executable\n  cxx.sources      = [\"main.c\"]\n  cxx.headers      = [\"resource.h\"]\n"
                                           "  cxx.resources    = [\"app.rc\"]\n  cxx.candidates   = [\"app.ico\"]\n  cxx.flags        = [\"/MD\"]\n"
-                                          "  cxx.version      = \"2.5.1\"\n  cxx.version_info = {\"CompanyName\" = \"Acme \u00c5B\"}\n"
+                                          "  cxx.version      = \"2.5.1\"\n  cxx.version_info = { \"CompanyName\" = \"Acme \u00c5B\" }\n"
                                           "  cxx.manifest     = \"app.manifest\"\n}\n");
     WriteFile(Join(ws, "app/main.c"), "int main(void) { return 0; }\n");
     WriteFile(Join(ws, "app/resource.h"), "#define IDI_APP 101\n");

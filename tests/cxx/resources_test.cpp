@@ -271,3 +271,15 @@ TEST(CXX017, TheFieldsOfCxxResource) {
     for (const auto& f : cxx::Fields("cxx.resource")) names.push_back(f.name);
     EXPECT_EQ(names, (std::vector<std::string>{"source", "defines", "incpaths", "candidates", "type", "version", "version_info", "manifest"}));
 }
+
+// Rule 11: a program for Windows linked by gcc or clang has no time stamp
+// in its header.
+TEST(CXX017, S11_AWindowsLinkWritesNoTimeStamp) {
+    cxx::FieldValues f{{"objects", Value::List({Value::Path("app/a.o")})}};
+    for (const char* toolchain : {"gcc", "clang"}) {
+        auto s = steps(std::get<cxx::Command>(cxx::Translate("cxx.link", f, context(toolchain))));
+        EXPECT_TRUE(has(s[0], "-Wl,--no-insert-timestamp")) << s[0];
+        s = steps(std::get<cxx::Command>(cxx::Translate("cxx.link", f, context(toolchain, "linux"))));
+        EXPECT_FALSE(has(s[0], "-Wl,--no-insert-timestamp")) << s[0];
+    }
+}

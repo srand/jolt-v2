@@ -65,7 +65,9 @@ inline constexpr const char* GeneratedScriptName = "jolt-resources.rc";
 // The placeholder of the toolchain's resource compiler: windres for gcc,
 // llvm-rc for clang, rc.exe or llvm-rc for msvc (rule 10), which the
 // machine that runs the job substitutes; a toolchain from a task names its
-// rc in its export, whose path the job's command gets in its place.
+// rc in its export, which reaches that machine as the field rc of the
+// job's TaskToolchain and is resolved there in the staged toolchain
+// artifact, like cc (DSL-016 rule 12).
 inline constexpr const char* RcPlaceholder = "toolchain.rc";
 // An msvc job's arguments that only one kind of resource compiler gets:
 // an argument with MsvcIfLlvmRc is left out unless the toolchain's rc

@@ -977,6 +977,9 @@ std::variant<Command, std::string> link(const FieldValues& f, const Context& ctx
     }
     // Shared libraries beside it are found without any setting (CXX-003).
     c.run.push_back(text("-Wl,-rpath,$ORIGIN"));
+    // A PE file's header holds no time stamp, so that the same inputs give
+    // the same program on any machine (CXX-001, CXX-017 rule 11).
+    if (windows) c.run.push_back(text("-Wl,--no-insert-timestamp"));
     if (getBool(f, "debug_info")) c.run.push_back(text("-g"));
     // A build ID that is a hash of the output, on ELF; object paths
     // relative to the working directory on macOS (CXX-015 rules 4 and 6).

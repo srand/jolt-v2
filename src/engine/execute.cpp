@@ -8636,6 +8636,18 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         if (image) break;
         for (const auto& lib : sharedLibraries(onHost(exe))) mounts.insert(lib);
     }
+    // A resource compiler linked with glibc converts the script's strings
+    // to UTF-16 with iconv, which loads glibc's gconv modules beside it
+    // (windres of a distribution's MinGW): without them its strings would
+    // be empty (CXX-017 rule 3).
+    if (job.kind == "cxx.resource" && !image && !t.spec.rc.empty()) {
+        for (const auto& lib : sharedLibraries(onHost(t.spec.rc))) {
+            if (fileName(lib) != "libc.so.6") continue;
+            for (const std::string& l : {lib, canonical(lib)}) {
+                if (const std::string dir = slash(parentPath(l), "gconv"); !l.empty() && isDirectory(dir)) mounts.insert(dir);
+            }
+        }
+    }
     // An executable of a dependency artifact that its command runs, as an
     // argument or within one: the loader and the shared libraries it needs,
     // as the machine's loader resolves them, under the name it resolves to

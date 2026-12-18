@@ -129,8 +129,9 @@ protected:
         s.replace(at, from.size(), text);
         write(file, s);
     }
-    // Adds lines to the body of app.
-    void set(const std::string& lines) { replace("app/jolt.build", "task app {\n", "task app {\n" + lines); }
+    // Adds lines to the body of app, in a block of their own, which jolt
+    // fmt aligns by itself.
+    void set(const std::string& lines) { replace("app/jolt.build", "task app {\n", "task app {\n" + lines + "\n"); }
 
     // Whether MinGW's gcc is there to build with; the reason it isn't.
     static std::optional<std::string> noMingw() {
@@ -270,8 +271,8 @@ TEST_F(WindowsResourcesTest, CXX017_S03_AReferencedFileOutsideCandidatesIsntRead
 
 TEST_F(WindowsResourcesTest, CXX017_S04_VersionInformationFromParams) {
     if (auto why = noMingw()) GTEST_SKIP() << *why;
-    set("  cxx.version      = \"2.5.1\"\n  cxx.version_info = {\"CompanyName\" = \"Acme AB\", \"FileDescription\" = \"Acme app\", \"LegalCopyright\" = "
-        "\"© 2026 Ångström \\\"q\\\" \\\\ x\"}\n");
+    set("  cxx.version      = \"2.5.1\"\n  cxx.version_info = { \"CompanyName\" = \"Acme AB\", \"FileDescription\" = \"Acme app\", \"LegalCopyright\" = "
+        "\"© 2026 Ångström \\\"q\\\" \\\\ x\" }\n");
     auto r = run({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     auto versions = ofType(PeResources(program("app", "bin/app.exe")), rtVersion);
@@ -333,7 +334,7 @@ TEST_F(WindowsResourcesTest, CXX017_S05_AnInvalidVersionIsAnError) {
 }
 
 TEST_F(WindowsResourcesTest, CXX017_S06_AnUnknownVersionInfoKeyIsAnError) {
-    set("  cxx.version      = \"1.0\"\n  cxx.version_info = {\"CompanyNmae\" = \"Acme AB\"}\n");
+    set("  cxx.version      = \"1.0\"\n  cxx.version_info = { \"CompanyNmae\" = \"Acme AB\" }\n");
     auto r = run({"app"}, false);
     ASSERT_NE(r.exit_code, 0) << printed;
     const std::string e = errors(r);
@@ -417,7 +418,7 @@ TEST_F(WindowsResourcesTest, CXX017_S09_ResourcesOnLinuxAreAnError) {
 TEST_F(WindowsResourcesTest, CXX017_S10_AVersionOnLinuxIsIgnored) {
     if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
     write("tool/jolt.build", "task tool {\n  use rule.cxx.executable\n  cxx.sources      = [\"main.cpp\"]\n  cxx.version      = \"2.5.1\"\n"
-                             "  cxx.version_info = {\"Unknown\" = \"x\"}\n}\n");
+                             "  cxx.version_info = { \"Unknown\" = \"x\" }\n}\n");
     write("tool/main.cpp", "int main() { return 0; }\n");
     auto r = run({"tool@linux-amd64-gcc"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;

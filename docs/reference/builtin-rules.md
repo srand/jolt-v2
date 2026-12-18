@@ -271,7 +271,7 @@ task app {
   cxx.resources    = ["app.rc"]
   cxx.candidates   = ["app.ico"]
   cxx.version      = "2.5.1"
-  cxx.version_info = {"CompanyName" = "Acme AB", "FileDescription" = "Acme app"}
+  cxx.version_info = { "CompanyName" = "Acme AB", "FileDescription" = "Acme app" }
   cxx.manifest     = "app.manifest"
 }
 ```
