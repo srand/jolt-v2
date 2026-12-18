@@ -280,20 +280,20 @@ rule cxx.executable {
   # An msvc program's PDB next to it (CXX-001 rule 3), unless it is in the
   # debug artifact (CXX-015).
   export bin {
-    program                  = [for o in outputs("") if o.ext != ".o" && o.ext != ".obj" && o.ext != ".pdb" && o.ext != ".gcno" && o.ext != ".debug" && o.ext != ".dSYM" && o.name != ".build-id": o]
+    program                  = [for o in outputs("") if o.ext != ".o" && o.ext != ".obj" && o.ext != ".pdb" && o.ext != ".gcno" && (o.ext != ".debug" || !(o.stem in [for p in outputs(""): p.name])) && o.ext != ".dSYM" && o.name != ".build-id": o]
     files                    = unique(deps.shared.files + deps.shared.runtime) + (split_debug && debug_info ? [] : outputs(".pdb"))
-    coverage: list<path>     = coverage || deps.archive.coverage != [] || deps.shared.coverage != [] ? [for o in outputs("") if o.ext != ".o" && o.ext != ".obj" && o.ext != ".pdb" && o.ext != ".gcno" && o.ext != ".debug" && o.ext != ".dSYM" && o.name != ".build-id": o] : []
+    coverage: list<path>     = coverage || deps.archive.coverage != [] || deps.shared.coverage != [] ? [for o in outputs("") if o.ext != ".o" && o.ext != ".obj" && o.ext != ".pdb" && o.ext != ".gcno" && (o.ext != ".debug" || !(o.stem in [for p in outputs(""): p.name])) && o.ext != ".dSYM" && o.name != ".build-id": o] : []
     notes: list<path>        = unique(outputs(".gcno") + deps.archive.notes + deps.shared.notes + deps.archive.coverage + deps.shared.coverage)
     sources: list<path>      = unique((coverage ? sources + headers : []) + deps.archive.sources + deps.shared.sources)
     sanitizers: list<string> = sanitizers
   }
   # The program, for a later use line of the task (DSL-008), as
   # rule.go.executable and rule.rust.executable provide theirs.
-  provide program = [for o in outputs("") if o.ext != ".o" && o.ext != ".obj" && o.ext != ".ddi" && o.ext != ".pdb" && o.ext != ".gcno" && o.ext != ".debug" && o.ext != ".dSYM" && o.name != ".build-id": o][0]
+  provide program = [for o in outputs("") if o.ext != ".o" && o.ext != ".obj" && o.ext != ".ddi" && o.ext != ".pdb" && o.ext != ".gcno" && (o.ext != ".debug" || !(o.stem in [for p in outputs(""): p.name])) && o.ext != ".dSYM" && o.name != ".build-id": o][0]
   # Its split debug information, with that of the shared libraries beside
   # it in bin (CXX-015).
   export debug {
-    files: list<path> = unique(outputs(".debug") + outputs(".build-id/") + outputs(".dSYM/") + (split_debug && debug_info ? outputs(".pdb") : []) + deps.debug.files)
+    files: list<path> = unique([for o in outputs(".debug") if o.stem in [for p in outputs(""): p.name]: o] + outputs(".build-id/") + outputs(".dSYM/") + (split_debug && debug_info ? outputs(".pdb") : []) + deps.debug.files)
   }
   provide debug = exports.debug.files
 }

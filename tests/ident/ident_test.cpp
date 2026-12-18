@@ -592,7 +592,7 @@ TEST_F(FingerprintTest, IDE002_Rule7_AKeptSpecWithoutCIncludeDirectoriesIsDiscov
     }
     // As the format before C include directories wrote it: its version 1,
     // without them.
-    const std::string v3 = "jolt toolchain spec 3";
+    const std::string v3 = "jolt toolchain spec 4";
     ASSERT_EQ(kept.find(v3), 0u);
     std::string older = "jolt toolchain spec 1" + kept.substr(v3.size());
     const std::string c = std::string("c_include") + '\0' + files->second + '\0';
