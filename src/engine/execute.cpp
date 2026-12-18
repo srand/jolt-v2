@@ -6838,6 +6838,29 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         }
         for (const auto& ws : wss) inf.env.emplace_back("coverage.workspace " + ws, ws);
     }
+    // A link that splits with a toolchain from a task runs the objcopy, or
+    // dsymutil and strip, its export names, whose identity its fingerprint
+    // covers: the fingerprint of the job that produces each and its path
+    // there, as a cxx.tidy job's clang-tidy (CXX-015 rule 9, DSL-016). (Not
+    // as a generated input, which a worker would make an input.)
+    if (req.task_toolchain && job.kind == "cxx.link") {
+        const TaskToolchain& tt = *req.task_toolchain;
+        for (const auto& [p, v] : {std::pair{cxx::ObjcopyPlaceholder, &tt.objcopy}, std::pair{cxx::DsymutilPlaceholder, &tt.dsymutil},
+                                   std::pair{cxx::StripPlaceholder, &tt.strip}}) {
+            const std::string_view name = p;
+            const bool named = std::any_of(job.run.begin(), job.run.end(), [&](const dsl::Value& a) {
+                return std::any_of(a.segments.begin(), a.segments.end(),
+                                   [&](const dsl::Segment& seg) { return seg.kind == dsl::Segment::Kind::placeholder && seg.text == name; });
+            });
+            if (!named || !*v) continue;
+            ident::Hasher h;
+            ident::Encoder e(h);
+            e.Field("split-tool-task");
+            e.Bytes(req.producers.at((*v)->producer));
+            e.String((*v)->text);
+            inf.hosts.emplace_back(std::string(name), h.Final());
+        }
+    }
     // A cxx.tidy job runs its toolchain's clang-tidy, whose identity its
     // fingerprint covers, and no compile's does (CXX-010 rules 8 and 9): a
     // toolchain task's, by the fingerprint of the job that produces it and
@@ -8056,6 +8079,11 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         t.spec.ar = staged(tt.ar);
         if (tt.sysroot) sysroot = staged(*tt.sysroot);
         if (tt.link) msvcLink = staged(*tt.link);
+        // The programs that split debug information, if the export names
+        // them (CXX-015, DSL-016 rule 12).
+        if (tt.objcopy) t.spec.objcopy = staged(*tt.objcopy);
+        if (tt.dsymutil) t.spec.dsymutil = staged(*tt.dsymutil);
+        if (tt.strip) t.spec.strip = staged(*tt.strip);
     } else if (auto it = req.config->attrs.find("sysroot"); it != req.config->attrs.end() && it->second.IsPlainString()) {
         // The configuration's sysroot, part of the job's toolchain (DSL-005, SANDBOX-001).
         sysroot = it->second.Plain();

@@ -184,6 +184,9 @@ std::variant<std::unique_ptr<WorkerJob>, std::string> PrepareJob(const Descripti
         rename(req.task_toolchain->ar);
         if (req.task_toolchain->sysroot) rename(*req.task_toolchain->sysroot);
         if (req.task_toolchain->clang_tidy) rename(*req.task_toolchain->clang_tidy);  // CXX-010
+        for (auto* v : {&req.task_toolchain->objcopy, &req.task_toolchain->dsymutil, &req.task_toolchain->strip}) {
+            if (*v) rename(**v);  // CXX-015
+        }
         // An msvc toolchain's link and directories (DSL-016 rule 12).
         if (req.task_toolchain->link) rename(*req.task_toolchain->link);
         for (auto& v : req.task_toolchain->incpaths) rename(v);
@@ -235,6 +238,9 @@ std::variant<std::unique_ptr<WorkerJob>, std::string> PrepareJob(const Descripti
         check(req.task_toolchain->ar);
         if (req.task_toolchain->sysroot) check(*req.task_toolchain->sysroot);
         if (req.task_toolchain->clang_tidy) check(*req.task_toolchain->clang_tidy);
+        for (const auto* v : {&req.task_toolchain->objcopy, &req.task_toolchain->dsymutil, &req.task_toolchain->strip}) {
+            if (*v) check(**v);  // CXX-015
+        }
         if (req.task_toolchain->link) check(*req.task_toolchain->link);
         for (const auto& v : req.task_toolchain->incpaths) check(v);
         for (const auto& v : req.task_toolchain->libpaths) check(v);

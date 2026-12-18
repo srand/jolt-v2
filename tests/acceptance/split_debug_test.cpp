@@ -4,6 +4,7 @@
 // place of readelf. The msvc scenario (S07) is in msvc_test.cpp, macOS's
 // (S08) at the argument level in tests/cxx/split_debug_test.cpp.
 #include "acceptance/elf.hpp"
+#include "acceptance/gcc_sdk.hpp"
 #include "cxx/splitdebug.hpp"
 #include "engine/session.hpp"
 #include "ident/run.hpp"
@@ -391,6 +392,42 @@ config cross-config {
     // Before any job of app ran.
     EXPECT_EQ(ranOf(r, "app@cross-config", "cxx.compile"), 0u) << printed;
     EXPECT_EQ(ranOf(r, "app@cross-config", "cxx.link"), 0u) << printed;
+}
+
+// Rule 9, DSL-016 rule 12: a toolchain from a task splits with the objcopy
+// its export names, which the machine that runs the link resolves in the
+// staged toolchain artifact (TaskToolchain.objcopy). The SDK is the real
+// one of gcc_sdk.hpp, with its own objcopy.
+TEST_F(SplitDebugTest, CXX015_AToolchainFromATaskSplitsWithTheObjcopyItsExportNames) {
+    if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
+    namespace gccsdk = jolt::testing::gccsdk;
+    std::string unavailable;
+    gccsdk::LayOut(Join(ws, "sdk/files"), Join(base, "vendor"), Join(base, "vendor-cache"), unavailable);
+    if (!unavailable.empty()) GTEST_SKIP() << unavailable;
+    ASSERT_FALSE(HasFatalFailure());
+    write("jolt.workspace", std::string(workspaceText) + gccsdk::configText);
+    write("build/rules/toolchains.rules", "toolchain sdk : gcc { task = gcc_sdk }\n");
+    write("sdk/jolt.build", gccsdk::sdkBuild("", true));
+    write("jolt.build", "task app {\n  use rule.cxx.executable\n  cxx.sources     = [\"app/main.cpp\"]\n  cxx.split_debug = true\n}\n");
+    write("app/main.cpp", "int main() { return 0; }\n");
+    auto r = run({"app@linux-amd64-sdk"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    expectSplit(Join(out("linux-amd64-sdk", "app", "bin"), "app"), out("linux-amd64-sdk", "app", "debug"), "app");
+    // The link's command names the objcopy by its placeholder, not by a
+    // path of the SDK's artifact.
+    bool found = false;
+    for (const auto& i : r.instances) {
+        for (const auto& j : i.jobs) {
+            if (j.kind != "cxx.link") continue;
+            for (const auto& a : j.run) {
+                for (const auto& seg : a.segments) {
+                    found |= seg.kind == jolt::dsl::Segment::Kind::placeholder && seg.text == jolt::cxx::ObjcopyPlaceholder;
+                    EXPECT_EQ(seg.text.find("tree/bin/objcopy"), std::string::npos) << seg.text;
+                }
+            }
+        }
+    }
+    EXPECT_TRUE(found);
 }
 
 // Rule 15: a configuration that uses preset.release_debug_info and

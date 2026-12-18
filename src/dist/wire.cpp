@@ -455,6 +455,9 @@ Execution ExecutionOf(const engine::RunRequest& in) {
         rename(e.task_toolchain->ar);
         if (e.task_toolchain->sysroot) rename(*e.task_toolchain->sysroot);
         if (e.task_toolchain->clang_tidy) rename(*e.task_toolchain->clang_tidy);
+        for (auto* v : {&e.task_toolchain->objcopy, &e.task_toolchain->dsymutil, &e.task_toolchain->strip}) {
+            if (*v) rename(**v);  // CXX-015
+        }
         if (e.task_toolchain->link) rename(*e.task_toolchain->link);
         for (auto& v : e.task_toolchain->incpaths) rename(v);
         for (auto& v : e.task_toolchain->libpaths) rename(v);
@@ -582,6 +585,12 @@ pb::JobExecution ToWire(const Execution& e) {
         if (t.sysroot) p.TaskToolchain->Sysroot = make_ptr<pb::Value>(ToWire(*t.sysroot));
         // The clang-tidy of rule.cxx.tidy (CXX-010, DSL-016 rule 12).
         if (t.clang_tidy && t.kind != "msvc") p.TaskToolchain->ClangTidy = make_ptr<pb::Value>(ToWire(*t.clang_tidy));
+        // The programs that split debug information (CXX-015, DSL-016 rule 12).
+        if (t.kind != "msvc") {
+            if (t.objcopy) p.TaskToolchain->Objcopy = make_ptr<pb::Value>(ToWire(*t.objcopy));
+            if (t.dsymutil) p.TaskToolchain->Dsymutil = make_ptr<pb::Value>(ToWire(*t.dsymutil));
+            if (t.strip) p.TaskToolchain->Strip = make_ptr<pb::Value>(ToWire(*t.strip));
+        }
         for (const auto& v : t.runtime_libpaths) push(p.TaskToolchain->RuntimeLibpaths, ToWire(v));  // DSL-034
         for (const auto& env : t.env) push(p.TaskToolchain->Env, exportedEnv(env));
     }
@@ -672,6 +681,11 @@ std::variant<Execution, std::string> FromWire(const pb::JobExecution& p) {
             }
             if (tp.Sysroot) t.sysroot = value(*tp.Sysroot);
             if (tp.ClangTidy && t.kind != "msvc") t.clang_tidy = value(*tp.ClangTidy);  // CXX-010
+            if (t.kind != "msvc") {  // CXX-015
+                if (tp.Objcopy) t.objcopy = value(*tp.Objcopy);
+                if (tp.Dsymutil) t.dsymutil = value(*tp.Dsymutil);
+                if (tp.Strip) t.strip = value(*tp.Strip);
+            }
             t.runtime_libpaths = each(tp.RuntimeLibpaths, [](const pb::Value& v) { return value(v); });  // DSL-034
             t.env = each(tp.Env, [](const pb::ExportedEnv& env) { return exportedEnv(env); });
             e.task_toolchain = std::move(t);

@@ -616,6 +616,45 @@ TEST(ContractDSL016, AnMsvcTaskToolchainsClLinkLibIncpathsAndLibpathsAreFields8T
     EXPECT_EQ(g.Incpaths.size(), 0u);
 }
 
+TEST(ContractCXX015, ATaskToolchainsObjcopyDsymutilAndStripAreFields15To17) {
+    // TaskToolchain.objcopy = 15, dsymutil = 16 and strip = 17, Values: the
+    // programs of a gcc or clang toolchain from a task that split debug
+    // information, which a job carries to a worker (CXX-015, DSL-016 rule
+    // 12).
+    auto path = [](const std::string& p) {
+        pb::Value v;
+        v.Kind = pb::Value_Kind::PATH;
+        v.Text = gopp::string(p);
+        v.Producer = "ab";
+        return v;
+    };
+    pb::TaskToolchain t;
+    t.Kind = "clang";
+    t.Objcopy = gopp::make_ptr<pb::Value>(path("oc"));
+    t.Dsymutil = gopp::make_ptr<pb::Value>(path("ds"));
+    t.Strip = gopp::make_ptr<pb::Value>(path("st"));
+    auto [wire, err] = gopp::proto::Marshal(t);
+    ASSERT_TRUE(err == nullptr);
+    std::string w(reinterpret_cast<const char*>(wire.data()), wire.size());
+    // Each Value: kind = 1 (PATH = 5), text = 3, producer = 4; 10 bytes.
+    auto field = [](const std::string& tag, const std::string& text) { return tag + std::string("\x0a\x08\x05\x1a\x02", 5) + text + "\x22\x02" "ab"; };
+    EXPECT_EQ(w, std::string("\x0a\x05" "clang", 7) + field("\x7a", "oc") + field(std::string("\x82\x01", 2), "ds") + field(std::string("\x8a\x01", 2), "st"));
+    auto back = throughTheWire(t);
+    ASSERT_TRUE(back.Objcopy);
+    ASSERT_TRUE(back.Dsymutil);
+    ASSERT_TRUE(back.Strip);
+    EXPECT_EQ(std::string(back.Objcopy->Text), "oc");
+    EXPECT_EQ(std::string(back.Dsymutil->Text), "ds");
+    EXPECT_EQ(std::string(back.Strip->Producer), "ab");
+    // Unset, they are absent.
+    pb::TaskToolchain gcc;
+    gcc.Kind = "gcc";
+    auto g = throughTheWire(gcc);
+    EXPECT_FALSE(g.Objcopy);
+    EXPECT_FALSE(g.Dsymutil);
+    EXPECT_FALSE(g.Strip);
+}
+
 TEST(ContractDIST002, AWorkerReportsGoAndRustToolchainsAsCToolchains) {
     // RegisterWorker.toolchains = 7, OfferedToolchain of kind = 1, version
     // = 2, path = 3 and identity = 4: go and rust ones as C/C++ ones

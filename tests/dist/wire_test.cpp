@@ -259,6 +259,54 @@ TEST(WireDSL034, TheRunToolchainsAndRuntimeLibpathsReachTheWorker) {
     EXPECT_TRUE(gen.runtime_libpaths.empty());
 }
 
+// A gcc or clang toolchain from a task goes to a worker with the objcopy,
+// dsymutil and strip its export names, as paths in its artifact, which
+// the worker resolves where it staged it (CXX-015, DSL-016 rule 12).
+TEST(WireCXX015, ATaskToolchainsObjcopyDsymutilAndStripReachTheWorker) {
+    Execution e;
+    engine::TaskToolchain t;
+    t.kind = "clang";
+    t.task = "sdk";
+    t.cc = dsl::Value::Generated("sdk#0", "tree/bin/clang");
+    t.cxx = dsl::Value::Generated("sdk#0", "tree/bin/clang++");
+    t.ar = dsl::Value::Generated("sdk#0", "tree/bin/llvm-ar");
+    t.objcopy = dsl::Value::Generated("sdk#0", "tree/bin/llvm-objcopy");
+    t.dsymutil = dsl::Value::Generated("tools#1", "bin/dsymutil");
+    t.strip = dsl::Value::Generated("sdk#0", "tree/bin/strip");
+    e.task_toolchain = t;
+    auto p = ToWire(e);
+    ASSERT_TRUE(p.TaskToolchain);
+    ASSERT_TRUE(p.TaskToolchain->Objcopy);
+    ASSERT_TRUE(p.TaskToolchain->Dsymutil);
+    ASSERT_TRUE(p.TaskToolchain->Strip);
+    EXPECT_EQ(std::string(p.TaskToolchain->Objcopy->Text), "tree/bin/llvm-objcopy");
+    auto r = FromWire(p);
+    ASSERT_TRUE(std::holds_alternative<Execution>(r)) << std::get<std::string>(r);
+    const auto& back = std::get<Execution>(r).task_toolchain;
+    ASSERT_TRUE(back);
+    ASSERT_TRUE(back->objcopy);
+    ASSERT_TRUE(back->dsymutil);
+    ASSERT_TRUE(back->strip);
+    EXPECT_TRUE(*back->objcopy == *t.objcopy);
+    EXPECT_TRUE(*back->dsymutil == *t.dsymutil);
+    EXPECT_TRUE(*back->strip == *t.strip);
+    // A toolchain whose export names none of them has none.
+    engine::TaskToolchain bare = t;
+    bare.objcopy = bare.dsymutil = bare.strip = std::nullopt;
+    e.task_toolchain = bare;
+    p = ToWire(e);
+    EXPECT_FALSE(p.TaskToolchain->Objcopy);
+    EXPECT_FALSE(p.TaskToolchain->Dsymutil);
+    EXPECT_FALSE(p.TaskToolchain->Strip);
+    r = FromWire(p);
+    ASSERT_TRUE(std::holds_alternative<Execution>(r)) << std::get<std::string>(r);
+    const auto& none = std::get<Execution>(r).task_toolchain;
+    ASSERT_TRUE(none);
+    EXPECT_FALSE(none->objcopy);
+    EXPECT_FALSE(none->dsymutil);
+    EXPECT_FALSE(none->strip);
+}
+
 // An msvc toolchain from a task goes to a worker with its cl, link and
 // lib, and the directories of the msvc CRT and the Windows SDK, in
 // TaskToolchain's fields 8 to 12, not in cc, cxx and ar (DSL-016 rule 12).

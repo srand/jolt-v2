@@ -92,7 +92,7 @@ the same order and link group as a shared library's.
 | Artifact | Fields | Produced by |
 | --- | --- | --- |
 | `bin` | `program`: the executable; `files`: the shared libraries it needs, placed beside it, and with msvc its PDB unless `cxx.split_debug` is set; `sanitizers` (`list<string>`): `cxx.sanitizers`; with coverage, also `coverage`, `notes` and `sources`, its own and those of what it links | `cxx.link` |
-| `debug` | `files` (`list<path>`): with `cxx.split_debug`, its debug information, and that of the shared libraries beside it in `bin`; see [Split debug information](#split-debug-information) | `cxx.link` |
+| `debug` | `files` (`list<path>`): with `cxx.split_debug`, its debug information, and that of the `debug` artifacts of its dependencies, among them the shared libraries beside it in `bin`; see [Split debug information](#split-debug-information) | `cxx.link` |
 
 Like a shared library, it provides `debug`, the `files` of its `debug`
 artifact, as a result for the later use lines of its task (`cxx.debug`
@@ -226,19 +226,24 @@ archiver is: in the toolchain's program directories and its drivers'
 directories, also with its target as a prefix, or for a Nix toolchain on
 its driver's PATH; dsymutil and strip are the macOS toolchain's. Their
 contents are part of the toolchain's identity. A toolchain from a task
-names them in its `export toolchain` as `objcopy`, `dsymutil` and `strip`.
+names them in its `export toolchain` as `objcopy`, `dsymutil` and `strip`;
+a worker that runs the link resolves them in the toolchain artifact it
+stages, as it does the drivers.
 A build in which a task splits with a toolchain that lacks one fails
 before any job runs, naming the toolchain, the program and the task.
 
 With `cxx.compress_debug = true`, the default, the debug sections of the
 `.debug` files are compressed with zstd when the toolchain's objcopy
 lists zstd in its `--help`, and left uncompressed otherwise; with
-`false` they are uncompressed. It changes neither the stripped file, a
+`false` they are uncompressed. Uncompressed means decompressed
+(`--decompress-debug-sections`): sections the linker compressed, as some
+toolchains do by default, are uncompressed too. It changes neither the stripped file, a
 `.dSYM` bundle nor a PDB.
 
-An executable's `debug` artifact also holds the files of the `debug`
-artifacts of the shared libraries it needs, transitively, in the same
-layout, so that one directory serves a debugger for everything in `bin`;
+An executable's or shared library's `debug` artifact also holds the
+files of the `debug` artifacts of its direct dependencies (`deps.debug`),
+which hold those of their own, in the same layout, so that one directory
+serves a debugger for everything in `bin`;
 a dependency built without `cxx.split_debug` adds nothing. No job waits
 for a `debug` artifact. The same inputs give byte-identical stripped and
 debug files on any machine. `cxx.split_debug` and `cxx.compress_debug`
@@ -1384,5 +1389,5 @@ Jolt gives a meaning:
 | Artifact | Fields | See |
 | --- | --- | --- |
 | `bin` | `program` (one file), `programs` (a map from name to one file), `files` | [Tools](../rules/tools-and-hosts.md#tools) |
-| `toolchain` | `kind` (`gcc`, `clang`, `msvc`); gcc and clang: `cc`, `cxx`, `ar`, optional `sysroot`; optional coverage tools ([Code coverage](#code-coverage)): `gcov` for gcc, `llvm_profdata` and `llvm_cov` for clang; gcc and clang: optional `clang_tidy`, which [`rule.cxx.tidy`](#rulecxxtidy) runs, and optional `runtime_libpaths`, the directories of the shared libraries its programs need when a job runs them (DSL-034); msvc: `cl`, `link`, `lib`, `incpaths`, `libpaths` | [A toolchain from a task](../guide/configurations.md#a-toolchain-from-a-task) |
+| `toolchain` | `kind` (`gcc`, `clang`, `msvc`); gcc and clang: `cc`, `cxx`, `ar`, optional `sysroot`; optional coverage tools ([Code coverage](#code-coverage)): `gcov` for gcc, `llvm_profdata` and `llvm_cov` for clang; gcc and clang: optional `clang_tidy`, which [`rule.cxx.tidy`](#rulecxxtidy) runs, and optional `runtime_libpaths`, the directories of the shared libraries its programs need when a job runs them (DSL-034); gcc and clang: optional `objcopy`, and for macOS `dsymutil` and `strip`, which [`cxx.split_debug`](#split-debug-information) runs; msvc: `cl`, `link`, `lib`, `incpaths`, `libpaths` | [A toolchain from a task](../guide/configurations.md#a-toolchain-from-a-task) |
 | `env` | `NAME = "value"` and `LIST += [...]` entries | [Environment variables from a task](../guide/configurations.md#environment-variables-from-a-task) |

@@ -6091,28 +6091,20 @@ private:
 
     // A link that splits its program's debug information with a toolchain
     // from a task runs the objcopy, or dsymutil and strip, its export
-    // toolchain names (CXX-015 rule 9, DSL-016): the placeholders of its
-    // command become those paths of the task's outputs, which the job
-    // reads, so that a worker that runs it stages them as it stages any
-    // other (DSL-016 rule 12). One the export doesn't name stays a
-    // placeholder: the evaluation fails before it runs.
-    static void withSplitTools(Declared& d, dsl::DeclaredJob& job, const std::optional<TaskToolchain>& tt) {
+    // toolchain names (CXX-015 rule 9, DSL-016): its command keeps their
+    // placeholders, which the machine that runs it resolves in the staged
+    // toolchain artifact, as it resolves cc, cxx and ar (DSL-016 rule
+    // 12), and it reads the outputs of the jobs that produce them.
+    static void withSplitTools(Declared& d, const dsl::DeclaredJob& job, const std::optional<TaskToolchain>& tt) {
         if (!tt || job.kind != "cxx.link") return;
         const std::map<std::string, const std::optional<dsl::Value>*> tools = {
             {cxx::ObjcopyPlaceholder, &tt->objcopy}, {cxx::DsymutilPlaceholder, &tt->dsymutil}, {cxx::StripPlaceholder, &tt->strip}};
-        for (auto& a : job.run.Mut()) {
-            bool has = false;
+        for (const auto& a : job.run) {
             for (const auto& seg : a.segments) {
                 auto it = tools.find(seg.text);
-                has |= seg.kind == dsl::Segment::Kind::placeholder && it != tools.end() && it->second->has_value();
-            }
-            if (!has) continue;
-            for (auto& seg : a.segments.Mut()) {
-                auto it = tools.find(seg.text);
-                if (seg.kind != dsl::Segment::Kind::placeholder || it == tools.end() || !it->second->has_value()) continue;
-                const dsl::Value& tool = **it->second;
-                seg = dsl::Segment{dsl::Segment::Kind::path, tool.text, tool.producer};
-                d.producers.insert(tool.producer);
+                if (seg.kind == dsl::Segment::Kind::placeholder && it != tools.end() && it->second->has_value()) {
+                    d.producers.insert((*it->second)->producer);
+                }
             }
         }
     }

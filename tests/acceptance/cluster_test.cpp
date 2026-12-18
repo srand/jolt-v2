@@ -1058,6 +1058,30 @@ TEST_F(ClusterTest, DSL034_AUnitTestBuiltWithAToolchainFromATaskRunsOnAWorker) {
     EXPECT_TRUE(contains(xml, "failures=\"0\"")) << xml;
 }
 
+// CXX-015 rule 9, DSL-016 rule 12: a link that splits with the objcopy of
+// a toolchain from a task runs on a worker, which gets the objcopy as
+// TaskToolchain.objcopy and resolves it in the toolchain artifact it
+// staged; the files and fingerprints equal the local build's. The SDK
+// is gcc_sdk.hpp's, with its own objcopy.
+TEST_F(ClusterTest, CXX015_ALinkThatSplitsWithATaskToolchainsObjcopyRunsOnAWorker) {
+    namespace gccsdk = jolt::testing::gccsdk;
+    std::string unavailable;
+    gccsdk::LayOut(Join(ws, "sdk/files"), Join(base, "vendor"), Join(base, "vendor-cache"), unavailable);
+    if (!unavailable.empty()) GTEST_SKIP() << unavailable;
+    ASSERT_FALSE(HasFatalFailure());
+    write("sdk/jolt.build", gccsdk::sdkBuild("", true));
+    write("build/rules/toolchains.rules", "toolchain sdk : gcc { task = gcc_sdk }\n");
+    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  cxx.sources     = [\"main.cpp\"]\n  cxx.split_debug = true\n}\n");
+    write("app/main.cpp", "int main() { return 0; }\n");
+    extraConfigs = gccsdk::configText;
+    defaultConfig = "linux-amd64-sdk";
+    // -rr: no job runs on the client (DIST-007).
+    remoteOnly = true;
+    auto r = compare({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << workerLogs();
+    EXPECT_FALSE(readFile(Join(ws, ".jolt/out/linux-amd64-sdk/app/debug/app.debug")).empty());
+}
+
 TEST_F(ClusterTest, CMAKE001_RuleCmakeInPerEdgeMode) {
     for (const char* p : {"cmake", "ninja"}) {
         if (!jolt::testing::OnPath(p)) GTEST_SKIP() << p << " isn't on PATH";

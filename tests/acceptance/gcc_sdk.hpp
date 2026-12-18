@@ -176,7 +176,8 @@ inline void LayOut(const std::string& tree, const std::string& vendor, const std
     const std::string libexec = Join("libexec/gcc", triple, version);
     ASSERT_TRUE(copy(Join(cc, "bin", triple + "-gcc"), Join(tree, "bin/gcc")));
     ASSERT_TRUE(copy(Join(cc, "bin", triple + "-g++"), Join(tree, "bin/g++")));
-    for (const char* p : {"ar", "as", "ld"}) ASSERT_TRUE(copy(Join(bintools, "bin", p), Join(tree, "bin", p))) << p;
+    // objcopy, which splits debug information when the export names it (CXX-015).
+    for (const char* p : {"ar", "as", "ld", "objcopy"}) ASSERT_TRUE(copy(Join(bintools, "bin", p), Join(tree, "bin", p))) << p;
     for (const char* p : {"cc1plus", "collect2", "lto-wrapper", "liblto_plugin.so"}) {
         ASSERT_TRUE(copy(Join(cc, libexec, p), Join(tree, libexec, p))) << p;
     }
@@ -190,7 +191,7 @@ inline void LayOut(const std::string& tree, const std::string& vendor, const std
     // the SDK exports as LD_LIBRARY_PATH for them, as an SDK's
     // environment script does. None of them is a library of the
     // programs it builds.
-    for (const std::string& p : {Join(libexec, "cc1plus"), std::string("bin/ld"), std::string("bin/as"), std::string("bin/ar")}) {
+    for (const std::string& p : {Join(libexec, "cc1plus"), std::string("bin/ld"), std::string("bin/as"), std::string("bin/ar"), std::string("bin/objcopy")}) {
         for (const auto& lib : jolt::ident::SharedLibraries(Join(tree, p))) {
             const std::string name = lib.substr(lib.rfind('/') + 1);
             if (name.starts_with("ld-") || name.starts_with("libc.")) continue;
@@ -235,11 +236,13 @@ inline void LayOut(const std::string& tree, const std::string& vendor, const std
 }
 
 // The toolchain task, whose export toolchain also names libpaths as
-// its runtime_libpaths, if it isn't empty.
-inline std::string sdkBuild(const std::string& libpaths = "") {
+// its runtime_libpaths, if it isn't empty, and its objcopy, if objcopy
+// (CXX-015).
+inline std::string sdkBuild(const std::string& libpaths = "", bool objcopy = false) {
     std::vector<std::pair<std::string, std::string>> fields = {
         {"kind", "\"gcc\""}, {"cc", "\"tree/bin/gcc\""}, {"cxx", "\"tree/bin/g++\""}, {"ar", "\"tree/bin/ar\""}, {"sysroot", "\"tree/sysroot\""}};
     if (!libpaths.empty()) fields.emplace_back("runtime_libpaths", "[\"" + libpaths + "\"]");
+    if (objcopy) fields.emplace_back("objcopy", "\"tree/bin/objcopy\"");
     std::size_t width = 0;
     for (const auto& [k, v] : fields) width = std::max(width, k.size());
     std::string text = "task gcc_sdk {\n  use rule.tree {\n    files = { \".\" = \"files\" }\n  }\n\n  export toolchain {\n";

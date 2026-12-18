@@ -5803,12 +5803,20 @@ requirements:
       - src/engine/execute.hpp
       - src/engine/execute.cpp
       - src/engine/session.cpp
+      - src/dist/wire.cpp
+      - src/dist/worker_job.cpp
       - docs/reference/builtin-rules.md
       - docs/reference/builtin-presets.md
       - docs/guide/configurations.md
     evidence:
       - kind: acceptance
         ref: tests/acceptance/split_debug_test.cpp#SplitDebugTest.CXX015
+      - kind: acceptance
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.CXX015_ALinkThatSplitsWithATaskToolchainsObjcopyRunsOnAWorker
+      - kind: unit
+        ref: tests/dist/wire_test.cpp#WireCXX015.ATaskToolchainsObjcopyDsymutilAndStripReachTheWorker
+      - kind: contract
+        ref: tests/dist/contract_test.cpp#ContractCXX015.ATaskToolchainsObjcopyDsymutilAndStripAreFields15To17
       - kind: acceptance
         ref: tests/acceptance/msvc_test.cpp#MsvcTest.CXX015_S07_WithMsvcThePdbMovesIntoTheDebugArtifact
       - kind: unit

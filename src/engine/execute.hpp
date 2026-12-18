@@ -86,8 +86,9 @@ struct TaskToolchain {
     std::optional<dsl::Value> clang_tidy = {};
     // gcc and clang: the objcopy, dsymutil and strip that split a
     // program's debug information, if the export names them (CXX-015,
-    // DSL-016 rule 1). A job that splits names them in its command, as
-    // paths of the toolchain's artifact.
+    // DSL-016 rule 1). A link that splits names them in its command as
+    // placeholders, which the machine that runs it resolves in the
+    // staged artifact, as cc, cxx and ar (DSL-016 rule 12).
     std::optional<dsl::Value> objcopy = {}, dsymutil = {}, strip = {};
     // gcc and clang: the directories of the shared libraries that programs
     // built with it need at run time, if the export names them (DSL-034
