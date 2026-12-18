@@ -100,3 +100,9 @@ Feature: Lay out a named artifact's files with the placement operator / and as
     Given a task "app" that uses rule.cxx.executable and requires a task "core" that uses rule.cxx.library with cxx.shared = true
     When the user runs "jolt build app@linux-amd64-gcc", copies ".jolt/out/linux-amd64-gcc/app/bin/*" to "root/usr/bin/" and ".jolt/out/linux-amd64-gcc/app/lib/*" to "root/usr/lib/", and runs "root/usr/bin/app"
     Then "root/usr/bin/" holds only app, "root/usr/lib/" holds libcore.so, and the program runs, finding libcore.so through its rpath $ORIGIN/../lib
+
+  @DSL-037-S17
+  Scenario: A program without shared libraries has an empty lib artifact
+    Given a task "tool" that uses rule.cxx.executable and requires only static libraries, and a task "pkg" that requires "tool" and uses rule.tree with files = { "lib/" = tool.lib.files }
+    When the user runs "jolt build pkg@linux-amd64-gcc" and "jolt build pkg@windows-amd64-gcc"
+    Then both builds succeed, tool.lib.files is empty in both, and ".jolt/out/linux-amd64-gcc/tool/lib/" is an empty directory when "tool" is requested
