@@ -103,7 +103,7 @@ TEST(CLI002, S05_AnUnknownGeneratorIsAUsageErrorWithASuggestion) {
     EXPECT_NE(e.find("unknown generator \"compbd\" for \"jolt generate\""), std::string::npos) << e;
     EXPECT_NE(e.find("Did you mean this?\n\tcompdb\n"), std::string::npos) << e;
     EXPECT_NE(e.find("The generators:\n  compdb  Write a compilation database"), std::string::npos) << e;
-    EXPECT_NE(e.find("\n  helm.lock   Pin Helm charts' dependencies"), std::string::npos) << e;
+    EXPECT_NE(e.find("\n  helm.lock  Pin Helm charts' dependencies"), std::string::npos) << e;
     EXPECT_NE(e.find("\n  maven.lock  Resolve java toolchains' Maven artifacts"), std::string::npos) << e;
     EXPECT_NE(e.find("\n  nuget.lock  Resolve dotnet toolchains' NuGet packages"), std::string::npos) << e;
     // Nothing ran: nothing was written in the workspace.

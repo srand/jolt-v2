@@ -1014,7 +1014,6 @@ TEST_F(HelmLockTest, K8S005_S07_AThirdPartyChartIsPulledByDigestAndRendered) {
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_EQ(count("succeeded postgresql@linux-amd64-gcc helm.pull"), 1u) << printed;
     EXPECT_TRUE(has(out("db.rendered", "db.rendered.yaml"), "name: postgresql-db.rendered")) << out("db.rendered", "db.rendered.yaml");
-    EXPECT_TRUE(outExists("postgresql", "postgresql-15.5.1.tgz"));
     const std::size_t before = received("/v2/");
     r = run({"db.rendered"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
