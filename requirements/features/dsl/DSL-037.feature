@@ -1,5 +1,5 @@
 @DSL-037
-Feature: Lay out a named artifact's files with the placement operators / and //
+Feature: Lay out a named artifact's files with the placement operator / and as
   As a rule or task author
   I want to decide where each file of an artifact appears
   So that artifacts land where users expect them, and can be copied as they are, without rule-specific placement in Jolt
@@ -24,7 +24,7 @@ Feature: Lay out a named artifact's files with the placement operators / and //
 
   @DSL-037-S04
   Scenario: A single file is placed under a new name
-    Given task "app" whose link writes "app", and whose export bin block holds program = "bin/tool" // outputs("app")[0]
+    Given task "app" whose link writes "app", and whose export bin block holds program = outputs("app")[0] as "bin/tool"
     When the user runs "jolt build app"
     Then the bin artifact holds bin/tool, and a dependent task's deps.bin.program names that bin/tool
 
@@ -43,15 +43,15 @@ Feature: Lay out a named artifact's files with the placement operators / and //
 
   @DSL-037-S07
   Scenario: Two files placed at one path are an evaluation error
-    Given an export headers block holding files = ("inc/x.h" // outputs("a/x.h")[0]) + ("inc/x.h" // outputs("b/x.h")[0])
+    Given an export headers block holding files = outputs("a/x.h")[0] as "inc/x.h" + outputs("b/x.h")[0] as "inc/x.h"
     When the user runs "jolt build gen"
     Then evaluation fails with an error naming inc/x.h, both sources and the export block's location
 
   @DSL-037-S08
   Scenario: Renaming more than one file is an evaluation error
-    Given an export bin block holding program = "bin/tool" // outputs(".o")
+    Given an export bin block holding program = outputs(".o") as "bin/tool"
     When the user runs "jolt build app"
-    Then evaluation fails with an error saying that // needs exactly one file, how many outputs(".o") has, and the location
+    Then evaluation fails with an error saying that as needs exactly one file, how many outputs(".o") has, and the location
 
   @DSL-037-S09
   Scenario: A collision that only the job's files show fails the layout job
