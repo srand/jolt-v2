@@ -70,7 +70,8 @@ Feature: Run a CMake project's ctest tests with rule.cmake.test and publish a JU
 
   @CMAKE-003-S07
   Scenario: Changing a test program's source reruns only the tests that run it
-    Given "calc@linux-amd64-gcc" has been built
+    Given the use block of rule.cmake.test sets test_data = ["src/data"]
+    And "calc@linux-amd64-gcc" has been built
     And "calc/src/tests/test_eval.c" has been changed
     When the user runs "jolt build calc@linux-amd64-gcc"
     Then the cmake.test job "eval_basic" runs again

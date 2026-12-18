@@ -64,7 +64,7 @@ class JoltProject(cxx.Compilation):
     """
     abstract = True
     cxxstd = 26
-    cxxflags = ["-freflection", "-g", "-Wall", "-Wextra", "-pedantic", "-Werror", "-Wno-unused-parameter", "-fno-omit-frame-pointer"]
+    cxxflags = ["-freflection", "-g1", "-Wall", "-Wextra", "-pedantic", "-Werror", "-Wno-unused-parameter", "-fno-omit-frame-pointer"]
     ldflags = ["-static", "-Wl,--whole-archive", "-lmimalloc", "-Wl,--no-whole-archive"]
     strip = False
     optimize = "release"
