@@ -43,6 +43,12 @@ inline bool uuidUrn(const std::string& s) {
     return true;
 }
 
+// CycloneDX 1.6's serialNumber pattern:
+// ^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$
+inline bool cdxSerial(const std::string& s) {
+    return uuidUrn(s) && s[9 + 14] >= '1' && s[9 + 14] <= '5' && std::string("89ab").find(s[9 + 19]) != std::string::npos;
+}
+
 struct Checker {
     std::vector<std::string> errors;
     void fail(const std::string& at, const std::string& why) { errors.push_back(at + ": " + why); }
@@ -79,7 +85,7 @@ inline std::vector<std::string> CheckCycloneDX(const json::Value& d) {
     }
     c.oneOf(d["bomFormat"], "bomFormat", {"CycloneDX"});
     c.string(d["specVersion"], "specVersion");
-    if (!d["serialNumber"].IsString() || !uuidUrn(d["serialNumber"].AsString().str())) c.fail("serialNumber", "isn't urn:uuid:<uuid>");
+    if (!d["serialNumber"].IsString() || !cdxSerial(d["serialNumber"].AsString().str())) c.fail("serialNumber", "doesn't match the schema's urn:uuid pattern");
     if (!d["version"].IsNumber() || d["version"].AsNumber() < 1) c.fail("version", "isn't an integer of at least 1");
     std::set<std::string> refs;
     auto hashes = [&](const json::Value& hs, const std::string& at) {

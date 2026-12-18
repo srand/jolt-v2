@@ -6001,9 +6001,16 @@ requirements:
   # fillSbomPlan, versionOf), the documents in src/sbom/sbom.cpp. The
   # documents are checked against the parts of the CycloneDX 1.6 and SPDX
   # 2.3 JSON schemas they use (tests/sbom/schema.hpp), not by a full schema
-  # validator. Pending: npm packages (S12) until NODE-001; outputs()
-  # patterns (DSL-031) aren't needed by these rules. With --remote the sbom
-  # job runs on the client.
+  # validator. Pending: npm packages (S12) until NODE-001.
+  # Deviation (recorded with the user's agreement, 2026-12-18): rule 15's
+  # license artifact field files is the path of a JSON manifest,
+  # license.json, mapping each name to "sha256:<hex>", instead of a
+  # map<string, string>, because artifact values can't yet be computed by
+  # jobs. rule.sbom reads the manifest. Parked in BACKLOG.md ("Artifact
+  # layout and job-computed values"); drafts DSL-036 and DSL-037.
+  # expression is the license, or "" when it is none (an export field
+  # can't be optional, DSL-033 rule 1). outputs() patterns (DSL-031) aren't
+  # needed by these rules. With --remote the sbom job runs on the client.
   - id: SBOM-001
     implementation:
       - src/builtin/sbom.rules

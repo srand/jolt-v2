@@ -349,7 +349,7 @@ TEST_F(SbomTest, SBOM001_S04_TheDocumentIsTheSameOnEveryMachine) {
     const std::string serial = d["serialNumber"].AsString().str();
     ASSERT_EQ(serial.size(), 45u) << serial;
     EXPECT_TRUE(serial.starts_with("urn:uuid:")) << serial;
-    EXPECT_EQ(serial[9 + 14], '8') << serial;
+    EXPECT_EQ(serial[9 + 14], '5') << serial;  // version 5 (rule 22)
     EXPECT_NE(std::string("89ab").find(serial[9 + 19]), std::string::npos) << serial;
 }
 
@@ -458,8 +458,7 @@ TEST_F(SbomTest, SBOM001_S14_APulledImageIsListedByItsDigest) {
     // Nothing is pulled.
     EXPECT_EQ(printed.find("oci.pull"), std::string::npos) << printed;
     auto d = parse(document());
-    // The purl specification's form: repository_url's / unencoded (see the
-    // report: S14 writes it %2F).
+    // The scenario's purl, exactly.
     const json::Value* c =
         componentWithPurl(d, "pkg:oci/busybox@sha256%3A7b3ccabffc97de872a30dfd234fd972a66d247c8cfc69b0550f276481852627c?arch=amd64&repository_url=docker.io/"
                              "library/busybox");
@@ -635,4 +634,65 @@ TEST_F(SbomTest, SBOM001_S11_ACratesLicenseComesFromItsCargoToml) {
     EXPECT_EQ((*c)["licenses"][Z]["expression"].AsString().str(), "MIT OR Apache-2.0");
     ASSERT_EQ((*c)["components"].size(), 1u) << text;
     EXPECT_EQ((*c)["components"][Z]["name"].AsString().str(), "LICENSE-MIT");
+}
+
+// Rule 18: a toolchain's bom-ref names it as the configuration does, so
+// that two toolchains of one kind are two components, each named by its
+// kind.
+TEST_F(SbomTest, SBOM001_Rule18_TwoToolchainsOfOneKindAreTwoComponents) {
+    write("jolt.workspace", R"(workspace {
+  default_config = linux-amd64-gcc
+  rules          = "rules"
+}
+toolchain mygcc : gcc {
+}
+config linux-amd64-gcc {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+}
+config linux-amd64-mygcc {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "mygcc"
+}
+)");
+    appSbom("[app, app@linux-amd64-mygcc]");
+    auto r = run({"app.sbom"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string text = document();
+    auto d = parse(text);
+    EXPECT_EQ(joined(jolt::testing::sbomschema::CheckCycloneDX(d)), "") << text;
+    const json::Value* builtin = component(d, "toolchain:gcc@linux-amd64-gcc");
+    const json::Value* mine = component(d, "toolchain:mygcc@linux-amd64-mygcc");
+    ASSERT_TRUE(builtin) << text;
+    ASSERT_TRUE(mine) << text;
+    EXPECT_EQ(str(builtin, "name"), "gcc");
+    EXPECT_EQ(str(mine, "name"), "gcc");
+    EXPECT_TRUE(contains(dependsOn(d, "task:app@linux-amd64-mygcc"), "toolchain:mygcc@linux-amd64-mygcc")) << text;
+}
+
+// Rule 15: the license artifact's expression is known at evaluation, so a
+// dependent task reads it like any field.
+TEST_F(SbomTest, SBOM001_Rule15_TheLicenseArtifactHoldsTheExpression) {
+    write("rules/show.rules", R"(host jolttest
+
+rule show {
+  param text: string
+  use host.jolttest
+  job {
+    outputs = ["license.txt"]
+    run     = ["${host.jolttest}", "__jolt-test", "write", "${out}/license.txt", text]
+  }
+}
+)");
+    write("notice/jolt.build", "task notice {\n  use rule.show { text = zlib_src.license.expression }\n  requires = [zlib_src]\n}\n");
+    auto r = run({"notice"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string out = Join(ws, ".jolt/out/linux-amd64-gcc/notice");
+    std::string text;
+    for (const auto& rel : WalkTree(out)) {
+        if (Base(rel) == "license.txt") text = ReadFile(Join(out, rel));
+    }
+    EXPECT_TRUE(text.starts_with("Zlib")) << text;
 }

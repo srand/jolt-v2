@@ -27,9 +27,9 @@ rule sbom {
 # rule.sbom.license declares the task's license, an SPDX license
 # expression, and its license files, each under the name the bill of
 # materials records it by, pinned by SHA-256 in sha256 if wanted. Its
-# artifact license holds expression, and files, a JSON file that gives each
-# file's name and hashes, and dir, which holds a copy of each file at
-# sha256/<hex>.
+# artifact license holds expression ("" without a license), and files, a
+# JSON file that gives each file's name and hashes, and dir, which holds a
+# copy of each file at sha256/<hex>.
 rule sbom.license {
   param files: map<string, path> = {}
   param sha256: map<string, string> = {}
@@ -42,7 +42,8 @@ rule sbom.license {
   }
 
   export license {
-    files: path = outputs("license.json")[0]
-    dir: path   = outputs("sha256/")[0]
+    expression: string = license ?? ""
+    files: path        = outputs("license.json")[0]
+    dir: path          = outputs("sha256/")[0]
   }
 }

@@ -103,6 +103,7 @@ struct ToolchainUse {
     std::vector<std::string> store_paths;  // its Nix store paths, if any
     std::string task_instance;             // a toolchain from a task (DSL-016)
     std::string wheels;                    // a python toolchain's python.wheels job, if any
+    std::string name;                      // as the configuration names it (rule 18): its bom-ref
     bool operator==(const ToolchainUse&) const = default;
 };
 
@@ -193,9 +194,9 @@ std::string PercentEncode(std::string_view s, std::string_view safe = {});
 // the SHA-256 of the bom-ref (SBOM-001 rule 10).
 std::string SpdxId(const std::string& ref);
 
-// urn:uuid: and the first 128 bits of the SHA-256 of text, with the version
-// and variant bits of an RFC 9562 version 8 UUID.
-std::string Uuid8(std::string_view text);
+// urn:uuid: and the RFC 9562 version 5 (SHA-1, name-based) UUID of name in
+// Jolt's namespace 6e2ba1ea-9028-577f-95ce-cc320245f2cb (rule 22).
+std::string Uuid5(std::string_view name);
 
 // Hex of SHA-256, SHA-1, SHA-512.
 std::string Sha256Hex(std::string_view data);

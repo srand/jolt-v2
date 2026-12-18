@@ -635,7 +635,7 @@ RunResult Executor::runSbom(const RunRequest& req) {
         // The toolchains its jobs run (rule 7), build-time.
         for (const auto& u : t.toolchains) {
             sbom::Component c;
-            c.ref = std::format("toolchain:{}@{}", u.kind, t.config);
+            c.ref = std::format("toolchain:{}@{}", u.name.empty() ? u.kind : u.name, t.config);
             c.type = "application";
             c.name = u.kind;
             c.version = u.version;

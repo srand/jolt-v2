@@ -1,5 +1,5 @@
 // Unit tests of the bills of materials (SBOM-001): SPDX license
-// expressions, package URLs, SPDXIDs, the version 8 UUIDs, the checks of
+// expressions, package URLs, SPDXIDs, the version 5 UUIDs, the checks of
 // rule.sbom.license's fields, build-time components, the CycloneDX and SPDX
 // documents against the schemas' parts (tests/sbom/schema.hpp), and package
 // metadata.
@@ -148,12 +148,9 @@ TEST(SBOM001Ids, Rule10_SpdxIdAndUuid) {
     EXPECT_TRUE(id.starts_with("SPDXRef-task-lib-debug-true-linux-amd64-gcc-")) << id;
     EXPECT_EQ(id.size(), std::string("SPDXRef-task-lib-debug-true-linux-amd64-gcc-").size() + 8);
     EXPECT_NE(SpdxId("a:b"), SpdxId("a-b"));  // the hash keeps them apart
-    const std::string u = Uuid8("text");
-    ASSERT_EQ(u.size(), 45u) << u;
-    EXPECT_EQ(u[9 + 14], '8') << u;  // version 8
-    EXPECT_NE(std::string("89ab").find(u[9 + 19]), std::string::npos) << u;  // RFC 9562 variant
-    EXPECT_EQ(Uuid8("text"), u);
-    EXPECT_NE(Uuid8("text2"), u);
+    // Known vectors: Python's uuid.uuid5(UUID("6e2ba1ea-9028-577f-95ce-cc320245f2cb"), name).
+    EXPECT_EQ(Uuid5("text"), "urn:uuid:77eb5ef0-8616-5380-b4f1-8dda6fd7b75c");
+    EXPECT_EQ(Uuid5(""), "urn:uuid:0bcdff7c-bfc0-53d7-8c2e-c22b320bca83");
 }
 
 TEST(SBOM001Graph, Rule3_BuildTimeComponents) {
@@ -252,7 +249,7 @@ TEST(SBOM001Document, Rule11_SerialNumberIsTheHashOfTheUnnumberedDocument) {
     const std::string serial = d["serialNumber"].AsString().str();
     std::string unnumbered = text;
     unnumbered.replace(unnumbered.find(serial), serial.size(), "");
-    EXPECT_EQ(Uuid8(unnumbered), serial);
+    EXPECT_EQ(Uuid5(unnumbered), serial);
 }
 
 TEST(SBOM001Metadata, Rule8_PackageLicenses) {

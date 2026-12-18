@@ -658,12 +658,12 @@ std::map<std::string, bool> BuildTime(const Graph& g) {
 
 std::string CycloneDX(const Graph& g) {
     const std::string unnumbered = cdxText(g, "");
-    return cdxText(g, Uuid8(unnumbered));
+    return cdxText(g, Uuid5(unnumbered));
 }
 
 std::string SPDX(const Graph& g, const std::string& name) {
     const std::string unnumbered = spdxText(g, name, "");
-    return spdxText(g, name, Uuid8(unnumbered));
+    return spdxText(g, name, Uuid5(unnumbered));
 }
 
 std::string PercentEncode(std::string_view s, std::string_view safe) {
@@ -707,11 +707,15 @@ std::string SpdxId(const std::string& ref) {
     return out + "-" + Sha256Hex(ref).substr(0, 8);
 }
 
-std::string Uuid8(std::string_view text) {
-    auto sum = gopp::sha256::Sum256(text);
+std::string Uuid5(std::string_view name) {
+    // Jolt's namespace, 6e2ba1ea-9028-577f-95ce-cc320245f2cb.
+    static constexpr unsigned char ns[16] = {0x6e, 0x2b, 0xa1, 0xea, 0x90, 0x28, 0x57, 0x7f, 0x95, 0xce, 0xcc, 0x32, 0x02, 0x45, 0xf2, 0xcb};
+    std::string data(reinterpret_cast<const char*>(ns), sizeof ns);
+    data += name;
+    auto sum = gopp::sha1::Sum(data);
     std::array<gopp::byte, 16> b;
     std::copy_n(sum.begin(), 16, b.begin());
-    b[6] = static_cast<gopp::byte>((static_cast<unsigned>(b[6]) & 0x0f) | 0x80);
+    b[6] = static_cast<gopp::byte>((static_cast<unsigned>(b[6]) & 0x0f) | 0x50);
     b[8] = static_cast<gopp::byte>((static_cast<unsigned>(b[8]) & 0x3f) | 0x80);
     const std::string h = hexOf(b);
     return std::format("urn:uuid:{}-{}-{}-{}-{}", h.substr(0, 8), h.substr(8, 4), h.substr(12, 4), h.substr(16, 4), h.substr(20));

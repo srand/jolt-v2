@@ -6480,15 +6480,18 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     res.nix_toolchain = t.nix.has_value();
     // The toolchains it runs, for a bill of materials (SBOM-001 rule 7).
     if (req.version && !image) {
+        // Each by its name as the configuration names it (rule 18).
+        auto nameOf = [](const dsl::Toolchain* tc, const std::string& kind) { return tc ? tc->name : kind; };
+        const std::string cxxName = nameOf(req.config->CxxToolchain(), req.task_toolchain ? req.task_toolchain->kind : t.spec.kind);
         if (req.task_toolchain && !pyJob && !zigJob) {
-            res.toolchains_used.push_back(sbom::ToolchainUse{req.task_toolchain->kind, "", {}, req.task_toolchain->cc.producer, ""});
+            res.toolchains_used.push_back(sbom::ToolchainUse{req.task_toolchain->kind, "", {}, req.task_toolchain->cc.producer, "", cxxName});
         } else if (!t.spec.kind.empty()) {
-            res.toolchains_used.push_back(sbom::ToolchainUse{t.spec.kind, t.spec.version, t.nix ? t.nix->store_paths : std::vector<std::string>{}, "", ""});
+            res.toolchains_used.push_back(sbom::ToolchainUse{t.spec.kind, t.spec.version, t.nix ? t.nix->store_paths : std::vector<std::string>{}, "", "", cxxName});
         }
-        if (gt) res.toolchains_used.push_back(sbom::ToolchainUse{"go", gt->version, gt->store_paths, "", ""});
-        if (rt) res.toolchains_used.push_back(sbom::ToolchainUse{"rust", rt->version, rt->store_paths, "", ""});
-        if (pt) res.toolchains_used.push_back(sbom::ToolchainUse{"python", pt->version, pt->store_paths, "", ""});
-        if (zt) res.toolchains_used.push_back(sbom::ToolchainUse{"zig", zt->version, zt->store_paths, "", ""});
+        if (gt) res.toolchains_used.push_back(sbom::ToolchainUse{"go", gt->version, gt->store_paths, "", "", nameOf(req.config->GoToolchain(), "go")});
+        if (rt) res.toolchains_used.push_back(sbom::ToolchainUse{"rust", rt->version, rt->store_paths, "", "", nameOf(req.config->RustToolchain(), "rust")});
+        if (pt) res.toolchains_used.push_back(sbom::ToolchainUse{"python", pt->version, pt->store_paths, "", "", nameOf(req.config->PythonToolchain(), "python")});
+        if (zt) res.toolchains_used.push_back(sbom::ToolchainUse{"zig", zt->version, zt->store_paths, "", "", nameOf(req.config->ZigToolchain(), "zig")});
     }
 
     // ---- the fingerprint (IDENT-001)

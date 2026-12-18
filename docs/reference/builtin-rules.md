@@ -854,8 +854,10 @@ The document lists:
   module by the module and its version, one described by `libs` by the
   file each name resolves to and its SHA-256, both resolved on the machine
   that runs the `sbom` job;
-- each toolchain the jobs run, `toolchain:<kind>@<config>`, by its kind
-  (gcc, clang, msvc, go, rust, zig or python) and version; a Nix
+- each toolchain the jobs run, `toolchain:<toolchain>@<config>`, where
+  `<toolchain>` is its name as the configuration names it (a builtin's,
+  such as `gcc`, a definition's, or a task's), named by its kind (gcc,
+  clang, msvc, go, rust, zig or python), with its version; a Nix
   toolchain's store paths, `nix:<base name>`; a python toolchain's wheels,
   `pkg:pypi/<name>@<version>?file_name=<wheel>`.
 
@@ -882,7 +884,9 @@ to `licenses/sha256/<SHA-256>` beside the document.
 The document is deterministic: no timestamp (SPDX's `created` is
 `1970-01-01T00:00:00Z`), no machine path, user or host name, and no Jolt
 version; everything sorted. Its `serialNumber` (SPDX: `documentNamespace`)
-is a version 8 UUID made from the SHA-256 of the document. So it is cached
+is a version 5 UUID, in Jolt's namespace
+`6e2ba1ea-9028-577f-95ce-cc320245f2cb`, of the document written without
+it. So it is cached
 like any job's artifact, locally and in the shared cache, until a job of
 the closure, its packages, toolchains or licenses change.
 
@@ -933,8 +937,9 @@ task zlib_src {
 }
 ```
 
-It exports the artifact `license` (not transitive): `files`, a JSON file
-with the license and each file's name and hashes, and `dir`, which holds a
+It exports the artifact `license` (not transitive): `expression`, the
+license (`""` without one), `files`, a JSON file with the license and each
+file's name and hashes, and `dir`, which holds a
 copy of each file at `sha256/<SHA-256>`. `rule.sbom` reads it from every
 task instance of its closure that has one, without a `requires` entry.
 
