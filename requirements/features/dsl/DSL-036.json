@@ -4,7 +4,7 @@
   "type": "functional",
   "priority": "medium",
   "status": "draft",
-  "intent": "Rule authors export values that are only known once a job has run, such as the hashes of license files (SBOM-001 rule 13), as typed fields of a named artifact, so that the rules and jobs of dependent tasks read them like any other field instead of parsing a file the producer wrote.",
+  "intent": "Rule authors export values that are only known once a job has run, such as the hashes of license files (SBOM-001 rule 15), as typed fields of a named artifact, so that the rules and jobs of dependent tasks read them like any other field instead of parsing a file the producer wrote.",
   "preconditions": [
     "The workspace contains a jolt.workspace file at its root."
   ],
@@ -14,7 +14,7 @@
     "At evaluation the value isn't known. Reading the field, as deps.<artifact>.<field> or <task>.<artifact>.<field> (DSL-009 rules 6 and 9), gives a deferred value of the field's type that can only be passed on whole: given to a field of a job, assigned to an export field, or added with + to a list or map that is itself only passed on. Comparing it, switching on it, interpolating it into a string, reading an element, member or its length, iterating over it, or passing it to a builtin function other than unique is an evaluation error naming the field, saying that its value is only known when the job that produces it has run, and naming the location.",
     "A job given a deferred value waits for the producing job (or the lookup that hit, ENGINE-004 rule 8) and gets the value in place of the deferred one before it runs, on the client or on a worker (DIST-001), in its fields as the job kind reads them (primitive jobs) or as a param (a Python job, DSL-024, gets the converted value). The fingerprint of the waiting job counts the producing job's fingerprint in place of the value (DSL-009 rule 11), so that the value, which that fingerprint determines, isn't needed to compute it and a change of the producer that changes the value changes the reader's fingerprint.",
     "jolt inspect (ENGINE-010) shows a deferred field as <computed by <job>> until the value is known, and the value once the build has made or fetched the artifact.",
-    "SBOM-001 rule 13's license artifact uses it: rule.sbom.license exports files = job_value(<the sbom.license job's manifest>), a map<string, string> from each name of files to \"sha256:<hex>\"."
+    "SBOM-001 rule 15's license artifact uses it: rule.sbom.license exports files = job_value(<the sbom.license job's manifest>), a map<string, string> from each name of files to \"sha256:<hex>\"."
   ],
   "invariants": [
     "IDENT-INV-001",
@@ -35,7 +35,7 @@
       "acceptance",
       "unit"
     ],
-    "notes": "Drafted 2026-12-18 from the user's decision that SBOM-001 rule 13's license artifact keeps its map of hashes, which needs the engine to export values a job computes. Awaiting review."
+    "notes": "Drafted 2026-12-18 from the user's decision that SBOM-001 rule 15's license artifact keeps its map of hashes, which needs the engine to export values a job computes. Awaiting review. Parked by the user 2026-12-18: kept as a draft for future consideration; see BACKLOG.md, Artifact layout and job-computed values, for the review and alternatives."
   },
   "open_questions": [
     "Name of the function: job_value(<path>) as drafted, or another (computed, from_json)?",

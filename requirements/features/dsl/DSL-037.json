@@ -36,7 +36,7 @@
       "acceptance",
       "unit"
     ],
-    "notes": "Drafted 2026-12-18 after the user asked for an artifact layout that works everywhere, as legacy Jolt's artifact.collect (dest, flatten, cwd, renaming) did, in place of the DOCS-only placement special case (ENGINE-004 rule 11). Awaiting review."
+    "notes": "Drafted 2026-12-18 after the user asked for an artifact layout that works everywhere, as legacy Jolt's artifact.collect (dest, flatten, cwd, renaming) did, in place of the DOCS-only placement special case (ENGINE-004 rule 11). Awaiting review. Parked by the user 2026-12-18: kept as a draft for future consideration; see BACKLOG.md, Artifact layout and job-computed values, for the review and alternatives."
   },
   "open_questions": [
     "Syntax: place <source> at \"<dest>\" [from <dir>] [flatten] as drafted, or a map like rule.tree's files ({ \"<dest>\" = <source> })? Statements allow several sources into one directory and per-statement options; a map can't hold one key twice.",

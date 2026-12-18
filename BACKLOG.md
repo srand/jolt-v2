@@ -89,3 +89,54 @@ nix-shell: 0.49 s.
   that declare none (Go modules, tasks without rule.sbom.license) and to
   fill in licenseConcluded; the sbom artifact already holds copies of the
   license files for a scanner. Deferred by the user 2026-12-15.
+
+## Artifact layout and job-computed values (2026-12-18)
+
+Both kept as they are for now by the user 2026-12-18, for future
+consideration. Drafts DSL-036 and DSL-037 record the first proposals; a
+review found problems with both (below).
+
+- **Artifact layout.** A named artifact's files are placed at their path in
+  the producing job's output (ENGINE-004 rule 11), so a job that writes
+  into html/ gives site/html/html/ (also tree/tree/ for rule.tree and
+  crates/crates/ for rust). DOCS-001 and DOCS-002 currently meet their
+  scenarios through a placement special case for rule.mkdocs and
+  rule.doxygen (docs::RootedArtifact in src/engine/session.cpp) that no
+  requirement allows. Goal: everything legacy Jolt's artifact.collect could
+  do (dest directory, rename, flatten, cwd, symlinks), everywhere.
+  - Draft DSL-037, place <source> at "<dest>" [from <dir>] [flatten] in
+    export blocks. Problems: renames, flattening and merges break ADR-0020's
+    single read-only bind mount of a dependency artifact; collisions inside
+    directory outputs can't be evaluation errors; outputs() patterns clash
+    with DSL-031 rule 2; flatten isn't legacy's (recursive); one file gets
+    two paths (in its task and for dependents), which reaches fingerprints,
+    depfiles, prefix maps and scheduler.proto's DependencyArtifact; a
+    second layout language beside rule.tree's map.
+  - Alternatives: (A1) an artifact root, export html in outputs("html/")[0]
+    { ... }: the artifact is one output directory's contents, known at
+    evaluation, one bind mount of a subdirectory, covers cwd and fixes
+    tree/ and crates/ too; (A2) finish rule.tree as the one re-layout tool,
+    adding rename, flatten, patterns and following links to its
+    { dest = source } map; (A3) an export-level files map materialized by
+    an implicit tree job (copies every rooted artifact); (A4) layout at
+    publication as legacy did, which fails on one cache entry per job
+    (doxygen's html and xml). The reviewer recommended A1 + A2.
+- **Values a job computes.** SBOM-001 rule 15 wants rule.sbom.license to
+  export a map of the license files' hashes, known only after its job ran;
+  artifact fields are evaluated before any job runs. The SBOM-001
+  implementation exports the path of a license.json manifest instead and
+  leaves out expression (a deviation from rule 15).
+  - Draft DSL-036, job_value(<output file>) fields: a JSON file converted to
+    the export's type, deferred at evaluation and only passed on whole.
+    Problems: the type isn't in the job's fingerprint (a changed type still
+    hits a value that doesn't convert); collection over deps and Python
+    jobs' waiting (DSL-025 rule 6) unspecified; cache.proto and
+    scheduler.proto changes not listed; the value is stored twice; a
+    general feature for one reader that Jolt performs itself.
+  - Alternatives: (B1) typed values declared by the job kind (values("x")
+    beside outputs()), in the job's fingerprint, stored once in the
+    artifact record, perhaps for Jolt's own job kinds first; (B2) evaluate
+    a block that reads a computed value after its producer has run, so the
+    value is ordinary (dynamic graph, needs an ADR beside ADR-0004; inspect,
+    the LSP and compdb can't see those jobs before a build); (B3) a JSON
+    file with a schema that consumer jobs read. The reviewer recommended B1.
