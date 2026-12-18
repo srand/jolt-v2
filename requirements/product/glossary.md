@@ -52,6 +52,7 @@
 | primitive | A job kind implemented in C++ inside Jolt (sandboxed command, C/C++ compile, link, archive) that rules use | not: rule |
 | named artifact | One of several artifacts a task publishes, such as `headers` or `archive` | |
 | class | Reusable set of task definitions in a `*.classes` file | not: rule, template |
+| task reference | An element of a class param of type `list<task>`: a requires entry (task name, optional `@<config>`, bindings and `private`) given as a value, which the class uses in its tasks' `requires` (DSL-038) | not: tool, task instance |
 | preset | Named group of values in a `jolt.build`, applied to tasks with `use preset.<name>`; not a task (DSL-020) | not: profile, class, task |
 | final preset | A preset applied with `use final preset.<name>`: nothing applied to the task after it may set with `=` an address it sets with `=`, and its `+=` values come after everything else, so no task drops them (DSL-020, DSL-027) | |
 | local | Name for a value inside one block, defined with `let <name>[: <type>] = <expression>`; immutable, visible from its `let` to the end of the block, and never seen by rules (DSL-029) | not: param, task-scope value, variable |

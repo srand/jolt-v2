@@ -1,0 +1,45 @@
+{
+  "id": "DSL-038",
+  "title": "Pass dependencies to a class's tasks through a param of type list<task>",
+  "type": "functional",
+  "priority": "medium",
+  "status": "draft",
+  "intent": "Developers who stamp out tasks with classes and components (DSL-010) give each component its own dependencies, such as the libraries a component's library and test program need, as a class param, so that one class serves components with different dependencies instead of one class per dependency set.",
+  "preconditions": [
+    "The workspace contains a jolt.workspace file at its root."
+  ],
+  "rules": [
+    "A class may declare a param of the type list<task>, a list of task references: param deps: list<task> = []. Each element is a requires entry (DSL-007): a task name, optionally @<config> or @exec, optionally a binding block { <param> = <value>, ... }, and optionally preceded by private. list<task> is a type of class params only: it isn't a value type of DSL-002 elsewhere, task isn't a type on its own, and it can't be the element type of a map.",
+    "A value of a list<task> param is written as a requires list is: deps = [zlib, codegen@exec, private openssl, net { shared = true }], in a component's body (DSL-010 rule 2), in a use class.<name> block (DSL-010 rule 4) and as the param's default. There the declared type makes the entries task references, not reads of names, as a string becomes a path in a list<path> (DSL-009 rule 2); ${name} and the class's other interpolations may appear in an entry's name. = and += apply as to other params.",
+    "In a class's task block, requires = <expression>, requires += <expression> and the requires of inheritance and overrides (DSL-019, DSL-028) accept a list<task> value: a param of that type, a requires list written in place, or + of these, as in requires = [${name}] + deps. Each entry then is a requires entry of the generated task exactly as if written there: its configuration (DSL-007 rules 2, 3 and 7), its bindings, private (DSL-007 rule 4), and it counts as direct for <task>.<artifact>.<field> (DSL-009 rule 9).",
+    "A class may iterate over a list<task> value: in its body, for each <var> in <expression> { ... } may hold task blocks, whose names may interpolate members of <var>, and switch blocks (DSL-013) of task blocks; and a comprehension [for <var> in <expression>: ...] over it is allowed in any expression of the class. An element's members are name (string, the task's name as written), config (string?, the configuration named after @, \"exec\" for @exec, none without @), private (bool) and params (map<string, string>, the binding block's values written as their canonical text, empty without one). Two iterations that generate one task name is DSL-010 rule 5's error.",
+    "A task reference names a task that must exist, checked when a generated task's requires is evaluated: a task that doesn't exist is DSL-007 rule 5's error, naming the task, the location of the entry where its value was written (the component's assignment, the use class block or the default) and the class's requires line that used it.",
+    "Each of these is an evaluation error naming the location: a param of type list<task> in a rule, a task, a preset or a configuration, or task as a type anywhere else, naming the param; a list<task> value where another type is expected, such as cxx.defines = deps, or another type where list<task> is expected, such as deps = [\"zlib\"], which is DSL-002's type error naming the expected and the actual type; an element interpolated into a string, as \"${d}\", saying to use d.name; reading a member other than name, config, private or params, naming it and the members.",
+    "jolt fmt (DSL-017) writes a list<task> value as it writes a requires list, and the language server (IDE-001) treats its entries as requires entries: go to definition on an entry opens the task, and completion offers task names."
+  ],
+  "invariants": [],
+  "scenarios": [
+    "DSL-038-S01",
+    "DSL-038-S02",
+    "DSL-038-S03",
+    "DSL-038-S04",
+    "DSL-038-S05",
+    "DSL-038-S06",
+    "DSL-038-S07",
+    "DSL-038-S08"
+  ],
+  "contracts": [],
+  "decisions": [],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ],
+    "notes": "User's choices 2026-12-18: values written bare as requires lists, typed by the declaration; entries have everything a requires entry has; class params only; a class may concatenate with + and iterate (for each, comprehensions) reading name, config, private and params."
+  },
+  "open_questions": [
+    "Rule 8-like question left out: may an iteration variable read the referenced task's artifacts (d.<artifact>.<field>, DSL-009 rule 9)? Not drafted: d's members would clash with artifact names, and the task would have to be a direct dependency of the task that reads it.",
+    "A rule's tool param already writes a task reference as task <name>[@<config>] (DSL-008 rule 32). The user chose bare entries here; should task <name> also be accepted in a list<task> value, for consistency?",
+    "Should a single task reference (param main: task) be allowed too, or only lists, as drafted?"
+  ]
+}
