@@ -4277,6 +4277,21 @@ requirements:
         ref: tests/acceptance/cmake_tests_test.cpp#CMakeTestsTest.CMAKE003
       - kind: unit
         ref: tests/cmake/testrun_test.cpp#CMAKE003
+  - id: CMAKE-004
+    implementation:
+      - src/cmake/template.hpp
+      - src/cmake/template.cpp
+      - src/builtin/cmake.rules
+      - src/cxx/primitives.cpp
+      - src/dsl/rules.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+      - src/engine/template_run.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/cmake_template_test.cpp#CMakeTemplateTest.CMAKE004
+      - kind: unit
+        ref: tests/cmake/template_test.cpp#CMAKE004
   - id: MESON-003
     implementation:
       - src/cmake/testrun.hpp

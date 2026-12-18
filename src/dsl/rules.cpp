@@ -3,6 +3,7 @@
 
 #include "autotools/autotools.hpp"
 #include "cmake/native.hpp"
+#include "cmake/template.hpp"
 #include "cmake/testrun.hpp"
 #include "cxx/embed.hpp"
 #include "cxx/googletest.hpp"
@@ -786,6 +787,9 @@ private:
     // The header of each use of rule.cxx.embed of the task so far, with
     // its use line (CXX-014).
     std::map<std::string, std::pair<std::string, Pos>> embedHeaders_;
+    // The output path of each template of the use of rule.cmake.template
+    // running now, with the template as its errors name it (CMAKE-004).
+    std::map<std::string, std::string> templateOutputs_;
     const RuleDef* def_ = nullptr;  // the rule running now
     // The images the rule.oci.pull of the task's use lines so far pull, by
     // the name a Dockerfile's FROM names them by, with the archive its job
@@ -2749,6 +2753,7 @@ private:
             std::optional<ArtifactFields> tree;
             if (auto t = out_.exports.find("tree"); assignedTree && t != out_.exports.end()) tree = t->second;
             if (isBuiltin(*def, "cxx.tidy")) tidyChecks(u);  // CXX-010
+            templateOutputs_.clear();  // CMAKE-004: per use of rule.cmake.template
             if (isBuiltin(*def, "cmake.test") || isBuiltin(*def, "meson.test")) nativeTestChecks(u, *def);  // CMAKE-003, MESON-003
             if (isBuiltin(*def, "sbom") || isBuiltin(*def, "sbom.license")) {  // SBOM-001 rule 12
                 auto [first, added] = sbomUses_.emplace(def->name, std::pair(u.file, u.stmt->pos));
@@ -2883,6 +2888,7 @@ private:
         // name, and a url that doesn't end with / is the target of one
         // file only (PUBLISH-001 rule 9).
         if (isBuiltin(*def, "http.put")) putChecks(u, *def, run);
+        if (isBuiltin(*def, "cmake.template")) templateUseChecks(*def, run);  // CMAKE-004
         // rule.oci.push pushes the images of the tasks the task requires,
         // and needs one (DOCKER-003).
         if (def->name == "oci.push" && def->file.starts_with("<builtin>/") && run.jobs.empty()) {
@@ -2932,6 +2938,67 @@ private:
             }
         }
         throw EvalError{def.file, pos, std::format("native_build: rule.{} declared no job for \"{}\"", tool, what)};
+    }
+
+    // rule.cmake.template's param templates, as its errors name it and
+    // where they find it: where the use block sets it, else where the
+    // task does, else at the use line (CMAKE-004 rules 2 and 3).
+    std::string templatesParam(const RuleDef& def) const {
+        if (auto ps = sources_.find("templates"); ps != sources_.end() && !ps->second.block.empty()) return std::format("templates ({})", Address(def, "templates"));
+        return Address(def, "templates");
+    }
+    [[noreturn]] void failAtTemplates(const RuleDef& def, const std::string& message) {
+        if (auto b = blockPos_.find("templates"); b != blockPos_.end()) fail(b->second.first, b->second.second, message);
+        if (auto v = values_.find(Address(def, "templates")); v != values_.end() && v->second.from_task) fail(v->second.first_file, v->second.first, message);
+        fail(use_ ? use_->file : def.file, use_ ? use_->stmt->pos : def.stmt->pos, message);
+    }
+
+    // A cmake.template job's checks, as errors naming the task, the param
+    // and where the task sets it (CMAKE-004 rules 2 and 3).
+    template <typename ParamOf, typename FailAt>
+    void templateChecks(const cxx::FieldValues& fields, const RuleDef& def, const ParamOf& paramOf, const FailAt& failAt) {
+        std::string dir;
+        if (auto d = fields.find("template_dir"); d != fields.end()) dir = d->second.Plain();
+        if (auto e = cmake::tmpl::DirError(dir)) {
+            failAt("template_dir", std::format("the task \"{}\": {} \"{}\" isn't a relative path with / as separator without empty, . or .. parts: it {}",
+                                               t_.name, paramOf("template_dir"), dir, *e));
+        }
+        if (auto v = fields.find("values"); v != fields.end()) {
+            for (const auto& [name, value] : v->second.entries) {
+                if (cmake::tmpl::IsName(name)) continue;
+                failAt("values", std::format("the task \"{}\": {} has the key \"{}\", which {}: a key is one or more of A-Z, a-z, 0-9, _, /, ., + and -",
+                                             t_.name, paramOf("values"), name, name.empty() ? "is empty" : "holds another character"));
+            }
+        }
+        const Value& tmpl = fields.at("template");
+        std::string shown = tmpl.text;
+        if (tmpl.producer.empty()) {
+            if (const std::string taskDir = fileDir(t_.file); !taskDir.empty()) {
+                auto [r, err] = filepath::Rel(taskDir, tmpl.text);
+                if (!err) shown = r.str();
+            }
+        } else {
+            shown = tmpl.String();
+        }
+        auto name = cmake::tmpl::OutputName(tmpl.text);
+        if (!name) {
+            failAtTemplates(def, std::format("the task \"{}\": {} lists the template \"{}\", whose name doesn't end in .in or .cmake: a template's name must "
+                                             "end in .in or .cmake, which the expanded file's name leaves out",
+                                             t_.name, templatesParam(def), shown));
+        }
+        const std::string out = cmake::tmpl::OutputPath(dir, *name);
+        if (auto [it, added] = templateOutputs_.emplace(out, shown); !added) {
+            failAtTemplates(def, std::format("the task \"{}\": {} lists the templates \"{}\" and \"{}\", which both give the file \"{}\"", t_.name,
+                                             templatesParam(def), it->second, shown, out));
+        }
+    }
+
+    // rule.cmake.template expands at least one template (CMAKE-004 rule 2).
+    void templateUseChecks(const RuleDef& def, const auto& run) {  // run: a RuleRun, declared below
+        templateOutputs_.clear();
+        if (std::none_of(run.jobs.begin(), run.jobs.end(), [&](std::size_t k) { return out_.jobs[k].kind == cmake::tmpl::Kind; })) {
+            failAtTemplates(def, std::format("the task \"{}\": {} is empty: it lists the templates to expand, as [\"config.h.in\"]", t_.name, templatesParam(def)));
+        }
     }
 
     // The checks of rule.http.put that concern the whole of its files
@@ -4253,6 +4320,7 @@ private:
             }
         }
         if (kind == "cxx.embed" || kind == "cxx.embed_header") embedChecks(fields, s, file, paramOf, kind == "cxx.embed");  // CXX-014
+        if (kind == cmake::tmpl::Kind) templateChecks(fields, run.def, paramOf, failAt);  // CMAKE-004
         if (kind == "go.modules") {  // GO-003
             auto checked = golang::CheckModules(fields, t_.name, paramOf);
             if (auto* e = std::get_if<golang::FieldError>(&checked)) failAt(e->field, e->message);
@@ -4975,6 +5043,17 @@ private:
                     for (std::size_t o = 0; o < j.outputs.size(); ++o) {
                         if ((o + 1 == j.outputs.size()) == reports) out.push_back(Value::Generated(j.id, j.outputs[o]));
                     }
+                }
+                return Value::List(std::move(out));
+            }
+            // rule.cmake.template's job_dirs(<kind>): the whole output of
+            // each of this rule's jobs of that kind so far, the directory
+            // its incpaths names (CMAKE-004 rule 10).
+            if (fn == "job_dirs" && run.def.file.starts_with("<builtin>/")) {
+                if (args.size() != 1 || !args[0].IsPlainString()) throw EvalError{run.def.file, pos, "job_dirs takes a job kind, as job_dirs(\"cmake.template\")"};
+                std::vector<Value> out;
+                for (std::size_t k : run.jobs) {
+                    if (out_.jobs[k].kind == args[0].Plain()) out.push_back(Value::Generated(out_.jobs[k].id, ""));
                 }
                 return Value::List(std::move(out));
             }

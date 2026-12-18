@@ -319,6 +319,44 @@ reads another fails with the sandbox's error. With
 `cmake.test_per_test = false`, one job runs ctest instead. The merged
 JUnit report is the task's `report` artifact.
 
+## Generating headers from config.h.in
+
+A project built with [rule.cxx](cxx.md) instead of its CMakeLists.txt
+still needs the files its `configure_file` calls generate.
+`use rule.cmake.template` expands those templates without running cmake,
+as cached jobs that work in every configuration
+([reference](../reference/builtin-rules.md#rulecmaketemplate)):
+
+```
+task calc {
+  cfg = use rule.cmake.template {
+    templates = ["config.h.in"]
+    values    = {
+      "CALC_VERSION" = "1.2.3",
+      "HAVE_UNISTD_H" = "1",
+      "HAVE_THREADS" = "ON",
+    }
+  }
+  use rule.cxx.library {
+    sources     = ["calc.c"]
+    incpaths   += cfg.incpaths
+    candidates += cfg.headers
+  }
+}
+```
+
+`config.h.in` becomes `config.h`, with `@CALC_VERSION@` replaced,
+`#cmakedefine HAVE_UNISTD_H` turned into `#define HAVE_UNISTD_H` (or
+`/* #undef HAVE_UNISTD_H */` for a false or missing value) and
+`#cmakedefine01 HAVE_THREADS` into `#define HAVE_THREADS 1`, byte for
+byte as CMake writes it. `${...}` is kept, so shell scripts and CMake
+scripts can be templates too. A name the template uses without a value in
+`values` fails the job, naming the template's line. The compiles wait for
+the expanded headers; `use rule.cxx.library { use cfg }` would instead
+compile the expanded sources and publish the expanded headers in the
+library's headers artifact. `template_dir = "calc"` places the files
+below `calc/`, for `#include "calc/config.h"`.
+
 ## What CMake projects may do
 
 Every job runs in the sandbox like any job:

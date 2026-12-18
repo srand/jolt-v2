@@ -222,3 +222,34 @@ rule cmake.test {
   # The merged report, for a later use line of the task (DSL-008).
   provide report = outputs(".xml")[0]
 }
+
+# The builtin rule that expands templates written for CMake's
+# configure_file(... @ONLY), rule.cmake.template (CMAKE-004), without
+# running cmake: one cmake.template job, which Jolt performs itself, for
+# each template, with or without rule.cmake and in any configuration. Its
+# params have short names in the family cmake, so tasks set them as
+# cmake.templates, cmake.values and cmake.template_dir (DSL-008). A
+# template's expanded file is named after it without its last suffix .in,
+# or else .cmake, and placed at <template_dir>/<name> in its job's output.
+# It provides the expanded files, the headers and the sources among them,
+# and the jobs' output directories, for a later use line of the task, as
+# cfg.headers and cfg.incpaths of cfg = use rule.cmake.template, or else as
+# cmake.files, cmake.headers, cmake.sources and cmake.incpaths.
+rule cmake.template {
+  param templates: list<path> = []
+  param values: map<string, string> = {}
+  param template_dir: string = ""
+
+  for each t in templates {
+    job cmake.template {
+      template     = t
+      values       = values
+      template_dir = template_dir
+    }
+  }
+
+  provide files = outputs("")
+  provide headers = [for o in outputs("") if o.ext in [".h", ".hh", ".hpp", ".hxx", ".h++", ".inl", ".ipp", ".tpp"]: o]
+  provide sources = [for o in outputs("") if o.ext in [".c", ".cc", ".cpp", ".cxx", ".c++", ".S", ".s"]: o]
+  provide incpaths = job_dirs("cmake.template")
+}

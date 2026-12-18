@@ -3,6 +3,7 @@
 
 #include "cmake/cmake.hpp"
 #include "cmake/native.hpp"
+#include "cmake/template.hpp"
 #include "cmake/testrun.hpp"
 #include "coverage/helper.hpp"
 #include "cxx/embed.hpp"
@@ -1137,12 +1138,14 @@ bool IsPrimitive(const std::string& kind) {
     return kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.tidy" || kind == "cxx.pch" || kind == "cxx.archive" || kind == "cxx.link" || kind == "cxx.embed" || kind == "cxx.embed_header" || kind == "cxx.resource" || kind == "cmake" || kind == "http" || kind == "patch" || kind == "git" || kind == "tree" || kind == "archive" || golang::IsPrimitive(kind) || rust::IsPrimitive(kind) || cmake::native::IsPrimitive(kind) ||
            meson::IsPrimitive(kind) || autotools::IsPrimitive(kind) || googletest::IsPrimitive(kind) || oci::IsPrimitive(kind) || protobuf::IsPrimitive(kind) ||
            flatbuffers::IsPrimitive(kind) || python::IsPytest(kind) || zig::IsPrimitive(kind) || dotnet::IsPrimitive(kind) || kind == "coverage.report" || ninja::IsPrimitive(kind) || publish::IsPrimitive(kind) ||
-           docs::IsPrimitive(kind) || java::IsPrimitive(kind) || sbom::IsPrimitive(kind) || k8s::IsPrimitive(kind) || cmake::testrun::IsPrimitive(kind) || node::IsPrimitive(kind) || lint::IsPrimitive(kind);
+           docs::IsPrimitive(kind) || java::IsPrimitive(kind) || sbom::IsPrimitive(kind) || k8s::IsPrimitive(kind) || cmake::testrun::IsPrimitive(kind) || node::IsPrimitive(kind) || lint::IsPrimitive(kind) ||
+           kind == cmake::tmpl::Kind;
 }
 
 bool RunsNoCommand(const std::string& kind) {
     return kind == "http" || kind == "patch" || kind == "git" || kind == "tree" || kind == "archive" || kind == "cxx.embed_header" || kind == "go.modules" || kind == "go.report" || kind == "rust.crates" || kind == "rust.report" || cmake::native::IsImport(kind) ||
-           kind == "googletest.report" || kind == "pytest.report" || kind == "perl.fetch" || kind == "java.artifacts" || kind == "java.report" || kind == "npm.packages" || kind == "npm.report" || kind == "lint.report" || oci::IsPrimitive(kind) || kind == "coverage.report" || publish::IsPrimitive(kind) || sbom::IsPrimitive(kind) || k8s::RunsNoCommand(kind) || cmake::testrun::IsReport(kind);
+           kind == "googletest.report" || kind == "pytest.report" || kind == "perl.fetch" || kind == "java.artifacts" || kind == "java.report" || kind == "npm.packages" || kind == "npm.report" || kind == "lint.report" || oci::IsPrimitive(kind) || kind == "coverage.report" || publish::IsPrimitive(kind) || sbom::IsPrimitive(kind) || k8s::RunsNoCommand(kind) || cmake::testrun::IsReport(kind) ||
+           kind == cmake::tmpl::Kind;
 }
 
 bool CreatesJobs(const std::string& kind) {
@@ -1157,6 +1160,7 @@ const std::vector<FieldDecl>& Fields(const std::string& kind) {
     if (k8s::IsPrimitive(kind)) return k8s::Fields(kind);      // K8S-001 to K8S-006
     if (kind == "patch") return patch::Fields();  // PATCH-001
     if (kind == "tree") return files::TreeFields();  // FILES-001
+    if (kind == cmake::tmpl::Kind) return cmake::tmpl::Fields();  // CMAKE-004
     if (kind == "archive") return files::ArchiveFields();  // FILES-002
     if (kind == "git") return git::Fields();  // DOWNLOAD-002
     if (kind == "go.modules") return golang::ModulesFields();  // GO-003
@@ -1552,6 +1556,7 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
         c.outputs = embed::Outputs(header, ids, embed::WritesCopies(ctx.toolchain));
         return c;
     }
+    if (kind == cmake::tmpl::Kind) return cmake::tmpl::Translate(fields);  // CMAKE-004: Jolt expands the template itself
     if (kind == "tree") {
         // Executes no command: Jolt lays out the tree (FILES-001). Its
         // inputs are its sources: a path of another job's output, which it

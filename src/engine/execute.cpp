@@ -30,6 +30,7 @@
 #include "perl/modules.hpp"
 #include "python/packages.hpp"
 #include "python/pytest.hpp"
+#include "cmake/template.hpp"
 #include "cmake/testrun.hpp"
 #include "docs/docs.hpp"
 #include "k8s/k8s.hpp"
@@ -2366,7 +2367,8 @@ bool ExecutesCommands(const std::string& kind) {
     return !(kind == "http" || kind == "perl.fetch" || kind == "java.artifacts" || kind == "java.report" || kind == "patch" || kind == "tree" || kind == "archive" || kind == "git" || kind == "cxx.embed" || kind == "cxx.embed_header" ||
              kind == "go.modules" || kind == "rust.crates" || kind == "npm.packages" || kind == "npm.report" || cmake::native::IsImport(kind) || kind == "googletest.report" ||
              kind == "go.report" || kind == "rust.report" || kind == "pytest.report" || kind == "lint.report" || kind == "oci.pull" || kind == "oci.push" ||
-             kind == "oci.build" || kind == "coverage.report" || publish::IsPrimitive(kind) || sbom::IsPrimitive(kind) || k8s::RunsNoCommand(kind) || cmake::testrun::IsReport(kind));
+             kind == "oci.build" || kind == "coverage.report" || publish::IsPrimitive(kind) || sbom::IsPrimitive(kind) || k8s::RunsNoCommand(kind) || cmake::testrun::IsReport(kind) ||
+             kind == cmake::tmpl::Kind);
 }
 
 bool UsesSyslibModules(const std::string& kind) {
@@ -6775,6 +6777,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (req.job && req.job->kind == "java.artifacts") return runJavaArtifacts(req);  // JAVA-001
     if (req.job && req.job->kind == "patch") return runPatch(req, root);  // PATCH-001
     if (req.job && req.job->kind == "tree") return runTree(req, root);  // FILES-001
+    if (req.job && req.job->kind == cmake::tmpl::Kind) return runCMakeTemplate(req, root);  // CMAKE-004
     if (req.job && req.job->kind == "archive") return runArchive(req, root);  // FILES-002
     if (req.job && (req.job->kind == "cxx.embed" || req.job->kind == "cxx.embed_header")) return runEmbed(req, root);  // CXX-014
     if (req.job && req.job->kind == "git") return runGit(req);  // DOWNLOAD-002

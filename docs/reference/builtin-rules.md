@@ -684,6 +684,61 @@ A `cmake.test_report` job merges the reports into `<task>.xml`, the
 artifact `junit`. The test jobs keep going after a failed test; the build
 fails, naming the task and each failed test.
 
+## rule.cmake.template
+
+Expands templates written for CMake's `configure_file(... @ONLY)`, such
+as a project's `config.h.in`, without running cmake: Jolt performs one
+`cmake.template` job per template itself, with no command, host program or
+toolchain, so it works in every configuration, also with msvc, and with
+or without rule.cmake. Guide:
+[CMake projects](../guide/cmake.md#generating-headers-from-configh-in).
+
+| Param | Task-scope address | Type | Default | Meaning |
+| --- | --- | --- | --- | --- |
+| `templates` | `cmake.templates` | `list<path>` | `[]` | The templates: workspace files, files of a direct dependency's artifact, or files a job of the task produces. At least one. |
+| `values` | `cmake.values` | `map<string, string>` | `{}` | The value of each name the templates use. A key is one or more of `A-Z a-z 0-9 _ / . + -`. |
+| `template_dir` | `cmake.template_dir` | `string` | `""` | The directory below the job's output for the expanded files: a relative path with `/`, without empty, `.` or `..` parts. |
+
+A template's expanded file is its name without the last suffix `.in`, or
+else `.cmake` (`config.h.in` and `config.h.cmake` give `config.h`,
+`FooConfig.cmake.in` gives `FooConfig.cmake`), at
+`<template_dir>/<name>` in the job's output; its job is named
+`<instance> cmake.template <template_dir>/<name>`. A template whose name
+ends in neither, and two templates that give the same file, are
+evaluation errors. The expansion is configure_file's:
+
+- `@NAME@` is replaced by the value of `NAME`, as it is.
+  `${NAME}`, `$ENV{NAME}`, `$CACHE{NAME}`, backslashes and an `@` that
+  starts no reference stay.
+- `#cmakedefine NAME ...` becomes `#define NAME ...` when the value is
+  true, and `/* #undef NAME */` when it is false or `NAME` has no value.
+- `#cmakedefine01 NAME` becomes `#define NAME 1` or `#define NAME 0`.
+- A value is false when it is empty, `0`, `N`, `NO`, `OFF`, `FALSE` or
+  `IGNORE` in any case, `NOTFOUND`, or ends in `-NOTFOUND`; anything else,
+  `0.0` included, is true.
+- Lines are written with `\n`, the last one too, without a `\r` before
+  it; other bytes are copied as they are. The expanded file has the
+  template's executable flag.
+
+Unlike CMake, an `@NAME@` whose name has no entry in `values` fails the
+job, naming each reference by the template's line:
+`config.h.in:12: no value for CALC_VERSION`. A job's fingerprint covers
+the template's content and executable flag (or its producer and path),
+the values and the output path, not the configuration: the same template
+and values are one cache entry in every configuration.
+
+| Provides (DSL-008) | Value |
+| --- | --- |
+| `files` | Every expanded file, in the order of `templates`. |
+| `headers` | Those with a header extension (`.h`, `.hh`, `.hpp`, `.hxx`, `.h++`, `.inl`, `.ipp`, `.tpp`). |
+| `sources` | Those with an extension rule.cxx.library compiles (`.c`, `.cc`, `.cpp`, `.cxx`, `.c++`, `.S`, `.s`). |
+| `incpaths` | The output directory of each job. |
+
+An assigned use passes them on as fields of its result,
+`cfg = use rule.cmake.template { ... }`; an unassigned one as
+`cmake.files`, `cmake.headers`, `cmake.sources` and `cmake.incpaths`,
+which no other builtin rule reads. The rule exports no artifact.
+
 ## rule.meson
 
 Builds and installs a Meson project. Guide:
