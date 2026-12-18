@@ -644,8 +644,6 @@ TEST_F(SbomTest, SBOM001_Rule18_TwoToolchainsOfOneKindAreTwoComponents) {
   default_config = linux-amd64-gcc
   rules          = "rules"
 }
-toolchain mygcc : gcc {
-}
 config linux-amd64-gcc {
   os        = "linux"
   arch      = "amd64"
@@ -657,6 +655,7 @@ config linux-amd64-mygcc {
   toolchain = "mygcc"
 }
 )");
+    write("rules/toolchains.rules", "toolchain mygcc : gcc {\n}\n");
     appSbom("[app, app@linux-amd64-mygcc]");
     auto r = run({"app.sbom"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
@@ -684,15 +683,11 @@ rule show {
     outputs = ["license.txt"]
     run     = ["${host.jolttest}", "__jolt-test", "write", "${out}/license.txt", text]
   }
+  export notice { files = outputs("license.txt") }
 }
 )");
     write("notice/jolt.build", "task notice {\n  use rule.show { text = zlib_src.license.expression }\n  requires = [zlib_src]\n}\n");
     auto r = run({"notice"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    const std::string out = Join(ws, ".jolt/out/linux-amd64-gcc/notice");
-    std::string text;
-    for (const auto& rel : WalkTree(out)) {
-        if (Base(rel) == "license.txt") text = ReadFile(Join(out, rel));
-    }
-    EXPECT_TRUE(text.starts_with("Zlib")) << text;
+    EXPECT_EQ(ReadFile(Join(ws, ".jolt/out/linux-amd64-gcc/notice/notice/license.txt")), "Zlib\n");
 }
