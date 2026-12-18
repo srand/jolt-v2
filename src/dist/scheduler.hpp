@@ -22,6 +22,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace jolt::dist {
@@ -53,6 +54,14 @@ struct Caller {
     std::string token_id;
     std::string role;  // developer, ci, worker or inspect
 };
+
+// Whether a worker's toolchain whose reported triple is triple
+// (OfferedToolchain.triple) is for the configuration's own arch (DIST-001
+// rule 10): a triple whose first part is x86_64 is for amd64, aarch64 or
+// arm64 for arm64. An empty triple or arch matches any; so does a triple
+// of an architecture that rule doesn't map (such as riscv64), which the
+// rule leaves open.
+bool TripleForArch(std::string_view triple, std::string_view arch);
 
 class Scheduler {
 public:

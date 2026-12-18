@@ -35,6 +35,7 @@ struct Offered {
     std::string kind = "gcc", version = "13.2.0";
     char id = 'A';
     char tidy = 0;  // its clang-tidy's identity, 0 for none (CXX-010 rule 12)
+    std::string triple = {};  // OfferedToolchain.triple (DIST-001 rule 10)
 };
 
 // A client's build and its job descriptions.
@@ -104,6 +105,7 @@ struct Sim {
             o->Path = "/usr/bin/g++";
             o->Identity = bytes(identity(t.id));
             if (t.tidy) o->ClangTidy = bytes(identity(t.tidy));
+            o->Triple = t.triple;
             r.Toolchains = gopp::append(std::move(r.Toolchains), o);
         }
         return r;
@@ -598,6 +600,56 @@ TEST(SchedulerDIST001, S19_AToolchainVersionMatchesTheWorkerVersionsItIsAPrefixO
     sim.tick();
     for (const char* w : {"b1", "d1", "d2", "d3"}) EXPECT_TRUE(sim.assigned(w).empty()) << w;
     EXPECT_FALSE(sim.assigned("a1").empty());
+}
+
+// Rule 10: a C/C++ toolchain's reported triple is for the configuration's
+// own arch (ToolchainRequest.target_arch) when its first part is x86_64
+// for amd64, aarch64 or arm64 for arm64; an empty triple is for any arch.
+TEST(SchedulerDIST001, ATriplesFirstPartIsForTheConfigurationsArch) {
+    EXPECT_TRUE(TripleForArch("x86_64-pc-windows-msvc", "amd64"));
+    EXPECT_FALSE(TripleForArch("x86_64-pc-windows-msvc", "arm64"));
+    EXPECT_TRUE(TripleForArch("x86_64-linux-gnu", "amd64"));
+    EXPECT_TRUE(TripleForArch("aarch64-pc-windows-msvc", "arm64"));
+    EXPECT_FALSE(TripleForArch("aarch64-linux-gnu", "amd64"));
+    EXPECT_TRUE(TripleForArch("arm64-apple-darwin", "arm64"));
+    EXPECT_FALSE(TripleForArch("arm64-apple-darwin", "amd64"));
+    EXPECT_TRUE(TripleForArch("", "amd64"));
+    EXPECT_TRUE(TripleForArch("", "arm64"));
+    // A request without target_arch (an older client) matches any.
+    EXPECT_TRUE(TripleForArch("aarch64-linux-gnu", ""));
+}
+
+// Rule 10, CXX-009 S05: a worker of windows/amd64 reports msvc 19.42.34436
+// for x64 and for arm64, and 19.29.30154 for x64. The configuration
+// windows-arm64-msvc, which sets exec { os = "windows" arch = "amd64" },
+// gets the identity of the arm64 toolchain, whatever the digests' order,
+// and its compile is scheduled on that worker; windows-amd64-msvc gets
+// the x64 one.
+TEST(SchedulerDIST001, CXX009_S05_AnArm64ConfigurationGetsTheWorkersArm64Msvc) {
+    for (auto [x64, arm64] : {std::pair{'A', 'B'}, std::pair{'B', 'A'}}) {
+        Sim sim;
+        sim.worker("win", {{"msvc", "19.42.34436", x64, 0, "x86_64-pc-windows-msvc"},
+                           {"msvc", "19.42.34436", arm64, 0, "aarch64-pc-windows-msvc"},
+                           {"msvc", "19.29.30154", 'C', 0, "x86_64-pc-windows-msvc"}},
+                   "windows");
+        const auto b = buildId('1');
+        auto o = sim.openMsg(b, 0, {"windows-arm64-msvc", "windows-amd64-msvc"});
+        o.Toolchains[0]->TargetArch = "arm64";
+        o.Toolchains[1]->TargetArch = "amd64";
+        ASSERT_TRUE(sim.open(ci, std::move(o)).status.ok());
+        auto ev = sim.events(b);
+        ASSERT_FALSE(ev.empty());
+        ASSERT_TRUE(ev[0].Opened);
+        ASSERT_EQ(ev[0].Opened->Toolchains.size(), 2u);
+        EXPECT_EQ(text(ev[0].Opened->Toolchains[0]->Identity), identity(arm64)) << "the arm64 toolchain, not the x64 one";
+        EXPECT_EQ(str(ev[0].Opened->Toolchains[0]->Triple), "aarch64-pc-windows-msvc");
+        EXPECT_EQ(text(ev[0].Opened->Toolchains[1]->Identity), identity(x64));
+        // A compile of lib@windows-arm64-msvc, of execution platform
+        // windows/amd64, goes to the worker.
+        ASSERT_TRUE(sim.submit(b, {{.id = 1, .toolchain = arm64, .os = "windows"}}).ok());
+        sim.tick();
+        EXPECT_EQ(sim.assigned("win").size(), 1u);
+    }
 }
 
 TEST(SchedulerDIST001, S07_AJobNoWorkerCanRunFailsAfter60Seconds) {

@@ -53,6 +53,9 @@ struct RemoteToolchainRequest {
     std::string os, arch;  // its execution platform
     std::string kind;      // gcc, clang or msvc
     std::string version;   // the version of the configuration's toolchain definition, empty if unset (DSL-023)
+    // The configuration's own arch, which the toolchain compiles for
+    // (ToolchainRequest.target_arch, DIST-001 rule 10).
+    std::string target_arch;
 };
 
 // The scheduler's choice for a toolchain request (ToolchainChoice,

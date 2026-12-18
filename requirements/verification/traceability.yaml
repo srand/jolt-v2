@@ -2566,6 +2566,11 @@ requirements:
         ref: tests/dist/msvc_worker_test.cpp#MsvcWorkerTest.CXX009_S05_AWorkerReportsItsMsvcInstallations
       - kind: unit
         ref: tests/ident/msvc_test.cpp#MsvcSearchTest.CXX009_S05_AWorkerFindsAClForEachTargetOfAnInstallation
+      # S05's second line (DIST-001 rule 10): windows-arm64-msvc, of exec
+      # windows/amd64, gets the worker's arm64 msvc (ToolchainRequest
+      # target_arch against OfferedToolchain.triple) and is scheduled there.
+      - kind: unit
+        ref: tests/dist/scheduler_test.cpp#SchedulerDIST001.CXX009_S05_AnArm64ConfigurationGetsTheWorkersArm64Msvc
       # Rule 5 (S06): a definition's cl brings its own MSVC version.
       - kind: unit
         ref: tests/ident/msvc_test.cpp#MsvcSearchTest.CXX009_S06_ADefinitionsClPicksTheMsvcVersionItBelongsTo
@@ -3230,6 +3235,16 @@ requirements:
         ref: tests/acceptance/remote_test.cpp#RemoteTest.DIST001_S28_ACrossCompilingRustJobGetsTheHostToolchainOfItsExecutionPlatform
       - kind: unit
         ref: tests/dist/worker_test.cpp#WorkerDIST001.AWorkerTellsTheConfigurationsCToolchainFromTheHostConfigurationsWhateverTheirOrder
+      # Rule 10, the configuration's arch (2026-12-18): the client sends a
+      # configuration's own arch as ToolchainRequest.target_arch (session
+      # toolchainRequest; the host request its execution platform's arch),
+      # and the scheduler considers only the C/C++ identities whose triple
+      # is for it (dist::TripleForArch: x86_64 for amd64, aarch64 or arm64
+      # for arm64, an empty triple for any).
+      - kind: unit
+        ref: tests/dist/scheduler_test.cpp#SchedulerDIST001.ATriplesFirstPartIsForTheConfigurationsArch
+      - kind: unit
+        ref: tests/dist/scheduler_test.cpp#SchedulerDIST001.CXX009_S05_AnArm64ConfigurationGetsTheWorkersArm64Msvc
       # S29, S30 (decision 52): the scheduler returns the triple its workers
       # report for a chosen identity (ToolchainChoice.triple); the client
       # takes a rust toolchain's host triple from it, not from its own

@@ -2654,6 +2654,9 @@ private:
         std::tie(r.os, r.arch) = platformOf(c);
         r.kind = t.kind;
         r.version = t.version;  // the definition's (DSL-023)
+        // The configuration's own arch, which may differ from its execution
+        // platform's (DIST-001 rule 10).
+        if (auto a = c.attrs.find("arch"); a != c.attrs.end()) r.target_arch = a->second.Plain();
         return r;
     }
 
@@ -2718,6 +2721,7 @@ private:
                         dist::RemoteToolchainRequest r = toolchainRequest("host", **hc, *tc);
                         r.os = os;
                         r.arch = arch;
+                        r.target_arch = arch;  // host compiles for its own platform
                         toolchainRequests_.push_back(std::move(r));
                     }
                 }

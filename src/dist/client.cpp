@@ -225,6 +225,7 @@ struct RemoteBuild::State : std::enable_shared_from_this<State> {
                 r->Platform->Arch = gopp::string(t.arch);
                 r->Kind = gopp::string(t.kind);
                 r->Version = gopp::string(t.version);
+                r->TargetArch = gopp::string(t.target_arch);  // DIST-001 rule 10
                 op->Toolchains = gopp::append(std::move(op->Toolchains), r);
             }
             // The build's Nix environment, again with a resubmit (DIST-005).
@@ -570,7 +571,8 @@ std::variant<std::unique_ptr<RemoteBuild>, std::string> RemoteBuild::Open(Remote
         pb::OpenBuild probe;
         probe.NixEnvironment = env;
         std::size_t others = 0;
-        for (const auto& t : s->o.toolchains) others += FieldSize(t.configuration.size() + t.os.size() + t.arch.size() + t.kind.size() + t.version.size() + 32);
+        for (const auto& t : s->o.toolchains) others += FieldSize(t.configuration.size() + t.os.size() + t.arch.size() + t.kind.size() + t.version.size() +
+                                                                    t.target_arch.size() + 40);
         if (NixOpenEnvelope + others + static_cast<std::size_t>(gopp::proto::Size(probe)) <= MaxMessageBytes) {
             s->nixOpen = env;
         } else {

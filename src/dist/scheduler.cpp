@@ -73,6 +73,10 @@ bool isFinal(pb::JobState s) { return s == pb::JobState::SUCCEEDED || s == pb::J
 // matches "13.2.0" (DSL-023, DIST-001).
 bool versionMatches(const std::string& wanted, const std::string& offered) { return dsl::ToolchainVersionMatches(wanted, offered); }
 
+// The kinds whose identity the choice matches to the configuration's arch
+// by triple: the C/C++ toolchains (DIST-001 rule 10).
+bool byTarget(std::string_view kind) { return kind == "gcc" || kind == "clang" || kind == "msvc"; }
+
 std::uint32_t capacity(const pb::RegisterWorker& r) { return r.CpuLimit ? r.CpuLimit : r.LogicalCpus; }
 
 std::int64_t memoryCapacity(const pb::RegisterWorker& r) {
@@ -468,13 +472,23 @@ std::vector<pb::BuildEvent> Scheduler::TakeEvents(const std::string& build, std:
     return out;
 }
 
+bool TripleForArch(std::string_view triple, std::string_view arch) {
+    if (triple.empty() || arch.empty()) return true;
+    const std::string_view first = triple.substr(0, triple.find('-'));
+    if (first == "x86_64") return arch == "amd64";
+    if (first == "aarch64" || first == "arm64") return arch == "arm64";
+    return true;
+}
+
 bool Scheduler::ClientCallEnded(const std::string& build, std::uint64_t connection) const {
     auto it = builds_.find(build);
     return it == builds_.end() || it->second.connection != connection;
 }
 
 // The identity reported by the most registered workers of the request's
-// platform, for its kind and version (DIST-001); ties go to the smallest.
+// platform, for its kind and version (DIST-001), and, of a C/C++
+// toolchain, whose triple is for the configuration's arch (rule 10); ties
+// go to the smallest.
 // Then, for a gcc or clang toolchain, the clang-tidy identity reported by
 // the most of the workers that report that identity, ties to the smallest
 // likewise (CXX-010 rule 12).
@@ -497,6 +511,9 @@ void Scheduler::chooseToolchains(Build& b, Clock::time_point now, bool atOpen) {
                 for (std::size_t t = 0; t < r.Toolchains.size(); ++t) {
                     const auto& o = r.Toolchains[t];
                     if (!o || str(o->Kind) != kind || !versionMatches(str(w.request.Version), str(o->Version))) continue;
+                    // Of a C/C++ toolchain, those for the configuration's
+                    // own arch (rule 10).
+                    if (byTarget(kind) && !TripleForArch(str(o->Triple), str(w.request.TargetArch))) continue;
                     offered.insert(text(o->Identity));
                     triples.emplace(text(o->Identity), str(o->Triple));
                 }
