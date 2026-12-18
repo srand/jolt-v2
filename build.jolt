@@ -218,6 +218,6 @@ class Test(GTestRunner):
         # the requirements, and protoc-gen-gopp, which jolt/proto requires,
         # is one too. It runs with the Nix shell's search paths, not those
         # of its requirements' artifacts.
-        gopp = [artifact.path for artifact in deps.values() if artifact.task.name == "gopp"][0]
+        gopp = [artifact.path for task, artifact in deps.items() if artifact.task.name == "gopp"][0]
         with tools.environ(JOLT_TEST_GOPP=gopp, **SHELL_SEARCH_PATHS):
             super().run({task: artifact for task, artifact in deps.items() if artifact.task.name == "jolt/tests"}, tools)
