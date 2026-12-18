@@ -67,14 +67,17 @@ TEST(DOWNLOAD002, ARevThatIsntAFullLowerCaseCommitIdIsAnError) {
 }
 
 TEST(DOWNLOAD002, AUrlThatIsntHttpsIsAnError) {
-    for (std::string u : {"http://git.example/r.git", "git@git.example:r.git", "ssh://git.example/r.git", "file:///srv/r.git", "/srv/r.git",
+    // ssh URLs are accepted since DOWNLOAD-003 rule 3; the job fails on a
+    // machine without an ssh entry for the host.
+    for (std::string u : {"http://git.example/r.git", "ssh://ci:pw@git.example/r.git", "file:///srv/r.git", "/srv/r.git", "C:/srv/r.git",
                                  "https://", "https:///r.git", "git://git.example/r.git", "https://git.example/r .git"}) {
         auto f = valid();
         f["url"] = Value::String(u);
         std::string e = errorOf(f);
         EXPECT_TRUE(e.starts_with("url: ")) << u << ": " << e;
     }
-    for (std::string u : {"https://git.example/r.git", "HTTPS://git.example/r.git", "https://127.0.0.1:8443/r.git", "https://[::1]:8443/r"}) {
+    for (std::string u : {"https://git.example/r.git", "HTTPS://git.example/r.git", "https://127.0.0.1:8443/r.git", "https://[::1]:8443/r",
+                          "git@git.example:r.git", "ssh://git.example/r.git", "ssh://git@git.example:2222/team/r.git"}) {
         auto f = valid();
         f["url"] = Value::String(u);
         EXPECT_EQ(errorOf(f), "") << u;
@@ -212,7 +215,8 @@ TEST(DOWNLOAD002, GitRunsWithoutHooksCredentialHelpersOrFiltersButLfs) {
         }
         return false;
     };
-    for (const char* c : {"core.hooksPath=/dev/null", "credential.helper=", "core.autocrlf=false", "protocol.allow=never", "protocol.https.allow=always"}) {
+    for (const char* c : {"core.hooksPath=/dev/null", "credential.helper=", "core.autocrlf=false", "protocol.allow=never", "protocol.https.allow=always",
+                          "protocol.ssh.allow=always"}) {
         EXPECT_TRUE(has(args, c)) << c;
     }
     for (const auto& a : args) EXPECT_FALSE(a.starts_with("filter.")) << a;

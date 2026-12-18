@@ -1,6 +1,7 @@
 #include "dist/worker_config.hpp"
 #include "files/paths.hpp"
 
+#include "download/credentials.hpp"
 #include "dsl/eval.hpp"
 #include "dsl/parser.hpp"
 
@@ -30,7 +31,7 @@ std::string errnoText(const gopp::error& e) {
 
 constexpr std::string_view Settings =
     "scheduler, cache, ca, token_file, cache_dir, cache_size, cpus, memory_threshold, id, toolchain { kind, driver }, nix_caches, "
-    "nix_store_size, devices { <name> = \"<path>\" } and secrets_dir";
+    "nix_store_size, devices { <name> = \"<path>\" }, secrets_dir and credentials { ... }";
 
 struct Fail {
     dsl::Error err;
@@ -52,10 +53,20 @@ public:
         }
         if (!block) fail(dsl::Pos{1, 1}, "the file has no worker { ... } block");
         WorkerFileConfig c;
+        int credentialsLine = 0;
         for (const auto& s : block->body->stmts) {
             if (s.kind == dsl::Stmt::Kind::block && s.keyword == "toolchain" && !s.label) {
                 if (!c.toolchains) c.toolchains.emplace();
                 c.toolchains->push_back(toolchain(s));
+                continue;
+            }
+            // The credentials of the downloads it performs (DOWNLOAD-003 rule 1).
+            if (s.kind == dsl::Stmt::Kind::block && s.keyword == "credentials") {
+                if (credentialsLine) fail(s.pos, std::format("the worker block has more than one credentials block; the first is on line {}", credentialsLine));
+                credentialsLine = s.pos.line;
+                auto cr = download::LoadCredentials(f_.path, s);
+                if (auto* err = std::get_if<dsl::Error>(&cr)) throw Fail{*err};
+                c.credentials = std::get<std::vector<download::Credential>>(std::move(cr));
                 continue;
             }
             // The devices it offers its jobs (SANDBOX-006).

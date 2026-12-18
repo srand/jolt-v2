@@ -847,3 +847,26 @@ TEST(ContractENGINE018, Rule11_KeepGoingAndAfterFailureHaveTheContractsFieldNumb
     EXPECT_TRUE(std::get<jolt::dist::Description>(back).keep_going);
     EXPECT_FALSE(std::get<jolt::dist::Description>(back).after_failure);
 }
+
+// JobDescription.credential_hosts (field 18) and the credential.<host>
+// capabilities of RegisterWorker.caps (DOWNLOAD-003 rule 7).
+TEST(ContractDOWNLOAD003, CredentialHostsAndCredentialCapsSurviveTheWireFormat) {
+    pb::JobDescription d;
+    d.Name = "web npm.packages";
+    d.CredentialHosts = gopp::append(gopp::slice<gopp::string>{}, gopp::string("npm.example.com"), gopp::string("registry.example.com:8443"));
+    auto [wire, err] = gopp::proto::Marshal(d);
+    ASSERT_TRUE(err == nullptr);
+    // Field 18, length-delimited: the tag 18 << 3 | 2 is the varint 0x92 0x01.
+    EXPECT_NE(str(wire).find(std::string("\x92\x01\x0f", 3) + "npm.example.com"), std::string::npos);
+    pb::JobDescription back;
+    ASSERT_TRUE(gopp::proto::Unmarshal(std::span<const gopp::byte>(wire.data(), wire.size()), back) == nullptr);
+    ASSERT_EQ(back.CredentialHosts.size(), 2u);
+    EXPECT_EQ(std::string(back.CredentialHosts[0]), "npm.example.com");
+    EXPECT_EQ(std::string(back.CredentialHosts[1]), "registry.example.com:8443");
+    pb::WorkerEvent r;
+    r.Register = gopp::make_ptr<pb::RegisterWorker>();
+    r.Register->Caps = gopp::append(gopp::slice<gopp::string>{}, gopp::string("credential.npm.example.com"));
+    auto rb = throughTheWire(r);
+    ASSERT_EQ(rb.Register->Caps.size(), 1u);
+    EXPECT_EQ(std::string(rb.Register->Caps[0]), "credential.npm.example.com");
+}

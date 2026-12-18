@@ -4,6 +4,7 @@
 #pragma once
 
 #include "cxx/primitives.hpp"
+#include "download/credentials.hpp"
 #include "download/progress.hpp"
 
 #include <gopp/context.hpp>
@@ -75,6 +76,12 @@ struct Options {
     // rule 10): the request in progress ends at once, and none is sent or
     // retried after it. Never if null.
     gopp::ptr<gopp::context::Context> ctx;
+    // The credentials of the machine (DOWNLOAD-003), for the downloads of
+    // its rule 2: each request, and each redirect, carries the credential
+    // of its own URL's host, if there is one; a missing secret fails the
+    // request, and a 401 or 403 answer fails it with RefusedError. None for
+    // other downloads, which send none.
+    std::shared_ptr<Credentials> credentials;
 };
 
 // o.ctx, or Background if it is null.
@@ -96,7 +103,7 @@ std::pair<gopp::ptr<gopp::http::Response>, gopp::error> RoundTrip(const gopp::pt
                                                                    const gopp::ptr<gopp::http::Request>& req);
 
 // Sends the request, following redirects as j.redirect says, retrying
-// transient failures, and writes the response body to file once its
+// transient failures, with the credential of o.credentials for each URL, and writes the response body to file once its
 // SHA-256 matches; any body if j.sha256 is empty, as for a page Jolt
 // reads (PYTHON-001). An error names the url.
 std::optional<std::string> Fetch(const Job& j, const std::string& file, const Options& o);

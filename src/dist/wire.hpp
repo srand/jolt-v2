@@ -134,6 +134,11 @@ struct Description {
     // assigns an after_failure job once its dependencies have ended.
     bool keep_going = false;
     bool after_failure = false;
+    // The hosts of a download job's URLs for which the client has a
+    // credential (JobDescription.credential_hosts, DOWNLOAD-003 rule 7),
+    // outside the fingerprint: the scheduler assigns it only where each is
+    // offered as "credential.<host>". Never a value.
+    std::vector<std::string> credential_hosts;
 };
 
 // The execution part of what the client's executor receives for a job;

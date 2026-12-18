@@ -4,6 +4,7 @@
 // environment the session gives it. The test repositories are made in a
 // temporary directory with the machine's git; nothing reaches the internet.
 #include "acceptance/compose.hpp"
+#include "download/credentials.hpp"
 #include "engine/session.hpp"
 #include "ident/run.hpp"
 #include "sandbox/helper.hpp"
@@ -11,7 +12,9 @@
 
 #include <gopp/crypto/sha256.hpp>
 #include <gopp/crypto/tls.hpp>
+#include <gopp/encoding/base64.hpp>
 #include <gopp/io.hpp>
+#include <gopp/net.hpp>
 #include <gopp/net/http/cgi.hpp>
 #include <gopp/net/http/httptest.hpp>
 #include <gopp/os.hpp>
@@ -81,6 +84,12 @@ protected:
     std::vector<std::string> requests;  // the paths the server was asked for
     std::string superRev, c4Rev, c4Later;
     std::atomic<bool> stall{false}, stalled{false};
+    // With a credential (DOWNLOAD-003): the Authorization the server
+    // requires, and each request's, and whether a process's command line
+    // held the token while git ran.
+    std::string requiredAuth, token;
+    std::vector<std::string> authSeen;
+    std::atomic<bool> tokenOnCommandLine{false};
 
     void SetUp() override {
 #if defined(_WIN32)
@@ -120,6 +129,20 @@ protected:
             if (stall.load() && path.ends_with("/git-upload-pack")) {
                 stalled.store(true);
                 for (int k = 0; k < 1200 && stall.load(); ++k) gopp::time::Sleep(std::chrono::milliseconds(50));
+            }
+            if (!requiredAuth.empty()) {
+                std::string got = r.Header.Get("Authorization").str();
+                {
+                    std::lock_guard lock(mu);
+                    authSeen.push_back(got);
+                }
+                // Every process's command line, while git waits for this answer.
+                if (!token.empty() && commandLinesHold(token)) tokenOnCommandLine.store(true);
+                if (got != requiredAuth) {
+                    w.Header().Set("WWW-Authenticate", "Basic realm=\"git\"");
+                    w.WriteHeader(401);
+                    return;
+                }
             }
             if (path.ends_with("/info/lfs/objects/batch")) return lfsBatch(w, r);
             if (path.starts_with("/lfs/")) {
@@ -257,6 +280,40 @@ protected:
         gopp::io::WriteString(w, std::format(R"({{"transfer":"basic","objects":[{{"oid":"{}","size":{},"authenticated":true,)"
                                              R"("actions":{{"download":{{"href":"{}/lfs/{}"}}}}}}]}})",
                                              oid, lfsContent.size(), server->URL.str(), oid));
+    }
+    // Whether the command line of a process of the machine holds text.
+    static bool commandLinesHold(const std::string& text) {
+        for (const auto& name : ReadDirNames("/proc")) {
+            if (name.empty() || !std::isdigit(static_cast<unsigned char>(name[0]))) continue;
+            auto [data, err] = gopp::os::ReadFile("/proc/" + name + "/cmdline");
+            if (!err && std::string_view(gopp::asStringView(data)).find(text) != std::string_view::npos) return true;
+        }
+        return false;
+    }
+    // A build with client.conf's credentials and the secrets of env, as
+    // JOLT_SECRET_<NAME> in the client's environment (DOWNLOAD-003).
+    SessionResult runWithCredentials(std::vector<std::string> req, const std::string& conf, const std::vector<std::pair<std::string, std::string>>& secrets) {
+        printed.clear();
+        WriteFile(Join(base, "client.conf"), conf);
+        WriteFile(Join(base, "machine.conf"), "");
+        SessionOptions o;
+        o.cwd = ws;
+        o.requests = std::move(req);
+        o.cache_dir = cache;
+        o.print = [this](const std::string& s) { printed += s; };
+        o.git.env = {{"GIT_SSL_CAINFO", Join(base, "ca.pem")}};
+        o.client_config = Join(base, "client.conf");
+        o.machine_file = Join(base, "machine.conf");
+        std::vector<std::pair<std::string, std::string>> env;
+        for (const auto& kv : gopp::os::Environ()) {
+            std::string s = kv.str();
+            auto eq = s.find('=');
+            if (eq == std::string::npos || s.starts_with("JOLT_SECRET_")) continue;
+            env.emplace_back(s.substr(0, eq), s.substr(eq + 1));
+        }
+        env.insert(env.end(), secrets.begin(), secrets.end());
+        o.environment = env;
+        return RunSession(o);
     }
     SessionResult run(std::vector<std::string> req) {
         printed.clear();
@@ -706,4 +763,227 @@ TEST_F(GitTest, DOWNLOAD002_LfsObjectsAreFetchedOnlyWithLfs) {
     EXPECT_EQ(readFile(Join(tree(), "data/big.bin")), lfsContent);
     EXPECT_NE(fingerprint(r, "ryml_src@linux-amd64-gcc"), fingerprint(plain, "ryml_src@linux-amd64-gcc"));
     EXPECT_FALSE(hasDotGit(tree()));
+}
+
+// DOWNLOAD-003: a private repository and its submodule, on the same host,
+// are checked out with the host's basic credential, which reaches git only
+// through its environment.
+TEST_F(GitTest, DOWNLOAD003_S02_APrivateGitRepositoryIsCheckedOutOverHttps) {
+    token = "s3cr3t-git";
+    const std::string basic = "Basic " + gopp::base64::StdEncoding.EncodeToString(gopp::as_bytes(std::string_view("ci:" + token))).str();
+    requiredAuth = basic;
+    const std::string host = server->URL.str().substr(std::string("https://").size());
+    const std::string conf = "credentials {\n  \"" + host + "\" {\n    kind     = \"basic\"\n    secret   = \"git_token\"\n    username = \"ci\"\n  }\n}\n";
+    auto r = runWithCredentials({"ryml_src"}, conf, {{"JOLT_SECRET_GIT_TOKEN", token}});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(readFile(Join(tree(), "README.md")), "rapidyaml\n");
+    EXPECT_EQ(readFile(Join(tree(), "ext/c4core/src/c4.hpp")), "// c4core 1\n");
+    {
+        std::lock_guard lock(mu);
+        ASSERT_FALSE(authSeen.empty());
+        for (const auto& a : authSeen) EXPECT_EQ(a, basic);
+    }
+    // On no command line, and in no file of the build.
+    EXPECT_FALSE(tokenOnCommandLine.load());
+    for (const std::string& dir : {cache, Join(ws, ".jolt")}) {
+        for (const auto& rel : WalkTree(dir)) {
+            if (!IsRegular(Join(dir, rel))) continue;
+            std::string text = readFile(Join(dir, rel));
+            EXPECT_EQ(text.find(token), std::string::npos) << rel;
+            EXPECT_EQ(text.find(basic.substr(6)), std::string::npos) << rel;
+        }
+    }
+    EXPECT_EQ(printed.find(token), std::string::npos);
+}
+
+// Without an entry, the 401 says how to fix it (DOWNLOAD-003 S06).
+TEST_F(GitTest, DOWNLOAD003_S06_ARefusedCheckoutSaysHowToFixIt) {
+    requiredAuth = "Basic nothing-the-client-has";
+    auto r = runWithCredentials({"ryml_src"}, "", {});
+    EXPECT_EQ(r.exit_code, 1);
+    std::string e = errors(r);
+    const std::string host = server->URL.str().substr(std::string("https://").size());
+    for (const std::string& s : {std::string("ryml_src@linux-amd64-gcc git rapidyaml"), host, std::string("401"),
+                                 std::string("credentials block of client.conf or worker.conf")}) {
+        EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    }
+}
+
+// An ssh URL whose host has no ssh entry fails the job, naming the host
+// (DOWNLOAD-003 rule 3).
+TEST_F(GitTest, DOWNLOAD003_Rule3_AnSshUrlWithoutAnSshEntryFailsTheJob) {
+    ryml({{"url", "\"git@git.example.com:team/rapidyaml.git\""}, {"submodules", "false"}});
+    auto r = runWithCredentials({"ryml_src"}, "", {});
+    EXPECT_EQ(r.exit_code, 1);
+    std::string e = errors(r);
+    for (const char* s : {"ryml_src@linux-amd64-gcc git", "git.example.com", "no ssh entry"}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+}
+
+// DOWNLOAD-003 S10: user information in a recipe's git url.
+TEST_F(GitTest, DOWNLOAD003_S10_CredentialsInARecipeAreRefused) {
+    ryml({{"url", "\"https://ci:hunter2@git.example.com/team/lib.git\""}});
+    auto r = run({"ryml_src"});
+    EXPECT_NE(r.exit_code, 0);
+    EXPECT_EQ(executed(r), 0u);
+    std::string e = errors(r);
+    for (const char* s : {"ryml/jolt.build:3:", "\"ryml_src\"", "git.example.com"}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    EXPECT_EQ(e.find("hunter2"), std::string::npos) << e;
+    EXPECT_EQ(printed.find("hunter2"), std::string::npos) << printed;
+}
+
+namespace {
+
+// A local sshd of this user, on its own port, with a host key and a user
+// key made by ssh-keygen, that serves the test's repositories over ssh
+// (DOWNLOAD-003 rule 3). Skipped where the machine has no OpenSSH.
+struct SshServer {
+    std::string dir, port, user, hostPub, userKey, sshd;
+    gopp::ptr<gopp::os::exec::Cmd> cmd;
+    std::string skip;  // why it can't run
+
+    static std::optional<std::string> find(const std::string& name, const std::vector<std::string>& more = {}) {
+        if (auto [p, err] = gopp::os::exec::LookPath(name); !err) return p.str();
+        for (const auto& m : more) {
+            if (IsRegular(m)) return m;
+        }
+        return std::nullopt;
+    }
+    static std::string keygen(const std::string& file) {
+        jolt::ident::OutputOptions o;
+        std::string failed;
+        o.failed_output = &failed;
+        auto out = jolt::ident::Output({"ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", file}, o);
+        if (!out) return "ssh-keygen failed: " + failed;
+        return {};
+    }
+    void Start(const std::string& base) {
+        auto d = find("sshd", {"/usr/sbin/sshd", "/usr/local/sbin/sshd"});
+        if (!d || !find("ssh") || !find("ssh-keygen")) {
+            skip = "needs OpenSSH's ssh, ssh-keygen and sshd";
+            return;
+        }
+        sshd = *d;
+        user = std::string(gopp::os::Getenv("USER").view());
+        if (user.empty()) user = std::string(gopp::os::Getenv("LOGNAME").view());
+        if (user.empty()) {
+            skip = "needs USER";
+            return;
+        }
+        dir = Join(base, "sshd");
+        MkdirAll(dir);
+        Chmod(dir, 0700);
+        for (const char* k : {"host", "user", "other"}) {
+            if (auto e = keygen(Join(dir, k)); !e.empty()) {
+                skip = e;
+                return;
+            }
+        }
+        hostPub = ReadFile(Join(dir, "host.pub"));
+        while (!hostPub.empty() && (hostPub.back() == '\n' || hostPub.back() == ' ')) hostPub.pop_back();
+        userKey = ReadFile(Join(dir, "user"));
+        WriteFile(Join(dir, "authorized_keys"), ReadFile(Join(dir, "user.pub")));
+        auto [ln, err] = gopp::net::Listen("tcp", "127.0.0.1:0");
+        std::string addr(ln->Addr()->String().view());
+        ln->Close();
+        port = addr.substr(addr.rfind(':') + 1);
+        WriteFile(Join(dir, "sshd_config"), "Port " + port + "\nListenAddress 127.0.0.1\nHostKey " + Join(dir, "host") + "\nAuthorizedKeysFile " +
+                                               Join(dir, "authorized_keys") + "\nPidFile " + Join(dir, "sshd.pid") +
+                                               "\nUsePAM no\nStrictModes no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n");
+        cmd = gopp::os::exec::Command(sshd, "-D", "-e", "-f", Join(dir, "sshd_config"));
+        auto [logf, lerr] = gopp::os::Create(Join(dir, "sshd.log"));
+        cmd->Stdout = logf;
+        cmd->Stderr = logf;
+        if (auto serr = cmd->Start()) {
+            skip = "sshd doesn't start: " + serr.Error().str();
+            cmd = nullptr;
+            return;
+        }
+        for (int k = 0; k < 100; ++k) {
+            if (auto [c, derr] = gopp::net::Dial("tcp", addr); !derr) {
+                c->Close();
+                return;
+            }
+            gopp::time::Sleep(std::chrono::milliseconds(50));
+        }
+        skip = "sshd doesn't listen: " + ReadFile(Join(dir, "sshd.log"));
+    }
+    void Stop() {
+        if (!cmd) return;
+        (void)cmd->Process->Kill();
+        (void)cmd->Wait();
+        cmd = nullptr;
+    }
+    // A host key line, "<type> <base64>", of the file.
+    std::string keyOf(const std::string& pub) const {
+        std::string k = ReadFile(Join(dir, pub));
+        return k.substr(0, k.find(' ', k.find(' ') + 1));
+    }
+    // client.conf with an ssh entry for the server with host key key.
+    std::string conf(const std::string& key) const {
+        return "credentials {\n  \"127.0.0.1:" + port + "\" {\n    kind     = \"ssh\"\n    secret   = \"deploy_key\"\n    username = \"" + user +
+               "\"\n    host_key = \"" + key + "\"\n  }\n}\n";
+    }
+};
+
+}  // namespace
+
+TEST_F(GitTest, DOWNLOAD003_S03_AGitRepositoryIsCheckedOutOverSshWithAPinnedHostKey) {
+    SshServer ssh;
+    ssh.Start(base);
+    if (!ssh.skip.empty()) GTEST_SKIP() << ssh.skip;
+    struct Stop {
+        SshServer& s;
+        ~Stop() { s.Stop(); }
+    } stop{ssh};
+    // The superproject and its submodule, whose relative URL resolves to
+    // the same ssh host.
+    ryml({{"url", "\"ssh://127.0.0.1:" + ssh.port + Join(srv, "rapidyaml.git") + "\""}});
+    auto r = runWithCredentials({"ryml_src"}, ssh.conf(ssh.keyOf("host.pub")), {{"JOLT_SECRET_DEPLOY_KEY", ssh.userKey}});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << ReadFile(Join(ssh.dir, "sshd.log"));
+    EXPECT_EQ(readFile(Join(tree(), "README.md")), "rapidyaml\n");
+    EXPECT_EQ(readFile(Join(tree(), "ext/c4core/src/c4.hpp")), "// c4core 1\n");
+    // The key is in no file of the build or the cache, nor in the output.
+    const std::string body = ssh.userKey.substr(ssh.userKey.find('\n') + 1, 40);
+    for (const std::string& dir : {cache, Join(ws, ".jolt")}) {
+        for (const auto& rel : WalkTree(dir)) {
+            if (IsRegular(Join(dir, rel))) {
+                EXPECT_EQ(readFile(Join(dir, rel)).find(body), std::string::npos) << rel;
+            }
+        }
+    }
+    EXPECT_EQ(printed.find(body), std::string::npos);
+}
+
+TEST_F(GitTest, DOWNLOAD003_S04_AHostPresentingAnotherKeyIsRefused) {
+    SshServer ssh;
+    ssh.Start(base);
+    if (!ssh.skip.empty()) GTEST_SKIP() << ssh.skip;
+    struct Stop {
+        SshServer& s;
+        ~Stop() { s.Stop(); }
+    } stop{ssh};
+    ryml({{"url", "\"ssh://127.0.0.1:" + ssh.port + Join(srv, "rapidyaml.git") + "\""}, {"submodules", "false"}});
+    const std::string pinned = ssh.keyOf("other.pub");
+    auto r = runWithCredentials({"ryml_src"}, ssh.conf(pinned), {{"JOLT_SECRET_DEPLOY_KEY", ssh.userKey}});
+    EXPECT_EQ(r.exit_code, 1);
+    std::string e = errors(r);
+    auto fp = jolt::download::HostKeyFingerprint(ssh.keyOf("host.pub")), pinnedFp = jolt::download::HostKeyFingerprint(pinned);
+    ASSERT_TRUE(fp && pinnedFp);
+    for (const std::string& s : {std::string("127.0.0.1:") + ssh.port, *fp, *pinnedFp}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    EXPECT_FALSE(Exists(tree()));
+}
+
+// A key with a passphrase fails the job naming the host and the reason.
+TEST_F(GitTest, DOWNLOAD003_Rule3_AKeyWithAPassphraseFailsTheJob) {
+    if (!SshServer::find("ssh-keygen")) GTEST_SKIP() << "needs ssh-keygen";
+    MkdirAll(Join(base, "keys"));
+    jolt::ident::OutputOptions o;
+    ASSERT_TRUE(jolt::ident::Output({"ssh-keygen", "-q", "-t", "ed25519", "-N", "a passphrase", "-f", Join(base, "keys", "k")}, o).has_value());
+    ryml({{"url", "\"ssh://127.0.0.1:2222/srv/rapidyaml.git\""}, {"submodules", "false"}});
+    std::string conf = "credentials {\n  \"127.0.0.1:2222\" {\n    kind     = \"ssh\"\n    secret   = \"deploy_key\"\n    host_key = \"" +
+                       std::string(ReadFile(Join(base, "keys", "k.pub"))).substr(0, ReadFile(Join(base, "keys", "k.pub")).rfind(' ')) + "\"\n  }\n}\n";
+    auto r = runWithCredentials({"ryml_src"}, conf, {{"JOLT_SECRET_DEPLOY_KEY", ReadFile(Join(base, "keys", "k"))}});
+    EXPECT_EQ(r.exit_code, 1);
+    std::string e = errors(r);
+    for (const char* s : {"127.0.0.1:2222", "passphrase"}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
 }

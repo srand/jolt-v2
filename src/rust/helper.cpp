@@ -16,6 +16,7 @@
 #include "coverage/coverage.hpp"
 #include "files/paths.hpp"
 #include "golang/report.hpp"
+#include "rust/cargo.hpp"
 #include "rust/primitives.hpp"
 #include "rust/report.hpp"
 
@@ -118,6 +119,19 @@ public:
         std::string config = "[net]\noffline = true\n";
         if (!o_.crates.empty()) {
             config += "\n[source.crates-io]\nreplace-with = \"jolt-crates\"\n\n[source.jolt-crates]\ndirectory = " + tomlLiteral(o_.crates) + "\n";
+            // And the alternative registries its crates come from
+            // (DOWNLOAD-003 rule 4).
+            int k = 0;
+            if (auto [data, err] = gos::ReadFile(filepath::Join(o_.crates, RegistriesFile).str()); !err) {
+                std::string text(gopp::asStringView(data));
+                for (std::size_t at = 0; at < text.size();) {
+                    std::size_t nl = text.find('\n', at);
+                    std::string line = text.substr(at, nl == std::string::npos ? std::string::npos : nl - at);
+                    at = nl == std::string::npos ? text.size() : nl + 1;
+                    if (line.empty()) continue;
+                    config += std::format("\n[source.jolt-registry-{}]\nregistry = {}\nreplace-with = \"jolt-crates\"\n", k++, tomlLiteral(line));
+                }
+            }
         }
         writeText(filepath::Join(o_.tmp, "cargo-home", "config.toml").str(), config);
         if (o_.mode == "build") return build();

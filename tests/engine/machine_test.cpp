@@ -305,6 +305,32 @@ TEST_F(MachineTest, DIST002_AWorkerOffersKvmItsDevicesAndTheNamesOfItsSecretsSor
               onThisOs({"device.board1", "kvm", "secret.release_token", "secret.signing_key"}));
 }
 
+// A worker offers credential.<host> for each entry whose secret it has,
+// never the value (DOWNLOAD-003 rule 7).
+TEST_F(MachineTest, DOWNLOAD003_AMachineOffersTheHostsOfTheCredentialsWhoseSecretsItHas) {
+    Machine m;
+    m.kvm = at("no-kvm");
+    m.binfmt_dir = at("no-binfmt");
+    m.environment = std::vector<std::pair<std::string, std::string>>{{"JOLT_SECRET_NPM_TOKEN", "s3cr3t-npm"}};
+    jolt::download::Credential has, lacks;
+    has.host = "npm.example.com";
+    has.secret = "npm_token";
+    lacks.host = "git.example.com:8443";
+    lacks.secret = "git_token";
+    m.credentials = {has, lacks};
+    auto caps = OfferedCaps(m);
+    ASSERT_TRUE(std::holds_alternative<std::vector<std::string>>(caps)) << std::get<std::string>(caps);
+    EXPECT_EQ(std::get<std::vector<std::string>>(caps), (std::vector<std::string>{"credential.npm.example.com", "secret.npm_token"}));
+    // And its lookup resolves the entry's secret (SANDBOX-007).
+    auto creds = MachineCredentials(m);
+    auto r = creds->Resolve("https://npm.example.com/a.tgz");
+    ASSERT_TRUE(r.entry);
+    EXPECT_EQ(r.value, "s3cr3t-npm");
+    auto missing = creds->Resolve("https://git.example.com:8443/r.git");
+    ASSERT_TRUE(missing.error);
+    EXPECT_NE(missing.error->find("JOLT_SECRET_GIT_TOKEN"), std::string::npos) << *missing.error;
+}
+
 TEST_F(MachineTest, DIST002_AMachineWithNothingOffersNothing) {
     Machine m;
     m.kvm = at("no-kvm");

@@ -12,7 +12,10 @@
 // and a worker's from worker.conf (DIST-002).
 #pragma once
 
+#include "download/credentials.hpp"
+
 #include <gopp/os.hpp>
+#include <memory>
 
 #include <chrono>
 #include <functional>
@@ -63,6 +66,9 @@ struct Machine {
     std::string subgid_file = "/etc/subgid";
     std::string binfmt_dir = "/proc/sys/fs/binfmt_misc";
     std::optional<std::string> path;
+    // The credentials block of client.conf or worker.conf (DOWNLOAD-003
+    // rule 1): the credentials of the downloads Jolt performs on it.
+    std::vector<download::Credential> credentials;
 };
 
 // The one place of the machine where device locks are, whatever TMPDIR:
@@ -88,13 +94,21 @@ struct SecretValue {
 };
 SecretValue LookUpSecret(const Machine& m, const std::string& name);
 
+// The credentials of the downloads Jolt performs on the machine
+// (DOWNLOAD-003): its credentials, whose secrets LookUpSecret finds. The
+// one lookup every download of DOWNLOAD-003 rule 2 uses, through
+// download::Options::credentials and git::Options::credentials.
+std::shared_ptr<download::Credentials> MachineCredentials(const Machine& m);
+
 // The environment variable of a secret: JOLT_SECRET_<NAME> (SANDBOX-007).
 std::string SecretVariable(const std::string& name);
 
 // The capabilities the machine offers besides network, sorted, as
 // RegisterWorker.caps lists them: "kvm", "emulation", "device.<name>" for each declared
-// device, and "secret.<name>" for each secret in the environment or the
-// secrets directory, never a value (DIST-002). An error if the secrets
+// device, "secret.<name>" for each secret in the environment or the
+// secrets directory, and "credential.<host>" for each entry of its
+// credentials whose secret it has (DOWNLOAD-003 rule 7), never a value
+// (DIST-002). An error if the secrets
 // directory or one of its files is refused (LookUpSecret).
 std::variant<std::vector<std::string>, std::string> OfferedCaps(const Machine& m);
 

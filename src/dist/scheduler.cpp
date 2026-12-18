@@ -377,6 +377,9 @@ Status Scheduler::submit(Build& b, const pb::SubmitJobs& s, Clock::time_point no
             std::string c = str(d.Influences->Caps[k]);
             if (c != "network" && c != "sandbox") j.caps.push_back(std::move(c));
         }
+        // And the credentials of its hosts (DOWNLOAD-003 rule 7), which a
+        // worker offers as "credential.<host>" and the client too.
+        for (std::size_t k = 0; k < d.CredentialHosts.size(); ++k) j.caps.push_back("credential." + str(d.CredentialHosts[k]));
         // A worker that reports each identity the scheduler chose of the
         // toolchains the job uses: its C/C++, go and rust toolchains', as
         // the description lists them (JobDescription.toolchains, DIST-001).

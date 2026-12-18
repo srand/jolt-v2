@@ -17,6 +17,7 @@
 //     nix_store_size   = 50 GiB                                   // DIST-005
 //     devices          { board1 = "/dev/ttyUSB0" }                // SANDBOX-006
 //     secrets_dir      = "/etc/jolt/secrets"                      // SANDBOX-007
+//     credentials      { "npm.example.com" { kind = "bearer" secret = "npm_token" } }  // DOWNLOAD-003
 //   }
 //
 // DIST-002 lists what the file holds but not the settings' names; these
@@ -25,6 +26,8 @@
 // is relative to the file's directory, and a command-line option has its
 // setting's name with dashes, such as --cache-dir.
 #pragma once
+
+#include "download/credentials.hpp"
 
 #include <cstdint>
 #include <map>
@@ -63,6 +66,7 @@ struct WorkerFileConfig {
     std::optional<std::uint64_t> nix_store_size;     // DIST-005
     std::map<std::string, std::string> devices;  // by name (SANDBOX-006)
     std::optional<std::string> secrets_dir;      // SANDBOX-007
+    std::vector<download::Credential> credentials;  // DOWNLOAD-003 rule 1
 };
 
 // The settings of the file; an error names the file, and the setting if

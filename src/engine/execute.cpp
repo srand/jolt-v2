@@ -2527,9 +2527,10 @@ RunResult Executor::runHttp(const RunRequest& req) {
         o.progress = transfer.Progress();
         o.sized = true;
         o.ctx = stop.Ctx();
+        o.credentials = credentials();  // DOWNLOAD-003 rule 2
         if (auto e = download::Fetch(dj, file, o)) {
             transfer.End();
-            return failed(*e);
+            return failed(o.credentials->Redact(*e));
         }
     }
     std::vector<std::string> files;
@@ -2893,6 +2894,8 @@ RunResult Executor::runGit(const RunRequest& req) {
     } else if (auto [p, set] = os::LookupEnv("PATH"); set) {
         progs.path = p.str();
     }
+    // The machine's OpenSSH client, for ssh URLs (DOWNLOAD-003 rule 3).
+    if (auto ssh = findProgram("ssh")) progs.ssh = absoluteNormal(*ssh);
     const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
     auto stageMade = cache_.NewStage(stage, {"out", "tmp"});
     if (auto* e = std::get_if<std::string>(&stageMade)) {
@@ -2907,9 +2910,10 @@ RunResult Executor::runGit(const RunRequest& req) {
         git::Options o = git_;
         o.progress = transfer.Progress();
         o.ctx = stop.Ctx();
+        o.credentials = credentials();  // DOWNLOAD-003 rules 2 and 3
         if (auto e = git::Checkout(gj, progs, slash(stage, "tmp"), slash(slash(stage, "out"), "tree"), o)) {
             transfer.End();
-            return failed(*e);
+            return failed(o.credentials->Redact(*e));
         }
     }
     // Its files, symbolic links, kept as links (CACHE-004), and empty
@@ -4542,6 +4546,52 @@ RunResult Executor::runArchive(const RunRequest& req, const std::string& root) {
     return res;
 }
 
+std::shared_ptr<download::Credentials> Executor::credentials() const {
+    if (machine_) return MachineCredentials(*machine_);
+    Machine fallback;
+    fallback.name = machineName();
+    return MachineCredentials(fallback);
+}
+
+std::vector<std::string> Executor::CredentialHosts(const RunRequest& req) const {
+    if (!req.job) return {};
+    const dsl::DeclaredJob& job = *req.job;
+    auto field = [&](const char* name) {
+        auto it = job.fields.find(name);
+        return it == job.fields.end() ? std::string() : it->second.Plain();
+    };
+    std::vector<std::string> urls;
+    if (job.kind == "http" || job.kind == "git") {
+        urls.push_back(field("url"));
+    } else if (job.kind == "go.modules") {
+        auto checked = golang::CheckModules(job.fields, req.task);
+        if (auto* mj = std::get_if<golang::ModulesJob>(&checked)) {
+            auto proxied = golang::ProxyURL(mj->goproxy);
+            if (auto* p = std::get_if<0>(&proxied)) urls.push_back(*p);
+        }
+    } else if (job.kind == "rust.crates") {
+        urls.push_back(rust::CratesURL);
+        auto checked = rust::CheckCrates(job.fields, req.task);
+        if (auto* cj = std::get_if<rust::CratesJob>(&checked)) {
+            const std::string root = req.workspace.empty() ? root_ : slash(root_, req.workspace);
+            if (auto text = readWhole(slash(root, rust::CratesInput(*cj)))) {
+                auto parsed = rust::ParseCargoLock(*text);
+                if (auto* locked = std::get_if<std::vector<rust::LockedPackage>>(&parsed)) {
+                    for (const auto& p : *locked) {
+                        if (p.source.starts_with("sparse+")) urls.push_back(p.source.substr(7));
+                    }
+                }
+            }
+        }
+    } else if (job.kind == "python.wheels") {
+        for (const auto& [n, lines] : job.files) {
+            if (n != python::IndexFileName) continue;
+            for (const auto& l : lines) urls.push_back(l.Plain());
+        }
+    }
+    return credentials()->HostsOf(urls);
+}
+
 RunResult Executor::runLockfileFetch(const RunRequest& req, const std::string& root, const LockfileFetch& f) {
     RunResult res;
     const dsl::DeclaredJob& job = *req.job;
@@ -4616,9 +4666,10 @@ RunResult Executor::runLockfileFetch(const RunRequest& req, const std::string& r
         download::Options o = http_;
         o.progress = transfer.Progress();
         o.ctx = stop.Ctx();
+        o.credentials = credentials();  // DOWNLOAD-003 rule 2
         if (auto e = f.fetch(dir, slash(stage, "tmp"), o)) {
             transfer.End();
-            return failed(*e);
+            return failed(o.credentials->Redact(*e));
         }
     }
     // Its files, and an empty directory for nothing to fetch (CACHE-005).
@@ -10461,9 +10512,11 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         download::Options o = http_;
         o.progress = transfer.Progress();
         o.ctx = stop.Ctx();
+        o.credentials = credentials();  // DOWNLOAD-003 rule 2
         const std::string wheels = slash(slash(stage, "out"), "wheels");
         os::MkdirAll(wheels, 0777);
         auto e = python::FetchWheels(std::get<std::vector<python::Requirement>>(reqs), std::get<python::Probe>(probe), index, lock, wheels, slash(stage, "tmp"), o);
+        if (e) e = o.credentials->Redact(*e);
         transfer.End();
         if (e) {
             if (stop.Stopped()) {

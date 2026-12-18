@@ -1,4 +1,5 @@
 #include "download/git.hpp"
+#include "download/credentials.hpp"
 #include "files/paths.hpp"
 
 #include "ident/run.hpp"
@@ -113,7 +114,9 @@ public:
         std::optional<std::string> error;
         std::string out;
     };
-    Result Run(const std::string& dir, const std::vector<std::string>& args) const {
+    // extra: environment variables for this command only, as the
+    // credential of the repository it fetches (DOWNLOAD-003).
+    Result Run(const std::string& dir, const std::vector<std::string>& args, const std::vector<std::pair<std::string, std::string>>& extra = {}) const {
         std::vector<std::string> argv = {p_.git};
         argv.insert(argv.end(), cfg_.begin(), cfg_.end());
         argv.insert(argv.end(), args.begin(), args.end());
@@ -123,6 +126,10 @@ public:
         o.ctx = ctx_;
         o.own_group = true;
         o.env = env_;
+        for (const auto& [k, v] : extra) {
+            std::erase_if(o.env, [&](const auto& e) { return e.first == k; });
+            o.env.emplace_back(k, v);
+        }
         o.only_env = true;
         o.with_stderr = false;
         std::string err, failedOut;
@@ -152,16 +159,30 @@ private:
 const std::vector<FieldDecl>& Fields() { return fields; }
 
 std::optional<std::string> UrlProblem(const std::string& url) {
-    std::string l = lower(url);
-    if (!l.starts_with("https://")) return "isn't an absolute https:// URL";
-    std::string rest = url.substr(8);
-    std::string authority = rest.substr(0, rest.find_first_of("/?#"));
-    if (authority.find('@') != std::string::npos) return "holds a user name or password, which jobs can't receive";
-    std::string host = authority.starts_with("[") ? authority.substr(0, authority.find(']') + 1) : authority.substr(0, authority.rfind(':'));
-    if (host.empty() || host == "[]") return "names no host";
     for (char c : url) {
         if (static_cast<unsigned char>(c) < 0x21 || c == 0x7f) return "holds a space or control character";
     }
+    std::string l = lower(url);
+    // ssh://[user@]host[:port]/path and [user@]host:path, for a host with an
+    // ssh entry in the credentials of the machine that runs the job
+    // (DOWNLOAD-003 rule 3); the job fails on a machine without one.
+    if (!l.starts_with("https://") && download::IsSshUrl(url) && (l.starts_with("ssh://") || l.find("://") == std::string::npos)) {
+        auto e = download::EndpointOf(url);
+        if (e->user.find(':') != std::string::npos) return std::format("holds a password for the host {}, which jobs can't receive", e->host);
+        if (e->user.starts_with("-") || e->host.starts_with("-")) return "names a user or host that starts with \"-\"";
+        if (!e->port.empty() && (e->port.size() > 5 || std::stoi(e->port) < 1 || std::stoi(e->port) > 65535)) return "names a port that isn't 1 to 65535";
+        return std::nullopt;
+    }
+    if (!l.starts_with("https://")) return "isn't an absolute https:// URL or an ssh URL (ssh://[user@]host[:port]/path or [user@]host:path)";
+    std::string rest = url.substr(8);
+    std::string authority = rest.substr(0, rest.find_first_of("/?#"));
+    if (auto at = authority.rfind('@'); at != std::string::npos) {
+        return std::format("holds a user name or password for the host {}, which a recipe can't give: add an entry for the host to the credentials "
+                           "block of client.conf or worker.conf",
+                           lower(authority.substr(at + 1)));
+    }
+    std::string host = authority.starts_with("[") ? authority.substr(0, authority.find(']') + 1) : authority.substr(0, authority.rfind(':'));
+    if (host.empty() || host == "[]") return "names no host";
     return std::nullopt;
 }
 
@@ -306,7 +327,7 @@ std::vector<std::pair<std::string, std::string>> Environment(const Programs& p, 
 std::vector<std::string> ConfigArgs(const Programs& p, bool lfs) {
     std::vector<std::string> out;
     for (const char* c : {"core.hooksPath=/dev/null", "credential.helper=", "core.askPass=", "core.autocrlf=false", "core.symlinks=true",
-                          "core.fsmonitor=false", "protocol.allow=never", "protocol.https.allow=always", "transfer.credentialsInUrl=die",
+                          "core.fsmonitor=false", "protocol.allow=never", "protocol.https.allow=always", "protocol.ssh.allow=always", "transfer.credentialsInUrl=die",
                           "advice.detachedHead=false", "init.defaultBranch=jolt", "gc.auto=0", "maintenance.auto=false", "fetch.recurseSubmodules=false",
                           "submodule.recurse=false"}) {
         out.push_back("-c");
@@ -370,11 +391,118 @@ auto watched(const std::string& dir, download::Progress* progress, F&& f) {
     return r;
 }
 
+// The SHA256 fingerprints ssh printed, as SHA256:<base64>.
+std::vector<std::string> fingerprintsIn(const std::string& text) {
+    std::vector<std::string> out;
+    for (std::size_t at = 0; (at = text.find("SHA256:", at)) != std::string::npos;) {
+        std::size_t end = at + 7;
+        while (end < text.size() && (std::isalnum(static_cast<unsigned char>(text[end])) || text[end] == '+' || text[end] == '/')) ++end;
+        if (end - at > 7) out.push_back(text.substr(at, end - at));
+        at = end;
+    }
+    return out;
+}
+
 // A repository fetched and checked out at rev in dir, with its submodules.
 struct Checkouter {
     const Job& job;
     const Git& git;
     download::Progress* progress = nullptr;
+    const Programs* programs = nullptr;
+    download::Credentials* credentials = nullptr;
+    std::string tmp;      // for the ssh keys and known hosts files
+    int sshFiles = 0;
+
+    // What git needs for url (DOWNLOAD-003 rules 2 and 3): the environment
+    // that carries its host's credential, if the machine has one. An error
+    // for an ssh URL without an ssh entry, a missing secret, a key that
+    // can't be used, or a machine without ssh.
+    struct Access {
+        std::vector<std::pair<std::string, std::string>> env;
+        const download::Credential* entry = nullptr;
+        std::string pinned;  // an ssh entry's host key's fingerprint
+    };
+    std::variant<Access, std::string> accessOf(const std::string& url) {
+        Access a;
+        const bool ssh = download::IsSshUrl(url) && !lower(url).starts_with("https://");
+        auto endpoint = download::EndpointOf(url);
+        const std::string host = endpoint ? endpoint->host + (endpoint->port.empty() ? "" : ":" + endpoint->port) : url;
+        if (!credentials) {
+            if (ssh) return std::format("the ssh URL's host {} has no ssh entry in the credentials of this machine's client.conf or worker.conf", host);
+            return a;
+        }
+        auto r = credentials->Resolve(url);
+        if (r.error) return *r.error;
+        if (!r.entry) {
+            if (ssh) {
+                return std::format("the ssh URL's host {} has no ssh entry in the credentials block of this machine's client.conf or worker.conf", host);
+            }
+            return a;
+        }
+        a.entry = r.entry;
+        if (!ssh) {
+            // Sent only to this scheme, host and port, and not after a
+            // redirect, which git would follow with the same header.
+            const std::string base = endpoint->scheme + "://" + host + "/";
+            a.env = {{"GIT_CONFIG_COUNT", "2"},
+                     {"GIT_CONFIG_KEY_0", "http." + base + ".extraHeader"},
+                     {"GIT_CONFIG_VALUE_0", "Authorization: " + download::AuthorizationValue(*r.entry, r.value)},
+                     {"GIT_CONFIG_KEY_1", "http." + base + ".followRedirects"},
+                     {"GIT_CONFIG_VALUE_1", "false"}};
+            return a;
+        }
+        if (!programs || !programs->ssh) return std::format("the ssh URL's host {} can't be reached: this machine has no ssh program on its PATH", host);
+        if (auto e = download::PrivateKeyProblem(r.value)) return std::format("the ssh key of the host {} (the secret {}) can't be used: {}", host, r.entry->secret, *e);
+        a.pinned = download::HostKeyFingerprint(r.entry->host_key).value_or("");
+        // The key and the known host, in a directory only the owner can
+        // read (DOWNLOAD-003 rule 3).
+        const std::string dir = filepath::Join(tmp, std::format("ssh-{}", sshFiles++)).str();
+        if (auto err = gos::MkdirAll(dir, 0700)) return std::format("can't create {}: {}", dir, errorText(err));
+        (void)gos::Chmod(dir, 0700);
+        const std::string key = filepath::Join(dir, "key").str(), known = filepath::Join(dir, "known_hosts").str();
+        std::string value = r.value;
+        if (!value.ends_with("\n")) value += "\n";
+        if (gos::WriteFile(key, value, 0600) || gos::Chmod(key, 0600)) return std::format("can't write the ssh key of the host {}", host);
+        const std::string pattern = endpoint->port.empty() || endpoint->port == "22" ? endpoint->host : "[" + endpoint->host + "]:" + endpoint->port;
+        if (gos::WriteFile(known, pattern + " " + r.entry->host_key + "\n", 0600)) return std::format("can't write {}", known);
+        const std::string type = r.entry->host_key.substr(0, r.entry->host_key.find(' '));
+        const std::string algorithms = type == "ssh-rsa" ? "rsa-sha2-512,rsa-sha2-256,ssh-rsa" : type;
+        std::string cmd = shellQuoted(*programs->ssh) + " -F /dev/null -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -o IdentityFile=" +
+                          shellQuoted(key) + " -o UserKnownHostsFile=" + shellQuoted(known) +
+                          " -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o CheckHostIP=no"
+                          " -o HostKeyAlgorithms=" + algorithms + " -o ControlMaster=no -o ControlPath=none -o ForwardAgent=no";
+        if (endpoint->user.empty() && !r.entry->username.empty()) cmd += " -o User=" + shellQuoted(r.entry->username);
+        a.env = {{"GIT_SSH_COMMAND", cmd}, {"GIT_SSH_VARIANT", "ssh"}};
+        return a;
+    }
+
+    // git's error for url, in the words of DOWNLOAD-003 rules 3 and 5, and
+    // without any value of a credential.
+    std::string refused(const std::string& url, const Access& a, const std::string& err) const {
+        auto endpoint = download::EndpointOf(url);
+        const std::string host = endpoint ? endpoint->host + (endpoint->port.empty() ? "" : ":" + endpoint->port) : url;
+        std::string msg = err;
+        if (a.entry && a.entry->kind == download::CredentialKind::ssh &&
+            (err.find("Host key verification failed") != std::string::npos || err.find("REMOTE HOST IDENTIFICATION HAS CHANGED") != std::string::npos ||
+             err.find("no matching host key type") != std::string::npos)) {
+            std::string presented;
+            for (const auto& fp : fingerprintsIn(err)) {
+                if (fp != a.pinned) presented = fp;
+            }
+            msg = std::format("the host {} presented another host key than the ssh entry's: the host's is {}, the entry's {}", host,
+                              presented.empty() ? std::string("one of another type") : presented, a.pinned);
+        } else if (!(a.entry && a.entry->kind == download::CredentialKind::ssh)) {
+            int status = 0;
+            if (err.find("could not read Username") != std::string::npos || err.find("Authentication failed") != std::string::npos ||
+                err.find("returned error: 401") != std::string::npos) {
+                status = 401;
+            } else if (err.find("returned error: 403") != std::string::npos) {
+                status = 403;
+            }
+            if (status) msg = download::RefusedError(url, status, a.entry);
+        }
+        return credentials ? credentials->Redact(msg) : msg;
+    }
 
     // label: the submodule's path from the top, or "" for the repository itself.
     std::optional<std::string> repo(const std::string& dir, const std::string& url, const std::string& rev, const std::string& label, bool top) {
@@ -385,6 +513,9 @@ struct Checkouter {
         init.push_back(dir);
         if (auto e = git.Run(filepath::Dir(dir).str(), init).error) return std::format("{}: git init failed: {}", where(), *e);
         if (auto e = git.Run(dir, {"remote", "add", "origin", url}).error) return std::format("{}: git remote failed: {}", where(), *e);
+        auto got = accessOf(url);
+        if (auto* e = std::get_if<std::string>(&got)) return std::format("{}: {}", where(), *e);
+        const Access& acc = std::get<Access>(got);
         // Objects borrowed from the reference repository, if it is one
         // (git's --reference-if-able); the tree is copied out, so nothing
         // keeps depending on it.
@@ -402,7 +533,9 @@ struct Checkouter {
         if (job.depth > 0) fetch.push_back(std::format("--depth={}", job.depth));
         fetch.push_back("origin");
         fetch.push_back(rev);
-        if (auto e = watched(dir, progress, [&] { return git.Run(dir, fetch).error; })) return std::format("{}: the fetch failed: {}", where(), *e);
+        if (auto e = watched(dir, progress, [&] { return git.Run(dir, fetch, acc.env).error; })) {
+            return std::format("{}: the fetch failed: {}", where(), refused(url, acc, *e));
+        }
         if (top && !job.sparse.empty()) {
             std::string patterns;
             for (const auto& s : job.sparse) patterns += SparsePattern(s) + "\n";
@@ -413,8 +546,8 @@ struct Checkouter {
             }
         }
         // With LFS, git-lfs downloads the LFS objects as it checks out.
-        auto checkout = [&] { return git.Run(dir, {"checkout", "-q", "--detach", rev}).error; };
-        if (auto e = job.lfs ? watched(dir, progress, checkout) : checkout()) return std::format("{}: the checkout failed: {}", where(), *e);
+        auto checkout = [&] { return git.Run(dir, {"checkout", "-q", "--detach", rev}, acc.env).error; };
+        if (auto e = job.lfs ? watched(dir, progress, checkout) : checkout()) return std::format("{}: the checkout failed: {}", where(), refused(url, acc, *e));
         auto head = git.Run(dir, {"rev-parse", "--verify", "HEAD"});
         if (head.error) return std::format("{}: git rev-parse failed: {}", where(), *head.error);
         if (std::string h = trimmed(head.out); h != rev) return std::format("{}: the checked-out commit is {}, not {}", where(), h, rev);
@@ -507,7 +640,7 @@ std::optional<std::string> Checkout(const Job& j, const Programs& p, const std::
     if (err) return std::format("can't create {}: {}", tmp, errorText(err));
     if (j.lfs && !p.lfs) return "git-lfs isn't available";
     Git git(p, Environment(p, home, work, env, o), j.lfs, o.ctx);
-    Checkouter c{j, git, o.progress.get()};
+    Checkouter c{j, git, o.progress.get(), &p, o.credentials.get(), work};
     if (auto e = c.repo(repo, j.url, j.rev, "", true)) return e;
     // Without .git directories or files, at any depth.
     std::vector<std::string> dotGit;

@@ -194,6 +194,15 @@ private:
     Stmt parseStmt() {
         Stmt s;
         s.pos = peek().pos;
+        // "<host>" { ... }: an entry of the credentials block of client.conf
+        // and worker.conf (DOWNLOAD-003 rule 1), a block whose label is a
+        // string and which has no keyword.
+        if (at(Tok::string) && !ctx_.empty() && ctx_.back() == "credentials" && peek(1).kind == Tok::lbrace && !peek(1).newline_before) {
+            s.kind = Stmt::Kind::block;
+            s.label = parseString(next());
+            s.body = parseBody("credential");
+            return s;
+        }
         if (!at(Tok::ident)) expected("a statement");
         // sym = use rule.x { ... }: a use whose result is named (DSL-008).
         if (peek(1).kind == Tok::assign && peek(2).kind == Tok::ident && peek(2).text == "use" && peek(3).kind == Tok::ident &&

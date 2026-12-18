@@ -277,6 +277,17 @@ Attempt once(const Job& j, const std::string& file, const Options& o, const gopp
         auto [req, err] = http::NewRequestWithContext(ctx, method, url, rb);
         if (err) return Attempt{std::format("{}: {}", url, err.Error().str()), false};
         for (const auto& [k, v] : j.headers) req->Header.Set(k, gopp::string(v));
+        // The credential of this URL's host, never another's: a redirect
+        // carries its own target's (DOWNLOAD-003 rule 2).
+        const Credential* sent = nullptr;
+        if (o.credentials) {
+            auto c = o.credentials->Resolve(url);
+            if (c.error) return Attempt{std::format("{}: {}", url, *c.error), false};
+            if (c.entry) {
+                req->Header.Set("Authorization", gopp::string(AuthorizationValue(*c.entry, c.value)));
+                sent = c.entry;
+            }
+        }
         auto [resp, rerr] = RoundTrip(rt, req);
         if (rerr) return failed(rerr);
         struct Close {
@@ -300,6 +311,7 @@ Attempt once(const Job& j, const std::string& file, const Options& o, const gopp
             url = *next;
             continue;
         }
+        if ((code == 401 || code == 403) && o.credentials) return Attempt{std::format("{}: {}", url, RefusedError(url, code, sent)), false};
         if (code == 429 || code >= 500) return Attempt{std::format("{}: status {}", url, code), true};
         if (code < 200 || code > 299) return Attempt{std::format("{}: status {}", url, code), false};
 
@@ -648,6 +660,17 @@ std::variant<Job, FieldError> Check(const cxx::FieldValues& f, const std::string
     auto in = [&](std::string what) { return std::format("the task \"{}\": {}", task, what); };
 
     auto u = httpURL(j.url);
+    // User information would be a credential in the recipe (DOWNLOAD-003
+    // rule 8): the host is named, never the password.
+    if (auto scheme = j.url.find("://"); scheme != std::string::npos) {
+        const std::size_t from = scheme + 3;
+        const std::string authority = j.url.substr(from, j.url.find_first_of("/?#", from) - from);
+        if (auto at = authority.rfind('@'); at != std::string::npos) {
+            return FieldError{"url", in(std::format("{} for the host {} has user information; a recipe gives no credentials: add an entry for the "
+                                                    "host to the credentials block of client.conf or worker.conf",
+                                                    n("url"), lower(authority.substr(at + 1))))};
+        }
+    }
     if (!u) return FieldError{"url", in(std::format("{} \"{}\" isn't an absolute http:// or https:// URL", n("url"), j.url))};
     bool hexOnly = j.sha256.size() == 64 && std::all_of(j.sha256.begin(), j.sha256.end(), [](char c) { return std::isdigit(static_cast<unsigned char>(c)) || (c >= 'a' && c <= 'f'); });
     if (!hexOnly) return FieldError{"sha256", in(std::format("{} \"{}\" isn't 64 lower-case hexadecimal characters", n("sha256"), j.sha256))};

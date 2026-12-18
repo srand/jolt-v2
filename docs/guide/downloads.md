@@ -176,8 +176,10 @@ When the recipe is evaluated, before any job runs:
 - `http.url` and `http.sha256` must be set; the URL must be an absolute
   `http://` or `https://` URL and the hash 64 lower-case hex characters;
 - a credential header (`Authorization`, `Proxy-Authorization`, `Cookie`,
-  in any letter case) is an error that never shows its value: jobs get no
-  credentials;
+  in any letter case), and a URL with a user name or password
+  (`https://user:password@host/...`), are errors that never show the
+  value: recipes give no credentials, each machine's configuration does
+  ([private servers](#private-servers));
 - `http.strip` must not be negative, and only works with extraction;
 - `http.filename` must be a plain file name.
 
@@ -186,7 +188,8 @@ When the job runs:
 - The SHA-256 of the response body must match, for `http://` and
   `https://` alike: the hash, not the transport, guarantees the content. A
   mismatch fails the job, naming the expected and the actual hash.
-- A status other than 2xx fails the job, naming it. Up to 10 redirects
+- A status other than 2xx fails the job, naming it; 401 and 403 also
+  name the host and the credential sent, or say to add one. Up to 10 redirects
   are followed (with `http.redirect = "error"`, a redirect fails the job).
 - Connection and TLS failures, 60 s without data, and statuses 429 and
   5xx are retried up to 3 times, after 1, 4 and 10 s.
@@ -275,7 +278,9 @@ it in the cache and runs no git at all.
   otherwise LFS files stay pointer files.
 
 When the recipe is evaluated: `git.url` must be an absolute `https://`
-URL without a user name or password (an error never shows the password);
+URL without a user name or password (an error never shows the password),
+or an ssh URL (`ssh://[user@]host[:port]/path` or `user@host:path`)
+without a password;
 `git.rev` must be a full lower-case commit id, so a branch, a tag or an
 abbreviated id is an error; `git.depth` can't be negative; and a
 `git.sparse` entry can't be empty, absolute or have a `..` part.
@@ -283,17 +288,17 @@ abbreviated id is an error; `git.depth` can't be negative; and a
 When the job runs, the machine's `git` (found on its `PATH`) runs with a
 configuration of Jolt's own: no system or user git configuration, no
 hooks, no credential helper, no prompts, `core.autocrlf` off, `https://`
-as the only transport, and no filters but Git LFS's with `git.lfs =
+and ssh as the only transports, and no filters but Git LFS's with `git.lfs =
 true`. It gets the proxies (`HTTPS_PROXY`, `NO_PROXY`, ...) and the TLS
 certificate settings (`SSL_CERT_FILE`, `SSL_CERT_DIR`) of the client's or
 worker's environment, and nothing else of it. A commit the repository
 doesn't have, a refused fetch, a checked-out commit other than
-`git.rev`, a submodule URL that isn't `https://` (such as
-`git@github.com:biojppm/c4core.git`) or holds credentials, a submodule
-path that would leave the tree, or any git failure fails the job, naming
-the URL, the commit and git's message or the submodule. Jobs get no
-credentials, so only repositories that need no authentication can be
-fetched. Like an `http` job, a `git` job runs no command of the recipe and
+`git.rev`, a submodule URL that isn't `https://` or ssh or holds a
+password, an ssh URL whose host has no ssh entry in the machine's
+credentials, a submodule path that would leave the tree, or any git
+failure fails the job, naming the URL, the commit and git's message or the
+submodule. Private repositories are fetched with the machine's
+credentials ([below](#private-servers)). Like an `http` job, a `git` job runs no command of the recipe and
 no sandbox, reaches only the repository, its submodules and their LFS
 servers, runs where the task's jobs run, and is shown by the repository's
 name:
@@ -301,5 +306,85 @@ name:
 ```text
 succeeded ryml_src@linux-amd64-gcc git rapidyaml (2.4 s)
 ```
+
+## Private servers
+
+Recipes stay free of secrets: each machine maps the hosts it fetches
+from to its own secrets, in the `credentials` block of its
+[client.conf](../reference/workspace.md#clientconf-your-own-cluster) (a
+worker's is in [worker.conf](../workers.md#devices-kvm-and-secrets)):
+
+```text
+credentials {
+  "npm.example.com" {
+    kind   = "bearer"
+    secret = "npm_token"
+  }
+  "git.example.com" {
+    kind     = "basic"
+    secret   = "git_token"
+    username = "ci"
+  }
+  "crates.example.com:8443" {
+    kind   = "token"
+    secret = "cargo_token"
+  }
+  "ssh.example.com" {
+    kind     = "ssh"
+    secret   = "deploy_key"
+    host_key = "ssh-ed25519 AAAAC3Nz..."
+  }
+}
+```
+
+The key is a host name, or `host:port`, in lower case; a host name alone
+is for the scheme's default port (443 for https, 22 for ssh). `secret`
+names a [secret](../rules/sandbox.md), whose value comes from
+`JOLT_SECRET_<NAME>` or the file `<name>` of the machine's secrets
+directory, with the same permission checks. The kinds:
+
+| `kind` | Sends |
+| --- | --- |
+| `bearer` | `Authorization: Bearer <value>` |
+| `basic` | `Authorization: Basic` with `username` and the value |
+| `token` | `Authorization: <value>`, as Cargo does for its registries |
+| `ssh` | the value as git's ssh key, with `host_key` as the only known key of the host |
+
+An entry is used by the downloads Jolt performs itself: `rule.http.get`
+and `rule.http.post`, `rule.git` with its submodules and LFS objects,
+`go.modules` (the proxy; private modules come through it like any other,
+checked against `go.sum`), `rust.crates` (crates.io, and alternative
+registries of the sparse protocol, `sparse+https://...` in Cargo.lock,
+found through their `config.json`), and `python.wheels`. An https entry
+is sent only to https URLs of its host and port, never over plain
+`http://`; a redirect to another host carries that host's credential, if
+it has one, and never the first's. `rule.git` gives git the header in its
+environment, never on a command line or in a file, and doesn't follow
+redirects with it.
+
+For ssh URLs, git runs the machine's `ssh` with the entry's private key
+(an OpenSSH key without a passphrase: ed25519, ecdsa, or rsa of at least
+3072 bits) as its only identity and `host_key`, one line of
+`known_hosts` without the host name, as the host's only known key: no
+agent, and nothing of `~/.ssh`. A host that presents another key fails
+the job, naming the host and both keys' SHA256 fingerprints; so do an ssh
+URL whose host has no ssh entry, a key with a passphrase or of another
+type, and a machine without `ssh`, each naming the host and why.
+
+A 401 or 403 fails the job naming the host, the status and the credential
+sent, or saying to add an entry for the host; a secret the machine
+doesn't have fails it naming the host, the secret and where it was looked
+for. An invalid entry (an unknown `kind`, a missing or unknown field, a
+key that isn't a host, two entries for one host) stops `jolt build` with
+exit code 2, naming the file, the line and the entry.
+
+Credentials are not part of fingerprints: an authenticated download is
+cached, locally and in the shared cache, like any other, and the same
+build with another token is a cache hit. A value never appears in Jolt's
+output, logs, `jolt inspect`, artifacts or messages to the cluster, and
+any occurrence in a job's output is replaced by `****`. With `--remote`,
+a download job goes only to workers that offer `credential.<host>` for
+each of its hosts, and to your machine only if your `client.conf` has
+them.
 
 Next: [Common recipes](recipes.md).

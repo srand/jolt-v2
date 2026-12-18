@@ -61,18 +61,34 @@ std::variant<std::vector<LockedPackage>, TomlError> ParseCargoLock(std::string_v
 // Whether a source of Cargo.lock is crates.io's registry.
 bool IsCratesIo(const std::string& source);
 
-// A crate to fetch from crates.io and its SHA-256.
+// A crate to fetch and its SHA-256: from crates.io, or from the
+// alternative registry of a sparse+https:// source of Cargo.lock
+// (DOWNLOAD-003 rule 4).
 struct Crate {
     std::string name;
     std::string version;
     std::string checksum;
+    std::string registry;  // the source of Cargo.lock, "" for crates.io
 };
 
+// The file of a rust.crates job's output, beside the crates, that lists the
+// sources of the alternative registries its crates come from, one per line
+// (DOWNLOAD-003 rule 4): cargo jobs replace each with the crates, as they
+// do crates.io. cargo's directory sources skip names starting with ".".
+inline constexpr const char* RegistriesFile = ".jolt-registries";
+
+// The URL of a crate in an alternative registry whose config.json gives dl
+// (cargo's registry index format): dl with {crate}, {version}, {prefix},
+// {lowerprefix} and {sha256-checksum} replaced, or dl/{crate}/{version}/download
+// if it has none of them.
+std::string AlternativeCrateURL(const std::string& dl, const Crate& c);
+
 // The crates of Cargo.lock to fetch: each package whose source is crates.io
-// (RUST-003). An error naming the package, its version and lock (the
-// workspace path of Cargo.lock, for messages): a git source, another
-// registry, a package of crates.io without a checksum, or a checksum that
-// isn't 64 lower-case hexadecimal characters.
+// (RUST-003) or a sparse+https:// alternative registry (DOWNLOAD-003 rule
+// 4). An error naming the package, its version and lock (the workspace
+// path of Cargo.lock, for messages): a git source, another registry, a
+// package without a checksum, or a checksum that isn't 64 lower-case
+// hexadecimal characters.
 std::variant<std::vector<Crate>, std::string> Plan(const std::vector<LockedPackage>& packages, const std::string& lock);
 
 // Where crates.io serves a crate (RUST-003).

@@ -749,6 +749,7 @@ pb::JobDescription ToWire(const Description& d) {
         for (const auto& path : sp.paths) w->Paths = gopp::append(std::move(w->Paths), str(path));
         p.SessionArtifacts = gopp::append(std::move(p.SessionArtifacts), w);
     }
+    for (const auto& h : d.credential_hosts) p.CredentialHosts = gopp::append(std::move(p.CredentialHosts), str(h));  // DOWNLOAD-003 rule 7
     p.KeepGoing = d.keep_going;  // ENGINE-018 rule 11
     p.AfterFailure = d.after_failure;
     // The image it runs in, and its manifest's digest as the 32 bytes of
@@ -815,6 +816,7 @@ std::variant<Description, std::string> FromWire(const pb::JobDescription& p) {
             }
             d.session_artifacts.push_back(std::move(part));
         }
+        for (const auto& h : p.CredentialHosts) d.credential_hosts.push_back(str(h));  // DOWNLOAD-003 rule 7
         d.keep_going = p.KeepGoing;  // ENGINE-018 rule 11
         d.after_failure = p.AfterFailure;
         // SANDBOX-008: an image needs its digest, which identifies it.

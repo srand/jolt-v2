@@ -446,13 +446,41 @@ std::variant<std::vector<Crate>, std::string> Plan(const std::vector<LockedPacka
             return std::format("{} comes from the git repository {}: git dependencies aren't supported; Jolt fetches crates from crates.io only", what,
                                p.source.substr(4));
         }
-        if (!IsCratesIo(p.source)) {
-            return std::format("{} comes from {}, which isn't crates.io: alternative registries aren't supported; Jolt fetches crates from crates.io only",
+        // An alternative registry of the sparse protocol over https, whose
+        // crates are fetched with the credential of its host (DOWNLOAD-003
+        // rule 4).
+        const bool sparse = !IsCratesIo(p.source) && p.source.starts_with("sparse+https://");
+        if (!IsCratesIo(p.source) && !sparse) {
+            return std::format("{} comes from {}, which isn't crates.io or an alternative registry of the sparse protocol over https "
+                               "(sparse+https://...): Jolt fetches crates only from those",
                                what, p.source);
         }
         if (p.checksum.empty()) return std::format("{} has no checksum, which Jolt checks the crate against", what);
         if (!isHex64(p.checksum)) return std::format("{} has the checksum \"{}\", which isn't a SHA-256 in hexadecimal", what, p.checksum);
-        out.push_back(Crate{p.name, p.version, p.checksum});
+        out.push_back(Crate{p.name, p.version, p.checksum, sparse ? p.source : std::string()});
+    }
+    return out;
+}
+
+std::string AlternativeCrateURL(const std::string& dl, const Crate& c) {
+    std::string prefix;
+    if (c.name.size() <= 2) prefix = std::to_string(c.name.size());
+    else if (c.name.size() == 3) prefix = "3/" + c.name.substr(0, 1);
+    else prefix = c.name.substr(0, 2) + "/" + c.name.substr(2, 2);
+    std::string lowerPrefix = prefix;
+    for (auto& ch : lowerPrefix) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    const std::vector<std::pair<std::string, std::string>> markers = {
+        {"{crate}", c.name}, {"{version}", c.version}, {"{prefix}", prefix}, {"{lowerprefix}", lowerPrefix}, {"{sha256-checksum}", c.checksum}};
+    bool any = false;
+    for (const auto& [m, v] : markers) any = any || dl.find(m) != std::string::npos;
+    if (!any) {
+        std::string base = dl;
+        while (base.ends_with("/")) base.pop_back();
+        return std::format("{}/{}/{}/download", base, c.name, c.version);
+    }
+    std::string out = dl;
+    for (const auto& [m, v] : markers) {
+        for (std::size_t at = 0; (at = out.find(m, at)) != std::string::npos; at += v.size()) out.replace(at, m.size(), v);
     }
     return out;
 }

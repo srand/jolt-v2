@@ -734,6 +734,7 @@ public:
             if (opts_.subgid_file) m->subgid_file = *opts_.subgid_file;
             if (opts_.binfmt_dir) m->binfmt_dir = *opts_.binfmt_dir;
             m->path = opts_.machine_path;
+            m->credentials = credentials_;  // DOWNLOAD-003
             machine_ = std::move(m);
         }
         cpus_ = std::make_unique<CpuSlots>(opts_.cpu_slots_dir.empty() ? CpuSlots::DefaultDir() : opts_.cpu_slots_dir,
@@ -1286,6 +1287,9 @@ private:
     // lookups (declareJobs): the session outlives them.
     gopp::sync::WaitGroup prepared_;
     std::shared_ptr<const Machine> machine_;  // the client's (SANDBOX-005, SANDBOX-006, SANDBOX-007)
+    // The credentials block of client.conf (DOWNLOAD-003 rule 1), which
+    // machine_ gets.
+    std::vector<download::Credential> credentials_;
     std::string root_;
     dsl::WorkspaceSettings settings_;
     std::map<std::string, dsl::Config> configs_;
@@ -2501,6 +2505,7 @@ private:
         } else if (cc.running_interval) {
             runningInterval_ = *cc.running_interval;
         }
+        credentials_ = cc.credentials;  // DOWNLOAD-003
         if (cc.scheduler_url) settings_.scheduler_url = cc.scheduler_url;
         if (cc.cache_url) settings_.cache_url = cc.cache_url;
         if (cc.ca) settings_.ca = *cc.ca;
@@ -3265,6 +3270,7 @@ private:
         // its worker must offer (JobDescription.toolchains, DIST-001).
         desc.toolchains = r.toolchains;
         desc.clang_tidy = r.clang_tidy;  // CXX-010 rule 12
+        desc.credential_hosts = executor_->CredentialHosts(req);  // DOWNLOAD-003 rule 7
         desc.execution = dist::ExecutionOf(req);
         // Its host programs' dirs, as their definitions give them (DSL-015).
         for (auto& h : desc.execution.host_programs) {

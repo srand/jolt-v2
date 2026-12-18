@@ -5,6 +5,7 @@
 #pragma once
 
 #include "cxx/primitives.hpp"
+#include "download/credentials.hpp"
 #include "download/progress.hpp"
 
 #include <gopp/context.hpp>
@@ -31,7 +32,7 @@ struct FieldError {
 
 // A git job's fields, checked.
 struct Job {
-    std::string url;  // https://, without credentials
+    std::string url;  // https:// without credentials, or ssh (DOWNLOAD-003 rule 3)
     std::string rev;  // a full commit id: 40 or 64 lower-case hexadecimal characters
     bool submodules = false;
     std::int64_t depth = 1;  // 0: all of the history
@@ -57,8 +58,9 @@ std::vector<std::string> Outputs(const Job& j);
 // which change how the commit is fetched but not what is checked out.
 std::vector<std::vector<std::string>> Influences(const Job& j);
 
-// Why url isn't an absolute https:// URL without a user name or password;
-// nothing if it is one.
+// Why url isn't an absolute https:// URL without a user name or password,
+// or an ssh URL, ssh://[user@]host[:port]/path or [user@]host:path, without
+// a password (DOWNLOAD-003 rule 3); nothing if it is one.
 std::optional<std::string> UrlProblem(const std::string& url);
 
 // url for messages: a user name and password it holds replaced with ***.
@@ -90,12 +92,22 @@ struct Options {
     // rule 10): git, and the programs it started, are killed at once, and
     // no other git command runs. Never if null.
     gopp::ptr<gopp::context::Context> ctx;
+    // The credentials of the machine (DOWNLOAD-003 rules 2 and 3): the
+    // repository and each submodule is fetched with the credential of its
+    // own URL's host. An https credential reaches git as
+    // http.<scheme://host[:port]/>.extraHeader in its environment
+    // (GIT_CONFIG_COUNT), never on a command line or in a file; an ssh one
+    // as a private key file only its owner can read, the entry's host key as
+    // the only known host, and the machine's ssh. None: no credentials, and
+    // no ssh URL can be fetched.
+    std::shared_ptr<download::Credentials> credentials;
 };
 
 // The programs a checkout runs, found on the machine that runs the job.
 struct Programs {
     std::string git;
     std::optional<std::string> lfs;            // git-lfs, when the job fetches LFS objects
+    std::optional<std::string> ssh;            // ssh, for ssh URLs (DOWNLOAD-003 rule 3)
     std::string path;                          // the PATH git and git-lfs get
 };
 
@@ -109,7 +121,7 @@ std::vector<std::pair<std::string, std::string>> Environment(const Programs& p, 
                                                              const Options& o);
 
 // The -c options every git command of a checkout runs with: no hooks, no
-// credential helper, core.autocrlf off, https:// as the only transport,
+// credential helper, core.autocrlf off, https:// and ssh as the only transports,
 // and no filters but Git LFS's, with lfs.
 std::vector<std::string> ConfigArgs(const Programs& p, bool lfs);
 

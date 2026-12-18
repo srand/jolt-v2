@@ -293,6 +293,13 @@ SecretValue LookUpSecret(const Machine& m, const std::string& name) {
     return out;
 }
 
+std::shared_ptr<download::Credentials> MachineCredentials(const Machine& m) {
+    return std::make_shared<download::Credentials>(m.credentials, [m](const std::string& name) {
+        SecretValue v = LookUpSecret(m, name);
+        return download::SecretLookup{v.value, v.error};
+    });
+}
+
 bool OffersEmulation(const Machine& m) { return !sandbox::Emulators(m.binfmt_dir).empty(); }
 
 std::variant<std::vector<std::string>, std::string> OfferedCaps(const Machine& m) {
@@ -324,6 +331,10 @@ std::variant<std::vector<std::string>, std::string> OfferedCaps(const Machine& m
                 caps.insert("secret." + name);
             }
         }
+    }
+    // The hosts of its credentials whose secret it has (DOWNLOAD-003 rule 7).
+    for (const auto& c : m.credentials) {
+        if (caps.contains("secret." + c.secret)) caps.insert("credential." + c.host);
     }
     return std::vector<std::string>(caps.begin(), caps.end());
 }

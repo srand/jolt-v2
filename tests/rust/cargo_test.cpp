@@ -157,7 +157,9 @@ TEST(RUST003, S04_AGitDependencyIsAnErrorNamingThePackageAndCargoLock) {
 
 TEST(RUST003, AnotherRegistryAndAMissingChecksumAreErrors) {
     auto e = std::get<std::string>(Plan({{"x", "1.0.0", "registry+https://example.com/index", "ab"}}, "Cargo.lock"));
-    EXPECT_NE(e.find("alternative registries aren't supported"), std::string::npos) << e;
+    // DOWNLOAD-003 rule 4: only sparse alternative registries are fetched.
+    EXPECT_NE(e.find("x 1.0.0 comes from registry+https://example.com/index"), std::string::npos) << e;
+    EXPECT_NE(e.find("sparse+https://"), std::string::npos) << e;
     e = std::get<std::string>(Plan({{"serde", "1.0.210", "registry+https://github.com/rust-lang/crates.io-index", ""}}, "Cargo.lock"));
     EXPECT_NE(e.find("serde 1.0.210 has no checksum"), std::string::npos) << e;
     // crates.io through the sparse protocol is crates.io.

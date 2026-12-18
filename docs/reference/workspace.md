@@ -126,6 +126,7 @@ scheduler { url = "https://10.200.0.100:9191" }
 | `email { ... }` | The mail server, sender and recipients of the [email report](#email-reports) of every `jolt build` on this machine. |
 | `nuget { source = ... }` | The NuGet v3 feed every dotnet toolchain's packages come from, in place of the definitions' `source` ([C# and NuGet packages](../guide/dotnet.md#another-feed-in-clientconf)). Must be `https://`. |
 | `running_interval = ...` | How long a running job writes nothing before `jolt build` prints `running <job> (<time>)` for it when stdout isn't a terminal, and again after each further interval: a duration such as `running_interval = 30 s`, `60 s` by default; `0 s` turns the lines off. Anything that isn't a duration is an error naming `client.conf`, the line and the value. |
+| `credentials { ... }` | The [credentials of the downloads](../guide/downloads.md#private-servers) Jolt performs on this machine: one entry per host, mapped to a secret. |
 
 Each of `ca`, `cache` and `scheduler` that `client.conf` has replaces the
 workspace block's, for every workspace you build; each one it leaves out

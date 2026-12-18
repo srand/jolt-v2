@@ -2,12 +2,15 @@
 #include "files/paths.hpp"
 
 #include <gopp/crypto/sha256.hpp>
+#include <gopp/encoding/json.hpp>
 #include <gopp/io/fs.hpp>
 #include <gopp/os.hpp>
 #include <gopp/path/filepath.hpp>
 
 #include <array>
 #include <format>
+#include <map>
+#include <set>
 
 namespace jolt::rust {
 
@@ -50,14 +53,57 @@ std::string CratesInput(const CratesJob& j) { return j.workspace.empty() ? std::
 
 std::vector<std::string> CratesOutputs() { return {"crates/"}; }
 
+namespace {
+
+// The dl of an alternative registry's config.json (DOWNLOAD-003 rule 4),
+// fetched with the credential of its host; an error names the registry.
+std::variant<std::string, std::string> registryDl(const std::string& source, const std::string& tmp, const download::Options& o, std::size_t n) {
+    using R = std::variant<std::string, std::string>;
+    std::string index = source.substr(std::string("sparse+").size());
+    if (!index.ends_with("/")) index += "/";
+    download::Job j;
+    j.method = "GET";
+    j.url = index + "config.json";
+    j.redirect = "follow";
+    j.extract = false;
+    j.filename = "config.json";
+    const std::string file = filepath::Join(tmp, std::format("registry-{}.json", n)).str();
+    if (auto e = download::Fetch(j, file, o)) return R(std::in_place_index<1>, std::format("the registry {}: {}", source, *e));
+    auto [data, err] = gos::ReadFile(file);
+    (void)gos::Remove(file);
+    gopp::json::Value v;
+    if (err || gopp::json::Unmarshal(gopp::asStringView(data), &v) || !v.IsObject()) {
+        return R(std::in_place_index<1>, std::format("the registry {}: {} isn't a JSON object", source, j.url));
+    }
+    const gopp::json::Value& dl = v["dl"];
+    if (!dl.IsString() || dl.AsString().str().empty()) {
+        return R(std::in_place_index<1>, std::format("the registry {}: {} has no dl, the URL of its crates", source, j.url));
+    }
+    return R(std::in_place_index<0>, dl.AsString().str());
+}
+
+}  // namespace
+
 std::optional<std::string> FetchCrates(const std::vector<Crate>& crates, const std::string& dir, const std::string& tmp, const download::Options& o,
                                        const std::string& base_url) {
     std::size_t n = 0;
+    std::map<std::string, std::string> dls;  // by source
+    std::set<std::string> registries;
     for (const auto& c : crates) {
         const std::string what = std::format("the crate {} {}", c.name, c.version);
         download::Job j;
         j.method = "GET";
-        j.url = std::format("{}/{}/{}-{}.crate", base_url, c.name, c.name, c.version);
+        if (c.registry.empty()) {
+            j.url = std::format("{}/{}/{}-{}.crate", base_url, c.name, c.name, c.version);
+        } else {
+            if (!dls.contains(c.registry)) {
+                auto dl = registryDl(c.registry, tmp, o, dls.size());
+                if (auto* e = std::get_if<1>(&dl)) return std::format("{}: {}", what, *e);
+                dls[c.registry] = std::get<0>(dl);
+            }
+            registries.insert(c.registry);
+            j.url = AlternativeCrateURL(dls.at(c.registry), c);
+        }
         j.redirect = "follow";
         j.sha256 = c.checksum;
         j.extract = true;
@@ -91,6 +137,12 @@ std::optional<std::string> FetchCrates(const std::vector<Crate>& crates, const s
         if (gos::WriteFile(filepath::Join(to, ".cargo-checksum.json").str(), CargoChecksumJson(sums, c.checksum), 0666)) {
             return std::format("{}: can't write its .cargo-checksum.json", what);
         }
+    }
+    // The alternative registries cargo jobs replace with the crates.
+    if (!registries.empty()) {
+        std::string list;
+        for (const auto& r : registries) list += r + "\n";
+        if (gos::WriteFile(filepath::Join(dir, RegistriesFile).str(), list, 0666)) return std::format("can't write {}", RegistriesFile);
     }
     return std::nullopt;
 }

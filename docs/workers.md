@@ -180,6 +180,28 @@ it is running carry on, and the scheduler places new jobs by the new list.
 If a file in the secrets directory can be read by others, the worker logs
 it and keeps offering what it offered until you fix it.
 
+A worker that fetches from private servers has a `credentials` block in
+its `worker` block, of the same form as
+[client.conf's](guide/downloads.md#private-servers), whose secrets it
+finds like any other:
+
+```text
+worker {
+  ...
+  credentials {
+    "npm.example.com" {
+      kind   = "bearer"
+      secret = "npm_token"
+    }
+  }
+}
+```
+
+It offers `credential.<host>` for each entry whose secret it has, never
+the value, and is given only the download jobs whose hosts it offers. An
+entry that can't be read stops the worker with an error naming the file,
+the line and the entry.
+
 ## Stopping it
 
 Send SIGTERM (or press Ctrl-C) once: the worker takes no new jobs, lets

@@ -145,6 +145,7 @@ int Worker(const WorkerCliOptions& o, io::Writer& err) {
     w.machine.name = w.id;
     w.machine.devices = c.devices;
     w.machine.secrets_dir = c.secrets_dir;
+    w.machine.credentials = c.credentials;  // DOWNLOAD-003
     w.machine.device_locks_dir = o.device_locks_dir;
     if (o.kvm_device) w.machine.kvm = *o.kvm_device;
     if (o.binfmt_dir) w.machine.binfmt_dir = *o.binfmt_dir;

@@ -126,7 +126,7 @@ private:
         case Stmt::Kind::block: {
             std::string head = s.abstract_ ? "abstract " + s.keyword : s.keyword;  // DSL-019
             if (!s.name.empty()) head += " " + s.name;  // override task <task> (DSL-028)
-            if (s.label) head += " " + expr(*s.label, level);
+            if (s.label) head += (head.empty() ? "" : " ") + expr(*s.label, level);  // "<host>" { ... } (DOWNLOAD-003)
             if (s.base) head += " : " + expr(*s.base, level);
             if (s.session) head += " session";  // ENGINE-016
             return head + " " + body(*s.body, level);

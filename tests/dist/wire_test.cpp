@@ -769,3 +769,20 @@ TEST(WireDIST001, TheChosenToolchainIdentitiesGoWithTheDescription) {
     ASSERT_TRUE(std::holds_alternative<std::string>(bad));
     EXPECT_NE(std::get<std::string>(bad).find("toolchains"), std::string::npos) << std::get<std::string>(bad);
 }
+
+// The hosts whose credentials a download job needs go outside the
+// fingerprint, never a value (DOWNLOAD-003 rule 7).
+TEST(WireDOWNLOAD003, TheCredentialHostsGoWithTheDescriptionOutsideTheFingerprint) {
+    Description desc;
+    desc.name = "web npm.packages";
+    desc.influences = rich();
+    desc.credential_hosts = {"npm.example.com", "registry.example.com:8443"};
+    auto wire = ToWire(desc);
+    ASSERT_EQ(wire.CredentialHosts.size(), 2u);
+    auto back = FromWire(wire);
+    ASSERT_TRUE(std::holds_alternative<Description>(back)) << std::get<std::string>(back);
+    EXPECT_EQ(std::get<Description>(back).credential_hosts, desc.credential_hosts);
+    Description without = desc;
+    without.credential_hosts.clear();
+    EXPECT_EQ(ident::Fingerprint(std::get<Description>(back).influences), ident::Fingerprint(without.influences));
+}

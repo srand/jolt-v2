@@ -765,6 +765,13 @@ public:
     // written, absolute or relative to the program's directory with *
     // patterns; empty for a builtin host program (JobExecution.host_programs,
     // DIST-001). An error names the definition's location.
+    // The hosts of the URLs a download job of DOWNLOAD-003 rule 2 fetches
+    // for which this machine's configuration has a credential, sorted:
+    // JobDescription.credential_hosts (DOWNLOAD-003 rule 7). The url of an
+    // http or git job, the proxy of go.modules, crates.io and the
+    // alternative registries of Cargo.lock for rust.crates, and the index
+    // of python.wheels; never a value.
+    std::vector<std::string> CredentialHosts(const RunRequest& req) const;
     std::variant<std::vector<std::string>, std::string> HostDirs(const std::string& workspace, const std::string& name, const dsl::Config& c);
 
     // Files hashed in this invocation, not found in the workspace index.
@@ -1043,6 +1050,9 @@ private:
     // Runs one: its fingerprint, its lookup, and the fetch outside any
     // sandbox and without a command or CPUs (ENGINE-005).
     RunResult runLockfileFetch(const RunRequest& req, const std::string& root, const LockfileFetch& f);
+    // The credentials of this machine's downloads (DOWNLOAD-003): its
+    // configuration's credentials, whose secrets it looks up (SANDBOX-007).
+    std::shared_ptr<download::Credentials> credentials() const;
     // A cmake.import or meson.import job, which runs no command (CMAKE-002,
     // MESON-002).
     RunResult runImport(const RunRequest& req);

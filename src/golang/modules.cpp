@@ -144,6 +144,17 @@ std::optional<std::string> get(const std::string& url, const std::string& file, 
     } stop{cancel};
     auto [req, err] = http::NewRequestWithContext(ctx, "GET", url, nullptr);
     if (err) return err.Error().str();
+    // The proxy's credential, if the machine has one (DOWNLOAD-003 rules 2
+    // and 4): private modules come through the proxy as any other.
+    const download::Credential* sent = nullptr;
+    if (o.credentials) {
+        auto c = o.credentials->Resolve(url);
+        if (c.error) return *c.error;
+        if (c.entry) {
+            req->Header.Set("Authorization", gopp::string(download::AuthorizationValue(*c.entry, c.value)));
+            sent = c.entry;
+        }
+    }
     auto [resp, rerr] = download::RoundTrip(rt, req);
     if (rerr) return rerr.Error().str();
     struct Close {
@@ -152,6 +163,7 @@ std::optional<std::string> get(const std::string& url, const std::string& file, 
             if (r && r->Body) r->Body->Close();
         }
     } close{resp};
+    if ((resp->StatusCode == 401 || resp->StatusCode == 403) && o.credentials) return download::RefusedError(url, resp->StatusCode, sent);
     if (resp->StatusCode != 200) return std::format("the proxy answered with status {}", resp->StatusCode);
     (void)gos::MkdirAll(filepath::Dir(file), 0777);
     auto [out, oerr] = gos::OpenFile(file, gos::O_WRONLY_ | gos::O_CREATE_ | gos::O_TRUNC_, 0666);

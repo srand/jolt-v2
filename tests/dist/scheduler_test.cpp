@@ -63,6 +63,9 @@ struct JobSpec {
     std::string instance = "lib";
     bool keep_going = false;
     bool after_failure = false;
+    // The hosts whose credentials it needs (JobDescription.credential_hosts,
+    // DOWNLOAD-003 rule 7).
+    std::vector<std::string> credential_hosts = {};
 };
 
 // The identity of a build's Nix environment (DIST-005).
@@ -271,6 +274,7 @@ struct Sim {
         d->TaskInstance = j.instance;
         d->KeepGoing = j.keep_going;
         d->AfterFailure = j.after_failure;
+        for (const auto& h : j.credential_hosts) d->CredentialHosts = gopp::append(std::move(d->CredentialHosts), gopp::string(h));
         c.Description = d;
         return c;
     }
@@ -2113,6 +2117,44 @@ TEST(SchedulerSANDBOX007, S05_AJobWithASecretIsAssignedToTheWorkerThatHasIt) {
     offeringWorker(sim, "w2", {"secret.other"});
     offeringWorker(sim, "w1", {"secret.signing_key"});
     EXPECT_EQ(placedOn(sim, {"network", "secret.signing_key"}, {"w1", "w2"}), std::vector<std::string>{"w1"});
+}
+
+TEST(SchedulerDOWNLOAD003, S09_AWorkerWithoutTheCredentialIsntGivenTheJob) {
+    for (int round = 0; round < 4; ++round) {
+        Sim sim;
+        // Registered in either order: placement doesn't decide it by chance.
+        if (round % 2) {
+            offeringWorker(sim, "w1", {"credential.other.example.com", "secret.npm_token"});
+            offeringWorker(sim, "w2", {"credential.npm.example.com", "secret.npm_token"});
+        } else {
+            offeringWorker(sim, "w2", {"credential.npm.example.com", "secret.npm_token"});
+            offeringWorker(sim, "w1", {"credential.other.example.com", "secret.npm_token"});
+        }
+        const auto b = buildId('1');
+        sim.open(b);
+        ASSERT_TRUE(sim.submit(b, {{.id = 1, .name = "web@linux-amd64-gcc npm.packages", .kind = "npm.packages", .credential_hosts = {"npm.example.com"}}}).ok());
+        sim.tick();
+        EXPECT_TRUE(sim.assigned("w1").empty());
+        EXPECT_FALSE(sim.assigned("w2").empty());
+    }
+}
+
+TEST(SchedulerDOWNLOAD003, Rule7_AJobNoWorkerHasTheCredentialForFailsNamingTheJobAndTheHost) {
+    Sim sim;
+    offeringWorker(sim, "w1", {"credential.other.example.com"});
+    const auto b = buildId('1');
+    sim.open(b);
+    ASSERT_TRUE(sim.submit(b, {{.id = 1, .name = "files@linux-amd64-gcc http a.tgz", .kind = "http", .credential_hosts = {"files.example.com"}}}).ok());
+    sim.events(b);
+    sim.tick(59s);
+    EXPECT_TRUE(sim.assigned("w1").empty());
+    sim.tick(1s);
+    auto f = finished(sim.events(b));
+    ASSERT_EQ(f.size(), 1u);
+    EXPECT_EQ(f[0].State, pb::JobState::FAILED);
+    std::string err = str(f[0].Error);
+    EXPECT_TRUE(contains(err, "files@linux-amd64-gcc http a.tgz")) << err;
+    EXPECT_TRUE(contains(err, "credential.files.example.com")) << err;
 }
 
 TEST(SchedulerSANDBOX004, NetworkNeedsNoOfferedCapability) {
