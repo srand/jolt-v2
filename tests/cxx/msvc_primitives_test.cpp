@@ -224,3 +224,12 @@ TEST(COVERAGE001, S12_CoverageWithMsvcIsAnEvaluationError) {
     f["coverage"] = Value::Bool(false);
     EXPECT_TRUE(std::holds_alternative<cxx::Command>(cxx::Translate("cxx.compile", f, ctx)));
 }
+
+// CXX-018 rule 2: msvc has no line-tables-only mode; debug_level = "lines"
+// compiles with /Z7 and links with /DEBUG as "full" does.
+TEST(CXX018, WithMsvcLinesIsFull) {
+    auto f = compileFields();
+    f["debug_level"] = Value::String("lines");
+    EXPECT_EQ(args(translate("cxx.compile", f, msvc())), args(translate("cxx.compile", compileFields(), msvc())));
+    EXPECT_NE(args(translate("cxx.compile", f, msvc())).find(" /Z7 "), std::string::npos);
+}

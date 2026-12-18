@@ -397,3 +397,45 @@ TEST(CXX002, SystemLibrariesCflagsGoBeforeTheFlags) {
         EXPECT_EQ(scan.run[*at].Plain(), "-O3") << args(scan);
     }
 }
+
+// CXX-018 rule 2: with debug_info, debug_level = "lines" compiles with -g1
+// with gcc and -gline-tables-only with clang, in place of -g; "full" and
+// no debug_level are -g, and without debug_info there is no -g option.
+TEST(CXX018, LinesIsG1WithGccAndGlineTablesOnlyWithClang) {
+    auto f = compileFields();
+    f["debug_level"] = Value::String("lines");
+    std::string gcc = args(translate("cxx.compile", f));
+    EXPECT_NE(gcc.find(" -O2 -g1 -Wall"), std::string::npos) << gcc;
+    EXPECT_EQ(gcc.find(" -g "), std::string::npos) << gcc;
+    std::string clang = args(translate("cxx.compile", f, context("clang")));
+    EXPECT_NE(clang.find(" -O2 -gline-tables-only -Wall"), std::string::npos) << clang;
+    EXPECT_EQ(clang.find(" -g "), std::string::npos) << clang;
+    EXPECT_EQ(clang.find(" -g1 "), std::string::npos) << clang;
+    // A precompiled header gets the same option as its compiles.
+    auto pch = f;
+    pch["source"] = Value::Path("lib/pch.hpp");
+    pch["language"] = Value::String("c++");
+    EXPECT_NE(args(translate("cxx.pch", pch)).find(" -g1 "), std::string::npos) << args(translate("cxx.pch", pch));
+    f["debug_level"] = Value::String("full");
+    EXPECT_EQ(args(translate("cxx.compile", f)), args(translate("cxx.compile", compileFields())));
+    EXPECT_EQ(args(translate("cxx.compile", f, context("clang"))), args(translate("cxx.compile", compileFields(), context("clang"))));
+    // Ignored without debug information (rule 1).
+    f["debug_info"] = Value::Bool(false);
+    f["debug_level"] = Value::String("lines");
+    for (const char* tc : {"gcc", "clang"}) {
+        std::string a = " " + args(translate("cxx.compile", f, context(tc))) + " ";
+        EXPECT_EQ(a.find(" -g"), std::string::npos) << a;
+    }
+}
+
+// Rules 2 and 4: debug_level is a field of the compile, and of no link
+// or archive, which read only the objects.
+TEST(CXX018, DebugLevelIsAFieldOfTheCompileOnly) {
+    bool known = false;
+    for (const auto& d : cxx::Fields("cxx.link")) known |= d.name == "debug_level";
+    EXPECT_FALSE(known);
+    for (const auto& d : cxx::Fields("cxx.archive")) known |= d.name == "debug_level";
+    EXPECT_FALSE(known);
+    for (const auto& d : cxx::Fields("cxx.compile")) known |= d.name == "debug_level" && d.allowed == std::vector<std::string>{"full", "lines"};
+    EXPECT_TRUE(known);
+}

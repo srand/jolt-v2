@@ -252,6 +252,7 @@ arguments:
 | `cxx.c_std = "c17"` | `-std=c17` | `/std:c17` (c23 is an error) |
 | `cxx.optimize`: none, debug, speed, size | `-O0`, `-Og`, `-O2`, `-Os` | `/Od`, `/Od`, `/O2`, `/O1` |
 | `cxx.debug_info = true` | `-g` | `/Z7`, and `/DEBUG` at link |
+| `cxx.debug_level = "lines"` (with `cxx.debug_info`) | `-g1` (gcc), `-gline-tables-only` (clang), in place of `-g` | as `"full"`: `/Z7`, and `/DEBUG` at link |
 | `cxx.warnings`: default, all, error | nothing, `-Wall -Wextra`, `-Wall -Wextra -Werror` | nothing, `/W4`, `/W4 /WX` |
 | shared library | `-fPIC` (Linux) | |
 | `cxx.visibility = "hidden"` | `-fvisibility=hidden` | |

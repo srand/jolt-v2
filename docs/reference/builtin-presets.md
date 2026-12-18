@@ -43,9 +43,12 @@ values, and *Go to Definition* opens its definition read-only.
 | Preset | Values |
 | --- | --- |
 | `preset.cxx.release` | `cxx.optimize = "speed"`, `cxx.debug_info = false`, `cxx.defines += ["NDEBUG"]` |
-| `preset.cxx.release_debug_info` | `cxx.optimize = "speed"`, `cxx.debug_info = true`, `cxx.defines += ["NDEBUG"]` |
-| `preset.cxx.debug` | `cxx.optimize = "debug"`, `cxx.debug_info = true` |
+| `preset.cxx.release_debug_info` | `cxx.optimize = "speed"`, `cxx.debug_info = true`, `cxx.debug_level = "full"`, `cxx.defines += ["NDEBUG"]` |
+| `preset.cxx.release_traceback` | `cxx.optimize = "speed"`, `cxx.debug_info = true`, `cxx.debug_level = "lines"`, `cxx.defines += ["NDEBUG"]` |
+| `preset.cxx.debug` | `cxx.optimize = "debug"`, `cxx.debug_info = true`, `cxx.debug_level = "full"` |
 | `preset.cxx.min_size` | `cxx.optimize = "size"`, `cxx.debug_info = false`, `cxx.defines += ["NDEBUG"]` |
+| `preset.cxx.min_size_traceback` | `cxx.optimize = "size"`, `cxx.debug_info = true`, `cxx.debug_level = "lines"`, `cxx.defines += ["NDEBUG"]` |
+| `preset.cxx.traceback` | `cxx.debug_info = true`, `cxx.debug_level = "lines"` |
 | `preset.cxx.strict` | `cxx.warnings = "strict"` |
 | `preset.cxx.asan` | `cxx.sanitizers = ["address", "undefined"]` |
 | `preset.cxx.ubsan` | `cxx.sanitizers = ["undefined"]` |
@@ -65,6 +68,11 @@ for `cxx.lto`, `cxx.hardening` and `cxx.frame_pointers`, and
 `cxx.split_debug`, which no other preset sets: a configuration that uses
 `preset.release_debug_info` and `preset.cxx.split_debug` gives
 optimized, stripped programs with their debug information beside them.
+The traceback presets keep only the functions and line tables a
+traceback needs ([Line tables for tracebacks](builtin-rules.md#line-tables-for-tracebacks));
+`preset.cxx.traceback` changes the preset before it to keep line tables,
+and `preset.cxx.release_debug_info` or `preset.cxx.debug` after it gives
+full debug information again.
 `preset.cxx.msan` needs clang on Linux, and every library the program
 links, the C++ standard library included, built with MemorySanitizer
 too. None of the presets across languages uses these, nor

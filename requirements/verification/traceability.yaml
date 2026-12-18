@@ -5996,6 +5996,23 @@ requirements:
         ref: tests/lsp/server_test.cpp#IDE001.DSL033
       - kind: contract
         ref: tests/acceptance/inspect_test.cpp#InspectTest.DSL033_Contract_NoneIsNullInTheJson
+  - id: CXX-018
+    implementation:
+      - src/builtin/cxx.rules
+      - src/builtin/presets.rules
+      - src/cxx/primitives.cpp
+      - docs/reference/builtin-rules.md
+      - docs/reference/builtin-presets.md
+      - docs/guide/cxx.md
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/traceback_test.cpp#TracebackTest.CXX018
+      - kind: unit
+        ref: tests/cxx/primitives_test.cpp#CXX018
+      - kind: unit
+        ref: tests/cxx/msvc_primitives_test.cpp#CXX018.WithMsvcLinesIsFull
+      - kind: acceptance
+        ref: tests/acceptance/builtin_preset_test.cpp#BuiltinPresetTest.DSL032_TheBuiltinPresetsValues
   - id: CXX-014
     implementation:
       - src/builtin/cxx.rules

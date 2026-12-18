@@ -304,8 +304,9 @@ TEST_F(BuiltinPresetTest, DSL032_TheBuiltinPresetsValues) {
         return s;
     };
     EXPECT_EQ(values("cxx.release"), "cxx.optimize = \"speed\"\ncxx.debug_info = false\ncxx.defines += [\"NDEBUG\"]\n");
-    EXPECT_EQ(values("cxx.release_debug_info"), "cxx.optimize = \"speed\"\ncxx.debug_info = true\ncxx.defines += [\"NDEBUG\"]\n");
-    EXPECT_EQ(values("cxx.debug"), "cxx.optimize = \"debug\"\ncxx.debug_info = true\n");
+    EXPECT_EQ(values("cxx.release_debug_info"),
+              "cxx.optimize = \"speed\"\ncxx.debug_info = true\ncxx.debug_level = \"full\"\ncxx.defines += [\"NDEBUG\"]\n");
+    EXPECT_EQ(values("cxx.debug"), "cxx.optimize = \"debug\"\ncxx.debug_info = true\ncxx.debug_level = \"full\"\n");
     EXPECT_EQ(values("cxx.min_size"), "cxx.optimize = \"size\"\ncxx.debug_info = false\ncxx.defines += [\"NDEBUG\"]\n");
     EXPECT_EQ(values("cxx.strict"), "cxx.warnings = \"strict\"\n");
     EXPECT_EQ(values("cxx.asan"), "cxx.sanitizers = [\"address\", \"undefined\"]\n");

@@ -33,6 +33,7 @@ library with one `cxx.archive` job, or a shared library with one
 | `std` | `cxx.std` | `string` in `c++17`, `c++20`, `c++23`, `c++26` | `c++20` | | The C++ standard. |
 | `optimize` | `cxx.optimize` | `string` in `none`, `debug`, `speed`, `size` | `debug` | | Optimization level. |
 | `debug_info` | `cxx.debug_info` | `bool` | `true` | | Keep debug information. |
+| `debug_level` | `cxx.debug_level` | `string` | `"full"` | `"full"`, `"lines"` | With `cxx.debug_info = true`, how much: `"lines"` keeps only functions and line tables, which a traceback needs to name functions, files and lines, without types or local variables: `-g1` with gcc, `-gline-tables-only` with clang. msvc has no such mode: with it `"lines"` gives full debug information (`/Z7` and `/DEBUG`), as `"full"` does. Ignored with `cxx.debug_info = false`. It combines with `cxx.split_debug` and `cxx.compress_debug`. `preset.cxx.release_traceback`, `preset.cxx.min_size_traceback` and `preset.cxx.traceback` set it to `"lines"`; see [Line tables for tracebacks](#line-tables-for-tracebacks). Not passed to rule.cmake and rule.meson. |
 | `warnings` | `cxx.warnings` | `string` in `default`, `all`, `error`, `strict` | `default` | | Warning level: with gcc and clang nothing, `-Wall -Wextra`, `-Wall -Wextra -Werror`, or for `strict` those of `error` and `-Wpedantic -Wshadow -Wconversion -Wsign-conversion`, plus for C++ sources `-Wnon-virtual-dtor -Wold-style-cast -Woverloaded-virtual`; with msvc nothing, `/W4`, `/W4 /WX`, or `/W4 /WX /permissive-`. `preset.cxx.strict` sets `strict`. |
 | `sanitizers` | `cxx.sanitizers` | `list<string>` of `address`, `undefined`, `thread`, `leak`, `memory` | `[]` | | The sanitizers every compile and link of the task is built with; see [Sanitizers](#sanitizers). |
 | `lto` | `cxx.lto` | `bool` | `false` | | Link-time optimization of every compile, archive and link; see [Link-time optimization, hardening and frame pointers](#link-time-optimization-hardening-and-frame-pointers). `preset.cxx.lto` sets it. |
@@ -198,6 +199,44 @@ config linux-amd64-gcc-hardened {
   use preset.cxx.hardened
 }
 ```
+
+### Line tables for tracebacks
+
+With `cxx.debug_info = true` and `cxx.debug_level = "lines"`, each
+compile keeps only the debug information a traceback needs: the functions
+and the line tables, without types or local variables. An optimized
+program built so, such as a go++ program that prints its traceback on
+SIGQUIT, or one that takes a `std::stacktrace`, names each frame's
+function and, for code compiled with line tables, its source file and
+line, with debug sections much smaller than those of full debug
+information. Three builtin presets set it:
+
+| Preset | Values |
+| --- | --- |
+| `preset.cxx.release_traceback` | `cxx.optimize = "speed"`, `cxx.debug_info = true`, `cxx.debug_level = "lines"`, `cxx.defines += ["NDEBUG"]` |
+| `preset.cxx.min_size_traceback` | `cxx.optimize = "size"`, `cxx.debug_info = true`, `cxx.debug_level = "lines"`, `cxx.defines += ["NDEBUG"]` |
+| `preset.cxx.traceback` | `cxx.debug_info = true`, `cxx.debug_level = "lines"` |
+
+`preset.cxx.traceback` changes the preset before it, such as
+`preset.cxx.release` or one of the workspace's, to keep line tables;
+`preset.cxx.release_debug_info` and `preset.cxx.debug` set
+`cxx.debug_level = "full"`, so one of them after it gives full debug
+information again:
+
+```jolt
+config release {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+  use preset.cxx.release
+  use preset.cxx.traceback
+}
+```
+
+Only the compiles change: the links and archives are as with full debug
+information. With msvc, whose PDB always holds full information,
+`"lines"` is `"full"`. With `cxx.split_debug`, the line tables are split
+off and compressed as full debug information is.
 
 ### Split debug information
 

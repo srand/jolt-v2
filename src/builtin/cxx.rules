@@ -24,7 +24,11 @@
 # and frame pointers of the configuration's toolchain; an archive of LTO
 # objects is built with gcc-ar or llvm-ar, and its archive artifact lists
 # it in its field lto, so that every link of it gets the LTO link flags
-# (CXX-013). With cxx.split_debug (and cxx.debug_info), the link of an
+# (CXX-013). With cxx.debug_info, cxx.debug_level = "lines" compiles with
+# functions and line tables only, -g1 with gcc and -gline-tables-only with
+# clang, enough for a traceback to name functions, files and lines; msvc
+# has no such mode and gives full debug information (CXX-018). With
+# cxx.split_debug (and cxx.debug_info), the link of an
 # executable or shared library strips its program and writes its debug
 # information into the debug artifact: <file>.debug and its copy below
 # .build-id/ on ELF, <file>.debug on Windows with gcc and clang, the
@@ -59,6 +63,7 @@ rule cxx.library {
   param std: string in ["c++17", "c++20", "c++23", "c++26"] = "c++20"
   param optimize: string in ["none", "debug", "speed", "size"] = "debug"
   param debug_info: bool = true
+  param debug_level: string in ["full", "lines"] = "full"
   param warnings: string in ["default", "all", "error", "strict"] = "default"
   param sanitizers: list<string> = []
   param lto: bool = false
@@ -104,6 +109,7 @@ rule cxx.library {
       std            = std
       optimize       = optimize
       debug_info     = debug_info
+      debug_level    = debug_info ? debug_level : "full"
       warnings       = warnings
       sanitizers     = sanitizers
       pic            = shared
@@ -125,6 +131,7 @@ rule cxx.library {
       std            = c_std
       optimize       = optimize
       debug_info     = debug_info
+      debug_level    = debug_info ? debug_level : "full"
       warnings       = warnings
       sanitizers     = sanitizers
       pic            = shared
@@ -149,6 +156,7 @@ rule cxx.library {
           std            = std
           optimize       = optimize
           debug_info     = debug_info
+          debug_level    = debug_info ? debug_level : "full"
           warnings       = warnings
           sanitizers     = sanitizers
           pic            = shared
@@ -170,6 +178,7 @@ rule cxx.library {
           std            = language == "c" || language == "" && s.ext == ".c" ? c_std : std
           optimize       = optimize
           debug_info     = debug_info
+          debug_level    = debug_info ? debug_level : "full"
           warnings       = warnings
           sanitizers     = sanitizers
           pic            = shared
@@ -302,6 +311,7 @@ rule cxx.executable {
   param std: string in ["c++17", "c++20", "c++23", "c++26"] = "c++20"
   param optimize: string in ["none", "debug", "speed", "size"] = "debug"
   param debug_info: bool = true
+  param debug_level: string in ["full", "lines"] = "full"
   param warnings: string in ["default", "all", "error", "strict"] = "default"
   param sanitizers: list<string> = []
   param lto: bool = false
@@ -339,6 +349,7 @@ rule cxx.executable {
       std            = std
       optimize       = optimize
       debug_info     = debug_info
+      debug_level    = debug_info ? debug_level : "full"
       warnings       = warnings
       sanitizers     = sanitizers
       defines        = defines + deps.headers.defines
@@ -359,6 +370,7 @@ rule cxx.executable {
       std            = c_std
       optimize       = optimize
       debug_info     = debug_info
+      debug_level    = debug_info ? debug_level : "full"
       warnings       = warnings
       sanitizers     = sanitizers
       defines        = defines + deps.headers.defines
@@ -382,6 +394,7 @@ rule cxx.executable {
           std            = std
           optimize       = optimize
           debug_info     = debug_info
+          debug_level    = debug_info ? debug_level : "full"
           warnings       = warnings
           sanitizers     = sanitizers
           defines        = defines + deps.headers.defines
@@ -402,6 +415,7 @@ rule cxx.executable {
           std            = language == "c" || language == "" && s.ext == ".c" ? c_std : std
           optimize       = optimize
           debug_info     = debug_info
+          debug_level    = debug_info ? debug_level : "full"
           warnings       = warnings
           sanitizers     = sanitizers
           defines        = defines + deps.headers.defines
