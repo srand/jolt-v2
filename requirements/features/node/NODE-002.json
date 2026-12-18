@@ -8,7 +8,7 @@
   "preconditions": [],
   "rules": [
     "rule.npm.run is a builtin rule shipped with Jolt, in the family npm (DSL-008). Besides dir (NODE-001 rule 3) and install_scripts (NODE-001 rule 8) it declares script (string, required), the name of a script of dir's package.json; args (list<string>, default []), appended after --; env (map<string, string>, default {}), variables set in the job's environment; workspace (string, default \"\"), an npm workspace of dir in which to run the script; outputs (list<path>, required), the files and directories, relative to dir (or to the workspace's directory), that the script writes, a directory ending with \"/\"; and sources (list<path>, default every file below dir except its node_modules directories and outputs), the job's inputs.",
-    "It declares one job of the primitive job kind npm.run, which runs npm run <script> -- <args> (npm run --workspace <workspace> with a workspace) with the node toolchain's node first on PATH, in a copy of dir in its sandbox that holds sources and the node_modules directories of the modules artifact (NODE-001 rule 7), without network. The job collects outputs from that copy into its output; a declared output the script didn't write fails the job as SANDBOX-001 says.",
+    "It declares one job of the primitive job kind npm.run, which runs npm run <script> -- <args> (npm run --workspace <workspace> with a workspace) with the node toolchain's node first on PATH, in a copy of dir in its sandbox that holds sources and the node_modules directories of the modules artifact (NODE-001 rule 7), without network. The sandbox has no /usr/bin/env, so each entry of a node_modules/.bin directory it reads whose first line is #!/usr/bin/env node is run as a /bin/sh script that runs the toolchain's node on the entry's target, so that a package's command (vitest) starts. The job collects outputs from that copy into its output; a declared output the script didn't write fails the job as SANDBOX-001 says.",
     "A script that exits with a non-zero status fails the job, and its line is followed by the script's output (ENGINE-006). A script that isn't in package.json fails the job with an error naming it and the scripts package.json has.",
     "The job publishes the artifact files (DSL-009) with the field files, the outputs, and the rule provides (DSL-008) files, the same paths, for the later use lines of the same task, so that, for example, rule.oci.build or rule.archive can take a bundle the script wrote.",
     "The fingerprint of an npm.run job covers its sources by content, script, args, env, workspace, outputs, the node toolchain's identity and the fingerprint of the npm.install job whose node_modules it reads (IDENT-001), so a change to a source runs the script again and an unchanged package is found in the cache.",
@@ -31,7 +31,7 @@
       "acceptance",
       "unit"
     ],
-    "notes": "Builds on NODE-001."
+    "notes": "Builds on NODE-001. Amended 2026-12-18 (user-approved): rule 2, node_modules/.bin entries that start with #!/usr/bin/env node run through the toolchain's node."
   },
   "open_questions": []
 }
