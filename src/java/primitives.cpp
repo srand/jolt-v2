@@ -311,7 +311,6 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
         // the bin artifact places the program at bin/<name> in .jolt/out
         // (JAVA-003 S02, ENGINE-004) with lib/ beside it.
         c.outputs.push_back(name + (windows ? ".cmd" : ""));
-        c.outputs.push_back("lib/");
         c.run.push_back(withPlaceholder("", HelperPlaceholder));
         c.run.push_back(text("bin"));
         c.run.push_back(withPlaceholder("--out=", "out"));
@@ -351,6 +350,9 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
             c.run.push_back(text("--lib=" + lib));
             c.run.push_back(withPlaceholder("", RepositoryPlaceholder, "/" + coord->JarPath()));
         }
+        // Each jar of lib/ an output of its own, so that the bin artifact
+        // and a tool's directory hold them (DSL-008).
+        for (const auto& [lib, _] : names) c.outputs.push_back("lib/" + lib);
         return c;
     }
     if (kind == "java.list" || kind == "java.test") {

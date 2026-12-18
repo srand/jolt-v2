@@ -62,8 +62,8 @@ std::variant<ConfigMap, Error> configs(const std::string& text, const Toolchains
 
 TEST(DSL023, TheBuiltinToolchains) {
     const auto& b = BuiltinToolchains();
-    ASSERT_EQ(b.size(), 8u);
-    for (const char* k : {"gcc", "clang", "msvc", "go", "rust", "zig", "python", "perl"}) {
+    ASSERT_EQ(b.size(), 9u);
+    for (const char* k : {"gcc", "clang", "msvc", "go", "rust", "zig", "python", "perl", "java"}) {
         ASSERT_TRUE(b.contains(k)) << k;
         EXPECT_EQ(b.at(k).kind, k);
         EXPECT_TRUE(b.at(k).version.empty());
@@ -76,6 +76,7 @@ TEST(DSL023, TheBuiltinToolchains) {
     EXPECT_EQ(b.at("zig").Language(), "zig");  // ZIG-001
     EXPECT_TRUE(b.at("zig").target.empty());
     EXPECT_EQ(b.at("perl").Language(), "perl");  // PERL-001
+    EXPECT_EQ(b.at("java").Language(), "java");  // JAVA-001
 }
 
 // PERL-001 rules 1 and 4, DSL-023 rule 2: a perl toolchain sets version,
@@ -234,7 +235,7 @@ TEST(DSL023, S05_AnUnknownBaseIsAnErrorListingTheToolchains) {
     std::string e = err(resolve("toolchain gcc13 : gcc { version = \"13\" }\n\n# 3\ntoolchain x : gccc { version = \"13\" }\n"));
     EXPECT_NE(e.find("rules/toolchains.rules:4:15: "), std::string::npos) << e;
     EXPECT_NE(e.find("\"x\" is based on \"gccc\""), std::string::npos) << e;
-    EXPECT_NE(e.find("the toolchains are \"clang\", \"gcc\", \"gcc13\", \"go\", \"msvc\", \"perl\", \"python\", \"rust\", \"x\" or \"zig\""), std::string::npos) << e;
+    EXPECT_NE(e.find("the toolchains are \"clang\", \"gcc\", \"gcc13\", \"go\", \"java\", \"msvc\", \"perl\", \"python\", \"rust\", \"x\" or \"zig\""), std::string::npos) << e;
 }
 
 TEST(DSL023, ACycleOfBasesIsAnErrorNamingIt) {
@@ -256,11 +257,11 @@ TEST(DSL023, ADuplicateOrBuiltinNameIsAnErrorNamingBothLocations) {
 
 TEST(DSL023, AnUnknownSettingIsAnError) {
     std::string e = err(resolve("toolchain x : gcc {\n  version = \"13\"\n  ar      = \"/usr/bin/ar\"\n}\n"));
-    EXPECT_NE(e.find("rules/toolchains.rules:3:3: the toolchain \"x\" sets \"ar\"; a toolchain definition sets version, cc, cxx, cl, clang_tidy, task, target, packages or modules"),
+    EXPECT_NE(e.find("rules/toolchains.rules:3:3: the toolchain \"x\" sets \"ar\"; a toolchain definition sets version, cc, cxx, cl, clang_tidy, task, target, packages, modules, artifacts, boms, exclusions, repository or lock"),
               std::string::npos)
         << e;
     e = err(resolve("toolchain x : gcc {\n  job { run = [] }\n}\n"));
-    EXPECT_NE(e.find("a toolchain definition sets version, cc, cxx, cl, clang_tidy, task, target, packages or modules"), std::string::npos) << e;
+    EXPECT_NE(e.find("a toolchain definition sets version, cc, cxx, cl, clang_tidy, task, target, packages, modules, artifacts, boms, exclusions, repository or lock"), std::string::npos) << e;
 }
 
 TEST(DSL023, ASettingThatDoesntApplyToTheKindIsAnError) {

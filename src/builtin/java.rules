@@ -94,7 +94,7 @@ rule java.executable {
   # The launcher is the program; lib/ goes with it (JAVA-003 rule 6).
   export bin {
     program = outputs("")[1]
-    files   = outputs("lib/")
+    files   = [for f in outputs(".jar") if f.dir.name == "lib": f]
   }
   # The jar and the launcher, for a later use line of the task (DSL-008).
   provide jar = outputs(".jar")[0]
