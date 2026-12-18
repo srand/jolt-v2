@@ -148,6 +148,9 @@ const std::vector<FieldDecl> compileFields = {
     field("std", str(), {"c11", "c17", "c23", "c++17", "c++20", "c++23", "c++26"}),
     field("optimize", str(), {"none", "debug", "speed", "size"}),
     field("debug_info", boolean()),
+    // With debug_info, "lines" keeps only functions and line tables
+    // (CXX-018 rule 2); msvc has no such mode and gives full information.
+    field("debug_level", str(), {"full", "lines"}),
     field("warnings", str(), {"default", "all", "error", "strict"}),
     // The sanitizers it is built with (CXX-011).
     field("sanitizers", strings()),
@@ -510,7 +513,9 @@ std::variant<Command, std::string> compile(const FieldValues& f, const Context& 
     if (opt == "debug") c.run.push_back(text("-Og"));
     if (opt == "speed") c.run.push_back(text("-O2"));
     if (opt == "size") c.run.push_back(text("-Os"));
-    if (getBool(f, "debug_info")) c.run.push_back(text("-g"));
+    // Line tables only: -g1 with gcc, -gline-tables-only with clang
+    // (CXX-018 rule 2).
+    if (getBool(f, "debug_info")) c.run.push_back(text(getString(f, "debug_level") != "lines" ? "-g" : clang ? "-gline-tables-only" : "-g1"));
     for (const auto& w : WarningFlags(ctx.toolchain, getString(f, "warnings"), lang)) c.run.push_back(text(w));
     if (getBool(f, "pic") && ctx.target_os == "linux") c.run.push_back(text("-fPIC"));
     if (getString(f, "visibility") == "hidden") c.run.push_back(text("-fvisibility=hidden"));
@@ -735,6 +740,8 @@ std::variant<Command, std::string> msvcCompile(const FieldValues& f, const Conte
     if (opt == "none" || opt == "debug") c.run.push_back(text("/Od"));
     if (opt == "speed") c.run.push_back(text("/O2"));
     if (opt == "size") c.run.push_back(text("/O1"));
+    // msvc has no line-tables-only mode: debug_level = "lines" is "full"
+    // (CXX-018 rule 2).
     if (getBool(f, "debug_info")) c.run.push_back(text("/Z7"));
     for (const auto& w : WarningFlags(ctx.toolchain, getString(f, "warnings"), lang)) c.run.push_back(text(w));
     for (const auto& a : SanitizerCompileFlags(ctx.toolchain, sanitizersOf(f))) c.run.push_back(text(a));
