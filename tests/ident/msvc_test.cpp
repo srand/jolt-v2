@@ -305,8 +305,12 @@ TEST_F(MsvcSearchTest, CXX009_EachPartOfTheKeptDiscoverysKeyIsChecked) {
         (void)CachedDiscoverMsvc(fake->Machine(), MsvcRequest{"msvc", "amd64", "", ""}, dir, false, &ran);
         EXPECT_TRUE(ran) << what;
     };
-    // vswhere.exe, replaced.
+#if !defined(_WIN32)
+    // vswhere.exe, replaced: a new link to the test program. (On Windows
+    // the fake's is a hard link, and another to the same file is the same
+    // file, rightly not noticed.)
     rediscovers("vswhere.exe", [&] { fake->InstallVswhere(); });
+#endif
     // An instance of the Visual Studio Installer, added or removed.
     rediscovers("a new instance", [&] { WriteFile(Join(fake->Instances(), "new", "state.json"), "{}\n"); });
     rediscovers("a removed instance", [&] { RemoveAll(Join(fake->Instances(), "new")); });
@@ -318,10 +322,13 @@ TEST_F(MsvcSearchTest, CXX009_EachPartOfTheKeptDiscoverysKeyIsChecked) {
     // A tool of an installation, replaced.
     rediscovers("link.exe", [&] {
         const std::string link = Join(vs2022, "VC/Tools/MSVC/14.42.34433/bin/Hostx64/x64/link.exe");
-        const std::string target = Readlink(link);
+#if defined(_WIN32)
+        // A hard link to the read-only test program, which Windows deletes
+        // only once it is writable.
+        (void)gopp::os::Chmod(link, 0777);
+#endif
         Remove(link);
-        if (target.empty()) WriteFile(link, "MZ");
-        else Symlink(target, link);
+        WriteFile(link, "MZ another link.exe\n");
     });
     // A Windows SDK, added.
     rediscovers("an SDK", [&] { fake->Sdk("10.0.26100.0"); });
@@ -450,8 +457,7 @@ TEST_F(MsvcSearchTest, CXX009_S05_AWorkerFindsAClForEachTargetOfAnInstallation) 
     vs2019 = fake->Install("Microsoft Visual Studio/2019/Community", "14.29.30133", "19.29.30154");
     fake->Sdk("10.0.22621.0");
     // Without lib.exe, a target isn't one.
-    fake->InstallTools(vs2022, "14.42.34433", "19.42.34436", {"x86"});
-    Remove(Join(vs2022, "VC/Tools/MSVC/14.42.34433/bin/Hostx64/x86/lib.exe"));
+    for (const char* p : {"cl.exe", "link.exe"}) WriteFile(Join(vs2022, "VC/Tools/MSVC/14.42.34433/bin/Hostx64/x86", p), "MZ\n");
     EXPECT_EQ(MsvcInstallationCls(fake->Machine()), (std::vector<std::string>{Join(vs2022, "VC/Tools/MSVC/14.42.34433/bin/Hostx64/x64/cl.exe"),
                                                                               Join(vs2022, "VC/Tools/MSVC/14.42.34433/bin/Hostx64/arm64/cl.exe"),
                                                                               Join(vs2019, "VC/Tools/MSVC/14.29.30133/bin/Hostx64/x64/cl.exe")}));
