@@ -88,3 +88,9 @@ Feature: Lay out a named artifact's files with the placement operator / and as
     Given task "stage" uses rule.tree with files = { "etc/app.conf" = "app.conf" }
     When the user runs "jolt build stage"
     Then ".jolt/out/linux-amd64-gcc/stage/tree/etc/app.conf" exists and ".jolt/out/linux-amd64-gcc/stage/tree/tree" doesn't
+
+  @DSL-037-S15
+  Scenario: A .NET program's launcher and assemblies are two artifacts that can be copied apart
+    Given the task "greeter" of examples/dotnet uses rule.dotnet.executable and requires the library task "text"
+    When the user runs "jolt build greeter", copies ".jolt/out/linux-amd64/greeter/bin/*" to "root/usr/bin/" and ".jolt/out/linux-amd64/greeter/lib/*" to "root/usr/lib/", and runs "root/usr/bin/greeter ada"
+    Then "root/usr/lib/greeter/" holds greeter.dll, greeter.runtimeconfig.json, text.dll and Humanizer.dll, "root/usr/bin/" holds only greeter, and the program prints the greeting
