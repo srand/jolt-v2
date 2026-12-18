@@ -5,13 +5,13 @@ Feature: Validate manifests offline against the Kubernetes API schemas of a vers
   So that a broken manifest fails the build instead of the deploy
 
   Background:
-    Given task "k8s.schemas" publishes the Kubernetes v1.31 OpenAPI v3 documents in its download artifact's dir
+    Given task "kube.schemas" publishes the Kubernetes v1.31 OpenAPI v3 documents in its download artifact's dir
     And "deploy/jolt.build" contains:
       """
       task app.checked {
-        requires = [k8s.schemas]
+        requires = [kube.schemas]
         use rule.k8s.manifests { files = ["deployment.yaml"] }
-        use rule.k8s.validate  { schemas = k8s.schemas.download.dir }
+        use rule.k8s.validate  { schemas = kube.schemas.download.dir }
       }
       """
 

@@ -40,7 +40,7 @@
       "acceptance",
       "unit"
     ],
-    "notes": "Tests validate manifests of the test workspace against a trimmed copy of the Kubernetes v1.31 OpenAPI v3 documents kept in tests/, and against CRDs of the test workspace. User's decisions 2026-12-17: the K8S rules are in the first release (vision item 37); YAML is read and edited through go++'s x/yaml (ADR-0023); helm and kustomize run as builtin host programs and Jolt validates manifests itself, against the OpenAPI documents. Approved 2026-12-17 with the proposed answers: strict defaults to true; no JUnit report; the Kubernetes version and schemas are params of the task."
+    "notes": "Tests validate manifests of the test workspace against a trimmed copy of the Kubernetes v1.31 OpenAPI v3 documents kept in tests/, and against CRDs of the test workspace. User's decisions 2026-12-17: the K8S rules are in the first release (vision item 37); YAML is read and edited through go++'s x/yaml (ADR-0023); helm and kustomize run as builtin host programs and Jolt validates manifests itself, against the OpenAPI documents. Approved 2026-12-17 with the proposed answers: strict defaults to true; no JUnit report; the Kubernetes version and schemas are params of the task. Amended 2026-12-18 (user-approved): the Background's task is kube.schemas, as k8s.schemas is the address of the param schemas (DSL-009 rule 13)."
   },
   "open_questions": []
 }
