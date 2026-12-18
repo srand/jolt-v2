@@ -1,4 +1,5 @@
 #include "engine/session.hpp"
+#include "sbom/sbom.hpp"
 #include "files/paths.hpp"
 #include "files/files.hpp"
 
@@ -1216,6 +1217,9 @@ private:
             std::string bmi;      // its output, if it provides a module
         };
         std::map<std::string, ModuleUnit> module_units;
+        // Its requires entries with @exec, by instance: build-time edges of
+        // a bill of materials (SBOM-001 rule 3).
+        std::set<std::string> exec_deps;
     };
 
     // A job a rule declared, added to the build only once it is needed
@@ -6071,6 +6075,212 @@ private:
         return std::nullopt;
     }
 
+    // ---- bills of materials (SBOM-001)
+
+    // A configuration by its name: a workspace's, one derived for @exec,
+    // or a builtin host configuration. Called with mu_ held.
+    const dsl::Config* configNamedLocked(const std::string& n) {
+        if (auto it = configs_.find(n); it != configs_.end()) return &it->second;
+        if (auto it = derived_.find(n); it != derived_.end()) return &it->second;
+        for (const auto& [k, c] : hostFor_) {
+            if (c.name == n) return &c;
+        }
+        if (host_ && host_->name == n) return &*host_;
+        return nullptr;
+    }
+
+    // The closure of an sbom job's task instance (SBOM-001 rule 2), with
+    // what its jobs fetch, and the jobs whose artifacts it reads, which
+    // become its producers (rule 13): versions and toolchains come once
+    // its fingerprint is computed (fillSbomPlan).
+    void planSbom(Declared& d, const std::string& subject) {
+        auto plan = std::make_shared<sbom::Plan>();
+        auto f = sbom::CheckFormat(d.job->fields, d.req.task);
+        plan->format = std::holds_alternative<std::string>(f) ? std::get<std::string>(f) : std::string("cyclonedx");
+        plan->subject = subject;
+        std::lock_guard lock(mu_);
+        std::set<std::string> seen{subject};
+        std::vector<std::string> stack{subject};
+        std::set<std::string> tools;
+        std::map<std::string, sbom::TaskPlan> tasks;
+        while (!stack.empty()) {
+            const std::string x = std::move(stack.back());
+            stack.pop_back();
+            const Instance& inst = instances_.at(x);
+            sbom::TaskPlan t;
+            t.instance = x;
+            t.task = inst.info.task;
+            t.config = inst.info.config;
+            t.cfg = configNamedLocked(t.config);
+            if (t.cfg) {
+                t.os = t.cfg->attrs.at("os").Plain();
+                t.arch = t.cfg->attrs.at("arch").Plain();
+            }
+            t.subject = x == subject;
+            // A task of a remote include records its url and sha256 (rule 4).
+            if (auto def = tasks_.find(inst.info.task); def != tasks_.end()) {
+                const std::string ws = wsOf(def->second.file);
+                for (const auto& w : workspaces_) {
+                    if (w.dir != ws || !w.remote) continue;
+                    t.include_url = w.url;
+                    t.include_sha256 = filepath::Base(w.remote_root.empty() ? w.dir : w.remote_root).str();
+                }
+            }
+            // Its system libraries (rule 6), as their own instances.
+            for (const auto& dep : inst.info.deps) {
+                auto it = instances_.find(dep);
+                if (it == instances_.end() || !it->second.info.task.starts_with("syslib.")) continue;
+                const std::string lib = it->second.info.task.substr(7);
+                const std::string inWs = dep.find(" in ") == std::string::npos ? std::string() : dep.substr(dep.find(" in ") + 4);
+                sbom::TaskPlan::Syslib l;
+                l.ref = inWs.empty() ? "syslib:" + lib : std::format("syslib:{} in {}", lib, inWs);
+                l.name = lib;
+                if (!it->second.syslib_modules.empty()) l.pkgconfig = it->second.syslib_modules.front().second;
+                else if (auto s = it->second.syslibs.find(lib); s != it->second.syslibs.end()) l.libs = s->second;
+                t.syslibs.push_back(std::move(l));
+            }
+            // Its edges: a tool, a toolchain task or a root, and a requires
+            // entry with @exec, are build-time (rule 3).
+            if (auto e = edges_.find(x); e != edges_.end()) {
+                for (const auto& to : e->second) {
+                    if (!instances_.contains(to)) continue;
+                    const bool build = hardEdges_.contains({x, to}) || inst.exec_deps.contains(to);
+                    t.edges.emplace_back(to, build);
+                    if (build) tools.insert(to);
+                    if (seen.insert(to).second) stack.push_back(to);
+                }
+            }
+            // What its jobs fetch, and the artifacts the document reads.
+            for (const auto& id : declaredOf(x)) {
+                const Declared& j = declared_.at(id);
+                if (!j.job || !j.created_by.empty()) continue;
+                const std::string& kind = j.job->kind;
+                sbom::PlannedJob pj{id, j.job->fields, j.req.workspace};
+                if (kind == "http") t.http.push_back(std::move(pj));
+                else if (kind == "git") t.git.push_back(std::move(pj));
+                else if (kind == "oci.pull") t.oci.push_back(std::move(pj));
+                else if (kind == "go.modules") t.go_modules.push_back(std::move(pj));
+                else if (kind == "rust.crates") t.rust_crates.push_back(std::move(pj));
+                else if (kind == "sbom.license") t.license = id;
+                if (kind == "go.modules" || kind == "rust.crates" || kind == "sbom.license") d.producers.insert(id);
+                // A python toolchain's packages (rule 7).
+                if ((j.job->fields.contains(python::EnvField) || python::IsPytest(kind)) && t.cfg) {
+                    if (auto py = pythonEnvs_.find(t.cfg->name); py != pythonEnvs_.end() && py->second.packages && !py->second.wheels.empty() &&
+                                                                 declared_.contains(py->second.wheels)) {
+                        d.producers.insert(py->second.wheels);
+                    }
+                }
+            }
+            tasks.emplace(x, std::move(t));
+        }
+        for (auto& [x, t] : tasks) {
+            t.tool = tools.contains(x);
+            plan->tasks.push_back(std::move(t));
+        }
+        d.req.sbom = std::move(plan);
+    }
+
+    // The versions of the jobs bills of materials record (SBOM-001 rule 4),
+    // and the toolchains they run, by job id: their fingerprints with every
+    // input by content (RunRequest::version), the same on every machine.
+    gopp::sync::Mutex versionsMu_;
+    std::map<std::string, ident::Digest> versions_;
+    std::map<std::string, std::vector<sbom::ToolchainUse>> toolchainsUsed_;
+
+    std::variant<ident::Digest, std::string> versionOf(const std::string& id) {
+        {
+            std::lock_guard lock(versionsMu_);
+            if (auto it = versions_.find(id); it != versions_.end()) return it->second;
+        }
+        RunRequest req;
+        std::shared_ptr<dsl::DeclaredJob> job;
+        std::set<std::string> producers;
+        {
+            std::lock_guard lock(mu_);
+            const Declared& d = declared_.at(id);
+            req = d.req;
+            job = d.job;
+            producers = d.producers;
+        }
+        for (const auto& p : producers) {
+            auto v = versionOf(p);
+            if (auto* e = std::get_if<std::string>(&v)) return *e;
+            req.producers[p] = std::get<ident::Digest>(v);
+        }
+        req.job = job.get();
+        req.describe = true;
+        req.lookup_only = true;
+        req.version = true;
+        req.own_toolchain = true;
+        req.salt.clear();
+        req.taint.clear();
+        // An sbom job's own closure isn't part of a version (rule 4).
+        if (job->kind == "sbom") req.sbom = std::make_shared<sbom::Plan>();
+        RunResult r = executor_->Run(req);
+        if (r.error) return *r.error;
+        if (r.unknown) return std::format("{}: its fingerprint can't be computed before the jobs it reads have run", req.name);
+        std::lock_guard lock(versionsMu_);
+        versions_[id] = r.fingerprint;
+        toolchainsUsed_[id] = std::move(r.toolchains_used);
+        return r.fingerprint;
+    }
+
+    // The sbom job's plan with the version of each task instance, the
+    // BLAKE3 of the sorted fingerprints of its declared jobs other than
+    // sbom jobs, and the toolchains they run (SBOM-001 rules 4 and 7).
+    std::variant<std::shared_ptr<const sbom::Plan>, std::string> fillSbomPlan(const std::string& id) {
+        std::shared_ptr<const sbom::Plan> given;
+        {
+            std::lock_guard lock(mu_);
+            given = declared_.at(id).req.sbom;
+        }
+        if (!given) return std::string("the sbom job has no closure");
+        auto plan = std::make_shared<sbom::Plan>(*given);
+        for (auto& t : plan->tasks) {
+            std::vector<std::string> ids;
+            {
+                std::lock_guard lock(mu_);
+                for (const auto& j : declaredOf(t.instance)) {
+                    const Declared& d = declared_.at(j);
+                    if (d.job && d.created_by.empty() && d.job->kind != "sbom") ids.push_back(j);
+                }
+            }
+            std::vector<std::string> fps;
+            t.toolchains.clear();
+            for (const auto& j : ids) {
+                auto v = versionOf(j);
+                if (auto* e = std::get_if<std::string>(&v)) return std::format("the version of \"{}\": {}", t.instance, *e);
+                fps.push_back(ident::Hex(std::get<ident::Digest>(v)));
+                std::vector<sbom::ToolchainUse> uses;
+                {
+                    std::lock_guard lock(versionsMu_);
+                    uses = toolchainsUsed_[j];
+                }
+                std::lock_guard lock(mu_);
+                for (auto u : uses) {
+                    if (!u.task_instance.empty()) {
+                        auto p = declared_.find(u.task_instance);
+                        u.task_instance = p == declared_.end() ? std::string() : p->second.instance;
+                    }
+                    if (u.kind == "python" && t.cfg) {
+                        if (auto py = pythonEnvs_.find(t.cfg->name); py != pythonEnvs_.end() && py->second.packages && declared_.contains(py->second.wheels)) {
+                            u.wheels = py->second.wheels;
+                        }
+                    }
+                    if (std::find(t.toolchains.begin(), t.toolchains.end(), u) == t.toolchains.end()) t.toolchains.push_back(std::move(u));
+                }
+            }
+            std::sort(fps.begin(), fps.end());
+            std::string all;
+            for (const auto& f : fps) all += f + "\n";
+            t.version = ident::Hex(ident::HashBytes(all));
+            std::sort(t.toolchains.begin(), t.toolchains.end(), [](const auto& a, const auto& b) { return std::tie(a.name, a.kind) < std::tie(b.name, b.kind); });
+        }
+        std::lock_guard lock(mu_);
+        declared_.at(id).req.sbom = plan;
+        return std::shared_ptr<const sbom::Plan>(plan);
+    }
+
     // Declares the python.wheels and python.venv jobs of a configuration's
     // python toolchain, once per build, as jobs of the first task instance
     // that uses them (PYTHON-001 rules 4 and 7). They are named by the
@@ -6407,6 +6617,7 @@ private:
             d.instance = name;
             d.index = k;
             d.creates = cxx::CreatesJobs(job.kind);
+            if (job.kind == "sbom") planSbom(d, name);  // SBOM-001
             if ((job.kind == "cxx.compile" || job.kind == "cxx.pch") && !inspect_ && !list_) {
                 const auto& shared = d.job->inputs.Shared();
                 if (shared && preparing.insert(shared.get()).second) prepare.emplace_back(d.job, d.req.workspace);
@@ -7376,7 +7587,7 @@ private:
                 // An after_failure job that runs after a failure runs wherever
                 // the scheduler assigns it, with what the client kept of its
                 // failed producers (ENGINE-018 rules 5 and 11).
-                if (remote_ && !local && !cmake::native::IsImport(job->kind) && !oci::NeverCached(job->kind)) {
+                if (remote_ && !local && !cmake::native::IsImport(job->kind) && !oci::NeverCached(job->kind) && job->kind != "sbom") {
                     return runRemote(jctx, id, req);
                 }
                 // Cancelled if the build stops before its command starts,
@@ -7693,6 +7904,16 @@ private:
             if (stoppingFor(id)) return Fingerprinted{std::nullopt, "interrupted", {}, true};
             if (opts_.before_lookup) opts_.before_lookup(req.name);
             req.job = job.get();
+            // An sbom job's closure gets its versions and toolchains first
+            // (SBOM-001 rules 4 and 7).
+            if (job->kind == "sbom") {
+                auto filled = fillSbomPlan(id);
+                if (auto* e = std::get_if<std::string>(&filled)) {
+                    out.error = *e;
+                    return out;
+                }
+                req.sbom = std::get<std::shared_ptr<const sbom::Plan>>(filled);
+            }
             req.lookup_only = true;
             // Its inputs are hashed until the build stops (ENGINE-003 rule
             // 14), unless the stop spares the job (ENGINE-018).
@@ -9022,6 +9243,7 @@ private:
             }
             std::lock_guard lock(mu_);
             instances_.at(name).info.deps.push_back(r.name);
+            if (d.exec) instances_.at(name).exec_deps.insert(r.name);  // SBOM-001 rule 3
             resolved.push_back(Dep{r.name, d.private_});
             return std::nullopt;
         };

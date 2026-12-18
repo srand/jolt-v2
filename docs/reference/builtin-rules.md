@@ -817,6 +817,132 @@ task release.upload {
 
 It exports no artifact. The jobs run on the client.
 
+## rule.sbom
+
+Write a software bill of materials of the task instance that uses the
+rule, its subject, and of its closure: every task instance it requires,
+directly or not, private requires included; their tools, the task
+instances that `requires` entries with `@exec` name and the toolchain
+tasks of their configurations, with their closures; and what their jobs
+fetch. One `sbom` job, which Jolt performs itself without a command, a
+sandbox or network access, writes the document. It reads only the
+artifacts of the `go.modules`, `rust.crates`, `python.wheels` and
+`sbom.license` jobs of the closure, and waits only for those: writing the
+bill of materials of a program compiles and links nothing.
+
+| Param | Task-scope address | Type | Default | Meaning |
+| --- | --- | --- | --- | --- |
+| `format` | `sbom.format` | `string` in `cyclonedx`, `spdx` | `cyclonedx` | CycloneDX 1.6 JSON, `<task>.cdx.json`, or SPDX 2.3 JSON, `<task>.spdx.json`. |
+
+The document lists:
+
+- each task instance of the closure, by its task name, with the bom-ref
+  `task:<task instance>` (as `task:lib:debug=true@linux-amd64-gcc`), the
+  property `jolt:config` and as version the BLAKE3 hash of the sorted
+  fingerprints of its declared jobs, other than `sbom` jobs: editing a
+  source changes its task instance's version, and only that one's. A
+  task of a remote include also records the include's url and SHA-256;
+- the file of each `http` job, `pkg:generic/<file>?checksum=sha256:<sha256>&download_url=<url>`;
+- the checkout of each `git` job, `pkg:generic/<name>@<rev>?vcs_url=git+<url>@<rev>`;
+- each module whose `.zip` a `go.modules` job fetches, `pkg:golang/<path>@<version>`,
+  with its `go.sum` hash as the property `jolt:go.sum`;
+- each crate of a `rust.crates` job, `pkg:cargo/<name>@<version>`, with its
+  `Cargo.lock` checksum;
+- the image of each `oci.pull` job, one per platform,
+  `pkg:oci/<name>@<digest>?arch=<arch>&repository_url=<image>`;
+- each system library, `syslib:<name>`: one described by a pkg-config
+  module by the module and its version, one described by `libs` by the
+  file each name resolves to and its SHA-256, both resolved on the machine
+  that runs the `sbom` job;
+- each toolchain the jobs run, `toolchain:<toolchain>@<config>`, where
+  `<toolchain>` is its name as the configuration names it (a builtin's,
+  such as `gcc`, a definition's, or a task's), named by its kind (gcc,
+  clang, msvc, go, rust, zig or python), with its version; a Nix
+  toolchain's store paths, `nix:<base name>`; a python toolchain's wheels,
+  `pkg:pypi/<name>@<version>?file_name=<wheel>`.
+
+Requiring a task instance without `@exec`, and using a package, download,
+image or system library, is a runtime edge; a tool, a toolchain and a
+`requires` entry with `@exec` are build-time edges. A component that every
+path from the subject reaches through a build-time edge is build-time: in
+CycloneDX it has the scope `excluded`, any other `required`; in SPDX a
+runtime edge is `A DEPENDS_ON B`, a build-time one `B BUILD_TOOL_OF A`.
+
+A component's license is its task instance's `rule.sbom.license`, for the
+task instance and its downloads and checkouts, or else its package's
+metadata: a crate's `license` (a legacy `/` read as `OR`), a wheel's
+`License-Expression`, or its `License` when that is an SPDX license
+expression. Go modules have none. Without one it is `NOASSERTION`; a value
+that isn't an SPDX license expression is recorded by name in CycloneDX,
+and in SPDX as `licenseComments` with `licenseDeclared` `NOASSERTION`.
+Jolt concludes no license (`licenseConcluded` is `NOASSERTION`) and scans
+no files. Each license file, those of `rule.sbom.license` and those a
+package names or has at its root (`LICENSE*`, `LICENCE*`, `COPYING*`,
+`NOTICE*`), is listed under its component by name and SHA-256, and copied
+to `licenses/sha256/<SHA-256>` beside the document.
+
+The document is deterministic: no timestamp (SPDX's `created` is
+`1970-01-01T00:00:00Z`), no machine path, user or host name, and no Jolt
+version; everything sorted. Its `serialNumber` (SPDX: `documentNamespace`)
+is a version 5 UUID, in Jolt's namespace
+`6e2ba1ea-9028-577f-95ce-cc320245f2cb`, of the document written without
+it. So it is cached
+like any job's artifact, locally and in the shared cache, until a job of
+the closure, its packages, toolchains or licenses change.
+
+```
+task app.sbom {
+  requires = [app]
+  use rule.sbom {
+    format = "spdx"
+  }
+}
+```
+
+It exports the artifact `sbom` (not transitive): `file`, the document,
+and `dir`, the directory that holds it and `licenses/`; and provides
+`file` to the task's later use lines, such as a `rule.http.put` that
+uploads it. A task uses `rule.sbom` at most once. With `--remote` the
+`sbom` job runs on the client.
+
+## rule.sbom.license
+
+Declare the license of the task, an SPDX license expression, and its
+license files, for the bills of materials of the tasks that require it.
+One `sbom.license` job, which Jolt performs itself, hashes each file,
+checks it against its pin in `sha256` if it has one, and keeps a copy.
+
+| Param | Task-scope address | Type | Default | Meaning |
+| --- | --- | --- | --- | --- |
+| `license` | `sbom.license` | `string?` | `none` | The task's license, an SPDX license expression (license identifiers, `LicenseRef-` and `DocumentRef-` references, `WITH`, `AND`, `OR` and parentheses); identifiers aren't checked against the SPDX license list. |
+| `files` | `sbom.files` | `map<string, path>` | `{}` | The license files, each under the name the bill of materials records it by: workspace files, files of direct dependencies' artifacts, or files the task's earlier use lines produce, such as a download's `LICENSE`. A name is a relative path without a `..` part. |
+| `sha256` | `sbom.sha256` | `map<string, string>` | `{}` | For a name of `files`, the SHA-256 its content must have, `sha256:<64 lower-case hexadecimal characters>`. |
+
+A use with neither a license nor files, a license that isn't an SPDX
+license expression (the error names the position where it fails), a bad
+name or pin, are evaluation errors. A file that differs from its pin fails
+the job with both hashes, and the bill of materials isn't written.
+
+```
+task zlib_src {
+  src = use rule.http.get {
+    url    = "https://zlib.net/zlib-1.3.1.tar.gz"
+    sha256 = "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23"
+    strip  = 1
+  }
+  use rule.sbom.license {
+    license = "Zlib"
+    files   = { "LICENSE" = src.dir / "LICENSE" }
+  }
+}
+```
+
+It exports the artifact `license` (not transitive): `expression`, the
+license (`""` without one), `files`, a JSON file with the license and each
+file's name and hashes, and `dir`, which holds a
+copy of each file at `sha256/<SHA-256>`. `rule.sbom` reads it from every
+task instance of its closure that has one, without a `requires` entry.
+
 ## rule.patch
 
 Copies a directory and applies patch files to the copy with one `patch`

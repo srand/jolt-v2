@@ -6059,6 +6059,101 @@ requirements:
         ref: tests/acceptance/config_inherit_test.cpp#ConfigInheritTest.DSL035
       - kind: unit
         ref: tests/dsl/config_inherit_test.cpp#DSL035
+  # DOTNET-001: the builtin toolchain kind dotnet (src/dsl/config.cpp: its
+  # packages, target_framework, source and lock, checked at evaluation),
+  # found and identified as perl's is (src/ident/dotnet.cpp: dotnet
+  # --version, the dotnet root's targeting pack and shared runtime of the
+  # target framework, the root's files or a Nix SDK's store paths, and the
+  # lock's content). The lock file (src/dotnet/nuget.cpp ParseLock,
+  # WriteLock, CheckLock) is checked by the client before the build
+  # (session); the configuration's dotnet.packages job is the executor's
+  # runDotnetPackages, which fetches each .nupkg from the feed's package
+  # base address (https only), checks its sha512 and extracts it, with the
+  # lock text as its fingerprint. client.conf's nuget { source }
+  # (src/engine/client_config.cpp) replaces the definitions' sources.
+  # Workers detect and report dotnet (src/dist/worker_toolchains.cpp).
+  # Pending: the credentials of a feed (DOWNLOAD-003, not on master), and
+  # an SDK from a task (rule 4).
+  - id: DOTNET-001
+    implementation:
+      - src/dsl/config.hpp
+      - src/dsl/config.cpp
+      - src/dsl/rules.cpp
+      - src/dotnet/nuget.hpp
+      - src/dotnet/nuget.cpp
+      - src/ident/dotnet.hpp
+      - src/ident/dotnet.cpp
+      - src/engine/client_config.hpp
+      - src/engine/client_config.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+      - src/engine/session.hpp
+      - src/engine/session.cpp
+      - src/dist/worker_toolchains.hpp
+      - src/dist/worker_toolchains.cpp
+      - src/dist/worker_config.cpp
+      - src/dist/worker.cpp
+      - shell.nix
+      - docs/guide/dotnet.md
+      - docs/reference/workspace.md
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/dotnet_test.cpp#DotnetTest.DOTNET001
+      - kind: unit
+        ref: tests/dotnet/nuget_test.cpp#DOTNET001
+      - kind: unit
+        ref: tests/dsl/toolchain_test.cpp#DOTNET001
+  # DOTNET-002: jolt nuget lock (src/cli/main.cpp, src/engine/session.cpp
+  # NugetLock): the resolver of src/dotnet/resolve.cpp reads the feed's
+  # .nuspec files and version lists, chooses the versions as NuGet does
+  # (the definition's versions, else the lowest applicable), applies the
+  # nearest compatible dependency group (src/dotnet/nuget.cpp), warns as
+  # NU1608, fails with the chain of requesters, checks the assets of the
+  # target framework and writes the canonical lock in one step.
+  - id: DOTNET-002
+    implementation:
+      - src/dotnet/nuget.hpp
+      - src/dotnet/nuget.cpp
+      - src/dotnet/resolve.hpp
+      - src/dotnet/resolve.cpp
+      - src/engine/session.hpp
+      - src/engine/session.cpp
+      - src/cli/main.cpp
+      - docs/reference/cli.md
+      - docs/guide/dotnet.md
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/dotnet_test.cpp#NugetLockTest.DOTNET002
+      - kind: unit
+        ref: tests/dotnet/nuget_test.cpp#DOTNET002
+  # DOTNET-003: rule.dotnet.library and rule.dotnet.executable
+  # (src/builtin/dotnet.rules, nuget_lock() in src/dsl/rules.cpp) over the
+  # primitives dotnet.compile and dotnet.bin (src/dotnet/primitives.cpp),
+  # which Jolt's .NET helper (src/dotnet/helper.cpp, the jolt executable as
+  # jolt-dotnet) runs: csc.dll with the targeting pack's references and
+  # analyzers and the packages' compile assets, and the program's lib/
+  # with its runtimeconfig and launcher. A tool job whose program is a
+  # dotnet.bin's gets the dotnet toolchain (session, executor).
+  - id: DOTNET-003
+    implementation:
+      - src/builtin/dotnet.rules
+      - src/builtin/builtin.cpp
+      - src/dsl/rules.cpp
+      - src/dotnet/primitives.hpp
+      - src/dotnet/primitives.cpp
+      - src/dotnet/helper.cpp
+      - src/cxx/primitives.cpp
+      - src/engine/execute.cpp
+      - src/engine/session.cpp
+      - cmd/jolt/main.cpp
+      - examples/dotnet/jolt.workspace
+      - docs/guide/dotnet.md
+      - docs/reference/builtin-rules.md
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/dotnet_test.cpp#DotnetTest.DOTNET003
+      - kind: unit
+        ref: tests/dotnet/nuget_test.cpp#DOTNET003
   # DSL-038: a class's params of type list<task>. A task reference is a
   # Value of kind task; Evaluate with the expected type list<task> reads a
   # list written in place as requires entries (src/dsl/eval.cpp); requires

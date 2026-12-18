@@ -29,6 +29,7 @@
 #include "ident/nix.hpp"
 #include "pkgconfig/pkgconfig.hpp"
 #include "sandbox/sandbox.hpp"
+#include "sbom/sbom.hpp"
 
 #include <gopp/context.hpp>
 #include <gopp/sync.hpp>
@@ -280,6 +281,15 @@ struct RunRequest {
     // fingerprint), without looking up or executing: the description of a
     // job sent to the cluster (DIST-001).
     bool describe = false;
+    // As describe, for the version of a task instance in a bill of
+    // materials (SBOM-001 rule 4): nothing of a producer's artifact is
+    // read, and a compile's fingerprint covers every candidate header, a
+    // workspace file by its content and a generated one by its producer's
+    // fingerprint and path, as IDENT-001 covers every input; with the
+    // toolchains it runs in the result.
+    bool version = false;
+    // For an sbom job: what the session found of its closure (SBOM-001).
+    std::shared_ptr<const sbom::Plan> sbom;
     std::string salt;   // jolt build --salt (ENGINE-008)
     // jolt inspect (ENGINE-009): look up without counting a use or
     // reordering include records, and return the influences.
@@ -423,6 +433,10 @@ struct RunResult {
     // Its toolchain is a Nix toolchain (CXX-005): with the build's Nix
     // environment, the job needs it on the cluster (DIST-005).
     bool nix_toolchain = false;
+    // With version: the toolchains the job runs (SBOM-001 rule 7); for a
+    // toolchain from a task, task_instance holds the id of the job that
+    // produces its cc.
+    std::vector<sbom::ToolchainUse> toolchains_used;
     // With describe, for a job in an image that has the configuration's
     // C/C++ toolchain: that toolchain, found inside the image
     // (JobDescription.root_toolchain, SANDBOX-008).
@@ -1051,6 +1065,10 @@ private:
     // oci.push, is never looked up or published (PUBLISH-001), with a
     // workspace file relative to root.
     RunResult runHttpPut(const RunRequest& req, const std::string& root);
+    // The sbom.license and sbom jobs, which Jolt performs itself (SBOM-001,
+    // src/engine/sbom_run.cpp).
+    RunResult runSbomLicense(const RunRequest& req, const std::string& root);
+    RunResult runSbom(const RunRequest& req);
     // An oci.build job, which assembles an image without a command
     // (DOCKER-001), with the request's paths relative to root.
     RunResult runOciBuild(const RunRequest& req, const std::string& root);
