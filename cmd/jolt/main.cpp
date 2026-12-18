@@ -12,12 +12,14 @@
 
 #include <gopp/fmt.hpp>
 #include <gopp/os.hpp>
+#include <gopp/syscall.hpp>
 #include <gopp/term.hpp>
 
 #if !defined(_WIN32)
 #include <mimalloc.h>
 #endif
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -36,6 +38,31 @@ namespace {
 [[gnu::constructor(102)]] void smallPages() { mi_option_set(mi_option_allow_thp, 0); }
 #endif
 
+// The soft limit of open files raised to the hard limit, as a Go program's
+// runtime does at start: a build stages many files at once, its jobs' at
+// full parallelism, past the 1024 a terminal's shell often sets (a jolt
+// generate compdb at 16 CPUs failed with "No file descriptors available").
+// macOS refuses more than OPEN_MAX (10240) for an unlimited hard limit.
+// Only the client, worker and other commands: not the helpers and the
+// sandbox's init above.
+void raiseOpenFiles() {
+#if !defined(_WIN32)
+    gopp::syscall::Rlimit lim;
+    if (gopp::syscall::Getrlimit(gopp::syscall::RLIMIT_NOFILE_, &lim) || lim.Cur >= lim.Max) return;
+    const std::uint64_t cur = lim.Cur;
+    lim.Cur = lim.Max;
+    if (!gopp::syscall::Setrlimit(gopp::syscall::RLIMIT_NOFILE_, &lim)) return;
+#if defined(__APPLE__)
+    if (cur < 10240) {
+        lim.Cur = 10240;
+        (void)gopp::syscall::Setrlimit(gopp::syscall::RLIMIT_NOFILE_, &lim);
+    }
+#else
+    (void)cur;
+#endif
+#endif
+}
+
 int run(int argc, char** argv) {
     // Started as pkg-config, in a job's sandbox (PKGCONFIG-001).
     if (auto code = jolt::pkgconfig::ProgramMain(argc, argv)) return *code;
@@ -53,6 +80,7 @@ int run(int argc, char** argv) {
     if (auto code = jolt::cxx::SplitDebugMain(argc, argv)) return *code;
     // The same executable is the sandbox's PID 1 (ADR-0008).
     if (auto code = jolt::sandbox::InitMain(argc, argv)) return *code;
+    raiseOpenFiles();
     std::vector<std::string> args(argv + 1, argv + argc);
     // x/term's descriptors: 1 and 2 on Linux, the console's handles on
     // Windows.
