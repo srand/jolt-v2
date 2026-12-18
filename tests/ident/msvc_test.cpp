@@ -307,8 +307,8 @@ TEST_F(MsvcSearchTest, CXX009_EachPartOfTheKeptDiscoverysKeyIsChecked) {
     };
 #if !defined(_WIN32)
     // vswhere.exe, replaced: a new link to the test program. (On Windows
-    // the fake's is a hard link, and another to the same file is the same
-    // file, rightly not noticed.)
+    // the fake's is a hard link to the running test program, which can't
+    // be replaced.)
     rediscovers("vswhere.exe", [&] { fake->InstallVswhere(); });
 #endif
     // An instance of the Visual Studio Installer, added or removed.
@@ -320,16 +320,15 @@ TEST_F(MsvcSearchTest, CXX009_EachPartOfTheKeptDiscoverysKeyIsChecked) {
         fake->SetDefaultTools(vs2019, "14.29.30140");
     });
     // A tool of an installation, replaced.
+#if !defined(_WIN32)
+    // (On Windows the fake's link.exe is a hard link to the running test
+    // program, which can't be deleted.)
     rediscovers("link.exe", [&] {
         const std::string link = Join(vs2022, "VC/Tools/MSVC/14.42.34433/bin/Hostx64/x64/link.exe");
-#if defined(_WIN32)
-        // A hard link to the read-only test program, which Windows deletes
-        // only once it is writable.
-        (void)gopp::os::Chmod(link, 0777);
-#endif
         Remove(link);
         WriteFile(link, "MZ another link.exe\n");
     });
+#endif
     // A Windows SDK, added.
     rediscovers("an SDK", [&] { fake->Sdk("10.0.26100.0"); });
     // And removed.
