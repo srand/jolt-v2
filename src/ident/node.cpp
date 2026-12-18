@@ -203,11 +203,29 @@ std::variant<NodeToolchain, std::string> DiscoverNode(const std::string& node_ex
     t.identity = std::get<Digest>(id);
     // The shared libraries node loads, which jobs read (SANDBOX-001 rule
     // 3): a distribution's node, such as Ubuntu's, is a small program that
-    // loads libnode.
+    // loads libnode. Their content is part of the identity (rule 1).
+    std::vector<std::string> libs;
     for (const auto& lib : SharedLibraries(t.node)) {
         auto [lreal, lerr] = CanonicalPath(lib);
+        const std::string l = lerr ? lib : lreal;
         if (std::find(t.dirs.begin(), t.dirs.end(), lib) == t.dirs.end()) t.dirs.push_back(lib);
-        if (!lerr && lreal != lib && std::find(t.dirs.begin(), t.dirs.end(), lreal) == t.dirs.end()) t.dirs.push_back(lreal);
+        if (l != lib && std::find(t.dirs.begin(), t.dirs.end(), l) == t.dirs.end()) t.dirs.push_back(l);
+        if (std::find(libs.begin(), libs.end(), l) == libs.end()) libs.push_back(l);
+    }
+    if (!libs.empty()) {
+        std::sort(libs.begin(), libs.end());
+        Hasher h;
+        Encoder e(h);
+        e.Field("node-toolchain-libraries");
+        e.Bytes(t.identity);
+        e.List(libs.size());
+        for (const auto& l : libs) {
+            auto hash = index.Hash(l);
+            if (!hash) return std::format("the node toolchain's library {} can't be read", l);
+            e.String(l);
+            e.Bytes(*hash);
+        }
+        t.identity = h.Final();
     }
     return t;
 }

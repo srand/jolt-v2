@@ -42,6 +42,8 @@ struct LockedPackage {
     std::string integrity;  // as written, "" if the entry has none
     bool link = false;      // a link to a directory of the project (an npm workspace)
     bool bundled = false;   // inBundle: inside another package's tarball
+    bool optional = false;  // optional or devOptional
+    std::vector<std::string> os, cpu;  // its "os" and "cpu" lists, as written
 };
 
 struct Lock {
@@ -77,7 +79,22 @@ struct Tarball {
 // reason: an entry without integrity or with only a sha1 one, a resolved
 // URL outside the registry, a dependency from git, and a file: or link:
 // dependency that names a directory outside the project (rule 5).
-std::variant<std::vector<Tarball>, std::string> Plan(const Lock& lock, const std::string& registry);
+//
+// With an os and a cpu as npm names them (NpmOs, NpmCpu), the optional
+// packages whose os or cpu lists exclude them are left out, as npm ci
+// doesn't install them there (rule 3).
+std::variant<std::vector<Tarball>, std::string> Plan(const Lock& lock, const std::string& registry, const std::string& os = {},
+                                                    const std::string& cpu = {});
+
+// npm's name of a configuration's os (linux, darwin, win32) and arch (x64,
+// arm64, ...), or the name itself when npm has no other.
+std::string NpmOs(const std::string& os);
+std::string NpmCpu(const std::string& arch);
+
+// Whether an os or cpu list of package.json allows value: an empty list
+// allows any; "!x" excludes x; a list with names that don't start with "!"
+// allows only those.
+bool PlatformAllows(const std::vector<std::string>& list, const std::string& value);
 
 // The sha512 of an integrity (a Subresource Integrity string of one or
 // more hashes separated by spaces), base64; nothing if it has none.

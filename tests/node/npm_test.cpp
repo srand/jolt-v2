@@ -10,6 +10,9 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <format>
+
 using namespace jolt::node;
 
 namespace {
@@ -74,6 +77,49 @@ TEST(NODE001, Unit_PlanMapsPublicRegistry) {
     auto mirror = Plan(parse(lockV3), "https://npm.example.com/mirror/");
     ASSERT_EQ(mirror.index(), 0u);
     EXPECT_EQ(std::get<std::vector<Tarball>>(mirror)[0].url, "https://npm.example.com/mirror/@scope/x/-/x-2.0.0.tgz");
+}
+
+// Rule 3: optional packages whose os or cpu exclude the configuration's
+// platform aren't fetched; others, and packages that aren't optional, are.
+TEST(NODE001, Unit_PlanSkipsOptionalPackagesOfOtherPlatforms) {
+    const std::string sha = "XI5MPzVNApjAyhQzphX8BkmKsKUxD4LdyK24iZeQ5oTtwnfI2DQX8u1HrdCKlrqVgy8PJnHVRthGhutdbuCuqI2w==";
+    auto entry = [&](const std::string& name, const std::string& extra, int n) {
+        // A distinct integrity per entry, so that none is merged with another.
+        std::string i = sha;
+        i[0] = static_cast<char>('A' + n);
+        return std::format(R"("node_modules/{}": {{"version": "1.0.0", "resolved": "https://registry.npmjs.org/{}/-/{}-1.0.0.tgz", "integrity": "sha512-{}"{}}})",
+                           name, name, name.substr(name.rfind('/') + 1), i, extra);
+    };
+    const std::string text = "{\"lockfileVersion\": 3, \"packages\": {\"\": {}, " +
+                             entry("@esbuild/linux-x64", R"(, "optional": true, "os": ["linux"], "cpu": ["x64"])", 0) + ", " +
+                             entry("@esbuild/darwin-arm64", R"(, "optional": true, "os": ["darwin"], "cpu": ["arm64"])", 1) + ", " +
+                             entry("@esbuild/win32-x64", R"(, "dev": true, "optional": true, "os": ["win32"], "cpu": ["x64"])", 2) + ", " +
+                             entry("@esbuild/linux-arm64", R"(, "devOptional": true, "os": ["linux"], "cpu": ["arm64"])", 3) + ", " +
+                             entry("not-windows", R"(, "optional": true, "os": ["!win32"])", 4) + ", " +
+                             entry("fsevents-like", R"(, "os": ["darwin"])", 5) + "}}";
+    auto names = [&](const std::string& os, const std::string& cpu) {
+        auto plan = Plan(parse(text), "https://npm.example.com/", os, cpu);
+        EXPECT_EQ(plan.index(), 0u);
+        std::vector<std::string> out;
+        if (plan.index() == 0) {
+            for (const auto& t : std::get<0>(plan)) out.push_back(t.name);
+        }
+        std::sort(out.begin(), out.end());
+        return out;
+    };
+    // fsevents-like isn't optional: it is fetched everywhere.
+    EXPECT_EQ(names(NpmOs("linux"), NpmCpu("amd64")), (std::vector<std::string>{"@esbuild/linux-x64", "fsevents-like", "not-windows"}));
+    EXPECT_EQ(names(NpmOs("macos"), NpmCpu("arm64")), (std::vector<std::string>{"@esbuild/darwin-arm64", "fsevents-like", "not-windows"}));
+    EXPECT_EQ(names(NpmOs("windows"), NpmCpu("amd64")), (std::vector<std::string>{"@esbuild/win32-x64", "fsevents-like"}));
+    EXPECT_EQ(names(NpmOs("linux"), NpmCpu("arm64")), (std::vector<std::string>{"@esbuild/linux-arm64", "fsevents-like", "not-windows"}));
+    // Without a platform, every entry.
+    EXPECT_EQ(names("", "").size(), 6u);
+    EXPECT_EQ(NpmOs("macos"), "darwin");
+    EXPECT_EQ(NpmOs("windows"), "win32");
+    EXPECT_EQ(NpmCpu("amd64"), "x64");
+    EXPECT_TRUE(PlatformAllows({}, "linux"));
+    EXPECT_FALSE(PlatformAllows({"!linux"}, "linux"));
+    EXPECT_TRUE(PlatformAllows({"!win32"}, "linux"));
 }
 
 TEST(NODE001, Unit_PlanErrors) {

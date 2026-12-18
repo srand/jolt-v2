@@ -35,14 +35,16 @@ config linux-amd64 {
 `version = "22"` matches 22.11.0; a machine without a node of that version
 fails the build before it starts. The toolchain's identity is its version
 and the content of `node`, of npm's package directory and of node's
-headers (`include/node`); for a node of the Nix store, the names of its
+headers (`include/node`), and, for a node outside the Nix store, of the
+shared libraries it loads; for a node of the Nix store, the names of its
 store paths.
 
 A toolchain can come from a task instead, with `task = <task>`: the task
 exports `export toolchain { kind = "node"  node = "<path>"  npm = "<path>" }`,
 where `node` is the program and `npm` npm's package directory (the one with
 npm's `package.json` and `bin/npm-cli.js`), relative to the outputs of the
-task's jobs.
+task's jobs. Its identity is the fingerprints of the jobs that produce
+them.
 
 A task that uses an npm rule in a configuration that names no node
 toolchain is an evaluation error.
@@ -52,7 +54,10 @@ toolchain is an evaluation error.
 For each package directory (`npm.dir`, the recipe's directory by default)
 Jolt runs one `npm.packages` job: it reads `package-lock.json`
 (lockfileVersion 2 or 3, which npm 7 and later write) and fetches the
-tarball of each package it lists over HTTPS. The registry is the client's
+tarball of each package it lists over HTTPS, except the optional packages
+whose `os` or `cpu` exclude the configuration's platform (npm's `linux`,
+`darwin` or `win32`, and `x64` or `arm64`), which `npm ci` doesn't install
+there either. The registry is the client's
 `npm_config_registry`, `https://registry.npmjs.org/` if unset; a resolved
 URL of `registry.npmjs.org` is fetched from that registry under the same
 path, so a mirror works without changing the lock. Credentials for the

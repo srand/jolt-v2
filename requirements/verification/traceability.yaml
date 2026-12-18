@@ -6527,15 +6527,18 @@ requirements:
   # NODE-001: the toolchain kind node (src/dsl/config.cpp), found and
   # identified as a java toolchain is (src/ident/node.cpp: the canonical
   # node, node --version, npm's package directory from npm's links or the
-  # prefix's lib/node_modules/npm, and the hashes of node, npm's directory
-  # and include/node, or a Nix node's store closures), its version checked
+  # prefix's lib/node_modules/npm, and the hashes of node, npm's directory,
+  # include/node and, outside Nix, the shared libraries node loads, or a Nix
+  # node's store closures), its version checked
   # before the build (Session, CheckNodeToolchain); a toolchain from a task
   # (Session::nodeFromTask, the fields jolt.node and jolt.npm), whose
   # identity is the producing jobs' fingerprints. npm.packages
   # (Executor::runNpmPackages over runLockfileFetch, src/node/npm.cpp:
   # package-lock.json v2/v3, the registry from npm_config_registry, which
   # the session sets as the job's registry field, URLs of registry.npmjs.org
-  # mapped to it, sha512 checked, the tarballs written as npm's cacache
+  # mapped to it, optional packages whose os or cpu exclude the
+  # configuration's execution platform left out (NpmOs, NpmCpu), sha512
+  # checked, the tarballs written as npm's cacache
   # content) and npm.install (src/node/primitives.cpp and Jolt's npm helper,
   # src/node/helper.cpp, the jolt executable as jolt-npm: npm ci --offline
   # in the job's output); one of each per dir of a task (src/dsl/rules.cpp

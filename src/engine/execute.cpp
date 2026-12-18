@@ -5031,19 +5031,30 @@ RunResult Executor::runNpmPackages(const RunRequest& req, const std::string& roo
         return res;
     }
     const std::string url = std::get<0>(registry);
+    // The platform npm ci installs for, the configuration's execution
+    // platform: optional packages for others aren't fetched (rule 3).
+    std::string os, cpu;
+    if (req.config) {
+        auto attr = [&](const char* name) {
+            auto it = req.config->attrs.find(name);
+            return it == req.config->attrs.end() ? std::string() : it->second.Plain();
+        };
+        os = node::NpmOs(req.config->exec_os.empty() ? attr("os") : req.config->exec_os);
+        cpu = node::NpmCpu(req.config->exec_arch.empty() ? attr("arch") : req.config->exec_arch);
+    }
     LockfileFetch f;
     f.inputs = {lock};
-    // The registry's URL counts, not the tarballs, which their integrity
-    // hashes pin (rule 9).
-    f.influences = {{"registry", url}};
+    // The registry's URL and the platform count, not the tarballs, which
+    // their integrity hashes pin (rule 9).
+    f.influences = {{"registry", url}, {"platform", os + "/" + cpu}};
     f.dir = node::CacheDir;
-    f.fetch = [&, lock, url](const std::string& out, const std::string& tmp, const download::Options& o) -> std::optional<std::string> {
-        debug(std::format("registry: {}", url));
+    f.fetch = [&, lock, url, os, cpu](const std::string& out, const std::string& tmp, const download::Options& o) -> std::optional<std::string> {
+        debug(std::format("registry: {}, platform: {}/{}", url, os, cpu));
         auto text = readWhole(slash(root, lock));
         if (!text) return std::format("{} can't be read", lock);
         auto parsed = node::ParseLock(*text);
         if (auto* e = std::get_if<std::string>(&parsed)) return std::format("{}: {}", lock, *e);
-        auto plan = node::Plan(std::get<node::Lock>(parsed), url);
+        auto plan = node::Plan(std::get<node::Lock>(parsed), url, os, cpu);
         if (auto* e = std::get_if<std::string>(&plan)) return std::format("{}: {}", lock, *e);
         return node::FetchTarballs(std::get<std::vector<node::Tarball>>(plan), out, tmp, o);
     };

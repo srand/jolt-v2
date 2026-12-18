@@ -113,6 +113,20 @@ std::variant<Lock, std::string> ParseLock(std::string_view text) {
         if (const auto* x = member(e, "integrity")) p.integrity = str(*x);
         if (const auto* x = member(e, "link")) p.link = x->IsBool() && x->AsBool();
         if (const auto* x = member(e, "inBundle")) p.bundled = x->IsBool() && x->AsBool();
+        for (const char* f : {"optional", "devOptional"}) {
+            if (const auto* x = member(e, f); x && x->IsBool() && x->AsBool()) p.optional = true;
+        }
+        auto names = [&](const char* f, std::vector<std::string>& to) {
+            const auto* x = member(e, f);
+            if (!x) return;
+            if (x->IsString()) {
+                to.push_back(str(*x));
+            } else if (x->IsArray()) {
+                for (const auto& y : x->AsArray()) to.push_back(str(y));
+            }
+        };
+        names("os", p.os);
+        names("cpu", p.cpu);
         lock.packages.push_back(std::move(p));
     }
     return lock;
@@ -176,12 +190,39 @@ std::string Sha512Base64(std::string_view data) {
     return gopp::base64::StdEncoding.EncodeToString(sum).str();
 }
 
-std::variant<std::vector<Tarball>, std::string> Plan(const Lock& lock, const std::string& registry) {
+std::string NpmOs(const std::string& os) {
+    if (os == "macos") return "darwin";
+    if (os == "windows") return "win32";
+    return os;
+}
+
+std::string NpmCpu(const std::string& arch) {
+    if (arch == "amd64") return "x64";
+    if (arch == "386") return "ia32";
+    return arch;
+}
+
+bool PlatformAllows(const std::vector<std::string>& list, const std::string& value) {
+    bool positive = false, listed = false;
+    for (const auto& v : list) {
+        if (v.starts_with("!")) {
+            if (v.substr(1) == value) return false;
+        } else {
+            positive = true;
+            if (v == value) listed = true;
+        }
+    }
+    return !positive || listed;
+}
+
+std::variant<std::vector<Tarball>, std::string> Plan(const Lock& lock, const std::string& registry, const std::string& os, const std::string& cpu) {
     std::vector<Tarball> out;
     std::set<std::string> seen;
     for (const auto& p : lock.packages) {
         const std::string what = std::format("the package {} {}", p.name, p.version.empty() ? std::string("(no version)") : p.version);
         if (p.bundled) continue;  // inside its parent's tarball
+        // An optional package for another platform (rule 3).
+        if (p.optional && ((!os.empty() && !PlatformAllows(p.os, os)) || (!cpu.empty() && !PlatformAllows(p.cpu, cpu)))) continue;
         // A directory of the project, as an npm workspace's: its own files.
         if (p.key.find("node_modules/") == std::string::npos) {
             if (!below(p.key)) return std::format("{}: the lock's entry \"{}\" names a directory outside the project", what, p.key);
