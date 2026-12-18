@@ -29,7 +29,7 @@ Feature: Compile Windows resources, version information and an application manif
 
   @CXX-017-S04
   Scenario: Version information from params
-    Given "app" sets cxx.version = "2.5.1" and cxx.version_info = {"CompanyName": "Acme AB", "FileDescription": "Acme app"}
+    Given "app" sets cxx.version = "2.5.1" and cxx.version_info = { "CompanyName" = "Acme AB", "FileDescription" = "Acme app" }
     When the user runs "jolt build app@windows-amd64-gcc"
     Then "app.exe" has a VERSIONINFO with FILEVERSION and PRODUCTVERSION 2,5,1,0 and FILETYPE VFT_APP
     And its string table "040904B0" holds CompanyName "Acme AB", FileDescription "Acme app", FileVersion "2.5.1" and ProductVersion "2.5.1"
@@ -42,7 +42,7 @@ Feature: Compile Windows resources, version information and an application manif
 
   @CXX-017-S06
   Scenario: An unknown version_info key is an error
-    Given "app" sets cxx.version = "1.0" and cxx.version_info = {"CompanyNmae": "Acme AB"}
+    Given "app" sets cxx.version = "1.0" and cxx.version_info = { "CompanyNmae" = "Acme AB" }
     When the user runs "jolt build app@windows-amd64-gcc"
     Then the build fails with an evaluation error naming "app" and "CompanyNmae" and listing the standard names
 

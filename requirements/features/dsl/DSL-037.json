@@ -1,0 +1,47 @@
+{
+  "id": "DSL-037",
+  "title": "Lay out a named artifact's files with place statements in its export block",
+  "type": "functional",
+  "priority": "medium",
+  "status": "draft",
+  "intent": "Rule and task authors decide where each file of a named artifact appears (flattened, collected from a subdirectory, placed into a subdirectory or renamed), as legacy Jolt's artifact.collect allowed, so that artifacts such as a documentation site or a staged tree land where users expect them, at <task>/<artifact>/index.html rather than <task>/<artifact>/html/index.html, without any rule-specific placement in Jolt.",
+  "preconditions": [
+    "The workspace contains a jolt.workspace file at its root."
+  ],
+  "rules": [
+    "An export block (DSL-009), a rule's or a task's, may hold place statements: place <source> at \"<dest>\" [from <dir>] [flatten]. <source> is a path or list<path> of files and directories that jobs of the same task produce (outputs(...), DSL-008, with patterns as DSL-031 allows, or a result's path); <dest> is a relative path inside the artifact, or \".\" for its root; from names a directory that jobs of the task produce, by path, such as outputs(\"html/\")[0].",
+    "Without place statements an artifact's files are laid out as now: each at its path in the output of the job that produces it (ENGINE-004 rule 11). With place statements, each file of a source is laid out at <dest>/<rel>, where <rel> is its path relative to from if given, otherwise its path in its job's output; a directory source contributes each file below it. With flatten, <rel> is the file's name alone, and a directory source contributes the files directly in it. A <dest> that doesn't end with / and isn't \".\" renames: its source must be exactly one file, laid out at <dest>. Files of the artifact's fields that no place statement covers keep their default place.",
+    "The layout is the artifact's: Jolt places it in .jolt/out at .jolt/out/<config>/<task>/<artifact>/<layout path> (amending ENGINE-004 rule 11), stages it for a job that reads it at /jolt/deps/<config>/<task>/<artifact>/<layout path> (SANDBOX-001), and a field's path read by a dependent task (deps.<artifact>.<field>, <task>.<artifact>.<field>) is the file's or directory's place in the layout. A field holding a directory whose files the layout spreads over several places is an evaluation error naming the field.",
+    "The layout is computed at evaluation from the export blocks and is part of the fingerprints of the jobs that read the artifact, not of the jobs that produce it: changing a place statement places the cached files anew without running the producing jobs again.",
+    "Each of these is an evaluation error naming the export block's location: two files laid out at one path, also naming both sources; a <dest> that is absolute or has a .. part; a rename whose source isn't one file; a from that isn't a directory some source lies below, also naming the source; a source that no job of the task produces.",
+    "Symbolic links in a job's output stay symbolic links in the layout (ENGINE-004 rule 15); there is no option to follow them.",
+    "The builtin rules use it where a job writes its result into one directory of its output: rule.mkdocs and rule.doxygen place their html (and xml) directory's contents at the artifact's root (DOCS-001, DOCS-002), so the site is at .jolt/out/<config>/<task>/html/index.html; rule.tree's tree artifact places its tree/ directory's contents at its root (FILES-001)."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "DSL-037-S01",
+    "DSL-037-S02",
+    "DSL-037-S03",
+    "DSL-037-S04",
+    "DSL-037-S05",
+    "DSL-037-S06",
+    "DSL-037-S07"
+  ],
+  "contracts": [],
+  "decisions": [],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ],
+    "notes": "Drafted 2026-12-18 after the user asked for an artifact layout that works everywhere, as legacy Jolt's artifact.collect (dest, flatten, cwd, renaming) did, in place of the DOCS-only placement special case (ENGINE-004 rule 11). Awaiting review."
+  },
+  "open_questions": [
+    "Syntax: place <source> at \"<dest>\" [from <dir>] [flatten] as drafted, or a map like rule.tree's files ({ \"<dest>\" = <source> })? Statements allow several sources into one directory and per-statement options; a map can't hold one key twice.",
+    "Should dependency staging (/jolt/deps) follow the layout too, as drafted, so an artifact looks the same everywhere, or only .jolt/out placement?",
+    "Should rule.tree's tree artifact and rust's crates switch to their directory's contents (changing their placed paths), or only the DOCS rules? Drafted: tree and DOCS; crates unchanged.",
+    "Legacy collect could follow symbolic links (symlinks=False copied the target). Drafted: links stay links. Is following them needed?"
+  ]
+}

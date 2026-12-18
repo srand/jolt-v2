@@ -61,7 +61,7 @@ Feature: Write a software bill of materials of a task and its dependencies with 
     Given "jolt build app.sbom" succeeded on one machine and its document was kept
     When the user runs "jolt build --force app.sbom" on another machine with an empty local cache
     Then the new document is byte for byte the same as the kept one
-    And it has no metadata.timestamp, and its serialNumber is "urn:uuid:" followed by a version 8 UUID
+    And it has no metadata.timestamp, and its serialNumber is "urn:uuid:" followed by a version 5 UUID
 
   @SBOM-001-S05
   Scenario: The document is cached until a task of the closure changes
@@ -134,7 +134,7 @@ Feature: Write a software bill of materials of a task and its dependencies with 
     Given the task "base" pulls "docker.io/library/busybox" with digest "sha256:7b3ccabffc97de872a30dfd234fd972a66d247c8cfc69b0550f276481852627c" and platform "linux/amd64" with rule.oci.pull
     And "app.sbom" requires "base"
     When the user runs "jolt build app.sbom"
-    Then the document has a component with the purl "pkg:oci/busybox@sha256%3A7b3ccabffc97de872a30dfd234fd972a66d247c8cfc69b0550f276481852627c?arch=amd64&repository_url=docker.io%2Flibrary%2Fbusybox"
+    Then the document has a component with the purl "pkg:oci/busybox@sha256%3A7b3ccabffc97de872a30dfd234fd972a66d247c8cfc69b0550f276481852627c?arch=amd64&repository_url=docker.io/library/busybox"
 
   @SBOM-001-S15
   Scenario: A git checkout is listed by its URL and commit

@@ -29,6 +29,27 @@ Feature: Find an installed msvc and its Windows SDK with vswhere
 
   @CXX-009-S05
   Scenario: A worker reports its msvc installations
-    Given the machine of S01 runs "jolt worker" without a toolchains list
+    Given the machine of S01, whose Visual Studio 2022 Build Tools also have the x64-hosted arm64 tools, runs "jolt worker" without a toolchains list
     When it registers with the scheduler
-    Then it reports two toolchains of kind msvc, 19.42.34436 and 19.29.30154, with their cl.exe paths and identities
+    Then it reports three toolchains of kind msvc: 19.42.34436 for x64, 19.42.34436 for arm64 and 19.29.30154 for x64, each with its cl.exe path and an identity of its own
+    And a job of lib@windows-arm64-msvc can be scheduled on it
+
+  @CXX-009-S06
+  Scenario: A definition's cl picks the MSVC version it belongs to
+    Given the Visual Studio 2022 Build Tools of S01 also hold the MSVC tools 14.38.33130, whose cl.exe reports 19.38.33141, while Microsoft.VCToolsVersion.default.txt names the 19.42.34436 tools
+    And "rules/toolchains.rules" defines toolchain msvc1438 : msvc { cl = "C:/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/VC/Tools/MSVC/14.38.33130/bin/Hostx64/x64/cl.exe" }
+    When the user builds "lib" in a configuration that uses msvc1438
+    Then each compile runs that 19.38.33141 cl.exe with /I for the 14.38.33130 include directory, and the archive is made by the lib.exe beside it
+
+  @CXX-009-S07
+  Scenario: A second build reuses the kept discovery
+    Given the machine of S01, where "jolt build lib@windows-amd64-msvc" has succeeded
+    When the user runs "jolt build lib@windows-amd64-msvc" again
+    Then neither vswhere.exe nor any cl.exe runs to discover the toolchain, and the compiles' fingerprints are those of the first build
+
+  @CXX-009-S08
+  Scenario: An updated installation is discovered again
+    Given the machine of S07
+    And the Visual Studio Installer has updated the Build Tools to tools whose cl.exe reports 19.43.34808
+    When the user runs "jolt build lib@windows-amd64-msvc"
+    Then vswhere.exe runs and each compile runs the 19.43.34808 cl.exe

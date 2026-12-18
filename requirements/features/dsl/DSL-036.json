@@ -1,0 +1,46 @@
+{
+  "id": "DSL-036",
+  "title": "An artifact field takes a value that its producing job computes",
+  "type": "functional",
+  "priority": "medium",
+  "status": "draft",
+  "intent": "Rule authors export values that are only known once a job has run, such as the hashes of license files (SBOM-001 rule 13), as typed fields of a named artifact, so that the rules and jobs of dependent tasks read them like any other field instead of parsing a file the producer wrote.",
+  "preconditions": [
+    "The workspace contains a jolt.workspace file at its root."
+  ],
+  "rules": [
+    "In a rule's export block (DSL-009), a field may be given the value job_value(<path>), where <path> is one file that one job of the same task produces, as outputs(\"<name>\")[0] names it (DSL-008). The field must declare its type (DSL-009 rule 2); it may be any type a param may have except path, list<path> and map<string, path>. A task's export block can't give or change such a field. Anything else is an evaluation error naming the field and the location: job_value outside a rule's export block, a <path> that isn't one output of one job of the task, a field without a declared type or of a path type.",
+    "The producing job writes that file as JSON: an object for a map, an array for a list, a string, a number (an integer for int) or true or false. When the job succeeds, Jolt reads the file and converts it to the field's type as a param value is converted (DSL-001); a file that is missing, isn't JSON or doesn't convert fails the job, before anything is published (CACHE-INV-002), with an error naming the task, the artifact, the field, the file and, for a conversion, the JSON path of the first value that doesn't convert and the type expected. The value is published with the job's artifact and is part of it in the cache (CACHE-001): a cache hit gives the value without running the job.",
+    "At evaluation the value isn't known. Reading the field, as deps.<artifact>.<field> or <task>.<artifact>.<field> (DSL-009 rules 6 and 9), gives a deferred value of the field's type that can only be passed on whole: given to a field of a job, assigned to an export field, or added with + to a list or map that is itself only passed on. Comparing it, switching on it, interpolating it into a string, reading an element, member or its length, iterating over it, or passing it to a builtin function other than unique is an evaluation error naming the field, saying that its value is only known when the job that produces it has run, and naming the location.",
+    "A job given a deferred value waits for the producing job (or the lookup that hit, ENGINE-004 rule 8) and gets the value in place of the deferred one before it runs, on the client or on a worker (DIST-001), in its fields as the job kind reads them (primitive jobs) or as a param (a Python job, DSL-024, gets the converted value). The fingerprint of the waiting job counts the producing job's fingerprint in place of the value (DSL-009 rule 11), so that the value, which that fingerprint determines, isn't needed to compute it and a change of the producer that changes the value changes the reader's fingerprint.",
+    "jolt inspect (ENGINE-010) shows a deferred field as <computed by <job>> until the value is known, and the value once the build has made or fetched the artifact.",
+    "SBOM-001 rule 13's license artifact uses it: rule.sbom.license exports files = job_value(<the sbom.license job's manifest>), a map<string, string> from each name of files to \"sha256:<hex>\"."
+  ],
+  "invariants": [
+    "IDENT-INV-001",
+    "CACHE-INV-002"
+  ],
+  "scenarios": [
+    "DSL-036-S01",
+    "DSL-036-S02",
+    "DSL-036-S03",
+    "DSL-036-S04",
+    "DSL-036-S05",
+    "DSL-036-S06"
+  ],
+  "contracts": [],
+  "decisions": [],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ],
+    "notes": "Drafted 2026-12-18 from the user's decision that SBOM-001 rule 13's license artifact keeps its map of hashes, which needs the engine to export values a job computes. Awaiting review."
+  },
+  "open_questions": [
+    "Name of the function: job_value(<path>) as drafted, or another (computed, from_json)?",
+    "Remote: drafted so a worker resolves the deferred value from the artifact it stages (DIST-001), so the client needn't fetch it. Alternatively the client resolves it before sending the job, which requires fetching it from the shared cache.",
+    "Should a task's export block be allowed to pass a deferred value on (exports.x.y = deps.z.w), or only rules? Drafted: rules and task export blocks may pass it on whole (rule 3), but only a rule's export block may create one (rule 1).",
+    "Out of scope as drafted: deferred values in paths, and using one to decide which jobs a task declares (that would need dynamic dependencies)."
+  ]
+}
