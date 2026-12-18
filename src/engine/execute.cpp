@@ -8693,6 +8693,17 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             const auto type = typeOf(src);
             if (!f.producer.empty() && type && type->IsDir()) {
                 serr = os::MkdirAll(to, 0777);
+                // A directory of its artifact, with the files below it, as
+                // a .NET program's lib/ (DOTNET-003 rule 7).
+                std::string prefix = f.text;
+                if (!prefix.ends_with('/')) prefix += '/';
+                if (auto a = cache_.Read(ident::Hex(req.producers.at(f.producer))); auto* art = std::get_if<cache::Artifact>(&a)) {
+                    for (const auto& e : art->files) {
+                        if (!e.path.starts_with(prefix) || e.path.size() == prefix.size()) continue;
+                        dsl::Value v = dsl::Value::Generated(f.producer, e.path);
+                        if (std::find(files.begin(), files.end(), v) == files.end()) files.push_back(std::move(v));
+                    }
+                }
             } else if (!f.producer.empty() && type && (*type & os::ModeSymlink)) {
                 auto [target, lerr] = filepath::Readlink(src);
                 serr = lerr;

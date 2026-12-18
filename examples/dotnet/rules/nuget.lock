@@ -1,0 +1,11 @@
+{
+  "input_hash": "c89174a35735666983c8dac61a42d4023f005fd08e825ae261989b8f6e2657d8",
+  "packages": {
+    "Humanizer.Core/2.14.1": {
+      "deps": [],
+      "sha512": "yzqGU/HKNLZ9Uvr6kvSc3wYV/S5O/IvklIUW5WF7MuivGLY8wS5IZnLPkt7D1KW8Et2Enl0I3Lzg2vGWM24Xsw=="
+    }
+  },
+  "target_framework": "net8.0",
+  "version": 1
+}

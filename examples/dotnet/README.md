@@ -39,10 +39,28 @@ DOTNET_ROOT=$(dirname "$(readlink -f "$(command -v dotnet)")") .jolt/out/linux-a
 ```
 
 ```text
+$ jolt build
+succeeded toolchain.discover linux-amd64 dotnet (0.2 s)
+succeeded index . (0.0 s)
+succeeded net8@linux-amd64 dotnet.packages (0.3 s)
+succeeded text@linux-amd64 dotnet.compile text.dll (1.7 s)
+warning CS1701: Assuming assembly reference 'System.Runtime, Version=6.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a' used by 'Humanizer' matches identity 'System.Runtime, Version=8.0.0.0, Culture=neutral, PublicKeyToken=b03f5f7f11d50a3a' of 'System.Runtime', you may need to supply runtime policy
+succeeded greeter@linux-amd64 dotnet.compile greeter.dll (2.3 s)
+succeeded greeter@linux-amd64 dotnet.bin greeter (0.0 s)
+build succeeded in 4.5 s
+$ DOTNET_ROOT=... .jolt/out/linux-amd64/greeter/bin/greeter ada_lovelace alan_turing
 Hello, Ada lovelace!
 Hello, Alan turing!
 Greeted two.
 ```
+
+csc's warning CS1701 says that Humanizer's `net6.0` assembly was built
+against .NET 6's `System.Runtime`; the .NET 8 runtime runs it.
+
+After changing the version of a package in `rules/dotnet.rules`, run
+`jolt nuget lock net8` again: it prints each package it added, removed or
+changed (`changed Humanizer.Core 2.14.1 -> <new version>`) and rewrites
+the lock.
 
 The launcher runs `$DOTNET_ROOT/dotnet`, or the `dotnet` on `PATH` when
 `DOTNET_ROOT` is unset. The compile jobs run csc without network and
