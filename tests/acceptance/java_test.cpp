@@ -54,6 +54,13 @@ protected:
     std::map<std::string, std::string> jars;    // by lock key
     std::string clientConf;
     std::optional<std::string> savedPath;
+    // DOWNLOAD-003: what the repository requires in Authorization (nothing
+    // if empty), the status it refuses others with, what it received, and
+    // the client's environment with the secret (this process's if unset).
+    std::string requiredAuth;
+    int refusal = 401;
+    std::vector<std::string> authorizations;
+    std::optional<std::vector<std::pair<std::string, std::string>>> environment;
 
     void SetUp() override {
         if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
@@ -76,6 +83,11 @@ protected:
             {
                 std::lock_guard lock(mu);
                 requested.push_back(r.URL.Path.str());
+                authorizations.push_back(r.Header.Get("Authorization").str());
+                if (!requiredAuth.empty() && r.Header.Get("Authorization").str() != requiredAuth) {
+                    w.WriteHeader(refusal);
+                    return;
+                }
                 if (auto it = served.find(r.URL.Path.str()); it != served.end()) {
                     body = it->second;
                     found = true;
@@ -207,11 +219,40 @@ protected:
         o.print = [this](const std::string& s) { printed += s; };
         o.http.transport = server->Client().Transport;
         o.client_config = clientConf;
+        if (environment) {
+            o.environment = environment;
+            o.machine_file = Join(base, "machine.conf");
+        }
         return RunSession(o);
     }
     std::vector<std::string> requests() {
         std::lock_guard lock(mu);
         return requested;
+    }
+    // DOWNLOAD-003: client.conf with the maven block and a credentials
+    // entry of kind for the repository's host, whose secret maven_token is
+    // value in the client's environment.
+    void credential(const std::string& kind, const std::string& value) {
+        const std::string host = server->URL.str().substr(std::string("https://").size());
+        std::string entry = "  \"" + host + "\" {\n    kind     = \"" + kind + "\"\n    secret   = \"maven_token\"\n";
+        if (kind == "basic") entry += "    username = \"ci\"\n";
+        WriteFile(clientConf, std::format("maven {{\n  repository = \"{}/maven2\"\n}}\ncredentials {{\n{}  }}\n}}\n", server->URL.str(), entry));
+        WriteFile(Join(base, "machine.conf"), "");
+        environment.emplace();
+        for (const auto& kv : gopp::os::Environ()) {
+            std::string e = kv.str();
+            auto eq = e.find('=');
+            if (eq == std::string::npos || e.starts_with("JOLT_SECRET_")) continue;
+            environment->emplace_back(e.substr(0, eq), e.substr(eq + 1));
+        }
+        environment->emplace_back("JOLT_SECRET_MAVEN_TOKEN", value);
+    }
+    // Whether text appears in a file under dir.
+    static bool inSomeFile(const std::string& dir, const std::string& text) {
+        for (const auto& rel : WalkTree(dir)) {
+            if (IsRegular(Join(dir, rel)) && ReadFile(Join(dir, rel)).find(text) != std::string::npos) return true;
+        }
+        return false;
     }
     static std::string errors(const SessionResult& r) {
         std::string s;
@@ -578,4 +619,53 @@ TEST_F(JavaTest, JAVA003_TheJavaArtifactHoldsTheMavenArtifactsWithTheirVersions)
     std::vector<std::string> maven;
     for (const auto& v : java->second.at("maven").items) maven.push_back(v.Plain());
     EXPECT_EQ(maven, (std::vector<std::string>{"com.example:strings:1.0"}));
+}
+
+// ---- DOWNLOAD-003: a private Maven repository
+
+// java.artifacts sends the repository host's bearer token with every
+// request (rule 2), and the value is nowhere in the output, the build's
+// files or the cache (rule 6).
+TEST_F(JavaTest, DOWNLOAD003_JavaArtifactsFetchFromAPrivateRepositoryWithItsToken) {
+    const std::string token = "s3cr3t-maven";
+    requiredAuth = "Bearer " + token;
+    credential("bearer", token);
+    auto r = run({"text"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(count("succeeded jdk@linux-amd64 java.artifacts"), 1u) << printed;
+    std::vector<std::string> auths;
+    {
+        std::lock_guard lock(mu);
+        auths = authorizations;
+    }
+    ASSERT_FALSE(auths.empty());
+    for (const auto& a : auths) EXPECT_EQ(a, requiredAuth);
+    EXPECT_EQ(printed.find(token), std::string::npos) << printed;
+    EXPECT_FALSE(inSomeFile(cache, token));
+    EXPECT_FALSE(inSomeFile(Join(ws, ".jolt"), token));
+}
+
+// A refused request names the host and the status, and says to add an
+// entry when none was sent (rule 5).
+TEST_F(JavaTest, DOWNLOAD003_ARefusedJarSaysToAddACredential) {
+    requiredAuth = "Bearer something";
+    auto r = run({"text"});
+    EXPECT_EQ(r.exit_code, 1) << printed;
+    const std::string host = server->URL.str().substr(std::string("https://").size());
+    expectAll(errors(r), {"java.artifacts", host, "401", "add an entry for the host to the credentials block"});
+}
+
+// A 403 with a basic credential names the kind and the secret, never the
+// value or its base64 (rules 5 and 6).
+TEST_F(JavaTest, DOWNLOAD003_AForbiddenJarNamesTheCredentialSentButNotItsValue) {
+    const std::string value = "wr0ng-maven-pw";
+    requiredAuth = "Bearer other";
+    refusal = 403;
+    credential("basic", value);
+    auto r = run({"text"});
+    EXPECT_EQ(r.exit_code, 1) << printed;
+    const std::string e = errors(r);
+    expectAll(e, {"java.artifacts", "403", "basic", "maven_token"});
+    EXPECT_EQ(e.find(value), std::string::npos) << e;
+    EXPECT_EQ(printed.find(value), std::string::npos) << printed;
 }

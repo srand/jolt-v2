@@ -100,7 +100,10 @@ maven {
 }
 ```
 
-Credentials for a repository aren't supported yet (DOWNLOAD-003).
+A private repository's credential is an entry for its host in the
+`credentials` block of `client.conf` (or a worker's `worker.conf`), as for
+every download Jolt performs ([private servers](downloads.md#private-servers));
+the fetch of the jars and `jolt generate maven.lock` both send it.
 
 ## Libraries and programs
 

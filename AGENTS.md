@@ -131,7 +131,8 @@ and a fixed output hash, and trimmed to the headers and the import
 libraries of the DLL runtime (`JOLT_TEST_XWIN`): building the shell accepts
 Microsoft's license for them (development use only, not redistributed); for
 the tests of rule.cxx.tidy (CXX-010) the clang-tidy of that same LLVM, which
-they find on PATH as the gcc toolchain's; the
+they find on PATH as the gcc toolchain's; for the tests of rule.git over
+ssh (DOWNLOAD-003) OpenSSH's ssh, sshd and ssh-keygen; the
 legacy build stays the reference for the gates. `jolt.workspace` names
 `shell.nix` (`nix { shell = "shell.nix" }`, DIST-005), so the new Jolt dumps
 that shell itself (`nix-shell --pure`, kept in the local cache under the
@@ -208,10 +209,9 @@ the tests of the FlatBuffers rules generate code with, and clang-cl,
 lld-link, llvm-lib and llvm-rc, which the tests of an msvc toolchain from a task copy
 into its toolchain task's tree, and clang-tidy, which the tests of
 rule.cxx.tidy run (CXX-010), and doxygen and dot (defined in
-`rules/jolt.rules`), which the tests of rule.doxygen run (DOCS-002).
-The tests of rule.git over ssh (DOWNLOAD-003 S03, S04) run the machine's
-OpenSSH (ssh, ssh-keygen, and sshd, also found in /usr/sbin), which
-neither shell.nix nor `jolt.verify` provides: they skip without it.
+`rules/jolt.rules`), which the tests of rule.doxygen run (DOCS-002),
+and ssh, sshd and ssh-keygen (defined in `rules/jolt.rules`), with which
+the tests of rule.git over ssh serve and fetch repositories (DOWNLOAD-003).
 Anything else a test runs is the test
 program itself (`tests/sandbox/helper.hpp`), so tests use C++ (and go++)
 rather than external tools. Its `env` passes shell.nix's

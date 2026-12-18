@@ -425,6 +425,10 @@ let
     # shared runtime of net8.0. The tests make their NuGet packages
     # themselves and serve them from their own feed.
     ln -s ${pkgs.dotnetCorePackages.sdk_8_0-bin}/bin/dotnet $out/bin/
+    # OpenSSH's ssh, sshd and ssh-keygen: the tests of rule.git over ssh
+    # (DOWNLOAD-003 S03, S04) serve repositories with a non-root sshd and
+    # fetch with ssh, with keys ssh-keygen makes.
+    ln -s ${pkgs.openssh}/bin/ssh ${pkgs.openssh}/bin/sshd ${pkgs.openssh}/bin/ssh-keygen $out/bin/
     # A JDK 21's javac, java and jar, which the tests of the java toolchain
     # and the Java rules find on PATH (JAVA-001 to JAVA-004).
     ln -s ${pkgs.jdk21_headless}/bin/javac ${pkgs.jdk21_headless}/bin/java ${pkgs.jdk21_headless}/bin/jar $out/bin/

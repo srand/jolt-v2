@@ -8,6 +8,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace jolt::engine {
@@ -17,7 +18,15 @@ struct MavenLockOptions {
     std::vector<std::string> toolchains;       // none: every java toolchain with artifacts
     std::optional<std::string> client_config;  // client.conf, whose maven block names the repository (JAVA-001 rule 8)
     std::string tmp;                           // where fetched files are kept while it runs; the OS's temp directory if empty
-    download::Options http;                    // how it sends its requests
+    // The machine file whose secrets_dir holds the secrets of client.conf's
+    // credentials (DOWNLOAD-003); DefaultMachineFile() if unset. environment:
+    // the process's, whose JOLT_SECRET_<NAME> gives a secret; this process's
+    // if unset.
+    std::optional<std::string> machine_file;
+    std::optional<std::vector<std::pair<std::string, std::string>>> environment;
+    // How it sends its requests; without credentials, those of client.conf
+    // and the machine's secrets (DOWNLOAD-003 rule 2).
+    download::Options http;
     std::function<void(const std::string&)> print;  // what it prints
 };
 

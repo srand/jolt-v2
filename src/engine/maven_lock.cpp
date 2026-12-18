@@ -7,6 +7,7 @@
 #include "dsl/workspace.hpp"
 #include "engine/client_config.hpp"
 #include "engine/discover.hpp"
+#include "engine/machine.hpp"
 #include "java/maven.hpp"
 #include "java/resolve.hpp"
 
@@ -80,11 +81,27 @@ MavenLockResult MavenLock(const MavenLockOptions& opts) {
     const dsl::Toolchains& all = std::get<dsl::Toolchains>(loaded);
     // The repository client.conf names, for every toolchain (JAVA-001 rule 8).
     std::optional<std::string> repository;
+    download::Options http = opts.http;
+    std::vector<download::Credential> credentials;
     if (opts.client_config) {
         auto cc = LoadClientConfig(*opts.client_config);
         if (auto* e = std::get_if<std::string>(&cc)) return stop(2, *e);
         if (const auto& r = std::get<ClientConfig>(cc).maven_repository) repository = java::RepositoryOf(*r);
+        credentials = std::get<ClientConfig>(cc).credentials;
     }
+    // The repository's credential, from client.conf's credentials and the
+    // machine's secrets (DOWNLOAD-003 rule 2); its value is in no message.
+    if (!http.credentials) {
+        auto mf = LoadMachineFile(opts.machine_file.value_or(DefaultMachineFile()));
+        if (auto* e = std::get_if<std::string>(&mf)) return stop(2, *e);
+        Machine m;
+        m.name = "this machine";
+        m.secrets_dir = std::get<MachineFile>(mf).secrets_dir;
+        m.environment = opts.environment;
+        m.credentials = std::move(credentials);
+        http.credentials = MachineCredentials(m);
+    }
+    auto redact = [&](std::string s) { return http.credentials ? http.credentials->Redact(std::move(s)) : s; };
     // The toolchains to lock: those named, each a java toolchain with
     // artifacts, or every one (rule 1).
     std::vector<const dsl::Toolchain*> chosen;
@@ -107,11 +124,11 @@ MavenLockResult MavenLock(const MavenLockOptions& opts) {
         const std::string repo = repository.value_or(t->repository.empty() ? std::string(java::DefaultRepository) : java::RepositoryOf(t->repository));
         const std::string tmp = filepath::Join(tmpBase, std::format("jolt-maven-lock-{}-{}", os::Getpid(), t->name)).str();
         java::LockRequest req{t->name, t->artifacts.list, t->boms.list, t->exclusions.list};
-        auto lock = java::Resolve(req, java::HttpFetch(repo, opts.http, tmp));
+        auto lock = java::Resolve(req, java::HttpFetch(repo, http, tmp));
         (void)os::RemoveAll(tmp);
         if (auto* e = std::get_if<std::string>(&lock)) {
             res.exit_code = 1;
-            res.errors.push_back(*e);
+            res.errors.push_back(redact(*e));
             continue;
         }
         const std::string path = filepath::Join(root, t->lock).str();

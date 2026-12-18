@@ -8,6 +8,7 @@
 #include "sandbox/helper.hpp"
 
 #include <gopp/crypto/sha256.hpp>
+#include <gopp/encoding/base64.hpp>
 #include <gopp/io.hpp>
 #include <gopp/net/http/httptest.hpp>
 #include <gopp/os.hpp>
@@ -17,6 +18,7 @@
 
 #include <format>
 #include <map>
+#include <optional>
 
 using namespace jolt::engine;
 using namespace jolt::testing;
@@ -46,6 +48,13 @@ protected:
     gopp::ptr<gopp::httptest::Server> server;
     gopp::sync::Mutex mu;
     std::map<std::string, std::string> served;  // by path; others are 404
+    // DOWNLOAD-003: what the repository requires in Authorization (nothing
+    // if empty), the status it refuses others with, what it received, and
+    // the secret maven_token of the client's environment.
+    std::string requiredAuth;
+    int refusal = 401;
+    std::vector<std::string> authorizations;
+    std::optional<std::string> secret;
 
     void SetUp() override {
         server = gopp::httptest::NewTLSServer(gopp::make_ptr<gopp::http::HandlerFunc>([this](gopp::http::ResponseWriter& w, gopp::http::Request& r) {
@@ -54,6 +63,11 @@ protected:
             bool found = false;
             {
                 std::lock_guard lock(mu);
+                authorizations.push_back(r.Header.Get("Authorization").str());
+                if (!requiredAuth.empty() && r.Header.Get("Authorization").str() != requiredAuth) {
+                    w.WriteHeader(refusal);
+                    return;
+                }
                 if (auto it = served.find(r.URL.Path.str()); it != served.end()) {
                     body = it->second;
                     found = true;
@@ -118,7 +132,21 @@ protected:
         o.tmp = Join(base, "tmp");
         o.http.transport = server->Client().Transport;
         o.print = [this](const std::string& s) { printed += s; };
+        // No machine file, and an environment without secrets but maven_token's.
+        o.machine_file = Join(base, "machine.conf");
+        o.environment.emplace();
+        if (secret) o.environment->emplace_back("JOLT_SECRET_MAVEN_TOKEN", *secret);
         return MavenLock(o);
+    }
+    // DOWNLOAD-003: client.conf's credentials entry of kind for the
+    // repository's host, with the secret maven_token.
+    void credential(const std::string& kind, const std::string& value) {
+        const std::string host = server->URL.str().substr(std::string("https://").size());
+        std::string entry = "  \"" + host + "\" {\n    kind     = \"" + kind + "\"\n    secret   = \"maven_token\"\n";
+        if (kind == "basic") entry += "    username = \"ci\"\n";
+        WriteFile(Join(base, "client.conf"),
+                  std::format("maven {{\n  repository = \"{}/maven2\"\n}}\ncredentials {{\n{}  }}\n}}\n", server->URL.str(), entry));
+        secret = value;
     }
     java::Lock written() const {
         auto parsed = java::ParseLock(ReadFile(Join(ws, "rules/maven.lock")));
@@ -264,4 +292,54 @@ TEST_F(MavenLockTest, JAVA002_ParentsPropertiesRangesAndRelocations) {
     EXPECT_EQ(bad.exit_code, 1);
     EXPECT_NE(errors(bad).find("${json.version}"), std::string::npos) << errors(bad);
     EXPECT_NE(errors(bad).find("com.example:child:1.0"), std::string::npos) << errors(bad);
+}
+
+// ---- DOWNLOAD-003: a private Maven repository
+
+// Resolving sends the repository host's credential with every request:
+// POMs and jars (rule 2).
+TEST_F(MavenLockTest, DOWNLOAD003_ThePrivateRepositoryIsResolvedWithItsCredential) {
+    const std::string value = "s3cr3t-lock";
+    credential("basic", value);
+    requiredAuth = "Basic " + gopp::base64::StdEncoding.EncodeToString(gopp::as_bytes(std::string_view("ci:" + value))).str();
+    auto r = lock();
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    std::vector<std::string> auths;
+    {
+        std::lock_guard l(mu);
+        auths = authorizations;
+    }
+    ASSERT_FALSE(auths.empty());
+    for (const auto& a : auths) EXPECT_EQ(a, requiredAuth);
+    EXPECT_EQ(keys(written()).size(), 3u);
+    EXPECT_EQ(printed.find(value), std::string::npos) << printed;
+    EXPECT_EQ(ReadFile(Join(ws, "rules/maven.lock")).find(value), std::string::npos);
+}
+
+// Without an entry for the host, a refusal says to add one; the lock is
+// left as it was (rule 5).
+TEST_F(MavenLockTest, DOWNLOAD003_ARefusalWithoutACredentialSaysToAddOne) {
+    requiredAuth = "Bearer x";
+    auto r = lock();
+    EXPECT_EQ(r.exit_code, 1);
+    const std::string host = server->URL.str().substr(std::string("https://").size());
+    const std::string e = errors(r);
+    for (const std::string& s : {host, std::string("401"), std::string("add an entry for the host to the credentials block")}) {
+        EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    }
+    EXPECT_FALSE(IsRegular(Join(ws, "rules/maven.lock")));
+}
+
+// A 403 names the credential sent, never its value (rules 5 and 6).
+TEST_F(MavenLockTest, DOWNLOAD003_AForbiddenRequestNamesTheCredentialButNotItsValue) {
+    const std::string value = "wr0ng-lock-token";
+    credential("bearer", value);
+    requiredAuth = "Bearer right";
+    refusal = 403;
+    auto r = lock();
+    EXPECT_EQ(r.exit_code, 1);
+    const std::string e = errors(r);
+    for (const char* s : {"403", "bearer", "maven_token"}) EXPECT_NE(e.find(s), std::string::npos) << s << "\n" << e;
+    EXPECT_EQ(e.find(value), std::string::npos) << e;
+    EXPECT_EQ(printed.find(value), std::string::npos) << printed;
 }

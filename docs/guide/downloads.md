@@ -355,7 +355,9 @@ and `rule.http.post`, `rule.git` with its submodules and LFS objects,
 `go.modules` (the proxy; private modules come through it like any other,
 checked against `go.sum`), `rust.crates` (crates.io, and alternative
 registries of the sparse protocol, `sparse+https://...` in Cargo.lock,
-found through their `config.json`), and `python.wheels`. An https entry
+found through their `config.json`), `python.wheels`, and the Maven
+repository's requests of the java toolchain's jars and of `jolt generate
+maven.lock`. An https entry
 is sent only to https URLs of its host and port, never over plain
 `http://`; a redirect to another host carries that host's credential, if
 it has one, and never the first's. `rule.git` gives git the header in its

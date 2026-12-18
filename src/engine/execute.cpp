@@ -2807,9 +2807,10 @@ RunResult Executor::runJavaArtifacts(const RunRequest& req) {
         download::Options o = http_;
         o.progress = transfer.Progress();
         o.ctx = stop.Ctx();
+        o.credentials = credentials();  // DOWNLOAD-003 rule 2
         if (auto e = java::FetchJars(lock, repository, dir, slash(stage, "tmp"), o)) {
             transfer.End();
-            return failed(*e);
+            return failed(o.credentials->Redact(*e));
         }
     }
     os::MkdirAll(dir, 0777);
@@ -4583,6 +4584,9 @@ std::vector<std::string> Executor::CredentialHosts(const RunRequest& req) const 
                 }
             }
         }
+    } else if (job.kind == "java.artifacts") {
+        // The Maven repository (JAVA-001 rule 8).
+        urls.push_back(java::RepositoryOf(field(java::RepositoryField)) + "/");
     } else if (job.kind == "python.wheels") {
         for (const auto& [n, lines] : job.files) {
             if (n != python::IndexFileName) continue;

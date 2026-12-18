@@ -6161,11 +6161,13 @@ requirements:
   # rule 2 through download::Credentials::Resolve, which download::Fetch,
   # the go module proxy's requests (golang/modules.cpp) and git::Checkout
   # (GIT_CONFIG_COUNT extraHeader for https, GIT_SSH_COMMAND with a 0600 key
-  # and known_hosts file for ssh) call per URL. The Maven (JAVA-001,
-  # JAVA-002), NuGet (DOTNET-001, DOTNET-002) and npm (NODE-001) parts of
-  # rules 2, 6 and 7 are pending: those jobs plug into the same lookup
-  # (download::Options::credentials and Executor::CredentialHosts) once
-  # they exist; S01 (npm.packages) and S09's npm job are verified with the
+  # and known_hosts file for ssh) call per URL, as do the Maven jobs:
+  # java.artifacts (JAVA-001 rule 8) and jolt generate maven.lock (JAVA-002
+  # rule 2, src/engine/maven_lock.cpp). The NuGet (DOTNET-001, DOTNET-002)
+  # and npm (NODE-001) parts of rules 2, 6 and 7 are pending: those jobs
+  # plug into the same lookup (download::Options::credentials and
+  # Executor::CredentialHosts) once they exist; S01 (npm.packages) and S09's
+  # npm job are verified with the
   # http job and the scheduler's placement in their place. Rule 4's
   # registry+https:// (git index) alternative registries are pending: only
   # sparse+https:// registries are fetched. Rule 7's submodule hosts are
@@ -6198,12 +6200,17 @@ requirements:
       - src/dist/wire.hpp
       - src/dist/wire.cpp
       - src/dist/scheduler.cpp
+      - src/engine/maven_lock.hpp
+      - src/engine/maven_lock.cpp
+      - shell.nix
+      - rules/jolt.rules
+      - jolt.build
       - docs/guide/downloads.md
       - docs/reference/workspace.md
       - docs/workers.md
     evidence:
       # S02 to S04, S06 and S10 with rule.git; S03 and S04 serve the
-      # repositories with a local sshd and skip without OpenSSH.
+      # repositories with a non-root sshd of shell.nix's OpenSSH.
       - kind: acceptance
         ref: tests/acceptance/git_test.cpp#GitTest.DOWNLOAD003
       # S05 to S08, S10 to S12 with rule.http.get and rust.crates.
@@ -6211,6 +6218,11 @@ requirements:
         ref: tests/acceptance/credentials_test.cpp#CredentialsTest.DOWNLOAD003
       - kind: unit
         ref: tests/download/credentials_test.cpp#DOWNLOAD003
+      # Rule 2's Maven parts: java.artifacts and jolt generate maven.lock.
+      - kind: acceptance
+        ref: tests/acceptance/java_test.cpp#JavaTest.DOWNLOAD003
+      - kind: acceptance
+        ref: tests/acceptance/maven_lock_test.cpp#MavenLockTest.DOWNLOAD003
       - kind: unit
         ref: tests/engine/machine_test.cpp#MachineTest.DOWNLOAD003_AMachineOffersTheHostsOfTheCredentialsWhoseSecretsItHas
       # S09: placement by credential.<host>.
@@ -6274,8 +6286,9 @@ requirements:
   # sha256). client.conf's maven { repository } (src/engine/client_config.cpp)
   # replaces every toolchain's repository without changing a fingerprint.
   # Workers detect and report java (src/dist/worker_toolchains.cpp).
-  # Pending: rule 8's credentials for the repository, which DOWNLOAD-003
-  # provides; that requirement isn't implemented yet.
+  # Rule 8's credentials for the repository come from DOWNLOAD-003's
+  # lookup: runJavaArtifacts sets download::Options::credentials and redacts
+  # its errors, and Executor::CredentialHosts lists the repository's host.
   - id: JAVA-001
     implementation:
       - src/dsl/config.hpp
@@ -6298,6 +6311,9 @@ requirements:
     evidence:
       - kind: acceptance
         ref: tests/acceptance/java_test.cpp#JavaTest.JAVA001
+      # Rule 8: a private repository with a bearer or basic credential.
+      - kind: acceptance
+        ref: tests/acceptance/java_test.cpp#JavaTest.DOWNLOAD003
       - kind: unit
         ref: tests/java/maven_test.cpp#JAVA001
   # JAVA-002: jolt generate maven.lock (src/cli/main.cpp, src/engine/maven_lock.cpp)
@@ -6308,8 +6324,10 @@ requirements:
   # maven-metadata.xml (src/java/xml.cpp reads them), the highest requested
   # version winning unless the definition or one of its boms gives one. The
   # lock is written atomically (a .partial file renamed), with the added,
-  # removed and changed artifacts printed. Pending: the repository's
-  # credentials (DOWNLOAD-003, not implemented yet).
+  # removed and changed artifacts printed. Rule 2's credentials for the
+  # repository come from client.conf's credentials and the machine's
+  # secrets (DOWNLOAD-003's lookup, engine::MachineCredentials), and its
+  # errors are redacted.
   - id: JAVA-002
     implementation:
       - src/java/resolve.hpp
@@ -6326,6 +6344,8 @@ requirements:
     evidence:
       - kind: acceptance
         ref: tests/acceptance/maven_lock_test.cpp#MavenLockTest.JAVA002
+      - kind: acceptance
+        ref: tests/acceptance/maven_lock_test.cpp#MavenLockTest.DOWNLOAD003
   # JAVA-003: rule.java.library and rule.java.executable
   # (src/builtin/java.rules) over java.compile and java.bin
   # (src/java/primitives.cpp), which Jolt's Java helper (src/java/helper.cpp,

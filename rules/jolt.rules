@@ -50,6 +50,22 @@ host git {
 
 host git-lfs
 
+# OpenSSH's ssh, sshd and ssh-keygen, which the tests of rule.git over ssh
+# run (DOWNLOAD-003 S03, S04): a non-root sshd serves the repositories, git
+# fetches with ssh, and ssh-keygen makes the keys. nix-shell provides them
+# (shell.nix); sshd runs its sshd-session from its own store path.
+host ssh {
+  dirs = ["/nix/store"]
+}
+
+host sshd {
+  dirs = ["/nix/store"]
+}
+
+host ssh-keygen {
+  dirs = ["/nix/store"]
+}
+
 # perl, the builtin toolchain perl of the tests' configurations, which the
 # tests of the perl toolchain (PERL-001) and of rule.autotools, whose
 # autoreconf it runs (AUTOTOOLS-001 rule 14), find on PATH: nix-shell
