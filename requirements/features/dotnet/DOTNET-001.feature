@@ -71,3 +71,23 @@ Feature: Name a dotnet toolchain in configurations, with NuGet packages pinned i
     Given the lock pins a package whose .nupkg holds the entry "../../evil.dll", with the sha512 of that file
     When the user runs "jolt build app"
     Then the dotnet.packages job fails with an error naming the package and the entry "../../evil.dll", and nothing is published
+
+  @DOTNET-001-S11
+  Scenario: A task provides the SDK
+    Given the definition net8 sets task = sdk8 instead of version, and the task "sdk8" exports toolchain { kind = dotnet  root = "dotnet" } with a dotnet root holding the dotnet program, the SDK 8.0.404 and the targeting pack and shared runtime of net8.0
+    When the user runs "jolt build app"
+    Then the compile of "app" runs the dotnet of the task's root, and a program of "app" used as a tool by another task runs with it
+    And after a change to the task's SDK tree, "app" is compiled again while the dotnet.packages job hits in the cache
+
+  @DOTNET-001-S12
+  Scenario: A task's root without the dotnet program or one SDK fails the jobs that use it
+    Given the task "sdk8" exports a dotnet root that holds no dotnet program
+    When the user runs "jolt build app"
+    Then the compile of "app" fails with an error naming "sdk8", the toolchain "net8" and the missing dotnet program
+    And a root holding two SDKs, or no SDK, or no targeting pack of net8.0, fails likewise, naming what is wrong
+
+  @DOTNET-001-S13
+  Scenario: A task that exports no dotnet toolchain is an error
+    Given the definition net8 sets task = tools, and the task "tools" exports no toolchain of kind dotnet
+    When the user runs "jolt build app"
+    Then the build fails with an error naming "net8" and "tools"

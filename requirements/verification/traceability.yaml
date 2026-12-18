@@ -6108,7 +6108,7 @@ requirements:
         ref: tests/acceptance/dotnet_test.cpp#DotnetTest.DOTNET001
       # Rule 4: an SDK a task provides.
       - kind: acceptance
-        ref: tests/acceptance/dotnet_test.cpp#DotnetTaskSdkTest.DOTNET001_R4
+        ref: tests/acceptance/dotnet_test.cpp#DotnetTaskSdkTest.DOTNET001_S1
       # Rule 9: the feed's credentials (DOWNLOAD-003).
       - kind: acceptance
         ref: tests/acceptance/dotnet_test.cpp#DotnetTest.DOWNLOAD003

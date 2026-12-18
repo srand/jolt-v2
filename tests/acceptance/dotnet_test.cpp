@@ -826,7 +826,7 @@ protected:
 // its runtime as a tool (DOTNET-003 rule 7); its identity is the task job's
 // fingerprint, so another SDK compiles again while the packages stay
 // cached (rules 4 and 11).
-TEST_F(DotnetTaskSdkTest, DOTNET001_R4_ATaskProvidesTheSdk) {
+TEST_F(DotnetTaskSdkTest, DOTNET001_S11_ATaskProvidesTheSdk) {
     copySdk();
     if (HasFatalFailure()) return;
     ASSERT_EQ(lock().code, 0);
@@ -858,7 +858,7 @@ TEST_F(DotnetTaskSdkTest, DOTNET001_R4_ATaskProvidesTheSdk) {
 // A root without the dotnet program, or without an SDK, fails the jobs
 // that use the toolchain, naming the task and what is missing, rather than
 // using the dotnet on PATH (rule 4).
-TEST_F(DotnetTaskSdkTest, DOTNET001_R4_ARootWithoutTheProgramOrAnSdkFailsTheJobsNamingTheTask) {
+TEST_F(DotnetTaskSdkTest, DOTNET001_S12_ARootWithoutTheProgramOrAnSdkFailsTheJobsNamingTheTask) {
     ASSERT_EQ(lock().code, 0);
     write("sdk/files/README", "no SDK here\n");
     auto r = run({"app"});
@@ -885,7 +885,7 @@ TEST_F(DotnetTaskSdkTest, DOTNET001_R4_ARootWithoutTheProgramOrAnSdkFailsTheJobs
 
 // A task that exports no dotnet toolchain is an error naming it (rule 4,
 // DSL-016); task with version is an evaluation error (DSL-023 rule 2).
-TEST_F(DotnetTaskSdkTest, DOTNET001_R4_ATaskThatProvidesNoDotnetToolchainIsAnError) {
+TEST_F(DotnetTaskSdkTest, DOTNET001_S13_ATaskThatProvidesNoDotnetToolchainIsAnError) {
     ASSERT_EQ(lock().code, 0);
     write("sdk/jolt.build", "task dotnet_sdk {\n  use rule.tree {\n    files = { \".\" = \"files\" }\n  }\n\n  export toolchain {\n"
                             "    kind = \"java\"\n    home = \"tree\"\n  }\n}\n");
