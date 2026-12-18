@@ -124,6 +124,49 @@ line and the value, and no build starts. It changes no fingerprint: every
 package is checked against the lock's hash wherever it comes from.
 `jolt build -v` prints the source each toolchain uses and where it is set.
 
+A private feed needs a credential: an entry for its host in the
+`credentials` block of `client.conf`, or of `worker.conf` on the workers
+that run the `dotnet.packages` job, sends it with the requests to the
+source and to the package base address, from `jolt generate nuget.lock`
+and the job alike. A feed that answers 401 or 403 fails them, naming the
+host; the value is never printed, logged or cached. See
+[Downloads](downloads.md) for the entries.
+
+## An SDK from a task
+
+A task can provide the SDK instead of the machine, as for C/C++
+toolchains: the definition sets `task` (and not `version`), and the task
+exports the dotnet root, relative to its jobs' outputs:
+
+```jolt
+# rules/dotnet.rules
+toolchain net8 : dotnet {
+  task             = dotnet_sdk
+  target_framework = "net8.0"
+}
+```
+
+```jolt
+# sdk/jolt.build
+task dotnet_sdk {
+  use rule.tree {
+    files = { "." = "files" }
+  }
+
+  export toolchain {
+    kind = "dotnet"
+    root = "tree"
+  }
+}
+```
+
+The root must hold the `dotnet` program and one SDK, whose version is the
+toolchain's, and the targeting pack and the shared runtime of the target
+framework; otherwise the jobs that use the toolchain fail, naming the task
+and what is missing. Its identity is its kind, its target framework and
+the fingerprint of the task's job that produces it, with the lock file's
+content when it sets packages.
+
 ## C# libraries and programs
 
 ```jolt

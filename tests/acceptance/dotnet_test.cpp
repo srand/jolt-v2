@@ -5,13 +5,19 @@
 // a transport that trusts it), never the internet: it serves packages the
 // tests make, whose assemblies the SDK's csc compiles once per test
 // program.
+#include "cache/local.hpp"
 #include "dotnet/nuget.hpp"
+#include "dotnet/primitives.hpp"
+#include "engine/cpus.hpp"
+#include "engine/execute.hpp"
+#include "engine/machine.hpp"
 #include "engine/session.hpp"
 #include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
 
 #include <gopp/archive/zip.hpp>
 #include <gopp/bytes.hpp>
+#include <gopp/encoding/base64.hpp>
 #include <gopp/io.hpp>
 #include <gopp/net/http/httptest.hpp>
 #include <gopp/os.hpp>
@@ -150,6 +156,13 @@ protected:
     std::map<std::string, std::string> served;  // by path; others are 404
     std::map<std::string, std::vector<std::string>> versions;  // by lower-case ID
     std::optional<std::string> clientConf;
+    // DOWNLOAD-003: what the feed requires in Authorization (nothing if
+    // empty), the status it refuses others with, what it received, and the
+    // client's environment with the secret (this process's if unset).
+    std::string requiredAuth;
+    int refusal = 401;
+    std::vector<std::string> authorizations;
+    std::optional<std::vector<std::pair<std::string, std::string>>> environment;
 
     static void SetUpTestSuite() {
         if (auto why = jolt::sandbox::Unavailable()) {
@@ -189,6 +202,11 @@ protected:
             {
                 std::lock_guard lock(mu);
                 requested.push_back(r.URL.Path.str());
+                authorizations.push_back(r.Header.Get("Authorization").str());
+                if (!requiredAuth.empty() && r.Header.Get("Authorization").str() != requiredAuth) {
+                    w.WriteHeader(refusal);
+                    return;
+                }
                 if (auto it = served.find(r.URL.Path.str()); it != served.end()) {
                     body = it->second;
                     found = true;
@@ -308,7 +326,43 @@ public static class Program {
             WriteFile(Join(base, "client.conf"), *clientConf);
             o.client_config = Join(base, "client.conf");
         }
+        if (environment) {
+            o.environment = environment;
+            o.machine_file = Join(base, "machine.conf");
+        }
         return o;
+    }
+    // DOWNLOAD-003: client.conf's credentials entry of kind for the feed's
+    // host, whose secret nuget_token is value in the client's environment.
+    void credential(const std::string& kind, const std::string& value) {
+        const std::string host = server->URL.str().substr(std::string("https://").size());
+        std::string entry = "  \"" + host + "\" {\n    kind     = \"" + kind + "\"\n    secret   = \"nuget_token\"\n";
+        if (kind == "basic") entry += "    username = \"ci\"\n";
+        clientConf = "credentials {\n" + entry + "  }\n}\n";
+        WriteFile(Join(base, "machine.conf"), "");
+        environment.emplace();
+        for (const auto& kv : gopp::os::Environ()) {
+            std::string e = kv.str();
+            auto eq = e.find('=');
+            if (eq == std::string::npos || e.starts_with("JOLT_SECRET_")) continue;
+            environment->emplace_back(e.substr(0, eq), e.substr(eq + 1));
+        }
+        environment->emplace_back("JOLT_SECRET_NUGET_TOKEN", value);
+    }
+    std::vector<std::string> sentAuthorizations() {
+        std::lock_guard lock(mu);
+        return authorizations;
+    }
+    void clearAuthorizations() {
+        std::lock_guard lock(mu);
+        authorizations.clear();
+    }
+    // Whether text appears in a file under dir.
+    static bool inSomeFile(const std::string& dir, const std::string& text) {
+        for (const auto& rel : WalkTree(dir)) {
+            if (IsRegular(Join(dir, rel)) && ReadFile(Join(dir, rel)).find(text) != std::string::npos) return true;
+        }
+        return false;
     }
     SessionResult run(std::vector<std::string> requests, bool force = false) {
         printed.clear();
@@ -726,4 +780,250 @@ TEST_F(DotnetTest, DOTNET003_S10_TwoTaskAssembliesWithOneFileNameAreAnError) {
     auto r = run({"greeter"});
     ASSERT_NE(r.exit_code, 0) << printed;
     expectAll(errors(r), {"\"greeter\"", "\"text\"", "\"util.text\""});
+}
+
+// ---- DOTNET-001 rule 4: an SDK a task provides
+
+namespace {
+
+class DotnetTaskSdkTest : public DotnetTest {
+protected:
+    // The task dotnet_sdk, whose rule.tree copies sdk/files, exporting its
+    // tree as the toolchain's dotnet root; and net8 defined on it.
+    void SetUp() override {
+        DotnetTest::SetUp();
+        if (IsSkipped()) return;
+        write("sdk/jolt.build", "task dotnet_sdk {\n  use rule.tree {\n    files = { \".\" = \"files\" }\n  }\n\n  export toolchain {\n"
+                                "    kind = \"dotnet\"\n    root = \"tree\"\n  }\n}\n");
+        write("rules/dotnet.rules", std::format("toolchain net8 : dotnet {{\n  task             = dotnet_sdk\n  target_framework = \"net8.0\"\n"
+                                                "  packages         = [\"Serilog.Sinks.Console/6.0.0\", \"Humanizer.Core/2.14.1\"]\n"
+                                                "  lock             = \"nuget.lock\"\n  source           = \"{}/v3/index.json\"\n}}\n",
+                                                server->URL.str()));
+    }
+    // What of the machine's SDK a compile and a program's run need, copied
+    // to sdk/files: the dotnet program, the host, the shared runtime, the
+    // targeting pack and the SDK's Roslyn.
+    void copySdk() {
+        const std::string to = Join(ws, "sdk/files");
+        // root/sdk/<version>/Roslyn/bincore/csc.dll
+        const std::string version = gopp::filepath::Base(gopp::filepath::Dir(gopp::filepath::Dir(gopp::filepath::Dir(sdk->csc))).str()).str();
+        for (const std::string& dir : {std::string("host"), std::string("shared/Microsoft.NETCore.App"), std::string("packs/Microsoft.NETCore.App.Ref"),
+                                       "sdk/" + version + "/Roslyn"}) {
+            for (const auto& rel : WalkTree(Join(sdk->root, dir))) {
+                if (!IsRegular(Join(sdk->root, dir, rel))) continue;
+                MkdirAll(gopp::filepath::Dir(Join(to, dir, rel)).str());
+                ASSERT_TRUE(CopyFile(Join(sdk->root, dir, rel), Join(to, dir, rel))) << dir << "/" << rel;
+            }
+        }
+        ASSERT_TRUE(CopyFile(sdk->dotnet, Join(to, "dotnet")));
+        Chmod(Join(to, "dotnet"), 0755);
+    }
+};
+
+}  // namespace
+
+// The jobs compile with the SDK the task provides and a program runs with
+// its runtime as a tool (DOTNET-003 rule 7); its identity is the task job's
+// fingerprint, so another SDK compiles again while the packages stay
+// cached (rules 4 and 11).
+TEST_F(DotnetTaskSdkTest, DOTNET001_R4_ATaskProvidesTheSdk) {
+    copySdk();
+    if (HasFatalFailure()) return;
+    ASSERT_EQ(lock().code, 0);
+    write("rules/banner.rules", R"(rule banner {
+  tool greeter = task greeter
+  job {
+    outputs = ["banner.txt"]
+    run     = ["${greeter}", "grace", "${out}/banner.txt"]
+  }
+  export banner { files = outputs(".txt") }
+}
+)");
+    write("banner/jolt.build", "task banner {\n  use rule.banner\n}\n");
+    auto first = run({"app", "banner"});
+    ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
+    EXPECT_NE(printed.find("dotnet_sdk"), std::string::npos) << printed;
+    EXPECT_TRUE(IsRegular(out("app/dotnet/app.dll")));
+    EXPECT_EQ(ReadFile(out("banner/banner/banner.txt")), "Hello, Grace!\n");
+
+    // Another file in the SDK's tree: another SDK.
+    write("sdk/files/extra.txt", "x\n");
+    auto again = run({"app"});
+    ASSERT_EQ(again.exit_code, 0) << errors(again) << printed;
+    EXPECT_NE(fingerprint(first, "dotnet.compile", "app"), fingerprint(again, "dotnet.compile", "app"));
+    EXPECT_EQ(fingerprint(first, "dotnet.packages"), fingerprint(again, "dotnet.packages"));
+    EXPECT_FALSE(requestedAny(".nupkg"));
+}
+
+// A root without the dotnet program, or without an SDK, fails the jobs
+// that use the toolchain, naming the task and what is missing, rather than
+// using the dotnet on PATH (rule 4).
+TEST_F(DotnetTaskSdkTest, DOTNET001_R4_ARootWithoutTheProgramOrAnSdkFailsTheJobsNamingTheTask) {
+    ASSERT_EQ(lock().code, 0);
+    write("sdk/files/README", "no SDK here\n");
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 1) << printed;
+    expectAll(errors(r), {"\"dotnet_sdk\"", "\"net8\"", "tree", "no dotnet program"});
+
+    write("sdk/files/dotnet", "#!/bin/sh\nexit 1\n");
+    Chmod(Join(ws, "sdk/files/dotnet"), 0755);
+    r = run({"app"});
+    ASSERT_EQ(r.exit_code, 1) << printed;
+    expectAll(errors(r), {"\"dotnet_sdk\"", "\"net8\"", "no SDK"});
+
+    write("sdk/files/sdk/8.0.100/dotnet.dll", "x");
+    write("sdk/files/sdk/8.0.200/dotnet.dll", "x");
+    r = run({"app"});
+    ASSERT_EQ(r.exit_code, 1) << printed;
+    expectAll(errors(r), {"\"dotnet_sdk\"", "2 SDKs", "8.0.100", "8.0.200"});
+
+    RemoveAll(Join(ws, "sdk/files/sdk/8.0.200"));
+    r = run({"app"});
+    ASSERT_EQ(r.exit_code, 1) << printed;
+    expectAll(errors(r), {"\"dotnet_sdk\"", "Microsoft.NETCore.App.Ref", "net8.0"});
+}
+
+// A task that exports no dotnet toolchain is an error naming it (rule 4,
+// DSL-016); task with version is an evaluation error (DSL-023 rule 2).
+TEST_F(DotnetTaskSdkTest, DOTNET001_R4_ATaskThatProvidesNoDotnetToolchainIsAnError) {
+    ASSERT_EQ(lock().code, 0);
+    write("sdk/jolt.build", "task dotnet_sdk {\n  use rule.tree {\n    files = { \".\" = \"files\" }\n  }\n\n  export toolchain {\n"
+                            "    kind = \"java\"\n    home = \"tree\"\n  }\n}\n");
+    write("sdk/files/README", "x\n");
+    auto r = run({"app"});
+    ASSERT_NE(r.exit_code, 0) << printed;
+    expectAll(errors(r), {"\"dotnet_sdk\"", "\"net8\"", "java"});
+
+    write("rules/dotnet.rules", "toolchain net8 : dotnet {\n  task    = dotnet_sdk\n  version = \"8\"\n}\n");
+    r = run({"app"});
+    ASSERT_NE(r.exit_code, 0) << printed;
+    expectAll(errors(r), {"\"net8\"", "task", "version"});
+}
+
+// ---- DOWNLOAD-003: a private NuGet feed
+
+// jolt generate nuget.lock and the dotnet.packages job send the feed host's
+// bearer token with every request: the service index, version lists,
+// .nuspec and .nupkg files (rule 2); the value is nowhere in the output, the
+// lock, the build's files or the cache (rule 6).
+TEST_F(DotnetTest, DOWNLOAD003_APrivateFeedIsLockedAndFetchedWithItsToken) {
+    const std::string token = "s3cr3t-nuget";
+    requiredAuth = "Bearer " + token;
+    credential("bearer", token);
+    auto l = lock();
+    ASSERT_EQ(l.code, 0) << l.errors;
+    EXPECT_EQ(l.out.find(token), std::string::npos) << l.out;
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(requestedAny("/flat/serilog/4.0.0/serilog.4.0.0.nupkg"));
+    auto auths = sentAuthorizations();
+    ASSERT_FALSE(auths.empty());
+    for (const auto& a : auths) EXPECT_EQ(a, requiredAuth);
+    EXPECT_EQ(printed.find(token), std::string::npos) << printed;
+    EXPECT_EQ(ReadFile(Join(ws, "rules/nuget.lock")).find(token), std::string::npos);
+    EXPECT_FALSE(inSomeFile(cache, token));
+    EXPECT_FALSE(inSomeFile(Join(ws, ".jolt"), token));
+}
+
+// Basic credentials too, and another token value finds the packages in the
+// cache: credentials aren't influences (rule 6).
+TEST_F(DotnetTest, DOWNLOAD003_ABasicCredentialIsSentAndNotInTheFingerprint) {
+    const std::string value = "s3cr3t-basic";
+    credential("basic", value);
+    requiredAuth = "Basic " + std::string(gopp::base64::StdEncoding.EncodeToString(gopp::as_bytes(std::string_view("ci:" + value))).str());
+    ASSERT_EQ(lock().code, 0);
+    auto first = run({"app"});
+    ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
+    credential("basic", "another-value");
+    requiredAuth.clear();
+    auto again = run({"app"});
+    ASSERT_EQ(again.exit_code, 0) << errors(again) << printed;
+    EXPECT_EQ(fingerprint(first, "dotnet.packages"), fingerprint(again, "dotnet.packages"));
+    EXPECT_FALSE(requestedAny(".nupkg"));
+}
+
+// Without an entry for the host, a refusal says to add one: the
+// dotnet.packages job fails, and jolt generate nuget.lock writes no lock
+// (rule 5).
+TEST_F(DotnetTest, DOWNLOAD003_ARefusalWithoutACredentialSaysToAddOne) {
+    ASSERT_EQ(lock().code, 0);
+    requiredAuth = "Bearer something";
+    const std::string host = server->URL.str().substr(std::string("https://").size());
+    auto r = run({"app"});
+    EXPECT_EQ(r.exit_code, 1) << printed;
+    expectAll(errors(r), {"dotnet.packages", host, "401", "add an entry for the host to the credentials block"});
+
+    RemoveAll(Join(ws, "rules/nuget.lock"));
+    auto l = lock();
+    EXPECT_EQ(l.code, 1) << l.out;
+    expectAll(l.errors, {host, "401", "add an entry for the host to the credentials block"});
+    EXPECT_FALSE(IsRegular(Join(ws, "rules/nuget.lock")));
+}
+
+// A 403 names the kind and the secret of the credential sent, never its
+// value or its base64 (rules 5 and 6).
+TEST_F(DotnetTest, DOWNLOAD003_AForbiddenRequestNamesTheCredentialButNotItsValue) {
+    ASSERT_EQ(lock().code, 0);
+    const std::string value = "wr0ng-nuget-pw";
+    credential("basic", value);
+    requiredAuth = "Bearer right";
+    refusal = 403;
+    const std::string encoded = gopp::base64::StdEncoding.EncodeToString(gopp::as_bytes(std::string_view("ci:" + value))).str();
+    auto r = run({"app"});
+    EXPECT_EQ(r.exit_code, 1) << printed;
+    const std::string e = errors(r);
+    expectAll(e, {"dotnet.packages", "403", "basic", "nuget_token"});
+    for (const auto& s : {value, encoded}) {
+        EXPECT_EQ(e.find(s), std::string::npos) << e;
+        EXPECT_EQ(printed.find(s), std::string::npos) << printed;
+    }
+    auto l = lock();
+    EXPECT_EQ(l.code, 1);
+    expectAll(l.errors, {"403", "basic", "nuget_token"});
+    EXPECT_EQ(l.errors.find(value), std::string::npos) << l.errors;
+}
+
+// JobDescription.credential_hosts of a dotnet.packages job: the source's
+// host and the host of the package base address its service index names,
+// when the client has a credential for them (rule 7).
+TEST_F(DotnetTest, DOWNLOAD003_TheCredentialHostsOfDotnetPackagesAreTheSourceAndItsBaseAddress) {
+    const std::string port = server->URL.str().substr(server->URL.str().rfind(':') + 1);
+    // The base address on another name of the same server.
+    {
+        std::lock_guard l(mu);
+        served["/v3/index.json"] =
+            std::format(R"({{"version": "3.0.0", "resources": [{{"@id": "https://localhost:{}/flat/", "@type": "PackageBaseAddress/3.0.0"}}]}})", port);
+    }
+    auto opened = jolt::cache::LocalCache::Open(cache);
+    ASSERT_TRUE(std::holds_alternative<std::unique_ptr<jolt::cache::LocalCache>>(opened));
+    auto& lc = *std::get<std::unique_ptr<jolt::cache::LocalCache>>(opened);
+    CpuSlots cpus(Join(base, "cpus"));
+    Executor exec(ws, lc, cpus, [](const std::string&, const std::string&) -> std::optional<jolt::dsl::HostDef> { return std::nullopt; },
+                  [](const std::string&) {});
+    jolt::download::Options http;
+    http.transport = server->Client().Transport;
+    exec.SetHttp(http);
+    auto machine = std::make_shared<Machine>();
+    machine->name = "client";
+    machine->environment = std::vector<std::pair<std::string, std::string>>{{"JOLT_SECRET_NUGET_TOKEN", "t0ken"}};
+    for (const std::string& host : {"127.0.0.1:" + port, "localhost:" + port}) {
+        jolt::download::Credential c;
+        c.host = host;
+        c.secret = "nuget_token";
+        machine->credentials.push_back(c);
+    }
+    exec.SetMachine(machine);
+    jolt::dsl::DeclaredJob job;
+    job.id = "dotnet.packages@linux-amd64/net8#dotnet.packages";
+    job.kind = "dotnet.packages";
+    job.fields[dotnet::SourceField] = jolt::dsl::Value::String(server->URL.str() + "/v3/index.json");
+    RunRequest req;
+    req.job = &job;
+    req.name = "net8@linux-amd64 dotnet.packages";
+    EXPECT_EQ(exec.CredentialHosts(req), (std::vector<std::string>{"127.0.0.1:" + port, "localhost:" + port}));
+    // Without credentials, none, and the service index isn't read.
+    clearRequests();
+    exec.SetMachine(std::make_shared<Machine>());
+    EXPECT_TRUE(exec.CredentialHosts(req).empty());
+    EXPECT_TRUE(requests().empty());
 }

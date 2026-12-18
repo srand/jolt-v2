@@ -71,7 +71,15 @@ inline constexpr const char* LockTextField = "dotnet.lock";
 inline constexpr const char* LockPathField = "dotnet.lock_path";
 inline constexpr const char* SourceField = "dotnet.source";
 inline constexpr const char* SourceFileField = "dotnet.source_file";
-
+// The fields of a job whose toolchain's SDK a task provides (DOTNET-001
+// rule 4): the dotnet root in that task's outputs (absent from a dotnet.bin
+// job of a definition that sets target_framework, which needs nothing of
+// the SDK, DOTNET-003 rule 8); the definition's target_framework, empty if
+// it sets none; and the task's and the definition's names, for errors.
+inline constexpr const char* TaskRootField = "dotnet.task_root";
+inline constexpr const char* TaskFrameworkField = "dotnet.task_tfm";
+inline constexpr const char* TaskField = "dotnet.task";
+inline constexpr const char* ToolchainField = "dotnet.toolchain";
 
 // Whether a job uses a dotnet toolchain: one of IsPrimitive's kinds.
 bool UsesToolchain(const dsl::DeclaredJob& job);

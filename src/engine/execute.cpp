@@ -752,10 +752,11 @@ std::variant<ident::DotnetToolchain, std::string> Executor::discoverDotnet(const
     }
     const dsl::Toolchain* named = c.DotnetToolchain();
     if (!named) return std::format("the configuration \"{}\" names no dotnet toolchain", c.name);
-    // DOTNET-001 rule 4, an SDK from a task, isn't implemented yet: fail
-    // rather than use the dotnet on PATH in its place.
+    // An SDK a task provides is read by the jobs that use it, where it is
+    // staged (DOTNET-001 rule 4); a job that doesn't read it never uses the
+    // dotnet on PATH in its place.
     if (!named->task.empty()) {
-        return std::format("the configuration \"{}\" names the dotnet toolchain \"{}\", whose SDK comes from the task \"{}\": Jolt can't use a .NET SDK from a task yet",
+        return std::format("the configuration \"{}\" names the dotnet toolchain \"{}\", whose SDK the task \"{}\" provides, but the job doesn't read it",
                            c.name, named->name, named->task);
     }
     auto discovery = work("toolchain.discover", c.name + " dotnet");
@@ -2716,9 +2717,10 @@ RunResult Executor::runDotnetPackages(const RunRequest& req) {
         download::Options o = http_;
         o.progress = transfer.Progress();
         o.ctx = stop.Ctx();
+        o.credentials = credentials();  // DOWNLOAD-003 rule 2
         if (auto e = dotnet::FetchPackages(std::get<dotnet::Lock>(parsed), source, dir, slash(stage, "tmp"), o)) {
             transfer.End();
-            return failed(*e);
+            return failed(o.credentials->Redact(*e));
         }
     }
     std::vector<std::string> files;
@@ -4587,6 +4589,24 @@ std::vector<std::string> Executor::CredentialHosts(const RunRequest& req) const 
     } else if (job.kind == "java.artifacts") {
         // The Maven repository (JAVA-001 rule 8).
         urls.push_back(java::RepositoryOf(field(java::RepositoryField)) + "/");
+    } else if (job.kind == "dotnet.packages") {
+        // The NuGet source, and the package base address its service index
+        // names, read with the source host's credential (DOTNET-001 rule 9).
+        // Only when this machine has a credential to offer; a source that
+        // can't be read leaves its host alone, and the job fails where it
+        // runs.
+        const std::string source = field(dotnet::SourceField);
+        urls.push_back(source);
+        auto creds = credentials();
+        if (source.starts_with("https://") && !creds->Entries().empty()) {
+            auto [tmp, terr] = os::MkdirTemp("", "jolt-nuget-index-*");
+            if (!terr) {
+                download::Options o = http_;
+                o.credentials = creds;
+                if (auto base = dotnet::BaseAddressOf(source, slash(tmp.str(), "index.json"), o); base.index() == 0) urls.push_back(std::get<0>(base));
+                (void)os::RemoveAll(tmp.str());
+            }
+        }
     } else if (job.kind == "python.wheels") {
         for (const auto& [n, lines] : job.files) {
             if (n != python::IndexFileName) continue;
@@ -6787,7 +6807,31 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     const bool dotnetJob = dotnet::IsPrimitive(job.kind) || req.dotnet_config;
     std::optional<ident::DotnetToolchain> dt;
     std::optional<ident::Digest> dotnetIdentity;
-    if (dotnetJob) {
+    // A task provides the SDK (DOTNET-001 rule 4): the job reads its dotnet
+    // root, found where it is staged below. Its identity is its kind, its
+    // target framework and the fingerprint of the job that produces it,
+    // with the root's path; a dotnet.bin job of a definition that sets
+    // target_framework reads nothing of it (DOTNET-003 rule 8).
+    const dsl::Value* dotnetTaskRoot = nullptr;
+    if (auto it = job.fields.find(dotnet::TaskRootField); dotnetJob && it != job.fields.end() && !it->second.producer.empty()) dotnetTaskRoot = &it->second;
+    const bool dotnetTask = dotnetJob && job.fields.contains(dotnet::TaskFrameworkField);
+    if (dotnetTask) {
+        ident::DotnetToolchain d;
+        d.target_framework = job.fields.at(dotnet::TaskFrameworkField).Plain();
+        ident::Hasher h;
+        ident::Encoder e(h);
+        e.Field("dotnet-toolchain-task");
+        e.String("dotnet");
+        e.String(d.target_framework);
+        if (dotnetTaskRoot) {
+            e.Bytes(req.producers.at(dotnetTaskRoot->producer));
+            e.String(dotnetTaskRoot->text);
+        }
+        d.identity = h.Final();
+        dt = std::move(d);
+        dotnetIdentity = dt->identity;
+        if (auto it = job.fields.find(dotnet::LockTextField); it != job.fields.end()) dotnetIdentity = ident::DotnetPackagesIdentity(dt->identity, it->second.Plain());
+    } else if (dotnetJob) {
         auto d = dotnetToolchain(dotnet::IsPrimitive(job.kind) || !req.dotnet_config ? *req.config : *req.dotnet_config, req.own_toolchain);
         if (auto* e = std::get_if<std::string>(&d)) {
             res.error = std::format("{}: {}", req.name, *e);
@@ -7049,7 +7093,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         if (gt && gt->store_paths.empty()) chosen(gt->identity);
         if (rt && rt->store_paths.empty()) chosen(rt->identity);
         if (zt && zt->store_paths.empty()) chosen(zt->identity);  // ZIG-001
-        if (dt && dt->store_paths.empty()) chosen(dt->identity);  // DOTNET-001
+        if (dt && !dotnetTask && dt->store_paths.empty()) chosen(dt->identity);  // DOTNET-001: not a task's (rule 4)
         if (jdk && !jdkTask && jdk->store_paths.empty()) chosen(jdk->identity);  // JAVA-001
         // A python job's interpreter, whether or not the client has one
         // (DIST-001 rules 10 and 35, PYTHON-001).
@@ -8983,10 +9027,79 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // job's program (DOTNET-003). The packages of the toolchain's
     // dotnet.packages job are where the job reads its artifact.
     std::string dotnetPackages;
+    if (dt && dotnetTaskRoot) {
+        // The SDK a task provides (DOTNET-001 rule 4): its dotnet root, where
+        // it is staged, must hold the dotnet program and one SDK, whose
+        // version is the toolchain's, and the targeting pack and the shared
+        // runtime of its target framework (rule 2).
+        const dsl::Value& v = *dotnetTaskRoot;
+        auto st = req.staged.find(StagedKey(v.producer, v.text));
+        const std::string root = st != req.staged.end() ? slash(slash(stage, "deps"), st->second)
+                                                        : slash(slash(slash(stage, "deps"), ident::Hex(req.producers.at(v.producer))), v.text);
+        auto fieldText = [&](const char* name) {
+            auto it = job.fields.find(name);
+            return it == job.fields.end() ? std::string() : it->second.Plain();
+        };
+        auto missing = [&](const std::string& what) {
+            res.error = std::format("{}: the task \"{}\" provides the .NET SDK of the dotnet toolchain \"{}\", but its root {} {}", req.name,
+                                    fieldText(dotnet::TaskField), fieldText(dotnet::ToolchainField), v.text, what);
+            return res;
+        };
+        std::string exe;
+        for (const char* name : {"dotnet", "dotnet.exe"}) {
+            if (exe.empty() && isExecutableFile(onHost(slash(root, name)))) exe = slash(root, name);
+        }
+        if (exe.empty()) return missing("has no dotnet program");
+        std::vector<std::string> sdks;
+        {
+            auto [list, lerr] = os::ReadDir(onHost(slash(root, "sdk")));
+            for (const auto& e : list) {
+                const std::string n = e->Name().str();
+                if (!n.empty() && std::isdigit(static_cast<unsigned char>(n[0])) && isDirectory(onHost(slash(slash(root, "sdk"), n)))) sdks.push_back(n);
+            }
+        }
+        std::sort(sdks.begin(), sdks.end());
+        if (sdks.empty()) return missing("holds no SDK in sdk/");
+        if (sdks.size() > 1) {
+            std::string names;
+            for (const auto& s : sdks) names += (names.empty() ? "" : ", ") + s;
+            return missing(std::format("holds {} SDKs ({}), not one", sdks.size(), names));
+        }
+        dt->exe = exe;
+        dt->root = root;
+        dt->version = sdks.front();
+        if (dt->target_framework.empty()) dt->target_framework = ident::DefaultTargetFramework(dt->version);
+        if (dt->target_framework.empty()) return missing(std::format("holds the SDK {}, whose version names no target framework", dt->version));
+        if (auto m = ident::MissingFramework(onHost(root), dt->target_framework)) {
+            const auto at = m->find(" has no ");
+            return missing(at == std::string::npos ? *m : m->substr(at + 1));
+        }
+        // The program, and the shared libraries that the host's and the
+        // runtime's libraries it loads need, as its loader resolves them;
+        // those in the local cache are read as part of the artifact
+        // (SANDBOX-001 rule 19).
+        exes.push_back(exe);
+        if (!image) {
+            for (const char* dir : {"host", "shared"}) {
+                std::vector<std::string> files;
+                // Staged as links to the cache's files, where it isn't shown
+                // as it is.
+                (void)treeEntries(onHost(slash(root, dir)), onHost(root), true, files);
+                for (const auto& f : files) {
+                    if (!f.ends_with(".so")) continue;
+                    for (const auto& lib : ident::SharedLibraries(onHost(slash(root, f)), onHost(exe))) {
+                        if (!outside(relativeTo(normal(lib), normal(cache_.Dir())))) continue;
+                        mounts.insert(lib);
+                        if (std::string c = canonical(lib); !c.empty()) mounts.insert(c);
+                    }
+                }
+            }
+        }
+    }
     if (dt) {
         for (const auto& d : dt->dirs) mounts.insert(d);
         for (const auto& p : dt->store_paths) mounts.insert(p);
-        if (!dt->exe.empty()) {
+        if (!dt->exe.empty() && !dotnetTask) {
             mounts.insert(dt->exe);
             exes.push_back(dt->exe);
         }
@@ -9746,7 +9859,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // MSBUILD variable of the machine (DOTNET-001 rule 3).
     if (dt) {
         std::erase_if(spec.env, [](const auto& kv) { return ident::DotnetMachineVariable(kv.first); });
-        spec.env.emplace_back("DOTNET_ROOT", dt->root);
+        // A dotnet.bin job of an SDK a task provides may read none of it
+        // (DOTNET-001 rule 4).
+        if (!dt->root.empty()) spec.env.emplace_back("DOTNET_ROOT", dt->root);
         spec.env.emplace_back("DOTNET_CLI_TELEMETRY_OPTOUT", "1");
         spec.env.emplace_back("DOTNET_NOLOGO", "1");
     }

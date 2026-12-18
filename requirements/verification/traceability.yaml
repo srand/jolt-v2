@@ -6072,8 +6072,15 @@ requirements:
   # lock text as its fingerprint. client.conf's nuget { source }
   # (src/engine/client_config.cpp) replaces the definitions' sources.
   # Workers detect and report dotnet (src/dist/worker_toolchains.cpp).
-  # Pending: the credentials of a feed (DOWNLOAD-003, not on master), and
-  # an SDK from a task (rule 4).
+  # Rule 9's credentials: runDotnetPackages sends the feed hosts'
+  # credentials (DOWNLOAD-003) and Executor::CredentialHosts lists the
+  # source's host and its package base address's. Rule 4: the session's
+  # dotnetFromTask finds the task's export toolchain { kind = dotnet root },
+  # and the jobs that use the toolchain (and the jobs that run a .NET
+  # program as a tool) read the root where it is staged; the executor checks
+  # it holds dotnet and one SDK, whose version and target framework it
+  # takes, and identifies it by its kind, target framework and the
+  # producing job's fingerprint (with the lock's content).
   - id: DOTNET-001
     implementation:
       - src/dsl/config.hpp
@@ -6099,6 +6106,12 @@ requirements:
     evidence:
       - kind: acceptance
         ref: tests/acceptance/dotnet_test.cpp#DotnetTest.DOTNET001
+      # Rule 4: an SDK a task provides.
+      - kind: acceptance
+        ref: tests/acceptance/dotnet_test.cpp#DotnetTaskSdkTest.DOTNET001_R4
+      # Rule 9: the feed's credentials (DOWNLOAD-003).
+      - kind: acceptance
+        ref: tests/acceptance/dotnet_test.cpp#DotnetTest.DOWNLOAD003
       - kind: unit
         ref: tests/dotnet/nuget_test.cpp#DOTNET001
       - kind: unit
@@ -6124,6 +6137,9 @@ requirements:
     evidence:
       - kind: acceptance
         ref: tests/acceptance/dotnet_test.cpp#NugetLockTest.DOTNET002
+      # Rule 2: the feed's credentials from client.conf (DOWNLOAD-003).
+      - kind: acceptance
+        ref: tests/acceptance/dotnet_test.cpp#DotnetTest.DOWNLOAD003
       - kind: unit
         ref: tests/dotnet/nuget_test.cpp#DOTNET002
   # DOTNET-003: rule.dotnet.library and rule.dotnet.executable
@@ -6163,8 +6179,11 @@ requirements:
   # (GIT_CONFIG_COUNT extraHeader for https, GIT_SSH_COMMAND with a 0600 key
   # and known_hosts file for ssh) call per URL, as do the Maven jobs:
   # java.artifacts (JAVA-001 rule 8) and jolt generate maven.lock (JAVA-002
-  # rule 2, src/engine/maven_lock.cpp). The NuGet (DOTNET-001, DOTNET-002)
-  # and npm (NODE-001) parts of rules 2, 6 and 7 are pending: those jobs
+  # rule 2, src/engine/maven_lock.cpp), and the NuGet jobs: dotnet.packages
+  # (DOTNET-001 rule 9), whose credential hosts are the source's and its
+  # package base address's, and jolt generate nuget.lock (DOTNET-002 rule 2,
+  # NugetLock in src/engine/session.cpp). The npm (NODE-001) parts of rules
+  # 2, 6 and 7 are pending: those jobs
   # plug into the same lookup (download::Options::credentials and
   # Executor::CredentialHosts) once they exist; S01 (npm.packages) and S09's
   # npm job are verified with the
@@ -6223,6 +6242,10 @@ requirements:
         ref: tests/acceptance/java_test.cpp#JavaTest.DOWNLOAD003
       - kind: acceptance
         ref: tests/acceptance/maven_lock_test.cpp#MavenLockTest.DOWNLOAD003
+      # Rule 2's NuGet parts: dotnet.packages and jolt generate nuget.lock;
+      # rule 7's credential hosts of dotnet.packages.
+      - kind: acceptance
+        ref: tests/acceptance/dotnet_test.cpp#DotnetTest.DOWNLOAD003
       - kind: unit
         ref: tests/engine/machine_test.cpp#MachineTest.DOWNLOAD003_AMachineOffersTheHostsOfTheCredentialsWhoseSecretsItHas
       # S09: placement by credential.<host>.

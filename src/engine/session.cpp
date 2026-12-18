@@ -402,6 +402,9 @@ public:
     const dsl::Toolchains& RootToolchains() const { return rootToolchains_; }
     const std::string& Root() const { return root_; }
     std::pair<std::string, std::string> NugetSourceOf(const dsl::Toolchain& d) const { return nugetSourceOf(d); }
+    // The credentials of client.conf with this machine's secrets, once Run
+    // returned (DOWNLOAD-003, DOTNET-002 rule 2); none without a machine.
+    std::shared_ptr<download::Credentials> Credentials() const { return machine_ ? MachineCredentials(*machine_) : nullptr; }
     std::vector<std::string> TaskNames() {
         std::lock_guard lock(mu_);
         std::vector<std::string> out;
@@ -1454,6 +1457,9 @@ private:
         dotnet::Lock lock;
         std::string job;        // the dotnet.packages job's id
         bool declared = false;
+        // The SDK a task provides (DOTNET-001 rule 4): the output directory
+        // of the task's job that holds it, and the dotnet root, once found.
+        std::optional<std::pair<dsl::Value, dsl::Value>> sdk;
     };
     std::map<std::string, DotnetEnv> dotnetEnvs_;
     dsl::Toolchains rootToolchains_;  // the workspace root's (DOTNET-002)
@@ -5622,15 +5628,27 @@ private:
     // fields name and all the lock's entries those depend on, by their
     // keys in lower case and sha512s, read from the dotnet.packages job's
     // artifact (DOTNET-001 rules 8 and 11, DOTNET-003 rules 4 to 6 and 8).
-    std::optional<std::string> useDotnetToolchain(const dsl::Config& cfg, dsl::TaskEvaluation& te) {
+    // With an SDK a task provides, the jobs read its dotnet root (rule 4).
+    std::optional<std::string> useDotnetToolchain(const dsl::Config& cfg, dsl::TaskEvaluation& te,
+                                                  const std::optional<std::pair<dsl::Value, dsl::Value>>& sdk) {
         if (std::none_of(te.jobs.begin(), te.jobs.end(), [](const dsl::DeclaredJob& j) { return dotnet::UsesToolchain(j); })) return std::nullopt;
         const dsl::Toolchain* d = cfg.DotnetToolchain();
         if (!d) return std::nullopt;  // an evaluation error of the rules already (DOTNET-003 rule 9)
         auto found = dotnetEnv(cfg, *d);
         if (auto* e = std::get_if<std::string>(&found)) return *e;
         const DotnetEnv& env = std::get<DotnetEnv>(found);
+        if (sdk) {
+            // For the jobs that run the configuration's .NET programs as
+            // tools (DOTNET-003 rule 7).
+            std::lock_guard lock(mu_);
+            auto& known = dotnetEnvs_.at(cfg.name);
+            if (!known.sdk) known.sdk = sdk;
+        }
         for (auto& j : te.jobs) {
             if (!dotnet::UsesToolchain(j)) continue;
+            // A dotnet.bin job of a definition that sets target_framework
+            // needs nothing of the SDK (DOTNET-003 rule 8).
+            if (sdk) withDotnetSdk(j, *d, *sdk, j.kind != "dotnet.bin" || d->target_framework.empty());
             std::vector<dsl::Value> lines;
             if (env.packages) {
                 std::vector<std::string> keys;
@@ -5649,6 +5667,74 @@ private:
             j.files.emplace_back(dotnet::PackagesFile, std::move(lines));
         }
         return std::nullopt;
+    }
+
+    // Makes job read the dotnet root of the SDK a task provides (DOTNET-001
+    // rule 4) if it runs the SDK, and names the task, the definition and its
+    // target_framework.
+    static void withDotnetSdk(dsl::DeclaredJob& job, const dsl::Toolchain& d, const std::pair<dsl::Value, dsl::Value>& sdk, bool runs) {
+        if (runs) {
+            job.inputs.push_back(sdk.first);
+            job.fields[dotnet::TaskRootField] = sdk.second;
+        }
+        job.fields[dotnet::TaskFrameworkField] = dsl::Value::String(d.target_framework);
+        job.fields[dotnet::TaskField] = dsl::Value::String(d.task);
+        job.fields[dotnet::ToolchainField] = dsl::Value::String(d.name);
+    }
+
+    // The SDK that a configuration's dotnet toolchain takes from its
+    // definition's task, from the task's export toolchain { kind = dotnet
+    // root = "<path>" } (DOTNET-001 rule 4), as javaFromTask finds a JDK:
+    // the output directory of the task's job that holds it, which jobs read
+    // whole, and the root's path. An empty error: the build stopped for
+    // another job's error.
+    std::variant<std::pair<dsl::Value, dsl::Value>, std::string> dotnetFromTask(JobContext& ctx, const dsl::Config& cfg, const dsl::Toolchain& named,
+                                                                                 const Instance* self) {
+        auto def = waitForTask(named.task);
+        if (!def) {
+            return std::format("{}:{}:{}: the toolchain \"{}\" of the configuration \"{}\" has task = {}, but there is no task named \"{}\"", named.file,
+                               named.pos.line, named.pos.col, named.name, cfg.name, named.task, named.task);
+        }
+        std::string root;
+        {
+            std::lock_guard lock(mu_);
+            root = self->root;
+        }
+        auto r = resolve(ctx, *def, {}, *toolchainConfig(cfg), self, root);
+        if (!r.error.empty()) return r.error;
+        std::lock_guard lock(mu_);
+        {
+            auto st = waitSettledLocked(r.name);
+            if (st == Instance::State::failed) return std::format("the toolchain task \"{}\" of the configuration \"{}\" failed", r.name, cfg.name);
+            if (st != Instance::State::evaluated) return std::string();  // stopped
+        }
+        const Instance& inst = instances_.at(r.name);
+        auto exp = inst.exports.find("toolchain");
+        if (exp == inst.exports.end()) {
+            return std::format("the configuration \"{}\" takes its dotnet toolchain from the task \"{}\", which has no export toolchain", cfg.name,
+                               named.task);
+        }
+        const auto& f = exp->second;
+        auto kind = f.find("kind");
+        if (kind == f.end()) return std::format("the export toolchain of the task \"{}\" has no kind", named.task);
+        if (kind->second.Plain() != "dotnet") {
+            return std::format("the configuration \"{}\" has toolchain = \"{}\", a dotnet toolchain, but the task \"{}\" provides a {} toolchain", cfg.name,
+                               named.name, named.task, kind->second.Plain());
+        }
+        auto at = f.find("root");
+        if (at == f.end()) return std::format("the export toolchain of the task \"{}\" has no root", named.task);
+        const dsl::Value& v = at->second;
+        std::string p = v.kind == dsl::Value::Kind::path ? v.text : v.Plain();
+        while (p.size() > 1 && p.ends_with("/")) p.pop_back();
+        // Relative to the outputs of the task's jobs (DSL-016 rule 2).
+        for (const auto& j : inst.info.jobs) {
+            if (!v.producer.empty() && v.producer != j.id) continue;
+            for (const auto& o : j.outputs) {
+                std::string dir = o.ends_with("/") ? o : o + "/";
+                if (o == p || dir == p + "/" || p.starts_with(dir)) return std::pair{dsl::Value::Generated(j.id, o), dsl::Value::Generated(j.id, p)};
+            }
+        }
+        return std::format("the export toolchain of the task \"{}\" names root = \"{}\", which none of its jobs outputs", named.task, p);
     }
 
     // The source of a dotnet toolchain's packages and where it is set:
@@ -6407,6 +6493,9 @@ private:
             }
             const auto& job = plain ? *plain : te.jobs[k];
             Declared d;
+            // The SDK a task provides for the .NET program it runs as a tool
+            // (DOTNET-001 rule 4, DOTNET-003 rule 7).
+            std::optional<std::pair<dsl::Value, dsl::Value>> toolDotnetSdk;
             for (const auto& in : job.inputs) {
                 if (!in.producer.empty()) d.producers.insert(in.producer);
             }
@@ -6439,6 +6528,11 @@ private:
                     std::lock_guard lock(mu_);
                     if (auto dj = declared_.find(it->second.program->producer); dj != declared_.end() && dj->second.job && dj->second.job->kind == "dotnet.bin") {
                         d.req.dotnet_config = dj->second.req.config;
+                        // Its SDK, if a task provides it (DOTNET-001 rule 4).
+                        if (auto env = dotnetEnvs_.find(d.req.dotnet_config->name); env != dotnetEnvs_.end() && env->second.sdk) {
+                            toolDotnetSdk = env->second.sdk;
+                            d.producers.insert(toolDotnetSdk->first.producer);
+                        }
                     }
                 }
             }
@@ -6617,6 +6711,9 @@ private:
                 if (job.kind == "go.modules") {
                     std::string goproxy = opts_.goproxy.value_or(os::Getenv("GOPROXY").str());
                     declared->fields["goproxy"] = dsl::Value::String(goproxy);
+                }
+                if (toolDotnetSdk && !dotnet::UsesToolchain(*declared)) {
+                    if (const dsl::Toolchain* dn = d.req.dotnet_config->DotnetToolchain()) withDotnetSdk(*declared, *dn, *toolDotnetSdk, true);
                 }
                 d.job = std::move(declared);
             }
@@ -9485,8 +9582,19 @@ private:
         }
         if (auto e = usePerlToolchain(cfg, te, perlInterpreter)) return RoundEnd{true, std::format("{}: {}", name, *e)};
         // Its .NET jobs use the configuration's dotnet toolchain and its
-        // packages (DOTNET-001, DOTNET-003).
-        if (auto e = useDotnetToolchain(cfg, te)) return RoundEnd{true, std::format("{}: {}", name, *e)};
+        // packages (DOTNET-001, DOTNET-003): the SDK a task provides, if its
+        // definition sets task (DOTNET-001 rule 4).
+        std::optional<std::pair<dsl::Value, dsl::Value>> dotnetSdk;
+        if (const dsl::Toolchain* dn = cfg.DotnetToolchain();
+            dn && !dn->task.empty() && std::any_of(te.jobs.begin(), te.jobs.end(), [](const dsl::DeclaredJob& j) { return dotnet::UsesToolchain(j); })) {
+            auto found = dotnetFromTask(ctx, cfg, *dn, self);
+            if (auto* e = std::get_if<std::string>(&found)) {
+                if (e->empty()) return RoundEnd{true, std::nullopt};  // the build stopped, for another job's error
+                return RoundEnd{true, std::format("{}: {}", name, *e)};
+            }
+            dotnetSdk = std::get<std::pair<dsl::Value, dsl::Value>>(found);
+        }
+        if (auto e = useDotnetToolchain(cfg, te, dotnetSdk)) return RoundEnd{true, std::format("{}: {}", name, *e)};
         // Its Java jobs use the configuration's java toolchain, and the jars
         // of its lock if it sets artifacts (JAVA-001).
         std::optional<std::pair<dsl::Value, dsl::Value>> javaHome;
@@ -10304,6 +10412,12 @@ NugetLockResult NugetLock(const SessionOptions& opts, const std::vector<std::str
         out.exit_code = 2;
         return out;
     }
+    // The requests carry the credentials of the feed's hosts, from
+    // client.conf and this machine's secrets (DOTNET-002 rule 2,
+    // DOWNLOAD-003 rule 2); no value is in what it prints (rule 6).
+    download::Options http = opts.http;
+    if (!http.credentials) http.credentials = s.Credentials();
+    auto redact = [&](std::string text) { return http.credentials ? http.credentials->Redact(std::move(text)) : text; };
     auto [tmp, terr] = os::MkdirTemp("", "jolt-nuget-*");
     if (terr) {
         out.exit_code = 1;
@@ -10318,13 +10432,13 @@ NugetLockResult NugetLock(const SessionOptions& opts, const std::vector<std::str
         req.source = s.NugetSourceOf(*t).first;
         req.lock_path = t->lock;
         req.lock_file = filepath::Join(s.Root(), t->lock).str();
-        auto res = dotnet::LockToolchain(req, filepath::Join(tmp.str(), t->name).str(), opts.http);
+        auto res = dotnet::LockToolchain(req, filepath::Join(tmp.str(), t->name).str(), http);
         if (!res.ok) {
             out.exit_code = 1;
-            out.errors.push_back(res.error);
+            out.errors.push_back(redact(res.error));
             continue;
         }
-        for (const auto& l : res.lines) print(std::format("{}: {}", t->name, l));
+        for (const auto& l : res.lines) print(redact(std::format("{}: {}", t->name, l)));
     }
     (void)os::RemoveAll(tmp.str());
     return out;
