@@ -219,7 +219,7 @@ rule.cxx.tidy run (CXX-010), and doxygen and dot (defined in
 `rules/jolt.rules`), which the tests of rule.doxygen run (DOCS-002),
 and ssh, sshd and ssh-keygen (defined in `rules/jolt.rules`), with which
 the tests of rule.git over ssh serve and fetch repositories (DOWNLOAD-003),
-and helm and kustomize (defined in `rules/jolt.rules`), which the tests of
+and helm and kustomize (builtin), which the tests of
 rule.helm.template and rule.kustomize.build run (K8S-002, K8S-003).
 Anything else a test runs is the test
 program itself (`tests/sandbox/helper.hpp`), so tests use C++ (and go++)
