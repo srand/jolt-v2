@@ -62,8 +62,8 @@ std::variant<ConfigMap, Error> configs(const std::string& text, const Toolchains
 
 TEST(DSL023, TheBuiltinToolchains) {
     const auto& b = BuiltinToolchains();
-    ASSERT_EQ(b.size(), 9u);
-    for (const char* k : {"gcc", "clang", "msvc", "go", "rust", "zig", "python", "perl", "java"}) {
+    ASSERT_EQ(b.size(), 10u);
+    for (const char* k : {"gcc", "clang", "msvc", "go", "rust", "zig", "python", "perl", "java", "dotnet"}) {
         ASSERT_TRUE(b.contains(k)) << k;
         EXPECT_EQ(b.at(k).kind, k);
         EXPECT_TRUE(b.at(k).version.empty());
@@ -76,7 +76,65 @@ TEST(DSL023, TheBuiltinToolchains) {
     EXPECT_EQ(b.at("zig").Language(), "zig");  // ZIG-001
     EXPECT_TRUE(b.at("zig").target.empty());
     EXPECT_EQ(b.at("perl").Language(), "perl");  // PERL-001
+    EXPECT_EQ(b.at("dotnet").Language(), "dotnet");  // DOTNET-001
     EXPECT_EQ(b.at("java").Language(), "java");  // JAVA-001
+}
+
+// DOTNET-001 rules 1 and 5: a dotnet toolchain sets version, packages (a
+// list of <id>/<version>), target_framework, source and lock (relative to
+// its rules file), which a toolchain based on it inherits; a configuration
+// names at most one.
+TEST(DOTNET001, ADotnetToolchainSetsPackagesTargetFrameworkSourceAndLock) {
+    auto t = ok(resolve("toolchain net8 : dotnet {\n  version          = \"8\"\n  target_framework = \"net8.0\"\n"
+                        "  packages         = [\"Serilog.Sinks.Console/6.0.0\"]\n  lock             = \"nuget.lock\"\n"
+                        "  source           = \"https://nuget.example.com/v3/index.json\"\n}\n"
+                        "toolchain net8b : net8 { }\n"
+                        "toolchain plain : dotnet { version = \"8\" }\n"));
+    EXPECT_EQ(t.at("net8").kind, "dotnet");
+    EXPECT_EQ(t.at("net8").version, "8");
+    EXPECT_EQ(t.at("net8").nuget_packages, (std::vector<std::string>{"Serilog.Sinks.Console/6.0.0"}));
+    EXPECT_EQ(t.at("net8").target_framework, "net8.0");
+    EXPECT_EQ(t.at("net8").lock, "rules/nuget.lock");
+    EXPECT_EQ(t.at("net8").lock_at.file, "rules/toolchains.rules");
+    EXPECT_EQ(t.at("net8").source, "https://nuget.example.com/v3/index.json");
+    EXPECT_EQ(t.at("net8b").lock, "rules/nuget.lock");
+    EXPECT_TRUE(t.at("plain").nuget_packages.empty());
+    auto c = configs("config linux-amd64 {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = [\"gcc\", \"net8\"]\n}\n", t);
+    ASSERT_TRUE((std::holds_alternative<std::map<std::string, Config>>(c))) << std::get<Error>(c).String();
+    ASSERT_NE(std::get<ConfigMap>(c).at("linux-amd64").DotnetToolchain(), nullptr);
+    EXPECT_EQ(std::get<ConfigMap>(c).at("linux-amd64").DotnetToolchain()->name, "net8");
+    auto two = configs("config linux-amd64 {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = [\"dotnet\", \"net8\"]\n}\n", t);
+    ASSERT_TRUE(std::holds_alternative<Error>(two));
+    EXPECT_NE(std::get<Error>(two).String().find("names two dotnet toolchains"), std::string::npos) << std::get<Error>(two).String();
+}
+
+// DOTNET-001 rule 5, DOTNET-001-S08: each mistake of a dotnet toolchain's
+// settings is an evaluation error naming the definition, the entry or
+// setting and its location.
+TEST(DOTNET001, S08_ADotnetToolchainsSettingsAreChecked) {
+    const std::string head = "toolchain net8 : dotnet {\n  target_framework = \"net8.0\"\n  lock             = \"nuget.lock\"\n";
+    auto failsWith = [&](const std::string& text, std::vector<std::string> wanted) {
+        std::string e = err(resolve(text));
+        for (const auto& w : wanted) EXPECT_NE(e.find(w), std::string::npos) << w << " in: " << e;
+    };
+    failsWith(head + "  packages         = [\"Serilog/4.*\"]\n}\n", {"rules/toolchains.rules:4:", "\"net8\"", "\"Serilog/4.*\""});
+    failsWith(head + "  packages         = [\"Serilog/[4.0,5.0)\"]\n}\n", {"\"net8\"", "Serilog/[4.0,5.0)"});
+    failsWith(head + "  packages         = [\"Serilog\"]\n}\n", {"\"Serilog\""});
+    failsWith(head + "  packages         = [\"Serilog/4.0.0\", \"serilog/4.1.0\"]\n}\n", {"two packages", "serilog/4.1.0"});
+    failsWith("toolchain net8 : dotnet {\n  target_framework = \"net8.0\"\n  packages = [\"A/1.0.0\"]\n}\n", {"\"net8\"", "without lock"});
+    failsWith("toolchain net8 : dotnet {\n  lock = \"nuget.lock\"\n  packages = [\"A/1.0.0\"]\n}\n", {"\"net8\"", "without target_framework"});
+    failsWith("toolchain net8 : dotnet {\n  lock = \"nuget.lock\"\n}\n", {"rules/toolchains.rules:2:", "lock without packages"});
+    failsWith("toolchain net8 : dotnet {\n  lock = \"../../nuget.lock\"\n  packages = [\"A/1.0.0\"]\n  target_framework = \"net8.0\"\n}\n",
+              {"outside the workspace"});
+    failsWith("toolchain net8 : dotnet {\n  target_framework = \"net48\"\n}\n", {"rules/toolchains.rules:2:", "\"net48\""});
+    failsWith("toolchain net8 : dotnet {\n  source = \"http://nuget.example.com/v3/index.json\"\n}\n",
+              {"rules/toolchains.rules:2:", "http://nuget.example.com/v3/index.json", "https"});
+    failsWith("toolchain net8 : dotnet {\n  packages = \"packages.txt\"\n}\n", {"doesn't apply to a dotnet toolchain"});
+    failsWith("toolchain net8 : dotnet {\n  task    = sdk\n  version = \"8\"\n}\n", {"\"net8\""});
+    for (const char* k : {"gcc", "go", "python", "perl"}) {
+        std::string e = err(resolve(std::string("toolchain x : ") + k + " { target_framework = \"net8.0\" }\n"));
+        EXPECT_NE(e.find("sets target_framework, which doesn't apply"), std::string::npos) << k << ": " << e;
+    }
 }
 
 // PERL-001 rules 1 and 4, DSL-023 rule 2: a perl toolchain sets version,
@@ -235,7 +293,7 @@ TEST(DSL023, S05_AnUnknownBaseIsAnErrorListingTheToolchains) {
     std::string e = err(resolve("toolchain gcc13 : gcc { version = \"13\" }\n\n# 3\ntoolchain x : gccc { version = \"13\" }\n"));
     EXPECT_NE(e.find("rules/toolchains.rules:4:15: "), std::string::npos) << e;
     EXPECT_NE(e.find("\"x\" is based on \"gccc\""), std::string::npos) << e;
-    EXPECT_NE(e.find("the toolchains are \"clang\", \"gcc\", \"gcc13\", \"go\", \"java\", \"msvc\", \"perl\", \"python\", \"rust\", \"x\" or \"zig\""), std::string::npos) << e;
+    EXPECT_NE(e.find("the toolchains are \"clang\", \"dotnet\", \"gcc\", \"gcc13\", \"go\", \"java\", \"msvc\", \"perl\", \"python\", \"rust\", \"x\" or \"zig\""), std::string::npos) << e;
 }
 
 TEST(DSL023, ACycleOfBasesIsAnErrorNamingIt) {
@@ -257,11 +315,11 @@ TEST(DSL023, ADuplicateOrBuiltinNameIsAnErrorNamingBothLocations) {
 
 TEST(DSL023, AnUnknownSettingIsAnError) {
     std::string e = err(resolve("toolchain x : gcc {\n  version = \"13\"\n  ar      = \"/usr/bin/ar\"\n}\n"));
-    EXPECT_NE(e.find("rules/toolchains.rules:3:3: the toolchain \"x\" sets \"ar\"; a toolchain definition sets version, cc, cxx, cl, clang_tidy, task, target, packages, modules, artifacts, boms, exclusions, repository or lock"),
+    EXPECT_NE(e.find("rules/toolchains.rules:3:3: the toolchain \"x\" sets \"ar\"; a toolchain definition sets version, cc, cxx, cl, clang_tidy, task, target, packages, modules, artifacts, boms, exclusions, repository, target_framework, source or lock"),
               std::string::npos)
         << e;
     e = err(resolve("toolchain x : gcc {\n  job { run = [] }\n}\n"));
-    EXPECT_NE(e.find("a toolchain definition sets version, cc, cxx, cl, clang_tidy, task, target, packages, modules, artifacts, boms, exclusions, repository or lock"), std::string::npos) << e;
+    EXPECT_NE(e.find("a toolchain definition sets version, cc, cxx, cl, clang_tidy, task, target, packages, modules, artifacts, boms, exclusions, repository, target_framework, source or lock"), std::string::npos) << e;
 }
 
 TEST(DSL023, ASettingThatDoesntApplyToTheKindIsAnError) {

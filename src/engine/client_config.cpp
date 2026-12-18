@@ -29,7 +29,7 @@ std::string errnoText(const gopp::error& err) {
 }
 
 constexpr std::string_view Settings =
-    "ca = \"<path>\", cache { url = \"https://...\" }, scheduler { url = \"https://...\" }, mode = \"<build mode>\", running_interval = <duration>, email { ... } and maven { repository = \"https://...\" }";
+    "ca = \"<path>\", cache { url = \"https://...\" }, scheduler { url = \"https://...\" }, mode = \"<build mode>\", running_interval = <duration>, email { ... }, maven { repository = \"https://...\" } and nuget { source = \"https://...\" }";
 
 struct Fail {
     dsl::Error err;
@@ -80,6 +80,18 @@ public:
                 c.running_interval = duration(*s.value);
             } else if (s.kind == dsl::Stmt::Kind::block && !s.label && (s.keyword == "cache" || s.keyword == "scheduler")) {
                 (s.keyword == "cache" ? c.cache_url : c.scheduler_url) = url(s);
+            } else if (s.kind == dsl::Stmt::Kind::block && !s.label && s.keyword == "nuget") {
+                // The source of every dotnet toolchain's packages
+                // (DOTNET-001 rule 9): https only (SEC-INV-001).
+                const auto& stmts = s.body->stmts;
+                if (stmts.size() != 1 || stmts[0].kind != dsl::Stmt::Kind::assign || stmts[0].target.size() != 1 || stmts[0].target[0] != "source" ||
+                    stmts[0].op != "=") {
+                    fail(s.pos, "nuget holds only source = \"https://...\"");
+                }
+                std::string u = text(*stmts[0].value, "source");
+                if (!u.starts_with("https://")) fail(stmts[0].value->pos, std::format("the nuget source \"{}\" must use https", u));
+                c.nuget_source = u;
+                c.nuget_source_line = stmts[0].value->pos.line;
             } else if (s.kind == dsl::Stmt::Kind::block && s.keyword == "email") {
                 // The email report (ENGINE-015 rules 1 and 2).
                 if (c.email) fail(s.pos, std::format("client.conf has more than one email block; the first is on line {}", c.email->line));

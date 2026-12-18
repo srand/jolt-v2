@@ -1,0 +1,12 @@
+workspace {
+  default_config = linux-amd64
+  rules          = "rules"
+}
+
+# gcc for C/C++ and net8 for C#: the .NET SDK on PATH, with the NuGet
+# packages that rules/nuget.lock pins.
+config linux-amd64 {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = ["gcc", "net8"]
+}

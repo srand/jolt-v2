@@ -378,7 +378,7 @@ pb::WorkerEvent Worker::registration(bool* complete) {
         ot->Identity = bytes(t.identity);
         // A C/C++ toolchain's target, rustc's host triple, nothing for go
         // and python (DIST-002, RUST-001 rule 8).
-        ot->Triple = t.rust ? t.rust->host : t.go || t.zig || t.python || t.perl || t.java ? std::string() : t.spec.target;
+        ot->Triple = t.rust ? t.rust->host : t.go || t.zig || t.python || t.perl || t.java || t.dotnet ? std::string() : t.spec.target;
         // A gcc or clang toolchain's clang-tidy (CXX-010 rule 12).
         if (t.clang_tidy) ot->ClangTidy = bytes(t.clang_tidy->identity);
         r->Toolchains = gopp::append(std::move(r->Toolchains), ot);
@@ -923,7 +923,7 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
     // 8), listed in no particular order (CxxToolchainRoles). A job that
     // uses no toolchain, such as a download (DOWNLOAD-001), or the
     // toolchains inside its image (SANDBOX-008), lists none.
-    std::optional<WorkerToolchain> tc, hostTc, goTc, rustTc, zigTc, pyTc, perlTc, javaTc;
+    std::optional<WorkerToolchain> tc, hostTc, goTc, rustTc, zigTc, pyTc, perlTc, javaTc, dotnetTc;
     std::vector<WorkerToolchain> cxxTcs;
     if (d.nix_toolchain && !d.execution.task_toolchain) {
         if (!env) return failed(std::format("{}: its toolchain is a Nix toolchain, but it names no Nix environment", d.name));
@@ -972,6 +972,7 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
         else if (t.python) pyTc = t;
         else if (t.perl) perlTc = t;  // PERL-001
         else if (t.java) javaTc = t;  // JAVA-001
+        else if (t.dotnet) dotnetTc = t;  // DOTNET-001
         else cxxTcs.push_back(t);
     }
     {
@@ -999,8 +1000,8 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
     // A toolchain from a task: its kind, gcc, clang or msvc (DSL-016 rule
     // 12).
     if (!tc && d.execution.task_toolchain) kind = d.execution.task_toolchain->kind;
-    if (!tc && !d.execution.task_toolchain && !d.nix_toolchain && (goTc || rustTc || zigTc || pyTc || perlTc || javaTc)) {
-        kind = goTc ? "go" : rustTc ? "rust" : zigTc ? "zig" : pyTc ? "python" : perlTc ? "perl" : "java";
+    if (!tc && !d.execution.task_toolchain && !d.nix_toolchain && (goTc || rustTc || zigTc || pyTc || perlTc || javaTc || dotnetTc)) {
+        kind = goTc ? "go" : rustTc ? "rust" : zigTc ? "zig" : pyTc ? "python" : perlTc ? "perl" : javaTc ? "java" : "dotnet";
     }
     auto prepared = PrepareJob(d, kind);
     if (auto* e = std::get_if<std::string>(&prepared)) return failed(*e);
@@ -1200,6 +1201,10 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
     if (javaTc) {
         ident::JavaToolchain j = *javaTc->java;
         exec.SetJavaLookup([j](const dsl::Config&) -> std::optional<ident::JavaToolchain> { return j; });
+    }
+    if (dotnetTc) {
+        ident::DotnetToolchain t = *dotnetTc->dotnet;
+        exec.SetDotnetLookup([t](const dsl::Config&) -> std::optional<ident::DotnetToolchain> { return t; });
     }
     cache::Client* client = cache_.get();
     std::vector<cache::NewIncludeRecord> records;

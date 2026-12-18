@@ -10,13 +10,14 @@
 #include "oci/build.hpp"
 #include "oci/oci.hpp"
 #include "publish/put.hpp"
-#include "sbom/sbom.hpp"
 #include "download/download.hpp"
 #include "golang/modules.hpp"
 #include "golang/primitives.hpp"
 #include "rust/crates.hpp"
 #include "rust/primitives.hpp"
 #include "zig/primitives.hpp"
+#include "dotnet/nuget.hpp"
+#include "dotnet/primitives.hpp"
 #include "java/primitives.hpp"
 #include "download/git.hpp"
 #include "docs/docs.hpp"
@@ -291,10 +292,11 @@ std::variant<RuleFile, Error> CollectRules(std::shared_ptr<const File> f) {
                 const std::string key = assign ? st.target[0] : std::string();
                 const bool listKey = key == "artifacts" || key == "boms" || key == "exclusions";  // JAVA-001 rule 4
                 if (key != "version" && key != "cc" && key != "cxx" && key != "cl" && key != "clang_tidy" && key != "task" && key != "target" &&
-                    key != "packages" && key != "modules" && !listKey && key != "repository" && key != "lock") {
+                    key != "packages" && key != "modules" && !listKey && key != "repository" && key != "lock" && key != "target_framework" &&
+                    key != "source") {
                     return Error{f->path, st.pos,
                                  std::format("the toolchain \"{}\" sets {}; a toolchain definition sets version, cc, cxx, cl, clang_tidy, task, target, "
-                                             "packages, modules, artifacts, boms, exclusions, repository or lock",
+                                             "packages, modules, artifacts, boms, exclusions, repository, target_framework, source or lock",
                                              d.name, assign ? "\"" + key + "\"" : std::string("something other than a setting"))};
                 }
                 if (d.settings.contains(key)) return Error{f->path, st.pos, std::format("the toolchain \"{}\" sets {} twice", d.name, key)};
@@ -314,6 +316,18 @@ std::variant<RuleFile, Error> CollectRules(std::shared_ptr<const File> f) {
                     continue;
                 }
                 std::string value;
+                // A dotnet toolchain's packages: a list of <id>/<version>
+                // entries (DOTNET-001 rule 5), checked against its kind
+                // once its base is resolved.
+                if (key == "packages" && st.value->kind == Expr::Kind::list) {
+                    auto v = Evaluate(*st.value, Scope(), EvalContext(f->path), ValueType::ListOf(ValueType::Of(ValueType::Kind::string)));
+                    if (auto* e = std::get_if<EvalError>(&v)) return *e;
+                    ToolchainDef::Setting set{"", st.value->pos, {}, {}, true};
+                    for (const auto& item : std::get<Value>(v).items) set.list.push_back(item.Plain());
+                    if (set.list.empty()) return Error{f->path, st.value->pos, std::format("the toolchain \"{}\" has an empty packages", d.name)};
+                    d.settings.emplace(key, std::move(set));
+                    continue;
+                }
                 if (key == "task" && st.value->kind != Expr::Kind::string) {
                     // A task name, as task = poky_sdk.
                     value = dottedName(*st.value);
@@ -331,6 +345,7 @@ std::variant<RuleFile, Error> CollectRules(std::shared_ptr<const File> f) {
                 // modules file, relative to the rules file like any path
                 // written there (PYTHON-001 rule 3, PERL-001 rule 4,
                 // DSL-002), and inside the workspace.
+                // A dotnet toolchain's lock file likewise (DOTNET-001 rule 5).
                 if (key == "packages" || key == "modules" || key == "lock") {
                     std::string dir = filepath::Dir(f->path).str();
                     std::string p = filepath::IsAbs(value) ? value : filepath::Clean(filepath::Join(dir, value)).str();
@@ -340,7 +355,7 @@ std::variant<RuleFile, Error> CollectRules(std::shared_ptr<const File> f) {
                     }
                     value = p;
                 }
-                d.settings.emplace(key, ToolchainDef::Setting{value, st.value->pos, {}, {}});
+                d.settings.emplace(key, ToolchainDef::Setting{value, st.value->pos, {}, {}, false});
             }
             out.toolchains.push_back(std::move(d));
         } else if (s.kind == Stmt::Kind::block && s.keyword == "preset" && f->path.starts_with("<builtin>/")) {
@@ -777,9 +792,6 @@ private:
     };
     std::vector<PulledImage> pulled_;
     bool built_ = false;  // a rule.oci.build of the task's use lines so far ran
-    // The use lines of rule.sbom and rule.sbom.license so far, by rule: a
-    // task uses each at most once (SBOM-001 rule 12).
-    std::map<std::string, std::pair<std::string, Pos>> sbomUses_;
     // The rule's params before the one a use block's right side is read
     // for, which a param's default may read (DSL-008).
     const Scope* earlier_ = nullptr;
@@ -2716,13 +2728,6 @@ private:
             std::optional<ArtifactFields> tree;
             if (auto t = out_.exports.find("tree"); assignedTree && t != out_.exports.end()) tree = t->second;
             if (isBuiltin(*def, "cxx.tidy")) tidyChecks(u);  // CXX-010
-            if (isBuiltin(*def, "sbom") || isBuiltin(*def, "sbom.license")) {  // SBOM-001 rule 12
-                auto [first, added] = sbomUses_.emplace(def->name, std::pair(u.file, u.stmt->pos));
-                if (!added) {
-                    fail(u.file, u.stmt->pos, std::format("the task \"{}\" uses rule.{} twice: at {} line {} and {} line {}; a task uses it once", t_.name,
-                                                          def->name, first->second.first, first->second.second.line, u.file, u.stmt->pos.line));
-                }
-            }
             struct ClearHeaders {
                 std::vector<Value>& v;
                 std::vector<Value>& c;
@@ -4177,10 +4182,6 @@ private:
             auto checked = golang::CheckModules(fields, t_.name, paramOf);
             if (auto* e = std::get_if<golang::FieldError>(&checked)) failAt(e->field, e->message);
         }
-        if (kind == "sbom.license") {  // SBOM-001 rule 17
-            auto checked = sbom::CheckLicense(fields, t_.name, paramOf);
-            if (auto* e = std::get_if<sbom::FieldError>(&checked)) failAt(e->field, e->message);
-        }
         if (kind == "rust.crates") {  // RUST-003
             auto checked = rust::CheckCrates(fields, t_.name, paramOf);
             if (auto* e = std::get_if<rust::FieldError>(&checked)) failAt(e->field, e->message);
@@ -4356,6 +4357,13 @@ private:
             fail(use_ ? t_.file : file, use_ ? use_->stmt->pos : s.pos,
                  std::format("the task \"{}\" uses rule.{}, but the configuration \"{}\" names no zig toolchain; name one in its toolchain, as "
                              "toolchain = [\"gcc\", \"zig\"]",
+                             t_.name, run.def.name, config_->name));
+        }
+        // The dotnet toolchain the .NET rules need (DOTNET-003 rule 9).
+        if (dotnet::IsPrimitive(kind) && !config_->DotnetToolchain()) {
+            fail(use_ ? t_.file : file, use_ ? use_->stmt->pos : s.pos,
+                 std::format("the task \"{}\" uses rule.{}, but the configuration \"{}\" names no dotnet toolchain; name one in its toolchain, as "
+                             "toolchain = [\"gcc\", \"dotnet\"]",
                              t_.name, run.def.name, config_->name));
         }
         // The java toolchain the Java rules need (JAVA-003 rule 7, JAVA-004
@@ -4700,6 +4708,13 @@ private:
         EvalContext c = contextAt(run.def.file, ownDir(run.def.file));
         c.direct = nullptr;
         c.functions = [this, &run](const std::string& fn, const std::vector<Value>& args, Pos pos) -> std::optional<Value> {
+            // The builtin .NET rules' nuget_lock(<ids>): each package ID
+            // as the key <id>/<version> of the toolchain's lock (DOTNET-003
+            // rules 3 and 9).
+            if (fn == "nuget_lock" && run.def.file.starts_with("<builtin>/")) {
+                if (args.size() != 1 || args[0].kind != Value::Kind::list) throw EvalError{run.def.file, pos, "nuget_lock takes a list of package IDs"};
+                return nugetLock(args[0]);
+            }
             if (fn != "outputs") return std::nullopt;
             if (args.size() != 1 || !args[0].IsPlainString()) throw EvalError{run.def.file, pos, "outputs takes one extension, as outputs(\".pb.cc\")"};
             std::string ext = args[0].Plain();
@@ -4713,6 +4728,46 @@ private:
         };
         return c;
     }
+
+    // The keys in the toolchain's lock of the package IDs a task's nuget
+    // names (DOTNET-003 rule 3); an entry that isn't a package of the lock,
+    // or a toolchain without packages, is an evaluation error naming the
+    // entry and the toolchain (rule 9).
+    Value nugetLock(const Value& ids) {
+        std::vector<Value> out;
+        if (ids.items.empty()) return Value::List(std::move(out));
+        const Toolchain* d = config_->DotnetToolchain();
+        const std::string file = t_.file;
+        const Pos at = use_ ? use_->stmt->pos : t_.pos;
+        if (!d) return Value::List(std::move(out));  // the rule's own check names the missing toolchain
+        if (d->nuget_packages.empty()) {
+            fail(file, at,
+                 std::format("the task \"{}\" names the NuGet package \"{}\" in dotnet.nuget, but the dotnet toolchain \"{}\" sets no packages; add it "
+                             "to the toolchain's packages and run jolt generate nuget.lock {}",
+                             t_.name, ids.items.front().Plain(), d->name, d->name));
+        }
+        if (!lock_) {
+            auto checked = dotnet::CheckLock(d->name, d->lock, readFile(inWorkspace(ctx_.workspace, d->lock)), d->nuget_packages, d->target_framework);
+            if (auto* e = std::get_if<std::string>(&checked)) fail(file, at, *e);
+            lock_ = std::get<dotnet::Lock>(std::move(checked));
+        }
+        for (const auto& v : ids.items) {
+            std::string id = v.Plain();
+            // An ID with a version, as a dependency's dotnet artifact gives.
+            if (auto slash = id.find('/'); slash != std::string::npos) id = id.substr(0, slash);
+            const dotnet::LockEntry* e = dotnet::FindPackage(*lock_, id);
+            if (!e) {
+                fail(file, at,
+                     std::format("the task \"{}\" names the NuGet package \"{}\" in dotnet.nuget, which isn't a package of the lock {} of the dotnet "
+                                 "toolchain \"{}\"; add it to the toolchain's packages and run jolt generate nuget.lock {}",
+                                 t_.name, v.Plain(), d->lock, d->name, d->name));
+            }
+            Value k = Value::String(e->Key());
+            if (std::find(out.begin(), out.end(), k) == out.end()) out.push_back(std::move(k));
+        }
+        return Value::List(std::move(out));
+    }
+    std::optional<dotnet::Lock> lock_;
 
     // provides <name> += <list> (DSL-008): the field <name> of the result
     // of an assigned use, or else the task-scope value <family>.<name> of

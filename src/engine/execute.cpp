@@ -18,6 +18,8 @@
 #include "rust/crates.hpp"
 #include "rust/primitives.hpp"
 #include "zig/primitives.hpp"
+#include "dotnet/nuget.hpp"
+#include "dotnet/primitives.hpp"
 #include "java/maven.hpp"
 #include "java/primitives.hpp"
 #include "flatbuffers/primitives.hpp"
@@ -724,6 +726,70 @@ std::variant<ident::ZigToolchain, std::string> Executor::discoverZig(const dsl::
     return z;
 }
 
+std::variant<ident::DotnetToolchain, std::string> Executor::dotnetToolchain(const dsl::Config& c, bool own) {
+    // A local job's, with --remote, is this machine's own (DIST-006).
+    own = own && remoteToolchain_;
+    auto& known = own ? ownDotnetToolchains_ : dotnetToolchains_;
+    {
+        std::lock_guard discovering(dotnetMu_);
+        if (auto it = known.find(c.name); it != known.end()) return it->second;
+    }
+    // With --remote, the identity the scheduler chose, waited for outside
+    // dotnetMu_ (DIST-001 rule 10).
+    std::optional<std::variant<ChosenToolchain, std::string>> remote;
+    if (remoteToolchain_ && !own) remote = remoteToolchain_(c, "dotnet");
+    std::lock_guard discovering(dotnetMu_);
+    if (auto it = known.find(c.name); it != known.end()) return it->second;
+    auto found = withRemoteIdentity<ident::DotnetToolchain>(remote, [&] { return discoverDotnet(c); });
+    return known.emplace(c.name, std::move(found)).first->second;
+}
+
+std::variant<ident::DotnetToolchain, std::string> Executor::discoverDotnet(const dsl::Config& c) {
+    // On a worker, the toolchain of the identity the job needs (DIST-001,
+    // DIST-002).
+    if (dotnetLookup_) {
+        if (auto t = dotnetLookup_(c)) return *t;
+    }
+    const dsl::Toolchain* named = c.DotnetToolchain();
+    if (!named) return std::format("the configuration \"{}\" names no dotnet toolchain", c.name);
+    // DOTNET-001 rule 4, an SDK from a task, isn't implemented yet: fail
+    // rather than use the dotnet on PATH in its place.
+    if (!named->task.empty()) {
+        return std::format("the configuration \"{}\" names the dotnet toolchain \"{}\", whose SDK comes from the task \"{}\": Jolt can't use a .NET SDK from a task yet",
+                           c.name, named->name, named->task);
+    }
+    auto discovery = work("toolchain.discover", c.name + " dotnet");
+    FailsUnlessDone failed{*discovery};
+    bool ran = false;
+    // On the PATH of the build's Nix environment, or of this process, not
+    // by the machine's DOTNET_ROOT (DOTNET-001 rule 1, DIST-005).
+    auto exe = findProgram("dotnet");
+    if (!exe) {
+        return std::format("the configuration \"{}\" names the toolchain \"{}\", but dotnet isn't on the PATH of {}", c.name, named->name, machineName());
+    }
+    ident::EnvOverlay env;
+    std::string nixPath;
+    if (nix_ && nixVariables_) {
+        env = nix_->variables;
+        nixPath = nix_->Variable("PATH").value_or("");
+    }
+    auto found = ident::DiscoverDotnet(absoluteNormal(*exe), named->target_framework, index_, cache_.Dir(), env, nixPath, probe_toolchains_, &ran);
+    if (ran) discovery->Did();
+    if (auto* e = std::get_if<std::string>(&found)) {
+        return std::format("the configuration \"{}\" names the dotnet toolchain \"{}\"{}: {}", c.name, named->name,
+                           named->target_framework.empty() ? std::string() : std::format(" for {}", named->target_framework), *e);
+    }
+    auto& t = std::get<ident::DotnetToolchain>(found);
+    // Of the definition's version (DSL-023).
+    if (!dsl::ToolchainVersionMatches(named->version, t.version)) {
+        return std::format("the configuration \"{}\" names the toolchain \"{}\" of version {}, but this machine has no .NET SDK of that version: {} "
+                           "is version {}",
+                           c.name, named->name, named->version, t.exe, t.version);
+    }
+    failed.done = true;
+    return t;
+}
+
 std::variant<ident::JavaToolchain, std::string> Executor::javaToolchain(const dsl::Config& c, bool own) {
     // A local job's, with --remote, is this machine's own (DIST-006).
     own = own && remoteToolchain_;
@@ -984,6 +1050,9 @@ std::optional<ident::Digest> Executor::OwnIdentity(const dsl::Config& c, const s
     } else if (which == "perl") {
         auto p = perlToolchain(c, true);
         if (auto* t = std::get_if<ident::PerlToolchain>(&p)) return t->identity;
+    } else if (which == "dotnet") {
+        auto d = dotnetToolchain(c, true);
+        if (auto* t = std::get_if<ident::DotnetToolchain>(&d)) return t->identity;
     } else if (which == "java") {
         auto j = javaToolchain(c, true);
         if (auto* t = std::get_if<ident::JavaToolchain>(&j)) return t->identity;
@@ -1191,12 +1260,10 @@ std::variant<Executor::Toolchain, std::string> Executor::discoverToolchain(const
 #endif
             if (m) {
                 m->ctx = stop_;
+                ran = true;
                 const auto arch = c.attrs.find("arch");
-                // Kept between runs (CXX-009 rule 8, IDENT-003).
-                spec = ident::CachedDiscoverMsvc(*m,
-                                                 ident::MsvcRequest{named->name, arch == c.attrs.end() ? std::string() : arch->second.Plain(),
-                                                                    named->version, named->cl},
-                                                 cache_.Dir(), probe_toolchains_, &ran);
+                spec = ident::DiscoverMsvc(*m, ident::MsvcRequest{named->name, arch == c.attrs.end() ? std::string() : arch->second.Plain(),
+                                                                  named->version, named->cl});
             } else {
                 spec = std::format("the msvc toolchain \"{}\" is an installed msvc, which Jolt finds only on Windows (CXX-009); a task can provide an "
                                    "msvc toolchain (DSL-016)",
@@ -2183,7 +2250,7 @@ bool ExecutesCommands(const std::string& kind) {
     return !(kind == "http" || kind == "perl.fetch" || kind == "java.artifacts" || kind == "java.report" || kind == "patch" || kind == "tree" || kind == "archive" || kind == "git" || kind == "cxx.embed" || kind == "cxx.embed_header" ||
              kind == "go.modules" || kind == "rust.crates" || cmake::native::IsImport(kind) || kind == "googletest.report" ||
              kind == "go.report" || kind == "rust.report" || kind == "pytest.report" || kind == "oci.pull" || kind == "oci.push" ||
-             kind == "oci.build" || kind == "coverage.report" || publish::IsPrimitive(kind) || sbom::IsPrimitive(kind));
+             kind == "oci.build" || kind == "coverage.report" || publish::IsPrimitive(kind));
 }
 
 bool UsesSyslibModules(const std::string& kind) {
@@ -2568,6 +2635,91 @@ RunResult Executor::runPerlFetch(const RunRequest& req) {
         // An empty modules file: the empty directory is the artifact (CACHE-005).
         treeEntries(slash(stage, "out"), slash(stage, "out"), true, files);
     }
+    if (stop.Stopped()) return failed("cancelled");
+    if (auto e = cache_.Store(fp, slash(stage, "out"), files, "")) return failed(*e);
+    print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+    return res;
+}
+
+RunResult Executor::runDotnetPackages(const RunRequest& req) {
+    RunResult res;
+    const dsl::DeclaredJob& job = *req.job;
+    auto field = [&](const char* name) {
+        auto it = job.fields.find(name);
+        return it == job.fields.end() ? std::string() : it->second.Plain();
+    };
+    const std::string lockText = field(dotnet::LockTextField);
+    const std::string lockPath = field(dotnet::LockPathField);
+    const std::string source = field(dotnet::SourceField);
+
+    // ---- the fingerprint: the lock file's content only, neither the
+    // source nor the packages, which the lock's hashes pin (DOTNET-001
+    // rule 11).
+    ident::JobInfluences inf;
+    inf.kind = job.kind;
+    {
+        ident::Arg arg;
+        arg.push_back({ident::ArgPart::Kind::text, lockText, {}});
+        inf.run.push_back(std::move(arg));
+    }
+    inf.outputs = job.outputs;
+    inf.salt = req.salt;
+    inf.taint = req.taint;
+    res.fingerprint = ident::Fingerprint(inf);
+    const std::string fp = ident::Hex(res.fingerprint);
+    if (req.inspect || req.describe) res.influences = inf;
+    if (req.describe) return res;
+    if (req.inspect ? cache_.Contains(fp) : cache_.Has(fp)) {
+        res.hit = true;
+        if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
+        return res;
+    }
+    if (!req.inspect && req.lookup_only) debug(std::format("lookup {}: fingerprint {}: miss", req.name, fp));
+    if (req.lookup_only) return res;
+
+    // ---- the packages, fetched by Jolt outside any sandbox and without
+    // CPUs (DOTNET-001 rule 8, ENGINE-005).
+    const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
+    auto stageMade = cache_.NewStage(stage, {"out", "tmp"});
+    if (auto* e = std::get_if<std::string>(&stageMade)) {
+        res.error = std::format("{}: can't stage the job: {}", stage, *e);
+        return res;
+    }
+    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
+    if (req.started) req.started();
+    auto start = std::chrono::steady_clock::now();
+    TransferStop stop(req.cancel);
+    auto failed = [&](const std::string& why) {
+        if (stop.Stopped()) {
+            res.cancelled = true;
+            res.error = std::format("{}: cancelled", req.name);
+            print_(report("cancelled", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+            return res;
+        }
+        res.error = std::format("{}: {}", req.name, why);
+        print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+        return res;
+    };
+    if (!source.starts_with("https://")) return failed(std::format("the NuGet source \"{}\" isn't an https URL", source));
+    auto parsed = dotnet::ParseLock(lockText);
+    if (auto* e = std::get_if<dotnet::LockError>(&parsed)) {
+        return failed(std::format("{}{}: {}", lockPath, e->line ? std::format(":{}", e->line) : std::format(": the field {}", e->field), e->message));
+    }
+    debug(std::format("run {}\nsource: {}", req.name, source));
+    const std::string dir = slash(slash(stage, "out"), "packages");
+    os::MkdirAll(dir, 0777);
+    {
+        TransferScope transfer(transfers_, req.name, false);  // ENGINE-006 rule 26
+        download::Options o = http_;
+        o.progress = transfer.Progress();
+        o.ctx = stop.Ctx();
+        if (auto e = dotnet::FetchPackages(std::get<dotnet::Lock>(parsed), source, dir, slash(stage, "tmp"), o)) {
+            transfer.End();
+            return failed(*e);
+        }
+    }
+    std::vector<std::string> files;
+    treeEntries(slash(stage, "out"), slash(stage, "out"), true, files);
     if (stop.Stopped()) return failed("cancelled");
     if (auto e = cache_.Store(fp, slash(stage, "out"), files, "")) return failed(*e);
     print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
@@ -6226,6 +6378,7 @@ std::variant<std::vector<std::string>, std::string> Executor::toolchainLibraryDi
 RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (req.job && req.job->kind == "http") return runHttp(req);
     if (req.job && req.job->kind == "perl.fetch") return runPerlFetch(req);  // PERL-001
+    if (req.job && req.job->kind == "dotnet.packages") return runDotnetPackages(req);  // DOTNET-001
     if (req.job && req.job->kind == "java.artifacts") return runJavaArtifacts(req);  // JAVA-001
     if (req.job && req.job->kind == "patch") return runPatch(req, root);  // PATCH-001
     if (req.job && req.job->kind == "tree") return runTree(req, root);  // FILES-001
@@ -6241,8 +6394,6 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (req.job && req.job->kind == "oci.pull") return runOciPull(req);  // DOCKER-002
     if (req.job && req.job->kind == "oci.push") return runOciPush(req);  // DOCKER-003
     if (req.job && publish::IsPrimitive(req.job->kind)) return runHttpPut(req, root);  // PUBLISH-001
-    if (req.job && req.job->kind == "sbom.license") return runSbomLicense(req, root);  // SBOM-001
-    if (req.job && req.job->kind == "sbom") return runSbom(req);                       // SBOM-001
     if (req.job && req.job->kind == "oci.build") return runOciBuild(req, root);  // DOCKER-001
     if (req.job && req.job->kind == "oci.run") return runOciRun(req, root);  // DOCKER-004
     // A zig job with cc in a configuration that names a C/C++ toolchain
@@ -6571,6 +6722,33 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         }
         zt = std::get<ident::ZigToolchain>(z);
     }
+    // A dotnet.compile or dotnet.bin job runs the configuration's dotnet
+    // toolchain (DOTNET-003), and no C/C++ toolchain; so does a job that
+    // runs a .NET program as a tool (DOTNET-003 rule 7).
+    const bool dotnetJob = dotnet::IsPrimitive(job.kind) || req.dotnet_config;
+    std::optional<ident::DotnetToolchain> dt;
+    std::optional<ident::Digest> dotnetIdentity;
+    if (dotnetJob) {
+        auto d = dotnetToolchain(dotnet::IsPrimitive(job.kind) || !req.dotnet_config ? *req.config : *req.dotnet_config, req.own_toolchain);
+        if (auto* e = std::get_if<std::string>(&d)) {
+            res.error = std::format("{}: {}", req.name, *e);
+            return res;
+        }
+        dt = std::get<ident::DotnetToolchain>(d);
+        // With packages, its identity covers the lock file's content too
+        // (DOTNET-001 rule 11).
+        dotnetIdentity = dt->identity;
+        if (auto it = job.fields.find(dotnet::LockTextField); it != job.fields.end()) dotnetIdentity = ident::DotnetPackagesIdentity(dt->identity, it->second.Plain());
+    }
+    const bool dotnetOnly = dotnet::IsPrimitive(job.kind);
+    // The launcher of a .NET program that the job runs as a tool is a
+    // /bin/sh script (DOTNET-003 rules 6 and 7): the job runs /bin/sh as
+    // the jobs of rule.cmake do.
+    std::vector<std::string> systemPrograms = job.system_programs;
+    if (req.dotnet_config && !dotnetOnly && (!req.dotnet_config->attrs.contains("os") || req.dotnet_config->attrs.at("os").Plain() != "windows") &&
+        std::find(systemPrograms.begin(), systemPrograms.end(), "/bin/sh") == systemPrograms.end()) {
+        systemPrograms.push_back("/bin/sh");
+    }
     // A java.compile, java.list or java.test job runs the configuration's
     // java toolchain's JDK: the machine's, or a task's (JAVA-001 rule 3),
     // whose identity is its kind and the fingerprint of the job that
@@ -6617,7 +6795,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // The toolchain: a task's (DSL-016), whose identity is its kind and the
     // fingerprints of the jobs that produce it, or the machine's.
     Toolchain t;
-    if (req.task_toolchain && !pyJob && !zigJob && !doxygenJob && !javaJob) {
+    if (req.task_toolchain && !pyJob && !zigJob && !doxygenJob && !dotnetOnly && !javaJob) {
         const TaskToolchain& tt = *req.task_toolchain;
         t.spec.kind = tt.kind;
         ident::Hasher h;
@@ -6670,7 +6848,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             t = std::get<Toolchain>(std::move(tc));
             res.root_toolchain = RootDrivers{t.spec.kind, t.spec.cc, t.spec.cxx, t.spec.ar};
         }
-    } else if (((!goJob && !rustJob) || cgo || rustCxx) && !pyJob && !zigJob && !perlOnly && !doxygenJob && !javaJob) {
+    } else if (((!goJob && !rustJob) || cgo || rustCxx) && !pyJob && !zigJob && !perlOnly && !doxygenJob && !dotnetOnly && !javaJob) {
         auto tc = toolchain(*req.config, req.own_toolchain);
         if (auto* e = std::get_if<std::string>(&tc)) {
             // A toolchain no worker has names the job too (DIST-001).
@@ -6680,21 +6858,6 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         t = std::get<Toolchain>(std::move(tc));
     }
     res.nix_toolchain = t.nix.has_value();
-    // The toolchains it runs, for a bill of materials (SBOM-001 rule 7).
-    if (req.version && !image) {
-        // Each by its name as the configuration names it (rule 18).
-        auto nameOf = [](const dsl::Toolchain* tc, const std::string& kind) { return tc ? tc->name : kind; };
-        const std::string cxxName = nameOf(req.config->CxxToolchain(), req.task_toolchain ? req.task_toolchain->kind : t.spec.kind);
-        if (req.task_toolchain && !pyJob && !zigJob) {
-            res.toolchains_used.push_back(sbom::ToolchainUse{req.task_toolchain->kind, "", {}, req.task_toolchain->cc.producer, "", cxxName});
-        } else if (!t.spec.kind.empty()) {
-            res.toolchains_used.push_back(sbom::ToolchainUse{t.spec.kind, t.spec.version, t.nix ? t.nix->store_paths : std::vector<std::string>{}, "", "", cxxName});
-        }
-        if (gt) res.toolchains_used.push_back(sbom::ToolchainUse{"go", gt->version, gt->store_paths, "", "", nameOf(req.config->GoToolchain(), "go")});
-        if (rt) res.toolchains_used.push_back(sbom::ToolchainUse{"rust", rt->version, rt->store_paths, "", "", nameOf(req.config->RustToolchain(), "rust")});
-        if (pt) res.toolchains_used.push_back(sbom::ToolchainUse{"python", pt->version, pt->store_paths, "", "", nameOf(req.config->PythonToolchain(), "python")});
-        if (zt) res.toolchains_used.push_back(sbom::ToolchainUse{"zig", zt->version, zt->store_paths, "", "", nameOf(req.config->ZigToolchain(), "zig")});
-    }
 
     // ---- the fingerprint (IDENT-001)
     ident::JobInfluences inf;
@@ -6749,6 +6912,29 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // A zig job's: its zig toolchain's identity; its target is in its
     // command (ZIG-001 rule 10).
     if (zt) inf.toolchain = zt->identity;
+    // A dotnet job's: its dotnet toolchain's identity, with the lock's
+    // content (DOTNET-001 rules 3 and 11, DOTNET-003 rule 8); a job that
+    // runs a .NET program as a tool, with its C/C++ toolchain's.
+    if (dotnetIdentity) {
+        if (job.kind == "dotnet.bin") {
+            // A dotnet.bin job's: only the target framework of its
+            // toolchain, not the SDK (DOTNET-003 rule 8).
+            ident::Hasher h;
+            ident::Encoder e(h);
+            e.Field("dotnet-bin");
+            e.String(dt->target_framework);
+            inf.toolchain = h.Final();
+        } else if (dotnetOnly) {
+            inf.toolchain = *dotnetIdentity;
+        } else {
+            ident::Hasher h;
+            ident::Encoder e(h);
+            e.Field("dotnet-tool-toolchains");
+            e.Bytes(*dotnetIdentity);
+            e.Bytes(inf.toolchain);
+            inf.toolchain = h.Final();
+        }
+    }
     // A Java job's: its JDK's identity, with the content of the toolchain's
     // lock file when it sets artifacts (JAVA-001 rule 10).
     if (jdk && javaJob) {
@@ -6783,11 +6969,13 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         auto chosen = [&](const ident::Digest& id) {
             if (id != ident::Digest{} && std::find(res.toolchains.begin(), res.toolchains.end(), id) == res.toolchains.end()) res.toolchains.push_back(id);
         };
-        const bool cxxUsed = ((!goJob && !rustJob) || cgo || rustCxx) && !pyJob && !zigJob && !perlOnly && !doxygenJob && !javaJob && !req.task_toolchain;
+        const bool cxxUsed = ((!goJob && !rustJob) || cgo || rustCxx) && !pyJob && !zigJob && !perlOnly && !doxygenJob && !dotnetOnly && !javaJob &&
+                             !req.task_toolchain;
         if (cxxUsed && t.chosen) chosen(t.identity);
         if (gt && gt->store_paths.empty()) chosen(gt->identity);
         if (rt && rt->store_paths.empty()) chosen(rt->identity);
         if (zt && zt->store_paths.empty()) chosen(zt->identity);  // ZIG-001
+        if (dt && dt->store_paths.empty()) chosen(dt->identity);  // DOTNET-001
         if (jdk && !jdkTask && jdk->store_paths.empty()) chosen(jdk->identity);  // JAVA-001
         // A python job's interpreter, whether or not the client has one
         // (DIST-001 rules 10 and 35, PYTHON-001).
@@ -6878,8 +7066,6 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         for (std::uint32_t k : candidateKeys->checked) {
             if (lookupAbandoned()) return false;
             const dsl::Value& in = values[k];
-            // A version reads no producer's artifact (SBOM-001 rule 4).
-            if (req.version && !in.producer.empty()) continue;
             if (in.producer.empty()) {
                 if (!index_.Hash(slash(root, in.text))) {
                     res.error = std::format("{}:{}:{}: the {} {} can't be read", job.file, job.pos.line, job.pos.col, what, in.text);
@@ -7072,7 +7258,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // Programs at fixed paths, as /bin/sh, by the hash of the file they
     // resolve to, like host programs (CMAKE-001, DSL-015).
     // Inside the build's Nix environment by store path (DIST-005).
-    for (const auto& p : job.system_programs) {
+    for (const auto& p : systemPrograms) {
         // Inside the image by its digest and path (SANDBOX-008).
         if (image) {
             if (!isRegular(inside(image->fs, p))) {
@@ -7486,21 +7672,6 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (req.inspect || req.describe) {
         res.influences = inf;
         if (compile) res.base = base;
-    }
-    // A compile's version covers every candidate header, as IDENT-001
-    // covers every input (SBOM-001 rule 4): a workspace file by its
-    // content, a generated one by its producer's fingerprint and path.
-    if (req.version && compile && !candidateValues.empty()) {
-        std::vector<ident::ReadHeader> all;
-        for (const auto& in : candidateValues) {
-            if (in.producer.empty()) {
-                auto h = index_.Hash(slash(root, in.text));
-                all.push_back(ident::ReadHeader{in.text, h ? *h : ident::Digest{}});
-            } else {
-                all.push_back(ident::ReadHeader{in.producer + ":" + in.text, ident::HashBytes(ident::Hex(req.producers.at(in.producer)) + ":" + in.text)});
-            }
-        }
-        res.fingerprint = ident::CompileFingerprint(base, std::move(all));
     }
     // A job sent to the cluster is described by its influences and, for a
     // compile, its base fingerprint (DIST-001, IDENT-002).
@@ -8704,6 +8875,34 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         fixed.push_back(sandbox::Mount{self.str(), false, zig::HelperPath});
         exes.push_back(self.str());
     }
+    // A dotnet job's toolchain is its dotnet root, or a Nix SDK's store
+    // paths, which the job may read (DOTNET-001 rule 3); Jolt's .NET
+    // helper runs csc in a dotnet.compile job and lays out a dotnet.bin
+    // job's program (DOTNET-003). The packages of the toolchain's
+    // dotnet.packages job are where the job reads its artifact.
+    std::string dotnetPackages;
+    if (dt) {
+        for (const auto& d : dt->dirs) mounts.insert(d);
+        for (const auto& p : dt->store_paths) mounts.insert(p);
+        if (!dt->exe.empty()) {
+            mounts.insert(dt->exe);
+            exes.push_back(dt->exe);
+        }
+        if (dotnet::IsPrimitive(job.kind)) {
+            auto [self, serr] = os::Readlink("/proc/self/exe");
+            if (serr) {
+                res.error = std::format("{}: can't find the jolt executable, which runs csc in the job: {}", req.name, errText(serr));
+                return res;
+            }
+            fixed.push_back(sandbox::Mount{self.str(), false, dotnet::HelperPath});
+            exes.push_back(self.str());
+        }
+        if (auto it = job.fields.find(dotnet::PackagesField); it != job.fields.end() && !it->second.producer.empty()) {
+            const dsl::Value& v = it->second;
+            if (auto st = req.staged.find(StagedKey(v.producer, v.text)); st != req.staged.end()) dotnetPackages = slash(slash(stage, "deps"), st->second);
+            else dotnetPackages = slash(slash(slash(stage, "deps"), ident::Hex(req.producers.at(v.producer))), v.text);
+        }
+    }
     // A Java job's JDK is its home, or a Nix JDK's store paths, or the
     // home a task provides (SANDBOX-001 rule 3, JAVA-001 rules 2 and 3);
     // Jolt's Java helper runs javac, java and the jar packing in the job
@@ -8804,7 +9003,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         os::MkdirAll(dir, 0777);
         fixed.push_back(sandbox::Mount{dir, true, coverage::DataDir});
     }
-    for (const auto& p : job.system_programs) {
+    for (const auto& p : systemPrograms) {
         if (image) break;
         mounts.insert(p);
         exes.push_back(p);
@@ -9020,7 +9219,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     }
     // Programs such as /bin/sh are also found by name: Nix's ninja runs sh
     // through PATH (CMAKE-001).
-    for (const auto& p : job.system_programs) path += (path.empty() ? "" : sep) + parentPath(p);
+    for (const auto& p : systemPrograms) path += (path.empty() ? "" : sep) + parentPath(p);
     if (gt) path += (path.empty() ? "" : sep) + slash(gt->goroot, "bin");
     if (rt) {
         path += (path.empty() ? "" : sep) + slash(rt->sysroot, "bin");
@@ -9152,6 +9351,18 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                     arg += zt->exe;  // ZIG-001
                 } else if (s.text == zig::HelperPlaceholder && zt) {
                     arg += zig::HelperPath;
+                } else if (s.text == dotnet::HelperPlaceholder && dt) {
+                    arg += dotnet::HelperPath;  // DOTNET-003
+                } else if (s.text == dotnet::DotnetPlaceholder && dt) {
+                    arg += dt->exe;
+                } else if (s.text == dotnet::RootPlaceholder && dt) {
+                    arg += dt->root;
+                } else if (s.text == dotnet::SdkPlaceholder && dt) {
+                    arg += dt->version;
+                } else if (s.text == dotnet::FrameworkPlaceholder && dt) {
+                    arg += dt->target_framework;
+                } else if (s.text == dotnet::PackagesPlaceholder && dt) {
+                    arg += dotnetPackages;
                 } else if (s.text == java::HelperPlaceholder && javaJob) {
                     arg += java::HelperPath;  // JAVA-003
                 } else if (s.text == java::HomePlaceholder && !javaHome.empty()) {
@@ -9427,6 +9638,15 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             std::erase_if(spec.env, [&](const auto& kv) { return kv.first == v; });
         }
         if (!perlLib.empty()) spec.env.emplace_back("PERL5LIB", perlLib);
+    }
+    // A job that uses the dotnet toolchain runs with DOTNET_ROOT, without
+    // telemetry or the first-run banner, and with no DOTNET_, NUGET_ or
+    // MSBUILD variable of the machine (DOTNET-001 rule 3).
+    if (dt) {
+        std::erase_if(spec.env, [](const auto& kv) { return ident::DotnetMachineVariable(kv.first); });
+        spec.env.emplace_back("DOTNET_ROOT", dt->root);
+        spec.env.emplace_back("DOTNET_CLI_TELEMETRY_OPTOUT", "1");
+        spec.env.emplace_back("DOTNET_NOLOGO", "1");
     }
     // A job that uses the JDK gets none of the machine's variables that
     // change what its programs do, and JAVA_HOME set to its home (JAVA-001
@@ -9971,6 +10191,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             }
             res.error = std::format("{}: {}", who, zig::Failure(job, r.exit_code, written, r.output));
         }
+        // csc's output, or the helper's error (DOTNET-003 rules 2 and 6).
+        if (dotnet::IsPrimitive(job.kind)) res.error = std::format("{}: {}", who, dotnet::Failure(job, r.exit_code, r.output));
         // javac's output, or the tests that failed (JAVA-003, JAVA-004).
         if (javaJob) {
             std::optional<std::string> written;

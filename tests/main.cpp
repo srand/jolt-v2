@@ -6,6 +6,7 @@
 #include "golang/primitives.hpp"
 #include "rust/primitives.hpp"
 #include "zig/primitives.hpp"
+#include "dotnet/primitives.hpp"
 #include "java/primitives.hpp"
 #include "pkgconfig/pkgconfig.hpp"
 #include "sandbox/helper.hpp"
@@ -27,6 +28,9 @@ int run(int argc, char** argv) {
     if (auto code = jolt::rust::ProgramMain(argc, argv)) return *code;
     // Started as jolt-zig, Jolt's Zig helper, in a Zig job's sandbox (ZIG-001).
     if (auto code = jolt::zig::ProgramMain(argc, argv)) return *code;
+    // Started as jolt-dotnet, Jolt's .NET helper, in a .NET job's sandbox
+    // (DOTNET-003).
+    if (auto code = jolt::dotnet::ProgramMain(argc, argv)) return *code;
     // Started as jolt-java, Jolt's Java helper, in a Java job's sandbox (JAVA-003).
     if (auto code = jolt::java::ProgramMain(argc, argv)) return *code;
     // Started as jolt-coverage, Jolt's coverage helper, in a test job's sandbox (COVERAGE-001).

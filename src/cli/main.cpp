@@ -12,6 +12,7 @@
 #include "cli/scheduler.hpp"
 #include "cli/token.hpp"
 #include "cli/worker.hpp"
+#include "engine/client_config.hpp"
 #include "engine/cpus.hpp"
 #include "files/paths.hpp"
 #include "engine/session.hpp"
@@ -331,46 +332,12 @@ int Main(std::vector<std::string> args, const std::string& wd, io::Writer& out, 
     build->Flags()->StringArrayVarP(&defaultValues, "default", "d", {}, defaultUsage);
     root->AddCommand(build);
 
-    // jolt generate <generator> (CLI-002): the builtin generators, its
-    // subcommands, which cobra lists in alphabetical order. Without one, the
-    // help that lists them (rule 3); an unknown one is a usage error naming
-    // it, with cobra's suggestion, that lists them (rule 4). It is runnable,
-    // so that its arguments are checked rather than its help printed.
-    auto generate = cmd::New({
-        .Use = "generate <generator>",
-        .Short = "Write files for other tools: jolt generate compdb app",
-        .Long = "Runs a generator, built into Jolt, that writes a file for another tool or for the workspace: a compilation "
-                "database or a lock file. jolt generate <generator> --help shows a generator's arguments and options.",
-        .Args = [](cmd::Command& c, std::span<const string> a) -> error {
-            if (a.empty()) return nullptr;
-            std::string text = std::format("unknown generator \"{}\" for \"{}\"", a[0].view(), c.CommandPath().view());
-            auto suggestions = c.SuggestionsFor(a[0].view());
-            if (!suggestions.empty()) {
-                text += "\n\nDid you mean this?\n";
-                for (const auto& s : suggestions) text += "\t" + s.str() + "\n";
-            }
-            text += "\nThe generators:";
-            for (const auto& g : c.Commands()) {
-                if (g->IsAvailableCommand()) text += std::format("\n  {}  {}", g->Name().view(), g->Short.view());
-            }
-            return errors::New(text);
-        },
-        .RunE = [](cmd::Command& c, std::span<const string>) -> error { return c.Help(); },
-    });
-    generate->SuggestionsMinimumDistance = 2;
-    // The error lists the generators: no usage after it.
-    generate->SilenceUsage = true;
-    // After jolt generate, Tab offers the generators, never file names (rule 7).
-    generate->ValidArgsFunction = cmd::NoFileCompletions;
-    root->AddCommand(generate);
-
-    // jolt generate compdb (IDE-002, CLI-002): jolt build's requests and its
-    // -d, -j, --salt, -v and -m, and -o; any other build option is unknown
-    // (rule 1).
+    // jolt compdb (IDE-002): jolt build's requests and its -d, -j, --salt,
+    // -v and -m, and -o; any other build option is unknown (rule 1).
     string compdbOutput;
     auto compdb = cmd::New({
         .Use = "compdb [<request>...]",
-        .Short = "Write a compilation database, compile_commands.json, for clangd and other tools",
+        .Short = "Write a compilation database: jolt compdb app",
         .Long = "Writes compile_commands.json at the workspace root, or the file -o names, with an entry for each C and C++ "
                 "compile of the requested tasks, or the task named default, and of the tasks they require, for clangd and "
                 "other tools. Runs the jobs that make what those compiles read available, but not the compiles, and places "
@@ -388,7 +355,7 @@ int Main(std::vector<std::string> args, const std::string& wd, io::Writer& out, 
     compdb->Flags()->IntVarP(&jobs, "jobs", "j", 0, "use at most this many CPUs for the jobs that run on this machine");
     compdb->Flags()->StringArrayVarP(&defaultValues, "default", "d", {}, defaultUsage);
     compdb->Flags()->StringVarP(&compdbOutput, "output", "o", "", "write the database to this file instead of compile_commands.json at the workspace root");
-    generate->AddCommand(compdb);
+    root->AddCommand(compdb);
 
     CleanOptions co;
     auto clean = cmd::New({
@@ -492,6 +459,28 @@ int Main(std::vector<std::string> args, const std::string& wd, io::Writer& out, 
     });
     fmt->Flags()->BoolVar(&fo.check, "check", false, "list files that aren't canonical, changing nothing");
     root->AddCommand(fmt);
+
+    // jolt generate nuget.lock [<toolchain>...] (DOTNET-002, CLI-002)
+    auto nugetLock = cmd::New({
+        .Use = "nuget.lock [<toolchain>...]",
+        .Short = "Resolve dotnet toolchains' NuGet packages and write their lock files",
+        .Long = "Resolves the packages of the named dotnet toolchains of the workspace root's rules, or of every dotnet toolchain that sets "
+                "packages, from the toolchain's NuGet source (client.conf's nuget { source }, else the definition's), as NuGet chooses "
+                "versions, and writes each toolchain's lock file. Prints the packages added, removed or changed, then the lock file and its "
+                "number of packages. Runs no program and no code of the packages.",
+        .Args = cmd::ArbitraryArgs,
+        .RunE = [&](cmd::Command&, std::span<const string> a) -> error {
+            engine::SessionOptions opts;
+            opts.cwd = cwd;
+            opts.verbosity = static_cast<int>(verbosity);
+            opts.client_config = engine::DefaultClientConfig();  // DSL-026, DOTNET-001 rule 9
+            auto r = engine::NugetLock(opts, strings(a), [&](const std::string& line) { gopp::fmt::Println(out, "{}", line); });
+            for (const auto& e : r.errors) gopp::fmt::Println(err, "{}", e);
+            code = r.exit_code;
+            return nullptr;
+        },
+    });
+    generate->AddCommand(nugetLock);
 
     // jolt generate maven.lock [<toolchain>...] (JAVA-002, CLI-002)
     auto mavenLock = cmd::New({
@@ -903,7 +892,7 @@ int Main(std::vector<std::string> args, const std::string& wd, io::Writer& out, 
     root->AddCommand(clusterCmd);
 
     // Shell completion of build requests (CLI-001): the arguments of jolt
-    // build, clean, generate compdb and inspect, and the value of their -d. Every candidate
+    // build, clean, compdb and inspect, and the value of their -d. Every candidate
     // is offered with no file completion, whatever happens (rule 14).
     auto completion = [&](CompleteFor what) -> cmd::CompletionFunc {
         return [&, what](cmd::Command&, std::span<const string> a, std::string_view word) {

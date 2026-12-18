@@ -1,0 +1,4 @@
+# jolt build builds the program and, through it, the library.
+task default {
+  requires = [greeter]
+}

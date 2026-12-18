@@ -1,4 +1,5 @@
 #include "dsl/config.hpp"
+#include "dotnet/nuget.hpp"
 #include "files/paths.hpp"
 
 #include "dsl/eval.hpp"
@@ -37,7 +38,7 @@ const std::vector<std::string>& KnownToolchains() {
 const Toolchains& BuiltinToolchains() {
     static const Toolchains v = [] {
         Toolchains t;
-        for (const char* k : {"gcc", "clang", "msvc", "go", "rust", "zig", "python", "perl", "java"}) {
+        for (const char* k : {"gcc", "clang", "msvc", "go", "rust", "zig", "python", "perl", "java", "dotnet"}) {
             Toolchain b;
             b.name = b.kind = k;
             t.emplace(k, std::move(b));
@@ -96,6 +97,13 @@ const Toolchain* Config::PythonToolchain() const {
 const Toolchain* Config::PerlToolchain() const {
     for (const auto& t : toolchains) {
         if (t.Language() == "perl") return &t;
+    }
+    return nullptr;
+}
+
+const Toolchain* Config::DotnetToolchain() const {
+    for (const auto& t : toolchains) {
+        if (t.Language() == "dotnet") return &t;
     }
     return nullptr;
 }
@@ -171,6 +179,51 @@ private:
         return toolchainNames(all);
     }
 
+    // A dotnet toolchain's packages, target framework, source and lock
+    // (DOTNET-001 rule 5): an error names the definition, the entry or
+    // setting and its location.
+    static void checkDotnet(const ToolchainDef& d, const Toolchain& t) {
+        auto at = [&](const Toolchain::DotnetSetting& s) { return s.file.empty() ? std::pair{d.file, d.pos} : std::pair{s.file, s.pos}; };
+        auto failAt = [&](const Toolchain::DotnetSetting& s, std::string msg) {
+            auto [file, pos] = at(s);
+            throw Fail{Error{file, pos, std::move(msg)}};
+        };
+        std::map<std::string, std::string> ids;  // lower case -> the entry
+        for (const auto& entry : t.nuget_packages) {
+            auto p = dotnet::ParsePackageSpec(entry);
+            if (auto* e = std::get_if<std::string>(&p)) {
+                failAt(t.nuget_packages_at, std::format("the toolchain \"{}\" has the package \"{}\": {}", t.name, entry, *e));
+            }
+            const auto& spec = std::get<dotnet::PackageSpec>(p);
+            auto [it, added] = ids.emplace(dotnet::Lower(spec.id), entry);
+            if (!added) {
+                failAt(t.nuget_packages_at, std::format("the toolchain \"{}\" has two packages with the ID {}: \"{}\" and \"{}\"", t.name, spec.id,
+                                                        it->second, entry));
+            }
+        }
+        if (!t.nuget_packages.empty() && t.lock.empty()) {
+            failAt(t.nuget_packages_at, std::format("the toolchain \"{}\" sets packages without lock, the lock file that jolt generate nuget.lock writes, "
+                                                    "as lock = \"nuget.lock\"",
+                                                    t.name));
+        }
+        if (!t.nuget_packages.empty() && t.target_framework.empty()) {
+            failAt(t.nuget_packages_at, std::format("the toolchain \"{}\" sets packages without target_framework, the framework they are "
+                                                    "resolved for, as target_framework = \"net8.0\"",
+                                                    t.name));
+        }
+        if (!t.lock.empty() && t.nuget_packages.empty()) {
+            failAt(t.lock_at, std::format("the toolchain \"{}\" sets lock without packages", t.name));
+        }
+        if (!t.target_framework.empty() && !dotnet::ValidTargetFramework(t.target_framework)) {
+            failAt(t.target_framework_at, std::format("the toolchain \"{}\" has target_framework \"{}\", which isn't net<major>.<minor> of .NET 5 "
+                                                      "or later, as net8.0",
+                                                      t.name, t.target_framework));
+        }
+        if (!t.source.empty() && !t.source.starts_with("https://")) {
+            failAt(t.source_at, std::format("the toolchain \"{}\" has source \"{}\", which isn't an https URL", t.name, t.source));
+        }
+    }
+
     const Toolchain& resolve(const ToolchainDef& d) {
         if (auto it = out_.find(d.name); it != out_.end()) return it->second;
         chain_.push_back(d.name);
@@ -201,23 +254,46 @@ private:
             const bool python = t.kind == "python";
             const bool perl = t.kind == "perl";
             const bool java = t.kind == "java";
-            const bool javaKey = key == "artifacts" || key == "boms" || key == "exclusions" || key == "repository" || key == "lock";
-            const bool cxxKind = t.kind != "go" && t.kind != "rust" && t.kind != "zig" && !python && !perl && !java;
-            bool applies = key == "version" || (key == "packages" && python) || (key == "modules" && perl) || (javaKey && java) ||
-                           (key == "task" && (python || perl || java)) ||
+            const bool dotnet = t.kind == "dotnet";  // DOTNET-001 rule 5
+            const bool javaKey = key == "artifacts" || key == "boms" || key == "exclusions" || key == "repository" || (key == "lock" && !dotnet);
+            const bool dotnetKey = key == "target_framework" || key == "source" || (key == "lock" && !java);
+            const bool cxxKind = t.kind != "go" && t.kind != "rust" && t.kind != "zig" && !python && !perl && !java && !dotnet;
+            bool applies = key == "version" || (key == "packages" && (s.is_list ? dotnet : python)) || (key == "modules" && perl) ||
+                           (javaKey && java) || (dotnetKey && dotnet) || (key == "task" && (python || perl || java || dotnet)) ||
                            (key == "target" ? t.kind == "rust" || t.kind == "zig"
-                                            : key != "packages" && key != "modules" && !javaKey && cxxKind &&
+                                            : key != "packages" && key != "modules" && !javaKey && !dotnetKey && cxxKind &&
                                                   (key == "task" || (key == "cl" ? t.kind == "msvc" : t.kind != "msvc")));
             if (!applies) {
                 fail(d, s.pos, std::format("the toolchain \"{}\" sets {}, which doesn't apply to a {} toolchain; {}", d.name, key, t.kind,
                                            t.kind == "go"      ? std::string("a go toolchain sets only version")
                                            : t.kind == "rust" ? std::string("a rust toolchain sets version or target")
                                            : t.kind == "zig"  ? std::string("a zig toolchain sets version or target")
-                                           : python           ? std::string("a python toolchain sets version, packages or task")
+                                           : python           ? std::string("a python toolchain sets version, packages (a file) or task")
                                            : perl             ? std::string("a perl toolchain sets version, modules or task")
                                            : java ? std::string("a java toolchain sets version, task, artifacts, boms, exclusions, repository or lock")
+                                           : dotnet ? std::string("a dotnet toolchain sets version, task, packages (a list of <id>/<version>), "
+                                                                  "target_framework, source or lock")
                                            : t.kind == "msvc" ? std::string("an msvc toolchain sets version, cl or task")
                                                               : std::format("a {} toolchain sets version, cc, cxx, clang_tidy or task", t.kind)));
+            }
+            if (dotnet && (key == "packages" || dotnetKey)) {
+                const Toolchain::DotnetSetting at{d.file, s.pos};
+                if (key == "packages") {
+                    t.nuget_packages = s.list;
+                    t.nuget_packages_at = at;
+                } else if (key == "target_framework") {
+                    t.target_framework = s.value;
+                    t.target_framework_at = at;
+                } else if (key == "source") {
+                    t.source = s.value;
+                    t.source_at = at;
+                } else {
+                    t.lock = s.value;
+                    t.lock_at = at;
+                    t.lock_file = d.file;
+                    t.lock_pos = s.pos;
+                }
+                continue;
             }
             if (key == "packages") {
                 t.packages = s.value;
@@ -297,6 +373,7 @@ private:
                                         d.name, key, own == d.settings.end() || task == d.settings.end() ? ", one of them from its base" : ""));
             }
         }
+        if (t.kind == "dotnet") checkDotnet(d, t);
         chain_.pop_back();
         return out_.emplace(d.name, std::move(t)).first->second;
     }

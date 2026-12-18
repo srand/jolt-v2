@@ -37,6 +37,10 @@ struct ClientConfig {
     // email { server = ... from = ... to = [...] ... }: the email report of
     // every jolt build (ENGINE-015), with its server; checked.
     std::optional<dsl::EmailBlock> email;
+    // nuget { source = "https://..." }: the source of every dotnet
+    // toolchain's packages (DOTNET-001 rule 9), and its line.
+    std::optional<std::string> nuget_source;
+    int nuget_source_line = 0;
     // maven { repository = "https://..." }: the Maven repository of every
     // java toolchain (JAVA-001 rule 8), https only, and its line.
     std::optional<std::string> maven_repository;
@@ -49,8 +53,8 @@ std::string DefaultClientConfig();
 
 // client.conf's settings; none if the file doesn't exist. Any statement but
 // ca, cache { url }, scheduler { url }, mode, running_interval, email { ... }
-// (ENGINE-015 rules 1 and 2) and maven { repository } (JAVA-001 rule 8) at
-// the top level is an error
+// (ENGINE-015 rules 1 and 2), maven { repository } (JAVA-001 rule 8) and
+// nuget { source } (DOTNET-001 rule 9) at the top level is an error
 // naming the file, its line and the statement; so is a url that isn't https,
 // a ca file that doesn't exist or holds no PEM certificate, which names the
 // file and the ca path, and a mode that isn't one of the four build modes,

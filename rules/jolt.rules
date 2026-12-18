@@ -79,6 +79,15 @@ host zig {
   dirs = ["/nix/store"]
 }
 
+# dotnet, the .NET 8 SDK, which the tests of the dotnet toolchain and the
+# .NET rules build with (DOTNET-001 to DOTNET-003): nix-shell provides it
+# (shell.nix). Its program leads to the SDK's root in another store path,
+# whose shared runtime loads libraries of the store, so the store is
+# readable.
+host dotnet {
+  dirs = ["/nix/store"]
+}
+
 # A JDK's javac, which the tests of the java toolchain and the Java rules
 # find on PATH (JAVA-001 to JAVA-004): nix-shell provides it (shell.nix).
 # Its links lead to the JDK's home in another store path.

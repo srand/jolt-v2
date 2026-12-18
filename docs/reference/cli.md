@@ -544,6 +544,46 @@ directory that `jolt.workspace` lists and that doesn't exist is an error in
 `jolt.workspace`, with exit code 2, as for `jolt build`; the other files
 are still formatted.
 
+## jolt nuget lock
+
+```text
+jolt nuget lock [<toolchain>...]
+```
+
+Resolves the NuGet packages of the named dotnet toolchains of the
+workspace root's rules, or without names of every dotnet toolchain there
+that sets `packages`, and writes each one's lock file
+([C# and NuGet packages](../guide/dotnet.md)). Toolchains of included
+workspaces are locked from within those workspaces. It runs on the
+client, with network, and needs no .NET SDK: it reads the service index of
+the toolchain's source (`client.conf`'s `nuget { source }`, else the
+definition's `source`, else nuget.org), and the `.nuspec` files, version
+lists and `.nupkg` files of the feed's package base address. It runs no
+program and no code of the packages.
+
+For each toolchain it prints one line per package added, removed or
+changed, with the old and the new version, the warnings for versions the
+definition writes above a range another package requests, and then the
+lock file's path and its number of packages, or that it is unchanged:
+
+```console
+$ jolt nuget lock net8
+net8: added Serilog 4.0.0
+net8: added Serilog.Sinks.Console 6.0.0
+net8: wrote rules/nuget.lock: 2 packages
+```
+
+The lock file is written only when the toolchain's packages all
+resolved, by replacing the old one in one step. Exit codes: `0` when every
+named toolchain was locked; `1` when one couldn't be, with an error naming
+the toolchain, the package and why: a package or version the feed doesn't
+hold (with the chain of packages that requires it, `A/1.0.0 >
+B/2.0.0 > C/1.5.0`), a feed that can't be reached, a `.nuspec` that isn't
+valid XML, a range no version satisfies, ranges no one version satisfies,
+or a package without assets for the target framework; `2` for an error in
+`jolt.workspace` or the rules files, and for a name that isn't a dotnet
+toolchain with packages.
+
 ## jolt clean
 
 ```text

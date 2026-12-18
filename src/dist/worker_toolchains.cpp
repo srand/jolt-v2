@@ -94,6 +94,7 @@ std::vector<ConfiguredToolchain> DetectToolchains(const std::string& path_env) {
     if (auto py = ident::FindOnPath("python3", path_env); py && executable(*py)) out.push_back(ConfiguredToolchain{"python", *py});
     if (auto pl = ident::FindOnPath("perl", path_env); pl && executable(*pl)) out.push_back(ConfiguredToolchain{"perl", *pl});  // PERL-001
     if (auto jc = ident::FindOnPath("javac", path_env); jc && executable(*jc)) out.push_back(ConfiguredToolchain{"java", *jc});  // JAVA-001
+    if (auto d = ident::FindOnPath("dotnet", path_env); d && executable(*d)) out.push_back(ConfiguredToolchain{"dotnet", *d});  // DOTNET-001
     return out;
 }
 
@@ -104,12 +105,7 @@ std::vector<ConfiguredToolchain> DetectMsvcToolchains(const ident::MsvcMachine& 
 }
 
 std::variant<WorkerToolchain, std::string> IdentifyMsvcToolchain(const std::string& cl, const ident::MsvcMachine& m, const std::string& cache_dir) {
-    // Its target: the name of the bin/Host<host>/<target> directory that
-    // holds it, or else the machine's own architecture (CXX-009 rule 7).
-    std::string arch = ident::MsvcArchOf(filepath::Base(filepath::Dir(cl).str()).str());
-    if (arch.empty()) arch = m.host_arch;
-    // Kept in its cache directory between runs (CXX-009 rule 8, IDENT-003).
-    auto spec = ident::CachedDiscoverMsvc(m, ident::MsvcRequest{"msvc", arch, {}, cl}, cache_dir);
+    auto spec = ident::DiscoverMsvc(m, ident::MsvcRequest{"msvc", m.host_arch, {}, cl});
     if (auto* e = std::get_if<std::string>(&spec)) return std::format("{}: {}", cl, *e);
     WorkerToolchain w;
     w.kind = "msvc";
@@ -208,6 +204,14 @@ std::variant<WorkerToolchain, std::string> identifyGoOrRust(const ConfiguredTool
         w.perl = std::get<ident::PerlToolchain>(std::move(found));
         w.version = w.perl->version;
         w.identity = w.perl->identity;
+    } else if (t.kind == "dotnet") {
+        // Its links followed, its SDK with the SDK's own target framework
+        // (DOTNET-001 rules 1 and 2).
+        auto found = ident::DiscoverDotnet(exe, "", index, cache_dir, {});
+        if (auto* e = std::get_if<std::string>(&found)) return std::format("{}: {}", t.driver, *e);
+        w.dotnet = std::get<ident::DotnetToolchain>(std::move(found));
+        w.version = w.dotnet->version;
+        w.identity = w.dotnet->identity;
     } else {
         auto cargo = CargoOf(t.driver, path_env.empty() ? std::string(gopp::os::Getenv("PATH").view()) : path_env);
         if (!cargo) return std::format("{}: there is no cargo beside it or on PATH", t.driver);
@@ -233,7 +237,7 @@ std::variant<WorkerToolchain, std::string> IdentifyToolchain(const ConfiguredToo
         return std::format("{}: an msvc toolchain is an installed msvc, which Jolt finds only on Windows (CXX-009)", t.driver);
 #endif
     }
-    if (t.kind == "go" || t.kind == "rust" || t.kind == "zig" || t.kind == "python" || t.kind == "perl" || t.kind == "java") {
+    if (t.kind == "go" || t.kind == "rust" || t.kind == "zig" || t.kind == "python" || t.kind == "perl" || t.kind == "java" || t.kind == "dotnet") {
         return identifyGoOrRust(t, cache_dir, path_env);
     }
     // Kept in its cache directory between runs (IDENT-003).

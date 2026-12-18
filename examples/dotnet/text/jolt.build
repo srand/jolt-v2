@@ -1,0 +1,7 @@
+# A library that uses the NuGet package Humanizer.Core.
+task text {
+  use rule.dotnet.library {
+    sources = ["src/Words.cs"]
+    nuget   = ["Humanizer.Core"]
+  }
+}

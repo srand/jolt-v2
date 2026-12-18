@@ -1,5 +1,4 @@
 #include "engine/session.hpp"
-#include "sbom/sbom.hpp"
 #include "files/paths.hpp"
 #include "files/files.hpp"
 
@@ -35,6 +34,9 @@
 #include "ninja/ninja.hpp"
 #include "golang/primitives.hpp"
 #include "perl/modules.hpp"
+#include "dotnet/nuget.hpp"
+#include "dotnet/primitives.hpp"
+#include "dotnet/resolve.hpp"
 #include "java/maven.hpp"
 #include "java/primitives.hpp"
 #include "python/packages.hpp"
@@ -197,7 +199,8 @@ const std::string builtinScope = "\x01builtin";
 // Jolt ships a rule of the family yet (npm, NODE-001).
 bool isListedBuiltinFamily(const std::string& family) {
     static const std::set<std::string> families = {"cxx", "cmake", "meson", "http", "googletest", "oci", "patch", "git", "go", "protobuf",
-                                                   "rust", "flatbuffers", "tree", "archive", "autotools", "zig", "pytest", "npm", "java", "ninja", "mkdocs", "doxygen"};
+                                                   "rust", "flatbuffers", "tree", "archive", "autotools", "zig", "pytest", "npm", "java", "ninja", "mkdocs", "doxygen",
+                                                   "dotnet"};
     return families.contains(family);
 }
 
@@ -393,6 +396,11 @@ public:
         }
         return out;
     }
+    // The workspace root's toolchains, its root and the source of each
+    // dotnet toolchain's packages, once Run returned (DOTNET-002).
+    const dsl::Toolchains& RootToolchains() const { return rootToolchains_; }
+    const std::string& Root() const { return root_; }
+    std::pair<std::string, std::string> NugetSourceOf(const dsl::Toolchain& d) const { return nugetSourceOf(d); }
     std::vector<std::string> TaskNames() {
         std::lock_guard lock(mu_);
         std::vector<std::string> out;
@@ -633,7 +641,7 @@ public:
         if (opts_.compdb) {
             for (const auto& r : requests) {
                 if (r.output) {
-                    return early(2, std::format("\"{}\" names a job of its task instance: jolt generate compdb takes task instances, not jobs (ENGINE-010)",
+                    return early(2, std::format("\"{}\" names a job of its task instance: jolt compdb takes task instances, not jobs (ENGINE-010)",
                                                 r.text));
                 }
             }
@@ -672,6 +680,7 @@ public:
         // is one of a *.rules file.
         auto toolchains = loadToolchains(settings_);
         if (auto* e = std::get_if<std::string>(&toolchains)) return early(1, *e);
+        rootToolchains_ = std::get<dsl::Toolchains>(toolchains);
         auto configs = dsl::LoadConfigs(wsFile, std::get<dsl::Toolchains>(toolchains));
         if (auto* e = std::get_if<dsl::Error>(&configs)) return early(2, e->String());
         configs_ = std::get<std::map<std::string, dsl::Config>>(configs);
@@ -899,6 +908,12 @@ public:
                 if (const dsl::Toolchain* pl = it->second.PerlToolchain(); pl && !pl->version.empty() && pl->task.empty()) {
                     if (auto e = executor_->CheckPerlToolchain(it->second)) return abandon(discovering, 2, *e);
                 }
+                // And of its dotnet toolchain's SDK, with the targeting pack
+                // and the shared runtime of its target framework, unless a
+                // task provides it (DOTNET-001 rules 2 and 12).
+                if (const dsl::Toolchain* d = it->second.DotnetToolchain(); d && d->task.empty()) {
+                    if (auto e = executor_->CheckDotnetToolchain(it->second)) return abandon(discovering, 2, *e);
+                }
                 // And of its C/C++ toolchain's version, or of an installed
                 // msvc, which a Windows machine may lack (CXX-009 rule 6).
                 const dsl::Toolchain* t = it->second.CxxToolchain();
@@ -907,6 +922,30 @@ public:
                 if (auto e = executor_->CheckToolchain(it->second)) return abandon(discovering, 2, *e);
             }
         }
+        }
+
+        // The lock file of each requested configuration's dotnet toolchain
+        // that sets packages, checked before the build starts (DOTNET-001
+        // rule 7).
+        if (!list_) {
+            std::set<std::string> names;
+            const std::string def = settings_.default_config.value_or("host");
+            if (requests.empty()) names.insert(def);
+            for (const auto& r : requests) names.insert(r.config.value_or(def));
+            for (const auto& n : names) {
+                auto it = configs_.find(n);
+                if (it == configs_.end()) continue;
+                const dsl::Toolchain* d = it->second.DotnetToolchain();
+                if (!d || d->nuget_packages.empty()) continue;
+                auto found = dotnetEnv(it->second, *d);
+                if (auto* e = std::get_if<std::string>(&found)) return abandon(discovering, 2, *e);
+                // At the verbose level, the source its packages come from
+                // and the file that set it (DOTNET-001 rule 9).
+                if (!inspect_) {
+                    auto [source, from] = nugetSourceOf(*d);
+                    emit(1, std::format("nuget source {} of the toolchain {} from {}\n", source, d->name, from));
+                }
+            }
         }
 
         if (discovering) {
@@ -1177,9 +1216,6 @@ private:
             std::string bmi;      // its output, if it provides a module
         };
         std::map<std::string, ModuleUnit> module_units;
-        // Its requires entries with @exec, by instance: build-time edges of
-        // a bill of materials (SBOM-001 rule 3).
-        std::set<std::string> exec_deps;
     };
 
     // A job a rule declared, added to the build only once it is needed
@@ -1399,6 +1435,23 @@ private:
     };
     std::map<std::string, PerlEnv> perlEnvs_;
     std::map<std::string, std::string> perlLibAt_;
+    // The packages of each configuration's dotnet toolchain (DOTNET-001):
+    // its lock, read and checked once per build, and the id of its
+    // dotnet.packages job, by configuration name.
+    struct DotnetEnv {
+        std::string toolchain;  // the definition's name
+        bool packages = false;  // it sets packages
+        std::string text;       // the lock file's text
+        std::string path;       // its workspace path
+        dotnet::Lock lock;
+        std::string job;        // the dotnet.packages job's id
+        bool declared = false;
+    };
+    std::map<std::string, DotnetEnv> dotnetEnvs_;
+    dsl::Toolchains rootToolchains_;  // the workspace root's (DOTNET-002)
+    // client.conf's nuget source and where it is set (DOTNET-001 rule 9).
+    std::optional<std::string> nugetSource_;
+    std::string nugetSourceFrom_;
     // The Maven artifacts of each configuration's java toolchain (JAVA-001):
     // its lock, the id of its java.artifacts job, once declared, by
     // configuration name; and where jobs read each job's jars, by its id.
@@ -2465,11 +2518,16 @@ private:
             modeFrom_ = std::format("{} line {}", conf, cc.mode_line);
             modeInConf_ = true;
         }
+        // The source of every dotnet toolchain's packages (DOTNET-001 rule 9).
+        if (cc.nuget_source) {
+            nugetSource_ = *cc.nuget_source;
+            nugetSourceFrom_ = std::format("{} line {}", conf, cc.nuget_source_line);
+        }
         if (auto e = planEmail(cc, conf)) return e;
         // jolt compdb runs its needed jobs on the client (IDE-002 rule 1).
         if (opts_.compdb && (mode_ == BuildMode::remote || mode_ == BuildMode::remote_only)) {
             mode_ = BuildMode::local;
-            modeFrom_ = "jolt generate compdb";
+            modeFrom_ = "jolt compdb";
             modeInConf_ = false;
         }
         return std::nullopt;
@@ -2684,6 +2742,10 @@ private:
             if (const dsl::Toolchain* g = c.GoToolchain(); g && !nixProgram("go")) toolchainRequests_.push_back(toolchainRequest(name, c, *g));
             // Its zig toolchain (ZIG-001 rule 1).
             if (const dsl::Toolchain* z = c.ZigToolchain(); z && !nixProgram("zig")) toolchainRequests_.push_back(toolchainRequest(name, c, *z));
+            // Its dotnet toolchain (DOTNET-001 rule 1).
+            if (const dsl::Toolchain* d = c.DotnetToolchain(); d && d->task.empty() && !nixProgram("dotnet")) {
+                toolchainRequests_.push_back(toolchainRequest(name, c, *d));
+            }
             // Its java toolchain, unless a task provides the JDK (JAVA-001 rule 1).
             if (const dsl::Toolchain* j = c.JavaToolchain(); j && j->task.empty() && !nixProgram("javac")) {
                 toolchainRequests_.push_back(toolchainRequest(name, c, *j));
@@ -2789,6 +2851,7 @@ private:
                                        : which == "java"   ? c.JavaToolchain()
                                        : which == "python" ? c.PythonToolchain()
                                        : which == "perl"   ? &c.PerlToolchainOrBuiltin()
+                                       : which == "dotnet" ? c.DotnetToolchain()
                                                            : c.CxxToolchain();
             if (!tc) return std::format("the configuration \"{}\" names no {} toolchain", c.name, which == "cxx" ? std::string("C/C++") : which);
             const std::string kind = tc->kind, version = tc->version;
@@ -2801,6 +2864,7 @@ private:
             if (which == "java" && nixProgram("javac")) return std::nullopt;
             if (which == "python" && nixProgram("python3")) return std::nullopt;
             if (which == "perl" && nixProgram("perl")) return std::nullopt;
+            if (which == "dotnet" && nixProgram("dotnet")) return std::nullopt;
             // The configuration's request of its execution platform: the
             // builtin configuration host has one per platform (RUST-001
             // rule 8).
@@ -2893,7 +2957,7 @@ private:
     // names, as for a local build (DIST-001 rule 27); nothing if it has none.
     std::optional<ident::Digest> ownIdentity(const dist::RemoteToolchainRequest& q) {
         std::string which;
-        if (q.kind == "go" || q.kind == "rust" || q.kind == "python" || q.kind == "perl" || q.kind == "java") which = q.kind;
+        if (q.kind == "go" || q.kind == "rust" || q.kind == "python" || q.kind == "perl" || q.kind == "java" || q.kind == "dotnet") which = q.kind;
         else if (q.kind == "gcc" || q.kind == "clang" || q.kind == "msvc") which = "cxx";
         else return std::nullopt;
         auto c = config(q.configuration);
@@ -5515,6 +5579,117 @@ private:
         return it->second;
     }
 
+    // The packages of a configuration's dotnet toolchain, its lock file
+    // read and checked once per build: an error names the toolchain, the
+    // lock file and why, and says to run jolt generate nuget.lock (DOTNET-001 rule
+    // 7).
+    std::variant<DotnetEnv, std::string> dotnetEnv(const dsl::Config& cfg, const dsl::Toolchain& d) {
+        {
+            std::lock_guard lock(mu_);
+            if (auto it = dotnetEnvs_.find(cfg.name); it != dotnetEnvs_.end()) return it->second;
+        }
+        DotnetEnv env;
+        env.toolchain = d.name;
+        if (!d.nuget_packages.empty()) {
+            env.packages = true;
+            env.path = d.lock;
+            std::optional<std::string> text;
+            if (auto [data, err] = os::ReadFile(filepath::Join(root_, d.lock).str()); !err) text = std::string(gopp::asStringView(data));
+            auto checked = dotnet::CheckLock(d.name, d.lock, text, d.nuget_packages, d.target_framework);
+            if (auto* e = std::get_if<std::string>(&checked)) return std::format("{}:{}:{}: {}", d.lock_at.file, d.lock_at.pos.line, d.lock_at.pos.col, *e);
+            env.lock = std::get<dotnet::Lock>(std::move(checked));
+            env.text = *text;
+            // Named by the toolchain and the configuration (DOTNET-001
+            // rule 8, ENGINE-006 rule 8).
+            env.job = std::format("dotnet.packages@{}/{}#dotnet.packages", cfg.name, d.name);
+        }
+        std::lock_guard lock(mu_);
+        return dotnetEnvs_.emplace(cfg.name, std::move(env)).first->second;
+    }
+
+    // Makes a task instance's dotnet.compile and dotnet.bin jobs use its
+    // configuration's dotnet toolchain, with the packages their nuget
+    // fields name and all the lock's entries those depend on, by their
+    // keys in lower case and sha512s, read from the dotnet.packages job's
+    // artifact (DOTNET-001 rules 8 and 11, DOTNET-003 rules 4 to 6 and 8).
+    std::optional<std::string> useDotnetToolchain(const dsl::Config& cfg, dsl::TaskEvaluation& te) {
+        if (std::none_of(te.jobs.begin(), te.jobs.end(), [](const dsl::DeclaredJob& j) { return dotnet::UsesToolchain(j); })) return std::nullopt;
+        const dsl::Toolchain* d = cfg.DotnetToolchain();
+        if (!d) return std::nullopt;  // an evaluation error of the rules already (DOTNET-003 rule 9)
+        auto found = dotnetEnv(cfg, *d);
+        if (auto* e = std::get_if<std::string>(&found)) return *e;
+        const DotnetEnv& env = std::get<DotnetEnv>(found);
+        for (auto& j : te.jobs) {
+            if (!dotnet::UsesToolchain(j)) continue;
+            std::vector<dsl::Value> lines;
+            if (env.packages) {
+                std::vector<std::string> keys;
+                if (auto it = j.fields.find(dotnet::NugetField); it != j.fields.end()) {
+                    for (const auto& k : it->second.items) keys.push_back(k.Plain());
+                }
+                for (const auto& k : dotnet::Closure(env.lock, keys)) {
+                    auto e = env.lock.entries.find(k);
+                    if (e == env.lock.entries.end()) continue;
+                    lines.push_back(dsl::Value::String(std::format("{}/{} {}", dotnet::Lower(e->second.id), dotnet::Lower(e->second.version), e->second.sha512)));
+                }
+                j.fields[dotnet::LockTextField] = dsl::Value::String(env.text);
+                j.inputs.push_back(dsl::Value::Generated(env.job, "packages/"));
+                j.fields[dotnet::PackagesField] = dsl::Value::Generated(env.job, "packages");
+            }
+            j.files.emplace_back(dotnet::PackagesFile, std::move(lines));
+        }
+        return std::nullopt;
+    }
+
+    // The source of a dotnet toolchain's packages and where it is set:
+    // client.conf's, else the definition's, else nuget.org (DOTNET-001
+    // rule 9).
+    std::pair<std::string, std::string> nugetSourceOf(const dsl::Toolchain& d) const {
+        if (nugetSource_) return {*nugetSource_, nugetSourceFrom_};
+        if (!d.source.empty()) return {d.source, std::format("{} line {}", d.source_at.file, d.source_at.pos.line)};
+        return {dotnet::DefaultSource, "the default"};
+    }
+
+    // Declares the dotnet.packages job of a configuration's dotnet
+    // toolchain, once per build, as a job of the first task instance that
+    // uses it (DOTNET-001 rule 8), with the source client.conf names, or
+    // else the definition's (rule 9).
+    void declareDotnetPackages(const std::string& name, const dsl::Config& cfg, const dsl::TaskEvaluation& te) {
+        bool uses = false;
+        for (const auto& j : te.jobs) uses = uses || j.fields.contains(dotnet::PackagesField);
+        if (!uses) return;
+        std::lock_guard lock(mu_);
+        auto it = dotnetEnvs_.find(cfg.name);
+        if (it == dotnetEnvs_.end() || !it->second.packages || it->second.declared) return;
+        DotnetEnv& env = it->second;
+        env.declared = true;
+        const dsl::Toolchain& d = *cfg.DotnetToolchain();
+        auto [source, from] = nugetSourceOf(d);
+        dsl::DeclaredJob job;
+        job.id = env.job;
+        job.kind = "dotnet.packages";
+        job.file = d.file;
+        job.pos = d.pos;
+        job.rule = "dotnet";
+        job.fields[dotnet::LockTextField] = dsl::Value::String(env.text);
+        job.fields[dotnet::LockPathField] = dsl::Value::String(env.path);
+        job.fields[dotnet::SourceField] = dsl::Value::String(source);
+        job.fields[dotnet::SourceFileField] = dsl::Value::String(from);
+        job.outputs = {"packages/"};
+        Instance& inst = instances_.at(name);
+        const std::string label = std::format("{}@{}", env.toolchain, cfg.name);
+        Declared dj;
+        dj.req.name = std::format("{} {}", label, job.kind);
+        dj.req.config = &cfg;
+        if (!logDir_.empty()) dj.req.log_file = filepath::Join(logDir_, encode(cfg.name), encode(label), encode(job.kind) + ".log").str();
+        dj.instance = name;
+        dj.index = inst.info.jobs.size();
+        inst.info.jobs.push_back(job);
+        dj.job = std::make_shared<dsl::DeclaredJob>(std::move(job));
+        declaredOf_[name].insert(dj.job->id);
+        declared_.insert_or_assign(dj.job->id, std::move(dj));
+    }
+
     // Makes a task instance's jobs that use perl use its configuration's
     // perl toolchain, or the builtin perl if it names none: a task's
     // interpreter, and with modules, the library directory (PERL-001 rules
@@ -5896,212 +6071,6 @@ private:
         return std::nullopt;
     }
 
-    // ---- bills of materials (SBOM-001)
-
-    // A configuration by its name: a workspace's, one derived for @exec,
-    // or a builtin host configuration. Called with mu_ held.
-    const dsl::Config* configNamedLocked(const std::string& n) {
-        if (auto it = configs_.find(n); it != configs_.end()) return &it->second;
-        if (auto it = derived_.find(n); it != derived_.end()) return &it->second;
-        for (const auto& [k, c] : hostFor_) {
-            if (c.name == n) return &c;
-        }
-        if (host_ && host_->name == n) return &*host_;
-        return nullptr;
-    }
-
-    // The closure of an sbom job's task instance (SBOM-001 rule 2), with
-    // what its jobs fetch, and the jobs whose artifacts it reads, which
-    // become its producers (rule 13): versions and toolchains come once
-    // its fingerprint is computed (fillSbomPlan).
-    void planSbom(Declared& d, const std::string& subject) {
-        auto plan = std::make_shared<sbom::Plan>();
-        auto f = sbom::CheckFormat(d.job->fields, d.req.task);
-        plan->format = std::holds_alternative<std::string>(f) ? std::get<std::string>(f) : std::string("cyclonedx");
-        plan->subject = subject;
-        std::lock_guard lock(mu_);
-        std::set<std::string> seen{subject};
-        std::vector<std::string> stack{subject};
-        std::set<std::string> tools;
-        std::map<std::string, sbom::TaskPlan> tasks;
-        while (!stack.empty()) {
-            const std::string x = std::move(stack.back());
-            stack.pop_back();
-            const Instance& inst = instances_.at(x);
-            sbom::TaskPlan t;
-            t.instance = x;
-            t.task = inst.info.task;
-            t.config = inst.info.config;
-            t.cfg = configNamedLocked(t.config);
-            if (t.cfg) {
-                t.os = t.cfg->attrs.at("os").Plain();
-                t.arch = t.cfg->attrs.at("arch").Plain();
-            }
-            t.subject = x == subject;
-            // A task of a remote include records its url and sha256 (rule 4).
-            if (auto def = tasks_.find(inst.info.task); def != tasks_.end()) {
-                const std::string ws = wsOf(def->second.file);
-                for (const auto& w : workspaces_) {
-                    if (w.dir != ws || !w.remote) continue;
-                    t.include_url = w.url;
-                    t.include_sha256 = filepath::Base(w.remote_root.empty() ? w.dir : w.remote_root).str();
-                }
-            }
-            // Its system libraries (rule 6), as their own instances.
-            for (const auto& dep : inst.info.deps) {
-                auto it = instances_.find(dep);
-                if (it == instances_.end() || !it->second.info.task.starts_with("syslib.")) continue;
-                const std::string lib = it->second.info.task.substr(7);
-                const std::string inWs = dep.find(" in ") == std::string::npos ? std::string() : dep.substr(dep.find(" in ") + 4);
-                sbom::TaskPlan::Syslib l;
-                l.ref = inWs.empty() ? "syslib:" + lib : std::format("syslib:{} in {}", lib, inWs);
-                l.name = lib;
-                if (!it->second.syslib_modules.empty()) l.pkgconfig = it->second.syslib_modules.front().second;
-                else if (auto s = it->second.syslibs.find(lib); s != it->second.syslibs.end()) l.libs = s->second;
-                t.syslibs.push_back(std::move(l));
-            }
-            // Its edges: a tool, a toolchain task or a root, and a requires
-            // entry with @exec, are build-time (rule 3).
-            if (auto e = edges_.find(x); e != edges_.end()) {
-                for (const auto& to : e->second) {
-                    if (!instances_.contains(to)) continue;
-                    const bool build = hardEdges_.contains({x, to}) || inst.exec_deps.contains(to);
-                    t.edges.emplace_back(to, build);
-                    if (build) tools.insert(to);
-                    if (seen.insert(to).second) stack.push_back(to);
-                }
-            }
-            // What its jobs fetch, and the artifacts the document reads.
-            for (const auto& id : declaredOf(x)) {
-                const Declared& j = declared_.at(id);
-                if (!j.job || !j.created_by.empty()) continue;
-                const std::string& kind = j.job->kind;
-                sbom::PlannedJob pj{id, j.job->fields, j.req.workspace};
-                if (kind == "http") t.http.push_back(std::move(pj));
-                else if (kind == "git") t.git.push_back(std::move(pj));
-                else if (kind == "oci.pull") t.oci.push_back(std::move(pj));
-                else if (kind == "go.modules") t.go_modules.push_back(std::move(pj));
-                else if (kind == "rust.crates") t.rust_crates.push_back(std::move(pj));
-                else if (kind == "sbom.license") t.license = id;
-                if (kind == "go.modules" || kind == "rust.crates" || kind == "sbom.license") d.producers.insert(id);
-                // A python toolchain's packages (rule 7).
-                if ((j.job->fields.contains(python::EnvField) || python::IsPytest(kind)) && t.cfg) {
-                    if (auto py = pythonEnvs_.find(t.cfg->name); py != pythonEnvs_.end() && py->second.packages && !py->second.wheels.empty() &&
-                                                                 declared_.contains(py->second.wheels)) {
-                        d.producers.insert(py->second.wheels);
-                    }
-                }
-            }
-            tasks.emplace(x, std::move(t));
-        }
-        for (auto& [x, t] : tasks) {
-            t.tool = tools.contains(x);
-            plan->tasks.push_back(std::move(t));
-        }
-        d.req.sbom = std::move(plan);
-    }
-
-    // The versions of the jobs bills of materials record (SBOM-001 rule 4),
-    // and the toolchains they run, by job id: their fingerprints with every
-    // input by content (RunRequest::version), the same on every machine.
-    gopp::sync::Mutex versionsMu_;
-    std::map<std::string, ident::Digest> versions_;
-    std::map<std::string, std::vector<sbom::ToolchainUse>> toolchainsUsed_;
-
-    std::variant<ident::Digest, std::string> versionOf(const std::string& id) {
-        {
-            std::lock_guard lock(versionsMu_);
-            if (auto it = versions_.find(id); it != versions_.end()) return it->second;
-        }
-        RunRequest req;
-        std::shared_ptr<dsl::DeclaredJob> job;
-        std::set<std::string> producers;
-        {
-            std::lock_guard lock(mu_);
-            const Declared& d = declared_.at(id);
-            req = d.req;
-            job = d.job;
-            producers = d.producers;
-        }
-        for (const auto& p : producers) {
-            auto v = versionOf(p);
-            if (auto* e = std::get_if<std::string>(&v)) return *e;
-            req.producers[p] = std::get<ident::Digest>(v);
-        }
-        req.job = job.get();
-        req.describe = true;
-        req.lookup_only = true;
-        req.version = true;
-        req.own_toolchain = true;
-        req.salt.clear();
-        req.taint.clear();
-        // An sbom job's own closure isn't part of a version (rule 4).
-        if (job->kind == "sbom") req.sbom = std::make_shared<sbom::Plan>();
-        RunResult r = executor_->Run(req);
-        if (r.error) return *r.error;
-        if (r.unknown) return std::format("{}: its fingerprint can't be computed before the jobs it reads have run", req.name);
-        std::lock_guard lock(versionsMu_);
-        versions_[id] = r.fingerprint;
-        toolchainsUsed_[id] = std::move(r.toolchains_used);
-        return r.fingerprint;
-    }
-
-    // The sbom job's plan with the version of each task instance, the
-    // BLAKE3 of the sorted fingerprints of its declared jobs other than
-    // sbom jobs, and the toolchains they run (SBOM-001 rules 4 and 7).
-    std::variant<std::shared_ptr<const sbom::Plan>, std::string> fillSbomPlan(const std::string& id) {
-        std::shared_ptr<const sbom::Plan> given;
-        {
-            std::lock_guard lock(mu_);
-            given = declared_.at(id).req.sbom;
-        }
-        if (!given) return std::string("the sbom job has no closure");
-        auto plan = std::make_shared<sbom::Plan>(*given);
-        for (auto& t : plan->tasks) {
-            std::vector<std::string> ids;
-            {
-                std::lock_guard lock(mu_);
-                for (const auto& j : declaredOf(t.instance)) {
-                    const Declared& d = declared_.at(j);
-                    if (d.job && d.created_by.empty() && d.job->kind != "sbom") ids.push_back(j);
-                }
-            }
-            std::vector<std::string> fps;
-            t.toolchains.clear();
-            for (const auto& j : ids) {
-                auto v = versionOf(j);
-                if (auto* e = std::get_if<std::string>(&v)) return std::format("the version of \"{}\": {}", t.instance, *e);
-                fps.push_back(ident::Hex(std::get<ident::Digest>(v)));
-                std::vector<sbom::ToolchainUse> uses;
-                {
-                    std::lock_guard lock(versionsMu_);
-                    uses = toolchainsUsed_[j];
-                }
-                std::lock_guard lock(mu_);
-                for (auto u : uses) {
-                    if (!u.task_instance.empty()) {
-                        auto p = declared_.find(u.task_instance);
-                        u.task_instance = p == declared_.end() ? std::string() : p->second.instance;
-                    }
-                    if (u.kind == "python" && t.cfg) {
-                        if (auto py = pythonEnvs_.find(t.cfg->name); py != pythonEnvs_.end() && py->second.packages && declared_.contains(py->second.wheels)) {
-                            u.wheels = py->second.wheels;
-                        }
-                    }
-                    if (std::find(t.toolchains.begin(), t.toolchains.end(), u) == t.toolchains.end()) t.toolchains.push_back(std::move(u));
-                }
-            }
-            std::sort(fps.begin(), fps.end());
-            std::string all;
-            for (const auto& f : fps) all += f + "\n";
-            t.version = ident::Hex(ident::HashBytes(all));
-            std::sort(t.toolchains.begin(), t.toolchains.end(), [](const auto& a, const auto& b) { return std::tie(a.name, a.kind) < std::tie(b.name, b.kind); });
-        }
-        std::lock_guard lock(mu_);
-        declared_.at(id).req.sbom = plan;
-        return std::shared_ptr<const sbom::Plan>(plan);
-    }
-
     // Declares the python.wheels and python.venv jobs of a configuration's
     // python toolchain, once per build, as jobs of the first task instance
     // that uses them (PYTHON-001 rules 4 and 7). They are named by the
@@ -6247,6 +6216,14 @@ private:
                 d.req.tools[t] = it->second;
                 for (const auto& f : it->second.files) {
                     if (!f.producer.empty()) d.producers.insert(f.producer);
+                }
+                // A .NET program's: the job gets the dotnet toolchain of
+                // the tool task's configuration (DOTNET-003 rule 7).
+                if (it->second.program && !it->second.program->producer.empty()) {
+                    std::lock_guard lock(mu_);
+                    if (auto dj = declared_.find(it->second.program->producer); dj != declared_.end() && dj->second.job && dj->second.job->kind == "dotnet.bin") {
+                        d.req.dotnet_config = dj->second.req.config;
+                    }
                 }
             }
             // The program a googletest job runs, staged with its bin
@@ -6430,7 +6407,6 @@ private:
             d.instance = name;
             d.index = k;
             d.creates = cxx::CreatesJobs(job.kind);
-            if (job.kind == "sbom") planSbom(d, name);  // SBOM-001
             if ((job.kind == "cxx.compile" || job.kind == "cxx.pch") && !inspect_ && !list_) {
                 const auto& shared = d.job->inputs.Shared();
                 if (shared && preparing.insert(shared.get()).second) prepare.emplace_back(d.job, d.req.workspace);
@@ -7400,7 +7376,7 @@ private:
                 // An after_failure job that runs after a failure runs wherever
                 // the scheduler assigns it, with what the client kept of its
                 // failed producers (ENGINE-018 rules 5 and 11).
-                if (remote_ && !local && !cmake::native::IsImport(job->kind) && !oci::NeverCached(job->kind) && job->kind != "sbom") {
+                if (remote_ && !local && !cmake::native::IsImport(job->kind) && !oci::NeverCached(job->kind)) {
                     return runRemote(jctx, id, req);
                 }
                 // Cancelled if the build stops before its command starts,
@@ -7717,16 +7693,6 @@ private:
             if (stoppingFor(id)) return Fingerprinted{std::nullopt, "interrupted", {}, true};
             if (opts_.before_lookup) opts_.before_lookup(req.name);
             req.job = job.get();
-            // An sbom job's closure gets its versions and toolchains first
-            // (SBOM-001 rules 4 and 7).
-            if (job->kind == "sbom") {
-                auto filled = fillSbomPlan(id);
-                if (auto* e = std::get_if<std::string>(&filled)) {
-                    out.error = *e;
-                    return out;
-                }
-                req.sbom = std::get<std::shared_ptr<const sbom::Plan>>(filled);
-            }
             req.lookup_only = true;
             // Its inputs are hashed until the build stops (ENGINE-003 rule
             // 14), unless the stop spares the job (ENGINE-018).
@@ -8407,10 +8373,11 @@ private:
     // rule.autotools's autotools (AUTOTOOLS-001 rule 10),
     // rule.cmake's cmake (CMAKE-001 rule 11), the protobuf rules' proto
     // (PROTO-001 rule 3) and the FlatBuffers rules' flatbuffers
-    // (FLATBUF-001 rule 3), and the Java rules' java (JAVA-003 rule 3).
+    // (FLATBUF-001 rule 3), the Java rules' java (JAVA-003 rule 3) and the
+    // .NET rules' dotnet (DOTNET-003 rule 3).
     static bool transitive(const std::string& artifact) {
         return artifact == "headers" || artifact == "archive" || artifact == "modules" || artifact == "meson" || artifact == "cmake" || artifact == "autotools" ||
-               artifact == "proto" || artifact == "flatbuffers" || artifact == "java";
+               artifact == "proto" || artifact == "flatbuffers" || artifact == "java" || artifact == "dotnet";
     }
 
     // Adds b's fields to a, list fields appended; duplicates are removed,
@@ -9016,13 +8983,7 @@ private:
             std::string unlisted;
             auto depDef = resolveTask(wsOf(d.file), d.task, &unlisted);
             if (!depDef && !unlisted.empty()) return std::format("{}:{}:{}: {}", d.file, d.pos.line, d.pos.col, unlisted);
-            if (!depDef) {
-                // An entry of a class's list<task> param names the requires
-                // line that used it too (DSL-038).
-                std::string via = d.via_file.empty() ? std::string()
-                                                     : std::format(", used by the requires in {} line {}", d.via_file, d.via_pos.line);
-                return std::format("{}:{}:{}: there is no task named \"{}\" in the workspace{}", d.file, d.pos.line, d.pos.col, d.task, via);
-            }
+            if (!depDef) return std::format("{}:{}:{}: there is no task named \"{}\" in the workspace", d.file, d.pos.line, d.pos.col, d.task);
             // An abstract task is only a base: it can't be required or be a
             // tool (DSL-019).
             if (depDef->abstract_) {
@@ -9061,7 +9022,6 @@ private:
             }
             std::lock_guard lock(mu_);
             instances_.at(name).info.deps.push_back(r.name);
-            if (d.exec) instances_.at(name).exec_deps.insert(r.name);  // SBOM-001 rule 3
             resolved.push_back(Dep{r.name, d.private_});
             return std::nullopt;
         };
@@ -9290,6 +9250,9 @@ private:
             perlInterpreter = std::get<std::pair<dsl::Value, dsl::Value>>(found);
         }
         if (auto e = usePerlToolchain(cfg, te, perlInterpreter)) return RoundEnd{true, std::format("{}: {}", name, *e)};
+        // Its .NET jobs use the configuration's dotnet toolchain and its
+        // packages (DOTNET-001, DOTNET-003).
+        if (auto e = useDotnetToolchain(cfg, te)) return RoundEnd{true, std::format("{}: {}", name, *e)};
         // Its Java jobs use the configuration's java toolchain, and the jars
         // of its lock if it sets artifacts (JAVA-001).
         std::optional<std::pair<dsl::Value, dsl::Value>> javaHome;
@@ -9569,6 +9532,7 @@ private:
         }
         if (opts_.run_jobs) declarePythonEnv(name, cfg, te);  // PYTHON-001
         if (opts_.run_jobs) declarePerlEnv(name, cfg, te);    // PERL-001
+        if (opts_.run_jobs) declareDotnetPackages(name, cfg, te);  // DOTNET-001
         if (opts_.run_jobs) declareJavaEnv(name, cfg, te);    // JAVA-001
         if (opts_.run_jobs) declareJobs(name, def, params, cfg, te, reads, tools, programs, stagedShared, seenSyslibs, seenModules, seenModuleHeaders,
                                         taskToolchain, seenEnv);
@@ -10065,6 +10029,70 @@ ListResult ListTasks(const SessionOptions& opts) {
     out.exit_code = r.exit_code;
     out.errors = r.errors;
     if (r.exit_code == 0) out.tasks = s.TaskNames();
+    return out;
+}
+
+NugetLockResult NugetLock(const SessionOptions& opts, const std::vector<std::string>& names, const std::function<void(const std::string&)>& print) {
+    NugetLockResult out;
+    SessionOptions o = opts;
+    o.requests.clear();
+    o.run_jobs = false;
+    o.logs = false;
+    Session s(o);
+    s.SetList();
+    SessionResult r = s.Run();
+    if (r.exit_code != 0) {
+        // An error of jolt.workspace or the rules files (DOTNET-002 rule 8).
+        out.exit_code = 2;
+        out.errors = r.errors;
+        return out;
+    }
+    const dsl::Toolchains& all = s.RootToolchains();
+    std::vector<const dsl::Toolchain*> chosen;
+    if (names.empty()) {
+        for (const auto& [n, t] : all) {
+            if (t.kind == "dotnet" && !t.nuget_packages.empty() && !t.file.empty()) chosen.push_back(&t);
+        }
+    }
+    for (const auto& n : names) {
+        auto it = all.find(n);
+        if (it == all.end()) {
+            out.errors.push_back(std::format("jolt generate nuget.lock: \"{}\" isn't a toolchain of the workspace's rules", n));
+        } else if (it->second.kind != "dotnet") {
+            out.errors.push_back(std::format("jolt generate nuget.lock: the toolchain \"{}\" is a {} toolchain, not a dotnet toolchain", n, it->second.kind));
+        } else if (it->second.nuget_packages.empty()) {
+            out.errors.push_back(std::format("jolt generate nuget.lock: the dotnet toolchain \"{}\" sets no packages", n));
+        } else {
+            chosen.push_back(&it->second);
+        }
+    }
+    if (!out.errors.empty()) {
+        out.exit_code = 2;
+        return out;
+    }
+    auto [tmp, terr] = os::MkdirTemp("", "jolt-nuget-*");
+    if (terr) {
+        out.exit_code = 1;
+        out.errors.push_back(std::format("jolt generate nuget.lock: can't make a temporary directory: {}", std::string(terr.Error().view())));
+        return out;
+    }
+    for (const dsl::Toolchain* t : chosen) {
+        dotnet::LockRequest req;
+        req.toolchain = t->name;
+        req.packages = t->nuget_packages;
+        req.target_framework = t->target_framework;
+        req.source = s.NugetSourceOf(*t).first;
+        req.lock_path = t->lock;
+        req.lock_file = filepath::Join(s.Root(), t->lock).str();
+        auto res = dotnet::LockToolchain(req, filepath::Join(tmp.str(), t->name).str(), opts.http);
+        if (!res.ok) {
+            out.exit_code = 1;
+            out.errors.push_back(res.error);
+            continue;
+        }
+        for (const auto& l : res.lines) print(std::format("{}: {}", t->name, l));
+    }
+    (void)os::RemoveAll(tmp.str());
     return out;
 }
 

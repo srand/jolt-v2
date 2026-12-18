@@ -464,6 +464,16 @@ struct ListResult {
 // every recipe, without instantiating any task.
 ListResult ListTasks(const SessionOptions& opts);
 
+struct NugetLockResult {
+    int exit_code = 0;
+    std::vector<std::string> errors;
+};
+
+// jolt nuget lock [<toolchain>...] (DOTNET-002): resolves the named dotnet
+// toolchains of the workspace root's rules, or every one that sets
+// packages, and writes their lock files; print gets each line of output.
+NugetLockResult NugetLock(const SessionOptions& opts, const std::vector<std::string>& names, const std::function<void(const std::string&)>& print);
+
 // Whether a bare jolt builds the task named default (ENGINE-013): not outside
 // a workspace, nor in one whose recipes parse and define no task named
 // default, where it prints the help instead; otherwise it does, so that the

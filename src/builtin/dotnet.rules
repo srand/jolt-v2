@@ -1,0 +1,92 @@
+# The builtin .NET rules (DOTNET-003), over the primitives dotnet.compile
+# and dotnet.bin. Their params have short names in the family dotnet, so
+# tasks set them as dotnet.<name> (DSL-008). dotnet.compile runs the SDK's
+# C# compiler, csc.dll, with the configuration's dotnet toolchain
+# (DOTNET-001): the targeting pack's reference assemblies and analyzers,
+# the assemblies of the dependencies' dotnet artifacts and the compile
+# assets of the NuGet packages that the task and its dependencies name, as
+# the toolchain's lock pins them. No project file is read and dotnet build
+# never runs.
+#
+# nuget_lock(<ids>) gives each package ID as its key <id>/<version> in
+# the toolchain's lock; an ID that isn't a package of the lock is an
+# evaluation error.
+
+rule dotnet.library {
+  param sources: list<path> = []
+  param resources: list<path> = []
+  param resource_root: path? = none
+  param nuget: list<string> = []
+  param defines: list<string> = []
+  param nullable: string? = none
+  param cscopts: list<string> = []
+  param name: string = ""
+
+  # csc -target:library: <name>.dll and <name>.pdb.
+  job dotnet.compile {
+    sources       = sources
+    resources     = resources
+    resource_root = resource_root != none ? [resource_root] : []
+    nuget         = unique(nuget_lock(nuget) + deps.dotnet.nuget)
+    defines       = defines
+    nullable      = nullable != none ? nullable : ""
+    cscopts       = cscopts
+    name          = name
+    references    = deps.dotnet.dll
+  }
+
+  export dotnet {
+    dll   = outputs(".dll")
+    pdb   = outputs(".pdb")
+    nuget = nuget_lock(nuget)
+  }
+  # The assembly, for a later use line of the task (DSL-008).
+  provide dll = outputs(".dll")[0]
+}
+
+rule dotnet.executable {
+  param sources: list<path> = []
+  param resources: list<path> = []
+  param resource_root: path? = none
+  param nuget: list<string> = []
+  param defines: list<string> = []
+  param nullable: string? = none
+  param cscopts: list<string> = []
+  param name: string = ""
+  param main: string? = none
+
+  # csc -target:exe: <name>.dll and <name>.pdb.
+  job dotnet.compile {
+    sources       = sources
+    resources     = resources
+    resource_root = resource_root != none ? [resource_root] : []
+    nuget         = unique(nuget_lock(nuget) + deps.dotnet.nuget)
+    defines       = defines
+    nullable      = nullable != none ? nullable : ""
+    cscopts       = cscopts
+    name          = name
+    main          = main != none ? main : ""
+    executable    = true
+    references    = deps.dotnet.dll
+  }
+
+  # The framework-dependent program: the launcher <name> (<name>.cmd for
+  # windows) and lib/ with the assemblies, the packages' runtime assets
+  # and the runtime configuration.
+  job dotnet.bin {
+    name       = name
+    assembly   = outputs(".dll")
+    pdb        = outputs(".pdb")
+    references = deps.dotnet.dll
+    nuget      = unique(nuget_lock(nuget) + deps.dotnet.nuget)
+  }
+
+  # The launcher and lib/ beside it: the rule's outputs are <name>.dll,
+  # <name>.pdb, the launcher and lib/, in that order.
+  export bin {
+    program = outputs("")[2]
+    lib     = outputs("lib/")
+  }
+  # The program, for a later use line of the task (DSL-008).
+  provide program = outputs("")[2]
+}

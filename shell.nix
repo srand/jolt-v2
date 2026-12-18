@@ -19,10 +19,11 @@
 # lld-link and llvm-lib with the msvc CRT and Windows SDK that xwin
 # downloads, for the tests of an msvc toolchain from a task (DSL-016,
 # CXX-004), doxygen and graphviz's dot, which the tests of rule.doxygen
-# run (DOCS-002), and a JDK 21 with the JUnit Platform console launcher's
+# run (DOCS-002), a JDK 21 with the JUnit Platform console launcher's
 # jar, for the tests of the java toolchain and the Java rules (JAVA-001 to
-# JAVA-004); building the shell accepts Microsoft's license for the CRT
-# and the SDK.
+# JAVA-004), and the .NET 8 SDK, which the tests of the .NET rules build
+# with (DOTNET-001 to DOTNET-003); building the shell accepts Microsoft's
+# license for the msvc CRT and the Windows SDK.
 #
 #   nix-shell
 #   artifacts/jolt/bin/jolt build
@@ -417,6 +418,13 @@ let
     # doxygen, and graphviz's dot for its graphs, which the tests of
     # rule.doxygen run (DOCS-002).
     ln -s ${pkgs.doxygen}/bin/doxygen ${pkgs.graphviz}/bin/dot $out/bin/
+    # The .NET 8 SDK, the binary cache's build of Microsoft's, which the
+    # tests of the dotnet toolchain, jolt generate nuget.lock and the .NET rules
+    # build with (DOTNET-001 to DOTNET-003): its dotnet, whose links lead to
+    # the dotnet root, which holds the SDK, the targeting pack and the
+    # shared runtime of net8.0. The tests make their NuGet packages
+    # themselves and serve them from their own feed.
+    ln -s ${pkgs.dotnetCorePackages.sdk_8_0-bin}/bin/dotnet $out/bin/
     # A JDK 21's javac, java and jar, which the tests of the java toolchain
     # and the Java rules find on PATH (JAVA-001 to JAVA-004).
     ln -s ${pkgs.jdk21_headless}/bin/javac ${pkgs.jdk21_headless}/bin/java ${pkgs.jdk21_headless}/bin/jar $out/bin/

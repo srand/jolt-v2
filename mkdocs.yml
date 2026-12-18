@@ -55,6 +55,7 @@ nav:
       - Java programs and JUnit tests: guide/java.md
       - Python packages and pytest: guide/python.md
       - Perl and CPAN modules: guide/perl.md
+      - C# and NuGet packages: guide/dotnet.md
       - Protocol buffers: guide/protobuf.md
       - FlatBuffers: guide/flatbuffers.md
       - Documentation: guide/documentation.md

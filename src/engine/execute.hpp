@@ -24,11 +24,11 @@
 #include "ident/python.hpp"
 #include "ident/rust.hpp"
 #include "ident/zig.hpp"
+#include "ident/dotnet.hpp"
 #include "ident/java.hpp"
 #include "ident/nix.hpp"
 #include "pkgconfig/pkgconfig.hpp"
 #include "sandbox/sandbox.hpp"
-#include "sbom/sbom.hpp"
 
 #include <gopp/context.hpp>
 #include <gopp/sync.hpp>
@@ -213,6 +213,9 @@ struct CoverageTools {
 
 struct RunRequest {
     const dsl::DeclaredJob* job = nullptr;
+    // The configuration of a .NET program the job runs as a tool, whose
+    // dotnet toolchain the job gets (DOTNET-003 rule 7).
+    const dsl::Config* dotnet_config = nullptr;
     // jolt compdb (IDE-002): stage the compile without its CPUs and return
     // its entry instead of looking it up or running it.
     std::shared_ptr<const CompdbRequest> compdb;
@@ -277,15 +280,6 @@ struct RunRequest {
     // fingerprint), without looking up or executing: the description of a
     // job sent to the cluster (DIST-001).
     bool describe = false;
-    // As describe, for the version of a task instance in a bill of
-    // materials (SBOM-001 rule 4): nothing of a producer's artifact is
-    // read, and a compile's fingerprint covers every candidate header, a
-    // workspace file by its content and a generated one by its producer's
-    // fingerprint and path, as IDENT-001 covers every input; with the
-    // toolchains it runs in the result.
-    bool version = false;
-    // For an sbom job: what the session found of its closure (SBOM-001).
-    std::shared_ptr<const sbom::Plan> sbom;
     std::string salt;   // jolt build --salt (ENGINE-008)
     // jolt inspect (ENGINE-009): look up without counting a use or
     // reordering include records, and return the influences.
@@ -429,10 +423,6 @@ struct RunResult {
     // Its toolchain is a Nix toolchain (CXX-005): with the build's Nix
     // environment, the job needs it on the cluster (DIST-005).
     bool nix_toolchain = false;
-    // With version: the toolchains the job runs (SBOM-001 rule 7); for a
-    // toolchain from a task, task_instance holds the id of the job that
-    // produces its cc.
-    std::vector<sbom::ToolchainUse> toolchains_used;
     // With describe, for a job in an image that has the configuration's
     // C/C++ toolchain: that toolchain, found inside the image
     // (JobDescription.root_toolchain, SANDBOX-008).
@@ -630,6 +620,8 @@ public:
     void SetZigLookup(ZigLookup l) { zigLookup_ = std::move(l); }
     using PerlLookup = std::function<std::optional<ident::PerlToolchain>(const dsl::Config&)>;
     void SetPerlLookup(PerlLookup l) { perlLookup_ = std::move(l); }
+    using DotnetLookup = std::function<std::optional<ident::DotnetToolchain>(const dsl::Config&)>;
+    void SetDotnetLookup(DotnetLookup l) { dotnetLookup_ = std::move(l); }
     using JavaLookup = std::function<std::optional<ident::JavaToolchain>(const dsl::Config&)>;
     void SetJavaLookup(JavaLookup l) { javaLookup_ = std::move(l); }
 
@@ -809,6 +801,14 @@ public:
         if (auto* e = std::get_if<std::string>(&t)) return *e;
         return std::nullopt;
     }
+    // The same for its dotnet toolchain's SDK, with the targeting pack and
+    // the shared runtime of its target framework (DSL-023, DOTNET-001
+    // rules 2 and 12).
+    std::optional<std::string> CheckDotnetToolchain(const dsl::Config& c) {
+        auto t = dotnetToolchain(c);
+        if (auto* e = std::get_if<std::string>(&t)) return *e;
+        return std::nullopt;
+    }
 
 private:
     struct Toolchain {
@@ -955,6 +955,7 @@ private:
     PythonLookup pythonLookup_;
     ZigLookup zigLookup_;
     PerlLookup perlLookup_;
+    DotnetLookup dotnetLookup_;
     JavaLookup javaLookup_;
     HostConfig hostConfig_;
     RemoteToolchain remoteToolchain_;
@@ -974,6 +975,7 @@ private:
     // An http job, which runs no command (DOWNLOAD-001).
     RunResult runHttp(const RunRequest& req);
     RunResult runPerlFetch(const RunRequest& req);  // PERL-001 rule 5
+    RunResult runDotnetPackages(const RunRequest& req);  // DOTNET-001 rule 8
     RunResult runJavaArtifacts(const RunRequest& req);  // JAVA-001 rule 7
     // A patch job, which copies a directory and applies patch files to the
     // copy without a command (PATCH-001), with the request's paths relative
@@ -1049,10 +1051,6 @@ private:
     // oci.push, is never looked up or published (PUBLISH-001), with a
     // workspace file relative to root.
     RunResult runHttpPut(const RunRequest& req, const std::string& root);
-    // The sbom.license and sbom jobs, which Jolt performs itself (SBOM-001,
-    // src/engine/sbom_run.cpp).
-    RunResult runSbomLicense(const RunRequest& req, const std::string& root);
-    RunResult runSbom(const RunRequest& req);
     // An oci.build job, which assembles an image without a command
     // (DOCKER-001), with the request's paths relative to root.
     RunResult runOciBuild(const RunRequest& req, const std::string& root);
@@ -1212,6 +1210,14 @@ private:
     gopp::sync::Mutex perlMu_;
     std::map<std::string, std::variant<ident::PerlToolchain, std::string>> perlToolchains_;     // by configuration name
     std::map<std::string, std::variant<ident::PerlToolchain, std::string>> ownPerlToolchains_;  // with --remote, this machine's (DIST-006)
+    // The SDK of a configuration's dotnet toolchain, found on this
+    // machine's PATH and identified once per build (DOTNET-001); with
+    // --remote, as for go.
+    std::variant<ident::DotnetToolchain, std::string> dotnetToolchain(const dsl::Config& c, bool own = false);
+    std::variant<ident::DotnetToolchain, std::string> discoverDotnet(const dsl::Config& c);
+    gopp::sync::Mutex dotnetMu_;
+    std::map<std::string, std::variant<ident::DotnetToolchain, std::string>> dotnetToolchains_;     // by configuration name
+    std::map<std::string, std::variant<ident::DotnetToolchain, std::string>> ownDotnetToolchains_;  // with --remote, this machine's (DIST-006)
     // The installed toolchain of this machine that a configuration names,
     // with discoverMu_ held.
     std::variant<Toolchain, std::string> discoverToolchain(const dsl::Config& c);

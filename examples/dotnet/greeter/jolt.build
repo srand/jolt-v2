@@ -1,0 +1,7 @@
+# A program that uses the library text, and through it Humanizer.
+task greeter {
+  requires = [text]
+  use rule.dotnet.executable {
+    sources = ["src/Program.cs"]
+  }
+}

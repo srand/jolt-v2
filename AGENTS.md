@@ -99,7 +99,10 @@ the Zig rules (ZIG-001, ZIG-002), a JDK 21 (javac, java and jar) for the
 tests of the java toolchain and the Java rules (JAVA-001, JAVA-003,
 JAVA-004) and the JUnit console launcher's jar
 (`JOLT_TEST_JAVA_JUNIT`), which the tests of rule.java.test serve from
-their Maven repository, and protoc (the builtin host
+their Maven repository, the .NET 8 SDK (`dotnet`) for the tests of the
+dotnet toolchain, `jolt generate nuget.lock` and the .NET rules
+(DOTNET-001 to DOTNET-003; the tests serve their own NuGet feed and
+compile their packages' assemblies with it), and protoc (the builtin host
 program of rule.protobuf.cxx, which `rules/jolt.rules` uses too),
 grpc_cpp_plugin, protoc-gen-go, protoc-gen-go-grpc, protoc-gen-prost,
 protoc-gen-tonic and flatc (the builtin host program of the FlatBuffers
@@ -195,7 +198,10 @@ the tests of the Rust rules build with, and go, which the tests of the Go
 rules and the Go tests of the protobuf and FlatBuffers rules build with,
 and zig, which the tests of the Zig rules build with (ZIG-001, ZIG-002),
 and javac (defined in `rules/jolt.rules`), whose JDK the tests of the
-Java rules compile and run with (JAVA-001, JAVA-003, JAVA-004), and protoc, grpc_cpp_plugin,
+Java rules compile and run with (JAVA-001, JAVA-003, JAVA-004), and
+dotnet (defined in `rules/jolt.rules`), which the tests of the dotnet
+toolchain and the .NET rules build with (DOTNET-001 to DOTNET-003), and
+protoc, grpc_cpp_plugin,
 protoc-gen-go, protoc-gen-go-grpc, protoc-gen-prost and protoc-gen-tonic,
 which the tests of the protobuf rules generate code with, and flatc, which
 the tests of the FlatBuffers rules generate code with, and clang-cl,

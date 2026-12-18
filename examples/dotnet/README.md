@@ -1,0 +1,50 @@
+# dotnet: a C# library with a NuGet package, and a program that uses it
+
+The configuration names two toolchains, `["gcc", "net8"]` (DSL-005).
+`rules/dotnet.rules` defines `net8`, the builtin `dotnet` (the .NET SDK of
+the `dotnet` on `PATH`) of any version 8, for the target framework
+`net8.0`, with the NuGet package Humanizer.Core 2.14.1 (DOTNET-001).
+`rules/nuget.lock` pins it by the sha512 of its `.nupkg`; write it once,
+and again after you change the toolchain's packages, with `jolt nuget
+lock` (DOTNET-002), which reads nuget.org:
+
+```sh
+cd examples/dotnet
+jolt nuget lock net8
+```
+
+```text
+net8: added Humanizer.Core 2.14.1
+net8: wrote rules/nuget.lock: 1 packages
+```
+
+Check the lock in. Before a build, Jolt runs one job for the
+configuration, `net8@linux-amd64 dotnet.packages`, which fetches the
+package from nuget.org, checks its hash and extracts it; while the lock
+doesn't change, it is found in the cache and nothing is fetched again.
+
+- `text` is a library (`rule.dotnet.library`, DOTNET-003) whose
+  `Words.Name` and `Words.Count` call Humanizer. It names the package in
+  `nuget`; its `dotnet` artifact holds `text.dll` and `text.pdb`, and
+  passes the package on to the tasks that require it.
+- `greeter` is a program (`rule.dotnet.executable`) that requires `text`.
+  Its compile job references `text.dll` and Humanizer's assembly; its
+  `bin` artifact holds the launcher `greeter` and `lib/` with
+  `greeter.dll`, its `greeter.runtimeconfig.json`, `text.dll` and
+  `Humanizer.dll`.
+
+```sh
+jolt build
+DOTNET_ROOT=$(dirname "$(readlink -f "$(command -v dotnet)")") .jolt/out/linux-amd64/greeter/bin/greeter ada_lovelace alan_turing
+```
+
+```text
+Hello, Ada lovelace!
+Hello, Alan turing!
+Greeted two.
+```
+
+The launcher runs `$DOTNET_ROOT/dotnet`, or the `dotnet` on `PATH` when
+`DOTNET_ROOT` is unset. The compile jobs run csc without network and
+without the machine's NuGet cache, and the same sources give the same
+`text.dll` and `greeter.dll` on every machine.

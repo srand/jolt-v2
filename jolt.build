@@ -173,6 +173,7 @@ task jolt.verify {
     use host.flatc
     use host.go
     use host.zig
+    use host.dotnet
     use host.javac
     use host.autoreconf
     use host.autoconf
