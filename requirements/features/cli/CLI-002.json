@@ -1,0 +1,42 @@
+{
+  "id": "CLI-002",
+  "title": "Generate files for other tools with jolt generate <generator>, which replaces jolt compdb, jolt maven lock, jolt nuget lock and jolt helm lock",
+  "type": "functional",
+  "priority": "medium",
+  "status": "draft",
+  "intent": "Developers find every command that writes a file for another tool or for the workspace (a compilation database, a lock file, later IDE project files) in one place, jolt generate, with one way to list, name and complete them, so that new generators such as Visual Studio solutions are added without new top-level commands.",
+  "preconditions": [],
+  "rules": [
+    "jolt generate <generator> [<arg>...] runs one generator, built into Jolt. The generators of this release are compdb (IDE-002), maven.lock (JAVA-002), nuget.lock (DOTNET-002) and helm.lock (K8S-005). Each takes the arguments and options, writes the files, prints the output and fails with the errors and exit codes that its requirement gives the command it replaces: jolt generate compdb as jolt compdb, jolt generate maven.lock as jolt maven lock, jolt generate nuget.lock as jolt nuget lock, and jolt generate helm.lock as jolt helm lock. Recipes, rules and settings declare no generators; each new generator is specified by a requirement of its own.",
+    "A generator's name is lower case: letters, digits and dots. A generator that writes a file of a fixed name or format is named after it (compdb for the compilation database, <tool>.lock for a lock file).",
+    "jolt generate without a generator, and jolt generate --help, print the generators, one per line with its name and a one-line description, in alphabetical order of name, and exit with code 0 (ADR-0011: a command's help). jolt generate <generator> --help prints that generator's usage, its arguments and options.",
+    "jolt generate <name> with a name that isn't a generator is a usage error with exit code 2 (ADR-0011) naming it and listing the generators, with a suggestion when a generator's name is close to it. Nothing runs and nothing is written.",
+    "The commands jolt compdb, jolt maven lock, jolt nuget lock and jolt helm lock no longer exist, nor do jolt maven, jolt nuget and jolt helm: each is an unknown command, a usage error with exit code 2 (ADR-0011).",
+    "A generator keeps the files and directories of the command it replaces: jolt generate compdb writes compile_commands.json at the workspace root by default and places files under .jolt/compdb (IDE-002 rules 6, 11 and 12); the lock generators write the lock files their requirements name. A later generator that needs a directory of its own under .jolt uses .jolt/<generator>/.",
+    "Shell completion (CLI-001): after jolt generate, Tab completes the names of the generators; after jolt generate compdb, it completes build requests as CLI-001 gives them for jolt compdb.",
+    "Only jolt build sends a report (ENGINE-015 rule 1): jolt generate never does, whatever the generator."
+  ],
+  "invariants": [],
+  "scenarios": [
+    "CLI-002-S01",
+    "CLI-002-S02",
+    "CLI-002-S03",
+    "CLI-002-S04",
+    "CLI-002-S05",
+    "CLI-002-S06",
+    "CLI-002-S07",
+    "CLI-002-S08"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0011"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit"
+    ],
+    "notes": "On approval this amends, replacing the old command names by the generators' and nothing else: IDE-002 (title, rules 1, 11 to 15, scenarios), IDE-004 (the extension runs jolt generate compdb; its settings keep their names jolt.compdb.*), CLI-001 rules 1 and 2 and its scenarios that name jolt compdb, ENGINE-012 rule 1 and ENGINE-015's list of commands (both keep .jolt/compdb), CXX-012 and CXX-016 (their compdb rules), JAVA-001 to JAVA-004 and their scenarios (jolt maven lock), DOTNET-001 to DOTNET-003 and their scenarios (jolt nuget lock), K8S-005 rules 4 and 9 and scenarios (jolt helm lock), DOWNLOAD-003's list of commands that use credentials, ADR-0023's mention of jolt helm lock, vision.md items 25 and the Helm item, and the glossary's compilation database, compdb record, Maven lock file and NuGet lock file. User's decisions 2026-12-18: jolt compdb and the lock commands are removed, not kept as aliases (no release has shipped them); the lock commands move now; generators are builtin only; .jolt/compdb stays."
+  },
+  "open_questions": []
+}
