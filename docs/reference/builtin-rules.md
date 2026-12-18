@@ -2,7 +2,7 @@
 
 A builtin rule declares its params by short names, such as `sources`. Its
 family is the first part of its name: `cxx`, `cmake`, `meson`, `autotools`, `http`,
-`patch`, `tree`, `archive`, `git`, `googletest`, `oci`, `go`, `rust`, `protobuf` or `flatbuffers`. A task sets a param in task scope by its task-scope
+`patch`, `tree`, `archive`, `git`, `googletest`, `oci`, `go`, `rust`, `protobuf`, `flatbuffers`, `pytest`, `mkdocs` or `doxygen`. A task sets a param in task scope by its task-scope
 address `<family>.<name>` (`cxx.sources`), which every rule of the family
 the task uses receives, and in a `use rule.<name> { ... }` block by its
 short name (`sources`), for that rule only. The tables list both. See
@@ -98,7 +98,7 @@ the same order and link group as a shared library's.
 | Artifact | Fields | Produced by |
 | --- | --- | --- |
 | `bin` | `program`: the executable; `files`: the shared libraries it needs, placed beside it, and with msvc its PDB unless `cxx.split_debug` is set; `sanitizers` (`list<string>`): `cxx.sanitizers`; with coverage, also `coverage`, `notes` and `sources`, its own and those of what it links | `cxx.link` |
-| `debug` | `files` (`list<path>`): with `cxx.split_debug`, its debug information, and that of the shared libraries beside it in `bin`; see [Split debug information](#split-debug-information) | `cxx.link` |
+| `debug` | `files` (`list<path>`): with `cxx.split_debug`, its debug information, and that of the `debug` artifacts of its dependencies, among them the shared libraries beside it in `bin`; see [Split debug information](#split-debug-information) | `cxx.link` |
 
 Like a shared library, it provides `debug`, the `files` of its `debug`
 artifact, as a result for the later use lines of its task (`cxx.debug`
@@ -232,19 +232,24 @@ archiver is: in the toolchain's program directories and its drivers'
 directories, also with its target as a prefix, or for a Nix toolchain on
 its driver's PATH; dsymutil and strip are the macOS toolchain's. Their
 contents are part of the toolchain's identity. A toolchain from a task
-names them in its `export toolchain` as `objcopy`, `dsymutil` and `strip`.
+names them in its `export toolchain` as `objcopy`, `dsymutil` and `strip`;
+a worker that runs the link resolves them in the toolchain artifact it
+stages, as it does the drivers.
 A build in which a task splits with a toolchain that lacks one fails
 before any job runs, naming the toolchain, the program and the task.
 
 With `cxx.compress_debug = true`, the default, the debug sections of the
 `.debug` files are compressed with zstd when the toolchain's objcopy
 lists zstd in its `--help`, and left uncompressed otherwise; with
-`false` they are uncompressed. It changes neither the stripped file, a
+`false` they are uncompressed. Uncompressed means decompressed
+(`--decompress-debug-sections`): sections the linker compressed, as some
+toolchains do by default, are uncompressed too. It changes neither the stripped file, a
 `.dSYM` bundle nor a PDB.
 
-An executable's `debug` artifact also holds the files of the `debug`
-artifacts of the shared libraries it needs, transitively, in the same
-layout, so that one directory serves a debugger for everything in `bin`;
+An executable's or shared library's `debug` artifact also holds the
+files of the `debug` artifacts of its direct dependencies (`deps.debug`),
+which hold those of their own, in the same layout, so that one directory
+serves a debugger for everything in `bin`;
 a dependency built without `cxx.split_debug` adds nothing. No job waits
 for a `debug` artifact. The same inputs give byte-identical stripped and
 debug files on any machine. `cxx.split_debug` and `cxx.compress_debug`
@@ -1274,6 +1279,45 @@ also holds each test job's report; the build then fails, and `report`
 isn't published. A failure of another task's job, and an interrupt, stop
 them as any job.
 
+## rule.mkdocs
+
+Build a MkDocs site strictly, with `python -m mkdocs build --strict`, with
+the interpreter and environment of the configuration's python toolchain,
+whose packages include mkdocs, over the job `mkdocs.build`. Guide, with
+the params: [Documentation](../guide/documentation.md#a-mkdocs-site).
+
+| Rule | Artifact | Fields | Transitive |
+| --- | --- | --- | --- |
+| `rule.mkdocs` | `html` | `dir`: `html/`, the site, with `html/index.html` | no |
+
+In `.jolt/out/<config>/<task>/html/` the site's files are placed directly,
+`index.html` among them, without the job's `html/` directory; the same
+holds for `rule.doxygen`'s `html` and `xml`.
+
+`rule.mkdocs` also provides `html`, the site's directory, as a result for
+the later use lines of the task. The job reads `config`, every file below
+`docs` and `data`, without network, and runs with `SOURCE_DATE_EPOCH=0`
+and `PYTHONHASHSEED=0`. A configuration that names no python toolchain,
+or one whose packages don't include mkdocs, is an evaluation error naming
+the task and its location.
+
+## rule.doxygen
+
+Generate API documentation with the host program `doxygen`, over the job
+`doxygen`, from a Doxyfile, its overrides and the tags Jolt sets. Guide,
+with the params and the tags: [Documentation](../guide/documentation.md#api-documentation-with-doxygen).
+
+| Rule | Artifact | Fields | Transitive |
+| --- | --- | --- | --- |
+| `rule.doxygen` | `html` | `dir`: `html/`, with `html/index.html` | no |
+| `rule.doxygen` | `xml` (with `xml = true`) | `dir`: `xml/`, with `xml/index.xml` | no |
+
+`rule.doxygen` also provides `html` and, with `xml = true`, `xml`, those
+directories, as results for the later use lines of the task. The job runs
+with `SOURCE_DATE_EPOCH=0`, with the timestamps off, and uses no C/C++
+toolchain. A use block that grants `dot` (`use host.dot`) gets `DOT_PATH`
+and the Doxyfile's `HAVE_DOT`; without it, `HAVE_DOT = NO`.
+
 ## rule.protobuf.cxx, rule.protobuf.go and rule.protobuf.rust
 
 Generate C++, Go or Rust from `.proto` files with one `protobuf.generate` job
@@ -1458,6 +1502,8 @@ artifact.
 | `grpc_cpp_plugin` | `host grpc_cpp_plugin` |
 | `protoc-gen-go` | `host protoc-gen-go` |
 | `protoc-gen-go-grpc` | `host protoc-gen-go-grpc` |
+| `doxygen` | `host doxygen`, unless the workspace defines it, which it may |
+| `dot` | `host dot { dirs = ["../lib"] }`, with its plugins, unless the workspace defines it, which it may |
 
 ## Artifacts any task can export
 
@@ -1467,5 +1513,5 @@ Jolt gives a meaning:
 | Artifact | Fields | See |
 | --- | --- | --- |
 | `bin` | `program` (one file), `programs` (a map from name to one file), `files` | [Tools](../rules/tools-and-hosts.md#tools) |
-| `toolchain` | `kind` (`gcc`, `clang`, `msvc`); gcc and clang: `cc`, `cxx`, `ar`, optional `sysroot`; optional coverage tools ([Code coverage](#code-coverage)): `gcov` for gcc, `llvm_profdata` and `llvm_cov` for clang; gcc and clang: optional `clang_tidy`, which [`rule.cxx.tidy`](#rulecxxtidy) runs, and optional `runtime_libpaths`, the directories of the shared libraries its programs need when a job runs them (DSL-034); msvc: `cl`, `link`, `lib`, `incpaths`, `libpaths` | [A toolchain from a task](../guide/configurations.md#a-toolchain-from-a-task) |
+| `toolchain` | `kind` (`gcc`, `clang`, `msvc`); gcc and clang: `cc`, `cxx`, `ar`, optional `sysroot`; optional coverage tools ([Code coverage](#code-coverage)): `gcov` for gcc, `llvm_profdata` and `llvm_cov` for clang; gcc and clang: optional `clang_tidy`, which [`rule.cxx.tidy`](#rulecxxtidy) runs, and optional `runtime_libpaths`, the directories of the shared libraries its programs need when a job runs them (DSL-034); gcc and clang: optional `objcopy`, and for macOS `dsymutil` and `strip`, which [`cxx.split_debug`](#split-debug-information) runs; msvc: `cl`, `link`, `lib`, `incpaths`, `libpaths` | [A toolchain from a task](../guide/configurations.md#a-toolchain-from-a-task) |
 | `env` | `NAME = "value"` and `LIST += [...]` entries | [Environment variables from a task](../guide/configurations.md#environment-variables-from-a-task) |

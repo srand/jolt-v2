@@ -7,6 +7,7 @@
 #include "cxx/embed.hpp"
 #include "cxx/googletest.hpp"
 #include "cxx/modules.hpp"
+#include "cxx/resources.hpp"
 #include "docs/docs.hpp"
 #include "oci/oci.hpp"
 #include "download/download.hpp"
@@ -199,6 +200,9 @@ const std::vector<FieldDecl> linkFields = {
     // (CXX-015).
     field("split_debug", boolean()),
     field("compress_debug", boolean()),
+    // The program embeds the manifest of cxx.manifest: the link writes
+    // and embeds none of its own (CXX-017 rule 8).
+    field("manifest", boolean()),
 };
 
 // cxx.tidy (CXX-010): what a compile of its source gets from CXX-004 for
@@ -856,6 +860,7 @@ std::variant<Command, std::string> msvcLink(const FieldValues& f, const Context&
         c.run.push_back(withPlaceholder("", MsvcPdbSourcePath, dir));
     }
     c.run.push_back(text("/Brepro"));
+    if (getBool(f, "manifest")) c.run.push_back(text("/MANIFEST:NO"));  // CXX-017 rule 8
     for (const auto& a : SanitizerLinkFlags(ctx.toolchain, sanitizersOf(f))) c.run.push_back(text(a));  // CXX-011
     msvcPrefixMaps(c, ctx, MsvcLinkPathmap);
     for (const auto& d : ctx.toolchain_libpaths) c.run.push_back(withPath("/LIBPATH:", d));
@@ -1112,7 +1117,7 @@ std::optional<std::string> CheckSanitizers(const std::vector<std::string>& sanit
 }
 
 bool IsPrimitive(const std::string& kind) {
-    return kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.tidy" || kind == "cxx.pch" || kind == "cxx.archive" || kind == "cxx.link" || kind == "cxx.embed" || kind == "cxx.embed_header" || kind == "cmake" || kind == "http" || kind == "patch" || kind == "git" || kind == "tree" || kind == "archive" || golang::IsPrimitive(kind) || rust::IsPrimitive(kind) || cmake::native::IsPrimitive(kind) ||
+    return kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.tidy" || kind == "cxx.pch" || kind == "cxx.archive" || kind == "cxx.link" || kind == "cxx.embed" || kind == "cxx.embed_header" || kind == "cxx.resource" || kind == "cmake" || kind == "http" || kind == "patch" || kind == "git" || kind == "tree" || kind == "archive" || golang::IsPrimitive(kind) || rust::IsPrimitive(kind) || cmake::native::IsPrimitive(kind) ||
            meson::IsPrimitive(kind) || autotools::IsPrimitive(kind) || googletest::IsPrimitive(kind) || oci::IsPrimitive(kind) || protobuf::IsPrimitive(kind) ||
            flatbuffers::IsPrimitive(kind) || python::IsPytest(kind) || zig::IsPrimitive(kind) || kind == "coverage.report" || ninja::IsPrimitive(kind) || publish::IsPrimitive(kind) ||
            docs::IsPrimitive(kind);
@@ -1153,6 +1158,7 @@ const std::vector<FieldDecl>& Fields(const std::string& kind) {
     if (kind == "cxx.archive") return archiveFields;
     if (kind == "cxx.link") return linkFields;
     if (kind == "cxx.tidy") return tidyFields;  // CXX-010
+    if (kind == "cxx.resource") return ResourceFields();  // CXX-017
     if (kind == "cxx.embed") return embed::Fields();  // CXX-014
     if (kind == "cxx.embed_header") return embed::HeaderFields();  // CXX-014
     if (kind == "coverage.report") return coverageReportFields;  // COVERAGE-001
@@ -1580,6 +1586,7 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
         return compile(fields, ctx, Mode::scan);
     }
     if (kind == "cxx.tidy") return tidy(fields, ctx);  // CXX-010
+    if (kind == "cxx.resource") return ResourceCommand(fields, ctx);  // CXX-017
     if (ctx.toolchain == "msvc") {
         // COVERAGE-001 rule 2.
         if ((kind == "cxx.compile" || kind == "cxx.pch" || kind == "cxx.link") && getBool(fields, "coverage")) {

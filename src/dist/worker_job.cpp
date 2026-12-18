@@ -243,6 +243,7 @@ std::variant<std::unique_ptr<WorkerJob>, std::string> PrepareJob(const Descripti
             if (*v) check(**v);  // CXX-015
         }
         if (req.task_toolchain->link) check(*req.task_toolchain->link);
+        if (req.task_toolchain->rc) check(*req.task_toolchain->rc);  // CXX-017
         for (const auto& v : req.task_toolchain->incpaths) check(v);
         for (const auto& v : req.task_toolchain->libpaths) check(v);
         for (const auto& v : req.task_toolchain->runtime_libpaths) check(v);

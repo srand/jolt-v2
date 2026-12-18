@@ -5481,6 +5481,58 @@ requirements:
         ref: tests/acceptance/python_toolchain_test.cpp#PytestTest.PYTHON002_S02_WithParallelAListingJobCreatesOneJobPerTestFile
       - kind: unit
         ref: tests/python/packages_test.cpp#PythonPytest.PYTHON002
+  # DOCS-001: rule.mkdocs (src/builtin/docs.rules) over mkdocs.build
+  # (src/docs/docs.cpp), whose command runs the python toolchain's
+  # interpreter on the runner jolt-mkdocs.py, which runs MkDocs's CLI build
+  # --strict with docs_dir set to docs, in config's directory. The
+  # session gives it the toolchain's environment and raises rule 8's
+  # errors (usePythonToolchain); the evaluation checks config and docs
+  # (src/dsl/rules.cpp); the executor sets SOURCE_DATE_EPOCH=0 and
+  # PYTHONHASHSEED=0 and names MkDocs's warnings in the error.
+  - id: DOCS-001
+    implementation:
+      - src/builtin/docs.rules
+      - src/builtin/builtin.cpp
+      - src/docs/docs.hpp
+      - src/docs/docs.cpp
+      - src/cxx/primitives.cpp
+      - src/dsl/rules.cpp
+      - src/engine/session.cpp
+      - src/engine/execute.cpp
+      - docs/guide/documentation.md
+      - docs/reference/builtin-rules.md
+    evidence:
+      # S01 to S08, with MkDocs's wheels from JOLT_TEST_PYTHON_MKDOCS.
+      - kind: acceptance
+        ref: tests/acceptance/docs_test.cpp#MkdocsTest.DOCS001
+      - kind: unit
+        ref: tests/docs/docs_test.cpp#Docs.DOCS001
+  # DOCS-002: rule.doxygen (src/builtin/docs.rules) over doxygen
+  # (src/docs/docs.cpp), which writes jolt.Doxyfile: @INCLUDE of the task's
+  # Doxyfile, overrides, then Jolt's tags; the timestamp tag is chosen by
+  # the executor from doxygen --version, which also runs doxygen in the
+  # Doxyfile's directory with SOURCE_DATE_EPOCH=0 and no C/C++ toolchain.
+  # The evaluation checks overrides, inputs and doxyfile and notes a
+  # granted dot (src/dsl/rules.cpp); doxygen and dot are fallback host
+  # definitions (docs::FallbackHost) a workspace may replace.
+  - id: DOCS-002
+    implementation:
+      - src/builtin/docs.rules
+      - src/builtin/builtin.cpp
+      - src/docs/docs.hpp
+      - src/docs/docs.cpp
+      - src/cxx/primitives.cpp
+      - src/dsl/rules.cpp
+      - src/engine/session.cpp
+      - src/engine/execute.cpp
+      - docs/guide/documentation.md
+      - docs/reference/builtin-rules.md
+    evidence:
+      # S01 to S08, with doxygen and dot from nix-shell.
+      - kind: acceptance
+        ref: tests/acceptance/docs_test.cpp#DoxygenTest.DOCS002
+      - kind: unit
+        ref: tests/docs/docs_test.cpp#Docs.DOCS002
   # PERL-001: the builtin toolchain kind perl (src/dsl/config.cpp), its
   # modules setting resolved relative to the rules file (src/dsl/rules.cpp)
   # and the placeholder ${toolchain.perl} of every rule. The interpreter is
@@ -5777,12 +5829,20 @@ requirements:
       - src/engine/execute.hpp
       - src/engine/execute.cpp
       - src/engine/session.cpp
+      - src/dist/wire.cpp
+      - src/dist/worker_job.cpp
       - docs/reference/builtin-rules.md
       - docs/reference/builtin-presets.md
       - docs/guide/configurations.md
     evidence:
       - kind: acceptance
         ref: tests/acceptance/split_debug_test.cpp#SplitDebugTest.CXX015
+      - kind: acceptance
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.CXX015_ALinkThatSplitsWithATaskToolchainsObjcopyRunsOnAWorker
+      - kind: unit
+        ref: tests/dist/wire_test.cpp#WireCXX015.ATaskToolchainsObjcopyDsymutilAndStripReachTheWorker
+      - kind: contract
+        ref: tests/dist/contract_test.cpp#ContractCXX015.ATaskToolchainsObjcopyDsymutilAndStripAreFields15To17
       - kind: acceptance
         ref: tests/acceptance/msvc_test.cpp#MsvcTest.CXX015_S07_WithMsvcThePdbMovesIntoTheDebugArtifact
       - kind: unit
@@ -5810,7 +5870,7 @@ requirements:
       - kind: unit
         ref: tests/ident/msvc_test.cpp#MsvcSearchTest.CXX017_TheSdksRcExeIsTheResourceCompiler
       - kind: acceptance
-        ref: tests/acceptance/resources_test.cpp#ResourcesTest.CXX017
+        ref: tests/acceptance/windows_resources_test.cpp#WindowsResourcesTest.CXX017
       - kind: acceptance
         ref: tests/acceptance/msvc_test.cpp#MsvcTest.CXX017
       - kind: unit
@@ -5866,6 +5926,8 @@ requirements:
         ref: tests/acceptance/optional_test.cpp#OptionalTest.DSL033
       - kind: unit
         ref: tests/dsl/optional_test.cpp#DSL033
+      - kind: acceptance
+        ref: tests/acceptance/python_test.cpp#PythonTest.DSL033_S13_APythonJobGetsNoneAsNone
       - kind: unit
         ref: tests/lsp/server_test.cpp#IDE001.DSL033
       - kind: contract
