@@ -79,6 +79,13 @@ host zig {
   dirs = ["/nix/store"]
 }
 
+# A JDK's javac, which the tests of the java toolchain and the Java rules
+# find on PATH (JAVA-001 to JAVA-004): nix-shell provides it (shell.nix).
+# Its links lead to the JDK's home in another store path.
+host javac {
+  dirs = ["/nix/store"]
+}
+
 # LLVM's clang-cl, lld-link and llvm-lib, which the tests of an msvc
 # toolchain from a task copy into the toolchain task's tree, with the msvc
 # CRT and Windows SDK of JOLT_TEST_XWIN (DSL-016, CXX-004): nix-shell

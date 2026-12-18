@@ -18,6 +18,8 @@
 #include "rust/crates.hpp"
 #include "rust/primitives.hpp"
 #include "zig/primitives.hpp"
+#include "java/maven.hpp"
+#include "java/primitives.hpp"
 #include "flatbuffers/primitives.hpp"
 #include "protobuf/primitives.hpp"
 #include "perl/modules.hpp"
@@ -722,6 +724,62 @@ std::variant<ident::ZigToolchain, std::string> Executor::discoverZig(const dsl::
     return z;
 }
 
+std::variant<ident::JavaToolchain, std::string> Executor::javaToolchain(const dsl::Config& c, bool own) {
+    // A local job's, with --remote, is this machine's own (DIST-006).
+    own = own && remoteToolchain_;
+    auto& known = own ? ownJavaToolchains_ : javaToolchains_;
+    {
+        std::lock_guard discovering(javaMu_);
+        if (auto it = known.find(c.name); it != known.end()) return it->second;
+    }
+    // With --remote, the identity the scheduler chose, waited for outside
+    // javaMu_ (DIST-001).
+    std::optional<std::variant<ChosenToolchain, std::string>> remote;
+    if (remoteToolchain_ && !own) remote = remoteToolchain_(c, "java");
+    std::lock_guard discovering(javaMu_);
+    if (auto it = known.find(c.name); it != known.end()) return it->second;
+    auto found = withRemoteIdentity<ident::JavaToolchain>(remote, [&] { return discoverJava(c); });
+    return known.emplace(c.name, std::move(found)).first->second;
+}
+
+std::variant<ident::JavaToolchain, std::string> Executor::discoverJava(const dsl::Config& c) {
+    // On a worker, the toolchain of the identity the job needs, whose
+    // configuration names no definition (DIST-001, DIST-002).
+    if (javaLookup_) {
+        if (auto j = javaLookup_(c)) return *j;
+    }
+    const dsl::Toolchain* named = c.JavaToolchain();
+    if (!named) return std::format("the configuration \"{}\" names no java toolchain", c.name);
+    // Reported as toolchain.discover <configuration> java (ENGINE-006 rule
+    // 23): at the default level only if javac ran, rather than a kept
+    // discovery being used (IDENT-003).
+    auto discovery = work("toolchain.discover", c.name + " java");
+    FailsUnlessDone failed{*discovery};
+    bool ran = false;
+    // On the PATH of the build's Nix environment, or of this process; never
+    // by JAVA_HOME (JAVA-001 rule 1, DIST-005).
+    auto exe = findProgram("javac");
+    if (!exe) return std::format("the configuration \"{}\" names the toolchain \"{}\", but javac isn't on the PATH of {}", c.name, named->name, machineName());
+    ident::EnvOverlay env;
+    std::string nixPath;
+    if (nix_ && nixVariables_) {
+        env = nix_->variables;
+        nixPath = nix_->Variable("PATH").value_or("");
+    }
+    auto found = ident::DiscoverJava(absoluteNormal(*exe), index_, cache_.Dir(), env, nixPath, probe_toolchains_, &ran);
+    if (ran) discovery->Did();
+    if (auto* e = std::get_if<std::string>(&found)) return std::format("the configuration \"{}\" needs a JDK: {}", c.name, *e);
+    auto& j = std::get<ident::JavaToolchain>(found);
+    // Of the definition's version (DSL-023, JAVA-001 rule 11).
+    if (!dsl::ToolchainVersionMatches(named->version, j.version)) {
+        return std::format("the configuration \"{}\" names the toolchain \"{}\" of version {}, but this machine has no JDK of that version: {} is "
+                           "version {}",
+                           c.name, named->name, named->version, j.javac, j.version);
+    }
+    failed.done = true;
+    return j;
+}
+
 std::variant<ident::RustToolchain, std::string> Executor::rustToolchain(const dsl::Config& c, bool own) {
     // A local job's, with --remote, is this machine's own (DIST-006).
     own = own && remoteToolchain_;
@@ -926,6 +984,9 @@ std::optional<ident::Digest> Executor::OwnIdentity(const dsl::Config& c, const s
     } else if (which == "perl") {
         auto p = perlToolchain(c, true);
         if (auto* t = std::get_if<ident::PerlToolchain>(&p)) return t->identity;
+    } else if (which == "java") {
+        auto j = javaToolchain(c, true);
+        if (auto* t = std::get_if<ident::JavaToolchain>(&j)) return t->identity;
     } else if (which == "cxx") {
         auto x = toolchain(c, true);
         if (auto* t = std::get_if<Toolchain>(&x)) return t->identity;
@@ -2119,7 +2180,7 @@ std::string RustCoverageTools(const ident::RustToolchain& t, const oci::RootFs* 
 }
 
 bool ExecutesCommands(const std::string& kind) {
-    return !(kind == "http" || kind == "perl.fetch" || kind == "patch" || kind == "tree" || kind == "archive" || kind == "git" || kind == "cxx.embed" || kind == "cxx.embed_header" ||
+    return !(kind == "http" || kind == "perl.fetch" || kind == "java.artifacts" || kind == "java.report" || kind == "patch" || kind == "tree" || kind == "archive" || kind == "git" || kind == "cxx.embed" || kind == "cxx.embed_header" ||
              kind == "go.modules" || kind == "rust.crates" || cmake::native::IsImport(kind) || kind == "googletest.report" ||
              kind == "go.report" || kind == "rust.report" || kind == "pytest.report" || kind == "oci.pull" || kind == "oci.push" ||
              kind == "oci.build" || kind == "coverage.report" || publish::IsPrimitive(kind) || sbom::IsPrimitive(kind));
@@ -2507,6 +2568,99 @@ RunResult Executor::runPerlFetch(const RunRequest& req) {
         // An empty modules file: the empty directory is the artifact (CACHE-005).
         treeEntries(slash(stage, "out"), slash(stage, "out"), true, files);
     }
+    if (stop.Stopped()) return failed("cancelled");
+    if (auto e = cache_.Store(fp, slash(stage, "out"), files, "")) return failed(*e);
+    print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+    return res;
+}
+
+RunResult Executor::runJavaArtifacts(const RunRequest& req) {
+    RunResult res;
+    const dsl::DeclaredJob& job = *req.job;
+    std::string text;
+    for (const auto& [n, lines] : job.files) {
+        if (n != java::LockFile) continue;
+        for (const auto& l : lines) text += l.Plain() + "\n";
+    }
+    // The lock's lines, joined: without the newline its last line ended
+    // without.
+    if (!text.empty()) text.pop_back();
+    auto field = [&](const char* name) {
+        auto it = job.fields.find(name);
+        return it == job.fields.end() ? std::string() : it->second.Plain();
+    };
+    const std::string repository = field(java::RepositoryField);
+    const std::string lockPath = field(java::LockPathField);
+
+    // ---- the fingerprint: the lock file's content only, neither the
+    // repository, the task nor the target (JAVA-001 rule 10).
+    ident::JobInfluences inf;
+    inf.kind = job.kind;
+    {
+        ident::Arg arg;
+        arg.push_back({ident::ArgPart::Kind::text, text, {}});
+        inf.run.push_back(std::move(arg));
+    }
+    inf.outputs = job.outputs;
+    inf.salt = req.salt;
+    inf.taint = req.taint;
+    res.fingerprint = ident::Fingerprint(inf);
+    const std::string fp = ident::Hex(res.fingerprint);
+    if (req.inspect || req.describe) res.influences = inf;
+    if (req.describe) return res;
+    if (req.inspect ? cache_.Contains(fp) : cache_.Has(fp)) {
+        res.hit = true;
+        if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
+        return res;
+    }
+    if (!req.inspect && req.lookup_only) debug(std::format("lookup {}: fingerprint {}: miss", req.name, fp));
+    if (req.lookup_only) return res;
+
+    // ---- the jars, fetched by Jolt outside any sandbox and without CPUs
+    // (JAVA-001 rule 7, ENGINE-005).
+    const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
+    auto stageMade = cache_.NewStage(stage, {"out", "tmp"});
+    if (auto* e = std::get_if<std::string>(&stageMade)) {
+        res.error = std::format("{}: can't stage the job: {}", stage, *e);
+        return res;
+    }
+    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
+    if (req.started) req.started();
+    auto start = std::chrono::steady_clock::now();
+    TransferStop stop(req.cancel);
+    auto failed = [&](const std::string& why) {
+        if (stop.Stopped()) {
+            res.cancelled = true;
+            res.error = std::format("{}: cancelled", req.name);
+            print_(report("cancelled", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+            return res;
+        }
+        res.error = std::format("{}: {}", req.name, why);
+        print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+        return res;
+    };
+    // A repository that isn't https fails the job before anything is
+    // fetched (SEC-INV-001).
+    if (!java::HttpsUrl(repository)) return failed(std::format("the Maven repository \"{}\" isn't an https URL", repository));
+    auto parsed = java::ParseLock(text);
+    if (auto* e = std::get_if<java::LockError>(&parsed)) return failed(std::format("the lock file {}: {}", lockPath, e->String()));
+    const java::Lock& lock = std::get<java::Lock>(parsed);
+    debug(std::format("run {}\nrepository: {}", req.name, repository));
+    const std::string dir = slash(slash(stage, "out"), java::ArtifactsDir);
+    {
+        TransferScope transfer(transfers_, req.name, false);  // ENGINE-006 rule 26
+        download::Options o = http_;
+        o.progress = transfer.Progress();
+        o.ctx = stop.Ctx();
+        if (auto e = java::FetchJars(lock, repository, dir, slash(stage, "tmp"), o)) {
+            transfer.End();
+            return failed(*e);
+        }
+    }
+    os::MkdirAll(dir, 0777);
+    std::vector<std::string> files;
+    for (const auto& [key, e] : lock.entries) files.push_back(std::string(java::ArtifactsDir) + "/" + e.coordinate.JarPath());
+    if (files.empty()) treeEntries(slash(stage, "out"), slash(stage, "out"), true, files);
     if (stop.Stopped()) return failed("cancelled");
     if (auto e = cache_.Store(fp, slash(stage, "out"), files, "")) return failed(*e);
     print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
@@ -3136,7 +3290,8 @@ std::variant<std::vector<cmake::native::CreatedJob>, std::string> Executor::Crea
     const bool goList = req.job && req.job->kind == "go.list";  // GO-002
     const bool rustList = req.job && req.job->kind == "rust.list";  // RUST-002
     const bool pytestList = req.job && req.job->kind == "pytest.list";  // PYTHON-002
-    const bool list = req.job && (req.job->kind == "googletest.list" || goList || rustList || pytestList);  // CXX-008
+    const bool javaList = req.job && req.job->kind == "java.list";      // JAVA-004
+    const bool list = req.job && (req.job->kind == "googletest.list" || goList || rustList || pytestList || javaList);  // CXX-008
     if (!req.job || (!cmake::native::IsImport(req.job->kind) && !list)) return std::format("{}: creates no jobs", req.name);
     if (list && req.job->outputs.empty()) return std::format("{}: the list job has no listing", req.name);
     const std::string listing = list ? req.job->outputs.front() : req.job->kind == "ninja.import" ? std::string(ninja::EdgesFile) : cmake::native::EdgesFileOf(req.job->kind);
@@ -3158,6 +3313,7 @@ std::variant<std::vector<cmake::native::CreatedJob>, std::string> Executor::Crea
     if (goList) return golang::CreatedJobs(*req.job, *text);
     if (rustList) return rust::CreatedJobs(*req.job, *text);
     if (pytestList) return python::CreatedPytestJobs(*req.job, *text);
+    if (javaList) return java::CreatedJobs(*req.job, *text);
     if (list) return cxx::googletest::CreatedJobs(*req.job, *text);
     // A command line runs as it is on Windows (NINJA-001 rule 7); a file of
     // a dependency's artifact is read from it (rule 6).
@@ -3263,7 +3419,7 @@ RunResult Executor::runReport(const RunRequest& req) {
         reports.push_back(std::move(*text));
     }
     std::string merged;
-    if (auto e = cxx::googletest::MergeReports(reports, merged, job.kind == "go.report" ? "go.test job" : job.kind == "rust.report" ? "rust.test job" : job.kind == "pytest.report" ? "pytest.test job" : "suite job")) return failed(*e);
+    if (auto e = cxx::googletest::MergeReports(reports, merged, job.kind == "go.report" ? "go.test job" : job.kind == "rust.report" ? "rust.test job" : job.kind == "pytest.report" ? "pytest.test job" : job.kind == "java.report" ? "java.test job" : "suite job")) return failed(*e);
     writeText(slash(slash(stage, "out"), job.outputs.front()), merged);
     // After a failure, its report goes only into session artifacts
     // (ENGINE-018 rule 5, CACHE-INV-002).
@@ -6070,6 +6226,7 @@ std::variant<std::vector<std::string>, std::string> Executor::toolchainLibraryDi
 RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (req.job && req.job->kind == "http") return runHttp(req);
     if (req.job && req.job->kind == "perl.fetch") return runPerlFetch(req);  // PERL-001
+    if (req.job && req.job->kind == "java.artifacts") return runJavaArtifacts(req);  // JAVA-001
     if (req.job && req.job->kind == "patch") return runPatch(req, root);  // PATCH-001
     if (req.job && req.job->kind == "tree") return runTree(req, root);  // FILES-001
     if (req.job && req.job->kind == "archive") return runArchive(req, root);  // FILES-002
@@ -6079,7 +6236,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (req.job && req.job->kind == "rust.crates") return runRustCrates(req, root);  // RUST-003
     if (req.job && req.job->kind == "ninja.import") return runNinjaImport(req, root);  // NINJA-001
     if (req.job && cmake::native::IsImport(req.job->kind)) return runImport(req);
-    if (req.job && (req.job->kind == "googletest.report" || req.job->kind == "go.report" || req.job->kind == "rust.report" || req.job->kind == "pytest.report")) return runReport(req);  // CXX-008, GO-002, RUST-002, PYTHON-002
+    if (req.job && (req.job->kind == "googletest.report" || req.job->kind == "go.report" || req.job->kind == "rust.report" || req.job->kind == "pytest.report" || req.job->kind == "java.report")) return runReport(req);  // CXX-008, GO-002, RUST-002, PYTHON-002
     if (req.job && req.job->kind == "coverage.report") return runCoverageReport(req, root);  // COVERAGE-001
     if (req.job && req.job->kind == "oci.pull") return runOciPull(req);  // DOCKER-002
     if (req.job && req.job->kind == "oci.push") return runOciPush(req);  // DOCKER-003
@@ -6414,10 +6571,53 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         }
         zt = std::get<ident::ZigToolchain>(z);
     }
+    // A java.compile, java.list or java.test job runs the configuration's
+    // java toolchain's JDK: the machine's, or a task's (JAVA-001 rule 3),
+    // whose identity is its kind and the fingerprint of the job that
+    // produces it. No Java job uses a C/C++ toolchain (JAVA-001, JAVA-003).
+    const bool javaJob = java::IsPrimitive(job.kind);
+    // A job that runs a Java program as a tool gets the java toolchain of
+    // the tool task's configuration (JAVA-003 rule 6).
+    const dsl::Config* toolJava = nullptr;
+    if (!javaJob) {
+        for (const auto& [name, tf] : req.tools) {
+            if (tf.java_config) {
+                toolJava = tf.java_config;
+                break;
+            }
+        }
+    }
+    std::optional<ident::JavaToolchain> jdk;
+    bool jdkTask = false;  // a task provides the JDK (rule 3)
+    if ((javaJob && java::UsesJdk(job.kind)) || toolJava) {
+        if (image) {
+            res.error = std::format("{}: Java jobs can't run in a configuration with an image root", req.name);
+            return res;
+        }
+        if (auto it = job.fields.find(java::TaskHomeField); javaJob && it != job.fields.end() && !it->second.producer.empty()) {
+            ident::JavaToolchain j;
+            ident::Hasher h;
+            ident::Encoder e(h);
+            e.Field("java-toolchain-task");
+            e.String("java");
+            e.Bytes(req.producers.at(it->second.producer));
+            e.String(it->second.text);
+            j.identity = h.Final();
+            jdk = std::move(j);
+            jdkTask = true;
+        } else {
+            auto j = javaToolchain(toolJava ? *toolJava : *req.config, req.own_toolchain);
+            if (auto* e = std::get_if<std::string>(&j)) {
+                res.error = remoteToolchain_ && !req.own_toolchain ? std::format("{}: {}", req.name, *e) : *e;
+                return res;
+            }
+            jdk = std::get<ident::JavaToolchain>(j);
+        }
+    }
     // The toolchain: a task's (DSL-016), whose identity is its kind and the
     // fingerprints of the jobs that produce it, or the machine's.
     Toolchain t;
-    if (req.task_toolchain && !pyJob && !zigJob && !doxygenJob) {
+    if (req.task_toolchain && !pyJob && !zigJob && !doxygenJob && !javaJob) {
         const TaskToolchain& tt = *req.task_toolchain;
         t.spec.kind = tt.kind;
         ident::Hasher h;
@@ -6452,7 +6652,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                 : rootToolchain(*req.config, *image, req.root_toolchain ? &*req.root_toolchain : nullptr);
         if (auto* e = std::get_if<std::string>(&tc)) {
             // A go job uses it with cgo, a rust job when it links with it.
-            bool uses = (cxx::IsPrimitive(job.kind) && !goJob && !rustJob && !zigJob) || cgo || rustCxx;
+            bool uses = (cxx::IsPrimitive(job.kind) && !goJob && !rustJob && !zigJob && !javaJob) || cgo || rustCxx;
             auto placeholders = [&](const dsl::Value& a) {
                 for (const auto& s : a.segments) {
                     if (s.kind == dsl::Segment::Kind::placeholder && s.text.starts_with("toolchain.")) uses = true;
@@ -6470,7 +6670,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             t = std::get<Toolchain>(std::move(tc));
             res.root_toolchain = RootDrivers{t.spec.kind, t.spec.cc, t.spec.cxx, t.spec.ar};
         }
-    } else if (((!goJob && !rustJob) || cgo || rustCxx) && !pyJob && !zigJob && !perlOnly && !doxygenJob) {
+    } else if (((!goJob && !rustJob) || cgo || rustCxx) && !pyJob && !zigJob && !perlOnly && !doxygenJob && !javaJob) {
         auto tc = toolchain(*req.config, req.own_toolchain);
         if (auto* e = std::get_if<std::string>(&tc)) {
             // A toolchain no worker has names the job too (DIST-001).
@@ -6549,6 +6749,22 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // A zig job's: its zig toolchain's identity; its target is in its
     // command (ZIG-001 rule 10).
     if (zt) inf.toolchain = zt->identity;
+    // A Java job's: its JDK's identity, with the content of the toolchain's
+    // lock file when it sets artifacts (JAVA-001 rule 10).
+    if (jdk && javaJob) {
+        inf.toolchain = jdk->identity;
+        if (auto it = job.fields.find(java::LockTextField); it != job.fields.end()) inf.toolchain = ident::JavaLockIdentity(jdk->identity, it->second.Plain());
+    }
+    // A job that runs a Java program as a tool: the JDK's identity with its
+    // own toolchain's (JAVA-003 rule 6).
+    if (jdk && toolJava) {
+        ident::Hasher h;
+        ident::Encoder e(h);
+        e.Field("java-tool-toolchains");
+        e.Bytes(jdk->identity);
+        e.Bytes(inf.toolchain);
+        inf.toolchain = h.Final();
+    }
     // A job that uses perl: its perl toolchain's identity, with the C/C++
     // toolchain's it also uses (PERL-001 rules 9 and 10).
     if (perlIdentity) {
@@ -6567,11 +6783,12 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         auto chosen = [&](const ident::Digest& id) {
             if (id != ident::Digest{} && std::find(res.toolchains.begin(), res.toolchains.end(), id) == res.toolchains.end()) res.toolchains.push_back(id);
         };
-        const bool cxxUsed = ((!goJob && !rustJob) || cgo || rustCxx) && !pyJob && !zigJob && !perlOnly && !doxygenJob && !req.task_toolchain;
+        const bool cxxUsed = ((!goJob && !rustJob) || cgo || rustCxx) && !pyJob && !zigJob && !perlOnly && !doxygenJob && !javaJob && !req.task_toolchain;
         if (cxxUsed && t.chosen) chosen(t.identity);
         if (gt && gt->store_paths.empty()) chosen(gt->identity);
         if (rt && rt->store_paths.empty()) chosen(rt->identity);
         if (zt && zt->store_paths.empty()) chosen(zt->identity);  // ZIG-001
+        if (jdk && !jdkTask && jdk->store_paths.empty()) chosen(jdk->identity);  // JAVA-001
         // A python job's interpreter, whether or not the client has one
         // (DIST-001 rules 10 and 35, PYTHON-001).
         if (pt && !pyTask && pt->store_paths.empty()) chosen(pt->identity);
@@ -8487,6 +8704,53 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         fixed.push_back(sandbox::Mount{self.str(), false, zig::HelperPath});
         exes.push_back(self.str());
     }
+    // A Java job's JDK is its home, or a Nix JDK's store paths, or the
+    // home a task provides (SANDBOX-001 rule 3, JAVA-001 rules 2 and 3);
+    // Jolt's Java helper runs javac, java and the jar packing in the job
+    // (JAVA-003). The jars of the java.artifacts job are read where they
+    // are staged.
+    std::string javaHome, javaJars;
+    if (javaJob || toolJava) {
+        auto staged = [&](const dsl::Value& v) {
+            if (auto st = req.staged.find(StagedKey(v.producer, v.text)); st != req.staged.end()) return slash(slash(stage, "deps"), st->second);
+            return slash(slash(slash(stage, "deps"), ident::Hex(req.producers.at(v.producer))), v.text);
+        };
+        if (jdk && jdkTask) {
+            javaHome = staged(job.fields.at(java::TaskHomeField));
+            // Its bin directory must hold javac, java and jar (rule 3).
+            for (const char* prog : {"javac", "java", "jar"}) {
+                if (!isRegular(slash(slash(javaHome, "bin"), prog))) {
+                    const dsl::Toolchain* named = req.config->JavaToolchain();
+                    res.error = std::format("{}: the task \"{}\" provides the JDK of the java toolchain \"{}\", but its home {} has no bin/{}", req.name,
+                                            named ? named->task : std::string(), named ? named->name : std::string("java"),
+                                            job.fields.at(java::TaskHomeField).text, prog);
+                    return res;
+                }
+            }
+            for (const char* prog : {"javac", "java", "jar"}) exes.push_back(slash(slash(javaHome, "bin"), prog));
+        } else if (jdk) {
+            javaHome = jdk->home;
+            for (const auto& d : jdk->dirs) mounts.insert(d);
+            for (const auto& p : jdk->store_paths) mounts.insert(p);
+            mounts.insert(jdk->home);
+            for (const char* prog : {"javac", "java", "jar"}) exes.push_back(slash(slash(jdk->home, "bin"), prog));
+        }
+        if (auto it = job.fields.find(java::ArtifactsField); it != job.fields.end() && !it->second.producer.empty()) javaJars = staged(it->second);
+        // A program's launcher is a shell script (JAVA-003 rule 5).
+        if (toolJava && !image && isRegular("/bin/sh")) {
+            mounts.insert("/bin/sh");
+            exes.push_back("/bin/sh");
+        }
+        if (javaJob) {
+            auto [self, serr] = os::Readlink("/proc/self/exe");
+            if (serr) {
+                res.error = std::format("{}: can't find the jolt executable, which runs the JDK in the job: {}", req.name, errText(serr));
+                return res;
+            }
+            fixed.push_back(sandbox::Mount{self.str(), false, java::HelperPath});
+            exes.push_back(self.str());
+        }
+    }
     // A link that splits its program's debug information: Jolt's helper
     // runs the toolchain's objcopy (CXX-015).
     if (job.kind == "cxx.link" && std::any_of(job.run.begin(), job.run.end(), [](const dsl::Value& a) {
@@ -8888,6 +9152,12 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                     arg += zt->exe;  // ZIG-001
                 } else if (s.text == zig::HelperPlaceholder && zt) {
                     arg += zig::HelperPath;
+                } else if (s.text == java::HelperPlaceholder && javaJob) {
+                    arg += java::HelperPath;  // JAVA-003
+                } else if (s.text == java::HomePlaceholder && !javaHome.empty()) {
+                    arg += javaHome;
+                } else if (s.text == java::RepositoryPlaceholder && !javaJars.empty()) {
+                    arg += javaJars;
                 } else if (s.text == coverage::HelperPlaceholder && covJob) {
                     arg += coverage::HelperPath;  // COVERAGE-001
                 } else if (s.text == "coverage.mode" && covJob) {
@@ -9157,6 +9427,15 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             std::erase_if(spec.env, [&](const auto& kv) { return kv.first == v; });
         }
         if (!perlLib.empty()) spec.env.emplace_back("PERL5LIB", perlLib);
+    }
+    // A job that uses the JDK gets none of the machine's variables that
+    // change what its programs do, and JAVA_HOME set to its home (JAVA-001
+    // rule 2).
+    if (javaJob || toolJava) {
+        for (const auto& v : ident::JavaEnvironmentVariables()) {
+            std::erase_if(spec.env, [&](const auto& kv) { return kv.first == v; });
+        }
+        if (!javaHome.empty()) spec.env.emplace_back("JAVA_HOME", javaHome);
     }
     // A listing's instrumented clang program writes its data where nothing
     // keeps them (COVERAGE-001).
@@ -9692,6 +9971,14 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             }
             res.error = std::format("{}: {}", who, zig::Failure(job, r.exit_code, written, r.output));
         }
+        // javac's output, or the tests that failed (JAVA-003, JAVA-004).
+        if (javaJob) {
+            std::optional<std::string> written;
+            if (job.kind == "java.test" && !job.outputs.empty() && isRegular(slash(slash(stage, "out"), job.outputs.front()))) {
+                written = readWhole(slash(slash(stage, "out"), job.outputs.front()));
+            }
+            res.error = std::format("{}: {}", who, java::Failure(job, r.exit_code, written, r.output));
+        }
         // MkDocs's warnings and errors, or doxygen's warnings (DOCS-001
         // rule 4, DOCS-002 rule 5).
         if (docs::IsPrimitive(job.kind)) res.error = std::format("{}: {}", who, docs::Failure(job, r.exit_code, r.output));
@@ -9719,7 +10006,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         }
         // The JUnit report a failed test job wrote, for the email report
         // (ENGINE-015 rule 9).
-        if (failed_report_ && (goJob || rustJob || python::RunsPytest(job.kind) || cxx::googletest::IsPrimitive(job.kind)) && !job.outputs.empty() &&
+        if (failed_report_ && (goJob || rustJob || python::RunsPytest(job.kind) || job.kind == "java.test" || cxx::googletest::IsPrimitive(job.kind)) && !job.outputs.empty() &&
             job.outputs.front().ends_with(".xml")) {
             if (auto xml = readWhole(slash(slash(stage, "out"), job.outputs.front()))) failed_report_(req.name, *xml);
         }

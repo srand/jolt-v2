@@ -1,0 +1,12 @@
+workspace {
+  default_config = linux-amd64
+  rules          = "rules"
+}
+
+# gcc for C/C++ and jdk21 for Java: the java toolchain's JDK compiles and
+# runs the Java rules of this configuration, against its locked artifacts.
+config linux-amd64 {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = ["gcc", "jdk21"]
+}

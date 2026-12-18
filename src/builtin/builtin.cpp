@@ -76,6 +76,10 @@ constexpr char zigRules[] = {
 #embed "zig.rules"
     , '\0'};
 
+constexpr char javaRules[] = {
+#embed "java.rules"
+    , '\0'};
+
 constexpr char sbomRules[] = {
 #embed "sbom.rules"
     , '\0'};
@@ -109,6 +113,7 @@ const std::vector<std::pair<std::string, std::string>>& RuleFiles() {
         {"<builtin>/flatbuffers.rules", std::string(flatbuffersRules)},
         {"<builtin>/python.rules", std::string(pythonRules)},
         {"<builtin>/zig.rules", std::string(zigRules)},
+        {"<builtin>/java.rules", std::string(javaRules)},
         {"<builtin>/coverage.rules", std::string(coverageRules)},
         {"<builtin>/sbom.rules", std::string(sbomRules)},
         {"<builtin>/docs.rules", std::string(docsRules)},

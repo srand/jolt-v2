@@ -519,6 +519,30 @@ directory that `jolt.workspace` lists and that doesn't exist is an error in
 `jolt.workspace`, with exit code 2, as for `jolt build`; the other files
 are still formatted.
 
+## jolt maven lock
+
+```text
+jolt maven lock [<toolchain>...]
+```
+
+Resolves the Maven artifacts of the named java toolchains of the
+workspace's rules, or of every java toolchain that sets `artifacts`, from
+the toolchain's repository (or the one `client.conf`'s `maven` block
+names), and writes each toolchain's lock file: every artifact of the
+closure with its version, the sha256 of its jar and its dependencies
+([Java programs and JUnit tests](../guide/java.md#the-lock-file)). The
+highest requested version of an artifact wins; one written in `artifacts`,
+then one a BOM manages, wins over both. It prints the artifacts it added,
+removed or changed and the file it wrote with its number of artifacts, or
+that the file is unchanged; the same inputs give the same bytes.
+
+A name that isn't a java toolchain with artifacts, a `-SNAPSHOT` version,
+a dependency whose type isn't `jar` and a POM, jar or `maven-metadata.xml`
+the repository doesn't have are errors that name the toolchain and the
+artifact, with the chain of artifacts that requires it; that toolchain's
+lock file is left as it was, and the exit code is 1. An error in
+`jolt.workspace`, a rules file or `client.conf` exits with 2.
+
 ## jolt clean
 
 ```text

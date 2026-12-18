@@ -13,7 +13,7 @@ jolt build
 The examples are built and run in the repository's Nix shell
 (`nix-shell`), which provides gcc, cmake, ninja, meson, protoc and its
 plugins, flatc, go, rustc, cargo, googletest and the protobuf, gRPC and
-FlatBuffers libraries, and clang-tidy. Some fetch from
+FlatBuffers libraries, clang-tidy and a JDK 21. Some fetch from
 the network: their READMEs say what. Jolt writes its output to `.jolt/`
 in each example, which `.gitignore` ignores.
 
@@ -35,4 +35,5 @@ in each example, which `.gitignore` ignores.
 | [flatbuffers](flatbuffers/README.md) | `rule.flatbuffers.cxx`, `rule.flatbuffers.go` and `rule.flatbuffers.rust`, a Go module in a subdirectory, and C++ schemas that include a schema of a dependency's dependency. |
 | [python](python/README.md) | Job commands written in inline Python (`python { ... }`): a header generated from a rule's params and exported with its include directory, and a manifest of the dependencies' programs read through `deps`. |
 | [pytest](pytest/README.md) | A python toolchain with packages pinned by their hashes in a requirements file, installed by Jolt in a cached environment, and `rule.pytest` running a few tests in one job or one job per test file, with `-k` and `-m` from the request and a JUnit report. |
+| [java](java/README.md) | A java toolchain with Guava and the JUnit console launcher locked by `jolt maven lock`, jars fetched by Jolt, `rule.java.library`, a program with `rule.java.executable` and its launcher, and `rule.java.test` with JUnit Jupiter tests in one job or one job per class, a filter and a tag from the request. |
 | [oci](oci/README.md) | `rule.oci.pull` pinned by digest, `rule.oci.build` from a Dockerfile, `rule.oci.push` after a build or a pull in one task, two pulls in one task, and a program run inside an image (`root = task <image>`). |

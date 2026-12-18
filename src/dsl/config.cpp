@@ -4,6 +4,7 @@
 #include "dsl/eval.hpp"
 #include "dsl/lexer.hpp"
 #include "dsl/task.hpp"
+#include "java/maven.hpp"
 
 #include <algorithm>
 #include <format>
@@ -36,7 +37,7 @@ const std::vector<std::string>& KnownToolchains() {
 const Toolchains& BuiltinToolchains() {
     static const Toolchains v = [] {
         Toolchains t;
-        for (const char* k : {"gcc", "clang", "msvc", "go", "rust", "zig", "python", "perl"}) {
+        for (const char* k : {"gcc", "clang", "msvc", "go", "rust", "zig", "python", "perl", "java"}) {
             Toolchain b;
             b.name = b.kind = k;
             t.emplace(k, std::move(b));
@@ -95,6 +96,13 @@ const Toolchain* Config::PythonToolchain() const {
 const Toolchain* Config::PerlToolchain() const {
     for (const auto& t : toolchains) {
         if (t.Language() == "perl") return &t;
+    }
+    return nullptr;
+}
+
+const Toolchain* Config::JavaToolchain() const {
+    for (const auto& t : toolchains) {
+        if (t.Language() == "java") return &t;
     }
     return nullptr;
 }
@@ -186,15 +194,19 @@ private:
         for (const auto& [key, s] : d.settings) {
             // target only for rust (RUST-001) and zig (ZIG-001); packages
             // only for python (PYTHON-001); modules only for perl
-            // (PERL-001); task for the C/C++ kinds, python and perl; the
-            // drivers only for the C/C++ kinds; clang_tidy for gcc and clang
-            // (CXX-010).
+            // (PERL-001); artifacts, boms, exclusions, repository and lock
+            // only for java (JAVA-001); task for the C/C++ kinds, python,
+            // perl and java; the drivers only for the C/C++ kinds;
+            // clang_tidy for gcc and clang (CXX-010).
             const bool python = t.kind == "python";
             const bool perl = t.kind == "perl";
-            const bool cxxKind = t.kind != "go" && t.kind != "rust" && t.kind != "zig" && !python && !perl;
-            bool applies = key == "version" || (key == "packages" && python) || (key == "modules" && perl) || (key == "task" && (python || perl)) ||
+            const bool java = t.kind == "java";
+            const bool javaKey = key == "artifacts" || key == "boms" || key == "exclusions" || key == "repository" || key == "lock";
+            const bool cxxKind = t.kind != "go" && t.kind != "rust" && t.kind != "zig" && !python && !perl && !java;
+            bool applies = key == "version" || (key == "packages" && python) || (key == "modules" && perl) || (javaKey && java) ||
+                           (key == "task" && (python || perl || java)) ||
                            (key == "target" ? t.kind == "rust" || t.kind == "zig"
-                                            : key != "packages" && key != "modules" && cxxKind &&
+                                            : key != "packages" && key != "modules" && !javaKey && cxxKind &&
                                                   (key == "task" || (key == "cl" ? t.kind == "msvc" : t.kind != "msvc")));
             if (!applies) {
                 fail(d, s.pos, std::format("the toolchain \"{}\" sets {}, which doesn't apply to a {} toolchain; {}", d.name, key, t.kind,
@@ -203,6 +215,7 @@ private:
                                            : t.kind == "zig"  ? std::string("a zig toolchain sets version or target")
                                            : python           ? std::string("a python toolchain sets version, packages or task")
                                            : perl             ? std::string("a perl toolchain sets version, modules or task")
+                                           : java ? std::string("a java toolchain sets version, task, artifacts, boms, exclusions, repository or lock")
                                            : t.kind == "msvc" ? std::string("an msvc toolchain sets version, cl or task")
                                                               : std::format("a {} toolchain sets version, cc, cxx, clang_tidy or task", t.kind)));
             }
@@ -218,6 +231,27 @@ private:
                 t.modules_pos = s.pos;
                 continue;
             }
+            // A java toolchain's Maven artifacts (JAVA-001 rule 4).
+            if (key == "artifacts" || key == "boms" || key == "exclusions") {
+                Toolchain::Entries& to = key == "artifacts" ? t.artifacts : key == "boms" ? t.boms : t.exclusions;
+                to.list = s.list;
+                to.pos = s.list_pos;
+                to.file = d.file;
+                to.at = s.pos;
+                continue;
+            }
+            if (key == "repository") {
+                t.repository = s.value;
+                t.repository_file = d.file;
+                t.repository_pos = s.pos;
+                continue;
+            }
+            if (key == "lock") {
+                t.lock = s.value;
+                t.lock_file = d.file;
+                t.lock_pos = s.pos;
+                continue;
+            }
             std::string* to = key == "version" ? &t.version
                               : key == "cc"    ? &t.cc
                               : key == "cxx"   ? &t.cxx
@@ -226,6 +260,29 @@ private:
                               : key == "target" ? &t.target
                                                 : &t.task;
             *to = s.value;
+        }
+        // A java toolchain's artifacts, boms, exclusions, repository and
+        // lock, as they are with what it inherits (JAVA-001 rule 4): each
+        // error names the definition, the entry and its location.
+        if (t.kind == "java") {
+            auto failIn = [&](const Toolchain::Entries& e, std::size_t k, const std::string& msg) {
+                throw Fail{Error{e.file, k < e.pos.size() ? e.pos[k] : e.at, std::format("the toolchain \"{}\": {}", d.name, msg)}};
+            };
+            if (auto e = java::CheckEntries(t.artifacts.list, t.boms.list, t.exclusions.list)) {
+                failIn(e->list == 0 ? t.artifacts : e->list == 1 ? t.boms : t.exclusions, e->index, e->message);
+            }
+            if ((!t.artifacts.list.empty() || !t.boms.list.empty()) && t.lock.empty()) {
+                const Toolchain::Entries& e = t.artifacts.list.empty() ? t.boms : t.artifacts;
+                throw Fail{Error{e.file, e.at, std::format("the toolchain \"{}\" sets {} but no lock; set lock = \"maven.lock\" and run jolt maven lock {}", d.name,
+                                                           t.artifacts.list.empty() ? "boms" : "artifacts", d.name)}};
+            }
+            if (!t.lock.empty() && t.artifacts.list.empty()) {
+                throw Fail{Error{t.lock_file, t.lock_pos, std::format("the toolchain \"{}\" sets lock but no artifacts", d.name)}};
+            }
+            if (!t.repository.empty() && !java::HttpsUrl(t.repository)) {
+                throw Fail{Error{t.repository_file, t.repository_pos,
+                                 std::format("the toolchain \"{}\" has the repository \"{}\", which isn't an https:// URL", d.name, t.repository)}};
+            }
         }
         // The task decides the drivers, and their version (DSL-016).
         if (!t.task.empty()) {

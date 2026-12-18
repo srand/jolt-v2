@@ -11,6 +11,7 @@
 #include "ident/perl.hpp"
 #include "ident/python.hpp"
 #include "ident/zig.hpp"
+#include "ident/java.hpp"
 #include "ident/rust.hpp"
 
 #include <optional>
@@ -21,7 +22,7 @@
 namespace jolt::dist {
 
 struct WorkerToolchain {
-    std::string kind;            // gcc, clang, msvc, go, rust, zig, python or perl
+    std::string kind;            // gcc, clang, msvc, go, rust, zig, python, perl or java
     std::string version;         // as the driver reports it; go's, rustc's, zig's, python3's and perl's (GO-001, RUST-001, ZIG-001, PYTHON-001, PERL-001)
     std::string path;            // the driver, as configured or found: gcc, gcc-14, clang, go, rustc, python3 ...
     ident::ToolchainSpec spec;   // a C/C++ toolchain's
@@ -30,6 +31,7 @@ struct WorkerToolchain {
     std::optional<ident::ZigToolchain> zig;        // a zig toolchain's (ZIG-001)
     std::optional<ident::PythonToolchain> python;  // a python toolchain's: its interpreter's (PYTHON-001)
     std::optional<ident::PerlToolchain> perl;      // a perl toolchain's: its interpreter's (PERL-001)
+    std::optional<ident::JavaToolchain> java;      // a java toolchain's: its JDK's (JAVA-001)
     ident::Digest identity{};
     // A gcc or clang toolchain's clang-tidy, found as CXX-010 rule 9 finds
     // it, and its identity, the content hash of the file it resolves to

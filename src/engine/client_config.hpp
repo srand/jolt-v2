@@ -7,6 +7,7 @@
 //   scheduler { url = "https://10.200.0.100:9191" }
 //   mode = "remote"                                    // the default build mode (DIST-007)
 //   email { server = "smtps://mail.example.com" from = "ci@example.com" to = [...] }  // ENGINE-015
+//   maven { repository = "https://maven.example.com/releases" }  // JAVA-001 rule 8
 //
 // Each setting it has replaces jolt.workspace's (DSL-011); it holds no token
 // and changes no fingerprint.
@@ -36,6 +37,10 @@ struct ClientConfig {
     // email { server = ... from = ... to = [...] ... }: the email report of
     // every jolt build (ENGINE-015), with its server; checked.
     std::optional<dsl::EmailBlock> email;
+    // maven { repository = "https://..." }: the Maven repository of every
+    // java toolchain (JAVA-001 rule 8), https only, and its line.
+    std::optional<std::string> maven_repository;
+    int maven_repository_line = 0;
 };
 
 // $XDG_CONFIG_HOME/jolt/client.conf, by default ~/.config/jolt/client.conf
@@ -43,12 +48,14 @@ struct ClientConfig {
 std::string DefaultClientConfig();
 
 // client.conf's settings; none if the file doesn't exist. Any statement but
-// ca, cache { url }, scheduler { url }, mode, running_interval and email { ... }
-// (ENGINE-015 rules 1 and 2) at the top level is an error
+// ca, cache { url }, scheduler { url }, mode, running_interval, email { ... }
+// (ENGINE-015 rules 1 and 2) and maven { repository } (JAVA-001 rule 8) at
+// the top level is an error
 // naming the file, its line and the statement; so is a url that isn't https,
 // a ca file that doesn't exist or holds no PEM certificate, which names the
 // file and the ca path, and a mode that isn't one of the four build modes,
-// which names the file, its line and the value (DIST-007). running_interval
+// which names the file, its line and the value (DIST-007), and a maven
+// repository that isn't https, likewise (SEC-INV-001). running_interval
 // is a duration (DSL-014); anything else is an error naming the file, its
 // line and the value.
 std::variant<ClientConfig, std::string> LoadClientConfig(const std::string& file);

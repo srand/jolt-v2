@@ -17,6 +17,7 @@
 #include "rust/crates.hpp"
 #include "rust/primitives.hpp"
 #include "zig/primitives.hpp"
+#include "java/primitives.hpp"
 #include "download/git.hpp"
 #include "docs/docs.hpp"
 #include "dsl/format.hpp"
@@ -288,14 +289,30 @@ std::variant<RuleFile, Error> CollectRules(std::shared_ptr<const File> f) {
             for (const auto& st : s.body->stmts) {
                 bool assign = st.kind == Stmt::Kind::assign && st.op == "=" && st.target.size() == 1;
                 const std::string key = assign ? st.target[0] : std::string();
+                const bool listKey = key == "artifacts" || key == "boms" || key == "exclusions";  // JAVA-001 rule 4
                 if (key != "version" && key != "cc" && key != "cxx" && key != "cl" && key != "clang_tidy" && key != "task" && key != "target" &&
-                    key != "packages" && key != "modules") {
+                    key != "packages" && key != "modules" && !listKey && key != "repository" && key != "lock") {
                     return Error{f->path, st.pos,
                                  std::format("the toolchain \"{}\" sets {}; a toolchain definition sets version, cc, cxx, cl, clang_tidy, task, target, "
-                                             "packages or modules",
+                                             "packages, modules, artifacts, boms, exclusions, repository or lock",
                                              d.name, assign ? "\"" + key + "\"" : std::string("something other than a setting"))};
                 }
                 if (d.settings.contains(key)) return Error{f->path, st.pos, std::format("the toolchain \"{}\" sets {} twice", d.name, key)};
+                // A java toolchain's artifacts, boms and exclusions: lists
+                // of strings, each entry with its position (JAVA-001 rule 4).
+                if (listKey) {
+                    auto v = Evaluate(*st.value, Scope(), EvalContext(f->path), ValueType::ListOf(ValueType::Of(ValueType::Kind::string)));
+                    if (auto* e = std::get_if<EvalError>(&v)) return *e;
+                    ToolchainDef::Setting set;
+                    set.pos = st.value->pos;
+                    const Value& list = std::get<Value>(v);
+                    for (std::size_t k = 0; k < list.items.size(); ++k) {
+                        set.list.push_back(list.items[k].Plain());
+                        set.list_pos.push_back(st.value->kind == Expr::Kind::list && k < st.value->args.size() ? st.value->args[k]->pos : st.value->pos);
+                    }
+                    d.settings.emplace(key, std::move(set));
+                    continue;
+                }
                 std::string value;
                 if (key == "task" && st.value->kind != Expr::Kind::string) {
                     // A task name, as task = poky_sdk.
@@ -314,7 +331,7 @@ std::variant<RuleFile, Error> CollectRules(std::shared_ptr<const File> f) {
                 // modules file, relative to the rules file like any path
                 // written there (PYTHON-001 rule 3, PERL-001 rule 4,
                 // DSL-002), and inside the workspace.
-                if (key == "packages" || key == "modules") {
+                if (key == "packages" || key == "modules" || key == "lock") {
                     std::string dir = filepath::Dir(f->path).str();
                     std::string p = filepath::IsAbs(value) ? value : filepath::Clean(filepath::Join(dir, value)).str();
                     if (filepath::IsAbs(p) || p == ".." || p.starts_with("../")) {
@@ -323,7 +340,7 @@ std::variant<RuleFile, Error> CollectRules(std::shared_ptr<const File> f) {
                     }
                     value = p;
                 }
-                d.settings.emplace(key, ToolchainDef::Setting{value, st.value->pos});
+                d.settings.emplace(key, ToolchainDef::Setting{value, st.value->pos, {}, {}});
             }
             out.toolchains.push_back(std::move(d));
         } else if (s.kind == Stmt::Kind::block && s.keyword == "preset" && f->path.starts_with("<builtin>/")) {
@@ -801,6 +818,18 @@ private:
     // The candidate headers of the compiles declared last, with the
     // task's own headers they were made from (IDENT-002).
     std::optional<std::pair<std::vector<Value>, cxx::CandidateHeaders>> candidates_;
+    // The locks of java toolchains, read and checked once, by toolchain:
+    // the lock, or why it can't be used (JAVA-001 rule 6).
+    std::map<std::string, std::variant<java::Lock, std::string>> javaLocks_;
+    const std::variant<java::Lock, std::string>& javaLock(const Toolchain& t) {
+        auto it = javaLocks_.find(t.name);
+        if (it == javaLocks_.end()) {
+            it = javaLocks_.emplace(t.name, java::CheckLock(readFile(inWorkspace(ctx_.workspace, t.lock)), t.name, t.lock, t.artifacts.list, t.boms.list,
+                                                            t.exclusions.list))
+                     .first;
+        }
+        return it->second;
+    }
     // Its jobs' arguments and fields, the same in most of its jobs, made one
     // value each whose storage they share.
     ValueInterner interned_;
@@ -4306,6 +4335,55 @@ private:
                  std::format("the task \"{}\" uses rule.{}, but the configuration \"{}\" names no zig toolchain; name one in its toolchain, as "
                              "toolchain = [\"gcc\", \"zig\"]",
                              t_.name, run.def.name, config_->name));
+        }
+        // The java toolchain the Java rules need (JAVA-003 rule 7, JAVA-004
+        // rule 7), and the jars of its lock that a job's class path holds
+        // (JAVA-003 rules 3, 4 and 8).
+        if (java::IsPrimitive(kind) && kind != "java.report") {
+            const Toolchain* jt = config_->JavaToolchain();
+            if (!jt) {
+                fail(use_ ? t_.file : file, use_ ? use_->stmt->pos : s.pos,
+                     std::format("the task \"{}\" uses rule.{}, but the configuration \"{}\" names no java toolchain; name one in its toolchain, as "
+                                 "toolchain = [\"gcc\", \"java\"]",
+                                 t_.name, run.def.name, config_->name));
+            }
+            auto strings = [&](const std::string& name) {
+                std::vector<std::string> out;
+                if (auto it = fields.find(name); it != fields.end()) {
+                    if (it->second.kind == Value::Kind::list) {
+                        for (const auto& v : it->second.items) out.push_back(v.Plain());
+                    } else if (!it->second.IsNone()) {
+                        out.push_back(it->second.Plain());
+                    }
+                }
+                return out;
+            };
+            const bool test = kind == "java.list" || kind == "java.test" || (kind == "java.compile" && fields.contains("test") && fields.at("test").b);
+            const java::Lock* lock = nullptr;
+            if (jt && !jt->lock.empty()) {
+                const auto& checked = javaLock(*jt);
+                if (auto* e = std::get_if<std::string>(&checked)) fail(use_ ? t_.file : file, use_ ? use_->stmt->pos : s.pos, *e);
+                lock = &std::get<java::Lock>(checked);
+            }
+            auto cp = java::ResolveClassPath(lock, jt ? jt->name : std::string(), t_.name, strings("maven"), kind == "java.compile" ? strings("processors") : std::vector<std::string>{},
+                                             strings("dep_maven"), test, kind == "java.compile");
+            if (auto* e = std::get_if<std::string>(&cp)) {
+                // An entry of maven or processors is reported where the
+                // task sets it.
+                const std::string param = std::get<std::string>(cp).find("java.processors") != std::string::npos ? "processors" : "maven";
+                failAt(fields.contains(param) ? param : "sources", *e);
+            }
+            const auto& path = std::get<java::ClassPath>(cp);
+            auto list = [](const std::vector<std::string>& items) {
+                std::vector<Value> out;
+                for (const auto& i : items) out.push_back(Value::String(i));
+                return Value::List(std::move(out));
+            };
+            fields[java::MavenJarsField] = list(path.maven_jars);
+            if (kind == "java.compile") fields[java::ProcessorJarsField] = list(path.processor_jars);
+            if (kind == "java.list" || kind == "java.test") fields["console"] = Value::String(path.console_jar);
+            // The Maven artifacts it exports, by their lock keys (rule 3).
+            if (kind == "java.compile") fields["maven"] = list(path.maven_keys);
         }
         if (protobuf::IsPrimitive(kind)) {  // PROTO-001, PROTO-002
             if (auto e = protobuf::Check(fields, t_.name, fileDir(t_.file), paramOf)) failAt(e->field, e->message);

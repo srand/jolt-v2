@@ -52,6 +52,7 @@ nav:
       - Go programs: guide/go.md
       - Rust programs: guide/rust.md
       - Zig programs: guide/zig.md
+      - Java programs and JUnit tests: guide/java.md
       - Python packages and pytest: guide/python.md
       - Perl and CPAN modules: guide/perl.md
       - Protocol buffers: guide/protobuf.md

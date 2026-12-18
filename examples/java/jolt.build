@@ -1,0 +1,40 @@
+# A library that uses Guava (rule.java.library, JAVA-003).
+task text {
+  use rule.java.library {
+    sources = glob("text/src/**/*.java")
+    maven   = ["com.google.guava:guava"]
+  }
+}
+
+# A program that requires it (rule.java.executable, JAVA-003): a launcher
+# in bin/ and the jars it runs in bin/lib.
+task greeter {
+  requires = [text]
+  use rule.java.executable {
+    sources    = glob("greeter/src/**/*.java")
+    main_class = "example.greeter.Main"
+  }
+}
+
+# The library's JUnit Jupiter tests (rule.java.test, JAVA-004). parallel,
+# filter (a regular expression of class names) and tags (a JUnit tag
+# expression) are bound on the command line:
+#   jolt build text.test:parallel=true
+#   jolt build "text.test:filter='.*WordsTest'"
+#   jolt build text.test:tags=fast
+task text.test {
+  requires = [text]
+  param parallel: bool = false
+  param filter: string = ""
+  param tags: string = ""
+  use rule.java.test {
+    sources  = glob("text/test/**/*.java")
+    parallel = parallel
+    filter   = filter
+    tags     = tags
+  }
+}
+
+task default {
+  requires = [greeter, text.test]
+}

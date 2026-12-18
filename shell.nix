@@ -18,8 +18,10 @@
 # of the Zig rules build with (ZIG-001, ZIG-002), and LLVM's clang-cl,
 # lld-link and llvm-lib with the msvc CRT and Windows SDK that xwin
 # downloads, for the tests of an msvc toolchain from a task (DSL-016,
-# CXX-004), and doxygen and graphviz's dot, which the tests of rule.doxygen
-# run (DOCS-002); building the shell accepts Microsoft's license for the CRT
+# CXX-004), doxygen and graphviz's dot, which the tests of rule.doxygen
+# run (DOCS-002), and a JDK 21 with the JUnit Platform console launcher's
+# jar, for the tests of the java toolchain and the Java rules (JAVA-001 to
+# JAVA-004); building the shell accepts Microsoft's license for the CRT
 # and the SDK.
 #
 #   nix-shell
@@ -376,6 +378,19 @@ let
   };
   llvm = pkgs.llvmPackages_23;
 
+  # The JUnit Platform console launcher, the standalone jar that holds the
+  # JUnit Jupiter API and engine too, as Maven Central serves it, fetched by
+  # its sha256, for the tests of rule.java.test (JAVA-004), which serve it
+  # from their Maven repository.
+  javaJars = pkgs.runCommand "jolt-test-java-jars" { } ''
+    mkdir -p $out
+    cp ${pkgs.fetchurl {
+      name = "junit-platform-console-standalone-1.11.3.jar";
+      url = "https://repo.maven.apache.org/maven2/org/junit/platform/junit-platform-console-standalone/1.11.3/junit-platform-console-standalone-1.11.3.jar";
+      sha256 = "33440476714985bda2584ed6c70d0d877085012343be67e961dcf80dac596227";
+    }} $out/junit-platform-console-standalone-1.11.3.jar
+  '';
+
   tools = pkgs.runCommand "jolt-host-tools" { } ''
     mkdir -p $out/bin
     for p in ${pkgs.cmake} ${pkgs.ninja} ${meson} ${pkgs.protobuf} ${pkgs.git} ${pkgs.git-lfs} ${pkgs.protoc-gen-go} ${pkgs.protoc-gen-go-grpc} ${pkgs.protoc-gen-prost} ${pkgs.protoc-gen-tonic} ${pkgs.flatbuffers} ${pkgs.go}; do
@@ -402,6 +417,9 @@ let
     # doxygen, and graphviz's dot for its graphs, which the tests of
     # rule.doxygen run (DOCS-002).
     ln -s ${pkgs.doxygen}/bin/doxygen ${pkgs.graphviz}/bin/dot $out/bin/
+    # A JDK 21's javac, java and jar, which the tests of the java toolchain
+    # and the Java rules find on PATH (JAVA-001 to JAVA-004).
+    ln -s ${pkgs.jdk21_headless}/bin/javac ${pkgs.jdk21_headless}/bin/java ${pkgs.jdk21_headless}/bin/jar $out/bin/
   '';
 in
 (musl.mkShell.override { stdenv = musl.gcc16Stdenv; }) {
@@ -462,5 +480,8 @@ in
     # The msvc CRT and the Windows SDK that xwin downloads, for the tests of
     # an msvc toolchain from a task (DSL-016, CXX-004).
     export JOLT_TEST_XWIN=${xwin}
+    # The JUnit Platform console launcher's jar, which the tests of
+    # rule.java.test serve from their Maven repository (JAVA-004).
+    export JOLT_TEST_JAVA_JUNIT=${javaJars}
   '';
 }

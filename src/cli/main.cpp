@@ -6,6 +6,8 @@
 #include "cli/complete.hpp"
 #include "cli/cluster.hpp"
 #include "cli/fmt.hpp"
+#include "engine/client_config.hpp"
+#include "engine/maven_lock.hpp"
 #include "cli/inspect.hpp"
 #include "cli/scheduler.hpp"
 #include "cli/token.hpp"
@@ -490,6 +492,34 @@ int Main(std::vector<std::string> args, const std::string& wd, io::Writer& out, 
     });
     fmt->Flags()->BoolVar(&fo.check, "check", false, "list files that aren't canonical, changing nothing");
     root->AddCommand(fmt);
+
+    // jolt maven lock [<toolchain>...] (JAVA-002)
+    auto maven = cmd::New({
+        .Use = "maven",
+        .Short = "Lock the Maven artifacts of java toolchains",
+        .Long = "Commands of the java toolchains' Maven artifacts (JAVA-001, JAVA-002).",
+        .Args = cmd::NoArgs,
+    });
+    auto mavenLock = cmd::New({
+        .Use = "lock [<toolchain>...]",
+        .Short = "Resolve java toolchains' Maven artifacts and write their lock files",
+        .Long = "Resolves the Maven artifacts of the named java toolchains of the workspace's rules, or of every java toolchain that sets "
+                "artifacts, the highest requested version of each winning, and writes the lock file of each with the sha256 of every jar.",
+        .Args = cmd::ArbitraryArgs,
+        .RunE = [&](cmd::Command&, std::span<const string> a) -> error {
+            engine::MavenLockOptions mo;
+            mo.cwd = cwd;
+            mo.toolchains = strings(a);
+            mo.client_config = engine::DefaultClientConfig();
+            mo.print = [&](const std::string& line) { gopp::fmt::Print(out, "{}", line); };
+            auto r = engine::MavenLock(mo);
+            for (const auto& e : r.errors) gopp::fmt::Println(err, "{}", e);
+            code = r.exit_code;
+            return nullptr;
+        },
+    });
+    maven->AddCommand(mavenLock);
+    root->AddCommand(maven);
 
     // jolt cache serve and jolt cache check (CACHE-003)
     auto cacheCmd = cmd::New({

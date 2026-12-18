@@ -25,15 +25,21 @@ struct ToolchainDef {
     struct Setting {
         std::string value;
         Pos pos;
+        // A list setting's entries and their positions: a java toolchain's
+        // artifacts, boms and exclusions (JAVA-001 rule 4).
+        std::vector<std::string> list;
+        std::vector<Pos> list_pos;
     };
-    std::map<std::string, Setting> settings;  // version, cc, cxx, cl, clang_tidy, task, target, packages and modules, as set
+    // version, cc, cxx, cl, clang_tidy, task, target, packages, modules,
+    // artifacts, boms, exclusions, repository and lock, as set
+    std::map<std::string, Setting> settings;
 };
 
 // A toolchain, builtin or defined, with the settings it inherits from its
 // bases (DSL-023).
 struct Toolchain {
     std::string name;     // as configurations name it
-    std::string kind;     // gcc, clang, msvc, go, rust, zig, python or perl: its builtin root's
+    std::string kind;     // gcc, clang, msvc, go, rust, zig, python, perl or java: its builtin root's
     std::string version;  // the version a machine toolchain must match, empty if unset
     std::string cc, cxx, cl;  // driver paths to use instead of looking them up on PATH, empty if unset
     // gcc and clang: the clang-tidy that rule.cxx.tidy runs (CXX-010), empty
@@ -51,19 +57,36 @@ struct Toolchain {
     std::string modules;
     std::string modules_file;
     Pos modules_pos;
+    // A java toolchain's Maven artifacts (JAVA-001 rule 4): the entries of
+    // artifacts, boms and exclusions with their positions, its repository
+    // (the default one if unset, with its position empty), and its lock
+    // file's workspace path, with the file and position of each setting.
+    struct Entries {
+        std::vector<std::string> list;
+        std::vector<Pos> pos;
+        std::string file;  // where they are set
+        Pos at;            // of the setting
+    };
+    Entries artifacts, boms, exclusions;
+    std::string repository;
+    std::string repository_file;
+    Pos repository_pos;
+    std::string lock;
+    std::string lock_file;
+    Pos lock_pos;
     std::string file;     // where it is defined, empty for a builtin one
     Pos pos;
     // C/C++ for gcc, clang and msvc; go for go; rust for rust; zig for zig;
-    // python for python; perl for perl.
+    // python for python; perl for perl; java for java.
     std::string Language() const {
-        return kind == "go" || kind == "rust" || kind == "zig" || kind == "python" || kind == "perl" ? kind : "C/C++";
+        return kind == "go" || kind == "rust" || kind == "zig" || kind == "python" || kind == "perl" || kind == "java" ? kind : "C/C++";
     }
 };
 
 // The toolchains a workspace's configurations can name, by name.
 using Toolchains = std::map<std::string, Toolchain>;
 
-// The builtin toolchains: gcc, clang, msvc, go, rust, zig, python and perl (DSL-023).
+// The builtin toolchains: gcc, clang, msvc, go, rust, zig, python, perl and java (DSL-023).
 const Toolchains& BuiltinToolchains();
 
 // The builtin toolchains and the definitions of a workspace's rules, their
@@ -118,6 +141,7 @@ struct Config {
     const Toolchain* ZigToolchain() const;     // ZIG-001
     const Toolchain* PythonToolchain() const;  // PYTHON-001
     const Toolchain* PerlToolchain() const;    // PERL-001
+    const Toolchain* JavaToolchain() const;    // JAVA-001
     // The perl toolchain its jobs that use perl use: the one it names, or
     // the builtin perl if it names none (PERL-001 rule 11).
     const Toolchain& PerlToolchainOrBuiltin() const;

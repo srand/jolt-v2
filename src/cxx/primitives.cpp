@@ -27,6 +27,7 @@
 #include "protobuf/primitives.hpp"
 #include "python/pytest.hpp"
 #include "zig/primitives.hpp"
+#include "java/primitives.hpp"
 
 #include <algorithm>
 #include <format>
@@ -1124,16 +1125,16 @@ bool IsPrimitive(const std::string& kind) {
     return kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.tidy" || kind == "cxx.pch" || kind == "cxx.archive" || kind == "cxx.link" || kind == "cxx.embed" || kind == "cxx.embed_header" || kind == "cxx.resource" || kind == "cmake" || kind == "http" || kind == "patch" || kind == "git" || kind == "tree" || kind == "archive" || golang::IsPrimitive(kind) || rust::IsPrimitive(kind) || cmake::native::IsPrimitive(kind) ||
            meson::IsPrimitive(kind) || autotools::IsPrimitive(kind) || googletest::IsPrimitive(kind) || oci::IsPrimitive(kind) || protobuf::IsPrimitive(kind) ||
            flatbuffers::IsPrimitive(kind) || python::IsPytest(kind) || zig::IsPrimitive(kind) || kind == "coverage.report" || ninja::IsPrimitive(kind) || publish::IsPrimitive(kind) ||
-           docs::IsPrimitive(kind) || sbom::IsPrimitive(kind);
+           docs::IsPrimitive(kind) || java::IsPrimitive(kind) || sbom::IsPrimitive(kind);
 }
 
 bool RunsNoCommand(const std::string& kind) {
     return kind == "http" || kind == "patch" || kind == "git" || kind == "tree" || kind == "archive" || kind == "cxx.embed_header" || kind == "go.modules" || kind == "go.report" || kind == "rust.crates" || kind == "rust.report" || cmake::native::IsImport(kind) ||
-           kind == "googletest.report" || kind == "pytest.report" || kind == "perl.fetch" || oci::IsPrimitive(kind) || kind == "coverage.report" || publish::IsPrimitive(kind) || sbom::IsPrimitive(kind);
+           kind == "googletest.report" || kind == "pytest.report" || kind == "perl.fetch" || kind == "java.artifacts" || kind == "java.report" || oci::IsPrimitive(kind) || kind == "coverage.report" || publish::IsPrimitive(kind) || sbom::IsPrimitive(kind);
 }
 
 bool CreatesJobs(const std::string& kind) {
-    return cmake::native::IsImport(kind) || kind == "cxx.scan" || kind == "googletest.list" || kind == "go.list" || kind == "rust.list" || kind == "pytest.list";
+    return cmake::native::IsImport(kind) || kind == "cxx.scan" || kind == "googletest.list" || kind == "go.list" || kind == "rust.list" || kind == "pytest.list" || kind == "java.list";
 }
 
 const std::vector<FieldDecl>& Fields(const std::string& kind) {
@@ -1158,6 +1159,7 @@ const std::vector<FieldDecl>& Fields(const std::string& kind) {
     if (flatbuffers::IsPrimitive(kind)) return flatbuffers::Fields();    // FLATBUF-001
     if (python::IsPytest(kind)) return python::PytestFields(kind);       // PYTHON-002
     if (zig::IsPrimitive(kind)) return zig::Fields(kind);                 // ZIG-001, ZIG-002
+    if (java::IsPrimitive(kind)) return java::Fields(kind);               // JAVA-003, JAVA-004
     if (docs::IsPrimitive(kind)) return docs::Fields(kind);               // DOCS-001, DOCS-002
     if (kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.pch") return compileFields;  // CXX-006, CXX-016: the settings of its compile
     if (kind == "cxx.archive") return archiveFields;
@@ -1596,6 +1598,7 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
     }
     if (rust::IsPrimitive(kind)) return rust::Translate(kind, fields, ctx);  // RUST-001, RUST-002
     if (zig::IsPrimitive(kind)) return zig::Translate(kind, fields, ctx);    // ZIG-001, ZIG-002
+    if (java::IsPrimitive(kind)) return java::Translate(kind, fields, ctx);  // JAVA-003, JAVA-004
     if (kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.pch" || kind == "cxx.link") {
         if (auto e = CheckSanitizers(sanitizersOf(fields), ctx)) return *e;  // CXX-011
         // CXX-013 rule 6.

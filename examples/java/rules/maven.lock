@@ -1,0 +1,45 @@
+{
+  "artifacts": {
+    "com.google.code.findbugs:jsr305:3.0.2": {
+      "deps": [],
+      "sha256": "766ad2a0783f2687962c8ad74ceecc38a28b9f72a2d085ee438b7813e928d0c7"
+    },
+    "com.google.errorprone:error_prone_annotations:2.28.0": {
+      "deps": [],
+      "sha256": "f3fc8a3a0a4020706a373b00e7f57c2512dd26d1f83d28c7d38768f8682b231e"
+    },
+    "com.google.guava:failureaccess:1.0.2": {
+      "deps": [],
+      "sha256": "8a8f81cf9b359e3f6dfa691a1e776985c061ef2f223c9b2c80753e1b458e8064"
+    },
+    "com.google.guava:guava:33.3.1-jre": {
+      "deps": [
+        "com.google.code.findbugs:jsr305:3.0.2",
+        "com.google.errorprone:error_prone_annotations:2.28.0",
+        "com.google.guava:failureaccess:1.0.2",
+        "com.google.guava:listenablefuture:9999.0-empty-to-avoid-conflict-with-guava",
+        "com.google.j2objc:j2objc-annotations:3.0.0",
+        "org.checkerframework:checker-qual:3.43.0"
+      ],
+      "sha256": "4bf0e2c5af8e4525c96e8fde17a4f7307f97f8478f11c4c8e35a0e3298ae4e90"
+    },
+    "com.google.guava:listenablefuture:9999.0-empty-to-avoid-conflict-with-guava": {
+      "deps": [],
+      "sha256": "b372a037d4230aa57fbeffdef30fd6123f9c0c2db85d0aced00c91b974f33f99"
+    },
+    "com.google.j2objc:j2objc-annotations:3.0.0": {
+      "deps": [],
+      "sha256": "88241573467ddca44ffd4d74aa04c2bbfd11bf7c17e0c342c94c9de7a70a7c64"
+    },
+    "org.checkerframework:checker-qual:3.43.0": {
+      "deps": [],
+      "sha256": "3fbc2e98f05854c3df16df9abaa955b91b15b3ecac33623208ed6424640ef0f6"
+    },
+    "org.junit.platform:junit-platform-console-standalone:1.11.3": {
+      "deps": [],
+      "sha256": "33440476714985bda2584ed6c70d0d877085012343be67e961dcf80dac596227"
+    }
+  },
+  "input_hash": "38e56020acae7bef9be9c0f7c9d5562a9f026e1486e86c46a7fdd12f9cb2866e",
+  "version": 1
+}

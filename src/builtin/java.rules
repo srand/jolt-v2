@@ -1,0 +1,183 @@
+# The builtin Java rules (JAVA-003, JAVA-004), over the primitives
+# java.compile, java.bin, java.list, java.test and java.report. Their params
+# have short names in the family java, so tasks set them as java.<name>
+# (DSL-008). java.compile runs the configuration's java toolchain's javac
+# (JAVA-001) against the jars of the java artifacts of the task's
+# dependencies and the jars of the toolchain's lock for maven, and packs
+# the classes and resources into one jar with its entries in sorted order
+# and a fixed timestamp. rule.java.executable's java.bin lays out the
+# program: its jar and those of its class path in lib/ and a launcher in
+# bin/ that runs the configuration's java. rule.java.test runs the tests on
+# the JUnit Platform with the console launcher of the toolchain's lock,
+# in one java.test job or, with parallel = true, in one java.test job per
+# test class that a java.list job lists (ADR-0004), and java.report merges
+# their reports into the report artifact's <task>.xml. The java.test jobs
+# keep going past each other's failures, and java.report runs after them
+# whatever their end (ENGINE-018). The test jobs may use the host programs
+# that the task grants with use host.<name> in its use block (DSL-015).
+
+rule java.library {
+  param sources: list<path> = []
+  param resources: list<path> = []
+  param resource_root: path = "."
+  param maven: list<string> = []
+  param processors: list<string> = []
+  param release: int? = none
+  param javacopts: list<string> = []
+  param name: string = ""
+
+  job java.compile {
+    sources       = sources
+    resources     = resources
+    resource_root = resource_root
+    maven         = maven
+    processors    = processors
+    release       = release
+    javacopts     = javacopts
+    name          = name
+    jars          = deps.java.jar
+    dep_maven     = deps.java.maven
+  }
+
+  # The jar and the Maven artifacts it uses, which pass to the tasks that
+  # require it, transitively (JAVA-003 rule 3, DSL-009).
+  export java {
+    jar: list<path>     = outputs(".jar")
+    maven: list<string> = maven
+  }
+  # The jar, for a later use line of the task (DSL-008).
+  provide jar = outputs(".jar")[0]
+}
+
+rule java.executable {
+  param sources: list<path> = []
+  param resources: list<path> = []
+  param resource_root: path = "."
+  param maven: list<string> = []
+  param processors: list<string> = []
+  param release: int? = none
+  param javacopts: list<string> = []
+  param name: string = ""
+  param main_class: string
+  param jvm_flags: list<string> = []
+
+  job java.compile {
+    sources       = sources
+    resources     = resources
+    resource_root = resource_root
+    maven         = maven
+    processors    = processors
+    release       = release
+    javacopts     = javacopts
+    name          = name
+    main_class    = main_class
+    jars          = deps.java.jar
+    dep_maven     = deps.java.maven
+  }
+
+  # The program: lib/ with its jar and those of its class path, and its
+  # launcher bin/<name> (JAVA-003 rule 5).
+  job java.bin {
+    name       = name
+    main_class = main_class
+    jvm_flags  = jvm_flags
+    jar        = outputs(".jar")
+    jars       = deps.java.jar
+    maven      = maven
+    dep_maven  = deps.java.maven
+  }
+
+  export java {
+    jar: list<path>     = outputs(".jar")
+    maven: list<string> = maven
+  }
+  # The launcher is the program; lib/ goes with it (JAVA-003 rule 6).
+  export bin {
+    program = outputs("")[1]
+    files   = outputs("lib/")
+  }
+  # The jar and the launcher, for a later use line of the task (DSL-008).
+  provide jar = outputs(".jar")[0]
+  provide program = outputs("")[1]
+}
+
+rule java.test {
+  param sources: list<path> = []
+  param resources: list<path> = []
+  param resource_root: path = "."
+  param maven: list<string> = []
+  param processors: list<string> = []
+  param release: int? = none
+  param javacopts: list<string> = []
+  param name: string = ""
+  param jvm_flags: list<string> = []
+  param filter: string = ""
+  param tags: string = ""
+  param parallel: bool = false
+
+  # The test classes, compiled with the console launcher's jar on the class
+  # path (JAVA-004 rule 2).
+  job java.compile {
+    sources       = sources
+    resources     = resources
+    resource_root = resource_root
+    maven         = maven
+    processors    = processors
+    release       = release
+    javacopts     = javacopts
+    name          = name
+    test          = true
+    jars          = deps.java.jar
+    dep_maven     = deps.java.maven
+  }
+
+  switch parallel {
+    case false {
+      job java.test {
+        keep_going = true
+        jar        = outputs(".jar")
+        jars       = deps.java.jar
+        maven      = maven
+        dep_maven  = deps.java.maven
+        jvm_flags  = jvm_flags
+        filter     = filter
+        tags       = tags
+      }
+      job java.report {
+        after_failure = true
+        reports       = outputs(".report")
+      }
+    }
+    case true {
+      job java.list {
+        keep_going = true
+        jar        = outputs(".jar")
+        jars       = deps.java.jar
+        maven      = maven
+        dep_maven  = deps.java.maven
+        jvm_flags  = jvm_flags
+        filter     = filter
+        tags       = tags
+      }
+      job java.report {
+        after_failure = true
+        reports       = outputs(".list")
+      }
+    }
+  }
+
+  # Requesting the task runs its tests (ENGINE-004).
+  export report {
+    files: list<path> = outputs(".xml")
+  }
+  # The same reports as the session artifact junit, which a failed run
+  # leaves in .jolt/out too (ENGINE-016), with the reports of the test
+  # jobs, which the report job gets from there when one failed (ENGINE-018
+  # rule 5): a listing there stands for the reports of the jobs it
+  # creates.
+  export junit session {
+    files: list<path> = outputs(".xml") + outputs(".report") + outputs(".list")
+  }
+  # The merged report, for a later use line of the task (DSL-008).
+  provide report = outputs(".xml")[0]
+}

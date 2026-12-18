@@ -29,7 +29,7 @@ std::string errnoText(const gopp::error& err) {
 }
 
 constexpr std::string_view Settings =
-    "ca = \"<path>\", cache { url = \"https://...\" }, scheduler { url = \"https://...\" }, mode = \"<build mode>\", running_interval = <duration> and email { ... }";
+    "ca = \"<path>\", cache { url = \"https://...\" }, scheduler { url = \"https://...\" }, mode = \"<build mode>\", running_interval = <duration>, email { ... } and maven { repository = \"https://...\" }";
 
 struct Fail {
     dsl::Error err;
@@ -86,6 +86,21 @@ public:
                 auto e = dsl::LoadEmailBlock(f_.path, s, true);
                 if (auto* err = std::get_if<dsl::Error>(&e)) throw Fail{*err};
                 c.email = std::get<dsl::EmailBlock>(e);
+            } else if (s.kind == dsl::Stmt::Kind::block && !s.label && s.keyword == "maven") {
+                // The Maven repository of every java toolchain (JAVA-001
+                // rule 8): https only (SEC-INV-001).
+                if (c.maven_repository) fail(s.pos, std::format("client.conf has more than one maven block; the first is on line {}", c.maven_repository_line));
+                const auto& stmts = s.body->stmts;
+                if (stmts.size() != 1 || stmts[0].kind != dsl::Stmt::Kind::assign || stmts[0].target.size() != 1 || stmts[0].target[0] != "repository" ||
+                    stmts[0].op != "=") {
+                    fail(s.pos, "maven holds only repository = \"https://...\"");
+                }
+                std::string u = text(*stmts[0].value, "repository");
+                if (!u.starts_with("https://") || u.size() == std::string_view("https://").size()) {
+                    fail(stmts[0].value->pos, std::format("the maven repository \"{}\" must be an https:// URL", u));
+                }
+                c.maven_repository = u;
+                c.maven_repository_line = stmts[0].pos.line;
             } else {
                 fail(s.pos, std::format("\"{}\" isn't a setting of client.conf, which holds only {}", statementName(s), Settings));
             }

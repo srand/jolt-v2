@@ -95,7 +95,11 @@ names that gcc with `host_toolchain`, as rustc's host triple is gnu's, so
 that it links build scripts and procedural macros, DSL-011), go for the
 tests of the Go rules and the Go end-to-end tests of the protobuf and
 FlatBuffers rules (GO-001, PROTO-002, FLATBUF-001), zig 0.14 for the tests of
-the Zig rules (ZIG-001, ZIG-002), and protoc (the builtin host
+the Zig rules (ZIG-001, ZIG-002), a JDK 21 (javac, java and jar) for the
+tests of the java toolchain and the Java rules (JAVA-001, JAVA-003,
+JAVA-004) and the JUnit console launcher's jar
+(`JOLT_TEST_JAVA_JUNIT`), which the tests of rule.java.test serve from
+their Maven repository, and protoc (the builtin host
 program of rule.protobuf.cxx, which `rules/jolt.rules` uses too),
 grpc_cpp_plugin, protoc-gen-go, protoc-gen-go-grpc, protoc-gen-prost,
 protoc-gen-tonic and flatc (the builtin host program of the FlatBuffers
@@ -190,7 +194,8 @@ repositories with, and rustc, cargo and x86_64-unknown-linux-gnu-gcc, which
 the tests of the Rust rules build with, and go, which the tests of the Go
 rules and the Go tests of the protobuf and FlatBuffers rules build with,
 and zig, which the tests of the Zig rules build with (ZIG-001, ZIG-002),
-and protoc, grpc_cpp_plugin,
+and javac (defined in `rules/jolt.rules`), whose JDK the tests of the
+Java rules compile and run with (JAVA-001, JAVA-003, JAVA-004), and protoc, grpc_cpp_plugin,
 protoc-gen-go, protoc-gen-go-grpc, protoc-gen-prost and protoc-gen-tonic,
 which the tests of the protobuf rules generate code with, and flatc, which
 the tests of the FlatBuffers rules generate code with, and clang-cl,
@@ -205,9 +210,9 @@ rather than external tools. Its `env` passes shell.nix's
 C++ tests of those rules compile and link with), `JOLT_TEST_GO_PROTOBUF`,
 `JOLT_TEST_RUST_PROST`, `JOLT_TEST_GO_FLATBUFFERS`,
 `JOLT_TEST_RUST_FLATBUFFERS` (and the two `_VERSION`s) and
-`JOLT_TEST_PYTHON_PYTEST`, `JOLT_TEST_PYTHON_MKDOCS` and `JOLT_TEST_XWIN` from the client's
+`JOLT_TEST_PYTHON_PYTEST`, `JOLT_TEST_PYTHON_MKDOCS`, `JOLT_TEST_JAVA_JUNIT` and `JOLT_TEST_XWIN` from the client's
 environment into the job, so that the end-to-end tests of the protobuf and
-FlatBuffers rules, of rule.pytest, rule.mkdocs and of msvc run there: run it inside nix-shell, or they skip.
+FlatBuffers rules, of rule.pytest, rule.mkdocs, rule.java.test and of msvc run there: run it inside nix-shell, or they skip.
 
 `scripts/servers.sh up|down|status` runs a test scheduler and shared cache
 on another Linux machine over ssh (`JOLT_SERVERS_SSH`, default `mac`): it

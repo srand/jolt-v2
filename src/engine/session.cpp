@@ -35,6 +35,8 @@
 #include "ninja/ninja.hpp"
 #include "golang/primitives.hpp"
 #include "perl/modules.hpp"
+#include "java/maven.hpp"
+#include "java/primitives.hpp"
 #include "python/packages.hpp"
 #include "python/pytest.hpp"
 #include "docs/docs.hpp"
@@ -195,7 +197,7 @@ const std::string builtinScope = "\x01builtin";
 // Jolt ships a rule of the family yet (npm, NODE-001).
 bool isListedBuiltinFamily(const std::string& family) {
     static const std::set<std::string> families = {"cxx", "cmake", "meson", "http", "googletest", "oci", "patch", "git", "go", "protobuf",
-                                                   "rust", "flatbuffers", "tree", "archive", "autotools", "zig", "pytest", "npm", "ninja", "mkdocs", "doxygen"};
+                                                   "rust", "flatbuffers", "tree", "archive", "autotools", "zig", "pytest", "npm", "java", "ninja", "mkdocs", "doxygen"};
     return families.contains(family);
 }
 
@@ -681,6 +683,13 @@ public:
         // The workspaces it includes (DSL-022).
         workspaces_.push_back(Workspace::Of("", settings_, false, "", ""));
         if (auto e = loadIncludes()) return early(e->code, e->error);
+        // The lock file of the java toolchain of each requested
+        // configuration that sets artifacts, checked before the build
+        // starts, and the repository its jars come from (JAVA-001 rules 6
+        // and 8).
+        if (!list_ && !check_) {
+            if (auto e = checkJavaLocks(requests)) return early(1, *e);
+        }
 
         // jolt build --remote: what it needs, or an error before the build
         // starts (ENGINE-005, DIST-001, SEC-001).
@@ -874,6 +883,11 @@ public:
                 // And of its zig toolchain's version (ZIG-001).
                 if (const dsl::Toolchain* z = it->second.ZigToolchain(); z && !z->version.empty()) {
                     if (auto e = executor_->CheckZigToolchain(it->second)) return abandon(discovering, 2, *e);
+                }
+                // And of its java toolchain's JDK (JAVA-001 rule 11), unless
+                // a task provides it.
+                if (const dsl::Toolchain* j = it->second.JavaToolchain(); j && j->task.empty()) {
+                    if (auto e = executor_->CheckJavaToolchain(it->second)) return abandon(discovering, 2, *e);
                 }
                 // And of its python toolchain's interpreter (PYTHON-001 rule
                 // 11), unless a task provides it.
@@ -1385,6 +1399,27 @@ private:
     };
     std::map<std::string, PerlEnv> perlEnvs_;
     std::map<std::string, std::string> perlLibAt_;
+    // The Maven artifacts of each configuration's java toolchain (JAVA-001):
+    // its lock, the id of its java.artifacts job, once declared, by
+    // configuration name; and where jobs read each job's jars, by its id.
+    struct JavaEnv {
+        std::string toolchain;    // the definition's name
+        bool artifacts = false;   // it sets artifacts
+        std::string text;         // the lock file's text
+        std::string path;         // its workspace path
+        std::string repository;   // the repository the jars are fetched from (rule 8)
+        std::string job;          // the java.artifacts job's id
+        std::string at;           // where jobs read its jars, below deps
+        bool declared = false;
+        // The JDK a task provides (rule 3): the output directory that holds
+        // its home, which jobs read, and the home's path.
+        std::optional<dsl::Value> home_dir, home;
+    };
+    std::map<std::string, JavaEnv> javaEnvs_;
+    std::map<std::string, std::string> javaJarsAt_;
+    // The Maven repository client.conf names (JAVA-001 rule 8), and where.
+    std::optional<std::string> mavenRepository_;
+    std::string mavenRepositoryFrom_;
     std::optional<dsl::Config> host_;
     // The toolchain jolt.workspace names with host_toolchain for host_
     // (DSL-011), if it names one.
@@ -2412,6 +2447,10 @@ private:
         if (cc.scheduler_url) settings_.scheduler_url = cc.scheduler_url;
         if (cc.cache_url) settings_.cache_url = cc.cache_url;
         if (cc.ca) settings_.ca = *cc.ca;
+        if (cc.maven_repository) {  // JAVA-001 rule 8
+            mavenRepository_ = java::RepositoryOf(*cc.maven_repository);
+            mavenRepositoryFrom_ = std::format("{} line {}", conf, cc.maven_repository_line);
+        }
         const std::string ws = "jolt.workspace";
         if (settings_.scheduler_url) cluster_.push_back({"scheduler", *settings_.scheduler_url, cc.scheduler_url ? conf : ws});
         if (settings_.cache_url) cluster_.push_back({"cache", *settings_.cache_url, cc.cache_url ? conf : ws});
@@ -2642,6 +2681,10 @@ private:
             if (const dsl::Toolchain* g = c.GoToolchain(); g && !nixProgram("go")) toolchainRequests_.push_back(toolchainRequest(name, c, *g));
             // Its zig toolchain (ZIG-001 rule 1).
             if (const dsl::Toolchain* z = c.ZigToolchain(); z && !nixProgram("zig")) toolchainRequests_.push_back(toolchainRequest(name, c, *z));
+            // Its java toolchain, unless a task provides the JDK (JAVA-001 rule 1).
+            if (const dsl::Toolchain* j = c.JavaToolchain(); j && j->task.empty() && !nixProgram("javac")) {
+                toolchainRequests_.push_back(toolchainRequest(name, c, *j));
+            }
             if (const dsl::Toolchain* r = c.RustToolchain()) {
                 if (!nixProgram("rustc")) toolchainRequests_.push_back(toolchainRequest(name, c, *r));
                 rustPlatforms.insert(platformOf(c));
@@ -2739,6 +2782,7 @@ private:
             const dsl::Toolchain* tc = which == "go"       ? c.GoToolchain()
                                        : which == "rust"   ? c.RustToolchain()
                                        : which == "zig"    ? c.ZigToolchain()
+                                       : which == "java"   ? c.JavaToolchain()
                                        : which == "python" ? c.PythonToolchain()
                                        : which == "perl"   ? &c.PerlToolchainOrBuiltin()
                                                            : c.CxxToolchain();
@@ -2750,6 +2794,7 @@ private:
             if (which == "go" && nixProgram("go")) return std::nullopt;
             if (which == "rust" && nixProgram("rustc")) return std::nullopt;
             if (which == "zig" && nixProgram("zig")) return std::nullopt;
+            if (which == "java" && nixProgram("javac")) return std::nullopt;
             if (which == "python" && nixProgram("python3")) return std::nullopt;
             if (which == "perl" && nixProgram("perl")) return std::nullopt;
             // The configuration's request of its execution platform: the
@@ -2844,7 +2889,7 @@ private:
     // names, as for a local build (DIST-001 rule 27); nothing if it has none.
     std::optional<ident::Digest> ownIdentity(const dist::RemoteToolchainRequest& q) {
         std::string which;
-        if (q.kind == "go" || q.kind == "rust" || q.kind == "python" || q.kind == "perl") which = q.kind;
+        if (q.kind == "go" || q.kind == "rust" || q.kind == "python" || q.kind == "perl" || q.kind == "java") which = q.kind;
         else if (q.kind == "gcc" || q.kind == "clang" || q.kind == "msvc") which = "cxx";
         else return std::nullopt;
         auto c = config(q.configuration);
@@ -5585,6 +5630,195 @@ private:
         }
     }
 
+    // The repository a java toolchain's jars are fetched from, and the file
+    // that set it: client.conf's, or the definition's, or Maven Central
+    // (JAVA-001 rule 8).
+    std::pair<std::string, std::string> mavenRepository(const dsl::Toolchain& jt) const {
+        if (mavenRepository_) return {*mavenRepository_, mavenRepositoryFrom_};
+        if (!jt.repository.empty()) return {java::RepositoryOf(jt.repository), std::format("{} line {}", jt.repository_file, jt.repository_pos.line)};
+        return {java::DefaultRepository, "the default"};
+    }
+
+    // Checks the lock file of the java toolchain of each requested
+    // configuration that sets artifacts (JAVA-001 rule 6), and records the
+    // repository each one's jars come from for jolt inspect and jolt build
+    // -v (rule 8).
+    std::optional<std::string> checkJavaLocks(const std::vector<Request>& requests) {
+        std::set<std::string> names;
+        const std::string def = settings_.default_config.value_or("host");
+        if (requests.empty()) names.insert(def);
+        for (const auto& r : requests) names.insert(r.config.value_or(def));
+        std::set<std::string> seen;
+        for (const auto& n : names) {
+            auto it = configs_.find(n);
+            if (it == configs_.end()) continue;
+            const dsl::Toolchain* jt = it->second.JavaToolchain();
+            if (!jt || jt->artifacts.list.empty() || !seen.insert(jt->name).second) continue;
+            auto found = javaEnv(it->second, *jt);
+            if (auto* e = std::get_if<std::string>(&found)) return *e;
+            auto [url, from] = mavenRepository(*jt);
+            cluster_.push_back({"maven repository of " + jt->name, url, from});
+        }
+        return std::nullopt;
+    }
+
+    // The Maven artifacts of a configuration's java toolchain, its lock
+    // file read and checked once per build (JAVA-001 rule 6).
+    std::variant<JavaEnv, std::string> javaEnv(const dsl::Config& cfg, const dsl::Toolchain& jt) {
+        {
+            std::lock_guard lock(mu_);
+            if (auto it = javaEnvs_.find(cfg.name); it != javaEnvs_.end()) return it->second;
+        }
+        JavaEnv env;
+        env.toolchain = jt.name;
+        if (!jt.artifacts.list.empty()) {
+            env.artifacts = true;
+            env.path = jt.lock;
+            std::optional<std::string> text;
+            if (auto [data, err] = os::ReadFile(filepath::Join(root_, jt.lock).str()); !err) text = std::string(gopp::asStringView(data));
+            auto checked = java::CheckLock(text, jt.name, jt.lock, jt.artifacts.list, jt.boms.list, jt.exclusions.list);
+            if (auto* e = std::get_if<std::string>(&checked)) return *e;
+            env.text = *text;
+            env.repository = mavenRepository(jt).first;
+            const std::string key = std::format("java.artifacts@{}/{}", cfg.name, jt.name);
+            env.job = key + "#java.artifacts";
+            // Below deps, where no task's artifact is: a task's name has no @.
+            env.at = std::format("{}/{}@java/{}", cfg.name, jt.name, java::ArtifactsDir);
+        }
+        std::lock_guard lock(mu_);
+        auto [it, added] = javaEnvs_.emplace(cfg.name, std::move(env));
+        if (added && it->second.artifacts) javaJarsAt_[it->second.job] = it->second.at;
+        return it->second;
+    }
+
+    // The JDK that a configuration's java toolchain takes from its
+    // definition's task, from the task's export toolchain { kind = java
+    // home = "<path>" } (JAVA-001 rule 3), as perlFromTask finds a perl
+    // interpreter: the output directory of the task's job that holds it,
+    // which jobs read whole, and the home's path. An empty error: the build
+    // stopped for another job's error.
+    std::variant<std::pair<dsl::Value, dsl::Value>, std::string> javaFromTask(JobContext& ctx, const dsl::Config& cfg, const dsl::Toolchain& named,
+                                                                               const Instance* self) {
+        auto def = waitForTask(named.task);
+        if (!def) {
+            return std::format("{}:{}:{}: the toolchain \"{}\" of the configuration \"{}\" has task = {}, but there is no task named \"{}\"", named.file,
+                               named.pos.line, named.pos.col, named.name, cfg.name, named.task, named.task);
+        }
+        std::string root;
+        {
+            std::lock_guard lock(mu_);
+            root = self->root;
+        }
+        auto r = resolve(ctx, *def, {}, *toolchainConfig(cfg), self, root);
+        if (!r.error.empty()) return r.error;
+        std::lock_guard lock(mu_);
+        {
+            auto st = waitSettledLocked(r.name);
+            if (st == Instance::State::failed) return std::format("the toolchain task \"{}\" of the configuration \"{}\" failed", r.name, cfg.name);
+            if (st != Instance::State::evaluated) return std::string();  // stopped
+        }
+        const Instance& inst = instances_.at(r.name);
+        auto exp = inst.exports.find("toolchain");
+        if (exp == inst.exports.end()) {
+            return std::format("the configuration \"{}\" takes its java toolchain from the task \"{}\", which has no export toolchain", cfg.name,
+                               named.task);
+        }
+        const auto& f = exp->second;
+        auto kind = f.find("kind");
+        if (kind == f.end()) return std::format("the export toolchain of the task \"{}\" has no kind", named.task);
+        if (kind->second.Plain() != "java") {
+            return std::format("the configuration \"{}\" has toolchain = \"{}\", a java toolchain, but the task \"{}\" provides a {} toolchain", cfg.name,
+                               named.name, named.task, kind->second.Plain());
+        }
+        auto home = f.find("home");
+        if (home == f.end()) return std::format("the export toolchain of the task \"{}\" has no home", named.task);
+        const dsl::Value& v = home->second;
+        std::string p = v.kind == dsl::Value::Kind::path ? v.text : v.Plain();
+        while (p.size() > 1 && p.ends_with("/")) p.pop_back();
+        // Relative to the outputs of the task's jobs (DSL-016 rule 2).
+        for (const auto& j : inst.info.jobs) {
+            if (!v.producer.empty() && v.producer != j.id) continue;
+            for (const auto& o : j.outputs) {
+                std::string dir = o.ends_with("/") ? o : o + "/";
+                if (o == p || dir == p + "/" || p.starts_with(dir)) return std::pair{dsl::Value::Generated(j.id, o), dsl::Value::Generated(j.id, p)};
+            }
+        }
+        return std::format("the export toolchain of the task \"{}\" names home = \"{}\", which none of its jobs outputs", named.task, p);
+    }
+
+    // Makes a task instance's Java jobs use its configuration's java
+    // toolchain: the JDK a task provides, the lock's text, which the
+    // toolchain's identity covers, and the jars of the java.artifacts job
+    // (JAVA-001 rules 2, 3, 7 and 10).
+    std::optional<std::string> useJavaToolchain(const dsl::Config& cfg, dsl::TaskEvaluation& te,
+                                                const std::optional<std::pair<dsl::Value, dsl::Value>>& home) {
+        const dsl::Toolchain* jt = cfg.JavaToolchain();
+        if (!jt) return std::nullopt;
+        if (std::none_of(te.jobs.begin(), te.jobs.end(), [](const dsl::DeclaredJob& j) { return java::ReadsArtifacts(j.kind); })) return std::nullopt;
+        auto found = javaEnv(cfg, *jt);
+        if (auto* e = std::get_if<std::string>(&found)) return *e;
+        const JavaEnv& env = std::get<JavaEnv>(found);
+        for (auto& j : te.jobs) {
+            if (!java::ReadsArtifacts(j.kind)) continue;
+            if (home && java::UsesJdk(j.kind)) {
+                j.inputs.push_back(home->first);
+                j.fields[java::TaskHomeField] = home->second;
+            }
+            if (!env.artifacts) continue;
+            j.inputs.push_back(dsl::Value::Generated(env.job, std::string(java::ArtifactsDir) + "/"));
+            j.fields[java::ArtifactsField] = dsl::Value::Generated(env.job, java::ArtifactsDir);
+            if (java::UsesJdk(j.kind)) j.fields[java::LockTextField] = dsl::Value::String(env.text);
+        }
+        return std::nullopt;
+    }
+
+    // Declares the java.artifacts job of a configuration's java toolchain,
+    // once per build, as a job of the first task instance that uses it
+    // (JAVA-001 rule 7). It is named by the toolchain and the configuration
+    // (ENGINE-006 rule 8).
+    void declareJavaEnv(const std::string& name, const dsl::Config& cfg, const dsl::TaskEvaluation& te) {
+        bool uses = false;
+        for (const auto& j : te.jobs) uses = uses || j.fields.contains(java::ArtifactsField);
+        if (!uses) return;
+        std::lock_guard lock(mu_);
+        auto it = javaEnvs_.find(cfg.name);
+        if (it == javaEnvs_.end() || !it->second.artifacts || it->second.declared) return;
+        JavaEnv& env = it->second;
+        env.declared = true;
+        const dsl::Toolchain* jt = cfg.JavaToolchain();
+        std::vector<dsl::Value> lines;
+        for (std::size_t at = 0; at < env.text.size();) {
+            std::size_t nl = env.text.find('\n', at);
+            if (nl == std::string::npos) nl = env.text.size();
+            lines.push_back(dsl::Value::String(env.text.substr(at, nl - at)));
+            at = nl + 1;
+        }
+        dsl::DeclaredJob fetch;
+        fetch.id = env.job;
+        fetch.kind = "java.artifacts";
+        fetch.file = jt ? jt->file : std::string();
+        fetch.pos = jt ? jt->pos : dsl::Pos{};
+        fetch.rule = "java";
+        // Its fingerprint covers the lock's text only, not the repository
+        // (rule 10).
+        fetch.files.emplace_back(java::LockFile, std::move(lines));
+        fetch.fields[java::LockPathField] = dsl::Value::String(env.path);
+        fetch.fields[java::RepositoryField] = dsl::Value::String(env.repository);
+        fetch.outputs = {std::string(java::ArtifactsDir) + "/"};
+        Instance& inst = instances_.at(name);
+        const std::string label = std::format("{}@{}", env.toolchain, cfg.name);
+        Declared d;
+        d.req.name = std::format("{} {}", label, fetch.kind);
+        d.req.config = &cfg;
+        if (!logDir_.empty()) d.req.log_file = filepath::Join(logDir_, encode(cfg.name), encode(label), encode(fetch.kind) + ".log").str();
+        d.instance = name;
+        d.index = inst.info.jobs.size();
+        inst.info.jobs.push_back(fetch);
+        d.job = std::make_shared<dsl::DeclaredJob>(std::move(fetch));
+        declaredOf_[name].insert(d.job->id);
+        declared_.insert_or_assign(d.job->id, std::move(d));
+    }
+
     // Makes a task instance's python and pytest jobs run its configuration's
     // python toolchain: its interpreter, or its environment's with -I and
     // -B, reading the environment (PYTHON-001 rule 9). A rule that runs it
@@ -6132,6 +6366,15 @@ private:
                 if (auto at = perlLibAt_.find(lib->second.producer); at != perlLibAt_.end()) {
                     d.req.staged[StagedKey(lib->second.producer, "lib/")] = at->second;
                     d.req.staged[StagedKey(lib->second.producer, lib->second.text)] = at->second;
+                }
+            }
+            // The jars of the java toolchain's lock, at their fixed path
+            // (JAVA-001 rule 7).
+            if (auto jars = job.fields.find(java::ArtifactsField); jars != job.fields.end() && !jars->second.producer.empty()) {
+                std::lock_guard lock(mu_);
+                if (auto at = javaJarsAt_.find(jars->second.producer); at != javaJarsAt_.end()) {
+                    d.req.staged[StagedKey(jars->second.producer, std::string(java::ArtifactsDir) + "/")] = at->second;
+                    d.req.staged[StagedKey(jars->second.producer, jars->second.text)] = at->second;
                 }
             }
             stageDirectories(job, d.req.staged);  // DSL-002
@@ -8160,10 +8403,10 @@ private:
     // rule.autotools's autotools (AUTOTOOLS-001 rule 10),
     // rule.cmake's cmake (CMAKE-001 rule 11), the protobuf rules' proto
     // (PROTO-001 rule 3) and the FlatBuffers rules' flatbuffers
-    // (FLATBUF-001 rule 3).
+    // (FLATBUF-001 rule 3), and the Java rules' java (JAVA-003 rule 3).
     static bool transitive(const std::string& artifact) {
         return artifact == "headers" || artifact == "archive" || artifact == "modules" || artifact == "meson" || artifact == "cmake" || artifact == "autotools" ||
-               artifact == "proto" || artifact == "flatbuffers";
+               artifact == "proto" || artifact == "flatbuffers" || artifact == "java";
     }
 
     // Adds b's fields to a, list fields appended; duplicates are removed,
@@ -9043,6 +9286,19 @@ private:
             perlInterpreter = std::get<std::pair<dsl::Value, dsl::Value>>(found);
         }
         if (auto e = usePerlToolchain(cfg, te, perlInterpreter)) return RoundEnd{true, std::format("{}: {}", name, *e)};
+        // Its Java jobs use the configuration's java toolchain, and the jars
+        // of its lock if it sets artifacts (JAVA-001).
+        std::optional<std::pair<dsl::Value, dsl::Value>> javaHome;
+        if (const dsl::Toolchain* jt = cfg.JavaToolchain();
+            jt && !jt->task.empty() && std::any_of(te.jobs.begin(), te.jobs.end(), [](const dsl::DeclaredJob& j) { return java::UsesJdk(j.kind); })) {
+            auto found = javaFromTask(ctx, cfg, *jt, self);
+            if (auto* e = std::get_if<std::string>(&found)) {
+                if (e->empty()) return RoundEnd{true, std::nullopt};  // the build stopped, for another job's error
+                return RoundEnd{true, std::format("{}: {}", name, *e)};
+            }
+            javaHome = std::get<std::pair<dsl::Value, dsl::Value>>(found);
+        }
+        if (auto e = useJavaToolchain(cfg, te, javaHome)) return RoundEnd{true, std::format("{}: {}", name, *e)};
         // What tasks that require it see, made before the session's mutex is
         // taken: its own artifacts and those it passes up.
         std::map<std::string, dsl::ArtifactFields> visible;
@@ -9198,6 +9454,16 @@ private:
             auto tf = toolFiles(t, inst, instances_.at(inst).exports);
             if (auto* e = std::get_if<std::string>(&tf)) return *e;
             tools[t.name] = std::get<ToolFiles>(tf);
+            // A Java program's launcher runs with the java toolchain of the
+            // tool task's configuration (JAVA-003 rule 6).
+            if (const auto& jobs = instances_.at(inst).info.jobs;
+                std::any_of(jobs.begin(), jobs.end(), [](const dsl::DeclaredJob& j) { return j.kind == "java.bin"; })) {
+                const std::string& c = instances_.at(inst).info.config;
+                const dsl::Config* cp = nullptr;
+                if (auto it = configs_.find(c); it != configs_.end()) cp = &it->second;
+                else if (auto d = derived_.find(c); d != derived_.end()) cp = &d->second;
+                if (cp && cp->JavaToolchain()) tools[t.name].java_config = cp;
+            }
             instances_.at(name).tools_used[t.name] = inst;
             toolRefs.insert_or_assign(t.name, std::pair{t, inst});
         }
@@ -9299,6 +9565,7 @@ private:
         }
         if (opts_.run_jobs) declarePythonEnv(name, cfg, te);  // PYTHON-001
         if (opts_.run_jobs) declarePerlEnv(name, cfg, te);    // PERL-001
+        if (opts_.run_jobs) declareJavaEnv(name, cfg, te);    // JAVA-001
         if (opts_.run_jobs) declareJobs(name, def, params, cfg, te, reads, tools, programs, stagedShared, seenSyslibs, seenModules, seenModuleHeaders,
                                         taskToolchain, seenEnv);
         if (group) {

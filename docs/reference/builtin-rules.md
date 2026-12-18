@@ -1378,6 +1378,34 @@ params: [Zig programs](../guide/zig.md).
 `archive` or `shared`, the library's path, and `rule.zig.test` `report`,
 the path of `<task>.xml`, as results for the later use lines of the task.
 
+## rule.java.library, rule.java.executable and rule.java.test
+
+Compile Java with the configuration's java toolchain's JDK against its
+locked Maven artifacts, and run JUnit tests with the JUnit console
+launcher, over the jobs `java.compile`, `java.bin`, `java.list`,
+`java.test` and `java.report`. Guide, with the params: [Java programs and
+JUnit tests](../guide/java.md).
+
+| Rule | Artifact | Fields | Transitive |
+| --- | --- | --- | --- |
+| `rule.java.library` | `java` | `jar`: the task's jar; `maven`: its Maven artifacts | yes |
+| `rule.java.executable` | `java` | as `rule.java.library` | yes |
+| `rule.java.executable` | `bin` | `program`: the launcher `<name>` (`<name>.cmd` on Windows); `files`: `lib/`, the jars it runs | no |
+| `rule.java.test` | `report` | `files`: `<task>.xml` | no |
+| `rule.java.test` | `junit` (session) | `files`: `<task>.xml`, as `report`, and each `java.test` job's report | no |
+
+`rule.java.library` and `rule.java.executable` also provide `jar`, and
+`rule.java.executable` `program`, and `rule.java.test` `report`, the path
+of `<task>.xml`, as results for the later use lines of the task. A
+configuration's java toolchain also runs the job `java.artifacts`, which
+belongs to no rule: Jolt fetches the lock's jars and checks their sha256.
+
+`rule.java.test`'s test jobs (`java.test`, or with `parallel = true` the
+jobs `java.list` creates, one per test class) have `keep_going = true` and
+`java.report` has `after_failure = true` ([keep_going and
+after_failure](language.md#keep_going-and-after_failure), ENGINE-018), as
+for `rule.pytest`.
+
 ## rule.pytest
 
 Run Python tests with pytest, with the interpreter and environment of the

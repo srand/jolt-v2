@@ -24,6 +24,7 @@
 #include "ident/python.hpp"
 #include "ident/rust.hpp"
 #include "ident/zig.hpp"
+#include "ident/java.hpp"
 #include "ident/nix.hpp"
 #include "pkgconfig/pkgconfig.hpp"
 #include "sandbox/sandbox.hpp"
@@ -51,6 +52,9 @@ struct ToolFiles {
     std::optional<dsl::Value> program;          // a path: a workspace file or another job's output
     std::map<std::string, dsl::Value> programs; // named programs, by name
     std::vector<dsl::Value> files;              // the programs and every other file of the artifact
+    // For a Java program's launcher (JAVA-003 rule 6): the configuration of
+    // the tool task, whose java toolchain the job that runs it gets.
+    const dsl::Config* java_config = nullptr;
 };
 
 // An environment variable a dependency exports (DSL-016), with the outputs of
@@ -626,6 +630,8 @@ public:
     void SetZigLookup(ZigLookup l) { zigLookup_ = std::move(l); }
     using PerlLookup = std::function<std::optional<ident::PerlToolchain>(const dsl::Config&)>;
     void SetPerlLookup(PerlLookup l) { perlLookup_ = std::move(l); }
+    using JavaLookup = std::function<std::optional<ident::JavaToolchain>(const dsl::Config&)>;
+    void SetJavaLookup(JavaLookup l) { javaLookup_ = std::move(l); }
 
     // The builtin configuration host (DSL-005) for an execution platform,
     // its os and arch, whose C/C++ toolchain links the build scripts and
@@ -636,8 +642,8 @@ public:
     void SetHostConfig(HostConfig h) { hostConfig_ = std::move(h); }
 
     // With --remote (DIST-001): the identity of a configuration's toolchain
-    // of a kind, "cxx" (its C/C++ toolchain), "go", "rust", "zig", "python"
-    // or "perl" (GO-001, RUST-001, ZIG-001, PYTHON-001, PERL-001), is the one the scheduler chose, or an error if none is
+    // of a kind, "cxx" (its C/C++ toolchain), "go", "rust", "zig", "python",
+    // "perl" or "java" (GO-001, RUST-001, ZIG-001, PYTHON-001, PERL-001, JAVA-001), is the one the scheduler chose, or an error if none is
     // available; it may block until it is known. Nothing for a toolchain
     // whose identity the client computes on this machine: a Nix toolchain
     // in a build that has a Nix environment (CXX-005, DIST-005). With the
@@ -781,6 +787,12 @@ public:
     // The same for its zig toolchain (DSL-023, ZIG-001).
     std::optional<std::string> CheckZigToolchain(const dsl::Config& c) {
         auto t = zigToolchain(c);
+        if (auto* e = std::get_if<std::string>(&t)) return *e;
+        return std::nullopt;
+    }
+    // The same for its java toolchain's JDK (DSL-023, JAVA-001 rule 11).
+    std::optional<std::string> CheckJavaToolchain(const dsl::Config& c) {
+        auto t = javaToolchain(c);
         if (auto* e = std::get_if<std::string>(&t)) return *e;
         return std::nullopt;
     }
@@ -943,6 +955,7 @@ private:
     PythonLookup pythonLookup_;
     ZigLookup zigLookup_;
     PerlLookup perlLookup_;
+    JavaLookup javaLookup_;
     HostConfig hostConfig_;
     RemoteToolchain remoteToolchain_;
     RemoteClangTidy remoteClangTidy_;
@@ -961,6 +974,7 @@ private:
     // An http job, which runs no command (DOWNLOAD-001).
     RunResult runHttp(const RunRequest& req);
     RunResult runPerlFetch(const RunRequest& req);  // PERL-001 rule 5
+    RunResult runJavaArtifacts(const RunRequest& req);  // JAVA-001 rule 7
     // A patch job, which copies a directory and applies patch files to the
     // copy without a command (PATCH-001), with the request's paths relative
     // to root.
@@ -1173,6 +1187,14 @@ private:
     gopp::sync::Mutex zigMu_;
     std::map<std::string, std::variant<ident::ZigToolchain, std::string>> zigToolchains_;     // by configuration name
     std::map<std::string, std::variant<ident::ZigToolchain, std::string>> ownZigToolchains_;  // with --remote, this machine's (DIST-006)
+    // The JDK of a configuration's java toolchain, found on this machine's
+    // PATH and identified once per build (JAVA-001); with --remote, as for
+    // go.
+    std::variant<ident::JavaToolchain, std::string> javaToolchain(const dsl::Config& c, bool own = false);
+    std::variant<ident::JavaToolchain, std::string> discoverJava(const dsl::Config& c);
+    gopp::sync::Mutex javaMu_;
+    std::map<std::string, std::variant<ident::JavaToolchain, std::string>> javaToolchains_;     // by configuration name
+    std::map<std::string, std::variant<ident::JavaToolchain, std::string>> ownJavaToolchains_;  // with --remote, this machine's (DIST-006)
     // The interpreter of a configuration's python toolchain, found on this
     // machine's PATH and identified once per build (PYTHON-001); with
     // --remote, as for go.

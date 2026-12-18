@@ -93,6 +93,7 @@ std::vector<ConfiguredToolchain> DetectToolchains(const std::string& path_env) {
     if (auto zig = ident::FindOnPath("zig", path_env); zig && executable(*zig)) out.push_back(ConfiguredToolchain{"zig", *zig});  // ZIG-001
     if (auto py = ident::FindOnPath("python3", path_env); py && executable(*py)) out.push_back(ConfiguredToolchain{"python", *py});
     if (auto pl = ident::FindOnPath("perl", path_env); pl && executable(*pl)) out.push_back(ConfiguredToolchain{"perl", *pl});  // PERL-001
+    if (auto jc = ident::FindOnPath("javac", path_env); jc && executable(*jc)) out.push_back(ConfiguredToolchain{"java", *jc});  // JAVA-001
     return out;
 }
 
@@ -191,6 +192,14 @@ std::variant<WorkerToolchain, std::string> identifyGoOrRust(const ConfiguredTool
         w.python = std::get<ident::PythonToolchain>(std::move(found));
         w.version = w.python->version;
         w.identity = w.python->identity;
+    } else if (t.kind == "java") {
+        // Its links followed, as the client's executor finds javac
+        // (JAVA-001 rules 1 and 2).
+        auto found = ident::DiscoverJava(exe, index, cache_dir);
+        if (auto* e = std::get_if<std::string>(&found)) return std::format("{}: {}", t.driver, *e);
+        w.java = std::get<ident::JavaToolchain>(std::move(found));
+        w.version = w.java->version;
+        w.identity = w.java->identity;
     } else if (t.kind == "perl") {
         // Its links followed, as the client's executor finds perl
         // (PERL-001 rules 1 and 9).
@@ -224,7 +233,9 @@ std::variant<WorkerToolchain, std::string> IdentifyToolchain(const ConfiguredToo
         return std::format("{}: an msvc toolchain is an installed msvc, which Jolt finds only on Windows (CXX-009)", t.driver);
 #endif
     }
-    if (t.kind == "go" || t.kind == "rust" || t.kind == "zig" || t.kind == "python" || t.kind == "perl") return identifyGoOrRust(t, cache_dir, path_env);
+    if (t.kind == "go" || t.kind == "rust" || t.kind == "zig" || t.kind == "python" || t.kind == "perl" || t.kind == "java") {
+        return identifyGoOrRust(t, cache_dir, path_env);
+    }
     // Kept in its cache directory between runs (IDENT-003).
     auto spec = ident::CachedDiscoverGnuToolchain(t.kind, CxxDriver(t), nullptr, {}, cache_dir);
     if (auto* e = std::get_if<std::string>(&spec)) return *e;

@@ -131,8 +131,9 @@ task jolt.verify {
   # FLATBUF-001), and PKG_CONFIG_PATH, where the tests of their C++ rules
   # find the static protobuf, gRPC and FlatBuffers libraries (PROTO-001,
   # FLATBUF-001), and JOLT_TEST_XWIN, the msvc CRT and Windows SDK that the
-  # tests of an msvc toolchain from a task build with (DSL-016, CXX-004):
-  # shell.nix sets these variables to paths in /nix/store, which host.git
+  # tests of an msvc toolchain from a task build with (DSL-016, CXX-004),
+  # and JOLT_TEST_JAVA_JUNIT, the JUnit console launcher's jar that the
+  # tests of rule.java.test serve (JAVA-004): shell.nix sets these variables to paths in /nix/store, which host.git
   # and host.rustc make readable.
   env = [
     "PKG_CONFIG_PATH",
@@ -145,6 +146,7 @@ task jolt.verify {
     "JOLT_TEST_PYTHON_PYTEST",
     "JOLT_TEST_PYTHON_MKDOCS",
     "JOLT_TEST_XWIN",
+    "JOLT_TEST_JAVA_JUNIT",
   ]
   # The tests start Jolt sandboxes of their own, which detect their own
   # violations (SANDBOX-009).
@@ -171,6 +173,7 @@ task jolt.verify {
     use host.flatc
     use host.go
     use host.zig
+    use host.javac
     use host.autoreconf
     use host.autoconf
     use host.autoheader

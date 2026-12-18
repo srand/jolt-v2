@@ -1,0 +1,9 @@
+# The javac on PATH, of version 21, with the Maven artifacts that
+# maven.lock pins by their hashes (JAVA-001). jolt maven lock writes the
+# lock from Maven Central's POMs (JAVA-002); Jolt fetches the jars in a
+# java.artifacts job, cached.
+toolchain jdk21 : java {
+  version   = "21"
+  artifacts = ["com.google.guava:guava:33.3.1-jre", "org.junit.platform:junit-platform-console-standalone:1.11.3"]
+  lock      = "maven.lock"
+}
