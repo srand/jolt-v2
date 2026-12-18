@@ -4,9 +4,12 @@
 # The C++ settings Jolt's own code is compiled with: C++26 with static
 # reflection (ADR-0001), warnings as errors (DSL-020). Its raw flags are
 # C++ options, in cxx.cxxflags, which C and assembly sources don't get.
+# A release build (optimized for speed, NDEBUG) with line tables only
+# (CXX-018), so that the traceback go++ prints on SIGQUIT or a crash names
+# Jolt's functions, files and lines, without full debug information.
 preset jolt.cxx {
+  use preset.cxx.release_traceback
   cxx.std      = "c++26"
-  cxx.optimize = "speed"
   cxx.warnings = "error"
   cxx.cxxflags = ["-freflection", "-pedantic", "-Wno-unused-parameter", "-fno-omit-frame-pointer"]
 }
