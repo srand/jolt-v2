@@ -9356,6 +9356,13 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     }
     filter.Close();
     if (req.command_ended) req.command_ended();
+    // doxygen's XML records its configuration with the workspace's path
+    // on this machine: written as /jolt/ws, it is the same on every machine
+    // (DOCS-002 rule 6, CXX-001 rule 2).
+    if (doxygenJob && !r.cancelled && !r.timed_out && r.exit_code == 0) {
+        const std::string xml = slash(slash(stage, "out"), std::string(docs::DoxyfileXml));
+        if (auto text = readWhole(xml)) writeText(xml, docs::WithFixedWorkspace(*text, root));
+    }
     // What it produced of session artifacts, whether it succeeded or
     // failed, unless it was cancelled (ENGINE-016 rule 2).
     if (req.session_out && !r.cancelled) req.session_out(slash(stage, "out"));

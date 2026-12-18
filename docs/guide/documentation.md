@@ -44,8 +44,9 @@ task site {
 
 `jolt build site` runs one `mkdocs.build` job, which runs
 `python -m mkdocs build --strict` in `config`'s directory, and leaves the
-site in `.jolt/out/<config>/site/html/`, with `html/index.html` as its
-entry page.
+site in `.jolt/out/<config>/site/html/`, with `index.html` there as its
+entry page: the artifact's directory holds the site's files directly,
+not the job's `html/` directory.
 
 The job reads `config`, every file below `docs` and the files of `data`,
 and nothing else of the workspace: a theme or plugin that reads another
@@ -145,11 +146,14 @@ The job reads only the Doxyfile and the files of `inputs` and `data`: a
 file the Doxyfile names that the task doesn't declare fails the job with
 the sandbox's error naming it. It runs with `SOURCE_DATE_EPOCH=0` and
 without timestamps, so the pages hold no date, time, user or machine
-name.
+name. Pages name files by their path in the workspace, and the
+`xml/Doxyfile.xml` that doxygen writes with `xml = true` names the
+workspace by its fixed path `/jolt/ws`, so a workspace elsewhere, on
+this machine or another, gives the same bytes.
 
 Requesting the task leaves the pages in `.jolt/out/<config>/lib.docs/html/`,
-with `html/index.html`, and with `xml = true` doxygen's XML in `xml/`,
-with `xml/index.xml`. The rule provides `html` and, with `xml = true`,
+with `index.html` there, and with `xml = true` doxygen's XML in
+`.jolt/out/<config>/lib.docs/xml/`, with `index.xml`. The rule provides `html` and, with `xml = true`,
 `xml` to the later use lines of the task.
 
 Graphs need graphviz's `dot`, which the task grants in the use block;

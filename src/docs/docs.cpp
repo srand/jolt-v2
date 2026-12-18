@@ -321,6 +321,36 @@ std::string Failure(const dsl::DeclaredJob& job, int exit_code, const std::strin
     return std::format("doxygen exited with status {}{}", exit_code, output.empty() ? std::string() : ":\n" + trimmed(output));
 }
 
+std::string WithFixedWorkspace(std::string text, const std::string& root) {
+    const std::string fixed = "/jolt/ws";
+    if (root.empty() || root == fixed) return text;
+    for (std::size_t at = 0; (at = text.find(root, at)) != std::string::npos;) {
+        // Only the root itself, or a path below it.
+        const std::size_t end = at + root.size();
+        const char next = end < text.size() ? text[end] : '\0';
+        if (next == '/' || next == ']' || next == '"' || next == '<' || next == '\0' || next == '\'') {
+            text.replace(at, root.size(), fixed);
+            at += fixed.size();
+        } else {
+            at = end;
+        }
+    }
+    return text;
+}
+
+bool RootedArtifact(const std::string& kind, const std::string& art) {
+    if (kind == "mkdocs.build") return art == "html";
+    if (kind == "doxygen") return art == "html" || art == "xml";
+    return false;
+}
+
+std::string RootedPath(const std::string& art, const std::string& rel) {
+    const std::string prefix = art + "/";
+    if (rel == art || rel == prefix) return "";
+    if (rel.starts_with(prefix)) return rel.substr(prefix.size());
+    return rel;
+}
+
 std::optional<dsl::HostDef> FallbackHost(const std::string& name) {
     if (name != "doxygen" && name != "dot") return std::nullopt;
     dsl::HostDef h;

@@ -20,6 +20,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -87,6 +88,25 @@ std::size_t DoxygenWarnings(const std::string& output);
 // doxygen with warnings_as_errors, the number of warnings, otherwise its
 // output (DOCS-001 rule 4, DOCS-002 rule 5).
 std::string Failure(const dsl::DeclaredJob& job, int exit_code, const std::string& output);
+
+// The file of doxygen's XML output that records its configuration, with
+// absolute paths.
+inline constexpr std::string_view DoxyfileXml = "xml/Doxyfile.xml";
+
+// text with the workspace's root on this machine written as /jolt/ws, the
+// workspace's fixed path (CXX-001 rule 2).
+std::string WithFixedWorkspace(std::string text, const std::string& root);
+
+// Whether the artifact art of a job of the kind is placed in .jolt/out
+// without the job's directory of the same name: the html artifact of
+// mkdocs.build and doxygen jobs, and doxygen's xml, so that
+// .jolt/out/<config>/<task>/html/ holds index.html (DOCS-001 rule 6,
+// DOCS-002 rule 7).
+bool RootedArtifact(const std::string& kind, const std::string& art);
+
+// rel, a path in the job's output, without the directory art/: "html/"
+// for "html/" itself, and "html/index.html" for "html/html/index.html".
+std::string RootedPath(const std::string& art, const std::string& rel);
 
 // doxygen and dot when the workspace doesn't define them: builtin host
 // programs, doxygen without dirs and dot with "../lib", where its plugins

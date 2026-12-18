@@ -7640,7 +7640,19 @@ private:
                    std::vector<JobId> deps) {
         auto fps = fps_;
         auto fpsMu = fpsMu_;
-        return build_.Add(JobSpec{"fetch", name + " " + art, std::move(deps), [this, files, dir, taskDir, fps, fpsMu, name, art](JobContext& ctx) -> JobError {
+        // The files of a docs job's html or xml artifact are placed below
+        // the artifact's directory without the job's html/ or xml/, so that
+        // .jolt/out/<config>/<task>/html/ holds index.html (DOCS-001 rule 6,
+        // DOCS-002 rule 7).
+        std::set<std::string> rooted;
+        for (const auto& f : files) {
+            if (f.producer.empty()) continue;
+            if (auto it = declared_.find(f.producer); it != declared_.end() && it->second.job && docs::RootedArtifact(it->second.job->kind, art)) rooted.insert(f.producer);
+        }
+        return build_.Add(JobSpec{"fetch", name + " " + art, std::move(deps), [this, files, dir, taskDir, fps, fpsMu, name, art, rooted](JobContext& ctx) -> JobError {
+            auto placedAt = [&](const dsl::Value& f, const std::string& rel) {
+                return below(dir, rooted.contains(f.producer) ? docs::RootedPath(art, rel) : rel);
+            };
             // The outputs of rule.ninja's import job stand for those of the
             // jobs it created, which it waits for then (NINJA-001 rule 12).
             {
@@ -7680,7 +7692,7 @@ private:
                     // A clone, a hard link or a copy of the local
                     // cache's file (ENGINE-004 rule 15).
                     std::vector<cache::LocalCache::Linked> linked;
-                    auto e = cache_->ExtractFile(ident::Hex(fp), f.text, below(dir, f.text), cache::LocalCache::Place::out, &linked);
+                    auto e = cache_->ExtractFile(ident::Hex(fp), f.text, placedAt(f, f.text), cache::LocalCache::Place::out, &linked);
                     addOutLinks(ident::Hex(fp), linked);
                     if (e) return e;
                     // With it, the files its job added to the artifact
@@ -7688,7 +7700,7 @@ private:
                     // library's soname names (AUTOTOOLS-001 rule 9).
                     for (const auto& a : AddedWith(*cache_, ident::Hex(fp), f.text)) {
                         linked.clear();
-                        e = cache_->ExtractFile(ident::Hex(fp), a, below(dir, a), cache::LocalCache::Place::out, &linked);
+                        e = cache_->ExtractFile(ident::Hex(fp), a, placedAt(f, a), cache::LocalCache::Place::out, &linked);
                         addOutLinks(ident::Hex(fp), linked);
                         if (e) return e;
                     }
@@ -7708,7 +7720,7 @@ private:
             if (emailPlan_ && (art == "report" || art == "coverage")) {
                 PlacedArtifact pa{name, art, {}};
                 for (const auto& f : files) {
-                    pa.paths.push_back(f.producer.empty() ? below(dir, placement(f, taskDir)) : below(dir, f.text));
+                    pa.paths.push_back(f.producer.empty() ? below(dir, placement(f, taskDir)) : placedAt(f, f.text));
                 }
                 std::lock_guard lock(logMu_);
                 placedReports_.push_back(std::move(pa));

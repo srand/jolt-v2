@@ -1161,6 +1161,10 @@ the params: [Documentation](../guide/documentation.md#a-mkdocs-site).
 | --- | --- | --- | --- |
 | `rule.mkdocs` | `html` | `dir`: `html/`, the site, with `html/index.html` | no |
 
+In `.jolt/out/<config>/<task>/html/` the site's files are placed directly,
+`index.html` among them, without the job's `html/` directory; the same
+holds for `rule.doxygen`'s `html` and `xml`.
+
 `rule.mkdocs` also provides `html`, the site's directory, as a result for
 the later use lines of the task. The job reads `config`, every file below
 `docs` and `data`, without network, and runs with `SOURCE_DATE_EPOCH=0`

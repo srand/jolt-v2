@@ -132,6 +132,17 @@ protected:
         }
     }
     void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
+    // The workspace moved to another absolute path, with its own empty
+    // cache, as on another machine: what it builds there runs again.
+    void relocate() {
+        MakeTreeWritable(ws);
+        RemoveAll(Join(ws, ".jolt"));
+        const std::string to = Join(base, "elsewhere", "a", "longer", "path", "ws");
+        MkdirAll(Join(base, "elsewhere", "a", "longer", "path"));
+        ASSERT_EQ(gopp::os::Rename(ws, to), nullptr);
+        ws = to;
+        cache = Join(base, "cache-elsewhere");
+    }
     std::size_t count(const std::string& what) const {
         std::size_t n = 0;
         for (std::size_t at = printed.find(what); at != std::string::npos; at = printed.find(what, at + 1)) ++n;
@@ -284,9 +295,9 @@ rule apiref {
         o.pip_index_url = server->URL.str() + "/simple";
         return RunSession(o);
     }
-    // The site: the directory html/ of the job's output, which the artifact
-    // html of .jolt/out/linux-amd64/<task>/ holds (rule 6, ENGINE-004).
-    std::string html(const std::string& task = "site") const { return Join(ws, ".jolt/out/linux-amd64", task, "html", "html"); }
+    // The site: the artifact html, at .jolt/out/linux-amd64/<task>/html/
+    // (rule 6).
+    std::string html(const std::string& task = "site") const { return Join(ws, ".jolt/out/linux-amd64", task, "html"); }
 };
 
 }  // namespace
@@ -530,10 +541,9 @@ config linux-amd64-gcc {
         o.print = [this](const std::string& s) { printed += s; };
         return RunSession(o);
     }
-    // A file of an artifact: html/index.html of the artifact html, which
-    // holds the directory html/ of the job's output (rule 7, ENGINE-004),
-    // or of xml.
-    std::string out(const std::string& rel) const { return Join(ws, ".jolt/out/linux-amd64-gcc/lib.docs", rel.substr(0, rel.find('/')), rel); }
+    // A path in .jolt/out/linux-amd64-gcc/lib.docs/, where the artifacts
+    // html and xml are (rule 7).
+    std::string out(const std::string& rel) const { return Join(ws, ".jolt/out/linux-amd64-gcc/lib.docs", rel); }
     // The configuration Jolt wrote for the task's doxygen job.
     static std::string config(const SessionResult& r) {
         auto jobs = jobsOf(r, "lib.docs@linux-amd64-gcc", "doxygen");
@@ -558,7 +568,7 @@ TEST_F(DoxygenTest, DOCS002_S01_TheApiPagesAreGeneratedIntoTheHtmlArtifact) {
         EXPECT_TRUE(has(c, s)) << s << "\n" << c;
     }
     EXPECT_TRUE(IsRegular(out("html/index.html"))) << printed;
-    EXPECT_FALSE(Exists(Join(ws, ".jolt/out/linux-amd64-gcc/lib.docs/xml"))) << printed;
+    EXPECT_FALSE(Exists(out("xml"))) << printed;
     // The function is documented.
     bool documented = false;
     for (const auto& [rel, text] : tree(out("html"))) documented = documented || has(text, "Parses text.");
@@ -710,4 +720,58 @@ TEST_F(DoxygenTest, DOCS002_AGrantedDotDrawsTheDoxyfilesGraphs) {
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_TRUE(has(config(r), "DOT_PATH = \"${host.dot}\"")) << config(r);
     EXPECT_GT(graphs(), 0u) << printed;
+}
+
+TEST_F(MkdocsTest, DOCS001_S04_TheSiteIsTheSameInAWorkspaceAtAnotherPath) {
+    // Rule 5: byte-identical sites on every machine, where the workspace
+    // and the cache are elsewhere.
+    auto r = run({"site@linux-amd64"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const auto saved = tree(html());
+    ASSERT_FALSE(saved.empty());
+    const std::string first = ws;
+    relocate();
+    ASSERT_FALSE(HasFatalFailure());
+    r = run({"site@linux-amd64"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(count("succeeded site@linux-amd64 mkdocs.build"), 1u) << printed;
+    const auto now = tree(html());
+    ASSERT_EQ(now.size(), saved.size());
+    for (const auto& [rel, bytes] : saved) {
+        ASSERT_TRUE(now.contains(rel)) << rel;
+        EXPECT_TRUE(now.at(rel) == bytes) << rel << " differs";
+        EXPECT_FALSE(has(bytes, first)) << rel;
+        EXPECT_FALSE(has(now.at(rel), ws)) << rel;
+    }
+}
+
+TEST_F(DoxygenTest, DOCS002_S05_ThePagesAreTheSameInAWorkspaceAtAnotherPath) {
+    // Rule 6: byte-identical html and xml on every machine, where the
+    // workspace and the cache are elsewhere.
+    task({{"xml", "true"}});
+    auto r = run({"lib.docs"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    auto both = [&] {
+        auto t = tree(out("html"));
+        for (auto& [rel, bytes] : tree(out("xml"))) t["xml/" + rel] = std::move(bytes);
+        return t;
+    };
+    const auto saved = both();
+    ASSERT_TRUE(saved.contains("index.html"));
+    ASSERT_TRUE(saved.contains("xml/index.xml"));
+    const std::string first = ws;
+    relocate();
+    ASSERT_FALSE(HasFatalFailure());
+    r = run({"lib.docs"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(count("succeeded lib.docs@linux-amd64-gcc doxygen"), 1u) << printed;
+    const auto now = both();
+    ASSERT_EQ(now.size(), saved.size());
+    for (const auto& [rel, bytes] : saved) {
+        ASSERT_TRUE(now.contains(rel)) << rel;
+        EXPECT_TRUE(now.at(rel) == bytes) << rel << " differs";
+        // No page holds either workspace's absolute path.
+        EXPECT_FALSE(has(bytes, first)) << rel;
+        EXPECT_FALSE(has(now.at(rel), ws)) << rel;
+    }
 }
