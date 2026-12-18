@@ -19,7 +19,7 @@
     "A job that reads an artifact depends on the job that makes that artifact available: the lookup job if it hit, otherwise the executing job that the lookup created.",
     "When an executing job that produces a requested artifact succeeds, its output is placed in the output directory; if it ran on a worker, it is fetched from the shared cache, where the worker uploaded it (DIST-001).",
     "A build in which every needed job hits executes no command; it runs only parse, instantiate, lookup and fetch jobs.",
-    "A requested artifact is placed at .jolt/out/<config>/<task>/<artifact>/, where <task> is the task name followed by +<param>=<value> for each parameter bound to a value other than its default (the default the task declares; a value that jolt build -d gives counts as bound, DSL-004), in the order the task declares them: the task instance as written in a request (DSL-004), with + in place of :, which a file name on Windows can't hold. For example, lib:debug=true@linux-amd64-gcc places its archive at .jolt/out/linux-amd64-gcc/lib+debug=true/archive/.",
+    "A requested artifact is placed at .jolt/out/<config>/<task>/<artifact>/, where <task> is the task name followed by +<param>=<value> for each parameter bound to a value other than its default (the default the task declares; a value that jolt build -d gives counts as bound, DSL-004), in the order the task declares them: the task instance as written in a request (DSL-004), with + in place of :, which a file name on Windows can't hold. For example, lib:debug=true@linux-amd64-gcc places its archive at .jolt/out/linux-amd64-gcc/lib+debug=true/archive/. An artifact laid out with DSL-037's placement operators is placed as its laid-out tree, the output of its artifact.layout job (DSL-037 rules 5 and 6).",
     "In the task name, parameter names and values of that path, the characters '%', '+', '=', '/', '\\', ':', '*', '?', '\"', '<', '>', '|' and control characters (U+0000 to U+001F) are percent-encoded as % followed by two upper-case hex digits per UTF-8 byte; every other character, _ included, is kept. For example, poky_sdk places its artifacts at .jolt/out/<config>/poky_sdk/, and lib:name=a+b/c places its archive at .jolt/out/linux-amd64-gcc/lib+name=a%2Bb%2Fc/archive/.",
     "When a build starts, .jolt/out is emptied. A build that fails or is interrupted leaves in .jolt/out the requested artifacts placed there before it stopped scheduling (ENGINE-003 rules 8 and 10), and nothing from earlier builds: an artifact built or fetched whose placement job hadn't started when the build stopped isn't placed; it stays in the local cache.",
     "jolt build --force (ENGINE-007) and jolt build --salt (ENGINE-008) make jobs miss the cache; there is no other option to ignore cache hits in the first release.",
@@ -61,7 +61,7 @@
       "integration",
       "performance"
     ],
-    "notes": " Amended 2026-12-17 by ENGINE-019: rule 1, alias tasks that require each other."
+    "notes": " Amended 2026-12-17 by ENGINE-019: rule 1, alias tasks that require each other. Amended 2026-12-18 by DSL-037 (user-approved)."
   },
   "open_questions": []
 }

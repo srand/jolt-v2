@@ -17,7 +17,7 @@
     "Each job writes the program's JUnit XML report (--gtest_output=xml). The task exports the reports as its report artifact, one file per program, named <task of the program>.xml, so that requesting the task runs its jobs (ENGINE-004) and leaves the reports in the output directory. The rule also provides (DSL-008) report, those report files, for the later use lines of the same task.",
     "A job whose program exits with a non-zero status fails. Its line is followed by the program's output (ENGINE-006), and the build's error names the job's task instance, the program's task and the names of the failed tests, as Suite.Name, read from the report; if the program wrote no report, for example because it crashed, the error says so and gives its exit status or signal.",
     "A job's fingerprint covers its program and the values of the googletest. params (IDENT-001), so a run with the same program and values that succeeded is found in the cache and not run again (CACHE-001), and changing a value runs the programs again; jolt build --force runs them again regardless (ENGINE-007). A failed run isn't stored in the cache.",
-    "The program runs in the job's sandbox (SANDBOX-001) with its bin artifact staged, so that the shared libraries beside it are found (CXX-003), and, if a toolchain from a task built it, with that toolchain's artifact, whose loader and shared libraries it runs with (DSL-034), and reads nothing else of the workspace than what the job declares."
+    "The program runs in the job's sandbox (SANDBOX-001) with its bin artifact staged, so that the shared libraries beside it are found (CXX-003), and, if a toolchain from a task built it, with that toolchain's artifact, whose loader and shared libraries it runs with (DSL-034), and reads nothing else of the workspace than what the job declares. By DSL-037 rule 11 the program's lib artifact is staged too, beside its bin artifact, so that it finds its shared libraries through its rpath."
   ],
   "invariants": [
     "IDENT-INV-001"
@@ -42,7 +42,7 @@
       "acceptance",
       "unit"
     ],
-    "notes": "Rule params that requests can set directly, and rethinking components and classes as namespaces (DSL-010), are separate requirements. Jolt's own jolt.verify (rules/jolt.rules) can move to this rule once it is built. The language server (IDE-001) and the DSL documentation follow. Amended 2026-12-17 (user-approved, DSL-034): rule 9, the toolchain artifact of a program built with a toolchain from a task."
+    "notes": "Rule params that requests can set directly, and rethinking components and classes as namespaces (DSL-010), are separate requirements. Jolt's own jolt.verify (rules/jolt.rules) can move to this rule once it is built. The language server (IDE-001) and the DSL documentation follow. Amended 2026-12-17 (user-approved, DSL-034): rule 9, the toolchain artifact of a program built with a toolchain from a task. Amended 2026-12-18 by DSL-037 (user-approved)."
   },
   "open_questions": []
 }

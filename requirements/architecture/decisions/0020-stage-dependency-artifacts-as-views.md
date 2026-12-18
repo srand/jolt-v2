@@ -2,7 +2,7 @@
 
 - **Status:** accepted (2026-12-01)
 - **Date:** 2026-12-01
-- **Requirements:** SANDBOX-001 (rules 16-17, S15, S16), CACHE-001 (rules 11-12, S08, S09, S11, S12),
+- **Requirements:** DSL-037 (amendment 2026-12-18), SANDBOX-001 (rules 16-17, S15, S16), CACHE-001 (rules 11-12, S08, S09, S11, S12),
   ENGINE-006 (rules 23-25, S22-S25); affects CXX-001, DSL-008, DSL-016, CACHE-004,
   CACHE-005, DIST-001, DIST-003; ADR-0008
 
@@ -170,3 +170,15 @@ each into a bind mount instead of a tree of links.
   dependency (it can't today either), or a platform whose kernel refuses the
   binds (the sandbox's probe would then have to try one, and fall back to
   links).
+
+## Amendment 2026-12-18: laid-out artifacts (DSL-037)
+
+An artifact whose export block uses DSL-037's placement operators (`/`,
+`as`, `outputs(..., strip)`) is laid out by an `artifact.layout` job,
+which Jolt performs itself: it writes the artifact's tree into its own
+output, each file placed from the local cache as ENGINE-004 rule 15 places a
+file in `.jolt/out` (clone, else hard link to the cache's read-only file,
+else copy). For such an artifact the view of this decision is the
+`artifact.layout` job's output: a dependent job still gets the artifact as one
+read-only directory, and no rename, strip or merge happens at staging. An
+artifact without placement operators is staged as before.
