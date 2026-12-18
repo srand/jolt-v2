@@ -6249,12 +6249,12 @@ requirements:
   # rule 2, src/engine/maven_lock.cpp), and the NuGet jobs: dotnet.packages
   # (DOTNET-001 rule 9), whose credential hosts are the source's and its
   # package base address's, and jolt generate nuget.lock (DOTNET-002 rule 2,
-  # NugetLock in src/engine/session.cpp). The npm (NODE-001) parts of rules
-  # 2, 6 and 7 are pending: those jobs
-  # plug into the same lookup (download::Options::credentials and
-  # Executor::CredentialHosts) once they exist; S01 (npm.packages) and S09's
-  # npm job are verified with the
-  # http job and the scheduler's placement in their place. Rule 4's
+  # NugetLock in src/engine/session.cpp), and npm.packages (NODE-001 rule
+  # 4), which fetches through runLockfileFetch with
+  # download::Options::credentials, its errors redacted, and whose
+  # credential host is the job's registry (Executor::CredentialHosts). S01
+  # with npm.packages (node_test.cpp); S09's npm job is verified with the
+  # http job and the scheduler's placement in its place. Rule 4's
   # registry+https:// (git index) alternative registries are pending: only
   # sparse+https:// registries are fetched. Rule 7's submodule hosts are
   # pending: the client lists the url's host, not those of .gitmodules.
@@ -6309,6 +6309,9 @@ requirements:
         ref: tests/acceptance/java_test.cpp#JavaTest.DOWNLOAD003
       - kind: acceptance
         ref: tests/acceptance/maven_lock_test.cpp#MavenLockTest.DOWNLOAD003
+      # S01 and rule 2's npm part: npm.packages with the registry's token.
+      - kind: acceptance
+        ref: tests/acceptance/node_test.cpp#NodeTest.DOWNLOAD003
       # Rule 2's NuGet parts: dotnet.packages and jolt generate nuget.lock;
       # rule 7's credential hosts of dotnet.packages.
       - kind: acceptance
@@ -6521,6 +6524,103 @@ requirements:
         ref: tests/acceptance/sbom_test.cpp#SbomTest.SBOM001
       - kind: unit
         ref: tests/sbom/sbom_test.cpp#SBOM001
+  # NODE-001: the toolchain kind node (src/dsl/config.cpp), found and
+  # identified as a java toolchain is (src/ident/node.cpp: the canonical
+  # node, node --version, npm's package directory from npm's links or the
+  # prefix's lib/node_modules/npm, and the hashes of node, npm's directory
+  # and include/node, or a Nix node's store closures), its version checked
+  # before the build (Session, CheckNodeToolchain); a toolchain from a task
+  # (Session::nodeFromTask, the fields jolt.node and jolt.npm), whose
+  # identity is the producing jobs' fingerprints. npm.packages
+  # (Executor::runNpmPackages over runLockfileFetch, src/node/npm.cpp:
+  # package-lock.json v2/v3, the registry from npm_config_registry, which
+  # the session sets as the job's registry field, URLs of registry.npmjs.org
+  # mapped to it, sha512 checked, the tarballs written as npm's cacache
+  # content) and npm.install (src/node/primitives.cpp and Jolt's npm helper,
+  # src/node/helper.cpp, the jolt executable as jolt-npm: npm ci --offline
+  # in the job's output); one of each per dir of a task (src/dsl/rules.cpp
+  # merges identical ones). Workers detect and report node
+  # (src/dist/worker_toolchains.cpp).
+  - id: NODE-001
+    implementation:
+      - src/dsl/config.hpp
+      - src/dsl/config.cpp
+      - src/dsl/rules.cpp
+      - src/ident/node.hpp
+      - src/ident/node.cpp
+      - src/node/npm.hpp
+      - src/node/npm.cpp
+      - src/node/primitives.hpp
+      - src/node/primitives.cpp
+      - src/node/helper.cpp
+      - src/builtin/npm.rules
+      - src/builtin/builtin.cpp
+      - src/cxx/primitives.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+      - src/engine/session.hpp
+      - src/engine/session.cpp
+      - src/dist/worker_toolchains.hpp
+      - src/dist/worker_toolchains.cpp
+      - src/dist/worker_config.cpp
+      - src/dist/worker.cpp
+      - cmd/jolt/main.cpp
+      - shell.nix
+      - rules/jolt.rules
+      - jolt.build
+      - docs/guide/node.md
+      - docs/reference/builtin-rules.md
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/node_test.cpp#NodeTest.NODE001
+      - kind: unit
+        ref: tests/node/npm_test.cpp#NODE001
+  # NODE-002: rule.npm.run (src/builtin/npm.rules) over npm.run
+  # (src/node/primitives.cpp), which Jolt's npm helper runs in a copy of dir
+  # in the job's ${tmp} with the sources and node_modules directories whose
+  # entries lead to the staged modules artifact; it checks the script is in
+  # package.json and copies the outputs into ${out}. The files artifact is
+  # job_outputs("npm.run"), a builtin-only function of src/dsl/rules.cpp.
+  - id: NODE-002
+    implementation:
+      - src/builtin/npm.rules
+      - src/node/primitives.hpp
+      - src/node/primitives.cpp
+      - src/node/helper.cpp
+      - src/dsl/rules.cpp
+      - src/engine/execute.cpp
+      - docs/guide/node.md
+      - docs/reference/builtin-rules.md
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/node_test.cpp#NodeTest.NODE002
+  # NODE-003: rule.npm.test (src/builtin/npm.rules) over npm.test, one per
+  # workspace, and npm.report (merged by Executor::runReport). The helper
+  # sets JOLT_JUNIT, Translate replaces ${junit} in test_args and test_env
+  # with the report's path, and the helper puts node --test's testcases,
+  # which have no testsuite, into one (NormalizeReport). A test job that
+  # exits with 0 without its report fails (Executor::run, MissingReport).
+  # The presets are in src/builtin/presets.rules; the Vitest test serves the
+  # tarballs shell.nix fetches by tests/node/vitest/package-lock.json.
+  - id: NODE-003
+    implementation:
+      - src/builtin/npm.rules
+      - src/builtin/presets.rules
+      - src/node/primitives.hpp
+      - src/node/primitives.cpp
+      - src/node/helper.cpp
+      - src/engine/execute.cpp
+      - shell.nix
+      - tests/node/vitest/package.json
+      - tests/node/vitest/package-lock.json
+      - docs/guide/node.md
+      - docs/reference/builtin-rules.md
+      - docs/reference/builtin-presets.md
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/node_test.cpp#NodeTest.NODE003
+      - kind: unit
+        ref: tests/node/npm_test.cpp#NODE003
   # K8S-001: rule.k8s.manifests (src/builtin/k8s.rules), its job
   # k8s.manifests performed by the executor (src/engine/k8s_run.cpp) with
   # src/k8s/manifests.cpp (go++'s x/yaml, ADR-0023): documents split at
