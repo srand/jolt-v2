@@ -7,6 +7,8 @@
 #include "ident/msvc.hpp"
 #include "sandbox/helper.hpp"
 
+#include <gopp/os.hpp>
+
 #include <string>
 #include <vector>
 
@@ -85,12 +87,14 @@ private:
     std::string root_, program_files_x86_, kits_;
     std::vector<std::string> installations_;
 
-    // The test program at path: a link on Linux and macOS, a copy on
-    // Windows, whose links need a privilege.
+    // The test program at path: a symbolic link on Linux and macOS; on
+    // Windows, whose symbolic links need a privilege, a hard link, or a
+    // copy where there can be none (the test program is over a GB, and a
+    // fake machine has several of them).
     static void place(const std::string& path) {
         Remove(path);
 #if defined(_WIN32)
-        CopyFile(HelperProgram(), path);
+        if (gopp::os::Link(HelperProgram(), path)) CopyFile(HelperProgram(), path);
 #else
         Symlink(HelperProgram(), path);
 #endif
