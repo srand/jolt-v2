@@ -41,7 +41,7 @@
       "acceptance",
       "unit"
     ],
-    "notes": "Needs a Windows machine with Visual Studio or the Build Tools for the acceptance tests; the parsing of vswhere's JSON, the version file and the SDK layout is unit-tested on every OS with fake trees. Amended 2026-12-15 (user-approved): rule 3 names rc.exe (CXX-017)."
+    "notes": "Needs a Windows machine with Visual Studio or the Build Tools for the acceptance tests; the parsing of vswhere's JSON, the version file and the SDK layout is unit-tested on every OS with fake trees. Amended 2026-12-15 (user-approved): rule 3 names rc.exe (CXX-017). Amended 2026-12-18 (user decisions): S05's arm64 configuration sets exec amd64, as any cross configuration does (DIST-001 placement unchanged); the scheduler picks the toolchain identity whose triple matches the configuration's arch (DIST-001 rule 10, ToolchainRequest.target_arch)."
   },
   "open_questions": []
 }

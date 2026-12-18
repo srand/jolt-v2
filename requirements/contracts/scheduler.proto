@@ -256,6 +256,9 @@ message ToolchainRequest {
   Platform platform = 2;     // its execution platform
   string kind = 3;           // gcc, clang, msvc, go (GO-001), rust (RUST-001), zig (ZIG-001), python (PYTHON-001) or perl (PERL-001)
   string version = 4;        // the version of the configuration's toolchain definition, empty if unset (DSL-023)
+  // The configuration's own arch (DSL-005), the architecture the toolchain
+  // compiles for, which may differ from platform's (DIST-001 rule 10).
+  string target_arch = 5;
 }
 
 message AttachBuild {

@@ -32,7 +32,7 @@ Feature: Find an installed msvc and its Windows SDK with vswhere
     Given the machine of S01, whose Visual Studio 2022 Build Tools also have the x64-hosted arm64 tools, runs "jolt worker" without a toolchains list
     When it registers with the scheduler
     Then it reports three toolchains of kind msvc: 19.42.34436 for x64, 19.42.34436 for arm64 and 19.29.30154 for x64, each with its cl.exe path and an identity of its own
-    And a job of lib@windows-arm64-msvc can be scheduled on it
+    And with the configuration "windows-arm64-msvc" that sets exec { os = "windows" arch = "amd64" }, a compile of lib@windows-arm64-msvc is scheduled on it with the identity of its arm64 toolchain, not its x64 one
 
   @CXX-009-S06
   Scenario: A definition's cl picks the MSVC version it belongs to
