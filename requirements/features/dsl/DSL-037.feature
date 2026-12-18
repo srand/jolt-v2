@@ -64,3 +64,21 @@ Feature: Lay out a named artifact's files with the placement operator / and as
     Given task "gen" whose use block of rule.tree holds files = outputs("include/", strip = 1)
     When the user runs "jolt build gen"
     Then evaluation fails with an error saying that strip only applies to a value placed with / in an export block, naming the location
+
+  @DSL-037-S11
+  Scenario: as places a directory's contents under a new name
+    Given task "site" has a job that writes html/index.html and html/css/a.css, and its export html block holds files = outputs("html/")[0] as "www"
+    When the user runs "jolt build site"
+    Then the html artifact holds www/index.html and www/css/a.css
+
+  @DSL-037-S12
+  Scenario: A pattern picks files inside an output directory
+    Given task "greeter" has a job that writes the directory lib/ holding greeter.dll, Humanizer.dll and greeter.runtimeconfig.json, and its export lib block holds files = "lib/greeter" / outputs("lib/*.dll", strip = "all")
+    When the user runs "jolt build greeter"
+    Then the lib artifact holds lib/greeter/greeter.dll and lib/greeter/Humanizer.dll and no greeter.runtimeconfig.json
+
+  @DSL-037-S13
+  Scenario: A pattern that matches nothing places nothing
+    Given the task of S12 whose job wrote no .pdb file, and whose export lib block also holds "lib/greeter" / outputs("lib/*.pdb", strip = "all")
+    When the user runs "jolt build greeter"
+    Then the build succeeds and the lib artifact holds no .pdb file
