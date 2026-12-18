@@ -118,7 +118,7 @@ TEST(CXX016, S03_MsvcCreatesThePrecompiledHeaderFromAStubAndCompilesUseIt) {
     EXPECT_TRUE(pch.files[0].second.empty());
     const std::string p = args(pch);
     EXPECT_TRUE(has(p, "/nologo /TP /std:c++20")) << p;
-    EXPECT_TRUE(has(p, "/I<core/include> /Yc<core/src/pch.hpp> /FI<core/src/pch.hpp> /Fp${out}/pch.hpp.cxx.pch ${toolchain.pch_no_timestamp} /showIncludes")) << p;
+    EXPECT_TRUE(has(p, "/I<core/include> ${toolchain.msvc_includes} /Yc<core/src/pch.hpp> /FI<core/src/pch.hpp> /Fp${out}/pch.hpp.cxx.pch ${toolchain.pch_no_timestamp} /showIncludes")) << p;
     EXPECT_TRUE(p.ends_with("-fno-rtti /c /Fo${out}/pch.hpp.cxx.pch.obj ${toolchain.inputs} ${tmp}/pch.cpp")) << p;
     EXPECT_EQ(pch.inputs[0], Value::Path("core/src/pch.hpp"));
 
@@ -126,7 +126,7 @@ TEST(CXX016, S03_MsvcCreatesThePrecompiledHeaderFromAStubAndCompilesUseIt) {
     f[cxx::PrecompiledField] = Value::Generated("core#0", "pch.hpp.cxx.pch");
     auto compile = translate("cxx.compile", f, context("msvc"));
     const std::string c = args(compile);
-    EXPECT_TRUE(has(c, "/I<core/include> /Yu<core/src/pch.hpp> /FI<core/src/pch.hpp> /Fp<core#0:pch.hpp.cxx.pch> /showIncludes")) << c;
+    EXPECT_TRUE(has(c, "/I<core/include> ${toolchain.msvc_includes} /Yu<core/src/pch.hpp> /FI<core/src/pch.hpp> /Fp<core#0:pch.hpp.cxx.pch> /showIncludes")) << c;
     // The empty source the precompiled header was made from, at the same
     // fixed path, which clang-cl checks.
     ASSERT_EQ(compile.files.size(), 1u);
@@ -145,7 +145,7 @@ TEST(CXX016, S04_ACompileWithoutThePrecompiledHeaderForceIncludesTheHeader) {
         EXPECT_FALSE(has(c, "pch.hpp.gch") || has(c, "-include-pch") || has(c, "-Winvalid-pch")) << tc << ": " << c;
     }
     const std::string m = args(translate("cxx.compile", compileFields(false), context("msvc")));
-    EXPECT_TRUE(has(m, "/I<core/include> /FI<core/src/pch.hpp> /showIncludes")) << m;
+    EXPECT_TRUE(has(m, "/I<core/include> ${toolchain.msvc_includes} /FI<core/src/pch.hpp> /showIncludes")) << m;
     EXPECT_FALSE(has(m, "/Yu") || has(m, "/Fp")) << m;
 }
 

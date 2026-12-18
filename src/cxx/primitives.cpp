@@ -1149,7 +1149,7 @@ const std::vector<FieldDecl>& Fields(const std::string& kind) {
     if (python::IsPytest(kind)) return python::PytestFields(kind);       // PYTHON-002
     if (zig::IsPrimitive(kind)) return zig::Fields(kind);                 // ZIG-001, ZIG-002
     if (docs::IsPrimitive(kind)) return docs::Fields(kind);               // DOCS-001, DOCS-002
-    if (kind == "cxx.compile" || kind == "cxx.scan") return compileFields;  // CXX-006: the settings of its compile
+    if (kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.pch") return compileFields;  // CXX-006, CXX-016: the settings of its compile
     if (kind == "cxx.archive") return archiveFields;
     if (kind == "cxx.link") return linkFields;
     if (kind == "cxx.tidy") return tidyFields;  // CXX-010
