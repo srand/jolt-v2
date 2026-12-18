@@ -82,3 +82,9 @@ Feature: Lay out a named artifact's files with the placement operator / and as
     Given the task of S12 whose job wrote no .pdb file, and whose export lib block also holds "lib/greeter" / outputs("lib/*.pdb", strip = "all")
     When the user runs "jolt build greeter"
     Then the build succeeds and the lib artifact holds no .pdb file
+
+  @DSL-037-S14
+  Scenario: rule.tree's tree artifact holds its files at its root
+    Given task "stage" uses rule.tree with files = { "etc/app.conf" = "app.conf" }
+    When the user runs "jolt build stage"
+    Then ".jolt/out/linux-amd64-gcc/stage/tree/etc/app.conf" exists and ".jolt/out/linux-amd64-gcc/stage/tree/tree" doesn't
