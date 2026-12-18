@@ -821,6 +821,25 @@ private:
     // The locks of java toolchains, read and checked once, by toolchain:
     // the lock, or why it can't be used (JAVA-001 rule 6).
     std::map<std::string, std::variant<java::Lock, std::string>> javaLocks_;
+    // A list of <groupId>:<artifactId> entries as the lock of the
+    // configuration's java toolchain keys them, <groupId>:<artifactId>:
+    // <version>[:<classifier>]; an entry the lock doesn't hold stays as it
+    // is (its java.compile job reported it).
+    Value javaMavenKeys(const Value& v) {
+        const Toolchain* jt = config_ ? config_->JavaToolchain() : nullptr;
+        if (!jt || jt->lock.empty() || v.kind != Value::Kind::list) return v;
+        const auto& checked = javaLock(*jt);
+        const auto* lock = std::get_if<java::Lock>(&checked);
+        if (!lock) return v;
+        std::vector<Value> out;
+        for (const auto& item : v.items) {
+            const java::LockEntry* e = lock->entries.contains(item.Plain()) ? &lock->entries.at(item.Plain()) : lock->Find(item.Plain());
+            out.push_back(e ? Value::String(e->coordinate.Key()) : item);
+        }
+        Value r = v;
+        r.items = std::move(out);
+        return r;
+    }
     const std::variant<java::Lock, std::string>& javaLock(const Toolchain& t) {
         auto it = javaLocks_.find(t.name);
         if (it == javaLocks_.end()) {
@@ -3451,6 +3470,9 @@ private:
                 auto r = Evaluate(*f.value, scope, ruleContext(*run));
                 if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
                 v = std::get<Value>(r);
+                // The java rules export their Maven artifacts by the lock's
+                // keys, with their versions (JAVA-003 rule 3).
+                if (name == "java" && field == "maven" && run->def.file == "<builtin>/java.rules") v = javaMavenKeys(v);
             } else {
                 // A task's export block reads the results whose use lines
                 // ran before it is applied (DSL-009, DSL-008).

@@ -560,3 +560,22 @@ TEST_F(JavaTestRuleTest, JAVA004_S07_AConsoleLauncherBefore1_10IsAnEvaluationErr
     EXPECT_NE(r.exit_code, 0) << printed;
     expectAll(errors(r), {"\"text.test\"", "1.9.3"});
 }
+
+// JAVA-003 rule 3: the artifact java holds the task's Maven artifacts with
+// their versions from the lock, as the lock keys them.
+TEST_F(JavaTest, JAVA003_TheJavaArtifactHoldsTheMavenArtifactsWithTheirVersions) {
+    SessionOptions o;
+    o.cwd = ws;
+    o.cache_dir = cache;
+    o.client_config = clientConf;
+    auto r = InspectTask(o, "text", InspectLevel::instance);
+    std::string why;
+    for (const auto& e : r.errors) why += e + "\n";
+    ASSERT_EQ(r.exit_code, 0) << why;
+    ASSERT_TRUE(r.inspection);
+    auto java = r.inspection->artifacts.find("java");
+    ASSERT_NE(java, r.inspection->artifacts.end());
+    std::vector<std::string> maven;
+    for (const auto& v : java->second.at("maven").items) maven.push_back(v.Plain());
+    EXPECT_EQ(maven, (std::vector<std::string>{"com.example:strings:1.0"}));
+}

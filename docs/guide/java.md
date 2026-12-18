@@ -135,10 +135,13 @@ task greeter {
 
 Each task's code is compiled into one jar, reproducibly: the same inputs
 give the same bytes. A library exports the artifact `java`, its jars and
-Maven artifacts, which tasks that require it compile and run against.
-`rule.java.executable` writes a launcher script, `bin/<name>`
-(`<name>.cmd` on Windows), and the jars of the program, of the libraries
-it requires and of their Maven artifacts beside it in `bin/lib`; the
+its Maven artifacts with their versions from the lock
+(`com.google.guava:guava:33.3.1-jre`), which tasks that require it compile
+and run against. `rule.java.executable`'s `bin` artifact holds a launcher
+script `<name>` (`<name>.cmd` on Windows) at its root and, beside it in
+`lib/`, the jars of the program, of the libraries it requires and of their
+Maven artifacts; placed in `.jolt/out`, the launcher is
+`.jolt/out/<config>/<task>/bin/<name>` with `bin/lib/` beside it. The
 launcher runs `$JAVA_HOME/bin/java`, or `java` on `PATH`. Another task's
 rule can run it as a tool (`tool greeter = task greeter`): its jobs then
 get the JDK.

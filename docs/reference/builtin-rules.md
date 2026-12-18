@@ -1388,9 +1388,9 @@ JUnit tests](../guide/java.md).
 
 | Rule | Artifact | Fields | Transitive |
 | --- | --- | --- | --- |
-| `rule.java.library` | `java` | `jar`: the task's jar; `maven`: its Maven artifacts | yes |
+| `rule.java.library` | `java` | `jar`: the task's jar; `maven`: its Maven artifacts with their versions from the lock, `<groupId>:<artifactId>:<version>[:<classifier>]` | yes |
 | `rule.java.executable` | `java` | as `rule.java.library` | yes |
-| `rule.java.executable` | `bin` | `program`: the launcher `<name>` (`<name>.cmd` on Windows); `files`: `lib/`, the jars it runs | no |
+| `rule.java.executable` | `bin` | `program`: the launcher `<name>` (`<name>.cmd` on Windows) at the artifact's root; `files`: the jars it runs, in `lib/` | no |
 | `rule.java.test` | `report` | `files`: `<task>.xml` | no |
 | `rule.java.test` | `junit` (session) | `files`: `<task>.xml`, as `report`, and each `java.test` job's report | no |
 
