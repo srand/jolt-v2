@@ -418,8 +418,8 @@ TEST_F(ManifestsTest, K8S001_S04_InvalidYamlNamesTheFileLineAndColumn) {
     EXPECT_NE(r.exit_code, 0) << printed;
     const std::string e = errors(r);
     EXPECT_TRUE(has(e, "deploy/deployment.yaml")) << e;
-    EXPECT_TRUE(has(e, "line 7")) << e;
-    EXPECT_TRUE(has(e, "column ")) << e;
+    // The tab, where the line's indentation starts.
+    EXPECT_TRUE(has(e, "line 7, column 1:")) << e;
 }
 
 TEST_F(ManifestsTest, K8S001_S05_ARuleThatReadsManifestsWithNoneProvidedIsAnEvaluationError) {

@@ -117,6 +117,17 @@ TEST(K8S001, AYamlErrorNamesItsLineAndColumn) {
     EXPECT_TRUE(has(e, "column ")) << e;
 }
 
+// K8S-001 S04: x/yaml's line and column, counted in the file.
+TEST(K8S001, S04_AYamlErrorNamesTheColumnOfTheProblem) {
+    std::string e = error("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  \tname: a\n");
+    EXPECT_TRUE(has(e, "document 1")) << e;
+    EXPECT_TRUE(has(e, "line 4, column 3: found character that cannot start any token")) << e;
+    // In a later document, the file's line.
+    e = error("apiVersion: v1\nkind: ConfigMap\nmetadata: {name: a}\n---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: [b, @c]\n");
+    EXPECT_TRUE(has(e, "document 2")) << e;
+    EXPECT_TRUE(has(e, "line 8, column 13: found character that cannot start any token")) << e;
+}
+
 TEST(K8S001, AListIsNotSplitAndIsAnError) {
     const std::string e = error("apiVersion: v1\nkind: List\nmetadata: {name: l}\nitems: []\n");
     EXPECT_TRUE(has(e, "List")) << e;

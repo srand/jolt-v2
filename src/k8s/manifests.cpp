@@ -1,6 +1,7 @@
 #include "k8s/manifests.hpp"
 
 #include <gopp/encoding/json.hpp>
+#include <gopp/errors.hpp>
 
 #include <algorithm>
 #include <cctype>
@@ -68,35 +69,6 @@ std::size_t charBytes(std::string_view s, std::size_t n) {
     return at;
 }
 
-std::size_t charCount(std::string_view s) {
-    std::size_t n = 0;
-    for (char c : s) n += (static_cast<unsigned char>(c) & 0xC0) != 0x80;
-    return n;
-}
-
-// "yaml: line 7: found ..." as line 7 and "found ...".
-std::pair<int, std::string> splitError(const std::string& e) {
-    std::string_view s = e;
-    if (s.starts_with("yaml: ")) s.remove_prefix(6);
-    int line = 0;
-    if (s.starts_with("line ")) {
-        std::string_view rest = s.substr(5);
-        auto [p, ec] = std::from_chars(rest.data(), rest.data() + rest.size(), line);
-        if (ec == std::errc() && std::string_view(p, rest.data() + rest.size()).starts_with(": ")) {
-            s = std::string_view(p + 2, rest.data() + rest.size());
-        } else {
-            line = 0;
-        }
-    }
-    return {line, std::string(s)};
-}
-
-std::optional<std::string> parseError(std::string_view text) {
-    yaml::Node n;
-    if (auto err = yaml::Unmarshal(text, &n)) return err.Error().str();
-    return std::nullopt;
-}
-
 }  // namespace
 
 std::vector<Document> SplitStream(std::string_view text) {
@@ -162,34 +134,21 @@ std::vector<Document> SplitStream(std::string_view text) {
 std::variant<gopp::ptr<yaml::Node>, YamlError> ParseDocument(const Document& d) {
     yaml::Node n;
     if (auto err = yaml::Unmarshal(std::string_view(d.text), &n)) {
-        const std::string full = err.Error().str();
-        auto [line, message] = splitError(full);
         YamlError e;
-        e.message = message;
-        if (line <= 0) {
-            e.line = d.line;
-            e.column = 1;
-            return e;
-        }
-        e.line = d.line + line - 1;
-        // The column: the fewest characters of the line that, after the
-        // lines before it, give the same error.
-        auto lines = linesOf(d.text);
-        std::string prefix;
-        for (int k = 0; k + 1 < line && k < static_cast<int>(lines.size()); ++k) prefix += lines[static_cast<std::size_t>(k)];
-        std::string_view at = line - 1 < static_cast<int>(lines.size()) ? lines[static_cast<std::size_t>(line - 1)] : std::string_view();
-        while (!at.empty() && (at.back() == '\n' || at.back() == '\r')) at.remove_suffix(1);
-        const std::size_t chars = std::min<std::size_t>(charCount(at), 400);
-        for (std::size_t k = 1; k <= chars; ++k) {
-            auto e2 = parseError(prefix + std::string(at.substr(0, charBytes(at, k))));
-            if (e2 && *e2 == full) {
-                e.column = static_cast<int>(k);
-                break;
+        e.line = d.line;
+        e.column = 1;
+        if (auto* pe = gopp::errors::As<yaml::ParserError>(err)) {
+            e.message = pe->Message.str();
+            // x/yaml's line and column in the document, from 1; 0 when it
+            // names none (an error on the document's first line).
+            if (pe->Line > 0) {
+                e.line = d.line + pe->Line - 1;
+                e.column = std::max(1, pe->Column);
             }
-        }
-        if (e.column == 0) {
-            std::size_t first = at.find_first_not_of(" \t");
-            e.column = first == std::string_view::npos ? 1 : static_cast<int>(charCount(at.substr(0, first))) + 1;
+        } else {
+            std::string_view s = err.Error().view();
+            if (s.starts_with("yaml: ")) s.remove_prefix(6);
+            e.message = std::string(s);
         }
         return e;
     }
