@@ -192,8 +192,10 @@ in a job's sandbox, and leaves its JUnit report in
 filter, in `jolt.verify+filter=DSL001%2A/` and so on). The tests use
 nothing of the machine but the host programs its use block grants with
 `use host.<name>` (DSL-015; defined in `rules/jolt.rules` and builtin): `sh`, `nix-store`, which reads
-the Nix store's database read-only, and cmake, ninja, make, meson and
-python3, which the tests of rule.cmake and rule.meson build projects with,
+the Nix store's database read-only, and cmake, ctest, ninja, make, meson and
+python3, which the tests of rule.cmake and rule.meson build projects with
+(and of rule.cmake.test and rule.meson.test run their tests with,
+CMAKE-003, MESON-003),
 and autoreconf, autoconf, autoheader, autom4te, aclocal, automake,
 libtoolize and m4, which the tests of rule.autotools generate
 configure scripts with, and perl (defined in `rules/jolt.rules`), the

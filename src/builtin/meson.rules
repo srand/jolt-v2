@@ -123,3 +123,78 @@ rule meson {
     }
   }
 }
+
+# The builtin rule that runs the tests a Meson project declares with
+# test(), rule.meson.test (MESON-003), against the build of the task's
+# last earlier use rule.meson line, in rule.meson's default mode, as
+# rule.cmake.test does for rule.cmake (cmake.rules). Benchmarks never run.
+# By default a meson.test_list job lists the tests with meson introspect
+# --tests and creates one meson.test job per test the suite params select
+# (ADR-0004); with meson.test_per_test = false, one meson.test_all job runs
+# meson test and takes its testlog.junit.xml. A meson.test_report job
+# merges the reports into <task>.xml.
+rule meson.test {
+  param test_per_test: bool = true
+  param test_suites: list<string> = []
+  param test_exclude_suites: list<string> = []
+  param test_timeout_multiplier: int = 1
+  # The files and directories of meson.srcdir the tests may read; [] is all
+  # of it.
+  param test_data: list<path> = []
+  # Other files of the build directory the tests read, relative to it.
+  param test_build_files: list<string> = []
+
+  switch test_per_test {
+    case true {
+      job meson.test_list {
+        keep_going         = true
+        configured         = native_build("configured")
+        imported           = native_build("imported")
+        srcdir             = native_build("srcdir")
+        prefix_path        = native_build("prefix_path")
+        suites             = test_suites
+        exclude_suites     = test_exclude_suites
+        timeout_multiplier = test_timeout_multiplier
+        data               = test_data
+        build_files        = test_build_files
+      }
+      job meson.test_report {
+        after_failure = true
+        reports       = outputs(".list") + outputs(".listed")
+      }
+    }
+    case false {
+      job meson.test_all {
+        keep_going = true
+        resources {
+          cpus = 4
+        }
+        configured         = native_build("configured")
+        imported           = native_build("imported")
+        srcdir             = native_build("srcdir")
+        prefix_path        = native_build("prefix_path")
+        suites             = test_suites
+        exclude_suites     = test_exclude_suites
+        timeout_multiplier = test_timeout_multiplier
+        data               = test_data
+        build_files        = test_build_files
+      }
+      job meson.test_report {
+        after_failure = true
+        reports       = outputs(".report")
+      }
+    }
+  }
+
+  # Requesting the task runs its tests (ENGINE-004).
+  export report {
+    files: list<path> = outputs(".xml")
+  }
+  # The same report as the session artifact junit, with the reports of the
+  # test jobs (ENGINE-016, ENGINE-018 rule 5).
+  export junit session {
+    files: list<path> = outputs(".xml") + outputs(".report") + outputs(".list")
+  }
+  # The merged report, for a later use line of the task (DSL-008).
+  provide report = outputs(".xml")[0]
+}

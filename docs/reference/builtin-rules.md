@@ -640,6 +640,50 @@ lists. A module it doesn't find fails the job, naming the module.
 `cmake.pkgconfig` with `cmake.shared = true` is an evaluation error: set
 `cmake.libs` for shared libraries.
 
+## rule.cmake.test
+
+Runs the tests a CMake project declares with `add_test`, against the build
+of the task's earlier `use rule.cmake` line, which must be in the default
+mode (`cmake.opaque = false`); without such a line, or with
+`cmake.opaque = true`, the task is an evaluation error naming it. Guide:
+[CMake projects](../guide/cmake.md#running-the-projects-tests).
+
+| Param | Task-scope address | Type | Default | Meaning |
+| --- | --- | --- | --- | --- |
+| `test_per_test` | `cmake.test_per_test` | `bool` | `true` | One job per test (`true`), or one `cmake.test_all` job that runs ctest (`false`). |
+| `test_regex` | `cmake.test_regex` | `string` | `""` | ctest's `-R`: the tests whose names match. |
+| `test_exclude_regex` | `cmake.test_exclude_regex` | `string` | `""` | ctest's `-E`. |
+| `test_labels` | `cmake.test_labels` | `string` | `""` | ctest's `-L`: the tests with a matching label. |
+| `test_exclude_labels` | `cmake.test_exclude_labels` | `string` | `""` | ctest's `-LE`. |
+| `test_data` | `cmake.test_data` | `list<path>` | `[]` (all of `cmake.srcdir`) | The files and directories below `cmake.srcdir` the tests may read. |
+| `test_build_files` | `cmake.test_build_files` | `list<string>` | `[]` | Other files of the build directory the tests read, relative to it. |
+
+By default a `cmake.test_list` job lists the tests with
+`ctest --show-only=json-v1` and the filters, and creates one `cmake.test`
+job per enabled test, named `<instance> cmake.test <test>`. Each runs its
+test's command as ctest would: with its `WORKING_DIRECTORY` (default the
+build directory), `ENVIRONMENT`, `ENVIRONMENT_MODIFICATION`, its result
+judged by `PASS_REGULAR_EXPRESSION`, `FAIL_REGULAR_EXPRESSION`,
+`SKIP_REGULAR_EXPRESSION`, `SKIP_RETURN_CODE` and `WILL_FAIL`. Its
+`TIMEOUT` is the job's time limit and `PROCESSORS` its CPUs. The setup
+tests of the fixtures it requires run before it in the same job, and their
+cleanup tests after it. `RUN_SERIAL` and `RESOURCE_LOCK` keep tests of the
+task from running at the same time on one machine. A test job reads its
+program, what the program links, the files the command names and
+`test_data`: only those are staged, and only a change to them runs the test
+again. A `DISABLED` test gets no job, and is a skipped test case in the
+report. A test whose command is outside the build directory, `/bin/sh` and
+the granted host programs, or whose program the build doesn't make, fails
+its job, naming the test and the path.
+
+With `cmake.test_per_test = false`, one `cmake.test_all` job, 4 CPUs by
+default, runs `ctest -j <cpus> --output-junit` with the filters.
+
+A `cmake.test_report` job merges the reports into `<task>.xml`, the
+`report` artifact (requesting the task runs its tests), and the session
+artifact `junit`. The test jobs keep going after a failed test; the build
+fails, naming the task and each failed test.
+
 ## rule.meson
 
 Builds and installs a Meson project. Guide:
@@ -681,6 +725,39 @@ with `r = use rule.meson`, `r.install / "include/eigen3"` names a directory
 of the installed tree ([path operator](../language/types.md#the-path-operator)).
 Without an assigned result, it is `meson.install` for the task's later use
 lines.
+
+## rule.meson.test
+
+Runs the tests a Meson project declares with `test()`, against the build
+of the task's earlier `use rule.meson` line, which must be in the default
+mode (`meson.opaque = false`), as [rule.cmake.test](#rulecmaketest) does
+for CMake. Benchmarks never run. Guide:
+[Meson projects](../guide/meson.md#running-the-projects-tests).
+
+| Param | Task-scope address | Type | Default | Meaning |
+| --- | --- | --- | --- | --- |
+| `test_per_test` | `meson.test_per_test` | `bool` | `true` | One job per test (`true`), or one `meson.test_all` job that runs `meson test` (`false`). |
+| `test_suites` | `meson.test_suites` | `list<string>` | `[]` (all) | The suites whose tests run, as `meson test --suite`. |
+| `test_exclude_suites` | `meson.test_exclude_suites` | `list<string>` | `[]` | As `meson test --no-suite`. |
+| `test_timeout_multiplier` | `meson.test_timeout_multiplier` | `int`, at least 1 | `1` | Multiplies each test's `timeout`. |
+| `test_data` | `meson.test_data` | `list<path>` | `[]` (all of `meson.srcdir`) | The files and directories below `meson.srcdir` the tests may read. |
+| `test_build_files` | `meson.test_build_files` | `list<string>` | `[]` | Other files of the build directory the tests read, relative to it. |
+
+By default a `meson.test_list` job lists the tests with
+`meson introspect --tests` and creates one `meson.test` job per test the
+suites select, named `<instance> meson.test <test>` (a name that two tests
+share takes the suite first). Each runs as `meson test` would: with its
+`env`, `workdir`, `args`, its result judged by its `protocol` (`exitcode`,
+or `tap`, where a `not ok` line fails it), exit status 77 a skip and 99 an
+error, and `should_fail`. Its `timeout` times the multiplier is the job's
+time limit; a test with `is_parallel : false` runs alone among the task's
+test jobs on one machine. What a test job reads is as for rule.cmake.test.
+
+With `meson.test_per_test = false`, one `meson.test_all` job, 4 CPUs by
+default, runs `meson test --no-rebuild` and takes its JUnit report.
+
+A `meson.test_report` job merges the reports into `<task>.xml`, the
+`report` artifact, and the session artifact `junit`.
 
 ## rule.ninja
 
@@ -1783,6 +1860,7 @@ is rendered from a copy in `${tmp}/chart`, with the charts of its
 | Name | Definition |
 | --- | --- |
 | `cmake` | `host cmake { dirs = ["../share/cmake-*"] }` |
+| `ctest` | `host ctest { dirs = ["../share/cmake-*"] }` |
 | `ninja` | `host ninja` |
 | `make` | `host make` |
 | `meson` | `host meson { dirs = ["../lib/python*"] }`; its jobs may also read and run the interpreter its `#!` line names, with that interpreter's `lib/<name>*` directories |

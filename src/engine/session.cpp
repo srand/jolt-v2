@@ -42,6 +42,7 @@
 #include "java/primitives.hpp"
 #include "python/packages.hpp"
 #include "python/pytest.hpp"
+#include "cmake/testrun.hpp"
 #include "docs/docs.hpp"
 #include "k8s/helm.hpp"
 #include "rust/crates.hpp"
@@ -7000,9 +7001,19 @@ private:
         // (ENGINE-009).
         req.inspect = inspect_;
         ident::Digest fp;
+        std::set<std::string> producers;
+        {
+            std::lock_guard lock(mu_);
+            producers = declared_.at(id).producers;
+        }
         {
             std::lock_guard lock(*fpsMu_);
             fp = fps_->at(id);
+            // The artifacts of the jobs it read, which a list job of
+            // rule.cmake.test or rule.meson.test reads (CMAKE-003 rule 3).
+            for (const auto& p : producers) {
+                if (auto it = fps_->find(p); it != fps_->end()) req.producers[p] = it->second;
+            }
         }
         req.job = job.get();
         auto created = executor_->Created(req, fp);
@@ -7032,6 +7043,12 @@ private:
                 if (rt.sysroot) x.producers.insert(rt.sysroot->producer);
                 for (const auto& v : rt.runtime_libpaths) x.producers.insert(v.producer);
             }
+            // A test job of rule.cmake.test or rule.meson.test also reads,
+            // for each imported job whose output it reads, that job's other
+            // outputs and, recursively, the build files its edge reads
+            // (CMAKE-003 rule 7, MESON-003 rule 7): a test program comes
+            // with the shared libraries it links.
+            if (cmake::testrun::IsTest(cj.job.kind)) withImportedInputsLocked(cj.job);
             readsOutputsOf(x, cj.job);
             // The files of the tools it runs, as the creating job's, such as
             // a googletest program's bin artifact (CXX-008).
@@ -7043,6 +7060,12 @@ private:
             // The resources the task gives jobs of its kind (DSL-014).
             if (auto r = inst.created_resources.find(cj.job.kind); r != inst.created_resources.end()) cj.job.resources = r->second;
             else if (auto all = inst.created_resources.find(""); all != inst.created_resources.end()) cj.job.resources = all->second;
+            // A test's own TIMEOUT or timeout, and PROCESSORS, over its
+            // kind's (CMAKE-003 rule 5, MESON-003 rule 5).
+            if (cmake::testrun::IsTest(cj.job.kind)) {
+                if (auto t = cj.job.fields.find(cmake::testrun::TimeoutField); t != cj.job.fields.end() && t->second.i > 0) cj.job.resources.timeout = t->second.i;
+                if (auto c = cj.job.fields.find(cmake::testrun::CpusField); c != cj.job.fields.end() && c->second.i > 0) cj.job.resources.cpus = c->second.i;
+            }
             x.instance = d.instance;
             x.index = inst.info.jobs.size();
             x.creates = cxx::CreatesJobs(cj.job.kind);
@@ -7093,7 +7116,16 @@ private:
             if (!o.producers.contains(id) || ids.contains(other)) continue;
             auto reader = std::make_shared<dsl::DeclaredJob>(*o.job);
             std::vector<dsl::Value> inputs;
+            // The listing of rule.cmake.test's or rule.meson.test's list job
+            // that its report job keeps, which names the tests that got no
+            // job (CMAKE-003 rule 9), stays.
+            bool keeps = false;
             for (const auto& in : reader->inputs) {
+                if (in.producer == id && cmake::testrun::IsList(d.job->kind) && in.text.ends_with(cmake::testrun::KeptListingExt)) {
+                    inputs.push_back(in);
+                    keeps = true;
+                    continue;
+                }
                 if (in.producer == id) inputs.insert(inputs.end(), outputs.begin(), outputs.end());
                 else inputs.push_back(in);
             }
@@ -7111,10 +7143,50 @@ private:
                 v.items = std::move(items);
             }
             o.job = std::move(reader);
-            o.producers.erase(id);
+            if (!keeps) o.producers.erase(id);
             o.producers.insert(ids.begin(), ids.end());
         }
         return std::nullopt;
+    }
+
+    // Adds to a created test job's inputs what the imported jobs whose
+    // outputs it reads read in turn (CMAKE-003 rule 7). Called with mu_ held.
+    void withImportedInputsLocked(dsl::DeclaredJob& job) {
+        std::vector<dsl::Value> inputs(job.inputs.begin(), job.inputs.end());
+        std::unordered_set<dsl::Value, dsl::ValueHash> have(inputs.begin(), inputs.end());
+        std::set<std::string> visited;
+        std::vector<std::string> todo;
+        for (const auto& in : inputs) {
+            if (!in.producer.empty()) todo.push_back(in.producer);
+        }
+        while (!todo.empty()) {
+            std::string p = std::move(todo.back());
+            todo.pop_back();
+            if (!visited.insert(p).second) continue;
+            auto it = declared_.find(p);
+            if (it == declared_.end() || !it->second.job || !cmake::native::IsEdge(it->second.job->kind)) continue;
+            const dsl::DeclaredJob& e = *it->second.job;
+            auto add = [&](const dsl::Value& v) {
+                if (have.insert(v).second) inputs.push_back(v);
+            };
+            for (const auto& o : e.outputs) add(dsl::Value::Generated(e.id, o));
+            const dsl::Value* configured = nullptr;
+            if (auto c = e.fields.find("configured"); c != e.fields.end()) configured = &c->second;
+            for (const auto& in : e.inputs) {
+                if (in.producer.empty()) continue;
+                // Build files: the configure job's, and other imported jobs'.
+                if (configured && in.producer == configured->producer) {
+                    add(in);
+                    continue;
+                }
+                auto pj = declared_.find(in.producer);
+                if (pj != declared_.end() && pj->second.job && cmake::native::IsEdge(pj->second.job->kind)) {
+                    add(in);
+                    todo.push_back(in.producer);
+                }
+            }
+        }
+        job.inputs = dsl::ValueList(std::move(inputs));
     }
 
     // What the outputs of rule.ninja's import job stand for once it has

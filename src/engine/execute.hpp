@@ -1063,6 +1063,7 @@ private:
     // A googletest.report job, which merges the reports of a program's
     // googletest.suite jobs without a command (CXX-008).
     RunResult runReport(const RunRequest& req);
+    std::variant<std::vector<cmake::native::CreatedJob>, std::string> createdTests(const RunRequest& req, const ident::Digest& fp, const std::string& listing);
     // A coverage.report job (COVERAGE-001 rules 8 to 15), which Jolt runs
     // itself.
     RunResult runCoverageReport(const RunRequest& req, const std::string& root);

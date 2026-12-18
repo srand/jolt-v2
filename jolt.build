@@ -176,6 +176,7 @@ task jolt.verify {
     use host.sh
     use host.nix-store
     use host.cmake
+    use host.ctest
     use host.ninja
     use host.make
     use host.meson

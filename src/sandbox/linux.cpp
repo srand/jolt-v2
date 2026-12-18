@@ -134,6 +134,11 @@ std::string encodeSpec(const Spec& s, const std::string& prog) {
     put(o, s.home_at);
     put(o, std::to_string(s.watched.size()));
     for (const auto& w : s.watched) put(o, w);
+    put(o, std::to_string(s.watched_at.size()));
+    for (const auto& [at, dir] : s.watched_at) {
+        put(o, at);
+        put(o, dir);
+    }
     put(o, s.scratch);
     put(o, std::to_string(s.cpus.size()));
     for (int c : s.cpus) put(o, std::to_string(c));
@@ -206,6 +211,10 @@ ReadSpec decodeSpec(std::string_view text) {
     r.spec.tmp_at = in.get();
     r.spec.home_at = in.get();
     for (long long n = in.num(); n > 0; --n) r.spec.watched.push_back(in.get());
+    for (long long n = in.num(); n > 0; --n) {
+        std::string at = in.get();
+        r.spec.watched_at.emplace_back(std::move(at), in.get());
+    }
     r.spec.scratch = in.get();
     for (long long n = in.num(); n > 0; --n) r.spec.cpus.push_back(static_cast<int>(in.num()));
     if (long long t = in.num(); t >= 0) r.spec.timeout = std::chrono::milliseconds(t);
@@ -1179,6 +1188,7 @@ int init(std::string_view specFile) {
         report(said.empty() ? std::string("the command's first process ended before it installed the seccomp filter") : said);
     }
     seccomp::Supervisor supervisor(listener, hostRoot, writable, watched, record, s.emulators);
+    if (!s.step) supervisor.WatchAt(s.watched_at);
 
     // PID 1 reaps every process until the command exits. Past its time
     // limit, every process of the job gets SIGTERM, and those still running

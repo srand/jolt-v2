@@ -1,6 +1,7 @@
 #include "cmake/native.hpp"
 
 #include "cmake/cmake.hpp"
+#include "cmake/testrun.hpp"
 
 #include <algorithm>
 #include <format>
@@ -139,7 +140,10 @@ bool IsImport(const std::string& kind) { return kind == "cmake.import" || kind =
 bool IsEdge(const std::string& kind) { return kind == "cmake.edge" || kind == "meson.edge" || kind == "ninja.edge"; }
 bool IsNative(const std::string& kind) {
     return IsEdge(kind) || kind == "ninja" || kind == "cmake.configure" || kind == "cmake.install" || kind == "meson.configure" || kind == "meson.install" ||
-           kind == "autotools.configure" || kind == "autotools.build";
+           kind == "autotools.configure" || kind == "autotools.build" ||
+           // rule.cmake.test's and rule.meson.test's jobs that run commands
+           // (CMAKE-003, MESON-003).
+           (testrun::IsPrimitive(kind) && !testrun::IsReport(kind));
 }
 std::string EdgesFileOf(const std::string& kind) { return toolOf(kind) + ".edges"; }
 std::string ProjectFileOf(const std::string& kind) { return toolOf(kind) == "meson" ? "meson.build" : "CMakeLists.txt"; }

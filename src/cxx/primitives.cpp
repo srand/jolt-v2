@@ -3,6 +3,7 @@
 
 #include "cmake/cmake.hpp"
 #include "cmake/native.hpp"
+#include "cmake/testrun.hpp"
 #include "coverage/helper.hpp"
 #include "cxx/embed.hpp"
 #include "cxx/googletest.hpp"
@@ -147,9 +148,6 @@ const std::vector<FieldDecl> compileFields = {
     field("std", str(), {"c11", "c17", "c23", "c++17", "c++20", "c++23", "c++26"}),
     field("optimize", str(), {"none", "debug", "speed", "size"}),
     field("debug_info", boolean()),
-    // With debug_info, "lines" keeps only functions and line tables
-    // (CXX-018 rule 2); msvc has no such mode and gives full information.
-    field("debug_level", str(), {"full", "lines"}),
     field("warnings", str(), {"default", "all", "error", "strict"}),
     // The sanitizers it is built with (CXX-011).
     field("sanitizers", strings()),
@@ -512,9 +510,7 @@ std::variant<Command, std::string> compile(const FieldValues& f, const Context& 
     if (opt == "debug") c.run.push_back(text("-Og"));
     if (opt == "speed") c.run.push_back(text("-O2"));
     if (opt == "size") c.run.push_back(text("-Os"));
-    // Line tables only: -g1 with gcc, -gline-tables-only with clang
-    // (CXX-018 rule 2).
-    if (getBool(f, "debug_info")) c.run.push_back(text(getString(f, "debug_level") != "lines" ? "-g" : clang ? "-gline-tables-only" : "-g1"));
+    if (getBool(f, "debug_info")) c.run.push_back(text("-g"));
     for (const auto& w : WarningFlags(ctx.toolchain, getString(f, "warnings"), lang)) c.run.push_back(text(w));
     if (getBool(f, "pic") && ctx.target_os == "linux") c.run.push_back(text("-fPIC"));
     if (getString(f, "visibility") == "hidden") c.run.push_back(text("-fvisibility=hidden"));
@@ -739,8 +735,6 @@ std::variant<Command, std::string> msvcCompile(const FieldValues& f, const Conte
     if (opt == "none" || opt == "debug") c.run.push_back(text("/Od"));
     if (opt == "speed") c.run.push_back(text("/O2"));
     if (opt == "size") c.run.push_back(text("/O1"));
-    // msvc has no line-tables-only mode: debug_level = "lines" is "full"
-    // (CXX-018 rule 2).
     if (getBool(f, "debug_info")) c.run.push_back(text("/Z7"));
     for (const auto& w : WarningFlags(ctx.toolchain, getString(f, "warnings"), lang)) c.run.push_back(text(w));
     for (const auto& a : SanitizerCompileFlags(ctx.toolchain, sanitizersOf(f))) c.run.push_back(text(a));
@@ -1134,16 +1128,16 @@ bool IsPrimitive(const std::string& kind) {
     return kind == "cxx.compile" || kind == "cxx.scan" || kind == "cxx.tidy" || kind == "cxx.pch" || kind == "cxx.archive" || kind == "cxx.link" || kind == "cxx.embed" || kind == "cxx.embed_header" || kind == "cxx.resource" || kind == "cmake" || kind == "http" || kind == "patch" || kind == "git" || kind == "tree" || kind == "archive" || golang::IsPrimitive(kind) || rust::IsPrimitive(kind) || cmake::native::IsPrimitive(kind) ||
            meson::IsPrimitive(kind) || autotools::IsPrimitive(kind) || googletest::IsPrimitive(kind) || oci::IsPrimitive(kind) || protobuf::IsPrimitive(kind) ||
            flatbuffers::IsPrimitive(kind) || python::IsPytest(kind) || zig::IsPrimitive(kind) || dotnet::IsPrimitive(kind) || kind == "coverage.report" || ninja::IsPrimitive(kind) || publish::IsPrimitive(kind) ||
-           docs::IsPrimitive(kind) || java::IsPrimitive(kind) || sbom::IsPrimitive(kind) || k8s::IsPrimitive(kind);
+           docs::IsPrimitive(kind) || java::IsPrimitive(kind) || sbom::IsPrimitive(kind) || k8s::IsPrimitive(kind) || cmake::testrun::IsPrimitive(kind);
 }
 
 bool RunsNoCommand(const std::string& kind) {
     return kind == "http" || kind == "patch" || kind == "git" || kind == "tree" || kind == "archive" || kind == "cxx.embed_header" || kind == "go.modules" || kind == "go.report" || kind == "rust.crates" || kind == "rust.report" || cmake::native::IsImport(kind) ||
-           kind == "googletest.report" || kind == "pytest.report" || kind == "perl.fetch" || kind == "java.artifacts" || kind == "java.report" || oci::IsPrimitive(kind) || kind == "coverage.report" || publish::IsPrimitive(kind) || sbom::IsPrimitive(kind) || k8s::RunsNoCommand(kind);
+           kind == "googletest.report" || kind == "pytest.report" || kind == "perl.fetch" || kind == "java.artifacts" || kind == "java.report" || oci::IsPrimitive(kind) || kind == "coverage.report" || publish::IsPrimitive(kind) || sbom::IsPrimitive(kind) || k8s::RunsNoCommand(kind) || cmake::testrun::IsReport(kind);
 }
 
 bool CreatesJobs(const std::string& kind) {
-    return cmake::native::IsImport(kind) || kind == "cxx.scan" || kind == "googletest.list" || kind == "go.list" || kind == "rust.list" || kind == "pytest.list" || kind == "java.list";
+    return cmake::native::IsImport(kind) || kind == "cxx.scan" || kind == "googletest.list" || kind == "go.list" || kind == "rust.list" || kind == "pytest.list" || kind == "java.list" || cmake::testrun::IsList(kind);
 }
 
 const std::vector<FieldDecl>& Fields(const std::string& kind) {
@@ -1160,6 +1154,7 @@ const std::vector<FieldDecl>& Fields(const std::string& kind) {
     if (golang::IsPrimitive(kind)) return golang::Fields(kind);  // GO-001, GO-002
     if (rust::IsPrimitive(kind)) return rust::Fields(kind);      // RUST-001, RUST-002, RUST-003
     if (cmake::native::IsPrimitive(kind)) return cmake::native::Fields(kind);  // CMAKE-002
+    if (cmake::testrun::IsPrimitive(kind)) return cmake::testrun::Fields(kind);  // CMAKE-003, MESON-003
     if (meson::IsPrimitive(kind)) return meson::Fields(kind);                  // MESON-001, MESON-002
     if (ninja::IsPrimitive(kind)) return ninja::Fields(kind);                  // NINJA-001
     if (autotools::IsPrimitive(kind)) return autotools::Fields(kind);          // AUTOTOOLS-001
@@ -1426,6 +1421,7 @@ std::vector<std::string> SplitDebugPrograms(const std::string& toolchain, const 
 std::variant<Command, std::string> Translate(const std::string& kind, const FieldValues& fields, const Context& ctx) {
     if (kind == "cmake") return cmake::Translate(fields, ctx);  // CMAKE-001
     if (cmake::native::IsPrimitive(kind)) return cmake::native::Translate(kind, fields, ctx);  // CMAKE-002
+    if (cmake::testrun::IsPrimitive(kind)) return cmake::testrun::Translate(kind, fields, ctx);  // CMAKE-003, MESON-003
     if (meson::IsPrimitive(kind)) return meson::Translate(kind, fields, ctx);                  // MESON-001, MESON-002
     if (ninja::IsPrimitive(kind)) return ninja::Translate(kind, fields, ctx);                  // NINJA-001
     if (autotools::IsPrimitive(kind)) return autotools::Translate(kind, fields, ctx);          // AUTOTOOLS-001

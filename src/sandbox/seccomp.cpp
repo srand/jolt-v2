@@ -680,14 +680,24 @@ void Supervisor::check(int pid, const Use& u) {
     // Reading, listing or checking a path is a violation only below the
     // workspace, the local cache or the user's home; running one is
     // anywhere (SANDBOX-001 rules 6 and 7).
-    if (kind != Kind::execute && !watched(path)) return;
+    // Below a fixed path that stands for a directory of the machine, the
+    // same path below that directory is looked up.
+    std::string lookup = path;
+    bool fixed = false;
+    for (const auto& [at, dir] : watchedAt_) {
+        if (!under(path, at)) continue;
+        lookup = dir + path.substr(at.size());
+        fixed = true;
+        break;
+    }
+    if (kind != Kind::execute && !fixed && !watched(path)) return;
     if (inSandbox(path, follow)) return ran();
     // Not in the sandbox: a violation if it exists outside it (SANDBOX-001
     // rule 7). The machine's root, where symbolic links resolve as the
     // client's do.
     unix::OpenHow how{.Flags = static_cast<uint64>(unix::O_PATH_ | syscall::O_CLOEXEC_) | (follow ? 0 : abis()[0].oNofollow),
                       .Resolve = unix::RESOLVE_IN_ROOT_ | unix::RESOLVE_NO_MAGICLINKS_};
-    auto [fd, err] = unix::Openat2(hostRoot_, path, &how);
+    auto [fd, err] = unix::Openat2(hostRoot_, lookup, &how);
     if (err) return;
     syscall::Stat_t st;
     bool dir = !syscall::Fstat(fd, &st) && (st.Mode & syscall::S_IFMT_) == syscall::S_IFDIR_;

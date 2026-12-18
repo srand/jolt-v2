@@ -3,6 +3,7 @@
 
 #include "autotools/autotools.hpp"
 #include "cmake/native.hpp"
+#include "cmake/testrun.hpp"
 #include "cxx/embed.hpp"
 #include "cxx/googletest.hpp"
 #include "cxx/resources.hpp"
@@ -798,6 +799,16 @@ private:
     // The use lines of rule.sbom and rule.sbom.license so far, by rule: a
     // task uses each at most once (SBOM-001 rule 12).
     std::map<std::string, std::pair<std::string, Pos>> sbomUses_;
+    // The last use rule.cmake and use rule.meson line of the task so far, by
+    // rule: its jobs and whether it was opaque, which rule.cmake.test and
+    // rule.meson.test run the tests of (CMAKE-003 rule 1, MESON-003 rule 1).
+    struct NativeUse {
+        std::vector<std::size_t> jobs;
+        bool opaque = false;
+        std::string file;
+        Pos pos;
+    };
+    std::map<std::string, NativeUse> nativeUses_;
     // The rule's params before the one a use block's right side is read
     // for, which a param's default may read (DSL-008).
     const Scope* earlier_ = nullptr;
@@ -2736,6 +2747,7 @@ private:
             std::optional<ArtifactFields> tree;
             if (auto t = out_.exports.find("tree"); assignedTree && t != out_.exports.end()) tree = t->second;
             if (isBuiltin(*def, "cxx.tidy")) tidyChecks(u);  // CXX-010
+            if (isBuiltin(*def, "cmake.test") || isBuiltin(*def, "meson.test")) nativeTestChecks(u, *def);  // CMAKE-003, MESON-003
             if (isBuiltin(*def, "sbom") || isBuiltin(*def, "sbom.license")) {  // SBOM-001 rule 12
                 auto [first, added] = sbomUses_.emplace(def->name, std::pair(u.file, u.stmt->pos));
                 if (!added) {
@@ -2768,6 +2780,11 @@ private:
                 }
             }
             ruleBody(def->stmt->body->stmts, scope, run);
+            if (isBuiltin(*def, "cmake") || isBuiltin(*def, "meson")) {
+                NativeUse n{run.jobs, false, u.file, u.stmt->pos};
+                n.opaque = std::any_of(run.jobs.begin(), run.jobs.end(), [&](std::size_t k) { return out_.jobs[k].kind == def->name; });
+                nativeUses_[def->name] = std::move(n);
+            }
             if (builtImage) out_.exports["image"] = std::move(*builtImage);
             if (assignedTree) {
                 if (tree) out_.exports["tree"] = std::move(*tree);
@@ -2872,6 +2889,47 @@ private:
                              "image artifact, and it doesn't set archive to an image it builds itself (archive = [img.archive])",
                              t_.name));
         }
+    }
+
+    // rule.cmake.test and rule.meson.test run the tests of the build of the
+    // task's last earlier use rule.cmake or use rule.meson line, in its
+    // default mode (CMAKE-003 rule 1, MESON-003 rule 1).
+    void nativeTestChecks(const Use& u, const RuleDef& def) {
+        const std::string tool = def.name.substr(0, def.name.find('.'));
+        auto it = nativeUses_.find(tool);
+        if (it == nativeUses_.end()) {
+            fail(u.file, u.stmt->pos,
+                 std::format("the task \"{}\" uses rule.{}, which runs the tests of the build of an earlier use rule.{} line of the task, but no use "
+                             "rule.{} line comes before it",
+                             t_.name, def.name, tool, tool));
+        }
+        if (it->second.opaque) {
+            fail(u.file, u.stmt->pos,
+                 std::format("the task \"{}\" uses rule.{} after rule.{} on {}:{}, which sets {}.opaque = true: rule.{} needs {}.opaque = false, "
+                             "as it runs the tests against the jobs of rule.{}'s default mode",
+                             t_.name, def.name, tool, it->second.file, it->second.pos.line, tool, def.name, tool, tool));
+        }
+    }
+
+    // native_build(<what>) in rule.cmake.test and rule.meson.test: of the
+    // task's last earlier use rule.cmake or use rule.meson line, the
+    // configure job's build directory (configured), the import job's result
+    // (imported), and the configure job's srcdir and prefix_path.
+    Value nativeBuild(const RuleDef& def, const std::string& what, Pos pos) const {
+        const std::string tool = def.name.substr(0, def.name.find('.'));
+        auto it = nativeUses_.find(tool);
+        if (it == nativeUses_.end()) throw EvalError{def.file, pos, std::format("native_build: no use rule.{} line comes before", tool)};
+        for (std::size_t k : it->second.jobs) {
+            const DeclaredJob& j = out_.jobs[k];
+            if (what == "configured" && j.kind == tool + ".configure") return Value::List({Value::Generated(j.id, "build/")});
+            if (what == "imported" && j.kind == tool + ".import" && !j.outputs.empty()) return Value::List({Value::Generated(j.id, j.outputs.front())});
+            if ((what == "srcdir" || what == "prefix_path") && j.kind == tool + ".configure") {
+                auto f = j.fields.find(what);
+                if (f != j.fields.end()) return f->second;
+                return what == "srcdir" ? Value::Path(".") : Value::List({});
+            }
+        }
+        throw EvalError{def.file, pos, std::format("native_build: rule.{} declared no job for \"{}\"", tool, what)};
     }
 
     // The checks of rule.http.put that concern the whole of its files
@@ -4245,6 +4303,7 @@ private:
             }
         }
         if (auto e = cmake::native::Check(kind, fields, t_.name, paramOf)) failAt(e->field, e->message);
+        if (auto e = cmake::testrun::Check(kind, fields, t_.name, paramOf)) failAt(e->field, e->message);  // CMAKE-003, MESON-003
         if (auto e = cxx::googletest::Check(kind, fields, paramOf)) failAt(e->field, e->message);  // CXX-007, CXX-008
         if (kind == "cxx.resource") {  // CXX-017 rules 2 and 7
             // Each field comes from the rule's param of the same name (a
@@ -4837,6 +4896,10 @@ private:
             if (fn == "nuget_lock" && run.def.file.starts_with("<builtin>/")) {
                 if (args.size() != 1 || args[0].kind != Value::Kind::list) throw EvalError{run.def.file, pos, "nuget_lock takes a list of package IDs"};
                 return nugetLock(args[0]);
+            }
+            if (fn == "native_build" && (isBuiltin(run.def, "cmake.test") || isBuiltin(run.def, "meson.test"))) {
+                if (args.size() != 1 || !args[0].IsPlainString()) throw EvalError{run.def.file, pos, "native_build takes one name"};
+                return nativeBuild(run.def, args[0].Plain(), pos);
             }
             if (fn != "outputs") return std::nullopt;
             if (args.size() != 1 || !args[0].IsPlainString()) throw EvalError{run.def.file, pos, "outputs takes one extension, as outputs(\".pb.cc\")"};

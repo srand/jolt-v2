@@ -208,6 +208,25 @@ Meson would have to download fails configure with Meson's message (Jolt
 passes `wrap_mode=nodownload`). Download its sources with
 [rule.http.get](downloads.md) instead.
 
+## Running the project's tests
+
+`use rule.meson.test` after `use rule.meson` runs the tests the project
+declares with `test()`, against that build, each in its own job as for
+[CMake projects](cmake.md#running-the-projects-tests)
+([reference](../reference/builtin-rules.md#rulemesontest)):
+
+```
+task calc {
+  meson.srcdir      = "src"
+  meson.test_suites = ["parse"]
+  use rule.meson
+  use rule.meson.test
+}
+```
+
+Benchmarks never run. With `meson.test_per_test = false`, one job runs
+`meson test` instead.
+
 ## What Meson projects may do
 
 - `meson` and `ninja` are builtin

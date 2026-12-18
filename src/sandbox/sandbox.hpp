@@ -123,6 +123,12 @@ struct Spec {
     // 6 and 7): the workspace root, the local cache's directory and the
     // user's home directory. Elsewhere only executing it is one.
     std::vector<std::string> watched = {};
+    // Fixed paths (Mount's at) that stand for directories of the machine
+    // when the job reads below them: a path below one that the job can't
+    // read is a violation if the same path below its directory exists,
+    // named by the fixed path, such as a CMake project's source directory
+    // whose files a test may not read (CMAKE-003 rule 7).
+    std::vector<std::pair<std::string, std::string>> watched_at = {};
     // Where the sandbox keeps its own files while it runs (an empty
     // directory the caller removes afterwards).
     std::string scratch;

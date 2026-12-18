@@ -75,6 +75,10 @@ public:
     Supervisor(const Supervisor&) = delete;
     Supervisor& operator=(const Supervisor&) = delete;
 
+    // Spec's watched_at: fixed paths and the directories of the machine
+    // they stand for.
+    void WatchAt(std::vector<std::pair<std::string, std::string>> at) { watchedAt_ = std::move(at); }
+
     int Listener() const { return listener_; }
     // Receives one notification and answers it; false once the listener
     // has no more processes to hear from.
@@ -107,6 +111,7 @@ private:
     int hostRoot_;
     std::vector<std::string> writable_;
     std::vector<std::string> watched_;
+    std::vector<std::pair<std::string, std::string>> watchedAt_;
     std::function<void(const Violation&)> record_;
     std::vector<Emulator> emulators_;
     std::set<std::pair<std::string, std::string>> seen_;

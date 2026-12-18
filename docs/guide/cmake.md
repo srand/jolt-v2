@@ -293,11 +293,37 @@ task mini {
 
 Without it, the job that runs the command fails with the sandbox's error.
 
+## Running the project's tests
+
+`use rule.cmake.test` after `use rule.cmake` runs the tests the project
+declares with `add_test`, against that build
+([reference](../reference/builtin-rules.md#rulecmaketest)):
+
+```
+task calc {
+  cmake.srcdir      = "src"
+  cmake.shared      = true
+  cmake.libs        = ["calc"]
+  cmake.test_labels = "parse"
+  use rule.cmake
+  use rule.cmake.test
+}
+```
+
+Jolt lists the tests with ctest and runs each in its own job, which
+stages only the test's program, the libraries it links and the files its
+command names: a changed source runs again only the tests whose programs
+it changes, and a repeated build runs only the tests that failed.
+`cmake.test_data` limits the source files tests may read; a test that
+reads another fails with the sandbox's error. With
+`cmake.test_per_test = false`, one job runs ctest instead. The merged
+JUnit report is the task's `report` artifact.
+
 ## What CMake projects may do
 
 Every job runs in the sandbox like any job:
 
-- `cmake`, `ninja` and `make` are builtin
+- `cmake`, `ctest`, `ninja` and `make` are builtin
   [host programs](../rules/tools-and-hosts.md#host-programs) and must be
   on the machine's `PATH` when a job needs them. Jobs may also run
   `/bin/sh`. Their executables are part of the fingerprint.

@@ -27,6 +27,7 @@
 #include "perl/modules.hpp"
 #include "python/packages.hpp"
 #include "python/pytest.hpp"
+#include "cmake/testrun.hpp"
 #include "docs/docs.hpp"
 #include "k8s/k8s.hpp"
 #include "k8s/manifests.hpp"
@@ -47,6 +48,7 @@
 #include <gopp/io.hpp>
 #include <gopp/os.hpp>
 #include <gopp/path/filepath.hpp>
+#include <gopp/os/exec.hpp>
 #include <gopp/sync.hpp>
 #include <gopp/syscall.hpp>
 #include <gopp/time.hpp>
@@ -63,6 +65,7 @@
 #include <numeric>
 #include <tuple>
 #include <random>
+#include <ranges>
 #include <set>
 #include <type_traits>
 
@@ -70,6 +73,51 @@ namespace jolt::engine {
 
 namespace os = gopp::os;
 namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
+
+// How the tests of rule.cmake.test and rule.meson.test of one task instance
+// wait for each other on this machine (CMAKE-003 rule 5, MESON-003 rule
+// 5): each holds its instance's lock shared, or alone with RUN_SERIAL or
+// is_parallel = false, and the RESOURCE_LOCKs it names.
+gopp::sync::Mutex testLocksMu;
+std::map<std::string, std::unique_ptr<gopp::sync::RWMutex>> testSerial;
+std::map<std::string, std::unique_ptr<gopp::sync::Mutex>> testResources;
+
+struct TestLocks {
+    gopp::sync::RWMutex* serial = nullptr;
+    bool alone = false;
+    std::vector<gopp::sync::Mutex*> held;
+    TestLocks() = default;
+    TestLocks(const TestLocks&) = delete;
+    TestLocks& operator=(const TestLocks&) = delete;
+    ~TestLocks() {
+        for (auto it = held.rbegin(); it != held.rend(); ++it) (*it)->unlock();
+        if (serial && alone) serial->unlock();
+        else if (serial) serial->unlock_shared();
+    }
+};
+
+// The locks a test job of the instance takes, in one order.
+void lockTest(TestLocks& l, const std::string& instance, const cmake::testrun::Exclusion& x) {
+    std::vector<gopp::sync::Mutex*> named;
+    {
+        std::lock_guard lock(testLocksMu);
+        auto& s = testSerial[instance];
+        if (!s) s = std::make_unique<gopp::sync::RWMutex>();
+        l.serial = s.get();
+        for (const auto& k : x.locks) {
+            auto& m = testResources[instance + "\n" + k];
+            if (!m) m = std::make_unique<gopp::sync::Mutex>();
+            named.push_back(m.get());
+        }
+    }
+    l.alone = x.serial;
+    if (l.alone) l.serial->lock();
+    else l.serial->lock_shared();
+    for (auto* m : named) {
+        m->lock();
+        l.held.push_back(m);
+    }
+}
 
 namespace {
 
@@ -2255,7 +2303,7 @@ bool ExecutesCommands(const std::string& kind) {
     return !(kind == "http" || kind == "perl.fetch" || kind == "java.artifacts" || kind == "java.report" || kind == "patch" || kind == "tree" || kind == "archive" || kind == "git" || kind == "cxx.embed" || kind == "cxx.embed_header" ||
              kind == "go.modules" || kind == "rust.crates" || cmake::native::IsImport(kind) || kind == "googletest.report" ||
              kind == "go.report" || kind == "rust.report" || kind == "pytest.report" || kind == "oci.pull" || kind == "oci.push" ||
-             kind == "oci.build" || kind == "coverage.report" || publish::IsPrimitive(kind) || sbom::IsPrimitive(kind) || k8s::RunsNoCommand(kind));
+             kind == "oci.build" || kind == "coverage.report" || publish::IsPrimitive(kind) || sbom::IsPrimitive(kind) || k8s::RunsNoCommand(kind) || cmake::testrun::IsReport(kind));
 }
 
 bool UsesSyslibModules(const std::string& kind) {
@@ -3454,7 +3502,8 @@ std::variant<std::vector<cmake::native::CreatedJob>, std::string> Executor::Crea
     const bool rustList = req.job && req.job->kind == "rust.list";  // RUST-002
     const bool pytestList = req.job && req.job->kind == "pytest.list";  // PYTHON-002
     const bool javaList = req.job && req.job->kind == "java.list";      // JAVA-004
-    const bool list = req.job && (req.job->kind == "googletest.list" || goList || rustList || pytestList || javaList);  // CXX-008
+    const bool testList = req.job && cmake::testrun::IsList(req.job->kind);  // CMAKE-003, MESON-003
+    const bool list = req.job && (req.job->kind == "googletest.list" || goList || rustList || pytestList || javaList || testList);  // CXX-008
     if (!req.job || (!cmake::native::IsImport(req.job->kind) && !list)) return std::format("{}: creates no jobs", req.name);
     if (list && req.job->outputs.empty()) return std::format("{}: the list job has no listing", req.name);
     const std::string listing = list ? req.job->outputs.front() : req.job->kind == "ninja.import" ? std::string(ninja::EdgesFile) : cmake::native::EdgesFileOf(req.job->kind);
@@ -3473,6 +3522,7 @@ std::variant<std::vector<cmake::native::CreatedJob>, std::string> Executor::Crea
         os::Remove(file);
     }
     if (!text) return std::format("{}: can't read the jobs it created", req.name);
+    if (testList) return createdTests(req, fp, *text);
     if (goList) return golang::CreatedJobs(*req.job, *text);
     if (rustList) return rust::CreatedJobs(*req.job, *text);
     if (pytestList) return python::CreatedPytestJobs(*req.job, *text);
@@ -3485,6 +3535,123 @@ std::variant<std::vector<cmake::native::CreatedJob>, std::string> Executor::Crea
                                   [&](const std::string& p) { return stagedValue(req, p); });
     }
     return cmake::native::CreatedJobs(*req.job, *text);
+}
+
+// The cmake.test or meson.test jobs of a list job (CMAKE-003 rule 3,
+// MESON-003 rule 3): what its commands may name, from the configure job's
+// artifact, the imported jobs' outputs it was given, the host programs and
+// srcdir.
+std::variant<std::vector<cmake::native::CreatedJob>, std::string> Executor::createdTests(const RunRequest& req, const ident::Digest& fp, const std::string& listing) {
+    const dsl::DeclaredJob& job = *req.job;
+    cmake::testrun::Listing l;
+    l.tests = listing;
+    auto fieldOf = [&](const char* name) -> const dsl::Value* {
+        auto it = job.fields.find(name);
+        if (it == job.fields.end()) return nullptr;
+        if (it->second.kind == dsl::Value::Kind::list) return it->second.items.empty() ? nullptr : &it->second.items.front();
+        return &it->second;
+    };
+    const dsl::Value* configured = fieldOf("configured");
+    const dsl::Value* srcdir = fieldOf("srcdir");
+    if (!configured || !srcdir) return std::format("{}: the list job has no configured or srcdir", req.name);
+    // A file of an artifact, extracted where the cache keeps it.
+    auto artifactFiles = [&](const std::string& producer) -> std::shared_ptr<std::set<std::string>> {
+        auto out = std::make_shared<std::set<std::string>>();
+        auto p = req.producers.find(producer);
+        if (p == req.producers.end()) return out;
+        if (auto a = cache_.Read(ident::Hex(p->second), false); auto* art = std::get_if<cache::Artifact>(&a)) {
+            for (const auto& f : art->files) out->insert(f.path);
+        }
+        return out;
+    };
+    if (job.kind == "meson.test_list") {
+        std::string file = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}.targets", ident::Hex(fp).substr(0, 16), randomSuffix()));
+        if (req.inspect) {
+            l.targets = readWhole(slash(cache_.FilesDir(ident::Hex(fp)), cmake::testrun::MesonTargetsFile)).value_or("");
+        } else if (!cache_.ExtractFile(ident::Hex(fp), cmake::testrun::MesonTargetsFile, file)) {
+            l.targets = readWhole(file).value_or("");
+            os::Remove(file);
+        }
+    }
+    auto configuredFiles = artifactFiles(configured->producer);
+    const std::string cfgDir = configured->text;
+    l.configured = [configuredFiles, cfgDir](const std::string& rel) { return configuredFiles->contains(cfgDir + rel); };
+    for (const auto& in : job.inputs) {
+        if (in.producer.empty() || in.producer == configured->producer || !in.text.starts_with("build/")) continue;
+        l.outputs.emplace(in.text.substr(6), in);
+    }
+    if (job.kind == "cmake.test_list") {
+        // The programs the CTestTestfile.cmake files of the configure job's
+        // artifact name, for the tests ctest lists without a command: the
+        // first argument of each add_test, as the machine's PATH finds it.
+        auto programs = std::make_shared<std::map<std::string, std::string>>();
+        if (auto p = req.producers.find(configured->producer); p != req.producers.end()) {
+            const std::string files = cache_.FilesDir(ident::Hex(p->second));
+            for (const auto& f : *configuredFiles) {
+                if (f != "CTestTestfile.cmake" && !f.ends_with("/CTestTestfile.cmake")) continue;
+                auto text = readWhole(slash(files, f));
+                if (!text) continue;
+                for (std::string_view line : std::views::split(std::string_view(*text), '\n') | std::views::transform([](auto r) { return std::string_view(r.begin(), r.end()); })) {
+                    if (!line.starts_with("add_test(")) continue;
+                    line.remove_prefix(9);
+                    std::string name;
+                    if (line.starts_with("\"")) {
+                        auto end = line.find('"', 1);
+                        if (end == std::string_view::npos) continue;
+                        name = line.substr(1, end - 1);
+                        line.remove_prefix(end + 1);
+                    } else if (line.starts_with("[")) {
+                        auto open = line.find('[', 1);
+                        if (open == std::string_view::npos) continue;
+                        const std::string close = "]" + std::string(line.substr(1, open - 1)) + "]";
+                        auto end = line.find(close, open + 1);
+                        if (end == std::string_view::npos) continue;
+                        name = line.substr(open + 1, end - open - 1);
+                        line.remove_prefix(end + close.size());
+                    } else {
+                        auto end = line.find(' ');
+                        if (end == std::string_view::npos) continue;
+                        name = line.substr(0, end);
+                        line.remove_prefix(end);
+                    }
+                    auto q = line.find('"');
+                    auto e = q == std::string_view::npos ? q : line.find('"', q + 1);
+                    if (e == std::string_view::npos) continue;
+                    std::string program(line.substr(q + 1, e - q - 1));
+                    if (!program.starts_with("/")) {
+                        auto [found, err] = gopp::os::exec::LookPath(program);
+                        program = err ? std::string() : std::string(found.view());
+                    }
+                    if (!program.empty()) programs->emplace(name, program);
+                }
+            }
+        }
+        l.program = [programs](const std::string& test) {
+            auto it = programs->find(test);
+            return it == programs->end() ? std::string() : it->second;
+        };
+    }
+    for (const auto& name : job.hosts) {
+        auto h = host(req.workspace, name, *req.config);
+        if (auto* e = std::get_if<std::string>(&h)) return std::format("{}: {}", req.name, *e);
+        const Host& hh = std::get<Host>(h);
+        l.programs.emplace_back(hh.exe, "host." + name);
+        if (name == "meson" && hh.interpreter) l.programs.emplace_back(*hh.interpreter, meson::InterpreterPlaceholder);
+    }
+    if (srcdir->producer.empty()) {
+        const std::string base = req.workspace.empty() ? root_ : slash(root_, req.workspace);
+        const std::string dir = srcdir->text.empty() || srcdir->text == "." ? base : slash(base, srcdir->text);
+        l.source = [dir](const std::string& rel) { return exists(slash(dir, rel)); };
+    } else {
+        auto files = artifactFiles(srcdir->producer);
+        std::string base = srcdir->text.ends_with("/") || srcdir->text.empty() ? srcdir->text : srcdir->text + "/";
+        l.source = [files, base](const std::string& rel) {
+            if (files->contains(base + rel)) return true;
+            auto it = files->lower_bound(base + rel + "/");
+            return it != files->end() && it->starts_with(base + rel + "/");
+        };
+    }
+    return cmake::testrun::CreatedJobs(job, l);
 }
 
 RunResult Executor::runReport(const RunRequest& req) {
@@ -3503,6 +3670,9 @@ RunResult Executor::runReport(const RunRequest& req) {
         if ((job.kind == "go.report" || job.kind == "rust.report") && in.text.ends_with(".cov")) continue;
         reportInputs.push_back(in);
     }
+    // rule.cmake.test's and rule.meson.test's: the kept listing, which
+    // names the tests that got no job (CMAKE-003 rule 9).
+    const bool testReport = cmake::testrun::IsReport(job.kind);
     for (const auto& in : reportInputs) {
         if (in.producer.empty()) {
             res.error = std::format("{}: {} isn't the report of a suite job", req.name, in.text);
@@ -3581,8 +3751,26 @@ RunResult Executor::runReport(const RunRequest& req) {
         if (!text) return failed(std::format("can't read {}", file));
         reports.push_back(std::move(*text));
     }
+    if (testReport) {
+        // The kept listing is no report: the tests it names that got no job
+        // are skipped test cases.
+        std::vector<std::string> plain;
+        std::size_t r = 0;
+        for (const auto& in : reportInputs) {
+            if (const auto* from = kept(in.producer); from && (!*from || !isRegular(slash(**from, in.text)))) continue;  // left out above
+            if (r >= reports.size()) break;
+            if (in.text.ends_with(cmake::testrun::KeptListingExt)) {
+                auto skipped = cmake::testrun::NotRun(job.kind, reports[r]);
+                if (!skipped.empty()) plain.push_back(cmake::testrun::SkippedReport(cmake::testrun::ToolOf(job.kind), skipped));
+            } else {
+                plain.push_back(std::move(reports[r]));
+            }
+            ++r;
+        }
+        reports = std::move(plain);
+    }
     std::string merged;
-    if (auto e = cxx::googletest::MergeReports(reports, merged, job.kind == "go.report" ? "go.test job" : job.kind == "rust.report" ? "rust.test job" : job.kind == "pytest.report" ? "pytest.test job" : job.kind == "java.report" ? "java.test job" : "suite job")) return failed(*e);
+    if (auto e = cxx::googletest::MergeReports(reports, merged, testReport ? job.kind.substr(0, job.kind.find('.')) + ".test job" : job.kind == "go.report" ? "go.test job" : job.kind == "rust.report" ? "rust.test job" : job.kind == "pytest.report" ? "pytest.test job" : job.kind == "java.report" ? "java.test job" : "suite job")) return failed(*e);
     writeText(slash(slash(stage, "out"), job.outputs.front()), merged);
     // After a failure, its report goes only into session artifacts
     // (ENGINE-018 rule 5, CACHE-INV-002).
@@ -6468,7 +6656,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (req.job && req.job->kind == "rust.crates") return runRustCrates(req, root);  // RUST-003
     if (req.job && req.job->kind == "ninja.import") return runNinjaImport(req, root);  // NINJA-001
     if (req.job && cmake::native::IsImport(req.job->kind)) return runImport(req);
-    if (req.job && (req.job->kind == "googletest.report" || req.job->kind == "go.report" || req.job->kind == "rust.report" || req.job->kind == "pytest.report" || req.job->kind == "java.report")) return runReport(req);  // CXX-008, GO-002, RUST-002, PYTHON-002
+    if (req.job && (req.job->kind == "googletest.report" || req.job->kind == "go.report" || req.job->kind == "rust.report" || req.job->kind == "pytest.report" || req.job->kind == "java.report" || cmake::testrun::IsReport(req.job->kind))) return runReport(req);  // CXX-008, GO-002, RUST-002, PYTHON-002, CMAKE-003, MESON-003
     if (req.job && req.job->kind == "coverage.report") return runCoverageReport(req, root);  // COVERAGE-001
     if (req.job && req.job->kind == "oci.pull") return runOciPull(req);  // DOCKER-002
     if (req.job && req.job->kind == "oci.push") return runOciPush(req);  // DOCKER-003
@@ -6532,6 +6720,40 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             return run(r, root);
         }
     }
+    // A test job of rule.cmake.test or rule.meson.test reads the files below
+    // the workspace directories among its inputs: all of srcdir, or the
+    // directories of test_data (CMAKE-003 rule 7, MESON-003 rule 7).
+    if (req.job && (cmake::testrun::IsTest(req.job->kind) || cmake::testrun::IsAll(req.job->kind)) && !req.job->fields.contains("jolt_expanded")) {
+        dsl::DeclaredJob x = *req.job;
+        std::vector<dsl::Value> inputs;
+        std::set<std::string> seen;
+        for (const auto& in : x.inputs) {
+            const std::string dir = in.text.empty() || in.text == "." ? root : slash(root, in.text);
+            if (!in.producer.empty() || !isDirectory(dir)) {
+                if (in.producer.empty() && !seen.insert(in.text).second) continue;
+                inputs.push_back(in);
+                continue;
+            }
+            std::vector<std::string> files;
+            filepath::WalkDir(dir, [&](std::string_view p, const gopp::ptr<gopp::fs::DirEntry>& d, gopp::error err) -> gopp::error {
+                if (err) return filepath::SkipAll;
+                if (p == dir) return nullptr;
+                if (d->IsDir() && (d->Name() == ".jolt" || d->Name() == ".git")) return filepath::SkipDir;
+                if (d->Type().IsRegular()) files.push_back(relativeTo(std::string(p), dir));
+                return nullptr;
+            });
+            std::sort(files.begin(), files.end());
+            for (const auto& f : files) {
+                std::string t = in.text.empty() || in.text == "." ? f : slash(in.text, f);
+                if (seen.insert(t).second) inputs.push_back(dsl::Value::Path(t));
+            }
+        }
+        x.inputs = dsl::ValueList(std::move(inputs));
+        x.fields["jolt_expanded"] = dsl::Value::Bool(true);
+        RunRequest r = req;
+        r.job = &x;
+        return run(r, root);
+    }
     RunResult res;
     const dsl::DeclaredJob& job = *req.job;
     // Staging: from here until its CPUs are asked for, and from when it has
@@ -6559,6 +6781,10 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // it reads, or as a compile if its edge has a depfile.
     const bool edge = cmake::native::IsEdge(job.kind);
     const bool native = cmake::native::IsNative(job.kind);
+    // rule.cmake.test's and rule.meson.test's jobs (CMAKE-003, MESON-003).
+    const bool testList = cmake::testrun::IsList(job.kind);
+    const bool testJob = cmake::testrun::IsTest(job.kind);
+    const bool testAll = cmake::testrun::IsAll(job.kind);
     // rule.ninja's jobs (NINJA-001): their build directory holds their
     // source files, and they have no configure job.
     const bool ninjaJob = ninja::IsCreated(job.kind);
@@ -6992,7 +7218,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // does a googletest job's: its fingerprint covers its program and the
     // googletest options its command holds (CXX-007, CXX-008), so that a
     // listing stays cached when only the options of its suite jobs change.
-    if (!edge && !cxx::googletest::IsPrimitive(job.kind)) {
+    // So do the jobs of rule.cmake.test and rule.meson.test, whose commands
+    // and spec hold what changes what they run (CMAKE-003 rule 10).
+    if (!edge && !cxx::googletest::IsPrimitive(job.kind) && !cmake::testrun::IsPrimitive(job.kind)) {
         inf.params = req.params;
         inf.config_reads = req.config_reads;
     }
@@ -7152,7 +7380,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // The files of the configure job's artifact that a cmake.edge job reads
     // count by their contents, so that configuring again doesn't change it.
     std::optional<std::map<std::string, cache::FileEntry>> configuredFiles;
-    if (edge && configured) {
+    if ((edge || testJob) && configured) {
         auto a = cache_.Read(ident::Hex(req.producers.at(configured->producer)), !req.inspect);
         if (auto* art = std::get_if<cache::Artifact>(&a)) {
             configuredFiles.emplace();
@@ -7236,7 +7464,11 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     for (std::size_t k = 0; k < job.inputs.size(); ++k) {
         if (lookupAbandoned()) return res;
         const auto& in = job.inputs[k];
-        if (edge && configured && in.producer == configured->producer) {
+        // A list job reads only the configure job's artifact: the imported
+        // jobs' outputs are named only to make its test jobs (CMAKE-003
+        // rule 10).
+        if (testList && configured && !in.producer.empty() && in.producer != configured->producer) continue;
+        if ((edge || testJob) && configured && in.producer == configured->producer) {
             const cache::FileEntry* f = nullptr;
             if (configuredFiles) {
                 if (auto it = configuredFiles->find(in.text); it != configuredFiles->end()) f = &it->second;
@@ -8031,6 +8263,14 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // them isn't staging: the job is ready until it has them (ENGINE-003).
     const auto stagedBefore = std::chrono::steady_clock::now() - stagingStarted;
     if (staging) staging->Pause();
+    // A test waits for the tests of its instance it may not run beside
+    // (CMAKE-003 rule 5, MESON-003 rule 5), before it takes CPUs.
+    TestLocks testLocks;
+    if (testJob && !req.compdb) {
+        const std::string marker = " " + job.kind + " ";
+        const auto at = req.name.find(marker);
+        lockTest(testLocks, at == std::string::npos ? req.name : req.name.substr(0, at), cmake::testrun::ExclusionOf(job));
+    }
     // jolt compdb's compiles take none: nothing runs (IDE-002).
     CpuGrant grant = req.compdb ? CpuGrant()
                                 : AcquireCpus(cpus_, build_cpus_.get(), req.job ? req.job->resources.cpus : 1, std::chrono::seconds(60),
@@ -8298,7 +8538,16 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             res.error = std::format("{}: the job has no srcdir", req.name);
             return res;
         }
-        const bool whole = !edge || depfileEdge;
+        // A test job's: all of srcdir without test_data (CMAKE-003 rule 7).
+        auto noData = [&] {
+            auto it = job.fields.find("data");
+            return it == job.fields.end() || it->second.items.empty();
+        };
+        auto wholeField = [&] {
+            auto it = job.fields.find("whole_srcdir");
+            return it == job.fields.end() || it->second.b;
+        };
+        const bool whole = testJob ? wholeField() : testAll ? noData() : (!edge || depfileEdge);
         std::string srcOnHost;  // where the job's srcdir is on this machine, when it is whole
         if (srcdir->producer.empty()) {
             std::string base = normal(slash(root, srcdir->text));
@@ -8306,6 +8555,10 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             if (whole) {
                 fixed.push_back(sandbox::Mount{base, false, native::SourceDir});
             } else {
+                // A test that reads a file of srcdir it isn't given fails
+                // with the sandbox's error naming its fixed path (CMAKE-003
+                // rule 7).
+                if (testJob) spec.watched_at.emplace_back(native::SourceDir, base);
                 for (const auto& in : job.inputs) {
                     if (!in.producer.empty()) continue;
                     std::string rel = relativeTo(in.text, srcdir->text);
@@ -8387,11 +8640,42 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         // with a depfile, and the outputs of the cmake.edge jobs it reads.
         std::string build = slash(slash(stage, "out"), "build");
         os::MkdirAll(build, 0777);
-        const bool wholeBuild = job.kind.ends_with(".install") || depfileEdge || job.kind == "autotools.build";
+        const bool wholeBuild = job.kind.ends_with(".install") || depfileEdge || job.kind == "autotools.build" || testList || testAll;
         if (configured && wholeBuild) {
             if (auto e = cache_.Extract(ident::Hex(req.producers.at(configured->producer)), slash(stage, "out"))) {
                 res.error = *e;
                 return res;
+            }
+        }
+        // ctest lists a test's command only if it finds its program: an
+        // empty stand-in for each file the build graph outputs (CMAKE-003
+        // rule 3), whose jobs the listing doesn't wait for.
+        if (job.kind == "cmake.test_list") {
+            auto graph = cmake::ninja::Parse("build.ninja", [&](const std::string& rel) -> std::optional<std::string> {
+                std::string r = normal(rel);
+                if (filepath::IsAbs(r)) {
+                    if (!r.starts_with(std::string(native::BuildDir) + "/")) return std::nullopt;
+                    r = r.substr(std::string(native::BuildDir).size() + 1);
+                }
+                return readWhole(slash(build, r));
+            });
+            if (auto* g = std::get_if<cmake::ninja::Graph>(&graph)) {
+                for (const auto& e : g->edges) {
+                    if (e.phony()) continue;
+                    for (std::string o : e.outputs) {
+                        o = normal(o);
+                        if (filepath::IsAbs(o)) {
+                            if (!o.starts_with(std::string(native::BuildDir) + "/")) continue;
+                            o = o.substr(std::string(native::BuildDir).size() + 1);
+                        }
+                        if (o.starts_with("../") || o == "..") continue;
+                        const std::string at = slash(build, o);
+                        if (exists(at)) continue;
+                        os::MkdirAll(parentPath(at), 0777);
+                        writeText(at, "");
+                        os::Chmod(at, 0755);
+                    }
+                }
             }
         }
         // rule.autotools's work directory, at the build directory's fixed
@@ -8428,6 +8712,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         // MESON-002).
         std::vector<dsl::Value> deps;
         if (auto it = job.fields.find("dependencies"); edge && it != job.fields.end()) deps = it->second.items;
+        if (auto it = job.fields.find("prefix_path"); (testJob || testAll) && it != job.fields.end()) deps = std::vector<dsl::Value>(it->second.items.begin(), it->second.items.end());
         auto stageDependency = [&](const dsl::Value& in) -> std::optional<std::optional<std::string>> {
             for (const auto& d : deps) {
                 if (in.producer != d.producer || !in.text.starts_with(d.text)) continue;
@@ -8448,6 +8733,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         for (const auto& in : job.inputs) {
             if (in.producer.empty() || (srcdir && in.producer == srcdir->producer)) continue;
             if (configured && in.producer == configured->producer && (wholeBuild || in.text == configured->text)) continue;
+            if (testList) continue;  // only the configure job's artifact (CMAKE-003 rule 3)
             if (auto staged = stageDependency(in)) {
                 if (*staged) {
                     res.error = **staged;
@@ -10302,7 +10588,43 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     }
     std::string failedStep;
     const auto limit = spec.timeout;
+    // A test job's commands: its fixtures' setup tests, the test, their
+    // cleanup tests, each in its own directory and environment and judged
+    // as ctest or meson test would (CMAKE-003 rules 4 to 6, MESON-003 rules
+    // 4 and 5).
+    std::optional<cmake::testrun::Spec> testSpec;
+    if (testJob) testSpec = cmake::testrun::SpecOf(job);
+    std::string stepOut, stepStdout, testOutput, testWhy;
+    cmake::testrun::Result testResult = cmake::testrun::Result::passed;
+    bool setupFailed = false;
+    double testSeconds = 0;
+    const auto baseEnv = spec.env;
+    const std::string baseCwd = spec.cwd;
+    if (testJob) {
+        if (!testSpec) {
+            testSpec.emplace();
+            testSpec->error = "its spec can't be read";
+        }
+        if (!testSpec->error.empty()) commands.clear();
+        spec.on_output = [&](std::string_view data, bool to_stderr) {
+            stepOut.append(data);
+            if (!to_stderr) stepStdout.append(data);
+            filter.Write(data, to_stderr);
+        };
+    }
     for (std::size_t k = 0; k < commands.size(); ++k) {
+        const cmake::testrun::Step* testStep = testJob && k < testSpec->steps.size() ? &testSpec->steps[k] : nullptr;
+        if (testStep) {
+            if (testStep->role == "test" && setupFailed) continue;
+            spec.env = cmake::testrun::Environment(baseEnv, testSpec->tool, *testStep);
+            spec.cwd = testStep->cwd.empty() ? baseCwd : testStep->cwd;
+            // A working directory below the build directory is made there.
+            const std::string bd = cmake::native::BuildDir;
+            if (spec.cwd.starts_with(bd + "/")) os::MkdirAll(slash(slash(slash(stage, "out"), "build"), spec.cwd.substr(bd.size() + 1)), 0777);
+            stepOut.clear();
+            stepStdout.clear();
+        }
+        const auto stepStart = std::chrono::steady_clock::now();
         // autoreconf runs only if the copy of srcdir has no configure
         // (AUTOTOOLS-001 rule 4).
         if (job.kind == "autotools.configure" && !job.steps.empty() && job.steps[k].first == "autoreconf" &&
@@ -10324,9 +10646,57 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         if (autotools::IsPrimitive(job.kind)) {
             std::erase_if(r.violations, [](const sandbox::Violation& v) { return v.access == "execute" && autotools::IsPlatformProbe(v.target); });
         }
+        if (testStep && !(r.timed_out || r.error || r.cancelled || !r.violations.empty() || !r.missing_emulators.empty())) {
+            auto judged = cmake::testrun::Judge(testSpec->tool, *testStep, r.exit_code, stepOut, stepStdout);
+            if (testStep->role == "setup" && judged.result == cmake::testrun::Result::failed && !setupFailed) {
+                setupFailed = true;
+                testWhy = std::format("the setup test \"{}\" of its fixtures failed: {}", testStep->name, judged.why);
+            }
+            if (testStep->role == "test") {
+                testResult = judged.result;
+                testWhy = judged.why;
+                testOutput = stepOut;
+                testSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - stepStart).count();
+            }
+            r.exit_code = 0;
+            continue;
+        }
         if (r.timed_out || r.error || r.exit_code != 0 || !r.violations.empty() || !r.missing_emulators.empty()) {
             if (!job.steps.empty()) failedStep = job.steps[k].first;
             break;
+        }
+    }
+    // The test's result, in its report (CMAKE-003 rule 9, MESON-003 rule
+    // 9), and as the job's exit status.
+    if (testJob && !(r.timed_out || r.error || r.cancelled || !r.violations.empty() || !r.missing_emulators.empty())) {
+        if (setupFailed) testResult = cmake::testrun::Result::failed;
+        if (!testSpec->error.empty()) {
+            testResult = cmake::testrun::Result::failed;
+            testWhy = testSpec->error;
+        }
+        failedStep.clear();
+        if (!job.outputs.empty()) {
+            const std::string at = slash(slash(stage, "out"), job.outputs.front());
+            os::MkdirAll(parentPath(at), 0777);
+            writeText(at, cmake::testrun::TestReport(testSpec->tool, testSpec->test, testResult, testWhy, testOutput, testSeconds));
+        }
+        r.exit_code = testResult == cmake::testrun::Result::failed ? 1 : 0;
+    }
+    // meson test's own report (MESON-003 rule 8), also of a failed run.
+    if (job.kind == "meson.test_all" && !r.cancelled && !job.outputs.empty()) {
+        if (auto x = readWhole(slash(slash(stage, "out"), cmake::testrun::MesonJunit))) writeText(slash(slash(stage, "out"), job.outputs.front()), *x);
+    }
+    // ctest's report has a testsuite element at its root: within a
+    // testsuites element, as the reports merged are (CMAKE-003 rule 9).
+    if (job.kind == "cmake.test_all" && !r.cancelled && !job.outputs.empty()) {
+        const std::string at = slash(slash(stage, "out"), job.outputs.front());
+        if (auto x = readWhole(at); x && x->find("<testsuites") == std::string::npos) {
+            std::size_t body = 0;
+            if (x->starts_with("<?xml")) {
+                body = x->find("?>");
+                body = body == std::string::npos ? 0 : body + 2;
+            }
+            writeText(at, x->substr(0, body) + "\n<testsuites>" + x->substr(body) + "</testsuites>\n");
         }
     }
     filter.Close();
@@ -10510,6 +10880,26 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         if (protobuf::IsPrimitive(job.kind)) res.error = std::format("{}: {}", who, protobuf::Failure(job.fields, r.exit_code, r.output));
         // flatc's messages name the schemas by their workspace paths (FLATBUF-001).
         if (flatbuffers::IsPrimitive(job.kind)) res.error = std::format("{}: {}", who, flatbuffers::Failure(job.fields, r.exit_code, r.output, root));
+        // The test that failed and why, or the tests ctest or meson test
+        // reported failed (CMAKE-003 rule 9, MESON-003 rule 9).
+        if (testJob) res.error = std::format("{}: the test \"{}\" failed: {}", who, testSpec->test, testWhy);
+        if (testAll) {
+            std::vector<std::string> failed;
+            if (!job.outputs.empty()) {
+                if (auto x = readWhole(slash(slash(stage, "out"), job.outputs.front()))) failed = cmake::testrun::FailedTests(*x);
+            }
+            std::string names;
+            for (const auto& n : failed) names += (names.empty() ? "" : ", ") + n;
+            const std::string runner = job.kind == "cmake.test_all" ? "ctest" : "meson test";
+            res.error = failed.empty() ? std::format("{}: {} exited with status {}", who, runner, r.exit_code)
+                                       : std::format("{}: {} failed: {}", who, failed.size() == 1 ? "the test" : "the tests", names);
+            if (failed_report_ && !job.outputs.empty()) {
+                if (auto xml = readWhole(slash(slash(stage, "out"), job.outputs.front()))) failed_report_(req.name, *xml);
+            }
+        }
+        if (testJob && failed_report_ && !job.outputs.empty()) {
+            if (auto xml = readWhole(slash(slash(stage, "out"), job.outputs.front()))) failed_report_(req.name, *xml);
+        }
         // pytest names the tests that failed in its report (PYTHON-002).
         if (python::RunsPytest(job.kind)) {
             std::optional<std::string> written;

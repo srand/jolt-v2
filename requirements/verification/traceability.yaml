@@ -4250,6 +4250,50 @@ requirements:
         ref: tests/meson/meson_test.cpp#MESON002
       - kind: integration
         ref: tests/acceptance/meson_native_test.cpp#MesonNativeTest.MESON002_ASecondBuildRunsNoJob
+  # CMAKE-003 and MESON-003 share src/cmake/testrun: the list job's
+  # listing (ctest --show-only=json-v1, meson introspect --tests) becomes
+  # one created job per test (ADR-0004) whose steps (fixtures' setups, the
+  # test, cleanups) the executor runs and judges as ctest or meson test
+  # would; RUN_SERIAL, RESOURCE_LOCK and is_parallel exclude test jobs on
+  # one machine only (executor locks).
+  - id: CMAKE-003
+    implementation:
+      - src/sandbox/sandbox.hpp
+      - src/sandbox/linux.cpp
+      - src/sandbox/seccomp.hpp
+      - src/sandbox/seccomp.cpp
+      - src/cmake/testrun.hpp
+      - src/cmake/testrun.cpp
+      - src/builtin/cmake.rules
+      - src/builtin/meson.rules
+      - src/cmake/native.cpp
+      - src/cxx/primitives.cpp
+      - src/dsl/rules.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+      - src/engine/session.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/cmake_tests_test.cpp#CMakeTestsTest.CMAKE003
+      - kind: unit
+        ref: tests/cmake/testrun_test.cpp#CMAKE003
+  - id: MESON-003
+    implementation:
+      - src/cmake/testrun.hpp
+      - src/cmake/testrun.cpp
+      - src/builtin/cmake.rules
+      - src/builtin/meson.rules
+      - src/cmake/native.cpp
+      - src/cxx/primitives.cpp
+      - src/dsl/rules.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+      - src/engine/session.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/meson_tests_test.cpp#MesonTestsTest.MESON003
+      - kind: unit
+        ref: tests/cmake/testrun_test.cpp#MESON003
   - id: NINJA-001
     implementation:
       - src/ninja/ninja.hpp

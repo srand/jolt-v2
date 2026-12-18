@@ -10,6 +10,11 @@ host cmake {
   dirs = ["../share/cmake-*"]
 }
 
+# ctest, which rule.cmake.test runs (CMAKE-003), with cmake's modules.
+host ctest {
+  dirs = ["../share/cmake-*"]
+}
+
 host ninja
 
 host make
@@ -131,4 +136,89 @@ rule cmake {
     case true {
     }
   }
+}
+
+# The builtin rule that runs the tests a CMake project declares with
+# add_test, rule.cmake.test (CMAKE-003), against the build of the task's
+# last earlier use rule.cmake line, which must be in rule.cmake's default
+# mode: native_build gives that use line's configure job's build directory
+# (configured), its import job's result (imported), and the configure job's
+# srcdir and prefix_path. Its params have short names in the family cmake,
+# so tasks set them as cmake.test_<name> (DSL-008). By default a
+# cmake.test_list job lists the tests with ctest --show-only=json-v1 and
+# creates one cmake.test job per test (ADR-0004); with
+# cmake.test_per_test = false, one cmake.test_all job runs ctest. Either
+# way a cmake.test_report job merges the reports into <task>.xml. The test
+# jobs keep going past each other's failures, and the report job runs after
+# them whatever their end (ENGINE-018).
+rule cmake.test {
+  param test_per_test: bool = true
+  param test_regex: string = ""
+  param test_exclude_regex: string = ""
+  param test_labels: string = ""
+  param test_exclude_labels: string = ""
+  # The files and directories of cmake.srcdir the tests may read; [] is all
+  # of it.
+  param test_data: list<path> = []
+  # Other files of the build directory the tests read, relative to it.
+  param test_build_files: list<string> = []
+
+  switch test_per_test {
+    case true {
+      job cmake.test_list {
+        keep_going     = true
+        configured     = native_build("configured")
+        imported       = native_build("imported")
+        srcdir         = native_build("srcdir")
+        prefix_path    = native_build("prefix_path")
+        regex          = test_regex
+        exclude_regex  = test_exclude_regex
+        labels         = test_labels
+        exclude_labels = test_exclude_labels
+        data           = test_data
+        build_files    = test_build_files
+      }
+      # The listing stands for the reports of the cmake.test jobs; the kept
+      # listing names the tests that got none.
+      job cmake.test_report {
+        after_failure = true
+        reports       = outputs(".list") + outputs(".listed")
+      }
+    }
+    case false {
+      job cmake.test_all {
+        keep_going = true
+        resources {
+          cpus = 4
+        }
+        configured     = native_build("configured")
+        imported       = native_build("imported")
+        srcdir         = native_build("srcdir")
+        prefix_path    = native_build("prefix_path")
+        regex          = test_regex
+        exclude_regex  = test_exclude_regex
+        labels         = test_labels
+        exclude_labels = test_exclude_labels
+        data           = test_data
+        build_files    = test_build_files
+      }
+      job cmake.test_report {
+        after_failure = true
+        reports       = outputs(".report")
+      }
+    }
+  }
+
+  # Requesting the task runs its tests (ENGINE-004).
+  export report {
+    files: list<path> = outputs(".xml")
+  }
+  # The same report as the session artifact junit, with the reports of the
+  # test jobs, which the report job gets from there when one failed
+  # (ENGINE-016, ENGINE-018 rule 5).
+  export junit session {
+    files: list<path> = outputs(".xml") + outputs(".report") + outputs(".list")
+  }
+  # The merged report, for a later use line of the task (DSL-008).
+  provide report = outputs(".xml")[0]
 }
