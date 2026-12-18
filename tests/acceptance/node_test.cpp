@@ -406,6 +406,7 @@ config linux-amd64 {
     const std::string node = Canonical(*OnPath("node"));
     const std::string npmDir = Dir(Dir(Canonical(*OnPath("npm"))));
     ASSERT_TRUE(IsRegular(Join(npmDir, "package.json"))) << npmDir;
+    MkdirAll(Join(ws, "nodetc/files/bin"));
     ASSERT_TRUE(CopyFile(node, Join(ws, "nodetc/files/bin/node")));
     Chmod(Join(ws, "nodetc/files/bin/node"), 0755);
     for (const auto& rel : WalkTree(npmDir)) {
@@ -414,6 +415,7 @@ config linux-amd64 {
             MkdirAll(Dir(Join(ws, "nodetc/files/npm", rel)));
             Symlink(Readlink(from), Join(ws, "nodetc/files/npm", rel));
         } else if (IsRegular(from)) {
+            MkdirAll(Dir(Join(ws, "nodetc/files/npm", rel)));
             ASSERT_TRUE(CopyFile(from, Join(ws, "nodetc/files/npm", rel))) << rel;
             if (IsExecutable(from)) Chmod(Join(ws, "nodetc/files/npm", rel), 0755);
         }
@@ -488,7 +490,7 @@ TEST_F(NodeTest, NODE002_Rule3_AMissingScriptNamesTheScriptsPackageJsonHas) {
 }
 
 TEST_F(NodeTest, NODE002_Rule4_FilesAreProvidedToLaterUseLines) {
-    // A later use line's rule takes the provided files as its param files.
+    // A later use line reads the provided files through the result.
     write("jolt.workspace", R"(workspace {
   default_config = linux-amd64
   rules          = "rules"
@@ -512,7 +514,7 @@ rule list {
   export listing { files = outputs(".txt") }
 }
 )");
-    task("  use rule.npm.run {\n    script  = \"build\"\n    outputs = [\"dist/\"]\n  }\n  use rule.list\n");
+    task("  b = use rule.npm.run {\n    script  = \"build\"\n    outputs = [\"dist/\"]\n  }\n  use rule.list {\n    files = b.files\n  }\n");
     auto r = run({"web"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     const std::string list = out("web/listing/list.txt");

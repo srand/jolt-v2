@@ -9643,11 +9643,11 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                 return std::format("{}: the task \"{}\" provides the node toolchain \"{}\", but {}", req.name, named ? named->task : std::string(),
                                    named ? named->name : std::string("node"), what);
             };
-            if (!isRegular(nodeExe)) {
+            if (!isRegular(onHost(nodeExe))) {
                 res.error = missing(std::format("its node {} isn't a file", job.fields.at(node::TaskNodeField).text));
                 return res;
             }
-            if (!isRegular(slash(slash(npmDir, "bin"), "npm-cli.js"))) {
+            if (!isRegular(onHost(slash(slash(npmDir, "bin"), "npm-cli.js")))) {
                 res.error = missing(std::format("its npm {} has no bin/npm-cli.js", job.fields.at(node::TaskNpmField).text));
                 return res;
             }

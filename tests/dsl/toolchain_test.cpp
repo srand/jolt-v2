@@ -294,7 +294,7 @@ TEST(DSL023, S05_AnUnknownBaseIsAnErrorListingTheToolchains) {
     std::string e = err(resolve("toolchain gcc13 : gcc { version = \"13\" }\n\n# 3\ntoolchain x : gccc { version = \"13\" }\n"));
     EXPECT_NE(e.find("rules/toolchains.rules:4:15: "), std::string::npos) << e;
     EXPECT_NE(e.find("\"x\" is based on \"gccc\""), std::string::npos) << e;
-    EXPECT_NE(e.find("the toolchains are \"clang\", \"dotnet\", \"gcc\", \"gcc13\", \"go\", \"java\", \"msvc\", \"perl\", \"python\", \"rust\", \"x\" or \"zig\""), std::string::npos) << e;
+    EXPECT_NE(e.find("the toolchains are \"clang\", \"dotnet\", \"gcc\", \"gcc13\", \"go\", \"java\", \"msvc\", \"node\", \"perl\", \"python\", \"rust\", \"x\" or \"zig\""), std::string::npos) << e;
 }
 
 TEST(DSL023, ACycleOfBasesIsAnErrorNamingIt) {
