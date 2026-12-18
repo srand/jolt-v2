@@ -8,8 +8,15 @@ Feature: Authenticate the downloads Jolt performs with credentials that each mac
     Given client.conf holds:
       """
       credentials {
-        "npm.example.com" { kind = "bearer"  secret = "npm_token" }
-        "git.example.com" { kind = "basic"   secret = "git_token"  username = "ci" }
+        "npm.example.com" {
+          kind = "bearer"
+          secret = "npm_token"
+        }
+        "git.example.com" {
+          kind = "basic"
+          secret = "git_token"
+          username = "ci"
+        }
       }
       """
     And JOLT_SECRET_NPM_TOKEN is "s3cr3t-npm" and JOLT_SECRET_GIT_TOKEN is "s3cr3t-git" in the client's environment
@@ -29,7 +36,7 @@ Feature: Authenticate the downloads Jolt performs with credentials that each mac
 
   @DOWNLOAD-003-S03
   Scenario: A git repository is checked out over ssh with a pinned host key
-    Given client.conf has "git.example.com" { kind = "ssh"  secret = "deploy_key"  host_key = "ssh-ed25519 AAAAC3Nz..." } in place of the basic entry
+    Given client.conf has an entry "git.example.com" with kind = "ssh", secret = "deploy_key" and host_key = "ssh-ed25519 AAAAC3Nz..." in place of the basic entry
     And a task uses rule.git with git.url = "git@git.example.com:team/lib.git"
     When the user runs "jolt build lib_src"
     Then git uses only the deploy key and the pinned host key, and the checkout succeeds
@@ -84,6 +91,6 @@ Feature: Authenticate the downloads Jolt performs with credentials that each mac
 
   @DOWNLOAD-003-S12
   Scenario: A crate from a private registry is fetched with its token
-    Given client.conf has "crates.example.com" { kind = "token"  secret = "cargo_token" }, and Cargo.lock has a crate from "sparse+https://crates.example.com/index/"
+    Given client.conf has an entry "crates.example.com" with kind = "token" and secret = "cargo_token", and Cargo.lock has a crate from "sparse+https://crates.example.com/index/"
     When the user runs "jolt build app"
     Then the rust.crates job reads the registry's config.json, fetches the crate with "Authorization: <token>" and checks it against Cargo.lock's checksum
