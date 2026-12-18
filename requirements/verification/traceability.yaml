@@ -2256,10 +2256,15 @@ requirements:
     # fingerprint after a kept and after a new discovery. The acceptance
     # tests use a fake clang whose drivers log each run (logged-clang++,
     # tests/sandbox/helper.hpp); S07 needs a Nix shell's g++ on PATH and
-    # counts discoveries (ToolchainDiscoveries).
+    # counts discoveries (ToolchainDiscoveries). An installed msvc's
+    # discovery (rule 4's exception, CXX-009 rule 8) is kept by
+    # CachedDiscoverMsvc (src/ident/msvc.cpp) under its own key and stamps,
+    # checked with CachedToolchainSpec's still callback.
     implementation:
       - src/ident/fingerprint.hpp
       - src/ident/fingerprint.cpp
+      - src/ident/msvc.hpp
+      - src/ident/msvc.cpp
       - src/ident/go.hpp
       - src/ident/go.cpp
       - src/ident/rust.hpp
@@ -2288,6 +2293,8 @@ requirements:
         ref: tests/acceptance/named_toolchain_test.cpp#KeptDiscoveryTest.IDENT003_S06_ProbeToolchainsDiscoversAgainThoughNothingChanged
       - kind: acceptance
         ref: tests/acceptance/named_toolchain_test.cpp#NamedToolchainTest.IDENT003_S07_ANixToolchainIsReusedWhileItsStorePathsExist
+      - kind: acceptance
+        ref: tests/acceptance/msvc_installed_test.cpp#MsvcInstalledTest.CXX009_S07_ASecondBuildReusesTheKeptDiscovery
       - kind: unit
         ref: tests/ident/ident_test.cpp#FingerprintTest.IDENT003_AToolchainOutsideTheStoreIsKeptWhileItIsAsItWas
       - kind: unit
@@ -2554,6 +2561,32 @@ requirements:
         ref: tests/acceptance/msvc_installed_test.cpp#MsvcInstalledTest.CXX009
       - kind: unit
         ref: tests/dist/msvc_worker_test.cpp#MsvcWorkerTest.CXX009
+      # Rule 7 (S05): one msvc per target the installation has tools for.
+      - kind: unit
+        ref: tests/dist/msvc_worker_test.cpp#MsvcWorkerTest.CXX009_S05_AWorkerReportsItsMsvcInstallations
+      - kind: unit
+        ref: tests/ident/msvc_test.cpp#MsvcSearchTest.CXX009_S05_AWorkerFindsAClForEachTargetOfAnInstallation
+      # S05's second line (DIST-001 rule 10): windows-arm64-msvc, of exec
+      # windows/amd64, gets the worker's arm64 msvc (ToolchainRequest
+      # target_arch against OfferedToolchain.triple) and is scheduled there.
+      - kind: unit
+        ref: tests/dist/scheduler_test.cpp#SchedulerDIST001.CXX009_S05_AnArm64ConfigurationGetsTheWorkersArm64Msvc
+      # Rule 5 (S06): a definition's cl brings its own MSVC version.
+      - kind: unit
+        ref: tests/ident/msvc_test.cpp#MsvcSearchTest.CXX009_S06_ADefinitionsClPicksTheMsvcVersionItBelongsTo
+      - kind: acceptance
+        ref: tests/acceptance/msvc_installed_test.cpp#MsvcInstalledTest.CXX009_S06_ADefinitionsClPicksTheMsvcVersionItBelongsTo
+      # Rule 8 (S07, S08): the discovery kept and checked.
+      - kind: unit
+        ref: tests/ident/msvc_test.cpp#MsvcSearchTest.CXX009_S07_AKeptDiscoveryRunsNeitherVswhereNorCl
+      - kind: acceptance
+        ref: tests/acceptance/msvc_installed_test.cpp#MsvcInstalledTest.CXX009_S07_ASecondBuildReusesTheKeptDiscovery
+      - kind: unit
+        ref: tests/ident/msvc_test.cpp#MsvcSearchTest.CXX009_S08_AnUpdatedInstallationIsDiscoveredAgain
+      - kind: unit
+        ref: tests/ident/msvc_test.cpp#MsvcSearchTest.CXX009_EachPartOfTheKeptDiscoverysKeyIsChecked
+      - kind: acceptance
+        ref: tests/acceptance/msvc_installed_test.cpp#MsvcInstalledTest.CXX009_S08_AnUpdatedInstallationIsDiscoveredAgain
   - id: CXX-010
     implementation:
       - src/builtin/cxx.rules
@@ -2925,7 +2958,7 @@ requirements:
       # (DSL-017 rule 14).
       - kind: unit
         ref: tests/lsp/server_test.cpp#IDE001
-  # IDE-002: jolt compdb (src/cli/main.cpp, cli/build.cpp): a session in
+  # IDE-002: jolt generate compdb (src/cli/main.cpp, cli/build.cpp): a session in
   # compdb mode (SessionOptions::compdb) reaches the requested task
   # instances and those they require, needs the producers of each
   # cxx.compile's inputs (and the scans' modules job, CXX-006) and stages
@@ -3043,11 +3076,11 @@ requirements:
       - kind: acceptance
         ref: "editors/vscode/test/acceptance.test.js#IDE003_S08 a recipe error offers no task names and no message"
   # IDE-004: the compilation database kept current from the extension
-  # (editors/vscode/compdb.js): jolt compdb for the last build request of
+  # (editors/vscode/compdb.js): jolt generate compdb for the last build request of
   # IDE-003's tasks, on the command and, with jolt.compdb.auto, on opening,
   # saving a recipe, the end of a build of another request and file events;
   # a 2-second debounce, one run per Jolt workspace plus one queued, a status
-  # bar item and output channel, the one-time C/C++ question; jolt compdb
+  # bar item and output channel, the one-time C/C++ question; jolt generate compdb
   # -o jolt.compdb.path (default .jolt/compdb/compile_commands.json, its
   # directory created first, an absolute or '..' path a failed generation),
   # the one-time clangd question (--compile-commands-dir in clangd.arguments)
@@ -3085,7 +3118,7 @@ requirements:
       - kind: acceptance
         ref: "editors/vscode/test/acceptance.test.js#IDE004_S15 a path outside the workspace folder isn't used"
       - kind: acceptance
-        ref: "editors/vscode/test/acceptance.test.js#IDE004_S16 jolt compdb keeps the database it writes in .jolt/compdb"
+        ref: "editors/vscode/test/acceptance.test.js#IDE004_S16 jolt generate compdb keeps the database it writes in .jolt/compdb"
       - kind: acceptance
         ref: "editors/vscode/test/acceptance.test.js#IDE004_S17 a workspace set up for the root database is asked to move"
       - kind: acceptance
@@ -3202,6 +3235,16 @@ requirements:
         ref: tests/acceptance/remote_test.cpp#RemoteTest.DIST001_S28_ACrossCompilingRustJobGetsTheHostToolchainOfItsExecutionPlatform
       - kind: unit
         ref: tests/dist/worker_test.cpp#WorkerDIST001.AWorkerTellsTheConfigurationsCToolchainFromTheHostConfigurationsWhateverTheirOrder
+      # Rule 10, the configuration's arch (2026-12-18): the client sends a
+      # configuration's own arch as ToolchainRequest.target_arch (session
+      # toolchainRequest; the host request its execution platform's arch),
+      # and the scheduler considers only the C/C++ identities whose triple
+      # is for it (dist::TripleForArch: x86_64 for amd64, aarch64 or arm64
+      # for arm64, an empty triple for any).
+      - kind: unit
+        ref: tests/dist/scheduler_test.cpp#SchedulerDIST001.ATriplesFirstPartIsForTheConfigurationsArch
+      - kind: unit
+        ref: tests/dist/scheduler_test.cpp#SchedulerDIST001.CXX009_S05_AnArm64ConfigurationGetsTheWorkersArm64Msvc
       # S29, S30 (decision 52): the scheduler returns the triple its workers
       # report for a chosen identity (ToolchainChoice.triple); the client
       # takes a rust toolchain's host triple from it, not from its own
@@ -5737,6 +5780,27 @@ requirements:
       # cache (rule 9).
       - kind: acceptance
         ref: tests/acceptance/cxx_modules_test.cpp#CreatedJobRequestTest.CLI001_ACreatedJobsOutputIsOfferedOnceItsCreatingJobIsCached
+  # CLI-002: jolt generate <generator> (src/cli/main.cpp): a parent command
+  # whose subcommands are the builtin generators, compdb (IDE-002) so far;
+  # without one its help lists them (rule 3), an unknown one is a usage
+  # error naming it with cobra's suggestion and the list (rule 4), jolt
+  # compdb is gone (rule 5), Tab completes the generators and then
+  # compdb's requests (rule 7). The lock generators (maven.lock, nuget.lock,
+  # helm.lock) and S02 come with JAVA-002, DOTNET-002 and K8S-005.
+  - id: CLI-002
+    implementation:
+      - src/cli/main.cpp
+      - editors/vscode/compdb.js
+      - docs/reference/cli.md
+    evidence:
+      - kind: unit
+        ref: tests/cli/main_test.cpp#CLI002
+      - kind: unit
+        ref: tests/cli/complete_test.cpp#CompleteTest.CLI002_S07_TabCompletesGeneratorsAndThenCompdbsBuildRequests
+      - kind: acceptance
+        ref: tests/acceptance/compdb_test.cpp#GenerateCompdbTest.CLI002
+      - kind: acceptance
+        ref: tests/acceptance/email_test.cpp#EmailTest.ENGINE015_S15_ACommandThatIsntABuildSendsNothing
   - id: DSL-032
     implementation:
       - src/builtin/presets.rules
@@ -6165,3 +6229,185 @@ requirements:
         ref: tests/acceptance/git_test.cpp#GitTest.DOWNLOAD003_S02_APrivateGitRepositoryIsCheckedOutOverHttps
       - kind: security
         ref: tests/download/credentials_test.cpp#DOWNLOAD003.Rule6_RedactionCoversTheValueAndTheFormsItIsSentIn
+  # DSL-038: a class's params of type list<task>. A task reference is a
+  # Value of kind task; Evaluate with the expected type list<task> reads a
+  # list written in place as requires entries (src/dsl/eval.cpp); requires
+  # takes such values (src/dsl/task.cpp); a class's for each is expanded
+  # with the component (src/dsl/classes.cpp), before any configuration, so
+  # it can't iterate over a value set in a switch case. params holds the
+  # binding values as a request writes them (strings without quotes).
+  - id: DSL-038
+    implementation:
+      - src/dsl/value.hpp
+      - src/dsl/value.cpp
+      - src/dsl/eval.hpp
+      - src/dsl/eval.cpp
+      - src/dsl/task.hpp
+      - src/dsl/task.cpp
+      - src/dsl/classes.cpp
+      - src/engine/session.cpp
+      - src/lsp/server.cpp
+      - docs/language/classes.md
+      - docs/language/types.md
+      - docs/language/expressions.md
+      - docs/reference/language.md
+    evidence:
+      # S01 to S08.
+      - kind: acceptance
+        ref: tests/acceptance/task_list_test.cpp#TaskListTest.DSL038
+      - kind: unit
+        ref: tests/dsl/task_list_test.cpp#DSL038
+      # Rule 7: go to definition and completion.
+      - kind: unit
+        ref: tests/lsp/server_test.cpp#DSL038
+  # JAVA-001: the toolchain kind java (src/dsl/config.cpp) with artifacts,
+  # boms, exclusions, repository and lock, the lock resolved relative to the
+  # rules file (src/dsl/rules.cpp). The JDK is found and identified as a go
+  # toolchain is (src/ident/java.cpp: the canonical javac's JDK home, its
+  # javac -version, the home's files, or a Nix JDK's store paths), its
+  # version checked before the build (session). The lock (src/java/maven.cpp)
+  # is checked against the definition before the build starts
+  # (Session::checkJavaLocks); the session declares one java.artifacts job
+  # per configuration and toolchain (declareJavaEnv), which the executor
+  # performs (runJavaArtifacts: fingerprint of the lock text alone, each jar
+  # fetched from the repository, https only, and checked against its
+  # sha256). client.conf's maven { repository } (src/engine/client_config.cpp)
+  # replaces every toolchain's repository without changing a fingerprint.
+  # Workers detect and report java (src/dist/worker_toolchains.cpp).
+  # Pending: rule 8's credentials for the repository, which DOWNLOAD-003
+  # provides; that requirement isn't implemented yet.
+  - id: JAVA-001
+    implementation:
+      - src/dsl/config.hpp
+      - src/dsl/config.cpp
+      - src/dsl/rules.cpp
+      - src/ident/java.hpp
+      - src/ident/java.cpp
+      - src/java/maven.hpp
+      - src/java/maven.cpp
+      - src/engine/client_config.hpp
+      - src/engine/client_config.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+      - src/engine/session.cpp
+      - src/dist/worker_toolchains.hpp
+      - src/dist/worker_toolchains.cpp
+      - src/dist/worker_config.cpp
+      - src/dist/worker.cpp
+      - docs/guide/java.md
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/java_test.cpp#JavaTest.JAVA001
+      - kind: unit
+        ref: tests/java/maven_test.cpp#JAVA001
+  # JAVA-002: jolt generate maven.lock (src/cli/main.cpp, src/engine/maven_lock.cpp)
+  # reads the workspace root's java toolchains and resolves each with
+  # src/java/resolve.cpp: POMs with their parents, properties, profiles
+  # active by default, dependencyManagement and imported BOMs, compile and
+  # runtime scopes, optional, exclusions, relocations and ranges from
+  # maven-metadata.xml (src/java/xml.cpp reads them), the highest requested
+  # version winning unless the definition or one of its boms gives one. The
+  # lock is written atomically (a .partial file renamed), with the added,
+  # removed and changed artifacts printed. Pending: the repository's
+  # credentials (DOWNLOAD-003, not implemented yet).
+  - id: JAVA-002
+    implementation:
+      - src/java/resolve.hpp
+      - src/java/resolve.cpp
+      - src/java/xml.hpp
+      - src/java/xml.cpp
+      - src/java/maven.hpp
+      - src/java/maven.cpp
+      - src/engine/maven_lock.hpp
+      - src/engine/maven_lock.cpp
+      - src/cli/main.cpp
+      - docs/reference/cli.md
+      - docs/guide/java.md
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/maven_lock_test.cpp#MavenLockTest.JAVA002
+  # JAVA-003: rule.java.library and rule.java.executable
+  # (src/builtin/java.rules) over java.compile and java.bin
+  # (src/java/primitives.cpp), which Jolt's Java helper (src/java/helper.cpp,
+  # the jolt executable as jolt-java) runs: javac into a temporary directory,
+  # then a reproducible jar (sorted entries, fixed timestamps, a manifest
+  # with Main-Class), and the launcher with the jars beside it in lib/. The
+  # class path of the lock's closure and of the dependencies' java artifacts
+  # is resolved at evaluation (src/dsl/rules.cpp, ResolveClassPath). A
+  # program used as a tool gets the JDK in its jobs (src/engine/execute.cpp,
+  # ToolFiles::java_config).
+  - id: JAVA-003
+    implementation:
+      - src/builtin/java.rules
+      - src/builtin/builtin.cpp
+      - src/java/primitives.hpp
+      - src/java/primitives.cpp
+      - src/java/helper.cpp
+      - src/cxx/primitives.cpp
+      - src/dsl/rules.cpp
+      - src/engine/execute.cpp
+      - src/engine/session.cpp
+      - cmd/jolt/main.cpp
+      - docs/guide/java.md
+      - docs/reference/builtin-rules.md
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/java_test.cpp#JavaTest.JAVA003
+      - kind: unit
+        ref: tests/java/maven_test.cpp#JAVA003
+  # JAVA-004: rule.java.test (src/builtin/java.rules) over java.test,
+  # java.list and java.report (src/java/primitives.cpp): the helper runs the
+  # JUnit console launcher's execute or discover, converts its legacy XML
+  # reports, and java.list creates one java.test job per listed class
+  # (CreatedJobs). examples/java is the example of rule 9.
+  - id: JAVA-004
+    implementation:
+      - src/builtin/java.rules
+      - src/java/primitives.hpp
+      - src/java/primitives.cpp
+      - src/java/helper.cpp
+      - src/engine/execute.cpp
+      - examples/java/README.md
+      - docs/guide/java.md
+      - docs/reference/builtin-rules.md
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/java_test.cpp#JavaTestRuleTest.JAVA004
+      - kind: unit
+        ref: tests/java/maven_test.cpp#JAVA004
+  # SBOM-001: rule.sbom and rule.sbom.license, the primitives sbom and
+  # sbom.license that Jolt performs itself (src/engine/sbom_run.cpp), the
+  # closure, versions and license plan in session.cpp (planSbom,
+  # fillSbomPlan, versionOf), the documents in src/sbom/sbom.cpp. The
+  # documents are checked against the parts of the CycloneDX 1.6 and SPDX
+  # 2.3 JSON schemas they use (tests/sbom/schema.hpp), not by a full schema
+  # validator. Pending: npm packages (S12) until NODE-001.
+  # Deviation (recorded with the user's agreement, 2026-12-18): rule 15's
+  # license artifact field files is the path of a JSON manifest,
+  # license.json, mapping each name to "sha256:<hex>", instead of a
+  # map<string, string>, because artifact values can't yet be computed by
+  # jobs. rule.sbom reads the manifest. Parked in BACKLOG.md ("Artifact
+  # layout and job-computed values"); drafts DSL-036 and DSL-037.
+  # expression is the license, or "" when it is none (an export field
+  # can't be optional, DSL-033 rule 1). outputs() patterns (DSL-031) aren't
+  # needed by these rules. With --remote the sbom job runs on the client.
+  - id: SBOM-001
+    implementation:
+      - src/builtin/sbom.rules
+      - src/builtin/builtin.cpp
+      - src/sbom/sbom.hpp
+      - src/sbom/sbom.cpp
+      - src/cxx/primitives.cpp
+      - src/dsl/rules.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+      - src/engine/sbom_run.cpp
+      - src/engine/session.cpp
+      - docs/reference/builtin-rules.md
+      - docs/rules/primitives.md
+      - docs/guide/packaging.md
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/sbom_test.cpp#SbomTest.SBOM001
+      - kind: unit
+        ref: tests/sbom/sbom_test.cpp#SBOM001

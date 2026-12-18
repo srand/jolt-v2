@@ -2,6 +2,7 @@
 #include "files/paths.hpp"
 
 #include "dsl/eval.hpp"
+#include "download/credentials.hpp"
 #include "dsl/parser.hpp"
 #include "sec/client.hpp"
 
@@ -29,7 +30,7 @@ std::string errnoText(const gopp::error& err) {
 }
 
 constexpr std::string_view Settings =
-    "ca = \"<path>\", cache { url = \"https://...\" }, scheduler { url = \"https://...\" }, mode = \"<build mode>\", running_interval = <duration>, email { ... }, maven { repository = \"https://...\" } and nuget { source = \"https://...\" }";
+    "ca = \"<path>\", cache { url = \"https://...\" }, scheduler { url = \"https://...\" }, mode = \"<build mode>\", running_interval = <duration>, email { ... }, maven { repository = \"https://...\" }, nuget { source = \"https://...\" } and credentials { ... }";
 
 struct Fail {
     dsl::Error err;
@@ -65,6 +66,7 @@ public:
 
     ClientConfig Load() {
         ClientConfig c;
+        int credentialsLine = 0;
         for (const auto& s : f_.stmts) {
             if (s.kind == dsl::Stmt::Kind::assign && s.target.size() == 1 && s.target[0] == "ca" && s.op == "=") {
                 c.ca = ca(s);
@@ -98,6 +100,13 @@ public:
                 auto e = dsl::LoadEmailBlock(f_.path, s, true);
                 if (auto* err = std::get_if<dsl::Error>(&e)) throw Fail{*err};
                 c.email = std::get<dsl::EmailBlock>(e);
+            } else if (s.kind == dsl::Stmt::Kind::block && s.keyword == "credentials") {
+                // The credentials of the downloads Jolt performs (DOWNLOAD-003 rule 1).
+                if (credentialsLine) fail(s.pos, std::format("client.conf has more than one credentials block; the first is on line {}", credentialsLine));
+                credentialsLine = s.pos.line;
+                auto cr = download::LoadCredentials(f_.path, s);
+                if (auto* err = std::get_if<dsl::Error>(&cr)) throw Fail{*err};
+                c.credentials = std::get<std::vector<download::Credential>>(std::move(cr));
             } else if (s.kind == dsl::Stmt::Kind::block && !s.label && s.keyword == "maven") {
                 // The Maven repository of every java toolchain (JAVA-001
                 // rule 8): https only (SEC-INV-001).
