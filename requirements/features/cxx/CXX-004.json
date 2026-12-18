@@ -10,12 +10,12 @@
   ],
   "rules": [
     "cxx.compile, cxx.archive and cxx.link, and cxx.pch (CXX-016) and cxx.resource (CXX-017), are primitive job kinds (DSL-008). Their fields are type-checked like params, and a field the primitive doesn't know is an evaluation error naming it.",
-    "cxx.compile has the fields source, language, std, optimize, debug_info, warnings, pic, visibility, defines, incpaths, flags and candidates (list<path>, default empty): files the compile may read besides its source, which are staged in its sandbox and are candidate headers of the compile (IDENT-002 rules 2 and 15). It writes one object, named after the source's path relative to the task's directory, with .o (.obj with msvc) appended, so that two sources with the same name in different directories don't collide.",
+    "cxx.compile has the fields source, language, std, optimize, debug_info, debug_level (CXX-018), warnings, pic, visibility, defines, incpaths, flags and candidates (list<path>, default empty): files the compile may read besides its source, which are staged in its sandbox and are candidate headers of the compile (IDENT-002 rules 2 and 15). It writes one object, named after the source's path relative to the task's directory, with .o (.obj with msvc) appended, so that two sources with the same name in different directories don't collide.",
     "The compiler is gcc for C and g++ for C++ with gcc; clang and clang++ with clang; cl.exe with /TC or /TP with msvc. Assembly is compiled by the gcc or clang driver as assembler-with-cpp.",
     "For a toolchain that a task provides (DSL-016), the primitives run the drivers, archiver and linker that its export names, with its sysroot, include and library directories, instead of looking them up by name. When the toolchain has a sysroot, from a toolchain task's export or the configuration's sysroot attribute (DSL-005), every compile and link passes --sysroot with it, right after the driver, as a placeholder in the job's command, so that the command a recipe shows is the one that runs.",
     "std becomes -std=<value> with gcc and clang. With msvc it becomes /std:c11, /std:c17, /std:c++17 or /std:c++20, and /std:c++latest for c++23 and c++26; c23 with msvc is an evaluation error naming the toolchain.",
     "optimize becomes -O0, -Og, -O2 or -Os with gcc and clang, and /Od, /Od, /O2 or /O1 with msvc, for none, debug, speed and size.",
-    "debug_info = true adds -g with gcc and clang, and /Z7 with msvc, which keeps debug information in the object, plus /DEBUG at link.",
+    "debug_info = true adds -g with gcc and clang (-g1 with gcc and -gline-tables-only with clang when debug_level = \"lines\", CXX-018), and /Z7 with msvc, which keeps debug information in the object, plus /DEBUG at link.",
     "warnings becomes nothing, -Wall -Wextra, or -Wall -Wextra -Werror with gcc and clang, and nothing, /W4, or /W4 /WX with msvc, for default, all and error; strict adds to error's flags those of CXX-011 rule 1.",
     "pic = true adds -fPIC with gcc and clang on Linux. visibility = hidden adds -fvisibility=hidden with gcc and clang.",
     "defines become -D<value> (/D with msvc) and incpaths -I<path> (/I with msvc). The Windows SDK and msvc include and library directories are passed on the command line, never through the INCLUDE or LIB environment variables (SANDBOX-001). An msvc toolchain whose cl is clang-cl (it reports itself as clang, CXX-001 rule 3) gets the toolchain's own include directories (DSL-016 incpaths) with /imsvc instead of /I, so that clang-cl treats the Windows SDK and msvc headers as system headers, whose warnings /W4 /WX doesn't turn into errors; the compile's incpaths keep /I.",
@@ -53,7 +53,7 @@
       "unit",
       "integration"
     ],
-    "notes": "Amended 2026-12-15 (user-approved): rules 11, 13 and 14 place the flags of CXX-013 and name its LTO archivers. Amended 2026-12-15 (user-approved): rules 1, 11 and 14 refer to CXX-015, CXX-016 and CXX-017."
+    "notes": "Amended 2026-12-15 (user-approved): rules 11, 13 and 14 place the flags of CXX-013 and name its LTO archivers. Amended 2026-12-15 (user-approved): rules 1, 11 and 14 refer to CXX-015, CXX-016 and CXX-017. Amended 2026-12-18 by CXX-018 (user-approved): rules 2 and 7, the field debug_level."
   },
   "open_questions": []
 }
