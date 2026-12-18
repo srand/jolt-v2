@@ -289,11 +289,20 @@ TEST_F(CMakeTestsTest, CMAKE003_S06_RepeatingAFailedBuildRunsOnlyTheFailedTestAg
 }
 
 TEST_F(CMakeTestsTest, CMAKE003_S07_ChangingATestProgramsSourceRerunsOnlyTheTestsThatRunIt) {
-    // The Background sets no test_data, which rules 2 and 7 make every file
-    // of cmake.srcdir an input of every test job: test_eval.c among them,
-    // so a change to it runs parse_empty and parse_long again too. The
-    // scenario contradicts those rules; asked as an open question.
-    GTEST_SKIP() << "CMAKE-003 S07 contradicts rules 2 and 7 (test_data = [] stages all of cmake.srcdir): open question";
+    write("calc/jolt.build", R"(task calc {
+  param per_test: bool = true
+  param labels: string = ""
+  cmake.srcdir = "src"
+  cmake.shared = true
+  cmake.libs   = ["calc"]
+  use rule.cmake
+  use rule.cmake.test {
+    test_per_test = per_test
+    test_labels   = labels
+    test_data     = ["src/data"]
+  }
+}
+)");
     ASSERT_EQ(run({inst}).exit_code, 0) << printed;
     write("calc/src/tests/test_eval.c", testEval(0) + "/* changed */\n");
     auto r = run({inst});
