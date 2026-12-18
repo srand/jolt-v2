@@ -21,6 +21,7 @@
 | fingerprint | BLAKE3 hash of everything that influences a job's result, including the fingerprint format version (IDENT-001) | not: hash, digest, identity, key |
 | include record | The headers one compile read and their content hashes, stored in the cache under the compile's base fingerprint (IDENT-002) | not: manifest, depfile |
 | generator | A builtin command of jolt generate that writes a file for another tool or for the workspace, such as compdb (the compilation database) or maven.lock (a Maven lock file) (CLI-002) | not: generated source, rule |
+| traceback | The list of a program's active function calls that it prints or records, such as on SIGQUIT (go++) or with std::stacktrace, each frame named by function and, with line tables, source file and line (CXX-018) | not: stack trace of a build error |
 | compilation database | `compile_commands.json` in clang's JSON Compilation Database format, which jolt generate compdb writes for the requested tasks and their dependencies, with real paths on the client (IDE-002) | not: include record, compdb record |
 | compdb record | The compiles an opaque job ran, with the generated files they read, recorded in its artifact at its fixed paths and read only by jolt generate compdb (IDE-002) | not: compilation database, depfile |
 | coverage data | Per source file, the hit counts of its executable lines, the call counts of its functions and which of its branches were taken, in Jolt's own format, that a test job collects and coverage.report jobs merge (COVERAGE-001) | not: coverage report, profile |
