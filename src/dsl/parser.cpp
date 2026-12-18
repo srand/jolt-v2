@@ -340,6 +340,8 @@ private:
             const Token& m = part("a name after \".\"");
             auto mem = makeExpr(Expr::Kind::member, p);
             mem->text = m.text;
+            // A later part may be a pattern too, as ${name}.links.${d.name} (DSL-038).
+            if (m.text.find("${") != std::string::npos) mem->parts = parseTemplate(m.text, m.pos, false);
             mem->args.push_back(std::move(e));
             e = std::move(mem);
         }
@@ -716,6 +718,8 @@ private:
                 const Token& m = expectName("a name after \".\"");
                 auto mem = makeExpr(Expr::Kind::member, p);
                 mem->text = m.text;
+                // A pattern in a task's name, as ${name}.${d.name} in requires (DSL-038).
+                if (m.text.find("${") != std::string::npos) mem->parts = parseTemplate(m.text, m.pos, false);
                 mem->args.push_back(std::move(e));
                 e = std::move(mem);
             } else if (at(Tok::lparen) && !peek().newline_before) {

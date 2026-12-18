@@ -25,6 +25,7 @@ std::string ValueType::String() const {
     case Kind::list: return "list<" + elem->String() + ">";
     case Kind::map: return "map<string, " + elem->String() + ">";
     case Kind::tool: return "tool";
+    case Kind::task: return "task";
     }
     return "?";
 }
@@ -107,6 +108,17 @@ Value Value::None() {
     v.kind = Kind::none;
     return v;
 }
+Value Value::Task(std::string task, std::string config, bool private_, std::vector<std::pair<std::string, Value>> bindings,
+                  const std::string& file, int line, int col) {
+    Value v;
+    v.kind = Kind::task;
+    v.text = std::move(task);
+    v.producer = std::move(config);
+    v.b = private_;
+    v.entries = std::move(bindings);
+    v.segments = {Segment{Segment::Kind::path, file, std::to_string(line) + ":" + std::to_string(col)}};
+    return v;
+}
 
 bool Value::IsPlainString() const {
     if (kind != Kind::string) return false;
@@ -130,11 +142,12 @@ std::string Value::TypeName() const {
     case Kind::size: return "size";
     case Kind::duration: return "duration";
     case Kind::path: return "path";
-    case Kind::list: return items.empty() ? "list" : "list<" + items.front().TypeName() + ">";
+    case Kind::list: return items.empty() ? (producer.empty() ? "list" : producer) : "list<" + items.front().TypeName() + ">";
     case Kind::map: return entries.empty() ? "map" : "map<string, " + entries.front().second.TypeName() + ">";
     case Kind::placeholder: return "placeholder";
     case Kind::tool: return "tool";
     case Kind::none: return "none";
+    case Kind::task: return "task";
     }
     return "?";
 }
@@ -160,6 +173,16 @@ std::string Value::String() const {
     case Kind::placeholder: return "${" + text + "}";
     case Kind::tool: return b ? "host." + text : "task " + text + (producer.empty() ? "" : "@" + producer);
     case Kind::none: return "none";
+    case Kind::task: {
+        // As a requires entry is written (DSL-038).
+        std::string s = (b ? "private " : "") + text + (producer.empty() ? "" : "@" + producer);
+        if (!entries.empty()) {
+            s += " {";
+            for (std::size_t k = 0; k < entries.size(); ++k) s += (k ? ", " : " ") + entries[k].first + " = " + entries[k].second.String();
+            s += " }";
+        }
+        return s;
+    }
     case Kind::list: {
         std::string s = "[";
         for (std::size_t k = 0; k < items.size(); ++k) {
@@ -194,6 +217,7 @@ bool Value::operator==(const Value& o) const {
     case Kind::list: return items == o.items;
     case Kind::map: return entries == o.entries;
     case Kind::none: return true;
+    case Kind::task: return b == o.b && text == o.text && producer == o.producer && entries == o.entries;
     }
     return false;
 }
@@ -227,6 +251,10 @@ std::size_t ValueHash::operator()(const Value& v) const {
         for (const auto& [k, e] : v.entries) h = combine(combine(h, hashText(k)), (*this)(e));
         return h;
     case Value::Kind::none: return h;
+    case Value::Kind::task:
+        h = combine(combine(combine(h, v.b), hashText(v.text)), hashText(v.producer));
+        for (const auto& [k, e] : v.entries) h = combine(combine(h, hashText(k)), (*this)(e));
+        return h;
     }
     return h;
 }

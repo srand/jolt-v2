@@ -82,6 +82,92 @@ require and list like any task.
 - A generated task name that clashes with another task is an error naming
   the component and the other task.
 
+### Dependencies as a param
+
+A class's param of type `list<task>` passes each component's dependencies
+to the tasks the class generates, so that one class serves components
+with different dependencies:
+
+```jolt
+# build/rules/cxx.classes
+class cxx_component {
+  param sources: list<path>
+  param deps: list<task> = []
+
+  task ${name} {
+    use rule.cxx.library
+    requires    = deps
+    cxx.sources = sources
+  }
+
+  task ${name}.test {
+    use rule.cxx.executable
+    requires    = [${name}] + deps
+    cxx.sources = glob("test/*.cpp")
+  }
+}
+```
+
+```jolt
+# net/jolt.build
+component net {
+  use class.cxx_component
+  sources = glob("src/*.cpp")
+  deps    = [zlib, private openssl, codegen@exec, proto { lite = true }]
+}
+```
+
+- A value of a `list<task>` param is written as a `requires` list, in the
+  component, in a `use class.<name> { ... }` block and as the param's
+  default: each entry is a task name, optionally with `@<config>` or
+  `@exec`, a binding block and `private`. The declared type makes the
+  entries task references, not reads of names. `${name}` may appear in an
+  entry's name. `=` and `+=` work as for other params.
+- In the class, `requires = <value>`, `requires += <value>` and `+`
+  between such values and lists written in place give the generated task
+  the entries exactly as if they were written in its `requires`: their
+  configuration, bindings and `private`, and they count as its direct
+  dependencies for `<task>.<artifact>.<field>`.
+- A task that doesn't exist is an error naming it, where the entry is
+  written (the component, the use block or the default) and the class's
+  `requires` line that used it.
+- `list<task>` is a type of class params only. A `list<task>` where
+  another type is expected, as `cxx.defines = deps`, or another type where
+  `list<task>` is expected, as `deps = ["zlib"]`, is a type error.
+
+An element has the members `name` (the task's name as written), `config`
+(the configuration after `@`, `"exec"` for `@exec`, or `none`), `private`
+(a `bool`) and `params` (the binding block's values as strings, a
+`map<string, string>`). A comprehension reads them anywhere in the class:
+
+```jolt
+notes.names = [for d in deps: d.config == none ? d.name : "${d.name}@${d.config}"]
+```
+
+An element can't be part of a string: write `${d.name}`, not `${d}`.
+
+A class can also generate tasks per element with `for each`, which holds
+task blocks and switches of task blocks:
+
+```jolt
+class link_checks {
+  param deps: list<task> = []
+
+  for each d in deps {
+    task ${name}.links.${d.name} {
+      use rule.link_check
+      link_check.target = "${d.name}"
+    }
+  }
+}
+```
+
+With `deps = [zlib, openssl]`, `component net` generates `net.links.zlib`
+and `net.links.openssl`. The list is evaluated when the component is
+expanded, before any configuration applies, so a `for each` can't iterate
+over a value the component sets in a `switch` case. Two elements that
+generate one task name are an error, as any generated name used twice is.
+
 ### Paths in a class
 
 A relative path or glob pattern written in a class is relative to the

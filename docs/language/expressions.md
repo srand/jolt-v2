@@ -228,8 +228,10 @@ before they start:
 
 - comprehensions, which are expressions and work anywhere one does;
 - [`for each`](../rules/writing-rules.md#for-each), a statement of a
-  rule's body that repeats a block of jobs. In a task's body it is an
-  error; use a comprehension there.
+  rule's body that repeats a block of jobs, or of a class's body over a
+  `list<task>` param that repeats its task blocks
+  ([Dependencies as a param](classes.md#dependencies-as-a-param)). In a
+  task's body it is an error; use a comprehension there.
 
 The list is evaluated once, before the first element, and the loop runs
 once for each element, in the list's order. Nothing inside the loop can

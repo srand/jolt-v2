@@ -20,9 +20,11 @@ namespace jolt::dsl {
 // tool is the type of a rule's params whose value is a program for its
 // jobs' commands (DSL-008), and of nothing else. A type that isn't a list
 // or a map may be optional, T? (DSL-033): its values are those of T and
-// none, the one value that stands for no value.
+// none, the one value that stands for no value. task is the element type
+// of list<task>, the type of a class's params that hold task references
+// (DSL-038), and of nothing else.
 struct ValueType {
-    enum class Kind { string, boolean, integer, size, duration, path, list, map, tool };
+    enum class Kind { string, boolean, integer, size, duration, path, list, map, tool, task };
     Kind kind = Kind::string;
     std::shared_ptr<const ValueType> elem;  // for list and map
     bool optional = false;                  // T? (DSL-033)
@@ -191,12 +193,20 @@ struct Value {
     // configuration, "exec" for @exec, or "" for none.
     // none: the literal none, the value of an optional type that stands for
     // no value (DSL-033).
-    enum class Kind { string, boolean, integer, size, duration, path, list, map, placeholder, tool, none };
+    // task: an element of a list<task> (DSL-038), a requires entry: text is
+    // the task's name as written, producer the configuration after @
+    // ("exec" for @exec, "" for none), b whether it is private, entries the
+    // values its binding block binds, in the order written, and segments one
+    // path segment whose text is the file the entry is written in and whose
+    // producer is "<line>:<col>" (TaskSite reads them).
+    enum class Kind { string, boolean, integer, size, duration, path, list, map, placeholder, tool, none, task };
     Kind kind = Kind::string;
     CowVector<Segment> segments;    // string: plain text is one text segment (or none, for "")
     std::string text;               // path: the workspace path; placeholder: its name
     // For a path to a file that a job generates: the job (as named by the
     // evaluation that declared it), and text is relative to its ${out}.
+    // For a list of type list<task>, "list<task>", which it keeps also when
+    // empty (DSL-038).
     std::string producer;
     bool b = false;
     std::int64_t i = 0;             // integer; size in bytes; duration in seconds
@@ -216,6 +226,9 @@ struct Value {
     static Value HostTool(std::string host);
     static Value TaskTool(std::string task, std::string config);
     static Value None();  // DSL-033
+    // A task reference (DSL-038), written in file at line and col.
+    static Value Task(std::string task, std::string config, bool private_, std::vector<std::pair<std::string, Value>> bindings,
+                      const std::string& file, int line, int col);
 
     bool IsNone() const { return kind == Kind::none; }
 

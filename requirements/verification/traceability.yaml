@@ -6016,6 +6016,37 @@ requirements:
         ref: tests/acceptance/config_inherit_test.cpp#ConfigInheritTest.DSL035
       - kind: unit
         ref: tests/dsl/config_inherit_test.cpp#DSL035
+  # DSL-038: a class's params of type list<task>. A task reference is a
+  # Value of kind task; Evaluate with the expected type list<task> reads a
+  # list written in place as requires entries (src/dsl/eval.cpp); requires
+  # takes such values (src/dsl/task.cpp); a class's for each is expanded
+  # with the component (src/dsl/classes.cpp), before any configuration, so
+  # it can't iterate over a value set in a switch case. params holds the
+  # binding values as a request writes them (strings without quotes).
+  - id: DSL-038
+    implementation:
+      - src/dsl/value.hpp
+      - src/dsl/value.cpp
+      - src/dsl/eval.hpp
+      - src/dsl/eval.cpp
+      - src/dsl/task.hpp
+      - src/dsl/task.cpp
+      - src/dsl/classes.cpp
+      - src/engine/session.cpp
+      - src/lsp/server.cpp
+      - docs/language/classes.md
+      - docs/language/types.md
+      - docs/language/expressions.md
+      - docs/reference/language.md
+    evidence:
+      # S01 to S08.
+      - kind: acceptance
+        ref: tests/acceptance/task_list_test.cpp#TaskListTest.DSL038
+      - kind: unit
+        ref: tests/dsl/task_list_test.cpp#DSL038
+      # Rule 7: go to definition and completion.
+      - kind: unit
+        ref: tests/lsp/server_test.cpp#DSL038
   # SBOM-001: rule.sbom and rule.sbom.license, the primitives sbom and
   # sbom.license that Jolt performs itself (src/engine/sbom_run.cpp), the
   # closure, versions and license plan in session.cpp (planSbom,

@@ -65,6 +65,9 @@ struct TaskPart {
     std::string component_file;
     Pos component_pos;
     std::vector<ClassParam> params;  // bound in this part's statements
+    // The variables of the for each loops of its class around its task
+    // block, each with its element (DSL-038).
+    std::vector<std::pair<std::string, Value>> loop_vars;
     bool component_files = false;    // the component's file blocks: they apply where they match
     bool inherited = false;          // a base task's statements (DSL-019)
     std::string base_task;           // for those, the base task that has them (ENGINE-009)
@@ -291,6 +294,11 @@ struct DepRef {
     bool private_ = false;
     std::string file;
     Pos pos;
+    // An entry of a list<task> value written elsewhere, as a class's param
+    // that the component sets (DSL-038): where the requires statement that
+    // used it is. file and pos are where the entry is written.
+    std::string via_file;
+    Pos via_pos;
 };
 
 // The requires entries of a task instance: requires = and += at the top of

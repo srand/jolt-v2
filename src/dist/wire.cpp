@@ -168,6 +168,8 @@ pb::Value ToWire(const dsl::Value& v) {
     case K::tool: return ToWire(dsl::Value::Placeholder(v.b ? "host." + v.text : "tool:" + v.text));
     // none (DSL-033), as a task instance's param in a job's influences.
     case K::none: p.Kind = pb::Value_Kind::NONE; return p;
+    // A task reference (DSL-038) isn't part of a job; sent as its text.
+    case K::task: return ToWire(dsl::Value::String(v.String()));
     }
     for (const auto& s : v.segments) {
         pb::Value_Segment seg;

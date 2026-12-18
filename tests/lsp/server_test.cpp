@@ -1123,3 +1123,29 @@ TEST(IDE001, DSL033_TheErrorsOfOptionalValuesAreMarkedAtTheirLocations) {
     EXPECT_NE(tmsg.find("expected string, found none"), std::string::npos) << tmsg;
     EXPECT_EQ(tline, 2) << tmsg;
 }
+
+// DSL-038 rule 7: the entries of a class's list<task> param are requires
+// entries to the language server: go to definition opens the task, and
+// completion offers task names.
+TEST(DSL038, TheLanguageServerTreatsListOfTaskEntriesAsRequiresEntries) {
+    Workspace ws;
+    mkdirAll(filepath::Join(ws.root, "net").str());
+    writeFile(filepath::Join(ws.root, "lib", "jolt.build").str(), libText);
+    writeFile(filepath::Join(ws.root, "rules", "c.classes").str(),
+              "class c {\n  param deps: list<task> = []\n\n  task ${name} {\n    requires = deps\n  }\n}\n");
+    const std::string net = "component net {\n  use class.c\n  deps = [lib]\n}\n";
+    writeFile(filepath::Join(ws.root, "net", "jolt.build").str(), net);
+    jolt::lsp::Server s;
+    std::string uri = ws.uri("net/jolt.build");
+    s.Handle(open(uri, net));
+    auto def = s.Handle(at("textDocument/definition", 11, uri, 2, 11));
+    ASSERT_EQ(def.size(), 1u);
+    const auto& loc = def[0]["result"];
+    ASSERT_TRUE(loc.IsObject());
+    EXPECT_EQ(std::string(loc["uri"].AsString()), ws.uri("lib/jolt.build"));
+    auto out = s.Handle(at("textDocument/completion", 12, uri, 2, 11));
+    ASSERT_EQ(out.size(), 1u);
+    auto ls = labels(out[0]["result"]);
+    EXPECT_NE(std::find(ls.begin(), ls.end(), "lib"), ls.end());
+    EXPECT_NE(std::find(ls.begin(), ls.end(), "net"), ls.end());
+}

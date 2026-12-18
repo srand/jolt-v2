@@ -18,6 +18,12 @@ for the rule's commands: `host.<name>` or `task <task>[@<config>]`. It is a
 type of rule params only, not of task params or list elements; see
 [Tool params](../rules/tools-and-hosts.md#tool-params).
 
+A class's param may also have the type `list<task>`, a list of task
+references written as a `requires` list: `[zlib, codegen@exec, private
+openssl]`. It is a type of class params only, not of rule, task or preset
+params, lets or map values, and `task` isn't a type on its own; see
+[Dependencies as a param](classes.md#dependencies-as-a-param).
+
 ## Optional values
 
 A param or a let that may hold no value has an optional type, written `T?`

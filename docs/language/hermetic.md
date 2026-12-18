@@ -6,7 +6,7 @@ nothing influences a result without being in its fingerprint. The language
 is built so that recipes can't have such hidden inputs:
 
 - **No user-defined functions, no recursion, no `while`.** The only loops
-  are `for each` over a list in a rule and comprehensions over a list, so
+  are `for each` over a list in a rule or a class and comprehensions over a list, so
   evaluation always finishes; see
   [Loops are bounded](expressions.md#loops-are-bounded).
 - **No file reads except `glob`.** `glob`'s result is sorted, never follows

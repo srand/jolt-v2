@@ -258,6 +258,93 @@ public:
         fail(e.pos, "unexpected expression");
     }
 
+    // An expression where a list<task> is expected (DSL-038): the elements
+    // of a list written in place are requires entries, task references, not
+    // reads of names; + joins such lists, and a condition's branches and
+    // parentheses pass the expected type on. Anything else is evaluated as
+    // usual.
+    Value EvalTasks(const Expr& e, const Scope& scope) {
+        switch (e.kind) {
+        case Expr::Kind::list: {
+            std::vector<Value> items;
+            for (const auto& a : e.args) items.push_back(IsTaskEntry(*a) ? taskEntry(*a, scope) : notNone(Eval(*a, scope), *a, "an element of a list"));
+            return Value::List(std::move(items));
+        }
+        case Expr::Kind::paren: return EvalTasks(*e.args[0], scope);
+        case Expr::Kind::conditional:
+            return boolOf(*e.args[0], scope, "a condition") ? EvalTasks(*e.args[1], scope) : EvalTasks(*e.args[2], scope);
+        case Expr::Kind::binary:
+            if (e.op == "+") {
+                Value l = notNone(EvalTasks(*e.args[0], scope), *e.args[0], "\"+\"");
+                Value r = notNone(EvalTasks(*e.args[1], scope), *e.args[1], "\"+\"");
+                if (l.kind != Value::Kind::list || r.kind != Value::Kind::list) {
+                    fail(e.pos, std::format("\"+\" joins two lists, found {} and {}; strings are joined by interpolation", l.TypeName(), r.TypeName()));
+                }
+                l.items.Append(r.items);
+                return l;
+            }
+            return Eval(e, scope);
+        default: return Eval(e, scope);
+        }
+    }
+
+    // A requires entry as an element of a list<task> (DSL-038): [private]
+    // <task>[@<config>] [{ <param> = <value>, ... }], its name possibly with
+    // ${...} patterns.
+    Value taskEntry(const Expr& e, const Scope& scope) {
+        const Expr* cur = &e;
+        bool priv = false;
+        if (cur->kind == Expr::Kind::private_) {
+            priv = true;
+            cur = cur->args[0].get();
+        }
+        std::vector<std::pair<std::string, Value>> bindings;
+        if (cur->kind == Expr::Kind::binding) {
+            for (const auto& en : cur->entries) bindings.emplace_back(en.key, notNone(Eval(*en.value, scope), *en.value, "a binding"));
+            cur = cur->args[0].get();
+        }
+        std::string config;
+        if (cur->kind == Expr::Kind::at_config) {
+            config = cur->text;
+            cur = cur->args[0].get();
+        }
+        std::string name = taskName(*cur, scope);
+        if (name.empty()) fail(cur->pos, "an entry of a list<task> names a task, as zlib, zlib { shared = true }, codegen@exec or private zlib");
+        return Value::Task(std::move(name), std::move(config), priv, std::move(bindings), ctx_.file, e.pos.line, e.pos.col);
+    }
+
+    // The name of a task in an entry: a name, a dotted name, with ${...}
+    // patterns evaluated; "" for any other expression.
+    std::string taskName(const Expr& e, const Scope& scope) {
+        if (e.kind == Expr::Kind::name || (e.kind == Expr::Kind::member && !e.parts.empty())) {
+            std::string s;
+            if (e.kind == Expr::Kind::member) {
+                s = taskName(*e.args[0], scope);
+                if (s.empty()) return s;
+                s += ".";
+            } else if (e.parts.empty()) {
+                return e.text;
+            }
+            for (const auto& p : e.parts) {
+                if (!p.expr) {
+                    s += p.text;
+                    continue;
+                }
+                Value v = Eval(*p.expr, scope);
+                if (v.kind == Value::Kind::integer) s += std::to_string(v.i);
+                else if (v.IsPlainString()) s += v.Plain();
+                else if (v.kind == Value::Kind::task) fail(p.expr->pos, TaskInString(FormatExpr(*p.expr)));
+                else fail(p.expr->pos, std::format("a task name can't contain a {}", v.TypeName()));
+            }
+            return s;
+        }
+        if (e.kind == Expr::Kind::member) {
+            std::string base = taskName(*e.args[0], scope);
+            return base.empty() ? base : base + "." + e.text;
+        }
+        return {};
+    }
+
     Value Coerce(Value v, const ValueType& t, Pos pos) {
         using K = ValueType::Kind;
         auto mismatch = [&]() -> Value {
@@ -277,6 +364,9 @@ public:
             inner.optional = false;
             return Coerce(std::move(v), inner, pos);
         }
+        // A list<task>, also an empty one, is a value of that type only
+        // (DSL-038).
+        if (v.kind == Value::Kind::list && v.producer == "list<task>" && !IsTaskList(t)) return mismatch();
         switch (t.kind) {
         case K::path:
             if (v.kind == Value::Kind::path) return v;
@@ -290,6 +380,8 @@ public:
             return mismatch();
         case K::list: {
             if (v.kind != Value::Kind::list) return mismatch();
+            // A list<task> keeps its type when it is empty (DSL-038).
+            if (IsTaskList(t)) v.producer = "list<task>";
             // A list that is already of the type stays as it is, sharing
             // its items.
             if (Conforms(v, t)) return v;
@@ -320,6 +412,7 @@ public:
         case K::size: if (v.kind == Value::Kind::size) return v; return mismatch();
         case K::duration: if (v.kind == Value::Kind::duration) return v; return mismatch();
         case K::tool: if (v.kind == Value::Kind::tool) return v; return mismatch();
+        case K::task: if (v.kind == Value::Kind::task) return v; return mismatch();  // DSL-038
         }
         return mismatch();
     }
@@ -336,6 +429,7 @@ public:
         case K::size: return v.kind == Value::Kind::size;
         case K::duration: return v.kind == Value::Kind::duration;
         case K::tool: return v.kind == Value::Kind::tool;
+        case K::task: return v.kind == Value::Kind::task;
         case K::list:
             if (v.kind != Value::Kind::list) return false;
             for (const auto& item : v.items) {
@@ -550,6 +644,11 @@ private:
             }
             fail(e.pos, std::format("a path has no member \"{}\"; its members are stem, ext, dir and name", m));
         }
+        if (base.kind == Value::Kind::task) {
+            auto r = TaskMember(base, m);  // DSL-038
+            if (auto* msg = std::get_if<std::string>(&r)) fail(e.pos, *msg);
+            return std::get<Value>(r);
+        }
         if (base.kind == Value::Kind::map) {
             for (const auto& en : base.entries) {
                 if (en.first == m) return en.second;
@@ -669,6 +768,7 @@ private:
                                                   "fallback with ??, as ${{{} ?? \"\"}}",
                                                   FormatExpr(*p.expr), FormatExpr(*p.expr)));
                 }
+                if (v.kind == Value::Kind::task) fail(p.expr->pos, TaskInString(FormatExpr(*p.expr)));  // DSL-038
                 appendTo(s.segments.Mut(), v, p.expr->pos);
             } else if (!p.text.empty()) {
                 appendTo(s.segments.Mut(), Value::String(p.text), Pos{});
@@ -993,8 +1093,28 @@ private:
 }  // namespace
 
 std::variant<ValueType, EvalError> TypeFromAst(const Type& t, const std::string& file, const std::string& param, bool rule_param,
-                                               bool optional_ok) {
+                                               bool optional_ok, bool class_param) {
     using K = ValueType::Kind;
+    // list<task> is a type of a class's params only, and task isn't a type
+    // on its own (DSL-038).
+    if (t.name == "task") {
+        return EvalError{file, t.pos,
+                         "task isn't a type on its own: a class's param holds task references as list<task>, as param deps: list<task> = []"};
+    }
+    if (t.name == "list" && t.args.size() == 1 && t.args[0].name == "task") {
+        if (!t.args[0].args.empty()) return EvalError{file, t.args[0].pos, "task takes no type arguments"};
+        if (t.optional || t.args[0].optional) {
+            return EvalError{file, t.pos, std::format("{} can't be optional: a list<task> that may be empty is written as one", FormatType(t))};
+        }
+        if (!class_param) {
+            return EvalError{file, t.pos,
+                             param.empty() ? std::string("list<task> is a type of class params only, as param deps: list<task> = [] in a class")
+                                           : std::format("the param \"{}\" has the type list<task>, and list<task> is a type of class params only, as "
+                                                         "param deps: list<task> = [] in a class",
+                                                         param)};
+        }
+        return ValueType::ListOf(ValueType::Of(K::task));
+    }
     // T? (DSL-033): the type of a param or a let only, and of no list's
     // elements or map's values.
     if (t.optional) {
@@ -1067,6 +1187,51 @@ std::variant<ValueType, EvalError> TypeFromAst(const Type& t, const std::string&
                                  t.name)};
 }
 
+bool IsTaskList(const ValueType& t) { return t.kind == ValueType::Kind::list && t.elem && t.elem->kind == ValueType::Kind::task; }
+
+bool IsTaskEntry(const Expr& e) {
+    switch (e.kind) {
+    case Expr::Kind::name:
+    case Expr::Kind::member:
+    case Expr::Kind::at_config:
+    case Expr::Kind::binding:
+    case Expr::Kind::private_: return true;
+    default: return false;
+    }
+}
+
+std::pair<std::string, Pos> TaskSite(const Value& v) {
+    if (v.kind != Value::Kind::task || v.segments.empty()) return {};
+    const Segment& s = v.segments.front();
+    Pos pos;
+    if (auto colon = s.producer.find(':'); colon != std::string::npos) {
+        pos.line = std::stoi(s.producer.substr(0, colon));
+        pos.col = std::stoi(s.producer.substr(colon + 1));
+    }
+    return {s.text, pos};
+}
+
+std::string TaskInString(const std::string& expr) {
+    return std::format("{} is a task reference, which can't be part of a string; use its name, as ${{{}.name}}", expr, expr);
+}
+
+std::variant<Value, std::string> TaskMember(const Value& v, const std::string& m) {
+    if (m == "name") return Value::String(v.text);
+    if (m == "config") return v.producer.empty() ? Value::None() : Value::String(v.producer);
+    if (m == "private") return Value::Bool(v.b);
+    if (m == "params") {
+        std::vector<std::pair<std::string, Value>> out;
+        for (const auto& [k, b] : v.entries) {
+            // As a request writes a param's value (DSL-004).
+            std::string text = b.IsPlainString() ? b.Plain() : b.kind == Value::Kind::path ? b.text : b.String();
+            out.emplace_back(k, Value::String(std::move(text)));
+        }
+        std::stable_sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        return Value::Map(std::move(out));
+    }
+    return std::format("a task reference has no member \"{}\"; its members are name, config, private and params", m);
+}
+
 std::string SessionReadError(const std::string& family, const std::string& name, const std::string& reader, const std::string& owner) {
     const std::string by = reader.empty() ? std::string() : std::format(" in the task \"{}\"", reader);
     return std::format("{}.{}{} reads \"{}\", a session artifact of the task \"{}\", which no job reads: a session artifact is read only by the "
@@ -1078,7 +1243,8 @@ std::variant<Value, EvalError> Evaluate(const Expr& e, const Scope& scope, const
                                         const std::optional<ValueType>& expected) {
     try {
         Evaluator ev(ctx);
-        Value v = ev.Eval(e, scope);
+        // A list<task>'s entries are task references (DSL-038).
+        Value v = expected && IsTaskList(*expected) ? ev.EvalTasks(e, scope) : ev.Eval(e, scope);
         if (expected) v = ev.Coerce(std::move(v), *expected, e.pos);
         return v;
     } catch (const EvalError& err) {

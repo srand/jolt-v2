@@ -8769,7 +8769,13 @@ private:
             std::string unlisted;
             auto depDef = resolveTask(wsOf(d.file), d.task, &unlisted);
             if (!depDef && !unlisted.empty()) return std::format("{}:{}:{}: {}", d.file, d.pos.line, d.pos.col, unlisted);
-            if (!depDef) return std::format("{}:{}:{}: there is no task named \"{}\" in the workspace", d.file, d.pos.line, d.pos.col, d.task);
+            if (!depDef) {
+                // An entry of a class's list<task> param names the requires
+                // line that used it too (DSL-038).
+                std::string via = d.via_file.empty() ? std::string()
+                                                     : std::format(", used by the requires in {} line {}", d.via_file, d.via_pos.line);
+                return std::format("{}:{}:{}: there is no task named \"{}\" in the workspace{}", d.file, d.pos.line, d.pos.col, d.task, via);
+            }
             // An abstract task is only a base: it can't be required or be a
             // tool (DSL-019).
             if (depDef->abstract_) {

@@ -48,6 +48,28 @@ struct Guarded {
 
 using Lets = std::vector<const Stmt*>;
 
+// The variables of the for each loops around a statement of a class, each
+// with its element (DSL-038).
+using LoopVars = std::vector<std::pair<std::string, Value>>;
+
+// The names an expression may read: its names and dotted names, also in
+// its strings' ${...}.
+void namesIn(const Expr& e, std::set<std::string>& out) {
+    if (e.kind == Expr::Kind::name && e.parts.empty()) out.insert(e.text);
+    if (e.kind == Expr::Kind::member) {
+        if (std::string d = dottedName(e); !d.empty()) out.insert(d);
+    }
+    for (const auto& p : e.parts) {
+        if (p.expr) namesIn(*p.expr, out);
+    }
+    for (const auto& a : e.args) {
+        if (a) namesIn(*a, out);
+    }
+    for (const auto& en : e.entries) {
+        if (en.value) namesIn(*en.value, out);
+    }
+}
+
 // The lets of a block's statements; a second let of a name is an error
 // naming both (DSL-029).
 Lets blockLets(const std::vector<Stmt>& stmts, const std::string& file) {
@@ -290,7 +312,7 @@ private:
         std::set<std::string> names;
         for (const auto& s : def->stmt->body->stmts) {
             if (s.kind != Stmt::Kind::param) continue;
-            auto ty = TypeFromAst(s.type, def->file, s.name);
+            auto ty = TypeFromAst(s.type, def->file, s.name, false, false, true);  // list<task> too (DSL-038)
             if (auto* e = std::get_if<EvalError>(&ty)) throw Fail{*e};
             std::string type = std::get<ValueType>(ty).String();
             if (auto it = declared_.find(s.name); it != declared_.end() && it->second.first != type) {
@@ -318,11 +340,16 @@ private:
         named.Set("name", Value::String(c_.name));
         TaskPart scope = part(def->file);  // what a switch in the class sees
         scope.params = params;
-        std::function<void(const std::vector<Stmt>&, const std::vector<Guard>&, bool, Lets)> walk = [&](const std::vector<Stmt>& stmts,
-                                                                                                        const std::vector<Guard>& guards, bool top,
-                                                                                                        Lets visible) {
+        std::function<void(const Stmt&, const std::vector<Guard>&, const Lets&, const LoopVars&)> forEach;
+        // The statements of the class's body; in a for each loop (loops not
+        // empty), task blocks and switches of them only (DSL-038).
+        std::function<void(const std::vector<Stmt>&, const std::vector<Guard>&, bool, Lets, const LoopVars&)> walk =
+            [&](const std::vector<Stmt>& stmts, const std::vector<Guard>& guards, bool top, Lets visible, const LoopVars& loops) {
             blockLets(stmts, def->file);
             for (const auto& s : stmts) {
+                if (!loops.empty() && s.kind != Stmt::Kind::switch_ && !(s.kind == Stmt::Kind::block && s.keyword == "task")) {
+                    fail(def->file, s.pos, "a for each in a class holds task blocks and switches of task blocks");
+                }
                 switch (s.kind) {
                 case Stmt::Kind::let_:
                     // A class's local (DSL-029): visible in its task blocks
@@ -356,17 +383,25 @@ private:
                     subtree.insert(below.begin(), below.end());
                     break;
                 }
-                case Stmt::Kind::switch_:
+                case Stmt::Kind::switch_: {
+                    TaskPart seen = scope;
+                    seen.loop_vars = loops;  // its subject may read a loop's variable (DSL-038)
                     for (const auto& c : s.cases) {
                         auto inner = guards;
-                        inner.push_back(Guard{&s, &c.body, def->file, scope});
-                        walk(c.body.stmts, inner, false, visible);
+                        inner.push_back(Guard{&s, &c.body, def->file, seen});
+                        walk(c.body.stmts, inner, false, visible, loops);
                     }
+                    break;
+                }
+                case Stmt::Kind::for_each:
+                    forEach(s, guards, visible, loops);
                     break;
                 case Stmt::Kind::block:
                     if (s.keyword == "task") {
                         if (!s.label) fail(def->file, s.pos, "a task needs a name: task ${name}.tidy { ... }");
-                        auto n = TaskName(*s.label, named, EvalContext(def->file));
+                        Scope looped = named;  // its name may read the loops' variables (DSL-038)
+                        for (const auto& [k, v] : loops) looped.Set(k, v);
+                        auto n = TaskName(*s.label, looped, EvalContext(def->file));
                         if (auto* err = std::get_if<Error>(&n)) throw Fail{*err};
                         TaskDef t;
                         t.name = std::get<std::string>(n);
@@ -398,6 +433,7 @@ private:
                         p.stmts = visible;  // the class's locals before it (DSL-029)
                         for (const auto& b : s.body->stmts) p.stmts.push_back(&b);
                         p.params = params;
+                        p.loop_vars = loops;
                         p.class_name = name;
                         t.parts.push_back(std::move(p));
                         tasks_.push_back(std::move(t));
@@ -405,11 +441,74 @@ private:
                     }
                     [[fallthrough]];
                 default:
-                    fail(def->file, s.pos, "a class holds params, lets, task blocks, use class lines and switches");
+                    fail(def->file, s.pos, "a class holds params, lets, task blocks, use class lines, switches and for each loops");
                 }
             }
         };
-        walk(def->stmt->body->stmts, outer, true, {});
+        // for each <var> in <list<task>> { ... } (DSL-038): its body once
+        // for each element, which the task blocks in it read as <var>. The
+        // list is evaluated when the component is expanded, before any
+        // configuration is known.
+        forEach = [&](const Stmt& s, const std::vector<Guard>& guards, const Lets& visible, const LoopVars& loops) {
+            if (s.name == "none") fail(def->file, s.pos, ReservedNameMessage("the variable of a for each", s.name));  // DSL-033
+            for (const auto& [k, v] : loops) {
+                if (k == s.name) fail(def->file, s.pos, std::format("the variable \"{}\" of the for each hides the variable of a for each around it", s.name));
+            }
+            // The params it reads, and those their values read.
+            std::set<std::string> reads;
+            namesIn(*s.value, reads);
+            for (const Stmt* l : visible) namesIn(*l->value, reads);
+            for (bool grew = true; grew;) {
+                grew = false;
+                for (const auto& p : params) {
+                    if (!reads.contains(p.name)) continue;
+                    std::size_t before = reads.size();
+                    if (p.default_value) namesIn(*p.default_value, reads);
+                    for (const auto& piece : p.pieces) namesIn(*piece.expr, reads);
+                    grew = grew || reads.size() != before;
+                }
+            }
+            TaskPart at = scope;
+            at.params.clear();
+            at.loop_vars = loops;
+            for (const auto& p : params) {
+                if (!reads.contains(p.name)) continue;
+                // Known without the configuration, so not set in a case of
+                // a switch.
+                for (const auto& piece : p.pieces) {
+                    if (!piece.guards.empty()) {
+                        fail(piece.file, piece.pos,
+                             std::format("\"{}\" is set in a case of a switch, and the for each in {} line {} iterates over it: a class's for each "
+                                         "iterates over values known before the configuration",
+                                         p.name, def->file, s.pos.line));
+                    }
+                }
+                at.params.push_back(p);
+            }
+            EvalContext ctx(def->file);
+            auto values = PartValues(at, nullptr, ctx);
+            if (auto* e = std::get_if<Error>(&values)) throw Fail{*e};
+            Scope sc;
+            for (auto& [k, v] : std::get<std::vector<std::pair<std::string, Value>>>(values)) sc.Set(k, std::move(v));
+            ctx.path_dir = PathDir(at);
+            for (const Stmt* l : visible) {
+                if (auto e = DefineLocal(*l, sc, ctx)) throw Fail{*e};
+            }
+            auto r = Evaluate(*s.value, sc, ctx);
+            if (auto* e = std::get_if<EvalError>(&r)) throw Fail{*e};
+            const Value& list = std::get<Value>(r);
+            bool tasks = list.kind == Value::Kind::list;
+            for (const auto& item : list.items) tasks = tasks && item.kind == Value::Kind::task;
+            if (!tasks) {
+                fail(def->file, s.value->pos, std::format("a for each in a class iterates over a list<task>, found {}", list.TypeName()));
+            }
+            for (const auto& item : list.items) {
+                LoopVars inner = loops;
+                inner.emplace_back(s.name, item);
+                walk(s.body->stmts, guards, false, visible, inner);
+            }
+        };
+        walk(def->stmt->body->stmts, outer, true, {}, {});
         // The component's use block sets only what its class, or a class it
         // uses, declares (DSL-010).
         for (const auto& u : uses) {

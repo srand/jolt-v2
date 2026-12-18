@@ -242,6 +242,30 @@ bool inRequires(const std::vector<std::string>& lines, int line, std::size_t col
     return b.ends_with("requires");
 }
 
+// Whether the text before a position is inside an open [ of a value of a
+// class's param of type list<task> (DSL-038), whose entries are requires
+// entries: its default, param deps: list<task> = [, or deps = [ and
+// deps += [ where a class of the workspace declares deps so.
+bool inTaskList(const std::vector<std::string>& lines, int line, std::size_t col, const engine::Symbols& symbols) {
+    auto o = enclosingOpen(lines, line, col);
+    if (!o || o->c != '[') return false;
+    std::string b = textBefore(lines, *o);
+    if (b.ends_with("+=")) b.resize(b.size() - 2);
+    else if (b.ends_with("=")) b.pop_back();
+    else return false;
+    while (!b.empty() && b.back() == ' ') b.pop_back();
+    if (b.ends_with("list<task>")) return true;
+    std::size_t from = b.find_last_of(" \t{");
+    const std::string name = from == std::string::npos ? b : b.substr(from + 1);
+    if (name.empty()) return false;
+    for (const auto& c : symbols.classes) {
+        for (const auto& p : c.params) {
+            if (p.name == name && p.type == "list<task>") return true;
+        }
+    }
+    return false;
+}
+
 // The rule of the use block a { opens, as in use rule.gen.pp { or
 // pp = use rule.gen.pp { (DSL-008), or empty if it opens none.
 std::string useBlockRule(const std::vector<std::string>& lines, const Open& o) {
@@ -583,8 +607,9 @@ Value Server::completion(const std::string& uri, int line, int character) const 
     } else if (afterTaskColon(trimmed)) {
         // The base of a derived task, which may be abstract (DSL-019).
         for (const auto& t : ys->second.tasks) add(t.name, kindModule, start, t.abstract_ ? "abstract task" : "task");
-    } else if (inRequires(lines, line, start)) {
-        // An abstract task can't be required (DSL-019).
+    } else if (inRequires(lines, line, start) || inTaskList(lines, line, start, ys->second)) {
+        // An abstract task can't be required (DSL-019); an entry of a
+        // list<task> is a requires entry (DSL-038).
         for (const auto& t : ys->second.tasks) {
             if (!t.abstract_) add(t.name, kindModule, start, "task");
         }
@@ -639,7 +664,7 @@ Value Server::completion(const std::string& uri, int line, int character) const 
     // The locals visible where an expression may stand, as on the right
     // side of a statement (DSL-029).
     if (!afterUse && !afterUseFinal && head.empty() && !trimmed.empty() && !inInherit && !trimmed.ends_with("@") && !afterTaskColon(trimmed) &&
-        !inRequires(lines, line, start) && trimmed.find('=') != std::string::npos) {
+        !inRequires(lines, line, start) && !inTaskList(lines, line, start, ys->second) && trimmed.find('=') != std::string::npos) {
         for (const auto& l : visibleLocals(lines, line, start)) add(l.name, kindVariable, start, l.type.empty() ? "local" : "local: " + l.type);
     }
     return Value(Value::object{{"isIncomplete", false}, {"items", Value(std::move(items))}});

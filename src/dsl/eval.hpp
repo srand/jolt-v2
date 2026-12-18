@@ -165,8 +165,26 @@ struct EvalContext {
 // type; elsewhere it is an error naming the param, if given (DSL-008).
 // An optional type T? is allowed where optional_ok, the type of a param or
 // a let, and is an error anywhere else and inside a list or a map (DSL-033).
+// list<task> is the type of a class's params only (class_param), and an
+// error naming the param anywhere else; task isn't a type on its own
+// (DSL-038).
 std::variant<ValueType, EvalError> TypeFromAst(const Type& t, const std::string& file, const std::string& param = {}, bool rule_param = false,
-                                               bool optional_ok = false);
+                                               bool optional_ok = false, bool class_param = false);
+
+// Task references (DSL-038). Whether t is list<task>, whose values Evaluate
+// reads as requires lists: each element of a list written in place a
+// requires entry, not a read of a name.
+bool IsTaskList(const ValueType& t);
+// Whether e has the form of a requires entry: a name, a dotted name, or
+// one with @<config>, a binding block or private.
+bool IsTaskEntry(const Expr& e);
+// The file and position where a task reference is written.
+std::pair<std::string, Pos> TaskSite(const Value& v);
+// The error for the task reference expr in a string.
+std::string TaskInString(const std::string& expr);
+// A member of a task reference: name, config, private or params; or the
+// error naming the member and the members there are.
+std::variant<Value, std::string> TaskMember(const Value& v, const std::string& member);
 
 // The error of a read of the session artifact name, which owner exports,
 // as <family>.<name> by the task reader (ENGINE-016 rule 3).

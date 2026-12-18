@@ -254,6 +254,7 @@ public:
             return;
         }
         case Value::Kind::none: lines.push_back(text("Z")); return;  // Python's None (DSL-033)
+        case Value::Kind::task: segments('S', {Segment{Segment::Kind::text, v.String()}}); return;  // as written (DSL-038)
         }
     }
 };

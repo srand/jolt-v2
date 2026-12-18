@@ -37,9 +37,16 @@ std::string valueText(const Value& v) {
 }
 
 std::string taskNameOrThrow(const Expr& e, const Scope& scope, const EvalContext& ctx) {
-    if (e.kind == Expr::Kind::name) {
-        if (e.parts.empty()) return e.text;
+    if (e.kind == Expr::Kind::name || (e.kind == Expr::Kind::member && !e.parts.empty())) {
         std::string s;
+        if (e.kind == Expr::Kind::member) {
+            // A later part that is a pattern (DSL-038).
+            s = taskNameOrThrow(*e.args[0], scope, ctx);
+            if (s.empty()) return s;
+            s += ".";
+        } else if (e.parts.empty()) {
+            return e.text;
+        }
         for (const auto& p : e.parts) {
             if (!p.expr) {
                 s += p.text;
@@ -50,6 +57,8 @@ std::string taskNameOrThrow(const Expr& e, const Scope& scope, const EvalContext
                 s += std::to_string(v.i);
             } else if (v.IsPlainString()) {
                 s += v.Plain();
+            } else if (v.kind == Value::Kind::task) {
+                throw Fail{Error{ctx.file, p.expr->pos, TaskInString(FormatExpr(*p.expr))}};  // DSL-038
             } else {
                 throw Fail{Error{ctx.file, p.expr->pos, std::format("a task name can't contain a {}", v.TypeName())}};
             }
@@ -118,7 +127,7 @@ std::variant<std::vector<std::pair<std::string, Value>>, Error> PartValues(const
     try {
         Scope earlier;  // a default may read the params before it
         for (const auto& p : part.params) {
-            auto ty = TypeFromAst(*p.type, p.class_file, p.name);
+            auto ty = TypeFromAst(*p.type, p.class_file, p.name, false, false, true);  // list<task> too (DSL-038)
             if (auto* e = std::get_if<EvalError>(&ty)) return *e;
             const ValueType& type = std::get<ValueType>(ty);
             std::optional<Value> v;
@@ -138,7 +147,8 @@ std::variant<std::vector<std::pair<std::string, Value>>, Error> PartValues(const
                 for (const Stmt* l : piece.lets) {
                     if (auto e = DefineLocal(*l, locals, c)) return *e;
                 }
-                Value pv = evalOrThrow(*piece.expr, locals, c);
+                // A list<task>'s entries are task references (DSL-038).
+                Value pv = IsTaskList(type) ? evalOrThrow(*piece.expr, locals, c, type) : evalOrThrow(*piece.expr, locals, c);
                 auto r = Coerce(std::move(pv), type, piece.pos, c);
                 if (auto* e = std::get_if<EvalError>(&r)) return *e;
                 pv = std::get<Value>(r);
@@ -167,6 +177,8 @@ std::variant<std::vector<std::pair<std::string, Value>>, Error> PartValues(const
             earlier.Set(p.name, *v);
             out.emplace_back(p.name, std::move(*v));
         }
+        // The variables of the class's for each loops around it (DSL-038).
+        for (const auto& lv : part.loop_vars) out.push_back(lv);
     } catch (const Fail& f) {
         return f.err;
     }
@@ -723,7 +735,7 @@ private:
     void stmt(const Stmt& s) {
         if (s.kind == Stmt::Kind::assign && s.target.size() == 1 && s.target[0] == "requires") {
             if (s.op == "=") out_.clear();
-            entries(*s.value);
+            entries(*s.value, s);
         } else if (s.kind == Stmt::Kind::assign && s.target.size() == 1 && s.target[0] == "local") {
             local(s);
         } else if (s.kind == Stmt::Kind::let_) {
@@ -759,9 +771,45 @@ private:
         return std::get<const Body*>(r);
     }
 
-    void entries(const Expr& list) {
-        if (list.kind != Expr::Kind::list) fail(list.pos, "requires is a list of tasks, as requires = [lib, zlib]");
-        for (const auto& item : list.args) out_.push_back(entry(*item));
+    void entries(const Expr& list, const Stmt& s) {
+        if (list.kind == Expr::Kind::list) {
+            for (const auto& item : list.args) out_.push_back(entry(*item));
+            return;
+        }
+        // A list<task> value (DSL-038): a param of that type, + of such
+        // values and requires lists, a condition or a comprehension.
+        switch (list.kind) {
+        case Expr::Kind::name:
+        case Expr::Kind::member:
+        case Expr::Kind::binary:
+        case Expr::Kind::paren:
+        case Expr::Kind::conditional:
+        case Expr::Kind::comprehension:
+        case Expr::Kind::index: break;
+        default: fail(list.pos, "requires is a list of tasks, as requires = [lib, zlib]");
+        }
+        Value v = evalOrThrow(list, scope_, ctx_, ValueType::ListOf(ValueType::Of(ValueType::Kind::task)));
+        for (const auto& item : v.items) out_.push_back(fromValue(item, s));
+    }
+
+    // A requires entry from a task reference (DSL-038), exactly as if it
+    // were written in the requires statement s: its file and position are
+    // where it is written, and s is where it is used.
+    DepRef fromValue(const Value& v, const Stmt& s) {
+        DepRef d;
+        auto [file, pos] = TaskSite(v);
+        d.file = file;
+        d.pos = pos;
+        d.task = v.text;
+        if (v.producer == "exec") d.exec = true;
+        else if (!v.producer.empty()) d.config = v.producer;
+        d.private_ = v.b;
+        for (const auto& [k, b] : v.entries) d.bindings.push_back(Binding{k, b, file, pos, ctx_.path_dir, pos});
+        if (file != ctx_.file || pos.line != s.pos.line) {
+            d.via_file = ctx_.file;
+            d.via_pos = s.pos;
+        }
+        return d;
     }
 
     DepRef entry(const Expr& e) {

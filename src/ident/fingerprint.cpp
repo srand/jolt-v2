@@ -154,6 +154,8 @@ void EncodeValue(Encoder& e, const dsl::Value& v) {
     case K::tool: e.String("tool"); e.Bool(v.b); e.String(v.text); e.String(v.producer); return;
     // A value of its own, distinct from "", [], {} and false (DSL-033).
     case K::none: e.String("none"); return;
+    // A task reference (DSL-038), as its requires entry is written.
+    case K::task: e.String("task"); e.String(v.String()); return;
     case K::list:
         e.String("list");
         e.List(v.items.size());
