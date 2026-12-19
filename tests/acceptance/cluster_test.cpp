@@ -2269,7 +2269,7 @@ TEST_F(CapsClusterTest, PUBLISH001_Rule8_AnUploadRunsOnAWorkerThatOffersItsSecre
     // The client's line names the URL and the status, once.
     const std::string line = "succeeded release.upload@linux-amd64-gcc http.put app-1.0.zip " + dir + "app-1.0.zip 201 (";
     EXPECT_TRUE(contains(printed, line)) << printed;
-    EXPECT_EQ(printed.find(line), printed.rfind("http.put app-1.0.zip " + dir)) << printed;
+    EXPECT_EQ(printed.find("http.put app-1.0.zip " + dir), printed.rfind("http.put app-1.0.zip " + dir)) << printed;
     // It runs again in the next build, on w1.
     auto again = run({"release.upload"}, true, Join(base, "client-cache"));
     ASSERT_EQ(again.exit_code, 0) << errors(again) << printed << workerLogs();
