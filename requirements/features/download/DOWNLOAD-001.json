@@ -72,7 +72,7 @@
       "integration",
       "security"
     ],
-    "notes": "Tests serve files from an HTTP and HTTPS server in the test program (go++ net/http) with a test CA, not from the internet."
+    "notes": "Tests serve files from an HTTP and HTTPS server in the test program (go++ net/http) with a test CA, not from the internet. User decisions 2026-12-19 (rule 18): every HTTP request Jolt itself makes honors the proxy variables, the Nix substituter queries included; they are read from the environment of the process that makes the request (client or worker), the lowercase name winning when both are set, as Go's x/net does."
   },
   "open_questions": []
 }
