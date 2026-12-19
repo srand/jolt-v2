@@ -19,6 +19,5 @@ func main() {
 	for _, line := range greet.All(names) {
 		fmt.Println(line)
 	}
-	x
-	fmt.Println("greeter!", version)
+	fmt.Println("greeter", version)
 }

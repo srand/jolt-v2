@@ -8,7 +8,7 @@ func Hello(name string) string {
 	if name == "" {
 		return "Hello!"
 	}
-	return "Hello; " + strings.ToUpper(name[:1]) + name[1:] + "!"
+	return "Hello, " + strings.ToUpper(name[:1]) + name[1:] + "!"
 }
 
 // All greets each of names.
