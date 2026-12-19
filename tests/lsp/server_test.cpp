@@ -236,15 +236,15 @@ TEST(IDE001, TheRulesOfEachRulesDirectoryAreKnownAlsoUnsaved) {
     jolt::engine::SessionOptions opts;
     opts.cwd = filepath::Join(ws.root, "lib").str();
     opts.cache_dir = filepath::Join(ws.root, "cache").str();
-    opts.sources["tools/rules/lint.rules"] = "toolchain gcc99 : gcc { version = \"99\" }\n\nrule lint {\n  job {\n    outputs = [\"lint.txt\"]\n    run     = [\"lint\"]\n  }\n}\n";
-    opts.sources["lib/jolt.build"] = "task lib {\n  use rule.gen\n  use rule.lint\n}\n";
+    opts.sources["tools/rules/stylecheck.rules"] = "toolchain gcc99 : gcc { version = \"99\" }\n\nrule stylecheck {\n  job {\n    outputs = [\"stylecheck.txt\"]\n    run     = [\"stylecheck\"]\n  }\n}\n";
+    opts.sources["lib/jolt.build"] = "task lib {\n  use rule.gen\n  use rule.stylecheck\n}\n";
     auto r = jolt::engine::CheckRecipe(opts, "lib/jolt.build");
     EXPECT_TRUE(r.errors.empty()) << r.errors.front();
     auto has = [&](const std::string& name) {
         return std::any_of(r.symbols.rules.begin(), r.symbols.rules.end(), [&](const auto& y) { return y.name == name; });
     };
     EXPECT_TRUE(has("gen"));
-    EXPECT_TRUE(has("lint"));
+    EXPECT_TRUE(has("stylecheck"));
 }
 
 namespace {

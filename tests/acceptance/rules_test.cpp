@@ -1191,7 +1191,7 @@ std::string listedWorkspace(const std::string& rules) {
            "\n}\nconfig linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n}\n";
 }
 
-const std::string lintRule = "rule lint {\n  job {\n    outputs = [\"lint.txt\"]\n    run     = [\"lint\"]\n  }\n}\n";
+const std::string stylecheckRule = "rule stylecheck {\n  job {\n    outputs = [\"stylecheck.txt\"]\n    run     = [\"stylecheck\"]\n  }\n}\n";
 
 bool parsed(const SessionResult& r, const std::string& file) {
     return std::any_of(r.jobs.begin(), r.jobs.end(), [&](const JobInfo& j) { return j.kind == "parse" && j.name == file; });
@@ -1201,11 +1201,11 @@ bool parsed(const SessionResult& r, const std::string& file) {
 
 TEST_F(RulesTest, DSL011_S08_RulesAreFoundInEachOfTheListedRulesDirectories) {
     write("jolt.workspace", listedWorkspace("[\"build/rules\", \"tools/rules\"]"));
-    write("tools/rules/lint.rules", lintRule);
+    write("tools/rules/stylecheck.rules", stylecheckRule);
     // Only the files directly in a rules directory are read.
     write("tools/rules/old/broken.rules", "this is not a rules file\n");
     write("build/rules/old/broken.classes", "this is not a classes file\n");
-    write("api/jolt.build", "task api {\n  use rule.pb { protos = glob(\"proto/*.proto\") }\n  use rule.lint\n}\n");
+    write("api/jolt.build", "task api {\n  use rule.pb { protos = glob(\"proto/*.proto\") }\n  use rule.stylecheck\n}\n");
     auto r = run({"api"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     auto* api = instance(r, "api@linux-amd64-gcc");
@@ -1213,23 +1213,23 @@ TEST_F(RulesTest, DSL011_S08_RulesAreFoundInEachOfTheListedRulesDirectories) {
     ASSERT_EQ(api->jobs.size(), 3u);
     EXPECT_EQ(api->jobs[0].rule, "pb");
     EXPECT_EQ(api->jobs[0].file, "build/rules/pb.rules");
-    EXPECT_EQ(api->jobs[2].rule, "lint");
-    EXPECT_EQ(api->jobs[2].file, "tools/rules/lint.rules");
-    EXPECT_TRUE(parsed(r, "tools/rules/lint.rules"));
+    EXPECT_EQ(api->jobs[2].rule, "stylecheck");
+    EXPECT_EQ(api->jobs[2].file, "tools/rules/stylecheck.rules");
+    EXPECT_TRUE(parsed(r, "tools/rules/stylecheck.rules"));
     EXPECT_FALSE(parsed(r, "tools/rules/old/broken.rules"));
 }
 
 TEST_F(RulesTest, DSL011_TheStringFormNamesOneRulesDirectory) {
     write("jolt.workspace", listedWorkspace("\"tools/rules\""));
-    write("tools/rules/lint.rules", lintRule);
+    write("tools/rules/stylecheck.rules", stylecheckRule);
     write("protoc/jolt.build", "task protoc {\n}\n");
-    write("api/jolt.build", "task api {\n  use rule.lint\n}\n");
+    write("api/jolt.build", "task api {\n  use rule.stylecheck\n}\n");
     auto r = run({"api"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     auto* api = instance(r, "api@linux-amd64-gcc");
     ASSERT_TRUE(api);
     ASSERT_EQ(api->jobs.size(), 1u);
-    EXPECT_EQ(api->jobs[0].file, "tools/rules/lint.rules");
+    EXPECT_EQ(api->jobs[0].file, "tools/rules/stylecheck.rules");
     // build/rules isn't listed: its rules aren't the workspace's.
     EXPECT_FALSE(parsed(r, "build/rules/pb.rules"));
     write("api/jolt.build", "task api {\n  use rule.pb\n}\n");
@@ -1251,8 +1251,8 @@ TEST_F(RulesTest, DSL011_AnEmptyRulesListGivesTheWorkspaceNoRulesDirectory) {
 TEST_F(RulesTest, DSL011_S09_ARuleDefinedInTwoRulesDirectoriesIsAnError) {
     write("jolt.workspace", listedWorkspace("[\"build/rules\", \"tools/rules\"]"));
     write("build/rules/pb.rules", "# Protocol buffers:\n# their C++ code.\nrule pb {\n  job {\n    outputs = [\"pb.txt\"]\n    run     = [\"pb\"]\n  }\n}\n");
-    write("tools/rules/more.rules", lintRule + "rule pb {\n  job {\n    outputs = [\"pb.txt\"]\n    run     = [\"pb\"]\n  }\n}\n");
-    write("api/jolt.build", "task api {\n  use rule.lint\n}\n");
+    write("tools/rules/more.rules", stylecheckRule + "rule pb {\n  job {\n    outputs = [\"pb.txt\"]\n    run     = [\"pb\"]\n  }\n}\n");
+    write("api/jolt.build", "task api {\n  use rule.stylecheck\n}\n");
     auto r = run({"api"});
     EXPECT_EQ(r.exit_code, 1);
     std::string e = errors(r);

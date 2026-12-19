@@ -447,22 +447,22 @@ TEST_F(IncludeTest, DSL011_AnIncludedWorkspacesRecipesSeeTheRulesOfEachOfItsRule
     write("third_party/lib/jolt.workspace", "workspace {\n  default_config = linux-arm64-gcc\n  rules          = [\"rules\", \"tools/rules\"]\n}\n" +
                                                 config("linux-arm64-gcc", "arm64"));
     write("third_party/lib/rules/gen.rules", "rule gen {\n  job {\n    outputs = [\"gen.txt\"]\n    run     = [\"gen\"]\n  }\n}\n");
-    write("third_party/lib/tools/rules/lint.rules", "rule lint {\n  job {\n    outputs = [\"lint.txt\"]\n    run     = [\"lint\"]\n  }\n}\n");
-    write("third_party/lib/jolt.build", "task lib {\n  use rule.gen\n  use rule.lint\n}\n");
+    write("third_party/lib/tools/rules/stylecheck.rules", "rule stylecheck {\n  job {\n    outputs = [\"stylecheck.txt\"]\n    run     = [\"stylecheck\"]\n  }\n}\n");
+    write("third_party/lib/jolt.build", "task lib {\n  use rule.gen\n  use rule.stylecheck\n}\n");
     write("app/jolt.build", "task app {\n  requires = [lib]\n}\n");
     auto r = evaluate({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     auto lib = jobs(instance(r, "lib@linux-amd64-gcc"), "job");
     ASSERT_EQ(lib.size(), 2u);
     EXPECT_EQ(args(*lib[0]), "gen");
-    EXPECT_EQ(args(*lib[1]), "lint");
-    EXPECT_EQ(lib[1]->file, "third_party/lib/tools/rules/lint.rules");
+    EXPECT_EQ(args(*lib[1]), "stylecheck");
+    EXPECT_EQ(lib[1]->file, "third_party/lib/tools/rules/stylecheck.rules");
 
-    write("app/jolt.build", "task app {\n  use rule.lint\n  requires = [lib]\n}\n");
+    write("app/jolt.build", "task app {\n  use rule.stylecheck\n  requires = [lib]\n}\n");
     r = evaluate({"app"});
     EXPECT_NE(r.exit_code, 0);
     EXPECT_NE(errors(r).find("app/jolt.build:2:"), std::string::npos) << errors(r);
-    EXPECT_NE(errors(r).find("rule.lint"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("rule.stylecheck"), std::string::npos) << errors(r);
 }
 
 // Its rules directory that doesn't exist is an error naming its entry in
