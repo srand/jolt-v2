@@ -532,5 +532,9 @@ in
     # Vitest's tarballs, which the test of preset.npm.vitest serves from its
     # npm registry (NODE-003 S05).
     export JOLT_TEST_NODE_VITEST=${vitestTarballs}
+    # The bundle of trusted root certificates of Jolt's container image
+    # (DIST-009): nixpkgs' cacert, Mozilla's CA list as NSS ships it, pinned
+    # with nixpkgs; the task jolt.ca_bundle of jolt.build copies it.
+    export JOLT_CA_BUNDLE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
   '';
 }

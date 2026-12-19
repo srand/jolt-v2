@@ -78,6 +78,15 @@ task jolt.cli {
   cxx.sources = glob("cmd/jolt/*.cpp")
 }
 
+# The bundle of trusted root certificates of Jolt's image (DIST-009,
+# deploy/jolt.build): nixpkgs' cacert (Mozilla's CA list, as NSS ships it),
+# which shell.nix names in JOLT_CA_BUNDLE, pinned with nixpkgs. The variable's
+# value, a store path, is part of the job's fingerprint.
+task jolt.ca_bundle {
+  env = ["JOLT_CA_BUNDLE"]
+  use rule.jolt.ca_bundle
+}
+
 # The ADR-0021 check of src/, tests/ and cmd/ (scripts/check_gopp_only.py,
 # rule.gopp_only.check in rules/jolt.rules): jolt build jolt.check. jolt.tests
 # and jolt.verify run it too, so that every build of the test program does.
@@ -115,8 +124,9 @@ task jolt.tests {
     }
   }
   # tests/acceptance/inspect_test.cpp embeds the schema of jolt inspect
-  # --json with #embed (ENGINE-009).
-  cxx.headers  = glob("tests/*/*.hpp") + ["requirements/contracts/inspect.schema.json"]
+  # --json with #embed (ENGINE-009), and tests/dist/deploy.hpp the recipe,
+  # Dockerfile and archives of Jolt's image (DIST-009).
+  cxx.headers  = glob("tests/*/*.hpp") + ["requirements/contracts/inspect.schema.json", "deploy/jolt.build"] + glob("deploy/image/*")
   cxx.incpaths = ["tests"]
 }
 

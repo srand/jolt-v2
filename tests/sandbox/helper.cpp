@@ -1481,8 +1481,9 @@ std::optional<int> HelperMain(int argc, char** argv) {
         return 3;
     }
     // As "jolt": Jolt's command line, for the tests that run it from a
-    // shell, as its completion scripts do (CLI-001).
-    if (argc >= 1 && Base(argv[0]) == "jolt") {
+    // shell, as its completion scripts do (CLI-001), and in a container of
+    // Jolt's image (DIST-009), where jolt __jolt-test runs the helper.
+    if (argc >= 1 && Base(argv[0]) == "jolt" && !(argc >= 2 && std::strcmp(argv[1], helperArg) == 0)) {
         auto [cwd, err] = os::Getwd();
         if (err) return 2;
         return jolt::cli::Main(std::vector<std::string>(argv + 1, argv + argc), cwd.str(), os::Stdout, os::Stderr);

@@ -68,6 +68,7 @@ nav:
   - Remote builds: remote-builds.md
   - Running workers: workers.md
   - Setting up a cluster: cluster.md
+  - Jolt's image: deploy.md
   - Editor support: editor.md
   - Reference:
       - Builtin rules: reference/builtin-rules.md

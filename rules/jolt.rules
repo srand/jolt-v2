@@ -80,8 +80,13 @@ host perl {
 # each package that nix-shell provides them in puts that package's
 # directory on the test program's PATH, where the jobs of the tests find the
 # others (coreutils: cat, cp, ..., ls and sleep; findutils: find and xargs;
-# diffutils: cmp and diff). The tests of rule.git make /nix/store readable.
-host cat
+# diffutils: cmp and diff). The tests of rule.git make /nix/store readable,
+# and so does cat, which rule.jolt.ca_bundle reads the Nix store's
+# certificate bundle with (DIST-009).
+host cat {
+  dirs = ["/nix/store"]
+}
+
 host find
 host diff
 host sed
@@ -235,6 +240,24 @@ rule jolt.proto {
   provide sources += outputs(".pb.cpp")
   provide headers += outputs(".pb.hpp")
   provide incpaths += outputs("gen/")
+}
+
+# The bundle of trusted root certificates in PEM that Jolt's image holds at
+# /etc/ssl/certs/ca-certificates.crt (DIST-009): a copy of the file that the
+# task's environment variable JOLT_CA_BUNDLE names (shell.nix: nixpkgs'
+# cacert, in the Nix store, which host.cat may read). Its artifact ca_bundle
+# holds the copy, ca-certificates.crt.
+rule jolt.ca_bundle {
+  use host.sh
+  use host.cat
+
+  job {
+    outputs = ["ca-certificates.crt"]
+    run     = ["${host.sh}", "-c", "test -n \"$JOLT_CA_BUNDLE\" && exec \"$1\" \"$JOLT_CA_BUNDLE\" > \"$2\"", "sh", "${host.cat}", "${out}/ca-certificates.crt"]
+  }
+  export ca_bundle {
+    file: path = outputs(".crt")[0]
+  }
 }
 
 # The ADR-0021 check, scripts/check_gopp_only.py: Jolt's code in src/,

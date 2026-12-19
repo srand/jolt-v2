@@ -193,8 +193,11 @@ class GoppOnly(Task):
 
 
 # tests/acceptance/inspect_test.cpp embeds the schema it validates jolt
-# inspect --json against with #embed (ENGINE-009).
+# inspect --json against with #embed (ENGINE-009), and tests/dist/deploy.hpp
+# the recipe, Dockerfile and archives of Jolt's image (DIST-009).
 @influence.files("requirements/contracts/inspect.schema.json")
+@influence.files("deploy/jolt.build")
+@influence.files("deploy/image/*")
 class Tests(JoltProject, cxx.Executable):
     """ Unit tests. """
     name = "jolt/tests"

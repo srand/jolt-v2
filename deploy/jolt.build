@@ -1,0 +1,57 @@
+# Jolt's container image (DIST-009) and its release, built by the new Jolt
+# (ADR-0024). The legacy build doesn't build them (ADR-0002).
+#
+#   jolt build jolt.image:revision=$(git rev-parse HEAD)
+#   jolt build jolt.image.release:version=1.2.0,revision=$(git rev-parse HEAD)
+#
+# version is Jolt's version, JoltVersion of src/cli/scheduler.hpp, which a
+# release binds; revision is the commit the image is built from, which a
+# recipe can't read, so the request binds it.
+
+# One image, an image index (DOCKER-006) for linux/amd64; linux/arm64 waits
+# for go++'s arm64 support (ADR-0003). Its context is laid out from
+# jolt.cli's static binary (ADR-0016), the certificate bundle of
+# jolt.ca_bundle and the directories of image/base.tar and image/state.tar
+# (image/Dockerfile). Its tag is ghcr.io/srand/jolt:<version>; building it
+# twice from the same commit gives the same digest (ADR-0018).
+task jolt.image {
+  param version: string = "0.0.0-dev"
+  param revision: string
+  requires = [jolt.cli@linux-amd64-gcc, jolt.ca_bundle]
+  t = use rule.tree {
+    files = {
+      "linux-amd64/jolt" = jolt.cli.bin.program,
+      "ca-certificates.crt" = jolt.ca_bundle.ca_bundle.file,
+      "base.tar" = "image/base.tar",
+      "state.tar" = "image/state.tar",
+    }
+  }
+  use rule.oci.build {
+    source    = "image/Dockerfile"
+    context   = t.dir
+    platforms = ["linux/amd64"]
+    tags      = ["ghcr.io/srand/jolt:${version}"]
+    labels    = {
+      "org.opencontainers.image.version" = version,
+      "org.opencontainers.image.source" = "https://github.com/srand/jolt-next",
+      "org.opencontainers.image.revision" = revision,
+      "org.opencontainers.image.licenses" = "GPL-3.0-or-later",
+    }
+  }
+}
+
+# The release of the image: pushes jolt.image's index to
+# <registry>/jolt:<version>, ghcr.io/srand/jolt:1.2.0 for Jolt 1.2.0, and
+# under no other tag (no latest), with the credentials of the Docker config
+# file (DOCKER-003 rule 5). A push is never looked up in a cache: it runs in
+# every build that requests the task. registry is the tests' registry
+# double's in the tests; a release keeps the default.
+task jolt.image.release {
+  param version: string
+  param revision: string
+  param registry: string = "ghcr.io/srand"
+  requires = [jolt.image { version = version, revision = revision }]
+  use rule.oci.push {
+    refs = ["${registry}/jolt:${version}"]
+  }
+}

@@ -5839,6 +5839,30 @@ requirements:
         ref: tests/dist/contract_test.cpp#ContractDIST008
       - kind: contract
         ref: tests/dist/cluster_setup_test.cpp#DIST008.Contract_TheClusterServiceRefusesMalformedEnrollmentsAndListsOnlyForAnInspectToken
+  # DIST-009: Jolt's container image. deploy/jolt.build's jolt.image builds
+  # it with rule.oci.build from deploy/image/Dockerfile (FROM scratch: the
+  # static jolt, the CA bundle of jolt.ca_bundle, rules/jolt.rules, which
+  # copies nixpkgs' cacert bundle of shell.nix, and the directories of
+  # deploy/image/base.tar and state.tar); jolt.image.release pushes it with
+  # rule.oci.push.
+  - id: DIST-009
+    implementation:
+      - deploy/jolt.build
+      - deploy/image/Dockerfile
+      - deploy/image/base.tar
+      - deploy/image/state.tar
+      - rules/jolt.rules
+      - jolt.build
+      - shell.nix
+    evidence:
+      - kind: acceptance
+        ref: tests/dist/image_test.cpp#JoltImageTest.DIST009_S01_TheImageHoldsOnlyJoltAndTheTrustedRootCertificates
+      - kind: acceptance
+        ref: tests/dist/image_test.cpp#JoltImageTest.DIST009_S02_BuildingTheImageAgainFromTheSameCommitGivesTheSameDigest
+      - kind: acceptance
+        ref: tests/dist/image_test.cpp#JoltImageTest.DIST009_S04_AReleasePushesTheImageUnderItsVersionOnly
+      - kind: integration
+        ref: tests/dist/image_test.cpp#JoltImageTest.DIST009_S03_TheContainersArgumentsAreJoltsArguments
   - id: CLI-001
     implementation:
       - src/cli/complete.cpp
