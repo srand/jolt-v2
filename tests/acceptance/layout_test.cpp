@@ -384,3 +384,164 @@ TEST(Layout, DSL037_TheOperatorsParseAndFormatCanonically) {
     EXPECT_EQ(std::get<std::string>(again),
               "rule r {\n  export lib {\n    files = \"lib\" / outputs(\"lib/\", strip = 1) + outputs(\"a\")[0] as \"b\"\n  }\n}\n");
 }
+
+// ---- DSL-039: layout params
+
+namespace {
+
+// The workspace rules of the DSL-039 tests: rule.pack writes one line
+// "<place> <path>" for its layout's first element; rule.share exports its
+// layout param as an artifact; rule.take takes a list<path>.
+const char* layoutRules = R"(
+rule pack {
+  param files: layout = []
+  use host.jolttest
+  job {
+    inputs  = [for p in files: p]
+    outputs = ["places"]
+    run     = ["${host.jolttest}", "__jolt-test", "write", "${out}/places"] + [for p in files: "${p.place} ${p}"]
+  }
+  export report {
+    files = outputs("places")
+  }
+}
+
+rule share {
+  param files: layout = []
+  export data {
+    files = files
+  }
+}
+
+rule take {
+  param files: list<path> = []
+  use host.jolttest
+  job {
+    inputs  = files
+    outputs = ["x"]
+    run     = ["${host.jolttest}", "__jolt-test", "write", "${out}/x", "x"]
+  }
+}
+)";
+
+}  // namespace
+
+TEST_F(LayoutTest, DSL039_S02_APlainPathInALayoutIsPlacedAtItsNameAtTheRoot) {
+    needSandbox();
+    WriteFile(Join(ws, "README.md"), "readme\n");
+    WriteFile(Join(ws, "docs/a.md"), "a\n");
+    WriteFile(Join(ws, "docs/b.md"), "b\n");
+    WriteFile(Join(ws, "jolt.build"), "task pkg {\n  use rule.tree {\n    files = [\"README.md\"] + \"docs\" / glob(\"docs/*.md\")\n  }\n}\n");
+    auto r = run({"pkg"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(filesBelow(out("pkg/tree")), (std::vector<std::string>{"README.md", "docs/a.md", "docs/b.md"}));
+    EXPECT_EQ(ReadFile(out("pkg/tree/docs/b.md")), "b\n");
+}
+
+TEST_F(LayoutTest, DSL039_S03_APlacementInAParamThatDoesntPlaceFilesIsAnError) {
+    WriteFile(Join(ws, "src/a.c"), "int a;\n");
+    WriteFile(Join(ws, "jolt.build"), "task app {\n  use rule.cxx.executable\n  cxx.sources = \"gen\" / glob(\"src/*.c\")\n}\n");
+    auto r = run({"app"});
+    ASSERT_NE(r.exit_code, 0) << printed;
+    contains(errors(r), {"cxx.sources", "jolt.build:3:", "doesn't place files"});
+    EXPECT_EQ(printed.find("succeeded app"), std::string::npos) << printed;
+}
+
+TEST_F(LayoutTest, DSL039_S04_AWorkspaceRuleReadsEachElementsPlace) {
+    needSandbox();
+    WriteFile(Join(ws, "build/rules/test.rules"), rulesText("html {\n    files = outputs(\"html/\")\n  }") + layoutRules);
+    WriteFile(Join(ws, "data/a.txt"), "a\n");
+    WriteFile(Join(ws, "jolt.build"), "task p {\n  use rule.pack {\n    files = \"share\" / glob(\"data/*.txt\")\n  }\n}\n");
+    auto r = run({"p"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string line = ReadFile(out("p/report/places"));
+    EXPECT_TRUE(line.starts_with("share/a.txt ")) << line;
+    EXPECT_NE(line.find("data/a.txt"), std::string::npos) << line;
+}
+
+TEST_F(LayoutTest, DSL039_S05_ADependencysDirectoryIsPlacedWithItsFilesBelowTheDir) {
+    needSandbox();
+    rules("html {\n    files = outputs(\"html/\")\n  }");
+    WriteFile(Join(ws, "jolt.build"), "task site {\n  use rule.mk.site\n}\ntask pkg {\n  requires = [site]\n  use rule.tree {\n    files = \"www\" / site.html.files\n  }\n}\n");
+    auto r = run({"pkg"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(filesBelow(out("pkg/tree")), (std::vector<std::string>{"www/html/css/a.css", "www/html/index.html"}));
+    EXPECT_EQ(ReadFile(out("pkg/tree/www/html/index.html")), "home");
+}
+
+TEST_F(LayoutTest, DSL039_S06_AsWithMoreThanOneFileInALayoutIsAnError) {
+    WriteFile(Join(ws, "docs/a.md"), "a\n");
+    WriteFile(Join(ws, "docs/b.md"), "b\n");
+    WriteFile(Join(ws, "jolt.build"), "task pkg {\n  use rule.tree {\n    files = glob(\"docs/*.md\") as \"doc.md\"\n  }\n}\n");
+    auto r = run({"pkg"});
+    ASSERT_NE(r.exit_code, 0) << printed;
+    contains(errors(r), {"jolt.build:3:", "as needs exactly one file or directory", "has 2"});
+    EXPECT_EQ(printed.find("succeeded pkg"), std::string::npos) << printed;
+}
+
+TEST_F(LayoutTest, DSL039_S07_TwoElementsAtTheSamePlaceAreAnError) {
+    WriteFile(Join(ws, "x"), "x\n");
+    WriteFile(Join(ws, "y"), "y\n");
+    WriteFile(Join(ws, "jolt.build"), "task pkg {\n  use rule.tree {\n    files = \"x\" as \"a\" + \"y\" as \"a\"\n  }\n}\n");
+    auto r = run({"pkg"});
+    ASSERT_NE(r.exit_code, 0) << printed;
+    contains(errors(r), {"jolt.build:3:", "places both x and y at a"});
+    EXPECT_EQ(printed.find("succeeded pkg"), std::string::npos) << printed;
+}
+
+// Rule 4: a rule passes its layout param to a field of its export block,
+// each element keeping its place: workspace files laid out by the
+// artifact.layout job.
+TEST_F(LayoutTest, DSL039_ALayoutParamPassedToAnExportBlockKeepsItsPlaces) {
+    needSandbox();
+    WriteFile(Join(ws, "build/rules/test.rules"), rulesText("html {\n    files = outputs(\"html/\")\n  }") + layoutRules);
+    WriteFile(Join(ws, "data/a.txt"), "a\n");
+    WriteFile(Join(ws, "data/sub/b.txt"), "b\n");
+    WriteFile(Join(ws, "jolt.build"), "task p {\n  use rule.share {\n    files = \"share\" / [\"data\"] + \"data/a.txt\" as \"top.txt\"\n  }\n}\n");
+    auto r = run({"p"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(filesBelow(out("p/data")), (std::vector<std::string>{"share/data/a.txt", "share/data/sub/b.txt", "top.txt"}));
+}
+
+// Rules 3 and 4: a layout given to a list<path> param, or a placement in a
+// task's own list<path> param, is the error naming the param; strip outside
+// a placement, and a bad directory, are errors at the param's value.
+TEST_F(LayoutTest, DSL039_PlacementsAnywhereElseAreErrors) {
+    WriteFile(Join(ws, "build/rules/test.rules"), rulesText("html {\n    files = outputs(\"html/\")\n  }") + layoutRules);
+    WriteFile(Join(ws, "data/a.txt"), "a\n");
+    const std::vector<std::pair<std::string, std::vector<std::string>>> cases = {
+        {"use rule.take {\n    files = \"share\" / glob(\"data/*.txt\")\n  }", {"take.files", "doesn't place files", "jolt.build:3:"}},
+        {"use rule.take {\n    files = \"data/a.txt\" as \"b.txt\"\n  }", {"take.files", "doesn't place files", "jolt.build:3:"}},
+        {"take.files = \"share\" / glob(\"data/*.txt\")\n  use rule.take", {"take.files", "doesn't place files", "jolt.build:2:"}},
+        {"use rule.tree {\n    files = \"/abs\" / glob(\"data/*.txt\")\n  }", {"is absolute", "jolt.build:3:"}},
+        {"use rule.tree {\n    files = \"a/../b\" / glob(\"data/*.txt\")\n  }", {"has a \"..\" part", "jolt.build:3:"}},
+        {"use rule.tree {\n    files = \"data/a.txt\" as \"\"\n  }", {"is empty", "jolt.build:3:"}},
+    };
+    for (const auto& [use, want] : cases) {
+        WriteFile(Join(ws, "jolt.build"), "task p {\n  " + use + "\n}\n");
+        auto r = run({"p"});
+        EXPECT_NE(r.exit_code, 0) << use;
+        contains(errors(r), want);
+    }
+}
+
+// Rule 1: layout is the type of a rule's params only.
+TEST_F(LayoutTest, DSL039_LayoutIsATypeOfRuleParamsOnly) {
+    WriteFile(Join(ws, "jolt.build"), "task p {\n  let x: layout = []\n}\n");
+    auto r = run({"p"});
+    ASSERT_NE(r.exit_code, 0) << printed;
+    contains(errors(r), {"has the type layout, which only a rule's params have", "jolt.build:2:"});
+}
+
+// Rule 7: jolt fmt writes a layout param and its value as DSL-037 writes a
+// layout expression (DSL-017).
+TEST(Layout, DSL039_ALayoutValueFormatsCanonically) {
+    const std::string text = "task pkg {\n  use rule.tree {\n    files = \"lib\" / tool.lib.files + tool.bin.program as \"bin/tool\"\n  }\n}\n";
+    auto formatted = jolt::dsl::Format(jolt::dsl::SourceFile{"jolt.build", text, jolt::dsl::FileKind::build});
+    ASSERT_TRUE(std::holds_alternative<std::string>(formatted));
+    EXPECT_EQ(std::get<std::string>(formatted), text);
+    const std::string rule = "rule pack {\n  param files: layout = []\n}\n";
+    auto again = jolt::dsl::Format(jolt::dsl::SourceFile{"x.rules", rule, jolt::dsl::FileKind::rules});
+    ASSERT_TRUE(std::holds_alternative<std::string>(again));
+    EXPECT_EQ(std::get<std::string>(again), rule);
+}

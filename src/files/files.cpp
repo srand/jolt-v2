@@ -92,6 +92,13 @@ std::optional<std::string> BadDestination(const std::string& key) {
 std::variant<TreeJob, FieldError> CheckTree(const cxx::FieldValues& f, const std::string& task, const std::function<std::string(const std::string&)>& names) {
     auto n = [&](const std::string& name) { return names ? names(name) : name; };
     TreeJob j;
+    // A layout, as the evaluation wrote its entries (DSL-039 rule 5).
+    if (auto it = f.find("files"); it != f.end() && it->second.kind == Value::Kind::list) {
+        auto entries = dsl::EntriesOfList(it->second);
+        if (auto* e = std::get_if<std::string>(&entries)) return FieldError{"files", std::format("the task \"{}\": {}: {}", task, n("files"), *e)};
+        j.layout = std::move(std::get<std::vector<dsl::LayoutEntry>>(entries));
+        return j;
+    }
     if (auto it = f.find("files"); it != f.end()) {
         for (const auto& [key, v] : it->second.entries) {
             if (auto why = BadDestination(key)) {
@@ -112,6 +119,16 @@ std::variant<TreeJob, FieldError> CheckTree(const cxx::FieldValues& f, const std
 }
 
 std::vector<std::string> TreeOutputs() { return {"tree/"}; }
+
+std::vector<dsl::Value> TreeSources(const TreeJob& j) {
+    std::vector<dsl::Value> out;
+    if (j.layout) {
+        for (const auto& e : *j.layout) out.push_back(e.pattern ? dsl::Value::Generated(e.source.producer, dsl::PatternDir(e)) : e.source);
+        return out;
+    }
+    for (const auto& e : j.entries) out.push_back(e.source);
+    return out;
+}
 
 std::optional<std::string> BadArchiveName(const std::string& name) {
     if (name.empty()) return "is empty";

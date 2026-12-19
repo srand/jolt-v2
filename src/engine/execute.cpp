@@ -4360,6 +4360,7 @@ RunResult Executor::runTree(const RunRequest& req, const std::string& root) {
         return res;
     }
     const files::TreeJob& tj = std::get<files::TreeJob>(checked);
+    if (tj.layout) return runTreeLayout(req, root, *tj.layout);  // DSL-039
     auto failNow = [&](const std::string& why) {
         res.error = std::format("{}: {}", req.name, why);
         return res;
@@ -4543,7 +4544,190 @@ RunResult Executor::runTree(const RunRequest& req, const std::string& root) {
     return res;
 }
 
-RunResult Executor::runLayout(const RunRequest& req) {
+RunResult Executor::runTreeLayout(const RunRequest& req, const std::string& root, const std::vector<dsl::LayoutEntry>& entries) {
+    RunResult res;
+    const dsl::DeclaredJob& job = *req.job;
+    auto failNow = [&](const std::string& why) {
+        res.error = std::format("{}: {}", req.name, why);
+        return res;
+    };
+
+    // ---- the fingerprint: each element's place and source, a workspace
+    // source by its files' paths, contents and executable flags, a source
+    // of a job's output by that job's fingerprint and the path (DSL-039
+    // rule 5, FILES-001 rule 9, IDENT-001). The workspace sources' files
+    // are found meanwhile.
+    ident::JobInfluences inf;
+    inf.kind = job.kind;
+    std::vector<std::string> hexes(entries.size());
+    // Each element's files, links and directories: by their paths below its
+    // source (a workspace source's), or in its job's output.
+    struct Found {
+        std::string path;  // in the workspace, or in the job's output
+        files::Item item;
+    };
+    std::vector<std::vector<Found>> found(entries.size());
+    for (std::size_t k = 0; k < entries.size(); ++k) {
+        const dsl::LayoutEntry& e = entries[k];
+        const char* kind = e.kind == dsl::LayoutEntry::Kind::under ? "under" : e.kind == dsl::LayoutEntry::Kind::as ? "as" : "default";
+        const dsl::Value& src = e.source;
+        if (!src.producer.empty()) {
+            auto it = req.producers.find(src.producer);
+            if (it == req.producers.end()) return failNow(std::format("the source {} isn't another job's output", dsl::SourceText(e)));
+            hexes[k] = ident::Hex(it->second);
+            inf.generated.push_back(ident::GeneratedInput{it->second, e.pattern ? dsl::PatternDir(e) : src.text});
+        }
+        ident::Arg arg;
+        for (std::string p : {std::string(e.pattern ? "pattern" : "layout"), std::string(kind), e.dest, std::to_string(e.strip), hexes[k], src.text}) {
+            arg.push_back({ident::ArgPart::Kind::text, std::move(p), {}});
+        }
+        inf.run.push_back(std::move(arg));
+        if (!src.producer.empty()) continue;
+        const std::string abs = src.text.empty() ? root : slash(root, src.text);
+        auto type = typeOf(abs);
+        if (!type) return failNow(std::format("the source \"{}\" doesn't exist", dsl::SourceText(e)));
+        if (type->IsDir()) {
+            // Its files and links, as glob("<dir>/**") finds them, without
+            // the output directory .jolt and its empty directories (DSL-003).
+            auto listed = files::ListDirectory(abs, false, true);
+            if (auto* err = std::get_if<std::string>(&listed)) return failNow(*err);
+            for (auto& i : std::get<std::vector<files::Item>>(listed)) {
+                if (i.kind == files::Item::Kind::dir) continue;
+                const std::string path = src.text.empty() ? i.path : src.text + "/" + i.path;
+                auto id = ident::IdentifyFile(root, path, &index_);
+                if (auto* err = std::get_if<std::string>(&id)) return failNow(std::format("the input {}", *err));
+                inf.inputs.push_back(std::get<ident::FileId>(id));
+                found[k].push_back(Found{path, std::move(i)});
+            }
+            continue;
+        }
+        auto id = ident::IdentifyFile(root, src.text, &index_);
+        if (auto* err = std::get_if<std::string>(&id)) return failNow(std::format("the input {}", *err));
+        const ident::FileId& fid = std::get<ident::FileId>(id);
+        files::Item i;
+        i.from = abs;
+        i.executable = fid.executable;
+        if (fid.link_target) {
+            i.kind = files::Item::Kind::link;
+            i.target = *fid.link_target;
+        }
+        inf.inputs.push_back(fid);
+        found[k].push_back(Found{src.text, std::move(i)});
+    }
+    inf.outputs = job.outputs;
+    inf.salt = req.salt;
+    inf.taint = req.taint;
+    res.fingerprint = ident::Fingerprint(inf);
+    const std::string fp = ident::Hex(res.fingerprint);
+    if (req.inspect || req.describe) res.influences = inf;
+    if (req.describe) return res;
+    if (req.inspect ? cache_.Contains(fp) : cache_.Has(fp)) {
+        res.hit = true;
+        if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
+        return res;
+    }
+    if (!req.inspect && req.lookup_only) debug(std::format("lookup {}: fingerprint {}: miss", req.name, fp));
+    if (req.lookup_only) return res;
+    const auto once = buildingOnce(fp);
+    std::lock_guard building(*once);
+    if (cache_.Has(fp)) {
+        res.hit = true;
+        return res;
+    }
+
+    // ---- the layout, outside any sandbox and without a command or CPUs
+    // (FILES-001 rule 8).
+    const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
+    auto stageMade = cache_.NewStage(stage, {"out", "tmp"});
+    if (auto* e = std::get_if<std::string>(&stageMade)) {
+        res.error = std::format("{}: can't stage the job: {}", stage, *e);
+        return res;
+    }
+    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
+    if (req.started) req.started();
+    auto start = std::chrono::steady_clock::now();
+    auto failed = [&](const std::string& why) {
+        res.error = std::format("{}: {}", req.name, why);
+        print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+        return res;
+    };
+    debug(std::format("run {}", req.name));
+    // The files of the sources of jobs' outputs: every file, link and
+    // empty directory below a directory (CACHE-004, CACHE-005), a
+    // pattern's those of its directory that match it (DSL-037 rule 3).
+    for (std::size_t k = 0; k < entries.size(); ++k) {
+        const dsl::LayoutEntry& e = entries[k];
+        if (e.source.producer.empty()) continue;
+        const std::string listedAt = e.pattern ? dsl::PatternDir(e) : e.source.text;
+        auto listed = outputEntries(hexes[k], listedAt);
+        if (auto* err = std::get_if<std::string>(&listed)) return failed(*err);
+        auto& [items, dir] = std::get<0>(listed);
+        std::string base = listedAt;
+        while (base.ends_with('/')) base.pop_back();
+        for (auto& i : items) {
+            const std::string path = !dir ? base : base.empty() ? i.path : i.path.empty() ? base : base + "/" + i.path;
+            if (e.pattern && (i.kind == files::Item::Kind::dir || !dsl::GlobMatch(e.source.text, path))) continue;
+            found[k].push_back(Found{path, std::move(i)});
+        }
+        // An empty directory as the source: the directory itself.
+        if (dir && items.empty() && !e.pattern) {
+            files::Item i;
+            i.kind = files::Item::Kind::dir;
+            found[k].push_back(Found{base, std::move(i)});
+        }
+    }
+    // Each at its place; two at one place conflict (FILES-001 rule 5,
+    // DSL-037 rule 7).
+    std::vector<files::Item> all;
+    std::vector<std::pair<std::size_t, std::string>> origin;  // the element and the path of each of all
+    for (std::size_t k = 0; k < entries.size(); ++k) {
+        for (auto& f : found[k]) {
+            auto at = dsl::PlaceOf(entries[k], f.path);
+            if (at.index() != 0) return failed(std::get<1>(at));
+            std::string place = std::get<0>(at);
+            if (place.empty()) continue;  // the root itself
+            f.item.path = place;
+            f.item.key = dsl::SourceText(entries[k]);
+            all.push_back(f.item);
+            origin.emplace_back(k, f.path);
+        }
+    }
+    if (auto c = files::FindConflict(all)) return failed(files::ConflictMessage(*c));
+    if (auto bad = files::BadLink(all)) return failed(*bad);
+    const std::string tree = slash(slash(stage, "out"), "tree");
+    os::MkdirAll(tree, 0777);
+    for (std::size_t n = 0; n < all.size(); ++n) {
+        const files::Item& i = all[n];
+        const auto& [k, path] = origin[n];
+        const std::string at = slash(tree, i.path);
+        if (i.kind == files::Item::Kind::dir) {
+            os::MkdirAll(at, 0777);
+            continue;
+        }
+        os::MkdirAll(filepath::Dir(at).str(), 0777);
+        std::string why;
+        if (i.kind == files::Item::Kind::link) {
+            if (auto lec = cache::PlaceLink(i.target, at)) why = lec.message();
+        } else if (!entries[k].source.producer.empty()) {
+            if (auto err = cache_.ExtractFile(hexes[k], path, at)) why = *err;
+        } else if (auto err = copyFile(i.from, at, true)) {
+            why = errText(err);
+        } else if (auto [info, ierr] = os::Stat(at); !ierr) {
+            if (auto ce = os::Chmod(at, info->Mode().Perm() | 0200)) why = errText(ce);
+        }
+        if (!why.empty()) return failed(std::format("{} can't be placed at {}: {}", path, i.path, why));
+    }
+    // Its files, symbolic links (CACHE-004) and empty directories (CACHE-005).
+    std::vector<std::string> outFiles;
+    if (auto err = treeEntries(tree, slash(stage, "out"), true, outFiles)) return failed(std::format("the tree can't be read: {}", errText(err)));
+    if (outFiles.empty()) outFiles.push_back("tree");  // an empty tree/ (CACHE-005)
+    std::sort(outFiles.begin(), outFiles.end());
+    if (auto e = cache_.Store(fp, slash(stage, "out"), outFiles, "")) return failed(*e);
+    print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+    return res;
+}
+
+RunResult Executor::runLayout(const RunRequest& req, const std::string& root) {
     RunResult res;
     const dsl::DeclaredJob& job = *req.job;
     auto failNow = [&](const std::string& why) {
@@ -4560,7 +4744,49 @@ RunResult Executor::runLayout(const RunRequest& req) {
     ident::JobInfluences inf;
     inf.kind = job.kind;
     std::vector<std::string> hexes;
-    for (const auto& e : entries) {
+    // The files of each workspace source, which a layout param's value
+    // passed to the export block may place (DSL-039 rule 4): by their
+    // workspace paths, each with its content's path on this machine.
+    std::map<std::size_t, std::vector<std::pair<std::string, files::Item>>> workspace;
+    for (std::size_t k = 0; k < entries.size(); ++k) {
+        const dsl::LayoutEntry& e = entries[k];
+        if (e.source.producer.empty()) {
+            const char* kind = e.kind == dsl::LayoutEntry::Kind::under ? "under" : e.kind == dsl::LayoutEntry::Kind::as ? "as" : "default";
+            hexes.emplace_back();
+            ident::Arg arg;
+            for (std::string p : {std::string("workspace"), std::string(kind), e.dest, std::to_string(e.strip), e.source.text}) {
+                arg.push_back({ident::ArgPart::Kind::text, std::move(p), {}});
+            }
+            inf.run.push_back(std::move(arg));
+            const std::string abs = e.source.text.empty() ? root : slash(root, e.source.text);
+            auto type = typeOf(abs);
+            if (!type) return failNow(std::format("the source \"{}\" doesn't exist", dsl::SourceText(e)));
+            std::vector<std::pair<std::string, files::Item>> found;
+            if (type->IsDir()) {
+                auto listed = files::ListDirectory(abs, false, true);
+                if (auto* err = std::get_if<std::string>(&listed)) return failNow(*err);
+                for (auto& i : std::get<std::vector<files::Item>>(listed)) {
+                    if (i.kind != files::Item::Kind::dir) found.emplace_back(e.source.text.empty() ? i.path : e.source.text + "/" + i.path, std::move(i));
+                }
+            } else {
+                files::Item i;
+                i.from = abs;
+                found.emplace_back(e.source.text, std::move(i));
+            }
+            for (auto& [path, i] : found) {
+                auto id = ident::IdentifyFile(root, path, &index_);
+                if (auto* err = std::get_if<std::string>(&id)) return failNow(std::format("the input {}", *err));
+                const ident::FileId& fid = std::get<ident::FileId>(id);
+                i.executable = fid.executable;
+                if (fid.link_target) {
+                    i.kind = files::Item::Kind::link;
+                    i.target = *fid.link_target;
+                }
+                inf.inputs.push_back(fid);
+            }
+            workspace[k] = std::move(found);
+            continue;
+        }
         auto it = req.producers.find(e.source.producer);
         if (it == req.producers.end()) return failNow(std::format("the source {} isn't another job's output", dsl::SourceText(e)));
         inf.generated.push_back(ident::GeneratedInput{it->second, e.pattern ? dsl::PatternDir(e) : e.source.text});
@@ -4630,6 +4856,19 @@ RunResult Executor::runLayout(const RunRequest& req) {
     std::set<std::string> placedDirs;      // made even when empty: the directories of patterns
     for (std::size_t k = 0; k < entries.size(); ++k) {
         const dsl::LayoutEntry& e = entries[k];
+        if (auto w = workspace.find(k); w != workspace.end()) {
+            for (const auto& [path, i] : w->second) {
+                auto at = dsl::PlaceOf(e, path);
+                if (at.index() != 0) return failed(std::get<1>(at));
+                std::string place = std::get<0>(at);
+                if (place.empty()) continue;
+                auto [it, added] = placed.try_emplace(place, Placed{k, path, i});
+                if (added || (it->second.path == path && hexes[it->second.entry].empty())) continue;
+                return failed(std::format("{} is the place of both {} and {} in the artifact \"{}\"", place, it->second.path, path,
+                                          job.fields.contains("artifact") ? job.fields.at("artifact").Plain() : std::string()));
+            }
+            continue;
+        }
         // A pattern's files: those of the directory it starts with that
         // match it, none if none do (DSL-037 rule 3).
         const std::string listedAt = e.pattern ? dsl::PatternDir(e) : e.source.text;
@@ -4686,6 +4925,13 @@ RunResult Executor::runLayout(const RunRequest& req) {
         // A symbolic link stays one, made anew (DSL-037 rule 8).
         if (p.item.kind == files::Item::Kind::link) {
             if (auto lec = cache::PlaceLink(p.item.target, to)) return failed(std::format("{} can't be placed at {}: {}", p.path, place, lec.message()));
+            continue;
+        }
+        // A workspace file, copied (DSL-039 rule 4).
+        if (hex.empty()) {
+            if (auto err = copyFile(p.item.from.empty() ? slash(root, p.path) : p.item.from, to, true)) {
+                return failed(std::format("{} can't be placed at {}: {}", p.path, place, errText(err)));
+            }
             continue;
         }
         std::vector<cache::LocalCache::Linked> made;
@@ -7132,7 +7378,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (req.job && req.job->kind == "java.artifacts") return runJavaArtifacts(req);  // JAVA-001
     if (req.job && req.job->kind == "patch") return runPatch(req, root);  // PATCH-001
     if (req.job && req.job->kind == "tree") return runTree(req, root);  // FILES-001
-    if (req.job && req.job->kind == dsl::LayoutKind) return runLayout(req);  // DSL-037
+    if (req.job && req.job->kind == dsl::LayoutKind) return runLayout(req, root);  // DSL-037
     if (req.job && req.job->kind == cmake::tmpl::Kind) return runCMakeTemplate(req, root);  // CMAKE-004
     if (req.job && req.job->kind == "archive") return runArchive(req, root);  // FILES-002
     if (req.job && (req.job->kind == "cxx.embed" || req.job->kind == "cxx.embed_header")) return runEmbed(req, root);  // CXX-014

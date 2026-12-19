@@ -26,6 +26,7 @@ std::string ValueType::String() const {
     case Kind::map: return "map<string, " + elem->String() + ">";
     case Kind::tool: return "tool";
     case Kind::task: return "task";
+    case Kind::layout: return "layout";
     }
     return "?";
 }

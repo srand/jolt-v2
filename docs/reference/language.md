@@ -170,14 +170,16 @@ of `/`, a key in `m[k]` or a map comprehension, and a job's `outputs` or
 `string`, `bool`, `int`, `size`, `duration`, `path`, `list<T>`,
 `map<string, T>`, and for a param or a let, `T?` of a type that isn't a list
 or a map, whose values are those of `T` and `none` (`jolt fmt` writes the `?`
-directly after the type). See [Optional values](../language/types.md#optional-values). Path members: `stem`, `ext`, `name`, `dir`,
-which ignore a trailing `/` (`tree/`.name is `tree`). See [Types and values](../language/types.md).
+directly after the type). See [Optional values](../language/types.md#optional-values). A rule's params also take
+`tool` and `layout` (see [Layout params](#layout-params)). Path members: `stem`, `ext`, `name`, `dir`,
+which ignore a trailing `/` (`tree/`.name is `tree`), and `place` of an
+element of a layout. See [Types and values](../language/types.md).
 
 ## Operators
 
 From tightest: indexing `xs[i]` and `m[k]`, member access `a.b` and calls
-`f(...)` (left to right); `!`; the path operator `/` (left to right); `+`;
-`as` (in an export block only); `in`; `==`, `!=`; `&&`; `||`; `x ?? y` (right to left); `cond ? a : b`.
+`f(...)` (left to right); `!`; the path operator `/` (left to right);
+`as`; `+`; `in`; `==`, `!=`; `&&`; `||`; `x ?? y` (right to left); `cond ? a : b`.
 Parentheses group. `x ?? y` is `x` unless it is `none`, else `y`; `x ==
 none` and `x != none` test for `none`.
 
@@ -214,8 +216,8 @@ in the job's output. Three forms place it:
   files below the placement's directory.
 - `<source> as "<dest>"`: exactly one file or directory, placed at
   `<dest>` (a directory's contents below it); a pattern on its left is an
-  evaluation error. `as` binds looser than `+`
-  and tighter than `in`.
+  evaluation error. `as` binds looser than `/` and tighter than `+`, so
+  `x as "a" + y as "b"` is two placements.
 
 `<dir>` and `<dest>` are relative, `/`-separated, with no `..` part; `"."`
 is the artifact's root, for `<dir>` only. Two files at one place in an
@@ -225,6 +227,40 @@ which Jolt runs itself: it lays out the artifact from the jobs' outputs,
 links kept as links. Dependent tasks read the fields as paths into the
 laid-out artifact. `jolt fmt` writes `"lib" / x`, `x as "name"` and
 `strip = 1` with one space on each side.
+
+### Layout params
+
+A rule's param of type `layout` (`param files: layout = []`) takes the
+same placements outside an export block (DSL-039): its value is a list of
+paths, each with its place in the layout. `"<dir>" / <source>` and
+`<source> as "<dest>"` take any path the task can read: workspace files
+and directories (strings are paths relative to the recipe, `glob(...)`),
+files and directories of dependencies' artifacts (`tool.lib.files`), and
+the results of earlier use lines. A source of the task's own jobs
+(`outputs(...)` in a rule, with `strip` and patterns) is placed as in an
+export block, at its path in its job's output; any other source at its
+name below `<dir>`: a file as its name, a directory with its files below
+its name, so that `"lib" / tool.lib.files` puts `lib/libcore.so` and
+`"www" / site.html.files` puts `www/html/index.html`. A path without a
+placement is placed at its name at the root.
+
+```
+use rule.tree {
+  files = "lib" / tool.lib.files + tool.bin.program as "bin/tool" + ["README.md"]
+}
+```
+
+A workspace rule reads each element `p` of a layout param as a path, and
+its place as `p.place`, a string (`"."` for the root; for a directory
+placed with `strip`, the directory its files go into). It may pass the
+layout to a layout param of a later use line, or to a field of its export
+block, where each element keeps its place in the laid-out artifact.
+rule.tree's `files` is the only param that also takes a
+`map<string, path>`. A placement anywhere else, as `cxx.sources = "gen" /
+glob("src/*.c")`, a layout given to a `list<path>` param, an `as` with
+other than one file or directory on its left, a bad `<dir>` or `<dest>`,
+and two elements placed at one path are evaluation errors at the param's
+value. `jolt fmt` writes a layout value as it writes a layout expression.
 
 > TODO(docs): DSL-003 fixes that indexing binds tightest and DSL-002 that
 > `/` binds tighter than `+`, the comparisons and the logical operators.
@@ -244,7 +280,7 @@ laid-out artifact. `jolt fmt` writes `"lib" / x`, `x as "name"` and
 | `filter_ext` | list of strings or paths, extension | the elements whose name ends with it |
 | `unique` | list | the list without repeats, first kept |
 | `sorted` | list of strings, paths or ints | the sorted list |
-| `outputs` | suffix (rules only); `strip = N` or `"all"` on the right of a placement in an export block | outputs of the rule's jobs so far |
+| `outputs` | suffix (rules only); `strip = N` or `"all"` on the right of a placement in an export block or a layout param | outputs of the rule's jobs so far |
 
 Comprehensions: `[for x in xs if cond: expr]` and
 `{for x in xs if cond: key = value}`.

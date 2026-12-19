@@ -1587,10 +1587,10 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
         if (auto* e = std::get_if<files::FieldError>(&j)) return e->message;
         Command c;
         const auto& below = ctx.entries_below ? ctx.entries_below : ctx.files_below;
-        for (const auto& e : std::get<files::TreeJob>(j).entries) {
+        for (const auto& source : files::TreeSources(std::get<files::TreeJob>(j))) {
             std::vector<std::string> inside;
-            if (e.source.producer.empty() && below) inside = below(e.source.text.empty() ? std::string(".") : e.source.text);
-            if (inside.empty()) c.inputs.push_back(e.source);
+            if (source.producer.empty() && below) inside = below(source.text.empty() ? std::string(".") : source.text);
+            if (inside.empty() && std::find(c.inputs.begin(), c.inputs.end(), source) == c.inputs.end()) c.inputs.push_back(source);
             for (const auto& f : inside) c.inputs.push_back(Value::Path(f));
         }
         c.outputs = files::TreeOutputs();

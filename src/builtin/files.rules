@@ -9,7 +9,9 @@
 # files maps each destination in the tree, such as "bin/app", or "." for
 # its root, to its source: a workspace file or directory, a file or
 # directory of a dependency's artifact (app.bin.program), or one a job of
-# the same task produces (src.dir of src = use rule.http.get).
+# the same task produces (src.dir of src = use rule.http.get). It may
+# instead be a layout, files = "lib" / tool.lib.files + tool.bin.program
+# as "bin/tool", each element at its place (DSL-039).
 rule tree {
   param files: map<string, path> = {}
 

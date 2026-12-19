@@ -10,6 +10,7 @@
 #pragma once
 
 #include "cxx/primitives.hpp"
+#include "dsl/layout.hpp"
 
 #include <functional>
 #include <optional>
@@ -44,10 +45,18 @@ struct TreeEntry {
     dsl::Value source;
 };
 
-// A tree job's fields, checked: its entries sorted by destination.
+// A tree job's fields, checked: its entries sorted by destination; or,
+// when files is a layout (DSL-039 rule 5), its elements, each source with
+// its place, in the order written, as the artifact.layout job's entries
+// (DSL-037).
 struct TreeJob {
     std::vector<TreeEntry> entries;
+    std::optional<std::vector<dsl::LayoutEntry>> layout;
 };
+
+// What the tree job reads: each entry's source, or each element's (a
+// pattern's output directory, DSL-037 rule 3).
+std::vector<dsl::Value> TreeSources(const TreeJob& j);
 
 // Why key isn't a destination of the tree, or nothing: a relative path
 // with / as separator, of one or more parts, none of them empty, . or ..,

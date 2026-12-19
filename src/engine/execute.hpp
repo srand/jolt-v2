@@ -1023,10 +1023,13 @@ private:
     // job, which packs a directory (FILES-002), with the request's paths
     // relative to root.
     RunResult runTree(const RunRequest& req, const std::string& root);
+    // A tree job whose files is a layout (DSL-039 rule 5): each element's
+    // files at their places.
+    RunResult runTreeLayout(const RunRequest& req, const std::string& root, const std::vector<dsl::LayoutEntry>& entries);
     // An artifact.layout job, which lays out a named artifact whose export
     // block places files with the placement operators, from the outputs
     // of the jobs that produce them (DSL-037 rule 5).
-    RunResult runLayout(const RunRequest& req);
+    RunResult runLayout(const RunRequest& req, const std::string& root);
     RunResult runArchive(const RunRequest& req, const std::string& root);
     RunResult runEmbed(const RunRequest& req, const std::string& root);
     RunResult runCMakeTemplate(const RunRequest& req, const std::string& root);  // CMAKE-004, template_run.cpp

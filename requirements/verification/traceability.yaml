@@ -7046,3 +7046,30 @@ requirements:
         ref: tests/acceptance/rust_test.cpp#RustTest.DSL037_S18
       - kind: unit
         ref: tests/cxx/primitives_test.cpp#DSL037
+  - id: DSL-039
+    implementation:
+      - src/dsl/value.hpp
+      - src/dsl/value.cpp
+      - src/dsl/eval.hpp
+      - src/dsl/eval.cpp
+      - src/dsl/layout.hpp
+      - src/dsl/layout.cpp
+      - src/dsl/rules.cpp
+      - src/files/files.hpp
+      - src/files/files.cpp
+      - src/cxx/primitives.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+      - src/builtin/files.rules
+      - docs/reference/language.md
+      - docs/reference/builtin-rules.md
+    evidence:
+      # S02 to S07, rule 4's export block, the errors of rules 1, 3 and 6,
+      # and the canonical format (rule 7), with the jolt test helper.
+      - kind: acceptance
+        ref: tests/acceptance/layout_test.cpp#LayoutTest.DSL039
+      - kind: unit
+        ref: tests/acceptance/layout_test.cpp#Layout.DSL039
+      # S01, a C++ program's shared libraries placed under lib/ of a tree.
+      - kind: acceptance
+        ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.DSL039_S01

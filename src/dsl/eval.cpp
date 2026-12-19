@@ -3,6 +3,7 @@
 #include "files/paths.hpp"
 
 #include "dsl/format.hpp"
+#include "dsl/layout.hpp"
 
 #include <algorithm>
 #include <format>
@@ -368,9 +369,21 @@ public:
         // A list<task>, also an empty one, is a value of that type only
         // (DSL-038).
         if (v.kind == Value::Kind::list && v.producer == "list<task>" && !IsTaskList(t)) return mismatch();
+        // A layout places files only in a param of type layout or a field
+        // of an export block (DSL-039 rules 3 and 4).
+        if (t.kind != K::layout && !ctx_.export_block && IsLayout(v)) {
+            fail(pos, std::format("a value placed with \"/\" or as places files, and a {} doesn't place files: placements belong in a param of "
+                                  "type layout, as rule.tree's files, or in a field of an export block",
+                                  t.String()));
+        }
         switch (t.kind) {
+        case K::layout: return layout(std::move(v), pos);
         case K::path:
-            if (v.kind == Value::Kind::path) return v;
+            if (v.kind == Value::Kind::path) {
+                // An element of a layout read as a path (DSL-039 rule 4).
+                if (v.place && !ctx_.export_block) v.place.reset();
+                return v;
+            }
             if (v.kind == Value::Kind::string) {
                 if (!v.IsPlainString()) fail(pos, "a path can't contain placeholders");
                 std::string rel = v.Plain();
@@ -384,8 +397,9 @@ public:
             // A list<task> keeps its type when it is empty (DSL-038).
             if (IsTaskList(t)) v.producer = "list<task>";
             // A list that is already of the type stays as it is, sharing
-            // its items.
-            if (Conforms(v, t)) return v;
+            // its items; elements of a layout read as paths lose their
+            // places (DSL-039 rule 4).
+            if (Conforms(v, t) && (ctx_.export_block || !Placed(v))) return v;
             for (auto& item : v.items.Mut()) {
                 std::string found = item.TypeName();
                 try {
@@ -418,6 +432,52 @@ public:
         return mismatch();
     }
 
+    // v as a layout (DSL-039 rules 1, 2 and 6): a list whose strings are
+    // paths relative to the file's directory, and whose paths without a
+    // place are placed at their names at the root; two files placed at one
+    // path that evaluation knows are an error naming the place and both.
+    Value layout(Value v, Pos pos) {
+        if (v.kind != Value::Kind::list) fail(pos, std::format("expected layout, a list of paths that may be placed with \"/\" and as, found {}", v.TypeName()));
+        if (IsLayout(v) && Conforms(v, ValueType::Of(ValueType::Kind::layout))) {
+            checkPlaces(v, pos);
+            return v;
+        }
+        for (auto& item : v.items.Mut()) {
+            if (item.kind == Value::Kind::string) item = Coerce(std::move(item), ValueType::Of(ValueType::Kind::path), pos);
+            if (item.kind != Value::Kind::path) fail(pos, std::format("expected layout, a list of paths that may be placed with \"/\" and as, found a {} in it", item.TypeName()));
+            if (!item.place) item.place = std::make_shared<const Placement>(Placement{Placement::Kind::under, ".", NameStrip(item.text)});
+            if (item.place->kind == Placement::Kind::strip) {
+                fail(pos, "strip only applies to a value placed with \"/\" in an export block or a param of type layout, as files = \"lib\" / outputs(\"lib/\", strip = 1)");
+            }
+        }
+        v.producer = LayoutMark;
+        checkPlaces(v, pos);
+        return v;
+    }
+
+    // Two elements of a layout that evaluation knows place a file at one
+    // path (DSL-037 rule 7 as DSL-039 rule 6 applies it). A workspace path
+    // is a file unless it is a directory in the workspace; directories at
+    // one path merge.
+    void checkPlaces(const Value& v, Pos pos) const {
+        std::map<std::string, std::string> known;  // place -> source
+        for (const auto& item : v.items) {
+            if (item.kind != Value::Kind::path) continue;
+            const LayoutEntry e = EntryOf(item);
+            if (e.source.producer.empty() && !ctx_.workspace.empty()) {
+                const std::string abs = e.source.text.empty() ? ctx_.workspace : ctx_.workspace + "/" + e.source.text;
+                if (auto [info, err] = gopp::os::Stat(abs); !err && info->IsDir()) continue;
+            }
+            auto place = KnownFilePlace(e);
+            if (!place) continue;
+            const std::string src = SourceText(e);
+            auto [it, added] = known.emplace(*place, src);
+            if (!added && it->second != src) {
+                fail(pos, std::format("the layout places both {} and {} at {}: each file has a place of its own", it->second, src, *place));
+            }
+        }
+    }
+
     // Whether Coerce(v, t) is v itself: v already has the type t.
     static bool Conforms(const Value& v, const ValueType& t) {
         using K = ValueType::Kind;
@@ -431,6 +491,12 @@ public:
         case K::duration: return v.kind == Value::Kind::duration;
         case K::tool: return v.kind == Value::Kind::tool;
         case K::task: return v.kind == Value::Kind::task;
+        case K::layout:
+            if (!IsLayout(v)) return false;
+            for (const auto& item : v.items) {
+                if (item.kind != Value::Kind::path || !item.place) return false;
+            }
+            return true;
         case K::list:
             if (v.kind != Value::Kind::list) return false;
             for (const auto& item : v.items) {
@@ -647,7 +713,13 @@ private:
                 if (!base.producer.empty()) return Value::Generated(base.producer, dirOf(text));
                 return Value::Path(dirOf(base.text));
             }
-            fail(e.pos, std::format("a path has no member \"{}\"; its members are stem, ext, dir and name", m));
+            // The place of an element of a layout (DSL-039 rule 4).
+            if (m == "place" && base.place && base.place->kind != Placement::Kind::strip) return Value::String(PlaceText(base));
+            if (m == "place") {
+                fail(e.pos, std::format("{} has no place: place is a member of an element of a layout, as p.place for p in a param of type layout",
+                                        FormatExpr(*e.args[0])));
+            }
+            fail(e.pos, std::format("a path has no member \"{}\"; its members are stem, ext, dir and name, and place of an element of a layout", m));
         }
         if (base.kind == Value::Kind::task) {
             auto r = TaskMember(base, m);  // DSL-038
@@ -796,7 +868,7 @@ private:
         Value l = [&] {
             // The left side of as in an export block: outputs(<pattern>)
             // there is an error of its own (DSL-037 rule 3).
-            const bool wasAs = std::exchange(asLeft_, op == "as" && ctx_.export_block);
+            const bool wasAs = std::exchange(asLeft_, op == "as");
             struct Restore {
                 bool& at;
                 bool was;
@@ -804,9 +876,11 @@ private:
             } restore{asLeft_, wasAs};
             return Eval(*e.args[0], scope);
         }();
-        // "<dir>" / <source> in an export block places the files of
-        // <source> (DSL-037): its right side may hold outputs(..., strip).
-        const bool placement = op == "/" && ctx_.export_block && l.kind == Value::Kind::string;
+        // "<dir>" / <source> places the files of <source> (DSL-037), in
+        // an export block, and anywhere else as a layout value, which only
+        // a param of type layout takes (DSL-039): its right side may hold
+        // outputs(..., strip).
+        const bool placement = op == "/" && l.kind == Value::Kind::string;
         const bool wasPlacing = std::exchange(placing_, placement);
         Value r = [&] {
             struct Restore {
@@ -832,7 +906,10 @@ private:
                 fail(e.pos, std::format("\"+\" joins two lists, found {} and {}; strings are joined by interpolation",
                                         l.TypeName(), r.TypeName()));
             }
+            // A layout joined with a list is a layout (DSL-039).
+            const bool layout = IsLayout(l) || IsLayout(r);
             l.items.Append(r.items);
+            if (layout) l.producer = LayoutMark;
             return l;
         }
         if (op == "==" || op == "!=") {
@@ -878,8 +955,31 @@ private:
     // "<dir>" / <source> in an export block (DSL-037 rules 1 and 2): each
     // path of <source>, a file or directory that a job produces, placed
     // under <dir>, with the strip that outputs(..., strip) gave it.
-    Value place(const Expr& e, const Value& l, Value r) const {
+    // Anywhere else (DSL-039 rules 1 and 2) <source> is any path the task
+    // can read, a layout value: a file or directory of the task's own jobs
+    // placed as in an export block, any other at its name under <dir>.
+    Value place(const Expr& e, const Value& l, Value r) {
         const std::string dir = placeTarget(e, l, "directory on the left of \"/\"", true);
+        if (!ctx_.export_block) {
+            auto one = [&](Value& v) {
+                // A string is a path relative to the file's directory.
+                if (v.kind == Value::Kind::string) v = Coerce(std::move(v), ValueType::Of(ValueType::Kind::path), e.args[1]->pos);
+                if (v.kind != Value::Kind::path) {
+                    fail(e.op_pos, std::format("\"/\" with a string on its left places files, as \"lib\" / tool.lib.files or \"docs\" / glob(\"docs/*.md\"); "
+                                               "found {} on its right",
+                                               v.TypeName()));
+                }
+                if (v.place && v.place->kind != Placement::Kind::strip) fail(e.op_pos, std::format("{} is placed already", v.String()));
+                const bool own = !v.producer.empty() && ctx_.own_output && ctx_.own_output(v.producer);
+                const int strip = v.place ? v.place->strip : own ? 0 : NameStrip(v.text);
+                const bool pattern = v.place && v.place->pattern;
+                v.place = std::make_shared<const Placement>(Placement{Placement::Kind::under, dir, strip, pattern});
+            };
+            if (r.kind != Value::Kind::list) r = Value::List({std::move(r)});
+            for (auto& item : r.items.Mut()) one(item);
+            r.producer = LayoutMark;
+            return r;
+        }
         auto one = [&](Value& v) {
             if (v.kind != Value::Kind::path || v.producer.empty()) {
                 fail(e.op_pos, std::format("\"/\" with a string on its left places files that jobs of the task produce, as \"lib\" / outputs(\"lib/\"); "
@@ -901,8 +1001,10 @@ private:
 
     // <source> as "<dest>" in an export block (DSL-037 rule 1): the one
     // file or directory <source> at <dest>.
-    Value placeAs(const Expr& e, Value l, const Value& r) const {
-        if (!ctx_.export_block) fail(e.op_pos, "as places a file or directory in an artifact, in an export block, as program = outputs(\"app\")[0] as \"bin/tool\"");
+    // Anywhere else (DSL-039) <source> is any path the task can read, or
+    // a string, a path relative to the file's directory, and the value a
+    // layout of one element.
+    Value placeAs(const Expr& e, Value l, const Value& r) {
         if (l.kind == Value::Kind::list) {
             if (l.items.size() != 1) {
                 fail(e.op_pos, std::format("as needs exactly one file or directory on its left, and {} has {}", FormatExpr(*e.args[0]), l.items.size()));
@@ -910,14 +1012,19 @@ private:
             Value one = l.items[0];
             l = std::move(one);
         }
-        if (l.kind != Value::Kind::path || l.producer.empty()) {
-            fail(e.op_pos, std::format("as places a file or directory that a job of the task produces; found {}",
-                                       l.kind == Value::Kind::path ? "the workspace path " + l.text : l.TypeName()));
+        if (!ctx_.export_block && l.kind == Value::Kind::string) l = Coerce(std::move(l), ValueType::Of(ValueType::Kind::path), e.args[0]->pos);
+        if (l.kind != Value::Kind::path || (ctx_.export_block && l.producer.empty())) {
+            fail(e.op_pos, ctx_.export_block ? std::format("as places a file or directory that a job of the task produces; found {}",
+                                                           l.kind == Value::Kind::path ? "the workspace path " + l.text : l.TypeName())
+                                             : std::format("as places a file or directory, a path; found {}", l.TypeName()));
         }
         if (l.place) fail(e.op_pos, std::format("{} is placed already", l.String()));
         if (r.kind != Value::Kind::string) fail(e.op_pos, std::format("as needs a string on its right, the destination, as \"bin/tool\"; found {}", r.TypeName()));
         l.place = std::make_shared<const Placement>(Placement{Placement::Kind::as, placeTarget(e, r, "destination on the right of as", false), 0});
-        return l;
+        if (ctx_.export_block) return l;
+        Value out = Value::List({std::move(l)});
+        out.producer = LayoutMark;
+        return out;
     }
 
     // p / s (DSL-002): the path below p named by the relative, /-separated
@@ -1053,7 +1160,8 @@ private:
             }
             if (strip) fail(en.pos, "strip is given twice");
             if (!placing_) {
-                fail(en.pos, "strip only applies to a value placed with \"/\" in an export block, as files = \"lib\" / outputs(\"lib/\", strip = 1)");
+                fail(en.pos, "strip only applies to a value placed with \"/\" in an export block or a param of type layout, as files = \"lib\" / "
+                             "outputs(\"lib/\", strip = 1)");
             }
             Value v = notNone(Eval(*en.value, scope), *en.value, "strip");
             if (v.kind == Value::Kind::integer) {
@@ -1312,6 +1420,19 @@ std::variant<ValueType, EvalError> TypeFromAst(const Type& t, const std::string&
         }
         return ValueType::Of(K::tool);
     }
+    // layout is the type of a rule's params only (DSL-039).
+    if (t.name == "layout") {
+        if (!t.args.empty()) return EvalError{file, t.pos, "layout takes no type arguments"};
+        if (!rule_param) {
+            return EvalError{file, t.pos,
+                             param.empty() ? std::string("layout is the type of a rule's params only, as param files: layout = []; it isn't the "
+                                                         "element type of a list or a map")
+                                           : std::format("the param \"{}\" has the type layout, which only a rule's params have, as param files: "
+                                                         "layout = []",
+                                                         param)};
+        }
+        return ValueType::Of(K::layout);
+    }
     auto none = [&](K k) -> std::variant<ValueType, EvalError> {
         if (!t.args.empty()) return EvalError{file, t.pos, std::format("{} takes no type arguments", t.name)};
         return ValueType::Of(k);
@@ -1338,7 +1459,7 @@ std::variant<ValueType, EvalError> TypeFromAst(const Type& t, const std::string&
     }
     return EvalError{file, t.pos,
                      std::format("unknown type \"{}\"; the types are string, bool, int, size, duration, path, list<T> "
-                                 "and map<string, T>",
+                                 "and map<string, T>, and a rule's params also tool and layout",
                                  t.name)};
 }
 

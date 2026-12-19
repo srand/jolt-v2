@@ -1253,7 +1253,7 @@ Guide: [Staging and packaging](../guide/packaging.md).
 
 | Param | Task-scope address | Type | Default | Meaning |
 | --- | --- | --- | --- | --- |
-| `files` | `tree.files` | `map<string, path>` | `{}` | Each key is a destination, a path in the tree; its value is the source placed there. |
+| `files` | `tree.files` | `map<string, path>` or `layout` | `{}` | Each key is a destination, a path in the tree; its value is the source placed there. Or a layout (DSL-039): `"lib" / tool.lib.files + tool.bin.program as "bin/tool"`, each element at its place. |
 
 | Artifact | Fields | Transitive |
 | --- | --- | --- |
@@ -1284,6 +1284,27 @@ outside the tree or names nothing in it fails the job.
 A destination that isn't a relative path, and a workspace source that
 doesn't exist, lies outside the workspace or below `.jolt`, are
 evaluation errors naming the task, the key and the line.
+
+`files` may instead be a layout ([Layout params](language.md#layout-params)):
+`"<dir>" / <source>` places each file or directory of the source by its
+name below `<dir>`, `<source> as "<dest>"` one file or directory at
+`<dest>`, and a path without a placement at its name at the root:
+
+```
+task pkg {
+  requires = [tool]
+  use rule.tree {
+    files = "lib" / tool.lib.files + tool.bin.program as "bin/tool" + ["README.md"]
+  }
+}
+```
+
+The `tree` job places each element as it places a map entry's source,
+directories, links and `strip` included, and its fingerprint covers each
+element's place and source. Two elements placed at one path that the
+evaluation sees are an evaluation error naming the place and both
+sources; a collision only the files of placed directories show fails the
+`tree` job.
 
 An unassigned `use rule.tree` publishes the `tree` artifact, read as
 `<task>.tree.dir` by tasks that require the task; a task may have only

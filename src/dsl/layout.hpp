@@ -63,4 +63,27 @@ std::optional<std::string> KnownFilePlace(const LayoutEntry& e);
 // The source as written in errors: its path in its job's output.
 std::string SourceText(const LayoutEntry& e);
 
+// ---- layout values (DSL-039)
+
+// The mark of a layout value: a list<path> made by the placement operators
+// outside an export block, or the value of a param of type layout, whose
+// elements may each carry a place (Value::producer of the list).
+inline constexpr const char* LayoutMark = "layout";
+
+// Whether v is a layout value.
+bool IsLayout(const Value& v);
+
+// The strip that places a path at its own name: a file as its name, a
+// directory with its files below its name (DSL-039 rule 2), the number of
+// its parts but the last.
+int NameStrip(const std::string& text);
+
+// The place of an element of a layout (DSL-039 rule 4), p.place: the path
+// of the element in the layout, "." for the root; for a directory placed
+// with strip, the directory its stripped files go into.
+std::string PlaceText(const Value& path);
+
+// The entries of a list as EntriesValue writes it.
+std::variant<std::vector<LayoutEntry>, std::string> EntriesOfList(const Value& list);
+
 }  // namespace jolt::dsl

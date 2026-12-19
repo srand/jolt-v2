@@ -22,9 +22,11 @@ namespace jolt::dsl {
 // or a map may be optional, T? (DSL-033): its values are those of T and
 // none, the one value that stands for no value. task is the element type
 // of list<task>, the type of a class's params that hold task references
-// (DSL-038), and of nothing else.
+// (DSL-038), and of nothing else. layout is the type of a rule's params
+// whose value places files (DSL-039): a list<path> whose elements may each
+// carry a place.
 struct ValueType {
-    enum class Kind { string, boolean, integer, size, duration, path, list, map, tool, task };
+    enum class Kind { string, boolean, integer, size, duration, path, list, map, tool, task, layout };
     Kind kind = Kind::string;
     std::shared_ptr<const ValueType> elem;  // for list and map
     bool optional = false;                  // T? (DSL-033)
@@ -222,7 +224,8 @@ struct Value {
     // For a path to a file that a job generates: the job (as named by the
     // evaluation that declared it), and text is relative to its ${out}.
     // For a list of type list<task>, "list<task>", which it keeps also when
-    // empty (DSL-038).
+    // empty (DSL-038). For a layout value (DSL-039), "layout": the value of
+    // the placement operators outside an export block and of a layout param.
     std::string producer;
     bool b = false;
     std::int64_t i = 0;             // integer; size in bytes; duration in seconds

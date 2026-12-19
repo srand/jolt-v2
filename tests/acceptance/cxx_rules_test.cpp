@@ -722,11 +722,11 @@ config windows-amd64-gcc {
 task pkg {
   requires = [tool]
   use rule.tree
-  tree.files = {for f in tool.lib.files: "lib/" + f.name = f}
+  tree.files = "lib" / tool.lib.files
 }
 )");
     // Both configurations evaluate: tool.lib.files reads, empty, so the
-    // tree job places nothing.
+    // tree job places nothing; the tree takes it as a layout (DSL-039).
     for (const char* cfg : {"linux-amd64-gcc", "windows-amd64-gcc"}) {
         auto r = run({std::string("pkg@") + cfg}, false);
         ASSERT_EQ(r.exit_code, 0) << cfg << ": " << errors(r) << printed;
@@ -741,6 +741,45 @@ task pkg {
     EXPECT_TRUE(ReadDirNames(Join(ws, ".jolt/out/linux-amd64-gcc/tool/lib")).empty());
     r = run({"pkg@linux-amd64-gcc"}, true);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+}
+
+// DSL-039 rule 5: rule.tree's files as a layout places a dependency's
+// shared libraries under lib/, and its program as bin/tool.
+TEST_F(CxxRulesTest, DSL039_S01_ATreePlacesADependencysSharedLibrariesUnderLib) {
+    JOLT_SKIP_LINUX_WORKSPACE();
+    write("core/jolt.build", R"(task core {
+  use rule.cxx.library
+  cxx.sources = ["core.cpp"]
+  cxx.headers = ["core.h"]
+  cxx.shared  = true
+  export headers { incpaths = ["."] }
+}
+)");
+    write("core/core.h", "#pragma once\nint core();\n");
+    write("core/core.cpp", "#include \"core.h\"\nint core() { return 42; }\n");
+    write("app/jolt.build", R"(task tool {
+  use rule.cxx.executable
+  requires    = [core]
+  cxx.sources = ["main.cpp"]
+}
+
+task pkg {
+  requires = [tool]
+  use rule.tree {
+    files = "lib" / tool.lib.files + tool.bin.program as "bin/tool"
+  }
+}
+)");
+    write("app/main.cpp", "#include <cstdio>\n#include \"core.h\"\nint main() { std::printf(\"%d\\n\", core()); }\n");
+    auto r = run({"pkg@linux-amd64-gcc"}, true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string tree = Join(ws, ".jolt/out/linux-amd64-gcc/pkg/tree");
+    EXPECT_EQ(filesIn(tree), (std::vector<std::string>{"bin", "lib"}));
+    EXPECT_EQ(filesIn(Join(tree, "bin")), (std::vector<std::string>{"tool"}));
+    EXPECT_EQ(filesIn(Join(tree, "lib")), (std::vector<std::string>{"libcore.so"}));
+    // The tree runs as laid out: bin/tool finds lib/libcore.so through its
+    // rpath $ORIGIN/../lib (DSL-037 rule 11).
+    EXPECT_EQ(runProgram(Join(tree, "bin/tool")), "42\n");
 }
 
 TEST_F(CxxRulesTest, CXX002_S09_ASharedLibraryNamesWhatItNeedsAtRunTime) {

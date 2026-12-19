@@ -496,6 +496,12 @@ public:
         ctx_.config = &config;
         ctx_.session_own = &ownSession_;  // ENGINE-016
         ctx_.session_task = t.name;
+        // The task's own jobs, whose outputs "<dir>" / <source> places at
+        // their paths in the job's output outside an export block (DSL-039).
+        ctx_.own_output = [this](const std::string& producer) {
+            if (std::any_of(out_.jobs.begin(), out_.jobs.end(), [&](const DeclaredJob& j) { return j.id == producer; })) return true;
+            return std::any_of(out_.creating.begin(), out_.creating.end(), [&](const CreatingForEach& c) { return c.creating == producer; });
+        };
         config_ = &config;
         taskDir_ = fileDir(t.file);
     }
@@ -779,7 +785,9 @@ private:
             };
             std::function<void(Value&)> rewrite = [&](Value& v) {
                 if (v.kind == Value::Kind::path) {
-                    if (v.producer.empty()) return;  // a workspace file keeps its default place
+                    // A workspace file keeps its default place, unless an
+                    // element of a layout param places it (DSL-039 rule 4).
+                    if (v.producer.empty() && !v.place) return;
                     const LayoutEntry e = entryOf(v);
                     v = Value::Generated(id, SourcePlace(e));
                     return;
@@ -802,6 +810,17 @@ private:
                 // A pattern's input is the output directory its files are
                 // in (DSL-037 rule 3).
                 const Value in = e.pattern ? Value::Generated(e.source.producer, PatternDir(e)) : e.source;
+                // A workspace directory's input is its files (DSL-039 rule 4).
+                if (in.producer.empty()) {
+                    const std::string abs = inWorkspace(ctx_.workspace, in.text);
+                    if (auto type = typeAt(abs); type && type->IsDir()) {
+                        for (const auto& f : filesBelow(abs, true)) {
+                            Value file = Value::Path(in.text.empty() ? f : in.text + "/" + f);
+                            if (std::find(inputs.begin(), inputs.end(), file) == inputs.end()) inputs.push_back(std::move(file));
+                        }
+                        continue;
+                    }
+                }
                 if (std::find(inputs.begin(), inputs.end(), in) == inputs.end()) inputs.push_back(in);
             }
             j.inputs = ValueList(std::move(inputs));
@@ -1657,10 +1676,25 @@ private:
 
     // The final value of a task value for a parameter of type t: each piece
     // converted in its own file, then = replaces and += appends.
-    Value combine(const std::string& name, const TaskValue& tv, const ValueType& t) {
+    Value combine(const std::string& name, const TaskValue& tv, const ValueType& declared) {
         std::optional<Value> v;
+        // rule.tree's files takes a map<string, path> or a layout (FILES-001
+        // rule 1, DSL-039 rule 5): a layout if its value is one.
+        ValueType t = declared;
+        if (name == "tree.files" && declared.String() == "map<string, path>" && std::any_of(tv.pieces.begin(), tv.pieces.end(), [](const Piece& p) { return p.value.kind == Value::Kind::list; })) {
+            t = ValueType::Of(ValueType::Kind::layout);
+        }
+        const bool listLike = t.kind == ValueType::Kind::list || t.kind == ValueType::Kind::layout;
         for (const auto& p : tv.pieces) {
             Value piece = p.value;
+            // A placement given to a param that doesn't place files (DSL-039
+            // rule 3), named with its location.
+            if (t.kind != ValueType::Kind::layout && IsLayout(piece)) {
+                fail(p.file, p.pos,
+                     std::format("{} is a {}, which doesn't place files, and its value is placed with \"/\" or as: placements belong in a param of "
+                                 "type layout, as rule.tree's files, or in a field of an export block",
+                                 name, t.String()));
+            }
             // A source of rule.tree read from an artifact's field that lists
             // one file, as app.bin.program, is that file (FILES-001 rule 3).
             if (name == "tree.files" && piece.kind == Value::Kind::map) {
@@ -1674,15 +1708,23 @@ private:
                 piece = std::get<Value>(r);
             }
             if (p.op == "=" || !v) {
-                if (p.op == "+=" && t.kind != ValueType::Kind::list) fail(p.file, p.pos, std::format("\"+=\" adds to a list, and \"{}\" is a {}", name, t.String()));
+                if (p.op == "+=" && !listLike) fail(p.file, p.pos, std::format("\"+=\" adds to a list, and \"{}\" is a {}", name, t.String()));
                 v = std::move(piece);
             } else {
-                if (t.kind != ValueType::Kind::list) fail(p.file, p.pos, std::format("\"+=\" adds to a list, and \"{}\" is a {}", name, t.String()));
+                if (!listLike) fail(p.file, p.pos, std::format("\"+=\" adds to a list, and \"{}\" is a {}", name, t.String()));
                 v->items.Append(piece.items);
             }
         }
+        // Two places of the whole layout that evaluation knows are one
+        // path (DSL-039 rule 6), at the last piece.
+        if (t.kind == ValueType::Kind::layout && tv.pieces.size() > 1) {
+            const Piece& last = tv.pieces.back();
+            auto r = Coerce(*v, t, last.pos, contextAt(last.file, last.dir));
+            if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
+        }
         return *v;
     }
+
 
     // A value an earlier use line provided into task scope reaches a param
     // of a later rule of the family by its address (DSL-008), and must be
@@ -3861,20 +3903,6 @@ private:
             if (run) {
                 EvalContext c = ruleContext(*run);
                 c.export_block = true;  // DSL-037
-                // outputs(<pattern>) as a placement's source: the pattern
-                // in the output of the rule's job whose output directory
-                // it starts with (DSL-037 rule 3, DSL-031 rule 2).
-                c.placed_pattern = [this, run](const std::string& pattern, Pos pos) {
-                    for (std::size_t k : run->jobs) {
-                        for (const auto& o : out_.jobs[k].outputs) {
-                            if (o.ends_with("/") && pattern.size() > o.size() && pattern.starts_with(o)) return Value::Generated(out_.jobs[k].id, pattern);
-                        }
-                    }
-                    throw EvalError{run->def.file, pos,
-                                    std::format("the pattern \"{}\" of outputs() must start with an output directory of a job of rule.{}, as "
-                                                "\"lib/*.dll\" for a job with outputs = [\"lib/\"], so that its files come from one job",
-                                                pattern, run->def.name)};
-                };
                 auto r = Evaluate(*f.value, scope, c);
                 if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
                 v = std::get<Value>(r);
@@ -3915,7 +3943,9 @@ private:
                 type = ValueType::ListOf(ValueType::Of(ValueType::Kind::path));
             }
             if ((from_task || !f.type.name.empty()) && type) {
-                auto r = Coerce(std::move(v), *type, f.value->pos, contextAt(file, dir));
+                EvalContext c = contextAt(file, dir);
+                c.export_block = true;  // its placements are the artifact's (DSL-037)
+                auto r = Coerce(std::move(v), *type, f.value->pos, c);
                 if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
                 v = std::get<Value>(r);
             }
@@ -4412,9 +4442,24 @@ private:
                 fail(file, f.pos, std::format("{} has no field \"{}\"; its fields are {}", kind, name, names));
             }
             if (fields.contains(name)) fail(file, f.pos, std::format("the field \"{}\" is set twice", name));
-            auto r = Evaluate(*f.value, scope, ruleContext(run), d->type);  // with outputs(), for archives and links
+            // A tree job's files is a map<string, path> or a layout (FILES-001
+            // rule 1, DSL-039 rule 5): a layout's entries, each source and
+            // its place, as the artifact.layout job's (DSL-037).
+            const bool treeLayout = kind == "tree" && name == "files";
+            auto r = Evaluate(*f.value, scope, ruleContext(run), treeLayout ? std::nullopt : std::optional<ValueType>(d->type));  // with outputs(), for archives and links
             if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
             Value v = std::get<Value>(r);
+            if (treeLayout) {
+                const bool layout = v.kind == Value::Kind::list;
+                auto c = Coerce(std::move(v), layout ? ValueType::Of(ValueType::Kind::layout) : d->type, f.value->pos, ruleContext(run));
+                if (auto* err = std::get_if<EvalError>(&c)) throw Fail{*err};
+                v = std::get<Value>(c);
+                if (layout) {
+                    std::vector<LayoutEntry> entries;
+                    for (const auto& p : v.items) entries.push_back(EntryOf(p));
+                    v = EntriesValue(entries);
+                }
+            }
             if (d->directory && v.kind == Value::Kind::path && !v.producer.empty() && !v.text.empty() && !v.text.ends_with("/")) v.text += "/";
             // A field set from a param with allowed values, as rule.archive's
             // format, was checked where the task sets the param (DSL-008
@@ -4530,6 +4575,37 @@ private:
             // doesn't conflict (FILES-001 rules 3 and 5). The sources of
             // jobs' outputs are checked when the job runs.
             std::vector<files::Item> placed;
+            // A layout (DSL-039 rule 5): its workspace sources' files at
+            // their places.
+            if (const auto& layout = std::get<files::TreeJob>(checked).layout) {
+                for (const auto& e : *layout) {
+                    const Value& src = e.source;
+                    if (!src.producer.empty()) continue;
+                    const std::string shown = SourceText(e);
+                    auto bad = [&](const std::string& why) {
+                        failAt("files", std::format("the task \"{}\": {} places the source \"{}\", which {}", t_.name, paramOf("files"), shown, why));
+                    };
+                    if (src.text == ".jolt" || src.text.starts_with(".jolt/")) bad("lies below the output directory .jolt");
+                    const std::string abs = inWorkspace(ctx_.workspace, src.text);
+                    auto type = typeAt(abs);
+                    if (!type) bad("doesn't exist");
+                    std::vector<std::string> paths;
+                    if (type->IsDir()) {
+                        for (const auto& f : filesBelow(abs, true)) paths.push_back(src.text.empty() ? f : src.text + "/" + f);
+                    } else {
+                        paths.push_back(src.text);
+                    }
+                    for (const auto& path : paths) {
+                        auto at = PlaceOf(e, path);
+                        if (at.index() != 0) failAt("files", std::format("the task \"{}\": {}: {}", t_.name, paramOf("files"), std::get<1>(at)));
+                        files::Item i;
+                        i.path = std::get<0>(at);
+                        i.key = shown;
+                        if (!i.path.empty()) placed.push_back(std::move(i));
+                    }
+                }
+                if (auto c = files::FindConflict(placed)) failAt("files", std::format("the task \"{}\": {}", t_.name, files::ConflictMessage(*c)));
+            }
             for (const auto& e : std::get<files::TreeJob>(checked).entries) {
                 const Value& src = e.source;
                 if (!src.producer.empty()) continue;
@@ -5367,6 +5443,21 @@ private:
                 out.push_back(Value::Generated(out_.creating[c].creating, CreatedOutputsPrefix + ext));
             }
             return Value::List(std::move(out));
+        };
+        // outputs(<pattern>) as a placement's source, in an export block or
+        // a layout (DSL-037 rule 3, DSL-039 rule 2): the pattern in the
+        // output of the rule's job whose output directory it starts with
+        // (DSL-031 rule 2).
+        c.placed_pattern = [this, &run](const std::string& pattern, Pos pos) {
+            for (std::size_t k : run.jobs) {
+                for (const auto& o : out_.jobs[k].outputs) {
+                    if (o.ends_with("/") && pattern.size() > o.size() && pattern.starts_with(o)) return Value::Generated(out_.jobs[k].id, pattern);
+                }
+            }
+            throw EvalError{run.def.file, pos,
+                            std::format("the pattern \"{}\" of outputs() must start with an output directory of a job of rule.{}, as "
+                                        "\"lib/*.dll\" for a job with outputs = [\"lib/\"], so that its files come from one job",
+                                        pattern, run.def.name)};
         };
         return c;
     }

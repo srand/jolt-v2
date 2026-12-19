@@ -167,6 +167,12 @@ struct EvalContext {
     // in the output of the job whose output directory it starts with, or
     // an evaluation error.
     std::function<Value(const std::string& pattern, Pos)> placed_pattern;
+    // Whether a job of the task produces the path of this producer, as
+    // outputs(...) and the results of its use lines (DSL-008): outside an
+    // export block, "<dir>" / <source> places such a source at its path in
+    // its job's output, as DSL-037 does, and any other source at its name
+    // (DSL-039). Unset: no source is the task's own.
+    std::function<bool(const std::string& producer)> own_output;
 };
 
 // The type a param declares (DSL-002), or an error naming an unknown type.

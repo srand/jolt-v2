@@ -100,8 +100,12 @@ Value EntriesValue(const std::vector<LayoutEntry>& entries) {
 std::variant<std::vector<LayoutEntry>, std::string> EntriesOf(const std::map<std::string, Value>& fields) {
     auto it = fields.find("entries");
     if (it == fields.end() || it->second.kind != Value::Kind::list) return std::string("an artifact.layout job has no entries");
+    return EntriesOfList(it->second);
+}
+
+std::variant<std::vector<LayoutEntry>, std::string> EntriesOfList(const Value& list) {
     std::vector<LayoutEntry> out;
-    for (const auto& m : it->second.items) {
+    for (const auto& m : list.items) {
         LayoutEntry e;
         bool source = false;
         for (const auto& [k, v] : m.entries) {
@@ -114,7 +118,7 @@ std::variant<std::vector<LayoutEntry>, std::string> EntriesOf(const std::map<std
             }
             if (k == "kind") e.kind = v.Plain() == "under" ? LayoutEntry::Kind::under : v.Plain() == "as" ? LayoutEntry::Kind::as : LayoutEntry::Kind::default_;
         }
-        if (!source) return std::string("an artifact.layout job's entry has no source");
+        if (!source) return std::string("an entry of a layout has no source");
         out.push_back(std::move(e));
     }
     return out;
@@ -168,5 +172,25 @@ std::optional<std::string> KnownFilePlace(const LayoutEntry& e) {
 }
 
 std::string SourceText(const LayoutEntry& e) { return e.source.text.empty() ? std::string(".") : e.source.text; }
+
+bool IsLayout(const Value& v) { return v.kind == Value::Kind::list && v.producer == LayoutMark; }
+
+int NameStrip(const std::string& text) {
+    const auto n = parts(text).size();
+    return n == 0 ? 0 : static_cast<int>(n - 1);
+}
+
+std::string PlaceText(const Value& path) {
+    LayoutEntry e = EntryOf(path);
+    if (e.kind == LayoutEntry::Kind::default_) {
+        // A plain path: at its name at the root (DSL-039 rule 2).
+        e.kind = LayoutEntry::Kind::under;
+        e.dest = ".";
+        e.strip = NameStrip(e.source.text);
+    }
+    std::string p = SourcePlace(e);
+    while (p.ends_with('/')) p.pop_back();
+    return p.empty() ? std::string(".") : p;
+}
 
 }  // namespace jolt::dsl
