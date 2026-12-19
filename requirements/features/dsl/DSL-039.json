@@ -3,7 +3,7 @@
   "title": "Lay out files through a rule param of type layout",
   "type": "functional",
   "priority": "medium",
-  "status": "draft",
+  "status": "approved",
   "intent": "A recipe author places files in a tree, or in a workspace rule's own layout, with the placement operators of DSL-037 (\"<dir>\" / <source>, <source> as \"<dest>\", outputs(..., strip)), not only in export blocks, so that files = \"lib\" / tool.lib.files puts a dependency's shared libraries under lib/ without spelling out one entry per file.",
   "preconditions": [
     "DSL-037 is implemented: layout expressions in export blocks, strip, patterns and the artifact.layout job."
@@ -12,8 +12,8 @@
     "A rule may declare a param of type layout (param files: layout = []). A layout value is a list<path> whose elements may each carry a place: it is written as any list<path> expression, and also with the placement operators of DSL-037 rule 1: \"<dir>\" / <source> and <source> as \"<dest>\", combined with + , with the binding, the <dir> and <dest> forms and the strip of outputs() (DSL-037 rule 2) that DSL-037 defines for export blocks.",
     "In a layout value, <source> may be any path or list<path> the task's evaluation can read: workspace files and directories (DSL-002, glob), fields of its dependencies' artifacts (deps and <task>.<artifact>.<field>, DSL-009), and outputs and results of jobs of the same task (DSL-008); a pattern of DSL-037 rule 3 only with outputs() of the same task. A plain path in a layout value, without an operator, is placed at its name at the root: a file as that name, a directory with its files below that name.",
     "A placement written anywhere other than a field of an export block (DSL-037) or a param of type layout, for example cxx.sources = \"gen\" / outputs(\".c\") or a param of type list<path>, is an evaluation error naming the param or the place, its location, and saying that it doesn't place files; strip outside a value placed with / in an export block or a layout is DSL-037 rule 7's error.",
-    "A workspace rule reads each element p of a layout param as a path, and its place as p.place: the destination path of the element in the layout as a string, \".\" for the root. A rule may pass a layout value to a layout param of a later use line or to a field of its export block, where each element keeps its place; given to a param or a place of another type, it is the error of rule 3.",
-    "rule.tree's files (FILES-001 rule 1) takes either a map<string, path>, as before, or a layout: files = \"lib\" / tool.lib.files + tool.bin.program as \"bin/tool\". With a layout the tree job places each element at its place as FILES-001 places the source of a map entry at its key, including directories, links (DSL-037 rule 8) and strip, and it is fingerprinted with the places and the content of the sources.",
+    "A workspace rule reads each element p of a layout param as a path, and its place as p.place: the destination path of the element in the layout as a string, \".\" for the root; a directory placed with strip has as its place the directory its stripped files go into, and the rule doesn't see the strip. A rule may pass a layout value to a layout param of a later use line or to a field of its export block, where each element keeps its place; given to a param or a place of another type, it is the error of rule 3.",
+    "rule.tree's files (FILES-001 rule 1) is the only param that takes, besides a layout, a map<string, path>; a layout param of any other rule takes only a layout. rule.tree's files takes either a map<string, path>, as before, or a layout: files = \"lib\" / tool.lib.files + tool.bin.program as \"bin/tool\". With a layout the tree job places each element at its place as FILES-001 places the source of a map entry at its key, including directories, links (DSL-037 rule 8) and strip, and it is fingerprinted with the places and the content of the sources.",
     "DSL-037 rule 7's errors apply to a layout value, naming the location of the param's value instead of the export block's: a <dir> or <dest> that is absolute, empty or has a .. part; an as whose left side isn't exactly one file or one directory; two places known at evaluation to be the same path. A collision or a too-short path that only the files of a placed directory show fails the job that lays out the files (the tree job for rule.tree) with the error of DSL-037 rule 7.",
     "The canonical format (DSL-017) writes a layout value as DSL-037 writes a layout expression in an export block."
   ],
@@ -34,10 +34,7 @@
       "acceptance",
       "unit"
     ],
-    "notes": "User's choices 2026-12-19 (question on DSL-037 S17): use DSL-037's operators outside export blocks; scope: any list<path>-like param, rule opts in, else evaluation error; opt-in by a param type layout; rule.tree's files accepts a map or a layout. On approval, amend: DSL-037 rule 1 (layout expressions also in layout params, DSL-039) and S17 (files = \"lib\" / tool.lib.files); FILES-001 rule 1 (files is map<string, path> or layout). Assumed, to confirm: sources may be any readable path (rule 2); plain paths in a layout at their name at the root (rule 2); p.place as a string (rule 4)."
+    "notes": "User's choices 2026-12-19 (question on DSL-037 S17): use DSL-037's operators outside export blocks; scope: any list<path>-like param, rule opts in, else evaluation error; opt-in by a param type layout; rule.tree's files accepts a map or a layout. On approval, amend: DSL-037 rule 1 (layout expressions also in layout params, DSL-039) and S17 (files = \"lib\" / tool.lib.files); FILES-001 rule 1 (files is map<string, path> or layout). Assumed, to confirm: sources may be any readable path (rule 2); plain paths in a layout at their name at the root (rule 2); p.place as a string (rule 4). Answered 2026-12-19: p.place is enough (no p.strip; a directory placed with strip has the place of its stripped files' directory); only rule.tree's files keeps the map form. Approved by the user 2026-12-19."
   },
-  "open_questions": [
-    "Rule 4: is p.place (a string, the destination) enough for workspace rules, or do they also need to see a placed directory's strip (p.strip)? As drafted, a directory placed with strip has the place of its stripped contents' directory.",
-    "Should a layout param also accept a map<string, path> (as rule.tree's files does), or only rule.tree's files keep the map form?"
-  ]
+  "open_questions": []
 }

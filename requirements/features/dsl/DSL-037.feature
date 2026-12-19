@@ -103,7 +103,7 @@ Feature: Lay out a named artifact's files with the placement operator / and as
 
   @DSL-037-S17
   Scenario: A program without shared libraries has an empty lib artifact
-    Given a task "tool" that uses rule.cxx.executable and requires only static libraries, and a task "pkg" that requires "tool" and uses rule.tree with files = { "lib/" = tool.lib.files }
+    Given a task "tool" that uses rule.cxx.executable and requires only static libraries, and a task "pkg" that requires "tool" and uses rule.tree with files = "lib" / tool.lib.files (DSL-039)
     When the user runs "jolt build pkg@linux-amd64-gcc" and "jolt build pkg@windows-amd64-gcc"
     Then both builds succeed, tool.lib.files is empty in both, and ".jolt/out/linux-amd64-gcc/tool/lib/" is an empty directory when "tool" is requested
 
