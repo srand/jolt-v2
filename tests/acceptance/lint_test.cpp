@@ -414,11 +414,13 @@ task lint.sh {
   requires = [gen]
   use rule.lint {
     use preset.lint.shellcheck
-    files = ["gen/tree/a.sh", gen.tree.dir / "a.sh"]
+    files = ["gen/a.sh", gen.tree.dir / "a.sh"]
   }
 }
 )");
-    write("gen/tree/a.sh", cleanScript);
+    // gen.tree.dir is the root of the laid-out tree artifact (DSL-037 rule
+    // 9), so its a.sh is named gen/a.sh, as the workspace's gen/a.sh is.
+    write("gen/a.sh", cleanScript);
     r = run({"lint.sh"}, false);
     EXPECT_NE(errors(r).find("two files named"), std::string::npos) << errors(r);
 
