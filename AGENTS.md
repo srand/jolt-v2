@@ -59,7 +59,7 @@ sets `JOLT_TEST_GOPP` to its go++ artifact (`include/` and
 go++ program with; that test skips without it. With the new Jolt,
 `jolt.verify` gets it from the task `jolt.test_gopp` (`export env`); to run
 it with the test program directly, build `jolt.test_gopp` too and set
-`JOLT_TEST_GOPP=$PWD/.jolt/out/linux-amd64-gcc/jolt.test_gopp/tree/tree`.
+`JOLT_TEST_GOPP=$PWD/.jolt/out/linux-amd64-gcc/jolt.test_gopp/tree`.
 
 The ADR-0021 check (`scripts/check_gopp_only.py`) fails the build when a
 C++ file of `src/`, `tests/` or `cmd/` reaches the OS other than through go++ or
