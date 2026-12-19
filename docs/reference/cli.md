@@ -906,7 +906,7 @@ the scheduler, and it exits with 1.
 
 ```text
 jolt token create --role developer|ci|worker [--config <file>]
-jolt token import --role developer|ci|worker [--config <file>] < token
+jolt token import --role developer|ci|worker [--config <file>] [--if-absent] [--file <file>] [< token]
 jolt token list [--config <file>]
 jolt token revoke <id> [--config <file>]
 ```
@@ -914,8 +914,12 @@ jolt token revoke <id> [--config <file>]
 Manages the token store that a server configuration file names, on the
 server's host: `--config`, or `/etc/jolt/scheduler.conf` if it exists, and
 `/etc/jolt/cache.conf` otherwise. `create` prints the new token once, on
-stdout; `import` reads an existing token from stdin, so that one token can
-be valid on both servers; `list` shows each token's id, role, machine (that of `jolt cluster join`), creation time
+stdout; `import` reads an existing token from stdin, or from the file of
+`--file`, so that one token can be valid on both servers; with
+`--if-absent`, a token the store already holds with the role isn't an error
+and changes nothing (a revoked one stays revoked, with a warning), as the
+servers' pods of [Jolt's Helm chart](../deploy.md) import their tokens at
+every start; `list` shows each token's id, role, machine (that of `jolt cluster join`), creation time
 and last use, never the token; `revoke` takes effect on the server's next
 request, without a restart. Developer tokens may read the shared cache; ci
 and worker tokens may also write to it. On the scheduler, developer and ci

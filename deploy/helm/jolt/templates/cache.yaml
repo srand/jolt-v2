@@ -1,0 +1,61 @@
+{{- if .Values.cache.enabled }}
+{{- $name := printf "%s-cache" (include "jolt.fullname" .) }}
+# The shared cache (CACHE-003): one replica, its storage, which holds its
+# token store, on a persistent volume.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "jolt.labels" . | nindent 4 }}
+    app.kubernetes.io/component: cache
+data:
+  cache.conf: |
+    {{- include "jolt.cacheConf" . | nindent 4 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "jolt.labels" . | nindent 4 }}
+    app.kubernetes.io/component: cache
+  {{- with .Values.cache.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.cache.service.type | default "ClusterIP" }}
+  selector:
+    {{- include "jolt.selector" (dict "ctx" . "component" "cache") | nindent 4 }}
+  ports:
+    - name: grpc
+      port: 9090
+      targetPort: grpc
+      protocol: TCP
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "jolt.labels" . | nindent 4 }}
+    app.kubernetes.io/component: cache
+spec:
+  replicas: 1
+  serviceName: {{ $name }}
+  selector:
+    matchLabels:
+      {{- include "jolt.selector" (dict "ctx" . "component" "cache") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "jolt.labels" . | nindent 8 }}
+        app.kubernetes.io/component: cache
+      annotations:
+        checksum/config: {{ printf "%s\n" (include "jolt.cacheConf" .) | sha256sum }}
+    spec:
+      {{- include "jolt.serverPod" (dict "ctx" . "name" "cache" "conf" "cache.conf" "state" "/var/lib/jolt/cache" "args" (list "cache" "serve") "check" (list "cache" "check") "port" 9090 "grace" 45 "values" .Values.cache) | nindent 6 }}
+  volumeClaimTemplates:
+    {{- include "jolt.stateClaim" .Values.cache | nindent 4 }}
+{{- end }}

@@ -22,6 +22,12 @@ struct TokenOptions {
     // Where import reads the token; a terminal doesn't echo it.
     std::istream* in = nullptr;
     bool in_is_terminal = false;
+    // import --file: the file that holds the token instead (its content
+    // without a trailing newline; its permissions aren't checked).
+    std::optional<std::string> file;
+    // import --if-absent: a token the store already holds with the role
+    // isn't an error (SEC-001 rule 6).
+    bool if_absent = false;
 };
 
 // The token store that a server configuration file names, or an error

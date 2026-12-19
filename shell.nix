@@ -416,6 +416,25 @@ let
     }} $out/junit-platform-console-standalone-1.11.3.jar
   '';
 
+  # The OpenAPI v3 documents of the Kubernetes 1.33 API that Jolt's Helm
+  # chart uses (core v1 and apps/v1), as the Kubernetes repository has them
+  # in api/openapi-spec/v3 at v1.33.0, and cert-manager 1.17.2's
+  # CustomResourceDefinitions, fetched by their sha256, for the tests of the
+  # chart (DIST-010), which validate its manifests with rule.k8s.validate.
+  k8sSchemas = pkgs.runCommand "jolt-test-k8s-1.33-schemas" { } (''
+    mkdir -p $out
+  '' + builtins.concatStringsSep "" (map (f: ''
+    cp ${pkgs.fetchurl { name = f.file; url = "https://raw.githubusercontent.com/kubernetes/kubernetes/v1.33.0/api/openapi-spec/v3/${f.file}"; sha256 = f.sha256; }} $out/${f.file}
+  '') [
+    { file = "api__v1_openapi.json"; sha256 = "752ac7998862d2b1dc2d1faf6cbcee39b386797765af6411910bdde3efb85c03"; }
+    { file = "apis__apps__v1_openapi.json"; sha256 = "377bb660a128135148f44c3298867460f8fb4d1d52a41497b469fbee16bd69e4"; }
+  ]));
+  certManagerCrds = pkgs.fetchurl {
+    name = "cert-manager-1.17.2.crds.yaml";
+    url = "https://github.com/cert-manager/cert-manager/releases/download/v1.17.2/cert-manager.crds.yaml";
+    sha256 = "b95e5411e6df870766dcc6b2f75a5198fc054be6143392fa283cdf8b404c7f35";
+  };
+
   tools = pkgs.runCommand "jolt-host-tools" { } ''
     mkdir -p $out/bin
     for p in ${pkgs.cmake} ${pkgs.ninja} ${meson} ${pkgs.protobuf} ${pkgs.git} ${pkgs.git-lfs} ${pkgs.protoc-gen-go} ${pkgs.protoc-gen-go-grpc} ${pkgs.protoc-gen-prost} ${pkgs.protoc-gen-tonic} ${pkgs.flatbuffers} ${pkgs.go}; do
@@ -536,5 +555,10 @@ in
     # (DIST-009): nixpkgs' cacert, Mozilla's CA list as NSS ships it, pinned
     # with nixpkgs; the task jolt.ca_bundle of jolt.build copies it.
     export JOLT_CA_BUNDLE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
+    # The Kubernetes 1.33 API schemas and cert-manager's
+    # CustomResourceDefinitions, which the tests of Jolt's Helm chart
+    # validate its manifests against (DIST-010).
+    export JOLT_TEST_K8S_SCHEMAS=${k8sSchemas}
+    export JOLT_TEST_CERT_MANAGER_CRDS=${certManagerCrds}
   '';
 }

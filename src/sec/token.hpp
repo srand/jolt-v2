@@ -104,6 +104,17 @@ public:
     // token can be valid on both servers. A string that isn't a token, or a
     // token the store already holds, is an error.
     Result<TokenInfo> Import(Role role, std::string_view token, Time now = std::chrono::system_clock::now());
+    // jolt token import --if-absent (SEC-001 rule 6), as the servers' pods
+    // of Jolt's Helm chart run it at every start (DIST-010): as Import, but
+    // a token the store already holds with role isn't an error and changes
+    // nothing: held revoked, it stays revoked. Held with another role, it
+    // is an error naming its id and both roles.
+    struct Imported {
+        TokenInfo info;        // as the store holds it now
+        bool added = false;    // it wasn't in the store
+        bool revoked = false;  // the store holds it revoked
+    };
+    Result<Imported> ImportIfAbsent(Role role, std::string_view token, Time now = std::chrono::system_clock::now());
     // jolt token list: every token that isn't revoked, by id.
     Result<std::vector<TokenInfo>> List() const;
     // jolt token revoke <id>. An unknown or already revoked id is an error.

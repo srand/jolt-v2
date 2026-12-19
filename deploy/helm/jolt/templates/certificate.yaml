@@ -1,0 +1,37 @@
+{{- $issuer := .Values.tls.certManager.issuerRef | default dict }}
+{{- if and $issuer.name (or .Values.scheduler.enabled .Values.cache.enabled) }}
+{{- $full := include "jolt.fullname" . }}
+{{- $ns := .Release.Namespace }}
+# The servers' certificate, which cert-manager issues and renews into
+# tls.secretName; the servers reload each renewal without a restart.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ $full }}-tls
+  labels:
+    {{- include "jolt.labels" . | nindent 4 }}
+spec:
+  secretName: {{ .Values.tls.secretName }}
+  issuerRef:
+    name: {{ $issuer.name }}
+    kind: {{ $issuer.kind | default "Issuer" }}
+    group: {{ $issuer.group | default "cert-manager.io" }}
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  dnsNames:
+    {{- if .Values.scheduler.enabled }}
+    - {{ $full }}-scheduler
+    - {{ $full }}-scheduler.{{ $ns }}
+    - {{ $full }}-scheduler.{{ $ns }}.svc
+    {{- end }}
+    {{- if .Values.cache.enabled }}
+    - {{ $full }}-cache
+    - {{ $full }}-cache.{{ $ns }}
+    - {{ $full }}-cache.{{ $ns }}.svc
+    {{- end }}
+    {{- range .Values.tls.certManager.dnsNames }}
+    - {{ . }}
+    {{- end }}
+{{- end }}

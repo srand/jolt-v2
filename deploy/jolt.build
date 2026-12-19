@@ -55,3 +55,28 @@ task jolt.image.release {
     refs = ["${registry}/jolt:${version}"]
   }
 }
+
+# The release of Jolt's Helm chart, helm/jolt (DIST-010): packaged with
+# version and appVersion the release's version, jolt-<version>.tgz, in a
+# sandboxed job without network, and pushed as a Helm chart OCI artifact to
+# oci://<registry>/jolt:<version>, oci://ghcr.io/srand/charts/jolt:1.2.0 for
+# Jolt 1.2.0, under no other tag, with the credentials of the Docker config
+# file (DOCKER-003 rule 5). Operators install it with
+# helm install <release> oci://ghcr.io/srand/charts/jolt --version <version>.
+#
+#   jolt build jolt.chart.release:version=1.2.0
+task jolt.chart.release {
+  param version: string
+  param registry: string = "ghcr.io/srand/charts"
+  c = use rule.jolt.chart {
+    chart   = "helm/jolt"
+    files   = glob("helm/jolt/*", "helm/jolt/templates/*")
+    version = version
+    script  = "../scripts/helm_chart.py"
+    ref     = "${registry}/jolt:${version}"
+  }
+  use rule.oci.push {
+    archive = [c.archive]
+    refs    = ["${registry}/jolt:${version}"]
+  }
+}

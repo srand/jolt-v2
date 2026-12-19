@@ -1,0 +1,61 @@
+{{- if .Values.scheduler.enabled }}
+{{- $name := printf "%s-scheduler" (include "jolt.fullname" .) }}
+# The scheduler (DIST-004): one replica, as it keeps its builds in memory;
+# its token store on a persistent volume, the only state it keeps.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "jolt.labels" . | nindent 4 }}
+    app.kubernetes.io/component: scheduler
+data:
+  scheduler.conf: |
+    {{- include "jolt.schedulerConf" . | nindent 4 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "jolt.labels" . | nindent 4 }}
+    app.kubernetes.io/component: scheduler
+  {{- with .Values.scheduler.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.scheduler.service.type | default "ClusterIP" }}
+  selector:
+    {{- include "jolt.selector" (dict "ctx" . "component" "scheduler") | nindent 4 }}
+  ports:
+    - name: grpc
+      port: 9091
+      targetPort: grpc
+      protocol: TCP
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "jolt.labels" . | nindent 4 }}
+    app.kubernetes.io/component: scheduler
+spec:
+  replicas: 1
+  serviceName: {{ $name }}
+  selector:
+    matchLabels:
+      {{- include "jolt.selector" (dict "ctx" . "component" "scheduler") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "jolt.labels" . | nindent 8 }}
+        app.kubernetes.io/component: scheduler
+      annotations:
+        checksum/config: {{ printf "%s\n" (include "jolt.schedulerConf" .) | sha256sum }}
+    spec:
+      {{- include "jolt.serverPod" (dict "ctx" . "name" "scheduler" "conf" "scheduler.conf" "state" "/var/lib/jolt/scheduler" "args" (list "scheduler") "check" (list "scheduler" "check") "port" 9091 "grace" 30 "values" .Values.scheduler) | nindent 6 }}
+  volumeClaimTemplates:
+    {{- include "jolt.stateClaim" .Values.scheduler | nindent 4 }}
+{{- end }}

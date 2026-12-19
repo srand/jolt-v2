@@ -1,0 +1,99 @@
+# Jolt's Helm chart (DIST-010): the scheduler and the shared cache, each a
+# StatefulSet of one replica with its state on a persistent volume, and a
+# worker on every Linux node, a DaemonSet whose pods run Jolt's sandbox in
+# their own user namespace (Kubernetes 1.33 or later). Tokens and
+# certificates come only from Secrets.
+#
+# Required: tls.secretName while the scheduler or the shared cache is
+# deployed, and workers.tokenSecret.secretName while workers are.
+
+# Jolt's image (DIST-009). The tag defaults to the chart's appVersion; with
+# a digest, sha256:<64 hex>, the reference is <repository>:<tag>@<digest>.
+image:
+  repository: ghcr.io/srand/jolt
+  tag: ""
+  digest: ""
+  pullPolicy: IfNotPresent
+
+# Secrets to pull the images with: [{name: ...}].
+imagePullSecrets: []
+
+# The Secret of type kubernetes.io/tls of the scheduler and the shared cache,
+# mounted as a directory at /etc/jolt/tls, so that a renewed certificate
+# reaches the running servers (SEC-001). With certManager.issuerRef set, the
+# chart renders a cert-manager Certificate that writes it.
+tls:
+  secretName: ""
+  certManager:
+    # {name: <issuer>, kind: Issuer or ClusterIssuer, group: cert-manager.io}
+    issuerRef: {}
+    # More DNS names of the certificate, such as a LoadBalancer's.
+    dnsNames: []
+
+# Further tokens the servers accept, imported at every start of their pods:
+# [{secretName: ..., key: token, role: developer, ci or worker}].
+tokens: []
+
+# The scheduler (DIST-004).
+scheduler:
+  enabled: true
+  # retention, worker_timeout, no_worker_wait, max_returns, heartbeat, as
+  # scheduler.conf writes them: retention: "300 s", max_returns: 5.
+  settings: {}
+  resources: {}
+  persistence:
+    size: 1Gi
+    storageClass: ""
+  service:
+    type: ClusterIP
+    annotations: {}
+
+# The shared cache (CACHE-003).
+cache:
+  enabled: true
+  # size_limit, min_free, as cache.conf writes them: size_limit: "2 TiB".
+  settings: {}
+  resources: {}
+  persistence:
+    size: 100Gi
+    storageClass: ""
+  service:
+    type: ClusterIP
+    annotations: {}
+
+# The workers (DIST-002), one on every Linux node.
+workers:
+  enabled: true
+  # Their image, which holds jolt at /usr/bin/jolt: Jolt's by default, or
+  # the operator's with toolchains.
+  image:
+    repository: ""
+    tag: ""
+    digest: ""
+  # The worker token's Secret and key, mounted at /etc/jolt/token/token.
+  tokenSecret:
+    secretName: ""
+    key: token
+  # A Secret with the PEM certificates the workers trust besides their
+  # image's, mounted at /etc/jolt/ca/ca.crt.
+  ca:
+    secretName: ""
+    key: ca.crt
+  # The servers' urls, https only; by default the Services of this release.
+  # Required for a server the chart doesn't deploy.
+  schedulerUrl: ""
+  cacheUrl: ""
+  # cache_size, cpus, memory_threshold, nix_caches, nix_store_size, as
+  # worker.conf writes them: cpus: 16, cache_size: "50 GiB".
+  settings: {}
+  # The node's directory of each worker's local cache.
+  cacheDir: /var/lib/jolt/worker
+  # Unconfined, or Localhost/<profile> for Jolt's AppArmor profile
+  # (packaging/apparmor/jolt) where the nodes have it loaded.
+  appArmorProfile: Unconfined
+  # The default job time limit of 1 h and 5 minutes to upload.
+  terminationGracePeriodSeconds: 3900
+  resources: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}

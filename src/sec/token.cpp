@@ -368,6 +368,38 @@ Result<TokenInfo> TokenStore::Import(Role role, std::string_view token, Time now
     });
 }
 
+Result<TokenStore::Imported> TokenStore::ImportIfAbsent(Role role, std::string_view token, Time now) {
+    if (!IsToken(token)) {
+        return StoreError{"that isn't a token: a token is jolt_ followed by 43 base64url characters"};
+    }
+    std::string hash = hashOf(token);
+    // A store that holds it isn't written.
+    {
+        auto loaded = loadStore(file_);
+        if (auto* e = std::get_if<std::string>(&loaded)) return StoreError{*e};
+        for (const auto& t : std::get<StoreData>(loaded).tokens) {
+            if (t.hash != hash) continue;
+            if (t.role != role) {
+                return StoreError{std::format("{} already holds that token as {} with the role {}, not {}", file_, t.id, RoleName(t.role), RoleName(role))};
+            }
+            return Imported{infoOf(t), false, t.revoked.has_value()};
+        }
+    }
+    return change<Imported>(file_, [&](StoreData& d) -> Result<Imported> {
+        // Added meanwhile, by another import.
+        for (const auto& t : d.tokens) {
+            if (t.hash != hash) continue;
+            if (t.role != role) {
+                return StoreError{std::format("{} already holds that token as {} with the role {}, not {}", file_, t.id, RoleName(t.role), RoleName(role))};
+            }
+            return Imported{infoOf(t), false, t.revoked.has_value()};
+        }
+        StoredToken t{std::format("t-{}", d.next++), role, std::chrono::floor<std::chrono::seconds>(now), hash, std::nullopt, std::nullopt};
+        d.tokens.push_back(t);
+        return Imported{infoOf(t), true, false};
+    });
+}
+
 Result<std::vector<TokenInfo>> TokenStore::List() const {
     auto loaded = loadStore(file_);
     if (auto* e = std::get_if<std::string>(&loaded)) return StoreError{*e};

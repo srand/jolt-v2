@@ -125,8 +125,9 @@ task jolt.tests {
   }
   # tests/acceptance/inspect_test.cpp embeds the schema of jolt inspect
   # --json with #embed (ENGINE-009), and tests/dist/deploy.hpp the recipe,
-  # Dockerfile and archives of Jolt's image (DIST-009).
-  cxx.headers  = glob("tests/*/*.hpp") + ["requirements/contracts/inspect.schema.json", "deploy/jolt.build"] + glob("deploy/image/*")
+  # Dockerfile and archives of Jolt's image (DIST-009) and its Helm chart
+  # with the rule and script of its release (DIST-010).
+  cxx.headers  = glob("tests/*/*.hpp") + ["requirements/contracts/inspect.schema.json", "deploy/jolt.build", "rules/chart.rules", "scripts/helm_chart.py"] + glob("deploy/image/*", "deploy/helm/jolt/*", "deploy/helm/jolt/templates/*")
   cxx.incpaths = ["tests"]
 }
 
@@ -165,7 +166,10 @@ task jolt.verify {
   # tests of an msvc toolchain from a task build with (DSL-016, CXX-004),
   # and JOLT_TEST_JAVA_JUNIT, the JUnit console launcher's jar that the
   # tests of rule.java.test serve (JAVA-004), and JOLT_TEST_NODE_VITEST,
-  # Vitest's tarballs that the test of preset.npm.vitest serves (NODE-003):
+  # Vitest's tarballs that the test of preset.npm.vitest serves (NODE-003),
+  # and JOLT_TEST_K8S_SCHEMAS and JOLT_TEST_CERT_MANAGER_CRDS, the
+  # Kubernetes 1.33 API schemas and cert-manager's CustomResourceDefinitions
+  # that the tests of Jolt's Helm chart validate it against (DIST-010):
   # shell.nix sets these variables to paths in /nix/store, which host.git
   # and host.rustc make readable.
   env = [
@@ -181,6 +185,8 @@ task jolt.verify {
     "JOLT_TEST_XWIN",
     "JOLT_TEST_JAVA_JUNIT",
     "JOLT_TEST_NODE_VITEST",
+    "JOLT_TEST_K8S_SCHEMAS",
+    "JOLT_TEST_CERT_MANAGER_CRDS",
   ]
   # The tests start Jolt sandboxes of their own, which detect their own
   # violations (SANDBOX-009).

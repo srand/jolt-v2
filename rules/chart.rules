@@ -1,0 +1,29 @@
+# Jolt's Helm chart for a release (DIST-010 rule 19): helm package of the
+# chart, with version and appVersion the release's version, in a sandboxed
+# job without network, and the archive laid out as a Helm chart OCI
+# artifact (scripts/helm_chart.py), which rule.oci.push uploads. files are
+# the chart's files, below chart. It provides the layout's archive as
+# archive, for rule.oci.push on a later use line of the task
+# (c = use rule.jolt.chart, archive = [c.archive]), and publishes the chart's
+# archive, jolt-<version>.tgz, as chart.archive. Packaging the same commit
+# twice gives the same archive, byte for byte.
+rule jolt.chart {
+  param chart: path
+  param files: list<path>
+  param version: string
+  param script: path
+  # The reference the layout is tagged with.
+  param ref: string
+  use host.python3
+  use host.helm
+
+  job {
+    inputs  = [script] + files
+    outputs = ["jolt-${version}.tgz", "jolt-${version}.oci.tar"]
+    run     = ["${host.python3}", "-I", "-B", script, "--helm", "${host.helm}", "--chart", chart, "--version", version, "--out", "${out}", "--ref", ref] + files
+  }
+  export chart {
+    archive: path = outputs(".tgz")[0]
+  }
+  provide archive = outputs(".oci.tar")[0]
+}

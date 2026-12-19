@@ -1270,6 +1270,11 @@ requirements:
       # the cluster's listing.
       - kind: security
         ref: tests/sec/token_test.cpp#TokenTest.SEC001_TokenCreateAndImportRefuseTheRoleInspect
+      # import --if-absent --file (rule 6; S14, S15).
+      - kind: security
+        ref: tests/sec/token_test.cpp#TokenTest.SEC001_S14_ImportIfAbsentAcceptsATokenTheStoreAlreadyHoldsWithoutChangingIt
+      - kind: security
+        ref: tests/sec/token_test.cpp#TokenTest.SEC001_S15_ImportIfAbsentFailsForATokenTheStoreHoldsWithAnotherRole
       - kind: security
         ref: tests/sec/token_test.cpp#TokenTest.SEC001_DIST008_AnInspectTokenIsEnrolledInBothStores
       - kind: security
@@ -5863,6 +5868,44 @@ requirements:
         ref: tests/dist/image_test.cpp#JoltImageTest.DIST009_S04_AReleasePushesTheImageUnderItsVersionOnly
       - kind: integration
         ref: tests/dist/image_test.cpp#JoltImageTest.DIST009_S03_TheContainersArgumentsAreJoltsArguments
+  # DIST-010: Jolt's Helm chart, deploy/helm/jolt. deploy/jolt.build's
+  # jolt.chart.release packages it with rules/chart.rules
+  # (scripts/helm_chart.py: helm package with normalized times, laid out as a
+  # Helm chart OCI artifact) and pushes it with rule.oci.push. The servers'
+  # init containers import tokens with jolt token import --if-absent --file
+  # (SEC-001 rule 6, src/cli/token.cpp, src/sec/token.cpp). S12 and S13 need
+  # a Kubernetes 1.33 cluster: their manual check (docs/deploy.md) isn't
+  # recorded yet.
+  - id: DIST-010
+    implementation:
+      - deploy/helm/jolt/Chart.yaml
+      - deploy/helm/jolt/values.yaml
+      - deploy/helm/jolt/values.schema.json
+      - deploy/helm/jolt/templates/_helpers.tpl
+      - deploy/helm/jolt/templates/NOTES.txt
+      - deploy/helm/jolt/templates/scheduler.yaml
+      - deploy/helm/jolt/templates/cache.yaml
+      - deploy/helm/jolt/templates/worker.yaml
+      - deploy/helm/jolt/templates/certificate.yaml
+      - deploy/helm/jolt/templates/validate.yaml
+      - deploy/jolt.build
+      - rules/chart.rules
+      - scripts/helm_chart.py
+      - src/cli/token.cpp
+      - src/sec/token.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/dist/chart_test.cpp#JoltChartTest.DIST010
+      - kind: security
+        ref: tests/dist/chart_test.cpp#JoltChartTest.DIST010_S06_NoTokenAppearsInTheRenderedManifests
+      - kind: security
+        ref: tests/dist/chart_test.cpp#JoltChartTest.DIST010_S07_AWorkersPodRunsTheSandboxInItsOwnUserNamespaceNotPrivileged
+      - kind: security
+        ref: tests/dist/chart_test.cpp#JoltChartTest.DIST010_S08_TheServersRunAsANonRootUserWithTheirStateOnPersistentVolumes
+      - kind: security
+        ref: tests/sec/token_test.cpp#TokenTest.SEC001_S14_ImportIfAbsentAcceptsATokenTheStoreAlreadyHoldsWithoutChangingIt
+      - kind: security
+        ref: tests/sec/token_test.cpp#TokenTest.SEC001_S15_ImportIfAbsentFailsForATokenTheStoreHoldsWithAnotherRole
   - id: CLI-001
     implementation:
       - src/cli/complete.cpp

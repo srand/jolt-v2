@@ -110,14 +110,45 @@ int TokenImport(const TokenOptions& o, io::Writer& out, io::Writer& err) {
     auto store = storeOf(o, err);
     if (!store) return 1;
     std::string token;
-    {
-        NoEcho quiet(os::Stdin, o.in_is_terminal);
-        if (o.in) std::getline(*o.in, token);
+    if (o.file) {
+        auto [data, rerr] = os::ReadFile(*o.file);
+        if (rerr) {
+            fmt::Println(err, "can't read the token file {}: {}", *o.file, errnoText(rerr));
+            return 1;
+        }
+        token = std::string(asStringView(data));
+        if (token.ends_with("\n")) token.pop_back();
+        if (token.ends_with("\r")) token.pop_back();
+        if (token.empty()) {
+            fmt::Println(err, "no token in {}", *o.file);
+            return 1;
+        }
+    } else {
+        {
+            NoEcho quiet(os::Stdin, o.in_is_terminal);
+            if (o.in) std::getline(*o.in, token);
+        }
+        while (!token.empty() && (token.back() == '\r' || token.back() == ' ' || token.back() == '\t')) token.pop_back();
+        if (token.empty()) {
+            fmt::Println(err, "no token on standard input");
+            return 1;
+        }
     }
-    while (!token.empty() && (token.back() == '\r' || token.back() == ' ' || token.back() == '\t')) token.pop_back();
-    if (token.empty()) {
-        fmt::Println(err, "no token on standard input");
-        return 1;
+    if (o.if_absent) {
+        auto r = store->ImportIfAbsent(*role, token);
+        if (auto* e = std::get_if<sec::StoreError>(&r)) {
+            fmt::Println(err, "{}", e->message);
+            return 1;
+        }
+        const auto& i = std::get<sec::TokenStore::Imported>(r);
+        if (i.revoked) {
+            fmt::Println(err, "warning: {} holds that token as {}, which is revoked: it stays revoked", store->File(), i.info.id);
+        } else if (!i.added) {
+            fmt::Println(out, "{} already holds the token as {} with role {}", store->File(), i.info.id, sec::RoleName(i.info.role));
+        } else {
+            fmt::Println(out, "imported token {} with role {} into {}", i.info.id, sec::RoleName(i.info.role), store->File());
+        }
+        return 0;
     }
     auto r = store->Import(*role, token);
     if (auto* e = std::get_if<sec::StoreError>(&r)) {

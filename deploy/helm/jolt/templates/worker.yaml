@@ -1,0 +1,127 @@
+{{- if .Values.workers.enabled }}
+{{- $name := printf "%s-worker" (include "jolt.fullname" .) }}
+{{- $w := .Values.workers }}
+# The workers (DIST-002): one on every Linux node, whose pod has its own
+# user namespace (hostUsers false), so that Jolt's sandbox (ADR-0008) runs
+# without a privileged container. Each worker's id is its node's name, and
+# its local cache the node's directory workers.cacheDir.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "jolt.labels" . | nindent 4 }}
+    app.kubernetes.io/component: worker
+data:
+  worker.conf: |
+    {{- include "jolt.workerConf" . | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "jolt.labels" . | nindent 4 }}
+    app.kubernetes.io/component: worker
+spec:
+  selector:
+    matchLabels:
+      {{- include "jolt.selector" (dict "ctx" . "component" "worker") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "jolt.labels" . | nindent 8 }}
+        app.kubernetes.io/component: worker
+      annotations:
+        checksum/config: {{ printf "%s\n" (include "jolt.workerConf" .) | sha256sum }}
+    spec:
+      hostUsers: false
+      hostNetwork: false
+      hostPID: false
+      hostIPC: false
+      securityContext:
+        runAsUser: 0
+        runAsGroup: 0
+      terminationGracePeriodSeconds: {{ $w.terminationGracePeriodSeconds }}
+      nodeSelector:
+        {{- toYaml (merge (dict "kubernetes.io/os" "linux") ($w.nodeSelector | default dict)) | nindent 8 }}
+      {{- with $w.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $w.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: worker
+          image: {{ include "jolt.workerImage" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/usr/bin/jolt"]
+          args: ["worker", "--config", "/etc/jolt/worker.conf", "--id", "$(NODE_NAME)"]
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          {{- with $w.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            privileged: false
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            procMount: Unmasked
+            seccompProfile:
+              type: Unconfined
+            appArmorProfile:
+            {{- if eq $w.appArmorProfile "Unconfined" }}
+              type: Unconfined
+            {{- else }}
+              type: Localhost
+              localhostProfile: {{ trimPrefix "Localhost/" $w.appArmorProfile }}
+            {{- end }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/jolt
+              readOnly: true
+            - name: token
+              mountPath: /etc/jolt/token
+              readOnly: true
+            {{- if $w.ca.secretName }}
+            - name: ca
+              mountPath: /etc/jolt/ca
+              readOnly: true
+            {{- end }}
+            - name: cache
+              mountPath: /var/lib/jolt/worker
+      volumes:
+        - name: config
+          configMap:
+            name: {{ $name }}
+        - name: token
+          secret:
+            secretName: {{ $w.tokenSecret.secretName }}
+            items:
+              - key: {{ $w.tokenSecret.key | default "token" }}
+                path: token
+                mode: 0400
+        {{- if $w.ca.secretName }}
+        - name: ca
+          secret:
+            secretName: {{ $w.ca.secretName }}
+            items:
+              - key: {{ $w.ca.key | default "ca.crt" }}
+                path: ca.crt
+        {{- end }}
+        - name: cache
+          hostPath:
+            path: {{ $w.cacheDir }}
+            type: DirectoryOrCreate
+{{- end }}

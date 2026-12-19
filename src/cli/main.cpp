@@ -730,7 +730,8 @@ int Main(std::vector<std::string> args, const std::string& wd, io::Writer& out, 
 
     // jolt token (SEC-001)
     TokenOptions to;
-    string tokenConfig, tokenRole;
+    string tokenConfig, tokenRole, tokenFile;
+    bool tokenIfAbsent = false;
     auto tokenCmd = cmd::New({
         .Use = "token",
         .Short = "Manage a server's tokens on its host",
@@ -756,17 +757,22 @@ int Main(std::vector<std::string> args, const std::string& wd, io::Writer& out, 
     tokenCreate->Flags()->StringVar(&tokenRole, "role", "", "developer, ci or worker");
     auto tokenImport = cmd::New({
         .Use = "import --role <role>",
-        .Short = "Add an existing token, read from standard input",
+        .Short = "Add an existing token, read from standard input or --file",
         .Args = cmd::NoArgs,
         .RunE = [&](cmd::Command& c, std::span<const string>) -> error {
             tokenSetup(c);
             to.in = &in;
             to.in_is_terminal = term::IsTerminal(static_cast<int>(os::Stdin.Fd()));
+            if (c.Flags()->Changed("file")) to.file = std::string(tokenFile);
+            to.if_absent = tokenIfAbsent;
             code = TokenImport(to, out, err);
             return nullptr;
         },
     });
     tokenImport->Flags()->StringVar(&tokenRole, "role", "", "developer, ci or worker");
+    tokenImport->Flags()->StringVar(&tokenFile, "file", "", "read the token from this file instead of standard input");
+    tokenImport->Flags()->BoolVar(&tokenIfAbsent, "if-absent", false,
+                                  "succeed for a token the store already holds with the role, changing nothing (a revoked one stays revoked)");
     auto tokenList = cmd::New({
         .Use = "list",
         .Short = "List each token's id, role, creation time and last use",

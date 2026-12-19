@@ -1,0 +1,3 @@
+{{- /* Renders nothing: fails the install, upgrade or template, before
+anything is applied, on values the chart can't deploy (DIST-010 rule 18). */ -}}
+{{- include "jolt.validate" . -}}

@@ -1,0 +1,39 @@
+{{- $full := include "jolt.fullname" . -}}
+{{- $ns := .Release.Namespace -}}
+Jolt {{ .Chart.AppVersion }} is deployed as {{ $full }} in the namespace {{ $ns }}.
+{{ if .Values.scheduler.enabled }}
+The scheduler: the Service {{ $full }}-scheduler, port 9091 ({{ .Values.scheduler.service.type | default "ClusterIP" }}).
+{{- end }}
+{{- if .Values.cache.enabled }}
+The shared cache: the Service {{ $full }}-cache, port 9090 ({{ .Values.cache.service.type | default "ClusterIP" }}).
+{{- end }}
+{{- if .Values.workers.enabled }}
+The workers: the DaemonSet {{ $full }}-worker, which joins {{ include "jolt.schedulerUrl" . }} and {{ include "jolt.cacheUrl" . }}.
+{{- end }}
+{{ if or .Values.scheduler.enabled .Values.cache.enabled }}
+A client reaches them with these lines in its client.conf (or its
+workspace's jolt.workspace), with the CA that issued the certificate of
+the Secret {{ .Values.tls.secretName }}; from outside the cluster, use the host names
+your Services' type gives them:
+
+  ca = "<the CA's PEM file>"
+{{- if .Values.scheduler.enabled }}
+  scheduler { url = "https://{{ $full }}-scheduler.{{ $ns }}.svc:9091" }
+{{- end }}
+{{- if .Values.cache.enabled }}
+  cache { url = "https://{{ $full }}-cache.{{ $ns }}.svc:9090" }
+{{- end }}
+
+Tokens for further clients are added to the Secrets of tokens (and are
+imported when the servers' pods start), or created in a server's pod:
+
+{{- if .Values.scheduler.enabled }}
+  kubectl -n {{ $ns }} exec {{ $full }}-scheduler-0 -c scheduler -- jolt token --config /etc/jolt/scheduler.conf create --role developer
+{{- end }}
+{{- if .Values.cache.enabled }}
+  kubectl -n {{ $ns }} exec {{ $full }}-cache-0 -c cache -- jolt token --config /etc/jolt/cache.conf create --role developer
+{{- end }}
+
+A token is valid on both servers once it is in both stores: create it on
+one and import it on the other with jolt token import.
+{{- end }}

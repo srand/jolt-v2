@@ -180,14 +180,18 @@ JOLT_WINDOWS=1 artifacts/jolt/bin/jolt build -j 6 jolt.cli@windows-amd64-gcc jol
 nix-shell third_party/go++/nix/windows.nix --run 'wine .jolt/out/windows-amd64-gcc/jolt.tests/bin/jolt.tests.exe --gtest_brief=1'
 ```
 
-Jolt's container image (DIST-009, docs/deploy.md) is built by the new Jolt
-only, from `deploy/jolt.build`; its CA bundle is nixpkgs' cacert, which
-shell.nix names in `JOLT_CA_BUNDLE`. Never run the release task outside a
-release: it pushes to ghcr.io.
+Jolt's container image and Helm chart (DIST-009, DIST-010, docs/deploy.md)
+are built by the new Jolt only, from `deploy/jolt.build`; the image's CA
+bundle is nixpkgs' cacert, which shell.nix names in `JOLT_CA_BUNDLE`, and
+the chart's tests validate it against the Kubernetes 1.33 schemas and
+cert-manager's CRDs that shell.nix pins (`JOLT_TEST_K8S_SCHEMAS`,
+`JOLT_TEST_CERT_MANAGER_CRDS`, which jolt.verify's `env` passes). Never run
+the release tasks outside a release: they push to ghcr.io.
 
 ```sh
 artifacts/jolt/bin/jolt build jolt.image:revision=$(git rev-parse HEAD)
 artifacts/jolt/bin/jolt build jolt.image.release:version=<v>,revision=$(git rev-parse HEAD)
+artifacts/jolt/bin/jolt build jolt.chart.release:version=<v>
 ```
 
 While working on a change, build and test with the new Jolt: it caches each

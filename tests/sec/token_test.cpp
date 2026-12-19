@@ -371,3 +371,87 @@ TEST_F(TokenTest, SEC001_TokenCreateAndImportRefuseTheRoleInspect) {
     EXPECT_EQ(jolt::cli::TokenCreate(o, out3, err3), 0) << err3.text;
     EXPECT_TRUE(IsToken(out3.text.substr(0, out3.text.size() - 1))) << out3.text;
 }
+
+namespace {
+
+// The scheduler's configuration in dir, whose token store is dir/tokens,
+// holding three tokens and then token as t-4 with role; revoked if revoked.
+std::string storeWithT4(const std::string& dir, const std::string& token, Role role, bool revoked) {
+    const std::string conf = dir + "/scheduler.conf";
+    EXPECT_FALSE(os::WriteFile(conf, "scheduler {\n  listen = \"127.0.0.1:0\"\n  certificate = \"c.pem\"\n  key = \"c.key\"\n  token_store = \"tokens\"\n}\n", 0644));
+    TokenStore store(dir + "/tokens");
+    for (int k = 0; k < 3; ++k) EXPECT_TRUE(std::holds_alternative<TokenStore::Created>(store.Create(Role::developer)));
+    auto t4 = store.Import(role, token);
+    EXPECT_TRUE(std::holds_alternative<TokenInfo>(t4));
+    if (std::holds_alternative<TokenInfo>(t4)) {
+        EXPECT_EQ(std::get<TokenInfo>(t4).id, "t-4");
+    }
+    if (revoked) {
+        EXPECT_TRUE(std::holds_alternative<TokenInfo>(store.Revoke("t-4")));
+    }
+    return conf;
+}
+
+}  // namespace
+
+TEST_F(TokenTest, SEC001_S14_ImportIfAbsentAcceptsATokenTheStoreAlreadyHoldsWithoutChangingIt) {
+    for (bool revoked : {false, true}) {
+        SCOPED_TRACE(revoked ? "revoked" : "not revoked");
+        (void)os::RemoveAll(dir);
+        ASSERT_FALSE(os::MkdirAll(dir + "/import", 0777));
+        const std::string token = NewToken();
+        const std::string conf = storeWithT4(dir, token, Role::worker, revoked);
+        ASSERT_FALSE(os::WriteFile(dir + "/import/token", token, 0400));
+        const std::string before = read(dir + "/tokens");
+        jolt::cli::TokenOptions o;
+        o.config = conf;
+        o.role = "worker";
+        o.file = dir + "/import/token";
+        o.if_absent = true;
+        Text out, err;
+        EXPECT_EQ(jolt::cli::TokenImport(o, out, err), 0) << err.text;
+        if (revoked) {
+            EXPECT_NE(err.text.find("warning"), std::string::npos) << err.text;
+            EXPECT_NE(err.text.find("t-4, which is revoked: it stays revoked"), std::string::npos) << err.text;
+        } else {
+            EXPECT_NE(out.text.find("as t-4 with role worker"), std::string::npos) << out.text;
+        }
+        EXPECT_EQ((out.text + err.text).find(token), std::string::npos);
+        // The store is as it was: t-4, still revoked or not, and no other token.
+        EXPECT_EQ(read(dir + "/tokens"), before);
+        auto listed = ok(TokenStore(dir + "/tokens").List());
+        EXPECT_EQ(listed.size(), revoked ? 3u : 4u);
+        Verifier v(dir + "/tokens");
+        EXPECT_EQ(accepted(v, token), revoked ? "refused" : "t-4 worker");
+    }
+}
+
+TEST_F(TokenTest, SEC001_S15_ImportIfAbsentFailsForATokenTheStoreHoldsWithAnotherRole) {
+    ASSERT_FALSE(os::MkdirAll(dir + "/import", 0777));
+    const std::string token = NewToken();
+    const std::string conf = storeWithT4(dir, token, Role::developer, false);
+    // A trailing newline isn't part of the token.
+    ASSERT_FALSE(os::WriteFile(dir + "/import/token", token + "\n", 0400));
+    jolt::cli::TokenOptions o;
+    o.config = conf;
+    o.role = "ci";
+    o.file = dir + "/import/token";
+    o.if_absent = true;
+    Text out, err;
+    EXPECT_NE(jolt::cli::TokenImport(o, out, err), 0);
+    EXPECT_NE(err.text.find("t-4 with the role developer, not ci"), std::string::npos) << err.text;
+    EXPECT_EQ((out.text + err.text).find(token), std::string::npos);
+    Verifier v(dir + "/tokens");
+    EXPECT_EQ(accepted(v, token), "t-4 developer");
+    // A token it doesn't hold is added, once.
+    const std::string other = NewToken();
+    ASSERT_FALSE(os::Remove(dir + "/import/token"));
+    ASSERT_FALSE(os::WriteFile(dir + "/import/token", other, 0400));
+    Text out2, err2;
+    EXPECT_EQ(jolt::cli::TokenImport(o, out2, err2), 0) << err2.text;
+    EXPECT_NE(out2.text.find("imported token t-5 with role ci"), std::string::npos) << out2.text;
+    Text out3, err3;
+    EXPECT_EQ(jolt::cli::TokenImport(o, out3, err3), 0) << err3.text;
+    EXPECT_NE(out3.text.find("as t-5 with role ci"), std::string::npos) << out3.text;
+    EXPECT_EQ(ok(TokenStore(dir + "/tokens").List()).size(), 5u);
+}
