@@ -1717,6 +1717,17 @@ requirements:
         ref: tests/acceptance/execute_test.cpp#ExecuteTest
       - kind: acceptance
         ref: tests/acceptance/needed_test.cpp#NeededTest.ENGINE006
+      # Rule 14 as amended 2026-12-19: a job on this machine whose commands
+      # succeeded counts as succeeded, not running, once it gives its CPUs
+      # back (Session::gaveBack_), while it records its fingerprint, uploads
+      # and creates jobs; failed if one of those fails. A job on a worker
+      # counts as running until its result, as the client isn't told when
+      # its command succeeded (AttemptCommandSucceeded reaches only the
+      # scheduler).
+      - kind: acceptance
+        ref: tests/acceptance/needed_test.cpp#NeededTest.ENGINE006_Rule14_AJobThatGaveItsCpusBackCountsAsSucceededNotRunning
+      - kind: acceptance
+        ref: tests/acceptance/for_each_outputs_test.cpp#ForEachOutputsTest.ENGINE006_Rule14_AJobThatFailsAfterGivingItsCpusBackCountsAsFailed
       # Rule 5: a compile's matched include record by its id
       # (cache::IncludeRecordId) and header count (S14, S26).
       - kind: acceptance

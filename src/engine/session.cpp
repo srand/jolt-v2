@@ -1634,6 +1634,17 @@ private:
     std::string logDir_;
     std::map<JobId, std::string> lookupResults_;  // hit or miss
     std::map<std::string, std::chrono::steady_clock::time_point> started_;  // jobs whose command started, by name
+    // Jobs on this machine whose commands succeeded and that gave their
+    // CPUs back, by name: no more running (ENGINE-006 rule 14).
+    std::set<std::string> gaveBack_;
+
+    // Marks a job on this machine whose commands succeeded as having given
+    // its CPUs back, or (yes false) not, when it goes back to ready.
+    void givingBack(const std::string& name, bool yes) {
+        std::lock_guard lock(logMu_);
+        if (yes) gaveBack_.insert(name);
+        else gaveBack_.erase(name);
+    }
 
     // While the build's Nix environment is discovered alongside the
     // workspace's walk and its recipes' discovery, the lines those jobs
@@ -1806,6 +1817,14 @@ private:
                 auto st = started_.find(name);
                 if (st == started_.end()) {
                     ++s.waiting;
+                    continue;
+                }
+                // Once its commands have succeeded and it has given its
+                // CPUs back, it is succeeded while it stores its artifact,
+                // uploads it and records its fingerprint; if one of them
+                // fails, its state is failed (ENGINE-006 rule 14).
+                if (gaveBack_.contains(name)) {
+                    ++s.succeeded;
                     continue;
                 }
                 ++s.running;
@@ -3279,6 +3298,7 @@ private:
             ctx.Fail(*r.error);
             return {false, r.error};
         }
+        givingBack(req.name, true);  // ENGINE-006 rule 14
         cpus.GiveBack();
         // After a failure: nothing is published or uploaded, and no job
         // reads its outputs (ENGINE-018 rule 5, CACHE-INV-002).
@@ -3299,6 +3319,7 @@ private:
             if (auto e = shared_->WaitUploaded(r.fingerprint)) {
                 remote_->ClientReturned(job, attempt,
                                         std::format("{}: its artifact can't be uploaded to the shared cache {}: {}", req.name, shared_->Url(), *e));
+                givingBack(req.name, false);  // back to ready
                 return {true, std::nullopt};
             }
             // Held for the build, as a worker's (rule 21).
@@ -8364,6 +8385,9 @@ private:
                     jctx.Fail(*r.error);
                     return r.error;
                 }
+                // Succeeded from now on, as it gives its CPUs back
+                // (ENGINE-006 rule 14).
+                givingBack(req.name, true);
                 cpus.GiveBack();
                 // After a failure: nothing is published, and no job reads
                 // its outputs (ENGINE-018 rule 5, CACHE-INV-002).

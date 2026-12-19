@@ -10,11 +10,15 @@
 
 #include <gopp/os.hpp>
 #include <gopp/sync.hpp>
+#include <gopp/time.hpp>
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <chrono>
+#include <format>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -347,4 +351,64 @@ TEST_F(ForEachOutputsTest, DSL031_Rule11_InspectListsTheJobsACachedListingCreate
     }
     std::sort(created.begin(), created.end());
     EXPECT_EQ(created, (std::vector<std::string>{job("Lexer.xml"), job("Parser.xml")}));
+}
+
+// ENGINE-006 rule 14: a job that gave its CPUs back counts as succeeded
+// while it goes on, and as failed from when what it does then fails: here
+// the listing job, whose for each's body has an error (rule 7), fails when
+// it creates its jobs, after giving its CPU back. It is held there
+// (SessionOptions::cpus_given_back) until a status has counted it.
+TEST_F(ForEachOutputsTest, ENGINE006_Rule14_AJobThatFailsAfterGivingItsCpusBackCountsAsFailed) {
+    RuleText t;
+    t.inputs = "[f, 3]";
+    rule(t);
+    gopp::sync::Mutex mu;
+    std::vector<BuildStatus> seen;
+    std::optional<BuildStatus> held;  // while the listing job is held
+    bool holding = false;
+    SessionOptions o;
+    o.cwd = ws;
+    o.requests = {"unittests"};
+    o.cache_dir = cache;
+    o.status = [&](const BuildStatus& s) {
+        std::lock_guard g(mu);
+        seen.push_back(s);
+        if (holding && !held) held = s;
+    };
+    o.cpus_given_back = [&](const std::string& name, bool) {
+        if (name != job("suites/")) return;
+        {
+            std::lock_guard g(mu);
+            holding = true;
+        }
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        for (;;) {
+            {
+                std::lock_guard g(mu);
+                if (held) break;
+            }
+            if (std::chrono::steady_clock::now() > deadline) break;
+            gopp::time::Sleep(gopp::time::Millisecond * 20);
+        }
+        std::lock_guard g(mu);
+        holding = false;
+    };
+    auto r = RunSession(o);
+    EXPECT_EQ(r.exit_code, 1) << errors(r);
+    const JobInfo* listing = executed(r, "suites/");
+    ASSERT_NE(listing, nullptr) << errors(r);
+    EXPECT_EQ(listing->state, State::failed);
+    std::lock_guard g(mu);
+    ASSERT_TRUE(held.has_value()) << "no status while the listing job was held";
+    ASSERT_FALSE(seen.empty());
+    const BuildStatus& last = seen.back();
+    std::string all;
+    for (const auto& s : seen) all += std::format("[{} run {} wait {} ok {} failed] ", s.running, s.waiting, s.succeeded, s.failed);
+    // Held: succeeded, not running, not failed yet.
+    EXPECT_EQ(held->running, 0u) << all;
+    EXPECT_EQ(held->failed, 0u) << all;
+    EXPECT_GE(held->succeeded, 1u) << all;
+    // Then failed, and no more succeeded.
+    EXPECT_EQ(last.failed, 1u) << all;
+    EXPECT_EQ(last.succeeded + 1, held->succeeded) << all;
 }

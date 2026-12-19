@@ -947,6 +947,65 @@ TEST_F(NeededTest, ENGINE006_AJobWaitingForCpusIsWaitingNotRunning) {
     EXPECT_TRUE(waited) << all;
 }
 
+// Rule 14: a job whose commands succeeded and that gave its CPUs back is
+// succeeded, not running, while it goes on (storing, uploading, recording
+// its fingerprint): the next job runs on its CPU meanwhile, and the status
+// line never counts more running jobs than there are CPUs. The first job to
+// give its CPU back is held there (SessionOptions::cpus_given_back) until a
+// status shows it succeeded and another job running.
+TEST_F(NeededTest, ENGINE006_Rule14_AJobThatGaveItsCpusBackCountsAsSucceededNotRunning) {
+    write("build/rules/test.rules", std::string(rules) +
+                                        "\nrule slow {\n  use host.sh\n  job {\n    outputs = [\"x\"]\n    run     = [\"${host.sh}\", \"-c\", \"i=0; while [ $i -lt 300000 ]; do i=$((i+1)); done; echo > ${out}/x\"]\n  }\n  export out { files = outputs(\"\") }\n}\n");
+    write("s/jolt.build", "task s1 {\n  use rule.slow\n}\n\ntask s2 {\n  use rule.slow\n}\n\ntask s3 {\n  use rule.slow\n}\n");
+    std::vector<BuildStatus> seen;
+    std::vector<BuildStatus> held;  // while the first job is held after giving its CPU back
+    bool holding = false;
+    bool shown = false;  // a status showed it succeeded and another job running
+    std::string first;
+    gopp::sync::Mutex mu;
+    SessionOptions o;
+    o.cwd = ws;
+    o.requests = {"s1", "s2", "s3"};
+    o.cache_dir = cache;
+    o.salt = std::format("gave-back-{}-{}", gopp::os::Getpid(), gopp::time::Now().Unix());
+    o.cpus = 1;
+    o.cpu_slots_dir = Join(Dir(ws), "slots");
+    o.status = [&](const BuildStatus& s) {
+        std::lock_guard lock(mu);
+        seen.push_back(s);
+        if (!holding) return;
+        held.push_back(s);
+        if (s.succeeded >= 1 && s.running == 1 && s.longest != first) shown = true;
+    };
+    o.cpus_given_back = [&](const std::string& job, bool) {
+        {
+            std::lock_guard lock(mu);
+            if (!first.empty()) return;
+            first = job;
+            holding = true;
+        }
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        for (;;) {
+            {
+                std::lock_guard lock(mu);
+                if (shown) break;
+            }
+            if (std::chrono::steady_clock::now() > deadline) break;
+            gopp::time::Sleep(gopp::time::Millisecond * 20);
+        }
+        std::lock_guard lock(mu);
+        holding = false;
+    };
+    auto r = RunSession(o);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    std::string all;
+    for (const auto& s : seen) all += std::format("[{} run {} wait {} ok {}] ", s.running, s.waiting, s.succeeded, s.longest);
+    for (const auto& s : seen) EXPECT_LE(s.running, 1u) << all;
+    EXPECT_FALSE(first.empty());
+    EXPECT_TRUE(shown) << "while " << first << " was held after giving its CPU back: " << all;
+    for (const auto& s : held) EXPECT_NE(s.longest, first) << "counted as running after giving its CPU back: " << all;
+}
+
 // The last line of the latest build's jolt.log.
 static std::string lastLogLine(const std::string& ws) {
     std::istringstream latest(ReadFile(Join(ws, ".jolt/log/latest")));
