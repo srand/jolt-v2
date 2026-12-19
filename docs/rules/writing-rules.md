@@ -325,6 +325,70 @@ rule proto.cxx {
 }
 ```
 
+### One job per file a job writes
+
+When the parts of the work are known only once a program has run, such as
+the suites of a test program, one job can write one file per part into an
+output directory, and `for each <x> in outputs("<dir>/<pattern>")`
+declares a job per file it wrote there. The pattern holds `*` (within one
+path part) or `**` (across parts), as `glob` does, and starts with an
+output directory of an earlier job of the same rule: that job is the
+*creating job*. Its files are sorted by path.
+
+```jolt
+rule suites.run {
+  tool tests = task app.tests
+
+  job {
+    outputs = ["suites/"]
+    run     = ["${tests}", "--list-suites", "${out}/suites"]  # writes suites/<suite>.txt
+  }
+  for each f in outputs("suites/*.txt") {
+    job {
+      inputs  = [f]
+      outputs = ["${f.stem}.xml"]
+      run     = ["${tests}", "--input-file", f, "--junit", "${out}/${f.stem}.xml"]
+    }
+  }
+  export report { files: list<path> = outputs(".xml") }
+}
+```
+
+The body is evaluated once the creating job has succeeded, once per file,
+with the variable bound to the file as an output of the creating job:
+`f.stem` is `"Parser"` for `suites/Parser.txt`. It may hold job blocks,
+`let`, `switch` and `for each` over a list, and read the rule's params,
+`deps` and the variable; a param, tool, use, export or provide line, or
+another `for each` over `outputs("<dir>/<pattern>")`, in it is an error,
+reported when the task is evaluated. An error in the body itself, such as
+a type error, fails the build with its location, the creating job and the
+file.
+
+The created jobs are ordinary jobs of the task: they are checked like
+declared jobs, run in the sandbox with what the rule grants, may set
+`keep_going` and `after_failure`, and are cached. Their fingerprint
+covers the rule, the location of the job block, the file, and the files
+of the creating job they read by content: when the creating job runs
+again and only one file changed, only the job of that file runs again.
+When the creating job is a cache hit, its jobs are created from the names
+of the files in its artifact, without running it; on a cluster the client
+needs only those names. When it fails, no job is created.
+
+`outputs(<suffix>)` in a later job, an export block or a provide line
+covers the created jobs' outputs too: a job that reads them waits for
+them, and the task's artifacts hold them. `jolt build <task>:<output>`
+may name a created job's output, as for the jobs of the builtin listing
+jobs.
+
+The files below the directory may have only the characters `A-Z`, `a-z`,
+`0-9`, `.`, `_`, `-`, `+` and `/` between parts in their names, no part
+`.` or `..`, and at most 255 bytes; a creating job that writes another
+name, or more than 10000 files the pattern matches, fails. Two jobs of a
+task that declare the same output fail the build. `outputs()` with `*` or
+`**` anywhere but as the list of such a `for each` is an error, and so is
+a pattern that doesn't start with an output directory of an earlier job
+of the rule.
+
 ## Placeholders
 
 Locations that differ from machine to machine are written as placeholders.
@@ -359,7 +423,9 @@ unexpanded.
 declared so far whose path ends with `suffix`, usually an extension:
 `outputs(".pb.cc")`. Use it to provide outputs to the next rule, to define
 artifacts, or as inputs of a later job of the same rule, which then waits
-for the jobs that produce them.
+for the jobs that produce them. It also covers the outputs of the jobs that the rule's
+`for each` over `outputs("<dir>/<pattern>")` blocks so far create (see
+[One job per file a job writes](#one-job-per-file-a-job-writes)).
 
 ## Artifacts: export
 

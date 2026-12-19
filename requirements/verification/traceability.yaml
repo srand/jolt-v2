@@ -6463,6 +6463,40 @@ requirements:
       # Rule 7: go to definition and completion.
       - kind: unit
         ref: tests/lsp/server_test.cpp#DSL038
+  # DSL-031: for each <x> in outputs("<dir>/<pattern>") in a rule's body
+  # (src/dsl/rules.cpp): the creating job is the earlier job of the rule
+  # whose output directory the pattern starts with; the body is checked when
+  # the task is evaluated and evaluated per file in an evaluation of the
+  # task of its own (TaskEvaluation::create) once the creating job has run
+  # or hit (src/engine/session.cpp createForEach, from the file names of its
+  # artifact, local or in the shared cache); the created jobs are declared
+  # by declareJobs as the task's other jobs, carry a ${tmp} file
+  # (dsl::CreatedJobFile) naming their rule, job block, file and creating
+  # job, and count the creating job's files they read by content
+  # (src/engine/execute.cpp), also on a worker. outputs(<ext>) stands for
+  # the created outputs with a path of the creating job until they are
+  # created; readers, artifacts and placement then read the created jobs'
+  # outputs. examples/catch2 runs one job per Catch2 suite with it.
+  - id: DSL-031
+    implementation:
+      - src/dsl/rules.hpp
+      - src/dsl/rules.cpp
+      - src/engine/session.cpp
+      - src/engine/execute.cpp
+      - docs/rules/writing-rules.md
+      - docs/reference/language.md
+      - examples/catch2/rules/catch2.rules
+      - examples/catch2/README.md
+    evidence:
+      # S01 to S09, S11, rules 7 and 9.
+      - kind: acceptance
+        ref: tests/acceptance/for_each_outputs_test.cpp#ForEachOutputsTest.DSL031
+      # S10.
+      - kind: acceptance
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.DSL031_S10_OnAClusterTheClientCreatesTheJobsFromTheListingsFileNames
+      # Rules 1 to 3, 5, 7, 8 and 10; S05, S06 and S11 at evaluation.
+      - kind: unit
+        ref: tests/dsl/for_each_outputs_test.cpp#DSL031
   # JAVA-001: the toolchain kind java (src/dsl/config.cpp) with artifacts,
   # boms, exclusions, repository and lock, the lock resolved relative to the
   # rules file (src/dsl/rules.cpp). The JDK is found and identified as a go

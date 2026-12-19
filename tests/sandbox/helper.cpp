@@ -310,6 +310,39 @@ int run(const std::vector<std::string>& a) {
         if (auto err = os::WriteFile(a[1], merged, 0644)) return fail(a[1], err);
         return 0;
     }
+    if (cmd == "split") {
+        // split [--exit <status>] <listing> <dir>: a test program's
+        // listing of its suites (DSL-031): each line <suite>=<case>,<case>
+        // of listing becomes <dir>/<suite>.txt, its cases one per line; then
+        // exits with status.
+        int status = 0;
+        std::size_t k = 1;
+        if (k + 1 < a.size() && a[k] == "--exit") {
+            status = std::stoi(a[k + 1]);
+            k += 2;
+        }
+        if (k + 2 > a.size()) {
+            errOut("__jolt-test split: missing arguments\n");
+            return 2;
+        }
+        auto [data, err] = os::ReadFile(a[k]);
+        if (err) return fail(a[k], err);
+        MkdirAll(a[k + 1]);
+        std::string_view text = gopp::asStringView(data);
+        while (!text.empty()) {
+            std::size_t nl = text.find('\n');
+            std::string line(text.substr(0, nl));
+            text.remove_prefix(nl == std::string_view::npos ? text.size() : nl + 1);
+            std::size_t eq = line.find('=');
+            if (eq == std::string::npos) continue;
+            std::string cases = line.substr(eq + 1);
+            for (auto& c : cases) {
+                if (c == ',') c = '\n';
+            }
+            WriteFile(Join(a[k + 1], line.substr(0, eq) + ".txt"), cases + "\n");
+        }
+        return status;
+    }
     if (cmd == "read") {
         need(2);
         auto [data, err] = os::ReadFile(a[1]);

@@ -818,6 +818,40 @@ rule gen {
     compare({"user"});
 }
 
+// DSL-031 S10: the listing job runs on a worker, and the client creates
+// the jobs of the for each from the names of the files in its artifact;
+// they run on the workers with their suite files staged, and count them by
+// content, as the client does.
+TEST_F(ClusterTest, DSL031_S10_OnAClusterTheClientCreatesTheJobsFromTheListingsFileNames) {
+    write("build/rules/suites.rules", R"(host jolttest
+
+rule suites.run {
+  param listing: path
+  use host.jolttest
+  job {
+    inputs  = [listing]
+    outputs = ["suites/"]
+    run     = ["${host.jolttest}", "__jolt-test", "split", listing, "${out}/suites"]
+  }
+  for each f in outputs("suites/*.txt") {
+    job {
+      inputs  = [f]
+      outputs = ["${f.stem}.xml"]
+      run     = ["${host.jolttest}", "__jolt-test", "copy", f, "${out}/${f.stem}.xml"]
+    }
+  }
+  export report {
+    files: list<path> = outputs(".xml")
+  }
+}
+)");
+    write("tests/suites.list", "Parser=parse_empty,parse_long\nLexer=lex_number\n");
+    write("tests/jolt.build", "task unittests {\n  use rule.suites.run {\n    listing = \"suites.list\"\n  }\n}\n");
+    compare({"unittests"}, 2);
+    EXPECT_EQ(readFile(Join(ws, ".jolt/out/linux-amd64-gcc/unittests/report/Parser.xml")), "parse_empty\nparse_long\n");
+    EXPECT_EQ(readFile(Join(ws, ".jolt/out/linux-amd64-gcc/unittests/report/Lexer.xml")), "lex_number\n");
+}
+
 TEST_F(ClusterTest, IDENT002_APlainJobWithCandidatesAndADepfile) {
     // The second job's candidates are workspace files and the first job's
     // output; it reads one of each, which its depfile names. The worker

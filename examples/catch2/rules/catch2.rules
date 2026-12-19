@@ -1,42 +1,65 @@
-# Runs Catch2 test programs in shards, rule.catch2.test (ENGINE-018). Jolt
-# doesn't know Catch2: this rule splits each program's test cases with
-# Catch2's own --shard-count and --shard-index (in declaration order, so
-# that the shards are disjoint), one job per shard, each writing a JUnit
-# report. The shard jobs have keep_going = !fail_fast:
-# when one fails, the task's other shards still run, unless fail_fast is
-# true, which cancels those that haven't started. The merge job has
-# after_failure = true: it runs once every shard has ended, whatever their
-# end, and merges the reports that exist into merged.xml. After a failure it
-# gets the failed shards' reports from the session artifact junit, runs
-# without a cache lookup, and its report goes only into junit, which the
-# build leaves in .jolt/out/<config>/<task>/junit/. When every shard
-# passes, the merge is an ordinary cached job and its report is also the
-# artifact report.
+# Runs Catch2 test programs one suite per job, rule.catch2.test (DSL-031,
+# ENGINE-018). Jolt doesn't know Catch2: for each program, a listing job
+# runs it with --list-tests and writes one file per suite into
+# <program>.suites/, the names of the suite's test cases, one per line; a
+# suite is a test case's first tag, as [math]. The for each over
+# outputs("<program>.suites/*.txt") declares a job per suite file once the
+# listing has run, or was found in the cache: it runs the program on the
+# suite's test cases with Catch2's --input-file and writes a JUnit report.
+# When one suite's test cases change, only its job runs again. The suite
+# jobs have keep_going = !fail_fast: when one fails, the task's other
+# suites still run, unless fail_fast is true, which cancels those that
+# haven't started. The merge job has after_failure = true: it runs once
+# every suite has ended, whatever their end, and merges the reports that
+# exist into merged.xml. After a failure it gets the failed suites' reports
+# from the session artifact junit, runs without a cache lookup, and its
+# report goes only into junit, which the build leaves in
+# .jolt/out/<config>/<task>/junit/. When every suite passes, the merge is
+# an ordinary cached job and its report is also the artifact report.
 
 rule catch2.test {
   # The test programs: by default the program of each task in the task's
   # requires whose bin artifact has one.
   param program: list<path> = deps.bin.program
-  # How many shards each program's test cases are split into, 1 to 8.
-  param shards: int = 3
-  # Stop at the first failed shard: the shards that haven't started are
+  # Stop at the first failed suite: the suites that haven't started are
   # cancelled; the merge still runs with the reports that exist.
   param fail_fast: bool = false
 
-  let indexes = [[], [0], [0, 1], [0, 1, 2], [0, 1, 2, 3], [0, 1, 2, 3, 4], [0, 1, 2, 3, 4, 5], [0, 1, 2, 3, 4, 5, 6], [0, 1, 2, 3, 4, 5, 6, 7]]
-
   for each p in program {
-    for each i in indexes[shards] {
+    # The program's suites: <suite>.txt with the names of its test cases.
+    job {
+      inputs  = [p]
+      outputs = ["${p.name}.suites/"]
+      run     = python {
+          import subprocess
+          import xml.etree.ElementTree as ET
+
+          program = inputs[0]
+          listed = subprocess.run([str(program), "--list-tests", "--reporter", "xml"], check=True, capture_output=True, text=True).stdout
+          suites = {}
+          for case in ET.fromstring(listed).iter("TestCase"):
+              tags = (case.findtext("Tags") or "").strip()
+              suite = tags[1:tags.index("]")] if tags.startswith("[") else "untagged"
+              suites.setdefault(suite, []).append(case.findtext("Name"))
+          listing = out / f"{program.name}.suites"
+          listing.mkdir(parents=True, exist_ok=True)
+          for suite, names in sorted(suites.items()):
+              (listing / f"{suite}.txt").write_text("".join(n + "\n" for n in names))
+          print(f"{len(suites)} suites")
+      }
+    }
+    # One job per suite, created once the listing is known.
+    for each s in outputs("${p.name}.suites/*.txt") {
       job {
         keep_going = !fail_fast
-        inputs     = [p]
-        outputs    = ["${p.name}.shard${i}.xml"]
-        run        = [p, "--order", "decl", "--shard-count", "${shards}", "--shard-index", "${i}", "--reporter", "console", "--reporter", "junit::out=${out}/${p.name}.shard${i}.xml"]
+        inputs     = [p, s]
+        outputs    = ["${p.name}.${s.stem}.xml"]
+        run        = [p, "--input-file", s, "--reporter", "console", "--reporter", "junit::out=${out}/${p.name}.${s.stem}.xml"]
       }
     }
   }
 
-  # A shard that crashed before it wrote its report has none: its input is
+  # A suite that crashed before it wrote its report has none: its input is
   # absent, and the merge says so.
   job {
     after_failure = true
@@ -50,7 +73,7 @@ rule catch2.test {
         tests = failures = 0
         for report in inputs:
             if not report.exists():
-                print(f"{report.name}: no report, the shard crashed or was cancelled")
+                print(f"{report.name}: no report, the suite crashed or was cancelled")
                 continue
             root = ET.parse(report).getroot()
             suites = [root] if root.tag == "testsuite" else root.findall("testsuite")
@@ -68,12 +91,12 @@ rule catch2.test {
     }
   }
 
-  # Each shard's report and the merged report, whether the tests passed or
+  # Each suite's report and the merged report, whether the tests passed or
   # failed: placed in .jolt/out/<config>/<task>/junit/ (ENGINE-016).
   export junit session {
     files: list<path> = outputs(".xml")
   }
-  # The merged report, published when every shard passed.
+  # The merged report, published when every suite passed.
   export report {
     files: list<path> = outputs("merged.xml")
   }

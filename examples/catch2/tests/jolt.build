@@ -16,14 +16,14 @@ task tests.passing {
   cxx.defines  = ["ALL_PASS"]
 }
 
-# The program's test cases in 3 shards, each in a job of its own; a merge
-# job writes junit/merged.xml whether the shards passed or failed.
+# The program's test cases one suite per job, from its listing; a merge
+# job writes junit/merged.xml whether the suites passed or failed.
 task unittests {
   requires = [tests]
   use rule.catch2.test
 }
 
-# The same, stopping at the first failed shard.
+# The same, stopping at the first failed suite.
 task unittests.fail_fast {
   requires = [tests]
   use rule.catch2.test {
@@ -31,7 +31,7 @@ task unittests.fail_fast {
   }
 }
 
-# Every test case passes: the shards and the merge are cached.
+# Every test case passes: the listing, the suites and the merge are cached.
 task unittests.passing {
   requires = [tests.passing]
   use rule.catch2.test

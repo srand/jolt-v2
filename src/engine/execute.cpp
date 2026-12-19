@@ -7876,6 +7876,25 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             for (const auto& f : art->files) configuredFiles->emplace(f.path, f);
         }
     }
+    // A job that a for each over outputs("<dir>/<pattern>") created counts
+    // the files of its creating job it reads by content, so that a file
+    // that didn't change keeps its fingerprint when the creating job ran
+    // again (DSL-031 rule 5).
+    std::string createdBy;
+    for (const auto& [n, lines] : job.files) {
+        if (n != dsl::CreatedJobFile) continue;
+        for (const auto& l : lines) {
+            if (l.IsPlainString() && l.Plain().starts_with("by ")) createdBy = l.Plain().substr(3);
+        }
+    }
+    std::optional<std::map<std::string, cache::FileEntry>> creatingFiles;
+    if (auto p = req.producers.find(createdBy); !createdBy.empty() && p != req.producers.end()) {
+        auto a = cache_.Read(ident::Hex(p->second), !req.inspect);
+        if (auto* art = std::get_if<cache::Artifact>(&a)) {
+            creatingFiles.emplace();
+            for (const auto& f : art->files) creatingFiles->emplace(f.path, f);
+        }
+    }
     // A lookup's hashing of its inputs stops between files once abandon
     // says so, as when the build stops (ENGINE-003 rule 14): cancelled.
     auto lookupAbandoned = [&] {
@@ -7984,6 +8003,21 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                 return res;
             }
             inf.inputs.push_back(std::get<ident::FileId>(id));
+        } else if (!createdBy.empty() && in.producer == createdBy && !in.text.ends_with("/")) {
+            const cache::FileEntry* f = nullptr;
+            if (creatingFiles) {
+                if (auto it = creatingFiles->find(in.text); it != creatingFiles->end()) f = &it->second;
+            }
+            if (!f && req.lookup_only && !creatingFiles) {
+                res.unknown = true;  // its creating job's artifact isn't here yet
+                return res;
+            }
+            if (!f) {
+                res.error = std::format("{}: {} isn't in the artifact of the job that created it", req.name, in.text);
+                return res;
+            }
+            inf.inputs.push_back(ident::FileId{in.producer + ":" + in.text, f->hash, f->executable,
+                                               f->IsLink() ? std::optional(f->link_target) : std::nullopt, f->IsDirectory()});
         } else {
             inf.generated.push_back(ident::GeneratedInput{req.producers.at(in.producer), in.text});
         }

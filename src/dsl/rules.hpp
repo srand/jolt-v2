@@ -134,7 +134,49 @@ struct DeclaredJob {
     // it reads have ended, whatever their end.
     bool keep_going = false;
     bool after_failure = false;
+    // It writes the output directory a for each over outputs("<dir>/<pattern>")
+    // of its rule reads (DSL-031): it creates that for each's jobs once it
+    // has run or hit. Never part of its fingerprint.
+    bool creates_for_each = false;
 };
+
+// The ${tmp} file of a job that a for each over outputs("<dir>/<pattern>")
+// created (DSL-031 rule 5): its lines name its rule, its job block's
+// location, its loop variable's path and its creating job, so that its
+// fingerprint covers them, and tell the machine that runs it to count the
+// creating job's files among its inputs by content.
+inline constexpr const char* CreatedJobFile = ".jolt-created";
+
+// The text of the path that stands, in a list that outputs(<ext>) returned
+// before a for each's jobs are created, for their outputs with that
+// extension (DSL-031 rule 10): it follows this prefix, and its producer is
+// the creating job. Not a path a job can declare.
+inline constexpr const char* CreatedOutputsPrefix = "\001created\001";
+
+// Whether v stands for the outputs of the jobs a for each creates, and the
+// extension it selects if so (DSL-031 rule 10).
+bool IsCreatedOutputs(const Value& v, std::string* ext = nullptr);
+
+// A for each over outputs("<dir>/<pattern>") in a rule's body (DSL-031):
+// one job per file that its creating job writes below dir and pattern
+// matches, created once that job has run or hit.
+struct CreatingForEach {
+    std::string creating;  // the creating job's id
+    std::string dir;       // its output directory, with its trailing "/"
+    std::string pattern;   // as written, as "suites/*.txt"
+    std::string rule;
+    std::string file;      // where the for each is
+    Pos pos;
+};
+
+// Checks the files that a creating job's artifact holds below the output
+// directory of a for each, paths relative to its ${out} (DSL-031 rule 8):
+// the ones pattern matches, sorted, or the error that fails the creating
+// job, naming a file whose name has a character outside A-Z, a-z, 0-9, '.',
+// '_', '-', '+' and '/', a segment "." or "..", or more than 255 bytes, or
+// the count of matches over the limit.
+std::variant<std::vector<std::string>, std::string> CreatedFiles(const CreatingForEach& f, const std::vector<std::string>& files);
+inline constexpr std::size_t MaxCreatedFiles = 10000;
 
 // A tool declaration (DSL-008): tool <name> = task <dependency>, or a tool
 // param whose value is task <task>[@<config>], param; name is then the key
@@ -233,6 +275,16 @@ struct TaskEvaluation {
     // once, for artifacts whose lists are the same to share them rather
     // than hold a copy.
     std::vector<std::shared_ptr<const std::vector<Value>>> candidate_lists;
+    // Its for each blocks over outputs("<dir>/<pattern>") (DSL-031), in the
+    // order evaluated, and, when there are any, what declares the jobs of
+    // one of them: given its index among them and the files it matched
+    // (CreatedFiles), the jobs its body declares for them, in
+    // order, or the evaluation error that names the rule's location, the
+    // creating job and the file. It evaluates the task again with what it
+    // was evaluated with, and may be called from any thread once
+    // EvaluateTask has returned.
+    std::vector<CreatingForEach> creating;
+    std::function<std::variant<std::vector<DeclaredJob>, Error>(std::size_t, const std::vector<std::string>&)> create;
 };
 
 // Finds a rule or host program by name, waiting if it may still be parsed;

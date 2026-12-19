@@ -1209,6 +1209,26 @@ private:
                            r.report.cancelled_jobs);
     }
 
+    // What a task instance's jobs were declared with, kept to declare the
+    // jobs its for each blocks over outputs("<dir>/<pattern>") create
+    // (DSL-031): the for each blocks, what evaluates their bodies, and
+    // declareJobs's arguments.
+    struct ForEachCreation {
+        std::vector<dsl::CreatingForEach> creating;
+        std::function<std::variant<std::vector<dsl::DeclaredJob>, dsl::Error>(std::size_t, const std::vector<std::string>&)> create;
+        dsl::TaskDef def;
+        dsl::BoundParams params;
+        const dsl::Config* cfg = nullptr;
+        std::vector<std::string> env;
+        std::set<std::string> reads;
+        std::map<std::string, ToolFiles> tools, programs;
+        SharedMap<std::string, std::string> staged;
+        std::map<std::string, std::vector<std::string>> syslibs;
+        SyslibModules syslib_modules, syslib_module_headers;
+        std::optional<TaskToolchain> task_toolchain;
+        std::vector<ExportedEnv> seen_env;
+    };
+
     struct Instance {
         InstanceInfo info;
         JobId job = 0;
@@ -1291,6 +1311,9 @@ private:
         // Its requires entries with @exec, by instance: build-time edges of
         // a bill of materials (SBOM-001 rule 3).
         std::set<std::string> exec_deps;
+        // With for each blocks over outputs("<dir>/<pattern>"), what
+        // declares their jobs once their creating jobs have run (DSL-031).
+        std::shared_ptr<ForEachCreation> for_each;
     };
 
     // A job a rule declared, added to the build only once it is needed
@@ -2054,7 +2077,7 @@ private:
             {
                 std::lock_guard lock(mu_);
                 const dsl::DeclaredJob& j = inst->info.jobs[k];
-                if (!cxx::CreatesJobs(j.kind)) continue;
+                if (!createsJobs(j)) continue;
                 // A scan's compile is created with the others of its task
                 // instance, once they are all known (CXX-006).
                 if (j.kind == "cxx.scan") {
@@ -2340,7 +2363,7 @@ private:
     std::vector<std::string> sessionOutputsLocked(const std::string& id) {
         std::vector<std::string> out;
         auto d = declared_.find(id);
-        if (d == declared_.end() || d->second.creates) return out;
+        if (d == declared_.end() || standsForCreated(d->second)) return out;
         const Instance& inst = instances_.at(d->second.instance);
         for (const auto& [art, fields] : inst.session) {
             std::vector<dsl::Value> files;
@@ -6641,7 +6664,7 @@ private:
                      const std::map<std::string, ToolFiles>& programs,
                      const SharedMap<std::string, std::string>& staged, const std::map<std::string, std::vector<std::string>>& syslibs,
                      const SyslibModules& syslibModules, const SyslibModules& syslibModuleHeaders,
-                     const std::optional<TaskToolchain>& taskToolchain, const std::vector<ExportedEnv>& env) {
+                     const std::optional<TaskToolchain>& taskToolchain, const std::vector<ExportedEnv>& env, std::size_t first = 0) {
         std::vector<std::pair<std::string, dsl::Value>> configReads;
         for (const auto& r : reads) configReads.emplace_back(r, cfg.attrs.at(r));
         std::optional<RootImage> imageRoot;
@@ -6916,8 +6939,8 @@ private:
                 d.job = std::move(declared);
             }
             d.instance = name;
-            d.index = k;
-            d.creates = cxx::CreatesJobs(job.kind);
+            d.index = first + k;
+            d.creates = createsJobs(job);
             if (job.kind == "sbom") planSbom(d, name);  // SBOM-001
             if ((job.kind == "cxx.compile" || job.kind == "cxx.pch") && !inspect_ && !list_) {
                 const auto& shared = d.job->inputs.Shared();
@@ -7138,6 +7161,7 @@ private:
             req = d.req;
             job = d.job;
         }
+        if (job->creates_for_each) return createForEach(id);  // DSL-031
         // jolt inspect reads the artifact without changing the local cache
         // (ENGINE-009).
         req.inspect = inspect_;
@@ -7286,6 +7310,307 @@ private:
             o.job = std::move(reader);
             if (!keeps) o.producers.erase(id);
             o.producers.insert(ids.begin(), ids.end());
+        }
+        return std::nullopt;
+    }
+
+    // ---- for each over outputs("<dir>/<pattern>") (DSL-031)
+
+    // Whether a declared job creates jobs when it runs (ADR-0004): of a
+    // builtin creating kind, or the creating job of a for each over
+    // outputs("<dir>/<pattern>") (DSL-031 rule 11).
+    static bool createsJobs(const dsl::DeclaredJob& j) { return j.creates_for_each || cxx::CreatesJobs(j.kind); }
+
+    // Whether a job's outputs stand for those of the jobs it creates, which
+    // a builtin creating job's do: a for each's creating job keeps its own
+    // (DSL-031 rule 3).
+    static bool standsForCreated(const Declared& d) { return d.creates && !(d.job && d.job->creates_for_each); }
+
+    // The outputs of the jobs each for each's creating job created, by its
+    // id (DSL-031 rule 10). Under mu_.
+    std::map<std::string, std::vector<dsl::Value>> forEachCreated_;
+
+    // What a path that outputs(<ext>) gave for the outputs of a for each's
+    // jobs stands for, once they are created: those of their outputs with
+    // that extension. Called with mu_ held.
+    std::optional<std::vector<dsl::Value>> createdExpandLocked(const dsl::Value& v) const {
+        std::string ext;
+        if (!dsl::IsCreatedOutputs(v, &ext)) return std::nullopt;
+        auto it = forEachCreated_.find(v.producer);
+        if (it == forEachCreated_.end()) return std::nullopt;
+        std::vector<dsl::Value> out;
+        for (const auto& o : it->second) {
+            if (o.text.ends_with(ext)) out.push_back(o);
+        }
+        return out;
+    }
+
+    static bool holdsCreated(const dsl::Value& v) {
+        if (dsl::IsCreatedOutputs(v)) return true;
+        for (const auto& item : v.items) {
+            if (holdsCreated(item)) return true;
+        }
+        for (const auto& [k, item] : v.entries) {
+            if (holdsCreated(item)) return true;
+        }
+        return false;
+    }
+
+    // A job without the paths that stand for the outputs of jobs a for each
+    // didn't create, in its inputs, fields, arguments and ${tmp} files.
+    static std::shared_ptr<dsl::DeclaredJob> withoutCreatedOutputs(const std::shared_ptr<dsl::DeclaredJob>& job) {
+        auto isArg = [](const dsl::Value& a) {
+            return a.segments.size() == 1 && a.segments[0].kind == dsl::Segment::Kind::path &&
+                   dsl::IsCreatedOutputs(dsl::Value::Generated(a.segments[0].producer, a.segments[0].text));
+        };
+        bool any = std::any_of(job->inputs.begin(), job->inputs.end(), [](const dsl::Value& v) { return dsl::IsCreatedOutputs(v); }) ||
+                   std::any_of(job->run.begin(), job->run.end(), isArg) ||
+                   std::any_of(job->fields.begin(), job->fields.end(), [](const auto& f) { return holdsCreated(f.second); });
+        for (const auto& [n, lines] : job->files) any = any || std::any_of(lines.begin(), lines.end(), isArg);
+        if (!any) return job;
+        auto out = std::make_shared<dsl::DeclaredJob>(*job);
+        std::vector<dsl::Value> inputs;
+        for (const auto& v : out->inputs) {
+            if (!dsl::IsCreatedOutputs(v)) inputs.push_back(v);
+        }
+        out->inputs = dsl::ValueList(std::move(inputs));
+        std::vector<dsl::Value> run;
+        for (const auto& a : out->run) {
+            if (!isArg(a)) run.push_back(a);
+        }
+        out->run = dsl::CowVector<dsl::Value>(std::move(run));
+        for (auto& [n, lines] : out->files) std::erase_if(lines, isArg);
+        std::function<void(dsl::Value&)> strip = [&](dsl::Value& v) {
+            if (!holdsCreated(v)) return;
+            std::vector<dsl::Value> items;
+            for (const auto& item : v.items) {
+                if (dsl::IsCreatedOutputs(item)) continue;
+                dsl::Value copy = item;
+                strip(copy);
+                items.push_back(std::move(copy));
+            }
+            v.items = std::move(items);
+            for (auto& [k, item] : v.entries.Mut()) strip(item);
+        };
+        for (auto& [f, v] : out->fields) strip(v);
+        return out;
+    }
+
+    // An argument, or a line of a ${tmp} file, that is such a path.
+    std::optional<std::vector<dsl::Value>> createdExpandArgLocked(const dsl::Value& a) const {
+        if (a.segments.size() != 1 || a.segments[0].kind != dsl::Segment::Kind::path) return std::nullopt;
+        auto x = createdExpandLocked(dsl::Value::Generated(a.segments[0].producer, a.segments[0].text));
+        if (!x) return std::nullopt;
+        std::vector<dsl::Value> out;
+        for (const auto& v : *x) {
+            dsl::Value arg = a;
+            arg.segments.Mut()[0] = dsl::Segment{dsl::Segment::Kind::path, v.text, v.producer};
+            out.push_back(std::move(arg));
+        }
+        return out;
+    }
+
+    // A value with those paths replaced by what they stand for, in lists,
+    // maps and arguments. Whether it changed. Called with mu_ held.
+    bool createdRemapValueLocked(dsl::Value& v) const {
+        if (!holdsCreated(v)) return false;
+        bool changed = false;
+        if (!v.items.empty()) {
+            std::vector<dsl::Value> items;
+            for (const auto& item : v.items) {
+                if (auto x = createdExpandLocked(item)) {
+                    items.insert(items.end(), x->begin(), x->end());
+                    changed = true;
+                    continue;
+                }
+                dsl::Value copy = item;
+                if (createdRemapValueLocked(copy)) changed = true;
+                items.push_back(std::move(copy));
+            }
+            if (changed) v.items = std::move(items);
+        }
+        if (!v.entries.empty()) {
+            for (auto& [k, item] : v.entries.Mut()) changed = createdRemapValueLocked(item) || changed;
+        }
+        return changed;
+    }
+
+    // A list of arguments, or of lines, with such arguments replaced.
+    bool createdRemapArgsLocked(std::vector<dsl::Value>& args) const {
+        bool changed = false;
+        std::vector<dsl::Value> out;
+        for (const auto& a : args) {
+            if (auto x = createdExpandArgLocked(a)) {
+                out.insert(out.end(), x->begin(), x->end());
+                changed = true;
+            } else {
+                out.push_back(a);
+            }
+        }
+        if (changed) args = std::move(out);
+        return changed;
+    }
+
+    // The paths of the files the creating job's artifact holds, relative to
+    // its ${out}: from the local cache, or, when it ran on a worker and
+    // isn't there, the names the shared cache has for it, without their
+    // content (DSL-031 rule 6).
+    std::variant<std::vector<std::string>, std::string> artifactPaths(const ident::Digest& fp, const std::string& name) {
+        std::vector<std::string> out;
+        const std::string hex = ident::Hex(fp);
+        if (!inspect_ || cache_->Contains(hex)) {
+            auto a = cache_->Read(hex, false);
+            if (auto* art = std::get_if<cache::Artifact>(&a)) {
+                for (const auto& f : art->files) {
+                    if (!f.IsDirectory()) out.push_back(f.path);
+                }
+                return out;
+            }
+        }
+        if (inspect_) return std::format("{}: its artifact isn't in the local cache", name);
+        if (shared_ && shared_->client()) {
+            auto got = shared_->client()->GetArtifact(fp);
+            if (auto* a = std::get_if<cache::SharedArtifact>(&got)) {
+                for (const auto& f : a->files) {
+                    if (!f.IsDirectory()) out.push_back(f.path);
+                }
+                return out;
+            }
+            if (auto* e = std::get_if<cache::CallError>(&got)) return std::format("{}: its artifact {} can't be read: {}", name, hex, e->String());
+        }
+        return std::format("{}: its artifact {} isn't in the local cache", name, hex);
+    }
+
+    // Once the creating job id of for each blocks over
+    // outputs("<dir>/<pattern>") has run or hit, the jobs their bodies
+    // declare for the files it wrote, declared as its task instance's
+    // other jobs (DSL-031 rules 3 to 6): the jobs that read the outputs
+    // they stand for read theirs then, and the task's artifacts hold them
+    // (rule 10). An error fails the creating job.
+    JobError createForEach(const std::string& id) {
+        std::string instance, name;
+        std::shared_ptr<ForEachCreation> fe;
+        {
+            std::lock_guard lock(mu_);
+            const Declared& d = declared_.at(id);
+            if (d.created) return std::nullopt;
+            instance = d.instance;
+            name = d.req.name;
+            fe = instances_.at(instance).for_each;
+        }
+        if (!fe) return std::format("{}: its task instance has no for each over outputs()", name);
+        ident::Digest fp;
+        {
+            std::lock_guard lock(*fpsMu_);
+            fp = fps_->at(id);
+        }
+        auto paths = artifactPaths(fp, name);
+        if (auto* e = std::get_if<std::string>(&paths)) return *e;
+        std::vector<dsl::DeclaredJob> jobs;
+        for (std::size_t k = 0; k < fe->creating.size(); ++k) {
+            const dsl::CreatingForEach& f = fe->creating[k];
+            if (f.creating != id) continue;
+            auto files = dsl::CreatedFiles(f, std::get<std::vector<std::string>>(paths));  // rule 8
+            if (auto* e = std::get_if<std::string>(&files)) return std::format("{}: {}", name, *e);
+            auto made = fe->create(k, std::get<std::vector<std::string>>(files));
+            if (auto* e = std::get_if<dsl::Error>(&made)) return std::format("{}: {}", name, e->String());  // rule 7
+            for (auto& j : std::get<std::vector<dsl::DeclaredJob>>(made)) jobs.push_back(std::move(j));
+        }
+        std::size_t first = 0;
+        {
+            std::lock_guard lock(mu_);
+            if (declared_.at(id).created) return std::nullopt;
+            Instance& inst = instances_.at(instance);
+            // Two jobs of the task instance that declare the same output
+            // (rule 9).
+            std::map<std::string, const dsl::DeclaredJob*> owner;
+            for (const auto& j : inst.info.jobs) {
+                for (const auto& o : j.outputs) owner.emplace(o, &j);
+            }
+            for (const auto& j : jobs) {
+                for (const auto& o : j.outputs) {
+                    auto [it, added] = owner.emplace(o, &j);
+                    if (!added) {
+                        return std::format("{}: the jobs at {}:{}:{} and {}:{}:{} both declare the output \"{}\"", name, it->second->file,
+                                           it->second->pos.line, it->second->pos.col, j.file, j.pos.line, j.pos.col, o);
+                    }
+                }
+            }
+            first = inst.info.jobs.size();
+            for (const auto& j : jobs) inst.info.jobs.push_back(j);
+        }
+        dsl::TaskEvaluation te;
+        te.jobs = std::move(jobs);
+        te.env = fe->env;
+        declareJobs(instance, fe->def, fe->params, *fe->cfg, te, fe->reads, fe->tools, fe->programs, fe->staged, fe->syslibs, fe->syslib_modules,
+                    fe->syslib_module_headers, fe->task_toolchain, fe->seen_env, first);
+        std::lock_guard lock(mu_);
+        Declared& d = declared_.at(id);
+        if (d.created) return std::nullopt;
+        std::set<std::string> ids;
+        std::vector<dsl::Value> outputs;
+        for (const auto& j : te.jobs) {
+            declared_.at(j.id).created_by = id;
+            ids.insert(j.id);
+            for (const auto& o : j.outputs) outputs.push_back(dsl::Value::Generated(j.id, o));
+        }
+        d.created = true;
+        forEachCreated_[id] = outputs;
+        // The artifacts, of its task instance and of those that see them,
+        // hold the created jobs' outputs (rule 10).
+        for (auto& [n, inst] : instances_) {
+            for (auto* arts : {&inst.exports, &inst.visible, &inst.session}) {
+                for (auto& [art, fields] : *arts) {
+                    for (auto& [f, v] : fields) createdRemapValueLocked(v);
+                }
+            }
+        }
+        // Where its artifacts' files are staged for the tasks that require
+        // it: below the artifact's directory, at their paths.
+        Instance& own = instances_.at(instance);
+        std::vector<std::pair<std::string, std::string>> rekeyed;
+        for (const auto& [key, origin] : own.own_origins) {
+            auto nl = key.find('\n');
+            if (nl == std::string::npos || key.substr(0, nl) != id) continue;
+            const std::string text = key.substr(nl + 1);
+            auto x = createdExpandLocked(dsl::Value::Generated(id, text));
+            if (!x || !origin.ends_with(text)) continue;
+            const std::string prefix = origin.substr(0, origin.size() - text.size());
+            for (const auto& v : *x) rekeyed.emplace_back(StagedKey(v.producer, v.text), prefix + v.text);
+        }
+        for (const auto& [k, o] : rekeyed) own.own_origins.emplace(k, o);
+        // The jobs that read what those paths stand for read the created
+        // jobs' outputs, and wait for those jobs; those that read none of
+        // the creating job's own outputs no longer read it.
+        for (auto& [other, o] : declared_) {
+            if (!o.producers.contains(id) || ids.contains(other) || other == id) continue;
+            auto reader = std::make_shared<dsl::DeclaredJob>(*o.job);
+            bool changed = false;
+            {
+                dsl::Value list = dsl::Value::List(std::vector<dsl::Value>(reader->inputs.begin(), reader->inputs.end()));
+                if (createdRemapValueLocked(list)) {
+                    reader->inputs = std::vector<dsl::Value>(list.items.begin(), list.items.end());
+                    changed = true;
+                }
+            }
+            for (auto& [f, v] : reader->fields) changed = createdRemapValueLocked(v) || changed;
+            {
+                std::vector<dsl::Value> run(reader->run.begin(), reader->run.end());
+                if (createdRemapArgsLocked(run)) {
+                    reader->run = dsl::CowVector<dsl::Value>(std::move(run));
+                    changed = true;
+                }
+            }
+            for (auto& [f, lines] : reader->files) changed = createdRemapArgsLocked(lines) || changed;
+            if (!changed) continue;
+            for (const auto& [k, origin] : rekeyed) {
+                if (!o.req.staged.contains(k)) o.req.staged[k] = origin;
+            }
+            o.job = std::move(reader);
+            Declared reads;
+            readsOutputsOf(reads, *o.job);
+            if (!reads.producers.contains(id)) o.producers.erase(id);
+            readsOutputsOf(o, *o.job);
         }
         return std::nullopt;
     }
@@ -7902,6 +8227,10 @@ private:
                         }
                     }
                 }
+                // After a failure of a for each's creating job, the paths
+                // that stand for the jobs it would have created stand for
+                // none (DSL-031 rule 7).
+                if (afterFailureRun) job = withoutCreatedOutputs(job);
                 req.job = job.get();
                 {
                     std::lock_guard lock(*fpsMu_);
@@ -8440,7 +8769,7 @@ private:
         if (d == declared_.end()) return out;
         // A job that creates jobs: its outputs there stand for those of the
         // jobs it creates (createJobs).
-        if (d->second.creates) return out;
+        if (standsForCreated(d->second)) return out;
         const Instance& inst = instances_.at(d->second.instance);
         if (!inst.requested || !inst.session_cleared) return out;
         for (const auto& [art, fields] : inst.session) {
@@ -8581,7 +8910,7 @@ private:
         std::vector<SessionPart> out;
         if (inspect_ || !opts_.run_jobs || opts_.compdb || !instanceHasAfterFailureLocked(id)) return out;
         auto d = declared_.find(id);
-        if (d == declared_.end() || d->second.creates) return out;
+        if (d == declared_.end() || standsForCreated(d->second)) return out;
         const Instance& inst = instances_.at(d->second.instance);
         for (const auto& [art, fields] : inst.session) {
             std::vector<dsl::Value> files;
@@ -8716,10 +9045,16 @@ private:
             // jobs it created, which it waits for then (NINJA-001 rule 12).
             {
                 std::lock_guard lock(mu_);
-                if (std::any_of(files.begin(), files.end(), [&](const dsl::Value& f) { return ninjaExpandLocked(f).has_value(); })) {
+                // So do the paths that stand for the outputs of the jobs a
+                // for each created (DSL-031 rule 10).
+                auto expand = [&](const dsl::Value& f) {
+                    if (auto x = ninjaExpandLocked(f)) return x;
+                    return createdExpandLocked(f);
+                };
+                if (std::any_of(files.begin(), files.end(), [&](const dsl::Value& f) { return expand(f).has_value(); })) {
                     std::vector<dsl::Value> placed;
                     for (const auto& f : files) {
-                        if (auto x = ninjaExpandLocked(f)) placed.insert(placed.end(), x->begin(), x->end());
+                        if (auto x = expand(f)) placed.insert(placed.end(), x->begin(), x->end());
                         else placed.push_back(f);
                     }
                     std::vector<JobId> waits;
@@ -9864,9 +10199,11 @@ private:
         }
 
         // The task's body through its rules (DSL-008).
+        // By value: a for each over outputs("<dir>/<pattern>") evaluates
+        // the task again later (DSL-031).
         auto eval = dsl::EvaluateTask(
-            def, params, cfg, [this, &ws](const std::string& n) { return waitFor(rules_, ws, n); },
-            [this, &ws](const std::string& n) {
+            def, params, cfg, [this, ws](const std::string& n) { return waitFor(rules_, ws, n); },
+            [this, ws](const std::string& n) {
                 // doxygen and dot, and the lint presets' programs, if the
                 // workspace doesn't define them (DOCS-002 rule 9, LINT-001
                 // rule 13).
@@ -9875,7 +10212,7 @@ private:
                 return h ? h : lint::FallbackHost(n);
             },
             ectx, toValue(depArtifacts), name + "/",
-            [this, &ws](const std::string& n) { return waitFor(presets_, ws, n); }, inspect_,
+            [this, ws](const std::string& n) { return waitFor(presets_, ws, n); }, inspect_,
             // The configuration's presets are the root workspace's, the one
             // whose jolt.workspace holds its config block (DSL-027).
             dsl::ConfigPresets{[this](const std::string& n) { return waitFor(presets_, std::string(), n); },
@@ -10222,6 +10559,26 @@ private:
         if (opts_.run_jobs) declarePerlEnv(name, cfg, te);    // PERL-001
         if (opts_.run_jobs) declareDotnetPackages(name, cfg, te);  // DOTNET-001
         if (opts_.run_jobs) declareJavaEnv(name, cfg, te);    // JAVA-001
+        if (opts_.run_jobs && !te.creating.empty()) {  // DSL-031
+            auto fe = std::make_shared<ForEachCreation>();
+            fe->creating = te.creating;
+            fe->create = te.create;
+            fe->def = def;
+            fe->params = params;
+            fe->cfg = &cfg;
+            fe->env = te.env;
+            fe->reads = reads;
+            fe->tools = tools;
+            fe->programs = programs;
+            fe->staged = stagedShared;
+            fe->syslibs = seenSyslibs;
+            fe->syslib_modules = seenModules;
+            fe->syslib_module_headers = seenModuleHeaders;
+            fe->task_toolchain = taskToolchain;
+            fe->seen_env = seenEnv;
+            std::lock_guard lock(mu_);
+            instances_.at(name).for_each = std::move(fe);
+        }
         if (opts_.run_jobs) declareJobs(name, def, params, cfg, te, reads, tools, programs, stagedShared, seenSyslibs, seenModules, seenModuleHeaders,
                                         taskToolchain, seenEnv);
         if (group) {
@@ -10291,7 +10648,7 @@ private:
         }
         // Without a creating job, no job can have it: an error before any
         // job runs (rule 2, ENGINE-014 rule 5).
-        const auto creating = std::find_if(inst.info.jobs.begin(), inst.info.jobs.end(), [](const dsl::DeclaredJob& j) { return cxx::CreatesJobs(j.kind); });
+        const auto creating = std::find_if(inst.info.jobs.begin(), inst.info.jobs.end(), [](const dsl::DeclaredJob& j) { return createsJobs(j); });
         if (creating == inst.info.jobs.end()) {
             if (found) return std::nullopt;
             return noJob(instance, output, false);

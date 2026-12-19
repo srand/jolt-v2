@@ -62,6 +62,7 @@ explains each part with examples.
 | `file "<pattern>" { ... }` | task, component | Per-file values. |
 | `switch <expr> { case <v>[, <v>...] { ... } ... [default { ... }] }` | anywhere statements are allowed | Chooses statements. |
 | `for each <x> in <list> { ... }` | rule, class | Repeats its body for each element. In a class, over a `list<task>`, holding task blocks and switches of them. |
+| `for each <x> in outputs("<dir>/<pattern>") { ... }` | rule | Declares the jobs of its body once per file that an earlier job of the rule, with the output directory `<dir>/`, wrote there and `<pattern>` (`*`, `**`) matches, once that job has run or hit; the body holds job blocks, `let`, `switch` and `for each` over a list ([one job per file a job writes](../rules/writing-rules.md#one-job-per-file-a-job-writes)). |
 | `job [<kind>] { ... }` | rule | Declares a job: plain (`inputs`, `outputs`, `run`, and optionally `candidates` and `depfile`) or a primitive kind such as `cxx.compile`. Every job block may also set `keep_going` and `after_failure` ([below](#keep_going-and-after_failure)). |
 | `run = python [<script>, <arg>, ...]`, `run = python { <code> }` | plain job | The job's command as a Python script or inline Python code, with the rule's values as globals and module `jolt` ([Python jobs](../rules/python.md)). The inline code ends at the `}` that closes it outside Python's strings and comments. |
 | `resources [<kind>] { ... }` | job, task, override | `cpus`, `memory`, `timeout`. In a task, optionally for one job kind. |
@@ -123,7 +124,7 @@ rule shard.test {
 them as the client does, and an `after_failure` job may run on a worker
 after a failure ([Remote builds](../remote-builds.md)). The
 builtin test rules use them (see [Builtin rules](builtin-rules.md));
-`examples/catch2` in the Jolt repository runs Catch2 in shards with them.
+`examples/catch2` in the Jolt repository runs Catch2 one suite per job with them.
 
 ## Names a task body can read
 
@@ -143,7 +144,8 @@ builtin test rules use them (see [Builtin rules](builtin-rules.md));
 | `config.<attribute>` | a configuration attribute |
 | `deps.<artifact>.<field>` | a field collected over the task's dependencies; never of a session artifact |
 | `exports.<artifact>.<field>` | a field of the task's own named artifact; never of a session artifact |
-| `outputs(<suffix>)` | outputs of this rule's jobs so far that end with the suffix |
+| `outputs(<suffix>)` | outputs of this rule's jobs so far that end with the suffix, those its `for each` over `outputs("<dir>/<pattern>")` blocks create included |
+| `outputs("<dir>/<pattern>")` | only as the list of a `for each`: the files an earlier job of the rule writes below its output directory `<dir>/` that the pattern matches |
 
 ## Placeholders in commands
 

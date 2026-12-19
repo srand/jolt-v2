@@ -38,7 +38,10 @@
 #include "dsl/lexer.hpp"
 #include "dsl/python.hpp"
 
+#include <gopp/sync.hpp>
+
 #include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <deque>
 #include <format>
@@ -96,6 +99,9 @@ std::string joined(const std::vector<std::string>& parts, std::size_t from = 0) 
 }
 
 // The directory of a recipe file: "" for a file name without one.
+// Whether outputs()'s argument is a pattern, with * or ** (DSL-031).
+bool IsCreatedPattern(std::string_view p) { return p.find('*') != std::string_view::npos; }
+
 std::string fileDir(const std::string& file) { return file.find('/') == std::string::npos ? std::string() : filepath::Dir(file).str(); }
 
 // A path of the workspace ws, or p itself if it's absolute.
@@ -3324,6 +3330,10 @@ private:
         // gets those its command uses.
         std::set<std::string> param_hosts{};
         std::set<std::string> param_tools{};
+        // Its for each blocks over outputs("<dir>/<pattern>") so far
+        // (DSL-031), by index into out_.creating: outputs(<ext>) stands for
+        // their jobs' outputs with a path until they are created.
+        std::vector<std::size_t> creating{};
     };
 
     // A tool param's value (DSL-008), written in file at pos: as if the rule
@@ -3414,6 +3424,158 @@ private:
         if (auto e = DefineLocal(s, scope, ruleContext(run), other)) throw Fail{*e};
     }
 
+    // ---- for each over outputs("<dir>/<pattern>") (DSL-031)
+
+    // The for each whose jobs this evaluation declares, by its index among
+    // the task's (out_.creating), and the files they are declared for.
+    struct CreateFor {
+        std::size_t index;
+        const std::vector<std::string>* files;
+    };
+    std::optional<CreateFor> createFor_;
+    std::vector<std::size_t> created_;  // the jobs it declared, by index into out_.jobs
+    std::string createdPrefix_;          // their ids' prefix, while its body is evaluated
+    std::size_t createdCount_ = 0;
+
+    // The id of the next job the rule declares: <rule>#<n>, or for a job
+    // that a for each creates, its creating job's id, the for each's index
+    // and the job's number, which don't change the ids of the jobs declared
+    // after the for each.
+    std::string jobId(const RuleRun& run) {
+        if (!createdPrefix_.empty()) return std::format("{}{}", createdPrefix_, createdCount_++);
+        return std::format("{}{}#{}", prefix_, run.def.name, out_.jobs.size());
+    }
+
+    // The pattern of a for each's list outputs(<pattern>), if the list is
+    // outputs() of a string with * or ** (DSL-031 rule 1).
+    std::optional<std::string> createdPattern(const Expr& e, const Scope& scope, RuleRun& run) {
+        if (e.kind != Expr::Kind::call || e.args.size() != 2 || e.args[0]->kind != Expr::Kind::name || e.args[0]->text != "outputs") return std::nullopt;
+        auto r = Evaluate(*e.args[1], scope, ruleContext(run));
+        if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
+        const Value& v = std::get<Value>(r);
+        if (!v.IsPlainString() || !IsCreatedPattern(v.Plain())) return std::nullopt;
+        return v.Plain();
+    }
+
+    // What the body of a for each over outputs(<pattern>) may not hold
+    // (DSL-031 rule 3): params, tool, use, export and provide lines, and a
+    // for each over outputs(<pattern>) written in place; also in its
+    // switches' cases and its for each blocks.
+    void checkCreatedBody(const std::vector<Stmt>& stmts, const std::string& file, const std::string& pattern) {
+        for (const auto& s : stmts) {
+            auto bad = [&](const std::string& what) {
+                fail(file, s.pos,
+                     std::format("{} can't be in the body of the for each over outputs(\"{}\"), which is evaluated once the job that writes its "
+                                 "files has run: it holds job blocks, let, switch and for each over a list",
+                                 what, pattern));
+            };
+            switch (s.kind) {
+            case Stmt::Kind::param: bad(std::format("the param \"{}\"", s.name)); break;
+            case Stmt::Kind::tool: bad(std::format("the tool \"{}\"", s.name)); break;
+            case Stmt::Kind::use: bad("a use line"); break;
+            case Stmt::Kind::provides: bad(std::format("provide {}", s.name)); break;
+            case Stmt::Kind::block:
+                if (s.keyword == "export") bad("an export block");
+                break;
+            case Stmt::Kind::switch_:
+                for (const auto& c : s.cases) checkCreatedBody(c.body.stmts, file, pattern);
+                break;
+            case Stmt::Kind::for_each: {
+                const Expr& e = *s.value;
+                if (e.kind == Expr::Kind::call && e.args.size() == 2 && e.args[0]->kind == Expr::Kind::name && e.args[0]->text == "outputs" &&
+                    e.args[1]->kind == Expr::Kind::string && IsCreatedPattern(e.args[1]->raw)) {
+                    bad(std::format("the for each over outputs(\"{}\")", e.args[1]->raw));
+                }
+                if (s.body) checkCreatedBody(s.body->stmts, file, pattern);
+                break;
+            }
+            default:
+                break;
+            }
+        }
+    }
+
+    // A for each over outputs(<pattern>) (DSL-031): its creating job is the
+    // job of the rule whose output directory the pattern starts with. Its
+    // body is checked now and evaluated, once per file, only when this
+    // evaluation declares its jobs (createFor_).
+    void creatingForEach(const Stmt& s, const Scope& scope, RuleRun& run, const std::string& pattern) {
+        const std::string& file = run.def.file;
+        if (!createdPrefix_.empty()) {
+            fail(file, s.pos, std::format("the for each over outputs(\"{}\") can't be in the body of another for each over outputs()", pattern));
+        }
+        std::optional<std::size_t> creating;
+        std::string dir;
+        for (std::size_t k : run.jobs) {
+            for (const auto& o : out_.jobs[k].outputs) {
+                if (o.ends_with("/") && pattern.size() > o.size() && pattern.starts_with(o)) {
+                    creating = k;
+                    dir = o;
+                    break;
+                }
+            }
+            if (creating) break;
+        }
+        if (!creating) {
+            fail(file, s.pos,
+                 std::format("the pattern \"{}\" of outputs() must start with an output directory of an earlier job of rule.{}, as \"suites/*.txt\" "
+                             "for a job with outputs = [\"suites/\"], so that its files come from one job",
+                             pattern, run.def.name));
+        }
+        checkCreatedBody(s.body->stmts, file, pattern);
+        // Its variable can't hide a local (DSL-029).
+        if (const LetSite* l = scope.Local(s.name)) {
+            fail(file, s.pos, std::format("the variable \"{}\" of the for each hides the local \"{}\" of {} line {}", s.name, s.name, l->file, l->pos.line));
+        }
+        DeclaredJob& cj = out_.jobs[*creating];
+        cj.creates_for_each = true;
+        const std::size_t index = out_.creating.size();
+        out_.creating.push_back(CreatingForEach{cj.id, dir, pattern, run.def.name, file, s.pos});
+        const std::string creatingId = cj.id;
+        if (!createFor_ || createFor_->index != index) {
+            run.creating.push_back(index);
+            return;
+        }
+        createdPrefix_ = std::format("{}.{}.", creatingId, index);
+        for (const auto& f : *createFor_->files) {
+            Scope inner(&scope);
+            const Value path = Value::Generated(creatingId, f);
+            inner.SetLoopVar(s.name, path, LetSite{file, s.pos, {}});
+            const std::size_t before = out_.jobs.size();
+            try {
+                ruleBody(s.body->stmts, inner, run);
+            } catch (Fail& e) {
+                e.err.message += std::format(" (in the for each over outputs(\"{}\") at {}:{}, for the file \"{}\" of the job {})", pattern, file,
+                                             s.pos.line, f, creatingId);
+                throw;
+            }
+            // Its fingerprint covers its rule, its job block's location,
+            // the file and its creating job (rule 5).
+            for (std::size_t k = before; k < out_.jobs.size(); ++k) {
+                DeclaredJob& j = out_.jobs[k];
+                j.files.emplace_back(CreatedJobFile, std::vector<Value>{Value::String("rule " + j.rule),
+                                                                        Value::String(std::format("job {}:{}:{}", j.file, j.pos.line, j.pos.col)),
+                                                                        Value::String("file " + f), Value::String("by " + creatingId)});
+                created_.push_back(k);
+            }
+        }
+        createdPrefix_.clear();
+        run.creating.push_back(index);
+    }
+
+public:
+    // Evaluates the task again, declaring the jobs of its for each
+    // out_.creating[index] for files (DSL-031).
+    std::vector<DeclaredJob> RunCreated(std::size_t index, const std::vector<std::string>& files) {
+        createFor_ = CreateFor{index, &files};
+        TaskEvaluation all = Run();
+        if (all.creating.size() <= index) throw Fail{Error{t_.file, t_.pos, std::format("the task \"{}\" has no for each over outputs() numbered {}", t_.name, index)}};
+        std::vector<DeclaredJob> out;
+        for (std::size_t k : created_) out.push_back(std::move(all.jobs[k]));
+        return out;
+    }
+
+private:
     void ruleBody(const std::vector<Stmt>& stmts, Scope& scope, RuleRun& run) {
         const std::string& file = run.def.file;
         if (auto e = BlockLets(stmts, scope, file)) throw Fail{*e};
@@ -3454,6 +3616,11 @@ private:
             }
             case Stmt::Kind::for_each: {
                 if (s.name == "none") fail(file, s.pos, ReservedNameMessage("the variable of a for each", s.name));  // DSL-033
+                // One job per file an earlier job writes (DSL-031).
+                if (auto pattern = createdPattern(*s.value, scope, run)) {
+                    creatingForEach(s, scope, run, *pattern);
+                    break;
+                }
                 Value list = eval(*s.value, scope, file, ownDir(file));
                 if (list.IsNone()) {
                     fail(file, s.value->pos,
@@ -4073,7 +4240,7 @@ private:
         if (auto src = p.job.fields.find("source"); src == p.job.fields.end() || !(src->second == header)) return std::nullopt;
         if (p.id.empty()) {
             DeclaredJob j = p.job;
-            j.id = std::format("{}{}#{}", prefix_, run.def.name, out_.jobs.size());
+            j.id = jobId(run);
             if (p.resources) jobResources_[out_.jobs.size()] = *p.resources;
             run.jobs.push_back(out_.jobs.size());
             intern(j);
@@ -4099,7 +4266,7 @@ private:
         j.rule = run.def.name;
         j.file = file;
         j.pos = s.pos;
-        j.id = std::format("{}{}#{}", prefix_, run.def.name, out_.jobs.size());
+        j.id = jobId(run);
         j.tools = run.tools;
         j.hosts = run.hosts;
         for (const auto& h : run.granted) {  // granted by the task's use block (DSL-015)
@@ -4843,7 +5010,7 @@ private:
             j.rule = run.def.name;
             j.file = file;
             j.pos = s.pos;
-            j.id = std::format("{}{}#{}", prefix_, run.def.name, out_.jobs.size());
+            j.id = jobId(run);
             j.tools = run.tools;
             j.hosts = run.hosts;
             // The host programs the primitive runs, as cmake (CMAKE-001,
@@ -5153,11 +5320,25 @@ private:
             if (fn != "outputs") return std::nullopt;
             if (args.size() != 1 || !args[0].IsPlainString()) throw EvalError{run.def.file, pos, "outputs takes one extension, as outputs(\".pb.cc\")"};
             std::string ext = args[0].Plain();
+            // A pattern belongs in the list of a for each (DSL-031 rule 2).
+            if (IsCreatedPattern(ext)) {
+                throw EvalError{run.def.file, pos,
+                                std::format("outputs(\"{}\") with * or ** may only be the list of a for each in a rule's body, as for each f in "
+                                            "outputs(\"{}\") {{ job {{ ... }} }}, which declares one job per file",
+                                            ext, ext)};
+            }
             std::vector<Value> out;
             for (std::size_t k : run.jobs) {
                 for (const auto& o : out_.jobs[k].outputs) {
                     if (o.ends_with(ext)) out.push_back(Value::Generated(out_.jobs[k].id, o));
                 }
+            }
+            // The outputs of the jobs the rule's for each blocks create, not
+            // created yet: the creating job's, with a path that stands for
+            // them (DSL-031 rule 10).
+            for (std::size_t c : run.creating) {
+                if (createFor_ && createFor_->index == c) continue;  // they are among run.jobs
+                out.push_back(Value::Generated(out_.creating[c].creating, CreatedOutputsPrefix + ext));
             }
             return Value::List(std::move(out));
         };
@@ -5367,12 +5548,117 @@ std::optional<Error> CheckConfigPresets(const std::string& config, const std::ve
     return std::nullopt;
 }
 
+namespace {
+
+// What a task was evaluated with, kept to evaluate it again when a for each
+// over outputs(<pattern>) declares its jobs (DSL-031): copies, also of what
+// its context points to.
+struct Evaluated {
+    TaskDef t;
+    BoundParams params;
+    Config config;
+    RuleLookup rules;
+    HostLookup hosts;
+    PresetLookup presets;
+    ConfigPresets config_presets;
+    EvalContext ctx;
+    Value deps;
+    std::string prefix;
+    DirectDeps direct;
+    DirectReads direct_reads;
+    std::map<std::string, std::string> session_deps;
+    std::set<std::string> config_reads;
+    gopp::sync::Mutex mu;  // one evaluation at a time: they share direct_reads and config_reads
+};
+
+}  // namespace
+
+bool IsCreatedOutputs(const Value& v, std::string* ext) {
+    if (v.kind != Value::Kind::path || v.producer.empty() || !v.text.starts_with(CreatedOutputsPrefix)) return false;
+    if (ext) *ext = v.text.substr(std::string_view(CreatedOutputsPrefix).size());
+    return true;
+}
+
+std::variant<std::vector<std::string>, std::string> CreatedFiles(const CreatingForEach& f, const std::vector<std::string>& files) {
+    std::vector<std::string> out;
+    for (const auto& p : files) {
+        if (!p.starts_with(f.dir) || p.size() == f.dir.size()) continue;
+        const std::string below = p.substr(f.dir.size());
+        bool ok = below.size() <= 255 && !below.starts_with("/") && !below.ends_with("/") && below.find("//") == std::string::npos;
+        for (char c : below) {
+            if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '_' || c == '-' || c == '+' || c == '/')) ok = false;
+        }
+        for (std::size_t at = 0; ok && at <= below.size();) {
+            std::size_t end = below.find('/', at);
+            if (end == std::string::npos) end = below.size();
+            const std::string_view seg(below.data() + at, end - at);
+            if (seg == "." || seg == "..") ok = false;
+            at = end + 1;
+        }
+        if (!ok) {
+            return std::format("the file \"{}\" it wrote below {} has a name that the for each over outputs(\"{}\") at {}:{} can't create a job for: "
+                               "a name below the directory holds only A-Z, a-z, 0-9, '.', '_', '-', '+' and '/' between parts, no part . or .., "
+                               "and at most 255 bytes",
+                               p, f.dir, f.pattern, f.file, f.pos.line);
+        }
+        if (GlobMatch(f.pattern, p)) out.push_back(p);
+    }
+    if (out.size() > MaxCreatedFiles) {
+        return std::format("it wrote {} files that the for each over outputs(\"{}\") at {}:{} matches below {}, more than the limit of {}", out.size(),
+                           f.pattern, f.file, f.pos.line, f.dir, MaxCreatedFiles);
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
 std::variant<TaskEvaluation, Error> EvaluateTask(const TaskDef& t, const BoundParams& params, const Config& config,
                                                  const RuleLookup& rules, const HostLookup& hosts, EvalContext ctx,
                                                  const Value& deps, const std::string& id_prefix, const PresetLookup& presets, bool inspect,
                                                  const ConfigPresets& config_presets) {
     try {
-        return TaskEvaluator(t, params, config, rules, hosts, std::move(ctx), deps, id_prefix, presets, inspect, config_presets).Run();
+        EvalContext kept = ctx;
+        TaskEvaluation out = TaskEvaluator(t, params, config, rules, hosts, std::move(ctx), deps, id_prefix, presets, inspect, config_presets).Run();
+        if (out.creating.empty()) return out;
+        // Its for each blocks over outputs(<pattern>) declare their jobs in
+        // an evaluation of their own once their creating jobs have run
+        // (DSL-031).
+        auto e = std::make_shared<Evaluated>();
+        e->t = t;
+        e->params = params;
+        e->config = config;
+        e->rules = rules;
+        e->hosts = hosts;
+        e->presets = presets;
+        e->config_presets = config_presets;
+        e->ctx = std::move(kept);
+        e->deps = deps;
+        e->prefix = id_prefix;
+        if (e->ctx.direct) {
+            e->direct = *e->ctx.direct;
+            e->ctx.direct = &e->direct;
+        }
+        if (e->ctx.direct_reads) {
+            e->direct_reads = *e->ctx.direct_reads;
+            e->ctx.direct_reads = &e->direct_reads;
+        }
+        if (e->ctx.session_deps) {
+            e->session_deps = *e->ctx.session_deps;
+            e->ctx.session_deps = &e->session_deps;
+        }
+        if (e->ctx.config_reads) e->ctx.config_reads = &e->config_reads;
+        e->ctx.globs = nullptr;  // the first evaluation recorded them
+        out.create = [e](std::size_t index, const std::vector<std::string>& files) -> std::variant<std::vector<DeclaredJob>, Error> {
+            std::lock_guard lock(e->mu);
+            try {
+                return TaskEvaluator(e->t, e->params, e->config, e->rules, e->hosts, e->ctx, e->deps, e->prefix, e->presets, false, e->config_presets)
+                    .RunCreated(index, files);
+            } catch (const Fail& f) {
+                return f.err;
+            } catch (const EvalError& err) {
+                return err;
+            }
+        };
+        return out;
     } catch (const Fail& f) {
         return f.err;
     } catch (const EvalError& e) {

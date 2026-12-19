@@ -1,4 +1,4 @@
-// A few test cases for Catch2 to split into shards.
+// A few test cases for Catch2, in four suites by their first tag.
 #include <catch_amalgamated.hpp>
 
 #include <string>
@@ -8,7 +8,6 @@ static int add(int a, int b) { return a + b; }
 
 static std::string reverse(std::string s) { return {s.rbegin(), s.rend()}; }
 
-// First, so that with --order decl it runs in shard 0.
 TEST_CASE("this one fails on purpose", "[broken]") {
 #ifdef ALL_PASS
     REQUIRE(add(1, 1) == 2);
