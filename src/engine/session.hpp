@@ -331,6 +331,11 @@ struct SessionResult {
     // 0 succeeded, 1 failed, 2 an error before the build started, 130
     // interrupted (ENGINE-003).
     int exit_code = 0;
+    // Exit code 2 for an error in the recipes: in jolt.workspace or an
+    // included workspace's (DSL-011 rule 10, DSL-022), not of the command
+    // line, client.conf or the machine; jolt monitor keeps watching after
+    // one (ENGINE-017 rule 7).
+    bool recipe_error = false;
     // Errors to show: the one that stopped the build from starting, or those
     // of the failed jobs, in the order the jobs were added.
     std::vector<std::string> errors;

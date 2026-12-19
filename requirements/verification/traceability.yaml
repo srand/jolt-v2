@@ -2846,6 +2846,8 @@ requirements:
       - src/cli/monitor.hpp
       - src/cli/monitor.cpp
       - src/cli/main.cpp
+      - src/cli/build.hpp
+      - src/cli/build.cpp
       - src/files/inputs.hpp
       - src/files/inputs.cpp
       - src/files/files.cpp

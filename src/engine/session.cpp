@@ -733,12 +733,12 @@ public:
         // included workspace's, is found before the build starts: exit
         // code 2 (DSL-011 rule 10, ENGINE-003 rule 13).
         auto ws = parseRecipe(root_, "jolt.workspace", opts_.sources);
-        if (auto* e = std::get_if<std::string>(&ws)) return early(2, *e);
+        if (auto* e = std::get_if<std::string>(&ws)) return recipeError(*e);
         const dsl::File& wsFile = std::get<dsl::File>(ws);
         auto settings = dsl::LoadWorkspaceSettings(wsFile);
-        if (auto* e = std::get_if<dsl::Error>(&settings)) return early(2, e->String());
+        if (auto* e = std::get_if<dsl::Error>(&settings)) return recipeError(e->String());
         settings_ = std::get<dsl::WorkspaceSettings>(settings);
-        if (auto e = checkRulesDirs(wsFile, settings_)) return early(2, *e);
+        if (auto e = checkRulesDirs(wsFile, settings_)) return recipeError(*e);
         // The user's client.conf replaces jolt.workspace's ca, cache and
         // scheduler; an invalid one stops the build before it starts
         // (DSL-026).
@@ -749,16 +749,19 @@ public:
         if (auto* e = std::get_if<std::string>(&toolchains)) return early(1, *e);
         rootToolchains_ = std::get<dsl::Toolchains>(toolchains);
         auto configs = dsl::LoadConfigs(wsFile, std::get<dsl::Toolchains>(toolchains));
-        if (auto* e = std::get_if<dsl::Error>(&configs)) return early(2, e->String());
+        if (auto* e = std::get_if<dsl::Error>(&configs)) return recipeError(e->String());
         configs_ = std::get<std::map<std::string, dsl::Config>>(configs);
         // The toolchain of the builtin configuration host, if it names one
         // (DSL-011).
         auto hostTc = dsl::HostToolchain(settings_.host_toolchain, settings_.host_toolchain_pos, wsFile.path, std::get<dsl::Toolchains>(toolchains));
-        if (auto* e = std::get_if<dsl::Error>(&hostTc)) return early(2, e->String());
+        if (auto* e = std::get_if<dsl::Error>(&hostTc)) return recipeError(e->String());
         hostToolchain_ = std::get<std::optional<dsl::Toolchain>>(hostTc);
         // The workspaces it includes (DSL-022).
         workspaces_.push_back(Workspace::Of("", settings_, false, "", ""));
-        if (auto e = loadIncludes()) return early(e->code, e->error);
+        if (auto e = loadIncludes()) {
+            if (e->code == 2 && e->recipe) return recipeError(e->error);
+            return early(e->code, e->error);
+        }
         // The lock file of the java toolchain of each requested
         // configuration that sets artifacts, checked before the build
         // starts, and the repository its jars come from (JAVA-001 rules 6
@@ -1147,7 +1150,10 @@ public:
         if (defaultsFailed_) res.exit_code = 2;
         // So does an error in a jolt.workspace that is found once every
         // recipe is parsed (DSL-011 rule 10).
-        if (workspaceFailed_) res.exit_code = 2;
+        if (workspaceFailed_) {
+            res.exit_code = 2;
+            res.recipe_error = true;
+        }
         // And an unquoted none in a request for a param that can't be none
         // (DSL-033).
         if (noneFailed_) res.exit_code = 2;
@@ -3788,6 +3794,14 @@ private:
         return early(code, std::move(err));
     }
 
+    // An error in jolt.workspace or an included one, found before the
+    // build starts (DSL-011 rule 10, ENGINE-017 rule 7).
+    SessionResult recipeError(std::string err) {
+        SessionResult r = early(2, std::move(err));
+        r.recipe_error = r.exit_code == 2;
+        return r;
+    }
+
     SessionResult early(int code, std::string err) {
         SessionResult r;
         r.exit_code = code;
@@ -4155,6 +4169,9 @@ private:
     struct IncludeError {
         int code;
         std::string error;
+        // An error of an include entry or an included jolt.workspace, not
+        // of fetching a remote include (ENGINE-017 rule 7).
+        bool recipe = true;
     };
 
     // Checks the include entries of the workspace root's jolt.workspace and
@@ -4199,7 +4216,7 @@ private:
                     }
                     included.emplace(rel, Entry{wfile, inc.pos});
                     auto ready = remoteInclude(inc);
-                    if (auto* e = std::get_if<IncludeError>(&ready)) return IncludeError{e->code, fail(e->error).error};
+                    if (auto* e = std::get_if<IncludeError>(&ready)) return IncludeError{e->code, fail(e->error).error, e->recipe};
                     if (!std::get<bool>(ready)) continue;  // jolt lsp, before any build fetched it (IDE-001)
                     auto loaded = includedSettings(rel);
                     if (auto* e = std::get_if<IncludeError>(&loaded)) return *e;
@@ -4321,17 +4338,17 @@ private:
         const std::string key = ident::Hex(ident::HashBytes("jolt remote include archive\n" + inc.sha256));
         bool cached = cache_->Has(key) && !cache_->ExtractFile(key, j.filename, file);
         if (!cached) {
-            if (auto e = download::Fetch(j, file, opts_.http)) return IncludeError{2, std::format("the remote include can't be fetched: {}", *e)};
+            if (auto e = download::Fetch(j, file, opts_.http)) return IncludeError{2, std::format("the remote include can't be fetched: {}", *e), false};
         }
         // Its root: the one top-level directory that holds every entry,
         // dropped as DOWNLOAD-001's strip drops it, or else the archive's.
         auto entries = download::Entries(j, file);
-        if (auto* e = std::get_if<std::string>(&entries)) return IncludeError{2, std::format("the remote include {}: {}", inc.url, *e)};
+        if (auto* e = std::get_if<std::string>(&entries)) return IncludeError{2, std::format("the remote include {}: {}", inc.url, *e), false};
         if (download::TopDirectory(std::get<std::vector<download::Entry>>(entries))) j.strip = 1;
         const std::string tree = filepath::Join(work, "tree").str();
-        if (auto e = download::Unpack(j, file, tree)) return IncludeError{2, std::format("the remote include {}: {}", inc.url, *e)};
+        if (auto e = download::Unpack(j, file, tree)) return IncludeError{2, std::format("the remote include {}: {}", inc.url, *e), false};
         if (auto [fi, err] = os::Lstat(filepath::Join(tree, "jolt.workspace")); err || !fi->Mode().IsRegular()) {
-            return IncludeError{2, std::format("the remote include {} holds no jolt.workspace at its root", inc.url)};
+            return IncludeError{2, std::format("the remote include {} holds no jolt.workspace at its root", inc.url), false};
         }
         if (!cached) {
             if (auto e = cache_->Store(key, filepath::Join(work, "archive").str(), {j.filename}, "")) {
@@ -4356,6 +4373,7 @@ private:
         if (settings.rules.empty()) return dsl::BuiltinToolchains();
         std::set<std::string> files;
         for (const auto& r : settings.rules) {
+            files::RecordDir(below(root_, r.dir));  // a rules directory jolt monitor watches (ENGINE-017)
             auto [entries, rerr] = os::ReadDir(below(root_, r.dir));
             for (const auto& e : entries) {
                 std::string name = e->Name().str();
@@ -4409,6 +4427,8 @@ private:
             o.root = root_;
             o.start = w.dir;
             o.exclude = std::set<std::string>(w.settings.exclude.begin(), w.settings.exclude.end());
+            // Never watched by jolt monitor (ENGINE-017 rule 2).
+            for (const auto& x : o.exclude) files::RecordExcluded(below(root_, x));
             o.on_recipe = [this](JobContext& ctx, const std::string& rel) { addParse(ctx, rel); };
             o.before_listing = opts_.before_discover;
             if (indexing) {
@@ -4452,6 +4472,7 @@ private:
                         Session* s;
                         ~Done() { s->parsingDone(); }
                     } done{this};
+                    files::RecordDir(below(root_, rules));  // a rules directory jolt monitor watches (ENGINE-017)
                     auto [entries, err] = os::ReadDir(below(root_, rules));
                     for (const auto& e : entries) {
                         std::string name = e->Name().str();

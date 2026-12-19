@@ -30,6 +30,39 @@ TEST(ENGINE017, Rule2_OnlyTheWorkspacesInputsAreWatched) {
     EXPECT_EQ(w.Count(), 5u);
 }
 
+TEST(ENGINE017, Rule2_NothingInAnExcludedDirectoryIsWatched) {
+    // The workspace's exclude list and an included workspace's own,
+    // relative to the workspace root as the session records them.
+    std::set<std::string> excluded = {"/home/u/ws/vendor", "/home/u/ws/third_party/inc/tests", "/home/u/other"};
+    std::set<std::string> files = {
+        "/home/u/ws/app/main.cpp",
+        "/home/u/ws/vendor/x.cpp",
+        "/home/u/ws/vendor/sub/y.cpp",
+        "/home/u/ws/vendors/z.cpp",
+        "/home/u/ws/third_party/inc/tests/t.cpp",
+        "/home/u/ws/third_party/inc/src/s.cpp",
+    };
+    std::set<std::string> dirs = {"/home/u/ws/vendor", "/home/u/ws/vendor/sub", "/home/u/ws/app", "/home/u/ws/rules"};
+    WatchSet w = WorkspaceInputs(root, files, dirs, excluded);
+    EXPECT_EQ(w.files, (std::set<std::string>{"app/main.cpp", "vendors/z.cpp", "third_party/inc/src/s.cpp"}));
+    EXPECT_EQ(w.dirs, (std::set<std::string>{"app", "rules"}));
+    EXPECT_EQ(w.excluded, (std::set<std::string>{"vendor", "third_party/inc/tests"}));
+    EXPECT_EQ(w.Count(), 5u);
+    EXPECT_TRUE(IsExcluded(w.excluded, "vendor"));
+    EXPECT_TRUE(IsExcluded(w.excluded, "vendor/a/b"));
+    EXPECT_FALSE(IsExcluded(w.excluded, "vendors"));
+    EXPECT_FALSE(IsExcluded(w.excluded, "."));
+    // Nothing that happens in one is a change, even in a watched directory.
+    w.dirs.insert(".");
+    PathEvent created;
+    created.created = true;
+    auto same = [] { return true; };
+    EXPECT_FALSE(IsChange(w, "vendor", created, same));
+    EXPECT_FALSE(IsChange(w, "vendor/new.cpp", created, same));
+    EXPECT_TRUE(IsChange(w, "new.cpp", created, same));
+    EXPECT_TRUE(IsChange(w, "rules/new.rules", created, same));
+}
+
 TEST(ENGINE017, Rule2_WorkspacePath) {
     EXPECT_EQ(WorkspacePath(root, "/home/u/ws"), ".");
     EXPECT_EQ(WorkspacePath(root, "/home/u/ws/a/../b.cpp"), "b.cpp");

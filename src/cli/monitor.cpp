@@ -160,6 +160,10 @@ private:
 WatchSet unite(WatchSet a, const WatchSet& b) {
     a.files.insert(b.files.begin(), b.files.end());
     a.dirs.insert(b.dirs.begin(), b.dirs.end());
+    a.excluded.insert(b.excluded.begin(), b.excluded.end());
+    // Nothing in an excluded directory, of either (rule 2).
+    std::erase_if(a.files, [&](const std::string& f) { return IsExcluded(a.excluded, f); });
+    std::erase_if(a.dirs, [&](const std::string& d) { return IsExcluded(a.excluded, d); });
     return a;
 }
 
@@ -182,18 +186,31 @@ std::optional<std::string> WorkspacePath(const std::string& root, std::string_vi
     return rel;
 }
 
-WatchSet WorkspaceInputs(const std::string& root, const std::set<std::string>& files, const std::set<std::string>& dirs) {
+bool IsExcluded(const std::set<std::string>& excluded, const std::string& rel) {
+    for (std::string p = rel; p != ".";) {
+        if (excluded.contains(p)) return true;
+        p = parentOf(p);
+    }
+    return false;
+}
+
+WatchSet WorkspaceInputs(const std::string& root, const std::set<std::string>& files, const std::set<std::string>& dirs,
+                         const std::set<std::string>& excluded) {
     WatchSet w;
+    for (const auto& x : excluded) {
+        if (auto rel = WorkspacePath(root, x); rel && *rel != ".") w.excluded.insert(*rel);
+    }
     for (const auto& f : files) {
-        if (auto rel = WorkspacePath(root, f); rel && *rel != ".") w.files.insert(*rel);
+        if (auto rel = WorkspacePath(root, f); rel && *rel != "." && !IsExcluded(w.excluded, *rel)) w.files.insert(*rel);
     }
     for (const auto& d : dirs) {
-        if (auto rel = WorkspacePath(root, d)) w.dirs.insert(*rel);
+        if (auto rel = WorkspacePath(root, d); rel && !IsExcluded(w.excluded, *rel)) w.dirs.insert(*rel);
     }
     return w;
 }
 
 bool IsChange(const WatchSet& w, const std::string& rel, const PathEvent& e, const std::function<bool()>& same) {
+    if (IsExcluded(w.excluded, rel)) return false;
     if (w.files.contains(rel)) {
         if (e.created || e.removed || e.written) return true;
         return e.attrib && !same();
@@ -287,7 +304,7 @@ int Monitor(BuildOptions bo, const std::string& cwd, io::Writer& out, io::Writer
         return false;
     };
 
-    for (;;) {
+    for (bool first = true;; first = false) {
         // A build as jolt build runs it (rule 4), on a fiber of its own,
         // while changes and interrupts are taken here.
         auto interrupts = make_chan<int>(16);
@@ -297,6 +314,7 @@ int Monitor(BuildOptions bo, const std::string& cwd, io::Writer& out, io::Writer
         auto done = make_chan<int>(1);
         const auto started = std::chrono::steady_clock::now();
         bo.summary = std::make_shared<std::string>();
+        bo.recipe_error = std::make_shared<bool>(false);
         go([bo, cwd, &out, &err, done] { done.trySend(Build(bo, cwd, out, err)); });
         int code = 0;
         bool interrupted = false, cancelled = false;
@@ -334,13 +352,18 @@ int Monitor(BuildOptions bo, const std::string& cwd, io::Writer& out, io::Writer
         files::SetInputLog(nullptr);
         if (fatal) return *fatal;
         if (interrupted) return 130;
+        // A first build that ends with exit code 2 for anything but an
+        // error in the recipes, such as --remote with no scheduler, ends
+        // jolt monitor once jolt build has printed its error (rule 7).
+        const bool recipeError = code == 2 && *bo.recipe_error;
+        if (first && code == 2 && !recipeError && !cancelled) return 2;
         // The build's result and duration (rule 6), where jolt build prints
         // none: an error in the recipes, and a build whose jobs all hit
         // the cache (ENGINE-006 rule 10).
         if (bo.summary->empty()) {
             const std::string took = engine::TotalTimeText(std::chrono::steady_clock::now() - started);
             if (code == 0) fmt::Println(err, "build succeeded in {}", took);
-            else if (code == 2) fmt::Println(err, "build failed in {}: the recipes have errors", took);
+            else if (recipeError) fmt::Println(err, "build failed in {}: the recipes have errors", took);
             else fmt::Println(err, "build failed in {}", took);
         }
         if (cancelled) fmt::Println(err, "the build was cancelled because files changed");
@@ -348,7 +371,7 @@ int Monitor(BuildOptions bo, const std::string& cwd, io::Writer& out, io::Writer
         // What the build read (rule 2); after an error in the recipes, or a
         // cancelled build, which read only part of it, with the inputs of
         // the last build whose evaluation succeeded (rule 7).
-        WatchSet inputs = WorkspaceInputs(root, log.Files(), log.Dirs());
+        WatchSet inputs = WorkspaceInputs(root, log.Files(), log.Dirs(), log.Excluded());
         if (code == 2 || cancelled) {
             inputs = unite(std::move(inputs), lastGood);
         } else {

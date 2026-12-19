@@ -338,12 +338,15 @@ changed: app/src/main.cpp
 What it watches are the inputs of the last build, in the workspace and its
 included workspaces: every file whose content is in a job's fingerprint
 (with the headers a C or C++ compile read), every recipe, rules file and
-`jolt.workspace` the build parsed, and every directory it listed for a
-`glob` or a directory input, so that a file created, deleted or renamed
-there counts too. A file's change is its content, size or modification
-time changing, or the file being deleted or renamed. Nothing outside the
-workspace is watched (toolchains, host programs, `client.conf`, the Nix
-store), nor anything under `.jolt`. The operating system notifies the
+`jolt.workspace` the build parsed, every directory it listed for a
+`glob` or a directory input, and every rules directory it read `.rules` and
+`.classes` files from, so that a file created, deleted or renamed there
+counts too (a new rules file starts a build). A file's change is its
+content, size or modification time changing, or the file being deleted or
+renamed. Nothing outside the workspace is watched (toolchains, host
+programs, `client.conf`, the Nix store), nor anything under `.jolt` or in
+a directory that a workspace's `exclude` list excludes (each included
+workspace's own list). The operating system notifies the
 changes (inotify on Linux, ReadDirectoryChangesW on Windows); nothing is
 polled.
 
@@ -364,7 +367,10 @@ terminal.
 The first Ctrl-C (SIGINT or SIGTERM) stops a running build as `jolt
 build`'s does, then ends `jolt monitor`; a second cancels the running
 jobs. Exit codes: `130` when interrupted; `2` for an error before the first
-build (no `jolt.workspace`, an invalid command line); `1` when the
+build (no `jolt.workspace`, an invalid command line), and when the first
+build ends with exit code `2` for anything but an error in the recipes,
+such as `--remote` with no scheduler configured, after printing the error
+(in a later build, such an error is printed and it keeps watching); `1` when the
 operating system refuses to watch an input, with an error naming it and
 the reason. On Linux, past the limit of inotify watches the error gives
 the limit's value and the sysctl that raises it:

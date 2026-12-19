@@ -428,4 +428,122 @@ TEST_F(MonitorTest, ENGINE017_S12_AnInputOutsideTheWorkspaceIsntWatched) {
     EXPECT_EQ(count(out(), "; Ctrl-C to stop"), 1u) << out();
 }
 
+TEST_F(MonitorTest, ENGINE017_Rule2_FilesInExcludedDirectoriesArentWatched) {
+    // app/vendor is excluded by the workspace's exclude list, and vendor of
+    // the included workspace third_party/inc by its own (DSL-011, DSL-022);
+    // the sources of lib and inc are there.
+    write("jolt.workspace", R"(workspace {
+  default_config = linux-amd64-gcc
+  exclude        = ["app/vendor"]
+  include        = ["third_party/inc"]
+}
+config linux-amd64-gcc {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+}
+)");
+    write("third_party/inc/jolt.workspace", "workspace {\n  exclude = [\"vendor\"]\n}\n");
+    write("third_party/inc/jolt.build", R"(task inc {
+  use rule.cxx.library
+  cxx.sources = glob("vendor/*.cpp")
+}
+)");
+    write("third_party/inc/vendor/inc.cpp", "int inc() { return 0; }\n");
+    write("app/jolt.build", R"(task lib {
+  use rule.cxx.library
+  cxx.sources = glob("vendor/*.cpp")
+}
+task app {
+  requires = [lib, inc]
+  use rule.cxx.executable
+  cxx.sources = glob("src/*.cpp")
+}
+)");
+    write("app/vendor/lib.cpp", "int lib() { return 0; }\n");
+    start({"monitor", "app"});
+    watching(1);
+    EXPECT_NE(out().find("succeeded inc@linux-amd64-gcc"), std::string::npos) << out();
+    // A source changed, and a file created, in each excluded directory.
+    write("app/vendor/lib.cpp", "int lib() { return 1 - 1; }\n");
+    write("app/vendor/more.cpp", "int more() { return 0; }\n");
+    write("third_party/inc/vendor/inc.cpp", "int inc() { return 2 - 2; }\n");
+    write("third_party/inc/vendor/more.cpp", "int more2() { return 0; }\n");
+    gopp::time::Sleep(gopp::time::Millisecond * 1500);
+    EXPECT_EQ(count(out(), "changed: "), 0u) << out();
+    // Still watching the inputs outside them.
+    write("app/src/main.cpp", "int lib();\nint main() { return lib() * 1; }\n");
+    ASSERT_TRUE(waitFor("changed: ", 1, std::chrono::seconds(30))) << out();
+    watching(2);
+    EXPECT_EQ(count(out(), "changed: app/src/main.cpp\n"), 1u) << out();
+}
+
+TEST_F(MonitorTest, ENGINE017_Rule2_ARulesFileCreatedInARulesDirectoryStartsABuild) {
+    write("jolt.workspace", R"(workspace {
+  default_config = linux-amd64-gcc
+  rules          = "rules"
+}
+config linux-amd64-gcc {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+}
+)");
+    write("rules/base.rules", "");
+    start({"monitor", "app"});
+    watching(1);
+    write("rules/extra.rules", "");
+    ASSERT_TRUE(waitFor("changed: rules/extra.rules\n", 1, std::chrono::seconds(30))) << out();
+    watching(2);
+    write("rules/more.classes", "");
+    ASSERT_TRUE(waitFor("changed: rules/more.classes\n", 1, std::chrono::seconds(30))) << out();
+    watching(3);
+    RemoveAll(Join(ws, "rules", "extra.rules"));
+    ASSERT_TRUE(waitFor("changed: rules/extra.rules\n", 2, std::chrono::seconds(30))) << out();
+    watching(4);
+    EXPECT_EQ(out().find("failed"), std::string::npos) << out();
+}
+
+TEST_F(MonitorTest, ENGINE017_Rule7_AFirstBuildsExitCode2ThatIsntARecipeErrorEndsMonitor) {
+    // --remote with no scheduler configured (ENGINE-003 rule 13).
+    start({"monitor", "--remote", "app"});
+    EXPECT_EQ(exitCode(std::chrono::seconds(120)), 2) << out();
+    // The error, as jolt build prints it.
+    EXPECT_NE(out().find("needs a scheduler in jolt.workspace or client.conf"), std::string::npos) << out();
+    EXPECT_EQ(out().find("; Ctrl-C to stop"), std::string::npos) << out();
+}
+
+TEST_F(MonitorTest, ENGINE017_Rule7_AFirstBuildsRecipeErrorKeepsMonitorWatching) {
+    // An error in jolt.workspace, which jolt build reports with exit code 2.
+    write("jolt.workspace", "workspace {\n  default_config = = linux-amd64-gcc\n}\n");
+    start({"monitor", "app"});
+    watching(1);
+    EXPECT_NE(out().find("jolt.workspace:2:"), std::string::npos) << out();
+    EXPECT_NE(out().find("the recipes have errors"), std::string::npos) << out();
+    EXPECT_TRUE(running()) << out();
+}
+
+TEST_F(MonitorTest, ENGINE017_Rule7_ALaterBuildsExitCode2IsPrintedAndMonitorKeepsWatching) {
+    start({"monitor", "app"});
+    watching(1);
+    // client.conf made invalid, which stops a build before it starts
+    // (DSL-026), then a source saved.
+    const std::string conf = Join(config, "jolt", "client.conf");
+    WriteFile(conf, "running_interval = 1 s\nno_such_setting = 1\n");
+    write("app/src/main.cpp", "int lib();\nint main() { return lib() + 0; }\n");
+    ASSERT_TRUE(waitFor("changed: app/src/main.cpp\n", 1, std::chrono::seconds(30))) << out();
+    watching(2);
+    const std::string second = after("changed: app/src/main.cpp\n");
+    EXPECT_NE(second.find("no_such_setting"), std::string::npos) << second;
+    EXPECT_NE(second.find("build failed"), std::string::npos) << second;
+    EXPECT_EQ(second.find("the recipes have errors"), std::string::npos) << second;
+    EXPECT_TRUE(running()) << out();
+    // Fixed, the next save builds.
+    WriteFile(conf, "running_interval = 1 s\n");
+    write("app/src/main.cpp", "int lib();\nint main() { return lib() + 1 - 1; }\n");
+    ASSERT_TRUE(waitFor("changed: app/src/main.cpp\n", 2, std::chrono::seconds(30))) << out();
+    watching(3);
+    EXPECT_NE(after("changed: app/src/main.cpp\n", 2).find("build succeeded"), std::string::npos) << out();
+}
+
 }  // namespace

@@ -32,6 +32,12 @@ void InputLog::Dir(std::string_view p) {
     dirs_.insert(std::move(n));
 }
 
+void InputLog::Excluded(std::string_view p) {
+    std::string n = normal(p);
+    std::lock_guard lock(mu_);
+    excluded_.insert(std::move(n));
+}
+
 std::set<std::string> InputLog::Files() const {
     std::lock_guard lock(mu_);
     return files_;
@@ -42,6 +48,11 @@ std::set<std::string> InputLog::Dirs() const {
     return dirs_;
 }
 
+std::set<std::string> InputLog::Excluded() const {
+    std::lock_guard lock(mu_);
+    return excluded_;
+}
+
 void SetInputLog(InputLog* log) { current.store(log, std::memory_order_release); }
 
 void RecordFile(std::string_view p) {
@@ -50,6 +61,10 @@ void RecordFile(std::string_view p) {
 
 void RecordDir(std::string_view p) {
     if (InputLog* log = current.load(std::memory_order_acquire)) log->Dir(p);
+}
+
+void RecordExcluded(std::string_view p) {
+    if (InputLog* log = current.load(std::memory_order_acquire)) log->Excluded(p);
 }
 
 }  // namespace jolt::files
