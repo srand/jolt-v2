@@ -52,8 +52,10 @@ std::optional<std::string> CacheKey(const dsl::DeclaredJob& job);
 // build's status: its tags and race, as " race tags=a,b", "" for neither.
 std::string CacheLabel(const dsl::DeclaredJob& job);
 
-// The go.stdcache job, of id, for a go.build, go.test or go.list job.
-dsl::DeclaredJob StdCacheJob(const std::string& id, const dsl::DeclaredJob& job);
+// The go.stdcache job, of id, for a go.build, go.test or go.list job. It
+// asks for cpus CPUs, the machine's (ENGINE-005 caps them by -j and the
+// machine's limit), and go build -p gets those it was given, ${cpus}.
+dsl::DeclaredJob StdCacheJob(const std::string& id, const dsl::DeclaredJob& job, std::int64_t cpus = 1);
 
 // The go.depcache job, of id, for a go.build, go.test or go.list job,
 // which starts from the go.stdcache job std's cache; nullopt for a job

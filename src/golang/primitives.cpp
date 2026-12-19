@@ -229,7 +229,14 @@ std::string CacheLabel(const dsl::DeclaredJob& job) {
     return label;
 }
 
-dsl::DeclaredJob StdCacheJob(const std::string& id, const dsl::DeclaredJob& job) { return cacheJob("go.stdcache", id, job, "stdcache", {}); }
+dsl::DeclaredJob StdCacheJob(const std::string& id, const dsl::DeclaredJob& job, std::int64_t cpus) {
+    auto c = cacheJob("go.stdcache", id, job, "stdcache", {});
+    c.resources.cpus = cpus < 1 ? 1 : cpus;
+    // go build compiles as many packages at once as the job was given CPUs.
+    c.run.Mut().push_back(text("-p"));
+    c.run.Mut().push_back(withPlaceholder("", "cpus"));
+    return c;
+}
 
 std::string GoSumOf(const dsl::DeclaredJob& job) {
     for (const auto& in : job.inputs) {

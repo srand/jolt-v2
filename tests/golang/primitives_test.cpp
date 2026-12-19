@@ -393,3 +393,12 @@ TEST(GO001, TheGoJobReadsBothCachesBeforeItsGoFlags) {
     EXPECT_NE(args(k).find("--cache=gocache/\n--\n"), std::string::npos) << args(k);
     EXPECT_EQ(args(k).find("--cache=gocache/\n--cache="), std::string::npos);
 }
+
+TEST(GO001, TheStdcacheJobAsksForTheMachinesCpusAndBuildsWithThoseItGets) {
+    auto s = StdCacheJob("std", buildJob(), 16);
+    EXPECT_EQ(s.resources.cpus, 16);
+    EXPECT_NE(args(s).find("-trimpath\n-p\n${cpus}\n"), std::string::npos) << args(s);
+    EXPECT_EQ(StdCacheJob("std", buildJob(), 0).resources.cpus, 1);
+    // The depcache keeps one CPU.
+    EXPECT_EQ(DepCacheJob("dep", buildJob(), "std")->resources.cpus, 1);
+}

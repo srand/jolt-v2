@@ -6475,7 +6475,7 @@ private:
                 const dsl::Toolchain* go = cfg.GoToolchain();
                 const std::string settings = golang::CacheLabel(j);
                 if (!goCaches_.contains(stdId)) {
-                    goCaches_.emplace(stdId, GoCache{golang::StdCacheJob(stdId, j), std::format("{}@{} go.stdcache{}", go ? go->name : std::string("go"), cfg.name, settings), ""});
+                    goCaches_.emplace(stdId, GoCache{golang::StdCacheJob(stdId, j, LogicalCpus()), std::format("{}@{} go.stdcache{}", go ? go->name : std::string("go"), cfg.name, settings), ""});
                 }
                 if (!depId.empty() && !goCaches_.contains(depId)) {
                     const std::string module = sum.size() > 7 ? sum.substr(0, sum.size() - 7) : std::string(".");

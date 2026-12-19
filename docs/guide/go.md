@@ -96,7 +96,9 @@ packages.
   settings and the toolchain's identity (and with cgo the C toolchain's),
   nothing of a module: every Go task of the build with the same settings
   shares one `go.stdcache` job, shown as `go@<config> go.stdcache`, and its
-  cached artifact.
+  cached artifact. It asks for all the machine's CPUs, which `-j` and the
+  machine's limit cap, and compiles that many packages at once (`go build
+  -p`).
 - `go.depcache` starts from a copy of that cache and runs `go build` for
   the packages of each module whose `.zip` `go.modules` fetched, leaving out
   those that don't build for the configuration, and publishes the cache
