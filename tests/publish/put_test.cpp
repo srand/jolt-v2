@@ -1,11 +1,13 @@
 // Unit tests of the primitive http.put (PUBLISH-001): its field checks,
 // its Authorization header forms, its fingerprint's influences, and its
 // requests against a local HTTPS server (integration).
+#include "download/proxy_double.hpp"
 #include "publish/put.hpp"
 #include "sandbox/helper.hpp"
 
 #include <gopp/io.hpp>
 #include <gopp/net/http/httptest.hpp>
+#include <gopp/net/url.hpp>
 #include <gopp/os.hpp>
 #include <gopp/sync.hpp>
 
@@ -264,4 +266,71 @@ TEST_F(HttpPrimitivePutTest, PUBLISH001_AConnectionFailureIsRetried) {
     ASSERT_TRUE(std::holds_alternative<std::string>(r));
     EXPECT_NE(std::get<std::string>(r).find("4 attempts failed"), std::string::npos) << std::get<std::string>(r);
     EXPECT_NE(std::get<std::string>(r).find(url), std::string::npos) << std::get<std::string>(r);
+}
+
+// Rule 2: the upload goes through the proxy of HTTPS_PROXY of this
+// process's environment (as DOWNLOAD-001 rule 18 says), tunnelled with
+// CONNECT, TLS end to end.
+TEST_F(HttpPrimitivePutTest, PUBLISH001_Rule2_TheUploadGoesThroughTheProxyOfHTTPS_PROXY) {
+    ProxyEnv env;
+    ProxyDouble proxy;
+    env.Set("HTTPS_PROXY", proxy.URL());
+    auto [u, err] = gopp::url::Parse(server->URL.view());
+    ASSERT_FALSE(err) << err;
+    // example.com: a name the test certificate covers, which isn't a
+    // loopback address (never proxied).
+    const std::string host = "example.com:" + u.Port().str();
+    download::Options o = options();
+    o.transport = ProxiedTransportTrusting(*server);
+    auto r = publish::Put(job({{"url", Value::String("https://" + host + "/app/1.0/")}}), file, "Bearer s3cr3t", {"s3cr3t"}, o);
+    ASSERT_TRUE(std::holds_alternative<publish::Uploaded>(r)) << std::get<std::string>(r);
+    ASSERT_EQ(received.size(), 1u);
+    EXPECT_EQ(received[0].method, "PUT");
+    EXPECT_EQ(received[0].path, "/app/1.0/app-1.0.tar.gz");
+    EXPECT_EQ(received[0].body, "the archive's bytes");
+    auto got = proxy.Requests();
+    ASSERT_EQ(got.size(), 1u);
+    EXPECT_EQ(got[0].method, "CONNECT");
+    EXPECT_EQ(got[0].target, host);
+}
+
+// Rule 2: the transport http.put gets by default is download::NewTransport,
+// the proxy of the environment's: an http:// URL goes to HTTP_PROXY's.
+TEST(PUBLISH001, Rule2_APlainHttpUploadGoesThroughTheProxyOfHTTP_PROXY) {
+    ProxyEnv env;
+    ProxyDouble proxy;
+    env.Set("HTTP_PROXY", proxy.URL());
+    gopp::sync::Mutex mu;
+    std::string method, path, body;
+    auto origin = gopp::httptest::NewServer(gopp::make_ptr<gopp::http::HandlerFunc>([&](gopp::http::ResponseWriter& w, gopp::http::Request& r) {
+        auto [b, err] = gopp::io::ReadAll(*r.Body);
+        std::lock_guard lock(mu);
+        method = r.Method.str();
+        path = r.URL.Path.str();
+        body = std::string(gopp::asStringView(b));
+        w.WriteHeader(201);
+    }));
+    auto [u, err] = gopp::url::Parse(origin->URL.view());
+    ASSERT_FALSE(err) << err;
+    const std::string dir = Join(TempDir(), "jolt-put-proxy-test-" + std::to_string(gopp::os::Getpid()));
+    RemoveAll(dir);
+    const std::string file = Join(dir, "app-1.0.tar.gz");
+    WriteFile(file, "the archive's bytes");
+    // origin.test resolves nowhere: only the proxy reaches it.
+    auto f = putFields({{"url", Value::String("http://origin.test:" + u.Port().str() + "/app/1.0/")}});
+    auto checked = publish::Check(f, "release.upload");
+    ASSERT_TRUE(std::holds_alternative<publish::PutJob>(checked)) << errorOf(checked);
+    download::Options o;
+    o.waits = {};
+    auto r = publish::Put(std::get<publish::PutJob>(checked), file, "", {}, o);
+    origin->Close();
+    RemoveAll(dir);
+    ASSERT_TRUE(std::holds_alternative<publish::Uploaded>(r)) << std::get<std::string>(r);
+    EXPECT_EQ(method, "PUT");
+    EXPECT_EQ(path, "/app/1.0/app-1.0.tar.gz");
+    EXPECT_EQ(body, "the archive's bytes");
+    auto got = proxy.Requests();
+    ASSERT_EQ(got.size(), 1u);
+    EXPECT_EQ(got[0].method, "PUT");
+    EXPECT_EQ(got[0].target, "http://origin.test:" + u.Port().str() + "/app/1.0/app-1.0.tar.gz");
 }

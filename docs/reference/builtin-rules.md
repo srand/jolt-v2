@@ -994,8 +994,10 @@ It exports no artifact. In a remote build (`--remote`), its jobs run on a
 worker that offers the secret, which sends the requests with its own
 value, and the client needs no secret; the client's line names the URL and
 the status as above. The jobs of a task with `local = true` run on the
-client. The requests don't go through a proxy yet: `HTTPS_PROXY`,
-`HTTP_PROXY` and `NO_PROXY` aren't used.
+client. The requests go through the proxy of `HTTPS_PROXY` (or
+`HTTP_PROXY` for an `http://` URL) of the client's or worker's
+environment, unless `NO_PROXY` names the host, as a download's do
+([downloads](../guide/downloads.md#where-the-request-is-sent-from)).
 
 ## rule.github.release
 
@@ -1066,7 +1068,8 @@ task release.github {
 ```
 
 It exports no artifact. In a remote build, its job runs on a worker that
-offers the secret, as `rule.http.put`'s do.
+offers the secret, as `rule.http.put`'s do. Its requests go through the
+proxy of `HTTPS_PROXY` and `NO_PROXY`, as `rule.http.put`'s do.
 
 ## rule.sbom
 

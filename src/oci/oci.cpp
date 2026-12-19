@@ -233,11 +233,9 @@ public:
     Repository(const Reference& ref, std::string actions, const download::Options& o)
         : ref_(ref), actions_(std::move(actions)), o_(o), base_("https://" + apiHost(ref.registry) + "/v2/" + ref.repository + "/") {
         rt_ = o.transport;
-        if (!rt_) {
-            auto t = gopp::make_ptr<http::Transport>();
-            t->DisableCompression = true;
-            rt_ = t;
-        }
+        // Through the proxy, as for the primitive http (DOCKER-002 rule 2,
+        // DOWNLOAD-001 rule 18).
+        if (!rt_) rt_ = download::NewTransport();
     }
 
     const std::string& Base() const { return base_; }

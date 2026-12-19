@@ -4,6 +4,7 @@
 // HTTPS by the test program, through a transport that trusts its test
 // certificate, with a secret of the client. The double checks the token
 // and the API's headers; nothing reaches the internet.
+#include "download/proxy_double.hpp"
 #include "engine/session.hpp"
 #include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
@@ -13,6 +14,7 @@
 #include <gopp/encoding/json.hpp>
 #include <gopp/io.hpp>
 #include <gopp/net/http/httptest.hpp>
+#include <gopp/net/url.hpp>
 #include <gopp/os.hpp>
 #include <gopp/strings.hpp>
 #include <gopp/sync.hpp>
@@ -365,6 +367,34 @@ TEST_F(GithubReleaseTest, PUBLISH001_S08_AMissingReleaseIsCreatedAndItsAssetsUpl
         EXPECT_EQ(q.version, "2022-11-28") << q.path;
     }
     EXPECT_NE(printed.find("succeeded " + std::string(job) + " " + html("v1.0") + " 2 uploaded, 0 replaced, 0 kept ("), std::string::npos) << printed;
+}
+
+// Rule 2: the API is reached through the proxy of HTTPS_PROXY of the
+// client's process (DOWNLOAD-001 rule 18), with CONNECT and TLS end to end.
+TEST_F(GithubReleaseTest, PUBLISH001_Rule2_TheAPIIsReachedThroughTheProxyOfHTTPS_PROXY) {
+    ProxyEnv proxyEnv;
+    ProxyDouble proxy;
+    proxyEnv.Set("HTTPS_PROXY", proxy.URL());
+    auto [u, err] = gopp::url::Parse(server->URL.view());
+    ASSERT_FALSE(err) << err;
+    // example.com: a name the test certificate covers, which isn't a
+    // loopback address (never proxied).
+    const std::string host = "example.com:" + u.Port().str();
+    release({{"api", "\"https://" + host + "\""}});
+    SessionOptions o = options({"release.github"});
+    o.http.transport = ProxiedTransportTrusting(*server);
+    printed.clear();
+    auto r = RunSession(o);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    std::lock_guard lock(mu);
+    ASSERT_EQ(releases.size(), 1u);
+    EXPECT_EQ(releases[0].assets.size(), 2u);
+    auto got = proxy.Requests();
+    ASSERT_FALSE(got.empty());
+    for (const auto& q : got) {
+        EXPECT_EQ(q.method, "CONNECT");
+        EXPECT_EQ(q.target, host);
+    }
 }
 
 TEST_F(GithubReleaseTest, PUBLISH001_S09_RepeatingASuccessfulReleaseKeepsIdenticalAssets) {

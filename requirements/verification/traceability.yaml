@@ -4424,6 +4424,14 @@ requirements:
       # S23: strip doesn't apply to a single compressed file.
       - kind: acceptance
         ref: tests/acceptance/download_test.cpp#DownloadTest.DOWNLOAD001_S23_StripDoesntApplyToASingleCompressedFile
+      # Rule 18: the transport of Jolt's own requests (download::NewTransport,
+      # also of oci.pull and oci.push, go.modules and every download::Fetch)
+      # goes through the proxy of HTTP_PROXY, HTTPS_PROXY and NO_PROXY of
+      # this process's environment, with go++'s http::Transport::Proxy and
+      # httpproxy::FromEnvironment; tested against a forward proxy the test
+      # program serves (CONNECT for https, absolute URLs for http).
+      - kind: integration
+        ref: tests/download/proxy_test.cpp#ProxyTest.DOWNLOAD001_Rule18
   - id: DOWNLOAD-002
     implementation:
       - src/download/git.hpp
@@ -4910,9 +4918,11 @@ requirements:
   # on a worker that offers caps.secret.<secret> (rules 2 and 8), whose
   # line, in the job's output, the client's line takes in. A github.release
   # job checks every asset before it uploads any, so that replace = false
-  # fails before anything is attached. Pending: the proxy of HTTPS_PROXY,
-  # HTTP_PROXY and NO_PROXY (rule 2, DOWNLOAD-001 rule 18), which Jolt's
-  # HTTP client (go++'s http::Transport, which has no Proxy) doesn't use yet.
+  # fails before anything is attached. Rule 2's proxy: both jobs send their
+  # requests with download::NewTransport (DOWNLOAD-001 rule 18), the proxy
+  # of HTTPS_PROXY, HTTP_PROXY and NO_PROXY of the client's or worker's
+  # process, tested through a forward proxy the test program serves
+  # (tests/download/proxy_double.hpp).
   - id: PUBLISH-001
     implementation:
       - src/publish/put.hpp
@@ -4953,6 +4963,12 @@ requirements:
         ref: tests/acceptance/github_release_test.cpp#GithubReleaseTest.PUBLISH001_Rule8_TheTokenIsNeverShown
       - kind: integration
         ref: tests/acceptance/cluster_test.cpp#CapsClusterTest.PUBLISH001_Rule8_AnUploadRunsOnAWorkerThatOffersItsSecret
+      - kind: integration
+        ref: tests/publish/put_test.cpp#HttpPrimitivePutTest.PUBLISH001_Rule2_TheUploadGoesThroughTheProxyOfHTTPS_PROXY
+      - kind: integration
+        ref: tests/publish/put_test.cpp#PUBLISH001.Rule2_APlainHttpUploadGoesThroughTheProxyOfHTTP_PROXY
+      - kind: acceptance
+        ref: tests/acceptance/github_release_test.cpp#GithubReleaseTest.PUBLISH001_Rule2_TheAPIIsReachedThroughTheProxyOfHTTPS_PROXY
   # DOCKER-004 (ADR-0022): each RUN step is an oci.run job; the sandbox's
   # init is root of a user namespace that newuidmap and newgidmap map onto
   # the user (0) and the subordinate range (1 to 65536); the step's command

@@ -13,6 +13,7 @@
 #include <gopp/errors.hpp>
 #include <gopp/io.hpp>
 #include <gopp/lz4.hpp>
+#include <gopp/net/http/httpproxy.hpp>
 #include <gopp/net/url.hpp>
 #include <gopp/os.hpp>
 #include <gopp/path/filepath.hpp>
@@ -763,14 +764,18 @@ std::pair<gopp::ptr<gopp::http::Response>, gopp::error> RoundTrip(const gopp::pt
     return out;
 }
 
+gopp::ptr<gopp::http::Transport> NewTransport() {
+    auto t = gopp::make_ptr<gopp::http::Transport>();
+    // The bytes as served: no compression asked for, none undone.
+    t->DisableCompression = true;
+    // The proxy (rule 18): localhost and loopback addresses never go through it.
+    t->Proxy = [proxyFor = gopp::httpproxy::FromEnvironment().ProxyFunc()](gopp::http::Request& req) { return proxyFor(req.URL); };
+    return t;
+}
+
 std::optional<std::string> Fetch(const Job& j, const std::string& file, const Options& o) {
     gopp::ptr<gopp::http::RoundTripper> rt = o.transport;
-    if (!rt) {
-        // The bytes as served: no compression asked for, none undone.
-        auto t = gopp::make_ptr<gopp::http::Transport>();
-        t->DisableCompression = true;
-        rt = t;
-    }
+    if (!rt) rt = NewTransport();
     Attempt last;
     std::size_t attempts = 0;
     for (std::size_t k = 0; k <= o.waits.size(); ++k) {

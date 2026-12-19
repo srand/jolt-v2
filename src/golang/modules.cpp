@@ -452,11 +452,9 @@ std::optional<std::string> UnpackZip(const std::string& zip, const std::string& 
 std::optional<std::string> FetchAll(const std::vector<Fetch>& fetches, const std::string& proxy, const std::string& modcache, const std::string& tmp,
                                     const download::Options& o) {
     gopp::ptr<gopp::http::RoundTripper> rt = o.transport;
-    if (!rt) {
-        auto t = gopp::make_ptr<gopp::http::Transport>();
-        t->DisableCompression = true;
-        rt = t;
-    }
+    // Through the proxy, as for the primitive http (GO-003 rule 1,
+    // DOWNLOAD-001 rule 18).
+    if (!rt) rt = download::NewTransport();
     std::size_t n = 0;
     for (const auto& f : fetches) {
         const std::string what = std::format("the module {} {}", f.path, f.version);

@@ -204,9 +204,19 @@ A failed download publishes nothing.
 An `http` job runs no command and no sandbox; it and the `git` job
 ([below](#git-repositories)) are the only kinds of job that reach the network, and only its URL and redirects. It runs where
 the task's jobs run, on your machine for a local build, so that machine
-needs outbound access to the URL. It uses the proxies in `HTTP_PROXY`,
-`HTTPS_PROXY` and `NO_PROXY` of the client's environment, which aren't
-part of the fingerprint. It doesn't count toward the CPU limit, and is
+needs outbound access to the URL. It uses the proxies in `HTTP_PROXY`
+(for `http://` URLs) and `HTTPS_PROXY` (for `https://` URLs, tunnelled
+with `CONNECT`, TLS end to end) and `NO_PROXY` of the environment of the
+client, or of the worker that runs it, which aren't part of the
+fingerprint. Their lower-case forms (`https_proxy`, ...) count too, and
+win when both are set. A proxy is a URL or `host[:port]` (`http://` is
+then assumed); its user and password, if it has them
+(`http://user:password@proxy:3128`), are sent to the proxy as a Basic
+`Proxy-Authorization` header. `NO_PROXY` is a comma-separated list of
+hosts that are reached directly: `example.com` (and its subdomains),
+`.example.com` (only the subdomains), an address, a network
+(`10.0.0.0/8`), any of them with a `:port`, or `*` for all; `localhost`
+and loopback addresses are never proxied. It doesn't count toward the CPU limit, and is
 shown like other jobs, by its file name:
 
 ```text

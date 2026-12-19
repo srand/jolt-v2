@@ -84,6 +84,14 @@ struct Options {
     std::shared_ptr<Credentials> credentials;
 };
 
+// The transport of Jolt's own requests when Options gives none: it asks
+// for no compression, and goes through the proxy of HTTP_PROXY (http://),
+// HTTPS_PROXY (https://) and NO_PROXY, or their lower-case forms, in this
+// process's environment, read now: the client's or the worker's
+// (DOWNLOAD-001 rule 18, PUBLISH-001 rule 2), as go++'s
+// httpproxy::FromEnvironment reads them. Not in any fingerprint.
+gopp::ptr<gopp::http::Transport> NewTransport();
+
 // o.ctx, or Background if it is null.
 gopp::ptr<gopp::context::Context> ContextOf(const Options& o);
 

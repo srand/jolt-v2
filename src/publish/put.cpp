@@ -281,11 +281,7 @@ std::string Authorization(const std::string& auth, const std::string& username, 
 std::variant<Uploaded, std::string> Put(const PutJob& j, const std::string& file, const std::string& authorization,
                                         const std::vector<std::string>& redact, const download::Options& o) {
     gopp::ptr<gopp::http::RoundTripper> rt = o.transport;
-    if (!rt) {
-        auto t = gopp::make_ptr<gopp::http::Transport>();
-        t->DisableCompression = true;
-        rt = t;
-    }
+    if (!rt) rt = download::NewTransport();  // through the proxy (rule 2)
     std::vector<std::string> secrets = redact;
     if (!authorization.empty()) secrets.push_back(authorization);
     auto shown = [&](const std::string& s) { return redacted(s, secrets); };

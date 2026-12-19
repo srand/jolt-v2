@@ -168,11 +168,7 @@ public:
     Client(const ReleaseJob& j, const std::string& token, const download::Options& o, const std::function<void(const std::string&)>& log)
         : j_(j), token_(token), o_(o), log_(log) {
         rt_ = o.transport;
-        if (!rt_) {
-            auto t = gopp::make_ptr<http::Transport>();
-            t->DisableCompression = true;
-            rt_ = t;
-        }
+        if (!rt_) rt_ = download::NewTransport();  // through the proxy (rule 2)
     }
 
     // The answer to a request, of any status that isn't retried, or the
