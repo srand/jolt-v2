@@ -312,10 +312,16 @@ RunResult Executor::runK8s(const RunRequest& req, const std::string& root) {
         std::string dir = slash(root, s->text);
         if (!s->producer.empty()) {
             dir = slash(tmp, "schemas");
-            std::string path = s->text.ends_with("/") ? s->text : s->text + "/";
+            // A directory of a job's output, or its whole output: the
+            // root of a laid-out artifact, as rule.tree's tree.dir is
+            // (DSL-037), is the empty path.
+            std::string path = s->text;
+            while (path.ends_with('/')) path.pop_back();
             auto f = fpOf(s->producer);
             if (!f) return failed(std::format("{} isn't another job's output", s->text));
-            if (auto e = cache_.ExtractFile(ident::Hex(*f), path, dir)) return failed(std::format("schemas {}: {}", s->text, *e));
+            os::MkdirAll(dir, 0777);
+            auto e = path.empty() ? cache_.Extract(ident::Hex(*f), dir) : cache_.ExtractFile(ident::Hex(*f), path + "/", dir);
+            if (e) return failed(std::format("schemas {}: {}", s->text, *e));
         }
         auto [entries, derr] = os::ReadDir(dir);
         if (derr) return failed(std::format("schemas {} can't be read: {}", s->text, derr.Error().str()));
