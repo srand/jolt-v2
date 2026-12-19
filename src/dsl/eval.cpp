@@ -922,7 +922,13 @@ private:
             if (r.kind != Value::Kind::list) fail(e.args[1]->pos, std::format("\"in\" needs a list, found {}", r.TypeName()));
             return Value::Bool(std::find(r.items.begin(), r.items.end(), l) != r.items.end());
         }
-        if (op == "/" && placement) return place(e, l, std::move(r));
+        // Outside an export block "<dir>" / <source> places only a path or
+        // a list (DSL-037 rule 1, DSL-039 rule 2): with a string or any
+        // other value on its right, / keeps DSL-002 rule 8's meaning, and
+        // its error for a string on the left.
+        if (op == "/" && placement && (ctx_.export_block || r.kind == Value::Kind::path || r.kind == Value::Kind::list)) {
+            return place(e, l, std::move(r));
+        }
         if (op == "/") return below(e, std::move(l), r);
         if (op == "as") return placeAs(e, std::move(l), r);
         fail(e.pos, std::format("unknown operator \"{}\"", op));
@@ -962,7 +968,8 @@ private:
         const std::string dir = placeTarget(e, l, "directory on the left of \"/\"", true);
         if (!ctx_.export_block) {
             auto one = [&](Value& v) {
-                // A string is a path relative to the file's directory.
+                // A string in a list on the right is a path relative to
+                // the file's directory, as list<path> reads it.
                 if (v.kind == Value::Kind::string) v = Coerce(std::move(v), ValueType::Of(ValueType::Kind::path), e.args[1]->pos);
                 if (v.kind != Value::Kind::path) {
                     fail(e.op_pos, std::format("\"/\" with a string on its left places files, as \"lib\" / tool.lib.files or \"docs\" / glob(\"docs/*.md\"); "
