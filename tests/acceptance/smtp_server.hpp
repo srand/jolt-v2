@@ -108,6 +108,7 @@ private:
 
     void serve(gopp::ptr<gopp::net::Conn> c, bool implicit_tls) {
         Session s;
+        bool recorded = false;
         c->SetDeadline(gopp::time::Now().Add(gopp::time::Duration(std::chrono::seconds(60))));
         if (silent) {
             // Reads what comes, never answering, until the client gives up.
@@ -175,6 +176,13 @@ private:
                 s.data = std::string(gopp::asStringView(b));
                 text->PrintfLine("250 OK queued");
             } else if (verb == "QUIT") {
+                // Recorded before the reply: once the client has read it,
+                // its caller may look at the messages at once.
+                {
+                    std::lock_guard g(mu_);
+                    sessions_.push_back(s);
+                }
+                recorded = true;
                 text->PrintfLine("221 bye");
                 break;
             } else {
@@ -182,6 +190,7 @@ private:
             }
         }
         c->Close();
+        if (recorded) return;
         std::lock_guard g(mu_);
         sessions_.push_back(std::move(s));
     }
