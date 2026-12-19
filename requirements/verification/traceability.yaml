@@ -1721,13 +1721,18 @@ requirements:
       # succeeded counts as succeeded, not running, once it gives its CPUs
       # back (Session::gaveBack_), while it records its fingerprint, uploads
       # and creates jobs; failed if one of those fails. A job on a worker
-      # counts as running until its result, as the client isn't told when
-      # its command succeeded (AttemptCommandSucceeded reaches only the
-      # scheduler).
+      # counts as succeeded once the scheduler relays its worker's
+      # AttemptCommandSucceeded as BuildEvent.job_command_succeeded
+      # (RemoteBuild::Submit's command_succeeded), undone if it returns to
+      # ready. Its succeeded line is held (Session::LineHold) until that
+      # work is done, and printed as a failed line if it failed; a worker's
+      # job's line comes after the client's post-run work too.
       - kind: acceptance
         ref: tests/acceptance/needed_test.cpp#NeededTest.ENGINE006_Rule14_AJobThatGaveItsCpusBackCountsAsSucceededNotRunning
       - kind: acceptance
         ref: tests/acceptance/for_each_outputs_test.cpp#ForEachOutputsTest.ENGINE006_Rule14_AJobThatFailsAfterGivingItsCpusBackCountsAsFailed
+      - kind: acceptance
+        ref: tests/acceptance/remote_test.cpp#RemoteTest.ENGINE006_Rule14_AWorkersJobCountsAsSucceededOnceItsCommandSucceeded
       # Rule 5: a compile's matched include record by its id
       # (cache::IncludeRecordId) and header count (S14, S26).
       - kind: acceptance

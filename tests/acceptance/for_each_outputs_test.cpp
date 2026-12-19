@@ -357,7 +357,9 @@ TEST_F(ForEachOutputsTest, DSL031_Rule11_InspectListsTheJobsACachedListingCreate
 // while it goes on, and as failed from when what it does then fails: here
 // the listing job, whose for each's body has an error (rule 7), fails when
 // it creates its jobs, after giving its CPU back. It is held there
-// (SessionOptions::cpus_given_back) until a status has counted it.
+// (SessionOptions::cpus_given_back) until a status has counted it. Its
+// line comes once it has created its jobs, and so says it failed: no
+// succeeded line.
 TEST_F(ForEachOutputsTest, ENGINE006_Rule14_AJobThatFailsAfterGivingItsCpusBackCountsAsFailed) {
     RuleText t;
     t.inputs = "[f, 3]";
@@ -370,6 +372,10 @@ TEST_F(ForEachOutputsTest, ENGINE006_Rule14_AJobThatFailsAfterGivingItsCpusBackC
     o.cwd = ws;
     o.requests = {"unittests"};
     o.cache_dir = cache;
+    o.print = [this](const std::string& s) {
+        std::lock_guard g(printedMu);
+        printed += s;
+    };
     o.status = [&](const BuildStatus& s) {
         std::lock_guard g(mu);
         seen.push_back(s);
@@ -398,6 +404,8 @@ TEST_F(ForEachOutputsTest, ENGINE006_Rule14_AJobThatFailsAfterGivingItsCpusBackC
     const JobInfo* listing = executed(r, "suites/");
     ASSERT_NE(listing, nullptr) << errors(r);
     EXPECT_EQ(listing->state, State::failed);
+    EXPECT_FALSE(contains(shown(), "succeeded " + job("suites/"))) << shown();
+    EXPECT_TRUE(contains(shown(), "failed " + job("suites/") + " (")) << shown();
     std::lock_guard g(mu);
     ASSERT_TRUE(held.has_value()) << "no status while the listing job was held";
     ASSERT_FALSE(seen.empty());

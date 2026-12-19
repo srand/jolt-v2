@@ -180,8 +180,12 @@ public:
     // never for an attempt that was replaced; RemoteResult::output keeps
     // the current attempt's output as before.
     using OutputFn = std::function<void(std::string_view data, bool to_stderr, const std::string& workspace_dir)>;
+    // command_succeeded is called with true when the command of the job's
+    // current attempt on a worker has succeeded (JobCommandSucceeded), and
+    // with false if the job then returns to ready (ENGINE-006 rule 14);
+    // outside the client's lock.
     std::uint64_t Submit(gopp::ptr<pb::JobDescription> description, bool inputs_ready, std::function<void()> running = {}, bool client_only = false,
-                         OutputFn output = {});
+                         OutputFn output = {}, std::function<void(bool)> command_succeeded = {});
     // Every workspace object of the job's input tree is pushed (DIST-001).
     void InputsReady(std::uint64_t job);
     // Waits until the job is final, or assigned to the client

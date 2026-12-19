@@ -765,6 +765,13 @@ Status Scheduler::FromWorker(const std::string& worker, std::uint64_t connection
         // local copy while the upload continues (DIST-003, ENGINE-003).
         j->command_done = true;
         placement_.JobFinished(j->key, now);
+        // The client counts it as succeeded from now on (ENGINE-006 rule
+        // 14, JobCommandSucceeded).
+        pb::BuildEvent ev;
+        ev.JobCommandSucceeded = make_ptr<pb::JobCommandSucceeded>();
+        ev.JobCommandSucceeded->JobId = j->id;
+        ev.JobCommandSucceeded->Attempt = j->attempt;
+        emit(*b, std::move(ev));
         for (auto dep : j->dependents) updateReadiness(*b, b->jobs.at(dep), now);
         return Status{};
     }

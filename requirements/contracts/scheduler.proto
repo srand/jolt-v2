@@ -452,6 +452,7 @@ message BuildEvent {
     JobOutput job_output = 6;
     JobFinished job_finished = 7;
     ClientAssign client_assign = 8;
+    JobCommandSucceeded job_command_succeeded = 9;
   }
 }
 
@@ -518,6 +519,19 @@ message JobStateChanged {
   // For RUNNING: what the debug level prints before a job's command runs
   // (ENGINE-006), as the worker that runs it reports it.
   CommandDetail command = 6;
+}
+
+// The command of a job's attempt on a worker succeeded, and the worker
+// has given its CPUs back and started uploading its artifact
+// (AttemptCommandSucceeded). The client counts the job as succeeded from
+// now on, though its line waits for JobFinished, which says SUCCEEDED once
+// the upload is done, or FAILED, from when the job counts as failed
+// (ENGINE-006 rule 14). A JobStateChanged for a later attempt (the job
+// returned to ready) undoes it. Not sent for attempts assigned to the
+// client. A client that doesn't know the event ignores it.
+message JobCommandSucceeded {
+  uint64 job_id = 1;
+  uint32 attempt = 2;  // as JobStateChanged.attempt
 }
 
 // Output a job's command printed, in order, as the worker reads it

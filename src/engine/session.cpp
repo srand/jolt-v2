@@ -823,7 +823,10 @@ public:
                 if (!h) h = lint::FallbackHost(n);  // LINT-001 rule 13
                 return h;
             },
-            [this](const std::string& text) { emit(0, text); }, [this](const std::string& line) { emit(2, line + "\n"); });
+            [this](const std::string& text) {
+                if (!holdLine(text, nullptr)) emit(0, text);
+            },
+            [this](const std::string& line) { emit(2, line + "\n"); });
         if (inspect_) executor_->KeepIndexUnchanged();  // ENGINE-009
         if (opts_.jobs) {
             executor_->SetBuildCpus(*opts_.jobs);  // -j (ENGINE-005)
@@ -847,7 +850,8 @@ public:
         });
         executor_->SetJobLines(
             [this](const std::string& line, const std::string& verbose, const std::vector<sandbox::OutputPart>& output, bool succeeded) {
-                emitJobLine(line, verbose, output, succeeded);
+                HeldLine::Parts parts{line, verbose, output};
+                if (!succeeded || !holdLine(line, &parts)) emitJobLine(line, verbose, output, succeeded);
             });
         // Transfer lines on a terminal; none for --remote, whose jobs'
         // transfers happen on workers (ENGINE-006 rule 26).
@@ -1662,6 +1666,80 @@ private:
     // Jobs on this machine whose commands succeeded and that gave their
     // CPUs back, by name: no more running (ENGINE-006 rule 14).
     std::set<std::string> gaveBack_;
+
+    // The succeeded line of a job on this machine, held from its run until
+    // what it does after its command (recording its fingerprint, uploading
+    // to the cluster, creating jobs) is done: printed then, or as a failed
+    // line if that failed (ENGINE-006 rule 14). By job name, under heldMu_.
+    struct HeldLine {
+        struct Parts {
+            std::string line, verbose;
+            std::vector<sandbox::OutputPart> output;
+        };
+        std::optional<std::string> text;  // what the executor printed
+        std::optional<Parts> parts;       // or its job line
+    };
+    gopp::sync::Mutex heldMu_;
+    std::map<std::string, HeldLine> heldLines_;
+
+    // Holds text, the succeeded line of a job whose line is held (with
+    // parts, its job line), if it is one.
+    bool holdLine(const std::string& text, const HeldLine::Parts* parts) {
+        static constexpr std::string_view prefix = "succeeded ";
+        if (!text.starts_with(prefix)) return false;
+        std::lock_guard lock(heldMu_);
+        // The longest name the line starts with, followed by a space.
+        HeldLine* held = nullptr;
+        std::size_t best = 0;
+        for (auto& [name, h] : heldLines_) {
+            if (name.size() <= best || text.size() <= prefix.size() + name.size()) continue;
+            if (text.compare(prefix.size(), name.size(), name) != 0 || text[prefix.size() + name.size()] != ' ') continue;
+            held = &h;
+            best = name.size();
+        }
+        if (!held || held->text || held->parts) return false;
+        if (parts) held->parts = *parts;
+        else held->text = text;
+        return true;
+    }
+
+    // While it lives, the succeeded line of job is held; Print prints it,
+    // succeeded or else failed, and Drop drops it (the job went back to
+    // ready). Printed as it is at the end, if neither was called.
+    class LineHold {
+    public:
+        LineHold(Session& s, std::string job) : s_(s), job_(std::move(job)) {
+            std::lock_guard lock(s_.heldMu_);
+            s_.heldLines_[job_];
+        }
+        LineHold(const LineHold&) = delete;
+        LineHold& operator=(const LineHold&) = delete;
+        ~LineHold() { Print(true); }
+        void Print(bool succeeded) {
+            auto h = take();
+            if (!h) return;
+            auto failed = [](const std::string& line) { return line.starts_with("succeeded ") ? "failed" + line.substr(9) : line; };
+            if (h->parts) {
+                if (succeeded) s_.emitJobLine(h->parts->line, h->parts->verbose, h->parts->output, true);
+                else s_.emitJobLine(failed(h->parts->line), failed(h->parts->verbose), h->parts->output, false);
+            } else if (h->text) {
+                s_.emit(0, succeeded ? *h->text : failed(*h->text));
+            }
+        }
+        void Drop() { take(); }
+
+    private:
+        std::optional<HeldLine> take() {
+            std::lock_guard lock(s_.heldMu_);
+            auto it = s_.heldLines_.find(job_);
+            if (it == s_.heldLines_.end()) return std::nullopt;
+            HeldLine h = std::move(it->second);
+            s_.heldLines_.erase(it);
+            return h;
+        }
+        Session& s_;
+        std::string job_;
+    };
 
     // Marks a job on this machine whose commands succeeded as having given
     // its CPUs back, or (yes false) not, when it goes back to ready.
@@ -3304,6 +3382,7 @@ private:
                 if (!keep.empty()) keepForAfterFailure(id, keep, out);
             };
         }
+        LineHold heldLine(*this, req.name);  // ENGINE-006 rule 14
         HeldCpus cpus(*this, req.name);
         local.hold_cpus = cpus.Hold();
         const auto started = std::chrono::steady_clock::now();
@@ -3345,6 +3424,7 @@ private:
                 remote_->ClientReturned(job, attempt,
                                         std::format("{}: its artifact can't be uploaded to the shared cache {}: {}", req.name, shared_->Url(), *e));
                 givingBack(req.name, false);  // back to ready
+                heldLine.Drop();
                 return {true, std::nullopt};
             }
             // Held for the build, as a worker's (rule 21).
@@ -3357,7 +3437,9 @@ private:
             localOnly_[r.fingerprint] = tree.value_or(r.fingerprint);
         }
         remote_->ClientResult(job, attempt, true, r.fingerprint, {}, ms, 0, localOnly);
-        return {false, createJobs(id)};  // ADR-0004
+        JobError created = createJobs(id);  // ADR-0004
+        heldLine.Print(!created);         // ENGINE-006 rule 14
+        return {false, created};
     }
 
     // The tree of an artifact in the shared cache, held for the build and
@@ -3640,7 +3722,11 @@ private:
         std::uint64_t job_id = remote_->Submit(wire, false, became, clientOnly,
                                                [this, name = req.name](std::string_view data, bool, const std::string& workspaceDir) {
                                                    jobWrote(name, data, workspaceDir);
-                                               });
+                                               },
+                                               // Succeeded once its command has
+                                               // succeeded on its worker
+                                               // (ENGINE-006 rule 14).
+                                               [this, name = req.name](bool yes) { givingBack(name, yes); });
         // Its inputs, pushed while the scheduler already knows it (DIST-001).
         dist::RemoteStore store(*shared_->client(), shared_->Build());
         std::vector<const dist::MerkleTree*> trees = {&mt};
@@ -3718,23 +3804,29 @@ private:
             for (const auto& m : res.mismatch) err += std::format("\n  {}: {} on the client, {} on the worker", m.name, m.client, m.worker);
             return err;
         }
-        line("succeeded");
+        // Its line comes once what it does after its command is done;
+        // if that fails, its line says it failed (ENGINE-006 rule 14).
+        auto ended = [&](JobError e) {
+            line(e ? "failed" : "succeeded");
+            return e;
+        };
         // After a failure, its outputs went only into session artifacts,
         // placed above: nothing is published, and no job reads them
         // (ENGINE-018 rule 5, CACHE-INV-002).
         if (req.after_failure) {
+            ended(std::nullopt);
             ctx.CancelDependents();
             return std::nullopt;
         }
         // An http.put or github.release job publishes nothing (PUBLISH-001
         // rule 2).
-        if (req.job && oci::NeverCached(req.job->kind)) return std::nullopt;
+        if (req.job && oci::NeverCached(req.job->kind)) return ended(std::nullopt);
         recordFingerprint(id, res.fingerprint);  // a compile's is known only now (IDENT-002)
         // Held for the build, and read from the shared cache (DIST-001).
         if (!sharedTree(res.fingerprint, req.name)) {
-            return std::format("{}: its artifact {} can't be read from the shared cache {}", req.name, ident::Hex(res.fingerprint), shared_->Url());
+            return ended(std::format("{}: its artifact {} can't be read from the shared cache {}", req.name, ident::Hex(res.fingerprint), shared_->Url()));
         }
-        return createJobs(id);  // ADR-0004
+        return ended(createJobs(id));  // ADR-0004
     }
 
     // The shared cache of jolt.workspace's cache { url } (CACHE-002), with
@@ -8405,11 +8497,12 @@ private:
                         if (!keep.empty()) keepForAfterFailure(id, keep, out);
                     };
                 }
+                LineHold heldLine(*this, req.name);  // ENGINE-006 rule 14
                 HeldCpus cpus(*this, req.name);
                 req.hold_cpus = cpus.Hold();
                 RunResult r = executor_->Run(req);
-                // Its command has ended, and its line was printed, if any
-                // (ENGINE-006 rule 29).
+                // Its command has ended, and its line was printed, if any,
+                // but for a succeeded line, held (ENGINE-006 rules 14 and 29).
                 jobEnded(req.name);
                 cancellableDone(cancel);
                 if (r.cancelled || (r.error && cancel->Stopped())) {
@@ -8444,7 +8537,9 @@ private:
                 // jobs may read it (DIST-006). A job that publishes nothing
                 // uploads nothing (DOCKER-003).
                 if (shared_ && (!r.hit || (remote_ && local)) && req.taint.empty() && !oci::NeverCached(job->kind)) shared_->Upload(req.name, r.fingerprint);
-                return createJobs(id);                 // ADR-0004
+                JobError created = createJobs(id);  // ADR-0004
+                heldLine.Print(!created);         // ENGINE-006 rule 14
+                return created;
         }}, id));
     }
 

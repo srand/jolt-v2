@@ -131,6 +131,10 @@ struct RemoteBuild::State : std::enable_shared_from_this<State> {
         std::function<void()> running;
         RemoteBuild::OutputFn output_fn;
         bool ran = false;
+        // ENGINE-006 rule 14: told when its attempt's command succeeded
+        // (JobCommandSucceeded), and when a later attempt undid that.
+        std::function<void(bool)> command_succeeded;
+        bool command_done = false;
         // DIST-001: the attempt the scheduler assigned to the client, while
         // the client hasn't reported it; pending until Wait hands it out.
         std::uint32_t client_attempt = 0;
@@ -457,6 +461,17 @@ struct RemoteBuild::State : std::enable_shared_from_this<State> {
                         j.attempt = e.JobState->Attempt;
                         j.output.clear();
                     }
+                    if (j.command_done && e.JobState->State == pb::JobState::READY) {
+                        // Returned to ready after its command succeeded:
+                        // no more succeeded (ENGINE-006 rule 14).
+                        j.command_done = false;
+                        if (j.command_succeeded) {
+                            auto f = j.command_succeeded;
+                            mu.unlock();
+                            f(false);
+                            mu.lock();
+                        }
+                    }
                     if (e.JobState->State == pb::JobState::READY && !std::string_view(e.JobState->Cause).empty()) {
                         j.output.clear();
                         debug(std::format("{} returned to ready: {}", str(j.description->Name), str(e.JobState->Cause)));
@@ -482,6 +497,18 @@ struct RemoteBuild::State : std::enable_shared_from_this<State> {
                     it->second.client_attempt = a->Attempt;
                     it->second.on_client = true;
                     it->second.client_pending = true;
+                }
+            } else if (e.JobCommandSucceeded) {
+                // Counted as succeeded from now on (ENGINE-006 rule 14).
+                auto it = jobs.find(e.JobCommandSucceeded->JobId);
+                if (it != jobs.end() && !it->second.final && e.JobCommandSucceeded->Attempt == it->second.attempt && !it->second.command_done) {
+                    it->second.command_done = true;
+                    if (it->second.command_succeeded) {
+                        auto f = it->second.command_succeeded;
+                        mu.unlock();
+                        f(true);
+                        mu.lock();
+                    }
                 }
             } else if (e.JobOutput) {
                 auto it = jobs.find(e.JobOutput->JobId);
@@ -684,7 +711,7 @@ std::variant<ident::Digest, std::string> RemoteBuild::ClangTidy(std::size_t i) {
 }
 
 std::uint64_t RemoteBuild::Submit(ptr<pb::JobDescription> description, bool inputs_ready, std::function<void()> running, bool client_only,
-                                  OutputFn output) {
+                                  OutputFn output, std::function<void(bool)> command_succeeded) {
     std::uint64_t id;
     pb::ClientEvent e;
     auto cj = make_ptr<pb::ClusterJob>();
@@ -699,6 +726,7 @@ std::uint64_t RemoteBuild::Submit(ptr<pb::JobDescription> description, bool inpu
         j.inputs_ready = inputs_ready;
         j.running = std::move(running);
         j.output_fn = std::move(output);
+        j.command_succeeded = std::move(command_succeeded);
         j.client_only = client_only;
         // Said only once the build was resubmitted: until then the
         // scheduler knows from the client's results (DIST-001 rule 33).

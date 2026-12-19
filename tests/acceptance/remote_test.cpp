@@ -38,6 +38,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <optional>
 #include <sstream>
 
 #include <sys/stat.h>
@@ -190,6 +191,18 @@ public:
         std::lock_guard g(mu_);
         hold_.clear();
     }
+    // While set, a job whose name contains part waits after it reported
+    // that its command succeeded, before it uploads (ENGINE-006 rule 14);
+    // Holding says whether one waits there now.
+    void HoldUpload(std::string part) {
+        std::lock_guard g(mu_);
+        holdUpload_ = std::move(part);
+    }
+    void ReleaseUpload() {
+        std::lock_guard g(mu_);
+        holdUpload_.clear();
+    }
+    bool HoldingUpload() const { return holdingUpload_.load(); }
 
 private:
     Options o_;
@@ -202,6 +215,8 @@ private:
     std::vector<std::string> ran_, toolchains_;
     std::vector<jolt::dist::Description> descriptions_;
     std::string hold_;
+    std::string holdUpload_;
+    std::atomic<bool> holdingUpload_{false};
 
     void loop() {
         while (!stop_.load()) {
@@ -378,6 +393,17 @@ private:
         cs.CommandSucceeded->Attempt = a.Attempt;
         cs.CommandSucceeded->Fingerprint = bytes(std::string(desc.fingerprint.begin(), desc.fingerprint.end()));
         s.Send(cs);
+        for (;;) {
+            std::string hold;
+            {
+                std::lock_guard g(mu_);
+                hold = holdUpload_;
+            }
+            if (hold.empty() || !contains(desc.name, hold) || stop_.load()) break;
+            holdingUpload_.store(true);
+            gopp::time::Sleep(gopp::time::Millisecond * 20);
+        }
+        holdingUpload_.store(false);
         auto up = c.UploadArtifact(build, desc.fingerprint, Join(job, "out"), files, output);
         if (up) return returned("can't upload: " + up.String());
         result.Result->State = pb::JobState::SUCCEEDED;
@@ -865,6 +891,39 @@ TEST_F(RemoteTest, ENGINE006_S42_AWorkersJobIsInTheWindowWhileItRuns) {
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     std::lock_guard g(mu);
     EXPECT_TRUE(seen) << printed;
+}
+
+// Rule 14 for a job on a worker: once its command has succeeded there
+// (JobCommandSucceeded), it counts as succeeded, not running, while the
+// worker uploads its artifact; its line comes when it has finished.
+TEST_F(RemoteTest, ENGINE006_Rule14_AWorkersJobCountsAsSucceededOnceItsCommandSucceeded) {
+    startScheduler();
+    workspace();
+    auto& w = worker({.id = "w1"});
+    w.HoldUpload("pair");
+    gopp::sync::Mutex mu;
+    std::optional<BuildStatus> held;  // a status while the worker holds the upload
+    bool printedEarly = false;
+    const auto started = std::chrono::steady_clock::now();
+    onStatus = [&](const BuildStatus& s) {
+        std::lock_guard g(mu);
+        // The latest while it holds: the client learns of the command's
+        // success a moment after the worker said it.
+        if (w.HoldingUpload()) {
+            held = s;
+            printedEarly = printedEarly || contains(printedNow(), "succeeded pair@");
+        }
+        if ((held && held->running == 0) || std::chrono::steady_clock::now() - started > 20s) w.ReleaseUpload();
+    };
+    auto r = build({"pair"}, ciToken);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    std::lock_guard g(mu);
+    ASSERT_TRUE(held.has_value()) << printed;
+    EXPECT_EQ(held->running, 0u) << "still running while the worker uploads";
+    EXPECT_EQ(held->failed, 0u);
+    EXPECT_GE(held->succeeded, 1u);
+    EXPECT_FALSE(printedEarly) << "its line comes once it has finished\n" << printed;
+    EXPECT_TRUE(contains(printed, "succeeded pair@linux-amd64-gcc job pair.txt (")) << printed;
 }
 
 TEST_F(RemoteTest, ENGINE006_S48_MuteHidesASucceededRemoteJobsOutput) {
