@@ -413,6 +413,10 @@ rule share {
   }
 }
 
+rule mine.copy {
+  param files: map<string, path> = {}
+}
+
 rule take {
   param files: list<path> = []
   use host.jolttest
@@ -544,4 +548,16 @@ TEST(Layout, DSL039_ALayoutValueFormatsCanonically) {
     auto again = jolt::dsl::Format(jolt::dsl::SourceFile{"x.rules", rule, jolt::dsl::FileKind::rules});
     ASSERT_TRUE(std::holds_alternative<std::string>(again));
     EXPECT_EQ(std::get<std::string>(again), rule);
+}
+
+// Rule 5: only the builtin rule.tree's files takes a map or a layout; a
+// workspace rule's map<string, path> param given a layout is rule 3's
+// error. (A workspace rule can't join the family "tree".)
+TEST_F(LayoutTest, DSL039_OnlyTheBuiltinTreesFilesTakesAMapOrALayout) {
+    WriteFile(Join(ws, "build/rules/test.rules"), rulesText("html {\n    files = outputs(\"html/\")\n  }") + layoutRules);
+    WriteFile(Join(ws, "data/a.txt"), "a\n");
+    WriteFile(Join(ws, "jolt.build"), "task p {\n  use rule.mine.copy {\n    files = \"share\" / glob(\"data/*.txt\")\n  }\n}\n");
+    auto r = run({"p"});
+    ASSERT_NE(r.exit_code, 0) << printed;
+    contains(errors(r), {"mine.files is a map<string, path>, which doesn't place files", "jolt.build:3:"});
 }

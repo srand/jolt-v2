@@ -619,7 +619,9 @@ public:
         }
         for (auto& [name, v] : values_) {
             if (v.pieces.empty()) continue;
-            if (auto it = ruleParams.find(name); it != ruleParams.end()) out_.values[name] = combine(name, v, it->second.first);
+            if (auto it = ruleParams.find(name); it != ruleParams.end()) {
+                out_.values[name] = combine(name, v, it->second.first, builtinTreeFiles_.contains(name) && it->second.second == "tree");
+            }
         }
         // File blocks set only per_file params, and match a source (DSL-012).
         for (const auto& b : fileBlocks_) {
@@ -829,6 +831,9 @@ private:
             out_.jobs.push_back(std::move(j));
         }
     }
+    // The addresses of the builtin rule.tree's files param, which takes a
+    // map or a layout (DSL-039 rule 5).
+    std::set<std::string> builtinTreeFiles_;
     std::set<const Stmt*> applied_;     // those applied after the rule export that defines their artifact
     std::string file_;                  // of the part of the task's body being collected
     std::string dir_;                   // its relative paths' directory (PathDir)
@@ -1676,12 +1681,13 @@ private:
 
     // The final value of a task value for a parameter of type t: each piece
     // converted in its own file, then = replaces and += appends.
-    Value combine(const std::string& name, const TaskValue& tv, const ValueType& declared) {
+    Value combine(const std::string& name, const TaskValue& tv, const ValueType& declared, bool treeFiles = false) {
         std::optional<Value> v;
-        // rule.tree's files takes a map<string, path> or a layout (FILES-001
-        // rule 1, DSL-039 rule 5): a layout if its value is one.
+        // The builtin rule.tree's files, and no other param, takes a
+        // map<string, path> or a layout (FILES-001 rule 1, DSL-039 rule 5):
+        // a layout if its value is one.
         ValueType t = declared;
-        if (name == "tree.files" && declared.String() == "map<string, path>" && std::any_of(tv.pieces.begin(), tv.pieces.end(), [](const Piece& p) { return p.value.kind == Value::Kind::list; })) {
+        if (treeFiles && std::any_of(tv.pieces.begin(), tv.pieces.end(), [](const Piece& p) { return p.value.kind == Value::Kind::list; })) {
             t = ValueType::Of(ValueType::Kind::layout);
         }
         const bool listLike = t.kind == ValueType::Kind::list || t.kind == ValueType::Kind::layout;
@@ -2777,6 +2783,7 @@ private:
                                  it->second.first.String(), type.String()));
             }
             declared.emplace(address, std::pair{type, def->name});
+            if (isBuiltin(*def, "tree") && s.name == "files") builtinTreeFiles_.insert(address);
             paramTypes_[s.name] = type;
             if (auto pd = pending.find(s.name); pd != pending.end()) {
                 earlier_ = &scope;
@@ -2801,7 +2808,7 @@ private:
                     tv.pieces.insert(tv.pieces.begin(), Piece{"=", *ps.fallback, def->file, ownDir(def->file), s.value->pos, /*typed=*/true, ValueOrigin{"default", {}, def->file, s.pos, false}});
                 }
                 providedTypes(tv, type, address, s.name, *def, u);
-                v = combine(address, tv, type);
+                v = combine(address, tv, type, isBuiltin(*def, "tree") && s.name == "files");
                 origin = originOf(tv);
                 for (const auto& p : tv.pieces) {
                     if (p.op == "=") written = {p.file, p.pos};
