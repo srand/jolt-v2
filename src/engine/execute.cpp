@@ -33,6 +33,7 @@
 #include "cmake/template.hpp"
 #include "cmake/testrun.hpp"
 #include "docs/docs.hpp"
+#include "dsl/layout.hpp"
 #include "k8s/k8s.hpp"
 #include "k8s/manifests.hpp"
 #include "ident/go.hpp"
@@ -2365,7 +2366,7 @@ std::string RustCoverageTools(const ident::RustToolchain& t, const oci::RootFs* 
 }
 
 bool ExecutesCommands(const std::string& kind) {
-    return !(kind == "http" || kind == "perl.fetch" || kind == "java.artifacts" || kind == "java.report" || kind == "patch" || kind == "tree" || kind == "archive" || kind == "git" || kind == "cxx.embed" || kind == "cxx.embed_header" ||
+    return !(kind == "http" || kind == dsl::LayoutKind || kind == "perl.fetch" || kind == "java.artifacts" || kind == "java.report" || kind == "patch" || kind == "tree" || kind == "archive" || kind == "git" || kind == "cxx.embed" || kind == "cxx.embed_header" ||
              kind == "go.modules" || kind == "rust.crates" || kind == "npm.packages" || kind == "npm.report" || cmake::native::IsImport(kind) || kind == "googletest.report" ||
              kind == "go.report" || kind == "rust.report" || kind == "pytest.report" || kind == "lint.report" || kind == "oci.pull" || kind == "oci.push" ||
              kind == "oci.build" || kind == "coverage.report" || publish::IsPrimitive(kind) || sbom::IsPrimitive(kind) || k8s::RunsNoCommand(kind) || cmake::testrun::IsReport(kind) ||
@@ -3115,6 +3116,35 @@ std::string missingPath(const RunRequest& req, const std::string& producer, cons
         return std::format("{}: the artifact \"{}\" of the dependency \"{}\" has no \"{}\"", req.name, decode(parts[2]), decode(parts[1]), text);
     }
     return std::format("{}: the output of the job \"{}\" has no \"{}\"", req.name, producer, text);
+}
+
+// Whether the tool's files are staged by name, with its task's lib
+// artifact (DSL-037 rules 10 to 12): every file has a place below
+// deps/<config>/<task>/ (req.staged), its programs in one artifact
+// directory, and some file is in the lib/ beside that directory. Returns
+// <config>/<task>. Otherwise the tool's bin artifact is assembled in
+// tools/<name>/ (DSL-008).
+std::optional<std::string> stagedByName(const RunRequest& req, const ToolFiles& tf) {
+    const dsl::Value* prog = tf.program ? &*tf.program : tf.programs.empty() ? nullptr : &tf.programs.begin()->second;
+    if (!prog || tf.files.empty()) return std::nullopt;
+    auto whereOf = [&](const dsl::Value& v) -> const std::string* {
+        auto it = req.staged.find(StagedKey(v.producer, v.text));
+        return it == req.staged.end() ? nullptr : &it->second;
+    };
+    const std::string* w = whereOf(*prog);
+    if (!w || !w->ends_with("/" + prog->text)) return std::nullopt;
+    const std::string art = w->substr(0, w->size() - prog->text.size() - 1);
+    const auto slashAt = art.rfind('/');
+    if (slashAt == std::string::npos) return std::nullopt;
+    const std::string task = art.substr(0, slashAt);
+    bool lib = false;
+    for (const auto& f : tf.files) {
+        const std::string* fw = whereOf(f);
+        if (!fw || !fw->starts_with(task + "/")) return std::nullopt;
+        if (fw->starts_with(task + "/lib/")) lib = true;
+    }
+    if (!lib) return std::nullopt;
+    return task;
 }
 
 // The key of a file of a CMake project's source directory in include
@@ -4505,6 +4535,159 @@ RunResult Executor::runTree(const RunRequest& req, const std::string& root) {
     if (outFiles.empty()) outFiles.push_back("tree");  // an empty tree/ (CACHE-005)
     std::sort(outFiles.begin(), outFiles.end());
     if (auto e = cache_.Store(fp, slash(stage, "out"), outFiles, "")) return failed(*e);
+    print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+    return res;
+}
+
+RunResult Executor::runLayout(const RunRequest& req) {
+    RunResult res;
+    const dsl::DeclaredJob& job = *req.job;
+    auto failNow = [&](const std::string& why) {
+        res.error = std::format("{}: {}", req.name, why);
+        return res;
+    };
+    auto checked = dsl::EntriesOf(job.fields);
+    if (auto* e = std::get_if<std::string>(&checked)) return failNow(*e);
+    const auto& entries = std::get<std::vector<dsl::LayoutEntry>>(checked);
+
+    // ---- the fingerprint: the fingerprints of the jobs that produce the
+    // placed files, and the layout, each source and its place (DSL-037
+    // rule 5, IDENT-001).
+    ident::JobInfluences inf;
+    inf.kind = job.kind;
+    std::vector<std::string> hexes;
+    for (const auto& e : entries) {
+        auto it = req.producers.find(e.source.producer);
+        if (it == req.producers.end()) return failNow(std::format("the source {} isn't another job's output", dsl::SourceText(e)));
+        inf.generated.push_back(ident::GeneratedInput{it->second, e.source.text});
+        const char* kind = e.kind == dsl::LayoutEntry::Kind::under ? "under" : e.kind == dsl::LayoutEntry::Kind::as ? "as" : "default";
+        hexes.push_back(ident::Hex(it->second));
+        ident::Arg arg;
+        for (std::string p : {std::string("entry"), std::string(kind), e.dest, std::to_string(e.strip), hexes.back(), e.source.text}) {
+            arg.push_back({ident::ArgPart::Kind::text, std::move(p), {}});
+        }
+        inf.run.push_back(std::move(arg));
+    }
+    inf.outputs = job.outputs;
+    inf.salt = req.salt;
+    inf.taint = req.taint;
+    res.fingerprint = ident::Fingerprint(inf);
+    const std::string fp = ident::Hex(res.fingerprint);
+    if (req.inspect || req.describe) res.influences = inf;
+    if (req.describe) return res;
+    if (req.inspect ? cache_.Contains(fp) : cache_.Has(fp)) {
+        res.hit = true;
+        if (!req.inspect) debug(std::format("lookup {}: fingerprint {}: hit", req.name, fp));
+        return res;
+    }
+    if (!req.inspect && req.lookup_only) debug(std::format("lookup {}: fingerprint {}: miss", req.name, fp));
+    if (req.lookup_only) return res;
+    const auto once = buildingOnce(fp);
+    std::lock_guard building(*once);
+    if (cache_.Has(fp)) {
+        res.hit = true;
+        return res;
+    }
+
+    // ---- the layout, without a command, a sandbox or CPUs: each file at
+    // its place below the job's own stage.
+    const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", fp.substr(0, 16), randomSuffix()));
+    auto stageMade = cache_.NewStage(stage, {"out", "tmp"});
+    if (auto* e = std::get_if<std::string>(&stageMade)) {
+        res.error = std::format("{}: can't stage the job: {}", stage, *e);
+        return res;
+    }
+    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
+    if (req.started) req.started();
+    auto start = std::chrono::steady_clock::now();
+    std::vector<std::pair<std::string, cache::LocalCache::Linked>> linked;
+    // The hard links to the cache's files go with the stage; removed so,
+    // their files' records keep their change times (CACHE-001 rule 11).
+    struct Unlink {
+        cache::LocalCache& cache;
+        std::vector<std::pair<std::string, cache::LocalCache::Linked>>& linked;
+        ~Unlink() {
+            for (const auto& [hex, l] : linked) cache.RemovePlaced(hex, l);
+        }
+    } unlink{cache_, linked};
+    auto failed = [&](const std::string& why) {
+        res.error = std::format("{}: {}", req.name, why);
+        print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+        return res;
+    };
+    debug(std::format("run {}", req.name));
+    const std::string out = slash(stage, "out");
+    struct Placed {
+        std::size_t entry;
+        std::string path;  // in its job's output
+        files::Item item;
+    };
+    std::map<std::string, Placed> placed;  // by place
+    for (std::size_t k = 0; k < entries.size(); ++k) {
+        const dsl::LayoutEntry& e = entries[k];
+        auto listed = outputEntries(hexes[k], e.source.text);
+        if (auto* err = std::get_if<std::string>(&listed)) return failed(*err);
+        auto& [items, dir] = std::get<0>(listed);
+        std::string base = e.source.text;
+        while (base.ends_with('/')) base.pop_back();
+        for (auto& i : items) {
+            const std::string path = !dir ? base : base.empty() ? i.path : i.path.empty() ? base : base + "/" + i.path;
+            auto at = dsl::PlaceOf(e, path);
+            if (at.index() != 0) return failed(std::get<1>(at));
+            std::string place = std::get<0>(at);
+            if (place.empty()) continue;  // the root itself
+            auto [it, added] = placed.try_emplace(place, Placed{k, path, i});
+            if (added) continue;
+            const Placed& other = it->second;
+            if (other.item.kind == files::Item::Kind::dir && i.kind == files::Item::Kind::dir) continue;
+            if (hexes[other.entry] == hexes[k] && other.path == path) continue;  // the same file
+            return failed(std::format("{} is the place of both {} and {} in the artifact \"{}\"", place, other.path, path,
+                                      job.fields.contains("artifact") ? job.fields.at("artifact").Plain() : std::string()));
+        }
+    }
+    // An empty directory can't hold what is placed below it.
+    for (auto it = placed.begin(); it != placed.end();) {
+        if (it->second.item.kind == files::Item::Kind::dir) {
+            auto next = placed.lower_bound(it->first + "/");
+            if (next != placed.end() && next->first.starts_with(it->first + "/")) {
+                it = placed.erase(it);
+                continue;
+            }
+        }
+        ++it;
+    }
+    for (const auto& [place, p] : placed) {
+        const std::string to = slash(out, place);
+        const std::string& hex = hexes[p.entry];
+        os::MkdirAll(filepath::Dir(to).str(), 0777);
+        if (p.item.kind == files::Item::Kind::dir) {
+            os::MkdirAll(to, 0777);
+            continue;
+        }
+        // A symbolic link stays one, made anew (DSL-037 rule 8).
+        if (p.item.kind == files::Item::Kind::link) {
+            if (auto lec = cache::PlaceLink(p.item.target, to)) return failed(std::format("{} can't be placed at {}: {}", p.path, place, lec.message()));
+            continue;
+        }
+        std::vector<cache::LocalCache::Linked> made;
+        auto err = cache_.ExtractFile(hex, p.path, to, cache::LocalCache::Place::out, &made);
+        for (auto& l : made) linked.emplace_back(hex, std::move(l));
+        if (err) return failed(*err);
+        // With a file, those its job added beside it, as the file a shared
+        // library's soname names (AUTOTOOLS-001 rule 9), beside its place.
+        for (const auto& a : AddedWith(cache_, hex, p.path)) {
+            const std::string beside = slash(filepath::Dir(to).str(), fileName(a));
+            if (exists(beside)) continue;
+            made.clear();
+            err = cache_.ExtractFile(hex, a, beside, cache::LocalCache::Place::out, &made);
+            for (auto& l : made) linked.emplace_back(hex, std::move(l));
+            if (err) return failed(*err);
+        }
+    }
+    std::vector<std::string> outFiles;
+    if (auto err = treeEntries(out, out, true, outFiles)) return failed(std::format("the layout can't be read: {}", errText(err)));
+    std::sort(outFiles.begin(), outFiles.end());
+    if (auto e = cache_.Store(fp, out, outFiles, "")) return failed(*e);
     print_(report("succeeded", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
     return res;
 }
@@ -6898,6 +7081,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (req.job && req.job->kind == "java.artifacts") return runJavaArtifacts(req);  // JAVA-001
     if (req.job && req.job->kind == "patch") return runPatch(req, root);  // PATCH-001
     if (req.job && req.job->kind == "tree") return runTree(req, root);  // FILES-001
+    if (req.job && req.job->kind == dsl::LayoutKind) return runLayout(req);  // DSL-037
     if (req.job && req.job->kind == cmake::tmpl::Kind) return runCMakeTemplate(req, root);  // CMAKE-004
     if (req.job && req.job->kind == "archive") return runArchive(req, root);  // FILES-002
     if (req.job && (req.job->kind == "cxx.embed" || req.job->kind == "cxx.embed_header")) return runEmbed(req, root);  // CXX-014
@@ -9147,6 +9331,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         std::string w = where, t = text;
         while (w.ends_with("/")) w.pop_back();
         while (t.ends_with("/")) t.pop_back();
+        // The whole output, as a laid-out artifact's root (DSL-037).
+        if (t.empty() && text.empty() && !w.empty()) return w;
         if (t.empty() || !w.ends_with("/" + t)) return std::nullopt;
         std::string dir = w.substr(0, w.size() - t.size() - 1);
         if (dir.empty()) return std::nullopt;
@@ -9367,6 +9553,22 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // (DSL-008).
     std::map<std::string, std::string> toolExes;
     for (const auto& [name, tf] : req.tools) {
+        // A program whose task's lib artifact the job gets too (DSL-037
+        // rules 10 to 12): its bin and lib artifacts staged by name, at
+        // deps/<config>/<task>/bin/ and lib/, side by side, so that its
+        // launcher finds ../lib/<name>/ and its rpath $ORIGIN/../lib the
+        // shared libraries.
+        if (auto at = stagedByName(req, tf)) {
+            for (const auto& f : tf.files) {
+                if (auto e = stageDep(f.producer, f.text)) {
+                    res.error = std::format("{}: can't stage the tool {}: {}", req.name, name, *e);
+                    return res;
+                }
+            }
+            if (tf.program) toolExes[name] = slash(slash(stage, "deps"), req.staged.at(StagedKey(tf.program->producer, tf.program->text)));
+            for (const auto& [prog, v] : tf.programs) toolExes[name + "." + prog] = slash(slash(stage, "deps"), req.staged.at(StagedKey(v.producer, v.text)));
+            continue;
+        }
         std::string dir = slash(slash(stage, "tools"), name);
         std::map<std::string, std::string> from;  // path in dir -> where it comes from
         // Its files, and what a link among them names in the same job's
@@ -9449,10 +9651,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // (DSL-034).
     std::map<std::string, std::string> startable;
     for (const auto& [name, tf] : req.tools) {
-        const std::string dir = slash(slash(stage, "tools"), name);
-        if (tf.program && req.run_toolchains.contains(tf.program->producer)) startable[slash(dir, tf.program->text)] = tf.program->producer;
+        if (tf.program && req.run_toolchains.contains(tf.program->producer)) startable[toolExes.at(name)] = tf.program->producer;
         for (const auto& [prog, v] : tf.programs) {
-            if (req.run_toolchains.contains(v.producer)) startable[slash(dir, v.text)] = v.producer;
+            if (req.run_toolchains.contains(v.producer)) startable[toolExes.at(name + "." + prog)] = v.producer;
         }
     }
     // Inside an image, its host programs, system programs and toolchain are

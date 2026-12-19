@@ -15,8 +15,8 @@ and checks their hashes, once: its result is cached.
   the lock.
 - `greeter` requires `text` and builds a program with
   `rule.java.executable` (JAVA-003): `greeter.jar` with `Main-Class` in
-  its manifest, and the launcher `bin/greeter` with the jars it runs,
-  `text.jar`, Guava's and its dependencies', in `bin/lib`.
+  its manifest, and the launcher `bin/greeter`, which runs the jars of
+  `lib/greeter/`: `text.jar`, Guava's and its dependencies'.
 - `text.test` runs JUnit Jupiter tests of the library with
   `rule.java.test` (JAVA-004), in one `java.test` job, or with
   `parallel=true` in one job per test class, and merges the reports into

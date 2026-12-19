@@ -24,6 +24,7 @@
 #include <gopp/syscall.hpp>
 #include <gopp/path/filepath.hpp>
 
+#include <algorithm>
 #include <format>
 #include <map>
 #include <set>
@@ -135,6 +136,18 @@ private:
             std::string cflags = "-O2 -g", ldflags = "-O2 -g";
             for (const auto& f : o_.cflags) cflags += " " + quoted(f);
             for (const auto& f : o_.ldflags) ldflags += " " + quoted(f);
+            // The test programs it runs find the shared libraries they link
+            // where the job has them staged (DSL-037 rule 12).
+            if (o_.mode == "test") {
+                std::vector<std::string> dirs;
+                for (const auto& f : o_.ldflags) {
+                    if (!f.starts_with("/") || !(f.ends_with(".so") || f.find(".so.") != std::string::npos || f.ends_with(".dylib"))) continue;
+                    std::string d = f.substr(0, f.rfind('/'));
+                    if (std::find(dirs.begin(), dirs.end(), d) != dirs.end()) continue;
+                    dirs.push_back(d);
+                    ldflags += " " + quoted("-Wl,-rpath," + d);
+                }
+            }
             e.insert(e.end(), {{"CC", o_.cc}, {"CXX", o_.cxx}, {"CGO_CFLAGS", cflags}, {"CGO_CXXFLAGS", cflags}, {"CGO_LDFLAGS", ldflags}});
         }
         return e;

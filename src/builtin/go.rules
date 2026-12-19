@@ -47,8 +47,15 @@ rule go.executable {
   export modules {
     dir: path = outputs("modcache/")[0]
   }
+  # The shared libraries it links with cgo are in its lib artifact, which
+  # its rpath ../lib finds, except on windows, where they are beside it
+  # (GO-001, DSL-037 rules 12 and 13).
   export bin {
     program = outputs("")[1]
+    files   = (cgo || race) && config.os == "windows" ? unique(deps.shared.files + deps.shared.runtime) : []
+  }
+  export lib {
+    files: list<path> = (cgo || race) && config.os != "windows" ? unique(deps.shared.files + deps.shared.runtime) : []
   }
   # The program and the module cache, for a later use line of the task
   # (DSL-008, GO-003).

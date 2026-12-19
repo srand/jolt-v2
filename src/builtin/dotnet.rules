@@ -71,8 +71,8 @@ rule dotnet.executable {
   }
 
   # The framework-dependent program: the launcher <name> (<name>.cmd for
-  # windows) and lib/ with the assemblies, the packages' runtime assets
-  # and the runtime configuration.
+  # windows) and lib/<name>/ with the assemblies, the packages' runtime
+  # assets and the runtime configuration.
   job dotnet.bin {
     name       = name
     assembly   = outputs(".dll")
@@ -81,11 +81,15 @@ rule dotnet.executable {
     nuget      = unique(nuget_lock(nuget) + deps.dotnet.nuget)
   }
 
-  # The launcher and lib/ beside it: the rule's outputs are <name>.dll,
-  # <name>.pdb, the launcher and lib/, in that order.
+  # The launcher in bin, and lib/<name>/ in lib, as <name>/: the rule's
+  # outputs are <name>.dll, <name>.pdb, the launcher and lib/, in that
+  # order. The launcher finds ../lib/<name>/ relative to itself (DSL-037
+  # rule 10).
   export bin {
     program = outputs("")[2]
-    lib     = outputs("lib/")
+  }
+  export lib {
+    files: list<path> = "." / outputs("lib/", strip = 1)
   }
   # The program, for a later use line of the task (DSL-008).
   provide program = outputs("")[2]

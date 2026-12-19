@@ -75,8 +75,8 @@ rule java.executable {
     dep_maven     = deps.java.maven
   }
 
-  # The program: lib/ with its jar and those of its class path, and its
-  # launcher bin/<name> (JAVA-003 rule 5).
+  # The program: lib/<name>/ with its jar and those of its class path, and
+  # its launcher <name> (JAVA-003 rule 5).
   job java.bin {
     name       = name
     main_class = main_class
@@ -91,10 +91,14 @@ rule java.executable {
     jar: list<path>     = outputs(".jar")
     maven: list<string> = maven
   }
-  # The launcher is the program; lib/ goes with it (JAVA-003 rule 6).
+  # The launcher is the program, in bin; its jars are in lib, as <name>/,
+  # which the launcher finds as ../lib/<name>/ (JAVA-003 rule 6, DSL-037
+  # rule 10).
   export bin {
     program = outputs("")[1]
-    files   = [for f in outputs(".jar") if f.dir.name == "lib": f]
+  }
+  export lib {
+    files: list<path> = "." / [for f in outputs(".jar", strip = 1) if f.dir.dir.name == "lib": f]
   }
   # The jar and the launcher, for a later use line of the task (DSL-008).
   provide jar = outputs(".jar")[0]

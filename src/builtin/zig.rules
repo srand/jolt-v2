@@ -31,8 +31,15 @@ rule zig.executable {
     libs        = unique(deps.archive.libs + deps.shared.libs)
   }
 
+  # The shared libraries it links with cc are in its lib artifact, which
+  # its rpath ../lib finds, except on windows, where they are beside it
+  # (ZIG-001, DSL-037 rules 12 and 13).
   export bin {
     program = outputs("")[0]
+    files   = cc && config.os == "windows" ? unique(deps.shared.files + deps.shared.runtime) : []
+  }
+  export lib {
+    files: list<path> = cc && config.os != "windows" ? unique(deps.shared.files + deps.shared.runtime) : []
   }
   # The program, for a later use line of the task (DSL-008).
   provide program = outputs("")[0]

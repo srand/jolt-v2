@@ -29,9 +29,10 @@ doesn't change, it is found in the cache and nothing is fetched again.
   passes the package on to the tasks that require it.
 - `greeter` is a program (`rule.dotnet.executable`) that requires `text`.
   Its compile job references `text.dll` and Humanizer's assembly; its
-  `bin` artifact holds the launcher `greeter` and `lib/` with
-  `greeter.dll`, its `greeter.runtimeconfig.json`, `text.dll` and
-  `Humanizer.dll`.
+  `bin` artifact holds the launcher `greeter`, and its `lib` artifact
+  `greeter/` with `greeter.dll`, its `greeter.runtimeconfig.json`,
+  `text.dll` and `Humanizer.dll`, which the launcher finds as
+  `../lib/greeter/`.
 
 ```sh
 jolt build

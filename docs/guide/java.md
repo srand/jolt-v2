@@ -141,13 +141,16 @@ give the same bytes. A library exports the artifact `java`, its jars and
 its Maven artifacts with their versions from the lock
 (`com.google.guava:guava:33.3.1-jre`), which tasks that require it compile
 and run against. `rule.java.executable`'s `bin` artifact holds a launcher
-script `<name>` (`<name>.cmd` on Windows) at its root and, beside it in
-`lib/`, the jars of the program, of the libraries it requires and of their
-Maven artifacts; placed in `.jolt/out`, the launcher is
-`.jolt/out/<config>/<task>/bin/<name>` with `bin/lib/` beside it. The
-launcher runs `$JAVA_HOME/bin/java`, or `java` on `PATH`. Another task's
-rule can run it as a tool (`tool greeter = task greeter`): its jobs then
-get the JDK.
+script `<name>` (`<name>.cmd` on Windows), and its `lib` artifact, in
+`<name>/`, the jars of the program, of the libraries it requires and of
+their Maven artifacts; placed in `.jolt/out`, the launcher is
+`.jolt/out/<config>/<task>/bin/<name>` and the jars are in
+`.jolt/out/<config>/<task>/lib/<name>/`, which the launcher finds as
+`../lib/<name>/` relative to itself, also when the contents of `bin` and
+`lib` are copied to two sibling directories such as `/usr/bin` and
+`/usr/lib` (DSL-037). The launcher runs `$JAVA_HOME/bin/java`, or `java`
+on `PATH`. Another task's rule can run it as a tool (`tool greeter = task
+greeter`): its jobs then get the JDK and both artifacts.
 
 ## Tests
 

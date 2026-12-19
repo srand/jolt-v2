@@ -9,7 +9,7 @@
 // --workspace-ws=<workspace path> --cargo-config=<file> --crates=<dir> --tmp=<dir> --target=<triple>
 // --linker=<cc> --host=<triple> --host-linker=<cc> --cc= --cxx= --ar=
 // --cflag=<flag>... --archive=<file>...
-// --shared=<file>... --lib=<name>... --generated=<dir> --bin=<name>
+// --shared=<file>... --lib=<name>... --link-arg=<arg>... --generated=<dir> --bin=<name>
 // --out=<file> --report=<file> --depfile=<file> --listing=<file>
 // --coverage=<file> --raw=<dir> --profdata=<llvm-profdata> --llvm-cov=<llvm-cov>
 #include "golang/primitives.hpp"
@@ -50,7 +50,7 @@ struct Options {
     // the test binaries write their profiles into, and the rust
     // toolchain's llvm-tools that convert them.
     std::string coverage, raw, profdata, llvm_cov;
-    std::vector<std::string> cflags, archives, shared, libs, args;
+    std::vector<std::string> cflags, archives, shared, libs, args, link_args;
 };
 
 std::string readText(const std::string& p) {
@@ -171,6 +171,15 @@ private:
         for (const auto& a : o_.archives) flags.push_back("-Clink-arg=" + a);
         for (const auto& s : o_.shared) flags.push_back("-Clink-arg=" + s);
         for (const auto& l : o_.libs) flags.push_back("-Clink-arg=-l" + l);
+        for (const auto& a : o_.link_args) flags.push_back("-Clink-arg=" + a);  // the rpath (DSL-037 rule 12)
+        // The test programs it runs find the shared libraries they link
+        // where the job has them staged (DSL-037 rule 12).
+        if (o_.mode == "test") {
+            std::set<std::string> dirs;
+            for (const auto& s : o_.shared) {
+                if (dirs.insert(filepath::Dir(s).str()).second) flags.push_back("-Clink-arg=-Wl,-rpath," + filepath::Dir(s).str());
+            }
+        }
         // The crates instrumented for coverage (COVERAGE-001 rule 6).
         if (!o_.coverage.empty()) {
             flags.push_back("-C");
@@ -494,7 +503,7 @@ std::optional<int> ProgramMain(int argc, char** argv) {
             {"--coverage", &o.coverage}, {"--raw", &o.raw},         {"--profdata", &o.profdata},   {"--llvm-cov", &o.llvm_cov},
         };
         std::map<std::string, std::vector<std::string>*> many = {
-            {"--cflag", &o.cflags}, {"--archive", &o.archives}, {"--shared", &o.shared}, {"--lib", &o.libs}};
+            {"--cflag", &o.cflags}, {"--archive", &o.archives}, {"--shared", &o.shared}, {"--lib", &o.libs}, {"--link-arg", &o.link_args}};
         if (auto s = single.find(key); s != single.end()) {
             *s->second = value;
         } else if (auto m = many.find(key); m != many.end()) {

@@ -619,17 +619,25 @@ std::vector<std::string> filesIn(const std::string& dir) {
 
 }  // namespace
 
-TEST_F(CxxRulesTest, CXX003_S02_SharedLibrariesArePlacedBesideTheExecutable) {
+// CXX-003 rule 4 as DSL-037 rule 11 amends it: the shared libraries are in
+// the lib artifact, flat, and the executable finds them through its rpath
+// $ORIGIN/../lib; a shared library finds those it needs through $ORIGIN.
+TEST_F(CxxRulesTest, CXX003_S02_SharedLibrariesArePlacedInTheLibArtifact) {
     JOLT_SKIP_LINUX_WORKSPACE();
     sharedChain([this](const std::string& r, const std::string& t) { write(r, t); });
     auto r = run({"app"}, true);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    std::string bin = Join(ws, ".jolt/out/linux-amd64-gcc/app/bin");
-    EXPECT_EQ(filesIn(bin), (std::vector<std::string>{"app", "libnet.so", "libutil.so", "libzip.so"}));
-    std::string app = readFile(Join(bin, "app"));
-    std::string runpath = joined(jolt::testing::DynamicStrings(app, 29)) + joined(jolt::testing::DynamicStrings(app, 15));  // DT_RUNPATH, DT_RPATH
-    // $ORIGIN first; a toolchain's linker may add its own directories after it.
-    EXPECT_TRUE(runpath == "$ORIGIN" || runpath.starts_with("$ORIGIN:")) << runpath;
+    std::string bin = Join(ws, ".jolt/out/linux-amd64-gcc/app/bin"), lib = Join(ws, ".jolt/out/linux-amd64-gcc/app/lib");
+    EXPECT_EQ(filesIn(bin), (std::vector<std::string>{"app"}));
+    EXPECT_EQ(filesIn(lib), (std::vector<std::string>{"libnet.so", "libutil.so", "libzip.so"}));
+    auto runpathOf = [](const std::string& elf) {
+        return joined(jolt::testing::DynamicStrings(elf, 29)) + joined(jolt::testing::DynamicStrings(elf, 15));  // DT_RUNPATH, DT_RPATH
+    };
+    // First; a toolchain's linker may add its own directories after it.
+    const std::string app = runpathOf(readFile(Join(bin, "app")));
+    EXPECT_TRUE(app == "$ORIGIN/../lib" || app.starts_with("$ORIGIN/../lib:")) << app;
+    const std::string util = runpathOf(readFile(Join(lib, "libutil.so")));
+    EXPECT_TRUE(util == "$ORIGIN" || util.starts_with("$ORIGIN:")) << util;
 }
 
 TEST_F(CxxRulesTest, CXX003_S03_TheExecutableRunsFromJoltOutWithoutSettings) {
@@ -649,9 +657,90 @@ TEST_F(CxxRulesTest, CXX003_S03_TheExecutableRunsFromJoltOutWithoutSettings) {
 )");
     auto r = run({"app"}, true);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    std::string bin = Join(ws, ".jolt/out/linux-amd64-gcc/app/bin");
-    EXPECT_TRUE(Exists(Join(bin, "libutility.so"))) << joined(filesIn(bin));
+    std::string bin = Join(ws, ".jolt/out/linux-amd64-gcc/app/bin"), lib = Join(ws, ".jolt/out/linux-amd64-gcc/app/lib");
+    EXPECT_TRUE(Exists(Join(lib, "libutility.so"))) << joined(filesIn(lib));
     EXPECT_EQ(runProgram(Join(bin, "app")), "42\n");
+}
+
+namespace {
+
+// Copies the files of from into to (not below), as `cp from/* to/`.
+void copyContents(const std::string& from, const std::string& to) {
+    MkdirAll(to);
+    for (const auto& n : ReadDirNames(from)) ASSERT_TRUE(CopyFile(Join(from, n), Join(to, n))) << n;
+}
+
+}  // namespace
+
+TEST_F(CxxRulesTest, DSL037_S16_ACxxProgramsSharedLibrariesAreALibArtifactThatCanBeCopiedApart) {
+    JOLT_SKIP_LINUX_WORKSPACE();
+    write("core/jolt.build", R"(task core {
+  use rule.cxx.library
+  cxx.sources = ["core.cpp"]
+  cxx.headers = ["core.h"]
+  cxx.shared  = true
+  export headers { incpaths = ["."] }
+}
+)");
+    write("core/core.h", "#pragma once\nint core();\n");
+    write("core/core.cpp", "#include \"core.h\"\nint core() { return 42; }\n");
+    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [core]\n  cxx.sources = [\"main.cpp\"]\n}\n");
+    write("app/main.cpp", "#include <cstdio>\n#include \"core.h\"\nint main() { std::printf(\"%d\\n\", core()); }\n");
+    auto r = run({"app@linux-amd64-gcc"}, true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string root = Join(Dir(ws), "root");
+    copyContents(Join(ws, ".jolt/out/linux-amd64-gcc/app/bin"), Join(root, "usr/bin"));
+    copyContents(Join(ws, ".jolt/out/linux-amd64-gcc/app/lib"), Join(root, "usr/lib"));
+    EXPECT_EQ(ReadDirNames(Join(root, "usr/bin")), (std::vector<std::string>{"app"}));
+    EXPECT_EQ(ReadDirNames(Join(root, "usr/lib")), (std::vector<std::string>{"libcore.so"}));
+    EXPECT_EQ(runProgram(Join(root, "usr/bin/app")), "42\n");
+}
+
+TEST_F(CxxRulesTest, DSL037_S17_AProgramWithoutSharedLibrariesHasAnEmptyLibArtifact) {
+    JOLT_SKIP_LINUX_WORKSPACE();
+    write("jolt.workspace", R"(workspace {
+  default_config = linux-amd64-gcc
+}
+config linux-amd64-gcc {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+}
+config windows-amd64-gcc {
+  os        = "windows"
+  arch      = "amd64"
+  toolchain = "gcc"
+}
+)");
+    // tool requires only static libraries; pkg reads tool.lib.files.
+    write("app/jolt.build", R"(task tool {
+  use rule.cxx.executable
+  requires    = [util]
+  cxx.sources = ["main.cpp"]
+}
+
+task pkg {
+  requires = [tool]
+  use rule.tree
+  tree.files = {for f in tool.lib.files: "lib/" + f.name = f}
+}
+)");
+    // Both configurations evaluate: tool.lib.files reads, empty, so the
+    // tree job places nothing.
+    for (const char* cfg : {"linux-amd64-gcc", "windows-amd64-gcc"}) {
+        auto r = run({std::string("pkg@") + cfg}, false);
+        ASSERT_EQ(r.exit_code, 0) << cfg << ": " << errors(r) << printed;
+        auto trees = jobs(instance(r, std::string("pkg@") + cfg), "tree");
+        ASSERT_EQ(trees.size(), 1u) << cfg;
+        EXPECT_TRUE(trees[0]->inputs.empty()) << cfg;
+    }
+    // Built for linux, the empty lib artifact is an empty directory.
+    auto r = run({"tool@linux-amd64-gcc"}, true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(IsDir(Join(ws, ".jolt/out/linux-amd64-gcc/tool/lib"))) << printed;
+    EXPECT_TRUE(ReadDirNames(Join(ws, ".jolt/out/linux-amd64-gcc/tool/lib")).empty());
+    r = run({"pkg@linux-amd64-gcc"}, true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
 }
 
 TEST_F(CxxRulesTest, CXX002_S09_ASharedLibraryNamesWhatItNeedsAtRunTime) {

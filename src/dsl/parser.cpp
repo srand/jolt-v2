@@ -689,10 +689,22 @@ private:
     }
 
     ExprPtr parseAdd(bool b) {
-        auto l = parseSlash(b);
+        auto l = parseAs(b);
         while (at(Tok::plus)) {
             Pos p = next().pos;
-            l = binary("+", std::move(l), parseSlash(b));
+            l = binary("+", std::move(l), parseAs(b));
+            l->op_pos = p;
+        }
+        return l;
+    }
+
+    // <source> as "<dest>" (DSL-037): tighter than +, looser than /, and
+    // as a contextual word it reserves no name.
+    ExprPtr parseAs(bool b) {
+        auto l = parseSlash(b);
+        if (atWord("as") && !peek().newline_before) {
+            Pos p = next().pos;
+            l = binary("as", std::move(l), parseSlash(b));
             l->op_pos = p;
         }
         return l;
@@ -735,12 +747,27 @@ private:
                 Pos p = next().pos;
                 auto call = makeExpr(Expr::Kind::call, p);
                 call->args.push_back(std::move(e));
-                if (!at(Tok::rparen)) {
+                // An argument, or a named one, name = value, as strip in
+                // outputs("html/", strip = 1) (DSL-037), after the others.
+                auto argument = [&] {
+                    if (at(Tok::ident) && peek(1).kind == Tok::assign) {
+                        Entry en;
+                        en.pos = peek().pos;
+                        en.key = en.raw_key = next().text;
+                        next();  // =
+                        en.value = parseExpr(true);
+                        call->entries.push_back(std::move(en));
+                        return;
+                    }
+                    if (!call->entries.empty()) fail(peek().pos, "an argument without a name comes before the named ones, as in outputs(\"lib/\", strip = 1)");
                     call->args.push_back(parseExpr(true));
+                };
+                if (!at(Tok::rparen)) {
+                    argument();
                     while (at(Tok::comma)) {
                         next();
                         if (at(Tok::rparen)) break;
-                        call->args.push_back(parseExpr(true));
+                        argument();
                     }
                 }
                 expect(Tok::rparen, "\",\" or \")\"");

@@ -62,7 +62,15 @@ empty `go.sum` for a module without any). The task has three jobs:
   `GOSUMDB=off`;
 - the program, named after the package's directory (`svc`, or `server` for
   `package = "./cmd/server"`), is the task's `bin` artifact's program, so
-  other tasks can run it as a tool.
+  other tasks can run it as a tool;
+- with `cgo = true`, the shared libraries it links (`deps.shared`) are in
+  its `lib` artifact, flat, and it is linked with the rpath
+  `$ORIGIN/../lib` (`@loader_path/../lib` on macOS) in `CGO_LDFLAGS`, so
+  that it runs from `.jolt/out/<config>/<task>/bin/` and when `bin` and
+  `lib` are copied to two sibling directories; on Windows they are beside
+  it in `bin`, and `lib` is always published, empty when it needs none
+  (DSL-037). The test programs of rule.go.test find them where their job
+  has them staged.
 
 `go.build` declares `go.mod` and `go.sum` as inputs; every other file
 below the module is a candidate, staged and readable but counted only by

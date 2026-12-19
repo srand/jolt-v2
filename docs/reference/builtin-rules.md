@@ -98,8 +98,9 @@ the same order and link group as a shared library's.
 
 | Artifact | Fields | Produced by |
 | --- | --- | --- |
-| `bin` | `program`: the executable; `files`: the shared libraries it needs, placed beside it, and with msvc its PDB unless `cxx.split_debug` is set; `sanitizers` (`list<string>`): `cxx.sanitizers`; with coverage, also `coverage`, `notes` and `sources`, its own and those of what it links | `cxx.link` |
-| `debug` | `files` (`list<path>`): with `cxx.split_debug`, its debug information, and that of the `debug` artifacts of its dependencies, among them the shared libraries beside it in `bin`; see [Split debug information](#split-debug-information) | `cxx.link` |
+| `bin` | `program`: the executable; `files`: on Windows the DLLs it needs, beside it, and with msvc its PDB unless `cxx.split_debug` is set; `sanitizers` (`list<string>`): `cxx.sanitizers`; with coverage, also `coverage`, `notes` and `sources`, its own and those of what it links | `cxx.link` |
+| `lib` | `files` (`list<path>`): the shared libraries it needs, flat (`lib/libcore.so`), which it finds through its rpath `$ORIGIN/../lib` (`@loader_path/../lib` on macOS); empty on Windows and when it needs none (DSL-037) | the jobs of its dependencies |
+| `debug` | `files` (`list<path>`): with `cxx.split_debug`, its debug information, and that of the `debug` artifacts of its dependencies, among them the shared libraries of its `lib` artifact; see [Split debug information](#split-debug-information) | `cxx.link` |
 
 Like a shared library, it provides `debug`, the `files` of its `debug`
 artifact, as a result for the later use lines of its task (`cxx.debug`
@@ -1253,7 +1254,7 @@ Guide: [Staging and packaging](../guide/packaging.md).
 
 | Artifact | Fields | Transitive |
 | --- | --- | --- |
-| `tree` | `dir = tree/`: the tree | no |
+| `tree` | `dir`: the tree, its files at the artifact's root (`"." / outputs("tree/", strip = 1)[0]`, DSL-037) | no |
 
 A destination is a relative path with `/` as separator, such as
 `"bin/app"`: no empty, `.` or `..` part, no leading or trailing `/` and
@@ -1546,7 +1547,8 @@ and `go.report`. Guide, with the params: [Go programs](../guide/go.md).
 
 | Rule | Artifact | Fields | Transitive |
 | --- | --- | --- | --- |
-| `rule.go.executable` | `bin` | `program`: the program | no |
+| `rule.go.executable` | `bin` | `program`: the program; `files`: on Windows, with `cgo`, the DLLs it links | no |
+| `rule.go.executable` | `lib` | `files`: with `cgo`, the shared libraries it links, flat, found through its rpath `$ORIGIN/../lib`; empty on Windows and otherwise (DSL-037) | no |
 | `rule.go.executable`, `rule.go.test` | `modules` | `dir = modcache/`: the module cache | no |
 | `rule.go.test` | `report` | `files`: `<task>.xml` | no |
 | `rule.go.test` | `junit` (session) | `files`: `<task>.xml`, as `report`, and each `go.test` job's report | no |
@@ -1581,8 +1583,9 @@ toolchain, over the jobs `rust.crates`, `rust.build`, `rust.test`,
 
 | Rule | Artifact | Fields | Transitive |
 | --- | --- | --- | --- |
-| `rule.rust.executable` | `bin` | `program`: the binary | no |
-| `rule.rust.executable`, `rule.rust.test` | `crates` | `dir = crates/`: the crates of `Cargo.lock`, vendored | no |
+| `rule.rust.executable` | `bin` | `program`: the binary; `files`: on Windows, with `cc`, the DLLs it links | no |
+| `rule.rust.executable` | `lib` | `files`: with `cc`, the shared libraries it links, flat, found through its rpath `$ORIGIN/../lib`; empty on Windows and otherwise (DSL-037) | no |
+| `rule.rust.executable`, `rule.rust.test` | `crates` | `dir`: the crates of `Cargo.lock`, vendored, at the artifact's root (`strip = 1`, DSL-037) | no |
 | `rule.rust.test` | `report` | `files`: `<task>.xml` | no |
 | `rule.rust.test` | `junit` (session) | `files`: `<task>.xml`, as `report`, and each `rust.test` job's report | no |
 | `rule.rust.test`, `rust.coverage = true` | `coverage` | `data`, `html` and `sources` (the Cargo workspace), as for `rule.googletest.run` | no |
@@ -1615,7 +1618,8 @@ params: [Zig programs](../guide/zig.md).
 
 | Rule | Artifact | Fields | Transitive |
 | --- | --- | --- | --- |
-| `rule.zig.executable` | `bin` | `program`: the program | no |
+| `rule.zig.executable` | `bin` | `program`: the program; `files`: on Windows, with `cc`, the DLLs it links | no |
+| `rule.zig.executable` | `lib` | `files`: with `cc`, the shared libraries it links, flat, found through its rpath `$ORIGIN/../lib`; empty on Windows and otherwise (DSL-037) | no |
 | `rule.zig.library` | `archive` | `files`: `lib<name>.a` (`<name>.lib` on Windows) | yes |
 | `rule.zig.library`, `shared = true` | `shared` | `files`: `lib<name>.so` (`.dylib`, `<name>.dll`); `runtime` | yes |
 | `rule.zig.library` | `headers` | `files`, `incpaths` and `defines`, empty: an `export headers` block of the task adds the library's C headers | yes |
@@ -1637,7 +1641,8 @@ JUnit tests](../guide/java.md).
 | --- | --- | --- | --- |
 | `rule.java.library` | `java` | `jar`: the task's jar; `maven`: its Maven artifacts with their versions from the lock, `<groupId>:<artifactId>:<version>[:<classifier>]` | yes |
 | `rule.java.executable` | `java` | as `rule.java.library` | yes |
-| `rule.java.executable` | `bin` | `program`: the launcher `<name>` (`<name>.cmd` on Windows) at the artifact's root; `files`: the jars it runs, in `lib/` | no |
+| `rule.java.executable` | `bin` | `program`: the launcher `<name>` (`<name>.cmd` on Windows) at the artifact's root | no |
+| `rule.java.executable` | `lib` | `files`: the jars it runs, in `<name>/`, which the launcher finds as `../lib/<name>/` (DSL-037) | no |
 | `rule.java.test` | `report` | `files`: `<task>.xml` | no |
 | `rule.java.test` | `junit` (session) | `files`: `<task>.xml`, as `report`, and each `java.test` job's report | no |
 
@@ -1663,7 +1668,8 @@ Guide, with the params: [C# and NuGet packages](../guide/dotnet.md).
 | Rule | Artifact | Fields | Transitive |
 | --- | --- | --- | --- |
 | `rule.dotnet.library`, `rule.dotnet.executable` | `dotnet` | `dll`: `<name>.dll`; `pdb`: `<name>.pdb`; `nuget`: the task's packages as `<id>/<version>` of the lock | yes |
-| `rule.dotnet.executable` | `bin` | `program`: the launcher `<name>` (`<name>.cmd` on Windows); `lib`: `lib/` beside it, with the assemblies and the runtime configuration | no |
+| `rule.dotnet.executable` | `bin` | `program`: the launcher `<name>` (`<name>.cmd` on Windows) | no |
+| `rule.dotnet.executable` | `lib` | `files`: `<name>/`, with the assemblies and the runtime configuration, which the launcher finds as `../lib/<name>/` (DSL-037) | no |
 
 `rule.dotnet.library` also provides `dll`, and `rule.dotnet.executable`
 `program`, as results for the later use lines of the task. A
@@ -1731,11 +1737,12 @@ the params: [Documentation](../guide/documentation.md#a-mkdocs-site).
 
 | Rule | Artifact | Fields | Transitive |
 | --- | --- | --- | --- |
-| `rule.mkdocs` | `html` | `dir`: `html/`, the site, with `html/index.html` | no |
+| `rule.mkdocs` | `html` | `dir`: the site, with `index.html` at the artifact's root (`strip = 1`, DSL-037) | no |
 
 In `.jolt/out/<config>/<task>/html/` the site's files are placed directly,
-`index.html` among them, without the job's `html/` directory; the same
-holds for `rule.doxygen`'s `html` and `xml`.
+`index.html` among them, without the job's `html/` directory, as the
+export block places them (`"." / outputs("html/", strip = 1)[0]`,
+DSL-037); the same holds for `rule.doxygen`'s `html` and `xml`.
 
 `rule.mkdocs` also provides `html`, the site's directory, as a result for
 the later use lines of the task. The job reads `config`, every file below
@@ -1752,8 +1759,8 @@ with the params and the tags: [Documentation](../guide/documentation.md#api-docu
 
 | Rule | Artifact | Fields | Transitive |
 | --- | --- | --- | --- |
-| `rule.doxygen` | `html` | `dir`: `html/`, with `html/index.html` | no |
-| `rule.doxygen` | `xml` (with `xml = true`) | `dir`: `xml/`, with `xml/index.xml` | no |
+| `rule.doxygen` | `html` | `dir`: the HTML, with `index.html` at the artifact's root (`strip = 1`, DSL-037) | no |
+| `rule.doxygen` | `xml` (with `xml = true`) | `dir`: the XML, with `index.xml` at the artifact's root (`strip = 1`, DSL-037) | no |
 
 `rule.doxygen` also provides `html` and, with `xml = true`, `xml`, those
 directories, as results for the later use lines of the task. The job runs

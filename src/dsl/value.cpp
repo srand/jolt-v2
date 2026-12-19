@@ -169,7 +169,15 @@ std::string Value::String() const {
     case Kind::integer: return std::to_string(i);
     case Kind::size: return std::format("{} B", i);
     case Kind::duration: return std::format("{} s", i);
-    case Kind::path: return producer.empty() ? "path:" + text : "out:" + producer + "/" + text;
+    case Kind::path: {
+        std::string p = producer.empty() ? "path:" + text : "out:" + producer + "/" + text;
+        if (!place) return p;
+        // Its place in an artifact (DSL-037).
+        const std::string strip = place->strip < 0 ? std::string("\"all\"") : std::to_string(place->strip);
+        if (place->kind == Placement::Kind::as) return p + " as \"" + place->dest + "\"";
+        if (place->kind == Placement::Kind::strip) return p + " strip " + strip;
+        return "\"" + place->dest + "\" / " + p + (place->strip ? " strip " + strip : std::string());
+    }
     case Kind::placeholder: return "${" + text + "}";
     case Kind::tool: return b ? "host." + text : "task " + text + (producer.empty() ? "" : "@" + producer);
     case Kind::none: return "none";
@@ -211,7 +219,7 @@ bool Value::operator==(const Value& o) const {
     case Kind::integer:
     case Kind::size:
     case Kind::duration: return i == o.i;
-    case Kind::path: return text == o.text && producer == o.producer;
+    case Kind::path: return text == o.text && producer == o.producer && SamePlace(*this, o);
     case Kind::placeholder: return text == o.text;
     case Kind::tool: return b == o.b && text == o.text && producer == o.producer;
     case Kind::list: return items == o.items;
@@ -259,8 +267,10 @@ std::size_t ValueHash::operator()(const Value& v) const {
     return h;
 }
 
+bool SamePlace(const Value& a, const Value& b) { return a.place == b.place || (a.place && b.place && *a.place == *b.place); }
+
 bool Identical(const Value& a, const Value& b) {
-    if (a.kind != b.kind || a.b != b.b || a.i != b.i || a.text != b.text || a.producer != b.producer) return false;
+    if (a.kind != b.kind || a.b != b.b || a.i != b.i || a.text != b.text || a.producer != b.producer || !SamePlace(a, b)) return false;
     if (!(a.segments == b.segments) || a.items.size() != b.items.size() || a.entries.size() != b.entries.size()) return false;
     if (!a.items.SharesWith(b.items)) {
         for (std::size_t k = 0; k < a.items.size(); ++k) {

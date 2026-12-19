@@ -338,19 +338,6 @@ std::string WithFixedWorkspace(std::string text, const std::string& root) {
     return text;
 }
 
-bool RootedArtifact(const std::string& kind, const std::string& art) {
-    if (kind == "mkdocs.build") return art == "html";
-    if (kind == "doxygen") return art == "html" || art == "xml";
-    return false;
-}
-
-std::string RootedPath(const std::string& art, const std::string& rel) {
-    const std::string prefix = art + "/";
-    if (rel == art || rel == prefix) return "";
-    if (rel.starts_with(prefix)) return rel.substr(prefix.size());
-    return rel;
-}
-
 std::optional<dsl::HostDef> FallbackHost(const std::string& name) {
     if (name != "doxygen" && name != "dot") return std::nullopt;
     dsl::HostDef h;

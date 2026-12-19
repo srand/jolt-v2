@@ -158,6 +158,10 @@ struct EvalContext {
     const std::map<std::string, std::string>* session_deps = nullptr;
     const std::set<std::string>* session_own = nullptr;
     std::string session_task;
+    // In an export block (DSL-009), where "<dir>" / <source>, <source> as
+    // "<dest>" and outputs(..., strip = N) place files in the artifact
+    // (DSL-037).
+    bool export_block = false;
 };
 
 // The type a param declares (DSL-002), or an error naming an unknown type.

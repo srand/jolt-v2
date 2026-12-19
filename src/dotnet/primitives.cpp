@@ -198,7 +198,8 @@ std::variant<Command, std::string> bin(const FieldValues& f, const Context& ctx)
     c.run.push_back(withPlaceholder("--list=", "tmp", std::string("/") + PackagesFile));
     c.run.push_back(withPath("--assembly=", *assembly));
     c.run.push_back(withPath("--pdb=", *pdb));
-    // The assemblies of the dependencies, in lib/ under their file names:
+    // The assemblies of the dependencies, in lib/<name>/ under their file
+    // names (DSL-037 rule 10):
     // two tasks' with one name are an error (rule 6).
     std::map<std::string, std::string> byName;  // file name -> task
     byName[Lower(filepath::Base(assembly->text).str())] = ctx.task_name;
@@ -209,9 +210,9 @@ std::variant<Command, std::string> bin(const FieldValues& f, const Context& ctx)
         const std::string file = filepath::Base(r.text).str();
         auto [it, added] = byName.emplace(Lower(file), task);
         if (!added && it->second != task) {
-            return std::format("the task \"{}\" lays out the assemblies of the tasks \"{}\" and \"{}\" in lib/ under one file name, {}; give one of "
-                               "them another dotnet.name",
-                               ctx.task_name, it->second, task, file);
+            return std::format("the task \"{}\" lays out the assemblies of the tasks \"{}\" and \"{}\" in lib/{}/ under one file name, {}; give one "
+                               "of them another dotnet.name",
+                               ctx.task_name, it->second, task, name, file);
         }
         c.inputs.push_back(r);
         c.run.push_back(withPath("--ref=" + task + "=", r));
@@ -286,9 +287,9 @@ std::string Launcher(const std::string& name, bool windows) {
         return std::format("@echo off\r\n"
                            "setlocal\r\n"
                            "if defined DOTNET_ROOT (\r\n"
-                           "  \"%DOTNET_ROOT%\\dotnet.exe\" \"%~dp0lib\\{0}.dll\" %*\r\n"
+                           "  \"%DOTNET_ROOT%\\dotnet.exe\" \"%~dp0..\\lib\\{0}\\{0}.dll\" %*\r\n"
                            ") else (\r\n"
-                           "  dotnet \"%~dp0lib\\{0}.dll\" %*\r\n"
+                           "  dotnet \"%~dp0..\\lib\\{0}\\{0}.dll\" %*\r\n"
                            ")\r\n"
                            "exit /b %ERRORLEVEL%\r\n",
                            name);
@@ -303,9 +304,9 @@ std::string Launcher(const std::string& name, bool windows) {
                        "*) dir=. ;;\n"
                        "esac\n"
                        "if [ -n \"$DOTNET_ROOT\" ]; then\n"
-                       "  exec \"$DOTNET_ROOT/dotnet\" \"$dir/lib/{0}.dll\" \"$@\"\n"
+                       "  exec \"$DOTNET_ROOT/dotnet\" \"$dir/../lib/{0}/{0}.dll\" \"$@\"\n"
                        "fi\n"
-                       "exec dotnet \"$dir/lib/{0}.dll\" \"$@\"\n",
+                       "exec dotnet \"$dir/../lib/{0}/{0}.dll\" \"$@\"\n",
                        name);
 }
 

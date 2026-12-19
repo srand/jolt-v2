@@ -14,9 +14,11 @@
 //               --out=<dir> --packages=<dir> --list=<file>
 //               --assembly=<dll> --pdb=<pdb> [--ref=<task>=<dll>...]
 //
-// lays out a framework-dependent program in <out>: lib/ with the
+// lays out a framework-dependent program in <out>: lib/<name>/ with the
 // assemblies, the packages' runtime assets and the runtime configuration,
-// and the launcher <name> (<name>.cmd for windows).
+// and the launcher <name> (<name>.cmd for windows), which finds them in
+// ../lib/<name>/ relative to itself once its task's bin and lib artifacts
+// are placed side by side (DOTNET-003 rule 6, DSL-037 rule 10).
 #include "dotnet/nuget.hpp"
 #include "dotnet/primitives.hpp"
 #include "files/paths.hpp"
@@ -222,16 +224,17 @@ int bin(const Options& o) {
         return it == o.values.end() ? std::string() : it->second;
     };
     const std::string name = value("name"), out = value("out"), tfm = value("tfm");
-    const std::string lib = filepath::Join(out, "lib").str();
+    const std::string lib = filepath::Join(out, "lib", name).str();
+    const std::string libDir = "lib/" + name + "/";
     if (gos::MkdirAll(lib, 0777)) return fail(std::format("can't make {}", lib));
     std::map<std::string, std::string> owner;  // lower-case file name -> who put it there
     auto copy = [&](const std::string& from, const std::string& who) -> std::optional<std::string> {
         const std::string file = filepath::Base(from).str();
         auto [it, added] = owner.emplace(Lower(file), who);
-        if (!added) return std::format("{} and {} both have {} for lib/", it->second, who, file);
+        if (!added) return std::format("{} and {} both have {} for {}", it->second, who, file, libDir);
         auto data = readFile(from);
         if (!data) return std::format("can't read {}", from);
-        if (gos::WriteFile(filepath::Join(lib, file).str(), *data, 0666)) return std::format("can't write lib/{}", file);
+        if (gos::WriteFile(filepath::Join(lib, file).str(), *data, 0666)) return std::format("can't write {}{}", libDir, file);
         return std::nullopt;
     };
     if (auto e = copy(value("assembly"), std::format("the task's assembly"))) return fail(*e);

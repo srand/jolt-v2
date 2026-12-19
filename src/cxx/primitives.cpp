@@ -47,6 +47,12 @@
 namespace jolt::cxx {
 
 namespace filepath = jolt::paths;  // Jolt's /-separated paths (DSL-002 rule 10)
+
+std::string RunPath(const std::string& os, bool executable) {
+    const std::string origin = os == "macos" ? "@loader_path" : "$ORIGIN";
+    return "-Wl,-rpath," + origin + (executable ? "/../lib" : "");
+}
+
 using dsl::Segment;
 using dsl::Value;
 using dsl::ValueType;
@@ -991,8 +997,12 @@ std::variant<Command, std::string> link(const FieldValues& f, const Context& ctx
         if (windows) c.run.push_back(withPlaceholder("-Wl,--out-implib,", "out", "/" + implib));
         else c.run.push_back(text("-Wl,-soname," + out));
     }
-    // Shared libraries beside it are found without any setting (CXX-003).
-    c.run.push_back(text("-Wl,-rpath,$ORIGIN"));
+    // An executable finds the shared libraries it needs in the lib
+    // artifact beside its bin, ../lib, and a shared library those it needs
+    // beside it (CXX-003 rule 4, CXX-002 rule 8, DSL-037 rule 11); on
+    // Windows a DLL beside the .exe is found without any setting.
+    if (windows) c.run.push_back(text("-Wl,-rpath,$ORIGIN"));
+    else c.run.push_back(text(RunPath(ctx.target_os, !shared)));
     // A PE file's header holds no time stamp, so that the same inputs give
     // the same program on any machine (CXX-001, CXX-017 rule 11).
     if (windows) c.run.push_back(text("-Wl,--no-insert-timestamp"));
@@ -1144,7 +1154,7 @@ bool IsPrimitive(const std::string& kind) {
 }
 
 bool RunsNoCommand(const std::string& kind) {
-    return kind == "http" || kind == "patch" || kind == "git" || kind == "tree" || kind == "archive" || kind == "cxx.embed_header" || kind == "go.modules" || kind == "go.report" || kind == "rust.crates" || kind == "rust.report" || cmake::native::IsImport(kind) ||
+    return kind == "http" || kind == "artifact.layout" || kind == "patch" || kind == "git" || kind == "tree" || kind == "archive" || kind == "cxx.embed_header" || kind == "go.modules" || kind == "go.report" || kind == "rust.crates" || kind == "rust.report" || cmake::native::IsImport(kind) ||
            kind == "googletest.report" || kind == "pytest.report" || kind == "perl.fetch" || kind == "java.artifacts" || kind == "java.report" || kind == "npm.packages" || kind == "npm.report" || kind == "lint.report" || oci::IsPrimitive(kind) || kind == "coverage.report" || publish::IsPrimitive(kind) || sbom::IsPrimitive(kind) || k8s::RunsNoCommand(kind) || cmake::testrun::IsReport(kind) ||
            kind == cmake::tmpl::Kind;
 }

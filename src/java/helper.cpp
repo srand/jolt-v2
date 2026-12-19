@@ -127,7 +127,10 @@ int compile(const Options& o) {
 
 int bin(const Options& o) {
     const std::string out = o.one.at("--out");
-    const std::string lib = filepath::Join(out, "lib").str();
+    // lib/<name>/, <name> being the launcher's name (DSL-037 rule 10).
+    std::string prog = o.one.at("--launcher");
+    if (prog.ends_with(".cmd")) prog.resize(prog.size() - 4);
+    const std::string lib = filepath::Join(out, "lib", prog).str();
     (void)gos::MkdirAll(lib, 0777);
     std::vector<std::string> jars;
     for (const auto& [name, from] : o.pairs) {
@@ -137,7 +140,7 @@ int bin(const Options& o) {
             return 1;
         }
         if (auto werr = gos::WriteFile(filepath::Join(lib, name).str(), gopp::asStringView(data), 0644)) {
-            print(std::format("can't write lib/{}: {}\n", name, werr.Error().str()));
+            print(std::format("can't write lib/{}/{}: {}\n", prog, name, werr.Error().str()));
             return 1;
         }
         jars.push_back(name);
@@ -146,7 +149,7 @@ int bin(const Options& o) {
     if (auto it = o.many.find("--flag"); it != o.many.end()) flags = it->second;
     const std::string launcher = filepath::Join(out, o.one.at("--launcher")).str();
     (void)gos::MkdirAll(filepath::Dir(launcher).str(), 0777);
-    if (auto err = gos::WriteFile(launcher, Launcher(o.one.at("--os"), flags, jars, o.one.at("--main")), 0755)) {
+    if (auto err = gos::WriteFile(launcher, Launcher(o.one.at("--os"), flags, jars, o.one.at("--main"), prog), 0755)) {
         print(std::format("can't write {}: {}\n", launcher, err.Error().str()));
         return 1;
     }
@@ -367,15 +370,15 @@ std::variant<std::string, std::string> ConvertReports(const std::vector<std::str
 }
 
 std::string Launcher(const std::string& os, const std::vector<std::string>& jvm_flags, const std::vector<std::string>& jars,
-                     const std::string& main_class) {
+                     const std::string& main_class, const std::string& name) {
     if (os == "windows") {
         std::string cp;
         for (const auto& j : jars) cp += (cp.empty() ? "" : ";") + std::string("%LIB%\\") + j;
         std::string flags;
         for (const auto& f : jvm_flags) flags += " \"" + f + "\"";
-        return std::format("@echo off\r\nsetlocal\r\nset \"LIB=%~dp0lib\"\r\nif defined JAVA_HOME (set \"JAVA=%JAVA_HOME%\\bin\\java.exe\") else (set "
+        return std::format("@echo off\r\nsetlocal\r\nset \"LIB=%~dp0..\\lib\\{}\"\r\nif defined JAVA_HOME (set \"JAVA=%JAVA_HOME%\\bin\\java.exe\") else (set "
                            "\"JAVA=java\")\r\n\"%JAVA%\"{} -cp \"{}\" {} %*\r\n",
-                           flags, cp, main_class);
+                           name, flags, cp, main_class);
     }
     auto quote = [](const std::string& s) {
         std::string q = "'";
@@ -393,10 +396,10 @@ std::string Launcher(const std::string& os, const std::vector<std::string>& jvm_
                        "  */*) here=\"${{0%/*}}\" ;;\n"
                        "  *) here=. ;;\n"
                        "esac\n"
-                       "lib=\"$here/lib\"\n"
+                       "lib=\"$here/../lib/{}\"\n"
                        "if [ -n \"$JAVA_HOME\" ]; then java=\"$JAVA_HOME/bin/java\"; else java=java; fi\n"
                        "exec \"$java\"{} -cp \"{}\" {} \"$@\"\n",
-                       flags, cp, quote(main_class));
+                       name, flags, cp, quote(main_class));
 }
 
 std::optional<std::string> WriteJar(const std::string& to, const std::string& dir, const std::vector<std::pair<std::string, std::string>>& resources,

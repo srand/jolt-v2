@@ -1,4 +1,5 @@
 #include "dsl/rules.hpp"
+#include "dsl/layout.hpp"
 #include "files/paths.hpp"
 
 #include "autotools/autotools.hpp"
@@ -639,6 +640,7 @@ public:
         for (const auto& e : exports_) {
             if (!applied_.contains(e.stmt)) exportBlock(*e.stmt, e.scope, e.file, e.dir, /*from_task=*/true);
         }
+        layoutArtifacts();  // DSL-037
         return std::move(out_);
     }
 
@@ -727,6 +729,76 @@ private:
     };
     std::map<std::string, ExportKind> exportKinds_;
     std::set<std::string> ownSession_;  // the task's session artifacts, which no expression reads (ENGINE-016)
+    // The artifacts laid out with the placement operators, each with the
+    // first export block that places a file in it (DSL-037).
+    std::map<std::string, std::pair<std::string, Pos>> layoutAt_;
+
+    // A field of an artifact whose files only the coverage jobs of a test
+    // task read (COVERAGE-001), staged where their own artifacts place
+    // them: not laid out (DSL-037).
+    static bool coverageOnly(const std::string& art, const std::string& field) {
+        if (art == "coverage") return field == "sources";
+        return (art == "bin" || art == "archive" || art == "shared") && (field == "notes" || field == "sources");
+    }
+
+    // The artifacts whose export blocks place files with the placement
+    // operators (DSL-037 rules 4 to 7): each gets an artifact.layout job,
+    // which waits for the jobs that produce its files and writes its tree,
+    // and the fields that the task's dependents read name the files at
+    // their places in that job's output. Two files that evaluation knows
+    // are placed at one path are an error naming both and the export block.
+    void layoutArtifacts() {
+        for (const auto& [art, at] : layoutAt_) {
+            auto found = out_.exports.find(art);
+            if (found == out_.exports.end()) continue;
+            ArtifactFields& fields = found->second;
+            const std::string id = std::format("{}{}#{}", prefix_, LayoutKind, art);
+            std::vector<LayoutEntry> entries;
+            std::map<std::string, std::string> known;  // place -> source, of files
+            auto entryOf = [&](const Value& p) {
+                LayoutEntry e = EntryOf(p);
+                if (std::find(entries.begin(), entries.end(), e) != entries.end()) return e;
+                if (auto place = KnownFilePlace(e)) {
+                    auto [it, added] = known.emplace(*place, SourceText(e));
+                    if (!added) {
+                        fail(at.first, at.second,
+                             std::format("the artifact \"{}\" places both {} and {} at {}: each file of an artifact has a place of its own", art, it->second,
+                                         SourceText(e), *place));
+                    }
+                }
+                entries.push_back(e);
+                return e;
+            };
+            std::function<void(Value&)> rewrite = [&](Value& v) {
+                if (v.kind == Value::Kind::path) {
+                    if (v.producer.empty()) return;  // a workspace file keeps its default place
+                    const LayoutEntry e = entryOf(v);
+                    v = Value::Generated(id, SourcePlace(e));
+                    return;
+                }
+                for (auto& i : v.items.Mut()) rewrite(i);
+                for (auto& [k, i] : v.entries.Mut()) rewrite(i);
+            };
+            for (auto& [field, v] : fields) {
+                if (coverageOnly(art, field)) continue;
+                if (v.kind == Value::Kind::path || !v.items.empty() || !v.entries.empty()) rewrite(v);
+            }
+            DeclaredJob j;
+            j.kind = LayoutKind;
+            j.rule = LayoutKind;
+            j.file = at.first;
+            j.pos = at.second;
+            j.id = id;
+            std::vector<Value> inputs;
+            for (const auto& e : entries) {
+                if (std::find(inputs.begin(), inputs.end(), e.source) == inputs.end()) inputs.push_back(e.source);
+            }
+            j.inputs = ValueList(std::move(inputs));
+            j.fields["artifact"] = Value::String(art);
+            j.fields["entries"] = EntriesValue(entries);
+            out_.jobs.push_back(std::move(j));
+        }
+    }
     std::set<const Stmt*> applied_;     // those applied after the rule export that defines their artifact
     std::string file_;                  // of the part of the task's body being collected
     std::string dir_;                   // its relative paths' directory (PathDir)
@@ -3615,7 +3687,9 @@ private:
             }
             Value v;
             if (run) {
-                auto r = Evaluate(*f.value, scope, ruleContext(*run));
+                EvalContext c = ruleContext(*run);
+                c.export_block = true;  // DSL-037
+                auto r = Evaluate(*f.value, scope, c);
                 if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
                 v = std::get<Value>(r);
                 // The java rules export their Maven artifacts by the lock's
@@ -3631,8 +3705,16 @@ private:
                 // addresses; a bare read of one the task doesn't set leaves
                 // the field as it is (DSL-009).
                 if (!exportReads(*f.value, scope, file, rs)) continue;
-                v = eval(*f.value, rs, file, dir);
+                EvalContext c = contextAt(file, dir);
+                c.export_block = true;  // DSL-037
+                auto r = Evaluate(*f.value, rs, c);
+                if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
+                v = std::get<Value>(r);
             }
+            // An artifact laid out with the placement operators, and the
+            // first export block that places a file in it (DSL-037).
+            if (Placed(v) && !ownSession_.contains(name)) layoutAt_.try_emplace(name, file, s.pos);
+            if (v.kind == Value::Kind::path && v.place && f.op == "+=") v = Value::List({std::move(v)});
             if (std::string param = dottedName(*f.value); !from_task && !param.empty()) {
                 // A field set from a rule's param has the param's type.
                 if (auto pt = paramTypes_.find(param); pt != paramTypes_.end()) fieldTypes_[name].insert_or_assign(field, pt->second);

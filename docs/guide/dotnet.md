@@ -217,11 +217,15 @@ do the packages' (`analyzers/dotnet/cs/`). A compile error fails the job
 with csc's output.
 
 `rule.dotnet.executable` also lays out a framework-dependent program in
-its `bin` artifact: `lib/` with the program's assembly, PDB and
-`.runtimeconfig.json`, the dependencies' assemblies and the packages'
-runtime assets, and a launcher `greeter` (`greeter.cmd` for a
-configuration with `os = "windows"`) that runs `$DOTNET_ROOT/dotnet`, or
-`dotnet` on `PATH` without `DOTNET_ROOT`:
+two artifacts: `lib`, whose directory `greeter/` holds the program's
+assembly, PDB and `.runtimeconfig.json`, the dependencies' assemblies and
+the packages' runtime assets, and `bin`, with a launcher `greeter`
+(`greeter.cmd` for a configuration with `os = "windows"`) that runs
+`../lib/greeter/greeter.dll`, relative to itself, with
+`$DOTNET_ROOT/dotnet`, or `dotnet` on `PATH` without `DOTNET_ROOT`. They
+are placed at `.jolt/out/<config>/greeter/bin/` and `lib/`, and the
+launcher also runs when their contents are copied to two sibling
+directories such as `/usr/bin` and `/usr/lib` (DSL-037):
 
 ```console
 $ jolt build greeter
@@ -231,7 +235,8 @@ Hello, Ada!
 
 Another task's job can run the program as a tool (`tool greeter = task
 greeter`); it then gets the dotnet toolchain of that configuration, with
-`DOTNET_ROOT` set, and its identity in the job's fingerprint. The launcher
+`DOTNET_ROOT` set, and the program's `bin` and `lib` artifacts side by
+side, and its identity in the job's fingerprint. The launcher
 is a `/bin/sh` script, so such a job also runs the machine's `/bin/sh`,
 which its fingerprint covers as for rule.cmake's jobs.
 
@@ -240,7 +245,7 @@ dotnet toolchain; empty `sources`; a `nuget` entry that isn't a package
 of the lock (add it to the toolchain's packages and run `jolt nuget
 lock`); a `nullable` that isn't one of its four values; a resource outside
 `resource_root`; two tasks' assemblies that would get one file name in a
-program's `lib/`.
+program's `lib/<name>/`.
 
 The example `examples/dotnet` shows a library with a NuGet package and a
 program that uses it.

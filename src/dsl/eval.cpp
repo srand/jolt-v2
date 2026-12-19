@@ -448,6 +448,9 @@ public:
 
 private:
     const EvalContext& ctx_;
+    // Evaluating the right side of a placement "<dir>" / <source> in an
+    // export block, where outputs(..., strip = N) is allowed (DSL-037).
+    bool placing_ = false;
     std::string dir_;
 
     std::int64_t parseInt(const std::string& digits, Pos pos) const {
@@ -789,13 +792,30 @@ private:
             return Eval(*e.args[1], scope);
         }
         Value l = Eval(*e.args[0], scope);
-        Value r = Eval(*e.args[1], scope);
+        // "<dir>" / <source> in an export block places the files of
+        // <source> (DSL-037): its right side may hold outputs(..., strip).
+        const bool placement = op == "/" && ctx_.export_block && l.kind == Value::Kind::string;
+        const bool wasPlacing = std::exchange(placing_, placement);
+        Value r = [&] {
+            struct Restore {
+                bool& at;
+                bool was;
+                ~Restore() { at = was; }
+            } restore{placing_, wasPlacing};
+            return Eval(*e.args[1], scope);
+        }();
         // x == none and x != none (DSL-033); any other operation on none is
         // an error.
         if ((op == "==" || op == "!=") && (l.IsNone() || r.IsNone())) return Value::Bool((l.IsNone() && r.IsNone()) == (op == "=="));
         notNone(l, *e.args[0], op == "/" ? "the left side of \"/\"" : std::format("\"{}\"", op));
         notNone(r, *e.args[1], op == "/" ? "the right side of \"/\"" : std::format("\"{}\"", op));
         if (op == "+") {
+            // Layout expressions and plain paths combine into one list in
+            // an export block (DSL-037).
+            if (ctx_.export_block) {
+                if (l.kind == Value::Kind::path) l = Value::List({std::move(l)});
+                if (r.kind == Value::Kind::path) r = Value::List({std::move(r)});
+            }
             if (l.kind != Value::Kind::list || r.kind != Value::Kind::list) {
                 fail(e.pos, std::format("\"+\" joins two lists, found {} and {}; strings are joined by interpolation",
                                         l.TypeName(), r.TypeName()));
@@ -813,8 +833,78 @@ private:
             if (r.kind != Value::Kind::list) fail(e.args[1]->pos, std::format("\"in\" needs a list, found {}", r.TypeName()));
             return Value::Bool(std::find(r.items.begin(), r.items.end(), l) != r.items.end());
         }
+        if (op == "/" && placement) return place(e, l, std::move(r));
         if (op == "/") return below(e, std::move(l), r);
+        if (op == "as") return placeAs(e, std::move(l), r);
         fail(e.pos, std::format("unknown operator \"{}\"", op));
+    }
+
+    // The directory of "<dir>" / <source> or the destination of <source>
+    // as "<dest>" (DSL-037 rule 1): a relative /-separated path without a
+    // ".." part, with its "." parts dropped; "." is the artifact's root,
+    // which only a directory may be.
+    std::string placeTarget(const Expr& e, const Value& v, const char* what, bool rootOk) const {
+        if (!v.IsPlainString()) fail(e.op_pos, std::format("the {} can't contain placeholders or paths", what));
+        const std::string s = v.Plain();
+        if (s.empty()) fail(e.op_pos, std::format("the {} is empty: it is a relative path in the artifact, as \"include\"", what));
+        if (s.starts_with("/") || s.starts_with("\\") || (s.size() >= 2 && s[1] == ':')) {
+            fail(e.op_pos, std::format("the {}, \"{}\", is absolute: it is a relative path in the artifact, as \"include\"", what, s));
+        }
+        std::string out;
+        for (std::size_t k = 0;;) {
+            std::size_t slash = s.find('/', k);
+            std::string part = s.substr(k, slash == std::string::npos ? std::string::npos : slash - k);
+            if (part == "..") fail(e.op_pos, std::format("the {}, \"{}\", has a \"..\" part: it is a path in the artifact", what, s));
+            if (!part.empty() && part != ".") out += (out.empty() ? "" : "/") + part;
+            if (slash == std::string::npos) break;
+            k = slash + 1;
+        }
+        if (out.empty() && !rootOk) fail(e.op_pos, std::format("the {}, \"{}\", is the artifact's root: it names a file or directory in it", what, s));
+        return out.empty() ? std::string(".") : out;
+    }
+
+    // "<dir>" / <source> in an export block (DSL-037 rules 1 and 2): each
+    // path of <source>, a file or directory that a job produces, placed
+    // under <dir>, with the strip that outputs(..., strip) gave it.
+    Value place(const Expr& e, const Value& l, Value r) const {
+        const std::string dir = placeTarget(e, l, "directory on the left of \"/\"", true);
+        auto one = [&](Value& v) {
+            if (v.kind != Value::Kind::path || v.producer.empty()) {
+                fail(e.op_pos, std::format("\"/\" with a string on its left places files that jobs of the task produce, as \"lib\" / outputs(\"lib/\"); "
+                                           "found {}",
+                                           v.kind == Value::Kind::path ? "the workspace path " + v.text : v.TypeName()));
+            }
+            if (v.place && v.place->kind != Placement::Kind::strip) fail(e.op_pos, std::format("{} is placed already", v.String()));
+            const int strip = v.place ? v.place->strip : 0;
+            v.place = std::make_shared<const Placement>(Placement{Placement::Kind::under, dir, strip});
+        };
+        if (r.kind == Value::Kind::list) {
+            for (auto& item : r.items.Mut()) one(item);
+            return r;
+        }
+        one(r);
+        return r;
+    }
+
+    // <source> as "<dest>" in an export block (DSL-037 rule 1): the one
+    // file or directory <source> at <dest>.
+    Value placeAs(const Expr& e, Value l, const Value& r) const {
+        if (!ctx_.export_block) fail(e.op_pos, "as places a file or directory in an artifact, in an export block, as program = outputs(\"app\")[0] as \"bin/tool\"");
+        if (l.kind == Value::Kind::list) {
+            if (l.items.size() != 1) {
+                fail(e.op_pos, std::format("as needs exactly one file or directory on its left, and {} has {}", FormatExpr(*e.args[0]), l.items.size()));
+            }
+            Value one = l.items[0];
+            l = std::move(one);
+        }
+        if (l.kind != Value::Kind::path || l.producer.empty()) {
+            fail(e.op_pos, std::format("as places a file or directory that a job of the task produces; found {}",
+                                       l.kind == Value::Kind::path ? "the workspace path " + l.text : l.TypeName()));
+        }
+        if (l.place) fail(e.op_pos, std::format("{} is placed already", l.String()));
+        if (r.kind != Value::Kind::string) fail(e.op_pos, std::format("as needs a string on its right, the destination, as \"bin/tool\"; found {}", r.TypeName()));
+        l.place = std::make_shared<const Placement>(Placement{Placement::Kind::as, placeTarget(e, r, "destination on the right of as", false), 0});
+        return l;
     }
 
     // p / s (DSL-002): the path below p named by the relative, /-separated
@@ -940,6 +1030,42 @@ private:
         auto arity = [&](std::size_t n) {
             if (args.size() != n) fail(e.pos, std::format("{} takes {} argument{}, found {}", fn, n, n == 1 ? "" : "s", args.size()));
         };
+        // Named arguments: only outputs' strip (DSL-037 rule 2), which only
+        // matters in a value placed with "/" in an export block.
+        std::optional<int> strip;
+        for (const auto& en : e.entries) {
+            if (fn != "outputs" || en.key != "strip") {
+                fail(en.pos, fn == "outputs" ? std::format("outputs has no argument \"{}\"; its named argument is strip", en.key)
+                                             : std::format("{} takes no named argument, found {}", fn, en.key));
+            }
+            if (strip) fail(en.pos, "strip is given twice");
+            if (!placing_) {
+                fail(en.pos, "strip only applies to a value placed with \"/\" in an export block, as files = \"lib\" / outputs(\"lib/\", strip = 1)");
+            }
+            Value v = notNone(Eval(*en.value, scope), *en.value, "strip");
+            if (v.kind == Value::Kind::integer) {
+                if (v.i < 0) fail(en.value->pos, std::format("strip can't be {}: it is at least 0, or \"all\"", v.i));
+                strip = static_cast<int>(std::min<std::int64_t>(v.i, 1 << 20));
+            } else if (v.IsPlainString() && v.kind == Value::Kind::string && v.Plain() == "all") {
+                strip = -1;
+            } else {
+                fail(en.value->pos, std::format("strip is an int, at least 0, or \"all\"; found {}", v.kind == Value::Kind::string ? "\"" + v.String() + "\"" : v.TypeName()));
+            }
+        }
+        if (strip) {
+            if (!ctx_.functions) fail(e.pos, "outputs names the outputs of the rule's jobs, in a rule's body");
+            auto v = ctx_.functions(fn, args, e.pos);
+            if (!v) fail(e.pos, "outputs names the outputs of the rule's jobs, in a rule's body");
+            auto mark = [&](Value& p) {
+                if (p.kind == Value::Kind::path && !p.place) p.place = std::make_shared<const Placement>(Placement{Placement::Kind::strip, {}, *strip});
+            };
+            if (v->kind == Value::Kind::list) {
+                for (auto& item : v->items.Mut()) mark(item);
+            } else {
+                mark(*v);
+            }
+            return *v;
+        }
         auto listArg = [&](std::size_t k) -> const Value& {
             if (args[k].kind != Value::Kind::list) fail(pos[k], std::format("{} needs a list, found {}", fn, args[k].TypeName()));
             return args[k];

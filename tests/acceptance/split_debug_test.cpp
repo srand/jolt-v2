@@ -186,7 +186,7 @@ TEST_F(SplitDebugTest, CXX015_S01_PresetCxxSplitDebugStripsTheProgramAndKeepsIts
     expectSplit(Join(out("release", "app", "bin"), "app"), out("release", "app", "debug"), "app");
     // The shared library beside it is split too: the preset is the
     // configuration's (rules 3 and 10).
-    expectSplit(Join(out("release", "app", "bin"), "libcore.so"), out("release", "app", "debug"), "libcore.so");
+    expectSplit(Join(out("release", "app", "lib"), "libcore.so"), out("release", "app", "debug"), "libcore.so");
     EXPECT_TRUE(runs(Join(out("release", "app", "bin"), "app"))) << printed;
 }
 
@@ -202,7 +202,7 @@ TEST_F(SplitDebugTest, CXX015_S02_TheStrippedProgramRunsAndIsTestedAsBefore) {
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     // The program it ran is the stripped one, with the stripped library.
     expectSplit(Join(out("linux-amd64-gcc", "app", "bin"), "app"), out("linux-amd64-gcc", "app", "debug"), "app");
-    const std::string lib = ReadFile(Join(out("linux-amd64-gcc", "app", "bin"), "libcore.so"));
+    const std::string lib = ReadFile(Join(out("linux-amd64-gcc", "app", "lib"), "libcore.so"));
     EXPECT_FALSE(HasSection(lib, ".debug_info"));
     EXPECT_EQ(DebugLink(lib), "libcore.so.debug");
     const std::string report = ReadFile(Join(out("linux-amd64-gcc", "tests", "report"), "app.xml"));
@@ -218,7 +218,7 @@ TEST_F(SplitDebugTest, CXX015_S03_AnExecutablesDebugArtifactHoldsItsSharedLibrar
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     const std::string debug = out("linux-amd64-gcc", "app", "debug");
     expectSplit(Join(out("linux-amd64-gcc", "app", "bin"), "app"), debug, "app");
-    expectSplit(Join(out("linux-amd64-gcc", "app", "bin"), "libcore.so"), debug, "libcore.so");
+    expectSplit(Join(out("linux-amd64-gcc", "app", "lib"), "libcore.so"), debug, "libcore.so");
     // Exactly those: app.debug, libcore.so.debug and one .build-id entry each.
     auto files = WalkTree(debug);
     std::erase_if(files, [&](const std::string& f) { return !IsRegular(Join(debug, f)); });
@@ -309,7 +309,7 @@ TEST_F(SplitDebugTest, CXX015_S09_SplitFilesAreByteIdenticalInAnotherWorkspace) 
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     r = run({"app"}, other, otherCache);
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    for (const char* f : {"bin/app", "bin/libcore.so", "debug/app.debug", "debug/libcore.so.debug"}) {
+    for (const char* f : {"bin/app", "lib/libcore.so", "debug/app.debug", "debug/libcore.so.debug"}) {
         const std::string a = ReadFile(Join(ws, ".jolt/out/linux-amd64-gcc/app", f)), b = ReadFile(Join(other, ".jolt/out/linux-amd64-gcc/app", f));
         ASSERT_FALSE(a.empty()) << f;
         EXPECT_TRUE(a == b) << f << " differs";

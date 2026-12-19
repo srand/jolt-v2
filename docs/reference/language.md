@@ -175,7 +175,7 @@ which ignore a trailing `/` (`tree/`.name is `tree`). See [Types and values](../
 
 From tightest: indexing `xs[i]` and `m[k]`, member access `a.b` and calls
 `f(...)` (left to right); `!`; the path operator `/` (left to right); `+`;
-`in`; `==`, `!=`; `&&`; `||`; `x ?? y` (right to left); `cond ? a : b`.
+`as` (in an export block only); `in`; `==`, `!=`; `&&`; `||`; `x ?? y` (right to left); `cond ? a : b`.
 Parentheses group. `x ?? y` is `x` unless it is `none`, else `y`; `x ==
 none` and `x != none` test for `none`.
 
@@ -188,6 +188,34 @@ a string, and a left side that isn't a path are evaluation errors at the
 `/`. The path needn't exist when the recipe is evaluated: a job whose input
 doesn't exist fails. `jolt fmt` writes one space on each side. See
 [Types and values](../language/types.md#the-path-operator).
+
+### Placing files in an artifact
+
+In an export block, a field's value says where its files go in the
+artifact (DSL-037). A job's output path that isn't placed keeps its path
+in the job's output. Three forms place it:
+
+- `"<dir>" / <source>`, with a string on the left and a job's output path,
+  or a list of them, on the right: each file below `<dir>`. A directory
+  places its contents (`"." / outputs("html/")[0]` places `html/` at the
+  artifact's root with `html/` kept; see `strip`).
+- `outputs(<suffix>, strip = N)` on the right of `/`: the first N parts of
+  each file's path in the job's output are dropped, `strip = "all"` keeps
+  only its name. `"." / outputs("html/", strip = 1)[0]` places the
+  contents of `html/` at the root. `strip` anywhere else is an evaluation
+  error.
+- `<source> as "<dest>"`: exactly one file or directory, placed at
+  `<dest>` (a directory's contents below it). `as` binds looser than `+`
+  and tighter than `in`.
+
+`<dir>` and `<dest>` are relative, `/`-separated, with no `..` part; `"."`
+is the artifact's root, for `<dir>` only. Two files at one place in an
+artifact are an evaluation error at the export block, or, when only the
+job's files show it, the failure of the artifact's `artifact.layout` job,
+which Jolt runs itself: it lays out the artifact from the jobs' outputs,
+links kept as links. Dependent tasks read the fields as paths into the
+laid-out artifact. `jolt fmt` writes `"lib" / x`, `x as "name"` and
+`strip = 1` with one space on each side.
 
 > TODO(docs): DSL-003 fixes that indexing binds tightest and DSL-002 that
 > `/` binds tighter than `+`, the comparisons and the logical operators.
@@ -207,7 +235,7 @@ doesn't exist fails. `jolt fmt` writes one space on each side. See
 | `filter_ext` | list of strings or paths, extension | the elements whose name ends with it |
 | `unique` | list | the list without repeats, first kept |
 | `sorted` | list of strings, paths or ints | the sorted list |
-| `outputs` | suffix (rules only) | outputs of the rule's jobs so far |
+| `outputs` | suffix (rules only); `strip = N` or `"all"` on the right of a placement in an export block | outputs of the rule's jobs so far |
 
 Comprehensions: `[for x in xs if cond: expr]` and
 `{for x in xs if cond: key = value}`.

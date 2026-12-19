@@ -111,14 +111,22 @@ position-independent.
 - **Runtime.** Its `shared` artifact's `runtime` field lists the shared
   libraries it needs at run time, those of its own shared dependencies.
 
-### Shared libraries beside executables
+### Shared libraries in the lib artifact
 
-An executable's `bin` artifact holds the executable together with every
-shared library it needs, directly or through other shared libraries,
-placed beside it. On Linux it is linked with the rpath `$ORIGIN`, and on
-macOS with `@loader_path`; on Windows, DLLs beside the `.exe` are found
-anyway. So `.jolt/out/<config>/app/bin/app`, or a copy staged in a job's
-sandbox as a tool, runs without `LD_LIBRARY_PATH` or any other setting.
+An executable's `bin` artifact holds the executable, and its `lib`
+artifact every shared library it needs, directly or through other shared
+libraries, flat by their file names (`lib/libcore.so`). On Linux the
+executable is linked with the rpath `$ORIGIN/../lib`, and on macOS with
+`@loader_path/../lib`; a shared library is linked with `$ORIGIN`
+(`@loader_path`), so that it finds those it needs beside it. So
+`.jolt/out/<config>/app/bin/app`, a copy of it with the contents of `lib`
+in a sibling directory (`/usr/bin` and `/usr/lib`), or a job that runs it
+as a tool or in rule.googletest.run, which gets both artifacts side by
+side, runs without `LD_LIBRARY_PATH` or any other setting. On Windows the
+DLLs stay beside the `.exe` in `bin`, where they are found anyway, and
+`lib` is empty. A program that needs no shared library has an empty `lib`
+artifact too, so `<task>.lib.files` reads on every configuration
+(DSL-037).
 
 ## Sources and languages
 

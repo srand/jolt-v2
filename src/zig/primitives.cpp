@@ -279,6 +279,14 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
         for (const auto& l : getList(f, "libs")) c.run.push_back(text("-l" + l.Plain()));
         c.run.push_back(text("-lc"));
     }
+    // A program finds the shared libraries it links in its lib artifact,
+    // ../lib, and a shared library those it needs beside it (DSL-037 rule
+    // 12).
+    if (ctx.target_os != "windows" && !test && (shared || (!library && cc && !getList(f, "shared_libs").empty()))) {
+        const std::string origin = ctx.target_os == "macos" ? "@loader_path" : "$ORIGIN";
+        c.run.push_back(text("-rpath"));
+        c.run.push_back(text(shared ? origin : origin + "/../lib"));
+    }
     if (test) {
         if (std::string filter = getString(f, "filter"); !filter.empty()) {
             c.run.push_back(text("--test-filter"));

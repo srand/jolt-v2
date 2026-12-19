@@ -168,7 +168,14 @@ task tool {
   that paths of the job's stage don't reach the binary, and `RUSTDOC`
   set to the toolchain's `rustdoc`;
 - the binary is the task's `bin` artifact's program, so other tasks can
-  run it as a tool.
+  run it as a tool;
+- with `cc = true`, the shared libraries it links (`deps.shared`) are in
+  its `lib` artifact, flat, and it is linked with the rpath
+  `$ORIGIN/../lib` (`@loader_path/../lib` on macOS), so that it runs from
+  `.jolt/out/<config>/<task>/bin/` and when `bin` and `lib` are copied to
+  two sibling directories; on Windows they are beside it in `bin`, and
+  `lib` is always published, empty when it needs none (DSL-037). The test
+  programs of rule.rust.test find them where their job has them staged.
 
 `rust.build` declares `Cargo.toml` and `Cargo.lock` of the workspace and
 every file below the directories of its packages as its inputs: the root

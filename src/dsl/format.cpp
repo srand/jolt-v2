@@ -218,6 +218,11 @@ private:
                 if (k > 1) s += ", ";
                 s += expr(*e.args[k], level);
             }
+            // Named arguments, as strip = 1 (DSL-037).
+            for (std::size_t k = 0; k < e.entries.size(); ++k) {
+                if (k > 0 || e.args.size() > 1) s += ", ";
+                s += e.entries[k].key + " = " + expr(*e.entries[k].value, level);
+            }
             return s + ")";
         }
         case Expr::Kind::binding:

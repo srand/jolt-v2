@@ -6892,3 +6892,82 @@ requirements:
         ref: tests/acceptance/lint_test.cpp#LintTest.LINT001
       - kind: unit
         ref: tests/lint/lint_test.cpp#LINT001
+  # DSL-037: placing files in an artifact. The language: "<dir>" / <source>,
+  # <source> as "<dest>" and outputs(..., strip = N|"all") in an export
+  # block (src/dsl/parser.cpp parseAs and named call arguments,
+  # src/dsl/eval.cpp place and placeAs, a path's Placement in
+  # src/dsl/value.hpp), jolt fmt's canonical form (src/dsl/format.cpp).
+  # The evaluation (src/dsl/rules.cpp layoutArtifacts) adds one
+  # artifact.layout job per laid-out artifact, rejects a collision it can
+  # see at the export block, and gives dependents the fields as paths into
+  # the layout job's output; the executor performs it (src/engine/execute.cpp
+  # runLayout: clone, hardlink or copy, links kept, run-time collisions),
+  # and the session places it whole in .jolt/out (addPlace) and stages it
+  # as one by-name directory. The builtin rules' html, xml, tree and crates
+  # artifacts use strip = 1 in place of docs::RootedArtifact (rules 8, 9).
+  # Rules 10 to 13: the lib artifacts of rule.dotnet.executable and
+  # rule.java.executable (launchers find ../lib/<name>/), of
+  # rule.cxx.executable and the rust, go and zig executables (rpath
+  # $ORIGIN/../lib, cxx::RunPath; shared libraries $ORIGIN), always
+  # published, an empty one an empty directory; a tool or googletest.run
+  # program with a lib artifact is staged by name with it (session withLib,
+  # executor stagedByName); rust.test and go.test programs get an rpath to
+  # the staged libraries. Rule 3 (patterns as placement sources) waits for
+  # DSL-031.
+  - id: DSL-037
+    implementation:
+      - src/dsl/value.hpp
+      - src/dsl/value.cpp
+      - src/dsl/parser.cpp
+      - src/dsl/format.cpp
+      - src/dsl/ast.cpp
+      - src/dsl/eval.hpp
+      - src/dsl/eval.cpp
+      - src/dsl/layout.hpp
+      - src/dsl/layout.cpp
+      - src/dsl/rules.cpp
+      - src/engine/execute.hpp
+      - src/engine/execute.cpp
+      - src/engine/session.cpp
+      - src/cxx/primitives.hpp
+      - src/cxx/primitives.cpp
+      - src/dotnet/helper.cpp
+      - src/dotnet/primitives.cpp
+      - src/java/helper.cpp
+      - src/java/primitives.hpp
+      - src/java/primitives.cpp
+      - src/rust/primitives.cpp
+      - src/rust/helper.cpp
+      - src/golang/primitives.cpp
+      - src/golang/helper.cpp
+      - src/zig/primitives.cpp
+      - src/builtin/cxx.rules
+      - src/builtin/docs.rules
+      - src/builtin/dotnet.rules
+      - src/builtin/files.rules
+      - src/builtin/go.rules
+      - src/builtin/java.rules
+      - src/builtin/rust.rules
+      - src/builtin/zig.rules
+      - docs/reference/language.md
+      - docs/reference/builtin-rules.md
+      - docs/guide/cxx.md
+      - docs/guide/dotnet.md
+      - docs/guide/java.md
+      - docs/guide/rust.md
+      - docs/guide/go.md
+      - docs/guide/zig.md
+    evidence:
+      # S01 to S11, S14 and the errors of rule 7, with the jolt test helper.
+      - kind: acceptance
+        ref: tests/acceptance/layout_test.cpp#LayoutTest.DSL037
+      - kind: unit
+        ref: tests/acceptance/layout_test.cpp#Layout.DSL037
+      - kind: acceptance
+        ref: tests/acceptance/dotnet_test.cpp#DotnetTest.DSL037_S15
+      - kind: acceptance
+        ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.DSL037
+      - kind: acceptance
+        ref: tests/acceptance/rust_test.cpp#RustTest.DSL037_S18
+      - kind: unit
+        ref: tests/cxx/primitives_test.cpp#DSL037

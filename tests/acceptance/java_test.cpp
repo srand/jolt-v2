@@ -409,7 +409,7 @@ TEST_F(JavaTest, JAVA003_S01_S02_AnExecutableRunsWithItsDependenciesJars) {
     const std::string launcher = out("greeter/bin/greeter");
     ASSERT_TRUE(IsRegular(launcher)) << printed;
     for (const char* lib : {"greeter.jar", "text.jar", "com.example_strings-1.0.jar", "com.example_base-2.0.jar"}) {
-        EXPECT_TRUE(IsRegular(out(std::string("greeter/bin/lib/") + lib))) << lib;
+        EXPECT_TRUE(IsRegular(out(std::string("greeter/lib/greeter/") + lib))) << lib;  // DSL-037 rule 10
     }
     EXPECT_EQ(launch(launcher, {"ada"}).value_or("(no sh)"), "HELLO ADA!\n");
 }

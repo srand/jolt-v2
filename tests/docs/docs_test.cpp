@@ -253,19 +253,6 @@ TEST(Docs, DOCS002_DoxygenAndDotAreBuiltinHostPrograms) {
     EXPECT_FALSE(FallbackHost("mkdocs").has_value());
 }
 
-TEST(Docs, DOCS001_DOCS002_TheHtmlAndXmlArtifactsArePlacedWithoutTheJobsDirectory) {
-    EXPECT_TRUE(RootedArtifact("mkdocs.build", "html"));
-    EXPECT_TRUE(RootedArtifact("doxygen", "html"));
-    EXPECT_TRUE(RootedArtifact("doxygen", "xml"));
-    EXPECT_FALSE(RootedArtifact("mkdocs.build", "xml"));
-    EXPECT_FALSE(RootedArtifact("tree", "tree"));
-    EXPECT_EQ(RootedPath("html", "html/"), "");
-    EXPECT_EQ(RootedPath("html", "html/index.html"), "index.html");
-    EXPECT_EQ(RootedPath("html", "html/html/index.html"), "html/index.html");
-    EXPECT_EQ(RootedPath("xml", "xml/index.xml"), "index.xml");
-    EXPECT_EQ(RootedPath("html", "other/x"), "other/x");
-}
-
 TEST(Docs, DOCS002_DoxygensXmlNamesTheWorkspaceByItsFixedPath) {
     const std::string root = "/home/u/ws";
     EXPECT_EQ(WithFixedWorkspace("<value><![CDATA[/home/u/ws]]></value>\n<value><![CDATA[/home/u/ws/lib/a.hpp]]></value>", root),

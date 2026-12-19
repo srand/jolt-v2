@@ -307,9 +307,10 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
     if (kind == "java.bin") {
         const std::string name = getString(f, "name").empty() ? jarName(f, ctx) : getString(f, "name");
         const bool windows = ctx.target_os == "windows";
-        // The launcher and lib/ side by side at the top of ${out}, so that
-        // the bin artifact places the program at bin/<name> in .jolt/out
-        // (JAVA-003 S02, ENGINE-004) with lib/ beside it.
+        // The launcher and lib/<name>/ side by side at the top of ${out},
+        // so that the bin artifact places the program at bin/<name> and
+        // the lib artifact the jars at lib/<name>/ in .jolt/out (JAVA-003
+        // S02, ENGINE-004, DSL-037 rule 10).
         c.outputs.push_back(name + (windows ? ".cmd" : ""));
         c.run.push_back(withPlaceholder("", HelperPlaceholder));
         c.run.push_back(text("bin"));
@@ -318,13 +319,13 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
         c.run.push_back(text("--os=" + ctx.target_os));
         c.run.push_back(text("--main=" + getString(f, "main_class")));
         for (const auto& j : getStrings(f, "jvm_flags")) c.run.push_back(text("--flag=" + j));
-        // Each jar of the class path under a file name of its own in lib/
-        // (JAVA-003 rule 5): the program's, the dependencies' and the Maven
-        // jars.
+        // Each jar of the class path under a file name of its own in
+        // lib/<name>/ (JAVA-003 rule 5): the program's, the dependencies'
+        // and the Maven jars.
         std::map<std::string, std::string> names;  // lib name -> what it is
         auto add = [&](const std::string& lib, const std::string& what) -> std::optional<std::string> {
             if (auto [it, added] = names.emplace(lib, what); !added) {
-                return std::format("the task \"{}\" puts two jars named {} in its program's lib/: {} and {}", ctx.task_name, lib, it->second, what);
+                return std::format("the task \"{}\" puts two jars named {} in its program's lib/{}/: {} and {}", ctx.task_name, lib, name, it->second, what);
             }
             return std::nullopt;
         };
@@ -350,9 +351,9 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
             c.run.push_back(text("--lib=" + lib));
             c.run.push_back(withPlaceholder("", RepositoryPlaceholder, "/" + coord->JarPath()));
         }
-        // Each jar of lib/ an output of its own, so that the bin artifact
-        // and a tool's directory hold them (DSL-008).
-        for (const auto& [lib, _] : names) c.outputs.push_back("lib/" + lib);
+        // Each jar of lib/<name>/ an output of its own, so that the lib
+        // artifact and a tool's directory hold them (DSL-008).
+        for (const auto& [lib, _] : names) c.outputs.push_back("lib/" + name + "/" + lib);
         return c;
     }
     if (kind == "java.list" || kind == "java.test") {

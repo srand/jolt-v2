@@ -20,7 +20,7 @@ rule tree {
   # An assigned use publishes no tree artifact: it only provides dir, as
   # t.dir of t = use rule.tree (FILES-001 rule 7).
   export tree {
-    dir: path = outputs("tree/")[0]
+    dir: path = "." / outputs("tree/", strip = 1)[0]
   }
   provide dir = outputs("tree/")[0]
 }

@@ -154,16 +154,18 @@ TEST(JAVA004, S06_TheConsoleLauncherMustBeLockedAndRecent) {
     EXPECT_EQ(std::get<ClassPath>(cp).maven_jars.size(), 1u);  // compiled against it
 }
 
-TEST(JAVA003, S05_TheLauncherFindsItsJarsBesideItself) {
-    const std::string sh = Launcher("linux", {"-Xmx64m"}, {"greeter.jar", "com.google.guava_guava-33.3.1-jre.jar"}, "example.Main");
+TEST(JAVA003, S05_TheLauncherFindsItsJarsInLibBesideItsDirectory) {
+    const std::string sh = Launcher("linux", {"-Xmx64m"}, {"greeter.jar", "com.google.guava_guava-33.3.1-jre.jar"}, "example.Main", "greeter");
     EXPECT_TRUE(sh.starts_with("#!/bin/sh\n"));
     EXPECT_NE(sh.find("$JAVA_HOME/bin/java"), std::string::npos) << sh;
     EXPECT_NE(sh.find("$lib/greeter.jar:$lib/com.google.guava_guava-33.3.1-jre.jar"), std::string::npos) << sh;
     EXPECT_NE(sh.find("'-Xmx64m'"), std::string::npos) << sh;
     EXPECT_NE(sh.find("'example.Main' \"$@\""), std::string::npos) << sh;
-    const std::string cmd = Launcher("windows", {}, {"greeter.jar"}, "example.Main");
+    // ../lib/<name>/ relative to the launcher (DSL-037 rule 10).
+    EXPECT_NE(sh.find("lib=\"$here/../lib/greeter\""), std::string::npos) << sh;
+    const std::string cmd = Launcher("windows", {}, {"greeter.jar"}, "example.Main", "greeter");
     EXPECT_NE(cmd.find("%JAVA_HOME%\\bin\\java.exe"), std::string::npos) << cmd;
-    EXPECT_NE(cmd.find("%~dp0lib"), std::string::npos) << cmd;
+    EXPECT_NE(cmd.find("%~dp0..\\lib\\greeter"), std::string::npos) << cmd;
 }
 
 TEST(JAVA003, S03_TheJarIsReproducible) {

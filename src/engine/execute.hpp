@@ -57,6 +57,11 @@ struct ToolFiles {
     // For a Java program's launcher (JAVA-003 rule 6): the configuration of
     // the tool task, whose java toolchain the job that runs it gets.
     const dsl::Config* java_config = nullptr;
+    // On the client: where its files, and those of its task's lib artifact
+    // among them, are staged by name, by StagedKey, when that artifact has
+    // files (DSL-037 rules 10 to 12); added to the job's staged map, from
+    // which a worker gets them too.
+    std::map<std::string, std::string> staged;
 };
 
 // An environment variable a dependency exports (DSL-016), with the outputs of
@@ -1018,6 +1023,10 @@ private:
     // job, which packs a directory (FILES-002), with the request's paths
     // relative to root.
     RunResult runTree(const RunRequest& req, const std::string& root);
+    // An artifact.layout job, which lays out a named artifact whose export
+    // block places files with the placement operators, from the outputs
+    // of the jobs that produce them (DSL-037 rule 5).
+    RunResult runLayout(const RunRequest& req);
     RunResult runArchive(const RunRequest& req, const std::string& root);
     RunResult runEmbed(const RunRequest& req, const std::string& root);
     RunResult runCMakeTemplate(const RunRequest& req, const std::string& root);  // CMAKE-004, template_run.cpp

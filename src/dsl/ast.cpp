@@ -106,7 +106,7 @@ std::string Dump(const Expr& e) {
     case Expr::Kind::call: {
         std::string s = "(call " + arg(0);
         for (std::size_t k = 1; k < e.args.size(); ++k) s += " " + arg(k);
-        return s + ")";
+        return s + dumpEntries(e.entries) + ")";
     }
     case Expr::Kind::binding:
         return "(bind " + arg(0) + dumpEntries(e.entries) + ")";

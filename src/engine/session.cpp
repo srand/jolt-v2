@@ -46,6 +46,7 @@
 #include "python/pytest.hpp"
 #include "cmake/testrun.hpp"
 #include "docs/docs.hpp"
+#include "dsl/layout.hpp"
 #include "k8s/helm.hpp"
 #include "lint/lint.hpp"
 #include "rust/crates.hpp"
@@ -6720,6 +6721,8 @@ private:
             d.req.name = std::format("{} {} {}", name, job.kind, job.outputs.empty() ? std::string() : job.outputs.front());
             // A tree job by its task and kind alone (FILES-001).
             if (job.kind == "tree") d.req.name = std::format("{} tree", name);
+            // An artifact.layout job by its artifact (DSL-037).
+            if (job.kind == dsl::LayoutKind && job.fields.contains("artifact")) d.req.name = std::format("{} {} {}", name, job.kind, job.fields.at("artifact").Plain());
             // An http job is named by the file it downloads (DOWNLOAD-001).
             if (job.kind == "http") {
                 auto checked = download::Check(job.fields, def.name);
@@ -6852,6 +6855,10 @@ private:
                     d.req.staged[StagedKey(jars->second.producer, std::string(java::ArtifactsDir) + "/")] = at->second;
                     d.req.staged[StagedKey(jars->second.producer, jars->second.text)] = at->second;
                 }
+            }
+            // The by-name places of its tools' bin and lib artifacts (DSL-037).
+            for (const auto& [t, tf] : d.req.tools) {
+                for (const auto& [k, v] : tf.staged) d.req.staged[k] = v;
             }
             stageDirectories(job, d.req.staged);  // DSL-002
             if (job.kind == "cxx.link" || golang::UsesCgo(job) || rust::UsesCc(job)) d.req.syslibs = syslibs;  // DSL-018, GO-001, RUST-001
@@ -8661,7 +8668,16 @@ private:
             for (const auto& [f, v] : fields) {
                 if (!coverageOnly(art, f)) artifactFiles(v, files);
             }
-            if (files.empty()) continue;
+            if (files.empty()) {
+                // An empty lib artifact of a program is an empty directory
+                // (DSL-037 rule 13).
+                if (art == "lib") {
+                    const std::string dir = filepath::Join(inst.out_dir, encode(art)).str();
+                    (void)os::RemoveAll(dir);
+                    os::MkdirAll(dir, 0777);
+                }
+                continue;
+            }
             std::vector<JobId> deps;
             for (const auto& f : files) {
                 if (f.producer.empty()) continue;
@@ -8679,19 +8695,23 @@ private:
                    std::vector<JobId> deps) {
         auto fps = fps_;
         auto fpsMu = fpsMu_;
-        // The files of a docs job's html or xml artifact are placed below
-        // the artifact's directory without the job's html/ or xml/, so that
-        // .jolt/out/<config>/<task>/html/ holds index.html (DOCS-001 rule 6,
-        // DOCS-002 rule 7).
-        std::set<std::string> rooted;
-        for (const auto& f : files) {
-            if (f.producer.empty()) continue;
-            if (auto it = declared_.find(f.producer); it != declared_.end() && it->second.job && docs::RootedArtifact(it->second.job->kind, art)) rooted.insert(f.producer);
+        // A laid-out artifact is placed whole, as its artifact.layout job's
+        // output (DSL-037 rules 5 and 6), with its workspace files.
+        {
+            std::vector<dsl::Value> placed;
+            std::set<std::string> layouts;
+            for (const auto& f : files) {
+                auto it = f.producer.empty() ? declared_.end() : declared_.find(f.producer);
+                if (it != declared_.end() && it->second.job && it->second.job->kind == dsl::LayoutKind) {
+                    if (layouts.insert(f.producer).second) placed.push_back(dsl::Value::Generated(f.producer, ""));
+                    continue;
+                }
+                placed.push_back(f);
+            }
+            if (!layouts.empty()) files = std::move(placed);
         }
-        return build_.Add(JobSpec{"fetch", name + " " + art, std::move(deps), [this, files, dir, taskDir, fps, fpsMu, name, art, rooted](JobContext& ctx) -> JobError {
-            auto placedAt = [&](const dsl::Value& f, const std::string& rel) {
-                return below(dir, rooted.contains(f.producer) ? docs::RootedPath(art, rel) : rel);
-            };
+        return build_.Add(JobSpec{"fetch", name + " " + art, std::move(deps), [this, files, dir, taskDir, fps, fpsMu, name, art](JobContext& ctx) -> JobError {
+            auto placedAt = [&](const dsl::Value&, const std::string& rel) { return below(dir, rel); };
             // The outputs of rule.ninja's import job stand for those of the
             // jobs it created, which it waits for then (NINJA-001 rule 12).
             {
@@ -9058,6 +9078,46 @@ private:
             if (!coverageOnly("bin", field)) collect(v);
         }
         return tf;
+    }
+
+    // With the files of the tool task's lib artifact, if it has any, the
+    // tool's bin and lib artifacts are staged by name side by side, where
+    // origins (the task instance's own_origins) place them, so that its
+    // launcher or its rpath finds the lib artifact (DSL-037 rules 10 to 12).
+    static void withLib(ToolFiles& tf, const std::map<std::string, dsl::ArtifactFields>& exports, const std::map<std::string, std::string>& origins) {
+        auto lib = exports.find("lib");
+        if (lib == exports.end()) return;
+        std::vector<dsl::Value> libFiles;
+        for (const auto& [field, v] : lib->second) artifactFiles(v, libFiles);
+        if (libFiles.empty()) return;
+        std::vector<dsl::Value> all = tf.files;
+        for (const auto& f : libFiles) {
+            if (std::find(all.begin(), all.end(), f) == all.end()) all.push_back(f);
+        }
+        std::map<std::string, std::string> staged;
+        for (const auto& f : all) {
+            auto it = origins.find(StagedKey(f.producer, f.text));
+            if (it == origins.end()) return;
+            staged.emplace(it->first, it->second);
+        }
+        tf.files = std::move(all);
+        tf.staged = std::move(staged);
+    }
+
+    // Where the files of a task instance's own artifacts are staged in the
+    // jobs of tasks that require it: <config>/<task>/<artifact>/<path>
+    // (CXX-001), as own_origins holds them.
+    static std::map<std::string, std::string> originsOf(const std::map<std::string, dsl::ArtifactFields>& exports, const std::string& base,
+                                                        const std::string& taskDir) {
+        std::map<std::string, std::string> out;
+        for (const auto& [art, fields] : exports) {
+            std::vector<dsl::Value> paths;
+            for (const auto& [f, v] : fields) {
+                if (!coverageOnly(art, f)) artifactFiles(v, paths);
+            }
+            for (const auto& p : paths) out.emplace(StagedKey(p.producer, p.text), base + "/" + encode(art) + "/" + placement(p, taskDir));
+        }
+        return out;
     }
 
     // The bin artifact of a task as the tool that runs its program, if
@@ -10016,13 +10076,17 @@ private:
             for (const auto& d : resolved) {
                 auto tf = programFiles(instances_.at(d.name).exports, p->second);
                 if (!tf) continue;
+                withLib(*tf, instances_.at(d.name).exports, instances_.at(d.name).own_origins);  // DSL-037 rule 11
                 programs.emplace(job.id, std::move(*tf));
                 break;
             }
             // A program the task links itself, with the rest of its own
-            // bin artifact (CXX-007).
+            // bin artifact (CXX-007), and its lib artifact (DSL-037).
             if (!programs.contains(job.id)) {
-                if (auto tf = programFiles(te.exports, p->second)) programs.emplace(job.id, std::move(*tf));
+                if (auto tf = programFiles(te.exports, p->second)) {
+                    withLib(*tf, te.exports, originsOf(te.exports, encode(cfg.name) + "/" + outName(def, params, cfg), parentPath(def.file)));
+                    programs.emplace(job.id, std::move(*tf));
+                }
             }
             if (!programs.contains(job.id)) {
                 return std::format("{}:{}:{}: {} isn't the program of the bin artifact of a task that \"{}\" requires", job.file, job.pos.line,
@@ -10043,6 +10107,7 @@ private:
             }
             auto tf = toolFiles(t, inst, instances_.at(inst).exports);
             if (auto* e = std::get_if<std::string>(&tf)) return *e;
+            withLib(std::get<ToolFiles>(tf), instances_.at(inst).exports, instances_.at(inst).own_origins);  // DSL-037 rules 10 to 12
             tools[t.name] = std::get<ToolFiles>(tf);
             // A Java program's launcher runs with the java toolchain of the
             // tool task's configuration (JAVA-003 rule 6).

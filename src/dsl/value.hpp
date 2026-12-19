@@ -186,6 +186,19 @@ private:
     std::shared_ptr<const vector_type> p_;  // null when empty
 };
 
+// Where a file or directory that a job produces is placed in a named
+// artifact, by DSL-037's placement operators in an export block: strip,
+// what outputs(..., strip = N) gives before "/" places it; under, "<dir>" /
+// <source>, each file at <dir>/<its path without its first strip parts>;
+// as, <source> as "<dest>". strip is -1 for "all".
+struct Placement {
+    enum class Kind { strip, under, as };
+    Kind kind = Kind::under;
+    std::string dest;  // under: the directory ("." for the root); as: the destination
+    int strip = 0;
+    bool operator==(const Placement&) const = default;
+};
+
 struct Value {
     // tool: a program for a rule's tool param (DSL-008), host.<name> or
     // task <task>[@<config>]: text is the host program's or the task's
@@ -212,6 +225,9 @@ struct Value {
     std::int64_t i = 0;             // integer; size in bytes; duration in seconds
     CowVector<Value> items;         // list
     CowVector<std::pair<std::string, Value>> entries;  // map; a literal's and a comprehension's ordered by key (DSL-003)
+    // A path's place in a named artifact (DSL-037), if a placement operator
+    // gave it one.
+    std::shared_ptr<const Placement> place;
 
     static Value String(std::string s);
     static Value Bool(bool b);
@@ -268,6 +284,10 @@ void KeepLast(CowVector<Value>& values);
 // Appended to an empty list, more is shared, not copied, when it has no
 // duplicates.
 void AppendKeepLast(CowVector<Value>& values, const CowVector<Value>& more);
+
+// Whether the two have the same place in an artifact, or neither has one
+// (DSL-037).
+bool SamePlace(const Value& a, const Value& b);
 
 // Whether a and b are the same in every field, also those their kind
 // doesn't compare: one can stand for the other wherever it is read.

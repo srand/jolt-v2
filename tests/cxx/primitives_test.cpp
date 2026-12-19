@@ -197,7 +197,7 @@ TEST(CXX004, LinkOrderIsObjectsArchivesSharedLibsLibsLdflags) {
         {"output", Value::String("app")},
     };
     EXPECT_EQ(args(translate("cxx.link", f)),
-              "${toolchain.cc} -Wl,-rpath,$ORIGIN -ffile-prefix-map=${ws}=/jolt/ws -ffile-prefix-map=${out}=/jolt/out -ffile-prefix-map=${deps}=/jolt/deps -ffile-prefix-map=${tmp}=/jolt/tmp -ffile-prefix-map=${home}=/jolt/home -o ${out}/app <main.o> -Wl,--start-group <libutil.a> <libbase.a> <libnet.so> -lpthread -Wl,--end-group "
+              "${toolchain.cc} -Wl,-rpath,$ORIGIN/../lib -ffile-prefix-map=${ws}=/jolt/ws -ffile-prefix-map=${out}=/jolt/out -ffile-prefix-map=${deps}=/jolt/deps -ffile-prefix-map=${tmp}=/jolt/tmp -ffile-prefix-map=${home}=/jolt/home -o ${out}/app <main.o> -Wl,--start-group <libutil.a> <libbase.a> <libnet.so> -lpthread -Wl,--end-group "
               "-static-libgcc");
 }
 
@@ -438,4 +438,16 @@ TEST(CXX018, DebugLevelIsAFieldOfTheCompileOnly) {
     EXPECT_FALSE(known);
     for (const auto& d : cxx::Fields("cxx.compile")) known |= d.name == "debug_level" && d.allowed == std::vector<std::string>{"full", "lines"};
     EXPECT_TRUE(known);
+}
+
+// DSL-037 rule 11 (CXX-003 rule 4, CXX-002 rule 8): an executable finds its
+// shared libraries in ../lib, a shared library those it needs beside it;
+// on windows the DLLs are beside the .exe as before.
+TEST(DSL037, CXX_ExecutablesFindTheLibArtifactThroughTheirRunPath) {
+    EXPECT_EQ(cxx::RunPath("linux", true), "-Wl,-rpath,$ORIGIN/../lib");
+    EXPECT_EQ(cxx::RunPath("linux", false), "-Wl,-rpath,$ORIGIN");
+    EXPECT_EQ(cxx::RunPath("macos", true), "-Wl,-rpath,@loader_path/../lib");
+    EXPECT_EQ(cxx::RunPath("macos", false), "-Wl,-rpath,@loader_path");
+    cxx::FieldValues f{{"objects", Value::List({Value::Generated("app/c#0", "main.o")})}, {"type", Value::String("shared")}, {"name", Value::String("core")}};
+    EXPECT_NE(args(translate("cxx.link", f)).find(" -Wl,-rpath,$ORIGIN "), std::string::npos) << args(translate("cxx.link", f));
 }

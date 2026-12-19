@@ -423,6 +423,30 @@ TEST_F(RustTest, RUST001_S04_ABuildScriptCompilesCAgainstADependency) {
     EXPECT_EQ(runProgram(out("tool/bin/tool")), "43\n");
 }
 
+// DSL-037 rule 12: with cc = true, the C++ shared library the program
+// links is in its lib artifact, found through its rpath $ORIGIN/../lib, also
+// when bin's and lib's contents are copied to two sibling directories.
+TEST_F(RustTest, DSL037_S18_ARustProgramsCxxSharedLibraryIsInItsLibArtifact) {
+    write("core/jolt.build", "task core {\n  use rule.cxx.library\n  cxx.sources = [\"core.cpp\"]\n  cxx.headers = [\"core.h\"]\n  cxx.shared  = true\n}\n");
+    write("core/core.h", "extern \"C\" unsigned core_of(unsigned x);\n");
+    write("core/core.cpp", "#include \"core.h\"\nextern \"C\" unsigned core_of(unsigned x) { return x * 7; }\n");
+    write("tool/jolt.build", "task tool {\n  requires = [core]\n  use rule.rust.executable\n  rust.cc = true\n}\n");
+    write("tool/src/main.rs", "extern \"C\" {\n    fn core_of(x: u32) -> u32;\n}\n\nfn main() {\n    println!(\"{}\", unsafe { core_of(6) });\n}\n");
+    auto r = run({"tool"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_NE(command(r, "rust.build").find("--link-arg=-Wl,-rpath,$ORIGIN/../lib"), std::string::npos) << command(r, "rust.build");
+    EXPECT_EQ(ReadDirNames(out("tool/bin")), (std::vector<std::string>{"tool"}));
+    EXPECT_EQ(ReadDirNames(out("tool/lib")), (std::vector<std::string>{"libcore.so"}));
+    const std::string root = Join(Dir(ws), "root");
+    for (const char* a : {"bin", "lib"}) {
+        MkdirAll(Join(root, "usr", a));
+        for (const auto& n : ReadDirNames(out(std::string("tool/") + a))) ASSERT_TRUE(CopyFile(Join(out(std::string("tool/") + a), n), Join(root, "usr", a, n)));
+    }
+    jolt::ident::OutputOptions o;
+    o.unset = {"LD_LIBRARY_PATH"};
+    EXPECT_EQ(jolt::ident::Output({Join(root, "usr/bin/tool")}, o).value_or("(failed)"), "42\n");
+}
+
 TEST_F(RustTest, RUST001_S05_ABuildScriptHasNoNetwork) {
     write("tool/build.rs", "fn main() {\n    if let Err(e) = std::net::TcpStream::connect(\"example.com:80\") {\n"
                            "        panic!(\"the build script couldn't reach the network: {}\", e);\n    }\n}\n");
@@ -572,7 +596,7 @@ TEST_F(RustTest, RUST003_S01_TheCratesOfCargoLockAreFetchedAndChecked) {
     EXPECT_EQ(requests(), std::vector<std::string>{"/crates/serde/serde-1.0.210.crate"});
     EXPECT_EQ(ranCount(r, "rust.crates tool"), 1u) << printed;
     // The crates in the layout of cargo vendor, which cargo built with.
-    const std::string vendored = out("tool/crates/crates/serde-1.0.210");
+    const std::string vendored = out("tool/crates/serde-1.0.210");
     EXPECT_EQ(ReadFile(Join(vendored, "src/lib.rs")), serdeLib);
     EXPECT_NE(ReadFile(Join(vendored, ".cargo-checksum.json")).find(hexSha256(serdeCrate)), std::string::npos);
     EXPECT_EQ(runProgram(out("tool/bin/tool")), "hello from serde\n");

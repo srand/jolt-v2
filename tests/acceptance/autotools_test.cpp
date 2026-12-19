@@ -740,11 +740,11 @@ EOF
     std::vector<std::string> placed = ReadDirNames(out("ffi/shared"));
     std::sort(placed.begin(), placed.end());
     EXPECT_EQ(placed, (std::vector<std::string>{"libffi.so", "libffi.so.8"}));
-    // An executable task that requires ffi has libffi.so.8 beside its
-    // program, which names it, and runs.
+    // An executable task that requires ffi has libffi.so.8, which its
+    // program names, in its lib artifact, and runs (DSL-037 rule 11).
     r = run({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_TRUE(IsRegular(out("app/bin/libffi.so.8")));
+    EXPECT_TRUE(IsRegular(out("app/lib/libffi.so.8")));
     EXPECT_EQ(jolt::ident::Output({out("app/bin/app")}).value_or(""), "42\n");
     // From the cache too: a new build places the same, running nothing.
     RemoveAll(Join(ws, ".jolt/out"));
@@ -752,7 +752,7 @@ EOF
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_TRUE(RanJobs(r, "app@linux-amd64-gcc").empty()) << printed;
     EXPECT_TRUE(RanJobs(r, inst).empty()) << printed;
-    EXPECT_TRUE(IsRegular(out("app/bin/libffi.so.8")));
+    EXPECT_TRUE(IsRegular(out("app/lib/libffi.so.8")));
     EXPECT_EQ(jolt::ident::Output({out("app/bin/app")}).value_or(""), "42\n");
     // A library whose soname is its own name copies nothing more.
     std::string configure = ReadFile(Join(ws, "third_party/ffi/configure"));

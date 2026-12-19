@@ -276,6 +276,11 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
         for (const auto& d : getList(f, "defines")) c.run.push_back(text("--cflag=-D" + d.Plain()));
         for (const auto& p : getList(f, "archives")) c.run.push_back(withPath("--archive=", p));
         for (const auto& p : getList(f, "shared_libs")) c.run.push_back(withPath("--shared=", p));
+        // A program finds the shared libraries it links in its lib
+        // artifact, ../lib (DSL-037 rule 12).
+        if (!getList(f, "shared_libs").empty() && ctx.target_os != "windows") {
+            c.run.push_back(text("--link-arg=" + std::string(ctx.target_os == "macos" ? "-Wl,-rpath,@loader_path/../lib" : "-Wl,-rpath,$ORIGIN/../lib")));
+        }
         for (const auto& l : getList(f, "libs")) c.run.push_back(text("--lib=" + l.Plain()));
     }
     for (const auto& g : generated) c.run.push_back(withPath("--generated=", g));

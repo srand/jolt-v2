@@ -130,10 +130,11 @@ std::variant<std::string, std::string> ConvertReports(const std::vector<std::str
 
 // A program's launcher (JAVA-003 rule 5): a shell script, or for os
 // windows a .cmd script, that runs $JAVA_HOME/bin/java when JAVA_HOME is
-// set and java on PATH otherwise, with jvm_flags, the jars of the lib/
-// beside the launcher as its class path, main_class and its arguments.
+// set and java on PATH otherwise, with jvm_flags, the jars of ../lib/<name>/
+// relative to the launcher as its class path, main_class and its arguments
+// (DSL-037 rule 10).
 std::string Launcher(const std::string& os, const std::vector<std::string>& jvm_flags, const std::vector<std::string>& jars,
-                     const std::string& main_class);
+                     const std::string& main_class, const std::string& name);
 
 // The jar of the classes below dir and of resources, entry by file: its
 // entries in sorted order, after META-INF/MANIFEST.MF, all with one fixed

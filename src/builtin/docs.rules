@@ -20,9 +20,9 @@ rule mkdocs {
     data   = data
   }
 
-  # The site, with html/index.html as its entry page.
+  # The site, its index.html at the root of the artifact (DSL-037).
   export html {
-    dir: path = outputs("html/")[0]
+    dir: path = "." / outputs("html/", strip = 1)[0]
   }
   # The site, for a later use line of the task, as s.html of
   # s = use rule.mkdocs (DSL-008).
@@ -53,9 +53,9 @@ rule doxygen {
     xml                = xml
   }
 
-  # The pages, with html/index.html as the entry page.
+  # The pages, index.html at the root of the artifact (DSL-037).
   export html {
-    dir: path = outputs("html/")[0]
+    dir: path = "." / outputs("html/", strip = 1)[0]
   }
   provide html = outputs("html/")[0]
 
@@ -63,7 +63,7 @@ rule doxygen {
   switch xml {
     case true {
       export xml {
-        dir: path = outputs("xml/")[0]
+        dir: path = "." / outputs("xml/", strip = 1)[0]
       }
       provide xml = outputs("xml/")[0]
     }

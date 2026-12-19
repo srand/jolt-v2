@@ -280,6 +280,11 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
             for (const auto& p : getList(f, list)) c.run.push_back(withPath("--ldflag=", p));
         }
         for (const auto& l : getList(f, "libs")) c.run.push_back(text("--ldflag=-l" + l.Plain()));
+        // A program finds the shared libraries it links in its lib
+        // artifact, ../lib (DSL-037 rule 12).
+        if (!getList(f, "shared_libs").empty() && goos != "windows") {
+            c.run.push_back(text(std::string("--ldflag=") + (goos == "darwin" ? "-Wl,-rpath,@loader_path/../lib" : "-Wl,-rpath,$ORIGIN/../lib")));
+        }
     }
     std::string tags;
     for (const auto& t : getList(f, "tags")) tags += (tags.empty() ? "" : ",") + t.Plain();

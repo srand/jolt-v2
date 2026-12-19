@@ -411,12 +411,12 @@ TEST_F(MesonTest, DSL008_S51_MesonInstallFeedsALaterRuleOfTheSameTask) {
     EXPECT_EQ(RanJobs(r, inst + " cxx.compile").size(), 1u) << printed;
 }
 
-TEST_F(MesonIntegrationTest, MESON001_ASharedLibraryIsBesideTheExecutable) {
+TEST_F(MesonIntegrationTest, MESON001_ASharedLibraryIsInTheExecutablesLibArtifact) {
     write("third_party/pix/jolt.build", pixBuild("    shared   = true\n"));
     auto r = run({"app", "pix"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_TRUE(Exists(out("pix/shared/libpix.so")));
-    EXPECT_TRUE(Exists(out("app/bin/libpix.so")));
+    EXPECT_TRUE(Exists(out("app/lib/libpix.so")));  // DSL-037 rule 11
     jolt::ident::OutputOptions o;
     o.unset = {"LD_LIBRARY_PATH"};
     EXPECT_EQ(jolt::ident::Output({out("app/bin/app")}, o).value_or(""), "42\n");

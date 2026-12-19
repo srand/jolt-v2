@@ -677,7 +677,7 @@ TEST_F(DotnetTest, DOTNET003_S02_AnExecutableRunsWithItsDependenciesAssemblies) 
     const std::string launcher = out("greeter/bin/greeter");
     ASSERT_TRUE(IsRegular(launcher)) << printed;
     for (const char* f : {"greeter.dll", "greeter.pdb", "greeter.runtimeconfig.json", "text.dll", "Humanizer.dll"}) {
-        EXPECT_TRUE(IsRegular(out(std::string("greeter/bin/lib/") + f))) << f;
+        EXPECT_TRUE(IsRegular(out(std::string("greeter/lib/greeter/") + f))) << f;  // DSL-037 rule 10
     }
     auto cmd = gopp::os::exec::Command(launcher, "ada_lovelace");
     // Its own HOME, so that dotnet leaves nothing in the user's.
@@ -688,6 +688,40 @@ TEST_F(DotnetTest, DOTNET003_S02_AnExecutableRunsWithItsDependenciesAssemblies) 
     auto [o, err] = cmd->CombinedOutput();
     ASSERT_FALSE(err) << gopp::asStringView(o);
     EXPECT_EQ(std::string(gopp::asStringView(o)), "Hello, Ada lovelace!\n");
+}
+
+// The launcher finds ../lib/<name>/ relative to itself, also when bin's and
+// lib's contents are copied to two sibling directories (DSL-037 rule 10).
+TEST_F(DotnetTest, DSL037_S15_ADotnetProgramsLauncherAndAssembliesCanBeCopiedApart) {
+    ASSERT_EQ(lock().code, 0);
+    auto r = run({"greeter"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string root = Join(base, "root");
+    for (const char* a : {"bin", "lib"}) {
+        const std::string from = out(std::string("greeter/") + a);
+        for (const auto& rel : WalkTree(from)) {
+            const std::string src = Join(from, rel), to = Join(root, "usr", a, rel);
+            if (IsDir(src)) {
+                MkdirAll(to);
+            } else {
+                MkdirAll(Dir(to));
+                ASSERT_TRUE(CopyFile(src, to)) << rel;
+            }
+        }
+    }
+    EXPECT_EQ(ReadDirNames(Join(root, "usr/bin")), (std::vector<std::string>{"greeter"}));
+    EXPECT_EQ(ReadDirNames(Join(root, "usr/lib")), (std::vector<std::string>{"greeter"}));
+    for (const char* f : {"greeter.dll", "greeter.runtimeconfig.json", "text.dll", "Humanizer.dll"}) {
+        EXPECT_TRUE(IsRegular(Join(root, "usr/lib/greeter", f))) << f;
+    }
+    auto cmd = gopp::os::exec::Command(Join(root, "usr/bin/greeter"), "ada");
+    cmd->Env = gopp::slice<gopp::string>{gopp::string("DOTNET_ROOT=" + sdk->root), gopp::string("PATH=/nonexistent"),
+                                         gopp::string("HOME=" + base), gopp::string("DOTNET_CLI_TELEMETRY_OPTOUT=1"),
+                                         gopp::string("DOTNET_NOLOGO=1"), gopp::string("DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1"),
+                                         gopp::string("DOTNET_GENERATE_ASPNET_CERTIFICATE=false")};
+    auto [o, err] = cmd->CombinedOutput();
+    ASSERT_FALSE(err) << gopp::asStringView(o);
+    EXPECT_EQ(std::string(gopp::asStringView(o)), "Hello, Ada!\n");
 }
 
 TEST_F(DotnetTest, DOTNET003_S03_TheSameInputsGiveAByteIdenticalAssembly) {

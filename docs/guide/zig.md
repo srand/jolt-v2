@@ -125,7 +125,13 @@ from your home directory, and each job compiles what it needs, compiler_rt
 and the target's libc included.
 
 A program is the task's `bin` artifact (`hello`, `hello.exe` for
-windows), which other tasks can use as a tool. A library is its `archive`
+windows), which other tasks can use as a tool. With `cc = true`, the
+shared libraries it links are in its `lib` artifact, flat, and it is
+linked with `-rpath $ORIGIN/../lib` (`@loader_path/../lib` on macOS); on
+Windows they are beside it in `bin`. Its `lib` artifact is always
+published, empty when it needs none (DSL-037). A shared library is linked
+with the rpath `$ORIGIN` (`@loader_path`), so that it finds those it needs
+beside it. A library is its `archive`
 artifact, `lib<name>.a`, or with `shared = true` its `shared` artifact,
 `lib<name>.so` (`lib<name>.dylib`, `<name>.dll`); its `headers` artifact
 has the C headers that the task's `export headers` block adds. A static

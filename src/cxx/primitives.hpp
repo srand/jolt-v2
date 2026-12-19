@@ -208,6 +208,13 @@ std::optional<std::string> CheckSanitizers(const std::vector<std::string>& sanit
 // The command for a primitive job with these fields, or an error message.
 std::variant<Command, std::string> Translate(const std::string& kind, const FieldValues& fields, const Context& ctx);
 
+// The linker's run path argument of a program or shared library for an os
+// that isn't windows (DSL-037 rules 11 and 12): an executable finds its
+// shared libraries in ../lib, the lib artifact beside its bin, and a shared
+// library those it needs beside it: -Wl,-rpath,$ORIGIN/../lib or
+// -Wl,-rpath,$ORIGIN, with @loader_path for macos.
+std::string RunPath(const std::string& os, bool executable);
+
 // The module a compile of a source provides, and those it imports (CXX-006).
 struct ModuleUse {
     std::optional<std::string> provides;  // with the BMI it writes

@@ -45,10 +45,17 @@ rule rust.executable {
   }
 
   export crates {
-    dir: path = outputs("crates/")[0]
+    dir: path = "." / outputs("crates/", strip = 1)[0]
   }
+  # The shared libraries it links with cc are in its lib artifact, which
+  # its rpath ../lib finds, except on windows, where they are beside it
+  # (RUST-001, DSL-037 rules 12 and 13).
   export bin {
     program = outputs("")[1]
+    files   = cc && config.os == "windows" ? unique(deps.shared.files + deps.shared.runtime) : []
+  }
+  export lib {
+    files: list<path> = cc && config.os != "windows" ? unique(deps.shared.files + deps.shared.runtime) : []
   }
   # The program and the crates, for a later use line of the task (DSL-008,
   # RUST-003).
@@ -135,7 +142,7 @@ rule rust.test {
   }
 
   export crates {
-    dir: path = outputs("crates/")[0]
+    dir: path = "." / outputs("crates/", strip = 1)[0]
   }
   # Requesting the task runs its tests (ENGINE-004).
   export report {

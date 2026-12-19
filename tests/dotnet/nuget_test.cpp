@@ -202,11 +202,12 @@ TEST(DOTNET003, TheRuntimeConfigurationAndTheLauncher) {
     EXPECT_NE(rc.find("\"tfm\": \"net8.0\""), std::string::npos) << rc;
     const std::string sh = Launcher("greeter", false);
     EXPECT_TRUE(sh.starts_with("#!/bin/sh\n"));
-    EXPECT_NE(sh.find("\"$DOTNET_ROOT/dotnet\" \"$dir/lib/greeter.dll\" \"$@\""), std::string::npos) << sh;
-    EXPECT_NE(sh.find("exec dotnet \"$dir/lib/greeter.dll\" \"$@\""), std::string::npos) << sh;
+    // ../lib/<name>/ relative to the launcher (DSL-037 rule 10).
+    EXPECT_NE(sh.find("\"$DOTNET_ROOT/dotnet\" \"$dir/../lib/greeter/greeter.dll\" \"$@\""), std::string::npos) << sh;
+    EXPECT_NE(sh.find("exec dotnet \"$dir/../lib/greeter/greeter.dll\" \"$@\""), std::string::npos) << sh;
     const std::string cmd = Launcher("greeter", true);
     EXPECT_NE(cmd.find("%DOTNET_ROOT%\\dotnet.exe"), std::string::npos) << cmd;
-    EXPECT_NE(cmd.find("%~dp0lib\\greeter.dll"), std::string::npos) << cmd;
+    EXPECT_NE(cmd.find("%~dp0..\\lib\\greeter\\greeter.dll"), std::string::npos) << cmd;
     EXPECT_EQ(ResponseFile({"-out:/a b/c.dll", "say \"hi\""}), "\"-out:/a b/c.dll\"\n\"say \\\"hi\\\"\"\n");
     EXPECT_EQ(AssemblyName("util/text"), "util.text");
 }

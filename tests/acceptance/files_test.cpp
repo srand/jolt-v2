@@ -258,7 +258,7 @@ TEST_F(FilesTest, FILES001_S01_ATreeIsAssembledFromAProgramAFileAndADirectory) {
     ASSERT_TRUE(link) << printed;
     EXPECT_GT(tree->started, link->finished);
     EXPECT_TRUE(ran("app.release@linux-amd64-gcc tree")) << printed;
-    const std::string dir = out("app.release/tree/tree");
+    const std::string dir = out("app.release/tree");
     EXPECT_EQ(filesBelow(dir), (std::vector<std::string>{"bin/app", "etc/app.conf", "share/doc/LICENSE", "share/doc/README.md"}));
     EXPECT_EQ(ReadFile(Join(dir, "bin/app")), appProgram);
     EXPECT_NE(Perm(Join(dir, "bin/app")) & 0100, 0u);
@@ -298,12 +298,12 @@ TEST_F(FilesTest, FILES001_S03_OnlyAChangeToASourceBuildsTheTreeAgain) {
     auto r = run({"app.release"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     EXPECT_TRUE(ran("app.release@linux-amd64-gcc tree")) << printed;
-    EXPECT_EQ(ReadFile(out("app.release/tree/tree/share/doc/README.md")), "# App, changed\n");
+    EXPECT_EQ(ReadFile(out("app.release/tree/share/doc/README.md")), "# App, changed\n");
     write("release/notes.txt", "not in the tree\n");
     r = run({"app.release"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     EXPECT_FALSE(ran("app.release@linux-amd64-gcc tree")) << printed;
-    EXPECT_FALSE(Exists(out("app.release/tree/tree/notes.txt")));
+    EXPECT_FALSE(Exists(out("app.release/tree/notes.txt")));
 }
 
 TEST_F(FilesTest, FILES001_S04_TwoWorkspaceSourcesAtOnePathAreAnEvaluationError) {
@@ -359,7 +359,7 @@ TEST_F(FilesTest, FILES001_S08_LinksAreKeptAndOneLeadingOutsideTheTreeFails) {
     ASSERT_TRUE(Symlink("LICENSE", Join(ws, "release/docs/COPYING")));
     auto r = run({"app.release"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    const std::string copying = out("app.release/tree/tree/share/doc/COPYING");
+    const std::string copying = out("app.release/tree/share/doc/COPYING");
     ASSERT_TRUE(IsSymlink(copying));
     EXPECT_EQ(Readlink(copying), "LICENSE");
     Remove(Join(ws, "release/docs/COPYING"));
@@ -374,18 +374,24 @@ TEST_F(FilesTest, FILES001_S09_ATreeOfWorkspaceFilesHasOneFingerprintInEveryConf
     write("manual/docs/guide.md", "# Guide\n");
     auto r = run({"docs.tree@linux-amd64-gcc", "docs.tree@linux-arm64-gcc"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    std::vector<std::string> fps;
+    // Its tree job and the artifact.layout job that places tree/'s
+    // contents at the artifact's root (DSL-037 rule 9), each with one
+    // fingerprint in both configurations.
+    std::vector<std::vector<std::string>> fps;
     for (const auto& i : r.instances) {
         if (i.task != "docs.tree") continue;
-        ASSERT_EQ(i.fingerprints.size(), 1u) << i.name;
-        fps.push_back(i.fingerprints[0]);
+        ASSERT_EQ(i.fingerprints.size(), 2u) << i.name;
+        fps.push_back(i.fingerprints);
     }
     ASSERT_EQ(fps.size(), 2u);
     EXPECT_EQ(fps[0], fps[1]);
     std::size_t built = 0;
-    for (std::size_t at = 0; (at = printed.find("succeeded docs.tree@", at)) != std::string::npos; ++at) ++built;
+    for (std::size_t at = 0; (at = printed.find("succeeded docs.tree@", at)) != std::string::npos; ++at) {
+        const std::string line = printed.substr(at, printed.find('\n', at) - at);
+        if (line.find("artifact.layout") == std::string::npos) ++built;
+    }
     EXPECT_EQ(built, 1u) << printed;
-    EXPECT_EQ(ReadFile(Join(ws, ".jolt/out/linux-arm64-gcc/docs.tree/tree/tree/doc/guide.md")), "# Guide\n");
+    EXPECT_EQ(ReadFile(Join(ws, ".jolt/out/linux-arm64-gcc/docs.tree/tree/doc/guide.md")), "# Guide\n");
 }
 
 TEST_F(FilesTest, FILES001_S10_AWorkspaceSourceThatDoesntExistIsAnEvaluationError) {
@@ -411,8 +417,8 @@ TEST_F(FilesTest, FILES001_S12_EmptyDirectoriesOfAWorkspaceDirectoryArentPlaced)
     MkdirAll(Join(ws, "release/docs/drafts"));
     auto r = run({"app.release"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_TRUE(Exists(out("app.release/tree/tree/share/doc/README.md")));
-    EXPECT_FALSE(Exists(out("app.release/tree/tree/share/doc/drafts")));
+    EXPECT_TRUE(Exists(out("app.release/tree/share/doc/README.md")));
+    EXPECT_FALSE(Exists(out("app.release/tree/share/doc/drafts")));
 }
 
 TEST_F(FilesTest, FILES001_AnEmptyTreeAndATreeArtifactReadByAnotherTask) {
@@ -421,8 +427,8 @@ TEST_F(FilesTest, FILES001_AnEmptyTreeAndATreeArtifactReadByAnotherTask) {
     write("empty/docs/a.md", "a\n");
     auto r = run({"empty.tree", "docs.zip"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_TRUE(IsDir(out("empty.tree/tree/tree")));
-    EXPECT_TRUE(IsEmptyDir(out("empty.tree/tree/tree")));
+    EXPECT_TRUE(IsDir(out("empty.tree/tree")));
+    EXPECT_TRUE(IsEmptyDir(out("empty.tree/tree")));
     EXPECT_TRUE(IsRegular(out("docs.zip/dist/docs.zip.zip")));
 }
 
@@ -480,8 +486,8 @@ TEST_F(FilesTest, FILES002_S03_AZipKeepsSymbolicLinksAndEmptyDirectories) {
                                "    dir    = rootfs.tree.dir\n    format = \"zip\"\n  }\n}\n");
     auto r = run({"rootfs", "rootfs.zip"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
-    EXPECT_TRUE(IsSymlink(out("rootfs/tree/tree/bin/sh")));
-    EXPECT_TRUE(IsEmptyDir(out("rootfs/tree/tree/tmp")));
+    EXPECT_TRUE(IsSymlink(out("rootfs/tree/bin/sh")));
+    EXPECT_TRUE(IsEmptyDir(out("rootfs/tree/tmp")));
     auto [zr, err] = gopp::zip::OpenReader(out("rootfs.zip/dist/rootfs.zip.zip"));
     ASSERT_FALSE(err) << err.Error().view();
     std::vector<std::string> names;

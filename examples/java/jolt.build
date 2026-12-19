@@ -7,7 +7,7 @@ task text {
 }
 
 # A program that requires it (rule.java.executable, JAVA-003): a launcher
-# in bin/ and the jars it runs in bin/lib.
+# in bin/ and the jars it runs in lib/greeter/ (DSL-037).
 task greeter {
   requires = [text]
   use rule.java.executable {
