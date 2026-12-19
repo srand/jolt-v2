@@ -6527,13 +6527,20 @@ requirements:
       - examples/catch2/rules/catch2.rules
       - examples/catch2/README.md
     evidence:
-      # S01 to S09, S11, rules 7 and 9.
+      # S01 to S09, S11, rules 7 and 9 (created and declared jobs).
       - kind: acceptance
         ref: tests/acceptance/for_each_outputs_test.cpp#ForEachOutputsTest.DSL031
       # S10.
       - kind: acceptance
         ref: tests/acceptance/cluster_test.cpp#ClusterTest.DSL031_S10_OnAClusterTheClientCreatesTheJobsFromTheListingsFileNames
-      # Rules 1 to 3, 5, 7, 8 and 10; S05, S06 and S11 at evaluation.
+      # Rule 5: created jobs get the toolchains declared jobs get (the
+      # user's decision of 2026-12-19): python, with its packages and an
+      # interpreter a task provides, and java.
+      - kind: acceptance
+        ref: tests/acceptance/python_toolchain_test.cpp#PythonToolchainTest.DSL031
+      - kind: acceptance
+        ref: tests/acceptance/java_test.cpp#JavaTest.DSL031_CreatedJavaJobsUseTheJavaToolchain
+      # Rules 1 to 3, 5, 7 to 10; S05, S06 and S11 at evaluation.
       - kind: unit
         ref: tests/dsl/for_each_outputs_test.cpp#DSL031
   # JAVA-001: the toolchain kind java (src/dsl/config.cpp) with artifacts,

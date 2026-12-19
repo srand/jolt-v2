@@ -178,6 +178,12 @@ struct CreatingForEach {
 std::variant<std::vector<std::string>, std::string> CreatedFiles(const CreatingForEach& f, const std::vector<std::string>& files);
 inline constexpr std::size_t MaxCreatedFiles = 10000;
 
+// Two jobs of a task instance that declare the same output (DSL-031 rule
+// 9): the error naming the output and both jobs' locations, for the first
+// job of added whose output a job of before, or an earlier one of added,
+// declares; nothing when there is none.
+std::optional<std::string> SameOutput(const std::vector<DeclaredJob>& before, const std::vector<DeclaredJob>& added);
+
 // A tool declaration (DSL-008): tool <name> = task <dependency>, or a tool
 // param whose value is task <task>[@<config>], param; name is then the key
 // its jobs' ${tool:<key>} placeholders use.

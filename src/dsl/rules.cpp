@@ -5728,6 +5728,23 @@ std::variant<std::vector<std::string>, std::string> CreatedFiles(const CreatingF
     return out;
 }
 
+std::optional<std::string> SameOutput(const std::vector<DeclaredJob>& before, const std::vector<DeclaredJob>& added) {
+    std::map<std::string_view, const DeclaredJob*> owner;
+    for (const auto& j : before) {
+        for (const auto& o : j.outputs) owner.emplace(o, &j);
+    }
+    for (const auto& j : added) {
+        for (const auto& o : j.outputs) {
+            auto [it, fresh] = owner.emplace(o, &j);
+            if (fresh || it->second == &j) continue;
+            const DeclaredJob& a = *it->second;
+            return std::format("the jobs at {}:{}:{} and {}:{}:{} both declare the output \"{}\"", a.file, a.pos.line, a.pos.col, j.file, j.pos.line,
+                               j.pos.col, o);
+        }
+    }
+    return std::nullopt;
+}
+
 std::variant<TaskEvaluation, Error> EvaluateTask(const TaskDef& t, const BoundParams& params, const Config& config,
                                                  const RuleLookup& rules, const HostLookup& hosts, EvalContext ctx,
                                                  const Value& deps, const std::string& id_prefix, const PresetLookup& presets, bool inspect,

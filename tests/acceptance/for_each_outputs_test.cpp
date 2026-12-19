@@ -316,6 +316,25 @@ TEST_F(ForEachOutputsTest, DSL031_Rule9_TwoJobsThatDeclareTheSameOutputFailTheBu
     EXPECT_TRUE(contains(e, "build/rules/suites.rules:17:")) << e;
 }
 
+// Rule 9, for two declared jobs (the user's decision of 2026-12-19): a job
+// after the for each that declares the listing job's output fails the
+// build before any job runs, naming the output and both jobs' locations.
+TEST_F(ForEachOutputsTest, DSL031_Rule9_TwoDeclaredJobsThatDeclareTheSameOutputFailTheBuild) {
+    std::string text = suitesRule(RuleText{});
+    const std::string exportLine = "  export report {";
+    ASSERT_NE(text.find(exportLine), std::string::npos);
+    // Line 18: a second job whose output is the listing job's (line 6).
+    text.insert(text.find(exportLine), "  job {\n    outputs = [\"suites/\"]\n    run     = [\"${host.jolttest}\", \"__jolt-test\", \"write\", \"${out}/x\", \"x\"]\n  }\n");
+    write("build/rules/suites.rules", text);
+    auto r = run({"unittests"});
+    EXPECT_EQ(r.exit_code, 1) << errors(r) << shown();
+    const std::string e = errors(r);
+    EXPECT_TRUE(contains(e, "both declare the output \"suites/\"")) << e;
+    EXPECT_TRUE(contains(e, "build/rules/suites.rules:6:")) << e;
+    EXPECT_TRUE(contains(e, "build/rules/suites.rules:18:")) << e;
+    for (const auto& j : r.jobs) EXPECT_NE(j.kind, "job") << j.name << " ran";
+}
+
 // Rule 11: jolt inspect -v marks the listing job as creating jobs when it
 // runs, and once it is in the local cache follows it with the jobs it
 // creates, each marked as created by it (ENGINE-009 rule 16).

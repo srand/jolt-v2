@@ -1217,10 +1217,27 @@ private:
                            r.report.cancelled_jobs);
     }
 
+    // The node and npm a node toolchain takes from a task (NODE-001 rule 2):
+    // for each, the output of the task's job that holds it, and its path.
+    struct NodeFromTask {
+        std::pair<dsl::Value, dsl::Value> node, npm;
+    };
+
+    // What a task's evaluation found of its configuration's toolchains
+    // that its jobs use: the interpreters, SDK, JDK, node and npm that
+    // tasks provide (PYTHON-001 rule 10, PERL-001 rule 12, DOTNET-001
+    // rule 4, JAVA-001, NODE-001 rule 2).
+    struct ToolchainsFromTasks {
+        std::optional<std::pair<dsl::Value, dsl::Value>> python, perl, dotnet, java;
+        std::optional<NodeFromTask> node;
+    };
+
     // What a task instance's jobs were declared with, kept to declare the
     // jobs its for each blocks over outputs("<dir>/<pattern>") create
     // (DSL-031): the for each blocks, what evaluates their bodies, and
-    // declareJobs's arguments.
+    // declareJobs's arguments; and what its declared jobs got of its
+    // toolchains, tools and dependencies' programs, which its created jobs
+    // get as well.
     struct ForEachCreation {
         std::vector<dsl::CreatingForEach> creating;
         std::function<std::variant<std::vector<dsl::DeclaredJob>, dsl::Error>(std::size_t, const std::vector<std::string>&)> create;
@@ -1235,6 +1252,10 @@ private:
         SyslibModules syslib_modules, syslib_module_headers;
         std::optional<TaskToolchain> task_toolchain;
         std::vector<ExportedEnv> seen_env;
+        ToolchainsFromTasks from_tasks;
+        std::map<std::string, std::pair<dsl::ToolRef, std::string>> tool_refs;
+        std::vector<std::string> deps;  // the task instances it requires, in order
+        std::map<std::string, dsl::ArtifactFields> exports;
     };
 
     struct Instance {
@@ -6198,9 +6219,6 @@ private:
     // finds a JDK: for each, the output of the task's job that holds it,
     // which jobs read whole, and its path. An empty error: the build stopped
     // for another job's error.
-    struct NodeFromTask {
-        std::pair<dsl::Value, dsl::Value> node, npm;
-    };
     std::variant<NodeFromTask, std::string> nodeFromTask(JobContext& ctx, const dsl::Config& cfg, const dsl::Toolchain& named, const Instance* self) {
         auto def = waitForTask(named.task);
         if (!def) {
@@ -6268,6 +6286,28 @@ private:
             j.fields[node::TaskNodeField] = from->node.second;
             j.fields[node::TaskNpmField] = from->npm.second;
         }
+    }
+
+    // Makes a task instance's jobs use its configuration's toolchains, with
+    // what tasks provide of them: the jobs its for each blocks over
+    // outputs("<dir>/<pattern>") create, as its declared jobs (DSL-031;
+    // PYTHON-001, PERL-001, DOTNET-001, JAVA-001, NODE-001).
+    std::optional<std::string> useToolchains(const std::string& name, const dsl::TaskDef& def, const dsl::Config& cfg, dsl::TaskEvaluation& te,
+                                             const ToolchainsFromTasks& from) {
+        if (auto e = usePythonToolchain(name, def, cfg, te, from.python)) return *e;
+        if (auto e = usePerlToolchain(cfg, te, from.perl)) return std::format("{}: {}", name, *e);
+        if (auto e = useDotnetToolchain(cfg, te, from.dotnet)) return std::format("{}: {}", name, *e);
+        if (auto e = useJavaToolchain(cfg, te, from.java)) return std::format("{}: {}", name, *e);
+        useNodeToolchain(te, from.node);
+        return std::nullopt;
+    }
+    // Declares the jobs of the toolchains' packages that a task instance's
+    // jobs read, if no task instance has.
+    void declareToolchainJobs(const std::string& name, const dsl::Config& cfg, const dsl::TaskEvaluation& te) {
+        declarePythonEnv(name, cfg, te);
+        declarePerlEnv(name, cfg, te);
+        declareDotnetPackages(name, cfg, te);
+        declareJavaEnv(name, cfg, te);
     }
 
     // Makes a task instance's Java jobs use its configuration's java
@@ -7558,7 +7598,7 @@ private:
         }
         auto paths = artifactPaths(fp, name);
         if (auto* e = std::get_if<std::string>(&paths)) return *e;
-        std::vector<dsl::DeclaredJob> jobs;
+        dsl::TaskEvaluation te;
         for (std::size_t k = 0; k < fe->creating.size(); ++k) {
             const dsl::CreatingForEach& f = fe->creating[k];
             if (f.creating != id) continue;
@@ -7566,7 +7606,16 @@ private:
             if (auto* e = std::get_if<std::string>(&files)) return std::format("{}: {}", name, *e);
             auto made = fe->create(k, std::get<std::vector<std::string>>(files));
             if (auto* e = std::get_if<dsl::Error>(&made)) return std::format("{}: {}", name, e->String());  // rule 7
-            for (auto& j : std::get<std::vector<dsl::DeclaredJob>>(made)) jobs.push_back(std::move(j));
+            for (auto& j : std::get<std::vector<dsl::DeclaredJob>>(made)) te.jobs.push_back(std::move(j));
+        }
+        // What the task's declared jobs got: its configuration's
+        // toolchains, its tools' programs and the programs its googletest
+        // jobs run (DSL-031 rule 5).
+        if (auto e = useToolchains(instance, fe->def, *fe->cfg, te, fe->from_tasks)) return std::format("{}: {}", name, *e);
+        if (auto e = checkToolUses(te, fe->tools, fe->tool_refs)) return std::format("{}: {}", name, *e);
+        std::map<std::string, ToolFiles> programs = fe->programs;
+        if (auto e = googletestPrograms(instance, fe->def, fe->params, *fe->cfg, te.jobs, fe->exports, fe->deps, programs)) {
+            return std::format("{}: {}", name, *e);
         }
         std::size_t first = 0;
         {
@@ -7575,26 +7624,13 @@ private:
             Instance& inst = instances_.at(instance);
             // Two jobs of the task instance that declare the same output
             // (rule 9).
-            std::map<std::string, const dsl::DeclaredJob*> owner;
-            for (const auto& j : inst.info.jobs) {
-                for (const auto& o : j.outputs) owner.emplace(o, &j);
-            }
-            for (const auto& j : jobs) {
-                for (const auto& o : j.outputs) {
-                    auto [it, added] = owner.emplace(o, &j);
-                    if (!added) {
-                        return std::format("{}: the jobs at {}:{}:{} and {}:{}:{} both declare the output \"{}\"", name, it->second->file,
-                                           it->second->pos.line, it->second->pos.col, j.file, j.pos.line, j.pos.col, o);
-                    }
-                }
-            }
+            if (auto e = dsl::SameOutput(inst.info.jobs, te.jobs)) return std::format("{}: {}", name, *e);
             first = inst.info.jobs.size();
-            for (const auto& j : jobs) inst.info.jobs.push_back(j);
+            for (const auto& j : te.jobs) inst.info.jobs.push_back(j);
         }
-        dsl::TaskEvaluation te;
-        te.jobs = std::move(jobs);
         te.env = fe->env;
-        declareJobs(instance, fe->def, fe->params, *fe->cfg, te, fe->reads, fe->tools, fe->programs, fe->staged, fe->syslibs, fe->syslib_modules,
+        declareToolchainJobs(instance, *fe->cfg, te);
+        declareJobs(instance, fe->def, fe->params, *fe->cfg, te, fe->reads, fe->tools, programs, fe->staged, fe->syslibs, fe->syslib_modules,
                     fe->syslib_module_headers, fe->task_toolchain, fe->seen_env, first);
         std::lock_guard lock(mu_);
         Declared& d = declared_.at(id);
@@ -9547,6 +9583,42 @@ private:
         return std::format("{}:{}:{}: the tool \"{}\" runs the task \"{}\"", t.dep.file, t.dep.pos.line, t.dep.pos.col, t.name, t.dep.task);
     }
 
+    // The programs a task instance's googletest jobs run, by job id, each
+    // with the rest of the bin artifact of the task it requires that has it,
+    // or of its own (CXX-007); or the error naming a job whose program none
+    // has.
+    std::optional<std::string> googletestPrograms(const std::string& name, const dsl::TaskDef& def, const dsl::BoundParams& params,
+                                                  const dsl::Config& cfg, const std::vector<dsl::DeclaredJob>& jobs,
+                                                  const std::map<std::string, dsl::ArtifactFields>& exports, const std::vector<std::string>& deps,
+                                                  std::map<std::string, ToolFiles>& programs) {
+        for (const auto& job : jobs) {
+            if (!cxx::googletest::RunsProgram(job.kind)) continue;
+            auto p = job.fields.find("program");
+            if (p == job.fields.end()) continue;
+            std::lock_guard lock(mu_);
+            for (const auto& d : deps) {
+                auto tf = programFiles(instances_.at(d).exports, p->second);
+                if (!tf) continue;
+                withLib(*tf, instances_.at(d).exports, instances_.at(d).own_origins);  // DSL-037 rule 11
+                programs.emplace(job.id, std::move(*tf));
+                break;
+            }
+            // A program the task links itself, with the rest of its own
+            // bin artifact (CXX-007), and its lib artifact (DSL-037).
+            if (!programs.contains(job.id)) {
+                if (auto tf = programFiles(exports, p->second)) {
+                    withLib(*tf, exports, originsOf(exports, encode(cfg.name) + "/" + outName(def, params, cfg), parentPath(def.file)));
+                    programs.emplace(job.id, std::move(*tf));
+                }
+            }
+            if (!programs.contains(job.id)) {
+                return std::format("{}:{}:{}: {} isn't the program of the bin artifact of a task that \"{}\" requires", job.file, job.pos.line,
+                                   job.pos.col, p->second.String(), name);
+            }
+        }
+        return std::nullopt;
+    }
+
     // Every ${<tool>} and ${<tool>.<program>} the jobs use names a program
     // the tool's bin artifact has (DSL-008).
     static std::optional<std::string> checkToolUses(const dsl::TaskEvaluation& te, const std::map<std::string, ToolFiles>& tools,
@@ -10129,6 +10201,7 @@ private:
         dsl::DirectReads directReads;
         std::map<std::string, std::string> directInstance;  // a direct dependency as the task names it -> its task instance
         std::optional<TaskToolchain> taskToolchain;
+        ToolchainsFromTasks fromTasks;
         std::shared_ptr<const Own> own;
         auto round = [&](GroupInputs* gin) -> RoundEnd {
         reads = requiresReads;
@@ -10275,11 +10348,16 @@ private:
         if (auto* e = std::get_if<dsl::Error>(&eval)) return RoundEnd{true, e->String()};
         evaluation = std::move(std::get<dsl::TaskEvaluation>(eval));
         auto& te = *evaluation;
+        // A toolchain a task provides is found also for the jobs that its
+        // for each blocks over outputs("<dir>/<pattern>") may create, which
+        // get what its declared jobs get (DSL-031).
+        const bool creates = !te.creating.empty();
+        fromTasks = ToolchainsFromTasks{};
         // Its python jobs and pytest's run the configuration's python
         // toolchain, and its environment if it sets packages (PYTHON-001,
         // PYTHON-002).
         std::optional<std::pair<dsl::Value, dsl::Value>> pythonInterpreter;
-        if (const dsl::Toolchain* py = cfg.PythonToolchain(); py && !py->task.empty() && usesPython(te)) {
+        if (const dsl::Toolchain* py = cfg.PythonToolchain(); py && !py->task.empty() && (usesPython(te) || creates)) {
             auto found = pythonFromTask(ctx, cfg, *py, self);
             if (auto* e = std::get_if<std::string>(&found)) {
                 if (e->empty()) return RoundEnd{true, std::nullopt};  // the build stopped, for another job's error
@@ -10287,11 +10365,12 @@ private:
             }
             pythonInterpreter = std::get<std::pair<dsl::Value, dsl::Value>>(found);
         }
+        fromTasks.python = pythonInterpreter;
         if (auto e = usePythonToolchain(name, def, cfg, te, pythonInterpreter)) return RoundEnd{true, *e};
         // Its jobs that use perl use the configuration's perl toolchain, or
         // the builtin perl, and its library if it sets modules (PERL-001).
         std::optional<std::pair<dsl::Value, dsl::Value>> perlInterpreter;
-        if (const dsl::Toolchain* pl = cfg.PerlToolchain(); pl && !pl->task.empty() && !cfg.root && usesPerl(te)) {
+        if (const dsl::Toolchain* pl = cfg.PerlToolchain(); pl && !pl->task.empty() && !cfg.root && (usesPerl(te) || creates)) {
             auto found = perlFromTask(ctx, cfg, *pl, self);
             if (auto* e = std::get_if<std::string>(&found)) {
                 if (e->empty()) return RoundEnd{true, std::nullopt};  // the build stopped, for another job's error
@@ -10299,13 +10378,14 @@ private:
             }
             perlInterpreter = std::get<std::pair<dsl::Value, dsl::Value>>(found);
         }
+        fromTasks.perl = perlInterpreter;
         if (auto e = usePerlToolchain(cfg, te, perlInterpreter)) return RoundEnd{true, std::format("{}: {}", name, *e)};
         // Its .NET jobs use the configuration's dotnet toolchain and its
         // packages (DOTNET-001, DOTNET-003): the SDK a task provides, if its
         // definition sets task (DOTNET-001 rule 4).
         std::optional<std::pair<dsl::Value, dsl::Value>> dotnetSdk;
         if (const dsl::Toolchain* dn = cfg.DotnetToolchain();
-            dn && !dn->task.empty() && std::any_of(te.jobs.begin(), te.jobs.end(), [](const dsl::DeclaredJob& j) { return dotnet::UsesToolchain(j); })) {
+            dn && !dn->task.empty() && (creates || std::any_of(te.jobs.begin(), te.jobs.end(), [](const dsl::DeclaredJob& j) { return dotnet::UsesToolchain(j); }))) {
             auto found = dotnetFromTask(ctx, cfg, *dn, self);
             if (auto* e = std::get_if<std::string>(&found)) {
                 if (e->empty()) return RoundEnd{true, std::nullopt};  // the build stopped, for another job's error
@@ -10313,12 +10393,13 @@ private:
             }
             dotnetSdk = std::get<std::pair<dsl::Value, dsl::Value>>(found);
         }
+        fromTasks.dotnet = dotnetSdk;
         if (auto e = useDotnetToolchain(cfg, te, dotnetSdk)) return RoundEnd{true, std::format("{}: {}", name, *e)};
         // Its Java jobs use the configuration's java toolchain, and the jars
         // of its lock if it sets artifacts (JAVA-001).
         std::optional<std::pair<dsl::Value, dsl::Value>> javaHome;
         if (const dsl::Toolchain* jt = cfg.JavaToolchain();
-            jt && !jt->task.empty() && std::any_of(te.jobs.begin(), te.jobs.end(), [](const dsl::DeclaredJob& j) { return java::UsesJdk(j.kind); })) {
+            jt && !jt->task.empty() && (creates || std::any_of(te.jobs.begin(), te.jobs.end(), [](const dsl::DeclaredJob& j) { return java::UsesJdk(j.kind); }))) {
             auto found = javaFromTask(ctx, cfg, *jt, self);
             if (auto* e = std::get_if<std::string>(&found)) {
                 if (e->empty()) return RoundEnd{true, std::nullopt};  // the build stopped, for another job's error
@@ -10326,13 +10407,14 @@ private:
             }
             javaHome = std::get<std::pair<dsl::Value, dsl::Value>>(found);
         }
+        fromTasks.java = javaHome;
         if (auto e = useJavaToolchain(cfg, te, javaHome)) return RoundEnd{true, std::format("{}: {}", name, *e)};
         // Its jobs that run node use the configuration's node toolchain:
         // node and npm from a task, if its definition sets task (NODE-001
         // rule 2).
         std::optional<NodeFromTask> nodeTask;
         if (const dsl::Toolchain* nt = cfg.NodeToolchain();
-            nt && !nt->task.empty() && std::any_of(te.jobs.begin(), te.jobs.end(), [](const dsl::DeclaredJob& j) { return node::RunsNode(j.kind); })) {
+            nt && !nt->task.empty() && (creates || std::any_of(te.jobs.begin(), te.jobs.end(), [](const dsl::DeclaredJob& j) { return node::RunsNode(j.kind); }))) {
             auto found = nodeFromTask(ctx, cfg, *nt, self);
             if (auto* e = std::get_if<std::string>(&found)) {
                 if (e->empty()) return RoundEnd{true, std::nullopt};  // the build stopped, for another job's error
@@ -10340,6 +10422,7 @@ private:
             }
             nodeTask = std::get<NodeFromTask>(found);
         }
+        fromTasks.node = nodeTask;
         useNodeToolchain(te, nodeTask);
         // What tasks that require it see, made before the session's mutex is
         // taken: its own artifacts and those it passes up.
@@ -10434,6 +10517,8 @@ private:
                     outputs.push_back(dsl::Value::Generated(j.id, o));
                 }
             }
+            // Two of its jobs that declare the same output (DSL-031 rule 9).
+            if (auto e = dsl::SameOutput({}, te.jobs)) return RoundEnd{true, std::format("{}: {}", name, *e)};
             for (const auto& x : te.env_exports) {
                 inst.env.push_back(ExportedEnv{x.name, x.op, x.values, name, base + "/env", outputs});
             }
@@ -10457,34 +10542,11 @@ private:
             return *end;
         }
         auto& te = *evaluation;
-        // The programs its googletest jobs run, each with the rest of the bin
-        // artifact of the task it requires that has it (CXX-007).
+        // The programs its googletest jobs run (CXX-007).
+        std::vector<std::string> depNames;
+        for (const auto& d : resolved) depNames.push_back(d.name);
         std::map<std::string, ToolFiles> programs;  // by job id
-        for (const auto& job : te.jobs) {
-            if (!cxx::googletest::RunsProgram(job.kind)) continue;
-            auto p = job.fields.find("program");
-            if (p == job.fields.end()) continue;
-            std::lock_guard lock(mu_);
-            for (const auto& d : resolved) {
-                auto tf = programFiles(instances_.at(d.name).exports, p->second);
-                if (!tf) continue;
-                withLib(*tf, instances_.at(d.name).exports, instances_.at(d.name).own_origins);  // DSL-037 rule 11
-                programs.emplace(job.id, std::move(*tf));
-                break;
-            }
-            // A program the task links itself, with the rest of its own
-            // bin artifact (CXX-007), and its lib artifact (DSL-037).
-            if (!programs.contains(job.id)) {
-                if (auto tf = programFiles(te.exports, p->second)) {
-                    withLib(*tf, te.exports, originsOf(te.exports, encode(cfg.name) + "/" + outName(def, params, cfg), parentPath(def.file)));
-                    programs.emplace(job.id, std::move(*tf));
-                }
-            }
-            if (!programs.contains(job.id)) {
-                return std::format("{}:{}:{}: {} isn't the program of the bin artifact of a task that \"{}\" requires", job.file, job.pos.line,
-                                   job.pos.col, p->second.String(), name);
-            }
-        }
+        if (auto e = googletestPrograms(name, def, params, cfg, te.jobs, te.exports, depNames, programs)) return e;
         // Its tools: the executables in their tasks' bin artifacts (DSL-008).
         std::map<std::string, ToolFiles> tools;
         std::map<std::string, std::pair<dsl::ToolRef, std::string>> toolRefs;  // the tool line and the tool's instance
@@ -10610,10 +10672,7 @@ private:
                 }
             }
         }
-        if (opts_.run_jobs) declarePythonEnv(name, cfg, te);  // PYTHON-001
-        if (opts_.run_jobs) declarePerlEnv(name, cfg, te);    // PERL-001
-        if (opts_.run_jobs) declareDotnetPackages(name, cfg, te);  // DOTNET-001
-        if (opts_.run_jobs) declareJavaEnv(name, cfg, te);    // JAVA-001
+        if (opts_.run_jobs) declareToolchainJobs(name, cfg, te);  // PYTHON-001, PERL-001, DOTNET-001, JAVA-001
         if (opts_.run_jobs && !te.creating.empty()) {  // DSL-031
             auto fe = std::make_shared<ForEachCreation>();
             fe->creating = te.creating;
@@ -10631,6 +10690,10 @@ private:
             fe->syslib_module_headers = seenModuleHeaders;
             fe->task_toolchain = taskToolchain;
             fe->seen_env = seenEnv;
+            fe->from_tasks = fromTasks;
+            fe->tool_refs = toolRefs;
+            fe->deps = depNames;
+            fe->exports = te.exports;
             std::lock_guard lock(mu_);
             instances_.at(name).for_each = std::move(fe);
         }

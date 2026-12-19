@@ -365,8 +365,11 @@ a type error, fails the build with its location, the creating job and the
 file.
 
 The created jobs are ordinary jobs of the task: they are checked like
-declared jobs, run in the sandbox with what the rule grants, may set
-`keep_going` and `after_failure`, and are cached. Their fingerprint
+declared jobs, run in the sandbox with what the rule grants, use the
+configuration's toolchains as declared jobs do (a `python { ... }` job
+runs the python toolchain's interpreter with its packages, a
+`java.compile` the JDK with the lock's jars), may set `keep_going` and
+`after_failure`, and are cached. Their fingerprint
 covers the rule, the location of the job block, the file, and the files
 of the creating job they read by content: when the creating job runs
 again and only one file changed, only the job of that file runs again.
@@ -384,7 +387,8 @@ The files below the directory may have only the characters `A-Z`, `a-z`,
 `0-9`, `.`, `_`, `-`, `+` and `/` between parts in their names, no part
 `.` or `..`, and at most 255 bytes; a creating job that writes another
 name, or more than 10000 files the pattern matches, fails. Two jobs of a
-task that declare the same output fail the build. `outputs()` with `*` or
+task that declare the same output, declared or created, fail the build
+with an error naming the output and both jobs' locations. `outputs()` with `*` or
 `**` anywhere but as the list of such a `for each` is an error, and so is
 a pattern that doesn't start with an output directory of an earlier job
 of the rule.

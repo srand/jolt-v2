@@ -669,3 +669,40 @@ TEST_F(JavaTest, DOWNLOAD003_AForbiddenJarNamesTheCredentialSentButNotItsValue) 
     EXPECT_EQ(e.find(value), std::string::npos) << e;
     EXPECT_EQ(printed.find(value), std::string::npos) << printed;
 }
+
+// DSL-031: the jobs a for each over outputs("<dir>/<pattern>") creates get
+// the java toolchain as declared jobs do (the user's decision of
+// 2026-12-19): a java.compile created per generated source compiles with
+// the JDK against the jars of the toolchain's lock, whose java.artifacts
+// job is declared once a created job reads it, as no declared job does.
+TEST_F(JavaTest, DSL031_CreatedJavaJobsUseTheJavaToolchain) {
+    // Its creating job runs python, which a configuration runs with a C/C++
+    // toolchain named.
+    workspace("[\"gcc\", \"jdk\"]");
+    write("rules/shout.rules", R"(rule shout {
+  job {
+    outputs = ["src/"]
+    run     = python {
+      (out / "src").mkdir()
+      for name in ["Ada", "Bob"]:
+          (out / "src" / (name + ".java")).write_text(
+              "package gen;\nimport com.example.strings.Strings;\npublic final class " + name + " {\n"
+              "  public static String go() { return Strings.shout(" + name + ".class.getSimpleName()); }\n}\n")
+    }
+  }
+  for each f in outputs("src/*.java") {
+    job java.compile {
+      sources = [f]
+      maven   = ["com.example:strings"]
+      name    = f.stem
+    }
+  }
+  export java { jar: list<path> = outputs(".jar") }
+}
+)");
+    write("gen/jolt.build", "task gen {\n  use rule.shout\n}\n");
+    auto r = run({"gen"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(count("succeeded jdk@linux-amd64 java.artifacts"), 1u) << printed;
+    for (const char* jar : {"Ada.jar", "Bob.jar"}) EXPECT_TRUE(IsRegular(out(std::string("gen/java/") + jar))) << jar << "\n" << printed;
+}

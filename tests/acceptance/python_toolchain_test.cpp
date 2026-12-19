@@ -648,3 +648,97 @@ TEST_F(PytestTest, PYTHON002_S10_NoCollectedTestIsNotAFailure) {
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << logs();
     EXPECT_FALSE(has(report(), "<testcase")) << report();
 }
+
+// ---- DSL-031: the jobs a for each over outputs("<dir>/<pattern>") creates
+// get the python toolchain as declared jobs do (the user's decision of
+// 2026-12-19): its interpreter, and its environment's packages, whose
+// python.venv job is declared once a created job reads it, when no
+// declared job does.
+
+namespace {
+
+// The rule greet: a listing job, which runs no python, writes one file per
+// line of the listing into names/, and a python job per file imports hello
+// and writes <stem>.greeting with its greeting and the file's text.
+const char* greetRule = R"(rule greet {
+  param listing: path
+  use host.jolttest
+
+  job {
+    inputs  = [listing]
+    outputs = ["names/"]
+    run     = ["${host.jolttest}", "__jolt-test", "split", listing, "${out}/names"]
+  }
+  for each f in outputs("names/*.txt") {
+    job {
+      inputs  = [f]
+      outputs = ["${f.stem}.greeting"]
+      run     = python {
+        import sys, hello
+        f = inputs[0]
+        (out / (f.stem + ".greeting")).write_text(hello.GREETING + " " + f.read_text().strip() + " " + str(sys.base_prefix.endswith("/install")))
+      }
+    }
+  }
+  export greetings { files = outputs(".greeting") }
+}
+)";
+
+}  // namespace
+
+TEST_F(PythonToolchainTest, DSL031_CreatedPythonJobsImportAPackageOfThePythonToolchain) {
+    jolt::testing::HelperOnPath();  // host jolttest
+    write("rules/hosts.rules", "host jolttest\n");
+    write("rules/greet.rules", greetRule);
+    write("names/jolt.build", "task names {\n  use rule.greet {\n    listing = \"names.list\"\n  }\n}\n");
+    write("names/names.list", "ada=a\nbob=b\n");
+    auto r = run({"names"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << logs();
+    EXPECT_EQ(count("succeeded py@linux-amd64 python.venv"), 1u) << printed;
+    const std::string dir = Join(ws, ".jolt/out/linux-amd64/names/greetings");
+    EXPECT_EQ(ReadFile(Join(dir, "ada.greeting")), "hello 1.0 a False") << printed;
+    EXPECT_EQ(ReadFile(Join(dir, "bob.greeting")), "hello 1.0 b False") << printed;
+    // The other configuration's packages, for the same files.
+    r = run({"names@linux-amd64-old"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << logs();
+    EXPECT_EQ(ReadFile(Join(ws, ".jolt/out/linux-amd64-old/names/greetings/ada.greeting")), "hello 0.9 a False") << printed;
+}
+
+TEST_F(PythonToolchainTest, DSL031_CreatedPythonJobsRunTheInterpreterATaskProvides) {
+    // As PYTHON001_S09: the environment names the interpreter where the
+    // python.venv job saw it.
+    if (base.starts_with("/jolt/")) GTEST_SKIP() << "the jobs' directories aren't at their fixed paths below " << base;
+    jolt::testing::HelperOnPath();  // host jolttest
+    write("rules/hosts.rules", "host jolttest\n");
+    write("jolt.workspace", ReadFile(Join(ws, "jolt.workspace")) + R"(config linux-amd64-embed {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = ["gcc", "pyembed"]
+}
+)");
+    toolchains(minor, "toolchain pyembed : python {\n  task     = pybuild\n  packages = \"requirements.lock\"\n}\n");
+    write("rules/pybuild.rules", R"(rule pybuild {
+  job {
+    outputs = ["install/"]
+    run     = python {
+      import os, shutil, sys, sysconfig
+      inst = out / "install"
+      (inst / "bin").mkdir(parents=True)
+      shutil.copyfile(os.path.realpath(sys.executable), inst / "bin" / "python3")
+      os.chmod(inst / "bin" / "python3", 0o755)
+      lib = inst / "lib" / ("python%d.%d" % sys.version_info[:2])
+      skip = shutil.ignore_patterns("site-packages", "dist-packages", "__pycache__", "test", "tests", "idlelib", "tkinter", "turtledemo")
+      shutil.copytree(sysconfig.get_path("stdlib"), lib, ignore=skip, ignore_dangling_symlinks=True)
+    }
+  }
+}
+)");
+    write("pybuild/jolt.build", "task pybuild {\n  use rule.pybuild\n  export toolchain {\n    kind   = \"python\"\n    python = \"install/bin/python3\"\n  }\n}\n");
+    write("rules/greet.rules", greetRule);
+    write("names/jolt.build", "task names {\n  use rule.greet {\n    listing = \"names.list\"\n  }\n}\n");
+    write("names/names.list", "ada=a\n");
+    auto r = run({"names@linux-amd64-embed"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << logs();
+    EXPECT_EQ(count("succeeded pyembed@linux-amd64-embed python.venv"), 1u) << printed;
+    EXPECT_EQ(ReadFile(Join(ws, ".jolt/out/linux-amd64-embed/names/greetings/ada.greeting")), "hello 1.0 a True") << printed;
+}

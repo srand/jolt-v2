@@ -240,3 +240,34 @@ TEST(DSL031, Rule1_StarMatchesWithinAPartAndDoubleStarAcross) {
     ASSERT_TRUE(std::holds_alternative<std::vector<std::string>>(r));
     EXPECT_EQ(std::get<std::vector<std::string>>(r), std::vector<std::string>{"suites/a.txt"});
 }
+
+// Rule 9: two jobs that declare the same output, declared or created,
+// named by both locations and the output; the same job twice, or jobs with
+// different outputs, are not.
+TEST(DSL031, Rule9_TwoJobsThatDeclareTheSameOutput) {
+    auto job = [](const std::string& file, int line, std::vector<std::string> outputs) {
+        DeclaredJob j;
+        j.file = file;
+        j.pos = Pos{line, 3};
+        j.outputs = std::move(outputs);
+        return j;
+    };
+    // Two declared jobs.
+    std::vector<DeclaredJob> declared{job("rules/r.rules", 2, {"suites/", "same.txt"}), job("rules/r.rules", 6, {"other.txt"}),
+                                      job("rules/r.rules", 10, {"same.txt"})};
+    auto e = SameOutput({}, declared);
+    ASSERT_TRUE(e);
+    EXPECT_EQ(*e, "the jobs at rules/r.rules:2:3 and rules/r.rules:10:3 both declare the output \"same.txt\"");
+    declared.pop_back();
+    EXPECT_FALSE(SameOutput({}, declared));
+    // A job that names an output twice is one job.
+    EXPECT_FALSE(SameOutput({}, {job("rules/r.rules", 2, {"a.txt", "a.txt"})}));
+    // A created job against the declared ones, and against another created.
+    e = SameOutput(declared, {job("rules/r.rules", 9, {"x.xml"}), job("rules/r.rules", 14, {"other.txt"})});
+    ASSERT_TRUE(e);
+    EXPECT_EQ(*e, "the jobs at rules/r.rules:6:3 and rules/r.rules:14:3 both declare the output \"other.txt\"");
+    e = SameOutput(declared, {job("rules/r.rules", 9, {"x.xml"}), job("rules/r.rules", 9, {"x.xml"})});
+    ASSERT_TRUE(e);
+    EXPECT_EQ(*e, "the jobs at rules/r.rules:9:3 and rules/r.rules:9:3 both declare the output \"x.xml\"");
+    EXPECT_FALSE(SameOutput(declared, {job("rules/r.rules", 9, {"Lexer.xml"}), job("rules/r.rules", 9, {"Parser.xml"})}));
+}
