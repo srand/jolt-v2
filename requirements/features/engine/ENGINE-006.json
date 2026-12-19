@@ -108,7 +108,7 @@
       "unit",
       "integration"
     ],
-    "notes": "User decision 2026-12-19: a job that has given back its CPUs isn't running; it counts as succeeded while it stores its artifact (rule 14)."
+    "notes": "User decision 2026-12-19: a job that has given back its CPUs isn't running; it counts as succeeded while it stores its artifact (rule 14). User decisions 2026-12-19 (follow-up): rule 14 covers jobs on workers too, the scheduler telling the client when a worker's commands succeeded (a scheduler.proto event); the succeeded line is printed after the job's post-run work (fingerprint, job creation), not before, the background shared-cache upload excepted (CACHE-002)."
   },
   "open_questions": []
 }
