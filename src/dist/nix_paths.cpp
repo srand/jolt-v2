@@ -333,11 +333,9 @@ std::set<std::string> OfferedBySubstituters(const std::vector<std::string>& subs
     std::set<std::string> offered;
     if (names.empty()) return offered;
     gopp::ptr<gopp::http::RoundTripper> rt = http.transport;
-    if (!rt) {
-        auto t = gopp::make_ptr<gopp::http::Transport>();
-        t->DisableCompression = true;
-        rt = t;
-    }
+    // Through the proxy of HTTPS_PROXY, HTTP_PROXY and NO_PROXY, as every
+    // request Jolt makes (DOWNLOAD-001 rule 18).
+    if (!rt) rt = download::NewTransport();
     gopp::sync::Mutex mu;
     gopp::sync::WaitGroup wg;
     // At most 32 questions at a time, over every substituter.
