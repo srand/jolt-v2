@@ -451,6 +451,7 @@ private:
     // Evaluating the right side of a placement "<dir>" / <source> in an
     // export block, where outputs(..., strip = N) is allowed (DSL-037).
     bool placing_ = false;
+    bool asLeft_ = false;
     std::string dir_;
 
     std::int64_t parseInt(const std::string& digits, Pos pos) const {
@@ -791,7 +792,17 @@ private:
             if (!l.IsNone()) return l;
             return Eval(*e.args[1], scope);
         }
-        Value l = Eval(*e.args[0], scope);
+        Value l = [&] {
+            // The left side of as in an export block: outputs(<pattern>)
+            // there is an error of its own (DSL-037 rule 3).
+            const bool wasAs = std::exchange(asLeft_, op == "as" && ctx_.export_block);
+            struct Restore {
+                bool& at;
+                bool was;
+                ~Restore() { at = was; }
+            } restore{asLeft_, wasAs};
+            return Eval(*e.args[0], scope);
+        }();
         // "<dir>" / <source> in an export block places the files of
         // <source> (DSL-037): its right side may hold outputs(..., strip).
         const bool placement = op == "/" && ctx_.export_block && l.kind == Value::Kind::string;
@@ -876,7 +887,8 @@ private:
             }
             if (v.place && v.place->kind != Placement::Kind::strip) fail(e.op_pos, std::format("{} is placed already", v.String()));
             const int strip = v.place ? v.place->strip : 0;
-            v.place = std::make_shared<const Placement>(Placement{Placement::Kind::under, dir, strip});
+            const bool pattern = v.place && v.place->pattern;
+            v.place = std::make_shared<const Placement>(Placement{Placement::Kind::under, dir, strip, pattern});
         };
         if (r.kind == Value::Kind::list) {
             for (auto& item : r.items.Mut()) one(item);
@@ -1051,6 +1063,21 @@ private:
             } else {
                 fail(en.value->pos, std::format("strip is an int, at least 0, or \"all\"; found {}", v.kind == Value::Kind::string ? "\"" + v.String() + "\"" : v.TypeName()));
             }
+        }
+        // outputs(<pattern>) with * or ** as the source of a "/" placement in
+        // a rule's export block: the files the artifact.layout job finds
+        // (DSL-037 rule 3, DSL-031 rule 2); with as, an error.
+        if (fn == "outputs" && args.size() == 1 && args[0].IsPlainString() && args[0].Plain().find('*') != std::string::npos &&
+            ctx_.placed_pattern && (placing_ || asLeft_)) {
+            const std::string pattern = args[0].Plain();
+            if (!placing_) {
+                fail(e.pos, std::format("as can't place outputs(\"{}\"): a pattern's files are found once its job has run, so it isn't known to be one "
+                                        "file or directory; place them with \"/\", as \"lib\" / outputs(\"{}\", strip = \"all\")",
+                                        pattern, pattern));
+            }
+            Value v = ctx_.placed_pattern(pattern, e.pos);
+            v.place = std::make_shared<const Placement>(Placement{Placement::Kind::strip, {}, strip.value_or(0), true});
+            return Value::List({std::move(v)});  // a list, as outputs() gives
         }
         if (strip) {
             if (!ctx_.functions) fail(e.pos, "outputs names the outputs of the rule's jobs, in a rule's body");

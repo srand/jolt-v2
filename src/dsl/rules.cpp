@@ -797,7 +797,10 @@ private:
             j.id = id;
             std::vector<Value> inputs;
             for (const auto& e : entries) {
-                if (std::find(inputs.begin(), inputs.end(), e.source) == inputs.end()) inputs.push_back(e.source);
+                // A pattern's input is the output directory its files are
+                // in (DSL-037 rule 3).
+                const Value in = e.pattern ? Value::Generated(e.source.producer, PatternDir(e)) : e.source;
+                if (std::find(inputs.begin(), inputs.end(), in) == inputs.end()) inputs.push_back(in);
             }
             j.inputs = ValueList(std::move(inputs));
             j.fields["artifact"] = Value::String(art);
@@ -3856,6 +3859,20 @@ private:
             if (run) {
                 EvalContext c = ruleContext(*run);
                 c.export_block = true;  // DSL-037
+                // outputs(<pattern>) as a placement's source: the pattern
+                // in the output of the rule's job whose output directory
+                // it starts with (DSL-037 rule 3, DSL-031 rule 2).
+                c.placed_pattern = [this, run](const std::string& pattern, Pos pos) {
+                    for (std::size_t k : run->jobs) {
+                        for (const auto& o : out_.jobs[k].outputs) {
+                            if (o.ends_with("/") && pattern.size() > o.size() && pattern.starts_with(o)) return Value::Generated(out_.jobs[k].id, pattern);
+                        }
+                    }
+                    throw EvalError{run->def.file, pos,
+                                    std::format("the pattern \"{}\" of outputs() must start with an output directory of a job of rule.{}, as "
+                                                "\"lib/*.dll\" for a job with outputs = [\"lib/\"], so that its files come from one job",
+                                                pattern, run->def.name)};
+                };
                 auto r = Evaluate(*f.value, scope, c);
                 if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
                 v = std::get<Value>(r);
@@ -5324,12 +5341,15 @@ private:
             if (fn != "outputs") return std::nullopt;
             if (args.size() != 1 || !args[0].IsPlainString()) throw EvalError{run.def.file, pos, "outputs takes one extension, as outputs(\".pb.cc\")"};
             std::string ext = args[0].Plain();
-            // A pattern belongs in the list of a for each (DSL-031 rule 2).
+            // A pattern belongs in the list of a for each, or is the source
+            // of a placement in an export block, which the evaluator gives
+            // to placed_pattern (DSL-031 rule 2, DSL-037 rule 3).
             if (IsCreatedPattern(ext)) {
                 throw EvalError{run.def.file, pos,
                                 std::format("outputs(\"{}\") with * or ** may only be the list of a for each in a rule's body, as for each f in "
-                                            "outputs(\"{}\") {{ job {{ ... }} }}, which declares one job per file",
-                                            ext, ext)};
+                                            "outputs(\"{}\") {{ job {{ ... }} }}, which declares one job per file, or the source of a placement "
+                                            "in an export block, as files = \"lib\" / outputs(\"{}\", strip = \"all\")",
+                                            ext, ext, ext)};
             }
             std::vector<Value> out;
             for (std::size_t k : run.jobs) {

@@ -196,6 +196,9 @@ struct Placement {
     Kind kind = Kind::under;
     std::string dest;  // under: the directory ("." for the root); as: the destination
     int strip = 0;
+    // The path is outputs(<pattern>) with * or **: the files of its job
+    // that match it, which the artifact.layout job finds (DSL-037 rule 3).
+    bool pattern = false;
     bool operator==(const Placement&) const = default;
 };
 

@@ -145,7 +145,7 @@ builtin test rules use them (see [Builtin rules](builtin-rules.md));
 | `deps.<artifact>.<field>` | a field collected over the task's dependencies; never of a session artifact |
 | `exports.<artifact>.<field>` | a field of the task's own named artifact; never of a session artifact |
 | `outputs(<suffix>)` | outputs of this rule's jobs so far that end with the suffix, those its `for each` over `outputs("<dir>/<pattern>")` blocks create included |
-| `outputs("<dir>/<pattern>")` | only as the list of a `for each`: the files an earlier job of the rule writes below its output directory `<dir>/` that the pattern matches |
+| `outputs("<dir>/<pattern>")` | only as the list of a `for each`, or as the source of a `/` placement in an export block (DSL-037): the files an earlier job of the rule writes below its output directory `<dir>/` that the pattern matches |
 
 ## Placeholders in commands
 
@@ -206,8 +206,15 @@ in the job's output. Three forms place it:
   only its name. `"." / outputs("html/", strip = 1)[0]` places the
   contents of `html/` at the root. `strip` anywhere else is an evaluation
   error.
+- `outputs("<dir>/<pattern>")` with `*` or `**` on the right of `/`, in
+  a rule's export block: the files of the job's output directory `<dir>/`
+  that match the pattern, which the `artifact.layout` job finds once the
+  job has run: `"lib/greeter" / outputs("lib/*.dll", strip = "all")`. A
+  pattern that matches nothing places nothing; dependents read the
+  files below the placement's directory.
 - `<source> as "<dest>"`: exactly one file or directory, placed at
-  `<dest>` (a directory's contents below it). `as` binds looser than `+`
+  `<dest>` (a directory's contents below it); a pattern on its left is an
+  evaluation error. `as` binds looser than `+`
   and tighter than `in`.
 
 `<dir>` and `<dest>` are relative, `/`-separated, with no `..` part; `"."`

@@ -4559,11 +4559,11 @@ RunResult Executor::runLayout(const RunRequest& req) {
     for (const auto& e : entries) {
         auto it = req.producers.find(e.source.producer);
         if (it == req.producers.end()) return failNow(std::format("the source {} isn't another job's output", dsl::SourceText(e)));
-        inf.generated.push_back(ident::GeneratedInput{it->second, e.source.text});
+        inf.generated.push_back(ident::GeneratedInput{it->second, e.pattern ? dsl::PatternDir(e) : e.source.text});
         const char* kind = e.kind == dsl::LayoutEntry::Kind::under ? "under" : e.kind == dsl::LayoutEntry::Kind::as ? "as" : "default";
         hexes.push_back(ident::Hex(it->second));
         ident::Arg arg;
-        for (std::string p : {std::string("entry"), std::string(kind), e.dest, std::to_string(e.strip), hexes.back(), e.source.text}) {
+        for (std::string p : {std::string(e.pattern ? "pattern" : "entry"), std::string(kind), e.dest, std::to_string(e.strip), hexes.back(), e.source.text}) {
             arg.push_back({ident::ArgPart::Kind::text, std::move(p), {}});
         }
         inf.run.push_back(std::move(arg));
@@ -4623,15 +4623,29 @@ RunResult Executor::runLayout(const RunRequest& req) {
         files::Item item;
     };
     std::map<std::string, Placed> placed;  // by place
+    std::set<std::string> placedDirs;      // made even when empty: the directories of patterns
     for (std::size_t k = 0; k < entries.size(); ++k) {
         const dsl::LayoutEntry& e = entries[k];
-        auto listed = outputEntries(hexes[k], e.source.text);
+        // A pattern's files: those of the directory it starts with that
+        // match it, none if none do (DSL-037 rule 3).
+        const std::string listedAt = e.pattern ? dsl::PatternDir(e) : e.source.text;
+        auto listed = outputEntries(hexes[k], listedAt);
         if (auto* err = std::get_if<std::string>(&listed)) return failed(*err);
         auto& [items, dir] = std::get<0>(listed);
-        std::string base = e.source.text;
+        std::string base = listedAt;
         while (base.ends_with('/')) base.pop_back();
+        if (e.pattern) {
+            // The directory where dependents read its files, even when none
+            // matches.
+            if (const std::string at = dsl::SourcePlace(e); !at.empty()) {
+                std::string d = at;
+                while (d.ends_with('/')) d.pop_back();
+                placedDirs.insert(d);
+            }
+        }
         for (auto& i : items) {
             const std::string path = !dir ? base : base.empty() ? i.path : i.path.empty() ? base : base + "/" + i.path;
+            if (e.pattern && (i.kind == files::Item::Kind::dir || !dsl::GlobMatch(e.source.text, path))) continue;
             auto at = dsl::PlaceOf(e, path);
             if (at.index() != 0) return failed(std::get<1>(at));
             std::string place = std::get<0>(at);
@@ -4656,6 +4670,7 @@ RunResult Executor::runLayout(const RunRequest& req) {
         }
         ++it;
     }
+    for (const auto& d : placedDirs) os::MkdirAll(slash(out, d), 0777);
     for (const auto& [place, p] : placed) {
         const std::string to = slash(out, place);
         const std::string& hex = hexes[p.entry];

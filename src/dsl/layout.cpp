@@ -31,7 +31,26 @@ std::string below(const std::string& dir, const std::string& rel) {
 
 bool isDir(const Value& v) { return v.text.empty() || v.text.ends_with("/"); }
 
+// A pattern entry stands, where its place is computed, for the directory
+// its files are in.
+LayoutEntry asDirEntry(const LayoutEntry& e) {
+    if (!e.pattern) return e;
+    LayoutEntry d = e;
+    d.pattern = false;
+    d.source.text = PatternDir(e);
+    return d;
+}
+
 }  // namespace
+
+std::string PatternDir(const LayoutEntry& e) {
+    std::string out;
+    for (const auto& p : parts(e.source.text)) {
+        if (p.find_first_of("*?[") != std::string::npos) break;
+        out += p + "/";
+    }
+    return out;
+}
 
 bool Placed(const Value& v) {
     if (v.kind == Value::Kind::path) return v.place != nullptr;
@@ -55,6 +74,7 @@ LayoutEntry EntryOf(const Value& path) {
         e.kind = LayoutEntry::Kind::under;
         e.dest = path.place->kind == Placement::Kind::under ? path.place->dest : std::string(".");
         e.strip = path.place->strip;
+        e.pattern = path.place->pattern;
         break;
     case Placement::Kind::as:
         e.kind = LayoutEntry::Kind::as;
@@ -68,7 +88,11 @@ Value EntriesValue(const std::vector<LayoutEntry>& entries) {
     std::vector<Value> out;
     for (const auto& e : entries) {
         const char* kind = e.kind == LayoutEntry::Kind::under ? "under" : e.kind == LayoutEntry::Kind::as ? "as" : "default";
-        out.push_back(Value::Map({{"dest", Value::String(e.dest)}, {"kind", Value::String(kind)}, {"source", e.source}, {"strip", Value::Int(e.strip)}}));
+        out.push_back(Value::Map({{"dest", Value::String(e.dest)},
+                                  {"kind", Value::String(kind)},
+                                  {"pattern", Value::Bool(e.pattern)},
+                                  {"source", e.source},
+                                  {"strip", Value::Int(e.strip)}}));
     }
     return Value::List(std::move(out));
 }
@@ -83,6 +107,7 @@ std::variant<std::vector<LayoutEntry>, std::string> EntriesOf(const std::map<std
         for (const auto& [k, v] : m.entries) {
             if (k == "dest") e.dest = v.Plain();
             if (k == "strip") e.strip = static_cast<int>(v.i);
+            if (k == "pattern") e.pattern = v.kind == Value::Kind::boolean && v.b;
             if (k == "source") {
                 e.source = v;
                 source = v.kind == Value::Kind::path;
@@ -115,7 +140,8 @@ std::variant<std::string, std::string> PlaceOf(const LayoutEntry& e, const std::
     return R(std::in_place_index<0>, below(e.dest, joined(ps, static_cast<std::size_t>(e.strip))));
 }
 
-std::string SourcePlace(const LayoutEntry& e) {
+std::string SourcePlace(const LayoutEntry& pe) {
+    const LayoutEntry e = asDirEntry(pe);
     auto asDir = [](std::string p) { return p.empty() || p == "." ? std::string() : p + "/"; };
     switch (e.kind) {
     case LayoutEntry::Kind::default_: return e.source.text;
@@ -135,7 +161,7 @@ std::string SourcePlace(const LayoutEntry& e) {
 }
 
 std::optional<std::string> KnownFilePlace(const LayoutEntry& e) {
-    if (isDir(e.source)) return std::nullopt;
+    if (e.pattern || isDir(e.source)) return std::nullopt;
     auto p = PlaceOf(e, e.source.text);
     if (p.index() != 0) return std::nullopt;
     return std::get<0>(p);

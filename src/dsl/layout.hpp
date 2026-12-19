@@ -27,8 +27,16 @@ struct LayoutEntry {
     Kind kind = Kind::default_;
     std::string dest;  // under: the directory ("." is the root); as: the destination
     int strip = 0;     // under: -1 for "all"
+    // source's text is a pattern with * or ** (DSL-037 rule 3): the files
+    // of its job's output that match it, found by the layout job.
+    bool pattern = false;
     bool operator==(const LayoutEntry&) const = default;
 };
+
+// The directory of a pattern entry's job output that holds the files its
+// pattern may match: its parts before the first with * or ?, ending with
+// "/" (lib/ for lib/*.dll).
+std::string PatternDir(const LayoutEntry& e);
 
 // The entry of a path of an artifact's field.
 LayoutEntry EntryOf(const Value& path);

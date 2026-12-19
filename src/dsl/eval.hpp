@@ -162,6 +162,11 @@ struct EvalContext {
     // "<dest>" and outputs(..., strip = N) place files in the artifact
     // (DSL-037).
     bool export_block = false;
+    // In a rule's export block: outputs(<pattern>) with * or ** as the
+    // source of a "/" placement (DSL-037 rule 3), the path of the pattern
+    // in the output of the job whose output directory it starts with, or
+    // an evaluation error.
+    std::function<Value(const std::string& pattern, Pos)> placed_pattern;
 };
 
 // The type a param declares (DSL-002), or an error naming an unknown type.

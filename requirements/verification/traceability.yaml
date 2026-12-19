@@ -6948,8 +6948,10 @@ requirements:
   # published, an empty one an empty directory; a tool or googletest.run
   # program with a lib artifact is staged by name with it (session withLib,
   # executor stagedByName); rust.test and go.test programs get an rpath to
-  # the staged libraries. Rule 3 (patterns as placement sources) waits for
-  # DSL-031.
+  # the staged libraries. Rule 3: outputs(<pattern>) on the right of "/" in
+  # a rule's export block (eval.cpp, rules.cpp placed_pattern) is a pattern
+  # entry, whose files runLayout matches in the output directory the
+  # pattern starts with (DSL-031 rule 2 as amended).
   - id: DSL-037
     implementation:
       - src/dsl/value.hpp

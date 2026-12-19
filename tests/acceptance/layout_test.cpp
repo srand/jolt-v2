@@ -265,6 +265,56 @@ TEST_F(LayoutTest, DSL037_S11_AsPlacesADirectorysContentsUnderANewName) {
     EXPECT_EQ(filesBelow(out("site/html")), (std::vector<std::string>{"www/css/a.css", "www/index.html"}));
 }
 
+// Rule 3: a pattern picks the files of an output directory that match it,
+// found by the artifact.layout job; a dependent reads them below the
+// placement's directory.
+TEST_F(LayoutTest, DSL037_S12_APatternPicksFilesInsideAnOutputDirectory) {
+    needSandbox();
+    rules("html {\n    files = \"lib/greeter\" / outputs(\"html/*.html\", strip = \"all\")\n  }",
+          "headers {\n    files = \"lib/greeter\" / outputs(\"include/*.h\", strip = \"all\")\n  }");
+    auto r = run({"gen"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    // include/c.h, not include/a/b.h, which * doesn't reach.
+    EXPECT_EQ(filesBelow(out("gen/headers")), (std::vector<std::string>{"lib/greeter/c.h"}));
+    r = run({"site", "user"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(filesBelow(out("site/html")), (std::vector<std::string>{"lib/greeter/index.html"}));
+    const std::string ls = ReadFile(out("user/report/ls"));
+    EXPECT_NE(ls.find("index.html"), std::string::npos) << ls;
+    EXPECT_EQ(ls.find("a.css"), std::string::npos) << ls;
+}
+
+TEST_F(LayoutTest, DSL037_S13_APatternThatMatchesNothingPlacesNothing) {
+    needSandbox();
+    rules("html {\n    files = outputs(\"html/\")\n  }",
+          "headers {\n    files = \"lib/greeter\" / outputs(\"include/*.h\", strip = \"all\") + \"lib/greeter\" / outputs(\"include/*.pdb\", strip = \"all\")\n  }");
+    auto r = run({"gen"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(filesBelow(out("gen/headers")), (std::vector<std::string>{"lib/greeter/c.h"}));
+    // Alone, it places nothing, with no error.
+    rules("html {\n    files = outputs(\"html/\")\n  }", "headers {\n    files = \"lib/greeter\" / outputs(\"include/*.pdb\", strip = \"all\")\n  }");
+    r = run({"gen"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(filesBelow(out("gen/headers")).empty());
+}
+
+// Rule 3 and DSL-031 rule 2: as can't take a pattern; a pattern must start
+// with an output directory of a job of the rule; and outside a placement
+// or a for each it is still an evaluation error.
+TEST_F(LayoutTest, DSL037_APatternsEvaluationErrors) {
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {"files = outputs(\"include/*.h\") as \"inc\"", "as can't place outputs(\"include/*.h\")"},
+        {"files = \"inc\" / outputs(\"*.h\")", "must start with an output directory"},
+        {"files = outputs(\"include/*.h\")", "may only be the list of a for each"},
+    };
+    for (const auto& [field, want] : cases) {
+        rules("html {\n    files = outputs(\"html/\")\n  }", "headers {\n    " + field + "\n  }");
+        auto r = run({"gen"});
+        EXPECT_NE(r.exit_code, 0) << field;
+        contains(errors(r), {want, "test.rules:"});
+    }
+}
+
 TEST_F(LayoutTest, DSL037_S14_RuleTreesTreeArtifactHoldsItsFilesAtItsRoot) {
     needSandbox();
     WriteFile(Join(ws, "app.conf"), "level = 2\n");
