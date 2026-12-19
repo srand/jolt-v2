@@ -156,7 +156,7 @@ class Lib(JoltProject, cxx.Library):
     """ Everything of Jolt but main(). """
     name = "jolt/lib"
     requires = ["gopp", "gopp/x/cmd", "gopp/x/sys", "gopp/x/term", "gopp/x/pty", "gopp/x/zstd", "gopp/x/lz4", "gopp/x/xz",
-                "gopp/compress/bzip2", "gopp/x/yaml", "blake3", "jolt/proto"]
+                "gopp/compress/bzip2", "gopp/x/yaml", "gopp/x/fsnotify", "blake3", "jolt/proto"]
     incpaths = ["src"]
     sources = ["src/*/*.hpp", "src/*/*.cpp"]
 

@@ -1,4 +1,5 @@
 #include "ident/fingerprint.hpp"
+#include "files/inputs.hpp"
 #include "files/paths.hpp"
 
 #include "ident/run.hpp"
@@ -110,6 +111,7 @@ bool pathLess(std::string_view a, std::string_view b) {
 
 std::variant<FileId, std::string> IdentifyFile(const std::string& root, const std::string& rel, WorkspaceIndex* index) {
     const std::string p = under(root, rel);
+    files::RecordFile(p);  // a workspace file jolt monitor watches (ENGINE-017)
     auto [st, err] = os::Lstat(p);
     if (err) return std::format("{}: no such file", rel);
     FileId id;

@@ -9,6 +9,7 @@
 #include "engine/client_config.hpp"
 #include "engine/maven_lock.hpp"
 #include "cli/inspect.hpp"
+#include "cli/monitor.hpp"
 #include "cli/scheduler.hpp"
 #include "cli/token.hpp"
 #include "cli/worker.hpp"
@@ -196,6 +197,7 @@ int Main(std::vector<std::string> args, const std::string& wd, io::Writer& out, 
     string emailWhen;      // jolt build --email-when (ENGINE-015)
     bool noEmail = false;  // jolt build --no-email (ENGINE-015)
     std::vector<ModeOption> modeGiven;  // jolt build's build mode options, in order (DIST-007)
+    bool monitoring = false;            // jolt monitor runs the build (ENGINE-017)
     const std::string defaultUsage = "make <value> the default of the task's parameter, for every instance that doesn't bind it (repeatable)";
     auto runBuild = [&](std::span<const string> a, bool salt_given, bool jobs_given = false, bool jobserver_given = false) {
         bo.requests = strings(a);
@@ -251,7 +253,7 @@ int Main(std::vector<std::string> args, const std::string& wd, io::Writer& out, 
             }
             bo.jobserver = p;
         }
-        code = Build(bo, cwd, out, err);
+        code = monitoring ? Monitor(bo, cwd, out, err) : Build(bo, cwd, out, err);
     };
     // A bare jolt, with only global flags: jolt build, if the workspace has a
     // task named default, or else the help (ENGINE-013). Any other argument
@@ -298,39 +300,71 @@ int Main(std::vector<std::string> args, const std::string& wd, io::Writer& out, 
             return nullptr;
         },
     });
-    build->Flags()->StringVar(&emailWhen, "email-when", "", "when this build sends its email report: always, failure or never, instead of the configured when");
-    build->Flags()->BoolVar(&noEmail, "no-email", false, "send no email report of this build");
-    build->Flags()->BoolVarP(&bo.keep_going, "keep-going", "k", false, "keep building what doesn't depend on a failed job");
-    build->Flags()->BoolVarP(&bo.force, "force", "f", false, "run the jobs of the requested tasks again, whatever the cache holds");
-    build->Flags()->BoolVarP(&bo.mute, "mute", "m", false, "show no output of jobs that succeed");
-    build->Flags()->StringVarP(&salt, "salt", "s", "", "include this text in every job's fingerprint");
-    build->Flags()->BoolVar(&bo.probe_toolchains, "probe-toolchains", false,
+    // jolt build's options, which jolt monitor takes too (ENGINE-017 rule 1).
+    auto buildFlags = [&](cmd::Command* c) {
+        c->Flags()->StringVar(&emailWhen, "email-when", "", "when this build sends its email report: always, failure or never, instead of the configured when");
+        c->Flags()->BoolVar(&noEmail, "no-email", false, "send no email report of this build");
+        c->Flags()->BoolVarP(&bo.keep_going, "keep-going", "k", false, "keep building what doesn't depend on a failed job");
+        c->Flags()->BoolVarP(&bo.force, "force", "f", false, "run the jobs of the requested tasks again, whatever the cache holds");
+        c->Flags()->BoolVarP(&bo.mute, "mute", "m", false, "show no output of jobs that succeed");
+        c->Flags()->StringVarP(&salt, "salt", "s", "", "include this text in every job's fingerprint");
+        c->Flags()->BoolVar(&bo.probe_toolchains, "probe-toolchains", false,
                             "discover every toolchain the build uses again, rather than use what the local cache keeps of it");
-    // The build modes (DIST-007): a long option each, and -l and -r, which
-    // given twice (-ll, -rr) select local-only and remote-only. The short
-    // ones are flags of their own, hidden, so that each option is named as
-    // given.
-    auto modeFlag = [&](std::string_view name, std::string_view shorthand, ModeOption o, std::string_view usage) {
-        pflag::Flag* f = build->Flags()->VarPF(make_ptr<ModeFlag>(&modeGiven, std::move(o)), name, shorthand, usage);
-        f->NoOptDefVal = "true";
-        if (!shorthand.empty()) f->Hidden = true;
+        // The build modes (DIST-007): a long option each, and -l and -r, which
+        // given twice (-ll, -rr) select local-only and remote-only. The short
+        // ones are flags of their own, hidden, so that each option is named as
+        // given.
+        auto modeFlag = [&](std::string_view name, std::string_view shorthand, ModeOption o, std::string_view usage) {
+            pflag::Flag* f = c->Flags()->VarPF(make_ptr<ModeFlag>(&modeGiven, std::move(o)), name, shorthand, usage);
+            f->NoOptDefVal = "true";
+            if (!shorthand.empty()) f->Hidden = true;
+        };
+        using engine::BuildMode;
+        modeFlag("local", "", {0, BuildMode::local, "--local"},
+                 "-l: run the jobs on this machine, with the shared cache if one is configured (the default)");
+        modeFlag("local-only", "", {0, BuildMode::local_only, "--local-only"},
+                 "-ll: run the jobs on this machine, with the local cache only: never connect to the shared cache");
+        modeFlag("remote", "", {0, BuildMode::remote, "--remote"},
+                 "-r: run the jobs on the cluster of the scheduler; this machine also runs those that would wait");
+        modeFlag("remote-only", "", {0, BuildMode::remote_only, "--remote-only"},
+                 "-rr: run the jobs on the cluster of the scheduler, none of the cluster's jobs on this machine");
+        modeFlag("mode-l", "l", {'l', BuildMode::local, "-l"}, "-l, -ll");
+        modeFlag("mode-r", "r", {'r', BuildMode::remote, "-r"}, "-r, -rr");
+        c->Flags()->IntVar(&priority, "priority", 0, "the priority of a --remote build, from -10 to 10");
+        c->Flags()->IntVarP(&jobs, "jobs", "j", 0, "use at most this many CPUs for the jobs that run on this machine");
+        c->Flags()->StringVar(&jobserver, "jobserver", "", "take job slots from this jobserver, a FIFO or character device (on Windows, a semaphore's name), as make does");
+        c->Flags()->StringArrayVarP(&defaultValues, "default", "d", {}, defaultUsage);
     };
-    using engine::BuildMode;
-    modeFlag("local", "", {0, BuildMode::local, "--local"},
-             "-l: run the jobs on this machine, with the shared cache if one is configured (the default)");
-    modeFlag("local-only", "", {0, BuildMode::local_only, "--local-only"},
-             "-ll: run the jobs on this machine, with the local cache only: never connect to the shared cache");
-    modeFlag("remote", "", {0, BuildMode::remote, "--remote"},
-             "-r: run the jobs on the cluster of the scheduler; this machine also runs those that would wait");
-    modeFlag("remote-only", "", {0, BuildMode::remote_only, "--remote-only"},
-             "-rr: run the jobs on the cluster of the scheduler, none of the cluster's jobs on this machine");
-    modeFlag("mode-l", "l", {'l', BuildMode::local, "-l"}, "-l, -ll");
-    modeFlag("mode-r", "r", {'r', BuildMode::remote, "-r"}, "-r, -rr");
-    build->Flags()->IntVar(&priority, "priority", 0, "the priority of a --remote build, from -10 to 10");
-    build->Flags()->IntVarP(&jobs, "jobs", "j", 0, "use at most this many CPUs for the jobs that run on this machine");
-    build->Flags()->StringVar(&jobserver, "jobserver", "", "take job slots from this jobserver, a FIFO or character device (on Windows, a semaphore's name), as make does");
-    build->Flags()->StringArrayVarP(&defaultValues, "default", "d", {}, defaultUsage);
+    buildFlags(build.get());
     root->AddCommand(build);
+
+    // jolt monitor (ENGINE-017): jolt build's requests and options, built
+    // again each time one of their inputs changes. --email-when and
+    // --no-email are usage errors (rule 1): it sends no email report.
+    auto monitor = cmd::New({
+        .Use = "monitor [<request>...]",
+        .Short = "Build tasks, and build them again each time one of their inputs changes",
+        .Long = "Builds the requested tasks, or the task named default, as jolt build does, then watches the files and "
+                "directories of the workspace that the build read, and builds the same requests again each time one "
+                "of them changes, until Ctrl-C. A change while a build runs cancels it. Requests and options are those "
+                "of jolt build.",
+        .Args = cmd::ArbitraryArgs,
+        .RunE = [&](cmd::Command& c, std::span<const string> a) -> error {
+            for (std::string_view option : {"email-when", "no-email"}) {
+                if (c.Flags()->Changed(option)) {
+                    gopp::fmt::Println(err, "--{}: jolt monitor sends no email report", option);
+                    code = 2;
+                    return nullptr;
+                }
+            }
+            monitoring = true;
+            runBuild(a, c.Flags()->Changed("salt"), c.Flags()->Changed("jobs"), c.Flags()->Changed("jobserver"));
+            return nullptr;
+        },
+    });
+    buildFlags(monitor.get());
+    for (std::string_view option : {"email-when", "no-email"}) monitor->Flags()->Lookup(option)->Hidden = true;
+    root->AddCommand(monitor);
 
     // jolt generate <generator> (CLI-002): the builtin generators, its
     // subcommands, which cobra lists in alphabetical order. Without one, the
@@ -972,10 +1006,11 @@ int Main(std::vector<std::string> args, const std::string& wd, io::Writer& out, 
         };
     };
     build->ValidArgsFunction = completion(CompleteFor::build);
+    monitor->ValidArgsFunction = completion(CompleteFor::build);  // ENGINE-017 rule 11
     clean->ValidArgsFunction = completion(CompleteFor::clean);
     compdb->ValidArgsFunction = completion(CompleteFor::compdb);
     inspect->ValidArgsFunction = completion(CompleteFor::inspect);
-    for (auto* c : {build.get(), clean.get(), compdb.get(), inspect.get()}) c->RegisterFlagCompletionFunc("default", completion(CompleteFor::default_option));
+    for (auto* c : {build.get(), monitor.get(), clean.get(), compdb.get(), inspect.get()}) c->RegisterFlagCompletionFunc("default", completion(CompleteFor::default_option));
     // --email-when's values (ENGINE-015 rule 4, CLI-001).
     build->RegisterFlagCompletionFunc("email-when", [](cmd::Command&, std::span<const string>, std::string_view) {
         std::vector<cmd::Completion> out = {string("always"), string("failure"), string("never")};

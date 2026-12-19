@@ -43,6 +43,10 @@
 //   lsdirs <out> <dir>...          writes each dir, by its name, and every entry below it to
 //                                  out, one per line, sorted; a directory with a trailing "/",
 //                                  and " (empty)" if it is
+//   inotify-limit <n> <program> <args>...
+//                                  run as root of a user namespace of its own: sets the
+//                                  namespace's user.max_inotify_watches to n, then executes
+//                                  program (ENGINE-017)
 //   sleep <seconds>                sleeps
 //   print-sleep <text> <seconds>   prints text, then sleeps
 //   say <stream>:<text>...         writes each text and a newline to stdout ("out:") or

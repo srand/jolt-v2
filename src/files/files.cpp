@@ -1,4 +1,5 @@
 #include "files/files.hpp"
+#include "files/inputs.hpp"
 #include "files/paths.hpp"
 
 #include "cache/links.hpp"
@@ -202,8 +203,14 @@ std::variant<std::vector<Item>, std::string> ListDirectory(const std::string& di
     auto walked = filepath::WalkDir(dir, [&](std::string_view at, const gopp::ptr<gopp::fs::DirEntry>& d, gopp::error err) -> gopp::error {
         if (err) return err;
         const std::string p(at);
-        if (p == dir) return nullptr;
+        // A directory jolt monitor watches, when it lists a directory input
+        // (ENGINE-017).
+        if (p == dir) {
+            RecordDir(p);
+            return nullptr;
+        }
         if (skipJolt && d->IsDir() && d->Name() == ".jolt") return filepath::SkipDir;
+        if (d->IsDir()) RecordDir(p);
         auto [rel, rerr] = filepath::Rel(dir, p);
         if (rerr) return rerr;
         std::string r = filepath::ToSlash(rel).str();

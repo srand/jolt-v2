@@ -1,4 +1,5 @@
 #include "dsl/eval.hpp"
+#include "files/inputs.hpp"
 #include "files/paths.hpp"
 
 #include "dsl/format.hpp"
@@ -1210,6 +1211,7 @@ private:
     void walk(const std::string& rel, const std::vector<std::string>& segs, std::size_t k, std::vector<std::string>& out) {
         if (k == segs.size()) return;
         std::string dir = rel.empty() ? ctx_.workspace : jolt::paths::Join(ctx_.workspace, rel).str();
+        jolt::files::RecordDir(dir);  // a directory jolt monitor watches (ENGINE-017)
         // The entries' own types, not their links' targets'. What was read
         // before an error still counts.
         auto [dirents, err] = gopp::os::ReadDir(dir);

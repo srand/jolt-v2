@@ -2841,6 +2841,30 @@ requirements:
         ref: tests/cache/contract_test.cpp#ContractCacheENGINE016
       - kind: unit
         ref: tests/cache/shared_store_test.cpp#SharedStoreENGINE016
+  - id: ENGINE-017
+    implementation:
+      - src/cli/monitor.hpp
+      - src/cli/monitor.cpp
+      - src/cli/main.cpp
+      - src/files/inputs.hpp
+      - src/files/inputs.cpp
+      - src/files/files.cpp
+      - src/ident/fingerprint.cpp
+      - src/ident/index.cpp
+      - src/dsl/eval.cpp
+      - src/dsl/rules.cpp
+      - src/engine/session.hpp
+      - src/engine/session.cpp
+      - build.jolt
+      - jolt.build
+      - docs/reference/cli.md
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/monitor_test.cpp#MonitorTest.ENGINE017
+      - kind: unit
+        ref: tests/cli/monitor_test.cpp#ENGINE017
+      - kind: unit
+        ref: tests/cli/complete_test.cpp#CompleteTest.ENGINE017_Rule11_MonitorCompletesRequestsAsJoltBuild
   - id: ENGINE-018
     implementation:
       - src/dsl/rules.hpp

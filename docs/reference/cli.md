@@ -312,6 +312,67 @@ token file can be read by others, when the scheduler refuses the build
 (a priority the token doesn't allow, another fingerprint format version)
 or stays unreachable. See [Remote builds](../remote-builds.md).
 
+## jolt monitor
+
+```text
+jolt monitor [options] [<request>...]
+```
+
+Builds the requests as `jolt build` does, then watches the files of the
+workspace that the build read and builds the same requests again, with the
+same options, each time one of them changes, until you press Ctrl-C. It
+takes `jolt build`'s requests and options (`-j`, `-k`, `-d`, `--remote`
+and the others), with no request the task `default`, except `--email-when`
+and `--no-email`: `jolt monitor` sends no email report, and either option
+is a usage error (exit code `2`).
+
+```text
+$ jolt monitor app
+...
+build succeeded in 4.2 s
+watching 12 files; Ctrl-C to stop
+changed: app/src/main.cpp
+...
+```
+
+What it watches are the inputs of the last build, in the workspace and its
+included workspaces: every file whose content is in a job's fingerprint
+(with the headers a C or C++ compile read), every recipe, rules file and
+`jolt.workspace` the build parsed, and every directory it listed for a
+`glob` or a directory input, so that a file created, deleted or renamed
+there counts too. A file's change is its content, size or modification
+time changing, or the file being deleted or renamed. Nothing outside the
+workspace is watched (toolchains, host programs, `client.conf`, the Nix
+store), nor anything under `.jolt`. The operating system notifies the
+changes (inotify on Linux, ReadDirectoryChangesW on Windows); nothing is
+polled.
+
+Once no change has been seen for 200 ms, it prints a line naming the
+changed files (five at most, then `and N more`) and starts a build. Only
+the jobs whose inputs changed, and those that depend on them, run: the
+others hit the cache. A change while a build runs cancels that build at
+once, as a second Ctrl-C of `jolt build` would (nothing the cancelled jobs
+made is kept), prints `the build was cancelled because files changed`, and
+starts the next build. After each build, whatever its result, the build's
+result line comes, then `watching N files; Ctrl-C to stop`. A build that
+fails, and an error in the recipes, don't stop it: after a recipe error it
+watches the recipes it read along with the inputs of the last build that
+evaluated, so that fixing the recipe starts a build. Each build writes its
+log in `.jolt/log` as `jolt build` does; nothing is cleared from the
+terminal.
+
+The first Ctrl-C (SIGINT or SIGTERM) stops a running build as `jolt
+build`'s does, then ends `jolt monitor`; a second cancels the running
+jobs. Exit codes: `130` when interrupted; `2` for an error before the first
+build (no `jolt.workspace`, an invalid command line); `1` when the
+operating system refuses to watch an input, with an error naming it and
+the reason. On Linux, past the limit of inotify watches the error gives
+the limit's value and the sysctl that raises it:
+
+```sh
+sudo sysctl fs.inotify.max_user_watches=524288
+```
+
 ## jolt generate
 
 ```text
@@ -669,7 +730,7 @@ jolt completion bash|zsh|fish|powershell [--no-descriptions]
 ```
 
 Prints a script that, loaded in that shell, completes Jolt's commands and
-options and the build requests of `jolt build`, `jolt clean`,
+options and the build requests of `jolt build`, `jolt monitor`, `jolt clean`,
 `jolt generate compdb` and `jolt inspect`, including the value of `-d`,
 and the generators' names after `jolt generate`:
 

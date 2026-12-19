@@ -9,6 +9,7 @@
 
 #include <chrono>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -66,6 +67,9 @@ struct BuildOptions {
     // The user's interrupts (ENGINE-003); SIGINT and SIGTERM if unset.
     // Tests send their own.
     std::optional<gopp::chan<int>> interrupts;
+    // Where Build puts the build's last line it printed, "" if it printed
+    // none (ENGINE-006 rule 10): for jolt monitor (ENGINE-017 rule 6).
+    std::shared_ptr<std::string> summary;
 };
 
 // The lines of the live region (ENGINE-006 rule 14): the window's last

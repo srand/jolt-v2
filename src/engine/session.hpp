@@ -107,6 +107,10 @@ struct EmailData {
     std::vector<FailedReport> failed_reports;
 };
 
+// The value sent on SessionOptions::interrupts that cancels the build at
+// once (ENGINE-017 rule 5).
+inline constexpr int CancelBuild = 2;
+
 struct SessionOptions {
     std::string cwd;
     std::vector<std::string> requests;  // as on the command line: lib:debug=true@linux-amd64-gcc
@@ -158,7 +162,9 @@ struct SessionOptions {
     // The user's interrupts of the build (ENGINE-003): each value received
     // is one, as jolt build relays SIGINT and SIGTERM; tests send their
     // own. The first stops scheduling, the second cancels the running jobs
-    // too, and the build then exits with 130. Never closed. None if unset.
+    // too, and the build then exits with 130. CancelBuild is both at once,
+    // without the first's line: jolt monitor's cancel of a build whose
+    // inputs changed (ENGINE-017 rule 5). Never closed. None if unset.
     std::optional<gopp::chan<int>> interrupts;
     // Called before a recipe is parsed, with its workspace path; for tests.
     std::function<void(const std::string&)> before_parse;

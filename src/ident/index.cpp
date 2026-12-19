@@ -1,4 +1,5 @@
 #include "ident/index.hpp"
+#include "files/inputs.hpp"
 #include "files/paths.hpp"
 
 #include "files/sys.hpp"
@@ -701,6 +702,7 @@ const IndexEntry* WorkspaceIndex::SnapshotFile(const std::string& p) {
 }
 
 std::optional<Digest> WorkspaceIndex::Hash(const std::string& p) {
+    files::RecordFile(p);  // a workspace file jolt monitor watches (ENGINE-017)
     if (const IndexEntry* e = SnapshotFile(p)) {
         if (e->unreadable) return std::nullopt;
         return e->digest;

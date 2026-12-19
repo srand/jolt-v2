@@ -1,5 +1,6 @@
 #include "dsl/rules.hpp"
 #include "dsl/layout.hpp"
+#include "files/inputs.hpp"
 #include "files/paths.hpp"
 
 #include "autotools/autotools.hpp"
@@ -127,6 +128,7 @@ std::optional<gos::FileMode> typeAt(const std::string& p) {
 // The contents of the file p; "" for a directory, which opens but can't be
 // read; nothing if it can't be opened.
 std::optional<std::string> readFile(const std::string& p) {
+    jolt::files::RecordFile(p);  // a workspace file jolt monitor watches (ENGINE-017)
     auto [data, err] = gos::ReadFile(p);
     if (err) {
         if (gopp::errors::Is(err, gopp::syscall::EISDIR_)) return std::string();

@@ -485,3 +485,18 @@ TEST_F(CompleteTest, CLI002_S07_TabCompletesGeneratorsAndThenCompdbsBuildRequest
     r = complete({"compdb", "ap"});
     EXPECT_TRUE(r.candidates.empty()) << r.out;
 }
+
+// jolt monitor's requests complete as jolt build's, the value of -d too
+// (ENGINE-017 rule 11, CLI-001 rule 2).
+TEST_F(CompleteTest, ENGINE017_Rule11_MonitorCompletesRequestsAsJoltBuild) {
+    write("lib/jolt.build", libBuild(" = \"x\""));
+    auto r = complete({"monitor", "li"});
+    EXPECT_EQ(sorted(r.candidates), (V{"lib", "libnet"})) << r.out;
+    EXPECT_TRUE(has(r.directive, NoFileComp)) << r.out;
+    r = complete({"monitor", "lib:o"});
+    EXPECT_EQ(r.candidates, (V{"lib:opt="})) << r.out;
+    r = complete({"monitor", "lib@linux-amd64-gcc:src/"});
+    EXPECT_EQ(sorted(r.candidates), (V{"lib@linux-amd64-gcc:src/a.o", "lib@linux-amd64-gcc:src/b.o"})) << r.out;
+    r = complete({"monitor", "-d", "li"});
+    EXPECT_EQ(sorted(r.candidates), (V{"lib:", "libnet:"})) << r.out;
+}

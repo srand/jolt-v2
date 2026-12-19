@@ -108,6 +108,7 @@ int Build(const BuildOptions& bo, const std::string& cwd, io::Writer& out, io::W
     for (const auto& e : r.errors) fmt::Println(err, "{}", e);
     // Its result and total time, last (ENGINE-003, ENGINE-006).
     if (!r.summary.empty()) fmt::Println(err, "{}", r.summary);
+    if (bo.summary) *bo.summary = r.summary;
     // jolt generate compdb's database, last (IDE-002 rule 15).
     if (r.compdb_entries) fmt::Println(err, "{}", CompdbLine(r.compdb_path, *r.compdb_entries));
     // The email report, after the build's last line and before jolt build

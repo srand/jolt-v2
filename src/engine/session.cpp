@@ -1,5 +1,6 @@
 #include "engine/session.hpp"
 #include "sbom/sbom.hpp"
+#include "files/inputs.hpp"
 #include "files/paths.hpp"
 #include "files/files.hpp"
 
@@ -89,6 +90,7 @@ namespace {
 constexpr std::size_t maxChain = 1000;
 
 std::optional<std::string> readFile(const std::string& p) {
+    files::RecordFile(p);  // a recipe or other workspace file jolt monitor watches (ENGINE-017)
     auto [data, err] = os::ReadFile(p);
     if (err) return std::nullopt;
     return std::string(gopp::asStringView(data));
@@ -2477,17 +2479,25 @@ private:
     // publishes what it did; the uploads that haven't finished are dropped.
     // Once the build has ended, an interrupt stops the waiting for uploads
     // (CACHE-002).
-    void interrupt() {
+    // cancel: jolt monitor's cancel of a build whose inputs changed
+    // (ENGINE-017 rule 5), as a first and second interrupt at once, without
+    // the first's line.
+    void interrupt(bool cancel = false) {
         int n;
         bool ended;
+        bool first = false;
         std::vector<std::shared_ptr<sandbox::Cancel>> running;
         {
             std::lock_guard lock(interruptMu_);
+            if (cancel && interrupts_ == 0) {
+                interrupts_ = 1;
+                first = true;
+            }
             n = ++interrupts_;
             ended = ended_;
             if (n == 2 && !ended) running.assign(cancels_.begin(), cancels_.end());
         }
-        if (!ended && n == 1) {
+        if (!ended && (n == 1 || first)) {
             build_.Interrupt();
             spareCtx_.second();  // ENGINE-018
             // A build that a failure had stopped, sparing jobs: the
@@ -2530,7 +2540,7 @@ private:
             done_->Add(1);
             gopp::go([&s, c = *s.opts_.interrupts, stop = stop_, done = done_] {
                 for (bool stopped = false; !stopped;) {
-                    gopp::select(gopp::recv(c, [&](int) { s.interrupt(); }), gopp::recv(stop, [&](bool) { stopped = true; }));
+                    gopp::select(gopp::recv(c, [&](int v) { s.interrupt(v == CancelBuild); }), gopp::recv(stop, [&](bool) { stopped = true; }));
                 }
                 done->Done();
             });

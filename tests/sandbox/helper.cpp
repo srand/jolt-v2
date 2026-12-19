@@ -634,6 +634,22 @@ int run(const std::vector<std::string>& a) {
         WriteFile(a[1], text);
         return 0;
     }
+    if (cmd == "inotify-limit") {
+        // In a user namespace of its own, where it is root: lowers the
+        // namespace's limit of inotify watches, then runs the program
+        // (ENGINE-017 S11).
+        need(3);
+#if defined(_WIN32)
+        errOut("inotify-limit: Linux only\n");
+        return 1;
+#else
+        if (auto e = os::WriteFile("/proc/sys/user/max_inotify_watches", a[1] + "\n", 0644)) return fail("inotify-limit", e);
+        std::vector<gopp::string> argv(a.begin() + 2, a.end());
+        auto environ = os::Environ();
+        std::vector<gopp::string> env(environ.begin(), environ.end());
+        return fail("inotify-limit", gopp::syscall::Exec(a[2], argv, env));
+#endif
+    }
     if (cmd == "sleep") {
         need(2);
         gopp::time::Sleep(seconds(a[1]));
