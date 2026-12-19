@@ -89,7 +89,7 @@ Feature: Check or format-check files with a linter or formatter using rule.lint
 
   @LINT-001-S11
   Scenario: A file placeholder inside an argument with batches is an evaluation error
-    Given the task "lint.sh" also sets lint.batch = 4 and lint.args = ["--source-path=\${file}"]
+    Given the use block of "lint.sh" also sets batch = 4 and args = ["--source-path=\${file}"]
     When the user runs "jolt build lint.sh"
     Then the build fails with an evaluation error naming "lint.sh", the element "--source-path=${file}" and its location
 
