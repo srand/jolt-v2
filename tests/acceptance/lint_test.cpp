@@ -258,7 +258,7 @@ TEST_F(LintTest, LINT001_S07_FilesAreCheckedInBatchesForAToolThatStartsSlowly) {
     for (int k = 0; k < 20; ++k) write(std::format("big/f{:02}.py", k), "import os\n");
     auto r = run({"lint.py"});
     ASSERT_NE(r.exit_code, 0) << printed;
-    EXPECT_EQ(ran(r), (std::vector<std::string>{"big/f00.py +8", "big/f08.py +8", "big/f16.py +4"})) << printed;
+    EXPECT_EQ(ran(r), (std::vector<std::string>{"big/f00.py +7", "big/f08.py +7", "big/f16.py +3"})) << printed;
     auto js = jobs(r, "lint.py", "lint.run");
     ASSERT_EQ(js.size(), 3u);
     std::vector<std::size_t> sizes;
@@ -374,9 +374,7 @@ task lint.cfg {
     EXPECT_NE(printed.find("conf/b.ini:1:1: error: not a section"), std::string::npos) << printed;
 }
 
-// S11, rule 11. The scenario sets lint.batch and lint.args in task scope,
-// where the preset in the Background's use block would override them
-// (DSL-008 rule 10, DSL-020 rule 5): they are set in the use block here.
+// S11, rule 11: batch and args set in the use block, after the preset.
 TEST_F(LintTest, LINT001_S11_AFilePlaceholderInsideAnArgumentWithBatchesIsAnEvaluationError) {
     write("jolt.build", R"(task lint.sh {
   use rule.lint {

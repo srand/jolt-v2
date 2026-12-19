@@ -111,9 +111,15 @@ TEST(CMAKE004, Unit_CMakeDefine) {
     EXPECT_EQ(expand("/* #cmakedefine ON1 */\n", v), "/* #define ON1 */\n");
     // Another indentation's #cmakedefine stays.
     EXPECT_EQ(expand("#cmakedefine ON1 #  cmakedefine\n", v), "#define ON1 #  cmakedefine\n");
-    // Not a #cmakedefine line: no space, or no name.
+    // Not a #cmakedefine line: no space.
     EXPECT_EQ(expand("#cmakedefineON1\n", v), "#cmakedefineON1\n");
-    EXPECT_EQ(expand("#cmakedefine @NAME@\n", v), "#cmakedefine calc\n");
+    // An empty name, as CMake allows, has no entry in values.
+    EXPECT_EQ(expand("#cmakedefine @NAME@\n", v), "/* #undef  */\n");
+    EXPECT_EQ(expand("#cmakedefine \n", v), "/* #undef  */\n");
+    EXPECT_EQ(expand("#cmakedefine\t\t\n", v), "/* #undef  */\n");
+    EXPECT_EQ(expand("# cmakedefine  ;ON1 # cmakedefine ON1\n", v), "/* #undef  */\n");
+    EXPECT_TRUE(Expand("#cmakedefine @Z@\n", {{"", "1"}}).missing.empty());
+    EXPECT_EQ(expand("#cmakedefine \n", {{"", "1"}}), "/* #undef  */\n");
 }
 
 // Rule 7.
@@ -123,6 +129,10 @@ TEST(CMAKE004, Unit_CMakeDefine01) {
     EXPECT_EQ(expand("#cmakedefine01 F\n", v), "#define F 0\n");
     EXPECT_EQ(expand("#cmakedefine01 MISSING\n", v), "#define MISSING 0\n");
     EXPECT_EQ(expand("# cmakedefine01 T // @N@", v), "# define T // x 1\n");
+    // An empty name, as CMake allows, has no entry in values.
+    EXPECT_EQ(expand("#cmakedefine01 \n", v), "#define  0\n");
+    EXPECT_EQ(expand("#cmakedefine01 -x @N@\n", v), "#define -x x 0\n");
+    EXPECT_EQ(expand("#cmakedefine01 #cmakedefine01 T\n", v), "#define #define T 0\n");
 }
 
 // Rule 9: lines as CMake reads and writes them.
@@ -138,4 +148,8 @@ TEST(CMAKE004, Unit_LineEndings) {
     EXPECT_EQ(expand("a\rb\n", {}), "a\rb\n");
     const std::string bytes("\xff\xfe\0x\n", 5);
     EXPECT_EQ(expand(bytes, {}), bytes);
+    // A NUL byte is copied as any other byte, in a line that holds @, $
+    // or \ too, where CMake would cut the line short (rule 9).
+    const std::string nul("a\0b @N@ ${X} \\\0c\n#cmakedefine T \0@N@\n", 37);
+    EXPECT_EQ(expand(nul, {{"N", "x"}, {"T", "1"}}), std::string("a\0b x ${X} \\\0c\n#define T \0x\n", 28));
 }

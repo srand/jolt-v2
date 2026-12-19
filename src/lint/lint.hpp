@@ -52,7 +52,7 @@ std::vector<std::vector<dsl::Value>> Batches(const std::vector<dsl::Value>& file
 
 // The label of a lint.run job in the build's output: the name of its first
 // file, and for a batch of more than one file, " +" and the number of its
-// files (rule 2, ENGINE-006).
+// other files: "a.sh +7" for 8 files (rule 2, ENGINE-006).
 std::string Label(const dsl::DeclaredJob& job);
 
 struct FieldError {

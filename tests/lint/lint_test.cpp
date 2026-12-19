@@ -4,6 +4,7 @@
 // program as the linter or formatter (tests/sandbox/helper.hpp).
 #include "lint/lint.hpp"
 
+#include "ident/run.hpp"
 #include "sandbox/helper.hpp"
 
 #include <gopp/os.hpp>
@@ -83,15 +84,15 @@ TEST(LINT001, BatchesOfConsecutiveFiles) {
     EXPECT_EQ(Batches(all, 1).size(), 20u);
 }
 
-// Rule 2: a job is named by its first file, and the number of its files
-// for a batch of more than one.
+// Rule 2: a job is named by its first file, and for a batch of more than
+// one, + and the number of its other files.
 TEST(LINT001, JobLabels) {
     jolt::dsl::DeclaredJob j;
     j.kind = "lint.run";
     j.fields = runFields({Value::Path("scripts/a.sh")});
     EXPECT_EQ(Label(j), "scripts/a.sh");
     j.fields["files"] = files({Value::Path("big/a.py"), Value::Path("big/b.py"), Value::Path("big/c.py")});
-    EXPECT_EQ(Label(j), "big/a.py +3");
+    EXPECT_EQ(Label(j), "big/a.py +2");
 }
 
 // Rule 11.
@@ -195,6 +196,13 @@ TEST(LINT001, UnifiedDiffOfAFormattedFile) {
     EXPECT_EQ(UnifiedDiff("n", "a\nb", "a\nb\n"), "--- a/n\n+++ b/n\n@@ -1,2 +1,2 @@\n a\n-b\n\\ No newline at end of file\n+b\n");
     // Lines inserted and deleted.
     EXPECT_EQ(UnifiedDiff("i", "a\nb\nc\n", "a\nx\nb\n"), "--- a/i\n+++ b/i\n@@ -1,3 +1,3 @@\n a\n+x\n b\n-c\n");
+    // As diff -u writes a range: a count of 1 is left out with its comma,
+    // and an empty range has the line before it and a count of 0.
+    EXPECT_EQ(UnifiedDiff("s", "a\n", "b\n"), "--- a/s\n+++ b/s\n@@ -1 +1 @@\n-a\n+b\n");
+    EXPECT_EQ(UnifiedDiff("s", "a\n", "x\na\n"), "--- a/s\n+++ b/s\n@@ -1 +1,2 @@\n+x\n a\n");
+    EXPECT_EQ(UnifiedDiff("s", "a\nb\n", "a\n"), "--- a/s\n+++ b/s\n@@ -1,2 +1 @@\n a\n-b\n");
+    EXPECT_EQ(UnifiedDiff("s", "a\n", ""), "--- a/s\n+++ b/s\n@@ -1 +0,0 @@\n-a\n");
+    EXPECT_EQ(UnifiedDiff("s", "x", "y"), "--- a/s\n+++ b/s\n@@ -1 +1 @@\n-x\n\\ No newline at end of file\n+y\n\\ No newline at end of file\n");
 }
 
 // Rules 4 and 13: the presets' programs are builtin host programs, without
@@ -253,6 +261,57 @@ protected:
 
 // Rule 6: a formatter whose output is the file passes; the formatted file
 // is in the output.
+// Rule 6: the hunks are the ones diff -u writes, compared with its output
+// (without its header lines, which hold timestamps).
+TEST_F(LintHelperTest, LINT001_UnifiedDiffIsTheOneDiffWrites) {
+    auto diff = OnPath("diff");
+    if (!diff) GTEST_SKIP() << "diff isn't on PATH";
+    auto numbered = [](int n, auto&& line) {
+        std::string s;
+        for (int k = 1; k <= n; ++k) s += line(k);
+        return s;
+    };
+    auto plain = [](int k) { return std::format("l{}\n", k); };
+    const std::string ten = numbered(10, plain);
+    const std::vector<std::pair<std::string, std::string>> cases{
+        {"a\n", "b\n"},                                                                          // a single line changed
+        {ten, numbered(10, [](int k) { return k == 5 ? std::string("L5\n") : std::format("l{}\n", k); })},  // a line changed in the middle
+        {ten, "new\n" + ten},                                                                     // insertion at the start
+        {"a\n", "x\na\n"},                                                                        // insertion at the start of one line
+        {ten, numbered(9, plain)},                                                                // deletion at the end
+        {"a\nb\n", "a\n"},                                                                        // deletion at the end, one line left
+        {ten, ten + "l11\n"},                                                                     // insertion at the end
+        {"a\nb", "a\nb\n"},                                                                       // a file without a trailing newline
+        {"a\nb\n", "a\nb"},                                                                       // ... and a formatted content without one
+        {"x", "y"},                                                                              // both without one
+        {numbered(12, plain), numbered(12, [](int k) { return k == 12 ? std::string("l12") : std::format("l{}\n", k); })},
+        {"", "a\n"},                                                                              // empty ranges
+        {"", "a\nb\n"},
+        {"a\n", ""},
+        {numbered(20, plain), numbered(20, [](int k) { return k == 2 ? std::string("L2\n") : k == 18 ? std::string("L18\n") : std::format("l{}\n", k); })},
+    };
+    auto withoutHeader = [](const std::string& d) {
+        const std::size_t first = d.find('\n');
+        const std::size_t second = first == std::string::npos ? first : d.find('\n', first + 1);
+        return second == std::string::npos ? std::string() : d.substr(second + 1);
+    };
+    int n = 0;
+    for (const auto& [before, after] : cases) {
+        ++n;
+        const std::string a = file(std::format("before{}", n), before), b = file(std::format("after{}", n), after);
+        std::string written;
+        jolt::ident::OutputOptions o;
+        o.with_stderr = false;
+        o.failed_output = &written;
+        auto same = jolt::ident::Output({*diff, "-u", a, b}, o);
+        ASSERT_FALSE(same) << "case " << n;  // diff exits with 1: the files differ
+        ASSERT_TRUE(written.starts_with("--- ")) << "case " << n << ": " << written;
+        const std::string ours = UnifiedDiff("f", before, after);
+        EXPECT_EQ(withoutHeader(ours), withoutHeader(written)) << "case " << n;
+        EXPECT_TRUE(ours.starts_with("--- a/f\n+++ b/f\n")) << "case " << n;
+    }
+}
+
 TEST_F(LintHelperTest, LINT001_AFormatterThatChangesNothingPasses) {
     const std::string a = file("a.txt", "one\ntwo\n");
     EXPECT_EQ(helper({"--mode=format", "--file=" + a, "--name=a.txt"}, {"read", "${file}"}), 0);

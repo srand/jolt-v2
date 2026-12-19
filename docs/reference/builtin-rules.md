@@ -714,12 +714,15 @@ evaluation errors. The expansion is configure_file's:
 - `#cmakedefine NAME ...` becomes `#define NAME ...` when the value is
   true, and `/* #undef NAME */` when it is false or `NAME` has no value.
 - `#cmakedefine01 NAME` becomes `#define NAME 1` or `#define NAME 0`.
+- As in CMake, the name may be empty (`#cmakedefine` followed by spaces
+  and no name character): an empty name has no value.
 - A value is false when it is empty, `0`, `N`, `NO`, `OFF`, `FALSE` or
   `IGNORE` in any case, `NOTFOUND`, or ends in `-NOTFOUND`; anything else,
   `0.0` included, is true.
 - Lines are written with `\n`, the last one too, without a `\r` before
-  it; other bytes are copied as they are. The expanded file has the
-  template's executable flag.
+  it; other bytes are copied as they are, a NUL byte too (where CMake
+  cuts short a line that holds one and `@`, `$` or `\`). The expanded
+  file has the template's executable flag.
 
 Unlike CMake, an `@NAME@` whose name has no entry in `values` fails the
 job, naming each reference by the template's line:
@@ -1809,8 +1812,9 @@ rule also provides `report`, the path of `<task>.xml`.
 
 - **Jobs.** The files are split, in their order, into batches of `batch`
   files; each batch is one `lint.run` job, named in the build's output by
-  its first file and, for more than one file, the number of its files
-  (`succeeded lint.sh lint.run scripts/a.sh +8`). A changed file runs only
+  its first file and, for more than one file, `+` and the number of its
+  other files (`succeeded lint.sh lint.run scripts/a.sh +7` for a batch of
+  8 files). A changed file runs only
   its batch's job again. The job runs the program in its sandbox, without
   network, in the root of the task's workspace, with each workspace file
   named by its path relative to it (`scripts/a.sh`). It reads only its
@@ -1818,7 +1822,8 @@ rule also provides `report`, the path of `<task>.xml`.
   the program runs once for the batch, otherwise once per file.
 - **Failures.** The failed job's line is followed by the program's output
   and, in mode `"format"`, a unified diff of each file that isn't
-  formatted (`--- a/<name>`, `+++ b/<name>`, three lines of context). With
+  formatted, as `diff -u` writes one (`--- a/<name>`, `+++ b/<name>`, three
+  lines of context, hunks headed `@@ -3 +3 @@` or `@@ -1,5 +1,6 @@`). With
   a batch, the files a failed run's output names failed, or all of them
   if it names none. The build's error names the task instance and each
   failed file once. The `lint.run` jobs have `keep_going = true` and

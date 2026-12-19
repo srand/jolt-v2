@@ -36,7 +36,7 @@ bool equalFold(std::string_view a, std::string_view b) {
 }
 
 // The first #<spaces>cmakedefine<word> <name> of the line, as CMake's
-// regular expression #([ \t]*)<word>[ \t]+([A-Za-z_0-9]+) finds it: its
+// regular expression #([ \t]*)<word>[ \t]+([A-Za-z_0-9]*) finds it: its
 // indentation and its name.
 struct Define {
     std::string indent;
@@ -53,8 +53,9 @@ std::optional<Define> findDefine(std::string_view line, std::string_view word) {
         if (k >= line.size() || !isBlank(line[k])) continue;
         while (k < line.size() && isBlank(line[k])) ++k;
         const std::size_t nameStart = k;
+        // The name may be empty, as in CMake's regular expression: such
+        // a line's name has no entry in values (rules 6, 7).
         while (k < line.size() && isDefineChar(line[k])) ++k;
-        if (k == nameStart) continue;
         return Define{std::string(line.substr(at + 1, indentEnd - at - 1)), std::string(line.substr(nameStart, k - nameStart))};
     }
     return std::nullopt;
@@ -179,6 +180,7 @@ bool IsOff(std::string_view v) {
 Expanded Expand(std::string_view input, const std::map<std::string, std::string>& values) {
     Expanded r;
     auto isOff = [&](const std::string& name) {
+        if (name.empty()) return true;
         auto v = values.find(name);
         return v == values.end() || IsOff(v->second);
     };

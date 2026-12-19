@@ -270,7 +270,8 @@ TEST_F(CMakeTemplateTest, CMAKE004_S07_DollarReferencesAreKeptSoAShellScriptCanB
 
 // S08, rule 9: the same bytes as cmake -P's configure_file, for the
 // Background's template and one that tries the edges of CMake's reading
-// and writing of lines.
+// and writing of lines and of #cmakedefine names. Templates that hold a
+// NUL byte are outside the equivalence (rule 9): none is tried here.
 TEST_F(CMakeTemplateTest, CMAKE004_S08_TheExpandedFileIsTheOneCMakeWrites) {
     if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
     auto cmake = OnPath("cmake");
@@ -278,7 +279,10 @@ TEST_F(CMakeTemplateTest, CMAKE004_S08_TheExpandedFileIsTheOneCMakeWrites) {
     const std::string edges = std::string("#  \tcmakedefine\tCALC_NAME \"@CALC_NAME@\" #  \tcmakedefine x\r\n") +
                               "/* #cmakedefine01 HAVE_THREADS */ user@example.com @@ @@CALC_NAME@ x@CALC_NAME@CALC_NAME@\n" +
                               "${CALC_NAME} $ENV{HOME} $CACHE{X} \\@CALC_NAME\\@ \\n \"q\" \\\"\n" + "#cmakedefine HAVE_WINDOWS_H @CALC_NAME@\n" +
-                              "#cmakedefine01 HAVE_WINDOWS_H\n" + "a\rb\r\r\n\n\t\n" + "\xff\xfe latin1 \xe5\xe4\xf6 utf8 \xc3\xa5\n" + "last line\r";
+                              "#cmakedefine01 HAVE_WINDOWS_H\n" +
+                              // Empty names, as CMake's regular expression allows (rules 6, 7).
+                              "#cmakedefine \n" + "#cmakedefine @CALC_NAME@\n" + "# cmakedefine\t ;HAVE_UNISTD_H # cmakedefine HAVE_UNISTD_H\n" +
+                              "#cmakedefine01 \n" + "#cmakedefine01 -x @CALC_NAME@\n" + "#cmakedefine01 #cmakedefine01 HAVE_THREADS\n" + "a\rb\r\r\n\n\t\n" + "\xff\xfe latin1 \xe5\xe4\xf6 utf8 \xc3\xa5\n" + "last line\r";
     write("calc/edges.h.in", edges);
     write("calc/jolt.build", calcBuild("[\"config.h.in\", \"edges.h.in\"]"));
     auto r = run({"calc@linux-amd64-gcc"});

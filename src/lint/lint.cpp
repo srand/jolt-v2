@@ -218,7 +218,7 @@ std::string Label(const dsl::DeclaredJob& job) {
     auto files = getList(job.fields, "files");
     if (files.empty()) return std::string();
     std::string label = Name(files.front());
-    if (files.size() > 1) label += std::format(" +{}", files.size());
+    if (files.size() > 1) label += std::format(" +{}", files.size() - 1);
     return label;
 }
 
@@ -412,7 +412,11 @@ std::string UnifiedDiff(const std::string& path, const std::string& before, cons
         // A hunk without lines of one side starts at the line before it.
         const std::size_t aStart = aCount == 0 ? ai[from] : ai[from] + 1;
         const std::size_t bStart = bCount == 0 ? bi[from] : bi[from] + 1;
-        out += std::format("@@ -{},{} +{},{} @@\n", aStart, aCount, bStart, bCount);
+        // As diff -u writes a range: a count of 1 left out with its comma.
+        auto range = [](std::size_t start, std::size_t count) {
+            return count == 1 ? std::format("{}", start) : std::format("{},{}", start, count);
+        };
+        out += std::format("@@ -{} +{} @@\n", range(aStart, aCount), range(bStart, bCount));
         for (std::size_t k = from; k < to; ++k) {
             if (ops[k] == Op::equal) line(out, ' ', a[ai[k]]);
             else if (ops[k] == Op::del) line(out, '-', a[ai[k]]);
