@@ -113,6 +113,9 @@ struct RemoteResult {
     std::string workspace_dir;   // the worker's workspace directory for it (CommandDetail)
     std::uint64_t run_ms = 0;
     std::uint64_t staging_ms = 0;  // how long it was staging on the worker (ENGINE-006)
+    // For SUCCEEDED: what an http.put or github.release job published, for
+    // its line (JobFinished.detail, PUBLISH-001 rules 4 and 6).
+    std::string detail;
     // Not final: the scheduler assigned the job to the client as this
     // attempt, which the client now stages and runs itself, and reports
     // (DIST-001 rule 25, BuildEvent.client_assign).

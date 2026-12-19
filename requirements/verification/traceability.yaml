@@ -4915,8 +4915,11 @@ requirements:
   # PUBLISH-001: rule.http.put (S01 to S07) and rule.github.release (rules
   # 5 to 7, S08 to S13), tested against an HTTPS server and a double of
   # GitHub's REST API in the test program; in a remote build their jobs run
-  # on a worker that offers caps.secret.<secret> (rules 2 and 8), whose
-  # line, in the job's output, the client's line takes in. A github.release
+  # on a worker that offers caps.secret.<secret> (rules 2 and 8), and the
+  # result detail of the worker's line (the URL and status, or the counts
+  # and the release URL) reaches the client's line in AttemptResult.detail
+  # and JobFinished.detail of scheduler.proto, not in the job's output
+  # (user decision 2026-12-19). A github.release
   # job checks every asset before it uploads any, so that replace = false
   # fails before anything is attached. Rule 2's proxy: both jobs send their
   # requests with download::NewTransport (DOWNLOAD-001 rule 18), the proxy
@@ -4936,6 +4939,11 @@ requirements:
       - src/builtin/builtin.hpp
       - src/cxx/primitives.hpp
       - src/cxx/primitives.cpp
+      - requirements/contracts/scheduler.proto
+      - src/engine/execute.cpp
+      - src/engine/session.cpp
+      - src/dist/scheduler.cpp
+      - src/dist/client.cpp
       - src/oci/oci.hpp
       - src/oci/oci.cpp
       - src/dsl/rules.cpp
@@ -4969,6 +4977,10 @@ requirements:
         ref: tests/publish/put_test.cpp#PUBLISH001.Rule2_APlainHttpUploadGoesThroughTheProxyOfHTTP_PROXY
       - kind: acceptance
         ref: tests/acceptance/github_release_test.cpp#GithubReleaseTest.PUBLISH001_Rule2_TheAPIIsReachedThroughTheProxyOfHTTPS_PROXY
+      - kind: contract
+        ref: tests/dist/contract_test.cpp#ContractPUBLISH001.DetailIsField8OfAttemptResultAndField10OfJobFinished
+      - kind: integration
+        ref: tests/dist/scheduler_test.cpp#SchedulerPUBLISH001.TheDetailOfAResultIsRelayedToTheClient
   # DOCKER-004 (ADR-0022): each RUN step is an oci.run job; the sandbox's
   # init is root of a user namespace that newuidmap and newgidmap map onto
   # the user (0) and the subordinate range (1 to 65536); the step's command

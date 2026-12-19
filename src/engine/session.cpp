@@ -3691,25 +3691,10 @@ private:
             os::WriteFile(*req.log_file, output, 0666);
         }
         // An http.put or github.release job's line names what it published
-        // (PUBLISH-001 rules 4 and 6): the worker's says it, in the output,
-        // and the client's line takes it in its place.
+        // (PUBLISH-001 rules 4 and 6), as the worker reported it
+        // (JobFinished.detail); its output is the job's own.
         std::string published;
-        if (res.state == dist::pb::JobState::SUCCEEDED && req.job && publish::IsPrimitive(req.job->kind)) {
-            const std::string prefix = std::format("succeeded {} ", req.name);
-            for (auto& p : parts) {
-                const std::size_t at = p.data.starts_with(prefix) ? 0 : p.data.find("\n" + prefix);
-                if (at == std::string::npos) continue;
-                const std::size_t from = at == 0 ? 0 : at + 1;
-                const std::size_t end = p.data.find('\n', from);
-                const std::string worker = p.data.substr(from, end == std::string::npos ? std::string::npos : end - from);
-                const std::size_t took = worker.rfind(" (");
-                if (took == std::string::npos || took < prefix.size()) continue;
-                published = " " + worker.substr(prefix.size(), took - prefix.size());
-                p.data.erase(from, end == std::string::npos ? std::string::npos : end + 1 - from);
-                break;
-            }
-            std::erase_if(parts, [](const sandbox::OutputPart& p) { return p.data.empty(); });
-        }
+        if (res.state == dist::pb::JobState::SUCCEEDED && !res.detail.empty()) published = " " + res.detail;
         auto line = [&](const char* state) {
             // An after_failure job's says it ran after a failure (ENGINE-018 rule 5).
             const std::string took = secondsText(static_cast<double>(res.run_ms) / 1000) + (req.after_failure ? ", after a failure" : "");

@@ -1138,6 +1138,7 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
         commandOutput = output;
     });
     exec.KeepIndexUnchanged();
+    exec.LeavePublishedLines();  // the client prints them with AttemptResult.detail (PUBLISH-001)
     exec.SetHttp(o_.http);
     exec.SetMachine(machine_);  // SANDBOX-005, SANDBOX-006, SANDBOX-007
     if (env) exec.SetNixEnvironment(env, true);  // its variables, not the worker's (DIST-005)
@@ -1389,6 +1390,9 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
         e.Result->Fingerprint = bytes(res.fingerprint);
         e.Result->RunMs = started == std::chrono::steady_clock::time_point{} ? 0 : millis(ended - started);
         e.Result->StagingMs = stats.Ms;
+        // What an http.put or github.release job published, for the
+        // client's line (PUBLISH-001 rules 4 and 6).
+        e.Result->Detail = gopp::string(res.detail);
         finish(key, e);
         return;
     }

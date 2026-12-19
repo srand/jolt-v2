@@ -427,6 +427,11 @@ struct RunResult {
     // is known only once it has run (IDENT-002).
     bool unknown = false;
     std::optional<std::string> error;
+    // What an http.put or github.release job published, as its line names
+    // it after the job's name: the URL and the status code, or the
+    // release's URL and "N uploaded, N replaced, N kept" (PUBLISH-001 rules
+    // 4 and 6). On a worker it goes to the client in AttemptResult.detail.
+    std::string detail;
     // What the executor added to the job's printed output after its command
     // (the config.log tail of a failed configure step, AUTOTOOLS-001 rule
     // 18), each part on its stream: not passed to RunRequest::output.
@@ -546,6 +551,10 @@ public:
         save_index_ = false;
     }
     void KeepIndexUnchanged() { save_index_ = false; }
+    // An http.put or github.release job prints no line of its own: the
+    // caller prints it with RunResult::detail, as a worker's client does
+    // (PUBLISH-001 rules 4 and 6, AttemptResult.detail).
+    void LeavePublishedLines() { print_published_ = false; }
     // The build's -j limit (ENGINE-005), on top of the machine's CPU limit,
     // for the jobs this executor runs; none if unset.
     void SetBuildCpus(int n) { build_cpus_ = std::make_unique<BuildCpus>(n); }
@@ -976,6 +985,7 @@ private:
     }
     ident::WorkspaceIndex index_;  // the hashes of input, header, host program and library files
     bool save_index_ = true;
+    bool print_published_ = true;
     download::Options http_;
     bool probe_toolchains_ = false;  // IDENT-003
     std::optional<ident::MsvcMachine> msvcMachine_;  // CXX-009

@@ -1103,6 +1103,7 @@ void Scheduler::finish(Build& b, Job& j, pb::JobState state, Clock::time_point n
             f.Mismatch = result->Mismatch;
             f.RunMs = result->RunMs;
             if (result->StagingMs) f.StagingMs = result->StagingMs;
+            f.Detail = result->Detail;  // PUBLISH-001
         }
         if (!error.empty()) f.Error = error;
         emit(b, std::move(ev));

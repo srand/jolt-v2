@@ -870,3 +870,25 @@ TEST(ContractDOWNLOAD003, CredentialHostsAndCredentialCapsSurviveTheWireFormat) 
     ASSERT_EQ(rb.Register->Caps.size(), 1u);
     EXPECT_EQ(std::string(rb.Register->Caps[0]), "credential.npm.example.com");
 }
+
+// AttemptResult.detail (field 8) and JobFinished.detail (field 10): what an
+// http.put or github.release job published, which a worker reports and the
+// scheduler relays to the client for its job line (PUBLISH-001 rules 4 and
+// 6).
+TEST(ContractPUBLISH001, DetailIsField8OfAttemptResultAndField10OfJobFinished) {
+    auto wire = [](const auto& m) {
+        auto [w, err] = gopp::proto::Marshal(m);
+        EXPECT_TRUE(err == nullptr);
+        return std::string(reinterpret_cast<const char*>(w.data()), w.size());
+    };
+    pb::AttemptResult r;
+    r.Detail = "u 201";
+    EXPECT_EQ(wire(r), std::string("\x42\x05u 201", 7));  // (8 << 3) | 2
+    pb::JobFinished f;
+    f.Detail = "u 201";
+    EXPECT_EQ(wire(f), std::string("\x52\x05u 201", 7));  // (10 << 3) | 2
+    pb::JobFinished back;
+    const std::string w = wire(f);
+    EXPECT_TRUE(gopp::proto::Unmarshal(std::span<const gopp::byte>(reinterpret_cast<const gopp::byte*>(w.data()), w.size()), back) == nullptr);
+    EXPECT_EQ(back.Detail, "u 201");
+}

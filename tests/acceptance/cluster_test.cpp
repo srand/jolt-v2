@@ -2300,7 +2300,10 @@ TEST_F(CapsClusterTest, PUBLISH001_Rule8_AnUploadRunsOnAWorkerThatOffersItsSecre
         EXPECT_EQ((*puts)[0].authorization, "Bearer s3cr3t-files");
         EXPECT_EQ((*puts)[0].body, "zip bytes\n");
     }
-    // The client's line names the URL and the status, once.
+    // The client's line names the URL and the status, once: from the
+    // worker's AttemptResult.detail, relayed in JobFinished.detail; the
+    // job's output, which the client prints too, holds no line of the
+    // worker's.
     const std::string line = "succeeded release.upload@linux-amd64-gcc http.put app-1.0.zip " + dir + "app-1.0.zip 201 (";
     EXPECT_TRUE(contains(printed, line)) << printed;
     EXPECT_EQ(printed.find("http.put app-1.0.zip " + dir), printed.rfind("http.put app-1.0.zip " + dir)) << printed;

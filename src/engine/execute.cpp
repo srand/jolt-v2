@@ -6374,8 +6374,8 @@ RunResult Executor::runHttpPut(const RunRequest& req, const std::string& root) {
     }
     if (auto* e = std::get_if<std::string>(&put)) return failed(*e);
     // Its line names the URL and the status code (PUBLISH-001 rule 4).
-    print_(report("succeeded", std::format("{} {} {}", req.name, pj.target, std::get<publish::Uploaded>(put).status),
-                  seconds(std::chrono::steady_clock::now() - start), ""));
+    res.detail = std::format("{} {}", pj.target, std::get<publish::Uploaded>(put).status);
+    if (print_published_) print_(report("succeeded", req.name + " " + res.detail, seconds(std::chrono::steady_clock::now() - start), ""));
     return res;
 }
 
@@ -6494,8 +6494,8 @@ RunResult Executor::runGithubRelease(const RunRequest& req, const std::string& r
     // Its line names the release's html_url and the numbers of assets
     // uploaded, replaced and kept (PUBLISH-001 rule 6).
     const auto& r = std::get<publish::Released>(released);
-    print_(report("succeeded", std::format("{} {} {} uploaded, {} replaced, {} kept", req.name, r.html_url, r.uploaded, r.replaced, r.kept),
-                  seconds(std::chrono::steady_clock::now() - start), ""));
+    res.detail = std::format("{} {} uploaded, {} replaced, {} kept", r.html_url, r.uploaded, r.replaced, r.kept);
+    if (print_published_) print_(report("succeeded", req.name + " " + res.detail, seconds(std::chrono::steady_clock::now() - start), ""));
     return res;
 }
 

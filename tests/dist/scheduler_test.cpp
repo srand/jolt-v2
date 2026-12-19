@@ -1765,6 +1765,30 @@ TEST(SchedulerENGINE003, TheTimeSpentReadyAndStagingIsMeasuredSeparately) {
     EXPECT_EQ(f[0].RunMs, 1234u);
 }
 
+// What an http.put or github.release job published goes from the
+// worker's AttemptResult.detail to the client's JobFinished.detail
+// (PUBLISH-001 rules 4 and 6).
+TEST(SchedulerPUBLISH001, TheDetailOfAResultIsRelayedToTheClient) {
+    Sim sim;
+    const auto b = buildId('1');
+    sim.open(b);
+    ASSERT_TRUE(sim.submit(b, {{.id = 1}}).ok());
+    sim.worker("w1");
+    sim.tick();
+    ASSERT_EQ(sim.assigned("w1").size(), 1u);
+    sim.running("w1", b, 1);
+    sim.events(b);
+    pb::WorkerEvent e;
+    e.Result = gopp::make_ptr<pb::AttemptResult>();
+    e.Result->Attempt = sim.attemptOf(b, 1);
+    e.Result->State = pb::JobState::SUCCEEDED;
+    e.Result->Detail = "https://files.example/app/1.0/app-1.0.zip 201";
+    ASSERT_TRUE(sim.send("w1", e).ok());
+    auto f = finished(sim.events(b));
+    ASSERT_EQ(f.size(), 1u);
+    EXPECT_EQ(f[0].Detail, "https://files.example/app/1.0/app-1.0.zip 201");
+}
+
 // ---- DIST-005
 
 namespace {
