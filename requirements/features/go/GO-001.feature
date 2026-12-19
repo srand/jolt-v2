@@ -88,3 +88,15 @@ Feature: Build a Go program with rule.go.executable
     Given the configuration "windows-arm64" has os = "windows", arch = "arm64" and toolchain = ["clang", "go123"], and "svc" sets go.race = true
     When the user runs "jolt build svc@windows-arm64"
     Then the build fails with an evaluation error naming "svc", "race" and "windows-arm64"
+
+  @GO-001-S13
+  Scenario: The standard library and the modules are compiled once, not by every build
+    Given "jolt build greeter" succeeded, and a line of "greeter/cmd/greeter/main.go" was changed
+    When the user runs "jolt build greeter"
+    Then the go.stdcache and go.depcache jobs are cache hits, the go.build job runs, and it compiles only the module's own packages
+
+  @GO-001-S14
+  Scenario: Two Go tasks with the same toolchain share the standard library's cache
+    Given two tasks "a" and "b" that use rule.go.executable with different modules and the same configuration
+    When the user runs "jolt build a b"
+    Then one go.stdcache job runs, and the go.build jobs of "a" and "b" both start from its cache
