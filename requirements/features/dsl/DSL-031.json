@@ -46,7 +46,7 @@
       "acceptance",
       "unit"
     ],
-    "notes": "Amends ENGINE-009 rule 16, ENGINE-010 rules 6 and 17 and CLI-001 rule 9 by reference (rule 11): their lists of creating job kinds extend to workspace creating jobs. examples/catch2 switches from fixed shards (ENGINE-018) to one job per Catch2 test suite, listed by a creating job and run with Catch2's --input-file. The user's design, 2026-12-15: the listing job writes one file per suite, matched to create the run jobs. Amended 2026-12-18 by DSL-037 (user-approved)."
+    "notes": "Amends ENGINE-009 rule 16, ENGINE-010 rules 6 and 17 and CLI-001 rule 9 by reference (rule 11): their lists of creating job kinds extend to workspace creating jobs. examples/catch2 switches from fixed shards (ENGINE-018) to one job per Catch2 test suite, listed by a creating job and run with Catch2's --input-file. The user's design, 2026-12-15: the listing job writes one file per suite, matched to create the run jobs. Amended 2026-12-18 by DSL-037 (user-approved). User decisions 2026-12-19: (1) rule 9's check applies to two declared jobs as well; (2) S10: in a remote build the client reads the list of files the creating job wrote from that job's artifact manifest (local cache, or the shared cache's GetArtifact, without the files' content): accepted; (3) a created job gets every per-job addition a declared job of its rule gets (python, java and venv placements and the others)."
   },
   "open_questions": []
 }
