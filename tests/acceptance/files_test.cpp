@@ -432,6 +432,23 @@ TEST_F(FilesTest, FILES001_AnEmptyTreeAndATreeArtifactReadByAnotherTask) {
     EXPECT_TRUE(IsRegular(out("docs.zip/dist/docs.zip.zip")));
 }
 
+// The root of a laid-out tree artifact (DSL-037 rule 9), its dir field, as
+// the directory input of another task's command job: the job sees the
+// tree's files below it.
+TEST_F(FilesTest, DSL037_TheRootOfATreeArtifactIsADirectoryInputOfAnotherTasksJob) {
+    needSandbox();
+    write("build/rules/ls.rules", "rule ls.dir {\n  param dir: path\n  use host.jolttest\n  job {\n    inputs  = [dir]\n    outputs = [\"ls.txt\"]\n"
+                                  "    run     = [\"${host.jolttest}\", \"__jolt-test\", \"lsdirs\", \"${out}/ls.txt\", dir]\n  }\n"
+                                  "  export ls {\n    files = outputs(\"ls.txt\")\n  }\n}\n");
+    write("docs/jolt.build", "task docs.tree {\n  use rule.tree {\n    files = { \"doc\" = \"docs\" }\n  }\n}\n\n"
+                             "task docs.ls {\n  requires = [docs.tree]\n  use rule.ls.dir {\n    dir = docs.tree.tree.dir\n  }\n}\n");
+    write("docs/docs/a.md", "a\n");
+    auto r = run({"docs.ls"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    const std::string ls = ReadFile(out("docs.ls/ls/ls.txt"));
+    EXPECT_NE(ls.find("/doc/a.md"), std::string::npos) << ls << printed;
+}
+
 // ---- FILES-002
 
 TEST_F(FilesTest, FILES002_S01_ATreeResultIsPackedAsATarGzWithFixedMetadataInPathOrder) {

@@ -7686,7 +7686,7 @@ private:
         if (v.text == ninja::FilesOutput) return nc.files;
         if (v.text == ninja::EdgesFile) return nc.all;
         if (auto o = nc.outputs.find(v.text); o != nc.outputs.end()) return std::vector<dsl::Value>{o->second};
-        const std::string dir = v.text.ends_with("/") ? v.text : v.text + "/";
+        const std::string dir = v.text.empty() || v.text.ends_with("/") ? v.text : v.text + "/";
         std::vector<dsl::Value> out;
         for (const auto& o : nc.all) {
             if (o.text.starts_with(dir)) out.push_back(o);

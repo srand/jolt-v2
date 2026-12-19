@@ -3180,7 +3180,8 @@ std::optional<dsl::Value> stagedValue(const RunRequest& req, const std::string& 
     const std::string producer = best->first.substr(0, nl);
     std::string text = best->first.substr(nl + 1);
     if (rel.size() > bestSize) {
-        if (!text.ends_with("/")) text += "/";
+        // "" is the whole artifact, as a laid-out artifact's root (DSL-037).
+        if (!text.empty() && !text.ends_with("/")) text += "/";
         text += rel.substr(bestSize + 1);
     }
     return producer.empty() ? dsl::Value::Path(text) : dsl::Value::Generated(producer, text);
@@ -3197,10 +3198,13 @@ std::optional<std::string> stagedWhere(const RunRequest& req, const dsl::Value& 
         if (nl == std::string::npos || key.compare(0, nl, v.producer) != 0 || nl != v.producer.size()) continue;
         std::string text = key.substr(nl + 1);
         while (text.ends_with("/")) text.pop_back();
-        if (text.empty() || !v.text.starts_with(text + "/") || text.size() < foundSize) continue;
+        // "" is the whole of a job's artifact, as a laid-out artifact's
+        // root (DSL-037), which holds every path of it.
+        if (text.empty() ? v.producer.empty() || v.text.empty() : !v.text.starts_with(text + "/")) continue;
+        if (found && text.size() < foundSize) continue;
         std::string at = where;
         while (at.ends_with("/")) at.pop_back();
-        found = at + v.text.substr(text.size());
+        found = text.empty() ? at + "/" + v.text : at + v.text.substr(text.size());
         foundSize = text.size();
     }
     return found;
@@ -9088,7 +9092,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             if (auto a = cache_.Read(dhex); auto* art = std::get_if<cache::Artifact>(&a)) {
                 file = std::any_of(art->files.begin(), art->files.end(), [&](const cache::FileEntry& f) { return f.path == in.text && !f.IsDirectory(); });
             }
-            const std::string path = file || in.text.ends_with("/") ? in.text : in.text + "/";
+            const std::string path = file || in.text.empty() || in.text.ends_with("/") ? in.text : in.text + "/";  // "" is the whole artifact (DSL-037)
             if (auto e = cache_.ExtractFile(dhex, path, to)) {
                 res.error = *e;
                 return res;
@@ -9290,7 +9294,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                 if (auto a = cache_.Read(hex); auto* art = std::get_if<cache::Artifact>(&a)) {
                     file = std::any_of(art->files.begin(), art->files.end(), [&](const cache::FileEntry& f) { return f.path == in.text; });
                 }
-                const std::string path = file ? in.text : in.text.ends_with("/") ? in.text : in.text + "/";
+                const std::string path = file || in.text.empty() || in.text.ends_with("/") ? in.text : in.text + "/";  // "" is the whole artifact (DSL-037)
                 if (req.compdb) compdbStaged.push_back(CompdbPlacement{CompdbPlacement::Kind::file, normal(to), hex, path});
                 return cache_.ExtractFile(hex, path, to);
             }

@@ -460,6 +460,32 @@ TEST_F(NinjaTest, NINJA001_AFileOfADependencysStagedArtifact) {
     EXPECT_TRUE(ran(changed, edge("main.o", g))) << printed;
 }
 
+// A generated build.ninja whose compile reads the root of a dependency's
+// laid-out tree artifact (DSL-037 rule 9), the directory where its
+// generator saw it staged (rule 6): the edge gets the artifact's files.
+TEST_F(NinjaTest, DSL037_AnEdgeReadsTheRootOfADependencysLaidOutArtifact) {
+    write("dep/jolt.build", "task dep {\n  use rule.tree {\n    files = { \"include/v.h\" = \"v.h\" }\n  }\n}\n");
+    write("dep/v.h", "#define V 0\n");
+    write("build/rules/gen.rules", R"(rule gen {
+  param srcdir: path
+  param d: path = deps.tree.dir
+  use host.jolttest
+  job {
+    outputs = ["out/build.ninja"]
+    run     = ["${host.jolttest}", "__jolt-test", "write", "${out}/out/build.ninja", "rule cc\n  command = cc -I ${d}/include -c $in -o $out\nrule link\n  command = cc $in -o $out\nbuild main.o: cc ${srcdir}/main.c | ${d}\nbuild gen: link main.o\n"]
+  }
+  provide file = outputs("build.ninja")[0]
+}
+)");
+    write("gen/jolt.build", "task gen {\n  requires = [dep]\n  g = use rule.gen { srcdir = \"src\" }\n  use rule.ninja { file = g.file }\n}\n");
+    write("gen/src/main.c", "#include \"v.h\"\nint main(void) { return V; }\n");
+    const std::string g = "gen@linux-amd64-gcc";
+    auto r = run({"gen"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(ran(r, edge("main.o", g))) << printed;
+    EXPECT_TRUE(IsRegular(out("gen/files/build/gen"))) << printed;
+}
+
 // With opaque = true, the import job is shown as a job (rule 13), and a
 // target that isn't in a build file another job generates fails it, as
 // the file can only be read once it exists (rule 14).
