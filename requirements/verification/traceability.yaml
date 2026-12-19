@@ -2878,6 +2878,10 @@ requirements:
         ref: tests/cli/monitor_test.cpp#ENGINE017
       - kind: unit
         ref: tests/cli/complete_test.cpp#CompleteTest.ENGINE017_Rule11_MonitorCompletesRequestsAsJoltBuild
+      - kind: unit
+        ref: tests/engine/recipe_error_test.cpp#RecipeErrorTest.ENGINE017_Rule7
+      - kind: acceptance
+        ref: tests/acceptance/remote_include_test.cpp#RemoteIncludeTest.ENGINE017_Rule7_ARemoteIncludeThatCantBeLoadedIsARecipeError
   - id: ENGINE-018
     implementation:
       - src/dsl/rules.hpp

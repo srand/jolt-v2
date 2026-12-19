@@ -746,7 +746,7 @@ public:
         // The toolchains its configurations name (DSL-023); an error there
         // is one of a *.rules file.
         auto toolchains = loadToolchains(settings_);
-        if (auto* e = std::get_if<std::string>(&toolchains)) return early(1, *e);
+        if (auto* e = std::get_if<std::string>(&toolchains)) return recipeError(*e, 1);
         rootToolchains_ = std::get<dsl::Toolchains>(toolchains);
         auto configs = dsl::LoadConfigs(wsFile, std::get<dsl::Toolchains>(toolchains));
         if (auto* e = std::get_if<dsl::Error>(&configs)) return recipeError(e->String());
@@ -759,7 +759,7 @@ public:
         // The workspaces it includes (DSL-022).
         workspaces_.push_back(Workspace::Of("", settings_, false, "", ""));
         if (auto e = loadIncludes()) {
-            if (e->code == 2 && e->recipe) return recipeError(e->error);
+            if (e->recipe) return recipeError(e->error, e->code);
             return early(e->code, e->error);
         }
         // The lock file of the java toolchain of each requested
@@ -1154,6 +1154,10 @@ public:
             res.exit_code = 2;
             res.recipe_error = true;
         }
+        // A build that failed for an error in a recipe, a *.rules or
+        // *.classes file that a job parsing or evaluating it reported, with
+        // exit code 1 (ENGINE-017 rule 7).
+        if (res.exit_code == 1 && std::any_of(res.report.failed.begin(), res.report.failed.end(), IsRecipeJob)) res.recipe_error = true;
         // And an unquoted none in a request for a param that can't be none
         // (DSL-033).
         if (noneFailed_) res.exit_code = 2;
@@ -3821,11 +3825,22 @@ private:
         return early(code, std::move(err));
     }
 
-    // An error in jolt.workspace or an included one, found before the
-    // build starts (DSL-011 rule 10, ENGINE-017 rule 7).
-    SessionResult recipeError(std::string err) {
-        SessionResult r = early(2, std::move(err));
-        r.recipe_error = r.exit_code == 2;
+    // An error in jolt.workspace or an included one, a remote include that
+    // can't be loaded, or a *.rules file, found before the build starts:
+    // exit code 2, or 1 for a *.rules file (DSL-011 rule 10, DSL-024
+    // rule 3, ENGINE-017 rule 7).
+    // Whether a failed job's error is one of a recipe, a *.rules or a
+    // *.classes file: of a job that parses one, reads a rules directory,
+    // expands a component, checks the overrides or evaluates a task's
+    // recipe (ENGINE-001, DSL-001, DSL-010; ENGINE-017 rule 7).
+    static bool IsRecipeJob(const JobInfo& j) {
+        return j.kind == "parse" || j.kind == "discover" || j.kind == "component" || j.kind == "instantiate" ||
+               (j.kind == "check" && j.name == "overrides");
+    }
+
+    SessionResult recipeError(std::string err, int code = 2) {
+        SessionResult r = early(code, std::move(err));
+        r.recipe_error = r.exit_code == code;
         return r;
     }
 
@@ -4196,8 +4211,10 @@ private:
     struct IncludeError {
         int code;
         std::string error;
-        // An error of an include entry or an included jolt.workspace, not
-        // of fetching a remote include (ENGINE-017 rule 7).
+        // An error of an include entry, an included jolt.workspace or its
+        // *.rules files, or a remote include that can't be fetched or
+        // unpacked or holds no jolt.workspace; not one of the local cache
+        // or the file system (ENGINE-017 rule 7).
         bool recipe = true;
     };
 
@@ -4344,7 +4361,7 @@ private:
         const std::string dest = filepath::Join(remote, inc.sha256).str();
         if (auto [fi, err] = os::Stat(dest); !err && fi->IsDir()) return true;
         if (check_) return false;
-        if (auto e = openCache()) return IncludeError{1, *e};
+        if (auto e = openCache()) return IncludeError{1, *e, false};
         download::Job j;
         j.method = "GET";
         j.url = inc.url;
@@ -4359,33 +4376,33 @@ private:
         } cleanup{work};
         os::RemoveAll(work);
         if (auto err = os::MkdirAll(filepath::Join(work, "archive"), 0777)) {
-            return IncludeError{1, std::format("the remote include {}: can't create {}: {}", inc.url, work, errText(err))};
+            return IncludeError{1, std::format("the remote include {}: can't create {}: {}", inc.url, work, errText(err)), false};
         }
         const std::string file = below(filepath::Join(work, "archive").str(), j.filename);
         const std::string key = ident::Hex(ident::HashBytes("jolt remote include archive\n" + inc.sha256));
         bool cached = cache_->Has(key) && !cache_->ExtractFile(key, j.filename, file);
         if (!cached) {
-            if (auto e = download::Fetch(j, file, opts_.http)) return IncludeError{2, std::format("the remote include can't be fetched: {}", *e), false};
+            if (auto e = download::Fetch(j, file, opts_.http)) return IncludeError{2, std::format("the remote include can't be fetched: {}", *e)};
         }
         // Its root: the one top-level directory that holds every entry,
         // dropped as DOWNLOAD-001's strip drops it, or else the archive's.
         auto entries = download::Entries(j, file);
-        if (auto* e = std::get_if<std::string>(&entries)) return IncludeError{2, std::format("the remote include {}: {}", inc.url, *e), false};
+        if (auto* e = std::get_if<std::string>(&entries)) return IncludeError{2, std::format("the remote include {}: {}", inc.url, *e)};
         if (download::TopDirectory(std::get<std::vector<download::Entry>>(entries))) j.strip = 1;
         const std::string tree = filepath::Join(work, "tree").str();
-        if (auto e = download::Unpack(j, file, tree)) return IncludeError{2, std::format("the remote include {}: {}", inc.url, *e), false};
+        if (auto e = download::Unpack(j, file, tree)) return IncludeError{2, std::format("the remote include {}: {}", inc.url, *e)};
         if (auto [fi, err] = os::Lstat(filepath::Join(tree, "jolt.workspace")); err || !fi->Mode().IsRegular()) {
-            return IncludeError{2, std::format("the remote include {} holds no jolt.workspace at its root", inc.url), false};
+            return IncludeError{2, std::format("the remote include {} holds no jolt.workspace at its root", inc.url)};
         }
         if (!cached) {
             if (auto e = cache_->Store(key, filepath::Join(work, "archive").str(), {j.filename}, "")) {
-                return IncludeError{1, std::format("the remote include {}: can't keep its archive in the local cache: {}", inc.url, *e)};
+                return IncludeError{1, std::format("the remote include {}: can't keep its archive in the local cache: {}", inc.url, *e), false};
             }
         }
         // Another build of this checkout may have placed it first.
         if (auto err = os::Rename(tree, dest)) {
             if (auto [fi, serr] = os::Stat(dest); serr || !fi->IsDir()) {
-                return IncludeError{1, std::format("the remote include {}: can't place it in {}: {}", inc.url, dest, errText(err))};
+                return IncludeError{1, std::format("the remote include {}: can't place it in {}: {}", inc.url, dest, errText(err)), false};
             }
         }
         return true;

@@ -70,9 +70,9 @@ struct BuildOptions {
     // Where Build puts the build's last line it printed, "" if it printed
     // none (ENGINE-006 rule 10): for jolt monitor (ENGINE-017 rule 6).
     std::shared_ptr<std::string> summary;
-    // Where Build puts whether an exit code 2 is an error in the recipes
-    // (engine::SessionResult::recipe_error): for jolt monitor (ENGINE-017
-    // rule 7).
+    // Where Build puts whether the build stopped for an error in the
+    // recipes, whatever its exit code (engine::SessionResult::recipe_error):
+    // for jolt monitor (ENGINE-017 rule 7).
     std::shared_ptr<bool> recipe_error;
 };
 

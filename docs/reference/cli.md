@@ -360,7 +360,12 @@ starts the next build. After each build, whatever its result, the build's
 result line comes, then `watching N files; Ctrl-C to stop`. A build that
 fails, and an error in the recipes, don't stop it: after a recipe error it
 watches the recipes it read along with the inputs of the last build that
-evaluated, so that fixing the recipe starts a build. Each build writes its
+evaluated, so that fixing the recipe starts a build. A recipe error is
+an error in a recipe, a rules or classes file or a `jolt.workspace`,
+whatever exit code `jolt build` gives it: an evaluation error (`2`), a
+syntax error or a broken rules or classes file (`1`), and a remote include
+that can't be fetched or unpacked or holds no `jolt.workspace`, which
+editing `jolt.workspace` fixes. Each build writes its
 log in `.jolt/log` as `jolt build` does; nothing is cleared from the
 terminal.
 

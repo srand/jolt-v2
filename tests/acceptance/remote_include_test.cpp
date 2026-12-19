@@ -504,6 +504,27 @@ TEST_F(RemoteIncludeTest, DSL024_ARootWithoutAJoltWorkspaceIsAnErrorNamingTheUrl
     EXPECT_FALSE(Exists(remoteRoot(hexOf(bare))));
 }
 
+// ENGINE-017 rule 7: a remote include that can't be fetched or unpacked,
+// or holds no jolt.workspace, is an error in the recipes, which editing
+// jolt.workspace fixes: jolt monitor keeps watching after it.
+TEST_F(RemoteIncludeTest, ENGINE017_Rule7_ARemoteIncludeThatCantBeLoadedIsARecipeError) {
+    rootWorkspace({{url("/pkgs/missing.tar.gz"), hexOf(rev1)}});
+    auto fetched = evaluate({"app"});
+    EXPECT_EQ(fetched.exit_code, 2) << errors(fetched);
+    EXPECT_TRUE(fetched.recipe_error) << errors(fetched);
+    std::string other = archive("pkgs-rev1", {{"zlib/data.txt", "other\n"}});
+    rootWorkspace({{url("/pkgs/rev1.tar.gz"), hexOf(other)}});  // a sha256 that differs from the archive's
+    auto hashed = evaluate({"app"});
+    EXPECT_EQ(hashed.exit_code, 2) << errors(hashed);
+    EXPECT_TRUE(hashed.recipe_error) << errors(hashed);
+    std::string bare = archive("pkgs-rev1", {{"jolt.workspace", ""}});
+    serve("/pkgs/bare.tar.gz", bare);
+    rootWorkspace({{url("/pkgs/bare.tar.gz"), hexOf(bare)}});
+    auto empty = evaluate({"app"});
+    EXPECT_EQ(empty.exit_code, 2) << errors(empty);
+    EXPECT_TRUE(empty.recipe_error) << errors(empty);
+}
+
 TEST_F(RemoteIncludeTest, DSL024_AUrlThatCantBeFetchedIsAnErrorNamingTheUrlAndTheReason) {
     rootWorkspace({{url("/pkgs/missing.tar.gz"), hexOf(rev1)}});
     auto r = build({"app"});

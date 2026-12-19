@@ -523,6 +523,98 @@ TEST_F(MonitorTest, ENGINE017_Rule7_AFirstBuildsRecipeErrorKeepsMonitorWatching)
     EXPECT_TRUE(running()) << out();
 }
 
+// A syntax error in a recipe, which its parse job reports and jolt build
+// ends with exit code 1, is a recipe error: monitor watches the inputs of
+// the last build whose evaluation succeeded too, so that saving a source
+// starts a build.
+TEST_F(MonitorTest, ENGINE017_Rule7_ASyntaxErrorReportedWithExitCode1KeepsTheLastGoodInputsWatched) {
+    start({"monitor", "app"});
+    watching(1);
+    const std::size_t good = watched();
+    std::string broken = recipe;
+    broken.replace(broken.find("cxx.sources = [\"lib.cpp\"]"), std::string("cxx.sources = [").size(), "cxx.sources = = [");
+    write("app/jolt.build", broken);
+    ASSERT_TRUE(waitFor("changed: app/jolt.build\n", 1, std::chrono::seconds(30))) << out();
+    watching(2);
+    EXPECT_NE(after("changed: app/jolt.build\n").find("app/jolt.build:3:"), std::string::npos) << out();
+    EXPECT_GE(watched(), good) << out();
+    // app/lib.cpp, which only the first build read.
+    write("app/lib.cpp", "int lib() { return 0 + 0; }\n");
+    ASSERT_TRUE(waitFor("changed: app/lib.cpp\n", 1, std::chrono::seconds(30))) << out();
+    watching(3);
+    EXPECT_GE(watched(), good) << out();
+    write("app/jolt.build", recipe);
+    ASSERT_TRUE(waitFor("changed: app/jolt.build\n", 2, std::chrono::seconds(30))) << out();
+    watching(4);
+    EXPECT_NE(after("changed: app/jolt.build\n", 2).find("build succeeded"), std::string::npos) << out();
+}
+
+// A broken rules file, which jolt build reports with exit code 1 before
+// the build starts, and a broken classes file, which a parse job reports,
+// are recipe errors too.
+TEST_F(MonitorTest, ENGINE017_Rule7_ABrokenRulesOrClassesFileKeepsTheLastGoodInputsWatched) {
+    write("jolt.workspace", R"(workspace {
+  default_config = linux-amd64-gcc
+  rules          = "rules"
+}
+config linux-amd64-gcc {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+}
+)");
+    write("rules/base.rules", "");
+    start({"monitor", "app"});
+    watching(1);
+    const std::size_t good = watched();
+    write("rules/base.rules", "rule = =\n");
+    ASSERT_TRUE(waitFor("changed: rules/base.rules\n", 1, std::chrono::seconds(30))) << out();
+    watching(2);
+    EXPECT_NE(after("changed: rules/base.rules\n").find("rules/base.rules:1:"), std::string::npos) << out();
+    EXPECT_GE(watched(), good) << out();
+    write("app/lib.cpp", "int lib() { return 0 + 0; }\n");
+    ASSERT_TRUE(waitFor("changed: app/lib.cpp\n", 1, std::chrono::seconds(30))) << out();
+    watching(3);
+    write("rules/base.rules", "");
+    ASSERT_TRUE(waitFor("changed: rules/base.rules\n", 2, std::chrono::seconds(30))) << out();
+    watching(4);
+    EXPECT_NE(after("changed: rules/base.rules\n", 2).find("build succeeded"), std::string::npos) << out();
+
+    write("rules/more.classes", "class = =\n");
+    ASSERT_TRUE(waitFor("changed: rules/more.classes\n", 1, std::chrono::seconds(30))) << out();
+    watching(5);
+    EXPECT_NE(after("changed: rules/more.classes\n").find("rules/more.classes:1:"), std::string::npos) << out();
+    EXPECT_GE(watched(), good) << out();
+    write("app/lib.cpp", "int lib() { return 0; }\n");
+    ASSERT_TRUE(waitFor("changed: app/lib.cpp\n", 2, std::chrono::seconds(30))) << out();
+    watching(6);
+    EXPECT_TRUE(running()) << out();
+}
+
+// A remote include (DSL-024) that can't be fetched is a recipe error: the
+// first build doesn't end monitor, and fixing jolt.workspace starts a
+// build.
+TEST_F(MonitorTest, ENGINE017_Rule7_AFirstBuildsRemoteIncludeThatCantBeFetchedKeepsMonitorWatching) {
+    const std::string cfg = R"(config linux-amd64-gcc {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+}
+)";
+    // Nothing listens on port 1.
+    write("jolt.workspace", "workspace {\n  default_config = linux-amd64-gcc\n  include        = [{ url = \"https://127.0.0.1:1/pkgs.tar.gz\", sha256 = \"" +
+                                std::string(64, '0') + "\" }]\n}\n" + cfg);
+    start({"monitor", "app"});
+    watching(1);
+    EXPECT_NE(out().find("https://127.0.0.1:1/pkgs.tar.gz"), std::string::npos) << out();
+    EXPECT_NE(out().find("the recipes have errors"), std::string::npos) << out();
+    EXPECT_TRUE(running()) << out();
+    write("jolt.workspace", "workspace {\n  default_config = linux-amd64-gcc\n}\n" + cfg);
+    ASSERT_TRUE(waitFor("changed: jolt.workspace\n", 1, std::chrono::seconds(30))) << out();
+    watching(2);
+    EXPECT_NE(after("changed: jolt.workspace\n").find("build succeeded"), std::string::npos) << out();
+}
+
 TEST_F(MonitorTest, ENGINE017_Rule7_ALaterBuildsExitCode2IsPrintedAndMonitorKeepsWatching) {
     start({"monitor", "app"});
     watching(1);

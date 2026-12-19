@@ -355,7 +355,7 @@ int Monitor(BuildOptions bo, const std::string& cwd, io::Writer& out, io::Writer
         // A first build that ends with exit code 2 for anything but an
         // error in the recipes, such as --remote with no scheduler, ends
         // jolt monitor once jolt build has printed its error (rule 7).
-        const bool recipeError = code == 2 && *bo.recipe_error;
+        const bool recipeError = (code == 1 || code == 2) && *bo.recipe_error;
         if (first && code == 2 && !recipeError && !cancelled) return 2;
         // The build's result and duration (rule 6), where jolt build prints
         // none: an error in the recipes, and a build whose jobs all hit
@@ -368,11 +368,12 @@ int Monitor(BuildOptions bo, const std::string& cwd, io::Writer& out, io::Writer
         }
         if (cancelled) fmt::Println(err, "the build was cancelled because files changed");
 
-        // What the build read (rule 2); after an error in the recipes, or a
-        // cancelled build, which read only part of it, with the inputs of
-        // the last build whose evaluation succeeded (rule 7).
+        // What the build read (rule 2); after an error in the recipes,
+        // whatever its exit code, another error before the build started,
+        // or a cancelled build, which read only part of it, with the inputs
+        // of the last build whose evaluation succeeded (rule 7).
         WatchSet inputs = WorkspaceInputs(root, log.Files(), log.Dirs(), log.Excluded());
-        if (code == 2 || cancelled) {
+        if (code == 2 || recipeError || cancelled) {
             inputs = unite(std::move(inputs), lastGood);
         } else {
             lastGood = inputs;
