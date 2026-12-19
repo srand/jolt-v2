@@ -24,11 +24,12 @@ Feature: Build a runnable C/C++ executable with rule.cxx.executable
     And the program of the bin artifact of "app" is "app"
 
   @CXX-003-S02
-  Scenario: Shared libraries are placed beside the executable
+  Scenario: Shared libraries are placed in the lib artifact
     Given "util" sets cxx.shared = true and requires a shared library "net"
     When the user runs "jolt build app@linux-amd64-gcc"
-    Then the bin artifact of "app" holds "app", "libutil.so" and "libnet.so"
-    And "app" has the rpath "$ORIGIN"
+    Then the bin artifact of "app" holds "app"
+    And the lib artifact of "app" holds "libutil.so" and "libnet.so"
+    And "app" has the rpath "$ORIGIN/../lib"
 
   @CXX-003-S03
   Scenario: The executable runs from .jolt/out without settings
