@@ -396,6 +396,49 @@ TEST_F(GoTest, GO002_S07_WithoutParallelAFileNoPackageReadsDoesntRunTheTestsAgai
     EXPECT_FALSE(ranOne(r, "go.test")) << printed;
 }
 
+// GO-001-S14: two Go tasks of one configuration and the same settings,
+// with modules of their own, share one go.stdcache job, whose cache both
+// go.build jobs read; neither module has dependency modules, so there is no
+// go.depcache job.
+TEST_F(GoTest, GO001_S14_TwoGoTasksWithTheSameToolchainShareTheStandardLibrarysCache) {
+    write("a/jolt.build", "task a {\n  use rule.go.executable\n}\n");
+    write("a/go.mod", "module example.com/a\n\ngo 1.21\n");
+    write("a/go.sum", "");
+    write("a/main.go", "package main\n\nimport \"fmt\"\n\nfunc main() { fmt.Println(\"a\") }\n");
+    write("b/jolt.build", "task b {\n  use rule.go.executable\n}\n");
+    write("b/go.mod", "module example.com/b\n\ngo 1.21\n");
+    write("b/go.sum", "");
+    write("b/main.go", "package main\n\nimport \"fmt\"\n\nfunc main() { fmt.Println(\"b\") }\n");
+    auto r = run({"a", "b"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    std::size_t stdcaches = 0;
+    for (const auto& n : ran(r)) stdcaches += n.find(" go.stdcache") != std::string::npos;
+    EXPECT_EQ(stdcaches, 1u) << printed;
+    EXPECT_FALSE(ranOne(r, "go.depcache")) << printed;
+    // Both go.build jobs read its cache.
+    std::vector<std::string> read;
+    std::size_t builds = 0;
+    for (const auto& i : r.instances) {
+        for (const auto& j : i.jobs) {
+            if (j.kind != "go.build") continue;
+            ++builds;
+            for (const auto& in : j.inputs) {
+                if (in.text == "gocache/") read.push_back(in.producer);
+            }
+        }
+    }
+    EXPECT_EQ(builds, 2u);
+    ASSERT_EQ(read.size(), 2u) << printed;
+    EXPECT_EQ(read[0], read[1]);
+    EXPECT_NE(read[0].find("go.stdcache"), std::string::npos) << read[0];
+    EXPECT_EQ(runProgram(out("a/bin/a")), "a\n");
+    EXPECT_EQ(runProgram(out("b/bin/b")), "b\n");
+    // Another task of the same settings, alone: the cache is found.
+    auto again = run({"svc"});
+    ASSERT_EQ(again.exit_code, 0) << errors(again) << printed;
+    EXPECT_FALSE(ranOne(again, "go.stdcache")) << printed;
+}
+
 TEST_F(GoTest, GO003_S01_TheGoBuildJobReadsTheModuleCacheWithTheNetworkOff) {
     // A module of go.sum, served by no proxy: the build reads the cache the
     // go.modules job wrote. Here the module needs none, so nothing is fetched.

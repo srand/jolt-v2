@@ -24,11 +24,53 @@
 
 namespace jolt::golang {
 
-// go.build, go.test, go.list, go.report or go.modules.
+// go.build, go.test, go.list, go.report, go.modules, go.stdcache or
+// go.depcache.
 bool IsPrimitive(const std::string& kind);
 
-// Whether a job of the kind runs go: go.build, go.test and go.list.
+// Whether a job of the kind runs go: go.build, go.test, go.list,
+// go.stdcache and go.depcache.
 bool RunsGo(const std::string& kind);
+
+// ---- the Go build caches (GO-001 rule 9)
+//
+// A go.stdcache job runs go build std with a go.build, go.test or go.list
+// job's toolchain, GOOS, GOARCH, tags, cgo, race and -trimpath, and
+// publishes its GOCACHE, gocache/. A go.depcache job starts from a copy of
+// that cache, runs go build for the packages of each module the go.modules
+// job fetched, and publishes the entries it added, gocache/. The go job's
+// GOCACHE starts as the union of both. Jolt declares them (the session),
+// one go.stdcache job per configuration and settings, one go.depcache job
+// per module and settings.
+
+// The settings of a go.build, go.test or go.list job that its caches are
+// built with, as a key: two jobs with the same key share them. nullopt
+// for a job of another kind.
+std::optional<std::string> CacheKey(const dsl::DeclaredJob& job);
+
+// What a go.build, go.test or go.list job's caches are named by in the
+// build's status: its tags and race, as " race tags=a,b", "" for neither.
+std::string CacheLabel(const dsl::DeclaredJob& job);
+
+// The go.stdcache job, of id, for a go.build, go.test or go.list job.
+dsl::DeclaredJob StdCacheJob(const std::string& id, const dsl::DeclaredJob& job);
+
+// The go.depcache job, of id, for a go.build, go.test or go.list job,
+// which starts from the go.stdcache job std's cache; nullopt for a job
+// without a module cache or go.sum.
+std::optional<dsl::DeclaredJob> DepCacheJob(const std::string& id, const dsl::DeclaredJob& job, const std::string& std);
+
+// The workspace path of a go job's go.sum, "" if it has none.
+std::string GoSumOf(const dsl::DeclaredJob& job);
+
+// Whether a go.sum lists a module whose .zip the go.modules job fetches:
+// a module the go.depcache job builds (GO-001 rule 9, GO-003).
+bool HasDependencyModules(const std::string& go_sum);
+
+// Makes a go.build, go.test or go.list job start from the caches of the
+// go.stdcache job std and, unless empty, the go.depcache job dep: inputs
+// that its fingerprint covers, and --cache= options of its helper.
+void WithCaches(dsl::DeclaredJob& job, const std::string& std, const std::string& dep);
 
 // Whether a job runs go with cgo: its field cgo, or race, which needs cgo
 // (GO-001 rule 7, GO-002 rule 3).

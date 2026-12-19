@@ -9,7 +9,12 @@
 // --modcache=<dir> --tmp=<dir> --goos= --goarch= --cgo=0|1 --cc= --cxx=
 // --cflag=<flag>... --ldflag=<flag>... --tags=<a,b> --overlay=<rel>=<file>...
 // --depfile=<file> --report=<file> --listing=<file> --pkg=<pattern>...
-// --coverage=<file>
+// --coverage=<file> --cache=<dir>... --out=<dir>
+//
+//   jolt-go stdcache|depcache [options] -- [go flags]
+//
+// build the Go build caches of GO-001 rule 9 into --out: go build std, or
+// go build of the packages of the modules go.sum lists, from --cache.
 #include "golang/primitives.hpp"
 #include "coverage/coverage.hpp"
 #include "golang/modules.hpp"
@@ -22,7 +27,11 @@
 #include <gopp/fmt.hpp>
 #include <gopp/os.hpp>
 #include <gopp/syscall.hpp>
+#include <gopp/io.hpp>
 #include <gopp/path/filepath.hpp>
+#if defined(__linux__)
+#include <gopp/sys/unix.hpp>
+#endif
 
 #include <algorithm>
 #include <format>
@@ -43,7 +52,8 @@ struct Options {
     std::string go, module, modcache, tmp, depfile, report, listing, coverage;
     std::string module_ws, goos, goarch, tags, cc, cxx;
     bool cgo = false;
-    std::vector<std::string> cflags, ldflags, pkgs, flags;
+    std::vector<std::string> cflags, ldflags, pkgs, flags, caches;
+    std::string out;
     std::vector<std::pair<std::string, std::string>> overlays;  // module-relative path, file
 };
 
@@ -85,6 +95,62 @@ int exitCode(int status) {
     return 128 + (ws.Signaled() ? static_cast<int>(ws.Signal().value) : 0);
 }
 
+std::string errText(const gopp::error& err) { return err ? std::string(err->Error().view()) : std::string(); }
+
+// A copy of the file from at to, writable by its owner: a clone, sharing
+// its blocks, where the file system can make one (ENGINE-004 rule 15),
+// else a copy; never a hard link, since go writes to its cache.
+gopp::error cloneOrCopy(const std::string& from, const std::string& to) {
+    auto [in, err] = gos::Open(from);
+    if (err) return err;
+    auto [out, oerr] = gos::OpenFile(to, gos::O_WRONLY_ | gos::O_CREATE_ | gos::O_TRUNC_, 0666);
+    if (oerr) {
+        (void)in->Close();
+        return oerr;
+    }
+    gopp::error e;
+#if defined(__linux__)
+    e = gopp::unix::IoctlFileClone(static_cast<int>(out->Fd()), static_cast<int>(in->Fd()));
+    if (e) {
+#endif
+        auto [n, cerr] = gopp::io::Copy(*out, *in);
+        (void)n;
+        e = cerr;
+#if defined(__linux__)
+    }
+#endif
+    (void)in->Close();
+    if (auto cerr = out->Close(); !e) e = cerr;
+    return e;
+}
+
+// The files below dir, relative to it, with /.
+std::vector<std::string> filesBelow(const std::string& dir) {
+    std::vector<std::string> out;
+    (void)filepath::WalkDir(dir, [&](std::string_view p, const gopp::ptr<gopp::fs::DirEntry>& d, gopp::error err) -> gopp::error {
+        if (err) return nullptr;
+        if (d->IsDir()) return nullptr;
+        auto [rel, rerr] = filepath::Rel(dir, p);
+        if (!rerr) out.push_back(rel.str());
+        return nullptr;
+    });
+    return out;
+}
+
+// Copies the files rels below from into to; an error says which can't be.
+std::optional<std::string> copyFiles(const std::string& from, const std::vector<std::string>& rels, const std::string& to) {
+    std::set<std::string> dirs;
+    for (const auto& rel : rels) {
+        const std::string target = filepath::Join(to, rel).str();
+        const std::string dir = filepath::Dir(target).str();
+        if (dirs.insert(dir).second) {
+            if (auto err = gos::MkdirAll(dir, 0777)) return std::format("can't create {}: {}", dir, errText(err));
+        }
+        if (auto err = cloneOrCopy(filepath::Join(from, rel).str(), target)) return std::format("can't copy {} to {}: {}", filepath::Join(from, rel).str(), target, errText(err));
+    }
+    return std::nullopt;
+}
+
 class Helper {
 public:
     explicit Helper(Options o) : o_(std::move(o)) {}
@@ -104,6 +170,18 @@ public:
             overlay_ = filepath::Join(o_.tmp, "overlay.json").str();
             writeText(overlay_, json);
         }
+        // The job's GOCACHE starts as the union of the caches it reads
+        // (GO-001 rule 9); go list compiles nothing.
+        if (o_.mode != "list") {
+            for (const auto& c : o_.caches) {
+                if (auto e = copyFiles(c, filesBelow(c), filepath::Join(o_.tmp, "gocache").str())) {
+                    print("jolt-go: " + *e + "\n");
+                    return 1;
+                }
+            }
+        }
+        if (o_.mode == "stdcache") return stdcache();
+        if (o_.mode == "depcache") return depcache();
         if (o_.mode == "build") return build();
         if (o_.mode == "test") return test();
         if (o_.mode == "list") return list();
@@ -155,11 +233,18 @@ private:
 
     // go with args in the module directory: its exit code and output.
     // With stdout_file, its stdout goes there and the output is stderr's.
-    std::pair<int, std::string> go(std::vector<std::string> args, const std::string& stdout_file = {}, const std::string& goflags = {}) const {
+    std::pair<int, std::string> go(std::vector<std::string> args, const std::string& stdout_file = {}, const std::string& goflags = {},
+                                   bool inModule = true) const {
         args.insert(args.begin(), o_.go);
         ident::OutputOptions opts;
         opts.dir = o_.module;
         opts.env = env();
+        // Outside a module, go takes no -mod.
+        if (!inModule) {
+            for (auto& [k, v] : opts.env) {
+                if (k == "GOFLAGS") v.clear();
+            }
+        }
         if (!goflags.empty()) {
             for (auto& [k, v] : opts.env) {
                 if (k == "GOFLAGS") v += " " + goflags;
@@ -172,6 +257,98 @@ private:
         opts.failed_output = &failed;
         auto out = ident::Output(args, opts);
         return {exitCode(status), out ? *out : failed};
+    }
+
+    // Publishes the files of the job's GOCACHE that rels names in --out.
+    int publish(const std::vector<std::string>& rels) const {
+        if (auto e = copyFiles(filepath::Join(o_.tmp, "gocache").str(), rels, o_.out)) {
+            print("jolt-go: " + *e + "\n");
+            return 1;
+        }
+        (void)gos::MkdirAll(o_.out, 0777);
+        return 0;
+    }
+
+    // go build std, in a directory of no module (GO-001 rule 9).
+    int stdcache() {
+        o_.module = filepath::Join(o_.tmp, "std").str();
+        (void)gos::MkdirAll(o_.module, 0777);
+        std::vector<std::string> args = {"build"};
+        for (auto& a : common()) args.push_back(a);
+        args.insert(args.end(), o_.flags.begin(), o_.flags.end());
+        args.push_back("std");
+        auto [code, output] = go(args, {}, {}, false);
+        print(output);
+        if (code != 0) return code;
+        return publish(filesBelow(filepath::Join(o_.tmp, "gocache").str()));
+    }
+
+    // go build of the packages of each module whose .zip go.sum lists,
+    // those that build for the configuration, in a copy of the module's
+    // go.mod and go.sum; it publishes the cache entries it added (GO-001
+    // rule 9).
+    int depcache() {
+        const std::string cache = filepath::Join(o_.tmp, "gocache").str();
+        const std::vector<std::string> before = filesBelow(cache);
+        const std::string main = filepath::Join(o_.tmp, "main").str();
+        (void)gos::MkdirAll(main, 0777);
+        for (const char* f : {"go.mod", "go.sum"}) {
+            if (auto err = cloneOrCopy(filepath::Join(o_.module, f).str(), filepath::Join(main, f).str())) {
+                print(std::format("jolt-go: can't copy {}: {}\n", f, errText(err)));
+                return 1;
+            }
+        }
+        o_.module = main;
+        auto sum = ParseGoSum(readText(filepath::Join(main, "go.sum").str()));
+        if (auto* e = std::get_if<ParseError>(&sum)) {
+            print(std::format("jolt-go: go.sum:{}: {}\n", e->line, e->message));
+            return 1;
+        }
+        std::set<std::string> modules;
+        for (const auto& l : std::get<std::vector<SumLine>>(sum)) {
+            if (!l.mod) modules.insert(l.path);
+        }
+        // The packages that build: go list -e reports those that don't
+        // (build constraints, imports that no module of go.sum provides).
+        std::vector<std::string> pkgs;
+        for (const auto& m : modules) {
+            std::vector<std::string> args = {"list", "-e"};
+            for (auto& a : common()) args.push_back(a);
+            args.push_back("-f={{if and (not .Error) (not .DepsErrors) (not .Incomplete)}}{{.ImportPath}}{{end}}");
+            args.push_back(m + "/...");
+            const std::string listed = filepath::Join(o_.tmp, "packages.txt").str();
+            // -mod=readonly: an import that no module of go.sum provides is
+            // the package's error; with -mod=mod go would look for its
+            // module, writing to the read-only module cache.
+            auto [code, output] = go(args, listed, "-mod=readonly");
+            if (code != 0) continue;
+            std::istringstream lines(readText(listed));
+            std::string line;
+            while (std::getline(lines, line)) {
+                if (!line.empty()) pkgs.push_back(line);
+            }
+        }
+        if (!pkgs.empty()) {
+            std::vector<std::string> args = {"build"};
+            for (auto& a : common()) args.push_back(a);
+            args.insert(args.end(), o_.flags.begin(), o_.flags.end());
+            auto all = args;
+            all.insert(all.end(), pkgs.begin(), pkgs.end());
+            // Together, else each on its own, leaving out those that fail.
+            if (go(all).first != 0) {
+                for (const auto& p : pkgs) {
+                    auto one = args;
+                    one.push_back(p);
+                    (void)go(one);
+                }
+            }
+        }
+        const std::set<std::string> had(before.begin(), before.end());
+        std::vector<std::string> added;
+        for (const auto& f : filesBelow(cache)) {
+            if (!had.contains(f)) added.push_back(f);
+        }
+        return publish(added);
     }
 
     std::vector<std::string> common() const {
@@ -375,6 +552,8 @@ std::optional<int> ProgramMain(int argc, char** argv) {
         else if (key == "--listing") o.listing = value;
         else if (key == "--pkg") o.pkgs.push_back(value);
         else if (key == "--coverage") o.coverage = value;
+        else if (key == "--cache") o.caches.push_back(value);
+        else if (key == "--out") o.out = value;
         else if (key == "--overlay") {
             auto at = value.find('=');
             o.overlays.emplace_back(value.substr(0, at), at == std::string::npos ? std::string() : value.substr(at + 1));

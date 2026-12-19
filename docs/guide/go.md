@@ -57,9 +57,9 @@ empty `go.sum` for a module without any). The task has three jobs:
 - `go.modules` fetches the modules `go.sum` lists, see below;
 - `go.build` runs `go build -trimpath -buildvcs=false` with `GOOS` and
   `GOARCH` from the configuration's `os` and `arch` (`macos` is
-  `darwin`), `CGO_ENABLED=0`, `GOCACHE` in its temp directory and the
-  module cache as `GOMODCACHE` with `GOFLAGS=-mod=mod`, `GOPROXY=off` and
-  `GOSUMDB=off`;
+  `darwin`), `CGO_ENABLED=0`, `GOCACHE` in its temp directory, filled
+  with the Go build caches below, and the module cache as `GOMODCACHE`
+  with `GOFLAGS=-mod=mod`, `GOPROXY=off` and `GOSUMDB=off`;
 - the program, named after the package's directory (`svc`, or `server` for
   `package = "./cmd/server"`), is the task's `bin` artifact's program, so
   other tasks can run it as a tool;
@@ -81,6 +81,32 @@ files), and the fingerprint covers exactly those by content. Editing a
 `README.md`, or any file no package reads, doesn't build the program again;
 editing a file that `//go:embed` names does. Adding or removing a file
 below the module changes the paths of the candidates and builds again.
+
+### The Go build caches
+
+`go.build` and `go.test` don't compile the standard library or the
+packages of the modules `go.sum` pins: two jobs that Jolt adds compile
+them once, and the job's `GOCACHE` starts as a copy of their caches
+(cloned where the file system can, never hard-linked, since go writes to
+its cache). So editing the module's own files compiles only its own
+packages.
+
+- `go.stdcache` runs `go build std` with the job's toolchain, `GOOS`,
+  `GOARCH`, tags, cgo, race and `-trimpath`. Its fingerprint holds those
+  settings and the toolchain's identity (and with cgo the C toolchain's),
+  nothing of a module: every Go task of the build with the same settings
+  shares one `go.stdcache` job, shown as `go@<config> go.stdcache`, and its
+  cached artifact.
+- `go.depcache` starts from a copy of that cache and runs `go build` for
+  the packages of each module whose `.zip` `go.modules` fetched, leaving out
+  those that don't build for the configuration, and publishes the cache
+  entries it added. Its fingerprint holds the `go.stdcache` and
+  `go.modules` jobs' fingerprints, so editing the module's own files doesn't
+  run it again. A module whose `go.sum` lists no such module gets none.
+
+The packages of a dependency module that use cgo are compiled again by
+`go.build` when the task's dependencies give cgo flags of their own
+(`CGO_CFLAGS` and `CGO_LDFLAGS` are part of what go caches them by).
 
 C++ files of cgo packages (and Objective-C, Fortran and SWIG files) aren't
 among the files the depfile names: they are staged, but editing one alone

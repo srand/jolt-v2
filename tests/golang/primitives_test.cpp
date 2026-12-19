@@ -281,3 +281,115 @@ TEST(GO001, S10_RaceBuildsWithTheRaceDetectorAndCgo) {
     std::string ta = args(std::get<jolt::cxx::Command>(jolt::golang::Translate("go.test", t, context())));
     for (const char* s : {"--cgo=1\n", "--cc=${toolchain.cc}\n", "-race\n"}) EXPECT_NE(ta.find(s), std::string::npos) << s << "\n" << ta;
 }
+
+// ---- GO-001 rule 9: the go.stdcache and go.depcache jobs
+
+namespace {
+
+// A go.build job as the rule declares it, from its command.
+jolt::dsl::DeclaredJob buildJob(jolt::cxx::FieldValues f = buildFields()) {
+    auto cmd = std::get<jolt::cxx::Command>(jolt::golang::Translate("go.build", f, context()));
+    jolt::dsl::DeclaredJob j;
+    j.id = "svc@linux-amd64/go.executable#1";
+    j.kind = "go.build";
+    j.rule = "go.executable";
+    j.fields = f;
+    for (auto& a : cmd.run) j.run.push_back(a);
+    for (auto& i : cmd.inputs) j.inputs.push_back(i);
+    j.outputs = cmd.outputs;
+    return j;
+}
+
+std::string args(const jolt::dsl::DeclaredJob& j) {
+    std::string s;
+    for (const auto& a : j.run) s += plain(a) + "\n";
+    return s;
+}
+
+}  // namespace
+
+TEST(GO001, CacheKeysHoldTheSettingsAndNothingOfTheModule) {
+    auto a = buildJob();
+    auto key = CacheKey(a);
+    ASSERT_TRUE(key);
+    // Another module, package and ldflags: the same key.
+    auto f = buildFields();
+    f["module"] = Value::Path("svc");
+    f["package"] = Value::String("./cmd/other");
+    f["ldflags"] = Value::List({Value::String("-s")});
+    EXPECT_EQ(CacheKey(buildJob(f)), key);
+    // Tags, cgo and race change it.
+    auto tagged = buildFields();
+    tagged["tags"] = Value::List({Value::String("netgo")});
+    EXPECT_NE(CacheKey(buildJob(tagged)), key);
+    EXPECT_EQ(CacheLabel(buildJob(tagged)), " tags=netgo");
+    auto race = buildFields();
+    race["race"] = Value::Bool(true);
+    EXPECT_NE(CacheKey(buildJob(race)), key);
+    EXPECT_EQ(CacheLabel(buildJob(race)), " race");
+    EXPECT_EQ(CacheLabel(a), "");
+    jolt::dsl::DeclaredJob report;
+    report.kind = "go.report";
+    EXPECT_FALSE(CacheKey(report));
+}
+
+TEST(GO001, TheStdcacheJobBuildsStdWithTheJobsSettings) {
+    auto f = buildFields();
+    f["tags"] = Value::List({Value::String("netgo")});
+    auto s = StdCacheJob("std", buildJob(f));
+    EXPECT_EQ(s.kind, "go.stdcache");
+    EXPECT_TRUE(RunsGo(s.kind));
+    EXPECT_TRUE(IsPrimitive(s.kind));
+    std::string a = args(s);
+    for (const char* x : {"${go.helper}\nstdcache\n", "--go=${go}\n", "--goos=linux\n", "--goarch=amd64\n", "--cgo=0\n", "--tags=netgo\n", "--out=${out}/gocache\n--\n-trimpath\n"}) {
+        EXPECT_NE(a.find(x), std::string::npos) << x << "\n" << a;
+    }
+    // Nothing of the module: no inputs, no module, no package, no ldflags.
+    EXPECT_TRUE(s.inputs.empty());
+    for (const char* x : {"--module=", "--modcache=", "--pkg=", "-buildvcs", "-o\n"}) EXPECT_EQ(a.find(x), std::string::npos) << x << "\n" << a;
+    EXPECT_EQ(s.outputs, std::vector<std::string>{"gocache/"});
+}
+
+TEST(GO001, TheDepcacheJobStartsFromTheStdcacheAndReadsTheModuleCache) {
+    auto d = DepCacheJob("dep", buildJob(), "std");
+    ASSERT_TRUE(d);
+    EXPECT_EQ(d->kind, "go.depcache");
+    std::vector<std::string> inputs;
+    for (const auto& v : d->inputs) inputs.push_back(v.producer + ":" + v.text);
+    EXPECT_EQ(inputs, (std::vector<std::string>{":svc/go.mod", ":svc/go.sum", "svc@linux-amd64/go.executable#0:modcache/", "std:gocache/"}));
+    std::string a = args(*d);
+    for (const char* x : {"depcache\n", "--module=svc\n", "--modcache=modcache/\n", "--cache=gocache/\n", "--out=${out}/gocache\n"}) {
+        EXPECT_NE(a.find(x), std::string::npos) << x << "\n" << a;
+    }
+    EXPECT_EQ(a.find("--pkg="), std::string::npos) << a;
+    // None without go.sum.
+    auto noSum = buildJob();
+    noSum.inputs = {};
+    noSum.inputs.push_back(Value::Path("svc/go.mod"));
+    EXPECT_FALSE(DepCacheJob("dep", noSum, "std"));
+}
+
+TEST(GO001, OnlyAGoSumWithAModuleZipHasDependencyModules) {
+    EXPECT_FALSE(HasDependencyModules(""));
+    EXPECT_FALSE(HasDependencyModules("example.com/a v1.0.0/go.mod h1:rcTgdhGf2dvXrNywJG0jkV+0342RC7PiKN0YX33Ej6Y=\n"));
+    EXPECT_TRUE(HasDependencyModules("example.com/a v1.0.0 h1:Cyzl74wJDK4aATZ9tluRCV2ZXyC/qhACOz5SB42oGQc=\n"
+                                     "example.com/a v1.0.0/go.mod h1:rcTgdhGf2dvXrNywJG0jkV+0342RC7PiKN0YX33Ej6Y=\n"));
+}
+
+TEST(GO001, TheGoJobReadsBothCachesBeforeItsGoFlags) {
+    auto j = buildJob();
+    WithCaches(j, "std", "dep");
+    std::string a = args(j);
+    const auto caches = a.find("--cache=gocache/\n--cache=gocache/\n--\n");
+    EXPECT_NE(caches, std::string::npos) << a;
+    std::vector<std::string> producers;
+    for (const auto& v : j.inputs) {
+        if (v.text == "gocache/") producers.push_back(v.producer);
+    }
+    EXPECT_EQ(producers, (std::vector<std::string>{"std", "dep"}));
+    // Without a go.depcache job, the go.stdcache job's alone.
+    auto k = buildJob();
+    WithCaches(k, "std", "");
+    EXPECT_NE(args(k).find("--cache=gocache/\n--\n"), std::string::npos) << args(k);
+    EXPECT_EQ(args(k).find("--cache=gocache/\n--cache="), std::string::npos);
+}

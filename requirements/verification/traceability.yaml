@@ -5184,6 +5184,7 @@ requirements:
       - src/builtin/presets.rules
       - docs/guide/go.md
       - docs/reference/builtin-presets.md
+      - docs/reference/builtin-rules.md
       - cmd/jolt/main.cpp
     evidence:
       - kind: acceptance
@@ -5192,6 +5193,11 @@ requirements:
         ref: tests/golang/primitives_test.cpp#GO001
       - kind: integration
         ref: tests/acceptance/go_test.cpp#GoTest.GO001_S05_CgoLinksACLibraryOfADependency
+      # Rule 9: the go.stdcache and go.depcache jobs.
+      - kind: acceptance
+        ref: tests/acceptance/go_modules_test.cpp#GoModulesTest.GO001_S13_TheStandardLibraryAndTheModulesAreCompiledOnceNotByEveryBuild
+      - kind: acceptance
+        ref: tests/acceptance/go_test.cpp#GoTest.GO001_S14_TwoGoTasksWithTheSameToolchainShareTheStandardLibrarysCache
   - id: GO-002
     implementation:
       - src/builtin/go.rules

@@ -309,3 +309,83 @@ TEST_F(GoModulesTest, GO003_S07_AGoproxyWithoutAnHttpsEntryIsAnError) {
     EXPECT_NE(e.find("\"direct\""), std::string::npos) << e;
     EXPECT_TRUE(requests().empty());
 }
+
+// ---- GO-001 rule 9: the go.stdcache and go.depcache jobs
+
+namespace {
+
+// The files of a job's artifact gocache/ in the local cache, by its
+// fingerprint.
+std::string cachedGocache(const std::string& cache, const std::string& fp) { return Join(cache, "artifacts", fp.substr(0, 2), fp, "files", "gocache"); }
+
+}  // namespace
+
+// GO-001-S13: an edit of the module's main package runs the go.build job
+// alone; the go.stdcache and go.depcache jobs are found in the cache, and
+// with the union of their caches go build compiles only the module's own
+// package.
+TEST_F(GoModulesTest, GO001_S13_TheStandardLibraryAndTheModulesAreCompiledOnceNotByEveryBuild) {
+    auto go = goOnPath();
+    if (!go) GTEST_SKIP() << "no go on PATH: the Go rules aren't tested (GO-001)";
+    write("jolt.workspace", std::string(workspaceText).replace(std::string(workspaceText).find("toolchain = \"gcc\""), 17, "toolchain = [\"gcc\", \"go\"]"));
+    write("svc/jolt.build", "task svc {\n  use rule.go.executable\n}\n");
+    auto first = run({"svc"});
+    ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
+    EXPECT_NE(printed.find("succeeded go@linux-amd64-gcc go.stdcache ("), std::string::npos) << printed;
+    EXPECT_NE(printed.find("succeeded svc@linux-amd64-gcc go.depcache svc ("), std::string::npos) << printed;
+    EXPECT_NE(printed.find("succeeded svc@linux-amd64-gcc go.build svc ("), std::string::npos) << printed;
+
+    write("svc/main.go", "package main\n\nimport \"example.com/greet\"\n\nfunc main() { println(greet.Hello(), \"edited\") }\n");
+    auto second = run({"svc"});
+    ASSERT_EQ(second.exit_code, 0) << errors(second) << printed;
+    EXPECT_NE(printed.find("succeeded svc@linux-amd64-gcc go.build svc ("), std::string::npos) << printed;
+    EXPECT_EQ(printed.find("go.stdcache"), std::string::npos) << printed;
+    EXPECT_EQ(printed.find("go.depcache"), std::string::npos) << printed;
+    EXPECT_EQ(executed(second), 1u) << printed;
+
+    // The go.build job's GOCACHE: the union of both caches, by their
+    // fingerprints.
+    std::map<std::string, std::string> fps;
+    for (const auto& i : second.instances) {
+        for (std::size_t k = 0; k < i.jobs.size() && k < i.fingerprints.size(); ++k) fps[i.jobs[k].kind] = i.fingerprints[k];
+    }
+    ASSERT_TRUE(fps.contains("go.stdcache") && fps.contains("go.depcache")) << printed;
+    const std::string tmp = Join(base, "gotmp");
+    const std::string gocache = Join(tmp, "gocache");
+    for (const char* kind : {"go.stdcache", "go.depcache"}) {
+        const std::string dir = cachedGocache(cache, fps[kind]);
+        ASSERT_TRUE(IsDir(dir)) << dir;
+        for (const auto& rel : WalkTree(dir)) {
+            if (IsDir(Join(dir, rel))) continue;
+            MkdirAll(Dir(Join(gocache, rel)));
+            ASSERT_TRUE(CopyFile(Join(dir, rel), Join(gocache, rel))) << rel;
+        }
+    }
+    // The depcache holds only what it added: none of the standard library's
+    // entries.
+    for (const auto& rel : WalkTree(cachedGocache(cache, fps["go.depcache"]))) {
+        EXPECT_FALSE(Exists(Join(cachedGocache(cache, fps["go.stdcache"]), rel)) && !IsDir(Join(cachedGocache(cache, fps["go.stdcache"]), rel))) << rel;
+    }
+    MkdirAll(Join(tmp, "home"));
+    auto build = gopp::os::exec::Command(*go, "build", "-x", "-trimpath", "-buildvcs=false", "-o", Join(tmp, "svc"), ".");
+    build->Dir = Join(ws, "svc");
+    build->Env = gopp::os::Environ();
+    for (std::string v : {"HOME=" + Join(tmp, "home"), "GOCACHE=" + gocache, "GOPATH=" + Join(tmp, "gopath"), "GOMODCACHE=" + modcache(),
+                          std::string("GOFLAGS=-mod=mod"), std::string("GOPROXY=off"), std::string("GOSUMDB=off"), std::string("GOTOOLCHAIN=local"),
+                          std::string("GOENV=off"), std::string("GOWORK=off"), std::string("CGO_ENABLED=0")}) {
+        build->Env = gopp::append(build->Env, gopp::string(v));
+    }
+    auto [out, err] = build->CombinedOutput();
+    ASSERT_FALSE(err) << gopp::asStringView(out);
+    // One compile: the main package's.
+    std::istringstream lines{std::string(gopp::asStringView(out))};
+    std::string line;
+    std::vector<std::string> compiled;
+    while (std::getline(lines, line)) {
+        if (line.find("/compile -o") != std::string::npos) {
+            auto p = line.find(" -p ");
+            compiled.push_back(p == std::string::npos ? line : line.substr(p + 4, line.find(' ', p + 4) - p - 4));
+        }
+    }
+    EXPECT_EQ(compiled, std::vector<std::string>{"main"}) << gopp::asStringView(out);
+}

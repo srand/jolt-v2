@@ -1,5 +1,6 @@
 #include "golang/primitives.hpp"
 #include "files/paths.hpp"
+#include "golang/modules.hpp"
 
 #include "cxx/googletest.hpp"
 
@@ -146,7 +147,140 @@ std::string joined(const std::string& dir, const std::string& file) { return dir
 
 bool IsPrimitive(const std::string& kind) { return kind == "go.modules" || kind == "go.report" || RunsGo(kind); }
 
-bool RunsGo(const std::string& kind) { return kind == "go.build" || kind == "go.test" || kind == "go.list"; }
+bool RunsGo(const std::string& kind) {
+    return kind == "go.build" || kind == "go.test" || kind == "go.list" || kind == "go.stdcache" || kind == "go.depcache";
+}
+
+namespace {
+
+// The first text of an argument of a command, "" for none.
+std::string firstText(const Value& a) { return a.segments.empty() ? std::string() : a.segments.front().text; }
+
+bool compiles(const std::string& kind) { return kind == "go.build" || kind == "go.test" || kind == "go.list"; }
+
+// The arguments of a go job's helper before "--" whose first text starts
+// with one of prefixes, in their order.
+std::vector<Value> helperArgs(const dsl::DeclaredJob& job, std::initializer_list<const char*> prefixes) {
+    std::vector<Value> out;
+    for (const auto& a : job.run) {
+        if (a.IsPlainString() && a.Plain() == "--") break;
+        const std::string first = firstText(a);
+        for (const char* p : prefixes) {
+            if (first.starts_with(p)) {
+                out.push_back(a);
+                break;
+            }
+        }
+    }
+    return out;
+}
+
+bool hasRace(const dsl::DeclaredJob& job) {
+    bool after = false;
+    for (const auto& a : job.run) {
+        if (a.IsPlainString() && a.Plain() == "--") after = true;
+        else if (after && a.IsPlainString() && a.Plain() == "-race") return true;
+    }
+    return false;
+}
+
+// The job of kind and id that builds a cache for job: the helper in mode,
+// with job's go, GOOS, GOARCH, cgo (and its C/C++ toolchain) and tags,
+// writing gocache/ (GO-001 rule 9).
+dsl::DeclaredJob cacheJob(const std::string& kind, const std::string& id, const dsl::DeclaredJob& job, const char* mode, std::vector<Value> extra) {
+    dsl::DeclaredJob c;
+    c.id = id;
+    c.kind = kind;
+    c.rule = job.rule;
+    c.file = job.file;
+    c.pos = job.pos;
+    auto& run = c.run.Mut();
+    run.push_back(withPlaceholder("", HelperPlaceholder));
+    run.push_back(text(mode));
+    for (auto& a : helperArgs(job, {"--go=", "--tmp=", "--goos=", "--goarch=", "--cgo=", "--cc=", "--cxx=", "--tags="})) run.push_back(std::move(a));
+    for (auto& a : extra) run.push_back(std::move(a));
+    run.push_back(withPlaceholder("--out=", "out", "/gocache"));
+    run.push_back(text("--"));
+    run.push_back(text("-trimpath"));
+    const bool race = hasRace(job);
+    if (race) run.push_back(text("-race"));
+    for (const char* f : {"cgo", "race", "tags"}) {
+        if (auto it = job.fields.find(f); it != job.fields.end()) c.fields[f] = it->second;
+    }
+    c.fields["race"] = Value::Bool(race);
+    c.outputs = {"gocache/"};
+    return c;
+}
+
+}  // namespace
+
+std::optional<std::string> CacheKey(const dsl::DeclaredJob& job) {
+    if (!compiles(job.kind)) return std::nullopt;
+    std::string key;
+    for (const auto& a : helperArgs(job, {"--goos=", "--goarch=", "--cgo=", "--tags="})) key += a.Plain() + "\n";
+    if (hasRace(job)) key += "-race\n";
+    return key;
+}
+
+std::string CacheLabel(const dsl::DeclaredJob& job) {
+    std::string label;
+    if (hasRace(job)) label += " race";
+    for (const auto& a : helperArgs(job, {"--tags="})) label += " tags=" + a.Plain().substr(7);
+    return label;
+}
+
+dsl::DeclaredJob StdCacheJob(const std::string& id, const dsl::DeclaredJob& job) { return cacheJob("go.stdcache", id, job, "stdcache", {}); }
+
+std::string GoSumOf(const dsl::DeclaredJob& job) {
+    for (const auto& in : job.inputs) {
+        if (in.producer.empty() && (in.text == "go.sum" || in.text.ends_with("/go.sum"))) return in.text;
+    }
+    return {};
+}
+
+std::optional<dsl::DeclaredJob> DepCacheJob(const std::string& id, const dsl::DeclaredJob& job, const std::string& std) {
+    auto modules = getPath(job.fields, "modules");
+    const std::string sum = GoSumOf(job);
+    if (!modules || sum.empty()) return std::nullopt;
+    const Value stdCache = Value::Generated(std, "gocache/");
+    auto c = cacheJob("go.depcache", id, job, "depcache", [&] {
+        auto v = helperArgs(job, {"--module=", "--modcache="});
+        v.push_back(withPath("--cache=", stdCache));
+        return v;
+    }());
+    // Its inputs: the module's go.mod and go.sum, which select the
+    // modules' versions, the module cache and the standard library's
+    // cache; none of the module's own files.
+    for (const auto& in : job.inputs) {
+        if (in.producer.empty() && (in.text == "go.mod" || in.text.ends_with("/go.mod"))) c.inputs.push_back(in);
+    }
+    c.inputs.push_back(Value::Path(sum));
+    c.inputs.push_back(*modules);
+    c.inputs.push_back(stdCache);
+    c.fields["modules"] = *modules;
+    return c;
+}
+
+bool HasDependencyModules(const std::string& go_sum) {
+    auto sum = ParseGoSum(go_sum);
+    if (auto* lines = std::get_if<std::vector<SumLine>>(&sum)) {
+        return std::any_of(lines->begin(), lines->end(), [](const SumLine& l) { return !l.mod; });
+    }
+    return false;
+}
+
+void WithCaches(dsl::DeclaredJob& job, const std::string& std, const std::string& dep) {
+    std::vector<Value> caches = {Value::Generated(std, "gocache/")};
+    if (!dep.empty()) caches.push_back(Value::Generated(dep, "gocache/"));
+    auto& run = job.run.Mut();
+    auto dashes = std::find_if(run.begin(), run.end(), [](const Value& a) { return a.IsPlainString() && a.Plain() == "--"; });
+    std::vector<Value> args;
+    for (const auto& c : caches) {
+        job.inputs.push_back(c);
+        args.push_back(withPath("--cache=", c));
+    }
+    run.insert(dashes, args.begin(), args.end());
+}
 
 bool UsesCgo(const dsl::DeclaredJob& job) { return RunsGo(job.kind) && (getBool(job.fields, "cgo") || getBool(job.fields, "race")); }
 
@@ -427,7 +561,11 @@ std::variant<std::vector<cmake::native::CreatedJob>, std::string> CreatedJobs(co
 }
 
 std::string Failure(const dsl::DeclaredJob& job, int exit_code, const std::optional<std::string>& report) {
-    const std::string what = job.kind == "go.list" ? "go list" : job.kind == "go.build" ? "go build" : "go test";
+    const std::string what = job.kind == "go.list"       ? "go list"
+                             : job.kind == "go.build"    ? "go build"
+                             : job.kind == "go.stdcache" ? "go build std"
+                             : job.kind == "go.depcache" ? "go build of the modules' packages"
+                                                         : "go test";
     if (job.kind != "go.test") return std::format("{} exited with code {}", what, exit_code);
     return TestFailure("go test", exit_code, report);
 }
