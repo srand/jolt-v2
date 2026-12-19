@@ -387,8 +387,7 @@ The files below the directory may have only the characters `A-Z`, `a-z`,
 `0-9`, `.`, `_`, `-`, `+` and `/` between parts in their names, no part
 `.` or `..`, and at most 255 bytes; a creating job that writes another
 name, or more than 10000 files the pattern matches, fails. Two jobs of a
-task that declare the same output, declared or created, fail the build
-with an error naming the output and both jobs' locations. `outputs()` with `*` or
+task that declare the same output fail the build. `outputs()` with `*` or
 `**` anywhere but as the list of such a `for each` is an error, and so is
 a pattern that doesn't start with an output directory of an earlier job
 of the rule.

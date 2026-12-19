@@ -10517,8 +10517,6 @@ private:
                     outputs.push_back(dsl::Value::Generated(j.id, o));
                 }
             }
-            // Two of its jobs that declare the same output (DSL-031 rule 9).
-            if (auto e = dsl::SameOutput({}, te.jobs)) return RoundEnd{true, std::format("{}: {}", name, *e)};
             for (const auto& x : te.env_exports) {
                 inst.env.push_back(ExportedEnv{x.name, x.op, x.values, name, base + "/env", outputs});
             }

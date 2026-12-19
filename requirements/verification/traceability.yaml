@@ -6527,7 +6527,7 @@ requirements:
       - examples/catch2/rules/catch2.rules
       - examples/catch2/README.md
     evidence:
-      # S01 to S09, S11, rules 7 and 9 (created and declared jobs).
+      # S01 to S09, S11, rules 7 and 9.
       - kind: acceptance
         ref: tests/acceptance/for_each_outputs_test.cpp#ForEachOutputsTest.DSL031
       # S10.
