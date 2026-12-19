@@ -4150,6 +4150,10 @@ private:
     // that reads none is an error at its job block (ENGINE-018 rule 7).
     void checkAfterFailure(const DeclaredJob& j, const Stmt& s, const std::string& file) {
         if (!j.after_failure || readsJobOutputs(j)) return;
+        // Checked when the task was evaluated: when a for each over
+        // outputs("<dir>/<pattern>") creates no job, a job that read only
+        // their outputs reads none (DSL-031).
+        if (createFor_) return;
         const std::string what = j.kind == "job" ? std::string("the job") : std::format("the {} job", j.kind);
         fail(file, s.pos,
              std::format("{} of rule.{}{} has after_failure = true but reads no other job's outputs: it runs after the jobs whose outputs it reads", what,

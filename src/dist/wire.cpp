@@ -1,6 +1,7 @@
 #include "dist/wire.hpp"
 
 #include "cmake/native.hpp"
+#include "dsl/rules.hpp"
 
 #include <gopp/proto.hpp>
 
@@ -504,6 +505,16 @@ std::map<std::string, ident::Digest> ProducersNamed(const engine::RunRequest& re
             if (it == req.job->fields.end()) continue;
             const dsl::Value& v = it->second.kind == dsl::Value::Kind::list && !it->second.items.empty() ? it->second.items.front() : it->second;
             if (!v.producer.empty()) named(v.producer);
+        }
+    }
+    // A job that a for each over outputs("<dir>/<pattern>") created counts
+    // the files of its creating job by content (DSL-031 rule 5).
+    if (req.job) {
+        for (const auto& [name, lines] : req.job->files) {
+            if (name != dsl::CreatedJobFile) continue;
+            for (const auto& l : lines) {
+                if (l.IsPlainString() && l.Plain().starts_with("by ")) named(l.Plain().substr(3));
+            }
         }
     }
     return out;

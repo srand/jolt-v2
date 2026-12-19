@@ -192,7 +192,7 @@ TEST_F(ForEachOutputsTest, DSL031_S03_AChangedSuiteRerunsOnlyItsJob) {
 }
 
 TEST_F(ForEachOutputsTest, DSL031_S04_AFailedListingCreatesNothing) {
-    unittests("    status = \"1\"\n");
+    unittests("    status  = \"1\"\n");
     auto r = run({"unittests"});
     EXPECT_EQ(r.exit_code, 1) << errors(r) << shown();
     const JobInfo* listing = executed(r, "suites/");

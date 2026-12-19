@@ -7074,6 +7074,38 @@ std::variant<std::vector<std::string>, std::string> Executor::toolchainLibraryDi
     return staged(dirs);
 }
 
+// What a job that a for each over outputs("<dir>/<pattern>") created is
+// fingerprinted by: the files of its creating job it reads, as inputs and
+// arguments, count by their content, not by that job's fingerprint, so
+// that a file that didn't change keeps the job's fingerprint when the
+// creating job ran again (DSL-031 rule 5). The influences it is described
+// by keep the creating job, whose artifact holds the files.
+static ident::JobInfluences createdByContent(const ident::JobInfluences& inf, const std::string& createdBy,
+                                             const std::optional<std::map<std::string, cache::FileEntry>>& files, const RunRequest& req) {
+    if (createdBy.empty() || !files) return inf;
+    auto p = req.producers.find(createdBy);
+    if (p == req.producers.end()) return inf;
+    const ident::Digest creating = p->second;
+    auto content = [&](const std::string& text) -> std::optional<ident::Digest> {
+        auto it = files->find(text);
+        if (it == files->end() || it->second.IsDirectory()) return std::nullopt;
+        const cache::FileEntry& f = it->second;
+        return ident::HashBytes(std::format("created file\n{}\n{}\n{}", ident::Hex(f.hash), f.executable ? "x" : "-", f.link_target));
+    };
+    ident::JobInfluences out = inf;
+    for (auto& g : out.generated) {
+        if (g.producer != creating) continue;
+        if (auto c = content(g.path)) g.producer = *c;
+    }
+    for (auto& a : out.run) {
+        for (auto& part : a) {
+            if (part.kind != ident::ArgPart::Kind::generated || part.producer != creating) continue;
+            if (auto c = content(part.text)) part.producer = *c;
+        }
+    }
+    return out;
+}
+
 RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (req.job && req.job->kind == "http") return runHttp(req);
     if (req.job && req.job->kind == "perl.fetch") return runPerlFetch(req);  // PERL-001
@@ -8004,20 +8036,15 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             }
             inf.inputs.push_back(std::get<ident::FileId>(id));
         } else if (!createdBy.empty() && in.producer == createdBy && !in.text.ends_with("/")) {
-            const cache::FileEntry* f = nullptr;
-            if (creatingFiles) {
-                if (auto it = creatingFiles->find(in.text); it != creatingFiles->end()) f = &it->second;
-            }
-            if (!f && req.lookup_only && !creatingFiles) {
+            if (!creatingFiles && req.lookup_only) {
                 res.unknown = true;  // its creating job's artifact isn't here yet
                 return res;
             }
-            if (!f) {
+            if (!creatingFiles || !creatingFiles->contains(in.text)) {
                 res.error = std::format("{}: {} isn't in the artifact of the job that created it", req.name, in.text);
                 return res;
             }
-            inf.inputs.push_back(ident::FileId{in.producer + ":" + in.text, f->hash, f->executable,
-                                               f->IsLink() ? std::optional(f->link_target) : std::nullopt, f->IsDirectory()});
+            inf.generated.push_back(ident::GeneratedInput{req.producers.at(in.producer), in.text});
         } else {
             inf.generated.push_back(ident::GeneratedInput{req.producers.at(in.producer), in.text});
         }
@@ -8548,7 +8575,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     inf.caps = job.caps;  // SANDBOX-004
     inf.salt = req.salt;
     inf.taint = req.taint;
-    res.fingerprint = ident::Fingerprint(inf);
+    res.fingerprint = ident::Fingerprint(createdByContent(inf, createdBy, creatingFiles, req));
     std::string fp = ident::Hex(res.fingerprint);
     const ident::Digest base = res.fingerprint;
     if (req.inspect || req.describe) {

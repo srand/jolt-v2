@@ -6473,7 +6473,8 @@ requirements:
   # by declareJobs as the task's other jobs, carry a ${tmp} file
   # (dsl::CreatedJobFile) naming their rule, job block, file and creating
   # job, and count the creating job's files they read by content
-  # (src/engine/execute.cpp), also on a worker. outputs(<ext>) stands for
+  # (src/engine/execute.cpp), also on a worker, whose description names
+  # the creating job (src/dist/wire.cpp). outputs(<ext>) stands for
   # the created outputs with a path of the creating job until they are
   # created; readers, artifacts and placement then read the created jobs'
   # outputs. examples/catch2 runs one job per Catch2 suite with it.
@@ -6483,6 +6484,7 @@ requirements:
       - src/dsl/rules.cpp
       - src/engine/session.cpp
       - src/engine/execute.cpp
+      - src/dist/wire.cpp
       - docs/rules/writing-rules.md
       - docs/reference/language.md
       - examples/catch2/rules/catch2.rules
