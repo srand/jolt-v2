@@ -28,6 +28,10 @@ constexpr char httpRules[] = {
 #embed "http.rules"
     , '\0'};
 
+constexpr char githubRules[] = {
+#embed "github.rules"
+    , '\0'};
+
 constexpr char patchRules[] = {
 #embed "patch.rules"
     , '\0'};
@@ -118,6 +122,7 @@ const std::vector<std::pair<std::string, std::string>>& RuleFiles() {
         {"<builtin>/ninja.rules", std::string(ninjaRules)},
         {"<builtin>/autotools.rules", std::string(autotoolsRules)},
         {"<builtin>/http.rules", std::string(httpRules)},
+        {"<builtin>/github.rules", std::string(githubRules)},
         {"<builtin>/patch.rules", std::string(patchRules)},
         {"<builtin>/files.rules", std::string(filesRules)},
         {"<builtin>/git.rules", std::string(gitRules)},

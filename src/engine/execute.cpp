@@ -42,6 +42,7 @@
 #include "ninja/ninja.hpp"
 #include "autotools/autotools.hpp"
 #include "oci/layout.hpp"
+#include "publish/github.hpp"
 #include "publish/put.hpp"
 #include "oci/run.hpp"
 #include "patch/patch.hpp"
@@ -5930,6 +5931,126 @@ RunResult Executor::runHttpPut(const RunRequest& req, const std::string& root) {
     return res;
 }
 
+RunResult Executor::runGithubRelease(const RunRequest& req, const std::string& root) {
+    RunResult res;
+    const dsl::DeclaredJob& job = *req.job;
+    auto checked = publish::CheckRelease(job.fields, req.task);
+    if (auto* e = std::get_if<publish::FieldError>(&checked)) {
+        res.error = e->message;
+        return res;
+    }
+    const publish::ReleaseJob& rj = std::get<publish::ReleaseJob>(checked);
+    for (const auto& a : rj.assets) {
+        if (!a.producer.empty() && !req.producers.contains(a.producer)) {
+            res.error = std::format("{}: {} isn't the output of another job", req.name, a.text);
+            return res;
+        }
+    }
+
+    // ---- its fingerprint only identifies it: its kind, params, never the
+    // secret's value, and its assets, by the fingerprints of the jobs that
+    // produce them or, workspace files, by their content (PUBLISH-001 rule
+    // 10, IDENT-INV-001). It is never looked up and publishes nothing.
+    ident::JobInfluences inf;
+    inf.kind = job.kind;
+    inf.task = req.FingerprintTask();
+    for (const auto& a : rj.assets) {
+        if (!a.producer.empty()) {
+            inf.generated.push_back(ident::GeneratedInput{req.producers.at(a.producer), a.text});
+            continue;
+        }
+        auto id = ident::IdentifyFile(root, a.text, &index_);
+        if (auto* e = std::get_if<std::string>(&id)) {
+            res.error = std::format("{}: the file {}", req.name, *e);
+            return res;
+        }
+        inf.inputs.push_back(std::get<ident::FileId>(id));
+    }
+    for (const auto& field : publish::Influences(rj)) {
+        ident::Arg arg;
+        for (const auto& part : field) arg.push_back({ident::ArgPart::Kind::text, part, {}});
+        inf.run.push_back(std::move(arg));
+    }
+    // The assets in their order, which the job attaches them in.
+    {
+        ident::Arg order;
+        order.push_back({ident::ArgPart::Kind::text, "assets", {}});
+        for (const auto& a : rj.assets) order.push_back({ident::ArgPart::Kind::text, a.text, {}});
+        inf.run.push_back(std::move(order));
+    }
+    inf.caps = job.caps;  // the secret's name only (SANDBOX-007)
+    inf.salt = req.salt;
+    inf.taint = req.taint;
+    res.fingerprint = ident::Fingerprint(inf);
+    if (req.inspect || req.describe) res.influences = inf;
+    if (req.describe || req.inspect || req.lookup_only) return res;
+
+    // The token, from the machine that runs the job (PUBLISH-001 rule 8,
+    // SANDBOX-007 rule 2).
+    Machine fallback;
+    if (!machine_) fallback.name = machineName();
+    const Machine& machine = machine_ ? *machine_ : fallback;
+    SecretValue v = LookUpSecret(machine, rj.secret);
+    if (!v.value) {
+        res.error = std::format("{}: caps.secret.{}: {}", req.name, rj.secret, v.error);
+        return res;
+    }
+    const std::vector<std::string> secretValues = {*v.value};
+
+    const std::string stage = slash(slash(cache_.Dir(), "jobs"), std::format("{}-{}", ident::Hex(res.fingerprint).substr(0, 16), randomSuffix()));
+    auto stageMade = cache_.NewStage(stage, {"tmp"});
+    if (auto* e = std::get_if<std::string>(&stageMade)) {
+        res.error = std::format("{}: can't stage the job: {}", stage, *e);
+        return res;
+    }
+    // Held while the job runs, and removed when it ends (CACHE-001).
+    const std::unique_ptr<cache::Stage> stageHeld = std::move(std::get<0>(stageMade));
+    if (req.started) req.started();
+    auto start = std::chrono::steady_clock::now();
+    // Stopped by a second interrupt, it is cancelled whatever failed
+    // (ENGINE-003 rule 10).
+    TransferStop stop(req.cancel);
+    auto failed = [&](const std::string& why) {
+        if (stop.Stopped()) {
+            res.cancelled = true;
+            res.error = std::format("{}: cancelled", req.name);
+            print_(report("cancelled", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+            return res;
+        }
+        res.error = Redact(std::format("{}: {}", req.name, why), secretValues);
+        print_(report("failed", req.name, seconds(std::chrono::steady_clock::now() - start), ""));
+        return res;
+    };
+    debug(std::format("run {}", req.name));
+    // Each asset's local copy, by its file name, which the assets' names
+    // keep apart (rule 9).
+    std::vector<std::string> files;
+    for (const auto& a : rj.assets) {
+        if (a.producer.empty()) {
+            files.push_back(slash(root, a.text));
+            continue;
+        }
+        std::string path = slash(slash(stage, "tmp"), publish::FileName(a.text));
+        if (auto e = cache_.ExtractFile(ident::Hex(req.producers.at(a.producer)), a.text, path, cache::LocalCache::Place::link)) return failed(*e);
+        files.push_back(std::move(path));
+    }
+    std::variant<publish::Released, std::string> released;
+    {
+        TransferScope transfer(transfers_, req.name, true);  // ENGINE-006 rule 26
+        download::Options o = http_;
+        o.progress = transfer.Progress();
+        o.ctx = stop.Ctx();
+        released = publish::Release(rj, files, *v.value, secretValues, o, [&](const std::string& line) { debug(Redact(line, secretValues)); });
+    }
+    if (auto* e = std::get_if<std::string>(&released)) return failed(*e);
+    // Its line names the release's html_url and the numbers of assets
+    // uploaded, replaced and kept (PUBLISH-001 rule 6).
+    const auto& r = std::get<publish::Released>(released);
+    print_(report("succeeded", std::format("{} {} {} uploaded, {} replaced, {} kept", req.name, r.html_url, r.uploaded, r.replaced, r.kept),
+                  seconds(std::chrono::steady_clock::now() - start), ""));
+    return res;
+}
+
 std::variant<std::shared_ptr<const Executor::CandidateSet>, std::monostate, std::string> Executor::candidateSet(const RunRequest& req, const std::string& root,
                                                                                                              const dsl::Value& srcdir,
                                                                                                              const dsl::Value* configured) {
@@ -6790,6 +6911,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     if (req.job && req.job->kind == "coverage.report") return runCoverageReport(req, root);  // COVERAGE-001
     if (req.job && req.job->kind == "oci.pull") return runOciPull(req);  // DOCKER-002
     if (req.job && req.job->kind == "oci.push") return runOciPush(req);  // DOCKER-003
+    if (req.job && publish::IsRelease(req.job->kind)) return runGithubRelease(req, root);  // PUBLISH-001
     if (req.job && publish::IsPrimitive(req.job->kind)) return runHttpPut(req, root);  // PUBLISH-001
     if (req.job && req.job->kind == "sbom.license") return runSbomLicense(req, root);  // SBOM-001
     if (req.job && req.job->kind == "sbom") return runSbom(req);                       // SBOM-001

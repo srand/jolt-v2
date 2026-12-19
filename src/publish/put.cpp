@@ -176,7 +176,7 @@ Attempt once(const PutJob& j, const std::string& file, const std::string& author
 
 }  // namespace
 
-bool IsPrimitive(const std::string& kind) { return kind == "http.put"; }
+bool IsPrimitive(const std::string& kind) { return kind == "http.put" || kind == "github.release"; }
 
 const std::vector<FieldDecl>& Fields() { return fields; }
 

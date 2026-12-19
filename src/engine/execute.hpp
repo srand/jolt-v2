@@ -1088,6 +1088,10 @@ private:
     // oci.push, is never looked up or published (PUBLISH-001), with a
     // workspace file relative to root.
     RunResult runHttpPut(const RunRequest& req, const std::string& root);
+    // A github.release job, which creates a GitHub release and attaches
+    // its assets without a command and, as http.put, is never looked up or
+    // published (PUBLISH-001), with workspace files relative to root.
+    RunResult runGithubRelease(const RunRequest& req, const std::string& root);
     // The sbom.license and sbom jobs, which Jolt performs itself (SBOM-001,
     // src/engine/sbom_run.cpp).
     RunResult runSbomLicense(const RunRequest& req, const std::string& root);

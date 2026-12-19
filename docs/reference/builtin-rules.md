@@ -2,7 +2,7 @@
 
 A builtin rule declares its params by short names, such as `sources`. Its
 family is the first part of its name: `cxx`, `cmake`, `meson`, `autotools`, `http`,
-`patch`, `tree`, `archive`, `git`, `googletest`, `oci`, `go`, `rust`, `protobuf`, `flatbuffers`, `pytest`, `mkdocs`, `doxygen`, `lint`, `k8s`, `helm` or `kustomize`. A task sets a param in task scope by its task-scope
+`github`, `patch`, `tree`, `archive`, `git`, `googletest`, `oci`, `go`, `rust`, `protobuf`, `flatbuffers`, `pytest`, `mkdocs`, `doxygen`, `lint`, `k8s`, `helm` or `kustomize`. A task sets a param in task scope by its task-scope
 address `<family>.<name>` (`cxx.sources`), which every rule of the family
 the task uses receives, and in a `use rule.<name> { ... }` block by its
 short name (`sources`), for that rule only. The tables list both. See
@@ -986,7 +986,83 @@ task release.upload {
 }
 ```
 
-It exports no artifact. The jobs run on the client.
+It exports no artifact. In a remote build (`--remote`), its jobs run on a
+worker that offers the secret, which sends the requests with its own
+value, and the client needs no secret; the client's line names the URL and
+the status as above. The jobs of a task with `local = true` run on the
+client. The requests don't go through a proxy yet: `HTTPS_PROXY`,
+`HTTP_PROXY` and `NO_PROXY` aren't used.
+
+## rule.github.release
+
+Publish a GitHub release with assets a build produced, with one
+`github.release` job, which Jolt performs itself through GitHub's REST API
+(`Accept: application/vnd.github+json`, `X-GitHub-Api-Version:
+2022-11-28`, `Authorization: Bearer` with the token). The job looks for the
+release whose tag is `tag` among the repository's releases, drafts
+included; if there is none, it creates one with `tag`, `target`, `name`,
+`notes`, `draft` and `prerelease`. An existing release is used as it is:
+its name, notes, draft and prerelease aren't changed. It then attaches each
+file of `assets`, in the order of the list, under its file name:
+
+- an asset the release doesn't have is uploaded;
+- one it has whose digest, as GitHub reports it (`sha256:<hex>`), equals
+  the file's SHA-256 is kept, so that repeating a successful build uploads
+  nothing;
+- one whose digest differs, or that has none, is deleted and uploaded
+  again with `replace = true`; with `replace = false` the job fails, naming
+  the asset and the release, before it uploads anything.
+
+Assets the release has that `assets` doesn't name are kept. Like
+`http.put`, a `github.release` job is never looked up in a cache and
+publishes nothing: it runs in every build that requests the task, after
+the jobs that produce its assets. Its line names the repository and tag,
+the release's page and the numbers of assets uploaded, replaced and kept:
+
+```
+succeeded release.github github.release acme/app v1.0 https://github.com/acme/app/releases/tag/v1.0 2 uploaded, 0 replaced, 0 kept (2.4 s)
+```
+
+| Param | Task-scope address | Type | Default | Meaning |
+| --- | --- | --- | --- | --- |
+| `repo` | `github.repo` | `string` | required | The repository, as `<owner>/<name>`. |
+| `tag` | `github.tag` | `string` | required | The release's tag; not empty. |
+| `name` | `github.name` | `string` | `tag` | The title of a release the job creates. |
+| `notes` | `github.notes` | `string` | `""` | The description of a release the job creates. |
+| `target` | `github.target` | `string` | `""` | The branch or commit GitHub creates the tag from when it doesn't exist; the repository's default branch when empty. |
+| `draft` | `github.draft` | `bool` | `false` | Whether a release the job creates is a draft. |
+| `prerelease` | `github.prerelease` | `bool` | `false` | Whether a release the job creates is a prerelease. |
+| `assets` | `github.assets` | `list<path>` | `[]` | The files to attach: files of direct dependencies' artifacts, outputs of the task's earlier use lines, or workspace files. No two with the same file name. |
+| `replace` | `github.replace` | `bool` | `false` | Whether an asset of the same name whose digest differs is replaced. |
+| `secret` | `github.secret` | `string` | `"github_token"` | The name of the secret that holds the token. |
+| `api` | `github.api` | `string` | `"https://api.github.com"` | The API's base URL, an absolute `https://` URL, such as `https://github.example.com/api/v3` for GitHub Enterprise Server. |
+
+The token comes from the machine that runs the job, as for `rule.http.put`;
+the param `secret` is the grant of `caps.secret.<secret>`. It is sent only
+to the host of `api` and of the release's upload URL. A failed request
+names the repository, the tag, the request's URL and the status, and the
+secret for a 401 or 403; a 404 for the repository says that it doesn't
+exist or the token may not read it. A connection failure, 60 s without
+data, or a status of 429 or 5xx is retried 3 times, after 1, 4 and 10 s; a
+403 or 429 with `Retry-After` or `x-ratelimit-remaining: 0` is retried
+after the time it gives if that is at most 60 s, and otherwise fails naming
+the time. Assets attached before a failure stay attached, and the next
+build continues from them.
+
+```
+task release.github {
+  requires = [app.pkg]
+  use rule.github.release {
+    repo   = "acme/app"
+    tag    = "v1.0"
+    draft  = true
+    assets = app.pkg.dist.files
+  }
+}
+```
+
+It exports no artifact. In a remote build, its job runs on a worker that
+offers the secret, as `rule.http.put`'s do.
 
 ## rule.sbom
 

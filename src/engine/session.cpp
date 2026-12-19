@@ -20,6 +20,7 @@
 #include "cxx/primitives.hpp"
 #include "cxx/resources.hpp"
 #include "oci/oci.hpp"
+#include "publish/put.hpp"
 #include "engine/client_config.hpp"
 #include "engine/compdb.hpp"
 #include "engine/discover.hpp"
@@ -3607,14 +3608,34 @@ private:
             os::MkdirAll(filepath::Dir(*req.log_file), 0777);
             os::WriteFile(*req.log_file, output, 0666);
         }
+        // An http.put or github.release job's line names what it published
+        // (PUBLISH-001 rules 4 and 6): the worker's says it, in the output,
+        // and the client's line takes it in its place.
+        std::string published;
+        if (res.state == dist::pb::JobState::SUCCEEDED && req.job && publish::IsPrimitive(req.job->kind)) {
+            const std::string prefix = std::format("succeeded {} ", req.name);
+            for (auto& p : parts) {
+                const std::size_t at = p.data.starts_with(prefix) ? 0 : p.data.find("\n" + prefix);
+                if (at == std::string::npos) continue;
+                const std::size_t from = at == 0 ? 0 : at + 1;
+                const std::size_t end = p.data.find('\n', from);
+                const std::string worker = p.data.substr(from, end == std::string::npos ? std::string::npos : end - from);
+                const std::size_t took = worker.rfind(" (");
+                if (took == std::string::npos || took < prefix.size()) continue;
+                published = " " + worker.substr(prefix.size(), took - prefix.size());
+                p.data.erase(from, end == std::string::npos ? std::string::npos : end + 1 - from);
+                break;
+            }
+            std::erase_if(parts, [](const sandbox::OutputPart& p) { return p.data.empty(); });
+        }
         auto line = [&](const char* state) {
             // An after_failure job's says it ran after a failure (ENGINE-018 rule 5).
             const std::string took = secondsText(static_cast<double>(res.run_ms) / 1000) + (req.after_failure ? ", after a failure" : "");
-            std::string text = std::format("{} {} ({})\n", state, req.name, took);
+            std::string text = std::format("{} {}{} ({})\n", state, req.name, published, took);
             // At the verbose level, with the time it was staging on the
             // worker (ENGINE-006).
             std::string verbose =
-                std::format("{} {} ({}, staged in {})\n", state, req.name, took, secondsText(static_cast<double>(res.staging_ms) / 1000));
+                std::format("{} {}{} ({}, staged in {})\n", state, req.name, published, took, secondsText(static_cast<double>(res.staging_ms) / 1000));
             emitJobLine(text, verbose, parts, std::string_view(state) == "succeeded");
         };
         if (res.state != dist::pb::JobState::SUCCEEDED) {
@@ -3634,6 +3655,9 @@ private:
             ctx.CancelDependents();
             return std::nullopt;
         }
+        // An http.put or github.release job publishes nothing (PUBLISH-001
+        // rule 2).
+        if (req.job && oci::NeverCached(req.job->kind)) return std::nullopt;
         recordFingerprint(id, res.fingerprint);  // a compile's is known only now (IDENT-002)
         // Held for the build, and read from the shared cache (DIST-001).
         if (!sharedTree(res.fingerprint, req.name)) {
@@ -6773,6 +6797,12 @@ private:
                 label = fileName(job.fields.at("file").text);
                 d.req.name = std::format("{} http.put {}", name, label);
             }
+            // A github.release job by its repository and tag (PUBLISH-001
+            // rule 6).
+            if (job.kind == "github.release" && job.fields.contains("repo") && job.fields.contains("tag")) {
+                label = std::format("{} {}", job.fields.at("repo").Plain(), job.fields.at("tag").Plain());
+                d.req.name = std::format("{} github.release {}", name, label);
+            }
             d.req.task = def.name;
             // Its fingerprints hold its name in its own workspace (DSL-030).
             d.req.fingerprint_task = def.local;
@@ -7918,11 +7948,14 @@ private:
                 // jobs from an artifact without a command (DIST-001), the
                 // jobs of a task with local = true (DIST-006), and jobs that
                 // publish nothing, as oci.push (DOCKER-003), which the
-                // client runs.
+                // client runs; http.put and github.release jobs, which
+                // publish nothing either, run on a worker that offers their
+                // secret (PUBLISH-001 rules 2 and 8).
                 // An after_failure job that runs after a failure runs wherever
                 // the scheduler assigns it, with what the client kept of its
                 // failed producers (ENGINE-018 rules 5 and 11).
-                if (remote_ && !local && !cmake::native::IsImport(job->kind) && !oci::NeverCached(job->kind) && job->kind != "sbom") {
+                if (remote_ && !local && !cmake::native::IsImport(job->kind) && (!oci::NeverCached(job->kind) || publish::IsPrimitive(job->kind)) &&
+                    job->kind != "sbom") {
                     return runRemote(jctx, id, req);
                 }
                 // Cancelled if the build stops before its command starts,

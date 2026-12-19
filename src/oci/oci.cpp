@@ -678,7 +678,7 @@ std::optional<std::string> WriteArchive(const std::string& archive, const Docume
 
 bool IsPrimitive(const std::string& kind) { return kind == "oci.pull" || kind == "oci.push" || kind == "oci.build" || kind == "oci.run"; }
 
-bool NeverCached(const std::string& kind) { return kind == "oci.push" || kind == "http.put"; }
+bool NeverCached(const std::string& kind) { return kind == "oci.push" || kind == "http.put" || kind == "github.release"; }
 
 const std::vector<FieldDecl>& Fields(const std::string& kind) {
     if (kind == "oci.pull") return pullFields;

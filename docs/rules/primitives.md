@@ -61,6 +61,7 @@ built from them.
 | `oci.build` | Assembles one stage of a Dockerfile's image, without a command, a container runtime or a sandbox. |
 | `oci.push` | Uploads an image archive to a registry, without a command or sandbox; never looked up in a cache and publishes nothing. |
 | `http.put` | Uploads one file with a PUT request, without a command or sandbox; never looked up in a cache and publishes nothing (`rule.http.put`). |
+| `github.release` | Creates a GitHub release if its tag has none and attaches its assets, without a command or sandbox; never looked up in a cache and publishes nothing (`rule.github.release`). |
 | `sbom` | Writes a CycloneDX or SPDX bill of materials of its task instance's closure, without a command or sandbox (`rule.sbom`). |
 | `sbom.license` | Hashes and copies a task's license files and checks them against their pins, without a command or sandbox (`rule.sbom.license`). |
 
@@ -239,6 +240,24 @@ A `oci.pull` job writes `<task>.oci.tar` and `<task>.digest`. See
 | `retries` | `int` | `3` | How often a transient failure is retried. |
 
 See [rule.http.put](../reference/builtin-rules.md#rulehttpput).
+
+## github.release
+
+| Field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `repo` | `string` | | The repository, as `<owner>/<name>`. |
+| `tag` | `string` | | The release's tag. |
+| `name` | `string` | the tag | The title of a release the job creates. |
+| `notes` | `string` | `""` | The description of a release the job creates. |
+| `target` | `string` | `""` | The branch or commit a new tag is created from. |
+| `draft` | `bool` | `false` | Whether a release the job creates is a draft. |
+| `prerelease` | `bool` | `false` | Whether a release the job creates is a prerelease. |
+| `assets` | `list<path>` | `[]` | The files to attach: other jobs' outputs or workspace files. |
+| `replace` | `bool` | `false` | Whether an asset whose digest differs is replaced. |
+| `secret` | `string` | `"github_token"` | The secret that holds the token; grants `caps.secret.<secret>`. |
+| `api` | `string` | `"https://api.github.com"` | The API's base URL. |
+
+See [rule.github.release](../reference/builtin-rules.md#rulegithubrelease).
 
 ## sbom
 

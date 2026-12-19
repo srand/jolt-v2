@@ -11,6 +11,7 @@
 #include "cxx/primitives.hpp"
 #include "oci/build.hpp"
 #include "oci/oci.hpp"
+#include "publish/github.hpp"
 #include "publish/put.hpp"
 #include "sbom/sbom.hpp"
 #include "download/download.hpp"
@@ -4444,7 +4445,13 @@ private:
             auto checked = oci::CheckPush(fields, t_.name, paramOf);
             if (auto* e = std::get_if<oci::FieldError>(&checked)) failAt(e->field, e->message);
         }
-        if (publish::IsPrimitive(kind)) {  // PUBLISH-001
+        if (publish::IsRelease(kind)) {  // PUBLISH-001
+            auto checked = publish::CheckRelease(fields, t_.name, paramOf);
+            if (auto* e = std::get_if<publish::FieldError>(&checked)) failAt(e->field, e->message);
+            // The param secret is the grant of caps.secret.<secret> (rule 8).
+            const std::string& secret = std::get<publish::ReleaseJob>(checked).secret;
+            if (std::find(run.caps.begin(), run.caps.end(), "secret." + secret) == run.caps.end()) run.caps.push_back("secret." + secret);
+        } else if (publish::IsPrimitive(kind)) {  // PUBLISH-001
             auto checked = publish::Check(fields, t_.name, paramOf);
             if (auto* e = std::get_if<publish::FieldError>(&checked)) failAt(fields.contains(e->field) ? e->field : "headers", e->message);
             // The param secret is the grant of caps.secret.<secret>, without

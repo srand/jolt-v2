@@ -16,10 +16,10 @@
 
 namespace jolt::publish {
 
-// Whether kind is http.put.
+// Whether kind is http.put or github.release (publish/github.hpp).
 bool IsPrimitive(const std::string& kind);
 
-// Its fields, typed like params.
+// http.put's fields, typed like params.
 const std::vector<cxx::FieldDecl>& Fields();
 
 // A field's value that can't be used, and why.

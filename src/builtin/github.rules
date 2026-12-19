@@ -1,0 +1,36 @@
+# One github.release job, which Jolt performs itself through GitHub's REST
+# API (PUBLISH-001): it finds the release of tag in repo, drafts included,
+# or creates it with name, notes, target, draft and prerelease, and
+# attaches each file of assets under its file name, keeping an asset the
+# release has with the file's digest and, with replace = true, replacing
+# one that differs. secret names the secret (SANDBOX-007) that holds the
+# token; the param grants the job caps.secret.<secret>. Like http.put, it
+# is never looked up in a cache and publishes nothing: it runs in every
+# build that needs it, after the jobs that produce its assets.
+rule github.release {
+  param repo: string
+  param tag: string
+  param name: string = tag
+  param notes: string = ""
+  param target: string = ""
+  param draft: bool = false
+  param prerelease: bool = false
+  param assets: list<path> = []
+  param replace: bool = false
+  param secret: string = "github_token"
+  param api: string = "https://api.github.com"
+
+  job github.release {
+    repo       = repo
+    tag        = tag
+    name       = name
+    notes      = notes
+    target     = target
+    draft      = draft
+    prerelease = prerelease
+    assets     = assets
+    replace    = replace
+    secret     = secret
+    api        = api
+  }
+}

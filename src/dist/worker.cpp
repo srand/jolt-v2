@@ -13,6 +13,7 @@
 #include "dsl/parser.hpp"
 #include "engine/cpus.hpp"
 #include "engine/execute.hpp"
+#include "oci/oci.hpp"
 #include "oci/run.hpp"
 #include "sandbox/sandbox.hpp"
 #include "sec/client.hpp"
@@ -1376,7 +1377,9 @@ void Worker::runAttempt(ptr<pb::Assign> a, std::string key) {
     }
     // After a failure, its outputs went only into the session artifacts it
     // uploaded: nothing is published (ENGINE-018 rule 5, CACHE-INV-002).
-    if (req.after_failure) {
+    // Nor is anything of an http.put or github.release job, which has no
+    // artifact (PUBLISH-001 rule 2).
+    if (req.after_failure || (req.job && oci::NeverCached(req.job->kind))) {
         if (!runningSent) req.started();
         output(rest());
         pb::WorkerEvent e;

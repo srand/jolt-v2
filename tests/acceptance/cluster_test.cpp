@@ -2222,6 +2222,73 @@ TEST_F(CapsClusterTest, DIST002_S14_AWorkerWhoseCapabilitiesChangeRegistersAgain
     EXPECT_FALSE(contains(printed + errors(r) + schedulerLog.str(), "deploy-value"));
 }
 
+// In a remote build, an http.put job runs on the worker that offers its
+// secret, not on the client, which hasn't it; the worker sends the request
+// with its own value, publishes nothing, and the client's line names the
+// URL and the status; it runs again in the next build (PUBLISH-001 rules 2,
+// 4 and 8, SANDBOX-007 rule 5).
+TEST_F(CapsClusterTest, PUBLISH001_Rule8_AnUploadRunsOnAWorkerThatOffersItsSecret) {
+    struct Put {
+        std::string path, authorization, body;
+    };
+    auto mu = std::make_shared<gopp::sync::Mutex>();
+    auto puts = std::make_shared<std::vector<Put>>();
+    server = gopp::httptest::NewTLSServer(gopp::make_ptr<gopp::http::HandlerFunc>([mu, puts](gopp::http::ResponseWriter& w, gopp::http::Request& r) {
+        auto [b, err] = gopp::io::ReadAll(*r.Body);
+        {
+            std::lock_guard g(*mu);
+            if (r.Method.str() == "PUT") puts->push_back(Put{r.URL.Path.str(), r.Header.Get("Authorization").str(), std::string(gopp::asStringView(b))});
+        }
+        w.WriteHeader(201);
+    }));
+    startWorker("w2");
+    startWorker("w1", WorkerSetup{.has_nix = std::nullopt, .nix_store = nullptr, .secrets = {{"JOLT_SECRET_FILES_TOKEN", "s3cr3t-files"}}});
+    workspace(true);
+    write("build/rules/pkg.rules", "host jolttest\nrule pkg {\n  use host.jolttest\n" + helperJob("app-1.0.zip", {"write", "${out}/app-1.0.zip", "zip bytes"}) +
+                                       "  export dist { files = outputs(\"\") }\n}\n");
+    write("app/jolt.build", "task app.pkg {\n  use rule.pkg\n}\n");
+    const std::string dir = server->URL.str() + "/app/1.0/";
+    write("release/jolt.build", "task release.upload {\n  requires = [app.pkg]\n  use rule.http.put {\n    files  = app.pkg.dist.files\n    url    = \"" + dir +
+                                    "\"\n    secret = \"files_token\"\n  }\n}\n");
+    // The client has no such secret: the job runs on w1.
+    auto env = jolt::testing::EnvironmentWithPath(Join(base, "none"));
+    std::erase_if(env, [](const auto& kv) { return kv.first.starts_with("JOLT_SECRET_"); });
+    clientEnv = env;
+    auto r = run({"release.upload"}, true, Join(base, "client-cache"));
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << workerLogs();
+    std::string log = schedulerLog.str();
+    EXPECT_TRUE(contains(log, "release.upload@linux-amd64-gcc http.put app-1.0.zip succeeded on w1")) << log;
+    EXPECT_FALSE(contains(log, "http.put app-1.0.zip succeeded on w2")) << log;
+    {
+        std::lock_guard g(*mu);
+        ASSERT_EQ(puts->size(), 1u);
+        EXPECT_EQ((*puts)[0].path, "/app/1.0/app-1.0.zip");
+        EXPECT_EQ((*puts)[0].authorization, "Bearer s3cr3t-files");
+        EXPECT_EQ((*puts)[0].body, "zip bytes\n");
+    }
+    // The client's line names the URL and the status, once.
+    const std::string line = "succeeded release.upload@linux-amd64-gcc http.put app-1.0.zip " + dir + "app-1.0.zip 201 (";
+    EXPECT_TRUE(contains(printed, line)) << printed;
+    EXPECT_EQ(printed.find(line), printed.rfind("http.put app-1.0.zip " + dir)) << printed;
+    // It runs again in the next build, on w1.
+    auto again = run({"release.upload"}, true, Join(base, "client-cache"));
+    ASSERT_EQ(again.exit_code, 0) << errors(again) << printed << workerLogs();
+    {
+        std::lock_guard g(*mu);
+        EXPECT_EQ(puts->size(), 2u);
+    }
+    // The value never reached the scheduler or the client, nor the shared cache.
+    EXPECT_FALSE(contains(printed + errors(r) + schedulerLog.str(), "s3cr3t-files"));
+    for (const std::string& d : {Join(base, "server"), Join(base, "client-cache")}) {
+        for (const auto& rel : WalkTree(d)) {
+            std::string p = Join(d, rel);
+            if (IsRegular(p)) {
+                EXPECT_FALSE(contains(readFile(p), "s3cr3t-files")) << p;
+            }
+        }
+    }
+}
+
 // DSL-026's Background: jolt.workspace names only a shared cache that isn't
 // the cluster's, and no ca and no scheduler; the user's client.conf names
 // the cluster's scheduler and shared cache and, relative to its directory,

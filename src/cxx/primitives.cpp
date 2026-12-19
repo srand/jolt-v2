@@ -13,6 +13,7 @@
 #include "docs/docs.hpp"
 #include "oci/oci.hpp"
 #include "download/download.hpp"
+#include "publish/github.hpp"
 #include "publish/put.hpp"
 #include "sbom/sbom.hpp"
 #include "k8s/k8s.hpp"
@@ -1155,6 +1156,7 @@ bool CreatesJobs(const std::string& kind) {
 const std::vector<FieldDecl>& Fields(const std::string& kind) {
     if (kind == "cmake") return cmake::Fields();
     if (kind == "http") return download::Fields();
+    if (publish::IsRelease(kind)) return publish::ReleaseFields();  // PUBLISH-001
     if (publish::IsPrimitive(kind)) return publish::Fields();  // PUBLISH-001
     if (sbom::IsPrimitive(kind)) return sbom::Fields(kind);    // SBOM-001
     if (k8s::IsPrimitive(kind)) return k8s::Fields(kind);      // K8S-001 to K8S-006
@@ -1479,6 +1481,15 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
         if (auto* e = std::get_if<download::FieldError>(&j)) return e->message;
         Command c;
         c.outputs = download::Outputs(std::get<download::Job>(j));
+        return c;
+    }
+    if (publish::IsRelease(kind)) {
+        // Executes no command: Jolt uses GitHub's API, after the jobs that
+        // produce its assets, and keeps nothing (PUBLISH-001).
+        auto j = publish::CheckRelease(fields, ctx.task_name);
+        if (auto* e = std::get_if<publish::FieldError>(&j)) return e->message;
+        Command c;
+        for (const auto& a : std::get<publish::ReleaseJob>(j).assets) c.inputs.push_back(a);
         return c;
     }
     if (publish::IsPrimitive(kind)) {
