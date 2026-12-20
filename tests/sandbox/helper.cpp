@@ -280,11 +280,14 @@ int run(const std::vector<std::string>& a) {
         return 0;
     }
     if (cmd == "write") {
-        bool append = false;
+        // --stamp: when it started, before any --sleep, after text.
+        const auto startedAt = gopp::time::Now().UnixNano();
+        bool append = false, stamp = false;
         int status = 0;  // --exit <status>: exits with it once written
         std::size_t k = 1;
         for (; k < a.size() && a[k].starts_with("--"); ++k) {
             if (a[k] == "--append") append = true;
+            else if (a[k] == "--stamp") stamp = true;
             else if (a[k] == "--sleep" && k + 1 < a.size()) gopp::time::Sleep(seconds(a[++k]));
             else if (a[k] == "--exit" && k + 1 < a.size()) status = std::stoi(a[++k]);
         }
@@ -294,7 +297,7 @@ int run(const std::vector<std::string>& a) {
         }
         auto [f, err] = os::OpenFile(a[k], os::O_WRONLY_ | os::O_CREATE_ | (append ? os::O_APPEND_ : os::O_TRUNC_), 0644);
         if (err) return fail(a[k], err);
-        auto [n, werr] = f->WriteString(a[k + 1] + "\n");
+        auto [n, werr] = f->WriteString(a[k + 1] + (stamp ? std::format(" started {}", startedAt) : std::string()) + "\n");
         auto cerr = f->Close();
         if (werr) return fail(a[k], werr);
         return cerr ? fail(a[k], cerr) : status;

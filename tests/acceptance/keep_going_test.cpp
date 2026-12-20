@@ -16,6 +16,7 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
@@ -40,20 +41,22 @@ config linux-amd64-gcc {
 // The Background's rule.shard.test: one job per shard, in the order of
 // order, that writes shard<i>.xml with the shard's test case and exits with
 // 1 if it is the failing shard; the crashing shard writes no report. Each
-// sleeps for sleep seconds first. The merge job reads the shard reports
-// that exist and writes merged.xml.
+// sleeps for sleep seconds first. With stamp, a report's case is followed
+// by " started <ns>", when its job's command started. The merge job reads
+// the shard reports that exist and writes merged.xml.
 const char* shardRule = R"(rule shard.test {
   param fail_fast: bool = false
   param failing: string = "1"
   param crashing: string = ""
   param sleep: string = "0"
   param order: list<string> = ["0", "1", "2"]
+  param stamp: bool = false
   use host.jolttest
 
   for each i in order {
     job {
       let crash = ["${host.jolttest}", "__jolt-test", "exit", "", "shard ${i} crashed", "3"]
-      let report = ["${host.jolttest}", "__jolt-test", "write", "--sleep", sleep, "--exit", i == failing ? "1" : "0", "${out}/shard${i}.xml", "case${i}"]
+      let report = ["${host.jolttest}", "__jolt-test", "write", "--sleep", sleep, "--exit", i == failing ? "1" : "0"] + (stamp ? ["--stamp"] : []) + ["${out}/shard${i}.xml", "case${i}"]
       keep_going = !fail_fast
       outputs    = ["shard${i}.xml"]
       run        = i == crashing ? crash : report
@@ -213,15 +216,21 @@ TEST_F(KeepGoingTest, ENGINE018_S02_FailFastCancelsTheShardsThatHaventStartedAnd
 // first fails while another shard waits. When the failed job gives back
 // its CPU the build has already stopped, and, though the hook holds the
 // failed job there a while, the waiting shards are cancelled: the other
-// failing shard never runs, and no shard starts after the failure.
+// failing shard never runs, and no shard starts after the failure. When a
+// shard started is in its report (stamp), not in the order of the lines: a
+// succeeded line comes only once the job's work after its command is done,
+// after it gave back its CPU (ENGINE-006 rule 14), so a shard that ran
+// before the failed one may have its line after the failed line.
 TEST_F(KeepGoingTest, ENGINE003_Rule8_AFailureStopsTheBuildBeforeTheFailedJobsCpusAreGivenBack) {
-    unittests("    fail_fast = true\n    crashing  = \"0\"\n");
+    unittests("    fail_fast = true\n    crashing  = \"0\"\n    stamp     = true\n");
     gopp::sync::Mutex mu;
-    std::map<std::string, bool> stoppedAt;  // by job, whether the build had stopped when it gave back its CPUs
+    std::map<std::string, bool> stoppedAt;          // by job, whether the build had stopped when it gave back its CPUs
+    std::map<std::string, std::int64_t> givenAt;    // and when, in Unix nanoseconds
     givenBack = [&](const std::string& job, bool stopped) {
         {
             std::lock_guard g(mu);
             stoppedAt.emplace(job, stopped);
+            givenAt.emplace(job, gopp::time::Now().UnixNano());
         }
         // Were the build still scheduling, a waiting shard would take the
         // CPU and start now.
@@ -230,22 +239,31 @@ TEST_F(KeepGoingTest, ENGINE003_Rule8_AFailureStopsTheBuildBeforeTheFailedJobsCp
     auto r = run({"unittests"}, {}, 1);
     EXPECT_EQ(r.exit_code, 1) << errors(r) << shown();
     const std::string text = shown();
-    std::size_t failed = 0, failedAt = std::string::npos;
+    std::size_t failed = 0;
+    std::string failedJob;
     for (const char* i : {"0", "1"}) {
-        const std::string l = line(std::string("shard") + i + ".xml");
-        if (l.rfind("failed ", 0) == 0) {
+        const std::string o = std::string("shard") + i + ".xml";
+        if (line(o).rfind("failed ", 0) == 0) {
             ++failed;
-            failedAt = text.find(l);
+            failedJob = job(o);
         }
     }
     ASSERT_EQ(failed, 1u) << "the first failure cancels the other failing shard, which hadn't started\n" << text;
-    for (const char* i : {"0", "1", "2"}) {
-        const std::string l = line(std::string("shard") + i + ".xml");
-        if (!l.empty()) {
-            EXPECT_LE(text.find(l), failedAt) << "shard" << i << " started after the failure\n" << text;
-        }
-    }
     std::lock_guard g(mu);
+    ASSERT_TRUE(givenAt.contains(failedJob)) << failedJob << " gave back no CPUs\n" << text;
+    // Every shard that succeeded started before the failed shard gave back
+    // its CPU, which is after the failure: the merge has its case and when
+    // it started.
+    const std::string merged = ReadFile(out("unittests/junit/merged.xml"));
+    for (const char* i : {"0", "1", "2"}) {
+        const std::string o = std::string("shard") + i + ".xml";
+        if (line(o).rfind("succeeded ", 0) != 0) continue;
+        const std::string mark = std::string("case") + i + " started ";
+        const std::size_t at = merged.find(mark);
+        ASSERT_NE(at, std::string::npos) << mark << "\n" << merged;
+        const std::int64_t started = std::stoll(merged.substr(at + mark.size()));
+        EXPECT_LT(started, givenAt[failedJob]) << "shard" << i << " started after the failure\n" << text << merged;
+    }
     for (const char* i : {"0", "1"}) {
         const std::string o = std::string("shard") + i + ".xml";
         if (line(o).rfind("failed ", 0) != 0) continue;

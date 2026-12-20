@@ -5,9 +5,11 @@
 //
 //   copy <from> <to>               copies a file
 //   exists <path>                  prints "visible" or "missing"
-//   write [--append] [--sleep <s>] [--exit <status>] <path> <text>
+//   write [--append] [--sleep <s>] [--exit <status>] [--stamp] <path> <text>
 //                                  writes text and a newline, as a shell's > or >> would,
-//                                  then exits with status (0 by default)
+//                                  then exits with status (0 by default); with --stamp,
+//                                  text is followed by " started <ns>", the Unix time in
+//                                  nanoseconds at which it started (before the sleep)
 //   read <path>                    prints a file
 //   merge <out> <in>...            writes the contents of each in that exists to out, and
 //                                  "absent <name>" and a newline for each that doesn't
