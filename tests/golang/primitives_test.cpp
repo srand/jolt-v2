@@ -128,7 +128,14 @@ TEST(GO002, TheTestAndListJobsRunGoTestsFlags) {
     f["timeout"] = Value::String("1m");
     auto t = std::get<jolt::cxx::Command>(jolt::golang::Translate("go.test", f, context()));
     std::string a = args(t);
-    for (const char* s : {"test\n", "--pkg=./...\n", "-run\nTestEscape\n", "-count=2\n", "-short\n", "-timeout=1m\n"}) EXPECT_NE(a.find(s), std::string::npos) << s << "\n" << a;
+    for (const char* s : {"test\n", "--pkg=./...\n", "-run\nTestEscape\n", "-count=2\n", "-short\n", "-timeout=1m\n", "-trimpath\n"}) EXPECT_NE(a.find(s), std::string::npos) << s << "\n" << a;
+    // vet absent or true: go test vets as by default; false: -vet=off (GO-002 rule 3).
+    EXPECT_EQ(a.find("-vet"), std::string::npos) << a;
+    f["vet"] = Value::Bool(true);
+    EXPECT_EQ(args(std::get<jolt::cxx::Command>(jolt::golang::Translate("go.test", f, context()))).find("-vet"), std::string::npos);
+    f["vet"] = Value::Bool(false);
+    EXPECT_NE(args(std::get<jolt::cxx::Command>(jolt::golang::Translate("go.test", f, context()))).find("-vet=off\n"), std::string::npos);
+    f.erase("vet");
     EXPECT_EQ(t.outputs, std::vector<std::string>{"go.test/all.report"});
     EXPECT_EQ(t.depfile, "go.d");
     auto l = std::get<jolt::cxx::Command>(jolt::golang::Translate("go.list", f, context()));

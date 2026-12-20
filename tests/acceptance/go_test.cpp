@@ -396,6 +396,23 @@ TEST_F(GoTest, GO002_S07_WithoutParallelAFileNoPackageReadsDoesntRunTheTestsAgai
     EXPECT_FALSE(ranOne(r, "go.test")) << printed;
 }
 
+// GO-002-S09: vet = false runs go test -vet=off, so a test file that go
+// vet rejects (a printf verb of the wrong type) still runs its tests; with
+// vet's default, true, go test vets it and fails.
+TEST_F(GoTest, GO002_S09_VetFalseRunsTheTestsWithoutGoVet) {
+    testModule();
+    write("svc/jolt.build", "task svc.test {\n  param vet: bool = true\n  use rule.go.test { vet = vet }\n}\n");
+    write("svc/store/store_test.go", "package store\n\nimport \"testing\"\n\nfunc TestPut(t *testing.T) {\n  t.Logf(\"%d\", \"a\")\n  if Put(\"a\") != \"a\" {\n    t.Fatal(\"bad\")\n  }\n}\n");
+    auto vetted = run({"svc.test"});
+    EXPECT_EQ(vetted.exit_code, 1) << printed;
+    EXPECT_EQ(command(vetted, "go.test").find("-vet=off"), std::string::npos);
+    auto r = run({"svc.test:vet=false"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_NE(command(r, "go.test").find("-vet=off\n"), std::string::npos) << command(r, "go.test");
+    std::string xml = readFile(out("svc.test+vet=false/report/svc.test.xml"));
+    EXPECT_NE(xml.find("TestPut"), std::string::npos) << xml;
+}
+
 // GO-001-S14: two Go tasks of one configuration and the same settings,
 // with modules of their own, share one go.stdcache job, whose cache both
 // go.build jobs read; neither module has dependency modules, so there is no

@@ -65,6 +65,8 @@ const std::vector<FieldDecl> testFields = [] {
     for (const char* s : {"packages", "run", "timeout", "package"}) f.push_back(field(s, str()));
     f.push_back(field("count", integer()));
     f.push_back(field("short", boolean()));
+    // false: go test -vet=off (GO-002 rule 3).
+    f.push_back(field("vet", boolean()));
     f.push_back(field("race", boolean()));
     // go.coverage (COVERAGE-001 rule 5).
     f.push_back(field("coverage", boolean()));
@@ -473,12 +475,19 @@ std::variant<Command, std::string> Translate(const std::string& kind, const Fiel
     }
     c.run.push_back(text("--pkg=" + (get(f, "package") ? getString(f, "package") : getString(f, "packages", "./..."))));
     c.run.push_back(text("--"));
+    // As go build runs (GO-002 rule 3): -trimpath, which also lets go test
+    // reuse the go.stdcache and go.depcache caches, built with it (GO-001
+    // rule 9); without it go test compiles the standard library again.
+    c.run.push_back(text("-trimpath"));
     if (std::string r = getString(f, "run"); !r.empty()) {
         c.run.push_back(text("-run"));
         c.run.push_back(text(r));
     }
     c.run.push_back(text(std::format("-count={}", get(f, "count") ? get(f, "count")->i : 1)));
     if (getBool(f, "short")) c.run.push_back(text("-short"));
+    // vet = false: no go vet (GO-002 rule 3); absent or true, go test vets
+    // as it does by default.
+    if (const Value* v = get(f, "vet"); v && !v->b) c.run.push_back(text("-vet=off"));
     c.run.push_back(text("-timeout=" + getString(f, "timeout", "10m")));
     if (getBool(f, "race")) c.run.push_back(text("-race"));
     // Coverage of every package of the module, whichever package's tests

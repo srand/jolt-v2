@@ -72,6 +72,8 @@ rule go.test {
   param timeout: string = "10m"
   param race: bool = false
   param tags: list<string> = []
+  # With vet = false, go test -vet=off: go test doesn't run go vet (GO-002).
+  param vet: bool = true
   param parallel: bool = false
   param sources: list<path> = []
   param cgo: bool = false
@@ -101,6 +103,7 @@ rule go.test {
         run         = run
         count       = count
         short       = short
+        vet         = vet
         timeout     = timeout
         race        = race
         coverage    = coverage
@@ -128,6 +131,7 @@ rule go.test {
         run         = run
         count       = count
         short       = short
+        vet         = vet
         timeout     = timeout
         race        = race
         coverage    = coverage

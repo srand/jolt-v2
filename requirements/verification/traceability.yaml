@@ -5230,6 +5230,8 @@ requirements:
       - src/engine/session.cpp
       - docs/guide/go.md
     evidence:
+      # Rule 3 and S09: -trimpath and vet = false (-vet=off) are in the
+      # unit test of the go.test job's flags and GO002_S09.
       - kind: acceptance
         ref: tests/acceptance/go_test.cpp#GoTest.GO002
       - kind: unit

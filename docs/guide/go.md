@@ -217,6 +217,7 @@ svc.test@linux-amd64 go.test example.com/svc/parse: go test failed: example.com/
 | `timeout` | `go.timeout` | `string`, a positive Go duration | `"10m"` | `go test -timeout`. |
 | `race` | `go.race` | `bool` | `false` | `go test -race`, with cgo whatever `cgo` is, as for `rule.go.executable`. |
 | `tags` | `go.tags` | `list<string>` | `[]` | `-tags`. |
+| `vet` | `go.vet` | `bool` | `true` | `false` runs `go test -vet=off`: no `go vet` before the tests. |
 | `parallel` | `go.parallel` | `bool` | `false` | One job per package. |
 | `sources` | `go.sources` | `list<path>` | `[]` | As for `rule.go.executable`. |
 | `cgo` | `go.cgo` | `bool` | `false` | As for `rule.go.executable`. |
