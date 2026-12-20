@@ -411,8 +411,15 @@ protected:
         }
         for (const auto& i : r.instances) {
             for (std::size_t k = 0; k < i.jobs.size() && k < i.fingerprints.size(); ++k) {
-                std::string name = i.name + " " + i.jobs[k].kind;
-                if (!i.jobs[k].outputs.empty()) name += " " + i.jobs[k].outputs.front();
+                const auto& j = i.jobs[k];
+                // The Go build caches are shared by every task of the build
+                // with their settings (GO-001 rule 9) and declared by
+                // whichever of them is evaluated first: named by their id,
+                // which says the configuration and the settings, not by
+                // that task.
+                const bool shared = j.kind == "go.stdcache" || j.kind == "go.depcache";
+                std::string name = (shared ? j.id : i.name) + " " + j.kind;
+                if (!j.outputs.empty()) name += " " + j.outputs.front();
                 o.fingerprints[name] = i.fingerprints[k];
             }
         }
