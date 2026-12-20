@@ -7,6 +7,7 @@
 // "runs" the job by writing each output with the job's name and the
 // contents of everything it staged, which it uploads to the shared cache.
 #include "cache/client.hpp"
+#include "cache/remote.hpp"
 #include "cache/testserver.hpp"
 #include "dist/remote_store.hpp"
 #include "dist/serve.hpp"
@@ -556,7 +557,10 @@ protected:
         o.status = onStatus;
         o.before_parse = std::move(beforeParse);
         o.token = SessionOptions::TokenSource{token.empty() ? std::nullopt : std::optional<std::string>(token), Join(base, "no-token-file")};
-        o.shared_timeout = 2000ms;
+        // The shared cache's own default (CACHE-002), not a shorter one: a
+        // loaded machine can delay a call to the in-process cache server
+        // by seconds.
+        o.shared_timeout = jolt::cache::SharedCacheOptions{}.timeout;
         o.remote_backoff = std::vector<std::chrono::milliseconds>{50ms, 100ms, 200ms};
         o.remote_timeout = 2000ms;
         o.remote_clang_tidy_wait = 1000ms;  // as the scheduler's no-worker wait (CXX-010 rule 12)
