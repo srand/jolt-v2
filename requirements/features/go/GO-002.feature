@@ -62,3 +62,9 @@ Feature: Run Go tests with rule.go.test and publish a JUnit report
     Given the use block of "svc.test" sets race = true and leaves cgo false
     When the user runs "jolt build svc.test"
     Then go test runs with -race and CGO_ENABLED=1 with the configuration's C/C++ toolchain, and the build succeeds
+
+  @GO-002-S09
+  Scenario: vet = false runs the tests without go vet
+    Given the use block of "svc.test" sets vet = false
+    When the user runs "jolt build svc.test"
+    Then go test runs with -vet=off, and a test file that go vet would reject still runs its tests
