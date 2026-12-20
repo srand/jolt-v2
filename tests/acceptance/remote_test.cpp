@@ -9,6 +9,7 @@
 #include "cache/client.hpp"
 #include "cache/remote.hpp"
 #include "cache/testserver.hpp"
+#include "dist/client.hpp"
 #include "dist/remote_store.hpp"
 #include "dist/serve.hpp"
 #include "dist/stage.hpp"
@@ -557,12 +558,13 @@ protected:
         o.status = onStatus;
         o.before_parse = std::move(beforeParse);
         o.token = SessionOptions::TokenSource{token.empty() ? std::nullopt : std::optional<std::string>(token), Join(base, "no-token-file")};
-        // The shared cache's own default (CACHE-002), not a shorter one: a
-        // loaded machine can delay a call to the in-process cache server
-        // by seconds.
+        // The product's own timeouts for the shared cache (CACHE-002) and
+        // the scheduler's answer to an open or attach, not shorter ones: a
+        // loaded machine can delay a call to the in-process servers by
+        // seconds.
         o.shared_timeout = jolt::cache::SharedCacheOptions{}.timeout;
         o.remote_backoff = std::vector<std::chrono::milliseconds>{50ms, 100ms, 200ms};
-        o.remote_timeout = 2000ms;
+        o.remote_timeout = jolt::dist::RemoteOptions{}.answer_timeout;
         o.remote_clang_tidy_wait = 1000ms;  // as the scheduler's no-worker wait (CXX-010 rule 12)
         // jolt.workspace names no Nix shell (DIST-005): these test workers
         // pose as workers without Nix, so the jobs are DIST-001's.
