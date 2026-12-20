@@ -89,7 +89,7 @@ packages of the modules `go.sum` pins: two jobs that Jolt adds compile
 them once, and the job's `GOCACHE` starts as a copy of their caches
 (cloned where the file system can, never hard-linked, since go writes to
 its cache). So editing the module's own files compiles only its own
-packages.
+packages, and `go test` vets only its own packages too.
 
 - `go.stdcache` runs `go build std` with the job's toolchain, `GOOS`,
   `GOARCH`, tags, cgo, race and `-trimpath`. Its fingerprint holds those
@@ -98,10 +98,15 @@ packages.
   shares one `go.stdcache` job, shown as `go@<config> go.stdcache`, and its
   cached artifact. It asks for all the machine's CPUs, which `-j` and the
   machine's limit cap, and compiles that many packages at once (`go build
-  -p`).
+  -p`). It also runs the `go vet` that `go test` runs by default over
+  every package of std that another module can import (none below
+  `internal/` or `vendor/`): `go test` of a generated package that imports
+  them, so that its cache holds the vet results `go test` needs of them
+  (those of `go vet std` are kept apart, and `go test` doesn't use them).
 - `go.depcache` starts from a copy of that cache and runs `go build` for
   the packages of each module whose `.zip` `go.modules` fetched, leaving out
-  those that don't build for the configuration, and publishes the cache
+  those that don't build for the configuration, runs `go test`'s vet of
+  those the module can import in the same way, and publishes the cache
   entries it added. Its fingerprint holds the `go.stdcache` and
   `go.modules` jobs' fingerprints, so editing the module's own files doesn't
   run it again. A module whose `go.sum` lists no such module gets none.

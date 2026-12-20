@@ -20,6 +20,7 @@
 
 #include <cstdlib>
 #include <map>
+#include <set>
 #include <sstream>
 
 using namespace jolt::engine;
@@ -388,4 +389,73 @@ TEST_F(GoModulesTest, GO001_S13_TheStandardLibraryAndTheModulesAreCompiledOnceNo
         }
     }
     EXPECT_EQ(compiled, std::vector<std::string>{"main"}) << gopp::asStringView(out);
+}
+
+// GO-001-S13, for go test (GO-001 rule 9, GO-002 rule 3): the go.stdcache
+// and go.depcache jobs hold go test's vet results of the standard library
+// and the dependency modules, so that go test with the union of their
+// caches vets only the module's own packages.
+TEST_F(GoModulesTest, GO001_S13_GoTestCompilesAndVetsOnlyTheModulesOwnPackages) {
+    auto go = goOnPath();
+    if (!go) GTEST_SKIP() << "no go on PATH: the Go rules aren't tested (GO-001)";
+    write("jolt.workspace", std::string(workspaceText).replace(std::string(workspaceText).find("toolchain = \"gcc\""), 17, "toolchain = [\"gcc\", \"go\"]"));
+    write("svc/jolt.build", "task svc.test {\n  use rule.go.test\n}\n");
+    write("svc/main_test.go", "package main\n\nimport (\n\t\"net/http\"\n\t\"strings\"\n\t\"testing\"\n)\n\n"
+                              "func TestMain(t *testing.T) {\n\tif !strings.HasPrefix(http.StatusText(200), \"O\") {\n\t\tt.Fatal(\"no\")\n\t}\n}\n");
+    write("svc/lib/lib.go", "package lib\n\nimport (\n\t\"encoding/json\"\n\n\t\"example.com/greet\"\n)\n\n"
+                            "func Hello() string { b, _ := json.Marshal(greet.Hello()); return string(b) }\n");
+    write("svc/lib/lib_test.go", "package lib\n\nimport \"testing\"\n\nfunc TestHello(t *testing.T) {\n\tif Hello() != `\"hello\"` {\n\t\tt.Fatal(Hello())\n\t}\n}\n");
+    auto r = run({"svc.test"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_NE(printed.find("succeeded go@linux-amd64-gcc go.stdcache ("), std::string::npos) << printed;
+    EXPECT_NE(printed.find("succeeded svc.test@linux-amd64-gcc go.depcache svc ("), std::string::npos) << printed;
+
+    std::map<std::string, std::string> fps;
+    for (const auto& i : r.instances) {
+        for (std::size_t k = 0; k < i.jobs.size() && k < i.fingerprints.size(); ++k) fps[i.jobs[k].kind] = i.fingerprints[k];
+    }
+    ASSERT_TRUE(fps.contains("go.stdcache") && fps.contains("go.depcache") && fps.contains("go.modules")) << printed;
+    const std::string tmp = Join(base, "gotmp");
+    const std::string gocache = Join(tmp, "gocache");
+    for (const char* kind : {"go.stdcache", "go.depcache"}) {
+        const std::string dir = cachedGocache(cache, fps[kind]);
+        ASSERT_TRUE(IsDir(dir)) << dir;
+        for (const auto& rel : WalkTree(dir)) {
+            if (IsDir(Join(dir, rel))) continue;
+            MkdirAll(Dir(Join(gocache, rel)));
+            ASSERT_TRUE(CopyFile(Join(dir, rel), Join(gocache, rel))) << rel;
+        }
+    }
+    // go test as the go.test job runs it, with -x.
+    MkdirAll(Join(tmp, "home"));
+    auto test = gopp::os::exec::Command(*go, "test", "-x", "-trimpath", "-count=1", "./...");
+    test->Dir = Join(ws, "svc");
+    test->Env = gopp::os::Environ();
+    for (std::string v : {"HOME=" + Join(tmp, "home"), "GOCACHE=" + gocache, "GOPATH=" + Join(tmp, "gopath"), "GOMODCACHE=" + Join(cache, "artifacts", fps["go.modules"].substr(0, 2), fps["go.modules"], "files", "modcache"),
+                          std::string("GOFLAGS=-mod=mod"), std::string("GOPROXY=off"), std::string("GOSUMDB=off"), std::string("GOTOOLCHAIN=local"),
+                          std::string("GOENV=off"), std::string("GOWORK=off"), std::string("CGO_ENABLED=0")}) {
+        test->Env = gopp::append(test->Env, gopp::string(v));
+    }
+    auto [out, err] = test->CombinedOutput();
+    const std::string output(gopp::asStringView(out));
+    ASSERT_FALSE(err) << output;
+    // The packages it vets, by the ImportPath of each vet run's vet.cfg,
+    // which -x prints: the module's own, none of std or of example.com/greet.
+    std::set<std::string> vetted;
+    std::istringstream lines(output);
+    std::string line;
+    std::size_t runs = 0;
+    while (std::getline(lines, line)) {
+        if (line.find("/vet ") != std::string::npos && line.find("vet.cfg") != std::string::npos) ++runs;
+        const auto at = line.find("\"ImportPath\": \"");
+        if (at == std::string::npos) continue;
+        const auto from = at + 15;
+        // A test's variant is "<path> [<path>.test]".
+        std::string path = line.substr(from, line.find('"', from) - from);
+        vetted.insert(path.substr(0, path.find(' ')));
+    }
+    EXPECT_FALSE(vetted.empty()) << output;
+    for (const auto& p : vetted) EXPECT_TRUE(p == "example.com/svc" || p.starts_with("example.com/svc/")) << p << "\n" << output;
+    EXPECT_TRUE(vetted.contains("example.com/svc/lib")) << output;
+    EXPECT_LE(runs, 2 * vetted.size()) << output;
 }

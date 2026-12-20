@@ -35,10 +35,12 @@ bool RunsGo(const std::string& kind);
 // ---- the Go build caches (GO-001 rule 9)
 //
 // A go.stdcache job runs go build std with a go.build, go.test or go.list
-// job's toolchain, GOOS, GOARCH, tags, cgo, race and -trimpath, and
+// job's toolchain, GOOS, GOARCH, tags, cgo, race and -trimpath, and go
+// test's vet of the packages of std another module can import, and
 // publishes its GOCACHE, gocache/. A go.depcache job starts from a copy of
 // that cache, runs go build for the packages of each module the go.modules
-// job fetched, and publishes the entries it added, gocache/. The go job's
+// job fetched, and go test's vet of them, and publishes the entries it
+// added, gocache/. The go job's
 // GOCACHE starts as the union of both. Jolt declares them (the session),
 // one go.stdcache job per configuration and settings, one go.depcache job
 // per module and settings.
@@ -151,5 +153,26 @@ std::variant<std::vector<ListedPackage>, std::string> ParseGoList(const std::str
 
 // A depfile naming files, in the Makefile format of gcc -MD.
 std::string Depfile(const std::string& target, const std::vector<std::string>& files);
+
+// A package that go list -f '{{.ImportPath}} {{.Name}}' printed.
+struct ListedName {
+    std::string import_path;
+    std::string name;
+    bool operator==(const ListedName&) const = default;
+};
+
+// The packages of that output, one per line; lines without both are left out.
+std::vector<ListedName> ParseListedNames(const std::string& text);
+
+// Whether a package of another module can import the package (GO-001 rule
+// 9): not a command (package main), and no element of its import path is
+// internal or vendor; std's vendored packages are below vendor/.
+bool Importable(const std::string& import_path, const std::string& name);
+
+// The source of a Go package named name that does nothing but import each
+// of imports for its side effects (_), in their order: the package whose
+// go test runs go test's vet of them, which the go.stdcache and
+// go.depcache jobs keep (GO-001 rule 9).
+std::string VetImports(const std::string& name, const std::vector<std::string>& imports);
 
 }  // namespace jolt::golang

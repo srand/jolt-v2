@@ -5215,6 +5215,14 @@ requirements:
         ref: tests/acceptance/go_modules_test.cpp#GoModulesTest.GO001_S13_TheStandardLibraryAndTheModulesAreCompiledOnceNotByEveryBuild
       - kind: acceptance
         ref: tests/acceptance/go_test.cpp#GoTest.GO001_S14_TwoGoTasksWithTheSameToolchainShareTheStandardLibrarysCache
+      # Rule 9 (amended 2026-12-20): the caches also hold go test's vet
+      # results of std and the dependencies (the generated package of
+      # VetImports, Importable), so that go test vets only the module's
+      # own packages.
+      - kind: acceptance
+        ref: tests/acceptance/go_modules_test.cpp#GoModulesTest.GO001_S13_GoTestCompilesAndVetsOnlyTheModulesOwnPackages
+      - kind: unit
+        ref: tests/golang/primitives_test.cpp#GO001.TheCacheJobsVetThePackagesAnotherModuleCanImport
   - id: GO-002
     implementation:
       - src/builtin/go.rules

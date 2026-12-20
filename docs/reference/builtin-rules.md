@@ -1571,9 +1571,9 @@ It also provides `coverage`, the directories `data/` and `html/`.
 Build a Go program and run Go tests with the configuration's go
 toolchain, over the jobs `go.modules`, `go.build`, `go.test`, `go.list`
 and `go.report`, and the Go build caches Jolt adds: `go.stdcache`, the
-standard library compiled with the job's settings, one per configuration
+standard library compiled and vetted (as `go test` vets) with the job's settings, one per configuration
 and settings for the whole build, and `go.depcache`, the packages of the
-modules `go.sum` pins, one per module and settings when it pins any; the
+modules `go.sum` pins, compiled and vetted, one per module and settings when it pins any; the
 `go.build` and `go.test` jobs start from both ([The Go build
 caches](../guide/go.md#the-go-build-caches)). Guide, with the params:
 [Go programs](../guide/go.md).

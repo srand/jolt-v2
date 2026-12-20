@@ -11,10 +11,11 @@
 // --depfile=<file> --report=<file> --listing=<file> --pkg=<pattern>...
 // --coverage=<file> --cache=<dir>... --out=<dir>
 //
-//   jolt-go stdcache|depcache [options] -- [go flags]
+//   jolt-go stdcache|depcache [options] [--vet] -- [go flags]
 //
 // build the Go build caches of GO-001 rule 9 into --out: go build std, or
-// go build of the packages of the modules go.sum lists, from --cache.
+// go build of the packages of the modules go.sum lists, from --cache; and
+// go test's vet of those packages.
 #include "golang/primitives.hpp"
 #include "coverage/coverage.hpp"
 #include "golang/modules.hpp"
@@ -52,6 +53,7 @@ struct Options {
     std::string go, module, modcache, tmp, depfile, report, listing, coverage;
     std::string module_ws, goos, goarch, tags, cc, cxx;
     bool cgo = false;
+    bool vet = false;  // stdcache and depcache: with go test's vet of what they build
     std::vector<std::string> cflags, ldflags, pkgs, flags, caches;
     std::string out;
     std::vector<std::pair<std::string, std::string>> overlays;  // module-relative path, file
@@ -231,13 +233,14 @@ private:
         return e;
     }
 
-    // go with args in the module directory: its exit code and output.
-    // With stdout_file, its stdout goes there and the output is stderr's.
+    // go with args in the module directory, or dir: its exit code and
+    // output. With stdout_file, its stdout goes there and the output is
+    // stderr's.
     std::pair<int, std::string> go(std::vector<std::string> args, const std::string& stdout_file = {}, const std::string& goflags = {},
-                                   bool inModule = true) const {
+                                   bool inModule = true, const std::string& dir = {}) const {
         args.insert(args.begin(), o_.go);
         ident::OutputOptions opts;
-        opts.dir = o_.module;
+        opts.dir = dir.empty() ? o_.module : dir;
         opts.env = env();
         // Outside a module, go takes no -mod.
         if (!inModule) {
@@ -269,7 +272,53 @@ private:
         return 0;
     }
 
-    // go build std, in a directory of no module (GO-001 rule 9).
+    // The packages that pattern matches and that build: go list -e
+    // reports those that don't (build constraints, imports that no module
+    // of go.sum provides); nothing if go list fails.
+    std::vector<ListedName> buildable(const std::string& pattern, bool inModule) const {
+        std::vector<std::string> args = {"list", "-e"};
+        for (auto& a : common()) args.push_back(a);
+        args.push_back("-f={{if and (not .Error) (not .DepsErrors) (not .Incomplete)}}{{.ImportPath}} {{.Name}}{{end}}");
+        args.push_back(pattern);
+        const std::string listed = filepath::Join(o_.tmp, "packages.txt").str();
+        // -mod=readonly: an import that no module of go.sum provides is
+        // the package's error; with -mod=mod go would look for its
+        // module, writing to the read-only module cache.
+        auto [code, output] = go(args, listed, inModule ? "-mod=readonly" : "", inModule);
+        if (code != 0) return {};
+        return ParseListedNames(readText(listed));
+    }
+
+    // go test's vet of pkgs, which it runs as it vets a package that
+    // imports them, so that the job's GOCACHE holds the results go test
+    // needs of them (GO-001 rule 9, GO-002 rule 3): go test with the job's
+    // settings of a package of the module in dir, generated, that
+    // blank-imports them, and has no test, so that nothing is linked or
+    // run; vet's results of what go vet itself checks are kept apart from
+    // those of go test's, which these are. All together, else each in a
+    // package of its own, leaving out those that don't build.
+    void vetImports(const std::string& dir, const std::string& modulePath, const std::vector<std::string>& pkgs) const {
+        if (!o_.vet || pkgs.empty()) return;
+        std::vector<std::string> args = {"test"};
+        for (auto& a : common()) args.push_back(a);
+        args.insert(args.end(), o_.flags.begin(), o_.flags.end());
+        const std::string all = filepath::Join(dir, "joltvet").str();
+        (void)gos::MkdirAll(all, 0777);
+        writeText(filepath::Join(all, "joltvet.go").str(), VetImports("joltvet", pkgs));
+        auto together = args;
+        together.push_back(modulePath + "/joltvet");
+        if (go(together, {}, {}, true, dir).first == 0) return;
+        for (std::size_t k = 0; k < pkgs.size(); ++k) {
+            const std::string one = filepath::Join(dir, std::format("joltveteach/p{}", k)).str();
+            (void)gos::MkdirAll(one, 0777);
+            writeText(filepath::Join(one, "joltvet.go").str(), VetImports("joltvet", {pkgs[k]}));
+        }
+        args.push_back(modulePath + "/joltveteach/...");
+        (void)go(args, {}, {}, true, dir);
+    }
+
+    // go build std, in a directory of no module, and go test's vet of
+    // every package of std that another module can import (GO-001 rule 9).
     int stdcache() {
         o_.module = filepath::Join(o_.tmp, "std").str();
         (void)gos::MkdirAll(o_.module, 0777);
@@ -280,6 +329,15 @@ private:
         auto [code, output] = go(args, {}, {}, false);
         print(output);
         if (code != 0) return code;
+        std::vector<std::string> imports;
+        for (const auto& p : buildable("std", false)) {
+            if (Importable(p.import_path, p.name)) imports.push_back(p.import_path);
+        }
+        // A module of its own, which requires nothing.
+        const std::string vet = filepath::Join(o_.tmp, "stdvet").str();
+        (void)gos::MkdirAll(vet, 0777);
+        writeText(filepath::Join(vet, "go.mod").str(), "module joltstdvet\n");
+        vetImports(vet, "joltstdvet", imports);
         return publish(filesBelow(filepath::Join(o_.tmp, "gocache").str()));
     }
 
@@ -308,40 +366,37 @@ private:
         for (const auto& l : std::get<std::vector<SumLine>>(sum)) {
             if (!l.mod) modules.insert(l.path);
         }
-        // The packages that build: go list -e reports those that don't
-        // (build constraints, imports that no module of go.sum provides).
-        std::vector<std::string> pkgs;
+        // The packages that build.
+        std::vector<ListedName> pkgs;
         for (const auto& m : modules) {
-            std::vector<std::string> args = {"list", "-e"};
-            for (auto& a : common()) args.push_back(a);
-            args.push_back("-f={{if and (not .Error) (not .DepsErrors) (not .Incomplete)}}{{.ImportPath}}{{end}}");
-            args.push_back(m + "/...");
-            const std::string listed = filepath::Join(o_.tmp, "packages.txt").str();
-            // -mod=readonly: an import that no module of go.sum provides is
-            // the package's error; with -mod=mod go would look for its
-            // module, writing to the read-only module cache.
-            auto [code, output] = go(args, listed, "-mod=readonly");
-            if (code != 0) continue;
-            std::istringstream lines(readText(listed));
-            std::string line;
-            while (std::getline(lines, line)) {
-                if (!line.empty()) pkgs.push_back(line);
-            }
+            for (auto& p : buildable(m + "/...", true)) pkgs.push_back(std::move(p));
         }
+        std::vector<ListedName> built;
         if (!pkgs.empty()) {
             std::vector<std::string> args = {"build"};
             for (auto& a : common()) args.push_back(a);
             args.insert(args.end(), o_.flags.begin(), o_.flags.end());
             auto all = args;
-            all.insert(all.end(), pkgs.begin(), pkgs.end());
+            for (const auto& p : pkgs) all.push_back(p.import_path);
             // Together, else each on its own, leaving out those that fail.
-            if (go(all).first != 0) {
+            if (go(all).first == 0) {
+                built = pkgs;
+            } else {
                 for (const auto& p : pkgs) {
                     auto one = args;
-                    one.push_back(p);
-                    (void)go(one);
+                    one.push_back(p.import_path);
+                    if (go(one).first == 0) built.push_back(p);
                 }
             }
+        }
+        // And go test's vet of those that the module's packages can import.
+        std::vector<std::string> imports;
+        for (const auto& p : built) {
+            if (Importable(p.import_path, p.name)) imports.push_back(p.import_path);
+        }
+        if (!imports.empty()) {
+            auto mod = ParseGoMod(readText(filepath::Join(main, "go.mod").str()));
+            if (auto* gm = std::get_if<GoMod>(&mod)) vetImports(main, gm->module, imports);
         }
         const std::set<std::string> had(before.begin(), before.end());
         std::vector<std::string> added;
@@ -554,6 +609,7 @@ std::optional<int> ProgramMain(int argc, char** argv) {
         else if (key == "--coverage") o.coverage = value;
         else if (key == "--cache") o.caches.push_back(value);
         else if (key == "--out") o.out = value;
+        else if (key == "--vet") o.vet = true;
         else if (key == "--overlay") {
             auto at = value.find('=');
             o.overlays.emplace_back(value.substr(0, at), at == std::string::npos ? std::string() : value.substr(at + 1));
