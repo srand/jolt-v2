@@ -8,6 +8,7 @@
 #include <gopp/encoding/base64.hpp>
 #include <gopp/errors.hpp>
 #include <gopp/os.hpp>
+#include <gopp/runtime.hpp>
 #include <gopp/syscall.hpp>
 
 #include <algorithm>
@@ -191,8 +192,9 @@ std::string encodeStore(const StoreData& d) {
 std::string errnoText(int e) { return std::generic_category().message(e); }
 std::string errnoText(const gopp::error& err) { return errnoText(codeOf(err)); }
 
-// Writes data to p at once: aside, then renamed over it. Mode 0600.
-std::optional<std::string> replaceFile(const std::string& p, std::string_view data) {
+// Writes data to p at once: aside, then renamed over it. Mode 0600. With
+// sync, the data is on disk before the rename.
+std::optional<std::string> replaceFile(const std::string& p, std::string_view data, bool sync = true) {
     const std::string tmp = p + std::format(".tmp-{}", os::Getpid());
     auto [f, err] = os::OpenFile(tmp, os::O_WRONLY_ | os::O_CREATE_ | os::O_TRUNC_, 0600);
     if (err) return std::format("can't write {}: {}", tmp, errnoText(err));
@@ -201,7 +203,7 @@ std::optional<std::string> replaceFile(const std::string& p, std::string_view da
         (void)os::Remove(tmp);
         return std::format("can't write {}: {}", tmp, errnoText(werr));
     }
-    gopp::error serr = f->Sync();
+    gopp::error serr = sync ? f->Sync() : nullptr;
     gopp::error cerr = f->Close();
     if (serr || cerr) {
         (void)os::Remove(tmp);
@@ -559,14 +561,33 @@ std::string_view RefusalMessage(Refusal r) {
     return "the token is refused";
 }
 
-Verifier::Verifier(std::string store, Options options) : store_(std::move(store)), options_(std::move(options)) {
+// The writer of <store>.last-use. One fiber at a time writes the latest
+// last uses recorded, outside the verifier's lock and without fsync: the
+// record is best effort and informational, and a crash may lose the latest
+// times, never the file (a complete file is renamed over it).
+struct Verifier::UseWriter {
+    std::string file;
+    gopp::sync::Mutex mu;
+    gopp::sync::Cond idle{&mu};
+    std::optional<std::string> pending;  // what to write next
+    bool writing = false;                // a fiber writes
+};
+
+Verifier::Verifier(std::string store, Options options)
+    : store_(std::move(store)), options_(std::move(options)), uses_(std::make_shared<UseWriter>()) {
     if (!options_.now) options_.now = [] { return std::chrono::system_clock::now(); };
+    uses_->file = sidecar(store_, ".last-use");
     std::lock_guard g(mu_);
     lastUse_ = readLastUse(store_);
     refresh();
 }
 
-Verifier::~Verifier() = default;
+Verifier::~Verifier() { Flush(); }
+
+void Verifier::Flush() {
+    std::lock_guard g(uses_->mu);
+    while (uses_->writing) uses_->idle.Wait();
+}
 
 void Verifier::refresh() {
     files::Stat_t st;
@@ -611,7 +632,30 @@ void Verifier::recordUse(const std::string& id) {
     lastUse_[id] = std::chrono::floor<std::chrono::seconds>(now);
     std::string out;
     for (const auto& [i, t] : lastUse_) out += std::format("{} {}\n", i, toSeconds(t));
-    replaceFile(sidecar(store_, ".last-use"), out);  // best effort: last use is informational
+    // Handed to the writer under mu_, so that what it writes last is the
+    // latest.
+    std::lock_guard g(uses_->mu);
+    uses_->pending = std::move(out);
+    if (uses_->writing) return;
+    uses_->writing = true;
+    gopp::go([w = uses_] { writeUses(w); });
+}
+
+void Verifier::writeUses(const std::shared_ptr<UseWriter>& w) {
+    for (;;) {
+        std::string out;
+        {
+            std::lock_guard g(w->mu);
+            if (!w->pending) {
+                w->writing = false;
+                w->idle.Broadcast();
+                return;
+            }
+            out = std::move(*w->pending);
+            w->pending.reset();
+        }
+        (void)replaceFile(w->file, out, /*sync=*/false);  // best effort: last use is informational
+    }
 }
 
 Verified Verifier::Verify(std::string_view token) {

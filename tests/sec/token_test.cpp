@@ -5,8 +5,12 @@
 
 #include <gtest/gtest.h>
 
+#include <gopp/chan.hpp>
 #include <gopp/os.hpp>
 #include <gopp/path/filepath.hpp>
+#include <gopp/runtime.hpp>
+#include <gopp/syscall.hpp>
+#include <gopp/time.hpp>
 
 #include <regex>
 #include <set>
@@ -176,6 +180,7 @@ TEST_F(TokenTest, SEC001_VerifierRereadsTheStoreAndRecordsLastUse) {
     auto t = ok(s.Create(Role::ci));
     // Created after the verifier started: accepted without a restart.
     EXPECT_EQ(accepted(v, t.token), "t-1 ci");
+    v.Flush();  // written by another fiber
     auto listed = ok(s.List());
     ASSERT_EQ(listed.size(), 1u);
     ASSERT_TRUE(listed[0].last_use.has_value());
@@ -201,7 +206,10 @@ TEST_F(TokenTest, SEC001_LastUseIsRecordedAtMostOnceAMinuteAndImportNamesTheIdIt
     auto t = ok(s.Create(Role::ci));
     auto now = std::chrono::system_clock::time_point(std::chrono::seconds(1764363600));
     Verifier v(s.File(), {.log = {}, .now = [&] { return now; }});
-    auto lastUse = [&] { return ok(s.List()).at(0).last_use; };
+    auto lastUse = [&] {
+        v.Flush();
+        return ok(s.List()).at(0).last_use;
+    };
     EXPECT_EQ(accepted(v, t.token), "t-1 ci");
     EXPECT_EQ(lastUse(), now);
     auto first = now;
@@ -216,6 +224,53 @@ TEST_F(TokenTest, SEC001_LastUseIsRecordedAtMostOnceAMinuteAndImportNamesTheIdIt
     auto dup = s.Import(Role::developer, t.token);
     ASSERT_TRUE(std::holds_alternative<StoreError>(dup));
     EXPECT_NE(std::get<StoreError>(dup).message.find("t-1"), std::string::npos) << std::get<StoreError>(dup).message;
+}
+
+// SEC-001 rule 5 (last use at most once a minute per token): it is written
+// by another fiber, outside the verifier's lock and without fsync, so that a
+// slow write holds up no request (decision of 2026-12-20).
+TEST_F(TokenTest, SEC001_AVerifyDoesntWaitOnASlowLastUseWrite) {
+#ifdef _WIN32
+    GTEST_SKIP() << "the slow write is a named pipe's open";
+#else
+    TokenStore s(dir + "/tokens");
+    auto a = ok(s.Create(Role::ci));
+    auto b = ok(s.Create(Role::ci));
+    // The writer's temporary file is a named pipe that nothing reads yet:
+    // opening it to write blocks until the test reads it.
+    const std::string tmp = s.File() + ".last-use.tmp-" + std::to_string(os::Getpid());
+    ASSERT_FALSE(gopp::syscall::Mkfifo(tmp, 0600));
+    auto now = std::chrono::system_clock::time_point(std::chrono::seconds(1764363600));
+    Verifier v(s.File(), {.log = {}, .now = [&] { return now; }});
+    auto done = gopp::make_chan<std::string>(1);
+    gopp::go([&v, &a, &b, done] {
+        std::string r = accepted(v, a.token);  // starts the write
+        r += ", " + accepted(v, b.token);      // while it is blocked
+        r += ", " + accepted(v, a.token);
+        done.send(r);
+    });
+    std::string verified;
+    auto timeout = gopp::time::After(std::chrono::seconds(10));
+    gopp::select(gopp::recv(done, [&](std::string r) { verified = std::move(r); }), gopp::recv(timeout, [] {}));
+    EXPECT_EQ(verified, "t-1 ci, t-2 ci, t-1 ci") << "Verify waited on the last-use write";
+    // Unblocks the write: what it wrote is a complete file.
+    auto [data, err] = os::ReadFile(tmp);
+    ASSERT_FALSE(err);
+    EXPECT_NE(std::string(gopp::asStringView(data)).find("t-1 "), std::string::npos);
+    if (verified.empty()) verified = done.recv();
+    // A use a minute later is written again, now to a regular file, with
+    // both tokens' last uses.
+    now += std::chrono::minutes(1);
+    EXPECT_EQ(accepted(v, b.token), "t-2 ci");
+    v.Flush();
+    auto listed = ok(s.List());
+    ASSERT_EQ(listed.size(), 2u);
+    EXPECT_EQ(listed[0].last_use, std::optional<Time>(now - std::chrono::minutes(1)));
+    EXPECT_EQ(listed[1].last_use, std::optional<Time>(now));
+    auto [fi, serr] = os::Lstat(s.File() + ".last-use");
+    ASSERT_FALSE(serr);
+    EXPECT_TRUE(fi->Mode().IsRegular());
+#endif
 }
 
 TEST_F(TokenTest, SEC001_AServerWhoseStoreCantBeReadRefusesEveryTokenUntilItCan) {
@@ -253,6 +308,8 @@ TEST_F(TokenTest, SEC001_DIST008_EnrollmentCreatesOneTokenInBothStoresUnderTheNe
     Verifier vs(sched), vc(cache);
     EXPECT_EQ(accepted(vs, c.token), "t-3 worker");
     EXPECT_EQ(accepted(vc, c.token), "t-3 worker");
+    vs.Flush();
+    vc.Flush();
     EXPECT_EQ(read(sched).find(c.token), std::string::npos);
     EXPECT_NE(read(sched).find("machine w%201%25"), std::string::npos) << read(sched);
     EXPECT_EQ(perm(sched), 0600u);

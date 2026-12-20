@@ -1277,6 +1277,10 @@ requirements:
         ref: tests/sec/token_test.cpp#TokenTest.SEC001_S15_ImportIfAbsentFailsForATokenTheStoreHoldsWithAnotherRole
       - kind: security
         ref: tests/sec/token_test.cpp#TokenTest.SEC001_DIST008_AnInspectTokenIsEnrolledInBothStores
+      # Last use (rule 5), written by another fiber outside the
+      # verifier's lock and without fsync (decision of 2026-12-20).
+      - kind: integration
+        ref: tests/sec/token_test.cpp#TokenTest.SEC001_AVerifyDoesntWaitOnASlowLastUseWrite
       - kind: security
         ref: tests/dist/cluster_setup_test.cpp#DIST008.S24_AnInspectTokenListsTheClusterAndDoesNothingElse
       - kind: security

@@ -37,6 +37,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -192,13 +193,18 @@ public:
     Verifier(const Verifier&) = delete;
     Verifier& operator=(const Verifier&) = delete;
 
-    // Checks a token; records its use.
+    // Checks a token; records its use. The use is written to
+    // <store>.last-use afterwards, by another fiber, so that a slow disk
+    // doesn't hold up the request or the others.
     Verified Verify(std::string_view token);
     // Checks the values of a request's "authorization" metadata, which must
     // be exactly one "Bearer <token>" (ADR-0010).
     Verified VerifyAuthorization(const std::vector<std::string>& values);
+    // Waits until the last uses recorded so far are written.
+    void Flush();
 
 private:
+    struct UseWriter;
     struct Entry {
         std::string id;
         Role role;
@@ -206,6 +212,7 @@ private:
     };
     void refresh();                         // under mu_
     void recordUse(const std::string& id);  // under mu_
+    static void writeUses(const std::shared_ptr<UseWriter>& w);
 
     std::string store_;
     Options options_;
@@ -214,7 +221,8 @@ private:
     std::string failure_;  // why the store couldn't be read, when it was last tried
     std::optional<std::tuple<std::uintmax_t, std::int64_t, std::uint64_t>> stamp_;  // size, mtime ns, inode
     std::map<std::string, Entry> byHash_;  // hex hash -> entry
-    std::map<std::string, Time> lastUse_;  // as last written to <store>.last-use
+    std::map<std::string, Time> lastUse_;  // as recorded, and written to <store>.last-use
+    std::shared_ptr<UseWriter> uses_;      // shared with the fiber that writes it
 };
 
 }  // namespace jolt::sec
