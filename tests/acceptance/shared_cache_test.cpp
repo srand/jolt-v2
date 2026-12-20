@@ -134,6 +134,7 @@ protected:
         o.shared_timeout = sharedTimeout;
         o.client_config = clientConfig;
         o.verbosity = verbosity;
+        o.cpu_slots_dir = Join(base, "cpus");  // not the machine's (ENGINE-005)
         return RunSession(o);
     }
     static std::string errors(const SessionResult& r) {
@@ -610,6 +611,10 @@ protected:
         o.token = SessionOptions::TokenSource{token, Join(Dir(m.ws), "no-token-file")};
         o.shared_timeout = sharedTimeout;
         o.stage_after = std::chrono::hours(1);
+        // Not the machine's CPUs (ENGINE-005): the timings of these tests
+        // mustn't depend on the jobs other processes run meanwhile, which
+        // could hold every CPU while lib's job waits for one.
+        o.cpu_slots_dir = Join(base, "cpus");
         return o;
     }
     static std::optional<State> stateOf(const SessionResult& r, const std::string& kind, const std::string& name) {
