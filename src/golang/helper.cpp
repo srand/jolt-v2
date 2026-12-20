@@ -16,7 +16,13 @@
 // build the Go build caches of GO-001 rule 9 into --out: go build std, or
 // go build of the packages of the modules go.sum lists, from --cache; and
 // go test's vet of those packages.
+//
+//   jolt-go cacheprog --cache=<dir>... --dir=<dir>
+//
+// go's GOCACHEPROG in a go.build or go.test job (GO-001 rule 9,
+// cacheprog.hpp).
 #include "golang/primitives.hpp"
+#include "golang/cacheprog.hpp"
 #include "coverage/coverage.hpp"
 #include "golang/modules.hpp"
 #include "files/paths.hpp"
@@ -50,6 +56,8 @@ namespace {
 
 struct Options {
     std::string mode;
+    std::string self;  // this program, as it was started
+    std::string dir;   // cacheprog: the job's own GOCACHE
     std::string go, module, modcache, tmp, depfile, report, listing, coverage;
     std::string module_ws, goos, goarch, tags, cc, cxx;
     bool cgo = false;
@@ -176,9 +184,16 @@ public:
             overlay_ = filepath::Join(o_.tmp, "overlay.json").str();
             writeText(overlay_, json);
         }
-        // The job's GOCACHE starts as the union of the caches it reads
-        // (GO-001 rule 9); go list compiles nothing.
-        if (o_.mode != "list") {
+        // A go.build or go.test job's go of 1.24 or later reads the caches
+        // in place through GOCACHEPROG, and keeps what it writes in the
+        // job's GOCACHE (GO-001 rule 9, cacheprog.hpp).
+        if ((o_.mode == "build" || o_.mode == "test") && !o_.caches.empty() && HasCacheProg(std::string(gos::Getenv(VersionVariable).view()))) {
+            cacheprog_ = quoted(o_.self) + " cacheprog --dir=" + quoted(filepath::Join(o_.tmp, "gocache").str());
+            for (const auto& c : o_.caches) cacheprog_ += " " + quoted("--cache=" + c);
+        }
+        // Otherwise the job's GOCACHE starts as the union of the caches it
+        // reads; go list compiles nothing.
+        if (o_.mode != "list" && cacheprog_.empty()) {
             for (const auto& c : o_.caches) {
                 if (auto e = copyFiles(c, filesBelow(c), filepath::Join(o_.tmp, "gocache").str())) {
                     print("jolt-go: " + *e + "\n");
@@ -198,6 +213,7 @@ public:
 private:
     Options o_;
     std::string overlay_;
+    std::string cacheprog_;  // GOCACHEPROG, if go reads the caches through it
     std::set<std::string> overlaid_;
 
     std::vector<std::pair<std::string, std::string>> env() const {
@@ -216,6 +232,7 @@ private:
             {"GOWORK", "off"},
             {"GOTELEMETRY", "off"},
         };
+        if (!cacheprog_.empty()) e.emplace_back("GOCACHEPROG", cacheprog_);
         if (o_.cgo) {
             std::string cflags = "-O2 -g", ldflags = "-O2 -g";
             for (const auto& f : o_.cflags) cflags += " " + quoted(f);
@@ -247,6 +264,7 @@ private:
         ident::OutputOptions opts;
         opts.dir = dir.empty() ? o_.module : dir;
         opts.env = env();
+        opts.unset = {VersionVariable};
         // Outside a module, go takes no -mod.
         if (!inModule) {
             for (auto& [k, v] : opts.env) {
@@ -587,6 +605,7 @@ std::optional<int> ProgramMain(int argc, char** argv) {
     if (argc < 2 || filepath::Base(argv[0]) != "jolt-go") return std::nullopt;
     Options o;
     o.mode = argv[1];
+    o.self = argv[0];
     bool flags = false;
     for (int k = 2; k < argc; ++k) {
         std::string a = argv[k];
@@ -620,6 +639,7 @@ std::optional<int> ProgramMain(int argc, char** argv) {
         else if (key == "--coverage") o.coverage = value;
         else if (key == "--cache") o.caches.push_back(value);
         else if (key == "--out") o.out = value;
+        else if (key == "--dir") o.dir = value;
         else if (key == "--vet") o.vet = true;
         else if (key == "--overlay") {
             auto at = value.find('=');
@@ -629,6 +649,7 @@ std::optional<int> ProgramMain(int argc, char** argv) {
             return 2;
         }
     }
+    if (o.mode == "cacheprog") return ServeCacheProg(gos::Stdin, gos::Stdout, gos::Stderr, CacheProgOptions{o.caches, o.dir});
     return Helper(std::move(o)).Run();
 }
 

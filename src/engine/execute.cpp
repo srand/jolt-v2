@@ -13,6 +13,7 @@
 #include "cxx/resources.hpp"
 #include "cxx/splitdebug.hpp"
 #include "engine/output_filter.hpp"
+#include "golang/cacheprog.hpp"
 #include "golang/modules.hpp"
 #include "golang/primitives.hpp"
 #include "rust/crates.hpp"
@@ -11056,6 +11057,11 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         spec.env.emplace_back("DOTNET_CLI_TELEMETRY_OPTOUT", "1");
         spec.env.emplace_back("DOTNET_NOLOGO", "1");
     }
+    // A go job's helper reads the Go build caches in place through
+    // GOCACHEPROG with a go of 1.24 or later, and copies them otherwise
+    // (GO-001 rule 9): it gets the toolchain's version, which its identity
+    // covers.
+    if (gt) spec.env.emplace_back(golang::VersionVariable, gt->version);
     // A job that uses the JDK gets none of the machine's variables that
     // change what its programs do, and JAVA_HOME set to its home (JAVA-001
     // rule 2).

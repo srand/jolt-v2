@@ -6,6 +6,8 @@
 // where go is on PATH, go build reads the module cache it writes with the
 // network off, as a go.build job will.
 #include "engine/session.hpp"
+#include "golang/cacheprog.hpp"
+#include "ident/run.hpp"
 #include "sandbox/helper.hpp"
 
 #include <gopp/archive/zip.hpp>
@@ -19,6 +21,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -322,16 +325,100 @@ namespace {
 // fingerprint.
 std::string cachedGocache(const std::string& cache, const std::string& fp) { return Join(cache, "artifacts", fp.substr(0, 2), fp, "files", "gocache"); }
 
+// Each file and directory below dir, with a file's contents.
+std::map<std::string, std::string> snapshot(const std::string& dir) {
+    std::map<std::string, std::string> files;
+    for (const auto& rel : WalkTree(dir)) files[rel] = IsDir(Join(dir, rel)) ? std::string("(dir)") : ReadFile(Join(dir, rel));
+    return files;
+}
+
+// The fingerprints of the jobs of a build, by their kinds.
+std::map<std::string, std::string> fingerprints(const SessionResult& r) {
+    std::map<std::string, std::string> fps;
+    for (const auto& i : r.instances) {
+        for (std::size_t k = 0; k < i.jobs.size() && k < i.fingerprints.size(); ++k) fps[i.jobs[k].kind] = i.fingerprints[k];
+    }
+    return fps;
+}
+
+// The packages go compiled, by the -p of each compile that -x printed.
+std::vector<std::string> compiledPackages(const std::string& output) {
+    std::istringstream lines(output);
+    std::string line;
+    std::vector<std::string> compiled;
+    while (std::getline(lines, line)) {
+        if (line.find("/compile -o") != std::string::npos) {
+            auto p = line.find(" -p ");
+            compiled.push_back(p == std::string::npos ? line : line.substr(p + 4, line.find(' ', p + 4) - p - 4));
+        }
+    }
+    return compiled;
+}
+
 }  // namespace
+
+class GoCachesTest : public GoModulesTest {
+protected:
+    std::optional<std::string> go;
+    std::map<std::string, std::string> fps;  // of the first build's jobs
+    std::string tmp;                          // the --tmp of the helper run by hand
+
+    void SetUp() override {
+        GoModulesTest::SetUp();
+        go = goOnPath();
+        if (!go) GTEST_SKIP() << "no go on PATH: the Go rules aren't tested (GO-001)";
+        write("jolt.workspace", std::string(workspaceText).replace(std::string(workspaceText).find("toolchain = \"gcc\""), 17, "toolchain = [\"gcc\", \"go\"]"));
+        tmp = Join(base, "gotmp");
+    }
+
+    // The go on PATH's version, as go env GOVERSION prints it without "go".
+    std::string goVersion() const {
+        auto v = jolt::ident::Output({*go, "env", "GOVERSION"});
+        return v && v->starts_with("go") ? v->substr(2, v->find_first_of(" \n") - 2) : std::string();
+    }
+
+    // The go.stdcache and go.depcache jobs' cached caches.
+    std::vector<std::string> caches() const { return {cachedGocache(cache, fps.at("go.stdcache")), cachedGocache(cache, fps.at("go.depcache"))}; }
+
+    // Jolt's Go helper, the test program as jolt-go, run by hand in mode as
+    // the module svc's job of the mode runs it, with the cached caches as
+    // its --cache, the go on PATH as the job's toolchain of version, and
+    // go's flags; its exit code and output.
+    std::pair<int, std::string> helper(const std::string& mode, const std::string& version, std::vector<std::string> options,
+                                       const std::vector<std::string>& flags) {
+        const std::string link = Join(base, "helper-bin", "jolt-go");
+        if (!LstatExists(link)) {
+            MkdirAll(Dir(link));
+            EXPECT_TRUE(Symlink(HelperProgram(), link));
+        }
+        RemoveAll(tmp);
+        MkdirAll(tmp);
+        std::vector<std::string> argv = {link, mode, "--go=" + *go, "--module=" + Join(ws, "svc"), "--module-ws=svc",
+                                         "--modcache=" + Join(cache, "artifacts", fps.at("go.modules").substr(0, 2), fps.at("go.modules"), "files", "modcache"),
+                                         "--tmp=" + tmp, "--goos=linux", "--goarch=amd64", "--cgo=0"};
+        argv.insert(argv.end(), options.begin(), options.end());
+        for (const auto& c : caches()) argv.push_back("--cache=" + c);
+        argv.push_back("--");
+        argv.insert(argv.end(), flags.begin(), flags.end());
+        jolt::ident::OutputOptions o;
+        o.env = {{"JOLT_GO_VERSION", version}};
+        int status = -1;
+        std::string failed;
+        o.wait_status = &status;
+        o.failed_output = &failed;
+        auto out = jolt::ident::Output(argv, o);
+        return {out ? 0 : (status == -1 ? 127 : std::max(1, (status >> 8) & 0xff)), out ? *out : failed};
+    }
+
+    // The files go's cache layout names: actions' entries and outputs.
+    static bool cacheEntry(const std::string& rel) { return rel.ends_with("-a") || rel.ends_with("-d"); }
+};
 
 // GO-001-S13: an edit of the module's main package runs the go.build job
 // alone; the go.stdcache and go.depcache jobs are found in the cache, and
-// with the union of their caches go build compiles only the module's own
-// package.
-TEST_F(GoModulesTest, GO001_S13_TheStandardLibraryAndTheModulesAreCompiledOnceNotByEveryBuild) {
-    auto go = goOnPath();
-    if (!go) GTEST_SKIP() << "no go on PATH: the Go rules aren't tested (GO-001)";
-    write("jolt.workspace", std::string(workspaceText).replace(std::string(workspaceText).find("toolchain = \"gcc\""), 17, "toolchain = [\"gcc\", \"go\"]"));
+// with their caches go build compiles only the module's own package. With
+// go 1.24 or later it reads them in place through GOCACHEPROG (rule 9).
+TEST_F(GoCachesTest, GO001_S13_TheStandardLibraryAndTheModulesAreCompiledOnceNotByEveryBuild) {
     write("svc/jolt.build", "task svc {\n  use rule.go.executable\n}\n");
     auto first = run({"svc"});
     ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
@@ -347,64 +434,73 @@ TEST_F(GoModulesTest, GO001_S13_TheStandardLibraryAndTheModulesAreCompiledOnceNo
     EXPECT_EQ(printed.find("go.depcache"), std::string::npos) << printed;
     EXPECT_EQ(executed(second), 1u) << printed;
 
-    // The go.build job's GOCACHE: the union of both caches, by their
-    // fingerprints.
-    std::map<std::string, std::string> fps;
-    for (const auto& i : second.instances) {
-        for (std::size_t k = 0; k < i.jobs.size() && k < i.fingerprints.size(); ++k) fps[i.jobs[k].kind] = i.fingerprints[k];
-    }
-    ASSERT_TRUE(fps.contains("go.stdcache") && fps.contains("go.depcache")) << printed;
-    const std::string tmp = Join(base, "gotmp");
-    const std::string gocache = Join(tmp, "gocache");
-    for (const char* kind : {"go.stdcache", "go.depcache"}) {
-        const std::string dir = cachedGocache(cache, fps[kind]);
-        ASSERT_TRUE(IsDir(dir)) << dir;
-        for (const auto& rel : WalkTree(dir)) {
-            if (IsDir(Join(dir, rel))) continue;
-            MkdirAll(Dir(Join(gocache, rel)));
-            ASSERT_TRUE(CopyFile(Join(dir, rel), Join(gocache, rel))) << rel;
-        }
-    }
+    fps = fingerprints(second);
+    ASSERT_TRUE(fps.contains("go.stdcache") && fps.contains("go.depcache") && fps.contains("go.modules")) << printed;
+    for (const auto& c : caches()) ASSERT_TRUE(IsDir(c)) << c;
     // The depcache holds only what it added: none of the standard library's
     // entries.
-    for (const auto& rel : WalkTree(cachedGocache(cache, fps["go.depcache"]))) {
-        EXPECT_FALSE(Exists(Join(cachedGocache(cache, fps["go.stdcache"]), rel)) && !IsDir(Join(cachedGocache(cache, fps["go.stdcache"]), rel))) << rel;
+    for (const auto& rel : WalkTree(caches()[1])) {
+        EXPECT_FALSE(Exists(Join(caches()[0], rel)) && !IsDir(Join(caches()[0], rel))) << rel;
     }
-    MkdirAll(Join(tmp, "home"));
-    auto build = gopp::os::exec::Command(*go, "build", "-x", "-trimpath", "-buildvcs=false", "-o", Join(tmp, "svc"), ".");
-    build->Dir = Join(ws, "svc");
-    build->Env = gopp::os::Environ();
-    for (std::string v : {"HOME=" + Join(tmp, "home"), "GOCACHE=" + gocache, "GOPATH=" + Join(tmp, "gopath"), "GOMODCACHE=" + modcache(),
-                          std::string("GOFLAGS=-mod=mod"), std::string("GOPROXY=off"), std::string("GOSUMDB=off"), std::string("GOTOOLCHAIN=local"),
-                          std::string("GOENV=off"), std::string("GOWORK=off"), std::string("CGO_ENABLED=0")}) {
-        build->Env = gopp::append(build->Env, gopp::string(v));
+    const auto stdFiles = snapshot(caches()[0]), depFiles = snapshot(caches()[1]);
+
+    // go build as the go.build job runs it, with -x: one compile, the main
+    // package's.
+    const std::string version = goVersion();
+    ASSERT_TRUE(jolt::golang::HasCacheProg(version)) << version;
+    auto [code, out] = helper("build", version, {"--pkg=."}, {"-x", "-trimpath", "-buildvcs=false", "-o", Join(base, "svc-program")});
+    ASSERT_EQ(code, 0) << out;
+    EXPECT_EQ(compiledPackages(out), std::vector<std::string>{"main"}) << out;
+    // Through GOCACHEPROG: the job's GOCACHE has what go put, none of the
+    // caches' actions (an output may be one a cache has too: outputs are
+    // named by their contents), and the caches are as they were.
+    std::size_t own = 0;
+    for (const auto& rel : WalkTree(Join(tmp, "gocache"))) {
+        if (!rel.ends_with("-a")) continue;
+        ++own;
+        EXPECT_FALSE(Exists(Join(caches()[0], rel)) || Exists(Join(caches()[1], rel))) << rel;
     }
-    auto [out, err] = build->CombinedOutput();
-    ASSERT_FALSE(err) << gopp::asStringView(out);
-    // One compile: the main package's.
-    std::istringstream lines{std::string(gopp::asStringView(out))};
-    std::string line;
-    std::vector<std::string> compiled;
-    while (std::getline(lines, line)) {
-        if (line.find("/compile -o") != std::string::npos) {
-            auto p = line.find(" -p ");
-            compiled.push_back(p == std::string::npos ? line : line.substr(p + 4, line.find(' ', p + 4) - p - 4));
+    EXPECT_GT(own, 0u);
+    EXPECT_EQ(snapshot(caches()[0]), stdFiles);
+    EXPECT_EQ(snapshot(caches()[1]), depFiles);
+}
+
+// GO-001 rule 9: with a go older than 1.24 the job's GOCACHE starts as a
+// copy of both caches, and go build still compiles only the main package.
+TEST_F(GoCachesTest, GO001_Rule9_WithAGoOlderThan1_24TheJobsGocacheStartsAsACopyOfTheCaches) {
+    write("svc/jolt.build", "task svc {\n  use rule.go.executable\n}\n");
+    auto first = run({"svc"});
+    ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
+    fps = fingerprints(first);
+    ASSERT_TRUE(fps.contains("go.stdcache") && fps.contains("go.depcache") && fps.contains("go.modules")) << printed;
+    const auto stdFiles = snapshot(caches()[0]), depFiles = snapshot(caches()[1]);
+    auto [code, out] = helper("build", "1.23.4", {"--pkg=."}, {"-x", "-trimpath", "-buildvcs=false", "-o", Join(base, "svc-program")});
+    ASSERT_EQ(code, 0) << out;
+    EXPECT_EQ(compiledPackages(out), std::vector<std::string>{"main"}) << out;
+    for (const auto& c : caches()) {
+        for (const auto& rel : WalkTree(c)) {
+            if (cacheEntry(rel)) {
+                EXPECT_TRUE(IsRegular(Join(tmp, "gocache", rel))) << rel;
+            }
         }
     }
-    EXPECT_EQ(compiled, std::vector<std::string>{"main"}) << gopp::asStringView(out);
+    EXPECT_EQ(snapshot(caches()[0]), stdFiles);
+    EXPECT_EQ(snapshot(caches()[1]), depFiles);
 }
 
 // GO-001-S13, for go test (GO-001 rule 9, GO-002 rule 3): the go.stdcache
 // and go.depcache jobs hold go test's vet results of the standard library
-// and the dependency modules, so that go test with the union of their
-// caches vets only the module's own packages.
-TEST_F(GoModulesTest, GO001_S13_GoTestCompilesAndVetsOnlyTheModulesOwnPackages) {
-    auto go = goOnPath();
-    if (!go) GTEST_SKIP() << "no go on PATH: the Go rules aren't tested (GO-001)";
-    write("jolt.workspace", std::string(workspaceText).replace(std::string(workspaceText).find("toolchain = \"gcc\""), 17, "toolchain = [\"gcc\", \"go\"]"));
+// and the dependency modules, so that go test with their caches compiles
+// and vets only the module's own packages. The go.test job reads them
+// through GOCACHEPROG, and a go.test job that compiles packages again
+// leaves them as they were: no file changed, none added.
+TEST_F(GoCachesTest, GO001_S13_GoTestCompilesAndVetsOnlyTheModulesOwnPackages) {
     write("svc/jolt.build", "task svc.test {\n  use rule.go.test\n}\n");
-    write("svc/main_test.go", "package main\n\nimport (\n\t\"net/http\"\n\t\"strings\"\n\t\"testing\"\n)\n\n"
-                              "func TestMain(t *testing.T) {\n\tif !strings.HasPrefix(http.StatusText(200), \"O\") {\n\t\tt.Fatal(\"no\")\n\t}\n}\n");
+    // The job's go reads the caches through Jolt's GOCACHEPROG, which the
+    // test programs it runs see in their environment.
+    write("svc/main_test.go", "package main\n\nimport (\n\t\"net/http\"\n\t\"os\"\n\t\"strings\"\n\t\"testing\"\n)\n\n"
+                              "func TestMain(t *testing.T) {\n\tif !strings.HasPrefix(http.StatusText(200), \"O\") {\n\t\tt.Fatal(\"no\")\n\t}\n"
+                              "\tif p := os.Getenv(\"GOCACHEPROG\"); !strings.Contains(p, \"jolt-go cacheprog\") {\n\t\tt.Fatalf(\"GOCACHEPROG=%q\", p)\n\t}\n}\n");
     write("svc/lib/lib.go", "package lib\n\nimport (\n\t\"encoding/json\"\n\n\t\"example.com/greet\"\n)\n\n"
                             "func Hello() string { b, _ := json.Marshal(greet.Hello()); return string(b) }\n");
     write("svc/lib/lib_test.go", "package lib\n\nimport \"testing\"\n\nfunc TestHello(t *testing.T) {\n\tif Hello() != `\"hello\"` {\n\t\tt.Fatal(Hello())\n\t}\n}\n");
@@ -412,36 +508,26 @@ TEST_F(GoModulesTest, GO001_S13_GoTestCompilesAndVetsOnlyTheModulesOwnPackages) 
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_NE(printed.find("succeeded go@linux-amd64-gcc go.stdcache ("), std::string::npos) << printed;
     EXPECT_NE(printed.find("succeeded svc.test@linux-amd64-gcc go.depcache svc ("), std::string::npos) << printed;
-
-    std::map<std::string, std::string> fps;
-    for (const auto& i : r.instances) {
-        for (std::size_t k = 0; k < i.jobs.size() && k < i.fingerprints.size(); ++k) fps[i.jobs[k].kind] = i.fingerprints[k];
-    }
+    fps = fingerprints(r);
     ASSERT_TRUE(fps.contains("go.stdcache") && fps.contains("go.depcache") && fps.contains("go.modules")) << printed;
-    const std::string tmp = Join(base, "gotmp");
-    const std::string gocache = Join(tmp, "gocache");
-    for (const char* kind : {"go.stdcache", "go.depcache"}) {
-        const std::string dir = cachedGocache(cache, fps[kind]);
-        ASSERT_TRUE(IsDir(dir)) << dir;
-        for (const auto& rel : WalkTree(dir)) {
-            if (IsDir(Join(dir, rel))) continue;
-            MkdirAll(Dir(Join(gocache, rel)));
-            ASSERT_TRUE(CopyFile(Join(dir, rel), Join(gocache, rel))) << rel;
-        }
-    }
+    const auto stdFiles = snapshot(caches()[0]), depFiles = snapshot(caches()[1]);
+
+    // An edit of a package: the go.test job compiles it again, and the
+    // caches it read are as they were.
+    write("svc/lib/lib.go", "package lib\n\nimport (\n\t\"encoding/json\"\n\n\t\"example.com/greet\"\n)\n\n"
+                            "// Hello, edited.\nfunc Hello() string { b, _ := json.Marshal(greet.Hello()); return string(b) }\n");
+    auto again = run({"svc.test"});
+    ASSERT_EQ(again.exit_code, 0) << errors(again) << printed;
+    EXPECT_NE(printed.find("svc.test@linux-amd64-gcc go.test"), std::string::npos) << printed;
+    EXPECT_EQ(printed.find("go.stdcache"), std::string::npos) << printed;
+    EXPECT_EQ(snapshot(caches()[0]), stdFiles);
+    EXPECT_EQ(snapshot(caches()[1]), depFiles);
+
     // go test as the go.test job runs it, with -x.
-    MkdirAll(Join(tmp, "home"));
-    auto test = gopp::os::exec::Command(*go, "test", "-x", "-trimpath", "-count=1", "./...");
-    test->Dir = Join(ws, "svc");
-    test->Env = gopp::os::Environ();
-    for (std::string v : {"HOME=" + Join(tmp, "home"), "GOCACHE=" + gocache, "GOPATH=" + Join(tmp, "gopath"), "GOMODCACHE=" + Join(cache, "artifacts", fps["go.modules"].substr(0, 2), fps["go.modules"], "files", "modcache"),
-                          std::string("GOFLAGS=-mod=mod"), std::string("GOPROXY=off"), std::string("GOSUMDB=off"), std::string("GOTOOLCHAIN=local"),
-                          std::string("GOENV=off"), std::string("GOWORK=off"), std::string("CGO_ENABLED=0")}) {
-        test->Env = gopp::append(test->Env, gopp::string(v));
-    }
-    auto [out, err] = test->CombinedOutput();
-    const std::string output(gopp::asStringView(out));
-    ASSERT_FALSE(err) << output;
+    const std::string version = goVersion();
+    ASSERT_TRUE(jolt::golang::HasCacheProg(version)) << version;
+    auto [code, output] = helper("test", version, {"--pkg=./..."}, {"-x", "-trimpath", "-count=1"});
+    ASSERT_EQ(code, 0) << output;
     // The packages it vets, by the ImportPath of each vet run's vet.cfg,
     // which -x prints: the module's own, none of std or of example.com/greet.
     std::set<std::string> vetted;
@@ -461,6 +547,12 @@ TEST_F(GoModulesTest, GO001_S13_GoTestCompilesAndVetsOnlyTheModulesOwnPackages) 
     for (const auto& p : vetted) EXPECT_TRUE(p == "example.com/svc" || p.starts_with("example.com/svc/")) << p << "\n" << output;
     EXPECT_TRUE(vetted.contains("example.com/svc/lib")) << output;
     EXPECT_LE(runs, 2 * vetted.size()) << output;
+    // And compiles only the module's own packages and their tests.
+    for (const auto& p : compiledPackages(output)) {
+        EXPECT_TRUE(p == "main" || p.starts_with("example.com/svc")) << p << "\n" << output;
+    }
+    EXPECT_EQ(snapshot(caches()[0]), stdFiles);
+    EXPECT_EQ(snapshot(caches()[1]), depFiles);
 }
 
 // GO-001 rule 9: the go.depcache job reads the go.modules job of the task

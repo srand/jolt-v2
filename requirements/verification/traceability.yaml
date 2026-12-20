@@ -5223,6 +5223,8 @@ requirements:
       - src/golang/primitives.hpp
       - src/golang/primitives.cpp
       - src/golang/helper.cpp
+      - src/golang/cacheprog.hpp
+      - src/golang/cacheprog.cpp
       - src/ident/go.hpp
       - src/ident/go.cpp
       - src/cxx/primitives.hpp
@@ -5245,7 +5247,7 @@ requirements:
         ref: tests/acceptance/go_test.cpp#GoTest.GO001_S05_CgoLinksACLibraryOfADependency
       # Rule 9: the go.stdcache and go.depcache jobs.
       - kind: acceptance
-        ref: tests/acceptance/go_modules_test.cpp#GoModulesTest.GO001_S13_TheStandardLibraryAndTheModulesAreCompiledOnceNotByEveryBuild
+        ref: tests/acceptance/go_modules_test.cpp#GoCachesTest.GO001_S13_TheStandardLibraryAndTheModulesAreCompiledOnceNotByEveryBuild
       - kind: acceptance
         ref: tests/acceptance/go_test.cpp#GoTest.GO001_S14_TwoGoTasksWithTheSameToolchainShareTheStandardLibrarysCache
       # The go.depcache job reads the go.modules job of the task instance
@@ -5257,9 +5259,21 @@ requirements:
       # VetImports, Importable), so that go test vets only the module's
       # own packages.
       - kind: acceptance
-        ref: tests/acceptance/go_modules_test.cpp#GoModulesTest.GO001_S13_GoTestCompilesAndVetsOnlyTheModulesOwnPackages
+        ref: tests/acceptance/go_modules_test.cpp#GoCachesTest.GO001_S13_GoTestCompilesAndVetsOnlyTheModulesOwnPackages
       - kind: unit
         ref: tests/golang/primitives_test.cpp#GO001.TheCacheJobsVetThePackagesAnotherModuleCanImport
+      # Rule 9 (amended 2026-12-20, 7504e9c3): with go 1.24 or later the
+      # go.build and go.test jobs read the caches in place through
+      # GOCACHEPROG (jolt-go cacheprog), which puts to the job's own
+      # GOCACHE; the S13 tests run the helper as the jobs do and check that
+      # the caches are unchanged and nothing was copied, and the go.test
+      # job's tests see GOCACHEPROG. With an older go, the copy.
+      - kind: unit
+        ref: tests/golang/cacheprog_test.cpp#CacheProgTest.GO001_Rule9
+      - kind: unit
+        ref: tests/golang/cacheprog_test.cpp#GO001.Rule9_GoHasCacheProgFrom1_24
+      - kind: acceptance
+        ref: tests/acceptance/go_modules_test.cpp#GoCachesTest.GO001_Rule9_WithAGoOlderThan1_24TheJobsGocacheStartsAsACopyOfTheCaches
   - id: GO-002
     implementation:
       - src/builtin/go.rules

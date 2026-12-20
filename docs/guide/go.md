@@ -57,8 +57,8 @@ empty `go.sum` for a module without any). The task has three jobs:
 - `go.modules` fetches the modules `go.sum` lists, see below;
 - `go.build` runs `go build -trimpath -buildvcs=false` with `GOOS` and
   `GOARCH` from the configuration's `os` and `arch` (`macos` is
-  `darwin`), `CGO_ENABLED=0`, `GOCACHE` in its temp directory, filled
-  with the Go build caches below, and the module cache as `GOMODCACHE`
+  `darwin`), `CGO_ENABLED=0`, `GOCACHE` in its temp directory, reading
+  the Go build caches below, and the module cache as `GOMODCACHE`
   with `GOFLAGS=-mod=mod`, `GOPROXY=off` and `GOSUMDB=off`;
 - the program, named after the package's directory (`svc`, or `server` for
   `package = "./cmd/server"`), is the task's `bin` artifact's program, so
@@ -86,7 +86,12 @@ below the module changes the paths of the candidates and builds again.
 
 `go.build` and `go.test` don't compile the standard library or the
 packages of the modules `go.sum` pins: two jobs that Jolt adds compile
-them once, and the job's `GOCACHE` starts as a copy of their caches
+them once, and the job reads their caches. With go 1.24 or later it runs
+go with `GOCACHEPROG` set to Jolt's Go helper (`jolt-go cacheprog`),
+which answers go's lookups from those caches in place, read-only, and
+then from the job's own `GOCACHE` in its temp directory, where it keeps
+everything go writes: nothing reaches the caches, and nothing is copied.
+With an older go, the job's `GOCACHE` starts as a copy of both caches
 (cloned where the file system can, never hard-linked, since go writes to
 its cache). So editing the module's own files compiles only its own
 packages, and `go test` vets only its own packages too.
