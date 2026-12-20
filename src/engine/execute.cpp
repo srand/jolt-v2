@@ -3809,7 +3809,7 @@ RunResult Executor::runReport(const RunRequest& req) {
 
     // ---- the merge, outside any sandbox, on the CPUs it declares (DSL-014),
     // taken before it is staged (ENGINE-005).
-    CpuGrant grant = AcquireCpus(cpus_, build_cpus_.get(), job.resources.cpus, std::chrono::seconds(60), jobserver_.get());
+    CpuGrant grant = AcquireCpus(cpus_, build_cpus_.get(), job.resources.cpus, std::chrono::seconds(60), jobserver_.get(), req.abandon);
     CpusToCaller toCaller{req, grant};  // ENGINE-003 rule 8
     CpusCounted counted = countCpus(req, grant);  // DIST-001 rule 26
     // Cancelled while it waited for them (ENGINE-003): never staged.
@@ -3951,7 +3951,7 @@ RunResult Executor::runCoverageReport(const RunRequest& req, const std::string& 
 
     // ---- the merge and the report, outside any sandbox, on the CPUs it
     // declares (rule 18, DSL-014), taken before it is staged (ENGINE-005).
-    CpuGrant grant = AcquireCpus(cpus_, build_cpus_.get(), job.resources.cpus, std::chrono::seconds(60), jobserver_.get());
+    CpuGrant grant = AcquireCpus(cpus_, build_cpus_.get(), job.resources.cpus, std::chrono::seconds(60), jobserver_.get(), req.abandon);
     CpusToCaller toCaller{req, grant};  // ENGINE-003 rule 8
     CpusCounted counted = countCpus(req, grant);  // DIST-001 rule 26
     if (req.abandon && req.abandon()) {
@@ -5206,7 +5206,7 @@ RunResult Executor::runArchive(const RunRequest& req, const std::string& root) {
     // ---- the packing, outside any sandbox and without a command, on the
     // CPUs it declares, 1 (FILES-002 rule 7), taken before it is staged
     // (ENGINE-005).
-    CpuGrant grant = AcquireCpus(cpus_, build_cpus_.get(), job.resources.cpus, std::chrono::seconds(60), jobserver_.get());
+    CpuGrant grant = AcquireCpus(cpus_, build_cpus_.get(), job.resources.cpus, std::chrono::seconds(60), jobserver_.get(), req.abandon);
     CpusToCaller toCaller{req, grant};  // ENGINE-003 rule 8
     CpusCounted counted = countCpus(req, grant);  // DIST-001 rule 26
     // Cancelled while it waited for them (ENGINE-003): never staged.
@@ -5993,7 +5993,7 @@ RunResult Executor::runOciRun(const RunRequest& req, const std::string& root) {
     }
 
     // The CPUs it runs on, machine-wide (ENGINE-005).
-    CpuGrant grant = AcquireCpus(cpus_, build_cpus_.get(), job.resources.cpus, std::chrono::seconds(60), jobserver_.get());
+    CpuGrant grant = AcquireCpus(cpus_, build_cpus_.get(), job.resources.cpus, std::chrono::seconds(60), jobserver_.get(), req.abandon);
     CpusToCaller toCaller{req, grant};  // ENGINE-003 rule 8
     CpusCounted counted = countCpus(req, grant);  // DIST-001 rule 26
     // Cancelled while it waited for them (ENGINE-003): never staged.
@@ -9076,7 +9076,8 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // (DSL-014), at most the CPU limit and the build's -j, or the slots it
     // gets of the jobserver; before its staging directory is made, so that
     // only the jobs that have their CPUs are staged at once. Waiting for
-    // them isn't staging: the job is ready until it has them (ENGINE-003).
+    // them isn't staging: the job is ready until it has them (ENGINE-003),
+    // and a stop that cancels it ends the wait at once (rule 14).
     const auto stagedBefore = std::chrono::steady_clock::now() - stagingStarted;
     if (staging) staging->Pause();
     // A test waits for the tests of its instance it may not run beside
@@ -9090,7 +9091,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // jolt compdb's compiles take none: nothing runs (IDE-002).
     CpuGrant grant = req.compdb ? CpuGrant()
                                 : AcquireCpus(cpus_, build_cpus_.get(), req.job ? req.job->resources.cpus : 1, std::chrono::seconds(60),
-                                              jobserver_.get());
+                                              jobserver_.get(), abandoned);
     CpusToCaller toCaller{req, grant};  // ENGINE-003 rule 8
     CpusCounted counted = countCpus(req, grant);  // DIST-001 rule 26
     const auto cpusGranted = std::chrono::steady_clock::now();

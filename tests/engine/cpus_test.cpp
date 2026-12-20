@@ -136,6 +136,58 @@ TEST_F(CpusTest, ENGINE005_S14_AJobThatHasWaitedTooLongStartsBeforeNewerJobs) {
     EXPECT_TRUE(bigGot) << "the job that needs both CPUs got them within 5 s";
 }
 
+// A job that waits for CPUs that another process holds is cancelled at
+// once by an interrupt (ENGINE-003 rule 14): it stops waiting, with none,
+// and the jobs that wait after it, and the other processes, still get the
+// CPUs once they are free.
+TEST_F(CpusTest, ENGINE003_Rule14_AJobWaitingForTheMachinesCpusStopsWaitingWhenCancelled) {
+    CpuSlots other(dir, 2), slots(dir, 2);  // another process holds both
+    CpuGrant held = other.Acquire(2);
+    std::atomic<bool> cancelled{false}, gaveUp{false}, laterGot{false};
+    gopp::sync::WaitGroup ts;
+    ts.Go([&] {
+        CpuGrant g = slots.Acquire(1, std::chrono::seconds(60), [&] { return cancelled.load(); });
+        EXPECT_TRUE(g.Cpus().empty());
+        gaveUp = true;
+    });
+    gopp::time::Sleep(std::chrono::milliseconds(100));
+    ts.Go([&] {  // waits after it, not cancelled
+        CpuGrant g = slots.Acquire(1);
+        EXPECT_EQ(g.Cpus().size(), 1u);
+        laterGot = true;
+    });
+    gopp::time::Sleep(std::chrono::milliseconds(100));
+    EXPECT_FALSE(gaveUp);
+    const auto at = std::chrono::steady_clock::now();
+    cancelled = true;
+    for (int k = 0; k < 100 && !gaveUp; ++k) gopp::time::Sleep(std::chrono::milliseconds(10));
+    EXPECT_TRUE(gaveUp) << "the cancelled job still waits after 1 s";
+    EXPECT_LT(std::chrono::steady_clock::now() - at, std::chrono::milliseconds(500));
+    EXPECT_FALSE(laterGot);
+    held = CpuGrant();  // the other process gives them back
+    ts.Wait();
+    EXPECT_TRUE(laterGot);
+}
+
+TEST_F(CpusTest, ENGINE003_Rule14_AJobWaitingForTheMachinesCpusAfterMinusJStopsWaitingWhenCancelled) {
+    CpuSlots other(dir, 2), slots(dir, 2);
+    BuildCpus build(2);
+    CpuGrant held = other.Acquire(2);
+    std::atomic<bool> cancelled{false}, gaveUp{false};
+    gopp::sync::WaitGroup ts;
+    ts.Go([&] {
+        CpuGrant g = AcquireCpus(slots, &build, 1, std::chrono::seconds(60), nullptr, [&] { return cancelled.load(); });
+        EXPECT_TRUE(g.Cpus().empty());
+        gaveUp = true;
+    });
+    gopp::time::Sleep(std::chrono::milliseconds(100));
+    cancelled = true;
+    for (int k = 0; k < 100 && !gaveUp; ++k) gopp::time::Sleep(std::chrono::milliseconds(10));
+    EXPECT_TRUE(gaveUp);
+    ts.Wait();
+    EXPECT_EQ(build.Held(), 0) << "the build's CPU it took first went back";
+}
+
 // jolt build -j (ENGINE-005): each build's jobs take at most -j CPUs, on
 // top of the machine's limit.
 namespace {

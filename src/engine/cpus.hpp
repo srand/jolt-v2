@@ -7,6 +7,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -130,7 +131,8 @@ public:
     // and takes them. A job that has waited longer than starvation holds
     // back the build's others until it has its CPUs; several such jobs get
     // them in the order they started to wait, as the machine's limit does.
-    BuildCpuGrant Acquire(int n, std::chrono::seconds starvation = std::chrono::seconds(60));
+    // Gives up, with no CPUs, once abandoned says so (ENGINE-003 rule 14).
+    BuildCpuGrant Acquire(int n, std::chrono::seconds starvation = std::chrono::seconds(60), const std::function<bool()>& abandoned = {});
     // Takes one CPU of the build's limit if one is free and no job is held
     // back waiting for its CPUs, without waiting (ENGINE-005 rule 14).
     std::optional<BuildCpuGrant> TryAcquire();
@@ -166,8 +168,9 @@ public:
     // semaphore on Windows). A job that can't get n
     // runs once no other job holds slots, on those it holds then. Jobs take
     // their slots one at a time, so that none waits holding part of them
-    // while another does too.
-    JobserverGrant Acquire(int n);
+    // while another does too. Gives up, with no slots, once abandoned says
+    // so (ENGINE-003 rule 14).
+    JobserverGrant Acquire(int n, const std::function<bool()>& abandoned = {});
 
     // From now on, SIGINT and SIGTERM first give back every slot that a
     // Jobserver of this process holds, then end the process as they would
@@ -262,8 +265,10 @@ public:
     // Waits until n CPUs (at most the limit) are free and takes them. A job
     // that has waited longer than starvation holds back the others until it
     // has its CPUs (ENGINE-005). Also waits while available memory is below
-    // the threshold.
-    CpuGrant Acquire(int n, std::chrono::seconds starvation = std::chrono::seconds(60));
+    // the threshold. Gives up, with no CPUs, once abandoned says so: a job
+    // cancelled while it waits, as an interrupt cancels it, ends at once
+    // (ENGINE-003 rule 14), checked every 20 ms.
+    CpuGrant Acquire(int n, std::chrono::seconds starvation = std::chrono::seconds(60), const std::function<bool()>& abandoned = {});
     // Takes one CPU if one is free and no job is held back waiting for its
     // CPUs, without waiting, whatever the available memory: for a thread
     // that hashes files for the workspace index (ENGINE-005 rule 14).
@@ -279,9 +284,11 @@ private:
 // The CPUs of a job that executes commands and declares cpus (DSL-014):
 // first of its build's -j limit, if build isn't null, or else of the
 // jobserver, if jobserver isn't null, then of the machine's CPU limit
-// (ENGINE-005). It gets at most the smallest of the limits.
+// (ENGINE-005). It gets at most the smallest of the limits. Once abandoned
+// says so, it stops waiting and gets none (ENGINE-003 rule 14).
 CpuGrant AcquireCpus(CpuSlots& machine, BuildCpus* build, std::int64_t cpus,
-                     std::chrono::seconds starvation = std::chrono::seconds(60), Jobserver* jobserver = nullptr);
+                     std::chrono::seconds starvation = std::chrono::seconds(60), Jobserver* jobserver = nullptr,
+                     const std::function<bool()>& abandoned = {});
 
 // Whether available memory is at least the threshold: 10% of total RAM
 // (ENGINE-005).

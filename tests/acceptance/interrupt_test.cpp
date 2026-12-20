@@ -1,6 +1,7 @@
 // Interrupting jolt build (ENGINE-003 rules 10 and 13): through the build
 // session on real workspaces whose jobs run in sandboxes, with the
 // interrupts sent as jolt build relays SIGINT and SIGTERM.
+#include "engine/cpus.hpp"
 #include "engine/session.hpp"
 #include "sandbox/helper.hpp"
 #include "sandbox/sandbox.hpp"
@@ -244,6 +245,37 @@ TEST_F(InterruptTest, ENGINE003_S11_BothInterruptsAtOnceCancelTheRunningJob) {
     auto took = returned - sentAt();
     EXPECT_LT(took, std::chrono::seconds(5)) << secs(took) << " s";
     EXPECT_FALSE(cached("lib"));
+}
+
+TEST_F(InterruptTest, ENGINE003_Rule14_AnInterruptCancelsAJobWaitingForTheMachinesCpusAtOnce) {
+    // Another process holds the machine's one CPU: lib's job waits for it,
+    // ready (ENGINE-005), until the interrupt, which cancels it at once
+    // (rule 14) rather than once the CPU is free. The other process gives
+    // it back after 30 s, so that a job that keeps waiting ends the test.
+    slow("lib", "0");
+    const std::string slots = Join(Dir(ws), "cpus");
+    CpuSlots other(slots, 1);
+    auto held = std::make_shared<CpuGrant>(other.Acquire(1));
+    auto giveBack = gopp::time::AfterFunc(std::chrono::seconds(30), [held] { *held = CpuGrant(); });
+    tweak = [&](SessionOptions& o) {
+        o.cpus = 1;
+        o.cpu_slots_dir = slots;
+    };
+    // Once lib's job has waited through a few statuses with nothing else
+    // running.
+    auto waited = std::make_shared<int>(0);
+    auto r = run({"lib"}, [waited](const BuildStatus& s) {
+        if (s.waiting == 0 || s.running > 0) return 0;
+        return ++*waited == 5 ? 1 : 0;
+    });
+    auto returned = Clock::now();
+    giveBack->Stop();
+    EXPECT_EQ(r.exit_code, 130) << errors(r) << out();
+    EXPECT_EQ(stateOf(r, "job", libJob), State::cancelled) << out();
+    auto took = returned - sentAt();
+    EXPECT_LT(took, std::chrono::seconds(5)) << secs(took) << " s\n" << out();
+    EXPECT_FALSE(cached("lib"));
+    EXPECT_TRUE(staged().empty());
 }
 
 TEST_F(InterruptTest, ENGINE003_AnInterruptStopsAKeepGoingBuildToo) {

@@ -425,7 +425,7 @@ bool EnoughMemory() {
 #endif
 }
 
-BuildCpuGrant BuildCpus::Acquire(int n, std::chrono::seconds starvation) {
+BuildCpuGrant BuildCpus::Acquire(int n, std::chrono::seconds starvation, const std::function<bool()>& abandoned) {
     n = std::clamp(n, 1, limit_);  // asking for more than -j gets -j
     auto start = std::chrono::steady_clock::now();
     std::uint64_t me;
@@ -449,6 +449,11 @@ BuildCpuGrant BuildCpus::Acquire(int n, std::chrono::seconds starvation) {
                 if (starving) starving_.erase(starving_.begin());
                 return BuildCpuGrant(this, n);
             }
+        }
+        if (abandoned && abandoned()) {
+            std::lock_guard lock(mu_);
+            std::erase(starving_, me);
+            return BuildCpuGrant();
         }
         pause();
     }
@@ -476,7 +481,7 @@ std::optional<CpuGrant> CpuSlots::TryAcquire() {
     return CpuGrant({st.cpuOf(k)}, state_, {k});
 }
 
-CpuGrant CpuSlots::Acquire(int want, std::chrono::seconds starvation) {
+CpuGrant CpuSlots::Acquire(int want, std::chrono::seconds starvation, const std::function<bool()>& abandoned) {
     auto st = state_;
     detail::CpuSlotsState::Waiter w;
     w.want = want;
@@ -490,14 +495,39 @@ CpuGrant CpuSlots::Acquire(int want, std::chrono::seconds starvation) {
     // A new job to look at: the poller looks at once.
     if (!w.poll) st->kick.trySend(1);
     for (;;) {
+        // Cancelled while it waits (ENGINE-003 rule 14): it waits no
+        // longer, and another waiting job polls if it did. Asked outside
+        // mu, which the build's own locks mustn't be taken under.
+        const bool gaveUp = abandoned && abandoned();
         bool poll;
         {
             std::lock_guard lock(st->mu);
             if (w.granted) break;
+            if (gaveUp) {
+                std::erase(st->waiters, &w);
+                // Held back no longer, if it was the job held back: the
+                // other processes' jobs may start.
+                if (st->gateExclusive && std::none_of(st->waiters.begin(), st->waiters.end(), [](auto* x) { return x->starving; })) {
+                    if (st->gate) unlock(st->gate);
+                    st->gateExclusive = false;
+                }
+                if (w.poll) {
+                    if (st->waiters.empty()) {
+                        st->polling = false;
+                    } else {
+                        st->waiters.front()->poll = true;
+                        st->waiters.front()->wake.trySend(1);
+                    }
+                }
+                return CpuGrant();
+            }
             poll = w.poll;
         }
         if (!poll) {
-            w.wake.recv();  // granted, or the poller now
+            // Granted, or the poller now; with abandoned, it looks again
+            // every 20 ms.
+            if (!abandoned) w.wake.recv();
+            else gopp::select(gopp::recv(w.wake, [](int) {}), gopp::recv(gopp::time::After(gopp::time::Millisecond * 20), [](gopp::time::Time) {}));
             continue;
         }
         // The recorded limit, which another process may have replaced
@@ -753,11 +783,12 @@ Jobserver::Read Jobserver::readToken(int fd, JobserverGrant& g) {
 #endif
 }
 
-JobserverGrant Jobserver::Acquire(int n) {
+JobserverGrant Jobserver::Acquire(int n, const std::function<bool()>& abandoned) {
     n = std::max(1, n);
     std::lock_guard one(acquiring_);
     JobserverGrant g(this);
     for (;;) {
+        if (abandoned && abandoned()) return JobserverGrant();  // g gives back what it took
         {
             std::lock_guard lock(mu_);
             if (!g.implicit_ && implicit_free_ && g.Count() < n) {
@@ -827,26 +858,29 @@ void Jobserver::release(JobserverGrant& g) {
     g.counted_ = false;
 }
 
-CpuGrant AcquireCpus(CpuSlots& machine, BuildCpus* build, std::int64_t cpus, std::chrono::seconds starvation, Jobserver* jobserver) {
+CpuGrant AcquireCpus(CpuSlots& machine, BuildCpus* build, std::int64_t cpus, std::chrono::seconds starvation, Jobserver* jobserver,
+                     const std::function<bool()>& abandoned) {
     int n = static_cast<int>(std::clamp<std::int64_t>(cpus, 1, machine.Limit()));
     if (!build && jobserver) {
         // The jobserver's slots first, then as many of the machine's CPUs:
         // a job that got fewer slots than it needs runs on those, and
         // ${cpus} gives their number.
-        JobserverGrant slots = jobserver->Acquire(n);
-        CpuGrant grant = machine.Acquire(slots.Count(), starvation);
+        JobserverGrant slots = jobserver->Acquire(n, abandoned);
+        if (slots.Count() == 0) return CpuGrant();  // abandoned
+        CpuGrant grant = machine.Acquire(slots.Count(), starvation, abandoned);
         grant.Hold(std::move(slots));
         return grant;
     }
-    if (!build) return machine.Acquire(n, starvation);
+    if (!build) return machine.Acquire(n, starvation, abandoned);
     // A job that needs more than -j gets -j, and ${cpus} gives it. The
     // build's CPUs are taken first, so that a job waiting for them holds
     // none of the machine's. The machine's 60 s hold-back counts from when
     // it has them: only the machine's CPUs are shared with other builds,
     // and a build's own -j mustn't hold back the others.
     n = std::min(n, build->Limit());
-    BuildCpuGrant mine = build->Acquire(n, starvation);
-    CpuGrant grant = machine.Acquire(n, starvation);
+    BuildCpuGrant mine = build->Acquire(n, starvation, abandoned);
+    if (abandoned && abandoned()) return CpuGrant();  // mine gives its CPUs back
+    CpuGrant grant = machine.Acquire(n, starvation, abandoned);
     grant.Hold(std::move(mine));
     return grant;
 }

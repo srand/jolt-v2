@@ -255,7 +255,9 @@ requirements:
   # build (src/engine/sigexit, src/cli/build.cpp), which the first stops as
   # a failure would, also with --keep-going (Build::Interrupt): running jobs
   # finish and publish, a job still waiting for a device or its CPUs (ready,
-  # ENGINE-005 rule 21) is cancelled once it gets them, discover and parse
+  # ENGINE-005 rule 21) stops waiting and is cancelled at once (rule 14;
+  # DeviceLock::Acquire's and AcquireCpus's abandoned, asked every 20 ms,
+  # also while other processes hold the machine's CPUs), discover and parse
   # jobs that start afterwards end as cancelled, and with --remote the
   # scheduler is sent StopBuild. The second kills the sandboxes of the jobs
   # running on the client (sandbox::Cancel), sends StopBuild with
@@ -349,7 +351,18 @@ requirements:
       - src/engine/session.hpp
       - src/engine/discover.hpp
       - src/engine/discover.cpp
+      - src/engine/cpus.hpp
+      - src/engine/cpus.cpp
     evidence:
+      # Rule 14: a job waiting for CPUs that another process holds, or for
+      # -j's, stops waiting when it is cancelled, and the interrupt ends
+      # the build at once.
+      - kind: unit
+        ref: tests/engine/cpus_test.cpp#CpusTest.ENGINE003_Rule14_AJobWaitingForTheMachinesCpusStopsWaitingWhenCancelled
+      - kind: unit
+        ref: tests/engine/cpus_test.cpp#CpusTest.ENGINE003_Rule14_AJobWaitingForTheMachinesCpusAfterMinusJStopsWaitingWhenCancelled
+      - kind: acceptance
+        ref: tests/acceptance/interrupt_test.cpp#InterruptTest.ENGINE003_Rule14_AnInterruptCancelsAJobWaitingForTheMachinesCpusAtOnce
       # Rules 10 and 14: a probe's process group (Linux) or job object
       # (Windows) is killed with what it started; and an interrupt reaches
       # jolt build's handler as a signal (Linux) or Ctrl-Break (Windows).
