@@ -1659,6 +1659,7 @@ requirements:
       # pass_only), and the helpers' own errors go to their stderr.
       - src/ident/run.hpp
       - src/ident/run.cpp
+      - src/golang/helper.cpp
       - src/rust/helper.cpp
       - src/zig/helper.cpp
       - src/java/helper.cpp
@@ -1669,11 +1670,15 @@ requirements:
       - src/cxx/splitdebug.cpp
     evidence:
       # Rules 7 and 28 through Jolt's helpers: Output passing each stream
-      # (unit), and a compile error of cargo, zig and javac, and cargo
-      # test's own lines, reaching the client as the job's
+      # (unit), and a compile error of go build, go test, cargo, zig and
+      # javac, and cargo test's own lines, reaching the client as the job's
       # stderr, the test results as its stdout.
       - kind: unit
         ref: tests/ident/ident_test.cpp#ENGINE006.Output
+      - kind: acceptance
+        ref: tests/acceptance/go_test.cpp#GoTest.ENGINE006_ACompileErrorOfGoBuildIsTheJobsStderr
+      - kind: acceptance
+        ref: tests/acceptance/go_test.cpp#GoTest.ENGINE006_ACompileErrorOfGoTestIsTheJobsStderr
       - kind: acceptance
         ref: tests/acceptance/rust_test.cpp#RustTest.ENGINE006_ACompileErrorOfRustcIsTheJobsStderr
       - kind: acceptance

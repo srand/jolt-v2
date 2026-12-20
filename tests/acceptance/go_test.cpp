@@ -39,6 +39,9 @@ class GoTest : public ::testing::Test {
 protected:
     std::string base, ws, cache;
     std::string printed;
+    // What the jobs' commands wrote to stdout and to stderr (ENGINE-006
+    // rules 7 and 28).
+    std::string jobStdout, jobStderr;
     std::string version;  // the go on PATH's, as 1.26.8
     std::string minor;    // as 1.26
 
@@ -77,6 +80,8 @@ protected:
     int verbosity = 0;
     SessionResult run(std::vector<std::string> requests) {
         printed.clear();
+        jobStdout.clear();
+        jobStderr.clear();
         SessionOptions o;
         o.verbosity = verbosity;
         o.cwd = ws;
@@ -84,6 +89,10 @@ protected:
         o.cache_dir = cache;
         o.run_jobs = true;
         o.print = [this](const std::string& s) { printed += s; };
+        o.print_job = [this](const std::string& line, const std::vector<jolt::sandbox::OutputPart>& output) {
+            printed += line + jolt::sandbox::JoinOutput(output);
+            for (const auto& p : output) (p.to_stderr ? jobStderr : jobStdout) += p.data;
+        };
         return RunSession(o);
     }
     static std::string errors(const SessionResult& r) {
@@ -191,6 +200,30 @@ TEST_F(GoTest, GO001_S02_EditingAGoSourceBuildsTheProgramAgain) {
     EXPECT_TRUE(ranOne(r, "go.build svc")) << printed;
     EXPECT_FALSE(ranOne(r, "go.modules")) << printed;
     EXPECT_EQ(runProgram(out("svc/bin/svc")), "edited\n");
+}
+
+// ENGINE-006 rules 7 and 28: the compiler's error, which go build prints
+// on stderr, reaches the client as the job's stderr, through Jolt's Go
+// helper, and in red on a terminal.
+TEST_F(GoTest, ENGINE006_ACompileErrorOfGoBuildIsTheJobsStderr) {
+    write("svc/main.go", "package main\n\nfunc main() {\n\tunused := 1\n}\n");
+    auto r = run({"svc"});
+    ASSERT_NE(r.exit_code, 0) << printed;
+    EXPECT_NE(jobStderr.find("declared and not used"), std::string::npos) << "stderr:\n" << jobStderr << "\nstdout:\n" << jobStdout;
+    EXPECT_EQ(jobStdout.find("declared and not used"), std::string::npos) << jobStdout;
+}
+
+// The same for go test, whose -json reports a package's build output in
+// its events (Go 1.24 and later) or on stderr: the job's stderr, as go
+// test prints it without -json; the test results stay its stdout.
+TEST_F(GoTest, ENGINE006_ACompileErrorOfGoTestIsTheJobsStderr) {
+    testModule();
+    write("svc/store/store.go", "package store\n\nfunc Put(k string) string {\n\tunused := 1\n\treturn k\n}\n");
+    auto r = run({"svc.test"});
+    ASSERT_NE(r.exit_code, 0) << printed;
+    EXPECT_NE(jobStderr.find("declared and not used"), std::string::npos) << "stderr:\n" << jobStderr << "\nstdout:\n" << jobStdout;
+    EXPECT_EQ(jobStdout.find("declared and not used"), std::string::npos) << jobStdout;
+    EXPECT_NE(jobStdout.find("ok  \texample.com/svc/parse"), std::string::npos) << jobStdout;
 }
 
 TEST_F(GoTest, GO001_S03_AConfigurationWithoutAGoToolchainCantBuildGo) {

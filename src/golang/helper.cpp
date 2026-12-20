@@ -88,7 +88,11 @@ std::string quoted(const std::string& s) {
     return "\"" + s + "\"";
 }
 
-void print(const std::string& s) { (void)gos::Stdout.WriteString(s); }
+// The helper's own errors, and go's stderr when the helper prints it once
+// go is done, on its stderr; what go test prints without -json on the
+// stream it prints it to (ENGINE-006 rules 7 and 28).
+void print(const std::string& s) { (void)gos::Stderr.WriteString(s); }
+void printTo(bool toStderr, const std::string& s) { (void)(toStderr ? gos::Stderr : gos::Stdout).WriteString(s); }
 
 int exitCode(int status) {
     if (status == -1) return 127;
@@ -235,9 +239,10 @@ private:
 
     // go with args in the module directory, or dir: its exit code and
     // output. With stdout_file, its stdout goes there and the output is
-    // stderr's.
+    // stderr's. With show, what it prints also goes to the helper's stdout
+    // and stderr as it prints it, each to the stream it printed it to.
     std::pair<int, std::string> go(std::vector<std::string> args, const std::string& stdout_file = {}, const std::string& goflags = {},
-                                   bool inModule = true, const std::string& dir = {}) const {
+                                   bool inModule = true, const std::string& dir = {}, bool show = false) const {
         args.insert(args.begin(), o_.go);
         ident::OutputOptions opts;
         opts.dir = dir.empty() ? o_.module : dir;
@@ -254,6 +259,8 @@ private:
             }
         }
         opts.stdout_file = stdout_file;
+        opts.pass_stdout = show;
+        opts.pass_stderr = show;
         int status = -1;
         std::string failed;
         opts.wait_status = &status;
@@ -326,8 +333,7 @@ private:
         for (auto& a : common()) args.push_back(a);
         args.insert(args.end(), o_.flags.begin(), o_.flags.end());
         args.push_back("std");
-        auto [code, output] = go(args, {}, {}, false);
-        print(output);
+        auto [code, output] = go(args, {}, {}, false, {}, true);
         if (code != 0) return code;
         std::vector<std::string> imports;
         for (const auto& p : buildable("std", false)) {
@@ -454,8 +460,7 @@ private:
         for (auto& a : common()) args.push_back(a);
         args.insert(args.end(), o_.flags.begin(), o_.flags.end());
         args.insert(args.end(), o_.pkgs.begin(), o_.pkgs.end());
-        auto [code, output] = go(args);
-        print(output);
+        auto [code, output] = go(args, {}, {}, true, {}, true);
         if (code != 0) return code;
         return writeDepfile(false);
     }
@@ -470,10 +475,16 @@ private:
         if (!o_.coverage.empty()) args.push_back("-coverprofile=" + profile);
         args.insert(args.end(), o_.pkgs.begin(), o_.pkgs.end());
         std::string json = filepath::Join(o_.tmp, "test.json").str();
-        auto [code, stderrText] = go(args, json);
+        const int code = go(args, json, {}, true, {}, true).first;
         const std::string eventsJson = readText(json);
-        // What go test prints without -json: the output of its events.
-        std::string text;
+        // What go test prints without -json: the output of its events, a
+        // package's build output on stderr, as go test writes it, the rest
+        // on stdout; its stderr went to the helper's as go wrote it.
+        std::vector<std::pair<bool, std::string>> text;  // (to stderr, text)
+        auto add = [&](bool toStderr, std::string t) {
+            if (!text.empty() && text.back().first == toStderr) text.back().second += t;
+            else text.emplace_back(toStderr, std::move(t));
+        };
         auto events = ParseTestEvents(eventsJson);
         std::vector<PackageResult> packages;
         if (auto* p = std::get_if<std::vector<PackageResult>>(&events)) packages = *p;
@@ -482,12 +493,12 @@ private:
         while (std::getline(lines, line)) {
             gopp::json::Value v;
             if (line.starts_with("{") && !gopp::json::Unmarshal(std::string_view(line), &v) && v.IsObject() && v["Output"].IsString()) {
-                text += v["Output"].AsString().str();
+                add(v["Action"].IsString() && v["Action"].AsString().str() == "build-output", v["Output"].AsString().str());
             } else if (!line.starts_with("{")) {
-                text += line + "\n";
+                add(false, line + "\n");
             }
         }
-        print(stderrText + text);
+        for (const auto& [toStderr, t] : text) printTo(toStderr, t);
         if (!o_.report.empty()) {
             (void)gos::MkdirAll(filepath::Dir(o_.report), 0777);
             writeText(o_.report, JUnit(packages));
