@@ -256,15 +256,7 @@ struct RemoteBuild::State : std::enable_shared_from_this<State> {
             std::lock_guard g(mu);
             if (open) {
                 if (!answer->Opened) return fail(Failure{codes::Internal, "the scheduler didn't answer the open with opened"});
-                choices.assign(o.toolchains.size(), Choice{});
-                const auto& ts = answer->Opened->Toolchains;
-                for (std::size_t i = 0; i < ts.size() && i < choices.size(); ++i) {
-                    if (!ts[i]) continue;
-                    choices[i].identity = text(ts[i]->Identity);
-                    choices[i].triple = str(ts[i]->Triple);
-                    choices[i].clang_tidy = text(ts[i]->ClangTidy);
-                    choices[i].unavailable = ts[i]->Unavailable;
-                }
+                takeChoices(*answer->Opened);
                 // A resubmit (DIST-004): every job that isn't final, with
                 // its job id and without deps (cluster jobs never have deps
                 // here: a job is submitted once what it reads is final).
@@ -324,6 +316,24 @@ struct RemoteBuild::State : std::enable_shared_from_this<State> {
                 for (const auto& e : sent) {
                     if (e.Seq > got) resend.push_back(e);
                 }
+                if (!opened) {
+                    // The first open reached the scheduler but its answer
+                    // didn't reach the client, whose retry was told the
+                    // build is already open: this attach takes its place.
+                    // The opened event comes in the replay, with the
+                    // toolchain choices; what follows an open, the Nix
+                    // batches, goes now (DIST-005).
+                    choices.assign(o.toolchains.size(), Choice{});
+                    for (const auto& batch : nixBatches) {
+                        pb::ClientEvent e;
+                        e.Seq = ++seq;
+                        e.NixDerivations = make_ptr<pb::NixDerivations>(batch);
+                        sent.push_back(e);
+                        resend.push_back(e);
+                    }
+                    openedAt = std::chrono::steady_clock::now();
+                    opened = true;
+                }
             }
         }
         for (const auto& e : resend) {
@@ -340,6 +350,20 @@ struct RemoteBuild::State : std::enable_shared_from_this<State> {
         auto self = shared_from_this();
         gopp::go([self, s] { self->read(s); });
         return {};
+    }
+
+    // The scheduler's toolchain choices of the open, under mu.
+    void takeChoices(const pb::BuildOpened& ev) {
+        choices.assign(o.toolchains.size(), Choice{});
+        const auto& ts = ev.Toolchains;
+        for (std::size_t i = 0; i < ts.size() && i < choices.size(); ++i) {
+            if (!ts[i]) continue;
+            choices[i].identity = text(ts[i]->Identity);
+            choices[i].triple = str(ts[i]->Triple);
+            choices[i].clang_tidy = text(ts[i]->ClangTidy);
+            choices[i].unavailable = ts[i]->Unavailable;
+        }
+        cond.Broadcast();
     }
 
     // Reaches the scheduler again after the stream ended (principles.md,
@@ -443,7 +467,12 @@ struct RemoteBuild::State : std::enable_shared_from_this<State> {
                 if (e.Seq <= lastEvent) return;  // replayed, already handled
                 lastEvent = e.Seq;
             }
-            if (e.Toolchain) {
+            if (e.Opened) {
+                // Replayed to an attach that took the place of the first
+                // open (connect), or to one before any other event: the
+                // choices of the open, which later events change.
+                takeChoices(*e.Opened);
+            } else if (e.Toolchain) {
                 std::size_t i = e.Toolchain->RequestIndex;
                 if (i < choices.size()) {
                     choices[i].identity = text(e.Toolchain->Identity);
@@ -616,10 +645,24 @@ std::variant<std::unique_ptr<RemoteBuild>, std::string> RemoteBuild::Open(Remote
 
     std::lock_guard send(s->sendMu);
     std::size_t attempt = 0;
+    bool open = true;
     for (;;) {
-        Failure f = s->connect(true);
+        Failure f = s->connect(open);
         if (f.ok()) break;
         const std::string& u = s->o.url;
+        // An open that timed out may have reached the scheduler: its retry
+        // is told the build is already open and attaches to it instead
+        // (contracts/scheduler.proto, Builds.Build); a build dropped
+        // meanwhile is opened again.
+        if (open && f.code == codes::AlreadyExists) {
+            s->debug(std::format("the scheduler {} already has the build open: attaching to it", u));
+            open = false;
+            continue;
+        }
+        if (!open && f.code == codes::NotFound) {
+            open = true;
+            continue;
+        }
         switch (f.code) {
         case codes::Unauthenticated: return std::format("the scheduler {} refused the token: {}", u, f.message);
         case codes::PermissionDenied:

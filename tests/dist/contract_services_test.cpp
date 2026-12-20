@@ -1288,6 +1288,45 @@ TEST(ContractDIST004, TheClientResubmitsInMessagesOfAtMostSixteenMiB) {
     EXPECT_TRUE(resubmitReachesARestartedScheduler(256, 70 << 10, debug)) << debug;
 }
 
+// Builds.Build, open: "A build id the scheduler already keeps ends the call
+// with ALREADY_EXISTS; the client attaches to it instead." The scheduler
+// keeps the build from an open whose answer the client never got (a first
+// open that timed out, here a call of the same token that reads no answer):
+// the client's open is told ALREADY_EXISTS and attaches, without failing,
+// and the build goes on.
+TEST(ContractDIST004, AnOpenRetriedAfterItsAnswerWasLostAttachesToTheBuild) {
+    Cluster c;
+    RemoteOptions o;
+    o.url = "https://" + c.addr;
+    o.ca_pem = testcert::localhostCert;
+    o.token = std::string(ciToken);
+    o.build_id = jolt::cache::NewBuildId();
+    o.fingerprint_format_version = jolt::ident::FormatVersion;
+    o.jolt_version = "0.1.0";
+    o.answer_timeout = 2s;
+    auto lines = std::make_shared<std::pair<gopp::sync::Mutex, std::string>>();
+    o.debug = [lines](const std::string& l) {
+        std::lock_guard g(lines->first);
+        lines->second += l + "\n";
+    };
+    const std::string b(reinterpret_cast<const char*>(o.build_id.data()), o.build_id.size());
+    ClientCall first(c);
+    ASSERT_FALSE(first.open(b));
+    ASSERT_TRUE(c.waitFor([&](Scheduler& s) { return s.HasBuild(b); }));
+    auto opened = RemoteBuild::Open(o);
+    ASSERT_TRUE(std::holds_alternative<std::unique_ptr<RemoteBuild>>(opened)) << std::get<std::string>(opened);
+    auto rb = std::move(std::get<std::unique_ptr<RemoteBuild>>(opened));
+    {
+        std::lock_guard g(lines->first);
+        EXPECT_TRUE(contains(lines->second, "already has the build open: attaching to it")) << lines->second;
+    }
+    auto id = rb->Submit(clusterJob(0)->Description, true);
+    EXPECT_TRUE(c.waitFor([&](Scheduler& s) { return s.StateOf(b, id).has_value(); }));
+    // The call of the lost answer is no longer the build's.
+    auto err = endOf(first.s);
+    EXPECT_EQ(codeOf(err), codes::FailedPrecondition) << err;
+}
+
 // A job whose description alone is larger than 16 MiB can't be sent below
 // the limit: neither requirement nor contract says more, so the client fails
 // that job, naming the limit, without sending it, and the build goes on.
