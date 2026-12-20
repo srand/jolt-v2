@@ -292,7 +292,7 @@ static void cc_version(const char* cc, char* out, size_t size) {
 /* go env GOROOT GOVERSION; go list ... <patterns>: their packages in the
    module of the current directory, example.com/svc; go test -json ...
    <patterns>; go build ... -o <program>, which with CGO_ENABLED=1 runs
-   $CC. */
+   $CC; go build ... without -o, which writes $GOCACHE/README. */
 static int go(int argc, char** argv) {
     if (argc < 2) return 2;
     if (!strcmp(argv[1], "env")) {
@@ -335,6 +335,23 @@ static int go(int argc, char** argv) {
         fprintf(f, "\n");
         fclose(f);
         chmod(argv[k + 1], 0755);
+        return 0;
+    }
+    /* go build without -o, as go build std (GO-001 rule 9): only its
+       cache, where it writes a README naming the go that wrote it. */
+    if (!strcmp(argv[1], "build")) {
+        const char* cache = getenv("GOCACHE");
+        if (!cache) return 0;
+        mkdir(cache, 0777);
+        char file[4200];
+        snprintf(file, sizeof file, "%s/README", cache);
+        FILE* f = fopen(file, "w");
+        if (!f) {
+            perror(file);
+            return 1;
+        }
+        fprintf(f, "cache of %s 1.22.5 for %s/%s\n", argv[0], getenv("GOOS"), getenv("GOARCH"));
+        fclose(f);
         return 0;
     }
     fprintf(stderr, "go: %s isn't supported\n", argv[1]);
