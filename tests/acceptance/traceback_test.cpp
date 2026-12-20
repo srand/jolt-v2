@@ -108,6 +108,9 @@ int main() {
 
 // The go++ program of S01: wait_forever sleeps on line 12, on the main
 // thread, until SIGQUIT comes, and go++'s runtime prints the traceback.
+// main sleeps first, which starts go++'s runtime: that is done on the
+// first sleep, and a SIGQUIT that came while it was, in musl's memset,
+// which has no unwind tables, would get a traceback of that frame alone.
 const char* goppMainText = R"(#include <gopp/fmt.hpp>
 #include <gopp/time.hpp>
 
@@ -123,7 +126,7 @@ const char* goppMainText = R"(#include <gopp/fmt.hpp>
   }
 }
 
-int main() { wait_forever(); }
+int main() { gopp::time::Sleep(gopp::time::Millisecond); wait_forever(); }
 )";
 
 // A library built elsewhere, as files of the workspace: its headers and
@@ -297,6 +300,19 @@ TEST_F(TracebackTest, CXX018_S01_AReleaseTracebackProgramNamesFunctionsFilesAndL
     gopp::bufio::Reader lines(out);
     auto [ready, rerr] = lines.ReadString('\n');
     ASSERT_EQ(ready, "ready\n");
+    // The line can come before the main thread is back from writing it:
+    // SIGQUIT is sent once the main thread sleeps (its state in
+    // /proc/<pid>/stat, after the command's name in parentheses, is S), on
+    // line 12, so that its traceback names that line, not line 8.
+    const std::string stat = "/proc/" + std::to_string(p->Process->Pid) + "/stat";
+    auto sleeping = [&] {
+        const std::string s = ReadFile(stat);
+        const size_t paren = s.rfind(')');
+        return paren != std::string::npos && paren + 2 < s.size() && s[paren + 2] == 'S';
+    };
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (!sleeping() && std::chrono::steady_clock::now() < deadline) gopp::time::Sleep(gopp::time::Millisecond);
+    ASSERT_TRUE(sleeping()) << ReadFile(stat);
     ASSERT_FALSE(gopp::syscall::Kill(p->Process->Pid, gopp::syscall::SIGQUIT_));
     // go++ prints the traceback on standard error.
     auto [stderrText, serr] = gopp::io::ReadAll(*errPipe);
