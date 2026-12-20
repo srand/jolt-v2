@@ -1611,11 +1611,13 @@ private:
     };
     std::map<std::string, JavaEnv> javaEnvs_;
     // The Go build caches (GO-001 rule 9): the go.stdcache and go.depcache
-    // jobs, by id, made once per build and declared as jobs of the first
-    // task instance whose go jobs read them.
+    // jobs, by id, declared once per build as jobs of the first task
+    // instance that has declared its jobs, go jobs that read them among
+    // them, and made from its job: a go.depcache job reads that instance's
+    // go.modules job, which is declared by then.
     struct GoCache {
-        dsl::DeclaredJob job;
-        std::string label;      // its name in the build's status
+        std::string std;        // a go.depcache job's go.stdcache job; empty for a go.stdcache job
+        std::string label;      // its name in the build's status, a go.depcache job's after its task instance's name
         std::string workspace;  // DSL-022
         bool declared = false;
     };
@@ -6470,20 +6472,19 @@ private:
                     depId = std::format("go.depcache@{}/{}#go.depcache", cfg.name, shortHash(stdKey + "\n" + sum));
                 }
             }
+            // Each go job that reads the go.depcache job can make it
+            // (declareGoCaches).
+            if (!depId.empty() && !golang::DepCacheJob(depId, j, stdId)) depId.clear();
             {
                 std::lock_guard lock(mu_);
                 const dsl::Toolchain* go = cfg.GoToolchain();
                 const std::string settings = golang::CacheLabel(j);
                 if (!goCaches_.contains(stdId)) {
-                    goCaches_.emplace(stdId, GoCache{golang::StdCacheJob(stdId, j, LogicalCpus()), std::format("{}@{} go.stdcache{}", go ? go->name : std::string("go"), cfg.name, settings), ""});
+                    goCaches_.emplace(stdId, GoCache{"", std::format("{}@{} go.stdcache{}", go ? go->name : std::string("go"), cfg.name, settings), ""});
                 }
                 if (!depId.empty() && !goCaches_.contains(depId)) {
                     const std::string module = sum.size() > 7 ? sum.substr(0, sum.size() - 7) : std::string(".");
-                    if (auto dep = golang::DepCacheJob(depId, j, stdId)) {
-                        goCaches_.emplace(depId, GoCache{std::move(*dep), std::format("{} go.depcache {}{}", name, module, settings), ws});
-                    } else {
-                        depId.clear();
-                    }
+                    goCaches_.emplace(depId, GoCache{stdId, std::format(" go.depcache {}{}", module, settings), ws});
                 }
             }
             golang::WithCaches(j, stdId, depId);
@@ -6491,31 +6492,43 @@ private:
     }
 
     // Declares the Go build caches a task instance's go jobs read that no
-    // instance declared yet, as its jobs (GO-001 rule 9).
+    // instance declared yet, as its jobs, made from the first of its go jobs
+    // that reads each (GO-001 rule 9). Called once its jobs are declared:
+    // the go.modules job a go.depcache job reads is its own, and those of
+    // another instance that read the caches it declares aren't looked up
+    // before they are declared, nor before what they read is.
     void declareGoCaches(const std::string& name, const dsl::Config& cfg, const dsl::TaskEvaluation& te, const std::optional<TaskToolchain>& taskToolchain) {
-        std::vector<std::string> ids;
+        std::vector<std::pair<std::string, const dsl::DeclaredJob*>> ids;  // each cache, and the first go job that reads it
         for (const auto& j : te.jobs) {
             if (!golang::CacheKey(j)) continue;
             for (const auto& in : j.inputs) {
-                if (in.text == "gocache/" && !in.producer.empty() && std::find(ids.begin(), ids.end(), in.producer) == ids.end()) ids.push_back(in.producer);
+                if (in.text != "gocache/" || in.producer.empty()) continue;
+                if (std::none_of(ids.begin(), ids.end(), [&](const auto& x) { return x.first == in.producer; })) ids.emplace_back(in.producer, &j);
             }
         }
         if (ids.empty()) return;
         std::lock_guard lock(mu_);
         Instance& inst = instances_.at(name);
-        for (const auto& id : ids) {
+        for (const auto& [id, reader] : ids) {
             auto it = goCaches_.find(id);
             if (it == goCaches_.end() || it->second.declared) continue;
+            dsl::DeclaredJob job;
+            if (it->second.std.empty()) {
+                job = golang::StdCacheJob(id, *reader, LogicalCpus());
+            } else if (auto dep = golang::DepCacheJob(id, *reader, it->second.std)) {
+                job = std::move(*dep);
+            } else {
+                continue;  // useGoCaches gave the job no go.depcache job then
+            }
             it->second.declared = true;
-            const dsl::DeclaredJob& job = it->second.job;
             Declared d;
             for (const auto& in : job.inputs) {
                 if (!in.producer.empty()) d.producers.insert(in.producer);
             }
-            d.req.name = it->second.label;
+            d.req.name = it->second.std.empty() ? it->second.label : name + it->second.label;
             d.req.config = &cfg;
             d.req.workspace = it->second.workspace;
-            if (!logDir_.empty()) d.req.log_file = filepath::Join(logDir_, encode(cfg.name), encode(it->second.label) + ".log").str();
+            if (!logDir_.empty()) d.req.log_file = filepath::Join(logDir_, encode(cfg.name), encode(d.req.name) + ".log").str();
             withRoot(d, inst.image_root);  // SANDBOX-008
             if (golang::UsesCgo(job)) withToolchainAndEnv(d, taskToolchain, {});
             d.instance = name;
@@ -10866,7 +10879,6 @@ private:
             }
         }
         if (opts_.run_jobs) declareToolchainJobs(name, cfg, te);  // PYTHON-001, PERL-001, DOTNET-001, JAVA-001
-        if (opts_.run_jobs) declareGoCaches(name, cfg, te, taskToolchain);  // GO-001 rule 9
         if (opts_.run_jobs && !te.creating.empty()) {  // DSL-031
             auto fe = std::make_shared<ForEachCreation>();
             fe->creating = te.creating;
@@ -10893,6 +10905,7 @@ private:
         }
         if (opts_.run_jobs) declareJobs(name, def, params, cfg, te, reads, tools, programs, stagedShared, seenSyslibs, seenModules, seenModuleHeaders,
                                         taskToolchain, seenEnv);
+        if (opts_.run_jobs) declareGoCaches(name, cfg, te, taskToolchain);  // GO-001 rule 9, once its jobs are declared
         if (group) {
             // With task instances that require it back: once the jobs of
             // each are declared, since theirs read each other's outputs;

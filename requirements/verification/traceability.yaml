@@ -5248,6 +5248,10 @@ requirements:
         ref: tests/acceptance/go_modules_test.cpp#GoModulesTest.GO001_S13_TheStandardLibraryAndTheModulesAreCompiledOnceNotByEveryBuild
       - kind: acceptance
         ref: tests/acceptance/go_test.cpp#GoTest.GO001_S14_TwoGoTasksWithTheSameToolchainShareTheStandardLibrarysCache
+      # The go.depcache job reads the go.modules job of the task instance
+      # that declares it, which is declared by then.
+      - kind: acceptance
+        ref: tests/acceptance/go_modules_test.cpp#GoModulesTest.GO001_TheDepcacheOfATaskThatDeclaresItReadsItsOwnModules
       # Rule 9 (amended 2026-12-20): the caches also hold go test's vet
       # results of std and the dependencies (the generated package of
       # VetImports, Importable), so that go test vets only the module's

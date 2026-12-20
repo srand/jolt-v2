@@ -15,9 +15,12 @@
 #include <gopp/os.hpp>
 #include <gopp/os/exec.hpp>
 #include <gopp/sync.hpp>
+#include <gopp/time.hpp>
 
 #include <gtest/gtest.h>
 
+#include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <map>
 #include <set>
@@ -458,4 +461,74 @@ TEST_F(GoModulesTest, GO001_S13_GoTestCompilesAndVetsOnlyTheModulesOwnPackages) 
     for (const auto& p : vetted) EXPECT_TRUE(p == "example.com/svc" || p.starts_with("example.com/svc/")) << p << "\n" << output;
     EXPECT_TRUE(vetted.contains("example.com/svc/lib")) << output;
     EXPECT_LE(runs, 2 * vetted.size()) << output;
+}
+
+// GO-001 rule 9: the go.depcache job reads the go.modules job of the task
+// instance that declares it, not of another that uses the same caches. svc
+// makes the caches' jobs first, then waits between that and declaring its
+// jobs (here, for its tool gen); svc.test, of the same module, meanwhile
+// declares them and is looked up, which needs the go.depcache job's
+// fingerprint, and so that of the go.modules job it reads: svc.test's own,
+// which is declared, not svc's, which isn't yet.
+TEST_F(GoModulesTest, GO001_TheDepcacheOfATaskThatDeclaresItReadsItsOwnModules) {
+    auto go = goOnPath();
+    if (!go) GTEST_SKIP() << "no go on PATH: the Go rules aren't tested (GO-001)";
+    write("jolt.workspace", std::string(workspaceText).replace(std::string(workspaceText).find("toolchain = \"gcc\""), 17, "toolchain = [\"gcc\", \"go\"]"));
+    write("build/rules/stamp.rules", "rule stamp {\n  tool gen = task gen\n  job {\n    outputs = [\"stamp.txt\"]\n    run     = [\"${gen}\", \"${out}/stamp.txt\"]\n  }\n}\n");
+    write("gen/jolt.build", "task gen {\n  use rule.go.executable\n}\n");
+    write("gen/go.mod", "module example.com/gen\n\ngo 1.21\n");
+    write("gen/go.sum", "");
+    write("gen/main.go", "package main\n\nimport \"os\"\n\nfunc main() { _ = os.WriteFile(os.Args[1], []byte(\"stamped\\n\"), 0o644) }\n");
+    write("svc/jolt.build", "task svc {\n  use rule.go.executable\n  use rule.stamp\n}\n\ntask svc.test {\n  use rule.go.test\n}\n");
+    write("svc/main_test.go", "package main\n\nimport \"testing\"\n\nfunc TestOK(t *testing.T) {}\n");
+    auto inWindow = std::make_shared<std::atomic<bool>>(false);  // svc made the caches' jobs
+    auto lookedUp = std::make_shared<std::atomic<bool>>(false);  // svc.test's go.test job was looked up
+    auto waitFor = [](const std::shared_ptr<std::atomic<bool>>& flag) {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!flag->load() && std::chrono::steady_clock::now() < until) gopp::time::Sleep(gopp::time::Millisecond * 10);
+    };
+    printed.clear();
+    SessionOptions o;
+    o.cwd = ws;
+    o.requests = {"svc", "svc.test"};
+    o.cache_dir = cache;
+    gopp::sync::Mutex printMu;
+    o.print = [&](const std::string& s) {
+        std::lock_guard lock(printMu);
+        printed += s;
+    };
+    o.http.transport = server->Client().Transport;
+    o.goproxy = server->URL.str() + "/";
+    o.before_resolve = [=](const std::string& task, const std::string& parent) {
+        // svc.test after svc has made the caches' jobs; svc, having made
+        // them, until svc.test was looked up.
+        if (task == "svc.test" && parent.empty()) waitFor(inWindow);
+        if (task == "gen" && parent.starts_with("svc@")) {
+            inWindow->store(true);
+            waitFor(lookedUp);
+        }
+    };
+    o.before_lookup = [=](const std::string& name) {
+        if (name.starts_with("svc.test@") && name.find(" go.test") != std::string::npos) lookedUp->store(true);
+    };
+    auto r = RunSession(o);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_TRUE(inWindow->load());
+    EXPECT_TRUE(lookedUp->load());
+    // One go.depcache job, of svc.test, which read svc.test's go.modules job.
+    std::size_t depcaches = 0;
+    for (const auto& i : r.instances) {
+        for (const auto& j : i.jobs) {
+            if (j.kind != "go.depcache") continue;
+            ++depcaches;
+            EXPECT_EQ(i.name, "svc.test@linux-amd64-gcc");
+            for (const auto& in : j.inputs) {
+                if (!in.producer.empty() && in.text == "modcache/") {
+                    EXPECT_TRUE(in.producer.starts_with("svc.test@")) << in.producer;
+                }
+            }
+        }
+    }
+    EXPECT_EQ(depcaches, 1u) << printed;
+    EXPECT_NE(printed.find("succeeded svc.test@linux-amd64-gcc go.depcache svc ("), std::string::npos) << printed;
 }
