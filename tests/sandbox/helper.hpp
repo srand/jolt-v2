@@ -54,6 +54,12 @@
 //   say <stream>:<text>...         writes each text and a newline to stdout ("out:") or
 //                                  stderr ("err:"), 100 ms apart; "file:<path>" writes
 //                                  "said" and a newline to path instead
+//   pass <options> <capture> <program> <args>...
+//                                  runs program with ident::Output, the comma-separated
+//                                  options setting its pass_stdout (out), pass_stderr
+//                                  (err), pass_only (only), with_stderr (merged) and
+//                                  stderr_text (text); writes the output to capture and
+//                                  stderr_text to capture.err; exits with its code
 //   drip <ms> <text>...           writes each text and a newline to stdout, <ms> milliseconds
 //                                  apart, each at once; "err:<text>" goes to stderr without
 //                                  the prefix, "nonl:<text>" is written without a newline

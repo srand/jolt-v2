@@ -3,6 +3,7 @@
 #include <gopp/os.hpp>
 #include <gopp/os/exec.hpp>
 #include <gopp/strings.hpp>
+#include <gopp/sync.hpp>
 #include <gopp/syscall.hpp>
 #if defined(_WIN32)
 #include <gopp/sys/windows.hpp>
@@ -11,12 +12,46 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <memory>
+#include <mutex>
 #include <set>
 #include <string_view>
 
 namespace jolt::ident {
 
 using namespace gopp;
+
+namespace {
+
+// What a program printed, which a sink of its stdout's and one of its
+// stderr's may write at once.
+struct Collected {
+    sync::Mutex mu;
+    std::string text;
+};
+
+// A writer of a program's stream: to this process's stdout or stderr
+// (pass_stdout, pass_stderr), if echo is set, and into what is collected,
+// if into is. An error writing to echo leaves the program writing, and
+// what is collected complete.
+class Sink final : public io::Writer {
+public:
+    Sink(os::File* echo, std::shared_ptr<Collected> into) : echo_(echo), into_(std::move(into)) {}
+    std::pair<isize, error> Write(std::span<const byte> p) override {
+        if (echo_) (void)echo_->Write(p);
+        if (into_) {
+            std::lock_guard lock(into_->mu);
+            into_->text.append(reinterpret_cast<const char*>(p.data()), p.size());
+        }
+        return {static_cast<isize>(p.size()), nullptr};
+    }
+
+private:
+    os::File* echo_;
+    std::shared_ptr<Collected> into_;
+};
+
+}  // namespace
 
 std::optional<std::string> Output(const std::vector<std::string>& argv, const OutputOptions& opts) {
     if (opts.wait_status) *opts.wait_status = -1;
@@ -83,14 +118,30 @@ std::optional<std::string> Output(const std::vector<std::string>& argv, const Ou
         if (oerr) return std::nullopt;
         stdoutFile = f;
     }
-    auto out = make_ptr<strings::Builder>();
-    // stderr into a buffer of its own, read once it exited.
-    auto errText = !opts.with_stderr && opts.stderr_text ? make_ptr<strings::Builder>() : nullptr;
-    if (stdoutFile) cmd->Stdout = stdoutFile;
-    else cmd->Stdout = out;
-    if (opts.with_stderr) cmd->Stderr = out;
-    else if (errText) cmd->Stderr = errText;
-    // else /dev/null
+    // The output, and stderr in a buffer of its own (stderr_text), read
+    // once it exited.
+    auto out = std::make_shared<Collected>();
+    auto errText = !opts.with_stderr && opts.stderr_text ? std::make_shared<Collected>() : nullptr;
+    if (!opts.pass_stdout && !opts.pass_stderr) {
+        // One writer for both with with_stderr: one pipe, which keeps what
+        // the program writes to the two in order.
+        auto both = make_ptr<Sink>(nullptr, out);
+        if (stdoutFile) cmd->Stdout = stdoutFile;
+        else cmd->Stdout = both;
+        if (opts.with_stderr) cmd->Stderr = both;
+        else if (errText) cmd->Stderr = make_ptr<Sink>(nullptr, errText);
+        // else /dev/null
+    } else {
+        // Each stream on a pipe of its own, or this process's: the two
+        // sinks of the output may write at once, under its lock.
+        if (stdoutFile) cmd->Stdout = stdoutFile;
+        else if (opts.pass_stdout && opts.pass_only) cmd->Stdout = ptr<os::File>(&os::Stdout);
+        else cmd->Stdout = make_ptr<Sink>(opts.pass_stdout ? &os::Stdout : nullptr, out);
+        auto errInto = opts.with_stderr ? out : errText;
+        if (opts.pass_stderr && (opts.pass_only || !errInto)) cmd->Stderr = ptr<os::File>(&os::Stderr);
+        else if (errInto) cmd->Stderr = make_ptr<Sink>(opts.pass_stderr ? &os::Stderr : nullptr, errInto);
+        // else /dev/null
+    }
     cmd->Dir = opts.dir;
 
     // The environment: this process's (unless only_env), without what env
@@ -124,8 +175,8 @@ std::optional<std::string> Output(const std::vector<std::string>& argv, const Ou
     const int status = static_cast<int>(cmd->ProcessState->Sys().value);
 #endif
     if (opts.wait_status) *opts.wait_status = status;
-    if (errText) *opts.stderr_text = errText->String().str();
-    std::string text = out->String().str();
+    if (errText) *opts.stderr_text = std::move(errText->text);
+    std::string text = std::move(out->text);
     if (err || !cmd->ProcessState->Success()) {
         if (opts.failed_output) *opts.failed_output = text;
         return std::nullopt;

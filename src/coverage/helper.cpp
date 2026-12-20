@@ -48,7 +48,8 @@ struct Options {
     std::vector<std::string> program;
 };
 
-void print(const std::string& s) { (void)gos::Stdout.WriteString(s); }
+// The helper's own errors, on its stderr.
+void printErr(const std::string& s) { (void)gos::Stderr.WriteString(s); }
 
 int exitCode(int status) {
     if (status == -1) return 127;
@@ -90,12 +91,15 @@ public:
         } else {
             return fail(std::format("unknown mode \"{}\"", o_.mode));
         }
+        // What the program prints goes to the helper's stdout and stderr,
+        // each to the stream it printed it to, directly (ENGINE-006 rules 7
+        // and 28): the helper reads none of it.
+        opts.pass_stdout = true;
+        opts.pass_stderr = true;
+        opts.pass_only = true;
         int status = -1;
-        std::string failed;
         opts.wait_status = &status;
-        opts.failed_output = &failed;
-        auto out = ident::Output(o_.program, opts);
-        print(out ? *out : failed);
+        (void)ident::Output(o_.program, opts);
         // A test that fails publishes no coverage data (rule 16).
         if (int code = exitCode(status); code != 0) return code;
         return o_.mode == "gcc" ? gcc() : clang();
@@ -106,7 +110,7 @@ private:
 
     int fail(const std::string& why) {
         (void)gos::WriteFile(o_.error, why, 0666);
-        print("jolt-coverage: " + why + "\n");
+        printErr("jolt-coverage: " + why + "\n");
         return 1;
     }
 

@@ -43,6 +43,9 @@ class JavaTest : public ::testing::Test {
 protected:
     std::string base, ws, cache;
     std::string printed;
+    // What the jobs' commands wrote to stdout and to stderr (ENGINE-006
+    // rules 7 and 28).
+    std::string jobStdout, jobStderr;
     std::string javac;    // the javac on PATH, its links followed
     std::string home;     // its JDK's home
     std::string version;  // as javac -version prints it: 21.0.13
@@ -217,6 +220,12 @@ protected:
         o.run_jobs = true;
         o.force = force;
         o.print = [this](const std::string& s) { printed += s; };
+        jobStdout.clear();
+        jobStderr.clear();
+        o.print_job = [this](const std::string& line, const std::vector<jolt::sandbox::OutputPart>& output) {
+            printed += line + jolt::sandbox::JoinOutput(output);
+            for (const auto& p : output) (p.to_stderr ? jobStderr : jobStdout) += p.data;
+        };
         o.http.transport = server->Client().Transport;
         o.client_config = clientConf;
         if (environment) {
@@ -439,6 +448,16 @@ TEST_F(JavaTest, JAVA003_S05_ACompileErrorFailsTheJobWithJavacsOutput) {
     auto r = run({"text"});
     EXPECT_EQ(r.exit_code, 1) << printed;
     expectAll(errors(r), {"java.compile", "Words.java:7"});
+}
+
+// ENGINE-006 rules 7 and 28: javac's error, on its stderr, reaches the
+// client as the job's stderr, through Jolt's Java helper.
+TEST_F(JavaTest, ENGINE006_ACompileErrorOfJavacIsTheJobsStderr) {
+    words("return Strings.shout(\"hello \" + who)");
+    auto r = run({"text"});
+    EXPECT_EQ(r.exit_code, 1) << printed;
+    EXPECT_NE(jobStderr.find("Words.java:7"), std::string::npos) << "stderr:\n" << jobStderr << "\nstdout:\n" << jobStdout;
+    EXPECT_EQ(jobStdout.find("Words.java:7"), std::string::npos) << jobStdout;
 }
 
 TEST_F(JavaTest, JAVA003_S06_AMavenArtifactThatIsntInTheLockIsAnEvaluationError) {

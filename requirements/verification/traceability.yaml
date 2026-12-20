@@ -1653,7 +1653,35 @@ requirements:
       - src/dist/client.hpp
       - src/cli/build.hpp
       - src/cli/main.hpp
+      # Rules 7 and 28 through Jolt's helpers: the tool a helper runs writes
+      # its stdout and stderr to the helper's, each to its own, as it
+      # writes them (ident::OutputOptions pass_stdout, pass_stderr and
+      # pass_only), and the helpers' own errors go to their stderr.
+      - src/ident/run.hpp
+      - src/ident/run.cpp
+      - src/rust/helper.cpp
+      - src/zig/helper.cpp
+      - src/java/helper.cpp
+      - src/dotnet/helper.cpp
+      - src/node/helper.cpp
+      - src/coverage/helper.cpp
+      - src/lint/helper.cpp
+      - src/cxx/splitdebug.cpp
     evidence:
+      # Rules 7 and 28 through Jolt's helpers: Output passing each stream
+      # (unit), and a compile error of cargo, zig and javac, and cargo
+      # test's own lines, reaching the client as the job's
+      # stderr, the test results as its stdout.
+      - kind: unit
+        ref: tests/ident/ident_test.cpp#ENGINE006.Output
+      - kind: acceptance
+        ref: tests/acceptance/rust_test.cpp#RustTest.ENGINE006_ACompileErrorOfRustcIsTheJobsStderr
+      - kind: acceptance
+        ref: tests/acceptance/rust_test.cpp#RustTest.ENGINE006_CargoTestsStreamsStayApart
+      - kind: acceptance
+        ref: tests/acceptance/zig_test.cpp#ZigTest.ENGINE006_ACompileErrorOfZigIsTheJobsStderr
+      - kind: acceptance
+        ref: tests/acceptance/java_test.cpp#JavaTest.ENGINE006_ACompileErrorOfJavacIsTheJobsStderr
       # Rules 14 and 28 on a Windows console: virtual terminal processing on
       # jolt's stdout and stderr, restored when jolt ends (docs/windows-port.md,
       # milestone 3); skips without a console.

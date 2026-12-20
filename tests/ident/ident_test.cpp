@@ -14,6 +14,7 @@
 #include <gopp/time.hpp>
 
 #include <algorithm>
+#include <format>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -975,6 +976,76 @@ TEST(ENGINE003, OutputWithAContextThatIsntDoneRunsAsBefore) {
     cancel();
     ASSERT_TRUE(out);
     EXPECT_EQ(*out, "hello\n");
+}
+
+// ---- ENGINE-006 rules 7 and 28: a Jolt helper (jolt-go, jolt-rust, ...)
+// runs its tool with Output and passes what the tool wrote to stdout and
+// stderr to its own stdout and stderr, so that the tool's errors reach the
+// client as stderr, in red.
+
+namespace {
+
+// What the test program's "pass" printed, on each stream, and what its
+// Output read (the output and stderr_text), running "say", which writes
+// one, two and three on stdout, stderr and stdout, 100 ms apart.
+struct Passed {
+    std::string out, err, output, stderr_text;
+};
+Passed passed(const std::string& options) {
+    const std::string capture = filepath::Join(os::TempDir(), std::format("jolt-pass-{}-{}", os::Getpid(),
+                                                                          ::testing::UnitTest::GetInstance()->current_test_info()->name()))
+                                    .str();
+    std::vector<std::string> say = jolt::testing::Helper({"say", "out:one", "err:two", "out:three"});
+    std::vector<std::string> args = {"pass", options, capture};
+    args.insert(args.end(), say.begin(), say.end());
+    OutputOptions o;
+    o.with_stderr = false;
+    Passed p;
+    o.stderr_text = &p.err;
+    p.out = Output(jolt::testing::Helper(args), o).value_or("(failed)");
+    p.output = jolt::testing::ReadFile(capture);
+    p.stderr_text = jolt::testing::ReadFile(capture + ".err");
+    (void)os::Remove(capture);
+    (void)os::Remove(capture + ".err");
+    return p;
+}
+
+}  // namespace
+
+TEST(ENGINE006, OutputPassesEachStreamToThisProcesssOwnAndStillReadsThem) {
+    auto p = passed("out,err,merged");
+    EXPECT_EQ(p.out, "one\nthree\n");
+    EXPECT_EQ(p.err, "two\n");
+    EXPECT_EQ(p.output, "one\ntwo\nthree\n");
+}
+
+TEST(ENGINE006, OutputWithoutPassingPrintsNothingOfItsProgramsOutput) {
+    auto p = passed("merged");
+    EXPECT_EQ(p.out, "");
+    EXPECT_EQ(p.err, "");
+    EXPECT_EQ(p.output, "one\ntwo\nthree\n");
+}
+
+TEST(ENGINE006, OutputPassesStderrThatNothingElseTakes) {
+    auto p = passed("err");
+    EXPECT_EQ(p.out, "");
+    EXPECT_EQ(p.err, "two\n");
+    EXPECT_EQ(p.output, "one\nthree\n");
+}
+
+TEST(ENGINE006, OutputPassesStderrAndKeepsItInStderrText) {
+    auto p = passed("out,err,text");
+    EXPECT_EQ(p.out, "one\nthree\n");
+    EXPECT_EQ(p.err, "two\n");
+    EXPECT_EQ(p.output, "one\nthree\n");
+    EXPECT_EQ(p.stderr_text, "two\n");
+}
+
+TEST(ENGINE006, OutputWithPassOnlyReadsNothingOfWhatItPasses) {
+    auto p = passed("out,err,only,merged");
+    EXPECT_EQ(p.out, "one\nthree\n");
+    EXPECT_EQ(p.err, "two\n");
+    EXPECT_EQ(p.output, "");
 }
 
 // SANDBOX-001 rule 19: SharedLibraries lists the loader and the libraries a

@@ -28,6 +28,20 @@ struct OutputOptions {
     // which then holds only what it printed to stderr (with_stderr).
     std::string stdin_file;
     std::string stdout_file;
+    // Its stdout and stderr also go, as it writes them, to this process's
+    // stdout and stderr: a Jolt helper shows what the tool it runs printed
+    // on the stream the tool printed it to, which the job's output keeps
+    // apart (ENGINE-006 rules 7 and 28), and still reads it as the options
+    // above say (stdout_file takes stdout instead). A stream passed that
+    // nothing else takes (stderr with with_stderr false and no stderr_text,
+    // or with pass_only) is this process's own, which the program writes
+    // directly, so that what it writes to the two keeps its order as well
+    // as the reader of this process's streams can tell.
+    bool pass_stdout = false;
+    bool pass_stderr = false;
+    // With pass_stdout or pass_stderr: what is passed goes nowhere else,
+    // not to the output nor to stderr_text.
+    bool pass_only = false;
     // If set: once it is done, the program is killed at once (SIGKILL),
     // with its process group if it has one of its own (on Windows, with
     // its job object: what it started too).

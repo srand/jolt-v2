@@ -50,7 +50,8 @@ int exitCode(int status) {
     return 128 + (ws.Signaled() ? static_cast<int>(ws.Signal().value) : 0);
 }
 
-void print(const std::string& s) { (void)gos::Stdout.WriteString(s); }
+// The helper's own error, on its stderr.
+void printErr(const std::string& s) { (void)gos::Stderr.WriteString(s); }
 
 #ifdef _WIN32
 constexpr const char* listSeparator = ";";
@@ -64,18 +65,21 @@ std::string joined(const std::vector<std::string>& parts) {
     return out;
 }
 
-// Runs argv, printing what it prints; its exit code.
+// Runs argv, printing what it prints on the stream it printed it to
+// (ENGINE-006 rules 7 and 28); its exit code, and in printed what it
+// printed to stdout.
 int runPrinting(const std::vector<std::string>& argv, std::string* printed = nullptr) {
     ident::OutputOptions opts;
-    opts.with_stderr = true;
+    opts.with_stderr = false;
+    opts.pass_stdout = true;
+    opts.pass_stderr = true;
+    opts.pass_only = !printed;
     int status = -1;
     std::string failed;
     opts.wait_status = &status;
     opts.failed_output = &failed;
     auto out = ident::Output(argv, opts);
-    const std::string output = out ? *out : failed;
-    print(output);
-    if (printed) *printed = output;
+    if (printed) *printed = out ? *out : failed;
     return exitCode(status);
 }
 
@@ -119,7 +123,7 @@ int compile(const Options& o) {
     if (int code = runPrinting(argv); code != 0) return code;
     const std::string main = o.one.contains("--main") ? o.one.at("--main") : std::string();
     if (auto e = WriteJar(o.one.at("--jar"), classes, o.pairs, main)) {
-        print(*e + "\n");
+        printErr(*e + "\n");
         return 1;
     }
     return 0;
@@ -136,11 +140,11 @@ int bin(const Options& o) {
     for (const auto& [name, from] : o.pairs) {
         auto [data, err] = gos::ReadFile(from);
         if (err) {
-            print(std::format("can't read {}: {}\n", from, err.Error().str()));
+            printErr(std::format("can't read {}: {}\n", from, err.Error().str()));
             return 1;
         }
         if (auto werr = gos::WriteFile(filepath::Join(lib, name).str(), gopp::asStringView(data), 0644)) {
-            print(std::format("can't write lib/{}/{}: {}\n", prog, name, werr.Error().str()));
+            printErr(std::format("can't write lib/{}/{}: {}\n", prog, name, werr.Error().str()));
             return 1;
         }
         jars.push_back(name);
@@ -150,7 +154,7 @@ int bin(const Options& o) {
     const std::string launcher = filepath::Join(out, o.one.at("--launcher")).str();
     (void)gos::MkdirAll(filepath::Dir(launcher).str(), 0777);
     if (auto err = gos::WriteFile(launcher, Launcher(o.one.at("--os"), flags, jars, o.one.at("--main"), prog), 0755)) {
-        print(std::format("can't write {}: {}\n", launcher, err.Error().str()));
+        printErr(std::format("can't write {}: {}\n", launcher, err.Error().str()));
         return 1;
     }
     (void)gos::Chmod(launcher, 0755);
@@ -198,7 +202,7 @@ int list(const Options& o) {
     const std::string to = o.one.at("--listing");
     (void)gos::MkdirAll(filepath::Dir(to).str(), 0777);
     if (auto err = gos::WriteFile(to, listing, 0666)) {
-        print(std::format("can't write {}: {}\n", to, err.Error().str()));
+        printErr(std::format("can't write {}: {}\n", to, err.Error().str()));
         return 1;
     }
     return 0;
@@ -233,7 +237,7 @@ int test(const Options& o) {
     if (texts.empty()) return code == 0 ? 1 : code;
     auto merged = ConvertReports(texts);
     if (merged.index() == 1) {
-        print("the console launcher's report can't be read: " + std::get<1>(merged) + "\n");
+        printErr("the console launcher's report can't be read: " + std::get<1>(merged) + "\n");
         return code == 0 ? 1 : code;
     }
     const std::string to = o.one.at("--report");

@@ -99,8 +99,6 @@ int exitCode(int status) {
     return 128 + (ws.Signaled() ? static_cast<int>(ws.Signal().value) : 0);
 }
 
-void print(const std::string& s) { (void)gos::Stdout.WriteString(s); }
-
 struct Options {
     std::string mode, zig, tmp, suite, report;
     std::vector<std::string> args;
@@ -116,14 +114,17 @@ int run(const Options& o) {
     // No cache is shared between jobs or read from the user's home
     // directory (ZIG-001 rule 4).
     opts.env = {{"ZIG_LOCAL_CACHE_DIR", cache}, {"ZIG_GLOBAL_CACHE_DIR", global}};
+    // zig's output, and the test binary's, on the streams they wrote it
+    // to (ENGINE-006 rules 7 and 28), and read together for the report.
     opts.with_stderr = true;
+    opts.pass_stdout = true;
+    opts.pass_stderr = true;
     int status = -1;
     std::string failed;
     opts.wait_status = &status;
     opts.failed_output = &failed;
     auto out = ident::Output(argv, opts);
     const std::string output = out ? *out : failed;
-    print(output);
     const int code = exitCode(status);
     if (o.mode == "test" && !o.report.empty()) {
         auto tests = ParseTestOutput(output);

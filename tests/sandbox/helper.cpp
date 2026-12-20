@@ -765,6 +765,42 @@ int run(const std::vector<std::string>& a) {
         if (a.size() > 2) gopp::time::Sleep(seconds(a[2]));
         return 0;
     }
+    if (cmd == "pass") {
+        // pass <options> <capture> <program> <args>...: runs program with
+        // ident::Output as a Jolt helper does (ENGINE-006 rules 7 and 28),
+        // each of the comma-separated options setting one of its own
+        // (out: pass_stdout, err: pass_stderr, only: pass_only, merged:
+        // with_stderr, text: stderr_text); writes the output to capture and
+        // stderr_text to capture.err, and exits with the program's code.
+        need(4);
+        jolt::ident::OutputOptions o;
+        o.with_stderr = false;
+        std::string errText, failed;
+        int status = -1;
+        o.wait_status = &status;
+        o.failed_output = &failed;
+        for (std::size_t at = 0; at <= a[1].size();) {
+            std::size_t comma = std::min(a[1].find(',', at), a[1].size());
+            const std::string opt = a[1].substr(at, comma - at);
+            at = comma + 1;
+            if (opt == "out") o.pass_stdout = true;
+            else if (opt == "err") o.pass_stderr = true;
+            else if (opt == "only") o.pass_only = true;
+            else if (opt == "merged") o.with_stderr = true;
+            else if (opt == "text") o.stderr_text = &errText;
+        }
+        const std::vector<std::string> argv(a.begin() + 3, a.end());
+        auto text = jolt::ident::Output(argv, o);
+        WriteFile(a[2], text ? *text : failed);
+        WriteFile(a[2] + ".err", errText);
+        if (status == -1) return 127;
+#if defined(_WIN32)
+        return status;
+#else
+        const gopp::syscall::WaitStatus ws(static_cast<gopp::uint32>(status));
+        return ws.Exited() ? ws.ExitStatus() : 128;
+#endif
+    }
     if (cmd == "hold-device") {
         // hold-device <locks> <device> <seconds>: takes the device as a
         // build does (SANDBOX-006), prints "held", keeps it for seconds,

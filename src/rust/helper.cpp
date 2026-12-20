@@ -64,7 +64,9 @@ bool writeText(const std::string& p, const std::string& text, gos::FileMode mode
     return !gos::WriteFile(p, text, mode);
 }
 
-void print(const std::string& s) { (void)gos::Stdout.WriteString(s); }
+// The helper's own errors, and cargo's stderr when the helper prints it
+// once cargo is done, on its stderr (ENGINE-006 rules 7 and 28).
+void printErr(const std::string& s) { (void)gos::Stderr.WriteString(s); }
 
 int exitCode(int status) {
     if (status == -1) return 127;
@@ -137,7 +139,7 @@ public:
         if (o_.mode == "build") return build();
         if (o_.mode == "test") return test();
         if (o_.mode == "list") return list();
-        print(std::format("jolt-rust: unknown mode \"{}\"\n", o_.mode));
+        printErr(std::format("jolt-rust: unknown mode \"{}\"\n", o_.mode));
         return 2;
     }
 
@@ -226,13 +228,15 @@ private:
 
     // cargo with args for the workspace's Cargo.toml: its exit code and
     // output (stdout and stderr together). With stdout_file, its stdout goes
-    // there and the output is stderr's. It runs in /: cargo looks for
+    // there and the output is stderr's. With show, what it prints also goes
+    // to the helper's stdout and stderr as it prints it, each to the stream
+    // it printed it to (ENGINE-006 rules 7 and 28). It runs in /: cargo looks for
     // configuration in each directory above where it runs, which below the
     // workspace, or the temp directory at its real path in a nested Jolt,
     // would reach the user's home (SANDBOX-001 rules 6 and 18). The
     // workspace's .cargo/config.toml, a declared input, comes with --config
     // instead, and CARGO_HOME is in the temp directory (RUST-001 rule 3).
-    std::pair<int, std::string> cargo(std::vector<std::string> args, const std::string& stdout_file = {}) const {
+    std::pair<int, std::string> cargo(std::vector<std::string> args, const std::string& stdout_file = {}, bool show = false) const {
         std::vector<std::string> global = {"--manifest-path=" + filepath::Join(o_.workspace, "Cargo.toml").str()};
         if (!o_.cargo_config.empty()) {
             global.push_back("--config");
@@ -244,6 +248,8 @@ private:
         opts.dir = "/";
         opts.env = env();
         opts.stdout_file = stdout_file;
+        opts.pass_stdout = show;
+        opts.pass_stderr = show;
         int status = -1;
         std::string failed;
         opts.wait_status = &status;
@@ -303,8 +309,7 @@ private:
 
     int build() const {
         const std::string json = filepath::Join(o_.tmp, "build.json").str();
-        auto [code, output] = cargo(with({"--message-format=json-render-diagnostics"}), json);
-        print(output);
+        auto [code, output] = cargo(with({"--message-format=json-render-diagnostics"}), json, true);
         if (code != 0) return code;
         // The binary bin, where cargo reports it.
         for (const auto& m : jsonLines(readText(json))) {
@@ -316,13 +321,13 @@ private:
             if (!isBin) continue;
             auto [data, err] = gos::ReadFile(str(m["executable"]));
             if (err || !writeText(o_.out, std::string(reinterpret_cast<const char*>(data.data()), data.size()), 0777)) {
-                print(std::format("jolt-rust: can't copy the binary {} to {}\n", str(m["executable"]), o_.out));
+                printErr(std::format("jolt-rust: can't copy the binary {} to {}\n", str(m["executable"]), o_.out));
                 return 1;
             }
             (void)gos::Chmod(o_.out, 0755);
             return 0;
         }
-        print(std::format("jolt-rust: cargo build built no binary \"{}\"\n", o_.bin));
+        printErr(std::format("jolt-rust: cargo build built no binary \"{}\"\n", o_.bin));
         return 1;
     }
 
@@ -354,7 +359,7 @@ private:
     int test() const {
         auto meta = metadata();
         if (auto* e = std::get_if<std::string>(&meta)) {
-            print(*e + "\n");
+            printErr(*e + "\n");
             return writeReport({}, 1, *e);
         }
         TestBinaries binaries;
@@ -367,7 +372,9 @@ private:
         const std::string json = filepath::Join(o_.tmp, "tests.json").str();
         auto [built, buildOutput] = cargo(with({"--no-run", "--message-format=json-render-diagnostics"}), json);
         if (built != 0) {
-            print(buildOutput);
+            // cargo's stderr, its rendered diagnostics: its stdout, the
+            // JSON, went to the file.
+            printErr(buildOutput);
             return writeReport({}, built, buildOutput);
         }
         std::vector<std::string> tests;  // the test binaries, for coverage
@@ -378,8 +385,9 @@ private:
             if (m["profile"]["test"].IsBool() && m["profile"]["test"].AsBool()) tests.push_back(str(m["executable"]));
         }
         if (!o_.coverage.empty()) (void)gos::MkdirAll(o_.raw, 0777);
-        auto [code, output] = cargo(o_.args);
-        print(output);
+        // Read together: the report attributes the tests' results on
+        // stdout to the test binaries cargo names on stderr.
+        auto [code, output] = cargo(o_.args, {}, true);
         int result = writeReport(ParseCargoTest(output, binaries), code, output);
         // A test that fails publishes no coverage data (COVERAGE-001 rule 16).
         if (result != 0 || o_.coverage.empty()) return result;
@@ -394,7 +402,7 @@ private:
     // and no branches.
     int writeCoverage(std::vector<std::string> tests) const {
         auto fail = [&](const std::string& why) {
-            print("jolt-rust: " + why + "\n");
+            printErr("jolt-rust: " + why + "\n");
             return 1;
         };
         std::vector<std::string> raws;
@@ -435,7 +443,7 @@ private:
     int list() const {
         auto meta = metadata();
         if (auto* e = std::get_if<std::string>(&meta)) {
-            print(*e + "\n");
+            printErr(*e + "\n");
             return 1;
         }
         const auto& packages = std::get<std::vector<Package>>(meta);

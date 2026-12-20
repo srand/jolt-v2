@@ -62,8 +62,14 @@ int exitCode(int status) {
 #endif
 }
 
+// The helper's findings, the diffs of format, on its stdout; its own
+// errors on its stderr. The program's output goes to the stream it printed
+// it to as it prints it (ENGINE-006 rules 7 and 28).
 void print(const std::string& s) {
     if (!s.empty()) (void)gos::Stdout.WriteString(s);
+}
+void printErr(const std::string& s) {
+    if (!s.empty()) (void)gos::Stderr.WriteString(s);
 }
 
 std::optional<std::string> readFile(const std::string& p) {
@@ -139,12 +145,13 @@ int run(const Options& o) {
         std::string failed;
         ident::OutputOptions opts;
         opts.with_stderr = true;
+        opts.pass_stdout = true;
+        opts.pass_stderr = true;
         opts.wait_status = &status;
         opts.failed_output = &failed;
         auto out = ident::Output(command(o, all), opts);
         const std::string output = out ? *out : failed;
-        print(output);
-        if (status == -1) print(std::format("jolt-lint: can't start {}\n", o.program.front()));
+        if (status == -1) printErr(std::format("jolt-lint: can't start {}\n", o.program.front()));
         const int code = exitCode(status);
         if (code != 0) {
             bool named = false;
@@ -172,32 +179,39 @@ int run(const Options& o) {
                 opts.stderr_text = &err;
             } else {
                 opts.with_stderr = true;
+                opts.pass_stdout = true;
                 opts.failed_output = &failed;
             }
+            opts.pass_stderr = true;
             auto out = ident::Output(command(o, {&f}), opts);
             const int code = exitCode(status);
             if (!format) {
                 const std::string output = out ? *out : failed;
-                print(output);
-                if (status == -1) print(std::format("jolt-lint: can't start {}\n", o.program.front()));
+                if (status == -1) printErr(std::format("jolt-lint: can't start {}\n", o.program.front()));
                 if (code != 0) results[k] = Result{std::format("exit status {}", code), output};
                 continue;
             }
             const auto original = readFile(f.path);
             if (code != 0) {
-                // Its output, as in check mode; the formatted file is the
+                // Its output, as in check mode: its stderr went to the
+                // helper's as it printed it, and what it printed to stdout
+                // goes to the helper's now. The formatted file is the
                 // file's own content, as nothing formatted it.
-                std::string output = err + readFile(formatted).value_or("");
-                if (status == -1) output += std::format("jolt-lint: can't start {}\n", o.program.front());
-                print(output);
+                const std::string printed = readFile(formatted).value_or("");
+                std::string output = err + printed;
+                print(printed);
+                if (status == -1) {
+                    const std::string why = std::format("jolt-lint: can't start {}\n", o.program.front());
+                    printErr(why);
+                    output += why;
+                }
                 (void)writeFile(formatted, original.value_or(""));
                 results[k] = Result{std::format("exit status {}", code), output};
                 continue;
             }
-            print(err);
             if (!original) {
                 const std::string why = std::format("jolt-lint: can't read {}\n", f.path);
-                print(why);
+                printErr(why);
                 results[k] = Result{"not formatted", why};
                 continue;
             }
@@ -213,7 +227,7 @@ int run(const Options& o) {
     if (!format) {
         for (const auto& f : o.files) {
             if (!writeFile(filepath::Join(o.out, f.name + ".lint").str(), "")) {
-                print(std::format("jolt-lint: can't write {}.lint\n", f.name));
+                printErr(std::format("jolt-lint: can't write {}.lint\n", f.name));
                 return 1;
             }
         }
@@ -237,7 +251,7 @@ int run(const Options& o) {
     }
     xml += "  </testsuite>\n</testsuites>\n";
     if (!writeFile(filepath::Join(o.out, o.report).str(), xml)) {
-        print(std::format("jolt-lint: can't write {}\n", o.report));
+        printErr(std::format("jolt-lint: can't write {}\n", o.report));
         return 1;
     }
     return failures > 0 ? 1 : 0;
@@ -272,12 +286,12 @@ std::optional<int> ProgramMain(int argc, char** argv) {
         else if (key == "--file") o.files.push_back(File{value, value});
         else if (key == "--name" && !o.files.empty()) o.files.back().name = value;
         else {
-            print(std::format("jolt-lint: unknown option {}\n", a));
+            printErr(std::format("jolt-lint: unknown option {}\n", a));
             return 2;
         }
     }
     if (o.program.empty() || o.files.empty() || o.out.empty() || o.report.empty()) {
-        print("jolt-lint: needs --out, --report, at least one --file and a program after --\n");
+        printErr("jolt-lint: needs --out, --report, at least one --file and a program after --\n");
         return 2;
     }
     return run(o);

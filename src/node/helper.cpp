@@ -63,9 +63,10 @@ int exitCode(int status) {
     return 128 + (ws.Signaled() ? static_cast<int>(ws.Signal().value) : 0);
 }
 
-// The helper's own error, which the job's error is (Failure).
+// The helper's own error, on its stderr, which the job's error is
+// (Failure).
 int fail(const std::string& message) {
-    (void)gos::Stdout.WriteString("jolt-npm: " + message + "\n");
+    (void)gos::Stderr.WriteString("jolt-npm: " + message + "\n");
     return 1;
 }
 
@@ -198,21 +199,21 @@ std::vector<std::pair<std::string, std::string>> npmEnvironment(const Options& o
             {"npm_config_userconfig", filepath::Join(tmp, "npmrc").str()}};
 }
 
-// Runs node with npm-cli.js and args in dir, printing what it printed; its
-// exit code.
+// Runs node with npm-cli.js and args in dir, what it prints going to the
+// helper's stdout and stderr, each to the stream it printed it to,
+// directly (ENGINE-006 rules 7 and 28); its exit code.
 int npm(const Options& o, const std::vector<std::string>& args, const std::string& dir, std::vector<std::pair<std::string, std::string>> env) {
     std::vector<std::string> argv = {o.value("node"), filepath::Join(o.value("npm"), "bin", "npm-cli.js").str()};
     argv.insert(argv.end(), args.begin(), args.end());
     ident::OutputOptions opts;
     opts.dir = dir;
     opts.env = std::move(env);
-    opts.with_stderr = true;
+    opts.pass_stdout = true;
+    opts.pass_stderr = true;
+    opts.pass_only = true;
     int status = -1;
-    std::string failed;
     opts.wait_status = &status;
-    opts.failed_output = &failed;
-    auto out = ident::Output(argv, opts);
-    (void)gos::Stdout.WriteString(out ? *out : failed);
+    (void)ident::Output(argv, opts);
     return exitCode(status);
 }
 

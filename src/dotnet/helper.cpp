@@ -208,13 +208,14 @@ int csc(const Options& o) {
     if (gos::WriteFile(rsp, ResponseFile(args), 0666)) return fail(std::format("can't write {}", rsp));
     ident::OutputOptions opts;
     opts.env = {{"DOTNET_CLI_TELEMETRY_OPTOUT", "1"}, {"DOTNET_NOLOGO", "1"}};
-    opts.with_stderr = true;
+    // What csc prints goes to the helper's stdout and stderr, each to the
+    // stream it printed it to, directly (ENGINE-006 rules 7 and 28).
+    opts.pass_stdout = true;
+    opts.pass_stderr = true;
+    opts.pass_only = true;
     int status = -1;
-    std::string failed;
     opts.wait_status = &status;
-    opts.failed_output = &failed;
-    auto out = ident::Output({value("dotnet"), cscDll, "-noconfig", "-nologo", "@" + rsp}, opts);
-    (void)gos::Stdout.WriteString(out ? *out : failed);
+    (void)ident::Output({value("dotnet"), cscDll, "-noconfig", "-nologo", "@" + rsp}, opts);
     return exitCode(status);
 }
 

@@ -60,17 +60,20 @@ int exitCode(int status) {
 
 void printErr(const std::string& s) { (void)gos::Stderr.WriteString(s); }
 
-// Runs argv, printing what it printed; its exit code.
+// Runs argv, what it prints going to the helper's stdout and stderr, each
+// to the stream it printed it to (ENGINE-006 rules 7 and 28); its exit
+// code.
 int run(const std::vector<std::string>& argv) {
     ident::OutputOptions opts;
     opts.with_stderr = true;
+    opts.pass_stdout = true;
+    opts.pass_stderr = true;
     int status = -1;
     std::string failed;
     opts.wait_status = &status;
     opts.failed_output = &failed;
     auto out = ident::Output(argv, opts);
     const std::string output = out ? *out : failed;
-    if (!output.empty()) printErr(output);
     const int code = exitCode(status);
     if (code == 127 && output.empty()) printErr(std::format("jolt-split-debug: can't run {}\n", argv.empty() ? std::string() : argv[0]));
     return code;

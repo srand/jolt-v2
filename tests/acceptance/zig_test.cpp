@@ -8,6 +8,7 @@
 #include "ident/run.hpp"
 #include "ident/rust.hpp"
 #include "sandbox/helper.hpp"
+#include "sandbox/sandbox.hpp"
 
 #include <gopp/os.hpp>
 
@@ -36,6 +37,9 @@ class ZigTest : public ::testing::Test {
 protected:
     std::string base, ws, cache;
     std::string printed;
+    // What the jobs' commands wrote to stdout and to stderr (ENGINE-006
+    // rules 7 and 28).
+    std::string jobStdout, jobStderr;
     std::string version;  // the zig on PATH's, as 0.14.1
     std::string minor;    // as 0.14
 
@@ -74,6 +78,8 @@ protected:
     bool force = false;
     SessionResult run(std::vector<std::string> requests, const std::string& in = {}) {
         printed.clear();
+        jobStdout.clear();
+        jobStderr.clear();
         SessionOptions o;
         o.verbosity = verbosity;
         o.cwd = in.empty() ? ws : in;
@@ -82,6 +88,10 @@ protected:
         o.run_jobs = true;
         o.force = force;
         o.print = [this](const std::string& s) { printed += s; };
+        o.print_job = [this](const std::string& line, const std::vector<jolt::sandbox::OutputPart>& output) {
+            printed += line + jolt::sandbox::JoinOutput(output);
+            for (const auto& p : output) (p.to_stderr ? jobStderr : jobStdout) += p.data;
+        };
         return RunSession(o);
     }
     static std::string errors(const SessionResult& r) {
@@ -140,6 +150,16 @@ TEST_F(ZigTest, ZIG001_S01_AZigProgramIsBuiltAndPublishedAsTheTasksProgram) {
     // The zig toolchain's library directory is read without breaking a
     // sandbox rule (SANDBOX-001 rule 3).
     EXPECT_EQ(printed.find("sandbox"), std::string::npos) << printed;
+}
+
+// ENGINE-006 rules 7 and 28: zig's compile error, on its stderr, reaches
+// the client as the job's stderr, through Jolt's Zig helper.
+TEST_F(ZigTest, ENGINE006_ACompileErrorOfZigIsTheJobsStderr) {
+    write("hello/util.zig", "pub const greeting: u32 = \"hello\";\n");
+    auto r = run({"hello@linux-amd64"});
+    ASSERT_NE(r.exit_code, 0) << printed;
+    EXPECT_NE(jobStderr.find("error:"), std::string::npos) << "stderr:\n" << jobStderr << "\nstdout:\n" << jobStdout;
+    EXPECT_EQ(jobStdout.find("error:"), std::string::npos) << jobStdout;
 }
 
 TEST_F(ZigTest, ZIG001_S02_OnlyAFileBelowTheRootsDirectoryBuildsTheProgramAgain) {

@@ -172,6 +172,9 @@ class RustTest : public ::testing::Test {
 protected:
     std::string base, ws, cache;
     std::string printed;
+    // What the jobs' commands wrote to stdout and to stderr (ENGINE-006
+    // rules 7 and 28).
+    std::string jobStdout, jobStderr;
     std::string cxx;  // the C/C++ toolchain of the gnu target's configuration
     // The definition of the glibc gcc, if the machine has one as
     // x86_64-unknown-linux-gnu-gcc: the toolchain gnu, also the builtin
@@ -259,6 +262,8 @@ protected:
     int verbosity = 0;
     SessionResult run(std::vector<std::string> requests) {
         printed.clear();
+        jobStdout.clear();
+        jobStderr.clear();
         SessionOptions o;
         o.verbosity = verbosity;
         o.cwd = ws;
@@ -266,6 +271,10 @@ protected:
         o.cache_dir = cache;
         o.run_jobs = true;
         o.print = [this](const std::string& s) { printed += s; };
+        o.print_job = [this](const std::string& line, const std::vector<jolt::sandbox::OutputPart>& output) {
+            printed += line + jolt::sandbox::JoinOutput(output);
+            for (const auto& p : output) (p.to_stderr ? jobStderr : jobStdout) += p.data;
+        };
         o.http.transport = gopp::make_ptr<ToRegistry>(server->Client().Transport, server->URL.str().substr(std::string_view("https://").size()));
         o.http.waits = {};
         return RunSession(o);
@@ -372,6 +381,16 @@ TEST_F(RustTest, IDENT003_S08_ARustToolchainsDiscoveryIsKeptToo) {
     auto quiet = run({"tool"});
     ASSERT_EQ(quiet.exit_code, 0) << errors(quiet) << printed;
     EXPECT_EQ(printed.find("toolchain.discover"), std::string::npos) << printed;
+}
+
+// ENGINE-006 rules 7 and 28: rustc's error, which cargo prints on stderr,
+// reaches the client as the job's stderr, through Jolt's Rust helper.
+TEST_F(RustTest, ENGINE006_ACompileErrorOfRustcIsTheJobsStderr) {
+    write("tool/src/main.rs", "fn main() {\n    let n: u32 = \"one\";\n    println!(\"{}\", n);\n}\n");
+    auto r = run({"tool"});
+    ASSERT_NE(r.exit_code, 0) << printed;
+    EXPECT_NE(jobStderr.find("error[E0308]"), std::string::npos) << "stderr:\n" << jobStderr << "\nstdout:\n" << jobStdout;
+    EXPECT_EQ(jobStdout.find("error[E0308]"), std::string::npos) << jobStdout;
 }
 
 TEST_F(RustTest, RUST001_S02_EditingARustSourceBuildsTheBinaryAgain) {
@@ -562,6 +581,19 @@ TEST_F(RustTest, RUST002_S03_AFailedTestFailsTheBuildAndIsNamed) {
     auto at = printed.find("rust.test parse");
     ASSERT_NE(at, std::string::npos) << printed;
     EXPECT_NE(printed.find("panicked", at), std::string::npos) << printed;
+}
+
+// ENGINE-006 rules 7 and 28: the test binary's results, on stdout, stay
+// the job's stdout, and cargo's own lines, on stderr, its stderr; the
+// report, which reads them together, still names the test that failed.
+TEST_F(RustTest, ENGINE006_CargoTestsStreamsStayApart) {
+    testWorkspace(true);
+    auto r = run({"tool.test"});
+    ASSERT_NE(r.exit_code, 0) << printed;
+    EXPECT_NE(errors(r).find("parse::tests::escape"), std::string::npos) << errors(r);
+    EXPECT_NE(jobStdout.find("test result: FAILED"), std::string::npos) << jobStdout;
+    EXPECT_NE(jobStderr.find("Running unittests"), std::string::npos) << jobStderr;
+    EXPECT_EQ(jobStdout.find("Running unittests"), std::string::npos) << jobStdout;
 }
 
 TEST_F(RustTest, RUST002_S04_APassingPackageIsFoundInTheCache) {
