@@ -670,19 +670,19 @@ private:
 
     Value member(const Expr& e, const Scope& scope) {
         // A dotted name, as the param cxx.std, is read as one name (DSL-008).
-        if (std::string d = dotted(e); !d.empty() && d.find('$') == std::string::npos) {
+        const std::string d = dotted(e);
+        if (!d.empty() && d.find('$') == std::string::npos) {
             if (const Value* v = scope.Find(d)) return *v;
         }
-        if (std::string d = dotted(e); d.starts_with("config.") && !scope.Find("config")) return configRead(d.substr(7), e.pos);
+        if (d.starts_with("config.") && !scope.Find("config")) return configRead(d.substr(7), e.pos);
         // host.<name>: a host program as a tool param's value (DSL-008,
         // DSL-015), where host names nothing else.
-        if (std::string d = dotted(e); d.starts_with("host.") && d.find('.', 5) == std::string::npos && !scope.Find("host")) {
+        if (d.starts_with("host.") && d.find('.', 5) == std::string::npos && !scope.Find("host")) {
             return Value::HostTool(d.substr(5));
         }
         if (auto v = directRead(e, scope)) return *v;
         // A dotted name none of whose leading parts is a name is unknown as a whole.
         if (const Expr* root = &e; !ctx_.direct) {
-            std::string d = dotted(e);
             while (root->kind == Expr::Kind::member) root = root->args[0].get();
             bool known = root->kind != Expr::Kind::name || !root->parts.empty() || root->text == "config";
             for (std::size_t dot = d.find('.'); !known && dot != std::string::npos; dot = d.find('.', dot + 1)) {
@@ -691,7 +691,8 @@ private:
             if (!known && root->kind == Expr::Kind::name) readBeforeLet(root->text, root->pos, scope);
             if (!known) fail(root->pos, std::format("unknown name \"{}\"", d));
         }
-        Value base = notNone(Eval(*e.args[0], scope), *e.args[0], std::format("its member .{}", e.text));
+        Value base = Eval(*e.args[0], scope);
+        if (base.IsNone()) notNone(base, *e.args[0], std::format("its member .{}", e.text));
         const std::string& m = e.text;
         if (base.kind == Value::Kind::path) {
             // A directory output ends with "/" (DSL-008): it is named by
@@ -893,8 +894,10 @@ private:
         // x == none and x != none (DSL-033); any other operation on none is
         // an error.
         if ((op == "==" || op == "!=") && (l.IsNone() || r.IsNone())) return Value::Bool((l.IsNone() && r.IsNone()) == (op == "=="));
-        notNone(l, *e.args[0], op == "/" ? "the left side of \"/\"" : std::format("\"{}\"", op));
-        notNone(r, *e.args[1], op == "/" ? "the right side of \"/\"" : std::format("\"{}\"", op));
+        // The error's text is made only for the error: an operator in a
+        // rule's for each is evaluated once for each element.
+        if (l.IsNone()) notNone(l, *e.args[0], op == "/" ? "the left side of \"/\"" : std::format("\"{}\"", op));
+        if (r.IsNone()) notNone(r, *e.args[1], op == "/" ? "the right side of \"/\"" : std::format("\"{}\"", op));
         if (op == "+") {
             // Layout expressions and plain paths combine into one list in
             // an export block (DSL-037).
@@ -908,7 +911,8 @@ private:
             }
             // A layout joined with a list is a layout (DSL-039).
             const bool layout = IsLayout(l) || IsLayout(r);
-            l.items.Append(r.items);
+            if (ctx_.joined) l.items = ctx_.joined->Of(l.items, r.items);
+            else l.items.Append(r.items);
             if (layout) l.producer = LayoutMark;
             return l;
         }
@@ -1586,7 +1590,9 @@ std::variant<const Body*, EvalError> MatchSwitch(const Stmt& s, const Scope& sco
     else if (!name.empty()) {  // a param, also a dotted one as cxx.shared (DSL-008)
         if (const auto* a = scope.Allowed(name)) possible = *a;
     }
-    std::string what = name.empty() ? FormatExpr(*s.value) : name;
+    // For an error only: a switch in a for each is matched once for each
+    // element.
+    auto what = [&] { return name.empty() ? FormatExpr(*s.value) : name; };
 
     const Body* match = nullptr;
     const Body* fallback = nullptr;
@@ -1607,7 +1613,7 @@ std::variant<const Body*, EvalError> MatchSwitch(const Stmt& s, const Scope& sco
             if (auto* e = std::get_if<EvalError>(&cv)) return *e;
             const Value& v = std::get<Value>(cv);
             if (possible && std::find(possible->begin(), possible->end(), v) == possible->end()) {
-                return EvalError{ctx.file, ve->pos, std::format("the case {} can never apply: {} is {}", v.String(), what, oneOf(*possible))};
+                return EvalError{ctx.file, ve->pos, std::format("the case {} can never apply: {} is {}", v.String(), what(), oneOf(*possible))};
             }
             for (const auto& o : seen) {
                 if (o.index != k && o.value == v) {

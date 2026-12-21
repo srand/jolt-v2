@@ -135,7 +135,8 @@ struct SessionOptions {
     // session writes what it keeps (the workspace index, the local cache's
     // records) as when it is destroyed, but its memory, and the result's
     // instances and jobs, aren't freed one allocation at a time; exiting
-    // gives them back. The result has no instances or jobs then.
+    // gives them back. The result has no instances or jobs then. InspectTask
+    // leaves its session the same way.
     bool exits_after = false;
     // Called at least once per second while the build runs, at most 10
     // times, when a transfer line goes, and once at its end, for a

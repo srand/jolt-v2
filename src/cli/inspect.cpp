@@ -587,6 +587,7 @@ int Inspect(const InspectOptions& io, const std::string& cwd, gopp::io::Writer& 
     auto level = io.verbosity >= 2 || !io.salt.empty() || io.json ? engine::InspectLevel::debug
                  : io.verbosity == 1                              ? engine::InspectLevel::jobs
                                                                   : engine::InspectLevel::instance;
+    opts.exits_after = io.exits_after;
     engine::InspectResult r = engine::InspectTask(opts, io.request, level);
     for (const auto& e : r.errors) fmt::Println(err, "{}", e);
     if (r.exit_code != 0) return r.exit_code;

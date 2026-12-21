@@ -140,6 +140,9 @@ struct EvalContext {
     // outputs() in a rule (DSL-008). Returns nothing for a name it doesn't
     // know; may throw an EvalError.
     std::function<std::optional<Value>(const std::string&, const std::vector<Value>&, Pos)> functions;
+    // The lists the operator + made, if the evaluation keeps them to give
+    // them again (JoinedLists).
+    JoinedLists* joined = nullptr;
     // In a task body (not in a rule), its direct dependencies (DSL-009).
     const DirectDeps* direct = nullptr;
     // Where reads of them are recorded when the task is one of several that

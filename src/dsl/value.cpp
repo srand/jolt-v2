@@ -286,6 +286,21 @@ bool Identical(const Value& a, const Value& b) {
     return true;
 }
 
+CowVector<Value> JoinedLists::Of(const CowVector<Value>& a, const CowVector<Value>& b) {
+    CowVector<Value> joined = a;
+    if (a.empty() || b.empty()) {
+        joined.Append(b);  // shares the storage of the one that isn't empty
+        return joined;
+    }
+    const std::pair<const void*, const void*> key{a.Share().get(), b.Share().get()};
+    if (auto it = made_.find(key); it != made_.end()) return it->second.joined;
+    joined.Append(b);
+    // Not without end: an evaluation that joins lists it makes anew each
+    // time finds none of them again.
+    if (made_.size() < 256) made_.emplace(key, Made{a, b, joined});
+    return joined;
+}
+
 void ValueInterner::Intern(Value& v) {
     auto [it, added] = values_.insert(v);
     if (!added) v = *it;

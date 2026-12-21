@@ -499,6 +499,7 @@ int Main(std::vector<std::string> args, const std::string& wd, io::Writer& out, 
             io.defaults = defaultOptions(args, defaultValues);
             io.salt = std::string(inspectSalt);
             io.verbosity = static_cast<int>(verbosity);
+            io.exits_after = exits_after;
             if (c.Flags()->Changed("salt") && io.salt.empty()) {
                 gopp::fmt::Println(err, "--salt needs a salt that isn't empty");
                 code = 2;

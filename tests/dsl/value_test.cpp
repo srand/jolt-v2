@@ -134,6 +134,41 @@ TEST(DSL009, KeepLastOfIsAppendKeepLastOfEachInTurn) {
     EXPECT_EQ(dsl::KeepLastOf({&one, &two}).Get(), paths({"b", "c", "a"}));
 }
 
+// Joining the same two lists again gives the list made the first time, which
+// stays what it was when it or one of the two is changed afterwards; a join
+// with an empty list is the other list (DSL-009).
+TEST(DSL009, JoinedListsGiveTheListMadeForTheSameTwo) {
+    dsl::JoinedLists joined;
+    dsl::CowVector<Value> a = paths({"a", "b"});
+    const dsl::CowVector<Value> b = paths({"c"});
+    dsl::CowVector<Value> first = joined.Of(a, b);
+    EXPECT_EQ(first.Get(), paths({"a", "b", "c"}));
+    EXPECT_TRUE(joined.Of(a, b).SharesWith(first));
+    EXPECT_EQ(joined.Of(b, a).Get(), paths({"c", "a", "b"}));
+
+    // The lists are values: a change to one makes its own copy.
+    first.Mut().push_back(Value::Path("d"));
+    EXPECT_EQ(joined.Of(a, b).Get(), paths({"a", "b", "c"}));
+    const dsl::CowVector<Value> before = a;
+    a.Mut().push_back(Value::Path("e"));
+    EXPECT_EQ(joined.Of(a, b).Get(), paths({"a", "b", "e", "c"}));
+    EXPECT_EQ(joined.Of(before, b).Get(), paths({"a", "b", "c"}));
+
+    const dsl::CowVector<Value> none;
+    EXPECT_TRUE(joined.Of(b, none).SharesWith(b));
+    EXPECT_TRUE(joined.Of(none, b).SharesWith(b));
+    EXPECT_TRUE(joined.Of(none, none).empty());
+
+    // More pairs than it keeps are joined all the same.
+    std::vector<dsl::CowVector<Value>> many;
+    for (int k = 0; k < 600; ++k) many.emplace_back(std::vector<Value>{Value::Path("p" + std::to_string(k))});
+    for (int round = 0; round < 2; ++round) {
+        for (int k = 0; k < 600; ++k) {
+            EXPECT_EQ(joined.Of(many[k], b).Get(), (std::vector<Value>{Value::Path("p" + std::to_string(k)), Value::Path("c")}));
+        }
+    }
+}
+
 // A list appended to one whose values it all holds, without a duplicate, is
 // the result: its storage is shared, not copied (DSL-009).
 TEST(DSL009, AppendKeepLastOfASupersetSharesIt) {

@@ -70,7 +70,9 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
+#include <deque>
 #include <format>
 #include <map>
 #include <memory>
@@ -78,6 +80,7 @@
 #include <random>
 #include <set>
 #include <tuple>
+#include <unordered_map>
 
 namespace jolt::engine {
 
@@ -1283,6 +1286,10 @@ private:
         // (waitSettledLocked), with mu_: its own, so that an instance
         // settling wakes only them, not every waiting instance of the build.
         std::shared_ptr<gopp::sync::Cond> settled;
+        // The task instance whose evaluation its own waits for, if it waits
+        // for one that may come to require it back
+        // (waitSettledOrGroupedLocked).
+        std::string waits_for;
         std::map<std::string, dsl::ArtifactFields> exports;  // its own named artifacts
         // Its session artifacts (ENGINE-016): never seen by the tasks that
         // require it, placed by the client from the jobs that ran.
@@ -1495,6 +1502,18 @@ private:
     // The edges that aren't requires entries: a tool, a toolchain task, a
     // root. A cycle through one of them is an error (ENGINE-019).
     std::set<std::pair<std::string, std::string>> hardEdges_;
+    // The same edges by number, for the searches of them (findCycle,
+    // onCyclesLocked), which would otherwise compare the names of a large
+    // build's task instances at each step: the number of each task instance
+    // an edge names, their names, the numbers of those each requires, in
+    // the order of their names, as edges_ holds them, and the search that
+    // last reached each.
+    std::map<std::string, std::size_t> nodeOf_;
+    std::vector<const std::string*> nodeNames_;
+    std::vector<std::vector<std::size_t>> nodeEdges_;
+    std::set<std::pair<std::size_t, std::size_t>> hardNodeEdges_;
+    std::vector<std::uint32_t> nodeMarks_;
+    std::uint32_t nodeMark_ = 0;
     // What a task instance that requires others back gives them, as one
     // round of their evaluation found it (ENGINE-019): its own artifacts,
     // where their files are staged and its export env, or the error of its
@@ -1502,19 +1521,25 @@ private:
     struct Own {
         bool ok = false;
         std::string error;
-        std::map<std::string, dsl::ArtifactFields> exports, session;
-        std::map<std::string, std::string> own_origins;
-        std::vector<ExportedEnv> env;
+        // What it gives a task instance that requires it, as an evaluated
+        // one gives it: its own artifacts (exports, and visible, which
+        // holds the same), its session artifacts, own_origins and env; its
+        // names only, unless ok. Made once, and read by every member's walk
+        // of the next round (walkGroup).
+        Instance view;
         bool Same(const Own& o) const {
             if (ok != o.ok) return false;
             if (!ok) return true;
-            if (!(exports == o.exports) || !(session == o.session) || env.size() != o.env.size()) return false;
+            const auto& env = view.env;
+            const auto& other = o.view.env;
+            if (!(view.exports == o.view.exports) || !(view.session == o.view.session) || env.size() != other.size()) return false;
             for (std::size_t k = 0; k < env.size(); ++k) {
-                if (env[k].name != o.env[k].name || env[k].op != o.env[k].op || !(env[k].values == o.env[k].values)) return false;
+                if (env[k].name != other[k].name || env[k].op != other[k].op || !(env[k].values == other[k].values)) return false;
             }
             return true;
         }
     };
+    struct GroupInputs;
     // Task instances that require each other, directly or through others
     // (ENGINE-019): none can be evaluated before the others, so they are
     // evaluated together, in rounds, each with what the round before found
@@ -1524,6 +1549,18 @@ private:
         std::set<std::string> ready;        // those whose other dependencies are evaluated
         std::optional<std::string> failed;  // a member that failed
         std::vector<std::map<std::string, std::shared_ptr<const Own>>> rounds;
+        // What each round reads, the same for each member: made by the
+        // first that starts the round.
+        std::vector<std::shared_ptr<const GroupInputs>> inputs;
+        // What each round but the first found, the same for each member:
+        // made by the first that sees the round ended.
+        struct Verdict {
+            bool same = false;         // every member found what it did the round before
+            std::size_t artifacts = 0; // of the members, own and session
+            bool failed = false;       // a member's evaluation failed
+            std::optional<std::string> cycle;  // artifactCycle's, if same and none failed
+        };
+        std::vector<std::optional<Verdict>> verdicts;
         std::map<std::string, std::set<std::string>> reached;  // the members that reached a step, by step
         // jobCycleLocked's answer, the same for each member once each one's
         // jobs are declared: found by the first that asks.
@@ -5770,8 +5807,7 @@ private:
             // A requires entry that names its own task instance (ENGINE-019
             // rule 4).
             if (entry && name == parent->info.name) return Resolved{name, {}, true};
-            edges_[parent->info.name].insert(name);
-            if (!entry) hardEdges_.emplace(parent->info.name, name);
+            addEdgeLocked(parent->info.name, name, /*hard=*/!entry);
             auto inGroup = groupOf_.find(name), parentInGroup = groupOf_.find(parent->info.name);
             // A requires entry between two of one group: every task instance
             // on a path of entries between them is in it already. Not a
@@ -5783,18 +5819,20 @@ private:
                 // task or a root, which is evaluated before what uses it.
                 bool hard = false;
                 for (std::size_t k = 0; k + 1 < cycle->size(); ++k) hard = hard || hardEdges_.contains({(*cycle)[k], (*cycle)[k + 1]});
-                const std::set<std::string> on = onCyclesLocked(name, parent->info.name);
+                const std::vector<std::size_t> on = onCyclesLocked(name, parent->info.name);
                 // Through another path of the cycle than the one found.
-                for (const auto& x : on) {
-                    if (hard) break;
-                    auto it = edges_.find(x);
-                    if (it == edges_.end()) continue;
-                    for (const auto& y : it->second) {
-                        if (!on.contains(y) || !hardEdges_.contains({x, y})) continue;
-                        if (auto through = findCycle(y, x)) {
-                            cycle = std::move(through);
-                            hard = true;
-                            break;
+                if (!hard && !hardNodeEdges_.empty()) {
+                    std::vector<bool> isOn(nodeNames_.size());
+                    for (std::size_t x : on) isOn[x] = true;
+                    for (std::size_t x : on) {
+                        if (hard) break;
+                        for (std::size_t y : nodeEdges_[x]) {
+                            if (!isOn[y] || !hardNodeEdges_.contains({x, y})) continue;
+                            if (auto through = findCycle(*nodeNames_[y], *nodeNames_[x])) {
+                                cycle = std::move(through);
+                                hard = true;
+                                break;
+                            }
                         }
                     }
                 }
@@ -5803,7 +5841,10 @@ private:
                     for (const auto& n : *cycle) s += (s.empty() ? "" : " -> ") + std::format("\"{}\"", n);
                     return Resolved{{}, "a dependency cycle: " + s};
                 }
-                joinLocked(std::vector<std::string>(on.begin(), on.end()));
+                std::vector<std::string> names;
+                names.reserve(on.size());
+                for (std::size_t x : on) names.push_back(*nodeNames_[x]);
+                joinLocked(names);
             }
             // Under the same lock as requestLocked, so that a request of
             // parent made before or after reaches it either way.
@@ -6995,6 +7036,63 @@ private:
         // meanwhile (IDENT-002).
         std::vector<std::pair<std::shared_ptr<const dsl::DeclaredJob>, std::string>> prepare;
         std::set<const void*> preparing;
+        // The jobs made so far, each in the node declared_ gets, with their
+        // ids: made before the session's mutex is taken.
+        using DeclaredNode = std::map<std::string, Declared>::node_type;
+        std::vector<DeclaredNode> made;
+        made.reserve(te.jobs.size());
+        std::map<std::string, Declared> nodes;
+        std::set<std::string> madeIds;
+        auto make = [&](Declared d) {
+            const std::string id = d.job->id;
+            madeIds.insert(id);
+            made.push_back(nodes.extract(nodes.insert_or_assign(id, std::move(d)).first));
+        };
+        // Records the jobs made so far, in their order: the session's mutex
+        // is taken once for them, not once for each, which the evaluations
+        // of a large build would queue for, and what a job replaces is
+        // freed after it.
+        auto record = [&] {
+            std::vector<DeclaredNode> replaced;
+            {
+                std::lock_guard lock(mu_);
+                declaredOf_[name].merge(madeIds);
+                for (DeclaredNode& node : made) {
+                    Declared& d = node.mapped();
+                    const dsl::DeclaredJob& job = *d.job;
+                    // A test job of a coverage configuration: the workspace of each
+                    // compile whose notes file it reads; a coverage.report job: the
+                    // workspaces the root includes (COVERAGE-001 rules 7 and 11).
+                    if (auto notes = job.fields.find("notes"); cxx::googletest::RunsProgram(job.kind) && notes != job.fields.end()) {
+                        for (const auto& n : notes->second.items) {
+                            if (auto it = declared_.find(n.producer); it != declared_.end()) d.req.coverage_workspaces[n.producer] = it->second.req.workspace;
+                        }
+                    }
+                    if (job.kind == "coverage.report") {
+                        for (const auto& w : workspaces_) {
+                            if (!w.dir.empty() && !w.remote) d.req.included_workspaces.push_back(w.dir);
+                        }
+                    }
+                    // A cxx.tidy job: the workspaces below its own, whose files
+                    // aren't its workspace's (CXX-010 rule 5, DSL-022).
+                    if (job.kind == "cxx.tidy") {
+                        const std::string& own = d.req.workspace;
+                        for (const auto& w : workspaces_) {
+                            if (w.dir.empty() || w.remote || w.dir == own) continue;
+                            if (own.empty()) d.req.included_workspaces.push_back(w.dir);
+                            else if (w.dir.starts_with(own + "/")) d.req.included_workspaces.push_back(w.dir.substr(own.size() + 1));
+                        }
+                    }
+                    auto at = declared_.insert(std::move(node));
+                    if (!at.inserted) {
+                        std::swap(at.position->second, at.node.mapped());
+                        replaced.push_back(std::move(at.node));
+                    }
+                }
+            }
+            made.clear();
+            madeIds.clear();
+        };
         for (std::size_t k = 0; k < te.jobs.size(); ++k) {
             // jolt compdb gives a compile that uses a precompiled header the
             // force-include of its header instead, which needs no cxx.pch
@@ -7260,38 +7358,19 @@ private:
             d.instance = name;
             d.index = first + k;
             d.creates = createsJobs(job);
-            if (job.kind == "sbom") planSbom(d, name);  // SBOM-001
+            // A bill of materials reads the jobs its task declares before
+            // it (SBOM-001).
+            if (job.kind == "sbom") {
+                record();
+                planSbom(d, name);
+            }
             if ((job.kind == "cxx.compile" || job.kind == "cxx.pch") && !inspect_ && !list_) {
                 const auto& shared = d.job->inputs.Shared();
                 if (shared && preparing.insert(shared.get()).second) prepare.emplace_back(d.job, d.req.workspace);
             }
-            std::lock_guard lock(mu_);
-            // A test job of a coverage configuration: the workspace of each
-            // compile whose notes file it reads; a coverage.report job: the
-            // workspaces the root includes (COVERAGE-001 rules 7 and 11).
-            if (auto notes = job.fields.find("notes"); cxx::googletest::RunsProgram(job.kind) && notes != job.fields.end()) {
-                for (const auto& n : notes->second.items) {
-                    if (auto it = declared_.find(n.producer); it != declared_.end()) d.req.coverage_workspaces[n.producer] = it->second.req.workspace;
-                }
-            }
-            if (job.kind == "coverage.report") {
-                for (const auto& w : workspaces_) {
-                    if (!w.dir.empty() && !w.remote) d.req.included_workspaces.push_back(w.dir);
-                }
-            }
-            // A cxx.tidy job: the workspaces below its own, whose files
-            // aren't its workspace's (CXX-010 rule 5, DSL-022).
-            if (job.kind == "cxx.tidy") {
-                const std::string& own = d.req.workspace;
-                for (const auto& w : workspaces_) {
-                    if (w.dir.empty() || w.remote || w.dir == own) continue;
-                    if (own.empty()) d.req.included_workspaces.push_back(w.dir);
-                    else if (w.dir.starts_with(own + "/")) d.req.included_workspaces.push_back(w.dir.substr(own.size() + 1));
-                }
-            }
-            declaredOf_[d.instance].insert(job.id);
-            declared_.insert_or_assign(job.id, std::move(d));
+            make(std::move(d));
         }
+        record();
         // On a fiber of their own, while the instances that depend on this
         // one are evaluated: the compiles' lookups, which come once those
         // are, find them made.
@@ -9469,62 +9548,115 @@ private:
         return s;
     }
 
-    // A cycle through the new edge from -> to: a path from to back to from.
+    // The number of a task instance that an edge names. Called with mu_
+    // held.
+    std::size_t nodeLocked(const std::string& name) {
+        auto [it, added] = nodeOf_.try_emplace(name, nodeNames_.size());
+        if (added) {
+            nodeNames_.push_back(&it->first);
+            nodeEdges_.emplace_back();
+            nodeMarks_.push_back(0);
+        }
+        return it->second;
+    }
+
+    // Adds the edge from -> to: from requires to; hard: not with a
+    // requires entry. Called with mu_ held.
+    void addEdgeLocked(const std::string& from, const std::string& to, bool hard) {
+        const std::size_t f = nodeLocked(from), t = nodeLocked(to);
+        if (edges_[from].insert(to).second) {
+            auto& out = nodeEdges_[f];
+            out.insert(std::lower_bound(out.begin(), out.end(), t, [&](std::size_t a, std::size_t b) { return *nodeNames_[a] < *nodeNames_[b]; }), t);
+        }
+        if (hard) {
+            hardEdges_.emplace(from, to);
+            hardNodeEdges_.emplace(f, t);
+        }
+    }
+
+    // A cycle through the new edge from -> to: a path from to back to
+    // from, the first that a search of each one's edges in the order of
+    // their names finds. Called with mu_ held.
     std::optional<std::vector<std::string>> findCycle(const std::string& to, const std::string& from) {
-        std::vector<std::string> path{to};
-        std::set<std::string> seen;
-        std::function<bool(const std::string&)> dfs = [&](const std::string& n) {
-            if (n == from) return true;
-            if (!seen.insert(n).second) return false;
-            auto it = edges_.find(n);
-            if (it == edges_.end()) return false;
-            for (const auto& m : it->second) {
-                path.push_back(m);
-                if (dfs(m)) return true;
+        if (to == from) return std::vector<std::string>{to, to};
+        auto first = nodeOf_.find(to), last = nodeOf_.find(from);
+        if (first == nodeOf_.end() || last == nodeOf_.end()) return std::nullopt;  // no edge names it
+        const std::size_t t = first->second, f = last->second;
+        const std::uint32_t mark = ++nodeMark_;
+        std::vector<std::size_t> path{t};
+        std::vector<std::pair<std::size_t, std::size_t>> stack{{t, 0}};  // a task instance, and its next edge
+        nodeMarks_[t] = mark;
+        bool found = false;
+        while (!found && !stack.empty()) {
+            const std::size_t n = stack.back().first;
+            if (stack.back().second == nodeEdges_[n].size()) {
+                stack.pop_back();
                 path.pop_back();
+                continue;
             }
-            return false;
-        };
-        if (!dfs(to)) return std::nullopt;
-        path.push_back(to);
-        return path;
+            const std::size_t m = nodeEdges_[n][stack.back().second++];
+            if (m == f) {
+                path.push_back(m);
+                found = true;
+            } else if (nodeMarks_[m] != mark) {
+                nodeMarks_[m] = mark;
+                path.push_back(m);
+                stack.emplace_back(m, 0);
+            }
+        }
+        if (!found) return std::nullopt;
+        std::vector<std::string> names;
+        names.reserve(path.size() + 1);
+        for (std::size_t n : path) names.push_back(*nodeNames_[n]);
+        names.push_back(to);
+        return names;
     }
 
     // The task instances on a path of requires entries from to back to
-    // from: with the new entry from -> to, every task instance that requires
-    // each other with them through it (ENGINE-019), not those of one path
-    // only, so that no task instance of the cycle waits for the evaluation
-    // of another one outside its group.
-    std::set<std::string> onCyclesLocked(const std::string& to, const std::string& from) {
-        std::set<std::string> reached{to};
-        std::vector<std::string> stack{to};
+    // from, by number, in the order of their names: with the new entry
+    // from -> to, every task instance that requires each other with them
+    // through it (ENGINE-019), not those of one path only, so that no task
+    // instance of the cycle waits for the evaluation of another one
+    // outside its group. Called with mu_ held.
+    std::vector<std::size_t> onCyclesLocked(const std::string& to, const std::string& from) {
+        const std::size_t t = nodeLocked(to), f = nodeLocked(from);
+        // Those to reaches.
+        const std::uint32_t reached = ++nodeMark_;
+        std::vector<std::size_t> all{t}, stack{t};
+        nodeMarks_[t] = reached;
         while (!stack.empty()) {
-            std::string n = std::move(stack.back());
+            const std::size_t n = stack.back();
             stack.pop_back();
-            auto it = edges_.find(n);
-            if (it == edges_.end()) continue;
-            for (const auto& m : it->second) {
-                if (reached.insert(m).second) stack.push_back(m);
+            for (std::size_t m : nodeEdges_[n]) {
+                if (nodeMarks_[m] == reached) continue;
+                nodeMarks_[m] = reached;
+                all.push_back(m);
+                stack.push_back(m);
             }
         }
-        std::map<std::string, std::vector<std::string>> back;
-        for (const auto& n : reached) {
-            auto it = edges_.find(n);
-            if (it == edges_.end()) continue;
-            for (const auto& m : it->second) {
-                if (reached.contains(m)) back[m].push_back(n);
+        // Of them, those that reach from.
+        std::vector<std::vector<std::size_t>> back(nodeNames_.size());
+        for (std::size_t n : all) {
+            for (std::size_t m : nodeEdges_[n]) {
+                if (nodeMarks_[m] == reached) back[m].push_back(n);
             }
         }
-        std::set<std::string> on{from};
-        stack = {from};
+        const std::uint32_t on = ++nodeMark_;
+        std::vector<std::size_t> found{f};
+        stack = {f};
+        nodeMarks_[f] = on;
         while (!stack.empty()) {
-            std::string n = std::move(stack.back());
+            const std::size_t n = stack.back();
             stack.pop_back();
-            for (const auto& p : back[n]) {
-                if (on.insert(p).second) stack.push_back(p);
+            for (std::size_t p : back[n]) {
+                if (nodeMarks_[p] == on) continue;
+                nodeMarks_[p] = on;
+                found.push_back(p);
+                stack.push_back(p);
             }
         }
-        return on;
+        std::sort(found.begin(), found.end(), [&](std::size_t a, std::size_t b) { return *nodeNames_[a] < *nodeNames_[b]; });
+        return found;
     }
 
     // Makes the task instances of a cycle of requires entries one group, with
@@ -9539,6 +9671,7 @@ private:
             }
         }
         if (!g) g = std::make_shared<Group>();
+        std::vector<std::string> joined;  // those whose group this changes
         for (const auto& n : cycle) {
             std::shared_ptr<Group> other;
             if (auto it = groupOf_.find(n); it != groupOf_.end()) other = it->second;
@@ -9546,17 +9679,29 @@ private:
             if (!other) {
                 groupOf_[n] = g;
                 g->members.insert(n);
+                joined.push_back(n);
                 continue;
             }
             for (const auto& m : other->members) {
                 groupOf_[m] = g;
                 g->members.insert(m);
+                joined.push_back(m);
             }
             g->ready.insert(other->ready.begin(), other->ready.end());
             if (other->failed && !g->failed) g->failed = other->failed;
         }
-        for (const auto& m : g->members) {
-            if (auto it = instances_.find(m); it != instances_.end()) settledLocked(it->second);
+        // The jobs that may now wait for a task instance of their own
+        // group (waitSettledOrGroupedLocked): those waiting for one that
+        // joined, and one that joined itself, with the others waiting for
+        // what it waits for. Not every job waiting for a member, which the
+        // groups of a large build would wake once for each task instance
+        // that joins them.
+        for (const auto& m : joined) {
+            auto it = instances_.find(m);
+            if (it == instances_.end()) continue;
+            settledLocked(it->second);
+            if (it->second.waits_for.empty()) continue;
+            if (auto w = instances_.find(it->second.waits_for); w != instances_.end()) settledLocked(w->second);
         }
         grouped_.Broadcast();
     }
@@ -9573,7 +9718,11 @@ private:
             if (a != groupOf_.end() && b != groupOf_.end() && a->second == b->second) return {inst.state, true};
             if (!inst.settled) inst.settled = std::make_shared<gopp::sync::Cond>(&mu_);
             auto c = inst.settled;
+            // Woken also when self joins a group (joinLocked).
+            Instance& waiting = instances_.at(self);
+            waiting.waits_for = name;
             c->Wait();
+            waiting.waits_for.clear();
         }
     }
 
@@ -10056,16 +10205,66 @@ private:
     }
 
     // What one round of the evaluation of task instances that require each
-    // other reads (ENGINE-019): what the round before found of each, the
-    // requires entries of each, and the evaluated task instances they
-    // require.
+    // other reads (ENGINE-019), the same for each of them: what the round
+    // before found of each, the requires entries of each, and the evaluated
+    // task instances they require. The members are numbered, in the order
+    // of their names, so that a walk of them (walkGroup) looks nothing up
+    // by name.
     struct GroupInputs {
-        std::map<std::string, std::shared_ptr<const Own>> prev;
-        std::map<std::string, std::vector<std::pair<std::string, bool>>> entries;  // by member
-        std::map<std::string, std::string> tasks;                                  // by member
-        std::map<std::string, const Instance*> evaluated;
-        std::map<std::string, std::shared_ptr<const Instance>> own;  // by member: what it gives itself (ownView)
+        static constexpr std::size_t none = static_cast<std::size_t>(-1);
+        struct Entry {
+            std::size_t member = none;            // the member it names, or
+            const Instance* evaluated = nullptr;  // the evaluated task instance
+            bool private_ = false;
+        };
+        std::map<std::string, std::size_t> index;       // a member's number
+        std::vector<std::shared_ptr<const Own>> prev;   // by member; none in the first round
+        std::vector<std::vector<Entry>> entries;        // by member
+        std::vector<const Instance*> own;               // by member: what it gives itself (Own::view)
+        std::deque<Instance> unevaluated;               // those of the first round: names only
+
+        // What the round before found of the member, if its evaluation
+        // didn't fail.
+        const Own* Prev(std::size_t m) const { return prev[m] && prev[m]->ok ? prev[m].get() : nullptr; }
     };
+
+    // What the round r of a group reads: made by the first member that
+    // starts the round, when each member has ended the round before, and
+    // read by all. Called with mu_ held.
+    std::shared_ptr<const GroupInputs> groupInputsLocked(Group& g, std::size_t r) {
+        if (g.inputs.size() <= r) g.inputs.resize(r + 1);
+        if (g.inputs[r]) return g.inputs[r];
+        auto in = std::make_shared<GroupInputs>();
+        for (const auto& m : g.members) in->index.emplace_hint(in->index.end(), m, in->index.size());
+        const std::size_t n = g.members.size();
+        in->prev.resize(n);
+        in->entries.resize(n);
+        in->own.resize(n);
+        std::size_t k = 0;
+        for (const auto& m : g.members) {
+            const Instance& inst = instances_.at(m);
+            if (r > 0) in->prev[k] = g.rounds[r - 1].at(m);
+            if (in->prev[k]) {
+                in->own[k] = &in->prev[k]->view;
+            } else {
+                Instance& v = in->unevaluated.emplace_back();
+                v.info.name = m;
+                v.info.task = inst.info.task;
+                in->own[k] = &v;
+            }
+            in->entries[k].reserve(inst.dep_entries.size());
+            for (const auto& [d, priv] : inst.dep_entries) {
+                GroupInputs::Entry e;
+                e.private_ = priv;
+                if (auto member = in->index.find(d); member != in->index.end()) e.member = member->second;
+                else e.evaluated = &instances_.at(d);
+                in->entries[k].push_back(e);
+            }
+            ++k;
+        }
+        g.inputs[r] = in;
+        return in;
+    }
 
     // The members of a group that one task instance's walk of its
     // requires entries has collected (ENGINE-019 rule 5): each is collected
@@ -10081,37 +10280,22 @@ private:
     // archives or system libraries, is collected again where it passes up.
     struct GroupWalk {
         enum : unsigned { seenOnly = 1, noArchives = 2 };
-        std::map<std::string, std::vector<unsigned>> collected;  // member -> the restrictions it was collected with
+        // By member (GroupInputs::index): the restrictions it was collected
+        // with, a bit for each of the four sets of them.
+        std::vector<std::uint8_t> collected;
+
+        explicit GroupWalk(std::size_t members) : collected(members, 0) {}
 
         // Whether m was collected where at least as much of it passes up
         // as with restrictions.
-        bool Covered(const std::string& m, unsigned restrictions) const {
-            auto it = collected.find(m);
-            if (it == collected.end()) return false;
-            return std::any_of(it->second.begin(), it->second.end(), [&](unsigned r) { return (r & ~restrictions) == 0; });
+        bool Covered(std::size_t m, unsigned restrictions) const {
+            for (unsigned r = 0; r < 4; ++r) {
+                if ((collected[m] >> r & 1u) != 0 && (r & ~restrictions) == 0) return true;
+            }
+            return false;
         }
-        void Add(const std::string& m, unsigned restrictions) { collected[m].push_back(restrictions); }
+        void Add(std::size_t m, unsigned restrictions) { collected[m] = static_cast<std::uint8_t>(collected[m] | 1u << restrictions); }
     };
-
-    // What the member m gives itself to a task instance that requires it,
-    // as the round before found it: its own artifacts, files and exported
-    // environment.
-    const Instance& ownView(GroupInputs& in, const std::string& m) {
-        auto& v = in.own[m];
-        if (v) return *v;
-        auto o = std::make_shared<Instance>();
-        o->info.name = m;
-        o->info.task = in.tasks.at(m);
-        if (auto it = in.prev.find(m); it != in.prev.end() && it->second->ok) {
-            o->exports = it->second->exports;
-            o->session = it->second->session;
-            o->own_origins = it->second->own_origins;
-            o->env = it->second->env;
-        }
-        o->visible = o->exports;
-        v = std::move(o);
-        return *v;
-    }
 
     // One item of a walk: what a member gives itself, or an evaluated task
     // instance that a member requires; noArchives: below a shared library,
@@ -10123,27 +10307,27 @@ private:
 
     // Walks the member m and, through its requires entries, the members
     // below it that the walk hasn't collected (ENGINE-019 rules 4 and 5),
-    // adding to out what each gives in dependency order: the member, then
-    // each of its entries that isn't private, since nothing of a private
-    // one passes up (DSL-007 rule 4). restrictions: what doesn't pass up
-    // to the task instance that walks, of m and the members below it. The
-    // task instance merges each item once, rather than each member merging
-    // the members below it and passing the result up, which would merge
-    // the members at the end of a long path of entries once for each one
-    // on it.
-    void walkGroup(GroupInputs& in, const std::string& m, GroupWalk& walk, unsigned restrictions, std::vector<WalkItem>& out) {
-        const Instance& own = ownView(in, m);
+    // adding to out what each gives in dependency order: the member, as
+    // the round before found it, then each of its entries that isn't
+    // private, since nothing of a private one passes up (DSL-007 rule 4).
+    // restrictions: what doesn't pass up to the task instance that walks,
+    // of m and the members below it. The task instance merges each item
+    // once, rather than each member merging the members below it and
+    // passing the result up, which would merge the members at the end of a
+    // long path of entries once for each one on it.
+    static void walkGroup(const GroupInputs& in, std::size_t m, GroupWalk& walk, unsigned restrictions, std::vector<WalkItem>& out) {
+        const Instance& own = *in.own[m];
         out.push_back({&own, (restrictions & GroupWalk::noArchives) != 0});
         const unsigned below = restrictions | (own.exports.contains("shared") ? GroupWalk::noArchives : 0u);
-        for (const auto& [d, priv] : in.entries.at(m)) {
-            if (priv) continue;
-            if (!in.entries.contains(d)) {
-                out.push_back({in.evaluated.at(d), (below & GroupWalk::noArchives) != 0});
+        for (const GroupInputs::Entry& e : in.entries[m]) {
+            if (e.private_) continue;
+            if (e.evaluated) {
+                out.push_back({e.evaluated, (below & GroupWalk::noArchives) != 0});
                 continue;
             }
-            if (walk.Covered(d, below)) continue;
-            walk.Add(d, below);
-            walkGroup(in, d, walk, below, out);
+            if (walk.Covered(e.member, below)) continue;
+            walk.Add(e.member, below);
+            walkGroup(in, e.member, walk, below, out);
         }
     }
 
@@ -10151,15 +10335,15 @@ private:
     // member its walk collected already: what it gives as a direct
     // dependency only, its other artifacts and its session artifacts
     // (DSL-009, ENGINE-016): the rest came with the walk.
-    static std::shared_ptr<const Instance> groupEntryCollected(const GroupInputs& in, const std::string& m) {
+    static std::shared_ptr<const Instance> groupEntryCollected(const GroupInputs& in, std::size_t m) {
         auto v = std::make_shared<Instance>();
-        v->info.name = m;
-        v->info.task = in.tasks.at(m);
-        if (auto it = in.prev.find(m); it != in.prev.end() && it->second->ok) {
-            for (const auto& [art, fields] : it->second->exports) {
+        v->info.name = in.own[m]->info.name;
+        v->info.task = in.own[m]->info.task;
+        if (const Own* o = in.Prev(m)) {
+            for (const auto& [art, fields] : o->view.exports) {
                 if (!transitive(art)) v->exports.emplace(art, fields);
             }
-            v->session = it->second->session;
+            v->session = o->view.session;
         }
         return v;
     }
@@ -10191,9 +10375,11 @@ private:
     // other, and waits until each has: nothing then, else what the
     // evaluation of name ends with. Called with mu_ held.
     std::optional<JobError> groupStepLocked(Group& g, const std::string& name, const std::string& step) {
-        g.reached[step].insert(name);
-        grouped_.Broadcast();
-        while (g.reached[step].size() < g.members.size() && !g.failed && !stopped_) grouped_.Wait();
+        auto& reached = g.reached[step];
+        reached.insert(name);
+        // The last one to reach it wakes the others.
+        if (reached.size() >= g.members.size()) grouped_.Broadcast();
+        while (reached.size() < g.members.size() && !g.failed && !stopped_) grouped_.Wait();
         if (stopped_) return JobError(std::nullopt);
         if (g.failed && *g.failed != name) return JobError(groupFailed(*g.failed, name));
         return std::nullopt;
@@ -10249,60 +10435,49 @@ private:
     // another's artifacts changed; when nothing changes any more, an error
     // fails it. Nothing when it is evaluated, with the last round's
     // evaluation kept as round left it; else what its evaluation ends with.
-    std::optional<JobError> evaluateGrouped(Group& g, const std::string& name, const std::function<RoundEnd(GroupInputs*)>& round,
-                                            std::shared_ptr<const Own>& own, const dsl::DirectReads& directReads,
-                                            const std::map<std::string, std::string>& directInstance) {
+    std::optional<JobError> evaluateGrouped(Group& g, const std::string& name, const std::string& task,
+                                            const std::function<RoundEnd(const GroupInputs*)>& round, std::shared_ptr<Own>& own,
+                                            const dsl::DirectReads& directReads, const std::map<std::string, std::string>& directInstance) {
         for (std::size_t r = 0;; ++r) {
-            GroupInputs in;
+            std::shared_ptr<const GroupInputs> in;
             {
                 std::lock_guard lock(mu_);
-                if (r > 0) in.prev = g.rounds[r - 1];
-                for (const auto& m : g.members) {
-                    const Instance& inst = instances_.at(m);
-                    in.entries[m] = inst.dep_entries;
-                    in.tasks[m] = inst.info.task;
-                }
-                for (const auto& [m, es] : in.entries) {
-                    for (const auto& [d, priv] : es) {
-                        if (!g.members.contains(d)) in.evaluated[d] = &instances_.at(d);
-                    }
-                }
+                in = groupInputsLocked(g, r);
             }
             own.reset();
-            RoundEnd end = round(&in);
-            std::shared_ptr<const Own> mine = own;
+            RoundEnd end = round(in.get());
+            std::shared_ptr<Own> mine = std::move(own);
             if (end.done) {
                 if (!end.err) return JobError(std::nullopt);  // the build stopped
-                auto o = std::make_shared<Own>();
-                o->error = *end.err;
-                mine = std::move(o);
+                mine = std::make_shared<Own>();
+                mine->error = *end.err;
             }
-            std::lock_guard lock(mu_);
-            if (g.rounds.size() <= r) g.rounds.resize(r + 1);
-            g.rounds[r][name] = mine;
-            auto& reads = g.reads[name];
-            reads.clear();
+            mine->view.info.name = name;
+            mine->view.info.task = task;
+            std::vector<Group::Read> reads;
             for (const auto& x : directReads.reads) {
                 auto to = directInstance.find(x.task);
                 if (to == directInstance.end()) continue;
                 reads.push_back(Group::Read{x.from, to->second, x.artifact, std::format("{}:{}:{}", x.file, x.pos.line, x.pos.col)});
             }
-            grouped_.Broadcast();
+            std::lock_guard lock(mu_);
+            if (g.rounds.size() <= r) g.rounds.resize(r + 1);
+            g.rounds[r][name] = std::move(mine);
+            g.reads[name].swap(reads);
+            // The last one to end the round wakes the others.
+            if (g.rounds[r].size() >= g.members.size()) grouped_.Broadcast();
             while (g.rounds[r].size() < g.members.size() && !g.failed && !stopped_) grouped_.Wait();
             if (stopped_) return JobError(std::nullopt);
             if (g.failed) return JobError(groupFailed(*g.failed, name));
             if (r == 0) continue;
             // Every member decides the same from the same rounds.
-            const bool same = std::all_of(g.members.begin(), g.members.end(),
-                                          [&](const std::string& m) { return g.rounds[r].at(m)->Same(*g.rounds[r - 1].at(m)); });
+            const Group::Verdict& v = verdictLocked(g, r);
             const std::string& first = *g.members.begin();
-            if (!same) {
+            if (!v.same) {
                 // Each round settles at least the artifacts that read
                 // nothing unsettled, so more rounds than there are
                 // artifacts means values that depend on themselves.
-                std::size_t artifacts = 0;
-                for (const auto& m : g.members) artifacts += g.rounds[r].at(m)->exports.size() + g.rounds[r].at(m)->session.size();
-                if (r <= artifacts + g.members.size() + 2) continue;
+                if (r <= v.artifacts + g.members.size() + 2) continue;
                 if (name != first) return afterGroupFailureLocked(g, name);
                 std::string names;
                 for (const auto& m : g.members) names += (names.empty() ? "" : ", ") + std::format("\"{}\"", m);
@@ -10311,16 +10486,35 @@ private:
                                             names));
             }
             if (const Own& o = *g.rounds[r].at(name); !o.ok) return JobError(o.error);
-            if (std::any_of(g.members.begin(), g.members.end(), [&](const std::string& m) { return !g.rounds[r].at(m)->ok; })) {
-                return afterGroupFailureLocked(g, name);
-            }
-            if (auto cycle = artifactCycle(g)) {
+            if (v.failed) return afterGroupFailureLocked(g, name);
+            if (v.cycle) {
                 if (name != first) return afterGroupFailureLocked(g, name);
-                return JobError(*cycle);
+                return JobError(*v.cycle);
             }
             // Each one's record holds its last round before another reads it.
             return groupStepLocked(g, name, "evaluated");
         }
+    }
+
+    // What the round r of a group found, once each member has ended it:
+    // found by the first member that asks, as each would find the same
+    // from the same rounds. Called with mu_ held.
+    const Group::Verdict& verdictLocked(Group& g, std::size_t r) {
+        if (g.verdicts.size() <= r) g.verdicts.resize(r + 1);
+        if (g.verdicts[r]) return *g.verdicts[r];
+        Group::Verdict v;
+        v.same = true;
+        const auto& now = g.rounds[r];
+        const auto& before = g.rounds[r - 1];
+        // Both hold every member, in the order of their names.
+        for (auto a = now.begin(), b = before.begin(); a != now.end(); ++a, ++b) {
+            v.same = v.same && a->second->Same(*b->second);
+            v.artifacts += a->second->view.exports.size() + a->second->view.session.size();
+            v.failed = v.failed || !a->second->ok;
+        }
+        if (v.same && !v.failed) v.cycle = artifactCycle(g);
+        g.verdicts[r] = std::move(v);
+        return *g.verdicts[r];
     }
 
     // The named artifact of a task instance that holds an output of the
@@ -10353,19 +10547,65 @@ private:
     // C++20 modules are one too: the job that creates the compiles of each
     // waits for the other's (CXX-006). Called with mu_ held.
     std::optional<std::string> jobCycleLocked(const Group& g) {
-        std::set<std::string> done;
-        std::vector<std::string> path;
+        // The members' jobs by number, given as the search reaches them,
+        // so that it compares no job's id twice: none for a job that isn't
+        // a member's.
+        constexpr std::size_t none = static_cast<std::size_t>(-1);
+        std::unordered_map<std::string_view, std::size_t> numbers;
+        struct Node {
+            const std::string* id;
+            const Declared* d;
+            int state = 0;  // 1 on the path, 2 done
+        };
+        std::vector<Node> nodes;
+        auto number = [&](const std::string& id) {
+            if (auto it = numbers.find(id); it != numbers.end()) return it->second;
+            auto d = declared_.find(id);
+            const bool member = d != declared_.end() && g.members.contains(d->second.instance);
+            const std::size_t n = member ? nodes.size() : none;
+            if (member) nodes.push_back(Node{&d->first, &d->second});
+            numbers.emplace(member ? std::string_view(d->first) : std::string_view(id), n);
+            return n;
+        };
+        std::vector<std::size_t> path;
         std::optional<std::string> found;
-        std::function<void(const std::string&)> visit = [&](const std::string& id) {
-            if (found || done.contains(id)) return;
-            if (auto at = std::find(path.begin(), path.end(), id); at != path.end()) {
-                std::vector<std::string> cycle(at, path.end());
-                cycle.push_back(id);
+        // The search from one job, each job's producers in the order of
+        // their ids.
+        auto visit = [&](std::size_t from) {
+            if (nodes[from].state != 0) return;
+            std::vector<std::pair<std::size_t, std::set<std::string>::const_iterator>> stack;
+            auto enter = [&](std::size_t n) {
+                nodes[n].state = 1;
+                path.push_back(n);
+                stack.emplace_back(n, nodes[n].d->producers.begin());
+            };
+            enter(from);
+            while (!stack.empty()) {
+                const std::size_t n = stack.back().first;
+                if (stack.back().second == nodes[n].d->producers.end()) {
+                    nodes[n].state = 2;
+                    path.pop_back();
+                    stack.pop_back();
+                    continue;
+                }
+                const std::string& p = *stack.back().second++;
+                // Its own output, as an artifact of another member names it
+                // (a shared library's runtime): the cycle through that
+                // member's job is the one to name.
+                if (p == *nodes[n].id) continue;
+                const std::size_t to = number(p);
+                if (to == none || nodes[to].state == 2) continue;
+                if (nodes[to].state == 0) {
+                    enter(to);
+                    continue;
+                }
+                std::vector<std::size_t> cycle(std::find(path.begin(), path.end(), to), path.end());
+                cycle.push_back(to);
                 std::string s = "a dependency cycle: ";
                 for (std::size_t k = 0; k < cycle.size(); ++k) {
-                    const Declared& d = declared_.at(cycle[k]);
+                    const Declared& d = *nodes[cycle[k]].d;
                     if (k > 0) {
-                        std::string art = artifactOf(d.instance, cycle[k]);
+                        std::string art = artifactOf(d.instance, *nodes[cycle[k]].id);
                         if (!art.empty()) s += std::format(" -> the artifact \"{}\" of \"{}\"", art, d.instance);
                         s += " -> ";
                     }
@@ -10374,20 +10614,12 @@ private:
                 found = s;
                 return;
             }
-            path.push_back(id);
-            for (const auto& p : declared_.at(id).producers) {
-                // Its own output, as an artifact of another member names it
-                // (a shared library's runtime): the cycle through that
-                // member's job is the one to name.
-                if (p == id) continue;
-                auto it = declared_.find(p);
-                if (it != declared_.end() && g.members.contains(it->second.instance)) visit(p);
-            }
-            path.pop_back();
-            done.insert(id);
         };
         for (const auto& m : g.members) {
-            for (const auto& id : declaredOf(m)) visit(id);
+            for (const auto& id : declaredOf(m)) {
+                if (found) break;
+                if (const std::size_t n = number(id); n != none) visit(n);
+            }
         }
         if (found) return found;
         std::vector<std::string> modules;
@@ -10544,7 +10776,9 @@ private:
                 // them has its other dependencies evaluated, so that no
                 // further one can join them.
                 g->second->ready.insert(name);
-                grouped_.Broadcast();
+                // Wakes them when the last one is: none of those waiting
+                // goes on before.
+                if (g->second->ready.size() >= g->second->members.size()) grouped_.Broadcast();
                 for (;;) {
                     group = groupOf_.at(name);
                     if (stopped_) return std::nullopt;
@@ -10569,8 +10803,8 @@ private:
         std::map<std::string, std::string> directInstance;  // a direct dependency as the task names it -> its task instance
         std::optional<TaskToolchain> taskToolchain;
         ToolchainsFromTasks fromTasks;
-        std::shared_ptr<const Own> own;
-        auto round = [&](GroupInputs* gin) -> RoundEnd {
+        std::shared_ptr<Own> own;
+        auto round = [&](const GroupInputs* gin) -> RoundEnd {
         reads = requiresReads;
         Merged mg;
         // Without a private dependency, it passes up the transitive
@@ -10579,14 +10813,14 @@ private:
         // With task instances that require it back, it walks them once
         // over all of its entries (ENGINE-019 rule 5), never to itself
         // (rule 4).
-        GroupWalk walk;
-        walk.Add(name, 0);
+        GroupWalk walk(gin ? gin->index.size() : 0);
+        if (gin) walk.Add(gin->index.at(name), 0);
         for (std::size_t k = 0; k < entries; ++k) {
             if (evaluatedDeps[k]) {
                 mergeDep(mg, *evaluatedDeps[k], resolved[k].private_, anyPrivate);
                 continue;
             }
-            const std::string& d = resolved[k].name;
+            const std::size_t d = gin->index.at(resolved[k].name);
             const unsigned restrictions = resolved[k].private_ ? GroupWalk::seenOnly : 0u;
             if (walk.Covered(d, restrictions)) {
                 mergeDep(mg, *groupEntryCollected(*gin, d), resolved[k].private_, anyPrivate);
@@ -10668,8 +10902,8 @@ private:
                 directInstance.emplace(d.task, resolved[k].name);
                 if (evaluatedDeps[k]) {
                     direct.artifacts.emplace(d.task, toValue(evaluatedDeps[k]->exports));
-                } else if (auto o = gin->prev.find(resolved[k].name); o != gin->prev.end() && o->second->ok) {
-                    direct.artifacts.emplace(d.task, toValue(o->second->exports));
+                } else if (const Own* o = gin->Prev(gin->index.at(resolved[k].name))) {
+                    direct.artifacts.emplace(d.task, toValue(o->view.exports));
                 } else {
                     // One that requires it back and isn't evaluated yet: its
                     // artifacts read as empty in this round (ENGINE-019).
@@ -10851,41 +11085,35 @@ private:
                 }
             }
         }
+        // What its record holds of the evaluation, made before the
+        // session's mutex is taken, and swapped in under it, so that
+        // evaluations hold it no longer than that takes; what a round
+        // before this one filled in (ENGINE-019) is freed after it.
+        // Also the reads of its rules and host programs (DSL-006, DSL-015).
+        std::vector<std::pair<std::string, dsl::Value>> instReads;
+        for (const auto& r : reads) instReads.emplace_back(r, cfg.attrs.at(r));
+        auto jobs = te.jobs;
+        auto env = te.env;
+        auto headerSources = te.header_sources;
+        auto exports = te.exports;
+        auto session = te.session;  // ENGINE-016
+        auto rules = te.rules;
+        auto ruleParams = inspect_ ? te.rule_params : decltype(te.rule_params){};  // ENGINE-009
+        auto perFile = inspect_ ? te.per_file : decltype(te.per_file){};
+        auto instSeenSyslibs = seenSyslibs;
+        auto instToolchain = taskToolchain;
+        auto createdResources = te.created_resources;
+        auto instSeenEnv = seenEnv;
+        // The scan results in the modules artifacts it sees (CXX-006).
+        std::optional<std::vector<dsl::Value>> seenModuleScans;
+        if (auto m = depArtifacts.find("modules"); m != depArtifacts.end()) {
+            if (auto sc = m->second.find("scans"); sc != m->second.end()) seenModuleScans = sc->second.items;
+        }
+        // Its own artifacts at <config>/<task>/<artifact>/<path>, as in
+        // .jolt/out; those it passes up keep theirs.
+        std::map<std::string, std::string> ownOrigins;
+        std::string base = encode(cfg.name) + "/" + outName(def, params, cfg);
         {
-            std::lock_guard lock(mu_);
-            auto& inst = instances_.at(name);
-            // A round before this one may have filled them (ENGINE-019).
-            inst.reads.clear();
-            inst.own_origins.clear();
-            inst.env.clear();
-            // Also those of its rules and host programs (DSL-006, DSL-015).
-            for (const auto& r : reads) inst.reads.emplace_back(r, cfg.attrs.at(r));
-            inst.info.jobs = te.jobs;
-            inst.info.env = te.env;
-            inst.info.header_sources = te.header_sources;
-            inst.exports = te.exports;
-            inst.session = te.session;  // ENGINE-016
-            inst.rules = te.rules;
-            if (inspect_) {  // ENGINE-009
-                inst.rule_params = te.rule_params;
-                inst.per_file = te.per_file;
-            }
-            inst.seen_syslibs = seenSyslibs;
-            inst.task_toolchain = taskToolchain;
-            inst.created_resources = te.created_resources;
-            inst.seen_env = seenEnv;
-            // The scan results in the modules artifacts it sees (CXX-006).
-            if (auto m = depArtifacts.find("modules"); m != depArtifacts.end()) {
-                if (auto sc = m->second.find("scans"); sc != m->second.end()) inst.seen_modules = sc->second.items;
-            }
-            for (const auto& cf : te.component_files) {
-                auto [it, added] = componentFiles_.emplace(std::format("{}:{}:{}", cf.file, cf.pos.line, cf.pos.col), cf);
-                if (!added) it->second.matched = it->second.matched || cf.matched;
-            }
-            inst.visible = std::move(visible);
-            // Its own artifacts at <config>/<task>/<artifact>/<path>, as in
-            // .jolt/out; those it passes up keep theirs.
-            std::string base = encode(cfg.name) + "/" + outName(def, params, cfg);
             std::string taskDir = parentPath(def.file);
             for (const auto& [art, fields] : te.exports) {
                 std::vector<dsl::Value> paths;
@@ -10894,18 +11122,13 @@ private:
                     // where their own artifacts place them (COVERAGE-001).
                     if (!coverageOnly(art, f)) artifactFiles(v, paths);
                 }
-                for (const auto& p : paths) inst.own_origins.emplace(StagedKey(p.producer, p.text), base + "/" + encode(art) + "/" + placement(p, taskDir));
+                for (const auto& p : paths) ownOrigins.emplace(StagedKey(p.producer, p.text), base + "/" + encode(art) + "/" + placement(p, taskDir));
             }
-            inst.passed_origins = passedShared;
-            // Like its archives, a shared library's system libraries are
-            // linked into it, not passed up (CXX-002).
-            if (!te.exports.contains("shared")) {
-                inst.syslibs = passedSyslibs;
-                inst.syslib_modules = passedModules;  // PKGCONFIG-002
-            }
-            inst.syslib_module_headers = passedModuleHeaders;
-            // Its export env, with the outputs of its jobs as ${root}, then
-            // those it passes up (DSL-016).
+        }
+        // Its export env, with the outputs of its jobs as ${root}, then
+        // those it passes up (DSL-016).
+        std::vector<ExportedEnv> instEnv;
+        {
             std::vector<dsl::Value> outputs;
             std::map<std::string, std::string> outputJob;  // output path -> job, for ${root} (DSL-016)
             for (const auto& j : te.jobs) {
@@ -10921,25 +11144,64 @@ private:
                 }
             }
             for (const auto& x : te.env_exports) {
-                inst.env.push_back(ExportedEnv{x.name, x.op, x.values, name, base + "/env", outputs});
+                instEnv.push_back(ExportedEnv{x.name, x.op, x.values, name, base + "/env", outputs});
             }
-            if (gin) {
-                auto o = std::make_shared<Own>();
-                o->ok = true;
-                o->exports = te.exports;
-                o->session = te.session;
-                o->own_origins = inst.own_origins;
-                o->env = inst.env;
-                own = std::move(o);
+        }
+        if (gin) {
+            auto o = std::make_shared<Own>();
+            o->ok = true;
+            o->view.exports = te.exports;
+            o->view.visible = te.exports;
+            o->view.session = te.session;
+            o->view.own_origins = ownOrigins;
+            o->view.env = instEnv;
+            own = std::move(o);
+        }
+        for (const auto& x : passedEnv) instEnv.push_back(x);
+        // Like its archives, a shared library's system libraries are
+        // linked into it, not passed up (CXX-002).
+        const bool passesSyslibs = !te.exports.contains("shared");
+        if (!passesSyslibs) {
+            passedSyslibs.clear();
+            passedModules.clear();
+        }
+        {
+            std::lock_guard lock(mu_);
+            auto& inst = instances_.at(name);
+            inst.reads.swap(instReads);
+            inst.info.jobs.swap(jobs);
+            inst.info.env.swap(env);
+            inst.info.header_sources.swap(headerSources);
+            inst.exports.swap(exports);
+            inst.session.swap(session);
+            inst.rules.swap(rules);
+            if (inspect_) {
+                inst.rule_params.swap(ruleParams);
+                inst.per_file.swap(perFile);
             }
-            for (const auto& x : passedEnv) inst.env.push_back(x);
+            inst.seen_syslibs.swap(instSeenSyslibs);
+            inst.task_toolchain.swap(instToolchain);
+            inst.created_resources.swap(createdResources);
+            inst.seen_env.swap(instSeenEnv);
+            if (seenModuleScans) inst.seen_modules.swap(*seenModuleScans);
+            for (const auto& cf : te.component_files) {
+                auto [it, added] = componentFiles_.emplace(std::format("{}:{}:{}", cf.file, cf.pos.line, cf.pos.col), cf);
+                if (!added) it->second.matched = it->second.matched || cf.matched;
+            }
+            inst.visible.swap(visible);
+            inst.own_origins.swap(ownOrigins);
+            inst.passed_origins = passedShared;
+            inst.syslibs.swap(passedSyslibs);
+            inst.syslib_modules.swap(passedModules);  // PKGCONFIG-002
+            inst.syslib_module_headers.swap(passedModuleHeaders);
+            inst.env.swap(instEnv);
         }
         return RoundEnd{};
         };
         if (!group) {
             RoundEnd end = round(nullptr);
             if (end.done) return end.err;
-        } else if (auto end = evaluateGrouped(*group, name, round, own, directReads, directInstance)) {
+        } else if (auto end = evaluateGrouped(*group, name, def.name, round, own, directReads, directInstance)) {
             return *end;
         }
         auto& te = *evaluation;
@@ -11769,17 +12031,28 @@ bool BareJoltBuilds(const SessionOptions& opts) {
 }
 
 InspectResult InspectTask(const SessionOptions& opts, const std::string& request, InspectLevel level) {
-    SessionOptions o = opts;
+    // Neither the session nor the options it reads are destroyed if the
+    // process exits after it (SessionOptions::exits_after): a large task's
+    // session holds every job it sees.
+    std::optional<SessionOptions> ownOptions;
+    std::optional<Session> own;
+    SessionOptions& o = opts.exits_after ? *new SessionOptions(opts) : ownOptions.emplace(opts);
     o.requests = {request};
     o.run_jobs = true;
     o.force = false;
-    Session s(o);
-    s.SetInspect(level);
-    SessionResult r = s.Run();
+    Session* s = o.exits_after ? new Session(o) : &own.emplace(o);
+    s->SetInspect(level);
+    SessionResult r = s->Run();
     InspectResult out;
     out.exit_code = r.exit_code;
     out.errors = r.errors;
-    out.inspection = s.TakeInspection();
+    out.inspection = s->TakeInspection();
+    if (o.exits_after) {
+        s->Finish();
+        new std::pair(std::move(r.instances), std::move(r.jobs));
+        r.instances.clear();
+        r.jobs.clear();
+    }
     return out;
 }
 

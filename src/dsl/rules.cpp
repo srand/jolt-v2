@@ -995,6 +995,9 @@ private:
     // Its jobs' arguments and fields, the same in most of its jobs, made one
     // value each whose storage they share.
     ValueInterner interned_;
+    // The lists its rules' expressions joined, which their for each blocks
+    // join again for each element.
+    JoinedLists joined_;
     void intern(DeclaredJob& j) {
         if (!j.run.empty()) {
             for (auto& a : j.run.Mut()) interned_.Intern(a);
@@ -4427,6 +4430,8 @@ private:
             scope.Set("exports", Value::Map(std::move(arts)));
         }
         const auto& decls = cxx::Fields(kind);
+        // One context for the block's fields, not one made for each.
+        const EvalContext fieldContext = ruleContext(run);
         cxx::FieldValues fields;
         std::map<std::string, Pos> fieldPos;           // where each field's value is
         std::map<std::string, std::string> fieldParam;  // the rule param a field takes, if its value is one
@@ -4453,12 +4458,12 @@ private:
             // rule 1, DSL-039 rule 5): a layout's entries, each source and
             // its place, as the artifact.layout job's (DSL-037).
             const bool treeLayout = kind == "tree" && name == "files";
-            auto r = Evaluate(*f.value, scope, ruleContext(run), treeLayout ? std::nullopt : std::optional<ValueType>(d->type));  // with outputs(), for archives and links
+            auto r = Evaluate(*f.value, scope, fieldContext, treeLayout ? std::nullopt : std::optional<ValueType>(d->type));  // with outputs(), for archives and links
             if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
             Value v = std::get<Value>(r);
             if (treeLayout) {
                 const bool layout = v.kind == Value::Kind::list;
-                auto c = Coerce(std::move(v), layout ? ValueType::Of(ValueType::Kind::layout) : d->type, f.value->pos, ruleContext(run));
+                auto c = Coerce(std::move(v), layout ? ValueType::Of(ValueType::Kind::layout) : d->type, f.value->pos, fieldContext);
                 if (auto* err = std::get_if<EvalError>(&c)) throw Fail{*err};
                 v = std::get<Value>(c);
                 if (layout) {
@@ -5369,6 +5374,7 @@ private:
     EvalContext ruleContext(RuleRun& run) {
         EvalContext c = contextAt(run.def.file, ownDir(run.def.file));
         c.direct = nullptr;
+        c.joined = &joined_;
         c.functions = [this, &run](const std::string& fn, const std::vector<Value>& args, Pos pos) -> std::optional<Value> {
             // The builtin .NET rules' nuget_lock(<ids>): each package ID
             // as the key <id>/<version> of the toolchain's lock (DOTNET-003

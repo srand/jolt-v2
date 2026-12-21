@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <initializer_list>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <span>
 #include <string>
@@ -316,6 +317,27 @@ private:
         bool operator()(const Value& a, const Value& b) const { return Identical(a, b); }
     };
     std::unordered_set<Value, ValueHash, Same> values_;
+};
+
+// The lists that joining two lists gave (the operator +), by the storage of
+// the two: joining the same two again gives the list made the first time,
+// sharing its storage, rather than a copy of both. A rule's for each joins
+// the same lists once for each element, as a task's defines and include
+// paths with its dependencies' for each of its sources, which would
+// otherwise copy every element of them once for each source.
+//
+// It holds the two lists it joined, so that their storage stays theirs. Used
+// by one evaluation at a time.
+class JoinedLists {
+public:
+    // a followed by b.
+    CowVector<Value> Of(const CowVector<Value>& a, const CowVector<Value>& b);
+
+private:
+    struct Made {
+        CowVector<Value> a, b, joined;
+    };
+    std::map<std::pair<const void*, const void*>, Made> made_;
 };
 
 // A list of values whose tail can be shared, read-only, with other lists.

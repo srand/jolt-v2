@@ -16,6 +16,7 @@ struct InspectOptions {
     // -d, --default <task>:<param>=<value>[,...] (DSL-004): each option as
     // given, as "-d lib:debug=true", and its argument.
     std::vector<std::pair<std::string, std::string>> defaults;
+    bool exits_after = false;  // the process exits after it (engine::SessionOptions::exits_after)
 };
 
 // Runs jolt inspect from directory cwd. Returns the exit code, as jolt build
