@@ -520,6 +520,10 @@ config linux-arm64-sdk {
   that produce the artifact, so it is known without downloading anything.
   A new SDK tarball changes it and rebuilds. Any machine with the execution
   platform can run the jobs, with no compiler installed.
+- A gcc or clang toolchain's [system libraries](system-libraries.md#with-a-toolchain-from-a-task),
+  such as `syslib openssl { pkgconfig = "openssl" }`, are found in its
+  artifact, its sysroot's libraries and pkg-config modules, and never on
+  the machine.
 
 ### Running what the toolchain built
 

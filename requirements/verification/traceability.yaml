@@ -7201,3 +7201,18 @@ requirements:
       # S01, a C++ program's shared libraries placed under lib/ of a tree.
       - kind: acceptance
         ref: tests/acceptance/cxx_rules_test.cpp#CxxRulesTest.DSL039_S01
+  - id: DSL-040
+    implementation:
+      - src/engine/execute.cpp
+      - src/pkgconfig/pkgconfig.hpp
+      - src/pkgconfig/pkgconfig.cpp
+    evidence:
+      # S01-S07, the SDK of gcc_sdk.hpp with a pkg-config module in its sysroot.
+      - kind: acceptance
+        ref: tests/acceptance/sysroot_syslib_test.cpp#SysrootSyslibTest.DSL040
+      # S08, on a worker.
+      - kind: acceptance
+        ref: tests/acceptance/cluster_test.cpp#ClusterTest.DSL040_S08_AWorkerThatDoesntHaveTheLibraryLinksItFromTheToolchainArtifact
+      # Rules 6 and 7, the -I and -L directories in the sysroot.
+      - kind: unit
+        ref: tests/pkgconfig/pkgconfig_test.cpp#DSL040

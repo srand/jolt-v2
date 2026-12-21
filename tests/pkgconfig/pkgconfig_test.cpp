@@ -9,6 +9,7 @@
 #include <gopp/os.hpp>
 #include <gopp/path/filepath.hpp>
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -415,4 +416,35 @@ TEST(TaskLibraries, CMAKE001_TheListOfLibrariesIsReadBack) {
     EXPECT_TRUE(std::holds_alternative<std::string>(DecodeLibraries("")));
     EXPECT_TRUE(std::holds_alternative<std::string>(DecodeLibraries("something else\n")));
     EXPECT_TRUE(std::holds_alternative<std::string>(DecodeLibraries(EncodeLibraries(l) + "what install/lib/libc.a\n")));
+}
+
+// A module of a toolchain's sysroot names its directories as the target
+// sees them: an absolute one is below the sysroot (DSL-040 rule 6).
+TEST(DSL040, AnAbsoluteDirectoryIsBelowTheSysroot) {
+    EXPECT_EQ(InSysroot("/usr/include/glib-2.0", "/jolt/deps/ab/sdk/sysroot"), "/jolt/deps/ab/sdk/sysroot/usr/include/glib-2.0");
+    EXPECT_EQ(InSysroot("/usr/lib/../lib", "/s/"), "/s/usr/lib");
+    EXPECT_EQ(InSysroot("include", "/s"), "include");
+    EXPECT_EQ(InSysroot("/usr/include", ""), "/usr/include");
+}
+
+// Each -I and -L directory, attached or apart, goes through the function;
+// other flags stay; the first one it refuses is returned and stays as it is
+// (DSL-040 rules 6 and 7).
+TEST(DSL040, TheDirectoriesOfMinusIAndMinusLAreRelocated) {
+    std::vector<std::string> flags{"-I/usr/include/a", "-DX=1", "-I", "/usr/include/b", "-L/usr/lib", "-lgreet", "-pthread", "-L", "/opt/c", "-I/opt/d"};
+    std::vector<std::string> seen;
+    auto refused = RelocateDirs(flags, [&](const std::string& d) -> std::optional<std::string> {
+        seen.push_back(d);
+        if (d.starts_with("/opt/")) return std::nullopt;
+        return "/s" + d;
+    });
+    EXPECT_EQ(seen, (std::vector<std::string>{"/usr/include/a", "/usr/include/b", "/usr/lib", "/opt/c", "/opt/d"}));
+    ASSERT_TRUE(refused);
+    EXPECT_EQ(*refused, "/opt/c");
+    EXPECT_EQ(flags, (std::vector<std::string>{"-I/s/usr/include/a", "-DX=1", "-I", "/s/usr/include/b", "-L/s/usr/lib", "-lgreet", "-pthread", "-L",
+                                               "/opt/c", "-I/opt/d"}));
+    // A trailing -I without its directory is left alone; none refused.
+    std::vector<std::string> trailing{"-lm", "-I"};
+    EXPECT_FALSE(RelocateDirs(trailing, [](const std::string&) -> std::optional<std::string> { return std::nullopt; }));
+    EXPECT_EQ(trailing, (std::vector<std::string>{"-lm", "-I"}));
 }

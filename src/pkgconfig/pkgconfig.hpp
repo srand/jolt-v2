@@ -9,6 +9,7 @@
 // machine's pkg-config or pkgconf is never run.
 #pragma once
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -143,6 +144,15 @@ std::variant<Resolved, std::string> Resolve(Resolver& r, const std::string& modu
 // A .pc file that gives the resolved module's flags without requiring
 // other modules, for the syslib directory of a job's pkg-config.
 std::string Flattened(const Resolved& m);
+
+// The directories of the -I and -L flags of flags, as -I<dir> or -I <dir>,
+// each replaced with what to gives for it. A directory that to gives
+// nothing for stays as it is, and the first one is returned. Other flags
+// stay as they are (DSL-040 rules 6 and 7).
+std::optional<std::string> RelocateDirs(std::vector<std::string>& flags, const std::function<std::optional<std::string>(const std::string&)>& to);
+// A directory as pkg-config's PKG_CONFIG_SYSROOT_DIR makes it: an absolute
+// one below sysroot, any other as it is; cleaned (DSL-040 rule 6).
+std::string InSysroot(const std::string& dir, const std::string& sysroot);
 
 // The libraries of a rule.cmake or rule.meson task that sets pkgconfig
 // (CMAKE-001, MESON-001), from its installed modules: the job that installs

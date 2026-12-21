@@ -1140,6 +1140,34 @@ TEST_F(ClusterTest, CXX015_ALinkThatSplitsWithATaskToolchainsObjcopyRunsOnAWorke
     EXPECT_FALSE(readFile(Join(ws, ".jolt/out/linux-amd64-sdk/app/debug/app.debug")).empty());
 }
 
+// DSL-040 S08: a compile and a link that resolve a pkg-config module of a
+// toolchain task's sysroot run on a worker, which resolves it in the
+// toolchain artifact it staged, not on its machine; the files and
+// fingerprints equal the local build's. The SDK is gcc_sdk.hpp's.
+TEST_F(ClusterTest, DSL040_S08_AWorkerThatDoesntHaveTheLibraryLinksItFromTheToolchainArtifact) {
+    namespace gccsdk = jolt::testing::gccsdk;
+    std::string unavailable;
+    gccsdk::LayOut(Join(ws, "sdk/files"), Join(base, "vendor"), Join(base, "vendor-cache"), unavailable);
+    if (!unavailable.empty()) GTEST_SKIP() << unavailable;
+    ASSERT_FALSE(HasFatalFailure());
+    write("sdk/files/sysroot/usr/include/greet/greeting.h", "const char* greet(void);\n");
+    write("sdk/files/sysroot/usr/lib/pkgconfig/greet.pc", "prefix=/usr\nlibdir=${prefix}/lib\nincludedir=${prefix}/include\n\nName: greet\n"
+                                                              "Description: greet\nVersion: 1\nCflags: -I${includedir}/greet\nLibs: -L${libdir} -lgreet\n");
+    write("sdk/jolt.build", gccsdk::sdkBuild());
+    write("build/rules/toolchains.rules", "toolchain sdk : gcc { task = gcc_sdk }\n");
+    write("build/rules/system.rules", "syslib greet { pkgconfig = \"greet\" }\n");
+    write("app/jolt.build", "task app {\n  use rule.cxx.executable\n  requires    = [syslib.greet]\n  cxx.sources = [\"main.cpp\"]\n"
+                            "  cxx.libs    = [\"gcc_s\"]\n}\n");
+    write("app/main.cpp", "#include <cstdio>\nextern \"C\" {\n#include \"greeting.h\"\n}\nint main() { std::puts(greet()); return 0; }\n");
+    extraConfigs = gccsdk::configText;
+    defaultConfig = "linux-amd64-sdk";
+    // -rr: no job runs on the client (DIST-007).
+    remoteOnly = true;
+    auto r = compare({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << workerLogs();
+    EXPECT_TRUE(contains(readFile(Join(ws, ".jolt/out/linux-amd64-sdk/app/bin/app")), "libgreet.so"));
+}
+
 TEST_F(ClusterTest, CMAKE001_RuleCmakeInPerEdgeMode) {
     for (const char* p : {"cmake", "ninja"}) {
         if (!jolt::testing::OnPath(p)) GTEST_SKIP() << p << " isn't on PATH";

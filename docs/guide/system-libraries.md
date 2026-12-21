@@ -106,6 +106,40 @@ directory, that lies in a store path of the shell's closure is identified
 by that store path's name and its path in it, not by its contents (see
 [Building in a Nix shell](../remote-builds.md#building-in-a-nix-shell)).
 
+## With a toolchain from a task
+
+When a configuration's toolchain is a gcc or clang toolchain that a task
+provides, such as an SDK the task unpacks (see
+[Configurations and toolchains](configurations.md)), its system libraries
+are those of the SDK, not of the machine. Jolt looks for them only in the
+toolchain's artifact:
+
+- **Libraries.** Each name of `libs` resolves to `lib<name>.so`, or
+  `lib<name>.a`, in the library directories the toolchain's driver reports
+  with `--sysroot` (`-print-search-dirs`, run in a sandboxed job) that lie
+  in the toolchain artifact, such as the sysroot's `usr/lib`.
+- **pkg-config modules.** A module is searched in the `pkgconfig/`
+  subdirectory of each of those directories, then in `share/pkgconfig` of
+  the prefix of each. An SDK's sysroot names its directories as its
+  target sees them (`prefix=/usr`): when the export names a `sysroot`, an
+  absolute `-I` or `-L` directory of the module is the sysroot's, as
+  pkg-config's `PKG_CONFIG_SYSROOT_DIR` makes it, so
+  `-I/usr/include/glib-2.0` is the sysroot's `usr/include/glib-2.0`. The
+  answers to `--variable` stay as the module defines them.
+- **Nothing of the machine.** The machine's library directories,
+  `NIX_LDFLAGS` and `PKG_CONFIG_PATH` aren't searched, so a cross build
+  never links a library of the build machine. A library or module the
+  toolchain artifact doesn't have fails the job, naming the system library,
+  the library or module and the toolchain task; so does a module whose
+  `-I` or `-L` directory lies outside the toolchain artifact.
+- **Fingerprints.** The sysroot is part of the toolchain artifact, which
+  the toolchain's identity covers: a job's fingerprint holds only the
+  system library's `libs` or module name, and a change to the SDK runs the
+  jobs that use it again. Jolt finds the libraries when it stages a job, on
+  the machine that runs it, and a worker needn't have them installed.
+
+An msvc toolchain from a task finds its system libraries as before.
+
 `cxx.libs = ["pthread"]` on a task also links a library by name. Use
 `syslib` for libraries installed on the machine whose updates should
 relink what uses them.

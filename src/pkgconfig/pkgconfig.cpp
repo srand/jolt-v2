@@ -459,6 +459,31 @@ std::variant<Resolved, std::string> Resolve(Resolver& r, const std::string& modu
     return out;
 }
 
+std::optional<std::string> RelocateDirs(std::vector<std::string>& flags, const std::function<std::optional<std::string>(const std::string&)>& to) {
+    std::optional<std::string> refused;
+    for (std::size_t k = 0; k < flags.size(); ++k) {
+        if (!flags[k].starts_with("-I") && !flags[k].starts_with("-L")) continue;
+        const bool apart = flags[k].size() == 2;
+        if (apart && k + 1 >= flags.size()) continue;
+        const std::string dir = apart ? flags[k + 1] : flags[k].substr(2);
+        auto at = to(dir);
+        if (!at) {
+            if (!refused) refused = dir;
+        } else if (apart) {
+            flags[k + 1] = *at;
+        } else {
+            flags[k] = flags[k].substr(0, 2) + *at;
+        }
+        if (apart) ++k;
+    }
+    return refused;
+}
+
+std::string InSysroot(const std::string& dir, const std::string& sysroot) {
+    if (sysroot.empty() || !filepath::IsAbs(dir)) return dir.empty() ? dir : filepath::Clean(dir).str();
+    return filepath::Clean(sysroot + "/" + dir).str();
+}
+
 std::string Flattened(const Resolved& m) {
     auto escape = [](const std::string& s) {
         std::string out;

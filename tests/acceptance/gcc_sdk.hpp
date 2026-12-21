@@ -181,6 +181,9 @@ inline void LayOut(const std::string& tree, const std::string& vendor, const std
     for (const char* p : {"cc1plus", "collect2", "lto-wrapper", "liblto_plugin.so"}) {
         ASSERT_TRUE(copy(Join(cc, libexec, p), Join(tree, libexec, p))) << p;
     }
+    // The C compiler, which Meson's g++ runs on its standard input to ask
+    // for the predefined macros (DSL-040).
+    ASSERT_TRUE(copy(Join(cc, libexec, "cc1"), Join(tree, libexec, "cc1")));
     ASSERT_TRUE(copy(Join(cc, "lib/gcc"), Join(tree, "lib/gcc")));
     ASSERT_TRUE(copy(Join(cc, "include/c++"), Join(tree, "include/c++")));
     ASSERT_TRUE(copy(Join(libcDev, "include"), Join(tree, "include")));
@@ -191,7 +194,7 @@ inline void LayOut(const std::string& tree, const std::string& vendor, const std
     // the SDK exports as LD_LIBRARY_PATH for them, as an SDK's
     // environment script does. None of them is a library of the
     // programs it builds.
-    for (const std::string& p : {Join(libexec, "cc1plus"), std::string("bin/ld"), std::string("bin/as"), std::string("bin/ar"), std::string("bin/objcopy")}) {
+    for (const std::string& p : {Join(libexec, "cc1plus"), Join(libexec, "cc1"), std::string("bin/ld"), std::string("bin/as"), std::string("bin/ar"), std::string("bin/objcopy")}) {
         for (const auto& lib : jolt::ident::SharedLibraries(Join(tree, p))) {
             const std::string name = lib.substr(lib.rfind('/') + 1);
             if (name.starts_with("ld-") || name.starts_with("libc.")) continue;

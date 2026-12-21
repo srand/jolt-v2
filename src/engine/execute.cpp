@@ -8610,11 +8610,22 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         inf.env.emplace_back("export " + x.instance + " " + x.name + " " + x.op, value);
         for (const auto& f : x.root_files) inf.generated.push_back(ident::GeneratedInput{req.producers.at(f.producer), f.text});
     }
+    // With a gcc or clang toolchain from a task, its system libraries are
+    // found in its toolchain artifact when the job is staged, and nowhere
+    // else; the toolchain's identity covers them, so the fingerprint holds
+    // only their names (DSL-040 rules 3 and 9).
+    const bool syslibsInToolchain =
+        req.task_toolchain && !image && t.spec.kind == req.task_toolchain->kind && (t.spec.kind == "gcc" || t.spec.kind == "clang");
+    const ident::Digest inToolchain = ident::HashBytes("syslib in the toolchain artifact");
     // The system libraries it links, by the hash of the files they resolve
     // to (DSL-018).
     std::vector<std::string> syslibPaths;
     for (const auto& [name, libs] : req.syslibs) {
         for (const auto& lib : libs) {
+            if (syslibsInToolchain) {
+                inf.hosts.emplace_back("syslib." + name + "/" + lib, inToolchain);
+                continue;
+            }
             if (image) {
                 // In the library directories of the image's toolchain, by
                 // the image's digest and the file's path (SANDBOX-008).
@@ -8671,8 +8682,15 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // rule 5); a link's libs after its own, in its link group (CXX-004
     // rule 14).
     std::vector<std::string> moduleFlags, moduleOtherCflags;
+    std::vector<std::pair<std::string, std::string>> toolchainModules;  // resolved when staged (DSL-040)
     for (const auto& [name, module] : req.syslib_modules) {
         if (!moduleCflags && !moduleLibs) break;
+        if (syslibsInToolchain) {
+            if (moduleCflags) inf.hosts.emplace_back("syslib." + name + " pkgconfig " + module, inToolchain);
+            if (moduleLibs) inf.hosts.emplace_back("syslib." + name + " pkgconfig libs " + module, inToolchain);
+            toolchainModules.emplace_back(name, module);
+            continue;
+        }
         // Inside an image, found there, with paths inside it (SANDBOX-008).
         auto found = syslibModule(t, module, image.get());
         if (auto* e = std::get_if<std::string>(&found); e && image) {
@@ -10601,6 +10619,151 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     }
     spec.mounts.push_back(sandbox::Mount{slash(stage, "out"), true});
     for (const auto& m : fixed) spec.mounts.push_back(m);
+    // The system libraries of a gcc or clang toolchain from a task, found in
+    // its staged toolchain artifact only: in the library directories its
+    // driver reports there, with --sysroot, and pkg-config modules in their
+    // pkgconfig directories, whose -I and -L directories are the sysroot's
+    // (DSL-040). The job reads them in the artifact, which it sees already.
+    if (syslibsInToolchain && ((!req.syslibs.empty() && job.kind == "cxx.link") || !toolchainModules.empty())) {
+        const TaskToolchain& tt = *req.task_toolchain;
+        auto stagedDir = [&](const dsl::Value& v) { return slash(slash(stage, "deps"), ident::Hex(req.producers.at(v.producer))); };
+        std::vector<std::string> artifact;  // where the toolchain artifact is staged
+        for (const dsl::Value* v : {&tt.cc, &tt.cxx, &tt.ar, tt.sysroot ? &*tt.sysroot : nullptr}) {
+            if (v && std::find(artifact.begin(), artifact.end(), stagedDir(*v)) == artifact.end()) artifact.push_back(stagedDir(*v));
+        }
+        auto inArtifact = [&](const std::string& d) {
+            return std::any_of(artifact.begin(), artifact.end(), [&](const std::string& a) { return !outside(relativeTo(normal(d), a)); });
+        };
+        // A path on this machine as it is staged: the views of the
+        // artifact are read where they are.
+        auto staged = [&](const std::string& p) -> std::string {
+            const std::string n = normal(p);
+            for (const auto& a : artifact) {
+                const std::string h = normal(onHost(a));
+                if (auto rel = relativeTo(n, h); !outside(rel)) return rel == "." ? a : slash(a, rel);
+            }
+            return n;
+        };
+        const std::string sysrootAt = tt.sysroot ? normal(slash(stagedDir(*tt.sysroot), tt.sysroot->text)) : std::string();
+        std::string key = "syslibs";
+        for (const dsl::Value* v : {&tt.cxx, tt.sysroot ? &*tt.sysroot : nullptr}) {
+            if (v) key += "\n" + ident::Hex(req.producers.at(v->producer)) + "\n" + v->text;
+        }
+        // The driver runs in the job's sandbox as it is so far, seeing its
+        // staging directory at its fixed paths, as the job will.
+        sandbox::Spec q = spec;
+        q.tmp = slash(stage, "tmp");
+        q.home = slash(stage, "home");
+        for (auto& m : q.mounts) {
+            if (!m.at.empty()) m.at = inJob(m.at);
+            else if (std::string at = inJob(m.path); at != m.path) m.at = at;
+        }
+        q.tmp_at = atFixed ? inJob(q.tmp) : std::string();
+        q.home_at = atFixed ? inJob(q.home) : std::string();
+        auto reported = toolchainLibraryDirs(key, q, t.spec.cxx, sysrootAt, stage, inJob, fromJob);
+        if (auto* e = std::get_if<std::string>(&reported)) {
+            res.error = std::format("{}: the toolchain of the task \"{}\": {}", req.name, tt.task, *e);
+            return res;
+        }
+        std::vector<std::string> libraryDirs;  // as staged, in order (rule 2)
+        for (const auto& d : std::get<std::vector<std::string>>(reported)) {
+            const std::string n = normal(d);
+            if (inArtifact(n) && isDirectory(onHost(n)) && std::find(libraryDirs.begin(), libraryDirs.end(), n) == libraryDirs.end()) {
+                libraryDirs.push_back(n);
+            }
+        }
+        auto findLib = [&](const std::vector<std::string>& dirs, const std::string& lib) -> std::optional<std::string> {
+            for (const auto& d : dirs) {
+                for (const char* ext : {".so", ".a"}) {
+                    if (isRegular(onHost(slash(d, "lib" + lib + ext)))) return slash(d, "lib" + lib + ext);
+                }
+            }
+            return std::nullopt;
+        };
+        // Each name of its libs (rule 4).
+        if (job.kind == "cxx.link") {
+            for (const auto& [name, libs] : req.syslibs) {
+                for (const auto& lib : libs) {
+                    if (findLib(libraryDirs, lib)) continue;
+                    res.error = std::format("{}: the system library \"{}\" needs lib{}, which isn't in the toolchain artifact of the task \"{}\"", req.name,
+                                            name, lib, tt.task);
+                    return res;
+                }
+            }
+        }
+        // Its pkg-config modules (rules 5 to 8).
+        std::vector<pkgconfig::SearchDir> searched;
+        for (const auto& d : pkgconfig::SyslibSearchDirs("", libraryDirs)) {
+            if (inArtifact(d)) searched.push_back(pkgconfig::SearchDir{normal(onHost(d)), false});
+        }
+        pkgconfig::Resolver resolver(searched);
+        for (const auto& [name, module] : toolchainModules) {
+            auto resolved = pkgconfig::Resolve(resolver, module);
+            if (auto* e = std::get_if<std::string>(&resolved)) {
+                res.error = *e == pkgconfig::NotFound(module)
+                                ? std::format("{}: the system library \"{}\" needs the pkg-config module \"{}\", which isn't in the toolchain artifact of the "
+                                              "task \"{}\": {}",
+                                              req.name, name, module, tt.task, *e)
+                                : std::format("{}: the pkg-config module \"{}\" of the system library \"{}\" in the toolchain artifact of the task \"{}\": {}",
+                                              req.name, module, name, tt.task, *e);
+                return res;
+            }
+            auto m = std::make_shared<SyslibModule>();
+            m->resolved = std::get<pkgconfig::Resolved>(std::move(resolved));
+            // An -I or -L directory: the sysroot's for an absolute one, as
+            // PKG_CONFIG_SYSROOT_DIR makes it, unless it lies in the
+            // artifact already, where the job sees it; one that lies
+            // outside it fails the job (rules 6 to 8).
+            auto relocate = [&](std::vector<std::string>* dirs) {
+                return [&, dirs](const std::string& dir) -> std::optional<std::string> {
+                    if (!filepath::IsAbs(dir)) return dir;
+                    std::string d = staged(dir);
+                    if (!inArtifact(d)) d = pkgconfig::InSysroot(d, sysrootAt);
+                    if (!inArtifact(d)) return std::nullopt;
+                    if (dirs && std::find(dirs->begin(), dirs->end(), d) == dirs->end()) dirs->push_back(d);
+                    return inJob(d);
+                };
+            };
+            std::optional<std::string> escaped = pkgconfig::RelocateDirs(m->resolved.cflags, relocate(&m->include_dirs));
+            if (auto e = pkgconfig::RelocateDirs(m->resolved.libs, relocate(&m->lib_dirs)); !escaped) escaped = e;
+            if (auto e = pkgconfig::RelocateDirs(m->resolved.static_libs, relocate(nullptr)); !escaped) escaped = e;
+            if (escaped) {
+                res.error = std::format("{}: the pkg-config module \"{}\" of the system library \"{}\" names the directory \"{}\", which isn't in the "
+                                        "toolchain artifact of the task \"{}\"",
+                                        req.name, module, name, *escaped, tt.task);
+                return res;
+            }
+            if (moduleCflags && !pkgconfigJob && !resolvesLibraries) {
+                const auto& cf = m->resolved.cflags;
+                for (std::size_t k = 0; k < cf.size(); ++k) {
+                    const bool own = cf[k].starts_with("-I") || cf[k].starts_with("-D") || cf[k].starts_with("-U");
+                    auto& to = own ? moduleFlags : moduleOtherCflags;
+                    to.push_back(cf[k]);
+                    if (own && cf[k].size() == 2 && k + 1 < cf.size()) to.push_back(cf[++k]);  // -I <dir>
+                }
+            }
+            if (moduleLibs) {
+                // Each -l in the module's library directories, or the
+                // toolchain's.
+                std::vector<std::string> dirs = m->lib_dirs;
+                dirs.insert(dirs.end(), libraryDirs.begin(), libraryDirs.end());
+                for (const auto& f : m->resolved.libs) {
+                    if (!f.starts_with("-l") || f.size() <= 2 || findLib(dirs, f.substr(2))) continue;
+                    res.error = std::format("{}: the system library \"{}\" needs lib{} of the pkg-config module \"{}\", which isn't in the toolchain "
+                                            "artifact of the task \"{}\"",
+                                            req.name, name, f.substr(2), module, tt.task);
+                    return res;
+                }
+                if (!pkgconfigJob && !resolvesLibraries) moduleFlags.insert(moduleFlags.end(), m->resolved.libs.begin(), m->resolved.libs.end());
+            }
+            modules.push_back(m);
+        }
+        // A job that runs Jolt's pkg-config answers them (PKGCONFIG-002 rule 6).
+        if (pkgconfigJob) {
+            const std::string dir = slash(slash(stage, "pkgconfig"), "syslib");
+            for (const auto& m : modules) writeText(slash(dir, m->resolved.module + ".pc"), pkgconfig::Flattened(m->resolved));
+        }
+    }
 
     // The command, with its placeholders substituted on this machine (DSL-008).
     // PATH's list separator: ':', ';' on Windows (SANDBOX-001 rule 9).
