@@ -1525,6 +1525,9 @@ private:
         std::optional<std::string> failed;  // a member that failed
         std::vector<std::map<std::string, std::shared_ptr<const Own>>> rounds;
         std::map<std::string, std::set<std::string>> reached;  // the members that reached a step, by step
+        // jobCycleLocked's answer, the same for each member once each one's
+        // jobs are declared: found by the first that asks.
+        std::optional<std::optional<std::string>> jobCycle;
         // The reads of other members' artifacts that each member's export
         // blocks make, in its last round.
         struct Read {
@@ -5769,7 +5772,12 @@ private:
             if (entry && name == parent->info.name) return Resolved{name, {}, true};
             edges_[parent->info.name].insert(name);
             if (!entry) hardEdges_.emplace(parent->info.name, name);
-            if (auto cycle = findCycle(name, parent->info.name)) {
+            auto inGroup = groupOf_.find(name), parentInGroup = groupOf_.find(parent->info.name);
+            // A requires entry between two of one group: every task instance
+            // on a path of entries between them is in it already. Not a
+            // tool, a toolchain task or a root, which is the cycle error.
+            const bool grouped = entry && inGroup != groupOf_.end() && parentInGroup != groupOf_.end() && inGroup->second == parentInGroup->second;
+            if (auto cycle = grouped ? std::nullopt : findCycle(name, parent->info.name)) {
                 // Task instances may require each other (ENGINE-019): they
                 // are evaluated together. Not through a tool, a toolchain
                 // task or a root, which is evaluated before what uses it.
@@ -9679,21 +9687,64 @@ private:
     // are removed as the lists are appended (dsl::AppendKeepLast), with the
     // result of removing them once all are, so that a list merged from many
     // dependencies never holds each of their transitive lists whole.
-    enum class Which { all, transitive, other };
+    // transitiveButArchive: the transitive ones but archive, which a
+    // shared library doesn't pass up (DSL-018).
+    enum class Which { all, transitive, transitiveButArchive, other };
+    static bool merged(const std::string& art, Which which) {
+        if ((which == Which::transitive || which == Which::transitiveButArchive) && !transitive(art)) return false;
+        if (which == Which::transitiveButArchive && art == "archive") return false;
+        return which != Which::other || !transitive(art);
+    }
+    static void mergeField(dsl::ArtifactFields& to, const std::string& f, const dsl::Value& v) {
+        auto it = to.find(f);
+        if (it == to.end() || v.kind != dsl::Value::Kind::list || it->second.kind != dsl::Value::Kind::list) {
+            dsl::Value& set = to[f];
+            set = v;
+            if (set.kind == dsl::Value::Kind::list) dsl::KeepLast(set.items);
+        } else {
+            dsl::AppendKeepLast(it->second.items, v.items);
+        }
+    }
     static void merge(std::map<std::string, dsl::ArtifactFields>& a, const std::map<std::string, dsl::ArtifactFields>& b, Which which) {
         for (const auto& [art, fields] : b) {
-            if (which == Which::transitive && !transitive(art)) continue;
-            if (which == Which::other && transitive(art)) continue;
+            if (!merged(art, which)) continue;
             auto& to = a[art];
-            for (const auto& [f, v] : fields) {
-                auto it = to.find(f);
-                if (it == to.end() || v.kind != dsl::Value::Kind::list || it->second.kind != dsl::Value::Kind::list) {
-                    dsl::Value& set = to[f];
-                    set = v;
-                    if (set.kind == dsl::Value::Kind::list) dsl::KeepLast(set.items);
-                } else {
-                    dsl::AppendKeepLast(it->second.items, v.items);
-                }
+            for (const auto& [f, v] : fields) mergeField(to, f, v);
+        }
+    }
+
+    // merge of each of bs in turn, but each list field gets the values of
+    // all of them at once, rather than going through the list it grows to
+    // again for each (dsl::KeepLastOf): for the walk of many task instances
+    // that require each other (walkGroup). The maps must outlive the call.
+    using Merges = std::vector<std::pair<const std::map<std::string, dsl::ArtifactFields>*, Which>>;
+    static void mergeAll(std::map<std::string, dsl::ArtifactFields>& a, const Merges& bs) {
+        std::map<std::pair<std::string, std::string>, std::vector<const dsl::Value*>> byField;  // artifact, field -> values in order
+        for (const auto& [b, which] : bs) {
+            for (const auto& [art, fields] : *b) {
+                if (!merged(art, which)) continue;
+                for (const auto& [f, v] : fields) byField[{art, f}].push_back(&v);
+            }
+        }
+        for (const auto& [key, values] : byField) {
+            auto& to = a[key.first];
+            auto it = to.find(key.second);
+            const bool lists = (it == to.end() || it->second.kind == dsl::Value::Kind::list) &&
+                               std::all_of(values.begin(), values.end(), [](const dsl::Value* v) { return v->kind == dsl::Value::Kind::list; });
+            if (!lists) {
+                for (const dsl::Value* v : values) mergeField(to, key.second, *v);
+                continue;
+            }
+            std::vector<const dsl::CowVector<dsl::Value>*> items;
+            items.reserve(values.size());
+            for (const dsl::Value* v : values) items.push_back(&v->items);
+            dsl::CowVector<dsl::Value> all = dsl::KeepLastOf(items);
+            if (it == to.end()) {
+                dsl::Value& set = to[key.second];
+                set = *values.front();
+                set.items = std::move(all);
+            } else {
+                dsl::AppendKeepLast(it->second.items, all);
             }
         }
     }
@@ -9922,18 +9973,39 @@ private:
         std::vector<ExportedEnv> seenEnv, passedEnv;  // DSL-016, in dependency order
     };
 
-    // Adds what a requires entry gives: dep, evaluated, or as the task
-    // instances that require each other see it (groupView). anyPrivate:
-    // one of the entries is private.
-    static void mergeDep(Merged& m, const Instance& dep, bool private_, bool anyPrivate) {
+    // Which parts of what an item of a walk of task instances that require
+    // each other (walkGroup) gives are merged. Not direct: an item below
+    // the entry, which gives only what passes up, with no archives or system
+    // libraries if noArchives. Its artifacts, whose lists keep the last of
+    // each value and whose other fields the last value, only where the walk
+    // gives it last; the rest, which keeps the first of each, only where
+    // the walk gives it first: the same as merging it each time.
+    struct MergeParts {
+        bool direct = true;
+        bool noArchives = false;
+        bool artifacts = true;
+        bool rest = true;
+    };
+
+    // Adds what a requires entry gives: dep, evaluated, or one item of the
+    // walk of task instances that require each other, as parts says.
+    // anyPrivate: one of the entries is private.
+    static void mergeDep(Merged& m, const Instance& dep, bool private_, bool anyPrivate) { mergeDep(m, dep, private_, anyPrivate, MergeParts{}); }
+    static void mergeDep(Merged& m, const Instance& dep, bool private_, bool anyPrivate, const MergeParts& parts) {
         // Its session artifacts, which no expression reads (ENGINE-016
         // rule 3).
-        for (const auto& [art, _] : dep.session) m.sessionDeps.emplace(art, dep.info.task);
+        if (parts.direct) {
+            for (const auto& [art, _] : dep.session) m.sessionDeps.emplace(art, dep.info.task);
+        }
         // Its transitive artifacts with those it passes up, its own first
         // (visible holds both); then its others.
-        merge(m.depArtifacts, dep.visible, Which::transitive);
-        merge(m.depArtifacts, dep.exports, Which::other);
-        if (anyPrivate && !private_) merge(m.passedUp, dep.visible, Which::transitive);
+        const Which passing = parts.noArchives ? Which::transitiveButArchive : Which::transitive;
+        if (parts.artifacts) {
+            merge(m.depArtifacts, dep.visible, passing);
+            if (parts.direct) merge(m.depArtifacts, dep.exports, Which::other);
+            if (anyPrivate && !private_) merge(m.passedUp, dep.visible, passing);
+        }
+        if (!parts.rest) return;
         // Without a private dependency, what it passes up is what it
         // stages: the same map, shared below, not a copy. A key m.staged
         // already, as most are through diamonds, keeps its file, and
@@ -9963,10 +10035,12 @@ private:
             }
         }
         for (const auto& [k, v] : dep.syslibs) {
+            if (parts.noArchives) break;
             m.seenSyslibs.emplace(k, v);
             if (!private_) m.passedSyslibs.emplace(k, v);
         }
         for (const auto& [k, v] : dep.syslib_modules) {
+            if (parts.noArchives) break;
             AddSyslibModule(m.seenModules, k, v);
             if (!private_) AddSyslibModule(m.passedModules, k, v);
         }
@@ -9990,6 +10064,7 @@ private:
         std::map<std::string, std::vector<std::pair<std::string, bool>>> entries;  // by member
         std::map<std::string, std::string> tasks;                                  // by member
         std::map<std::string, const Instance*> evaluated;
+        std::map<std::string, std::shared_ptr<const Instance>> own;  // by member: what it gives itself (ownView)
     };
 
     // The members of a group that one task instance's walk of its
@@ -10018,58 +10093,58 @@ private:
         void Add(const std::string& m, unsigned restrictions) { collected[m].push_back(restrictions); }
     };
 
-    // The member m as a task instance that requires it sees it: its own
-    // artifacts with what it passes up of its requires entries, except
-    // those that lead to a task instance the walk has collected (ENGINE-019
-    // rules 4 and 5). restrictions: what doesn't pass up to the task
-    // instance that walks, of m and the members below it.
-    std::shared_ptr<const Instance> groupView(GroupInputs& in, const std::string& m, GroupWalk& walk, unsigned restrictions) {
-        std::shared_ptr<const Own> own;
-        if (auto it = in.prev.find(m); it != in.prev.end() && it->second->ok) own = it->second;
-        const bool shared = own && own->exports.contains("shared");
-        const unsigned below = restrictions | (shared ? GroupWalk::noArchives : 0u);
-        // Nothing of a private entry passes up (DSL-007 rule 4), so the
-        // view leaves its private entries out.
-        std::vector<std::shared_ptr<const Instance>> views;
-        std::vector<const Instance*> entries;
+    // What the member m gives itself to a task instance that requires it,
+    // as the round before found it: its own artifacts, files and exported
+    // environment.
+    const Instance& ownView(GroupInputs& in, const std::string& m) {
+        auto& v = in.own[m];
+        if (v) return *v;
+        auto o = std::make_shared<Instance>();
+        o->info.name = m;
+        o->info.task = in.tasks.at(m);
+        if (auto it = in.prev.find(m); it != in.prev.end() && it->second->ok) {
+            o->exports = it->second->exports;
+            o->session = it->second->session;
+            o->own_origins = it->second->own_origins;
+            o->env = it->second->env;
+        }
+        o->visible = o->exports;
+        v = std::move(o);
+        return *v;
+    }
+
+    // One item of a walk: what a member gives itself, or an evaluated task
+    // instance that a member requires; noArchives: below a shared library,
+    // which passes up no archives or system libraries.
+    struct WalkItem {
+        const Instance* inst;
+        bool noArchives;
+    };
+
+    // Walks the member m and, through its requires entries, the members
+    // below it that the walk hasn't collected (ENGINE-019 rules 4 and 5),
+    // adding to out what each gives in dependency order: the member, then
+    // each of its entries that isn't private, since nothing of a private
+    // one passes up (DSL-007 rule 4). restrictions: what doesn't pass up
+    // to the task instance that walks, of m and the members below it. The
+    // task instance merges each item once, rather than each member merging
+    // the members below it and passing the result up, which would merge
+    // the members at the end of a long path of entries once for each one
+    // on it.
+    void walkGroup(GroupInputs& in, const std::string& m, GroupWalk& walk, unsigned restrictions, std::vector<WalkItem>& out) {
+        const Instance& own = ownView(in, m);
+        out.push_back({&own, (restrictions & GroupWalk::noArchives) != 0});
+        const unsigned below = restrictions | (own.exports.contains("shared") ? GroupWalk::noArchives : 0u);
         for (const auto& [d, priv] : in.entries.at(m)) {
             if (priv) continue;
             if (!in.entries.contains(d)) {
-                entries.push_back(in.evaluated.at(d));
+                out.push_back({in.evaluated.at(d), (below & GroupWalk::noArchives) != 0});
                 continue;
             }
             if (walk.Covered(d, below)) continue;
             walk.Add(d, below);
-            views.push_back(groupView(in, d, walk, below));
-            entries.push_back(views.back().get());
+            walkGroup(in, d, walk, below, out);
         }
-        Merged mg;
-        for (const Instance* e : entries) mergeDep(mg, *e, false, false);
-        dedupe(mg.depArtifacts);
-        for (const auto& [art, fields] : mg.depArtifacts) {
-            if (transitive(art)) mg.passedUp[art] = fields;
-        }
-        auto v = std::make_shared<Instance>();
-        v->info.name = m;
-        v->info.task = in.tasks.at(m);
-        if (own) {
-            v->exports = own->exports;
-            v->session = own->session;
-            v->own_origins = own->own_origins;
-            v->env = own->env;
-        }
-        merge(v->visible, v->exports, Which::all);
-        if (shared) mg.passedUp.erase("archive");
-        merge(v->visible, mg.passedUp, Which::transitive);
-        dedupe(v->visible);
-        v->passed_origins = SharedMap<std::string, std::string>(std::move(mg.staged));
-        if (!shared) {
-            v->syslibs = mg.passedSyslibs;
-            v->syslib_modules = mg.passedModules;
-        }
-        v->syslib_module_headers = mg.passedModuleHeaders;
-        for (const auto& x : mg.passedEnv) v->env.push_back(x);
-        return v;
     }
 
     // A requires entry of the task instance that walks which leads to a
@@ -10517,7 +10592,30 @@ private:
                 mergeDep(mg, *groupEntryCollected(*gin, d), resolved[k].private_, anyPrivate);
             } else {
                 walk.Add(d, restrictions);
-                mergeDep(mg, *groupView(*gin, d, walk, restrictions), resolved[k].private_, anyPrivate);
+                std::vector<WalkItem> items;
+                walkGroup(*gin, d, walk, restrictions, items);
+                // An evaluated task instance that many members require is
+                // given as often (MergeParts).
+                std::map<std::pair<const Instance*, bool>, std::size_t> lastOf;
+                for (std::size_t i = 0; i < items.size(); ++i) lastOf[{items[i].inst, items[i].noArchives}] = i;
+                std::set<std::pair<const Instance*, bool>> given;
+                Merges seen, passed;
+                for (std::size_t i = 0; i < items.size(); ++i) {
+                    const Instance& inst = *items[i].inst;
+                    const std::pair<const Instance*, bool> key{&inst, items[i].noArchives};
+                    MergeParts parts{i == 0, items[i].noArchives, lastOf.at(key) == i, given.insert(key).second};
+                    // Its artifacts as mergeDep merges them, all at once.
+                    if (parts.artifacts) {
+                        const Which passing = parts.noArchives ? Which::transitiveButArchive : Which::transitive;
+                        seen.emplace_back(&inst.visible, passing);
+                        if (parts.direct) seen.emplace_back(&inst.exports, Which::other);
+                        if (anyPrivate && !resolved[k].private_) passed.emplace_back(&inst.visible, passing);
+                    }
+                    parts.artifacts = false;
+                    if (parts.direct || parts.rest) mergeDep(mg, inst, resolved[k].private_, anyPrivate, parts);
+                }
+                mergeAll(mg.depArtifacts, seen);
+                mergeAll(mg.passedUp, passed);
             }
         }
         auto& depArtifacts = mg.depArtifacts;
@@ -11009,7 +11107,8 @@ private:
             // and not when they read them in a cycle (ENGINE-019 rule 10).
             std::lock_guard lock(mu_);
             if (auto end = groupStepLocked(*group, name, "declared")) return *end;
-            if (auto cycle = jobCycleLocked(*group)) {
+            if (!group->jobCycle) group->jobCycle = jobCycleLocked(*group);
+            if (const auto& cycle = *group->jobCycle) {
                 if (name != *group->members.begin()) return afterGroupFailureLocked(*group, name);
                 return *cycle;
             }

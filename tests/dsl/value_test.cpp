@@ -110,6 +110,30 @@ TEST(DSL009, AppendKeepLastIsKeepLastOfTheConcatenation) {
     EXPECT_EQ(merged.Get(), all);
 }
 
+// Many lists at once give what appending them one at a time gives; one list
+// without duplicates is shared, not copied (DSL-009).
+TEST(DSL009, KeepLastOfIsAppendKeepLastOfEachInTurn) {
+    std::vector<dsl::CowVector<Value>> lists;
+    for (int l = 0; l < 40; ++l) {
+        std::vector<Value> list;
+        for (int k = 0; k < 60; ++k) list.push_back(Value::Path("h" + std::to_string((l * 37 + k * 11) % 300)));
+        lists.emplace_back(std::move(list));
+    }
+    lists.emplace_back();
+    std::vector<const dsl::CowVector<Value>*> pointers;
+    dsl::CowVector<Value> appended;
+    for (const auto& l : lists) {
+        pointers.push_back(&l);
+        dsl::AppendKeepLast(appended, l);
+    }
+    EXPECT_EQ(dsl::KeepLastOf(pointers).Get(), appended.Get());
+    EXPECT_TRUE(dsl::KeepLastOf({}).empty());
+    const dsl::CowVector<Value> one = paths({"a", "b"});
+    EXPECT_TRUE(dsl::KeepLastOf({&one}).SharesWith(one));
+    const dsl::CowVector<Value> two = paths({"b", "c", "a"});
+    EXPECT_EQ(dsl::KeepLastOf({&one, &two}).Get(), paths({"b", "c", "a"}));
+}
+
 // A list appended to one whose values it all holds, without a duplicate, is
 // the result: its storage is shared, not copied (DSL-009).
 TEST(DSL009, AppendKeepLastOfASupersetSharesIt) {

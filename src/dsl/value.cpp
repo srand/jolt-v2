@@ -376,6 +376,32 @@ void KeepLast(CowVector<Value>& values) {
     values = std::move(out);
 }
 
+CowVector<Value> KeepLastOf(const std::vector<const CowVector<Value>*>& lists) {
+    if (lists.size() == 1) {
+        CowVector<Value> one = *lists.front();
+        KeepLast(one);
+        return one;
+    }
+    std::size_t n = 0;
+    for (const auto* l : lists) n += l->size();
+    if (n == 0) return {};
+    // The last of each, from the end: the values stay where the lists hold
+    // them until the kept ones are copied, in order.
+    ValueSet seen(n);
+    std::vector<const Value*> kept;
+    kept.reserve(n);
+    for (auto l = lists.rbegin(); l != lists.rend(); ++l) {
+        const auto& items = (*l)->Get();
+        for (std::size_t k = items.size(); k-- > 0;) {
+            if (seen.Insert(items[k])) kept.push_back(&items[k]);
+        }
+    }
+    std::vector<Value> out;
+    out.reserve(kept.size());
+    for (auto v = kept.rbegin(); v != kept.rend(); ++v) out.push_back(**v);
+    return CowVector<Value>(std::move(out));
+}
+
 // KeepLast(a ++ b) = (KeepLast(a) without the values of b) ++ KeepLast(b):
 // a value of both is last in b; the others keep their order.
 void AppendKeepLast(CowVector<Value>& values, const CowVector<Value>& more) {

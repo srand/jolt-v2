@@ -290,6 +290,10 @@ void KeepLast(CowVector<Value>& values);
 // Appended to an empty list, more is shared, not copied, when it has no
 // duplicates.
 void AppendKeepLast(CowVector<Value>& values, const CowVector<Value>& more);
+// KeepLast of the lists one after the other: the same as appending each in
+// turn with AppendKeepLast, but linear in their lengths together, however
+// many there are. One list without duplicates is shared, not copied.
+CowVector<Value> KeepLastOf(const std::vector<const CowVector<Value>*>& lists);
 
 // Whether the two have the same place in an artifact, or neither has one
 // (DSL-037).
