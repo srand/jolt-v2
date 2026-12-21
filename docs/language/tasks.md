@@ -258,7 +258,9 @@ once. This holds for every rule, not only the C and C++ ones: what decides
 is which artifacts the rules' jobs read.
 
 - A task never sees its own artifacts through such a cycle: `deps` holds
-  those of the other tasks, each once, and its own are `exports`.
+  those of the other tasks, each once, where its `requires` entries, in
+  order, first reach it, and its own are `exports`. However many tasks
+  require each other, and however densely, each is collected once.
 - A cycle of jobs is an error: two shared libraries that require each
   other, since the link of each reads the other's library. The error names
   the jobs and the artifacts between them:

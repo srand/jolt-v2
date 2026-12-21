@@ -5775,12 +5775,27 @@ private:
                 // task or a root, which is evaluated before what uses it.
                 bool hard = false;
                 for (std::size_t k = 0; k + 1 < cycle->size(); ++k) hard = hard || hardEdges_.contains({(*cycle)[k], (*cycle)[k + 1]});
+                const std::set<std::string> on = onCyclesLocked(name, parent->info.name);
+                // Through another path of the cycle than the one found.
+                for (const auto& x : on) {
+                    if (hard) break;
+                    auto it = edges_.find(x);
+                    if (it == edges_.end()) continue;
+                    for (const auto& y : it->second) {
+                        if (!on.contains(y) || !hardEdges_.contains({x, y})) continue;
+                        if (auto through = findCycle(y, x)) {
+                            cycle = std::move(through);
+                            hard = true;
+                            break;
+                        }
+                    }
+                }
                 if (hard) {
                     std::string s;
                     for (const auto& n : *cycle) s += (s.empty() ? "" : " -> ") + std::format("\"{}\"", n);
                     return Resolved{{}, "a dependency cycle: " + s};
                 }
-                joinLocked(*cycle);
+                joinLocked(std::vector<std::string>(on.begin(), on.end()));
             }
             // Under the same lock as requestLocked, so that a request of
             // parent made before or after reaches it either way.
@@ -9467,6 +9482,43 @@ private:
         return path;
     }
 
+    // The task instances on a path of requires entries from to back to
+    // from: with the new entry from -> to, every task instance that requires
+    // each other with them through it (ENGINE-019), not those of one path
+    // only, so that no task instance of the cycle waits for the evaluation
+    // of another one outside its group.
+    std::set<std::string> onCyclesLocked(const std::string& to, const std::string& from) {
+        std::set<std::string> reached{to};
+        std::vector<std::string> stack{to};
+        while (!stack.empty()) {
+            std::string n = std::move(stack.back());
+            stack.pop_back();
+            auto it = edges_.find(n);
+            if (it == edges_.end()) continue;
+            for (const auto& m : it->second) {
+                if (reached.insert(m).second) stack.push_back(m);
+            }
+        }
+        std::map<std::string, std::vector<std::string>> back;
+        for (const auto& n : reached) {
+            auto it = edges_.find(n);
+            if (it == edges_.end()) continue;
+            for (const auto& m : it->second) {
+                if (reached.contains(m)) back[m].push_back(n);
+            }
+        }
+        std::set<std::string> on{from};
+        stack = {from};
+        while (!stack.empty()) {
+            std::string n = std::move(stack.back());
+            stack.pop_back();
+            for (const auto& p : back[n]) {
+                if (on.insert(p).second) stack.push_back(p);
+            }
+        }
+        return on;
+    }
+
     // Makes the task instances of a cycle of requires entries one group, with
     // the groups any of them is in, and wakes the jobs waiting for one of
     // them to be evaluated (ENGINE-019). Called with mu_ held.
@@ -9938,51 +9990,68 @@ private:
         std::map<std::string, std::vector<std::pair<std::string, bool>>> entries;  // by member
         std::map<std::string, std::string> tasks;                                  // by member
         std::map<std::string, const Instance*> evaluated;
-        std::map<std::string, std::shared_ptr<const Instance>> views;
+    };
+
+    // The members of a group that one task instance's walk of its
+    // requires entries has collected (ENGINE-019 rule 5): each is collected
+    // once, where the dependency order first reaches it, and an entry that
+    // leads to one already collected is left out, as one that leads back
+    // to the task instance itself is (rule 4). So the walk takes time in
+    // the number of members and entries, not in the number of paths of
+    // entries, which task instances that require each other densely have
+    // more of than any build could go through. A member is collected again
+    // where more of it passes up than where it was: one collected below a
+    // private entry of the task instance, which passes up nothing of it
+    // (DSL-007 rule 4), or below a shared library, which passes up no
+    // archives or system libraries, is collected again where it passes up.
+    struct GroupWalk {
+        enum : unsigned { seenOnly = 1, noArchives = 2 };
+        std::map<std::string, std::vector<unsigned>> collected;  // member -> the restrictions it was collected with
+
+        // Whether m was collected where at least as much of it passes up
+        // as with restrictions.
+        bool Covered(const std::string& m, unsigned restrictions) const {
+            auto it = collected.find(m);
+            if (it == collected.end()) return false;
+            return std::any_of(it->second.begin(), it->second.end(), [&](unsigned r) { return (r & ~restrictions) == 0; });
+        }
+        void Add(const std::string& m, unsigned restrictions) { collected[m].push_back(restrictions); }
     };
 
     // The member m as a task instance that requires it sees it: its own
     // artifacts with what it passes up of its requires entries, except
-    // those that lead back to a task instance on the path of entries to it
-    // (ENGINE-019 rules 4 and 5).
-    std::shared_ptr<const Instance> groupView(GroupInputs& in, const std::string& m, const std::set<std::string>& path) {
-        std::string key = m;
-        for (const auto& n : path) key += "\n" + n;
-        if (auto it = in.views.find(key); it != in.views.end()) return it->second;
-        std::set<std::string> below = path;
-        below.insert(m);
-        struct Entry {
-            const Instance* inst;
-            std::shared_ptr<const Instance> view;
-            bool private_;
-        };
-        std::vector<Entry> entries;
-        bool anyPrivate = false;
+    // those that lead to a task instance the walk has collected (ENGINE-019
+    // rules 4 and 5). restrictions: what doesn't pass up to the task
+    // instance that walks, of m and the members below it.
+    std::shared_ptr<const Instance> groupView(GroupInputs& in, const std::string& m, GroupWalk& walk, unsigned restrictions) {
+        std::shared_ptr<const Own> own;
+        if (auto it = in.prev.find(m); it != in.prev.end() && it->second->ok) own = it->second;
+        const bool shared = own && own->exports.contains("shared");
+        const unsigned below = restrictions | (shared ? GroupWalk::noArchives : 0u);
+        // Nothing of a private entry passes up (DSL-007 rule 4), so the
+        // view leaves its private entries out.
+        std::vector<std::shared_ptr<const Instance>> views;
+        std::vector<const Instance*> entries;
         for (const auto& [d, priv] : in.entries.at(m)) {
-            if (below.contains(d)) continue;
-            Entry e{nullptr, nullptr, priv};
-            if (in.entries.contains(d)) {
-                e.view = groupView(in, d, below);
-                e.inst = e.view.get();
-            } else {
-                e.inst = in.evaluated.at(d);
+            if (priv) continue;
+            if (!in.entries.contains(d)) {
+                entries.push_back(in.evaluated.at(d));
+                continue;
             }
-            anyPrivate = anyPrivate || priv;
-            entries.push_back(std::move(e));
+            if (walk.Covered(d, below)) continue;
+            walk.Add(d, below);
+            views.push_back(groupView(in, d, walk, below));
+            entries.push_back(views.back().get());
         }
         Merged mg;
-        for (const auto& e : entries) mergeDep(mg, *e.inst, e.private_, anyPrivate);
+        for (const Instance* e : entries) mergeDep(mg, *e, false, false);
         dedupe(mg.depArtifacts);
-        if (!anyPrivate) {
-            for (const auto& [art, fields] : mg.depArtifacts) {
-                if (transitive(art)) mg.passedUp[art] = fields;
-            }
+        for (const auto& [art, fields] : mg.depArtifacts) {
+            if (transitive(art)) mg.passedUp[art] = fields;
         }
         auto v = std::make_shared<Instance>();
         v->info.name = m;
         v->info.task = in.tasks.at(m);
-        std::shared_ptr<const Own> own;
-        if (auto it = in.prev.find(m); it != in.prev.end() && it->second->ok) own = it->second;
         if (own) {
             v->exports = own->exports;
             v->session = own->session;
@@ -9990,17 +10059,33 @@ private:
             v->env = own->env;
         }
         merge(v->visible, v->exports, Which::all);
-        if (v->exports.contains("shared")) mg.passedUp.erase("archive");
+        if (shared) mg.passedUp.erase("archive");
         merge(v->visible, mg.passedUp, Which::transitive);
         dedupe(v->visible);
-        v->passed_origins = SharedMap<std::string, std::string>(std::move(anyPrivate ? mg.passedOrigins : mg.staged));
-        if (!v->exports.contains("shared")) {
+        v->passed_origins = SharedMap<std::string, std::string>(std::move(mg.staged));
+        if (!shared) {
             v->syslibs = mg.passedSyslibs;
             v->syslib_modules = mg.passedModules;
         }
         v->syslib_module_headers = mg.passedModuleHeaders;
         for (const auto& x : mg.passedEnv) v->env.push_back(x);
-        in.views.emplace(key, v);
+        return v;
+    }
+
+    // A requires entry of the task instance that walks which leads to a
+    // member its walk collected already: what it gives as a direct
+    // dependency only, its other artifacts and its session artifacts
+    // (DSL-009, ENGINE-016): the rest came with the walk.
+    static std::shared_ptr<const Instance> groupEntryCollected(const GroupInputs& in, const std::string& m) {
+        auto v = std::make_shared<Instance>();
+        v->info.name = m;
+        v->info.task = in.tasks.at(m);
+        if (auto it = in.prev.find(m); it != in.prev.end() && it->second->ok) {
+            for (const auto& [art, fields] : it->second->exports) {
+                if (!transitive(art)) v->exports.emplace(art, fields);
+            }
+            v->session = it->second->session;
+        }
         return v;
     }
 
@@ -10416,11 +10501,23 @@ private:
         // Without a private dependency, it passes up the transitive
         // artifacts it sees: the same merge, made once and shared.
         const bool anyPrivate = std::any_of(resolved.begin(), resolved.begin() + entries, [](const Dep& d) { return d.private_; });
+        // With task instances that require it back, it walks them once
+        // over all of its entries (ENGINE-019 rule 5), never to itself
+        // (rule 4).
+        GroupWalk walk;
+        walk.Add(name, 0);
         for (std::size_t k = 0; k < entries; ++k) {
             if (evaluatedDeps[k]) {
                 mergeDep(mg, *evaluatedDeps[k], resolved[k].private_, anyPrivate);
+                continue;
+            }
+            const std::string& d = resolved[k].name;
+            const unsigned restrictions = resolved[k].private_ ? GroupWalk::seenOnly : 0u;
+            if (walk.Covered(d, restrictions)) {
+                mergeDep(mg, *groupEntryCollected(*gin, d), resolved[k].private_, anyPrivate);
             } else {
-                mergeDep(mg, *groupView(*gin, resolved[k].name, {name}), resolved[k].private_, anyPrivate);
+                walk.Add(d, restrictions);
+                mergeDep(mg, *groupView(*gin, d, walk, restrictions), resolved[k].private_, anyPrivate);
             }
         }
         auto& depArtifacts = mg.depArtifacts;

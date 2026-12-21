@@ -12,6 +12,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <format>
 #include <string>
 #include <vector>
 
@@ -69,6 +70,12 @@ config linux-amd64-gcc {
                ".h\"]\n" + extra + "  export headers {\n    incpaths = [\"include\"]\n" + exported + "  }\n  use rule.cxx.library\n}\n";
     }
     void write(const std::string& rel, const std::string& text) { WriteFile(Join(ws, rel), text); }
+    // The library name, which requires others, with its header and source.
+    void libraryWithFiles(const std::string& name, const std::string& others) {
+        write(name + "/jolt.build", library(name, others));
+        write(name + "/include/" + name + ".h", "#pragma once\n");
+        write(name + "/" + name + ".cpp", "#include \"" + name + ".h\"\n");
+    }
     SessionResult run(std::vector<std::string> requests, bool jobs) {
         printed.clear();
         SessionOptions o;
@@ -226,6 +233,53 @@ TEST_F(CyclicRequiresTest, ENGINE019_ACycleOfThreePassesEachOnesHeadersOnce) {
     EXPECT_EQ(paths(job(r, "b@linux-amd64-gcc", "cxx.compile"), "incpaths"), (V{"b/include", "c/include", "a/include"}));
     EXPECT_EQ(paths(job(r, "c@linux-amd64-gcc", "cxx.compile"), "incpaths"), (V{"c/include", "a/include", "b/include"}));
     EXPECT_EQ(paths(job(r, "app@linux-amd64-gcc", "cxx.link"), "archives"), (V{"liba.a", "libb.a", "libc.a"}));
+}
+
+// Rule 5: a task instance reached by two paths of entries is collected
+// once, where the dependency order first reaches it: d through b, before c.
+TEST_F(CyclicRequiresTest, ENGINE019_ATaskInstanceReachedTwiceIsCollectedWhereFirstReached) {
+    write("a/jolt.build", library("a", "b, c"));
+    write("b/jolt.build", library("b", "d"));
+    libraryWithFiles("c", "d");
+    libraryWithFiles("d", "a");
+    auto r = run({"app"}, false);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(paths(job(r, "a@linux-amd64-gcc", "cxx.compile"), "incpaths"), (V{"a/include", "b/include", "d/include", "c/include"}));
+    EXPECT_EQ(paths(job(r, "c@linux-amd64-gcc", "cxx.compile"), "incpaths"), (V{"c/include", "d/include", "a/include", "b/include"}));
+}
+
+// Rule 5: a task instance reached through a private entry first, and then
+// through one that passes it up, is passed up.
+TEST_F(CyclicRequiresTest, ENGINE019_ATaskInstanceReachedPrivatelyFirstIsPassedUpThroughAnotherEntry) {
+    write("a/jolt.build", library("a", "private b, c"));
+    write("b/jolt.build", library("b", "d"));
+    libraryWithFiles("c", "d");
+    libraryWithFiles("d", "a");
+    auto r = run({"app"}, false);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(paths(job(r, "app@linux-amd64-gcc", "cxx.compile"), "incpaths"), (V{"a/include", "c/include", "d/include"}));
+}
+
+// Rule 5: each task instance of a cycle is collected once whatever the
+// number of paths of entries to it, so that task instances that all
+// require each other evaluate (a path to each other one through every
+// order of the rest would never end).
+TEST_F(CyclicRequiresTest, ENGINE019_TaskInstancesThatAllRequireEachOtherEvaluate) {
+    const int n = 40;
+    V expected;
+    for (int i = 0; i < n; ++i) {
+        std::string others;
+        for (int j = 0; j < n; ++j) {
+            if (j != i) others += (others.empty() ? "" : ", ") + std::format("l{}", j);
+        }
+        libraryWithFiles(std::format("l{}", i), others);
+        expected.push_back(std::format("l{}/include", i));
+    }
+    write("app/jolt.build", "task app {\n  requires    = [l0]\n  cxx.sources = [\"main.cpp\"]\n  use rule.cxx.executable\n}\n");
+    auto r = run({"app"}, false);
+    ASSERT_EQ(r.exit_code, 0) << errors(r);
+    EXPECT_EQ(paths(job(r, "l0@linux-amd64-gcc", "cxx.compile"), "incpaths"), expected);
+    EXPECT_EQ(paths(job(r, "app@linux-amd64-gcc", "cxx.compile"), "incpaths"), expected);
 }
 
 // Rule 5: not through a private entry.
