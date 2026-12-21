@@ -1,0 +1,43 @@
+{
+  "id": "DSL-040",
+  "title": "Resolve system libraries in the toolchain artifact of a toolchain from a task",
+  "type": "functional",
+  "priority": "medium",
+  "status": "approved",
+  "intent": "A team that cross-compiles with an SDK that a task unpacks links the libraries of the SDK's sysroot, such as its OpenSSL or GLib, by requiring them as system libraries, without installing them on the machines that build, and without a job ever picking up a library of the machine for the SDK's target.",
+  "preconditions": [
+    "A configuration uses a gcc or clang toolchain from a task (DSL-016, DSL-023).",
+    "A task instance of that configuration sees a system library (DSL-018) or a system library described by a pkg-config module (PKGCONFIG-002)."
+  ],
+  "rules": [
+    "This requirement applies to the jobs of a configuration whose toolchain is a gcc or clang toolchain from a task that resolve system libraries: the compile, scan, pch, tidy and link jobs of rule.cxx.* whose task instance sees a system library, and the jobs of rule.meson, rule.cmake and rule.autotools in which Jolt's pkg-config answers the modules of the system libraries their task requires (PKGCONFIG-001, PKGCONFIG-002 rule 6). It replaces, for those jobs, where DSL-018 rule 6 and PKGCONFIG-002 rule 2 search and how DSL-018 rule 8 and PKGCONFIG-002 rule 5 identify what they find. An msvc toolchain from a task, a toolchain installed on the machine and a configuration with a root (SANDBOX-008) are unchanged.",
+    "The toolchain's library directories are the library directories that its C++ driver reports (the libraries of -print-search-dirs, with --sysroot of the export's sysroot if it names one) that exist and lie inside the toolchain artifact, in the order it reports them, as DSL-034 rule 6 has them without runtime_libpaths. The driver runs in a sandboxed job of its own, never outside one, as for the toolchain report of IDE-002 rule 7, whose result is kept by the toolchain's identity.",
+    "Only the toolchain artifact is searched: not the machine's default library directories, the -L directories of NIX_LDFLAGS (DSL-018 rule 6), the PKG_CONFIG_PATH of the client or worker process or of the build's exported Nix environment, nor pkg-config's default directories (PKGCONFIG-002 rule 2). A library or module that only the machine has isn't found.",
+    "Each name in a system library's libs resolves to lib<name>.so, or lib<name>.a if there is no shared library, in the first of the toolchain's library directories that has one. A name that resolves to no file fails the job before its command runs, with an error naming the job, the system library, the library and the toolchain task.",
+    "A system library's pkg-config module is searched by Jolt's pkg-config in the pkgconfig/ subdirectory of each of the toolchain's library directories, then in share/pkgconfig of the prefix of each (the directory above its lib* part), in that order, and only where those lie inside the toolchain artifact. Requires, and with --static Requires.private, are resolved the same way, transitively. A module that isn't found fails the job before its command runs, with an error naming the job, the system library, the module and the toolchain task; a required module that isn't found names the module that requires it too.",
+    "When the export names a sysroot, an absolute directory of a module's -I and -L flags is a directory of the sysroot, as pkg-config's PKG_CONFIG_SYSROOT_DIR makes it: -I/usr/include/glib-2.0 is the sysroot's usr/include/glib-2.0. pkg-config's system directories (-I/usr/include, -L/usr/lib and -L/lib) are left out first, as without a sysroot (PKGCONFIG-002). The answers to --variable are the values the module defines, without the sysroot.",
+    "A directory of a module's -I or -L flags that, after rule 6, doesn't lie inside the toolchain artifact fails the job before its command runs, with an error naming the job, the system library, the module and the directory.",
+    "The -I and -L directories inside the toolchain artifact are given to the job's commands, and to the answers of Jolt's pkg-config, as paths of the toolchain artifact as staged on the machine that runs the job, and stay symbolic in fingerprints, as the export's sysroot does (DSL-016 rule 5).",
+    "The fingerprint of each job this requirement applies to includes, for each system library its task instance sees, the system library's name and its libs or its module's name, and the identity of the toolchain (DSL-016 rule 6), which the job's fingerprint already covers. It doesn't include the content hashes of the files they resolve to, nor a module's version, flags or include directories: the toolchain's identity covers the toolchain artifact, so a change to its sysroot runs those jobs again (IDENT-INV-001). A job is fingerprinted without staging the toolchain artifact or running its driver.",
+    "The job reads what it resolves in the toolchain artifact, which it can read already (DSL-016 rule 5); no directory of the machine becomes readable to it for its system libraries (SANDBOX-001).",
+    "A job this requirement applies to can run on a worker or another client (DIST-001): the machine that runs it stages the toolchain artifact, as it does already (DSL-016 rule 12), and resolves the system libraries there as above. The machine needn't have them installed. The job description carries nothing more (contracts/scheduler.proto is unchanged)."
+  ],
+  "invariants": ["IDENT-INV-001"],
+  "scenarios": [
+    "DSL-040-S01",
+    "DSL-040-S02",
+    "DSL-040-S03",
+    "DSL-040-S04",
+    "DSL-040-S05",
+    "DSL-040-S06",
+    "DSL-040-S07",
+    "DSL-040-S08"
+  ],
+  "contracts": [],
+  "decisions": [],
+  "verification": {
+    "required": ["acceptance", "unit"],
+    "notes": "Requested 2026-12-21: a monorepo's SDK configuration failed with \"the system library \\\"openssl\\\" needs the pkg-config module \\\"openssl\\\", which isn't installed on <host>\", because a toolchain from a task has no library directories and its syslibs (pkgconfig = \"openssl\", \"glib-2.0\", ...) are in the SDK's target sysroot, whose .pc files have prefix=/usr. User's decisions 2026-12-21: only the toolchain artifact is searched, with no fallback to the machine; the fingerprints are covered by the toolchain's identity, with no content hashes and no resolution to fingerprint; a new requirement that amends DSL-018 rules 6 and 8 and PKGCONFIG-002 rules 2 and 5 for toolchains from a task, as DSL-034 did, leaving those requirements approved; gcc and clang only, an msvc toolchain from a task (its libpaths) a later requirement. The acceptance tests build a toolchain task from the Nix shell's gcc 16, binutils and musl, as DSL-034's do, with a sysroot holding a library and a .pc file that no directory of the machine holds, and skip outside nix-shell."
+  },
+  "open_questions": []
+}
