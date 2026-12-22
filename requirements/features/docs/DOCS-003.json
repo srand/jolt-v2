@@ -1,0 +1,48 @@
+{
+  "id": "DOCS-003",
+  "title": "The tutorial of Jolt's user documentation builds one example workspace page by page, each page adding features to it",
+  "type": "functional",
+  "priority": "medium",
+  "status": "draft",
+  "intent": "A recipe author who is new to Jolt follows the tutorial with one workspace of their own, which grows as each page introduces features, so that they see every feature at work in a build they already know and can run each step themselves.",
+  "preconditions": [],
+  "rules": [
+    "The tutorial is the pages Getting started and those of the section Language tutorial of Jolt's user documentation (docs/, in the order of mkdocs.yml's nav). The other sections (Writing rules, Builtin rules guide, the pages on caching, the cluster and the editor, Reference) are not part of it.",
+    "The tutorial has one example workspace: the one Getting started creates, with the library greet and the program hello that uses it. Each later page starts from the workspace as the page before it left it and changes it to introduce the features the page is about; no page starts another workspace or another set of tasks.",
+    "A page says at its start what it adds to the example, and shows every change it makes: each file it adds or changes, with its path from the workspace root, whole or as the part that changes, and each file it removes. A reader who makes the changes of the pages in order has, after each page, the workspace of rule 5 for that page. A page uses no file, task or setting of the example that the tutorial hasn't shown.",
+    "A page introduces a feature in the example: where the feature is first explained, a recipe or jolt.workspace of the example uses it, and the page gives a command the reader runs on the example and what it prints. A page uses only features introduced on it or on an earlier page.",
+    "The Jolt repository holds the example workspace as each page leaves it, in examples/tutorial/<page>/, where <page> is the page's file name without .md. Each page links to its directory, and each page after Getting started to the directory it starts from, so that a reader can start at any page.",
+    "The example workspace as each page leaves it builds with jolt build, with a C/C++ toolchain (gcc or clang) as the only program of the machine it needs, and without network.",
+    "Each command a page tells the reader to run on the example succeeds on the page's workspace and prints the output the page shows, or fails with the error the page shows, apart from what differs between machines and runs: durations, fingerprints, absolute paths and the order of concurrent jobs' lines.",
+    "A page may show recipe text that isn't part of the example, such as an alternative spelling, a mistake and its error, or a form the example has no use for, beside the example's own use of the feature (rule 4), not in place of it. The page says of each that it isn't part of the workspace, and the reader doesn't need it to follow the later pages. A change that a page makes only to show an error is one the page says to undo.",
+    "The tutorial explains every language feature that the pages of the section Language tutorial explain before this requirement: files and syntax, types and values, expressions and functions, tasks, parameters and dependencies, how values reach rules, named artifacts, switch and configuration reads, per-file values, presets, task inheritance, overriding included tasks, classes and components, and hidden inputs. Pages may be split, merged, renamed and reordered.",
+    "A check that is part of the BUILD gate fails, naming the page and the line of the block, when a block that a page shows as a file of the example differs from that file (or, for a part of a file, isn't found in it) in the page's directory of rule 5, when a page of the tutorial has no such directory, and when a page's directory doesn't build (rule 6)."
+  ],
+  "invariants": [],
+  "scenarios": [
+    "DOCS-003-S01",
+    "DOCS-003-S02",
+    "DOCS-003-S03",
+    "DOCS-003-S04",
+    "DOCS-003-S05",
+    "DOCS-003-S06",
+    "DOCS-003-S07"
+  ],
+  "contracts": [],
+  "decisions": [],
+  "verification": {
+    "required": [
+      "acceptance",
+      "manual"
+    ],
+    "notes": "Acceptance: the check of rule 10 and builds of every examples/tutorial/<page>/ with the commands the pages show (rules 5 to 7). Manual: a reviewer reads the tutorial in order and confirms rules 2 to 4, 8 and 9. Given by the user 2026-12-22: one example throughout, built on piece by piece as features are introduced, so that readers can follow along. Everything else is assumed, see open_questions."
+  },
+  "open_questions": [
+    "Scope (rule 1): is the tutorial Getting started plus the Language tutorial section, or should Writing rules (and the Builtin rules guide) continue the same example too?",
+    "Which example (rules 2 and 6): the greet library and hello program of Getting started (examples/hello), grown page by page, or a new example designed for the tutorial? Must it need only a C/C++ toolchain and no network, when pages such as Overriding included tasks today show a downloaded zlib?",
+    "Features that don't fit (rule 8): may a page show recipe text outside the example when it is marked as such, or must every snippet be part of the example workspace?",
+    "The workspace per page (rule 5): should the repository hold the example as each page leaves it, in examples/tutorial/<page>/, and does it replace examples/hello?",
+    "Verification (rule 10): should a check in the BUILD gate compare the pages' blocks with those directories and build each of them, or is a manual review of the tutorial enough?",
+    "Capability: this is the first requirement on Jolt's own user documentation; DOCS so far holds the rules that build documentation (rule.mkdocs, rule.doxygen). Keep it as DOCS-003, or start a capability of its own?"
+  ]
+}
