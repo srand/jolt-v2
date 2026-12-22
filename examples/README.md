@@ -17,6 +17,14 @@ FlatBuffers libraries, clang-tidy and a JDK 21. Some fetch from
 the network: their READMEs say what. Jolt writes its output to `.jolt/`
 in each example, which `.gitignore` ignores.
 
+`tutorial/` is different: it holds the example workspace of the
+documentation's tutorial (`docs/getting-started.md` and `docs/language/`)
+as each page leaves it, one directory per page, named like the page's file
+(DOCS-003). `tutorial/getting-started/` is where the tutorial begins and
+`tutorial/hermetic/` is the finished workspace; each builds with only a
+C/C++ compiler and no network. `scripts/check_tutorial.py` checks them
+against the pages.
+
 | Example | What it shows |
 | --- | --- |
 | [hello](hello/README.md) | A static library and an executable (`rule.cxx.library`, `rule.cxx.executable`). |

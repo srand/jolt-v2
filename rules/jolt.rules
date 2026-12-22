@@ -283,3 +283,29 @@ rule gopp_only.check {
     files: list<path> = outputs(".txt")
   }
 }
+
+# The check of DOCS-003, scripts/check_tutorial.py: the tutorial builds one
+# example workspace page by page. The job reads the script, mkdocs.yml, the
+# tutorial's pages and the files of examples/tutorial/ (its sandbox lets it
+# read only its inputs), and fails, naming the page and the line of the
+# block, when a block of a page differs from the file in the page's
+# directory, or when a page lacks its directory. It doesn't build the
+# directories or run the pages' commands: the legacy build's jolt/tutorial
+# does, with the jolt client it made. Its artifact tutorial holds the
+# check's one-line summary.
+rule tutorial.check {
+  param script: path
+  param nav: path
+  param pages: list<path>
+  param files: list<path>
+  use host.python3
+
+  job {
+    inputs  = [script, nav] + pages + files
+    outputs = ["tutorial.txt"]
+    run     = ["${host.python3}", "-I", "-B", script, "--output", "${out}/tutorial.txt"]
+  }
+  export tutorial {
+    files: list<path> = outputs(".txt")
+  }
+}

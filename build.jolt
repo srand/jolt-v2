@@ -192,6 +192,30 @@ class GoppOnly(Task):
         tools.run("python3 -B scripts/check_gopp_only.py")
 
 
+@influence.files("scripts/check_tutorial.py")
+@influence.files("mkdocs.yml")
+@influence.files("docs/getting-started.md")
+@influence.files("docs/language")
+@influence.files("examples/tutorial")
+class Tutorial(Task):
+    """
+    The check of DOCS-003: the tutorial (docs/getting-started.md and the
+    pages of the "Language tutorial" section of mkdocs.yml) builds one
+    example workspace page by page. Follows the pages with the jolt client
+    this build made, in a scratch workspace with a cache of its own: fails,
+    naming the page and the line of the block, when a block differs from the
+    file in the page's directory examples/tutorial/<page>/, when a command
+    prints something else than the page shows, or when a page's directory
+    doesn't build.
+    """
+    name = "jolt/tutorial"
+    requires = ["jolt"]
+
+    def run(self, deps, tools):
+        jolt = [artifact.path for task, artifact in deps.items() if artifact.task.name == "jolt"][0]
+        tools.run("python3 -B scripts/check_tutorial.py --jolt {}/bin/jolt", jolt)
+
+
 # tests/acceptance/inspect_test.cpp embeds the schema it validates jolt
 # inspect --json against with #embed (ENGINE-009), and tests/dist/deploy.hpp
 # the recipe, Dockerfile and archives of Jolt's image (DIST-009) and its Helm
@@ -206,8 +230,9 @@ class GoppOnly(Task):
 class Tests(JoltProject, cxx.Executable):
     """ Unit tests. """
     name = "jolt/tests"
-    # jolt/gopp-only: the ADR-0021 check fails the test program's build.
-    requires = ["jolt/lib", "google/test", "jolt/gopp-only"]
+    # jolt/gopp-only: the ADR-0021 check fails the test program's build, and
+    # jolt/tutorial: so does the check of the tutorial's example (DOCS-003).
+    requires = ["jolt/lib", "google/test", "jolt/gopp-only", "jolt/tutorial"]
     sources = ["tests/main.cpp", "tests/*/*.cpp", "tests/*/*.hpp"]
     incpaths = ["tests"]
 

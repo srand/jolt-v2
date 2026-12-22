@@ -78,6 +78,33 @@ task `jolt/gopp-only`, which `jolt/tests` requires; the new Jolt in
 `rules/jolt.rules`). Its own tests: `python3 -m unittest discover -s
 scripts -p 'test_*.py'`.
 
+The tutorial (docs/getting-started.md and the pages of the section
+"Language tutorial" in mkdocs.yml) builds one example workspace page by
+page, and `examples/tutorial/<page>/` holds the workspace as each page
+leaves it (DOCS-003). `scripts/check_tutorial.py` fails the build, naming
+the page and the line of the block, when a page and its directory
+disagree. On a page, a line ``**`<path>`**`` before a fenced block says
+that the block is that file of the workspace, whole; with ` (part)` after
+it, a run of the file's lines; with ` (removed)`, and no block, that the
+page removes the file. A `console` block is a session on the example:
+`$ ` starts a command, the lines after it are what it prints, and a line
+`...` stands for any lines. Recipe text without such a line before it
+isn't part of the workspace. With `--jolt <program>` the check also
+follows the tutorial with that jolt in a scratch workspace: it makes each
+page's changes, runs its commands and compares what they print (apart
+from durations, fingerprints, the workspace's path and the order of
+concurrent jobs' lines), and builds each directory. The legacy build runs
+that in the task `jolt/tutorial`, with the client it built (`jolt`), which
+`jolt/tests` requires; the new Jolt runs the comparison of blocks and
+files in `jolt.check`, `jolt.tests` and `jolt.verify`
+(`rule.tutorial.check` in `rules/jolt.rules`). After changing a tutorial
+page or the example, change the directories of that page and of every
+later page that has the file, then run
+`python3 scripts/check_tutorial.py --jolt artifacts/jolt/bin/jolt`; add
+`--record` to rewrite the pages' sessions with what the commands print
+now, and read the difference before committing it. Its tests are
+`scripts/test_check_tutorial.py`.
+
 Jolt is also built with the new Jolt, in parallel with the legacy build:
 `jolt.workspace`, `jolt.build` and `third_party/jolt.build` describe the same
 build. go++ is an included workspace (DSL-022) with its own `jolt.workspace`

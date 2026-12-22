@@ -822,7 +822,7 @@ when all that the project needs of CMake is a generated header. Jolt
 performs one `cmake.template` job per template itself, with no command,
 host program or toolchain, so it works in every configuration, also with
 msvc, and with or without rule.cmake. Guide:
-[CMake projects](../guide/cmake.md#generating-headers-from-configh-in).
+[CMake projects](../guide/cmake.md#generating-headers-from-confighin).
 
 | Param | Task-scope address | Type | Default | Meaning |
 | --- | --- | --- | --- | --- |

@@ -5832,6 +5832,51 @@ requirements:
         ref: tests/acceptance/docs_test.cpp#DoxygenTest.DOCS002
       - kind: unit
         ref: tests/docs/docs_test.cpp#Docs.DOCS002
+  # DOCS-003: the tutorial's pages (docs/getting-started.md and
+  # docs/language/) follow one example workspace, kept per page in
+  # examples/tutorial/<page>/. scripts/check_tutorial.py is the check of
+  # rule 10: the legacy build's jolt/tutorial, which jolt/tests requires
+  # (gate BUILD), follows the pages with the jolt client that build made;
+  # rule.tutorial.check (jolt.check, jolt.tests, jolt.verify) compares the
+  # pages' blocks with the directories.
+  - id: DOCS-003
+    implementation:
+      - docs/getting-started.md
+      - docs/language/files-and-syntax.md
+      - docs/language/types.md
+      - docs/language/expressions.md
+      - docs/language/tasks.md
+      - docs/language/data-flow.md
+      - docs/language/artifacts.md
+      - docs/language/switch.md
+      - docs/language/file-blocks.md
+      - docs/language/presets.md
+      - docs/language/inheritance.md
+      - docs/language/overrides.md
+      - docs/language/classes.md
+      - docs/language/hermetic.md
+      - docs/index.md
+      - examples/tutorial/getting-started/jolt.workspace
+      - examples/tutorial/hermetic/jolt.workspace
+      - scripts/check_tutorial.py
+      - build.jolt
+      - jolt.build
+      - rules/jolt.rules
+    evidence:
+      # S01 to S04: the tutorial itself, followed page by page with the
+      # built jolt client (blocks, commands and their output, each
+      # directory builds).
+      - kind: acceptance
+        ref: build.jolt#jolt/tutorial
+      # S01, S05, S06 and S07 on small tutorials, the last two with the
+      # failures the gate must report.
+      - kind: acceptance
+        ref: scripts/test_check_tutorial.py#Files
+      - kind: acceptance
+        ref: scripts/test_check_tutorial.py#Follow
+      # Rules 1 to 5, 8 and 9, by reading the pages.
+      - kind: manual
+        ref: requirements/verification/manual/DOCS-003.md
   # PERL-001: the builtin toolchain kind perl (src/dsl/config.cpp), its
   # modules setting resolved relative to the rules file (src/dsl/rules.cpp)
   # and the placeholder ${toolchain.perl} of every rule. The interpreter is

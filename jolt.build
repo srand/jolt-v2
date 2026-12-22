@@ -96,9 +96,21 @@ preset jolt.gopp_only {
   gopp_only.files     = glob("src/*/*.cpp", "src/*/*.hpp", "tests/*.cpp", "tests/*/*.cpp", "tests/*/*.hpp", "cmd/*/*.cpp")
 }
 
+# The check of DOCS-003 (scripts/check_tutorial.py, rule.tutorial.check in
+# rules/jolt.rules): the blocks of the tutorial's pages are the files of
+# examples/tutorial/<page>/. jolt.check, jolt.tests and jolt.verify run it.
+preset jolt.tutorial {
+  tutorial.script = "scripts/check_tutorial.py"
+  tutorial.nav    = "mkdocs.yml"
+  tutorial.pages  = glob("docs/getting-started.md", "docs/language/*.md")
+  tutorial.files  = glob("examples/tutorial/**/*")
+}
+
 task jolt.check {
   use rule.gopp_only.check
+  use rule.tutorial.check
   use preset.jolt.gopp_only
+  use preset.jolt.tutorial
 }
 
 # The unit test program.
@@ -106,6 +118,7 @@ task jolt.tests {
   use rule.cxx.executable
   use preset.jolt.program
   use rule.gopp_only.check { use preset.jolt.gopp_only }
+  use rule.tutorial.check { use preset.jolt.tutorial }
   # On Windows (docs/windows-port.md) without mimalloc, and with Linux's
   # 8 MiB main-thread stack, where the tests run (MinGW's is 2 MiB).
   switch config.os {
@@ -254,6 +267,7 @@ task jolt.verify {
     brief  = true
   }
   use rule.gopp_only.check { use preset.jolt.gopp_only }
+  use rule.tutorial.check { use preset.jolt.tutorial }
   # Some tests run jobs side by side.
   resources googletest.run {
     cpus = 4

@@ -8,6 +8,8 @@ generator run. Every job that runs a command runs in a sandbox, and every
 result is cached under a **fingerprint** of everything that influenced it,
 so nothing is built twice.
 
+A recipe looks like this:
+
 ```jolt
 task hello {
   use rule.cxx.executable
@@ -16,9 +18,20 @@ task hello {
 }
 ```
 
+It defines a **task** named `hello`. The task uses a **rule**, a reusable
+description of how to build one kind of thing; `rule.cxx.executable` knows
+how to compile and link a C or C++ program. The task tells the rule which
+sources to compile, and says that it requires another task, the library
+`greet`. Then you ask for it by name:
+
 ```sh
 jolt build hello
 ```
+
+Jolt builds `greet`, then `hello`, and the next time builds only what
+changed since. You don't need to know more than this to start:
+[Getting started](getting-started.md) takes it from here, one step at a
+time.
 
 ## Why Jolt is built this way
 
@@ -39,6 +52,10 @@ jolt build hello
 
 ## Concepts at a glance
 
+The documentation uses these words throughout. The tutorial introduces
+each of them where it is first needed, so there is no need to learn the
+table by heart; come back to it when a word is unclear.
+
 | Term | Meaning |
 | --- | --- |
 | workspace | The directory tree marked by a `jolt.workspace` file at its root. |
@@ -57,14 +74,28 @@ jolt build hello
 
 ## Where to go next
 
-- [Getting started](getting-started.md) builds a small library and
-  executable and tours the `jolt` commands.
-- The [language tutorial](language/files-and-syntax.md) explains recipes
-  from the syntax up.
+If you are new to Jolt, read the first two in order. Together they are
+the **tutorial**: it builds one small example workspace, a library and a
+program that greets you, and every page adds one feature of Jolt to it.
+You can type along, or look at the finished state of each page in
+`examples/tutorial/` in the Jolt repository.
+
+- [Getting started](getting-started.md) creates the example, builds it and
+  tours the `jolt` commands.
+- The [language tutorial](language/files-and-syntax.md) continues with the
+  same example, from the syntax of a recipe up to classes that generate
+  tasks.
+
+The rest can be read in any order, when you need it:
+
 - [Writing rules](rules/writing-rules.md) shows how to teach Jolt a new
   kind of job, such as a code generator.
-- The [builtin rules guide](guide/cxx.md) covers C/C++, CMake projects and
-  downloads.
+- The [builtin rules guide](guide/cxx.md) has a page for each kind of
+  build that Jolt knows: C and C++, CMake projects, Rust, Go, Python,
+  containers, downloads and more.
+- [Caching and fingerprints](caching.md), [The shared cache](shared-cache.md) and
+  [Remote builds](remote-builds.md) explain how results are reused, shared
+  between machines, and built on a cluster.
 - The [reference](reference/builtin-rules.md) lists every builtin rule
   param, workspace setting, keyword, function and command-line option.
 - `examples/` in the Jolt repository holds a runnable workspace for each
@@ -74,11 +105,5 @@ jolt build hello
 
 This documentation describes the behavior that Jolt's approved
 requirements specify, and leaves out what isn't implemented yet. In the
-current development version:
-
-- The `jolt` client and the sandbox run on Linux. macOS and Windows clients
-  and the msvc toolchain are specified but not available yet.
-- Builds run on your machine. Distributed builds on a build cluster
-  (`jolt build --remote`) and the shared cache are being built and are
-  only mentioned in passing here.
-- C++20 named modules are coming soon.
+current development version, the `jolt` client and the sandbox run on
+Linux; macOS and Windows clients are specified but not available yet.
