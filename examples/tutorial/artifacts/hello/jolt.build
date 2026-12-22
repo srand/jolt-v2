@@ -1,0 +1,35 @@
+# An executable that links the greet library.
+task hello {
+  # The language hello greets in.
+  param lang: string in ["en", "sv"] = "en"
+  use rule.cxx.executable
+  requires       = [greet { lang = lang }]
+  cxx.sources    = ["main.cpp"]
+  cxx.warnings   = "all"
+  cxx.optimize   = "speed"
+  cxx.debug_info = false
+  resources cxx.link {
+    memory  = 512 MiB
+    timeout = 2 min
+  }
+}
+
+# A release of hello: the program and its readme in a tar.gz archive.
+task hello.dist {
+  requires = [hello]
+  layout = use rule.tree {
+    files = {
+      "bin/hello" = hello.bin.program,
+      "README.txt" = "README.txt",
+    }
+  }
+  use rule.archive {
+    dir  = layout.dir
+    name = "hello"
+  }
+}
+
+# What a bare "jolt build" builds: the program and the tests.
+task default {
+  requires = [hello, greet.test]
+}

@@ -1,5 +1,7 @@
 build/
 artifacts/
+# The tutorial page artifacts.md has a directory named like it (DOCS-003).
+!examples/tutorial/artifacts/
 __pycache__/
 .clangd
 .jolt/
