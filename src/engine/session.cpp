@@ -844,6 +844,9 @@ public:
             },
             [this](const std::string& line) { emit(2, line + "\n"); });
         if (inspect_) executor_->KeepIndexUnchanged();  // ENGINE-009
+        // A build keeps its compiles' fingerprints (IDENT-004), where it
+        // keeps evaluations.
+        if (keptWrite_ && !inspect_ && !list_ && !check_) executor_->SetKeptFingerprints(keptStore(), checkKept_);
         if (opts_.jobs) {
             executor_->SetBuildCpus(*opts_.jobs);  // -j (ENGINE-005)
         } else if (!inspect_ && !list_) {

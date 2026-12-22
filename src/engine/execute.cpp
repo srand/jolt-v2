@@ -2,6 +2,7 @@
 #include "files/paths.hpp"
 
 #include "builtin/builtin.hpp"
+#include "keep/store.hpp"
 #include "cache/links.hpp"
 #include "cache/shared_store.hpp"
 #include "coverage/coverage.hpp"
@@ -6598,6 +6599,20 @@ std::shared_ptr<const Executor::CandidateList> Executor::candidateList(std::span
         if (auto it = candidateListsByStorage_.find({storage.get(), root}); it != candidateListsByStorage_.end()) return it->second.second;
     }
     if (!whole) return candidateListByContent(candidates, root);
+    // One compile of a task makes it, and the others wait for it: nothing
+    // made it before their lookups when fingerprints are kept (IDENT-004).
+    std::shared_ptr<gopp::sync::Mutex> making;
+    {
+        std::lock_guard lock(candidateListsMu_);
+        auto& m = candidateListsMaking_[{storage.get(), root}];
+        if (!m) m = std::make_shared<gopp::sync::Mutex>();
+        making = m;
+    }
+    std::lock_guard one(*making);
+    {
+        std::lock_guard lock(candidateListsMu_);
+        if (auto it = candidateListsByStorage_.find({storage.get(), root}); it != candidateListsByStorage_.end()) return it->second.second;
+    }
     // Made for this storage alone: another storage of the same candidates
     // is rare, and the hash of their content costs as much as the list.
     std::shared_ptr<const CandidateList> list = makeCandidateList(candidates, root);
@@ -6606,6 +6621,71 @@ std::shared_ptr<const Executor::CandidateList> Executor::candidateList(std::span
         candidateListsByStorage_.emplace(std::pair<const void*, std::string>(storage.get(), root), std::pair(storage, list));
     }
     return list;
+}
+
+std::optional<ident::Digest> Executor::candidateContent(std::span<const dsl::Value> candidates, const std::string& root,
+                                                        const std::shared_ptr<const std::vector<dsl::Value>>& storage,
+                                                        const std::map<std::string, ident::Digest>& producers) {
+    std::shared_ptr<CandidateContent> entry;
+    if (storage && storage->data() == candidates.data() && storage->size() == candidates.size()) {
+        std::lock_guard lock(candidateListsMu_);
+        auto& e = candidateContents_[{storage.get(), root}];
+        if (!e) {
+            e = std::make_shared<CandidateContent>();
+            e->storage = storage;
+        }
+        entry = e;
+    } else {
+        entry = std::make_shared<CandidateContent>();
+    }
+    // One compile of a task computes it; the others wait for it.
+    std::lock_guard computing(entry->mu);
+    if (entry->hash) {
+        bool same = true;
+        for (const auto& [producer, fp] : entry->producers) {
+            auto it = producers.find(producer);
+            if (it == producers.end() || it->second != fp) same = false;
+        }
+        if (same) return entry->hash;
+        entry->hash.reset();
+    }
+    entry->producers.clear();
+    ident::Hasher h;
+    ident::Encoder e(h);
+    e.List(candidates.size());
+    const std::string* last = nullptr;
+    const std::map<std::string, ident::Digest>* files = nullptr;
+    std::map<std::string, std::map<std::string, ident::Digest>> artifacts;  // producer -> its files
+    for (const auto& c : candidates) {
+        e.String(c.producer);
+        e.String(c.text);
+        if (c.producer.empty()) {
+            auto d = index_.Hash(slash(root, c.text));
+            if (!d) return std::nullopt;
+            e.Bytes(*d);
+            continue;
+        }
+        if (!last || *last != c.producer) {
+            auto it = artifacts.find(c.producer);
+            if (it == artifacts.end()) {
+                auto fp = producers.find(c.producer);
+                if (fp == producers.end()) return std::nullopt;
+                auto a = cache_.Read(ident::Hex(fp->second), true);
+                auto* art = std::get_if<cache::Artifact>(&a);
+                if (!art) return std::nullopt;
+                it = artifacts.emplace(c.producer, std::map<std::string, ident::Digest>()).first;
+                for (const auto& f : art->files) it->second.insert_or_assign(f.path, cache::ContentDigest(f));
+                entry->producers.emplace_back(c.producer, fp->second);
+            }
+            last = &c.producer;
+            files = &it->second;
+        }
+        auto f = files->find(c.text);
+        if (f == files->end()) return std::nullopt;
+        e.Bytes(f->second);
+    }
+    entry->hash = h.Final();
+    return entry->hash;
 }
 
 std::shared_ptr<const Executor::CandidateList> Executor::candidateListByContent(std::span<const dsl::Value> candidates, const std::string& root) {
@@ -6746,6 +6826,14 @@ void Executor::PrepareCandidates(const dsl::DeclaredJob& job, const std::string&
     if (!workspace.empty() || (job.kind != "cxx.compile" && job.kind != "cxx.pch") || job.inputs.size() < 2) return;
     const auto& shared = job.inputs.Shared();
     if (!shared || job.inputs.size() - shared->size() != 1) return;
+    // With kept fingerprints (IDENT-004), what their lookups need first is
+    // the hash of the candidates' contents; the list only if one of them
+    // has no fingerprint kept. Generated candidates wait for the lookup,
+    // which knows their producers' fingerprints.
+    if (keptFps_) {
+        (void)candidateContent(*shared, root_, shared, {});
+        return;
+    }
     (void)candidateList(*shared, root_, shared);
 }
 
@@ -7388,6 +7476,49 @@ std::variant<std::vector<std::string>, std::string> Executor::toolchainLibraryDi
 // that a file that didn't change keeps the job's fingerprint when the
 // creating job ran again (DSL-031 rule 5). The influences it is described
 // by keep the creating job, whose artifact holds the files.
+namespace {
+
+// What is kept of a compile's fingerprint (IDENT-004): the fingerprint, the
+// base fingerprint and the include record that gave it, and which file held
+// that record first.
+struct KeptFingerprint {
+    ident::Digest base{};
+    ident::Digest fingerprint{};
+    ident::Digest record{};
+    cache::LocalCache::RecordsMark mark;
+};
+
+std::optional<KeptFingerprint> readKeptFingerprint(const keep::Store& store, const std::string& name, const ident::Digest& key) {
+    auto bytes = store.Read(name, key);
+    KeptFingerprint k;
+    const std::size_t n = k.base.size();
+    if (!bytes || bytes->size() != 3 * n + 16) return std::nullopt;
+    std::memcpy(k.base.data(), bytes->data(), n);
+    std::memcpy(k.fingerprint.data(), bytes->data() + n, n);
+    std::memcpy(k.record.data(), bytes->data() + 2 * n, n);
+    auto number = [&](std::size_t at) {
+        std::uint64_t v = 0;
+        for (std::size_t i = 0; i < 8; ++i) v |= static_cast<std::uint64_t>(static_cast<unsigned char>((*bytes)[at + i])) << (8 * i);
+        return v;
+    };
+    k.mark.ino = number(3 * n);
+    k.mark.size = number(3 * n + 8);
+    return k;
+}
+
+void writeKeptFingerprint(const keep::Store& store, const std::string& name, const ident::Digest& key, const KeptFingerprint& k) {
+    std::string bytes;
+    bytes.append(reinterpret_cast<const char*>(k.base.data()), k.base.size());
+    bytes.append(reinterpret_cast<const char*>(k.fingerprint.data()), k.fingerprint.size());
+    bytes.append(reinterpret_cast<const char*>(k.record.data()), k.record.size());
+    for (std::uint64_t v : {k.mark.ino, k.mark.size}) {
+        for (std::size_t i = 0; i < 8; ++i) bytes.push_back(static_cast<char>((v >> (8 * i)) & 0xff));
+    }
+    store.Write(name, key, bytes);
+}
+
+}  // namespace
+
 static ident::JobInfluences createdByContent(const ident::JobInfluences& inf, const std::string& createdBy,
                                              const std::optional<std::map<std::string, cache::FileEntry>>& files, const RunRequest& req) {
     if (createdBy.empty() || !files) return inf;
@@ -8259,8 +8390,28 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     // computed, with res saying why. A workspace file the workspace index's
     // snapshot has, readable, needs no check; the contents of the others are
     // looked up only for the headers of include records.
-    auto addCandidates = [&](std::span<const dsl::Value> values, const std::shared_ptr<const std::vector<dsl::Value>>& storage = nullptr) -> bool {
+    // A compile whose fingerprint may be kept from an earlier build
+    // (IDENT-004): its candidates are then counted by one hash of the list
+    // and their contents, and listed only if no fingerprint is kept under
+    // the key that gives. Not where its influences are shown or sent, for
+    // a version, for jolt compdb, or after a failure; not a compile whose
+    // headers needn't be candidates (CMAKE-001, NINJA-001).
+    const bool keepsFingerprint = keptFps_ && compile && !edgeCandidates && !req.inspect && !req.describe && !req.version && !req.compdb && !req.after_failure;
+    std::optional<ident::Digest> keptCandidates;
+    std::span<const dsl::Value> laterValues;
+    std::shared_ptr<const std::vector<dsl::Value>> laterStorage;
+    auto addCandidates = [&](std::span<const dsl::Value> values, const std::shared_ptr<const std::vector<dsl::Value>>& storage = nullptr,
+                             bool now = false) -> bool {
         const char* what = depfileJob ? "candidate" : "header";
+        if (keepsFingerprint && !now) {
+            if (lookupAbandoned()) return false;
+            if (auto c = candidateContent(values, root, storage, req.producers)) {
+                keptCandidates = c;
+                laterValues = values;
+                laterStorage = storage;
+                return true;
+            }
+        }
         candidateValues = values;
         candidateKeys = candidateList(values, root, storage);
         for (std::uint32_t k : candidateKeys->checked) {
@@ -8905,6 +9056,61 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     inf.caps = job.caps;  // SANDBOX-004
     inf.salt = req.salt;
     inf.taint = req.taint;
+    // A fingerprint kept under the key of every influence as found now,
+    // its candidate headers as one hash (IDENT-004 rules 2 and 4).
+    const std::string keptName = std::string("fingerprint\0", 12) + req.name;
+    std::optional<ident::Digest> keptKey;
+    std::optional<ident::Digest> keptFound;
+    if (keptCandidates) {
+        ident::JobInfluences k = createdByContent(inf, createdBy, creatingFiles, req);
+        k.hosts.emplace_back("candidate headers", *keptCandidates);
+        keptKey = ident::Fingerprint(k);
+        auto kept = readKeptFingerprint(*keptFps_, keptName, *keptKey);
+        // Its artifact is used (rule 6); without it, the lookup of
+        // IDENT-002 (rule 5).
+        if (kept && cache_.Has(ident::Hex(kept->fingerprint))) {
+            const std::string base = ident::Hex(kept->base);
+            // A use of the include record it came from (rule 6): of its
+            // file if it is still first there, or else moved first.
+            if (!cache_.UseIncludeRecords(base, kept->mark)) {
+                for (const auto& rec : cache_.IncludeRecords(base)) {
+                    auto sorted = rec;
+                    std::sort(sorted.begin(), sorted.end(), [](const ident::ReadHeader& a, const ident::ReadHeader& b) { return a.path < b.path; });
+                    if (cache::IncludeRecordId(sorted) != kept->record) continue;
+                    cache_.MatchedIncludeRecord(base, rec);
+                    if (auto mark = cache_.IncludeRecordsMark(base)) {
+                        kept->mark = *mark;
+                        writeKeptFingerprint(*keptFps_, keptName, *keptKey, *kept);
+                    }
+                    break;
+                }
+            }
+            if (!checkKeptFps_) {
+                debug(std::format("lookup {}: kept fingerprint {}: hit", req.name, ident::Hex(kept->fingerprint)));
+                res.fingerprint = kept->fingerprint;
+                res.hit = true;
+                return res;
+            }
+            keptFound = kept->fingerprint;
+        } else if (kept) {
+            debug(std::format("lookup {}: kept fingerprint {}: its artifact isn't in the local cache", req.name, ident::Hex(kept->fingerprint)));
+        } else {
+            debug(std::format("lookup {}: no fingerprint is kept under its key", req.name));
+        }
+        if (!addCandidates(laterValues, laterStorage, true)) return res;
+    }
+    // Keeps the fingerprint an include record gave (rule 1).
+    auto keepFingerprint = [&](const ident::Digest& base, const cache::LocalCache::IncludeRecord& sorted, const ident::Digest& fingerprint) {
+        if (!keptKey) return;
+        KeptFingerprint k;
+        k.base = base;
+        k.fingerprint = fingerprint;
+        k.record = cache::IncludeRecordId(sorted);
+        auto mark = cache_.IncludeRecordsMark(ident::Hex(base));
+        if (!mark) return;
+        k.mark = *mark;
+        writeKeptFingerprint(*keptFps_, keptName, *keptKey, k);
+    };
     res.fingerprint = ident::Fingerprint(createdByContent(inf, createdBy, creatingFiles, req));
     std::string fp = ident::Hex(res.fingerprint);
     const ident::Digest base = res.fingerprint;
@@ -9022,6 +9228,19 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             }
             res.fingerprint = ident::CompileFingerprint(base, *matched);
             fp = ident::Hex(res.fingerprint);
+            if (keptKey) {
+                // With JOLT_CHECK_KEPT=1, the kept one is this one (rule 11).
+                if (keptFound && *keptFound != res.fingerprint) {
+                    res.error = std::format("{}: JOLT_CHECK_KEPT: its kept fingerprint is {}, and the fingerprint computed for it is {}", req.name,
+                                            ident::Hex(*keptFound), fp);
+                    return res;
+                }
+                if (!keptFound) {
+                    auto sorted = *matched;
+                    std::sort(sorted.begin(), sorted.end(), [](const ident::ReadHeader& a, const ident::ReadHeader& b) { return a.path < b.path; });
+                    keepFingerprint(base, sorted, res.fingerprint);
+                }
+            }
         } else if (req.lookup_only) {
             if (!req.inspect) debug(std::format("lookup {}: base fingerprint {}: no include record matches; known once it has run", req.name, fp));
             res.unknown = true;
@@ -12415,6 +12634,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         added = record;
         res.fingerprint = ident::CompileFingerprint(base, record);
         fp = ident::Hex(res.fingerprint);
+        keepFingerprint(base, record, res.fingerprint);
     } else if (compile) {
         // The candidate headers it read, as its compiler reports them, give
         // its fingerprint and a new include record (IDENT-002).
@@ -12498,6 +12718,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         added = record;
         res.fingerprint = ident::CompileFingerprint(base, record);
         fp = ident::Hex(res.fingerprint);
+        keepFingerprint(base, record, res.fingerprint);
     }
     // After a failure, its outputs go only into session artifacts, which
     // session_out took: nothing is stored (ENGINE-018 rule 5,

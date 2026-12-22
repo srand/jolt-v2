@@ -103,6 +103,14 @@ TEST(ENGINE020, Store_StorageKeptApartIsReadByItsHash) {
     EXPECT_TRUE(store.HasBlob(digest("a")));
     EXPECT_EQ(store.ReadBlob(digest("a")), "storage");
     EXPECT_FALSE(keep::Store(cache, "/ws", digest("another build")).ReadBlob(digest("a")));
+    // Nor is it there for another build, which keeps its own: storage that
+    // counted as kept but couldn't be read would never be kept again.
+    keep::Store other(cache, "/ws", digest("another build"));
+    EXPECT_FALSE(other.HasBlob(digest("a")));
+    EXPECT_FALSE(other.TouchBlob(digest("a")));
+    other.WriteBlob(digest("a"), "its storage");
+    EXPECT_EQ(other.ReadBlob(digest("a")), "its storage");
+    EXPECT_EQ(store.ReadBlob(digest("a")), "storage");
     store.DropBlob(digest("a"));
     EXPECT_FALSE(store.HasBlob(digest("a")));
     (void)gopp::os::RemoveAll(cache);

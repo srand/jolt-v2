@@ -204,6 +204,11 @@ keep none). `--evaluate` (on `jolt build` and `jolt generate`) uses none; `-vv` 
 evaluation is used, or what changed; `JOLT_CHECK_KEPT=1` evaluates anyway
 and fails the command when a kept evaluation differs from evaluating. Run
 the test suites of a change to evaluation with `JOLT_CHECK_KEPT=1` too.
+A build also keeps each compile's fingerprint there (IDENT-004), under a
+key of the compile's influences and one hash of its candidate headers'
+contents, and uses it in place of matching include records; the same
+variable computes the fingerprint anyway and fails the build when they
+differ. Run the suites of a change to fingerprints or lookups with it too.
 
 The Windows port (docs/windows-port.md) cross-compiles with the new Jolt
 for the configuration `windows-amd64-gcc` (go++'s MinGW-w64 GCC 16, which

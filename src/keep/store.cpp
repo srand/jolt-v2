@@ -76,7 +76,9 @@ std::optional<std::string> Store::Read(const std::string& name, const ident::Dig
 
 std::string Store::BlobFile(const ident::Digest& d) const {
     const std::string hex = ident::Hex(d);
-    return filepath::Join(dir_, "blobs", hex.substr(0, 2), hex).str();
+    // Of this build of Jolt alone: one that another build wrote can't be
+    // read, and would be in the way of keeping it again.
+    return filepath::Join(dir_, "blobs", ident::Hex(build_).substr(0, 16), hex.substr(0, 2), hex).str();
 }
 std::optional<std::string> Store::ReadBlob(const ident::Digest& d) const {
     auto bytes = readFile(BlobFile(d));

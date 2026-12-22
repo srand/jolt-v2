@@ -425,6 +425,33 @@ TEST_F(LocalCacheTest, CACHE001_S06_TheLeastRecentlyUsedIncludeRecordsAreEvicted
     EXPECT_LE(c->Size(), 10000u);
 }
 
+// IDENT-004 rule 6: a kept fingerprint's use marks its include records used
+// without reading them, while their file is the one that held its record
+// first; once a record is added or moved first, it isn't, and the caller
+// finds the record again.
+TEST_F(LocalCacheTest, IDENT004_IncludeRecordsAreMarkedUsedWhileTheirFileIsTheSame) {
+    auto c = open();
+    const jolt::cache::LocalCache::IncludeRecord one = {{"a.h", {}}}, two = {{"b.h", {}}};
+    EXPECT_FALSE(c->IncludeRecordsMark(fp('b')).has_value());
+    c->AddIncludeRecord(fp('b'), one);
+    auto mark = c->IncludeRecordsMark(fp('b'));
+    ASSERT_TRUE(mark.has_value());
+    EXPECT_TRUE(c->UseIncludeRecords(fp('b'), *mark));
+    EXPECT_TRUE(c->UseIncludeRecords(fp('b'), *mark));  // marking it used changes neither
+    EXPECT_EQ(c->IncludeRecordsMark(fp('b')), mark);
+    c->AddIncludeRecord(fp('b'), two);  // now two is first
+    EXPECT_FALSE(c->UseIncludeRecords(fp('b'), *mark));
+    c->MatchedIncludeRecord(fp('b'), one);  // and one again, in another file
+    EXPECT_FALSE(c->UseIncludeRecords(fp('b'), *mark));
+    auto now = c->IncludeRecordsMark(fp('b'));
+    ASSERT_TRUE(now.has_value());
+    EXPECT_TRUE(c->UseIncludeRecords(fp('b'), *now));
+    ASSERT_EQ(c->IncludeRecords(fp('b')).size(), 2u);
+    EXPECT_EQ(c->IncludeRecords(fp('b')).front(), one);
+    c->RemoveIncludeRecords(fp('b'));
+    EXPECT_FALSE(c->UseIncludeRecords(fp('b'), *now));
+}
+
 TEST_F(LocalCacheTest, CACHE001_S06_AMatchedIncludeRecordIsUsed) {
     auto c = open(10000);
     const auto record = bigRecord(3000);

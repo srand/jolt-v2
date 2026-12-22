@@ -1285,6 +1285,19 @@ void LocalCache::MatchedIncludeRecord(const std::string& base, const IncludeReco
     }));
 }
 
+std::optional<LocalCache::RecordsMark> LocalCache::IncludeRecordsMark(const std::string& base) const {
+    auto s = stampOf(recordsFile(dir_, base));
+    if (!s) return std::nullopt;
+    return RecordsMark{s->ino, s->size};
+}
+
+bool LocalCache::UseIncludeRecords(const std::string& base, const RecordsMark& mark) {
+    const std::string file = recordsFile(dir_, base);
+    auto s = stampOf(file);
+    if (!s || s->ino != mark.ino || s->size != mark.size) return false;
+    return !os::Chtimes(file, time::Time{}, time::Now());
+}
+
 void LocalCache::Hold(const std::string& fp, const std::string& build) {
     const std::string holds = filepath::Join(dir_, "holds", fp).str();
     (void)os::MkdirAll(holds, 0777);

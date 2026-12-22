@@ -217,6 +217,18 @@ public:
     void AddIncludeRecord(const std::string& base, IncludeRecord record);
     // Moves a matched record first.
     void MatchedIncludeRecord(const std::string& base, const IncludeRecord& record);
+    // Which file holds base's include records now: another once a record is
+    // added, moved or dropped. Nothing without records.
+    struct RecordsMark {
+        std::uint64_t ino = 0;
+        std::uint64_t size = 0;
+        bool operator==(const RecordsMark&) const = default;
+    };
+    std::optional<RecordsMark> IncludeRecordsMark(const std::string& base) const;
+    // Marks base's include records as used now, without reading them, if
+    // they are still as mark says: their first record is then the one it
+    // was (IDENT-004 rule 6). False otherwise.
+    bool UseIncludeRecords(const std::string& base, const RecordsMark& mark);
 
     // Holds protect artifacts from eviction while a build counts on them.
     void Hold(const std::string& fp, const std::string& build);

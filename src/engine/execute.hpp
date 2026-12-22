@@ -46,6 +46,10 @@
 #include <variant>
 #include <vector>
 
+namespace jolt::keep {
+class Store;
+}
+
 namespace jolt::engine {
 
 // The bin artifact of a tool's task (DSL-008): every file in it, the
@@ -629,6 +633,14 @@ public:
         std::function<void(const std::string& job, const ident::Digest& base, const std::vector<ident::ReadHeader>& headers)> added;
     };
     void SetSharedIncludeRecords(SharedIncludeRecords s) { shared_ = std::move(s); }
+    // Where the fingerprints of compiles are kept between builds
+    // (IDENT-004), in the client's local cache; with check, a kept one is
+    // only compared with the one computed (rule 11). Without a store, as on
+    // a worker (rule 7), none is kept or used.
+    void SetKeptFingerprints(const keep::Store* store, bool check) {
+        keptFps_ = store;
+        checkKeptFps_ = check;
+    }
 
     // The installed toolchain of a configuration, if the caller knows it:
     // a worker gives the toolchain whose identity the job needs (DIST-001,
@@ -1167,6 +1179,24 @@ private:
         // which none: the others' contents are known without an error.
         std::vector<std::uint32_t> checked;
     };
+    const keep::Store* keptFps_ = nullptr;
+    bool checkKeptFps_ = false;
+    // One hash of a list of candidate headers, each one's path and content
+    // now (IDENT-004 rules 2 and 3): once in a build for the storage the
+    // compiles of a task share, while the jobs that generate some of them
+    // have the fingerprints they had. Nothing if one can't be read, or its
+    // producer's artifact isn't in the local cache.
+    struct CandidateContent {
+        gopp::sync::Mutex mu;
+        std::shared_ptr<const std::vector<dsl::Value>> storage;
+        std::vector<std::pair<std::string, ident::Digest>> producers;
+        std::optional<ident::Digest> hash;
+    };
+    std::map<std::pair<const void*, std::string>, std::shared_ptr<CandidateContent>> candidateContents_;
+    std::map<std::pair<const void*, std::string>, std::shared_ptr<gopp::sync::Mutex>> candidateListsMaking_;
+    std::optional<ident::Digest> candidateContent(std::span<const dsl::Value> candidates, const std::string& root,
+                                                  const std::shared_ptr<const std::vector<dsl::Value>>& storage,
+                                                  const std::map<std::string, ident::Digest>& producers);
     gopp::sync::Mutex candidateListsMu_;
     std::map<ident::Digest, std::shared_ptr<const CandidateList>> candidateLists_;  // by the candidates and root
     // The same lists by the storage the compiles of a task share (CXX-002),

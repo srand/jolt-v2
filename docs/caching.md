@@ -411,6 +411,25 @@ on your machine, count in the local cache's size, and go with
 `jolt clean`. Up to 4 are kept for a task, for the branches you switch
 between.
 
+### Kept fingerprints
+
+A compile's fingerprint depends on the headers it read, which Jolt finds
+by matching the compile's include records against the content of its
+candidate headers. A build keeps the fingerprint that gave in the local
+cache, under a key made of everything the compile can depend on: its
+command, its source, its toolchain, and one hash of all its candidate
+headers and their contents. While that key is the same, the next build
+takes the kept fingerprint and reads no include record. Change a source
+and only its compile is looked up the long way; change a header and so is
+every compile that could include it, with the result the include records
+give.
+
+`jolt build -vv` shows `kept fingerprint <fingerprint>: hit` for a compile
+that used one. With `JOLT_CHECK_KEPT=1`, each kept fingerprint is also
+computed from the include records, and the build fails if the two differ,
+naming the job and both. Kept fingerprints stay on your machine, are never
+sent to workers or the shared cache, and go with `jolt clean`.
+
 ## Forcing and salting
 
 Sometimes you want a job to run even though the cache holds its result,
