@@ -572,6 +572,7 @@ int Inspect(const InspectOptions& io, const std::string& cwd, gopp::io::Writer& 
     opts.cwd = cwd;
     opts.salt = io.salt;
     opts.defaults = io.defaults;                          // DSL-004
+    opts.kept = true;                                     // ENGINE-020 rule 1
     opts.client_config = engine::DefaultClientConfig();  // DSL-026
     // rule.|preset.|host.|syslib.<name> always names a definition.
     if (engine::IsDefinitionRequest(io.request)) {
