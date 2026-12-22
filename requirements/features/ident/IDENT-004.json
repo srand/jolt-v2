@@ -1,0 +1,58 @@
+{
+  "id": "IDENT-004",
+  "title": "Keep the fingerprints of a task instance's jobs between builds while nothing they depend on has changed",
+  "type": "functional",
+  "priority": "medium",
+  "status": "draft",
+  "intent": "A developer who builds again after changing little waits for lookups in proportion to what changed, not to the number of jobs in the build: a task instance none of whose files or dependencies changed costs one check, not one fingerprint for each of its compiles (O1).",
+  "preconditions": [
+    "Task instances have been evaluated and their declared jobs are known (ENGINE-002).",
+    "An earlier build on this machine computed the fingerprints of the task instance's jobs."
+  ],
+  "rules": [
+    "When a build has computed the fingerprint of every job a task instance declares (IDENT-001, IDENT-002), the client keeps them in the local cache as that task instance's kept fingerprints, under a key. A build keeps nothing for a task instance of which one job's fingerprint isn't known when the build ends.",
+    "The key covers everything the fingerprints of the task instance's jobs are computed from: each job's influences as IDENT-001 and IDENT-002 rule 3 count them (so each candidate header by its path), the content of every workspace file the jobs name as an input or as a candidate header, and the fingerprint of every job of another task instance whose output they read. A change to any of them gives another key.",
+    "The content of the candidate headers a task instance gets from the headers artifacts of the task instances it requires counts in the key as one hash for each of those artifacts, which is computed once in a build, however many task instances see the artifact.",
+    "A lookup (ENGINE-004) of a job whose task instance has kept fingerprints under the key of this build uses the job's kept fingerprint, and reads no include record for it. Every other lookup computes the fingerprint as IDENT-001 and IDENT-002 rule 8 say.",
+    "A kept fingerprint is the fingerprint that the lookup of IDENT-002 rule 8 would give the job in this build, or would have given it before an include record was dropped (IDENT-002 rule 7): a hit on it is a hit on an artifact of the same inputs (IDENT-INV-001, CACHE-INV-001). A job whose artifact is in neither cache under its kept fingerprint is looked up again as rule 8 says, and executes if that misses.",
+    "Using a kept fingerprint counts as a match of the include record it came from, for the order in which include records are dropped (IDENT-002 rule 7), and as a use of the artifact, for the local cache's eviction (CACHE-001).",
+    "Kept fingerprints are never sent to the shared cache or to a worker, and a worker never uses them: it computes fingerprints as IDENT-002 rule 11 says.",
+    "jolt build --force (ENGINE-007) and --salt (ENGINE-008) use no kept fingerprint for the jobs they make miss. jolt clean removes kept fingerprints with the local cache's other entries (CACHE-001).",
+    "The local cache keeps the kept fingerprints of at most 4 keys for a task instance, and drops the least recently used. An entry that can't be read, or whose format this version of Jolt doesn't write, is ignored and replaced.",
+    "With the debug level (-vv), a lookup that uses a kept fingerprint says so, naming the job and the fingerprint; a task instance whose key has no kept fingerprints says which kind of influence differs from the most recently kept key: its jobs, a workspace file (named), or another task instance's job (named).",
+    "In a build where no file changed since the build before it, on the reference workspace of QA-PERF-LOOKUP, the lookups of all needed jobs together take at most a quarter of the time they take without kept fingerprints."
+  ],
+  "invariants": [
+    "IDENT-INV-001",
+    "CACHE-INV-001",
+    "CACHE-INV-004"
+  ],
+  "scenarios": [
+    "IDENT-004-S01",
+    "IDENT-004-S02",
+    "IDENT-004-S03",
+    "IDENT-004-S04",
+    "IDENT-004-S05",
+    "IDENT-004-S06"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0006",
+    "ADR-0007"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "performance"
+    ],
+    "notes": "Drafted 2026-12-22 from a profile of a workspace of 272 task instances and 6,928 compiles, where the lookups of a fully cached build computed one fingerprint for each compile."
+  },
+  "open_questions": [
+    "Granularity: kept fingerprints for a whole task instance (as drafted: one changed header of a library sends all its compiles back to include records) or for each job (no saving when nothing changed)? A middle way is a task instance's compiles in groups by directory.",
+    "Rule 2 computes the key from each job's influences, which costs about as much as a base fingerprint for each job. A cheaper key from what the task instance was evaluated from (recipe files, parameters, configuration, glob results) would skip that too, but an influence it missed would give a wrong hit. Which one?",
+    "Rule 9: is 4 keys for each task instance the right number (branches a developer switches between)?",
+    "Rule 11 names a quality attribute QA-PERF-LOOKUP and a reference workspace that don't exist yet, and the factor 4 is a guess until a prototype is measured. Define them, or drop the rule and keep only the behavior?",
+    "Should the shared cache hold kept fingerprints too, so that a fresh checkout on CI gets them? Drafted as no (rule 7): a client would then trust what another machine computed from its files."
+  ]
+}

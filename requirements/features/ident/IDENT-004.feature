@@ -1,0 +1,52 @@
+@IDENT-004
+Feature: Keep the fingerprints of a task instance's jobs between builds while nothing they depend on has changed
+  As a developer who builds again after changing little
+  I want lookups to cost in proportion to what changed
+  So that a build whose results are cached starts its first command at once
+
+  Background:
+    Given a workspace whose default configuration is "linux-amd64-gcc"
+    And a task "lib" that uses rule.cxx.library with the sources "a.cpp" and "b.cpp" and the headers "x.h" and "y.h"
+    And a task "app" that requires "lib" and uses rule.cxx.executable with the source "main.cpp", which includes "x.h"
+    And "jolt build app" has succeeded and its artifacts, include records and kept fingerprints are in the local cache
+
+  @IDENT-004-S01
+  Scenario: A build with nothing changed uses the kept fingerprints
+    When the user runs "jolt build -vv app"
+    Then no command is executed
+    And the lookup of each compile of "lib" and of "app" says it uses a kept fingerprint
+    And no lookup says it matched an include record
+
+  @IDENT-004-S02
+  Scenario: A changed source sends only its task instance back to include records
+    When "main.cpp" is edited and the user runs "jolt build -vv app"
+    Then the compile of "main.cpp" is executed
+    And the lookup of each compile of "lib" says it uses a kept fingerprint
+    And the debug output says that "app" has no kept fingerprints because the workspace file "main.cpp" differs
+
+  @IDENT-004-S03
+  Scenario: A changed header of a dependency gives the same result as without kept fingerprints
+    When "y.h" is edited and the user runs "jolt build -vv app"
+    Then the compile of "b.cpp" is executed
+    And the compiles of "a.cpp" and "main.cpp" aren't executed
+    And the lookups of the compiles of "lib" and of "app" use no kept fingerprint
+
+  @IDENT-004-S04
+  Scenario: A kept fingerprint whose artifact is gone is looked up again
+    Given the artifact of the compile of "a.cpp" has been removed from the local cache
+    When the user runs "jolt build app"
+    Then the compile of "a.cpp" is executed
+    And the build succeeds
+
+  @IDENT-004-S05
+  Scenario: A forced build uses no kept fingerprint
+    When the user runs "jolt build --force app"
+    Then every job of "app" is executed
+
+  @IDENT-004-S06
+  Scenario: Kept fingerprints that can't be read are ignored
+    Given the kept fingerprints of "lib" in the local cache have been overwritten with other bytes
+    When the user runs "jolt build -vv app"
+    Then no command is executed
+    And the lookups of the compiles of "lib" match include records
+    And the build after it uses kept fingerprints for "lib"
