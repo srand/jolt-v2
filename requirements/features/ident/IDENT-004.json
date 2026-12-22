@@ -3,7 +3,7 @@
   "title": "Keep the fingerprints of a task instance's jobs between builds while nothing they depend on has changed",
   "type": "functional",
   "priority": "medium",
-  "status": "draft",
+  "status": "approved",
   "intent": "A developer who builds again after changing little waits for lookups in proportion to what changed, not to the number of jobs in the build: a task instance none of whose files or dependencies changed costs one check, not one fingerprint for each of its compiles (O1).",
   "preconditions": [
     "Task instances have been evaluated and their declared jobs are known (ENGINE-002).",
