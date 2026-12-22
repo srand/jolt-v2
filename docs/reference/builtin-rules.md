@@ -1553,7 +1553,7 @@ like any artifact. Guide:
 
 | Param | Task-scope address | Type | Default | Meaning |
 | --- | --- | --- | --- | --- |
-| `url` | `git.url` | `string` | required | The repository's absolute `https://` URL, without a user name or password. |
+| `url` | `git.url` | `string` | required | The repository's absolute `https://` URL, without a user name or password, or an ssh URL (`ssh://[user@]host[:port]/path` or `user@host:path`) without a password. |
 | `rev` | `git.rev` | `string` | required | The commit to check out, as its full id: 40 (SHA-1) or 64 (SHA-256) lower-case hex characters. Not a branch, a tag or an abbreviated id. |
 | `submodules` | `git.submodules` | `bool` | `false` | Also check out the submodules, recursively, at the commits `rev` records. |
 | `depth` | `git.depth` | `int` | `1` | How much history to fetch; `0` fetches all of it. Not part of the fingerprint. |

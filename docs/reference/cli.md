@@ -1116,7 +1116,7 @@ override the file's settings of the same name:
 ```text
 worker {
   scheduler        = "https://sched.example:9091"  # required, https only
-  cache            = "https://cache.example:9092"  # required, https only
+  cache            = "https://cache.example:9090"  # required, https only
   ca               = "/etc/jolt/ca.pem"            # certificates trusted besides the OS's
   token_file       = "/etc/jolt/worker.token"      # required unless JOLT_TOKEN is set
   cache_dir        = "/var/cache/jolt"             # the local cache
