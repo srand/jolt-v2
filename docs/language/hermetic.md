@@ -1,9 +1,27 @@
 # No hidden inputs
 
+Every page so far relied on one promise: when Jolt says a result is
+already in the cache, that result is the one a fresh build would produce.
 Jolt caches every job's result under a fingerprint of its influences, and
-may hand that result to anyone who shares the cache. That only works if
-nothing influences a result without being in its fingerprint. The language
-is built so that recipes can't have such hidden inputs:
+may hand that result to anyone who shares the cache. The promise holds
+only if nothing influences a result without being in its fingerprint. An
+input that isn't is a **hidden input**, and this page is about how Jolt
+keeps them out: what a recipe can't do, what a job can't see, and the one
+door through which a value of your environment reaches a job. It builds on
+[Classes and components](classes.md), and it is the last page of the
+tutorial.
+
+!!! note "The example"
+    This page starts from `examples/tutorial/classes/` in the Jolt
+    repository and leaves the workspace as `examples/tutorial/hermetic/`.
+    `hello --version` also prints the date the program was built, and the
+    task `hello` passes one environment variable, `SOURCE_DATE_EPOCH`, to
+    its jobs so that the date can be pinned. That changes
+    `hello/jolt.build` and `hello/main.cpp`.
+
+## What a recipe can't do
+
+The language is built so that recipes can't have hidden inputs:
 
 - **No user-defined functions, no recursion, no `while`.** The only loops
   are `for each` over a list in a rule or a class and comprehensions over a list, so
@@ -19,19 +37,108 @@ is built so that recipes can't have such hidden inputs:
   configuration and glob results evaluates to the same result on Linux,
   macOS and Windows.
 
-Configuration attributes are inputs too, and they are recorded:
+You have met most of these on the way. The sources of `greet` are a
+`glob`, and a new file in `greet/src/` changes what is built. The variant
+that `hello` reads from its configuration is recorded:
 [a task's jobs are fingerprinted with exactly the attributes it reads](switch.md#reads-decide-what-rebuilds).
+Nothing else from outside the recipes gets in.
 
 What a job does when it runs is confined the same way, by the
-[sandbox](../rules/sandbox.md): it reads only what it declares and has no
-network, unless its rule grants it the
-[network capability](../rules/writing-rules.md#capabilities).
+[sandbox](../rules/sandbox.md): it reads only the files it declares and
+has no network, unless its rule grants it the
+[network capability](../rules/writing-rules.md#capabilities). And its
+environment variables are not those of your shell.
+
+## What the page adds
+
+A program that tells when it was built is a classic way to break a cache.
+In C and C++ the macro `__DATE__` is the date of the compile. Add it to
+the version line:
+
+**`hello/main.cpp`** (part)
+
+```cpp
+        std::cout << "hello (" << HELLO_VARIANT << "), with greet " << greet::Version() << ", built " << __DATE__ << "\n";
+```
+
+The date is an input of the compile that no recipe mentions: the compiler
+reads the machine's clock. Jolt can't see that. It would compile
+`main.cpp` today, cache the result, and hand out a program that says
+"built today" for as long as nothing else changes. The recipe language
+has no clock, but a compiler has one.
+
+Compilers have an answer to this: when the environment variable
+`SOURCE_DATE_EPOCH` is set, GCC and Clang use its value, in seconds since
+1970, as the time of the build. A build that sets it gets the same
+program whenever it runs. But a job doesn't see your shell's environment,
+so the task has to ask for the variable. In the task `hello`, add an `env`
+line after `cxx.sources`:
+
+**`hello/jolt.build`** (part)
+
+```jolt
+  cxx.sources = ["main.cpp"]
+  env         = ["SOURCE_DATE_EPOCH"]
+```
+
+Build with the variable set to one day after the start of 1970, and ask
+the program:
+
+```console
+$ SOURCE_DATE_EPOCH=86400 jolt build hello
+succeeded index . (0.0 s)
+succeeded toolchain.discover linux-amd64-gcc (0.3 s)
+succeeded hello@linux-amd64-gcc cxx.compile main.cpp.o (0.4 s)
+succeeded hello@linux-amd64-gcc cxx.link hello (0.1 s)
+build succeeded in 0.8 s
+$ .jolt/out/linux-amd64-gcc/hello/bin/hello --version
+hello (debug), with greet 1.2.0, built Jan  2 1970
+```
+
+Now change the value to two days and build again:
+
+```console
+$ SOURCE_DATE_EPOCH=172800 jolt build hello
+succeeded index . (0.0 s)
+succeeded toolchain.discover linux-amd64-gcc (0.3 s)
+succeeded hello@linux-amd64-gcc cxx.compile main.cpp.o (0.4 s)
+succeeded hello@linux-amd64-gcc cxx.link hello (0.1 s)
+build succeeded in 0.8 s
+$ .jolt/out/linux-amd64-gcc/hello/bin/hello --version
+hello (debug), with greet 1.2.0, built Jan  3 1970
+```
+
+The compile ran again (and Jolt looked for the toolchain again),
+although no file changed: the variable's value is
+an influence of the jobs of `hello`. And with the first value again, the
+first result comes back from the cache without a compile:
+
+```console
+$ SOURCE_DATE_EPOCH=86400 jolt build hello
+succeeded index . (0.0 s)
+$ .jolt/out/linux-amd64-gcc/hello/bin/hello --version
+hello (debug), with greet 1.2.0, built Jan  2 1970
+```
+
+The input is no longer hidden. It has a name in the recipe, its value is
+in the fingerprints, and a project would set it in its CI and release
+scripts, for example to the time of the commit being built.
+
+Only `hello`'s jobs were affected. `greet`, `text` and `banner` don't
+list the variable, so their jobs neither see it nor depend on it.
 
 ## Environment variables
 
 A job's environment holds only what the sandbox sets (such as `PATH`,
 `HOME` and `TMPDIR`) plus the variables its task asks for. A task's `env`
-list names variables of the client's environment to pass into its jobs:
+list names variables of the client's environment to pass into its jobs.
+(The **client** is the `jolt` program you run, as opposed to the workers
+of a build cluster.)
+
+Only the listed variables are passed, and their values are influences, as
+you just saw. Any other variable of your shell, such as a secret, never
+reaches a job. Another common use is a variable that a tool reads; this
+task, which isn't part of the tutorial workspace, passes one:
 
 ```jolt
 task lib {
@@ -41,10 +148,8 @@ task lib {
 }
 ```
 
-Only the listed variables are passed, and their values are influences:
-changing `CC_LAUNCHER` from `ccache` to `sccache` changes the fingerprints
-of the jobs of `lib`. Any other variable of your shell, such as a secret,
-never reaches a job.
+Changing `CC_LAUNCHER` from `ccache` to `sccache` changes the fingerprints
+of the jobs of `lib`.
 
 The values are the client's, those of the `jolt` process that runs the
 build:
@@ -100,5 +205,20 @@ aren't part of any fingerprint.
 A string can still name a variable for a command to expand in the job's
 own environment: write `\${HOME}`, and the command gets the text `${HOME}`
 ([Evaluation time and job time](expressions.md#evaluation-time-and-job-time)).
+
+## Where to go from here
+
+That was the language. The example workspace now uses every part of it,
+and `examples/tutorial/hermetic/` is its final state.
+
+- [Rules and jobs](../rules/writing-rules.md) shows the other side: how
+  to write a rule of your own, the thing a task uses.
+- The [guides](../guide/cxx.md) go deep on one kind of build each: C and
+  C++, Rust, Go, Python, containers and more.
+- [Caching](../caching.md), [the shared cache](../shared-cache.md) and
+  [remote builds](../remote-builds.md) explain how results are shared
+  between machines.
+- The [reference](../reference/language.md) has every construct of the
+  language in one place.
 
 Next: [Rules and jobs](../rules/writing-rules.md).

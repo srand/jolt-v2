@@ -1,14 +1,313 @@
 # Classes and components
 
-When many directories follow the same pattern, such as "a library, its
-test program and a static analysis task", write the pattern once as a
-**class** and stamp it out with a **component**.
+The example has two libraries, `greet` and `text`, and their recipes say
+nearly the same thing: sources in `src/`, headers in `include/`, the
+project's preset, an include path for whoever requires the library. One of
+them has a test program; the other ought to. A project with twenty
+libraries would repeat this twenty times, and each copy would drift a
+little.
 
-## A class
+A **class** is such a pattern written once: a template for one or more
+tasks. A **component** applies classes to one directory and gives the
+pattern its name there. This page builds on
+[Overriding included tasks](overrides.md).
 
-A class is defined in a `*.classes` file in the workspace's rules
-directory. It declares `param` entries and contains task blocks whose names
-may use `${name}`, the name of the component that applies it:
+The three ways of sharing between tasks, side by side:
+
+| | Shares | The tasks that share |
+| --- | --- | --- |
+| [Preset](presets.md) | values | are written out one by one, and each uses the preset |
+| [Inheritance](inheritance.md) | one whole task | are written out one by one, each derived from the base |
+| Class | a pattern of several tasks | aren't written out at all: the class generates them |
+
+!!! note "The example"
+    This page starts from `examples/tutorial/overrides/` in the Jolt
+    repository and leaves the workspace as `examples/tutorial/classes/`. A
+    class `cxx_library` describes "a C++ library and its tests". `text` and
+    `greet` become components that apply it, which gives `text` a test
+    program too. The tests move from `src/` to a directory `test/` of
+    their own.
+
+## What the page adds
+
+**A rules directory.** Classes aren't written in `jolt.build` files. They
+live in files named `*.classes` in the workspace's **rules directory**,
+together with [rules of your own](../rules/writing-rules.md), and are
+visible in every recipe of the workspace. The `workspace` block names the
+directory:
+
+**`jolt.workspace`** (part)
+
+```jolt
+workspace {
+  default_config = linux-amd64-gcc
+  rules          = "rules"
+  include        = ["third_party/banner"]
+}
+```
+
+**The class.** Create the directory `rules/` with one file:
+
+**`rules/cxx.classes`**
+
+```jolt
+# A C++ library with its tests, in a directory laid out as include/, src/
+# and test/. It generates the library, named like the component, and
+# <name>.test, a program that exits with 0 when the tests pass.
+class cxx_library {
+  # The tasks the library requires.
+  param deps: list<task> = []
+
+  task ${name} {
+    use rule.cxx.library
+    use preset.hello.cxx
+    requires    = deps
+    cxx.sources = glob("src/*.cpp")
+    cxx.headers = glob("include/**/*.h")
+    export headers { incpaths = ["include"] }
+  }
+
+  task ${name}.test {
+    use rule.cxx.executable
+    use preset.hello.cxx
+    requires    = [${name}]
+    cxx.sources = glob("test/*.cpp")
+  }
+}
+```
+
+**Two components.** The recipe of `text` shrinks to a component that
+applies the class:
+
+**`text/jolt.build`**
+
+```jolt
+# Small helpers for strings.
+component text {
+  use class.cxx_library
+}
+```
+
+The class expects tests in `test/`, so `text` gets one:
+
+**`text/test/text_test.cpp`**
+
+```cpp
+#include <iostream>
+
+#include "text/text.h"
+
+int main() {
+    const bool ok = text::Upper("Hello, world!") == "HELLO, WORLD!" && text::Upper("") == "";
+    std::cout << (ok ? "text: all tests passed" : "text: tests failed") << "\n";
+    return ok ? 0 : 1;
+}
+```
+
+`greet` becomes a component as well. It keeps what is special about it:
+its dependency, its file block, and the parameter, defines and flag of
+the library task:
+
+**`greet/jolt.build`**
+
+```jolt
+# A static C++ library that makes greetings, and its tests.
+component greet {
+  use class.cxx_library
+  deps = [text]
+  file "src/shout.cpp" {
+    cxx.defines += ["GREET_SHOUT_MARKS=3"]
+    cxx.flags   += ["-O2"]
+  }
+  task greet {
+    # The language of the greetings.
+    param lang: string in ["en", "sv"] = "en"
+    let version = "1.2.0"
+    let words = { en = "Hello", sv = "Hej" }
+    cxx.defines = ["GREET_VERSION=\"${version}\"", "GREET_WORD=\"${words[lang]}\""]
+    cxx.flags  += ["-fno-rtti"] # the library uses no run-time type information
+    export headers { defines = ["GREET_HAS_SHOUT"] }
+  }
+}
+```
+
+Move `greet`'s test to where the class looks for it, from
+`greet/src/greet_test.cpp` to `greet/test/greet_test.cpp`. Its content
+doesn't change:
+
+**`greet/src/greet_test.cpp`** (removed)
+
+**`greet/test/greet_test.cpp`**
+
+```cpp
+#include <iostream>
+
+#include "greet/greet.h"
+
+// Returns 1 and says what differs when got isn't want.
+static int Check(const std::string& got, const std::string& want) {
+    if (got == want) return 0;
+    std::cerr << "got \"" << got << "\", want \"" << want << "\"\n";
+    return 1;
+}
+
+int main() {
+    int failures = 0;
+    failures += Check(greet::Hello("world"), "Hello, world!");
+    failures += Check(greet::Hello(""), "Hello, !");
+    failures += Check(greet::Shout("world"), "HELLO, WORLD!!!");
+    std::cout << (failures == 0 ? "greet: all tests passed" : "greet: tests failed") << "\n";
+    return failures == 0 ? 0 : 1;
+}
+```
+
+Finally, the default task builds the new test too:
+
+**`hello/jolt.build`** (part)
+
+```jolt
+# What a bare "jolt build" builds: the program and the tests.
+task default {
+  requires = [hello, greet.test, text.test]
+}
+```
+
+Build, list the tasks, and run the new test:
+
+```console
+$ jolt build
+succeeded index . (0.0 s)
+succeeded text.test@linux-amd64-gcc cxx.compile test/text_test.cpp.o (0.5 s)
+succeeded greet.test@linux-amd64-gcc cxx.compile test/greet_test.cpp.o (0.5 s)
+succeeded text.test@linux-amd64-gcc cxx.link text.test (0.1 s)
+succeeded greet.test@linux-amd64-gcc cxx.link greet.test (0.1 s)
+build succeeded in 0.7 s
+$ jolt list
+banner
+default
+greet
+greet.test
+hej
+hello
+hello.debug
+hello.dist
+text
+text.test
+$ .jolt/out/linux-amd64-gcc/text.test/bin/text.test
+text: all tests passed
+```
+
+`jolt list` shows `greet`, `greet.test`, `text` and `text.test`, although
+no recipe has a `task text` any more. The class generated them. They are
+tasks like any other: built, required, requested and inspected by their
+names.
+
+Notice what the build did not do: it compiled no library source. The
+generated `greet` and `text` run exactly the jobs the hand-written tasks
+ran, so their results were already in the cache. Only the test programs,
+whose sources moved, were built.
+
+## Reading the class
+
+```jolt
+class cxx_library {
+  param deps: list<task> = []
+
+  task ${name} { ... }
+
+  task ${name}.test { ... }
+}
+```
+
+A class holds `param` entries and **task blocks**. In the name of a task
+block, `${name}` stands for the name of the component that applies the
+class. Applied by `component text`, this class generates the tasks `text`
+and `text.test`; applied by `component greet`, `greet` and `greet.test`.
+
+Inside a task block you write what you would write in a task. Three
+things are particular to a class:
+
+- **`${name}` in a `requires` entry** names a task the class itself
+  generates: `requires = [${name}]` makes the test program require its
+  library.
+- **Paths are relative to the component's directory**, not to the rules
+  directory that holds the class. `glob("src/*.cpp")` means
+  `text/src/*.cpp` for `component text` and `greet/src/*.cpp` for
+  `component greet`. That is what lets one class serve every directory
+  with the same layout. ([Paths in a class](#paths-in-a-class) below.)
+- **A class's params are the component's knobs.** `deps` is one: the
+  tasks the library requires, a list of tasks, empty unless the component
+  says otherwise. The class decides what a param is used for; here it
+  becomes the library's `requires`.
+  ([Dependencies as a param](#dependencies-as-a-param) below.)
+
+Now the earlier change of this page that looked like a detail makes
+sense: the tests moved to `test/` so that the class can tell sources from
+tests by their directory. The comprehension that filtered `_test.cpp` out
+of `greet`'s sources is gone.
+
+## Reading the components
+
+```jolt
+component text {
+  use class.cxx_library
+}
+```
+
+A component is defined in a `jolt.build`. `use class.<name>` applies a
+class, and the component's name becomes `${name}`. `text` needs nothing
+else: every param of the class has a default.
+
+```jolt
+component greet {
+  use class.cxx_library
+  deps = [text]
+  file "src/shout.cpp" { ... }
+  task greet { ... }
+}
+```
+
+`greet` shows the three ways a component adjusts what a class generates:
+
+- **It sets a param of the class**: `deps = [text]`. The value is written
+  as a `requires` list.
+- **It holds a [file block](file-blocks.md)**, which applies to every
+  generated task with a matching source. Here that is the library, the
+  only task with `src/shout.cpp` among its sources.
+- **It adjusts one generated task** with `task <generated name> { ... }`.
+  This doesn't define a task; the class did. Its statements are added to
+  the generated task `greet`: the parameter `lang`, the two locals, the
+  defines and the flag. Its `export headers` block applies after the
+  class's, so the library exports the class's include path and the
+  component's define.
+
+A component is checked like a task. Setting a value that no class it uses
+declares is an error:
+
+```text
+greet/jolt.build:5:3: no class used by the component "greet" declares "libs"
+```
+
+`jolt inspect` tells where a generated task's values come from, the class
+or the component:
+
+```console
+$ jolt inspect greet
+...
+    cxx.sources = [greet/src/greet.cpp, greet/src/shout.cpp]  from the class "cxx_library" at rules/cxx.classes line 12
+...
+```
+
+## More about classes
+
+The recipes in the rest of this page illustrate one point each. They
+aren't part of the tutorial workspace, and you don't need to type them in.
+
+### Several classes, shared values
+
+A component can apply several classes, and a class's params can carry
+any values, not only dependencies. Here two classes both declare
+`sources` and `defines`:
 
 ```jolt
 # build/rules/cxx.classes
@@ -49,10 +348,7 @@ A class may use other classes with `use class.<name>`. A cycle between
 classes is an error naming them. A class declares its params outside any
 switch.
 
-## A component
-
-A component is defined in a `jolt.build`. It applies classes with
-`use class.<name>` and holds the values they share:
+A component that applies both:
 
 ```jolt
 # net/jolt.build
