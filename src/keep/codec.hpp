@@ -10,10 +10,11 @@
 //
 // Storage that values share (a std::shared_ptr, the storage of a CowVector
 // or a SharedMap) is written once, and each later use refers to it, so what
-// is read back shares what the original shared. A flat Writer writes the
-// storage at each use instead: its bytes depend only on the values, not on
-// which of them share storage, which is what a hash of them or a comparison
-// of two of them needs.
+// is read back shares what the original shared. A Writer of digests writes
+// the hash of the storage's own digest bytes at each use instead: its bytes
+// depend only on the values, not on which of them share storage, and are
+// short however much the values share, which is what a hash of them or a
+// comparison of two of them needs. Such bytes can't be read back.
 //
 // The bytes are for the build of Jolt that wrote them: there is no version
 // in them, and no promise between builds (ENGINE-020 rule 6). Reading
@@ -23,6 +24,7 @@
 
 #include "dsl/value.hpp"
 #include "engine/shared_map.hpp"
+#include "ident/hash.hpp"
 #include "keep/tag.hpp"
 
 #include <array>
@@ -49,9 +51,20 @@ struct TypeTag {
     static inline const char tag = 0;
 };
 
+// The digests of storage hashed before, for a Writer of digests: storage
+// that many values share is then hashed once. It holds the storage, so that
+// no other gets its address meanwhile.
+class Memo {
+public:
+    virtual ~Memo() = default;
+    virtual std::optional<ident::Digest> Find(const void* storage, const char* type) = 0;
+    virtual void Add(std::shared_ptr<const void> storage, const char* type, const ident::Digest& d) = 0;
+};
+
 struct Writer {
     std::string out;
-    bool flat = false;
+    bool digests = false;
+    Memo* memo = nullptr;  // with digests, if any
 
     void Byte(std::uint8_t b) { out.push_back(static_cast<char>(b)); }
     void Uint(std::uint64_t v) {
@@ -220,12 +233,27 @@ template <class T>
 void PutShared(Writer& w, const std::shared_ptr<T>& p) {
     using U = std::remove_const_t<T>;
     if (!p) return w.Byte(0);
-    if (!w.flat) {
-        if (auto k = w.Seen<U>(p.get())) {
-            w.Byte(2);
-            w.Uint(*k);
-            return;
+    if (w.digests) {
+        w.Byte(1);
+        // Only storage that is shared is worth remembering.
+        const bool remember = w.memo && p.use_count() > 1;
+        std::optional<ident::Digest> d;
+        if (remember) d = w.memo->Find(p.get(), &TypeTag<U>::tag);
+        if (!d) {
+            Writer sub;
+            sub.digests = true;
+            sub.memo = w.memo;
+            Put(sub, static_cast<const U&>(*p));
+            d = ident::HashBytes(sub.out);
+            if (remember) w.memo->Add(p, &TypeTag<U>::tag, *d);
         }
+        w.out.append(reinterpret_cast<const char*>(d->data()), d->size());
+        return;
+    }
+    if (auto k = w.Seen<U>(p.get())) {
+        w.Byte(2);
+        w.Uint(*k);
+        return;
     }
     w.Byte(1);
     Put(w, static_cast<const U&>(*p));
@@ -410,11 +438,26 @@ struct Codec<dsl::Value> {
 };
 
 template <class T>
-std::string Encode(const T& v, bool flat = false) {
+std::string Encode(const T& v) {
     Writer w;
-    w.flat = flat;
     Put(w, v);
     return std::move(w.out);
+}
+
+// The bytes of a Writer of digests: the same for values that are the same,
+// whatever storage they share.
+template <class T>
+std::string DigestBytes(const T& v, Memo* memo = nullptr) {
+    Writer w;
+    w.digests = true;
+    w.memo = memo;
+    Put(w, v);
+    return std::move(w.out);
+}
+
+template <class T>
+ident::Digest DigestOf(const T& v, Memo* memo = nullptr) {
+    return ident::HashBytes(DigestBytes(v, memo));
 }
 
 // False if bytes isn't a whole written T.

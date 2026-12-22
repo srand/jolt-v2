@@ -2,6 +2,7 @@
 // uses into the jobs they declare (DSL-008, DSL-015).
 #pragma once
 
+#include "keep/tag.hpp"
 #include "dsl/ast.hpp"
 #include "dsl/config.hpp"
 #include "dsl/eval.hpp"
@@ -290,7 +291,9 @@ struct TaskEvaluation {
     // was evaluated with, and may be called from any thread once
     // EvaluateTask has returned.
     std::vector<CreatingForEach> creating;
-    std::function<std::variant<std::vector<DeclaredJob>, Error>(std::size_t, const std::vector<std::string>&)> create;
+    // Not kept between builds: a task instance whose jobs create jobs is
+    // evaluated in every build (ENGINE-020 rule 5).
+    [[=keep::skip]] std::function<std::variant<std::vector<DeclaredJob>, Error>(std::size_t, const std::vector<std::string>&)> create;
 };
 
 // Finds a rule or host program by name, waiting if it may still be parsed;

@@ -53,6 +53,7 @@
 #include "rust/crates.hpp"
 #include "rust/primitives.hpp"
 #include "ident/hash.hpp"
+#include "keep/codec.hpp"
 #include "sec/client.hpp"
 
 #include <gopp/chan.hpp>
@@ -1241,6 +1242,33 @@ private:
     struct ToolchainsFromTasks {
         std::optional<std::pair<dsl::Value, dsl::Value>> python, perl, dotnet, java;
         std::optional<NodeFromTask> node;
+    };
+
+    // What the evaluation of a task instance gives (ENGINE-020): what its
+    // body and rules gave, what it got of the task instances it requires,
+    // and what its record holds for those that require it. A later build
+    // that finds everything the evaluation read unchanged uses this
+    // instead of evaluating (ADR-0025), so whatever the rest of
+    // instantiateOrFail takes from an evaluation is a member here.
+    struct Evaluated {
+        std::set<std::string> reads;  // the configuration attributes it read
+        std::optional<dsl::TaskEvaluation> evaluation;
+        std::map<std::string, std::string> session_deps;  // ENGINE-016: artifact -> its task
+        std::map<std::string, std::vector<std::string>> seen_syslibs;  // DSL-018
+        SyslibModules seen_modules, seen_module_headers;  // PKGCONFIG-002, in dependency order
+        std::vector<ExportedEnv> seen_env;  // DSL-016, in dependency order
+        SharedMap<std::string, std::string> staged;
+        std::optional<TaskToolchain> task_toolchain;
+        ToolchainsFromTasks from_tasks;
+        std::optional<RootImage> image_root;  // SANDBOX-008
+        // For its record: what task instances that require it get.
+        std::map<std::string, dsl::ArtifactFields> visible;
+        std::map<std::string, std::string> own_origins;
+        SharedMap<std::string, std::string> passed_origins;
+        std::map<std::string, std::vector<std::string>> syslibs;
+        SyslibModules syslib_modules, syslib_module_headers;
+        std::vector<ExportedEnv> env;
+        std::optional<std::vector<dsl::Value>> seen_module_scans;  // CXX-006
     };
 
     // What a task instance's jobs were declared with, kept to declare the
@@ -9812,6 +9840,9 @@ private:
     // one for a task instance whose own_origins got a key: those that
     // hold its earlier keys don't hold that one. Called with mu_ held.
     std::atomic<std::uint64_t> originsIds_{0};
+    // JOLT_CHECK_KEPT=1: kept evaluations are checked against evaluating
+    // (ENGINE-020 rule 10).
+    const bool checkKept_ = os::Getenv("JOLT_CHECK_KEPT").str() == "1";
     void renameOriginsLocked(Instance& inst) {
         if (inst.origins_id == 0) return;
         auto cover = std::make_shared<std::vector<std::uint64_t>>();
@@ -10683,6 +10714,80 @@ private:
         return std::nullopt;
     }
 
+    // Puts what an evaluation gave into the task instance's record
+    // (ENGINE-020): made before the session's mutex is taken, and swapped
+    // in under it, so that evaluations hold it no longer than that takes;
+    // what a round before this one filled in (ENGINE-019) is freed after
+    // it. Also the reads of its rules and host programs (DSL-006, DSL-015).
+    void recordEvaluated(const std::string& name, const dsl::Config& cfg, const Evaluated& ev, std::vector<std::uint64_t> passedCover) {
+        const dsl::TaskEvaluation& te = *ev.evaluation;
+        std::vector<std::pair<std::string, dsl::Value>> instReads;
+        for (const auto& r : ev.reads) instReads.emplace_back(r, cfg.attrs.at(r));
+        auto jobs = te.jobs;
+        auto env = te.env;
+        auto headerSources = te.header_sources;
+        auto exports = te.exports;
+        auto session = te.session;  // ENGINE-016
+        auto rules = te.rules;
+        auto ruleParams = inspect_ ? te.rule_params : decltype(te.rule_params){};  // ENGINE-009
+        auto perFile = inspect_ ? te.per_file : decltype(te.per_file){};
+        auto instSeenSyslibs = ev.seen_syslibs;
+        auto instToolchain = ev.task_toolchain;
+        auto createdResources = te.created_resources;
+        auto instSeenEnv = ev.seen_env;
+        auto seenModuleScans = ev.seen_module_scans;
+        auto visible = ev.visible;
+        auto ownOrigins = ev.own_origins;
+        auto passedSyslibs = ev.syslibs;
+        auto passedModules = ev.syslib_modules;
+        auto passedModuleHeaders = ev.syslib_module_headers;
+        auto instEnv = ev.env;
+        std::lock_guard lock(mu_);
+        auto& inst = instances_.at(name);
+        inst.reads.swap(instReads);
+        inst.info.jobs.swap(jobs);
+        inst.info.env.swap(env);
+        inst.info.header_sources.swap(headerSources);
+        inst.exports.swap(exports);
+        inst.session.swap(session);
+        inst.rules.swap(rules);
+        if (inspect_) {
+            inst.rule_params.swap(ruleParams);
+            inst.per_file.swap(perFile);
+        }
+        inst.seen_syslibs.swap(instSeenSyslibs);
+        inst.task_toolchain.swap(instToolchain);
+        inst.created_resources.swap(createdResources);
+        inst.seen_env.swap(instSeenEnv);
+        if (seenModuleScans) inst.seen_modules.swap(*seenModuleScans);
+        for (const auto& cf : te.component_files) {
+            auto [it, added] = componentFiles_.emplace(std::format("{}:{}:{}", cf.file, cf.pos.line, cf.pos.col), cf);
+            if (!added) it->second.matched = it->second.matched || cf.matched;
+        }
+        inst.visible.swap(visible);
+        inst.own_origins.swap(ownOrigins);
+        inst.passed_origins = ev.passed_origins;
+        inst.origins_id = ++originsIds_;
+        passedCover.push_back(inst.origins_id);  // the newest id: the greatest
+        inst.origins_cover = std::make_shared<const std::vector<std::uint64_t>>(std::move(passedCover));
+        inst.syslibs.swap(passedSyslibs);
+        inst.syslib_modules.swap(passedModules);  // PKGCONFIG-002
+        inst.syslib_module_headers.swap(passedModuleHeaders);
+        inst.env.swap(instEnv);
+    }
+
+    // With JOLT_CHECK_KEPT=1 (ENGINE-020 rule 10): what an evaluation gave
+    // is written and read back, and must be written the same again, with
+    // the same digest, or a kept evaluation wouldn't be what was evaluated.
+    std::optional<std::string> checkWritten(const std::string& name, const Evaluated& ev) {
+        const std::string bytes = keep::Encode(ev);
+        Evaluated back;
+        if (!keep::Decode(bytes, back)) return std::format("{}: JOLT_CHECK_KEPT: what its evaluation gave can't be read back from its written form", name);
+        if (keep::Encode(back) != bytes) return std::format("{}: JOLT_CHECK_KEPT: what its evaluation gave is written differently once read back", name);
+        if (keep::DigestBytes(back) != keep::DigestBytes(ev)) return std::format("{}: JOLT_CHECK_KEPT: what its evaluation gave has another digest once read back", name);
+        return std::nullopt;
+    }
+
     JobError instantiateOrFail(JobContext& ctx, const dsl::TaskDef& def, const dsl::BoundParams& params, const dsl::Config& cfg,
                                const std::string& name) {
         std::set<std::string> reads;
@@ -10841,18 +10946,20 @@ private:
         // evaluation, or with task instances that require it back, the
         // last of the rounds (ENGINE-019).
         const std::set<std::string> requiresReads = reads;
-        std::optional<dsl::TaskEvaluation> evaluation;
-        std::map<std::string, std::string> sessionDeps;  // ENGINE-016: artifact -> its task
-        std::map<std::string, std::vector<std::string>> seenSyslibs;  // DSL-018
-        SyslibModules seenModules, seenModuleHeaders;  // PKGCONFIG-002, in dependency order
-        std::vector<ExportedEnv> seenEnv;  // DSL-016, in dependency order
-        SharedMap<std::string, std::string> stagedShared;
+        Evaluated ev;
+        auto& evaluation = ev.evaluation;
+        auto& sessionDeps = ev.session_deps;
+        auto& seenSyslibs = ev.seen_syslibs;
+        auto& seenModules = ev.seen_modules;
+        auto& seenModuleHeaders = ev.seen_module_headers;
+        auto& seenEnv = ev.seen_env;
+        auto& stagedShared = ev.staged;
         std::vector<std::uint64_t> passedCover;  // the origins whose keys what it passes up holds all of
         dsl::DirectDeps direct;
         dsl::DirectReads directReads;
         std::map<std::string, std::string> directInstance;  // a direct dependency as the task names it -> its task instance
-        std::optional<TaskToolchain> taskToolchain;
-        ToolchainsFromTasks fromTasks;
+        auto& taskToolchain = ev.task_toolchain;
+        auto& fromTasks = ev.from_tasks;
         std::shared_ptr<Own> own;
         auto round = [&](const GroupInputs* gin) -> RoundEnd {
         reads = requiresReads;
@@ -10991,8 +11098,9 @@ private:
                 if (e->empty()) return RoundEnd{true, std::nullopt};  // the build stopped, for another job's error
                 return RoundEnd{true, std::format("{}: {}", name, *e)};
             }
+            ev.image_root = std::get<RootImage>(ri);
             std::lock_guard lock(mu_);
-            instances_.at(name).image_root = std::get<RootImage>(ri);
+            instances_.at(name).image_root = ev.image_root;
         }
         ectx.toolchain_sysroot = (taskToolchain && taskToolchain->sysroot) || cfg.attrs.contains("sysroot");
         ectx.workspace_dir = wsOf(def.file);  // DSL-022, CXX-010
@@ -11136,25 +11244,6 @@ private:
                 }
             }
         }
-        // What its record holds of the evaluation, made before the
-        // session's mutex is taken, and swapped in under it, so that
-        // evaluations hold it no longer than that takes; what a round
-        // before this one filled in (ENGINE-019) is freed after it.
-        // Also the reads of its rules and host programs (DSL-006, DSL-015).
-        std::vector<std::pair<std::string, dsl::Value>> instReads;
-        for (const auto& r : reads) instReads.emplace_back(r, cfg.attrs.at(r));
-        auto jobs = te.jobs;
-        auto env = te.env;
-        auto headerSources = te.header_sources;
-        auto exports = te.exports;
-        auto session = te.session;  // ENGINE-016
-        auto rules = te.rules;
-        auto ruleParams = inspect_ ? te.rule_params : decltype(te.rule_params){};  // ENGINE-009
-        auto perFile = inspect_ ? te.per_file : decltype(te.per_file){};
-        auto instSeenSyslibs = seenSyslibs;
-        auto instToolchain = taskToolchain;
-        auto createdResources = te.created_resources;
-        auto instSeenEnv = seenEnv;
         // The scan results in the modules artifacts it sees (CXX-006).
         std::optional<std::vector<dsl::Value>> seenModuleScans;
         if (auto m = depArtifacts.find("modules"); m != depArtifacts.end()) {
@@ -11216,40 +11305,19 @@ private:
             passedSyslibs.clear();
             passedModules.clear();
         }
-        {
-            std::lock_guard lock(mu_);
-            auto& inst = instances_.at(name);
-            inst.reads.swap(instReads);
-            inst.info.jobs.swap(jobs);
-            inst.info.env.swap(env);
-            inst.info.header_sources.swap(headerSources);
-            inst.exports.swap(exports);
-            inst.session.swap(session);
-            inst.rules.swap(rules);
-            if (inspect_) {
-                inst.rule_params.swap(ruleParams);
-                inst.per_file.swap(perFile);
-            }
-            inst.seen_syslibs.swap(instSeenSyslibs);
-            inst.task_toolchain.swap(instToolchain);
-            inst.created_resources.swap(createdResources);
-            inst.seen_env.swap(instSeenEnv);
-            if (seenModuleScans) inst.seen_modules.swap(*seenModuleScans);
-            for (const auto& cf : te.component_files) {
-                auto [it, added] = componentFiles_.emplace(std::format("{}:{}:{}", cf.file, cf.pos.line, cf.pos.col), cf);
-                if (!added) it->second.matched = it->second.matched || cf.matched;
-            }
-            inst.visible.swap(visible);
-            inst.own_origins.swap(ownOrigins);
-            inst.passed_origins = passedShared;
-            inst.origins_id = ++originsIds_;
-            passedCover.push_back(inst.origins_id);  // the newest id: the greatest
-            inst.origins_cover = std::make_shared<const std::vector<std::uint64_t>>(std::move(passedCover));
-            inst.syslibs.swap(passedSyslibs);
-            inst.syslib_modules.swap(passedModules);  // PKGCONFIG-002
-            inst.syslib_module_headers.swap(passedModuleHeaders);
-            inst.env.swap(instEnv);
+        ev.reads = reads;
+        ev.visible = std::move(visible);
+        ev.own_origins = std::move(ownOrigins);
+        ev.passed_origins = passedShared;
+        ev.syslibs = std::move(passedSyslibs);
+        ev.syslib_modules = std::move(passedModules);  // PKGCONFIG-002
+        ev.syslib_module_headers = std::move(passedModuleHeaders);
+        ev.env = std::move(instEnv);
+        ev.seen_module_scans = std::move(seenModuleScans);
+        if (checkKept_) {
+            if (auto e = checkWritten(name, ev)) return RoundEnd{true, *e};
         }
+        recordEvaluated(name, cfg, ev, std::move(passedCover));
         return RoundEnd{};
         };
         if (!group) {

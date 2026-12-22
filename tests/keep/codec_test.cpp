@@ -171,16 +171,45 @@ TEST(ENGINE020, Codec_SharedStorageIsWrittenOnceAndSharedAgain) {
     EXPECT_EQ(keep::Encode(back), all);
 }
 
-TEST(ENGINE020, Codec_FlatBytesDependOnTheValuesNotOnWhatTheyShare) {
-    std::vector<Value> list = {Value::Path("a.h"), Value::Path("b.h")};
+TEST(ENGINE020, Codec_DigestBytesDependOnTheValuesNotOnWhatTheyShare) {
+    std::vector<Value> list;
+    for (int k = 0; k < 1000; ++k) list.push_back(Value::Path("include/h" + std::to_string(k) + ".h"));
     dsl::CowVector<Value> a(list);
     std::vector<dsl::CowVector<Value>> sharing = {a, a};
     std::vector<dsl::CowVector<Value>> apart = {dsl::CowVector<Value>(list), dsl::CowVector<Value>(list)};
     EXPECT_NE(keep::Encode(sharing), keep::Encode(apart));
-    EXPECT_EQ(keep::Encode(sharing, true), keep::Encode(apart, true));
-    std::vector<dsl::CowVector<Value>> back;
-    ASSERT_TRUE(keep::Decode(keep::Encode(sharing, true), back));
-    EXPECT_EQ(back, sharing);
+    EXPECT_EQ(keep::DigestBytes(sharing), keep::DigestBytes(apart));
+    EXPECT_EQ(keep::DigestOf(sharing), keep::DigestOf(apart));
+    // A count, and a mark and a hash for each: not the lists.
+    EXPECT_EQ(keep::DigestBytes(sharing).size(), 1 + 2 * 33u);
+    // Another value: other bytes.
+    list.back() = Value::Path("include/other.h");
+    std::vector<dsl::CowVector<Value>> other = {a, dsl::CowVector<Value>(list)};
+    EXPECT_NE(keep::DigestBytes(other), keep::DigestBytes(sharing));
+}
+
+TEST(ENGINE020, Codec_AMemoHashesSharedStorageOnce) {
+    struct Counting : keep::Memo {
+        std::map<std::pair<const void*, const char*>, ident::Digest> known;
+        std::vector<std::shared_ptr<const void>> held;
+        int found = 0;
+        std::optional<ident::Digest> Find(const void* p, const char* type) override {
+            auto it = known.find({p, type});
+            if (it == known.end()) return std::nullopt;
+            ++found;
+            return it->second;
+        }
+        void Add(std::shared_ptr<const void> p, const char* type, const ident::Digest& d) override {
+            known[{p.get(), type}] = d;
+            held.push_back(std::move(p));
+        }
+    } memo;
+    dsl::CowVector<Value> a(std::vector<Value>{Value::Path("a.h"), Value::Path("b.h")});
+    std::vector<dsl::CowVector<Value>> sharing = {a, a, a};
+    const std::string with = keep::DigestBytes(sharing, &memo);
+    EXPECT_EQ(memo.known.size(), 1u);
+    EXPECT_EQ(memo.found, 2);
+    EXPECT_EQ(with, keep::DigestBytes(sharing));
 }
 
 TEST(ENGINE020, Codec_ASharedMapIsReadBackSharing) {
