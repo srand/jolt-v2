@@ -1176,6 +1176,17 @@ private:
     std::map<std::pair<const void*, std::string>,
              std::pair<std::shared_ptr<const std::vector<dsl::Value>>, std::shared_ptr<const CandidateList>>>
         candidateListsByStorage_;
+    // The candidates of a compile whose own ones precede its task's shared
+    // list (own, then shared), as one storage that every compile with the
+    // same own candidates and the same shared list gets: by the shared
+    // list's storage, which is kept, and the own candidates. Such compiles
+    // then find their list by that storage, without a copy of the
+    // candidates, and a hash of them all, for each.
+    std::map<std::pair<const void*, ident::Digest>,
+             std::pair<std::shared_ptr<const std::vector<dsl::Value>>, std::shared_ptr<const std::vector<dsl::Value>>>>
+        joinedCandidates_;
+    std::shared_ptr<const std::vector<dsl::Value>> joinedCandidates(std::span<const dsl::Value> own,
+                                                                    const std::shared_ptr<const std::vector<dsl::Value>>& shared);
     std::shared_ptr<const CandidateList> candidateList(std::span<const dsl::Value> candidates, const std::string& root,
                                                        const std::shared_ptr<const std::vector<dsl::Value>>& storage = nullptr);
     std::shared_ptr<const CandidateList> candidateListByContent(std::span<const dsl::Value> candidates, const std::string& root);

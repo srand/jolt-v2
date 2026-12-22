@@ -223,6 +223,24 @@ std::string relativeTo(const std::string& p, const std::string& base) {
 // base: it is empty or starts with "..".
 bool outside(const std::string& rel) { return rel.empty() || rel == ".." || rel.starts_with("../"); }
 
+// p relative to base when it lies at or below it, as relativeTo gives it
+// ("." for base itself); nothing when it doesn't. Two absolute paths that
+// normal() cleaned, without a trailing separator, are compared as text,
+// which gives what filepath::Rel gives for them without making a path for
+// each: a job's staging asks this for each of its inputs against each of
+// its views.
+std::optional<std::string> below(const std::string& p, const std::string& base) {
+    auto plain = [](const std::string& x) { return x.size() > 1 && x.front() == '/' && x.back() != '/'; };
+    if (plain(p) && plain(base)) {
+        if (p.size() == base.size()) return p == base ? std::optional<std::string>(".") : std::nullopt;
+        if (p.size() < base.size() || p[base.size()] != '/' || p.compare(0, base.size(), base) != 0) return std::nullopt;
+        return p.substr(base.size() + 1);
+    }
+    std::string rel = relativeTo(p, base);
+    if (outside(rel)) return std::nullopt;
+    return rel;
+}
+
 // The error's text, as strerror writes its errno.
 std::string errText(const gopp::error& err) {
     if (const auto* e = gopp::errors::As<gopp::syscall::Errno>(err)) return std::strerror(e->Code);
@@ -6546,6 +6564,30 @@ std::variant<std::shared_ptr<const Executor::CandidateSet>, std::monostate, std:
     return candidateSets_.emplace(key, std::move(set)).first->second;
 }
 
+std::shared_ptr<const std::vector<dsl::Value>> Executor::joinedCandidates(std::span<const dsl::Value> own,
+                                                                          const std::shared_ptr<const std::vector<dsl::Value>>& shared) {
+    // By what the candidates' keys and contents are found by: producer and
+    // path. The values of one entry are those of the compile that made it.
+    ident::Hasher h;
+    ident::Encoder e(h);
+    e.List(own.size());
+    for (const auto& c : own) {
+        e.String(c.producer);
+        e.String(c.text);
+    }
+    const std::pair<const void*, ident::Digest> key{shared.get(), h.Final()};
+    {
+        std::lock_guard lock(candidateListsMu_);
+        if (auto it = joinedCandidates_.find(key); it != joinedCandidates_.end()) return it->second.second;
+    }
+    auto joined = std::make_shared<std::vector<dsl::Value>>();
+    joined->reserve(own.size() + shared->size());
+    joined->insert(joined->end(), own.begin(), own.end());
+    joined->insert(joined->end(), shared->begin(), shared->end());
+    std::lock_guard lock(candidateListsMu_);
+    return joinedCandidates_.emplace(key, std::pair(shared, std::shared_ptr<const std::vector<dsl::Value>>(std::move(joined)))).first->second.second;
+}
+
 std::shared_ptr<const Executor::CandidateList> Executor::candidateList(std::span<const dsl::Value> candidates, const std::string& root,
                                                                       const std::shared_ptr<const std::vector<dsl::Value>>& storage) {
     // The candidates are the whole of a shared, immutable storage: the list
@@ -8336,9 +8378,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
             }
         }
     }
-    // The copy outlives the block: addCandidates keeps its span
-    // (candidateValues), which the candidates are read from further on.
-    std::vector<dsl::Value> copy;
+    // The joined candidates outlive the block: addCandidates keeps their
+    // span (candidateValues), which the candidates are read from further on.
+    std::shared_ptr<const std::vector<dsl::Value>> joined;
     // A cxx.tidy job's .clang-tidy files, among its candidates, count by
     // content: clang-tidy reads them, but its dependency file doesn't name
     // them (CXX-010 rules 4 and 8).
@@ -8377,8 +8419,10 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         // when the compile has one (CXX-002, IDENT-002), or the rest of
         // the compile's own list, as a compile whose source is a candidate
         // header too has, and a worker's or an included workspace's job;
-        // a copy only of a list that is partly shared otherwise. A copy
-        // per compile would be held by every compile waiting for its CPUs.
+        // for a list that is partly shared otherwise, one storage of its
+        // own candidates and the shared list, which the compiles with the
+        // same ones share. A copy per compile would be held by every
+        // compile waiting for its CPUs.
         const auto& shared = job.inputs.Shared();
         std::span<const dsl::Value> candidates;
         if (shared && job.inputs.size() - shared->size() == 1) {
@@ -8386,10 +8430,12 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         } else if (!shared) {
             candidates = job.inputs.Head().subspan(1);
         } else {
-            copy.assign(job.inputs.begin() + 1, job.inputs.end());
-            candidates = copy;
+            // Own candidates before the shared list: one storage for the
+            // compiles with the same ones, as a task's are.
+            joined = joinedCandidates(job.inputs.Head().subspan(1), shared);
+            candidates = *joined;
         }
-        if (!addCandidates(candidates, shared)) return res;
+        if (!addCandidates(candidates, joined ? joined : shared)) return res;
     }
     if (depfileJob) {
         if (!addCandidates(job.candidates)) return res;
@@ -9608,18 +9654,21 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     auto onHost = [&](const std::string& p) -> std::string {
         const std::string n = normal(p);
         const std::pair<std::string, std::string>* best = nullptr;
+        std::optional<std::string> rel;
         for (const auto& v : views) {
-            if (outside(relativeTo(n, v.first))) continue;
-            if (!best || v.first.size() > best->first.size()) best = &v;
+            if (best && v.first.size() <= best->first.size()) continue;
+            if (auto r = below(n, v.first)) {
+                best = &v;
+                rel = std::move(r);
+            }
         }
         if (!best) return p;
-        auto rel = relativeTo(n, best->first);
-        return rel == "." ? best->second : slash(best->second, rel);
+        return *rel == "." ? best->second : slash(best->second, *rel);
     };
     // Whether a path lies at or below a view, which shows it already.
     auto viewed = [&](const std::string& p) {
         const std::string n = normal(p);
-        return std::any_of(views.begin(), views.end(), [&](const auto& v) { return !outside(relativeTo(n, v.first)); });
+        return std::any_of(views.begin(), views.end(), [&](const auto& v) { return below(n, v.first).has_value(); });
     };
     // After a failure, what it gets of a producer that didn't succeed
     // (ENGINE-018 rule 5): the directory of a failed one's kept outputs, or
