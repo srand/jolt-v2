@@ -50,3 +50,10 @@ Feature: Keep the fingerprints of a task instance's jobs between builds while no
     Then no command is executed
     And the lookups of the compiles of "lib" match include records
     And the build after it uses kept fingerprints for "lib"
+
+  @IDENT-004-S07
+  Scenario: The check fails a build whose kept fingerprint isn't the job's fingerprint
+    Given the task "lib" was built and its jobs' fingerprints are kept
+    And the kept fingerprint of its job "cxx.compile src/a.cpp.o" has been replaced by another
+    When the developer runs "jolt build lib" with JOLT_CHECK_KEPT=1 in the environment
+    Then the build fails with an error that names the job "cxx.compile src/a.cpp.o", its kept fingerprint and the fingerprint computed for it
