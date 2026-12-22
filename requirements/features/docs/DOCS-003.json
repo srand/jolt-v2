@@ -3,7 +3,7 @@
   "title": "The tutorial of Jolt's user documentation builds one example workspace page by page, each page adding features to it",
   "type": "functional",
   "priority": "medium",
-  "status": "draft",
+  "status": "approved",
   "intent": "A recipe author who is new to Jolt follows the tutorial with one workspace of their own, which grows as each page introduces features, so that they see every feature at work in a build they already know and can run each step themselves.",
   "preconditions": [],
   "rules": [
@@ -35,14 +35,7 @@
       "acceptance",
       "manual"
     ],
-    "notes": "Acceptance: the check of rule 10 and builds of every examples/tutorial/<page>/ with the commands the pages show (rules 5 to 7). Manual: a reviewer reads the tutorial in order and confirms rules 2 to 4, 8 and 9. Given by the user 2026-12-22: one example throughout, built on piece by piece as features are introduced, so that readers can follow along. Everything else is assumed, see open_questions."
+    "notes": "Acceptance: the check of rule 10 and builds of every examples/tutorial/<page>/ with the commands the pages show (rules 5 to 7). Manual: a reviewer reads the tutorial in order and confirms rules 2 to 4, 8 and 9. User's decisions 2026-12-22: one example throughout, built on piece by piece as features are introduced, so that readers can follow along; approved with the recommended answers: the tutorial is Getting started and the Language tutorial section; the example is Getting started's greet and hello, with a C/C++ toolchain only and no network; marked recipe text outside the example is allowed; the workspace of each page in examples/tutorial/<page>/; a check in the BUILD gate; the capability stays DOCS. Nothing here removes examples/hello."
   },
-  "open_questions": [
-    "Scope (rule 1): is the tutorial Getting started plus the Language tutorial section, or should Writing rules (and the Builtin rules guide) continue the same example too?",
-    "Which example (rules 2 and 6): the greet library and hello program of Getting started (examples/hello), grown page by page, or a new example designed for the tutorial? Must it need only a C/C++ toolchain and no network, when pages such as Overriding included tasks today show a downloaded zlib?",
-    "Features that don't fit (rule 8): may a page show recipe text outside the example when it is marked as such, or must every snippet be part of the example workspace?",
-    "The workspace per page (rule 5): should the repository hold the example as each page leaves it, in examples/tutorial/<page>/, and does it replace examples/hello?",
-    "Verification (rule 10): should a check in the BUILD gate compare the pages' blocks with those directories and build each of them, or is a manual review of the tutorial enough?",
-    "Capability: this is the first requirement on Jolt's own user documentation; DOCS so far holds the rules that build documentation (rule.mkdocs, rule.doxygen). Keep it as DOCS-003, or start a capability of its own?"
-  ]
+  "open_questions": []
 }
