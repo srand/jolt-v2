@@ -252,6 +252,7 @@ public:
                          [this](const JobInfo& j, std::chrono::steady_clock::duration d) { jobFinished(j, d); }}) {}
     // The client's offers end before what they read goes (DIST-001).
     ~Session() {
+        keptWrites_.Wait();  // ENGINE-020
         stopOffers();
         removeKept();  // ENGINE-018
     }
@@ -259,6 +260,7 @@ public:
     // Writes what destroying it would write: the workspace index and the
     // local cache's records (SessionOptions::exits_after).
     void Finish() {
+        keptWrites_.Wait();  // ENGINE-020
         if (executor_) executor_->SaveIndex();
         if (cache_) cache_->Flush();
     }
@@ -1110,6 +1112,7 @@ public:
             res.report.cancelled_jobs += w.cancelled;
         }
         prepared_.Wait();
+        keptWrites_.Wait();
         // The build ends for the scheduler too (DIST-001).
         stopOffers();
         if (remote_) remote_->Finish();
@@ -1471,6 +1474,7 @@ private:
     // The fibers that make compiles' candidate lists ahead of their
     // lookups (declareJobs): the session outlives them.
     gopp::sync::WaitGroup prepared_;
+    gopp::sync::WaitGroup keptWrites_;  // the kept evaluations being written (ENGINE-020)
     std::shared_ptr<const Machine> machine_;  // the client's (SANDBOX-005, SANDBOX-006, SANDBOX-007)
     // The credentials block of client.conf (DOWNLOAD-003 rule 1), which
     // machine_ gets.
@@ -11776,12 +11780,20 @@ private:
                         }
                     }
                 }
-                keep::Writer w;
-                w.blobs = &blobs;
-                keep::Put(w, disk);
-                keep::Put(w, ev);
-                store->Write(name, *keptKey, w.out);
-                store->Write(itemsName(name), ident::Digest{}, keep::Encode(*keptOf));
+                // On a fiber of its own, with its own copy: writing it
+                // isn't in the way of the task instances that require
+                // this one, nor of the build's first command. The session
+                // ends once they are written.
+                keptWrites_.Add(1);
+                gopp::go([this, store, name, key = *keptKey, of = *keptOf, disk = std::move(disk), blobs = std::move(blobs), kept = std::make_shared<const Evaluated>(ev)]() mutable {
+                    keep::Writer w;
+                    w.blobs = &blobs;
+                    keep::Put(w, disk);
+                    keep::Put(w, *kept);
+                    store->Write(name, key, w.out);
+                    store->Write(itemsName(name), ident::Digest{}, keep::Encode(of));
+                    keptWrites_.Done();
+                });
             }
         }
         auto& te = *evaluation;

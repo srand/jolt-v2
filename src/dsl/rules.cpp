@@ -5855,6 +5855,7 @@ std::variant<TaskEvaluation, Error> EvaluateTask(const TaskDef& t, const BoundPa
         }
         if (e->ctx.config_reads) e->ctx.config_reads = &e->config_reads;
         e->ctx.globs = nullptr;  // the first evaluation recorded them
+        e->ctx.disk = nullptr;   // and what it read of the disk; its record is gone by then (ENGINE-020)
         out.create = [e](std::size_t index, const std::vector<std::string>& files) -> std::variant<std::vector<DeclaredJob>, Error> {
             std::lock_guard lock(e->mu);
             try {
