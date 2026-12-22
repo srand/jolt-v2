@@ -3,7 +3,7 @@
   "title": "Use a task instance's kept evaluation while what the evaluation read is unchanged",
   "type": "functional",
   "priority": "high",
-  "status": "draft",
+  "status": "approved",
   "intent": "A developer who builds again after changing little doesn't wait for every task of the workspace to be evaluated again: a task instance is evaluated only when something its evaluation read has changed, so the time before a build's first command grows with what changed, not with the size of the workspace (O1, principles.md Scale).",
   "preconditions": [
     "Recipes have been discovered and parsed (ENGINE-001), and the workspace index is up to date (DIST-001).",
@@ -51,12 +51,7 @@
       "integration",
       "performance"
     ],
-    "notes": "Drafted 2026-12-22 after ADR-0025 was accepted. Implementation is staged: first the kept evaluation replaces the evaluation of the task's body and the merging of what its dependencies give (about three quarters of instantiate's CPU time in the measured workspace), while the task instance's jobs are still declared in each build; loading a task instance's jobs only when one is needed, and IDENT-004's kept fingerprints, follow."
+    "notes": "Drafted 2026-12-22 after ADR-0025 was accepted. Approved 2026-12-22 with the recommended answers: a change to any rules, classes or presets file evaluates every task instance again (rule 2 a); the option is --evaluate and the check is JOLT_CHECK_KEPT=1 (rules 7 and 10); 4 kept evaluations for each task instance (rule 8). The user asked for the whole of it to be planned before any of it is built: using kept evaluations, loading a task instance's jobs only when one is needed, and IDENT-004's kept fingerprints."
   },
-  "open_questions": [
-    "Rule 2 (a) counts every rules, classes and presets file for every task instance, so a change to one of them evaluates the whole workspace again. Recording which rules each evaluation used would be finer; is the coarse rule acceptable for the first release?",
-    "Rule 7: is --evaluate the right name for the option?",
-    "Rule 8: is 4 kept evaluations for each task instance the right number?",
-    "Rule 10: is an environment variable the right switch for the check, or should it be a hidden option?"
-  ]
+  "open_questions": []
 }
