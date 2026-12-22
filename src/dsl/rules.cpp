@@ -1,4 +1,5 @@
 #include "dsl/rules.hpp"
+#include "ident/hash.hpp"
 #include "dsl/layout.hpp"
 #include "files/inputs.hpp"
 #include "files/paths.hpp"
@@ -109,25 +110,42 @@ std::string fileDir(const std::string& file) { return file.find('/') == std::str
 std::string inWorkspace(const std::string& ws, const std::string& p) { return filepath::IsAbs(p) ? p : filepath::Join(ws, p).str(); }
 
 // Whether p is a regular file, or a directory, following symbolic links.
-bool isRegularFile(const std::string& p) {
+// Each of these reads of the disk is recorded in rec, if any (ENGINE-020).
+bool isRegularFileNow(const std::string& p) {
     auto [fi, err] = gos::Stat(p);
     return !err && fi->Mode().IsRegular();
 }
-bool isDirectory(const std::string& p) {
+bool isRegularFile(DiskReads* rec, const std::string& p) {
+    const bool is = isRegularFileNow(p);
+    if (rec) rec->Add(DiskRead::Kind::is_file, p, is ? "1" : "0");
+    return is;
+}
+bool isDirectoryNow(const std::string& p) {
     auto [fi, err] = gos::Stat(p);
     return !err && fi->IsDir();
 }
+bool isDirectory(DiskReads* rec, const std::string& p) {
+    const bool is = isDirectoryNow(p);
+    if (rec) rec->Add(DiskRead::Kind::is_dir, p, is ? "1" : "0");
+    return is;
+}
 
 // The type of p itself, a symbolic link not followed; nothing if it doesn't exist.
-std::optional<gos::FileMode> typeAt(const std::string& p) {
+std::optional<gos::FileMode> typeAtNow(const std::string& p) {
     auto [fi, err] = gos::Lstat(p);
     if (err) return std::nullopt;
     return fi->Mode().Type();
 }
+std::string typeAnswer(const std::optional<gos::FileMode>& t) { return t ? std::to_string(static_cast<std::uint32_t>(*t)) : std::string("-"); }
+std::optional<gos::FileMode> typeAt(DiskReads* rec, const std::string& p) {
+    auto t = typeAtNow(p);
+    if (rec) rec->Add(DiskRead::Kind::type, p, typeAnswer(t));
+    return t;
+}
 
 // The contents of the file p; "" for a directory, which opens but can't be
 // read; nothing if it can't be opened.
-std::optional<std::string> readFile(const std::string& p) {
+std::optional<std::string> readFileNow(const std::string& p) {
     jolt::files::RecordFile(p);  // a workspace file jolt monitor watches (ENGINE-017)
     auto [data, err] = gos::ReadFile(p);
     if (err) {
@@ -136,12 +154,18 @@ std::optional<std::string> readFile(const std::string& p) {
     }
     return std::string(reinterpret_cast<const char*>(data.data()), data.size());
 }
+std::string fileAnswer(const std::optional<std::string>& text) { return text ? ident::Hex(ident::HashBytes(*text)) : std::string("-"); }
+std::optional<std::string> readFile(DiskReads* rec, const std::string& p) {
+    auto text = readFileNow(p);
+    if (rec) rec->Add(DiskRead::Kind::file, p, fileAnswer(text));
+    return text;
+}
 
 // The regular files below the directory base, and with links the symbolic
 // links too, never followed, by their paths relative to base. base itself
 // is followed if it's a link. The output directories .jolt aren't
 // entered. The walk ends at the first directory it can't read.
-std::vector<std::string> filesBelow(const std::string& base, bool links) {
+std::vector<std::string> filesBelowNow(const std::string& base, bool links) {
     std::vector<std::string> out;
     bool root = true;
     // With a trailing slash, the root's Lstat follows a link.
@@ -162,7 +186,45 @@ std::vector<std::string> filesBelow(const std::string& base, bool links) {
     return out;
 }
 
+// p with its symbolic links resolved, and whether that could be done.
+std::pair<std::string, bool> realPathNow(const std::string& p) {
+    auto [abs, err] = filepath::Abs(p);
+    if (err) return {"", false};
+    auto [r, rerr] = filepath::EvalSymlinks(abs);
+    return {r.str(), !rerr};
+}
+std::string realAnswer(const std::pair<std::string, bool>& r) { return r.second ? "=" + r.first : "-" + r.first; }
+
+std::string belowAnswer(const std::vector<std::string>& files) {
+    ident::Hasher h;
+    for (const auto& f : files) {
+        h.Update(f);
+        h.Update(std::string_view("\0", 1));
+    }
+    return ident::Hex(h.Final());
+}
+std::vector<std::string> filesBelow(DiskReads* rec, const std::string& base, bool links) {
+    auto files = filesBelowNow(base, links);
+    if (rec) rec->Add(links ? DiskRead::Kind::below_links : DiskRead::Kind::below, base, belowAnswer(files));
+    return files;
+}
+
 }  // namespace
+
+std::string DiskAnswer(DiskRead::Kind kind, const std::string& path, const std::string& workspace) {
+    switch (kind) {
+    case DiskRead::Kind::is_file: return isRegularFileNow(path) ? "1" : "0";
+    case DiskRead::Kind::is_dir: return isDirectoryNow(path) ? "1" : "0";
+    case DiskRead::Kind::type: return typeAnswer(typeAtNow(path));
+    case DiskRead::Kind::file: return fileAnswer(readFileNow(path));
+    case DiskRead::Kind::below: return belowAnswer(filesBelowNow(path, false));
+    case DiskRead::Kind::below_links: return belowAnswer(filesBelowNow(path, true));
+    case DiskRead::Kind::real: return realAnswer(realPathNow(path));
+    case DiskRead::Kind::glob: return GlobAnswer(GlobMatches(workspace, path));
+    }
+    return {};
+}
+
 
 // A param's declared address, from <address>, or <family>.<param> (DSL-008).
 std::string Address(const RuleDef& def, const std::string& param) {
@@ -815,8 +877,8 @@ private:
                 // A workspace directory's input is its files (DSL-039 rule 4).
                 if (in.producer.empty()) {
                     const std::string abs = inWorkspace(ctx_.workspace, in.text);
-                    if (auto type = typeAt(abs); type && type->IsDir()) {
-                        for (const auto& f : filesBelow(abs, true)) {
+                    if (auto type = typeAt(ctx_.disk, abs); type && type->IsDir()) {
+                        for (const auto& f : filesBelow(ctx_.disk, abs, true)) {
                             Value file = Value::Path(in.text.empty() ? f : in.text + "/" + f);
                             if (std::find(inputs.begin(), inputs.end(), file) == inputs.end()) inputs.push_back(std::move(file));
                         }
@@ -986,7 +1048,7 @@ private:
     const std::variant<java::Lock, std::string>& javaLock(const Toolchain& t) {
         auto it = javaLocks_.find(t.name);
         if (it == javaLocks_.end()) {
-            it = javaLocks_.emplace(t.name, java::CheckLock(readFile(inWorkspace(ctx_.workspace, t.lock)), t.name, t.lock, t.artifacts.list, t.boms.list,
+            it = javaLocks_.emplace(t.name, java::CheckLock(readFile(ctx_.disk, inWorkspace(ctx_.workspace, t.lock)), t.name, t.lock, t.artifacts.list, t.boms.list,
                                                             t.exclusions.list))
                      .first;
         }
@@ -3281,8 +3343,8 @@ private:
         fields["froms"] = Value::Map(froms);
         if (!onbuild.empty()) fields["onbuild"] = Value::Map(onbuild);
         oci::WorkspaceFiles wf;
-        wf.is_file = [this](const std::string& p) { return isRegularFile(inWorkspace(ctx_.workspace, p)); };
-        wf.is_dir = [this](const std::string& p) { return isDirectory(inWorkspace(ctx_.workspace, p)); };
+        wf.is_file = [this](const std::string& p) { return isRegularFile(ctx_.disk, inWorkspace(ctx_.workspace, p)); };
+        wf.is_dir = [this](const std::string& p) { return isDirectory(ctx_.disk, inWorkspace(ctx_.workspace, p)); };
         const std::string taskDir = fileDir(t_.file);
         auto checked = oci::CheckBuild(fields, t_.name, taskDir, config_->attrs.at("os").Plain() + "/" + config_->attrs.at("arch").Plain(), tagsGiven, wf, paramOf);
         if (auto* e = std::get_if<oci::FieldError>(&checked)) failAt(e->field, e->message);
@@ -3301,7 +3363,7 @@ private:
         }
         std::string text = j.source;
         if (!j.text) {
-            text = readFile(inWorkspace(ctx_.workspace, j.source)).value_or("");
+            text = readFile(ctx_.disk, inWorkspace(ctx_.workspace, j.source)).value_or("");
         }
         dockerfile_ = j.text ? t_.file : j.source;
         dockerfileText_ = j.text;
@@ -3318,10 +3380,10 @@ private:
         // runs, which checks them (DOCKER-001 rule 1).
         const bool producedContext = !j.context_output.producer.empty();
         std::vector<std::string> listing =
-            producedContext ? std::vector<std::string>{} : filesBelow(j.context.empty() ? ctx_.workspace : inWorkspace(ctx_.workspace, j.context), true);
+            producedContext ? std::vector<std::string>{} : filesBelow(ctx_.disk, j.context.empty() ? ctx_.workspace : inWorkspace(ctx_.workspace, j.context), true);
         std::sort(listing.begin(), listing.end());
         // .dockerignore excludes files of the context (DOCKER-005).
-        if (auto ignore = oci::IgnoreFile(j, wf.is_file)) listing = oci::Unignored(listing, readFile(inWorkspace(ctx_.workspace, *ignore)).value_or(""));
+        if (auto ignore = oci::IgnoreFile(j, wf.is_file)) listing = oci::Unignored(listing, readFile(ctx_.disk, inWorkspace(ctx_.workspace, *ignore)).value_or(""));
         // One plan per platform of an index, in their order (DOCKER-006);
         // one for the job's platform otherwise.
         std::vector<std::pair<std::string, oci::Plan>> plans;
@@ -4256,8 +4318,8 @@ private:
                     if (!err) rel = r.str();
                 }
                 const std::string abs = inWorkspace(ctx_.workspace, f.text);
-                if (!isRegularFile(abs)) {
-                    failUse(std::format("{} lists \"{}\", which {}", paramOf("files"), rel, typeAt(abs) ? "isn't a file" : "doesn't exist"));
+                if (!isRegularFile(ctx_.disk, abs)) {
+                    failUse(std::format("{} lists \"{}\", which {}", paramOf("files"), rel, typeAt(ctx_.disk, abs) ? "isn't a file" : "doesn't exist"));
                 }
             } else {
                 // Below a directory output of a job of the task: relative to it.
@@ -4567,7 +4629,7 @@ private:
             // Each patch file of the workspace must exist; one of another
             // job's output is checked when the job runs.
             for (const auto& p : std::get<patch::Job>(checked).patches) {
-                if (!p.producer.empty() || isRegularFile(inWorkspace(ctx_.workspace, p.text))) continue;
+                if (!p.producer.empty() || isRegularFile(ctx_.disk, inWorkspace(ctx_.workspace, p.text))) continue;
                 failAt("patches", std::format("the task \"{}\": {} lists the patch file \"{}\", which doesn't exist", t_.name, paramOf("patches"), p.text));
             }
         }
@@ -4599,11 +4661,11 @@ private:
                     };
                     if (src.text == ".jolt" || src.text.starts_with(".jolt/")) bad("lies below the output directory .jolt");
                     const std::string abs = inWorkspace(ctx_.workspace, src.text);
-                    auto type = typeAt(abs);
+                    auto type = typeAt(ctx_.disk, abs);
                     if (!type) bad("doesn't exist");
                     std::vector<std::string> paths;
                     if (type->IsDir()) {
-                        for (const auto& f : filesBelow(abs, true)) paths.push_back(src.text.empty() ? f : src.text + "/" + f);
+                        for (const auto& f : filesBelow(ctx_.disk, abs, true)) paths.push_back(src.text.empty() ? f : src.text + "/" + f);
                     } else {
                         paths.push_back(src.text);
                     }
@@ -4627,7 +4689,7 @@ private:
                 };
                 if (src.text == ".jolt" || src.text.starts_with(".jolt/")) bad("lies below the output directory .jolt");
                 const std::string abs = inWorkspace(ctx_.workspace, src.text);
-                auto type = typeAt(abs);
+                auto type = typeAt(ctx_.disk, abs);
                 if (!type) {
                     bad("doesn't exist");
                     continue;
@@ -4640,7 +4702,7 @@ private:
                     placed.push_back(std::move(i));
                     continue;
                 }
-                for (const auto& f : filesBelow(abs, true)) {
+                for (const auto& f : filesBelow(ctx_.disk, abs, true)) {
                     files::Item i;
                     i.path = e.dest == "." ? f : e.dest + "/" + f;
                     i.key = e.dest;
@@ -4674,9 +4736,9 @@ private:
                 if (dir.text == ".jolt" || dir.text.starts_with(".jolt/")) {
                     failAt("dir", std::format("the task \"{}\": {} \"{}\" lies below the output directory .jolt", t_.name, paramOf("dir"), shown));
                 }
-                if (!isDirectory(inWorkspace(ctx_.workspace, dir.text))) {
+                if (!isDirectory(ctx_.disk, inWorkspace(ctx_.workspace, dir.text))) {
                     failAt("dir", std::format("the task \"{}\": {} \"{}\" {}", t_.name, paramOf("dir"), shown,
-                                              typeAt(inWorkspace(ctx_.workspace, dir.text)) ? "isn't a directory" : "doesn't exist"));
+                                              typeAt(ctx_.disk, inWorkspace(ctx_.workspace, dir.text)) ? "isn't a directory" : "doesn't exist"));
                 }
             }
         }
@@ -4702,11 +4764,11 @@ private:
             // A workspace config must exist and a workspace docs be a
             // directory; those of a job's output are checked when it runs.
             const Value& config = fields.at("config");
-            if (config.producer.empty() && !isRegularFile(inWorkspace(ctx_.workspace, config.text))) {
+            if (config.producer.empty() && !isRegularFile(ctx_.disk, inWorkspace(ctx_.workspace, config.text))) {
                 failAt("config", std::format("the task \"{}\": {} \"{}\" doesn't exist", t_.name, paramOf("config"), config.text));
             }
             const Value& docs = fields.at("docs");
-            if (docs.producer.empty() && !isDirectory(inWorkspace(ctx_.workspace, docs.text))) {
+            if (docs.producer.empty() && !isDirectory(ctx_.disk, inWorkspace(ctx_.workspace, docs.text))) {
                 failAt("docs", std::format("the task \"{}\": {} \"{}\" isn't a directory", t_.name, paramOf("docs"), docs.text.empty() ? "." : docs.text));
             }
         }
@@ -4729,7 +4791,7 @@ private:
                                              paramOf("inputs")));
             }
             const Value& doxyfile = fields.at("doxyfile");
-            if (doxyfile.producer.empty() && !isRegularFile(inWorkspace(ctx_.workspace, doxyfile.text))) {
+            if (doxyfile.producer.empty() && !isRegularFile(ctx_.disk, inWorkspace(ctx_.workspace, doxyfile.text))) {
                 failAt("doxyfile", std::format("the task \"{}\": {} \"{}\" doesn't exist", t_.name, paramOf("doxyfile"), doxyfile.text));
             }
         }
@@ -4941,7 +5003,7 @@ private:
             if (auto e = protobuf::Check(fields, t_.name, fileDir(t_.file), paramOf)) failAt(e->field, e->message);
         }
         if (flatbuffers::IsPrimitive(kind)) {  // FLATBUF-001
-            auto read = [this](const std::string& p) -> std::optional<std::string> { return readFile(inWorkspace(ctx_.workspace, p)); };
+            auto read = [this](const std::string& p) -> std::optional<std::string> { return readFile(ctx_.disk, inWorkspace(ctx_.workspace, p)); };
             if (auto e = flatbuffers::Check(fields, t_.name, fileDir(t_.file), paramOf, read)) failAt(e->field, e->message);
         }
         // The Kubernetes rules (K8S-001 to K8S-006): their errors are found
@@ -4957,11 +5019,11 @@ private:
         if (k8s::IsPrimitive(kind)) {
             if (kind == "k8s.images") fields[k8s::ImagesField] = k8sImages();  // K8S-004 rule 2
             k8s::Workspace w;
-            w.is_file = [this](const std::string& p) { return isRegularFile(inWorkspace(ctx_.workspace, p)); };
-            w.is_dir = [this](const std::string& p) { return isDirectory(inWorkspace(ctx_.workspace, p)); };
+            w.is_file = [this](const std::string& p) { return isRegularFile(ctx_.disk, inWorkspace(ctx_.workspace, p)); };
+            w.is_dir = [this](const std::string& p) { return isDirectory(ctx_.disk, inWorkspace(ctx_.workspace, p)); };
             w.entries = [this](const std::string& p) {
                 std::vector<std::string> out;
-                for (const auto& f : filesBelow(inWorkspace(ctx_.workspace, p), false)) {
+                for (const auto& f : filesBelow(ctx_.disk, inWorkspace(ctx_.workspace, p), false)) {
                     if (f.find('/') == std::string::npos) out.push_back(f);
                 }
                 return out;
@@ -5017,7 +5079,7 @@ private:
         if (const Toolchain* z = config_->ZigToolchain()) ctx.zig_target = z->target;    // ZIG-001
         ctx.has_cxx_toolchain = config_->CxxToolchain() != nullptr;
         if (const Toolchain* c = config_->CxxToolchain(); c && !c->task.empty()) ctx.cxx_task_toolchain = c->name;  // ZIG-001 rule 5
-        ctx.read_file = [this](const std::string& p) -> std::optional<std::string> { return readFile(inWorkspace(ctx_.workspace, p)); };
+        ctx.read_file = [this](const std::string& p) -> std::optional<std::string> { return readFile(ctx_.disk, inWorkspace(ctx_.workspace, p)); };
         // The direct dependency whose bin artifact's program a path is
         // (CXX-007): found among the artifacts of the task's direct
         // dependencies, or by the task instance that produces it.
@@ -5055,11 +5117,10 @@ private:
             // directories, with the links in the way to base resolved (a
             // link below base is listed by its own path).
             std::string prefix = dir.empty() ? "." : filepath::Clean(dir).str();
-            auto real = [](const std::string& p) -> std::pair<std::string, bool> {
-                auto [abs, err] = filepath::Abs(p);
-                if (err) return {"", false};
-                auto [r, rerr] = filepath::EvalSymlinks(abs);
-                return {r.str(), !rerr};
+            auto real = [this](const std::string& p) -> std::pair<std::string, bool> {
+                auto r = realPathNow(p);
+                if (ctx_.disk) ctx_.disk->Add(DiskRead::Kind::real, p, realAnswer(r));
+                return r;
             };
             auto [realWs, wsOk] = real(ctx_.workspace);
             auto [realBase, baseOk] = real(base);
@@ -5067,7 +5128,7 @@ private:
                 if (auto [rel, err] = filepath::Rel(realWs, realBase); !err) prefix = rel.str();
             }
             std::vector<std::string> out;
-            for (const auto& f : filesBelow(base, links)) out.push_back(filepath::Join(prefix, f).str());
+            for (const auto& f : filesBelow(ctx_.disk, base, links)) out.push_back(filepath::Join(prefix, f).str());
             std::sort(out.begin(), out.end());
             return out;
         };
@@ -5200,22 +5261,22 @@ private:
             std::function<void(const std::string&, const std::string&)> stage = [&](const std::string& dir, const std::string& prefix) {
                 if (!visited.insert(dir + "\x1f" + prefix).second) return;
                 const std::string shown = dir.empty() ? std::string(".") : dir;
-                auto text = readFile(inWorkspace(ctx_.workspace, dir.empty() ? std::string("Chart.yaml") : dir + "/Chart.yaml"));
+                auto text = readFile(ctx_.disk, inWorkspace(ctx_.workspace, dir.empty() ? std::string("Chart.yaml") : dir + "/Chart.yaml"));
                 if (!text) failK8s("chart", std::format("the task \"{}\": the chart {} has no Chart.yaml", t_.name, shown));
                 auto parsed = k8s::ParseChart(*text);
                 if (auto* e = std::get_if<std::string>(&parsed)) failK8s("chart", std::format("the task \"{}\": {}/Chart.yaml: {}", t_.name, shown, *e));
                 const k8s::Chart& chart = std::get<k8s::Chart>(parsed);
                 std::vector<std::string> vendored;
                 const std::string charts = dir.empty() ? std::string("charts") : dir + "/charts";
-                if (isDirectory(inWorkspace(ctx_.workspace, charts))) {
-                    for (const auto& f : filesBelow(inWorkspace(ctx_.workspace, charts), false)) vendored.push_back(f.substr(0, f.find('/')));
+                if (isDirectory(ctx_.disk, inWorkspace(ctx_.workspace, charts))) {
+                    for (const auto& f : filesBelow(ctx_.disk, inWorkspace(ctx_.workspace, charts), false)) vendored.push_back(f.substr(0, f.find('/')));
                 }
                 std::optional<k8s::Lock> lock;
                 const std::string lockFile = (dir.empty() ? std::string() : dir + "/") + k8s::LockFileName;
                 auto needLock = [&]() -> const k8s::Lock& {
                     if (lock) return *lock;
                     const std::string run = std::format("run jolt generate helm.lock {}", shown);
-                    auto lt = readFile(inWorkspace(ctx_.workspace, lockFile));
+                    auto lt = readFile(ctx_.disk, inWorkspace(ctx_.workspace, lockFile));
                     if (!lt) {
                         failK8s("chart", std::format("the task \"{}\": the chart {} lists dependencies, and its lock file {} doesn't exist: {}", t_.name,
                                                      shown, lockFile, run));
@@ -5244,13 +5305,13 @@ private:
                         const std::string rel = d.repository.substr(7);
                         std::string at = filepath::Clean(dir.empty() ? rel : dir + "/" + rel).str();
                         if (at == ".") at.clear();
-                        if (!isRegularFile(inWorkspace(ctx_.workspace, at.empty() ? std::string("Chart.yaml") : at + "/Chart.yaml"))) {
+                        if (!isRegularFile(ctx_.disk, inWorkspace(ctx_.workspace, at.empty() ? std::string("Chart.yaml") : at + "/Chart.yaml"))) {
                             failK8s("chart", std::format("the task \"{}\": the chart {}: the dependency \"{}\" names {}, which isn't a chart directory "
                                                          "of the workspace",
                                                          t_.name, shown, d.Key(), d.repository));
                         }
                         std::vector<Value> files;
-                        for (const auto& f : filesBelow(inWorkspace(ctx_.workspace, at), false)) files.push_back(Value::Path(at.empty() ? f : at + "/" + f));
+                        for (const auto& f : filesBelow(ctx_.disk, inWorkspace(ctx_.workspace, at), false)) files.push_back(Value::Path(at.empty() ? f : at + "/" + f));
                         staged.emplace_back(prefix + "charts/" + d.name + "/", Value::List(std::move(files)));
                         stagedDirs.emplace_back(prefix + "charts/" + d.name + "/", Value::String(at));
                         stage(at, prefix + "charts/" + d.name + "/");
@@ -5493,7 +5554,7 @@ private:
                              t_.name, ids.items.front().Plain(), d->name, d->name));
         }
         if (!lock_) {
-            auto checked = dotnet::CheckLock(d->name, d->lock, readFile(inWorkspace(ctx_.workspace, d->lock)), d->nuget_packages, d->target_framework);
+            auto checked = dotnet::CheckLock(d->name, d->lock, readFile(ctx_.disk, inWorkspace(ctx_.workspace, d->lock)), d->nuget_packages, d->target_framework);
             if (auto* e = std::get_if<std::string>(&checked)) fail(file, at, *e);
             lock_ = std::get<dotnet::Lock>(std::move(checked));
         }

@@ -54,6 +54,7 @@
 #include "rust/primitives.hpp"
 #include "ident/hash.hpp"
 #include "keep/codec.hpp"
+#include "keep/store.hpp"
 #include "sec/client.hpp"
 
 #include <gopp/chan.hpp>
@@ -175,7 +176,8 @@ gopp::error copyFile(const std::string& from, const std::string& to) {
 }
 
 // Parses one recipe file and checks its format (DSL-001, DSL-017).
-std::variant<dsl::File, std::string> parseRecipe(const std::string& root, const std::string& rel, const std::map<std::string, std::string>& sources) {
+std::variant<dsl::File, std::string> parseRecipe(const std::string& root, const std::string& rel, const std::map<std::string, std::string>& sources,
+                                                  ident::Digest* digest = nullptr) {
     std::optional<std::string> text;
     auto editor = sources.find(rel);
     if (editor != sources.end()) {
@@ -184,6 +186,7 @@ std::variant<dsl::File, std::string> parseRecipe(const std::string& root, const 
         text = readFile(below(root, rel));
     }
     if (!text) return rel + ": can't read the file";
+    if (digest) *digest = ident::HashBytes(*text);  // ENGINE-020 rule 2
     dsl::SourceFile src{rel, *text, dsl::KindOf(rel)};
     dsl::ParseResult r = dsl::Parse(src);
     if (r.error) return r.error->String();
@@ -736,7 +739,7 @@ public:
         // jolt.workspace (DSL-011, DSL-005). An error in it, or in an
         // included workspace's, is found before the build starts: exit
         // code 2 (DSL-011 rule 10, ENGINE-003 rule 13).
-        auto ws = parseRecipe(root_, "jolt.workspace", opts_.sources);
+        auto ws = parsedRecipe("jolt.workspace");
         if (auto* e = std::get_if<std::string>(&ws)) return recipeError(*e);
         const dsl::File& wsFile = std::get<dsl::File>(ws);
         auto settings = dsl::LoadWorkspaceSettings(wsFile);
@@ -1396,6 +1399,12 @@ private:
         // With for each blocks over outputs("<dir>/<pattern>"), what
         // declares their jobs once their creating jobs have run (DSL-031).
         std::shared_ptr<ForEachCreation> for_each;
+        // What stands for everything it gives a task instance that requires
+        // it (ENGINE-020 rule 2 i): the hash of what its evaluation read
+        // and of its own artifacts. None if that can't be told, as for one
+        // whose jobs create jobs. One that requires others back gives what
+        // they all do (givesOf).
+        std::optional<ident::Digest> own_gives;
     };
 
     // A job a rule declared, added to the build only once it is needed
@@ -1609,6 +1618,11 @@ private:
             std::string from, to, artifact, where;  // its artifact; the member read and its artifact
         };
         std::map<std::string, std::vector<Read>> reads;
+        // Kept evaluations (ENGINE-020 rule 4): each member's key, if it
+        // has one, and whether its kept evaluation can be used; all use
+        // theirs, or none does.
+        std::map<std::string, std::optional<ident::Digest>> keptKeys;
+        std::map<std::string, bool> keptOk;
     };
     std::map<std::string, std::shared_ptr<Group>> groupOf_;
     gopp::sync::Cond grouped_{&mu_};  // a group, or the build, changed
@@ -4072,7 +4086,7 @@ private:
                 ~Done() { s->parsingDone(); }
             } done{this};
             if (opts_.before_parse) opts_.before_parse(rel);
-            auto r = parseRecipe(root_, rel, opts_.sources);
+            auto r = parsedRecipe(rel);
             if (auto* e = std::get_if<std::string>(&r)) return *e;
             auto file = std::make_shared<const dsl::File>(std::move(std::get<dsl::File>(r)));
             const std::string ws = wsOf(rel);
@@ -4499,7 +4513,7 @@ private:
     // (DSL-011, DSL-005); of its settings, only include, exclude and rules
     // are used, relative to its root (DSL-022).
     std::variant<dsl::WorkspaceSettings, IncludeError> includedSettings(const std::string& rel) {
-        auto f = parseRecipe(root_, rel + "/jolt.workspace", opts_.sources);
+        auto f = parsedRecipe(rel + "/jolt.workspace");
         if (auto* e = std::get_if<std::string>(&f)) return IncludeError{2, *e};
         auto settings = dsl::LoadWorkspaceSettings(std::get<dsl::File>(f));
         if (auto* e = std::get_if<dsl::Error>(&settings)) return IncludeError{2, e->String()};
@@ -4612,7 +4626,7 @@ private:
         }
         std::vector<dsl::ToolchainDef> defs;
         for (const auto& rel : files) {
-            auto f = parseRecipe(root_, rel, opts_.sources);
+            auto f = parsedRecipe(rel);
             if (auto* e = std::get_if<std::string>(&f)) return *e;
             auto rf = dsl::CollectRules(std::make_shared<const dsl::File>(std::move(std::get<dsl::File>(f))));
             if (auto* e = std::get_if<dsl::Error>(&rf)) return e->String();
@@ -9843,6 +9857,36 @@ private:
     // JOLT_CHECK_KEPT=1: kept evaluations are checked against evaluating
     // (ENGINE-020 rule 10).
     const bool checkKept_ = os::Getenv("JOLT_CHECK_KEPT").str() == "1";
+    // Whether evaluations are kept, and whether kept ones are used: not
+    // with --evaluate (rule 7). Jolt's commands keep them; with
+    // JOLT_CHECK_KEPT=1, so does any session with a cache directory of its
+    // own, as those of Jolt's tests.
+    const bool keptWrite_ = opts_.kept || (checkKept_ && !opts_.cache_dir.empty());
+    const bool keptRead_ = keptWrite_ && !opts_.evaluate;
+    // The digests of storage that values share, hashed once.
+    struct StorageDigests : keep::Memo {
+        gopp::sync::Mutex mu;
+        std::map<std::pair<const void*, const char*>, std::pair<ident::Digest, std::shared_ptr<const void>>> known;
+        std::optional<ident::Digest> Find(const void* storage, const char* type) override {
+            std::lock_guard lock(mu);
+            auto it = known.find({storage, type});
+            if (it == known.end()) return std::nullopt;
+            return it->second.first;
+        }
+        void Add(std::shared_ptr<const void> storage, const char* type, const ident::Digest& d) override {
+            std::lock_guard lock(mu);
+            const void* p = storage.get();
+            known.try_emplace({p, type}, d, std::move(storage));
+        }
+    };
+    StorageDigests keptMemo_;
+    gopp::sync::Mutex keptEvalMu_;  // guards the members below
+    std::map<std::string, ident::Digest> recipeDigests_;  // each recipe file parsed: the hash of its text
+    std::optional<ident::Digest> keptWorkspace_;
+    std::map<const dsl::Config*, ident::Digest> keptConfigs_;
+    std::optional<keep::Store> keptStore_;
+    bool keptStoreMade_ = false;
+    std::atomic<std::size_t> keptUsed_{0}, keptEvaluated_{0};
     void renameOriginsLocked(Instance& inst) {
         if (inst.origins_id == 0) return;
         auto cover = std::make_shared<std::vector<std::uint64_t>>();
@@ -10714,12 +10758,297 @@ private:
         return std::nullopt;
     }
 
+    // ---- kept evaluations (ENGINE-020, ADR-0025)
+
+    // Parses a recipe file, and notes the hash of its text: what a kept
+    // evaluation of a task it defines is valid for (rule 2 a and b).
+    std::variant<dsl::File, std::string> parsedRecipe(const std::string& rel) {
+        ident::Digest d{};
+        auto r = parseRecipe(root_, rel, opts_.sources, &d);
+        if (std::holds_alternative<dsl::File>(r)) {
+            std::lock_guard lock(keptEvalMu_);
+            recipeDigests_[rel] = d;
+        }
+        return r;
+    }
+
+    // Where kept evaluations are, or null: in the local cache directory,
+    // for this build of Jolt, which the hash of its program tells from any
+    // other (rule 6).
+    const keep::Store* keptStore() {
+        std::lock_guard lock(keptEvalMu_);
+        if (!keptStoreMade_) {
+            keptStoreMade_ = true;
+            auto [exe, err] = os::Executable();
+            std::optional<ident::Digest> build;
+            if (!err) build = executor_ ? executor_->Index().Hash(exe.str()) : ident::HashFile(exe.str());
+            if (build) keptStore_.emplace(opts_.cache_dir.empty() ? cache::DefaultDirectory() : opts_.cache_dir, root_, *build);
+        }
+        return keptStore_ ? &*keptStore_ : nullptr;
+    }
+
+    // What every evaluation of the workspace may have read of its recipes
+    // besides its own task's (rule 2 a and b): each rules, classes and
+    // workspace file, each recipe that defines a preset, and the names of
+    // the tasks, which an evaluation asks for (DSL-030). Waits until every
+    // recipe is parsed and every component expanded.
+    ident::Digest keptWorkspaceDigest() {
+        std::lock_guard lock(mu_);
+        while (!(parsing_ == 0 && expanding_ == 0) && !stopped_) changed_.Wait();
+        std::lock_guard kept(keptEvalMu_);
+        if (keptWorkspace_) return *keptWorkspace_;
+        std::set<std::string> presetFiles;
+        for (const auto& [ws, scope] : presets_) {
+            if (ws == builtinScope) continue;
+            for (const auto& [n, p] : scope) presetFiles.insert(p.file);
+        }
+        keep::Writer w;
+        for (const auto& [rel, d] : recipeDigests_) {
+            if (dsl::KindOf(rel) == dsl::FileKind::build && !presetFiles.contains(rel)) continue;
+            keep::Put(w, rel);
+            keep::Put(w, d);
+        }
+        keep::Put(w, std::string("tasks"));
+        for (const auto& [n, t] : tasks_) {
+            keep::Put(w, n);
+            keep::Put(w, t.file);
+        }
+        for (const auto& [ws, scope] : hidden_) {
+            keep::Put(w, ws);
+            for (const auto& [n, t] : scope) {
+                keep::Put(w, n);
+                keep::Put(w, t.file);
+            }
+        }
+        ident::Digest d = ident::HashBytes(w.out);
+        if (!stopped_) keptWorkspace_ = d;
+        return d;
+    }
+
+    ident::Digest keptConfigDigest(const dsl::Config& cfg) {
+        {
+            std::lock_guard lock(keptEvalMu_);
+            if (auto it = keptConfigs_.find(&cfg); it != keptConfigs_.end()) return it->second;
+        }
+        ident::Digest d = keep::DigestOf(cfg, &keptMemo_);
+        std::lock_guard lock(keptEvalMu_);
+        keptConfigs_.emplace(&cfg, d);
+        return d;
+    }
+
+    // What a task instance gives one that requires it, as a hash (rule 2
+    // i), or nothing if that can't be told. Of task instances that require
+    // each other, each gives what they all do.
+    std::optional<ident::Digest> givesOf(const Instance& inst) {
+        std::lock_guard lock(mu_);
+        auto g = groupOf_.find(inst.info.name);
+        if (g == groupOf_.end()) return inst.own_gives;
+        keep::Writer w;
+        for (const auto& m : g->second->members) {
+            const Instance& mi = instances_.at(m);
+            if (!mi.own_gives) return std::nullopt;
+            keep::Put(w, m);
+            keep::Put(w, *mi.own_gives);
+        }
+        keep::Put(w, inst.info.name);
+        return ident::HashBytes(w.out);
+    }
+
+    // The items that a kept evaluation of a task instance is kept under
+    // (rule 2 a to c, h and i), each with a hash and named as -vv names
+    // it (rule 9); what the evaluation reads of the disk is checked once
+    // it is found (keptInvalid). Nothing if an item can't be told: then
+    // the task instance isn't kept.
+    using KeptItems = std::vector<std::pair<std::string, ident::Digest>>;
+    static constexpr const char* requiresItem = "its requires changed";
+    std::optional<KeptItems> keptItems(const std::string& name, const dsl::TaskDef& def, const dsl::BoundParams& params, const dsl::Config& cfg,
+                                       const std::vector<std::pair<std::string, bool>>& deps, const std::vector<const Instance*>& evaluated) {
+        KeptItems items;
+        std::set<std::string> files{def.file};
+        if (def.ast) files.insert(def.ast->path);
+        for (const auto& k : def.keep) {
+            if (k) files.insert(k->path);
+        }
+        for (const auto& p : def.parts) {
+            if (!p.file.empty()) files.insert(p.file);
+            if (!p.component_file.empty()) files.insert(p.component_file);
+        }
+        const ident::Digest ws = keptWorkspaceDigest();
+        {
+            std::lock_guard lock(keptEvalMu_);
+            for (const auto& f : files) {
+                auto it = recipeDigests_.find(f);
+                if (it == recipeDigests_.end()) return std::nullopt;
+                items.emplace_back(std::format("its recipe file {} changed", f), it->second);
+            }
+        }
+        items.emplace_back("a rules, classes or workspace file, a preset, or the tasks of the workspace changed", ws);
+        items.emplace_back("its parameters changed", keep::DigestOf(params, &keptMemo_));
+        items.emplace_back("its configuration changed", keptConfigDigest(cfg));
+        items.emplace_back("the command is another (inspect)", ident::HashBytes(inspect_ ? "inspect" : "build"));
+        {
+            keep::Writer w;
+            keep::Put(w, name);
+            for (const auto& [d, private_] : deps) {
+                keep::Put(w, d);
+                keep::Put(w, private_);
+            }
+            items.emplace_back(requiresItem, ident::HashBytes(w.out));
+        }
+        for (std::size_t k = 0; k < deps.size(); ++k) {
+            if (!evaluated[k]) continue;  // one that requires it back: by the key of them all
+            auto g = givesOf(*evaluated[k]);
+            if (!g) return std::nullopt;
+            items.emplace_back(std::format("\"{}\" gives it something else", deps[k].first), *g);
+        }
+        return items;
+    }
+
+    // The key of task instances that require each other (rule 4): one for
+    // them all, made of each one's, once each has told its own; none if
+    // one of them has none. Then whether each of them can use its kept
+    // evaluation, once each has told whether it can.
+    std::variant<JobError, std::optional<ident::Digest>> groupKeptKey(Group& g, const std::string& name, const std::optional<ident::Digest>& own) {
+        std::lock_guard lock(mu_);
+        g.keptKeys[name] = own;
+        if (auto end = groupStepLocked(g, name, "kept key")) return *end;
+        keep::Writer w;
+        for (const auto& m : g.members) {
+            const auto& k = g.keptKeys.at(m);
+            if (!k) return std::optional<ident::Digest>{};
+            keep::Put(w, m);
+            keep::Put(w, *k);
+        }
+        keep::Put(w, name);
+        return std::optional<ident::Digest>(ident::HashBytes(w.out));
+    }
+    std::variant<JobError, bool> groupKeptVerdict(Group& g, const std::string& name, bool ok) {
+        std::lock_guard lock(mu_);
+        g.keptOk[name] = ok;
+        if (auto end = groupStepLocked(g, name, "kept verdict")) return *end;
+        return std::all_of(g.members.begin(), g.members.end(), [&](const std::string& m) { return g.keptOk.at(m); });
+    }
+
+    // What isn't kept (rule 5): a task instance whose jobs create jobs, and
+    // one whose evaluation read what a session keeps of a toolchain's
+    // packages, which rule 2 doesn't name.
+    static bool keepable(const dsl::TaskEvaluation& te) {
+        if (!te.creating.empty() || usesPython(te) || usesPerl(te)) return false;
+        for (const auto& j : te.jobs) {
+            if (createsJobs(j) || j.kind.starts_with("go.") || dotnet::UsesToolchain(j) || java::UsesJdk(j.kind) || node::RunsNode(j.kind)) return false;
+        }
+        return true;
+    }
+
+    // What a task instance gives those that require it, as a hash: its
+    // own artifacts, and what the task instances it requires give, which
+    // is what it passes up of theirs. Not what it was evaluated from: a
+    // recipe that changes and gives the same leaves those above it kept.
+    std::optional<ident::Digest> ownGives(const std::optional<KeptItems>& items, const Evaluated& ev) {
+        if (!items) return std::nullopt;
+        const dsl::TaskEvaluation& te = *ev.evaluation;
+        if (!te.creating.empty() || std::any_of(te.jobs.begin(), te.jobs.end(), [](const dsl::DeclaredJob& j) { return createsJobs(j); })) return std::nullopt;
+        keep::Writer w;
+        w.digests = true;
+        w.memo = &keptMemo_;
+        // Its name and requires entries, and what each of those gives.
+        auto from = std::find_if(items->begin(), items->end(), [](const auto& i) { return i.first == requiresItem; });
+        for (; from != items->end(); ++from) keep::Put(w, from->second);
+        keep::Put(w, te.exports);
+        keep::Put(w, te.session);
+        keep::Put(w, ev.own_origins);
+        keep::Put(w, te.env_exports);
+        if (!te.env_exports.empty()) {
+            for (const auto& j : te.jobs) {
+                keep::Put(w, j.id);
+                keep::Put(w, j.outputs);
+            }
+        }
+        return ident::HashBytes(w.out);
+    }
+
+    static ident::Digest keptKeyOf(const KeptItems& items) {
+        keep::Writer w;
+        for (const auto& [what, d] : items) keep::Put(w, d);
+        return ident::HashBytes(w.out);
+    }
+
+    // The name the items of a task instance's last evaluation are kept
+    // under, to say which differs (rule 9).
+    static std::string itemsName(const std::string& name) { return name + std::string("\0items", 6); }
+
+    // Why no evaluation is kept under a task instance's key: the first
+    // item that isn't as its last evaluation had it.
+    std::string keptMissReason(const keep::Store& store, const std::string& name, const KeptItems& items) {
+        auto bytes = store.Read(itemsName(name), ident::Digest{});
+        KeptItems last;
+        if (!bytes || !keep::Decode(*bytes, last)) return "no evaluation of it is kept";
+        for (std::size_t k = 0; k < items.size(); ++k) {
+            if (k < last.size() && last[k] == items[k]) continue;
+            // An item of another name: one that was added, or left.
+            if (k < last.size() && last[k].first != items[k].first) return "what it is evaluated from changed";
+            return items[k].first;
+        }
+        return "what it is evaluated from changed";
+    }
+
+    // Why a kept evaluation can't be used, if it can't: a read of the disk
+    // that has another answer now (rule 2 d and e), or a toolchain or root
+    // image from a task that isn't as it was (rule 2 f).
+    std::optional<std::string> keptInvalid(JobContext& ctx, const dsl::Config& cfg, const Instance* self, const std::vector<dsl::DiskRead>& disk,
+                                           const Evaluated& ev) {
+        for (const auto& r : disk) {
+            if (dsl::DiskAnswer(r.kind, r.path, root_) == r.answer) continue;
+            switch (r.kind) {
+            case dsl::DiskRead::Kind::glob: return std::format("glob(\"{}\") matches other files", r.path);
+            case dsl::DiskRead::Kind::file: return std::format("the file {} changed", shownPath(r.path));
+            case dsl::DiskRead::Kind::below:
+            case dsl::DiskRead::Kind::below_links: return std::format("the files below {} are others", shownPath(r.path));
+            default: return std::format("{} is no longer what it was", shownPath(r.path));
+            }
+        }
+        std::optional<TaskToolchain> tt;
+        if (const dsl::Toolchain* t = cfg.CxxToolchain(); t && !t->task.empty()) {
+            auto found = toolchainFromTask(ctx, cfg, t->task, self);
+            if (std::holds_alternative<std::string>(found)) return std::format("the toolchain task \"{}\" can't be used", t->task);
+            tt = std::get<TaskToolchain>(found);
+        }
+        if (keep::DigestBytes(tt, &keptMemo_) != keep::DigestBytes(ev.task_toolchain, &keptMemo_)) return "its toolchain's task gives something else";
+        std::optional<RootImage> root;
+        if (cfg.root) {
+            auto found = rootImage(ctx, cfg, self);
+            if (std::holds_alternative<std::string>(found)) return "its root image can't be used";
+            root = std::get<RootImage>(found);
+        }
+        if (keep::DigestBytes(root, &keptMemo_) != keep::DigestBytes(ev.image_root, &keptMemo_)) return "its root image is another";
+        return std::nullopt;
+    }
+
+    // A path as a message shows it: relative to the workspace root.
+    std::string shownPath(const std::string& p) const {
+        if (p.starts_with(root_ + "/")) return p.substr(root_.size() + 1);
+        return p;
+    }
+
+    // The first member of what two evaluations gave that differs, by name
+    // (rule 10), if any does.
+    std::optional<std::string> evaluatedDiffer(const Evaluated& a, const Evaluated& b) {
+        std::optional<std::string> differs;
+        template for (constexpr std::meta::info m : keep::detail::Members<Evaluated>()) {
+            if (!differs && keep::DigestBytes(a.[:m:], &keptMemo_) != keep::DigestBytes(b.[:m:], &keptMemo_)) {
+                differs = std::string(std::meta::identifier_of(m));
+            }
+        }
+        return differs;
+    }
+
     // Puts what an evaluation gave into the task instance's record
     // (ENGINE-020): made before the session's mutex is taken, and swapped
     // in under it, so that evaluations hold it no longer than that takes;
     // what a round before this one filled in (ENGINE-019) is freed after
     // it. Also the reads of its rules and host programs (DSL-006, DSL-015).
-    void recordEvaluated(const std::string& name, const dsl::Config& cfg, const Evaluated& ev, std::vector<std::uint64_t> passedCover) {
+    void recordEvaluated(const std::string& name, const dsl::Config& cfg, const Evaluated& ev, std::vector<std::uint64_t> passedCover,
+                         const std::optional<ident::Digest>& ownGives) {
         const dsl::TaskEvaluation& te = *ev.evaluation;
         std::vector<std::pair<std::string, dsl::Value>> instReads;
         for (const auto& r : ev.reads) instReads.emplace_back(r, cfg.attrs.at(r));
@@ -10774,6 +11103,7 @@ private:
         inst.syslib_modules.swap(passedModules);  // PKGCONFIG-002
         inst.syslib_module_headers.swap(passedModuleHeaders);
         inst.env.swap(instEnv);
+        inst.own_gives = ownGives;
     }
 
     // With JOLT_CHECK_KEPT=1 (ENGINE-020 rule 10): what an evaluation gave
@@ -10793,6 +11123,9 @@ private:
         std::set<std::string> reads;
         dsl::EvalContext ectx{def.file, root_, nullptr};
         ectx.config_reads = &reads;
+        // What it reads of the disk, for its kept evaluation (ENGINE-020).
+        dsl::DiskReads diskReads;
+        if (keptWrite_) ectx.disk = &diskReads;
         // Its recipe's workspace, whose rules directory it sees (DSL-022).
         const std::string ws = wsOf(def.file);
         bool local = false;  // DIST-006
@@ -10836,6 +11169,14 @@ private:
                     // sees it, when the job is staging (PKGCONFIG-002).
                     if (!def->pkgconfig.empty()) inst.syslib_modules = inst.syslib_module_headers = SyslibModules{{lib, def->pkgconfig}};
                     else inst.syslibs[lib] = def->libs;
+                    {
+                        keep::Writer w;
+                        keep::Put(w, std::string("syslib"));
+                        keep::Put(w, instName);
+                        keep::Put(w, def->libs);
+                        keep::Put(w, def->pkgconfig);
+                        inst.own_gives = ident::HashBytes(w.out);
+                    }
                     instances_.emplace(instName, std::move(inst));
                 }
                 instances_.at(name).info.deps.push_back(instName);
@@ -10961,6 +11302,8 @@ private:
         auto& taskToolchain = ev.task_toolchain;
         auto& fromTasks = ev.from_tasks;
         std::shared_ptr<Own> own;
+        std::optional<ident::Digest> keptKey;  // what its evaluation is kept under, if it can be (ENGINE-020)
+        std::optional<KeptItems> keptOf;       // what that is made of
         auto round = [&](const GroupInputs* gin) -> RoundEnd {
         reads = requiresReads;
         Merged mg;
@@ -11317,14 +11660,106 @@ private:
         if (checkKept_) {
             if (auto e = checkWritten(name, ev)) return RoundEnd{true, *e};
         }
-        recordEvaluated(name, cfg, ev, std::move(passedCover));
+        recordEvaluated(name, cfg, ev, std::move(passedCover), ownGives(keptOf, ev));
         return RoundEnd{};
         };
-        if (!group) {
-            RoundEnd end = round(nullptr);
-            if (end.done) return end.err;
-        } else if (auto end = evaluateGrouped(*group, name, def.name, round, own, directReads, directInstance)) {
-            return *end;
+        // Its kept evaluation, if everything that evaluation read is as it
+        // was (ENGINE-020 rules 2 to 4): found under what is known before
+        // evaluating, then checked for what it read of the disk and of
+        // tasks' toolchains. Task instances that require each other use
+        // theirs only if each of them can.
+        std::optional<Evaluated> keptEv;
+        std::string evaluatedWhy;
+        const keep::Store* store = keptWrite_ ? keptStore() : nullptr;
+        if (keptWrite_) {
+            std::vector<std::pair<std::string, bool>> depEntries;
+            for (std::size_t k = 0; k < entries; ++k) depEntries.emplace_back(resolved[k].name, resolved[k].private_);
+            keptOf = keptItems(name, def, params, cfg, depEntries, evaluatedDeps);
+            if (keptOf) keptKey = keptKeyOf(*keptOf);
+            if (group) {
+                auto all = groupKeptKey(*group, name, keptKey);
+                if (auto* e = std::get_if<JobError>(&all)) return *e;
+                keptKey = std::get<std::optional<ident::Digest>>(all);
+            }
+            bool ok = false;
+            std::vector<dsl::DiskRead> disk;
+            Evaluated kept;
+            if (!keptRead_) {
+                evaluatedWhy = "of --evaluate";
+            } else if (!store || !keptKey) {
+                evaluatedWhy = "its evaluation can't be kept";
+            } else if (auto bytes = store->Read(name, *keptKey); !bytes) {
+                if (store->Has(name, *keptKey)) evaluatedWhy = "its kept evaluation can't be read";
+                else evaluatedWhy = keptOf ? keptMissReason(*store, name, *keptOf) : std::string("its evaluation can't be kept");
+            } else {
+                keep::Reader r(*bytes);
+                keep::Get(r, disk);
+                keep::Get(r, kept);
+                if (!r.ok || r.at != bytes->size() || !kept.evaluation) evaluatedWhy = "its kept evaluation can't be read";
+                else if (auto bad = keptInvalid(ctx, cfg, self, disk, kept)) evaluatedWhy = *bad;
+                else ok = true;
+            }
+            if (group) {
+                auto all = groupKeptVerdict(*group, name, ok);
+                if (auto* e = std::get_if<JobError>(&all)) return *e;
+                if (ok && !std::get<bool>(all)) evaluatedWhy = "a task instance that requires it back is evaluated";
+                ok = std::get<bool>(all);
+            }
+            if (ok) keptEv = std::move(kept);
+        }
+        if (keptEv && !checkKept_) {
+            ev = std::move(*keptEv);
+            keptEv.reset();
+            reads = ev.reads;
+            // The origins that what it passes up holds all of: those its
+            // dependencies' do, as merging them finds (mergeDep).
+            std::vector<std::uint64_t> cover;
+            const bool anyPrivate = std::any_of(resolved.begin(), resolved.begin() + entries, [](const Dep& d) { return d.private_; });
+            for (std::size_t k = 0; k < entries; ++k) {
+                const Instance* dep = evaluatedDeps[k];
+                if (!dep || (anyPrivate && resolved[k].private_) || dep->origins_id == 0 || !dep->origins_cover) continue;
+                std::vector<std::uint64_t> all;
+                std::set_union(cover.begin(), cover.end(), dep->origins_cover->begin(), dep->origins_cover->end(), std::back_inserter(all));
+                cover.swap(all);
+            }
+            if (ev.image_root) {
+                std::lock_guard lock(mu_);
+                instances_.at(name).image_root = ev.image_root;
+            }
+            recordEvaluated(name, cfg, ev, std::move(cover), ownGives(keptOf, ev));
+            if (group) {
+                std::lock_guard lock(mu_);
+                if (auto end = groupStepLocked(*group, name, "evaluated")) return *end;
+            }
+            keptUsed_.fetch_add(1);
+            if (opts_.verbosity >= 2) jobEmit(2, std::format("kept: {}: its kept evaluation is used\n", name));
+        } else {
+            if (!group) {
+                RoundEnd end = round(nullptr);
+                if (end.done) return end.err;
+            } else if (auto end = evaluateGrouped(*group, name, def.name, round, own, directReads, directInstance)) {
+                return *end;
+            }
+            keptEvaluated_.fetch_add(1);
+            // JOLT_CHECK_KEPT=1: what was kept is what evaluating gives
+            // (rule 10); the debug output is as without the check.
+            if (keptEv) {
+                if (auto member = evaluatedDiffer(*keptEv, ev)) {
+                    return std::format("{}: JOLT_CHECK_KEPT: its kept evaluation isn't what evaluating it gives: they differ in {}", name, *member);
+                }
+                if (opts_.verbosity >= 2) jobEmit(2, std::format("kept: {}: its kept evaluation is used\n", name));
+            } else if (keptWrite_ && opts_.verbosity >= 2) {
+                jobEmit(2, std::format("kept: {}: evaluated because {}\n", name, evaluatedWhy));
+            }
+            if (store && keptKey && keptOf && keepable(*ev.evaluation)) {
+                std::vector<dsl::DiskRead> disk;
+                for (const auto& [what, answer] : diskReads.answers) disk.push_back(dsl::DiskRead{what.first, what.second, answer});
+                keep::Writer w;
+                keep::Put(w, disk);
+                keep::Put(w, ev);
+                store->Write(name, *keptKey, w.out);
+                store->Write(itemsName(name), ident::Digest{}, keep::Encode(*keptOf));
+            }
         }
         auto& te = *evaluation;
         // The programs its googletest jobs run (CXX-007).

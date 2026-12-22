@@ -123,6 +123,11 @@ struct SessionOptions {
     // jolt build --probe-toolchains: discover every toolchain the build
     // uses again, ignoring the discoveries the local cache keeps (IDENT-003).
     bool probe_toolchains = false;
+    // Keeps each task instance's evaluation in the local cache, and uses a
+    // kept one while what it read is unchanged (ENGINE-020); evaluate:
+    // jolt build --evaluate, which uses none and keeps the new ones.
+    bool kept = false;
+    bool evaluate = false;
     // What the search for an installed msvc reads of the machine (CXX-009),
     // instead of this one's: tests give fake trees.
     std::optional<ident::MsvcMachine> msvc_machine;

@@ -310,6 +310,8 @@ int Main(std::vector<std::string> args, const std::string& wd, io::Writer& out, 
         c->Flags()->StringVarP(&salt, "salt", "s", "", "include this text in every job's fingerprint");
         c->Flags()->BoolVar(&bo.probe_toolchains, "probe-toolchains", false,
                             "discover every toolchain the build uses again, rather than use what the local cache keeps of it");
+        c->Flags()->BoolVar(&bo.evaluate, "evaluate", false,
+                            "evaluate every task again, rather than use what the local cache keeps of its evaluation");
         // The build modes (DIST-007): a long option each, and -l and -r, which
         // given twice (-ll, -rr) select local-only and remote-only. The short
         // ones are flags of their own, hidden, so that each option is named as

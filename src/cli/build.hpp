@@ -26,6 +26,7 @@ struct BuildOptions {
     bool force = false;                 // --force (ENGINE-007)
     std::string salt;                   // --salt (ENGINE-008)
     bool probe_toolchains = false;      // --probe-toolchains (IDENT-003)
+    bool evaluate = false;              // --evaluate (ENGINE-020 rule 7)
     int verbosity = 0;                  // -v (ENGINE-006)
     // -l, -ll, -r, -rr and their long forms (DIST-007): the build mode, and
     // the option as given; client.conf's or local if unset.

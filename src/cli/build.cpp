@@ -41,6 +41,8 @@ int Build(const BuildOptions& bo, const std::string& cwd, io::Writer& out, io::W
     opts.force = bo.force;
     opts.salt = bo.salt;
     opts.probe_toolchains = bo.probe_toolchains;
+    opts.kept = true;  // ENGINE-020
+    opts.evaluate = bo.evaluate;
     opts.verbosity = bo.verbosity;
     opts.requests = bo.requests;
     opts.defaults = bo.defaults;

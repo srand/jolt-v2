@@ -75,6 +75,42 @@ private:
     std::map<std::string, Site> sites_;
 };
 
+// A read of the disk that an evaluation made, with its answer (ENGINE-020
+// rule 2): a later build uses what the evaluation gave only while each of
+// its reads has the same answer (DiskAnswer). path is absolute, or for a
+// glob its pattern, relative to the workspace root.
+struct DiskRead {
+    enum class Kind {
+        is_file,      // whether a regular file is there, following links: "1" or "0"
+        is_dir,       // whether a directory is there, following links: "1" or "0"
+        type,         // the type of what is there, a link not followed: its bits, or "-" for nothing
+        file,         // a file's content: its hash, or "-" if it can't be opened
+        below,        // the regular files below a directory: the hash of their paths
+        below_links,  // and the symbolic links
+        real,         // a path with its symbolic links resolved
+        glob,         // the files a pattern matches: the hash of their paths
+    };
+    Kind kind = Kind::is_file;
+    std::string path;
+    std::string answer;
+    bool operator==(const DiskRead&) const = default;
+};
+
+// The reads of one evaluation, each once.
+struct DiskReads {
+    std::map<std::pair<DiskRead::Kind, std::string>, std::string> answers;
+    void Add(DiskRead::Kind kind, const std::string& path, std::string answer) { answers.insert_or_assign({kind, path}, std::move(answer)); }
+};
+
+// The answer of a read now, in the workspace at workspace.
+std::string DiskAnswer(DiskRead::Kind kind, const std::string& path, const std::string& workspace);
+
+// The files under the workspace that a normalized glob pattern matches,
+// sorted, without following symbolic links (DSL-003), and the answer that
+// stands for them.
+std::vector<std::string> GlobMatches(const std::string& workspace, const std::string& pattern);
+std::string GlobAnswer(const std::vector<std::string>& matches);
+
 // One call of glob and what it matched: an influence of every job of the
 // task that called it (DSL-003).
 struct GlobRecord {
@@ -123,6 +159,7 @@ struct EvalContext {
     std::string file;                   // for example lib/jolt.build
     std::string workspace;              // the workspace root on disk
     std::vector<GlobRecord>* globs = nullptr;  // where glob calls are recorded, if anywhere
+    DiskReads* disk = nullptr;                 // where its reads of the disk are recorded, if anywhere (ENGINE-020)
     // The configuration that config.<attribute> reads, if any, and where the
     // attributes read are recorded (DSL-006).
     const Config* config = nullptr;
