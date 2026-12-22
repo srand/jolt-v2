@@ -1,0 +1,6 @@
+# The C++ settings of every task of this workspace.
+preset hello.cxx {
+  cxx.std      = "c++20"
+  cxx.warnings = "all"
+  cxx.flags    = ["-fno-exceptions"]
+}

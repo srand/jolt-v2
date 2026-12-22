@@ -1,0 +1,8 @@
+# Small helpers for strings.
+task text {
+  use rule.cxx.library
+  use preset.hello.cxx
+  cxx.sources = glob("src/*.cpp")
+  cxx.headers = glob("include/**/*.h")
+  export headers { incpaths = ["include"] }
+}

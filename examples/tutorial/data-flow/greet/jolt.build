@@ -1,0 +1,25 @@
+# A static C++ library that makes greetings.
+#
+# Its headers export makes include/ visible to the tasks that require it.
+task greet {
+  # The language of the greetings.
+  param lang: string in ["en", "sv"] = "en"
+  use rule.cxx.library
+  requires = [text]
+  let version = "1.2.0"
+  let words = { en = "Hello", sv = "Hej" }
+  cxx.sources  = [for f in glob("src/*.cpp") if !ends_with(f.name, "_test.cpp"): f]
+  cxx.headers  = glob("include/**/*.h")
+  cxx.warnings = "all"
+  cxx.defines  = ["GREET_VERSION=\"${version}\"", "GREET_WORD=\"${words[lang]}\""]
+  cxx.flags   += ["-fno-rtti"] # the library uses no run-time type information
+  export headers { incpaths = ["include"] }
+}
+
+# The tests of greet: a program that exits with 0 when they pass.
+task greet.test {
+  use rule.cxx.executable
+  requires     = [greet]
+  cxx.sources  = glob("src/*_test.cpp")
+  cxx.warnings = "all"
+}

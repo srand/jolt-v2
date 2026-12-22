@@ -1,0 +1,21 @@
+workspace {
+  default_config = linux-amd64-gcc
+  rules          = "rules"
+  include        = ["third_party/banner"]
+}
+
+# The configuration for everyday work: quick to build, easy to debug.
+config linux-amd64-gcc {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+  variant   = "debug"
+}
+
+# The configuration releases are built in.
+config linux-amd64-gcc-release {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+  variant   = "release"
+}

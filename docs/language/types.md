@@ -1,17 +1,187 @@
 # Types and values
 
-Every value in a recipe has one of these types:
+Every value in a recipe has a type: a string, a number of bytes, a list of
+paths. Jolt checks types when it reads a recipe, before anything is built,
+so a wrong value is an error with a file and a line and never a strange
+compiler invocation. This page shows the types at work in the example and
+then lists them all. It builds on [Files and syntax](files-and-syntax.md).
 
-| Type | Literals | Notes |
+!!! note "The example"
+    This page starts from `examples/tutorial/files-and-syntax/` in the Jolt
+    repository and leaves the workspace as `examples/tutorial/types/`. It
+    changes one file, `hello/jolt.build`: the program is built optimized
+    and without debug information, and its link gets a memory and a time
+    limit.
+
+## What the page adds
+
+So far `hello` set two params of its rule, a list and a string. Give it
+four more values, of four other types:
+
+**`hello/jolt.build`**
+
+```jolt
+# An executable that links the greet library.
+task hello {
+  use rule.cxx.executable
+  requires       = [greet]
+  cxx.sources    = ["main.cpp"]
+  cxx.warnings   = "all"
+  cxx.optimize   = "speed"
+  cxx.debug_info = false
+  resources cxx.link {
+    memory  = 512 MiB
+    timeout = 2 min
+  }
+}
+
+# What a bare "jolt build" builds.
+task default {
+  requires = [hello]
+}
+```
+
+The new lines:
+
+- `cxx.optimize = "speed"` asks the compiler to optimize for speed. The
+  value is a **string**, but not any string: the rule allows `"none"`,
+  `"debug"`, `"speed"` and `"size"`.
+- `cxx.debug_info = false` leaves out debug information. The value is a
+  **bool**, `true` or `false`.
+- The `resources cxx.link { ... }` block says what the task's link job
+  needs. `memory = 512 MiB` is a **size**, a number with a unit of bytes,
+  and `timeout = 2 min` is a **duration**, a number with a unit of time.
+  Jolt uses them to decide when a job may start and to stop one that
+  hangs; [Resources](../rules/resources.md) has the details. `cxx.link` is
+  the kind of job the block applies to, the same word you see in the
+  build's output.
+
+Build, and look at the values with `jolt inspect`:
+
+```console
+$ jolt build
+succeeded index . (0.0 s)
+succeeded hello@linux-amd64-gcc cxx.compile main.cpp.o (0.4 s)
+succeeded hello@linux-amd64-gcc cxx.link hello (0.1 s)
+build succeeded in 0.6 s
+$ jolt inspect hello
+...
+    cxx.sources = [hello/main.cpp]  from the task "hello" at hello/jolt.build line 5
+...
+    cxx.optimize = speed  from the task "hello" at hello/jolt.build line 7
+    cxx.debug_info = false  from the task "hello" at hello/jolt.build line 8
+...
+```
+
+`hello`'s compile and link ran again, because their commands changed. The
+library wasn't touched: these are values of the task `hello` only.
+
+Notice what `jolt inspect` prints for `cxx.sources`: not `main.cpp`, as
+you wrote, but `hello/main.cpp`. The string became a **path**, which is
+the subject of [Paths](#paths) below.
+
+## The types
+
+| Type | Written as | In the example |
 | --- | --- | --- |
-| `string` | `"text"`, `"lib${name}"` | Double-quoted, with [interpolation](expressions.md#string-interpolation). |
-| `bool` | `true`, `false` | |
-| `int` | `0`, `42` | |
-| `size` | `512 MiB`, `12 GiB` | Units `B`, `KiB`, `MiB`, `GiB`, `TiB`, each 1024 times the previous. |
-| `duration` | `90 s`, `30 min`, `2 h` | Units `s`, `min`, `h`. |
-| `path` | written as a string | See [Paths](#paths). |
-| `list<T>` | `["a.cpp", "b.cpp"]`, `[]` | All elements of one type `T`. |
-| `map<string, T>` | `{ LEVEL = "2" }`, `{ "Accept" = "application/zip" }`, `{}` | Keys are strings; entries are ordered by key. |
+| `string` | `"text"`, in double quotes | `cxx.warnings = "all"` |
+| `bool` | `true`, `false` | `cxx.debug_info = false` |
+| `int` | `0`, `42` | not yet; a `resources` block takes `cpus = 4` |
+| `size` | `512 MiB`, `12 GiB`: a number and one of the units `B`, `KiB`, `MiB`, `GiB`, `TiB`, each 1024 times the previous | `memory = 512 MiB` |
+| `duration` | `90 s`, `30 min`, `2 h`: a number and one of the units `s`, `min`, `h` | `timeout = 2 min` |
+| `path` | a string, as `"main.cpp"` | the elements of `cxx.sources` |
+| `list<T>` | `["a.cpp", "b.cpp"]`, `[]`: elements of one type `T`, in brackets | `cxx.sources = ["main.cpp"]`, a `list<path>` |
+| `map<string, T>` | `{ LEVEL = "2" }`, `{ "Accept" = "application/zip" }`, `{}`: values of one type `T` under string keys, in braces | not yet; [Tasks, parameters and dependencies](tasks.md) adds one |
+
+Some notes on the table:
+
+- A string can contain `${...}`, which inserts a value into it. That is
+  [interpolation](expressions.md#string-interpolation), on the next page.
+- A map's entries are ordered by key, whatever order you write them in.
+- `requires = [greet]` looks like a list of names, and is one: a list of
+  task references, which you write without quotes because they are names
+  of tasks and not strings.
+- The units are binary and spelled exactly. A decimal unit is an error
+  that suggests the binary one, and so is `m` for minutes. Writing
+  `512 MB` and `2 m` in the block above gives:
+
+  ```text
+  hello/jolt.build:10:15: 512 MB: use 512 MiB
+  hello/jolt.build:11:15: 2 m: use 2 min
+  ```
+
+You don't declare the type of a value you assign. The param you assign to
+has a declared type, `cxx.debug_info` is a `bool`, and the value must fit
+it. The [builtin rules reference](../reference/builtin-rules.md) lists
+every param of every rule Jolt ships with its type, and `jolt inspect`
+shows the values a task ended up with.
+
+## Type checking
+
+Values are checked when a recipe is **evaluated**, that is, when Jolt reads
+it and works out the tasks' values, before any job runs. A value whose
+type differs from the type a param or an operation expects is an error
+naming the file, line and column, the expected type and the actual type.
+With `cxx.debug_info = "no"`:
+
+```text
+hello/jolt.build:8:20: expected bool, found string
+```
+
+A param that allows only certain values checks those too. With
+`cxx.optimize = "fast"`:
+
+```text
+hello/jolt.build:7:20: the task "hello": cxx.optimize can't be "fast"; it is one of "none", "debug", "speed", "size"
+```
+
+Jolt never converts a value silently: `"false"` is a string and not a
+bool, and `"4"` is not an int. Operators are strict in the same way: `+`
+joins two lists, and strings are joined by interpolation, not with `+`
+(see [Expressions and functions](expressions.md)).
+
+## Paths
+
+You write a path as a string. Where a `path` or a `list<path>` is
+expected, as for `cxx.sources`, the string becomes a path, and three
+things happen to it:
+
+- It is taken **relative to the directory of the file it is written in**.
+  `"main.cpp"` in `hello/jolt.build` is the workspace path
+  `hello/main.cpp`, which is what `jolt inspect` showed above. A recipe
+  therefore never needs to know where in the workspace it is.
+- It is **normalized**: `"src/../main.cpp"` is `hello/main.cpp` too.
+- It must stay **inside the workspace**. A path that leaves it once
+  normalized is an error naming the path and its location. With
+  `cxx.sources = ["../../main.cpp"]`:
+
+  ```text
+  hello/jolt.build:5:20: the path "../../main.cpp" points outside the workspace
+  ```
+
+Because a value keeps the file it was written in, a path set in one file
+and used in another, as happens with a [preset](presets.md) or a
+[base task](inheritance.md), stays relative to the directory of the file
+that wrote it.
+
+A path has four **members**, which you read with a dot. They are useful
+when one path is made from another; the next page uses `name`:
+
+| Member | For `src/net/socket.cpp` |
+| --- | --- |
+| `stem` | `socket` |
+| `ext` | `.cpp` |
+| `name` | `socket.cpp` |
+| `dir` | `src/net` |
+
+## More about types
+
+The rest of this page is reference material for when you need it. Its
+recipes illustrate one point each. They aren't part of the tutorial
+workspace, and you don't need to type them in; several use features that
+later pages introduce.
+
+### Two types for definitions other than tasks
 
 A rule's param may also have the type `tool`, whose value is a program
 for the rule's commands: `host.<name>` or `task <task>[@<config>]`. It is a
@@ -24,7 +194,7 @@ openssl]`. It is a type of class params only, not of rule, task or preset
 params, lets or map values, and `task` isn't a type on its own; see
 [Dependencies as a param](classes.md#dependencies-as-a-param).
 
-## Optional values
+### Optional values
 
 A param or a let that may hold no value has an optional type, written `T?`
 after a type that isn't a list or a map: `string?`, `bool?`, `int?`,
@@ -83,50 +253,14 @@ JSON `null`.
 
 A param that isn't optional either has a default or must be set.
 
-Decimal size units are an error that suggests the binary unit
-(`12 GB: use 12 GiB`), and so is `m` for minutes (`30 m: use 30 min`).
+### More about paths
 
-## Type checking
+A `*.classes` file is the exception to "relative to the file it is written
+in": a path written in a [class](classes.md) is relative to the directory
+of the component that applies the class, so one class serves components in
+many directories.
 
-Values are checked when a recipe is evaluated. A value whose type differs
-from the type a param or operation expects is an error naming the file,
-line and column, the expected type and the actual type. For example,
-`cxx.sources = true` is reported with the expected type `list<path>` and
-the actual type `bool`.
-
-Operators are strict too: `+` joins two lists, and strings are joined by
-interpolation, not with `+`.
-
-## Paths
-
-You write a path as a string. Where a `path` (or `list<path>`) is expected,
-such as a rule's `cxx.sources` param, the string becomes a path:
-
-- **relative to the directory of the file it is written in**, so
-  `"src/a.cpp"` in `lib/jolt.build` is the workspace path `lib/src/a.cpp`;
-- **normalized**, so `"src/../a.cpp"` is `lib/a.cpp`;
-- **inside the workspace**: a path that leaves the workspace once
-  normalized, such as `"../../outside.cpp"` in a recipe one level below the
-  root, is an error naming the path and its location.
-
-Because a value keeps the file it was written in, a path set in a
-[preset](presets.md) or a [base task](inheritance.md) stays relative to
-that file's directory, wherever it is used.
-
-A `*.classes` file is the exception: a path written in a
-[class](classes.md) is relative to the directory of the component that
-applies the class, so one class serves components in many directories.
-
-A path has these members:
-
-| Member | For `src/net/socket.cpp` |
-| --- | --- |
-| `stem` | `socket` |
-| `ext` | `.cpp` |
-| `name` | `socket.cpp` |
-| `dir` | `src/net` |
-
-Rules use them to name outputs after inputs, as in
+Rules use a path's members to name outputs after inputs, as in
 `outputs = ["${p.stem}.pb.cc", "${p.stem}.pb.h"]` for a file `p`.
 
 A trailing `/`, as a directory a job produces is named, is ignored by

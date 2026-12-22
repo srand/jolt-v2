@@ -1,0 +1,23 @@
+# A C++ library with its tests, in a directory laid out as include/, src/
+# and test/. It generates the library, named like the component, and
+# <name>.test, a program that exits with 0 when the tests pass.
+class cxx_library {
+  # The tasks the library requires.
+  param deps: list<task> = []
+
+  task ${name} {
+    use rule.cxx.library
+    use preset.hello.cxx
+    requires    = deps
+    cxx.sources = glob("src/*.cpp")
+    cxx.headers = glob("include/**/*.h")
+    export headers { incpaths = ["include"] }
+  }
+
+  task ${name}.test {
+    use rule.cxx.executable
+    use preset.hello.cxx
+    requires    = [${name}]
+    cxx.sources = glob("test/*.cpp")
+  }
+}

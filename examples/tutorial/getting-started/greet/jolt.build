@@ -1,0 +1,9 @@
+# A static C++ library. Its headers export makes include/ visible to the
+# tasks that require it.
+task greet {
+  use rule.cxx.library
+  cxx.sources  = glob("src/*.cpp")
+  cxx.headers  = glob("include/**/*.h")
+  cxx.warnings = "all"
+  export headers { incpaths = ["include"] }
+}

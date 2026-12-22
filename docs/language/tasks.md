@@ -1,17 +1,303 @@
 # Tasks, parameters and dependencies
 
-## Tasks
+You have written four tasks by now. This page looks at the task itself:
+how a task takes **parameters**, so that one definition builds several
+variants; how a request on the command line sets them; and what
+`requires` can say beyond a task's name. It builds on
+[Expressions and functions](expressions.md).
 
-A **task** is a named, parameterizable unit of work, defined in a
-`jolt.build` with `task <name> { ... }`. Most tasks apply one or more
-[rules](data-flow.md), which declare the jobs that do the work:
+!!! note "The example"
+    This page starts from `examples/tutorial/expressions/` in the Jolt
+    repository and leaves the workspace as `examples/tutorial/tasks/`. The
+    library learns to greet in Swedish, chosen by a parameter, and to
+    shout, with the help of a second library, `text`, which this page adds
+    in a new directory.
+
+## What the page adds
+
+**A parameter.** `greet` gets a parameter `lang` that chooses the language
+of the greeting, English or Swedish, when the library is built. `hello`
+gets the same parameter and passes it on, so `jolt build hello:lang=sv`
+builds a Swedish program.
+
+**A second library.** `greet` gets a function `Shout`, which returns the
+greeting in upper case. Upper-casing is done by a new library, `text`,
+that `greet` requires. `hello` then depends on `text` through `greet`.
+
+### The new library: text
+
+Create the directory `text` at the workspace root with three files.
+
+**`text/include/text/text.h`**
+
+```cpp
+#pragma once
+
+#include <string>
+
+namespace text {
+
+// s with its ASCII letters in upper case.
+std::string Upper(const std::string& s);
+
+}  // namespace text
+```
+
+**`text/src/text.cpp`**
+
+```cpp
+#include "text/text.h"
+
+namespace text {
+
+std::string Upper(const std::string& s) {
+    std::string out = s;
+    for (char& c : out) {
+        if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+    }
+    return out;
+}
+
+}  // namespace text
+```
+
+Its recipe has nothing new; it is `greet`'s recipe from Getting started
+with another name:
+
+**`text/jolt.build`**
 
 ```jolt
-task net {
+# Small helpers for strings.
+task text {
   use rule.cxx.library
-  cxx.sources = glob("src/*.cpp")
+  cxx.sources  = glob("src/*.cpp")
+  cxx.headers  = glob("include/**/*.h")
+  cxx.warnings = "all"
+  export headers { incpaths = ["include"] }
 }
 ```
+
+You don't register the new directory anywhere. Jolt finds
+`text/jolt.build` the next time it runs.
+
+### greet: a parameter and a dependency
+
+The header declares `Shout`:
+
+**`greet/include/greet/greet.h`**
+
+```cpp
+#pragma once
+
+#include <string>
+
+namespace greet {
+
+// A greeting for name, in the language the library was built for.
+std::string Hello(const std::string& name);
+
+// The greeting for name in upper case.
+std::string Shout(const std::string& name);
+
+// The version of the library, such as "1.2.0".
+std::string Version();
+
+}  // namespace greet
+```
+
+`Hello` takes its first word from a macro, `GREET_WORD`, instead of the
+literal `"Hello"`:
+
+**`greet/src/greet.cpp`**
+
+```cpp
+#include "greet/greet.h"
+
+namespace greet {
+
+std::string Hello(const std::string& name) { return std::string(GREET_WORD) + ", " + name + "!"; }
+
+std::string Version() { return GREET_VERSION; }
+
+}  // namespace greet
+```
+
+`Shout` goes into a source file of its own, which uses `text`:
+
+**`greet/src/shout.cpp`**
+
+```cpp
+#include "greet/greet.h"
+#include "text/text.h"
+
+namespace greet {
+
+std::string Shout(const std::string& name) { return text::Upper(Hello(name)); }
+
+}  // namespace greet
+```
+
+The test checks it. One line is new, the one with `Shout`:
+
+**`greet/src/greet_test.cpp`**
+
+```cpp
+#include <iostream>
+
+#include "greet/greet.h"
+
+// Returns 1 and says what differs when got isn't want.
+static int Check(const std::string& got, const std::string& want) {
+    if (got == want) return 0;
+    std::cerr << "got \"" << got << "\", want \"" << want << "\"\n";
+    return 1;
+}
+
+int main() {
+    int failures = 0;
+    failures += Check(greet::Hello("world"), "Hello, world!");
+    failures += Check(greet::Hello(""), "Hello, !");
+    failures += Check(greet::Shout("world"), "HELLO, WORLD!");
+    std::cout << (failures == 0 ? "greet: all tests passed" : "greet: tests failed") << "\n";
+    return failures == 0 ? 0 : 1;
+}
+```
+
+And the recipe. The task `greet` gets a `param` line with a comment, a
+`requires` line, a second local and a second define; `greet.test` is
+unchanged:
+
+**`greet/jolt.build`**
+
+```jolt
+# A static C++ library that makes greetings.
+#
+# Its headers export makes include/ visible to the tasks that require it.
+task greet {
+  # The language of the greetings.
+  param lang: string in ["en", "sv"] = "en"
+  use rule.cxx.library
+  requires = [text]
+  let version = "1.2.0"
+  let words = { en = "Hello", sv = "Hej" }
+  cxx.sources  = [for f in glob("src/*.cpp") if !ends_with(f.name, "_test.cpp"): f]
+  cxx.headers  = glob("include/**/*.h")
+  cxx.warnings = "all"
+  cxx.defines  = ["GREET_VERSION=\"${version}\"", "GREET_WORD=\"${words[lang]}\""]
+  cxx.flags   += ["-fno-rtti"] # the library uses no run-time type information
+  export headers { incpaths = ["include"] }
+}
+
+# The tests of greet: a program that exits with 0 when they pass.
+task greet.test {
+  use rule.cxx.executable
+  requires     = [greet]
+  cxx.sources  = glob("src/*_test.cpp")
+  cxx.warnings = "all"
+}
+```
+
+### hello: passing the parameter on
+
+The program gets a `--shout` option:
+
+**`hello/main.cpp`**
+
+```cpp
+#include <iostream>
+#include <string>
+
+#include "greet/greet.h"
+
+int main(int argc, char** argv) {
+    std::string name = argc > 1 ? argv[1] : "world";
+    if (name == "--version") {
+        std::cout << "hello, with greet " << greet::Version() << "\n";
+        return 0;
+    }
+    if (name == "--shout") {
+        std::cout << greet::Shout(argc > 2 ? argv[2] : "world") << "\n";
+        return 0;
+    }
+    std::cout << greet::Hello(name) << "\n";
+    return 0;
+}
+```
+
+Its task gets the same `param` line as `greet`, and its `requires` entry
+changes from `greet` to `greet { lang = lang }`:
+
+**`hello/jolt.build`**
+
+```jolt
+# An executable that links the greet library.
+task hello {
+  # The language hello greets in.
+  param lang: string in ["en", "sv"] = "en"
+  use rule.cxx.executable
+  requires       = [greet { lang = lang }]
+  cxx.sources    = ["main.cpp"]
+  cxx.warnings   = "all"
+  cxx.optimize   = "speed"
+  cxx.debug_info = false
+  resources cxx.link {
+    memory  = 512 MiB
+    timeout = 2 min
+  }
+}
+
+# What a bare "jolt build" builds: the program and the tests.
+task default {
+  requires = [hello, greet.test]
+}
+```
+
+### Build it, in two languages
+
+```console
+$ jolt build
+succeeded index . (0.0 s)
+succeeded greet@linux-amd64-gcc cxx.compile src/shout.cpp.o (0.4 s)
+succeeded text@linux-amd64-gcc cxx.compile src/text.cpp.o (0.4 s)
+succeeded greet@linux-amd64-gcc cxx.compile src/greet.cpp.o (0.4 s)
+succeeded hello@linux-amd64-gcc cxx.compile main.cpp.o (0.5 s)
+succeeded greet.test@linux-amd64-gcc cxx.compile src/greet_test.cpp.o (0.5 s)
+succeeded greet@linux-amd64-gcc cxx.archive libgreet.a (0.0 s)
+succeeded text@linux-amd64-gcc cxx.archive libtext.a (0.0 s)
+succeeded greet.test@linux-amd64-gcc cxx.link greet.test (0.1 s)
+succeeded hello@linux-amd64-gcc cxx.link hello (0.1 s)
+build succeeded in 0.7 s
+$ jolt build hello:lang=sv
+succeeded index . (0.0 s)
+succeeded greet:lang=sv@linux-amd64-gcc cxx.compile src/shout.cpp.o (0.4 s)
+succeeded greet:lang=sv@linux-amd64-gcc cxx.compile src/greet.cpp.o (0.4 s)
+succeeded hello:lang=sv@linux-amd64-gcc cxx.compile main.cpp.o (0.4 s)
+succeeded greet:lang=sv@linux-amd64-gcc cxx.archive libgreet.a (0.0 s)
+succeeded hello:lang=sv@linux-amd64-gcc cxx.link hello (0.1 s)
+build succeeded in 0.7 s
+$ .jolt/out/linux-amd64-gcc/hello+lang=sv/bin/hello Jolt
+Hej, Jolt!
+$ .jolt/out/linux-amd64-gcc/hello+lang=sv/bin/hello --shout Jolt
+HEJ, JOLT!
+```
+
+The first build compiles the new library and everything that changed. The
+second builds the Swedish program. Look at what it ran: `greet` was built
+again, now for `lang=sv`, and so was `hello`. `text` wasn't: it has no
+parameter and doesn't depend on the language, so the library from the
+first build serves both programs. [Task instances](#task-instances) below
+explains how Jolt tells.
+
+## Tasks
+
+A **task** is a named unit of work, defined in a `jolt.build` with
+`task <name> { ... }`. Most tasks use one or more
+[rules](data-flow.md), which turn the task's values into the jobs that do
+the work. A task that uses no rule, as `default` does, builds the tasks it
+requires, and building it delivers their artifacts; that makes it a name
+for a group of tasks.
+
+### Task names
 
 A task name is one or more parts joined by `.`, such as `jolt.lib` or
 `gopp.protoc_gen_gopp`. Each part starts with an ASCII letter or `_` and
@@ -26,119 +312,209 @@ name, and the parts don't group tasks or change how names are looked up.
 Task names are unique across the workspace. Two definitions of one name are
 an error naming both files and lines.
 
-A task that uses no rule is useful too. It builds the tasks it requires,
-and building it delivers their artifacts:
-
-```jolt
-# Everything a release needs.
-task release {
-  requires = [app, docs, tools.cli]
-}
-```
+`greet.test` is such a dotted name. Nothing ties it to `greet` except
+what its recipe says.
 
 The task named `default` is what `jolt build` (and a bare `jolt`) builds
-when no task is named. It is an ordinary task, usually one like `release`
-above.
+when no task is named. It is an ordinary task in every other way.
 
 ## Parameters
 
-A task declares **parameters** with `param`:
-
 ```jolt
-# The networking library.
-task net {
-  # Build without optimization, for debugging.
-  param debug: bool = false
-  # The event loop to build in.
-  param backend: string in ["epoll", "io_uring"] = "epoll"
-  use rule.cxx.library
-  cxx.sources = glob("src/*.cpp") + ["backend/${backend}.cpp"]
-  switch debug {
-    case true { cxx.optimize = "none" }
-    case false { cxx.optimize = "speed" }
-  }
-}
+# The language of the greetings.
+param lang: string in ["en", "sv"] = "en"
 ```
 
-The form is `param <name>: <type>`, then optionally `in [...]` with the
-allowed values, then optionally `= <default>`. A parameter without a
-default must be bound; building the task without binding it is an error
-naming the task and the parameter. A value outside the allowed values is
-an error naming the parameter, the value and the allowed values. Given in a
-`requires` entry, as `requires = [lib { backend = "kqueue" }]`, the error
-is at that value, in the recipe that requires the task.
+A task declares a **parameter** with `param`. The line has up to four
+parts:
 
-The task's body reads a parameter by its name, in expressions, in
-interpolation (`${backend}`) and as the subject of a
-[switch](switch.md). A parameter is the task's own input; it is bound only
-on the command line or by a `requires` entry, never assigned in the body.
+| Part | Here | Meaning |
+| --- | --- | --- |
+| `param <name>` | `param lang` | The parameter's name. |
+| `: <type>` | `: string` | Its [type](types.md). |
+| `in [...]` | `in ["en", "sv"]` | Optional: the values it allows. |
+| `= <default>` | `= "en"` | Optional: the value it has when nobody gives one. |
+
+The comment above the line is the parameter's documentation, as for a
+task. `jolt inspect` shows both, with the value the parameter has:
+
+```console
+$ jolt inspect hello:lang=sv
+hello  (hello/jolt.build line 2)
+  An executable that links the greet library.
+
+Parameters
+  lang: string in [en, sv] = en    sv
+      The language hello greets in.
+
+Instance
+  hello:lang=sv@linux-amd64-gcc
+...
+Dependencies
+  greet:lang=sv@linux-amd64-gcc
+...
+```
+
+The task's body reads a parameter by its name, like a local: in an
+expression, in interpolation, and as the subject of a
+[switch](switch.md). `greet` reads `lang` here:
+
+```jolt
+let words = { en = "Hello", sv = "Hej" }
+cxx.defines = ["GREET_VERSION=\"${version}\"", "GREET_WORD=\"${words[lang]}\""]
+```
+
+`words` is a [map](types.md#the-types) from a language to its word.
+`words[lang]` **indexes** the map: it is the value stored under the key
+that `lang` holds, so `"Hej"` when `lang` is `"sv"`. The define is then
+`GREET_WORD="Hej"`. (Indexing is described in full under
+[Indexing](expressions.md#indexing).)
+
+A parameter differs from a local in who sets it. A local is set once, by
+its `let`. A parameter is the task's input: it is set from outside, on the
+command line or by a task that requires this one, and never assigned in
+the task's own body.
+
+Two rules protect you from mistakes:
+
+- A parameter without a default must be given a value; building the task
+  without one is an error naming the task and the parameter.
+- A value outside the allowed values is an error naming the parameter,
+  the value and the allowed values:
+
+  ```console
+  $ jolt build hello:lang=de
+  succeeded index . (0.0 s)
+  hello/jolt.build:4:3: the parameter "lang" can't be "de"; its allowed values are "en", "sv"
+  build failed: 14 succeeded, 1 failed, 0 cancelled
+  ```
 
 ### Binding parameters on the command line
 
-A **build request** names a task, binds parameters after one `:`, as
-`<param>=<value>` separated by commas, and picks a configuration with
-`@<config>`:
+Giving a parameter a value is called **binding** it. A build request
+binds parameters after one `:`, as `<param>=<value>`, with commas between
+several, and may end with `@<config>` to choose the configuration:
 
 ```sh
-jolt build net                                   # defaults: debug=false, backend=epoll
-jolt build net:debug=true
-jolt build net:backend=io_uring,debug=true
-jolt build net:debug=true@linux-arm64-gcc        # in another configuration
-jolt build net@linux-amd64-gcc net@linux-arm64-gcc   # both, in parallel
+jolt build hello                          # lang has its default, en
+jolt build hello:lang=sv
+jolt build hello:lang=sv@linux-amd64-gcc  # in a named configuration
+jolt build hello hello:lang=sv            # both programs, in one build
 ```
 
-Binding a parameter the task doesn't declare is an error listing the
-parameters it does declare. Quote values that your shell would expand:
-`jolt build jolt.verify:filter='DSL001*'`. An unquoted value ends at the
-next `,`, `@` or `:`; a value that holds one of them is quoted inside the
-request, with single or double quotes that aren't part of the value, so the
-shell passes them on: `jolt build "unittests:filter='A*:B*'"`. The form with
-one colon per parameter, `net:backend=io_uring:debug=true`, is an error
-whose hint gives the form with commas.
+Binding a parameter the task doesn't declare is an error that lists the
+ones it does:
+
+```console
+$ jolt build hello:language=sv
+succeeded index . (0.0 s)
+hello/jolt.build:2:1: the task "hello" has no parameter "language" (from the command line); its parameters are: lang
+build failed: 14 succeeded, 1 failed, 0 cancelled
+```
+
+Some details for values that aren't plain words:
+
+- Quote values that your shell would expand:
+  `jolt build tests:filter='Parse*'`.
+- An unquoted value ends at the next `,`, `@` or `:`. A value that holds
+  one of them is quoted inside the request, with single or double quotes
+  that aren't part of the value, so that the shell passes them on:
+  `jolt build "tests:filter='A*:B*'"`.
+- With several parameters, the form is `task:a=1,b=2`. The form with one
+  colon per parameter, `task:a=1:b=2`, is an error whose hint gives the
+  form with commas.
+
+(`tests` and `filter` are made-up names; the example has no such task.)
+
+### Binding parameters in requires
+
+A task that requires another can bind its parameters too, in braces after
+its name. `hello` does:
+
+```jolt
+requires = [greet { lang = lang }]
+```
+
+Read `lang = lang` as "`greet`'s parameter `lang` gets the value of my
+own `lang`". The left side names the required task's parameter; the right
+side is an expression in the requiring task. `greet { lang = "sv" }`
+would require the Swedish library whatever `hello`'s parameter says.
+
+A value outside the allowed values is an error here as well, reported at
+that value, in the recipe that requires the task.
+
+`greet.test` requires plain `greet`, so it tests the library with its
+default, English.
 
 ### Task instances
 
 A **task instance** is a task with every parameter bound, in one
-configuration. It is what Jolt builds and caches. Two requests for the same
-task with the same parameter values, in configurations that agree on every
-attribute the task reads, are one task instance, built once, however many
-paths lead to it.
+configuration. It is the thing Jolt actually builds and caches. The task
+`greet` is a definition; `greet` with `lang=en` in `linux-amd64-gcc` is
+one instance, and `greet` with `lang=sv` another.
 
-In messages, a task instance is written in the command-line form, with
-every parameter: `net:debug=true,backend=epoll@linux-amd64-gcc`. Its named
-artifacts land in `.jolt/out/<config>/<task>/<artifact>/`, where the task
-part gets `+<param>=<value>` for each parameter bound to a value other than
-its default, as in `.jolt/out/linux-amd64-gcc/net+debug=true/archive/`.
+The build's output names instances in the command-line form, leaving out
+parameters that have their default. Look again at the second build above:
+`greet:lang=sv@linux-amd64-gcc` and `hello:lang=sv@linux-amd64-gcc` are
+the Swedish instances.
+
+Two requests for the same task with the same parameter values, in
+configurations that agree on every attribute the task reads, are one task
+instance, built once, however many paths lead to it. In
+`jolt build hello hello:lang=sv` both programs need `text`, and `text` has
+no parameter, so there is one instance of it and its jobs run once.
+
+An instance's named artifacts land in
+`.jolt/out/<config>/<task>/<artifact>/`. The task part gets
+`+<param>=<value>` for each parameter bound to a value other than its
+default, which is where `hello+lang=sv` in the commands above came from.
 
 ## Dependencies: requires
 
-`requires` lists the tasks a task depends on:
+`requires` lists the tasks a task depends on. What a dependency gives the
+task is decided by the task's rules: `rule.cxx.library` and
+`rule.cxx.executable` compile against the dependencies' headers and link
+their libraries. [Named artifacts and dependencies](artifacts.md) shows
+the mechanism.
 
-```jolt
-task app {
-  use rule.cxx.executable
-  requires    = [net, util]
-  cxx.sources = ["main.cpp"]
-}
-```
+The example now has a chain: `hello` requires `greet`, and `greet`
+requires `text`. `hello` doesn't mention `text`, and doesn't have to: its
+link gets `libtext.a` through `greet`, because a library's own
+dependencies are passed on to whoever requires the library.
 
-What a dependency gives the task depends on the rules: `rule.cxx.executable`
-compiles against the dependencies' headers and links their libraries. See
-[Named artifacts and dependencies](artifacts.md). A dependency never makes
-a job wait for more than the artifacts its rules actually read: the compile
-of `main.cpp` waits for the headers of `net`, not for its library.
+A dependency never makes a job wait for more than its rules actually
+read. `shout.cpp` includes `text/text.h`, so its compile waits for
+`text`'s header, which is a file of the workspace and ready at once. It
+doesn't wait for `libtext.a`.
 
 A `requires` entry can do more than name a task:
 
 | Entry | Meaning |
 | --- | --- |
-| `net` | The task `net`, with its defaults, in this task's configuration. |
-| `net { debug = true }` | `net` with parameters bound. |
+| `text` | The task `text`, with its defaults, in this task's configuration. |
+| `greet { lang = "sv" }` | `greet` with parameters bound. |
 | `firmware@cortex-m4-gcc` | `firmware`, built in another configuration. |
 | `firmware@cortex-m4-gcc { debug = true }` | In another configuration, with parameters bound after it. |
 | `codegen@exec` | Built for the execution platform of the jobs that use it, such as a generator that runs during a cross build. |
 | `private zlib` | Visible to this task, but not passed on to the tasks that require this one. |
 | `syslib.openssl` | A library installed on the machine. See [System libraries](../guide/system-libraries.md). |
+
+The example uses the first two. The others belong to larger builds, and
+the sections below describe them; `private` returns in
+[Named artifacts and dependencies](artifacts.md).
+
+Requiring a task that doesn't exist is an error naming the task and the
+location of the entry.
+
+## More about tasks
+
+The rest of this page is reference material for when you need it. Its
+recipes illustrate one point each. They aren't part of the tutorial
+workspace, and you don't need to type them in; several are about building
+for more than one platform, which the example doesn't do, and use
+features that later pages introduce.
+
+### Dependencies in other configurations
 
 ```jolt
 task net {
@@ -223,9 +599,6 @@ execution platform: `jolt build codegen@exec` and
 as in `default_config = host`, `lib@host` or `use config.host`, and a
 `config host` block is an error.
 
-Requiring a task that doesn't exist is an error naming the task and the
-location of the entry.
-
 ### Tasks that require each other
 
 Tasks may require each other, directly or through other tasks. A `requires`
@@ -307,7 +680,8 @@ naming `local`, the value and its location.
 ## Environment variables
 
 A recipe can't read the environment. A task's `env` list names the
-variables of the client's environment that are passed into its jobs; see
-[No hidden inputs](hermetic.md#environment-variables).
+variables of the client's environment (the environment of the `jolt`
+process you start) that are passed into its jobs; the tutorial adds one
+in [No hidden inputs](hermetic.md).
 
 Next: [How values reach rules](data-flow.md).

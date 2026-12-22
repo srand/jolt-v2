@@ -1,0 +1,4 @@
+# Small helpers for strings.
+component text {
+  use class.cxx_library
+}

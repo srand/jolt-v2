@@ -1,0 +1,18 @@
+# An executable that links the greet library.
+task hello {
+  use rule.cxx.executable
+  requires       = [greet]
+  cxx.sources    = ["main.cpp"]
+  cxx.warnings   = "all"
+  cxx.optimize   = "speed"
+  cxx.debug_info = false
+  resources cxx.link {
+    memory  = 512 MiB
+    timeout = 2 min
+  }
+}
+
+# What a bare "jolt build" builds: the program and the tests.
+task default {
+  requires = [hello, greet.test]
+}

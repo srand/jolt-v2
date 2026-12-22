@@ -1,0 +1,8 @@
+# Frames a line of text, for terminals.
+task banner {
+  use rule.cxx.library
+  cxx.sources = ["src/banner.cpp"]
+  cxx.headers = ["include/banner/banner.h"]
+  cxx.defines = ["BANNER_CHAR='*'"]
+  export headers { incpaths = ["include"] }
+}
