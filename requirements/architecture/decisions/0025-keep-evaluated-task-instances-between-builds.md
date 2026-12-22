@@ -1,6 +1,6 @@
 # ADR-0025: Keep evaluated task instances between builds, valid while what their evaluation read is unchanged
 
-- **Status:** proposed
+- **Status:** accepted (2026-12-22)
 - **Date:** 2026-12-22
 - **Requirements:** ENGINE-002, ENGINE-004 (rule 10), ENGINE-019, IDENT-001, IDENT-002, IDENT-004 (draft), CACHE-001, DSL-008, DSL-009; vision.md O1; principles.md (Scale); ADR-0004, ADR-0019
 

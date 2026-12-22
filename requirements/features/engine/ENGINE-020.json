@@ -1,0 +1,62 @@
+{
+  "id": "ENGINE-020",
+  "title": "Use a task instance's kept evaluation while what the evaluation read is unchanged",
+  "type": "functional",
+  "priority": "high",
+  "status": "draft",
+  "intent": "A developer who builds again after changing little doesn't wait for every task of the workspace to be evaluated again: a task instance is evaluated only when something its evaluation read has changed, so the time before a build's first command grows with what changed, not with the size of the workspace (O1, principles.md Scale).",
+  "preconditions": [
+    "Recipes have been discovered and parsed (ENGINE-001), and the workspace index is up to date (DIST-001).",
+    "An earlier build on this machine, by the same build of Jolt, evaluated the task instance."
+  ],
+  "rules": [
+    "When a task instance has been evaluated without an error (ENGINE-002), the client keeps the evaluation in its local cache directory (CACHE-001): what the task's body and its rules gave (its named artifacts, declared jobs, exported environment and warnings, DSL-008, DSL-009, DSL-016) and what it got of the task instances it requires, together with a record of what the evaluation read (rule 2). jolt inspect, jolt list and the language server keep and use kept evaluations as jolt build does.",
+    "The record of what an evaluation read holds: (a) the content hash of the recipe file that defines the task, and of every rules, classes and presets file of the rules directories its workspace sees (DSL-006, DSL-022); (b) the content hash of jolt.workspace, and of each file it includes; (c) the task instance's bound parameters and configuration; (d) each glob the evaluation made, with the paths it matched (DSL-002); (e) each file whose content the evaluation read, with its content hash; (f) each toolchain and host program the evaluation used, with its identity (IDENT-001, IDENT-003, DSL-015); (g) the client's value of each environment variable the evaluation read; (h) the options of the command that the evaluation reads (--salt, -d, --force for the task instances it names); (i) for each task instance it requires, the hash of everything that one gives a task instance that requires it.",
+    "A later evaluation of the same task instance uses the kept evaluation instead of evaluating when every item of the record is the same now, which is checked without evaluating: files and globs against the workspace index, the rest against their values in this build. What the kept evaluation gives is what evaluating would give: the same artifacts, jobs, fingerprints and warnings, and so the same build.",
+    "Item (i) is known for a required task instance once its own kept evaluation is found usable, or once it has been evaluated: a task instance is checked after those it requires. Task instances that require each other (ENGINE-019) use their kept evaluations only if every one of them can; otherwise all of them are evaluated.",
+    "A task instance isn't kept, and is evaluated in every build, when its evaluation failed, when one of its jobs creates jobs (ADR-0004: a for each over a job's outputs, an imported build), or when its evaluation read something that rule 2 doesn't name.",
+    "A kept evaluation is used only by the build of Jolt that wrote it: one written by another build, or that can't be read, is ignored and replaced. Kept evaluations are never sent to the shared cache, a scheduler or a worker.",
+    "jolt build --evaluate (and the same option of jolt inspect, jolt list and jolt generate) evaluates every task instance again, ignoring the kept evaluations, and keeps the new ones. jolt clean removes kept evaluations with the local cache's other entries.",
+    "The local cache keeps at most 4 evaluations of a task instance of a workspace, for the branches a developer switches between, and drops the least recently used; kept evaluations count in the cache's size and are evicted as CACHE-001 says for its other entries.",
+    "With the debug level (-vv), each task instance says whether its kept evaluation is used, and if not, the first item of the record that differs: the file, the glob, the toolchain, the variable, the option or the required task instance, by name.",
+    "With JOLT_CHECK_KEPT=1 in the client's environment, every task instance whose kept evaluation is usable is evaluated too, and the command fails with an error naming the task instance and the first difference if the two aren't the same. This is for Jolt's own tests and for reporting a fault; it isn't faster than --evaluate.",
+    "A warning of an evaluation (ENGINE-002) is printed again in each build that uses the kept evaluation, as if the task instance had been evaluated."
+  ],
+  "invariants": [
+    "IDENT-INV-001",
+    "ENGINE-INV-001"
+  ],
+  "scenarios": [
+    "ENGINE-020-S01",
+    "ENGINE-020-S02",
+    "ENGINE-020-S03",
+    "ENGINE-020-S04",
+    "ENGINE-020-S05",
+    "ENGINE-020-S06",
+    "ENGINE-020-S07",
+    "ENGINE-020-S08",
+    "ENGINE-020-S09",
+    "ENGINE-020-S10"
+  ],
+  "contracts": [],
+  "decisions": [
+    "ADR-0025",
+    "ADR-0004",
+    "ADR-0019"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "integration",
+      "performance"
+    ],
+    "notes": "Drafted 2026-12-22 after ADR-0025 was accepted. Implementation is staged: first the kept evaluation replaces the evaluation of the task's body and the merging of what its dependencies give (about three quarters of instantiate's CPU time in the measured workspace), while the task instance's jobs are still declared in each build; loading a task instance's jobs only when one is needed, and IDENT-004's kept fingerprints, follow."
+  },
+  "open_questions": [
+    "Rule 2 (a) counts every rules, classes and presets file for every task instance, so a change to one of them evaluates the whole workspace again. Recording which rules each evaluation used would be finer; is the coarse rule acceptable for the first release?",
+    "Rule 7: is --evaluate the right name for the option?",
+    "Rule 8: is 4 kept evaluations for each task instance the right number?",
+    "Rule 10: is an environment variable the right switch for the check, or should it be a hidden option?"
+  ]
+}
