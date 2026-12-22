@@ -407,7 +407,7 @@ ones it does:
 
 ```console
 $ jolt build hello:language=sv
-succeeded index . (0.0 s)
+...
 hello/jolt.build:2:1: the task "hello" has no parameter "language" (from the command line); its parameters are: lang
 build failed: 14 succeeded, 1 failed, 0 cancelled
 ```
