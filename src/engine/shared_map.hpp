@@ -60,6 +60,15 @@ public:
     // Whether the two share one map (for tests).
     bool SharesWith(const SharedMap& o) const { return m_ && m_ == o.m_; }
 
+    // The storage, to share read-only, and a map that shares a storage:
+    // what a kept record writes once for the maps that share it (ADR-0025).
+    std::shared_ptr<const map_type> Share() const { return m_; }
+    static SharedMap Sharing(std::shared_ptr<const map_type> shared) {
+        SharedMap m;
+        m.m_ = std::const_pointer_cast<map_type>(std::move(shared));
+        return m;
+    }
+
     friend bool operator==(const SharedMap& a, const SharedMap& b) { return a.m_ == b.m_ || a.get() == b.get(); }
 
 private:
