@@ -1,25 +1,25 @@
 {
   "id": "IDENT-004",
-  "title": "Keep the fingerprints of a task instance's jobs between builds while nothing they depend on has changed",
+  "title": "Keep the fingerprint of a compile between builds while nothing it can depend on has changed",
   "type": "functional",
   "priority": "medium",
   "status": "approved",
-  "intent": "A developer who builds again after changing little waits for lookups in proportion to what changed, not to the number of jobs in the build: a task instance none of whose files or dependencies changed costs one check, not one fingerprint for each of its compiles (O1).",
+  "intent": "A developer who builds again after changing little waits less for lookups: a compile none of whose influences or candidate headers changed gets its fingerprint from what an earlier build kept, without hashing its list of candidate headers or reading its include records (O1).",
   "preconditions": [
     "Task instances have been evaluated and their declared jobs are known (ENGINE-002).",
-    "An earlier build on this machine computed the fingerprints of the task instance's jobs."
+    "An earlier build on this machine found the job's fingerprint."
   ],
   "rules": [
-    "When a build has computed the fingerprint of every job a task instance declares (IDENT-001, IDENT-002), the client keeps them in the local cache as that task instance's kept fingerprints, under a key. A build keeps nothing for a task instance of which one job's fingerprint isn't known when the build ends.",
-    "The key is computed from the task instance's declared jobs as one hash of everything they are declared with (commands, inputs, outputs, candidate headers by path, environment and toolchain, as ENGINE-020 keeps them), the identity of each tool and toolchain program the jobs run as their fingerprints count it (IDENT-001), the content of every workspace file the jobs name as an input or as a candidate header, and the fingerprint of every job of another task instance whose output they read. A change to any of them gives another key. Computing the key computes no job's fingerprint and lists no job's influences.",
-    "The content of the candidate headers a task instance gets from the headers artifacts of the task instances it requires counts in the key as one hash for each of those artifacts, which is computed once in a build, however many task instances see the artifact.",
-    "A lookup (ENGINE-004) of a job whose task instance has kept fingerprints under the key of this build uses the job's kept fingerprint, and reads no include record for it. Every other lookup computes the fingerprint as IDENT-001 and IDENT-002 rule 8 say.",
+    "When a build has found the fingerprint of a job through an include record (IDENT-002 rule 8), or the job has run and its include record is kept, the client keeps the fingerprint in the local cache under a key of the job. Jobs whose fingerprint doesn't depend on include records have no kept fingerprint: computing theirs costs what the key would.",
+    "The key is computed from the job's influences as its base fingerprint counts them (IDENT-001, IDENT-002 rule 3), each as the lookup of this build finds it, except its candidate headers, which count as one hash of the list: each header's path and content. A change to any influence, to the list, or to the content of any candidate header gives another key.",
+    "The hash of a list of candidate headers is computed once in a build for each distinct list, however many jobs have it.",
+    "A lookup (ENGINE-004) of a job that has a kept fingerprint under its key in this build uses it, and reads no include record for the job. Every other lookup finds the fingerprint as IDENT-002 rule 8 says.",
     "A kept fingerprint is the fingerprint that the lookup of IDENT-002 rule 8 would give the job in this build, or would have given it before an include record was dropped (IDENT-002 rule 7): a hit on it is a hit on an artifact of the same inputs (IDENT-INV-001, CACHE-INV-001). A job whose artifact is in neither cache under its kept fingerprint is looked up again as rule 8 says, and executes if that misses.",
     "Using a kept fingerprint counts as a match of the include record it came from, for the order in which include records are dropped (IDENT-002 rule 7), and as a use of the artifact, for the local cache's eviction (CACHE-001).",
     "Kept fingerprints are never sent to the shared cache or to a worker, and a worker never uses them: it computes fingerprints as IDENT-002 rule 11 says.",
     "jolt build --force (ENGINE-007) and --salt (ENGINE-008) use no kept fingerprint for the jobs they make miss. jolt clean removes kept fingerprints with the local cache's other entries (CACHE-001).",
-    "The local cache keeps the kept fingerprints of at most 4 keys for a task instance, and drops the least recently used. An entry that can't be read, or whose format this version of Jolt doesn't write, is ignored and replaced.",
-    "With the debug level (-vv), a lookup that uses a kept fingerprint says so, naming the job and the fingerprint; a task instance whose key has no kept fingerprints says which kind of influence differs from the most recently kept key: its jobs, a workspace file (named), or another task instance's job (named).",
+    "The local cache keeps the kept fingerprints of at most 4 keys for a job, and drops the least recently used. Kept fingerprints count in the cache's size and are evicted as its other entries (CACHE-001). An entry that can't be read, or whose format this version of Jolt doesn't write, is ignored and replaced.",
+    "With the debug level (-vv), a lookup that uses a kept fingerprint says so, naming the job and the fingerprint, and a lookup of a job that could have one says when none is kept under its key.",
     "With JOLT_CHECK_KEPT=1 in the environment (ENGINE-020), a lookup that would use a kept fingerprint also computes the job's fingerprint as IDENT-001 and IDENT-002 rule 8 say, and the build fails, naming the job and both fingerprints, if they differ."
   ],
   "invariants": [
@@ -47,7 +47,7 @@
       "acceptance",
       "unit"
     ],
-    "notes": "Drafted 2026-12-22 from a profile of a workspace of 272 task instances and 6,928 compiles, where the lookups of a fully cached build computed one fingerprint for each compile. Answers of 2026-12-22: kept for a whole task instance; the key is a hash of the declared jobs, not of each job's influences; 4 keys for a task instance; the performance rule is dropped (measured and reported, not a gate); kept in the local cache only."
+    "notes": "Drafted 2026-12-22 from a profile of a workspace of 272 task instances and 6,928 compiles, where the lookups of a fully cached build computed one fingerprint for each compile. Answers of 2026-12-22: kept for a whole task instance; the key is a hash of the declared jobs, not of each job's influences; 4 keys for a task instance; the performance rule is dropped (measured and reported, not a gate); kept in the local cache only. Changed 2026-12-22 with the user's approval: kept for each job and under a key made of the job's own influences, not for a task instance under a hash of its declared jobs. A job's fingerprint also depends on what the machine answers while it is computed (the file of a system library, pkg-config, the identities of host programs and toolchains), which a key computed apart from that would have to compute a second time and could miss."
   },
   "open_questions": []
 }

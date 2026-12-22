@@ -1,5 +1,5 @@
 @IDENT-004
-Feature: Keep the fingerprints of a task instance's jobs between builds while nothing they depend on has changed
+Feature: Keep the fingerprint of a compile between builds while nothing it can depend on has changed
   As a developer who builds again after changing little
   I want lookups to cost in proportion to what changed
   So that a build whose results are cached starts its first command at once
@@ -18,11 +18,11 @@ Feature: Keep the fingerprints of a task instance's jobs between builds while no
     And no lookup says it matched an include record
 
   @IDENT-004-S02
-  Scenario: A changed source sends only its task instance back to include records
+  Scenario: A changed source sends only its compile back to include records
     When "main.cpp" is edited and the user runs "jolt build -vv app"
     Then the compile of "main.cpp" is executed
     And the lookup of each compile of "lib" says it uses a kept fingerprint
-    And the debug output says that "app" has no kept fingerprints because the workspace file "main.cpp" differs
+    And the lookup of the compile of "main.cpp" says that no fingerprint is kept under its key
 
   @IDENT-004-S03
   Scenario: A changed header of a dependency gives the same result as without kept fingerprints
@@ -45,7 +45,7 @@ Feature: Keep the fingerprints of a task instance's jobs between builds while no
 
   @IDENT-004-S06
   Scenario: Kept fingerprints that can't be read are ignored
-    Given the kept fingerprints of "lib" in the local cache have been overwritten with other bytes
+    Given the kept fingerprints of the compiles of "lib" in the local cache have been overwritten with other bytes
     When the user runs "jolt build -vv app"
     Then no command is executed
     And the lookups of the compiles of "lib" match include records
@@ -53,7 +53,7 @@ Feature: Keep the fingerprints of a task instance's jobs between builds while no
 
   @IDENT-004-S07
   Scenario: The check fails a build whose kept fingerprint isn't the job's fingerprint
-    Given the task "lib" was built and its jobs' fingerprints are kept
+    Given the task "lib" was built and its compiles' fingerprints are kept
     And the kept fingerprint of its job "cxx.compile src/a.cpp.o" has been replaced by another
     When the developer runs "jolt build lib" with JOLT_CHECK_KEPT=1 in the environment
     Then the build fails with an error that names the job "cxx.compile src/a.cpp.o", its kept fingerprint and the fingerprint computed for it
