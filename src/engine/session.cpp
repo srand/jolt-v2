@@ -1309,6 +1309,16 @@ private:
         // too, and then share that map (declareJobs).
         std::map<std::string, std::string> own_origins;
         SharedMap<std::string, std::string> passed_origins;
+        // What own_origins and passed_origins hold, so that a task instance
+        // that requires several whose origins hold each other's, as those
+        // that require one another's dependencies do, goes through each
+        // key once rather than once for each (mergeDep). origins_id names
+        // the two maps as they are, 0 when they have no name: a new one
+        // whenever a key is added to them. origins_cover, sorted, has
+        // origins_id and the id of every pair of maps whose keys are all
+        // among these two's.
+        std::uint64_t origins_id = 0;
+        std::shared_ptr<const std::vector<std::uint64_t>> origins_cover;
         // The system libraries tasks that require it link through its
         // archive artifact, by name, with their libs (DSL-018).
         std::map<std::string, std::vector<std::string>> syslibs;
@@ -7973,6 +7983,7 @@ private:
             for (const auto& v : *x) rekeyed.emplace_back(StagedKey(v.producer, v.text), prefix + v.text);
         }
         for (const auto& [k, o] : rekeyed) own.own_origins.emplace(k, o);
+        if (!rekeyed.empty()) renameOriginsLocked(own);
         // The jobs that read what those paths stand for read the created
         // jobs' outputs, and wait for those jobs; those that read none of
         // the creating job's own outputs no longer read it.
@@ -8142,6 +8153,7 @@ private:
             for (const auto& v : *x) rekeyed.push_back({key, {StagedKey(v.producer, v.text), prefix + v.text}});
         }
         for (const auto& [old, nk] : rekeyed) inst.own_origins.emplace(nk.first, nk.second);
+        if (!rekeyed.empty()) renameOriginsLocked(inst);
         for (auto& [other, o] : declared_) {
             if (!o.producers.contains(id) || ids.contains(other)) continue;
             auto reader = std::make_shared<dsl::DeclaredJob>(*o.job);
@@ -9796,6 +9808,23 @@ private:
     // entry of a key the map has: try_emplace of each, but looking for its
     // place from the previous one's, a few entries on, before searching
     // the map.
+    // The ids of task instances' origins (Instance::origins_id), and a new
+    // one for a task instance whose own_origins got a key: those that
+    // hold its earlier keys don't hold that one. Called with mu_ held.
+    std::atomic<std::uint64_t> originsIds_{0};
+    void renameOriginsLocked(Instance& inst) {
+        if (inst.origins_id == 0) return;
+        auto cover = std::make_shared<std::vector<std::uint64_t>>();
+        if (inst.origins_cover) {
+            for (std::uint64_t id : *inst.origins_cover) {
+                if (id != inst.origins_id) cover->push_back(id);
+            }
+        }
+        inst.origins_id = ++originsIds_;
+        cover->push_back(inst.origins_id);  // the newest id: the greatest
+        inst.origins_cover = std::move(cover);
+    }
+
     class SortedAdder {
     public:
         explicit SortedAdder(std::map<std::string, std::string>& to) : to_(to), pos_(to.begin()) {}
@@ -10117,6 +10146,9 @@ private:
         std::map<std::string, dsl::ArtifactFields> depArtifacts, passedUp;
         std::map<std::string, std::string> sessionDeps;  // ENGINE-016: artifact -> its task
         std::map<std::string, std::string> staged, passedOrigins;  // by StagedKey (CXX-001)
+        // The origins (Instance::origins_id) whose keys staged and
+        // passedOrigins hold all of, sorted.
+        std::vector<std::uint64_t> stagedCover, passedCover;
         std::map<std::string, std::vector<std::string>> seenSyslibs, passedSyslibs;  // DSL-018
         SyslibModules seenModules, passedModules, seenModuleHeaders, passedModuleHeaders;  // PKGCONFIG-002, in dependency order
         std::vector<ExportedEnv> seenEnv, passedEnv;  // DSL-016, in dependency order
@@ -10161,14 +10193,29 @@ private:
         // its own files come before those it passes up: its two maps
         // merged in key order, so that each is added from where the
         // previous one was rather than searched for.
-        SortedAdder toStaged(m.staged);
-        std::optional<SortedAdder> toPassed;
-        if (anyPrivate && !private_) toPassed.emplace(m.passedOrigins);
+        // Not the keys of origins a map holds all of already: adding them
+        // again, each of which keeps its file, changes nothing.
+        auto covered = [&](const std::vector<std::uint64_t>& cover) {
+            return dep.origins_id != 0 && std::binary_search(cover.begin(), cover.end(), dep.origins_id);
+        };
+        auto covers = [&](std::vector<std::uint64_t>& cover) {
+            if (dep.origins_id == 0 || !dep.origins_cover) return;
+            std::vector<std::uint64_t> all;
+            all.reserve(cover.size() + dep.origins_cover->size());
+            std::set_union(cover.begin(), cover.end(), dep.origins_cover->begin(), dep.origins_cover->end(), std::back_inserter(all));
+            cover.swap(all);
+        };
+        const bool passes = anyPrivate && !private_;
+        const bool stageIt = !covered(m.stagedCover);
+        const bool passIt = passes && !covered(m.passedCover);
+        std::optional<SortedAdder> toStaged, toPassed;
+        if (stageIt) toStaged.emplace(m.staged);
+        if (passIt) toPassed.emplace(m.passedOrigins);
         auto stage = [&](const std::string& k, const std::string& v) {
-            toStaged.Add(k, v);
+            if (toStaged) toStaged->Add(k, v);
             if (toPassed) toPassed->Add(k, v);
         };
-        {
+        if (stageIt || passIt) {
             auto a = dep.own_origins.begin(), ae = dep.own_origins.end();
             auto b = dep.passed_origins.begin(), be = dep.passed_origins.end();
             while (a != ae || b != be) {
@@ -10182,6 +10229,8 @@ private:
                     ++b;
                 }
             }
+            if (stageIt) covers(m.stagedCover);
+            if (passIt) covers(m.passedCover);
         }
         for (const auto& [k, v] : dep.syslibs) {
             if (parts.noArchives) break;
@@ -10798,6 +10847,7 @@ private:
         SyslibModules seenModules, seenModuleHeaders;  // PKGCONFIG-002, in dependency order
         std::vector<ExportedEnv> seenEnv;  // DSL-016, in dependency order
         SharedMap<std::string, std::string> stagedShared;
+        std::vector<std::uint64_t> passedCover;  // the origins whose keys what it passes up holds all of
         dsl::DirectDeps direct;
         dsl::DirectReads directReads;
         std::map<std::string, std::string> directInstance;  // a direct dependency as the task names it -> its task instance
@@ -10876,6 +10926,7 @@ private:
         // map up when it passes everything up (no private dependency adds
         // to it).
         stagedShared = SharedMap<std::string, std::string>(std::move(staged));
+        passedCover = anyPrivate ? std::move(mg.passedCover) : std::move(mg.stagedCover);
         SharedMap<std::string, std::string> passedShared =
             !anyPrivate || (passedOrigins.size() == stagedShared.size() && passedOrigins == stagedShared.Map()) ? stagedShared
                                                                                                                 : SharedMap(std::move(passedOrigins));
@@ -11191,6 +11242,9 @@ private:
             inst.visible.swap(visible);
             inst.own_origins.swap(ownOrigins);
             inst.passed_origins = passedShared;
+            inst.origins_id = ++originsIds_;
+            passedCover.push_back(inst.origins_id);  // the newest id: the greatest
+            inst.origins_cover = std::make_shared<const std::vector<std::uint64_t>>(std::move(passedCover));
             inst.syslibs.swap(passedSyslibs);
             inst.syslib_modules.swap(passedModules);  // PKGCONFIG-002
             inst.syslib_module_headers.swap(passedModuleHeaders);
