@@ -32,12 +32,24 @@ public:
     // name's beyond Most. A failure to write keeps nothing.
     void Write(const std::string& name, const ident::Digest& key, std::string_view bytes) const;
 
+    // Storage kept apart from the evaluations that refer to it, by its
+    // hash: <root's directory>/blobs/<two characters>/<hash>. As Read and
+    // Write, without a limit; Drop removes one that can't be used.
+    std::optional<std::string> ReadBlob(const ident::Digest& d) const;
+    bool HasBlob(const ident::Digest& d) const;
+    void WriteBlob(const ident::Digest& d, std::string_view bytes) const;
+    void DropBlob(const ident::Digest& d) const;
+    std::string BlobFile(const ident::Digest& d) const;
+
     // The file of name's key, for tests.
     std::string FileOf(const std::string& name, const ident::Digest& key) const;
     // The directory of every checkout's kept evaluations in a local cache.
     static std::string DirOf(const std::string& cache_dir);
 
 private:
+    std::optional<std::string> readFile(const std::string& file) const;
+    bool writeFile(const std::string& file, std::string_view bytes) const;
+
     std::string dir_;  // <cache>/kept/<hash of root>
     ident::Digest build_{};
 };

@@ -61,10 +61,29 @@ public:
     virtual void Add(std::shared_ptr<const void> storage, const char* type, const ident::Digest& d) = 0;
 };
 
+// Big lists and maps kept apart from the records that hold them (ADR-0025:
+// what many task instances share is kept once and referred to): a record
+// then holds the storage's hash, and reading it gives the one storage that
+// every record with that hash shares.
+using ListStorage = std::vector<dsl::Value>;
+using MapStorage = std::map<std::string, std::string>;
+class Blobs {
+public:
+    virtual ~Blobs() = default;
+    // The hash that storage is kept under, once it is kept; nothing for
+    // storage that isn't kept apart, which the record then holds itself.
+    virtual std::optional<ident::Digest> Keep(const std::shared_ptr<const ListStorage>& list) = 0;
+    virtual std::optional<ident::Digest> Keep(const std::shared_ptr<const MapStorage>& map) = 0;
+    // The storage kept under a hash; null if it can't be read.
+    virtual std::shared_ptr<const ListStorage> List(const ident::Digest& d) = 0;
+    virtual std::shared_ptr<const MapStorage> Map(const ident::Digest& d) = 0;
+};
+
 struct Writer {
     std::string out;
     bool digests = false;
     Memo* memo = nullptr;  // with digests, if any
+    Blobs* blobs = nullptr;  // without digests: where big storage is kept apart, if anywhere
 
     void Byte(std::uint8_t b) { out.push_back(static_cast<char>(b)); }
     void Uint(std::uint64_t v) {
@@ -109,6 +128,7 @@ struct Reader {
     std::string_view in;
     std::size_t at = 0;
     bool ok = true;
+    Blobs* blobs = nullptr;  // where storage kept apart is read from
 
     bool Fail() {
         ok = false;
@@ -227,8 +247,11 @@ consteval bool Skipped() {
     return !std::meta::annotations_of_with_type(M, ^^Skip).empty();
 }
 
+template <class U>
+concept Blobbed = std::is_same_v<U, ListStorage> || std::is_same_v<U, MapStorage>;
+
 // Shared storage: 0 for none, 1 and its content the first time, 2 and its
-// number after that.
+// number after that; 3 and its hash for storage kept apart.
 template <class T>
 void PutShared(Writer& w, const std::shared_ptr<T>& p) {
     using U = std::remove_const_t<T>;
@@ -249,6 +272,15 @@ void PutShared(Writer& w, const std::shared_ptr<T>& p) {
         }
         w.out.append(reinterpret_cast<const char*>(d->data()), d->size());
         return;
+    }
+    if constexpr (Blobbed<U>) {
+        if (w.blobs) {
+            if (auto d = w.blobs->Keep(std::shared_ptr<const U>(p))) {
+                w.Byte(3);
+                w.out.append(reinterpret_cast<const char*>(d->data()), d->size());
+                return;
+            }
+        }
     }
     if (auto k = w.Seen<U>(p.get())) {
         w.Byte(2);
@@ -278,6 +310,28 @@ void GetShared(Reader& r, std::shared_ptr<T>& p) {
         auto got = r.Shared<U>(r.Uint());
         if (!r.ok) return;
         p = std::const_pointer_cast<U>(std::move(got));
+        return;
+    }
+    case 3: {
+        if constexpr (Blobbed<U>) {
+            ident::Digest d{};
+            if (!r.blobs || r.Left() < d.size()) {
+                r.Fail();
+                return;
+            }
+            std::memcpy(d.data(), r.in.data() + r.at, d.size());
+            r.at += d.size();
+            std::shared_ptr<const U> got;
+            if constexpr (std::is_same_v<U, ListStorage>) got = r.blobs->List(d);
+            else got = r.blobs->Map(d);
+            if (!got) {
+                r.Fail();
+                return;
+            }
+            p = std::const_pointer_cast<U>(std::move(got));
+        } else {
+            r.Fail();
+        }
         return;
     }
     default:

@@ -1,0 +1,254 @@
+#include "keep/blobs.hpp"
+
+#include <algorithm>
+#include <mutex>
+#include <unordered_map>
+
+namespace jolt::keep {
+
+namespace {
+
+// A chain of bases longer than this isn't followed: files that name each
+// other as their bases would never end.
+constexpr std::size_t longest = 1000000;
+
+template <class T>
+struct IsList : std::is_same<T, ListStorage> {};
+
+}  // namespace
+
+std::optional<ListDelta> DeltaOf(const ListStorage& list, const ListStorage& base) {
+    // Where each value of the base is: its first place, as a list of files
+    // holds each once.
+    std::unordered_map<dsl::Value, std::size_t, dsl::ValueHash> where;
+    where.reserve(base.size());
+    for (std::size_t k = 0; k < base.size(); ++k) where.emplace(base[k], k);
+    ListDelta d;
+    std::size_t fromBase = 0;
+    for (const auto& v : list) {
+        auto it = where.find(v);
+        if (it == where.end() || !dsl::Identical(base[it->second], v)) {
+            if (d.parts.empty() || d.parts.back().run) d.parts.emplace_back();
+            d.parts.back().values.push_back(v);
+            continue;
+        }
+        const std::size_t at = it->second;
+        if (!d.parts.empty() && d.parts.back().run && d.parts.back().start + d.parts.back().count == at) {
+            ++d.parts.back().count;
+        } else {
+            ListDelta::Part part;
+            part.run = true;
+            part.start = at;
+            part.count = 1;
+            d.parts.push_back(std::move(part));
+        }
+        ++fromBase;
+    }
+    // Not worth it for a list that holds little of the base, or holds it
+    // in pieces.
+    if (fromBase * 2 < list.size() || d.parts.size() * 4 > list.size()) return std::nullopt;
+    return d;
+}
+
+std::optional<ListStorage> Apply(const ListDelta& d, const ListStorage& base) {
+    ListStorage out;
+    for (const auto& part : d.parts) {
+        if (!part.run) {
+            out.insert(out.end(), part.values.begin(), part.values.end());
+            continue;
+        }
+        if (part.start > base.size() || part.count > base.size() - part.start) return std::nullopt;
+        out.insert(out.end(), base.begin() + part.start, base.begin() + part.start + part.count);
+    }
+    return out;
+}
+
+std::optional<MapDelta> DeltaOf(const MapStorage& map, const MapStorage& base) {
+    MapDelta d;
+    auto a = map.begin();
+    auto b = base.begin();
+    std::size_t same = 0;
+    while (a != map.end() || b != base.end()) {
+        const int c = a == map.end() ? 1 : b == base.end() ? -1 : a->first.compare(b->first);
+        if (c < 0) {
+            d.added.emplace_back(a->first, a->second);
+            ++a;
+        } else if (c > 0) {
+            d.removed.push_back(b->first);
+            ++b;
+        } else {
+            if (a->second == b->second) ++same;
+            else d.added.emplace_back(a->first, a->second);
+            ++a;
+            ++b;
+        }
+    }
+    if (same * 2 < map.size()) return std::nullopt;
+    return d;
+}
+
+MapStorage Apply(const MapDelta& d, const MapStorage& base) {
+    MapStorage out = base;
+    for (const auto& k : d.removed) out.erase(k);
+    for (const auto& [k, v] : d.added) out.insert_or_assign(k, v);
+    return out;
+}
+
+template <>
+BlobStore::Known<ListStorage>& BlobStore::known<ListStorage>() {
+    return lists_;
+}
+template <>
+BlobStore::Known<MapStorage>& BlobStore::known<MapStorage>() {
+    return maps_;
+}
+
+// A blob's bytes: 0 and the storage, or 1, the base's hash and the delta.
+template <class T>
+std::optional<ident::Digest> BlobStore::keep(const std::shared_ptr<const T>& s, const std::vector<std::shared_ptr<const T>>& bases) {
+    if (!s || s->size() < Least) return std::nullopt;
+    Known<T>& k = known<T>();
+    {
+        std::lock_guard lock(mu_);
+        if (auto it = k.digest.find(s.get()); it != k.digest.end()) return it->second;
+    }
+    // The big ones one at a time: task instances that require each other
+    // are evaluated together and each keeps much the same big lists, and
+    // the first of them is to be there as the base of the others.
+    std::unique_lock big(bigMu_, std::defer_lock);
+    if (s->size() >= Big) big.lock();
+    const ident::Digest digest = DigestOf(*s, memo_);
+    bool kept;
+    {
+        std::lock_guard lock(mu_);
+        kept = k.storage.contains(digest);
+    }
+    if (!kept && !store_->HasBlob(digest)) {
+        // What it may add to: of the bases that are kept, the one nearest
+        // it in size (the last of them: storage of the same record that
+        // differs in a value or two) and the biggest, which most likely
+        // holds the most of it; then the biggest kept in this session,
+        // which does for task instances that require each other. A base
+        // of less than half its size can't hold half of it.
+        std::vector<std::pair<std::shared_ptr<const T>, ident::Digest>> from;
+        {
+            std::lock_guard lock(mu_);
+            std::shared_ptr<const T> nearest, biggest;
+            auto away = [&](const std::shared_ptr<const T>& b) { return b->size() > s->size() ? b->size() - s->size() : s->size() - b->size(); };
+            for (const auto& b : bases) {
+                if (!b || b == s || b->size() * 2 < s->size() || !k.digest.contains(b.get())) continue;
+                if (!nearest || away(b) <= away(nearest)) nearest = b;
+                if (!biggest || b->size() > biggest->size()) biggest = b;
+            }
+            for (const auto& b : {nearest, biggest, k.biggest}) {
+                if (!b || b == s || b->size() * 2 < s->size()) continue;
+                if (std::any_of(from.begin(), from.end(), [&](const auto& f) { return f.first == b; })) continue;
+                from.emplace_back(b, k.digest.at(b.get()));
+            }
+        }
+        std::string bytes;
+        {
+            Writer w;
+            w.Byte(0);
+            Put(w, *s);
+            bytes = std::move(w.out);
+        }
+        const std::size_t whole = bytes.size();
+        for (const auto& [base, baseDigest] : from) {
+            auto delta = DeltaOf(*s, *base);
+            if (!delta) continue;
+            Writer w;
+            w.Byte(1);
+            Put(w, baseDigest);
+            Put(w, *delta);
+            if (w.out.size() < bytes.size()) bytes = std::move(w.out);
+            if (bytes.size() * 8 < whole) break;  // good enough
+        }
+        store_->WriteBlob(digest, bytes);
+    }
+    std::lock_guard lock(mu_);
+    k.digest.emplace(s.get(), digest);
+    auto [it, added] = k.storage.emplace(digest, s);  // holds it: no other storage gets its address
+    if (added && (!k.biggest || s->size() > k.biggest->size())) k.biggest = s;
+    return digest;
+}
+
+// Follows the bases down to storage that is known, or kept whole, then
+// makes each one above it: not by calling itself, as a chain of bases is
+// as long as the chain of task instances that require each other.
+template <class T>
+std::shared_ptr<const T> BlobStore::load(const ident::Digest& want) {
+    using Delta = std::conditional_t<IsList<T>::value, ListDelta, MapDelta>;
+    Known<T>& k = known<T>();
+    auto add = [&](const ident::Digest& d, std::shared_ptr<const T> made) {
+        std::lock_guard lock(mu_);
+        auto [it, added] = k.storage.emplace(d, std::move(made));
+        k.digest.emplace(it->second.get(), d);
+        return it->second;
+    };
+    std::vector<std::pair<ident::Digest, Delta>> above;  // want first
+    std::shared_ptr<const T> base;
+    ident::Digest d = want;
+    for (;;) {
+        {
+            std::lock_guard lock(mu_);
+            if (auto it = k.storage.find(d); it != k.storage.end()) {
+                base = it->second;
+                break;
+            }
+        }
+        bool read = false;
+        ident::Digest next{};
+        if (auto bytes = above.size() < longest ? store_->ReadBlob(d) : std::nullopt) {
+            Reader r(*bytes);
+            const std::uint8_t kind = r.Byte();
+            if (kind == 0) {
+                auto made = std::make_shared<T>();
+                Get(r, *made);
+                if (r.ok && r.at == bytes->size()) base = add(d, std::move(made));
+            } else if (kind == 1) {
+                Delta delta;
+                Get(r, next);
+                Get(r, delta);
+                if (r.ok && r.at == bytes->size()) {
+                    above.emplace_back(d, std::move(delta));
+                    read = true;
+                }
+            }
+        }
+        if (base) break;
+        if (!read) {
+            // One that can't be read is in the way of keeping it again, and
+            // so are those made of it.
+            if (store_->HasBlob(d)) store_->DropBlob(d);
+            for (const auto& [ad, delta] : above) store_->DropBlob(ad);
+            return nullptr;
+        }
+        d = next;
+    }
+    for (std::size_t i = above.size(); i-- > 0;) {
+        std::shared_ptr<T> made;
+        if constexpr (IsList<T>::value) {
+            if (auto list = Apply(above[i].second, *base)) made = std::make_shared<T>(std::move(*list));
+        } else {
+            made = std::make_shared<T>(Apply(above[i].second, *base));
+        }
+        if (!made) {
+            for (std::size_t j = 0; j <= i; ++j) store_->DropBlob(above[j].first);
+            return nullptr;
+        }
+        base = add(above[i].first, std::move(made));
+    }
+    return base;
+}
+
+std::optional<ident::Digest> BlobStore::Keep(const std::shared_ptr<const ListStorage>& list, const std::vector<std::shared_ptr<const ListStorage>>& bases) {
+    return keep<ListStorage>(list, bases);
+}
+std::optional<ident::Digest> BlobStore::Keep(const std::shared_ptr<const MapStorage>& map, const std::vector<std::shared_ptr<const MapStorage>>& bases) {
+    return keep<MapStorage>(map, bases);
+}
+std::shared_ptr<const ListStorage> BlobStore::List(const ident::Digest& d) { return load<ListStorage>(d); }
+std::shared_ptr<const MapStorage> BlobStore::Map(const ident::Digest& d) { return load<MapStorage>(d); }
+
+}  // namespace jolt::keep

@@ -53,6 +53,7 @@
 #include "rust/crates.hpp"
 #include "rust/primitives.hpp"
 #include "ident/hash.hpp"
+#include "keep/blobs.hpp"
 #include "keep/codec.hpp"
 #include "keep/store.hpp"
 #include "sec/client.hpp"
@@ -9885,6 +9886,7 @@ private:
     std::optional<ident::Digest> keptWorkspace_;
     std::map<const dsl::Config*, ident::Digest> keptConfigs_;
     std::optional<keep::Store> keptStore_;
+    std::optional<keep::BlobStore> keptBlobs_;  // with keptStore_
     bool keptStoreMade_ = false;
     std::atomic<std::size_t> keptUsed_{0}, keptEvaluated_{0};
     void renameOriginsLocked(Instance& inst) {
@@ -10782,7 +10784,10 @@ private:
             auto [exe, err] = os::Executable();
             std::optional<ident::Digest> build;
             if (!err) build = executor_ ? executor_->Index().Hash(exe.str()) : ident::HashFile(exe.str());
-            if (build) keptStore_.emplace(opts_.cache_dir.empty() ? cache::DefaultDirectory() : opts_.cache_dir, root_, *build);
+            if (build) {
+                keptStore_.emplace(opts_.cache_dir.empty() ? cache::DefaultDirectory() : opts_.cache_dir, root_, *build);
+                keptBlobs_.emplace(&*keptStore_, &keptMemo_);
+            }
         }
         return keptStore_ ? &*keptStore_ : nullptr;
     }
@@ -11692,7 +11697,10 @@ private:
                 if (store->Has(name, *keptKey)) evaluatedWhy = "its kept evaluation can't be read";
                 else evaluatedWhy = keptOf ? keptMissReason(*store, name, *keptOf) : std::string("its evaluation can't be kept");
             } else {
+                // Its big lists and maps are kept apart, each once.
+                keep::RecordBlobs blobs(&*keptBlobs_);
                 keep::Reader r(*bytes);
+                r.blobs = &blobs;
                 keep::Get(r, disk);
                 keep::Get(r, kept);
                 if (!r.ok || r.at != bytes->size() || !kept.evaluation) evaluatedWhy = "its kept evaluation can't be read";
@@ -11754,7 +11762,22 @@ private:
             if (store && keptKey && keptOf && keepable(*ev.evaluation)) {
                 std::vector<dsl::DiskRead> disk;
                 for (const auto& [what, answer] : diskReads.answers) disk.push_back(dsl::DiskRead{what.first, what.second, answer});
+                // Its big lists and maps are kept apart, each as what it
+                // adds to that of a task instance it requires: the header
+                // lists and maps of staged files it got of them, mostly.
+                keep::RecordBlobs blobs(&*keptBlobs_);
+                for (std::size_t k = 0; k < entries; ++k) {
+                    const Instance* dep = evaluatedDeps[k];
+                    if (!dep) continue;
+                    blobs.maps.push_back(dep->passed_origins.Share());
+                    for (const auto& [art, fields] : dep->visible) {
+                        for (const auto& [f, v] : fields) {
+                            if (v.kind == dsl::Value::Kind::list && v.items.size() >= keep::BlobStore::Least) blobs.lists.push_back(v.items.Share());
+                        }
+                    }
+                }
                 keep::Writer w;
+                w.blobs = &blobs;
                 keep::Put(w, disk);
                 keep::Put(w, ev);
                 store->Write(name, *keptKey, w.out);

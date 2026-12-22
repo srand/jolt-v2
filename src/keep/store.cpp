@@ -35,8 +35,7 @@ std::string Store::FileOf(const std::string& name, const ident::Digest& key) con
     return filepath::Join(dir_, ident::Hex(ident::HashBytes(name)), ident::Hex(key)).str();
 }
 
-std::optional<std::string> Store::Read(const std::string& name, const ident::Digest& key) const {
-    const std::string file = FileOf(name, key);
+std::optional<std::string> Store::readFile(const std::string& file) const {
     auto [data, err] = os::ReadFile(file);
     if (err) return std::nullopt;
     std::string_view all(reinterpret_cast<const char*>(data.data()), data.size());
@@ -45,18 +44,11 @@ std::optional<std::string> Store::Read(const std::string& name, const ident::Dig
     if (all.substr(magic.size(), build_.size()) != bytesOf(build_)) return std::nullopt;
     const std::string_view body = all.substr(0, all.size() - build_.size());
     if (all.substr(body.size()) != bytesOf(ident::HashBytes(body))) return std::nullopt;
-    // The most recently used now.
-    const gopp::time::Time now = gopp::time::Now();
-    (void)os::Chtimes(file, now, now);
     return std::string(body.substr(head));
 }
 
-bool Store::Has(const std::string& name, const ident::Digest& key) const { return !os::Stat(FileOf(name, key)).second; }
-
-void Store::Write(const std::string& name, const ident::Digest& key, std::string_view bytes) const {
-    const std::string file = FileOf(name, key);
-    const std::string dir = filepath::Dir(file).str();
-    if (os::MkdirAll(dir, 0777)) return;
+bool Store::writeFile(const std::string& file, std::string_view bytes) const {
+    if (os::MkdirAll(filepath::Dir(file).str(), 0777)) return false;
     std::string all;
     all.reserve(magic.size() + 2 * build_.size() + bytes.size());
     all.append(magic);
@@ -64,14 +56,38 @@ void Store::Write(const std::string& name, const ident::Digest& key, std::string
     all.append(bytes);
     all.append(bytesOf(ident::HashBytes(all)));
     const std::string tmp = std::format("{}.tmp{}.{}", file, os::Getpid(), tmpCount.fetch_add(1));
-    if (os::WriteFile(tmp, all, 0666)) {
+    if (os::WriteFile(tmp, all, 0666) || os::Rename(tmp, file)) {
         (void)os::Remove(tmp);
-        return;
+        return false;
     }
-    if (os::Rename(tmp, file)) {
-        (void)os::Remove(tmp);
-        return;
-    }
+    return true;
+}
+
+std::optional<std::string> Store::Read(const std::string& name, const ident::Digest& key) const {
+    const std::string file = FileOf(name, key);
+    auto bytes = readFile(file);
+    if (!bytes) return std::nullopt;
+    // The most recently used now.
+    const gopp::time::Time now = gopp::time::Now();
+    (void)os::Chtimes(file, now, now);
+    return bytes;
+}
+
+std::string Store::BlobFile(const ident::Digest& d) const {
+    const std::string hex = ident::Hex(d);
+    return filepath::Join(dir_, "blobs", hex.substr(0, 2), hex).str();
+}
+std::optional<std::string> Store::ReadBlob(const ident::Digest& d) const { return readFile(BlobFile(d)); }
+bool Store::HasBlob(const ident::Digest& d) const { return !os::Stat(BlobFile(d)).second; }
+void Store::WriteBlob(const ident::Digest& d, std::string_view bytes) const { (void)writeFile(BlobFile(d), bytes); }
+void Store::DropBlob(const ident::Digest& d) const { (void)os::Remove(BlobFile(d)); }
+
+bool Store::Has(const std::string& name, const ident::Digest& key) const { return !os::Stat(FileOf(name, key)).second; }
+
+void Store::Write(const std::string& name, const ident::Digest& key, std::string_view bytes) const {
+    const std::string file = FileOf(name, key);
+    const std::string dir = filepath::Dir(file).str();
+    if (!writeFile(file, bytes)) return;
     // The least recently used beyond Most go.
     auto [entries, err] = os::ReadDir(dir);
     if (err) return;

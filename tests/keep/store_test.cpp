@@ -93,3 +93,17 @@ TEST(ENGINE020, Store_KeepsTheFourMostRecentlyUsedOfAName) {
     EXPECT_EQ(store.Read("lib", digest("k2")), "v2");
     (void)gopp::os::RemoveAll(cache);
 }
+
+TEST(ENGINE020, Store_StorageKeptApartIsReadByItsHash) {
+    const std::string cache = tempDir();
+    keep::Store store(cache, "/ws", digest("build"));
+    EXPECT_FALSE(store.HasBlob(digest("a")));
+    EXPECT_FALSE(store.ReadBlob(digest("a")));
+    store.WriteBlob(digest("a"), "storage");
+    EXPECT_TRUE(store.HasBlob(digest("a")));
+    EXPECT_EQ(store.ReadBlob(digest("a")), "storage");
+    EXPECT_FALSE(keep::Store(cache, "/ws", digest("another build")).ReadBlob(digest("a")));
+    store.DropBlob(digest("a"));
+    EXPECT_FALSE(store.HasBlob(digest("a")));
+    (void)gopp::os::RemoveAll(cache);
+}
