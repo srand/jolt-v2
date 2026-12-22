@@ -1,8 +1,24 @@
 # Command line
 
+This page describes every `jolt` command with its arguments, options,
+output and exit codes. [Getting started](../getting-started.md) walks
+through the first builds; come here when you need the exact behaviour of a
+command or an option.
+
 ```text
 jolt [-v...] <command> [options] [arguments]
 ```
+
+The commands fall into three groups:
+
+| Group | Commands |
+| --- | --- |
+| Building, from a workspace | [`jolt build`](#jolt-build), [`jolt monitor`](#jolt-monitor), [`jolt generate`](#jolt-generate), [`jolt clean`](#jolt-clean) |
+| Looking at a workspace | [`jolt list`](#jolt-list), [`jolt inspect`](#jolt-inspect), [`jolt fmt`](#jolt-fmt), [`jolt completion`](#jolt-completion), [`jolt lsp`](#jolt-lsp) |
+| Running and joining a build cluster | [`jolt cache serve`](#jolt-cache-serve), [`jolt cache check`](#jolt-cache-check), [`jolt scheduler`](#jolt-scheduler), [`jolt scheduler check`](#jolt-scheduler-check), [`jolt worker`](#jolt-worker), [`jolt token`](#jolt-token), [`jolt cluster`](#jolt-cluster), [`jolt login`](#jolt-login) |
+
+You need the third group only to share a cache between machines or to
+distribute builds; a build on your own machine needs no server.
 
 Every command accepts `-v` / `--verbose`, before or after the command's
 name, any number of times: once for the verbose level, twice or more
@@ -14,9 +30,35 @@ task `default`, exactly as `jolt build` would. If the workspace has no
 `default` task, or you're outside a workspace, it prints the help and exits
 with 0.
 
+A few terms recur on this page:
+
+- A **task** is a named unit of work that a recipe (`jolt.build`) defines.
+  A task with all of its parameters bound to values, in one configuration,
+  is a **task instance**.
+- A **configuration** is a named set of attributes in `jolt.workspace`
+  that says what to build for and with which toolchain, such as
+  `linux-amd64-gcc`.
+- A **job** is one unit that Jolt schedules and runs, such as one compile
+  or one link. A task instance's rules declare its jobs. A job's name in
+  the build's output is its task instance, its kind (such as
+  `cxx.compile`) and its first output.
+- An **artifact** is the cached output of a job, stored under the job's
+  **fingerprint**: the hash of everything that influences the job's
+  result. A job whose fingerprint the cache already holds doesn't run; it
+  is a cache hit ([Caching and fingerprints](../caching.md)).
+- The **local cache** is on your machine. The **shared cache** is a server
+  that all builds share over the network
+  ([The shared cache](../shared-cache.md)).
+- A build cluster has a **scheduler**, which assigns jobs to **workers**,
+  the processes that run them on other machines
+  ([Remote builds](../remote-builds.md)).
+
 ## Build requests
 
-`jolt build`, `jolt generate compdb`, `jolt inspect` and `jolt clean` take build requests:
+A build request names what a command works on: a task, optionally with
+values for its parameters, the configuration to build it in, and one job
+of it. `jolt build`, `jolt monitor`, `jolt generate compdb`,
+`jolt inspect` and `jolt clean` take build requests:
 
 ```text
 <task>[:<param>=<value>[,<param>=<value>...]][@<config>][:<output>]
@@ -29,6 +71,10 @@ with 0.
 | `@<config>` | The configuration; defaults to `default_config`. | `lib@linux-arm64-gcc` |
 | `:<output>` | (`jolt build` only) Only the job that has this output: one the task declares, or one its creating jobs create. A part after `:` without `=` is an output. An output with `*` or `?` is a pattern that names every job with an output that matches. | `jolt.lib@linux-amd64-gcc:src/cli/main.cpp.o`, `"jolt.lib:src/dsl/**/*.o"` |
 
+In the last row, a creating job is a job that declares further jobs when
+it runs, such as the scan that finds what a C++ module source imports and
+then creates its compile.
+
 Example: `examples/requests` in the Jolt repository shows each part of a request, and `jolt inspect`.
 
 Jolt prints a task instance in the same form, with only the parameters
@@ -40,13 +86,18 @@ value that holds `,`, `:`, `@`, a space or a quote is printed quoted, as
 
 ### Changing a parameter's default: -d
 
-`jolt build`, `jolt generate compdb`, `jolt inspect` and `jolt clean` take `-d` (`--default`)
-`<task>:<param>=<value>[,<param>=<value>...]`, any number of times. It
-changes the default of the task's parameter for the whole command: every
-instance of the task, in every configuration, whose request or requires
-entry doesn't bind the parameter gets the value, as if the task declared it
-as its default, and a parameter without a default no longer has to be
-bound. A binding in a request or a requires entry always wins over `-d`.
+A parameter binding in a request reaches only the requested task. To
+build a dependency differently, wherever it is required from, change its
+parameter's default for one command with `-d` (`--default`).
+`jolt build`, `jolt generate compdb`, `jolt inspect` and `jolt clean` take
+`-d <task>:<param>=<value>[,<param>=<value>...]`, any number of times.
+
+- It changes the default of the task's parameter for the whole command.
+  Every instance of the task, in every configuration, whose request or
+  `requires` entry doesn't bind the parameter gets the value, as if the
+  task declared it as its default.
+- A parameter without a default no longer has to be bound.
+- A binding in a request or a `requires` entry always wins over `-d`.
 
 ```sh
 jolt build -d lib:debug=true app test   # every lib that app and test reach, unless it binds debug
@@ -56,18 +107,23 @@ jolt build -d "lib:pattern='A*:B*'" lib  # quoted as in a request
 An instance whose parameter gets its value from `-d` is the same task
 instance, with the same fingerprints, as one whose request binds the value:
 `jolt build -d lib:debug=true lib` hits what `jolt build lib:debug=true`
-stored. The value isn't the parameter's default where Jolt leaves out
-parameters at their default, so it shows in printed task instances and in
+stored. Where Jolt leaves out parameters that are at their default, the
+default it compares with is the one the task declares, not the one `-d`
+gives. So a value from `-d` shows in printed task instances and in
 `.jolt/out`. `jolt inspect` shows the value as coming from the option; with
 `--json` the parameter has the origin
 `{"kind": "option", "name": "-d lib:debug=true", "others": false}`.
 
 `-d` is checked once every recipe has been parsed, before any task instance
-is instantiated. A task that doesn't exist, a parameter the task doesn't
-declare, a value of the wrong type or outside the allowed values, or the
-same parameter given two different values, is an error naming the option,
-with exit code `2`; so is an argument with `@<config>` or `:<output>`, or
-without a parameter. `jolt list` doesn't take `-d`. With `-v`, the check
+is instantiated. Each of these is an error naming the option, with exit
+code `2`:
+
+- a task that doesn't exist, or a parameter the task doesn't declare;
+- a value of the wrong type or outside the allowed values;
+- the same parameter given two different values;
+- an argument with `@<config>` or `:<output>`, or without a parameter.
+
+ `jolt list` doesn't take `-d`. With `-v`, the check
 shows as the job `check -d` followed by the options' arguments, separated
 by commas: `check -d lib:debug=true,net:opt=2`.
 
@@ -78,7 +134,15 @@ jolt build [options] [<request>...]
 ```
 
 Builds the requested task instances, or the task `default` if none is
-given, and what they require.
+given, and what they require. For each job, Jolt computes the fingerprint
+and looks it up in the cache; only the jobs that miss run. The requested
+tasks' named artifacts are then placed in `.jolt/out/<config>/<task>/`
+([Files Jolt writes](#files-jolt-writes)).
+
+The table lists the options. The sections after it describe
+[what the build prints](#what-it-prints), how it
+[stops](#stopping-a-build), and the [build modes](#build-modes) that say
+where its jobs run.
 
 | Option | Meaning |
 | --- | --- |
@@ -100,98 +164,130 @@ given, and what they require.
 | `--email-when=<when>` | When this build sends its [email report](workspace.md#email-reports): `always`, `failure` or `never`, replacing the `when` of `client.conf` and `jolt.workspace`. It never turns reports on and sets no recipient. Without an `email` block in `client.conf`, with another value, or with `--no-email` it is an error (exit code `2`). |
 | `--no-email` | Send no [email report](workspace.md#email-reports) of this build. |
 
-What it prints:
+### What it prints
 
-- **Default level**: one line per job that ran a command, when it
-  finishes, such as
-  `succeeded lib@linux-amd64-gcc cxx.compile a.cpp.o (1.2 s)`, followed by
-  the job's output if it printed any (always, for a failed job). What the
-  job's commands wrote to stdout goes to jolt's stdout, and what they wrote
-  to stderr to jolt's stderr, in the order jolt read it (the two are read
-  separately, so output written to both within a short time may change
-  order). When stderr is a terminal and `NO_COLOR` isn't set to a value,
-  that stderr output is red, and when stdout is a terminal and `NO_COLOR`
-  isn't set, a job's stdout output is grey (Jolt's own lines aren't
-  coloured); the logs and the stored output have no
-  colour codes. Output of one job is never interleaved with another's, on
-  either stream. Cache hits print nothing.
-  A job's output is printed in one piece with its line when it finishes
-  (`--mute` hides that of a succeeded job). The output window that showed
-  running jobs' output as they wrote it is disabled for now.
-  When stdout isn't a terminal, a job that executes commands and has written nothing for a
-  while is reported with `running <job> (<time>)` on stdout, such as
-  `running lib cxx.link liblib.a (1 min 2 s)`, again after each further interval
-  of silence; the interval is `running_interval` in
-  [`client.conf`](workspace.md#clientconf-your-own-cluster), 60 s by
-  default. These lines are not in `jolt.log`.
-  On a terminal, a status line at the bottom counts succeeded, cached,
-  running, waiting and failed jobs, and names the job that has been
-  running longest. Above it, while jobs download or upload, a transfer
-  line for each: the downloads of `rule.http.get`, the fetches of
+`jolt build` has three levels of output: the default, verbose (`-v`) and
+debug (`-vv`). Each level adds to the one before.
+
+#### Default level
+
+**Job lines.** One line per job that ran a command, when it finishes, such
+as `succeeded lib@linux-amd64-gcc cxx.compile a.cpp.o (1.2 s)`, followed
+by the job's output if it printed any (always, for a failed job). Cache
+hits print nothing.
+
+- What the job's commands wrote to stdout goes to jolt's stdout, and what
+  they wrote to stderr to jolt's stderr, in the order jolt read it. The
+  two are read separately, so output written to both within a short time
+  may change order.
+- When stderr is a terminal and `NO_COLOR` isn't set to a value, that
+  stderr output is red, and when stdout is a terminal and `NO_COLOR` isn't
+  set, a job's stdout output is grey. Jolt's own lines aren't coloured,
+  and the logs and the stored output have no colour codes.
+- Output of one job is never interleaved with another's, on either
+  stream. A job's output is printed in one piece with its line when it
+  finishes (`--mute` hides that of a succeeded job). The output window
+  that showed running jobs' output as they wrote it is disabled for now.
+
+**Running lines.** When stdout isn't a terminal, as in CI, a job that
+executes commands and has written nothing for a while is reported with
+`running <job> (<time>)` on stdout, such as
+`running lib cxx.link liblib.a (1 min 2 s)`, and again after each further
+interval of silence. The interval is `running_interval` in
+[`client.conf`](workspace.md#clientconf-your-own-cluster), 60 s by
+default. These lines are not in `jolt.log`.
+
+**The status line.** On a terminal, a status line at the bottom counts
+succeeded, cached, running, waiting and failed jobs, and names the job
+that has been running longest.
+
+**Transfer lines.** Above the status line, while jobs download or upload,
+there is a transfer line for each, such as
+`↓ boost.src http.get boost_1_86_0.tar.gz ━━━╸─────────── 22% 31.0/141 MB 12.0 MB/s`.
+
+- The transfers shown are the downloads of `rule.http.get`, the fetches of
   `rule.git`, the Go modules and crates Jolt fetches, and the blobs
-  `rule.oci.pull` downloads and `rule.oci.push` uploads, such as
-  `↓ boost.src http.get boost_1_86_0.tar.gz ━━━╸─────────── 22% 31.0/141 MB 12.0 MB/s`
-  (`↑` for an upload; the rate is over the last 2 s; without a known
-  total, only the bytes and the rate; a `rule.git` fetch, a Go modules
-  or crates fetch has no total). At most 4 transfer lines are shown,
-  then `and <n> more transfers` (`and 1 more transfer` for one). A transfer line goes when its transfer
-  ends, before the job's own line. Transfers of the shared cache and of
-  `--remote` builds have none, and nothing of this is written when
-  stdout isn't a terminal: no status line, no transfer lines and no
-  escape codes on stdout (none on stderr either when it isn't a terminal). The status and transfer lines are redrawn in place 5
-  times a second, each change in one write in synchronized output, cut
-  to the terminal's width (read again before each redraw, so a resized
-  terminal is followed), with the cursor hidden meanwhile and shown again
-  when the build ends or is interrupted. The client's own work is reported as
-  jobs of their own kinds, with a line in the same format when it ends:
-  `nix.prepare <shell file>` (preparing the Nix environment),
-  `index <workspace root>` (indexing the workspace, `.` when you build
-  from its root), `toolchain.discover <configuration>` for a C/C++
-  toolchain, `toolchain.discover <configuration> go` and
-  `toolchain.discover <configuration> rust` (each with
-  ` in <image digest>` for a toolchain in an image), `image.unpack
-  <image digest> of <task>`, `stage <job>` (placing and checking a job's
-  dependency artifacts), and `download <job>` and `upload <job>` (an
-  artifact downloaded from or uploaded to the shared cache), such as
-  `succeeded nix.prepare shell.nix (1.6 s)`. At this level such a line is
-  printed only when the work did more than check what Jolt kept: when
-  `nix-instantiate` or `nix-shell` ran, a toolchain's drivers ran, a file
-  was hashed, an image was unpacked, an artifact was downloaded or
-  uploaded, or a job was staging for a second or more. Work that fails
-  prints `failed <kind> <name> (<time>)` at every level, followed by its
-  error. `nix.prepare`, `index`, `toolchain.discover` and `image.unpack`
-  count as jobs in the status line and in a failed build's counts; a job
-  being staged counts as waiting.
-- **Verbose** (`-v`): each job that ran a command also says how long it
-  was staging, on the machine that ran it, such as
-  `succeeded lib@linux-amd64-gcc cxx.compile a.cpp.o (1.0 s, staged in 3.2 s)`;
-  every line of the client's own work, `nix.prepare` and
-  `toolchain.discover` ending their name with `: kept` when they used
-  what was kept, such as `succeeded nix.prepare shell.nix: kept (0.0 s)`;
-  also a line for each job that discovers, parses,
-  instantiates, looks up (ending in `: hit` or `: miss`) or fetches, and,
-  when the build starts, its [build mode](#build-modes) and where it was
-  selected, such as `mode remote-only from -rr`,
+  `rule.oci.pull` downloads and `rule.oci.push` uploads. Transfers of the
+  shared cache and of `--remote` builds have no line.
+- `↑` marks an upload. The rate is over the last 2 s. Without a known
+  total, only the bytes and the rate are shown; a `rule.git` fetch, a Go
+  modules or crates fetch has no total.
+- At most 4 transfer lines are shown, then `and <n> more transfers`
+  (`and 1 more transfer` for one).
+- A transfer line goes when its transfer ends, before the job's own line.
+
+Nothing of this is written when stdout isn't a terminal: no status line,
+no transfer lines and no escape codes on stdout (none on stderr either
+when it isn't a terminal). The status and transfer lines are redrawn in
+place 5 times a second, each change in one write in synchronized output,
+cut to the terminal's width (read again before each redraw, so a resized
+terminal is followed), with the cursor hidden meanwhile and shown again
+when the build ends or is interrupted.
+
+**The client's own work.** Besides running jobs, the client prepares the
+build itself. That work is reported as jobs of their own kinds, with a
+line in the same format when it ends, such as
+`succeeded nix.prepare shell.nix (1.6 s)`:
+
+| Line | The work |
+| --- | --- |
+| `nix.prepare <shell file>` | Preparing the Nix environment. |
+| `index <workspace root>` | Indexing the workspace, that is, hashing its files (`.` when you build from its root). |
+| `toolchain.discover <configuration>` | Discovering a C/C++ toolchain by running its drivers; `toolchain.discover <configuration> go` and `toolchain.discover <configuration> rust` for those toolchains. Each has ` in <image digest>` for a toolchain in an image. |
+| `image.unpack <image digest> of <task>` | Unpacking the image that a configuration's jobs run in. |
+| `stage <job>` | Staging a job: placing and checking its dependency artifacts before it runs. |
+| `download <job>`, `upload <job>` | An artifact downloaded from or uploaded to the shared cache. |
+
+At this level such a line is printed only when the work did more than
+check what Jolt kept: when `nix-instantiate` or `nix-shell` ran, a
+toolchain's drivers ran, a file was hashed, an image was unpacked, an
+artifact was downloaded or uploaded, or a job was staging for a second or
+more. Work that fails prints `failed <kind> <name> (<time>)` at every
+level, followed by its error. `nix.prepare`, `index`, `toolchain.discover`
+and `image.unpack` count as jobs in the status line and in a failed
+build's counts; a job being staged counts as waiting.
+
+#### Verbose (`-v`)
+
+- Each job that ran a command also says how long it was staging, on the
+  machine that ran it, such as
+  `succeeded lib@linux-amd64-gcc cxx.compile a.cpp.o (1.0 s, staged in 3.2 s)`.
+- Every line of the client's own work is printed. `nix.prepare` and
+  `toolchain.discover` end their name with `: kept` when they used what
+  was kept, such as `succeeded nix.prepare shell.nix: kept (0.0 s)`.
+- There is also a line for each job that discovers, parses, instantiates,
+  looks up (ending in `: hit` or `: miss`) or fetches.
+- When the build starts, it prints its [build mode](#build-modes) and
+  where it was selected, such as `mode remote-only from -rr`,
   `mode remote from /home/me/.config/jolt/client.conf line 1` or
-  `mode local by default`, and the scheduler, shared cache and `ca` it
-  uses, each with the file that set it, `jolt.workspace` or your
+  `mode local by default`.
+- It prints the scheduler, shared cache and `ca` it uses, each with the
+  file that set it, `jolt.workspace` or your
   [`client.conf`](workspace.md#clientconf-your-own-cluster), such as
-  `cache https://10.200.0.100:9190 from /home/me/.config/jolt/client.conf`,
-  and, with an [email report](workspace.md#email-reports), its `to`, `cc`,
-  `bcc` and `when`, each with where it came from, such as
+  `cache https://10.200.0.100:9190 from /home/me/.config/jolt/client.conf`.
+- With an [email report](workspace.md#email-reports), it prints its `to`,
+  `cc`, `bcc` and `when`, each with where it came from, such as
   `email when failure from --email-when`.
-- **Debug** (`-vv`): also each lookup's fingerprint and result, and for
-  each job about to run, its complete command, environment, working
-  directory and the paths its sandbox allows.
+
+#### Debug (`-vv`)
+
+Also each lookup's fingerprint and result, and for each job about to run,
+its complete command, environment, working directory and the paths its
+sandbox allows.
+
+#### The last line
 
 If any job ran, the last line gives the total time:
 `build succeeded in 4.2 s`, or
 `build failed in 42 s: 120 succeeded, 1 failed, 7 cancelled`. A failed
 build first lists each failed job with its error.
 
+### Building one job
+
 A single-job request (`:<output>`) runs that job and the jobs it reads
 from, prints its line even on a cache hit, and places nothing in
-`.jolt/out`. The output may also be that of a job a creating job makes
+`.jolt/out`. Use it to build one object file, for example, without
+building the rest of the task. The output may also be that of a job a creating job makes
 when it runs (`cxx.scan`, `googletest.list`, `go.list`, `rust.list`,
 `cmake.import`, `meson.import`), such as the compile of a C++ module
 source: when no declared job has it, every creating job of the task
@@ -218,48 +314,67 @@ Quote a request with a pattern where the shell would expand it itself:
 zsh by default, and bash with `failglob`, refuse a word that matches no
 file. For example `jolt build "jolt.lib:src/dsl/*"`.
 
+### With a shared cache
+
 With a shared cache in `jolt.workspace` or `client.conf`, and in any build
 mode but local-only, a lookup that misses the local
 cache asks the shared cache, and a hit is downloaded into the local cache.
-If the token may write (a ci or worker token), the artifact of every job
-that ran is uploaded in the background, and the build waits for its
-uploads before it exits; a failed upload is a warning, never a failure. A
-shared cache that is unreachable, refuses the token, or has no token to
-use is a single warning; the build goes on without it and tries it again
-after 30 s. See [The shared cache](../shared-cache.md).
+The client presents its token, the credential that
+[`jolt login`](#jolt-login) stores. If the token may write (a ci or worker
+token), the artifact of every job that ran is uploaded in the background,
+and the build waits for its uploads before it exits; a failed upload is a
+warning, never a failure. A shared cache that is unreachable, refuses the
+token, or has no token to use is a single warning; the build goes on
+without it and tries it again after 30 s. See
+[The shared cache](../shared-cache.md).
+
+### Stopping a build
 
 Interrupting with Ctrl-C (SIGINT) or SIGTERM stops scheduling, as a failure
 does, also with `--keep-going`. When the build stops, after a failure or
-the first Ctrl-C, only three kinds of work finish: jobs whose commands are
-running, which publish their artifacts; the downloads and transfers Jolt
-performs itself for a job (`rule.http.get`, `rule.git`, Go modules and
-crates, `rule.oci.pull` and `rule.oci.push`); and the uploads to the shared
-cache of jobs that succeeded. Every other job is cancelled at once, even
-while it runs: lookups (with their lookups and downloads in the shared
-cache, which print `cancelled download <job> (<time>)`), jobs waiting for
-their CPUs or being staged, toolchain discovery (whose drivers are
-stopped, `cancelled toolchain.discover <configuration> (<time>)`), and the
-placing of artifacts in `.jolt/out`. None of them publishes or places
-anything. The first Ctrl-C prints, above the status line and into
-`jolt.log`, what the build waits for:
-`interrupted: waiting for 3 running jobs; interrupt again to cancel them`,
-counting only the jobs that may finish (`1 running job` for one,
-`interrupted` alone when none is); from then on the status line counts
-only those as running. The
-jobs' processes don't get the Ctrl-C: they run in a process group of their
-own, as does the `git` of a `rule.git` checkout. A second Ctrl-C cancels
-the running jobs too: their sandboxes are killed, and the work Jolt does
-itself without a command stops at once, the downloads of `rule.http.get`,
-the fetches of `rule.git` (`git` is killed), the Go modules and crates it
-fetches, and the transfers of `rule.oci.pull` and `rule.oci.push`. Each
-prints `cancelled <job> (<time>)`, and nothing they did is published; with
-`--remote`, the scheduler cancels them on the workers. Artifacts that were
-built or fetched but not yet placed in `.jolt/out` when the build stopped
-aren't placed: they stay in the local cache, and the next build places
-them without running their jobs. Once the build has ended, Ctrl-C stops
-the wait for uploads to the shared cache, and those not finished are
-dropped. An interrupted build exits with `130`, whatever its jobs' states,
-after the summary of a failed build, such as `build failed in 12 s: 40
+the first Ctrl-C, only three kinds of work finish:
+
+- jobs whose commands are running, which publish their artifacts;
+- the downloads and transfers Jolt performs itself for a job
+  (`rule.http.get`, `rule.git`, Go modules and crates, `rule.oci.pull` and
+  `rule.oci.push`);
+- the uploads to the shared cache of jobs that succeeded.
+
+Every other job is cancelled at once, even while it runs, and none of them
+publishes or places anything:
+
+- lookups, with their lookups and downloads in the shared cache, which
+  print `cancelled download <job> (<time>)`;
+- jobs waiting for their CPUs or being staged;
+- toolchain discovery, whose drivers are stopped
+  (`cancelled toolchain.discover <configuration> (<time>)`);
+- the placing of artifacts in `.jolt/out`.
+
+The first Ctrl-C prints, above the status line and into `jolt.log`, what
+the build waits for:
+`interrupted: waiting for 3 running jobs; interrupt again to cancel them`.
+It counts only the jobs that may finish (`1 running job` for one,
+`interrupted` alone when none is), and from then on the status line counts
+only those as running. The jobs' processes don't get the Ctrl-C: they run
+in a process group of their own, as does the `git` of a `rule.git`
+checkout.
+
+A second Ctrl-C cancels the running jobs too. Their sandboxes are killed,
+and the work Jolt does itself without a command stops at once: the
+downloads of `rule.http.get`, the fetches of `rule.git` (`git` is killed),
+the Go modules and crates it fetches, and the transfers of `rule.oci.pull`
+and `rule.oci.push`. Each prints `cancelled <job> (<time>)`, and nothing
+they did is published; with `--remote`, the scheduler cancels them on the
+workers.
+
+Artifacts that were built or fetched but not yet placed in `.jolt/out`
+when the build stopped aren't placed: they stay in the local cache, and
+the next build places them without running their jobs. Once the build has
+ended, Ctrl-C stops the wait for uploads to the shared cache, and those
+not finished are dropped.
+
+An interrupted build exits with `130`, whatever its jobs' states, after
+the summary of a failed build, such as `build failed in 12 s: 40
 succeeded, 0 failed, 25 cancelled`.
 
 Exit codes: `0` succeeded, `1` failed, `2` an error before the build
@@ -293,25 +408,35 @@ starts, with an error naming the mode and where it was selected, such as
 jolt.workspace or client.conf`. The mode is part of no fingerprint: a job
 has the same fingerprint, and shares its artifact, in every mode.
 
-With `--remote` (either remote mode), the client still discovers, parses and looks up every job
-itself, and sends each job that has to execute to the scheduler as soon as
-its lookup misses, while it pushes the workspace files the job declares to
-the shared cache. A lookup counts only the shared cache: an artifact that
-only the local cache holds is built again on the cluster. Workers' output
-is shown as a local job's, stdout and stderr apart, and requested artifacts are fetched from the
-shared cache into `.jolt/out`. Jobs that create jobs from an artifact
-(`cmake.import`, `meson.import`) still run on the client. The client also
-runs the build's cluster jobs that no free worker can take, with the CPUs
-and memory it has free (`-j` limits them), unless the mode is
-remote-only (`-rr`) or the build uses a jobserver. If the
-connection drops, the client attaches to its build again, and resubmits
-it if the scheduler restarted; an unreachable scheduler is tried 8 times
-over about 150 s. `--remote` exits with `2` before the build starts when
-neither `jolt.workspace` nor `client.conf` names a scheduler (see
-[Build modes](#build-modes)) or a shared cache, when no token is configured or the
-token file can be read by others, when the scheduler refuses the build
-(a priority the token doesn't allow, another fingerprint format version)
-or stays unreachable. See [Remote builds](../remote-builds.md).
+With `--remote` (either remote mode), the work is split between the client
+and the cluster:
+
+- The client still discovers, parses and looks up every job itself.
+- It sends each job that has to execute to the scheduler as soon as its
+  lookup misses, while it pushes the workspace files the job declares to
+  the shared cache, where the workers fetch them.
+- A lookup counts only the shared cache: an artifact that only the local
+  cache holds is built again on the cluster.
+- Workers' output is shown as a local job's, stdout and stderr apart, and
+  requested artifacts are fetched from the shared cache into `.jolt/out`.
+- Jobs that create jobs from an artifact (`cmake.import`, `meson.import`)
+  still run on the client.
+- The client also runs the build's cluster jobs that no free worker can
+  take, with the CPUs and memory it has free (`-j` limits them), unless
+  the mode is remote-only (`-rr`) or the build uses a jobserver.
+- If the connection drops, the client attaches to its build again, and
+  resubmits it if the scheduler restarted; an unreachable scheduler is
+  tried 8 times over about 150 s.
+
+`--remote` exits with `2` before the build starts when:
+
+- neither `jolt.workspace` nor `client.conf` names a scheduler (see
+  above) or a shared cache;
+- no token is configured, or the token file can be read by others;
+- the scheduler refuses the build (a priority the token doesn't allow,
+  another fingerprint format version) or stays unreachable.
+
+See [Remote builds](../remote-builds.md).
 
 ## jolt monitor
 
@@ -319,13 +444,16 @@ or stays unreachable. See [Remote builds](../remote-builds.md).
 jolt monitor [options] [<request>...]
 ```
 
-Builds the requests as `jolt build` does, then watches the files of the
-workspace that the build read and builds the same requests again, with the
-same options, each time one of them changes, until you press Ctrl-C. It
-takes `jolt build`'s requests and options (`-j`, `-k`, `-d`, `--remote`
-and the others), with no request the task `default`, except `--email-when`
-and `--no-email`: `jolt monitor` sends no email report, and either option
-is a usage error (exit code `2`).
+`jolt monitor` rebuilds when you save a file, so that you see the result
+of an edit without running `jolt build` again. It builds the requests as
+`jolt build` does, then watches the files of the workspace that the build
+read and builds the same requests again, with the same options, each time
+one of them changes, until you press Ctrl-C.
+
+It takes `jolt build`'s requests and options (`-j`, `-k`, `-d`, `--remote`
+and the others); with no request it builds the task `default`. The
+exceptions are `--email-when` and `--no-email`: `jolt monitor` sends no
+email report, and either option is a usage error (exit code `2`).
 
 ```text
 $ jolt monitor app
@@ -337,49 +465,64 @@ changed: app/src/main.cpp
 ```
 
 What it watches are the inputs of the last build, in the workspace and its
-included workspaces: every file whose content is in a job's fingerprint
-(with the headers a C or C++ compile read), every recipe, rules file and
-`jolt.workspace` the build parsed, every directory it listed for a
-`glob` or a directory input, and every rules directory it read `.rules` and
-`.classes` files from, so that a file created, deleted or renamed there
-counts too (a new rules file starts a build). A file's change is its
-content, size or modification time changing, or the file being deleted or
-renamed. Nothing outside the workspace is watched (toolchains, host
-programs, `client.conf`, the Nix store), nor anything under `.jolt` or in
-a directory that a workspace's `exclude` list excludes (each included
-workspace's own list). The operating system notifies the
+included workspaces:
+
+- every file whose content is in a job's fingerprint, with the headers a C
+  or C++ compile read;
+- every recipe, rules file and `jolt.workspace` the build parsed;
+- every directory it listed for a `glob` or a directory input;
+- every rules directory it read `.rules` and `.classes` files from, so
+  that a file created, deleted or renamed there counts too (a new rules
+  file starts a build).
+
+A file's change is its content, size or modification time changing, or the
+file being deleted or renamed. Nothing outside the workspace is watched
+(toolchains, host programs, `client.conf`, the Nix store), nor anything
+under `.jolt` or in a directory that a workspace's `exclude` list excludes
+(each included workspace's own list). The operating system notifies the
 changes (inotify on Linux, ReadDirectoryChangesW on Windows); nothing is
 polled.
 
 Once no change has been seen for 200 ms, it prints a line naming the
 changed files (five at most, then `and N more`) and starts a build. Only
 the jobs whose inputs changed, and those that depend on them, run: the
-others hit the cache. A change while a build runs cancels that build at
-once, as a second Ctrl-C of `jolt build` would (nothing the cancelled jobs
-made is kept), prints `the build was cancelled because files changed`, and
-starts the next build. After each build, whatever its result, the build's
-result line comes, then `watching N files; Ctrl-C to stop`. A build that
-fails, and an error in the recipes, don't stop it: after a recipe error it
-watches the recipes it read along with the inputs of the last build that
-evaluated, so that fixing the recipe starts a build. A recipe error is
-an error in a recipe, a rules or classes file or a `jolt.workspace`,
-whatever exit code `jolt build` gives it: an evaluation error (`2`), a
-syntax error or a broken rules or classes file (`1`), and a remote include
-that can't be fetched or unpacked or holds no `jolt.workspace`, which
-editing `jolt.workspace` fixes. Each build writes its
-log in `.jolt/log` as `jolt build` does; nothing is cleared from the
-terminal.
+others hit the cache.
+
+A change while a build runs cancels that build at once, as a second Ctrl-C
+of `jolt build` would (nothing the cancelled jobs made is kept), prints
+`the build was cancelled because files changed`, and starts the next
+build. After each build, whatever its result, the build's result line
+comes, then `watching N files; Ctrl-C to stop`.
+
+A build that fails, and an error in the recipes, don't stop it. After a
+recipe error it watches the recipes it read along with the inputs of the
+last build that evaluated, so that fixing the recipe starts a build. A
+recipe error here is an error in a recipe, a rules or classes file or a
+`jolt.workspace`, whatever exit code `jolt build` gives it:
+
+- an evaluation error (`2`);
+- a syntax error or a broken rules or classes file (`1`);
+- a remote include that can't be fetched or unpacked or holds no
+  `jolt.workspace`, which editing `jolt.workspace` fixes.
+
+Each build writes its log in `.jolt/log` as `jolt build` does; nothing is
+cleared from the terminal.
 
 The first Ctrl-C (SIGINT or SIGTERM) stops a running build as `jolt
 build`'s does, then ends `jolt monitor`; a second cancels the running
-jobs. Exit codes: `130` when interrupted; `2` for an error before the first
-build (no `jolt.workspace`, an invalid command line), and when the first
-build ends with exit code `2` for anything but an error in the recipes,
-such as `--remote` with no scheduler configured, after printing the error
-(in a later build, such an error is printed and it keeps watching); `1` when the
-operating system refuses to watch an input, with an error naming it and
-the reason. On Linux, past the limit of inotify watches the error gives
-the limit's value and the sysctl that raises it:
+jobs. Exit codes:
+
+- `130` when interrupted;
+- `2` for an error before the first build (no `jolt.workspace`, an invalid
+  command line), and when the first build ends with exit code `2` for
+  anything but an error in the recipes, such as `--remote` with no
+  scheduler configured, after printing the error. In a later build, such
+  an error is printed and it keeps watching;
+- `1` when the operating system refuses to watch an input, with an error
+  naming it and the reason.
+
+On Linux, past the limit of inotify watches the error gives the limit's
+value and the sysctl that raises it:
 
 ```sh
 sudo sysctl fs.inotify.max_user_watches=524288
@@ -391,8 +534,10 @@ sudo sysctl fs.inotify.max_user_watches=524288
 jolt generate <generator> [<arg>...]
 ```
 
-Runs a generator, built into Jolt, that writes a file for another tool or
-for the workspace. `jolt generate` without a generator, and `jolt generate
+Runs a generator: a command built into Jolt that writes a file for another
+tool, such as the compilation database an editor reads, or for the
+workspace, such as a lock file that pins the versions of downloaded
+packages. `jolt generate` without a generator, and `jolt generate
 --help`, list the generators with a line each; `jolt generate <generator>
 --help` shows a generator's arguments and options. A name that isn't a
 generator is a usage error, exit code 2, that lists the generators and
@@ -417,17 +562,22 @@ A generator that needs a directory of its own under `.jolt` uses
 jolt generate compdb [-o <path>] [<request>...]
 ```
 
-Writes a compilation database, `compile_commands.json` at the workspace
-root or the file `-o` names (relative to the current directory), for
-clangd and the other tools that read clang's
-[JSON Compilation Database](https://clang.llvm.org/docs/JSONCompilationDatabase.html).
-It has one entry (`directory`, `file`, `arguments`, `output`) for each C
-and C++ compile of the requested task instances, or of the task named
-`default` without a request, and of every task instance they require,
-directly or through others: the requested ones in the order of the
-requests, each followed by those it requires, each listed once. A source
-that two task instances compile, such as `lib` and `lib:debug=true`, has
-an entry for each.
+Editors and tools such as clangd need to know how each source file is
+compiled: its include directories, defines and flags. They read that from
+a compilation database. `jolt generate compdb` writes one, in clang's
+[JSON Compilation Database](https://clang.llvm.org/docs/JSONCompilationDatabase.html)
+format: `compile_commands.json` at the workspace root, or the file `-o`
+names (relative to the current directory).
+[Editor support](../editor.md) says how the VS Code extension keeps it up
+to date.
+
+The database has one entry (`directory`, `file`, `arguments`, `output`)
+for each C and C++ compile of the requested task instances, or of the task
+named `default` without a request, and of every task instance they
+require, directly or through others. The requested ones come in the order
+of the requests, each followed by those it requires, each listed once. A
+source that two task instances compile, such as `lib` and
+`lib:debug=true`, has an entry for each.
 
 A header source in `cxx.sources` (a header that isn't compiled) has an
 entry too, after its task instance's compiles, so that tools index it with
@@ -440,16 +590,23 @@ task with no C or C++ source gives its header sources no entry.
 The compiles themselves don't run. `jolt generate compdb` runs, or finds in the
 cache, only the jobs that make what they read available: generated
 sources and headers, dependencies' artifacts and the module files of
-C++20 module interfaces, whose compiles do run. Every path in an entry is
-absolute and real on your machine: workspace files at their place in the
-workspace, and the files a job sees at a fixed path (a dependency's
-artifact, the compile's output and temp directories) placed below
-`.jolt/compdb/<config>/<task>/`, as clones, hard links or copies of the
-local cache's files. A task instance's outputs are in its `.out`
-directory there, a compile's temp directory in `.tmp/<n>`. In a
-configuration with a `root` image, the image's root file system is placed
-at `.jolt/compdb/<config>/root/`, and the paths inside the image that an
-entry names (the driver, the image's include directories) are below it.
+C++20 module interfaces, whose compiles do run.
+
+A job sees some of its inputs at fixed paths inside its sandbox, which
+don't exist on your machine. So that a tool can open every file an entry
+names, every path in an entry is absolute and real on your machine:
+
+- Workspace files are at their place in the workspace.
+- The files a job sees at a fixed path (a dependency's artifact, the
+  compile's output and temp directories) are placed below
+  `.jolt/compdb/<config>/<task>/`, as clones, hard links or copies of the
+  local cache's files. A task instance's outputs are in its `.out`
+  directory there, a compile's temp directory in `.tmp/<n>`.
+- In a configuration with a `root` image, the image's root file system is
+  placed at `.jolt/compdb/<config>/root/`, and the paths inside the image
+  that an entry names (the driver, the image's include directories) are
+  below it.
+
 A CMake or Meson project built in native mode (`cmake.opaque = false`,
 the default) has an entry for each compile of its `build.ninja`: the
 configure and import jobs run, and the imported jobs whose outputs the
@@ -458,10 +615,11 @@ compiles. The entries' directory is the project's build directory,
 assembled once in `.jolt/compdb/<config>/<task>/.out/build/` from the
 configure job's artifact and those outputs.
 
-Each entry's arguments are options its driver accepts, so that a tool
-that runs the driver with them, such as Microsoft's C/C++ extension, can,
-and they name every system include directory, so that clangd finds the
-toolchain's headers rather than your machine's. With a gcc toolchain,
+Each entry's arguments are options its driver (the compiler program, such
+as `g++`) accepts, so that a tool that runs the driver with them, such as
+Microsoft's C/C++ extension, can. They also name every system include
+directory, so that clangd finds the toolchain's headers rather than your
+machine's. With a gcc toolchain,
 each entry has, right after the driver, `-nostdinc` and an `-isystem` for
 each of the toolchain's system include directories; with a clang
 toolchain, `--target=<target>`, `-nostdlibinc` (which keeps clang's
@@ -500,7 +658,9 @@ shared cache, whatever build mode `client.conf` selects.
 jolt generate maven.lock [<toolchain>...]
 ```
 
-Resolves the Maven artifacts of the named java toolchains of the
+A java toolchain definition lists the Maven artifacts (jars) its tasks
+compile against. This generator pins them: it resolves the Maven artifacts
+of the named java toolchains of the
 workspace's rules, or of every java toolchain that sets `artifacts`, from
 the toolchain's repository (or the one `client.conf`'s `maven` block
 names), and writes each toolchain's lock file: every artifact of the
@@ -524,7 +684,8 @@ lock file is left as it was, and the exit code is 1. An error in
 jolt generate nuget.lock [<toolchain>...]
 ```
 
-Resolves the NuGet packages of the named dotnet toolchains of the
+Does for NuGet what `maven.lock` does for Maven. It resolves the NuGet
+packages of the named dotnet toolchains of the
 workspace root's rules, or without names of every dotnet toolchain there
 that sets `packages`, and writes each one's lock file
 ([C# and NuGet packages](../guide/dotnet.md)). Toolchains of included
@@ -564,7 +725,10 @@ toolchain with packages.
 jolt generate helm.lock [<dir>...]
 ```
 
-Locks the dependencies that `Chart.yaml` lists of the charts in the named
+A Helm chart may depend on other charts, which its `Chart.yaml` lists with
+version constraints. This generator chooses a version of each and records
+it with its digest, so that every build renders the same charts. It locks
+the dependencies that `Chart.yaml` lists of the charts in the named
 directories (relative to the working directory), or without names of
 every workspace chart that a task of the workspace root's recipes renders
 with `rule.helm.template` (by a literal `chart`, or its default `"."`) and
@@ -615,10 +779,10 @@ workspace), and for a name that isn't a directory holding a `Chart.yaml`;
 jolt list
 ```
 
-Prints the name of every task, one per line, sorted: tasks defined with
-`task`, tasks that components generate (including those generated only in
-some configurations), and tasks that inherit from another. Presets aren't
-listed. It parses every recipe but builds nothing. A syntax error or a
+Prints the name of every task you can request, one per line, sorted:
+tasks defined with `task`, tasks that components generate (including those
+generated only in some configurations), and tasks that inherit from
+another. Presets aren't listed. It parses every recipe but builds nothing. A syntax error or a
 duplicate task name is reported with exit code 1; an error in a
 `jolt.workspace` with exit code 2, as for `jolt build`.
 
@@ -629,7 +793,10 @@ jolt inspect [options] <request>
 ```
 
 Shows how a task instance would be built, without running anything or
-changing the cache:
+changing the cache. Use it to find out which values a rule received and
+where each came from, which jobs a task declares, and why a job's
+fingerprint changed
+([Debugging a rebuild](../caching.md#debugging-a-rebuild)). It shows:
 
 - the task's name, documentation (the `#` comments above its `task` line)
   and where it is defined;
@@ -698,7 +865,10 @@ jolt fmt [--check] [<file>...]
 
 Rewrites recipe files in the canonical format: the given files, or every
 `jolt.build` of the workspace and every file of each of its rules
-directories.
+directories. The canonical format is the one layout Jolt accepts for a
+recipe file (indentation, spacing, aligned `=` signs). A file that isn't
+in it fails the build, like a syntax error, with an error that tells you
+to run `jolt fmt` ([Files and syntax](../language/files-and-syntax.md)).
 
 | Option | Meaning |
 | --- | --- |
@@ -716,6 +886,9 @@ are still formatted.
 jolt clean [--yes] [<request>...]
 ```
 
+Removes build results, to free disk space or to make the next build run
+jobs again. It works in two ways:
+
 - With requests: removes, for each task instance, its jobs' artifacts and
   include records from the local cache and its directory in `.jolt/out`.
   Its dependencies' artifacts stay.
@@ -724,8 +897,11 @@ jolt clean [--yes] [<request>...]
   which all your workspaces share. It first prints the cache's size and
   directory and asks for confirmation.
 
-Both also remove the staging directories in the local cache that killed
-builds left, which no running job holds.
+An include record, here, is what the cache keeps of the headers a compile
+read ([Headers](../caching.md#headers)). Both ways also remove the staging
+directories in the local cache that killed builds left, which no running
+job holds; a staging directory is where a job's inputs are put together
+before it runs.
 
 It prints how much space it freed, and never removes an artifact that a
 running build holds, an unpacked image that a running job uses, or the
@@ -784,8 +960,9 @@ nothing in `.jolt` or the local cache.
 jolt lsp
 ```
 
-Runs the language server on stdin and stdout. See
-[Editor support](../editor.md).
+Runs the language server on stdin and stdout: the process an editor starts
+to get diagnostics, completion and navigation for recipe files. You don't
+normally run it yourself. See [Editor support](../editor.md).
 
 ## jolt cache serve
 
@@ -795,7 +972,12 @@ jolt cache serve [--config <file>] [--listen <addr>] [--storage <dir>]
                  [--size-limit <size>] [--min-free <size>]
 ```
 
-Runs the shared cache server: the services of `contracts/cache.proto` over
+Runs the shared cache server, which stores artifacts for every client and
+worker that points at it. [The shared cache](../shared-cache.md) walks
+through setting one up, and [Setting up a cluster](../cluster.md) shows
+`jolt cluster`, which runs it together with a scheduler with less to
+configure. The server offers the services of `contracts/cache.proto` (in
+the Jolt repository's `requirements/` directory) over
 gRPC, on one TLS 1.3 listener with HTTP/2. There is no clear-text listener.
 It reads `/etc/jolt/cache.conf`, or the file named with `--config`, and the
 command-line options override the file's settings of the same name:
@@ -812,15 +994,22 @@ cache {
 }
 ```
 
-`min_free` is the free space the server keeps on the file system that
-holds its storage, whatever else uses it; `0 B` keeps none. A `min_free`
-as large as that file system, or larger, stops the server before it
-listens, with an error naming the file (or `--min-free`), `min_free`, its
-value and the file system's size. `size_limit` must be more than `0 B`. Below it, or
-over `size_limit`, it evicts the least recently used artifacts that no
-build holds, before it stores each upload and at least once a minute. An
-upload that would leave less than `min_free` free after that is refused
-with an error saying the shared cache is out of space.
+`size_limit` and `min_free` bound the disk space the cache uses:
+
+- `size_limit` is the most its storage may hold. It must be more than
+  `0 B`.
+- `min_free` is the free space the server keeps on the file system that
+  holds its storage, whatever else uses it; `0 B` keeps none. A `min_free`
+  as large as that file system, or larger, stops the server before it
+  listens, with an error naming the file (or `--min-free`), `min_free`,
+  its value and the file system's size.
+- When the free space is below `min_free`, or the storage is over
+  `size_limit`, the server evicts the least recently used artifacts that
+  no build holds. It does so before it stores each upload and at least
+  once a minute. A running build holds the artifacts it uses, so they are
+  never evicted under it.
+- An upload that would leave less than `min_free` free after that is
+  refused with an error saying the shared cache is out of space.
 
 Relative paths are relative to the file's directory. An unknown setting, a
 missing certificate or key, or a storage directory it can't write stops it
@@ -841,7 +1030,8 @@ once with 1.
 jolt cache check [--config <file>]
 ```
 
-The shared cache's health check. It connects to the `listen` address of
+The shared cache's health check, for a service manager or a container's
+liveness probe to run on the server's machine. It connects to the `listen` address of
 `/etc/jolt/cache.conf`, or of the file named with `--config`, and completes
 a TLS 1.3 handshake that succeeds only if the server presents the leaf
 certificate of the configuration's `certificate` file, and so holds its
@@ -859,7 +1049,11 @@ jolt scheduler [--config <file>] [--listen <addr>] [--certificate <pem>]
                [--max-returns <n>] [--heartbeat <duration>] [-v]
 ```
 
-Runs the scheduler (Linux only; elsewhere it exits with 2): the services of
+Runs the scheduler of a build cluster (Linux only; elsewhere it exits with
+2). The scheduler takes the jobs of `jolt build --remote` builds and
+assigns each to a worker that can run it
+([Remote builds](../remote-builds.md),
+[Setting up a cluster](../cluster.md)). It offers the services of
 `contracts/scheduler.proto` over gRPC, on one TLS 1.3 listener with HTTP/2.
 There is no clear-text listener. It reads `/etc/jolt/scheduler.conf`, or the
 file named with `--config`, and the command-line options override the
@@ -912,7 +1106,9 @@ jolt worker [--config <file>] [--scheduler <url>] [--cache <url>] [--ca <pem>]
             [--nix-store-size <size>]
 ```
 
-Runs a worker of the build cluster (see [Running workers](../workers.md)).
+Runs a worker of the build cluster: the process that registers with the
+scheduler, runs the jobs it is assigned in sandboxes, and uploads their
+artifacts to the shared cache (see [Running workers](../workers.md)).
 It reads `/etc/jolt/worker.conf` (`%ProgramData%\jolt\worker.conf` on
 Windows), or the file named with `--config`, and the command-line options
 override the file's settings of the same name:
@@ -932,8 +1128,8 @@ worker {
     kind   = "gcc"
     driver = "/opt/gcc-14/bin/gcc"
   }
-  nix_caches       = ["https://nixcache.example"]  # Nix binary caches (DIST-005)
-  nix_store_size   = 50 GiB                        # Nix store size limit (DIST-005)
+  nix_caches       = ["https://nixcache.example"]  # Nix binary caches
+  nix_store_size   = 50 GiB                        # Nix store size limit
   devices {                                        # devices it offers jobs (caps.device.<name>)
     board1 = "/dev/ttyUSB0"
   }
@@ -944,17 +1140,24 @@ worker {
 Relative paths are relative to the file's directory. A missing or invalid
 file, an unknown setting, a url that isn't https or no token stops it with
 an error naming the file and the setting. So does a machine whose sandbox
-can't be set up, before it registers. Without `toolchain` blocks it detects
+can't be set up, before it registers.
+
+A worker tells the scheduler which toolchains it offers, and gets only the
+jobs it has the toolchain for. Without `toolchain` blocks it detects
 each `gcc`/`g++` and `clang`/`clang++` pair on `PATH`, also with a version
 suffix such as `gcc-14`, and prints the kind, version and path of each one
-it offers. A scheduler that refuses it (another fingerprint format version,
+it offers.
+
+A scheduler that refuses it (another fingerprint format version,
 another protocol version, or its token) stops it with exit code 1 and an
 error naming the scheduler. A lost connection is retried after 1, 4, 10,
 15, 20, 25, 35 and then every 40 s, while its jobs keep running.
 
-It registers with the names of the
-[capabilities](../rules/writing-rules.md#capabilities) it offers besides
-network: `kvm` if `/dev/kvm` exists and its user can read and write it,
+A capability is a permission beyond the sandbox that a rule grants its
+jobs, such as access to a device or a secret; a job that needs one runs
+only on a worker that offers it. The worker registers with the names of
+the [capabilities](../rules/writing-rules.md#capabilities) it offers
+besides network: `kvm` if `/dev/kvm` exists and its user can read and write it,
 `device.<name>` for each entry of `devices`, and `secret.<name>` for each
 `JOLT_SECRET_<NAME>` of its environment and each file of `secrets_dir`;
 never a secret's value. A secrets directory or file that others than its
@@ -963,7 +1166,8 @@ owner can read or write stops it, saying to run `chmod 700` or `chmod 600`
 run `icacls <path> /inheritance:r /grant:r <owner>:F`).
 
 With a store at `/nix/store` and `nix-store` on `PATH` it has Nix: it takes
-the jobs of builds that export a Nix environment, realises their store paths
+the jobs of builds that export a Nix environment (builds of a workspace
+whose `jolt.workspace` names a Nix shell), realises their store paths
 from `nix_caches` (which replace the substituters of the Nix configuration;
 those of the Nix configuration without it), and keeps them rooted in
 `<cache_dir>/worker/nix-roots` up to `nix_store_size` (default: 10% of the
@@ -984,22 +1188,37 @@ jolt token list [--config <file>]
 jolt token revoke <id> [--config <file>]
 ```
 
-Manages the token store that a server configuration file names, on the
+A token is the credential that a client or a worker presents to the shared
+cache and the scheduler. Each token has a role, which says what it may do:
+
+| Role | On the shared cache | On the scheduler |
+| --- | --- | --- |
+| `developer` | read | submit builds |
+| `ci` | read and write | submit builds |
+| `worker` | read and write | register workers |
+| `inspect` | nothing | only list the cluster with `jolt cluster ls` |
+
+A server keeps the tokens it accepts in its token store. `jolt token`
+manages the token store that a server configuration file names, on the
 server's host: `--config`, or `/etc/jolt/scheduler.conf` if it exists, and
-`/etc/jolt/cache.conf` otherwise. `create` prints the new token once, on
-stdout; `import` reads an existing token from stdin, or from the file of
-`--file`, so that one token can be valid on both servers; with
-`--if-absent`, a token the store already holds with the role isn't an error
-and changes nothing (a revoked one stays revoked, with a warning), as the
-servers' pods of [Jolt's Helm chart](../deploy.md) import their tokens at
-every start; `list` shows each token's id, role, machine (that of `jolt cluster join`), creation time
-and last use, never the token; `revoke` takes effect on the server's next
-request, without a restart. Developer tokens may read the shared cache; ci
-and worker tokens may also write to it. On the scheduler, developer and ci
-tokens may submit builds and only worker tokens may register workers.
-Inspect tokens may only list the cluster with `jolt cluster ls`; they come
-only from the inspect join string of `jolt cluster init`, and `create` and
-`import` refuse `--role inspect`.
+`/etc/jolt/cache.conf` otherwise. A cluster made with
+[`jolt cluster init`](#jolt-cluster) enrolls machines with join strings
+instead, and has `jolt cluster tokens` and `jolt cluster revoke` for their
+tokens.
+
+- `create` prints the new token once, on stdout.
+- `import` reads an existing token from stdin, or from the file of
+  `--file`, so that one token can be valid on both servers. With
+  `--if-absent`, a token the store already holds with the role isn't an
+  error and changes nothing (a revoked one stays revoked, with a warning).
+  The servers' pods of [Jolt's Helm chart](../deploy.md) import their
+  tokens this way at every start.
+- `list` shows each token's id, role, machine (that of
+  `jolt cluster join`), creation time and last use, never the token.
+- `revoke` takes effect on the server's next request, without a restart.
+
+Inspect tokens come only from the inspect join string of
+`jolt cluster init`: `create` and `import` refuse `--role inspect`.
 
 ## jolt cluster
 
@@ -1013,46 +1232,67 @@ jolt cluster revoke <id> [--dir <dir>]
 jolt cluster ls
 ```
 
-Sets up a build cluster (see [Setting up a cluster](../cluster.md)). `init`
-creates a cluster in `--dir` (default `/var/lib/jolt/cluster`): a CA, a
-server certificate for the advertise address and the host name, the
-servers' configuration, token stores and a join secret per role; prints a
-join string per role, each on the line after its role's name; and then
-serves as `serve` does. Without `--advertise-addr` it advertises the
-machine's one address that isn't loopback or link-local, and exits with 2
-naming them when there are none or several. On a directory that already
-holds a cluster it exits with 1, saying to use `serve`, unless
-`--advertise-addr` is a new address or `--scheduler-port` or `--cache-port`
-a new port: a new address reissues the server certificate, with a new key,
-a new port is written to `scheduler.conf` or `cache.conf`, options not
-given keep the cluster's values, and the rest is kept. `serve` runs the scheduler (port
-9091) and the shared cache (port 9090) of the cluster in `--dir` in one
-process, with log lines prefixed `scheduler:`, `cache:` or `cluster:`, and
-a `ready at` line once both listen; it renews the server certificate when
-fewer than 30 days of it remain. The first SIGTERM or SIGINT stops both
-gracefully, the second at once (exit code 1). `init` and `serve` are Linux
-only (exit code 2 elsewhere).
+Sets up a build cluster, a scheduler and a shared cache with their
+certificates and tokens, on one machine, and enrolls other machines in it
+(see [Setting up a cluster](../cluster.md)). The cluster's machine runs
+`init` once and `serve` after that. Every other machine, a developer's, a
+CI agent or a worker, runs `join` with a join string: a credential
+starting `jolt_join_` that names the cluster's servers, pins its CA and
+lets the machine obtain a token of one role.
 
-`join` reads a join string from standard input (never an argument: one
-given as an argument is a usage error, exit code 2, and isn't repeated),
-checks that the scheduler's certificate chain ends at the CA the join string
-pins and is for its host, enrolls the machine, and writes its token file,
-`ca.pem` and `client.conf` (developer, ci and inspect), or `worker.conf` with `ca.pem`
-and `token` beside it (worker; `--config`, default `/etc/jolt/worker.conf`)
-and then runs the worker. It refuses, before connecting, to replace a token
-file, a `client.conf` naming a cache or a scheduler, or a `worker.conf`,
-unless `--force` is given.
+**`init`** creates a cluster in `--dir` (default
+`/var/lib/jolt/cluster`): a CA, a server certificate for the advertise
+address and the host name, the servers' configuration, token stores and a
+join secret per role. It prints a join string per role, each on the line
+after its role's name, and then serves as `serve` does.
 
-`join-string` prints a role's join string; `--rotate` replaces its secret
-first, so that the old string stops working (tokens already enrolled stay
-valid). `tokens` lists the enrolled tokens with their id, role, machine,
-creation and last use; `revoke` revokes one on both servers. `ls`, on a
-machine joined with the inspect join string, asks the scheduler of
-`client.conf`, verified against its `ca`, with your token (`JOLT_TOKEN` or
-the token file), for the cluster's servers, workers and clients; any token
-but an inspect one is refused, naming its role. It exits with 1 when the
-scheduler can't be reached, naming its url, or wasn't set up with `jolt
-cluster init`.
+- Without `--advertise-addr` it advertises the machine's one address that
+  isn't loopback or link-local, and exits with 2 naming them when there
+  are none or several.
+- On a directory that already holds a cluster it exits with 1, saying to
+  use `serve`, unless `--advertise-addr` is a new address or
+  `--scheduler-port` or `--cache-port` a new port. A new address reissues
+  the server certificate, with a new key; a new port is written to
+  `scheduler.conf` or `cache.conf`; options not given keep the cluster's
+  values, and the rest is kept.
+
+**`serve`** runs the scheduler (port 9091) and the shared cache (port
+9090) of the cluster in `--dir` in one process, with log lines prefixed
+`scheduler:`, `cache:` or `cluster:`, and a `ready at` line once both
+listen. It renews the server certificate when fewer than 30 days of it
+remain. The first SIGTERM or SIGINT stops both gracefully, the second at
+once (exit code 1). `init` and `serve` are Linux only (exit code 2
+elsewhere).
+
+**`join`** reads a join string from standard input. It is never an
+argument: one given as an argument is a usage error, exit code 2, and
+isn't repeated. `join` then:
+
+1. checks that the scheduler's certificate chain ends at the CA the join
+   string pins and is for its host;
+2. enrolls the machine;
+3. for the roles developer, ci and inspect, writes the machine's token
+   file, `ca.pem` and `client.conf`. For the role worker, it writes
+   `worker.conf` with `ca.pem` and `token` beside it (`--config`, default
+   `/etc/jolt/worker.conf`) and then runs the worker.
+
+It refuses, before connecting, to replace a token file, a `client.conf`
+naming a cache or a scheduler, or a `worker.conf`, unless `--force` is
+given.
+
+**`join-string`** prints a role's join string; `--rotate` replaces its
+secret first, so that the old string stops working (tokens already
+enrolled stay valid).
+
+**`tokens`** lists the enrolled tokens with their id, role, machine,
+creation and last use; **`revoke`** revokes one on both servers.
+
+**`ls`**, on a machine joined with the inspect join string, asks the
+scheduler of `client.conf`, verified against its `ca`, with your token
+(`JOLT_TOKEN` or the token file), for the cluster's servers, workers and
+clients. Any token but an inspect one is refused, naming its role. It
+exits with 1 when the scheduler can't be reached, naming its url, or
+wasn't set up with `jolt cluster init`.
 
 A join string is `jolt_join_` and unpadded base64url of: a format version
 byte (1), a role byte (0 developer, 1 ci, 2 worker, 3 inspect), the scheduler's and the
@@ -1066,7 +1306,10 @@ bytes).
 jolt login < token
 ```
 
-Reads a token from stdin, without echoing it on a terminal, and writes it
+Stores the token you were given for a shared cache or a cluster, so that
+`jolt build` can present it. A machine that joined with
+[`jolt cluster join`](#jolt-cluster) has its token already. `jolt login`
+reads a token from stdin, without echoing it on a terminal, and writes it
 to the token file, which only you can read and write (mode 0600):
 `~/.config/jolt/token` on Linux and macOS (`$XDG_CONFIG_HOME/jolt/token` if
 set), `%APPDATA%\jolt\token` on Windows. A token is never accepted as an
@@ -1079,6 +1322,9 @@ to remove the entry with `icacls`. `jolt login` writes it with an ACL of
 those three alone.
 
 ## Files Jolt writes
+
+`.jolt` is the output directory at the workspace root. The other paths
+are per user.
 
 | Path | Holds |
 | --- | --- |

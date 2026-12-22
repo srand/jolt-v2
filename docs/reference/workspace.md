@@ -1,11 +1,27 @@
 # jolt.workspace
 
-`jolt.workspace` marks the workspace root. It holds exactly one
-`workspace` block and any number of `config` blocks. A configuration's
-name is one or more parts joined by `.`, each starting with an ASCII
-letter or `_` and holding only ASCII letters, digits, `_` and `-`, as
-`linux-amd64-gcc`; any other name, such as `64bit-gcc`, is an error naming
-it and its `config` line, and no build starts.
+A workspace is a directory tree that holds the recipes (`jolt.build`
+files) of one build. The file `jolt.workspace` at its top marks the
+workspace root: `jolt` looks for it in the current directory and then in
+each directory above. The file also holds the settings of the workspace as
+a whole and its configurations. This page describes everything that may be
+in it, and `client.conf`, the per-user file that can replace some of its
+settings. [Getting started](../getting-started.md) shows a first
+`jolt.workspace`, and
+[Configurations and toolchains](../guide/configurations.md) explains
+configurations.
+
+`jolt.workspace` holds exactly one `workspace` block and any number of
+`config` blocks:
+
+- The [`workspace` block](#the-workspace-block) holds the settings: the
+  default configuration, where the workspace's own rules are, which
+  directories to skip, other workspaces to include, and the addresses of a
+  shared cache and a build cluster.
+- Each [`config` block](#config-blocks) defines a configuration: a named
+  set of attributes that says what a task is built for (the target's
+  operating system and architecture) and with which toolchain (the
+  compiler suite).
 
 ```jolt
 workspace {
@@ -24,17 +40,31 @@ config linux-amd64-gcc {
 }
 ```
 
+Here the workspace builds for `linux-amd64-gcc` unless a build request
+names another configuration, reads its rules from `build/rules`, and
+doesn't look for recipes in the two excluded directories.
+
 A file with no `workspace` block, or more than one, is an error naming
 the file.
 
-Every error in a `jolt.workspace`, the workspace root's or an included
-workspace's, in its workspace block, a config block, any setting or an
-include entry, is found before the build starts: `jolt build`, and every
-other command that reads `jolt.workspace` (`jolt list`, `jolt inspect`,
+A configuration's name is one or more parts joined by `.`, each starting
+with an ASCII letter or `_` and holding only ASCII letters, digits, `_`
+and `-`, as `linux-amd64-gcc`. Any other name, such as `64bit-gcc`, is an
+error naming it and its `config` line, and no build starts.
+
+Every error in a `jolt.workspace` is found before the build starts,
+wherever it is: in the workspace block, a config block, any setting or an
+include entry, of the workspace root's file or of an
+[included workspace's](#including-another-workspace). `jolt build` prints
+it, naming the file and line, and exits with code 2. So does every other
+command that reads `jolt.workspace`: `jolt list`, `jolt inspect`,
 `jolt clean <task>`, and `jolt fmt` for a rules directory that doesn't
-exist), prints it naming the file and line and exits with code 2.
+exist.
 
 ## The workspace block
+
+Every setting is optional. The sections after the table explain the
+settings that need more than a line.
 
 | Setting | Type | Meaning |
 | --- | --- | --- |
@@ -53,26 +83,44 @@ A `url` that isn't `https://` is an error: Jolt never talks to a cache or
 scheduler in clear text. A `url` without a port means port 443.
 
 With `nix { shell = "shell.nix" }`, every build has a Nix environment,
-whether or not you run `jolt` inside `nix-shell`: Jolt dumps the shell with
-`nix-shell --pure shell.nix --run 'env -0'`, keeps the dump in the local
-cache under the shell's derivation path (on Linux also that path, with what
-its evaluation read, so that an unchanged shell isn't evaluated again), and
-resolves host programs, system libraries and the toolchain through the
-shell's variables. A `nix` block without `shell`, or a `shell` that is
-absolute or points outside the workspace root, is an error naming the setting `nix.shell` and its line.
-Only the `jolt.workspace` at the root of the build counts; an included
-workspace's `nix` block is checked but has no effect.
+whether or not you run `jolt` inside `nix-shell`. A Nix shell is a file
+that describes a set of programs and libraries for the Nix package
+manager to provide. Jolt uses it like this:
+
+- It dumps the shell's environment with
+  `nix-shell --pure shell.nix --run 'env -0'`.
+- It keeps the dump in the local cache (the cache on your machine, see
+  [Caching and fingerprints](../caching.md)) under the shell's derivation
+  path. On Linux it also keeps that path, with what its evaluation read,
+  so that an unchanged shell isn't evaluated again.
+- It resolves host programs (programs installed on the machine that rules
+  run), system libraries and the toolchain through the shell's variables,
+  such as its `PATH`.
+
+A `nix` block without `shell`, or a `shell` that is absolute or points
+outside the workspace root, is an error naming the setting `nix.shell` and
+its line. Only the `jolt.workspace` at the root of the build counts; an
+included workspace's `nix` block is checked but has no effect.
 
 With `cache { url = ... }`, `jolt build` looks up, downloads and uploads
-artifacts in that shared cache, over TLS 1.3, verifying its certificate
-against the OS's root certificates plus those in `ca`; see
-[The shared cache](../shared-cache.md).
+artifacts (the cached outputs of jobs) in that shared cache, the cache
+that all builds share over the network. It connects over TLS 1.3 and
+verifies the server's certificate against the OS's root certificates plus
+those in `ca`; see [The shared cache](../shared-cache.md).
 
-> The build cluster is being built; `scheduler` has no effect yet.
+With `scheduler { url = ... }`, `jolt build --remote` runs the build's
+jobs on a build cluster: the scheduler assigns them to workers, the
+processes that run jobs on other machines; see
+[Remote builds](../remote-builds.md).
 
 ### Rules directories
 
-`rules` names one rules directory or a list of them:
+A rules directory holds the workspace's own rules and classes: `*.rules`
+files, which define rules, host programs, system libraries and toolchains
+([Rules and jobs](../rules/writing-rules.md)), and `*.classes` files,
+which define classes ([Classes and components](../language/classes.md)).
+A workspace that uses only the builtin rules needs none. `rules` names one
+rules directory or a list of them:
 
 ```jolt
 workspace {
@@ -105,11 +153,21 @@ starts:
 
 ## client.conf: your own cluster
 
-To point every checkout at your own cluster, such as a test scheduler and
-shared cache, without editing any `jolt.workspace`, write them in your
-`client.conf`, next to your token file: `~/.config/jolt/client.conf` on
-Linux and macOS (`$XDG_CONFIG_HOME/jolt/client.conf` if set), and
-`%APPDATA%\jolt\client.conf` on Windows.
+`jolt.workspace` is committed with the project, so its `cache` and
+`scheduler` are the same for everyone who builds it. `client.conf` is your
+own file, on your machine, for what differs per user or per machine. Its
+first use is to point every checkout at your own cluster, such as a test
+scheduler and shared cache, without editing any `jolt.workspace`. It also
+holds settings that only make sense per machine: your default build mode,
+a mail server, a package feed and download credentials.
+
+The file is next to your token file (the token is the credential the
+client presents to the shared cache and the scheduler, stored by
+[`jolt login`](cli.md#jolt-login)): `~/.config/jolt/client.conf` on Linux
+and macOS (`$XDG_CONFIG_HOME/jolt/client.conf` if set), and
+`%APPDATA%\jolt\client.conf` on Windows. A build only reads it. You write
+it yourself, or [`jolt cluster join`](cli.md#jolt-cluster) writes it when
+the machine joins a cluster.
 
 ```text
 ca = "certs/jolt-test-ca.pem"
@@ -130,14 +188,18 @@ scheduler { url = "https://10.200.0.100:9191" }
 
 Each of `ca`, `cache` and `scheduler` that `client.conf` has replaces the
 workspace block's, for every workspace you build; each one it leaves out
-comes from `jolt.workspace`.
-Nothing else may be in the file: no workspace block, and no token, which
-stays in the token file or `JOLT_TOKEN`. Any other statement, a `url` that
-isn't `https://`, and a `ca` that doesn't exist or holds no PEM
-certificate are errors naming `client.conf` and the line, and no build
-starts (exit code 2). Without the file, nothing changes. `client.conf`
-changes no fingerprint: the same build hits the same artifacts whichever
-cluster it uses.
+comes from `jolt.workspace`. Without the file, nothing changes.
+
+Nothing but the settings of the table may be in the file: no workspace
+block, and no token, which stays in the token file or the environment
+variable `JOLT_TOKEN`. Any other statement, a `url` that isn't `https://`,
+and a `ca` that doesn't exist or holds no PEM certificate are errors
+naming `client.conf` and the line, and no build starts (exit code 2).
+
+`client.conf` changes no fingerprint. A fingerprint is the hash of
+everything that influences a job's result, and the key its output is
+cached under, so the same build hits the same artifacts whichever cluster
+it uses.
 
 `jolt build -v` and `jolt inspect -v` show the scheduler, shared cache and
 `ca` the build uses, each with the file that set it:
@@ -151,14 +213,25 @@ Cluster
 
 ## Email reports
 
+Jolt can email a report of each build, so that a team hears of a failed
+CI build without watching the pipeline. Two files take part:
+`client.conf` names the mail server, which turns reports on for that
+machine, and `jolt.workspace` may list the project's recipients.
+
 A machine whose `client.conf` has an `email` block, such as a CI agent,
-emails a report of every `jolt build` when the build has its result:
-whether it succeeded, failed or was interrupted, its requests, mode, start
-time, duration and job counts, each failed job with the build's error for
-it and the last 100 lines of its output as it was shown (secrets masked),
-the failed tests of the JUnit reports of the requested task instances (at
-most 50 each), and the coverage totals of those that export a coverage
-artifact. The message is plain text and HTML, with the subject
+emails a report of every `jolt build` when the build has its result. The
+report holds:
+
+- whether the build succeeded, failed or was interrupted;
+- its requests, build mode, start time, duration and job counts;
+- each failed job, with the build's error for it and the last 100 lines of
+  its output as it was shown (secrets masked);
+- the failed tests of the JUnit reports of the requested task instances
+  (at most 50 each);
+- the coverage totals of the requested task instances that export a
+  coverage artifact.
+
+The message is plain text and HTML, with the subject
 `Jolt build <succeeded|failed|interrupted>: <requests> on <host>`.
 
 ```text
@@ -182,34 +255,44 @@ email {
 | `username` | Authenticate with AUTH PLAIN, only over TLS, with the password in the environment variable `JOLT_SMTP_PASSWORD`, which no file holds. Without the variable, no report is sent and `jolt build` warns. |
 | `when` | `"always"` (the default), `"failure"` (only a failed or interrupted build) or `"never"`. |
 
-Each address is one `name@domain`, without a display name. The workspace
-block of `jolt.workspace` may hold the same `email` block with only `to`,
-`cc`, `bcc` and `when`, so that a project commits its team's addresses;
-`server`, `from`, `username` or any other setting there is an error naming
-`jolt.workspace`, the line and the setting. It never turns reports on: a
-machine without the `email` block in `client.conf` sends nothing. Each of
-`to`, `cc`, `bcc` and `when` that `client.conf` sets replaces the
-workspace's, list by list; `jolt build --email-when=<when>` replaces `when`
-for one build, and `--no-email` sends no report (see
-[jolt build](cli.md#jolt-build)). Only the root's `jolt.workspace` counts:
-an included workspace's `email` block is checked and otherwise ignored.
+Each address is one `name@domain`, without a display name.
+
+The workspace block of `jolt.workspace` may hold the same `email` block
+with only `to`, `cc`, `bcc` and `when`, so that a project commits its
+team's addresses. `server`, `from`, `username` or any other setting there
+is an error naming `jolt.workspace`, the line and the setting. The
+workspace's block never turns reports on: a machine without the `email`
+block in `client.conf` sends nothing.
+
+When both files set recipients or `when`, they combine like this:
+
+- Each of `to`, `cc`, `bcc` and `when` that `client.conf` sets replaces
+  the workspace's, list by list.
+- `jolt build --email-when=<when>` replaces `when` for one build, and
+  `--no-email` sends no report (see [jolt build](cli.md#jolt-build)).
+- Only the root's `jolt.workspace` counts: an included workspace's `email`
+  block is checked and otherwise ignored.
+
 `jolt build -v` names where each came from, such as
 `email to team@example.com from /home/ci/.config/jolt/client.conf line 5`,
 `email cc lead@example.com from jolt.workspace line 6` or
 `email when always by default`.
 
 An invalid setting, in either file, is an error naming the file, the line
-and the value, and no build starts (exit code 2); so is an `email` block in
-`client.conf` that, with `jolt.workspace`'s, gives no recipient while
-`when` isn't `"never"`. A report that can't be sent (the server can't be
-reached, TLS or STARTTLS fails, the certificate isn't trusted,
-authentication or a recipient is refused, or the exchange takes longer than
-30 s) is a warning naming the server and the error: the exit code stays the
-build's. A recipient the server refuses while it accepts another is named
-in the warning; the others get the report. Only `jolt build` sends reports,
-never a build that ends before it starts (exit code 2), and never
-`jolt generate compdb`, `jolt inspect` or the other commands. The settings change no
-fingerprint.
+and the value, and no build starts (exit code 2). So is an `email` block
+in `client.conf` that, with `jolt.workspace`'s, gives no recipient while
+`when` isn't `"never"`.
+
+A report that can't be sent is a warning naming the server and the error,
+and the exit code stays the build's. That covers a server that can't be
+reached, a TLS or STARTTLS failure, a certificate that isn't trusted,
+authentication or a recipient that is refused, and an exchange that takes
+longer than 30 s. A recipient the server refuses while it accepts another
+is named in the warning; the others get the report.
+
+Only `jolt build` sends reports: never a build that ends before it starts
+(exit code 2), and never `jolt generate compdb`, `jolt inspect` or the
+other commands. The settings change no fingerprint.
 
 ### In CI
 
@@ -246,7 +329,9 @@ workspace {
 }
 ```
 
-`third_party/lib` is then an **included workspace**:
+`third_party/lib` is then an **included workspace**. The rules below keep
+it building the way it builds on its own, so that you don't have to adapt
+its recipes, while your workspace decides the configurations:
 
 - Its recipes are part of the build. Jolt walks it from its root, with its
   own `exclude` list, and never walks its `.jolt`. An included workspace
@@ -267,10 +352,10 @@ workspace {
   rules directories isn't an error. Presets are also each workspace's
   own, and so are toolchain definitions: its own `config` blocks name its
   toolchains, and the configurations its tasks are built in name yours.
-- Its jobs' fingerprints have their paths relative to its root, so they
-  are the same as when the project is built on its own, in a configuration
-  with the same attributes and the same toolchain, and share its cache
-  entries.
+- Its jobs' fingerprints (the hashes their outputs are cached under) have
+  their paths relative to its root, so they are the same as when the
+  project is built on its own, in a configuration with the same attributes
+  and the same toolchain, and share its cache entries.
 - Its artifacts go to `.jolt/out` of the workspace root; its own `.jolt`
   is neither read nor written.
 - Your recipes can amend its tasks with `override task <task> { ... }`,
@@ -284,8 +369,11 @@ root itself, or is already included by another entry.
 
 ## Remote includes
 
-An include entry may instead name an archive of recipes, pinned by its
-SHA-256 the way a nixpkgs revision is pinned:
+An include entry may instead name an archive of recipes on a web server,
+so that the recipes of a set of third-party packages need not be checked
+out in your repository. The entry gives the archive's URL and its SHA-256:
+the hash pins the exact content, the way a nixpkgs revision is pinned, so
+the build can't change unless you change the entry.
 
 ```jolt
 workspace {
@@ -351,9 +439,13 @@ both, as are the workspace root and one of its directory includes.
 
 ## Namespaces and the tasks you see
 
-An include entry may be an object, `{ dir = "third_party/protobuf" }`,
-the same as `"third_party/protobuf"`, or a remote include, with two
-optional fields:
+By default every task of an included workspace is visible in yours under
+its own name, and a name that two workspaces both define is an error. Two
+optional fields of an include entry change that: `namespace` puts a prefix
+before the included tasks' names, and `tasks` limits which of them your
+workspace sees. To take them, a directory entry is written as an object,
+`{ dir = "third_party/protobuf" }`, which is the same as
+`"third_party/protobuf"`; a remote include is an object already:
 
 ```jolt
 workspace {
@@ -381,17 +473,22 @@ workspace {
   `third_party.protobuf.absl`.
 - `tasks` lists the tasks your workspace sees, by their names in the
   included workspace: only they can be required, requested, listed and
-  completed. The others are still built when a listed task requires them,
-  and never clash with a task of another workspace: one whose full name
-  another workspace's task also has is shown as `<name> in <dir>` in job
-  lines and `jolt inspect`, such as `utf8_range in third_party/protobuf`
-  (a remote include's url in place of `<dir>`). A name in the included
-  workspace's recipes that names a task its own include entries' lists
-  hide from them is an error saying that the entry doesn't list it; the
-  lookup doesn't go on to your workspace's task of that name. A name that the included workspace doesn't define,
-  or defines as an abstract task, is an error naming the entry's file and
-  line, and requiring an unlisted task is an error saying that the entry
-  doesn't list it.
+  completed.
+    - The others are still built when a listed task requires them, and
+      never clash with a task of another workspace. One whose full name
+      another workspace's task also has is shown as `<name> in <dir>` in
+      job lines and `jolt inspect`, such as
+      `utf8_range in third_party/protobuf` (a remote include's url in
+      place of `<dir>`).
+    - Requiring an unlisted task is an error saying that the entry doesn't
+      list it.
+    - A name in `tasks` that the included workspace doesn't define, or
+      defines as an abstract task (a task that is only a base for others),
+      is an error naming the entry's file and line.
+    - The lists apply to the included workspace's own includes too: a name
+      in its recipes that names a task its own include entries' lists hide
+      from it is an error saying that the entry doesn't list it. The
+      lookup doesn't go on to your workspace's task of that name.
 - Neither changes fingerprints: a job's task name is its name in its own
   workspace, so a namespaced build shares the cache entries of the
   workspace built on its own.
@@ -403,6 +500,19 @@ workspace {
   is built for your tasks.
 
 ## config blocks
+
+A `config` block defines a configuration. A task is always built in one:
+the one after `@` in a build request, or else `default_config`. Its
+attributes say what to build for and with which toolchain, and a recipe
+can read them as `config.<name>`, for example in a
+[`switch`](../language/switch.md).
+[Configurations and toolchains](../guide/configurations.md) is the guide.
+
+This one builds for a bare-metal ARM microcontroller (`os = "none"`) with
+gcc. The compiler can't run on such a target, so the `exec` block names
+the execution platform, the OS and architecture that the configuration's
+jobs run on. `board` is an attribute of the workspace's
+own:
 
 ```jolt
 config cortex-m4-gcc {
@@ -444,8 +554,8 @@ and apply after its presets; its `exec` block amends the base's field by
 field. See
 [Configurations derived from another](../guide/configurations.md#configurations-derived-from-another).
 
-A toolchain's version, its drivers and the task that provides it are set
-in its definition, `toolchain <name> : <base> { ... }` in a `*.rules` file
+A toolchain's version, its drivers (its compiler programs, such as `gcc`
+and `g++`) and the task that provides it are set in its definition, `toolchain <name> : <base> { ... }` in a `*.rules` file
 (see [Named toolchains](../guide/configurations.md#named-toolchains));
 `toolchain.version` and `toolchain.task` in a `config` block are errors.
 

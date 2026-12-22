@@ -1,22 +1,42 @@
 # CMake projects
 
-Third-party code often comes with a CMake build. Jolt builds it with the
-builtin rule `rule.cmake`, and C/C++ tasks then use what it installs like
-any library. Its param `cmake.opaque` chooses how the project is built:
+Third-party code often comes with a CMake build. You don't have to
+rewrite that build as Jolt recipes: the builtin rule `rule.cmake` runs the
+project's own CMake build inside a Jolt task, and C/C++ tasks then use
+what it installs like any library. This page shows how to build such a
+project, how Jolt runs it, how projects find each other, and what a
+project may and may not do during its build.
 
-- **`cmake.opaque = false`**, the default, configures the project with
-  Ninja, reads the Ninja graph, and runs **one job per edge** of it, each
-  cached and scheduled on its own. A change rebuilds only what it affects,
-  and a remote build spreads the project over the cluster.
+It builds on [C and C++](cxx.md), which explains the terms used here: a
+**task** is a named unit of work in a `jolt.build` file, a **rule** is the
+build logic a task applies with `use rule.<name>`, a **job** is one
+unit of work that Jolt schedules, runs and caches, and a task's **artifacts**
+(`headers`, `archive`, `bin`, ...) are what the tasks that require it
+read.
+
+The first thing to know is that the rule can run a project in two ways.
+Its param `cmake.opaque` chooses:
+
+- **`cmake.opaque = false`**, the default, has CMake generate build files
+  for Ninja, reads the graph of build steps they describe, and runs **one
+  job per edge** of it. An edge is one build step of Ninja's: one command
+  with its input and output files, such as one compile or one link. Each
+  edge's job is cached and scheduled on its own. A change rebuilds only
+  what it affects, and a [remote build](../remote-builds.md) spreads the
+  project over the cluster.
 - **`cmake.opaque = true`** configures, builds and installs the project
-  in **one opaque job**: Jolt can't see or cache its parts. Use it for a project whose build doesn't import, such as
-  one with custom commands that run programs Jolt can't provide, or that
-  needs the `Unix Makefiles` generator.
+  in **one opaque job**: Jolt can't see or cache its parts. Use it for a
+  project whose build can't be read in as separate jobs (see
+  [Limits](#limits)), such as one with custom commands that run programs
+  Jolt can't provide, or one that needs the `Unix Makefiles` generator.
 
-Both modes build with the configuration's toolchain (not msvc, which is an
-error), run in the sandbox, and export the same artifacts. All params
-start with `cmake.`; see the
-[reference](../reference/builtin-rules.md#rulecmake).
+Both modes build with the toolchain (the compiler suite) of the
+[configuration](configurations.md) the task is built in. An msvc
+toolchain is an error. Both run in the [sandbox](../rules/sandbox.md),
+the confinement in which a job reads only its declared inputs and has no
+network, and both export the same artifacts. All params start with
+`cmake.`; see the [reference](../reference/builtin-rules.md#rulecmake).
+[Which mode to use](#which-mode-to-use) compares the two.
 
 ## Building a project
 
@@ -35,9 +55,17 @@ task app {
 }
 ```
 
-`zlib` builds and installs the project in `src/`. `app` compiles with
+The task `zlib` configures, builds and installs the CMake project in
+`src/`, a directory beside this `jolt.build`. The install doesn't go to
+the machine's `/usr/local`, but into a directory `install/` of the job's
+output, which is what the task publishes.
+
+`app` is an ordinary C program that requires `zlib`. It compiles with
 `-I` for the installed `include/` and links the installed `libz.a`, as it
-would a `rule.cxx.library` task.
+would for a `rule.cxx.library` task. Jolt can't know which of the files
+the project installs are its libraries, so `cmake.libs` says it.
+
+The params:
 
 - **`cmake.srcdir`** is the directory with the top-level `CMakeLists.txt`,
   in the workspace (default: the recipe's directory) or in a direct
@@ -55,8 +83,8 @@ would a `rule.cxx.library` task.
   from them (see [Libraries from pkg-config modules](#libraries-from-pkg-config-modules)).
 - **`cmake.programs`** names programs the project installs in `bin`. They
   become a `bin` artifact, so the task can be a
-  [tool](../rules/tools-and-hosts.md#tools): `${protoc}` runs
-  `install/bin/protoc`. A program installed as a link, as a target with
+  [tool](../rules/tools-and-hosts.md#tools), a program that a rule's
+  jobs run: `${protoc}` in a rule's command runs `install/bin/protoc`. A program installed as a link, as a target with
   `VERSION` installs `protoc` as a link to `protoc-3.21.12.0`, is staged
   with what it names.
 - **`cmake.options`** are cache entries, `NAME=VALUE` or
@@ -66,7 +94,23 @@ would a `rule.cxx.library` task.
   project's default target) and `cmake.shared` (`BUILD_SHARED_LIBS`)
   complete the settings.
 
-Configure passes these cache entries, in order: `CMAKE_BUILD_TYPE`;
+A param can also be set in a **use block**, the braces after the `use`
+line, by its name without `cmake.`. Some examples on this page are
+written that way; both forms set the rule's params (see
+[How values reach rules](../language/data-flow.md)):
+
+```jolt
+task zlib {
+  use rule.cmake {
+    srcdir  = "src"
+    options = ["ZLIB_BUILD_EXAMPLES=OFF"]
+    libs    = ["z"]
+  }
+}
+```
+
+You don't pass the compiler, the install prefix or the build type to
+CMake yourself. Configure passes these cache entries, in order: `CMAKE_BUILD_TYPE`;
 `CMAKE_INSTALL_PREFIX=/install`; `CMAKE_INSTALL_LIBDIR=lib`;
 `BUILD_SHARED_LIBS`; the toolchain's C and C++ compilers and archiver;
 `CMAKE_SYSROOT` if the toolchain has a sysroot; `CMAKE_PREFIX_PATH`; the
@@ -74,15 +118,24 @@ generator's program; deterministic archive commands;
 `CMAKE_PLATFORM_NO_VERSIONED_SONAME=ON`; and then your `cmake.options`.
 
 A project whose `CMakeLists.txt` isn't at the top of a download names its
-directory with the [path operator](../language/types.md#the-path-operator):
-`cmake.srcdir = blake3_src.download.dir / "c"`.
+directory with the [path operator](../language/types.md#the-path-operator)
+`/`, which appends a relative path to a path:
+`cmake.srcdir = blake3_src.download.dir / "c"`. Here `blake3_src` is a
+task that downloads and unpacks the sources (see
+[Downloads](downloads.md)), and `blake3_src.download.dir` reads the
+directory it unpacked them into.
 
 ### Directories of the install tree
 
-`rule.cmake` provides `install`, the job's `install/` directory, as a
-[result](../language/data-flow.md). With the path operator, a task reaches
-any directory of its installed tree, for example an include directory that
-isn't `install/include` itself:
+By default the task's `headers` artifact names one include directory,
+`install/include`. Some projects install their headers elsewhere, and the
+task must then name that directory itself.
+
+For this, `rule.cmake` provides `install`, the job's `install/`
+directory, as a [result](../language/data-flow.md): assign the `use` line
+to a name (`r = use rule.cmake`), and `r.install` is that directory. With
+the path operator, a task reaches any directory of its installed tree,
+for example an include directory that isn't `install/include` itself:
 
 ```jolt
 task eigen {
@@ -97,15 +150,19 @@ task app {
 }
 ```
 
-`app` compiles with `-I` for eigen's staged `install/include/eigen3`, so
-`#include <Eigen/Dense>` finds `install/include/eigen3/Eigen/Dense`. The
-path is a path into eigen's own artifact, not one relative to its recipe.
-Without an assigned result, `install` is provided into the family as
-`cmake.install`, for the task's later use lines.
+`export headers { incpaths = [...] }` adds an include directory to the
+task's `headers` artifact, for the tasks that require it. `app` compiles
+with `-I` for eigen's staged `install/include/eigen3` (staged: placed
+where `app`'s compile job can read it), so `#include <Eigen/Dense>` finds
+`install/include/eigen3/Eigen/Dense`. The path is a path into eigen's own
+artifact, not one relative to its recipe. Without an assigned result, the
+task's later use lines read the directory as `cmake.install`.
 
 ## One job per edge (the default)
 
-A build of `zlib` above runs:
+In this mode Jolt lets CMake configure the project, and then runs the
+build steps itself instead of running `ninja`. A build of `zlib` above
+runs:
 
 - a **`cmake.configure`** job, which writes `build.ninja`, at fixed paths
   that are the same on every machine;
@@ -122,7 +179,13 @@ A build of `zlib` above runs:
 - a **`cmake.install`** job, which installs what the edges built into
   `install/`.
 
-What reruns after a change:
+`jolt inspect -v zlib` lists these jobs without running any. Before the
+import job has run once, it can't list the edge jobs, and says that they
+are created when the import job runs.
+
+Because each edge is a job with a fingerprint of its own (the hash of
+everything that influences its result), the second build of a project
+does only what a change requires. What reruns after a change:
 
 - A changed source reruns only the edges that compile it and link or
   archive its object, and the install.
@@ -139,13 +202,18 @@ it is set, and asks for `cmake.opaque = true`.
 
 ### Limits
 
-The import job fails, naming the edge and the problem, for an edge that
-names an absolute path outside the source and build directories, the
-dependencies' installed trees, the toolchain and its host programs (such
-as `/opt/tools/data.txt`); an edge
-with an output outside the build directory; an edge with `dyndep`, which
-isn't supported yet (C++20 modules use it); and a `build.ninja` it can't
-parse. Phony edges aren't jobs, and CMake's rerun edge isn't imported.
+Not every edge can become a job. The import job fails, naming the edge and the problem, for:
+
+- an edge that names an absolute path, such as `/opt/tools/data.txt`,
+  outside the source and build directories, the dependencies' installed
+  trees, the toolchain and its host programs;
+- an edge with an output outside the build directory;
+- an edge with `dyndep`, which isn't supported yet (C++20 modules use it);
+- a `build.ninja` it can't parse.
+
+Phony edges aren't jobs, and CMake's rerun edge isn't imported. A project
+that runs into one of these limits can be built with
+`cmake.opaque = true` instead.
 
 ## One job: cmake.opaque = true
 
@@ -159,7 +227,8 @@ task zlib {
 }
 ```
 
-`zlib` now has one `cmake` job, whose command has three steps:
+This is the same task with `cmake.opaque = true`. `zlib` now has one
+`cmake` job, whose command has three steps:
 
 1. **Configure**: `cmake` with a fresh build directory in the job's temp
    directory, the generator, and the cache entries above, with compiler
@@ -167,7 +236,9 @@ task zlib {
    machine.
 2. **Build**: `cmake --build` with as many parallel jobs as CPUs the job
    was given. The job asks for 4; give it more with
-   `resources cmake { cpus = 8 }`, which doesn't change its fingerprint.
+   `resources cmake { cpus = 8 }` in the task (see
+   [Resources](../rules/resources.md)), which doesn't change its
+   fingerprint.
 3. **Install**: `cmake --install` into `install/` in the job's output
    directory. `install/` is the job's artifact; the build directory isn't.
 
@@ -181,8 +252,11 @@ job needs `ninja` or `make` on the machine accordingly.
 
 ## Dependencies between CMake projects
 
-When a `rule.cmake` task requires another, `CMAKE_PREFIX_PATH` lists the
-installed trees of its dependencies, so `find_package` finds them:
+A CMake project usually looks for the libraries it needs with
+`find_package`. In a Jolt build it must find the ones that other tasks
+built, not whatever the machine has. When a `rule.cmake` task requires
+another, `CMAKE_PREFIX_PATH` lists the installed trees of its
+dependencies, so `find_package` finds them:
 
 ```jolt
 task png {
@@ -193,13 +267,18 @@ task png {
 }
 ```
 
-If the project calls `find_package(ZLIB CONFIG REQUIRED)`, it finds the
-package `zlib` installed. Configure waits for its dependencies' `cmake`
-artifacts, and nothing else of theirs. The `cmake` artifact is transitive,
-like `headers` and `archive`: if `png` requires a task that requires
-`zlib`, `CMAKE_PREFIX_PATH` lists `zlib`'s installed tree too, unless that
-task requires `zlib` privately (see
-[Artifacts](../language/artifacts.md)).
+`requires = [zlib]` is all it takes. If the project calls
+`find_package(ZLIB CONFIG REQUIRED)`, it finds the package `zlib`
+installed.
+
+The installed tree of a `rule.cmake` task is its `cmake` artifact.
+Configure waits for its dependencies' `cmake` artifacts, and nothing else
+of theirs. The `cmake` artifact is transitive, like `headers` and
+`archive`: a task sees those of its dependencies' dependencies too. If
+`png` requires a task that requires `zlib`, `CMAKE_PREFIX_PATH` lists
+`zlib`'s installed tree too, unless that task requires `zlib` privately,
+with `private` before its `requires` entry (see
+[Named artifacts and dependencies](../language/artifacts.md)).
 
 With one job per edge, the configure job sees its dependencies' installed
 trees at fixed paths, the same on every machine
@@ -211,17 +290,25 @@ machine staged it, so the edge hits the cache on every machine.
 
 ### pkg-config
 
-`pkg_check_modules(ZLIB REQUIRED zlib)` finds the pkg-config files that the
-task's `rule.cmake` and `rule.meson` dependencies installed, through Jolt's
-own pkg-config, which every job that runs the project's commands (the
-opaque job, the configure job and the imported jobs) finds first on its
-`PATH`; the machine's `pkg-config` is never run and needn't be installed.
-`ZLIB_INCLUDE_DIRS` then names the staged dependency's `install/include`
-(`/jolt/deps/<config>/zlib/cmake/install/include` with one job per edge).
-It searches the dependencies' files, in dependency order, then the modules
-of the [system libraries](system-libraries.md#libraries-described-by-pkg-config)
-the task requires, and nothing of the machine. See
-[Meson projects](meson.md#pkg-config) for how it relocates `prefix`,
+Projects also look for libraries with pkg-config.
+`pkg_check_modules(ZLIB REQUIRED zlib)` finds the pkg-config files (`.pc`
+files) that the task's `rule.cmake` and `rule.meson` dependencies
+installed. It does so through a pkg-config that Jolt provides:
+
+- Every job that runs the project's commands (the opaque job, the
+  configure job and the imported jobs) finds Jolt's pkg-config first on
+  its `PATH`. The machine's `pkg-config` is never run and needn't be
+  installed.
+- It searches the dependencies' files, in dependency order, then the
+  modules of the
+  [system libraries](system-libraries.md#libraries-described-by-pkg-config)
+  the task requires, and nothing of the machine.
+- Its answers name the dependencies where the job sees them:
+  `ZLIB_INCLUDE_DIRS` names the staged dependency's `install/include`
+  (`/jolt/deps/<config>/zlib/cmake/install/include` with one job per
+  edge).
+
+See [Meson projects](meson.md#pkg-config) for how it relocates `prefix`,
 resolves `Requires` and which options it answers.
 
 ### Libraries from pkg-config modules
@@ -245,12 +332,15 @@ task protobuf.lib {
 }
 ```
 
+`abseil` names the two modules that its users need, and `protobuf.lib`,
+which requires `abseil`, names its own. Neither lists a library.
+
 After the install step, Jolt's pkg-config resolves the modules together,
-as `pkg-config --static --libs absl_log absl_strings` would: in the
-task's own `install/lib/pkgconfig` and `install/share/pkgconfig` first,
-then in its dependencies' install trees and the modules of its system
-libraries, so that `Requires` and `Requires.private` are followed across
-tasks. Of the libraries it names, in its order:
+as `pkg-config --static --libs absl_log absl_strings` would. It looks in
+the task's own `install/lib/pkgconfig` and `install/share/pkgconfig`
+first, then in its dependencies' install trees and the modules of its
+system libraries, so that `Requires` and `Requires.private` are followed
+across tasks. Of the libraries it names, in its order:
 
 - one the task installed is one of the task's libraries;
 - one in a dependency's install tree, such as the absl libraries that
@@ -261,27 +351,39 @@ tasks. Of the libraries it names, in its order:
 
 A task that requires `protobuf.lib` and links statically links
 `libprotobuf.a`, then abseil's libraries in pkg-config's order, then
-`-lpthread`. A module that isn't installed fails the `cmake.install` job
-(or the `cmake` job), naming the module. `cmake.pkgconfig` can't be set
-together with `cmake.libs`, nor with `cmake.shared = true`: a task's shared
-libraries can't be taken from its modules, and such a task sets
-`cmake.libs` instead. Either is an evaluation error naming the task and
-both params.
+`-lpthread`.
 
-The job writes the libraries it resolved to `jolt-pkgconfig.libs` at the
-top of its output, and the `archive` artifact names that file in place of
-the archives; a link that reads the artifact expands it, when it runs,
-into the libraries it lists, in their order. So `jolt inspect abseil`
-shows `jolt-pkgconfig.libs` as the archive artifact's file, not the
-libraries.
+A module that isn't installed fails the `cmake.install` job (or the
+`cmake` job), naming the module. `cmake.pkgconfig` can't be set together
+with `cmake.libs`, nor with `cmake.shared = true`: a task's shared
+libraries can't be taken from its modules, and such a task sets
+`cmake.libs` instead. Either is an evaluation error (an error reported
+while Jolt evaluates the recipes, before any job runs) naming the task
+and both params.
+
+Which libraries the modules name is known only once the project is
+installed, after the recipes are evaluated. So the job writes the
+libraries it resolved to a file, `jolt-pkgconfig.libs`, at the top of its
+output, and the `archive` artifact names that file in place of the
+archives. A link that reads the artifact expands the file, when it runs,
+into the libraries it lists, in their order. This is why
+`jolt inspect abseil` shows `jolt-pkgconfig.libs` as the archive
+artifact's file, not the libraries.
 
 ## Custom commands
 
-Commands run in the sandbox with the toolchain, `cmake`, the generator's
-program (`ninja`, or `make`) and `/bin/sh`. A custom command that runs
-another program needs the task to grant it with `use host.<name>` in its
-use block, by the name of a host program defined in the workspace, in
-either mode:
+A project's `add_custom_command` and `add_custom_target` commands run
+programs of their own choosing. In the sandbox, a job can run only the
+programs it was given: the toolchain, `cmake`, the generator's program
+(`ninja`, or `make`) and `/bin/sh`.
+
+Any other program must be a **host program**: a program installed on the
+machine that runs the job, which the workspace defines by name in a
+`*.rules` file (`host python3`), so that its executable becomes part of
+the fingerprint of the jobs that use it (see
+[Host programs](../rules/tools-and-hosts.md#host-programs)). The task
+grants it to the project's commands with `use host.<name>` in the rule's
+use block, in either mode:
 
 ```jolt
 task mini {
@@ -291,12 +393,15 @@ task mini {
 }
 ```
 
-Without it, the job that runs the command fails with the sandbox's error.
+Here the project's custom commands may run `python3`. Without the grant,
+the job that runs the command fails with the sandbox's error.
 
 ## Running the project's tests
 
+A project's own tests can run as part of the Jolt build.
 `use rule.cmake.test` after `use rule.cmake` runs the tests the project
-declares with `add_test`, against that build
+declares with `add_test`, against that build, which must be in the
+default mode, `cmake.opaque = false`
 ([reference](../reference/builtin-rules.md#rulecmaketest)):
 
 ```
@@ -310,21 +415,28 @@ task calc {
 }
 ```
 
-Jolt lists the tests with ctest and runs each in its own job, which
-stages only the test's program, the libraries it links and the files its
-command names: a changed source runs again only the tests whose programs
-it changes, and a repeated build runs only the tests that failed.
-`cmake.test_data` limits the source files tests may read; a test that
-reads another fails with the sandbox's error. With
-`cmake.test_per_test = false`, one job runs ctest instead. The merged
-JUnit report is the task's `report` artifact.
+`jolt build calc` builds the project and runs its tests; here
+`cmake.test_labels` selects the tests with a label that matches `parse`,
+as ctest's `-L` does.
+
+- Jolt lists the tests with ctest and runs each in its own job. A test's
+  job stages (gets to read) only the test's program, the libraries it
+  links and the files its command names. So a changed source runs again
+  only the tests whose programs it changes, and a repeated build runs
+  only the tests that failed: the passed ones are in the cache.
+- `cmake.test_data` limits the source files tests may read; a test that
+  reads another fails with the sandbox's error.
+- With `cmake.test_per_test = false`, one job runs ctest instead.
+- The merged JUnit report is the task's `report` artifact.
 
 ## Generating headers from config.h.in
 
-A project built with [rule.cxx](cxx.md) instead of its CMakeLists.txt
-still needs the files its `configure_file` calls generate.
-`use rule.cmake.template` expands those templates without running cmake,
-as cached jobs that work in every configuration
+Sometimes it is simpler to compile a small project's sources directly
+with the [C/C++ rules](cxx.md) than to run its CMake build. Such a
+project still needs the files its `configure_file` calls generate, most
+often a `config.h` from a `config.h.in`. `use rule.cmake.template`
+expands those templates without running cmake, as cached jobs that work
+in every configuration
 ([reference](../reference/builtin-rules.md#rulecmaketemplate)):
 
 ```
@@ -345,21 +457,39 @@ task calc {
 }
 ```
 
-`config.h.in` becomes `config.h`, with `@CALC_VERSION@` replaced,
-`#cmakedefine HAVE_UNISTD_H` turned into `#define HAVE_UNISTD_H` (or
-`/* #undef HAVE_UNISTD_H */` for a false or missing value) and
-`#cmakedefine01 HAVE_THREADS` into `#define HAVE_THREADS 1`, byte for
-byte as CMake writes it. `${...}` is kept, so shell scripts and CMake
-scripts can be templates too. A name the template uses without a value in
-`values` fails the job, naming the template's line. The compiles wait for
-the expanded headers; `use rule.cxx.library { use cfg }` would instead
-compile the expanded sources and publish the expanded headers in the
-library's headers artifact. `template_dir = "calc"` places the files
-below `calc/`, for `#include "calc/config.h"`.
+The first `use` line expands the template and is assigned to the result
+`cfg`. The second builds the library, and reads two fields of that
+result: `cfg.incpaths`, the directory that holds the expanded files, so
+that `#include "config.h"` finds it, and `cfg.headers`, the expanded
+headers, which it adds to the files its compiles may read
+(`candidates`). The compiles wait for the expanded headers.
+
+`config.h.in` becomes `config.h`, byte for byte as CMake writes it:
+
+- `@CALC_VERSION@` is replaced by `1.2.3`;
+- `#cmakedefine HAVE_UNISTD_H` turns into `#define HAVE_UNISTD_H` (or
+  `/* #undef HAVE_UNISTD_H */` for a false or missing value);
+- `#cmakedefine01 HAVE_THREADS` turns into `#define HAVE_THREADS 1`;
+- `${...}` is kept, so shell scripts and CMake scripts can be templates
+  too.
+
+A name the template uses as `@NAME@` without a value in `values` fails
+the job, naming the template's line.
+
+Two variations:
+
+- `use rule.cxx.library { use cfg }`, in place of the `incpaths` and
+  `candidates` lines, passes on everything the template rule provides: the library
+  then also compiles the expanded sources, and publishes the expanded
+  headers in its `headers` artifact.
+- `template_dir = "calc"` places the files below `calc/`, for
+  `#include "calc/config.h"`.
 
 ## What CMake projects may do
 
-Every job runs in the sandbox like any job:
+Every job of these rules runs in the sandbox like any job. A build that
+works on your machine outside Jolt may therefore fail at first, for one of
+these reasons:
 
 - `cmake`, `ctest`, `ninja` and `make` are builtin
   [host programs](../rules/tools-and-hosts.md#host-programs) and must be
@@ -377,6 +507,9 @@ Every job runs in the sandbox like any job:
   requires count in its fingerprint.
 - Cross-compiling settings such as `CMAKE_SYSTEM_NAME` aren't derived from
   the configuration; pass them in `cmake.options`.
+
+[The sandbox](../rules/sandbox.md) describes what a job can read, write
+and reach.
 
 ## Which mode to use
 

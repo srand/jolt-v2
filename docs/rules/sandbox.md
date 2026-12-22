@@ -1,16 +1,42 @@
 # The sandbox
 
-Every job that runs a command runs in a **sandbox**. The sandbox is what
-makes a cached result trustworthy: a job can't read something that isn't
-in its fingerprint, and can't leave anything behind. There is no option to
+Every job that runs a command runs in a **sandbox**: a confinement in
+which the command sees only the files it was given, can write only to its
+own directories, and has no network.
+
+The sandbox is what makes a cached result trustworthy. Jolt reuses a
+job's result whenever the job's **fingerprint** is unchanged; the
+fingerprint is a hash of everything that influences the result, such as
+the command and the contents of the input files (see
+[Caching and fingerprints](../caching.md)). That is only safe if the
+fingerprint really covers everything the command read. In the sandbox, a
+job can't read something that isn't in its fingerprint, and can't leave
+anything behind that a later job could pick up. There is no option to
 turn it off; a job whose sandbox can't be set up fails.
+
+Read this page when a job fails with a sandbox violation, when a command
+can't find a file or program that is on your machine, when you write a
+rule (see [Rules and jobs](writing-rules.md)) and need to know what its
+jobs may do, or when you set up a machine to run Jolt
+([What the machine needs](#what-the-machine-needs)).
+
+A sandbox is not a container: a job sees the machine's real toolchain and
+host programs at their real paths. Most of this page describes Linux;
+[Other platforms](#other-platforms) says what differs elsewhere.
 
 ## What a job can read
 
-- its declared `inputs`;
+A job can read what its rule and task declare for it, and a fixed set of
+system files. In detail:
+
+- its declared `inputs` (the files that the job block of its rule
+  lists, see [job](writing-rules.md#job));
 - the dependency artifacts its rule reads, including the programs of its
-  [tools](tools-and-hosts.md#tools);
-- its toolchain: the toolchain's installation directory, the compiler's
+  [tools](tools-and-hosts.md#tools). An artifact is the cached output of
+  a job; the dependency artifacts are those of the tasks that the job's
+  task requires;
+- its toolchain, the compiler suite of the configuration the task is
+  built in: the toolchain's installation directory, the compiler's
   default include and library directories (for a clang with which
   `-stdlib=libc++` works, also libc++'s include directories, such as
   `/usr/lib/llvm-21/include/c++/v1`, whatever `-stdlib` the job uses),
@@ -20,8 +46,9 @@ turn it off; a job whose sandbox can't be set up fails.
   [Configurations and toolchains](../guide/configurations.md)). Of the
   machine's system library directories, though, only the toolchain's
   runtime files ([below](#system-library-directories));
-- its declared [host programs](tools-and-hosts.md#host-programs) and their
-  `dirs`;
+- its declared [host programs](tools-and-hosts.md#host-programs), the
+  programs installed on the machine that its rule names with
+  `use host.<name>`, and their `dirs`;
 - for a link, the [system libraries](../guide/system-libraries.md) it
   links;
 - for a dynamically linked program of a dependency artifact that its
@@ -33,15 +60,19 @@ turn it off; a job whose sandbox can't be set up fails.
   program's own fingerprint covers what it was linked with. A library the
   machine doesn't have is no error of Jolt's; the program fails as its
   loader reports. Libraries beside the program in its artifact are read
-  with the artifact, and inside an image (SANDBOX-008) the image's own
-  libraries serve;
+  with the artifact, and in a configuration that
+  [runs its jobs inside an image](../guide/containers.md#running-jobs-inside-an-image)
+  the image's own libraries serve;
 - its own output, temp and home directories;
 - the system files and devices that ordinary programs need (below).
 
-Everything else looks to the job as if it doesn't exist. Some attempts to
-reach it fail the job, even if its command exits with 0, with an error
-naming the job, each path and the kind of access (read, list, execute or
-write):
+Everything else looks to the job as if it doesn't exist.
+
+Some attempts to reach hidden things are **violations**. A violation
+fails the job, even if its command exits with 0, with an error naming the
+job, each path and the kind of access (read, list, execute or write). A
+violation means that the job depends on something it didn't declare, and
+its result couldn't be trusted. These are violations:
 
 - reading, listing or checking a path that exists below the workspace
   root, the local cache's directory or your home directory, where the job
@@ -52,9 +83,25 @@ write):
 
 Anything else is fine: a program that looks for `/etc/ssl`, `/dev/tty`,
 locale files or a name in each directory of `PATH` just sees that they
-don't exist.
+don't exist. Programs probe for such things all the time, and failing
+them for it would fail every job.
+
+To fix a violation, declare what the job needs: add the file to the
+job's `inputs`, name the program as a
+[host program](tools-and-hosts.md#host-programs) or build it as a
+[tool](tools-and-hosts.md#tools), or make the command write below
+`${out}`.
 
 ### System library directories
+
+A machine keeps every installed library in a few shared directories. If a
+job could read all of them, a link could pick up any library the machine
+happens to have, and the result would differ from machine to machine. So
+a job reads only the toolchain's own files there, and links any other
+library only when its task requires it as a
+[system library](../guide/system-libraries.md). The rest of this section
+says exactly which directories and files those are; you need it only when
+a link doesn't find a library that is installed.
 
 `/lib`, `/lib32`, `/lib64`, `/libx32`, `/usr/lib`, `/usr/lib32`,
 `/usr/lib64`, `/usr/libx32`, `/usr/local/lib` and `/usr/local/lib64`; a
@@ -101,15 +148,29 @@ as `libz.so` of `/usr/lib/x86_64-linux-gnu` or of
 
 ## What a job can write
 
-Only its output directory (`${out}`), its temp directory and its home
-directory, plus devices such as `/dev/null`. On Linux the job sees them at
-`/jolt/out`, `/jolt/tmp` and `/jolt/home`, and the dependency artifacts it
-reads below `/jolt/deps`, the same paths on every machine, whatever the
-local cache's path and your user name. The home and temp directories
-are empty when the command starts and removed when the job ends. After the
-command ends, every process it started is killed.
+Only three directories, plus devices such as `/dev/null`:
+
+- its output directory (`${out}`), where the command writes the outputs
+  the job declares;
+- its temp directory;
+- its home directory.
+
+On Linux the job sees them at `/jolt/out`, `/jolt/tmp` and `/jolt/home`,
+and the dependency artifacts it reads below `/jolt/deps`. These are the
+same paths on every machine, whatever the local cache's path (the local
+cache is the cache on the machine that runs the job, where these
+directories really are) and your user name.
+
+The home and temp directories are empty when the command starts and
+removed when the job ends, so nothing passes from one job to the next
+through them. After the command ends, every process it started is killed:
+a job can't leave a daemon running.
 
 ## Network
+
+A job has no network beyond its own loopback. What a server answers isn't
+part of a job's fingerprint, so a job that downloads could give another
+result tomorrow.
 
 A job has a private loopback interface (`127.0.0.1` and `::1`) that only
 its own processes can reach, so tests can run local servers. Any other
@@ -120,7 +181,8 @@ address or host it tried to reach. A CMake project that downloads with
 
 A job whose rule grants it the [network capability](writing-rules.md#capabilities),
 `use caps.network`, uses the network of the machine that runs it instead,
-on your machine or on a [worker](../workers.md): it can resolve host names
+on your machine or on a [worker](../workers.md) (a process that
+runs jobs on a machine of a build cluster): it can resolve host names
 and connect to any address. On Linux it can also read what name resolution
 and TLS trust need: `/etc/resolv.conf`, `/etc/hosts` (the machine's, not
 the one with only `localhost`), `/etc/nsswitch.conf`, `/etc/ssl/certs`,
@@ -129,12 +191,19 @@ applies to it unchanged.
 
 ## Capabilities
 
-Besides the network, a rule can grant its jobs `/dev/kvm`, a named device,
-a secret or the machine's emulators ([capabilities](writing-rules.md#capabilities)). They come from
-the machine that runs the job: on your machine from your **machine file**,
+A **capability** is a permission beyond the sandbox that a rule, or a
+task in a use block, grants to jobs with `use caps.<name>`;
+[Rules and jobs](writing-rules.md#capabilities) shows how. Besides the
+network, a rule can grant its jobs `/dev/kvm`, a named device, a secret
+or the machine's emulators. This section says what each gives a job and
+what the machine must offer for it.
+
+They come from the machine that runs the job. On your machine, what it
+offers is declared in your **machine file**,
 `$XDG_CONFIG_HOME/jolt/machine.conf` (by default
-`~/.config/jolt/machine.conf`), and on a worker from
-[`worker.conf`](../reference/cli.md#jolt-worker):
+`~/.config/jolt/machine.conf`), and on a worker in
+[`worker.conf`](../reference/cli.md#jolt-worker). A machine file looks
+like this:
 
 ```text
 machine {
@@ -146,6 +215,10 @@ machine {
 }
 ```
 
+`devices` gives names to device paths, for `caps.device.<name>`, and
+`secrets_dir` names the directory that holds the secrets' values, one
+file per secret. `cpus` has nothing to do with capabilities: it sets the
+machine's CPU limit (see [Resources](resources.md#how-the-machine-uses-them)).
 A `cpus` that isn't an integer of at least 1 is an error naming the file,
 its line and the value, and no build starts.
 
@@ -155,6 +228,8 @@ Windows machines offer no devices: on Windows (where the machine file is
 worker starts. A job that needs `caps.device.<name>` fails there as on any
 machine that doesn't declare the device, and a distributed build never
 sends it to a Windows worker. Nor does a Windows machine offer `caps.kvm`.
+
+What each capability gives:
 
 - **`caps.kvm`**: the job can read and write `/dev/kvm`, on a machine where
   it exists and your user can read and write it; any number of jobs may
@@ -166,34 +241,41 @@ sends it to a Windows worker. Nor does a Windows machine offer `caps.kvm`.
   another job that needs it waits, without holding CPUs. A machine that
   doesn't declare the device, or whose path for it doesn't exist, fails
   the job, naming it.
-- **`caps.secret.<name>`**: the job gets the secret's value as
-  `JOLT_SECRET_<NAME>` and as the file `secrets/<name>` in its temp
-  directory, readable only by it; no other secret of the machine. The
-  value comes from `JOLT_SECRET_<NAME>` in the environment of `jolt`, or
-  else the file `<name>` of `secrets_dir`; a directory or file that others
-  can read or write is refused, saying to run `chmod 700` or `chmod 600`
-  (on Windows, one whose ACL grants any access to a user or group other
-  than its owner, SYSTEM and the Administrators group, naming that user or
-  group and saying to remove the entry, for example with
-  `icacls <path> /inheritance:r /grant:r <owner>:F`).
-  A build that would run such a job on your machine without the secret
-  fails before it starts, naming the secret and where it was looked for.
-  Every occurrence of the value in the job's output and log is shown as
-  `****`, and the value never appears in Jolt's output, logs,
-  fingerprints, `jolt inspect` or anything sent to the scheduler or the
-  shared cache. Changing it doesn't run the job again.
+- **`caps.secret.<name>`**: for jobs that need a credential, such as an
+  upload token, which must not be written in a recipe.
+    - The job gets the secret's value as the environment variable
+      `JOLT_SECRET_<NAME>` and as the file `secrets/<name>` in its temp
+      directory, readable only by it; no other secret of the machine.
+    - The value comes from `JOLT_SECRET_<NAME>` in the environment of
+      `jolt`, or else the file `<name>` of `secrets_dir`.
+    - A `secrets_dir` or file that others can read or write is refused,
+      saying to run `chmod 700` or `chmod 600`. On Windows, one is refused
+      whose ACL grants any access to a user or group other than its owner,
+      SYSTEM and the Administrators group; the error names that user or
+      group and says to remove the entry, for example with
+      `icacls <path> /inheritance:r /grant:r <owner>:F`.
+    - A build that would run such a job on your machine without the secret
+      fails before it starts, naming the secret and where it was looked
+      for.
+    - Every occurrence of the value in the job's output and log is shown
+      as `****`, and the value never appears in Jolt's output, logs,
+      fingerprints, `jolt inspect` or anything sent to the scheduler or
+      the shared cache (the servers of a build cluster). Changing it
+      doesn't run the job again.
 - **`caps.sandbox`**: for jobs that start Jolt sandboxes of their own, such
-  as Jolt's own tests. On Linux the job runs without violation detection:
-  Linux allows one seccomp listener per process, so the job gets none and
-  the sandboxes it starts install theirs and detect their own jobs'
-  violations. The job itself is confined as any other: what it can't see
+  as Jolt's own tests. On Linux the job runs without violation detection.
+  Jolt detects violations with a seccomp listener, a kernel mechanism
+  that reports a process's system calls, and Linux allows one per
+  process: so the job gets none, and the sandboxes it starts install
+  theirs and detect their own jobs' violations. The job itself is confined as any other: what it can't see
   still looks as if it doesn't exist, its writes outside its directories
   are refused and its connections fail, but none of that is reported or
   fails the job; it fails only when its command does. Any machine offers
   it. On macOS and Windows it changes nothing but the fingerprint.
 - **`caps.emulation`**: for jobs that run programs of another architecture
   through an emulator registered with the kernel's `binfmt_misc`, such as
-  `qemu-user`. The job can read the interpreter of each enabled
+  `qemu-user`. (`binfmt_misc` is the Linux mechanism that starts a
+  registered interpreter when a program of a given format is run.) The job can read the interpreter of each enabled
   registration, at the path the registration names, and, for one that is
   dynamically linked, its loader and libraries; they aren't the job's
   inputs, and changing the emulator doesn't run the job again. A machine
@@ -203,6 +285,11 @@ sends it to a Windows worker. Nor does a Windows machine offer `caps.kvm`.
   registered without the `F` flag need it (see below).
 
 ## 32-bit and emulated programs
+
+This section matters when a job runs programs that aren't native 64-bit
+programs of the machine: the tools of an older or embedded SDK, or
+programs built for another architecture, such as the tests of a
+cross-compiled library.
 
 On Linux a job's programs may be 32-bit: i386 programs on an x86-64
 machine, such as the tools of a Yocto SDK built for i686, and AArch32
@@ -225,7 +312,9 @@ one that ran it natively.
 
 ## Environment
 
-A job's environment holds only:
+A job doesn't inherit the environment of your shell: a variable that is
+set on one machine and not on another would change results without
+changing a fingerprint. A job's environment holds only:
 
 | Variable | Value |
 | --- | --- |
@@ -241,7 +330,8 @@ A job's environment holds only:
 
 ## System files and devices
 
-On Linux, a job also gets:
+Ordinary programs expect a few files and devices of a Unix system to be
+there. On Linux, a job also gets:
 
 - `/dev/null`, `/dev/zero`, `/dev/random`, `/dev/urandom`, `/dev/fd/*`,
   `/dev/stdin`, `/dev/stdout`, `/dev/stderr`, and a private, empty
@@ -263,7 +353,10 @@ None of this is part of a job's fingerprint.
 
 ## Dependency artifacts
 
-A job reads the artifacts of its dependencies where its command names
+Before a job's command starts, Jolt prepares a **staging directory** for
+it in the local cache, with the job's output, temp and home directories
+and the artifacts it reads. A job reads the artifacts of its dependencies
+where its command names
 them, below its own staging directory (`deps/<fingerprint>/` and
 `deps/<config>/<task>/<artifact>/`). On Linux these are read-only views of
 the local cache's own copy, mounted in the job's sandbox: staging an
@@ -275,6 +368,11 @@ lets it read and not write (on Windows a plain copy for now: ReFS's block
 cloning isn't used yet).
 
 ## Paths in the artifacts
+
+Compilers write paths into what they produce, in debug information and
+in `__FILE__`. If those were the paths of your checkout, two machines
+would build different objects from the same sources, and a cached object
+would name someone else's directories. Jolt avoids both.
 
 Jobs see the real paths of the workspace, the toolchain and host
 programs, and on Linux their own directories at fixed paths (above). The
@@ -289,7 +387,11 @@ and logs are shown with your real workspace root.
 
 ## What the machine needs
 
-On Linux the sandbox is made of unprivileged user namespaces, which need
+Jolt needs no root rights to sandbox jobs, but the kernel
+must allow what it uses. On Linux the sandbox is made of unprivileged
+user namespaces (the kernel feature that lets an ordinary user give a
+process its own view of the file system, the network and the process
+list), which need
 Linux 5.10 or newer with user namespaces enabled. Before the first job,
 `jolt` tries in a short-lived process what the sandbox does (create the
 namespaces, map your user, mount a tmpfs); if something fails, the job
@@ -311,36 +413,48 @@ fails with an error naming the step and how to enable it:
   sudo apparmor_parser -r /etc/apparmor.d/jolt
   ```
 
+  The first command writes a copy of the profile named after the real
+  path of your `jolt`; the other two install it and load it.
   The profile follows the path, not the file: replacing the binary at the
   same path keeps it. Setting `kernel.apparmor_restrict_unprivileged_userns=0`
   also works, for every program on the machine.
 
 ## Other platforms
 
-macOS and Windows sandboxes are specified with documented exceptions, such
-as denying access with a permission error instead of hiding paths. macOS's
+The sandboxes of macOS and Windows do the same job with what those
+systems offer, and differ in documented ways, such as denying access with
+a permission error instead of hiding paths. macOS's
 isn't available yet. See [Status](../index.md#status-of-this-documentation).
 
 On Windows each command runs with an AppContainer token of its own, in a
-job object (ADR-0008). Jolt creates an AppContainer profile for it, deleted
-when the command ends (and those that a killed Jolt left are deleted the
-next time a Jolt process sets up its sandbox), and gives the profile's SID ACL entries:
-read and execute on the job's inputs, its copies of the dependency
-artifacts, its toolchain and host programs, write on its output, temp and
-home directories, and on its working directory only the right to enter it.
-The entries are removed when the command ends. A path that every AppContainer may read already (most of
-`C:\Windows` and `C:\Program Files` grant ALL APPLICATION PACKAGES read
-access) gets no entry. Everything else gets an access-denied error, which
-doesn't fail the job: Windows can't report it. The job has no network, not
-even a loopback, unless its rule grants `caps.network`, which gives it the
-internetClient, internetClientServer and privateNetworkClientServer
-capabilities. Its environment has `USERPROFILE` (its home directory),
-`TEMP`, `TMP`, `TMPDIR`, `SystemRoot` and `NUMBER_OF_PROCESSORS`, the number
-of CPUs it was given, which are also its job object's CPU affinity. At its
-time limit its process group gets `CTRL_BREAK_EVENT`, and its job object is
-terminated 10 s later; when its command ends, the job object ends every
-process still running. A machine that can't create an AppContainer profile
-or a job object (Windows before 8, wine) runs no job: each fails with an
-error naming what is missing.
+job object. An AppContainer is Windows's confinement for applications: a
+process in one can reach only what its identity, a SID, has been granted.
+A job object is a group of processes that Windows manages as one.
+
+- **Set-up.** Jolt creates an AppContainer profile for the command,
+  deleted when the command ends. Profiles that a killed Jolt left are
+  deleted the next time a Jolt process sets up its sandbox.
+- **Files.** Jolt gives the profile's SID ACL entries: read and execute on
+  the job's inputs, its copies of the dependency artifacts, its toolchain
+  and host programs; write on its output, temp and home directories; and
+  on its working directory only the right to enter it. The entries are
+  removed when the command ends. A path that every AppContainer may read
+  already (most of `C:\Windows` and `C:\Program Files` grant ALL
+  APPLICATION PACKAGES read access) gets no entry.
+- **Violations.** Everything else gets an access-denied error, which
+  doesn't fail the job: Windows can't report it.
+- **Network.** The job has no network, not even a loopback, unless its
+  rule grants `caps.network`, which gives it the internetClient,
+  internetClientServer and privateNetworkClientServer capabilities.
+- **Environment.** Its environment has `USERPROFILE` (its home directory),
+  `TEMP`, `TMP`, `TMPDIR`, `SystemRoot` and `NUMBER_OF_PROCESSORS`, the
+  number of CPUs it was given, which are also its job object's CPU
+  affinity.
+- **Ending.** At its time limit its process group gets `CTRL_BREAK_EVENT`,
+  and its job object is terminated 10 s later. When its command ends, the
+  job object ends every process still running.
+- **Requirements.** A machine that can't create an AppContainer profile
+  or a job object (Windows before 8, wine) runs no job: each fails with an
+  error naming what is missing.
 
 Next: [C and C++](../guide/cxx.md).

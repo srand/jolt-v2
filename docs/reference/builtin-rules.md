@@ -1,21 +1,98 @@
 # Builtin rules
 
-A builtin rule declares its params by short names, such as `sources`. Its
-family is the first part of its name: `cxx`, `cmake`, `meson`, `autotools`, `http`,
-`github`, `patch`, `tree`, `archive`, `git`, `googletest`, `oci`, `go`, `rust`, `protobuf`, `flatbuffers`, `pytest`, `mkdocs`, `doxygen`, `lint`, `k8s`, `helm` or `kustomize`. A task sets a param in task scope by its task-scope
-address `<family>.<name>` (`cxx.sources`), which every rule of the family
-the task uses receives, and in a `use rule.<name> { ... }` block by its
-short name (`sources`), for that rule only. The tables list both. See
-[How values reach rules](../language/data-flow.md).
+A rule is reusable build logic that a task applies with a
+`use rule.<name>` line: the task gives the rule values, and the rule turns
+them into jobs, the units that Jolt schedules and runs, such as one
+compile or one link. Jolt ships the rules on this page; a workspace can
+add its own ([Rules and jobs](../rules/writing-rules.md)).
 
-"Required" means the param has no default and must be set. Paths are
-relative to the file that sets them.
+This page is the reference of each builtin rule: its params, the jobs it
+declares, the artifacts it publishes and the values it provides. The
+[builtin rules guide](../guide/cxx.md) has a page per language or tool
+that explains when and how to use the rules, with examples, and each
+section here links to its guide page. For the rules whose section has no
+table of params, the guide page has it.
+
+## How to read this page
+
+**Params and addresses.** A builtin rule declares its params by short
+names, such as `sources`. Its family is the first part of its name:
+`cxx`, `cmake`, `meson`, `ninja`, `autotools`, `http`, `github`, `sbom`,
+`patch`, `tree`, `archive`, `git`, `googletest`, `coverage`, `go`,
+`rust`, `zig`, `java`, `dotnet`, `npm`, `pytest`, `mkdocs`, `doxygen`,
+`lint`, `protobuf`, `flatbuffers`, `oci`, `k8s`, `helm` or `kustomize`.
+A task sets a param in one of two places:
+
+- in task scope, that is, in the task's body outside any use block, by
+  its task-scope address `<family>.<name>` (`cxx.sources`). Every rule of
+  the family that the task uses receives the value;
+- in a use block, `use rule.<name> { ... }`, by its short name
+  (`sources`), for that rule only.
+
+The tables list both. See
+[How values reach rules](../language/data-flow.md). Here `net` sets the
+sources in task scope and `tool` in a use block:
+
+```jolt
+task net {
+  use rule.cxx.library
+  cxx.sources = glob("src/*.cpp")
+}
+
+task tool {
+  use rule.cxx.executable {
+    sources = ["main.cpp"]
+  }
+}
+```
+
+**The param tables.** "Required" in the Default column means the param has
+no default and must be set. Paths are relative to the file that sets them.
+A `yes` in the per_file column means that a
+[file block](../language/file-blocks.md) may give the param another value
+for some of the task's sources. A type `T?` is optional: its value may be
+`none`.
+
+**Jobs.** Each section names the kinds of the jobs the rule declares, such
+as `cxx.compile`; a job's kind shows in its line in the build's output and
+in `resources <kind> { ... }`, with which a task changes a kind's CPUs,
+memory and time limit ([Resources](../rules/resources.md)). Most jobs run
+a command in a sandbox. Where a section says that Jolt runs or performs a
+job itself, the work is done inside `jolt` and no external program is
+needed.
+
+**Artifacts.** A named artifact is a set of files and values that a task
+publishes for the tasks that require it; they read its fields as
+`<task>.<artifact>.<field>`
+([Named artifacts and dependencies](../language/artifacts.md)). The
+artifact tables give each artifact's fields. A transitive artifact is also
+seen by the tasks that require a task that requires the publishing task,
+and so on, unless a dependency on the way is `private`. A session artifact
+holds what the jobs that ran in this build wrote: it is placed in
+`.jolt/out` whether they succeeded or failed, and is never cached. A
+failed test run's reports are published this way.
+
+**Provides and results.** Besides publishing artifacts, a rule provides
+values, usually the files its jobs wrote, to the use lines that follow it
+in the same task. An assigned use line, `r = use rule.<name>`, makes them
+the fields of the result `r` (`r.dir`). An unassigned one adds them to
+task scope at `<family>.<name>`, where the later rules of the same family
+receive them
+([How values reach rules](../language/data-flow.md)).
+
+**Candidates.** For a C or C++ compile, a candidate is a file the compile
+may read, such as a header. It is available to the compile, but a change
+to it runs the compile again only if the compile read it
+([Headers](../caching.md#headers)).
 
 ## rule.cxx.library
 
-Compiles each source with one `cxx.compile` job and builds a static
-library with one `cxx.archive` job, or a shared library with one
-`cxx.link` job. Guide: [C and C++](../guide/cxx.md).
+Builds a C or C++ library. It compiles each source with one `cxx.compile`
+job and builds a static library with one `cxx.archive` job, or a shared
+library with one `cxx.link` job. The commands are those of the
+configuration's toolchain (gcc, clang or msvc): the params say what you
+want, such as `cxx.optimize = "speed"`, and Jolt writes each compiler's
+flags. Guide: [C and C++](../guide/cxx.md).
 
 | Param | Task-scope address | Type | Default | per_file | Meaning |
 | --- | --- | --- | --- | --- | --- |
@@ -33,7 +110,7 @@ library with one `cxx.archive` job, or a shared library with one
 | `std` | `cxx.std` | `string` in `c++17`, `c++20`, `c++23`, `c++26` | `c++20` | | The C++ standard. |
 | `optimize` | `cxx.optimize` | `string` in `none`, `debug`, `speed`, `size` | `debug` | | Optimization level. |
 | `debug_info` | `cxx.debug_info` | `bool` | `true` | | Keep debug information. |
-| `debug_level` | `cxx.debug_level` | `string` | `"full"` | `"full"`, `"lines"` | With `cxx.debug_info = true`, how much: `"lines"` keeps only functions and line tables, which a traceback needs to name functions, files and lines, without types or local variables: `-g1` with gcc, `-gline-tables-only` with clang. msvc has no such mode: with it `"lines"` gives full debug information (`/Z7` and `/DEBUG`), as `"full"` does. Ignored with `cxx.debug_info = false`. It combines with `cxx.split_debug` and `cxx.compress_debug`. `preset.cxx.release_traceback`, `preset.cxx.min_size_traceback` and `preset.cxx.traceback` set it to `"lines"`; see [Line tables for tracebacks](#line-tables-for-tracebacks). Not passed to rule.cmake and rule.meson. |
+| `debug_level` | `cxx.debug_level` | `string` in `full`, `lines` | `full` | | With `cxx.debug_info = true`, how much: `"lines"` keeps only functions and line tables, which a traceback needs to name functions, files and lines, without types or local variables: `-g1` with gcc, `-gline-tables-only` with clang. msvc has no such mode: with it `"lines"` gives full debug information (`/Z7` and `/DEBUG`), as `"full"` does. Ignored with `cxx.debug_info = false`. It combines with `cxx.split_debug` and `cxx.compress_debug`. `preset.cxx.release_traceback`, `preset.cxx.min_size_traceback` and `preset.cxx.traceback` set it to `"lines"`; see [Line tables for tracebacks](#line-tables-for-tracebacks). Not passed to rule.cmake and rule.meson. |
 | `warnings` | `cxx.warnings` | `string` in `default`, `all`, `error`, `strict` | `default` | | Warning level: with gcc and clang nothing, `-Wall -Wextra`, `-Wall -Wextra -Werror`, or for `strict` those of `error` and `-Wpedantic -Wshadow -Wconversion -Wsign-conversion`, plus for C++ sources `-Wnon-virtual-dtor -Wold-style-cast -Woverloaded-virtual`; with msvc nothing, `/W4`, `/W4 /WX`, or `/W4 /WX /permissive-`. `preset.cxx.strict` sets `strict`. |
 | `sanitizers` | `cxx.sanitizers` | `list<string>` of `address`, `undefined`, `thread`, `leak`, `memory` | `[]` | | The sanitizers every compile and link of the task is built with; see [Sanitizers](#sanitizers). |
 | `lto` | `cxx.lto` | `bool` | `false` | | Link-time optimization of every compile, archive and link; see [Link-time optimization, hardening and frame pointers](#link-time-optimization-hardening-and-frame-pointers). `preset.cxx.lto` sets it. |
@@ -54,6 +131,10 @@ library with one `cxx.archive` job, or a shared library with one
 | `manifest` | `cxx.manifest` | `path?` | `none` | | An application manifest, embedded as `RT_MANIFEST` resource 1 (executable) or 2 (DLL). An error where `cxx.resources` is. |
 | `pch` | `cxx.pch` | `path?` | `none` | | A header every C++ compile of the task force-includes, precompiled once; see [Precompiled headers](#precompiled-headers). An error with `cxx.modules`. |
 | `c_pch` | `cxx.c_pch` | `path?` | `none` | | The same for the task's C compiles. |
+
+The rule publishes these artifacts. `(static)` and `(shared)` mark the
+ones a static and a shared library have. A BMI, in the `modules` row, is
+the binary module interface that a compiler writes for a C++20 module.
 
 | Artifact | Fields | Transitive | Produced by |
 | --- | --- | --- | --- |
@@ -78,18 +159,21 @@ archives, shared libraries and libs are in one link group
 each other link whatever their order; a link with none of them has no
 group, and ld64 (macOS) and msvc's link.exe get none.
 
-It also provides `library` as a result for the later use lines of its
-task: the `files` of its `archive` artifact, or with `cxx.shared = true`
-those of its `shared` artifact, a list (`lib.library[0]`), or without an
-assigned result `cxx.library`. On Windows a shared library's `library` is
-the DLL and its import library, `[<name>.dll, <name>.lib]`, in that order.
-A shared library also provides `debug`, the `files` of its `debug`
-artifact (`cxx.debug` without an assigned result).
+It also provides `library` to the later use lines of its task: the `files`
+of its `archive` artifact, or with `cxx.shared = true` those of its
+`shared` artifact. The value is a list, so with `lib = use
+rule.cxx.library` the library file is `lib.library[0]`; without an
+assigned result it is `cxx.library` in task scope. On Windows a shared
+library's `library` is the DLL and its import library,
+`[<name>.dll, <name>.lib]`, in that order. A shared library also provides
+`debug`, the `files` of its `debug` artifact (`cxx.debug` without an
+assigned result).
 
 ## rule.cxx.executable
 
-Compiles like `rule.cxx.library` and links one executable with one
-`cxx.link` job.
+Builds a C or C++ program. It compiles like `rule.cxx.library` and links
+one executable with one `cxx.link` job, with the archives and shared
+libraries of its dependencies.
 
 Params: those of `rule.cxx.library` except `cxx.shared` and
 `cxx.visibility`. `cxx.ldflags` applies to the link of the executable;
@@ -99,7 +183,7 @@ the same order and link group as a shared library's.
 | Artifact | Fields | Produced by |
 | --- | --- | --- |
 | `bin` | `program`: the executable; `files`: on Windows the DLLs it needs, beside it, and with msvc its PDB unless `cxx.split_debug` is set; `sanitizers` (`list<string>`): `cxx.sanitizers`; with coverage, also `coverage`, `notes` and `sources`, its own and those of what it links | `cxx.link` |
-| `lib` | `files` (`list<path>`): the shared libraries it needs, flat (`lib/libcore.so`), which it finds through its rpath `$ORIGIN/../lib` (`@loader_path/../lib` on macOS); empty on Windows and when it needs none (DSL-037) | the jobs of its dependencies |
+| `lib` | `files` (`list<path>`): the shared libraries it needs, flat (`lib/libcore.so`), which it finds through its rpath `$ORIGIN/../lib` (`@loader_path/../lib` on macOS); empty on Windows and when it needs none | the jobs of its dependencies |
 | `debug` | `files` (`list<path>`): with `cxx.split_debug`, its debug information, and that of the `debug` artifacts of its dependencies, among them the shared libraries of its `lib` artifact; see [Split debug information](#split-debug-information) | `cxx.link` |
 
 Like a shared library, it provides `debug`, the `files` of its `debug`
@@ -108,6 +192,9 @@ without an assigned result), and also `program`, its executable.
 
 ### Sanitizers
 
+A sanitizer is a compiler feature that instruments a program to detect a
+class of errors when it runs: invalid memory accesses, undefined
+behaviour, data races, leaks or reads of uninitialized memory.
 `cxx.sanitizers` names the sanitizers a task is built with, in any order
 of `"address"`, `"undefined"`, `"thread"`, `"leak"` and `"memory"`. With gcc and
 clang every compile gets `-fsanitize=<value>` for each, in the list's
@@ -155,6 +242,12 @@ in the same configuration. Jolt doesn't check this; a program that links
 an uninstrumented library reports uses that aren't.
 
 ### Link-time optimization, hardening and frame pointers
+
+These three params each turn on a group of flags that every toolchain
+spells differently. Link-time optimization lets the compiler optimize
+across source files at the link. Hardening adds the protections against
+memory-corruption exploits that distributions commonly build with. Frame
+pointers let a profiler walk the stack cheaply.
 
 `cxx.lto`, `cxx.hardening` and `cxx.frame_pointers` give every compile,
 archive and link of the task the flags of the configuration's toolchain.
@@ -241,7 +334,10 @@ off and compressed as full debug information is.
 
 ### Split debug information
 
-With `cxx.split_debug = true`, the link of a shared library or executable
+Debug information is often much larger than the program itself. Splitting
+it off lets you ship a small program and keep the debug information for a
+debugger to load when it is needed. With `cxx.split_debug = true`, the
+link of a shared library or executable
 writes the stripped file in place of the unsplit one, under the same name,
 in its `shared` or `bin` artifact, and its debug information in its
 `debug` artifact, which `jolt build` leaves in
@@ -362,14 +458,20 @@ msvc's is the `rc.exe` of its Windows SDK; a toolchain
 from a task names it in its `export toolchain` as `rc`. A build in which a
 task has resources and the toolchain has no resource compiler fails
 before any job runs. The resource objects and programs are byte-identical
-on any machine. Requirement: CXX-017.
+on any machine.
 
 ### Precompiled headers
 
+A precompiled header is a header that the compiler parses once and saves
+in a binary form, which the compiles then load instead of parsing the
+header again. It shortens the compiles of a task whose sources all
+include the same large headers.
+
 `cxx.pch` names one header that every C++ compile of the task
-force-includes, and `cxx.c_pch` one for its C compiles; the sources
+force-includes (includes before the first line of the source, as with
+`-include`), and `cxx.c_pch` one for its C compiles; the sources
 needn't include it themselves. Each is a workspace file, or a file that
-an earlier use line of the task generates. Requirement: CXX-016.
+an earlier use line of the task generates.
 
 ```jolt
 task core {
@@ -415,10 +517,11 @@ configuration gave; with `cxx.modules = true`, either param is an error.
 
 ## rule.cxx.tidy
 
-Checks each C and C++ source with clang-tidy, one `cxx.tidy` job per
+Checks each C and C++ source with clang-tidy, clang's static analyzer and
+linter, one `cxx.tidy` job per
 source, and fails on any diagnostic it reports: a warning, an error or a
 compiler diagnostic (`clang-diagnostic-*`, such as an argument clang
-doesn't accept or a missing header). Requirement: CXX-010.
+doesn't accept or a missing header).
 
 ```jolt
 task lib {
@@ -429,14 +532,16 @@ task lib {
 }
 ```
 
-It declares the params of `rule.cxx.library` that decide how a source is
-compiled, with the same task-scope addresses, so a task that also uses
+In the example, the task sets its sources and standard once, in task
+scope, and both rules receive them. This works because `rule.cxx.tidy`
+declares the params of `rule.cxx.library` that decide how a source is
+compiled, with the same task-scope addresses: `sources`, `headers`,
+`incpaths`, `defines`, `flags`, `cflags`, `cxxflags`, `candidates`,
+`language`, `c_std`, `std`, `pch` and `c_pch`. So a task that also uses
 `rule.cxx.library` or `rule.cxx.executable` checks its sources with the
-settings they are compiled with, a file block's per-file values included:
-`sources`, `headers`, `incpaths`, `defines`, `flags`, `cflags`,
-`cxxflags`, `candidates`, `language`, `c_std`, `std`, `pch` and `c_pch`:
-each job gets `-include` with the header of its source's language, never
-a precompiled header (CXX-016). Its own param:
+settings they are compiled with, a file block's per-file values included.
+For `pch` and `c_pch`, each job gets `-include` with the header of its
+source's language, never a precompiled header. Its own param:
 
 | Param | Task-scope address | Type | Default | Meaning |
 | --- | --- | --- | --- | --- |
@@ -502,11 +607,17 @@ a precompiled header (CXX-016). Its own param:
 
 ## rule.cxx.embed
 
-Embeds files in a C or C++ library or program as byte arrays: two jobs,
-which Jolt runs itself, write `<header>.h` (`cxx.embed_header`) and
-`<header>.c` (`cxx.embed`), each in a directory of its own, and a later `use rule.cxx.library` or `use
+Embeds files in a C or C++ library or program as byte arrays, so that the
+program carries data such as an image or a certificate inside it and
+needs no file at run time. Two jobs, which Jolt runs itself, generate the
+code: `cxx.embed_header` writes `<header>.h`, which declares the arrays,
+and `cxx.embed` writes `<header>.c`, which defines them, each in a
+directory of its own. A later `use rule.cxx.library` or `use
 rule.cxx.executable` of the task compiles the source with the task's
-settings. Requirement: CXX-014.
+settings.
+
+In this task, the use block gives the files and a prefix for their names,
+and the executable's sources then include the generated `embed.h`:
 
 ```jolt
 task app {
@@ -576,12 +687,20 @@ std::span<const unsigned char> logo(res_assets_logo_png, res_assets_logo_png_siz
 
 ## rule.cmake
 
-Builds and installs a CMake project. Guide:
-[CMake projects](../guide/cmake.md). `cmake.opaque` chooses the jobs:
+Builds and installs a CMake project, such as a third-party library, and
+publishes what it installs as artifacts that C and C++ tasks link like
+any library's. Guide: [CMake projects](../guide/cmake.md).
 
-- `false` (the default): a `cmake.configure` job, a `cmake.import` job,
-  one `cmake.edge` job per edge of the project's Ninja graph that the
-  build needs, and a `cmake.install` job.
+`cmake.opaque` chooses between two ways of running the project's build:
+
+- `false` (the default): Jolt runs the project's build steps as jobs of
+  its own. A `cmake.configure` job runs cmake, which generates a Ninja
+  build file. A `cmake.import` job reads that file. Each build step in it,
+  such as one compile or one link, is called an edge, and becomes one
+  `cmake.edge` job, for the edges that the build needs. A `cmake.install`
+  job installs the result. Each edge is cached and scheduled on its own,
+  so changing one source of the project reruns only the edges that depend
+  on it.
 - `true`: one opaque `cmake` job that configures, builds and installs,
   whose parts Jolt can't see or cache.
 
@@ -622,24 +741,33 @@ of the installed tree ([path operator](../language/types.md#the-path-operator)).
 Without an assigned result, it is `cmake.install` for the task's later use
 lines.
 
-With `cmake.pkgconfig`, the task's libraries and their link order come
-from the pkg-config modules the project installs. After the install step,
-the `cmake` or `cmake.install` job resolves them together as
-`pkg-config --static --libs` would, with Jolt's own pkg-config: in its own
-`install/lib/pkgconfig` and `install/share/pkgconfig` first, then in those
-of its `rule.cmake` and `rule.meson` dependencies and the modules of its
-system libraries, so that `Requires` and `Requires.private` are followed
-across dependencies. Of the `-l` names it gives, in its order, a library in
-the task's own `install/` is one of the task's libraries; one in a
-dependency's install tree is left to that dependency's artifact; any other,
-such as `pthread`, is linked by its `-l` name after them, with the task's
-other link flags. The job writes the list to `jolt-pkgconfig.libs`, which
-the `archive` artifact names, and a link that reads it links those
-libraries in its place, expanding the file when it runs; so `jolt inspect`
-shows `jolt-pkgconfig.libs` as the archive's file, not the libraries it
-lists. A module it doesn't find fails the job, naming the module.
-`cmake.pkgconfig` with `cmake.shared = true` is an evaluation error: set
-`cmake.libs` for shared libraries.
+A project that installs many libraries, which must be linked in a
+particular order, usually also installs pkg-config modules (`.pc` files)
+that say which libraries to link and in what order. With
+`cmake.pkgconfig`, you name those modules instead of listing the libraries
+in `cmake.libs`, and the task's libraries and their link order come from
+them:
+
+- After the install step, the `cmake` or `cmake.install` job resolves the
+  modules together as `pkg-config --static --libs` would, with Jolt's own
+  pkg-config.
+- It looks for modules in the task's own `install/lib/pkgconfig` and
+  `install/share/pkgconfig` first, then in those of its `rule.cmake` and
+  `rule.meson` dependencies and the modules of its system libraries, so
+  that `Requires` and `Requires.private` are followed across
+  dependencies.
+- Of the `-l` names the resolution gives, in its order, a library in the
+  task's own `install/` is one of the task's libraries; one in a
+  dependency's install tree is left to that dependency's artifact; any
+  other, such as `pthread`, is linked by its `-l` name after them, with
+  the task's other link flags.
+- The job writes the list to the file `jolt-pkgconfig.libs`, which the
+  `archive` artifact names. A link that reads it links those libraries in
+  its place, expanding the file when it runs. So `jolt inspect` shows
+  `jolt-pkgconfig.libs` as the archive's file, not the libraries it lists.
+- A module it doesn't find fails the job, naming the module.
+- `cmake.pkgconfig` with `cmake.shared = true` is an evaluation error: set
+  `cmake.libs` for shared libraries.
 
 ## rule.cmake.test
 
@@ -688,10 +816,12 @@ fails, naming the task and each failed test.
 ## rule.cmake.template
 
 Expands templates written for CMake's `configure_file(... @ONLY)`, such
-as a project's `config.h.in`, without running cmake: Jolt performs one
-`cmake.template` job per template itself, with no command, host program or
-toolchain, so it works in every configuration, also with msvc, and with
-or without rule.cmake. Guide:
+as a project's `config.h.in`, without running cmake. Use it to build a
+CMake project's sources with `rule.cxx.library` instead of `rule.cmake`
+when all that the project needs of CMake is a generated header. Jolt
+performs one `cmake.template` job per template itself, with no command,
+host program or toolchain, so it works in every configuration, also with
+msvc, and with or without rule.cmake. Guide:
 [CMake projects](../guide/cmake.md#generating-headers-from-configh-in).
 
 | Param | Task-scope address | Type | Default | Meaning |
@@ -731,7 +861,7 @@ the template's content and executable flag (or its producer and path),
 the values and the output path, not the configuration: the same template
 and values are one cache entry in every configuration.
 
-| Provides (DSL-008) | Value |
+| Provides | Value |
 | --- | --- |
 | `files` | Every expanded file, in the order of `templates`. |
 | `headers` | Those with a header extension (`.h`, `.hh`, `.hpp`, `.hxx`, `.h++`, `.inl`, `.ipp`, `.tpp`). |
@@ -745,7 +875,8 @@ which no other builtin rule reads. The rule exports no artifact.
 
 ## rule.meson
 
-Builds and installs a Meson project. Guide:
+Builds and installs a Meson project, the way [rule.cmake](#rulecmake)
+builds a CMake project: the params, modes and artifacts correspond. Guide:
 [Meson projects](../guide/meson.md). `meson.opaque` chooses the jobs:
 
 - `false` (the default): a `meson.configure` job, a `meson.import` job,
@@ -822,7 +953,9 @@ A `meson.test_report` job merges the reports into `<task>.xml`, the
 
 Builds a Ninja build file that rule.cmake and rule.meson don't generate: a
 `build.ninja` written by hand, or one another job writes. Guide:
-[Ninja build files](../guide/ninja.md). `ninja.opaque` chooses the jobs:
+[Ninja build files](../guide/ninja.md). An edge is one build step of the
+file: a command with its inputs and outputs. `ninja.opaque` chooses the
+jobs:
 
 - `false` (the default): a `ninja.import` job, which runs no command, and
   one `ninja.edge` job per edge that the targets need, shown by the edge's
@@ -844,20 +977,29 @@ below the build directory in their own output directories, never into the
 workspace. Commands find the configuration's toolchain (`cc`, `c++`,
 `gcc`, `ar`...) and the host programs the task grants with
 `use rule.ninja { use host.python3 }` on `PATH`; `CC`, `CXX` and `AR` are
-the toolchain's. The import fails, naming the edge's first output, for an
-output over a source file or outside the build directory, an input that
-doesn't exist and that no edge outputs, an absolute path that isn't below
-the build directory, a workspace, a dependency's staged artifact
-(`/jolt/deps/...`, read from that artifact), the toolchain, a granted host
-program or `/bin/sh`, a `../` path that leaves the workspace or artifact
-the build directory is in, an edge with `dyndep`, and a target that isn't in the file
-(with `ninja.opaque = true`, evaluation fails instead for a workspace
-file). Jobs see the workspace or artifact that holds the build directory
-below `/jolt/ninja`, so that `../` paths name the same files there. An edge
-with `deps = gcc` and a `depfile`, or with `deps = msvc`, is fingerprinted
-as a compile: a change to any header it read, below the build directory,
-through `../` or in a dependency's artifact, reruns only the compiles that
-read it.
+the toolchain's.
+
+Jobs see the workspace or artifact that holds the build directory
+below `/jolt/ninja`, so that `../` paths name the same files there.
+
+The import checks the file before any edge runs. It fails, naming the
+edge's first output, for:
+
+- an output over a source file or outside the build directory;
+- an input that doesn't exist and that no edge outputs;
+- an absolute path that isn't below the build directory, a workspace, a
+  dependency's staged artifact (`/jolt/deps/...`, read from that
+  artifact), the toolchain, a granted host program or `/bin/sh`;
+- a `../` path that leaves the workspace or artifact the build directory
+  is in;
+- an edge with `dyndep`;
+- a target that isn't in the file (with `ninja.opaque = true`, evaluation
+  fails instead for a workspace file).
+
+An edge with `deps = gcc` and a `depfile`, or with `deps = msvc`, is
+fingerprinted as a compile: a change to any header it read, below the
+build directory, through `../` or in a dependency's artifact, reruns only
+the compiles that read it.
 
 | Artifact | Fields | When |
 | --- | --- | --- |
@@ -895,15 +1037,23 @@ target>` when the configuration cross-compiles; `--enable-static
 `AR`, `RANLIB`, `CPPFLAGS`, `CFLAGS`, `CXXFLAGS`, `LDFLAGS` and
 `PKG_CONFIG` as `VAR=value` arguments; then `autotools.args`. The
 `autotools.build` job asks for 4 CPUs and the configure job for 1
-(`resources autotools.build { cpus = ... }` changes that). `make` is a
-builtin host program; `/bin/sh` and the utilities that configure scripts
-and makefiles run (`sed`, `grep`, `awk`, `cp`, `install` and others, see
-the guide) need no grant; `autoreconf`, `autoconf`, `autoheader`,
-`autom4te`, `aclocal`, `automake`, `libtoolize` and `m4`, and the
-configuration's [perl toolchain](../guide/perl.md), are used only when the
-configure job runs `autoreconf`. Other programs need
-`use host.<name>` in the use block. A configuration whose toolchain is
-msvc, or that names none, is an evaluation error.
+(`resources autotools.build { cpus = ... }` changes that).
+
+A job may run only the programs it has been granted, and the rule grants
+the ones an autotools build always needs:
+
+- `make` is a builtin host program.
+- `/bin/sh` and the utilities that configure scripts and makefiles run
+  (`sed`, `grep`, `awk`, `cp`, `install` and others, see the guide) need
+  no grant.
+- `autoreconf`, `autoconf`, `autoheader`, `autom4te`, `aclocal`,
+  `automake`, `libtoolize` and `m4`, and the configuration's
+  [perl toolchain](../guide/perl.md), are used only when the configure job
+  runs `autoreconf`.
+- Other programs need `use host.<name>` in the use block.
+
+A configuration whose toolchain is msvc, or that names none, is an
+evaluation error.
 
 | Artifact | Fields | When |
 | --- | --- | --- |
@@ -920,7 +1070,10 @@ task's later use lines.
 ## rule.http.get and rule.http.post
 
 Download one file with one `http` job, check its SHA-256 and optionally
-unpack it. Guide: [Downloads](../guide/downloads.md).
+unpack it: `rule.http.get` with a GET request, `rule.http.post` with a
+POST request and a body. A job's sandbox has no network, so Jolt performs
+the request itself, and the required `sha256` makes the result the same
+for every build. Guide: [Downloads](../guide/downloads.md).
 
 | Param | Task-scope address | Type | Default | Meaning |
 | --- | --- | --- | --- | --- |
@@ -943,15 +1096,20 @@ same paths, as a result for the later use lines of the task
 
 ## rule.http.put
 
-Upload files a build produced, with one `http.put` job per file of
-`files`, each a PUT request that Jolt sends itself, with the file's
-content as its body (`Content-Type: application/octet-stream` unless
-`headers` names one). A `url` that ends with `/` is a directory: each file
-goes to `url` followed by its file name, percent-encoded. Any other `url`
-is the target of the one file of `files`. An `http.put` job is never looked
-up in a cache and publishes nothing: it runs in every build that requests
-the task, after the jobs that produce its files, even when those were found
-in the cache. Its line names the URL and the status code:
+Upload files a build produced to a web server, such as a release archive
+to a file server, with one `http.put` job per file of `files`. Each job is
+a PUT request that Jolt sends itself, with the file's content as its body
+(`Content-Type: application/octet-stream` unless `headers` names one).
+
+- A `url` that ends with `/` is a directory: each file goes to `url`
+  followed by its file name, percent-encoded. Any other `url` is the
+  target of the one file of `files`.
+- An upload is an action, not a result to reuse, so an `http.put` job is
+  never looked up in a cache and publishes nothing. It runs in every build
+  that requests the task, after the jobs that produce its files, even when
+  those were found in the cache.
+
+Its line names the URL and the status code:
 
 ```
 succeeded release.upload http.put app-1.0.tar.gz https://files.example/app/1.0/app-1.0.tar.gz 201 (1.2 s)
@@ -968,16 +1126,25 @@ succeeded release.upload http.put app-1.0.tar.gz https://files.example/app/1.0/a
 | `status` | `http.status` | `list<int>` | `[200, 201, 204]` | The status codes, 100 to 599, that count as success. A redirect isn't followed. |
 | `retries` | `http.retries` | `int` | `3` | How often, 0 to 10, a connection or TLS failure, 60 s without data, or a status of 429 or 5xx that isn't in `status` is retried, after 1, 4 and 10 s, then 10 s. |
 
-The secret's value comes from the machine that runs the job, as for
-`use caps.secret.<name>` ([The sandbox](../rules/sandbox.md)): the
-environment variable `JOLT_SECRET_<NAME>` or the file `<name>` of the
-machine's `secrets_dir`. The param is the grant: the task needs no
+A secret is a credential that is kept out of recipes: the recipe gives
+only its name. The secret's value comes from the machine that runs the
+job, as for `use caps.secret.<name>`
+([The sandbox](../rules/sandbox.md#capabilities)): the environment
+variable `JOLT_SECRET_<NAME>` or the file `<name>` of the machine's
+`secrets_dir`. The param is the grant: the task needs no
 `use caps.secret` line. A build whose client lacks the secret fails before
 any job runs. The value never appears in Jolt's output, logs, fingerprints
 or `jolt inspect`; in an error, such as a 401 or 403 response's body, it is
-replaced by `****`. As the rules of the family `http` share their
-task-scope values, a task that also uses `rule.http.get` sets `url` and
-`headers` in each use block.
+replaced by `****`.
+
+The rules of the family `http` share their task-scope values: `http.url`
+would reach both a download and an upload. A task that also uses
+`rule.http.get` therefore sets `url` and `headers` in each use block.
+
+This task uploads the files of the `dist` artifact of the task `app.pkg`.
+Here that is an artifact with a `files` field that `app.pkg` exports
+itself; the `dist` artifact of [rule.archive](#rulearchive) has the one
+field `file`, which you would pass as `[app.pkg.dist.file]`:
 
 ```
 task release.upload {
@@ -1073,16 +1240,24 @@ proxy of `HTTPS_PROXY` and `NO_PROXY`, as `rule.http.put`'s do.
 
 ## rule.sbom
 
-Write a software bill of materials of the task instance that uses the
-rule, its subject, and of its closure: every task instance it requires,
-directly or not, private requires included; their tools, the task
-instances that `requires` entries with `@exec` name and the toolchain
-tasks of their configurations, with their closures; and what their jobs
-fetch. One `sbom` job, which Jolt performs itself without a command, a
-sandbox or network access, writes the document. It reads only the
-artifacts of the `go.modules`, `rust.crates`, `python.wheels` and
-`sbom.license` jobs of the closure, and waits only for those: writing the
-bill of materials of a program compiles and links nothing.
+Write a software bill of materials (SBOM): a document that lists every
+component that went into a piece of software, with versions, origins and
+licenses, in one of the two standard formats. The document describes the
+task instance that uses the rule, its subject, and the subject's closure.
+The closure is:
+
+- every task instance the subject requires, directly or not, private
+  requires included;
+- their tools, the task instances that `requires` entries with `@exec`
+  name, and the toolchain tasks of their configurations, with their
+  closures;
+- what their jobs fetch.
+
+One `sbom` job, which Jolt performs itself without a command, a sandbox or
+network access, writes the document. It reads only the artifacts of the
+`go.modules`, `rust.crates`, `python.wheels` and `sbom.license` jobs of
+the closure, and waits only for those: writing the bill of materials of a
+program compiles and links nothing.
 
 | Param | Task-scope address | Type | Default | Meaning |
 | --- | --- | --- | --- | --- |
@@ -1115,9 +1290,12 @@ The document lists:
   toolchain's store paths, `nix:<base name>`; a python toolchain's wheels,
   `pkg:pypi/<name>@<version>?file_name=<wheel>`.
 
+The document also says how each component is related to the subject:
+whether it ends up in the software or was only used to build it.
 Requiring a task instance without `@exec`, and using a package, download,
 image or system library, is a runtime edge; a tool, a toolchain and a
-`requires` entry with `@exec` are build-time edges. A component that every
+`requires` entry with `@exec` (a dependency built for the execution
+platform, to run during the build) are build-time edges. A component that every
 path from the subject reaches through a build-time edge is build-time: in
 CycloneDX it has the scope `excluded`, any other `required`; in SPDX a
 runtime edge is `A DEPENDS_ON B`, a build-time one `B BUILD_TOOL_OF A`.
@@ -1161,8 +1339,10 @@ uploads it. A task uses `rule.sbom` at most once. With `--remote` the
 
 ## rule.sbom.license
 
-Declare the license of the task, an SPDX license expression, and its
-license files, for the bills of materials of the tasks that require it.
+Declare the license of the task, an SPDX license expression such as
+`MIT` or `Apache-2.0 OR MIT`, and its license files, for the bills of
+materials of the tasks that require it. Use it in the task that downloads
+or builds a third-party package.
 One `sbom.license` job, which Jolt performs itself, hashes each file,
 checks it against its pin in `sha256` if it has one, and keeps a copy.
 
@@ -1200,7 +1380,8 @@ task instance of its closure that has one, without a `requires` entry.
 ## rule.patch
 
 Copies a directory and applies patch files to the copy with one `patch`
-job, which Jolt runs itself: no `patch` program is needed. Guide:
+job, which Jolt runs itself: no `patch` program is needed. Its usual use
+is to fix a downloaded source tree before building it. Guide:
 [Patching a downloaded tree](../guide/downloads.md#patching-a-downloaded-tree).
 
 | Param | Task-scope address | Type | Default | Meaning |
@@ -1252,15 +1433,17 @@ configuration or the patch files' names.
 Lays out a directory from workspace files, files and directories of the
 artifacts of direct dependencies, and what earlier use lines of the task
 produced, with one `tree` job, which Jolt runs itself: no command runs.
+Use it to stage the files of a package or an image in the layout they are
+shipped in, such as `bin/app` and `lib/libcore.so`.
 Guide: [Staging and packaging](../guide/packaging.md).
 
 | Param | Task-scope address | Type | Default | Meaning |
 | --- | --- | --- | --- | --- |
-| `files` | `tree.files` | `map<string, path>` or `layout` | `{}` | Each key is a destination, a path in the tree; its value is the source placed there. Or a layout (DSL-039): `"lib" / tool.lib.files + tool.bin.program as "bin/tool"`, each element at its place. |
+| `files` | `tree.files` | `map<string, path>` or `layout` | `{}` | Each key is a destination, a path in the tree; its value is the source placed there. Or a [layout](language.md#layout-params): `"lib" / tool.lib.files + tool.bin.program as "bin/tool"`, each element at its place. |
 
 | Artifact | Fields | Transitive |
 | --- | --- | --- |
-| `tree` | `dir`: the tree, its files at the artifact's root (`"." / outputs("tree/", strip = 1)[0]`, DSL-037) | no |
+| `tree` | `dir`: the tree, its files at the artifact's root (`"." / outputs("tree/", strip = 1)[0]`, see [Placing files in an artifact](language.md#placing-files-in-an-artifact)) | no |
 
 A destination is a relative path with `/` as separator, such as
 `"bin/app"`: no empty, `.` or `..` part, no leading or trailing `/` and
@@ -1363,7 +1546,9 @@ evaluation errors naming the task, the param and the line.
 ## rule.git
 
 Check out a git repository at a pinned commit, with its submodules, with
-one `git` job that runs the machine's `git`. Guide:
+one `git` job that runs the machine's `git`. The commit id pins the
+content, as the `sha256` of a download does, so the checkout is cached
+like any artifact. Guide:
 [Git repositories](../guide/downloads.md#git-repositories).
 
 | Param | Task-scope address | Type | Default | Meaning |
@@ -1386,16 +1571,20 @@ of its task: the field `dir` of an assigned result (`src = use rule.git
 
 ## rule.googletest.run
 
-Runs each googletest program of `program`: by default the program of
-each task in the task's `requires` whose `bin` artifact has a `program`
-(`rule.cxx.executable` sets it); required tasks without one, such as
-libraries, aren't run. A task runs a program it builds itself by setting
-`program` from the result of an earlier use line, as
-`exe = use rule.cxx.executable` and
-`use rule.googletest.run { program = [exe.program] }`: its jobs wait for
-the link. Having no program to run, because the task requires no task
-with a program and doesn't set `program`, is an error naming the task.
-Guide: [googletest programs](../guide/googletest.md).
+Runs test programs written with googletest and publishes their results as
+JUnit XML reports. Guide: [googletest programs](../guide/googletest.md).
+
+The rule runs each program of `program`:
+
+- By default, that is the program of each task in the task's `requires`
+  whose `bin` artifact has a `program` (`rule.cxx.executable` sets it).
+  Required tasks without one, such as libraries, aren't run.
+- A task runs a program it builds itself by setting `program` from the
+  result of an earlier use line, as `exe = use rule.cxx.executable` and
+  `use rule.googletest.run { program = [exe.program] }`: its jobs wait for
+  the link.
+- Having no program to run, because the task requires no task with a
+  program and doesn't set `program`, is an error naming the task.
 
 | Param | Task-scope address | Type | Default | Meaning |
 | --- | --- | --- | --- | --- |
@@ -1411,35 +1600,45 @@ Guide: [googletest programs](../guide/googletest.md).
 | `coverage` | `cxx.coverage` | `bool` | `false` | Collect the programs' coverage data and publish a `coverage` artifact; see [Code coverage](#code-coverage). |
 | `exclude` | `coverage.exclude` | `list<string>` | `[]` | Glob patterns, relative to the workspace root, of files the coverage report leaves out, such as `"tests/**"`. |
 
-With `googletest.parallel = false`, each program runs in one
-`googletest.run` job. With `true`, a `googletest.list` job lists the
-program's test cases (`--gtest_list_tests`, with `googletest.filter` and
-`googletest.disabled`) and creates one `googletest.suite` job per test suite
-with at least one listed test case, named `<task of the program> <Suite>`,
-which runs the program once with `--gtest_filter` set to exactly the
-suite's listed test cases (`Suite.Name`, joined with `:`); a test case
-whose suite or name starts with `DISABLED_` is listed only with
-`googletest.disabled = true`. A `googletest.report` job merges their
-reports, with a test count equal to the number of listed test cases. `googletest.shuffle` and a
-`googletest.seed` other than 0 are errors with
-`googletest.parallel = true`. The suite jobs have `keep_going =
-!googletest.fail_fast` and the report job `after_failure = true`
-([keep_going and after_failure](language.md#keep_going-and-after_failure),
-ENGINE-018): when a suite job fails, the program's other suite jobs still
-run, unless `googletest.fail_fast` is true, which cancels those that
-haven't started, and the report job runs after them and merges the reports
-that exist into `junit`; the build then fails, and `report` isn't
-published. A failure of another task's job, and an interrupt, stop them as
-any job. Each of these jobs needs 1 CPU by default
+`googletest.parallel` chooses the jobs. With `false`, each program runs in
+one `googletest.run` job. With `true`, the suites of a program run as
+separate jobs, which can run at the same time and are cached one by one:
+
+- A `googletest.list` job lists the program's test cases
+  (`--gtest_list_tests`, with `googletest.filter` and
+  `googletest.disabled`). A test case whose suite or name starts with
+  `DISABLED_` is listed only with `googletest.disabled = true`.
+- It creates one `googletest.suite` job per test suite with at least one
+  listed test case, named `<task of the program> <Suite>`. The job runs
+  the program once with `--gtest_filter` set to exactly the suite's listed
+  test cases (`Suite.Name`, joined with `:`).
+- A `googletest.report` job merges their reports, with a test count equal
+  to the number of listed test cases.
+- `googletest.shuffle` and a `googletest.seed` other than 0 are errors
+  with `googletest.parallel = true`.
+
+A failed suite doesn't stop the program's other suites. The suite jobs
+have `keep_going = !googletest.fail_fast` and the report job
+`after_failure = true`
+([keep_going and after_failure](language.md#keep_going-and-after_failure)).
+So when a suite job fails, the program's other suite jobs still run,
+unless `googletest.fail_fast` is true, which cancels those that haven't
+started. The report job runs after them and merges the reports that exist
+into `junit`; the build then fails, and `report` isn't published. A
+failure of another task's job, and an interrupt, stop them as any job.
+
+Each of these jobs needs 1 CPU by default
 (`resources googletest.suite { ... }` in the task changes that). Every job
 that runs a program (`googletest.run`, `googletest.list` and
 `googletest.suite`) may use the host programs that the task grants with
 `use host.<name>` in its use block, which must be defined in the task's
 workspace.
 
-The params can't be set on the command line directly: a task declares a
-param of its own and forwards it, as `use rule.googletest.run { filter =
-filter }`.
+The params can't be set on the command line directly, because a build
+request binds a task's parameters, not a rule's. A task declares a param
+of its own and forwards it, as `use rule.googletest.run { filter =
+filter }`; `jolt build "unittests:filter='Parser*'"` then runs only the
+matching tests.
 
 | Artifact | Fields | Produced by |
 | --- | --- | --- |
@@ -1453,9 +1652,15 @@ use lines of its task, and with coverage `coverage`, the directories
 
 ## Code coverage
 
-A configuration measures the code coverage of its tests when a preset it
-uses sets `cxx.coverage = true` for C and C++, `go.coverage = true` for
-Go and `rust.coverage = true` for Rust:
+Code coverage says which lines, functions and branches of the sources the
+tests ran. Measuring it takes instrumented programs, which are slower, so
+it is usually turned on in a configuration of its own, next to the normal
+one. A configuration measures the code coverage of its tests when a
+preset it uses sets `cxx.coverage = true` for C and C++,
+`go.coverage = true` for Go and `rust.coverage = true` for Rust. This
+`jolt.build` preset and `jolt.workspace` configuration do that;
+`jolt build unittests@linux-amd64-gcc-cov` then builds and runs the tests
+of a task `unittests` with coverage:
 
 ```
 preset coverage {
@@ -1507,7 +1712,7 @@ the toolchain, the two tools and the component. Functions have their
 demangled Rust names; there are no branches (`–`). The crates of
 `Cargo.lock`, doc tests and the C code of build scripts aren't measured.
 
-A toolchain from a task (DSL-016) names its coverage tools in its `export
+A [toolchain from a task](../guide/configurations.md#a-toolchain-from-a-task) names its coverage tools in its `export
 toolchain` block: `gcov` for gcc, `llvm_profdata` and `llvm_cov` for
 clang, paths of the task's files like `cc`. A test job of a coverage
 configuration with such a toolchain that names none fails, naming the
@@ -1542,7 +1747,9 @@ publishes no coverage artifact.
 
 ## rule.coverage.report
 
-Merges the `coverage` artifacts of the tasks in its task's `requires` in
+A test task's `coverage` artifact covers what that task's tests ran. This
+rule gives one report for several test tasks: it merges the `coverage`
+artifacts of the tasks in its task's `requires` in
 one `coverage.report` job, into the task's own `coverage` artifact, the
 same as a test task's. A task that uses it where none of its required
 tasks has a `coverage` artifact, as in a configuration that doesn't set
@@ -1569,19 +1776,24 @@ It also provides `coverage`, the directories `data/` and `html/`.
 ## rule.go.executable and rule.go.test
 
 Build a Go program and run Go tests with the configuration's go
-toolchain, over the jobs `go.modules`, `go.build`, `go.test`, `go.list`
-and `go.report`, and the Go build caches Jolt adds: `go.stdcache`, the
-standard library compiled and vetted (as `go test` vets) with the job's settings, one per configuration
-and settings for the whole build, and `go.depcache`, the packages of the
-modules `go.sum` pins, compiled and vetted, one per module and settings when it pins any; the
-`go.build` and `go.test` jobs start from both ([The Go build
-caches](../guide/go.md#the-go-build-caches)). Guide, with the params:
-[Go programs](../guide/go.md).
+toolchain. This section lists their artifacts and results; the guide
+[Go programs](../guide/go.md) has the params and explains the jobs. The
+jobs are:
+
+- `go.modules`, `go.build`, `go.test`, `go.list` and `go.report`;
+- `go.stdcache`, a Go build cache that Jolt adds: the standard library
+  compiled and vetted (as `go test` vets) with the job's settings, one per
+  configuration and settings for the whole build;
+- `go.depcache`, another: the packages of the modules `go.sum` pins,
+  compiled and vetted, one per module and settings when it pins any.
+
+The `go.build` and `go.test` jobs start from both caches
+([The Go build caches](../guide/go.md#the-go-build-caches)).
 
 | Rule | Artifact | Fields | Transitive |
 | --- | --- | --- | --- |
 | `rule.go.executable` | `bin` | `program`: the program; `files`: on Windows, with `cgo`, the DLLs it links | no |
-| `rule.go.executable` | `lib` | `files`: with `cgo`, the shared libraries it links, flat, found through its rpath `$ORIGIN/../lib`; empty on Windows and otherwise (DSL-037) | no |
+| `rule.go.executable` | `lib` | `files`: with `cgo`, the shared libraries it links, flat, found through its rpath `$ORIGIN/../lib`; empty on Windows and otherwise | no |
 | `rule.go.executable`, `rule.go.test` | `modules` | `dir = modcache/`: the module cache | no |
 | `rule.go.test` | `report` | `files`: `<task>.xml` | no |
 | `rule.go.test` | `junit` (session) | `files`: `<task>.xml`, as `report`, and each `go.test` job's report | no |
@@ -1597,10 +1809,11 @@ patterns, leaves files out of its report).
 directory that a job produces is an error naming the rule, the param and
 the line.
 
+One failing test job doesn't hide the others' results.
 `rule.go.test`'s test jobs (``go.test``, or with `go.parallel = true` the jobs
 ``go.list`` creates) have `keep_going = true` and ``go.report`` has
 `after_failure = true` ([keep_going and
-after_failure](language.md#keep_going-and-after_failure), ENGINE-018): when
+after_failure](language.md#keep_going-and-after_failure)): when
 a test job fails, the task's other test jobs still run, and ``go.report``
 runs after them and merges the reports that exist into `junit`, which
 also holds each test job's report; the build then fails, and `report`
@@ -1609,16 +1822,17 @@ them as any job.
 
 ## rule.rust.executable and rule.rust.test
 
-Build a Rust program and run Rust tests with the configuration's rust
-toolchain, over the jobs `rust.crates`, `rust.build`, `rust.test`,
-`rust.list` and `rust.report`. Guide, with the params:
+Build a Rust program and run Rust tests with cargo and the configuration's
+rust toolchain, over the jobs `rust.crates`, `rust.build`, `rust.test`,
+`rust.list` and `rust.report`. This section lists their artifacts and
+results; the guide has the params and explains the jobs:
 [Rust programs](../guide/rust.md).
 
 | Rule | Artifact | Fields | Transitive |
 | --- | --- | --- | --- |
 | `rule.rust.executable` | `bin` | `program`: the binary; `files`: on Windows, with `cc`, the DLLs it links | no |
-| `rule.rust.executable` | `lib` | `files`: with `cc`, the shared libraries it links, flat, found through its rpath `$ORIGIN/../lib`; empty on Windows and otherwise (DSL-037) | no |
-| `rule.rust.executable`, `rule.rust.test` | `crates` | `dir`: the crates of `Cargo.lock`, vendored, at the artifact's root (`strip = 1`, DSL-037) | no |
+| `rule.rust.executable` | `lib` | `files`: with `cc`, the shared libraries it links, flat, found through its rpath `$ORIGIN/../lib`; empty on Windows and otherwise | no |
+| `rule.rust.executable`, `rule.rust.test` | `crates` | `dir`: the crates of `Cargo.lock`, vendored, at the artifact's root (`strip = 1`) | no |
 | `rule.rust.test` | `report` | `files`: `<task>.xml` | no |
 | `rule.rust.test` | `junit` (session) | `files`: `<task>.xml`, as `report`, and each `rust.test` job's report | no |
 | `rule.rust.test`, `rust.coverage = true` | `coverage` | `data`, `html` and `sources` (the Cargo workspace), as for `rule.googletest.run` | no |
@@ -1636,7 +1850,7 @@ the line.
 `rule.rust.test`'s test jobs (``rust.test``, or with `rust.parallel = true` the jobs
 ``rust.list`` creates) have `keep_going = true` and ``rust.report`` has
 `after_failure = true` ([keep_going and
-after_failure](language.md#keep_going-and-after_failure), ENGINE-018): when
+after_failure](language.md#keep_going-and-after_failure)): when
 a test job fails, the task's other test jobs still run, and ``rust.report``
 runs after them and merges the reports that exist into `junit`, which
 also holds each test job's report; the build then fails, and `report`
@@ -1652,7 +1866,7 @@ params: [Zig programs](../guide/zig.md).
 | Rule | Artifact | Fields | Transitive |
 | --- | --- | --- | --- |
 | `rule.zig.executable` | `bin` | `program`: the program; `files`: on Windows, with `cc`, the DLLs it links | no |
-| `rule.zig.executable` | `lib` | `files`: with `cc`, the shared libraries it links, flat, found through its rpath `$ORIGIN/../lib`; empty on Windows and otherwise (DSL-037) | no |
+| `rule.zig.executable` | `lib` | `files`: with `cc`, the shared libraries it links, flat, found through its rpath `$ORIGIN/../lib`; empty on Windows and otherwise | no |
 | `rule.zig.library` | `archive` | `files`: `lib<name>.a` (`<name>.lib` on Windows) | yes |
 | `rule.zig.library`, `shared = true` | `shared` | `files`: `lib<name>.so` (`.dylib`, `<name>.dll`); `runtime` | yes |
 | `rule.zig.library` | `headers` | `files`, `incpaths` and `defines`, empty: an `export headers` block of the task adds the library's C headers | yes |
@@ -1675,7 +1889,7 @@ JUnit tests](../guide/java.md).
 | `rule.java.library` | `java` | `jar`: the task's jar; `maven`: its Maven artifacts with their versions from the lock, `<groupId>:<artifactId>:<version>[:<classifier>]` | yes |
 | `rule.java.executable` | `java` | as `rule.java.library` | yes |
 | `rule.java.executable` | `bin` | `program`: the launcher `<name>` (`<name>.cmd` on Windows) at the artifact's root | no |
-| `rule.java.executable` | `lib` | `files`: the jars it runs, in `<name>/`, which the launcher finds as `../lib/<name>/` (DSL-037) | no |
+| `rule.java.executable` | `lib` | `files`: the jars it runs, in `<name>/`, which the launcher finds as `../lib/<name>/` | no |
 | `rule.java.test` | `report` | `files`: `<task>.xml` | no |
 | `rule.java.test` | `junit` (session) | `files`: `<task>.xml`, as `report`, and each `java.test` job's report | no |
 
@@ -1688,8 +1902,9 @@ belongs to no rule: Jolt fetches the lock's jars and checks their sha256.
 `rule.java.test`'s test jobs (`java.test`, or with `parallel = true` the
 jobs `java.list` creates, one per test class) have `keep_going = true` and
 `java.report` has `after_failure = true` ([keep_going and
-after_failure](language.md#keep_going-and-after_failure), ENGINE-018), as
+after_failure](language.md#keep_going-and-after_failure)), as
 for `rule.pytest`.
+
 ## rule.dotnet.library and rule.dotnet.executable
 
 Compile C# sources into an assembly with the configuration's dotnet
@@ -1702,7 +1917,7 @@ Guide, with the params: [C# and NuGet packages](../guide/dotnet.md).
 | --- | --- | --- | --- |
 | `rule.dotnet.library`, `rule.dotnet.executable` | `dotnet` | `dll`: `<name>.dll`; `pdb`: `<name>.pdb`; `nuget`: the task's packages as `<id>/<version>` of the lock | yes |
 | `rule.dotnet.executable` | `bin` | `program`: the launcher `<name>` (`<name>.cmd` on Windows) | no |
-| `rule.dotnet.executable` | `lib` | `files`: `<name>/`, with the assemblies and the runtime configuration, which the launcher finds as `../lib/<name>/` (DSL-037) | no |
+| `rule.dotnet.executable` | `lib` | `files`: `<name>/`, with the assemblies and the runtime configuration, which the launcher finds as `../lib/<name>/` | no |
 
 `rule.dotnet.library` also provides `dll`, and `rule.dotnet.executable`
 `program`, as results for the later use lines of the task. A
@@ -1754,7 +1969,7 @@ toolchain with packages also runs the jobs `python.wheels` and
 `rule.pytest`'s test jobs (``pytest.test``, or with `pytest.parallel = true` the jobs
 ``pytest.list`` creates) have `keep_going = true` and ``pytest.report`` has
 `after_failure = true` ([keep_going and
-after_failure](language.md#keep_going-and-after_failure), ENGINE-018): when
+after_failure](language.md#keep_going-and-after_failure)): when
 a test job fails, the task's other test jobs still run, and ``pytest.report``
 runs after them and merges the reports that exist into `junit`, which
 also holds each test job's report; the build then fails, and `report`
@@ -1770,12 +1985,12 @@ the params: [Documentation](../guide/documentation.md#a-mkdocs-site).
 
 | Rule | Artifact | Fields | Transitive |
 | --- | --- | --- | --- |
-| `rule.mkdocs` | `html` | `dir`: the site, with `index.html` at the artifact's root (`strip = 1`, DSL-037) | no |
+| `rule.mkdocs` | `html` | `dir`: the site, with `index.html` at the artifact's root (`strip = 1`) | no |
 
 In `.jolt/out/<config>/<task>/html/` the site's files are placed directly,
 `index.html` among them, without the job's `html/` directory, as the
-export block places them (`"." / outputs("html/", strip = 1)[0]`,
-DSL-037); the same holds for `rule.doxygen`'s `html` and `xml`.
+export block places them (`"." / outputs("html/", strip = 1)[0]`, see
+[Placing files in an artifact](language.md#placing-files-in-an-artifact)); the same holds for `rule.doxygen`'s `html` and `xml`.
 
 `rule.mkdocs` also provides `html`, the site's directory, as a result for
 the later use lines of the task. The job reads `config`, every file below
@@ -1792,8 +2007,8 @@ with the params and the tags: [Documentation](../guide/documentation.md#api-docu
 
 | Rule | Artifact | Fields | Transitive |
 | --- | --- | --- | --- |
-| `rule.doxygen` | `html` | `dir`: the HTML, with `index.html` at the artifact's root (`strip = 1`, DSL-037) | no |
-| `rule.doxygen` | `xml` (with `xml = true`) | `dir`: the XML, with `index.xml` at the artifact's root (`strip = 1`, DSL-037) | no |
+| `rule.doxygen` | `html` | `dir`: the HTML, with `index.html` at the artifact's root (`strip = 1`) | no |
+| `rule.doxygen` | `xml` (with `xml = true`) | `dir`: the XML, with `index.xml` at the artifact's root (`strip = 1`) | no |
 
 `rule.doxygen` also provides `html` and, with `xml = true`, `xml`, those
 directories, as results for the later use lines of the task. The job runs
@@ -1803,10 +2018,13 @@ and the Doxyfile's `HAVE_DOT`; without it, `HAVE_DOT = NO`.
 
 ## rule.lint
 
-Runs a linter or formatter over a task's files: one cached `lint.run` job
+Runs a linter or formatter over a task's files, so that style and static
+checks are cached and distributed like any other job and a file is
+checked again only when it changes: one cached `lint.run` job
 per file, or per batch of files, and a `lint.report` job that merges their
-JUnit reports. Guide: [Linters and formatters](../guide/lint.md).
-Requirement: LINT-001.
+JUnit reports. The rule runs any program you name; the
+[lint presets](builtin-presets.md#linters-and-formatters) set it up for
+common ones. Guide: [Linters and formatters](../guide/lint.md).
 
 ```jolt
 task lint.sh {
@@ -1886,7 +2104,9 @@ rule also provides `report`, the path of `<task>.xml`.
 
 Generate C++, Go or Rust from `.proto` files with one `protobuf.generate` job
 that runs protoc for all of `protos`; they compile nothing. A task assigns
-the use to a result and passes it to a rule of the language. Guide, with
+the use to a result and passes it to a rule of the language, which
+compiles the generated code: `pb = use rule.protobuf.cxx { ... }`, then
+`use rule.cxx.library { use pb }`. Guide, with
 an example: [Protocol buffers](../guide/protobuf.md).
 
 | Param | Task-scope address | Type | Default | Meaning |
@@ -1956,9 +2176,11 @@ flatc.
 
 ## rule.oci.pull
 
-Fetches an image pinned by its digest with one `oci.pull` job, which
-Jolt runs itself, without a command or sandbox, and publishes it as an OCI
-image archive. Guide: [Container images](../guide/containers.md).
+Fetches a container image from a registry, pinned by its digest, with one
+`oci.pull` job, which Jolt runs itself, without a command or sandbox, and
+publishes it as an OCI image archive (a tar file in the standard image
+layout). Use it for the base image of a `rule.oci.build`, or for an image
+that a configuration's jobs run in. Guide: [Container images](../guide/containers.md).
 
 | Param | Task-scope address | Type | Default | Meaning |
 | --- | --- | --- | --- | --- |
@@ -1966,6 +2188,7 @@ image archive. Guide: [Container images](../guide/containers.md).
 | `digest` | use block only | `string` | required | The digest of the image manifest or index: `sha256:` and 64 lower-case hex characters. |
 | `name` | use block only | `string` | `""`, which is `image` | The name Dockerfiles of other tasks use in `FROM`, such as `busybox:1.36`. |
 | `platform` | use block only | `string` | `""`, which is the configuration's `<os>/<arch>` | The platform picked from an index: `<os>/<arch>[/<variant>]`. |
+| `platforms` | `oci.platforms` | `list<string>` | `[]` | When not empty, the images of these platforms are pulled, as an image index, for a `rule.oci.build` with the same `platforms`. |
 
 `name`, `digest` and `platform` identify the image the use pulls, so they
 come only from its own use block and their defaults: neither a task-scope
@@ -1980,21 +2203,29 @@ The fingerprint covers `image`, `digest` and `platform`, not `name`.
 
 It also provides the image's fields as a result for the later use lines
 of its task: `archive` (the path of `<task>.oci.tar`), `name`, `digest`
-(the path of `<task>.digest`) and `platform`. Without an assigned result
-they are `oci.archive`, `oci.name`, `oci.digest` and `oci.platform`, which
-a later `rule.oci.build` receives: it gets the pulled image's platform,
-while a later `rule.oci.pull` gets none of them. A later
-`rule.oci.build` of the task finds the pulled image under its name in
-`FROM` either way, and its job waits for the pull's. Two pulls of one task
-under one name are an error naming both use lines. A task has one `image`
-artifact: a second unassigned pull replaces the first's image with its
-own, so the first pull's job runs only if a job that runs reads its image.
+(the path of `<task>.digest`) and `platform`.
+
+- Without an assigned result they are `oci.archive`, `oci.name`,
+  `oci.digest` and `oci.platform` in task scope, which a later
+  `rule.oci.build` receives: it gets the pulled image's platform. A later
+  `rule.oci.pull` gets none of them.
+- A later `rule.oci.build` of the task finds the pulled image under its
+  name in `FROM` either way, assigned or not, and its job waits for the
+  pull's.
+- Two pulls of one task under one name are an error naming both use
+  lines.
+- A task has one `image` artifact: a second unassigned pull replaces the
+  first's image with its own, so the first pull's job runs only if a job
+  that runs reads its image.
 
 ## rule.oci.build
 
-Assembles an image from a Dockerfile, without a container runtime: one
-`oci.build` job per stage the target stage needs, which Jolt runs itself.
-`RUN` isn't supported. Guide: [Container images](../guide/containers.md).
+Assembles a container image from a Dockerfile, without a container
+runtime such as Docker: one `oci.build` job per stage the target stage
+needs, which Jolt runs itself. Each `RUN` instruction is a job of its own,
+of the kind `oci.run`, which runs its command in the sandbox with the
+stage's file system as its root; the stage's `oci.build` job waits for
+them ([RUN steps](../guide/containers.md#run-steps)). Guide: [Container images](../guide/containers.md).
 
 | Param | Task-scope address | Type | Default | Meaning |
 | --- | --- | --- | --- | --- |
@@ -2008,10 +2239,12 @@ Assembles an image from a Dockerfile, without a container runtime: one
 | `tags` | `oci.tags` | `list<string>` | `[]`, which is `[<task name>]` | The image's tags; an empty list set by the task is an error. |
 | `compression` | `oci.compression` | `string` in `none`, `gz`, `bz2`, `xz`, `zst`, `lz4` | `"none"` | Compresses the whole archive with gzip, bzip2, xz, zstd or lz4: `<task>.oci.tar.<compression>`. |
 | `extract` | `oci.extract` | `bool` | `false` | Publish the root file system `rootfs/` instead of an archive. |
+| `squash` | `oci.squash` | `bool` | `false` | Merge the layers that the target stage adds on top of its base image into one; the base image's layers stay as they are. |
+| `platforms` | `oci.platforms` | `list<string>` | `[]` | When not empty, such as `["linux/amd64", "linux/arm64"]`: build the image once per platform and publish one archive that holds an image index with one image per platform. Each `FROM` needs a base image for each platform. An error with `oci.platform` set too, and with `oci.extract = true`. |
 
 | Artifact | Fields | Transitive |
 | --- | --- | --- |
-| `image` | `archive`: `[<task>.oci.tar]` (or `.oci.tar.<compression>`), or with `oci.extract`, `rootfs`: `[rootfs/]`; `digest`: `[<task>.digest]`; `tags`; `platform` | no |
+| `image` | `archive`: `[<task>.oci.tar]` (or `.oci.tar.<compression>`), or with `oci.extract`, `rootfs`: `[rootfs/]`; `digest`: `[<task>.digest]`; `tags`; `platform`, or with `oci.platforms`, `platforms` instead | no |
 
 `FROM` names `scratch`, an earlier stage, an image of a direct
 dependency (the `name` of a pulled image or a tag of a built one), or the
@@ -2019,30 +2252,40 @@ name of an image a `rule.oci.pull` on an earlier use line of the same
 task pulls. Two direct dependencies that publish images under the same
 name are an error naming the image and both tasks. A task that pulls an
 image and builds one publishes the built image, whichever use line comes
-first: its image artifact is the build's, without a `name`. `source`
-takes a workspace path only: a path that a job produces is an error
-naming the rule, the param and the line. A `context` that a job produces
-or a dependency publishes is read from that job's output, which the
-`oci.build` jobs wait for; their fingerprint covers that job's
-fingerprint and the context's path within its output, and its
-`.dockerignore` applies as a workspace context's does.
+first: its image artifact is the build's, without a `name`.
+
+`source` takes a workspace path only: a path that a job produces is an
+error naming the rule, the param and the line. `context` may be a
+directory that a job produces or a dependency publishes. It is then read
+from that job's output, which the `oci.build` jobs wait for; their
+fingerprint covers that job's fingerprint and the context's path within
+its output, and its `.dockerignore` applies as a workspace context's
+does.
 
 ## rule.oci.push
 
-Uploads each image archive of `archive`, by default those of the `image`
-artifacts of the task's `requires`, with one `oci.push` job per image,
-which Jolt runs itself. A task pushes an image it builds itself by setting
-`archive` from the result of an earlier use line, as
-`img = use rule.oci.build` and `use rule.oci.push { archive = [img.archive] }`:
-the push job waits for the build. After an unassigned `rule.oci.pull` or
-`rule.oci.build` of the same task, which provides `oci.archive`, `archive`
-defaults to the task's own image instead, the one its `image` artifact
-holds, and doesn't receive that `oci.archive`. A push job is never looked
-up in a cache and publishes nothing: it runs in every build that requests
-the task. Having no image to push, because the task requires no task with
-an image artifact, doesn't set `archive` and pulls or builds no image of
-its own before the push, is an error naming the task. Guide:
-[Container images](../guide/containers.md).
+Uploads images to a registry, with one `oci.push` job per image, which
+Jolt runs itself. Guide: [Container images](../guide/containers.md).
+
+The rule pushes each image archive of `archive`:
+
+- By default, those are the archives of the `image` artifacts of the
+  task's `requires`.
+- A task pushes an image it builds itself by setting `archive` from the
+  result of an earlier use line, as `img = use rule.oci.build` and
+  `use rule.oci.push { archive = [img.archive] }`: the push job waits for
+  the build.
+- After an unassigned `rule.oci.pull` or `rule.oci.build` of the same
+  task, which provides `oci.archive`, `archive` defaults to the task's own
+  image instead, the one its `image` artifact holds, and doesn't receive
+  that `oci.archive`.
+- Having no image to push, because the task requires no task with an image
+  artifact, doesn't set `archive` and pulls or builds no image of its own
+  before the push, is an error naming the task.
+
+A push is an action, not a result to reuse: a push job is never looked up
+in a cache and publishes nothing. It runs in every build that requests
+the task.
 
 | Param | Task-scope address | Type | Default | Meaning |
 | --- | --- | --- | --- | --- |
@@ -2056,18 +2299,32 @@ artifact.
 
 ## Kubernetes rules
 
+These rules produce and check Kubernetes manifests, the YAML descriptions
+of the objects to deploy to a cluster. Guide:
+[Kubernetes](../guide/kubernetes.md).
+
+| Rule | Does |
+| --- | --- |
+| `rule.k8s.manifests` | Publishes YAML files as manifests. |
+| `rule.helm.template` | Renders a Helm chart into manifests with `helm template`. |
+| `rule.kustomize.build` | Builds a kustomization into manifests with `kustomize build`. |
+| `rule.k8s.images` | Pins the images that manifests name to the digests of the images the build made or pulled. |
+| `rule.k8s.validate` | Checks manifests against the schemas of a Kubernetes version. |
+| `rule.helm.pull` | Fetches a Helm chart pinned by its digest. |
+
 `rule.k8s.manifests`, `rule.helm.template`, `rule.kustomize.build` and
 `rule.k8s.images` publish the artifact `manifests`, whose field `file` is
 one YAML stream `<task>.yaml`, each document a Kubernetes object after a
-line `---`, and provide `manifests`, that path in a list. A later
-`rule.k8s.images` or `rule.k8s.validate` of the task receives it as
-`k8s.manifests`; without one they read the `manifests` artifacts of the
-task's direct dependencies. A task has one `manifests` artifact: two
-unassigned use lines that both produce manifests are an error naming both,
-unless the later one reads the earlier one's, as `rule.k8s.images` does.
-Every document must be a mapping with `apiVersion`, `kind` and
-`metadata.name`; a `List` isn't split. Guide:
-[Kubernetes](../guide/kubernetes.md).
+line `---`, and provide `manifests`, that path in a list.
+
+- A later `rule.k8s.images` or `rule.k8s.validate` of the task receives
+  it as `k8s.manifests`; without one they read the `manifests` artifacts
+  of the task's direct dependencies.
+- A task has one `manifests` artifact: two unassigned use lines that both
+  produce manifests are an error naming both, unless the later one reads
+  the earlier one's, as `rule.k8s.images` does.
+- Every document must be a mapping with `apiVersion`, `kind` and
+  `metadata.name`; a `List` isn't split.
 
 | Rule | Param | Task-scope address | Type | Default | Meaning |
 | --- | --- | --- | --- | --- | --- |
@@ -2133,17 +2390,33 @@ is rendered from a copy in `${tmp}/chart`, with the charts of its
 
 ## Builtin host programs
 
+A host program is a program installed on the machine that runs a job,
+which a rule uses with `use host.<name>`. A workspace defines its own in
+a `*.rules` file
+([Host programs](../rules/tools-and-hosts.md#host-programs)); Jolt
+defines these, so that the builtin rules and your own rules can use them
+without a definition. In a definition, `dirs` lists directories that jobs
+using the program may also read, such as cmake's modules; a relative path
+is relative to the directory of the program's executable.
+
 | Name | Definition |
 | --- | --- |
 | `cmake` | `host cmake { dirs = ["../share/cmake-*"] }` |
 | `ctest` | `host ctest { dirs = ["../share/cmake-*"] }` |
 | `ninja` | `host ninja` |
 | `make` | `host make` |
+| `autoreconf`, `autoconf`, `autoheader`, `autom4te` | `host <name> { dirs = ["../share/autoconf"] }` |
+| `aclocal`, `automake` | `host <name> { dirs = ["../share/automake-*", "../share/aclocal*"] }` |
+| `libtoolize` | `host libtoolize { dirs = ["../share/libtool", "../share/aclocal"] }` |
+| `m4` | `host m4` |
 | `meson` | `host meson { dirs = ["../lib/python*"] }`; its jobs may also read and run the interpreter its `#!` line names, with that interpreter's `lib/<name>*` directories |
 | `protoc` | `host protoc { dirs = ["../include"] }`, with the well-known types |
 | `grpc_cpp_plugin` | `host grpc_cpp_plugin` |
 | `protoc-gen-go` | `host protoc-gen-go` |
 | `protoc-gen-go-grpc` | `host protoc-gen-go-grpc` |
+| `protoc-gen-prost` | `host protoc-gen-prost` |
+| `protoc-gen-tonic` | `host protoc-gen-tonic` |
+| `flatc` | `host flatc` |
 | `doxygen` | `host doxygen`, unless the workspace defines it, which it may |
 | `dot` | `host dot { dirs = ["../lib"] }`, with its plugins, unless the workspace defines it, which it may |
 | `helm` | `host helm`, unless the workspace defines it, which it may |
@@ -2156,11 +2429,14 @@ is rendered from a copy in `${tmp}/chart`, with the charts of its
 
 ## Artifacts any task can export
 
-Besides adding to its rules' artifacts, a task can export these, which
-Jolt gives a meaning:
+A task can define artifacts of its own with `export <name> { ... }`, with
+any name and fields
+([Named artifacts and dependencies](../language/artifacts.md)). Besides
+adding to its rules' artifacts, a task can export these three, whose names
+and fields Jolt itself reads:
 
 | Artifact | Fields | See |
 | --- | --- | --- |
 | `bin` | `program` (one file), `programs` (a map from name to one file), `files` | [Tools](../rules/tools-and-hosts.md#tools) |
-| `toolchain` | `kind` (`gcc`, `clang`, `msvc`); gcc and clang: `cc`, `cxx`, `ar`, optional `sysroot`; optional coverage tools ([Code coverage](#code-coverage)): `gcov` for gcc, `llvm_profdata` and `llvm_cov` for clang; gcc and clang: optional `clang_tidy`, which [`rule.cxx.tidy`](#rulecxxtidy) runs, and optional `runtime_libpaths`, the directories of the shared libraries its programs need when a job runs them (DSL-034); gcc and clang: optional `objcopy`, and for macOS `dsymutil` and `strip`, which [`cxx.split_debug`](#split-debug-information) runs; msvc: `cl`, `link`, `lib`, `incpaths`, `libpaths` | [A toolchain from a task](../guide/configurations.md#a-toolchain-from-a-task) |
+| `toolchain` | `kind` (`gcc`, `clang`, `msvc`); gcc and clang: `cc`, `cxx`, `ar`, optional `sysroot`; optional coverage tools ([Code coverage](#code-coverage)): `gcov` for gcc, `llvm_profdata` and `llvm_cov` for clang; gcc and clang: optional `clang_tidy`, which [`rule.cxx.tidy`](#rulecxxtidy) runs, and optional `runtime_libpaths`, the directories of the shared libraries its programs need when a job runs them; gcc and clang: optional `objcopy`, and for macOS `dsymutil` and `strip`, which [`cxx.split_debug`](#split-debug-information) runs; msvc: `cl`, `link`, `lib`, `incpaths`, `libpaths` | [A toolchain from a task](../guide/configurations.md#a-toolchain-from-a-task) |
 | `env` | `NAME = "value"` and `LIST += [...]` entries | [Environment variables from a task](../guide/configurations.md#environment-variables-from-a-task) |

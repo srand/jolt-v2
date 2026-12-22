@@ -1,21 +1,44 @@
 # Meson projects
 
 Third-party code such as libdrm, pixman or GLib comes with a Meson build.
-Jolt builds it with the builtin rule `rule.meson`, and C/C++ tasks then use
-what it installs like any library. Like [rule.cmake](cmake.md), its param
-`meson.opaque` chooses how the project is built:
+You don't have to rewrite that build as Jolt recipes: the builtin rule
+`rule.meson` runs the project's own Meson build inside a Jolt task, and
+C/C++ tasks then use what it installs like any library. This page shows
+how to build such a project, how Jolt runs it, how it finds its
+dependencies, and what it may do during its build.
+
+It builds on [C and C++](cxx.md), which explains the terms used here: a
+**task** is a named unit of work in a `jolt.build` file, a **rule** is the
+build logic a task applies with `use rule.<name>`, a **job** is one unit
+of work that Jolt schedules, runs and caches, and a task's **artifacts**
+(`headers`, `archive`, `bin`, ...) are what the tasks that require it
+read. The rule works like [rule.cmake](cmake.md), and this page refers to
+[CMake projects](cmake.md) where the two are the same.
+
+Like rule.cmake, the rule can run a project in two ways. Its param
+`meson.opaque` chooses:
 
 - **`meson.opaque = false`**, the default, configures the project, reads
-  the Ninja graph Meson writes, and runs **one job per edge** of it, each
-  cached and scheduled on its own.
+  the Ninja graph Meson writes, and runs **one job per edge** of it. An
+  edge is one build step of Ninja's: one command with its input and
+  output files, such as one compile or one link. Each edge's job is
+  cached and scheduled on its own, so a change rebuilds only what it
+  affects.
 - **`meson.opaque = true`** configures, builds and installs the project in
-  **one opaque job**, whose parts Jolt can't see or cache.
+  **one opaque job**, whose parts Jolt can't see or cache. Use it for a
+  project whose Ninja graph Jolt can't read in as separate jobs (see
+  [One job per edge](#one-job-per-edge-the-default)).
 
-Both modes build with the configuration's toolchain, run in the sandbox
-and export the same artifacts. msvc toolchains, and configurations that
-cross-compile (whose `os` or `arch` differs from their execution
-platform's), are an evaluation error. All params start with `meson.`; see
-the [reference](../reference/builtin-rules.md#rulemeson).
+Both modes build with the toolchain (the compiler suite) of the
+[configuration](configurations.md) the task is built in, run in the
+[sandbox](../rules/sandbox.md), the confinement in which a job reads only
+its declared inputs and has no network, and export the same artifacts.
+Two kinds of configurations are an evaluation error, an error reported
+while Jolt evaluates the recipes, before any job runs: those with an
+msvc toolchain, and those that cross-compile (whose `os` or `arch`
+differs from their execution platform's, the OS and architecture their
+jobs run on). All params start with `meson.`; see the
+[reference](../reference/builtin-rules.md#rulemeson).
 
 ## Building a project
 
@@ -36,9 +59,22 @@ task app {
 }
 ```
 
-`pix` builds and installs the project in `src/`. `app` compiles against the
-installed `include/` and links the installed `libpix.a`, as it would a
-`rule.cxx.library` task.
+The task `pix` configures, builds and installs the Meson project in
+`src/`, a directory beside this `jolt.build`. The install goes into a
+directory `install/` of the job's output, which is what the task
+publishes. `app` is an ordinary C++ program that requires `pix`: it
+compiles against the installed `include/` and links the installed
+`libpix.a`, as it would for a `rule.cxx.library` task.
+
+The braces after `use rule.meson` are a **use block**. It sets the rule's
+params by their short names: `srcdir` there is the param that a task body
+sets as `meson.srcdir` (see
+[How values reach rules](../language/data-flow.md)). The `use host.rm`
+line grants the project's commands a program of the machine, `rm`;
+[What Meson projects may do](#what-meson-projects-may-do) says why a
+project with a static library needs it.
+
+The params:
 
 - **`srcdir`** is the directory with the top-level `meson.build`, in the
   workspace (default: the recipe's directory) or in a direct dependency's
@@ -63,13 +99,16 @@ installed `include/` and links the installed `libpix.a`, as it would a
   a `bin` artifact, so the task can be a
   [tool](../rules/tools-and-hosts.md#tools).
 - **`options`** are Meson options, `NAME=VALUE`, passed as `-D<entry>`.
-- **`use host.<name>`** grants a host program that the project's custom
-  targets and generators may run, such as `python3`.
+- **`use host.<name>`** grants a
+  [host program](../rules/tools-and-hosts.md#host-programs), a program
+  installed on the machine that the workspace defines by name, that the
+  project's custom targets and generators may run, such as `python3`.
 - `buildtype` (default `release`), `targets` (default: the project's
   default targets) and `shared` (`default_library=shared` or `static`)
   complete the settings.
 
-Configure passes, in order: `buildtype`; `prefix=/install`; `libdir=lib`;
+You don't pass the compiler, the prefix or the build type to Meson
+yourself. Configure passes, in order: `buildtype`; `prefix=/install`; `libdir=lib`;
 `default_library`; `wrap_mode=nodownload`; a native file with the
 toolchain's C and C++ compilers and archiver, and its sysroot if it has
 one; `cmake_prefix_path`; with `meson.opaque = true`, `c_args` and
@@ -80,10 +119,16 @@ adding to it, since Meson rejects an option given twice.
 
 ### Directories of the install tree
 
-`rule.meson` provides `install`, the job's `install/` directory, as a
-[result](../language/data-flow.md). With the
-[path operator](../language/types.md#the-path-operator), a task reaches any
-directory of its installed tree:
+By default the task's `headers` artifact names one include directory,
+`install/include`. For a project that installs its headers elsewhere,
+the task names that directory itself.
+
+For this, `rule.meson` provides `install`, the job's `install/`
+directory, as a [result](../language/data-flow.md): assign the `use` line
+to a name (`r = use rule.meson`), and `r.install` is that directory. With
+the [path operator](../language/types.md#the-path-operator) `/`, which
+appends a relative path to a path, a task reaches any directory of its
+installed tree:
 
 ```jolt
 task eigen {
@@ -92,48 +137,79 @@ task eigen {
 }
 ```
 
-A task that requires `eigen` compiles with `-I` for eigen's staged
-`install/include/eigen3`, so `#include <Eigen/Dense>` finds
-`install/include/eigen3/Eigen/Dense`. Without an assigned result,
-`install` is provided into the family as `meson.install`, for the task's
-later use lines.
+`export headers { incpaths = [...] }` adds an include directory to the
+task's `headers` artifact. A task that requires `eigen` compiles with
+`-I` for eigen's staged `install/include/eigen3` (staged: placed where
+that task's compile job can read it), so `#include <Eigen/Dense>` finds
+`install/include/eigen3/Eigen/Dense`. Without an assigned result, the
+task's later use lines read the directory as `meson.install`.
 
 ## One job per edge (the default)
 
-A build of `pix` runs a **`meson.configure`** job, which writes
-`build.ninja` at fixed paths that are the same on every machine; a
-**`meson.import`** job, which reads it and creates one `meson.edge` job
-per edge that the targets and the install need; one **`meson.edge`** job
-per edge, such as `libpix.a.p/a.c.o` and `libpix.a`; and a
-**`meson.install`** job, which runs `meson install` on what they built.
-Edges that run `meson --internal`, as for a shared library's symbols, run
-the `meson` of the machine that runs the job. `meson setup` writes a shared
-library's versioned names, for `version` or `soversion` (`libfoo.so` and
-`libfoo.so.1` to `libfoo.so.1.2.3`), as links in the build directory before
-the library exists; they aren't part of the configure job's artifact, which
-only records them, and the job that links the library makes them after its
-command, so that the links and the library are in one artifact.
+In this mode Jolt lets Meson configure the project, and then runs the
+build steps itself instead of running `ninja`. A build of `pix` runs:
+
+- a **`meson.configure`** job, which writes `build.ninja` at fixed paths
+  that are the same on every machine;
+- a **`meson.import`** job, which reads it and creates one `meson.edge`
+  job per edge that the targets and the install need;
+- one **`meson.edge`** job per edge, such as `libpix.a.p/a.c.o` and
+  `libpix.a`;
+- a **`meson.install`** job, which runs `meson install` on what they
+  built.
+
+Two details of the edge jobs:
+
+- Edges that run `meson --internal`, as for a shared library's symbols,
+  run the `meson` of the machine that runs the job.
+- A shared library with a `version` or `soversion` has versioned names
+  (`libfoo.so` and `libfoo.so.1` to `libfoo.so.1.2.3`). `meson setup`
+  writes them as links in the build directory before the library exists.
+  They aren't part of the configure job's artifact, which only records
+  them: the job that links the library makes them after its command, so
+  that the links and the library are in one artifact.
 
 A changed source reruns only the edges that compile and link it; a changed
-header only the compiles that read it. The import job fails, naming the
-edge, for an edge that names an absolute path outside the source and build
-directories, the dependencies' installed trees, the toolchain, `meson`
-and the host programs; for an edge with `dyndep`; and for a `build.ninja`
-it can't parse. Meson's regenerate edge isn't imported.
+header only the compiles that read it.
+
+Not every edge can become a job. The import job fails, naming the edge,
+for:
+
+- an edge that names an absolute path outside the source and build
+  directories, the dependencies' installed trees, the toolchain, `meson`
+  and the host programs;
+- an edge with `dyndep`;
+- a `build.ninja` it can't parse.
+
+Meson's regenerate edge isn't imported.
 
 ## One job: meson.opaque = true
 
-The `meson` job runs `meson setup`, `meson compile` with as many parallel
-jobs as CPUs it was given (4 unless `resources meson { cpus = ... }` says
-otherwise), and `meson install` into `install/`. Every run starts from an
-empty build directory. A failing step fails the job, naming the step.
+With `meson.opaque = true` in the task (or `opaque = true` in the use
+block), the task has one `meson` job. It runs three steps:
+
+1. `meson setup`;
+2. `meson compile`, with as many parallel jobs as CPUs the job was given:
+   4, unless a `resources meson { cpus = ... }` block in the task says
+   otherwise (see [Resources](../rules/resources.md));
+3. `meson install` into `install/`.
+
+Every run starts from an empty build directory, so there are no
+incremental builds: a change to the project builds all of it again. A
+failing step fails the job, naming the step.
 
 ## Dependencies
 
-`cmake_prefix_path` lists the installed trees of the task's `rule.cmake`
-and `rule.meson` dependencies, so that `dependency('ZLIB', method :
-'cmake')` finds the CMake packages they installed. Meson's `cmake` method
-runs `cmake`, which the task then grants with `use host.cmake`:
+A Meson project looks for the libraries it needs with `dependency()`. In
+a Jolt build it must find the ones that other tasks built, which the task
+names in `requires`, not whatever the machine has. Meson finds a
+dependency as a CMake package or through [pkg-config](#pkg-config).
+
+For CMake packages, `cmake_prefix_path` lists the installed trees of the
+task's `rule.cmake` and `rule.meson` dependencies, so that
+`dependency('ZLIB', method : 'cmake')` finds the CMake packages they
+installed. Meson's `cmake` method runs `cmake`, which the task then grants
+with `use host.cmake`:
 
 ```jolt
 task pix {
@@ -153,12 +229,12 @@ dependency's artifact, so it hits the cache on every machine.
 
 ### pkg-config
 
-`dependency('zlib')` finds the pkg-config files that the task's
-`rule.cmake` and `rule.meson` dependencies installed (in
-`install/lib/pkgconfig` and `install/share/pkgconfig`), through Jolt's own
-pkg-config: every job that runs the project's commands (the opaque job,
-the configure job and the imported jobs) finds a `pkg-config` that Jolt
-provides first on its `PATH`, so the machine's `pkg-config` or `pkgconf` is
+`dependency('zlib')` finds the pkg-config files (`.pc` files) that the
+task's `rule.cmake` and `rule.meson` dependencies installed, in
+`install/lib/pkgconfig` and `install/share/pkgconfig`. It does so through
+a pkg-config that Jolt provides: every job that runs the project's
+commands (the opaque job, the configure job and the imported jobs) finds
+it first on its `PATH`, so the machine's `pkg-config` or `pkgconf` is
 never run and needn't be installed.
 
 ```jolt
@@ -175,6 +251,11 @@ task pix {
 ```meson
 zdep = dependency('zlib', version : '>= 1.2')
 ```
+
+Here `zlib` is a task that installs a `zlib.pc`, and the project's
+`meson.build` finds it because `pix` requires `zlib`. Jolt's pkg-config
+differs from the machine's in what it searches and where it says the
+files are:
 
 - **Relocated.** In a dependency's `.pc` file, `prefix` is where the job
   sees that dependency's `install/`, whatever the file says, as
@@ -203,16 +284,18 @@ zdep = dependency('zlib', version : '>= 1.2')
 > TODO(docs): it also answers `--version`, which Meson and CMake run to
 > detect pkg-config and which PKGCONFIG-001 doesn't list yet.
 
-Subprojects whose sources are in `srcdir/subprojects` are built; one that
-Meson would have to download fails configure with Meson's message (Jolt
-passes `wrap_mode=nodownload`). Download its sources with
-[rule.http.get](downloads.md) instead.
+Meson subprojects work as long as their sources are there. Subprojects
+whose sources are in `srcdir/subprojects` are built; one that Meson would
+have to download fails configure with Meson's message, since Jolt passes
+`wrap_mode=nodownload` and jobs have no network. Download its sources
+with [rule.http.get](downloads.md) instead.
 
 ## Running the project's tests
 
+A project's own tests can run as part of the Jolt build.
 `use rule.meson.test` after `use rule.meson` runs the tests the project
-declares with `test()`, against that build, each in its own job as for
-[CMake projects](cmake.md#running-the-projects-tests)
+declares with `test()`, against that build, which must be in the default
+mode, `meson.opaque = false`
 ([reference](../reference/builtin-rules.md#rulemesontest)):
 
 ```
@@ -224,13 +307,26 @@ task calc {
 }
 ```
 
+`jolt build calc` builds the project and runs its tests; here
+`meson.test_suites` selects the suite `parse`, as `meson test --suite`
+does. Each test runs in a job of its own, which reads only what the test
+needs, as for [CMake projects](cmake.md#running-the-projects-tests): a
+changed source runs again only the tests whose programs it changes. The
+merged JUnit report is the task's `report` artifact.
+
 Benchmarks never run. With `meson.test_per_test = false`, one job runs
 `meson test` instead.
 
 ## What Meson projects may do
 
+Every job of these rules runs in the sandbox, so a job can run only the
+programs it was given and read only what it declares. A build that works
+on your machine outside Jolt may therefore fail at first, for one of
+these reasons:
+
 - `meson` and `ninja` are builtin
-  [host programs](../rules/tools-and-hosts.md#host-programs). A `meson`
+  [host programs](../rules/tools-and-hosts.md#host-programs): they must
+  be installed on the machine that runs the jobs. A `meson`
   that is a Python script runs with the interpreter its `#!` line names,
   which jobs may read and run with its library directories; its
   executable is part of the fingerprint like the host programs'. Jobs may
@@ -238,9 +334,11 @@ Benchmarks never run. With `meson.test_per_test = false`, one job runs
 - A project that writes into its source directory, or reaches the network,
   fails, naming the path or the host.
 - Meson's rule for static libraries runs `rm -f` before `ar`, and `rm` is
-  none of the programs above: a project that builds static libraries needs
-  a host program `rm` defined in the workspace (`host rm`) and granted
-  with `use host.rm` in the task's use block.
+  none of the programs above. A project that builds static libraries
+  therefore needs two things: a host program `rm` defined in the
+  workspace, with a line `host rm` in a `*.rules` file of its rules
+  directory, and a grant, `use host.rm` in the task's use block. This is
+  why the examples on this page have that line.
 
 Example: `examples/cmake-meson` in the Jolt repository builds a small Meson project and uses it from a C++ program.
 

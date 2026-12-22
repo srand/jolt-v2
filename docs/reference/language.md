@@ -1,9 +1,45 @@
 # Language reference
 
-A compact reference. The [language tutorial](../language/files-and-syntax.md)
-explains each part with examples.
+This page lists every element of Jolt's recipe language in tables: the
+tokens, the statements and where each may stand, the names a recipe can
+read, the types, the operators and the builtin functions. Use it to look
+up a form or a rule you already know of. It doesn't teach the language:
+the [language tutorial](../language/files-and-syntax.md) explains each
+part with examples and says why it exists, and
+[Rules and jobs](../rules/writing-rules.md) does the same for the
+statements that only rules use.
+
+The language is used in four kinds of files, which
+[Files and syntax](../language/files-and-syntax.md) describes:
+`jolt.workspace` at the workspace root, the recipes named `jolt.build`
+that define tasks, and the `*.rules` and `*.classes` files of the
+workspace's [rules directories](workspace.md#rules-directories).
+
+A few terms recur in the tables:
+
+- A **task** is a named unit of work defined in a recipe. A task with all
+  of its parameters bound is a **task instance**
+  ([Tasks, parameters and dependencies](../language/tasks.md)).
+- A **rule** is reusable logic that a task applies with `use rule.<name>`.
+  A rule declares **params** and **jobs**: a job is one unit that Jolt
+  schedules and runs, such as one compile.
+- A rule's **family** is the first part of its name, `cxx` for
+  `rule.cxx.library`. A task sets a rule's param in its body at the
+  **task-scope address** `<family>.<name>`, such as `cxx.sources`, or by
+  the param's short name in a **use block**, `use rule.<name> { ... }`
+  ([How values reach rules](../language/data-flow.md)).
+- An **artifact** is the cached output of a job. A task publishes **named
+  artifacts**, such as `headers`, whose fields the tasks that require it
+  read ([Named artifacts and dependencies](../language/artifacts.md)).
+- A **fingerprint** is the hash of everything that influences a job's
+  result, and the key its artifact is cached under
+  ([Caching and fingerprints](../caching.md)).
 
 ## Lexical elements
+
+The tokens that recipes are written with. See
+[Files and syntax](../language/files-and-syntax.md) and
+[Types and values](../language/types.md).
 
 | Element | Form |
 | --- | --- |
@@ -22,6 +58,10 @@ explains each part with examples.
 
 ## Statements by file
 
+Each kind of file takes its own top-level blocks. A `rule` or `class`
+block in a `jolt.build`, for example, is an error: rules and classes
+belong in a rules directory.
+
 | File | Top-level blocks |
 | --- | --- |
 | `jolt.workspace` | `workspace { ... }` (exactly one), `config <name> { ... }` |
@@ -30,6 +70,16 @@ explains each part with examples.
 | `*.classes` | `class` |
 
 ## Statement forms
+
+Every statement, with the blocks it may stand in. In the forms, `<...>`
+stands for a name or value you write, `[...]` encloses an optional part,
+and `...` an elided body. The tutorial pages cover the statements of
+recipes; [Rules and jobs](../rules/writing-rules.md) covers `rule`,
+`param`, `job`, `tool`, `provide` and `for each`;
+[Tools and host programs](../rules/tools-and-hosts.md) covers `host`,
+`syslib` and `tool`; and
+[Classes and components](../language/classes.md) covers `class` and
+`component`.
 
 | Form | Where | Meaning |
 | --- | --- | --- |
@@ -72,28 +122,54 @@ explains each part with examples.
 
 ## keep_going and after_failure
 
-Every job block, plain or of a primitive kind, may set two `bool` fields,
-both `false` by default, which change when the job runs and not what it
-makes: neither is part of its fingerprint (ENGINE-018).
+By default, a build stops scheduling jobs when one fails: the jobs that
+are running finish and the rest are cancelled. For tests that is often not
+what you want. When a test suite is split over several jobs, you want
+every job to run, so that one build shows every failing test, and you want
+the job that merges their reports to run even though some of them failed.
+These two fields let a rule ask for that.
 
-- `keep_going = true`: when this job fails, the build fails, and its
-  failure policy (stop scheduling, unless `jolt build -k`) applies to every
-  job except the jobs of the same task instance with `keep_going` or
-  `after_failure`, which still run. A failure of a job without
-  `keep_going` stops them too. A rule gets fail-fast behaviour with
-  `keep_going = !fail_fast` on its test jobs.
-- `after_failure = true`: the job waits for the jobs whose outputs it reads
-  to end, and runs once each has succeeded, failed or been cancelled. A
-  failure of a job of its own task instance doesn't cancel it; a failure
-  of another task instance's job, and an interrupt, do. When every one of
-  them succeeded, it is an ordinary job, looked up in the cache. After a
-  failure, it runs without a lookup: of a failed job it gets only the
-  outputs its task exports into a session artifact (`export <name>
-  session`), and of a cancelled job nothing, so an input may be absent
-  from its sandbox; its outputs go only into its task's session artifacts,
-  never into the cache, and its line says it ran after a failure. A job
-  with `after_failure = true` that reads no other job's outputs is an
-  error.
+Every job block may set them, whether it is a plain job (one that runs a
+command of the rule's) or of a primitive kind (a job kind built into Jolt,
+such as `cxx.compile`). Both are `bool` and `false` by default. They
+change when the job runs and not what it makes, so neither is part of its
+fingerprint.
+
+`keep_going = true` lets the other test jobs of the task go on when this
+one fails:
+
+- When this job fails, the build still fails.
+- The build's failure policy (stop scheduling, unless `jolt build -k`)
+  then applies to every job except the jobs of the same task instance that
+  set `keep_going` or `after_failure`. Those still run.
+- A failure of a job without `keep_going` stops them too.
+- A rule gets fail-fast behaviour, where the first failure stops the
+  others, with `keep_going = !fail_fast` on its test jobs.
+
+`after_failure = true` lets a job run after the jobs it reads from have
+failed:
+
+- The job waits for the jobs whose outputs it reads to end, and runs once
+  each has succeeded, failed or been cancelled.
+- A failure of a job of its own task instance doesn't cancel it. A failure
+  of another task instance's job, and an interrupt, do.
+- When every job it reads from succeeded, it is an ordinary job, looked up
+  in the cache.
+- After a failure, it runs without a cache lookup. Of a failed job it gets
+  only the outputs that its task exports into a session artifact
+  (`export <name> session`, see the table above), and of a cancelled job
+  nothing, so an input may be absent from its sandbox.
+- After a failure, its outputs go only into its task's session artifacts,
+  never into the cache, and its line in the build's output says it ran
+  after a failure.
+- A job with `after_failure = true` that reads no other job's outputs is
+  an error.
+
+In this rule, three jobs each run one part (a shard) of a test program,
+and a fourth merges their reports. With `fail_fast = false`, a failing
+shard doesn't stop the other two, and the merge job runs on the reports
+that exist. The session artifact `junit` puts the reports in `.jolt/out`
+even when the build failed:
 
 ```jolt
 rule shard.test {
@@ -120,13 +196,17 @@ rule shard.test {
 
 `jolt inspect` shows them among a job's fields when they are true, and
 `jolt inspect --json` gives them as the job's booleans `keep_going` and
-`after_failure`, absent when false. With `--remote` the scheduler applies
-them as the client does, and an `after_failure` job may run on a worker
-after a failure ([Remote builds](../remote-builds.md)). The
+`after_failure`, absent when false. In a remote build (`jolt build
+--remote`), the scheduler applies them as the client does, and an
+`after_failure` job may run on a worker after a failure
+([Remote builds](../remote-builds.md)). The
 builtin test rules use them (see [Builtin rules](builtin-rules.md));
 `examples/catch2` in the Jolt repository runs Catch2 one suite per job with them.
 
 ## Names a task body can read
+
+The right side of an assignment in a task may name these. A direct
+dependency is a task listed in the task's own `requires`.
 
 | Name | Is |
 | --- | --- |
@@ -138,6 +218,10 @@ builtin test rules use them (see [Builtin rules](builtin-rules.md));
 
 ## Names a rule body can read
 
+A rule reads its own params, the configuration, and the artifacts of its
+task and of the task's dependencies. See
+[Rules and jobs](../rules/writing-rules.md).
+
 | Name | Is |
 | --- | --- |
 | a param of the rule | the value the task gave it, or its default |
@@ -145,9 +229,14 @@ builtin test rules use them (see [Builtin rules](builtin-rules.md));
 | `deps.<artifact>.<field>` | a field collected over the task's dependencies; never of a session artifact |
 | `exports.<artifact>.<field>` | a field of the task's own named artifact; never of a session artifact |
 | `outputs(<suffix>)` | outputs of this rule's jobs so far that end with the suffix, those its `for each` over `outputs("<dir>/<pattern>")` blocks create included |
-| `outputs("<dir>/<pattern>")` | only as the list of a `for each`, or as the source of a `/` placement in an export block (DSL-037): the files an earlier job of the rule writes below its output directory `<dir>/` that the pattern matches |
+| `outputs("<dir>/<pattern>")` | only as the list of a `for each`, or as the source of a `/` placement in an export block (see [Placing files in an artifact](#placing-files-in-an-artifact)): the files an earlier job of the rule writes below its output directory `<dir>/` that the pattern matches |
 
 ## Placeholders in commands
+
+A recipe is evaluated before any job runs, and some values aren't known
+then: where a job's output directory will be, or how many CPUs the job
+gets. A placeholder stands for such a value in a job's command, and is
+replaced when the job runs.
 
 | Placeholder | Is |
 | --- | --- |
@@ -158,26 +247,45 @@ builtin test rules use them (see [Builtin rules](builtin-rules.md));
 | `${root}` | In `export env`: the staged outputs of the exporting task's jobs. |
 
 `out`, `cpus`, `host.<name>`, a tool's name and `root` are names whose
-values are placeholders; they exist only where listed (in a task's body,
-`${out}` is an unknown name). A string that holds a placeholder or a path
-is an error where evaluation needs its text: as a path, an argument of
-`join`, `replace`, `starts_with`, `ends_with` or `split`, the right side
-of `/`, a key in `m[k]` or a map comprehension, and a job's `outputs` or
-`depfile`. See [Evaluation time and job time](../language/expressions.md#evaluation-time-and-job-time).
+values are placeholders. They exist only where listed: in a task's body,
+`${out}` is an unknown name.
+
+Because a placeholder has no text yet when the recipe is evaluated, a
+string that holds one can only be passed on, not examined. The same holds
+for a string that holds a path, whose text differs from machine to
+machine. Such a string is an error wherever evaluation needs its text:
+
+- as a path;
+- as an argument of `join`, `replace`, `starts_with`, `ends_with` or
+  `split`;
+- as the right side of `/`;
+- as a key in `m[k]` or a map comprehension;
+- in a job's `outputs` or `depfile`.
+
+See [Evaluation time and job time](../language/expressions.md#evaluation-time-and-job-time).
 
 ## Types
 
-`string`, `bool`, `int`, `size`, `duration`, `path`, `list<T>`,
-`map<string, T>`, and for a param or a let, `T?` of a type that isn't a list
-or a map, whose values are those of `T` and `none` (`jolt fmt` writes the `?`
-directly after the type). See [Optional values](../language/types.md#optional-values). A rule's params also take
-`tool` and `layout` (see [Layout params](#layout-params)). Path members: `stem`, `ext`, `name`, `dir`,
-which ignore a trailing `/` (`tree/`.name is `tree`), and `place` of an
-element of a layout. See [Types and values](../language/types.md).
+[Types and values](../language/types.md) explains the types and how
+values are converted. The types are:
+
+- `string`, `bool`, `int`, `size`, `duration` and `path`;
+- `list<T>` and `map<string, T>`;
+- for a param or a `let`, the optional type `T?` of a type `T` that isn't
+  a list or a map. Its values are those of `T` and `none`. `jolt fmt`
+  writes the `?` directly after the type. See
+  [Optional values](../language/types.md#optional-values);
+- for a rule's param, also `tool` (a program that a task builds or the
+  machine has, see [Tool params](../rules/tools-and-hosts.md#tool-params))
+  and `layout` (see [Layout params](#layout-params)).
+
+A path has the members `stem`, `ext`, `name` and `dir`, which ignore a
+trailing `/` (`tree/`.name is `tree`). An element of a layout also has
+`place`.
 
 ## Operators
 
-From tightest: indexing `xs[i]` and `m[k]`, member access `a.b` and calls
+The operators in order of precedence, from the one that binds tightest: indexing `xs[i]` and `m[k]`, member access `a.b` and calls
 `f(...)` (left to right); `!`; the path operator `/` (left to right);
 `as`; `+`; `in`; `==`, `!=`; `&&`; `||`; `x ?? y` (right to left); `cond ? a : b`.
 Parentheses group. `x ?? y` is `x` unless it is `none`, else `y`; `x ==
@@ -195,9 +303,12 @@ doesn't exist fails. `jolt fmt` writes one space on each side. See
 
 ### Placing files in an artifact
 
-In an export block, a field's value says where its files go in the
-artifact (DSL-037). A job's output path that isn't placed keeps its path
-in the job's output. Three forms place it:
+An export block defines a named artifact of a task, and each of its
+fields names files. By default a file is at the same path in the artifact
+as in the output of the job that wrote it, so a rule's internal directory
+names show in what dependents see. A placement says instead where the
+files go in the artifact. A job's output path that isn't placed keeps its
+path in the job's output. These forms place it:
 
 - `"<dir>" / <source>`, with a string on the left and a job's output path,
   or a list of them, on the right: each file below `<dir>`. A directory
@@ -220,29 +331,50 @@ in the job's output. Three forms place it:
   `x as "a" + y as "b"` is two placements.
 
 `<dir>` and `<dest>` are relative, `/`-separated, with no `..` part; `"."`
-is the artifact's root, for `<dir>` only. Two files at one place in an
-artifact are an evaluation error at the export block, or, when only the
-job's files show it, the failure of the artifact's `artifact.layout` job,
-which Jolt runs itself: it lays out the artifact from the jobs' outputs,
-links kept as links. Dependent tasks read the fields as paths into the
-laid-out artifact. `jolt fmt` writes `"lib" / x`, `x as "name"` and
-`strip = 1` with one space on each side.
+is the artifact's root, for `<dir>` only.
+
+The artifact is laid out by its `artifact.layout` job, which Jolt runs
+itself: it lays out the artifact from the jobs' outputs, links kept as
+links. Dependent tasks read the fields as
+paths into the laid-out artifact.
+
+Two files at one place in an artifact are an error. When the recipe alone
+shows the collision, it is an evaluation error at the export block. When
+only the files that the jobs wrote show it, the `artifact.layout` job
+fails.
+
+`jolt fmt` writes `"lib" / x`, `x as "name"` and `strip = 1` with one
+space on each side.
 
 ### Layout params
 
-A rule's param of type `layout` (`param files: layout = []`) takes the
-same placements outside an export block (DSL-039): its value is a list of
-paths, each with its place in the layout. `"<dir>" / <source>` and
-`<source> as "<dest>"` take any path the task can read: workspace files
-and directories (strings are paths relative to the recipe, `glob(...)`),
-files and directories of dependencies' artifacts (`tool.lib.files`), and
-the results of earlier use lines. A source of the task's own jobs
-(`outputs(...)` in a rule, with `strip` and patterns) is placed as in an
-export block, at its path in its job's output; any other source at its
-name below `<dir>`: a file as its name, a directory with its files below
-its name, so that `"lib" / tool.lib.files` puts `lib/libcore.so` and
-`"www" / site.html.files` puts `www/html/index.html`. A path without a
-placement is placed at its name at the root.
+Some rules assemble a directory from files of several origins, as
+`rule.tree` does for a package. A rule's param of type `layout`
+(`param files: layout = []`) lets a task describe such a directory with
+the same placements, outside an export block. Its value is a list of
+paths, each with its place in the layout.
+
+`"<dir>" / <source>` and `<source> as "<dest>"` take any path the task can
+read:
+
+- workspace files and directories (strings are paths relative to the
+  recipe, `glob(...)`);
+- files and directories of dependencies' artifacts (`tool.lib.files`);
+- the results of earlier use lines.
+
+Where a source goes below `<dir>` depends on what it is:
+
+- A source of the task's own jobs (`outputs(...)` in a rule, with `strip`
+  and patterns) is placed as in an export block, at its path in its job's
+  output.
+- Any other source is placed at its name: a file as its name, a directory
+  with its files below its name. So `"lib" / tool.lib.files` puts
+  `lib/libcore.so`, and `"www" / site.html.files` puts
+  `www/html/index.html`.
+- A path without a placement is placed at its name at the root.
+
+This layout puts the tool's shared libraries in `lib/`, its program at
+`bin/tool`, and `README.md` at the root:
 
 ```
 use rule.tree {
@@ -250,24 +382,33 @@ use rule.tree {
 }
 ```
 
-A workspace rule reads each element `p` of a layout param as a path, and
-its place as `p.place`, a string (`"."` for the root; for a directory
-placed with `strip`, the directory its files go into). It may pass the
-layout to a layout param of a later use line, or to a field of its export
-block, where each element keeps its place in the laid-out artifact.
-rule.tree's `files` is the only param that also takes a
-`map<string, path>`. A placement anywhere else, as `cxx.sources = "gen" /
-glob("src/*.c")`, a layout given to a `list<path>` param, an `as` with
-other than one file or directory on its left, a bad `<dir>` or `<dest>`,
-and two elements placed at one path are evaluation errors at the param's
-value. `jolt fmt` writes a layout value as it writes a layout expression.
+A workspace rule (one you write in a `*.rules` file) reads each element
+`p` of a layout param as a path, and its place as `p.place`, a string
+(`"."` for the root; for a directory placed with `strip`, the directory
+its files go into). It may pass the layout to a layout param of a later
+use line, or to a field of its export block, where each element keeps its
+place in the laid-out artifact. rule.tree's `files` is the only param that
+also takes a `map<string, path>`.
 
-> TODO(docs): DSL-003 fixes that indexing binds tightest and DSL-002 that
-> `/` binds tighter than `+`, the comparisons and the logical operators.
-> The order of the others is the parser's (src/dsl/parser.cpp), not a
-> requirement's.
+These are evaluation errors at the param's value:
+
+- a placement anywhere else, as `cxx.sources = "gen" / glob("src/*.c")`;
+- a layout given to a `list<path>` param;
+- an `as` with other than one file or directory on its left;
+- a bad `<dir>` or `<dest>`;
+- two elements placed at one path.
+
+`jolt fmt` writes a layout value as it writes a layout expression.
+
+<!-- TODO(docs): DSL-003 fixes that indexing binds tightest and DSL-002 that
+`/` binds tighter than `+`, the comparisons and the logical operators.
+The order of the others is the parser's (src/dsl/parser.cpp), not a
+requirement's. -->
 
 ## Built-in functions
+
+[Expressions and functions](../language/expressions.md) has examples of
+each.
 
 | Function | Arguments | Returns |
 | --- | --- | --- |
@@ -282,10 +423,14 @@ value. `jolt fmt` writes a layout value as it writes a layout expression.
 | `sorted` | list of strings, paths or ints | the sorted list |
 | `outputs` | suffix (rules only); `strip = N` or `"all"` on the right of a placement in an export block or a layout param | outputs of the rule's jobs so far |
 
-Comprehensions: `[for x in xs if cond: expr]` and
+A comprehension builds a list or a map from a list, with an optional
+condition: `[for x in xs if cond: expr]` and
 `{for x in xs if cond: key = value}`.
 
 ## Fixed value lists
+
+The values Jolt accepts for the three attributes every configuration sets
+([config blocks](workspace.md#config-blocks)).
 
 | Subject | Values |
 | --- | --- |

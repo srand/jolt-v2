@@ -1,18 +1,45 @@
 # Documentation: MkDocs and doxygen
 
-Two builtin rules build documentation as cached jobs of the build:
-`rule.mkdocs` builds a [MkDocs](https://www.mkdocs.org/) site from
-Markdown pages, and `rule.doxygen` generates API documentation from C and
-C++ headers with doxygen. Both declare every file they read, so a page or
-header the task doesn't declare fails the build, and both turn timestamps
-off, so the same sources give the same pages on every machine.
+This page shows how to build a project's documentation as part of the
+build, with two builtin rules:
+
+- `rule.mkdocs` builds a [MkDocs](https://www.mkdocs.org/) site from
+  Markdown pages;
+- `rule.doxygen` generates API documentation from C and C++ headers with
+  doxygen.
+
+Use them when the documentation should be built, checked and cached like
+the code: by `jolt build`, on a developer's machine and in CI, with the
+same result. The page builds on [tasks](../language/tasks.md) and on
+[use blocks](../language/data-flow.md), the `{ ... }` after a `use` line
+that set a rule's params for that rule only.
+
+Both rules have two properties that a plain `mkdocs build` or `doxygen`
+run doesn't:
+
+- **Every file they read is declared.** Their jobs run in the
+  [sandbox](../rules/sandbox.md), which lets a job read only the files
+  its task declares. A page or header the task doesn't declare fails the
+  build. In return, Jolt knows exactly what the documentation depends on,
+  and builds it again only when one of those files changes.
+- **Timestamps are off.** The same sources give the same pages on every
+  machine, so the result can be cached and shared.
 
 ## A MkDocs site
 
-`rule.mkdocs` runs MkDocs with the interpreter and environment of the
-configuration's python toolchain, whose packages file pins MkDocs, the
-plugins and themes the site uses and what they require, as for
-[pytest](python.md#testing-with-pytest):
+MkDocs is a Python program, so `rule.mkdocs` needs a Python interpreter
+with MkDocs installed. It gets both from the python toolchain of the
+task's [configuration](configurations.md): one interpreter, and a
+packages file that pins MkDocs, the plugins and themes the site uses and
+what they require, each by its hash. Jolt fetches those packages itself
+and installs them into an environment for the jobs.
+[Python packages and pytest](python.md) explains the toolchain and the
+packages file; the setup is the same as for
+[pytest](python.md#testing-with-pytest).
+
+Three files are involved. The toolchain is defined in a `*.rules` file of
+the workspace's rules directory, and the configuration in
+`jolt.workspace` names it in its toolchain list:
 
 ```jolt
 # rules/toolchains.rules
@@ -22,12 +49,17 @@ toolchain py312 : python {
 }
 ```
 
+The packages file lists each package with its version and hash:
+
 ```text
 # rules/requirements.lock
 mkdocs==1.6.1 --hash=sha256:db91759624d1647f3f34aa0c3f327dd2601beae39a366d6e064c03468d35c20e
 click==8.1.8 --hash=sha256:63c132bbbed01578a06712a2d1f497bb62d9c1c0d329b7903a866228027263b2
 ...
 ```
+
+And the task that builds the site is in a recipe beside the site's
+`mkdocs.yml`:
 
 ```jolt
 # site/jolt.build, beside site/mkdocs.yml and site/docs/
@@ -36,29 +68,41 @@ task site {
 }
 ```
 
+The task sets no param: the defaults fit MkDocs's usual layout, a
+`mkdocs.yml` with a `docs` directory beside it. The params, which a task
+sets in the rule's use block (`use rule.mkdocs { config = "site.yml" }`):
+
 | Param | Type | Default | |
 | --- | --- | --- | --- |
 | `config` | `path` | `"mkdocs.yml"` | MkDocs's configuration file |
 | `docs` | `path` | the directory `docs` beside `config` | the documentation directory, which replaces the `docs_dir` that `config` names |
 | `data` | `list<path>` | `[]` | other files the build reads: a theme's `custom_dir`, files that `!include` or a snippets plugin reads, files `config` inherits from with `INHERIT` |
 
-`jolt build site` runs one `mkdocs.build` job, which runs
-`python -m mkdocs build --strict` in `config`'s directory, and leaves the
-site in `.jolt/out/<config>/site/html/`, with `index.html` there as its
-entry page: the artifact's directory holds the site's files directly,
-not the job's `html/` directory.
+### What the build does
 
-The job reads `config`, every file below `docs` and the files of `data`,
-and nothing else of the workspace: a theme or plugin that reads another
-file fails the job with the sandbox's error naming it. It has no network,
-so MkDocs, its plugins and themes come only from the toolchain's packages.
-A plugin that runs a program needs it granted, such as `use host.git` in
-the use block for a plugin that reads the history.
+`jolt build site` runs one job, of the kind `mkdocs.build`. It runs
+`python -m mkdocs build --strict` in `config`'s directory and leaves the
+site in `.jolt/out/<config>/site/html/`, where `<config>` is the
+configuration's name. `index.html` there is the site's entry page: the
+artifact's directory holds the site's files directly, not the job's
+`html/` directory.
 
-The build is strict: every warning of MkDocs, such as a link to a page
-that doesn't exist, a page that the nav names but `docs` doesn't hold, or
-an unknown configuration key, fails the job, and the build's error names
-the task and MkDocs's warnings:
+**What the job reads.** The job reads `config`, every file below `docs`
+and the files of `data`, and nothing else of the workspace. A theme or
+plugin that reads another file fails the job with the sandbox's error
+naming that file; add the file to `data`. The job has no network, so
+MkDocs, its plugins and themes come only from the toolchain's packages.
+
+A plugin that runs a program needs the task to grant it that program,
+because a job can run only the programs it declares. The task grants a
+[host program](../rules/tools-and-hosts.md#host-programs), a program
+installed on the machine, with `use host.<name>` in the use block: for a
+plugin that reads the git history, `use rule.mkdocs { use host.git }`.
+
+**Warnings are errors.** The build is strict: every warning of MkDocs
+fails the job. Examples are a link to a page that doesn't exist, a page
+that the nav names but `docs` doesn't hold, and an unknown configuration
+key. The build's error names the task and MkDocs's warnings:
 
 ```text
 failed site@linux-amd64 mkdocs.build (1.1 s)
@@ -66,15 +110,30 @@ WARNING -  Doc file 'guide.md' contains a link 'missing.md', but the target is n
 Aborted with 1 warnings in strict mode!
 ```
 
-The job runs with `SOURCE_DATE_EPOCH=0` and `PYTHONHASHSEED=0`, so the
-sitemap dates every page 1970-01-01 and two builds of the same sources
-give byte-identical sites, given plugins that add no time or machine name
-of their own.
+**The same bytes everywhere.** The job runs with `SOURCE_DATE_EPOCH=0`
+and `PYTHONHASHSEED=0`. The sitemap therefore dates every page
+1970-01-01, and two builds of the same sources give byte-identical sites,
+given plugins that add no time or machine name of their own.
 
-`docs` may be a directory a job of the task assembles, such as one
-`rule.tree` lays out from the workspace's pages and a page another task
-generates; and a later use line can pack the site, which `rule.mkdocs`
-provides as `html`:
+**The toolchain must have MkDocs.** A configuration that names no python
+toolchain, or one whose packages don't include mkdocs, can't build the
+site: the build fails before it starts, naming the task and the
+toolchain.
+
+### Generated pages, and packing the site
+
+`rule.mkdocs` combines with other rules of the same task through
+[results](../language/data-flow.md): a
+use line assigned to a name, as `d = use rule.tree { ... }`, whose fields
+the task's later use lines read.
+
+- `docs` may be a directory that a job of the task assembles. In
+  `site.full` below, [`rule.tree`](packaging.md) lays out a directory
+  from a workspace page and a page that another task, `api.ref`,
+  generates, and `rule.mkdocs` builds the site from it (`docs = d.dir`).
+- A later use line can read the site, which `rule.mkdocs` provides as
+  `html`. In `site.pack` below, [`rule.archive`](packaging.md#packing-a-release)
+  packs it into a `tar.gz`.
 
 ```jolt
 task site.full {
@@ -89,14 +148,18 @@ task site.pack {
 }
 ```
 
-A configuration that names no python toolchain, or one whose packages
-don't include mkdocs, can't build the site: the build fails before it
-starts, naming the task and the toolchain.
+In `site.full`, `requires = [api.ref]` makes `api.ref` a dependency of
+the task, and `api.ref.md.file` reads the field `file` of its
+[artifact](../language/artifacts.md) `md`. The site's job waits for the
+tree's, which waits for `api.ref`.
 
 ## API documentation with doxygen
 
-`rule.doxygen` runs the host program `doxygen` on the task's Doxyfile and
-the files it documents:
+`rule.doxygen` runs doxygen on the task's Doxyfile and the files it
+documents. doxygen is a
+[host program](../rules/tools-and-hosts.md#host-programs): it is
+installed on the machine that runs the job and found on its `PATH`, not
+built or downloaded by Jolt.
 
 ```jolt
 # lib/jolt.build, beside lib/Doxyfile
@@ -107,6 +170,10 @@ task lib.docs {
 }
 ```
 
+The task names the files to document in `inputs`, here every `.hpp` file
+below `lib/include`. The Doxyfile is `Doxyfile` beside the recipe unless
+`doxyfile` names another. The params:
+
 | Param | Type | Default | |
 | --- | --- | --- | --- |
 | `doxyfile` | `path` | `"Doxyfile"` | the Doxyfile |
@@ -116,9 +183,17 @@ task lib.docs {
 | `warnings_as_errors` | `bool` | `false` | fail the job on doxygen's warnings |
 | `xml` | `bool` | `false` | also generate XML |
 
-The job runs doxygen in the Doxyfile's directory on a configuration that
-is the Doxyfile, then `overrides`, then the tags Jolt sets, which take
-precedence:
+### The configuration doxygen runs with
+
+A Doxyfile usually says which files to read and where to write. In a
+Jolt build the task decides both, so that the job's inputs and outputs
+are known before it runs. The job therefore runs doxygen, in the
+Doxyfile's directory, on a configuration put together from three parts,
+where a later part wins over an earlier one:
+
+1. the Doxyfile;
+2. the tags of `overrides`;
+3. the tags Jolt sets, in the table below.
 
 | Tag | Value |
 | --- | --- |
@@ -137,27 +212,40 @@ precedence:
 | `HAVE_DOT` | `NO`, unless `dot` is granted |
 
 `overrides` can't set these tags, nor a key that isn't an upper-case tag
-name: either is an evaluation error naming the task and the key.
+name: either is an error when the recipe is evaluated, before any job
+runs, naming the task and the key.
 
-doxygen's warnings follow the job's line and don't fail the build, unless
-`warnings_as_errors = true`: then doxygen reports every warning, the job
-fails, and the build's error names the task and the number of warnings.
-The job reads only the Doxyfile and the files of `inputs` and `data`: a
-file the Doxyfile names that the task doesn't declare fails the job with
-the sandbox's error naming it. It runs with `SOURCE_DATE_EPOCH=0` and
-without timestamps, so the pages hold no date, time, user or machine
+### Warnings, inputs and output
+
+**Warnings.** doxygen's warnings follow the job's line in the build's
+output and don't fail the build. With `warnings_as_errors = true` they
+do: doxygen reports every warning, the job fails, and the build's error
+names the task and the number of warnings.
+
+**What the job reads.** The job reads only the Doxyfile and the files of
+`inputs` and `data`. A file the Doxyfile names that the task doesn't
+declare fails the job with the sandbox's error naming it; add the file to
+`data`.
+
+**The same bytes everywhere.** The job runs with `SOURCE_DATE_EPOCH=0`
+and without timestamps, so the pages hold no date, time, user or machine
 name. Pages name files by their path in the workspace, and the
 `xml/Doxyfile.xml` that doxygen writes with `xml = true` names the
-workspace by its fixed path `/jolt/ws`, so a workspace elsewhere, on
-this machine or another, gives the same bytes.
+workspace by its fixed path `/jolt/ws`. A workspace elsewhere, on this
+machine or another, therefore gives the same bytes.
 
-Requesting the task leaves the pages in `.jolt/out/<config>/lib.docs/html/`,
-with `index.html` there, and with `xml = true` doxygen's XML in
-`.jolt/out/<config>/lib.docs/xml/`, with `index.xml`. The rule provides `html` and, with `xml = true`,
-`xml` to the later use lines of the task.
+**Where the pages are.** Requesting the task, with `jolt build lib.docs`,
+leaves the pages in `.jolt/out/<config>/lib.docs/html/`, with
+`index.html` there. With `xml = true` it also leaves doxygen's XML in
+`.jolt/out/<config>/lib.docs/xml/`, with `index.xml`. The rule provides
+`html` and, with `xml = true`, `xml` to the later use lines of the task,
+as `rule.mkdocs` provides `html` above.
 
-Graphs need graphviz's `dot`, which the task grants in the use block;
-the Doxyfile's `HAVE_DOT` then applies:
+### Graphs
+
+doxygen draws its graphs with graphviz's `dot`, a second host program.
+The job may run it only when the task grants it in the use block; the
+Doxyfile's `HAVE_DOT` then applies:
 
 ```jolt
 task lib.docs {
@@ -168,7 +256,12 @@ task lib.docs {
 }
 ```
 
-`doxygen` and `dot` are builtin host programs: doxygen without dirs, dot
-with `../lib`, the directory of its plugins beside its `bin`. A workspace
-may define its own, such as `host dot { dirs = [...] }` for a dot whose
-plugins are elsewhere, which is then used instead.
+Without the grant, Jolt sets `HAVE_DOT = NO` and doxygen draws no graphs
+with dot.
+
+`doxygen` and `dot` are builtin host programs: a workspace uses them
+without defining them. A host program's definition can list directories,
+`dirs`, that its jobs may read besides the executable. doxygen's has
+none; dot's has `../lib`, the directory of its plugins beside its `bin`.
+A workspace may define its own, such as `host dot { dirs = [...] }` for a
+dot whose plugins are elsewhere, which is then used instead.

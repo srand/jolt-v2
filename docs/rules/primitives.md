@@ -1,7 +1,13 @@
 # Primitives
 
-A **primitive** is a job kind implemented inside Jolt, which rules use
-like a job block with typed fields instead of a command:
+A plain `job { ... }` block (see [Rules and jobs](writing-rules.md#job))
+runs a command that the rule spells out, argument by argument. For some
+work that isn't enough. A compile's command line differs between gcc,
+clang and msvc. A download isn't a command at all, and must not need the
+network in a sandbox. For such work Jolt has **primitives**: kinds of
+jobs implemented inside Jolt itself. A rule uses one like a job block,
+with the primitive's name after `job` and typed fields instead of a
+command:
 
 ```jolt
 rule my.compile {
@@ -19,21 +25,55 @@ rule my.compile {
 }
 ```
 
+This rule declares one `cxx.compile` job per source file. It doesn't say
+which compiler to run or what its flags are called: it says what it wants
+(C++20, optimized for speed, all warnings, `NDEBUG` defined), and the
+primitive builds the command line for the **toolchain** of the
+configuration the task is built in, the compiler suite that
+`jolt.workspace` names for it (see
+[Configurations and toolchains](../guide/configurations.md)). A primitive
+knows how to drive each toolchain, so a rule written with primitives works
+with gcc, clang and msvc alike. The object files are outputs of the jobs,
+which is why `outputs(".o")` finds them.
+
 The fields are type-checked like params, and a field the primitive doesn't
-know is an error naming it. A primitive knows how to drive each toolchain,
-so a rule written with primitives works with gcc, clang and msvc alike.
+know is an error naming it.
 
 The **job kind** of a job is the primitive it uses, or `job` for a plain
-`job { ... }` block. Job kinds appear in the build's output
-(`succeeded app@linux-amd64-gcc cxx.link app (0.1 s)`), in
-`jolt inspect -v`, and in a task's [`resources <kind>`](resources.md)
-blocks.
+`job { ... }` block. You meet job kinds in three places:
 
-Most rules don't need primitives directly: use
+- in the build's output, after the task instance:
+  `succeeded app@linux-amd64-gcc cxx.link app (0.1 s)` is a job of the
+  kind `cxx.link`;
+- in `jolt inspect -v`;
+- in a task's [`resources <kind>`](resources.md) blocks, which set the
+  CPUs, memory and time limit of its jobs of one kind.
+
+You rarely need primitives directly. To build C or C++, use
 [rule.cxx.library and rule.cxx.executable](../guide/cxx.md), which are
-built from them.
+built from them, and likewise the other builtin rules. This page is for
+when you write a rule that compiles, links or downloads in a way the
+builtin rules don't, and as a reference of the job kinds you see in a
+build's output.
 
 ## Job kinds
+
+Each builtin rule declares jobs of the kinds below. The table names the
+rule where the kind belongs to one; the sections after it list the fields
+of the kinds that a rule of your own may reasonably declare.
+
+Three phrases recur in the table:
+
+- *Without a command or sandbox*: Jolt does the work itself, instead of
+  running a command of the recipe in a [sandbox](sandbox.md). A job that
+  fetches from the network this way does so without the
+  [network capability](writing-rules.md#capabilities).
+- *Never looked up in a cache and publishes nothing*: the job has an
+  effect outside the build, such as an upload, so it runs in every build
+  that requests its task and leaves no artifact to reuse.
+- *Opaque* (`cmake.opaque`, `meson.opaque`, `ninja.opaque`): the whole
+  build of the foreign project runs as one job, instead of one job per
+  step of it.
 
 | Kind | What it does |
 | --- | --- |
@@ -67,6 +107,9 @@ built from them.
 
 ## cxx.compile
 
+Compiles one source file into one object file, with the configuration's
+toolchain.
+
 | Field | Meaning |
 | --- | --- |
 | `source` | The source file. |
@@ -97,6 +140,9 @@ and `src/io/util.cpp` don't collide: `src/net/util.cpp.o`,
 > `runtime`, `libs`, `ldflags` and `debug_info`. Document them once a
 > requirement fixes them.
 
+`cxx.archive` builds a static library from objects, and `cxx.link` links
+objects, archives and libraries into an executable or a shared library.
+
 A link's arguments are its objects, its archives, its shared libraries,
 its libs (`-l<name>`) and its ldflags, in that order. With gcc and clang
 on every target but macOS, the archives, shared libraries and libs are
@@ -104,6 +150,8 @@ enclosed in `-Wl,--start-group ... -Wl,--end-group`; a link with none of
 them has no group.
 
 ## http
+
+Downloads one file, pinned by the SHA-256 of its contents.
 
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -123,6 +171,9 @@ job does.
 
 ## patch
 
+Copies a directory and applies patch files to the copy, for example to
+fix a downloaded source tree before it is built.
+
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `dir` | `path` | | The directory to copy: a workspace directory or a directory of another job's output. |
@@ -133,6 +184,8 @@ Its output is `tree/`. See [rule.patch](../reference/builtin-rules.md#rulepatch)
 for what a `patch` job applies and checks.
 
 ## git
+
+Checks out a git repository at one commit.
 
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -149,24 +202,36 @@ output is `tree/`. See [Git repositories](../guide/downloads.md#git-repositories
 
 ## go.modules
 
+A Go build needs the modules that its `go.mod` requires, and a sandboxed
+job has no network to fetch them with. A `go.modules` job fetches them
+once, checked against `go.sum`, into an artifact that the Go build jobs
+read.
+
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `module` | `path` | | The workspace directory that holds `go.mod` and `go.sum`. |
 
-The client sets the job's field `goproxy` to the `GOPROXY` of its `jolt`
-process. Jolt itself fetches, for each line of `go.sum`, the module
-version's `.zip` (or, for a `/go.mod` line, only its `.mod`) from the
-module proxy: `https://proxy.golang.org` if `goproxy` is empty, and
-otherwise the first entry of its list that is an `https://` URL; the
-machine that runs the job, a worker too, ignores its own `GOPROXY`. A
-`goproxy` without an `https://` entry, such as `direct`, fails the job
-without fetching anything. Each file must match its `h1:` hash in `go.sum`. Its
-output is `modcache/`, a module cache in the layout of `GOMODCACHE`: the
-`.mod`, `.zip` and `.ziphash` files below `cache/download/`, and each
-module unpacked in `<module>@<version>/`, with upper-case letters escaped as
-`!` and the lower-case letter, as `go` writes them. `go build` reads it with
-`GOMODCACHE` set to that directory, `GOFLAGS=-mod=mod`, `GOPROXY=off` and
-`GOSUMDB=off`, so no job needs the network.
+Where the modules come from:
+
+- The client (the `jolt` process you run) sets the job's field `goproxy`
+  to the `GOPROXY` of its own environment.
+- Jolt itself, not `go`, fetches for each line of `go.sum` the module
+  version's `.zip` (or, for a `/go.mod` line, only its `.mod`) from the
+  module proxy. The proxy is `https://proxy.golang.org` if `goproxy` is
+  empty, and otherwise the first entry of its list that is an `https://`
+  URL.
+- The machine that runs the job, a worker too, ignores its own `GOPROXY`.
+- A `goproxy` without an `https://` entry, such as `direct`, fails the job
+  without fetching anything.
+- Each file must match its `h1:` hash in `go.sum`.
+
+What it writes: its output is `modcache/`, a module cache in the layout
+of `GOMODCACHE`. It holds the `.mod`, `.zip` and `.ziphash` files below
+`cache/download/`, and each module unpacked in `<module>@<version>/`, with
+upper-case letters escaped as `!` and the lower-case letter, as `go`
+writes them. `go build` reads it with `GOMODCACHE` set to that directory,
+`GOFLAGS=-mod=mod`, `GOPROXY=off` and `GOSUMDB=off`, so no job needs the
+network.
 
 Its fingerprint covers the contents of `go.mod` and `go.sum` and the
 job's proxy URL, not the module sources, which `go.sum` pins: the job is found
@@ -185,6 +250,10 @@ version and the reason, when:
   the module has a `vendor/` directory, which aren't supported.
 
 ## rust.crates
+
+The counterpart of `go.modules` for Rust: it fetches the crates that a
+Cargo workspace's `Cargo.lock` locks, so that the Rust build jobs need no
+network.
 
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -214,6 +283,10 @@ version and the reason, when:
 
 ## oci.pull and oci.push
 
+`oci.pull` fetches a container image from a registry, and `oci.push`
+uploads one. OCI is the image format that Docker and other container
+tools share.
+
 | Kind | Field | Type | Default | Meaning |
 | --- | --- | --- | --- | --- |
 | `oci.pull` | `image` | `string` | | `<registry>/<repository>`. |
@@ -227,6 +300,10 @@ A `oci.pull` job writes `<task>.oci.tar` and `<task>.digest`. See
 [Container images](../guide/containers.md).
 
 ## http.put
+
+Uploads one file with an HTTP PUT request, for example to publish a
+release archive. Credentials come from a
+[secret](writing-rules.md#capabilities), never from the recipe.
 
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -242,6 +319,8 @@ A `oci.pull` job writes `<task>.oci.tar` and `<task>.digest`. See
 See [rule.http.put](../reference/builtin-rules.md#rulehttpput).
 
 ## github.release
+
+Creates a release on GitHub and attaches files to it.
 
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -261,15 +340,20 @@ See [rule.github.release](../reference/builtin-rules.md#rulegithubrelease).
 
 ## sbom
 
+Writes a software bill of materials (SBOM): a document that lists what
+went into a task's result.
+
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `format` | `string` | `"cyclonedx"` | `"cyclonedx"` or `"spdx"`. |
 
 Its outputs are the document, `<task>.cdx.json` or `<task>.spdx.json`, and
-`licenses/`. What it records comes from its task instance's closure, not
-from fields. See [rule.sbom](../reference/builtin-rules.md#rulesbom).
+`licenses/`. What it records comes from its task instance's closure (the
+task instance and everything it depends on), not from fields. See [rule.sbom](../reference/builtin-rules.md#rulesbom).
 
 ## sbom.license
+
+Records a task's license files for the bill of materials.
 
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
