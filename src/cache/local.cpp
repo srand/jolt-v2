@@ -1679,6 +1679,9 @@ LocalCache::Removed LocalCache::RemoveAll() {
         else out.held.push_back(fp);
     }
     (void)os::RemoveAll(join(dir_, "includes"));
+    // The kept evaluations (ENGINE-020 rule 7).
+    out.freed += regularBytes(join(dir_, "kept"));
+    (void)os::RemoveAll(join(dir_, "kept"));
     // The staging directories that no process holds (CACHE-001).
     out.freed += ReclaimStages();
     // The roots of images, unless a job uses one (SANDBOX-008).
@@ -1694,14 +1697,14 @@ LocalCache::Removed LocalCache::RemoveAll() {
 }
 
 std::uint64_t LocalCache::Size() {
-    return regularBytes(join(dir_, "artifacts")) + regularBytes(join(dir_, "includes")) + regularBytes(join(dir_, "roots"));
+    return regularBytes(join(dir_, "artifacts")) + regularBytes(join(dir_, "includes")) + regularBytes(join(dir_, "roots")) + regularBytes(join(dir_, "kept"));
 }
 
 std::uint64_t LocalCache::evict(std::uint64_t need) {
     // First the staging directories that no process holds, which take disk
     // space but don't count toward the limit (CACHE-001).
     (void)ReclaimStages();
-    enum class Kind { artifact, includes, root };
+    enum class Kind { artifact, includes, root, kept };
     struct Entry {
         std::string fp;     // or a root's name, or the file of a compile's include records
         std::int64_t used;  // ns since the epoch; the least for none
@@ -1747,6 +1750,15 @@ std::uint64_t LocalCache::evict(std::uint64_t need) {
             all.push_back(Entry{join(predir, base), fi->ModTime().UnixNano(), static_cast<std::uint64_t>(fi->Size()), Kind::includes});
         }
     }
+    // The files of kept evaluations (ENGINE-020 rule 8), by their last
+    // use: one that is read is touched. A kept evaluation that lost a file
+    // is evaluated again.
+    (void)filepath::WalkDir(join(dir_, "kept"), [&](std::string_view path, const ptr<fs::DirEntry>& d, gopp::error werr) -> gopp::error {
+        if (werr) return nullptr;
+        if (!d->Type().IsRegular()) return nullptr;
+        if (auto [fi, ierr] = d->Info(); !ierr) all.push_back(Entry{std::string(path), fi->ModTime().UnixNano(), static_cast<std::uint64_t>(fi->Size()), Kind::kept});
+        return nullptr;
+    });
     std::sort(all.begin(), all.end(), [](const Entry& a, const Entry& b) { return a.used < b.used; });
     std::uint64_t freed = 0;
     for (const auto& e : all) {
@@ -1754,6 +1766,10 @@ std::uint64_t LocalCache::evict(std::uint64_t need) {
         if (e.kind == Kind::root) {
             // Never while a job uses it, as a held artifact.
             if (auto n = removeRoot(e.fp)) freed += *n;
+            continue;
+        }
+        if (e.kind == Kind::kept) {
+            if (!os::Remove(e.fp)) freed += e.size;
             continue;
         }
         if (e.kind == Kind::includes) {
@@ -1770,5 +1786,11 @@ std::uint64_t LocalCache::evict(std::uint64_t need) {
 }
 
 void LocalCache::EvictToLimit() { makeRoom(0); }
+
+void LocalCache::CountKept(std::uint64_t written) {
+    if (written == 0) return;
+    adjustSize(static_cast<std::int64_t>(written));
+    makeRoom(0);
+}
 
 }  // namespace jolt::cache

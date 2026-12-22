@@ -6,6 +6,7 @@
 // build, cut short or changed reads as nothing (rule 6).
 #pragma once
 
+#include <atomic>
 #include "ident/hash.hpp"
 
 #include <cstddef>
@@ -37,6 +38,10 @@ public:
     // Write, without a limit; Drop removes one that can't be used.
     std::optional<std::string> ReadBlob(const ident::Digest& d) const;
     bool HasBlob(const ident::Digest& d) const;
+    // Whether it is kept, which also makes it the most recently used.
+    bool TouchBlob(const ident::Digest& d) const;
+    // The bytes of the files this Store has written.
+    std::uint64_t Written() const { return written_.load(); }
     void WriteBlob(const ident::Digest& d, std::string_view bytes) const;
     void DropBlob(const ident::Digest& d) const;
     std::string BlobFile(const ident::Digest& d) const;
@@ -50,6 +55,7 @@ private:
     std::optional<std::string> readFile(const std::string& file) const;
     bool writeFile(const std::string& file, std::string_view bytes) const;
 
+    mutable std::atomic<std::uint64_t> written_{0};
     std::string dir_;  // <cache>/kept/<hash of root>
     ident::Digest build_{};
 };

@@ -234,6 +234,35 @@ Any job of your own rules can work the same way: declare the files it may
 read as `candidates` and have its command name the ones it read in a
 `depfile` ([Candidates and depfile](rules/writing-rules.md#candidates-and-depfile)).
 
+## Kept evaluations
+
+Before a build can look anything up, each task is evaluated: its recipe
+and rules are run to find its jobs. Jolt keeps what an evaluation gave in
+the local cache, with a record of what it read: the task's recipe file,
+the files of the rules, presets and host programs it uses, its parameters
+and configuration, the files its globs matched, the files it read, and
+what each task it requires gives it. The next build uses the kept
+evaluation while all of that is the same, and evaluates only the tasks
+where something changed, and those above them if what they get changed
+too. A task whose jobs create jobs is evaluated in every build.
+`jolt inspect`, `jolt list` and the editor always evaluate: they change
+nothing in the local cache.
+
+- `jolt build --evaluate app` evaluates every task again and keeps the new
+  evaluations. The build is the same either way: use it to rule kept
+  evaluations out.
+- `jolt build -vv app` says for each task whether its kept evaluation is
+  used, and if not, what changed.
+- With `JOLT_CHECK_KEPT=1` in the environment, every task whose kept
+  evaluation could be used is evaluated too, and the command fails if the
+  two differ, naming the task and the difference. If it ever does, that is
+  a fault in Jolt: please report it.
+
+Kept evaluations are only used by the build of Jolt that wrote them, stay
+on your machine, count in the local cache's size, and go with
+`jolt clean`. Up to 4 are kept for a task, for the branches you switch
+between.
+
 ## Forcing and salting
 
 - `jolt build --force app` (`-f`) runs every job of the requested task

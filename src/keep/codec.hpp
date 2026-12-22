@@ -458,7 +458,12 @@ void Get(Reader& r, T& v) {
 // The storage of a CowVector, shared as a std::shared_ptr is.
 template <class T>
 struct Codec<dsl::CowVector<T>> {
-    static void Put(Writer& w, const dsl::CowVector<T>& v) { detail::PutShared(w, v.Share()); }
+    // Empty storage is none, as a CowVector made of it has none.
+    static void Put(Writer& w, const dsl::CowVector<T>& v) {
+        auto p = v.Share();
+        if (p && p->empty()) p = nullptr;
+        detail::PutShared(w, p);
+    }
     static void Get(Reader& r, dsl::CowVector<T>& v) {
         std::shared_ptr<const std::vector<T>> p;
         detail::GetShared(r, p);

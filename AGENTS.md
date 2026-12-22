@@ -170,6 +170,14 @@ nix-shell --run 'artifacts/jolt/bin/jolt build -j 4 jolt.verify'   # at most 4 C
 top of the machine-wide CPU limit; use it to keep a build from taking the
 whole machine when others share it.
 
+A build keeps each task instance's evaluation in the local cache
+(`kept/`, ENGINE-020, ADR-0025) and uses it while what the evaluation read
+is unchanged (`jolt inspect`, `jolt list` and `jolt lsp` use none and
+keep none). `--evaluate` (on `jolt build` and `jolt generate`) uses none; `-vv` says for each task instance whether its kept
+evaluation is used, or what changed; `JOLT_CHECK_KEPT=1` evaluates anyway
+and fails the command when a kept evaluation differs from evaluating. Run
+the test suites of a change to evaluation with `JOLT_CHECK_KEPT=1` too.
+
 The Windows port (docs/windows-port.md) cross-compiles with the new Jolt
 for the configuration `windows-amd64-gcc` (go++'s MinGW-w64 GCC 16, which
 shell.nix adds only with `JOLT_WINDOWS=1`) and runs the test program

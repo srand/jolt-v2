@@ -65,7 +65,9 @@ public:
 private:
     template <class T>
     struct Known {
-        std::map<const T*, ident::Digest> digest;                    // of storage kept or read
+        // Of storage kept or read, which it holds: no other storage gets
+        // its address while its digest is known by it.
+        std::map<const T*, std::pair<ident::Digest, std::shared_ptr<const T>>> digest;
         std::map<ident::Digest, std::shared_ptr<const T>> storage;   // which holds it
         std::shared_ptr<const T> biggest;                            // of those kept in this session
     };

@@ -110,7 +110,7 @@ std::optional<ident::Digest> BlobStore::keep(const std::shared_ptr<const T>& s, 
     Known<T>& k = known<T>();
     {
         std::lock_guard lock(mu_);
-        if (auto it = k.digest.find(s.get()); it != k.digest.end()) return it->second;
+        if (auto it = k.digest.find(s.get()); it != k.digest.end()) return it->second.first;
     }
     // The big ones one at a time: task instances that require each other
     // are evaluated together and each keeps much the same big lists, and
@@ -123,7 +123,7 @@ std::optional<ident::Digest> BlobStore::keep(const std::shared_ptr<const T>& s, 
         std::lock_guard lock(mu_);
         kept = k.storage.contains(digest);
     }
-    if (!kept && !store_->HasBlob(digest)) {
+    if (!kept && !store_->TouchBlob(digest)) {
         // What it may add to: of the bases that are kept, the one nearest
         // it in size (the last of them: storage of the same record that
         // differs in a value or two) and the biggest, which most likely
@@ -143,7 +143,7 @@ std::optional<ident::Digest> BlobStore::keep(const std::shared_ptr<const T>& s, 
             for (const auto& b : {nearest, biggest, k.biggest}) {
                 if (!b || b == s || b->size() * 2 < s->size()) continue;
                 if (std::any_of(from.begin(), from.end(), [&](const auto& f) { return f.first == b; })) continue;
-                from.emplace_back(b, k.digest.at(b.get()));
+                from.emplace_back(b, k.digest.at(b.get()).first);
             }
         }
         std::string bytes;
@@ -167,7 +167,7 @@ std::optional<ident::Digest> BlobStore::keep(const std::shared_ptr<const T>& s, 
         store_->WriteBlob(digest, bytes);
     }
     std::lock_guard lock(mu_);
-    k.digest.emplace(s.get(), digest);
+    k.digest.emplace(s.get(), std::pair{digest, s});
     auto [it, added] = k.storage.emplace(digest, s);  // holds it: no other storage gets its address
     if (added && (!k.biggest || s->size() > k.biggest->size())) k.biggest = s;
     return digest;
@@ -183,7 +183,7 @@ std::shared_ptr<const T> BlobStore::load(const ident::Digest& want) {
     auto add = [&](const ident::Digest& d, std::shared_ptr<const T> made) {
         std::lock_guard lock(mu_);
         auto [it, added] = k.storage.emplace(d, std::move(made));
-        k.digest.emplace(it->second.get(), d);
+        k.digest.emplace(it->second.get(), std::pair{d, it->second});
         return it->second;
     };
     std::vector<std::pair<ident::Digest, Delta>> above;  // want first

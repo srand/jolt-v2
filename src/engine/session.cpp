@@ -252,7 +252,7 @@ public:
                          [this](const JobInfo& j, std::chrono::steady_clock::duration d) { jobFinished(j, d); }}) {}
     // The client's offers end before what they read goes (DIST-001).
     ~Session() {
-        keptWrites_.Wait();  // ENGINE-020
+        finishKept();  // ENGINE-020
         stopOffers();
         removeKept();  // ENGINE-018
     }
@@ -260,7 +260,7 @@ public:
     // Writes what destroying it would write: the workspace index and the
     // local cache's records (SessionOptions::exits_after).
     void Finish() {
-        keptWrites_.Wait();  // ENGINE-020
+        finishKept();  // ENGINE-020
         if (executor_) executor_->SaveIndex();
         if (cache_) cache_->Flush();
     }
@@ -269,10 +269,16 @@ public:
     // running any job, and without changing .jolt/out.
     void SetInspect(InspectLevel level) {
         inspect_ = true;
+        // Inspecting changes nothing (ENGINE-009): the check alone keeps nothing for it.
+        if (!opts_.kept) keptWrite_ = keptRead_ = false;
         inspectLevel_ = level;
     }
     void SetList() { list_ = true; }
-    void SetCheck(std::string file) { check_ = std::move(file); }
+    void SetCheck(std::string file) {
+        check_ = std::move(file);
+        // Diagnostics change nothing in the local cache (IDE-001): they keep nothing.
+        keptWrite_ = keptRead_ = false;
+    }
 
     // Every task, rule, class, configuration, host program and system
     // library, once Run returned (IDE-001), as the recipes of the checked
@@ -1112,7 +1118,7 @@ public:
             res.report.cancelled_jobs += w.cancelled;
         }
         prepared_.Wait();
-        keptWrites_.Wait();
+        finishKept();
         // The build ends for the scheduler too (DIST-001).
         stopOffers();
         if (remote_) remote_->Finish();
@@ -1475,6 +1481,7 @@ private:
     // lookups (declareJobs): the session outlives them.
     gopp::sync::WaitGroup prepared_;
     gopp::sync::WaitGroup keptWrites_;  // the kept evaluations being written (ENGINE-020)
+    std::atomic<std::uint64_t> keptCounted_{0};  // their bytes that the local cache's size counts
     std::shared_ptr<const Machine> machine_;  // the client's (SANDBOX-005, SANDBOX-006, SANDBOX-007)
     // The credentials block of client.conf (DOWNLOAD-003 rule 1), which
     // machine_ gets.
@@ -9866,8 +9873,8 @@ private:
     // with --evaluate (rule 7). Jolt's commands keep them; with
     // JOLT_CHECK_KEPT=1, so does any session with a cache directory of its
     // own, as those of Jolt's tests.
-    const bool keptWrite_ = opts_.kept || (checkKept_ && !opts_.cache_dir.empty());
-    const bool keptRead_ = keptWrite_ && !opts_.evaluate;
+    bool keptWrite_ = opts_.kept || (checkKept_ && !opts_.cache_dir.empty());
+    bool keptRead_ = keptWrite_ && !opts_.evaluate;
     // The digests of storage that values share, hashed once.
     struct StorageDigests : keep::Memo {
         gopp::sync::Mutex mu;
@@ -10870,6 +10877,64 @@ private:
     // the task instance isn't kept.
     using KeptItems = std::vector<std::pair<std::string, ident::Digest>>;
     static constexpr const char* requiresItem = "its requires changed";
+
+    // What an evaluation looked up in the workspace by name (rule 2 a and
+    // b), with what it found, as a hash: the file that defines a rule, a
+    // preset or a host program, or that none does; whether a task or a
+    // task-scope address exists. Checked once a kept evaluation is found
+    // (keptInvalid), by looking each up again, which waits for no more of
+    // the workspace than evaluating does.
+    struct KeptLookup {
+        enum Kind : std::uint8_t { rule, host, preset, declared, task };
+        std::uint8_t kind = rule;
+        std::string ws, name;
+        ident::Digest answer{};
+    };
+    struct LookupRecord {
+        gopp::sync::Mutex mu;
+        bool on = true;  // off once the evaluation is over: the jobs a for each creates later are evaluated without it
+        std::map<std::tuple<std::uint8_t, std::string, std::string>, ident::Digest> seen;
+        void Add(std::uint8_t kind, const std::string& ws, const std::string& name, const ident::Digest& answer) {
+            std::lock_guard lock(mu);
+            if (on) seen.try_emplace({kind, ws, name}, answer);
+        }
+    };
+    // The answer for a definition of a file, or for none.
+    ident::Digest definedIn(const std::string* file) {
+        if (!file) return ident::HashBytes("none");
+        std::lock_guard lock(keptEvalMu_);
+        auto it = recipeDigests_.find(*file);
+        // One that no recipe file defines is this build of Jolt's own.
+        return it == recipeDigests_.end() ? ident::HashBytes("builtin " + *file) : it->second;
+    }
+    static ident::Digest whether(bool b) { return ident::HashBytes(b ? "yes" : "no"); }
+    std::optional<dsl::HostDef> hostFor(const std::string& ws, const std::string& n) {
+        // doxygen and dot, and the lint presets' programs, if the
+        // workspace doesn't define them (DOCS-002 rule 9, LINT-001
+        // rule 13).
+        auto h = waitFor(hosts_, ws, n);
+        if (!h) h = docs::FallbackHost(n);
+        return h ? h : lint::FallbackHost(n);
+    }
+    // The answer of a lookup now.
+    ident::Digest lookupNow(const KeptLookup& l) {
+        switch (l.kind) {
+        case KeptLookup::rule: {
+            auto d = waitFor(rules_, l.ws, l.name);
+            return definedIn(d ? &d->file : nullptr);
+        }
+        case KeptLookup::host: {
+            auto d = hostFor(l.ws, l.name);
+            return definedIn(d ? &d->file : nullptr);
+        }
+        case KeptLookup::preset: {
+            auto d = waitFor(presets_, l.ws, l.name);
+            return definedIn(d ? &d->file : nullptr);
+        }
+        case KeptLookup::declared: return whether(declaredAnywhere(l.name));
+        default: return whether(resolveTask(l.ws, l.name).has_value());
+        }
+    }
     std::optional<KeptItems> keptItems(const std::string& name, const dsl::TaskDef& def, const dsl::BoundParams& params, const dsl::Config& cfg,
                                        const std::vector<std::pair<std::string, bool>>& deps, const std::vector<const Instance*>& evaluated) {
         KeptItems items;
@@ -10882,7 +10947,12 @@ private:
             if (!p.file.empty()) files.insert(p.file);
             if (!p.component_file.empty()) files.insert(p.component_file);
         }
-        const ident::Digest ws = keptWorkspaceDigest();
+        // An override's presets are looked up apart from the evaluation's
+        // own (DSL-028): for a task with one, every rules, classes and
+        // workspace file counts, as amending it waited for them all.
+        const bool overridden = std::any_of(def.parts.begin(), def.parts.end(), [](const dsl::TaskPart& p) { return p.override_; });
+        std::optional<ident::Digest> ws;
+        if (overridden) ws = keptWorkspaceDigest();
         {
             std::lock_guard lock(keptEvalMu_);
             for (const auto& f : files) {
@@ -10891,7 +10961,7 @@ private:
                 items.emplace_back(std::format("its recipe file {} changed", f), it->second);
             }
         }
-        items.emplace_back("a rules, classes or workspace file, a preset, or the tasks of the workspace changed", ws);
+        if (ws) items.emplace_back("a rules, classes or workspace file, a preset, or the tasks of the workspace changed", *ws);
         items.emplace_back("its parameters changed", keep::DigestOf(params, &keptMemo_));
         items.emplace_back("its configuration changed", keptConfigDigest(cfg));
         items.emplace_back("the command is another (inspect)", ident::HashBytes(inspect_ ? "inspect" : "build"));
@@ -11005,7 +11075,17 @@ private:
     // that has another answer now (rule 2 d and e), or a toolchain or root
     // image from a task that isn't as it was (rule 2 f).
     std::optional<std::string> keptInvalid(JobContext& ctx, const dsl::Config& cfg, const Instance* self, const std::vector<dsl::DiskRead>& disk,
-                                           const Evaluated& ev) {
+                                           const std::vector<KeptLookup>& lookups, const Evaluated& ev) {
+        for (const auto& l : lookups) {
+            if (lookupNow(l) == l.answer) continue;
+            switch (l.kind) {
+            case KeptLookup::rule: return std::format("the rule {} it uses is another, or its rules file changed", l.name);
+            case KeptLookup::host: return std::format("the host program {} it uses is defined otherwise", l.name);
+            case KeptLookup::preset: return std::format("the preset {} it uses is another, or its file changed", l.name);
+            case KeptLookup::declared: return std::format("whether a rule or use block declares {} changed", l.name);
+            default: return std::format("whether the workspace has a task {} changed", l.name);
+            }
+        }
         for (const auto& r : disk) {
             if (dsl::DiskAnswer(r.kind, r.path, root_) == r.answer) continue;
             switch (r.kind) {
@@ -11039,9 +11119,37 @@ private:
         return p;
     }
 
-    // The first member of what two evaluations gave that differs, by name
-    // (rule 10), if any does.
+    // Waits for the kept evaluations being written, and counts what was
+    // written in the local cache's size, which may evict (rule 8).
+    void finishKept() {
+        keptWrites_.Wait();
+        if (!keptStore_ || !cache_) return;
+        const std::uint64_t written = keptStore_->Written();
+        const std::uint64_t counted = keptCounted_.exchange(written);
+        if (written > counted) cache_->CountKept(written - counted);
+    }
+
+    // A value as an error shows it.
+    static std::string shownValue(const dsl::Value& v) { return v.String(); }
+
+    // The first difference between what two evaluations gave (rule 10), if
+    // there is one: the member by name, and for a named artifact its field
+    // and the values, the kept one's first.
     std::optional<std::string> evaluatedDiffer(const Evaluated& a, const Evaluated& b) {
+        for (const auto* side : {&a, &b}) {
+            const auto& other = side == &a ? b : a;
+            for (const auto& [art, fields] : side->visible) {
+                auto oa = other.visible.find(art);
+                if (oa == other.visible.end()) return std::format("its artifacts: only {} has the artifact {}", side == &a ? "the kept evaluation" : "evaluating", art);
+                for (const auto& [f, v] : fields) {
+                    auto of = oa->second.find(f);
+                    const dsl::Value* kept = side == &a ? &v : of == oa->second.end() ? nullptr : &of->second;
+                    const dsl::Value* now = side == &a ? (of == oa->second.end() ? nullptr : &of->second) : &v;
+                    if (kept && now && dsl::Identical(*kept, *now)) continue;
+                    return std::format("{} of its artifact {}: {} is kept, and evaluating gives {}", f, art, kept ? shownValue(*kept) : "nothing", now ? shownValue(*now) : "nothing");
+                }
+            }
+        }
         std::optional<std::string> differs;
         template for (constexpr std::meta::info m : keep::detail::Members<Evaluated>()) {
             if (!differs && keep::DigestBytes(a.[:m:], &keptMemo_) != keep::DigestBytes(b.[:m:], &keptMemo_)) {
@@ -11122,7 +11230,29 @@ private:
         const std::string bytes = keep::Encode(ev);
         Evaluated back;
         if (!keep::Decode(bytes, back)) return std::format("{}: JOLT_CHECK_KEPT: what its evaluation gave can't be read back from its written form", name);
-        if (keep::Encode(back) != bytes) return std::format("{}: JOLT_CHECK_KEPT: what its evaluation gave is written differently once read back", name);
+        if (keep::Encode(back) != bytes) {
+            // The member, and the bytes of both where they first differ.
+            std::string where;
+            template for (constexpr std::meta::info m : keep::detail::Members<Evaluated>()) {
+                if (where.empty()) {
+                    const std::string a = keep::Encode(ev.[:m:]), b = keep::Encode(back.[:m:]);
+                    if (a != b) {
+                        std::size_t at = 0;
+                        while (at < a.size() && at < b.size() && a[at] == b[at]) ++at;
+                        auto shown = [&](const std::string& s) {
+                            std::string out;
+                            for (std::size_t k = at > 48 ? at - 48 : 0; k < s.size() && k < at + 48; ++k) {
+                                const unsigned char c = static_cast<unsigned char>(s[k]);
+                                out += c >= 0x20 && c < 0x7f && c != '\\' ? std::string(1, static_cast<char>(c)) : std::format("\\x{:02x}", c);
+                            }
+                            return out;
+                        };
+                        where = std::format(": {} at byte {} of {} and {}: \"{}\" and \"{}\"", std::meta::identifier_of(m), at, a.size(), b.size(), shown(a), shown(b));
+                    }
+                }
+            }
+            return std::format("{}: JOLT_CHECK_KEPT: what its evaluation gave is written differently once read back{}", name, where);
+        }
         if (keep::DigestBytes(back) != keep::DigestBytes(ev)) return std::format("{}: JOLT_CHECK_KEPT: what its evaluation gave has another digest once read back", name);
         return std::nullopt;
     }
@@ -11135,6 +11265,8 @@ private:
         // What it reads of the disk, for its kept evaluation (ENGINE-020).
         dsl::DiskReads diskReads;
         if (keptWrite_) ectx.disk = &diskReads;
+        auto looked = std::make_shared<LookupRecord>();
+        looked->on = keptWrite_;
         // Its recipe's workspace, whose rules directory it sees (DSL-022).
         const std::string ws = wsOf(def.file);
         bool local = false;  // DIST-006
@@ -11395,7 +11527,11 @@ private:
         directReads = dsl::DirectReads{};
         directInstance.clear();
         direct.task = def.name;
-        direct.task_exists = [this, ws](const std::string& n) { return resolveTask(ws, n).has_value(); };  // DSL-030
+        direct.task_exists = [this, ws, looked](const std::string& n) {  // DSL-030
+            const bool is = resolveTask(ws, n).has_value();
+            looked->Add(KeptLookup::task, ws, n, whether(is));
+            return is;
+        };
         {
             const auto& refs = std::get<std::vector<dsl::DepRef>>(deps);
             std::lock_guard lock(mu_);
@@ -11476,22 +11612,39 @@ private:
         // The task's body through its rules (DSL-008).
         // By value: a for each over outputs("<dir>/<pattern>") evaluates
         // the task again later (DSL-031).
+        // What it looks up by name is recorded for its kept evaluation
+        // (ENGINE-020 rule 2 a and b).
         auto eval = dsl::EvaluateTask(
-            def, params, cfg, [this, ws](const std::string& n) { return waitFor(rules_, ws, n); },
-            [this, ws](const std::string& n) {
-                // doxygen and dot, and the lint presets' programs, if the
-                // workspace doesn't define them (DOCS-002 rule 9, LINT-001
-                // rule 13).
-                auto h = waitFor(hosts_, ws, n);
-                if (!h) h = docs::FallbackHost(n);
-                return h ? h : lint::FallbackHost(n);
+            def, params, cfg,
+            [this, ws, looked](const std::string& n) {
+                auto d = waitFor(rules_, ws, n);
+                looked->Add(KeptLookup::rule, ws, n, definedIn(d ? &d->file : nullptr));
+                return d;
+            },
+            [this, ws, looked](const std::string& n) {
+                auto d = hostFor(ws, n);
+                looked->Add(KeptLookup::host, ws, n, definedIn(d ? &d->file : nullptr));
+                return d;
             },
             ectx, toValue(depArtifacts), name + "/",
-            [this, ws](const std::string& n) { return waitFor(presets_, ws, n); }, inspect_,
+            [this, ws, looked](const std::string& n) {
+                auto d = waitFor(presets_, ws, n);
+                looked->Add(KeptLookup::preset, ws, n, definedIn(d ? &d->file : nullptr));
+                return d;
+            },
+            inspect_,
             // The configuration's presets are the root workspace's, the one
             // whose jolt.workspace holds its config block (DSL-027).
-            dsl::ConfigPresets{[this](const std::string& n) { return waitFor(presets_, std::string(), n); },
-                               [this](const std::string& a) { return declaredAnywhere(a); }});
+            dsl::ConfigPresets{[this, looked](const std::string& n) {
+                                   auto d = waitFor(presets_, std::string(), n);
+                                   looked->Add(KeptLookup::preset, std::string(), n, definedIn(d ? &d->file : nullptr));
+                                   return d;
+                               },
+                               [this, looked](const std::string& a) {
+                                   const bool is = declaredAnywhere(a);
+                                   looked->Add(KeptLookup::declared, std::string(), a, whether(is));
+                                   return is;
+                               }});
         if (auto* e = std::get_if<dsl::Error>(&eval)) return RoundEnd{true, e->String()};
         evaluation = std::move(std::get<dsl::TaskEvaluation>(eval));
         auto& te = *evaluation;
@@ -11692,6 +11845,7 @@ private:
             }
             bool ok = false;
             std::vector<dsl::DiskRead> disk;
+            std::vector<KeptLookup> lookups;
             Evaluated kept;
             if (!keptRead_) {
                 evaluatedWhy = "of --evaluate";
@@ -11706,9 +11860,10 @@ private:
                 keep::Reader r(*bytes);
                 r.blobs = &blobs;
                 keep::Get(r, disk);
+                keep::Get(r, lookups);
                 keep::Get(r, kept);
                 if (!r.ok || r.at != bytes->size() || !kept.evaluation) evaluatedWhy = "its kept evaluation can't be read";
-                else if (auto bad = keptInvalid(ctx, cfg, self, disk, kept)) evaluatedWhy = *bad;
+                else if (auto bad = keptInvalid(ctx, cfg, self, disk, lookups, kept)) evaluatedWhy = *bad;
                 else ok = true;
             }
             if (group) {
@@ -11766,6 +11921,11 @@ private:
             if (store && keptKey && keptOf && keepable(*ev.evaluation)) {
                 std::vector<dsl::DiskRead> disk;
                 for (const auto& [what, answer] : diskReads.answers) disk.push_back(dsl::DiskRead{what.first, what.second, answer});
+                std::vector<KeptLookup> lookups;
+                {
+                    std::lock_guard lock(looked->mu);
+                    for (const auto& [what, answer] : looked->seen) lookups.push_back(KeptLookup{std::get<0>(what), std::get<1>(what), std::get<2>(what), answer});
+                }
                 // Its big lists and maps are kept apart, each as what it
                 // adds to that of a task instance it requires: the header
                 // lists and maps of staged files it got of them, mostly.
@@ -11785,16 +11945,22 @@ private:
                 // this one, nor of the build's first command. The session
                 // ends once they are written.
                 keptWrites_.Add(1);
-                gopp::go([this, store, name, key = *keptKey, of = *keptOf, disk = std::move(disk), blobs = std::move(blobs), kept = std::make_shared<const Evaluated>(ev)]() mutable {
+                gopp::go([this, store, name, key = *keptKey, of = *keptOf, disk = std::move(disk), lookups = std::move(lookups), blobs = std::move(blobs),
+                          kept = std::make_shared<const Evaluated>(ev)]() mutable {
                     keep::Writer w;
                     w.blobs = &blobs;
                     keep::Put(w, disk);
+                    keep::Put(w, lookups);
                     keep::Put(w, *kept);
                     store->Write(name, key, w.out);
                     store->Write(itemsName(name), ident::Digest{}, keep::Encode(of));
                     keptWrites_.Done();
                 });
             }
+        }
+        {
+            std::lock_guard lock(looked->mu);
+            looked->on = false;
         }
         auto& te = *evaluation;
         // The programs its googletest jobs run (CXX-007).

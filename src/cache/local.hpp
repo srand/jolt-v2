@@ -263,6 +263,11 @@ public:
     // eviction down to the limit, least recently used first (CACHE-001).
     std::uint64_t Size();
     void EvictToLimit();
+    // Kept evaluations (ENGINE-020 rule 8), which keep::Store writes below
+    // the cache's directory kept: they count in the size and are evicted
+    // file by file, least recently used first, as the other entries; a
+    // session says how many bytes it wrote of them.
+    void CountKept(std::uint64_t written);
 
 private:
     LocalCache(std::string dir, std::uint64_t limit) : dir_(std::move(dir)), limit_(limit) {}

@@ -395,6 +395,8 @@ int Main(std::vector<std::string> args, const std::string& wd, io::Writer& out, 
         .RunE = [](cmd::Command& c, std::span<const string>) -> error { return c.Help(); },
     });
     generate->SuggestionsMinimumDistance = 2;
+    // ENGINE-020 rule 7, for every generator.
+    generate->PersistentFlags()->BoolVar(&bo.evaluate, "evaluate", false, "evaluate every task again, rather than use what the local cache keeps of its evaluation");
     // The error lists the generators: no usage after it.
     generate->SilenceUsage = true;
     // After jolt generate, Tab offers the generators, never file names (rule 7).
@@ -545,6 +547,8 @@ int Main(std::vector<std::string> args, const std::string& wd, io::Writer& out, 
             opts.cwd = cwd;
             opts.verbosity = static_cast<int>(verbosity);
             opts.client_config = engine::DefaultClientConfig();  // DSL-026, DOTNET-001 rule 9
+            opts.kept = true;  // ENGINE-020 rule 7
+            opts.evaluate = bo.evaluate;
             auto r = engine::NugetLock(opts, strings(a), [&](const std::string& line) { gopp::fmt::Println(out, "{}", line); });
             for (const auto& e : r.errors) gopp::fmt::Println(err, "{}", e);
             code = r.exit_code;
@@ -568,6 +572,8 @@ int Main(std::vector<std::string> args, const std::string& wd, io::Writer& out, 
             opts.cwd = cwd;
             opts.verbosity = static_cast<int>(verbosity);
             opts.client_config = engine::DefaultClientConfig();  // DSL-026, DOWNLOAD-003
+            opts.kept = true;  // ENGINE-020 rule 7
+            opts.evaluate = bo.evaluate;
             auto r = engine::HelmLock(opts, strings(a), [&](const std::string& line) { gopp::fmt::Println(out, "{}", line); });
             for (const auto& e : r.errors) gopp::fmt::Println(err, "{}", e);
             code = r.exit_code;

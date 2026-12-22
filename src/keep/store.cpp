@@ -60,6 +60,7 @@ bool Store::writeFile(const std::string& file, std::string_view bytes) const {
         (void)os::Remove(tmp);
         return false;
     }
+    written_.fetch_add(all.size());
     return true;
 }
 
@@ -77,7 +78,15 @@ std::string Store::BlobFile(const ident::Digest& d) const {
     const std::string hex = ident::Hex(d);
     return filepath::Join(dir_, "blobs", hex.substr(0, 2), hex).str();
 }
-std::optional<std::string> Store::ReadBlob(const ident::Digest& d) const { return readFile(BlobFile(d)); }
+std::optional<std::string> Store::ReadBlob(const ident::Digest& d) const {
+    auto bytes = readFile(BlobFile(d));
+    if (bytes) (void)TouchBlob(d);
+    return bytes;
+}
+bool Store::TouchBlob(const ident::Digest& d) const {
+    const gopp::time::Time now = gopp::time::Now();
+    return !os::Chtimes(BlobFile(d), now, now);
+}
 bool Store::HasBlob(const ident::Digest& d) const { return !os::Stat(BlobFile(d)).second; }
 void Store::WriteBlob(const ident::Digest& d, std::string_view bytes) const { (void)writeFile(BlobFile(d), bytes); }
 void Store::DropBlob(const ident::Digest& d) const { (void)os::Remove(BlobFile(d)); }

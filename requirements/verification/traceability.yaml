@@ -598,6 +598,24 @@ requirements:
         ref: tests/dsl/exports_test.cpp#ENGINE019
       - kind: integration
         ref: tests/acceptance/cluster_test.cpp#ClusterTest.ENGINE019_TwoLibrariesThatRequireEachOtherBuildOnWorkers
+  - id: ENGINE-020
+    implementation:
+      - src/keep/codec.hpp
+      - src/keep/codec.cpp
+      - src/keep/store.cpp
+      - src/keep/blobs.cpp
+      - src/engine/session.cpp
+      - src/dsl/eval.hpp
+      - src/dsl/rules.cpp
+      - src/cache/local.cpp
+      - src/cli/main.cpp
+    evidence:
+      - kind: acceptance
+        ref: tests/acceptance/kept_evaluation_test.cpp#KeptEvaluationTest.ENGINE020
+      - kind: unit
+        ref: tests/keep/codec_test.cpp#ENGINE020
+      - kind: unit
+        ref: tests/keep/blobs_test.cpp#ENGINE020
   - id: ENGINE-002
     implementation:
       - src/engine/session.hpp

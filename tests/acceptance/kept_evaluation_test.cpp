@@ -2,15 +2,20 @@
 // instance is evaluated again only when something its evaluation read has
 // changed, and a build with a kept evaluation is the build that evaluating
 // gives.
+#include "cache/local.hpp"
 #include "engine/session.hpp"
 #include "keep/store.hpp"
 #include "sandbox/helper.hpp"
 
 #include <gopp/os.hpp>
+#include <gopp/path/filepath.hpp>
+#include <gopp/os/exec.hpp>
 #include <gopp/time.hpp>
 
 #include <gtest/gtest.h>
 
+#include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -23,6 +28,7 @@ class KeptEvaluationTest : public ::testing::Test {
 protected:
     std::string ws, cache;
     std::string printed;
+    std::function<void(SessionOptions&)> with;  // the command's other options
 
     // The Background: lib, with its sources by a glob, and app, which
     // requires it.
@@ -77,6 +83,7 @@ config linux-amd64-gcc {
         o.run_jobs = jobs;
         o.kept = true;
         o.evaluate = evaluate;
+        if (with) with(o);
         o.verbosity = 2;
         o.print = [this](const std::string& s) { printed += s; };
         return RunSession(o);
@@ -120,6 +127,12 @@ config linux-amd64-gcc {
         return out;
     }
     using V = std::vector<std::string>;
+    // The fingerprints of every task instance's jobs.
+    static std::map<std::string, std::vector<std::string>> fingerprints(const SessionResult& r) {
+        std::map<std::string, std::vector<std::string>> out;
+        for (const auto& i : r.instances) out[i.name] = i.fingerprints;
+        return out;
+    }
 };
 
 }  // namespace
@@ -262,6 +275,243 @@ TEST_F(KeptEvaluationTest, ENGINE020_S09_AKeptEvaluationThatCantBeReadIsReplaced
     EXPECT_TRUE(used("app")) << printed;
     run({"app"}, false);
     EXPECT_TRUE(used("lib")) << printed;
+}
+
+// S10: the check (rule 10) evaluates a task instance whose kept evaluation
+// is usable too, and fails naming the task instance and what differs.
+TEST_F(KeptEvaluationTest, ENGINE020_S10_TheCheckFindsAKeptEvaluationThatDiffersFromEvaluating) {
+    write("lib/jolt.build", lib("    defines  = [\"LIB_ONE\"]\n"));
+    ASSERT_EQ(run({"app"}, false).exit_code, 0) << printed;
+    // lib's kept evaluation, with another define: the file is its magic,
+    // the build of Jolt, the evaluation and the hash of those.
+    const std::string dir = jolt::ident::Hex(jolt::ident::HashBytes(std::string("lib@linux-amd64-gcc")));
+    std::size_t changed = 0;
+    for (const auto& root : ReadDirNames(jolt::keep::Store::DirOf(cache))) {
+        const std::string of = Join(jolt::keep::Store::DirOf(cache), root, dir);
+        for (const auto& f : ReadDirNames(of)) {
+            std::string all = ReadFile(Join(of, f));
+            ASSERT_GT(all.size(), 32u);
+            std::string body = all.substr(0, all.size() - 32);
+            auto at = body.find("LIB_ONE");
+            ASSERT_NE(at, std::string::npos);
+            for (; at != std::string::npos; at = body.find("LIB_ONE", at)) body.replace(at, 7, "LIB_TWO");
+            const auto hash = jolt::ident::HashBytes(body);
+            body.append(reinterpret_cast<const char*>(hash.data()), hash.size());
+            WriteFile(Join(of, f), body);
+            ++changed;
+        }
+    }
+    ASSERT_EQ(changed, 1u);
+    // Without the check, the kept evaluation is what the build uses.
+    const std::string saved(gopp::os::Getenv("JOLT_CHECK_KEPT").view());
+    gopp::os::Unsetenv("JOLT_CHECK_KEPT");
+    auto plain = run({"app"}, false);
+    ASSERT_EQ(plain.exit_code, 0) << errors(plain) << printed;
+    EXPECT_TRUE(used("lib")) << printed;
+    gopp::os::Setenv("JOLT_CHECK_KEPT", "1");
+    auto r = run({"app"}, false);
+    if (saved.empty()) gopp::os::Unsetenv("JOLT_CHECK_KEPT");
+    else gopp::os::Setenv("JOLT_CHECK_KEPT", saved);
+    EXPECT_NE(r.exit_code, 0) << printed;
+    const std::string e = errors(r);
+    EXPECT_NE(e.find("lib@linux-amd64-gcc"), std::string::npos) << e;
+    EXPECT_NE(e.find("defines of its artifact headers"), std::string::npos) << e;
+    EXPECT_NE(e.find("LIB_TWO"), std::string::npos) << e;
+    EXPECT_NE(e.find("LIB_ONE"), std::string::npos) << e;
+}
+
+// Rule 7: jolt clean's removal of the local cache removes kept evaluations,
+// and rule 8: they count in the cache's size and are evicted with it.
+TEST_F(KeptEvaluationTest, ENGINE020_KeptEvaluationsCountInTheCacheAndGoWithIt) {
+    ASSERT_EQ(run({"app"}, false).exit_code, 0) << printed;
+    auto opened = jolt::cache::LocalCache::Open(cache);
+    ASSERT_TRUE(std::holds_alternative<std::unique_ptr<jolt::cache::LocalCache>>(opened));
+    auto& lc = *std::get<std::unique_ptr<jolt::cache::LocalCache>>(opened);
+    std::uint64_t kept = 0;
+    std::vector<std::string> files;
+    std::function<void(const std::string&)> walk = [&](const std::string& d) {
+        for (const auto& n : ReadDirNames(d)) {
+            const std::string p = Join(d, n);
+            auto [fi, err] = gopp::os::Stat(p);
+            if (err) continue;
+            if (fi->IsDir()) walk(p);
+            else kept += static_cast<std::uint64_t>(fi->Size()), files.push_back(p);
+        }
+    };
+    walk(jolt::keep::Store::DirOf(cache));
+    ASSERT_GT(kept, 0u);
+    const std::uint64_t size = lc.Size();
+    // Without them the cache is that much smaller.
+    const std::string aside = cache + ".kept";
+    ASSERT_FALSE(gopp::os::Rename(jolt::keep::Store::DirOf(cache), aside));
+    EXPECT_EQ(lc.Size(), size - kept);
+    ASSERT_FALSE(gopp::os::Rename(aside, jolt::keep::Store::DirOf(cache)));
+    // jolt clean's removal takes them.
+    auto removed = lc.RemoveAll();
+    EXPECT_GE(removed.freed, kept);
+    for (const auto& f : files) EXPECT_TRUE(gopp::os::Stat(f).second) << f;
+    // And the build after it evaluates, and keeps again.
+    auto r = run({"app"}, false);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_FALSE(used("lib")) << printed;
+    run({"app"}, false);
+    EXPECT_TRUE(used("lib")) << printed;
+}
+
+// Rule 2 a: a rule the evaluation looked up. A changed rules file
+// evaluates the tasks that use a rule of it, and no other.
+TEST_F(KeptEvaluationTest, ENGINE020_AChangedRulesFileEvaluatesTheTasksThatUseItsRules) {
+    write("jolt.workspace", R"(workspace {
+  default_config = linux-amd64-gcc
+  rules          = "rules"
+}
+config linux-amd64-gcc {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+}
+)");
+    auto say = [](const std::string& text) {
+        return "rule say {\n  job {\n    outputs = [\"said.txt\"]\n    run     = [\"/bin/echo\", \"" + text + "\"]\n  }\n}\n";
+    };
+    write("rules/say.rules", say("one"));
+    write("rules/other.rules", "rule other {\n  job {\n    outputs = [\"o.txt\"]\n    run     = [\"/bin/true\"]\n  }\n}\n");
+    write("say/jolt.build", "task say {\n  use rule.say\n}\n");
+    ASSERT_EQ(run({"say", "app"}, false).exit_code, 0) << printed;
+    run({"say", "app"}, false);
+    EXPECT_TRUE(used("say")) << printed;
+    EXPECT_TRUE(used("app")) << printed;
+    // A rules file none of them uses.
+    write("rules/other.rules", "rule other {\n  job {\n    outputs = [\"p.txt\"]\n    run     = [\"/bin/true\"]\n  }\n}\n");
+    run({"say", "app"}, false);
+    EXPECT_TRUE(used("say")) << printed;
+    EXPECT_TRUE(used("lib")) << printed;
+    // The rules file of say's rule.
+    write("rules/say.rules", say("two"));
+    auto r = run({"say", "app"}, false);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(why("say"), "the rule say it uses is another, or its rules file changed") << printed;
+    EXPECT_TRUE(used("lib")) << printed;
+    EXPECT_TRUE(used("app")) << printed;
+    const auto* j = job(r, "say@linux-amd64-gcc", "job");
+    ASSERT_NE(j, nullptr);
+    // A rule that appears where there was none.
+    write("say/jolt.build", "task say {\n  use rule.say\n}\n\ntask late {\n  use rule.later\n}\n");
+    EXPECT_NE(run({"late"}, false).exit_code, 0);
+    write("rules/later.rules", "rule later {\n  job {\n    outputs = [\"l.txt\"]\n    run     = [\"/bin/true\"]\n  }\n}\n");
+    auto late = run({"late"}, false);
+    EXPECT_EQ(late.exit_code, 0) << errors(late) << printed;
+}
+
+// Rule 2 h: the options of the command. --salt is no part of an
+// evaluation: a salted build uses the kept evaluations, and its jobs get the
+// fingerprints that evaluating gives them.
+TEST_F(KeptEvaluationTest, ENGINE020_ASaltedBuildUsesKeptEvaluationsAndGetsTheSaltedFingerprints) {
+    JOLT_SKIP_LINUX_WORKSPACE();
+    auto plain = run({"app"}, true);
+    ASSERT_EQ(plain.exit_code, 0) << errors(plain) << printed;
+    with = [](SessionOptions& o) { o.salt = "quarantine"; };
+    auto salted = run({"app"}, true);
+    ASSERT_EQ(salted.exit_code, 0) << errors(salted) << printed;
+    EXPECT_TRUE(used("lib")) << printed;
+    EXPECT_TRUE(used("app")) << printed;
+    EXPECT_GE(executed(salted, "cxx.compile"), 2u) << printed;
+    EXPECT_NE(fingerprints(salted), fingerprints(plain));
+    auto evaluated = run({"app"}, true, /*evaluate=*/true);
+    ASSERT_EQ(evaluated.exit_code, 0) << errors(evaluated) << printed;
+    EXPECT_EQ(fingerprints(evaluated), fingerprints(salted));
+    EXPECT_EQ(executed(evaluated, "cxx.compile"), 0u) << printed;
+}
+
+// --force: the forced task instance's jobs run again, from its kept
+// evaluation.
+TEST_F(KeptEvaluationTest, ENGINE020_AForcedBuildUsesKeptEvaluationsAndRunsTheJobsAgain) {
+    JOLT_SKIP_LINUX_WORKSPACE();
+    auto plain = run({"app"}, true);
+    ASSERT_EQ(plain.exit_code, 0) << errors(plain) << printed;
+    with = [](SessionOptions& o) { o.force = true; };
+    auto forced = run({"app"}, true);
+    ASSERT_EQ(forced.exit_code, 0) << errors(forced) << printed;
+    EXPECT_TRUE(used("lib")) << printed;
+    EXPECT_GE(executed(forced, "app@linux-amd64-gcc"), 2u) << printed;  // its compile and its link
+    EXPECT_EQ(executed(forced, "lib@linux-amd64-gcc"), 0u) << printed;
+    EXPECT_NE(fingerprints(forced).at("app@linux-amd64-gcc"), fingerprints(plain).at("app@linux-amd64-gcc"));
+    EXPECT_EQ(fingerprints(forced).at("lib@linux-amd64-gcc"), fingerprints(plain).at("lib@linux-amd64-gcc"));
+}
+
+// -d: another default of a parameter is another task instance's
+// evaluation, and the build is the one that evaluating gives.
+TEST_F(KeptEvaluationTest, ENGINE020_AnotherDefaultOfAParameterIsEvaluated) {
+    write("app/jolt.build", R"(task app {
+  param flavor: string = "plain"
+  requires    = [lib]
+  cxx.sources = ["main.cpp"]
+  cxx.defines = ["FLAVOR_${flavor}"]
+  use rule.cxx.executable
+}
+)");
+    ASSERT_EQ(run({"app"}, false).exit_code, 0) << printed;
+    auto plain = run({"app"}, false);
+    EXPECT_TRUE(used("app")) << printed;
+    EXPECT_EQ(strings(job(plain, "app@linux-amd64-gcc", "cxx.compile"), "defines"), (V{"FLAVOR_plain"}));
+    with = [](SessionOptions& o) { o.defaults = {{"-d", "app:flavor=spicy"}}; };
+    auto spicy = run({"app"}, false);
+    ASSERT_EQ(spicy.exit_code, 0) << errors(spicy) << printed;
+    EXPECT_FALSE(used("app:flavor=spicy")) << printed;
+    EXPECT_TRUE(used("lib")) << printed;
+    EXPECT_EQ(strings(job(spicy, "app:flavor=spicy@linux-amd64-gcc", "cxx.compile"), "defines"), (V{"FLAVOR_spicy"}));
+    auto again = run({"app"}, false);
+    EXPECT_TRUE(used("app:flavor=spicy")) << printed;
+    EXPECT_EQ(strings(job(again, "app:flavor=spicy@linux-amd64-gcc", "cxx.compile"), "defines"), (V{"FLAVOR_spicy"}));
+    with = nullptr;
+    auto back = run({"app"}, false);
+    EXPECT_TRUE(used("app")) << printed;
+    EXPECT_EQ(strings(job(back, "app@linux-amd64-gcc", "cxx.compile"), "defines"), (V{"FLAVOR_plain"}));
+}
+
+// Rule 2 f: a program that is replaced where it is. An evaluation holds
+// no program's content, so the kept evaluation is used, and the job that
+// runs the program gets another fingerprint and runs again.
+TEST_F(KeptEvaluationTest, ENGINE020_AProgramReplacedWhereItIsRunsItsJobsAgainFromTheKeptEvaluation) {
+    JOLT_SKIP_LINUX_WORKSPACE();
+    auto [sh, lerr] = gopp::os::exec::LookPath("sh");
+    if (lerr) GTEST_SKIP() << "no sh on PATH";
+    auto [real, rerr] = gopp::filepath::EvalSymlinks(sh);
+    ASSERT_FALSE(rerr);
+    const std::string bin = Join(Dir(ws), "bin");
+    MkdirAll(bin);
+    ASSERT_TRUE(CopyFile(real.str(), Join(bin, "jtsh")));
+    ASSERT_TRUE(Chmod(Join(bin, "jtsh"), 0755));
+    const std::string savedPath(gopp::os::Getenv("PATH").view());
+    gopp::os::Setenv("PATH", bin + ":" + savedPath);
+    write("jolt.workspace", R"(workspace {
+  default_config = linux-amd64-gcc
+  rules          = "rules"
+}
+config linux-amd64-gcc {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+}
+)");
+    write("rules/say.rules", "host jtsh {\n}\n\nrule say {\n  use host.jtsh\n  job {\n    outputs = [\"said.txt\"]\n"
+                             "    run     = [\"${host.jtsh}\", \"-c\", \"echo said > ${out}/said.txt\"]\n  }\n  export said {\n    files = outputs(\".txt\")\n  }\n}\n");
+    write("say/jolt.build", "task say {\n  use rule.say\n}\n");
+    auto first = run({"say"}, true);
+    gopp::os::Setenv("PATH", savedPath);
+    ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
+    ASSERT_EQ(executed(first, "say@"), 1u) << printed;
+    gopp::os::Setenv("PATH", bin + ":" + savedPath);
+    auto second = run({"say"}, true);
+    EXPECT_TRUE(used("say")) << printed;
+    EXPECT_EQ(executed(second, "say@"), 0u) << printed;
+    // The same program with a byte more, at the same path.
+    WriteFile(Join(bin, "jtsh"), ReadFile(Join(bin, "jtsh")) + std::string(1, '\0'), 0755);
+    auto third = run({"say"}, true);
+    gopp::os::Setenv("PATH", savedPath);
+    ASSERT_EQ(third.exit_code, 0) << errors(third) << printed;
+    EXPECT_TRUE(used("say")) << printed;
+    EXPECT_EQ(executed(third, "say@"), 1u) << printed;
 }
 
 // Rule 5: a task instance whose jobs create jobs is evaluated in every
