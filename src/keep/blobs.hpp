@@ -35,6 +35,43 @@ std::optional<ListDelta> DeltaOf(const ListStorage& list, const ListStorage& bas
 // The list a delta gives of a base; nothing if it names values the base hasn't.
 std::optional<ListStorage> Apply(const ListDelta& d, const ListStorage& base);
 
+// A list as it is kept, whole or as what it adds to a base: in memory it
+// stays that until it is read as a vector (dsl::LazyVector), and who reads
+// it by its pieces, each a run of the base or values of its own, never
+// makes it. A chain of them is as long as the chain of task instances that
+// require each other.
+class KeptList final : public dsl::LazyVector<dsl::Value> {
+public:
+    // A list kept whole.
+    KeptList(const ident::Digest& d, ListStorage whole);
+    // Storage that the session holds as a vector, as the base of others.
+    KeptList(const ident::Digest& d, std::shared_ptr<const ListStorage> held);
+    // What a delta gives of a base: count values (Sized).
+    KeptList(const ident::Digest& d, std::shared_ptr<const KeptList> base, ListDelta delta, std::size_t count);
+    // How many values a delta gives of a base of n; nothing if it names
+    // values that the base hasn't.
+    static std::optional<std::size_t> Sized(const ListDelta& d, std::size_t n);
+
+    const std::array<unsigned char, 32>* Digest() const override { return &digest_; }
+    std::span<const Piece> Pieces() const override { return pieces_; }
+    // The values, made if they aren't.
+    const ListStorage& Items() const;
+    // The vector that holds them, made: the storage it was made around, or
+    // self.
+    static std::shared_ptr<const ListStorage> Storage(const std::shared_ptr<const KeptList>& self);
+    bool Held() const { return held_ != nullptr; }
+
+protected:
+    void Fill(ListStorage& into) const override;
+
+private:
+    ident::Digest digest_;
+    std::shared_ptr<const KeptList> base_;
+    std::shared_ptr<const ListStorage> held_;
+    ListDelta delta_;
+    std::vector<Piece> pieces_;
+};
+
 // What a map is of a base: the base's keys it doesn't have, and the
 // entries that the base hasn't, or has with another value.
 struct MapDelta {
@@ -61,6 +98,9 @@ public:
     std::optional<ident::Digest> Keep(const std::shared_ptr<const MapStorage>& map, const std::vector<std::shared_ptr<const MapStorage>>& bases);
     std::shared_ptr<const ListStorage> List(const ident::Digest& d);
     std::shared_ptr<const MapStorage> Map(const ident::Digest& d);
+    // The list as it is kept, which is made into a vector when it is first
+    // read as one; empty if it can't be read.
+    dsl::CowVector<dsl::Value> Lazy(const ident::Digest& d);
 
 private:
     template <class T>
@@ -77,6 +117,7 @@ private:
     std::optional<ident::Digest> keep(const std::shared_ptr<const T>& s, const std::vector<std::shared_ptr<const T>>& bases);
     template <class T>
     std::shared_ptr<const T> load(const ident::Digest& want);
+    std::shared_ptr<const KeptList> loadList(const ident::Digest& want);
 
     const Store* store_;
     Memo* memo_;
@@ -84,6 +125,8 @@ private:
     gopp::sync::Mutex bigMu_;  // held while one of Big is kept; before mu_
     Known<ListStorage> lists_;
     Known<MapStorage> maps_;
+    // The lists read, or held and the base of one read, as they are kept.
+    std::map<ident::Digest, std::shared_ptr<const KeptList>> nodes_;
 };
 
 // The Blobs of one record's Writer or Reader: the store, with the bases
@@ -107,6 +150,7 @@ public:
     }
     std::shared_ptr<const ListStorage> List(const ident::Digest& d) override { return store_->List(d); }
     std::shared_ptr<const MapStorage> Map(const ident::Digest& d) override { return store_->Map(d); }
+    dsl::CowVector<dsl::Value> Lazy(const ident::Digest& d) override { return store_->Lazy(d); }
 
 private:
     BlobStore* store_;

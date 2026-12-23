@@ -141,7 +141,7 @@ void Codec<dsl::Value>::Get(Reader& r, dsl::Value& v) {
 void Codec<dsl::ValueList>::Put(Writer& w, const dsl::ValueList& v) {
     w.Uint(v.Head().size());
     for (const auto& e : v.Head()) keep::Put(w, e);
-    detail::PutShared(w, v.Shared());
+    Codec<dsl::CowVector<dsl::Value>>::Put(w, v.Tail());
 }
 
 void Codec<dsl::ValueList>::Get(Reader& r, dsl::ValueList& v) {
@@ -149,12 +149,12 @@ void Codec<dsl::ValueList>::Get(Reader& r, dsl::ValueList& v) {
     std::vector<dsl::Value> head;
     head.reserve(n);
     for (std::size_t k = 0; k < n && r.ok; ++k) keep::Get(r, head.emplace_back());
-    std::shared_ptr<const std::vector<dsl::Value>> shared;
-    detail::GetShared(r, shared);
+    // A list's shared tail is never empty; one kept apart isn't made
+    // into a vector until it is read (Codec<CowVector>).
+    dsl::CowVector<dsl::Value> tail;
+    Codec<dsl::CowVector<dsl::Value>>::Get(r, tail);
     if (!r.ok) return;
-    // A list's shared tail is never empty.
-    if (shared && shared->empty()) shared.reset();
-    v = shared ? dsl::ValueList(std::move(head), std::move(shared)) : dsl::ValueList(std::move(head));
+    v = tail.empty() ? dsl::ValueList(std::move(head)) : dsl::ValueList(std::move(head), std::move(tail));
 }
 
 }  // namespace jolt::keep

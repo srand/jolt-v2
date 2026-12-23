@@ -521,9 +521,10 @@ void AppendKeepLast(CowVector<Value>& values, const CowVector<Value>& more) {
     values = std::move(out);
 }
 
-ValueList::ValueList(std::vector<Value> head, std::shared_ptr<const std::vector<Value>> shared) : own_(std::move(head)) {
-    if (shared && !shared->empty()) shared_ = std::move(shared);
-}
+ValueList::ValueList(std::vector<Value> head, std::shared_ptr<const std::vector<Value>> shared)
+    : own_(std::move(head)), tail_(std::move(shared)) {}
+
+ValueList::ValueList(std::vector<Value> head, CowVector<Value> tail) : own_(std::move(head)), tail_(std::move(tail)) {}
 
 const Value& ValueList::at(size_type k) const {
     if (k >= size()) throw std::out_of_range("ValueList::at");
@@ -531,9 +532,9 @@ const Value& ValueList::at(size_type k) const {
 }
 
 std::vector<Value>& ValueList::Own() {
-    if (shared_) {
-        own_.insert(own_.end(), shared_->begin(), shared_->end());
-        shared_.reset();
+    if (!tail_.empty()) {
+        own_.insert(own_.end(), tail_.begin(), tail_.end());
+        tail_.clear();
     }
     return own_;
 }
@@ -547,7 +548,7 @@ std::vector<Value> ValueList::Vector() const {
 
 bool operator==(const ValueList& a, const ValueList& b) {
     if (a.size() != b.size()) return false;
-    if (a.own_.size() == b.own_.size() && a.shared_ == b.shared_) return a.own_ == b.own_;
+    if (a.own_.size() == b.own_.size() && a.tail_.Id() == b.tail_.Id()) return a.own_ == b.own_;
     for (std::size_t k = 0; k < a.size(); ++k) {
         if (!(a[k] == b[k])) return false;
     }

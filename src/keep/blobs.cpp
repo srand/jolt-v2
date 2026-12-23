@@ -63,6 +63,69 @@ std::optional<ListStorage> Apply(const ListDelta& d, const ListStorage& base) {
     return out;
 }
 
+KeptList::KeptList(const ident::Digest& d, ListStorage whole) : dsl::LazyVector<dsl::Value>(std::move(whole)), digest_(d) {
+    const ListStorage& items = *this;
+    pieces_.push_back(Piece{nullptr, 0, 0, std::span<const dsl::Value>(items)});
+}
+
+KeptList::KeptList(const ident::Digest& d, std::shared_ptr<const ListStorage> held)
+    : dsl::LazyVector<dsl::Value>(held->size()), digest_(d), held_(std::move(held)) {
+    pieces_.push_back(Piece{nullptr, 0, 0, std::span<const dsl::Value>(*held_)});
+}
+
+KeptList::KeptList(const ident::Digest& d, std::shared_ptr<const KeptList> base, ListDelta delta, std::size_t count)
+    : dsl::LazyVector<dsl::Value>(count), digest_(d), base_(std::move(base)), delta_(std::move(delta)) {
+    pieces_.reserve(delta_.parts.size());
+    for (const auto& part : delta_.parts) {
+        if (part.run) pieces_.push_back(Piece{base_.get(), part.start, part.count, {}});
+        else pieces_.push_back(Piece{nullptr, 0, 0, std::span<const dsl::Value>(part.values)});
+    }
+}
+
+std::optional<std::size_t> KeptList::Sized(const ListDelta& d, std::size_t n) {
+    std::size_t count = 0;
+    for (const auto& part : d.parts) {
+        if (!part.run) {
+            count += part.values.size();
+            continue;
+        }
+        if (part.start > n || part.count > n - part.start) return std::nullopt;
+        count += part.count;
+    }
+    return count;
+}
+
+const ListStorage& KeptList::Items() const {
+    if (held_) return *held_;
+    Make();
+    return *this;
+}
+
+std::shared_ptr<const ListStorage> KeptList::Storage(const std::shared_ptr<const KeptList>& self) {
+    if (!self) return nullptr;
+    if (self->held_) return self->held_;
+    self->Make();
+    return self;
+}
+
+void KeptList::Fill(ListStorage& into) const {
+    if (held_) {
+        into = *held_;
+        return;
+    }
+    // The bases below it first, the deepest first: each then finds its
+    // own made, and none calls further down than that.
+    std::vector<const KeptList*> below;
+    for (const KeptList* b = base_.get(); b && !b->held_ && !b->Made(); b = b->base_.get()) below.push_back(b);
+    for (std::size_t i = below.size(); i-- > 0;) below[i]->Make();
+    const ListStorage& base = base_->Items();
+    into.reserve(Count());
+    for (const auto& part : delta_.parts) {
+        if (!part.run) into.insert(into.end(), part.values.begin(), part.values.end());
+        else into.insert(into.end(), base.begin() + part.start, base.begin() + part.start + part.count);  // in the base: Sized
+    }
+}
+
 std::optional<MapDelta> DeltaOf(const MapStorage& map, const MapStorage& base) {
     MapDelta d;
     auto a = map.begin();
@@ -248,7 +311,90 @@ std::optional<ident::Digest> BlobStore::Keep(const std::shared_ptr<const ListSto
 std::optional<ident::Digest> BlobStore::Keep(const std::shared_ptr<const MapStorage>& map, const std::vector<std::shared_ptr<const MapStorage>>& bases) {
     return keep<MapStorage>(map, bases);
 }
-std::shared_ptr<const ListStorage> BlobStore::List(const ident::Digest& d) { return load<ListStorage>(d); }
+// A list is read as it is kept: follows the bases down to one that is
+// known, or kept whole, as load does, and makes a KeptList of each above
+// it, none of them a vector yet.
+std::shared_ptr<const KeptList> BlobStore::loadList(const ident::Digest& want) {
+    Known<ListStorage>& k = lists_;
+    auto add = [&](std::shared_ptr<const KeptList> made) {
+        std::lock_guard lock(mu_);
+        auto [it, added] = nodes_.emplace(*made->Digest(), std::move(made));
+        if (added && !it->second->Held()) {
+            // Known by its hash and by the address of its vector, as
+            // storage that is kept is: a record that holds it again finds
+            // its hash without it being made.
+            std::shared_ptr<const ListStorage> storage = it->second;
+            k.storage.emplace(it->first, storage);
+            k.digest.emplace(storage.get(), std::pair{it->first, storage});
+        }
+        return it->second;
+    };
+    std::vector<std::pair<ident::Digest, ListDelta>> above;  // want first
+    std::shared_ptr<const KeptList> base;
+    ident::Digest d = want;
+    for (;;) {
+        std::shared_ptr<const ListStorage> held;
+        {
+            std::lock_guard lock(mu_);
+            if (auto it = nodes_.find(d); it != nodes_.end()) {
+                base = it->second;
+                break;
+            }
+            // Kept by this session, as a vector.
+            if (auto it = k.storage.find(d); it != k.storage.end()) held = it->second;
+        }
+        if (held) {
+            base = add(std::make_shared<KeptList>(d, std::move(held)));
+            break;
+        }
+        bool read = false;
+        ident::Digest next{};
+        if (auto bytes = above.size() < longest ? store_->ReadBlob(d) : std::nullopt) {
+            Reader r(*bytes);
+            const std::uint8_t kind = r.Byte();
+            if (kind == 0) {
+                ListStorage whole;
+                Get(r, whole);
+                if (r.ok && r.at == bytes->size() && !whole.empty()) base = add(std::make_shared<KeptList>(d, std::move(whole)));
+            } else if (kind == 1) {
+                ListDelta delta;
+                Get(r, next);
+                Get(r, delta);
+                if (r.ok && r.at == bytes->size()) {
+                    above.emplace_back(d, std::move(delta));
+                    read = true;
+                }
+            }
+        }
+        if (base) break;
+        if (!read) {
+            // One that can't be read is in the way of keeping it again, and
+            // so are those made of it.
+            if (store_->HasBlob(d)) store_->DropBlob(d);
+            for (const auto& [ad, delta] : above) store_->DropBlob(ad);
+            return nullptr;
+        }
+        d = next;
+    }
+    for (std::size_t i = above.size(); i-- > 0;) {
+        auto count = KeptList::Sized(above[i].second, base->Count());
+        if (!count || *count == 0) {
+            for (std::size_t j = 0; j <= i; ++j) store_->DropBlob(above[j].first);
+            return nullptr;
+        }
+        base = add(std::make_shared<KeptList>(above[i].first, base, std::move(above[i].second), *count));
+    }
+    return base;
+}
+
+std::shared_ptr<const ListStorage> BlobStore::List(const ident::Digest& d) { return KeptList::Storage(loadList(d)); }
+dsl::CowVector<dsl::Value> BlobStore::Lazy(const ident::Digest& d) {
+    auto node = loadList(d);
+    if (!node) return {};
+    // Storage that the session holds as a vector is that vector.
+    if (node->Held()) return dsl::CowVector<dsl::Value>(KeptList::Storage(node));
+    return dsl::CowVector<dsl::Value>::Lazy(std::move(node));
+}
 std::shared_ptr<const MapStorage> BlobStore::Map(const ident::Digest& d) { return load<MapStorage>(d); }
 
 }  // namespace jolt::keep

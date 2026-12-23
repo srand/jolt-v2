@@ -348,3 +348,99 @@ TEST(DSL009, AppendKeepLastToAnEmptyListSharesAListWithoutDuplicates) {
     EXPECT_EQ(merged.Get(), paths({"b", "c", "a"}));
     EXPECT_EQ(dep.Get(), paths({"a", "b"}));
 }
+
+namespace {
+
+// A lazy list that counts how often it is made.
+struct countedList : dsl::LazyVector<Value> {
+    explicit countedList(std::vector<Value> of) : dsl::LazyVector<Value>(of.size()), of_(std::move(of)) {
+        piece_.own = of_;
+    }
+    std::span<const Piece> Pieces() const override { return {&piece_, 1}; }
+    void Fill(std::vector<Value>& into) const override {
+        ++made;
+        into = of_;
+    }
+    mutable int made = 0;
+    std::vector<Value> of_;
+    Piece piece_;
+};
+
+}  // namespace
+
+// A list that is kept as what it adds to another stays that until it is
+// read as a vector (ENGINE-020, ADR-0025).
+TEST(ENGINE020, LazyList_IsMadeWhenItIsFirstReadAsAVector) {
+    auto lazy = std::make_shared<countedList>(paths({"a", "b", "c"}));
+    dsl::CowVector<Value> v = dsl::CowVector<Value>::Lazy(lazy);
+    // Its size, its pieces and copies of it don't make it.
+    EXPECT_EQ(v.size(), 3u);
+    EXPECT_FALSE(v.empty());
+    EXPECT_EQ(v.Pieces(), lazy.get());
+    dsl::CowVector<Value> copy = v, moved = std::move(copy);
+    EXPECT_TRUE(moved.SharesWith(v));
+    EXPECT_EQ(moved.Id(), v.Id());
+    EXPECT_TRUE(v.IsShared());
+    EXPECT_EQ(lazy->made, 0);
+    EXPECT_FALSE(lazy->Made());
+    // Reading it does, once, for all that share it.
+    EXPECT_EQ(v[1].text, "b");
+    EXPECT_EQ(moved.back().text, "c");
+    std::size_t n = 0;
+    for (const auto& item : v) n += item.text.size();
+    EXPECT_EQ(n, 3u);
+    EXPECT_EQ(lazy->made, 1);
+    EXPECT_TRUE(v == dsl::CowVector<Value>(paths({"a", "b", "c"})));
+    // Its storage is the vector that others share, at the address that
+    // identified it before it was made.
+    auto storage = v.Share();
+    EXPECT_EQ(storage.get(), v.Id());
+    EXPECT_EQ(storage->size(), 3u);
+    EXPECT_EQ(lazy->made, 1);
+    // An empty lazy list is none.
+    EXPECT_TRUE(dsl::CowVector<Value>::Lazy(std::make_shared<countedList>(paths({}))).empty());
+    EXPECT_EQ(dsl::CowVector<Value>::Lazy(std::make_shared<countedList>(paths({}))).Pieces(), nullptr);
+}
+
+TEST(ENGINE020, LazyList_AChangeGivesAVectorOfItsOwn) {
+    auto lazy = std::make_shared<countedList>(paths({"a", "b"}));
+    dsl::CowVector<Value> v = dsl::CowVector<Value>::Lazy(lazy);
+    dsl::CowVector<Value> changed = v;
+    changed.push_back(Value::Path("c"));
+    EXPECT_EQ(changed.size(), 3u);
+    EXPECT_EQ(changed.Pieces(), nullptr);
+    EXPECT_FALSE(changed.SharesWith(v));
+    // The lazy one is as it was.
+    EXPECT_EQ(v.size(), 2u);
+    EXPECT_EQ(v.Pieces(), lazy.get());
+    EXPECT_EQ(v.Get().size(), 2u);
+    // Appended to an empty list, it is shared as it is.
+    auto other = std::make_shared<countedList>(paths({"x"}));
+    dsl::CowVector<Value> e;
+    e.Append(dsl::CowVector<Value>::Lazy(other));
+    EXPECT_EQ(e.Pieces(), other.get());
+    EXPECT_EQ(other->made, 0);
+    e.clear();
+    EXPECT_TRUE(e.empty());
+    EXPECT_EQ(e.Pieces(), nullptr);
+}
+
+TEST(ENGINE020, LazyList_AValueListsTailIsMadeWhenAValueOfItIsRead) {
+    auto lazy = std::make_shared<countedList>(paths({"a.h", "b.h"}));
+    dsl::ValueList inputs(paths({"a.cpp"}), dsl::CowVector<Value>::Lazy(lazy));
+    EXPECT_EQ(inputs.size(), 3u);
+    EXPECT_EQ(inputs.Head().size(), 1u);
+    EXPECT_EQ(inputs[0].text, "a.cpp");
+    EXPECT_EQ(inputs.Tail().Pieces(), lazy.get());
+    dsl::ValueList copy = inputs;
+    EXPECT_EQ(lazy->made, 0);
+    EXPECT_EQ(inputs[2].text, "b.h");
+    EXPECT_EQ(lazy->made, 1);
+    EXPECT_TRUE(copy == inputs);
+    EXPECT_EQ(inputs.Shared().get(), inputs.Tail().Id());
+    // Its own vector holds the tail's values.
+    copy.push_back(Value::Path("c.h"));
+    EXPECT_EQ(copy.size(), 4u);
+    EXPECT_TRUE(copy.Tail().empty());
+    EXPECT_EQ(lazy->made, 1);
+}

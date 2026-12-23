@@ -1,6 +1,9 @@
 // Values and types of the recipe language (DSL-002).
 #pragma once
 
+#include <gopp/sync.hpp>
+
+#include <array>
 #include <atomic>
 #include <compare>
 #include <cstddef>
@@ -88,8 +91,80 @@ struct Segment {
 // own when another holds the same one, so the others don't see the change.
 // A reference from Mut() is valid until the next copy of this storage:
 // don't keep one across a copy.
+// Storage that is made when it is first read: a list that is kept as what
+// it adds to another (ENGINE-020) stays that until something walks it. It
+// is the vector that a CowVector shares, empty until Make fills it, and its
+// size is known before. Whoever reads the list by its pieces, as the hash
+// of a list of candidate headers does (IDENT-004), never makes it.
 template <class T>
-class CowVector {
+class LazyVector : public std::vector<T> {
+public:
+    // What the list is made of, in order: a run of another lazy list's
+    // items, or items of its own.
+    struct Piece {
+        const LazyVector* base = nullptr;  // null for items of its own
+        std::size_t start = 0, count = 0;  // of base's items
+        std::span<const T> own;
+    };
+
+    explicit LazyVector(std::size_t count) : count_(count) {}
+    // Storage that is made from the start.
+    explicit LazyVector(std::vector<T> made) : std::vector<T>(std::move(made)), count_(this->size()), made_(true) {}
+    LazyVector(const LazyVector&) = delete;
+    LazyVector& operator=(const LazyVector&) = delete;
+    virtual ~LazyVector() = default;
+
+    // The number of items it has once made.
+    std::size_t Count() const { return count_; }
+    bool Made() const { return made_.load(std::memory_order_acquire); }
+    // Fills the vector, once; from any thread.
+    void Make() const {
+        if (Made()) return;
+        std::lock_guard lock(mu_);
+        if (made_.load(std::memory_order_relaxed)) return;
+        // The vector isn't a const object, and nothing reads it before
+        // made_ says so.
+        Fill(const_cast<std::vector<T>&>(static_cast<const std::vector<T>&>(*this)));
+        made_.store(true, std::memory_order_release);
+    }
+    virtual std::span<const Piece> Pieces() const = 0;
+    // The hash that its content is kept under, if it is kept (ENGINE-020):
+    // who needs that hash needn't make the list for it.
+    virtual const std::array<unsigned char, 32>* Digest() const { return nullptr; }
+
+protected:
+    // Puts the Count() items into the vector. Called once.
+    virtual void Fill(std::vector<T>& into) const = 0;
+
+private:
+    std::size_t count_;
+    mutable std::atomic<bool> made_{false};
+    mutable gopp::sync::Mutex mu_;
+};
+
+// Which CowVectors may share lazy storage: lists of values. The others
+// are as small as a shared_ptr.
+struct Value;
+template <class T>
+inline constexpr bool CowMayBeLazy = false;
+template <>
+inline constexpr bool CowMayBeLazy<Value> = true;
+
+namespace detail {
+template <bool>
+struct CowLazyFlag {
+    static constexpr bool lazy_ = false;
+    void setLazy(bool) {}
+};
+template <>
+struct CowLazyFlag<true> {
+    bool lazy_ = false;
+    void setLazy(bool on) { lazy_ = on; }
+};
+}  // namespace detail
+
+template <class T>
+class CowVector : private detail::CowLazyFlag<CowMayBeLazy<T>> {
 public:
     using vector_type = std::vector<T>;
     using value_type = T;
@@ -115,7 +190,28 @@ public:
     }
     template <std::input_iterator It>
     CowVector(It first, It last) : CowVector(vector_type(first, last)) {}
+    // Shares storage that is made when first read. An empty one is none.
+    static CowVector Lazy(std::shared_ptr<const LazyVector<T>> lazy)
+        requires CowMayBeLazy<T>
+    {
+        CowVector v;
+        if (lazy && lazy->Count() != 0) {
+            v.p_ = std::move(lazy);
+            v.setLazy(true);
+        }
+        return v;
+    }
+    CowVector(const CowVector&) = default;
+    CowVector& operator=(const CowVector&) = default;
+    CowVector(CowVector&& o) noexcept : detail::CowLazyFlag<CowMayBeLazy<T>>(o), p_(std::move(o.p_)) { o.setLazy(false); }
+    CowVector& operator=(CowVector&& o) noexcept {
+        p_ = std::move(o.p_);
+        this->setLazy(o.lazy_);
+        o.setLazy(false);
+        return *this;
+    }
     CowVector& operator=(vector_type v) {
+        this->setLazy(false);
         if (v.empty()) p_.reset();
         else p_ = std::make_shared<vector_type>(std::move(v));
         return *this;
@@ -123,21 +219,29 @@ public:
     // Builds the vector in its shared storage: no temporary vector, whose
     // inlined destruction GCC 16 for MinGW warns about (free-nonheap-object).
     CowVector& operator=(std::initializer_list<T> l) {
+        this->setLazy(false);
         if (l.size() == 0) p_.reset();
         else p_ = std::make_shared<vector_type>(l);
         return *this;
     }
 
-    // The items, read-only.
-    const vector_type& Get() const { return p_ ? *p_ : Empty(); }
+    // The items, read-only. Lazy storage is made first.
+    const vector_type& Get() const {
+        if (this->lazy_) [[unlikely]] lazy()->Make();
+        return p_ ? *p_ : Empty();
+    }
     operator const vector_type&() const { return Get(); }
 
-    size_type size() const { return p_ ? p_->size() : 0; }
+    // Lazy storage isn't made for its size.
+    size_type size() const {
+        if (this->lazy_) [[unlikely]] return lazy()->Count();
+        return p_ ? p_->size() : 0;
+    }
     bool empty() const { return size() == 0; }
-    const T& operator[](size_type k) const { return (*p_)[k]; }
+    const T& operator[](size_type k) const { return Get()[k]; }
     const T& at(size_type k) const { return Get().at(k); }
-    const T& front() const { return p_->front(); }
-    const T& back() const { return p_->back(); }
+    const T& front() const { return Get().front(); }
+    const T& back() const { return Get().back(); }
     const_iterator begin() const { return Get().begin(); }
     const_iterator end() const { return Get().end(); }
     const_iterator cbegin() const { return begin(); }
@@ -147,6 +251,13 @@ public:
 
     // The vector, to change: its own copy first if it shares one.
     vector_type& Mut() {
+        if (this->lazy_) {
+            // A vector of its own, as lazy storage stays what it is.
+            lazy()->Make();
+            p_ = std::make_shared<vector_type>(*p_);
+            this->setLazy(false);
+            return const_cast<vector_type&>(*p_);
+        }
         if (!p_) p_ = std::make_shared<vector_type>();
         else if (p_.use_count() > 1) p_ = std::make_shared<vector_type>(*p_);
         // Held by this one only: what another thread read of it before it
@@ -175,25 +286,38 @@ public:
     }
     void pop_back() { Mut().pop_back(); }
     void reserve(size_type n) { Mut().reserve(n); }
-    void clear() { p_.reset(); }
+    void clear() {
+        p_.reset();
+        this->setLazy(false);
+    }
     // Appends o's items; to an empty one, by sharing o's storage.
     void Append(const CowVector& o) {
         if (o.empty()) return;
         if (empty()) {
-            p_ = o.p_;
+            *this = o;
             return;
         }
         auto& v = Mut();
         v.insert(v.end(), o.begin(), o.end());
     }
 
-    // The storage, to share read-only, as a ValueList's tail does.
-    std::shared_ptr<const vector_type> Share() const { return p_; }
+    // The storage, to share read-only, as a ValueList's tail does. Lazy
+    // storage is made first: who gets it reads it as a vector.
+    std::shared_ptr<const vector_type> Share() const {
+        if (this->lazy_) [[unlikely]] lazy()->Make();
+        return p_;
+    }
+    // The lazy storage it shares, made or not; null if its storage isn't
+    // lazy. What identifies the storage without making it is Id().
+    const LazyVector<T>* Pieces() const { return this->lazy_ ? lazy() : nullptr; }
+    // The storage's address, which no other storage has while this one
+    // holds it; null for none. The same as Share().get().
+    const void* Id() const { return p_.get(); }
 
     // Whether the two share their storage, for tests.
     bool SharesWith(const CowVector& o) const { return p_ && p_ == o.p_; }
     // Whether another holds its storage too: what Mut would copy first.
-    bool IsShared() const { return p_ && p_.use_count() > 1; }
+    bool IsShared() const { return p_ && (this->lazy_ || p_.use_count() > 1); }
 
     friend bool operator==(const CowVector& a, const CowVector& b) { return a.p_ == b.p_ || a.Get() == b.Get(); }
 
@@ -202,6 +326,8 @@ private:
         static const vector_type empty;
         return empty;
     }
+    // The storage as what it is when lazy_ says so.
+    const LazyVector<T>* lazy() const { return static_cast<const LazyVector<T>*>(p_.get()); }
     std::shared_ptr<const vector_type> p_;  // null when empty
 };
 
@@ -478,10 +604,13 @@ public:
     ValueList(It first, It last) : own_(first, last) {}
     // head, then the values of a shared list.
     ValueList(std::vector<Value> head, std::shared_ptr<const std::vector<Value>> shared);
+    // The same, of a list whose storage may be lazy: it is made when a
+    // value of the tail is first read, not for the list's size.
+    ValueList(std::vector<Value> head, CowVector<Value> tail);
 
-    size_type size() const { return own_.size() + (shared_ ? shared_->size() : 0); }
+    size_type size() const { return own_.size() + tail_.size(); }
     bool empty() const { return size() == 0; }
-    const Value& operator[](size_type k) const { return k < own_.size() ? own_[k] : (*shared_)[k - own_.size()]; }
+    const Value& operator[](size_type k) const { return k < own_.size() ? own_[k] : tail_.Get()[k - own_.size()]; }
     const Value& at(size_type k) const;
     const Value& front() const { return (*this)[0]; }
     const Value& back() const { return (*this)[size() - 1]; }
@@ -502,15 +631,17 @@ public:
     }
     void clear() {
         own_.clear();
-        shared_.reset();
+        tail_.clear();
     }
 
     // A copy as a vector.
     std::vector<Value> Vector() const;
     operator std::vector<Value>() const { return Vector(); }
 
-    // The shared tail, if the list has one.
-    const std::shared_ptr<const std::vector<Value>>& Shared() const { return shared_; }
+    // The shared tail, if the list has one. Lazy storage is made first:
+    // Tail() is for who reads only its size or its pieces.
+    std::shared_ptr<const std::vector<Value>> Shared() const { return tail_.Share(); }
+    const CowVector<Value>& Tail() const { return tail_; }
     // The values before the shared tail: all of them if it has none.
     std::span<const Value> Head() const { return own_; }
 
@@ -518,7 +649,7 @@ public:
 
 private:
     std::vector<Value> own_;
-    std::shared_ptr<const std::vector<Value>> shared_;  // follows own_; never empty
+    CowVector<Value> tail_;  // follows own_: storage that others share
 };
 
 }  // namespace jolt::dsl

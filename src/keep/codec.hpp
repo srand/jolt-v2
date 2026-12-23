@@ -77,6 +77,10 @@ public:
     // The storage kept under a hash; null if it can't be read.
     virtual std::shared_ptr<const ListStorage> List(const ident::Digest& d) = 0;
     virtual std::shared_ptr<const MapStorage> Map(const ident::Digest& d) = 0;
+    // The list kept under a hash, not made into a vector until it is read
+    // as one (dsl::LazyVector) where the store can; empty if it can't be
+    // read: a list kept apart is never empty.
+    virtual dsl::CowVector<dsl::Value> Lazy(const ident::Digest& d) { return dsl::CowVector<dsl::Value>(List(d)); }
 };
 
 struct Writer {
@@ -460,11 +464,37 @@ template <class T>
 struct Codec<dsl::CowVector<T>> {
     // Empty storage is none, as a CowVector made of it has none.
     static void Put(Writer& w, const dsl::CowVector<T>& v) {
+        if constexpr (std::is_same_v<T, dsl::Value>) {
+            // A list that is kept, and not made yet: its hash is what a
+            // digest counts of it and what a record holds of it, as
+            // PutShared would find by making it (BlobStore keeps a list
+            // under the hash of its digest bytes).
+            if (const auto* lazy = v.Pieces(); lazy && lazy->Digest() && (w.digests || w.blobs)) {
+                w.Byte(w.digests ? 1 : 3);
+                w.out.append(reinterpret_cast<const char*>(lazy->Digest()->data()), lazy->Digest()->size());
+                return;
+            }
+        }
         auto p = v.Share();
         if (p && p->empty()) p = nullptr;
         detail::PutShared(w, p);
     }
     static void Get(Reader& r, dsl::CowVector<T>& v) {
+        if constexpr (std::is_same_v<T, dsl::Value>) {
+            // Storage kept apart stays as it is kept until it is read.
+            if (r.blobs && r.ok && r.Left() > 0 && static_cast<std::uint8_t>(r.in[r.at]) == 3) {
+                ident::Digest d{};
+                if (r.Left() < 1 + d.size()) {
+                    r.Fail();
+                    return;
+                }
+                std::memcpy(d.data(), r.in.data() + r.at + 1, d.size());
+                r.at += 1 + d.size();
+                v = r.blobs->Lazy(d);
+                if (v.empty()) r.Fail();
+                return;
+            }
+        }
         std::shared_ptr<const std::vector<T>> p;
         detail::GetShared(r, p);
         if (r.ok) v = dsl::CowVector<T>(std::move(p));

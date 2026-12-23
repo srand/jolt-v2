@@ -137,6 +137,91 @@ TEST(ENGINE020, Blobs_ListsOfTaskInstancesAboveEachOtherAreKeptAsWhatEachAdds) {
     (void)gopp::os::RemoveAll(cache);
 }
 
+// A list read from what is kept stays what it adds to its base, until it
+// is read as a vector: a build that changes nothing reads the big lists of
+// its task instances by their pieces or not at all.
+TEST(ENGINE020, Blobs_AListIsReadAsItIsKeptAndMadeWhenReadAsAVector) {
+    const std::string cache = tempDir();
+    keep::Store store(cache, "/ws", ident::HashBytes("build"));
+    std::vector<std::shared_ptr<const keep::ListStorage>> lists;
+    std::vector<ident::Digest> digests;
+    {
+        keep::BlobStore blobs(&store, nullptr);
+        for (int k = 0; k < 40; ++k) {
+            keep::ListStorage l = headers("lib" + std::to_string(k), 50);
+            if (k > 0) l.insert(l.end(), lists.back()->begin(), lists.back()->end());
+            auto list = std::make_shared<const keep::ListStorage>(std::move(l));
+            auto d = blobs.Keep(list, k > 0 ? std::vector{lists.back()} : std::vector<std::shared_ptr<const keep::ListStorage>>{});
+            ASSERT_TRUE(d);
+            lists.push_back(list);
+            digests.push_back(*d);
+        }
+    }
+    keep::BlobStore blobs(&store, nullptr);
+    dsl::CowVector<Value> top = blobs.Lazy(digests.back());
+    ASSERT_EQ(top.size(), 2000u);
+    const auto* node = top.Pieces();
+    ASSERT_NE(node, nullptr);
+    EXPECT_FALSE(node->Made());
+    ASSERT_NE(node->Digest(), nullptr);
+    EXPECT_EQ(*node->Digest(), digests.back());
+    // Its own 50 headers, then all of the list below it, which is the
+    // same of the one below that.
+    auto pieces = node->Pieces();
+    ASSERT_EQ(pieces.size(), 2u);
+    EXPECT_EQ(pieces[0].base, nullptr);
+    EXPECT_EQ(pieces[0].own.size(), 50u);
+    EXPECT_EQ(pieces[0].own[0].text, "lib39/include/h0.h");
+    ASSERT_NE(pieces[1].base, nullptr);
+    EXPECT_EQ(pieces[1].start, 0u);
+    EXPECT_EQ(pieces[1].count, 1950u);
+    EXPECT_EQ(pieces[1].base->Count(), 1950u);
+    EXPECT_FALSE(pieces[1].base->Made());
+    // The one below, read too, is that base.
+    dsl::CowVector<Value> below = blobs.Lazy(digests[38]);
+    EXPECT_EQ(below.Pieces(), pieces[1].base);
+    EXPECT_TRUE(blobs.Lazy(digests.back()).SharesWith(top));
+    // Its hash is counted, and a record holds it, without making it.
+    EXPECT_EQ(keep::DigestOf(top), keep::DigestOf(dsl::CowVector<Value>(lists.back())));
+    {
+        keep::RecordBlobs of(&blobs);
+        keep::Writer w;
+        w.blobs = &of;
+        keep::Put(w, top);
+        EXPECT_EQ(w.out.size(), 33u);
+        keep::Reader reader(w.out);
+        reader.blobs = &of;
+        dsl::CowVector<Value> back;
+        keep::Get(reader, back);
+        ASSERT_TRUE(reader.ok);
+        EXPECT_TRUE(back.SharesWith(top));
+    }
+    EXPECT_FALSE(node->Made());
+    EXPECT_FALSE(pieces[1].base->Made());
+    // Read as a vector, it is the list, and so are those below it.
+    EXPECT_TRUE(same(top.Get(), *lists.back()));
+    EXPECT_TRUE(node->Made());
+    EXPECT_TRUE(same(below.Get(), *lists[38]));
+    EXPECT_EQ(blobs.List(digests.back()), top.Share());
+    // A list that the session keeps itself is its vector.
+    keep::BlobStore other(&store, nullptr);
+    ASSERT_EQ(other.Keep(lists[10], {}), digests[10]);
+    dsl::CowVector<Value> held = other.Lazy(digests[10]);
+    EXPECT_EQ(held.Share(), lists[10]);
+    EXPECT_EQ(held.Pieces(), nullptr);
+    // And the base of the one above it, which is read as it is kept.
+    dsl::CowVector<Value> above = other.Lazy(digests[11]);
+    ASSERT_NE(above.Pieces(), nullptr);
+    EXPECT_FALSE(above.Pieces()->Made());
+    EXPECT_TRUE(same(above.Get(), *lists[11]));
+    // One whose base can't be read is read as nothing.
+    ASSERT_FALSE(gopp::os::WriteFile(store.BlobFile(digests[0]), "other bytes", 0666));
+    keep::BlobStore after(&store, nullptr);
+    EXPECT_TRUE(after.Lazy(digests[3]).empty());
+    EXPECT_FALSE(store.HasBlob(digests[3]));
+    (void)gopp::os::RemoveAll(cache);
+}
+
 TEST(ENGINE020, Blobs_ARecordRefersToItsBigStorageByHash) {
     const std::string cache = tempDir();
     keep::Store store(cache, "/ws", ident::HashBytes("build"));
