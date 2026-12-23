@@ -426,6 +426,10 @@ std::string IndexFileOf(const std::string& cache_dir, const std::string& root) {
     return filepath::Join(cache_dir, "indexes", Hex(HashBytes(absoluteNormal(root)))).str();
 }
 
+std::string HostNoteFileOf(const std::string& cache_dir, const std::string& root) {
+    return filepath::Join(cache_dir, "host", Hex(HashBytes(absoluteNormal(root)))).str();
+}
+
 WorkspaceIndex::WorkspaceIndex(std::string root, std::string file) : file_(std::move(file)) {
     root_ = absoluteNormal(root);
     std::string r = root_;

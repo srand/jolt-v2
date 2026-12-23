@@ -285,6 +285,88 @@ TEST_F(BuildTest, DSL011_S06_HostToolchainNamesTheToolchainOfTheBuiltinConfigura
     EXPECT_NE(notes.find("the builtin configuration host uses gcc-gnu for linux/amd64"), std::string::npos) << notes;
 }
 
+namespace {
+
+// What a build of lib@host in ws prints about the builtin configuration
+// host at its end (those of its notes), with the local cache directory
+// cache beside ws; nothing with skip set when the machine has no toolchain
+// for host.
+std::string hostNotes(const std::string& ws, const std::string& cache, bool* skip = nullptr) {
+    jolt::engine::SessionOptions o;
+    o.cwd = ws;
+    o.requests = {"lib@host"};
+    o.cache_dir = Join(Dir(ws), cache);
+    auto r = jolt::engine::RunSession(o);
+    std::string errs, notes;
+    for (const auto& e : r.errors) errs += e + "\n";
+    for (const auto& n : r.notes) {
+        if (n.find("the builtin configuration host") != std::string::npos) notes += n + "\n";
+    }
+    if (skip && errs.find("no toolchain found for the builtin configuration host") != std::string::npos) {
+        *skip = true;
+        return {};
+    }
+    EXPECT_EQ(r.exit_code, 0) << errs;
+    return notes;
+}
+
+}  // namespace
+
+// DSL-005 rule 8 and S13: the client prints the toolchain of the builtin
+// configuration host the first time a build of the checkout uses host, and
+// not again while it is the same; what it last printed is kept in the local
+// cache, so a build with another local cache directory prints it, and jolt
+// inspect, which prints none, doesn't count as having printed it.
+TEST_F(BuildTest, DSL005_S13_TheHostToolchainIsPrintedByTheFirstBuildThatUsesItNotByTheNext) {
+    write("lib/jolt.build", "task lib {\n}\n");
+    const std::string says = "the builtin configuration host uses ";
+    {
+        jolt::engine::SessionOptions o;
+        o.cwd = ws;
+        o.cache_dir = Join(Dir(ws), "cache");
+        (void)jolt::engine::InspectTask(o, "lib@host", jolt::engine::InspectLevel::jobs);
+    }
+    bool skip = false;
+    const std::string first = hostNotes(ws, "cache", &skip);
+    if (skip) GTEST_SKIP() << "no toolchain for the builtin configuration host";
+    ASSERT_TRUE(first.starts_with(says)) << first;
+    EXPECT_EQ(hostNotes(ws, "cache"), "");
+    EXPECT_EQ(hostNotes(ws, "cache"), "");
+    // Another local cache directory knows nothing of what was printed.
+    EXPECT_EQ(hostNotes(ws, "cache2"), first);
+    EXPECT_EQ(hostNotes(ws, "cache2"), "");
+    // Another checkout has yet to print its own.
+    const std::string other = Join(Dir(ws), "ws2");
+    WriteFile(Join(other, "jolt.workspace"), "workspace {\n}\n");
+    WriteFile(Join(other, "lib/jolt.build"), "task lib {\n}\n");
+    EXPECT_EQ(hostNotes(other, "cache"), first);
+    EXPECT_EQ(hostNotes(other, "cache"), "");
+    EXPECT_EQ(hostNotes(ws, "cache"), "");
+}
+
+// DSL-005 rule 8 and S14: when the toolchain of host changes, here because
+// jolt.workspace names one with host_toolchain, and then no longer does, the
+// next build prints it, once.
+TEST_F(BuildTest, DSL005_S14_TheHostToolchainIsPrintedAgainWhenItChanges) {
+    write("lib/jolt.build", "task lib {\n}\n");
+    write("rules/toolchains.rules", "toolchain gcc-gnu : gcc { version = \"14\" }\n");
+    const std::string unnamed = "workspace {\n  rules = \"rules\"\n}\n";
+    const std::string named = "workspace {\n  host_toolchain = \"gcc-gnu\"\n  rules          = \"rules\"\n}\n";
+    write("jolt.workspace", unnamed);
+    bool skip = false;
+    const std::string first = hostNotes(ws, "cache", &skip);
+    if (skip) GTEST_SKIP() << "no toolchain for the builtin configuration host";
+    ASSERT_TRUE(first.starts_with("the builtin configuration host uses ")) << first;
+    EXPECT_EQ(first.find("gcc-gnu"), std::string::npos) << first;
+    write("jolt.workspace", named);
+    const std::string changed = hostNotes(ws, "cache");
+    EXPECT_TRUE(changed.starts_with("the builtin configuration host uses gcc-gnu for ")) << changed;
+    EXPECT_EQ(hostNotes(ws, "cache"), "");
+    write("jolt.workspace", unnamed);
+    EXPECT_EQ(hostNotes(ws, "cache"), first);
+    EXPECT_EQ(hostNotes(ws, "cache"), "");
+}
+
 // DSL-011 last rule and S07: host_toolchain names a C/C++ toolchain; a rust
 // toolchain, or a name that isn't a toolchain, is an error naming it and
 // its location, and the build doesn't start.

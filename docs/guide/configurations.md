@@ -296,8 +296,25 @@ machine:
   or else, on Linux and macOS, the toolchain that `cc` on your `PATH`
   belongs to (or else gcc, then clang).
 
-The build prints the toolchain it chose. If none is found, the error
-suggests setting `default_config`. `host` can be named like any
+The first build of a checkout that uses `host` prints the toolchain it
+chose, in a line at its end:
+
+```console
+$ jolt build app
+the builtin configuration host uses gcc for linux/amd64
+build succeeded in 1.2 s
+```
+
+Later builds don't repeat it. The line comes back when the choice
+changes: when you set or change `host_toolchain`, when `cc` on your
+`PATH` becomes another kind of compiler, or when the checkout is built on
+another OS or architecture. Jolt remembers what it last printed for each
+checkout in the local cache (`~/.cache/jolt/host/<hash of the workspace
+root's path>`), so a build with another local cache directory, or after
+that directory was deleted, prints it once more.
+
+If no toolchain is found, the error suggests setting `default_config`.
+`host` can be named like any
 configuration, as in `default_config = host` or `app@host`, so no
 configuration of the workspace can be named `host`.
 

@@ -5074,12 +5074,29 @@ private:
                     if (auto* e = std::get_if<std::string>(&h)) return *e;
                     host_ = std::get<dsl::Config>(h);
                 }
-                notes_.push_back(std::format("the builtin configuration host uses {} for {}/{}", host_->CxxToolchain()->name,
-                                             host_->attrs["os"].Plain(), host_->attrs["arch"].Plain()));
+                std::string note = std::format("the builtin configuration host uses {} for {}/{}", host_->CxxToolchain()->name,
+                                               host_->attrs["os"].Plain(), host_->attrs["arch"].Plain());
+                if (hostNoteIsNew(note)) notes_.push_back(std::move(note));
             }
             return &*host_;
         }
         return std::format("there is no configuration named \"{}\" in jolt.workspace", n);
+    }
+
+    // Whether the build prints what the builtin configuration host uses
+    // (DSL-005 rule 8): the first build of the checkout that uses host
+    // does, and one for which it differs from what the last one printed,
+    // which the local cache keeps for the checkout, beside its index.
+    // Kept as the note is made, since the client prints every note of a
+    // build that ends. jolt inspect, jolt list and jolt lsp print no notes
+    // and keep nothing of them.
+    bool hostNoteIsNew(const std::string& note) {
+        if (inspect_ || list_ || check_) return true;
+        const std::string file = ident::HostNoteFileOf(cache_ ? cache_->Dir() : opts_.cache_dir.empty() ? cache::DefaultDirectory() : opts_.cache_dir, root_);
+        if (auto [data, err] = os::ReadFile(file); !err && gopp::asStringView(data) == note) return false;
+        // A file that can't be written only makes the next build print it again.
+        (void)ident::WriteCacheFile(file, note);
+        return true;
     }
 
     // The builtin configuration host for an execution platform (RUST-001

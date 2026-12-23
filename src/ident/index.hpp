@@ -98,6 +98,10 @@ std::optional<IndexContents> ReadIndexFile(const std::string& file);
 // The index file of the checkout whose workspace root is root, in the local
 // cache directory: <cache>/indexes/<BLAKE3 of the root's absolute path>.
 std::string IndexFileOf(const std::string& cache_dir, const std::string& root);
+// The file beside it that holds what the client last printed of the builtin
+// configuration host's toolchain in a build of that checkout (DSL-005 rule
+// 8): <cache>/host/<BLAKE3 of the root's absolute path>.
+std::string HostNoteFileOf(const std::string& cache_dir, const std::string& root);
 
 // What hashing threads take their CPUs from (ENGINE-005 rule 14): one CPU of
 // the machine's limit and the build's -j each, taken without waiting.

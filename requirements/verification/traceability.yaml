@@ -551,6 +551,13 @@ requirements:
         ref: tests/dsl/parser_test.cpp#DSL005Parser
       - kind: acceptance
         ref: tests/acceptance/build_test.cpp#BuildTest.DSL011_S06_HostToolchainNamesTheToolchainOfTheBuiltinConfigurationHost
+      # Rule 8, S13 and S14: host's toolchain is printed by the first build
+      # of the checkout that uses host and when it changes; what was last
+      # printed is kept in the local cache (ident::HostNoteFileOf).
+      - kind: acceptance
+        ref: tests/acceptance/build_test.cpp#BuildTest.DSL005_S13_TheHostToolchainIsPrintedByTheFirstBuildThatUsesItNotByTheNext
+      - kind: acceptance
+        ref: tests/acceptance/build_test.cpp#BuildTest.DSL005_S14_TheHostToolchainIsPrintedAgainWhenItChanges
   - id: DSL-006
     implementation:
       - src/dsl/eval.cpp
