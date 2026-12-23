@@ -186,7 +186,8 @@ Feature: Show build progress and the output of jobs, and keep their logs
 
   @ENGINE-006-S26
   Scenario: jolt.log names a compile's matched include record without listing its headers
-    Given "a.cpp" includes "a.h" and "b.h", and "jolt build lib" succeeded
+    Given "a.cpp" includes "a.h" and "b.h" but not "c.h", another header of "lib", and "jolt build lib" succeeded
+    And "c.h" has changed since, so that no fingerprint is kept for the compile job of "a.o" (IDENT-004) and its lookup matches include records
     When the user runs "jolt build lib" again
     Then jolt.log shows, for the lookup of the compile job of "a.o", the hash of the include record that matched and that it lists 2 headers
     And jolt.log doesn't name "a.h" or "b.h" for that lookup

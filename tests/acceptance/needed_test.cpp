@@ -724,9 +724,10 @@ TEST_F(NeededTest, ENGINE006_S14_ForACompileThatHitTheIncludeRecordThatMatched) 
 }
 
 TEST_F(NeededTest, ENGINE006_S26_JoltLogNamesACompilesMatchedIncludeRecordWithoutListingItsHeaders) {
-    write("hdr/jolt.build", hdrBuild);
+    write("hdr/jolt.build", "task hdr {\n  use rule.cxx.library\n  cxx.sources = [\"a.cpp\"]\n  cxx.headers = [\"a.h\", \"b.h\", \"c.h\"]\n}\n");
     write("hdr/a.h", hdrA);
     write("hdr/b.h", hdrB);
+    write("hdr/c.h", "#pragma once\nint c();\n");
     write("hdr/a.cpp", "#include \"a.h\"\n#include \"b.h\"\nint a() { return b(); }\n");
     // Through the command line, whose jolt inspect shows the records of
     // the default local cache: a salt of its own makes the compile run once.
@@ -738,6 +739,11 @@ TEST_F(NeededTest, ENGINE006_S26_JoltLogNamesACompilesMatchedIncludeRecordWithou
     };
     auto [first, firstOut] = cli({"build", "--salt", salt, "hdr"});
     ASSERT_EQ(first, 0) << firstOut;
+    // The build kept the compile's fingerprint under a key that counts every
+    // candidate header (IDENT-004 rule 2), and a lookup that uses a kept
+    // fingerprint reads no include record (rule 4). A header that a.cpp
+    // doesn't include changes: another key, the same include record.
+    write("hdr/c.h", "#pragma once\nint c();\nint c2();\n");
     auto [again, againOut] = cli({"build", "--salt", salt, "hdr"});
     ASSERT_EQ(again, 0) << againOut;
     std::string id = slurp(Join(ws, ".jolt/log/latest"));
@@ -746,6 +752,7 @@ TEST_F(NeededTest, ENGINE006_S26_JoltLogNamesACompilesMatchedIncludeRecordWithou
     std::smatch m;
     ASSERT_TRUE(std::regex_search(log, m, std::regex("lookup (hdr@linux-amd64-gcc cxx\\.compile [^:\\n]+): fingerprint [0-9a-f]{64}: hit\\n"))) << log;
     const std::string compile = m[1];
+    EXPECT_NE(log.find("lookup " + compile + ": no fingerprint is kept under its key\n"), std::string::npos) << log;
     EXPECT_NE(log.find("lookup " + compile + ": include record " + hdrRecordId() + " matched: 2 headers\n"), std::string::npos) << log;
     std::istringstream lines(log);
     for (std::string line; std::getline(lines, line);) {

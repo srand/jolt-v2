@@ -524,7 +524,8 @@ and their defaults, and `jolt inspect preset.<name>` a preset's values.
 compute, and `--json` prints the same information as one JSON document.
 
 `jolt build -vv` prints, for each lookup, the fingerprint and whether it
-hit, and the include record that matched for compiles; the build's
+hit, and for a compile the include record that matched, or that a kept
+fingerprint was used in place of matching one; the build's
 `.jolt/log/<id>/jolt.log` always holds that level of detail.
 
 ## Removing results
