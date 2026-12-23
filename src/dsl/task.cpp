@@ -30,6 +30,14 @@ Value evalOrThrow(const Expr& e, const Scope& scope, const EvalContext& ctx, std
     return std::get<Value>(r);
 }
 
+// With the type t expected; a name its enum type doesn't list is an error
+// naming what (DSL-041).
+Value evalForOrThrow(const Expr& e, const Scope& scope, const EvalContext& ctx, const ValueType& t, const std::string& what) {
+    auto r = EvaluateFor(e, scope, ctx, t, what);
+    if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
+    return std::get<Value>(r);
+}
+
 std::string valueText(const Value& v) {
     if (v.IsPlainString()) return v.Plain();
     if (v.kind == Value::Kind::path) return v.text;
@@ -148,7 +156,10 @@ std::variant<std::vector<std::pair<std::string, Value>>, Error> PartValues(const
                     if (auto e = DefineLocal(*l, locals, c)) return *e;
                 }
                 // A list<task>'s entries are task references (DSL-038).
-                Value pv = IsTaskList(type) ? evalOrThrow(*piece.expr, locals, c, type) : evalOrThrow(*piece.expr, locals, c);
+                // An enum type's values are its names, written bare (DSL-041).
+                Value pv = IsTaskList(type) ? evalOrThrow(*piece.expr, locals, c, type)
+                           : HasEnum(type) ? evalForOrThrow(*piece.expr, locals, c, type, std::format("\"{}\"", p.name))
+                                           : evalOrThrow(*piece.expr, locals, c);
                 auto r = Coerce(std::move(pv), type, piece.pos, c);
                 if (auto* e = std::get_if<EvalError>(&r)) return *e;
                 pv = std::get<Value>(r);
@@ -167,7 +178,7 @@ std::variant<std::vector<std::pair<std::string, Value>>, Error> PartValues(const
             if (!v && p.default_value) {
                 EvalContext c = ctx;
                 c.file = p.class_file;
-                v = evalOrThrow(*p.default_value, earlier, c, type);
+                v = evalForOrThrow(*p.default_value, earlier, c, type, std::format("\"{}\"", p.name));
             }
             if (!v) {
                 return Error{part.component_file, part.component_pos,
@@ -493,10 +504,13 @@ std::variant<std::vector<ParamDecl>, Error> DeclaredParams(const TaskDef& t) {
         if (auto* e = std::get_if<EvalError>(&ty)) return *e;
         ParamDecl d{s.name, std::get<ValueType>(ty), std::nullopt, s.value.get(), s.pos, part.file};
         if (s.allowed) {
+            if (d.type.kind == ValueType::Kind::enum_) return EnumWithAllowed(part.file, s.allowed->pos);  // DSL-041 rule 6
             auto r = Evaluate(*s.allowed, Scope(), ctx, ValueType::ListOf(d.type));
             if (auto* e = std::get_if<EvalError>(&r)) return *e;
             d.allowed = std::get<Value>(r);
         }
+        // An enum type's names are what its param can be (DSL-041).
+        if (d.type.kind == ValueType::Kind::enum_) d.allowed = EnumValues(d.type);
         auto range = RangeOf(s, d.type, part.file);  // DSL-043
         if (auto* e = std::get_if<EvalError>(&range)) return *e;
         d.range = std::get<std::optional<IntRange>>(range);
@@ -506,7 +520,7 @@ std::variant<std::vector<ParamDecl>, Error> DeclaredParams(const TaskDef& t) {
             // type, to give it another default or allowed values (DSL-019).
             const std::size_t k = static_cast<std::size_t>(earlier - out.begin());
             if (levels[k] == level) return Error{part.file, s.pos, std::format("the parameter \"{}\" is declared twice", s.name)};
-            if (earlier->type.String() != d.type.String()) {
+            if (!earlier->type.Same(d.type)) {
                 return Error{part.file, s.pos,
                              std::format("the param \"{}\" is declared as a {} here and as a {} in {} line {}, which the task inherits; a task "
                                          "declares an inherited param again with the same type",
@@ -539,6 +553,9 @@ Value fromText(const std::string& text, const ParamDecl& p, const TaskDef& t, bo
     };
     switch (p.type.kind) {
     case K::string: return Value::String(text);
+    // The name of an enum type's value (DSL-041 rule 8); any other text
+    // isn't one of the param's values, which the caller reports.
+    case K::enum_: return p.type.HasName(text) ? Value::Enum(text, p.type.names) : Value::String(text);
     case K::boolean:
         if (text == "true" || text == "false") return Value::Bool(text == "true");
         return bad();
@@ -631,12 +648,16 @@ std::variant<BoundParams, Error> BindParams(const TaskDef& t, const std::vector<
                 } else {
                     EvalContext at{b->where, ctx.workspace, nullptr};
                     at.path_dir = b->path_dir;
+                    // A name the param's enum type doesn't list (DSL-041 rule 4).
+                    if (auto m = FindEnumMisfit(std::get<Value>(b->value), p.type)) {
+                        throw Fail{EnumMisfitError(*m, std::format("the parameter \"{}\"", p.name), b->where, b->value_pos.value_or(b->pos))};
+                    }
                     auto r = Coerce(std::get<Value>(b->value), p.type, b->pos, at);
                     if (auto* e = std::get_if<EvalError>(&r)) throw Fail{*e};
                     v = std::get<Value>(r);
                 }
             } else if (p.default_value) {
-                v = evalOrThrow(*p.default_value, ParamScope(out), ctx, p.type);
+                v = evalForOrThrow(*p.default_value, ParamScope(out), ctx, p.type, std::format("the parameter \"{}\"", p.name));
             } else {
                 throw Fail{Error{t.file, p.pos, std::format("the parameter \"{}\" of the task \"{}\" has no default and isn't bound", p.name, t.name)}};
             }
@@ -846,7 +867,10 @@ private:
         }
         if (cur->kind == Expr::Kind::binding) {
             for (const auto& en : cur->entries) {
-                d.bindings.push_back(Binding{en.key, evalOrThrow(*en.value, scope_, ctx_), ctx_.file, en.pos, ctx_.path_dir, en.value->pos});
+                // Converted to the param's type when the task is bound (DSL-041 rule 3).
+                EvalContext names = ctx_;
+                names.bare_names = true;
+                d.bindings.push_back(Binding{en.key, evalOrThrow(*en.value, scope_, names), ctx_.file, en.pos, ctx_.path_dir, en.value->pos});
             }
             cur = cur->args[0].get();
         }

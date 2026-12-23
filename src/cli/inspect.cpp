@@ -171,7 +171,7 @@ std::string render(const Inspection& in, engine::InspectLevel level) {
     if (in.params.empty()) o += "  none\n";
     for (const auto& p : in.params) {
         std::string decl = p.name + ": " + p.type;
-        if (p.allowed) decl += " in " + text(*p.allowed);
+        if (p.allowed && !p.type.starts_with("enum ")) decl += " in " + text(*p.allowed);  // an enum type lists them itself (DSL-041)
         if (p.range) decl += " in " + p.range->Text();  // DSL-043
         if (p.default_value) decl += " = " + text(*p.default_value);
         o += "  " + decl;
@@ -465,7 +465,7 @@ std::string renderDefinitionsJson(const std::vector<engine::Definition>& defs) {
                if (d.kind == "rule") {
                    s += ",\"params\":" + array(d.params, [](const engine::Definition::Param& p) {
                             std::string x = "{\"name\":" + quote(p.name) + ",\"type\":" + quote(p.type);
-                            if (!p.allowed_text.empty()) x += ",\"allowed\":" + (p.allowed ? json(*p.allowed) : "[" + quote(p.allowed_text) + "]");
+                            if (!p.allowed_text.empty() || p.allowed) x += ",\"allowed\":" + (p.allowed ? json(*p.allowed) : "[" + quote(p.allowed_text) + "]");
                             x += bounds(p.range);
                             if (p.has_default) x += ",\"default\":" + (p.default_value ? json(*p.default_value) : quote(p.default_text));
                             return x + ",\"per_file\":" + (p.per_file ? "true" : "false") + ",\"doc\":" + quote(p.doc) + "}";

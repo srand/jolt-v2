@@ -271,6 +271,10 @@ values are converted. The types are:
 
 - `string`, `bool`, `int`, `size`, `duration` and `path`;
 - `list<T>` and `map<string, T>`;
+- `enum { a, b, ... }`, whose values are the names it lists, written
+  without quotes where a value of the type is expected. `jolt fmt` writes
+  it with one space inside each brace. See
+  [Enum types](../language/types.md#enum-types);
 - for a param or a `let`, the optional type `T?` of a type `T` that isn't
   a list or a map. Its values are those of `T` and `none`. `jolt fmt`
   writes the `?` directly after the type. See

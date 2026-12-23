@@ -7329,3 +7329,44 @@ requirements:
         ref: tests/dsl/format_test.cpp#DSL043
       - kind: unit
         ref: tests/dsl/switch_test.cpp#DSL043
+  - id: DSL-041
+    implementation:
+      - src/dsl/value.hpp
+      - src/dsl/value.cpp
+      - src/dsl/ast.hpp
+      - src/dsl/ast.cpp
+      - src/dsl/parser.cpp
+      - src/dsl/format.cpp
+      - src/dsl/eval.hpp
+      - src/dsl/eval.cpp
+      - src/dsl/task.cpp
+      - src/dsl/classes.cpp
+      - src/dsl/rules.cpp
+      - src/keep/codec.cpp
+      - src/engine/session.cpp
+      - src/cli/inspect.cpp
+      - src/lsp/server.cpp
+      - docs/language/types.md
+      - docs/language/switch.md
+      - docs/reference/language.md
+    evidence:
+      # S01-S13, with a rule warn in place of the Background's rule lint
+      # (rule.lint is a builtin rule, LINT-001) and the jolt test helper in
+      # place of sh. S09: the language has no ordering operators, so
+      # warnings >= all is a syntax error at the operator. S13: the value in
+      # jolt inspect --json t, the type and allowed of the rule's param in
+      # jolt inspect --json rule.warn (ENGINE-009's contract).
+      - kind: acceptance
+        ref: tests/acceptance/enum_test.cpp#EnumTest.DSL041
+      # Rule 11: a job written in Python gets a str.
+      - kind: acceptance
+        ref: tests/acceptance/python_test.cpp#PythonTest.DSL041_APythonJobGetsAnEnumValueAsAStr
+      # Rule 12: completion, hover and diagnostics.
+      - kind: acceptance
+        ref: tests/lsp/server_test.cpp#IDE001.DSL041
+      # The type, bare names, comparison, the kept evaluation's codec and
+      # the canonical format.
+      - kind: unit
+        ref: tests/dsl/enum_test.cpp#DSL041
+      - kind: contract
+        ref: tests/acceptance/inspect_test.cpp#InspectTest.DSL041_Contract_AnEnumValueIsAStringInTheJson

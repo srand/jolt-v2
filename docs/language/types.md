@@ -92,6 +92,7 @@ the subject of [Paths](#paths) below.
 | `path` | a string, as `"main.cpp"` | the elements of `cxx.sources` |
 | `list<T>` | `["a.cpp", "b.cpp"]`, `[]`: elements of one type `T`, in brackets | `cxx.sources = ["main.cpp"]`, a `list<path>` |
 | `map<string, T>` | `{ LEVEL = "2" }`, `{ "Accept" = "application/zip" }`, `{}`: values of one type `T` under string keys, in braces | not yet; [Tasks, parameters and dependencies](tasks.md) adds one |
+| `enum { a, b }` | `a`, `b`: one of the names the type lists, written without quotes | not yet; see [Enum types](#enum-types) below |
 
 Some notes on the table:
 
@@ -252,6 +253,119 @@ from one bound to `""`. `jolt inspect` prints `none`, and with `--json` the
 JSON `null`.
 
 A param that isn't optional either has a default or must be set.
+
+### Enum types
+
+Some params take one of a few named choices: a warning level, a build
+mode, the format of a report. You can declare such a param as a string and
+list the strings it allows, `string in ["default", "all", "extra"]`. An
+**enum type** says the same thing with the type itself: `enum { default,
+all, extra }` is a type whose only values are the names it lists. The
+values are names, not strings, so they are written without quotes, and a
+name the type doesn't list is an error that says which names there are.
+
+A rule that takes a warning level:
+
+```
+rule lint {
+  param warnings: enum { default, all, extra } = default
+
+  job {
+    outputs = ["flags.txt"]
+    run     = ["sh", "-c", "echo -W${warnings} > ${out}/flags.txt"]
+  }
+}
+```
+
+and a task that sets it:
+
+```
+task checked {
+  use rule.lint
+  lint.warnings = extra
+}
+```
+
+`extra` here isn't a param or a local that Jolt looks up. Jolt knows that
+`lint.warnings` is of the type `enum { default, all, extra }`, so where a
+value for it is written, a single name that the type lists is that value.
+This holds in every place that gives the param a value: its default, an
+assignment in a task, a use block, a file block, a preset, a class, a
+component, an override or a configuration's block, and a binding in
+`requires` (`requires = [lib { level = extra }]`). It also holds inside
+what such a place may be built from: the branches of a condition (`strict
+? extra : all`), the right side of `??`, parentheses, and the elements of
+a list or the values of a map whose type has an enum type in it.
+
+A name of the type wins over anything else of that name. If the task
+above also had `let extra = "something"`, `lint.warnings = extra` would
+still be the enum value `extra`. Any other name is read as usual, which is
+how a task passes one enum value on to another param:
+
+```
+task checked {
+  param level: enum { default, all, extra } = all
+  use rule.lint
+  lint.warnings = level
+}
+```
+
+The two types don't have to be the same one. A value of one enum type is
+accepted where another is expected whenever the other lists its name, so
+`level` above could be declared `enum { all, extra }`.
+
+**What goes wrong, and what Jolt says.** A name the type doesn't list is
+an error at the name:
+
+```text
+checked/jolt.build:3:19: the task "checked": lint.warnings can't be pedantic; it is one of default, all, extra
+```
+
+A string is a type error, and when its text is one of the names, the
+error says what to write:
+
+```text
+checked/jolt.build:3:19: expected enum { default, all, extra }, found string: an enum type's value is written as its name, extra, without the quotes
+```
+
+**What you can do with an enum value.**
+
+| Operation | Meaning |
+| --- | --- |
+| `warnings == extra`, `warnings != extra` | compares it with a name of its type, or with another enum value |
+| `warnings in [all, extra]` | whether it is one of the names in the list |
+| `switch warnings { case all, extra { ... } }` | chooses statements by it; the case values are names of the type, written bare, and a case that isn't one of them is an error, as for any switch whose possible values Jolt knows ([Switch](switch.md)) |
+| `"-W${warnings}"` | inserted into a string it is its name: `-Wextra` |
+
+The names of a type have no order: there is no `warnings >= all`. Levels
+that build on each other are written with a `switch` or with `in`. An
+enum value also isn't a string. Giving it to a param of type `string`, or
+to a function such as `starts_with`, is a type error; insert it into a
+string where you need its name as text.
+
+**Declaring the type.** Each name is an identifier: a letter or `_`
+followed by letters, digits and `_`. A type must list at least one name
+and can't list one twice. The reserved words `none`, `true` and `false`
+can't be names; `default` can. Values that aren't identifiers, such as
+`"c++17"` or `"tar.gz"`, can't be names of an enum type either: a param
+with such values stays a string with allowed values. An enum type takes no
+`in [...]`, since it lists its values itself. It may be the type of a
+task's, a rule's or a class's param and of a let, the element type of a
+list (`list<enum { address, undefined, thread }>`), the value type of a
+map, and optional (`enum { a, b }?`). `jolt fmt` writes it with one space
+inside each brace, like a map.
+
+**On the command line** a request and `-d` give the value by its name,
+quoted or not: `jolt build checked:level=extra`. A name the type doesn't
+list is an error naming the names. The task instance is printed and named
+with the name, as in `checked:level=extra`.
+
+An enum value counts in fingerprints as its name, the same as the string
+of that text, so changing a param from `string in ["all", "extra"]` to
+`enum { all, extra }` rebuilds nothing. `jolt inspect` prints the value
+as its name and the type as it is written; with `--json` the value is a
+string and the param's `allowed` lists the names. A job written in Python
+gets the value as a `str`.
 
 ### More about paths
 

@@ -314,7 +314,7 @@ private:
             if (s.kind != Stmt::Kind::param) continue;
             auto ty = TypeFromAst(s.type, def->file, s.name, false, false, true);  // list<task> too (DSL-038)
             if (auto* e = std::get_if<EvalError>(&ty)) throw Fail{*e};
-            std::string type = std::get<ValueType>(ty).String();
+            std::string type = std::get<ValueType>(ty).Key();  // enum types agree by their names in any order (DSL-041)
             if (auto it = declared_.find(s.name); it != declared_.end() && it->second.first != type) {
                 fail(def->file, s.pos,
                      std::format("the classes \"{}\" and \"{}\" both declare \"{}\", as {} and {}", it->second.second, name, s.name,

@@ -7,6 +7,7 @@
 #include "dsl/layout.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <format>
 #include <set>
 #include <tuple>
@@ -86,7 +87,8 @@ std::optional<EvalError> DefineLocal(const Stmt& s, Scope& scope, const EvalCont
         if (auto* e = std::get_if<EvalError>(&t)) return *e;
         type = std::get<ValueType>(t);
     }
-    auto v = Evaluate(*s.value, reads ? *reads : scope, ctx, type);
+    auto v = type ? EvaluateFor(*s.value, reads ? *reads : scope, ctx, *type, std::format("the local \"{}\"", name))
+                  : Evaluate(*s.value, reads ? *reads : scope, ctx, type);
     if (auto* e = std::get_if<EvalError>(&v)) return *e;
     Value value = std::get<Value>(std::move(v));
     std::string typeName = type ? type->String() : value.TypeName();
@@ -369,6 +371,83 @@ public:
         fail(e.pos, "unexpected expression");
     }
 
+    // An expression whose value is converted to a type that may be an enum
+    // type (DSL-041 rule 3): a single identifier keeps its name (NameTag),
+    // for the conversion to take as the enum type's value; the branches of
+    // a condition, the right side of ??, parentheses and the elements of a
+    // list and the values of a map written in place pass that on. Anything
+    // else is evaluated as usual.
+    Value EvalValue(const Expr& e, const Scope& scope) {
+        switch (e.kind) {
+        case Expr::Kind::name: {
+            if (!e.parts.empty()) return Eval(e, scope);
+            auto tag = std::make_shared<NameTag>();
+            tag->bare = e.text;
+            tag->file = ctx_.file;
+            tag->line = e.pos.line;
+            tag->col = e.pos.col;
+            Value v;
+            try {
+                v = lookup(e, scope);
+                if (v.tag) tag->names = v.tag->names;
+            } catch (const EvalError& err) {
+                v = Value::String(e.text);
+                tag->unknown = err.message;
+                tag->file = err.path;
+                tag->line = err.pos.line;
+                tag->col = err.pos.col;
+            }
+            v.tag = std::move(tag);
+            return v;
+        }
+        case Expr::Kind::paren: return EvalValue(*e.args[0], scope);
+        case Expr::Kind::conditional:
+            return boolOf(*e.args[0], scope, "a condition") ? EvalValue(*e.args[1], scope) : EvalValue(*e.args[2], scope);
+        case Expr::Kind::binary:
+            if (e.op == "??") {
+                Value l = Eval(*e.args[0], scope);
+                if (!l.IsNone()) return l;
+                return EvalValue(*e.args[1], scope);
+            }
+            return Eval(e, scope);
+        case Expr::Kind::list: {
+            std::vector<Value> items;
+            for (const auto& a : e.args) items.push_back(notNone(EvalValue(*a, scope), *a, "an element of a list"));
+            return Value::List(std::move(items));
+        }
+        case Expr::Kind::map: {
+            // As Eval's: ordered by key (DSL-003).
+            std::vector<std::pair<std::string, Value>> entries;
+            std::set<std::string> seen;
+            for (const auto& en : e.entries) {
+                if (!seen.insert(en.key).second) fail(en.pos, std::format("the key \"{}\" appears twice", en.key));
+                entries.emplace_back(en.key, notNone(EvalValue(*en.value, scope), *en.value, "a value of a map"));
+            }
+            std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+            return Value::Map(std::move(entries));
+        }
+        default: return Eval(e, scope);
+        }
+    }
+
+    // What an enum type's error says of a name it doesn't list.
+    static std::string notOfEnum(const std::string& name, const ValueType& t) {
+        return std::format("{} isn't a value of {}: its values are {}", name, t.String(), EnumNames(t));
+    }
+
+    // v without the identifier it was written as: what the name reads.
+    static Value Unbare(Value v) {
+        if (!v.tag) return v;
+        if (v.tag->names) {
+            auto tag = std::make_shared<NameTag>();
+            tag->names = v.tag->names;
+            v.tag = std::move(tag);
+        } else {
+            v.tag.reset();
+        }
+        return v;
+    }
+
     // An expression where a list<task> is expected (DSL-038): the elements
     // of a list written in place are requires entries, task references, not
     // reads of names; + joins such lists, and a condition's branches and
@@ -411,7 +490,8 @@ public:
         }
         std::vector<std::pair<std::string, Value>> bindings;
         if (cur->kind == Expr::Kind::binding) {
-            for (const auto& en : cur->entries) bindings.emplace_back(en.key, notNone(Eval(*en.value, scope), *en.value, "a binding"));
+            // Converted to the param's type when the entry is required (DSL-041 rule 3).
+            for (const auto& en : cur->entries) bindings.emplace_back(en.key, notNone(EvalValue(*en.value, scope), *en.value, "a binding"));
             cur = cur->args[0].get();
         }
         std::string config;
@@ -461,6 +541,18 @@ public:
         auto mismatch = [&]() -> Value {
             fail(pos, std::format("expected {}, found {}", t.String(), v.TypeName()));
         };
+        // A value written as a single identifier where its type wasn't
+        // known (DSL-041 rule 3): the enum type's value of that name, if
+        // it lists it; else what the name reads, or the error of reading it.
+        if (v.IsBare()) {
+            if (t.kind == K::enum_ && t.HasName(v.tag->bare)) return Value::Enum(v.tag->bare, t.names);
+            if (!v.tag->unknown.empty()) {
+                const Pos at{v.tag->line, v.tag->col};
+                if (t.kind == K::enum_) throw EvalError{v.tag->file, at, notOfEnum(v.tag->bare, t)};
+                throw EvalError{v.tag->file, at, v.tag->unknown};
+            }
+            v = Unbare(std::move(v));
+        }
         // none is a value of an optional type only (DSL-033); a value of
         // type T is one of T? too.
         if (v.kind == Value::Kind::none) {
@@ -475,6 +567,20 @@ public:
             inner.optional = false;
             return Coerce(std::move(v), inner, pos);
         }
+        // An enum value is a value of an enum type only, and an enum type
+        // takes no other value (DSL-041 rules 4 and 5).
+        if (t.kind == K::enum_) {
+            if (v.IsEnum()) {
+                if (!t.HasName(v.Plain())) fail(pos, notOfEnum(v.Plain(), t));
+                return v.tag->names == t.names ? v : Value::Enum(v.Plain(), t.names);
+            }
+            if (v.kind == Value::Kind::string && v.IsPlainString() && t.HasName(v.Plain())) {
+                fail(pos, std::format("expected {}, found string: an enum type's value is written as its name, {}, without the quotes", t.String(),
+                                      v.Plain()));
+            }
+            return mismatch();
+        }
+        if (v.IsEnum()) return mismatch();
         // A list<task>, also an empty one, is a value of that type only
         // (DSL-038).
         if (v.kind == Value::Kind::list && v.producer == "list<task>" && !IsTaskList(t)) return mismatch();
@@ -486,6 +592,7 @@ public:
                                   t.String()));
         }
         switch (t.kind) {
+        case K::enum_: return mismatch();  // handled above
         case K::layout: return layout(std::move(v), pos);
         case K::path:
             if (v.kind == Value::Kind::path) {
@@ -593,10 +700,12 @@ public:
     // Whether Coerce(v, t) is v itself: v already has the type t.
     static bool Conforms(const Value& v, const ValueType& t) {
         using K = ValueType::Kind;
+        if (v.IsBare()) return false;
         if (v.kind == Value::Kind::none) return t.optional;
         switch (t.kind) {
+        case K::enum_: return v.IsEnum() && (v.tag->names == t.names || *v.tag->names == *t.names);
         case K::path: return v.kind == Value::Kind::path;
-        case K::string: return v.kind == Value::Kind::string;
+        case K::string: return v.kind == Value::Kind::string && !v.IsEnum();
         case K::boolean: return v.kind == Value::Kind::boolean;
         case K::integer: return v.kind == Value::Kind::integer;
         case K::size: return v.kind == Value::Kind::size;
@@ -978,6 +1087,7 @@ private:
             if (!l.IsNone()) return l;
             return Eval(*e.args[1], scope);
         }
+        if (op == "==" || op == "!=" || op == "in") return compare(e, scope);
         Value l = [&] {
             // The left side of as in an export block: outputs(<pattern>)
             // there is an error of its own (DSL-037 rule 3).
@@ -1028,16 +1138,6 @@ private:
             if (layout) l.producer = LayoutMark;
             return l;
         }
-        if (op == "==" || op == "!=") {
-            if (l.kind != r.kind) {
-                fail(e.pos, std::format("\"{}\" compares values of one type, found {} and {}", op, l.TypeName(), r.TypeName()));
-            }
-            return Value::Bool((l == r) == (op == "=="));
-        }
-        if (op == "in") {
-            if (r.kind != Value::Kind::list) fail(e.args[1]->pos, std::format("\"in\" needs a list, found {}", r.TypeName()));
-            return Value::Bool(std::find(r.items.begin(), r.items.end(), l) != r.items.end());
-        }
         // Outside an export block "<dir>" / <source> places only a path or
         // a list (DSL-037 rule 1, DSL-039 rule 2): with a string or any
         // other value on its right, / keeps DSL-002 rule 8's meaning, and
@@ -1048,6 +1148,84 @@ private:
         if (op == "/") return below(e, std::move(l), r);
         if (op == "as") return placeAs(e, std::move(l), r);
         fail(e.pos, std::format("unknown operator \"{}\"", op));
+    }
+
+    // ==, != and in. An operand that is a single identifier, or such an
+    // element of the list written on the right of in, is the value of that
+    // name of the other side's enum type, if that is one and lists it
+    // (DSL-041 rule 3); else what the name reads.
+    Value compare(const Expr& e, const Scope& scope) {
+        const std::string& op = e.op;
+        auto operand = [&](const Expr& x) {
+            const Expr* cur = &x;
+            while (cur->kind == Expr::Kind::paren) cur = cur->args[0].get();
+            return cur->kind == Expr::Kind::name ? EvalValue(*cur, scope) : Eval(x, scope);
+        };
+        // The names of the enum type a value is of, or its elements are.
+        auto namesOf = [](const Value& v) -> std::shared_ptr<const std::vector<std::string>> {
+            if (v.tag && v.tag->names) return v.tag->names;
+            if (v.kind == Value::Kind::list) {
+                for (const auto& item : v.items) {
+                    if (item.tag && item.tag->names) return item.tag->names;
+                }
+            }
+            return nullptr;
+        };
+        auto resolve = [&](Value& v, const std::shared_ptr<const std::vector<std::string>>& names) {
+            if (!v.IsBare()) return;
+            if (names && std::find(names->begin(), names->end(), v.tag->bare) != names->end()) {
+                v = Value::Enum(v.tag->bare, names);
+                return;
+            }
+            if (!v.tag->unknown.empty()) throw EvalError{v.tag->file, Pos{v.tag->line, v.tag->col}, v.tag->unknown};
+            v = Unbare(std::move(v));
+        };
+        Value l = operand(*e.args[0]);
+        Value r;
+        const Expr* list = e.args[1].get();
+        while (list->kind == Expr::Kind::paren) list = list->args[0].get();
+        if (op == "in" && list->kind == Expr::Kind::list) {
+            std::vector<Value> items;
+            for (const auto& a : list->args) items.push_back(notNone(operand(*a), *a, "an element of a list"));
+            r = Value::List(std::move(items));
+        } else {
+            r = operand(*e.args[1]);
+        }
+        const auto left = namesOf(l);
+        if (r.kind == Value::Kind::list && !r.IsBare()) {
+            bool bare = false;
+            for (const auto& item : r.items) bare = bare || item.IsBare();
+            if (bare) {
+                for (auto& item : r.items.Mut()) resolve(item, left);
+            }
+        }
+        resolve(r, left);
+        resolve(l, namesOf(r));
+        // x == none and x != none (DSL-033); any other operation on none is
+        // an error.
+        if (op != "in" && (l.IsNone() || r.IsNone())) return Value::Bool((l.IsNone() && r.IsNone()) == (op == "=="));
+        if (l.IsNone()) notNone(l, *e.args[0], std::format("\"{}\"", op));
+        if (r.IsNone()) notNone(r, *e.args[1], std::format("\"{}\"", op));
+        // An enum value isn't a string (DSL-041 rule 5).
+        auto mixed = [&](const Value& a, const Value& b, Pos pos) {
+            if (a.kind != Value::Kind::string || b.kind != Value::Kind::string || a.IsEnum() == b.IsEnum()) return;
+            const Value& en = a.IsEnum() ? a : b;
+            const Value& str = a.IsEnum() ? b : a;
+            const bool named = str.IsPlainString() && std::find(en.tag->names->begin(), en.tag->names->end(), str.Plain()) != en.tag->names->end();
+            fail(pos, std::format("\"{}\" compares values of one type, found {} and {}{}", op, a.TypeName(), b.TypeName(),
+                                  named ? std::format("; an enum type's value is written as its name, {}, without the quotes", str.Plain())
+                                        : std::string()));
+        };
+        if (op == "in") {
+            if (r.kind != Value::Kind::list) fail(e.args[1]->pos, std::format("\"in\" needs a list, found {}", r.TypeName()));
+            for (const auto& item : r.items) mixed(l, item, e.pos);
+            return Value::Bool(std::find(r.items.begin(), r.items.end(), l) != r.items.end());
+        }
+        if (l.kind != r.kind) {
+            fail(e.pos, std::format("\"{}\" compares values of one type, found {} and {}", op, l.TypeName(), r.TypeName()));
+        }
+        mixed(l, r, e.pos);
+        return Value::Bool((l == r) == (op == "=="));
     }
 
     // The directory of "<dir>" / <source> or the destination of <source>
@@ -1325,6 +1503,14 @@ private:
             }
             return *v;
         }
+        // An enum value isn't a string (DSL-041 rule 5): a function takes
+        // its name inserted into one.
+        for (std::size_t k = 0; k < args.size(); ++k) {
+            if (args[k].IsEnum()) {
+                fail(pos[k], std::format("{} takes a string here, found {}; insert the value into a string for its name, as \"${{...}}\"", fn,
+                                         args[k].TypeName()));
+            }
+        }
         auto listArg = [&](std::size_t k) -> const Value& {
             if (args[k].kind != Value::Kind::list) fail(pos[k], std::format("{} needs a list, found {}", fn, args[k].TypeName()));
             return args[k];
@@ -1484,6 +1670,32 @@ std::variant<ValueType, EvalError> TypeFromAst(const Type& t, const std::string&
                                          t.name == "list" ? "elements" : "values")};
         }
     }
+    // enum { a, b, ... } (DSL-041 rule 2): at least one name, each an
+    // identifier that isn't a reserved word, none twice.
+    if (t.is_enum) {
+        if (t.names.empty()) return EvalError{file, t.pos, "the type enum {} lists no name: an enum type lists its values, as enum { debug, release }"};
+        std::vector<std::string> names;
+        for (const auto& n : t.names) {
+            auto identifier = [](const std::string& s) {
+                if (s.empty() || !(std::isalpha(static_cast<unsigned char>(s[0])) || s[0] == '_')) return false;
+                return std::all_of(s.begin(), s.end(), [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; });
+            };
+            if (n.quoted || !identifier(n.text)) {
+                return EvalError{file, t.pos,
+                                 std::format("{} can't be a name of an enum type: a name is an identifier, a letter or _ followed by letters, digits "
+                                             "and _; a param with such values is a string with allowed values, as string in [\"{}\"]",
+                                             n.quoted ? "\"" + n.text + "\"" : "\"" + n.text + "\"", n.text)};
+            }
+            if (n.text == "none" || n.text == "true" || n.text == "false") {
+                return EvalError{file, t.pos, std::format("\"{}\" is a reserved word and can't be a name of an enum type", n.text)};
+            }
+            if (std::find(names.begin(), names.end(), n.text) != names.end()) {
+                return EvalError{file, t.pos, std::format("the enum type lists \"{}\" twice", n.text)};
+            }
+            names.push_back(n.text);
+        }
+        return ValueType::EnumOf(std::move(names));
+    }
     // tool is the type of a rule's params only (DSL-008).
     if (t.name == "tool") {
         if (!t.args.empty()) return EvalError{file, t.pos, "tool takes no type arguments"};
@@ -1535,8 +1747,8 @@ std::variant<ValueType, EvalError> TypeFromAst(const Type& t, const std::string&
         return ValueType::MapOf(std::get<ValueType>(e));
     }
     return EvalError{file, t.pos,
-                     std::format("unknown type \"{}\"; the types are string, bool, int, size, duration, path, list<T> "
-                                 "and map<string, T>, and a rule's params also tool and layout",
+                     std::format("unknown type \"{}\"; the types are string, bool, int, size, duration, path, list<T>, "
+                                 "map<string, T> and enum {{ a, b }}, and a rule's params also tool and layout",
                                  t.name)};
 }
 
@@ -1597,12 +1809,76 @@ std::variant<Value, EvalError> Evaluate(const Expr& e, const Scope& scope, const
     try {
         Evaluator ev(ctx);
         // A list<task>'s entries are task references (DSL-038).
-        Value v = expected && IsTaskList(*expected) ? ev.EvalTasks(e, scope) : ev.Eval(e, scope);
+        // Where an enum type is expected, or the type is known only later,
+        // a single identifier keeps its name (DSL-041 rule 3).
+        const bool names = ctx.bare_names || (expected && HasEnum(*expected));
+        Value v = expected && IsTaskList(*expected) ? ev.EvalTasks(e, scope) : names ? ev.EvalValue(e, scope) : ev.Eval(e, scope);
         if (expected) v = ev.Coerce(std::move(v), *expected, e.pos);
         return v;
     } catch (const EvalError& err) {
         return err;
     }
+}
+
+bool HasEnum(const ValueType& t) {
+    if (t.kind == ValueType::Kind::enum_) return true;
+    return t.elem && HasEnum(*t.elem);
+}
+
+std::string EnumNames(const ValueType& t) {
+    std::string s;
+    for (std::size_t k = 0; t.names && k < t.names->size(); ++k) s += (k ? ", " : "") + (*t.names)[k];
+    return s;
+}
+
+std::optional<EnumMisfit> FindEnumMisfit(const Value& v, const ValueType& t) {
+    if (t.kind == ValueType::Kind::enum_) {
+        if (v.IsBare()) {
+            if (t.HasName(v.tag->bare)) return std::nullopt;
+            if (!v.tag->unknown.empty()) return EnumMisfit{v.tag->bare, EnumNames(t), v.tag->file, Pos{v.tag->line, v.tag->col}};
+        }
+        if (v.IsEnum() && !t.HasName(v.Plain())) {
+            if (v.IsBare()) return EnumMisfit{v.Plain(), EnumNames(t), v.tag->file, Pos{v.tag->line, v.tag->col}};
+            return EnumMisfit{v.Plain(), EnumNames(t), {}, std::nullopt};
+        }
+        return std::nullopt;
+    }
+    if (!t.elem || !HasEnum(*t.elem) || v.IsBare()) return std::nullopt;
+    if (t.kind == ValueType::Kind::list && v.kind == Value::Kind::list) {
+        for (const auto& item : v.items) {
+            if (auto m = FindEnumMisfit(item, *t.elem)) return m;
+        }
+    }
+    if (t.kind == ValueType::Kind::map && v.kind == Value::Kind::map) {
+        for (const auto& en : v.entries) {
+            if (auto m = FindEnumMisfit(en.second, *t.elem)) return m;
+        }
+    }
+    return std::nullopt;
+}
+
+EvalError EnumMisfitError(const EnumMisfit& m, const std::string& what, const std::string& file, Pos pos) {
+    return EvalError{m.pos && !m.file.empty() ? m.file : file, m.pos ? *m.pos : pos, std::format("{} can't be {}; it is one of {}", what, m.name, m.names)};
+}
+
+Value EnumValues(const ValueType& t) {
+    std::vector<Value> values;
+    for (std::size_t k = 0; t.names && k < t.names->size(); ++k) values.push_back(Value::Enum((*t.names)[k], t.names));
+    return Value::List(std::move(values));
+}
+
+EvalError EnumWithAllowed(const std::string& file, Pos pos) {
+    return EvalError{file, pos, "an enum type lists its values, and takes no list of allowed values: remove the in [...]"};
+}
+
+std::variant<Value, EvalError> EvaluateFor(const Expr& e, const Scope& scope, const EvalContext& ctx, const ValueType& t, const std::string& what) {
+    if (!HasEnum(t) || IsTaskList(t)) return Evaluate(e, scope, ctx, t);
+    EvalContext names = ctx;
+    names.bare_names = true;
+    auto r = Evaluate(e, scope, names);
+    if (auto* err = std::get_if<EvalError>(&r)) return *err;
+    if (auto m = FindEnumMisfit(std::get<Value>(r), t)) return EnumMisfitError(*m, what, ctx.file, e.pos);
+    return Coerce(std::get<Value>(std::move(r)), t, e.pos, ctx);
 }
 
 std::variant<Value, EvalError> Coerce(Value v, const ValueType& t, Pos pos, const EvalContext& ctx) {
@@ -1636,6 +1912,14 @@ std::string oneOf(const std::vector<Value>& values) {
 
 }  // namespace
 
+namespace {
+std::string subjectType(const std::shared_ptr<const std::vector<std::string>>& names) {
+    ValueType t = ValueType::Of(ValueType::Kind::enum_);
+    t.names = names;
+    return t.String();
+}
+}  // namespace
+
 std::variant<const Body*, EvalError> MatchSwitch(const Stmt& s, const Scope& scope, const EvalContext& ctx) {
     auto r = Evaluate(*s.value, scope, ctx);
     if (auto* e = std::get_if<EvalError>(&r)) return *e;
@@ -1655,6 +1939,15 @@ std::variant<const Body*, EvalError> MatchSwitch(const Stmt& s, const Scope& sco
     else if (subject.kind == Value::Kind::boolean) possible = std::vector{Value::Bool(true), Value::Bool(false)};
     else if (!name.empty()) {  // a param, also a dotted one as cxx.shared (DSL-008)
         if (const auto* a = scope.Allowed(name)) possible = *a;
+    }
+    // A subject of an enum type has its type's names (DSL-041 rule 7): the
+    // case values are names of it, written bare.
+    std::shared_ptr<const std::vector<std::string>> names;
+    if (subject.IsEnum()) names = subject.tag->names;
+    else if (possible && !possible->empty() && possible->front().IsEnum()) names = possible->front().tag->names;
+    if (names) {
+        possible = std::vector<Value>{};
+        for (const auto& n : *names) possible->push_back(Value::Enum(n, names));
     }
     // A param with a range: the ints within it (DSL-043 rule 9).
     const IntRange* range = name.empty() ? nullptr : scope.Range(name);
@@ -1677,9 +1970,25 @@ std::variant<const Body*, EvalError> MatchSwitch(const Stmt& s, const Scope& sco
             continue;
         }
         for (const auto& ve : c.values) {
-            auto cv = Evaluate(*ve, Scope(), ctx);
+            std::variant<Value, EvalError> cv;
+            if (names && ve->kind == Expr::Kind::name && ve->parts.empty()) {
+                cv = Value::Enum(ve->text, names);  // one of the names or not, checked below
+            } else if (ve->kind == Expr::Kind::name) {
+                return EvalError{ctx.file, ve->pos,
+                                 std::format("the case {} is a name, and {} isn't of an enum type: its case values are literal values, a string, a number, true or "
+                                             "false",
+                                             ve->text, what())};
+            } else {
+                cv = Evaluate(*ve, Scope(), ctx);
+            }
             if (auto* e = std::get_if<EvalError>(&cv)) return *e;
             const Value& v = std::get<Value>(cv);
+            if (names && !v.IsEnum()) {
+                const bool named = v.kind == Value::Kind::string && v.IsPlainString() && std::find(names->begin(), names->end(), v.Plain()) != names->end();
+                return EvalError{ctx.file, ve->pos,
+                                 std::format("the case {} is a {}, and {} is an {}{}", v.String(), v.TypeName(), what(), subjectType(names),
+                                             named ? std::format(": write {} without the quotes", v.Plain()) : std::string())};
+            }
             if (possible && std::find(possible->begin(), possible->end(), v) == possible->end()) {
                 return EvalError{ctx.file, ve->pos, std::format("the case {} can never apply: {} is {}", v.String(), what(), oneOf(*possible))};
             }

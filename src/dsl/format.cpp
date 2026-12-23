@@ -21,8 +21,20 @@ std::string joined(const std::vector<std::string>& parts) {
     return s;
 }
 
+// enum { a, b, c } (DSL-041 rule 12): a space inside each brace, as maps
+// have; a type without names is enum {}.
+std::string enumText(const Type& t) {
+    std::string s = "enum {";
+    for (std::size_t k = 0; k < t.names.size(); ++k) {
+        s += k ? ", " : " ";
+        s += t.names[k].quoted ? "\"" + t.names[k].text + "\"" : t.names[k].text;
+    }
+    return s + (t.names.empty() ? "}" : " }") + (t.optional ? "?" : "");
+}
+
 // The ? of an optional type directly after it, path? (DSL-033).
 std::string typeText(const Type& t) {
+    if (t.is_enum) return enumText(t);
     if (t.args.empty()) return t.name + (t.optional ? "?" : "");
     std::string s = t.name + "<";
     for (std::size_t k = 0; k < t.args.size(); ++k) {

@@ -11,7 +11,8 @@ consteval std::size_t memberCount() {
 
 // What the codec of a value writes by hand: a member added to one of these
 // has to be added below.
-static_assert(memberCount<dsl::Value>() == 9);
+static_assert(memberCount<dsl::Value>() == 10);
+static_assert(memberCount<dsl::NameTag>() == 6);
 static_assert(memberCount<dsl::Segment>() == 3);
 
 // The first byte of a value: its kind in the low four bits, then which of
@@ -42,7 +43,7 @@ void Codec<dsl::Value>::Put(Writer& w, const dsl::Value& v) {
     const bool boolean = v.kind == K::boolean;
     const bool text = usesText(v.kind);
     const bool more = (!segments && !plain && !v.segments.empty()) || (!items && !v.items.empty()) || (!entries && !v.entries.empty()) ||
-                      (!number && v.i != 0) || (!boolean && v.b) || (!text && !v.text.empty());
+                      (!number && v.i != 0) || (!boolean && v.b) || (!text && !v.text.empty()) || v.tag;
     if (!v.producer.empty()) head |= hasProducer;
     if (v.place) head |= hasPlace;
     if (plain) head |= plainText;
@@ -64,6 +65,19 @@ void Codec<dsl::Value>::Put(Writer& w, const dsl::Value& v) {
         w.Int(v.i);
         w.Byte(v.b ? 1 : 0);
         w.Bytes(v.text);
+        // An enum value's type, or the name a value was written as (DSL-041).
+        w.Byte(v.tag ? (v.tag->names ? 2 : 1) : 0);
+        if (v.tag) {
+            if (v.tag->names) {
+                w.Uint(v.tag->names->size());
+                for (const auto& n : *v.tag->names) w.Bytes(n);
+            }
+            w.Bytes(v.tag->bare);
+            w.Bytes(v.tag->unknown);
+            w.Bytes(v.tag->file);
+            w.Int(v.tag->line);
+            w.Int(v.tag->col);
+        }
     }
 }
 
@@ -104,6 +118,23 @@ void Codec<dsl::Value>::Get(Reader& r, dsl::Value& v) {
         if (b > 1) r.Fail();
         v.b = b == 1;
         v.text = std::string(r.Bytes());
+        const std::uint8_t tagged = r.Byte();
+        if (tagged > 2) r.Fail();
+        if (r.ok && tagged) {
+            auto tag = std::make_shared<dsl::NameTag>();
+            if (tagged == 2) {
+                std::vector<std::string> names;
+                const std::size_t n = r.Count();
+                for (std::size_t k = 0; k < n && r.ok; ++k) names.emplace_back(r.Bytes());
+                tag->names = std::make_shared<const std::vector<std::string>>(std::move(names));
+            }
+            tag->bare = std::string(r.Bytes());
+            tag->unknown = std::string(r.Bytes());
+            tag->file = std::string(r.Bytes());
+            tag->line = static_cast<int>(r.Int());
+            tag->col = static_cast<int>(r.Int());
+            v.tag = std::move(tag);
+        }
     }
 }
 

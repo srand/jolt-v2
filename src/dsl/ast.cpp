@@ -6,7 +6,19 @@ namespace jolt::dsl {
 
 namespace {
 
+// enum { a, b, c } (DSL-041 rule 12): a space inside each brace, as maps
+// have; a type without names is enum {}.
+std::string dumpEnum(const Type& t) {
+    std::string s = "enum {";
+    for (std::size_t k = 0; k < t.names.size(); ++k) {
+        s += k ? ", " : " ";
+        s += t.names[k].quoted ? "\"" + t.names[k].text + "\"" : t.names[k].text;
+    }
+    return s + (t.names.empty() ? "}" : " }") + (t.optional ? "?" : "");
+}
+
 std::string dumpType(const Type& t) {
+    if (t.is_enum) return dumpEnum(t);
     if (t.args.empty()) return t.name + (t.optional ? "?" : "");
     std::string s = t.name + "<";
     for (std::size_t k = 0; k < t.args.size(); ++k) {

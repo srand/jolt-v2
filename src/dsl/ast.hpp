@@ -85,12 +85,24 @@ struct Expr {
     Trivia closing;                   // comments before the closing "]" or "}" of a multi-line one
 };
 
-// A type in a param declaration: bool, list<path>, map<string, int>, path?.
+// A name of an enum type as written (DSL-041): an identifier, or what
+// evaluation reports as not being one, a string ("c++17") or a dotted name
+// (tar.gz).
+struct EnumName {
+    std::string text;
+    Pos pos;
+    bool quoted = false;
+};
+
+// A type in a param declaration: bool, list<path>, map<string, int>, path?,
+// enum { a, b }.
 struct Type {
     std::string name;
     std::vector<Type> args;
     Pos pos;
     bool optional = false;  // T? (DSL-033)
+    bool is_enum = false;   // enum { names } (DSL-041); name is "enum"
+    std::vector<EnumName> names{};
 };
 
 struct Stmt;

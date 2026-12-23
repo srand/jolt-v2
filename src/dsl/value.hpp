@@ -11,6 +11,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <string_view>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -25,12 +26,14 @@ namespace jolt::dsl {
 // of list<task>, the type of a class's params that hold task references
 // (DSL-038), and of nothing else. layout is the type of a rule's params
 // whose value places files (DSL-039): a list<path> whose elements may each
-// carry a place.
+// carry a place. enum { a, b, ... } is a type whose values are the names it
+// lists (DSL-041).
 struct ValueType {
-    enum class Kind { string, boolean, integer, size, duration, path, list, map, tool, task, layout };
+    enum class Kind { string, boolean, integer, size, duration, path, list, map, tool, task, layout, enum_ };
     Kind kind = Kind::string;
     std::shared_ptr<const ValueType> elem;  // for list and map
     bool optional = false;                  // T? (DSL-033)
+    std::shared_ptr<const std::vector<std::string>> names{};  // for enum_: its names, in the order written (DSL-041)
 
     static ValueType Of(Kind k) { return ValueType{k, nullptr}; }
     static ValueType ListOf(ValueType e) { return ValueType{Kind::list, std::make_shared<ValueType>(std::move(e))}; }
@@ -40,6 +43,19 @@ struct ValueType {
         t.optional = true;
         return t;
     }
+    // enum { names... } (DSL-041).
+    static ValueType EnumOf(std::vector<std::string> names) {
+        ValueType t{Kind::enum_, nullptr};
+        t.names = std::make_shared<const std::vector<std::string>>(std::move(names));
+        return t;
+    }
+    // Whether name is one of an enum type's names.
+    bool HasName(std::string_view name) const;
+    // Whether the two are one type where two declarations of a param must
+    // agree: enum types with the same names, in any order (DSL-041 rule 6).
+    bool Same(const ValueType& o) const;
+    // A text that two types have in common exactly when they are Same.
+    std::string Key() const;
 
     // As written in recipes: list<path>, map<string, int>, path?.
     std::string String() const;
@@ -205,6 +221,34 @@ struct Placement {
     bool operator==(const Placement&) const = default;
 };
 
+// What a value carries about names (DSL-041).
+//
+// A value of an enum type is a string whose text is its name, with names,
+// the names of its type: it counts in fingerprints and is carried to
+// workers as that string, and evaluation tells it from a string by names.
+//
+// bare is set on the value of a single identifier written where the type
+// expected isn't known yet, as in a task-scope assignment or a binding of
+// a requires entry, whose param's type is known only when the value is
+// converted to it: the identifier, which an enum type that lists it takes
+// as its value, even when a param or local has that name (rule 3). The
+// value itself is what the name reads, which any other type takes; if
+// nothing has that name, unknown is the error of reading it, raised at
+// file, line and col when the value is converted to a type that doesn't
+// list the name.
+struct NameTag {
+    std::shared_ptr<const std::vector<std::string>> names;
+    std::string bare;
+    std::string unknown;
+    std::string file;
+    int line = 0;
+    int col = 0;
+    bool operator==(const NameTag& o) const {
+        return bare == o.bare && unknown == o.unknown && file == o.file && line == o.line && col == o.col &&
+               (names == o.names || (names && o.names && *names == *o.names));
+    }
+};
+
 struct Value {
     // tool: a program for a rule's tool param (DSL-008), host.<name> or
     // task <task>[@<config>]: text is the host program's or the task's
@@ -235,8 +279,14 @@ struct Value {
     // A path's place in a named artifact (DSL-037), if a placement operator
     // gave it one.
     std::shared_ptr<const Placement> place;
+    // An enum value's type, or the identifier the value was written as
+    // (DSL-041); see NameTag. Not part of operator==: an enum value equals
+    // one of another enum type with the same name.
+    std::shared_ptr<const NameTag> tag;
 
     static Value String(std::string s);
+    // The value name of an enum type with these names (DSL-041).
+    static Value Enum(std::string name, std::shared_ptr<const std::vector<std::string>> names);
     static Value Bool(bool b);
     static Value Int(std::int64_t i);
     static Value Size(std::int64_t bytes);
@@ -254,6 +304,10 @@ struct Value {
                       const std::string& file, int line, int col);
 
     bool IsNone() const { return kind == Kind::none; }
+    // A value of an enum type (DSL-041).
+    bool IsEnum() const { return tag && tag->names; }
+    // Written as a single identifier where its type wasn't known (NameTag).
+    bool IsBare() const { return tag && !tag->bare.empty(); }
 
     // A string without placeholders or paths.
     bool IsPlainString() const;

@@ -642,9 +642,11 @@ Value Server::completion(const std::string& uri, int line, int character) const 
         while (!lhs.empty() && lhs.back() == ' ') lhs.pop_back();
         lhs.erase(0, std::min(lhs.size(), lhs.find_first_not_of(' ')));
         bool optional = false;
+        std::string type;  // of what the value is given to, as written
         if (auto colon = lhs.find(':'); colon != std::string::npos) {
             // param <name>: T? = and let <name>: T? =
             optional = lhs.ends_with("?") && (lhs.starts_with("param ") || lhs.starts_with("let "));
+            if (lhs.starts_with("param ") || lhs.starts_with("let ")) type = lhs.substr(colon + 1);
         } else if (lhs.find(' ') == std::string::npos && !lhs.empty()) {
             const engine::SymbolParam* p = nullptr;
             if (useRule) {
@@ -658,8 +660,24 @@ Value Server::completion(const std::string& uri, int line, int character) const 
                 }
             }
             optional = p && p->type.ends_with("?");
+            if (p) type = p->type;
         }
         if (optional) add("none", kindKeyword, start, "no value");
+        // The names of an enum type where a value of it is expected
+        // (DSL-041 rule 12).
+        type.erase(0, std::min(type.size(), type.find_first_not_of(' ')));
+        if (type.starts_with("enum") && type.find('{') != std::string::npos && type.find('}') != std::string::npos) {
+            const std::string names = type.substr(type.find('{') + 1, type.find('}') - type.find('{') - 1);
+            for (std::size_t k = 0; k < names.size();) {
+                std::size_t comma = names.find(',', k);
+                if (comma == std::string::npos) comma = names.size();
+                std::string name = names.substr(k, comma - k);
+                name.erase(0, std::min(name.size(), name.find_first_not_of(' ')));
+                while (!name.empty() && name.back() == ' ') name.pop_back();
+                if (!name.empty()) add(name, kindConstant, start, "a value of " + type);
+                k = comma + 1;
+            }
+        }
     }
     // The locals visible where an expression may stand, as on the right
     // side of a statement (DSL-029).

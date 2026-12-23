@@ -453,6 +453,32 @@ private:
         Type ty;
         ty.pos = peek().pos;
         ty.name = expectName("a type").text;
+        // enum { a, b, c } (DSL-041). What isn't an identifier, a string
+        // or a dotted name, is kept as written for evaluation to name.
+        if (ty.name == "enum" && at(Tok::lbrace) && !peek().newline_before) {
+            next();
+            ty.is_enum = true;
+            while (!at(Tok::rbrace)) {
+                EnumName n;
+                n.pos = peek().pos;
+                if (at(Tok::string)) {
+                    n.text = next().text;
+                    n.quoted = true;
+                } else {
+                    if (!at(Tok::ident) && !at(Tok::integer)) expected("a name of the enum type, as in enum { debug, release }");
+                    n.text = next().text;
+                    while (at(Tok::dot) && !peek().newline_before) {
+                        next();
+                        if (!at(Tok::ident) && !at(Tok::integer)) expected("a name after \".\"");
+                        n.text += "." + next().text;
+                    }
+                }
+                ty.names.push_back(std::move(n));
+                if (!at(Tok::comma)) break;
+                next();
+            }
+            expect(Tok::rbrace, "\"}\" after the names of the enum type");
+        }
         if (at(Tok::lt)) {
             next();
             ty.args.push_back(parseType());
@@ -631,7 +657,14 @@ private:
             e->text = t.text;
             return e;
         }
-        expected("a literal value: a string, a number, true or false");
+        // A name of the subject's enum type (DSL-041 rule 6).
+        if (t.kind == Tok::ident && t.text != "none") {
+            next();
+            auto e = makeExpr(Expr::Kind::name, t.pos);
+            e->text = t.text;
+            return e;
+        }
+        expected("a literal value: a string, a number, true or false, or a name of an enum type");
     }
 
     Stmt parseHost() {

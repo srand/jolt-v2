@@ -1119,6 +1119,17 @@ private:
         return std::get<Value>(r);
     }
 
+    // A value given to a param whose type is known only when a rule reads
+    // it, as a task-scope assignment's: a single identifier keeps its name,
+    // which an enum type that lists it takes as its value (DSL-041 rule 3).
+    Value evalPiece(const Expr& e, const Scope& scope, const std::string& file, const std::string& dir) {
+        EvalContext c = contextAt(file, dir);
+        c.bare_names = true;
+        auto r = Evaluate(e, scope, c);
+        if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
+        return std::get<Value>(r);
+    }
+
     bool holds(const std::vector<Guard>& guards) const {
         if (guards.empty()) return true;
         auto r = GuardsHold(guards, *config_, ctx_);
@@ -1224,7 +1235,7 @@ private:
             // Only the task's own assignments must be declared by its rules
             // (DSL-019), and those of overrides, also of a base's (DSL-028).
             if (!inheritedPart_ || overridePart_) tv.from_task = true;
-            tv.pieces.push_back(Piece{s.op, eval(*s.value, scope, file_, dir_), file_, dir_, s.value->pos, false, originAt(partOrigin_, file_, s.pos)});
+            tv.pieces.push_back(Piece{s.op, evalPiece(*s.value, scope, file_, dir_), file_, dir_, s.value->pos, false, originAt(partOrigin_, file_, s.pos)});
             break;
         }
         case Stmt::Kind::inherit:
@@ -1467,7 +1478,7 @@ private:
                 continue;
             }
             b.assignments.emplace_back(joined(st.target),
-                                       Piece{st.op, eval(*st.value, scope, file_, dir_), file_, dir_, st.value->pos, false, originAt(partOrigin_, file_, st.pos)});
+                                       Piece{st.op, evalPiece(*st.value, scope, file_, dir_), file_, dir_, st.value->pos, false, originAt(partOrigin_, file_, st.pos)});
         }
     }
 
@@ -1627,7 +1638,7 @@ private:
                 Scope rs = readScope(*st->value, in, name, type, &src);
                 // An unset address that no file block sets for src gives no value.
                 if (std::string a = addressRead(*st->value, in.scope); !a.empty() && !rs.Find(a)) continue;
-                fresh.pieces.push_back(Piece{st->op, eval(*st->value, rs, in.file, in.dir), in.file, in.dir, st->value->pos, false, blockOrigin(in, st->pos)});
+                fresh.pieces.push_back(Piece{st->op, evalPiece(*st->value, rs, in.file, in.dir), in.file, in.dir, st->value->pos, false, blockOrigin(in, st->pos)});
             }
             earlier_ = nullptr;
             // += of a value only a file block sets appends to the default.
@@ -1798,6 +1809,11 @@ private:
                 }
             }
             if (!p.typed) {
+                // A name the param's enum type doesn't list (DSL-041 rule 4),
+                // where it is written.
+                if (auto m = FindEnumMisfit(p.op == "+=" && t.kind == ValueType::Kind::list && piece.kind != Value::Kind::list ? Value::List({piece}) : piece, t)) {
+                    throw Fail{EnumMisfitError(*m, std::format("the task \"{}\": {}", t_.name, name), p.file, p.pos)};
+                }
                 auto r = Coerce(std::move(piece), t, p.pos, contextAt(p.file, p.dir));
                 if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
                 piece = std::get<Value>(r);
@@ -2160,7 +2176,7 @@ private:
         resultReads(*p.later->expr, p.later->scope, p.file);
         Scope rs(&p.later->scope);
         addResults(*p.later->expr, p.later->scope, rs);
-        out.value = eval(*p.later->expr, rs, p.file, p.dir);
+        out.value = evalPiece(*p.later->expr, rs, p.file, p.dir);
         return out;
     }
 
@@ -2270,7 +2286,11 @@ private:
                     fail(p->file, s.pos, std::format("\"{}\" is a local, defined by its let on {} line {}, and a local can't be changed", s.target[0], l->file, l->pos.line));
                 }
             }
-            auto r = Evaluate(*s.value, locals, c);
+            // A preset's value is of the param the task gives it to: a
+            // single name may be a name of its enum type (DSL-041 rule 2).
+            EvalContext bare = c;
+            bare.bare_names = true;
+            auto r = Evaluate(*s.value, locals, bare);
             if (auto* err = std::get_if<EvalError>(&r)) throw Fail{*err};
             Piece piece{s.op, std::get<Value>(r), p->file, ownDir(p->file), s.value->pos, false, ValueOrigin{"preset", name, p->file, s.pos, false}};
             piece.fin = fin;
@@ -2866,7 +2886,7 @@ private:
             if (s.kind != Stmt::Kind::param) continue;
             const ValueType& type = types.at(s.name);
             const std::string address = Address(*def, s.name);
-            if (auto it = declared.find(address); it != declared.end() && it->second.first.String() != type.String()) {
+            if (auto it = declared.find(address); it != declared.end() && it->second.first.Key() != type.Key()) {
                 fail(def->file, s.pos,
                      std::format("the rules \"{}\" and \"{}\" both declare \"{}\", as {} and {}", it->second.second, def->name, address,
                                  it->second.first.String(), type.String()));
@@ -2877,7 +2897,7 @@ private:
             if (auto pd = pending.find(s.name); pd != pending.end()) {
                 earlier_ = &scope;
                 for (const auto& [k, st, b] : pd->second) {
-                    local[s.name].pieces[k].value = eval(*st->value, readScope(*st->value, *b, s.name, type), b->file, b->dir);
+                    local[s.name].pieces[k].value = evalPiece(*st->value, readScope(*st->value, *b, s.name, type), b->file, b->dir);
                     if (isBuiltin(*def, "tree") && s.name == "files") treeSourcesInWorkspace(local[s.name].pieces[k].value, *st->value, b->file, b->dir);  // FILES-001
                 }
                 earlier_ = nullptr;
@@ -2919,10 +2939,14 @@ private:
             // the error at the default (DSL-008 rule 39).
             std::optional<std::vector<Value>> allowed;
             if (s.allowed) {
+                if (type.kind == ValueType::Kind::enum_) throw Fail{EnumWithAllowed(def->file, s.allowed->pos)};  // DSL-041 rule 6
                 const Value list = eval(*s.allowed, Scope(), def->file, ownDir(def->file), ValueType::ListOf(type));
                 allowed = static_cast<const std::vector<Value>&>(list.items);
                 checkAllowed(s.name, address, v, *allowed, written.first, written.second);
             }
+            // An enum type's names are what its param can be: the possible
+            // values of a switch on it (DSL-041 rule 7).
+            if (type.kind == ValueType::Kind::enum_) allowed = static_cast<const std::vector<Value>&>(EnumValues(type).items);
             // The same for its range (DSL-043 rule 6); a range that can't be
             // one is an error of the declaration, whatever the value (rule 3).
             auto ranged = RangeOf(s, type, def->file);
@@ -4179,7 +4203,7 @@ private:
         d.pos = e.pos;
         const Expr* cur = &e;
         if (cur->kind == Expr::Kind::binding) {
-            for (const auto& en : cur->entries) d.bindings.push_back(Binding{en.key, eval(*en.value, scope, file, ownDir(file)), file, en.pos, ownDir(file), en.value->pos});
+            for (const auto& en : cur->entries) d.bindings.push_back(Binding{en.key, evalPiece(*en.value, scope, file, ownDir(file)), file, en.pos, ownDir(file), en.value->pos});
             cur = cur->args[0].get();
         }
         if (cur->kind == Expr::Kind::at_config) {

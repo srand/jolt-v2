@@ -275,7 +275,9 @@ hello/jolt.build:11:10: the case "widnows" can never apply: config.os is "linux"
 
 The possible values are known for:
 
-- a parameter with allowed values, a parameter with a
+- a parameter with allowed values, a value of an
+  [enum type](types.md#enum-types), whose case values are its names
+  written without quotes, a parameter with a
   [range](tasks.md#a-range-for-an-int-parameter), and a `bool`;
 - `config.os`: `linux`, `macos`, `windows`, `none`;
 - `config.toolchain`: `gcc`, `clang`, `msvc`;

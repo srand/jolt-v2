@@ -1,5 +1,6 @@
 #include "dsl/value.hpp"
 
+#include <algorithm>
 #include <format>
 #include <functional>
 #include <stdexcept>
@@ -27,8 +28,54 @@ std::string ValueType::String() const {
     case Kind::tool: return "tool";
     case Kind::task: return "task";
     case Kind::layout: return "layout";
+    case Kind::enum_: {
+        // As jolt fmt writes it (DSL-041 rule 12).
+        std::string s = "enum {";
+        for (std::size_t k = 0; names && k < names->size(); ++k) s += (k ? ", " : " ") + (*names)[k];
+        return s + (names && !names->empty() ? " }" : "}");
+    }
     }
     return "?";
+}
+
+bool ValueType::HasName(std::string_view name) const {
+    if (!names) return false;
+    for (const auto& n : *names) {
+        if (n == name) return true;
+    }
+    return false;
+}
+
+bool ValueType::Same(const ValueType& o) const {
+    if (kind != o.kind || optional != o.optional) return false;
+    if (kind == Kind::enum_) {
+        if (!names || !o.names || names->size() != o.names->size()) return false;
+        for (const auto& n : *names) {
+            if (!o.HasName(n)) return false;
+        }
+        return true;
+    }
+    if (static_cast<bool>(elem) != static_cast<bool>(o.elem)) return false;
+    return !elem || elem->Same(*o.elem);
+}
+
+std::string ValueType::Key() const {
+    if (kind == Kind::enum_ && names) {
+        std::vector<std::string> sorted = *names;
+        std::sort(sorted.begin(), sorted.end());
+        return ValueType::EnumOf(std::move(sorted)).String() + (optional ? "?" : "");
+    }
+    if (kind == Kind::list) return "list<" + elem->Key() + ">";
+    if (kind == Kind::map) return "map<string, " + elem->Key() + ">";
+    return String();
+}
+
+Value Value::Enum(std::string name, std::shared_ptr<const std::vector<std::string>> names) {
+    Value v = String(std::move(name));
+    auto tag = std::make_shared<NameTag>();
+    tag->names = std::move(names);
+    v.tag = std::move(tag);
+    return v;
 }
 
 Value Value::String(std::string s) {
@@ -137,7 +184,13 @@ std::string Value::Plain() const {
 
 std::string Value::TypeName() const {
     switch (kind) {
-    case Kind::string: return "string";
+    case Kind::string:
+        if (IsEnum()) {
+            ValueType t = ValueType::Of(ValueType::Kind::enum_);
+            t.names = tag->names;
+            return t.String();
+        }
+        return "string";
     case Kind::boolean: return "bool";
     case Kind::integer: return "int";
     case Kind::size: return "size";
@@ -156,6 +209,7 @@ std::string Value::TypeName() const {
 std::string Value::String() const {
     switch (kind) {
     case Kind::string: {
+        if (IsEnum()) return Plain();  // an enum value is written bare (DSL-041)
         std::string s = "\"";
         for (const auto& seg : segments) {
             switch (seg.kind) {
@@ -272,6 +326,7 @@ bool SamePlace(const Value& a, const Value& b) { return a.place == b.place || (a
 
 bool Identical(const Value& a, const Value& b) {
     if (a.kind != b.kind || a.b != b.b || a.i != b.i || a.text != b.text || a.producer != b.producer || !SamePlace(a, b)) return false;
+    if (a.tag != b.tag && !(a.tag && b.tag && *a.tag == *b.tag)) return false;
     if (!(a.segments == b.segments) || a.items.size() != b.items.size() || a.entries.size() != b.entries.size()) return false;
     if (!a.items.SharesWith(b.items)) {
         for (std::size_t k = 0; k < a.items.size(); ++k) {

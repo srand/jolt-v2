@@ -417,3 +417,11 @@ TEST_F(PythonTest, DSL033_S13_APythonJobGetsNoneAsNone) {
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << logs();
     EXPECT_EQ(versionH(), "True True True");
 }
+
+// DSL-041 rule 11: an enum value is a str holding its name.
+TEST_F(PythonTest, DSL041_APythonJobGetsAnEnumValueAsAStr) {
+    write("rules/gen.rules", "rule gen.version {\n  param version: string\n  param level: enum { all, extra } = extra\n\n  job {\n    outputs = [\"gen/version.h\"]\n    run     = python { import jolt; (out / \"gen/version.h\").write_text(f\"{type(level).__name__} {level} {jolt.params.level}\") }\n  }\n  export gen { files = outputs(\".h\") }\n}\n");
+    auto r = run();
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed << logs();
+    EXPECT_EQ(versionH(), "str extra extra");
+}

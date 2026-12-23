@@ -636,6 +636,8 @@ public:
                         p.allowed_text = dsl::FormatExpr(*st.allowed);
                         if (type) p.allowed = value(*st.allowed, r.file, dsl::ValueType::ListOf(*type));
                     }
+                    // An enum type's names are its param's allowed values (DSL-041 rule 10).
+                    if (type && type->kind == dsl::ValueType::Kind::enum_) p.allowed = dsl::EnumValues(*type);
                     if (st.range && type) {  // DSL-043
                         auto range = dsl::RangeOf(st, *type, r.file);
                         if (auto* rg = std::get_if<std::optional<dsl::IntRange>>(&range)) p.range = *rg;

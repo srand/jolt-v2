@@ -183,6 +183,12 @@ struct EvalContext {
     // attributes read are recorded (DSL-006).
     const Config* config = nullptr;
     std::set<std::string>* config_reads = nullptr;
+    // The value is converted to its param's type later, as a task-scope
+    // assignment's and a requires entry's binding: a single identifier is
+    // kept with its name (NameTag), so that an enum type that lists it
+    // takes it as its value (DSL-041 rule 3), and an unknown name is an
+    // error only when the value is converted.
+    bool bare_names = false;
     // The toolchain of the task's jobs has a sysroot: from its toolchain
     // task, or the configuration's sysroot attribute (DSL-016, CXX-004).
     bool toolchain_sysroot = false;
@@ -301,6 +307,35 @@ std::optional<EvalError> BlockLets(const std::vector<Stmt>& stmts, Scope& scope,
 // none, and the error for what, as "a param", named so.
 bool ReservedNamePart(const std::string& name);
 std::string ReservedNameMessage(const std::string& what, const std::string& name);
+
+// Enum types (DSL-041). Whether t is an enum type or a list or map of one:
+// a value expected to be of it is evaluated with its bare names kept.
+bool HasEnum(const ValueType& t);
+// What keeps v from being a value of t, where t has an enum type: a name
+// that t's enum type doesn't list, written bare or the value of another
+// enum type; nothing if t has no enum type or v has no such name. For an
+// error that names the param: name is the name, and file and pos where it
+// is written, if known.
+struct EnumMisfit {
+    std::string name;
+    std::string names;  // the type's names, as "default, all, extra"
+    std::string file;
+    std::optional<Pos> pos;
+};
+std::optional<EnumMisfit> FindEnumMisfit(const Value& v, const ValueType& t);
+// The error of a misfit for what, as the parameter "level" or
+// cxx.warnings: at the name where it is written, else in file at pos.
+EvalError EnumMisfitError(const EnumMisfit& m, const std::string& what, const std::string& file, Pos pos);
+// The enum values of an enum type, in its order: what a param of the type
+// can be, as the allowed values of one with in [...] are (DSL-041 rule 7).
+Value EnumValues(const ValueType& t);
+// The error of in [...] after an enum type (DSL-041 rule 6).
+EvalError EnumWithAllowed(const std::string& file, Pos pos);
+// Evaluate with the expected type t; a name t's enum type doesn't list is
+// an error that names what (DSL-041 rule 4).
+std::variant<Value, EvalError> EvaluateFor(const Expr& e, const Scope& scope, const EvalContext& ctx, const ValueType& t, const std::string& what);
+// The names of an enum type, as "default, all, extra".
+std::string EnumNames(const ValueType& t);
 
 // Converts v to type t, as Evaluate does with expected; pos is reported in errors.
 std::variant<Value, EvalError> Coerce(Value v, const ValueType& t, Pos pos, const EvalContext& ctx);

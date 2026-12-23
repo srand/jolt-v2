@@ -1124,6 +1124,89 @@ TEST(IDE001, DSL033_TheErrorsOfOptionalValuesAreMarkedAtTheirLocations) {
     EXPECT_EQ(tline, 2) << tmsg;
 }
 
+// ---- enum types (DSL-041 rule 12)
+
+namespace {
+
+const char* enumRules = "rule warn {\n  param warnings: enum { default, all, extra } = default\n  param name: string = \"x\"\n}\n";
+const char* enumText = "task lib {\n  use rule.warn\n  let level: enum { all, extra } = all\n  warn.warnings = extra\n}\n";
+
+}  // namespace
+
+TEST(IDE001, DSL041_TheNamesOfAnEnumTypeAreCompletedWhereItsValueIsExpected) {
+    Workspace ws;
+    writeFile(filepath::Join(ws.root, "rules", "warn.rules").str(), enumRules);
+    writeFile(filepath::Join(ws.root, "lib", "jolt.build").str(), enumText);
+    jolt::lsp::Server s;
+    std::string uri = ws.uri("lib/jolt.build");
+    s.Handle(open(uri, enumText));
+    s.Handle(change(uri, "task lib {\n  use rule.warn\n  warn.warnings = e\n}\n"));
+    auto out = s.Handle(at("textDocument/completion", 50, uri, 2, 19));
+    ASSERT_EQ(out.size(), 1u);
+    auto ls = labels(out[0]["result"]);
+    for (const char* n : {"default", "all", "extra"}) EXPECT_NE(std::find(ls.begin(), ls.end(), n), ls.end()) << n << ::testing::PrintToString(ls);
+    // Not for a string param.
+    s.Handle(change(uri, "task lib {\n  use rule.warn\n  warn.name = e\n}\n"));
+    auto str = s.Handle(at("textDocument/completion", 51, uri, 2, 15));
+    auto ss = labels(str[0]["result"]);
+    EXPECT_EQ(std::find(ss.begin(), ss.end(), "extra"), ss.end()) << ::testing::PrintToString(ss);
+    // In the rule's use block, and the default of a param of an enum type.
+    s.Handle(change(uri, "task lib {\n  use rule.warn {\n    warnings = e\n  }\n}\n"));
+    auto use = s.Handle(at("textDocument/completion", 52, uri, 2, 16));
+    auto us = labels(use[0]["result"]);
+    EXPECT_NE(std::find(us.begin(), us.end(), "extra"), us.end()) << ::testing::PrintToString(us);
+    s.Handle(change(uri, "task lib {\n  param p: enum { fast, small }? = f\n}\n"));
+    auto def = s.Handle(at("textDocument/completion", 53, uri, 1, 35));
+    auto ds = labels(def[0]["result"]);
+    EXPECT_NE(std::find(ds.begin(), ds.end(), "fast"), ds.end()) << ::testing::PrintToString(ds);
+    EXPECT_NE(std::find(ds.begin(), ds.end(), "small"), ds.end()) << ::testing::PrintToString(ds);
+    EXPECT_NE(std::find(ds.begin(), ds.end(), "none"), ds.end()) << ::testing::PrintToString(ds);
+}
+
+TEST(IDE001, DSL041_HoverShowsTheEnumType) {
+    Workspace ws;
+    writeFile(filepath::Join(ws.root, "rules", "warn.rules").str(), enumRules);
+    writeFile(filepath::Join(ws.root, "lib", "jolt.build").str(), enumText);
+    jolt::lsp::Server s;
+    std::string uri = ws.uri("lib/jolt.build");
+    s.Handle(open(uri, enumText));
+    auto rule = s.Handle(at("textDocument/hover", 54, uri, 1, 9));
+    ASSERT_TRUE(rule[0]["result"].IsObject());
+    std::string md(rule[0]["result"]["contents"]["value"].AsString());
+    EXPECT_NE(md.find("param warnings: enum { default, all, extra } = default"), std::string::npos) << md;
+    auto local = s.Handle(at("textDocument/hover", 55, uri, 2, 6));
+    ASSERT_TRUE(local[0]["result"].IsObject());
+    std::string lmd(local[0]["result"]["contents"]["value"].AsString());
+    EXPECT_NE(lmd.find("enum { all, extra }"), std::string::npos) << lmd;
+}
+
+TEST(IDE001, DSL041_TheErrorsOfEnumValuesAreMarkedAtTheirLocations) {
+    Workspace ws;
+    writeFile(filepath::Join(ws.root, "rules", "warn.rules").str(), enumRules);
+    const std::string text = "task lib {\n  use rule.warn\n  warn.warnings = pedantic\n}\n";
+    writeFile(filepath::Join(ws.root, "lib", "jolt.build").str(), text);
+    jolt::lsp::Server s;
+    auto out = s.Handle(open(ws.uri("lib/jolt.build"), text));
+    ASSERT_EQ(out.size(), 1u);
+    auto error = [](const Value::array& diags) -> std::pair<std::string, int> {
+        for (const auto& d : diags) {
+            if (d["severity"].AsNumber() == 1) return {std::string(d["message"].AsString()), static_cast<int>(d["range"]["start"]["line"].AsNumber())};
+        }
+        return {"(no error)", -1};
+    };
+    auto [msg, line] = error(out[0]["params"]["diagnostics"].AsArray());
+    EXPECT_NE(msg.find("pedantic"), std::string::npos) << msg;
+    EXPECT_NE(msg.find("default, all, extra"), std::string::npos) << msg;
+    EXPECT_EQ(line, 2) << msg;
+    // A string where the enum type's value is expected (rule 4).
+    const std::string quoted = "task lib {\n  use rule.warn\n  warn.warnings = \"all\"\n}\n";
+    auto q = s.Handle(change(ws.uri("lib/jolt.build"), quoted));
+    ASSERT_EQ(q.size(), 1u);
+    auto [qmsg, qline] = error(q[0]["params"]["diagnostics"].AsArray());
+    EXPECT_NE(qmsg.find("without the quotes"), std::string::npos) << qmsg;
+    EXPECT_EQ(qline, 2) << qmsg;
+}
+
 // DSL-038 rule 7: the entries of a class's list<task> param are requires
 // entries to the language server: go to definition opens the task, and
 // completion offers task names.
