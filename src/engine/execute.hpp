@@ -53,6 +53,27 @@ class Store;
 
 namespace jolt::engine {
 
+// What is kept of a compile's fingerprint (IDENT-004): the fingerprint, the
+// base fingerprint and the include record that gave it, and which file held
+// that record first.
+struct KeptFingerprint {
+    ident::Digest base{};
+    ident::Digest fingerprint{};
+    ident::Digest record{};
+    cache::LocalCache::RecordsMark mark;
+    bool operator==(const KeptFingerprint&) const = default;
+};
+// A task instance's kept fingerprints, in one file of the local cache: for
+// each of its jobs by name, those of at most MostKeptFingerprints keys, the
+// most recently used first (rule 9).
+inline constexpr std::size_t MostKeptFingerprints = 4;
+using KeptFingerprints = std::map<std::string, std::vector<std::pair<ident::Digest, KeptFingerprint>>>;
+// Nothing if none are kept, or what is there can't be read.
+std::optional<KeptFingerprints> ReadKeptFingerprints(const keep::Store& store, const std::string& instance);
+void WriteKeptFingerprints(const keep::Store& store, const std::string& instance, const KeptFingerprints& kept);
+// The file they are in.
+std::string KeptFingerprintsFile(const keep::Store& store, const std::string& instance);
+
 // The bin artifact of a tool's task (DSL-008): every file in it, the
 // executable among them.
 struct ToolFiles {
@@ -259,6 +280,8 @@ struct RunRequest {
     std::function<void(std::string_view text, bool to_stderr)> output;
     std::string name;     // as ENGINE-006 shows it: <task instance> <kind> <first output>
     std::string task;
+    // Its task instance, which its kept fingerprint is kept with (IDENT-004).
+    std::string instance;
     // The task's name in its own workspace, which its fingerprint holds,
     // when task is named under an include entry's namespace (DSL-030);
     // empty when that is task.
@@ -642,6 +665,11 @@ public:
         keptFps_ = store;
         checkKeptFps_ = check;
     }
+    // Once the lookups are done: marks the artifacts and include records
+    // of the kept fingerprints that were used as used (rule 6), which the
+    // lookups leave for now, and writes the task instances' kept
+    // fingerprints that changed.
+    void FinishKeptFingerprints();
 
     // The installed toolchain of a configuration, if the caller knows it:
     // a worker gives the toolchain whose identity the job needs (DIST-001,
@@ -1182,6 +1210,25 @@ private:
     };
     const keep::Store* keptFps_ = nullptr;
     bool checkKeptFps_ = false;
+    // A task instance's kept fingerprints, read once when its first compile
+    // is looked up: one read for them all, not one for each compile.
+    struct KeptGroup {
+        gopp::sync::Mutex mu;
+        std::string instance;
+        bool loaded = false;
+        bool dirty = false;
+        KeptFingerprints jobs;
+    };
+    struct KeptUse {
+        std::shared_ptr<KeptGroup> group;
+        std::string job;
+        ident::Digest key{};
+        KeptFingerprint kept;
+    };
+    gopp::sync::Mutex keptGroupsMu_;
+    std::map<std::string, std::shared_ptr<KeptGroup>> keptGroups_;
+    std::vector<KeptUse> keptUses_;
+    std::shared_ptr<KeptGroup> keptGroup(const std::string& instance);
     // One hash of a list of candidate headers, each one's path and content
     // now (IDENT-004 rules 2 and 3): once in a build for the storage the
     // compiles of a task share, while the jobs that generate some of them

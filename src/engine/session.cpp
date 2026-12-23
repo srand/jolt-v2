@@ -7322,6 +7322,7 @@ private:
                 d.req.name = std::format("{} github.release {}", name, label);
             }
             d.req.task = def.name;
+            d.req.instance = name;
             // Its fingerprints hold its name in its own workspace (DSL-030).
             d.req.fingerprint_task = def.local;
             d.req.task_dir = parentPath(def.file);
@@ -11151,6 +11152,7 @@ private:
     // Waits for the kept evaluations being written, and counts what was
     // written in the local cache's size, which may evict (rule 8).
     void finishKept() {
+        if (executor_) executor_->FinishKeptFingerprints();  // IDENT-004
         keptWrites_.Wait();
         if (!keptStore_ || !cache_) return;
         const std::uint64_t written = keptStore_->Written();

@@ -7517,46 +7517,171 @@ std::variant<std::vector<std::string>, std::string> Executor::toolchainLibraryDi
 // by keep the creating job, whose artifact holds the files.
 namespace {
 
-// What is kept of a compile's fingerprint (IDENT-004): the fingerprint, the
-// base fingerprint and the include record that gave it, and which file held
-// that record first.
-struct KeptFingerprint {
-    ident::Digest base{};
-    ident::Digest fingerprint{};
-    ident::Digest record{};
-    cache::LocalCache::RecordsMark mark;
+const std::string keptFingerprintsName(const std::string& instance) { return std::string("fingerprints\0", 13) + instance; }
+
+void putNumber(std::string& out, std::uint64_t v) {
+    for (std::size_t i = 0; i < 8; ++i) out.push_back(static_cast<char>((v >> (8 * i)) & 0xff));
+}
+void putDigest(std::string& out, const ident::Digest& d) { out.append(reinterpret_cast<const char*>(d.data()), d.size()); }
+
+struct KeptReader {
+    std::string_view in;
+    std::size_t at = 0;
+    bool ok = true;
+    std::uint64_t Number() {
+        if (!ok || in.size() - at < 8) {
+            ok = false;
+            return 0;
+        }
+        std::uint64_t v = 0;
+        for (std::size_t i = 0; i < 8; ++i) v |= static_cast<std::uint64_t>(static_cast<unsigned char>(in[at + i])) << (8 * i);
+        at += 8;
+        return v;
+    }
+    ident::Digest Digest() {
+        ident::Digest d{};
+        if (!ok || in.size() - at < d.size()) {
+            ok = false;
+            return d;
+        }
+        std::memcpy(d.data(), in.data() + at, d.size());
+        at += d.size();
+        return d;
+    }
+    std::string String() {
+        const std::uint64_t n = Number();
+        if (!ok || in.size() - at < n) {
+            ok = false;
+            return {};
+        }
+        std::string s(in.substr(at, n));
+        at += n;
+        return s;
+    }
 };
 
-std::optional<KeptFingerprint> readKeptFingerprint(const keep::Store& store, const std::string& name, const ident::Digest& key) {
-    auto bytes = store.Read(name, key);
-    KeptFingerprint k;
-    const std::size_t n = k.base.size();
-    if (!bytes || bytes->size() != 3 * n + 16) return std::nullopt;
-    std::memcpy(k.base.data(), bytes->data(), n);
-    std::memcpy(k.fingerprint.data(), bytes->data() + n, n);
-    std::memcpy(k.record.data(), bytes->data() + 2 * n, n);
-    auto number = [&](std::size_t at) {
-        std::uint64_t v = 0;
-        for (std::size_t i = 0; i < 8; ++i) v |= static_cast<std::uint64_t>(static_cast<unsigned char>((*bytes)[at + i])) << (8 * i);
-        return v;
-    };
-    k.mark.ino = number(3 * n);
-    k.mark.size = number(3 * n + 8);
-    return k;
-}
-
-void writeKeptFingerprint(const keep::Store& store, const std::string& name, const ident::Digest& key, const KeptFingerprint& k) {
-    std::string bytes;
-    bytes.append(reinterpret_cast<const char*>(k.base.data()), k.base.size());
-    bytes.append(reinterpret_cast<const char*>(k.fingerprint.data()), k.fingerprint.size());
-    bytes.append(reinterpret_cast<const char*>(k.record.data()), k.record.size());
-    for (std::uint64_t v : {k.mark.ino, k.mark.size}) {
-        for (std::size_t i = 0; i < 8; ++i) bytes.push_back(static_cast<char>((v >> (8 * i)) & 0xff));
-    }
-    store.Write(name, key, bytes);
-}
-
 }  // namespace
+
+std::string KeptFingerprintsFile(const keep::Store& store, const std::string& instance) {
+    return store.FileOf(keptFingerprintsName(instance), ident::Digest{});
+}
+
+std::optional<KeptFingerprints> ReadKeptFingerprints(const keep::Store& store, const std::string& instance) {
+    auto bytes = store.Read(keptFingerprintsName(instance), ident::Digest{});
+    if (!bytes) return std::nullopt;
+    KeptReader r{*bytes};
+    KeptFingerprints out;
+    const std::uint64_t jobs = r.Number();
+    for (std::uint64_t j = 0; r.ok && j < jobs; ++j) {
+        std::string name = r.String();
+        const std::uint64_t keys = r.Number();
+        if (!r.ok || keys > MostKeptFingerprints) return std::nullopt;
+        auto& of = out[std::move(name)];
+        for (std::uint64_t k = 0; r.ok && k < keys; ++k) {
+            const ident::Digest key = r.Digest();
+            KeptFingerprint f;
+            f.base = r.Digest();
+            f.fingerprint = r.Digest();
+            f.record = r.Digest();
+            f.mark.ino = r.Number();
+            f.mark.size = r.Number();
+            of.emplace_back(key, f);
+        }
+    }
+    if (!r.ok || r.at != bytes->size()) return std::nullopt;
+    return out;
+}
+
+void WriteKeptFingerprints(const keep::Store& store, const std::string& instance, const KeptFingerprints& kept) {
+    std::string out;
+    putNumber(out, kept.size());
+    for (const auto& [name, of] : kept) {
+        putNumber(out, name.size());
+        out += name;
+        putNumber(out, of.size());
+        for (const auto& [key, f] : of) {
+            putDigest(out, key);
+            putDigest(out, f.base);
+            putDigest(out, f.fingerprint);
+            putDigest(out, f.record);
+            putNumber(out, f.mark.ino);
+            putNumber(out, f.mark.size);
+        }
+    }
+    store.Write(keptFingerprintsName(instance), ident::Digest{}, out);
+}
+
+std::shared_ptr<Executor::KeptGroup> Executor::keptGroup(const std::string& instance) {
+    std::shared_ptr<KeptGroup> g;
+    {
+        std::lock_guard lock(keptGroupsMu_);
+        auto& e = keptGroups_[instance];
+        if (!e) {
+            e = std::make_shared<KeptGroup>();
+            e->instance = instance;
+        }
+        g = e;
+    }
+    std::lock_guard lock(g->mu);
+    if (!g->loaded) {
+        g->loaded = true;
+        if (auto read = ReadKeptFingerprints(*keptFps_, instance)) g->jobs = std::move(*read);
+    }
+    return g;
+}
+
+void Executor::FinishKeptFingerprints() {
+    if (!keptFps_) return;
+    std::vector<KeptUse> uses;
+    std::vector<std::shared_ptr<KeptGroup>> groups;
+    {
+        std::lock_guard lock(keptGroupsMu_);
+        uses.swap(keptUses_);
+        for (const auto& [name, g] : keptGroups_) groups.push_back(g);
+    }
+    // Each use is a few waits for the file system: many at once.
+    std::atomic<std::size_t> next{0};
+    gopp::sync::WaitGroup done;
+    const std::size_t workers = std::min<std::size_t>(uses.size(), 64);
+    for (std::size_t w = 0; w < workers; ++w) {
+        done.Add(1);
+        gopp::go([&] {
+            for (std::size_t k = next.fetch_add(1); k < uses.size(); k = next.fetch_add(1)) {
+                KeptUse& u = uses[k];
+                (void)cache_.Has(ident::Hex(u.kept.fingerprint));
+                const std::string base = ident::Hex(u.kept.base);
+                // Of its file if its record is still first there, or else
+                // moved first.
+                if (cache_.UseIncludeRecords(base, u.kept.mark)) continue;
+                for (const auto& rec : cache_.IncludeRecords(base)) {
+                    auto sorted = rec;
+                    std::sort(sorted.begin(), sorted.end(), [](const ident::ReadHeader& a, const ident::ReadHeader& b) { return a.path < b.path; });
+                    if (cache::IncludeRecordId(sorted) != u.kept.record) continue;
+                    cache_.MatchedIncludeRecord(base, rec);
+                    if (auto mark = cache_.IncludeRecordsMark(base)) {
+                        std::lock_guard lock(u.group->mu);
+                        if (auto j = u.group->jobs.find(u.job); j != u.group->jobs.end()) {
+                            for (auto& [key, f] : j->second) {
+                                if (key != u.key || f.fingerprint != u.kept.fingerprint) continue;
+                                f.mark = *mark;
+                                u.group->dirty = true;
+                            }
+                        }
+                    }
+                    break;
+                }
+            }
+            done.Done();
+        });
+    }
+    done.Wait();
+    for (const auto& g : groups) {
+        std::lock_guard lock(g->mu);
+        if (!g->dirty) continue;
+        g->dirty = false;
+        WriteKeptFingerprints(*keptFps_, g->instance, g->jobs);
+    }
+}
 
 static ident::JobInfluences createdByContent(const ident::JobInfluences& inf, const std::string& createdBy,
                                              const std::optional<std::map<std::string, cache::FileEntry>>& files, const RunRequest& req) {
@@ -9097,34 +9222,40 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     inf.taint = req.taint;
     // A fingerprint kept under the key of every influence as found now,
     // its candidate headers as one hash (IDENT-004 rules 2 and 4).
-    const std::string keptName = std::string("fingerprint\0", 12) + req.name;
+    std::shared_ptr<KeptGroup> keptOf;
     std::optional<ident::Digest> keptKey;
     std::optional<ident::Digest> keptFound;
     if (keptCandidates) {
         ident::JobInfluences k = createdByContent(inf, createdBy, creatingFiles, req);
         k.hosts.emplace_back("candidate headers", *keptCandidates);
         keptKey = ident::Fingerprint(k);
-        auto kept = readKeptFingerprint(*keptFps_, keptName, *keptKey);
-        // Its artifact is used (rule 6); without it, the lookup of
-        // IDENT-002 (rule 5).
-        if (kept && cache_.Has(ident::Hex(kept->fingerprint))) {
-            const std::string base = ident::Hex(kept->base);
-            // A use of the include record it came from (rule 6): of its
-            // file if it is still first there, or else moved first.
-            if (!cache_.UseIncludeRecords(base, kept->mark)) {
-                for (const auto& rec : cache_.IncludeRecords(base)) {
-                    auto sorted = rec;
-                    std::sort(sorted.begin(), sorted.end(), [](const ident::ReadHeader& a, const ident::ReadHeader& b) { return a.path < b.path; });
-                    if (cache::IncludeRecordId(sorted) != kept->record) continue;
-                    cache_.MatchedIncludeRecord(base, rec);
-                    if (auto mark = cache_.IncludeRecordsMark(base)) {
-                        kept->mark = *mark;
-                        writeKeptFingerprint(*keptFps_, keptName, *keptKey, *kept);
+        keptOf = keptGroup(req.instance.empty() ? req.task : req.instance);
+        std::optional<KeptFingerprint> kept;
+        {
+            std::lock_guard lock(keptOf->mu);
+            if (auto j = keptOf->jobs.find(req.name); j != keptOf->jobs.end()) {
+                auto& of = j->second;
+                auto it = std::find_if(of.begin(), of.end(), [&](const auto& e) { return e.first == *keptKey; });
+                if (it != of.end()) {
+                    kept = it->second;
+                    // The most recently used now (rule 9).
+                    if (it != of.begin()) {
+                        std::rotate(of.begin(), it, it + 1);
+                        keptOf->dirty = true;
                     }
-                    break;
                 }
             }
+        }
+        // Without its artifact, the lookup of IDENT-002 (rule 5).
+        if (kept && cache_.Contains(ident::Hex(kept->fingerprint))) {
             if (!checkKeptFps_) {
+                // Its artifact and the include record it came from are
+                // used (rule 6): marked so by FinishKeptFingerprints, not
+                // while the jobs that read this one wait for its lookup.
+                {
+                    std::lock_guard lock(keptGroupsMu_);
+                    keptUses_.push_back(KeptUse{keptOf, req.name, *keptKey, *kept});
+                }
                 debug(std::format("lookup {}: kept fingerprint {}: hit", req.name, ident::Hex(kept->fingerprint)));
                 res.fingerprint = kept->fingerprint;
                 res.hit = true;
@@ -9148,7 +9279,12 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         auto mark = cache_.IncludeRecordsMark(ident::Hex(base));
         if (!mark) return;
         k.mark = *mark;
-        writeKeptFingerprint(*keptFps_, keptName, *keptKey, k);
+        std::lock_guard lock(keptOf->mu);
+        auto& of = keptOf->jobs[req.name];
+        std::erase_if(of, [&](const auto& e) { return e.first == *keptKey; });
+        of.emplace(of.begin(), *keptKey, k);
+        if (of.size() > MostKeptFingerprints) of.resize(MostKeptFingerprints);
+        keptOf->dirty = true;
     };
     res.fingerprint = ident::Fingerprint(createdByContent(inf, createdBy, creatingFiles, req));
     std::string fp = ident::Hex(res.fingerprint);

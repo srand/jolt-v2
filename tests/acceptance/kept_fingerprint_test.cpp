@@ -1,8 +1,10 @@
 // End-to-end tests of kept fingerprints (IDENT-004): a compile none of whose
 // influences or candidate headers changed gets its fingerprint from what an
 // earlier build kept, and it is the fingerprint its include record gives.
+#include "engine/execute.hpp"
 #include "engine/session.hpp"
 #include "ident/hash.hpp"
+#include "keep/store.hpp"
 #include "sandbox/helper.hpp"
 
 #include <gopp/os.hpp>
@@ -146,16 +148,13 @@ config linux-amd64-gcc {
         const std::string rest = found.begin()->second.substr(std::string("kept fingerprint ").size());
         return {found.begin()->first, rest.substr(0, rest.find(':'))};
     }
-    // The files that hold the kept fingerprints of the job named name: in
-    // the directory of its name, in the workspace's directory of kept/.
-    std::vector<std::string> keptFiles(const std::string& name) const {
-        std::vector<std::string> out;
-        const std::string dir = jolt::ident::Hex(jolt::ident::HashBytes(std::string("fingerprint\0", 12) + name));
-        for (const auto& root : ReadDirNames(Join(cache, "kept"))) {
-            for (const auto& f : ReadDirNames(Join(cache, "kept", root, dir))) out.push_back(Join(cache, "kept", root, dir, f));
-        }
-        return out;
+    // Where this program's builds keep fingerprints: in the workspace's
+    // directory of kept/, as this build of Jolt.
+    jolt::keep::Store store() const {
+        auto [exe, err] = gopp::os::Executable();
+        return jolt::keep::Store(cache, ws, *jolt::ident::HashFile(exe.str()));
     }
+    static std::string instance(const std::string& task) { return task + "@linux-amd64-gcc"; }
 };
 
 }  // namespace
@@ -246,14 +245,9 @@ TEST_F(KeptFingerprintTest, IDENT004_S06_KeptFingerprintsThatCantBeReadAreIgnore
     built();
     auto second = run({"app"});
     ASSERT_EQ(second.exit_code, 0) << errors(second) << printed;
-    std::size_t overwritten = 0;
-    for (const char* source : {"a.cpp", "b.cpp"}) {
-        for (const auto& f : keptFiles(kept(source).first)) {
-            WriteFile(f, "other bytes");
-            ++overwritten;
-        }
-    }
-    ASSERT_EQ(overwritten, 2u) << printed;
+    const std::string file = jolt::engine::KeptFingerprintsFile(store(), instance("lib"));
+    ASSERT_TRUE(IsRegular(file)) << file;
+    ASSERT_TRUE(WriteFile(file, "other bytes"));
     auto r = run({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_EQ(executed(r, ""), 0u) << printed;
@@ -274,11 +268,18 @@ TEST_F(KeptFingerprintTest, IDENT004_S07_TheCheckFailsABuildWhoseKeptFingerprint
     ASSERT_EQ(second.exit_code, 0) << errors(second) << printed;
     // The kept fingerprint of a.cpp's compile replaced by that of b.cpp's.
     const auto a = kept("a.cpp"), b = kept("b.cpp");
-    const auto to = keptFiles(a.first), from = keptFiles(b.first);
-    ASSERT_EQ(to.size(), 1u) << printed;
-    ASSERT_EQ(from.size(), 1u) << printed;
     ASSERT_NE(a.second, b.second);
-    WriteFile(to[0], ReadFile(from[0]));
+    {
+        const auto st = store();
+        auto all = jolt::engine::ReadKeptFingerprints(st, instance("lib"));
+        ASSERT_TRUE(all.has_value());
+        ASSERT_EQ(all->count(a.first), 1u) << printed;
+        ASSERT_EQ(all->count(b.first), 1u) << printed;
+        ASSERT_EQ(all->at(a.first).size(), 1u);
+        ASSERT_EQ(all->at(b.first).size(), 1u);
+        all->at(a.first)[0].second = all->at(b.first)[0].second;
+        jolt::engine::WriteKeptFingerprints(st, instance("lib"), *all);
+    }
     gopp::os::Setenv("JOLT_CHECK_KEPT", "1");
     auto r = run({"lib"});
     gopp::os::Unsetenv("JOLT_CHECK_KEPT");
@@ -336,4 +337,34 @@ TEST_F(KeptFingerprintTest, IDENT004_AChangedHeaderThatNothingReadsRunsNoCompile
     auto again = run({"app"});
     ASSERT_EQ(again.exit_code, 0) << errors(again) << printed;
     EXPECT_TRUE(usesKept("a.cpp")) << printed;
+}
+
+// Rule 9: a job's fingerprints of at most 4 keys are kept, the most recently
+// used first, with those of its task instance's other jobs.
+TEST_F(KeptFingerprintTest, IDENT004_FourKeysAreKeptForAJobTheMostRecentlyUsedFirst) {
+    JOLT_SKIP_LINUX_WORKSPACE();
+    built();
+    const auto st = store();
+    std::string job;
+    for (int k = 1; k <= 5; ++k) {
+        write("app/main.cpp", "#include \"x.h\"\nint main() { return lib_a() - 1 + " + std::to_string(k) + " - " + std::to_string(k) + "; }\n");
+        auto r = run({"app"});
+        ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+        auto all = jolt::engine::ReadKeptFingerprints(st, instance("app"));
+        ASSERT_TRUE(all.has_value());
+        ASSERT_EQ(all->size(), 1u);
+        job = all->begin()->first;
+        EXPECT_EQ(all->begin()->second.size(), static_cast<std::size_t>(std::min(k + 1, 4))) << k;
+    }
+    // The source of two builds ago: its key is the third, and then the first.
+    write("app/main.cpp", "#include \"x.h\"\nint main() { return lib_a() - 1 + 3 - 3; }\n");
+    const auto before = *jolt::engine::ReadKeptFingerprints(st, instance("app"));
+    auto r = run({"app"});
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(executed(r, ""), 0u) << printed;
+    EXPECT_TRUE(usesKept("main.cpp")) << printed;
+    const auto after = *jolt::engine::ReadKeptFingerprints(st, instance("app"));
+    ASSERT_EQ(after.at(job).size(), 4u);
+    EXPECT_EQ(after.at(job)[0], before.at(job)[2]);
+    EXPECT_EQ(after.at(job)[1], before.at(job)[0]);
 }
