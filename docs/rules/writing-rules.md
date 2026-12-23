@@ -183,7 +183,8 @@ A param line has, in this order:
 2. a [type](../language/types.md);
 3. optionally `from <address>`: another address in task scope that the
    param reads (below);
-4. optionally `in [...]` with the allowed values;
+4. optionally `in [...]` with the allowed values, or, for an `int` param,
+   `in <min>..<max>` with the range of allowed values;
 5. optionally `= <default>`;
 6. optionally `per_file`, which lets a task give the param another value
    for some of its files (see [Per-file values](../language/file-blocks.md)).
@@ -220,6 +221,32 @@ allowed values. This holds for every rule, builtin or written in the
 workspace, wherever the value is assigned: task scope, a use block, a
 preset or a file block. A default outside the list is the same error at
 the default.
+
+An `int` param often has too many values to list. It declares a **range**
+instead: its lowest and highest allowed value, both included, with `..`
+between them. Either end may be left out, which means no limit on that
+side:
+
+```jolt
+rule example.pack {
+  param repeat: int in 1.. = 1 # 1 or more
+  param level: int in 0..9 = 6 # from 0 to 9
+  param memory: int in ..4096 = 512 # at most 4096
+}
+```
+
+A value outside the range is the same kind of error as a value outside a
+list, at the assignment that gives it. It names the limit in words:
+
+```text
+app/jolt.build:4:19: the task "app": example.level can't be 12; it is from 0 to 9
+```
+
+The bounds are numbers written out, not expressions, and only an `int`
+or `int?` param takes a range. `none` is always allowed for an `int?`
+param with a range. The page
+[Tasks, parameters and dependencies](../language/tasks.md#a-range-for-an-int-parameter)
+describes ranges in full.
 
 ### A default that reads the dependencies
 

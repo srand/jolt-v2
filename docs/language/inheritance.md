@@ -145,7 +145,8 @@ task hej : hello {
 ```
 
 A derived task may declare an inherited param again, with the same type,
-to give it another default or other allowed values. `hej` is `hello` with
+to give it another default, other allowed values or another
+[range](tasks.md#a-range-for-an-int-parameter). `hej` is `hello` with
 `sv` as the default language. Everything that reads `lang` is inherited
 and now sees `"sv"`, including the `requires` entry
 `greet { lang = lang }`:

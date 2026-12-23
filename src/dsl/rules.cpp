@@ -256,6 +256,15 @@ std::variant<RuleFile, Error> CollectRules(std::shared_ptr<const File> f) {
                                              st.name, *st.address, *st.address)};
                 }
                 if (st.kind == Stmt::Kind::param && st.address) def.addresses.emplace(st.name, *st.address);
+                // A range that can't be one is an error of the declaration,
+                // whether or not a task uses the rule (DSL-043 rule 3).
+                if (st.kind == Stmt::Kind::param && st.range) {
+                    auto ty = TypeFromAst(st.type, f->path, st.name, true, true);
+                    if (auto* type = std::get_if<ValueType>(&ty)) {
+                        auto range = RangeOf(st, *type, f->path);
+                        if (auto* e = std::get_if<EvalError>(&range)) return *e;
+                    }
+                }
             }
             // A tool line and a param of one name: ${<name>} would name
             // both (DSL-008).
@@ -1508,6 +1517,16 @@ private:
         fail(file, pos, std::format("the task \"{}\": {} can't be {}; it is one of {}", t_.name, param, v.String(), list));
     }
 
+    // The same for a value outside the param's range, naming the limit in
+    // words (DSL-043 rule 6); none isn't checked against it (rule 7).
+    void checkRange(const std::string& name, const std::string& address, const Value& v, const IntRange& range, const std::string& file,
+                    Pos pos) const {
+        if (v.kind != Value::Kind::integer || range.Contains(v.i)) return;
+        std::string param = address;
+        if (auto ps = sources_.find(name); ps != sources_.end() && !ps->second.block.empty()) param = std::format("{} ({})", name, address);
+        fail(file, pos, std::format("the task \"{}\": {} can't be {}; it is {}", t_.name, param, v.i, range.Words()));
+    }
+
     // A per_file param's value for one source: the rule's value with the
     // matching file blocks applied in written order, which set it by its
     // address (DSL-012); nothing if none match. They are task-scope values
@@ -1578,6 +1597,7 @@ private:
                     if (s.name == name) break;
                     if (const Value* v = scope.Find(s.name)) e.Set(s.name, *v);
                     if (const auto* allowed = scope.Allowed(s.name)) e.SetAllowed(s.name, *allowed);
+                    if (const auto* range = scope.Range(s.name)) e.SetRange(s.name, *range);
                 }
                 cached = earlierCache_.emplace(name, std::move(e)).first;
             }
@@ -1661,7 +1681,10 @@ private:
         Value v = combine(address, tv, paramTypes_.at(name));
         // Its allowed values, checked at the file block's assignment that
         // gives it, or else at the use block's (DSL-008 rule 39).
-        if (const auto* allowed = scope.Allowed(name)) {
+        // Its range is checked at the same place (DSL-043 rule 6).
+        const auto* allowed = scope.Allowed(name);
+        const auto* range = scope.Range(name);
+        if (allowed || range) {
             std::pair<std::string, Pos> at{t_.file, {}};
             for (const auto& entry : ps.block) {
                 if (entry.stmt && entry.stmt->value) at = {entry.block ? entry.block->file : use_->file, entry.stmt->value->pos};
@@ -1671,7 +1694,8 @@ private:
                     if (n == address || ps.reads.contains(n)) at = {piece.file, piece.pos};
                 }
             }
-            checkAllowed(name, address, v, *allowed, at.first, at.second);
+            if (allowed) checkAllowed(name, address, v, *allowed, at.first, at.second);
+            if (range) checkRange(name, address, v, *range, at.first, at.second);
         }
         return v;
     }
@@ -2899,6 +2923,12 @@ private:
                 allowed = static_cast<const std::vector<Value>&>(list.items);
                 checkAllowed(s.name, address, v, *allowed, written.first, written.second);
             }
+            // The same for its range (DSL-043 rule 6); a range that can't be
+            // one is an error of the declaration, whatever the value (rule 3).
+            auto ranged = RangeOf(s, type, def->file);
+            if (auto* e = std::get_if<EvalError>(&ranged)) fail(e->path, e->pos, e->message);
+            const std::optional<IntRange> range = std::get<std::optional<IntRange>>(ranged);
+            if (range) checkRange(s.name, address, v, *range, written.first, written.second);
             if (s.name == "sources" && v.kind == Value::Kind::list) {
                 received_.insert(received_.end(), v.items.begin(), v.items.end());
                 receivedHere = v.items;
@@ -2911,6 +2941,7 @@ private:
             if (type.kind == ValueType::Kind::tool) v = toolParam(s.name, v, written.first, written.second, run);
             scope.Set(s.name, std::move(v));
             if (allowed) scope.SetAllowed(s.name, *allowed);
+            if (range) scope.SetRange(s.name, *range);
             if (s.per_file) {
                 perFile_.insert(address);
                 perFileHere_.emplace(s.name, address);

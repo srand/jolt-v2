@@ -172,6 +172,7 @@ std::string render(const Inspection& in, engine::InspectLevel level) {
     for (const auto& p : in.params) {
         std::string decl = p.name + ": " + p.type;
         if (p.allowed) decl += " in " + text(*p.allowed);
+        if (p.range) decl += " in " + p.range->Text();  // DSL-043
         if (p.default_value) decl += " = " + text(*p.default_value);
         o += "  " + decl;
         if (p.value) {
@@ -411,6 +412,7 @@ std::string renderDefinitions(const std::vector<engine::Definition>& defs) {
             for (const auto& p : d.params) {
                 std::string decl = p.name + ": " + p.type;
                 if (!p.allowed_text.empty()) decl += " in " + p.allowed_text;
+                if (p.range) decl += " in " + p.range->Text();  // DSL-043
                 if (p.has_default) decl += " = " + p.default_text;
                 if (p.per_file) decl += " per_file";
                 o += "  " + decl + "\n";
@@ -444,6 +446,15 @@ std::string renderDefinitions(const std::vector<engine::Definition>& defs) {
     return o;
 }
 
+// The bounds of a param's range, as the fields min and max of its JSON
+// object (DSL-043 rule 10, contracts/inspect.schema.json); empty without one.
+std::string bounds(const std::optional<dsl::IntRange>& range) {
+    std::string s;
+    if (range && range->min) s += ",\"min\":" + std::to_string(*range->min);
+    if (range && range->max) s += ",\"max\":" + std::to_string(*range->max);
+    return s;
+}
+
 std::string renderDefinitionsJson(const std::vector<engine::Definition>& defs) {
     auto strings = [](const std::vector<std::string>& v) { return array(v, [](const std::string& x) { return quote(x); }); };
     return "{\"definitions\":" + array(defs, [&](const engine::Definition& d) {
@@ -455,6 +466,7 @@ std::string renderDefinitionsJson(const std::vector<engine::Definition>& defs) {
                    s += ",\"params\":" + array(d.params, [](const engine::Definition::Param& p) {
                             std::string x = "{\"name\":" + quote(p.name) + ",\"type\":" + quote(p.type);
                             if (!p.allowed_text.empty()) x += ",\"allowed\":" + (p.allowed ? json(*p.allowed) : "[" + quote(p.allowed_text) + "]");
+                            x += bounds(p.range);
                             if (p.has_default) x += ",\"default\":" + (p.default_value ? json(*p.default_value) : quote(p.default_text));
                             return x + ",\"per_file\":" + (p.per_file ? "true" : "false") + ",\"doc\":" + quote(p.doc) + "}";
                         });
@@ -480,6 +492,7 @@ std::string renderJson(const Inspection& in) {
     o += ",\"parameters\":" + array(in.params, [](const Inspection::Param& p) {
         std::string s = "{\"name\":" + quote(p.name) + ",\"type\":" + quote(p.type) + ",\"doc\":" + quote(p.doc);
         if (p.allowed) s += ",\"allowed\":" + json(*p.allowed);
+        s += bounds(p.range);
         if (p.default_value) s += ",\"default\":" + json(*p.default_value);
         if (p.value) s += ",\"value\":" + json(*p.value) + ",\"is_default\":" + (p.is_default ? "true" : "false");
         // A value that -d gives carries the origin of the option (DSL-004 rule 25).

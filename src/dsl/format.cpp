@@ -135,6 +135,7 @@ private:
             std::string t = "param " + s.name + ": " + typeText(s.type);
             if (s.address) t += " from " + *s.address;
             if (s.allowed) t += " in " + expr(*s.allowed, level);
+            if (s.range) t += " in " + s.range->Text();  // DSL-043
             if (s.value) t += " = " + expr(*s.value, level);
             if (s.per_file) t += " per_file";
             return t;

@@ -1149,3 +1149,43 @@ TEST(DSL038, TheLanguageServerTreatsListOfTaskEntriesAsRequiresEntries) {
     EXPECT_NE(std::find(ls.begin(), ls.end(), "lib"), ls.end());
     EXPECT_NE(std::find(ls.begin(), ls.end(), "net"), ls.end());
 }
+
+// DSL-043: a value outside an int param's range that a requires entry
+// gives is shown at that value, and the hover of the param shows its range
+// where it shows allowed values (rule 10).
+TEST(DSL043, S03_AValueOutsideTheRangeInARequiresEntryIsShownAtThatValue) {
+    Workspace ws;
+    mkdirAll(filepath::Join(ws.root, "app").str());
+    writeFile(filepath::Join(ws.root, "lib", "jolt.build").str(), "task lib {\n  param jobs: int in 1..64 = 4\n}\n");
+    jolt::lsp::Server s;
+    auto out = s.Handle(open(ws.uri("app/jolt.build"), "# The application.\ntask app {\n  # its library\n  requires = [lib { jobs = 65 }]\n}\n"));
+    ASSERT_EQ(out.size(), 1u);
+    const auto& diags = out[0]["params"]["diagnostics"].AsArray();
+    auto error = std::find_if(diags.begin(), diags.end(), [](const Value& d) { return d["severity"].AsNumber() == 1; });
+    ASSERT_NE(error, diags.end());
+    std::string message((*error)["message"].AsString());
+    EXPECT_NE(message.find("the parameter \"jobs\" of \"lib\" can't be 65; it is from 1 to 64"), std::string::npos) << message;
+    EXPECT_EQ((*error)["range"]["start"]["line"].AsNumber(), 3) << message;
+    EXPECT_EQ((*error)["range"]["start"]["character"].AsNumber(), 27) << message;
+}
+
+TEST(DSL043, S14_HoverShowsTheRangeOfAParam) {
+    Workspace ws;
+    const std::string rules = "rule gen.run {\n  # How often it runs.\n  param repeat: int in 1.. = 1\n\n  job {\n    outputs = [\"x.txt\"]\n    run     = [\"gen\", \"${repeat}\"]\n  }\n}\n";
+    const std::string text = "task lib {\n  param jobs: int in 1..64 = 4\n  use rule.gen.run {\n    repeat = jobs\n  }\n}\n";
+    writeFile(filepath::Join(ws.root, "rules", "gen.rules").str(), rules);
+    writeFile(filepath::Join(ws.root, "lib", "jolt.build").str(), text);
+    jolt::lsp::Server s;
+    std::string uri = ws.uri("lib/jolt.build");
+    s.Handle(open(uri, text));
+    // Over jobs, read in the use block.
+    auto param = s.Handle(at("textDocument/hover", 51, uri, 3, 14));
+    ASSERT_TRUE(param[0]["result"].IsObject());
+    std::string md(param[0]["result"]["contents"]["value"].AsString());
+    EXPECT_NE(md.find("param jobs: int in 1..64 = 4"), std::string::npos) << md;
+    // Over the rule's param, by its short name in the use block.
+    auto rule = s.Handle(at("textDocument/hover", 52, uri, 3, 6));
+    ASSERT_TRUE(rule[0]["result"].IsObject());
+    std::string rmd(rule[0]["result"]["contents"]["value"].AsString());
+    EXPECT_NE(rmd.find("param repeat: int in 1.. = 1"), std::string::npos) << rmd;
+}

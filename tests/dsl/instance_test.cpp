@@ -6,7 +6,10 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdint>
+#include <format>
 #include <memory>
+#include <optional>
 #include <string>
 #include <variant>
 #include <vector>
@@ -143,4 +146,67 @@ TEST(DSL004, CommandLineTextThatIsntOfTheParametersTypeIsAnError) {
         ASSERT_TRUE(std::holds_alternative<Error>(r)) << k << "=" << v;
         EXPECT_NE(std::get<Error>(r).message.find("\"" + v + "\" isn't one"), std::string::npos) << std::get<Error>(r).message;
     }
+}
+
+// ---- DSL-043: an int param's range
+
+// Both ends of a range are included, and an open end has no limit.
+TEST(DSL043, ARangeAllowsItsBoundsAndWhatIsBetweenThem) {
+    TaskDef t = task("task lib {\n  param jobs: int in 2..4 = 2\n  param low: int in 3.. = 3\n  param high: int in ..5 = 0\n}\n");
+    for (const char* v : {"2", "3", "4"}) EXPECT_TRUE(std::holds_alternative<BoundParams>(bind(t, {{"jobs", v}}))) << v;
+    for (const char* v : {"0", "1", "5", "999999999999999999"}) {
+        auto r = bind(t, {{"jobs", v}});
+        ASSERT_TRUE(std::holds_alternative<Error>(r)) << v;
+        EXPECT_NE(std::get<Error>(r).message.find(std::string("the parameter \"jobs\" of \"lib\" can't be ") + v + "; it is from 2 to 4"), std::string::npos)
+            << std::get<Error>(r).message;
+    }
+    EXPECT_TRUE(std::holds_alternative<BoundParams>(bind(t, {{"low", "3"}})));
+    EXPECT_TRUE(std::holds_alternative<BoundParams>(bind(t, {{"low", "999999999999999999"}})));
+    auto low = bind(t, {{"low", "2"}});
+    ASSERT_TRUE(std::holds_alternative<Error>(low));
+    EXPECT_NE(std::get<Error>(low).message.find("can't be 2; it is at least 3"), std::string::npos) << std::get<Error>(low).message;
+    EXPECT_TRUE(std::holds_alternative<BoundParams>(bind(t, {{"high", "0"}})));
+    EXPECT_TRUE(std::holds_alternative<BoundParams>(bind(t, {{"high", "5"}})));
+    auto high = bind(t, {{"high", "6"}});
+    ASSERT_TRUE(std::holds_alternative<Error>(high));
+    EXPECT_NE(std::get<Error>(high).message.find("can't be 6; it is at most 5"), std::string::npos) << std::get<Error>(high).message;
+}
+
+// The command line's value, as -d checks it (rule 5).
+TEST(DSL043, ParamFromTextChecksTheRange) {
+    TaskDef t = task("task lib {\n  param jobs: int in 1..64 = 4\n  param retries: int? in 1.. = none\n}\n");
+    auto ps = std::get<std::vector<ParamDecl>>(DeclaredParams(t));
+    ASSERT_EQ(ps.size(), 2u);
+    ASSERT_TRUE(ps[0].range);
+    EXPECT_EQ(ps[0].range->min, std::optional<std::int64_t>(1));
+    EXPECT_EQ(ps[0].range->max, std::optional<std::int64_t>(64));
+    EXPECT_EQ(ps[0].range->Text(), "1..64");
+    EXPECT_EQ(ps[1].range->Text(), "1..");
+    EXPECT_FALSE(ps[0].allowed);
+    auto bad = ParamFromText(t, ps[0], "65");
+    ASSERT_TRUE(std::holds_alternative<std::string>(bad));
+    EXPECT_EQ(std::get<std::string>(bad), "the parameter \"jobs\" of \"lib\" can't be 65; it is from 1 to 64");
+    EXPECT_TRUE(std::holds_alternative<Value>(ParamFromText(t, ps[0], "64")));
+    // none isn't checked against the range (rule 7).
+    auto none = ParamFromText(t, ps[1], "none", true);
+    ASSERT_TRUE(std::holds_alternative<Value>(none));
+    EXPECT_TRUE(std::get<Value>(none).IsNone());
+}
+
+// The errors of the declaration (rule 3).
+TEST(DSL043, ARangeThatAllowsNothingOrIsntOfAnIntParamIsAnError) {
+    auto err = [](const std::string& decl) {
+        TaskDef t = task("task lib {\n  param jobs: " + decl + "\n}\n");
+        auto r = DeclaredParams(t);
+        if (!std::holds_alternative<Error>(r)) return std::string("no error");
+        const Error& e = std::get<Error>(r);
+        return std::format("{}:{}: {}", e.pos.line, e.pos.col, e.message);
+    };
+    // At the range: line 2, column 22.
+    EXPECT_EQ(err("int in 9..0"), "2:22: the range 9..0 of the param \"jobs\" allows no value: 9 is larger than 0");
+    EXPECT_EQ(err("bool in ..1"), "2:23: the param \"jobs\" is a bool: a range, as ..1, is for an int param");
+    EXPECT_EQ(err("duration in 1.."), "2:27: the param \"jobs\" is a duration: a range, as 1.., is for an int param");
+    EXPECT_NE(err("int in 1..99999999999999999999").find("too large"), std::string::npos) << err("int in 1..99999999999999999999");
+    EXPECT_EQ(err("int in 0..0"), "no error");
+    EXPECT_EQ(err("int? in 7..7 = none"), "no error");
 }

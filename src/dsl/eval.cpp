@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <format>
 #include <set>
+#include <tuple>
 
 #include <gopp/os.hpp>
 #include <gopp/path/filepath.hpp>
@@ -120,6 +121,47 @@ const std::vector<Value>* Scope::Allowed(const std::string& name) const {
         return it == s->allowed_.end() ? nullptr : &it->second;
     }
     return nullptr;
+}
+
+const IntRange* Scope::Range(const std::string& name) const {
+    for (const Scope* s = this; s; s = s->parent_) {
+        if (!s->vars_.contains(name)) continue;
+        auto it = s->ranges_.find(name);
+        return it == s->ranges_.end() ? nullptr : &it->second;
+    }
+    return nullptr;
+}
+
+std::string IntRange::Text() const {
+    return (min ? std::to_string(*min) : std::string()) + ".." + (max ? std::to_string(*max) : std::string());
+}
+
+std::string IntRange::Words() const {
+    if (min && max) return std::format("from {} to {}", *min, *max);
+    return min ? std::format("at least {}", *min) : std::format("at most {}", max.value_or(0));
+}
+
+std::variant<std::optional<IntRange>, EvalError> RangeOf(const Stmt& param, const ValueType& type, const std::string& file) {
+    if (!param.range) return std::optional<IntRange>();
+    const ParamRange& r = *param.range;
+    if (type.kind != ValueType::Kind::integer) {
+        return EvalError{file, r.pos, std::format("the param \"{}\" is a {}: a range, as {}, is for an int param", param.name, type.String(), r.Text())};
+    }
+    IntRange out;
+    for (auto [text, pos, bound] : {std::tuple{&r.min, r.min_pos, &out.min}, std::tuple{&r.max, r.max_pos, &out.max}}) {
+        if (!*text) continue;
+        std::int64_t v = 0;
+        for (char c : **text) {
+            if (v > (INT64_MAX - (c - '0')) / 10) return EvalError{file, pos, std::format("the number {} is too large", **text)};
+            v = v * 10 + (c - '0');
+        }
+        *bound = v;
+    }
+    if (out.min && out.max && *out.min > *out.max) {
+        return EvalError{file, r.pos,
+                         std::format("the range {} of the param \"{}\" allows no value: {} is larger than {}", r.Text(), param.name, *out.min, *out.max)};
+    }
+    return std::optional<IntRange>(out);
 }
 
 std::optional<std::string> ResolvePath(const std::string& dir, const std::string& rel) {
@@ -1614,6 +1656,8 @@ std::variant<const Body*, EvalError> MatchSwitch(const Stmt& s, const Scope& sco
     else if (!name.empty()) {  // a param, also a dotted one as cxx.shared (DSL-008)
         if (const auto* a = scope.Allowed(name)) possible = *a;
     }
+    // A param with a range: the ints within it (DSL-043 rule 9).
+    const IntRange* range = name.empty() ? nullptr : scope.Range(name);
     // For an error only: a switch in a for each is matched once for each
     // element.
     auto what = [&] { return name.empty() ? FormatExpr(*s.value) : name; };
@@ -1638,6 +1682,9 @@ std::variant<const Body*, EvalError> MatchSwitch(const Stmt& s, const Scope& sco
             const Value& v = std::get<Value>(cv);
             if (possible && std::find(possible->begin(), possible->end(), v) == possible->end()) {
                 return EvalError{ctx.file, ve->pos, std::format("the case {} can never apply: {} is {}", v.String(), what(), oneOf(*possible))};
+            }
+            if (range && (v.kind != Value::Kind::integer || !range->Contains(v.i))) {
+                return EvalError{ctx.file, ve->pos, std::format("the case {} can never apply: {} is {}", v.String(), what(), range->Words())};
             }
             for (const auto& o : seen) {
                 if (o.index != k && o.value == v) {

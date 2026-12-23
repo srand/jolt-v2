@@ -7292,3 +7292,40 @@ requirements:
       # Rules 6 and 7, the -I and -L directories in the sysroot.
       - kind: unit
         ref: tests/pkgconfig/pkgconfig_test.cpp#DSL040
+  - id: DSL-043
+    implementation:
+      - src/dsl/lexer.hpp
+      - src/dsl/lexer.cpp
+      - src/dsl/ast.hpp
+      - src/dsl/ast.cpp
+      - src/dsl/parser.cpp
+      - src/dsl/format.cpp
+      - src/dsl/eval.hpp
+      - src/dsl/eval.cpp
+      - src/dsl/task.hpp
+      - src/dsl/task.cpp
+      - src/dsl/rules.cpp
+      - src/engine/session.hpp
+      - src/engine/session.cpp
+      - src/cli/inspect.cpp
+    evidence:
+      # S01-S14, S16 and S17, through sessions and the command line.
+      - kind: acceptance
+        ref: tests/acceptance/range_test.cpp#RangeTest.DSL043
+      # S03 and S14 in the language server: the error at the value, and the hover.
+      - kind: acceptance
+        ref: tests/lsp/server_test.cpp#DSL043
+      # S15, jolt inspect --json against contracts/inspect.schema.json.
+      - kind: acceptance
+        ref: tests/acceptance/inspect_test.cpp#InspectTest.DSL043_S15_JoltInspectJsonGivesTheBoundsAsMinAndMax
+      - kind: contract
+        ref: tests/acceptance/inspect_test.cpp#InspectTest.DSL043_S15_JoltInspectJsonGivesTheBoundsAsMinAndMax
+      # The bounds, the errors of the declaration, the syntax, the format and the switch check.
+      - kind: unit
+        ref: tests/dsl/instance_test.cpp#DSL043
+      - kind: unit
+        ref: tests/dsl/parser_test.cpp#DSL043Parser
+      - kind: unit
+        ref: tests/dsl/format_test.cpp#DSL043
+      - kind: unit
+        ref: tests/dsl/switch_test.cpp#DSL043

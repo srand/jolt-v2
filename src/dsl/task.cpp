@@ -497,6 +497,9 @@ std::variant<std::vector<ParamDecl>, Error> DeclaredParams(const TaskDef& t) {
             if (auto* e = std::get_if<EvalError>(&r)) return *e;
             d.allowed = std::get<Value>(r);
         }
+        auto range = RangeOf(s, d.type, part.file);  // DSL-043
+        if (auto* e = std::get_if<EvalError>(&range)) return *e;
+        d.range = std::get<std::optional<IntRange>>(range);
         auto earlier = std::find_if(out.begin(), out.end(), [&](const ParamDecl& p) { return p.name == s.name; });
         if (earlier != out.end()) {
             // A task may declare a param it inherits again, with the same
@@ -558,6 +561,18 @@ std::optional<std::string> NoneForParam(const TaskDef& t, const ParamDecl& p) {
                        p.name, t.name, p.type.String(), p.type.String(), "none");
 }
 
+namespace {
+
+// The error of a value outside the range of the parameter p of the task
+// t, naming the limit in words (DSL-043 rule 4); none isn't checked
+// against it (rule 7).
+std::optional<std::string> OutsideRange(const TaskDef& t, const ParamDecl& p, const Value& v) {
+    if (!p.range || v.kind != Value::Kind::integer || p.range->Contains(v.i)) return std::nullopt;
+    return std::format("the parameter \"{}\" of \"{}\" can't be {}; it is {}", p.name, t.name, v.i, p.range->Words());
+}
+
+}  // namespace
+
 std::variant<Value, std::string> ParamFromText(const TaskDef& t, const ParamDecl& p, const std::string& text, bool none) {
     Value v;
     try {
@@ -570,6 +585,7 @@ std::variant<Value, std::string> ParamFromText(const TaskDef& t, const ParamDecl
         for (const auto& a : p.allowed->items) list += (list.empty() ? "" : ", ") + std::format("\"{}\"", valueText(a));
         return std::format("the parameter \"{}\" of \"{}\" can't be \"{}\"; its allowed values are {}", p.name, t.name, text, list);
     }
+    if (auto e = OutsideRange(t, p, v)) return *e;
     return v;
 }
 
@@ -578,6 +594,7 @@ Scope ParamScope(const BoundParams& params, const std::vector<ParamDecl>& decls)
     for (const auto& [k, v] : params) s.Set(k, v);
     for (const auto& d : decls) {
         if (d.allowed) s.SetAllowed(d.name, d.allowed->items);
+        if (d.range) s.SetRange(d.name, *d.range);
     }
     return s;
 }
@@ -632,6 +649,12 @@ std::variant<BoundParams, Error> BindParams(const TaskDef& t, const std::vector<
                 bool here = b && !b->where.empty();
                 throw Fail{Error{here ? b->where : t.file, here ? b->value_pos.value_or(b->pos) : p.pos,
                                  std::format("the parameter \"{}\" can't be \"{}\"; its allowed values are {}", p.name, valueText(v), list)}};
+            }
+            if (auto e = OutsideRange(t, p, v)) {
+                // At the value a requires entry gives, or at the default; a
+                // request's at the declaration (DSL-043 rule 4).
+                bool here = b && !b->where.empty();
+                throw Fail{Error{here ? b->where : t.file, here ? b->value_pos.value_or(b->pos) : b ? p.pos : p.default_value->pos, *e}};
             }
             out.emplace_back(p.name, std::move(v));
         }

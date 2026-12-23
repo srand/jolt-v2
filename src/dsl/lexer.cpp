@@ -19,6 +19,7 @@ std::string Describe(Tok kind) {
     case Tok::rparen: return "\")\"";
     case Tok::comma: return "\",\"";
     case Tok::dot: return "\".\"";
+    case Tok::dotdot: return "\"..\"";
     case Tok::colon: return "\":\"";
     case Tok::question: return "\"?\"";
     case Tok::coalesce: return "\"??\"";
@@ -274,7 +275,7 @@ private:
         case '(': advance(); t.kind = Tok::lparen; return std::nullopt;
         case ')': advance(); t.kind = Tok::rparen; return std::nullopt;
         case ',': advance(); t.kind = Tok::comma; return std::nullopt;
-        case '.': advance(); t.kind = Tok::dot; return std::nullopt;
+        case '.': two('.', Tok::dotdot, Tok::dot); return std::nullopt;
         case ':': advance(); t.kind = Tok::colon; return std::nullopt;
         case '?': two('?', Tok::coalesce, Tok::question); return std::nullopt;
         case '<': advance(); t.kind = Tok::lt; return std::nullopt;

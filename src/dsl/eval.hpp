@@ -7,6 +7,7 @@
 #include "dsl/source.hpp"
 #include "dsl/value.hpp"
 
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <optional>
@@ -22,6 +23,19 @@ struct LetSite {
     std::string file;
     Pos pos;
     std::string type;  // the declared type, or the type of the value
+};
+
+// The ints the range of a param allows, as param jobs: int in 1..64
+// declares it (DSL-043): from min to max, both included; a bound left out
+// is no limit.
+struct IntRange {
+    std::optional<std::int64_t> min, max;
+
+    bool Contains(std::int64_t v) const { return (!min || v >= *min) && (!max || v <= *max); }
+    // As written in recipes: 1..64, 1.. or ..9.
+    std::string Text() const;
+    // The limit in words, for an error: from 1 to 64, at least 1 or at most 9.
+    std::string Words() const;
 };
 
 // Names visible to an expression, innermost first.
@@ -58,6 +72,10 @@ public:
     void SetAllowed(const std::string& name, std::vector<Value> values) { allowed_[name] = std::move(values); }
     // Those of the name as this scope sees it; null if it has none.
     const std::vector<Value>* Allowed(const std::string& name) const;
+    // The range of a param that declares one, which the cases of a switch
+    // on it are checked against likewise (DSL-043).
+    void SetRange(const std::string& name, IntRange range) { ranges_[name] = range; }
+    const IntRange* Range(const std::string& name) const;
 
 private:
     struct Site {
@@ -72,6 +90,7 @@ private:
     const Scope* parent_;
     std::map<std::string, Value> vars_;
     std::map<std::string, std::vector<Value>> allowed_;
+    std::map<std::string, IntRange> ranges_;
     std::map<std::string, Site> sites_;
 };
 
@@ -257,6 +276,11 @@ std::variant<Value, EvalError> Evaluate(const Expr& e, const Scope& scope, const
 // recorded. Errors for a case value the subject can never have, when the
 // subject is a bool, a param with allowed values, or config.os, config.arch
 // or config.toolchain, and for a value in two cases.
+// The range the declaration of a param of the given type gives it, if it
+// declares one (DSL-043). An error of the declaration, at the range: a
+// param that isn't an int or int?, or bounds that allow no value.
+std::variant<std::optional<IntRange>, EvalError> RangeOf(const Stmt& param, const ValueType& type, const std::string& file);
+
 std::variant<const Body*, EvalError> MatchSwitch(const Stmt& s, const Scope& scope, const EvalContext& ctx);
 
 // let <name> = <value> or let <name>: <type> = <value> (DSL-029): checks the

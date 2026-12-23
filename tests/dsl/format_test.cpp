@@ -354,3 +354,12 @@ TEST(ENGINE016, Rule1_ASessionExportBlockParsesAndKeepsItsFormat) {
     // Without a block after it, session is the name of nothing.
     EXPECT_TRUE(dump("r.rules", "rule r {\n  export logs session\n}\n").starts_with("error: "));
 }
+
+// A param's range is written with one space after in and none around ..
+// (DSL-043 rule 11).
+TEST(DSL043, FmtWritesARangeWithoutWhiteSpaceAroundTheDots) {
+    EXPECT_EQ(format("lib/jolt.build", "task lib {\n  param jobs: int in   1 .. 64=4\n  param level:int in .. 9   = 6\n  param retries: int? in 1 ..=none\n}\n"),
+              "task lib {\n  param jobs: int in 1..64 = 4\n  param level: int in ..9 = 6\n  param retries: int? in 1.. = none\n}\n");
+    const std::string canonical = "rule gen.run {\n  param repeat: int from cxx.repeat in 1.. = 1 per_file\n  param seed: int in 0..99999\n}\n";
+    EXPECT_EQ(format("rules/gen.rules", canonical), canonical);
+}

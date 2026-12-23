@@ -41,6 +41,10 @@ std::string found(const Token& t) {
     }
 }
 
+// The syntax errors of a range (DSL-043 rule 3).
+constexpr const char* RangeBoundMessage = "a bound of a range is an int literal, as in 1..64";
+constexpr const char* RangeOnlyInParamMessage = "a range, as 1..9, is written only after in in a param's declaration: param jobs: int in 1..9";
+
 ExprPtr makeExpr(Expr::Kind kind, Pos pos) {
     auto e = std::make_unique<Expr>();
     e->kind = kind;
@@ -405,7 +409,14 @@ private:
         }
         if (atWord("in") && !peek().newline_before) {
             next();
-            s.allowed = parseExpr(true);
+            // A range, 1..64, 1.. or ..9 (DSL-043), or a list of allowed values.
+            const bool bound = !at(Tok::dotdot) && !peek().newline_before && peek(1).kind == Tok::dotdot && !peek(1).newline_before;
+            if (bound && !at(Tok::integer)) fail(peek(1).pos, RangeBoundMessage);
+            if (at(Tok::dotdot) || bound) {
+                s.range = parseRange();
+            } else {
+                s.allowed = parseExpr(true);
+            }
         }
         if (at(Tok::assign) && !peek().newline_before) {
             next();
@@ -416,6 +427,26 @@ private:
             s.per_file = true;
         }
         return s;
+    }
+
+    // <min>..<max>, <min>.. or ..<max> after in in a param's declaration
+    // (DSL-043): each bound an int literal on the declaration's line.
+    ParamRange parseRange() {
+        ParamRange r;
+        r.pos = peek().pos;
+        if (at(Tok::integer)) {
+            r.min_pos = peek().pos;
+            r.min = next().text;
+        }
+        expect(Tok::dotdot);
+        if (!peek().newline_before && at(Tok::integer)) {
+            r.max_pos = peek().pos;
+            r.max = next().text;
+        } else if (!peek().newline_before && !at(Tok::assign) && !atWord("per_file") && !at(Tok::rbrace) && !at(Tok::eof)) {
+            fail(peek().pos, RangeBoundMessage);
+        }
+        if (!r.min && !r.max) fail(r.pos, "a range needs a bound: <min>..<max>, <min>.. or ..<max>, as in 1..64, 1.. or ..64");
+        return r;
     }
 
     Type parseType() {
@@ -732,8 +763,11 @@ private:
     }
 
     ExprPtr parsePostfix(bool allow_braces) {
+        if (at(Tok::dotdot)) fail(peek().pos, RangeOnlyInParamMessage);
         auto e = parsePrimary(allow_braces);
         for (;;) {
+            // The language has no ranges in expressions (DSL-043 rule 3).
+            if (at(Tok::dotdot) && !peek().newline_before) fail(peek().pos, RangeOnlyInParamMessage);
             if (at(Tok::dot) && !peek().newline_before) {
                 Pos p = next().pos;
                 const Token& m = expectName("a name after \".\"");

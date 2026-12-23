@@ -800,7 +800,7 @@ fingerprint changed
 
 - the task's name, documentation (the `#` comments above its `task` line)
   and where it is defined;
-- each parameter: name, type, allowed values, default, documentation, and
+- each parameter: name, type, allowed values or range (`in 1..64`), default, documentation, and
   the value the request binds. If a parameter without a default isn't
   bound, it stops here and names the parameters to set (exit code 0);
 - the configuration and the attributes the task instance read, its
@@ -828,7 +828,7 @@ Rules
 `jolt inspect rule.<name>`, `preset.<name>`, `host.<name>` or
 `syslib.<name>` shows that definition instead, without evaluating any
 task: where it is defined (or that it is builtin) and its documentation;
-for a rule, its params with type, allowed values, default, `per_file` and
+for a rule, its params with type, allowed values or range, default, `per_file` and
 documentation, and the names it provides; for a preset, its values in
 order and the presets it uses; for a host program, its dirs as written;
 for a system library, its libs or pkg-config module. A request with one of

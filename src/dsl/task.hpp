@@ -222,6 +222,7 @@ struct ParamDecl {
     const Expr* default_value = nullptr;
     Pos pos;
     std::string file{};  // where it is declared
+    std::optional<IntRange> range{};  // of an int param that declares one, in place of allowed (DSL-043)
 };
 
 // The params a task declares, in the order written.

@@ -207,3 +207,21 @@ TEST(DSL013, S10_ACaseForAToolchainNoConfigurationHasIsAllowed) {
     Config c = linuxConfig();
     EXPECT_EQ(applied(match(p, Scope(), &c)), "empty");
 }
+
+// A param with a range has possible values (DSL-043 rule 9): a case value
+// outside the range can never apply.
+TEST(DSL043, ACaseValueOutsideTheSubjectsRangeIsAnError) {
+    auto p = parseSwitch("  switch level {\n    case 3 { a = 1 }\n    case 12 { b = 1 }\n  }\n");
+    Scope s;
+    s.Set("level", Value::Int(3));
+    s.SetRange("level", IntRange{std::nullopt, 9});
+    std::string e = error(match(p, s));
+    EXPECT_NE(e.find("lib/jolt.build:4:"), std::string::npos) << e;
+    EXPECT_NE(e.find("the case 12 can never apply: level is at most 9"), std::string::npos) << e;
+    // Within the range, the cases needn't cover it.
+    auto ok = parseSwitch("  switch level {\n    case 0, 9 { a = 1 }\n  }\n");
+    EXPECT_EQ(applied(match(ok, s)), "none");
+    // A case of another type is as before: no value of the range.
+    auto str = parseSwitch("  switch level {\n    case \"3\" { a = 1 }\n  }\n");
+    EXPECT_NE(error(match(str, s)).find("can never apply"), std::string::npos) << error(match(str, s));
+}

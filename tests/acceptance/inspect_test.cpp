@@ -1005,3 +1005,35 @@ TEST_F(InspectTest, DSL033_Contract_NoneIsNullInTheJson) {
     EXPECT_NE(text.find("\"name\":\"gen.header\",\"value\":null"), std::string::npos) << text;
     EXPECT_NE(text.find("\"default\":null"), std::string::npos) << text;
 }
+
+// DSL-043 rule 10: a param with a range has min, max or both in jolt
+// inspect --json, and no allowed, for a task's param and for a rule's.
+TEST_F(InspectTest, DSL043_S15_JoltInspectJsonGivesTheBoundsAsMinAndMax) {
+    write("jolt.workspace", R"(workspace {
+  default_config = linux-amd64-gcc
+  rules          = "rules"
+}
+config linux-amd64-gcc {
+  os        = "linux"
+  arch      = "amd64"
+  toolchain = "gcc"
+}
+)");
+    write("rules/gen.rules", "rule gen.run {\n  param repeat: int in 1.. = 1\n  param seed: int in 0..99999 = 0\n}\n");
+    write("lib/jolt.build", "task lib {\n  param jobs: int in 1..64 = 4\n  param level: int in ..9 = 6\n  param retries: int? in 1.. = none\n  param width: int in [8, 16] = 8\n}\n");
+    auto [code, text] = cli({"--json", "lib"});
+    ASSERT_EQ(code, 0) << text;
+    EXPECT_EQ(validationErrors(text), "") << text;
+    EXPECT_NE(text.find("{\"name\":\"jobs\",\"type\":\"int\",\"doc\":\"\",\"min\":1,\"max\":64,\"default\":4,"), std::string::npos) << text;
+    EXPECT_NE(text.find("{\"name\":\"level\",\"type\":\"int\",\"doc\":\"\",\"max\":9,\"default\":6,"), std::string::npos) << text;
+    EXPECT_NE(text.find("{\"name\":\"retries\",\"type\":\"int?\",\"doc\":\"\",\"min\":1,\"default\":null,"), std::string::npos) << text;
+    // A list of allowed values is as before: allowed, and no bounds.
+    EXPECT_NE(text.find("{\"name\":\"width\",\"type\":\"int\",\"doc\":\"\",\"allowed\":[8,16],\"default\":8,"), std::string::npos) << text;
+    auto [rcode, rtext] = cli({"--json", "rule.gen.run"});
+    ASSERT_EQ(rcode, 0) << rtext;
+    EXPECT_EQ(validationErrors(rtext), "") << rtext;
+    EXPECT_NE(rtext.find("{\"name\":\"gen.repeat\",\"type\":\"int\",\"min\":1,\"default\":1,"), std::string::npos) << rtext;
+    EXPECT_NE(rtext.find("{\"name\":\"gen.seed\",\"type\":\"int\",\"min\":0,\"max\":99999,\"default\":0,"), std::string::npos) << rtext;
+    // The schema takes integers only.
+    EXPECT_NE(validationErrors("{\"task\":\"l\",\"file\":\"f\",\"line\":1,\"doc\":\"\",\"parameters\":[{\"name\":\"n\",\"type\":\"int\",\"doc\":\"\",\"min\":\"1\"}]}"), "");
+}

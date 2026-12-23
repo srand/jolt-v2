@@ -18,6 +18,7 @@ enum class Tok {
     string,    // text is the raw content between the quotes, escapes and ${...} unresolved
     lbrace, rbrace, lbracket, rbracket, lparen, rparen,
     comma, dot, colon, question,
+    dotdot,       // .., between the bounds of a param's range: in 1..64 (DSL-043)
     coalesce,     // ??, x ?? y: x unless it is none, then y (DSL-033)
     assign,       // =
     plus_assign,  // +=

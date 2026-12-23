@@ -326,6 +326,7 @@ public:
                 p.name = st.name;
                 p.type = dsl::FormatType(st.type);
                 if (st.allowed) p.allowed = dsl::FormatExpr(*st.allowed);
+                if (st.range) p.allowed = st.range->Text();  // DSL-043
                 if (st.value) p.default_value = dsl::FormatExpr(*st.value);
                 p.doc = docOf(&st);
                 p.per_file = st.per_file;
@@ -634,6 +635,10 @@ public:
                     if (st.allowed) {
                         p.allowed_text = dsl::FormatExpr(*st.allowed);
                         if (type) p.allowed = value(*st.allowed, r.file, dsl::ValueType::ListOf(*type));
+                    }
+                    if (st.range && type) {  // DSL-043
+                        auto range = dsl::RangeOf(st, *type, r.file);
+                        if (auto* rg = std::get_if<std::optional<dsl::IntRange>>(&range)) p.range = *rg;
                     }
                     if (st.value) {
                         p.has_default = true;
@@ -2219,6 +2224,7 @@ private:
             ip.name = p.name;
             ip.type = p.type.String();
             ip.allowed = p.allowed;
+            ip.range = p.range;
             if (p.default_value) {
                 dsl::EvalContext c(def.file, root_);
                 auto dv = dsl::Evaluate(*p.default_value, dsl::Scope(), c, p.type);

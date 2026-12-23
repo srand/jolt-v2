@@ -387,3 +387,28 @@ TEST(DSL002, AMissingRightSideOfThePathOperatorIsASyntaxError) {
     auto e = error("a/jolt.build", "task t {\n  a = p /\n}\n");
     EXPECT_EQ(e.pos.line, 2);
 }
+
+// param <name>: int in <min>..<max> declares the param's range (DSL-043):
+// either bound may be left out, not both, and each is an int literal.
+TEST(DSL043Parser, ARangeAfterInIsParsedWithItsBounds) {
+    EXPECT_EQ(dump("lib/jolt.build", "task lib {\n  param jobs: int in 1..64 = 4\n  param level: int in ..9\n  param retries: int? in 1.. = none\n}\n"),
+              "(task lib (param jobs int in 1..64 = 4) (param level int in ..9) (param retries int? in 1.. = none))");
+    // White space around .. is accepted, and a rule's param has one too.
+    EXPECT_EQ(dump("x.rules", "rule r {\n  param n: int from cxx.n in 1 .. 3 = 2 per_file\n  param m: int in 5 ..\n  x = 1\n}\n"),
+              "(rule r (param n int from cxx.n in 1..3 = 2 per_file) (param m int in 5..) (= x 1))");
+    // A list of allowed values is still an expression.
+    EXPECT_EQ(dump("lib/jolt.build", "task lib {\n  param width: int in [8, 16]\n}\n"), "(task lib (param width int in (list 8 16)))");
+}
+
+TEST(DSL043Parser, AMalformedRangeIsASyntaxError) {
+    auto err = [](const std::string& line) { return "error: " + error("lib/jolt.build", "task lib {\n" + line + "\n}\n").String(); };
+    EXPECT_EQ(err("  param jobs: int in .. = 4"), "error: lib/jolt.build:2:22: a range needs a bound: <min>..<max>, <min>.. or ..<max>, as in 1..64, 1.. or ..64");
+    EXPECT_EQ(err("  param jobs: int in .."), "error: lib/jolt.build:2:22: a range needs a bound: <min>..<max>, <min>.. or ..<max>, as in 1..64, 1.. or ..64");
+    EXPECT_EQ(err("  param jobs: int in 1..cpus"), "error: lib/jolt.build:2:25: a bound of a range is an int literal, as in 1..64");
+    EXPECT_EQ(err("  param jobs: int in 1..\"8\""), "error: lib/jolt.build:2:25: a bound of a range is an int literal, as in 1..64");
+    EXPECT_EQ(err("  param jobs: int in cpus..8"), "error: lib/jolt.build:2:26: a bound of a range is an int literal, as in 1..64");
+    EXPECT_EQ(err("  param jobs: int in [1..8]"), "error: lib/jolt.build:2:24: a range, as 1..9, is written only after in in a param's declaration: param jobs: int in 1..9");
+    // In an expression: the language has no ranges there.
+    EXPECT_EQ(err("  let small = level in 1..9"), "error: lib/jolt.build:2:25: a range, as 1..9, is written only after in in a param's declaration: param jobs: int in 1..9");
+    EXPECT_EQ(err("  x = a..b"), "error: lib/jolt.build:2:8: a range, as 1..9, is written only after in in a param's declaration: param jobs: int in 1..9");
+}

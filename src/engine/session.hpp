@@ -408,6 +408,7 @@ struct Inspection {
         std::string type;
         std::string doc;
         std::optional<dsl::Value> allowed;  // a list
+        std::optional<dsl::IntRange> range;  // of an int param that declares one (DSL-043)
         std::optional<dsl::Value> default_value;
         std::optional<dsl::Value> value;    // as the request binds it
         bool is_default = false;
@@ -550,6 +551,7 @@ struct Definition {
         std::string allowed_text;           // as written, or empty
         std::string default_text;           // as written, or empty if it has none
         std::optional<dsl::Value> allowed;  // evaluated, if it can be without a task
+        std::optional<dsl::IntRange> range;  // of an int param that declares one (DSL-043)
         std::optional<dsl::Value> default_value;
         bool has_default = false;
         bool per_file = false;
@@ -635,7 +637,7 @@ struct SymbolParam {
     std::string name;
     std::string address;        // a rule's param: its task-scope address <family>.<name> (DSL-008)
     std::string type;           // as written: list<path>
-    std::string allowed;        // as written, or empty
+    std::string allowed;        // as written, or empty; a range as 1..64 (DSL-043)
     std::string default_value;  // as written, or empty if it has none
     std::string doc;            // the # comment lines above it
     bool per_file = false;

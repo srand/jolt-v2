@@ -112,11 +112,22 @@ struct SwitchCase {
     Trivia trivia;
 };
 
+// The range of an int param, in <min>..<max> (DSL-043): its bounds as
+// written, each a run of digits; one of them may be left out, not both.
+struct ParamRange {
+    std::optional<std::string> min, max;
+    Pos pos;               // where the range starts
+    Pos min_pos, max_pos;  // of each bound that is written
+
+    // As jolt fmt writes it: 1..64, 1.. or ..9.
+    std::string Text() const { return min.value_or("") + ".." + max.value_or(""); }
+};
+
 struct Stmt {
     enum class Kind {
         assign,    // target op value
         block,     // keyword label { body }: task, rule, config, job, export, file, ...
-        param,     // param name: type [from address] [in allowed] [= value] [per_file]
+        param,     // param name: type [from address] [in allowed | in range] [= value] [per_file]
         use,       // use target [{ body }]
         tool,      // tool name = task value
         provides,  // provides name op value
@@ -140,6 +151,7 @@ struct Stmt {
     Type type;                        // param, let; a typed field in a rule's export block (name empty if none)
     std::optional<std::string> address;  // param: from <address>, its task-scope address in a rule (DSL-008)
     ExprPtr allowed;                  // param
+    std::optional<ParamRange> range;       // param: in <min>..<max>, in place of allowed (DSL-043)
     ExprPtr value;                    // assign, param default, tool, provides, for_each, switch subject, let
     bool abstract_ = false;           // abstract task <name> { ... } (DSL-019)
     bool final_ = false;              // use final preset.<name> (DSL-020)

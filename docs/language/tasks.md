@@ -332,7 +332,7 @@ parts:
 | --- | --- | --- |
 | `param <name>` | `param lang` | The parameter's name. |
 | `: <type>` | `: string` | Its [type](types.md). |
-| `in [...]` | `in ["en", "sv"]` | Optional: the values it allows. |
+| `in [...]` | `in ["en", "sv"]` | Optional: the values it allows. An `int` parameter may give a [range](#a-range-for-an-int-parameter) instead, as `in 1..64`. |
 | `= <default>` | `= "en"` | Optional: the value it has when nobody gives one. |
 
 The comment above the line is the parameter's documentation, as for a
@@ -388,6 +388,63 @@ Two rules protect you from mistakes:
   hello/jolt.build:4:3: the parameter "lang" can't be "de"; its allowed values are "en", "sv"
   build failed: 14 succeeded, 1 failed, 0 cancelled
   ```
+
+### A range for an int parameter
+
+A list works when a parameter has a few values to choose from. An `int`
+parameter often has too many to list: a number of repetitions can be any
+number from 1 and up, and a compression level any number from 0 to 9.
+Such a parameter declares a **range** in the place of the list, as its
+lowest and its highest allowed value with `..` between them:
+
+```jolt
+task pack {
+  # How many times the tests are repeated.
+  param repeat: int in 1.. = 1
+  # The compression level: 0 is fastest, 9 is smallest.
+  param level: int in 0..9 = 6
+  # The memory to use, in MiB.
+  param memory: int in ..4096 = 512
+}
+```
+
+A range has one of three forms:
+
+| Written | Allows |
+| --- | --- |
+| `in 0..9` | every `int` from 0 to 9. Both ends are included: 0 and 9 are allowed. |
+| `in 1..` | 1 and every larger `int`: there is no upper limit. |
+| `in ..4096` | every `int` up to 4096, 4096 included. |
+
+A value outside the range is an error like a value outside a list. It
+names the parameter, the value and the limit:
+
+```text
+pack/jolt.build:5:3: the parameter "level" of "pack" can't be 12; it is from 0 to 9
+```
+
+The other forms say `it is at least 1` and `it is at most 4096`. As for a
+list, the error is shown where the value was given: at the value in a
+`requires` entry of another task, at the default if the default itself
+is outside the range, and for a `-d` option with the option as you typed
+it.
+
+Some rules to know:
+
+- Only an `int` parameter (or `int?`) takes a range. A `string` parameter
+  lists its values, and a range after any other type is an error.
+- The bounds are written as numbers, not as names or expressions:
+  `in 1..max` is a syntax error.
+- A parameter has a list or a range, not both. Values with gaps between
+  them stay a list: `param width: int in [8, 16, 32, 64]`.
+- A range is part of a parameter's declaration only. An expression can't
+  test a value against one: `level in 0..9` in an expression is a syntax
+  error.
+- For an optional parameter, `param retries: int? in 1.. = none`, the
+  value `none` is always allowed: the range limits only the numbers.
+
+`jolt inspect` shows a range where it shows a list of allowed values, as
+`level: int in 0..9 = 6`.
 
 ### Binding parameters on the command line
 
