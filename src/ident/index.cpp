@@ -468,6 +468,11 @@ void WorkspaceIndex::AddListing(std::optional<IndexEntry> dir, std::vector<Index
     listings_.emplace_back(std::move(dir), std::move(entries));
 }
 
+void WorkspaceIndex::AddUnlisted(std::string dir) {
+    std::lock_guard lock(mu_);
+    unlisted_new_.push_back(std::move(dir));
+}
+
 void WorkspaceIndex::WalkFailed() {
     std::lock_guard lock(mu_);
     walk_ok_ = false;
@@ -480,11 +485,14 @@ bool WorkspaceIndex::Completed() const {
 
 IndexStats WorkspaceIndex::Complete(IndexCpus* cpus) {
     std::vector<std::pair<std::optional<IndexEntry>, std::vector<IndexEntry>>> ls;
+    std::vector<std::string> unlistedNew;
     {
         std::lock_guard lock(mu_);
         load();
         ls = std::move(listings_);
         listings_.clear();
+        unlistedNew = std::move(unlisted_new_);
+        unlisted_new_.clear();
     }
 
     // The work on the whole tree below, which takes long for a large
@@ -493,6 +501,9 @@ IndexStats WorkspaceIndex::Complete(IndexCpus* cpus) {
     // processor.
     std::vector<IndexEntry> snap;
     std::vector<std::size_t> work;
+    std::vector<std::size_t> belowEnd;  // for List
+    bool rootListed = false;
+    std::unordered_map<std::string, std::vector<std::string>> unlisted;
     gopp::runtime::blocking([&] {
     // ---- the listings, in IndexOrder: each directory's entries after it.
     struct Node {
@@ -548,11 +559,24 @@ IndexStats WorkspaceIndex::Complete(IndexCpus* cpus) {
             }
             bool dir = c->type == IndexType::directory;
             std::string path = dir ? c->path : std::string();
+            const std::size_t at = snap.size();
             snap.push_back(std::move(*c));
-            if (dir) self(self, path);
+            belowEnd.push_back(0);
+            if (dir) {
+                self(self, path);
+                // Listed by the walk, or only added for what is below it.
+                if (auto sub = nodes.find(path); sub != nodes.end() && sub->second.entries) belowEnd[at] = snap.size();
+            }
         }
     };
     emit(emit, "");
+    if (auto top = nodes.find(""); top != nodes.end() && top->second.entries) rootListed = true;
+    // The directories the walk didn't walk into, by parent; not those a
+    // walk of their own listed.
+    for (auto& d : unlistedNew) {
+        if (auto it = nodes.find(d); it != nodes.end() && it->second.entries) continue;
+        unlisted[std::string(parentOf(d))].push_back(std::move(d));
+    }
     ls.clear();
     nodes.clear();
 
@@ -646,6 +670,10 @@ IndexStats WorkspaceIndex::Complete(IndexCpus* cpus) {
         if (walk_ok_) old_.workspace = {};  // replaced by the snapshot
         snapshot_ = std::move(snap);
         by_path_ = std::move(byPath);
+        below_end_ = std::move(belowEnd);
+        root_listed_ = rootListed;
+        unlisted_ = std::move(unlisted);
+        listable_ = walk_.load(std::memory_order_acquire) && walk_ok_;
         tree_ = tree;
         workspace_changed_ = changed;
         hashed_ = work.size();
@@ -685,6 +713,44 @@ std::optional<IndexEntry> WorkspaceIndex::Find(std::string_view rel) {
     const IndexEntry* e = findLocked(rel);
     if (!e) return std::nullopt;
     return *e;
+}
+
+bool WorkspaceIndex::List(std::string_view rel, const std::function<void(std::string_view, IndexType)>& each) const {
+    if (!ready_.load(std::memory_order_acquire) || !listable_) return false;
+    std::size_t k = 0, end = snapshot_.size();
+    if (rel.empty()) {
+        if (!root_listed_) return false;
+    } else {
+        auto it = by_path_.find(rel);
+        if (it == by_path_.end() || below_end_[it->second] == 0) return false;
+        k = it->second + 1;
+        end = below_end_[it->second];
+    }
+    const std::size_t skip = rel.empty() ? 0 : rel.size() + 1;
+    while (k < end) {
+        const IndexEntry& e = snapshot_[k];
+        each(std::string_view(e.path).substr(skip), e.type);
+        // Past what is below a directory. One the walk didn't list has only
+        // the directories that lead to an included workspace below it.
+        std::size_t next = k + 1;
+        if (e.type == IndexType::directory) {
+            if (below_end_[k] != 0) {
+                next = below_end_[k];
+            } else {
+                while (next < end && snapshot_[next].path.size() > e.path.size() && snapshot_[next].path[e.path.size()] == '/' &&
+                       std::string_view(snapshot_[next].path).starts_with(e.path)) {
+                    ++next;
+                }
+            }
+        }
+        k = next;
+    }
+    if (auto it = unlisted_.find(std::string(rel)); it != unlisted_.end()) {
+        for (const auto& d : it->second) {
+            if (!by_path_.contains(std::string_view(d))) each(std::string_view(d).substr(skip), IndexType::directory);
+        }
+    }
+    return true;
 }
 
 const IndexEntry* WorkspaceIndex::SnapshotFile(const std::string& p) {

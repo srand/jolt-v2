@@ -2,6 +2,7 @@
 // shares with recipe discovery, which files it hashes again, its Merkle
 // tree and its section of files outside the workspace.
 #include "dist/tree.hpp"
+#include "dsl/eval.hpp"
 #include "files/paths.hpp"
 #include "engine/discover.hpp"
 #include "ident/index.hpp"
@@ -58,7 +59,9 @@ protected:
         std::set<std::string> hashed;
         bool ok = true;
     };
-    Walked walk(WorkspaceIndex& index, jolt::ident::IndexCpus* cpus = nullptr, std::set<std::string> exclude = {}) {
+    // included: the roots of included workspaces, each walked too (DSL-022).
+    Walked walk(WorkspaceIndex& index, jolt::ident::IndexCpus* cpus = nullptr, std::set<std::string> exclude = {},
+                std::vector<std::string> included = {}) {
         Walked w;
         gopp::sync::Mutex mu;
         index.SetHashed([&](const std::string& p) {
@@ -72,8 +75,14 @@ protected:
         o.exclude = std::move(exclude);
         o.on_recipe = [](jolt::engine::JobContext&, const std::string&) {};
         o.on_listing = [&](std::optional<IndexEntry> dir, std::vector<IndexEntry> entries) { index.AddListing(std::move(dir), std::move(entries)); };
+        o.on_unlisted = [&](const std::string& dir) { index.AddUnlisted(dir); };
         o.on_error = [&] { index.WalkFailed(); };
         jolt::engine::AddDiscovery(b, o);
+        for (const auto& dir : included) {
+            jolt::engine::DiscoverOptions i = o;
+            i.start = dir;
+            jolt::engine::AddDiscovery(b, i);
+        }
         w.ok = b.Run().succeeded;
         w.stats = index.Complete(cpus);
         index.SetHashed({});
@@ -84,6 +93,34 @@ protected:
         Walked w = walk(index, cpus);
         index.Save();
         return w;
+    }
+    // What List gives of a directory, as "<name> <d|f|l>" sorted; nothing
+    // if it can't say.
+    std::optional<std::vector<std::string>> list(const WorkspaceIndex& index, const std::string& rel) {
+        std::vector<std::string> out;
+        if (!index.List(rel, [&](std::string_view name, IndexType type) {
+                out.push_back(std::string(name) + (type == IndexType::directory ? " d" : type == IndexType::file ? " f" : " l"));
+            })) {
+            return std::nullopt;
+        }
+        std::sort(out.begin(), out.end());
+        return out;
+    }
+    // A workspace with a hidden directory, an excluded one (third_party),
+    // another workspace (other) and symbolic links.
+    void writeListedWorkspace() {
+        write("a.cpp", "a\n");
+        write("src/b.cpp", "b\n");
+        write("src/deep/c.cpp", "c\n");
+        write("src/deep/c.h", "h\n");
+        write(".hidden/h.cpp", "h\n");
+        write("src/.gen/g.cpp", "g\n");
+        write("third_party/x.cpp", "x\n");
+        write("third_party/sub/y.cpp", "y\n");
+        write("other/jolt.workspace", "");
+        write("other/o.cpp", "o\n");
+        ASSERT_FALSE(os::Symlink("a.cpp", ws + "/link.cpp"));
+        ASSERT_FALSE(os::Symlink("src", ws + "/srclink"));
     }
     std::vector<std::string> paths() {
         auto c = jolt::ident::ReadIndexFile(file);
@@ -531,4 +568,102 @@ TEST_F(IndexTest, ENGINE005_WithoutAFreeCpuOneThreadHashes) {
     auto w = build(&none);
     EXPECT_EQ(w.stats.hashed, 50u);
     EXPECT_EQ(w.stats.max_threads, 1);
+}
+
+// ---- ENGINE-020 rule 3: a kept evaluation's globs are checked against the
+// index, which lists a directory as the walk read it.
+
+using Listed = std::optional<std::vector<std::string>>;
+
+TEST_F(IndexTest, ENGINE020_ListGivesADirectorysEntriesAsTheWalkListedThem) {
+    writeListedWorkspace();
+    WorkspaceIndex index(ws, file);
+    index.ExpectWalk();
+    EXPECT_FALSE(index.Listable());
+    EXPECT_EQ(list(index, ""), std::nullopt) << "the snapshot isn't made yet";
+    ASSERT_TRUE(walk(index, nullptr, {"third_party"}).ok);
+    EXPECT_TRUE(index.Listable());
+    // The directories the walk didn't walk into are entries of their parent.
+    EXPECT_EQ(list(index, ""), (Listed{{".hidden d", "a.cpp f", "link.cpp l", "other d", "src d", "srclink l", "third_party d"}}));
+    EXPECT_EQ(list(index, "src"), (Listed{{".gen d", "b.cpp f", "deep d"}}));
+    EXPECT_EQ(list(index, "src/deep"), (Listed{{"c.cpp f", "c.h f"}}));
+    // What they hold, the index can't say.
+    for (const char* dir : {".hidden", "src/.gen", "third_party", "third_party/sub", "other"}) EXPECT_EQ(list(index, dir), std::nullopt) << dir;
+    // Nor of what isn't a directory, or doesn't exist.
+    for (const char* dir : {"a.cpp", "srclink", "nope", "src/nope"}) EXPECT_EQ(list(index, dir), std::nullopt) << dir;
+}
+
+TEST_F(IndexTest, ENGINE020_AnIncludedWorkspacesRootIsListedByItsOwnWalk) {
+    write("a.cpp", "a\n");
+    write("other/jolt.workspace", "");
+    write("other/o.cpp", "o\n");
+    write("vendor/v.cpp", "v\n");
+    write("vendor/deep/d.cpp", "d\n");
+    write("vendor/deep/inc/jolt.workspace", "");
+    write("vendor/deep/inc/i.cpp", "i\n");
+    WorkspaceIndex index(ws, file);
+    ASSERT_TRUE(walk(index, nullptr, {"vendor"}, {"other", "vendor/deep/inc"}).ok);
+    EXPECT_EQ(list(index, ""), (Listed{{"a.cpp f", "other d", "vendor d"}}));
+    EXPECT_EQ(list(index, "other"), (Listed{{"jolt.workspace f", "o.cpp f"}}));
+    EXPECT_EQ(list(index, "vendor/deep/inc"), (Listed{{"i.cpp f", "jolt.workspace f"}}));
+    // The excluded directories that lead to it are in the index for it
+    // alone: the walk didn't list them.
+    EXPECT_EQ(list(index, "vendor"), std::nullopt);
+    EXPECT_EQ(list(index, "vendor/deep"), std::nullopt);
+    // A glob reads them from the disk, and the included workspace's
+    // directories from the index.
+    const jolt::dsl::GlobLister lister = [&](const std::string& rel, const std::function<void(std::string_view, bool, bool)>& each) {
+        return index.List(rel, [&](std::string_view name, IndexType type) { each(name, type == IndexType::directory, type == IndexType::file); });
+    };
+    for (const char* pattern : {"**/*.cpp", "vendor/**/*.cpp", "vendor/*/*.cpp", "*/*.cpp", "vendor/deep/inc/*"}) {
+        EXPECT_EQ(jolt::dsl::GlobMatches(ws, pattern, &lister), jolt::dsl::GlobMatches(ws, pattern)) << pattern;
+    }
+    EXPECT_EQ(jolt::dsl::GlobMatches(ws, "**/*.cpp", &lister),
+              (std::vector<std::string>{"a.cpp", "other/o.cpp", "vendor/deep/d.cpp", "vendor/deep/inc/i.cpp", "vendor/v.cpp"}));
+}
+
+TEST_F(IndexTest, ENGINE020_AFailedWalkAndNoWalkListNothing) {
+    write("a.cpp", "a\n");
+    {
+        WorkspaceIndex index(ws, file);
+        index.ExpectWalk();
+        index.WalkFailed();
+        walk(index);
+        EXPECT_FALSE(index.Listable());
+        EXPECT_EQ(list(index, ""), std::nullopt);
+    }
+    WorkspaceIndex none(ws, file);
+    EXPECT_FALSE(none.Listable());
+    EXPECT_EQ(list(none, ""), std::nullopt);
+}
+
+TEST_F(IndexTest, ENGINE020_AGlobFromTheIndexMatchesWhatOneFromTheDiskDoes) {
+    writeListedWorkspace();
+    WorkspaceIndex index(ws, file);
+    ASSERT_TRUE(walk(index, nullptr, {"third_party"}).ok);
+    int listed = 0, unlisted = 0;
+    const jolt::dsl::GlobLister lister = [&](const std::string& rel, const std::function<void(std::string_view, bool, bool)>& each) {
+        bool ok = index.List(rel, [&](std::string_view name, IndexType type) { each(name, type == IndexType::directory, type == IndexType::file); });
+        ++(ok ? listed : unlisted);
+        return ok;
+    };
+    for (const char* pattern : {"**/*.cpp", "*.cpp", "*", "**", "src/*.cpp", "src/**/*.cpp", "src/**", "*/*.cpp", "*/*/*.cpp", "s?c/*.cpp", "**/deep/*.h",
+                                ".hidden/*.cpp", "src/.gen/*.cpp", "third_party/**", "third_party/*/*.cpp", "other/*.cpp", "other/*", "nope/*.cpp",
+                                "srclink/*.cpp", "link.cpp", "src/b.cpp", "**/c.cpp"}) {
+        EXPECT_EQ(jolt::dsl::GlobMatches(ws, pattern, &lister), jolt::dsl::GlobMatches(ws, pattern)) << pattern;
+    }
+    EXPECT_GT(listed, 0);
+    EXPECT_GT(unlisted, 0);
+    EXPECT_EQ(jolt::dsl::GlobMatches(ws, "**/*.cpp", &lister),
+              (std::vector<std::string>{".hidden/h.cpp", "a.cpp", "other/o.cpp", "src/.gen/g.cpp", "src/b.cpp", "src/deep/c.cpp", "third_party/sub/y.cpp",
+                                        "third_party/x.cpp"}));
+    // The listed directories are read from the snapshot, not the disk: a
+    // file added since the walk is in the others only.
+    write("src/new.cpp", "n\n");
+    write(".hidden/new.cpp", "n\n");
+    write("third_party/new.cpp", "n\n");
+    EXPECT_EQ(jolt::dsl::GlobMatches(ws, "src/*.cpp", &lister), (std::vector<std::string>{"src/b.cpp"}));
+    EXPECT_EQ(jolt::dsl::GlobMatches(ws, "src/*.cpp"), (std::vector<std::string>{"src/b.cpp", "src/new.cpp"}));
+    EXPECT_EQ(jolt::dsl::GlobMatches(ws, ".hidden/*.cpp", &lister), (std::vector<std::string>{".hidden/h.cpp", ".hidden/new.cpp"}));
+    EXPECT_EQ(jolt::dsl::GlobMatches(ws, "third_party/*.cpp", &lister), (std::vector<std::string>{"third_party/new.cpp", "third_party/x.cpp"}));
 }

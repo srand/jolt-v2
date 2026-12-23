@@ -33,6 +33,11 @@ struct DiscoverOptions {
     // workspace-relative paths, and the directory's own entry, none for the
     // workspace root. Without it, entries aren't read beyond their type.
     std::function<void(std::optional<ident::IndexEntry>, std::vector<ident::IndexEntry>)> on_listing;
+    // Called with each directory the walk sees and doesn't walk into, by its
+    // workspace-relative path: a hidden or an excluded one, or another
+    // workspace's root; for the index, which lists directories from what
+    // the walk read (ENGINE-020 rule 3).
+    std::function<void(const std::string&)> on_unlisted;
     // Called when a directory can't be read, which fails its job
     // (ENGINE-001), and when a directory's job is cancelled before it lists
     // the directory (ENGINE-003 rule 14): the walk is incomplete.

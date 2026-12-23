@@ -78,10 +78,16 @@ std::optional<std::string> readDirectory(const DiscoverOptions& opts, const std:
             // Hidden directories (and with them the output directory .jolt)
             // and excluded ones aren't walked; symbolic links are never
             // followed, since their type isn't directory.
-            if (name.starts_with(".") || opts.exclude.contains(child)) continue;
+            if (name.starts_with(".") || opts.exclude.contains(child)) {
+                if (opts.on_unlisted) opts.on_unlisted(child);
+                continue;
+            }
             // A directory with its own jolt.workspace is another workspace;
             // an included one has a walk of its own (DSL-022).
-            if (auto [ws, werr] = os::Stat(filepath::Join(path, "jolt.workspace")); !werr) continue;
+            if (auto [ws, werr] = os::Stat(filepath::Join(path, "jolt.workspace")); !werr) {
+                if (opts.on_unlisted) opts.on_unlisted(child);
+                continue;
+            }
             if (index) entries.push_back(ident::MakeIndexEntry(child, ident::IndexType::directory));
             subdirs.push_back(std::move(child));
         } else if (type.IsRegular()) {

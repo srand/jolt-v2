@@ -242,45 +242,53 @@ std::vector<std::string> splitPath(const std::string& p) {
 }
 
 // Matches segs[k...] below the workspace directory rel.
-void globWalk(const std::string& workspace, const std::string& rel, const std::vector<std::string>& segs, std::size_t k, std::vector<std::string>& out) {
+void globWalk(const std::string& workspace, const std::string& rel, const std::vector<std::string>& segs, std::size_t k, std::vector<std::string>& out,
+              const GlobLister* lister) {
     if (k == segs.size()) return;
     std::string dir = rel.empty() ? workspace : jolt::paths::Join(workspace, rel).str();
     jolt::files::RecordDir(dir);  // a directory jolt monitor watches (ENGINE-017)
-    // The entries' own types, not their links' targets'. What was read
-    // before an error still counts.
-    auto [dirents, err] = gopp::os::ReadDir(dir);
-    if (err && dirents.empty()) return;
-    std::vector<std::pair<std::string, gopp::os::FileMode>> entries;
-    for (const auto& d : dirents) entries.emplace_back(d->Name().str(), d->Type());
+    struct Entry {
+        std::string name;
+        bool dir = false, file = false;
+    };
+    std::vector<Entry> entries;
+    if (!lister || !(*lister)(rel, [&](std::string_view name, bool d, bool f) { entries.push_back({std::string(name), d, f}); })) {
+        // The entries' own types, not their links' targets'. What was read
+        // before an error still counts.
+        auto [dirents, err] = gopp::os::ReadDir(dir);
+        if (err && dirents.empty()) return;
+        entries.clear();
+        for (const auto& d : dirents) entries.push_back({d->Name().str(), d->Type().IsDir(), d->Type().IsRegular()});
+    }
     const std::string& seg = segs[k];
     bool last = k + 1 == segs.size();
     auto join = [&](const std::string& name) { return rel.empty() ? name : rel + "/" + name; };
     if (seg == "**") {
         // Zero directories, or one more.
-        globWalk(workspace, rel, segs, k + 1, out);
-        for (const auto& [name, type] : entries) {
-            if (type.IsDir()) globWalk(workspace, join(name), segs, k, out);
+        globWalk(workspace, rel, segs, k + 1, out, lister);
+        for (const auto& e : entries) {
+            if (e.dir) globWalk(workspace, join(e.name), segs, k, out, lister);
         }
         if (last) {
-            for (const auto& [name, type] : entries) {
-                if (type.IsRegular()) out.push_back(join(name));
+            for (const auto& e : entries) {
+                if (e.file) out.push_back(join(e.name));
             }
         }
         return;
     }
-    for (const auto& [name, type] : entries) {
-        if (!matchSegment(seg, name)) continue;
+    for (const auto& e : entries) {
+        if (!matchSegment(seg, e.name)) continue;
         if (last) {
-            if (type.IsRegular()) out.push_back(join(name));
-        } else if (type.IsDir()) {
-            globWalk(workspace, join(name), segs, k + 1, out);
+            if (e.file) out.push_back(join(e.name));
+        } else if (e.dir) {
+            globWalk(workspace, join(e.name), segs, k + 1, out, lister);
         }
     }
 }
 
 }  // namespace
 
-std::vector<std::string> GlobMatches(const std::string& workspace, const std::string& pattern) {
+std::vector<std::string> GlobMatches(const std::string& workspace, const std::string& pattern, const GlobLister* lister) {
     std::vector<std::string> segs = splitPath(pattern);
     std::vector<std::string> matches;
     // The fixed directories before the first wildcard.
@@ -290,7 +298,7 @@ std::vector<std::string> GlobMatches(const std::string& workspace, const std::st
         base += (base.empty() ? "" : "/") + segs[first];
         ++first;
     }
-    globWalk(workspace, base, segs, first, matches);
+    globWalk(workspace, base, segs, first, matches, lister);
     std::sort(matches.begin(), matches.end());
     matches.erase(std::unique(matches.begin(), matches.end()), matches.end());
     return matches;

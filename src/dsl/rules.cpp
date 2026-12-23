@@ -211,7 +211,7 @@ std::vector<std::string> filesBelow(DiskReads* rec, const std::string& base, boo
 
 }  // namespace
 
-std::string DiskAnswer(DiskRead::Kind kind, const std::string& path, const std::string& workspace) {
+std::string DiskAnswer(DiskRead::Kind kind, const std::string& path, const std::string& workspace, const GlobLister* lister) {
     switch (kind) {
     case DiskRead::Kind::is_file: return isRegularFileNow(path) ? "1" : "0";
     case DiskRead::Kind::is_dir: return isDirectoryNow(path) ? "1" : "0";
@@ -220,7 +220,7 @@ std::string DiskAnswer(DiskRead::Kind kind, const std::string& path, const std::
     case DiskRead::Kind::below: return belowAnswer(filesBelowNow(path, false));
     case DiskRead::Kind::below_links: return belowAnswer(filesBelowNow(path, true));
     case DiskRead::Kind::real: return realAnswer(realPathNow(path));
-    case DiskRead::Kind::glob: return GlobAnswer(GlobMatches(workspace, path));
+    case DiskRead::Kind::glob: return GlobAnswer(GlobMatches(workspace, path, lister));
     }
     return {};
 }

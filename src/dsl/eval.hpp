@@ -121,13 +121,24 @@ struct DiskReads {
     void Add(DiskRead::Kind kind, const std::string& path, std::string answer) { answers.insert_or_assign({kind, path}, std::move(answer)); }
 };
 
-// The answer of a read now, in the workspace at workspace.
-std::string DiskAnswer(DiskRead::Kind kind, const std::string& path, const std::string& workspace);
+// What a glob reads of a workspace directory from somewhere else than the
+// disk, as the workspace index's snapshot (ENGINE-020 rule 3): calls each
+// with the name of every entry directly in the directory rel ("" is the
+// workspace root), whether it is a directory, and whether it is a regular
+// file (a symbolic link is neither), and returns true; or returns false,
+// calling nothing, when it can't say, and the directory is read from the
+// disk.
+using GlobLister = std::function<bool(const std::string& rel, const std::function<void(std::string_view name, bool dir, bool file)>& each)>;
+
+// The answer of a read now, in the workspace at workspace. A glob reads
+// the directories lister lists from it, if one is given.
+std::string DiskAnswer(DiskRead::Kind kind, const std::string& path, const std::string& workspace, const GlobLister* lister = nullptr);
 
 // The files under the workspace that a normalized glob pattern matches,
 // sorted, without following symbolic links (DSL-003), and the answer that
-// stands for them.
-std::vector<std::string> GlobMatches(const std::string& workspace, const std::string& pattern);
+// stands for them. The directories lister lists are read from it and the
+// others from the disk.
+std::vector<std::string> GlobMatches(const std::string& workspace, const std::string& pattern, const GlobLister* lister = nullptr);
 std::string GlobAnswer(const std::vector<std::string>& matches);
 
 // One call of glob and what it matched: an influence of every job of the

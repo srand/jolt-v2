@@ -180,6 +180,33 @@ TEST_F(KeptEvaluationTest, ENGINE020_S03_AFileThatAGlobNewlyMatchesEvaluatesItsT
     EXPECT_EQ(why("lib"), "glob(\"lib/src/*.cpp\") matches other files") << printed;
 }
 
+// Rule 3: a glob is checked against the workspace index, which holds
+// nothing of the directories discovery doesn't walk into (ENGINE-001): what
+// a glob matches there is read from the disk.
+TEST_F(KeptEvaluationTest, ENGINE020_AGlobIntoAHiddenDirectoryIsCheckedToo) {
+    JOLT_SKIP_LINUX_WORKSPACE();
+    write("lib/jolt.build", "task lib {\n  cxx.sources = glob(\"**/*.cpp\")\n  cxx.headers = [\"include/lib.h\"]\n  export headers {\n    incpaths = "
+                            "[\"include\"]\n  }\n  use rule.cxx.library\n}\n");
+    write("lib/.gen/g.cpp", "int lib_g() { return 0; }\n");
+    ASSERT_EQ(run({"app"}, true).exit_code, 0) << printed;
+    auto same = run({"app"}, true);
+    ASSERT_EQ(same.exit_code, 0) << errors(same) << printed;
+    EXPECT_TRUE(used("lib")) << printed;
+    write("lib/.gen/new.cpp", "int lib_new() { return 0; }\n");
+    auto r = run({"app"}, true);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_EQ(why("lib"), "glob(\"lib/**/*.cpp\") matches other files") << printed;
+    EXPECT_EQ(executed(r, "lib@linux-amd64-gcc cxx.compile .gen/new.cpp"), 1u) << printed;
+    // And in a directory the walk lists, below one more.
+    write("lib/src/deep/more.cpp", "int lib_more() { return 0; }\n");
+    auto deep = run({"app"}, true);
+    ASSERT_EQ(deep.exit_code, 0) << errors(deep) << printed;
+    EXPECT_EQ(why("lib"), "glob(\"lib/**/*.cpp\") matches other files") << printed;
+    EXPECT_EQ(executed(deep, "lib@linux-amd64-gcc cxx.compile src/deep/more.cpp"), 1u) << printed;
+    auto again = run({"app"}, true);
+    EXPECT_TRUE(used("lib")) << printed;
+}
+
 TEST_F(KeptEvaluationTest, ENGINE020_S04_AChangedRecipeEvaluatesItsTaskAndThoseThatGetSomethingElseFromIt) {
     ASSERT_EQ(run({"app"}, false).exit_code, 0) << printed;
     write("lib/jolt.build", lib("    defines  = [\"LIB_NEW\"]\n"));

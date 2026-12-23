@@ -4699,6 +4699,7 @@ private:
                 o.on_listing = [index](std::optional<ident::IndexEntry> dir, std::vector<ident::IndexEntry> entries) {
                     index->AddListing(std::move(dir), std::move(entries));
                 };
+                o.on_unlisted = [index](const std::string& dir) { index->AddUnlisted(dir); };
                 o.on_error = [index] { index->WalkFailed(); };
                 o.job_added = [this] {
                     parsingStarted();
@@ -9953,6 +9954,9 @@ private:
         }
     };
     StorageDigests keptMemo_;
+    // The answers of globNow from the index's snapshot, by pattern.
+    gopp::sync::Mutex globsNowMu_;
+    std::unordered_map<std::string, std::string> globsNow_;
     gopp::sync::Mutex keptEvalMu_;  // guards the members below
     std::map<std::string, ident::Digest> recipeDigests_;  // each recipe file parsed: the hash of its text
     std::optional<ident::Digest> keptWorkspace_;
@@ -11132,6 +11136,31 @@ private:
         return "what it is evaluated from changed";
     }
 
+    // What a glob a kept evaluation made matches now, as its answer
+    // (rule 3): from the workspace index's snapshot, once it is made, for
+    // the directories the walk listed, and from the disk for the others
+    // (hidden and excluded ones, other workspaces' roots) and until then;
+    // it doesn't wait for the walk. A pattern answered with the snapshot is
+    // answered once per build.
+    std::string globNow(const std::string& pattern) {
+        if (!executor_) return dsl::DiskAnswer(dsl::DiskRead::Kind::glob, pattern, root_);
+        const ident::WorkspaceIndex* index = &executor_->Index();
+        if (!index->Listable()) return dsl::DiskAnswer(dsl::DiskRead::Kind::glob, pattern, root_);
+        {
+            std::lock_guard lock(globsNowMu_);
+            if (auto it = globsNow_.find(pattern); it != globsNow_.end()) return it->second;
+        }
+        const dsl::GlobLister lister = [index](const std::string& rel, const std::function<void(std::string_view, bool, bool)>& each) {
+            return index->List(rel, [&](std::string_view name, ident::IndexType type) {
+                each(name, type == ident::IndexType::directory, type == ident::IndexType::file);
+            });
+        };
+        std::string answer = dsl::DiskAnswer(dsl::DiskRead::Kind::glob, pattern, root_, &lister);
+        std::lock_guard lock(globsNowMu_);
+        globsNow_.emplace(pattern, answer);
+        return answer;
+    }
+
     // Why a kept evaluation can't be used, if it can't: a read of the disk
     // that has another answer now (rule 2 d and e), or a toolchain or root
     // image from a task that isn't as it was (rule 2 f).
@@ -11148,7 +11177,7 @@ private:
             }
         }
         for (const auto& r : disk) {
-            if (dsl::DiskAnswer(r.kind, r.path, root_) == r.answer) continue;
+            if ((r.kind == dsl::DiskRead::Kind::glob ? globNow(r.path) : dsl::DiskAnswer(r.kind, r.path, root_)) == r.answer) continue;
             switch (r.kind) {
             case dsl::DiskRead::Kind::glob: return std::format("glob(\"{}\") matches other files", r.path);
             case dsl::DiskRead::Kind::file: return std::format("the file {} changed", shownPath(r.path));

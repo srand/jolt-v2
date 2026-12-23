@@ -150,6 +150,11 @@ public:
     // entry (none for the root), so that an included workspace's root,
     // which its parent's walk doesn't list, is in the index too (DSL-022).
     void AddListing(std::optional<IndexEntry> dir, std::vector<IndexEntry> entries);
+    // A directory the walk saw and didn't walk into, by its path relative
+    // to the root: a hidden or an excluded one, or another workspace's root
+    // (ENGINE-001). List names it in its parent's entries, and can't list
+    // the directory itself, unless a walk of its own did (DSL-022).
+    void AddUnlisted(std::string dir);
     // The walk failed, as for a directory it couldn't read (ENGINE-001): the
     // snapshot is made of what was listed, and the file's workspace section
     // isn't replaced.
@@ -183,6 +188,18 @@ public:
     // The snapshot's entry of a workspace path (relative to the root), if
     // it has one.
     std::optional<IndexEntry> Find(std::string_view rel);
+    // The entries directly in the workspace directory rel ("" is the root)
+    // as the walk listed them, each with its name and type, in no order:
+    // its files, symbolic links and directories, those of AddUnlisted
+    // among them. False, calling nothing, when the snapshot can't say what
+    // the directory holds: it isn't made yet (List doesn't wait for it), no
+    // walk was expected or the walk failed, or the walk didn't list rel
+    // (AddUnlisted's, a directory that doesn't exist, a path that isn't a
+    // directory's). Takes no lock.
+    bool List(std::string_view rel, const std::function<void(std::string_view, IndexType)>& each) const;
+    // Whether List can answer: the snapshot is made, of a walk that
+    // completed without an error.
+    bool Listable() const { return ready_.load(std::memory_order_acquire) && listable_; }
     // An error naming the file, relative to the root, if p is a file of the
     // snapshot whose size or modification time is no longer the snapshot's:
     // it changed during the build (DIST-001).
@@ -239,6 +256,15 @@ private:
     std::vector<std::pair<std::optional<IndexEntry>, std::vector<IndexEntry>>> listings_;
     std::vector<IndexEntry> snapshot_;  // the workspace, sorted in IndexOrder
     std::unordered_map<std::string_view, std::size_t> by_path_;  // snapshot_'s entries by path
+    // For List, as snapshot_ and by_path_ are: whether the walk completed
+    // without an error; for each directory of snapshot_, the index after
+    // the last entry below it, or 0 if the walk didn't list it; whether it
+    // listed the root; and the directories it didn't walk into, by parent.
+    bool listable_ = false;
+    std::vector<std::size_t> below_end_;
+    bool root_listed_ = false;
+    std::vector<std::string> unlisted_new_;  // AddUnlisted's, until Complete
+    std::unordered_map<std::string, std::vector<std::string>> unlisted_;
     Digest tree_{};
     bool workspace_changed_ = false;
     std::map<std::string, Outside> outside_;
