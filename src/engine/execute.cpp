@@ -6639,6 +6639,10 @@ std::optional<ident::Digest> Executor::candidateContent(std::span<const dsl::Val
         entry = std::make_shared<CandidateContent>();
     }
     // One compile of a task computes it; the others wait for it.
+    // A list with no generated candidate, once made, is the same for the
+    // rest of the build: read without waiting for the compiles that are
+    // reading it too.
+    if (entry->final.load(std::memory_order_acquire)) return producers ? std::optional(entry->workspace) : std::nullopt;
     std::lock_guard computing(entry->mu);
     if (!entry->prepared) {
         // Every candidate's producer and path, and the content of those of
@@ -6663,6 +6667,7 @@ std::optional<ident::Digest> Executor::candidateContent(std::span<const dsl::Val
             e.Bytes(*d);
         }
         entry->workspace = h.Final();
+        if (!entry->unreadable && entry->generated.empty()) entry->final.store(true, std::memory_order_release);
     }
     if (entry->unreadable || !producers) return std::nullopt;
     if (entry->generated.empty()) return entry->workspace;
@@ -6864,16 +6869,20 @@ void Executor::PrepareCandidates(const dsl::DeclaredJob& job, const std::string&
     // As run's compile finds its candidates, without relocation.
     if (!workspace.empty() || (job.kind != "cxx.compile" && job.kind != "cxx.pch") || job.inputs.size() < 2) return;
     const auto& shared = job.inputs.Shared();
-    if (!shared || job.inputs.size() - shared->size() != 1) return;
+    if (!shared) return;
+    // The compile's own candidates before the shared list, as run joins
+    // them: one storage for the compiles with the same ones.
+    const std::shared_ptr<const std::vector<dsl::Value>> list =
+        job.inputs.size() - shared->size() == 1 ? shared : joinedCandidates(job.inputs.Head().subspan(1), shared);
     // With kept fingerprints (IDENT-004), what their lookups need first is
     // the hash of the candidates' contents; the list only if one of them
     // has no fingerprint kept. The contents of generated candidates wait
     // for the lookup, which knows their producers' fingerprints.
     if (keptFps_) {
-        (void)candidateContent(*shared, root_, shared, nullptr);
+        (void)candidateContent(*list, root_, list, nullptr);
         return;
     }
-    (void)candidateList(*shared, root_, shared);
+    (void)candidateList(*list, root_, list);
 }
 
 namespace {

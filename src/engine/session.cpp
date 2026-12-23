@@ -7441,8 +7441,11 @@ private:
                 planSbom(d, name);
             }
             if ((job.kind == "cxx.compile" || job.kind == "cxx.pch") && !inspect_ && !list_) {
+                // One compile for each list: every compile whose candidates
+                // are the shared list alone has the same one; one with
+                // candidates of its own before it may not.
                 const auto& shared = d.job->inputs.Shared();
-                if (shared && preparing.insert(shared.get()).second) prepare.emplace_back(d.job, d.req.workspace);
+                if (shared && (d.job->inputs.size() - shared->size() != 1 || preparing.insert(shared.get()).second)) prepare.emplace_back(d.job, d.req.workspace);
             }
             make(std::move(d));
         }
@@ -8867,7 +8870,6 @@ private:
         std::map<std::string, std::size_t> at;
         std::vector<std::vector<std::size_t>> readers;  // by position in ids
         std::vector<std::size_t> waiting;               // producers in ids not yet fingerprinted
-        std::vector<std::string> instanceOf;            // by position in ids
         {
             // Not below a job whose fingerprint is known: another lookup's
             // prefetch computed it, and those it reads, already.
@@ -8893,11 +8895,6 @@ private:
             }
             readers.resize(ids.size());
             waiting.assign(ids.size(), 0);
-            instanceOf.reserve(ids.size());
-            for (const auto& x : ids) {
-                auto it = declared_.find(x);
-                instanceOf.push_back(it == declared_.end() ? std::string() : it->second.instance);
-            }
             for (const auto& [r, p] : edges) {
                 auto rp = at.find(r);
                 auto pp = at.find(p);
@@ -8910,18 +8907,6 @@ private:
         std::vector<std::size_t> ready;
         for (std::size_t k = ids.size(); k-- > 0;) {
             if (waiting[k] == 0) ready.push_back(k);
-        }
-        // One job of each task instance first (they are taken from the
-        // back): what the compiles of a task share, as the hash of their
-        // candidate headers (IDENT-004), is made by the first of them
-        // while the others wait, and the fibers would otherwise all wait
-        // for the same one.
-        {
-            std::vector<std::size_t> first, rest;
-            std::set<std::string> led;
-            for (std::size_t k : ready) (led.insert(instanceOf[k]).second ? first : rest).push_back(k);
-            ready = std::move(rest);
-            ready.insert(ready.end(), first.begin(), first.end());
         }
         gopp::sync::Mutex mu;
         gopp::sync::Cond changed{&mu};
@@ -9022,6 +9007,7 @@ private:
                 if (unknown_->contains(id)) return Fingerprinted{std::nullopt, std::nullopt, {id}};
             }
             std::vector<std::string> producers;
+            std::vector<char> creating;  // whether each creates jobs
             {
                 std::lock_guard lock(mu_);
                 const Declared& d = declared_.at(id);
@@ -9035,15 +9021,38 @@ private:
                     waitsFor_.erase(w);
                 }
                 producers.assign(d.producers.begin(), d.producers.end());
+                creating.reserve(producers.size());
+                for (const auto& p : producers) creating.push_back(declared_.at(p).creates);
+            }
+            // The fingerprints that are known already, read at once: a job
+            // reads many jobs, and so do the jobs looked up beside it.
+            std::vector<std::optional<ident::Digest>> have(producers.size());
+            {
+                std::lock_guard lock(*fpsMu_);
+                for (std::size_t k = 0; k < producers.size(); ++k) {
+                    if (auto it = fps_->find(producers[k]); it != fps_->end()) have[k] = it->second;
+                }
             }
             Fingerprinted out;
             std::map<std::string, ident::Digest> known;
             bool changed = false;
-            for (const auto& p : producers) {
-                auto fp = fingerprintOf(p);
+            for (std::size_t k = 0; k < producers.size(); ++k) {
+                const std::string& p = producers[k];
+                Fingerprinted fp;
+                if (have[k]) {
+                    if (stoppingFor(p)) return Fingerprinted{std::nullopt, "interrupted", {}, true};
+                    fp.fingerprint = have[k];
+                } else {
+                    fp = fingerprintOf(p);
+                }
                 if (fp.error) return fp;
                 if (!fp.unknown.empty()) {
                     out.unknown.insert(fp.unknown.begin(), fp.unknown.end());
+                    continue;
+                }
+                // One that creates no jobs is read as it is.
+                if (!creating[k]) {
+                    known.emplace(p, *fp.fingerprint);
                     continue;
                 }
                 // A job that reads the outputs of a job that creates jobs
@@ -9082,6 +9091,11 @@ private:
                 std::lock_guard lock(mu_);
                 const Declared& d = declared_.at(id);
                 if (!std::ranges::equal(d.producers, producers)) continue;
+                // Nor has one of them been declared again as a job that
+                // creates jobs, or as one that doesn't.
+                bool same = true;
+                for (std::size_t k = 0; same && k < producers.size(); ++k) same = declared_.at(producers[k]).creates == static_cast<bool>(creating[k]);
+                if (!same) continue;
                 req = d.req;
                 job = d.job;
                 markLocked(req, d.instance);

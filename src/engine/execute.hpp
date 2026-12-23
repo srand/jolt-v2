@@ -1241,6 +1241,9 @@ private:
         // contents, made ahead of the lookups; the generated ones, by
         // position; whether a workspace one can't be read.
         bool prepared = false;
+        // prepared, readable and with no generated candidate: workspace is
+        // the hash, and nothing of the entry changes any more.
+        std::atomic<bool> final{false};
         bool unreadable = false;
         ident::Digest workspace{};
         std::vector<std::uint32_t> generated;
