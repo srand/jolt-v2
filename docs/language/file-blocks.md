@@ -145,7 +145,7 @@ builtin C/C++ rules mark `cxx.defines`, `cxx.incpaths`, `cxx.flags`,
 `cxx.cflags`, `cxx.cxxflags`, `cxx.asflags`, `cxx.candidates` and
 `cxx.language`: the things that go into one compile command. Setting any
 other param in a file block is an error saying it can't vary per file.
-With `cxx.warnings = "none"` in the block:
+With `cxx.warnings = default` in the block:
 
 ```text
 greet/jolt.build:18:20: "cxx.warnings" can't vary per file: no rule used by the task declares it per_file

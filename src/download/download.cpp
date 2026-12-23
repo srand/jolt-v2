@@ -66,7 +66,7 @@ const std::vector<FieldDecl> fields = {
     field("sha256", str(), {}, true),
     field("headers", ValueType::MapOf(str())),
     field("body", str()),
-    field("redirect", str(), {"follow", "error"}),
+    field("redirect", ValueType::EnumOf({"follow", "error"})),
     field("extract", ValueType::Of(ValueType::Kind::boolean)),
     field("strip", ValueType::Of(ValueType::Kind::integer)),
     field("filename", str()),

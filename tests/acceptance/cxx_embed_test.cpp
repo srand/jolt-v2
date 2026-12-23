@@ -357,7 +357,7 @@ TEST_F(CxxEmbedTest, CXX014_ThePairCompilesWithStrictWarningsUnderEveryStd) {
     prefix = "res_"
   }
   cxx.sources  = ["main.c", "main.cpp"]
-  cxx.warnings = "strict"
+  cxx.warnings = strict
   cxx.c_std    = ")") + std + R"("
   use rule.cxx.executable
 }
@@ -366,7 +366,7 @@ TEST_F(CxxEmbedTest, CXX014_ThePairCompilesWithStrictWarningsUnderEveryStd) {
         write("arr/jolt.build", std::string(R"(task arr {
   cxx.sources  = ["arr.c", "main.c", "main.cpp"]
   cxx.headers  = ["arr.h"]
-  cxx.warnings = "strict"
+  cxx.warnings = strict
   cxx.c_std    = ")") + std + R"("
   use rule.cxx.executable
 }
@@ -467,7 +467,7 @@ config linux-amd64-gcc14 {
     write("app/jolt.build", R"(task app {
   cxx.sources  = ["embed.c", "main.c", "main.cpp"]
   cxx.headers  = ["embed.h"]
-  cxx.warnings = "strict"
+  cxx.warnings = strict
   use rule.cxx.executable
 }
 )");
@@ -549,7 +549,7 @@ TEST_F(CxxEmbedMsvcTest, CXX014_S03_MsvcGetsAByteArray) {
   }
   cxx.sources  = ["main.cpp", "main.c"]
   cxx.flags    = ["/MD", "/EHsc"]
-  cxx.warnings = "strict"
+  cxx.warnings = strict
   use rule.cxx.executable
 }
 )");

@@ -17,7 +17,7 @@ namespace {
 
 const char* rootBuild = R"(preset jolt.cxx {
   cxx.std      = "c++26"
-  cxx.optimize = "speed"
+  cxx.optimize = speed
   cxx.flags    = ["-freflection"]
 }
 
@@ -114,10 +114,10 @@ TEST_F(PresetTest, DSL020_S02_ATasksOwnValuesReplaceOrAppendToThePresets) {
     auto r = evaluate({"jolt.cli"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     EXPECT_EQ(strings(compileField(r, "jolt.cli@linux-amd64-gcc", "main.cpp", "flags")), (std::vector<std::string>{"-freflection", "-pedantic"}));
-    write("jolt.build", std::string(rootBuild) + "\ntask jolt.o0 {\n  use rule.cxx.library\n  use preset.jolt.cxx\n  cxx.sources  = [\"a.cpp\"]\n  cxx.optimize = \"none\"\n}\n");
+    write("jolt.build", std::string(rootBuild) + "\ntask jolt.o0 {\n  use rule.cxx.library\n  use preset.jolt.cxx\n  cxx.sources  = [\"a.cpp\"]\n  cxx.optimize = off\n}\n");
     auto o = evaluate({"jolt.o0"});
     ASSERT_EQ(o.exit_code, 0) << errors(o);
-    EXPECT_EQ(compileField(o, "jolt.o0@linux-amd64-gcc", "a.cpp", "optimize").Plain(), "none");
+    EXPECT_EQ(compileField(o, "jolt.o0@linux-amd64-gcc", "a.cpp", "optimize").Plain(), "off");
 }
 
 TEST_F(PresetTest, DSL020_S03_APresetIsntATask) {
@@ -149,7 +149,7 @@ TEST_F(PresetTest, DSL020_S04_ChangingAPresetRebuildsTheTasksThatUseIt) {
     auto cli = fingerprints("jolt.cli");
     ASSERT_FALSE(lib.empty());
     std::string text = rootBuild;
-    text.replace(text.find("optimize = \"speed\""), 18, "optimize = \"size\"");
+    text.replace(text.find("optimize = speed"), 16, "optimize = size");
     write("jolt.build", text);
     auto lib2 = fingerprints("jolt.lib");
     auto cli2 = fingerprints("jolt.cli");
@@ -194,7 +194,7 @@ TEST_F(PresetTest, DSL020_S07_AnUnknownPresetIsAnError) {
 }
 
 TEST_F(PresetTest, DSL020_S08_TwoPresetsWithTheSameNameAreAnError) {
-    write("lib/jolt.build", "preset jolt.cxx {\n  cxx.optimize = \"size\"\n}\n");
+    write("lib/jolt.build", "preset jolt.cxx {\n  cxx.optimize = size\n}\n");
     auto r = evaluate({"jolt.lib"});
     EXPECT_NE(r.exit_code, 0);
     EXPECT_NE(errors(r).find("jolt.build line 1"), std::string::npos) << errors(r);
@@ -238,7 +238,7 @@ TEST_F(PresetTest, DSL020_AnInheritingTaskGetsItsBasesPresetValues) {
 TEST_F(PresetTest, DSL020_AComponentAndAClassTaskBlockApplyPresets) {
     write("rules/lib.classes", "class lib {\n  param sources: list<path>\n\n  task ${name} {\n    use rule.cxx.library\n    cxx.sources = sources\n  }\n\n"
                                "  task ${name}.fast {\n    use rule.cxx.library\n    use preset.fast\n    cxx.sources = sources\n  }\n}\n");
-    write("comp/jolt.build", "preset fast {\n  cxx.optimize = \"speed\"\n}\n\ncomponent net {\n  use class.lib\n  use preset.jolt.cxx\n  sources = [\"n.cpp\"]\n}\n");
+    write("comp/jolt.build", "preset fast {\n  cxx.optimize = speed\n}\n\ncomponent net {\n  use class.lib\n  use preset.jolt.cxx\n  sources = [\"n.cpp\"]\n}\n");
     write("comp/n.cpp", "int n() { return 0; }\n");
     auto r = evaluate({"net", "net.fast"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
@@ -347,7 +347,7 @@ namespace {
 std::string libWith(const std::string& lines, const std::string& more = "") {
     return std::string(R"(preset jolt.cxx {
   cxx.std      = "c++26"
-  cxx.optimize = "speed"
+  cxx.optimize = speed
   cxx.flags    = ["-freflection"]
 }
 

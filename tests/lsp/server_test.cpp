@@ -582,7 +582,7 @@ TEST(IDE001, DSL028_AnOverridesErrorsAreShown) {
 // default configuration isn't the one that has it.
 TEST(IDE001, DSL027_S09_AConfigurationsUnknownPresetIsShownAtItsUseLine) {
     Workspace ws;
-    writeFile(filepath::Join(ws.root, "lib", "jolt.build").str(), "preset rel {\n  cxx.optimize = \"speed\"\n}\n");
+    writeFile(filepath::Join(ws.root, "lib", "jolt.build").str(), "preset rel {\n  cxx.optimize = speed\n}\n");
     const std::string text = "workspace {\n  rules          = \"rules\"\n  default_config = linux-amd64-gcc\n}\n\n"
                              "config linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n}\n\n"
                              "config linux-amd64-gcc-release {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n"
@@ -1004,7 +1004,7 @@ TEST(IDE001, DSL032_HoverOverABuiltinPresetShowsItsValues) {
     ASSERT_EQ(out.size(), 1u);
     std::string md(out[0]["result"]["contents"]["value"].AsString());
     EXPECT_NE(md.find("builtin preset cxx.strict"), std::string::npos) << md;
-    EXPECT_NE(md.find("cxx.warnings = \"strict\""), std::string::npos) << md;
+    EXPECT_NE(md.find("cxx.warnings = strict"), std::string::npos) << md;
     auto rel = s.Handle(at("textDocument/hover", 6, uri, 6, 14));  // preset.release
     std::string r(rel[0]["result"]["contents"]["value"].AsString());
     EXPECT_NE(r.find("use preset.cxx.release"), std::string::npos) << r;

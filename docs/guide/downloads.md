@@ -294,7 +294,7 @@ When the job runs:
   mismatch fails the job, naming the expected and the actual hash.
 - A status other than 2xx fails the job, naming it; 401 and 403 also
   name the host and the credential sent, or say to add one. Up to 10 redirects
-  are followed (with `http.redirect = "error"`, a redirect fails the job).
+  are followed (with `http.redirect = error`, a redirect fails the job).
 - Connection and TLS failures, 60 s without data, and statuses 429 and
   5xx are retried up to 3 times, after 1, 4 and 10 s.
 - Unpacking keeps only each entry's owner execute bit. An entry that would

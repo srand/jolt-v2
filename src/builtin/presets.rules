@@ -7,38 +7,38 @@
 
 # C/C++ optimized for speed, without debug information, with NDEBUG.
 preset cxx.release {
-  cxx.optimize   = "speed"
+  cxx.optimize   = speed
   cxx.debug_info = false
   cxx.defines   += ["NDEBUG"]
 }
 
 # C/C++ optimized for speed, with debug information and NDEBUG.
 preset cxx.release_debug_info {
-  cxx.optimize    = "speed"
+  cxx.optimize    = speed
   cxx.debug_info  = true
-  cxx.debug_level = "full"
+  cxx.debug_level = full
   cxx.defines    += ["NDEBUG"]
 }
 
 # C/C++ optimized for speed, with NDEBUG and only the debug information a
 # traceback needs: functions and line tables (CXX-018).
 preset cxx.release_traceback {
-  cxx.optimize    = "speed"
+  cxx.optimize    = speed
   cxx.debug_info  = true
-  cxx.debug_level = "lines"
+  cxx.debug_level = lines
   cxx.defines    += ["NDEBUG"]
 }
 
 # C/C++ for debugging: optimized for debugging, with debug information.
 preset cxx.debug {
-  cxx.optimize    = "debug"
+  cxx.optimize    = debug
   cxx.debug_info  = true
-  cxx.debug_level = "full"
+  cxx.debug_level = full
 }
 
 # C/C++ optimized for size, without debug information, with NDEBUG.
 preset cxx.min_size {
-  cxx.optimize   = "size"
+  cxx.optimize   = size
   cxx.debug_info = false
   cxx.defines   += ["NDEBUG"]
 }
@@ -46,9 +46,9 @@ preset cxx.min_size {
 # C/C++ optimized for size, with NDEBUG and only the debug information a
 # traceback needs: functions and line tables (CXX-018).
 preset cxx.min_size_traceback {
-  cxx.optimize    = "size"
+  cxx.optimize    = size
   cxx.debug_info  = true
-  cxx.debug_level = "lines"
+  cxx.debug_level = lines
   cxx.defines    += ["NDEBUG"]
 }
 
@@ -57,12 +57,12 @@ preset cxx.min_size_traceback {
 # which it changes to keep line tables (CXX-018).
 preset cxx.traceback {
   cxx.debug_info  = true
-  cxx.debug_level = "lines"
+  cxx.debug_level = lines
 }
 
 # C/C++ with the strict warnings, which fail the compile (CXX-011).
 preset cxx.strict {
-  cxx.warnings = "strict"
+  cxx.warnings = strict
 }
 
 # C/C++ with AddressSanitizer and UndefinedBehaviorSanitizer (CXX-011).
@@ -136,17 +136,17 @@ preset go.race {
 
 # Zig optimized with safety checks.
 preset zig.release {
-  zig.optimize = "ReleaseSafe"
+  zig.optimize = ReleaseSafe
 }
 
 # Zig for debugging.
 preset zig.debug {
-  zig.optimize = "Debug"
+  zig.optimize = Debug
 }
 
 # Zig optimized for size.
 preset zig.min_size {
-  zig.optimize = "ReleaseSmall"
+  zig.optimize = ReleaseSmall
 }
 
 # rule.npm.test with Vitest's JUnit reporter (NODE-003).
@@ -178,7 +178,7 @@ preset npm.mocha {
 # directories (LINT-001).
 preset lint.clang_format {
   lint.program      = host.clang-format
-  lint.mode         = "format"
+  lint.mode         = format
   lint.args         = []
   lint.config_names = [".clang-format", "_clang-format"]
   lint.batch        = 1
@@ -188,7 +188,7 @@ preset lint.clang_format {
 # does (LINT-001).
 preset lint.shellcheck {
   lint.program      = host.shellcheck
-  lint.mode         = "check"
+  lint.mode         = check
   lint.args         = ["--format=gcc"]
   lint.config_names = [".shellcheckrc", "shellcheckrc"]
   lint.batch        = 1
@@ -197,7 +197,7 @@ preset lint.shellcheck {
 # rule.lint with Ruff's linter (LINT-001).
 preset lint.ruff_check {
   lint.program      = host.ruff
-  lint.mode         = "check"
+  lint.mode         = check
   lint.args         = ["check", "--no-cache", "--output-format=concise"]
   lint.config_names = ["pyproject.toml", "ruff.toml", ".ruff.toml"]
   lint.batch        = 1
@@ -207,7 +207,7 @@ preset lint.ruff_check {
 # input (LINT-001).
 preset lint.ruff_format {
   lint.program      = host.ruff
-  lint.mode         = "format"
+  lint.mode         = format
   lint.stdin        = true
   lint.args         = ["format", "--no-cache", "--stdin-filename", "\${file}"]
   lint.config_names = ["pyproject.toml", "ruff.toml", ".ruff.toml"]
@@ -217,7 +217,7 @@ preset lint.ruff_format {
 # rule.lint with gofmt (LINT-001).
 preset lint.gofmt {
   lint.program      = host.gofmt
-  lint.mode         = "format"
+  lint.mode         = format
   lint.args         = []
   lint.config_names = []
   lint.batch        = 1
@@ -228,7 +228,7 @@ preset lint.gofmt {
 # (LINT-001).
 preset lint.rustfmt {
   lint.program      = host.rustfmt
-  lint.mode         = "format"
+  lint.mode         = format
   lint.stdin        = true
   lint.args         = ["--emit", "stdout"]
   lint.config_names = ["rustfmt.toml", ".rustfmt.toml"]

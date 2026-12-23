@@ -28,7 +28,7 @@ const char* rules = R"(rule clib {
     job cxx.compile {
       source   = s
       std      = "c++20"
-      warnings = "error"
+      warnings = error
       defines  = defines
       incpaths = incpaths
     }
@@ -177,10 +177,12 @@ TEST_F(CxxTest, CXX004_AFieldThePrimitiveDoesntKnowIsAnError) {
 }
 
 TEST_F(CxxTest, CXX004_AValueAFieldDoesntAllowIsAnError) {
-    write("build/rules/bad.rules", "rule bad {\n  job cxx.compile {\n    source   = \"a.cpp\"\n    optimize = \"fast\"\n  }\n}\n");
+    write("build/rules/bad.rules", "rule bad {\n  job cxx.compile {\n    source   = \"a.cpp\"\n    optimize = fast\n  }\n}\n");
     write("bad/jolt.build", "task bad {\n  use rule.bad\n}\n");
     write("bad/a.cpp", "");
     auto r = run({"bad"});
     EXPECT_EQ(r.exit_code, 1);
-    EXPECT_NE(errors(r).find("optimize can't be \"fast\""), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("build/rules/bad.rules:4:16"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("fast"), std::string::npos) << errors(r);
+    EXPECT_NE(errors(r).find("off, debug, speed, size"), std::string::npos) << errors(r);
 }

@@ -11,7 +11,7 @@
 # license files; file is also provided to the later use lines of the task.
 
 rule sbom {
-  param format: string in ["cyclonedx", "spdx"] = "cyclonedx"
+  param format: enum { cyclonedx, spdx } = cyclonedx
 
   job sbom {
     format = format

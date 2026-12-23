@@ -7370,3 +7370,46 @@ requirements:
         ref: tests/dsl/enum_test.cpp#DSL041
       - kind: contract
         ref: tests/acceptance/inspect_test.cpp#InspectTest.DSL041_Contract_AnEnumValueIsAStringInTheJson
+  - id: DSL-042
+    implementation:
+      - src/builtin/cxx.rules
+      - src/builtin/http.rules
+      - src/builtin/lint.rules
+      - src/builtin/sbom.rules
+      - src/builtin/cmake.rules
+      - src/builtin/meson.rules
+      - src/builtin/zig.rules
+      - src/builtin/oci.rules
+      - src/builtin/presets.rules
+      - src/cxx/primitives.cpp
+      - src/download/download.cpp
+      - src/publish/put.cpp
+      - src/lint/lint.cpp
+      - src/sbom/sbom.cpp
+      - src/cmake/cmake.cpp
+      - src/cmake/native.cpp
+      - src/meson/meson.cpp
+      - src/zig/primitives.cpp
+      - src/oci/build.cpp
+      - src/oci/layout.hpp
+      - jolt.build
+      - third_party/jolt.build
+      - docs/language/types.md
+      - docs/reference/builtin-rules.md
+      - docs/rules/primitives.md
+    evidence:
+      # S01-S09, rule 1's types of each builtin rule and rule 4's fields of
+      # a workspace rule's cxx.compile job. S07: the value in jolt inspect
+      # --json lib, the type and allowed values in jolt inspect --json
+      # rule.cxx.library (ENGINE-009's contract).
+      - kind: acceptance
+        ref: tests/acceptance/builtin_enum_test.cpp#BuiltinEnumTest.DSL042
+      # Rule 9, off: -O0 and /Od, no _FORTIFY_SOURCE, and <task>.oci.tar.
+      - kind: unit
+        ref: tests/cxx/build_options_test.cpp#CXX013.S05_HardeningWithoutOptimizationLeavesOutFortifySource
+      - kind: unit
+        ref: tests/oci/oci_test.cpp#DOCKER001.S18_TheArchiveIsNamedAfterItsCompression
+      # Rule 8: a builtin rule's definition, with its enum types, validates
+      # against contracts/inspect.schema.json.
+      - kind: contract
+        ref: tests/acceptance/inspect_test.cpp#InspectTest.DSL042_Contract_ABuiltinRulesEnumParamsValidate

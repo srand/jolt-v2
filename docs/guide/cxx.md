@@ -157,7 +157,7 @@ task util {
   cxx.sources    = glob("src/*.cpp")
   cxx.headers    = glob("include/**/*.h")
   cxx.shared     = true
-  cxx.visibility = "hidden"
+  cxx.visibility = hidden
   export headers { incpaths = ["include"] }
 }
 ```
@@ -169,8 +169,8 @@ task util {
 position-independent.
 
 - **Exports.** `cxx.visibility` chooses which symbols the library exports.
-  With `"default"`, every global symbol is exported, on Windows too. With
-  `"hidden"`, only the symbols your code marks for export are.
+  With `default`, every global symbol is exported, on Windows too. With
+  `hidden`, only the symbols your code marks for export are.
 - **Names.** The soname is `libutil.so` on Linux; the install name is
   `@rpath/libutil.dylib` on macOS.
 - **Linking.** A shared library is linked with the archives and shared
@@ -396,12 +396,12 @@ or msvc), so one recipe builds with all three:
 | --- | --- | --- |
 | `cxx.std = "c++20"` | `-std=c++20` | `/std:c++20` (`/std:c++latest` for c++23 and c++26) |
 | `cxx.c_std = "c17"` | `-std=c17` | `/std:c17` (c23 is an error) |
-| `cxx.optimize`: none, debug, speed, size | `-O0`, `-Og`, `-O2`, `-Os` | `/Od`, `/Od`, `/O2`, `/O1` |
+| `cxx.optimize`: off, debug, speed, size | `-O0`, `-Og`, `-O2`, `-Os` | `/Od`, `/Od`, `/O2`, `/O1` |
 | `cxx.debug_info = true` | `-g` | `/Z7`, and `/DEBUG` at link |
-| `cxx.debug_level = "lines"` (with `cxx.debug_info`) | `-g1` (gcc), `-gline-tables-only` (clang), in place of `-g` | as `"full"`: `/Z7`, and `/DEBUG` at link |
+| `cxx.debug_level = lines` (with `cxx.debug_info`) | `-g1` (gcc), `-gline-tables-only` (clang), in place of `-g` | as `full`: `/Z7`, and `/DEBUG` at link |
 | `cxx.warnings`: default, all, error | nothing, `-Wall -Wextra`, `-Wall -Wextra -Werror` | nothing, `/W4`, `/W4 /WX` |
 | shared library | `-fPIC` (Linux) | |
-| `cxx.visibility = "hidden"` | `-fvisibility=hidden` | |
+| `cxx.visibility = hidden` | `-fvisibility=hidden` | |
 | `cxx.defines` | `-D<value>` | `/D<value>` |
 | include paths | `-I<path>` | `/I<path>` |
 | `cxx.libs` | `-l<name>` | `<name>.lib` |
@@ -414,7 +414,7 @@ link-time optimization and hardening.
 optimize, debug info, warnings, PIC and visibility, defines, include
 paths, and the raw flags last. Compilers let a later option override an
 earlier one, so a raw flag can override the rest:
-`cxx.flags = ["-O3"]` wins over the `-O2` of `"speed"`.
+`cxx.flags = ["-O3"]` wins over the `-O2` of `speed`.
 
 The raw flags are, in order:
 

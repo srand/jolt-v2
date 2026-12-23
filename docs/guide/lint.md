@@ -79,7 +79,7 @@ is fixed.
 
 ## Checking formatting
 
-A formatter is checked rather than applied. It runs in mode `"format"`:
+A formatter is checked rather than applied. It runs in mode `format`:
 the program prints the file as it would format it, and Jolt compares that
 output with the file. A file whose output differs fails its job, and the
 job's line is followed by a unified diff of what the formatter would
@@ -99,7 +99,7 @@ task format.cxx {
 ```
 
 The preset `preset.lint.clang_format` sets the program to clang-format
-and the mode to `"format"`.
+and the mode to `format`.
 
 clang-format reads the `.clang-format` files in the directories of the
 files and above them. A job may read only the files it declares, so the
@@ -150,7 +150,9 @@ Three more settings cover tools with other command lines:
   `program = task checker@exec` runs the program of the task `checker`,
   built for the platform that the lint jobs run on.
 
-The mode is `"check"` unless you set `mode = "format"`.
+The mode is `check` unless you set `mode = format`. The two modes are
+the names of the param's [enum type](../language/types.md#enum-types),
+so they are written without quotes.
 
 The builtin presets, and the mode each sets:
 

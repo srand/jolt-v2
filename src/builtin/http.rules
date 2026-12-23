@@ -11,7 +11,7 @@ rule http.get {
   param url: string
   param sha256: string
   param headers: map<string, string> = {}
-  param redirect: string in ["follow", "error"] = "follow"
+  param redirect: enum { follow, error } = follow
   param extract: bool = true
   param strip: int = 0
   param filename: string = ""
@@ -50,7 +50,7 @@ rule http.post {
   param sha256: string
   param headers: map<string, string> = {}
   param body: string = ""
-  param redirect: string in ["follow", "error"] = "follow"
+  param redirect: enum { follow, error } = follow
   param extract: bool = true
   param strip: int = 0
   param filename: string = ""
@@ -97,7 +97,7 @@ rule http.put {
   param url: string
   param headers: map<string, string> = {}
   param secret: string = ""
-  param auth: string in ["bearer", "basic", "token"] = "bearer"
+  param auth: enum { bearer, basic, token } = bearer
   param username: string = ""
   param status: list<int> = [200, 201, 204]
   param retries: int = 3

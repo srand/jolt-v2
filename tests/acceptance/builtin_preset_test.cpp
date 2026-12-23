@@ -173,7 +173,7 @@ TEST_F(BuiltinPresetTest, DSL032_S02_PresetDebugCompilesWithDebugInformation) {
 
 TEST_F(BuiltinPresetTest, DSL032_S03_ATaskOverridesAPresetsValue) {
     replace("jolt.build", "  cxx.sources = [\"main.cpp\"]\n",
-            "  use preset.release_debug_info\n  cxx.sources  = [\"main.cpp\"]\n  cxx.optimize = \"size\"\n");
+            "  use preset.release_debug_info\n  cxx.sources  = [\"main.cpp\"]\n  cxx.optimize = size\n");
     auto r = evaluate({"app@release"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     std::string c = compile(r, "app@release", "main.cpp");
@@ -197,7 +197,7 @@ TEST_F(BuiltinPresetTest, DSL032_S04_ValuesOfAFamilyTheTaskDoesntUseAreIgnored) 
 }
 
 TEST_F(BuiltinPresetTest, DSL032_S05_AWorkspacePresetMayNotTakeABuiltinName) {
-    write("jolt.build", std::string("# Our presets.\n\npreset release { cxx.optimize = \"speed\" }\n\n") + build);
+    write("jolt.build", std::string("# Our presets.\n\npreset release { cxx.optimize = speed }\n\n") + build);
     auto r = evaluate({"app"});
     ASSERT_NE(r.exit_code, 0);
     const std::string e = errors(r);
@@ -241,7 +241,7 @@ TEST_F(BuiltinPresetTest, DSL032_AnIncludedWorkspacesPresetMayNotTakeABuiltinNam
     replace("jolt.workspace", "  rules          = \"rules\"\n", "  rules          = \"rules\"\n  include        = [\"third_party/zlib\"]\n");
     write("third_party/zlib/jolt.workspace", "workspace {\n  rules = \"rules\"\n}\n");
     write("third_party/zlib/rules/.keep", "");
-    write("third_party/zlib/jolt.build", "preset debug {\n  cxx.optimize = \"none\"\n}\n");
+    write("third_party/zlib/jolt.build", "preset debug {\n  cxx.optimize = off\n}\n");
     auto r = evaluate({"app"});
     ASSERT_NE(r.exit_code, 0);
     EXPECT_NE(errors(r).find("preset.debug"), std::string::npos) << errors(r);
@@ -279,7 +279,7 @@ task strict {
     EXPECT_TRUE(has(compile(r, "strict@debug", "main.cpp"), "-Og"));
     // A task's = after a final builtin preset's is the error of DSL-020
     // rule 13.
-    replace("jolt.build", "  use final preset.cxx.debug\n", "  use final preset.cxx.debug\n  cxx.optimize = \"speed\"\n");
+    replace("jolt.build", "  use final preset.cxx.debug\n", "  use final preset.cxx.debug\n  cxx.optimize = speed\n");
     auto f = evaluate({"strict"});
     ASSERT_NE(f.exit_code, 0);
     EXPECT_NE(errors(f).find("cxx.optimize"), std::string::npos) << errors(f);
@@ -303,12 +303,12 @@ TEST_F(BuiltinPresetTest, DSL032_TheBuiltinPresetsValues) {
         }
         return s;
     };
-    EXPECT_EQ(values("cxx.release"), "cxx.optimize = \"speed\"\ncxx.debug_info = false\ncxx.defines += [\"NDEBUG\"]\n");
+    EXPECT_EQ(values("cxx.release"), "cxx.optimize = speed\ncxx.debug_info = false\ncxx.defines += [\"NDEBUG\"]\n");
     EXPECT_EQ(values("cxx.release_debug_info"),
-              "cxx.optimize = \"speed\"\ncxx.debug_info = true\ncxx.debug_level = \"full\"\ncxx.defines += [\"NDEBUG\"]\n");
-    EXPECT_EQ(values("cxx.debug"), "cxx.optimize = \"debug\"\ncxx.debug_info = true\ncxx.debug_level = \"full\"\n");
-    EXPECT_EQ(values("cxx.min_size"), "cxx.optimize = \"size\"\ncxx.debug_info = false\ncxx.defines += [\"NDEBUG\"]\n");
-    EXPECT_EQ(values("cxx.strict"), "cxx.warnings = \"strict\"\n");
+              "cxx.optimize = speed\ncxx.debug_info = true\ncxx.debug_level = full\ncxx.defines += [\"NDEBUG\"]\n");
+    EXPECT_EQ(values("cxx.debug"), "cxx.optimize = debug\ncxx.debug_info = true\ncxx.debug_level = full\n");
+    EXPECT_EQ(values("cxx.min_size"), "cxx.optimize = size\ncxx.debug_info = false\ncxx.defines += [\"NDEBUG\"]\n");
+    EXPECT_EQ(values("cxx.strict"), "cxx.warnings = strict\n");
     EXPECT_EQ(values("cxx.asan"), "cxx.sanitizers = [\"address\", \"undefined\"]\n");
     EXPECT_EQ(values("cxx.ubsan"), "cxx.sanitizers = [\"undefined\"]\n");
     EXPECT_EQ(values("cxx.tsan"), "cxx.sanitizers = [\"thread\"]\n");
@@ -321,24 +321,24 @@ TEST_F(BuiltinPresetTest, DSL032_TheBuiltinPresetsValues) {
     EXPECT_EQ(values("cxx.split_debug"), "cxx.split_debug = true\n");
     EXPECT_EQ(values("go.race"), "go.race = true\n");
     // And LINT-001's.
-    EXPECT_EQ(values("lint.clang_format"), "lint.program = host.clang-format\nlint.mode = \"format\"\nlint.args = []\n"
+    EXPECT_EQ(values("lint.clang_format"), "lint.program = host.clang-format\nlint.mode = format\nlint.args = []\n"
                                            "lint.config_names = [\".clang-format\", \"_clang-format\"]\nlint.batch = 1\n");
-    EXPECT_EQ(values("lint.shellcheck"), "lint.program = host.shellcheck\nlint.mode = \"check\"\nlint.args = [\"--format=gcc\"]\n"
+    EXPECT_EQ(values("lint.shellcheck"), "lint.program = host.shellcheck\nlint.mode = check\nlint.args = [\"--format=gcc\"]\n"
                                          "lint.config_names = [\".shellcheckrc\", \"shellcheckrc\"]\nlint.batch = 1\n");
-    EXPECT_EQ(values("lint.ruff_check"), "lint.program = host.ruff\nlint.mode = \"check\"\nlint.args = [\"check\", \"--no-cache\", \"--output-format=concise\"]\n"
+    EXPECT_EQ(values("lint.ruff_check"), "lint.program = host.ruff\nlint.mode = check\nlint.args = [\"check\", \"--no-cache\", \"--output-format=concise\"]\n"
                                          "lint.config_names = [\"pyproject.toml\", \"ruff.toml\", \".ruff.toml\"]\nlint.batch = 1\n");
-    EXPECT_EQ(values("lint.ruff_format"), "lint.program = host.ruff\nlint.mode = \"format\"\nlint.stdin = true\n"
+    EXPECT_EQ(values("lint.ruff_format"), "lint.program = host.ruff\nlint.mode = format\nlint.stdin = true\n"
                                           "lint.args = [\"format\", \"--no-cache\", \"--stdin-filename\", \"\\${file}\"]\n"
                                           "lint.config_names = [\"pyproject.toml\", \"ruff.toml\", \".ruff.toml\"]\nlint.batch = 1\n");
-    EXPECT_EQ(values("lint.gofmt"), "lint.program = host.gofmt\nlint.mode = \"format\"\nlint.args = []\nlint.config_names = []\nlint.batch = 1\n");
-    EXPECT_EQ(values("lint.rustfmt"), "lint.program = host.rustfmt\nlint.mode = \"format\"\nlint.stdin = true\nlint.args = [\"--emit\", \"stdout\"]\n"
+    EXPECT_EQ(values("lint.gofmt"), "lint.program = host.gofmt\nlint.mode = format\nlint.args = []\nlint.config_names = []\nlint.batch = 1\n");
+    EXPECT_EQ(values("lint.rustfmt"), "lint.program = host.rustfmt\nlint.mode = format\nlint.stdin = true\nlint.args = [\"--emit\", \"stdout\"]\n"
                                       "lint.config_names = [\"rustfmt.toml\", \".rustfmt.toml\"]\nlint.batch = 1\n");
     EXPECT_EQ(values("rust.release"), "rust.profile = \"release\"\n");
     EXPECT_EQ(values("rust.debug"), "rust.profile = \"dev\"\n");
     EXPECT_EQ(values("go.release"), "go.ldflags += [\"-s\", \"-w\"]\n");
-    EXPECT_EQ(values("zig.release"), "zig.optimize = \"ReleaseSafe\"\n");
-    EXPECT_EQ(values("zig.debug"), "zig.optimize = \"Debug\"\n");
-    EXPECT_EQ(values("zig.min_size"), "zig.optimize = \"ReleaseSmall\"\n");
+    EXPECT_EQ(values("zig.release"), "zig.optimize = ReleaseSafe\n");
+    EXPECT_EQ(values("zig.debug"), "zig.optimize = Debug\n");
+    EXPECT_EQ(values("zig.min_size"), "zig.optimize = ReleaseSmall\n");
     EXPECT_EQ(values("release"), "use preset.cxx.release\nuse preset.rust.release\nuse preset.go.release\nuse preset.zig.release\n");
     EXPECT_EQ(values("release_debug_info"),
               "use preset.cxx.release_debug_info\nuse preset.rust.release\nuse preset.go.release\nuse preset.zig.release\n");

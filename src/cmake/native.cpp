@@ -41,7 +41,7 @@ ValueType path() { return ValueType::Of(ValueType::Kind::path); }
 const std::vector<FieldDecl> configureFields = {
     srcdirField(),
     field("options", ValueType::ListOf(str())),
-    field("build_type", str(), {"Debug", "Release", "RelWithDebInfo", "MinSizeRel"}),
+    field("build_type", ValueType::EnumOf({"Debug", "Release", "RelWithDebInfo", "MinSizeRel"})),
     // Always Ninja: another value is an error where the task sets it (Check).
     field("generator", str(), {"Ninja", "Unix Makefiles"}),
     field("shared", ValueType::Of(ValueType::Kind::boolean)),

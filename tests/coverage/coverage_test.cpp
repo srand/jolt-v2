@@ -51,7 +51,7 @@ jolt::cxx::Command translate(const std::string& kind, const jolt::cxx::FieldValu
 jolt::cxx::FieldValues compileFields(bool coverage) {
     return {
         {"source", Value::Path("lib/src/parser.cpp")},
-        {"optimize", Value::String("none")},
+        {"optimize", Value::String("off")},
         {"coverage", Value::Bool(coverage)},
     };
 }

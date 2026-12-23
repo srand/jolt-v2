@@ -270,7 +270,7 @@ TEST_F(DownloadTest, DOWNLOAD001_S06_ARedirectIsFollowed) {
 }
 
 TEST_F(DownloadTest, DOWNLOAD001_S07_WithRedirectErrorARedirectFailsTheJob) {
-    protobufSrc(url("/protobuf-cpp-3.21.12.tar.gz"), {{"redirect", "\"error\""}});
+    protobufSrc(url("/protobuf-cpp-3.21.12.tar.gz"), {{"redirect", "error"}});
     answers["/protobuf-cpp-3.21.12.tar.gz"] = {Answer{302, "", "https://mirror.example/p.tar.gz"}};
     auto r = run({"protobuf_src"});
     EXPECT_EQ(r.exit_code, 1);

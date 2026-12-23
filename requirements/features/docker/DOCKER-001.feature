@@ -114,7 +114,7 @@ Feature: Build a container image from a Dockerfile with rule.oci.build
 
   @DOCKER-001-S18
   Scenario Outline: The image archive is compressed as compression says
-    Given the task "app" uses rule.oci.build with compression = "<compression>"
+    Given the task "app" uses rule.oci.build with compression = <compression>
     When the user runs "jolt build app"
     Then the field archive of its image artifact is "app.oci.tar.<compression>", which decompresses with <tool> to the image's OCI archive
 

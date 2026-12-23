@@ -15,7 +15,7 @@
 # whose sources clang's llvm-cov finds in them) and the sources compiled
 # (sources), which the test jobs
 # of rule.googletest.run and its coverage.report job read (COVERAGE-001).
-# cxx.warnings = "strict" adds CXX-011's strict warnings to those of
+# cxx.warnings = strict adds CXX-011's strict warnings to those of
 # "error", and cxx.sanitizers builds every compile and link with the
 # sanitizers it names; the bin artifact records them in its field
 # sanitizers, which the test jobs of rule.googletest.run run the program
@@ -24,7 +24,7 @@
 # and frame pointers of the configuration's toolchain; an archive of LTO
 # objects is built with gcc-ar or llvm-ar, and its archive artifact lists
 # it in its field lto, so that every link of it gets the LTO link flags
-# (CXX-013). With cxx.debug_info, cxx.debug_level = "lines" compiles with
+# (CXX-013). With cxx.debug_info, cxx.debug_level = lines compiles with
 # functions and line tables only, -g1 with gcc and -gline-tables-only with
 # clang, enough for a traceback to name functions, files and lines; msvc
 # has no such mode and gives full debug information (CXX-018). With
@@ -61,10 +61,10 @@ rule cxx.library {
   param language: string in ["", "c", "c++", "asm"] = "" per_file
   param c_std: string in ["c11", "c17", "c23"] = "c17"
   param std: string in ["c++17", "c++20", "c++23", "c++26"] = "c++20"
-  param optimize: string in ["none", "debug", "speed", "size"] = "debug"
+  param optimize: enum { off, debug, speed, size } = debug
   param debug_info: bool = true
-  param debug_level: string in ["full", "lines"] = "full"
-  param warnings: string in ["default", "all", "error", "strict"] = "default"
+  param debug_level: enum { full, lines } = full
+  param warnings: enum { default, all, error, strict } = default
   param sanitizers: list<string> = []
   param lto: bool = false
   param hardening: bool = false
@@ -72,7 +72,7 @@ rule cxx.library {
   param split_debug: bool = false
   param compress_debug: bool = true
   param shared: bool = false
-  param visibility: string in ["default", "hidden"] = "default"
+  param visibility: enum { default, hidden } = default
   param ldflags: list<string> = []
   param libs: list<string> = []
   param name: string = ""
@@ -109,7 +109,7 @@ rule cxx.library {
       std            = std
       optimize       = optimize
       debug_info     = debug_info
-      debug_level    = debug_info ? debug_level : "full"
+      debug_level    = debug_info ? debug_level : full
       warnings       = warnings
       sanitizers     = sanitizers
       pic            = shared
@@ -131,7 +131,7 @@ rule cxx.library {
       std            = c_std
       optimize       = optimize
       debug_info     = debug_info
-      debug_level    = debug_info ? debug_level : "full"
+      debug_level    = debug_info ? debug_level : full
       warnings       = warnings
       sanitizers     = sanitizers
       pic            = shared
@@ -156,7 +156,7 @@ rule cxx.library {
           std            = std
           optimize       = optimize
           debug_info     = debug_info
-          debug_level    = debug_info ? debug_level : "full"
+          debug_level    = debug_info ? debug_level : full
           warnings       = warnings
           sanitizers     = sanitizers
           pic            = shared
@@ -178,7 +178,7 @@ rule cxx.library {
           std            = language == "c" || language == "" && s.ext == ".c" ? c_std : std
           optimize       = optimize
           debug_info     = debug_info
-          debug_level    = debug_info ? debug_level : "full"
+          debug_level    = debug_info ? debug_level : full
           warnings       = warnings
           sanitizers     = sanitizers
           pic            = shared
@@ -309,10 +309,10 @@ rule cxx.executable {
   param language: string in ["", "c", "c++", "asm"] = "" per_file
   param c_std: string in ["c11", "c17", "c23"] = "c17"
   param std: string in ["c++17", "c++20", "c++23", "c++26"] = "c++20"
-  param optimize: string in ["none", "debug", "speed", "size"] = "debug"
+  param optimize: enum { off, debug, speed, size } = debug
   param debug_info: bool = true
-  param debug_level: string in ["full", "lines"] = "full"
-  param warnings: string in ["default", "all", "error", "strict"] = "default"
+  param debug_level: enum { full, lines } = full
+  param warnings: enum { default, all, error, strict } = default
   param sanitizers: list<string> = []
   param lto: bool = false
   param hardening: bool = false
@@ -349,7 +349,7 @@ rule cxx.executable {
       std            = std
       optimize       = optimize
       debug_info     = debug_info
-      debug_level    = debug_info ? debug_level : "full"
+      debug_level    = debug_info ? debug_level : full
       warnings       = warnings
       sanitizers     = sanitizers
       defines        = defines + deps.headers.defines
@@ -370,7 +370,7 @@ rule cxx.executable {
       std            = c_std
       optimize       = optimize
       debug_info     = debug_info
-      debug_level    = debug_info ? debug_level : "full"
+      debug_level    = debug_info ? debug_level : full
       warnings       = warnings
       sanitizers     = sanitizers
       defines        = defines + deps.headers.defines
@@ -394,7 +394,7 @@ rule cxx.executable {
           std            = std
           optimize       = optimize
           debug_info     = debug_info
-          debug_level    = debug_info ? debug_level : "full"
+          debug_level    = debug_info ? debug_level : full
           warnings       = warnings
           sanitizers     = sanitizers
           defines        = defines + deps.headers.defines
@@ -415,7 +415,7 @@ rule cxx.executable {
           std            = language == "c" || language == "" && s.ext == ".c" ? c_std : std
           optimize       = optimize
           debug_info     = debug_info
-          debug_level    = debug_info ? debug_level : "full"
+          debug_level    = debug_info ? debug_level : full
           warnings       = warnings
           sanitizers     = sanitizers
           defines        = defines + deps.headers.defines

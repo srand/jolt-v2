@@ -90,7 +90,7 @@ rule oci.build {
   param platform: string = ""
   # [] is [<task name>].
   param tags: list<string> = []
-  param compression: string in ["none", "gz", "bz2", "xz", "zst", "lz4"] = "none"
+  param compression: enum { off, gz, bz2, xz, zst, lz4 } = off
   param extract: bool = false
   # Merges the layers the target stage adds on its base into one (DOCKER-005).
   param squash: bool = false

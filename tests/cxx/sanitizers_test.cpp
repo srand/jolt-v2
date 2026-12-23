@@ -1,4 +1,4 @@
-// cxx.warnings = "strict" and cxx.sanitizers in the C/C++ primitives'
+// cxx.warnings = strict and cxx.sanitizers in the C/C++ primitives'
 // commands for gcc, clang and msvc, their errors, and the environment of
 // the googletest jobs of a sanitized program (CXX-011, CXX-004 rule 8).
 #include "cxx/googletest.hpp"

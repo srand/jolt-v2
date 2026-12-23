@@ -178,13 +178,13 @@ that C and C++ tasks that require `zcrc` can include it and call the
 library ([Named artifacts and dependencies](../language/artifacts.md)).
 
 The params, set in the rule's use block as above, or in the task body as
-`zig.<param>` (`zig.optimize = "ReleaseSafe"`):
+`zig.<param>` (`zig.optimize = ReleaseSafe`):
 
 | Param | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `root` | path | `"main.zig"` | The root source file: a workspace file, a file of a direct dependency's artifact, or one a job of the task produces. |
 | `name` | string | root's stem | The program's or library's name. |
-| `optimize` | `"Debug"`, `"ReleaseSafe"`, `"ReleaseFast"` or `"ReleaseSmall"` | `"Debug"` | zig's `-O`. |
+| `optimize` | `Debug`, `ReleaseSafe`, `ReleaseFast` or `ReleaseSmall`, written without quotes | `Debug` | zig's `-O`. |
 | `args` | list&lt;string&gt; | `[]` | Further arguments of zig, after Jolt's own. |
 | `cc` | bool | `false` | Use the C libraries of the task's dependencies and link the target's libc. |
 | `shared` | bool | `false` | `rule.zig.library` only: a shared library (`-dynamic`). |

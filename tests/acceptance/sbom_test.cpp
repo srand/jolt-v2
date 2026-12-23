@@ -302,7 +302,7 @@ TEST_F(SbomTest, SBOM001_S02_WritingTheBillOfMaterialsCompilesNothing) {
 }
 
 TEST_F(SbomTest, SBOM001_S03_FormatSpdxWritesAnSPDX23Document) {
-    appSbom("[app]", " {\n    format = \"spdx\"\n  }");
+    appSbom("[app]", " {\n    format = spdx\n  }");
     auto r = run({"app.sbom@linux-amd64-gcc"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     EXPECT_FALSE(Exists(Join(sbomDir(), "app.sbom.cdx.json")));
@@ -433,7 +433,7 @@ TEST_F(SbomTest, SBOM001_S08_ALicenseFileThatDiffersFromItsPinFailsTheLicenseJob
 }
 
 TEST_F(SbomTest, SBOM001_S09_AComponentWithoutALicenseGetsNOASSERTION) {
-    appSbom("[app]", " {\n    format = \"spdx\"\n  }");
+    appSbom("[app]", " {\n    format = spdx\n  }");
     auto r = run({"app.sbom"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     auto d = parse(document("spdx"));

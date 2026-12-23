@@ -72,7 +72,7 @@ task text {
   use rule.cxx.library
   cxx.sources  = glob("src/*.cpp")
   cxx.headers  = glob("include/**/*.h")
-  cxx.warnings = "all"
+  cxx.warnings = all
   export headers { incpaths = ["include"] }
 }
 ```
@@ -182,7 +182,7 @@ task greet {
   let words = { en = "Hello", sv = "Hej" }
   cxx.sources  = [for f in glob("src/*.cpp") if !ends_with(f.name, "_test.cpp"): f]
   cxx.headers  = glob("include/**/*.h")
-  cxx.warnings = "all"
+  cxx.warnings = all
   cxx.defines  = ["GREET_VERSION=\"${version}\"", "GREET_WORD=\"${words[lang]}\""]
   cxx.flags   += ["-fno-rtti"] # the library uses no run-time type information
   export headers { incpaths = ["include"] }
@@ -193,7 +193,7 @@ task greet.test {
   use rule.cxx.executable
   requires     = [greet]
   cxx.sources  = glob("src/*_test.cpp")
-  cxx.warnings = "all"
+  cxx.warnings = all
 }
 ```
 
@@ -237,8 +237,8 @@ task hello {
   use rule.cxx.executable
   requires       = [greet { lang = lang }]
   cxx.sources    = ["main.cpp"]
-  cxx.warnings   = "all"
-  cxx.optimize   = "speed"
+  cxx.warnings   = all
+  cxx.optimize   = speed
   cxx.debug_info = false
   resources cxx.link {
     memory  = 512 MiB

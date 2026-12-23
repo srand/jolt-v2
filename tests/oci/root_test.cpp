@@ -70,7 +70,7 @@ protected:
 
     // An archive of an image of two layers; the second's content may be
     // replaced after its digest is taken. Returns the manifest's digest.
-    std::string archive(const std::string& file, const std::string& compression = "none", const std::string& corruptSecond = {}) {
+    std::string archive(const std::string& file, const std::string& compression = "off", const std::string& corruptSecond = {}) {
         std::string l1 = layer({{'d', "usr/", ""}, {'d', "usr/bin/", ""}, {'f', "usr/bin/python3", "python", 0755}, {'l', "bin", "/usr/bin"},
                                 {'f', "etc/os-release", "ID=one\n"}, {'f', "old.txt", "old\n"}});
         std::string l2 = layer({{'f', "etc/os-release", "ID=two\n"}, {'f', ".wh.old.txt", ""}});
@@ -137,7 +137,7 @@ TEST_F(RootFsTest, SANDBOX008_ACompressedArchiveIsUnpackedToo) {
 
 TEST_F(RootFsTest, SANDBOX008_ALayerWhoseDigestDiffersIsAnError) {
     const std::string file = filepath::Join(dir, "image.oci.tar").str();
-    const std::string digest = archive(file, "none", layer({{'f', "etc/os-release", "ID=evil\n"}}));
+    const std::string digest = archive(file, "off", layer({{'f', "etc/os-release", "ID=evil\n"}}));
     auto r = oci::UnpackRootFs(file, digest, filepath::Join(dir, "root").str(), filepath::Join(dir, "tmp").str());
     ASSERT_TRUE(std::holds_alternative<std::string>(r));
     EXPECT_NE(std::get<std::string>(r).find("the layer sha256:"), std::string::npos) << std::get<std::string>(r);

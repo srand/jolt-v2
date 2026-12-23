@@ -16,8 +16,8 @@ rule my.compile {
     job cxx.compile {
       source   = s
       std      = "c++20"
-      optimize = "speed"
-      warnings = "all"
+      optimize = speed
+      warnings = all
       defines  = ["NDEBUG"]
     }
   }
@@ -115,11 +115,11 @@ toolchain.
 | `source` | The source file. |
 | `language` | `"c"`, `"c++"` or `"asm"`; by default from the extension. |
 | `std` | The language standard, such as `"c17"` or `"c++20"`. |
-| `optimize` | `"none"`, `"debug"`, `"speed"` or `"size"`. |
+| `optimize` | `off`, `debug`, `speed` or `size`: a name of the field's [enum type](../language/types.md#enum-types), written without quotes, or a param of an enum type that lists it. |
 | `debug_info` | `true` to keep debug information. |
-| `warnings` | `"default"`, `"all"` or `"error"`. |
+| `warnings` | `default`, `all`, `error` or `strict`, an enum type's names too. |
 | `pic` | `true` for position-independent code. |
-| `visibility` | `"default"` or `"hidden"`. |
+| `visibility` | `default` or `hidden`, an enum type's names too. |
 | `defines` | Preprocessor definitions, `NAME` or `NAME=VALUE`. |
 | `incpaths` | Include directories. |
 | `flags` | Raw compiler flags, passed last so that they can override the rest; the other cflags of the task's pkg-config system libraries come right before them. |
@@ -160,7 +160,7 @@ Downloads one file, pinned by the SHA-256 of its contents.
 | `sha256` | `string` | | The SHA-256 of the response body, 64 lower-case hex characters. |
 | `headers` | `map<string, string>` | `{}` | Request headers. |
 | `body` | `string` | `""` | The request body; only with POST. |
-| `redirect` | `"follow"` or `"error"` | `"follow"` | Whether to follow redirects. |
+| `redirect` | `enum { follow, error }` | `follow` | Whether to follow redirects. |
 | `extract` | `bool` | `true` | Unpack the file into `tree/`. |
 | `strip` | `int` | `0` | Leading path parts to drop from each archive entry. |
 | `filename` | `string` | last segment of the URL's path | The name the file is stored and recognized under. |
@@ -311,8 +311,8 @@ release archive. Credentials come from a
 | `url` | `string` | | The target URL, or a directory URL ending with `/` that the file's name is appended to. |
 | `headers` | `map<string, string>` | `{}` | Request headers. No credential headers. |
 | `secret` | `string` | `""` | The secret whose value authenticates the request; grants `caps.secret.<secret>`. |
-| `auth` | `string` | `"bearer"` | `"bearer"`, `"basic"` or `"token"`. |
-| `username` | `string` | `""` | The user name for `auth = "basic"`. |
+| `auth` | `enum { bearer, basic, token }` | `bearer` | How the secret is sent. |
+| `username` | `string` | `""` | The user name for `auth = basic`. |
 | `status` | `list<int>` | `[200, 201, 204]` | The status codes that count as success. |
 | `retries` | `int` | `3` | How often a transient failure is retried. |
 
@@ -345,7 +345,7 @@ went into a task's result.
 
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `format` | `string` | `"cyclonedx"` | `"cyclonedx"` or `"spdx"`. |
+| `format` | `enum { cyclonedx, spdx }` | `cyclonedx` | The SBOM's format. |
 
 Its outputs are the document, `<task>.cdx.json` or `<task>.spdx.json`, and
 `licenses/`. What it records comes from its task instance's closure (the

@@ -3,7 +3,7 @@ task hello {
   use rule.cxx.executable
   requires     = [greet]
   cxx.sources  = ["main.cpp"]
-  cxx.warnings = "all"
+  cxx.warnings = all
 }
 
 # What a bare "jolt build" builds.

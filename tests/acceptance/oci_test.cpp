@@ -1014,7 +1014,7 @@ TEST_F(OciBuildTest, DOCKER001_S07_BuildOptionsReachTheBuilder) {
 }
 
 TEST_F(OciBuildTest, DOCKER001_S08_ACompressedArchive) {
-    buildApp("FROM busybox:1.36\nCOPY hello.sh /hello.sh\n", "    compression = \"gz\"\n");
+    buildApp("FROM busybox:1.36\nCOPY hello.sh /hello.sh\n", "    compression = gz\n");
     auto r = run({"app.image"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     std::string gz = out("app.image/image/app.image.oci.tar.gz");
@@ -1039,7 +1039,7 @@ TEST_F(OciBuildTest, DOCKER001_S18_TheImageArchiveIsCompressedAsCompressionSays)
     ASSERT_FALSE(uncompressed.empty());
     for (std::string c : {"bz2", "xz", "zst", "lz4"}) {
         SCOPED_TRACE(c);
-        buildApp("FROM busybox:1.36\nCOPY hello.sh /hello.sh\n", "    compression = \"" + c + "\"\n");
+        buildApp("FROM busybox:1.36\nCOPY hello.sh /hello.sh\n", "    compression = " + c + "\n");
         auto r = run({"app.image"});
         ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
         // The field archive names app.image.oci.tar.<compression>.
@@ -1222,7 +1222,7 @@ TEST_F(OciBuildTest, DSL008_OciBuildProvidesItsCompressedArchiveToALaterRule) {
     buildApp();
     write("build/rules/copy.rules", copyRules);
     write("app/jolt.build", "task app.image {\n  requires = [busybox]\n  img = use rule.oci.build {\n    tags        = [\"registry.example/app:1.0\"]\n"
-                            "    compression = \"xz\"\n  }\n  use rule.test.copy { file = img.archive }\n}\n");
+                            "    compression = xz\n  }\n  use rule.test.copy { file = img.archive }\n}\n");
     auto r = run({"app.image"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     // archive names the xz-compressed archive, which the later rule copies.

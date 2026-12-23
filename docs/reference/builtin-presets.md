@@ -44,7 +44,7 @@ its tasks are written in.
 A preset has no effect on caching by itself. Its values count in a job's
 fingerprint, the hash that decides whether a cached result can be used,
 only through the params they set, as any preset's do: a task that gets
-`cxx.optimize = "speed"` from a preset has the same fingerprints as one
+`cxx.optimize = speed` from a preset has the same fingerprints as one
 that sets it itself.
 
 The builtin presets' names are reserved. A workspace preset named like one
@@ -77,14 +77,14 @@ it.
 
 | Preset | Values |
 | --- | --- |
-| `preset.cxx.release` | `cxx.optimize = "speed"`, `cxx.debug_info = false`, `cxx.defines += ["NDEBUG"]` |
-| `preset.cxx.release_debug_info` | `cxx.optimize = "speed"`, `cxx.debug_info = true`, `cxx.debug_level = "full"`, `cxx.defines += ["NDEBUG"]` |
-| `preset.cxx.release_traceback` | `cxx.optimize = "speed"`, `cxx.debug_info = true`, `cxx.debug_level = "lines"`, `cxx.defines += ["NDEBUG"]` |
-| `preset.cxx.debug` | `cxx.optimize = "debug"`, `cxx.debug_info = true`, `cxx.debug_level = "full"` |
-| `preset.cxx.min_size` | `cxx.optimize = "size"`, `cxx.debug_info = false`, `cxx.defines += ["NDEBUG"]` |
-| `preset.cxx.min_size_traceback` | `cxx.optimize = "size"`, `cxx.debug_info = true`, `cxx.debug_level = "lines"`, `cxx.defines += ["NDEBUG"]` |
-| `preset.cxx.traceback` | `cxx.debug_info = true`, `cxx.debug_level = "lines"` |
-| `preset.cxx.strict` | `cxx.warnings = "strict"` |
+| `preset.cxx.release` | `cxx.optimize = speed`, `cxx.debug_info = false`, `cxx.defines += ["NDEBUG"]` |
+| `preset.cxx.release_debug_info` | `cxx.optimize = speed`, `cxx.debug_info = true`, `cxx.debug_level = full`, `cxx.defines += ["NDEBUG"]` |
+| `preset.cxx.release_traceback` | `cxx.optimize = speed`, `cxx.debug_info = true`, `cxx.debug_level = lines`, `cxx.defines += ["NDEBUG"]` |
+| `preset.cxx.debug` | `cxx.optimize = debug`, `cxx.debug_info = true`, `cxx.debug_level = full` |
+| `preset.cxx.min_size` | `cxx.optimize = size`, `cxx.debug_info = false`, `cxx.defines += ["NDEBUG"]` |
+| `preset.cxx.min_size_traceback` | `cxx.optimize = size`, `cxx.debug_info = true`, `cxx.debug_level = lines`, `cxx.defines += ["NDEBUG"]` |
+| `preset.cxx.traceback` | `cxx.debug_info = true`, `cxx.debug_level = lines` |
+| `preset.cxx.strict` | `cxx.warnings = strict` |
 | `preset.cxx.asan` | `cxx.sanitizers = ["address", "undefined"]` |
 | `preset.cxx.ubsan` | `cxx.sanitizers = ["undefined"]` |
 | `preset.cxx.tsan` | `cxx.sanitizers = ["thread"]` |
@@ -97,7 +97,7 @@ it.
 What the params do is described with the rules:
 
 - [`cxx.warnings`](builtin-rules.md#rulecxxlibrary) lists the warnings of
-  `"strict"`.
+  `strict`.
 - [Sanitizers](builtin-rules.md#sanitizers) says what `cxx.sanitizers`
   does to compiles, links and test jobs. `preset.cxx.msan` needs clang on
   Linux, and every library the program links, the C++ standard library
@@ -149,9 +149,9 @@ These set `zig.optimize`, Zig's optimization mode, for the Zig rules
 
 | Preset | Values |
 | --- | --- |
-| `preset.zig.release` | `zig.optimize = "ReleaseSafe"` |
-| `preset.zig.debug` | `zig.optimize = "Debug"` |
-| `preset.zig.min_size` | `zig.optimize = "ReleaseSmall"` |
+| `preset.zig.release` | `zig.optimize = ReleaseSafe` |
+| `preset.zig.debug` | `zig.optimize = Debug` |
+| `preset.zig.min_size` | `zig.optimize = ReleaseSmall` |
 
 ## npm
 
@@ -197,12 +197,12 @@ task lint.sh {
 
 | Preset | Values |
 | --- | --- |
-| `preset.lint.clang_format` | `lint.program = host.clang-format`, `lint.mode = "format"`, `lint.args = []`, `lint.config_names = [".clang-format", "_clang-format"]` |
-| `preset.lint.shellcheck` | `lint.program = host.shellcheck`, `lint.mode = "check"`, `lint.args = ["--format=gcc"]`, `lint.config_names = [".shellcheckrc", "shellcheckrc"]` |
-| `preset.lint.ruff_check` | `lint.program = host.ruff`, `lint.mode = "check"`, `lint.args = ["check", "--no-cache", "--output-format=concise"]`, `lint.config_names = ["pyproject.toml", "ruff.toml", ".ruff.toml"]` |
-| `preset.lint.ruff_format` | `lint.program = host.ruff`, `lint.mode = "format"`, `lint.stdin = true`, `lint.args = ["format", "--no-cache", "--stdin-filename", "\${file}"]`, `lint.config_names = ["pyproject.toml", "ruff.toml", ".ruff.toml"]` |
-| `preset.lint.gofmt` | `lint.program = host.gofmt`, `lint.mode = "format"`, `lint.args = []`, `lint.config_names = []` |
-| `preset.lint.rustfmt` | `lint.program = host.rustfmt`, `lint.mode = "format"`, `lint.stdin = true`, `lint.args = ["--emit", "stdout"]`, `lint.config_names = ["rustfmt.toml", ".rustfmt.toml"]` |
+| `preset.lint.clang_format` | `lint.program = host.clang-format`, `lint.mode = format`, `lint.args = []`, `lint.config_names = [".clang-format", "_clang-format"]` |
+| `preset.lint.shellcheck` | `lint.program = host.shellcheck`, `lint.mode = check`, `lint.args = ["--format=gcc"]`, `lint.config_names = [".shellcheckrc", "shellcheckrc"]` |
+| `preset.lint.ruff_check` | `lint.program = host.ruff`, `lint.mode = check`, `lint.args = ["check", "--no-cache", "--output-format=concise"]`, `lint.config_names = ["pyproject.toml", "ruff.toml", ".ruff.toml"]` |
+| `preset.lint.ruff_format` | `lint.program = host.ruff`, `lint.mode = format`, `lint.stdin = true`, `lint.args = ["format", "--no-cache", "--stdin-filename", "\${file}"]`, `lint.config_names = ["pyproject.toml", "ruff.toml", ".ruff.toml"]` |
+| `preset.lint.gofmt` | `lint.program = host.gofmt`, `lint.mode = format`, `lint.args = []`, `lint.config_names = []` |
+| `preset.lint.rustfmt` | `lint.program = host.rustfmt`, `lint.mode = format`, `lint.stdin = true`, `lint.args = ["--emit", "stdout"]`, `lint.config_names = ["rustfmt.toml", ".rustfmt.toml"]` |
 
 In `preset.lint.ruff_format`, `\${file}` is the file a run checks, which
 `rule.lint` fills in ([`lint.args`](builtin-rules.md#rulelint)).

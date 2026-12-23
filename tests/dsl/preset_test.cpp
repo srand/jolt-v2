@@ -28,7 +28,7 @@ TEST(DSL020, APresetBlockIsAllowedInAJoltBuild) {
 }
 
 TEST(DSL020, CollectsPresetsWithTheirNamesAndLocations) {
-    auto r = collect("preset jolt.cxx {\n  cxx.std    = \"c++26\"\n  cxx.flags += [\"-g\"]\n  use preset.base\n}\n\npreset base {\n  cxx.optimize = \"speed\"\n}\n");
+    auto r = collect("preset jolt.cxx {\n  cxx.std    = \"c++26\"\n  cxx.flags += [\"-g\"]\n  use preset.base\n}\n\npreset base {\n  cxx.optimize = speed\n}\n");
     ASSERT_TRUE(std::holds_alternative<std::vector<PresetDef>>(r)) << std::get<Error>(r).String();
     const auto& ps = std::get<std::vector<PresetDef>>(r);
     ASSERT_EQ(ps.size(), 2u);

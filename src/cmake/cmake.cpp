@@ -39,7 +39,7 @@ FieldDecl srcdirField() {
 const std::vector<FieldDecl> fields = {
     srcdirField(),
     field("options", ValueType::ListOf(str())),
-    field("build_type", str(), {"Debug", "Release", "RelWithDebInfo", "MinSizeRel"}),
+    field("build_type", ValueType::EnumOf({"Debug", "Release", "RelWithDebInfo", "MinSizeRel"})),
     field("generator", str(), {"Ninja", "Unix Makefiles"}),
     field("targets", ValueType::ListOf(str())),
     field("shared", ValueType::Of(ValueType::Kind::boolean)),

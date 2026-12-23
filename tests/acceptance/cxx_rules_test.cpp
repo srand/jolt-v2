@@ -1300,7 +1300,7 @@ TEST_F(CxxRulesTest, CXX002_S13_TheLanguagesFlagsComeAfterCxxFlagsAndBothAfterTh
     write("lib/jolt.build", R"(task lib {
   use rule.cxx.library
   cxx.sources  = ["src/a.cpp"]
-  cxx.optimize = "speed"
+  cxx.optimize = speed
   cxx.flags    = ["-O3"]
   cxx.cxxflags = ["-O1"]
   export headers { incpaths = ["include"] }

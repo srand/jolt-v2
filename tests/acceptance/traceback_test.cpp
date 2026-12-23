@@ -1,4 +1,4 @@
-// End-to-end tests of cxx.debug_level = "lines" and the presets
+// End-to-end tests of cxx.debug_level = lines and the presets
 // preset.cxx.release_traceback, preset.cxx.min_size_traceback and
 // preset.cxx.traceback (CXX-018). S01 and S02 build and run a program with
 // the configuration's gcc; the others check the commands cxx::Translate
@@ -187,11 +187,11 @@ protected:
     }
 
     void task(const std::string& lines) { WriteFile(Join(ws, "app/jolt.build"), appBuild(lines)); }
-    // The task app with cxx.debug_level = "lines" and cxx.debug_info.
+    // The task app with cxx.debug_level = lines and cxx.debug_info.
     void linesTask(bool debugInfo) {
         WriteFile(Join(ws, "app/jolt.build"), std::string("task app {\n  use rule.cxx.executable\n  cxx.sources     = [\"main.cpp\"]\n"
                                                           "  cxx.std         = \"c++23\"\n  cxx.libs        = [\"stdc++exp\"]\n"
-                                                          "  cxx.debug_level = \"lines\"\n  cxx.debug_info  = ") +
+                                                          "  cxx.debug_level = lines\n  cxx.debug_info  = ") +
                                                   (debugInfo ? "true" : "false") + "\n}\n");
     }
 
@@ -467,10 +467,10 @@ TEST_F(TracebackTest, CXX018_ThePresetsValues) {
         return s;
     };
     EXPECT_EQ(values("cxx.release_traceback"),
-              "cxx.optimize = \"speed\"\ncxx.debug_info = true\ncxx.debug_level = \"lines\"\ncxx.defines += [\"NDEBUG\"]\n");
+              "cxx.optimize = speed\ncxx.debug_info = true\ncxx.debug_level = lines\ncxx.defines += [\"NDEBUG\"]\n");
     EXPECT_EQ(values("cxx.min_size_traceback"),
-              "cxx.optimize = \"size\"\ncxx.debug_info = true\ncxx.debug_level = \"lines\"\ncxx.defines += [\"NDEBUG\"]\n");
-    EXPECT_EQ(values("cxx.traceback"), "cxx.debug_info = true\ncxx.debug_level = \"lines\"\n");
+              "cxx.optimize = size\ncxx.debug_info = true\ncxx.debug_level = lines\ncxx.defines += [\"NDEBUG\"]\n");
+    EXPECT_EQ(values("cxx.traceback"), "cxx.debug_info = true\ncxx.debug_level = lines\n");
     // No preset without a family uses them (rule 5).
     for (const char* p : {"release", "release_debug_info", "debug", "min_size"}) {
         EXPECT_EQ(values(p).find("traceback"), std::string::npos) << p;

@@ -319,7 +319,7 @@ TEST_F(PublishTest, PUBLISH001_Rule1_AWorkspaceFileIsUploaded) {
 }
 
 TEST_F(PublishTest, PUBLISH001_Rule8_BasicAuthSendsTheUserNameAndTheValue) {
-    release(dir(), {{"auth", "\"basic\""}, {"username", "\"ci\""}});
+    release(dir(), {{"auth", "basic"}, {"username", "\"ci\""}});
     auto r = run({"release.upload"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     auto got = putsTo("/app/1.0/app-1.0.zip");

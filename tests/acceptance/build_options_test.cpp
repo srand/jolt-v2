@@ -260,7 +260,7 @@ TEST_F(BuildOptionsTest, CXX013_S04_PresetCxxHardenedHardensALinuxExecutable) {
     if (auto why = jolt::sandbox::Unavailable()) GTEST_SKIP() << *why;
     replace("jolt.build", "  use rule.cxx.executable\n  requires    = [lib]\n  cxx.sources = [\"app/main.cpp\"]\n",
             "  use preset.cxx.hardened\n  use rule.cxx.executable\n  requires     = [lib]\n  cxx.sources  = [\"app/main.cpp\"]\n"
-            "  cxx.optimize = \"speed\"\n");
+            "  cxx.optimize = speed\n");
     auto r = run({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
     auto compiles = commands(r, "app@linux-amd64-gcc", "cxx.compile");
@@ -284,7 +284,7 @@ TEST_F(BuildOptionsTest, CXX013_S04_PresetCxxHardenedHardensALinuxExecutable) {
 
 TEST_F(BuildOptionsTest, CXX013_S05_HardeningWithoutOptimizationLeavesOutFortifySource) {
     replace("jolt.build", "  requires    = [lib]\n  cxx.sources = [\"app/main.cpp\"]\n",
-            "  requires      = [lib]\n  cxx.sources   = [\"app/main.cpp\"]\n  cxx.hardening = true\n  cxx.optimize  = \"none\"\n");
+            "  requires      = [lib]\n  cxx.sources   = [\"app/main.cpp\"]\n  cxx.hardening = true\n  cxx.optimize  = off\n");
     auto r = evaluate({"app"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     auto compiles = commands(r, "app@linux-amd64-gcc", "cxx.compile");

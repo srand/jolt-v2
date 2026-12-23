@@ -46,7 +46,7 @@ const std::vector<std::string> buildtypes = {"plain", "debug", "debugoptimized",
 const std::vector<FieldDecl> mesonFields = {
     srcdirField(),
     field("options", ValueType::ListOf(str())),
-    field("buildtype", str(), buildtypes),
+    field("buildtype", ValueType::EnumOf(buildtypes)),
     field("targets", ValueType::ListOf(str())),
     field("shared", boolean()),
     field("libs", ValueType::ListOf(str())),
@@ -60,7 +60,7 @@ const std::vector<FieldDecl> mesonFields = {
 const std::vector<FieldDecl> configureFields = {
     srcdirField(),
     field("options", ValueType::ListOf(str())),
-    field("buildtype", str(), buildtypes),
+    field("buildtype", ValueType::EnumOf(buildtypes)),
     field("shared", boolean()),
     field("prefix_path", ValueType::ListOf(path())),
 };

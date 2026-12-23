@@ -156,11 +156,11 @@ The two configurations have the same target and toolchain and differ
 only in the preset they apply. `preset.debug` and `preset.release` are
 [builtin presets](../reference/builtin-presets.md), which Jolt ships:
 
-- `preset.release` sets `cxx.optimize = "speed"`,
+- `preset.release` sets `cxx.optimize = speed`,
   `cxx.debug_info = false` and `cxx.defines += ["NDEBUG"]`, and builds
   Rust with cargo's release profile, Go without symbol table and Zig with
   `ReleaseSafe`.
-- `preset.debug` sets `cxx.optimize = "debug"` and
+- `preset.debug` sets `cxx.optimize = debug` and
   `cxx.debug_info = true`, cargo's dev profile and Zig's `Debug`.
 
 A workspace's own [presets](../language/presets.md), defined in its

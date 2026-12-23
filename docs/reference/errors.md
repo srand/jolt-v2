@@ -30,7 +30,9 @@ app/jolt.build:3:1: not in canonical format: run "jolt fmt"
 They also name the values involved:
 
 - for a type error, the expected and the actual type;
-- for a parameter given a value it doesn't allow, the allowed values;
+- for a parameter given a value it doesn't allow, the allowed values, and
+  for a value of an [enum type](../language/types.md#enum-types), the
+  type's names;
 - for a key a map doesn't have, the keys it has;
 - for an artifact or a field a dependency doesn't have, the artifacts or
   fields it has;

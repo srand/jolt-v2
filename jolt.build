@@ -10,7 +10,7 @@
 preset jolt.cxx {
   use preset.cxx.release_traceback
   cxx.std      = "c++26"
-  cxx.warnings = "error"
+  cxx.warnings = error
   cxx.cxxflags = ["-freflection", "-pedantic", "-Wno-unused-parameter", "-fno-omit-frame-pointer"]
 }
 

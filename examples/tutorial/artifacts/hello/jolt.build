@@ -5,8 +5,8 @@ task hello {
   use rule.cxx.executable
   requires       = [greet { lang = lang }]
   cxx.sources    = ["main.cpp"]
-  cxx.warnings   = "all"
-  cxx.optimize   = "speed"
+  cxx.warnings   = all
+  cxx.optimize   = speed
   cxx.debug_info = false
   resources cxx.link {
     memory  = 512 MiB

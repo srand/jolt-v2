@@ -56,7 +56,7 @@ config linux-amd64-clang-cov {
 // rust.coverage are set where a test has Go and Rust tasks (S08).
 const char* preset = R"(preset coverage {
   cxx.coverage     = true
-  cxx.optimize     = "none"
+  cxx.optimize     = off
   coverage.exclude = ["tests/**"]
 }
 )";
@@ -525,7 +525,7 @@ TEST_F(CoverageTest, COVERAGE001_S08_RuleCoverageReportMergesCxxGoAndRustTestTas
   cxx.coverage     = true
   go.coverage      = true
   rust.coverage    = true
-  cxx.optimize     = "none"
+  cxx.optimize     = off
   coverage.exclude = ["tests/**"]
 }
 )") + tasks + R"(

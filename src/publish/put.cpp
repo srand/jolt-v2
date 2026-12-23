@@ -39,7 +39,7 @@ const std::vector<FieldDecl> fields = {
     field("url", str(), {}, true),
     field("headers", ValueType::MapOf(str())),
     field("secret", str()),
-    field("auth", str(), {"bearer", "basic", "token"}),
+    field("auth", ValueType::EnumOf({"bearer", "basic", "token"})),
     field("username", str()),
     field("status", ValueType::ListOf(ValueType::Of(ValueType::Kind::integer))),
     field("retries", ValueType::Of(ValueType::Kind::integer)),
@@ -233,10 +233,10 @@ std::variant<PutJob, FieldError> Check(const cxx::FieldValues& f, const std::str
         return FieldError{"secret", in(std::format("{} \"{}\" isn't a secret's name, an identifier in lower case", n("secret"), j.secret))};
     }
     if (j.auth == "basic" && j.username.empty()) {
-        return FieldError{"username", in(std::format("{} = \"basic\" needs {}, the user name", n("auth"), n("username")))};
+        return FieldError{"username", in(std::format("{} = basic needs {}, the user name", n("auth"), n("username")))};
     }
     if (j.auth == "basic" && j.secret.empty()) {
-        return FieldError{"secret", in(std::format("{} = \"basic\" needs {}, the name of the secret that holds the password", n("auth"), n("secret")))};
+        return FieldError{"secret", in(std::format("{} = basic needs {}, the name of the secret that holds the password", n("auth"), n("secret")))};
     }
     for (auto s : j.status) {
         if (s < 100 || s > 599) return FieldError{"status", in(std::format("{} lists {}, which isn't a status code from 100 to 599", n("status"), s))};

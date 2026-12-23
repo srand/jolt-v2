@@ -475,7 +475,7 @@ const char* cliBuild = R"(task jolt.cli {
 }
 
 task jolt.cli.debug : jolt.cli {
-  cxx.optimize = "none"
+  cxx.optimize = off
 }
 )";
 
@@ -574,7 +574,7 @@ TEST_F(InheritTest, DSL019_S01_TheNewTaskGetsTheBaseTasksValuesAndDependencies) 
     auto r = run({"jolt.cli.debug"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     EXPECT_EQ(compiles(r, "jolt.cli.debug@linux-amd64-gcc"), (std::vector<std::string>{"cli/src/debug_main.cpp JOLT_CLI", "cli/src/main.cpp JOLT_CLI"}));
-    EXPECT_EQ(field(r, "jolt.cli.debug@linux-amd64-gcc", "optimize"), "none");
+    EXPECT_EQ(field(r, "jolt.cli.debug@linux-amd64-gcc", "optimize"), "off");
     EXPECT_EQ(instance(r, "jolt.cli.debug@linux-amd64-gcc")->deps, std::vector<std::string>{"jolt.lib@linux-amd64-gcc"});
 }
 
@@ -585,7 +585,7 @@ TEST_F(InheritTest, DSL019_S02_ItGetsTheBaseTasksRules) {
 }
 
 TEST_F(InheritTest, DSL019_S03_ValuesCanBeReplacedOrExtended) {
-    cliLine(9, "  cxx.optimize = \"none\"\n  cxx.defines += [\"DEBUG\"]\n  cxx.sources  = [\"src/main.cpp\"]");
+    cliLine(9, "  cxx.optimize = off\n  cxx.defines += [\"DEBUG\"]\n  cxx.sources  = [\"src/main.cpp\"]");
     auto r = run({"jolt.cli.debug"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     EXPECT_EQ(compiles(r, "jolt.cli.debug@linux-amd64-gcc"), std::vector<std::string>{"cli/src/main.cpp JOLT_CLI DEBUG"});
@@ -607,7 +607,7 @@ TEST_F(InheritTest, DSL019_S05_ACycleOfInheritingTasksIsAnError) {
 }
 
 TEST_F(InheritTest, DSL019_S06_AnInheritedPathStaysRelativeToTheBaseTasksRecipe) {
-    write("analysis/jolt.build", "task cli.debug : jolt.cli {\n  cxx.optimize = \"none\"\n}\n");
+    write("analysis/jolt.build", "task cli.debug : jolt.cli {\n  cxx.optimize = off\n}\n");
     write("analysis/src/x.cpp", "int x() { return 0; }\n");
     auto r = run({"cli.debug"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
@@ -628,7 +628,7 @@ TEST_F(InheritTest, DSL019_S08_AUseBlockOfTheNewTaskAmendsTheInheritedOneAndTheR
     {
         std::string t = cliBuild;
         t.replace(t.find("  use rule.cxx.executable\n"), 26, "  use rule.cxx.executable { defines += [\"MAIN\"] }\n");
-        t.replace(t.find("  cxx.optimize = \"none\"\n"), 24, "  cxx.optimize = \"none\"\n  use rule.cxx.executable { defines += [\"TRACE\"] }\n");
+        t.replace(t.find("  cxx.optimize = off\n"), 21, "  cxx.optimize = off\n  use rule.cxx.executable { defines += [\"TRACE\"] }\n");
         text = t;
     }
     write("cli/jolt.build", text);
@@ -641,7 +641,7 @@ TEST_F(InheritTest, DSL019_S08_AUseBlockOfTheNewTaskAmendsTheInheritedOneAndTheR
 TEST_F(InheritTest, DSL019_S09_EqualsInTheNewTasksUseBlockReplacesTheInheritedBlocksValue) {
     std::string t = cliBuild;
     t.replace(t.find("  use rule.cxx.executable\n"), 26, "  use rule.cxx.executable { sources = [\"src/main.cpp\"] }\n");
-    t.replace(t.find("  cxx.optimize = \"none\"\n"), 24, "  cxx.optimize = \"none\"\n  use rule.cxx.executable { sources = [\"src/debug_main.cpp\"] }\n");
+    t.replace(t.find("  cxx.optimize = off\n"), 21, "  cxx.optimize = off\n  use rule.cxx.executable { sources = [\"src/debug_main.cpp\"] }\n");
     write("cli/jolt.build", t);
     auto r = run({"jolt.cli.debug"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
@@ -896,7 +896,7 @@ config linux-arm64-gcc {
 )");
     std::string t = cliBuild;
     t.replace(t.find("  use rule.cxx.executable\n"), 26, "  use rule.cxx.executable\n  use config.linux-arm64-gcc\n");
-    t.replace(t.find("  cxx.optimize = \"none\"\n"), 24, "  cxx.optimize = \"none\"\n  use config.linux-amd64-gcc\n");
+    t.replace(t.find("  cxx.optimize = off\n"), 21, "  cxx.optimize = off\n  use config.linux-amd64-gcc\n");
     write("cli/jolt.build", t);
     auto r = run({"jolt.cli.debug"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);

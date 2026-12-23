@@ -3,7 +3,7 @@ task greet.tests {
   use rule.cxx.executable
   requires     = [greet, syslib.googletest]
   cxx.sources  = glob("*_test.cpp")
-  cxx.warnings = "all"
+  cxx.warnings = all
 }
 
 # Runs greet.tests and keeps its JUnit report. filter is googletest's

@@ -57,7 +57,7 @@ const std::vector<FieldDecl> buildFields = {
     field("target", str()),
     field("platform", str()),
     field("tags", ValueType::ListOf(str())),
-    field("compression", str(), {"none", "gz", "bz2", "xz", "zst", "lz4"}),
+    field("compression", ValueType::EnumOf({"off", "gz", "bz2", "xz", "zst", "lz4"})),
     field("extract", ValueType::Of(ValueType::Kind::boolean)),
     field("squash", ValueType::Of(ValueType::Kind::boolean)),
     field("platforms", ValueType::ListOf(str())),
@@ -1049,7 +1049,7 @@ std::variant<BuildJob, FieldError> CheckBuild(const cxx::FieldValues& f, const s
     for (const auto& t : j.tags) {
         if (!isImageName(t)) return FieldError{"tags", in(std::format("{} has \"{}\", which isn't a valid image reference", n("tags"), t))};
     }
-    j.compression = get("compression") ? get("compression")->Plain() : std::string("none");
+    j.compression = get("compression") ? get("compression")->Plain() : std::string("off");
     if (const Value* e = get("extract")) j.extract = e->b;
     if (const Value* fr = get("froms")) {
         for (const auto& [k, v] : fr->entries) j.froms[k] = v;
@@ -1349,7 +1349,7 @@ std::vector<std::string> BuildOutputs(const std::string& task, const BuildJob& j
     if (job.stage && *job.stage != plan.target) return {"stage-" + StageLabel(plan, *job.stage) + ".oci.stage"};
     if (job.index_member) return {"image-" + PlatformLabel(job.platform) + ".oci.image"};
     if (job.extract) return {"rootfs/", task + ".digest"};
-    return {task + (job.compression == "none" || job.compression.empty() ? ".oci.tar" : ".oci.tar." + job.compression), task + ".digest"};
+    return {task + (job.compression == "off" || job.compression.empty() ? ".oci.tar" : ".oci.tar." + job.compression), task + ".digest"};
 }
 
 std::variant<cxx::Command, std::string> TranslateBuild(const cxx::FieldValues& fields, const cxx::Context& ctx) {
@@ -1361,7 +1361,7 @@ std::variant<cxx::Command, std::string> TranslateBuild(const cxx::FieldValues& f
     // (DOCKER-006).
     if (!j.index.empty()) {
         for (const auto& [p, v] : j.index) c.inputs.push_back(v);
-        c.outputs = {ctx.task_name + (j.compression == "none" || j.compression.empty() ? ".oci.tar" : ".oci.tar." + j.compression), ctx.task_name + ".digest"};
+        c.outputs = {ctx.task_name + (j.compression == "off" || j.compression.empty() ? ".oci.tar" : ".oci.tar." + j.compression), ctx.task_name + ".digest"};
         return c;
     }
     std::string text = j.source;

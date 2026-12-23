@@ -23,7 +23,7 @@ rule cmake {
   param opaque: bool = false
   param srcdir: path = "."
   param options: list<string> = []
-  param build_type: string in ["Debug", "Release", "RelWithDebInfo", "MinSizeRel"] = "Release"
+  param build_type: enum { Debug, Release, RelWithDebInfo, MinSizeRel } = Release
   # Only with cmake.opaque = true: otherwise rule.cmake always generates Ninja files.
   param generator: string in ["Ninja", "Unix Makefiles"] = "Ninja"
   param targets: list<string> = []

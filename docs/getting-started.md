@@ -146,7 +146,7 @@ task greet {
   use rule.cxx.library
   cxx.sources  = glob("src/*.cpp")
   cxx.headers  = glob("include/**/*.h")
-  cxx.warnings = "all"
+  cxx.warnings = all
   export headers { incpaths = ["include"] }
 }
 ```
@@ -167,7 +167,7 @@ Line by line:
       file is picked up without editing the recipe.
     - `cxx.headers` is the list of the library's header files. `**`
       matches any number of directories.
-    - `cxx.warnings = "all"` turns on the compiler's usual warnings.
+    - `cxx.warnings = all` turns on the compiler's usual warnings.
 - Paths and patterns are relative to the recipe's own directory: `src/*.cpp`
   means `greet/src/*.cpp`.
 - `export headers { incpaths = ["include"] }` says what other tasks get
@@ -198,7 +198,7 @@ task hello {
   use rule.cxx.executable
   requires     = [greet]
   cxx.sources  = ["main.cpp"]
-  cxx.warnings = "all"
+  cxx.warnings = all
 }
 
 # What a bare "jolt build" builds.

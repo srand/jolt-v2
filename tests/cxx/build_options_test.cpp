@@ -187,9 +187,9 @@ TEST(CXX013, HardeningByArchAndOs) {
     EXPECT_TRUE(has(translate("cxx.compile", compileOf("app/main.cpp", hardened()), context("gcc", "windows")), "-fcf-protection=full"));
 }
 
-// Rule 4: with optimize none, no _FORTIFY_SOURCE.
+// Rule 4: with optimize off, no _FORTIFY_SOURCE.
 TEST(CXX013, S05_HardeningWithoutOptimizationLeavesOutFortifySource) {
-    std::string c = translate("cxx.compile", compileOf("app/main.cpp", hardened(), true, "none"));
+    std::string c = translate("cxx.compile", compileOf("app/main.cpp", hardened(), true, "off"));
     EXPECT_TRUE(has(c, "-fstack-protector-strong")) << c;
     EXPECT_EQ(c.find("_FORTIFY_SOURCE"), std::string::npos) << c;
     EXPECT_TRUE(has(translate("cxx.compile", compileOf("app/main.cpp", hardened(), true, "debug")), "-D_FORTIFY_SOURCE=3"));

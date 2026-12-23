@@ -117,7 +117,7 @@ const char* cliBuild = R"(task jolt.cli {
 }
 
 task jolt.cli.debug : jolt.cli {
-  cxx.optimize = "none"
+  cxx.optimize = off
 }
 )";
 
@@ -202,7 +202,7 @@ TEST_F(LetTest, DSL029_S11_InheritedStatementsReadTheBaseTasksLocals) {
 
 TEST_F(LetTest, DSL029_S12_ADerivedTasksOwnBodyDoesntSeeTheBaseTasksLocals) {
     std::string text = cliBuild;
-    text.replace(text.find("  cxx.optimize = \"none\"\n"), 24, "  cxx.defines += [\"W=${v}\"]\n  cxx.optimize = \"none\"\n");
+    text.replace(text.find("  cxx.optimize = off\n"), 21, "  cxx.defines += [\"W=${v}\"]\n  cxx.optimize = off\n");
     write("cli/jolt.build", text);
     failsNaming(evaluate({"jolt.cli.debug"}), {"\"v\"", "cli/jolt.build:9:"});
 }

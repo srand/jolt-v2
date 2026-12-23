@@ -10,10 +10,10 @@ task hello {
   cxx.defines = ["HELLO_VARIANT=\"${config.variant}\""]
   switch config.variant {
     case "release" {
-      cxx.optimize   = "speed"
+      cxx.optimize   = speed
       cxx.debug_info = false
     }
-    default { cxx.optimize = "none" }
+    default { cxx.optimize = off }
   }
   resources cxx.link {
     memory  = 512 MiB
@@ -28,7 +28,7 @@ task hej : hello {
 
 # hello without optimization in every configuration, for a debugger.
 task hello.debug : hello {
-  cxx.optimize   = "none"
+  cxx.optimize   = off
   cxx.debug_info = true
   cxx.defines   += ["HELLO_DEBUG"]
 }

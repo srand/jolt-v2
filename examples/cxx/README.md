@@ -3,7 +3,7 @@
 - `text` is a static library (`rule.cxx.library`, CXX-002) whose headers
   export makes `text/include` visible to the tasks that require it.
 - `greet` is a shared library, `libgreet.so` (`cxx.shared = true`,
-  CXX-002), built with `cxx.visibility = "hidden"`: only the functions its
+  CXX-002), built with `cxx.visibility = hidden`: only the functions its
   header marks `GREET_API` are exported. It requires `text` as a `private`
   dependency (DSL-007, DSL-009): `libtext.a` is linked into `libgreet.so`,
   and the tasks that require `greet` see neither its headers nor its

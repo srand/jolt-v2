@@ -1,4 +1,4 @@
-// End-to-end tests of cxx.warnings = "strict" and cxx.sanitizers (CXX-011)
+// End-to-end tests of cxx.warnings = strict and cxx.sanitizers (CXX-011)
 // with the builtin presets preset.cxx.strict, asan and ubsan (DSL-032).
 //
 // The compiles of S01, S02, S06 and S07 use the configuration's gcc. A

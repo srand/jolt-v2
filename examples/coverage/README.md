@@ -5,7 +5,7 @@ configuration `linux-amd64-gcc-cov` (`jolt.workspace`) is
 `linux-amd64-gcc` plus `use preset.coverage`, and the preset `coverage`
 (`jolt.build`, DSL-027) sets `cxx.coverage`, `go.coverage` and
 `rust.coverage` to `true` for every task built in it, with
-`cxx.optimize = "none"` and `coverage.exclude`, the files the reports
+`cxx.optimize = off` and `coverage.exclude`, the files the reports
 leave out (the C++ tests themselves). The recipes of the tasks don't
 mention coverage. Both configurations build C++ with gcc, Go with the go
 on `PATH` and Rust with the rustc on `PATH` for musl

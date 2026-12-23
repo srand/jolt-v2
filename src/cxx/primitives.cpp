@@ -156,16 +156,16 @@ const std::vector<FieldDecl> compileFields = {
     field("source", path(), {}, true),
     field("language", str(), {"", "c", "c++", "asm"}),  // "": by the source's extension
     field("std", str(), {"c11", "c17", "c23", "c++17", "c++20", "c++23", "c++26"}),
-    field("optimize", str(), {"none", "debug", "speed", "size"}),
+    field("optimize", ValueType::EnumOf({"off", "debug", "speed", "size"})),
     field("debug_info", boolean()),
     // With debug_info, "lines" keeps only functions and line tables
     // (CXX-018 rule 2); msvc has no such mode and gives full information.
-    field("debug_level", str(), {"full", "lines"}),
-    field("warnings", str(), {"default", "all", "error", "strict"}),
+    field("debug_level", ValueType::EnumOf({"full", "lines"})),
+    field("warnings", ValueType::EnumOf({"default", "all", "error", "strict"})),
     // The sanitizers it is built with (CXX-011).
     field("sanitizers", strings()),
     field("pic", boolean()),
-    field("visibility", str(), {"default", "hidden"}),
+    field("visibility", ValueType::EnumOf({"default", "hidden"})),
     field("defines", strings()),
     field("incpaths", paths()),
     field("flags", strings()),
@@ -314,7 +314,7 @@ std::vector<std::string> optionCompileFlags(const FieldValues& f, const Context&
             out.push_back("-fstack-protector-strong");
             // _FORTIFY_SOURCE needs optimization.
             const std::string opt = getString(f, "optimize");
-            if (!opt.empty() && opt != "none") out.insert(out.end(), {"-U_FORTIFY_SOURCE", "-D_FORTIFY_SOURCE=3"});
+            if (!opt.empty() && opt != "off") out.insert(out.end(), {"-U_FORTIFY_SOURCE", "-D_FORTIFY_SOURCE=3"});
             if (lang == "c++") {
                 out.push_back("-D_GLIBCXX_ASSERTIONS");
                 if (clang) out.push_back("-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST");
@@ -519,7 +519,7 @@ std::variant<Command, std::string> compile(const FieldValues& f, const Context& 
     }
     // Then optimize, debug_info, warnings, pic and visibility.
     std::string opt = getString(f, "optimize");
-    if (opt == "none") c.run.push_back(text("-O0"));
+    if (opt == "off") c.run.push_back(text("-O0"));
     if (opt == "debug") c.run.push_back(text("-Og"));
     if (opt == "speed") c.run.push_back(text("-O2"));
     if (opt == "size") c.run.push_back(text("-Os"));
@@ -747,7 +747,7 @@ std::variant<Command, std::string> msvcCompile(const FieldValues& f, const Conte
         c.run.push_back(text(std == "c++23" || std == "c++26" ? "/std:c++latest" : "/std:" + std));
     }
     std::string opt = getString(f, "optimize");
-    if (opt == "none" || opt == "debug") c.run.push_back(text("/Od"));
+    if (opt == "off" || opt == "debug") c.run.push_back(text("/Od"));
     if (opt == "speed") c.run.push_back(text("/O2"));
     if (opt == "size") c.run.push_back(text("/O1"));
     // msvc has no line-tables-only mode: debug_level = "lines" is "full"

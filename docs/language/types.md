@@ -26,8 +26,8 @@ task hello {
   use rule.cxx.executable
   requires       = [greet]
   cxx.sources    = ["main.cpp"]
-  cxx.warnings   = "all"
-  cxx.optimize   = "speed"
+  cxx.warnings   = all
+  cxx.optimize   = speed
   cxx.debug_info = false
   resources cxx.link {
     memory  = 512 MiB
@@ -43,9 +43,13 @@ task default {
 
 The new lines:
 
-- `cxx.optimize = "speed"` asks the compiler to optimize for speed. The
-  value is a **string**, but not any string: the rule allows `"none"`,
-  `"debug"`, `"speed"` and `"size"`.
+- `cxx.optimize = speed` asks the compiler to optimize for speed. The
+  value has no quotes, because it isn't a string: `cxx.optimize` has an
+  **enum type**, a type that lists the names its values can be, here
+  `off`, `debug`, `speed` and `size`. `speed` is one of those names.
+  `cxx.warnings = all`, which the task already had, is a value of the
+  same kind: the names of `cxx.warnings` are `default`, `all`, `error`
+  and `strict`.
 - `cxx.debug_info = false` leaves out debug information. The value is a
   **bool**, `true` or `false`.
 - The `resources cxx.link { ... }` block says what the task's link job
@@ -84,7 +88,7 @@ the subject of [Paths](#paths) below.
 
 | Type | Written as | In the example |
 | --- | --- | --- |
-| `string` | `"text"`, in double quotes | `cxx.warnings = "all"` |
+| `string` | `"text"`, in double quotes | not yet; `cxx.std = "c++23"` is one |
 | `bool` | `true`, `false` | `cxx.debug_info = false` |
 | `int` | `0`, `42` | not yet; a `resources` block takes `cpus = 4` |
 | `size` | `512 MiB`, `12 GiB`: a number and one of the units `B`, `KiB`, `MiB`, `GiB`, `TiB`, each 1024 times the previous | `memory = 512 MiB` |
@@ -92,7 +96,7 @@ the subject of [Paths](#paths) below.
 | `path` | a string, as `"main.cpp"` | the elements of `cxx.sources` |
 | `list<T>` | `["a.cpp", "b.cpp"]`, `[]`: elements of one type `T`, in brackets | `cxx.sources = ["main.cpp"]`, a `list<path>` |
 | `map<string, T>` | `{ LEVEL = "2" }`, `{ "Accept" = "application/zip" }`, `{}`: values of one type `T` under string keys, in braces | not yet; [Tasks, parameters and dependencies](tasks.md) adds one |
-| `enum { a, b }` | `a`, `b`: one of the names the type lists, written without quotes | not yet; see [Enum types](#enum-types) below |
+| `enum { a, b }` | `a`, `b`: one of the names the type lists, written without quotes | `cxx.warnings = all`, `cxx.optimize = speed`; see [Enum types](#enum-types) below |
 
 Some notes on the table:
 
@@ -129,12 +133,24 @@ With `cxx.debug_info = "no"`:
 hello/jolt.build:8:20: expected bool, found string
 ```
 
-A param that allows only certain values checks those too. With
-`cxx.optimize = "fast"`:
+A param of an enum type takes only the names its type lists. With
+`cxx.optimize = fast`:
 
 ```text
-hello/jolt.build:7:20: the task "hello": cxx.optimize can't be "fast"; it is one of "none", "debug", "speed", "size"
+hello/jolt.build:7:20: the task "hello": cxx.optimize can't be fast; it is one of off, debug, speed, size
 ```
+
+And its values are names, not strings. With `cxx.optimize = "speed"`,
+the error says what to write instead:
+
+```text
+hello/jolt.build:7:20: expected enum { off, debug, speed, size }, found string: an enum type's value is written as its name, speed, without the quotes
+```
+
+A string param can list the values it allows too, as `cxx.std` does
+(`"c++17"`, `"c++20"`, `"c++23"`, `"c++26"`: not names, so the param
+stays a string), and a value outside the list is an error of the same
+kind.
 
 Jolt never converts a value silently: `"false"` is a string and not a
 bool, and `"4"` is not an int. Operators are strict in the same way: `+`
@@ -264,10 +280,19 @@ all, extra }` is a type whose only values are the names it lists. The
 values are names, not strings, so they are written without quotes, and a
 name the type doesn't list is an error that says which names there are.
 
-A rule that takes a warning level:
+The builtin rules declare their params of this kind as enum types:
+`cxx.warnings` is an `enum { default, all, error, strict }` and
+`cxx.optimize` an `enum { off, debug, speed, size }`, which is why the
+example writes `cxx.warnings = all`. The
+[builtin rules reference](../reference/builtin-rules.md) shows each
+param's type. A param whose values aren't all names stays a string that
+lists the strings it allows, as `cxx.std = "c++23"`.
+
+Your own rules and tasks can declare enum types too. A rule that takes a
+warning level:
 
 ```
-rule lint {
+rule warn {
   param warnings: enum { default, all, extra } = default
 
   job {
@@ -281,13 +306,13 @@ and a task that sets it:
 
 ```
 task checked {
-  use rule.lint
-  lint.warnings = extra
+  use rule.warn
+  warn.warnings = extra
 }
 ```
 
 `extra` here isn't a param or a local that Jolt looks up. Jolt knows that
-`lint.warnings` is of the type `enum { default, all, extra }`, so where a
+`warn.warnings` is of the type `enum { default, all, extra }`, so where a
 value for it is written, a single name that the type lists is that value.
 This holds in every place that gives the param a value: its default, an
 assignment in a task, a use block, a file block, a preset, a class, a
@@ -298,15 +323,15 @@ what such a place may be built from: the branches of a condition (`strict
 a list or the values of a map whose type has an enum type in it.
 
 A name of the type wins over anything else of that name. If the task
-above also had `let extra = "something"`, `lint.warnings = extra` would
+above also had `let extra = "something"`, `warn.warnings = extra` would
 still be the enum value `extra`. Any other name is read as usual, which is
 how a task passes one enum value on to another param:
 
 ```
 task checked {
   param level: enum { default, all, extra } = all
-  use rule.lint
-  lint.warnings = level
+  use rule.warn
+  warn.warnings = level
 }
 ```
 
@@ -318,7 +343,7 @@ accepted where another is expected whenever the other lists its name, so
 an error at the name:
 
 ```text
-checked/jolt.build:3:19: the task "checked": lint.warnings can't be pedantic; it is one of default, all, extra
+checked/jolt.build:3:19: the task "checked": warn.warnings can't be pedantic; it is one of default, all, extra
 ```
 
 A string is a type error, and when its text is one of the names, the

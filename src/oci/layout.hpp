@@ -88,10 +88,10 @@ struct ArchiveBlob {
 // Writes an OCI image archive of one image: oci-layout, an index.json with
 // one entry per name (org.opencontainers.image.ref.name; one entry without
 // it if names is empty), the manifest and the blobs, every time 0; the
-// whole archive compressed as compression says: none, gz (gzip), bz2
+// whole archive compressed as compression says: off (not at all), gz (gzip), bz2
 // (bzip2), xz, zst (zstd) or lz4 (LZ4 frames), DOCKER-001.
 std::optional<std::string> WriteArchive(const std::string& archive, const Document& manifest, const std::string& digest,
                                         const std::string& platform, const std::vector<std::string>& names, const std::vector<ArchiveBlob>& blobs,
-                                        const std::string& compression = "none");
+                                        const std::string& compression = "off");
 
 }  // namespace jolt::oci

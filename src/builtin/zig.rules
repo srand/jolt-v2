@@ -11,7 +11,7 @@
 rule zig.executable {
   param root: path = "main.zig"
   param name: string = ""
-  param optimize: string in ["Debug", "ReleaseSafe", "ReleaseFast", "ReleaseSmall"] = "Debug"
+  param optimize: enum { Debug, ReleaseSafe, ReleaseFast, ReleaseSmall } = Debug
   param args: list<string> = []
   param cc: bool = false
 
@@ -48,7 +48,7 @@ rule zig.executable {
 rule zig.library {
   param root: path = "main.zig"
   param name: string = ""
-  param optimize: string in ["Debug", "ReleaseSafe", "ReleaseFast", "ReleaseSmall"] = "Debug"
+  param optimize: enum { Debug, ReleaseSafe, ReleaseFast, ReleaseSmall } = Debug
   param args: list<string> = []
   param cc: bool = false
   param shared: bool = false
@@ -97,7 +97,7 @@ rule zig.library {
 
 rule zig.test {
   param root: path = "main.zig"
-  param optimize: string in ["Debug", "ReleaseSafe", "ReleaseFast", "ReleaseSmall"] = "Debug"
+  param optimize: enum { Debug, ReleaseSafe, ReleaseFast, ReleaseSmall } = Debug
   param args: list<string> = []
   param cc: bool = false
   param filter: string = ""

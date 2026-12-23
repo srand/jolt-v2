@@ -28,7 +28,7 @@ task greet {
   use rule.cxx.library
   cxx.sources  = glob("src/*.cpp")
   cxx.headers  = glob("include/**/*.h")
-  cxx.warnings = "all"
+  cxx.warnings = all
   cxx.flags   += ["-fno-rtti"] # the library uses no run-time type information
   export headers { incpaths = ["include"] }
 }
@@ -72,7 +72,7 @@ A **statement** is one line of a body that says one thing. The body of
 | `use rule.cxx.library` | A `use` line: the task uses this rule. |
 | `cxx.sources = glob("src/*.cpp")` | An assignment: a name gets a value. |
 | `cxx.headers = glob("include/**/*.h")` | An assignment. |
-| `cxx.warnings = "all"` | An assignment. |
+| `cxx.warnings = all` | An assignment. |
 | `cxx.flags += ["-fno-rtti"]` | An assignment that adds to a value. |
 | `export headers { incpaths = ["include"] }` | A block, with one assignment in its body. |
 
@@ -96,7 +96,7 @@ illustrate a point. They aren't part of the tutorial workspace, and you
 don't need to type them in.)
 
 Putting two statements on one line is a syntax error. If you write
-`cxx.warnings = "all" cxx.std = "c++20"` on line 8, the build stops with:
+`cxx.warnings = all cxx.std = "c++20"` on line 8, the build stops with:
 
 ```text
 greet/jolt.build:8:24: each statement needs its own line

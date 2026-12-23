@@ -58,9 +58,9 @@ Configuration
 ## A configuration's preset
 
 `gcc-small` has `use preset.example.small` in its config block (DSL-027):
-every task built in it gets `cxx.optimize = "size"` and
+every task built in it gets `cxx.optimize = size` and
 `cxx.debug_info = false` before its own values. `banner` sets neither, so
-it compiles with `-Os`; `app`'s own `cxx.optimize = "speed"` (its
+it compiles with `-Os`; `app`'s own `cxx.optimize = speed` (its
 `release` case, as `gcc-small` has `mode = "release"`) replaces the
 preset's, so it still compiles with `-O2`:
 

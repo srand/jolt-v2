@@ -1,12 +1,12 @@
 # The C++ settings that every task of this workspace shares.
 preset example.cxx {
   cxx.std      = "c++20"
-  cxx.warnings = "error"
+  cxx.warnings = error
 }
 
 # What the configuration gcc-small gives every task built in it (DSL-027).
 preset example.small {
-  cxx.optimize   = "size"
+  cxx.optimize   = size
   cxx.debug_info = false
 }
 
@@ -19,11 +19,11 @@ task app {
   cxx.sources = ["main.cpp"]
   switch config.mode {
     case "debug" {
-      cxx.optimize = "none"
+      cxx.optimize = off
       cxx.defines  = ["APP_MODE=\"debug\""]
     }
     case "release" {
-      cxx.optimize   = "speed"
+      cxx.optimize   = speed
       cxx.debug_info = false
       cxx.defines    = ["APP_MODE=\"release\"", "NDEBUG"]
     }

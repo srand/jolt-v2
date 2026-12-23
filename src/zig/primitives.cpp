@@ -42,7 +42,7 @@ FieldDecl field(std::string name, ValueType type, bool required = false, std::ve
 // and their archives, shared libraries and libs (ZIG-001 rules 3 and 7).
 std::vector<FieldDecl> common() {
     return {field("root", path(), true),
-            field("optimize", str(), false, {"Debug", "ReleaseSafe", "ReleaseFast", "ReleaseSmall"}),
+            field("optimize", ValueType::EnumOf({"Debug", "ReleaseSafe", "ReleaseFast", "ReleaseSmall"})),
             field("args", strings()),
             field("cc", boolean()),
             field("headers", paths()),

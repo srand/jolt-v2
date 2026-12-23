@@ -55,14 +55,14 @@ build optimized move into a `switch`:
 
 ```jolt
   cxx.sources  = ["main.cpp"]
-  cxx.warnings = "all"
+  cxx.warnings = all
   cxx.defines  = ["HELLO_VARIANT=\"${config.variant}\""]
   switch config.variant {
     case "release" {
-      cxx.optimize   = "speed"
+      cxx.optimize   = speed
       cxx.debug_info = false
     }
-    default { cxx.optimize = "none" }
+    default { cxx.optimize = off }
   }
 ```
 
@@ -193,10 +193,10 @@ with any change to a dependency.
 ```jolt
 switch config.variant {
   case "release" {
-    cxx.optimize   = "speed"
+    cxx.optimize   = speed
     cxx.debug_info = false
   }
-  default { cxx.optimize = "none" }
+  default { cxx.optimize = off }
 }
 ```
 
@@ -211,9 +211,9 @@ blocks and optionally a `default` block:
 - With no matching case and no `default`, the switch adds nothing. That
   isn't an error, and cases don't have to cover every value.
 
-So in the release configuration `hello` gets `cxx.optimize = "speed"` and
+So in the release configuration `hello` gets `cxx.optimize = speed` and
 `cxx.debug_info = false`, and in every other configuration
-`cxx.optimize = "none"`.
+`cxx.optimize = off`.
 
 The subject isn't limited to the configuration. It can be a task's
 parameter, including a `bool`, and a case can list several values. This

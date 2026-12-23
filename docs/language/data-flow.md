@@ -71,8 +71,8 @@ task hello {
     dir  = layout.dir
     name = "hello-${lang}"
   }
-  cxx.warnings   = "all"
-  cxx.optimize   = "speed"
+  cxx.warnings   = all
+  cxx.optimize   = speed
   cxx.debug_info = false
   resources cxx.link {
     memory  = 512 MiB
@@ -119,15 +119,15 @@ In the body of a task, a param is set by its **task-scope address**,
 `<family>.<name>`. That is what you have been writing all along:
 
 ```jolt
-cxx.warnings   = "all"
-cxx.optimize   = "speed"
+cxx.warnings   = all
+cxx.optimize   = speed
 cxx.debug_info = false
 ```
 
 "Task scope" means the body of the task itself, as opposed to the inside
 of a use block, which comes next. A value set there is offered to every
 rule of that family the task uses. If `hello` used two rules of the
-family `cxx`, both would get `cxx.warnings = "all"`. That is the reason
+family `cxx`, both would get `cxx.warnings = all`. That is the reason
 for the family prefix: it says which group of rules a value is for, and
 lets rules that belong together share settings without repeating them.
 
@@ -138,7 +138,7 @@ A few rules follow from this:
 - Assigning a name in the task body that isn't the address of a param of
   a rule the task uses is an error naming the name and its location. This
   catches typos, and it catches short names, which belong in a use block.
-  Writing `warnings = "all"` in the body of `hello` gives:
+  Writing `warnings = all` in the body of `hello` gives:
 
   ```text
   hello/jolt.build:18:3: no rule used by the task "hello" declares "warnings"
@@ -382,7 +382,7 @@ task boot {
   cxx.sources  = ["main.cpp"]
   cxx.defines  = ["APP"]
   cxx.std      = "c++26"
-  cxx.warnings = "error"
+  cxx.warnings = error
 }
 ```
 

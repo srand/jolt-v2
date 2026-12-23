@@ -91,7 +91,7 @@ Builds a C or C++ library. It compiles each source with one `cxx.compile`
 job and builds a static library with one `cxx.archive` job, or a shared
 library with one `cxx.link` job. The commands are those of the
 configuration's toolchain (gcc, clang or msvc): the params say what you
-want, such as `cxx.optimize = "speed"`, and Jolt writes each compiler's
+want, such as `cxx.optimize = speed`, and Jolt writes each compiler's
 flags. Guide: [C and C++](../guide/cxx.md).
 
 | Param | Task-scope address | Type | Default | per_file | Meaning |
@@ -108,10 +108,10 @@ flags. Guide: [C and C++](../guide/cxx.md).
 | `language` | `cxx.language` | `string` in `c`, `c++`, `asm` | from the extension | yes | The source's language. Set for a header source, it compiles it as that language. |
 | `c_std` | `cxx.c_std` | `string` in `c11`, `c17`, `c23` | `c17` | | The C standard. |
 | `std` | `cxx.std` | `string` in `c++17`, `c++20`, `c++23`, `c++26` | `c++20` | | The C++ standard. |
-| `optimize` | `cxx.optimize` | `string` in `none`, `debug`, `speed`, `size` | `debug` | | Optimization level. |
+| `optimize` | `cxx.optimize` | `enum { off, debug, speed, size }` | `debug` | | Optimization level. |
 | `debug_info` | `cxx.debug_info` | `bool` | `true` | | Keep debug information. |
-| `debug_level` | `cxx.debug_level` | `string` in `full`, `lines` | `full` | | With `cxx.debug_info = true`, how much: `"lines"` keeps only functions and line tables, which a traceback needs to name functions, files and lines, without types or local variables: `-g1` with gcc, `-gline-tables-only` with clang. msvc has no such mode: with it `"lines"` gives full debug information (`/Z7` and `/DEBUG`), as `"full"` does. Ignored with `cxx.debug_info = false`. It combines with `cxx.split_debug` and `cxx.compress_debug`. `preset.cxx.release_traceback`, `preset.cxx.min_size_traceback` and `preset.cxx.traceback` set it to `"lines"`; see [Line tables for tracebacks](#line-tables-for-tracebacks). Not passed to rule.cmake and rule.meson. |
-| `warnings` | `cxx.warnings` | `string` in `default`, `all`, `error`, `strict` | `default` | | Warning level: with gcc and clang nothing, `-Wall -Wextra`, `-Wall -Wextra -Werror`, or for `strict` those of `error` and `-Wpedantic -Wshadow -Wconversion -Wsign-conversion`, plus for C++ sources `-Wnon-virtual-dtor -Wold-style-cast -Woverloaded-virtual`; with msvc nothing, `/W4`, `/W4 /WX`, or `/W4 /WX /permissive-`. `preset.cxx.strict` sets `strict`. |
+| `debug_level` | `cxx.debug_level` | `enum { full, lines }` | `full` | | With `cxx.debug_info = true`, how much: `lines` keeps only functions and line tables, which a traceback needs to name functions, files and lines, without types or local variables: `-g1` with gcc, `-gline-tables-only` with clang. msvc has no such mode: with it `"lines"` gives full debug information (`/Z7` and `/DEBUG`), as `"full"` does. Ignored with `cxx.debug_info = false`. It combines with `cxx.split_debug` and `cxx.compress_debug`. `preset.cxx.release_traceback`, `preset.cxx.min_size_traceback` and `preset.cxx.traceback` set it to `"lines"`; see [Line tables for tracebacks](#line-tables-for-tracebacks). Not passed to rule.cmake and rule.meson. |
+| `warnings` | `cxx.warnings` | `enum { default, all, error, strict }` | `default` | | Warning level: with gcc and clang nothing, `-Wall -Wextra`, `-Wall -Wextra -Werror`, or for `strict` those of `error` and `-Wpedantic -Wshadow -Wconversion -Wsign-conversion`, plus for C++ sources `-Wnon-virtual-dtor -Wold-style-cast -Woverloaded-virtual`; with msvc nothing, `/W4`, `/W4 /WX`, or `/W4 /WX /permissive-`. `preset.cxx.strict` sets `strict`. |
 | `sanitizers` | `cxx.sanitizers` | `list<string>` of `address`, `undefined`, `thread`, `leak`, `memory` | `[]` | | The sanitizers every compile and link of the task is built with; see [Sanitizers](#sanitizers). |
 | `lto` | `cxx.lto` | `bool` | `false` | | Link-time optimization of every compile, archive and link; see [Link-time optimization, hardening and frame pointers](#link-time-optimization-hardening-and-frame-pointers). `preset.cxx.lto` sets it. |
 | `hardening` | `cxx.hardening` | `bool` | `false` | | The usual security hardening: stack protector, `_FORTIFY_SOURCE`, standard library assertions, control-flow protection, and on Linux PIE and read-only relocations. `preset.cxx.hardened` sets it. |
@@ -119,7 +119,7 @@ flags. Guide: [C and C++](../guide/cxx.md).
 | `split_debug` | `cxx.split_debug` | `bool` | `false` | | Strip a shared library or executable and put its debug information in the `debug` artifact; see [Split debug information](#split-debug-information). Ignored for a static library and with `cxx.debug_info = false`. `preset.cxx.split_debug` sets it. |
 | `compress_debug` | `cxx.compress_debug` | `bool` | `true` | | With `cxx.split_debug`, compress the debug sections of the debug files with zstd, where the toolchain's objcopy supports it. |
 | `shared` | `cxx.shared` | `bool` | `false` | | Build a shared library instead of a static one. |
-| `visibility` | `cxx.visibility` | `string` in `default`, `hidden` | `default` | | Which symbols a shared library exports. |
+| `visibility` | `cxx.visibility` | `enum { default, hidden }` | `default` | | Which symbols a shared library exports. |
 | `ldflags` | `cxx.ldflags` | `list<string>` | `[]` | | Raw flags for the link of a shared library, passed last, after the link group. |
 | `libs` | `cxx.libs` | `list<string>` | `[]` | | Libraries to link, by `-l` name. Passed on to dependents in the `archive` or `shared` artifact. |
 | `name` | `cxx.name` | `string` | the task's name | | Names the files: `lib<name>.a`, `lib<name>.so`, ... |
@@ -268,7 +268,7 @@ archives or programs. They are params of `rule.cxx.library` and
 
 With gcc and clang, `cxx.hardening = true` gives every compile
 `-fstack-protector-strong`; every compile whose `cxx.optimize` isn't
-`none` `-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3`; every C++ compile
+`off` `-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3`; every C++ compile
 `-D_GLIBCXX_ASSERTIONS`; on amd64 `-fcf-protection=full`, and on arm64
 Linux `-mbranch-protection=standard`. On Linux an executable's compiles
 also get `-fPIE` and a static library's `-fPIC`, an executable's link
@@ -296,7 +296,7 @@ config linux-amd64-gcc-hardened {
 
 ### Line tables for tracebacks
 
-With `cxx.debug_info = true` and `cxx.debug_level = "lines"`, each
+With `cxx.debug_info = true` and `cxx.debug_level = lines`, each
 compile keeps only the debug information a traceback needs: the functions
 and the line tables, without types or local variables. An optimized
 program built so, such as a go++ program that prints its traceback on
@@ -307,14 +307,14 @@ information. Three builtin presets set it:
 
 | Preset | Values |
 | --- | --- |
-| `preset.cxx.release_traceback` | `cxx.optimize = "speed"`, `cxx.debug_info = true`, `cxx.debug_level = "lines"`, `cxx.defines += ["NDEBUG"]` |
-| `preset.cxx.min_size_traceback` | `cxx.optimize = "size"`, `cxx.debug_info = true`, `cxx.debug_level = "lines"`, `cxx.defines += ["NDEBUG"]` |
-| `preset.cxx.traceback` | `cxx.debug_info = true`, `cxx.debug_level = "lines"` |
+| `preset.cxx.release_traceback` | `cxx.optimize = speed`, `cxx.debug_info = true`, `cxx.debug_level = lines`, `cxx.defines += ["NDEBUG"]` |
+| `preset.cxx.min_size_traceback` | `cxx.optimize = size`, `cxx.debug_info = true`, `cxx.debug_level = lines`, `cxx.defines += ["NDEBUG"]` |
+| `preset.cxx.traceback` | `cxx.debug_info = true`, `cxx.debug_level = lines` |
 
 `preset.cxx.traceback` changes the preset before it, such as
 `preset.cxx.release` or one of the workspace's, to keep line tables;
 `preset.cxx.release_debug_info` and `preset.cxx.debug` set
-`cxx.debug_level = "full"`, so one of them after it gives full debug
+`cxx.debug_level = full`, so one of them after it gives full debug
 information again:
 
 ```jolt
@@ -329,7 +329,7 @@ config release {
 
 Only the compiles change: the links and archives are as with full debug
 information. With msvc, whose PDB always holds full information,
-`"lines"` is `"full"`. With `cxx.split_debug`, the line tables are split
+`lines` is `full`. With `cxx.split_debug`, the line tables are split
 off and compressed as full debug information is.
 
 ### Split debug information
@@ -709,7 +709,7 @@ any library's. Guide: [CMake projects](../guide/cmake.md).
 | `opaque` | `cmake.opaque` | `bool` | `false` | One job per Ninja edge (`false`), or one opaque `cmake` job (`true`). |
 | `srcdir` | `cmake.srcdir` | `path` | `"."` (the recipe's directory) | The directory with the top-level `CMakeLists.txt`: in the workspace, or in a direct dependency's artifact (`protobuf_src.download.dir`). |
 | `options` | `cmake.options` | `list<string>` | `[]` | Cache entries, `NAME=VALUE` or `NAME:TYPE=VALUE`, passed last. |
-| `build_type` | `cmake.build_type` | `string` in `Debug`, `Release`, `RelWithDebInfo`, `MinSizeRel` | `Release` | `CMAKE_BUILD_TYPE`. |
+| `build_type` | `cmake.build_type` | `enum { Debug, Release, RelWithDebInfo, MinSizeRel }` | `Release` | `CMAKE_BUILD_TYPE`. |
 | `generator` | `cmake.generator` | `string` in `Ninja`, `Unix Makefiles` | `Ninja` | The CMake generator. Only with `cmake.opaque = true`: with `false`, anything but `Ninja` is an error. |
 | `targets` | `cmake.targets` | `list<string>` | `[]` (the default target) | The targets to build. |
 | `shared` | `cmake.shared` | `bool` | `false` | `BUILD_SHARED_LIBS`, and whether `cmake.libs` are shared libraries. |
@@ -889,7 +889,7 @@ builds a CMake project: the params, modes and artifacts correspond. Guide:
 | `opaque` | `meson.opaque` | `bool` | `false` | One job per Ninja edge (`false`), or one opaque `meson` job (`true`). |
 | `srcdir` | `meson.srcdir` | `path` | `"."` (the recipe's directory) | The directory with the top-level `meson.build`: in the workspace, or in a direct dependency's artifact. |
 | `options` | `meson.options` | `list<string>` | `[]` | Meson options, `NAME=VALUE`, passed as `-D<entry>`; one that names a setting of the rule replaces it. |
-| `buildtype` | `meson.buildtype` | `string` in `plain`, `debug`, `debugoptimized`, `release`, `minsize` | `release` | Meson's `buildtype`. |
+| `buildtype` | `meson.buildtype` | `enum { plain, debug, debugoptimized, release, minsize }` | `release` | Meson's `buildtype`. |
 | `targets` | `meson.targets` | `list<string>` | `[]` (the default targets) | The targets to build. |
 | `shared` | `meson.shared` | `bool` | `false` | `default_library=shared` or `static`, and whether `meson.libs` are shared libraries. |
 | `libs` | `meson.libs` | `list<string>` | `[]` | The libraries the project installs, by `-l` name. |
@@ -1081,7 +1081,7 @@ for every build. Guide: [Downloads](../guide/downloads.md).
 | `sha256` | `http.sha256` | `string` | required | The SHA-256 of the response body, 64 lower-case hex characters. |
 | `headers` | `http.headers` | `map<string, string>` | `{}` | Request headers. No credential headers. |
 | `body` | `http.body` | `string` | `""` | The request body. `rule.http.post` only. |
-| `redirect` | `http.redirect` | `string` in `follow`, `error` | `follow` | Follow up to 10 redirects, or fail on one. |
+| `redirect` | `http.redirect` | `enum { follow, error }` | `follow` | Follow up to 10 redirects, or fail on one. |
 | `extract` | `http.extract` | `bool` | `true` | Unpack the file: a tar archive (`.tar`, `.tar.gz`, `.tgz`, `.tar.xz`, `.txz`, `.tar.bz2`, `.tbz2`, `.tbz`, `.tar.zst`, `.tzst`, `.tar.lz4`) or `.zip` into `tree/`; a single `.gz`, `.xz`, `.bz2`, `.zst` or `.lz4` file to `tree/<name without the extension>`. |
 | `strip` | `http.strip` | `int` | `0` | Leading path parts to drop from each archive entry. |
 | `filename` | `http.filename` | `string` | the last segment of the URL's path, without its query | The name the file is stored and recognized under. |
@@ -1121,8 +1121,8 @@ succeeded release.upload http.put app-1.0.tar.gz https://files.example/app/1.0/a
 | `url` | `http.url` | `string` | required | An absolute `http://` or `https://` URL without user information; it must end with `/` for more than one file. |
 | `headers` | `http.headers` | `map<string, string>` | `{}` | Request headers. No `Authorization`, `Proxy-Authorization` or `Cookie`. |
 | `secret` | `http.secret` | `string` | `""` | The name of a secret (an identifier in lower case) that authenticates the requests. |
-| `auth` | `http.auth` | `string` in `bearer`, `basic`, `token` | `bearer` | How the secret is sent: `Authorization: Bearer <value>`, `Authorization: Basic` with `username` and the value, or `Authorization: <value>`. |
-| `username` | `http.username` | `string` | `""` | The user name for `auth = "basic"`, which also needs `secret`. |
+| `auth` | `http.auth` | `enum { bearer, basic, token }` | `bearer` | How the secret is sent: `Authorization: Bearer <value>`, `Authorization: Basic` with `username` and the value, or `Authorization: <value>`. |
+| `username` | `http.username` | `string` | `""` | The user name for `auth = basic`, which also needs `secret`. |
 | `status` | `http.status` | `list<int>` | `[200, 201, 204]` | The status codes, 100 to 599, that count as success. A redirect isn't followed. |
 | `retries` | `http.retries` | `int` | `3` | How often, 0 to 10, a connection or TLS failure, 60 s without data, or a status of 429 or 5xx that isn't in `status` is retried, after 1, 4 and 10 s, then 10 s. |
 
@@ -1261,7 +1261,7 @@ program compiles and links nothing.
 
 | Param | Task-scope address | Type | Default | Meaning |
 | --- | --- | --- | --- | --- |
-| `format` | `sbom.format` | `string` in `cyclonedx`, `spdx` | `cyclonedx` | CycloneDX 1.6 JSON, `<task>.cdx.json`, or SPDX 2.3 JSON, `<task>.spdx.json`. |
+| `format` | `sbom.format` | `enum { cyclonedx, spdx }` | `cyclonedx` | CycloneDX 1.6 JSON, `<task>.cdx.json`, or SPDX 2.3 JSON, `<task>.spdx.json`. |
 
 The document lists:
 
@@ -1326,7 +1326,7 @@ the closure, its packages, toolchains or licenses change.
 task app.sbom {
   requires = [app]
   use rule.sbom {
-    format = "spdx"
+    format = spdx
   }
 }
 ```
@@ -1667,7 +1667,7 @@ preset coverage {
   cxx.coverage     = true
   go.coverage      = true
   rust.coverage    = true
-  cxx.optimize     = "none"
+  cxx.optimize     = off
   coverage.exclude = ["tests/**"]
 }
 
@@ -2040,7 +2040,7 @@ task lint.sh {
 | `files` | `lint.files` | `list<path>` | required | The files to check: workspace files, files of direct dependencies' artifacts, and files jobs of the same task produce. |
 | `program` | `lint.program` | `tool` | required | The linter or formatter: `host.<name>`, or `task <task>[@<config>]`, the program of a task's `bin` artifact. |
 | `args` | `lint.args` | `list<string>` | `[]` | Its arguments. An element that is exactly `${file}` is replaced by the files a run checks, and `${file}` inside a longer element by the one file it checks; with neither, and `stdin = false`, the files are appended. In a recipe, write it `\${file}`. |
-| `mode` | `lint.mode` | `string`: `"check"`, `"format"` | `"check"` | `"check"`: a run that exits with anything but 0 fails. `"format"`: the program's standard output is the file formatted, and a file whose output differs fails with a unified diff. |
+| `mode` | `lint.mode` | `enum { check, format }` | `check` | `check`: a run that exits with anything but 0 fails. `format`: the program's standard output is the file formatted, and a file whose output differs fails with a unified diff. |
 | `stdin` | `lint.stdin` | `bool` | `false` | The program reads the file from its standard input, one run per file. |
 | `config` | `lint.config` | `list<path>` | `[]` | Configuration files the program reads. |
 | `config_names` | `lint.config_names` | `list<string>` | `[]` | Names of configuration files the program searches for in parent directories: each file of that name in a file's directory or above it, up to its workspace's root, is an input. |
@@ -2048,10 +2048,10 @@ task lint.sh {
 
 | Artifact | Fields | Produced by |
 | --- | --- | --- |
-| `lint` | `files`: per file, an empty `<name>.lint` (mode `"check"`) or its formatted content at `<name>` (mode `"format"`) | `lint.run` |
+| `lint` | `files`: per file, an empty `<name>.lint` (mode `check`) or its formatted content at `<name>` (mode `format`) | `lint.run` |
 | `report` | `files`: `<task>.xml` | `lint.report` |
 | `junit` (session) | `files`: `<task>.xml` and each `lint.run` job's report | `lint.report`, `lint.run` |
-| `formatted` (session, mode `"format"`) | `files`: the formatted content of each file a job that ran in this build checked, at `<name>`, whether it passed or failed | `lint.run` |
+| `formatted` (session, mode `format`) | `files`: the formatted content of each file a job that ran in this build checked, at `<name>`, whether it passed or failed | `lint.run` |
 
 `<name>` is a file's path relative to the root of its workspace, or, for a
 file a job produced or a dependency's artifact holds, the producing task's
@@ -2066,10 +2066,10 @@ rule also provides `report`, the path of `<task>.xml`.
   its batch's job again. The job runs the program in its sandbox, without
   network, in the root of the task's workspace, with each workspace file
   named by its path relative to it (`scripts/a.sh`). It reads only its
-  files and their configuration files. In mode `"check"` without `stdin`
+  files and their configuration files. In mode `check` without `stdin`
   the program runs once for the batch, otherwise once per file.
 - **Failures.** The failed job's line is followed by the program's output
-  and, in mode `"format"`, a unified diff of each file that isn't
+  and, in mode `format`, a unified diff of each file that isn't
   formatted, as `diff -u` writes one (`--- a/<name>`, `+++ b/<name>`, three
   lines of context, hunks headed `@@ -3 +3 @@` or `@@ -1,5 +1,6 @@`). With
   a batch, the files a failed run's output names failed, or all of them
@@ -2091,7 +2091,7 @@ rule also provides `report`, the path of `<task>.xml`.
   diff. The email report lists the failed files as failed tests.
 - **Errors.** Evaluation errors naming the task and the location: `files`
   empty; `batch` less than 1; `${file}` inside a longer element of `args`
-  in mode `"check"` with `stdin = false` and `batch` greater than 1; two
+  in mode `check` with `stdin = false` and `batch` greater than 1; two
   files with the same `<name>`; a task that uses `rule.lint` twice (run
   another tool in a task of its own).
 - **Presets.** `preset.lint.clang_format`, `preset.lint.shellcheck`,
@@ -2237,7 +2237,7 @@ them ([RUN steps](../guide/containers.md#run-steps)). Guide: [Container images](
 | `target` | `oci.target` | `string` | `""`, the last stage | The stage to build. |
 | `platform` | `oci.platform` | `string` | `""`, which is the configuration's `<os>/<arch>` | The image's platform. |
 | `tags` | `oci.tags` | `list<string>` | `[]`, which is `[<task name>]` | The image's tags; an empty list set by the task is an error. |
-| `compression` | `oci.compression` | `string` in `none`, `gz`, `bz2`, `xz`, `zst`, `lz4` | `"none"` | Compresses the whole archive with gzip, bzip2, xz, zstd or lz4: `<task>.oci.tar.<compression>`. |
+| `compression` | `oci.compression` | `enum { off, gz, bz2, xz, zst, lz4 }` | `off` | Compresses the whole archive with gzip, bzip2, xz, zstd or lz4: `<task>.oci.tar.<compression>`. |
 | `extract` | `oci.extract` | `bool` | `false` | Publish the root file system `rootfs/` instead of an archive. |
 | `squash` | `oci.squash` | `bool` | `false` | Merge the layers that the target stage adds on top of its base image into one; the base image's layers stay as they are. |
 | `platforms` | `oci.platforms` | `list<string>` | `[]` | When not empty, such as `["linux/amd64", "linux/arm64"]`: build the image once per platform and publish one archive that holds an image index with one image per platform. Each `FROM` needs a base image for each platform. An error with `oci.platform` set too, and with `oci.extract = true`. |

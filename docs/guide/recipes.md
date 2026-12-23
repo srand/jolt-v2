@@ -72,7 +72,7 @@ The recipe at the root holds what the whole workspace shares:
 # The C++ settings of our own code.
 preset project.cxx {
   cxx.std      = "c++23"
-  cxx.warnings = "error"
+  cxx.warnings = error
 }
 
 task default {
@@ -406,10 +406,10 @@ task app {
   cxx.sources = glob("src/*.cpp")
   switch debug {
     case true {
-      cxx.optimize = "none"
+      cxx.optimize = off
       cxx.defines  = ["APP_DEBUG"]
     }
-    case false { cxx.optimize = "speed" }
+    case false { cxx.optimize = speed }
   }
 }
 ```

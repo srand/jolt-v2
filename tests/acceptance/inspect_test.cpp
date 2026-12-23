@@ -398,7 +398,7 @@ task lib {
 }  // namespace
 
 TEST_F(InspectTest, ENGINE009_S12_EachRulesParamsWithTheirValuesAndWhereTheyCameFrom) {
-    write("lib/jolt.build", libWithPreset("", "  cxx.warnings = \"error\"\n"));
+    write("lib/jolt.build", libWithPreset("", "  cxx.warnings = error\n"));
     auto r = inspect("lib:backend=epoll", InspectLevel::instance);
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     const Inspection& in = *r.inspection;
@@ -607,7 +607,7 @@ config linux-amd64-gcc {
 )");
     write("rules/tools.rules", "# Python, with its library.\nhost python3 {\n  dirs = [\"../lib/python3\", \"/usr/share/x\"]\n}\n");
     write("lib/jolt.build", std::string(libBuild) +
-                                "\n# Strict warnings.\npreset strict {\n  use preset.base\n  cxx.warnings = \"error\"\n  cxx.flags   += [\"-Wshadow\"]\n}\n\npreset base {\n"
+                                "\n# Strict warnings.\npreset strict {\n  use preset.base\n  cxx.warnings = error\n  cxx.flags   += [\"-Wshadow\"]\n}\n\npreset base {\n"
                                 "  cxx.std = \"c++26\"\n}\n");
     SessionOptions o;
     o.cwd = ws;
@@ -852,7 +852,7 @@ config linux-amd64-gcc {
 }
 )");
     write("rules/tools.rules", "host python3 {\n  dirs = [\"../lib/python3\"]\n}\nsyslib zlib {\n  libs = [\"z\"]\n}\nsyslib glib {\n  pkgconfig = \"glib-2.0\"\n}\n");
-    write("lib/jolt.build", std::string(libBuild) + "\npreset strict {\n  use preset.base\n  cxx.warnings = \"error\"\n}\n\npreset base {\n  cxx.std = \"c++26\"\n}\n");
+    write("lib/jolt.build", std::string(libBuild) + "\npreset strict {\n  use preset.base\n  cxx.warnings = error\n}\n\npreset base {\n  cxx.std = \"c++26\"\n}\n");
     for (const char* name : {"rule.cxx.library", "rule.cxx.executable", "preset.strict", "host.python3", "syslib.zlib", "syslib.glib"}) {
         auto [code, text] = cli({"--json", name});
         ASSERT_EQ(code, 0) << name << "\n" << text;
@@ -1004,6 +1004,47 @@ TEST_F(InspectTest, DSL033_Contract_NoneIsNullInTheJson) {
     EXPECT_EQ(validationErrors(text), "") << text;
     EXPECT_NE(text.find("\"name\":\"gen.header\",\"value\":null"), std::string::npos) << text;
     EXPECT_NE(text.find("\"default\":null"), std::string::npos) << text;
+}
+
+// An enum value (DSL-041 rule 10) is a string of $defs.value, its type the
+// type as written and its names the param's allowed: a task's and a rule's
+// definition validate against the schema.
+TEST_F(InspectTest, DSL041_Contract_AnEnumValueIsAStringInTheJson) {
+    write("jolt.workspace", "workspace {\n  default_config = linux-amd64-gcc\n  rules          = \"rules\"\n}\n"
+                            "config linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n}\n");
+    write("rules/warn.rules", "rule warn {\n  param warnings: enum { default, all, extra } = default\n}\n");
+    write("opt/jolt.build", "task opt {\n  param level: enum { all, extra } = all\n  use rule.warn\n  warn.warnings = extra\n}\n");
+    auto [code, text] = cli({"--json", "opt"});
+    ASSERT_EQ(code, 0) << text;
+    EXPECT_EQ(validationErrors(text), "") << text;
+    EXPECT_NE(text.find("\"name\":\"warn.warnings\",\"value\":\"extra\""), std::string::npos) << text;
+    EXPECT_NE(text.find("\"type\":\"enum { all, extra }\""), std::string::npos) << text;
+    EXPECT_NE(text.find("\"allowed\":[\"all\",\"extra\"]"), std::string::npos) << text;
+    auto [rcode, rule] = cli({"--json", "rule.warn"});
+    ASSERT_EQ(rcode, 0) << rule;
+    EXPECT_EQ(validationErrors(rule), "") << rule;
+    EXPECT_NE(rule.find("\"allowed\":[\"default\",\"all\",\"extra\"]"), std::string::npos) << rule;
+}
+
+// The builtin rules' enum params (DSL-042 rule 8): the type is the enum type
+// as a string, the value and the allowed values the strings they were.
+TEST_F(InspectTest, DSL042_Contract_ABuiltinRulesEnumParamsValidate) {
+    write("jolt.workspace", "workspace {\n  default_config = linux-amd64-gcc\n  rules          = \"rules\"\n}\n"
+                            "config linux-amd64-gcc {\n  os        = \"linux\"\n  arch      = \"amd64\"\n  toolchain = \"gcc\"\n}\n");
+    write("rules/.keep", "");
+    write("opt/a.cpp", "int a() { return 1; }\n");
+    write("opt/jolt.build", "task opt {\n  use rule.cxx.library\n  cxx.sources  = [\"a.cpp\"]\n  cxx.warnings = all\n}\n");
+    auto [code, text] = cli({"--json", "opt"});
+    ASSERT_EQ(code, 0) << text;
+    EXPECT_EQ(validationErrors(text), "") << text;
+    EXPECT_NE(text.find("\"name\":\"cxx.warnings\",\"value\":\"all\""), std::string::npos) << text;
+    auto [rcode, rule] = cli({"--json", "rule.cxx.library"});
+    ASSERT_EQ(rcode, 0) << rule;
+    EXPECT_EQ(validationErrors(rule), "") << rule;
+    EXPECT_NE(rule.find("\"name\":\"cxx.warnings\",\"type\":\"enum { default, all, error, strict }\",\"allowed\":[\"default\",\"all\",\"error\",\"strict\"],"
+                        "\"default\":\"default\""),
+              std::string::npos)
+        << rule;
 }
 
 // DSL-043 rule 10: a param with a range has min, max or both in jolt

@@ -6,7 +6,7 @@ preset coverage {
   cxx.coverage     = true
   go.coverage      = true
   rust.coverage    = true
-  cxx.optimize     = "none"
+  cxx.optimize     = off
   coverage.exclude = ["cxx/tests/**"]
 }
 

@@ -29,7 +29,7 @@ FieldDecl field(std::string name, ValueType type, std::vector<std::string> allow
 ValueType str() { return ValueType::Of(ValueType::Kind::string); }
 
 const std::vector<FieldDecl> sbomFields = {
-    field("format", str(), {"cyclonedx", "spdx"}),
+    field("format", ValueType::EnumOf({"cyclonedx", "spdx"})),
 };
 
 const std::vector<FieldDecl> licenseFields = {

@@ -19,7 +19,7 @@ rule meson {
   param opaque: bool = false
   param srcdir: path = "."
   param options: list<string> = []
-  param buildtype: string in ["plain", "debug", "debugoptimized", "release", "minsize"] = "release"
+  param buildtype: enum { plain, debug, debugoptimized, release, minsize } = release
   param targets: list<string> = []
   param shared: bool = false
   param libs: list<string> = []

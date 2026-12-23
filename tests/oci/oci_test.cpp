@@ -202,7 +202,7 @@ oci::BuildJob buildJob(std::map<std::string, std::string> args = {}, std::string
     j.target = std::move(target);
     j.platform = "linux/amd64";
     j.tags = {"app"};
-    j.compression = "none";
+    j.compression = "off";
     return j;
 }
 
@@ -350,7 +350,7 @@ TEST(DOCKER001, TheDefaultTagIsTheTaskAndBadTagsAreErrors) {
 
 // S18: each compression names the archive after it.
 TEST(DOCKER001, S18_TheArchiveIsNamedAfterItsCompression) {
-    for (std::string c : {"none", "gz", "bz2", "xz", "zst", "lz4"}) {
+    for (std::string c : {"off", "gz", "bz2", "xz", "zst", "lz4"}) {
         cxx::FieldValues f;
         f["context"] = dsl::Value::Path("app");
         f["compression"] = dsl::Value::String(c);
@@ -358,7 +358,7 @@ TEST(DOCKER001, S18_TheArchiveIsNamedAfterItsCompression) {
         ASSERT_TRUE(std::get_if<oci::BuildJob>(&j)) << c;
         auto outputs = oci::BuildOutputs("app.image", std::get<oci::BuildJob>(j), oci::Plan{});
         ASSERT_FALSE(outputs.empty());
-        EXPECT_EQ(outputs[0], c == "none" ? "app.image.oci.tar" : "app.image.oci.tar." + c);
+        EXPECT_EQ(outputs[0], c == "off" ? "app.image.oci.tar" : "app.image.oci.tar." + c);
     }
 }
 

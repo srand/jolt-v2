@@ -272,7 +272,7 @@ TEST_F(CMakeTest, CMAKE001_S02_ACxxExecutableCompilesAndLinksAgainstACMakeLibrar
 
 TEST_F(CMakeTest, CMAKE001_S03_TheProjectIsBuiltWithTheToolchainAndTheGivenSettings) {
     write("third_party/mini/jolt.build",
-          "task mini {\n  use rule.cmake\n  cmake.opaque     = true\n  cmake.srcdir     = \"src\"\n  cmake.build_type = \"Debug\"\n  cmake.options    = [\"MINI_GREETING=hi\"]\n  cmake.libs       = [\"mini\"]\n}\n");
+          "task mini {\n  use rule.cmake\n  cmake.opaque     = true\n  cmake.srcdir     = \"src\"\n  cmake.build_type = Debug\n  cmake.options    = [\"MINI_GREETING=hi\"]\n  cmake.libs       = [\"mini\"]\n}\n");
     auto r = run({"mini"}, false);
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     const auto* j = cmakeJob(r, "mini@linux-amd64-gcc");

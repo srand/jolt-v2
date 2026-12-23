@@ -33,7 +33,7 @@ task hej : hello {
 
 # hello without optimization in every configuration, for a debugger.
 task hello.debug : hello {
-  cxx.optimize   = "none"
+  cxx.optimize   = off
   cxx.debug_info = true
   cxx.defines   += ["HELLO_DEBUG"]
 }
@@ -97,7 +97,7 @@ meaning of `=` and `+=`:
 - A `use config` line replaces the inherited one.
 
 Read `hello.debug` that way. It inherits `hello`'s `switch`, which in the
-release configuration sets `cxx.optimize = "speed"` and
+release configuration sets `cxx.optimize = speed` and
 `cxx.debug_info = false`. Its own two assignments come after and replace
 both, so it is unoptimized and has debug information in every
 configuration. `cxx.defines += ["HELLO_DEBUG"]` keeps the inherited
@@ -112,7 +112,7 @@ $ jolt inspect hello.debug
 ...
     cxx.defines = [HELLO_VARIANT="debug", HELLO_DEBUG]  from the task "hello.debug" at hello/jolt.build line 32, and other contributions
 ...
-    cxx.optimize = none  from the task "hello.debug" at hello/jolt.build line 30
+    cxx.optimize = off  from the task "hello.debug" at hello/jolt.build line 30
 ...
 ```
 

@@ -26,12 +26,12 @@ namespace {
 // named dbg and rel: preset.debug and preset.release are builtin presets,
 // whose names a workspace preset can't take (DSL-032 rule 2).
 const char* build = R"(preset dbg {
-  cxx.optimize   = "debug"
+  cxx.optimize   = debug
   cxx.debug_info = true
 }
 
 preset rel {
-  cxx.optimize   = "speed"
+  cxx.optimize   = speed
   cxx.debug_info = false
   cxx.defines   += ["NDEBUG"]
 }
@@ -173,7 +173,7 @@ TEST_F(ConfigPresetTest, DSL027_S02_TheSameTaskInAnotherConfigurationGetsThatCon
 }
 
 TEST_F(ConfigPresetTest, DSL027_S03_ATasksOwnValueReplacesTheConfigurationsAndPlusEqualsAppendsToIt) {
-    replace("jolt.build", "  cxx.sources = [\"main.cpp\"]\n", "  cxx.sources  = [\"main.cpp\"]\n  cxx.optimize = \"size\"\n  cxx.defines += [\"APP\"]\n");
+    replace("jolt.build", "  cxx.sources = [\"main.cpp\"]\n", "  cxx.sources  = [\"main.cpp\"]\n  cxx.optimize = size\n  cxx.defines += [\"APP\"]\n");
     auto r = evaluate({"app@linux-amd64-gcc-release"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     std::string c = compile(r, "app@linux-amd64-gcc-release", "main.cpp");
@@ -267,7 +267,7 @@ TEST_F(ConfigPresetTest, DSL027_S06_APresetThatDoesntExistIsAnError) {
 }
 
 TEST_F(ConfigPresetTest, DSL027_S07_AnAddressNoRuleDeclaresIsAnError) {
-    replace("jolt.build", "  cxx.optimize   = \"speed\"\n", "  cxx.optimise   = \"speed\"\n");
+    replace("jolt.build", "  cxx.optimize   = speed\n", "  cxx.optimise   = \"speed\"\n");
     auto r = evaluate({"app@linux-amd64-gcc-release"});
     EXPECT_NE(r.exit_code, 0);
     std::string e = errors(r);
@@ -291,7 +291,7 @@ TEST_F(ConfigPresetTest, DSL027_S09_AConfigurationTheBuildDoesntUseHasItsPresets
 // Rule 9: an address no rule declares, in a preset of a configuration the
 // build doesn't use, fails the build too.
 TEST_F(ConfigPresetTest, DSL027_S09_AnAddressNoRuleDeclaresInAConfigurationTheBuildDoesntUseIsAnError) {
-    replace("jolt.build", "  cxx.optimize   = \"speed\"\n", "  cxx.optimise   = \"speed\"\n");
+    replace("jolt.build", "  cxx.optimize   = speed\n", "  cxx.optimise   = \"speed\"\n");
     auto r = evaluate({"app@linux-amd64-gcc-debug"});
     EXPECT_NE(r.exit_code, 0);
     std::string e = errors(r);
@@ -449,12 +449,12 @@ rule sdk {
 TEST_F(ConfigPresetTest, DSL027_ABaseTasksValuesAndTheTasksOwnPresetsComeAfterTheConfigurations) {
     write("jolt.build", std::string(build) + R"(
 preset small {
-  cxx.optimize = "size"
+  cxx.optimize = size
 }
 
 task base {
   use rule.cxx.library
-  cxx.optimize = "none"
+  cxx.optimize = off
 }
 
 task derived : base {
@@ -471,7 +471,7 @@ task own {
     auto r = evaluate({"derived@linux-amd64-gcc-release", "own@linux-amd64-gcc-release"});
     ASSERT_EQ(r.exit_code, 0) << errors(r);
     std::string d = compile(r, "derived@linux-amd64-gcc-release", "main.cpp");
-    EXPECT_FALSE(has(d, "-O2")) << d;  // optimize = "none"
+    EXPECT_FALSE(has(d, "-O2")) << d;  // optimize = off
     EXPECT_FALSE(has(d, "-Os")) << d;
     EXPECT_TRUE(has(d, "-DNDEBUG")) << d;
     std::string o = compile(r, "own@linux-amd64-gcc-release", "main.cpp");
@@ -515,7 +515,7 @@ TEST_F(ConfigPresetTest, DSL027_AValueNoRuleOfTheTaskDeclaresIsIgnoredAndPathsSt
 }
 
 preset rel {
-  cxx.optimize = "speed"
+  cxx.optimize = speed
 }
 )");
     auto r = evaluate({"app@linux-amd64-gcc-debug"});
@@ -531,7 +531,7 @@ TEST_F(ConfigPresetTest, DSL027_AConfigurationsPresetsAreTheRootWorkspaces) {
     replace("jolt.workspace", "  use preset.rel\n", "  use preset.zlib.fast\n");
     write("third_party/zlib/jolt.workspace", "workspace {\n  rules = \"rules\"\n}\n");
     write("third_party/zlib/rules/.keep", "");
-    write("third_party/zlib/jolt.build", "preset zlib.fast {\n  cxx.optimize = \"speed\"\n}\n");
+    write("third_party/zlib/jolt.build", "preset zlib.fast {\n  cxx.optimize = speed\n}\n");
     auto r = evaluate({"app@linux-amd64-gcc-release"});
     EXPECT_NE(r.exit_code, 0);
     EXPECT_NE(errors(r).find("\"zlib.fast\""), std::string::npos) << errors(r);

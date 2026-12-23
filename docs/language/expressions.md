@@ -128,7 +128,7 @@ task greet {
   let version = "1.2.0"
   cxx.sources  = [for f in glob("src/*.cpp") if !ends_with(f.name, "_test.cpp"): f]
   cxx.headers  = glob("include/**/*.h")
-  cxx.warnings = "all"
+  cxx.warnings = all
   cxx.defines  = ["GREET_VERSION=\"${version}\""]
   cxx.flags   += ["-fno-rtti"] # the library uses no run-time type information
   export headers { incpaths = ["include"] }
@@ -139,7 +139,7 @@ task greet.test {
   use rule.cxx.executable
   requires     = [greet]
   cxx.sources  = glob("src/*_test.cpp")
-  cxx.warnings = "all"
+  cxx.warnings = all
 }
 ```
 

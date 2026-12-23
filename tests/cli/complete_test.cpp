@@ -74,7 +74,7 @@ rule levels {
 // a default where the scenario's task instance must exist (rule 10).
 std::string libBuild(const std::string& nameDefault = "", const std::string& rule = "objs") {
     return "# The library.\ntask lib {\n  # Build with assertions.\n  param debug: bool = false\n  param opt: int in [0, 1, 2, 3] = 0\n  param name: string" +
-           nameDefault + "\n  use rule." + rule + "\n}\n\npreset cxx_warnings {\n  cxx.optimize = \"speed\"\n}\n";
+           nameDefault + "\n  use rule." + rule + "\n}\n\npreset cxx_warnings {\n  cxx.optimize = speed\n}\n";
 }
 
 class CompleteTest : public ::testing::Test {

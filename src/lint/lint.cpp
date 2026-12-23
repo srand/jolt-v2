@@ -37,7 +37,7 @@ const std::vector<FieldDecl> runFields = {
     field("files", paths(), true),
     field("program", str(), true),
     field("args", ValueType::ListOf(str())),
-    field("mode", str(), false, {"check", "format"}),
+    field("mode", ValueType::EnumOf({"check", "format"})),
     field("stdin", ValueType::Of(ValueType::Kind::boolean)),
     field("config", paths()),
     field("config_names", ValueType::ListOf(str())),

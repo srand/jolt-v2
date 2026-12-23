@@ -398,7 +398,7 @@ TEST(CXX002, SystemLibrariesCflagsGoBeforeTheFlags) {
     }
 }
 
-// CXX-018 rule 2: with debug_info, debug_level = "lines" compiles with -g1
+// CXX-018 rule 2: with debug_info, debug_level = lines compiles with -g1
 // with gcc and -gline-tables-only with clang, in place of -g; "full" and
 // no debug_level are -g, and without debug_info there is no -g option.
 TEST(CXX018, LinesIsG1WithGccAndGlineTablesOnlyWithClang) {
@@ -436,7 +436,7 @@ TEST(CXX018, DebugLevelIsAFieldOfTheCompileOnly) {
     EXPECT_FALSE(known);
     for (const auto& d : cxx::Fields("cxx.archive")) known |= d.name == "debug_level";
     EXPECT_FALSE(known);
-    for (const auto& d : cxx::Fields("cxx.compile")) known |= d.name == "debug_level" && d.allowed == std::vector<std::string>{"full", "lines"};
+    for (const auto& d : cxx::Fields("cxx.compile")) known |= d.name == "debug_level" && d.type.String() == "enum { full, lines }";
     EXPECT_TRUE(known);
 }
 

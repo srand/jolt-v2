@@ -7,12 +7,12 @@ config debug {
   os        = "linux"
   arch      = "amd64"
   toolchain = "gcc"
-  optimize  = "none"
+  optimize  = off
 }
 
 config release {
   os        = "linux"
   arch      = "amd64"
   toolchain = "gcc"
-  optimize  = "speed"
+  optimize  = speed
 }

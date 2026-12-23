@@ -173,7 +173,7 @@ std::vector<Config::PresetUse> uses(std::vector<std::string> names) {
 // that doesn't exist, or a cycle, gets the errors of DSL-020; an address
 // no rule declares and no use block reads, the first line that sets it.
 TEST(DSL027, CheckConfigPresetsNamesTheConfigurationAndTheLine) {
-    auto f = buildFile("preset release {\n  use preset.base\n  cxx.optimize = \"speed\"\n  app.level = \"3\"\n}\n\n"
+    auto f = buildFile("preset release {\n  use preset.base\n  cxx.optimize = speed\n  app.level = \"3\"\n}\n\n"
                        "preset base {\n  app.level = \"1\"\n}\n\n"
                        "preset broken {\n  use preset.missing\n}\n\n"
                        "preset a {\n  use preset.b\n}\n\npreset b {\n  use preset.a\n}\n");

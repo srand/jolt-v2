@@ -269,8 +269,8 @@ protected:
 
 TEST_F(MsvcTest, CXX004_S01_TheSameSettingsBecomeMsvcArguments) {
     workspace(ws, false);
-    WriteFile(Join(ws, "lib/jolt.build"), "task lib {\n  use rule.cxx.library\n  cxx.sources  = [\"src/a.cpp\"]\n  cxx.optimize = \"speed\"\n"
-                                          "  cxx.warnings = \"error\"\n  cxx.defines  = [\"X=1\"]\n  cxx.incpaths = [\"include\"]\n  cxx.flags    = [\"/GR-\"]\n}\n");
+    WriteFile(Join(ws, "lib/jolt.build"), "task lib {\n  use rule.cxx.library\n  cxx.sources  = [\"src/a.cpp\"]\n  cxx.optimize = speed\n"
+                                          "  cxx.warnings = error\n  cxx.defines  = [\"X=1\"]\n  cxx.incpaths = [\"include\"]\n  cxx.flags    = [\"/GR-\"]\n}\n");
     WriteFile(Join(ws, "lib/src/a.cpp"), "int a() { return 1; }\n");
     auto r = run({"lib"}, false);
     ASSERT_EQ(r.exit_code, 0) << errors(r);
@@ -295,8 +295,8 @@ TEST_F(MsvcTest, CXX004_S01_TheSameSettingsBecomeMsvcArguments) {
 
 TEST_F(MsvcTest, CXX004_S01_OptimizeDebugInfoAndStdMapToMsvcOptions) {
     workspace(ws, false);
-    WriteFile(Join(ws, "lib/jolt.build"), "task lib {\n  use rule.cxx.library\n  cxx.sources    = [\"a.c\", \"b.cpp\"]\n  cxx.optimize   = \"size\"\n"
-                                          "  cxx.debug_info = false\n  cxx.warnings   = \"all\"\n  cxx.c_std      = \"c11\"\n  cxx.std        = \"c++23\"\n}\n");
+    WriteFile(Join(ws, "lib/jolt.build"), "task lib {\n  use rule.cxx.library\n  cxx.sources    = [\"a.c\", \"b.cpp\"]\n  cxx.optimize   = size\n"
+                                          "  cxx.debug_info = false\n  cxx.warnings   = all\n  cxx.c_std      = \"c11\"\n  cxx.std        = \"c++23\"\n}\n");
     WriteFile(Join(ws, "lib/a.c"), "int a(void) { return 1; }\n");
     WriteFile(Join(ws, "lib/b.cpp"), "int b() { return 1; }\n");
     auto r = run({"lib"}, false);
@@ -521,7 +521,7 @@ TEST_F(MsvcTest, CXX004_S11_ClangClGetsTheSdkDirectoriesAsSystemHeaders) {
     if (auto why = noToolchain()) GTEST_SKIP() << *why;
     workspace(ws, true);
     WriteFile(Join(ws, "lib/jolt.build"), "task lib {\n  use rule.cxx.library\n  cxx.sources  = [\"src/a.cpp\"]\n  cxx.headers  = [\"include/a.h\"]\n"
-                                          "  cxx.incpaths = [\"include\"]\n  cxx.warnings = \"error\"\n  cxx.flags    = [\"/MD\"]\n}\n");
+                                          "  cxx.incpaths = [\"include\"]\n  cxx.warnings = error\n  cxx.flags    = [\"/MD\"]\n}\n");
     WriteFile(Join(ws, "lib/include/a.h"), "#define A 1\n");
     WriteFile(Join(ws, "lib/src/a.cpp"), "#include <stdio.h>\n#include \"a.h\"\nint a() { return A; }\n");
     verbosity = 2;
@@ -571,7 +571,7 @@ TEST_F(MsvcTest, CXX004_S06_ArchivesAreDeterministicWithLlvmLibWithoutBrepro) {
 TEST_F(MsvcTest, CXX004_S05_ShowIncludesLinesArentShownOrLogged) {
     if (auto why = noToolchain()) GTEST_SKIP() << *why;
     workspace(ws, true);
-    WriteFile(Join(ws, "lib/jolt.build"), "task lib {\n  use rule.cxx.library\n  cxx.sources  = [\"a.cpp\"]\n  cxx.warnings = \"all\"\n  cxx.flags    = [\"/MD\"]\n}\n");
+    WriteFile(Join(ws, "lib/jolt.build"), "task lib {\n  use rule.cxx.library\n  cxx.sources  = [\"a.cpp\"]\n  cxx.warnings = all\n  cxx.flags    = [\"/MD\"]\n}\n");
     WriteFile(Join(ws, "lib/a.cpp"), "#include <stdio.h>\nint a(int unused) { return 1; }\n");
     auto r = run({"lib"});
     ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;

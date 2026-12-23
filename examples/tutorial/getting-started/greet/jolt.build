@@ -4,6 +4,6 @@ task greet {
   use rule.cxx.library
   cxx.sources  = glob("src/*.cpp")
   cxx.headers  = glob("include/**/*.h")
-  cxx.warnings = "all"
+  cxx.warnings = all
   export headers { incpaths = ["include"] }
 }

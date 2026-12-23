@@ -1,7 +1,7 @@
 # Presets
 
 The example has four tasks that compile C++, and each says
-`cxx.warnings = "all"` for itself. A project would want more in common:
+`cxx.warnings = all` for itself. A project would want more in common:
 the C++ standard, the warning level, some flags. A **preset** is a named
 group of values, defined once and applied to as many tasks as you like, so
 that such settings live in one place. This page builds on
@@ -26,7 +26,7 @@ yet. Create it:
 # The C++ settings of every task of this workspace.
 preset hello.cxx {
   cxx.std      = "c++20"
-  cxx.warnings = "all"
+  cxx.warnings = all
   cxx.flags    = ["-fno-exceptions"]
 }
 ```
@@ -38,7 +38,7 @@ example throws.
 
 A task applies the preset with `use preset.<name>`. In each of the three
 recipes, add that line after the `use rule...` line and remove
-`cxx.warnings = "all"`, which the preset now provides. `jolt fmt` then
+`cxx.warnings = all`, which the preset now provides. `jolt fmt` then
 closes up the alignment. The library's recipe becomes:
 
 **`text/jolt.build`**

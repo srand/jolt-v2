@@ -10,7 +10,7 @@ task blake3 {
     default { cxx.sources = ["blake3/blake3.c", "blake3/blake3_dispatch.c", "blake3/blake3_portable.c"] + glob("blake3/*_x86-64_unix.S") }
   }
   cxx.headers  = ["blake3/blake3.h", "blake3/blake3_impl.h"]
-  cxx.optimize = "speed"
+  cxx.optimize = speed
   export headers { incpaths = ["blake3"] }
 }
 
