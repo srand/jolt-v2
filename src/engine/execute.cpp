@@ -6625,7 +6625,7 @@ std::shared_ptr<const Executor::CandidateList> Executor::candidateList(std::span
 
 std::optional<ident::Digest> Executor::candidateContent(std::span<const dsl::Value> candidates, const std::string& root,
                                                         const std::shared_ptr<const std::vector<dsl::Value>>& storage,
-                                                        const std::map<std::string, ident::Digest>& producers) {
+                                                        const std::map<std::string, ident::Digest>* producers) {
     std::shared_ptr<CandidateContent> entry;
     if (storage && storage->data() == candidates.data() && storage->size() == candidates.size()) {
         std::lock_guard lock(candidateListsMu_);
@@ -6640,36 +6640,57 @@ std::optional<ident::Digest> Executor::candidateContent(std::span<const dsl::Val
     }
     // One compile of a task computes it; the others wait for it.
     std::lock_guard computing(entry->mu);
+    if (!entry->prepared) {
+        // Every candidate's producer and path, and the content of those of
+        // the workspace: what needs no producer's fingerprint.
+        entry->prepared = true;
+        ident::Hasher h;
+        ident::Encoder e(h);
+        e.List(candidates.size());
+        for (std::uint32_t k = 0; k < candidates.size(); ++k) {
+            const dsl::Value& c = candidates[k];
+            e.String(c.producer);
+            e.String(c.text);
+            if (!c.producer.empty()) {
+                entry->generated.push_back(k);
+                continue;
+            }
+            auto d = index_.Hash(slash(root, c.text));
+            if (!d) {
+                entry->unreadable = true;
+                break;
+            }
+            e.Bytes(*d);
+        }
+        entry->workspace = h.Final();
+    }
+    if (entry->unreadable || !producers) return std::nullopt;
+    if (entry->generated.empty()) return entry->workspace;
     if (entry->hash) {
         bool same = true;
         for (const auto& [producer, fp] : entry->producers) {
-            auto it = producers.find(producer);
-            if (it == producers.end() || it->second != fp) same = false;
+            auto it = producers->find(producer);
+            if (it == producers->end() || it->second != fp) same = false;
         }
         if (same) return entry->hash;
         entry->hash.reset();
     }
+    // Then the contents of the generated ones, in their producers'
+    // artifacts.
     entry->producers.clear();
     ident::Hasher h;
     ident::Encoder e(h);
-    e.List(candidates.size());
+    e.Bytes(entry->workspace);
     const std::string* last = nullptr;
     const std::map<std::string, ident::Digest>* files = nullptr;
     std::map<std::string, std::map<std::string, ident::Digest>> artifacts;  // producer -> its files
-    for (const auto& c : candidates) {
-        e.String(c.producer);
-        e.String(c.text);
-        if (c.producer.empty()) {
-            auto d = index_.Hash(slash(root, c.text));
-            if (!d) return std::nullopt;
-            e.Bytes(*d);
-            continue;
-        }
+    for (std::uint32_t k : entry->generated) {
+        const dsl::Value& c = candidates[k];
         if (!last || *last != c.producer) {
             auto it = artifacts.find(c.producer);
             if (it == artifacts.end()) {
-                auto fp = producers.find(c.producer);
-                if (fp == producers.end()) return std::nullopt;
+                auto fp = producers->find(c.producer);
+                if (fp == producers->end()) return std::nullopt;
                 auto a = cache_.Read(ident::Hex(fp->second), true);
                 auto* art = std::get_if<cache::Artifact>(&a);
                 if (!art) return std::nullopt;
@@ -6828,10 +6849,10 @@ void Executor::PrepareCandidates(const dsl::DeclaredJob& job, const std::string&
     if (!shared || job.inputs.size() - shared->size() != 1) return;
     // With kept fingerprints (IDENT-004), what their lookups need first is
     // the hash of the candidates' contents; the list only if one of them
-    // has no fingerprint kept. Generated candidates wait for the lookup,
-    // which knows their producers' fingerprints.
+    // has no fingerprint kept. The contents of generated candidates wait
+    // for the lookup, which knows their producers' fingerprints.
     if (keptFps_) {
-        (void)candidateContent(*shared, root_, shared, {});
+        (void)candidateContent(*shared, root_, shared, nullptr);
         return;
     }
     (void)candidateList(*shared, root_, shared);
@@ -8405,7 +8426,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         const char* what = depfileJob ? "candidate" : "header";
         if (keepsFingerprint && !now) {
             if (lookupAbandoned()) return false;
-            if (auto c = candidateContent(values, root, storage, req.producers)) {
+            if (auto c = candidateContent(values, root, storage, &req.producers)) {
                 keptCandidates = c;
                 laterValues = values;
                 laterStorage = storage;

@@ -1189,6 +1189,13 @@ private:
     struct CandidateContent {
         gopp::sync::Mutex mu;
         std::shared_ptr<const std::vector<dsl::Value>> storage;
+        // Of every candidate's producer and path and the workspace ones'
+        // contents, made ahead of the lookups; the generated ones, by
+        // position; whether a workspace one can't be read.
+        bool prepared = false;
+        bool unreadable = false;
+        ident::Digest workspace{};
+        std::vector<std::uint32_t> generated;
         std::vector<std::pair<std::string, ident::Digest>> producers;
         std::optional<ident::Digest> hash;
     };
@@ -1196,7 +1203,7 @@ private:
     std::map<std::pair<const void*, std::string>, std::shared_ptr<gopp::sync::Mutex>> candidateListsMaking_;
     std::optional<ident::Digest> candidateContent(std::span<const dsl::Value> candidates, const std::string& root,
                                                   const std::shared_ptr<const std::vector<dsl::Value>>& storage,
-                                                  const std::map<std::string, ident::Digest>& producers);
+                                                  const std::map<std::string, ident::Digest>* producers);
     gopp::sync::Mutex candidateListsMu_;
     std::map<ident::Digest, std::shared_ptr<const CandidateList>> candidateLists_;  // by the candidates and root
     // The same lists by the storage the compiles of a task share (CXX-002),
