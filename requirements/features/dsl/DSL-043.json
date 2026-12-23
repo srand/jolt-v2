@@ -1,0 +1,66 @@
+{
+  "id": "DSL-043",
+  "title": "Limit the values of an int param with a range, as in param repeat: int in 1..",
+  "type": "functional",
+  "priority": "medium",
+  "status": "draft",
+  "intent": "A recipe or rule author whose int param only makes sense within limits, such as a repeat count of at least 1 or a compression level from 0 to 9, declares the limits on the param, so that a value outside them is an error at the place that gave the value, naming the limits, instead of a failing command or a check that only builtin rules can make.",
+  "preconditions": [
+    "The workspace contains a jolt.workspace file at its root."
+  ],
+  "rules": [
+    "A param of the type int or int? (DSL-033) may declare the range of values it allows with in <range> after its type, wherever a param may declare a list of allowed values with in [...] (DSL-004 rule 5 for a task's param, DSL-008 rule 39 for a rule's param, builtin and workspace alike): param repeat: int in 1.. = 1. A range has one of three forms. <min>..<max>, as in 0..99999, allows every int from <min> to <max>, both included. <min>.., as in 1.., allows <min> and every larger int. ..<max>, as in ..9, allows every int up to <max>, <max> included.",
+    "<min> and <max> are int literals, written as digits (1, 64): not a name, a param, a local or any other expression. A range whose <min> equals its <max>, as in 4..4, allows that one value. A declaration has a range or a list, not both; a set of values with gaps stays a list, as in param width: int in [8, 16, 32, 64].",
+    "Each of these is an evaluation error naming the param and the location of the range, and is an error of the declaration, whatever value the param gets: a range whose <min> is larger than its <max>, as in 9..0, naming both; a range after another type than int or int?, such as string, size, duration or list<int>, naming the type and saying that a range is for an int param. Each of these is a syntax error naming its location (DSL-001): a bound that isn't an int literal, as in 1..cpus; .. with no bound on either side, in ..; and .. anywhere else than after in in a param's declaration, such as jobs in 1..9 in an expression.",
+    "A task's param with a range accepts only a value within it. Binding it to a value outside the range is the error of DSL-004 rule 7, at the location that rule gives (the request, the binding's value in a requires entry, or the default), naming the parameter, the value and the limit in words: at least <min>, at most <max>, or from <min> to <max>. With param jobs: int in 1..64, jolt build lib:jobs=0 fails with an error saying that the parameter jobs of lib can't be 0, and that it is from 1 to 64.",
+    "For -d and --default (DSL-004 rules 10, 13 and 14), a <value> outside the parameter's range is one of rule 13's errors, as a value outside its allowed values is: the error names the option as given and the limit in words (rule 4), the command exits with code 2, and no task instance is instantiated.",
+    "The value a rule's param with a range gets (DSL-008 rule 10), from its use block, a preset, task scope or, for a per_file param, a file block (DSL-012), must be within the range. A value outside it is the evaluation error of DSL-008 rule 39 at the assignment that gives it, naming the task, the param, the value, the limit in words (rule 4) and the location of that assignment: gen.repeat = 0 in a task's body is an error at that line of the task, not at a line of the rule. A default outside the range is the same error at the location of the default in the rule.",
+    "A param of the type int? with a range accepts none: none is never checked against the range, as it isn't against a list of allowed values (DSL-033 rule 3).",
+    "A task derived from another task (DSL-019 rule 14) may declare an inherited int param again with another range, with a list in place of the range, or with neither. The new declaration replaces the inherited one, its range included, for the new task and the tasks derived from it.",
+    "A param with a range has possible values for a switch (DSL-013 rule 5): with the param as the subject, a case value outside the range is that rule's error, naming the value, the subject and the location. The cases don't have to cover the range (DSL-013 rule 7).",
+    "jolt inspect (ENGINE-009 rules 3 and 13) shows a param's range where it shows a param's allowed values, written as jolt fmt writes it: repeat: int in 1.. = 1. With --json, a param with a range has no allowed, and has min, max or both, each a JSON integer, for the bounds its range gives: {\"name\": \"repeat\", \"type\": \"int\", \"min\": 1, ...} (contracts/inspect.schema.json). The language server shows the range in the hover of the param, where it shows allowed values (IDE-001 rule 6), and marks the errors of rules 3, 4, 6 and 9 at their locations.",
+    "jolt fmt (DSL-017) writes a range with one space after in and none around ..: in 1.., in ..9, in 0..99999. White space around .. is accepted, and jolt fmt removes it.",
+    "This requirement changes no param of a builtin rule. The limits that builtin params have today, such as googletest.repeat and googletest.seed (CXX-007 rule 4), go.count (GO-002 rule 7) and meson.test_timeout_multiplier (MESON-003 rule 2), stay as their requirements state them, with their errors."
+  ],
+  "invariants": [],
+  "scenarios": [
+    "DSL-043-S01",
+    "DSL-043-S02",
+    "DSL-043-S03",
+    "DSL-043-S04",
+    "DSL-043-S05",
+    "DSL-043-S06",
+    "DSL-043-S07",
+    "DSL-043-S08",
+    "DSL-043-S09",
+    "DSL-043-S10",
+    "DSL-043-S11",
+    "DSL-043-S12",
+    "DSL-043-S13",
+    "DSL-043-S14",
+    "DSL-043-S15",
+    "DSL-043-S16",
+    "DSL-043-S17"
+  ],
+  "contracts": [
+    "contracts/inspect.schema.json"
+  ],
+  "decisions": [],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "contract"
+    ],
+    "notes": "Given by the user 2026-12-23: limits on integer params, such as >= 1; the exact syntax was left open, with a request for suggestions. Everything else in the rules is the author's recommended answer to an open question below and isn't decided. The ID is 043 because DSL-041 (enum types) and DSL-042 are approved on the branch worktree-dsl-041-enum-types, which isn't merged yet; an enum type takes no in at all (DSL-041 rule 6), so the two don't meet. Facts the rules rest on: the language has no <, <=, > or >= operator and no negative int literal, and a request or -d gives an int as digits only, so a recipe can't write a negative int and a bound is never negative. On approval these approved requirements are amended to refer to DSL-043, none of them changed before: DSL-004 rules 5, 7 and 13 and DSL-008 rule 39 (in takes a list or a range), DSL-013 rule 5 (a param with a range has possible values), DSL-017 rule 6 (the range's format), DSL-019 rule 14 (a redeclared param's range), DSL-033 rule 3 (none and a range), ENGINE-009 rules 3 and 13 and IDE-001 rule 6 (the range is shown), and contracts/inspect.schema.json gets the optional integer fields min and max on a task's parameter and on a rule's param, and DSL-043 in its requirements."
+  },
+  "open_questions": [
+    "1. Which syntax? Recommended, and what the rules use: a range after in, where in [...] goes today, as param repeat: int in 1.. = 1, param seed: int in 0..99999 = 0 and param level: int in ..9 = 6; it reuses the place that already means 'the values it allows', so the errors, jolt inspect and hover of allowed values carry over. Alternatives: (b) comparisons, closest to the user's example, as param repeat: int >= 1 = 1 and param seed: int >= 0 <= 99999 = 0, in a language that has no comparison operator in expressions today and where '>= 1 = 1' reads oddly; (c) words, as param repeat: int min 1 = 1 and param seed: int min 0 max 99999 = 0, which need no new token and leave no doubt about the ends; (d) limits in the type, as param repeat: int(1..) = 1, which would also serve lets and list<int(1..64)> but needs rules for when two limited types agree.",
+    "2. With the range form, are both ends included, so that 0..9 allows 9 (rule 1)? Recommended: yes, as subranges are in Pascal, Ada, Kotlin and YANG; a reader used to Rust's 0..9 or Python's range(0, 9) would expect 9 to be left out, which is the risk of this form.",
+    "3. Only int and int? (rule 3), or also size and duration, which are ordered too, as param memory: size in 64 MiB..? Recommended: int only in this requirement, as asked; the form extends to them later without changing this one.",
+    "4. Are the bounds int literals only (rule 2), or may they be expressions that read other params or locals, as in 1..max_jobs? Recommended: literals only, so that jolt inspect, hover and the errors state the limits without evaluating a task instance.",
+    "5. Do the builtin params that have limits today declare them as ranges, so that jolt inspect rule.googletest.run shows them: googletest.repeat (1..), googletest.seed (0..99999), go.count (1..), meson.test_timeout_multiplier (1..)? Recommended: not in this requirement (rule 12); decide it separately, as DSL-042 did for enums.",
+    "6. Is a range also allowed on the right of in in an expression, so that a rule writes jobs in 1..9 as a bool (rule 3 makes it a syntax error)? Recommended: no; the language compares ints only with == and != today, and ordering ints in expressions is a decision of its own.",
+    "7. With --json, are the limits the fields min and max (rule 10), or one field holding the range as written, such as \"range\": \"1..\"? Recommended: min and max, which a program reads without parsing."
+  ]
+}

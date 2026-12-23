@@ -59,3 +59,4 @@
 | final preset | A preset applied with `use final preset.<name>`: nothing applied to the task after it may set with `=` an address it sets with `=`, and its `+=` values come after everything else, so no task drops them (DSL-020, DSL-027) | |
 | local | Name for a value inside one block, defined with `let <name>[: <type>] = <expression>`; immutable, visible from its `let` to the end of the block, and never seen by rules (DSL-029) | not: param, task-scope value, variable |
 | component | Named instance in a `jolt.build` that applies one or more classes and holds their shared values | not: project, module |
+| range | The ints an int param allows, declared after its type as `in <min>..<max>`, `in <min>..` or `in ..<max>`, both ends included; a value outside it is an error where the value was given (DSL-043) | not: list of allowed values (`in [...]`), enum type |
