@@ -1,0 +1,52 @@
+{
+  "id": "DSL-042",
+  "title": "The builtin rules' params whose values are a fixed set of names are enums, written without quotes",
+  "type": "functional",
+  "priority": "medium",
+  "status": "draft",
+  "intent": "A recipe author sets a builtin param that takes one of a few named choices, such as cxx.warnings, the way DSL-041 has them write such a param of their own rules: as a name, cxx.warnings = all, with the choices as the param's type.",
+  "preconditions": [
+    "The workspace contains a jolt.workspace file at its root."
+  ],
+  "rules": [
+    "These params of the builtin rules have an enum type (DSL-041) in place of string with a list of allowed values, with the same names and the same default: cxx.warnings, enum { default, all, error, strict }; cxx.debug_level, enum { full, lines }; cxx.visibility, enum { default, hidden }; http.redirect, enum { follow, error }; http.auth, enum { bearer, basic, token }; lint.mode, enum { check, format }; sbom.format, enum { cyclonedx, spdx }; cmake.build_type, enum { Debug, Release, RelWithDebInfo, MinSizeRel }; meson.buildtype, enum { plain, debug, debugoptimized, release, minsize }; zig.optimize, enum { Debug, ReleaseSafe, ReleaseFast, ReleaseSmall }. This holds in every builtin rule that declares the param: rule.cxx.library, rule.cxx.executable and rule.cxx.tidy (CXX-010) for the cxx params, and each rule of the zig and http families that declares optimize, redirect or auth.",
+    "A recipe sets them with a bare name, in every place a value is given (DSL-041 rule 3): cxx.warnings = all in a task, a use block, a file block, a preset, a class, a component, an override or a config block, and warnings = all in a requires entry's binding. The quoted form, cxx.warnings = \"all\", is DSL-041 rule 4's type error at that assignment, naming the expected type enum { default, all, error, strict } and string and saying to write all without the quotes. There is no period in which both forms are accepted.",
+    "These builtin params keep the type string with their list of allowed values (DSL-004 rule 5), because a value of theirs isn't an identifier or is a reserved word (DSL-041 rule 2): cxx.std (\"c++17\" and the others), cxx.language (\"\", \"c++\"), cxx.optimize and oci's compression (\"none\"), files.format (\"tar.gz\", \"tar.zst\") and cmake.generator (\"Unix Makefiles\"). cxx.c_std also stays a string, although c11, c17 and c23 are identifiers, so that it is written like cxx.std: cxx.c_std = \"c17\".",
+    "The fields of the primitive job kinds that take these values have the same enum types: warnings, debug_level and visibility of cxx.compile, and of cxx.pch (CXX-016) and the other primitive job kinds that have them. A workspace rule that sets such a field writes the name bare or passes on a param of an enum type that lists it (DSL-041 rule 4); a string is the type error of rule 2.",
+    "The builtin presets (DSL-032) set these params with bare names: preset.cxx.strict sets cxx.warnings = strict (CXX-011), and so on for every builtin preset that sets one of the params of rule 1.",
+    "The migration changes no fingerprint and no task instance: an enum value counts as its name (DSL-041 rule 9), so a task that set cxx.warnings = \"all\" before and sets cxx.warnings = all after has the same job fingerprints (IDENT-INV-001) and finds its artifacts in the cache.",
+    "The command line is unchanged: a build request and -d give these params their value by name, as before (DSL-041 rule 8, DSL-004 rules 8 and 10), jolt build lib:cxx.warnings=all included wherever that was accepted. Where a task instance is printed or placed in the output directory, the value is written as before.",
+    "jolt inspect (ENGINE-009) shows these params with their enum type, enum { default, all, error, strict } for cxx.warnings, and with --json the type as that string; the value and the allowed values are the same strings as before (contracts/inspect.schema.json)."
+  ],
+  "invariants": [
+    "IDENT-INV-001"
+  ],
+  "scenarios": [
+    "DSL-042-S01",
+    "DSL-042-S02",
+    "DSL-042-S03",
+    "DSL-042-S04",
+    "DSL-042-S05",
+    "DSL-042-S06",
+    "DSL-042-S07"
+  ],
+  "contracts": [
+    "contracts/inspect.schema.json"
+  ],
+  "decisions": [
+    "ADR-0007"
+  ],
+  "verification": {
+    "required": [
+      "acceptance",
+      "unit",
+      "contract"
+    ],
+    "notes": "Asked for by the user 2026-12-23, as the answer to DSL-041's question 5: the migration of the builtin params is a requirement of its own, written at once. Depends on DSL-041 and can't be implemented before it. On approval, the approved requirements that give these params' types or show them quoted are amended to the enum types and bare names, among them CXX-002, CXX-004, CXX-010, CXX-011, CXX-018, CMAKE-001, MESON-001, DOWNLOAD-001, DOWNLOAD-003, PUBLISH-001, DSL-008 rule 39, DSL-032 and the requirements of the zig, lint and sbom rules, and contracts/inspect.schema.json gets DSL-042 in x-requirements. Implementing it also changes every recipe, example, tutorial page (DOCS-003) and document of this repository, and of go++'s jolt.build, that sets one of these params."
+  },
+  "open_questions": [
+    "1. Is the quoted form an error from the first release that has the enum types (rule 2), or is there a transition: a release in which cxx.warnings = \"all\" is accepted with a warning, or jolt fmt rewriting it to cxx.warnings = all? Recommended: an error at once, with DSL-041 rule 4's hint; Jolt has no released recipes to keep working.",
+    "2. Does cxx.c_std stay a string, to be written like cxx.std (rule 3), or become enum { c11, c17, c23 }, so that a task writes cxx.c_std = c17 next to cxx.std = \"c++20\"? Recommended: it stays a string.",
+    "3. cxx.optimize, cxx.std, cxx.language, files.format, oci's compression and cmake.generator stay strings because of their values (rule 3). Should any of them get new names so that it can become an enum, for example cxx.optimize's \"none\" becoming off? Recommended: no, they stay as they are."
+  ]
+}
