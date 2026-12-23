@@ -7203,9 +7203,11 @@ private:
             // The SDK a task provides for the .NET program it runs as a tool
             // (DOTNET-001 rule 4, DOTNET-003 rule 7).
             std::optional<std::pair<dsl::Value, dsl::Value>> toolDotnetSdk;
-            for (const auto& in : job.inputs) {
+            // Of the inputs that aren't plain workspace paths: a compile's
+            // kept list of candidate headers isn't walked for them.
+            job.inputs.ForEachOther([&](const dsl::Value& in) {
                 if (!in.producer.empty()) d.producers.insert(in.producer);
-            }
+            });
             for (const auto& c : job.candidates) {  // IDENT-002
                 if (!c.producer.empty()) d.producers.insert(c.producer);
             }
@@ -7462,8 +7464,8 @@ private:
                 // One compile for each list: every compile whose candidates
                 // are the shared list alone has the same one; one with
                 // candidates of its own before it may not.
-                const auto& shared = d.job->inputs.Shared();
-                if (shared && (d.job->inputs.size() - shared->size() != 1 || preparing.insert(shared.get()).second)) prepare.emplace_back(d.job, d.req.workspace);
+                const auto& shared = d.job->inputs.Tail();
+                if (!shared.empty() && (d.job->inputs.size() - shared.size() != 1 || preparing.insert(shared.Id()).second)) prepare.emplace_back(d.job, d.req.workspace);
             }
             make(std::move(d));
         }
@@ -9186,7 +9188,7 @@ private:
             for (const auto& item : v.items) self(item, self);
             for (const auto& [k, e] : v.entries) self(e, self);
         };
-        for (const auto& v : job.inputs) add(v, add);
+        job.inputs.ForEachOther([&](const dsl::Value& v) { add(v, add); });  // a plain workspace path has none
         for (const auto& v : job.candidates) add(v, add);
         for (const auto& v : job.run) add(v, add);
         for (const auto& [name, lines] : job.files) {
@@ -11833,8 +11835,8 @@ private:
             if (auto f = h->second.find("files"); f != h->second.end() && f->second.kind == dsl::Value::Kind::list) {
                 auto& items = f->second.items;
                 for (const auto& c : te.candidate_lists) {
-                    if (c->size() == items.size() && std::equal(c->begin(), c->end(), items.begin(), dsl::Identical)) {
-                        items = dsl::CowVector<dsl::Value>(c);
+                    if (c.size() == items.size() && std::equal(c.begin(), c.end(), items.begin(), dsl::Identical)) {
+                        items = c;
                         break;
                     }
                 }

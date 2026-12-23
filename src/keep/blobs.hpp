@@ -81,6 +81,34 @@ struct MapDelta {
 std::optional<MapDelta> DeltaOf(const MapStorage& map, const MapStorage& base);
 MapStorage Apply(const MapDelta& d, const MapStorage& base);
 
+// A map as it is kept, whole or as what it adds to a base, which it stays
+// in memory until it is read (engine::LazyMap).
+class KeptMap final : public engine::LazyMap<std::string, std::string> {
+public:
+    KeptMap(const ident::Digest& d, MapStorage whole) : engine::LazyMap<std::string, std::string>(std::move(whole)), digest_(d) {}
+    // Storage that the session holds as a map, as the base of others.
+    KeptMap(const ident::Digest& d, std::shared_ptr<const MapStorage> held) : digest_(d), held_(std::move(held)) {}
+    KeptMap(const ident::Digest& d, std::shared_ptr<const KeptMap> base, MapDelta delta)
+        : digest_(d), base_(std::move(base)), delta_(std::move(delta)) {}
+
+    const std::array<unsigned char, 32>* Digest() const override { return &digest_; }
+    // The entries, made if they aren't.
+    const MapStorage& Items() const;
+    // The map that holds them, made: the storage it was made around, or
+    // self.
+    static std::shared_ptr<const MapStorage> Storage(const std::shared_ptr<const KeptMap>& self);
+    bool Held() const { return held_ != nullptr; }
+
+protected:
+    void Fill(MapStorage& into) const override;
+
+private:
+    ident::Digest digest_;
+    std::shared_ptr<const KeptMap> base_;
+    std::shared_ptr<const MapStorage> held_;
+    MapDelta delta_;
+};
+
 // The storage kept apart, for one session: found by its hash, read once,
 // and shared by every record that refers to it. From any thread.
 class BlobStore {
@@ -101,6 +129,8 @@ public:
     // The list as it is kept, which is made into a vector when it is first
     // read as one; empty if it can't be read.
     dsl::CowVector<dsl::Value> Lazy(const ident::Digest& d);
+    // The same of a map; one without storage if it can't be read.
+    engine::SharedMap<std::string, std::string> LazyMap(const ident::Digest& d);
 
 private:
     template <class T>
@@ -115,9 +145,8 @@ private:
     Known<T>& known();
     template <class T>
     std::optional<ident::Digest> keep(const std::shared_ptr<const T>& s, const std::vector<std::shared_ptr<const T>>& bases);
-    template <class T>
-    std::shared_ptr<const T> load(const ident::Digest& want);
     std::shared_ptr<const KeptList> loadList(const ident::Digest& want);
+    std::shared_ptr<const KeptMap> loadMap(const ident::Digest& want);
 
     const Store* store_;
     Memo* memo_;
@@ -127,6 +156,7 @@ private:
     Known<MapStorage> maps_;
     // The lists read, or held and the base of one read, as they are kept.
     std::map<ident::Digest, std::shared_ptr<const KeptList>> nodes_;
+    std::map<ident::Digest, std::shared_ptr<const KeptMap>> mapNodes_;
 };
 
 // The Blobs of one record's Writer or Reader: the store, with the bases
@@ -151,6 +181,7 @@ public:
     std::shared_ptr<const ListStorage> List(const ident::Digest& d) override { return store_->List(d); }
     std::shared_ptr<const MapStorage> Map(const ident::Digest& d) override { return store_->Map(d); }
     dsl::CowVector<dsl::Value> Lazy(const ident::Digest& d) override { return store_->Lazy(d); }
+    engine::SharedMap<std::string, std::string> LazyMap(const ident::Digest& d) override { return store_->LazyMap(d); }
 
 private:
     BlobStore* store_;

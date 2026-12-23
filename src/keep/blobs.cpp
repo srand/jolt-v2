@@ -126,6 +126,31 @@ void KeptList::Fill(ListStorage& into) const {
     }
 }
 
+const MapStorage& KeptMap::Items() const {
+    if (held_) return *held_;
+    Make();
+    return *this;
+}
+
+std::shared_ptr<const MapStorage> KeptMap::Storage(const std::shared_ptr<const KeptMap>& self) {
+    if (!self) return nullptr;
+    if (self->held_) return self->held_;
+    self->Make();
+    return self;
+}
+
+void KeptMap::Fill(MapStorage& into) const {
+    if (held_) {
+        into = *held_;
+        return;
+    }
+    // The bases below it first, the deepest first, as a list's.
+    std::vector<const KeptMap*> below;
+    for (const KeptMap* b = base_.get(); b && !b->held_ && !b->Made(); b = b->base_.get()) below.push_back(b);
+    for (std::size_t i = below.size(); i-- > 0;) below[i]->Make();
+    into = Apply(delta_, base_->Items());
+}
+
 std::optional<MapDelta> DeltaOf(const MapStorage& map, const MapStorage& base) {
     MapDelta d;
     auto a = map.begin();
@@ -239,72 +264,6 @@ std::optional<ident::Digest> BlobStore::keep(const std::shared_ptr<const T>& s, 
 // Follows the bases down to storage that is known, or kept whole, then
 // makes each one above it: not by calling itself, as a chain of bases is
 // as long as the chain of task instances that require each other.
-template <class T>
-std::shared_ptr<const T> BlobStore::load(const ident::Digest& want) {
-    using Delta = std::conditional_t<IsList<T>::value, ListDelta, MapDelta>;
-    Known<T>& k = known<T>();
-    auto add = [&](const ident::Digest& d, std::shared_ptr<const T> made) {
-        std::lock_guard lock(mu_);
-        auto [it, added] = k.storage.emplace(d, std::move(made));
-        k.digest.emplace(it->second.get(), std::pair{d, it->second});
-        return it->second;
-    };
-    std::vector<std::pair<ident::Digest, Delta>> above;  // want first
-    std::shared_ptr<const T> base;
-    ident::Digest d = want;
-    for (;;) {
-        {
-            std::lock_guard lock(mu_);
-            if (auto it = k.storage.find(d); it != k.storage.end()) {
-                base = it->second;
-                break;
-            }
-        }
-        bool read = false;
-        ident::Digest next{};
-        if (auto bytes = above.size() < longest ? store_->ReadBlob(d) : std::nullopt) {
-            Reader r(*bytes);
-            const std::uint8_t kind = r.Byte();
-            if (kind == 0) {
-                auto made = std::make_shared<T>();
-                Get(r, *made);
-                if (r.ok && r.at == bytes->size()) base = add(d, std::move(made));
-            } else if (kind == 1) {
-                Delta delta;
-                Get(r, next);
-                Get(r, delta);
-                if (r.ok && r.at == bytes->size()) {
-                    above.emplace_back(d, std::move(delta));
-                    read = true;
-                }
-            }
-        }
-        if (base) break;
-        if (!read) {
-            // One that can't be read is in the way of keeping it again, and
-            // so are those made of it.
-            if (store_->HasBlob(d)) store_->DropBlob(d);
-            for (const auto& [ad, delta] : above) store_->DropBlob(ad);
-            return nullptr;
-        }
-        d = next;
-    }
-    for (std::size_t i = above.size(); i-- > 0;) {
-        std::shared_ptr<T> made;
-        if constexpr (IsList<T>::value) {
-            if (auto list = Apply(above[i].second, *base)) made = std::make_shared<T>(std::move(*list));
-        } else {
-            made = std::make_shared<T>(Apply(above[i].second, *base));
-        }
-        if (!made) {
-            for (std::size_t j = 0; j <= i; ++j) store_->DropBlob(above[j].first);
-            return nullptr;
-        }
-        base = add(above[i].first, std::move(made));
-    }
-    return base;
-}
-
 std::optional<ident::Digest> BlobStore::Keep(const std::shared_ptr<const ListStorage>& list, const std::vector<std::shared_ptr<const ListStorage>>& bases) {
     return keep<ListStorage>(list, bases);
 }
@@ -395,6 +354,77 @@ dsl::CowVector<dsl::Value> BlobStore::Lazy(const ident::Digest& d) {
     if (node->Held()) return dsl::CowVector<dsl::Value>(KeptList::Storage(node));
     return dsl::CowVector<dsl::Value>::Lazy(std::move(node));
 }
-std::shared_ptr<const MapStorage> BlobStore::Map(const ident::Digest& d) { return load<MapStorage>(d); }
+// A map is read as it is kept, as a list is (loadList).
+std::shared_ptr<const KeptMap> BlobStore::loadMap(const ident::Digest& want) {
+    Known<MapStorage>& k = maps_;
+    auto add = [&](std::shared_ptr<const KeptMap> made) {
+        std::lock_guard lock(mu_);
+        auto [it, added] = mapNodes_.emplace(*made->Digest(), std::move(made));
+        if (added && !it->second->Held()) {
+            std::shared_ptr<const MapStorage> storage = it->second;
+            k.storage.emplace(it->first, storage);
+            k.digest.emplace(storage.get(), std::pair{it->first, storage});
+        }
+        return it->second;
+    };
+    std::vector<std::pair<ident::Digest, MapDelta>> above;  // want first
+    std::shared_ptr<const KeptMap> base;
+    ident::Digest d = want;
+    for (;;) {
+        std::shared_ptr<const MapStorage> held;
+        {
+            std::lock_guard lock(mu_);
+            if (auto it = mapNodes_.find(d); it != mapNodes_.end()) {
+                base = it->second;
+                break;
+            }
+            // Kept by this session, as a map.
+            if (auto it = k.storage.find(d); it != k.storage.end()) held = it->second;
+        }
+        if (held) {
+            base = add(std::make_shared<KeptMap>(d, std::move(held)));
+            break;
+        }
+        bool read = false;
+        ident::Digest next{};
+        if (auto bytes = above.size() < longest ? store_->ReadBlob(d) : std::nullopt) {
+            Reader r(*bytes);
+            const std::uint8_t kind = r.Byte();
+            if (kind == 0) {
+                MapStorage whole;
+                Get(r, whole);
+                if (r.ok && r.at == bytes->size()) base = add(std::make_shared<KeptMap>(d, std::move(whole)));
+            } else if (kind == 1) {
+                MapDelta delta;
+                Get(r, next);
+                Get(r, delta);
+                if (r.ok && r.at == bytes->size()) {
+                    above.emplace_back(d, std::move(delta));
+                    read = true;
+                }
+            }
+        }
+        if (base) break;
+        if (!read) {
+            // One that can't be read is in the way of keeping it again, and
+            // so are those made of it.
+            if (store_->HasBlob(d)) store_->DropBlob(d);
+            for (const auto& [ad, delta] : above) store_->DropBlob(ad);
+            return nullptr;
+        }
+        d = next;
+    }
+    for (std::size_t i = above.size(); i-- > 0;) base = add(std::make_shared<KeptMap>(above[i].first, base, std::move(above[i].second)));
+    return base;
+}
+
+std::shared_ptr<const MapStorage> BlobStore::Map(const ident::Digest& d) { return KeptMap::Storage(loadMap(d)); }
+engine::SharedMap<std::string, std::string> BlobStore::LazyMap(const ident::Digest& d) {
+    auto node = loadMap(d);
+    if (!node) return {};
+    // Storage that the session holds as a map is that map.
+    if (node->Held()) return engine::SharedMap<std::string, std::string>::Sharing(KeptMap::Storage(node));
+    return engine::SharedMap<std::string, std::string>::Lazy(std::move(node));
+}
 
 }  // namespace jolt::keep

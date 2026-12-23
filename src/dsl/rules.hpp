@@ -281,7 +281,7 @@ struct TaskEvaluation {
     // The candidate headers lists its compiles share (IDENT-002), each
     // once, for artifacts whose lists are the same to share them rather
     // than hold a copy.
-    std::vector<std::shared_ptr<const std::vector<Value>>> candidate_lists;
+    std::vector<CowVector<Value>> candidate_lists;
     // Its for each blocks over outputs("<dir>/<pattern>") (DSL-031), in the
     // order evaluated, and, when there are any, what declares the jobs of
     // one of them: given its index among them and the files it matched

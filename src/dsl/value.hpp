@@ -3,6 +3,7 @@
 
 #include <gopp/sync.hpp>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <compare>
@@ -132,14 +133,73 @@ public:
     // who needs that hash needn't make the list for it.
     virtual const std::array<unsigned char, 32>* Digest() const { return nullptr; }
 
+    // The items that aren't plain (Plain(item) is false), each with its
+    // place in the list, in order: found from the pieces, once, so that
+    // who looks only for them, as a job's declaration looks for the
+    // generated files among its inputs, reads a list of thousands of
+    // workspace headers without making it or walking it.
+    struct Other {
+        std::size_t at = 0;
+        const T* item = nullptr;
+    };
+    std::span<const Other> Others() const {
+        if (!othersMade_.load(std::memory_order_acquire)) {
+            // Those of the lists below it first, the deepest first.
+            std::vector<const LazyVector*> todo{this};
+            while (!todo.empty()) {
+                const LazyVector* n = todo.back();
+                if (!n->othersMade_.load(std::memory_order_acquire)) {
+                    const LazyVector* below = nullptr;
+                    for (const Piece& p : n->Pieces()) {
+                        if (p.base && !p.base->othersMade_.load(std::memory_order_acquire)) {
+                            below = p.base;
+                            break;
+                        }
+                    }
+                    if (below) {
+                        todo.push_back(below);
+                        continue;
+                    }
+                    n->makeOthers();
+                }
+                todo.pop_back();
+            }
+        }
+        return others_;
+    }
+
 protected:
     // Puts the Count() items into the vector. Called once.
     virtual void Fill(std::vector<T>& into) const = 0;
 
 private:
+    // With the others of its pieces' bases made.
+    void makeOthers() const {
+        std::lock_guard lock(othersMu_);
+        if (othersMade_.load(std::memory_order_relaxed)) return;
+        std::size_t at = 0;
+        for (const Piece& p : Pieces()) {
+            if (!p.base) {
+                for (const T& item : p.own) {
+                    if (!Plain(item)) others_.push_back(Other{at, &item});
+                    ++at;
+                }
+                continue;
+            }
+            const std::vector<Other>& of = p.base->others_;
+            auto it = std::lower_bound(of.begin(), of.end(), p.start, [](const Other& o, std::size_t start) { return o.at < start; });
+            for (; it != of.end() && it->at - p.start < p.count; ++it) others_.push_back(Other{at + (it->at - p.start), it->item});
+            at += p.count;
+        }
+        othersMade_.store(true, std::memory_order_release);
+    }
+
     std::size_t count_;
     mutable std::atomic<bool> made_{false};
     mutable gopp::sync::Mutex mu_;
+    mutable std::atomic<bool> othersMade_{false};
+    mutable gopp::sync::Mutex othersMu_;
+    mutable std::vector<Other> others_;
 };
 
 // Which CowVectors may share lazy storage: lists of values. The others
@@ -449,6 +509,13 @@ struct Value {
     bool operator==(const Value& o) const;
 };
 
+// Whether a value is a path of the workspace and nothing more: no job
+// generates it, and it holds no other value. Most of a compile's candidate
+// headers are (LazyVector::Others).
+inline bool Plain(const Value& v) {
+    return v.kind == Value::Kind::path && v.producer.empty() && v.segments.empty() && v.items.empty() && v.entries.empty();
+}
+
 // A hash of a value that agrees with operator==: equal values hash alike.
 // For sets of values, as when duplicates are removed from long lists of
 // headers (DSL-009, IDENT-002).
@@ -637,6 +704,22 @@ public:
     // A copy as a vector.
     std::vector<Value> Vector() const;
     operator std::vector<Value>() const { return Vector(); }
+
+    // Calls fn with every value that isn't a plain workspace path (Plain),
+    // in order. A lazy tail isn't made for it (LazyVector::Others).
+    template <class F>
+    void ForEachOther(F&& fn) const {
+        for (const auto& v : own_) {
+            if (!Plain(v)) fn(v);
+        }
+        if (const auto* lazy = tail_.Pieces()) {
+            for (const auto& o : lazy->Others()) fn(*o.item);
+            return;
+        }
+        for (const auto& v : tail_) {
+            if (!Plain(v)) fn(v);
+        }
+    }
 
     // The shared tail, if the list has one. Lazy storage is made first:
     // Tail() is for who reads only its size or its pieces.

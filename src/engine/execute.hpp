@@ -1236,7 +1236,17 @@ private:
     // producer's artifact isn't in the local cache.
     struct CandidateContent {
         gopp::sync::Mutex mu;
-        std::shared_ptr<const std::vector<dsl::Value>> storage;
+        // Holds the storage, which keeps its address from being reused; a
+        // list kept as what it adds to another isn't made for it.
+        dsl::CowVector<dsl::Value> list;
+        // Each candidate's number among the build's candidates
+        // (CandidateElements), in order: of a list that is kept as what it
+        // adds to another, the numbers of that one's runs and of its own
+        // values. Nothing of it changes once made.
+        gopp::sync::Mutex idsMu;
+        std::atomic<bool> idsMade{false};
+        bool idsFailed = false;
+        std::vector<std::uint32_t> ids;
         // Of every candidate's producer and path and the workspace ones'
         // contents, made ahead of the lookups; the generated ones, by
         // position; whether a workspace one can't be read.
@@ -1251,6 +1261,22 @@ private:
         std::optional<ident::Digest> hash;
     };
     std::map<std::pair<const void*, std::string>, std::shared_ptr<CandidateContent>> candidateContents_;
+    // Every candidate of the build once, by its producer and path below a
+    // root, with the hash of those and, for a workspace file, its content:
+    // a header that thousands of lists hold is looked up and hashed once.
+    struct CandidateElements;
+    std::map<std::string, std::shared_ptr<CandidateElements>> candidateElements_;  // by root
+    std::shared_ptr<CandidateElements> candidateElements(const std::string& root);
+    std::optional<std::uint32_t> candidateId(CandidateElements& of, const std::string& root, const dsl::Value& c);
+    // The entry of a storage, made if there is none.
+    std::shared_ptr<CandidateContent> candidateEntry(const void* storage, const std::string& root);
+    // Makes entry's ids: of list if it has storage, otherwise of candidates.
+    // False if a candidate can't be numbered.
+    bool candidateIds(const std::shared_ptr<CandidateContent>& entry, const dsl::CowVector<dsl::Value>* list, std::span<const dsl::Value> candidates,
+                      const std::string& root, CandidateElements& of);
+    std::optional<ident::Digest> candidateContentOf(const std::shared_ptr<CandidateContent>& entry, const dsl::CowVector<dsl::Value>* list,
+                                                    std::span<const dsl::Value> candidates, const std::string& root,
+                                                    const std::map<std::string, ident::Digest>* producers);
     std::map<std::pair<const void*, std::string>, std::shared_ptr<gopp::sync::Mutex>> candidateListsMaking_;
     // The contents of an artifact's files by their paths, read once in a
     // build for every list of candidates that has headers of it: an
@@ -1262,8 +1288,11 @@ private:
     };
     std::map<ident::Digest, std::shared_ptr<ArtifactRead>> artifactReads_;
     std::shared_ptr<const ArtifactFiles> artifactFiles(const ident::Digest& fingerprint);
+    // Of a list that is the whole of a storage, which isn't made for it;
+    // of candidates that have no storage of their own.
+    std::optional<ident::Digest> candidateContent(const dsl::CowVector<dsl::Value>& list, const std::string& root,
+                                                  const std::map<std::string, ident::Digest>* producers);
     std::optional<ident::Digest> candidateContent(std::span<const dsl::Value> candidates, const std::string& root,
-                                                  const std::shared_ptr<const std::vector<dsl::Value>>& storage,
                                                   const std::map<std::string, ident::Digest>* producers);
     gopp::sync::Mutex candidateListsMu_;
     std::map<ident::Digest, std::shared_ptr<const CandidateList>> candidateLists_;  // by the candidates and root

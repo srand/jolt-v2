@@ -222,6 +222,134 @@ TEST(ENGINE020, Blobs_AListIsReadAsItIsKeptAndMadeWhenReadAsAVector) {
     (void)gopp::os::RemoveAll(cache);
 }
 
+// What a job's declaration looks for among its inputs, the files that
+// jobs generate, is found in a kept list without making it.
+TEST(ENGINE020, Blobs_TheValuesOfAKeptListThatArentPlainPathsAreFoundWithoutMakingIt) {
+    const std::string cache = tempDir();
+    keep::Store store(cache, "/ws", ident::HashBytes("build"));
+    auto generated = [](const std::string& job, const std::string& path) {
+        Value v = Value::Path(path);
+        v.producer = job;
+        return v;
+    };
+    // The list below: 60 headers, a generated one at 10 and at 59.
+    keep::ListStorage below = headers("b", 60);
+    below[10] = generated("b gen", "b.pb.h");
+    below[59] = generated("b gen", "b2.pb.h");
+    // The list above: 40 of its own, a generated one at 5, then the list
+    // below without its first 20, then its first 5.
+    keep::ListStorage above = headers("a", 40);
+    above[5] = generated("a gen", "a.pb.h");
+    above.insert(above.end(), below.begin() + 20, below.end());
+    above.insert(above.end(), below.begin(), below.begin() + 5);
+    ident::Digest belowDigest{}, aboveDigest{};
+    {
+        keep::BlobStore blobs(&store, nullptr);
+        auto b = std::make_shared<const keep::ListStorage>(below);
+        belowDigest = *blobs.Keep(b, {});
+        aboveDigest = *blobs.Keep(std::make_shared<const keep::ListStorage>(above), {b});
+    }
+    keep::BlobStore blobs(&store, nullptr);
+    dsl::CowVector<Value> list = blobs.Lazy(aboveDigest);
+    ASSERT_NE(list.Pieces(), nullptr);
+    ASSERT_GE(list.Pieces()->Pieces().size(), 2u);  // kept as what it adds
+    auto others = list.Pieces()->Others();
+    ASSERT_EQ(others.size(), 2u);
+    EXPECT_EQ(others[0].at, 5u);
+    EXPECT_EQ(others[0].item->text, "a.pb.h");
+    EXPECT_EQ(others[1].at, 40u + 39u);
+    EXPECT_EQ(others[1].item->text, "b2.pb.h");
+    EXPECT_EQ(others[1].item->producer, "b gen");
+    // Those of the list below are its own.
+    auto belowOthers = blobs.Lazy(belowDigest).Pieces()->Others();
+    ASSERT_EQ(belowOthers.size(), 2u);
+    EXPECT_EQ(belowOthers[0].at, 10u);
+    EXPECT_EQ(belowOthers[1].at, 59u);
+    // A job's inputs: its source, an object that a job makes, and the list.
+    dsl::ValueList inputs({Value::Path("a.cpp"), generated("gen", "x.o")}, list);
+    std::vector<std::string> found;
+    inputs.ForEachOther([&](const Value& v) { found.push_back(v.producer + ":" + v.text); });
+    EXPECT_EQ(found, (std::vector<std::string>{"gen:x.o", "a gen:a.pb.h", "b gen:b2.pb.h"}));
+    EXPECT_FALSE(list.Pieces()->Made());
+    // As walking the made list finds them.
+    std::vector<std::string> walked;
+    for (const Value& v : inputs) {
+        if (!dsl::Plain(v)) walked.push_back(v.producer + ":" + v.text);
+    }
+    EXPECT_EQ(walked, found);
+    EXPECT_TRUE(same(list.Get(), above));
+    (void)gopp::os::RemoveAll(cache);
+}
+
+// A map read from what is kept isn't made until it is read: a build that
+// runs no job of a task instance never reads where its dependencies'
+// files are staged.
+TEST(ENGINE020, Blobs_AMapIsReadAsItIsKeptAndMadeWhenRead) {
+    const std::string cache = tempDir();
+    keep::Store store(cache, "/ws", ident::HashBytes("build"));
+    std::vector<std::shared_ptr<const keep::MapStorage>> maps;
+    std::vector<ident::Digest> digests;
+    {
+        keep::BlobStore blobs(&store, nullptr);
+        for (int k = 0; k < 20; ++k) {
+            keep::MapStorage m = k > 0 ? *maps.back() : keep::MapStorage{};
+            for (int f = 0; f < 50; ++f) m["lib" + std::to_string(k) + "\ninclude/h" + std::to_string(f) + ".h"] = "linux/lib" + std::to_string(k);
+            auto map = std::make_shared<const keep::MapStorage>(std::move(m));
+            auto d = blobs.Keep(map, k > 0 ? std::vector{maps.back()} : std::vector<std::shared_ptr<const keep::MapStorage>>{});
+            ASSERT_TRUE(d);
+            maps.push_back(map);
+            digests.push_back(*d);
+        }
+    }
+    using Staged = engine::SharedMap<std::string, std::string>;
+    keep::BlobStore blobs(&store, nullptr);
+    Staged top = blobs.LazyMap(digests.back());
+    ASSERT_TRUE(top.HasStorage());
+    ASSERT_NE(top.Kept(), nullptr);
+    EXPECT_FALSE(top.Kept()->Made());
+    ASSERT_NE(top.Kept()->Digest(), nullptr);
+    EXPECT_EQ(*top.Kept()->Digest(), digests.back());
+    // Copies share it, and a record holds it by its hash, without making it.
+    Staged copy = top;
+    EXPECT_TRUE(copy.SharesWith(top));
+    EXPECT_TRUE(blobs.LazyMap(digests.back()).SharesWith(top));
+    EXPECT_EQ(keep::DigestOf(top), keep::DigestOf(Staged::Sharing(maps.back())));
+    {
+        keep::RecordBlobs of(&blobs);
+        keep::Writer w;
+        w.blobs = &of;
+        keep::Put(w, top);
+        EXPECT_EQ(w.out.size(), 33u);
+        keep::Reader reader(w.out);
+        reader.blobs = &of;
+        Staged back;
+        keep::Get(reader, back);
+        ASSERT_TRUE(reader.ok);
+        EXPECT_TRUE(back.SharesWith(top));
+    }
+    EXPECT_FALSE(top.Kept()->Made());
+    // Read, it is the map.
+    EXPECT_EQ(top.size(), 1000u);
+    EXPECT_TRUE(top.Kept()->Made());
+    EXPECT_EQ(top.Map(), *maps.back());
+    EXPECT_EQ(top.at("lib3\ninclude/h7.h"), "linux/lib3");
+    EXPECT_EQ(blobs.Map(digests.back()), top.Share());
+    // A change gives the one changed a map of its own.
+    Staged mid = blobs.LazyMap(digests[10]);
+    Staged changed = mid;
+    changed.emplace("new", "n");
+    EXPECT_EQ(changed.size(), 551u);
+    EXPECT_EQ(changed.Kept(), nullptr);
+    EXPECT_EQ(mid.size(), 550u);
+    EXPECT_EQ(mid.Map(), *maps[10]);
+    // One whose base can't be read is read as nothing.
+    ASSERT_FALSE(gopp::os::WriteFile(store.BlobFile(digests[0]), "other bytes", 0666));
+    keep::BlobStore after(&store, nullptr);
+    EXPECT_FALSE(after.LazyMap(digests[3]).HasStorage());
+    EXPECT_FALSE(store.HasBlob(digests[3]));
+    (void)gopp::os::RemoveAll(cache);
+}
+
 TEST(ENGINE020, Blobs_ARecordRefersToItsBigStorageByHash) {
     const std::string cache = tempDir();
     keep::Store store(cache, "/ws", ident::HashBytes("build"));

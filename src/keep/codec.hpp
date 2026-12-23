@@ -81,6 +81,11 @@ public:
     // as one (dsl::LazyVector) where the store can; empty if it can't be
     // read: a list kept apart is never empty.
     virtual dsl::CowVector<dsl::Value> Lazy(const ident::Digest& d) { return dsl::CowVector<dsl::Value>(List(d)); }
+    // The same of a map (engine::LazyMap); one without storage if it
+    // can't be read.
+    virtual engine::SharedMap<std::string, std::string> LazyMap(const ident::Digest& d) {
+        return engine::SharedMap<std::string, std::string>::Sharing(Map(d));
+    }
 };
 
 struct Writer {
@@ -503,8 +508,32 @@ struct Codec<dsl::CowVector<T>> {
 
 template <class K, class V>
 struct Codec<engine::SharedMap<K, V>> {
-    static void Put(Writer& w, const engine::SharedMap<K, V>& v) { detail::PutShared(w, v.Share()); }
+    static void Put(Writer& w, const engine::SharedMap<K, V>& v) {
+        // A map that is kept, and not made yet, by its hash: as the codec
+        // of CowVector writes a kept list.
+        if (const auto* lazy = v.Kept(); lazy && lazy->Digest() && (w.digests || w.blobs)) {
+            w.Byte(w.digests ? 1 : 3);
+            w.out.append(reinterpret_cast<const char*>(lazy->Digest()->data()), lazy->Digest()->size());
+            return;
+        }
+        detail::PutShared(w, v.Share());
+    }
     static void Get(Reader& r, engine::SharedMap<K, V>& v) {
+        if constexpr (std::is_same_v<std::map<K, V>, MapStorage>) {
+            // Storage kept apart stays as it is kept until it is read.
+            if (r.blobs && r.ok && r.Left() > 0 && static_cast<std::uint8_t>(r.in[r.at]) == 3) {
+                ident::Digest d{};
+                if (r.Left() < 1 + d.size()) {
+                    r.Fail();
+                    return;
+                }
+                std::memcpy(d.data(), r.in.data() + r.at + 1, d.size());
+                r.at += 1 + d.size();
+                v = r.blobs->LazyMap(d);
+                if (!v.HasStorage()) r.Fail();
+                return;
+            }
+        }
         std::shared_ptr<const std::map<K, V>> p;
         detail::GetShared(r, p);
         if (r.ok) v = engine::SharedMap<K, V>::Sharing(std::move(p));

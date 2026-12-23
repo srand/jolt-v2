@@ -5120,7 +5120,7 @@ private:
                 }
             }
             candidates_.emplace(std::move(ownHeaders), cxx::CandidateHeaders(std::move(all)));
-            if (auto list = candidates_->second.Shared()) out_.candidate_lists.push_back(std::move(list));
+            if (auto list = candidates_->second.Shared()) out_.candidate_lists.emplace_back(std::move(list));
         }
         ctx.candidate_headers = candidates_->second;
         ctx.object_language = [this](const Value& o) -> std::optional<std::string> {

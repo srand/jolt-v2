@@ -6623,50 +6623,234 @@ std::shared_ptr<const Executor::CandidateList> Executor::candidateList(std::span
     return list;
 }
 
-std::optional<ident::Digest> Executor::candidateContent(std::span<const dsl::Value> candidates, const std::string& root,
-                                                        const std::shared_ptr<const std::vector<dsl::Value>>& storage,
+// The build's candidates, each numbered once. A number is found under its
+// shard's mutex; an element is read by its number without one, in chunks
+// that stay where they are.
+struct Executor::CandidateElements {
+    struct Element {
+        // Of its producer and path; of a workspace file's content too.
+        ident::Digest hash{};
+        enum class State : std::uint8_t { workspace, generated, unreadable } state = State::workspace;
+        std::string producer, text;  // of a generated one
+    };
+    static constexpr std::uint32_t shardBits = 6, localBits = 22, chunkBits = 10;
+    struct StringHash {
+        using is_transparent = void;
+        std::size_t operator()(std::string_view s) const { return std::hash<std::string_view>()(s); }
+    };
+    struct Shard {
+        gopp::sync::Mutex mu;
+        // Workspace files by path, generated ones by producer, a newline
+        // and path.
+        std::unordered_map<std::string, std::uint32_t, StringHash, std::equal_to<>> workspace, generated;
+        std::array<std::atomic<Element*>, std::size_t(1) << (localBits - chunkBits)> chunks{};
+        std::uint32_t count = 0;
+    };
+    std::array<Shard, std::size_t(1) << shardBits> shards;
+
+    ~CandidateElements() {
+        for (auto& s : shards) {
+            for (auto& c : s.chunks) delete[] c.load(std::memory_order_relaxed);
+        }
+    }
+    const Element& At(std::uint32_t id) const {
+        const std::uint32_t local = id & ((std::uint32_t(1) << localBits) - 1);
+        return shards[id >> localBits].chunks[local >> chunkBits].load(std::memory_order_acquire)[local & ((std::uint32_t(1) << chunkBits) - 1)];
+    }
+};
+
+std::shared_ptr<Executor::CandidateElements> Executor::candidateElements(const std::string& root) {
+    std::lock_guard lock(candidateListsMu_);
+    auto& e = candidateElements_[root];
+    if (!e) e = std::make_shared<CandidateElements>();
+    return e;
+}
+
+std::optional<std::uint32_t> Executor::candidateId(CandidateElements& of, const std::string& root, const dsl::Value& c) {
+    using Element = CandidateElements::Element;
+    const bool generated = !c.producer.empty();
+    std::string joined;
+    if (generated) joined = c.producer + "\n" + c.text;
+    const std::string_view key = generated ? std::string_view(joined) : std::string_view(c.text);
+    const std::size_t shardOf = (CandidateElements::StringHash()(key) * 0x9e3779b97f4a7c15ull) >> (64 - CandidateElements::shardBits);
+    auto& shard = of.shards[shardOf];
+    {
+        std::lock_guard lock(shard.mu);
+        auto& ids = generated ? shard.generated : shard.workspace;
+        if (auto it = ids.find(key); it != ids.end()) return it->second;
+    }
+    // Not under the mutex: the workspace index may read the file.
+    Element el;
+    ident::Hasher h;
+    ident::Encoder e(h);
+    e.String(c.producer);
+    e.String(c.text);
+    if (generated) {
+        el.state = Element::State::generated;
+        el.producer = c.producer;
+        el.text = c.text;
+    } else if (auto d = index_.Hash(slash(root, c.text))) {
+        e.Bytes(*d);
+    } else {
+        el.state = Element::State::unreadable;
+    }
+    el.hash = h.Final();
+    std::lock_guard lock(shard.mu);
+    auto& ids = generated ? shard.generated : shard.workspace;
+    if (auto it = ids.find(key); it != ids.end()) return it->second;
+    const std::uint32_t local = shard.count;
+    if (local >> CandidateElements::localBits) return std::nullopt;  // more than the numbers hold
+    auto& chunk = shard.chunks[local >> CandidateElements::chunkBits];
+    Element* items = chunk.load(std::memory_order_relaxed);
+    if (!items) {
+        items = new Element[std::size_t(1) << CandidateElements::chunkBits];
+        chunk.store(items, std::memory_order_release);
+    }
+    items[local & ((std::uint32_t(1) << CandidateElements::chunkBits) - 1)] = std::move(el);
+    ++shard.count;
+    const std::uint32_t id = static_cast<std::uint32_t>(shardOf << CandidateElements::localBits) | local;
+    ids.emplace(std::string(key), id);
+    return id;
+}
+
+std::shared_ptr<Executor::CandidateContent> Executor::candidateEntry(const void* storage, const std::string& root) {
+    std::lock_guard lock(candidateListsMu_);
+    auto& e = candidateContents_[{storage, root}];
+    if (!e) e = std::make_shared<CandidateContent>();
+    return e;
+}
+
+bool Executor::candidateIds(const std::shared_ptr<CandidateContent>& entry, const dsl::CowVector<dsl::Value>* list,
+                            std::span<const dsl::Value> candidates, const std::string& root, CandidateElements& of) {
+    using Lazy = dsl::LazyVector<dsl::Value>;
+    if (entry->idsMade.load(std::memory_order_acquire)) return !entry->idsFailed;
+    auto number = [&](CandidateContent& e, std::span<const dsl::Value> values) {
+        for (const dsl::Value& c : values) {
+            auto id = candidateId(of, root, c);
+            if (!id) {
+                e.idsFailed = true;
+                return;
+            }
+            e.ids.push_back(*id);
+        }
+    };
+    const Lazy* lazy = list ? list->Pieces() : nullptr;
+    if (!lazy) {
+        std::lock_guard lock(entry->idsMu);
+        if (!entry->idsMade.load(std::memory_order_relaxed)) {
+            if (list) candidates = list->Get();
+            entry->ids.reserve(candidates.size());
+            number(*entry, candidates);
+            entry->idsMade.store(true, std::memory_order_release);
+        }
+        return !entry->idsFailed;
+    }
+    // A list that is kept as what it adds to another: the numbers of the
+    // lists below it first, the deepest first, and then its own values'.
+    // The entries of those hold no storage: the list above them does.
+    auto entryOf = [&](const Lazy* n) { return candidateEntry(static_cast<const std::vector<dsl::Value>*>(n), root); };
+    std::vector<std::pair<const Lazy*, std::shared_ptr<CandidateContent>>> todo;
+    todo.emplace_back(lazy, entry);
+    while (!todo.empty()) {
+        const Lazy* n = todo.back().first;
+        const std::shared_ptr<CandidateContent> e = todo.back().second;
+        if (e->idsMade.load(std::memory_order_acquire)) {
+            todo.pop_back();
+            continue;
+        }
+        bool below = false;
+        for (const auto& p : n->Pieces()) {
+            if (!p.base) continue;
+            auto b = entryOf(p.base);
+            if (!b->idsMade.load(std::memory_order_acquire)) {
+                todo.emplace_back(p.base, std::move(b));
+                below = true;
+                break;
+            }
+        }
+        if (below) continue;
+        std::lock_guard lock(e->idsMu);
+        if (!e->idsMade.load(std::memory_order_relaxed)) {
+            e->ids.reserve(n->Count());
+            for (const auto& p : n->Pieces()) {
+                if (e->idsFailed) break;
+                if (!p.base) {
+                    number(*e, p.own);
+                    continue;
+                }
+                const auto b = entryOf(p.base);
+                if (b->idsFailed || p.start > b->ids.size() || p.count > b->ids.size() - p.start) {
+                    e->idsFailed = true;
+                    break;
+                }
+                e->ids.insert(e->ids.end(), b->ids.begin() + p.start, b->ids.begin() + p.start + p.count);
+            }
+            e->idsMade.store(true, std::memory_order_release);
+        }
+        todo.pop_back();
+    }
+    return !entry->idsFailed;
+}
+
+std::optional<ident::Digest> Executor::candidateContent(const dsl::CowVector<dsl::Value>& list, const std::string& root,
                                                         const std::map<std::string, ident::Digest>* producers) {
     std::shared_ptr<CandidateContent> entry;
-    if (storage && storage->data() == candidates.data() && storage->size() == candidates.size()) {
+    {
         std::lock_guard lock(candidateListsMu_);
-        auto& e = candidateContents_[{storage.get(), root}];
-        if (!e) {
-            e = std::make_shared<CandidateContent>();
-            e->storage = storage;
-        }
+        auto& e = candidateContents_[{list.Id(), root}];
+        if (!e) e = std::make_shared<CandidateContent>();
+        if (e->list.empty()) e->list = list;  // an entry made for the list above it holds none
         entry = e;
-    } else {
-        entry = std::make_shared<CandidateContent>();
     }
+    return candidateContentOf(entry, &list, {}, root, producers);
+}
+
+std::optional<ident::Digest> Executor::candidateContent(std::span<const dsl::Value> candidates, const std::string& root,
+                                                        const std::map<std::string, ident::Digest>* producers) {
+    return candidateContentOf(std::make_shared<CandidateContent>(), nullptr, candidates, root, producers);
+}
+
+std::optional<ident::Digest> Executor::candidateContentOf(const std::shared_ptr<CandidateContent>& entry, const dsl::CowVector<dsl::Value>* list,
+                                                          std::span<const dsl::Value> candidates, const std::string& root,
+                                                          const std::map<std::string, ident::Digest>* producers) {
+    using Element = CandidateElements::Element;
     // One compile of a task computes it; the others wait for it.
     // A list with no generated candidate, once made, is the same for the
     // rest of the build: read without waiting for the compiles that are
     // reading it too.
     if (entry->final.load(std::memory_order_acquire)) return producers ? std::optional(entry->workspace) : std::nullopt;
+    const std::shared_ptr<CandidateElements> elements = candidateElements(root);
     std::lock_guard computing(entry->mu);
     if (!entry->prepared) {
         // Every candidate's producer and path, and the content of those of
-        // the workspace: what needs no producer's fingerprint.
+        // the workspace: what needs no producer's fingerprint. Each
+        // candidate by the hash of those, which is made once in a build
+        // however many lists hold it.
         entry->prepared = true;
-        ident::Hasher h;
-        ident::Encoder e(h);
-        e.List(candidates.size());
-        for (std::uint32_t k = 0; k < candidates.size(); ++k) {
-            const dsl::Value& c = candidates[k];
-            e.String(c.producer);
-            e.String(c.text);
-            if (!c.producer.empty()) {
-                entry->generated.push_back(k);
-                continue;
+        if (!candidateIds(entry, list, candidates, root, *elements)) {
+            entry->unreadable = true;
+        } else {
+            ident::Hasher h;
+            ident::Encoder e(h);
+            e.List(entry->ids.size());
+            std::string hashes;
+            hashes.reserve(64 * sizeof(ident::Digest));
+            for (std::uint32_t k = 0; k < entry->ids.size(); ++k) {
+                const Element& el = elements->At(entry->ids[k]);
+                if (el.state == Element::State::unreadable) {
+                    entry->unreadable = true;
+                    break;
+                }
+                if (el.state == Element::State::generated) entry->generated.push_back(k);
+                hashes.append(reinterpret_cast<const char*>(el.hash.data()), el.hash.size());
+                if (hashes.size() >= 64 * sizeof(ident::Digest)) {
+                    h.Update(hashes);
+                    hashes.clear();
+                }
             }
-            auto d = index_.Hash(slash(root, c.text));
-            if (!d) {
-                entry->unreadable = true;
-                break;
-            }
-            e.Bytes(*d);
+            h.Update(hashes);
+            entry->workspace = h.Final();
         }
-        entry->workspace = h.Final();
         if (!entry->unreadable && entry->generated.empty()) entry->final.store(true, std::memory_order_release);
     }
     if (entry->unreadable || !producers) return std::nullopt;
@@ -6690,7 +6874,7 @@ std::optional<ident::Digest> Executor::candidateContent(std::span<const dsl::Val
     const ArtifactFiles* files = nullptr;
     std::map<std::string, std::shared_ptr<const ArtifactFiles>> artifacts;  // producer -> its files
     for (std::uint32_t k : entry->generated) {
-        const dsl::Value& c = candidates[k];
+        const Element& c = elements->At(entry->ids[k]);
         if (!last || *last != c.producer) {
             auto it = artifacts.find(c.producer);
             if (it == artifacts.end()) {
@@ -6868,18 +7052,24 @@ RunResult Executor::Run(const RunRequest& req) {
 void Executor::PrepareCandidates(const dsl::DeclaredJob& job, const std::string& workspace) {
     // As run's compile finds its candidates, without relocation.
     if (!workspace.empty() || (job.kind != "cxx.compile" && job.kind != "cxx.pch") || job.inputs.size() < 2) return;
-    const auto& shared = job.inputs.Shared();
-    if (!shared) return;
-    // The compile's own candidates before the shared list, as run joins
-    // them: one storage for the compiles with the same ones.
-    const std::shared_ptr<const std::vector<dsl::Value>> list =
-        job.inputs.size() - shared->size() == 1 ? shared : joinedCandidates(job.inputs.Head().subspan(1), shared);
+    const dsl::CowVector<dsl::Value>& tail = job.inputs.Tail();
+    if (tail.empty()) return;
+    const bool whole = job.inputs.size() - tail.size() == 1;
     // With kept fingerprints (IDENT-004), what their lookups need first is
     // the hash of the candidates' contents; the list only if one of them
     // has no fingerprint kept. The contents of generated candidates wait
-    // for the lookup, which knows their producers' fingerprints.
+    // for the lookup, which knows their producers' fingerprints. A shared
+    // list that is kept as what it adds to another isn't made for it.
+    if (keptFps_ && whole) {
+        (void)candidateContent(tail, root_, nullptr);
+        return;
+    }
+    // The compile's own candidates before the shared list, as run joins
+    // them: one storage for the compiles with the same ones.
+    const std::shared_ptr<const std::vector<dsl::Value>> shared = tail.Share();
+    const std::shared_ptr<const std::vector<dsl::Value>> list = whole ? shared : joinedCandidates(job.inputs.Head().subspan(1), shared);
     if (keptFps_) {
-        (void)candidateContent(*list, root_, list, nullptr);
+        (void)candidateContent(dsl::CowVector<dsl::Value>(list), root_, nullptr);
         return;
     }
     (void)candidateList(*list, root_, list);
@@ -8572,18 +8762,29 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     const bool keepsFingerprint = keptFps_ && compile && !edgeCandidates && !req.inspect && !req.describe && !req.version && !req.compdb && !req.after_failure;
     std::optional<ident::Digest> keptCandidates;
     std::span<const dsl::Value> laterValues;
-    std::shared_ptr<const std::vector<dsl::Value>> laterStorage;
-    auto addCandidates = [&](std::span<const dsl::Value> values, const std::shared_ptr<const std::vector<dsl::Value>>& storage = nullptr,
-                             bool now = false) -> bool {
+    std::optional<dsl::CowVector<dsl::Value>> laterList;
+    // The storage of the candidates read as values: candidateValues is
+    // its span.
+    std::shared_ptr<const std::vector<dsl::Value>> candidateStorage;
+    // Of a list that is the whole of a storage, or of values: a list that
+    // is kept as what it adds to another is made only when its values are
+    // read, which they aren't while a fingerprint is kept under its key.
+    auto addCandidates = [&](std::span<const dsl::Value> values, const dsl::CowVector<dsl::Value>* list = nullptr, bool now = false) -> bool {
         const char* what = depfileJob ? "candidate" : "header";
         if (keepsFingerprint && !now) {
             if (lookupAbandoned()) return false;
-            if (auto c = candidateContent(values, root, storage, &req.producers)) {
+            if (auto c = list ? candidateContent(*list, root, &req.producers) : candidateContent(values, root, &req.producers)) {
                 keptCandidates = c;
                 laterValues = values;
-                laterStorage = storage;
+                if (list) laterList = *list;
                 return true;
             }
+        }
+        std::shared_ptr<const std::vector<dsl::Value>> storage;
+        if (list) {
+            storage = list->Share();
+            candidateStorage = storage;
+            values = storage ? std::span<const dsl::Value>(*storage) : std::span<const dsl::Value>();
         }
         candidateValues = values;
         candidateKeys = candidateList(values, root, storage);
@@ -8635,6 +8836,9 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     };
     for (std::size_t k = 0; k < job.inputs.size(); ++k) {
         if (lookupAbandoned()) return res;
+        // A compile's candidate headers follow its source: not read here,
+        // which would make a list that is kept as what it adds to another.
+        if ((cxxCompile || tidyJob) && k > 0) break;
         const auto& in = job.inputs[k];
         // A list job reads only the configure job's artifact: the imported
         // jobs' outputs are named only to make its test jobs (CMAKE-003
@@ -8659,7 +8863,6 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
                                                f->IsLink() ? std::optional(f->link_target) : std::nullopt, f->IsDirectory()});
             continue;
         }
-        if ((cxxCompile || tidyJob) && k > 0) break;  // its candidate headers
         if (in.producer.empty()) {
             auto id = ident::IdentifyFile(root, in.text, &index_);
             if (auto* e = std::get_if<std::string>(&id)) {
@@ -8704,7 +8907,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
     }
     // The joined candidates outlive the block: addCandidates keeps their
     // span (candidateValues), which the candidates are read from further on.
-    std::shared_ptr<const std::vector<dsl::Value>> joined;
+    dsl::CowVector<dsl::Value> joined;
     // A cxx.tidy job's .clang-tidy files, among its candidates, count by
     // content: clang-tidy reads them, but its dependency file doesn't name
     // them (CXX-010 rules 4 and 8).
@@ -8747,19 +8950,17 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         // own candidates and the shared list, which the compiles with the
         // same ones share. A copy per compile would be held by every
         // compile waiting for its CPUs.
-        const auto& shared = job.inputs.Shared();
-        std::span<const dsl::Value> candidates;
-        if (shared && job.inputs.size() - shared->size() == 1) {
-            candidates = *shared;
-        } else if (!shared) {
-            candidates = job.inputs.Head().subspan(1);
+        const dsl::CowVector<dsl::Value>& shared = job.inputs.Tail();
+        if (!shared.empty() && job.inputs.size() - shared.size() == 1) {
+            if (!addCandidates({}, &shared)) return res;
+        } else if (shared.empty()) {
+            if (!addCandidates(job.inputs.Head().subspan(1))) return res;
         } else {
             // Own candidates before the shared list: one storage for the
             // compiles with the same ones, as a task's are.
-            joined = joinedCandidates(job.inputs.Head().subspan(1), shared);
-            candidates = *joined;
+            joined = dsl::CowVector<dsl::Value>(joinedCandidates(job.inputs.Head().subspan(1), shared.Share()));
+            if (!addCandidates({}, &joined)) return res;
         }
-        if (!addCandidates(candidates, joined ? joined : shared)) return res;
     }
     if (depfileJob) {
         if (!addCandidates(job.candidates)) return res;
@@ -9276,7 +9477,7 @@ RunResult Executor::run(const RunRequest& req, const std::string& root) {
         } else {
             debug(std::format("lookup {}: no fingerprint is kept under its key", req.name));
         }
-        if (!addCandidates(laterValues, laterStorage, true)) return res;
+        if (!addCandidates(laterValues, laterList ? &*laterList : nullptr, true)) return res;
     }
     // Keeps the fingerprint an include record gave (rule 1).
     auto keepFingerprint = [&](const ident::Digest& base, const cache::LocalCache::IncludeRecord& sorted, const ident::Digest& fingerprint) {
