@@ -9,7 +9,7 @@
     "The workspace contains a jolt.workspace file at its root."
   ],
   "rules": [
-    "The value types are string, bool, int, size and duration (DSL-014), path, list<T> and map<string, T>. There is no null value: the one value that stands for no value is none, of an optional type T? (DSL-033).",
+    "The value types are string, bool, int, size and duration (DSL-014), path, list<T>, map<string, T> and enum { a, b, ... }, whose values are the names it lists (DSL-041). There is no null value: the one value that stands for no value is none, of an optional type T? (DSL-033).",
     "A value whose type differs from the type expected by a param or operation is an evaluation error naming the file, line and column, the expected type and the actual type.",
     "A path is relative to the directory of the file it is written in, and is normalized.",
     "A builtin rule file has no directory: a relative path written in it, such as a param default \".\", is relative to the recipe directory of the task that uses the rule.",
@@ -44,7 +44,7 @@
       "acceptance",
       "unit"
     ],
-    "notes": "Amended 2026-12-15 (user-approved): rule 1 refers to DSL-033. Amended 2026-12-18 by DSL-037 (user-approved)."
+    "notes": "Amended 2026-12-15 (user-approved): rule 1 refers to DSL-033. Amended 2026-12-18 by DSL-037 (user-approved). Amended 2026-12-23 by DSL-041 (user-approved): rule 1 lists the enum type."
   },
   "open_questions": []
 }

@@ -13,7 +13,7 @@
     "Case values are literals. The first case whose values include the subject's value applies; there is no fall-through.",
     "A case or default may contain anything the surrounding block allows, including assignments, use, requires, file blocks, export, nested switch, and, inside a class, task blocks.",
     "If no case matches and there is no default, the switch adds nothing; this is not an error.",
-    "If the subject is a param with allowed values, a bool, or config.os, config.arch or config.toolchain, a case value outside the subject's possible values is an error naming the value, the subject and the location. The possible values of config.os, config.arch and config.toolchain are fixed lists built into Jolt, the same in every workspace: os is linux, macos, windows or none; toolchain is gcc, clang or msvc; arch is amd64, arm64, armv6m, armv7m, armv7em, armv8m.main, riscv32, riscv64 or xtensa, with any os. A param with a range (DSL-043 rule 9) has possible values too: the ints within the range.",
+    "If the subject is a param with allowed values, a value of an enum type (DSL-041 rule 7), a bool, or config.os, config.arch or config.toolchain, a case value outside the subject's possible values is an error naming the value, the subject and the location. The possible values of config.os, config.arch and config.toolchain are fixed lists built into Jolt, the same in every workspace: os is linux, macos, windows or none; toolchain is gcc, clang or msvc; arch is amd64, arm64, armv6m, armv7m, armv7em, armv8m.main, riscv32, riscv64 or xtensa, with any os. A param with a range (DSL-043 rule 9) has possible values too: the ints within the range.",
     "The same value appearing in two cases of one switch is an error naming the value and both cases.",
     "Cases don't have to cover all possible values.",
     "Evaluating a switch on config.<attr> counts as reading that attribute (DSL-006); attributes read only inside cases that didn't apply are not recorded.",
@@ -52,7 +52,7 @@
       "acceptance",
       "unit"
     ],
-    "notes": "Amended 2026-12-23 (user-approved, DSL-043): rule 5 covers a subject with a range."
+    "notes": "Amended 2026-12-23 by DSL-041 (user-approved): rule 5 gives a subject of an enum type its possible values. Amended 2026-12-23 (user-approved, DSL-043): rule 5 covers a subject with a range."
   },
   "open_questions": []
 }

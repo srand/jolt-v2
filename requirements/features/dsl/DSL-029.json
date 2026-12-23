@@ -9,7 +9,7 @@
     "The workspace contains a jolt.workspace file at its root."
   ],
   "rules": [
-    "let <name> = <expression> and let <name>: <type> = <expression> define a local: a name for the value of the expression. <name> is a single identifier; a name with a \".\" is an evaluation error naming it and its location. <type> is a value type of DSL-002 (string, bool, int, size, duration, path, list<T> or map<string, T>); tool (DSL-008 rule 32) or any other type is an evaluation error naming it and its location.",
+    "let <name> = <expression> and let <name>: <type> = <expression> define a local: a name for the value of the expression. <name> is a single identifier; a name with a \".\" is an evaluation error naming it and its location. <type> is a value type of DSL-002 (string, bool, int, size, duration, path, list<T>, map<string, T> or an enum type, DSL-041); tool (DSL-008 rule 32) or any other type is an evaluation error naming it and its location.",
     "The expression is evaluated once, where the let stands, whether or not the local is read; a local that nothing reads is neither an error nor a warning. It reads what an expression at that place reads (the task's params, config.<attribute>, the artifacts of direct dependencies, results after their use line, task-scope addresses on the right side of a use block, DSL-008, DSL-009; in a rule, its params, deps, exports, outputs() and the variable of an enclosing for each), and the locals visible there, with the same errors. Reading a local gives its value.",
     "With a type, the value is converted and checked as a param's value is (DSL-002): a string where a path is expected becomes a path relative to the directory of the file the let is written in, or, in a *.classes file, of the component that applies the class (DSL-002 rule 5); a value that doesn't convert is DSL-002's type error naming the expected type, the actual type and the location of the let. Without a type, the local has the type of its value.",
     "A local is visible from the statement after its let to the end of the block that holds the let, including the blocks nested in that block after the let: use blocks, export blocks, file blocks, switch cases, for each bodies, job blocks, and the task blocks of a class or component. It isn't visible anywhere else. Unlike a task-scope assignment (DSL-008 rule 6), a let is ordered: reading a local before its let, in its block or a block nested in it, is an evaluation error naming the local, the location of the read and the location of the let.",
@@ -54,7 +54,8 @@
     "required": [
       "acceptance",
       "unit"
-    ]
+    ],
+    "notes": "Amended 2026-12-23 by DSL-041 (user-approved): rule 1 allows an enum type for a let."
   },
   "open_questions": []
 }

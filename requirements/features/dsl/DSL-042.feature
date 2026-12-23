@@ -28,7 +28,7 @@ Feature: The builtin rules' params whose values are a fixed set of names are enu
 
   @DSL-042-S04
   Scenario: A param whose values aren't all names stays a quoted string
-    Given the task "lib" sets cxx.std = "c++23", cxx.c_std = "c17" and cxx.optimize = "none"
+    Given the task "lib" sets cxx.std = "c++23", cxx.c_std = "c17" and cxx.language = "c++"
     When the user runs "jolt build lib"
     Then the build succeeds and the compile of a.cpp gets -std=c++23
 
@@ -49,3 +49,15 @@ Feature: The builtin rules' params whose values are a fixed set of names are enu
     Given the task "lib" sets cxx.warnings = all
     When the user runs "jolt inspect --json lib"
     Then the param cxx.warnings has the type "enum { default, all, error, strict }", the value "all" and the allowed values "default", "all", "error" and "strict"
+
+  @DSL-042-S08
+  Scenario: cxx.optimize takes off where it took "none"
+    Given the task "lib" sets cxx.optimize = off
+    When the user runs "jolt build lib"
+    Then the compile of a.cpp gets -O0
+
+  @DSL-042-S09
+  Scenario: The old name none is no value of cxx.optimize
+    Given the task "lib" sets cxx.optimize = "none"
+    When the user runs "jolt build lib"
+    Then evaluation fails with an error at that assignment naming the expected type enum { off, debug, speed, size } and the actual type string
