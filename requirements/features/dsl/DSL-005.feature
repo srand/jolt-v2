@@ -104,3 +104,19 @@ Feature: Define named configurations in the workspace
     And "jolt.workspace" names no host_toolchain
     When the user runs "jolt build lib@host"
     Then the client prints that host uses gcc 14 and the build compiles "lib" with it
+
+  @DSL-005-S13
+  Scenario: The host configuration's toolchain is printed by the first build that uses it, not by the next
+    Given "jolt.workspace" names no host_toolchain and cc on PATH is gcc
+    And a build "jolt build lib@host" of this checkout printed that host uses gcc for linux/amd64
+    When the user runs "jolt build lib@host" again
+    Then the client prints nothing about the toolchain of host
+
+  @DSL-005-S14
+  Scenario: The host configuration's toolchain is printed again when it changes
+    Given "jolt.workspace" names no host_toolchain and cc on PATH is gcc
+    And a build "jolt build lib@host" of this checkout printed that host uses gcc for linux/amd64
+    And the workspace block of "jolt.workspace" now sets host_toolchain = "gcc-gnu", a toolchain defined in "rules/toolchains.rules"
+    When the user runs "jolt build lib@host"
+    Then the client prints that host uses gcc-gnu for linux/amd64
+    And another "jolt build lib@host" prints nothing about the toolchain of host
