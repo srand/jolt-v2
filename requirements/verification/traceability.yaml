@@ -610,10 +610,13 @@ requirements:
       - src/keep/codec.hpp
       - src/keep/codec.cpp
       - src/keep/store.cpp
+      - src/keep/blobs.hpp
       - src/keep/blobs.cpp
       - src/engine/session.cpp
+      - src/engine/shared_map.hpp
       - src/dsl/eval.hpp
       - src/dsl/rules.cpp
+      - src/dsl/value.hpp
       - src/cache/local.cpp
       - src/cli/main.cpp
     evidence:
@@ -623,6 +626,8 @@ requirements:
         ref: tests/keep/codec_test.cpp#ENGINE020
       - kind: unit
         ref: tests/keep/blobs_test.cpp#ENGINE020
+      - kind: unit
+        ref: tests/dsl/value_test.cpp#ENGINE020
   - id: IDENT-004
     implementation:
       - src/engine/execute.hpp
