@@ -8866,6 +8866,7 @@ private:
         std::map<std::string, std::size_t> at;
         std::vector<std::vector<std::size_t>> readers;  // by position in ids
         std::vector<std::size_t> waiting;               // producers in ids not yet fingerprinted
+        std::vector<std::string> instanceOf;            // by position in ids
         {
             // Not below a job whose fingerprint is known: another lookup's
             // prefetch computed it, and those it reads, already.
@@ -8891,6 +8892,11 @@ private:
             }
             readers.resize(ids.size());
             waiting.assign(ids.size(), 0);
+            instanceOf.reserve(ids.size());
+            for (const auto& x : ids) {
+                auto it = declared_.find(x);
+                instanceOf.push_back(it == declared_.end() ? std::string() : it->second.instance);
+            }
             for (const auto& [r, p] : edges) {
                 auto rp = at.find(r);
                 auto pp = at.find(p);
@@ -8903,6 +8909,18 @@ private:
         std::vector<std::size_t> ready;
         for (std::size_t k = ids.size(); k-- > 0;) {
             if (waiting[k] == 0) ready.push_back(k);
+        }
+        // One job of each task instance first (they are taken from the
+        // back): what the compiles of a task share, as the hash of their
+        // candidate headers (IDENT-004), is made by the first of them
+        // while the others wait, and the fibers would otherwise all wait
+        // for the same one.
+        {
+            std::vector<std::size_t> first, rest;
+            std::set<std::string> led;
+            for (std::size_t k : ready) (led.insert(instanceOf[k]).second ? first : rest).push_back(k);
+            ready = std::move(rest);
+            ready.insert(ready.end(), first.begin(), first.end());
         }
         gopp::sync::Mutex mu;
         gopp::sync::Cond changed{&mu};

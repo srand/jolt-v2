@@ -6682,8 +6682,8 @@ std::optional<ident::Digest> Executor::candidateContent(std::span<const dsl::Val
     ident::Encoder e(h);
     e.Bytes(entry->workspace);
     const std::string* last = nullptr;
-    const std::map<std::string, ident::Digest>* files = nullptr;
-    std::map<std::string, std::map<std::string, ident::Digest>> artifacts;  // producer -> its files
+    const ArtifactFiles* files = nullptr;
+    std::map<std::string, std::shared_ptr<const ArtifactFiles>> artifacts;  // producer -> its files
     for (std::uint32_t k : entry->generated) {
         const dsl::Value& c = candidates[k];
         if (!last || *last != c.producer) {
@@ -6691,15 +6691,13 @@ std::optional<ident::Digest> Executor::candidateContent(std::span<const dsl::Val
             if (it == artifacts.end()) {
                 auto fp = producers->find(c.producer);
                 if (fp == producers->end()) return std::nullopt;
-                auto a = cache_.Read(ident::Hex(fp->second), true);
-                auto* art = std::get_if<cache::Artifact>(&a);
-                if (!art) return std::nullopt;
-                it = artifacts.emplace(c.producer, std::map<std::string, ident::Digest>()).first;
-                for (const auto& f : art->files) it->second.insert_or_assign(f.path, cache::ContentDigest(f));
+                auto read = artifactFiles(fp->second);
+                if (!read) return std::nullopt;
+                it = artifacts.emplace(c.producer, std::move(read)).first;
                 entry->producers.emplace_back(c.producer, fp->second);
             }
             last = &c.producer;
-            files = &it->second;
+            files = it->second.get();
         }
         auto f = files->find(c.text);
         if (f == files->end()) return std::nullopt;
@@ -6707,6 +6705,26 @@ std::optional<ident::Digest> Executor::candidateContent(std::span<const dsl::Val
     }
     entry->hash = h.Final();
     return entry->hash;
+}
+
+std::shared_ptr<const Executor::ArtifactFiles> Executor::artifactFiles(const ident::Digest& fingerprint) {
+    std::shared_ptr<ArtifactRead> entry;
+    {
+        std::lock_guard lock(candidateListsMu_);
+        auto& e = artifactReads_[fingerprint];
+        if (!e) e = std::make_shared<ArtifactRead>();
+        entry = e;
+    }
+    std::lock_guard reading(entry->mu);
+    if (entry->files) return entry->files;
+    auto a = cache_.Read(ident::Hex(fingerprint), true);
+    auto* art = std::get_if<cache::Artifact>(&a);
+    if (!art) return nullptr;  // read again once it is there
+    auto files = std::make_shared<ArtifactFiles>();
+    files->reserve(art->files.size());
+    for (const auto& f : art->files) files->insert_or_assign(f.path, cache::ContentDigest(f));
+    entry->files = std::move(files);
+    return entry->files;
 }
 
 std::shared_ptr<const Executor::CandidateList> Executor::candidateListByContent(std::span<const dsl::Value> candidates, const std::string& root) {

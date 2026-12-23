@@ -38,6 +38,7 @@
 #include <atomic>
 #include <functional>
 #include <map>
+#include <unordered_map>
 #include <memory>
 #include <optional>
 #include <span>
@@ -1201,6 +1202,16 @@ private:
     };
     std::map<std::pair<const void*, std::string>, std::shared_ptr<CandidateContent>> candidateContents_;
     std::map<std::pair<const void*, std::string>, std::shared_ptr<gopp::sync::Mutex>> candidateListsMaking_;
+    // The contents of an artifact's files by their paths, read once in a
+    // build for every list of candidates that has headers of it: an
+    // artifact under a fingerprint doesn't change (CACHE-INV-001).
+    using ArtifactFiles = std::unordered_map<std::string, ident::Digest>;
+    struct ArtifactRead {
+        gopp::sync::Mutex mu;
+        std::shared_ptr<const ArtifactFiles> files;
+    };
+    std::map<ident::Digest, std::shared_ptr<ArtifactRead>> artifactReads_;
+    std::shared_ptr<const ArtifactFiles> artifactFiles(const ident::Digest& fingerprint);
     std::optional<ident::Digest> candidateContent(std::span<const dsl::Value> candidates, const std::string& root,
                                                   const std::shared_ptr<const std::vector<dsl::Value>>& storage,
                                                   const std::map<std::string, ident::Digest>* producers);
