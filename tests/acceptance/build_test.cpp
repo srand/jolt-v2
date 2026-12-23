@@ -445,6 +445,9 @@ TEST_F(BareJoltTest, ENGINE013_S01_TheTaskNamedDefaultIsInstantiated) {
     // What default requires is instantiated, so a missing dependency fails it,
     // as with jolt build (ENGINE-002).
     write("jolt.build", "task default {\n  requires = [missing]\n}\n");
+    // The first build of a checkout also says which toolchain host uses
+    // (DSL-005 rule 8): the two compared here come after it.
+    EXPECT_EQ(run({"build"}), 1);
     EXPECT_EQ(run({}), 1);
     std::string bare = err.String().str();
     EXPECT_NE(bare.find("\"missing\""), std::string::npos) << bare;
@@ -463,6 +466,9 @@ TEST_F(BareJoltTest, ENGINE013_S02_GlobalFlagsAloneStillBuildTheTaskNamedDefault
         std::sort(v.begin(), v.end());
         return v;
     };
+    // After the checkout's first build, whose notes have one more (DSL-005
+    // rule 8).
+    EXPECT_EQ(run({"build"}), 1);
     EXPECT_EQ(run({"-v"}), 1);
     auto bareOut = lines(out.String().str());
     std::string bareErr = err.String().str();
