@@ -1,6 +1,8 @@
 #include "keep/blobs.hpp"
 
 #include <algorithm>
+#include <functional>
+#include <string_view>
 #include <mutex>
 #include <unordered_map>
 
@@ -137,6 +139,38 @@ std::shared_ptr<const MapStorage> KeptMap::Storage(const std::shared_ptr<const K
     if (self->held_) return self->held_;
     self->Make();
     return self;
+}
+
+namespace {
+
+std::size_t groupOf(std::string_view key) { return std::hash<std::string_view>()(key.substr(0, key.find('\n'))); }
+
+}  // namespace
+
+void KeptMap::makeGroups() const {
+    std::lock_guard lock(groupsMu_);
+    if (groupsMade_.load(std::memory_order_relaxed)) return;
+    if (base_) groups_ = base_->groups_;  // made: MayHaveGroup
+    const std::size_t had = groups_.size();
+    if (!base_) {
+        for (const auto& [key, value] : held_ ? *held_ : static_cast<const MapStorage&>(*this)) groups_.push_back(groupOf(key));
+    } else {
+        for (const auto& [key, value] : delta_.added) groups_.push_back(groupOf(key));
+    }
+    std::sort(groups_.begin() + had, groups_.end());
+    std::inplace_merge(groups_.begin(), groups_.begin() + had, groups_.end());
+    groups_.erase(std::unique(groups_.begin(), groups_.end()), groups_.end());
+    groupsMade_.store(true, std::memory_order_release);
+}
+
+bool KeptMap::MayHaveGroup(const std::string& group) const {
+    if (!groupsMade_.load(std::memory_order_acquire)) {
+        // Those of the maps below it first, the deepest first.
+        std::vector<const KeptMap*> below;
+        for (const KeptMap* b = this; b && !b->groupsMade_.load(std::memory_order_acquire); b = b->base_.get()) below.push_back(b);
+        for (std::size_t i = below.size(); i-- > 0;) below[i]->makeGroups();
+    }
+    return std::binary_search(groups_.begin(), groups_.end(), std::hash<std::string_view>()(group));
 }
 
 void KeptMap::Fill(MapStorage& into) const {

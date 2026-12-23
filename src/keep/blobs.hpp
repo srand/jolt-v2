@@ -92,6 +92,7 @@ public:
         : digest_(d), base_(std::move(base)), delta_(std::move(delta)) {}
 
     const std::array<unsigned char, 32>* Digest() const override { return &digest_; }
+    bool MayHaveGroup(const std::string& group) const override;
     // The entries, made if they aren't.
     const MapStorage& Items() const;
     // The map that holds them, made: the storage it was made around, or
@@ -107,6 +108,13 @@ private:
     std::shared_ptr<const KeptMap> base_;
     std::shared_ptr<const MapStorage> held_;
     MapDelta delta_;
+    // The hashes of its keys' groups, the text of each before its first
+    // newline, sorted: those of its base and of what it adds, so one that
+    // it removed may be among them. Made when first asked for.
+    void makeGroups() const;
+    mutable std::atomic<bool> groupsMade_{false};
+    mutable gopp::sync::Mutex groupsMu_;
+    mutable std::vector<std::size_t> groups_;
 };
 
 // The storage kept apart, for one session: found by its hash, read once,

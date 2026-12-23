@@ -327,6 +327,15 @@ TEST(ENGINE020, Blobs_AMapIsReadAsItIsKeptAndMadeWhenRead) {
         ASSERT_TRUE(reader.ok);
         EXPECT_TRUE(back.SharesWith(top));
     }
+    // Whether it has files of a producer, too: what a job's declaration
+    // asks of it for the job's own outputs.
+    EXPECT_TRUE(top.MayHaveGroup("lib19"));
+    EXPECT_TRUE(top.MayHaveGroup("lib0"));
+    EXPECT_FALSE(top.MayHaveGroup("lib20"));
+    EXPECT_FALSE(top.MayHaveGroup("lib"));
+    EXPECT_FALSE(top.MayHaveGroup(""));
+    EXPECT_FALSE(blobs.LazyMap(digests[3]).MayHaveGroup("lib4"));
+    EXPECT_FALSE(Staged().MayHaveGroup("lib0"));
     EXPECT_FALSE(top.Kept()->Made());
     // Read, it is the map.
     EXPECT_EQ(top.size(), 1000u);

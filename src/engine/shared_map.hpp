@@ -41,6 +41,10 @@ public:
     }
     // The hash that its content is kept under, if it is kept.
     virtual const std::array<unsigned char, 32>* Digest() const { return nullptr; }
+    // False only if no key starts with group and a newline, as the keys
+    // of the files of one producer do (StagedKey): answered without
+    // making the map, by one that can.
+    virtual bool MayHaveGroup(const K&) const { return true; }
 
 protected:
     // Puts its entries into the map. Called once.
@@ -129,6 +133,13 @@ public:
     const LazyMap<K, V>* Kept() const { return m_ && lazy_ ? static_cast<const LazyMap<K, V>*>(m_.get()) : nullptr; }
     // Whether it shares a map at all, made or not.
     bool HasStorage() const { return m_ != nullptr; }
+    // False only if no key starts with group and a newline. A lazy map
+    // that isn't made yet isn't made for it.
+    bool MayHaveGroup(const K& group) const {
+        if (!m_) return false;
+        if (const auto* kept = Kept(); kept && !kept->Made()) return kept->MayHaveGroup(group);
+        return true;
+    }
 
     friend bool operator==(const SharedMap& a, const SharedMap& b) { return a.m_ == b.m_ || a.get() == b.get(); }
 

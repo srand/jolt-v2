@@ -8874,6 +8874,8 @@ private:
     gopp::sync::Cond fingerprintersFree_{&fingerprintersMu_};
     int fingerprinting_ = 0;
     const int fingerprinters_ = std::max(2, gopp::runtime::GOMAXPROCS());
+    // The jobs whose fingerprints a lookup's prefetch is computing (mu_).
+    std::set<std::string> prefetching_;
 
     // The fingerprints of the jobs whose outputs id reads, transitively,
     // that aren't known yet, computed by a few fibers in parallel, each
@@ -8884,6 +8886,13 @@ private:
     // them (IDENT-001, IDENT-002, ENGINE-004); which jobs are looked up
     // doesn't change. After an error, or a second interrupt, the rest is
     // left to fingerprintOf.
+    //
+    // The jobs that another lookup's prefetch is computing aren't walked
+    // again, nor those they read: the lookups of a build start together
+    // and read mostly the same jobs, and each walking all of them, with
+    // the session's mutex held, took longer than the fingerprints.
+    // fingerprintOf finds those known, waits for one being computed, or
+    // computes one that isn't yet.
     void prefetchFingerprints(const std::string& id) {
         // The jobs it reads, transitively, by the producers they read.
         std::vector<std::string> ids;
@@ -8904,7 +8913,7 @@ private:
                 auto it = declared_.find(x);
                 if (it == declared_.end() || it->second.error) continue;
                 for (const auto& p : it->second.producers) {
-                    if (fps_->contains(p)) continue;
+                    if (fps_->contains(p) || prefetching_.contains(p)) continue;
                     if (x != id) edges.emplace_back(x, p);
                     if (seen.insert(p).second) {
                         at.emplace(p, ids.size());
@@ -8922,8 +8931,17 @@ private:
                 readers[pp->second].push_back(rp->second);
                 ++waiting[rp->second];
             }
+            if (ids.size() >= 2) prefetching_.insert(ids.begin(), ids.end());
         }
         if (ids.size() < 2) return;
+        struct Prefetched {
+            Session* s;
+            const std::vector<std::string>& ids;
+            ~Prefetched() {
+                std::lock_guard lock(s->mu_);
+                for (const auto& x : ids) s->prefetching_.erase(x);
+            }
+        } prefetched{this, ids};
         std::vector<std::size_t> ready;
         for (std::size_t k = ids.size(); k-- > 0;) {
             if (waiting[k] == 0) ready.push_back(k);
@@ -9197,6 +9215,9 @@ private:
         for (const auto& [name, v] : job.fields) add(v, add);
         std::vector<std::pair<std::string, std::string>> found;
         for (const auto& [producer, text] : paths) {
+            // A job's own task's outputs aren't staged: a map that is kept
+            // isn't made to find that none of the producer's files is.
+            if (!staged.MayHaveGroup(producer)) continue;
             if (staged.contains(StagedKey(producer, text))) continue;
             std::string dir = text;
             while (dir.ends_with("/")) dir.pop_back();
