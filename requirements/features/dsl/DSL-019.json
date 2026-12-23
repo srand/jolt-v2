@@ -22,7 +22,7 @@
     "Each of these is an evaluation error naming the abstract task and the location of the request or line, and saying that the task is abstract and only tasks derived from it can be built: a request for it (jolt build, DSL-004), including a bare jolt build when the task named default is abstract; a requires entry naming it (DSL-007), in a task, override, class or component; a tool line or tool param value naming it (task <task>, DSL-008). A build with such a request fails before any job runs.",
     "jolt list doesn't list abstract tasks (ENGINE-011), and jolt inspect of an abstract task is the error of rule 11, as jolt build reports it (ENGINE-009 rule 1).",
     "A task derived from an abstract task is an ordinary task: it is evaluated, requested, required and listed like any other, every param it inherits is bound by requests and requires entries or its default (DSL-004), and it gets the errors of rule 10 that the abstract task doesn't. A parameterized template is an abstract task with params; presets have no params (DSL-020 rule 3).",
-    "The new task may declare a param it inherits again, with the same type, to give it another default or other allowed values, as in param board: string = \"nrf52\" in a task derived from an abstract task with param board: string. The new declaration replaces the inherited one for the new task and the tasks derived from it, and the inherited statements read the param's value as bound for the new task. A declaration with another type is an evaluation error naming the param and both declarations.",
+    "The new task may declare a param it inherits again, with the same type, to give it another default or other allowed values, as in param board: string = \"nrf52\" in a task derived from an abstract task with param board: string. The new declaration replaces the inherited one for the new task and the tasks derived from it, and the inherited statements read the param's value as bound for the new task. A declaration with another type is an evaluation error naming the param and both declarations. An int param declared again may likewise have another range, a list in place of the range, or neither (DSL-043 rule 8).",
     "An override (DSL-028) may amend an abstract task of an included workspace: every task derived from it gets the amended statements, as it gets the abstract task's own (DSL-028 rule 7). DSL-028 rule 3's checks of the override's statements (an address no rule used by the task declares, a use rule.<name> block for a rule the task doesn't use) apply to each task derived from the abstract task when it is evaluated, not to the abstract task itself, and an error names the derived task, the statement and its location."
   ],
   "invariants": [],
@@ -60,7 +60,8 @@
     "required": [
       "acceptance",
       "unit"
-    ]
+    ],
+    "notes": "Amended 2026-12-23 (user-approved, DSL-043): rule 14 covers a redeclared param's range."
   },
   "open_questions": []
 }
