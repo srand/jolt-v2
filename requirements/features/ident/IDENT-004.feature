@@ -34,6 +34,7 @@ Feature: Keep the fingerprint of a compile between builds while nothing it can d
   @IDENT-004-S04
   Scenario: A kept fingerprint whose artifact is gone is looked up again
     Given the artifact of the compile of "a.cpp" has been removed from the local cache
+    And the artifacts of the jobs that read its output have been removed from the local cache
     When the user runs "jolt build app"
     Then the compile of "a.cpp" is executed
     And the build succeeds
