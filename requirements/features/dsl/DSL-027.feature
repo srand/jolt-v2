@@ -8,12 +8,12 @@ Feature: Apply presets to every task built in a configuration with use preset in
     Given "jolt.build" contains:
       """
       preset dbg {
-        cxx.optimize   = "debug"
+        cxx.optimize   = debug
         cxx.debug_info = true
       }
 
       preset rel {
-        cxx.optimize   = "speed"
+        cxx.optimize   = speed
         cxx.debug_info = false
         cxx.defines   += ["NDEBUG"]
       }
@@ -57,7 +57,7 @@ Feature: Apply presets to every task built in a configuration with use preset in
 
   @DSL-027-S03
   Scenario: A task's own value replaces the configuration's, and += appends to it
-    Given the task "app" also sets cxx.optimize = "size" and cxx.defines += ["APP"]
+    Given the task "app" also sets cxx.optimize = size and cxx.defines += ["APP"]
     When the user runs "jolt build app@linux-amd64-gcc-release"
     Then the compile of "main.cpp" runs g++ with -Os, -DNDEBUG and -DAPP and without -O2
 
@@ -86,7 +86,7 @@ Feature: Apply presets to every task built in a configuration with use preset in
 
   @DSL-027-S07
   Scenario: An address no rule declares is an error
-    Given line 7 of "jolt.build" is "  cxx.optimise = \"speed\"" in the preset "rel"
+    Given line 7 of "jolt.build" is "  cxx.optimise = speed" in the preset "rel"
     When the user runs "jolt build app@linux-amd64-gcc-release"
     Then the build fails
     And the error names "cxx.optimise", "jolt.build" line 7 and the configuration "linux-amd64-gcc-release"

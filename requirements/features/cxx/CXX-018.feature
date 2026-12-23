@@ -41,7 +41,7 @@ Feature: Keep only the debug information a traceback needs
 
   @CXX-018-S06
   Scenario: debug_level is ignored without debug information, and with msvc lines are full
-    Given "app" sets cxx.debug_level = "lines" and cxx.debug_info = false
+    Given "app" sets cxx.debug_level = lines and cxx.debug_info = false
     When the user builds "app" and "app@windows-amd64-msvc" with cxx.debug_info = true
     Then the first compile ran with no -g option and no error
     And the msvc compile ran with "/Z7" and its link with "/DEBUG"

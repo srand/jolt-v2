@@ -6,7 +6,7 @@ Feature: Translate toolchain-neutral compile, archive and link settings for gcc,
 
   Background:
     Given a task "lib" that uses rule.cxx.library with the source "src/a.cpp"
-    And it sets cxx.optimize = "speed", cxx.warnings = "error", cxx.defines = ["X=1"] and cxx.incpaths = ["include"]
+    And it sets cxx.optimize = speed, cxx.warnings = error, cxx.defines = ["X=1"] and cxx.incpaths = ["include"]
 
   @CXX-004-S01
   Scenario Outline: The same settings become each toolchain's arguments

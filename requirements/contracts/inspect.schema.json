@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://jolt.build/contracts/inspect.schema.json",
-  "$comment": "requirements: [ENGINE-009, DSL-028, ENGINE-002, DSL-004, ENGINE-018, DSL-033, DSL-043]. The output of jolt inspect --json: either a task instance (task, ...) or, for jolt inspect rule.|preset.|host.|syslib.<name>, its definitions.",
+  "$comment": "requirements: [ENGINE-009, DSL-028, ENGINE-002, DSL-004, ENGINE-018, DSL-033, DSL-041, DSL-042, DSL-043]. The output of jolt inspect --json: either a task instance (task, ...) or, for jolt inspect rule.|preset.|host.|syslib.<name>, its definitions.",
   "title": "jolt inspect output",
   "type": "object",
   "oneOf": [
@@ -196,7 +196,7 @@
       }
     },
     "value": {
-      "description": "A recipe value: strings, bools and ints as JSON; a path as {\"path\": ...} with \"producer\" for a generated file; lists and maps as JSON arrays and objects; none (DSL-033) as null.",
+      "description": "A recipe value: strings, bools and ints as JSON; a path as {\"path\": ...} with \"producer\" for a generated file; lists and maps as JSON arrays and objects; none (DSL-033) as null; a value of an enum type (DSL-041) as a string holding its name.",
       "anyOf": [
         { "type": "string" },
         { "type": "null" },

@@ -104,10 +104,10 @@ Feature: Inspect a task's parameters, dependencies, jobs and fingerprints with j
 
   @ENGINE-009-S12
   Scenario: Each rule's params with their values and where they came from
-    Given "lib/jolt.build" also has a preset "strict" with cxx.warnings = "error", which "lib" uses
+    Given "lib/jolt.build" also has a preset "strict" with cxx.warnings = error, which "lib" uses
     When the user runs "jolt inspect lib:backend=epoll"
     Then under rule.cxx.library the output shows cxx.sources as ["a.cpp"], from the task "lib" at "lib/jolt.build" line 8
-    And it shows cxx.warnings as "error", from the preset "strict" with its file and line
+    And it shows cxx.warnings as error, from the preset "strict" with its file and line
     And it shows cxx.std as "c++20", from the param's default
 
   @ENGINE-009-S13

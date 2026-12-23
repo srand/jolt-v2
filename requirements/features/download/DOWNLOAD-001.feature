@@ -59,8 +59,8 @@ Feature: Download a file pinned by its SHA-256 with rule.http.get or rule.http.p
     Then the build succeeds and the download artifact of "protobuf_src" holds "tree/CMakeLists.txt"
 
   @DOWNLOAD-001-S07
-  Scenario: With http.redirect = "error" a redirect fails the job
-    Given "protobuf_src" sets http.redirect = "error"
+  Scenario: With http.redirect = error a redirect fails the job
+    Given "protobuf_src" sets http.redirect = error
     And "files.example" answers "/protobuf-cpp-3.21.12.tar.gz" with status 302 and Location "https://mirror.example/p.tar.gz"
     When the user runs "jolt build protobuf_src"
     Then the build fails

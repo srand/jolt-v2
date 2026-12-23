@@ -41,7 +41,7 @@ Feature: Build and install a CMake project with rule.cmake and use it from C/C++
 
   @CMAKE-001-S03
   Scenario: The project is built with the configuration's toolchain and the given settings
-    Given "zlib" sets cmake.build_type = "Debug"
+    Given "zlib" sets cmake.build_type = Debug
     When the user runs "jolt build zlib@linux-amd64-gcc"
     Then cmake configures with -DCMAKE_BUILD_TYPE=Debug, -DCMAKE_INSTALL_LIBDIR=lib and -DBUILD_SHARED_LIBS=OFF
     And with CMAKE_C_COMPILER and CMAKE_CXX_COMPILER set to the toolchain's gcc and g++

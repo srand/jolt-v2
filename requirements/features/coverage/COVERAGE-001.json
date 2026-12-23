@@ -57,7 +57,7 @@
       "acceptance",
       "unit"
     ],
-    "notes": "Python (rule.pytest) and Zig coverage, other report formats (LCOV, Cobertura, a terminal summary) and thresholds that fail the build are left out by the user's decisions of 2026-12-13 and would be separate requirements. Instrumenting CMake, Meson and autotools projects is not part of this requirement. First release (vision item 26); the assumptions on exception branches, uninstrumented CMake, Meson, autotools, cgo and build-script code, Rust doc tests and unlinked sources were accepted by the user on 2026-12-13."
+    "notes": "Python (rule.pytest) and Zig coverage, other report formats (LCOV, Cobertura, a terminal summary) and thresholds that fail the build are left out by the user's decisions of 2026-12-13 and would be separate requirements. Instrumenting CMake, Meson and autotools projects is not part of this requirement. First release (vision item 26); the assumptions on exception branches, uninstrumented CMake, Meson, autotools, cgo and build-script code, Rust doc tests and unlinked sources were accepted by the user on 2026-12-13. Amended 2026-12-23 by DSL-042 (user-approved): the builtin params that are enums are written with their enum types and bare names, and the value none of cxx.optimize and oci.compression is off."
   },
   "open_questions": []
 }

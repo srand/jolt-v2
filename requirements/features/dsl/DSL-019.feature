@@ -15,14 +15,14 @@ Feature: Define a task from another task with task <name> : <base>, and a task t
       }
 
       task jolt.cli.debug : jolt.cli {
-        cxx.optimize = "none"
+        cxx.optimize = off
       }
       """
 
   @DSL-019-S01
   Scenario: The new task gets the base task's values and dependencies
     When the task "jolt.cli.debug" is evaluated
-    Then rule.cxx.executable receives the sources "cli/src/*.cpp", the defines ["JOLT_CLI"] and the optimize "none"
+    Then rule.cxx.executable receives the sources "cli/src/*.cpp", the defines ["JOLT_CLI"] and the optimize off
     And "jolt.cli.debug" requires "jolt.lib"
 
   @DSL-019-S02
@@ -51,7 +51,7 @@ Feature: Define a task from another task with task <name> : <base>, and a task t
 
   @DSL-019-S06
   Scenario: An inherited path stays relative to the base task's recipe
-    Given "analysis/jolt.build" contains task cli.debug : jolt.cli { cxx.optimize = "none" }
+    Given "analysis/jolt.build" contains task cli.debug : jolt.cli { cxx.optimize = off }
     When the task "cli.debug" is evaluated
     Then rule.cxx.executable receives the sources "cli/src/*.cpp", not "analysis/src/*.cpp"
 

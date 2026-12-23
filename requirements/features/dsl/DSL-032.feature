@@ -22,7 +22,7 @@ Feature: Apply presets shipped with Jolt, such as preset.release and preset.debu
 
   @DSL-032-S03
   Scenario: A task overrides a preset's value
-    Given the task "app" applies preset.release_debug_info and sets cxx.optimize = "size"
+    Given the task "app" applies preset.release_debug_info and sets cxx.optimize = size
     When the user runs "jolt build app@release"
     Then app's compiles get -Os, -g and -DNDEBUG
 
@@ -34,7 +34,7 @@ Feature: Apply presets shipped with Jolt, such as preset.release and preset.debu
 
   @DSL-032-S05
   Scenario: A workspace preset may not take a builtin name
-    Given line 3 of "jolt.build" defines "preset release { cxx.optimize = \"speed\" }"
+    Given line 3 of "jolt.build" defines "preset release { cxx.optimize = speed }"
     When the user runs "jolt build app"
     Then the build fails with an evaluation error naming preset.release, "jolt.build" line 3 and the builtin preset
 

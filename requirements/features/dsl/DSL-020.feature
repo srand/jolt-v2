@@ -9,7 +9,7 @@ Feature: Define a group of values once with preset and apply it to several tasks
       """
       preset jolt.cxx {
         cxx.std      = "c++26"
-        cxx.optimize = "speed"
+        cxx.optimize = speed
         cxx.flags    = ["-freflection"]
       }
 
@@ -30,7 +30,7 @@ Feature: Define a group of values once with preset and apply it to several tasks
   @DSL-020-S01
   Scenario: Tasks get the preset's values
     When the task "jolt.lib" is evaluated
-    Then its compile of "a.cpp" has std "c++26", optimize "speed" and the flags ["-freflection"]
+    Then its compile of "a.cpp" has std "c++26", optimize speed and the flags ["-freflection"]
 
   @DSL-020-S02
   Scenario: A task's own values replace or append to the preset's
@@ -47,7 +47,7 @@ Feature: Define a group of values once with preset and apply it to several tasks
   @DSL-020-S04
   Scenario: Changing a preset rebuilds the tasks that use it
     Given "jolt.lib" and "jolt.cli" have been built
-    And the preset "jolt.cxx" sets cxx.optimize = "size"
+    And the preset "jolt.cxx" sets cxx.optimize = size
     When the user runs "jolt build jolt.lib jolt.cli"
     Then the compiles of "a.cpp" and "main.cpp" run again, with new fingerprints
 

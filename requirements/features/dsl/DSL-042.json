@@ -3,7 +3,7 @@
   "title": "The builtin rules' params whose values are a fixed set of names are enums, written without quotes",
   "type": "functional",
   "priority": "medium",
-  "status": "draft",
+  "status": "approved",
   "intent": "A recipe author sets a builtin param that takes one of a few named choices, such as cxx.warnings, the way DSL-041 has them write such a param of their own rules: as a name, cxx.warnings = all, with the choices as the param's type.",
   "preconditions": [
     "The workspace contains a jolt.workspace file at its root."
@@ -45,10 +45,7 @@
       "unit",
       "contract"
     ],
-    "notes": "Asked for by the user 2026-12-23, as the answer to DSL-041's question 5: the migration of the builtin params is a requirement of its own, written at once. User's decision 2026-12-23: cxx.optimize and oci's compression become enums too, with their value none renamed off; no other param is renamed. Depends on DSL-041 and can't be implemented before it. On approval, the approved requirements that give these params' types or show them quoted are amended to the enum types and bare names, among them CXX-002, CXX-004 (rule 6: off for none), CXX-010, CXX-011, CXX-013 (rule 4), DOCKER-001 (rules 1 and 6), CXX-018, CMAKE-001, MESON-001, DOWNLOAD-001, DOWNLOAD-003, PUBLISH-001, DSL-008 rule 39, DSL-032 and the requirements of the zig, lint and sbom rules, and contracts/inspect.schema.json gets DSL-042 in x-requirements. Implementing it also changes every recipe, example, tutorial page (DOCS-003) and document of this repository, and of go++'s jolt.build, that sets one of these params."
+    "notes": "Asked for by the user 2026-12-23, as the answer to DSL-041's question 5: the migration of the builtin params is a requirement of its own, written at once. User's decision 2026-12-23: cxx.optimize and oci's compression become enums too, with their value none renamed off; no other param is renamed. Depends on DSL-041 and can't be implemented before it. User's decisions 2026-12-23: the quoted form is an error at once, with no transition; cxx.c_std stays a string. Approved by the user 2026-12-23. Amends, on that approval, the approved requirements that gave these params' types or showed them quoted: CMAKE-001, COVERAGE-001, CXX-002, CXX-004, CXX-011, CXX-013, CXX-018, DOCKER-001, DOWNLOAD-001, DSL-019, DSL-020, DSL-027, DSL-029, DSL-032, ENGINE-009, LINT-001, MESON-001, PUBLISH-001, SBOM-001, ZIG-001, and contracts/inspect.schema.json has DSL-042 in its requirements. Not covered, and left a string with allowed values: the field method (\"GET\", \"POST\") of the primitive http (DOWNLOAD-001). Implementing it also changes every recipe, example, tutorial page (DOCS-003) and document of this repository, and of go++'s jolt.build, that sets one of these params."
   },
-  "open_questions": [
-    "1. Is the quoted form an error from the first release that has the enum types (rule 2), or is there a transition: a release in which cxx.warnings = \"all\" is accepted with a warning, or jolt fmt rewriting it to cxx.warnings = all? Recommended: an error at once, with DSL-041 rule 4's hint; Jolt has no released recipes to keep working.",
-    "2. Does cxx.c_std stay a string, to be written like cxx.std (rule 3), or become enum { c11, c17, c23 }, so that a task writes cxx.c_std = c17 next to cxx.std = \"c++20\"? Recommended: it stays a string."
-  ]
+  "open_questions": []
 }

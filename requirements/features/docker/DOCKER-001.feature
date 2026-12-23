@@ -55,7 +55,7 @@ Feature: Build a container image from a Dockerfile with rule.oci.build
 
   @DOCKER-001-S08
   Scenario: A compressed archive
-    Given the use block of "app.image" also sets compression = "gz"
+    Given the use block of "app.image" also sets compression = gz
     When the user runs "jolt build app.image"
     Then the image artifact's archive is "app.image.oci.tar.gz"
 

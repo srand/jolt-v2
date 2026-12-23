@@ -28,14 +28,14 @@ Feature: Build with link-time optimization, hardening and frame pointers through
 
   @CXX-013-S04
   Scenario: preset.cxx.hardened hardens a Linux executable
-    Given the task "app" applies preset.cxx.hardened and sets cxx.optimize = "speed"
+    Given the task "app" applies preset.cxx.hardened and sets cxx.optimize = speed
     When the user runs "jolt build app"
     Then each compile of "app" gets -fstack-protector-strong -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -D_GLIBCXX_ASSERTIONS -fcf-protection=full -fPIE
     And the link gets -pie -Wl,-z,relro,-z,now, and the program "app" is position-independent with immediate binding
 
   @CXX-013-S05
   Scenario: Hardening without optimization leaves out _FORTIFY_SOURCE
-    Given the task "app" sets cxx.hardening = true and cxx.optimize = "none"
+    Given the task "app" sets cxx.hardening = true and cxx.optimize = off
     When the user runs "jolt build app"
     Then each compile of "app" gets -fstack-protector-strong and no _FORTIFY_SOURCE define
 

@@ -50,8 +50,8 @@ Feature: Write a software bill of materials of a task and its dependencies with 
     And no cxx.compile or cxx.link job runs
 
   @SBOM-001-S03
-  Scenario: format = "spdx" writes an SPDX 2.3 document
-    Given the use block of "app.sbom" sets format = "spdx"
+  Scenario: format = spdx writes an SPDX 2.3 document
+    Given the use block of "app.sbom" sets format = spdx
     When the user runs "jolt build app.sbom@linux-amd64-gcc"
     Then the sbom artifact holds "app.sbom.spdx.json", an SPDX 2.3 JSON document with creators ["Tool: jolt"] and created "1970-01-01T00:00:00Z"
     And its relationships include SPDXRef-DOCUMENT DESCRIBES the package of "app.sbom", "app" DEPENDS_ON "zlib" and "gcc" BUILD_TOOL_OF "app"
@@ -95,7 +95,7 @@ Feature: Write a software bill of materials of a task and its dependencies with 
 
   @SBOM-001-S09
   Scenario: A component without a license gets NOASSERTION
-    Given the use block of "app.sbom" sets format = "spdx"
+    Given the use block of "app.sbom" sets format = spdx
     When the user runs "jolt build app.sbom"
     Then the package of "app" has licenseDeclared NOASSERTION and licenseConcluded NOASSERTION
 

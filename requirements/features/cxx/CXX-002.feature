@@ -113,7 +113,7 @@ Feature: Build a static or shared C/C++ library with rule.cxx.library
 
   @CXX-002-S13
   Scenario: The language's flags come after cxx.flags, and both after the other settings
-    Given the task "lib" sets cxx.optimize = "speed", cxx.flags = ["-O3"] and cxx.cxxflags = ["-O1"]
+    Given the task "lib" sets cxx.optimize = speed, cxx.flags = ["-O3"] and cxx.cxxflags = ["-O1"]
     When the compile job of "src/a.cpp" is evaluated for linux-amd64-gcc
     Then its arguments have "-O2", then "-O3", then "-O1"
     And no argument for language, std, optimize, debug_info, warnings, pic, visibility, defines or incpaths comes after "-O1"

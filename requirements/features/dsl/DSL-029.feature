@@ -144,7 +144,7 @@ Feature: Name a value inside a block with let
       }
 
       task jolt.cli.debug : jolt.cli {
-        cxx.optimize = "none"
+        cxx.optimize = off
       }
       """
     When the user runs "jolt build jolt.cli.debug"

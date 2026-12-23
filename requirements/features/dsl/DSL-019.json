@@ -61,7 +61,7 @@
       "acceptance",
       "unit"
     ],
-    "notes": "Amended 2026-12-23 (user-approved, DSL-043): rule 14 covers a redeclared param's range."
+    "notes": "Amended 2026-12-23 by DSL-042 (user-approved): the builtin params that are enums are written with their enum types and bare names, and the value none of cxx.optimize and oci.compression is off. Amended 2026-12-23 (user-approved, DSL-043): rule 14 covers a redeclared param's range."
   },
   "open_questions": []
 }

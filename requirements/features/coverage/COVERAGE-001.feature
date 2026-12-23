@@ -11,7 +11,7 @@ Feature: Measure the code coverage of C/C++, Go and Rust tests in a coverage con
         cxx.coverage     = true
         go.coverage      = true
         rust.coverage    = true
-        cxx.optimize     = "none"
+        cxx.optimize     = off
         coverage.exclude = ["tests/**"]
       }
 
