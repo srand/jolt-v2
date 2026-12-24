@@ -752,9 +752,9 @@ public:
     // instance's kept fingerprints have it (IDENT-004); nothing if none
     // has that fingerprint.
     std::optional<KeptFingerprint> KeptRecordOf(const std::string& instance, const std::string& job, const ident::Digest& fingerprint);
-    // The artifacts and the include records of a task instance that uses
-    // its kept fingerprints are used (IDENT-005 rule 8): marked so by
-    // FinishKeptFingerprints.
+    // The include records of a task instance that uses its kept
+    // fingerprints are used (IDENT-005 rule 8): marked so now. Its
+    // artifacts are marked by who found them in the local cache.
     void UseInstanceFingerprints(const InstanceFingerprints& kept);
 
     // The installed toolchain of a configuration, if the caller knows it:
@@ -1314,7 +1314,6 @@ private:
     gopp::sync::Mutex keptGroupsMu_;
     std::map<std::string, std::shared_ptr<KeptGroup>> keptGroups_;
     std::vector<KeptUse> keptUses_;
-    std::vector<KeptFingerprint> instanceUses_;  // IDENT-005 rule 8, under keptGroupsMu_
     std::shared_ptr<KeptGroup> keptGroup(const std::string& instance);
     // One hash of a list of candidate headers, each one's path and content
     // now (IDENT-004 rules 2 and 3): once in a build for the storage the

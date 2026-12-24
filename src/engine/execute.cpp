@@ -7991,12 +7991,22 @@ std::optional<KeptFingerprint> Executor::KeptRecordOf(const std::string& instanc
 }
 
 void Executor::UseInstanceFingerprints(const InstanceFingerprints& kept) {
-    std::lock_guard lock(keptGroupsMu_);
+    // Now, by the task instance's own job, beside those of the others: at
+    // the end of the build they would all wait for the file system
+    // together. The artifacts are marked by who found them in the cache.
     for (const auto& j : kept.jobs) {
-        KeptFingerprint f;
-        if (j.record) f = *j.record;
-        f.fingerprint = j.fingerprint;
-        instanceUses_.push_back(f);
+        if (!j.record || j.record->base == ident::Digest{}) continue;  // not a compile's
+        const std::string base = ident::Hex(j.record->base);
+        // Of its file if its record is still first there, or else moved
+        // first.
+        if (cache_.UseIncludeRecords(base, j.record->mark)) continue;
+        for (const auto& rec : cache_.IncludeRecords(base)) {
+            auto sorted = rec;
+            std::sort(sorted.begin(), sorted.end(), [](const ident::ReadHeader& a, const ident::ReadHeader& b) { return a.path < b.path; });
+            if (cache::IncludeRecordId(sorted) != j.record->record) continue;
+            cache_.MatchedIncludeRecord(base, rec);
+            break;
+        }
     }
 }
 
@@ -8026,10 +8036,6 @@ void Executor::FinishKeptFingerprints() {
     {
         std::lock_guard lock(keptGroupsMu_);
         uses.swap(keptUses_);
-        // Those of the task instances that used theirs (IDENT-005 rule 8):
-        // by no group, whose jobs weren't looked up.
-        for (const auto& f : instanceUses_) uses.push_back(KeptUse{nullptr, {}, {}, f});
-        instanceUses_.clear();
         for (const auto& [name, g] : keptGroups_) groups.push_back(g);
     }
     // Each use is a few waits for the file system: many at once.
@@ -8052,7 +8058,6 @@ void Executor::FinishKeptFingerprints() {
                     std::sort(sorted.begin(), sorted.end(), [](const ident::ReadHeader& a, const ident::ReadHeader& b) { return a.path < b.path; });
                     if (cache::IncludeRecordId(sorted) != u.kept.record) continue;
                     cache_.MatchedIncludeRecord(base, rec);
-                    if (!u.group) break;
                     if (auto mark = cache_.IncludeRecordsMark(base)) {
                         std::lock_guard lock(u.group->mu);
                         if (auto j = u.group->jobs.find(u.job); j != u.group->jobs.end()) {

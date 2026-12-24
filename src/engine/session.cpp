@@ -11366,7 +11366,7 @@ private:
             instanceKept_.insert_or_assign(name, std::move(kept));
         }
         if (used) {
-            // Its artifacts and include records are used (rule 8).
+            // Its include records are used, as its artifacts (rule 8).
             if (!checkKept_) executor_->UseInstanceFingerprints(*used);
             if (opts_.verbosity >= 2) jobEmit(2, std::format("kept: {}: its kept fingerprints are used\n", name));
         } else if (!why.empty() && opts_.verbosity >= 2) {
@@ -11416,8 +11416,12 @@ private:
                 if (j == jobs.end() || j->fingerprint != r.answer) return std::format("the task instance \"{}\" has other fingerprints", other);
             }
         }
+        // Each artifact it finds is used (rule 8): marked here, where the
+        // task instances' own jobs do it beside each other. With the check
+        // its jobs are looked up, and their hits mark them.
         for (const auto& j : rec.jobs) {
-            if (!cache_->Contains(ident::Hex(j.fingerprint))) return std::format("the artifact of its job {} isn't in the local cache", j.name);
+            const std::string fp = ident::Hex(j.fingerprint);
+            if (!(checkKept_ ? cache_->Contains(fp) : cache_->Has(fp))) return std::format("the artifact of its job {} isn't in the local cache", j.name);
         }
         return std::nullopt;
     }
