@@ -10123,14 +10123,6 @@ private:
         }
     }
 
-    static void dedupe(std::map<std::string, dsl::ArtifactFields>& a) {
-        for (auto& [art, fields] : a) {
-            for (auto& [f, v] : fields) {
-                if (v.kind == dsl::Value::Kind::list) dsl::KeepLast(v.items);
-            }
-        }
-    }
-
     static dsl::Value toValue(const std::map<std::string, dsl::ArtifactFields>& arts) {
         std::vector<std::pair<std::string, dsl::Value>> entries;
         for (const auto& [art, fields] : arts) {
@@ -11937,15 +11929,30 @@ private:
         // (rule 4).
         GroupWalk walk(gin ? gin->index.size() : 0);
         if (gin) walk.Add(gin->index.at(name), 0);
+        // The artifacts of every entry, as mergeDep merges them, in the
+        // order of the entries: merged all at once after the last one
+        // (mergeAll), so that a list field is gone through once, not once
+        // for each entry that adds to it.
+        Merges seen, passed;
+        std::vector<std::shared_ptr<const Instance>> collected;  // what seen and passed point into
+        auto whole = [&](const Instance& dep, bool private_) {
+            seen.emplace_back(&dep.visible, Which::transitive);
+            seen.emplace_back(&dep.exports, Which::other);
+            if (anyPrivate && !private_) passed.emplace_back(&dep.visible, Which::transitive);
+            MergeParts parts;
+            parts.artifacts = false;
+            mergeDep(mg, dep, private_, anyPrivate, parts);
+        };
         for (std::size_t k = 0; k < entries; ++k) {
             if (evaluatedDeps[k]) {
-                mergeDep(mg, *evaluatedDeps[k], resolved[k].private_, anyPrivate);
+                whole(*evaluatedDeps[k], resolved[k].private_);
                 continue;
             }
             const std::size_t d = gin->index.at(resolved[k].name);
             const unsigned restrictions = resolved[k].private_ ? GroupWalk::seenOnly : 0u;
             if (walk.Covered(d, restrictions)) {
-                mergeDep(mg, *groupEntryCollected(*gin, d), resolved[k].private_, anyPrivate);
+                collected.push_back(groupEntryCollected(*gin, d));
+                whole(*collected.back(), resolved[k].private_);
             } else {
                 walk.Add(d, restrictions);
                 std::vector<WalkItem> items;
@@ -11955,7 +11962,6 @@ private:
                 std::map<std::pair<const Instance*, bool>, std::size_t> lastOf;
                 for (std::size_t i = 0; i < items.size(); ++i) lastOf[{items[i].inst, items[i].noArchives}] = i;
                 std::set<std::pair<const Instance*, bool>> given;
-                Merges seen, passed;
                 for (std::size_t i = 0; i < items.size(); ++i) {
                     const Instance& inst = *items[i].inst;
                     const std::pair<const Instance*, bool> key{&inst, items[i].noArchives};
@@ -11970,10 +11976,10 @@ private:
                     parts.artifacts = false;
                     if (parts.direct || parts.rest) mergeDep(mg, inst, resolved[k].private_, anyPrivate, parts);
                 }
-                mergeAll(mg.depArtifacts, seen);
-                mergeAll(mg.passedUp, passed);
             }
         }
+        mergeAll(mg.depArtifacts, seen);
+        mergeAll(mg.passedUp, passed);
         auto& depArtifacts = mg.depArtifacts;
         auto& passedUp = mg.passedUp;
         auto& staged = mg.staged;
@@ -11987,7 +11993,8 @@ private:
         seenModules = std::move(mg.seenModules);
         seenModuleHeaders = std::move(mg.seenModuleHeaders);
         seenEnv = std::move(mg.seenEnv);
-        dedupe(depArtifacts);
+        // (No list of depArtifacts holds a value twice: merge and mergeAll
+        // keep the last of each as they add.)
         if (!anyPrivate) {
             for (const auto& [art, fields] : depArtifacts) {
                 if (transitive(art)) passedUp[art] = fields;
@@ -12214,7 +12221,6 @@ private:
         // further up through it (CXX-002).
         if (te.exports.contains("shared")) passedUp.erase("archive");
         merge(visible, passedUp, Which::transitive);
-        dedupe(visible);
         // Its headers files, its own and those it passes up, are usually its
         // compiles' candidate headers (IDENT-002): its own and those of every
         // dependency, when none is private. Then the two share one list
