@@ -82,6 +82,7 @@
 #include <mutex>
 #include <random>
 #include <set>
+#include <span>
 #include <tuple>
 #include <unordered_map>
 
@@ -1320,6 +1321,23 @@ private:
         std::map<std::string, dsl::ArtifactFields> exports;
     };
 
+    // What declares the jobs of a task instance that uses its kept
+    // fingerprints, should one of them be executed after all (IDENT-005
+    // rule 3, deferJobs): what declareJobs is given.
+    struct DeferredJobs {
+        dsl::TaskDef def;
+        dsl::BoundParams params;
+        const dsl::Config* cfg = nullptr;
+        std::shared_ptr<std::vector<dsl::DeclaredJob>> jobs;
+        std::vector<std::string> env;
+        std::set<std::string> reads;
+        SharedMap<std::string, std::string> staged;
+        std::map<std::string, std::vector<std::string>> syslibs;
+        SyslibModules syslib_modules, syslib_module_headers;
+        std::optional<TaskToolchain> task_toolchain;
+        std::vector<ExportedEnv> seen_env;
+    };
+
     struct Instance {
         InstanceInfo info;
         JobId job = 0;
@@ -1419,6 +1437,10 @@ private:
         // With for each blocks over outputs("<dir>/<pattern>"), what
         // declares their jobs once their creating jobs have run (DSL-031).
         std::shared_ptr<ForEachCreation> for_each;
+        // Its jobs' declarations, left until one of them is executed
+        // (deferJobs); none once they are made, or when they never were
+        // left.
+        std::shared_ptr<DeferredJobs> deferred;
         // What stands for everything it gives a task instance that requires
         // it (ENGINE-020 rule 2 i): the hash of what its evaluation read
         // and of its own artifacts. None if that can't be told, as for one
@@ -6939,6 +6961,7 @@ private:
         std::set<std::string> producers;
         {
             std::lock_guard lock(mu_);
+            declareDeferredLocked(std::string(declared_.at(id).instance));
             const Declared& d = declared_.at(id);
             req = d.req;
             job = d.job;
@@ -7118,11 +7141,39 @@ private:
                      const SharedMap<std::string, std::string>& staged, const std::map<std::string, std::vector<std::string>>& syslibs,
                      const SyslibModules& syslibModules, const SyslibModules& syslibModuleHeaders,
                      const std::optional<TaskToolchain>& taskToolchain, const std::vector<ExportedEnv>& env, std::size_t first = 0) {
+        declareJobsOf(name, def, params, cfg, te.jobs, te.env, reads, tools, programs, staged, syslibs, syslibModules, syslibModuleHeaders, taskToolchain,
+                      env, first, /*held=*/false);
+    }
+
+    // The session's mutex for a function that is called with it held or
+    // without: taken unless it is held.
+    struct UnlessHeld {
+        gopp::sync::Mutex* mu;
+        UnlessHeld(gopp::sync::Mutex& m, bool held) : mu(held ? nullptr : &m) {
+            if (mu) mu->lock();
+        }
+        ~UnlessHeld() {
+            if (mu) mu->unlock();
+        }
+        UnlessHeld(const UnlessHeld&) = delete;
+        UnlessHeld& operator=(const UnlessHeld&) = delete;
+    };
+
+    // Declares jobs of a task instance, the first of them its job number
+    // first: from its evaluation (declareJobs), or, with mu_ held, those
+    // whose declaration was left for later (declareDeferredLocked), which
+    // replace what stood for them and keep their lookups.
+    void declareJobsOf(const std::string& name, const dsl::TaskDef& def, const dsl::BoundParams& params, const dsl::Config& cfg,
+                       std::span<const dsl::DeclaredJob> jobs, const std::vector<std::string>& jobsEnv, const std::set<std::string>& reads,
+                       const std::map<std::string, ToolFiles>& tools, const std::map<std::string, ToolFiles>& programs,
+                       const SharedMap<std::string, std::string>& staged, const std::map<std::string, std::vector<std::string>>& syslibs,
+                       const SyslibModules& syslibModules, const SyslibModules& syslibModuleHeaders,
+                       const std::optional<TaskToolchain>& taskToolchain, const std::vector<ExportedEnv>& env, std::size_t first, bool held) {
         std::vector<std::pair<std::string, dsl::Value>> configReads;
         for (const auto& r : reads) configReads.emplace_back(r, cfg.attrs.at(r));
         std::optional<RootImage> imageRoot;
         {
-            std::lock_guard lock(mu_);
+            UnlessHeld lock(mu_, held);
             imageRoot = instances_.at(name).image_root;
         }
         // Its compiles' candidate lists, one per list they share, made
@@ -7133,7 +7184,7 @@ private:
         // ids: made before the session's mutex is taken.
         using DeclaredNode = std::map<std::string, Declared>::node_type;
         std::vector<DeclaredNode> made;
-        made.reserve(te.jobs.size());
+        made.reserve(jobs.size());
         std::map<std::string, Declared> nodes;
         std::set<std::string> madeIds;
         auto make = [&](Declared d) {
@@ -7148,7 +7199,7 @@ private:
         auto record = [&] {
             std::vector<DeclaredNode> replaced;
             {
-                std::lock_guard lock(mu_);
+                UnlessHeld lock(mu_, held);
                 declaredOf_[name].merge(madeIds);
                 for (DeclaredNode& node : made) {
                     Declared& d = node.mapped();
@@ -7179,6 +7230,9 @@ private:
                     auto at = declared_.insert(std::move(node));
                     if (!at.inserted) {
                         std::swap(at.position->second, at.node.mapped());
+                        // What stood for a job whose declaration was left
+                        // for later may have a lookup, which stays its.
+                        if (held) at.position->second.engine = at.node.mapped().engine;
                         replaced.push_back(std::move(at.node));
                     }
                 }
@@ -7186,19 +7240,19 @@ private:
             made.clear();
             madeIds.clear();
         };
-        for (std::size_t k = 0; k < te.jobs.size(); ++k) {
+        for (std::size_t k = 0; k < jobs.size(); ++k) {
             // jolt compdb gives a compile that uses a precompiled header the
             // force-include of its header instead, which needs no cxx.pch
             // job (IDE-002, CXX-016 rule 15).
             std::optional<dsl::DeclaredJob> plain;
-            if (opts_.compdb && te.jobs[k].kind == "cxx.compile") {
-                if (auto run = cxx::WithoutPrecompiledHeader(te.jobs[k].fields, te.jobs[k].run.Get())) {
-                    plain = te.jobs[k];
+            if (opts_.compdb && jobs[k].kind == "cxx.compile") {
+                if (auto run = cxx::WithoutPrecompiledHeader(jobs[k].fields, jobs[k].run.Get())) {
+                    plain = jobs[k];
                     plain->run = dsl::CowVector<dsl::Value>(std::move(*run));
                     plain->fields.erase(cxx::PrecompiledField);
                 }
             }
-            const auto& job = plain ? *plain : te.jobs[k];
+            const auto& job = plain ? *plain : jobs[k];
             Declared d;
             // The SDK a task provides for the .NET program it runs as a tool
             // (DOTNET-001 rule 4, DOTNET-003 rule 7).
@@ -7234,7 +7288,7 @@ private:
                 // A .NET program's: the job gets the dotnet toolchain of
                 // the tool task's configuration (DOTNET-003 rule 7).
                 if (it->second.program && !it->second.program->producer.empty()) {
-                    std::lock_guard lock(mu_);
+                    UnlessHeld lock(mu_, held);
                     if (auto dj = declared_.find(it->second.program->producer); dj != declared_.end() && dj->second.job && dj->second.job->kind == "dotnet.bin") {
                         d.req.dotnet_config = dj->second.req.config;
                         // Its SDK, if a task provides it (DOTNET-001 rule 4).
@@ -7354,13 +7408,13 @@ private:
             d.req.params = params;
             d.req.config_reads = configReads;
             d.req.config = &cfg;
-            d.req.env = te.env;
+            d.req.env = jobsEnv;
             // The client's values of its env list (DSL-003): those of the
             // client's environment, when the session is given one.
             if (opts_.environment) {
                 std::map<std::string, std::string> values;
                 for (const auto& [k, v] : *opts_.environment) {
-                    if (std::find(te.env.begin(), te.env.end(), k) != te.env.end()) values[k] = v;
+                    if (std::find(jobsEnv.begin(), jobsEnv.end(), k) != jobsEnv.end()) values[k] = v;
                 }
                 d.req.env_values = std::move(values);
             }
@@ -7368,7 +7422,7 @@ private:
             // The environment of the python toolchain, at its fixed path
             // (PYTHON-001 rule 7).
             if (auto env = job.fields.find(python::EnvField); env != job.fields.end() && !env->second.producer.empty()) {
-                std::lock_guard lock(mu_);
+                UnlessHeld lock(mu_, held);
                 if (auto at = venvAt_.find(env->second.producer); at != venvAt_.end()) {
                     d.req.staged[StagedKey(env->second.producer, "venv/")] = at->second;
                     d.req.staged[StagedKey(env->second.producer, env->second.text)] = at->second + "/bin/python";
@@ -7377,7 +7431,7 @@ private:
             // The library of the perl toolchain, at its fixed path (PERL-001
             // rule 8).
             if (auto lib = job.fields.find(perl::LibField); lib != job.fields.end() && !lib->second.producer.empty()) {
-                std::lock_guard lock(mu_);
+                UnlessHeld lock(mu_, held);
                 if (auto at = perlLibAt_.find(lib->second.producer); at != perlLibAt_.end()) {
                     d.req.staged[StagedKey(lib->second.producer, "lib/")] = at->second;
                     d.req.staged[StagedKey(lib->second.producer, lib->second.text)] = at->second;
@@ -7386,7 +7440,7 @@ private:
             // The jars of the java toolchain's lock, at their fixed path
             // (JAVA-001 rule 7).
             if (auto jars = job.fields.find(java::ArtifactsField); jars != job.fields.end() && !jars->second.producer.empty()) {
-                std::lock_guard lock(mu_);
+                UnlessHeld lock(mu_, held);
                 if (auto at = javaJarsAt_.find(jars->second.producer); at != javaJarsAt_.end()) {
                     d.req.staged[StagedKey(jars->second.producer, std::string(java::ArtifactsDir) + "/")] = at->second;
                     d.req.staged[StagedKey(jars->second.producer, jars->second.text)] = at->second;
@@ -7414,7 +7468,7 @@ private:
             // instance that built it (DSL-034).
             if (!cxx::RunsNoCommand(job.kind)) {
                 withRunToolchains(d, job, [&](const std::string& p) -> std::optional<TaskToolchain> {
-                    std::lock_guard lock(mu_);
+                    UnlessHeld lock(mu_, held);
                     auto it = declared_.find(p);
                     if (it == declared_.end() || it->second.instance == name) return taskToolchain;
                     auto in = instances_.find(it->second.instance);
@@ -7467,6 +7521,7 @@ private:
                 const auto& shared = d.job->inputs.Tail();
                 if (!shared.empty() && (d.job->inputs.size() - shared.size() != 1 || preparing.insert(shared.Id()).second)) prepare.emplace_back(d.job, d.req.workspace);
             }
+            if (opts_.declared) opts_.declared(d.req.name);
             make(std::move(d));
         }
         record();
@@ -7480,6 +7535,83 @@ private:
                 prepared_.Done();
             });
         }
+    }
+
+    // The jobs of a task instance that uses its kept fingerprints, declared
+    // without what executing one needs (IDENT-005 rule 3): each has its
+    // name, its place among its task instance's jobs and its fingerprint,
+    // which is what a job that is looked up and found in the local cache
+    // is asked for, and what the jobs that read its outputs are. What it
+    // reads, where that is staged and what its command runs with are found
+    // if it is executed after all (declareDeferredLocked): when the local
+    // cache lost its artifact since its record was matched.
+    void deferJobs(const std::string& name, std::shared_ptr<DeferredJobs> later, const InstanceFingerprints& kept) {
+        const dsl::TaskDef& def = later->def;
+        std::vector<dsl::DeclaredJob>& jobs = *later->jobs;
+        {
+            std::lock_guard lock(*fpsMu_);
+            for (const auto& j : kept.jobs) (*fps_)[j.id] = j.fingerprint;
+        }
+        using DeclaredNode = std::map<std::string, Declared>::node_type;
+        std::vector<DeclaredNode> made;
+        made.reserve(jobs.size());
+        std::map<std::string, Declared> nodes;
+        const std::string taskDir = parentPath(def.file), workspace = wsOf(def.file);
+        for (std::size_t k = 0; k < jobs.size(); ++k) {
+            const dsl::DeclaredJob& job = jobs[k];
+            Declared d;
+            d.req.name = std::format("{} {} {}", name, job.kind, job.outputs.empty() ? std::string() : job.outputs.front());
+            d.req.task = def.name;
+            d.req.instance = name;
+            d.req.fingerprint_task = def.local;
+            d.req.task_dir = taskDir;
+            d.req.workspace = workspace;
+            d.req.config = later->cfg;
+            d.job = std::shared_ptr<dsl::DeclaredJob>(later->jobs, &jobs[k]);
+            d.instance = name;
+            d.index = k;
+            made.push_back(nodes.extract(nodes.insert_or_assign(job.id, std::move(d)).first));
+        }
+        std::lock_guard lock(mu_);
+        Instance& inst = instances_.at(name);
+        auto& ids = declaredOf_[name];
+        if (inst.info.fingerprints.size() < jobs.size()) inst.info.fingerprints.resize(jobs.size());
+        for (std::size_t k = 0; k < made.size(); ++k) {
+            ids.insert(made[k].key());
+            inst.info.fingerprints[k] = ident::Hex(kept.jobs[k].fingerprint);
+            declared_.insert(std::move(made[k]));
+        }
+        inst.deferred = std::move(later);
+    }
+
+    // Whether a job of a task instance that uses its kept fingerprints is
+    // declared as deferJobs declares it. Not one with after_failure, which
+    // waits for the jobs it reads the outputs of; nor one that reads the
+    // output of a job that creates jobs, or of a job one created: its
+    // declaration changes when those jobs are created.
+    bool defers(const std::vector<dsl::DeclaredJob>& jobs, const InstanceFingerprints& kept) {
+        if (std::any_of(jobs.begin(), jobs.end(), [](const dsl::DeclaredJob& j) { return j.after_failure; })) return false;
+        std::lock_guard lock(mu_);
+        for (const KeptRead& r : kept.reads) {
+            if (r.kind != KeptRead::Kind::producer) continue;
+            auto d = declared_.find(r.what.substr(r.what.find('\n') + 1));
+            if (d == declared_.end() || d->second.creates || !d->second.created_by.empty()) return false;
+        }
+        return true;
+    }
+
+    // Declares in full the jobs of a task instance whose declarations were
+    // left for later (deferJobs), before one of them is executed or its
+    // version is computed: nothing if they are, or never were left. Called
+    // with mu_ held.
+    void declareDeferredLocked(const std::string instance) {
+        auto it = instances_.find(instance);
+        if (it == instances_.end() || !it->second.deferred) return;
+        const std::shared_ptr<DeferredJobs> d = std::move(it->second.deferred);
+        it->second.deferred.reset();
+        static const std::map<std::string, ToolFiles> none;
+        declareJobsOf(instance, d->def, d->params, *d->cfg, *d->jobs, d->env, d->reads, none, none, d->staged, d->syslibs, d->syslib_modules,
+                      d->syslib_module_headers, d->task_toolchain, d->seen_env, 0, /*held=*/true);
     }
 
     // A job that runs a command gets its task's toolchain from a task, for
@@ -8693,6 +8825,7 @@ private:
     // The job that executes a declared job, after the jobs whose outputs it
     // reads, which become needed. Called with mu_ held.
     JobId addExecute(const std::string& id) {
+        declareDeferredLocked(std::string(declared_.at(id).instance));
         std::vector<JobId> producers;
         for (const auto& p : declared_.at(id).producers) producers.push_back(need(p));
         return build_.Add(ofDeclared(JobSpec{"job", declared_.at(id).req.name, producers, [this, id](JobContext& jctx) -> JobError {
@@ -10299,6 +10432,9 @@ private:
     // the tool's bin artifact has (DSL-008).
     static std::optional<std::string> checkToolUses(const dsl::TaskEvaluation& te, const std::map<std::string, ToolFiles>& tools,
                                                     const std::map<std::string, std::pair<dsl::ToolRef, std::string>>& refs) {
+        // Without a tool no use can be wrong: the commands, which may be
+        // kept lists, aren't made to find that out.
+        if (tools.empty()) return std::nullopt;
         for (const auto& job : te.jobs) {
             for (const auto& a : job.run) {
                 for (const auto& seg : a.segments) {
@@ -11333,7 +11469,7 @@ private:
     // differs, at the debug level (rule 12). The task instance's jobs are
     // traced from here on either way, for the record this build keeps.
     std::shared_ptr<const InstanceFingerprints> instanceFingerprints(const std::string& name, const dsl::Config& cfg, const dsl::TaskEvaluation& te,
-                                                                     const std::optional<ident::Digest>& evaluation) {
+                                                                     const std::optional<ident::Digest>& evaluation, JobError& failure) {
         const keep::Store* store = keptStore();
         InstanceKept kept;
         kept.evaluation = evaluation;
@@ -11353,7 +11489,7 @@ private:
             auto it = std::find_if(kept.records.begin(), kept.records.end(), [&](const InstanceFingerprints& f) { return f.evaluation == *evaluation; });
             if (it == kept.records.end()) {
                 why = "none are kept of its kept evaluation";
-            } else if (auto differs = instanceRecordDiffers(*it, cfg, te)) {
+            } else if (auto differs = instanceRecordDiffers(name, *it, cfg, te, failure)) {
                 why = *differs;
             } else {
                 // The most recently used now (rule 11).
@@ -11389,11 +11525,142 @@ private:
         return used;
     }
 
+    // The records whose lists of candidate headers were found the same
+    // (VerifiedLists): as kept, with what each of their directories is in
+    // this build's workspace index, and as this build found them.
+    struct ListsFound {
+        ident::Digest record{};
+        std::vector<std::string> dirs;  // in the order of their paths
+        ident::Digest content{};
+        std::vector<ident::Digest> producers;
+    };
+    gopp::sync::Mutex listsMu_;
+    bool listsRead_ = false;
+    VerifiedLists listsKept_;
+    std::vector<std::optional<ident::Digest>> listsDirsNow_;  // of listsKept_.dirs; none if it isn't one now
+    std::map<std::string, ListsFound> listsNow_;
+
+    // Reads what is kept, once, when the first record asks. Called with
+    // listsMu_ held; waits for the workspace index's snapshot, as comparing
+    // a list does.
+    void readListsLocked() {
+        if (listsRead_) return;
+        listsRead_ = true;
+        const keep::Store* store = keptStore();
+        if (!store || !executor_) return;
+        auto kept = ReadVerifiedLists(*store);
+        if (!kept) return;
+        listsKept_ = std::move(*kept);
+        listsDirsNow_.reserve(listsKept_.dirs.size());
+        for (const auto& dir : listsKept_.dirs) listsDirsNow_.push_back(executor_->DirectoryNow(dir));
+    }
+    // Whether a task instance's record is one whose lists were found the
+    // same, when the directories that hold their files were what they are
+    // now, and the local cache has the artifacts the generated ones were
+    // read in, as comparing the lists would read them.
+    bool listsFound(const std::string& name, const ident::Digest& record) {
+        std::vector<ident::Digest> producers;
+        {
+            std::lock_guard lock(listsMu_);
+            readListsLocked();
+            auto it = listsKept_.records.find(name);
+            if (it == listsKept_.records.end() || it->second.record != record) return false;
+            std::vector<std::pair<std::string_view, ident::Digest>> now;
+            now.reserve(it->second.dirs.size());
+            for (std::uint32_t dir : it->second.dirs) {
+                if (!listsDirsNow_[dir]) return false;
+                now.emplace_back(listsKept_.dirs[dir], *listsDirsNow_[dir]);
+            }
+            if (DirectoriesContent(now) != it->second.content) return false;
+            producers = it->second.producers;
+        }
+        return std::all_of(producers.begin(), producers.end(), [&](const ident::Digest& fp) { return cache_->Contains(ident::Hex(fp)); });
+    }
+    // Its lists were compared and are the same: with the directories of
+    // their files, if every one is a file of the workspace index's
+    // snapshot and the snapshot has each directory.
+    void listsAreFound(const std::string& name, const ident::Digest& record, Executor::CandidateDirs in,
+                       const std::map<std::string, ident::Digest>& producers) {
+        if (!in.in_snapshot) return;
+        std::sort(in.ids.begin(), in.ids.end());
+        in.ids.erase(std::unique(in.ids.begin(), in.ids.end()), in.ids.end());
+        ListsFound found;
+        found.record = record;
+        for (std::uint32_t id : in.ids) found.dirs.push_back(executor_->CandidateDirectory(id));
+        std::sort(found.dirs.begin(), found.dirs.end());
+        std::vector<std::pair<std::string_view, ident::Digest>> now;
+        now.reserve(found.dirs.size());
+        for (const auto& dir : found.dirs) {
+            auto digest = executor_->DirectoryNow(dir);
+            if (!digest) return;
+            now.emplace_back(dir, *digest);
+        }
+        found.content = DirectoriesContent(now);
+        std::sort(in.producers.begin(), in.producers.end());
+        in.producers.erase(std::unique(in.producers.begin(), in.producers.end()), in.producers.end());
+        for (const auto& producer : in.producers) {
+            auto fp = producers.find(producer);
+            if (fp == producers.end()) return;
+            found.producers.push_back(fp->second);
+        }
+        std::lock_guard lock(listsMu_);
+        listsNow_.insert_or_assign(name, std::move(found));
+    }
+    // Keeps them at the end of the build, with those that are kept, if
+    // this build found one that isn't kept so.
+    void keepLists() {
+        const keep::Store* store = keptWrite_ ? keptStore() : nullptr;
+        std::lock_guard lock(listsMu_);
+        if (!store || listsNow_.empty()) return;
+        readListsLocked();
+        const bool news = std::any_of(listsNow_.begin(), listsNow_.end(), [&](const auto& found) {
+            auto it = listsKept_.records.find(found.first);
+            return it == listsKept_.records.end() || it->second.record != found.second.record || it->second.content != found.second.content ||
+                   it->second.producers != found.second.producers;
+        });
+        if (!news) {
+            listsNow_.clear();
+            return;
+        }
+        // The directories of those that stay and of this build's, each
+        // once.
+        VerifiedLists out;
+        std::map<std::string, std::uint32_t, std::less<>> ids;
+        auto dirOf = [&](const std::string& dir) {
+            auto [it, added] = ids.try_emplace(dir, static_cast<std::uint32_t>(out.dirs.size()));
+            if (added) out.dirs.push_back(dir);
+            return it->second;
+        };
+        for (const auto& [name, kept] : listsKept_.records) {
+            if (listsNow_.contains(name)) continue;
+            VerifiedLists::Record r;
+            r.record = kept.record;
+            r.content = kept.content;
+            r.producers = kept.producers;
+            for (std::uint32_t dir : kept.dirs) r.dirs.push_back(dirOf(listsKept_.dirs[dir]));
+            out.records.emplace(name, std::move(r));
+        }
+        for (const auto& [name, found] : listsNow_) {
+            VerifiedLists::Record r;
+            r.record = found.record;
+            r.content = found.content;
+            r.producers = found.producers;
+            for (const auto& dir : found.dirs) r.dirs.push_back(dirOf(dir));
+            out.records.emplace(name, std::move(r));
+        }
+        WriteVerifiedLists(*store, out);
+        listsNow_.clear();
+        listsKept_ = std::move(out);
+        listsDirsNow_.clear();
+        for (const auto& dir : listsKept_.dirs) listsDirsNow_.push_back(executor_ ? executor_->DirectoryNow(dir) : std::nullopt);
+    }
+
     // What of a record isn't what is read now, for the debug output: the
     // first of its options, variables, toolchain, system libraries, files,
     // lists of candidate headers and other task instances' jobs, and then
     // a job whose artifact the local cache doesn't have (rule 6).
-    std::optional<std::string> instanceRecordDiffers(const InstanceFingerprints& rec, const dsl::Config& cfg, const dsl::TaskEvaluation& te) {
+    std::optional<std::string> instanceRecordDiffers(const std::string& name, const InstanceFingerprints& rec, const dsl::Config& cfg,
+                                                     const dsl::TaskEvaluation& te, JobError& failure) {
         if (rec.jobs.size() != te.jobs.size()) return "they can't be read";
         for (std::size_t k = 0; k < rec.jobs.size(); ++k) {
             if (rec.jobs[k].id != te.jobs[k].id) return "they can't be read";
@@ -11410,11 +11677,28 @@ private:
         }
         if (auto changed = executor_->ReadsChanged(rec.reads, cfg)) return changed;
         // Its lists of candidate headers, with the fingerprints the jobs
-        // that generate some of them had, which are checked next.
-        for (std::size_t k = 0; k < rec.jobs.size(); ++k) {
-            if (!rec.jobs[k].candidates) continue;
-            auto now = executor_->CandidatesContent(te.jobs[k], producers);
-            if (!now || *now != *rec.jobs[k].candidates) return "a list of candidate headers changed";
+        // that generate some of them had, which are checked next. Not
+        // those of a record that was found the same when the directories
+        // that hold the lists' files were what they are now: no file of
+        // them changed since. With the check they are compared anyway, and
+        // the build fails if one differs.
+        if (std::any_of(rec.jobs.begin(), rec.jobs.end(), [](const InstanceJobFingerprint& j) { return j.candidates.has_value(); })) {
+            const ident::Digest record = ListsRecord(rec);
+            const bool found = listsFound(name, record);
+            if (!found || checkKept_) {
+                Executor::CandidateDirs dirs;
+                for (std::size_t k = 0; k < rec.jobs.size(); ++k) {
+                    if (!rec.jobs[k].candidates) continue;
+                    auto now = executor_->CandidatesContent(te.jobs[k], producers, &dirs);
+                    if (found && now && *now != *rec.jobs[k].candidates) {
+                        failure = std::format("{}: JOLT_CHECK_KEPT: the list of candidate headers of its job {} was found the same, with the "
+                                              "directories of its files as they are now, and isn't: its hash {} isn't the kept fingerprints' {}",
+                                              name, rec.jobs[k].name, ident::Hex(*now), ident::Hex(*rec.jobs[k].candidates));
+                    }
+                    if (!now || *now != *rec.jobs[k].candidates) return "a list of candidate headers changed";
+                }
+                listsAreFound(name, record, std::move(dirs), producers);
+            }
         }
         // The jobs of other task instances that its jobs read (rule 4):
         // those of one that uses its kept fingerprints have them.
@@ -11607,6 +11891,7 @@ private:
         if (executor_) executor_->FinishKeptFingerprints();  // IDENT-004
         keptWrites_.Wait();
         keepInstanceFingerprints();  // IDENT-005
+        keepLists();
         if (!keptStore_ || !cache_) return;
         const std::uint64_t written = keptStore_->Written();
         const std::uint64_t counted = keptCounted_.exchange(written);
@@ -12626,15 +12911,37 @@ private:
         std::shared_ptr<const InstanceFingerprints> keptFingerprints;
         if (opts_.run_jobs &&
             instanceFingerprintsAllowed(te, tools, programs, group != nullptr, wsOf(def.file), cfg, !seenModules.empty() && !taskToolchain)) {
-            keptFingerprints = instanceFingerprints(name, cfg, te, keptIs);
+            JobError listsDiffer;  // JOLT_CHECK_KEPT
+            keptFingerprints = instanceFingerprints(name, cfg, te, keptIs, listsDiffer);
+            if (listsDiffer) return listsDiffer;
         }
-        if (opts_.run_jobs) declareJobs(name, def, params, cfg, te, reads, tools, programs, stagedShared, seenSyslibs, seenModules, seenModuleHeaders,
-                                        taskToolchain, seenEnv);
-        // Its jobs have their kept fingerprints before one is looked up.
-        if (keptFingerprints && !checkKept_) {
-            for (const auto& j : keptFingerprints->jobs) recordFingerprint(j.id, j.fingerprint);
+        if (keptFingerprints && !checkKept_ && defers(te.jobs, *keptFingerprints)) {
+            // Its jobs, which have their kept fingerprints before one is
+            // looked up, are declared in full only if one is executed.
+            auto later = std::make_shared<DeferredJobs>();
+            later->def = def;
+            later->params = params;
+            later->cfg = &cfg;
+            later->jobs = std::make_shared<std::vector<dsl::DeclaredJob>>(std::move(te.jobs));
+            te.jobs.clear();
+            later->env = te.env;
+            later->reads = std::move(reads);
+            later->staged = stagedShared;
+            later->syslibs = std::move(seenSyslibs);
+            later->syslib_modules = std::move(seenModules);
+            later->syslib_module_headers = std::move(seenModuleHeaders);
+            later->task_toolchain = taskToolchain;
+            later->seen_env = std::move(seenEnv);
+            deferJobs(name, std::move(later), *keptFingerprints);
+        } else {
+            if (opts_.run_jobs) declareJobs(name, def, params, cfg, te, reads, tools, programs, stagedShared, seenSyslibs, seenModules, seenModuleHeaders,
+                                            taskToolchain, seenEnv);
+            // Its jobs have their kept fingerprints before one is looked up.
+            if (keptFingerprints && !checkKept_) {
+                for (const auto& j : keptFingerprints->jobs) recordFingerprint(j.id, j.fingerprint);
+            }
+            if (opts_.run_jobs) declareGoCaches(name, cfg, te, taskToolchain);  // GO-001 rule 9, once its jobs are declared
         }
-        if (opts_.run_jobs) declareGoCaches(name, cfg, te, taskToolchain);  // GO-001 rule 9, once its jobs are declared
         if (group) {
             // With task instances that require it back: once the jobs of
             // each are declared, since theirs read each other's outputs;

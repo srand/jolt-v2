@@ -139,6 +139,41 @@ void WriteInstanceFingerprints(const keep::Store& store, const std::string& inst
 // The file they are in.
 std::string InstanceFingerprintsFile(const keep::Store& store, const std::string& instance);
 
+// The records whose lists of candidate headers a build found the same as
+// the workspace index's files (IDENT-005 rule 3), each with the workspace
+// directories that hold its lists' files and what those directories were
+// in the workspace index then: while they are that, no file of the lists
+// changed, and a later build doesn't go through them again. Kept with the
+// kept fingerprints.
+struct VerifiedLists {
+    struct Record {
+        ident::Digest record{};           // which record (ListsRecord)
+        std::vector<std::uint32_t> dirs;  // in dirs below, in the order of their paths
+        ident::Digest content{};          // DirectoriesContent of them, as they were
+        // The fingerprints of the jobs that generate files of its lists,
+        // which were read in their artifacts: a later build has to find
+        // those in the local cache too.
+        std::vector<ident::Digest> producers;
+        bool operator==(const Record&) const = default;
+    };
+    // Relative to the workspace's root; "" is the root.
+    std::vector<std::string> dirs;
+    std::map<std::string, Record> records;  // by task instance
+    bool operator==(const VerifiedLists&) const = default;
+};
+// What directories are, together: each with its path and the digest of its
+// tree object, which changes with any file below it.
+ident::Digest DirectoriesContent(std::span<const std::pair<std::string_view, ident::Digest>> dirs);
+// Which record one is, for its lists: its kept evaluation, what computing
+// its jobs' fingerprints read, with the fingerprints of the jobs that
+// generate some of the headers, and each job's hash of its list.
+ident::Digest ListsRecord(const InstanceFingerprints& record);
+// Nothing if none are kept, or what is there can't be read.
+std::optional<VerifiedLists> ReadVerifiedLists(const keep::Store& store);
+void WriteVerifiedLists(const keep::Store& store, const VerifiedLists& lists);
+// The file they are in.
+std::string VerifiedListsFile(const keep::Store& store);
+
 // The bin artifact of a tool's task (DSL-008): every file in it, the
 // executable among them.
 struct ToolFiles {
@@ -746,8 +781,33 @@ public:
     std::optional<std::string> ReadsChanged(const std::vector<KeptRead>& reads, const dsl::Config& c);
     // The hash of the candidate headers of a compile of the main workspace,
     // as its lookup counts them for a kept fingerprint (IDENT-004 rule 2);
-    // nothing if they can't be counted so.
-    std::optional<ident::Digest> CandidatesContent(const dsl::DeclaredJob& job, const std::map<std::string, ident::Digest>& producers);
+    // nothing if they can't be counted so. With dirs, also where its
+    // workspace candidates are (CandidateDirs), added to what dirs holds:
+    // while those directories and the producers' fingerprints are the
+    // same, so is the hash.
+    struct CandidateDirs {
+        // Whether each workspace candidate is a file of the workspace
+        // index's snapshot: one that isn't, such as one in a directory the
+        // walk doesn't list, is in no directory's tree object.
+        bool in_snapshot = true;
+        // The directories that hold them, as CandidateDirectory names
+        // them; one may be there more than once.
+        std::vector<std::uint32_t> ids;
+        // The jobs that generate candidates, whose artifacts were read
+        // for them; one may be there more than once.
+        std::vector<std::string> producers;
+    };
+    std::optional<ident::Digest> CandidatesContent(const dsl::DeclaredJob& job, const std::map<std::string, ident::Digest>& producers,
+                                                   CandidateDirs* dirs = nullptr);
+    // A directory of CandidateDirs, relative to the workspace's root ("" is
+    // the root).
+    std::string CandidateDirectory(std::uint32_t id);
+    // The digest of a workspace directory's tree object as the workspace
+    // index's snapshot has it, which no file of the snapshot below it
+    // changes under (ADR-0019); nothing if the walk didn't list the
+    // workspace whole, or the snapshot has no such directory. Waits for
+    // the snapshot.
+    std::optional<ident::Digest> DirectoryNow(const std::string& dir);
     // The include record a compile's fingerprint came from, as its task
     // instance's kept fingerprints have it (IDENT-004); nothing if none
     // has that fingerprint.
@@ -1343,6 +1403,12 @@ private:
         bool unreadable = false;
         ident::Digest workspace{};
         std::vector<std::uint32_t> generated;
+        // Whether a workspace candidate isn't a file of the workspace
+        // index's snapshot, and the directories of those that are, each
+        // once (candidateDirs_); made with workspace.
+        bool outside = false;
+        std::vector<std::uint32_t> dirs;
+        std::vector<std::string> generatedBy;  // the generated ones' producers, each once
         std::vector<std::pair<std::string, ident::Digest>> producers;
         std::optional<ident::Digest> hash;
     };
@@ -1362,7 +1428,7 @@ private:
                       const std::string& root, CandidateElements& of);
     std::optional<ident::Digest> candidateContentOf(const std::shared_ptr<CandidateContent>& entry, const dsl::CowVector<dsl::Value>* list,
                                                     std::span<const dsl::Value> candidates, const std::string& root,
-                                                    const std::map<std::string, ident::Digest>* producers);
+                                                    const std::map<std::string, ident::Digest>* producers, CandidateDirs* dirs = nullptr);
     std::map<std::pair<const void*, std::string>, std::shared_ptr<gopp::sync::Mutex>> candidateListsMaking_;
     // The contents of an artifact's files by their paths, read once in a
     // build for every list of candidates that has headers of it: an
@@ -1377,10 +1443,16 @@ private:
     // Of a list that is the whole of a storage, which isn't made for it;
     // of candidates that have no storage of their own.
     std::optional<ident::Digest> candidateContent(const dsl::CowVector<dsl::Value>& list, const std::string& root,
-                                                  const std::map<std::string, ident::Digest>* producers);
+                                                  const std::map<std::string, ident::Digest>* producers, CandidateDirs* dirs = nullptr);
     std::optional<ident::Digest> candidateContent(std::span<const dsl::Value> candidates, const std::string& root,
-                                                  const std::map<std::string, ident::Digest>* producers);
+                                                  const std::map<std::string, ident::Digest>* producers, CandidateDirs* dirs = nullptr);
     gopp::sync::Mutex candidateListsMu_;
+    // The directories of the workspace candidates that are files of the
+    // workspace index's snapshot, each numbered once in a build.
+    gopp::sync::Mutex candidateDirsMu_;
+    std::unordered_map<std::string, std::uint32_t> candidateDirIds_;
+    std::vector<std::string> candidateDirs_;
+    std::uint32_t candidateDir(std::string_view dir);
     std::map<ident::Digest, std::shared_ptr<const CandidateList>> candidateLists_;  // by the candidates and root
     // The same lists by the storage the compiles of a task share (CXX-002),
     // with that storage, which keeps its address from being reused: every

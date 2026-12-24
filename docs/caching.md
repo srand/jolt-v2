@@ -454,6 +454,33 @@ build. Either way the fingerprints, and so the build's result, are the
 same: the record only says when computing them again would give the same
 answer.
 
+Two things keep that comparison short in a workspace with many tasks.
+
+The candidate headers are the long part of a record: a compile of a
+program may have thousands of them, from every library it depends on, and
+making the hash means going through each one. So when a build has made
+those hashes for a record and found them the same, it also notes which
+directories of the workspace hold the headers, and what the workspace
+index said of each directory then. The index has one digest for each
+directory, which changes when any file below the directory changes. In
+the next build, if those directories still have the same digests, no
+header changed, and the build doesn't go through the headers again. Edit
+a file in one of the directories, and the tasks whose headers are there
+have their headers hashed again, once; the other tasks don't. A header
+that another task's job generates isn't in the workspace, so for it the
+build also checks that the local cache still has the artifact it is in.
+
+A task that uses its record doesn't prepare its jobs for running either.
+Preparing a job means working out what it reads, where each file goes in
+its sandbox and what its command is, and none of that is needed for a job
+that is a hit. If the local cache turns out to have lost or damaged the
+artifact of one of the jobs, the task's jobs are prepared then, and that
+job runs.
+
+Neither changes a fingerprint or what a build prints. With
+`JOLT_CHECK_KEPT=1` the headers are hashed anyway, and the build fails if
+a hash isn't the one in the record.
+
 A task whose jobs read another task's output uses its kept fingerprints
 only if that other task uses its own in the same build: an executable's
 record is used when its libraries' records are. Change one source of a

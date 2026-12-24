@@ -6631,6 +6631,11 @@ struct Executor::CandidateElements {
         // Of its producer and path; of a workspace file's content too.
         ident::Digest hash{};
         enum class State : std::uint8_t { workspace, generated, unreadable } state = State::workspace;
+        // A workspace one that isn't a file of the workspace index's
+        // snapshot, such as one in a directory the walk doesn't list; the
+        // directory of one that is (candidateDirs_).
+        bool outside = false;
+        std::uint32_t dir = 0;
         std::string producer, text;  // of a generated one
     };
     static constexpr std::uint32_t shardBits = 6, localBits = 22, chunkBits = 10;
@@ -6689,10 +6694,20 @@ std::optional<std::uint32_t> Executor::candidateId(CandidateElements& of, const 
         el.state = Element::State::generated;
         el.producer = c.producer;
         el.text = c.text;
-    } else if (auto d = index_.Hash(slash(root, c.text))) {
-        e.Bytes(*d);
     } else {
-        el.state = Element::State::unreadable;
+        const std::string file = slash(root, c.text);
+        if (auto d = index_.Hash(file)) {
+            e.Bytes(*d);
+            if (const ident::IndexEntry* in = index_.SnapshotFile(file)) {
+                const std::string_view path = in->path;
+                const std::size_t slash = path.rfind('/');
+                el.dir = candidateDir(slash == std::string_view::npos ? std::string_view() : path.substr(0, slash));
+            } else {
+                el.outside = true;
+            }
+        } else {
+            el.state = Element::State::unreadable;
+        }
     }
     el.hash = h.Final();
     std::lock_guard lock(shard.mu);
@@ -6793,7 +6808,7 @@ bool Executor::candidateIds(const std::shared_ptr<CandidateContent>& entry, cons
 }
 
 std::optional<ident::Digest> Executor::candidateContent(const dsl::CowVector<dsl::Value>& list, const std::string& root,
-                                                        const std::map<std::string, ident::Digest>* producers) {
+                                                        const std::map<std::string, ident::Digest>* producers, CandidateDirs* dirs) {
     std::shared_ptr<CandidateContent> entry;
     {
         std::lock_guard lock(candidateListsMu_);
@@ -6802,17 +6817,29 @@ std::optional<ident::Digest> Executor::candidateContent(const dsl::CowVector<dsl
         if (e->list.empty()) e->list = list;  // an entry made for the list above it holds none
         entry = e;
     }
-    return candidateContentOf(entry, &list, {}, root, producers);
+    return candidateContentOf(entry, &list, {}, root, producers, dirs);
 }
 
 std::optional<ident::Digest> Executor::candidateContent(std::span<const dsl::Value> candidates, const std::string& root,
-                                                        const std::map<std::string, ident::Digest>* producers) {
-    return candidateContentOf(std::make_shared<CandidateContent>(), nullptr, candidates, root, producers);
+                                                        const std::map<std::string, ident::Digest>* producers, CandidateDirs* dirs) {
+    return candidateContentOf(std::make_shared<CandidateContent>(), nullptr, candidates, root, producers, dirs);
 }
 
 std::optional<ident::Digest> Executor::candidateContentOf(const std::shared_ptr<CandidateContent>& entry, const dsl::CowVector<dsl::Value>* list,
                                                           std::span<const dsl::Value> candidates, const std::string& root,
-                                                          const std::map<std::string, ident::Digest>* producers) {
+                                                          const std::map<std::string, ident::Digest>* producers, CandidateDirs* dirs) {
+    // Where its workspace candidates are, which is made with their hash and
+    // doesn't change: read once that is made.
+    struct Tell {
+        const CandidateContent& entry;
+        CandidateDirs* dirs;
+        ~Tell() {
+            if (!dirs) return;
+            if (entry.outside) dirs->in_snapshot = false;
+            dirs->ids.insert(dirs->ids.end(), entry.dirs.begin(), entry.dirs.end());
+            dirs->producers.insert(dirs->producers.end(), entry.generatedBy.begin(), entry.generatedBy.end());
+        }
+    } tell{*entry, dirs};
     using Element = CandidateElements::Element;
     // One compile of a task computes it; the others wait for it.
     // A list with no generated candidate, once made, is the same for the
@@ -6841,7 +6868,12 @@ std::optional<ident::Digest> Executor::candidateContentOf(const std::shared_ptr<
                     entry->unreadable = true;
                     break;
                 }
-                if (el.state == Element::State::generated) entry->generated.push_back(k);
+                if (el.state == Element::State::generated) {
+                    entry->generated.push_back(k);
+                    if (entry->generatedBy.empty() || entry->generatedBy.back() != el.producer) entry->generatedBy.push_back(el.producer);
+                }
+                if (el.outside) entry->outside = true;
+                else if (el.state == Element::State::workspace && (entry->dirs.empty() || entry->dirs.back() != el.dir)) entry->dirs.push_back(el.dir);
                 hashes.append(reinterpret_cast<const char*>(el.hash.data()), el.hash.size());
                 if (hashes.size() >= 64 * sizeof(ident::Digest)) {
                     h.Update(hashes);
@@ -6850,6 +6882,10 @@ std::optional<ident::Digest> Executor::candidateContentOf(const std::shared_ptr<
             }
             h.Update(hashes);
             entry->workspace = h.Final();
+            std::sort(entry->dirs.begin(), entry->dirs.end());
+            entry->dirs.erase(std::unique(entry->dirs.begin(), entry->dirs.end()), entry->dirs.end());
+            std::sort(entry->generatedBy.begin(), entry->generatedBy.end());
+            entry->generatedBy.erase(std::unique(entry->generatedBy.begin(), entry->generatedBy.end()), entry->generatedBy.end());
         }
         if (!entry->unreadable && entry->generated.empty()) entry->final.store(true, std::memory_order_release);
     }
@@ -7932,6 +7968,75 @@ void WriteInstanceFingerprints(const keep::Store& store, const std::string& inst
     store.Write(instanceFingerprintsName(instance), ident::Digest{}, out);
 }
 
+ident::Digest ListsRecord(const InstanceFingerprints& record) {
+    ident::Hasher h;
+    ident::Encoder e(h);
+    e.Bytes(record.evaluation);
+    e.List(record.reads.size());
+    for (const auto& read : record.reads) {
+        e.Int(static_cast<std::int64_t>(read.kind));
+        e.String(read.what);
+        e.Bytes(read.answer);
+    }
+    e.List(record.jobs.size());
+    for (const auto& j : record.jobs) {
+        e.String(j.id);
+        e.Bool(j.candidates.has_value());
+        if (j.candidates) e.Bytes(*j.candidates);
+    }
+    return h.Final();
+}
+
+namespace {
+const std::string verifiedListsName("candidate lists\0", 16);
+}
+
+std::string VerifiedListsFile(const keep::Store& store) { return store.FileOf(verifiedListsName, ident::Digest{}); }
+
+std::optional<VerifiedLists> ReadVerifiedLists(const keep::Store& store) {
+    auto bytes = store.Read(verifiedListsName, ident::Digest{});
+    if (!bytes) return std::nullopt;
+    KeptReader r{*bytes};
+    VerifiedLists out;
+    const std::uint64_t dirs = r.Number();
+    for (std::uint64_t k = 0; r.ok && k < dirs; ++k) out.dirs.push_back(r.String());
+    const std::uint64_t records = r.Number();
+    for (std::uint64_t k = 0; r.ok && k < records; ++k) {
+        std::string instance = r.String();
+        VerifiedLists::Record record;
+        record.record = r.Digest();
+        const std::uint64_t in = r.Number();
+        for (std::uint64_t d = 0; r.ok && d < in; ++d) {
+            const std::uint64_t dir = r.Number();
+            if (dir >= out.dirs.size()) r.ok = false;
+            record.dirs.push_back(static_cast<std::uint32_t>(dir));
+        }
+        record.content = r.Digest();
+        const std::uint64_t producers = r.Number();
+        for (std::uint64_t p = 0; r.ok && p < producers; ++p) record.producers.push_back(r.Digest());
+        out.records.insert_or_assign(std::move(instance), std::move(record));
+    }
+    if (!r.ok || r.at != bytes->size()) return std::nullopt;
+    return out;
+}
+
+void WriteVerifiedLists(const keep::Store& store, const VerifiedLists& lists) {
+    std::string out;
+    putNumber(out, lists.dirs.size());
+    for (const auto& dir : lists.dirs) putString(out, dir);
+    putNumber(out, lists.records.size());
+    for (const auto& [instance, record] : lists.records) {
+        putString(out, instance);
+        putDigest(out, record.record);
+        putNumber(out, record.dirs.size());
+        for (std::uint32_t dir : record.dirs) putNumber(out, dir);
+        putDigest(out, record.content);
+        putNumber(out, record.producers.size());
+        for (const auto& fp : record.producers) putDigest(out, fp);
+    }
+    store.Write(verifiedListsName, ident::Digest{}, out);
+}
+
 std::optional<std::string> Executor::ReadsChanged(const std::vector<KeptRead>& reads, const dsl::Config& c) {
     std::optional<Toolchain> t;
     auto machine = [&]() -> const Toolchain* {
@@ -7969,13 +8074,52 @@ std::optional<std::string> Executor::ReadsChanged(const std::vector<KeptRead>& r
     return std::nullopt;
 }
 
-std::optional<ident::Digest> Executor::CandidatesContent(const dsl::DeclaredJob& job, const std::map<std::string, ident::Digest>& producers) {
+std::optional<ident::Digest> Executor::CandidatesContent(const dsl::DeclaredJob& job, const std::map<std::string, ident::Digest>& producers,
+                                                         CandidateDirs* dirs) {
     // As run's compile finds its candidates, without relocation.
-    if (job.inputs.size() < 2) return std::nullopt;
+    if (job.inputs.size() < 2) {
+        if (dirs) dirs->in_snapshot = false;
+        return std::nullopt;
+    }
     const dsl::CowVector<dsl::Value>& shared = job.inputs.Tail();
-    if (!shared.empty() && job.inputs.size() - shared.size() == 1) return candidateContent(shared, root_, &producers);
-    if (shared.empty()) return candidateContent(job.inputs.Head().subspan(1), root_, &producers);
-    return candidateContent(dsl::CowVector<dsl::Value>(joinedCandidates(job.inputs.Head().subspan(1), shared.Share())), root_, &producers);
+    if (!shared.empty() && job.inputs.size() - shared.size() == 1) return candidateContent(shared, root_, &producers, dirs);
+    if (shared.empty()) return candidateContent(job.inputs.Head().subspan(1), root_, &producers, dirs);
+    return candidateContent(dsl::CowVector<dsl::Value>(joinedCandidates(job.inputs.Head().subspan(1), shared.Share())), root_, &producers, dirs);
+}
+
+std::uint32_t Executor::candidateDir(std::string_view dir) {
+    std::lock_guard lock(candidateDirsMu_);
+    std::string key(dir);
+    if (auto it = candidateDirIds_.find(key); it != candidateDirIds_.end()) return it->second;
+    const std::uint32_t id = static_cast<std::uint32_t>(candidateDirs_.size());
+    candidateDirs_.push_back(key);
+    candidateDirIds_.emplace(std::move(key), id);
+    return id;
+}
+
+std::string Executor::CandidateDirectory(std::uint32_t id) {
+    std::lock_guard lock(candidateDirsMu_);
+    return candidateDirs_.at(id);
+}
+
+std::optional<ident::Digest> Executor::DirectoryNow(const std::string& dir) {
+    const ident::Digest tree = index_.Tree();  // waits for the snapshot
+    if (!index_.Listable()) return std::nullopt;
+    if (dir.empty()) return tree;
+    auto entry = index_.Find(dir);
+    if (!entry || entry->type != ident::IndexType::directory) return std::nullopt;
+    return entry->digest;
+}
+
+ident::Digest DirectoriesContent(std::span<const std::pair<std::string_view, ident::Digest>> dirs) {
+    ident::Hasher h;
+    ident::Encoder e(h);
+    e.List(dirs.size());
+    for (const auto& [path, digest] : dirs) {
+        e.String(path);
+        e.Bytes(digest);
+    }
+    return h.Final();
 }
 
 std::optional<KeptFingerprint> Executor::KeptRecordOf(const std::string& instance, const std::string& job, const ident::Digest& fingerprint) {

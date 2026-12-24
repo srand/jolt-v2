@@ -184,6 +184,11 @@ struct SessionOptions {
     // Called before a lookup computes a declared job's fingerprint, with
     // the job's name; for tests, which delay it.
     std::function<void(const std::string&)> before_lookup;
+    // Called when a job of a task instance's evaluation is declared with
+    // what executing it needs, with the job's name: not for a job of a
+    // task instance that uses its kept fingerprints, unless it is executed
+    // after all (IDENT-005 rule 3); for tests, which count them.
+    std::function<void(const std::string&)> declared;
     // Called when a task instance has failed and the jobs waiting for it
     // can see that, before its instantiate job returns, with the
     // instance's name; for tests, which delay it.

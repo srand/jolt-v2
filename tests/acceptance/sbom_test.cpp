@@ -368,6 +368,37 @@ TEST_F(SbomTest, SBOM001_S05_TheDocumentIsCachedUntilATaskOfTheClosureChanges) {
     EXPECT_EQ(str(component(after, zlibRef), "version"), str(component(before, zlibRef), "version"));
 }
 
+// The version of a task whose task instance uses its kept fingerprints,
+// whose jobs are declared with what executing them needs only if one is
+// executed (IDENT-005 rule 3), is what it is without them: the document,
+// which names the versions, is found in the cache.
+TEST_F(SbomTest, SBOM001_TheVersionsOfTaskInstancesThatUseTheirKeptFingerprintsAreTheSame) {
+    JOLT_SKIP_LINUX_WORKSPACE();
+    // The program links here: zlib.c is C.
+    write("app/main.cpp", "extern \"C\" int zlib_version();\nint main() { return zlib_version() == 131 ? 0 : 1; }\n");
+    auto o = options({"app.sbom"});
+    o.kept = true;
+    o.verbosity = 2;
+    printed.clear();
+    auto first = RunSession(o);
+    ASSERT_EQ(first.exit_code, 0) << errors(first) << printed;
+    EXPECT_NE(printed.find("succeeded app.sbom@linux-amd64-gcc sbom"), std::string::npos) << printed;
+    const std::string document1 = document();
+    // app built: its task instances' fingerprints are kept.
+    o.requests = {"app"};
+    printed.clear();
+    auto built = RunSession(o);
+    ASSERT_EQ(built.exit_code, 0) << errors(built) << printed;
+    o.requests = {"app.sbom"};
+    printed.clear();
+    auto r = RunSession(o);
+    ASSERT_EQ(r.exit_code, 0) << errors(r) << printed;
+    EXPECT_NE(printed.find("kept: app@linux-amd64-gcc: its kept fingerprints are used"), std::string::npos) << printed;
+    EXPECT_NE(printed.find("kept: zlib@linux-amd64-gcc: its kept fingerprints are used"), std::string::npos) << printed;
+    EXPECT_EQ(printed.find("succeeded app.sbom@linux-amd64-gcc sbom"), std::string::npos) << printed;
+    EXPECT_EQ(document(), document1);
+}
+
 TEST_F(SbomTest, SBOM001_S06_AToolBuiltForTheExecutionPlatformIsABuildTimeComponent) {
     write("rules/codegen.rules", R"(rule codegen {
   tool protoc = task protoc@exec

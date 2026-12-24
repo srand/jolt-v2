@@ -119,3 +119,75 @@ TEST(IDENT005, Records_WhatCantBeReadIsNothing) {
     EXPECT_EQ(read->front(), record("two"));
     (void)gopp::os::RemoveAll(cache);
 }
+
+// The records whose lists of candidate headers a build found the same at a
+// tree of the workspace (rule 3) are read as they were written.
+TEST(IDENT005, Lists_WhatIsWrittenIsRead) {
+    const std::string cache = tempDir();
+    keep::Store store(cache, "/ws", digest("build"));
+    EXPECT_FALSE(ReadVerifiedLists(store));
+    VerifiedLists lists;
+    lists.dirs = {"", "lib", "lib/include"};
+    VerifiedLists::Record lib;
+    lib.record = ListsRecord(record("one"));
+    lib.dirs = {1, 2};
+    lib.content = digest("lib and lib/include");
+    lists.records["lib@linux-amd64-gcc"] = lib;
+    VerifiedLists::Record app;
+    app.record = ListsRecord(record("two"));
+    app.dirs = {0, 2};
+    app.content = digest("the root and lib/include");
+    app.producers = {digest("gen"), digest("proto")};
+    lists.records["app@linux-amd64-gcc"] = app;
+    lists.records["none@linux-amd64-gcc"] = VerifiedLists::Record{};
+    WriteVerifiedLists(store, lists);
+    auto read = ReadVerifiedLists(store);
+    ASSERT_TRUE(read.has_value());
+    EXPECT_EQ(*read, lists);
+    // Not another build of Jolt's (rule 9), and beside the task instances'
+    // own records.
+    EXPECT_FALSE(ReadVerifiedLists(keep::Store(cache, "/ws", digest("another build"))));
+    EXPECT_FALSE(ReadInstanceFingerprints(store, "lib@linux-amd64-gcc"));
+    // Bytes that aren't what was written read as nothing (rule 11).
+    const std::string file = VerifiedListsFile(store);
+    auto [bytes, err] = gopp::os::ReadFile(file);
+    ASSERT_FALSE(err);
+    std::string all(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    ASSERT_FALSE(gopp::os::WriteFile(file, all.substr(0, all.size() - 9), 0666));
+    EXPECT_FALSE(ReadVerifiedLists(store));
+    // Nor is a record of a directory that isn't there.
+    lists.records["lib@linux-amd64-gcc"].dirs = {1, 3};
+    WriteVerifiedLists(store, lists);
+    EXPECT_FALSE(ReadVerifiedLists(store));
+    (void)gopp::os::RemoveAll(cache);
+}
+
+// What directories are, together, changes with a path and with a digest.
+TEST(IDENT005, Lists_DirectoriesAreToldByTheirPathsAndTreeObjects) {
+    using Dir = std::pair<std::string_view, ident::Digest>;
+    const std::vector<Dir> one{{"lib", digest("a")}, {"lib/include", digest("b")}};
+    EXPECT_EQ(DirectoriesContent(one), DirectoriesContent(std::vector<Dir>{{"lib", digest("a")}, {"lib/include", digest("b")}}));
+    EXPECT_NE(DirectoriesContent(one), DirectoriesContent(std::vector<Dir>{{"lib", digest("a")}, {"lib/include", digest("c")}}));
+    EXPECT_NE(DirectoriesContent(one), DirectoriesContent(std::vector<Dir>{{"lib", digest("a")}, {"lib/inc", digest("b")}}));
+    EXPECT_NE(DirectoriesContent(one), DirectoriesContent(std::vector<Dir>{{"lib", digest("a")}}));
+    EXPECT_NE(DirectoriesContent(std::vector<Dir>{}), DirectoriesContent(std::vector<Dir>{{"", digest("a")}}));
+}
+
+// Which record one is, for its lists, changes with its kept evaluation, a
+// fingerprint of a job that generates a header, and a job's list.
+TEST(IDENT005, Lists_ARecordIsToldByWhatItsListsAreOf) {
+    const InstanceFingerprints one = record("one");
+    EXPECT_EQ(ListsRecord(one), ListsRecord(record("one")));
+    InstanceFingerprints other = one;
+    other.evaluation = digest("another evaluation");
+    EXPECT_NE(ListsRecord(other), ListsRecord(one));
+    other = one;
+    other.reads.back().answer = digest("another dep");
+    EXPECT_NE(ListsRecord(other), ListsRecord(one));
+    other = one;
+    other.jobs.front().candidates = digest("other headers");
+    EXPECT_NE(ListsRecord(other), ListsRecord(one));
+    other = one;
+    other.jobs.back().candidates = digest("headers");
+    EXPECT_NE(ListsRecord(other), ListsRecord(one));
+}

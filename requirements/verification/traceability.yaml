@@ -645,12 +645,15 @@ requirements:
     implementation:
       - src/engine/execute.hpp
       - src/engine/execute.cpp
+      - src/engine/session.hpp
       - src/engine/session.cpp
     evidence:
       - kind: acceptance
         ref: tests/acceptance/instance_fingerprints_test.cpp#InstanceFingerprintsTest.IDENT005
       - kind: unit
         ref: tests/engine/instance_fingerprints_test.cpp#IDENT005.Records
+      - kind: unit
+        ref: tests/engine/instance_fingerprints_test.cpp#IDENT005.Lists
   - id: ENGINE-002
     implementation:
       - src/engine/session.hpp
